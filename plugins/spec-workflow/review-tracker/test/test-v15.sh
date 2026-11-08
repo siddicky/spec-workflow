@@ -29,7 +29,7 @@ checknot() { if [[ "$3" != *"$2"* ]]; then pass=$((pass+1)); print "PASS: $1"; e
 print "== server identity =="
 INIT=$( ( printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"t","version":"0"}}}'; sleep 0.2; printf '%s\n' '{"jsonrpc":"2.0","id":2,"method":"tools/list"}'; sleep 0.3 ) | "$NODE" $T/server.mjs 2>>$T/stderr.log | jq -c 'if .id==1 then .result.serverInfo.version else (.result.tools|length) end' | tr '\n' ' ')
 check "version $EXPECT" "\"$EXPECT\"" "$INIT"
-check "${TOOLS:-37} tools" " ${TOOLS:-37}" "$INIT"   # 23 on 1.5.x, 24 from 1.6.0 (record_turn), 37 from 1.7.0 (spec-ralph impl tools)
+check "${TOOLS:-38} tools" " ${TOOLS:-38}" "$INIT"   # 23 on 1.5.x, 24 from 1.6.0 (record_turn), 37 from 1.7.0 (spec-ralph impl tools), 38 from 1.9.0 (next_action)
 
 print "== campaign run setup =="
 OUT=$(rt create_run '{"name":"campaign","mode":"adversary","lanes":["claude","muse"],"base_dir":"/tmp/rt-v15/p1","cycle_cap":3,"cycle_scope":"variant"}')
@@ -114,11 +114,11 @@ checknot "round 2 of v2: no cap warning" 'cap' "$(print -r -- "$OUT" | jq -c .wa
 OUT=$(rt next_cycle "{\"run_id\":\"$RID\"}")
 check "round 3 reached the cap" 'round 3 of variant v2' "$(rt gate_status "{\"run_id\":\"$RID\"}")"
 OUT=$(rt next_cycle "{\"run_id\":\"$RID\"}")
-check "round 4 is past the cap" 'round 4 of variant v2 is past the cap' "$OUT"
+check "no round 4: next_cycle refuses past the cap" 'round 3 of variant v2 is the last allowed by cycle_cap 3' "$OUT"
 OUT=$(mkv v3 "drive register" "payload three")
 check "new variant starts a fresh cap counter" '"review_round": 1' "$OUT"
 checknot "no past-cap warning for v3" 'past the cap' "$(rt gate_status "{\"run_id\":\"$RID\"}")"
-check "cycle stays monotonic" '"cycle": 6' "$OUT"
+check "cycle stays monotonic (the refused round 4 did not advance it)" '"cycle": 5' "$OUT"
 check "v2 never recorded an outcome → warning on v3" 'v2 shipped but has no recorded outcome' "$OUT"
 
 print "== extra review rounds count toward shipping (dead round 1, live round 2) =="
@@ -168,7 +168,8 @@ print "== legacy run unchanged =="
 LID=$(rt create_run '{"name":"legacy","lanes":["claude"],"base_dir":"/tmp/rt-v15/p3","cycle_cap":2}' | jq -r .run_id)
 rt next_cycle "{\"run_id\":\"$LID\"}" >/dev/null
 OUT=$(rt next_cycle "{\"run_id\":\"$LID\"}")
-check "legacy cap message unchanged" 'cycle 3 is past the cap 2' "$OUT"
+check "legacy run: next_cycle refuses past the cap" 'cycle 2 is the last allowed by cycle_cap 2' "$OUT"
+check "refused advance leaves the cycle" '2' "$(rt get_run "{\"run_id\":\"$LID\"}" | jq -r .cycle)"
 check "legacy scope defaults to run" '"run"' "$(rt get_run "{\"run_id\":\"$LID\"}" | jq -c .cycle_scope)"
 check "legacy status has no variants block" 'null' "$(rt status "{\"run_id\":\"$LID\"}" | jq -c .variants)"
 

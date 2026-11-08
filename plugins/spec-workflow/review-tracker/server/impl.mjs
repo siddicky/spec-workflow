@@ -56,6 +56,25 @@ export function splitMergeChecks(s, held = new Set()) {
   return { run, deferred };
 }
 const READY_MIN = 0.5; // routing policy lives in code so a threshold change never re-runs inference
+// Near-threshold fill: a candidate scored just under READY_MIN joins a wave that still has room when it
+// clearly does not conflict with anything picked (toy run: T-2 at 0.48 waited a whole wave for nothing).
+const READY_NEAR = 0.4;
+const NEAR_CONFLICT_MAX = 0.2;
+// Gate scaled to the diff: small or test/doc-only waves get the verify lane alone (toy run: 13 gate
+// findings over 4 waves, none must-fix, 62% invalid).
+const LIGHT_GATE_MAX_LINES = 150;
+const DOC_PATH_RE = /(^|\/)(docs?)\/|\.(md|mdx|rst|txt|adoc)$/i;
+// File paths a plan step declares (backticked), used to keep two lanes off the same file.
+const PATH_EXT_RE = /\.(py|pyi|js|mjs|cjs|jsx|ts|tsx|go|rs|java|kt|rb|php|cs|swift|c|h|cc|cpp|hpp|md|mdx|rst|txt|json|ya?ml|toml|ini|cfg|sql|sh|zsh|css|scss|html|vue|svelte|lock)$/i;
+export function declaredPaths(text) {
+  const out = new Set();
+  for (const m of String(text ?? "").matchAll(/`([^`\s]+)`/g)) {
+    const p = m[1].replace(/^\.\//, "").replace(/[:#].*$/, "");
+    if (p.includes("://")) continue;
+    if (PATH_EXT_RE.test(p) && (p.includes("/") || /^[\w.-]+$/.test(p))) out.add(p);
+  }
+  return [...out];
+}
 const DONE_MIN = 0.8;
 const CONFLICT_MIN = 0.5;
 const MAX_CANDIDATES = 16;
@@ -63,10 +82,11 @@ const MAX_CANDIDATES = 16;
 // executors, so the blind reviewer is independent of the code's author.
 // Tuned for result quality over cost: the strongest reasoning each companion accepts, and a longer
 // timeout for grok, which already reasons 10-20 minutes at its default effort.
+// Each lane names a backup that takes its lens over by itself if it fails twice in a wave's cycle.
 const GATE_LANES = [
-  { lane: "codex", role: "verify", lens: "plan ACs vs merged diff", effort: "xhigh" },
-  { lane: "muse", role: "discover", effort: "xhigh" },
-  { lane: "grok", role: "attack", effort: "high", timeout_sec: 3600 },
+  { lane: "codex", role: "verify", lens: "plan ACs vs merged diff", effort: "xhigh", backup: { lane: "muse-verify", effort: "xhigh" } },
+  { lane: "muse", role: "discover", effort: "xhigh", backup: { lane: "grok-discover", effort: "high", timeout_sec: 3600 } },
+  { lane: "grok", role: "attack", effort: "high", timeout_sec: 3600, backup: { lane: "muse-attack", effort: "xhigh" } },
 ];
 const GATE_LANE_RE = /^(claude|codex|muse|grok)(-[a-z0-9]{1,24})?$/;
 const GATE_ROLES = ["verify", "discover", "attack"];
@@ -627,6 +647,12 @@ export function registerImplTools(tools, H) {
         wave_cap: { type: "integer", minimum: 1, maximum: 50, description: "default 8" },
         lane_iter_cap: { type: "integer", minimum: 1, maximum: 20, description: "iterations per lane, default 5" },
         max_lanes: { type: "integer", minimum: 1, maximum: 8, description: "concurrent lanes per wave, default 3" },
+        light_gate_max_lines: {
+          type: "integer",
+          minimum: 0,
+          maximum: 100000,
+          description: `a wave whose merged diff changes at most this many lines, or only tests/docs, gets a light gate: the verify lane alone (default ${LIGHT_GATE_MAX_LINES}; 0 = always the full gate)`,
+        },
         executor: { type: "string", enum: EXECUTORS, description: "default claude" },
         attester: { type: "string", enum: ATTESTERS, description: "default codex; must be a different vendor than the executor" },
         attester_effort: { type: "string", description: "companion --effort for the attester (default xhigh; per CLI: codex none..xhigh, muse none..ultra, grok low..xhigh, claude low..max)" },
@@ -667,6 +693,7 @@ export function registerImplTools(tools, H) {
       const waveCap = cap(params.wave_cap, "wave_cap", DEFAULTS.wave_cap, 1, 50);
       const laneIterCap = cap(params.lane_iter_cap, "lane_iter_cap", DEFAULTS.lane_iter_cap, 1, 20);
       const maxLanes = cap(params.max_lanes, "max_lanes", DEFAULTS.max_lanes, 1, 8);
+      const lightGateMax = cap(params.light_gate_max_lines, "light_gate_max_lines", LIGHT_GATE_MAX_LINES, 0, 100000);
       const executor = params.executor ?? DEFAULTS.executor;
       const attester = params.attester ?? DEFAULTS.attester;
       if (!EXECUTORS.includes(executor)) throw new ToolError(`executor must be one of ${EXECUTORS.join("|")}`);
@@ -687,7 +714,7 @@ export function registerImplTools(tools, H) {
           if (g.lens !== undefined) H.requireString(g.lens, `gate_lanes lens for ${g.lane}`, { max: 300 });
           if (g.effort !== undefined && effortError(g.lane, g.effort)) throw new ToolError(`gate_lanes: ${effortError(g.lane, g.effort)}`);
           if (g.timeout_sec !== undefined) H.requireInt(g.timeout_sec, `gate_lanes timeout_sec for ${g.lane}`, { min: 60 });
-          return { lane: g.lane, role: g.role, ...(g.lens ? { lens: g.lens } : {}), ...(g.effort ? { effort: g.effort } : {}), ...(g.timeout_sec ? { timeout_sec: g.timeout_sec } : {}) };
+          return { lane: g.lane, role: g.role, ...(g.lens ? { lens: g.lens } : {}), ...(g.effort ? { effort: g.effort } : {}), ...(g.timeout_sec ? { timeout_sec: g.timeout_sec } : {}), ...(g.backup ? { backup: g.backup } : {}) };
         });
         if (!gateLanes.some((g) => g.role !== "attack") || !gateLanes.some((g) => g.role === "attack"))
           throw new ToolError("gate_lanes needs >=1 voting lane (verify/discover) and >=1 attack lane");
@@ -827,6 +854,8 @@ export function registerImplTools(tools, H) {
           wave_cap: waveCap,
           lane_iter_cap: laneIterCap,
           max_lanes: maxLanes,
+          light_gate_max_lines: lightGateMax,
+          plan_defects: [],
           executor,
           attester,
           attester_effort: attesterEffort ?? null,
@@ -991,6 +1020,15 @@ export function registerImplTools(tools, H) {
         }
       }
       const picked = [];
+      // two lanes on the same declared file would conflict at merge whatever Jev scored
+      for (const r of rows) r.paths = declaredPaths(r.task.step_text);
+      const pathClash = (r) => {
+        for (const p of picked) {
+          const shared = r.paths.filter((x) => p.paths.includes(x));
+          if (shared.length) return { with: p, shared };
+        }
+        return null;
+      };
       for (const r of rows.filter((x) => !x.outcome && x.ready >= READY_MIN).sort((a, b) => b.ready - a.ready || a.i - b.i)) {
         if (picked.length >= s.max_lanes) {
           r.outcome = "deferred_cap";
@@ -998,15 +1036,29 @@ export function registerImplTools(tools, H) {
           continue;
         }
         const clash = picked.find((p) => sc.conflict[pairKey(p.i, r.i)] >= CONFLICT_MIN);
+        const overlap = clash ? null : pathClash(r);
         if (clash) {
           r.outcome = "deferred_conflict";
           r.reason = `conflicts with ${clash.task.id} (${sc.conflict[pairKey(clash.i, r.i)]} >= ${CONFLICT_MIN})`;
+        } else if (overlap) {
+          r.outcome = "deferred_conflict";
+          r.reason = `declares the same file(s) as ${overlap.with.task.id}: ${overlap.shared.join(", ")}`;
         } else {
           r.outcome = "picked";
           r.reason = `ready ${r.ready} >= ${READY_MIN}`;
           picked.push(r);
         }
       }
+      // near-threshold fill: room left in the wave, and the candidate clearly stays out of the picked lanes' way
+      if (picked.length)
+        for (const r of rows.filter((x) => !x.outcome && x.ready >= READY_NEAR && x.ready < READY_MIN).sort((a, b) => b.ready - a.ready || a.i - b.i)) {
+          if (picked.length >= s.max_lanes) break;
+          const worst = Math.max(...picked.map((p) => sc.conflict[pairKey(p.i, r.i)] ?? 1));
+          if (worst >= NEAR_CONFLICT_MAX || pathClash(r)) continue;
+          r.outcome = "picked_near";
+          r.reason = `ready ${r.ready} just under ${READY_MIN}, conflict with the picked tasks <= ${worst} and no shared declared files: filled the wave`;
+          picked.push(r);
+        }
       for (const r of rows) if (!r.outcome) {
         r.outcome = "not_ready";
         r.reason = `ready ${r.ready} < ${READY_MIN}`;
@@ -1326,7 +1378,20 @@ export function registerImplTools(tools, H) {
       lane.iterations += 1;
       lane.last_head_sha = r.head_sha;
       lane.last_check_output = lane.out_dir;
-      if (Array.isArray(r.base_checks) && !lane.base_checks) lane.base_checks = r.base_checks.map((c) => ({ ac: c.ac ?? null, cmd: c.cmd, exit: c.exit }));
+      if (Array.isArray(r.base_checks) && !lane.base_checks) {
+        lane.base_checks = r.base_checks.map((c) => ({ ac: c.ac ?? null, cmd: c.cmd, exit: c.exit }));
+        // An AC check that passes on the run's ORIGINAL base passes without the feature: it does not test
+        // the AC (a plan defect). On a later wave's base it may pass because an earlier wave delivered it.
+        // Recorded as residue for spec-flow to carry back to /spec-ralplan; the run keeps going.
+        if (lane.start_from === s.base_sha) {
+          s.plan_defects ??= [];
+          for (const c of lane.base_checks.filter((x) => x.ac && x.exit === 0)) {
+            if (s.plan_defects.some((d) => d.ac === c.ac)) continue;
+            s.plan_defects.push({ ac: c.ac, cmd: c.cmd, lane: lane.id, task_id: lane.task_id, base_sha: s.base_sha, found_at: H.nowIso() });
+            H.pushEvent(s, `plan defect: ${c.ac}'s check \`${c.cmd}\` passed on the run's base before any change — it does not test the AC`);
+          }
+        }
+      }
       lane.facts = {
         iter: r.iter,
         check_inputs_modified: r.check_inputs_modified ?? [],
@@ -1730,6 +1795,41 @@ export function registerImplTools(tools, H) {
 
   const gateLiveFixed = (f, snapshot, cycle) => f.attestations.some((a) => !a.superseded && a.stance === "FIXED" && a.snapshot === snapshot && a.cycle === cycle);
 
+  // Light or full gate for this wave. Full whenever there is anything to settle beyond the diff
+  // itself (carried findings, conflicts, protected files) or the diff cannot be measured.
+  function gateScope(s, wave, gs, head) {
+    const full = (why) => ({ scope: "full", why, sat_out: [] });
+    if (!s.light_gate_max_lines) return full("light gate disabled (light_gate_max_lines 0)");
+    const gateLanes = s.gate_lanes ?? GATE_LANES;
+    const keep = gateLanes.find((g) => g.role === "verify");
+    if (!keep) return full("no verify lane to keep");
+    const pending = s.tasks.some((t) => t.source === "gate-finding" && t.status === "done" && t.finding_id && !gs.findings.find((f) => f.id === t.finding_id && gateLiveFixed(f, head, gs.cycle)));
+    if (pending) return full("carried findings to re-check");
+    if (wave.merge.conflicts.length) return full("the merge had conflicts");
+    const ns = git(s.repo, ["diff", "--numstat", wave.base_sha, head], { allowFail: true });
+    if (ns === null) return full("diff unavailable");
+    const files = [];
+    let lines = 0;
+    for (const row of ns.split("\n").filter(Boolean)) {
+      const [a, d, ...rest] = row.split("\t");
+      const file = rest.join("\t");
+      files.push(file);
+      lines += a === "-" || d === "-" ? s.light_gate_max_lines + 1 : Number(a) + Number(d); // binary: never light
+    }
+    if (!files.length) return full("empty diff");
+    const prot = (s.protected_paths ?? []).map(globToRe);
+    if (files.some((f) => prot.some((re) => re.test(f)))) return full("protected files changed");
+    const testsDocsOnly = files.every((f) => integrity.isTestPath(f) || DOC_PATH_RE.test(f));
+    if (!testsDocsOnly && lines > s.light_gate_max_lines) return full(`${lines} changed lines > ${s.light_gate_max_lines}`);
+    return {
+      scope: "light",
+      why: testsDocsOnly ? `tests/docs only (${files.length} file(s), ${lines} lines)` : `${lines} changed lines <= ${s.light_gate_max_lines}`,
+      lines,
+      files: files.length,
+      sat_out: gateLanes.filter((g) => g.lane !== keep.lane).map((g) => g.lane),
+    };
+  }
+
   tools.open_wave_gate = {
     description:
       "Open this wave's gate cycle on the run's single persistent combo gate run (consensus rule; default lanes codex verify, muse discover, grok attack (override: gate_lanes at create); snapshot = merged head). Idempotent and crash-safe: an unset gate_run_id adopts an open gate tracker for this run instead of creating a second one; the cycle is advanced at most once per wave. Returns carried_findings — gate-finding tasks done earlier whose finding has no FIXED attestation on the current snapshot: the skill must adjudicate them ADOPTED with cycle_fixed=<cycle> and get them attested by a lane other than the reporter.",
@@ -1751,14 +1851,24 @@ export function registerImplTools(tools, H) {
             return f && !gateLiveFixed(f, snapshot, gs.cycle) ? [{ finding_id: f.id, task_id: t.id, title: t.title }] : [];
           });
         // the vendored companion for each gate lane: the skill must use exactly these paths
-        const lanes = (s.gate_lanes ?? GATE_LANES).map((g) => ({
+        const satOut = new Set(wave.gate_scope?.sat_out ?? []);
+        const lanes = (s.gate_lanes ?? GATE_LANES).filter((g) => !satOut.has(g.lane)).map((g) => ({
           lane: g.lane,
           role: g.role,
           companion: H.resolveCompanion(H.laneBase(g.lane)),
           ...(g.effort ? { effort: g.effort } : {}),
           prompt_skeleton: reviewSkeleton({ stage: "gate", role: g.role, lens: g.lens, lane: g.lane }),
         }));
-        return { gate_run_id: s.gate_run_id, cycle: gs.cycle, snapshot, merge_worktree: sr(s, "worktrees", "_merge"), gate_lanes: lanes, carried_findings: carried, ...extra };
+        return {
+          gate_run_id: s.gate_run_id,
+          cycle: gs.cycle,
+          snapshot,
+          merge_worktree: sr(s, "worktrees", "_merge"),
+          gate_scope: wave.gate_scope ?? { scope: "full" },
+          gate_lanes: lanes,
+          carried_findings: carried,
+          ...extra,
+        };
       };
       if (wave.gate_cycle && s.gate_run_id) return view(H.loadRun(s.gate_run_id), { note: "gate cycle already open for this wave", idempotent: true });
 
@@ -1788,6 +1898,9 @@ export function registerImplTools(tools, H) {
             snapshot: head,
             skeleton_stage: "gate",
             require_skeleton: true,
+            // one cycle per wave over a different diff each time: the convergence and confirmation-cycle rules do not apply
+            convergence_check: false,
+            gate_for: s.run_id,
           });
           s.gate_run_id = res.run_id;
           how = "created";
@@ -1804,7 +1917,15 @@ export function registerImplTools(tools, H) {
       if (gs.cycle !== expected) throw new ToolError(`gate run is at cycle ${gs.cycle} but wave ${wave.n} expects cycle ${expected}`);
       wave.gate_cycle = expected;
       wave.gate_snapshot = head;
-      H.pushEvent(s, `wave ${wave.n} gate cycle ${expected} ${how}`);
+      // scale the gate to the diff: a small or test/doc-only wave gets the verify lane alone
+      const scope = gateScope(s, wave, gs, head);
+      if (scope.scope === "light") {
+        for (const name of scope.sat_out) H.sitOutLane(gs, name, `sat out: light gate (${scope.why})`);
+        H.pushEvent(gs, `wave ${wave.n}: light gate (${scope.why}); sitting out ${scope.sat_out.join(", ")}`);
+        H.saveRun(gs);
+      }
+      wave.gate_scope = scope;
+      H.pushEvent(s, `wave ${wave.n} gate cycle ${expected} ${how} (${scope.scope} gate${scope.why ? `: ${scope.why}` : ""})`);
       H.saveRun(s);
       return view(gs, { how, note: "land carried_findings first; then per gate lane write its prompt from prompt_skeleton (fill every {{PLACEHOLDER}}) and assign_task with cwd=<merge_worktree> (the tracker builds the tuned companion command); spec-ralplan's combo steps 1-3; then gate_status and record_wave_gate (pass finding_checks for findings with a reproducing command)" });
     },
@@ -1939,6 +2060,7 @@ export function registerImplTools(tools, H) {
         integration_branch: s.integration_branch,
         integration_head: git(s.repo, ["rev-parse", "--verify", "-q", `refs/heads/${s.integration_branch}`], { allowFail: true }),
         gate_run_id: s.gate_run_id,
+        plan_defects: s.plan_defects ?? [],
         tasks: s.tasks.map((t) => ({ id: t.id, title: t.title, status: t.status, source: t.source, attest_only: t.attest_only, last_branch: t.last_branch ?? null })),
         lanes: s.lanes.map((l) => ({
           id: l.id,
@@ -2017,6 +2139,15 @@ export function registerImplTools(tools, H) {
     for (const t of open) md.push(`- ${t.id} [${t.status}] ${t.title} — ${t.history.length ? t.history[t.history.length - 1].note : "never attempted"}`);
     const passedOnBase = s.lanes.flatMap((l) => (l.base_checks ?? []).filter((c) => c.exit === 0).map((c) => `- ${l.id} (${l.task_id}): ${c.ac ?? "check"} \`${c.cmd}\` passed before the change`));
     if (passedOnBase.length) md.push("", "## Checks that passed before the change (they prove nothing by themselves)", "", ...passedOnBase);
+    if ((s.plan_defects ?? []).length)
+      md.push(
+        "",
+        "## Plan defects (residue for /spec-ralplan)",
+        "",
+        "These AC checks passed on the run's base, before any lane changed anything, so they do not test their AC. Strengthen them in the plan:",
+        "",
+        ...s.plan_defects.map((d) => `- ${d.ac}: \`${d.cmd}\` (seen by ${d.lane}, ${d.task_id})`),
+      );
     const testEdits = s.lanes.flatMap((l) => {
       const t = l.facts?.test_files_changed;
       return t && (t.modified.length || t.deleted.length) ? [`- ${l.id} (${l.task_id}): modified ${t.modified.join(", ") || "-"}; deleted ${t.deleted.join(", ") || "-"}`] : [];
@@ -2080,7 +2211,7 @@ export function registerImplTools(tools, H) {
       for (const l of s.lanes) if (l.status === "running" || l.status === "checking" || l.status === "attesting") l.status = "interrupted";
       if (s.gate_run_id) {
         try {
-          await tools.close_run.run({ run_id: s.gate_run_id, force: true });
+          await tools.close_run.run({ run_id: s.gate_run_id, force: true, reason: `implementation run ${s.run_id} closed: ${params.outcome}${params.reason ? ` (${params.reason})` : ""}` });
         } catch (err) {
           if (!/is closed/.test(err.message)) H.pushEvent(s, `gate run close failed: ${err.message}`);
         }
@@ -2102,6 +2233,7 @@ export function registerImplTools(tools, H) {
         head_sha: s.final_head,
         killed,
         unresolved: s.tasks.filter((t) => t.status !== "done" && t.status !== "skipped").map((t) => `${t.id} [${t.status}] ${t.title}`),
+        plan_defects: s.plan_defects ?? [],
         note: "nothing was pushed; the result is the local integration branch",
       };
     },

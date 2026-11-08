@@ -135,7 +135,7 @@ check "gate HELD: PARTIAL fix" 'fix PARTIAL per muse' "$(rt gate_status "{\"run_
 rt attest "{\"run_id\":\"$RID\",\"lane\":\"muse\",\"attestations\":[{\"finding_id\":\"F-001\",\"stance\":\"FIXED\",\"evidence\":\"follow-up landed\"}],\"force\":true}" >/dev/null
 # claude attests F-002 on a STALE snapshot -> gate warns; then re-attests on the right one
 rt attest "{\"run_id\":\"$RID\",\"lane\":\"claude\",\"attestations\":[{\"finding_id\":\"F-002\",\"stance\":\"FIXED\",\"snapshot\":\"old999\"}]}" >/dev/null
-check "snapshot mismatch warning" 'attested on old999, cycle 2 snapshot is abc123' "$(rt gate_status "{\"run_id\":\"$RID\"}")"
+check "stale-revision warning for a MAJOR fixed this cycle" 'F-002(FIXED on old999, gated revision is abc123)' "$(rt gate_status "{\"run_id\":\"$RID\"}")"
 rt attest "{\"run_id\":\"$RID\",\"lane\":\"claude\",\"attestations\":[{\"finding_id\":\"F-002\",\"stance\":\"FIXED\"}],\"force\":true}" >/dev/null
 check "attestation defaults to cycle snapshot" 'abc123' "$(rt get_run "{\"run_id\":\"$RID\"}" | jq -r '.findings[1].attestations[-1].snapshot')"
 # voting lanes must be final in c2: record returns for all five
@@ -189,6 +189,34 @@ if [[ -r "$LEGACY" ]]; then
 else
   print "SKIP: legacy tracker not readable at $LEGACY"
 fi
+
+print "== attest tool closes the lane's in-flight attest task once it covers every finding =="
+ARID=$(rt create_run '{"name":"slot","lanes":["claude","muse","grok"],"base_dir":"/tmp/rt-v13/p3"}' | jq -r .run_id)
+mkdir -p $T/p3; print "attest prompt" > $T/p3/grok.md
+rt ledger_add "{\"run_id\":\"$ARID\",\"severity\":\"MAJOR\",\"description\":\"a\",\"lane\":\"claude\"}" >/dev/null # F-001
+rt ledger_add "{\"run_id\":\"$ARID\",\"severity\":\"MINOR\",\"description\":\"b\",\"lane\":\"muse\"}" >/dev/null   # F-002
+AT() { rt attest "{\"run_id\":\"$ARID\",\"lane\":\"grok\",\"attestations\":$1}"; }
+TASK() { rt assign_task "{\"run_id\":\"$ARID\",\"lane\":\"grok\",\"prompt_file\":\"/tmp/rt-v13/p3/grok.md\",\"kind\":\"attest\",\"finding_ids\":$1}"; }
+check "attest task assigned" 'ATTEST F-NNN' "$(TASK '["F-001","F-002"]')"
+OUT=$(AT '[{"finding_id":"F-001","stance":"CONFIRM","evidence":"repro"}]')
+check "partial coverage keeps the task open, lists what is left" '"remaining":["F-002"]' "$(print -r -- "$OUT" | jq -c .attest_task_open)"
+OUT=$(TASK '["F-002"]')
+check "a second attest task runs alongside, with its own id" '"task_id": "A-002"' "$OUT"
+print "ATTEST F-002: CANNOT-VERIFY — no access" > $(print -r -- "$OUT" | jq -r .output_file)
+check "with two open, record_result needs task_id" 'pass task_id' "$(rt record_result "{\"run_id\":\"$ARID\",\"lane\":\"grok\",\"kind\":\"attest\"}")"
+REC=$(rt record_result "{\"run_id\":\"$ARID\",\"lane\":\"grok\",\"kind\":\"attest\",\"task_id\":\"A-002\"}" | jq -c '{applied,also_closed}')
+check "recording A-002 by id applies its attestation" '"F-002:CANNOT-VERIFY"' "$REC"
+check "…and closes A-001 too: its findings are now all attested this cycle" '"also_closed":["A-001"]' "$(rt get_run "{\"run_id\":\"$ARID\"}" >/dev/null; print -r -- "$REC")"
+check "nothing left in flight" 'null' "$(rt status "{\"run_id\":\"$ARID\"}" | jq -c '.lanes.grok.aux_in_flight')"
+check "closed task kept as a result, not abandoned" '{"closed_by":"attest","abandoned":null,"applied":["F-001:CONFIRM","F-002:CANNOT-VERIFY"]}' "$(rt get_run "{\"run_id\":\"$ARID\"}" | jq -c '.lanes.grok.aux_results[-1] | {closed_by,abandoned,applied}')"
+check "next attest task needs no force (the bug)" 'ATTEST F-NNN' "$(TASK '["F-001"]')"
+checknot "no forced re-assignment logged" 're-assigned by force' "$(rt get_run "{\"run_id\":\"$ARID\"}" | jq -r '.events[].what')"
+OUT=$(AT '[{"finding_id":"F-001","stance":"REFUTE","evidence":"guarded at line 40"}]')
+check "force needed to replace this cycle's attestation" 'already attested' "$OUT"
+OUT=$(rt attest "{\"run_id\":\"$ARID\",\"lane\":\"grok\",\"attestations\":[{\"finding_id\":\"F-001\",\"stance\":\"REFUTE\",\"evidence\":\"guarded at line 40\"}],\"force\":true}")
+check "forced replacement counts as coverage (latest stance)" '["F-001:REFUTE"]' "$(print -r -- "$OUT" | jq -c .attest_task_closed)"
+check "record_result after closure explains why" 'already closed by the attest tool' "$(rt record_result "{\"run_id\":\"$ARID\",\"lane\":\"grok\",\"kind\":\"attest\"}")"
+check "attest without a task in flight reports nothing extra" 'null null' "$(rt attest "{\"run_id\":\"$ARID\",\"lane\":\"claude\",\"attestations\":[{\"finding_id\":\"F-002\",\"stance\":\"CONFIRM\"}]}" | jq -r '"\(.attest_task_closed) \(.attest_task_open)"')"
 
 print "== stderr must be clean =="
 check "no server stderr" '0' "$(grep -vc '^$' $T/stderr.log 2>/dev/null || echo 0)"

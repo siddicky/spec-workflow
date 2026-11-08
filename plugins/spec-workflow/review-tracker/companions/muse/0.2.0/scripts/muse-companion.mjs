@@ -8,6 +8,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { idleHeartbeat, parseIdleSeconds } from "../../../_shared/idle-heartbeat.mjs";
 import { sandboxedSpawn } from "../../../_shared/read-only-sandbox.mjs";
 
 const MUSE_BIN = process.env.MUSE_BIN || "muse";
@@ -16,6 +17,7 @@ const DEFAULT_MODEL = process.env.MUSE_COMPANION_MODEL ?? "muse-wonder-1.0";
 const EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"];
 const SCOPES = ["auto", "working-tree", "branch"];
 const DEFAULT_TIMEOUT_SEC = 1800;
+let IDLE_TIMEOUT_SEC = 0; // --idle-timeout-sec (0 = off)
 const STATE_DIR =
   process.env.MUSE_PLUGIN_STATE_DIR ||
   path.join(os.homedir(), ".local", "state", "muse-zcode-plugin");
@@ -27,12 +29,12 @@ function usage() {
     "",
     "Subcommands:",
     "  review [--wait|--background] [--base <ref>] [--scope auto|working-tree|branch]",
-    "         [--model <id>] [--effort <level>] [--timeout-sec <n>]",
+    "         [--model <id>] [--effort <level>] [--timeout-sec <n>] [--idle-timeout-sec <n>]",
     "      Review local git state (working tree or vs a base ref). No focus text.",
     "  adversarial-review [--wait|--background] [--base <ref>] [--scope ...] [focus ...]",
     "      Same target selection as review, with adversarial framing and focus text.",
     "  task [--read-only] [--resume-last|--fresh] [--model <id>] [--effort <level>]",
-    "       [--timeout-sec <n>] <prompt text>",
+    "       [--timeout-sec <n>] [--idle-timeout-sec <n>] <prompt text>",
     "      Forward a delegated prompt to a fresh headless Muse run.",
     "",
     "Accepted no-ops (execution is controlled ZCode-side): --wait, --background.",
@@ -89,6 +91,9 @@ function parseArgs(argv, { allowTaskFlags }) {
         opts.effort = takeVal(a);
         if (!EFFORTS.includes(opts.effort))
           die(`--effort must be one of ${EFFORTS.join("|")}`);
+        break;
+      case "--idle-timeout-sec":
+        IDLE_TIMEOUT_SEC = parseIdleSeconds(takeVal(a), die);
         break;
       case "--timeout-sec": {
         const v = Number(takeVal(a));
@@ -239,19 +244,37 @@ function runMuse({ prompt, model, effort, readOnly, sessionId, timeoutSec }) {
     let stdout = "";
     let stderr = "";
     let timedOut = false;
-    const timer = setTimeout(() => {
+    // SIGTERM, then SIGKILL and release the pipes: a grandchild (a tool shell) that inherited them
+    // would otherwise hold 'close' open until it exits on its own
+    const stop = () => {
       timedOut = true;
       child.kill("SIGTERM");
-    }, timeoutSec * 1000);
-    child.stdout.on("data", (d) => (stdout += d));
-    child.stderr.on("data", (d) => (stderr += d));
+      setTimeout(() => {
+        try { child.kill("SIGKILL"); } catch {}
+        child.stdout.destroy();
+        child.stderr.destroy();
+      }, 2000).unref();
+    };
+    const timer = setTimeout(stop, timeoutSec * 1000);
+    const idle = idleHeartbeat(IDLE_TIMEOUT_SEC, "muse-companion", stop);
+    idle.arm();
+    child.stdout.on("data", (d) => {
+      stdout += d;
+      idle.arm();
+    });
+    child.stderr.on("data", (d) => {
+      stderr += d;
+      idle.arm();
+    });
     child.on("error", (err) => {
       clearTimeout(timer);
+      idle.clear();
       try { fs.rmSync(dir, { recursive: true, force: true }); } catch {}
       reject(err);
     });
     child.on("close", (code, signal) => {
       clearTimeout(timer);
+      idle.clear();
       try { fs.rmSync(dir, { recursive: true, force: true }); } catch {}
       resolve({ code, signal, stdout, stderr, timedOut });
     });

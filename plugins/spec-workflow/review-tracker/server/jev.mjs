@@ -368,7 +368,7 @@ export async function scoreRouting(state) {
 // Answers are driven by markers in the text so tests control them:
 //   evidence: [rel:supports|contradicts|says_nothing] [fix:resolved|persists|unclear] [concrete] [trigger]
 //   findings: [same:X] in both descriptions -> level 2; [near:X] in both -> level 1
-//   routing: [notready] -> ready 0.1 (default 0.9); [done] -> done 0.9 (default 0.1);
+//   routing: [notready] -> ready 0.1, [near] -> ready 0.45 (default 0.9); [done] -> done 0.9 (default 0.1);
 //            [conflict:T-n] in candidate i naming candidate j's task id (or the reverse) -> conflict 0.9
 //   test integrity (jev-integrity.mjs; recognised by question id): in the hunks / test body:
 //            [weakened] -> less_specific 0.9, [unclear] -> less_specific 0.5, [removed] -> removed_unreplaced 0.9,
@@ -398,7 +398,7 @@ function makeFakeClient() {
         if (state.candidates) {
           const text = (i) => JSON.stringify(state.candidates[i]);
           let m;
-          if ((m = name.match(/^ready_(\d+)$/))) answers[name] = { type: "noul", noul: text(m[1]).includes("[notready]") ? 0.1 : 0.9 };
+          if ((m = name.match(/^ready_(\d+)$/))) answers[name] = { type: "noul", noul: text(m[1]).includes("[notready]") ? 0.1 : text(m[1]).includes("[near]") ? 0.45 : 0.9 };
           else if ((m = name.match(/^done_(\d+)$/))) answers[name] = { type: "noul", noul: text(m[1]).includes("[done]") ? 0.9 : 0.1 };
           else if ((m = name.match(/^conflict_(\d+)_(\d+)$/))) {
             const [i, j] = [m[1], m[2]];

@@ -8,6 +8,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { idleHeartbeat, parseIdleSeconds } from "../../../_shared/idle-heartbeat.mjs";
 
 const CLAUDE_BIN = process.env.CLAUDE_BIN || "claude";
 // Reviews run on the owner's chosen model unless a caller passes --model. CLAUDE_COMPANION_MODEL overrides; set it to "" for the CLI's own default.
@@ -19,6 +20,7 @@ const SCOPES = ["auto", "working-tree", "branch"];
 // even if a permission config would otherwise allow them.
 const READ_ONLY_DISALLOWED_TOOLS = ["Edit", "Write", "NotebookEdit"];
 const DEFAULT_TIMEOUT_SEC = 1800;
+let IDLE_TIMEOUT_SEC = 0; // --idle-timeout-sec (0 = off)
 const KILL_GRACE_MS = 5000;
 const STATE_DIR =
   process.env.CLAUDE_PLUGIN_STATE_DIR ||
@@ -30,12 +32,12 @@ function usage() {
     "",
     "Subcommands:",
     "  review [--wait|--background] [--base <ref>] [--scope auto|working-tree|branch]",
-    "         [--model <id>] [--effort low|medium|high|xhigh|max] [--timeout-sec <n>]",
+    "         [--model <id>] [--effort low|medium|high|xhigh|max] [--timeout-sec <n>] [--idle-timeout-sec <n>]",
     "      Review local git state (working tree or vs a base ref). No focus text.",
     "  adversarial-review [--wait|--background] [--base <ref>] [--scope ...] [focus ...]",
     "      Same target selection as review, with adversarial framing and focus text.",
     "  task [--read-only|--full-access] [--resume-last|--fresh] [--model <id>] [--effort <level>]",
-    "       [--disallowed-tools <csv>] [--mcp-config <file>] [--strict-mcp-config] [--timeout-sec <n>] <prompt text>",
+    "       [--disallowed-tools <csv>] [--mcp-config <file>] [--strict-mcp-config] [--timeout-sec <n>] [--idle-timeout-sec <n>] <prompt text>",
     "      Forward a delegated prompt to a fresh headless Claude run.",
     "",
     "Accepted no-ops (execution is controlled ZCode-side): --wait, --background.",
@@ -125,6 +127,9 @@ function parseArgs(argv, { allowTaskFlags }) {
         opts.effort = takeVal(a);
         if (!EFFORTS.includes(opts.effort))
           die(`--effort must be one of ${EFFORTS.join("|")}`);
+        break;
+      case "--idle-timeout-sec":
+        IDLE_TIMEOUT_SEC = parseIdleSeconds(takeVal(a), die);
         break;
       case "--timeout-sec": {
         const v = Number(takeVal(a));
@@ -362,6 +367,14 @@ function runClaude({ prompt, model, effort, readOnly, fullAccess, disallowedTool
       killGroup("SIGTERM");
       killTimer = setTimeout(() => killGroup("SIGKILL"), KILL_GRACE_MS);
     }, timeoutSec * 1000);
+    const idle = idleHeartbeat(IDLE_TIMEOUT_SEC, "claude-companion", () => {
+      timedOut = true;
+      shutdownStarted = true;
+      killGroup("SIGTERM");
+      if (killTimer) clearTimeout(killTimer);
+      killTimer = setTimeout(() => killGroup("SIGKILL"), KILL_GRACE_MS);
+    });
+    idle.arm();
     // detached puts the CLI in its own process group, so an external kill of
     // the companion (Ctrl-C, task cancel) must forward to that group or the
     // CLI keeps running — possibly write-capable — with no timeout at all.
@@ -378,11 +391,18 @@ function runClaude({ prompt, model, effort, readOnly, fullAccess, disallowedTool
     }
     const clearTimers = () => {
       clearTimeout(timer);
+      idle.clear();
       if (killTimer) clearTimeout(killTimer);
       for (const [sig, handler] of signalHandlers) process.removeListener(sig, handler);
     };
-    child.stdout.on("data", (d) => (stdout += d));
-    child.stderr.on("data", (d) => (stderr += d));
+    child.stdout.on("data", (d) => {
+      stdout += d;
+      idle.arm();
+    });
+    child.stderr.on("data", (d) => {
+      stderr += d;
+      idle.arm();
+    });
     child.on("error", (err) => {
       clearTimers();
       reject(err);

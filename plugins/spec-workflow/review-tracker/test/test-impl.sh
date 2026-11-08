@@ -75,7 +75,7 @@ waveinfo() { rt impl_status "{\"run_id\":\"$1\"}"; }
 
 print "== identity =="
 INIT=$( ( printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"t","version":"0"}}}'; sleep 0.2; printf '%s\n' '{"jsonrpc":"2.0","id":2,"method":"tools/list"}'; sleep 0.3 ) | "$NODE" $T/srv/review-tracker.mjs 2>>$T/stderr.log | jq -c 'if .id==1 then .result.serverInfo.version else ([.result.tools[].name]|map(select(test("^(create_impl_run|route_wave|assign_lane_iteration|record_lane_iteration|assign_lane_attest|record_lane_attest|assign_wave_merge|record_wave_merge|open_wave_gate|record_wave_gate|close_impl_run|impl_status|reset_lane)$")))|length) end' | tr '\n' ' ')
-check "version 1.8.0 and all 13 impl tools listed" '"1.8.0" 13' "$INIT"
+check "version 1.9.0 and all 13 impl tools listed" '"1.9.0" 13' "$INIT"
 
 print "== create_impl_run refusals leave nothing behind (AC-1) =="
 R1=$T/r1; mkrepo $R1; BEFORE=$(runs)
@@ -364,7 +364,7 @@ check "open_wave_gate adopts the open gate tracker" '"how": "adopted"' "$G"
 check "…the same gate run id" "$GH" "$G"
 check "…exactly one gate run exists for this impl run" "1" "$(rt list_runs '{}' | jq "[.runs[]|select(.name==\"spec-ralph-gate-$RH\")]|length")"
 rt close_impl_run "{\"run_id\":\"$RH\",\"outcome\":\"aborted\"}" >/dev/null
-check "closing the impl run closes its gate run" "closed" "$(rt list_runs '{}' | jq -r ".runs[]|select(.run_id==\"$GH\")|.status")"
+check "closing the impl run closes its gate run" "closed" "$(rt list_runs '{"include_hidden":true}' | jq -r ".runs[]|select(.run_id==\"$GH\")|.status")"
 check "report.md written on close" "yes" "$([[ -f $T/rh/.spec-ralph/report.md ]] && echo yes || echo no)"
 
 print "== two-wave gate: wave 1 ADOPTs a MAJOR, wave 2 lands it, gate OPEN, complete (AC-7, AC-8) =="
@@ -391,7 +391,7 @@ G=$(rt open_wave_gate "{\"run_id\":\"$RG\"}"); GG=$(print -r -- "$G" | jq -r .ga
 check "wave 1 gate opens with nothing carried" '"carried_findings": []' "$G"
 gate_cycle $GG 1
 rt ledger_add "{\"run_id\":\"$GG\",\"severity\":\"MAJOR\",\"description\":\"docs.md contradicts add.py\",\"ref\":\"docs.md:3\",\"fix\":\"align the docs\",\"lane\":\"codex\"}" >/dev/null
-rt adjudicate "{\"run_id\":\"$GG\",\"finding_id\":\"F-001\",\"disposition\":\"ADOPTED\"}" >/dev/null
+rt adjudicate "{\"run_id\":\"$GG\",\"finding_id\":\"F-001\",\"disposition\":\"ADOPTED\",\"evidence\":\"docs.md:3 contradicts add.py\"}" >/dev/null
 OUT=$(rt record_wave_gate "{\"run_id\":\"$RG\"}")
 check "wave 1 gate is HELD with an ADOPTED MAJOR" '"gate": "HELD"' "$OUT"
 check "…the finding becomes a gate-finding task" '"new_tasks": [' "$OUT"
@@ -441,7 +441,7 @@ check "nothing mutates a closed run" 'is closed' "$(rt route_wave "{\"run_id\":\
 print "== returned task re-routed in a later wave: new lane from last_branch (F-018) and conflict lane (F-013) =="
 # main run: wave 1 gate lanes, then wave 2
 gate_cycle $GR 1
-rt adjudicate "{\"run_id\":\"$GR\",\"finding_id\":\"F-001\",\"disposition\":\"ADOPTED\"}" >/dev/null 2>&1
+rt adjudicate "{\"run_id\":\"$GR\",\"finding_id\":\"F-001\",\"disposition\":\"ADOPTED\",\"evidence\":\"docs.md:3 contradicts add.py\"}" >/dev/null 2>&1
 OUT=$(rt record_wave_gate "{\"run_id\":\"$RID\"}")
 check "main run wave 1 gate recorded" '"cycle": 1' "$OUT"
 check "close complete refused while a check fails" 'failing checks' "$(rt close_impl_run "{\"run_id\":\"$RID\",\"outcome\":\"complete\"}")"
@@ -674,7 +674,7 @@ check "a filled skeleton is accepted; cwd + the lane's effort are in the generat
 check "…with the gate lane's effort" 'task --read-only --effort xhigh' "$OUT"
 rt record_result "{\"run_id\":\"$GR8\",\"lane\":\"codex\",\"dead\":true}" >/dev/null 2>&1
 rt ledger_add "{\"run_id\":\"$GR8\",\"severity\":\"MAJOR\",\"description\":\"docs.md is missing\",\"ref\":\"docs.md\",\"fix\":\"write docs.md\",\"lane\":\"codex\"}" >/dev/null
-rt adjudicate "{\"run_id\":\"$GR8\",\"finding_id\":\"F-001\",\"disposition\":\"ADOPTED\"}" >/dev/null
+rt adjudicate "{\"run_id\":\"$GR8\",\"finding_id\":\"F-001\",\"disposition\":\"ADOPTED\",\"evidence\":\"docs.md:3 contradicts add.py\"}" >/dev/null
 check "finding_checks: a bad finding id is refused" 'is not a finding id' "$(rt record_wave_gate "{\"run_id\":\"$R8\",\"finding_checks\":{\"X-1\":\"test -f docs.md\"}}")"
 check "finding_checks: a command that does not resolve is refused" 'does not resolve' "$(rt record_wave_gate "{\"run_id\":\"$R8\",\"finding_checks\":{\"F-001\":\"no-such-prog-xyz docs.md\"}}")"
 OUT=$(rt record_wave_gate "{\"run_id\":\"$R8\",\"finding_checks\":{\"F-001\":\"test -f docs.md\"}}")

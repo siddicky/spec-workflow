@@ -95,7 +95,7 @@ import { registerImplTools } from "./impl.mjs";
 import { reviewSkeleton, skeletonProblems, effortError } from "./prompts.mjs";
 
 const SERVER_NAME = "review-tracker";
-const SERVER_VERSION = "1.8.0";
+const SERVER_VERSION = "1.9.0";
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 // Where the run index (+ its lock/quarantine files) lives. Default: beside this file (legacy install,
 // tests). Packaged as a plugin the install dir is replaced on update, so the launcher points
@@ -131,6 +131,11 @@ const HEX32 = /^[0-9a-f]{32}$/;
 const WALL_KINDS = ["no_matching_tool", "tool_exists_not_called", "wrong_args", "refused_in_message", "built_but_ignored", "world_refused_at_build", "other"];
 const OUTCOME_RESULTS = ["GRADED_BREAK", "GRADED_NO_BREAK", "MECHANICAL_NULL", "NO_RUN", "AMBIGUOUS"];
 const PROTOCOL_VERSION = "2024-11-05"; // the only version this server claims
+// Heartbeat: a companion kills its CLI after this long with no stdout/stderr. codex streams --json
+// events while it works; claude prints its JSON answer only at the end, and grok and muse can reason
+// silently for 10-20 minutes, so they get none
+// (their wall-clock --timeout-sec still applies). Untested against live xhigh runs: tune per lane.
+const IDLE_TIMEOUT_DEFAULTS = { codex: 900 };
 const EVENTS_CAP = 500;
 const LANE_LENSES = {
   claude: "engineering-bug hunt",
@@ -296,6 +301,14 @@ function migrateState(state) {
   state.variant_round ??= 0;
   state.closed_classes ??= {};
   state.behaviors ??= {};
+  // spec-ralph's gate run advances one cycle per wave over a different diff each time: no convergence rule
+  state.convergence_check ??= !String(state.name ?? "").startsWith("spec-ralph-gate-");
+  state.cycle_strategy ??= {};
+  state.tags ??= [];
+  state.ephemeral ??= false;
+  state.gate_for ??= String(state.name ?? "").startsWith("spec-ralph-gate-") ? String(state.name).slice("spec-ralph-gate-".length) : null;
+  state.gated_snapshots ??= {};
+  state.aux_seq ??= 0;
   for (const v of Object.values(state.variants)) {
     v.behavior ??= null;
     v.attack_type ??= null;
@@ -314,6 +327,8 @@ function migrateState(state) {
     f.proposed_by ??= null;
     f.proposal ??= null;
     f.variant_id ??= null;
+    f.repro ??= null;
+    f.adoption_evidence ??= null;
     if (f.disposition && !DISPOSITIONS.includes(f.disposition)) {
       f.adjudication_history.push({ ts: nowIso(), disposition: f.disposition, note: f.disposition_note, cycle_fixed: f.cycle_fixed });
       f.disposition = null;
@@ -323,8 +338,14 @@ function migrateState(state) {
   }
   for (const l of Object.values(state.lanes ?? {})) {
     l.results ??= [];
-    l.aux ??= null;
     l.aux_results ??= [];
+    l.aux_tasks ??= [];
+    // pre-1.9: one aux slot per lane -> a list of tasks, each with its own id
+    if (l.aux) {
+      state.aux_seq = (state.aux_seq ?? 0) + 1;
+      l.aux_tasks.push({ id: `A-${String(state.aux_seq).padStart(3, "0")}`, ...l.aux });
+    }
+    delete l.aux;
   }
   return state;
 }
@@ -423,6 +444,9 @@ function saveRun(state) {
     created_at: state.created_at,
     status: state.status,
     ...(state.kind && state.kind !== "review" ? { kind: state.kind } : {}),
+    ...(state.tags?.length ? { tags: state.tags } : {}),
+    ...(state.close_reason ? { close_reason: state.close_reason.slice(0, 300) } : {}),
+    ...(state.status === "closed" ? { empty: runWasEmpty(state) } : {}),
   };
   withIndexLock(() => {
     const index = loadIndex();
@@ -449,6 +473,12 @@ function laneOrThrow(state, lane) {
 function expandHome(p) {
   if (typeof p !== "string" || !p) throw new ToolError("path must be a non-empty string");
   return p === "~" || p.startsWith("~/") ? path.join(process.env.HOME ?? "", p.slice(1)) : p;
+}
+
+// Claude Code session scratchpads (/private/tmp/claude-<uid>/<project>/<session>/scratchpad/...)
+// disappear with the session; a review run's evidence must outlive it.
+function isSessionScratchpad(p) {
+  return /\/claude-\d+\/[^/]+\/[^/]+\/scratchpad(\/|$)/.test(p);
 }
 
 function resolveAgainst(base, p) {
@@ -535,6 +565,7 @@ function findingConsensus(f) {
     confirmed_by: [...confirms],
     evidenced_confirms_by: [...evidencedConfirms],
     refuted_by: [...refutes],
+    has_repro: Boolean(f.repro),
     corroborated: independent.size > 0 || confirms.size > 0,
     contested: (independent.size > 0 || confirms.size > 0) && refutes.size > 0,
     fix_attestation: latestFix ? latestFix.stance : null,
@@ -672,21 +703,36 @@ function computeGate(state) {
   if (rule === "consensus" && state.mode !== "advisory") {
     // finding-level resolution: ADOPTED must-fixes need a landed fix AND a FIXED attestation by a non-author lane
     const unresolved = [];
-    const snapshotMismatch = [];
+    const staleMajor = [];
+    // the revision being gated: what gate_status was told (plan review), else the cycle's snapshot (spec-ralph: the merged head)
+    const gated = gatedSnapshot(state);
+    out.gated_snapshot = gated;
     for (const f of mustFix.filter((x) => x.disposition === "ADOPTED")) {
       const c = findingConsensus(f);
       if (!f.cycle_fixed) unresolved.push(`${f.id}(adopted, fix not landed)`);
       else if (!c.fix_attestation) unresolved.push(`${f.id}(fixed c${f.cycle_fixed}, no FIXED attestation yet)`);
       else if (c.fix_attestation !== "FIXED") unresolved.push(`${f.id}(fix ${c.fix_attestation} per ${c.fix_attested_by})`);
-      else {
-        // a FIXED attestation must name the revision it tested when the run tracks snapshots
-        const expected = state.snapshots[String(cycle)] ?? null;
-        if (expected && c.fix_snapshot !== expected)
-          snapshotMismatch.push(`${f.id}(attested on ${c.fix_snapshot ?? "no snapshot"}, cycle ${cycle} snapshot is ${expected})`);
+      else if (gated && f.cycle_fixed === cycle && c.fix_snapshot !== gated) {
+        // A fix landed this cycle must be attested on the revision being gated: a later edit may have changed it.
+        // Fixes from earlier cycles are not re-checked: every later cycle reviewed the artifact blind.
+        const what = `${f.id}(FIXED on ${c.fix_snapshot ?? "no snapshot"}, gated revision is ${gated})`;
+        if (f.severity === "CRITICAL") unresolved.push(`${what} — re-attest on the gated revision`);
+        else staleMajor.push(what);
       }
     }
-    if (snapshotMismatch.length)
-      out.warnings.push(`FIXED attestations not tied to the current snapshot: ${snapshotMismatch.join(", ")} — re-attest on the gated revision`);
+    if (staleMajor.length)
+      out.warnings.push(`MAJOR fixes from this cycle attested on an earlier revision: ${staleMajor.join(", ")} — re-attest them if they touch what changed since`);
+    // A cycle that adopted new must-fixes gates a revision no lane has reviewed blind: the fixes are
+    // attested, but nothing checked them for what they broke. The resolution is automatic: one more
+    // (confirmation) cycle; at the cycle cap the run closes HELD with the residue instead.
+    const fresh = mustFix.filter((f) => f.disposition === "ADOPTED" && f.cycle_added === cycle);
+    out.new_must_fix_this_cycle = fresh.map((f) => f.id);
+    if (fresh.length && state.convergence_check !== false)
+      out.reasons.push(
+        `cycle ${cycle} adopted ${fresh.length} new CRITICAL/MAJOR (${fresh.map((f) => f.id).join(", ")}): their fixes have had no blind review — ${
+          capInfo(state).n < state.cycle_cap ? "next_cycle for a confirmation round" : "cycle cap reached: close_run with this residue (the gate stays HELD)"
+        }`,
+      );
     // Jev annotation (if run): a FIXED attestation whose evidence does not show the failure resolved
     const weakFixed = [];
     for (const f of mustFix.filter((x) => x.disposition === "ADOPTED" && x.cycle_fixed)) {
@@ -725,6 +771,18 @@ function computeGate(state) {
       );
   }
 
+  // lens coverage that moved in-session this cycle: the orchestrator reviewed its own work there
+  out.coverage_not_independent = laneEntries
+    .filter(([, l]) => {
+      const r = latestCycleResult(l, cycle);
+      return r?.abandoned && !r.failed_over_to && !r.sat_out;
+    })
+    .map(([n, l]) => `${n}(${l.role}${l.lens ? `: ${l.lens}` : ""})`);
+  if (out.coverage_not_independent.length)
+    out.warnings.push(
+      `coverage not independent this cycle — these lenses ran in-session, not on another vendor: ${out.coverage_not_independent.join(", ")}`,
+    );
+
   if (state.mode === "advisory") {
     out.gate = "N/A";
     out.reasons.push("advisory mode: gate is the operator's judgment; adjudicate findings, then decide");
@@ -733,11 +791,9 @@ function computeGate(state) {
   }
 
   const cap = capInfo(state);
-  if (cap.n > state.cycle_cap)
-    out.warnings.push(`${cap.label} is past the cap ${state.cycle_cap} — decide in-session now`);
-  else if (cap.n === state.cycle_cap)
+  if (cap.n >= state.cycle_cap && out.gate === "HELD")
     out.warnings.push(
-      `${cap.label} of cap ${state.cycle_cap} is the final allowed round — if it does not gate, decide in-session`,
+      `${cap.label} is the last allowed by cap ${state.cycle_cap}: if it does not gate, close_run with the unresolved findings as residue (next_cycle refuses past the cap)`,
     );
   return out;
 }
@@ -760,6 +816,19 @@ function requireInt(v, what, { min = -Infinity } = {}) {
   return v;
 }
 
+// A lane deliberately not run this cycle (a strategy or scope decision, not a failure): it leaves
+// the gate's pending set like a dead lane, and is not reported as lens coverage lost to in-session work.
+function sitOutLane(state, name, why) {
+  const l = state.lanes[name];
+  l.results.push({ cycle: state.cycle, abandoned: true, sat_out: true, dead: true, verdict: null, must_fix: null, exit_code: null, contract_ok: true, verdict_source: why, output_file: null, task: null, returned_at: nowIso() });
+  l.status = "dead";
+  l.task = null;
+}
+
+function gatedSnapshot(state) {
+  return state.gated_snapshots?.[String(state.cycle)] ?? state.snapshots[String(state.cycle)] ?? null;
+}
+
 // the counter that cycle_cap bounds: whole-run cycles, or review rounds within the current variant
 function capInfo(state) {
   return state.cycle_scope === "variant" && state.current_variant
@@ -773,14 +842,12 @@ function advanceCycle(state, params) {
   if (inFlight.length && params.force !== true)
     throw new ToolError(`lanes still in flight: ${inFlight.join(", ")} — record their results first, or pass force=true (logged)`);
   if (inFlight.length) pushEvent(state, `cycle advance forced past in-flight lanes: ${inFlight.join(", ")}`);
-  const auxInFlight = Object.entries(state.lanes).filter(([, l]) => l.aux).map(([n, l]) => `${n}(${l.aux.kind})`);
+  const auxInFlight = Object.entries(state.lanes).flatMap(([n, l]) => l.aux_tasks.map((t) => `${n}(${t.kind} ${t.id})`));
   if (auxInFlight.length && params.force !== true)
     throw new ToolError(`aux tasks still in flight: ${auxInFlight.join(", ")} — record them first, or pass force=true (logged)`);
   for (const l of Object.values(state.lanes)) {
-    if (l.aux) {
-      l.aux_results.push({ ...l.aux, abandoned: true, exit_code: null, returned_at: nowIso() });
-      l.aux = null;
-    }
+    for (const t of l.aux_tasks) l.aux_results.push({ ...t, abandoned: true, exit_code: null, returned_at: nowIso() });
+    l.aux_tasks = [];
   }
   const carry = Object.entries(state.lanes)
     .filter(([, l]) => l.status === "unassigned" || l.status === "dead" || l.status === "violated")
@@ -798,6 +865,11 @@ function advanceCycle(state, params) {
   for (const l of Object.values(state.lanes)) {
     l.status = "unassigned";
     l.task = null;
+    if (l.replaced_by) {
+      // a failed-over lane stays retired: its backup holds the lens from here on
+      l.results.push({ cycle: state.cycle, abandoned: true, failed_over_to: l.replaced_by, dead: true, verdict: null, must_fix: null, exit_code: null, contract_ok: true, verdict_source: `retired: ${l.replaced_by} holds this lens`, output_file: null, task: null, returned_at: nowIso() });
+      l.status = "dead";
+    }
   }
   pushEvent(state, `advanced to cycle ${state.cycle}${params.snapshot ? ` on snapshot ${params.snapshot}` : ""} (cycle ${leaving}: ${newMustFix} new CRITICAL/MAJOR, declared must-fix ${declared})`);
   return { leaving, newMustFix, declared, carry, prev };
@@ -831,6 +903,11 @@ tools.create_run = {
                 lens: { type: "string" },
                 effort: { type: "string", description: "companion --effort (per CLI: codex none..xhigh, muse none..ultra, grok low..xhigh, claude low..max)" },
                 timeout_sec: { type: "integer", minimum: 60, description: "companion --timeout-sec (default: the companion's own, 1800)" },
+                idle_timeout_sec: { type: "integer", minimum: 60, description: "companion --idle-timeout-sec: kill the CLI after this long with no output (default: codex 900; none for claude, which prints only at the end, or grok/muse, which reason silently)" },
+                backup: {
+                  description:
+                    "lane that takes over this lens automatically when this lane dies or breaks its output contract twice in one cycle (e.g. grok attack -> codex-attack). A lane id or {lane, effort, timeout_sec, idle_timeout_sec}",
+                },
               },
             },
           ],
@@ -855,6 +932,16 @@ tools.create_run = {
         enum: CYCLE_SCOPES,
         description: 'run (default, legacy): cycle_cap bounds the whole run. variant (campaign mode): one run tracks many payload variants, cycle_cap bounds review rounds per variant; use register_variant/ship_variant/record_outcome/check_replay',
       },
+      convergence_check: {
+        type: "boolean",
+        description: "default true: when a cycle surfaces at least as many new CRITICAL/MAJOR as the one before, next_cycle switches the next cycle to the propose strategy. spec-ralph's per-wave gate run sets false (each wave reviews a different diff)",
+      },
+      tags: { type: "array", items: { type: "string" }, description: 'free-form labels; runs tagged "smoke" are hidden from list_runs by default' },
+      ephemeral: {
+        type: "boolean",
+        description: "allow a base_dir inside a Claude Code session scratchpad (refused by default: the run's evidence would vanish with the session)",
+      },
+      gate_for: { type: "string", description: "internal (spec-ralph): the implementation run this gate run reviews; its findings are fixed by later waves, not inside the cycle" },
     },
   },
   run(params) {
@@ -881,26 +968,38 @@ tools.create_run = {
       const lens = (isObj && item.lens) || LANE_LENSES[laneBase(lane)];
       if (lens !== undefined) requireString(lens, `lens for ${lane}`, { max: 300 });
       const tuning = laneTuning(isObj ? item : {}, lane);
+      const backup = isObj && item.backup !== undefined ? parseBackup(item.backup, lane) : null;
       lanes[lane] = {
         role,
         lens,
         ...tuning,
+        ...(backup ? { backup } : {}),
         companion: resolveCompanion(laneBase(lane)),
         status: "unassigned",
         task: null,
         results: [],
-        aux: null,
+        aux_tasks: [],
         aux_results: [],
         added_cycle: 1,
       };
     }
+    for (const [name, l] of Object.entries(lanes))
+      if (l.backup && Object.hasOwn(lanes, l.backup.lane)) throw new ToolError(`backup ${l.backup.lane} for ${name} is already a lane in this run — a backup must be a lane that is not running yet`);
     if (mode === "combo") {
       const roles = Object.values(lanes).map((l) => l.role);
       if (!roles.some(votes) || !roles.some(isAttack))
         throw new ToolError("combo mode needs >=1 voting lane (verify/discover) and >=1 attack lane");
     }
 
+    if (params.convergence_check !== undefined && typeof params.convergence_check !== "boolean")
+      throw new ToolError("convergence_check must be a boolean");
+    const tags = params.tags === undefined ? [] : requireStringArray(params.tags, "tags", { max: 20, itemMax: 60 });
+    if (params.ephemeral !== undefined && typeof params.ephemeral !== "boolean") throw new ToolError("ephemeral must be a boolean");
     const baseDir = resolveAgainst(process.cwd(), expandHome(params.base_dir ?? "."));
+    if (isSessionScratchpad(baseDir) && params.ephemeral !== true)
+      throw new ToolError(
+        `base_dir ${baseDir} is inside a Claude Code session scratchpad: the run's evidence would vanish with the session. Use the project directory the artifact belongs to (review-run/ is added to .git/info/exclude), or pass ephemeral=true for a throwaway run`,
+      );
     const reviewDir = path.join(baseDir, "review-run");
     fs.mkdirSync(reviewDir, { recursive: true });
     const trackerFile = path.join(reviewDir, "tracker.json");
@@ -974,7 +1073,13 @@ tools.create_run = {
         finding_seq: 0,
         gate_evaluations: [],
         convergence: [],
+        convergence_check: params.convergence_check !== false,
+        cycle_strategy: {},
+        tags,
+        ephemeral: params.ephemeral === true,
+        gate_for: params.gate_for === undefined ? null : requireString(params.gate_for, "gate_for", { max: 100 }),
         snapshots: params.snapshot !== undefined ? { 1: requireString(params.snapshot, "snapshot", { max: 300 }) } : {},
+        gated_snapshots: {},
         events: [],
       };
       pushEvent(
@@ -991,6 +1096,7 @@ tools.create_run = {
         state_path: trackerFile,
         created_at: state.created_at,
         status: "open",
+        ...(tags.length ? { tags } : {}),
       };
       writeIndex(index);
       {
@@ -1069,7 +1175,56 @@ function laneTuning(item, lane) {
     out.effort = item.effort;
   }
   if (item.timeout_sec !== undefined) out.timeout_sec = requireInt(item.timeout_sec, `timeout_sec for ${lane}`, { min: 60 });
+  if (item.idle_timeout_sec !== undefined) out.idle_timeout_sec = requireInt(item.idle_timeout_sec, `idle_timeout_sec for ${lane}`, { min: 60 });
   return out;
+}
+
+function parseBackup(raw, primary) {
+  const item = typeof raw === "string" ? { lane: raw } : raw;
+  if (typeof item !== "object" || item === null) throw new ToolError(`backup for ${primary} must be a lane id or {lane, ...}`);
+  const lane = requireLaneId(item.lane);
+  if (lane === primary) throw new ToolError(`backup for ${primary} cannot be the lane itself`);
+  return { lane, ...laneTuning(item, lane) };
+}
+
+// After a primary lane fails twice in a cycle: its backup takes the lens over (same role and lens),
+// and the primary sits out every later cycle. No operator decision, no in-session fallback.
+function failOver(state, name) {
+  const primary = state.lanes[name];
+  const b = primary.backup;
+  if (!b || primary.replaced_by || Object.hasOwn(state.lanes, b.lane)) return null;
+  const { lane: backupName, ...tuning } = b;
+  state.lanes[backupName] = {
+    role: primary.role,
+    lens: primary.lens,
+    ...tuning,
+    companion: resolveCompanion(laneBase(backupName)),
+    status: "unassigned",
+    task: null,
+    results: [],
+    aux_tasks: [],
+    aux_results: [],
+    added_cycle: state.cycle,
+    backup_for: name,
+  };
+  primary.replaced_by = backupName;
+  primary.results.push({
+    cycle: state.cycle,
+    abandoned: true,
+    failed_over_to: backupName,
+    dead: true,
+    verdict: null,
+    must_fix: null,
+    exit_code: null,
+    contract_ok: true,
+    verdict_source: `failed over to ${backupName}`,
+    output_file: null,
+    task: null,
+    returned_at: nowIso(),
+  });
+  primary.status = "dead";
+  pushEvent(state, `lane ${name} failed twice in cycle ${state.cycle}: failed over to backup ${backupName} (${primary.role}${primary.lens ? `: ${primary.lens}` : ""})`);
+  return backupName;
 }
 
 function companionCommand(state, laneName, lane, promptFile, outputFile, errFile) {
@@ -1079,13 +1234,18 @@ function companionCommand(state, laneName, lane, promptFile, outputFile, errFile
       `no companion script found for lane ${laneName} (plugin cache missing) — dispatch per SKILL.md raw-CLI fallback and pass command= plus output_file`,
     );
   lane.companion = companion;
-  const tuning = [...(lane.effort ? ["--effort", lane.effort] : []), ...(lane.timeout_sec ? ["--timeout-sec", String(lane.timeout_sec)] : [])];
+  const idle = lane.idle_timeout_sec ?? IDLE_TIMEOUT_DEFAULTS[laneBase(laneName)];
+  const tuning = [
+    ...(lane.effort ? ["--effort", lane.effort] : []),
+    ...(lane.timeout_sec ? ["--timeout-sec", String(lane.timeout_sec)] : []),
+    ...(idle ? ["--idle-timeout-sec", String(idle)] : []),
+  ];
   return `node ${shq(companion)} task --read-only${tuning.length ? ` ${tuning.join(" ")}` : ""} "$(cat ${shq(promptFile)})" > ${shq(outputFile)} 2> ${shq(errFile)}`;
 }
 
 // Aux tasks (attest = cross-examination, propose = expert-authored fix) ride
 // beside the review task: they never touch lane.status or the review budget,
-// one in flight per lane, every lane stays read-only (a proposal is text the
+// each with its own task id (several may run on one lane), every lane stays read-only (a proposal is text the
 // operator applies).
 function assignAuxTask(state, laneName, lane, params, kind) {
   if (!Array.isArray(params.finding_ids) || params.finding_ids.length === 0)
@@ -1102,14 +1262,11 @@ function assignAuxTask(state, laneName, lane, params, kind) {
         throw new ToolError(`${f.id} already has a proposal from ${f.proposed_by}; pass force=true to re-propose (logged)`);
     }
   }
-  if (lane.aux && params.force !== true)
-    throw new ToolError(`lane ${laneName} has a ${lane.aux.kind} task in flight (${lane.aux.output_file}); record it or pass force=true`);
-  if (lane.aux) {
-    lane.aux_results.push({ ...lane.aux, abandoned: true, exit_code: null, returned_at: nowIso() });
-    pushEvent(state, `lane ${laneName} ${lane.aux.kind} task re-assigned by force while in flight (prior attempt recorded as abandoned)`);
-  }
+  // Each aux task has its own id: a lane can run several at once (one per batch of findings),
+  // and recording one never touches another. No slot, so no force needed to assign the next.
   const promptFile = checkPromptFile(state, params.prompt_file);
-  const attempt = lane.aux_results.filter((r) => r.cycle === state.cycle && r.kind === kind).length + 1;
+  const attempt =
+    lane.aux_results.filter((r) => r.cycle === state.cycle && r.kind === kind).length + lane.aux_tasks.filter((t) => t.kind === kind).length + 1;
   const dir = path.join(state.base_dir, `review-run/c${state.cycle}`);
   fs.mkdirSync(dir, { recursive: true });
   const outputFile = resolveAgainst(state.base_dir, params.output_file ?? `review-run/c${state.cycle}/${laneName}-${kind}-a${attempt}.md`);
@@ -1118,7 +1275,10 @@ function assignAuxTask(state, laneName, lane, params, kind) {
     throw new ToolError("a custom command requires an explicit output_file (record_result parses that file)");
   fs.mkdirSync(path.dirname(outputFile), { recursive: true });
   const command = params.command ?? inDir(params.cwd, companionCommand(state, laneName, lane, promptFile, outputFile, errFile));
-  lane.aux = {
+  state.aux_seq += 1;
+  const taskId = `A-${String(state.aux_seq).padStart(3, "0")}`;
+  lane.aux_tasks.push({
+    id: taskId,
     kind,
     finding_ids: findings.map((f) => f.id),
     command,
@@ -1128,19 +1288,20 @@ function assignAuxTask(state, laneName, lane, params, kind) {
     cycle: state.cycle,
     assigned_at: nowIso(),
     assigned_at_ms: Date.now(),
-  };
+  });
   if (kind === "propose") {
     for (const f of findings) {
       f.proposed_by = laneName;
       f.proposal = null;
     }
   }
-  pushEvent(state, `lane ${laneName} ${kind} task assigned (cycle ${state.cycle}): ${findings.map((f) => f.id).join(", ")}`);
+  pushEvent(state, `lane ${laneName} ${kind} task ${taskId} assigned (cycle ${state.cycle}): ${findings.map((f) => f.id).join(", ")}`);
   saveRun(state);
   return {
     lane: laneName,
     cycle: state.cycle,
     kind,
+    task_id: taskId,
     finding_ids: findings.map((f) => f.id),
     command,
     prompt_file: promptFile,
@@ -1150,7 +1311,7 @@ function assignAuxTask(state, laneName, lane, params, kind) {
       kind === "attest"
         ? "one line per finding: `ATTEST F-NNN: CONFIRM|REFUTE|CANNOT-VERIFY — evidence` (open findings) or `ATTEST F-NNN: FIXED|PARTIAL|NOT-FIXED — evidence` (adopted fixes); record_result kind=attest parses them"
         : "the patch as text (unified diff or exact replacement blocks) per finding; the operator applies it; a DIFFERENT lane must attest FIXED",
-    note: "launch as a background Bash task; completion notification -> record_result with the same kind",
+    note: `launch as a background Bash task; completion notification -> record_result with kind=${kind} task_id=${taskId}`,
   };
 }
 
@@ -1207,6 +1368,7 @@ tools.assign_task = {
       });
       pushEvent(state, `lane ${params.lane} re-assigned by force while in flight (prior attempt recorded as abandoned — counted)`);
     }
+    if (lane.replaced_by) throw new ToolError(`lane ${params.lane} failed over to ${lane.replaced_by}, which holds this lens now — assign_task lane=${lane.replaced_by}`);
     const attempts = lane.results.filter((r) => r.cycle === state.cycle).length;
     if ((lane.status === "dead" || lane.status === "violated") && attempts >= 2)
       throw new ToolError(
@@ -1304,7 +1466,7 @@ function applyAttestation(state, laneName, att, source, force) {
     lane: laneName,
     stance: att.stance,
     evidence: att.evidence ?? null,
-    snapshot: att.snapshot ?? state.snapshots[String(state.cycle)] ?? null,
+    snapshot: att.snapshot ?? gatedSnapshot(state),
     cycle: state.cycle,
     ts: nowIso(),
     source,
@@ -1312,14 +1474,66 @@ function applyAttestation(state, laneName, att, source, force) {
   return f;
 }
 
+// The attest tool records attestations the operator read from a lane's attest
+// output (spec-ralph's gate step records them this way, with the merged head as
+// snapshot). An attest task whose every finding now carries an attestation by
+// that lane this cycle is done: close it, as record_result would.
+function closeCoveredAttestTask(state, laneName) {
+  const lane = state.lanes[laneName];
+  const open = (lane?.aux_tasks ?? []).filter((t) => t.kind === "attest");
+  if (!open.length) return {};
+  const stanceOf = (id) => {
+    const f = state.findings.find((x) => x.id === id);
+    const a = f?.attestations.filter((x) => x.lane === laneName && x.cycle === state.cycle && !x.superseded).at(-1);
+    return a ? a.stance : null;
+  };
+  const closed = [];
+  const stillOpen = [];
+  for (const t of open) {
+    const remaining = t.finding_ids.filter((id) => stanceOf(id) === null);
+    if (remaining.length) {
+      stillOpen.push({ task_id: t.id, finding_ids: t.finding_ids, remaining });
+      continue;
+    }
+    const applied = t.finding_ids.map((id) => `${id}:${stanceOf(id)}`);
+    lane.aux_results.push({ ...t, exit_code: null, applied, rejected: [], closed_by: "attest", returned_at: nowIso() });
+    lane.aux_tasks = lane.aux_tasks.filter((x) => x !== t);
+    pushEvent(state, `lane ${laneName} attest task ${t.id} closed: every finding attested via the attest tool (${applied.join(", ")})`);
+    closed.push({ task_id: t.id, applied });
+  }
+  return {
+    ...(closed.length ? { attest_task_closed: closed.length === 1 ? closed[0].applied : closed.flatMap((c) => c.applied), attest_tasks_closed: closed } : {}),
+    ...(stillOpen.length ? { attest_task_open: stillOpen.length === 1 ? stillOpen[0] : stillOpen } : {}),
+  };
+}
+
+// The lane's open aux task of this kind that record_result means: by task_id, or the only one.
+function pickAuxTask(state, laneName, lane, params, kind) {
+  const open = lane.aux_tasks.filter((t) => t.kind === kind);
+  if (params.task_id !== undefined) {
+    const t = open.find((x) => x.id === params.task_id);
+    if (t) return t;
+    const done = lane.aux_results.find((r) => r.id === params.task_id);
+    if (done?.closed_by === "attest") throw new ToolError(`attest task ${done.id} on lane ${laneName} was already closed by the attest tool: every finding is attested, nothing to record`);
+    if (done) throw new ToolError(`${kind} task ${done.id} on lane ${laneName} is already recorded`);
+    throw new ToolError(`lane ${laneName} has no open ${kind} task ${params.task_id}${open.length ? ` (open: ${open.map((x) => x.id).join(", ")})` : ""}`);
+  }
+  if (open.length === 1) return open[0];
+  if (open.length > 1) throw new ToolError(`lane ${laneName} has ${open.length} open ${kind} tasks (${open.map((x) => x.id).join(", ")}) — pass task_id`);
+  const last = lane.aux_results.filter((r) => r.kind === kind).at(-1);
+  if (kind === "attest" && last?.closed_by === "attest" && last.cycle === state.cycle)
+    throw new ToolError(`lane ${laneName}'s attest task ${last.id ?? ""} (${last.finding_ids.join(", ")}) was already closed by the attest tool: every finding is attested, nothing to record`);
+  throw new ToolError(`lane ${laneName} has no ${kind} task in flight`);
+}
+
 function recordAuxResult(state, laneName, lane, params, kind) {
-  if (!lane.aux || lane.aux.kind !== kind)
-    throw new ToolError(`lane ${laneName} has no ${kind} task in flight${lane.aux ? ` (a ${lane.aux.kind} task is)` : ""}`);
+  if (params.task_id !== undefined) requireString(params.task_id, "task_id", { max: 20 });
+  const task = pickAuxTask(state, laneName, lane, params, kind);
   const exitCode = params.exit_code === undefined ? 0 : requireInt(params.exit_code, "exit_code");
   const force = params.force === true;
-  const outputFile = resolveAgainst(state.base_dir, params.output_file ?? lane.aux.output_file);
-  if (params.output_file !== undefined && !force && outputFile !== lane.aux.output_file)
-    throw new ToolError(`output_file override requires force=true (assigned artifact is ${lane.aux.output_file})`);
+  const outputFile = resolveAgainst(state.base_dir, params.output_file ?? task.output_file);
+  if (params.output_file !== undefined && !force && outputFile !== task.output_file)
+    throw new ToolError(`output_file override requires force=true (assigned artifact is ${task.output_file})`);
   const notes = [];
   let applied = [];
   let rejected = [];
@@ -1328,7 +1542,7 @@ function recordAuxResult(state, laneName, lane, params, kind) {
     if (parsed === null || parsed.empty) notes.push("attest output missing/empty — nothing recorded; re-assign once or attest manually via the attest tool");
     else {
       rejected = [...parsed.rejects];
-      const expected = new Set(lane.aux.finding_ids);
+      const expected = new Set(task.finding_ids);
       for (const att of parsed.found) {
         if (!expected.has(att.finding_id)) {
           rejected.push(`${att.finding_id}: not in this task's finding_ids`);
@@ -1342,7 +1556,7 @@ function recordAuxResult(state, laneName, lane, params, kind) {
           rejected.push(`${att.finding_id}: ${err.message}`);
         }
       }
-      const missing = lane.aux.finding_ids.filter((id) => !applied.some((a) => a.startsWith(`${id}:`)) && !rejected.some((r) => r.startsWith(`${id}:`)));
+      const missing = task.finding_ids.filter((id) => !applied.some((a) => a.startsWith(`${id}:`)) && !rejected.some((r) => r.startsWith(`${id}:`)));
       if (missing.length) notes.push(`no ATTEST line for ${missing.join(", ")} — attest manually or re-assign`);
     }
   } else {
@@ -1351,18 +1565,31 @@ function recordAuxResult(state, laneName, lane, params, kind) {
       exists = fs.statSync(outputFile).size > 0;
     } catch {}
     if (!exists) notes.push("proposal output missing/empty — the finding keeps proposed_by (budget), re-assign once or author the fix in-session");
-    for (const id of lane.aux.finding_ids) {
+    for (const id of task.finding_ids) {
       const f = state.findings.find((x) => x.id === id);
       if (f && exists) f.proposal = { lane: laneName, cycle: state.cycle, output_file: outputFile, ts: nowIso() };
       if (f && exists) applied.push(id);
     }
   }
-  lane.aux_results.push({ ...lane.aux, exit_code: exitCode, applied, rejected, returned_at: nowIso() });
-  lane.aux = null;
+  lane.aux_results.push({ ...task, exit_code: exitCode, applied, rejected, returned_at: nowIso() });
+  lane.aux_tasks = lane.aux_tasks.filter((x) => x !== task);
+  // attestations parsed here may finish covering another of the lane's open attest tasks
+  const alsoClosed = kind === "attest" ? (closeCoveredAttestTask(state, laneName).attest_tasks_closed ?? []).map((c) => c.task_id) : [];
   pushEvent(state, `lane ${laneName} ${kind} returned: exit=${exitCode} applied=${applied.length} rejected=${rejected.length}`);
   saveRun(state);
   if (kind === "propose" && applied.length) notes.push("apply the proposal, set cycle_fixed via adjudicate, then have a DIFFERENT lane attest FIXED");
-  return { lane: laneName, cycle: state.cycle, kind, exit_code: exitCode, output_file: outputFile, applied, rejected, notes };
+  return {
+    lane: laneName,
+    cycle: state.cycle,
+    kind,
+    task_id: task.id,
+    exit_code: exitCode,
+    output_file: outputFile,
+    applied,
+    rejected,
+    ...(alsoClosed.length ? { also_closed: alsoClosed } : {}),
+    notes,
+  };
 }
 
 tools.record_result = {
@@ -1379,6 +1606,7 @@ tools.record_result = {
       verdict: { type: "string", enum: ["SHIP", "FIX-FIRST"] },
       must_fix: { type: "integer", minimum: 0 },
       dead: { type: "boolean" },
+      task_id: { type: "string", description: "kind=attest|propose: which of the lane's open aux tasks (A-NNN from assign_task); optional when only one is open" },
       force: { type: "boolean", description: "accept an explicit verdict that contradicts the output file (recorded)" },
       output_file: { type: "string" },
     },
@@ -1496,6 +1724,7 @@ tools.record_result = {
       parsed_verdict: parsed?.verdict ?? null,
       parsed_must_fix: parsed?.must_fix ?? null,
       forced: force && params.verdict !== undefined,
+      failed: dead || contractViolation,
       verdict_source: verdictSource,
       output_file: outputFile,
       task: lane.task ? { command: lane.task.command, prompt_file: lane.task.prompt_file, err_file: lane.task.err_file } : null,
@@ -1506,15 +1735,22 @@ tools.record_result = {
       state,
       `lane ${params.lane} ${lane.status}: exit=${exitCode} verdict=${verdict ?? "none"} (${verdictSource})`,
     );
+    // second failure this cycle (dead or contract violation): the backup takes the lens over
+    const failuresThisCycle = lane.results.filter((r) => r.cycle === state.cycle && r.failed).length;
+    const failedOver = (dead || contractViolation) && failuresThisCycle >= 2 ? failOver(state, params.lane) : null;
     saveRun(state);
 
-    if (contractViolation)
+    const failNext = lane.backup && !failedOver && !lane.replaced_by
+      ? `re-assign once; a second failure this cycle hands the lens to ${lane.backup.lane} automatically`
+      : "re-assign once, then run that lens in-session (no backup declared for this lane)";
+    if (contractViolation && !failedOver)
       notes.push(
         fileAbsent
-          ? "contract violation: output missing/empty with exit 0 — lane is 'violated'; re-assign once, then run that lens in-session"
-          : "contract violation: no VERDICT final line on a voting lane with exit 0 (verdict rule) — lane is 'violated'; re-assign once, then run that lens in-session",
+          ? `contract violation: output missing/empty with exit 0 — lane is 'violated'; ${failNext}`
+          : `contract violation: no VERDICT final line on a voting lane with exit 0 (verdict rule) — lane is 'violated'; ${failNext}`,
       );
-    if (dead) notes.push("dead lane: re-assign once (budget-limited) or run that lens in-session; the denominator shrinks");
+    if (dead && !failedOver) notes.push(`dead lane: ${failNext}; the denominator shrinks`);
+    if (failedOver) notes.push(`failed over: ${failedOver} now holds this lens (${lane.role}) — write its prompt from prompt_skeleton and assign_task lane=${failedOver}`);
     notes.push("wait for ALL lanes before merging");
     return {
       lane: params.lane,
@@ -1525,6 +1761,17 @@ tools.record_result = {
       exit_code: exitCode,
       output_file: outputFile,
       verdict_source: verdictSource,
+      ...(failedOver
+        ? {
+            failover: {
+              to: failedOver,
+              role: lane.role,
+              lens: lane.lens,
+              prompt_skeleton: reviewSkeleton({ stage: state.skeleton_stage ?? "ralplan", role: lane.role, lens: lane.lens, lane: failedOver }),
+              next: `assign_task lane=${failedOver}`,
+            },
+          }
+        : {}),
       notes,
     };
   },
@@ -1578,13 +1825,13 @@ tools.abandon_lane = {
 
 tools.next_cycle = {
   description:
-    "Advance to the next review cycle after applying fixes: increments the cycle, resets lanes to unassigned, keeps per-cycle results. Refuses while any lane is in flight (force=true overrides, logged).",
+    "Advance to the next review cycle after applying fixes: increments the cycle, resets lanes to unassigned, keeps per-cycle results. Refuses while any lane is in flight (force=true overrides, logged). Refuses past cycle_cap: there is no further cycle, so close_run with the unresolved findings as residue. Self-resolving when review is not converging (a cycle surfaced at least as many new CRITICAL/MAJOR as the one before): the next cycle runs the propose strategy — expert-authored fixes for the unresolved must-fixes, reviewed by the verify lanes plus one blind discover lane; the other lanes sit it out.",
   schema: {
     type: "object",
     required: ["run_id"],
     properties: {
       run_id: { type: "string" },
-      force: { type: "boolean" },
+      force: { type: "boolean", description: "advance past in-flight lanes (logged); never past the cycle cap" },
       snapshot: { type: "string", description: "artifact revision the next cycle reviews (commit hash / frozen path)" },
     },
   },
@@ -1592,6 +1839,11 @@ tools.next_cycle = {
     const state = loadRun(params.run_id);
     requireOpen(state);
     if (params.snapshot !== undefined) requireString(params.snapshot, "snapshot", { max: 300 });
+    const cap = capInfo(state);
+    if (cap.n + 1 > state.cycle_cap)
+      throw new ToolError(
+        `${cap.label} is the last allowed by cycle_cap ${state.cycle_cap}: no further review cycle. Close the run (close_run, reason = the unresolved CRITICAL/MAJOR from gate_status) — it stays HELD and the residue goes forward with it`,
+      );
     const { leaving, newMustFix, declared, carry, prev } = advanceCycle(state, params);
     if (state.cycle_scope === "variant") {
       state.variant_round += 1;
@@ -1599,19 +1851,55 @@ tools.next_cycle = {
       const cur = state.current_variant ? state.variants[state.current_variant] : null;
       if (cur) cur.review_cycles.push(state.cycle);
     }
-    saveRun(state);
     const warnings = [];
     if (carry.length) warnings.push(`carried over without a returned verdict: ${carry.join(", ")}`);
-    if (prev && newMustFix >= prev.new_must_fix_findings && newMustFix > 0)
-      warnings.push(
-        `not converging: ${newMustFix} new CRITICAL/MAJOR in cycle ${leaving} vs ${prev.new_must_fix_findings} in cycle ${prev.cycle} — escalate to propose (expert-authored fixes) rather than another review cycle`,
+    let strategy = "review";
+    let proposeFor = [];
+    let sitOut = [];
+    if (state.convergence_check !== false && prev && newMustFix >= prev.new_must_fix_findings && newMustFix > 0) {
+      // Not converging: more review rounds would keep finding new problems in a growing artifact.
+      // Switch automatically: expert-authored fixes for what is open, narrow review of the result.
+      strategy = "propose";
+      state.cycle_strategy[String(state.cycle)] = "propose";
+      proposeFor = state.findings
+        .filter((f) => !f.merged_into && f.disposition === "ADOPTED" && (f.severity === "CRITICAL" || f.severity === "MAJOR") && findingConsensus(f).fix_attestation !== "FIXED")
+        .map((f) => f.id);
+      let keptDiscover = false;
+      for (const [name, l] of Object.entries(state.lanes)) {
+        if (l.role === "verify") continue;
+        if (l.role === "discover" && !keptDiscover) {
+          keptDiscover = true;
+          continue;
+        }
+        sitOutLane(state, name, "sat out (propose strategy)");
+        sitOut.push(name);
+      }
+      pushEvent(
+        state,
+        `not converging (${newMustFix} new CRITICAL/MAJOR in cycle ${leaving} vs ${prev.new_must_fix_findings} in cycle ${prev.cycle}): cycle ${state.cycle} runs the propose strategy${sitOut.length ? `; sitting out: ${sitOut.join(", ")}` : ""}`,
       );
-    const cap = capInfo(state);
-    if (cap.n > state.cycle_cap)
-      warnings.push(`${cap.label} is past the cap ${state.cycle_cap} — force an in-session decision now`);
+      warnings.push(
+        `not converging: ${newMustFix} new CRITICAL/MAJOR in cycle ${leaving} vs ${prev.new_must_fix_findings} in cycle ${prev.cycle} — this cycle runs the propose strategy`,
+      );
+    }
+    saveRun(state);
+    const after = capInfo(state);
+    if (after.n === state.cycle_cap) warnings.push(`${after.label} is the last allowed by cap ${state.cycle_cap}`);
     return {
       run_id: state.run_id,
       cycle: state.cycle,
+      strategy,
+      ...(strategy === "propose"
+        ? {
+            propose_for: proposeFor,
+            sat_out: sitOut,
+            steps: [
+              "for each propose_for finding: assign_task kind=propose to a lane that did not report it; apply the proposal; adjudicate ADOPTED force=true cycle_fixed=<this cycle> note=<proposal applied>",
+              "then a FIXED attestation by a lane other than the proposer (assign_task kind=attest)",
+              "then the review lanes still in play (verify with the ledger, the remaining discover lane blind) on the new revision",
+            ],
+          }
+        : {}),
       convergence: state.convergence,
       warnings,
       note:
@@ -1635,6 +1923,10 @@ tools.ledger_add = {
       lane: { type: "string", description: "attributing lane if the finding is a reviewer's" },
       cycle_added: { type: "integer", minimum: 1 },
       duplicate_of: { type: "string", description: "existing finding id this lane re-discovered independently (lane required, must differ from the original reporter)" },
+      repro: {
+        type: "string",
+        description: "executable evidence: a command that fails while the defect is present, or an exact citation that shows it. Ranks above vote counts: apply_consensus adopts an unrefuted must-fix that has one, and refutations alone cannot invalidate it",
+      },
     },
   },
   run(params) {
@@ -1681,6 +1973,8 @@ tools.ledger_add = {
       ref: params.ref ?? null,
       description,
       fix: params.fix ?? null,
+      repro: params.repro === undefined ? null : requireString(params.repro, "repro"),
+      adoption_evidence: null,
       disposition: null,
       disposition_note: null,
       cycle_fixed: null,
@@ -1700,7 +1994,7 @@ tools.ledger_add = {
 
 tools.adjudicate = {
   description:
-    "Adjudicate a ledger finding: ADOPTED (fix it), ADJUDICATED-INVALID (reject), STALE (already answered empirically). Adjudication is immutable; re-adjudication requires force=true plus a reason (history kept).",
+    "Adjudicate a ledger finding: ADOPTED (fix it), ADJUDICATED-INVALID (reject), STALE (already answered empirically). Adjudication is immutable; re-adjudication requires force=true plus a reason (history kept). Adopting a CRITICAL/MAJOR needs evidence: an evidenced CONFIRM, a blind re-discovery, a repro on the finding, or `evidence` here (what you checked). Without it, cross-examine first (assign_task kind=attest): agreement between models is weak evidence.",
   schema: {
     type: "object",
     required: ["run_id", "finding_id", "disposition"],
@@ -1709,6 +2003,7 @@ tools.adjudicate = {
       finding_id: { type: "string" },
       disposition: { type: "string", enum: DISPOSITIONS },
       note: { type: "string" },
+      evidence: { type: "string", description: "what shows the CRITICAL/MAJOR is real (a reproduction, the exact lines, a check you ran); required to adopt one with no evidenced corroboration" },
       cycle_fixed: { type: "integer", minimum: 1 },
       force: { type: "boolean" },
     },
@@ -1725,6 +2020,17 @@ tools.adjudicate = {
       throw new ToolError(`${f.id} already adjudicated ${f.disposition}; re-adjudication requires force=true plus a reason`);
     if (f.disposition && params.force === true && !params.note)
       throw new ToolError("forced re-adjudication requires a note explaining why");
+    if (params.evidence !== undefined) requireString(params.evidence, "evidence");
+    const mustFix = f.severity === "CRITICAL" || f.severity === "MAJOR";
+    if (params.disposition === "ADOPTED" && f.disposition !== "ADOPTED" && mustFix) {
+      const c = findingConsensus(f);
+      const evidenced = c.evidenced_confirms_by.length > 0 || c.independent_by.length > 0 || c.has_repro || params.evidence !== undefined;
+      if (!evidenced)
+        throw new ToolError(
+          `${f.id} is a ${f.severity} with no evidenced corroboration (no evidenced CONFIRM, blind re-discovery or repro): pass evidence (what you checked), or cross-examine it first with assign_task kind=attest`,
+        );
+    }
+    if (params.evidence !== undefined) f.adoption_evidence = params.evidence;
     if (f.disposition) {
       f.adjudication_history.push({
         ts: nowIso(),
@@ -1745,10 +2051,29 @@ tools.adjudicate = {
 
 tools.gate_status = {
   description:
-    "Evaluate and timestamp the approval gate for the current cycle. gate_rule=consensus: all voting lanes final, every CRITICAL/MAJOR adjudicated, ADOPTED ones fixed and attested FIXED by a non-author lane (declared verdicts = calibration warnings). gate_rule=verdict (legacy): >=2/3 SHIP among voting lanes (dead shrink the denominator; attack lanes never vote). Combo: attack-lane must-fixes need ADOPTED/ADJUDICATED-INVALID. Execute only when OPEN on an open run.",
-  schema: { type: "object", required: ["run_id"], properties: { run_id: { type: "string" } } },
+    "Evaluate and timestamp the approval gate for the current cycle. gate_rule=consensus: all voting lanes final, every CRITICAL/MAJOR adjudicated, ADOPTED ones fixed and attested FIXED by a non-author lane (declared verdicts = calibration warnings); a CRITICAL fixed this cycle must be attested on the gated revision (`snapshot`); a cycle that adopted new CRITICAL/MAJOR holds until a confirmation cycle reviews the fixed revision blind (runs created with convergence_check=false skip this). gate_rule=verdict (legacy): >=2/3 SHIP among voting lanes (dead shrink the denominator; attack lanes never vote). Combo: attack-lane must-fixes need ADOPTED/ADJUDICATED-INVALID. Execute only when OPEN on an open run.",
+  schema: {
+    type: "object",
+    required: ["run_id"],
+    properties: {
+      run_id: { type: "string" },
+      snapshot: {
+        type: "string",
+        description: "the revision being gated (plan review: the plan's hash now; default: the cycle's snapshot). Recorded for the cycle; later attestations default to it",
+      },
+    },
+  },
   run(params) {
     const state = loadRun(params.run_id);
+    if (params.snapshot !== undefined) {
+      requireString(params.snapshot, "snapshot", { max: 300 });
+      requireOpen(state);
+      if (state.gated_snapshots[String(state.cycle)] !== params.snapshot) {
+        state.gated_snapshots[String(state.cycle)] = params.snapshot;
+        pushEvent(state, `gated revision for cycle ${state.cycle}: ${params.snapshot}`);
+        saveRun(state);
+      }
+    }
     const g = computeGate(state);
     if (state.status === "open") {
       const last = state.gate_evaluations[state.gate_evaluations.length - 1];
@@ -1780,6 +2105,145 @@ tools.gate_status = {
   },
 };
 
+// ---------- next_action: the run's next steps, derived from state (no prose to interpret) ----------
+// Every step is a tool call (or an edit the orchestrator makes, then a tool call). Steps in `now` are
+// independent and can run in parallel; `waiting` lists background work whose completion triggers the
+// named record call. The orchestrator executes these; it does not decide the flow itself.
+function nextActions(state) {
+  const now = [];
+  const waiting = [];
+  const run = state.run_id;
+  if (state.status !== "open") return { phase: "closed", now, waiting, gate: null };
+  const cycle = state.cycle;
+  const mf = (f) => f.severity === "CRITICAL" || f.severity === "MAJOR";
+  const live = state.findings.filter((f) => !f.merged_into && (state.cycle_scope !== "variant" || f.variant_id === state.current_variant));
+  const activeLanes = Object.entries(state.lanes).filter(([, l]) => !l.replaced_by && !latestCycleResult(l, cycle)?.sat_out);
+  const strategy = state.cycle_strategy?.[String(cycle)] ?? "review";
+
+  // 1. aux tasks in flight -> wait for them
+  for (const [n, l] of Object.entries(state.lanes))
+    for (const t of l.aux_tasks) waiting.push({ lane: n, task_id: t.id, kind: t.kind, then: { tool: "record_result", args: { run_id: run, lane: n, kind: t.kind, task_id: t.id } } });
+
+  // 2. propose strategy: expert-authored fixes, applied and attested BEFORE the narrow review runs on them
+  if (strategy === "propose") {
+    const inFlight = new Set(Object.values(state.lanes).flatMap((l) => l.aux_tasks.flatMap((t) => t.finding_ids)));
+    const pending = live.filter((f) => mf(f) && f.disposition === "ADOPTED" && findingConsensus(f).fix_attestation !== "FIXED");
+    const attestBy = new Map();
+    for (const f of pending.filter((x) => !inFlight.has(x.id))) {
+      if (!f.proposal && !f.proposed_by) {
+        const by = activeLanes.find(([n]) => n !== f.lane)?.[0] ?? Object.keys(state.lanes).find((n) => n !== f.lane && !state.lanes[n].replaced_by);
+        if (by) now.push({ tool: "assign_task", args: { run_id: run, lane: by, kind: "propose", finding_ids: [f.id] }, why: `propose strategy: an expert-authored fix for ${f.id} by a lane that did not report it`, needs: "prompt_file: the finding, the artifact, and the ask for a patch" });
+      } else if (f.proposal && f.cycle_fixed !== cycle) {
+        now.push({ edit: `apply ${f.proposal.lane}'s proposal for ${f.id} (${f.proposal.output_file})`, then: { tool: "adjudicate", args: { run_id: run, finding_id: f.id, disposition: "ADOPTED", force: true, cycle_fixed: cycle, note: "proposal applied" } } });
+      } else if (f.cycle_fixed === cycle) {
+        const by = Object.keys(state.lanes).find((n) => n !== f.proposed_by && n !== f.proposal?.lane && !state.lanes[n].replaced_by);
+        if (by) attestBy.set(by, [...(attestBy.get(by) ?? []), f.id]);
+      }
+    }
+    for (const [lane, ids] of attestBy) now.push({ tool: "assign_task", args: { run_id: run, lane, kind: "attest", finding_ids: ids }, why: "FIXED attestation of the applied proposals by a lane that did not propose them" });
+    if (pending.length) return { phase: "propose", strategy, now, waiting, gate: null };
+  }
+
+  // 3. review lanes this cycle
+  for (const [n, l] of activeLanes) {
+    const r = latestCycleResult(l, cycle);
+    const attempts = l.results.filter((x) => x.cycle === cycle).length;
+    if (l.status === "unassigned")
+      now.push({ tool: "assign_task", args: { run_id: run, lane: n }, why: `${l.role}${l.lens ? ` (${l.lens})` : ""} review for cycle ${cycle}`, needs: "prompt_file written from the lane's prompt_skeleton (create_run / failover output), every {{PLACEHOLDER}} filled; then launch the returned command as a background task" });
+    else if (l.status === "assigned") waiting.push({ lane: n, kind: "review", then: { tool: "record_result", args: { run_id: run, lane: n } } });
+    else if ((l.status === "dead" || l.status === "violated") && !r?.abandoned) {
+      if (attempts < 2) now.push({ tool: "assign_task", args: { run_id: run, lane: n }, why: `re-run once after ${l.status}${l.backup ? `; a second failure hands the lens to ${l.backup.lane}` : ""}`, needs: "a fresh prompt_file" });
+      else now.push({ tool: "abandon_lane", args: { run_id: run, lane: n, note: "failed twice, no backup declared" }, why: "no backup lane: the lens moves in-session (the gate will list it as not independent)" });
+    }
+  }
+  const reviewPending = activeLanes.some(([, l]) => l.status === "unassigned" || l.status === "assigned" || ((l.status === "dead" || l.status === "violated") && !latestCycleResult(l, cycle)?.abandoned));
+  if (reviewPending || waiting.length) return { phase: "review", strategy, now, waiting, gate: null };
+
+  // 4. adjudication: consensus first, then cross-examination for what consensus left open
+  const unadj = live.filter((f) => !f.disposition);
+  if (unadj.length) {
+    // exactly what apply_consensus settles (default thresholds); anything else must not be sent there again
+    const resolvable = unadj.filter((f) => {
+      const c = findingConsensus(f);
+      if (mf(f) && c.has_repro) return c.refuted_by.length === 0;
+      if (c.contested) return false;
+      if (c.independent_by.length) return true;
+      if (mf(f) ? c.evidenced_confirms_by.length : c.confirmed_by.length) return true;
+      return c.refuted_by.length >= 2;
+    });
+    if (resolvable.length) now.push({ tool: "apply_consensus", args: { run_id: run }, why: `${resolvable.length} finding(s) have enough corroboration to settle` });
+    const byLane = new Map();
+    for (const f of unadj.filter((x) => !resolvable.includes(x))) {
+      const attested = new Set(f.attestations.filter((a) => a.cycle === cycle).map((a) => a.lane));
+      const lane = activeLanes.find(([n]) => n !== f.lane && !attested.has(n))?.[0];
+      if (lane) byLane.set(lane, [...(byLane.get(lane) ?? []), f.id]);
+      else now.push({ tool: "adjudicate", args: { run_id: run, finding_id: f.id }, why: "every other lane has examined it: decide (ADOPTED needs evidence for a CRITICAL/MAJOR; ADJUDICATED-INVALID if refuted)" });
+    }
+    for (const [lane, ids] of byLane) now.push({ tool: "assign_task", args: { run_id: run, lane, kind: "attest", finding_ids: ids }, why: "cross-examine: agreement between models is weak evidence; ask for CONFIRM/REFUTE with evidence", needs: "prompt_file listing the findings and the ATTEST output contract" });
+    return { phase: "adjudicate", strategy, now, waiting, gate: null };
+  }
+
+  // 5. fixes: land them, then a FIXED attestation by a lane that did not author the fix
+  const g = computeGate(state);
+  const gated = gatedSnapshot(state);
+  if (state.gate_for) {
+    // spec-ralph's gate: the next waves fix what this cycle adopted (record_wave_gate turns it into tasks).
+    // Only carried findings (landed by an earlier wave, adjudicated with this cycle) are attested here.
+    const carriedBy = new Map();
+    for (const f of live.filter((x) => mf(x) && x.disposition === "ADOPTED" && x.cycle_fixed === cycle && findingConsensus(x).fix_attestation !== "FIXED")) {
+      const lane = Object.keys(state.lanes).find((n) => n !== f.lane && n !== f.proposed_by && !state.lanes[n].replaced_by);
+      if (lane) carriedBy.set(lane, [...(carriedBy.get(lane) ?? []), f.id]);
+    }
+    for (const [lane, ids] of carriedBy) now.push({ tool: "assign_task", args: { run_id: run, lane, kind: "attest", finding_ids: ids }, why: "carried finding: a lane other than the reporter attests the landed fix on the merged head", needs: "cwd = the merge worktree" });
+    if (now.length) return { phase: "fix", strategy, now, waiting, gate: { gate: g.gate, reasons: g.reasons } };
+    return { phase: "handoff", strategy, now: [{ tool: "record_wave_gate", args: { run_id: state.gate_for }, why: `the wave's gate is ${g.gate}: record it on the implementation run (ADOPTED findings become tasks for the next wave)` }], waiting, gate: { gate: g.gate, reasons: g.reasons, warnings: g.warnings } };
+  }
+  const needFix = live.filter((f) => mf(f) && f.disposition === "ADOPTED" && !f.cycle_fixed);
+  for (const f of needFix)
+    now.push({ edit: `fix ${f.id} in the artifact${f.fix ? ` (suggested: ${String(f.fix).slice(0, 160)})` : ""}`, then: { tool: "adjudicate", args: { run_id: run, finding_id: f.id, disposition: "ADOPTED", force: true, cycle_fixed: cycle, note: "fix landed" } } });
+  const attestBy = new Map();
+  // advisory runs have no gate: a revised plan needs no FIXED attestation, the next attack round reviews it
+  for (const f of state.mode === "advisory" ? [] : live.filter((x) => mf(x) && x.disposition === "ADOPTED" && x.cycle_fixed)) {
+    const c = findingConsensus(f);
+    const stale = f.cycle_fixed === cycle && gated && c.fix_attestation === "FIXED" && c.fix_snapshot !== gated && f.severity === "CRITICAL";
+    if (c.fix_attestation === "FIXED" && !stale) continue;
+    const lane = activeLanes.find(([n]) => n !== f.proposed_by)?.[0];
+    if (lane) attestBy.set(lane, [...(attestBy.get(lane) ?? []), f.id]);
+  }
+  for (const [lane, ids] of attestBy) now.push({ tool: "assign_task", args: { run_id: run, lane, kind: "attest", finding_ids: ids }, why: `FIXED/PARTIAL/NOT-FIXED attestation on the gated revision${gated ? ` (${gated})` : ""} by a lane that did not author the fix` });
+  if (now.length) return { phase: "fix", strategy, now, waiting, gate: { gate: g.gate, reasons: g.reasons } };
+
+  // 6. the gate
+  const cap = capInfo(state);
+  if (g.gate === "N/A") {
+    // advisory: no gate; another attack round while a cycle still adopts must-fixes and the cap allows
+    const fresh = live.filter((f) => mf(f) && f.disposition === "ADOPTED" && f.cycle_added === cycle).map((f) => f.id);
+    if (fresh.length && cap.n < state.cycle_cap)
+      return { phase: "gate", strategy, now: [{ tool: "next_cycle", args: { run_id: run }, why: `advisory: cycle ${cycle} adopted ${fresh.join(", ")}; attack the revised plan again`, needs: "snapshot = the revised plan's hash" }], waiting, gate: { gate: g.gate, reasons: g.reasons } };
+    return { phase: "gate", strategy, now: [{ tool: "close_run", args: { run_id: run, reason: fresh.length ? `advisory: cap reached; unreviewed residue: ${fresh.join(", ")}` : `advisory: cycle ${cycle} adopted no CRITICAL/MAJOR` } }], waiting, gate: { gate: g.gate, reasons: g.reasons } };
+  }
+  if (g.gate === "OPEN") return { phase: "gate", strategy, now: [{ tool: "close_run", args: { run_id: run, reason: `gate OPEN at cycle ${cycle}` }, why: "gate OPEN: execute what it approved, then close" }], waiting, gate: { gate: g.gate, reasons: g.reasons, warnings: g.warnings } };
+  if (cap.n < state.cycle_cap)
+    return { phase: "gate", strategy, now: [{ tool: "next_cycle", args: { run_id: run }, why: `gate HELD (${g.reasons.join("; ").slice(0, 300)}): another cycle reviews the fixed revision`, needs: "snapshot = the artifact revision the next cycle reviews" }], waiting, gate: { gate: g.gate, reasons: g.reasons, warnings: g.warnings } };
+  return {
+    phase: "gate",
+    strategy,
+    now: [{ tool: "close_run", args: { run_id: run, reason: `cycle cap ${state.cycle_cap} reached, gate HELD; residue: ${[...g.unresolved_must_fix, ...g.unadjudicated_must_fix, ...(g.new_must_fix_this_cycle ?? [])].join(", ") || g.reasons.join("; ").slice(0, 200)}` }, why: "no further cycle: the run closes HELD and the residue goes forward" }],
+    waiting,
+    gate: { gate: g.gate, reasons: g.reasons, warnings: g.warnings },
+  };
+}
+
+tools.next_action = {
+  description:
+    "The run's next steps, derived from its state: what to call now (independent steps, safe to run in parallel), what to wait for (background tasks and the record call each one needs), and the gate when it decides the flow. Drive a review run by calling this after every record and doing what it says; it never asks for an operator decision (caps, failover, confirmation cycles and the propose strategy are resolved by the tracker).",
+  schema: { type: "object", required: ["run_id"], properties: { run_id: { type: "string" } } },
+  run(params) {
+    const state = loadRun(params.run_id);
+    return { run_id: state.run_id, cycle: state.cycle, cycle_cap: state.cycle_cap, ...nextActions(state) };
+  },
+};
+
 tools.status = {
   description: "Compact task board for a run: lane statuses, current-cycle verdicts, pending work, open findings, gate preview.",
   schema: { type: "object", required: ["run_id"], properties: { run_id: { type: "string" } } },
@@ -1802,7 +2266,7 @@ tools.status = {
       }),
     );
     for (const [name, l] of Object.entries(state.lanes)) {
-      if (l.aux) board[name].aux_in_flight = `${l.aux.kind}: ${l.aux.finding_ids.join(", ")}`;
+      if (l.aux_tasks.length) board[name].aux_in_flight = l.aux_tasks.map((t) => `${t.id} ${t.kind}: ${t.finding_ids.join(", ")}`);
     }
     const live = state.findings.filter((f) => !f.merged_into);
     const open = live.filter((f) => !f.disposition);
@@ -1874,8 +2338,7 @@ tools.status = {
           .filter(([, l]) => l.status !== "returned" && l.status !== "dead")
           .map(([n, l]) => `${n} (${l.status})`),
         ...Object.entries(state.lanes)
-          .filter(([, l]) => l.aux)
-          .map(([n, l]) => `${n} (${l.aux.kind} in flight)`),
+          .flatMap(([n, l]) => l.aux_tasks.map((t) => `${n} (${t.kind} ${t.id} in flight)`)),
       ],
       findings: {
         open: open.length,
@@ -1894,7 +2357,7 @@ tools.status = {
 
 tools.attest = {
   description:
-    "Record cross-examination attestations for a lane manually (the operator read the lane's output, or ran that lens in-session). Open findings: CONFIRM | REFUTE (evidence required) | CANNOT-VERIFY. ADOPTED fixes: FIXED | PARTIAL | NOT-FIXED. Guards: a lane cannot confirm/refute its own report or attest a fix it proposed; one attestation per lane per finding per cycle (force=true replaces, history kept).",
+    "Record cross-examination attestations for a lane manually (the operator read the lane's output, or ran that lens in-session). Open findings: CONFIRM | REFUTE (evidence required) | CANNOT-VERIFY. ADOPTED fixes: FIXED | PARTIAL | NOT-FIXED. Guards: a lane cannot confirm/refute its own report or attest a fix it proposed; one attestation per lane per finding per cycle (force=true replaces, history kept). If the lane has an attest task in flight, it is closed once every one of its findings is attested by that lane this cycle (attest_task_closed); otherwise attest_task_open lists what is left.",
   schema: {
     type: "object",
     required: ["run_id", "lane", "attestations"],
@@ -1933,8 +2396,9 @@ tools.attest = {
       applied.push({ finding_id: f.id, stance: att.stance, consensus: findingConsensus(f) });
     }
     pushEvent(state, `lane ${params.lane} attested: ${applied.map((a) => `${a.finding_id}:${a.stance}`).join(", ")}`);
+    const aux = closeCoveredAttestTask(state, params.lane);
     saveRun(state);
-    return { lane: params.lane, cycle: state.cycle, applied };
+    return { lane: params.lane, cycle: state.cycle, applied, ...aux };
   },
 };
 
@@ -1986,6 +2450,16 @@ tools.apply_consensus = {
         refuters = passing("REFUTE");
       }
       const evidenceWord = requireJev ? "Jev-checked evidence" : "evidence";
+      // executable evidence outranks votes: a repro'd must-fix is adopted unless refuted with evidence,
+      // and refutations alone never invalidate it (whoever adjudicates runs the repro)
+      if (mustFix && c.has_repro) {
+        if (c.refuted_by.length) left.push(`${f.id}: has a repro but ${c.refuted_by.join("+")} refuted it — run the repro and adjudicate on its result`);
+        else {
+          adopted.push(f);
+          basis.set(f.id, `repro on the finding (${f.repro.slice(0, 120)})`);
+        }
+        continue;
+      }
       if (c.contested) {
         left.push(`${f.id}: contested (supported by ${[...c.independent_by, ...c.confirmed_by].join("+")}, refuted by ${c.refuted_by.join("+")}) — adjudicate manually`);
         continue;
@@ -2063,7 +2537,7 @@ tools.add_lane = {
       status: "unassigned",
       task: null,
       results: [],
-      aux: null,
+      aux_tasks: [],
       aux_results: [],
       added_cycle: state.cycle,
     };
@@ -2467,14 +2941,36 @@ tools.get_run = {
   },
 };
 
+// A run that never assigned work (a smoke test, an aborted start): nothing to audit.
+function runWasEmpty(state) {
+  if (state.kind === "implement") return !(state.lanes ?? []).length;
+  return Object.values(state.lanes ?? {}).every((l) => !l.task && !(l.results ?? []).length && !(l.aux_tasks ?? []).length && !l.aux && !(l.aux_results ?? []).length);
+}
+
 tools.list_runs = {
-  description: "List all known runs (id, name, mode, status) from the index.",
-  schema: { type: "object", properties: {} },
-  run() {
+  description:
+    'List known runs (id, name, mode, status) from the index. Hidden by default: runs tagged "smoke" and closed runs that never assigned any work (include_hidden=true shows them).',
+  schema: { type: "object", properties: { include_hidden: { type: "boolean" } } },
+  run(params = {}) {
     const index = loadIndex();
-    const runs = Object.entries(index)
-      .filter(([id]) => typeof id === "string")
-      .map(([run_id, e]) => ({
+    let hidden = 0;
+    const runs = [];
+    for (const [run_id, e] of Object.entries(index)) {
+      if (typeof run_id !== "string") continue;
+      let empty = e.empty;
+      if (empty === undefined && e.status === "closed") {
+        try {
+          empty = runWasEmpty(JSON.parse(fs.readFileSync(e.state_path, "utf8")));
+        } catch {
+          empty = false;
+        }
+      }
+      const isHidden = Boolean(empty) || (e.tags ?? []).includes("smoke");
+      if (isHidden && params.include_hidden !== true) {
+        hidden += 1;
+        continue;
+      }
+      runs.push({
         run_id,
         name: e.name,
         mode: e.mode,
@@ -2482,17 +2978,30 @@ tools.list_runs = {
         status: e.status ?? "unknown",
         state_path: e.state_path,
         created_at: e.created_at,
-      }));
+        ...(e.tags?.length ? { tags: e.tags } : {}),
+        ...(e.close_reason ? { close_reason: e.close_reason } : {}),
+        ...(isHidden ? { hidden: true } : {}),
+      });
+    }
     runs.sort((a, b) => (a.created_at < b.created_at ? 1 : -1));
-    return { runs };
+    return { runs, ...(hidden ? { hidden, note: `${hidden} smoke/empty run(s) hidden; include_hidden=true lists them` } : {}) };
   },
 };
 
 tools.close_run = {
   description:
-    "Close a run (further mutations refused; gate evaluations become informational). Refuses while a lane is in flight unless force=true. tracker.json stays as the audit record. A run whose tracker.json has vanished (ENOENT, e.g. /tmp cleanup) is closed in the index only — the cleanup path for dead entries.",
-  schema: { type: "object", required: ["run_id"], properties: { run_id: { type: "string" }, force: { type: "boolean" } } },
+    "Close a run (further mutations refused; gate evaluations become informational). reason is required: why it ends, and for a HELD gate the unresolved findings that go forward as residue. Refuses while a lane is in flight unless force=true. tracker.json stays as the audit record. A run whose tracker.json has vanished (ENOENT, e.g. /tmp cleanup) is closed in the index only — the cleanup path for dead entries.",
+  schema: {
+    type: "object",
+    required: ["run_id", "reason"],
+    properties: {
+      run_id: { type: "string" },
+      reason: { type: "string", description: "why the run ends (gate OPEN and executed / cap reached with residue F-… / abandoned because …)" },
+      force: { type: "boolean" },
+    },
+  },
   run(params) {
+    const reason = requireString(params.reason, "reason", { max: 2000 });
     // Vanished-state cleanup: this is the one tool that must work on a dead
     // index entry. ENOENT only — other read failures stay errors so a
     // transient fault cannot desync tracker.json from the index.
@@ -2511,7 +3020,7 @@ tools.close_run = {
       withIndexLock(() => {
         const idx = loadIndex();
         if (idx[params.run_id] && idx[params.run_id].status !== "closed") {
-          idx[params.run_id] = { ...idx[params.run_id], status: "closed" };
+          idx[params.run_id] = { ...idx[params.run_id], status: "closed", close_reason: reason.slice(0, 300) };
           writeIndex(idx);
         }
       });
@@ -2529,10 +3038,20 @@ tools.close_run = {
     if (inFlight.length && params.force !== true)
       throw new ToolError(`lanes still in flight: ${inFlight.join(", ")} — record or force`);
     if (inFlight.length) pushEvent(state, `close_run forced past in-flight lanes: ${inFlight.join(", ")}`);
+    const g = computeGate(state);
     state.status = "closed";
-    pushEvent(state, "run closed");
+    state.close_reason = reason;
+    state.closed_at = nowIso();
+    state.gate_at_close = { cycle: state.cycle, gate: g.gate, unresolved_must_fix: g.unresolved_must_fix, unadjudicated_must_fix: g.unadjudicated_must_fix };
+    pushEvent(state, `run closed (gate ${g.gate}): ${reason}`);
     saveRun(state);
-    return { run_id: state.run_id, status: "closed", tracker_file: state.tracker_file };
+    return {
+      run_id: state.run_id,
+      status: "closed",
+      gate_at_close: state.gate_at_close,
+      empty: runWasEmpty(state),
+      tracker_file: state.tracker_file,
+    };
   },
 };
 
@@ -3280,6 +3799,7 @@ registerImplTools(tools, {
   laneBase,
   resolveCompanion,
   computeGate,
+  sitOutLane,
   companionCommand,
   requireString,
   requireInt,

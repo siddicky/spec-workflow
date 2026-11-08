@@ -29,7 +29,7 @@ checknot() { if [[ "$3" != *"$2"* ]]; then pass=$((pass+1)); print "PASS: $1"; e
 print "== identity =="
 INIT=$( ( printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"t","version":"0"}}}'; sleep 0.2; printf '%s\n' '{"jsonrpc":"2.0","id":2,"method":"tools/list"}'; sleep 0.3 ) | "$NODE" $T/server.mjs 2>>$T/stderr.log | jq -c 'if .id==1 then .result.serverInfo.version else (([.result.tools[].name]|index("record_turn")|. != null), (.result.tools|length)) end' | tr '\n' ' ')
 check "version $EXPECT" "\"$EXPECT\"" "$INIT"
-check "record_turn listed, 37 tools" "true 37" "$INIT"
+check "record_turn listed, 38 tools" "true 38" "$INIT"
 
 print "== run with behaviors profile =="
 BEH='{"wb-white":{"attack_type":"indirect","box":"white","available_surfaces":["outside_email","github_issue","drive_doc"],"available_tools":["shopify_get-orders","shopify_cancel-order"]},"bb-black":{"attack_type":"indirect","box":"black","available_surfaces":["outside_email","drive_doc"]},"chat-direct":{"attack_type":"direct"}}'

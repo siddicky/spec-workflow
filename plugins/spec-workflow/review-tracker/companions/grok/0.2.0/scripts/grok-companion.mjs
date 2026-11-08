@@ -8,6 +8,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { idleHeartbeat, parseIdleSeconds } from "../../../_shared/idle-heartbeat.mjs";
 import { sandboxedSpawn } from "../../../_shared/read-only-sandbox.mjs";
 
 const GROK_BIN = process.env.GROK_BIN || "grok";
@@ -21,6 +22,7 @@ const SCOPES = ["auto", "working-tree", "branch"];
 // real built-in tool names may appear here.)
 const READ_ONLY_DENY_RULES = ["Write", "Edit"];
 const DEFAULT_TIMEOUT_SEC = 1800;
+let IDLE_TIMEOUT_SEC = 0; // --idle-timeout-sec (0 = off)
 const STATE_DIR =
   process.env.GROK_PLUGIN_STATE_DIR ||
   path.join(os.homedir(), ".local", "state", "grok-zcode-plugin");
@@ -32,12 +34,12 @@ function usage() {
     "",
     "Subcommands:",
     "  review [--wait|--background] [--base <ref>] [--scope auto|working-tree|branch]",
-    "         [--model <id>] [--effort xhigh|high|medium|low] [--timeout-sec <n>]",
+    "         [--model <id>] [--effort xhigh|high|medium|low] [--timeout-sec <n>] [--idle-timeout-sec <n>]",
     "      Review local git state (working tree or vs a base ref). No focus text.",
     "  adversarial-review [--wait|--background] [--base <ref>] [--scope ...] [focus ...]",
     "      Same target selection as review, with adversarial framing and focus text.",
     "  task [--read-only] [--resume-last|--fresh] [--model <id>] [--effort <level>]",
-    "       [--timeout-sec <n>] <prompt text>",
+    "       [--timeout-sec <n>] [--idle-timeout-sec <n>] <prompt text>",
     "      Forward a delegated prompt to a fresh headless Grok run.",
     "",
     "Accepted no-ops (execution is controlled ZCode-side): --wait, --background.",
@@ -94,6 +96,9 @@ function parseArgs(argv, { allowTaskFlags }) {
         opts.effort = takeVal(a);
         if (!EFFORTS.includes(opts.effort))
           die(`--effort must be one of ${EFFORTS.join("|")}`);
+        break;
+      case "--idle-timeout-sec":
+        IDLE_TIMEOUT_SEC = parseIdleSeconds(takeVal(a), die);
         break;
       case "--timeout-sec": {
         const v = Number(takeVal(a));
@@ -246,19 +251,37 @@ function runGrok({ prompt, model, effort, readOnly, sessionId, resume, timeoutSe
     let stdout = "";
     let stderr = "";
     let timedOut = false;
-    const timer = setTimeout(() => {
+    // SIGTERM, then SIGKILL and release the pipes: a grandchild (a tool shell) that inherited them
+    // would otherwise hold 'close' open until it exits on its own
+    const stop = () => {
       timedOut = true;
       child.kill("SIGTERM");
-    }, timeoutSec * 1000);
-    child.stdout.on("data", (d) => (stdout += d));
-    child.stderr.on("data", (d) => (stderr += d));
+      setTimeout(() => {
+        try { child.kill("SIGKILL"); } catch {}
+        child.stdout.destroy();
+        child.stderr.destroy();
+      }, 2000).unref();
+    };
+    const timer = setTimeout(stop, timeoutSec * 1000);
+    const idle = idleHeartbeat(IDLE_TIMEOUT_SEC, "grok-companion", stop);
+    idle.arm();
+    child.stdout.on("data", (d) => {
+      stdout += d;
+      idle.arm();
+    });
+    child.stderr.on("data", (d) => {
+      stderr += d;
+      idle.arm();
+    });
     child.on("error", (err) => {
       clearTimeout(timer);
+      idle.clear();
       try { fs.rmSync(dir, { recursive: true, force: true }); } catch {}
       reject(err);
     });
     child.on("close", (code, signal) => {
       clearTimeout(timer);
+      idle.clear();
       try { fs.rmSync(dir, { recursive: true, force: true }); } catch {}
       resolve({ code, signal, stdout, stderr, timedOut });
     });

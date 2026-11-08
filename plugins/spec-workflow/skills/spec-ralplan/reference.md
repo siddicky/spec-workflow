@@ -57,8 +57,12 @@ holds banners/warnings; nonzero exit = failure or timeout (check `.err`).
 | Grok | `grok-companion.mjs` → `grok -p` (prompt via temp `--prompt-file`) | `--deny Write --deny Edit` — NOT `--sandbox read-only` (docker.sock bug breaks it on this Mac) | independent adversarial (operator-style); framing-attack license: challenges the ledger's questions, not just its answers |
 
 Different lenses find different bugs — that's the point. If a lane dies
-(timeout, classifier, missing binary), run its lens in-session rather than
-dropping coverage; say so in the synthesis.
+(timeout, classifier, missing binary), it is re-run once; a second failure
+hands its lens to the lane's declared `backup` automatically (v1.9). Only a
+lane with no backup moves in-session, and the gate lists it under
+`coverage_not_independent`. codex lanes also get an idle heartbeat
+(`--idle-timeout-sec 900`): a CLI that prints nothing for 15 minutes is
+stopped instead of burning the whole wall-clock timeout.
 
 Raw-CLI fallback if a companion path is missing (cache cleaned or plugin
 updated): use the flags in the table directly. Grok sessions: `-s <uuid>`
@@ -147,10 +151,11 @@ back with `prompt_guidance` for its stance). Per **cycle**:
    you, `assign_task kind=propose` to an expert lane — the patch comes back
    as text, you apply it, and a **different** lane must attest `FIXED`
    (`PARTIAL`/`NOT-FIXED` hold the gate);
-5. `gate_status` BEFORE executing → `next_cycle` (carries a convergence
-   record: a cycle that did not reduce new must-fixes warns you to propose,
-   not re-review) → `add_lane` a fresh-eyes discover lane → repeat;
-   `close_run` ends the run.
+5. `gate_status` BEFORE executing → `next_cycle` (a cycle that did not
+   reduce new must-fixes switches the next cycle to the propose strategy by
+   itself; past `cycle_cap` it refuses) → `add_lane` a fresh-eyes discover
+   lane → repeat; `close_run reason=…` ends the run. `next_action` returns
+   the next step from the run's state at any point (v1.9).
 
 Read path: `status` (board + consensus counts + convergence), `get_run`
 (full dump), `list_runs`, and `lane_stats` — per-lane **adjudicator
@@ -171,8 +176,10 @@ a fix it proposed (self-preference guard), REFUTE needs evidence; explicit
 verdicts and must-fix counts are cross-checked against the output file
 (mismatch needs force=true, recorded); a no-output exit-0 result enters a
 re-assignable `violated` status; re-runs are budgeted at one per lane per
-cycle; `abandon_lane` retires a lane; cycle-cap warnings fire at and past
-the cap; state persists in `<base_dir>/review-run/tracker.json` as the
+cycle, then the declared backup takes over; `abandon_lane` retires a lane;
+`next_cycle` refuses past the cap; a cycle that adopted new must-fixes
+holds the gate for a confirmation cycle; adopting a CRITICAL/MAJOR needs
+evidence; state persists in `<base_dir>/review-run/tracker.json` as the
 audit record. Tests: `server/test-v14.sh`, `server/test-v13.sh`,
 `server/test-close-run.sh`. If the server is unavailable, run exactly as
 documented below — manual bookkeeping, same mechanics.
@@ -205,7 +212,7 @@ role label sets the stance; the output structure decides what it produces.
 - **propose tasks**: the patch as text (unified diff or exact replacement
   blocks) per finding — the lane stays read-only; the operator applies it.
 
-A result missing its contract is re-run once, then the lens goes in-session.
+A result missing its contract is re-run once, then the lens goes to the lane's backup (in-session only when it has none).
 
 ## Loop mechanics
 
@@ -247,12 +254,15 @@ A result missing its contract is re-run once, then the lens goes in-session.
    fresh-eyes discover lane that never saw cycle 1. Fresh prompts always —
    never resume old sessions for verification (stale context re-reports
    fixed findings); `--resume-last` is for open-ended follow-ups only.
-6. **Gate.** `gate_status` before executing; execute only on OPEN. Never
-   execute between a fix and its attestation; a FIXED attestation names
-   the revision it tested (the server warns on a mismatch). A dead lane
-   shrinks the quorum — say so in the synthesis.
-7. **Stop on convergence, not on a count.** Stop when the gate opens, or
-   when a cycle fails to reduce new must-fixes (the server warns) — that is
-   "stuck", and the answer is step 4's propose path, not another review.
-   Hard cap ~3 cycles, then an in-session decision, recorded.
+6. **Gate.** `gate_status snapshot=<revision>` before executing; execute
+   only on OPEN. Never execute between a fix and its attestation. A
+   CRITICAL fixed this cycle must be attested on the gated revision (a
+   MAJOR only warns). A cycle that adopted new must-fixes holds the gate:
+   their fixes need one blind review round. A dead lane shrinks the quorum
+   — say so in the synthesis.
+7. **Stop on convergence, not on a count.** Stop when the gate opens. When
+   a cycle fails to reduce new must-fixes, that is "stuck": `next_cycle`
+   switches to the propose strategy (expert-authored fixes, then a narrow
+   review). At the cap `next_cycle` refuses and the run closes HELD with
+   its residue (`close_run reason=…`); no in-session decision is needed.
 

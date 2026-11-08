@@ -1,6 +1,6 @@
 #!/bin/zsh
 # bin/review-tracker.sh: node discovery, version guard, persistent state dir (XDG default, no legacy carry-over),
-# and the real .mcp.json spawn contract (initialize -> version, 37 tools, no stderr).
+# and the real .mcp.json spawn contract (initialize -> version, 38 tools, no stderr).
 set -u
 unset XDG_STATE_HOME REVIEW_TRACKER_STATE_DIR
 TD=${0:A:h}
@@ -18,7 +18,7 @@ check ".mcp.json uses the plugin-root token" 'CLAUDE_PLUGIN_ROOT' "$(jq -c . $PL
 OUT=$(list "$CMD")
 WANT=$(sed -n 's/^const SERVER_VERSION = "\(.*\)";/\1/p' $SRV/server/review-tracker.mjs)
 check "spawn via the manifest command: version" "\"$WANT\"" "$OUT"
-check "37 tools" " 37" "$OUT"
+check "38 tools" " 38" "$OUT"
 check "state dir defaults to \$HOME/.local/state/review-tracker" "yes" "$([[ -d $T/home/.local/state/review-tracker ]] && echo yes || echo no)"
 check "no ~/.zcode state created" "no" "$([[ -e $T/home/.zcode ]] && echo yes || echo no)"
 print -r -- '{"mine":{}}' > $T/home/.local/state/review-tracker/runs-index.json

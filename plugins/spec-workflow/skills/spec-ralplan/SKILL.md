@@ -15,7 +15,7 @@ Modes: `advisory` (default; attack lanes only, no gate, cheap), `combo` (voting 
 
 1. Read the spec. If its status line isn't `APPROVED by user`, refuse and point to `/spec-interview`.
 2. If plan mode is active, ask the user to exit; the review writes files.
-3. Load the deferred tracker tools in one call: `ToolSearch select:mcp__plugin_spec-workflow_review-tracker__create_run,mcp__plugin_spec-workflow_review-tracker__assign_task,mcp__plugin_spec-workflow_review-tracker__record_result,mcp__plugin_spec-workflow_review-tracker__ledger_add,mcp__plugin_spec-workflow_review-tracker__adjudicate,mcp__plugin_spec-workflow_review-tracker__attest,mcp__plugin_spec-workflow_review-tracker__apply_consensus,mcp__plugin_spec-workflow_review-tracker__gate_status,mcp__plugin_spec-workflow_review-tracker__next_cycle,mcp__plugin_spec-workflow_review-tracker__add_lane,mcp__plugin_spec-workflow_review-tracker__abandon_lane,mcp__plugin_spec-workflow_review-tracker__close_run,mcp__plugin_spec-workflow_review-tracker__list_runs,mcp__plugin_spec-workflow_review-tracker__get_run`. `allowed-tools` only skips permission prompts; it does not load schemas.
+3. Load the deferred tracker tools in one call: `ToolSearch select:mcp__plugin_spec-workflow_review-tracker__create_run,mcp__plugin_spec-workflow_review-tracker__assign_task,mcp__plugin_spec-workflow_review-tracker__record_result,mcp__plugin_spec-workflow_review-tracker__ledger_add,mcp__plugin_spec-workflow_review-tracker__adjudicate,mcp__plugin_spec-workflow_review-tracker__attest,mcp__plugin_spec-workflow_review-tracker__apply_consensus,mcp__plugin_spec-workflow_review-tracker__gate_status,mcp__plugin_spec-workflow_review-tracker__next_cycle,mcp__plugin_spec-workflow_review-tracker__add_lane,mcp__plugin_spec-workflow_review-tracker__abandon_lane,mcp__plugin_spec-workflow_review-tracker__close_run,mcp__plugin_spec-workflow_review-tracker__list_runs,mcp__plugin_spec-workflow_review-tracker__get_run,mcp__plugin_spec-workflow_review-tracker__next_action,mcp__plugin_spec-workflow_review-tracker__status`. `allowed-tools` only skips permission prompts; it does not load schemas.
 4. Reference reading: Read `${CLAUDE_SKILL_DIR}/reference.md` (dispatch model, lanes, run spec, run tracking, output contracts, loop mechanics, vendored from the adversarial-iteration-review skill). Ignore everything Jev in it (`jev_*` tools, `require_jev_evidence`). Where it differs from this file, this file wins; it was checked against the live tracker.
 
 ## 1. Draft the plan
@@ -32,21 +32,23 @@ Snapshot = `shasum -a 256 <plan file> | cut -d' ' -f1`. Re-run after every plan 
 
 - `name` `<slug>-plan`, `mode`, `gate_rule: consensus`, `snapshot` = hash, `base_dir` = project root (absolute path), `skeleton_stage: "ralplan"`, `require_skeleton: true`
 - `cycle_cap` = `--cycles`, else 2 for advisory, 3 otherwise
-- `lanes` as `{lane, role, lens?, effort, timeout_sec?}` objects; defaults (effort favours result quality over cost: codex, muse and claude `xhigh`, grok `high` with `timeout_sec: 3600`, since grok already reasons 10-20 minutes at its default):
+- `lanes` as `{lane, role, lens?, effort, timeout_sec?, backup}` objects; defaults (effort favours result quality over cost: codex, muse and claude `xhigh`, grok `high` with `timeout_sec: 3600`, since grok already reasons 10-20 minutes at its default). Every lane except `claude-blind` declares a `backup`: when a lane dies or breaks its output contract twice in a cycle, the tracker hands its lens to the backup by itself (`record_result` returns `failover` with the backup's prompt skeleton). The backup is never a second codex lane.
 
-| Mode | Lanes |
+| Mode | Lanes (backup) |
 |---|---|
-| advisory | `grok` attack, `muse` attack |
-| combo | `codex` verify (lens: AC trace + check strength), `claude-blind` discover, `muse` discover, `grok` attack |
-| adversary | `codex` verify (lens: AC trace + check strength), `claude-blind` discover, `muse` discover, `grok` discover (the tracker rejects attack lanes here) |
+| advisory | `grok` attack (`codex-attack`), `muse` attack (no backup: at most one codex lane) |
+| combo | `codex` verify, lens AC trace + check strength (`muse-verify`), `claude-blind` discover, `muse` discover (`grok-discover`), `grok` attack (`muse-attack`) |
+| adversary | `codex` verify, lens AC trace + check strength (`muse-verify`), `claude-blind` discover, `muse` discover (`grok-discover`), `grok` discover (`muse-discover2`) (the tracker rejects attack lanes here) |
 
-Before `create_run`, check each chosen lane's CLI resolves on the login PATH (`zsh -lc 'command -v codex muse grok'`, only the ones you use). If one is missing, say which and ask whether to drop or swap that lane; never start a run with a lane that cannot launch.
+Before `create_run`, check each chosen lane's CLI and each backup's CLI resolves on the login PATH (`zsh -lc 'command -v codex muse grok'`, only the ones you use). A backup whose CLI is missing is dropped from that lane (it would fail at failover). A missing CLI: put its backup in its place (same role and lens), or drop it if it has none, and say which. Never start a run with a lane that cannot launch, and never stop to ask.
 
-If it fails with "open run already exists", `list_runs`, show the stale run, and ask whether to `close_run` it. Never close it silently. Keep `review-run/` out of commits without touching tracked files: if `<root>/.git/info/exclude` lacks a `review-run/` line, append one (as spec-ralph does for `.spec-ralph/`) and say so.
+If it fails with "open run already exists": `list_runs`. If the open run is this plan's (`<slug>-plan`), resume it (`--resume` below). Otherwise `close_run` it with `reason` "superseded by a new <slug>-plan run" (its tracker.json is kept as the record) and say so. Keep `review-run/` out of commits without touching tracked files: if `<root>/.git/info/exclude` lacks a `review-run/` line, append one (as spec-ralph does for `.spec-ralph/`) and say so. `base_dir` is never a session scratchpad: the tracker refuses one.
 
-`--resume RUN_ID` (spec-flow passes it for an interrupted review): skip `create_run`; `get_run` that id, rebuild the cycle, lane states and ledger from it, and continue the current cycle from the first step that is not done. Never re-run a lane that already returned in this cycle.
+`--resume RUN_ID` (spec-flow passes it for an interrupted review): skip `create_run`; call `next_action` on that id and continue from what it returns. Never re-run a lane that already returned in this cycle (`next_action` never asks for one).
 
-## 3. Cycle
+## 3. Cycle: drive it with `next_action`
+
+After `create_run`, and after every record or adjudication call, call `next_action {run_id}` and do what it returns: every step in `now` (they are independent: launch background tasks together), then wait for everything in `waiting` and make the `then` call each one names. It derives the flow from the run's state, so you never decide it yourself: which lane to cross-examine with, when to `apply_consensus`, which fix still needs a FIXED attestation and from which lane, when to `next_cycle`, and when to `close_run` (gate OPEN, or the cap reached with the residue). It never asks for an operator decision: the cycle cap, a dead lane's failover, a confirmation cycle after new must-fixes, and the propose strategy when review stops converging are all resolved by the tracker. Steps with `edit` are yours (revise the plan), followed by the `then` call. The sections below say how to do each step well; `next_action` says which step is next.
 
 Use absolute paths everywhere (prompt files, plan, spec): the shell cwd is not necessarily the project root and lanes inherit it. Per cycle N, write one prompt file per lane to `<root>/review-run/c<N>/prompts/<lane>.md`, then `assign_task` each lane (non-empty file required; it returns a ready command with absolute companion paths and the output path `review-run/c<N>/<lane>-a<attempt>.md`). Launch every command as a background Bash task, wait for all, then `record_result` per lane.
 
@@ -57,7 +59,7 @@ Prompt contents: start from the lane's `prompt_skeleton` (returned by `create_ru
 - attack: top 5 attacks, #1 is the cheapest wrong implementation that passes every check. No verdict line.
 - Voting contract: CRITICAL/MAJOR/MINOR/NOTE with ref and one-line fix, triggering condition for CRITICAL/MAJOR, zero findings valid, last line `VERDICT: SHIP` or `VERDICT: FIX-FIRST (N must-fix)`.
 
-A dead or contract-violating lane may be re-assigned once per cycle; after that, run its lens in-session and say so in the synthesis. Write `review-run/review-synthesis-c<N>.md` after every cycle.
+A dead or contract-violating lane is re-run once (`next_action` says so); a second failure fails over to its backup automatically. Only a lane with no backup moves in-session, and the gate then lists it under `coverage_not_independent`; copy that into the synthesis. Write `review-run/review-synthesis-c<N>.md` after every cycle.
 
 ### Advisory
 
@@ -68,18 +70,20 @@ A dead or contract-violating lane may be re-assigned once per cycle; after that,
 
 ### Combo and adversary
 
-1. `ledger_add` every finding with its lane; a second lane re-finding the same defect is `duplicate_of` (independent re-discovery).
-2. **Cross-examine:** per lane, `assign_task kind=attest finding_ids=[other lanes' CRITICAL/MAJOR]` with `ATTEST F-NNN: CONFIRM|REFUTE|CANNOT-VERIFY — evidence` lines, then `record_result kind=attest`. Lens run in-session: `attest` directly. A MAJOR needs an evidenced CONFIRM or an independent re-discovery to auto-adopt.
-3. `apply_consensus dry_run=true`, then for real (no `require_jev_evidence`). `adjudicate` the contested residue yourself.
-4. Revise the plan, recompute the snapshot.
-5. **Land the fixes:** `adjudicate disposition=ADOPTED cycle_fixed=N note=<what changed>`. For a finding `apply_consensus` already adopted this is refused unless `force=true`; the `note` is the reason.
-6. **Attest the fixes:** `assign_task kind=attest` (a second attest assignment in the same cycle is accepted) with a prompt naming the new snapshot hash and asking for `ATTEST F-NNN: FIXED|PARTIAL|NOT-FIXED — evidence`. Then read the lane's output and record it with the `attest` tool, passing `snapshot` = the new hash. Do NOT use `record_result kind=attest` for fixes: it silently stamps the cycle's old snapshot, so the gate would vouch for the pre-fix plan. A lane gets one attestation per finding per cycle, so use the reporting lane or one that hasn't attested that finding (`force=true` would overwrite its CONFIRM). Never a lane that proposed the fix.
-7. `gate_status`. OPEN with a "FIXED attestations not tied to the current snapshot" warning is expected after a mid-cycle revision; copy the warning into the Review record. HELD and under the cap: `next_cycle` with the new snapshot (this resets every lane, so the gate re-holds until the voting lanes review again), `add_lane` a fresh-eyes discover lane, and rerun from the top with fresh prompts in `c<N+1>/`.
-8. A must-fix that fails twice: `assign_task kind=propose` to another lane, apply its patch, have a third lane attest FIXED.
+1. `ledger_add` every finding with its lane; a second lane re-finding the same defect is `duplicate_of` (independent re-discovery). When a lane gives a reproducing command or the exact lines that show the defect, pass it as `repro`: executable evidence outranks votes (`apply_consensus` adopts an unrefuted must-fix with one, and refutations alone cannot invalidate it).
+2. **Cross-examine** (`next_action` names the lane and findings): `assign_task kind=attest` with `ATTEST F-NNN: CONFIRM|REFUTE|CANNOT-VERIFY — evidence` lines, then `record_result kind=attest task_id=<A-NNN>`. A lane can run several attest tasks at once; each has its own `task_id`. Lens run in-session: `attest` directly; it closes the lane's attest task once every finding in it is attested. Agreement between models is weak evidence: a CRITICAL/MAJOR is adopted only with an evidenced CONFIRM, a blind re-discovery or a repro, and `adjudicate ADOPTED` on one without them needs `evidence` (what you checked).
+3. `apply_consensus` (no `require_jev_evidence`). `adjudicate` what it leaves, with evidence.
+4. Revise the plan, recompute the snapshot, and record it as the gated revision: `gate_status snapshot=<new hash>`. Attestations recorded after that default to it.
+5. **Land the fixes:** `adjudicate disposition=ADOPTED force=true cycle_fixed=N note=<what changed>`.
+6. **Attest the fixes** (`next_action` picks a lane that did not author the fix): `assign_task kind=attest` with a prompt naming the new snapshot hash and asking for `ATTEST F-NNN: FIXED|PARTIAL|NOT-FIXED — evidence`, then `record_result kind=attest task_id=<A-NNN>` (or the `attest` tool for an in-session lens). A lane gets one attestation per finding per cycle, so use one that hasn't attested that finding (`force=true` would overwrite its CONFIRM). A CRITICAL fixed this cycle must be attested on the gated revision; if the plan changed after its attestation, `next_action` asks for a re-attest.
+7. **The gate** (`next_action` decides the next step from it):
+   - A cycle that adopted new CRITICAL/MAJOR holds for one more cycle: their fixes have had no blind review. Under the cap, `next_cycle` with the new snapshot (resets every lane; fresh prompts in `c<N+1>/`; consider `add_lane` a fresh-eyes discover lane). The plan opens only after a cycle that adds no new must-fix.
+   - Not converging (a cycle surfaced at least as many new CRITICAL/MAJOR as the one before): `next_cycle` switches the next cycle to the **propose strategy** by itself. Every open must-fix gets an expert-authored fix from a lane that did not report it (`assign_task kind=propose`), you apply the patches, a different lane attests FIXED, and only the verify lanes plus one blind discover lane review the result; the others sit out.
+   - At the cycle cap the run cannot advance: `next_cycle` refuses, and `next_action` says `close_run` with the residue. The plan goes to approval HELD with that residue listed.
 
 ## 4. Approval gate
 
-Append a **Review record** to the plan: run id; mode; lanes with stances; cycles used; gate result (OPEN, HELD, or N/A) with warnings, or the advisory dispositions; unreviewed residue; lane count, flagged if under 3.
+Append a **Review record** to the plan: run id; mode; lanes with stances (and any failover: which lane took over which lens); cycles used and each cycle's strategy (review or propose); gate result (OPEN, HELD, or N/A) with warnings, or the advisory dispositions; `coverage_not_independent` if any lens ran in-session; unreviewed residue; lane count, flagged if under 3.
 
 `AskUserQuestion`: Approve / Request changes / Cancel.
 
@@ -88,6 +92,6 @@ Append a **Review record** to the plan: run id; mode; lanes with stances; cycles
 
 ## 5. Close and hand off
 
-`close_run` on **every** exit path (approve, cancel, error, stall). Use `force` only if a lane is still in flight, after `abandon_lane`.
+`close_run` on **every** exit path (approve, cancel, error, stall), with a `reason` (it is required): the gate result and, when HELD, the unresolved findings it carries forward. Use `force` only if a lane is still in flight, after `abandon_lane`.
 
 On Approve set the plan status to `APPROVED by user on <YYYY-MM-DD>`, then say: "Plan approved at `.claude/specs/<slug>.plan.md`. Run `/spec-ralph .claude/specs/<slug>.plan.md` to build it, or `/spec-flow <slug>`." Then stop. If spec-flow invoked you, return to it instead.
