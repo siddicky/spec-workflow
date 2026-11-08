@@ -1,0 +1,71 @@
+#!/bin/zsh
+# grok companion: OS read-only sandbox (macOS sandbox-exec) and loud failure on an unfinished turn.
+# Runs offline against a fake grok binary (GROK_BIN); no model calls.
+set -u
+TD=${0:A:h}
+C=$TD/../companions/grok/0.2.0/scripts/grok-companion.mjs
+T=/tmp/rt-companions; rm -rf $T && mkdir -p $T/bin
+pass=0; fail=0
+check() { if [[ "$3" == *"$2"* ]]; then pass=$((pass+1)); print "PASS: $1"; else fail=$((fail+1)); print "FAIL: $1\n  want: $2\n  got: ${3:0:400}"; fi }
+
+# Fake grok: FAKE_MODE=write tries a git commit and an interpreter write in its cwd, then answers.
+cat > $T/bin/grok <<'EOF'
+#!/bin/sh
+case "$FAKE_MODE" in
+  write)
+    git commit -q --allow-empty -m fake >/dev/null 2>&1 && echo "commit=ok" >> "$FAKE_LOG" || echo "commit=denied" >> "$FAKE_LOG"
+    python3 -c 'open("py.txt","w").write("x")' >/dev/null 2>&1 && echo "py=ok" >> "$FAKE_LOG" || echo "py=denied" >> "$FAKE_LOG"
+    printf '%s\n' '{"text":"review body\nVERDICT: SHIP","stopReason":"end_turn","modelUsage":{"grok-fake":{}}}' ;;
+  cancelled)
+    echo 'permission required: run_terminal_command ls was not run, as a headless run cannot ask for approval' >&2
+    printf '%s\n' '{"text":"I will read the files next.","stopReason":"cancelled"}' ;;
+  silent) : ;;
+  blank) printf '%s\n' '{"text":"  ","stopReason":"end_turn"}' ;;
+esac
+exit 0
+EOF
+chmod +x $T/bin/grok
+export GROK_BIN=$T/bin/grok GROK_PLUGIN_STATE_DIR=$T/state FAKE_LOG=$T/fake.log   # the fake logs outside the repo: the companion does not forward grok's stderr on success
+
+# a main repo plus a linked worktree (its .git is a file; objects and refs live in the main repo)
+git init -q $T/repo && git -C $T/repo -c user.email=t@t -c user.name=t commit -q --allow-empty -m init
+git -C $T/repo worktree add -q $T/wt -b side
+HEAD_MAIN=$(git -C $T/repo rev-parse HEAD)
+
+print "== sandbox (macOS)"
+if [[ $(uname) == Darwin ]]; then
+  OUT=$(cd $T/wt && FAKE_MODE=write node $C task --read-only --fresh "review" 2>$T/err1); RC=$?
+  ERR=$(cat $T/err1)
+  check "a read-only task runs in the sandbox" 'sandbox denies writes under' "$ERR"
+  check "…covering the git common dir of a worktree" "$T/repo/.git" "${ERR:A}"
+  check "a git commit from the worktree is denied" 'commit=denied' "$(cat $T/fake.log)"
+  check "an interpreter write is denied" 'py=denied' "$(cat $T/fake.log)"
+  check "…and nothing was written" "no" "$([[ -e $T/wt/py.txt ]] && echo yes || echo no)"
+  check "branch side did not move" "$HEAD_MAIN" "$(git -C $T/repo rev-parse side)"
+  check "a finished answer exits 0" "0" "$RC"
+  check "stdout is the answer text, verbatim" $'review body\nVERDICT: SHIP' "$OUT"
+  check "the real model is logged" 'model=grok-fake' "$ERR"
+  check "reviews default to grok-4.7, not grok's own default" 'model=grok-4.7' "$ERR"
+  rm -f $T/fake.log; OUT=$(cd $T/wt && FAKE_MODE=write GROK_COMPANION_NO_SANDBOX=1 node $C task --read-only --fresh "review" 2>$T/err2)
+  check "control: without the sandbox the fake's commit lands (the hole the sandbox closes)" 'commit=ok' "$(cat $T/fake.log)"
+  rm -f $T/wt/py.txt
+else
+  print "SKIP: sandbox-exec is macOS only"
+fi
+
+print "== unfinished turns fail loudly"
+cd $T/repo
+FAKE_MODE=cancelled node $C task --read-only --fresh "review" >$T/out3 2>$T/err3; RC=$?
+check "a cancelled turn exits non-zero" "3" "$RC"
+check "…naming the stop reason" 'stopReason=cancelled, not end_turn' "$(cat $T/err3)"
+check "…and the refused permission" 'permission required: run_terminal_command' "$(cat $T/err3)"
+check "…keeping the partial text for the record" 'I will read the files next.' "$(cat $T/out3)"
+FAKE_MODE=silent node $C task --read-only --fresh "review" >/dev/null 2>$T/err4; RC=$?
+check "no JSON result (prompt never answered) exits non-zero" "3" "$RC"
+check "…saying the prompt was never answered" 'without a JSON result' "$(cat $T/err4)"
+FAKE_MODE=blank node $C task --read-only --fresh "review" >/dev/null 2>$T/err5; RC=$?
+check "an empty answer exits non-zero" "3" "$RC"
+check "…saying so" 'empty answer' "$(cat $T/err5)"
+
+print "$pass passed, $fail failed"
+(( fail == 0 ))

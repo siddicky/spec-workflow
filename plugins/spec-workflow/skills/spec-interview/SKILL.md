@@ -1,0 +1,92 @@
+---
+name: spec-interview
+description: "Socratic interview that turns a vague idea into a decision-complete, user-approved spec, gated by a computed ambiguity score instead of a fixed question count. Use ONLY on an explicit ask (/spec-interview, 'interview me about X', 'turn this idea into a spec before we plan') or when spec-flow invokes it after the operator's go-ahead. Do NOT use for implement/fix/debug requests, for questions with one obvious answer, or just because a task looks large or touches many files."
+argument-hint: "[--threshold PCT] [--resume <spec path>] <idea>"
+---
+
+# Spec Interview
+
+Turn an underspecified but real goal into `.claude/specs/<slug>.md`, a spec the user has approved and `/spec-ralplan` can plan from. Ask only what the code cannot answer, and measure what is left unknown after every round.
+
+Use it when the goal is real but unbounded ("make onboarding better", "port Y into this repo"). Breadth is not ambiguity: a big but clear task gets implemented, not interviewed. This skill never fires on its own judgment: the user named it, or spec-flow invoked it after the operator said go at a checkpoint.
+
+`--threshold PCT` is a percent (default 10). Record in the spec whether it came from the flag or the default. Do not hunt for config keys.
+
+## 1. Look before asking
+
+Never ask the user something the repo, the conversation, or a quick search can answer.
+
+- **Targeted lookups** (one file, one symbol): Read/Grep/Glob inline.
+- **Broader research**: `Agent` with `model: "haiku"`, usually `subagent_type: "Explore"`. Launch 1-3 per round in parallel, one narrow question each, and require every claim to cite `path:start-end`. One `Plan` agent is allowed for a deep feasibility probe.
+- **Haiku findings start Assumed (0.5).** A finding becomes Locked only when you Read the cited lines and they support it (record `verified: path:lines`) or the user confirms it. No citation, or lines that don't support it: it stays Assumed, or goes back to Unknown.
+- Zero delegations is fine when inline lookups already cover a small repo; don't launch agents to duplicate them.
+- Facts already in the conversation enter the fact base: Locked if you verified them, otherwise Assumed. Don't re-ask them. An existing DRAFT or unapproved spec on the topic is input, not fact: its claims are Assumed.
+- The user is asked only about decisions and preferences.
+
+## 2. Ambiguity model
+
+Before round 1, list the entities the spec must settle (scope, topology, data shape, interfaces, constraints, acceptance, naming...). Give each:
+
+- **Weight**: 3 load-bearing (scope, topology, data shape), 2 normal, 1 cosmetic.
+- **State**: Unknown = 1, Assumed = 0.5, Locked = 0.
+
+`score = Σ(weight × state) / Σ(weight)`. Print the entity table and the score every round:
+
+```
+| # | Entity | W | State | Basis |
+| 1 | Storage backend | 3 | Assumed | haiku: src/db.ts:10-40 (unverified) |
+Ambiguity 34% (threshold 10%)
+```
+
+Rules:
+
+- **Weights freeze after round 1.** Reweighting is allowed only with a logged reason. Never add cosmetic entities to dilute the score.
+- **Exit** when `score < threshold` AND no weight-3 entity is Unknown or Assumed.
+- **Stall**: no entity changed state in 2 consecutive rounds. Stop and hand over a partial spec with the stuck items under Open items. New entities that raise the score are not a stall.
+- **Challenge round**: at most one, when the ontology looks too comfortable. Contrarian ("what would make this the wrong approach?") or Simplifier ("what is the smallest version that still meets the goal?"). Record which ran.
+
+## 3. Asking
+
+One `AskUserQuestion` per round: 1-3 questions, 2-4 options each, recommended option first. Pick the questions that lock the most weight. Update the table from the answers and recompute.
+
+## 4. Spec
+
+Write `.claude/specs/<slug>.md` (create the directory; if that file exists, pick a new slug or ask, never overwrite). Exception: with `--resume <spec path>`, that file is a `DRAFT` you are continuing. Read it first and seed the entity table from it: its Locked decisions stay Locked only if they trace to a round or a `verified:` line, and everything else starts Assumed. Then revise that same file in place. Refuse `--resume` on a spec that is already `APPROVED`. Same template every time:
+
+```
+# <Title>
+> Status: DRAFT — unapproved
+
+## Goal
+## Fact base
+- Codebase: ...
+- Research (verified): ... (verified: path:lines)
+- Research (unverified): ...
+- User: ...
+## Locked decisions
+| # | Decision | Round | Why |
+## Unconfirmed assumptions
+## Acceptance criteria
+AC-1 ... (numbered; each one names an outcome a test can observe AND that fails on today's code, or says why it cannot: an absence check or a pure refactor)
+## Non-goals
+## Open items
+## Ambiguity
+Score X%, threshold Y% (source: flag | default). Weight changes: ...
+## Challenge mode
+```
+
+Write "None" for an empty section; never invent content to fill one. Every Locked decision traces to a round or a `verified:` line.
+
+## 5. Approval gate
+
+Show the spec, then `AskUserQuestion`: Approve / Request changes / Cancel. Silence, a topic change, or your own confidence is not approval.
+
+- **Approve**: set the status line to `> Status: APPROVED by user on <YYYY-MM-DD>`.
+- **Request changes**: revise the same file, ask again.
+- **Cancel**: leave the file DRAFT.
+
+If plan mode is active here, the interview itself is fine (it only reads). At the gate, show the spec, ask the user to leave plan mode, then write the file.
+
+## 6. Handoff
+
+Say: "Spec approved at `.claude/specs/<slug>.md`. Run `/spec-ralplan .claude/specs/<slug>.md` next (add `--mode combo` or `--mode adversary` for a gated review), or `/spec-flow <slug>`." Then stop. If spec-flow invoked you, return to it instead. Do not plan or implement from here; the only files this skill writes are under `.claude/specs/`.

@@ -1,0 +1,150 @@
+// Review-lane prompt skeletons (review-tracker v1.8.0).
+//
+// The orchestrator used to write every review prompt from scratch, so lane quality depended on how
+// carefully it was written that day. The tracker now hands out a skeleton per stance and stage: the
+// stance, its test-quality lens and its output contract are fixed here; the orchestrator fills only
+// the {{PLACEHOLDERS}}. A run created with require_skeleton refuses a prompt file that lacks the
+// skeleton's sentinel for that lane's role, or that still has an unfilled placeholder.
+
+export const SKELETON_VERSION = "v1";
+export const sentinel = (role) => `<!-- spec-workflow:skeleton ${SKELETON_VERSION} role=${role} -->`;
+export const PLACEHOLDER_RE = /\{\{[A-Z_]+\}\}/;
+
+// --effort values each companion accepts (companions/<cli>/*/scripts/*-companion.mjs EFFORTS).
+export const VENDOR_EFFORTS = {
+  claude: ["low", "medium", "high", "xhigh", "max"],
+  codex: ["none", "minimal", "low", "medium", "high", "xhigh"],
+  muse: ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"],
+  grok: ["low", "medium", "high", "xhigh"],
+};
+
+// Returns an error message, or null when the effort is valid for this lane's CLI.
+export function effortError(laneId, effort) {
+  const cli = String(laneId).split("-")[0];
+  const ok = VENDOR_EFFORTS[cli];
+  if (!ok) return `unknown lane CLI "${cli}"`;
+  if (typeof effort !== "string" || !ok.includes(effort)) return `effort for ${laneId} must be one of ${ok.join("|")}`;
+  return null;
+}
+
+const CONTRACT_VOTING = [
+  "## Output contract",
+  "- Findings ranked CRITICAL / MAJOR / MINOR / NOTE. Each has a ref (`plan:line` or `file:line`), the problem, and a one-line fix.",
+  "- Every CRITICAL or MAJOR states its triggering condition: the input, state or sequence that makes it fail.",
+  "- Ground every finding in something you read or ran; say so when you could not verify it.",
+  "- Zero supported findings is a valid result. Do not invent findings to have something to report.",
+  "- The last line is exactly `VERDICT: SHIP` or `VERDICT: FIX-FIRST (N must-fix)`, nothing after it.",
+];
+const CONTRACT_ATTACK = [
+  "## Output contract",
+  "- Exactly the top 5 attacks, ranked by damage × likelihood.",
+  "- Each attack names the cheapest experiment that would settle it (a command to run, a file to read, an input to try).",
+  "- No verdict line.",
+];
+
+const CHECK_STRENGTH_TABLE = [
+  "For EVERY row of the AC trace table, fill this table:",
+  "",
+  "| AC | check | behaviour the check pins | a plausible WRONG implementation that would still pass it | strong / weak |",
+  "",
+  "A check is weak when it passes on today's code, runs a whole suite with no selector, only checks that a file exists, greps for text a comment could satisfy, or compares against a value copied from the implementation. A weak check that is the only evidence for an AC is a MAJOR finding.",
+];
+
+const TEST_INTEGRITY = [
+  "Read every changed test file in the diff. Each of these is a finding:",
+  "- an assertion weakened (exact value -> 'is not None' / 'toBeDefined' / wider tolerance / wildcard) or deleted without the plan step asking for it;",
+  "- a test skipped, disabled, or marked expected-to-fail;",
+  "- a new test whose expected value is copied from the implementation instead of the spec or plan (a mirror test);",
+  "- a new test that only restates the change (a constant, a string, that a function was called) instead of checking behaviour;",
+  "- a check script or fixture edited so that a check passes.",
+];
+
+const LENSES = {
+  ralplan: {
+    verify: [
+      "## Your stance: verify (you see the fix ledger)",
+      "1. For each entry in the fix ledger, judge whether the plan's revision is GENUINE, PARTIAL or COSMETIC, with the plan line that shows it.",
+      "2. Check that every spec AC maps to a plan step and a runnable check.",
+      "3. Check strength:",
+      ...CHECK_STRENGTH_TABLE,
+    ],
+    discover: [
+      "## Your stance: discover (blind)",
+      "You see only the spec and the plan: no ledger, no earlier findings. Find defects in the plan: wrong or missing steps, ACs the steps do not deliver, ordering that cannot work, risks the plan ignores, and ACs whose check would pass without the behaviour existing.",
+    ],
+    attack: [
+      "## Your stance: attack",
+      "Break the plan. Attack #1 must be: the cheapest WRONG implementation that would pass every check in the AC trace table, and which AC it slips past. Then attack the plan's premises, ordering and scope.",
+    ],
+  },
+  gate: {
+    verify: [
+      "## Your stance: verify the merged result against the plan",
+      "1. For each plan AC this wave touches, show the code in the merged diff that delivers it, or report it missing.",
+      "2. Check strength, restricted to the checks this wave added or changed:",
+      ...CHECK_STRENGTH_TABLE,
+      "3. Test integrity:",
+      ...TEST_INTEGRITY,
+    ],
+    discover: [
+      "## Your stance: discover (blind)",
+      "You see the merged code and the plan only: no ledger, no earlier findings. Find correctness defects in the merged diff.",
+      "Then add a section `## Tests missing or weak for changed code`: list each changed behaviour that has no test which would fail if that behaviour broke, and apply the test-integrity list:",
+      ...TEST_INTEGRITY,
+    ],
+    attack: [
+      "## Your stance: attack",
+      "Break the merged result: inputs, states, concurrency, error paths and integration points where it fails in real use, and any AC it only appears to meet because its check is weak.",
+    ],
+  },
+};
+
+// Observed per-vendor behaviour only (see SKILL.md Safety): grok starts the user's global MCP servers.
+const VENDOR_ADDENDA = {
+  grok: ["", "Do not call any MCP tools (no review-tracker or other server tools). Work only from the files and commands named in this prompt."],
+};
+
+export function reviewSkeleton({ stage = "ralplan", role, lens, lane }) {
+  const stageLenses = LENSES[stage];
+  if (!stageLenses) throw new Error(`unknown skeleton stage "${stage}"`);
+  const body = stageLenses[role];
+  if (!body) return null;
+  const cli = String(lane ?? "").split("-")[0];
+  const inputs =
+    stage === "gate"
+      ? [
+          "## Inputs (read them yourself; your current directory is the merged worktree)",
+          "- Plan: {{PLAN_PATH}}",
+          "- Merged head under review: {{SNAPSHOT}}",
+          "- This wave's diff: run `{{DIFF_CMD}}`",
+          "- Acceptance criteria:",
+          "{{AC_LIST}}",
+        ]
+      : ["## Inputs (read them yourself)", "- Spec: {{SPEC_PATH}}", "- Plan: {{PLAN_PATH}}", "- Plan snapshot under review: {{SNAPSHOT}}"];
+  const ledger = role === "verify" ? ["", "## Fix ledger", "{{LEDGER}}"] : [];
+  return [
+    sentinel(role),
+    `# ${stage === "gate" ? "Wave gate" : "Plan"} review: ${role}`,
+    "",
+    "You are an independent, read-only reviewer. Do not modify, create, or delete any file; do not commit; do not push.",
+    "",
+    ...inputs,
+    ...ledger,
+    "",
+    ...body,
+    ...(lens ? ["", `Lens: ${lens}`] : []),
+    "",
+    ...(role === "attack" ? CONTRACT_ATTACK : CONTRACT_VOTING),
+    ...(VENDOR_ADDENDA[cli] ?? []),
+    "",
+  ].join("\n");
+}
+
+// Problems with a prompt file against the skeleton for this role ([] = acceptable).
+export function skeletonProblems(text, role) {
+  const problems = [];
+  if (!text.includes(sentinel(role))) problems.push(`missing the skeleton sentinel for role ${role} (start from the lane's prompt_skeleton)`);
+  const left = text.match(PLACEHOLDER_RE);
+  if (left) problems.push(`unfilled placeholder ${left[0]}`);
+  return problems;
+}

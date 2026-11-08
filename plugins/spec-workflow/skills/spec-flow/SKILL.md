@@ -1,0 +1,125 @@
+---
+name: spec-flow
+description: "Lifecycle orchestrator for the spec pipeline /spec-interview → /spec-ralplan → /spec-ralph. Works out from the artifacts where an idea, spec or plan stands, briefs the operator at every stage boundary (what came out, what is still open, the exact next command, its cost), and starts the next stage only on an explicit go-ahead. Use whenever the user asks what's next for a spec or plan, wants to take an idea from spec through plan to build, asks to resume or check a spec-ralplan review run or spec-ralph build, or wants residue from one stage (an overridden gate, PARTIAL findings, open items) carried into the next — even if they never say 'spec-flow'. Not for one-off implement, fix or debug requests that need no spec."
+argument-hint: "[idea | spec path | plan path | slug] [--mode advisory|combo|adversary] [--cycles N] [--max-lanes N] [--wave-cap N]"
+---
+
+# Spec Flow
+
+You are the layer between the operator and the harness. The harness is three stage skills plus the review-tracker MCP:
+
+| # | Stage | In | Out |
+|---|---|---|---|
+| 1 | `spec-interview` | idea | `.claude/specs/<slug>.md`, `APPROVED by user` |
+| 2 | `spec-ralplan` | approved spec | `.claude/specs/<slug>.plan.md`, `APPROVED by user`, `review-run/` |
+| 3 | `spec-ralph` | approved plan | branch `spec-ralph/<slug>-<run8>/integration`, `<repo>/.spec-ralph/report.md` |
+
+Stages do the work and own their own approval gates. You decide which stage is next, brief the operator, pass the right arguments, and carry what one stage leaves open into the next. You do no stage work yourself: no spec writing, no plan editing, no lane launches outside a stage. The stages are model-invocable only so that you can call them, and the checkpoint in section 3 is what makes that safe: two of them spend money on paid model lanes, and one runs executors with a full shell.
+
+## 1. Resolve the target
+
+- A path ending in `.plan.md` → that plan (and its spec, same slug).
+- A path under `.claude/specs/` ending in `.md` → that spec.
+- A bare word that matches `.claude/specs/<word>.md` → that slug.
+- Anything else → an idea for stage 1.
+- No argument → list every `.claude/specs/*.md` (not `*.plan.md`) with its derived stage (section 2) as a table, then ask which one to take forward.
+
+Paths are relative to the project root (the git toplevel of the cwd). Use absolute paths when you hand them to a stage.
+
+## 2. Derive the stage from artifacts
+
+Never trust memory or a stage's closing message for state; read the files and the tracker every time, including right after a stage returns. Status lines are line 2 of the file, `> Status: ...`.
+
+| Signal | Meaning | Next |
+|---|---|---|
+| No spec file | Not started | Stage 1 with the idea |
+| Spec `DRAFT` | Interview stopped (cancel, stall, or changes pending) | Stage 1 with `--resume <spec path>`, so the draft is revised in place; without it spec-interview never overwrites and writes a second spec under a new slug |
+| Spec `APPROVED by user on …`, no plan | Ready to plan | Stage 2 |
+| Plan `DRAFT`, open review run for `<slug>-plan` | Review in progress | Resume stage 2 (see below) |
+| Plan `DRAFT`, no open run | Review ended without approval | Read `review-run/review-synthesis-c*.md`; brief; offer stage 2 again or stop |
+| Plan `APPROVED by user on … (override: …)` | Approved over a held gate | Stage 3, with residue carried (section 5) |
+| Plan `APPROVED by user on …` | Ready to build | Stage 3 |
+| `<repo>/.spec-ralph/tracker.json` with an open implement run for this plan | Build in progress | Resume stage 3 (`create_impl_run` returns `resumed: true`) |
+| `.spec-ralph/report.md` and a closed run | Build finished | Section 6 |
+
+How to read each signal:
+
+- **Review runs:** the run that matters is the one in `<root>/review-run/tracker.json`; read its `status`, or `get_run` its id. `create_run` refuses only when that file holds an open run, so runs whose `base_dir` is another project never block (mention them in one line at most). `list_runs` is an index and can lag: it has shown runs as open whose own tracker says closed, so don't act on it alone. An open run in this root for another slug blocks stage 2: show it and ask whether to finish or `close_run` it. Never close one silently.
+- **Resume a review:** spec-ralplan resumes with `--resume <run_id>`; its `create_run` refuses while a run is open. `review-run/tracker.json` holds the cycle, lane states and ledger. Brief the cycle number, the lanes still in flight and the gate, then ask: **Continue** (invoke spec-ralplan with the run's mode, lanes and cycles, plus `--resume <run_id>`; skip `create_run` and pick up the current cycle from tracker state) or **Close and restart** (`close_run` only on the operator's yes).
+- **Build runs:** `<repo>/.spec-ralph/tracker.json` and `git branch --list 'spec-ralph/<slug>-*'`. The outcome is in `report.md` (`complete`, `wave_cap`, `aborted`).
+
+## 3. Checkpoint
+
+Before every stage, show this brief and then ask with `AskUserQuestion`. A text message alone is not a checkpoint, and a go-ahead counts only for the stage it names.
+
+```
+spec-flow · <slug> · stage <n>/3 <stage name>
+Done:   <previous output, path, status line>
+Open:   <residue this stage inherits; "none" if none>
+Next:   /<stage> <exact args>
+Cost:   <what gets paid for: lanes × cycles, or "no paid lanes">
+Blocks: <failed preconditions; "none">
+```
+
+Options: **Go** · **Change args** (mode, lanes, cycles, caps) · **Stop**. If `Blocks` is not "none", leave Go out and say what clears each blocker.
+
+Preconditions to check before the brief:
+
+- Stage 2: spec status is `APPROVED by user`; plan mode is off; no other open review run in this project root.
+- Stage 3: plan status is `APPROVED by user`; `git -C <repo> status --porcelain --untracked-files=no` is empty; no leftover `spec-ralph` worktrees from a closed run (spec-ralph prints the removal commands; show them, never run them); plan mode is off.
+- Plan mode is fine for stage 1: the interview only reads until its own approval gate.
+
+Cost lines, roughly: stage 2 is `lanes × (review + cross-exam + fix-attest) × cycles` companion calls, about 27 for three lanes over three cycles, 36 for four. Stage 3 is executor plus attester calls per lane iteration (up to 5 per lane), plus three gate lanes per wave, up to `wave_cap` waves (default 8).
+
+## 4. Arguments and lane policy
+
+Lane choice depends on which harness is running you. A Claude lane under a Claude orchestrator is not an independent model.
+
+- **You are Claude (Claude Code):** lanes are codex, muse and grok, plus `claude-blind` as a discover lane (owner, 2026-11-07), recorded as same-vendor in the review record. It replaces a second codex lane: never two codex lanes. Never `claude` or `claude-attack`.
+- **You are GLM (ZCode):** a `claude` lane is allowed.
+
+Always pass `--lanes` explicitly to spec-ralplan so the operator sees the exact lanes (its defaults are the same lanes).
+
+| Mode | When | `--lanes` under Claude Code |
+|---|---|---|
+| `adversary` | Default for anything that touches safety, security, submissions or other irreversible actions | `codex:verify,claude-blind:discover,muse:discover,grok:discover` (the tracker rejects attack lanes in adversary mode) |
+| `combo` | Default otherwise | `codex:verify,claude-blind:discover,muse:discover,grok:attack` |
+| `advisory` | Cheap and ungated; only when the operator asks | Ask the operator which attack lanes to use |
+
+`--cycles`: 3 unless the operator says otherwise. spec-ralph: pass `--max-lanes` and `--wave-cap` only if the operator set them. Its gate lanes already default to codex, muse and grok.
+
+Models: every companion passes `--model` by default (codex `gpt-6-astra`, claude `claude-fable-5-1`, muse `muse-wonder-1.0`, grok `grok-4.7-build-fast`; owner, 2026-11-07). `CODEX_COMPANION_MODEL`, `CLAUDE_COMPANION_MODEL`, `MUSE_COMPANION_MODEL` and `GROK_COMPANION_MODEL` override them, and an empty value uses the CLI's own default.
+
+## 5. Carry residue forward
+
+What a stage leaves open is the most useful thing you pass on. Without you, the next stage never sees it.
+
+- **Spec → plan:** the spec's `Open items` and `Unconfirmed assumptions`. List them under `Open` in the brief. spec-ralplan reads the spec itself; your job is to make sure the operator sees them before paying for a review.
+- **Plan → build:** read the plan's `## Review record`: gate result, override line, every finding marked PARTIAL or NOT-FIXED, unreviewed residue. List them under `Open`, grouped by plan step, and add the build preview below. If either shows anything, add a fourth checkpoint option, **Patch plan first**, and recommend it.
+
+  Why patching first beats fixing mid-build: spec-ralph turns each `## Steps` entry into a task, and a lane sees only its step's text, not the Review record. `create_impl_run` also locks the plan's hash, so the plan can't change once the run exists. An open finding reaches a builder only if it is written into the step it concerns before the run starts. Patching means: fold each finding into its step as a requirement, fix or move the Verification bullets the preview flags, log every edit in the Review record as an unreviewed post-approval edit, and leave the status line as is. The operator approves the exact edits. If they build as is instead, propose each open finding from wave 2 on as `{new:{title, plan_step, ac_refs, rationale}}` with its F-id (wave 1 takes only the plan's task ids). Jev still decides readiness.
+
+  **Build preview.** spec-ralph parses the plan into checks (`impl.mjs` `parsePlan`). Show the operator what will run:
+  - **Every wave merge:** the first backticked command in each `## Verification` bullet (bullets with none are skipped), plus AC-table checks whose AC spans several steps. `complete` is refused unless all of them pass on the last merge, so one that cannot pass ends the build at `wave_cap` instead of `complete`.
+  - **Per task:** the first backticked command in a single-step AC row's "Verified by" cell. A step with no such row is `attest_only`: no automated check, the attester judges the diff alone.
+  - **Step text:** each step body is cut at 6000 characters before a lane or attester sees it. A clipped step loses its tail, which is often the test list, and it is built and attested against that cut text. Flag clipped steps; the patch is to split them or move detail into a referenced file.
+
+  Flag each Verification bullet that is (a) known to fail: a PARTIAL finding or the plan itself says so; (b) one-off, paid or networked (receipts, real-API runs, Docker with network, anything marked "once"): it would repeat and bill every wave; or (c) meant to pass only after a late step (`-m final`, end-to-end): it fails every wave until then. The fix is to move these to a section whose heading does not start with "Verification", e.g. `## Receipts (run once, by hand)`, which spec-ralph does not read. Get the exact list from spec-ralph's own parser, read-only: `node ${CLAUDE_SKILL_DIR}/scripts/preview_plan.mjs <plan path>`. It prints `every_wave_merge`, the skipped bullets, the per-task checks, clipped steps, `protected_paths`, plan-lint `warnings` (checks that cannot prove their AC: suite-wide runners with no selector, existence-only checks, greps that already pass, trivial commands, ambiguous cells) and parse `problems`. Treat every warning as an open item at the ralplan → ralph boundary: a weak check lets a run pass without the behaviour existing. spec-ralph also asks Jev, at create time, whether each check pins its AC; show those warnings too. Run the preview again after any patch and show the new `every_wave_merge` and `warnings`.
+- **Build → done:** the report's remaining failures, `returned` tasks and missing QA receipts.
+
+## 6. Run the stage, then come back
+
+Invoke with the Skill tool: `skill: "spec-interview" | "spec-ralplan" | "spec-ralph"`, `args` = the exact `Next:` line minus the slash. The stage's instructions load into this session and you follow them to the letter; spec-flow stays in force around them:
+
+- Never answer a stage's `AskUserQuestion` yourself. Approvals inside a stage are the operator's own answers. Your confidence, silence, or an approval at an earlier checkpoint does not count.
+- A stage's "then stop" or "Run /spec-… next" ends that stage, not the flow. Go back to section 2, re-derive the stage from artifacts, then go to section 3 for the next one.
+- If the stage ended without approval (Cancel, Request changes it couldn't finish, stall, error), re-derive, brief what happened and what is open, and stop.
+- Context: one review stage can fill a whole session. Before a paid stage, if the conversation is already long, recommend running it in a fresh session with `/spec-flow <slug>`. State lives in the artifacts, so the flow resumes anywhere.
+
+After stage 3 closes, show the final brief: outcome, integration branch, `git log --oneline --graph <branch> | head -20`, report path, QA receipts, and anything still open. Merging, pushing and opening a PR are the operator's own steps. Never do them.
+
+## 7. Limits
+
+- One repo per build (spec-ralph). One open review run per project root (tracker).
+- You never close tracker runs, remove worktrees, or edit stage outputs without the operator asking.
+- Stage files are the contract. If a stage's skill file changes what it reads or writes, re-read it rather than relying on this table.

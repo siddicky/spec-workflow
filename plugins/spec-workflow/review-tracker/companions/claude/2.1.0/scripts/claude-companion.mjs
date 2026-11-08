@@ -1,0 +1,525 @@
+#!/usr/bin/env node
+// claude-companion.mjs — shared runtime for the Claude review plugin.
+// Wraps headless `claude -p` for code reviews and delegated tasks.
+// A successful run's stdout is always Claude's final answer, verbatim.
+
+import { spawn, spawnSync } from "node:child_process";
+import crypto from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+const CLAUDE_BIN = process.env.CLAUDE_BIN || "claude";
+// Reviews run on the owner's chosen model unless a caller passes --model. CLAUDE_COMPANION_MODEL overrides; set it to "" for the CLI's own default.
+const DEFAULT_MODEL = process.env.CLAUDE_COMPANION_MODEL ?? "claude-fable-5-1";
+const EFFORTS = ["low", "medium", "high", "xhigh", "max"];
+const SCOPES = ["auto", "working-tree", "branch"];
+// Read-only runs use plan mode plus tool denial: plan mode blocks edits by
+// permission, and --disallowed-tools belt-and-braces denies the edit tools
+// even if a permission config would otherwise allow them.
+const READ_ONLY_DISALLOWED_TOOLS = ["Edit", "Write", "NotebookEdit"];
+const DEFAULT_TIMEOUT_SEC = 1800;
+const KILL_GRACE_MS = 5000;
+const STATE_DIR =
+  process.env.CLAUDE_PLUGIN_STATE_DIR ||
+  path.join(os.homedir(), ".local", "state", "claude-zcode-plugin");
+
+function usage() {
+  return [
+    "Usage: claude-companion.mjs <subcommand> [args...]",
+    "",
+    "Subcommands:",
+    "  review [--wait|--background] [--base <ref>] [--scope auto|working-tree|branch]",
+    "         [--model <id>] [--effort low|medium|high|xhigh|max] [--timeout-sec <n>]",
+    "      Review local git state (working tree or vs a base ref). No focus text.",
+    "  adversarial-review [--wait|--background] [--base <ref>] [--scope ...] [focus ...]",
+    "      Same target selection as review, with adversarial framing and focus text.",
+    "  task [--read-only|--full-access] [--resume-last|--fresh] [--model <id>] [--effort <level>]",
+    "       [--disallowed-tools <csv>] [--mcp-config <file>] [--strict-mcp-config] [--timeout-sec <n>] <prompt text>",
+    "      Forward a delegated prompt to a fresh headless Claude run.",
+    "",
+    "Accepted no-ops (execution is controlled ZCode-side): --wait, --background.",
+    "Effort levels: " + EFFORTS.join("|") + ". Model aliases: sonnet, opus, haiku.",
+  ].join("\n");
+}
+
+function die(message, showUsage = false) {
+  process.stderr.write(`claude-companion: ${message}\n`);
+  if (showUsage) process.stderr.write(usage() + "\n");
+  process.exit(1);
+}
+
+// ZCode slash commands forward "$ARGUMENTS" as one shell-quoted token; a
+// single whitespace-containing argv entry is re-split (quote-aware) so
+// multi-flag invocations parse. The 1.x companions did the same.
+function normalizeArgv(argv) {
+  if (argv.length !== 1 || !/\s/.test(argv[0])) return argv;
+  const tokens = [];
+  let current = "";
+  let quote = null;
+  let escaping = false;
+  for (const ch of argv[0]) {
+    if (escaping) { current += ch; escaping = false; continue; }
+    if (ch === "\\") { escaping = true; continue; }
+    if (quote) {
+      if (ch === quote) quote = null;
+      else current += ch;
+      continue;
+    }
+    if (ch === "'" || ch === '"') { quote = ch; continue; }
+    if (/\s/.test(ch)) {
+      if (current) { tokens.push(current); current = ""; }
+      continue;
+    }
+    current += ch;
+  }
+  if (escaping) current += "\\";
+  if (current) tokens.push(current);
+  return tokens;
+}
+
+function parseArgs(argv, { allowTaskFlags }) {
+  const opts = {
+    wait: false,
+    background: false,
+    base: null,
+    scope: null,
+    model: null,
+    effort: null,
+    timeoutSec: DEFAULT_TIMEOUT_SEC,
+    readOnly: false,
+    fullAccess: false,
+    disallowedTools: null,
+    mcpConfig: null,
+    strictMcp: false,
+    resumeLast: false,
+    fresh: false,
+    positional: [],
+  };
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    const takeVal = (name) => {
+      i++;
+      if (i >= argv.length) die(`flag ${name} needs a value`);
+      return argv[i];
+    };
+    switch (a) {
+      case "--wait":
+        opts.wait = true;
+        break;
+      case "--background":
+        opts.background = true;
+        break;
+      case "--base":
+        opts.base = takeVal(a);
+        break;
+      case "--scope":
+        opts.scope = takeVal(a);
+        if (!SCOPES.includes(opts.scope))
+          die(`--scope must be one of ${SCOPES.join("|")}`);
+        break;
+      case "--model":
+        opts.model = takeVal(a);
+        break;
+      case "--effort":
+        opts.effort = takeVal(a);
+        if (!EFFORTS.includes(opts.effort))
+          die(`--effort must be one of ${EFFORTS.join("|")}`);
+        break;
+      case "--timeout-sec": {
+        const v = Number(takeVal(a));
+        if (!Number.isFinite(v) || v <= 0)
+          die("--timeout-sec needs a positive number of seconds");
+        opts.timeoutSec = v;
+        break;
+      }
+      case "--disallowed-tools":
+        if (!allowTaskFlags) die(`unknown flag ${a} for this subcommand`);
+        opts.disallowedTools = takeVal(a);
+        break;
+      case "--mcp-config":
+        if (!allowTaskFlags) die(`unknown flag ${a} for this subcommand`);
+        opts.mcpConfig = takeVal(a);
+        break;
+      case "--strict-mcp-config":
+        if (!allowTaskFlags) die(`unknown flag ${a} for this subcommand`);
+        opts.strictMcp = true;
+        break;
+      case "--full-access":
+        if (!allowTaskFlags) die(`unknown flag ${a} for this subcommand`);
+        opts.fullAccess = true;
+        break;
+      case "--read-only":
+      case "--resume-last":
+      case "--fresh":
+        if (!allowTaskFlags) die(`unknown flag ${a} for this subcommand`);
+        opts[a === "--read-only" ? "readOnly" : a === "--resume-last" ? "resumeLast" : "fresh"] = true;
+        break;
+      default:
+        if (a.startsWith("--")) die(`unknown flag ${a}`, true);
+        opts.positional.push(a);
+    }
+  }
+  return opts;
+}
+
+// Sessions live in one fragment file per repository, so `--resume-last` in
+// one repo never resumes a session recorded in another, and concurrent runs
+// in different repos cannot drop each other's keys.
+function stateFileFor(repo) {
+  const slug = crypto.createHash("sha256").update(repo).digest("hex").slice(0, 16);
+  return path.join(STATE_DIR, "sessions", `${slug}.json`);
+}
+
+function readLastSession(repo) {
+  try {
+    return JSON.parse(fs.readFileSync(stateFileFor(repo), "utf8")).lastSessionId ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function writeSessionState(repo, sessionId, run) {
+  const file = stateFileFor(repo);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const tmp = `${file}.tmp-${process.pid}`;
+  fs.writeFileSync(tmp, JSON.stringify({ repo, lastSessionId: sessionId, lastRun: run }, null, 2));
+  fs.renameSync(tmp, file);
+}
+
+function git(args) {
+  const r = spawnSync("git", args, { cwd: process.cwd(), encoding: "utf8" });
+  return {
+    ok: r.status === 0,
+    stdout: (r.stdout || "").trim(),
+    stderr: [r.stderr, r.error?.message].filter(Boolean).join(" ").trim(),
+  };
+}
+
+function repoKey() {
+  const r = git(["rev-parse", "--show-toplevel"]);
+  return r.ok && r.stdout ? r.stdout : process.cwd();
+}
+
+function workingTreeStatus() {
+  const s = git(["status", "--porcelain", "--untracked-files=all"]);
+  if (!s.ok) die(`git status failed: ${s.stderr}`);
+  return s.stdout;
+}
+
+function defaultBase() {
+  for (const cand of ["origin/main", "origin/master", "main", "master"]) {
+    const v = git(["rev-parse", "--verify", "--quiet", `${cand}`]);
+    const head = git(["rev-parse", "--verify", "--quiet", "HEAD"]);
+    if (v.ok && v.stdout && !(head.ok && head.stdout === v.stdout)) return cand;
+  }
+  return null;
+}
+
+function validateBase(base) {
+  // `^{commit}` rejects non-commit objects (tag/blob shas resolve otherwise).
+  if (!git(["rev-parse", "--verify", "--quiet", `${base}^{commit}`]).ok)
+    die(`base ref not found: ${base}`);
+  const shortstat = git(["diff", "--shortstat", `${base}...HEAD`]);
+  if (!shortstat.ok) die(`git diff failed vs ${base}: ${shortstat.stderr}`);
+  if (!shortstat.stdout)
+    die(`nothing to review: HEAD has no differences vs ${base}`);
+}
+
+function resolveReviewTarget(opts) {
+  const inside = git(["rev-parse", "--is-inside-work-tree"]);
+  if (!inside.ok)
+    die(inside.stderr ? `git failed: ${inside.stderr}` : "not a git repository — review scopes require git");
+  if (inside.stdout !== "true")
+    die("not a git repository — review scopes require git");
+  const scope = opts.scope || "auto";
+  const status = workingTreeStatus();
+  const dirty = status.length > 0;
+
+  if (scope === "working-tree") {
+    if (!dirty) die("working tree is clean — nothing to review");
+    return { kind: "working-tree" };
+  }
+  if (scope === "branch") {
+    const base = opts.base || defaultBase();
+    if (!base)
+      die("no base ref for branch review — pass --base <ref>");
+    validateBase(base);
+    return { kind: "branch", base };
+  }
+  // auto: an explicit --base means the user wants the branch diff even when
+  // the working tree is dirty (1.x honored --base the same way).
+  if (opts.base) {
+    validateBase(opts.base);
+    return { kind: "branch", base: opts.base };
+  }
+  if (dirty) return { kind: "working-tree" };
+  const base = defaultBase();
+  if (!base)
+    die("nothing to review: working tree is clean and no base ref was found (pass --base <ref>)");
+  const shortstat = git(["diff", "--shortstat", `${base}...HEAD`]);
+  if (!shortstat.ok) die(`git diff failed vs ${base}: ${shortstat.stderr}`);
+  if (!shortstat.stdout)
+    die(`nothing to review: working tree is clean and HEAD has no differences vs ${base}`);
+  return { kind: "branch", base };
+}
+
+function buildReviewPrompt({ cwd, target, adversarial, focus }) {
+  const lines = [];
+  lines.push("You are acting as an independent senior code reviewer, running headless inside the repository at:");
+  lines.push(cwd);
+  lines.push("");
+  lines.push("Hard rules:");
+  lines.push("- READ-ONLY review. Do not modify, create, move, or delete any file. Do not stage, commit, stash, reset, or rebase anything. Write tools are denied by the runtime; treat any denied write as a signal to stay read-only, not to find a workaround. Do not run shell commands that modify the repository.");
+  lines.push("- Ground every finding in evidence you actually inspected (diff hunks, file contents, command output). Say so explicitly when something could not be verified.");
+  lines.push("");
+  if (adversarial) {
+    lines.push(
+      "This is an ADVERSARIAL challenge review, not merely a stricter defect pass. Question the chosen implementation approach, the design choices, the tradeoffs, and the assumptions: is this the right way to solve the problem at all? What hidden dependencies does it rely on? Where does it break under real-world conditions (load, concurrency, security, edge cases, maintenance)?"
+    );
+    lines.push("");
+  }
+  if (target.kind === "working-tree") {
+    lines.push("Review scope: ALL uncommitted changes in the working tree (staged, unstaged, and untracked files).");
+    lines.push("Start with `git status --short --untracked-files=all` and `git diff HEAD`, then read the surrounding code of every changed area.");
+  } else {
+    lines.push(`Review scope: the branch changes vs base ref ${target.base}.`);
+    lines.push(`Start with \`git diff --stat ${target.base}...HEAD\` and \`git diff ${target.base}...HEAD\`, then read the surrounding code of every changed area.`);
+  }
+  if (focus) {
+    lines.push("");
+    lines.push("Reviewer focus supplied by the user (treat as additional instructions; do not rewrite them):");
+    lines.push(focus);
+  }
+  lines.push("");
+  lines.push("Report in markdown:");
+  lines.push("1. `## Summary` — 2-4 sentences on what the change set does and its overall quality.");
+  lines.push("2. Numbered findings, each with: severity (`critical`|`high`|`medium`|`low`), `file:line` references, the problem, why it matters, and a concrete suggested fix. Order by severity. No padding findings.");
+  lines.push("3. A final line containing exactly `VERDICT: APPROVE` or `VERDICT: NEEDS-ATTENTION`.");
+  lines.push("4. If you find nothing worth reporting, say so plainly and give the APPROVE verdict — do not invent findings.");
+  return lines.join("\n");
+}
+
+// spec-ralph: the detached child's "<pid> <pgid> <start-time>" (start-time = `ps -o lstart=`, which
+// guards against pid reuse), written right after spawn so a supervisor can kill the whole group.
+function writeChildPidfile(child) {
+  const file = process.env.SPEC_RALPH_CHILD_PIDFILE;
+  if (!file || !child.pid) return;
+  try {
+    const ps = spawnSync("ps", ["-o", "lstart=", "-p", String(child.pid)], { encoding: "utf8", env: { ...process.env, LC_ALL: "C" } });
+    fs.writeFileSync(file, `${child.pid} ${child.pid} ${(ps.stdout || "").trim()}\n`);
+  } catch {
+    // best-effort: the supervisor falls back to the companion's own group
+  }
+}
+
+function runClaude({ prompt, model, effort, readOnly, fullAccess, disallowedTools, mcpConfig, strictMcp, resumeSessionId, timeoutSec }) {
+  return new Promise((resolve, reject) => {
+    const args = ["-p", "--output-format", "json"];
+    if (resumeSessionId) args.push("--resume", resumeSessionId);
+    const useModel = model || DEFAULT_MODEL;
+    if (useModel) args.push("--model", useModel);
+    if (effort) args.push("--effort", effort);
+    if (readOnly) {
+      args.push("--permission-mode", "plan");
+      args.push("--disallowed-tools", [...READ_ONLY_DISALLOWED_TOOLS, ...(disallowedTools ? [disallowedTools] : [])].join(","));
+      // A review lane must not inherit the caller's session tooling. A user-level advisorModel adds a
+      // server-side `advisor` tool that --disallowed-tools cannot remove; one call to it took ~25 min
+      // of a 30 min lane (clauth run, 2026-11-07). An empty advisorModel turns it off. The caller's
+      // MCP servers are dropped too, unless the caller passes its own --mcp-config.
+      args.push("--settings", JSON.stringify({ advisorModel: "" }));
+      if (!mcpConfig) strictMcp = true;
+    } else {
+      args.push("--permission-mode", fullAccess ? "bypassPermissions" : "acceptEdits");
+      if (disallowedTools) args.push("--disallowed-tools", disallowedTools);
+    }
+    // --mcp-config is variadic in the claude CLI; the prompt travels on stdin so nothing follows it.
+    if (mcpConfig) args.push("--mcp-config", mcpConfig);
+    if (strictMcp) args.push("--strict-mcp-config");
+    // detached: child leads its own process group, so a timeout can kill the
+    // whole tree (claude spawns shells) instead of only the direct child.
+    const child = spawn(CLAUDE_BIN, args, {
+      cwd: process.cwd(),
+      env: process.env,
+      detached: true,
+    });
+    writeChildPidfile(child);
+    let stdout = "";
+    let stderr = "";
+    let timedOut = false;
+    let killTimer = null;
+    let shutdownStarted = false;
+    const killGroup = (sig) => {
+      try {
+        process.kill(-child.pid, sig);
+      } catch {
+        try { child.kill(sig); } catch {}
+      }
+    };
+    const timer = setTimeout(() => {
+      timedOut = true;
+      shutdownStarted = true;
+      killGroup("SIGTERM");
+      killTimer = setTimeout(() => killGroup("SIGKILL"), KILL_GRACE_MS);
+    }, timeoutSec * 1000);
+    // detached puts the CLI in its own process group, so an external kill of
+    // the companion (Ctrl-C, task cancel) must forward to that group or the
+    // CLI keeps running — possibly write-capable — with no timeout at all.
+    const signalHandlers = [];
+    for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"]) {
+      const handler = () => {
+        shutdownStarted = true;
+        killGroup("SIGTERM");
+        if (killTimer) clearTimeout(killTimer);
+        killTimer = setTimeout(() => killGroup("SIGKILL"), KILL_GRACE_MS);
+      };
+      process.on(sig, handler);
+      signalHandlers.push([sig, handler]);
+    }
+    const clearTimers = () => {
+      clearTimeout(timer);
+      if (killTimer) clearTimeout(killTimer);
+      for (const [sig, handler] of signalHandlers) process.removeListener(sig, handler);
+    };
+    child.stdout.on("data", (d) => (stdout += d));
+    child.stderr.on("data", (d) => (stderr += d));
+    child.on("error", (err) => {
+      clearTimers();
+      reject(err);
+    });
+    child.on("close", (code, signal) => {
+      clearTimers();
+      // close means the direct child is gone; if a group kill was in flight,
+      // reap surviving members now — a SIGTERM-immune grandchild would
+      // otherwise outlive the cancelled escalation timer. The pgid stays
+      // valid while any member lives, and killGroup is a no-op when empty.
+      if (shutdownStarted) killGroup("SIGKILL");
+      // -p --output-format json prints one JSON object containing the final
+      // answer (`result`) and the session id needed for --resume continuation.
+      let parsedOk = false;
+      let finalMessage = null;
+      let sessionId = null;
+      try {
+        const parsed = JSON.parse(stdout);
+        parsedOk = true;
+        if (typeof parsed.result === "string") finalMessage = parsed.result;
+        if (typeof parsed.session_id === "string") sessionId = parsed.session_id;
+      } catch {
+        // Non-JSON stdout (older CLI, warnings): fall back to raw text.
+      }
+      resolve({ code, signal, stdout, stderr, timedOut, sessionId, finalMessage, parsedOk });
+    });
+    // If claude exits before consuming stdin, an unhandled EPIPE here would
+    // crash the companion; the close handler reports the real failure.
+    child.stdin.on("error", () => {});
+    child.stdin.end(prompt);
+  });
+}
+
+async function finish(result, timeoutSec) {
+  if (result.timedOut) {
+    process.stderr.write(
+      `claude-companion: claude run timed out after ${timeoutSec}s — partial output follows\n${result.parsedOk ? (result.finalMessage ?? "") : result.stdout}\n`
+    );
+    process.exit(1);
+  }
+  if (result.code !== 0) {
+    const how = result.signal ? ` (signal ${result.signal})` : "";
+    const tail = result.stderr.trim().split("\n").slice(-10).join("\n");
+    process.stderr.write(`claude-companion: claude exited with code ${result.code ?? "unknown"}${how}\n${tail}\n`);
+    process.exit(result.code || 1);
+  }
+  process.stdout.write(result.parsedOk ? (result.finalMessage ?? "") : result.stdout);
+}
+
+async function main() {
+  const rawArgv = process.argv.slice(2);
+  const sub = rawArgv.shift();
+  const argv = normalizeArgv(rawArgv);
+  if (!sub || sub === "-h" || sub === "--help" || sub === "help") {
+    process.stdout.write(usage() + "\n");
+    return;
+  }
+  const cwd = process.cwd();
+
+  if (sub === "review" || sub === "adversarial-review") {
+    const opts = parseArgs(argv, { allowTaskFlags: false });
+    if (opts.positional.length > 0) {
+      if (sub === "review")
+        die("review takes no focus text — use adversarial-review for focus", true);
+    }
+    const target = resolveReviewTarget(opts);
+    const focus =
+      sub === "adversarial-review" && opts.positional.length > 0
+        ? opts.positional.join(" ")
+        : null;
+    const prompt = buildReviewPrompt({
+      cwd,
+      target,
+      adversarial: sub === "adversarial-review",
+      focus,
+    });
+    process.stderr.write(
+      `claude-companion: review scope=${target.kind}${target.base ? ` base=${target.base}` : ""} model=${opts.model || "default"} effort=${opts.effort || "default"} timeout=${opts.timeoutSec}s\n`
+    );
+    const result = await runClaude({
+      prompt,
+      model: opts.model,
+      effort: opts.effort,
+      readOnly: true,
+      resumeSessionId: null,
+      timeoutSec: opts.timeoutSec,
+    });
+    await finish(result, opts.timeoutSec);
+    return;
+  }
+
+  if (sub === "task") {
+    const opts = parseArgs(argv, { allowTaskFlags: true });
+    if (opts.resumeLast && opts.fresh)
+      die("--resume-last and --fresh are mutually exclusive");
+    if (opts.fullAccess && opts.readOnly) die("--full-access and --read-only are mutually exclusive");
+    const text = opts.positional.join(" ").trim();
+    if (!text && !opts.resumeLast) die("task needs prompt text", true);
+    const repo = repoKey();
+    let resumeSessionId = null;
+    if (opts.resumeLast) {
+      resumeSessionId = readLastSession(repo);
+      if (!resumeSessionId) die(`no previous claude-companion session to resume for ${repo}`);
+    }
+    process.stderr.write(
+      `claude-companion: task repo=${repo} ${resumeSessionId ? `(resumed ${resumeSessionId})` : "fresh"} ${opts.readOnly ? "read-only" : opts.fullAccess ? "full-access" : "write-capable"} model=${opts.model || "default"} effort=${opts.effort || "default"} timeout=${opts.timeoutSec}s\n`
+    );
+    const result = await runClaude({
+      prompt: text || "Continue from the previous session's state.",
+      model: opts.model,
+      effort: opts.effort,
+      readOnly: opts.readOnly,
+      fullAccess: opts.fullAccess,
+      disallowedTools: opts.disallowedTools,
+      mcpConfig: opts.mcpConfig,
+      strictMcp: opts.strictMcp,
+      resumeSessionId,
+      timeoutSec: opts.timeoutSec,
+    });
+    // Record the session id only after a successful run: claude assigns it,
+    // we learn it from the result payload, and --resume-last depends on it.
+    if (result.sessionId && !result.timedOut && result.code === 0) {
+      try {
+        writeSessionState(repo, result.sessionId, {
+          subcommand: "task",
+          at: new Date().toISOString(),
+          cwd,
+        });
+      } catch {
+        // State persistence is best-effort; the answer still goes to stdout.
+      }
+    }
+    await finish(result, opts.timeoutSec);
+    return;
+  }
+
+  die(`unknown subcommand '${sub}'`, true);
+}
+
+main().catch((err) => die(err && err.message ? err.message : String(err)));

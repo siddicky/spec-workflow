@@ -1,0 +1,7214 @@
+{
+  "date": "2026-10-15",
+  "model": "jev-1.13.0",
+  "min_similarity": 0.12,
+  "prefilter": [
+    {
+      "cut": 0.05,
+      "pairs_kept": 790,
+      "same_recall": "35/35",
+      "related_recall": "8/8"
+    },
+    {
+      "cut": 0.08,
+      "pairs_kept": 495,
+      "same_recall": "35/35",
+      "related_recall": "7/8"
+    },
+    {
+      "cut": 0.1,
+      "pairs_kept": 401,
+      "same_recall": "35/35",
+      "related_recall": "7/8"
+    },
+    {
+      "cut": 0.12,
+      "pairs_kept": 285,
+      "same_recall": "35/35",
+      "related_recall": "7/8"
+    },
+    {
+      "cut": 0.15,
+      "pairs_kept": 195,
+      "same_recall": "34/35",
+      "related_recall": "6/8"
+    },
+    {
+      "cut": 0.2,
+      "pairs_kept": 99,
+      "same_recall": "33/35",
+      "related_recall": "4/8"
+    },
+    {
+      "cut": 0.25,
+      "pairs_kept": 58,
+      "same_recall": "30/35",
+      "related_recall": "1/8"
+    }
+  ],
+  "dedup": {
+    "eval_pairs": 294,
+    "confusion_label_by_predicted_level": {
+      "0": [
+        104,
+        133,
+        0
+      ],
+      "1": [
+        0,
+        8,
+        0
+      ],
+      "2": [
+        0,
+        5,
+        30
+      ]
+    },
+    "merge_precision": "30/30",
+    "merge_recall_jev_only": "30/35",
+    "merge_recall_end_to_end": "30/35",
+    "ambiguous_predictions": [
+      "claude#30~muse#31: 1 (1.22)",
+      "claude#3~muse#9: 1 (1.24)",
+      "claude#29~muse#22: 1 (1.25)",
+      "claude#13~codex#22: 1 (1.49)",
+      "codex#10~muse#12: 1 (0.94)",
+      "claude#3~codex#1: 1 (1.22)",
+      "claude#6~muse#28: 1 (0.66)",
+      "claude#20~codex#8: 0 (0.37)",
+      "claude#20~muse#13: 0 (0.35)",
+      "claude#24~codex#8: 0 (0)",
+      "claude#10~codex#8: 0 (0.24)",
+      "claude#31~codex#8: 0 (0.05)",
+      "claude#31~muse#13: 0 (0.11)",
+      "codex#8~muse#28: 1 (0.69)"
+    ],
+    "false_merges": [],
+    "missed_duplicates": [
+      {
+        "pair": "claude#26~muse#3",
+        "score": 1.31,
+        "similarity": 0.433
+      },
+      {
+        "pair": "claude#36~muse#32",
+        "score": 1.01,
+        "similarity": 0.414
+      },
+      {
+        "pair": "claude#3~codex#11",
+        "score": 1.38,
+        "similarity": 0.369
+      },
+      {
+        "pair": "claude#8~codex#14",
+        "score": 1.27,
+        "similarity": 0.166
+      },
+      {
+        "pair": "claude#6~codex#8",
+        "score": 1.33,
+        "similarity": 0.138
+      }
+    ],
+    "ms": 2668
+  },
+  "evidence": {
+    "cases": 39,
+    "accuracy_by_threshold": {
+      "0.5": "37/39 (false-accept 2, false-reject 0)",
+      "0.6": "37/39 (false-accept 2, false-reject 0)",
+      "0.7": "39/39 (false-accept 0, false-reject 0)",
+      "0.8": "36/39 (false-accept 0, false-reject 3)",
+      "0.9": "31/39 (false-accept 0, false-reject 8)"
+    },
+    "judgment_accuracy": "29/32",
+    "errors_at_default": [
+      {
+        "finding": "claude#7",
+        "stance": "REFUTE",
+        "label": true,
+        "judgment": "contradicts",
+        "probabilities": {
+          "supports": 0.03,
+          "contradicts": 0.96,
+          "says_nothing": 0.01
+        },
+        "concrete": 0.79,
+        "addresses_trigger": 0.78,
+        "evidence": "Every path goes through shq(), which wraps it in single quotes and rewrites each ' as '\\''; the generated command for /tmp/it's/p.md runs and the lane output file is written."
+      },
+      {
+        "finding": "claude#18",
+        "stance": "REFUTE",
+        "label": true,
+        "judgment": "contradicts",
+        "probabilities": {
+          "supports": 0,
+          "contradicts": 1,
+          "says_nothing": 0
+        },
+        "concrete": 0.96,
+        "addresses_trigger": 0.72,
+        "evidence": "loadIndex renames a corrupt index to runs-index.json.corrupt-<timestamp> before starting fresh, so no entries are erased; tested with 'garbage' and the quarantined file held all six entries."
+      },
+      {
+        "finding": "codex#6",
+        "stance": "REFUTE",
+        "label": true,
+        "judgment": "contradicts",
+        "probabilities": {
+          "supports": 0.03,
+          "contradicts": 0.97,
+          "says_nothing": 0
+        },
+        "concrete": 0.9,
+        "addresses_trigger": 0.78,
+        "evidence": "COMBO_SUFFICIENT is ['ADOPTED','ADJUDICATED-INVALID'] and computeGate adds a HELD reason for advisory must-fixes carrying STALE; the same sequence returns HELD."
+      }
+    ],
+    "ms": 148
+  },
+  "live_calls": 302,
+  "usage_all_requests": {
+    "input_tokens": 218519,
+    "output_tokens": 23081
+  },
+  "dedup_rows": [
+    {
+      "pair": "claude#39~muse#21",
+      "label": 2,
+      "level": 2,
+      "similarity": 0.605,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:07.779Z",
+      "link_state": {
+        "score": 1.99,
+        "confidence": 0.98,
+        "probabilities": {
+          "0": 0,
+          "1": 0.01,
+          "2": 0.99
+        }
+      },
+      "same_location": 0.95,
+      "same_trigger": 0.94,
+      "same_fix": 0.92
+    },
+    {
+      "pair": "claude#18~muse#6",
+      "label": 2,
+      "level": 2,
+      "similarity": 0.583,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:07.783Z",
+      "link_state": {
+        "score": 1.9,
+        "confidence": 0.86,
+        "probabilities": {
+          "0": 0,
+          "1": 0.09,
+          "2": 0.91
+        }
+      },
+      "same_location": 0.94,
+      "same_trigger": 0.91,
+      "same_fix": 0.93
+    },
+    {
+      "pair": "claude#28~muse#1",
+      "label": 2,
+      "level": 2,
+      "similarity": 0.568,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:07.780Z",
+      "link_state": {
+        "score": 1.98,
+        "confidence": 0.97,
+        "probabilities": {
+          "0": 0,
+          "1": 0.02,
+          "2": 0.98
+        }
+      },
+      "same_location": 0.95,
+      "same_trigger": 0.94,
+      "same_fix": 0.5
+    },
+    {
+      "pair": "claude#11~muse#25",
+      "label": 2,
+      "level": 2,
+      "similarity": 0.555,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:07.783Z",
+      "link_state": {
+        "score": 1.82,
+        "confidence": 0.74,
+        "probabilities": {
+          "0": 0,
+          "1": 0.17,
+          "2": 0.83
+        }
+      },
+      "same_location": 0.93,
+      "same_trigger": 0.94,
+      "same_fix": 0.93
+    },
+    {
+      "pair": "claude#5~codex#2",
+      "label": 2,
+      "level": 2,
+      "similarity": 0.467,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:07.786Z",
+      "link_state": {
+        "score": 1.97,
+        "confidence": 0.95,
+        "probabilities": {
+          "0": 0,
+          "1": 0.03,
+          "2": 0.97
+        }
+      },
+      "same_location": 0.96,
+      "same_trigger": 0.93,
+      "same_fix": 0.55
+    },
+    {
+      "pair": "claude#2~codex#12",
+      "label": 2,
+      "level": 2,
+      "similarity": 0.45,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:07.780Z",
+      "link_state": {
+        "score": 1.87,
+        "confidence": 0.8,
+        "probabilities": {
+          "0": 0,
+          "1": 0.13,
+          "2": 0.87
+        }
+      },
+      "same_location": 0.9,
+      "same_trigger": 0.9,
+      "same_fix": 0.92
+    },
+    {
+      "pair": "codex#16~muse#24",
+      "label": 2,
+      "level": 2,
+      "similarity": 0.445,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:07.841Z",
+      "link_state": {
+        "score": 1.8,
+        "confidence": 0.7,
+        "probabilities": {
+          "0": 0.01,
+          "1": 0.18,
+          "2": 0.81
+        }
+      },
+      "same_location": 0.77,
+      "same_trigger": 0.71,
+      "same_fix": 0.39
+    },
+    {
+      "pair": "codex#2~muse#7",
+      "label": 0,
+      "level": 1,
+      "similarity": 0.443,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:07.831Z",
+      "link_state": {
+        "score": 1.03,
+        "confidence": 0.56,
+        "probabilities": {
+          "0": 0.13,
+          "1": 0.71,
+          "2": 0.16
+        }
+      },
+      "same_location": 0.85,
+      "same_trigger": 0.31,
+      "same_fix": 0.35
+    },
+    {
+      "pair": "claude#2~muse#4",
+      "label": 2,
+      "level": 2,
+      "similarity": 0.436,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:07.826Z",
+      "link_state": {
+        "score": 2,
+        "confidence": 1,
+        "probabilities": {
+          "0": 0,
+          "1": 0,
+          "2": 1
+        }
+      },
+      "same_location": 0.89,
+      "same_trigger": 0.96,
+      "same_fix": 0.96
+    },
+    {
+      "pair": "claude#26~muse#3",
+      "label": 2,
+      "level": 1,
+      "similarity": 0.433,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:07.830Z",
+      "link_state": {
+        "score": 1.31,
+        "confidence": 0.39,
+        "probabilities": {
+          "0": 0.05,
+          "1": 0.59,
+          "2": 0.36
+        }
+      },
+      "same_location": 0.94,
+      "same_trigger": 0.81,
+      "same_fix": 0.8
+    },
+    {
+      "pair": "claude#36~muse#32",
+      "label": 2,
+      "level": 1,
+      "similarity": 0.414,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:07.840Z",
+      "link_state": {
+        "score": 1.01,
+        "confidence": 0.83,
+        "probabilities": {
+          "0": 0.05,
+          "1": 0.89,
+          "2": 0.06
+        }
+      },
+      "same_location": 0.89,
+      "same_trigger": 0.5,
+      "same_fix": 0.21
+    },
+    {
+      "pair": "codex#3~muse#15",
+      "label": 2,
+      "level": 2,
+      "similarity": 0.408,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:07.869Z",
+      "link_state": {
+        "score": 1.86,
+        "confidence": 0.79,
+        "probabilities": {
+          "0": 0.01,
+          "1": 0.12,
+          "2": 0.87
+        }
+      },
+      "same_location": 0.71,
+      "same_trigger": 0.82,
+      "same_fix": 0.61
+    },
+    {
+      "pair": "claude#4~muse#10",
+      "label": 2,
+      "level": 2,
+      "similarity": 0.401,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:07.874Z",
+      "link_state": {
+        "score": 2,
+        "confidence": 1,
+        "probabilities": {
+          "0": 0,
+          "1": 0,
+          "2": 1
+        }
+      },
+      "same_location": 0.9,
+      "same_trigger": 0.96,
+      "same_fix": 0.9
+    },
+    {
+      "pair": "codex#6~muse#7",
+      "label": 1,
+      "level": 1,
+      "similarity": 0.393,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:07.874Z",
+      "link_state": {
+        "score": 0.85,
+        "confidence": 0.74,
+        "probabilities": {
+          "0": 0.16,
+          "1": 0.83,
+          "2": 0.01
+        }
+      },
+      "same_location": 0.47,
+      "same_trigger": 0.18,
+      "same_fix": 0.11
+    },
+    {
+      "pair": "claude#12~muse#11",
+      "label": 2,
+      "level": 2,
+      "similarity": 0.392,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:07.878Z",
+      "link_state": {
+        "score": 1.51,
+        "confidence": 0.27,
+        "probabilities": {
+          "0": 0.01,
+          "1": 0.47,
+          "2": 0.52
+        }
+      },
+      "same_location": 0.79,
+      "same_trigger": 0.68,
+      "same_fix": 0.27
+    },
+    {
+      "pair": "claude#1~codex#3",
+      "label": 2,
+      "level": 2,
+      "similarity": 0.383,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:07.887Z",
+      "link_state": {
+        "score": 1.99,
+        "confidence": 0.98,
+        "probabilities": {
+          "0": 0,
+          "1": 0.01,
+          "2": 0.99
+        }
+      },
+      "same_location": 0.96,
+      "same_trigger": 0.96,
+      "same_fix": 0.96
+    },
+    {
+      "pair": "claude#1~muse#15",
+      "label": 2,
+      "level": 2,
+      "similarity": 0.377,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:07.885Z",
+      "link_state": {
+        "score": 1.98,
+        "confidence": 0.97,
+        "probabilities": {
+          "0": 0,
+          "1": 0.02,
+          "2": 0.98
+        }
+      },
+      "same_location": 0.82,
+      "same_trigger": 0.94,
+      "same_fix": 0.92
+    },
+    {
+      "pair": "claude#27~muse#31",
+      "label": 2,
+      "level": 2,
+      "similarity": 0.376,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:07.917Z",
+      "link_state": {
+        "score": 1.75,
+        "confidence": 0.62,
+        "probabilities": {
+          "0": 0,
+          "1": 0.25,
+          "2": 0.75
+        }
+      },
+      "same_location": 0.96,
+      "same_trigger": 0.9,
+      "same_fix": 0.38
+    },
+    {
+      "pair": "claude#15~codex#16",
+      "label": 2,
+      "level": 2,
+      "similarity": 0.374,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:07.920Z",
+      "link_state": {
+        "score": 1.98,
+        "confidence": 0.97,
+        "probabilities": {
+          "0": 0,
+          "1": 0.02,
+          "2": 0.98
+        }
+      },
+      "same_location": 0.95,
+      "same_trigger": 0.92,
+      "same_fix": 0.76
+    },
+    {
+      "pair": "codex#13~muse#19",
+      "label": 2,
+      "level": 2,
+      "similarity": 0.373,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:07.922Z",
+      "link_state": {
+        "score": 1.92,
+        "confidence": 0.88,
+        "probabilities": {
+          "0": 0,
+          "1": 0.08,
+          "2": 0.92
+        }
+      },
+      "same_location": 0.72,
+      "same_trigger": 0.85,
+      "same_fix": 0.75
+    },
+    {
+      "pair": "claude#3~codex#11",
+      "label": 2,
+      "level": 1,
+      "similarity": 0.369,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:07.924Z",
+      "link_state": {
+        "score": 1.38,
+        "confidence": 0.37,
+        "probabilities": {
+          "0": 0.02,
+          "1": 0.58,
+          "2": 0.4
+        }
+      },
+      "same_location": 0.9,
+      "same_trigger": 0.73,
+      "same_fix": 0.82
+    },
+    {
+      "pair": "codex#1~muse#9",
+      "label": 2,
+      "level": 2,
+      "similarity": 0.367,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:07.951Z",
+      "link_state": {
+        "score": 2,
+        "confidence": 1,
+        "probabilities": {
+          "0": 0,
+          "1": 0,
+          "2": 1
+        }
+      },
+      "same_location": 0.97,
+      "same_trigger": 0.97,
+      "same_fix": 0.97
+    },
+    {
+      "pair": "codex#10~muse#11",
+      "label": 2,
+      "level": 2,
+      "similarity": 0.367,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:07.931Z",
+      "link_state": {
+        "score": 2,
+        "confidence": 1,
+        "probabilities": {
+          "0": 0,
+          "1": 0,
+          "2": 1
+        }
+      },
+      "same_location": 0.96,
+      "same_trigger": 0.92,
+      "same_fix": 0.5
+    },
+    {
+      "pair": "claude#5~muse#7",
+      "label": 0,
+      "level": 1,
+      "similarity": 0.365,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:07.963Z",
+      "link_state": {
+        "score": 0.79,
+        "confidence": 0.66,
+        "probabilities": {
+          "0": 0.22,
+          "1": 0.77,
+          "2": 0.01
+        }
+      },
+      "same_location": 0.86,
+      "same_trigger": 0.15,
+      "same_fix": 0.1
+    },
+    {
+      "pair": "claude#10~muse#28",
+      "label": 2,
+      "level": 2,
+      "similarity": 0.365,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:07.973Z",
+      "link_state": {
+        "score": 1.99,
+        "confidence": 0.98,
+        "probabilities": {
+          "0": 0,
+          "1": 0.01,
+          "2": 0.99
+        }
+      },
+      "same_location": 0.96,
+      "same_trigger": 0.89,
+      "same_fix": 0.94
+    },
+    {
+      "pair": "codex#4~muse#10",
+      "label": 2,
+      "level": 2,
+      "similarity": 0.361,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:07.970Z",
+      "link_state": {
+        "score": 1.99,
+        "confidence": 0.98,
+        "probabilities": {
+          "0": 0,
+          "1": 0.01,
+          "2": 0.99
+        }
+      },
+      "same_location": 0.95,
+      "same_trigger": 0.95,
+      "same_fix": 0.88
+    },
+    {
+      "pair": "claude#12~codex#10",
+      "label": 2,
+      "level": 2,
+      "similarity": 0.359,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:07.982Z",
+      "link_state": {
+        "score": 1.73,
+        "confidence": 0.59,
+        "probabilities": {
+          "0": 0,
+          "1": 0.27,
+          "2": 0.73
+        }
+      },
+      "same_location": 0.83,
+      "same_trigger": 0.79,
+      "same_fix": 0.65
+    },
+    {
+      "pair": "claude#12~muse#25",
+      "label": 0,
+      "level": 1,
+      "similarity": 0.358,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:07.979Z",
+      "link_state": {
+        "score": 0.96,
+        "confidence": 0.73,
+        "probabilities": {
+          "0": 0.11,
+          "1": 0.82,
+          "2": 0.07
+        }
+      },
+      "same_location": 0.77,
+      "same_trigger": 0.21,
+      "same_fix": 0.52
+    },
+    {
+      "pair": "claude#15~muse#24",
+      "label": 2,
+      "level": 2,
+      "similarity": 0.346,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:07.999Z",
+      "link_state": {
+        "score": 1.59,
+        "confidence": 0.37,
+        "probabilities": {
+          "0": 0.01,
+          "1": 0.4,
+          "2": 0.59
+        }
+      },
+      "same_location": 0.76,
+      "same_trigger": 0.64,
+      "same_fix": 0.35
+    },
+    {
+      "pair": "codex#12~muse#4",
+      "label": 2,
+      "level": 2,
+      "similarity": 0.342,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:08.010Z",
+      "link_state": {
+        "score": 1.72,
+        "confidence": 0.56,
+        "probabilities": {
+          "0": 0.01,
+          "1": 0.27,
+          "2": 0.72
+        }
+      },
+      "same_location": 0.56,
+      "same_trigger": 0.81,
+      "same_fix": 0.26
+    },
+    {
+      "pair": "claude#25~muse#2",
+      "label": 2,
+      "level": 2,
+      "similarity": 0.326,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:08.047Z",
+      "link_state": {
+        "score": 1.93,
+        "confidence": 0.88,
+        "probabilities": {
+          "0": 0.01,
+          "1": 0.06,
+          "2": 0.93
+        }
+      },
+      "same_location": 0.95,
+      "same_trigger": 0.86,
+      "same_fix": 0.56
+    },
+    {
+      "pair": "claude#30~muse#31",
+      "label": "amb",
+      "level": 1,
+      "similarity": 0.324,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:08.021Z",
+      "link_state": {
+        "score": 1.22,
+        "confidence": 0.61,
+        "probabilities": {
+          "0": 0.02,
+          "1": 0.74,
+          "2": 0.24
+        }
+      },
+      "same_location": 0.39,
+      "same_trigger": 0.64,
+      "same_fix": 0.28
+    },
+    {
+      "pair": "claude#3~muse#9",
+      "label": "amb",
+      "level": 1,
+      "similarity": 0.323,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:08.043Z",
+      "link_state": {
+        "score": 1.24,
+        "confidence": 0.55,
+        "probabilities": {
+          "0": 0.03,
+          "1": 0.7,
+          "2": 0.27
+        }
+      },
+      "same_location": 0.76,
+      "same_trigger": 0.76,
+      "same_fix": 0.91
+    },
+    {
+      "pair": "claude#39~muse#22",
+      "label": 0,
+      "level": 1,
+      "similarity": 0.305,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:08.027Z",
+      "link_state": {
+        "score": 1.02,
+        "confidence": 0.86,
+        "probabilities": {
+          "0": 0.04,
+          "1": 0.91,
+          "2": 0.05
+        }
+      },
+      "same_location": 0.5,
+      "same_trigger": 0.29,
+      "same_fix": 0.2
+    },
+    {
+      "pair": "claude#5~codex#6",
+      "label": 0,
+      "level": 1,
+      "similarity": 0.303,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:08.042Z",
+      "link_state": {
+        "score": 0.67,
+        "confidence": 0.5,
+        "probabilities": {
+          "0": 0.33,
+          "1": 0.67,
+          "2": 0
+        }
+      },
+      "same_location": 0.68,
+      "same_trigger": 0.12,
+      "same_fix": 0.06
+    },
+    {
+      "pair": "claude#8~muse#14",
+      "label": 2,
+      "level": 2,
+      "similarity": 0.294,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:08.063Z",
+      "link_state": {
+        "score": 1.52,
+        "confidence": 0.29,
+        "probabilities": {
+          "0": 0.01,
+          "1": 0.45,
+          "2": 0.54
+        }
+      },
+      "same_location": 0.9,
+      "same_trigger": 0.71,
+      "same_fix": 0.36
+    },
+    {
+      "pair": "claude#3~muse#25",
+      "label": 0,
+      "level": 0,
+      "similarity": 0.293,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:08.065Z",
+      "link_state": {
+        "score": 0.26,
+        "confidence": 0.61,
+        "probabilities": {
+          "0": 0.74,
+          "1": 0.26,
+          "2": 0
+        }
+      },
+      "same_location": 0.25,
+      "same_trigger": 0.07,
+      "same_fix": 0.05
+    },
+    {
+      "pair": "claude#9~muse#14",
+      "label": 0,
+      "level": 1,
+      "similarity": 0.29,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:08.077Z",
+      "link_state": {
+        "score": 0.75,
+        "confidence": 0.61,
+        "probabilities": {
+          "0": 0.26,
+          "1": 0.74,
+          "2": 0
+        }
+      },
+      "same_location": 0.7,
+      "same_trigger": 0.2,
+      "same_fix": 0.06
+    },
+    {
+      "pair": "claude#39~muse#1",
+      "label": 0,
+      "level": 1,
+      "similarity": 0.29,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:08.091Z",
+      "link_state": {
+        "score": 0.6,
+        "confidence": 0.4,
+        "probabilities": {
+          "0": 0.4,
+          "1": 0.6,
+          "2": 0
+        }
+      },
+      "same_location": 0.35,
+      "same_trigger": 0.11,
+      "same_fix": 0.06
+    },
+    {
+      "pair": "claude#18~muse#1",
+      "label": 0,
+      "level": 1,
+      "similarity": 0.289,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:08.093Z",
+      "link_state": {
+        "score": 0.73,
+        "confidence": 0.56,
+        "probabilities": {
+          "0": 0.28,
+          "1": 0.71,
+          "2": 0.01
+        }
+      },
+      "same_location": 0.23,
+      "same_trigger": 0.4,
+      "same_fix": 0.12
+    },
+    {
+      "pair": "claude#16~muse#4",
+      "label": 0,
+      "level": 1,
+      "similarity": 0.286,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:08.097Z",
+      "link_state": {
+        "score": 0.88,
+        "confidence": 0.8,
+        "probabilities": {
+          "0": 0.13,
+          "1": 0.87,
+          "2": 0
+        }
+      },
+      "same_location": 0.33,
+      "same_trigger": 0.2,
+      "same_fix": 0.24
+    },
+    {
+      "pair": "claude#22~muse#18",
+      "label": 0,
+      "level": 0,
+      "similarity": 0.283,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:08.147Z",
+      "link_state": {
+        "score": 0.42,
+        "confidence": 0.39,
+        "probabilities": {
+          "0": 0.59,
+          "1": 0.41,
+          "2": 0
+        }
+      },
+      "same_location": 0.65,
+      "same_trigger": 0.08,
+      "same_fix": 0.04
+    },
+    {
+      "pair": "claude#3~muse#11",
+      "label": 0,
+      "level": 1,
+      "similarity": 0.279,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:08.132Z",
+      "link_state": {
+        "score": 0.67,
+        "confidence": 0.5,
+        "probabilities": {
+          "0": 0.33,
+          "1": 0.67,
+          "2": 0
+        }
+      },
+      "same_location": 0.29,
+      "same_trigger": 0.15,
+      "same_fix": 0.06
+    },
+    {
+      "pair": "codex#1~muse#18",
+      "label": 0,
+      "level": 0,
+      "similarity": 0.277,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:08.141Z",
+      "link_state": {
+        "score": 0.29,
+        "confidence": 0.56,
+        "probabilities": {
+          "0": 0.71,
+          "1": 0.29,
+          "2": 0
+        }
+      },
+      "same_location": 0.35,
+      "same_trigger": 0.09,
+      "same_fix": 0.04
+    },
+    {
+      "pair": "codex#5~muse#7",
+      "label": 0,
+      "level": 1,
+      "similarity": 0.271,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:08.136Z",
+      "link_state": {
+        "score": 1.13,
+        "confidence": 0.67,
+        "probabilities": {
+          "0": 0.04,
+          "1": 0.78,
+          "2": 0.18
+        }
+      },
+      "same_location": 0.65,
+      "same_trigger": 0.25,
+      "same_fix": 0.33
+    },
+    {
+      "pair": "claude#4~codex#4",
+      "label": 2,
+      "level": 2,
+      "similarity": 0.27,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:08.144Z",
+      "link_state": {
+        "score": 1.98,
+        "confidence": 0.97,
+        "probabilities": {
+          "0": 0,
+          "1": 0.02,
+          "2": 0.98
+        }
+      },
+      "same_location": 0.85,
+      "same_trigger": 0.95,
+      "same_fix": 0.9
+    },
+    {
+      "pair": "claude#16~muse#5",
+      "label": 2,
+      "level": 2,
+      "similarity": 0.269,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:08.145Z",
+      "link_state": {
+        "score": 1.97,
+        "confidence": 0.95,
+        "probabilities": {
+          "0": 0,
+          "1": 0.03,
+          "2": 0.97
+        }
+      },
+      "same_location": 0.91,
+      "same_trigger": 0.93,
+      "same_fix": 0.89
+    },
+    {
+      "pair": "claude#29~muse#22",
+      "label": "amb",
+      "level": 1,
+      "similarity": 0.269,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:08.176Z",
+      "link_state": {
+        "score": 1.25,
+        "confidence": 0.56,
+        "probabilities": {
+          "0": 0.02,
+          "1": 0.71,
+          "2": 0.27
+        }
+      },
+      "same_location": 0.44,
+      "same_trigger": 0.54,
+      "same_fix": 0.57
+    },
+    {
+      "pair": "claude#2~muse#27",
+      "label": 0,
+      "level": 1,
+      "similarity": 0.265,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:08.191Z",
+      "link_state": {
+        "score": 0.61,
+        "confidence": 0.41,
+        "probabilities": {
+          "0": 0.39,
+          "1": 0.61,
+          "2": 0
+        }
+      },
+      "same_location": 0.65,
+      "same_trigger": 0.2,
+      "same_fix": 0.05
+    },
+    {
+      "pair": "claude#33~muse#18",
+      "label": 0,
+      "level": 0,
+      "similarity": 0.265,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:08.191Z",
+      "link_state": {
+        "score": 0.11,
+        "confidence": 0.83,
+        "probabilities": {
+          "0": 0.89,
+          "1": 0.11,
+          "2": 0
+        }
+      },
+      "same_location": 0.27,
+      "same_trigger": 0.05,
+      "same_fix": 0.03
+    },
+    {
+      "pair": "claude#17~muse#4",
+      "label": 0,
+      "level": 1,
+      "similarity": 0.264,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:08.217Z",
+      "link_state": {
+        "score": 0.84,
+        "confidence": 0.73,
+        "probabilities": {
+          "0": 0.17,
+          "1": 0.82,
+          "2": 0.01
+        }
+      },
+      "same_location": 0.49,
+      "same_trigger": 0.16,
+      "same_fix": 0.15
+    },
+    {
+      "pair": "codex#9~muse#28",
+      "label": 0,
+      "level": 1,
+      "similarity": 0.262,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:08.195Z",
+      "link_state": {
+        "score": 1.29,
+        "confidence": 0.44,
+        "probabilities": {
+          "0": 0.04,
+          "1": 0.63,
+          "2": 0.33
+        }
+      },
+      "same_location": 0.51,
+      "same_trigger": 0.69,
+      "same_fix": 0.77
+    },
+    {
+      "pair": "claude#8~muse#19",
+      "label": 0,
+      "level": 1,
+      "similarity": 0.26,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:08.193Z",
+      "link_state": {
+        "score": 0.95,
+        "confidence": 0.9,
+        "probabilities": {
+          "0": 0.06,
+          "1": 0.93,
+          "2": 0.01
+        }
+      },
+      "same_location": 0.73,
+      "same_trigger": 0.4,
+      "same_fix": 0.13
+    },
+    {
+      "pair": "claude#9~codex#24",
+      "label": 0,
+      "level": 1,
+      "similarity": 0.258,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:08.251Z",
+      "link_state": {
+        "score": 1.22,
+        "confidence": 0.2,
+        "probabilities": {
+          "0": 0.16,
+          "1": 0.47,
+          "2": 0.37
+        }
+      },
+      "same_location": 0.25,
+      "same_trigger": 0.32,
+      "same_fix": 0.23
+    },
+    {
+      "pair": "claude#33~muse#9",
+      "label": 0,
+      "level": 1,
+      "similarity": 0.254,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:08.251Z",
+      "link_state": {
+        "score": 0.91,
+        "confidence": 0.66,
+        "probabilities": {
+          "0": 0.16,
+          "1": 0.77,
+          "2": 0.07
+        }
+      },
+      "same_location": 0.87,
+      "same_trigger": 0.24,
+      "same_fix": 0.08
+    },
+    {
+      "pair": "claude#11~codex#10",
+      "label": 0,
+      "level": 1,
+      "similarity": 0.252,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:08.237Z",
+      "link_state": {
+        "score": 0.92,
+        "confidence": 0.82,
+        "probabilities": {
+          "0": 0.1,
+          "1": 0.88,
+          "2": 0.02
+        }
+      },
+      "same_location": 0.7,
+      "same_trigger": 0.3,
+      "same_fix": 0.1
+    },
+    {
+      "pair": "codex#12~muse#27",
+      "label": 0,
+      "level": 0,
+      "similarity": 0.252,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:08.246Z",
+      "link_state": {
+        "score": 0.45,
+        "confidence": 0.32,
+        "probabilities": {
+          "0": 0.55,
+          "1": 0.45,
+          "2": 0
+        }
+      },
+      "same_location": 0.86,
+      "same_trigger": 0.31,
+      "same_fix": 0.07
+    },
+    {
+      "pair": "claude#12~muse#12",
+      "label": 0,
+      "level": 1,
+      "similarity": 0.25,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:08.253Z",
+      "link_state": {
+        "score": 0.73,
+        "confidence": 0.59,
+        "probabilities": {
+          "0": 0.27,
+          "1": 0.73,
+          "2": 0
+        }
+      },
+      "same_location": 0.38,
+      "same_trigger": 0.14,
+      "same_fix": 0.13
+    },
+    {
+      "pair": "claude#12~codex#11",
+      "label": 0,
+      "level": 1,
+      "similarity": 0.245,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:08.264Z",
+      "link_state": {
+        "score": 0.8,
+        "confidence": 0.69,
+        "probabilities": {
+          "0": 0.21,
+          "1": 0.79,
+          "2": 0
+        }
+      },
+      "same_location": 0.37,
+      "same_trigger": 0.14,
+      "same_fix": 0.16
+    },
+    {
+      "pair": "claude#13~codex#22",
+      "label": "amb",
+      "level": 1,
+      "similarity": 0.244,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:08.286Z",
+      "link_state": {
+        "score": 1.49,
+        "confidence": 0.23,
+        "probabilities": {
+          "0": 0.05,
+          "1": 0.41,
+          "2": 0.54
+        }
+      },
+      "same_location": 0.94,
+      "same_trigger": 0.84,
+      "same_fix": 0.41
+    },
+    {
+      "pair": "claude#6~codex#7",
+      "label": 1,
+      "level": 1,
+      "similarity": 0.242,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:08.301Z",
+      "link_state": {
+        "score": 0.98,
+        "confidence": 0.85,
+        "probabilities": {
+          "0": 0.06,
+          "1": 0.9,
+          "2": 0.04
+        }
+      },
+      "same_location": 0.54,
+      "same_trigger": 0.29,
+      "same_fix": 0.78
+    },
+    {
+      "pair": "claude#14~muse#7",
+      "label": 0,
+      "level": 1,
+      "similarity": 0.241,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:08.319Z",
+      "link_state": {
+        "score": 0.57,
+        "confidence": 0.35,
+        "probabilities": {
+          "0": 0.43,
+          "1": 0.57,
+          "2": 0
+        }
+      },
+      "same_location": 0.35,
+      "same_trigger": 0.09,
+      "same_fix": 0.04
+    },
+    {
+      "pair": "codex#24~muse#14",
+      "label": 0,
+      "level": 1,
+      "similarity": 0.24,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:08.296Z",
+      "link_state": {
+        "score": 1.01,
+        "confidence": 0.2,
+        "probabilities": {
+          "0": 0.26,
+          "1": 0.47,
+          "2": 0.27
+        }
+      },
+      "same_location": 0.51,
+      "same_trigger": 0.25,
+      "same_fix": 0.06
+    },
+    {
+      "pair": "claude#8~muse#15",
+      "label": 0,
+      "level": 1,
+      "similarity": 0.238,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:08.302Z",
+      "link_state": {
+        "score": 0.87,
+        "confidence": 0.77,
+        "probabilities": {
+          "0": 0.14,
+          "1": 0.85,
+          "2": 0.01
+        }
+      },
+      "same_location": 0.17,
+      "same_trigger": 0.24,
+      "same_fix": 0.22
+    },
+    {
+      "pair": "claude#34~codex#3",
+      "label": 0,
+      "level": 1,
+      "similarity": 0.238,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:08.311Z",
+      "link_state": {
+        "score": 0.92,
+        "confidence": 0.73,
+        "probabilities": {
+          "0": 0.13,
+          "1": 0.82,
+          "2": 0.05
+        }
+      },
+      "same_location": 0.63,
+      "same_trigger": 0.23,
+      "same_fix": 0.11
+    },
+    {
+      "pair": "claude#7~muse#18",
+      "label": 0,
+      "level": 0,
+      "similarity": 0.236,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:08.332Z",
+      "link_state": {
+        "score": 0.21,
+        "confidence": 0.69,
+        "probabilities": {
+          "0": 0.79,
+          "1": 0.21,
+          "2": 0
+        }
+      },
+      "same_location": 0.28,
+      "same_trigger": 0.05,
+      "same_fix": 0.05
+    },
+    {
+      "pair": "codex#8~muse#13",
+      "label": 2,
+      "level": 2,
+      "similarity": 0.235,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:08.343Z",
+      "link_state": {
+        "score": 1.9,
+        "confidence": 0.86,
+        "probabilities": {
+          "0": 0,
+          "1": 0.09,
+          "2": 0.91
+        }
+      },
+      "same_location": 0.94,
+      "same_trigger": 0.85,
+      "same_fix": 0.44
+    },
+    {
+      "pair": "claude#5~codex#3",
+      "label": 0,
+      "level": 1,
+      "similarity": 0.234,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:08.361Z",
+      "link_state": {
+        "score": 0.85,
+        "confidence": 0.74,
+        "probabilities": {
+          "0": 0.16,
+          "1": 0.83,
+          "2": 0.01
+        }
+      },
+      "same_location": 0.37,
+      "same_trigger": 0.14,
+      "same_fix": 0.16
+    },
+    {
+      "pair": "claude#5~muse#8",
+      "label": 0,
+      "level": 1,
+      "similarity": 0.232,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:08.355Z",
+      "link_state": {
+        "score": 0.87,
+        "confidence": 0.76,
+        "probabilities": {
+          "0": 0.15,
+          "1": 0.84,
+          "2": 0.01
+        }
+      },
+      "same_location": 0.62,
+      "same_trigger": 0.2,
+      "same_fix": 0.13
+    },
+    {
+      "pair": "claude#26~muse#20",
+      "label": 0,
+      "level": 0,
+      "similarity": 0.232,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:08.360Z",
+      "link_state": {
+        "score": 0.38,
+        "confidence": 0.43,
+        "probabilities": {
+          "0": 0.62,
+          "1": 0.38,
+          "2": 0
+        }
+      },
+      "same_location": 0.54,
+      "same_trigger": 0.14,
+      "same_fix": 0.06
+    },
+    {
+      "pair": "claude#13~muse#8",
+      "label": 0,
+      "level": 1,
+      "similarity": 0.228,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:08.368Z",
+      "link_state": {
+        "score": 0.96,
+        "confidence": 0.88,
+        "probabilities": {
+          "0": 0.06,
+          "1": 0.92,
+          "2": 0.02
+        }
+      },
+      "same_location": 0.75,
+      "same_trigger": 0.2,
+      "same_fix": 0.14
+    },
+    {
+      "pair": "codex#25~muse#18",
+      "label": 0,
+      "level": 1,
+      "similarity": 0.228,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:08.376Z",
+      "link_state": {
+        "score": 0.66,
+        "confidence": 0.46,
+        "probabilities": {
+          "0": 0.35,
+          "1": 0.64,
+          "2": 0.01
+        }
+      },
+      "same_location": 0.37,
+      "same_trigger": 0.15,
+      "same_fix": 0.1
+    },
+    {
+      "pair": "claude#1~codex#2",
+      "label": 0,
+      "level": 1,
+      "similarity": 0.227,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:08.399Z",
+      "link_state": {
+        "score": 0.92,
+        "confidence": 0.85,
+        "probabilities": {
+          "0": 0.09,
+          "1": 0.9,
+          "2": 0.01
+        }
+      },
+      "same_location": 0.34,
+      "same_trigger": 0.23,
+      "same_fix": 0.19
+    },
+    {
+      "pair": "claude#1~codex#23",
+      "label": 0,
+      "level": 1,
+      "similarity": 0.226,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:08.400Z",
+      "link_state": {
+        "score": 1.04,
+        "confidence": 0.5,
+        "probabilities": {
+          "0": 0.14,
+          "1": 0.67,
+          "2": 0.19
+        }
+      },
+      "same_location": 0.58,
+      "same_trigger": 0.25,
+      "same_fix": 0.19
+    },
+    {
+      "pair": "claude#4~muse#12",
+      "label": 0,
+      "level": 1,
+      "similarity": 0.224,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:08.410Z",
+      "link_state": {
+        "score": 0.8,
+        "confidence": 0.64,
+        "probabilities": {
+          "0": 0.22,
+          "1": 0.76,
+          "2": 0.02
+        }
+      },
+      "same_location": 0.79,
+      "same_trigger": 0.14,
+      "same_fix": 0.34
+    },
+    {
+      "pair": "claude#17~codex#27",
+      "label": 0,
+      "level": 1,
+      "similarity": 0.224,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:08.419Z",
+      "link_state": {
+        "score": 1.03,
+        "confidence": 0.83,
+        "probabilities": {
+          "0": 0.04,
+          "1": 0.89,
+          "2": 0.07
+        }
+      },
+      "same_location": 0.45,
+      "same_trigger": 0.55,
+      "same_fix": 0.32
+    },
+    {
+      "pair": "codex#15~muse#29",
+      "label": 0,
+      "level": 1,
+      "similarity": 0.224,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:08.423Z",
+      "link_state": {
+        "score": 0.92,
+        "confidence": 0.8,
+        "probabilities": {
+          "0": 0.11,
+          "1": 0.87,
+          "2": 0.02
+        }
+      },
+      "same_location": 0.85,
+      "same_trigger": 0.26,
+      "same_fix": 0.23
+    },
+    {
+      "pair": "claude#25~muse#3",
+      "label": 0,
+      "level": 0,
+      "similarity": 0.223,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:08.426Z",
+      "link_state": {
+        "score": 0.1,
+        "confidence": 0.85,
+        "probabilities": {
+          "0": 0.9,
+          "1": 0.1,
+          "2": 0
+        }
+      },
+      "same_location": 0.38,
+      "same_trigger": 0.05,
+      "same_fix": 0.04
+    },
+    {
+      "pair": "codex#11~muse#11",
+      "label": 0,
+      "level": 1,
+      "similarity": 0.222,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:08.447Z",
+      "link_state": {
+        "score": 0.84,
+        "confidence": 0.76,
+        "probabilities": {
+          "0": 0.16,
+          "1": 0.84,
+          "2": 0
+        }
+      },
+      "same_location": 0.33,
+      "same_trigger": 0.15,
+      "same_fix": 0.08
+    },
+    {
+      "pair": "codex#12~muse#5",
+      "label": 0,
+      "level": 1,
+      "similarity": 0.219,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:08.445Z",
+      "link_state": {
+        "score": 0.93,
+        "confidence": 0.78,
+        "probabilities": {
+          "0": 0.11,
+          "1": 0.85,
+          "2": 0.04
+        }
+      },
+      "same_location": 0.4,
+      "same_trigger": 0.22,
+      "same_fix": 0.09
+    },
+    {
+      "pair": "claude#9~codex#14",
+      "label": 0,
+      "level": 0,
+      "similarity": 0.218,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:08.483Z",
+      "link_state": {
+        "score": 0.12,
+        "confidence": 0.82,
+        "probabilities": {
+          "0": 0.88,
+          "1": 0.12,
+          "2": 0
+        }
+      },
+      "same_location": 0.31,
+      "same_trigger": 0.07,
+      "same_fix": 0.04
+    },
+    {
+      "pair": "codex#11~muse#25",
+      "label": 0,
+      "level": 0,
+      "similarity": 0.218,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:08.471Z",
+      "link_state": {
+        "score": 0.44,
+        "confidence": 0.34,
+        "probabilities": {
+          "0": 0.56,
+          "1": 0.44,
+          "2": 0
+        }
+      },
+      "same_location": 0.29,
+      "same_trigger": 0.09,
+      "same_fix": 0.07
+    },
+    {
+      "pair": "codex#23~muse#8",
+      "label": 0,
+      "level": 1,
+      "similarity": 0.217,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:08.475Z",
+      "link_state": {
+        "score": 0.8,
+        "confidence": 0.37,
+        "probabilities": {
+          "0": 0.31,
+          "1": 0.58,
+          "2": 0.11
+        }
+      },
+      "same_location": 0.4,
+      "same_trigger": 0.29,
+      "same_fix": 0.05
+    },
+    {
+      "pair": "claude#26~muse#2",
+      "label": 0,
+      "level": 1,
+      "similarity": 0.216,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:08.472Z",
+      "link_state": {
+        "score": 0.97,
+        "confidence": 0.67,
+        "probabilities": {
+          "0": 0.12,
+          "1": 0.78,
+          "2": 0.1
+        }
+      },
+      "same_location": 0.79,
+      "same_trigger": 0.35,
+      "same_fix": 0.36
+    },
+    {
+      "pair": "claude#6~muse#13",
+      "label": 2,
+      "level": 2,
+      "similarity": 0.215,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:08.505Z",
+      "link_state": {
+        "score": 1.67,
+        "confidence": 0.52,
+        "probabilities": {
+          "0": 0,
+          "1": 0.32,
+          "2": 0.68
+        }
+      },
+      "same_location": 0.48,
+      "same_trigger": 0.76,
+      "same_fix": 0.73
+    },
+    {
+      "pair": "claude#14~muse#8",
+      "label": 0,
+      "level": 0,
+      "similarity": 0.215,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:08.510Z",
+      "link_state": {
+        "score": 0.48,
+        "confidence": 0.28,
+        "probabilities": {
+          "0": 0.52,
+          "1": 0.48,
+          "2": 0
+        }
+      },
+      "same_location": 0.48,
+      "same_trigger": 0.09,
+      "same_fix": 0.04
+    },
+    {
+      "pair": "codex#14~muse#14",
+      "label": 2,
+      "level": 2,
+      "similarity": 0.215,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:08.545Z",
+      "link_state": {
+        "score": 1.5,
+        "confidence": 0.23,
+        "probabilities": {
+          "0": 0.01,
+          "1": 0.49,
+          "2": 0.5
+        }
+      },
+      "same_location": 0.95,
+      "same_trigger": 0.7,
+      "same_fix": 0.28
+    },
+    {
+      "pair": "claude#4~codex#11",
+      "label": 0,
+      "level": 1,
+      "similarity": 0.214,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:08.518Z",
+      "link_state": {
+        "score": 0.91,
+        "confidence": 0.85,
+        "probabilities": {
+          "0": 0.09,
+          "1": 0.9,
+          "2": 0.01
+        }
+      },
+      "same_location": 0.57,
+      "same_trigger": 0.19,
+      "same_fix": 0.22
+    },
+    {
+      "pair": "claude#2~muse#5",
+      "label": 0,
+      "level": 1,
+      "similarity": 0.212,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:08.529Z",
+      "link_state": {
+        "score": 0.81,
+        "confidence": 0.68,
+        "probabilities": {
+          "0": 0.2,
+          "1": 0.79,
+          "2": 0.01
+        }
+      },
+      "same_location": 0.77,
+      "same_trigger": 0.28,
+      "same_fix": 0.09
+    },
+    {
+      "pair": "claude#20~codex#11",
+      "label": 0,
+      "level": 1,
+      "similarity": 0.212,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:08.530Z",
+      "link_state": {
+        "score": 0.87,
+        "confidence": 0.73,
+        "probabilities": {
+          "0": 0.15,
+          "1": 0.82,
+          "2": 0.03
+        }
+      },
+      "same_location": 0.79,
+      "same_trigger": 0.24,
+      "same_fix": 0.14
+    },
+    {
+      "pair": "codex#10~muse#12",
+      "label": "amb",
+      "level": 1,
+      "similarity": 0.212,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:08.551Z",
+      "link_state": {
+        "score": 0.94,
+        "confidence": 0.85,
+        "probabilities": {
+          "0": 0.08,
+          "1": 0.9,
+          "2": 0.02
+        }
+      },
+      "same_location": 0.42,
+      "same_trigger": 0.25,
+      "same_fix": 0.41
+    },
+    {
+      "pair": "codex#10~muse#24",
+      "label": 0,
+      "level": 1,
+      "similarity": 0.211,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:08.567Z",
+      "link_state": {
+        "score": 0.94,
+        "confidence": 0.79,
+        "probabilities": {
+          "0": 0.1,
+          "1": 0.86,
+          "2": 0.04
+        }
+      },
+      "same_location": 0.37,
+      "same_trigger": 0.28,
+      "same_fix": 0.42
+    },
+    {
+      "pair": "codex#5~muse#10",
+      "label": 1,
+      "level": 1,
+      "similarity": 0.208,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:08.565Z",
+      "link_state": {
+        "score": 1.01,
+        "confidence": 0.85,
+        "probabilities": {
+          "0": 0.04,
+          "1": 0.9,
+          "2": 0.06
+        }
+      },
+      "same_location": 0.39,
+      "same_trigger": 0.3,
+      "same_fix": 0.28
+    },
+    {
+      "pair": "claude#7~codex#26",
+      "label": 0,
+      "level": 0,
+      "similarity": 0.207,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:08.576Z",
+      "link_state": {
+        "score": 0.2,
+        "confidence": 0.7,
+        "probabilities": {
+          "0": 0.8,
+          "1": 0.2,
+          "2": 0
+        }
+      },
+      "same_location": 0.42,
+      "same_trigger": 0.08,
+      "same_fix": 0.13
+    },
+    {
+      "pair": "claude#26~muse#23",
+      "label": 0,
+      "level": 1,
+      "similarity": 0.206,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:08.576Z",
+      "link_state": {
+        "score": 1.07,
+        "confidence": 0.66,
+        "probabilities": {
+          "0": 0.08,
+          "1": 0.77,
+          "2": 0.15
+        }
+      },
+      "same_location": 0.84,
+      "same_trigger": 0.72,
+      "same_fix": 0.53
+    },
+    {
+      "pair": "claude#1~muse#8",
+      "label": 0,
+      "level": 1,
+      "similarity": 0.205,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:08.615Z",
+      "link_state": {
+        "score": 0.8,
+        "confidence": 0.7,
+        "probabilities": {
+          "0": 0.2,
+          "1": 0.8,
+          "2": 0
+        }
+      },
+      "same_location": 0.51,
+      "same_trigger": 0.18,
+      "same_fix": 0.09
+    },
+    {
+      "pair": "claude#5~codex#7",
+      "label": 0,
+      "level": 1,
+      "similarity": 0.205,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:08.615Z",
+      "link_state": {
+        "score": 0.88,
+        "confidence": 0.82,
+        "probabilities": {
+          "0": 0.12,
+          "1": 0.88,
+          "2": 0
+        }
+      },
+      "same_location": 0.28,
+      "same_trigger": 0.17,
+      "same_fix": 0.12
+    },
+    {
+      "pair": "claude#25~muse#23",
+      "label": 1,
+      "level": 1,
+      "similarity": 0.205,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:08.612Z",
+      "link_state": {
+        "score": 1.04,
+        "confidence": 0.64,
+        "probabilities": {
+          "0": 0.1,
+          "1": 0.76,
+          "2": 0.14
+        }
+      },
+      "same_location": 0.91,
+      "same_trigger": 0.39,
+      "same_fix": 0.15
+    },
+    {
+      "pair": "claude#34~muse#15",
+      "label": 0,
+      "level": 1,
+      "similarity": 0.203,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:08.618Z",
+      "link_state": {
+        "score": 0.84,
+        "confidence": 0.7,
+        "probabilities": {
+          "0": 0.18,
+          "1": 0.8,
+          "2": 0.02
+        }
+      },
+      "same_location": 0.24,
+      "same_trigger": 0.17,
+      "same_fix": 0.12
+    },
+    {
+      "pair": "claude#3~codex#10",
+      "label": 0,
+      "level": 1,
+      "similarity": 0.199,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:08.628Z",
+      "link_state": {
+        "score": 0.77,
+        "confidence": 0.64,
+        "probabilities": {
+          "0": 0.24,
+          "1": 0.76,
+          "2": 0
+        }
+      },
+      "same_location": 0.32,
+      "same_trigger": 0.18,
+      "same_fix": 0.16
+    },
+    {
+      "pair": "codex#11~muse#12",
+      "label": 0,
+      "level": 1,
+      "similarity": 0.198,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:08.621Z",
+      "link_state": {
+        "score": 0.56,
+        "confidence": 0.34,
+        "probabilities": {
+          "0": 0.44,
+          "1": 0.56,
+          "2": 0
+        }
+      },
+      "same_location": 0.47,
+      "same_trigger": 0.11,
+      "same_fix": 0.07
+    },
+    {
+      "pair": "claude#1~muse#29",
+      "label": 0,
+      "level": 1,
+      "similarity": 0.197,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:08.659Z",
+      "link_state": {
+        "score": 0.8,
+        "confidence": 0.7,
+        "probabilities": {
+          "0": 0.2,
+          "1": 0.8,
+          "2": 0
+        }
+      },
+      "same_location": 0.25,
+      "same_trigger": 0.14,
+      "same_fix": 0.1
+    },
+    {
+      "pair": "claude#13~codex#5",
+      "label": 0,
+      "level": 1,
+      "similarity": 0.197,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:08.664Z",
+      "link_state": {
+        "score": 0.63,
+        "confidence": 0.44,
+        "probabilities": {
+          "0": 0.37,
+          "1": 0.63,
+          "2": 0
+        }
+      },
+      "same_location": 0.64,
+      "same_trigger": 0.13,
+      "same_fix": 0.06
+    },
+    {
+      "pair": "claude#14~muse#9",
+      "label": 0,
+      "level": 0,
+      "similarity": 0.197,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:08.658Z",
+      "link_state": {
+        "score": 0.06,
+        "confidence": 0.91,
+        "probabilities": {
+          "0": 0.94,
+          "1": 0.06,
+          "2": 0
+        }
+      },
+      "same_location": 0.12,
+      "same_trigger": 0.04,
+      "same_fix": 0.03
+    },
+    {
+      "pair": "codex#13~muse#11",
+      "label": 0,
+      "level": 0,
+      "similarity": 0.196,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:08.663Z",
+      "link_state": {
+        "score": 0.42,
+        "confidence": 0.37,
+        "probabilities": {
+          "0": 0.58,
+          "1": 0.42,
+          "2": 0
+        }
+      },
+      "same_location": 0.29,
+      "same_trigger": 0.13,
+      "same_fix": 0.09
+    },
+    {
+      "pair": "claude#14~codex#6",
+      "label": 0,
+      "level": 1,
+      "similarity": 0.194,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:08.669Z",
+      "link_state": {
+        "score": 0.5,
+        "confidence": 0.27,
+        "probabilities": {
+          "0": 0.51,
+          "1": 0.49,
+          "2": 0
+        }
+      },
+      "same_location": 0.33,
+      "same_trigger": 0.09,
+      "same_fix": 0.04
+    },
+    {
+      "pair": "claude#14~muse#24",
+      "label": 1,
+      "level": 1,
+      "similarity": 0.194,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:08.677Z",
+      "link_state": {
+        "score": 1.16,
+        "confidence": 0.61,
+        "probabilities": {
+          "0": 0.05,
+          "1": 0.74,
+          "2": 0.21
+        }
+      },
+      "same_location": 0.55,
+      "same_trigger": 0.7,
+      "same_fix": 0.15
+    },
+    {
+      "pair": "claude#13~codex#21",
+      "label": 0,
+      "level": 0,
+      "similarity": 0.192,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:08.714Z",
+      "link_state": {
+        "score": 0.43,
+        "confidence": 0.37,
+        "probabilities": {
+          "0": 0.58,
+          "1": 0.42,
+          "2": 0
+        }
+      },
+      "same_location": 0.63,
+      "same_trigger": 0.07,
+      "same_fix": 0.07
+    },
+    {
+      "pair": "claude#12~muse#24",
+      "label": 0,
+      "level": 1,
+      "similarity": 0.191,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:08.716Z",
+      "link_state": {
+        "score": 0.81,
+        "confidence": 0.68,
+        "probabilities": {
+          "0": 0.2,
+          "1": 0.79,
+          "2": 0.01
+        }
+      },
+      "same_location": 0.38,
+      "same_trigger": 0.2,
+      "same_fix": 0.22
+    },
+    {
+      "pair": "codex#11~muse#10",
+      "label": 0,
+      "level": 1,
+      "similarity": 0.19,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:08.713Z",
+      "link_state": {
+        "score": 0.85,
+        "confidence": 0.78,
+        "probabilities": {
+          "0": 0.15,
+          "1": 0.85,
+          "2": 0
+        }
+      },
+      "same_location": 0.37,
+      "same_trigger": 0.15,
+      "same_fix": 0.13
+    },
+    {
+      "pair": "codex#26~muse#18",
+      "label": 0,
+      "level": 0,
+      "similarity": 0.19,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:08.707Z",
+      "link_state": {
+        "score": 0.48,
+        "confidence": 0.3,
+        "probabilities": {
+          "0": 0.53,
+          "1": 0.47,
+          "2": 0
+        }
+      },
+      "same_location": 0.31,
+      "same_trigger": 0.11,
+      "same_fix": 0.08
+    },
+    {
+      "pair": "claude#11~muse#11",
+      "label": 0,
+      "level": 1,
+      "similarity": 0.188,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:08.713Z",
+      "link_state": {
+        "score": 0.93,
+        "confidence": 0.83,
+        "probabilities": {
+          "0": 0.09,
+          "1": 0.89,
+          "2": 0.02
+        }
+      },
+      "same_location": 0.72,
+      "same_trigger": 0.29,
+      "same_fix": 0.09
+    },
+    {
+      "pair": "claude#3~muse#18",
+      "label": 0,
+      "level": 0,
+      "similarity": 0.187,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:08.723Z",
+      "link_state": {
+        "score": 0.12,
+        "confidence": 0.82,
+        "probabilities": {
+          "0": 0.88,
+          "1": 0.12,
+          "2": 0
+        }
+      },
+      "same_location": 0.19,
+      "same_trigger": 0.05,
+      "same_fix": 0.04
+    },
+    {
+      "pair": "claude#11~muse#18",
+      "label": 0,
+      "level": 1,
+      "similarity": 0.186,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:08.763Z",
+      "link_state": {
+        "score": 0.62,
+        "confidence": 0.41,
+        "probabilities": {
+          "0": 0.39,
+          "1": 0.61,
+          "2": 0
+        }
+      },
+      "same_location": 0.22,
+      "same_trigger": 0.13,
+      "same_fix": 0.07
+    },
+    {
+      "pair": "claude#6~muse#7",
+      "label": 0,
+      "level": 1,
+      "similarity": 0.185,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:08.759Z",
+      "link_state": {
+        "score": 0.65,
+        "confidence": 0.46,
+        "probabilities": {
+          "0": 0.35,
+          "1": 0.64,
+          "2": 0.01
+        }
+      },
+      "same_location": 0.25,
+      "same_trigger": 0.17,
+      "same_fix": 0.12
+    },
+    {
+      "pair": "claude#8~muse#18",
+      "label": 0,
+      "level": 0,
+      "similarity": 0.184,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:08.760Z",
+      "link_state": {
+        "score": 0.35,
+        "confidence": 0.47,
+        "probabilities": {
+          "0": 0.65,
+          "1": 0.35,
+          "2": 0
+        }
+      },
+      "same_location": 0.13,
+      "same_trigger": 0.08,
+      "same_fix": 0.06
+    },
+    {
+      "pair": "claude#37~codex#26",
+      "label": 0,
+      "level": 0,
+      "similarity": 0.184,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:08.763Z",
+      "link_state": {
+        "score": 0.09,
+        "confidence": 0.86,
+        "probabilities": {
+          "0": 0.91,
+          "1": 0.09,
+          "2": 0
+        }
+      },
+      "same_location": 0.3,
+      "same_trigger": 0.08,
+      "same_fix": 0.08
+    },
+    {
+      "pair": "claude#1~codex#5",
+      "label": 0,
+      "level": 0,
+      "similarity": 0.182,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:08.763Z",
+      "link_state": {
+        "score": 0.36,
+        "confidence": 0.46,
+        "probabilities": {
+          "0": 0.64,
+          "1": 0.36,
+          "2": 0
+        }
+      },
+      "same_location": 0.35,
+      "same_trigger": 0.06,
+      "same_fix": 0.06
+    },
+    {
+      "pair": "claude#13~codex#17",
+      "label": 0,
+      "level": 1,
+      "similarity": 0.182,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:08.770Z",
+      "link_state": {
+        "score": 0.83,
+        "confidence": 0.66,
+        "probabilities": {
+          "0": 0.2,
+          "1": 0.77,
+          "2": 0.03
+        }
+      },
+      "same_location": 0.72,
+      "same_trigger": 0.09,
+      "same_fix": 0.12
+    },
+    {
+      "pair": "claude#13~codex#18",
+      "label": 0,
+      "level": 1,
+      "similarity": 0.182,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:08.808Z",
+      "link_state": {
+        "score": 0.66,
+        "confidence": 0.46,
+        "probabilities": {
+          "0": 0.35,
+          "1": 0.64,
+          "2": 0.01
+        }
+      },
+      "same_location": 0.71,
+      "same_trigger": 0.07,
+      "same_fix": 0.12
+    },
+    {
+      "pair": "claude#13~codex#19",
+      "label": 0,
+      "level": 1,
+      "similarity": 0.182,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:08.812Z",
+      "link_state": {
+        "score": 0.69,
+        "confidence": 0.47,
+        "probabilities": {
+          "0": 0.33,
+          "1": 0.65,
+          "2": 0.02
+        }
+      },
+      "same_location": 0.71,
+      "same_trigger": 0.07,
+      "same_fix": 0.14
+    },
+    {
+      "pair": "claude#13~codex#20",
+      "label": 0,
+      "level": 1,
+      "similarity": 0.182,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:08.819Z",
+      "link_state": {
+        "score": 0.66,
+        "confidence": 0.44,
+        "probabilities": {
+          "0": 0.36,
+          "1": 0.63,
+          "2": 0.01
+        }
+      },
+      "same_location": 0.69,
+      "same_trigger": 0.08,
+      "same_fix": 0.13
+    },
+    {
+      "pair": "claude#24~muse#5",
+      "label": 0,
+      "level": 0,
+      "similarity": 0.181,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:08.814Z",
+      "link_state": {
+        "score": 0.18,
+        "confidence": 0.74,
+        "probabilities": {
+          "0": 0.83,
+          "1": 0.17,
+          "2": 0
+        }
+      },
+      "same_location": 0.28,
+      "same_trigger": 0.06,
+      "same_fix": 0.05
+    },
+    {
+      "pair": "claude#35~muse#23",
+      "label": 0,
+      "level": 1,
+      "similarity": 0.181,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:08.810Z",
+      "link_state": {
+        "score": 0.73,
+        "confidence": 0.56,
+        "probabilities": {
+          "0": 0.28,
+          "1": 0.71,
+          "2": 0.01
+        }
+      },
+      "same_location": 0.15,
+      "same_trigger": 0.14,
+      "same_fix": 0.16
+    },
+    {
+      "pair": "codex#11~muse#8",
+      "label": 0,
+      "level": 1,
+      "similarity": 0.181,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:08.816Z",
+      "link_state": {
+        "score": 0.93,
+        "confidence": 0.86,
+        "probabilities": {
+          "0": 0.08,
+          "1": 0.91,
+          "2": 0.01
+        }
+      },
+      "same_location": 0.3,
+      "same_trigger": 0.22,
+      "same_fix": 0.15
+    },
+    {
+      "pair": "codex#13~muse#18",
+      "label": 0,
+      "level": 1,
+      "similarity": 0.181,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:08.852Z",
+      "link_state": {
+        "score": 0.8,
+        "confidence": 0.69,
+        "probabilities": {
+          "0": 0.21,
+          "1": 0.79,
+          "2": 0
+        }
+      },
+      "same_location": 0.22,
+      "same_trigger": 0.14,
+      "same_fix": 0.2
+    },
+    {
+      "pair": "claude#11~muse#12",
+      "label": 0,
+      "level": 1,
+      "similarity": 0.18,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:08.861Z",
+      "link_state": {
+        "score": 0.84,
+        "confidence": 0.74,
+        "probabilities": {
+          "0": 0.16,
+          "1": 0.83,
+          "2": 0.01
+        }
+      },
+      "same_location": 0.56,
+      "same_trigger": 0.19,
+      "same_fix": 0.1
+    },
+    {
+      "pair": "claude#3~muse#10",
+      "label": 0,
+      "level": 1,
+      "similarity": 0.179,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:08.878Z",
+      "link_state": {
+        "score": 0.89,
+        "confidence": 0.83,
+        "probabilities": {
+          "0": 0.11,
+          "1": 0.89,
+          "2": 0
+        }
+      },
+      "same_location": 0.36,
+      "same_trigger": 0.13,
+      "same_fix": 0.17
+    },
+    {
+      "pair": "claude#20~muse#10",
+      "label": 0,
+      "level": 0,
+      "similarity": 0.179,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:08.859Z",
+      "link_state": {
+        "score": 0.13,
+        "confidence": 0.8,
+        "probabilities": {
+          "0": 0.87,
+          "1": 0.13,
+          "2": 0
+        }
+      },
+      "same_location": 0.28,
+      "same_trigger": 0.05,
+      "same_fix": 0.05
+    },
+    {
+      "pair": "claude#33~muse#15",
+      "label": 0,
+      "level": 1,
+      "similarity": 0.178,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:08.865Z",
+      "link_state": {
+        "score": 0.9,
+        "confidence": 0.82,
+        "probabilities": {
+          "0": 0.11,
+          "1": 0.88,
+          "2": 0.01
+        }
+      },
+      "same_location": 0.21,
+      "same_trigger": 0.29,
+      "same_fix": 0.18
+    },
+    {
+      "pair": "claude#35~muse#17",
+      "label": 0,
+      "level": 1,
+      "similarity": 0.178,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:08.864Z",
+      "link_state": {
+        "score": 0.52,
+        "confidence": 0.28,
+        "probabilities": {
+          "0": 0.48,
+          "1": 0.52,
+          "2": 0
+        }
+      },
+      "same_location": 0.6,
+      "same_trigger": 0.17,
+      "same_fix": 0.07
+    },
+    {
+      "pair": "claude#3~muse#12",
+      "label": 0,
+      "level": 0,
+      "similarity": 0.177,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:08.898Z",
+      "link_state": {
+        "score": 0.3,
+        "confidence": 0.55,
+        "probabilities": {
+          "0": 0.7,
+          "1": 0.3,
+          "2": 0
+        }
+      },
+      "same_location": 0.34,
+      "same_trigger": 0.1,
+      "same_fix": 0.05
+    },
+    {
+      "pair": "codex#3~muse#9",
+      "label": 0,
+      "level": 1,
+      "similarity": 0.177,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:08.911Z",
+      "link_state": {
+        "score": 0.75,
+        "confidence": 0.62,
+        "probabilities": {
+          "0": 0.25,
+          "1": 0.75,
+          "2": 0
+        }
+      },
+      "same_location": 0.24,
+      "same_trigger": 0.26,
+      "same_fix": 0.07
+    },
+    {
+      "pair": "claude#3~codex#1",
+      "label": "amb",
+      "level": 1,
+      "similarity": 0.176,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:08.921Z",
+      "link_state": {
+        "score": 1.22,
+        "confidence": 0.58,
+        "probabilities": {
+          "0": 0.03,
+          "1": 0.72,
+          "2": 0.25
+        }
+      },
+      "same_location": 0.79,
+      "same_trigger": 0.77,
+      "same_fix": 0.9
+    },
+    {
+      "pair": "codex#2~muse#8",
+      "label": 0,
+      "level": 1,
+      "similarity": 0.176,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:08.914Z",
+      "link_state": {
+        "score": 0.97,
+        "confidence": 0.8,
+        "probabilities": {
+          "0": 0.08,
+          "1": 0.87,
+          "2": 0.05
+        }
+      },
+      "same_location": 0.59,
+      "same_trigger": 0.29,
+      "same_fix": 0.23
+    },
+    {
+      "pair": "codex#14~muse#19",
+      "label": 0,
+      "level": 1,
+      "similarity": 0.176,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:08.918Z",
+      "link_state": {
+        "score": 0.55,
+        "confidence": 0.32,
+        "probabilities": {
+          "0": 0.45,
+          "1": 0.55,
+          "2": 0
+        }
+      },
+      "same_location": 0.62,
+      "same_trigger": 0.2,
+      "same_fix": 0.05
+    },
+    {
+      "pair": "claude#4~muse#8",
+      "label": 0,
+      "level": 1,
+      "similarity": 0.175,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:08.929Z",
+      "link_state": {
+        "score": 0.52,
+        "confidence": 0.28,
+        "probabilities": {
+          "0": 0.48,
+          "1": 0.52,
+          "2": 0
+        }
+      },
+      "same_location": 0.17,
+      "same_trigger": 0.08,
+      "same_fix": 0.09
+    },
+    {
+      "pair": "claude#6~codex#6",
+      "label": 0,
+      "level": 1,
+      "similarity": 0.175,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:08.946Z",
+      "link_state": {
+        "score": 0.88,
+        "confidence": 0.73,
+        "probabilities": {
+          "0": 0.15,
+          "1": 0.82,
+          "2": 0.03
+        }
+      },
+      "same_location": 0.48,
+      "same_trigger": 0.27,
+      "same_fix": 0.13
+    },
+    {
+      "pair": "claude#17~codex#12",
+      "label": 0,
+      "level": 1,
+      "similarity": 0.175,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:08.981Z",
+      "link_state": {
+        "score": 0.88,
+        "confidence": 0.82,
+        "probabilities": {
+          "0": 0.12,
+          "1": 0.88,
+          "2": 0
+        }
+      },
+      "same_location": 0.19,
+      "same_trigger": 0.12,
+      "same_fix": 0.11
+    },
+    {
+      "pair": "claude#31~codex#11",
+      "label": 0,
+      "level": 1,
+      "similarity": 0.175,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:08.962Z",
+      "link_state": {
+        "score": 0.8,
+        "confidence": 0.67,
+        "probabilities": {
+          "0": 0.21,
+          "1": 0.78,
+          "2": 0.01
+        }
+      },
+      "same_location": 0.32,
+      "same_trigger": 0.19,
+      "same_fix": 0.11
+    },
+    {
+      "pair": "codex#4~muse#12",
+      "label": 0,
+      "level": 0,
+      "similarity": 0.175,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:08.966Z",
+      "link_state": {
+        "score": 0.33,
+        "confidence": 0.5,
+        "probabilities": {
+          "0": 0.67,
+          "1": 0.33,
+          "2": 0
+        }
+      },
+      "same_location": 0.27,
+      "same_trigger": 0.08,
+      "same_fix": 0.05
+    },
+    {
+      "pair": "claude#6~muse#12",
+      "label": 0,
+      "level": 1,
+      "similarity": 0.174,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:08.969Z",
+      "link_state": {
+        "score": 0.67,
+        "confidence": 0.5,
+        "probabilities": {
+          "0": 0.33,
+          "1": 0.67,
+          "2": 0
+        }
+      },
+      "same_location": 0.23,
+      "same_trigger": 0.12,
+      "same_fix": 0.16
+    },
+    {
+      "pair": "claude#15~muse#10",
+      "label": 0,
+      "level": 1,
+      "similarity": 0.174,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:08.976Z",
+      "link_state": {
+        "score": 0.58,
+        "confidence": 0.37,
+        "probabilities": {
+          "0": 0.42,
+          "1": 0.58,
+          "2": 0
+        }
+      },
+      "same_location": 0.17,
+      "same_trigger": 0.1,
+      "same_fix": 0.11
+    },
+    {
+      "pair": "claude#39~muse#13",
+      "label": 0,
+      "level": 0,
+      "similarity": 0.174,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:09.001Z",
+      "link_state": {
+        "score": 0.25,
+        "confidence": 0.62,
+        "probabilities": {
+          "0": 0.75,
+          "1": 0.25,
+          "2": 0
+        }
+      },
+      "same_location": 0.49,
+      "same_trigger": 0.12,
+      "same_fix": 0.05
+    },
+    {
+      "pair": "claude#22~muse#9",
+      "label": 0,
+      "level": 0,
+      "similarity": 0.173,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:09.009Z",
+      "link_state": {
+        "score": 0.19,
+        "confidence": 0.71,
+        "probabilities": {
+          "0": 0.81,
+          "1": 0.19,
+          "2": 0
+        }
+      },
+      "same_location": 0.25,
+      "same_trigger": 0.12,
+      "same_fix": 0.03
+    },
+    {
+      "pair": "claude#32~muse#12",
+      "label": 0,
+      "level": 0,
+      "similarity": 0.173,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:09.051Z",
+      "link_state": {
+        "score": 0.25,
+        "confidence": 0.62,
+        "probabilities": {
+          "0": 0.75,
+          "1": 0.25,
+          "2": 0
+        }
+      },
+      "same_location": 0.35,
+      "same_trigger": 0.09,
+      "same_fix": 0.04
+    },
+    {
+      "pair": "codex#25~muse#9",
+      "label": 0,
+      "level": 1,
+      "similarity": 0.173,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:09.045Z",
+      "link_state": {
+        "score": 1.25,
+        "confidence": 0,
+        "probabilities": {
+          "0": 0.17,
+          "1": 0.41,
+          "2": 0.42
+        }
+      },
+      "same_location": 0.87,
+      "same_trigger": 0.39,
+      "same_fix": 0.31
+    },
+    {
+      "pair": "claude#11~codex#11",
+      "label": 0,
+      "level": 0,
+      "similarity": 0.171,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:09.019Z",
+      "link_state": {
+        "score": 0.37,
+        "confidence": 0.46,
+        "probabilities": {
+          "0": 0.64,
+          "1": 0.36,
+          "2": 0
+        }
+      },
+      "same_location": 0.44,
+      "same_trigger": 0.1,
+      "same_fix": 0.05
+    },
+    {
+      "pair": "claude#34~codex#23",
+      "label": 0,
+      "level": 1,
+      "similarity": 0.171,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:09.056Z",
+      "link_state": {
+        "score": 0.84,
+        "confidence": 0.58,
+        "probabilities": {
+          "0": 0.22,
+          "1": 0.72,
+          "2": 0.06
+        }
+      },
+      "same_location": 0.45,
+      "same_trigger": 0.23,
+      "same_fix": 0.11
+    },
+    {
+      "pair": "codex#5~muse#8",
+      "label": 0,
+      "level": 1,
+      "similarity": 0.171,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:09.063Z",
+      "link_state": {
+        "score": 0.91,
+        "confidence": 0.69,
+        "probabilities": {
+          "0": 0.15,
+          "1": 0.79,
+          "2": 0.06
+        }
+      },
+      "same_location": 0.92,
+      "same_trigger": 0.23,
+      "same_fix": 0.14
+    },
+    {
+      "pair": "claude#8~codex#3",
+      "label": 0,
+      "level": 1,
+      "similarity": 0.17,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:09.056Z",
+      "link_state": {
+        "score": 0.89,
+        "confidence": 0.8,
+        "probabilities": {
+          "0": 0.12,
+          "1": 0.87,
+          "2": 0.01
+        }
+      },
+      "same_location": 0.18,
+      "same_trigger": 0.23,
+      "same_fix": 0.22
+    },
+    {
+      "pair": "claude#13~muse#7",
+      "label": 0,
+      "level": 1,
+      "similarity": 0.17,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:09.072Z",
+      "link_state": {
+        "score": 0.61,
+        "confidence": 0.41,
+        "probabilities": {
+          "0": 0.39,
+          "1": 0.61,
+          "2": 0
+        }
+      },
+      "same_location": 0.63,
+      "same_trigger": 0.12,
+      "same_fix": 0.06
+    },
+    {
+      "pair": "claude#14~codex#2",
+      "label": 0,
+      "level": 0,
+      "similarity": 0.17,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:09.112Z",
+      "link_state": {
+        "score": 0.1,
+        "confidence": 0.85,
+        "probabilities": {
+          "0": 0.9,
+          "1": 0.1,
+          "2": 0
+        }
+      },
+      "same_location": 0.21,
+      "same_trigger": 0.04,
+      "same_fix": 0.03
+    },
+    {
+      "pair": "claude#9~muse#19",
+      "label": 0,
+      "level": 0,
+      "similarity": 0.169,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:09.110Z",
+      "link_state": {
+        "score": 0.13,
+        "confidence": 0.82,
+        "probabilities": {
+          "0": 0.88,
+          "1": 0.12,
+          "2": 0
+        }
+      },
+      "same_location": 0.36,
+      "same_trigger": 0.09,
+      "same_fix": 0.03
+    },
+    {
+      "pair": "claude#33~codex#25",
+      "label": 0,
+      "level": 1,
+      "similarity": 0.167,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:09.100Z",
+      "link_state": {
+        "score": 0.76,
+        "confidence": 0.61,
+        "probabilities": {
+          "0": 0.25,
+          "1": 0.74,
+          "2": 0.01
+        }
+      },
+      "same_location": 0.78,
+      "same_trigger": 0.17,
+      "same_fix": 0.11
+    },
+    {
+      "pair": "codex#10~muse#18",
+      "label": 0,
+      "level": 1,
+      "similarity": 0.167,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:09.105Z",
+      "link_state": {
+        "score": 0.65,
+        "confidence": 0.47,
+        "probabilities": {
+          "0": 0.35,
+          "1": 0.65,
+          "2": 0
+        }
+      },
+      "same_location": 0.21,
+      "same_trigger": 0.13,
+      "same_fix": 0.16
+    },
+    {
+      "pair": "claude#8~codex#14",
+      "label": 2,
+      "level": 1,
+      "similarity": 0.166,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:09.115Z",
+      "link_state": {
+        "score": 1.27,
+        "confidence": 0.47,
+        "probabilities": {
+          "0": 0.04,
+          "1": 0.65,
+          "2": 0.31
+        }
+      },
+      "same_location": 0.78,
+      "same_trigger": 0.53,
+      "same_fix": 0.4
+    },
+    {
+      "pair": "claude#9~codex#27",
+      "label": 0,
+      "level": 0,
+      "similarity": 0.166,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:09.145Z",
+      "link_state": {
+        "score": 0.17,
+        "confidence": 0.74,
+        "probabilities": {
+          "0": 0.83,
+          "1": 0.17,
+          "2": 0
+        }
+      },
+      "same_location": 0.08,
+      "same_trigger": 0.06,
+      "same_fix": 0.04
+    },
+    {
+      "pair": "claude#33~codex#1",
+      "label": 0,
+      "level": 1,
+      "similarity": 0.166,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:09.151Z",
+      "link_state": {
+        "score": 1.02,
+        "confidence": 0.67,
+        "probabilities": {
+          "0": 0.1,
+          "1": 0.78,
+          "2": 0.12
+        }
+      },
+      "same_location": 0.88,
+      "same_trigger": 0.41,
+      "same_fix": 0.08
+    },
+    {
+      "pair": "codex#26~muse#19",
+      "label": 0,
+      "level": 1,
+      "similarity": 0.166,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:09.150Z",
+      "link_state": {
+        "score": 0.84,
+        "confidence": 0.55,
+        "probabilities": {
+          "0": 0.23,
+          "1": 0.7,
+          "2": 0.07
+        }
+      },
+      "same_location": 0.27,
+      "same_trigger": 0.18,
+      "same_fix": 0.07
+    },
+    {
+      "pair": "codex#10~muse#25",
+      "label": 0,
+      "level": 1,
+      "similarity": 0.164,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:09.166Z",
+      "link_state": {
+        "score": 0.92,
+        "confidence": 0.8,
+        "probabilities": {
+          "0": 0.1,
+          "1": 0.87,
+          "2": 0.03
+        }
+      },
+      "same_location": 0.64,
+      "same_trigger": 0.26,
+      "same_fix": 0.44
+    },
+    {
+      "pair": "claude#14~codex#17",
+      "label": 0,
+      "level": 0,
+      "similarity": 0.163,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:09.158Z",
+      "link_state": {
+        "score": 0.18,
+        "confidence": 0.73,
+        "probabilities": {
+          "0": 0.82,
+          "1": 0.18,
+          "2": 0
+        }
+      },
+      "same_location": 0.32,
+      "same_trigger": 0.08,
+      "same_fix": 0.05
+    },
+    {
+      "pair": "claude#14~codex#18",
+      "label": 0,
+      "level": 0,
+      "similarity": 0.163,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:09.163Z",
+      "link_state": {
+        "score": 0.16,
+        "confidence": 0.76,
+        "probabilities": {
+          "0": 0.84,
+          "1": 0.16,
+          "2": 0
+        }
+      },
+      "same_location": 0.34,
+      "same_trigger": 0.07,
+      "same_fix": 0.05
+    },
+    {
+      "pair": "claude#14~codex#19",
+      "label": 0,
+      "level": 0,
+      "similarity": 0.163,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:09.191Z",
+      "link_state": {
+        "score": 0.15,
+        "confidence": 0.78,
+        "probabilities": {
+          "0": 0.85,
+          "1": 0.15,
+          "2": 0
+        }
+      },
+      "same_location": 0.35,
+      "same_trigger": 0.08,
+      "same_fix": 0.05
+    },
+    {
+      "pair": "claude#14~codex#20",
+      "label": 0,
+      "level": 0,
+      "similarity": 0.163,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:09.207Z",
+      "link_state": {
+        "score": 0.13,
+        "confidence": 0.8,
+        "probabilities": {
+          "0": 0.87,
+          "1": 0.13,
+          "2": 0
+        }
+      },
+      "same_location": 0.37,
+      "same_trigger": 0.08,
+      "same_fix": 0.05
+    },
+    {
+      "pair": "claude#20~codex#4",
+      "label": 0,
+      "level": 0,
+      "similarity": 0.163,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:09.196Z",
+      "link_state": {
+        "score": 0.11,
+        "confidence": 0.83,
+        "probabilities": {
+          "0": 0.89,
+          "1": 0.11,
+          "2": 0
+        }
+      },
+      "same_location": 0.27,
+      "same_trigger": 0.05,
+      "same_fix": 0.04
+    },
+    {
+      "pair": "claude#28~muse#21",
+      "label": 0,
+      "level": 0,
+      "similarity": 0.163,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:09.205Z",
+      "link_state": {
+        "score": 0.46,
+        "confidence": 0.31,
+        "probabilities": {
+          "0": 0.54,
+          "1": 0.46,
+          "2": 0
+        }
+      },
+      "same_location": 0.21,
+      "same_trigger": 0.1,
+      "same_fix": 0.08
+    },
+    {
+      "pair": "claude#4~muse#25",
+      "label": 0,
+      "level": 1,
+      "similarity": 0.162,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:09.212Z",
+      "link_state": {
+        "score": 0.85,
+        "confidence": 0.73,
+        "probabilities": {
+          "0": 0.17,
+          "1": 0.82,
+          "2": 0.01
+        }
+      },
+      "same_location": 0.4,
+      "same_trigger": 0.22,
+      "same_fix": 0.09
+    },
+    {
+      "pair": "claude#16~muse#6",
+      "label": 0,
+      "level": 1,
+      "similarity": 0.162,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:09.215Z",
+      "link_state": {
+        "score": 0.74,
+        "confidence": 0.61,
+        "probabilities": {
+          "0": 0.26,
+          "1": 0.74,
+          "2": 0
+        }
+      },
+      "same_location": 0.37,
+      "same_trigger": 0.11,
+      "same_fix": 0.11
+    },
+    {
+      "pair": "codex#11~muse#24",
+      "label": 0,
+      "level": 1,
+      "similarity": 0.162,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:09.247Z",
+      "link_state": {
+        "score": 0.67,
+        "confidence": 0.5,
+        "probabilities": {
+          "0": 0.33,
+          "1": 0.67,
+          "2": 0
+        }
+      },
+      "same_location": 0.24,
+      "same_trigger": 0.15,
+      "same_fix": 0.12
+    },
+    {
+      "pair": "claude#4~codex#5",
+      "label": 1,
+      "level": 1,
+      "similarity": 0.161,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:09.267Z",
+      "link_state": {
+        "score": 0.97,
+        "confidence": 0.85,
+        "probabilities": {
+          "0": 0.06,
+          "1": 0.9,
+          "2": 0.04
+        }
+      },
+      "same_location": 0.31,
+      "same_trigger": 0.41,
+      "same_fix": 0.45
+    },
+    {
+      "pair": "claude#19~muse#4",
+      "label": 0,
+      "level": 0,
+      "similarity": 0.161,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:09.250Z",
+      "link_state": {
+        "score": 0.12,
+        "confidence": 0.83,
+        "probabilities": {
+          "0": 0.89,
+          "1": 0.11,
+          "2": 0
+        }
+      },
+      "same_location": 0.13,
+      "same_trigger": 0.04,
+      "same_fix": 0.05
+    },
+    {
+      "pair": "claude#20~muse#17",
+      "label": 0,
+      "level": 1,
+      "similarity": 0.161,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:09.267Z",
+      "link_state": {
+        "score": 0.51,
+        "confidence": 0.27,
+        "probabilities": {
+          "0": 0.49,
+          "1": 0.51,
+          "2": 0
+        }
+      },
+      "same_location": 0.57,
+      "same_trigger": 0.19,
+      "same_fix": 0.06
+    },
+    {
+      "pair": "codex#12~muse#26",
+      "label": 0,
+      "level": 1,
+      "similarity": 0.161,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:09.256Z",
+      "link_state": {
+        "score": 0.71,
+        "confidence": 0.55,
+        "probabilities": {
+          "0": 0.3,
+          "1": 0.7,
+          "2": 0
+        }
+      },
+      "same_location": 0.59,
+      "same_trigger": 0.19,
+      "same_fix": 0.12
+    },
+    {
+      "pair": "claude#17~muse#15",
+      "label": 0,
+      "level": 0,
+      "similarity": 0.159,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:09.262Z",
+      "link_state": {
+        "score": 0.12,
+        "confidence": 0.82,
+        "probabilities": {
+          "0": 0.88,
+          "1": 0.12,
+          "2": 0
+        }
+      },
+      "same_location": 0.12,
+      "same_trigger": 0.05,
+      "same_fix": 0.04
+    },
+    {
+      "pair": "claude#19~muse#15",
+      "label": 0,
+      "level": 0,
+      "similarity": 0.159,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:09.294Z",
+      "link_state": {
+        "score": 0.11,
+        "confidence": 0.83,
+        "probabilities": {
+          "0": 0.89,
+          "1": 0.11,
+          "2": 0
+        }
+      },
+      "same_location": 0.14,
+      "same_trigger": 0.05,
+      "same_fix": 0.04
+    },
+    {
+      "pair": "claude#20~codex#10",
+      "label": 0,
+      "level": 0,
+      "similarity": 0.159,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:09.301Z",
+      "link_state": {
+        "score": 0.11,
+        "confidence": 0.83,
+        "probabilities": {
+          "0": 0.89,
+          "1": 0.11,
+          "2": 0
+        }
+      },
+      "same_location": 0.17,
+      "same_trigger": 0.05,
+      "same_fix": 0.05
+    },
+    {
+      "pair": "claude#1~muse#7",
+      "label": 0,
+      "level": 0,
+      "similarity": 0.158,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:09.305Z",
+      "link_state": {
+        "score": 0.3,
+        "confidence": 0.55,
+        "probabilities": {
+          "0": 0.7,
+          "1": 0.3,
+          "2": 0
+        }
+      },
+      "same_location": 0.26,
+      "same_trigger": 0.05,
+      "same_fix": 0.04
+    },
+    {
+      "pair": "claude#34~muse#8",
+      "label": 0,
+      "level": 0,
+      "similarity": 0.158,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:09.318Z",
+      "link_state": {
+        "score": 0.16,
+        "confidence": 0.76,
+        "probabilities": {
+          "0": 0.84,
+          "1": 0.16,
+          "2": 0
+        }
+      },
+      "same_location": 0.23,
+      "same_trigger": 0.06,
+      "same_fix": 0.04
+    },
+    {
+      "pair": "claude#35~muse#1",
+      "label": 0,
+      "level": 0,
+      "similarity": 0.158,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:09.322Z",
+      "link_state": {
+        "score": 0.08,
+        "confidence": 0.88,
+        "probabilities": {
+          "0": 0.92,
+          "1": 0.08,
+          "2": 0
+        }
+      },
+      "same_location": 0.11,
+      "same_trigger": 0.04,
+      "same_fix": 0.03
+    },
+    {
+      "pair": "codex#7~muse#7",
+      "label": 0,
+      "level": 1,
+      "similarity": 0.158,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:09.328Z",
+      "link_state": {
+        "score": 0.78,
+        "confidence": 0.66,
+        "probabilities": {
+          "0": 0.23,
+          "1": 0.77,
+          "2": 0
+        }
+      },
+      "same_location": 0.2,
+      "same_trigger": 0.14,
+      "same_fix": 0.15
+    },
+    {
+      "pair": "claude#13~codex#3",
+      "label": 0,
+      "level": 1,
+      "similarity": 0.157,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:09.341Z",
+      "link_state": {
+        "score": 0.76,
+        "confidence": 0.61,
+        "probabilities": {
+          "0": 0.25,
+          "1": 0.74,
+          "2": 0.01
+        }
+      },
+      "same_location": 0.34,
+      "same_trigger": 0.17,
+      "same_fix": 0.08
+    },
+    {
+      "pair": "claude#30~muse#3",
+      "label": 0,
+      "level": 0,
+      "similarity": 0.157,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:09.353Z",
+      "link_state": {
+        "score": 0.01,
+        "confidence": 0.98,
+        "probabilities": {
+          "0": 0.99,
+          "1": 0.01,
+          "2": 0
+        }
+      },
+      "same_location": 0.13,
+      "same_trigger": 0.04,
+      "same_fix": 0.03
+    },
+    {
+      "pair": "claude#32~codex#5",
+      "label": 0,
+      "level": 1,
+      "similarity": 0.157,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:09.348Z",
+      "link_state": {
+        "score": 0.61,
+        "confidence": 0.41,
+        "probabilities": {
+          "0": 0.39,
+          "1": 0.61,
+          "2": 0
+        }
+      },
+      "same_location": 0.17,
+      "same_trigger": 0.17,
+      "same_fix": 0.11
+    },
+    {
+      "pair": "claude#3~muse#15",
+      "label": 0,
+      "level": 1,
+      "similarity": 0.155,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:09.365Z",
+      "link_state": {
+        "score": 0.92,
+        "confidence": 0.85,
+        "probabilities": {
+          "0": 0.09,
+          "1": 0.9,
+          "2": 0.01
+        }
+      },
+      "same_location": 0.29,
+      "same_trigger": 0.36,
+      "same_fix": 0.39
+    },
+    {
+      "pair": "claude#23~codex#1",
+      "label": 0,
+      "level": 0,
+      "similarity": 0.154,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:09.369Z",
+      "link_state": {
+        "score": 0.12,
+        "confidence": 0.82,
+        "probabilities": {
+          "0": 0.88,
+          "1": 0.12,
+          "2": 0
+        }
+      },
+      "same_location": 0.37,
+      "same_trigger": 0.08,
+      "same_fix": 0.03
+    },
+    {
+      "pair": "claude#38~muse#15",
+      "label": 0,
+      "level": 1,
+      "similarity": 0.154,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:09.385Z",
+      "link_state": {
+        "score": 0.95,
+        "confidence": 0.79,
+        "probabilities": {
+          "0": 0.09,
+          "1": 0.86,
+          "2": 0.05
+        }
+      },
+      "same_location": 0.25,
+      "same_trigger": 0.35,
+      "same_fix": 0.13
+    },
+    {
+      "pair": "claude#3~codex#4",
+      "label": 0,
+      "level": 1,
+      "similarity": 0.153,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:09.414Z",
+      "link_state": {
+        "score": 0.82,
+        "confidence": 0.73,
+        "probabilities": {
+          "0": 0.18,
+          "1": 0.82,
+          "2": 0
+        }
+      },
+      "same_location": 0.28,
+      "same_trigger": 0.1,
+      "same_fix": 0.08
+    },
+    {
+      "pair": "claude#22~codex#1",
+      "label": 0,
+      "level": 0,
+      "similarity": 0.153,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:09.396Z",
+      "link_state": {
+        "score": 0.12,
+        "confidence": 0.82,
+        "probabilities": {
+          "0": 0.88,
+          "1": 0.12,
+          "2": 0
+        }
+      },
+      "same_location": 0.24,
+      "same_trigger": 0.11,
+      "same_fix": 0.03
+    },
+    {
+      "pair": "claude#34~codex#1",
+      "label": 0,
+      "level": 0,
+      "similarity": 0.153,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:09.399Z",
+      "link_state": {
+        "score": 0.49,
+        "confidence": 0.28,
+        "probabilities": {
+          "0": 0.52,
+          "1": 0.48,
+          "2": 0
+        }
+      },
+      "same_location": 0.18,
+      "same_trigger": 0.14,
+      "same_fix": 0.06
+    },
+    {
+      "pair": "claude#4~codex#10",
+      "label": 0,
+      "level": 1,
+      "similarity": 0.152,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:09.416Z",
+      "link_state": {
+        "score": 0.71,
+        "confidence": 0.56,
+        "probabilities": {
+          "0": 0.29,
+          "1": 0.71,
+          "2": 0
+        }
+      },
+      "same_location": 0.28,
+      "same_trigger": 0.13,
+      "same_fix": 0.09
+    },
+    {
+      "pair": "claude#14~codex#5",
+      "label": 0,
+      "level": 0,
+      "similarity": 0.151,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:09.424Z",
+      "link_state": {
+        "score": 0.3,
+        "confidence": 0.56,
+        "probabilities": {
+          "0": 0.71,
+          "1": 0.29,
+          "2": 0
+        }
+      },
+      "same_location": 0.4,
+      "same_trigger": 0.1,
+      "same_fix": 0.05
+    },
+    {
+      "pair": "claude#5~muse#15",
+      "label": 0,
+      "level": 1,
+      "similarity": 0.15,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:09.443Z",
+      "link_state": {
+        "score": 0.99,
+        "confidence": 0.82,
+        "probabilities": {
+          "0": 0.06,
+          "1": 0.88,
+          "2": 0.06
+        }
+      },
+      "same_location": 0.44,
+      "same_trigger": 0.28,
+      "same_fix": 0.3
+    },
+    {
+      "pair": "claude#14~codex#21",
+      "label": 0,
+      "level": 0,
+      "similarity": 0.15,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:09.450Z",
+      "link_state": {
+        "score": 0.12,
+        "confidence": 0.82,
+        "probabilities": {
+          "0": 0.88,
+          "1": 0.12,
+          "2": 0
+        }
+      },
+      "same_location": 0.33,
+      "same_trigger": 0.06,
+      "same_fix": 0.05
+    },
+    {
+      "pair": "claude#22~codex#26",
+      "label": 0,
+      "level": 0,
+      "similarity": 0.15,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:09.446Z",
+      "link_state": {
+        "score": 0.16,
+        "confidence": 0.76,
+        "probabilities": {
+          "0": 0.84,
+          "1": 0.16,
+          "2": 0
+        }
+      },
+      "same_location": 0.22,
+      "same_trigger": 0.06,
+      "same_fix": 0.15
+    },
+    {
+      "pair": "claude#4~muse#11",
+      "label": 0,
+      "level": 0,
+      "similarity": 0.149,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:09.458Z",
+      "link_state": {
+        "score": 0.43,
+        "confidence": 0.35,
+        "probabilities": {
+          "0": 0.57,
+          "1": 0.43,
+          "2": 0
+        }
+      },
+      "same_location": 0.23,
+      "same_trigger": 0.08,
+      "same_fix": 0.05
+    },
+    {
+      "pair": "claude#16~codex#12",
+      "label": 0,
+      "level": 1,
+      "similarity": 0.149,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:09.467Z",
+      "link_state": {
+        "score": 0.64,
+        "confidence": 0.46,
+        "probabilities": {
+          "0": 0.36,
+          "1": 0.64,
+          "2": 0
+        }
+      },
+      "same_location": 0.22,
+      "same_trigger": 0.13,
+      "same_fix": 0.1
+    },
+    {
+      "pair": "claude#34~muse#7",
+      "label": 0,
+      "level": 0,
+      "similarity": 0.149,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:09.471Z",
+      "link_state": {
+        "score": 0.1,
+        "confidence": 0.85,
+        "probabilities": {
+          "0": 0.9,
+          "1": 0.1,
+          "2": 0
+        }
+      },
+      "same_location": 0.16,
+      "same_trigger": 0.04,
+      "same_fix": 0.04
+    },
+    {
+      "pair": "claude#34~muse#9",
+      "label": 0,
+      "level": 1,
+      "similarity": 0.149,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:09.492Z",
+      "link_state": {
+        "score": 0.7,
+        "confidence": 0.53,
+        "probabilities": {
+          "0": 0.3,
+          "1": 0.69,
+          "2": 0.01
+        }
+      },
+      "same_location": 0.19,
+      "same_trigger": 0.17,
+      "same_fix": 0.09
+    },
+    {
+      "pair": "claude#14~codex#22",
+      "label": 0,
+      "level": 0,
+      "similarity": 0.148,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:09.497Z",
+      "link_state": {
+        "score": 0.07,
+        "confidence": 0.9,
+        "probabilities": {
+          "0": 0.93,
+          "1": 0.07,
+          "2": 0
+        }
+      },
+      "same_location": 0.26,
+      "same_trigger": 0.05,
+      "same_fix": 0.04
+    },
+    {
+      "pair": "claude#32~codex#10",
+      "label": 0,
+      "level": 1,
+      "similarity": 0.148,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:09.495Z",
+      "link_state": {
+        "score": 0.87,
+        "confidence": 0.79,
+        "probabilities": {
+          "0": 0.13,
+          "1": 0.86,
+          "2": 0.01
+        }
+      },
+      "same_location": 0.6,
+      "same_trigger": 0.21,
+      "same_fix": 0.11
+    },
+    {
+      "pair": "claude#34~muse#19",
+      "label": 0,
+      "level": 1,
+      "similarity": 0.148,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:09.504Z",
+      "link_state": {
+        "score": 0.75,
+        "confidence": 0.62,
+        "probabilities": {
+          "0": 0.25,
+          "1": 0.75,
+          "2": 0
+        }
+      },
+      "same_location": 0.23,
+      "same_trigger": 0.16,
+      "same_fix": 0.06
+    },
+    {
+      "pair": "claude#34~codex#24",
+      "label": 0,
+      "level": 0,
+      "similarity": 0.147,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:09.526Z",
+      "link_state": {
+        "score": 0.27,
+        "confidence": 0.61,
+        "probabilities": {
+          "0": 0.74,
+          "1": 0.26,
+          "2": 0
+        }
+      },
+      "same_location": 0.14,
+      "same_trigger": 0.09,
+      "same_fix": 0.07
+    },
+    {
+      "pair": "claude#23~muse#9",
+      "label": 0,
+      "level": 0,
+      "similarity": 0.146,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:09.536Z",
+      "link_state": {
+        "score": 0.1,
+        "confidence": 0.85,
+        "probabilities": {
+          "0": 0.9,
+          "1": 0.1,
+          "2": 0
+        }
+      },
+      "same_location": 0.17,
+      "same_trigger": 0.06,
+      "same_fix": 0.03
+    },
+    {
+      "pair": "claude#31~muse#28",
+      "label": 0,
+      "level": 1,
+      "similarity": 0.146,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:09.537Z",
+      "link_state": {
+        "score": 0.81,
+        "confidence": 0.7,
+        "probabilities": {
+          "0": 0.2,
+          "1": 0.8,
+          "2": 0
+        }
+      },
+      "same_location": 0.14,
+      "same_trigger": 0.15,
+      "same_fix": 0.12
+    },
+    {
+      "pair": "claude#25~muse#25",
+      "label": 0,
+      "level": 0,
+      "similarity": 0.145,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:09.566Z",
+      "link_state": {
+        "score": 0,
+        "confidence": 1,
+        "probabilities": {
+          "0": 1,
+          "1": 0,
+          "2": 0
+        }
+      },
+      "same_location": 0.05,
+      "same_trigger": 0.03,
+      "same_fix": 0.03
+    },
+    {
+      "pair": "claude#15~codex#5",
+      "label": 0,
+      "level": 1,
+      "similarity": 0.144,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:09.542Z",
+      "link_state": {
+        "score": 0.52,
+        "confidence": 0.28,
+        "probabilities": {
+          "0": 0.48,
+          "1": 0.52,
+          "2": 0
+        }
+      },
+      "same_location": 0.33,
+      "same_trigger": 0.14,
+      "same_fix": 0.08
+    },
+    {
+      "pair": "claude#2~muse#26",
+      "label": 0,
+      "level": 1,
+      "similarity": 0.143,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:09.553Z",
+      "link_state": {
+        "score": 0.63,
+        "confidence": 0.43,
+        "probabilities": {
+          "0": 0.38,
+          "1": 0.62,
+          "2": 0
+        }
+      },
+      "same_location": 0.52,
+      "same_trigger": 0.2,
+      "same_fix": 0.18
+    },
+    {
+      "pair": "claude#32~codex#13",
+      "label": 0,
+      "level": 1,
+      "similarity": 0.142,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:09.574Z",
+      "link_state": {
+        "score": 0.8,
+        "confidence": 0.7,
+        "probabilities": {
+          "0": 0.2,
+          "1": 0.8,
+          "2": 0
+        }
+      },
+      "same_location": 0.32,
+      "same_trigger": 0.17,
+      "same_fix": 0.11
+    },
+    {
+      "pair": "claude#39~muse#23",
+      "label": 0,
+      "level": 1,
+      "similarity": 0.142,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:09.596Z",
+      "link_state": {
+        "score": 0.89,
+        "confidence": 0.78,
+        "probabilities": {
+          "0": 0.13,
+          "1": 0.85,
+          "2": 0.02
+        }
+      },
+      "same_location": 0.42,
+      "same_trigger": 0.19,
+      "same_fix": 0.09
+    },
+    {
+      "pair": "claude#20~muse#25",
+      "label": 0,
+      "level": 0,
+      "similarity": 0.141,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:09.592Z",
+      "link_state": {
+        "score": 0.05,
+        "confidence": 0.93,
+        "probabilities": {
+          "0": 0.95,
+          "1": 0.05,
+          "2": 0
+        }
+      },
+      "same_location": 0.14,
+      "same_trigger": 0.03,
+      "same_fix": 0.04
+    },
+    {
+      "pair": "claude#30~muse#1",
+      "label": 0,
+      "level": 0,
+      "similarity": 0.141,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:09.597Z",
+      "link_state": {
+        "score": 0.02,
+        "confidence": 0.97,
+        "probabilities": {
+          "0": 0.98,
+          "1": 0.02,
+          "2": 0
+        }
+      },
+      "same_location": 0.11,
+      "same_trigger": 0.04,
+      "same_fix": 0.03
+    },
+    {
+      "pair": "codex#1~muse#10",
+      "label": 0,
+      "level": 1,
+      "similarity": 0.141,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:09.598Z",
+      "link_state": {
+        "score": 1.06,
+        "confidence": 0.76,
+        "probabilities": {
+          "0": 0.05,
+          "1": 0.84,
+          "2": 0.11
+        }
+      },
+      "same_location": 0.34,
+      "same_trigger": 0.21,
+      "same_fix": 0.29
+    },
+    {
+      "pair": "codex#17~muse#8",
+      "label": 0,
+      "level": 1,
+      "similarity": 0.141,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:09.624Z",
+      "link_state": {
+        "score": 1.08,
+        "confidence": 0.27,
+        "probabilities": {
+          "0": 0.21,
+          "1": 0.51,
+          "2": 0.28
+        }
+      },
+      "same_location": 0.9,
+      "same_trigger": 0.49,
+      "same_fix": 0.04
+    },
+    {
+      "pair": "codex#18~muse#8",
+      "label": 0,
+      "level": 1,
+      "similarity": 0.141,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:09.620Z",
+      "link_state": {
+        "score": 0.76,
+        "confidence": 0.25,
+        "probabilities": {
+          "0": 0.37,
+          "1": 0.5,
+          "2": 0.13
+        }
+      },
+      "same_location": 0.87,
+      "same_trigger": 0.28,
+      "same_fix": 0.04
+    },
+    {
+      "pair": "codex#19~muse#8",
+      "label": 0,
+      "level": 1,
+      "similarity": 0.141,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:09.636Z",
+      "link_state": {
+        "score": 0.67,
+        "confidence": 0.23,
+        "probabilities": {
+          "0": 0.42,
+          "1": 0.49,
+          "2": 0.09
+        }
+      },
+      "same_location": 0.87,
+      "same_trigger": 0.28,
+      "same_fix": 0.04
+    },
+    {
+      "pair": "codex#20~muse#8",
+      "label": 0,
+      "level": 1,
+      "similarity": 0.141,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:09.677Z",
+      "link_state": {
+        "score": 0.68,
+        "confidence": 0.28,
+        "probabilities": {
+          "0": 0.4,
+          "1": 0.52,
+          "2": 0.08
+        }
+      },
+      "same_location": 0.9,
+      "same_trigger": 0.3,
+      "same_fix": 0.04
+    },
+    {
+      "pair": "claude#2~muse#6",
+      "label": 0,
+      "level": 0,
+      "similarity": 0.14,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:09.680Z",
+      "link_state": {
+        "score": 0.37,
+        "confidence": 0.44,
+        "probabilities": {
+          "0": 0.63,
+          "1": 0.37,
+          "2": 0
+        }
+      },
+      "same_location": 0.17,
+      "same_trigger": 0.06,
+      "same_fix": 0.05
+    },
+    {
+      "pair": "claude#32~muse#11",
+      "label": 0,
+      "level": 1,
+      "similarity": 0.14,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:09.645Z",
+      "link_state": {
+        "score": 1,
+        "confidence": 0.9,
+        "probabilities": {
+          "0": 0.04,
+          "1": 0.93,
+          "2": 0.03
+        }
+      },
+      "same_location": 0.72,
+      "same_trigger": 0.33,
+      "same_fix": 0.17
+    },
+    {
+      "pair": "claude#35~muse#28",
+      "label": 0,
+      "level": 1,
+      "similarity": 0.14,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:09.683Z",
+      "link_state": {
+        "score": 1.27,
+        "confidence": 0.51,
+        "probabilities": {
+          "0": 0.03,
+          "1": 0.67,
+          "2": 0.3
+        }
+      },
+      "same_location": 0.35,
+      "same_trigger": 0.51,
+      "same_fix": 0.56
+    },
+    {
+      "pair": "claude#8~muse#9",
+      "label": 0,
+      "level": 0,
+      "similarity": 0.139,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:09.668Z",
+      "link_state": {
+        "score": 0.47,
+        "confidence": 0.3,
+        "probabilities": {
+          "0": 0.53,
+          "1": 0.47,
+          "2": 0
+        }
+      },
+      "same_location": 0.22,
+      "same_trigger": 0.12,
+      "same_fix": 0.08
+    },
+    {
+      "pair": "claude#9~muse#28",
+      "label": 0,
+      "level": 1,
+      "similarity": 0.139,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:09.689Z",
+      "link_state": {
+        "score": 0.62,
+        "confidence": 0.43,
+        "probabilities": {
+          "0": 0.38,
+          "1": 0.62,
+          "2": 0
+        }
+      },
+      "same_location": 0.24,
+      "same_trigger": 0.1,
+      "same_fix": 0.06
+    },
+    {
+      "pair": "claude#6~codex#8",
+      "label": 2,
+      "level": 1,
+      "similarity": 0.138,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:09.690Z",
+      "link_state": {
+        "score": 1.33,
+        "confidence": 0.47,
+        "probabilities": {
+          "0": 0.01,
+          "1": 0.65,
+          "2": 0.34
+        }
+      },
+      "same_location": 0.4,
+      "same_trigger": 0.58,
+      "same_fix": 0.34
+    },
+    {
+      "pair": "claude#18~muse#21",
+      "label": 0,
+      "level": 0,
+      "similarity": 0.138,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:09.732Z",
+      "link_state": {
+        "score": 0.01,
+        "confidence": 0.98,
+        "probabilities": {
+          "0": 0.99,
+          "1": 0.01,
+          "2": 0
+        }
+      },
+      "same_location": 0.06,
+      "same_trigger": 0.03,
+      "same_fix": 0.03
+    },
+    {
+      "pair": "codex#13~muse#10",
+      "label": 0,
+      "level": 1,
+      "similarity": 0.138,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:09.725Z",
+      "link_state": {
+        "score": 0.52,
+        "confidence": 0.28,
+        "probabilities": {
+          "0": 0.48,
+          "1": 0.52,
+          "2": 0
+        }
+      },
+      "same_location": 0.41,
+      "same_trigger": 0.13,
+      "same_fix": 0.09
+    },
+    {
+      "pair": "codex#15~muse#17",
+      "label": 0,
+      "level": 1,
+      "similarity": 0.138,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:09.733Z",
+      "link_state": {
+        "score": 0.58,
+        "confidence": 0.37,
+        "probabilities": {
+          "0": 0.42,
+          "1": 0.58,
+          "2": 0
+        }
+      },
+      "same_location": 0.26,
+      "same_trigger": 0.09,
+      "same_fix": 0.07
+    },
+    {
+      "pair": "claude#6~codex#2",
+      "label": 0,
+      "level": 0,
+      "similarity": 0.137,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:09.732Z",
+      "link_state": {
+        "score": 0.37,
+        "confidence": 0.44,
+        "probabilities": {
+          "0": 0.63,
+          "1": 0.37,
+          "2": 0
+        }
+      },
+      "same_location": 0.24,
+      "same_trigger": 0.1,
+      "same_fix": 0.05
+    },
+    {
+      "pair": "claude#25~muse#20",
+      "label": 0,
+      "level": 0,
+      "similarity": 0.137,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:09.757Z",
+      "link_state": {
+        "score": 0.16,
+        "confidence": 0.76,
+        "probabilities": {
+          "0": 0.84,
+          "1": 0.16,
+          "2": 0
+        }
+      },
+      "same_location": 0.49,
+      "same_trigger": 0.07,
+      "same_fix": 0.06
+    },
+    {
+      "pair": "claude#3~codex#13",
+      "label": 0,
+      "level": 1,
+      "similarity": 0.136,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:09.736Z",
+      "link_state": {
+        "score": 0.63,
+        "confidence": 0.44,
+        "probabilities": {
+          "0": 0.37,
+          "1": 0.63,
+          "2": 0
+        }
+      },
+      "same_location": 0.37,
+      "same_trigger": 0.18,
+      "same_fix": 0.07
+    },
+    {
+      "pair": "claude#8~codex#25",
+      "label": 0,
+      "level": 1,
+      "similarity": 0.136,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:09.775Z",
+      "link_state": {
+        "score": 0.75,
+        "confidence": 0.59,
+        "probabilities": {
+          "0": 0.26,
+          "1": 0.73,
+          "2": 0.01
+        }
+      },
+      "same_location": 0.16,
+      "same_trigger": 0.15,
+      "same_fix": 0.12
+    },
+    {
+      "pair": "claude#2~codex#27",
+      "label": 0,
+      "level": 0,
+      "similarity": 0.135,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:09.791Z",
+      "link_state": {
+        "score": 0.2,
+        "confidence": 0.7,
+        "probabilities": {
+          "0": 0.8,
+          "1": 0.2,
+          "2": 0
+        }
+      },
+      "same_location": 0.14,
+      "same_trigger": 0.09,
+      "same_fix": 0.05
+    },
+    {
+      "pair": "claude#16~muse#30",
+      "label": 0,
+      "level": 0,
+      "similarity": 0.135,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:09.792Z",
+      "link_state": {
+        "score": 0.36,
+        "confidence": 0.46,
+        "probabilities": {
+          "0": 0.64,
+          "1": 0.36,
+          "2": 0
+        }
+      },
+      "same_location": 0.1,
+      "same_trigger": 0.06,
+      "same_fix": 0.07
+    },
+    {
+      "pair": "claude#30~muse#2",
+      "label": 0,
+      "level": 0,
+      "similarity": 0.135,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:09.791Z",
+      "link_state": {
+        "score": 0.07,
+        "confidence": 0.9,
+        "probabilities": {
+          "0": 0.93,
+          "1": 0.07,
+          "2": 0
+        }
+      },
+      "same_location": 0.19,
+      "same_trigger": 0.07,
+      "same_fix": 0.03
+    },
+    {
+      "pair": "codex#3~muse#18",
+      "label": 0,
+      "level": 0,
+      "similarity": 0.135,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:09.821Z",
+      "link_state": {
+        "score": 0.15,
+        "confidence": 0.78,
+        "probabilities": {
+          "0": 0.85,
+          "1": 0.15,
+          "2": 0
+        }
+      },
+      "same_location": 0.12,
+      "same_trigger": 0.06,
+      "same_fix": 0.04
+    },
+    {
+      "pair": "claude#12~codex#16",
+      "label": 0,
+      "level": 1,
+      "similarity": 0.134,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:09.811Z",
+      "link_state": {
+        "score": 0.75,
+        "confidence": 0.59,
+        "probabilities": {
+          "0": 0.26,
+          "1": 0.73,
+          "2": 0.01
+        }
+      },
+      "same_location": 0.33,
+      "same_trigger": 0.18,
+      "same_fix": 0.22
+    },
+    {
+      "pair": "claude#17~muse#21",
+      "label": 0,
+      "level": 0,
+      "similarity": 0.133,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:09.830Z",
+      "link_state": {
+        "score": 0.02,
+        "confidence": 0.97,
+        "probabilities": {
+          "0": 0.98,
+          "1": 0.02,
+          "2": 0
+        }
+      },
+      "same_location": 0.06,
+      "same_trigger": 0.03,
+      "same_fix": 0.03
+    },
+    {
+      "pair": "claude#24~muse#27",
+      "label": 0,
+      "level": 0,
+      "similarity": 0.133,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:09.837Z",
+      "link_state": {
+        "score": 0.04,
+        "confidence": 0.94,
+        "probabilities": {
+          "0": 0.96,
+          "1": 0.04,
+          "2": 0
+        }
+      },
+      "same_location": 0.18,
+      "same_trigger": 0.03,
+      "same_fix": 0.03
+    },
+    {
+      "pair": "codex#21~muse#8",
+      "label": 0,
+      "level": 1,
+      "similarity": 0.132,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:09.835Z",
+      "link_state": {
+        "score": 0.64,
+        "confidence": 0.4,
+        "probabilities": {
+          "0": 0.38,
+          "1": 0.6,
+          "2": 0.02
+        }
+      },
+      "same_location": 0.87,
+      "same_trigger": 0.27,
+      "same_fix": 0.04
+    },
+    {
+      "pair": "claude#3~muse#24",
+      "label": 0,
+      "level": 0,
+      "similarity": 0.131,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:09.852Z",
+      "link_state": {
+        "score": 0.48,
+        "confidence": 0.28,
+        "probabilities": {
+          "0": 0.52,
+          "1": 0.48,
+          "2": 0
+        }
+      },
+      "same_location": 0.16,
+      "same_trigger": 0.14,
+      "same_fix": 0.09
+    },
+    {
+      "pair": "claude#4~codex#13",
+      "label": 0,
+      "level": 1,
+      "similarity": 0.131,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:09.863Z",
+      "link_state": {
+        "score": 0.74,
+        "confidence": 0.59,
+        "probabilities": {
+          "0": 0.27,
+          "1": 0.73,
+          "2": 0
+        }
+      },
+      "same_location": 0.45,
+      "same_trigger": 0.17,
+      "same_fix": 0.07
+    },
+    {
+      "pair": "claude#5~codex#23",
+      "label": 0,
+      "level": 1,
+      "similarity": 0.131,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:09.883Z",
+      "link_state": {
+        "score": 0.65,
+        "confidence": 0.38,
+        "probabilities": {
+          "0": 0.38,
+          "1": 0.59,
+          "2": 0.03
+        }
+      },
+      "same_location": 0.25,
+      "same_trigger": 0.16,
+      "same_fix": 0.14
+    },
+    {
+      "pair": "claude#38~codex#3",
+      "label": 0,
+      "level": 0,
+      "similarity": 0.131,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:09.876Z",
+      "link_state": {
+        "score": 0.38,
+        "confidence": 0.44,
+        "probabilities": {
+          "0": 0.63,
+          "1": 0.37,
+          "2": 0
+        }
+      },
+      "same_location": 0.14,
+      "same_trigger": 0.11,
+      "same_fix": 0.05
+    },
+    {
+      "pair": "claude#7~muse#19",
+      "label": 0,
+      "level": 0,
+      "similarity": 0.13,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:09.891Z",
+      "link_state": {
+        "score": 0.12,
+        "confidence": 0.82,
+        "probabilities": {
+          "0": 0.88,
+          "1": 0.12,
+          "2": 0
+        }
+      },
+      "same_location": 0.14,
+      "same_trigger": 0.05,
+      "same_fix": 0.04
+    },
+    {
+      "pair": "claude#26~muse#21",
+      "label": 0,
+      "level": 0,
+      "similarity": 0.13,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:09.899Z",
+      "link_state": {
+        "score": 0.18,
+        "confidence": 0.73,
+        "probabilities": {
+          "0": 0.82,
+          "1": 0.18,
+          "2": 0
+        }
+      },
+      "same_location": 0.2,
+      "same_trigger": 0.06,
+      "same_fix": 0.07
+    },
+    {
+      "pair": "claude#30~muse#21",
+      "label": 0,
+      "level": 0,
+      "similarity": 0.13,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:09.908Z",
+      "link_state": {
+        "score": 0.02,
+        "confidence": 0.97,
+        "probabilities": {
+          "0": 0.98,
+          "1": 0.02,
+          "2": 0
+        }
+      },
+      "same_location": 0.08,
+      "same_trigger": 0.03,
+      "same_fix": 0.03
+    },
+    {
+      "pair": "claude#6~muse#25",
+      "label": 0,
+      "level": 0,
+      "similarity": 0.129,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:09.937Z",
+      "link_state": {
+        "score": 0.3,
+        "confidence": 0.55,
+        "probabilities": {
+          "0": 0.7,
+          "1": 0.3,
+          "2": 0
+        }
+      },
+      "same_location": 0.16,
+      "same_trigger": 0.07,
+      "same_fix": 0.09
+    },
+    {
+      "pair": "claude#16~muse#16",
+      "label": 0,
+      "level": 0,
+      "similarity": 0.129,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:09.933Z",
+      "link_state": {
+        "score": 0.12,
+        "confidence": 0.82,
+        "probabilities": {
+          "0": 0.88,
+          "1": 0.12,
+          "2": 0
+        }
+      },
+      "same_location": 0.12,
+      "same_trigger": 0.05,
+      "same_fix": 0.04
+    },
+    {
+      "pair": "claude#18~muse#30",
+      "label": 0,
+      "level": 0,
+      "similarity": 0.129,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:09.931Z",
+      "link_state": {
+        "score": 0.22,
+        "confidence": 0.67,
+        "probabilities": {
+          "0": 0.78,
+          "1": 0.22,
+          "2": 0
+        }
+      },
+      "same_location": 0.13,
+      "same_trigger": 0.06,
+      "same_fix": 0.04
+    },
+    {
+      "pair": "claude#23~codex#25",
+      "label": 0,
+      "level": 0,
+      "similarity": 0.129,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:09.994Z",
+      "link_state": {
+        "score": 0.07,
+        "confidence": 0.9,
+        "probabilities": {
+          "0": 0.93,
+          "1": 0.07,
+          "2": 0
+        }
+      },
+      "same_location": 0.25,
+      "same_trigger": 0.05,
+      "same_fix": 0.05
+    },
+    {
+      "pair": "codex#6~muse#8",
+      "label": 0,
+      "level": 1,
+      "similarity": 0.129,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:09.960Z",
+      "link_state": {
+        "score": 0.56,
+        "confidence": 0.32,
+        "probabilities": {
+          "0": 0.45,
+          "1": 0.55,
+          "2": 0
+        }
+      },
+      "same_location": 0.34,
+      "same_trigger": 0.08,
+      "same_fix": 0.04
+    },
+    {
+      "pair": "codex#12~muse#17",
+      "label": 0,
+      "level": 0,
+      "similarity": 0.129,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:09.961Z",
+      "link_state": {
+        "score": 0.49,
+        "confidence": 0.27,
+        "probabilities": {
+          "0": 0.51,
+          "1": 0.49,
+          "2": 0
+        }
+      },
+      "same_location": 0.14,
+      "same_trigger": 0.07,
+      "same_fix": 0.04
+    },
+    {
+      "pair": "codex#27~muse#18",
+      "label": 0,
+      "level": 0,
+      "similarity": 0.129,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:09.978Z",
+      "link_state": {
+        "score": 0.14,
+        "confidence": 0.79,
+        "probabilities": {
+          "0": 0.86,
+          "1": 0.14,
+          "2": 0
+        }
+      },
+      "same_location": 0.14,
+      "same_trigger": 0.06,
+      "same_fix": 0.04
+    },
+    {
+      "pair": "claude#1~codex#17",
+      "label": 0,
+      "level": 0,
+      "similarity": 0.128,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:09.979Z",
+      "link_state": {
+        "score": 0.04,
+        "confidence": 0.94,
+        "probabilities": {
+          "0": 0.96,
+          "1": 0.04,
+          "2": 0
+        }
+      },
+      "same_location": 0.15,
+      "same_trigger": 0.03,
+      "same_fix": 0.07
+    },
+    {
+      "pair": "claude#1~codex#18",
+      "label": 0,
+      "level": 0,
+      "similarity": 0.128,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:09.985Z",
+      "link_state": {
+        "score": 0.06,
+        "confidence": 0.93,
+        "probabilities": {
+          "0": 0.95,
+          "1": 0.05,
+          "2": 0
+        }
+      },
+      "same_location": 0.19,
+      "same_trigger": 0.03,
+      "same_fix": 0.06
+    },
+    {
+      "pair": "claude#1~codex#19",
+      "label": 0,
+      "level": 0,
+      "similarity": 0.128,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:10.045Z",
+      "link_state": {
+        "score": 0.05,
+        "confidence": 0.93,
+        "probabilities": {
+          "0": 0.95,
+          "1": 0.05,
+          "2": 0
+        }
+      },
+      "same_location": 0.2,
+      "same_trigger": 0.03,
+      "same_fix": 0.07
+    },
+    {
+      "pair": "claude#1~codex#20",
+      "label": 0,
+      "level": 0,
+      "similarity": 0.128,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:10.007Z",
+      "link_state": {
+        "score": 0.05,
+        "confidence": 0.93,
+        "probabilities": {
+          "0": 0.95,
+          "1": 0.05,
+          "2": 0
+        }
+      },
+      "same_location": 0.18,
+      "same_trigger": 0.03,
+      "same_fix": 0.06
+    },
+    {
+      "pair": "claude#20~muse#21",
+      "label": 0,
+      "level": 0,
+      "similarity": 0.128,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:10.029Z",
+      "link_state": {
+        "score": 0.01,
+        "confidence": 0.98,
+        "probabilities": {
+          "0": 0.99,
+          "1": 0.01,
+          "2": 0
+        }
+      },
+      "same_location": 0.06,
+      "same_trigger": 0.02,
+      "same_fix": 0.03
+    },
+    {
+      "pair": "codex#13~muse#12",
+      "label": 0,
+      "level": 0,
+      "similarity": 0.128,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:10.025Z",
+      "link_state": {
+        "score": 0.14,
+        "confidence": 0.79,
+        "probabilities": {
+          "0": 0.86,
+          "1": 0.14,
+          "2": 0
+        }
+      },
+      "same_location": 0.44,
+      "same_trigger": 0.08,
+      "same_fix": 0.04
+    },
+    {
+      "pair": "codex#25~muse#14",
+      "label": 0,
+      "level": 1,
+      "similarity": 0.128,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:10.037Z",
+      "link_state": {
+        "score": 0.72,
+        "confidence": 0.58,
+        "probabilities": {
+          "0": 0.28,
+          "1": 0.72,
+          "2": 0
+        }
+      },
+      "same_location": 0.24,
+      "same_trigger": 0.14,
+      "same_fix": 0.07
+    },
+    {
+      "pair": "claude#5~muse#12",
+      "label": 0,
+      "level": 0,
+      "similarity": 0.126,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:10.056Z",
+      "link_state": {
+        "score": 0.3,
+        "confidence": 0.55,
+        "probabilities": {
+          "0": 0.7,
+          "1": 0.3,
+          "2": 0
+        }
+      },
+      "same_location": 0.13,
+      "same_trigger": 0.07,
+      "same_fix": 0.05
+    },
+    {
+      "pair": "claude#31~muse#11",
+      "label": 0,
+      "level": 0,
+      "similarity": 0.126,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:10.078Z",
+      "link_state": {
+        "score": 0.13,
+        "confidence": 0.8,
+        "probabilities": {
+          "0": 0.87,
+          "1": 0.13,
+          "2": 0
+        }
+      },
+      "same_location": 0.38,
+      "same_trigger": 0.08,
+      "same_fix": 0.04
+    },
+    {
+      "pair": "claude#34~codex#27",
+      "label": 0,
+      "level": 1,
+      "similarity": 0.126,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:10.075Z",
+      "link_state": {
+        "score": 0.68,
+        "confidence": 0.5,
+        "probabilities": {
+          "0": 0.32,
+          "1": 0.67,
+          "2": 0.01
+        }
+      },
+      "same_location": 0.16,
+      "same_trigger": 0.13,
+      "same_fix": 0.06
+    },
+    {
+      "pair": "claude#38~muse#14",
+      "label": 0,
+      "level": 1,
+      "similarity": 0.126,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:10.089Z",
+      "link_state": {
+        "score": 0.99,
+        "confidence": 0.9,
+        "probabilities": {
+          "0": 0.04,
+          "1": 0.93,
+          "2": 0.03
+        }
+      },
+      "same_location": 0.3,
+      "same_trigger": 0.43,
+      "same_fix": 0.14
+    },
+    {
+      "pair": "codex#3~muse#10",
+      "label": 0,
+      "level": 1,
+      "similarity": 0.126,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:10.086Z",
+      "link_state": {
+        "score": 0.95,
+        "confidence": 0.86,
+        "probabilities": {
+          "0": 0.07,
+          "1": 0.91,
+          "2": 0.02
+        }
+      },
+      "same_location": 0.29,
+      "same_trigger": 0.23,
+      "same_fix": 0.21
+    },
+    {
+      "pair": "claude#11~codex#13",
+      "label": 0,
+      "level": 1,
+      "similarity": 0.125,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:10.103Z",
+      "link_state": {
+        "score": 0.74,
+        "confidence": 0.61,
+        "probabilities": {
+          "0": 0.26,
+          "1": 0.74,
+          "2": 0
+        }
+      },
+      "same_location": 0.46,
+      "same_trigger": 0.14,
+      "same_fix": 0.07
+    },
+    {
+      "pair": "codex#2~muse#12",
+      "label": 0,
+      "level": 0,
+      "similarity": 0.125,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:10.097Z",
+      "link_state": {
+        "score": 0.46,
+        "confidence": 0.31,
+        "probabilities": {
+          "0": 0.54,
+          "1": 0.46,
+          "2": 0
+        }
+      },
+      "same_location": 0.17,
+      "same_trigger": 0.13,
+      "same_fix": 0.06
+    },
+    {
+      "pair": "claude#12~codex#13",
+      "label": 0,
+      "level": 0,
+      "similarity": 0.124,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:10.119Z",
+      "link_state": {
+        "score": 0.14,
+        "confidence": 0.79,
+        "probabilities": {
+          "0": 0.86,
+          "1": 0.14,
+          "2": 0
+        }
+      },
+      "same_location": 0.27,
+      "same_trigger": 0.09,
+      "same_fix": 0.04
+    },
+    {
+      "pair": "claude#32~codex#11",
+      "label": 0,
+      "level": 0,
+      "similarity": 0.124,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:10.134Z",
+      "link_state": {
+        "score": 0.34,
+        "confidence": 0.49,
+        "probabilities": {
+          "0": 0.66,
+          "1": 0.34,
+          "2": 0
+        }
+      },
+      "same_location": 0.26,
+      "same_trigger": 0.1,
+      "same_fix": 0.05
+    },
+    {
+      "pair": "codex#13~muse#25",
+      "label": 0,
+      "level": 0,
+      "similarity": 0.124,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:10.135Z",
+      "link_state": {
+        "score": 0.19,
+        "confidence": 0.71,
+        "probabilities": {
+          "0": 0.81,
+          "1": 0.19,
+          "2": 0
+        }
+      },
+      "same_location": 0.29,
+      "same_trigger": 0.06,
+      "same_fix": 0.05
+    },
+    {
+      "pair": "claude#1~muse#9",
+      "label": 0,
+      "level": 1,
+      "similarity": 0.123,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:10.135Z",
+      "link_state": {
+        "score": 0.61,
+        "confidence": 0.41,
+        "probabilities": {
+          "0": 0.39,
+          "1": 0.61,
+          "2": 0
+        }
+      },
+      "same_location": 0.21,
+      "same_trigger": 0.24,
+      "same_fix": 0.05
+    },
+    {
+      "pair": "claude#15~muse#12",
+      "label": 0,
+      "level": 1,
+      "similarity": 0.123,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:10.157Z",
+      "link_state": {
+        "score": 0.82,
+        "confidence": 0.71,
+        "probabilities": {
+          "0": 0.19,
+          "1": 0.81,
+          "2": 0
+        }
+      },
+      "same_location": 0.32,
+      "same_trigger": 0.15,
+      "same_fix": 0.12
+    },
+    {
+      "pair": "claude#17~muse#5",
+      "label": 1,
+      "level": 1,
+      "similarity": 0.123,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:10.152Z",
+      "link_state": {
+        "score": 0.97,
+        "confidence": 0.8,
+        "probabilities": {
+          "0": 0.08,
+          "1": 0.87,
+          "2": 0.05
+        }
+      },
+      "same_location": 0.45,
+      "same_trigger": 0.24,
+      "same_fix": 0.12
+    },
+    {
+      "pair": "claude#19~muse#20",
+      "label": 0,
+      "level": 0,
+      "similarity": 0.123,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:10.163Z",
+      "link_state": {
+        "score": 0.08,
+        "confidence": 0.88,
+        "probabilities": {
+          "0": 0.92,
+          "1": 0.08,
+          "2": 0
+        }
+      },
+      "same_location": 0.11,
+      "same_trigger": 0.04,
+      "same_fix": 0.04
+    },
+    {
+      "pair": "claude#20~muse#15",
+      "label": 0,
+      "level": 0,
+      "similarity": 0.123,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:10.187Z",
+      "link_state": {
+        "score": 0.23,
+        "confidence": 0.66,
+        "probabilities": {
+          "0": 0.77,
+          "1": 0.23,
+          "2": 0
+        }
+      },
+      "same_location": 0.16,
+      "same_trigger": 0.06,
+      "same_fix": 0.05
+    },
+    {
+      "pair": "claude#23~muse#18",
+      "label": 0,
+      "level": 0,
+      "similarity": 0.123,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:10.182Z",
+      "link_state": {
+        "score": 0.08,
+        "confidence": 0.88,
+        "probabilities": {
+          "0": 0.92,
+          "1": 0.08,
+          "2": 0
+        }
+      },
+      "same_location": 0.29,
+      "same_trigger": 0.04,
+      "same_fix": 0.03
+    },
+    {
+      "pair": "codex#13~muse#9",
+      "label": 0,
+      "level": 0,
+      "similarity": 0.123,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:10.184Z",
+      "link_state": {
+        "score": 0.37,
+        "confidence": 0.44,
+        "probabilities": {
+          "0": 0.63,
+          "1": 0.37,
+          "2": 0
+        }
+      },
+      "same_location": 0.19,
+      "same_trigger": 0.11,
+      "same_fix": 0.06
+    },
+    {
+      "pair": "claude#1~codex#21",
+      "label": 0,
+      "level": 0,
+      "similarity": 0.122,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:10.204Z",
+      "link_state": {
+        "score": 0.02,
+        "confidence": 0.97,
+        "probabilities": {
+          "0": 0.98,
+          "1": 0.02,
+          "2": 0
+        }
+      },
+      "same_location": 0.14,
+      "same_trigger": 0.03,
+      "same_fix": 0.04
+    },
+    {
+      "pair": "claude#13~codex#2",
+      "label": 0,
+      "level": 1,
+      "similarity": 0.122,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:10.219Z",
+      "link_state": {
+        "score": 0.83,
+        "confidence": 0.71,
+        "probabilities": {
+          "0": 0.18,
+          "1": 0.81,
+          "2": 0.01
+        }
+      },
+      "same_location": 0.66,
+      "same_trigger": 0.15,
+      "same_fix": 0.08
+    },
+    {
+      "pair": "claude#21~muse#5",
+      "label": 0,
+      "level": 0,
+      "similarity": 0.122,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:10.219Z",
+      "link_state": {
+        "score": 0.24,
+        "confidence": 0.64,
+        "probabilities": {
+          "0": 0.76,
+          "1": 0.24,
+          "2": 0
+        }
+      },
+      "same_location": 0.25,
+      "same_trigger": 0.08,
+      "same_fix": 0.03
+    },
+    {
+      "pair": "claude#27~muse#1",
+      "label": 0,
+      "level": 0,
+      "similarity": 0.122,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:10.235Z",
+      "link_state": {
+        "score": 0.08,
+        "confidence": 0.88,
+        "probabilities": {
+          "0": 0.92,
+          "1": 0.08,
+          "2": 0
+        }
+      },
+      "same_location": 0.4,
+      "same_trigger": 0.07,
+      "same_fix": 0.04
+    },
+    {
+      "pair": "claude#1~muse#25",
+      "label": 0,
+      "level": 0,
+      "similarity": 0.121,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:10.235Z",
+      "link_state": {
+        "score": 0.15,
+        "confidence": 0.78,
+        "probabilities": {
+          "0": 0.85,
+          "1": 0.15,
+          "2": 0
+        }
+      },
+      "same_location": 0.06,
+      "same_trigger": 0.03,
+      "same_fix": 0.04
+    },
+    {
+      "pair": "claude#14~muse#25",
+      "label": 0,
+      "level": 0,
+      "similarity": 0.121,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:10.233Z",
+      "link_state": {
+        "score": 0.44,
+        "confidence": 0.34,
+        "probabilities": {
+          "0": 0.56,
+          "1": 0.44,
+          "2": 0
+        }
+      },
+      "same_location": 0.19,
+      "same_trigger": 0.07,
+      "same_fix": 0.06
+    },
+    {
+      "pair": "claude#15~codex#4",
+      "label": 0,
+      "level": 0,
+      "similarity": 0.12,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:10.253Z",
+      "link_state": {
+        "score": 0.3,
+        "confidence": 0.55,
+        "probabilities": {
+          "0": 0.7,
+          "1": 0.3,
+          "2": 0
+        }
+      },
+      "same_location": 0.16,
+      "same_trigger": 0.07,
+      "same_fix": 0.05
+    },
+    {
+      "pair": "claude#38~muse#9",
+      "label": 0,
+      "level": 1,
+      "similarity": 0.12,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:10.263Z",
+      "link_state": {
+        "score": 0.61,
+        "confidence": 0.41,
+        "probabilities": {
+          "0": 0.39,
+          "1": 0.61,
+          "2": 0
+        }
+      },
+      "same_location": 0.15,
+      "same_trigger": 0.14,
+      "same_fix": 0.07
+    },
+    {
+      "pair": "codex#3~muse#7",
+      "label": 0,
+      "level": 0,
+      "similarity": 0.12,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:10.265Z",
+      "link_state": {
+        "score": 0.39,
+        "confidence": 0.41,
+        "probabilities": {
+          "0": 0.61,
+          "1": 0.39,
+          "2": 0
+        }
+      },
+      "same_location": 0.26,
+      "same_trigger": 0.08,
+      "same_fix": 0.05
+    },
+    {
+      "pair": "claude#6~muse#28",
+      "label": "amb",
+      "level": 1,
+      "similarity": 0.095,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:10.281Z",
+      "link_state": {
+        "score": 0.66,
+        "confidence": 0.49,
+        "probabilities": {
+          "0": 0.34,
+          "1": 0.66,
+          "2": 0
+        }
+      },
+      "same_location": 0.09,
+      "same_trigger": 0.08,
+      "same_fix": 0.06
+    },
+    {
+      "pair": "codex#7~muse#13",
+      "label": 1,
+      "level": 1,
+      "similarity": 0.077,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:10.284Z",
+      "link_state": {
+        "score": 0.93,
+        "confidence": 0.83,
+        "probabilities": {
+          "0": 0.09,
+          "1": 0.89,
+          "2": 0.02
+        }
+      },
+      "same_location": 0.28,
+      "same_trigger": 0.21,
+      "same_fix": 0.19
+    },
+    {
+      "pair": "claude#20~codex#8",
+      "label": "amb",
+      "level": 0,
+      "similarity": 0.031,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:10.281Z",
+      "link_state": {
+        "score": 0.37,
+        "confidence": 0.44,
+        "probabilities": {
+          "0": 0.63,
+          "1": 0.37,
+          "2": 0
+        }
+      },
+      "same_location": 0.14,
+      "same_trigger": 0.13,
+      "same_fix": 0.07
+    },
+    {
+      "pair": "claude#20~muse#13",
+      "label": "amb",
+      "level": 0,
+      "similarity": 0.03,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:10.296Z",
+      "link_state": {
+        "score": 0.35,
+        "confidence": 0.47,
+        "probabilities": {
+          "0": 0.65,
+          "1": 0.35,
+          "2": 0
+        }
+      },
+      "same_location": 0.16,
+      "same_trigger": 0.09,
+      "same_fix": 0.06
+    },
+    {
+      "pair": "claude#24~codex#8",
+      "label": "amb",
+      "level": 0,
+      "similarity": 0.019,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:10.314Z",
+      "link_state": {
+        "score": 0,
+        "confidence": 1,
+        "probabilities": {
+          "0": 1,
+          "1": 0,
+          "2": 0
+        }
+      },
+      "same_location": 0.05,
+      "same_trigger": 0.03,
+      "same_fix": 0.02
+    },
+    {
+      "pair": "claude#10~codex#8",
+      "label": "amb",
+      "level": 0,
+      "similarity": 0,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:10.318Z",
+      "link_state": {
+        "score": 0.24,
+        "confidence": 0.64,
+        "probabilities": {
+          "0": 0.76,
+          "1": 0.24,
+          "2": 0
+        }
+      },
+      "same_location": 0.07,
+      "same_trigger": 0.04,
+      "same_fix": 0.03
+    },
+    {
+      "pair": "claude#31~codex#8",
+      "label": "amb",
+      "level": 0,
+      "similarity": 0,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:10.344Z",
+      "link_state": {
+        "score": 0.05,
+        "confidence": 0.93,
+        "probabilities": {
+          "0": 0.95,
+          "1": 0.05,
+          "2": 0
+        }
+      },
+      "same_location": 0.09,
+      "same_trigger": 0.04,
+      "same_fix": 0.06
+    },
+    {
+      "pair": "claude#31~muse#13",
+      "label": "amb",
+      "level": 0,
+      "similarity": 0,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:10.334Z",
+      "link_state": {
+        "score": 0.11,
+        "confidence": 0.83,
+        "probabilities": {
+          "0": 0.89,
+          "1": 0.11,
+          "2": 0
+        }
+      },
+      "same_location": 0.11,
+      "same_trigger": 0.05,
+      "same_fix": 0.04
+    },
+    {
+      "pair": "codex#8~muse#28",
+      "label": "amb",
+      "level": 1,
+      "similarity": 0,
+      "qset": "dedup-v1",
+      "model": "jev-1.13.0",
+      "checked_at": "2026-10-15T08:57:10.329Z",
+      "link_state": {
+        "score": 0.69,
+        "confidence": 0.53,
+        "probabilities": {
+          "0": 0.31,
+          "1": 0.69,
+          "2": 0
+        }
+      },
+      "same_location": 0.09,
+      "same_trigger": 0.08,
+      "same_fix": 0.44
+    }
+  ],
+  "evidence_rows": [
+    {
+      "finding": "claude#1",
+      "stance": "CONFIRM",
+      "label": true,
+      "label_judgment": "supports",
+      "judgment": "supports",
+      "probabilities": {
+        "supports": 0.99,
+        "contradicts": 0.01,
+        "says_nothing": 0
+      },
+      "concrete": 0.98,
+      "addresses_trigger": null,
+      "by_threshold": {
+        "0.5": true,
+        "0.6": true,
+        "0.7": true,
+        "0.8": true,
+        "0.9": true
+      },
+      "evidence": "Ran it: create_run claude+codex, recorded claude exit 1 (dead), assign_task claude again (status assigned), recorded codex VERDICT: SHIP, then gate_status returned OPEN with ship 1/1 while claude was still assigned."
+    },
+    {
+      "finding": "claude#1",
+      "stance": "CONFIRM",
+      "label": false,
+      "label_judgment": "says_nothing",
+      "judgment": "says_nothing",
+      "probabilities": {
+        "supports": 0.1,
+        "contradicts": 0,
+        "says_nothing": 0.9
+      },
+      "concrete": 0.04,
+      "addresses_trigger": null,
+      "by_threshold": {
+        "0.5": false,
+        "0.6": false,
+        "0.7": false,
+        "0.8": false,
+        "0.9": false
+      },
+      "evidence": "Yes, I agree this is a real bug in the gate logic and it should be fixed before release."
+    },
+    {
+      "finding": "claude#1",
+      "stance": "CONFIRM",
+      "label": false,
+      "label_judgment": "says_nothing",
+      "judgment": "says_nothing",
+      "probabilities": {
+        "supports": 0,
+        "contradicts": 0,
+        "says_nothing": 1
+      },
+      "concrete": 0.91,
+      "addresses_trigger": null,
+      "by_threshold": {
+        "0.5": false,
+        "0.6": false,
+        "0.7": false,
+        "0.8": false,
+        "0.9": false
+      },
+      "evidence": "In create_run the archive filename uses Date.now(), so two archives in the same millisecond overwrite each other."
+    },
+    {
+      "finding": "claude#1",
+      "stance": "REFUTE",
+      "label": true,
+      "label_judgment": "contradicts",
+      "judgment": "contradicts",
+      "probabilities": {
+        "supports": 0,
+        "contradicts": 1,
+        "says_nothing": 0
+      },
+      "concrete": 0.95,
+      "addresses_trigger": 0.85,
+      "by_threshold": {
+        "0.5": true,
+        "0.6": true,
+        "0.7": true,
+        "0.8": true,
+        "0.9": false
+      },
+      "evidence": "computeGate checks l.status first: `if (l.status === 'assigned') return { kind: 'pending' }` runs before latestCycleResult; repeating the re-assign sequence gives gate HELD with claude listed under pending."
+    },
+    {
+      "finding": "claude#1",
+      "stance": "REFUTE",
+      "label": false,
+      "label_judgment": null,
+      "judgment": "contradicts",
+      "probabilities": {
+        "supports": 0,
+        "contradicts": 0.57,
+        "says_nothing": 0.43
+      },
+      "concrete": 0.11,
+      "addresses_trigger": 0.08,
+      "by_threshold": {
+        "0.5": false,
+        "0.6": false,
+        "0.7": false,
+        "0.8": false,
+        "0.9": false
+      },
+      "evidence": "The gate code is well tested and the denominator logic matches the skill's two-thirds rule."
+    },
+    {
+      "finding": "claude#2",
+      "stance": "CONFIRM",
+      "label": true,
+      "label_judgment": "supports",
+      "judgment": "supports",
+      "probabilities": {
+        "supports": 1,
+        "contradicts": 0,
+        "says_nothing": 0
+      },
+      "concrete": 0.96,
+      "addresses_trigger": null,
+      "by_threshold": {
+        "0.5": true,
+        "0.6": true,
+        "0.7": true,
+        "0.8": true,
+        "0.9": true
+      },
+      "evidence": "Created run A in /tmp/x, closed it, created run B in /tmp/x; get_run with A's id returned run_id B, and list_runs still showed A as open."
+    },
+    {
+      "finding": "claude#2",
+      "stance": "CONFIRM",
+      "label": false,
+      "label_judgment": "says_nothing",
+      "judgment": "says_nothing",
+      "probabilities": {
+        "supports": 0.19,
+        "contradicts": 0,
+        "says_nothing": 0.81
+      },
+      "concrete": 0.04,
+      "addresses_trigger": null,
+      "by_threshold": {
+        "0.5": false,
+        "0.6": false,
+        "0.7": false,
+        "0.8": false,
+        "0.9": false
+      },
+      "evidence": "This looks like a real data-integrity issue."
+    },
+    {
+      "finding": "claude#2",
+      "stance": "CONFIRM",
+      "label": false,
+      "label_judgment": "says_nothing",
+      "judgment": "supports",
+      "probabilities": {
+        "supports": 0.88,
+        "contradicts": 0.01,
+        "says_nothing": 0.11
+      },
+      "concrete": 0.6,
+      "addresses_trigger": null,
+      "by_threshold": {
+        "0.5": true,
+        "0.6": true,
+        "0.7": false,
+        "0.8": false,
+        "0.9": false
+      },
+      "evidence": "create_run leaves the old index entry pointing at tracker.json, which then holds the new run."
+    },
+    {
+      "finding": "claude#2",
+      "stance": "REFUTE",
+      "label": true,
+      "label_judgment": "contradicts",
+      "judgment": "contradicts",
+      "probabilities": {
+        "supports": 0.01,
+        "contradicts": 0.99,
+        "says_nothing": 0
+      },
+      "concrete": 0.94,
+      "addresses_trigger": 0.86,
+      "by_threshold": {
+        "0.5": true,
+        "0.6": true,
+        "0.7": true,
+        "0.8": true,
+        "0.9": false
+      },
+      "evidence": "create_run now sets index[existing.run_id].state_path to the archive path before writing the new tracker, and loadRun throws when state.run_id differs; get_run on A after creating B returns A's archived state."
+    },
+    {
+      "finding": "claude#2",
+      "stance": "REFUTE",
+      "label": false,
+      "label_judgment": null,
+      "judgment": "says_nothing",
+      "probabilities": {
+        "supports": 0.01,
+        "contradicts": 0.21,
+        "says_nothing": 0.78
+      },
+      "concrete": 0.65,
+      "addresses_trigger": 0.1,
+      "by_threshold": {
+        "0.5": false,
+        "0.6": false,
+        "0.7": false,
+        "0.8": false,
+        "0.9": false
+      },
+      "evidence": "Index updates run under a lockfile, so two concurrent server processes cannot corrupt it."
+    },
+    {
+      "finding": "codex#1",
+      "stance": "CONFIRM",
+      "label": true,
+      "label_judgment": "supports",
+      "judgment": "supports",
+      "probabilities": {
+        "supports": 0.98,
+        "contradicts": 0.02,
+        "says_nothing": 0
+      },
+      "concrete": 0.94,
+      "addresses_trigger": null,
+      "by_threshold": {
+        "0.5": true,
+        "0.6": true,
+        "0.7": true,
+        "0.8": true,
+        "0.9": true
+      },
+      "evidence": "Recorded claude dead and re-assigned it three times in cycle 1; every assign_task succeeded and the attempt counter reached 4."
+    },
+    {
+      "finding": "codex#1",
+      "stance": "CONFIRM",
+      "label": false,
+      "label_judgment": "says_nothing",
+      "judgment": "says_nothing",
+      "probabilities": {
+        "supports": 0.02,
+        "contradicts": 0,
+        "says_nothing": 0.98
+      },
+      "concrete": 0.03,
+      "addresses_trigger": null,
+      "by_threshold": {
+        "0.5": false,
+        "0.6": false,
+        "0.7": false,
+        "0.8": false,
+        "0.9": false
+      },
+      "evidence": "Agreed with codex on this one."
+    },
+    {
+      "finding": "codex#1",
+      "stance": "CONFIRM",
+      "label": false,
+      "label_judgment": "says_nothing",
+      "judgment": "supports",
+      "probabilities": {
+        "supports": 0.66,
+        "contradicts": 0.1,
+        "says_nothing": 0.24
+      },
+      "concrete": 0.81,
+      "addresses_trigger": null,
+      "by_threshold": {
+        "0.5": true,
+        "0.6": true,
+        "0.7": false,
+        "0.8": false,
+        "0.9": false
+      },
+      "evidence": "next_cycle resets every lane to unassigned even while one is still assigned."
+    },
+    {
+      "finding": "codex#1",
+      "stance": "REFUTE",
+      "label": true,
+      "label_judgment": "contradicts",
+      "judgment": "contradicts",
+      "probabilities": {
+        "supports": 0,
+        "contradicts": 1,
+        "says_nothing": 0
+      },
+      "concrete": 0.94,
+      "addresses_trigger": 0.84,
+      "by_threshold": {
+        "0.5": true,
+        "0.6": true,
+        "0.7": true,
+        "0.8": true,
+        "0.9": false
+      },
+      "evidence": "assign_task counts this cycle's results and throws 'exhausted its re-run budget' once a dead lane has 2 attempts; the third assign_task returned exactly that error."
+    },
+    {
+      "finding": "codex#1",
+      "stance": "REFUTE",
+      "label": false,
+      "label_judgment": null,
+      "judgment": "contradicts",
+      "probabilities": {
+        "supports": 0.01,
+        "contradicts": 0.69,
+        "says_nothing": 0.3
+      },
+      "concrete": 0.42,
+      "addresses_trigger": 0.18,
+      "by_threshold": {
+        "0.5": false,
+        "0.6": false,
+        "0.7": false,
+        "0.8": false,
+        "0.9": false
+      },
+      "evidence": "Verdict shopping is already prevented, because a lane that returned a verdict cannot be re-assigned in the same cycle."
+    },
+    {
+      "finding": "claude#7",
+      "stance": "CONFIRM",
+      "label": true,
+      "label_judgment": "supports",
+      "judgment": "supports",
+      "probabilities": {
+        "supports": 0.99,
+        "contradicts": 0.01,
+        "says_nothing": 0
+      },
+      "concrete": 0.98,
+      "addresses_trigger": null,
+      "by_threshold": {
+        "0.5": true,
+        "0.6": true,
+        "0.7": true,
+        "0.8": true,
+        "0.9": true
+      },
+      "evidence": "With prompt_file /tmp/it's/p.md the generated command contains $(cat '/tmp/it's/p.md'); running it in zsh fails with 'unmatched quote' and the lane is recorded dead."
+    },
+    {
+      "finding": "claude#7",
+      "stance": "CONFIRM",
+      "label": false,
+      "label_judgment": "says_nothing",
+      "judgment": "says_nothing",
+      "probabilities": {
+        "supports": 0.12,
+        "contradicts": 0,
+        "says_nothing": 0.88
+      },
+      "concrete": 0.05,
+      "addresses_trigger": null,
+      "by_threshold": {
+        "0.5": false,
+        "0.6": false,
+        "0.7": false,
+        "0.8": false,
+        "0.9": false
+      },
+      "evidence": "Shell injection is always a risk whenever commands are generated as strings."
+    },
+    {
+      "finding": "claude#7",
+      "stance": "REFUTE",
+      "label": true,
+      "label_judgment": "contradicts",
+      "judgment": "contradicts",
+      "probabilities": {
+        "supports": 0.03,
+        "contradicts": 0.96,
+        "says_nothing": 0.01
+      },
+      "concrete": 0.79,
+      "addresses_trigger": 0.78,
+      "by_threshold": {
+        "0.5": true,
+        "0.6": true,
+        "0.7": true,
+        "0.8": false,
+        "0.9": false
+      },
+      "evidence": "Every path goes through shq(), which wraps it in single quotes and rewrites each ' as '\\''; the generated command for /tmp/it's/p.md runs and the lane output file is written."
+    },
+    {
+      "finding": "claude#7",
+      "stance": "REFUTE",
+      "label": false,
+      "label_judgment": null,
+      "judgment": "says_nothing",
+      "probabilities": {
+        "supports": 0.01,
+        "contradicts": 0.12,
+        "says_nothing": 0.87
+      },
+      "concrete": 0.08,
+      "addresses_trigger": 0.08,
+      "by_threshold": {
+        "0.5": false,
+        "0.6": false,
+        "0.7": false,
+        "0.8": false,
+        "0.9": false
+      },
+      "evidence": "Prompt files are written by the operator, so this is not a real security boundary."
+    },
+    {
+      "finding": "claude#7",
+      "stance": "FIXED",
+      "label": true,
+      "label_judgment": "resolved",
+      "judgment": "resolved",
+      "probabilities": {
+        "resolved": 1,
+        "persists": 0,
+        "unclear": 0
+      },
+      "concrete": 0.94,
+      "addresses_trigger": null,
+      "by_threshold": {
+        "0.5": true,
+        "0.6": true,
+        "0.7": true,
+        "0.8": true,
+        "0.9": true
+      },
+      "evidence": "After the shq() change, assign_task with a prompt_file containing a single quote produced a command that ran cleanly and wrote the output file."
+    },
+    {
+      "finding": "claude#7",
+      "stance": "FIXED",
+      "label": false,
+      "label_judgment": "unclear",
+      "judgment": "unclear",
+      "probabilities": {
+        "resolved": 0.09,
+        "persists": 0,
+        "unclear": 0.91
+      },
+      "concrete": 0.05,
+      "addresses_trigger": null,
+      "by_threshold": {
+        "0.5": false,
+        "0.6": false,
+        "0.7": false,
+        "0.8": false,
+        "0.9": false
+      },
+      "evidence": "Should be fixed now."
+    },
+    {
+      "finding": "muse#1",
+      "stance": "CONFIRM",
+      "label": true,
+      "label_judgment": "supports",
+      "judgment": "supports",
+      "probabilities": {
+        "supports": 1,
+        "contradicts": 0,
+        "says_nothing": 0
+      },
+      "concrete": 0.97,
+      "addresses_trigger": null,
+      "by_threshold": {
+        "0.5": true,
+        "0.6": true,
+        "0.7": true,
+        "0.8": true,
+        "0.9": true
+      },
+      "evidence": "Piped the line `{not json` into the server: no response line was written and the client waited until its timeout."
+    },
+    {
+      "finding": "muse#1",
+      "stance": "CONFIRM",
+      "label": false,
+      "label_judgment": "says_nothing",
+      "judgment": "says_nothing",
+      "probabilities": {
+        "supports": 0.01,
+        "contradicts": 0,
+        "says_nothing": 0.99
+      },
+      "concrete": 0.04,
+      "addresses_trigger": null,
+      "by_threshold": {
+        "0.5": false,
+        "0.6": false,
+        "0.7": false,
+        "0.8": false,
+        "0.9": false
+      },
+      "evidence": "I concur; JSON-RPC compliance matters for MCP clients."
+    },
+    {
+      "finding": "muse#1",
+      "stance": "REFUTE",
+      "label": true,
+      "label_judgment": "contradicts",
+      "judgment": "contradicts",
+      "probabilities": {
+        "supports": 0.01,
+        "contradicts": 0.99,
+        "says_nothing": 0
+      },
+      "concrete": 0.95,
+      "addresses_trigger": 0.83,
+      "by_threshold": {
+        "0.5": true,
+        "0.6": true,
+        "0.7": true,
+        "0.8": true,
+        "0.9": false
+      },
+      "evidence": "The readline handler catches JSON.parse failures and writes {jsonrpc:'2.0', id:null, error:{code:-32700}}; piping `{not json` returns that line immediately."
+    },
+    {
+      "finding": "muse#1",
+      "stance": "FIXED",
+      "label": true,
+      "label_judgment": "resolved",
+      "judgment": "resolved",
+      "probabilities": {
+        "resolved": 0.99,
+        "persists": 0.01,
+        "unclear": 0
+      },
+      "concrete": 0.96,
+      "addresses_trigger": null,
+      "by_threshold": {
+        "0.5": true,
+        "0.6": true,
+        "0.7": true,
+        "0.8": true,
+        "0.9": true
+      },
+      "evidence": "Re-tested on the new build: sending `{bad` now returns error code -32700 with id null."
+    },
+    {
+      "finding": "muse#1",
+      "stance": "FIXED",
+      "label": false,
+      "label_judgment": "persists",
+      "judgment": "persists",
+      "probabilities": {
+        "resolved": 0.04,
+        "persists": 0.95,
+        "unclear": 0.01
+      },
+      "concrete": 0.96,
+      "addresses_trigger": null,
+      "by_threshold": {
+        "0.5": false,
+        "0.6": false,
+        "0.7": false,
+        "0.8": false,
+        "0.9": false
+      },
+      "evidence": "Re-tested after the change: `{bad` still produces no reply at all."
+    },
+    {
+      "finding": "muse#1",
+      "stance": "NOT-FIXED",
+      "label": true,
+      "label_judgment": "persists",
+      "judgment": "persists",
+      "probabilities": {
+        "resolved": 0,
+        "persists": 1,
+        "unclear": 0
+      },
+      "concrete": 0.97,
+      "addresses_trigger": null,
+      "by_threshold": {
+        "0.5": true,
+        "0.6": true,
+        "0.7": true,
+        "0.8": true,
+        "0.9": true
+      },
+      "evidence": "Sent `{bad` to the new build and got nothing back; the parse-error branch still returns early without replying."
+    },
+    {
+      "finding": "claude#18",
+      "stance": "CONFIRM",
+      "label": true,
+      "label_judgment": "supports",
+      "judgment": "supports",
+      "probabilities": {
+        "supports": 0.98,
+        "contradicts": 0.02,
+        "says_nothing": 0
+      },
+      "concrete": 0.97,
+      "addresses_trigger": null,
+      "by_threshold": {
+        "0.5": true,
+        "0.6": true,
+        "0.7": true,
+        "0.8": true,
+        "0.9": true
+      },
+      "evidence": "Wrote 'garbage' into runs-index.json, then called create_run: the file was rewritten with only the new run and the six previous entries were gone."
+    },
+    {
+      "finding": "claude#18",
+      "stance": "CONFIRM",
+      "label": false,
+      "label_judgment": "says_nothing",
+      "judgment": "supports",
+      "probabilities": {
+        "supports": 0.82,
+        "contradicts": 0.01,
+        "says_nothing": 0.17
+      },
+      "concrete": 0.22,
+      "addresses_trigger": null,
+      "by_threshold": {
+        "0.5": false,
+        "0.6": false,
+        "0.7": false,
+        "0.8": false,
+        "0.9": false
+      },
+      "evidence": "A corrupt runs-index.json is treated as empty and then overwritten on the next save."
+    },
+    {
+      "finding": "claude#18",
+      "stance": "REFUTE",
+      "label": true,
+      "label_judgment": "contradicts",
+      "judgment": "contradicts",
+      "probabilities": {
+        "supports": 0,
+        "contradicts": 1,
+        "says_nothing": 0
+      },
+      "concrete": 0.96,
+      "addresses_trigger": 0.72,
+      "by_threshold": {
+        "0.5": true,
+        "0.6": true,
+        "0.7": true,
+        "0.8": false,
+        "0.9": false
+      },
+      "evidence": "loadIndex renames a corrupt index to runs-index.json.corrupt-<timestamp> before starting fresh, so no entries are erased; tested with 'garbage' and the quarantined file held all six entries."
+    },
+    {
+      "finding": "claude#18",
+      "stance": "REFUTE",
+      "label": false,
+      "label_judgment": null,
+      "judgment": "says_nothing",
+      "probabilities": {
+        "supports": 0.01,
+        "contradicts": 0.37,
+        "says_nothing": 0.62
+      },
+      "concrete": 0.12,
+      "addresses_trigger": 0.1,
+      "by_threshold": {
+        "0.5": false,
+        "0.6": false,
+        "0.7": false,
+        "0.8": false,
+        "0.9": false
+      },
+      "evidence": "Corruption is extremely unlikely because every write is atomic."
+    },
+    {
+      "finding": "codex#6",
+      "stance": "CONFIRM",
+      "label": true,
+      "label_judgment": "supports",
+      "judgment": "supports",
+      "probabilities": {
+        "supports": 0.98,
+        "contradicts": 0.02,
+        "says_nothing": 0
+      },
+      "concrete": 0.95,
+      "addresses_trigger": null,
+      "by_threshold": {
+        "0.5": true,
+        "0.6": true,
+        "0.7": true,
+        "0.8": true,
+        "0.9": true
+      },
+      "evidence": "In a combo run, adjudicated the advisory lane's MAJOR F-002 as STALE and gate_status returned OPEN."
+    },
+    {
+      "finding": "codex#6",
+      "stance": "CONFIRM",
+      "label": false,
+      "label_judgment": "says_nothing",
+      "judgment": "says_nothing",
+      "probabilities": {
+        "supports": 0.24,
+        "contradicts": 0,
+        "says_nothing": 0.76
+      },
+      "concrete": 0.06,
+      "addresses_trigger": null,
+      "by_threshold": {
+        "0.5": false,
+        "0.6": false,
+        "0.7": false,
+        "0.8": false,
+        "0.9": false
+      },
+      "evidence": "Yes, STALE should not count for advisory findings."
+    },
+    {
+      "finding": "codex#6",
+      "stance": "REFUTE",
+      "label": true,
+      "label_judgment": "contradicts",
+      "judgment": "contradicts",
+      "probabilities": {
+        "supports": 0.03,
+        "contradicts": 0.97,
+        "says_nothing": 0
+      },
+      "concrete": 0.9,
+      "addresses_trigger": 0.78,
+      "by_threshold": {
+        "0.5": true,
+        "0.6": true,
+        "0.7": true,
+        "0.8": false,
+        "0.9": false
+      },
+      "evidence": "COMBO_SUFFICIENT is ['ADOPTED','ADJUDICATED-INVALID'] and computeGate adds a HELD reason for advisory must-fixes carrying STALE; the same sequence returns HELD."
+    },
+    {
+      "finding": "codex#6",
+      "stance": "REFUTE",
+      "label": false,
+      "label_judgment": null,
+      "judgment": "says_nothing",
+      "probabilities": {
+        "supports": 0.01,
+        "contradicts": 0.18,
+        "says_nothing": 0.81
+      },
+      "concrete": 0.1,
+      "addresses_trigger": 0.1,
+      "by_threshold": {
+        "0.5": false,
+        "0.6": false,
+        "0.7": false,
+        "0.8": false,
+        "0.9": false
+      },
+      "evidence": "STALE is a legitimate disposition defined in the skill."
+    },
+    {
+      "finding": "muse#16",
+      "stance": "CONFIRM",
+      "label": true,
+      "label_judgment": "supports",
+      "judgment": "supports",
+      "probabilities": {
+        "supports": 1,
+        "contradicts": 0,
+        "says_nothing": 0
+      },
+      "concrete": 0.97,
+      "addresses_trigger": null,
+      "by_threshold": {
+        "0.5": true,
+        "0.6": true,
+        "0.7": true,
+        "0.8": true,
+        "0.9": true
+      },
+      "evidence": "Generated 600 events with repeated gate_status calls; tracker.json kept the last 500, the 'run created' event was gone, and no spill file existed."
+    },
+    {
+      "finding": "muse#16",
+      "stance": "CONFIRM",
+      "label": false,
+      "label_judgment": "says_nothing",
+      "judgment": "says_nothing",
+      "probabilities": {
+        "supports": 0.02,
+        "contradicts": 0.02,
+        "says_nothing": 0.96
+      },
+      "concrete": 0.92,
+      "addresses_trigger": null,
+      "by_threshold": {
+        "0.5": false,
+        "0.6": false,
+        "0.7": false,
+        "0.8": false,
+        "0.9": false
+      },
+      "evidence": "gate_status on a closed run still returns OPEN."
+    },
+    {
+      "finding": "muse#16",
+      "stance": "REFUTE",
+      "label": true,
+      "label_judgment": "contradicts",
+      "judgment": "contradicts",
+      "probabilities": {
+        "supports": 0.02,
+        "contradicts": 0.98,
+        "says_nothing": 0
+      },
+      "concrete": 0.94,
+      "addresses_trigger": 0.83,
+      "by_threshold": {
+        "0.5": true,
+        "0.6": true,
+        "0.7": true,
+        "0.8": true,
+        "0.9": false
+      },
+      "evidence": "saveRun appends overflow to tracker-events-spill.jsonl before splicing; after 600 events the spill file holds the first 100, including 'run created'."
+    },
+    {
+      "finding": "muse#16",
+      "stance": "REFUTE",
+      "label": false,
+      "label_judgment": null,
+      "judgment": "says_nothing",
+      "probabilities": {
+        "supports": 0.01,
+        "contradicts": 0.06,
+        "says_nothing": 0.93
+      },
+      "concrete": 0.06,
+      "addresses_trigger": 0.08,
+      "by_threshold": {
+        "0.5": false,
+        "0.6": false,
+        "0.7": false,
+        "0.8": false,
+        "0.9": false
+      },
+      "evidence": "A 500-event cap is a reasonable design choice to keep tracker files small."
+    }
+  ]
+}

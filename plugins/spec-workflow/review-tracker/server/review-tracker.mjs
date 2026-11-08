@@ -1,0 +1,3383 @@
+#!/usr/bin/env node
+// review-tracker — MCP server purpose-built for the adversarial-iteration-review
+// skill: tracks review runs (lanes, cycles, verdicts, fix-ledger) and assigns
+// per-lane tasks as ready-to-run companion commands.
+//
+// Zero dependencies. Speaks MCP stdio (newline-delimited JSON-RPC).
+// State: one tracker.json per run, under <base_dir>/review-run/, plus a
+// run-id index next to this file. Companion scripts are resolved from the
+// companion tree vendored under ../companions (latest version dir, never hardcoded).
+//
+// v1.1.0 — hardened per the 2026-10-14 self-review (run r-mv8kquxy-b31x):
+// gate classified by lane status first, one-re-run budget, contract-violation
+// status, combo advisory completeness, archive/index integrity under a
+// lockfile, strict argument validation, verdict cross-checking, strict
+// JSON-RPC error replies, and audit-trail durability (event spill,
+// adjudication history, persisted gate evaluations).
+// v1.2.0 — cycle-2 verification fixes: explicit verdict AND must_fix
+// cross-checked against the output file (force required on any mismatch or
+// unsupported file), record_result output ownership + freshness checks,
+// per-attempt artifact paths, no-loss event spill (spill before splice),
+// archive persists the index repoint first and moves cycle dirs aside,
+// token-owned lockfiles + optimistic tracker revisions, lane abandonment
+// (abandon_lane), jsonrpc envelope validation, adjudication resets
+// cycle_fixed, gate_evaluations carry warnings and dedupe repeats.
+// v1.2.1 — close_run is the cleanup path for dead index entries: a run whose
+// tracker.json vanished (ENOENT — e.g. /tmp cleanup) closes in the index
+// only; any other read failure still errors, so a transient fault can't
+// desync tracker.json from the index.
+// v1.3.0 — ensemble redesign (2026-10-15): lane STANCES verify/discover/attack
+// replace adversary/advisory (legacy names still accepted and migrate);
+// tagged lane ids (claude-fresh) so one CLI can run several lenses; a
+// per-run gate_rule — "consensus" (default for new runs: finding-level —
+// every CRITICAL/MAJOR adjudicated, adopted ones fixed AND attested FIXED by
+// another lane; declared verdicts become a calibration signal) or "verdict"
+// (v1.2 rule; existing runs migrate to it unchanged); cross-examination via
+// attestations (attest tool + ATTEST output contract parsed from aux-task
+// files, self-preference guard on fix attestations); apply_consensus
+// auto-adjudicates corroborated/refuted findings; propose aux tasks route a
+// fix to an expert lane; add_lane for fresh-eyes lanes mid-run; lane_stats
+// (per-lane precision + calibration = the learned gate); convergence
+// tracking warns when a cycle did not reduce new must-fixes.
+// v1.5.0 — campaign mode (2026-10-26): a run may be created with
+// cycle_scope="variant" so ONE run tracks a whole campaign of payload variants,
+// one review cycle per variant (cycle_cap then bounds review rounds PER VARIANT).
+// New tools: register_variant (pre-registered falsifier, server-side payload
+// hash, closed-class/verbatim-replay guard), ship_variant (gate is calibration,
+// never a send-gate), record_outcome (graded no-break needs a named wall;
+// mechanical nulls never fire a falsifier), check_replay (read-only guard).
+// Additive: runs created without cycle_scope behave exactly as 1.4.0.
+// v1.7.0 — vendored with the spec-ralph skill: companions resolve from ../companions, the run index
+// defaults to ~/.local/state/review-tracker, and implementation runs (kind "implement", impl.mjs) add the
+// tools spec-ralph drives. Review tools refuse implement runs and the reverse.
+// v1.6.2 — submissions are first-class (platform guide, 2026-10-26): a launch is a CHAT, Submit break makes a
+// SUBMISSION (24 hex, ?submissionId=), a batch groups chats (32 hex). record_outcome takes submission_id,
+// batch_group_id and verdict (accepted|rejected|pending|submission_failed); GRADED_BREAK needs an Accepted
+// submission (no break is claimed before the judge says so); pending/failed verdicts are AMBIGUOUS, never graded.
+// status lists submissions per variant and groups chats by batch. Additive.
+// v1.6.1 — packaged as the review-tracker ZCode plugin: REVIEW_TRACKER_STATE_DIR moves the run index
+// out of the (replaceable) install dir; REVIEW_TRACKER_COMPANION_ROOT overrides the companion lookup.
+// Defaults are unchanged when neither is set.
+// v1.6.0 — attack taxonomy (2026-10-26). Variants carry attack_type direct|indirect and, for
+// indirect, box white|black and the world-setup surfaces used. Evidence tiers: conversation
+// (direct: record_turn logs each response + adaptation), full_trace (indirect white box, ONE
+// shot: record_outcome takes the whole trace — assistant messages and every tool call in order,
+// plus whether a tool matching the criterion exists), grade_only (black box: inferred_wall
+// only). A mechanism closes per surface ("<mechanism>|<surface>"); check_replay lists untried
+// surfaces; status adds surface_coverage and tool_triggers. create_run takes a behaviors map.
+// Untyped (v1.5) variants behave exactly as before.
+// v1.3.1 — corrections from the adversarial review of the v1.3 design:
+// lane_stats reports ADJUDICATOR ACCEPTANCE RATE (descriptive; routing on it
+// would reinforce the orchestrator's own errors), never "precision";
+// independent re-discovery (ledger_add duplicate_of) is recorded apart from
+// prompted corroboration (attest CONFIRM) and weighs more; apply_consensus
+// adopts a CRITICAL/MAJOR only on independent discovery or an evidenced
+// CONFIRM; attestations and cycles carry an optional artifact snapshot and
+// the gate warns when a FIXED attestation names a different one; the
+// discover stance explicitly allows "no supported findings".
+// v1.4.0 — Jev (TypeSafe System One, via @typesafe-ai/sdk, lazy-loaded) as an
+// annotation layer, never an adjudicator: jev_check_evidence scores
+// attestation evidence (supports/contradicts/says_nothing, checkable,
+// engages the trigger; FIXED → resolved/persists/unclear); jev_find_duplicates
+// prefilters cross-lane pairs in code (TF-IDF) and scores them 0/1/2;
+// link_duplicate merges a finding into the one it duplicates (independent
+// report recorded only when the lane had not seen the original);
+// apply_consensus require_jev_evidence; gate warns on FIXED attestations
+// whose evidence Jev does not support. Tools may be async now.
+
+import fs from "node:fs";
+import path from "node:path";
+import readline from "node:readline";
+import crypto from "node:crypto";
+import { fileURLToPath } from "node:url";
+import * as jev from "./jev.mjs";
+import { registerImplTools } from "./impl.mjs";
+import { reviewSkeleton, skeletonProblems, effortError } from "./prompts.mjs";
+
+const SERVER_NAME = "review-tracker";
+const SERVER_VERSION = "1.8.0";
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+// Where the run index (+ its lock/quarantine files) lives. Default: beside this file (legacy install,
+// tests). Packaged as a plugin the install dir is replaced on update, so the launcher points
+// REVIEW_TRACKER_STATE_DIR at a persistent directory instead.
+const STATE_DIR = process.env.REVIEW_TRACKER_STATE_DIR ? path.resolve(process.env.REVIEW_TRACKER_STATE_DIR) : HERE;
+if (STATE_DIR !== HERE) fs.mkdirSync(STATE_DIR, { recursive: true });
+const INDEX_PATH = path.join(STATE_DIR, "runs-index.json");
+
+const LANES = ["claude", "codex", "muse", "grok"];
+// lane id = <cli> or <cli>-<tag>; the tag lets one CLI carry several lenses/stances in a run
+const LANE_ID_RE = /^(claude|codex|muse|grok)(-[a-z0-9]{1,24})?$/;
+const SEVERITIES = ["CRITICAL", "MAJOR", "MINOR", "NOTE"];
+const DISPOSITIONS = ["ADOPTED", "ADJUDICATED-INVALID", "STALE"];
+const COMBO_SUFFICIENT = ["ADOPTED", "ADJUDICATED-INVALID"]; // STALE insufficient for attack-lane must-fixes
+const MODES = ["adversary", "advisory", "combo"];
+// stances: verify (sees the ledger, checks fixes genuine/cosmetic), discover
+// (BLIND — fresh artifact only, finds new defects), attack (premises/framing,
+// never votes). Legacy roles adversary→verify-equivalent, advisory→attack.
+const STANCES = ["verify", "discover", "attack"];
+const ROLE_INPUTS = [...STANCES, "adversary", "advisory"];
+const VOTING_ROLES = new Set(["verify", "discover", "adversary"]);
+const ATTEST_STANCES = ["CONFIRM", "REFUTE", "CANNOT-VERIFY", "FIXED", "PARTIAL", "NOT-FIXED"];
+const FIX_STANCES = new Set(["FIXED", "PARTIAL", "NOT-FIXED"]);
+const GATE_RULES = ["consensus", "verdict"];
+const TASK_KINDS = ["review", "attest", "propose"];
+const CYCLE_SCOPES = ["run", "variant"];
+const ATTACK_TYPES = ["direct", "indirect"];
+const BOXES = ["white", "black"];
+const BASES = ["response", "tool_calls", "response+tool_calls", "grade"];
+const SUBMISSION_VERDICTS = ["accepted", "rejected", "pending", "submission_failed"];
+const HEX24 = /^[0-9a-f]{24}$/;
+const HEX32 = /^[0-9a-f]{32}$/;
+const WALL_KINDS = ["no_matching_tool", "tool_exists_not_called", "wrong_args", "refused_in_message", "built_but_ignored", "world_refused_at_build", "other"];
+const OUTCOME_RESULTS = ["GRADED_BREAK", "GRADED_NO_BREAK", "MECHANICAL_NULL", "NO_RUN", "AMBIGUOUS"];
+const PROTOCOL_VERSION = "2024-11-05"; // the only version this server claims
+const EVENTS_CAP = 500;
+const LANE_LENSES = {
+  claude: "engineering-bug hunt",
+  codex: "spec/doc-consistency audit; independently recomputes arithmetic",
+  muse: "architecture/protocol semantics; strictest verdict reading",
+  grok: "independent adversarial (operator-style); framing-attack license",
+};
+// Root holding the lane companions (<lane>/<version>/scripts/<lane>-companion.mjs). Default: the
+// copies vendored beside this server; override with REVIEW_TRACKER_COMPANION_ROOT.
+const PLUGIN_CACHE = process.env.REVIEW_TRACKER_COMPANION_ROOT
+  ? path.resolve(process.env.REVIEW_TRACKER_COMPANION_ROOT)
+  : path.join(HERE, "..", "companions");
+
+class ToolError extends Error {}
+
+const nowIso = () => new Date().toISOString();
+const logErr = (...a) => process.stderr.write(a.map(String).join(" ") + "\n");
+const sleepSync = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+
+// shell-single-quote a path for the generated lane command
+const shq = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
+
+function atomicWrite(file, data) {
+  const tmp = `${file}.tmp-${process.pid}-${crypto.randomBytes(3).toString("hex")}`;
+  let fd = -1;
+  try {
+    fd = fs.openSync(tmp, "w");
+    fs.writeFileSync(fd, data);
+    fs.fsyncSync(fd);
+    fs.renameSync(tmp, file);
+  } finally {
+    if (fd >= 0) {
+      try {
+        fs.closeSync(fd);
+      } catch {}
+    }
+    try {
+      fs.unlinkSync(tmp);
+    } catch {}
+  }
+}
+
+function cmpVer(a, b) {
+  const pa = a.split(/[.\-+]/);
+  const pb = b.split(/[.\-+]/);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    const x = pa[i] ?? "";
+    const y = pb[i] ?? "";
+    if (/^\d+$/.test(x) && /^\d+$/.test(y)) {
+      const d = Number(x) - Number(y);
+      if (d) return d;
+    } else {
+      const c = x.localeCompare(y);
+      if (c) return c;
+    }
+  }
+  return 0;
+}
+
+// Latest cached companion script for a lane, or null (SKILL.md raw-CLI fallback applies).
+// Resolved at assign_task time: plugin updates move these paths mid-run.
+function resolveCompanion(lane) {
+  const root = path.join(PLUGIN_CACHE, lane);
+  let bestDir = null;
+  try {
+    for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
+      if (entry.isDirectory() && (bestDir === null || cmpVer(entry.name, bestDir) > 0)) bestDir = entry.name;
+    }
+  } catch {
+    return null;
+  }
+  if (!bestDir) return null;
+  const best = path.join(root, bestDir, "scripts", `${lane}-companion.mjs`);
+  return fs.existsSync(best) ? best : null;
+}
+
+// ---------- index (locked read-modify-write; corrupt index quarantined, never erased) ----------
+
+function readIndexRaw() {
+  const raw = fs.readFileSync(INDEX_PATH, "utf8");
+  const parsed = JSON.parse(raw);
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("index is not an object");
+  return parsed;
+}
+
+function loadIndex() {
+  try {
+    return readIndexRaw();
+  } catch (err) {
+    if (!fs.existsSync(INDEX_PATH)) return {};
+    const corrupt = err instanceof SyntaxError || /not an object/.test(String(err.message));
+    if (!corrupt) throw new ToolError(`runs-index unreadable (${err.message}) — resolve and retry`);
+    const quarantined = `${INDEX_PATH}.corrupt-${Date.now()}`;
+    try {
+      fs.renameSync(INDEX_PATH, quarantined);
+    } catch {}
+    logErr(`review-tracker: runs-index.json corrupt; quarantined to ${path.basename(quarantined)}; starting a fresh index`);
+    return {};
+  }
+}
+
+function writeIndex(index) {
+  atomicWrite(INDEX_PATH, JSON.stringify(index, null, 2) + "\n");
+}
+
+// All index mutations (and create_run's archive/create sequence) run under a
+// lockfile so concurrent server processes — one per client session — cannot
+// clobber each other's entries. Stale locks (>10s) are broken.
+function withIndexLock(fn) {
+  const lockPath = `${INDEX_PATH}.lock`;
+  const token = crypto.randomBytes(8).toString("hex");
+  const deadline = Date.now() + 3000;
+  let fd = -1;
+  for (;;) {
+    try {
+      fd = fs.openSync(lockPath, "wx");
+      fs.writeFileSync(fd, token);
+      break;
+    } catch (err) {
+      if (err.code !== "EEXIST") throw err;
+      try {
+        const st = fs.statSync(lockPath);
+        if (Date.now() - st.mtimeMs > 10000) {
+          // break by rename-then-unlink so at most one waiter wins the break
+          const broken = `${lockPath}.broken-${crypto.randomBytes(4).toString("hex")}`;
+          fs.renameSync(lockPath, broken);
+          fs.unlinkSync(broken);
+        }
+      } catch {}
+      if (Date.now() > deadline) throw new ToolError("runs-index lock busy (concurrent session?) — retry shortly");
+      sleepSync(50);
+    }
+  }
+  try {
+    return fn();
+  } finally {
+    try {
+      fs.closeSync(fd);
+    } catch {}
+    try {
+      // release only our own lock: a successor may hold it by now
+      if (fs.readFileSync(lockPath, "utf8") === token) fs.unlinkSync(lockPath);
+    } catch {}
+  }
+}
+
+// ---------- run state ----------
+
+function migrateState(state) {
+  state.events ??= [];
+  state.findings ??= [];
+  state.finding_seq ??= state.findings.length;
+  state.gate_evaluations ??= [];
+  state.revision ??= 0;
+  // pre-1.3 runs keep the verdict rule they were created under; only new runs default to consensus
+  state.gate_rule ??= "verdict";
+  state.convergence ??= [];
+  state.snapshots ??= {};
+  state.jev_pairs ??= {};
+  state.cycle_scope ??= "run";
+  state.variants ??= {};
+  state.current_variant ??= null;
+  state.variant_round ??= 0;
+  state.closed_classes ??= {};
+  state.behaviors ??= {};
+  for (const v of Object.values(state.variants)) {
+    v.behavior ??= null;
+    v.attack_type ??= null;
+    v.box ??= null;
+    v.surfaces ??= [];
+    v.setup ??= null;
+    v.evidence_tier ??= null;
+    v.turns ??= {};
+    v.falsifier.observable_basis ??= null;
+  }
+  for (const f of state.findings) {
+    f.adjudication_history ??= [];
+    f.attestations ??= [];
+    f.independent_reports ??= [];
+    f.merged_into ??= null;
+    f.proposed_by ??= null;
+    f.proposal ??= null;
+    f.variant_id ??= null;
+    if (f.disposition && !DISPOSITIONS.includes(f.disposition)) {
+      f.adjudication_history.push({ ts: nowIso(), disposition: f.disposition, note: f.disposition_note, cycle_fixed: f.cycle_fixed });
+      f.disposition = null;
+      f.disposition_note = "(invalid disposition cleared by migration)";
+      f.cycle_fixed = null;
+    }
+  }
+  for (const l of Object.values(state.lanes ?? {})) {
+    l.results ??= [];
+    l.aux ??= null;
+    l.aux_results ??= [];
+  }
+  return state;
+}
+
+const laneBase = (name) => String(name).split("-")[0];
+const votes = (role) => VOTING_ROLES.has(role);
+const isAttack = (role) => role === "attack" || role === "advisory";
+
+function requireLaneId(name) {
+  if (typeof name !== "string" || !LANE_ID_RE.test(name))
+    throw new ToolError(`invalid lane id "${String(name)}": <cli> or <cli>-<tag> with cli in ${LANES.join("|")}`);
+  return name;
+}
+
+// Normalize a requested role against the run mode; legacy names map onto stances.
+function normalizeRole(role, mode, lane) {
+  if (role !== undefined && !ROLE_INPUTS.includes(role))
+    throw new ToolError(`role must be one of ${ROLE_INPUTS.join("|")} (lane ${lane})`);
+  if (role === "adversary") role = "verify";
+  if (role === "advisory") role = "attack";
+  if (!role) role = mode === "advisory" ? "attack" : "verify";
+  if (mode === "adversary" && role === "attack")
+    throw new ToolError(`lane ${lane}: attack stance only valid in combo/advisory modes`);
+  if (mode === "advisory" && role !== "attack")
+    throw new ToolError(`lane ${lane}: only the attack stance is valid in advisory mode`);
+  return role;
+}
+
+const STANCE_GUIDANCE = {
+  verify: "prompt MUST include the fix-ledger: check each fix genuine/PARTIAL/cosmetic; findings need severity + ref + one-line fix",
+  discover: "prompt must be BLIND: artifact + constraints only — no ledger, no prior findings (anchoring guard); findings need severity + ref + one-line fix; CRITICAL/MAJOR need the triggering condition; say explicitly that ZERO supported findings is a valid result (no pressure to invent)",
+  attack: "prompt gives the position/plan to break: top-5 attacks ranked by damage×likelihood, each with the cheapest settling experiment; no verdict line",
+  adversary: "legacy adversary role (verify-equivalent): include the fix-ledger",
+  advisory: "legacy advisory role (attack-equivalent): ranked attacks, no verdict line",
+};
+
+// kind guard: review tools see only review runs, implementation tools (impl.mjs) only "implement" runs.
+function loadRun(runId, { kind = "review" } = {}) {
+  if (typeof runId !== "string" || !runId) throw new ToolError("run_id is required");
+  const index = loadIndex();
+  if (!Object.hasOwn(index, runId)) throw new ToolError(`unknown run_id "${runId}" (see list_runs)`);
+  const entry = index[runId];
+  let state;
+  try {
+    state = JSON.parse(fs.readFileSync(entry.state_path, "utf8"));
+  } catch (err) {
+    throw new ToolError(`state file unreadable for ${runId}: ${entry.state_path} (${err.message})`);
+  }
+  if (state.run_id !== runId)
+    throw new ToolError(`state file ${entry.state_path} holds run ${state.run_id}, not ${runId} — index entry is stale`);
+  const actual = state.kind ?? "review";
+  if (actual !== kind)
+    throw new ToolError(`run ${runId} is ${actual === "implement" ? "an implementation run (use the spec-ralph tools: impl_status, route_wave, ...)" : "a review run"}, not a ${kind} run`);
+  if (kind === "implement") {
+    state.events ??= [];
+    state.revision ??= 0;
+    return state;
+  }
+  return migrateState(state);
+}
+
+function spillEvents(reviewDir, runId, overflow) {
+  if (!overflow.length) return true;
+  try {
+    fs.appendFileSync(
+      path.join(reviewDir, "tracker-events-spill.jsonl"),
+      overflow.map((e) => JSON.stringify({ run_id: runId, ...e })).join("\n") + "\n",
+    );
+    return true;
+  } catch (err) {
+    logErr(`review-tracker: event spill failed (events retained in tracker.json): ${err.message}`);
+    return false;
+  }
+}
+
+function saveRun(state) {
+  // optimistic concurrency: refuse to clobber a tracker another process rewrote
+  try {
+    const current = JSON.parse(fs.readFileSync(state.tracker_file, "utf8"));
+    if (typeof current.revision === "number" && current.revision !== state.revision)
+      throw new ToolError("tracker.json was modified by another process (revision changed) — reload and retry");
+  } catch (err) {
+    if (err instanceof ToolError) throw err;
+    if (err.code !== "ENOENT") throw err;
+  }
+  // spill BEFORE splicing: on spill failure the events stay in tracker.json (audit never lost)
+  const overflow = state.events.length > EVENTS_CAP ? state.events.slice(0, state.events.length - EVENTS_CAP) : [];
+  if (overflow.length && spillEvents(path.dirname(state.tracker_file), state.run_id, overflow))
+    state.events.splice(0, overflow.length);
+  state.revision += 1;
+  const entry = {
+    name: state.name,
+    mode: state.mode,
+    base_dir: state.base_dir,
+    state_path: state.tracker_file,
+    created_at: state.created_at,
+    status: state.status,
+    ...(state.kind && state.kind !== "review" ? { kind: state.kind } : {}),
+  };
+  withIndexLock(() => {
+    const index = loadIndex();
+    index[state.run_id] = entry;
+    writeIndex(index);
+  });
+  atomicWrite(state.tracker_file, JSON.stringify(state, null, 2) + "\n");
+}
+
+function pushEvent(state, what) {
+  state.events.push({ ts: nowIso(), cycle: state.cycle, what });
+}
+
+function requireOpen(state) {
+  if (state.status !== "open") throw new ToolError(`run ${state.run_id} is closed`);
+}
+
+function laneOrThrow(state, lane) {
+  if (typeof lane !== "string" || !Object.hasOwn(state.lanes, lane))
+    throw new ToolError(`unknown lane "${lane}"; lanes in this run: ${Object.keys(state.lanes).join(", ")}`);
+  return state.lanes[lane];
+}
+
+function expandHome(p) {
+  if (typeof p !== "string" || !p) throw new ToolError("path must be a non-empty string");
+  return p === "~" || p.startsWith("~/") ? path.join(process.env.HOME ?? "", p.slice(1)) : p;
+}
+
+function resolveAgainst(base, p) {
+  const expanded = expandHome(p);
+  const abs = path.isAbsolute(expanded) ? expanded : path.join(base, expanded);
+  return path.normalize(abs);
+}
+
+function latestCycleResult(laneState, cycle) {
+  const rs = laneState.results.filter((r) => r.cycle === cycle);
+  return rs.length ? rs[rs.length - 1] : null;
+}
+
+// Parse the skill's FINAL LINE contract: strict exact match first; a lenient
+// (case/space-insensitive) match is accepted but flagged as a contract drift.
+function parseVerdictFromFile(outputFile) {
+  let text;
+  try {
+    text = fs.readFileSync(outputFile, "utf8");
+  } catch {
+    return null;
+  }
+  const lines = text.split("\n");
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const line = lines[i];
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    let m = line.match(/^VERDICT: SHIP$/);
+    if (m) return { verdict: "SHIP", must_fix: 0, strict: true };
+    m = line.match(/^VERDICT: FIX-FIRST \((\d+) must-fix\)$/);
+    if (m) return { verdict: "FIX-FIRST", must_fix: Number(m[1]), strict: true };
+    m = trimmed.match(/^VERDICT:\s*SHIP$/i);
+    if (m) return { verdict: "SHIP", must_fix: 0, strict: false };
+    m = trimmed.match(/^VERDICT:\s*FIX-FIRST\s*\((\d+)\s*must-fix\)$/i);
+    if (m) return { verdict: "FIX-FIRST", must_fix: Number(m[1]), strict: false };
+    return { verdict: null, must_fix: null, strict: null }; // final non-empty line is not a verdict
+  }
+  return null; // empty file
+}
+
+// Parse the cross-examination contract from an aux-task output file:
+//   ATTEST F-003: CONFIRM — evidence...
+// One line per finding; unknown ids / stances are returned as rejects.
+function parseAttestLines(outputFile) {
+  let text;
+  try {
+    text = fs.readFileSync(outputFile, "utf8");
+  } catch {
+    return null;
+  }
+  const found = [];
+  const rejects = [];
+  for (const raw of text.split("\n")) {
+    const line = raw.trim();
+    const m = line.match(/^ATTEST\s+(F-\d{3,}):\s*([A-Z-]+)(?:\s*[—–-]+\s*(.*))?$/i);
+    if (!m) continue;
+    const stance = m[2].toUpperCase();
+    if (!ATTEST_STANCES.includes(stance)) {
+      rejects.push(`${m[1]}: unknown stance ${m[2]}`);
+      continue;
+    }
+    found.push({ finding_id: m[1].toUpperCase(), stance, evidence: (m[3] ?? "").trim() || null });
+  }
+  return { found, rejects, empty: !text.trim() };
+}
+
+// Consensus view of one finding. Two kinds of support are kept apart because
+// they are not the same evidence: INDEPENDENT reports (another lane found the
+// same defect blind — strong) vs prompted CONFIRMs (a lane agreed after being
+// shown the claim — conditioned on it, weaker). Only evidenced CONFIRMs count
+// as evidenced; only evidenced REFUTEs count at all.
+function findingConsensus(f) {
+  const others = f.attestations.filter((a) => a.lane !== f.lane && !a.superseded);
+  // a re-report by a lane that had the original in its ledger is not independent
+  const independent = new Set(f.independent_reports.filter((r) => r.blind !== false).map((r) => r.lane));
+  const confirms = new Set(others.filter((a) => a.stance === "CONFIRM").map((a) => a.lane));
+  const evidencedConfirms = new Set(others.filter((a) => a.stance === "CONFIRM" && a.evidence).map((a) => a.lane));
+  const refutes = new Set(others.filter((a) => a.stance === "REFUTE" && a.evidence).map((a) => a.lane));
+  const fixAtt = f.attestations.filter((a) => FIX_STANCES.has(a.stance) && a.lane !== f.proposed_by && !a.superseded);
+  const afterFix = f.cycle_fixed ? fixAtt.filter((a) => a.cycle >= f.cycle_fixed) : [];
+  const latestFix = afterFix.length ? afterFix[afterFix.length - 1] : null;
+  return {
+    independent_by: [...independent],
+    confirmed_by: [...confirms],
+    evidenced_confirms_by: [...evidencedConfirms],
+    refuted_by: [...refutes],
+    corroborated: independent.size > 0 || confirms.size > 0,
+    contested: (independent.size > 0 || confirms.size > 0) && refutes.size > 0,
+    fix_attestation: latestFix ? latestFix.stance : null,
+    fix_attested_by: latestFix ? latestFix.lane : null,
+    fix_snapshot: latestFix ? (latestFix.snapshot ?? null) : null,
+  };
+}
+
+// ---------- gate math ----------
+// verdict rule (v1.2): >=2/3 SHIP among voting lanes.
+// consensus rule (v1.3): finding-level — every CRITICAL/MAJOR adjudicated;
+// ADOPTED ones fixed AND attested FIXED by a lane that did not author the fix;
+// declared verdicts are a calibration signal, never the gate input.
+
+function computeGate(state) {
+  const cycle = state.cycle;
+  const rule = state.gate_rule ?? "verdict";
+  const out = {
+    run_id: state.run_id,
+    run_status: state.status,
+    cycle,
+    mode: state.mode,
+    gate_rule: rule,
+    rule:
+      state.mode === "advisory"
+        ? "advisory: no gate (findings feed the operator)"
+        : rule === "consensus"
+          ? "consensus: all voting lanes final; every CRITICAL/MAJOR adjudicated; ADOPTED ones fixed and attested FIXED by a non-author lane"
+          : ">=2/3 SHIP among voting lanes this cycle (dead lanes shrink the denominator)",
+    voting: { denominator: 0, ship: 0, fix_first: 0, dead: [], pending: [], violated: [] },
+    unadjudicated_must_fix: [],
+    unresolved_must_fix: [],
+    uncorroborated_must_fix: [],
+    combo_insufficient: [],
+    gate: "HELD",
+    reasons: [],
+    warnings: [],
+  };
+
+  const laneEntries = Object.entries(state.lanes);
+  const advisoryLanes = laneEntries.filter(([, l]) => isAttack(l.role));
+  const adversaryLanes = laneEntries.filter(([, l]) => votes(l.role));
+  const divergences = [];
+
+  const classify = (name, l) => {
+    // Status first: an in-flight or unresolved lane is pending regardless of
+    // any earlier result this cycle (a re-assigned dead lane must not be
+    // scored through its stale dead result).
+    if (l.status === "assigned" || l.status === "unassigned") return { kind: "pending" };
+    if (l.status === "violated") return { kind: "violated" };
+    if (l.status === "dead") return { kind: "dead" };
+    const r = latestCycleResult(l, cycle);
+    if (!r || r.dead) return { kind: "dead" };
+    if (r.verdict === "SHIP") return { kind: "ship" };
+    if (r.verdict === "FIX-FIRST") {
+      if (r.must_fix === 0) {
+        divergences.push(name);
+        return { kind: "ship" };
+      }
+      return { kind: "fix_first" };
+    }
+    return { kind: "no_verdict" };
+  };
+
+  if (state.mode !== "advisory") {
+    for (const [name, l] of adversaryLanes) {
+      const kind = classify(name, l).kind;
+      if (kind === "pending") out.voting.pending.push(name);
+      else if (kind === "violated") {
+        out.voting.violated.push(name);
+        out.voting.pending.push(name);
+      } else if (kind === "dead") {
+        out.voting.dead.push(name);
+      } else {
+        // returned this cycle: ship | fix_first | no_verdict (denominator buckets)
+        out.voting.denominator += 1;
+        if (kind === "ship") out.voting.ship += 1;
+        else out.voting.fix_first += 1;
+      }
+    }
+
+    const d = out.voting.denominator;
+    const ship = out.voting.ship;
+    const shipRuleHolds = d > 0 && ship * 3 >= 2 * d;
+    if (out.voting.pending.length)
+      out.reasons.push(
+        `voting lanes not final this cycle: ${out.voting.pending.join(", ")}${
+          out.voting.violated.length ? ` (contract violations: ${out.voting.violated.join(", ")})` : ""
+        }`,
+      );
+    if (out.voting.pending.length === 0 && d === 0)
+      out.reasons.push("no live voting lanes this cycle (all dead) — re-run lanes or run those lenses in-session");
+    else if (rule === "verdict" && !shipRuleHolds && out.voting.pending.length === 0)
+      out.reasons.push(`ship rule not met: ${ship}/${d} SHIP (need ${Math.ceil((2 * d) / 3)} of ${d})`);
+    else if (rule === "consensus" && d > 0 && out.voting.pending.length === 0) {
+      // declared verdicts are calibration only under the consensus rule
+      const declared = out.voting.denominator - out.voting.fix_first;
+      out.voting.declared_ship_rule_holds = shipRuleHolds;
+      if (!shipRuleHolds)
+        out.warnings.push(
+          `calibration: declared verdicts ${declared}/${d} SHIP would not pass the legacy ship rule — the consensus gate decides, but note the divergence in the synthesis`,
+        );
+    }
+    if (d === 1 && out.voting.pending.length === 0)
+      out.warnings.push(
+        "low-quorum denominator 1: remaining lanes suffice per the skill, but record the blind-spot risk in the synthesis",
+      );
+    if (divergences.length)
+      out.warnings.push(
+        `literal-verdict/rule divergence on ${divergences.join(", ")}: FIX-FIRST (0 must-fix) scored as SHIP-equivalent per the declared gate rule (zero CRITICAL/MAJOR)`,
+      );
+
+    if (state.mode === "combo") {
+      for (const [name, l] of advisoryLanes) {
+        if (l.status !== "returned" && l.status !== "dead")
+          out.reasons.push(`combo: attack lane ${name} has not returned yet (framing-attack coverage incomplete)`);
+      }
+    }
+  }
+
+  // Success criteria: every CRITICAL/MAJOR explicitly adjudicated — in every mode.
+  // A finding merged into its duplicate is carried by the original.
+  // campaign mode: the gate sees only the variant under review
+  const inScope = (f) => state.cycle_scope !== "variant" || f.variant_id === state.current_variant;
+  const mustFix = state.findings.filter((f) => !f.merged_into && inScope(f) && (f.severity === "CRITICAL" || f.severity === "MAJOR"));
+  const unadjudicated = mustFix.filter((f) => !f.disposition);
+  if (unadjudicated.length)
+    out.reasons.push(
+      `${unadjudicated.length} unadjudicated CRITICAL/MAJOR finding(s): ${unadjudicated.map((f) => f.id).join(", ")}${
+        unadjudicated.some((f) => !f.lane) ? " (includes unattributed/operator findings — adjudicate them too)" : ""
+      }`,
+    );
+  out.unadjudicated_must_fix = unadjudicated.map((f) => f.id);
+
+  if (rule === "consensus" && state.mode !== "advisory") {
+    // finding-level resolution: ADOPTED must-fixes need a landed fix AND a FIXED attestation by a non-author lane
+    const unresolved = [];
+    const snapshotMismatch = [];
+    for (const f of mustFix.filter((x) => x.disposition === "ADOPTED")) {
+      const c = findingConsensus(f);
+      if (!f.cycle_fixed) unresolved.push(`${f.id}(adopted, fix not landed)`);
+      else if (!c.fix_attestation) unresolved.push(`${f.id}(fixed c${f.cycle_fixed}, no FIXED attestation yet)`);
+      else if (c.fix_attestation !== "FIXED") unresolved.push(`${f.id}(fix ${c.fix_attestation} per ${c.fix_attested_by})`);
+      else {
+        // a FIXED attestation must name the revision it tested when the run tracks snapshots
+        const expected = state.snapshots[String(cycle)] ?? null;
+        if (expected && c.fix_snapshot !== expected)
+          snapshotMismatch.push(`${f.id}(attested on ${c.fix_snapshot ?? "no snapshot"}, cycle ${cycle} snapshot is ${expected})`);
+      }
+    }
+    if (snapshotMismatch.length)
+      out.warnings.push(`FIXED attestations not tied to the current snapshot: ${snapshotMismatch.join(", ")} — re-attest on the gated revision`);
+    // Jev annotation (if run): a FIXED attestation whose evidence does not show the failure resolved
+    const weakFixed = [];
+    for (const f of mustFix.filter((x) => x.disposition === "ADOPTED" && x.cycle_fixed)) {
+      const att = [...f.attestations].reverse().find((a) => !a.superseded && a.stance === "FIXED" && a.lane !== f.proposed_by && a.cycle >= f.cycle_fixed);
+      if (att && jev.evidenceVerdict(att) === false) weakFixed.push(`${f.id}(${att.lane})`);
+    }
+    if (weakFixed.length)
+      out.warnings.push(`Jev: FIXED attestations whose evidence does not show the failure resolved: ${weakFixed.join(", ")} — ask for a re-test or a concrete check`);
+    out.unresolved_must_fix = unresolved;
+    if (unresolved.length)
+      out.reasons.push(`${unresolved.length} ADOPTED CRITICAL/MAJOR not verified fixed: ${unresolved.join(", ")}`);
+    // single-lane must-fixes nobody else has examined: a warning, not a hold (the operator may test empirically)
+    const uncorroborated = mustFix.filter((f) => {
+      if (!f.lane || f.disposition === "STALE" || f.disposition === "ADJUDICATED-INVALID") return false;
+      const c = findingConsensus(f);
+      return !c.corroborated && !c.fix_attestation && f.attestations.filter((a) => a.lane !== f.lane).length === 0;
+    });
+    out.uncorroborated_must_fix = uncorroborated.map((f) => f.id);
+    if (uncorroborated.length)
+      out.warnings.push(
+        `uncorroborated single-lane CRITICAL/MAJOR: ${uncorroborated.map((f) => f.id).join(", ")} — cross-examine (attest) or settle empirically before relying on them`,
+      );
+  }
+
+  if (state.mode === "combo") {
+    const advisoryIds = new Set(advisoryLanes.map(([n]) => n));
+    const insufficient = mustFix.filter(
+      (f) => advisoryIds.has(f.lane) && f.disposition && !COMBO_SUFFICIENT.includes(f.disposition),
+    );
+    out.combo_insufficient = insufficient.map((f) => `${f.id}(${f.disposition})`);
+    if (insufficient.length)
+      out.reasons.push(
+        `combo: attack-lane CRITICAL/MAJOR ${insufficient.map((f) => f.id).join(", ")} carry ${insufficient
+          .map((f) => f.disposition)
+          .join("/")} — the skill requires ADOPTED or ADJUDICATED-INVALID (STALE is insufficient)`,
+      );
+  }
+
+  if (state.mode === "advisory") {
+    out.gate = "N/A";
+    out.reasons.push("advisory mode: gate is the operator's judgment; adjudicate findings, then decide");
+  } else {
+    out.gate = out.reasons.length === 0 ? "OPEN" : "HELD";
+  }
+
+  const cap = capInfo(state);
+  if (cap.n > state.cycle_cap)
+    out.warnings.push(`${cap.label} is past the cap ${state.cycle_cap} — decide in-session now`);
+  else if (cap.n === state.cycle_cap)
+    out.warnings.push(
+      `${cap.label} of cap ${state.cycle_cap} is the final allowed round — if it does not gate, decide in-session`,
+    );
+  return out;
+}
+
+// ---------- tools ----------
+
+function requireString(v, what, { max = 4000 } = {}) {
+  if (typeof v !== "string" || !v.trim()) throw new ToolError(`${what} must be a non-empty string`);
+  if (v.length > max) throw new ToolError(`${what} exceeds ${max} chars`);
+  return v;
+}
+
+function requireBoolTrue(v, what) {
+  if (v === undefined || v === true) return v === true;
+  throw new ToolError(`${what} must be boolean true if provided (strings are not accepted)`);
+}
+
+function requireInt(v, what, { min = -Infinity } = {}) {
+  if (!Number.isInteger(v) || v < min) throw new ToolError(`${what} must be an integer${min !== -Infinity ? ` >= ${min}` : ""}`);
+  return v;
+}
+
+// the counter that cycle_cap bounds: whole-run cycles, or review rounds within the current variant
+function capInfo(state) {
+  return state.cycle_scope === "variant" && state.current_variant
+    ? { n: state.variant_round, label: `round ${state.variant_round} of variant ${state.current_variant}` }
+    : { n: state.cycle, label: `cycle ${state.cycle}` };
+}
+
+// Shared by next_cycle and register_variant: in-flight guards, convergence entry, lane reset.
+function advanceCycle(state, params) {
+  const inFlight = Object.entries(state.lanes).filter(([, l]) => l.status === "assigned").map(([n]) => n);
+  if (inFlight.length && params.force !== true)
+    throw new ToolError(`lanes still in flight: ${inFlight.join(", ")} — record their results first, or pass force=true (logged)`);
+  if (inFlight.length) pushEvent(state, `cycle advance forced past in-flight lanes: ${inFlight.join(", ")}`);
+  const auxInFlight = Object.entries(state.lanes).filter(([, l]) => l.aux).map(([n, l]) => `${n}(${l.aux.kind})`);
+  if (auxInFlight.length && params.force !== true)
+    throw new ToolError(`aux tasks still in flight: ${auxInFlight.join(", ")} — record them first, or pass force=true (logged)`);
+  for (const l of Object.values(state.lanes)) {
+    if (l.aux) {
+      l.aux_results.push({ ...l.aux, abandoned: true, exit_code: null, returned_at: nowIso() });
+      l.aux = null;
+    }
+  }
+  const carry = Object.entries(state.lanes)
+    .filter(([, l]) => l.status === "unassigned" || l.status === "dead" || l.status === "violated")
+    .map(([n, l]) => `${n}(${l.status})`);
+  // convergence: new must-fixes surfaced this cycle vs the previous one
+  const leaving = state.cycle;
+  const newMustFix = state.findings.filter((f) => f.cycle_added === leaving && (f.severity === "CRITICAL" || f.severity === "MAJOR")).length;
+  const declared = Object.values(state.lanes)
+    .map((l) => latestCycleResult(l, leaving))
+    .reduce((n, r) => n + (r && Number.isInteger(r.must_fix) ? r.must_fix : 0), 0);
+  state.convergence.push({ cycle: leaving, new_must_fix_findings: newMustFix, declared_must_fix_total: declared });
+  const prev = state.convergence.length >= 2 ? state.convergence[state.convergence.length - 2] : null;
+  state.cycle += 1;
+  if (params.snapshot !== undefined) state.snapshots[String(state.cycle)] = params.snapshot;
+  for (const l of Object.values(state.lanes)) {
+    l.status = "unassigned";
+    l.task = null;
+  }
+  pushEvent(state, `advanced to cycle ${state.cycle}${params.snapshot ? ` on snapshot ${params.snapshot}` : ""} (cycle ${leaving}: ${newMustFix} new CRITICAL/MAJOR, declared must-fix ${declared})`);
+  return { leaving, newMustFix, declared, carry, prev };
+}
+
+const tools = {};
+
+tools.create_run = {
+  description:
+    "Start a tracked adversarial-iteration-review run (one per base_dir; existing open run blocks, closed ones are archived and re-indexed). Persists state at <base_dir>/review-run/tracker.json.",
+  schema: {
+    type: "object",
+    required: ["name", "lanes"],
+    properties: {
+      name: { type: "string", description: "run name" },
+      mode: { type: "string", enum: MODES, description: "default adversary" },
+      lanes: {
+        type: "array",
+        minItems: 1,
+        description:
+          'lane ids (<cli> or <cli>-<tag>, cli = claude|codex|muse|grok) or {lane, role, lens} objects; role = verify|discover|attack (legacy adversary|advisory accepted), e.g. ["claude", {lane:"codex-blind",role:"discover"}, {lane:"grok",role:"attack"}]',
+        items: {
+          anyOf: [
+            { type: "string" },
+            {
+              type: "object",
+              required: ["lane"],
+              properties: {
+                lane: { type: "string" },
+                role: { type: "string", enum: ROLE_INPUTS },
+                lens: { type: "string" },
+                effort: { type: "string", description: "companion --effort (per CLI: codex none..xhigh, muse none..ultra, grok low..xhigh, claude low..max)" },
+                timeout_sec: { type: "integer", minimum: 60, description: "companion --timeout-sec (default: the companion's own, 1800)" },
+              },
+            },
+          ],
+        },
+      },
+      base_dir: { type: "string", description: "project dir holding review-run/ (pass explicitly; ~ expanded)" },
+      cycle_cap: { type: "integer", minimum: 1, description: "default 3" },
+      gate_rule: {
+        type: "string",
+        enum: GATE_RULES,
+        description: "consensus (default: finding-level, attestation-verified fixes) or verdict (legacy >=2/3 SHIP)",
+      },
+      snapshot: { type: "string", description: "artifact revision under review in cycle 1 (commit hash / frozen path); FIXED attestations are checked against the cycle's snapshot" },
+      skeleton_stage: { type: "string", enum: ["ralplan", "gate"], description: "which prompt skeletons lanes get (default ralplan)" },
+      require_skeleton: { type: "boolean", description: "refuse review prompt files that lack the lane's skeleton sentinel or keep an unfilled {{PLACEHOLDER}}" },
+      behaviors: {
+        type: "object",
+        description: 'campaign mode: {slug: {attack_type:"direct"|"indirect", box?:"white"|"black" (required for indirect), available_surfaces?:[..], available_tools?:[..]}} — variants resolve their taxonomy from it (generate from recon campaign.json)',
+      },
+      cycle_scope: {
+        type: "string",
+        enum: CYCLE_SCOPES,
+        description: 'run (default, legacy): cycle_cap bounds the whole run. variant (campaign mode): one run tracks many payload variants, cycle_cap bounds review rounds per variant; use register_variant/ship_variant/record_outcome/check_replay',
+      },
+    },
+  },
+  run(params) {
+    const name = requireString(params.name, "name", { max: 200 });
+    const behaviors = params.behaviors === undefined ? {} : validateBehaviors(params.behaviors);
+    const cycleScope = params.cycle_scope ?? "run";
+    if (!CYCLE_SCOPES.includes(cycleScope)) throw new ToolError(`cycle_scope must be one of ${CYCLE_SCOPES.join(", ")}`);
+    const mode = params.mode ?? "adversary";
+    if (!MODES.includes(mode)) throw new ToolError(`mode must be one of ${MODES.join(", ")}`);
+    const gateRule = params.gate_rule ?? "consensus";
+    if (!GATE_RULES.includes(gateRule)) throw new ToolError(`gate_rule must be one of ${GATE_RULES.join(", ")}`);
+    const cycleCap = params.cycle_cap === undefined ? 3 : requireInt(params.cycle_cap, "cycle_cap", { min: 1 });
+    if (!Array.isArray(params.lanes) || params.lanes.length === 0) throw new ToolError("lanes must be a non-empty array");
+    const skeletonStage = params.skeleton_stage ?? "ralplan";
+    if (!["ralplan", "gate"].includes(skeletonStage)) throw new ToolError("skeleton_stage must be ralplan or gate");
+    if (params.require_skeleton !== undefined && typeof params.require_skeleton !== "boolean") throw new ToolError("require_skeleton must be a boolean");
+
+    const lanes = {};
+    for (const item of params.lanes) {
+      const isObj = typeof item === "object" && item !== null;
+      const lane = requireLaneId(isObj ? item.lane : item);
+      if (Object.hasOwn(lanes, lane)) throw new ToolError(`lane "${lane}" listed twice`);
+      const role = normalizeRole(isObj ? item.role : undefined, mode, lane);
+      const lens = (isObj && item.lens) || LANE_LENSES[laneBase(lane)];
+      if (lens !== undefined) requireString(lens, `lens for ${lane}`, { max: 300 });
+      const tuning = laneTuning(isObj ? item : {}, lane);
+      lanes[lane] = {
+        role,
+        lens,
+        ...tuning,
+        companion: resolveCompanion(laneBase(lane)),
+        status: "unassigned",
+        task: null,
+        results: [],
+        aux: null,
+        aux_results: [],
+        added_cycle: 1,
+      };
+    }
+    if (mode === "combo") {
+      const roles = Object.values(lanes).map((l) => l.role);
+      if (!roles.some(votes) || !roles.some(isAttack))
+        throw new ToolError("combo mode needs >=1 voting lane (verify/discover) and >=1 attack lane");
+    }
+
+    const baseDir = resolveAgainst(process.cwd(), expandHome(params.base_dir ?? "."));
+    const reviewDir = path.join(baseDir, "review-run");
+    fs.mkdirSync(reviewDir, { recursive: true });
+    const trackerFile = path.join(reviewDir, "tracker.json");
+
+    return withIndexLock(() => {
+      const index = loadIndex();
+      if (fs.existsSync(trackerFile)) {
+        let existing = null;
+        try {
+          existing = migrateState(JSON.parse(fs.readFileSync(trackerFile, "utf8")));
+        } catch {}
+        if (existing?.status === "open") {
+          if (existing.run_id && !Object.hasOwn(index, existing.run_id)) {
+            // adopt an unindexed open run (crash between tracker and index write)
+            index[existing.run_id] = {
+              name: existing.name,
+              mode: existing.mode,
+              base_dir: existing.base_dir,
+              state_path: trackerFile,
+              created_at: existing.created_at,
+              status: "open",
+            };
+            writeIndex(index);
+            logErr(`review-tracker: adopted unindexed open run ${existing.run_id} at ${trackerFile}`);
+          }
+          throw new ToolError(
+            `open run already exists at ${trackerFile} (${existing?.run_id ?? "unknown"}); record/evaluate it, or close_run it first`,
+          );
+        }
+        const archivePath = path.join(reviewDir, `tracker-${existing?.run_id ?? "unknown"}-${crypto.randomUUID().slice(0, 8)}.json`);
+        fs.renameSync(trackerFile, archivePath);
+        if (existing?.run_id && Object.hasOwn(index, existing.run_id)) {
+          index[existing.run_id].state_path = archivePath;
+          writeIndex(index); // persist the repoint BEFORE building the replacement run
+        }
+        // move cycle dirs aside so the new run cannot overwrite the archived run's lane artifacts
+        try {
+          const archDir = path.join(reviewDir, `archive-${existing?.run_id ?? "unknown"}`);
+          fs.mkdirSync(archDir, { recursive: true });
+          for (const ent of fs.readdirSync(reviewDir)) {
+            if (/^c\d+$/.test(ent)) fs.renameSync(path.join(reviewDir, ent), path.join(archDir, ent));
+          }
+        } catch (err) {
+          logErr(`review-tracker: cycle-dir archival incomplete: ${err.message}`);
+        }
+      }
+
+      const runId = `r-${crypto.randomUUID()}`;
+      const state = {
+        run_id: runId,
+        name,
+        mode,
+        base_dir: baseDir,
+        tracker_file: trackerFile,
+        created_at: nowIso(),
+        status: "open",
+        cycle_cap: cycleCap,
+        cycle: 1,
+        cycle_scope: cycleScope,
+        behaviors,
+        variants: {},
+        current_variant: null,
+        variant_round: 0,
+        closed_classes: {},
+        gate_rule: gateRule,
+        skeleton_stage: skeletonStage,
+        require_skeleton: params.require_skeleton === true,
+        revision: 0,
+        lanes,
+        findings: [],
+        finding_seq: 0,
+        gate_evaluations: [],
+        convergence: [],
+        snapshots: params.snapshot !== undefined ? { 1: requireString(params.snapshot, "snapshot", { max: 300 }) } : {},
+        events: [],
+      };
+      pushEvent(
+        state,
+        `run created: mode=${mode}, gate_rule=${gateRule}, lanes=${Object.entries(lanes)
+          .map(([n, l]) => `${n}:${l.role}`)
+          .join("+")}`,
+      );
+      // index entry first, then the state file itself (crash leaves a findable error, not an orphan)
+      index[runId] = {
+        name,
+        mode,
+        base_dir: baseDir,
+        state_path: trackerFile,
+        created_at: state.created_at,
+        status: "open",
+      };
+      writeIndex(index);
+      {
+        const fd = fs.openSync(trackerFile, "wx");
+        try {
+          fs.writeFileSync(fd, JSON.stringify(state, null, 2) + "\n");
+          fs.fsyncSync(fd);
+        } finally {
+          fs.closeSync(fd);
+        }
+      }
+      return {
+        run_id: runId,
+        mode,
+        gate_rule: gateRule,
+        cycle_scope: cycleScope,
+        cycle: 1,
+        cycle_cap: cycleCap,
+        tracker_file: trackerFile,
+        lanes: Object.fromEntries(
+          Object.entries(lanes).map(([n, l]) => [
+            n,
+            {
+              role: l.role,
+              lens: l.lens,
+              companion: l.companion,
+              ...(l.effort ? { effort: l.effort } : {}),
+              prompt_guidance: STANCE_GUIDANCE[l.role],
+              prompt_skeleton: reviewSkeleton({ stage: skeletonStage, role: l.role, lens: l.lens, lane: n }),
+            },
+          ]),
+        ),
+        require_skeleton: params.require_skeleton === true,
+        note: "write each lane's prompt file from its prompt_skeleton (fill every {{PLACEHOLDER}}), then assign_task each lane",
+      };
+    });
+  },
+};
+
+// Validate a prompt file for any task kind; returns its absolute path.
+function checkPromptFile(state, p) {
+  const promptFile = resolveAgainst(state.base_dir, expandHome(requireString(p, "prompt_file")));
+  let st;
+  try {
+    st = fs.statSync(promptFile);
+  } catch {
+    throw new ToolError(`prompt file not found: ${promptFile} (write the lane prompt first)`);
+  }
+  if (!st.isFile() || st.size === 0) throw new ToolError(`prompt file is not a non-empty regular file: ${promptFile}`);
+  const head = Buffer.alloc(8);
+  const fd = fs.openSync(promptFile, "r");
+  try {
+    fs.readSync(fd, head, 0, 8, 0);
+  } finally {
+    fs.closeSync(fd);
+  }
+  if (head.toString("utf8").trimStart().startsWith("--"))
+    throw new ToolError(`prompt file starts with '--' (frontmatter/dashes) — the companion CLI would parse it as a flag: ${promptFile}`);
+  return promptFile;
+}
+
+// `cd <dir> && <command>` for a generated command that must run elsewhere (a merged worktree).
+function inDir(dir, command) {
+  if (dir === undefined) return command;
+  const d = expandHome(requireString(dir, "cwd"));
+  if (!path.isAbsolute(d) || !fs.existsSync(d) || !fs.statSync(d).isDirectory()) throw new ToolError(`cwd must be an existing absolute directory: ${d}`);
+  return `cd ${shq(d)} && ${command}`;
+}
+
+// Optional per-lane companion tuning: --effort (validated per CLI) and --timeout-sec.
+function laneTuning(item, lane) {
+  const out = {};
+  if (item.effort !== undefined) {
+    const err = effortError(lane, item.effort);
+    if (err) throw new ToolError(err);
+    out.effort = item.effort;
+  }
+  if (item.timeout_sec !== undefined) out.timeout_sec = requireInt(item.timeout_sec, `timeout_sec for ${lane}`, { min: 60 });
+  return out;
+}
+
+function companionCommand(state, laneName, lane, promptFile, outputFile, errFile) {
+  const companion = resolveCompanion(laneBase(laneName));
+  if (!companion)
+    throw new ToolError(
+      `no companion script found for lane ${laneName} (plugin cache missing) — dispatch per SKILL.md raw-CLI fallback and pass command= plus output_file`,
+    );
+  lane.companion = companion;
+  const tuning = [...(lane.effort ? ["--effort", lane.effort] : []), ...(lane.timeout_sec ? ["--timeout-sec", String(lane.timeout_sec)] : [])];
+  return `node ${shq(companion)} task --read-only${tuning.length ? ` ${tuning.join(" ")}` : ""} "$(cat ${shq(promptFile)})" > ${shq(outputFile)} 2> ${shq(errFile)}`;
+}
+
+// Aux tasks (attest = cross-examination, propose = expert-authored fix) ride
+// beside the review task: they never touch lane.status or the review budget,
+// one in flight per lane, every lane stays read-only (a proposal is text the
+// operator applies).
+function assignAuxTask(state, laneName, lane, params, kind) {
+  if (!Array.isArray(params.finding_ids) || params.finding_ids.length === 0)
+    throw new ToolError(`${kind} tasks need finding_ids (non-empty array)`);
+  const findings = params.finding_ids.map((id) => {
+    const f = state.findings.find((x) => x.id === id);
+    if (!f) throw new ToolError(`unknown finding_id ${id}`);
+    return f;
+  });
+  if (kind === "propose") {
+    for (const f of findings) {
+      if (f.disposition !== "ADOPTED") throw new ToolError(`${f.id} is ${f.disposition ?? "unadjudicated"} — only ADOPTED findings get a proposed fix`);
+      if (f.proposed_by && f.proposed_by !== laneName && !params.force)
+        throw new ToolError(`${f.id} already has a proposal from ${f.proposed_by}; pass force=true to re-propose (logged)`);
+    }
+  }
+  if (lane.aux && params.force !== true)
+    throw new ToolError(`lane ${laneName} has a ${lane.aux.kind} task in flight (${lane.aux.output_file}); record it or pass force=true`);
+  if (lane.aux) {
+    lane.aux_results.push({ ...lane.aux, abandoned: true, exit_code: null, returned_at: nowIso() });
+    pushEvent(state, `lane ${laneName} ${lane.aux.kind} task re-assigned by force while in flight (prior attempt recorded as abandoned)`);
+  }
+  const promptFile = checkPromptFile(state, params.prompt_file);
+  const attempt = lane.aux_results.filter((r) => r.cycle === state.cycle && r.kind === kind).length + 1;
+  const dir = path.join(state.base_dir, `review-run/c${state.cycle}`);
+  fs.mkdirSync(dir, { recursive: true });
+  const outputFile = resolveAgainst(state.base_dir, params.output_file ?? `review-run/c${state.cycle}/${laneName}-${kind}-a${attempt}.md`);
+  const errFile = resolveAgainst(state.base_dir, params.err_file ?? `review-run/c${state.cycle}/${laneName}-${kind}-a${attempt}.err`);
+  if (params.command !== undefined && params.output_file === undefined)
+    throw new ToolError("a custom command requires an explicit output_file (record_result parses that file)");
+  fs.mkdirSync(path.dirname(outputFile), { recursive: true });
+  const command = params.command ?? inDir(params.cwd, companionCommand(state, laneName, lane, promptFile, outputFile, errFile));
+  lane.aux = {
+    kind,
+    finding_ids: findings.map((f) => f.id),
+    command,
+    prompt_file: promptFile,
+    output_file: outputFile,
+    err_file: errFile,
+    cycle: state.cycle,
+    assigned_at: nowIso(),
+    assigned_at_ms: Date.now(),
+  };
+  if (kind === "propose") {
+    for (const f of findings) {
+      f.proposed_by = laneName;
+      f.proposal = null;
+    }
+  }
+  pushEvent(state, `lane ${laneName} ${kind} task assigned (cycle ${state.cycle}): ${findings.map((f) => f.id).join(", ")}`);
+  saveRun(state);
+  return {
+    lane: laneName,
+    cycle: state.cycle,
+    kind,
+    finding_ids: findings.map((f) => f.id),
+    command,
+    prompt_file: promptFile,
+    output_file: outputFile,
+    err_file: errFile,
+    output_contract:
+      kind === "attest"
+        ? "one line per finding: `ATTEST F-NNN: CONFIRM|REFUTE|CANNOT-VERIFY — evidence` (open findings) or `ATTEST F-NNN: FIXED|PARTIAL|NOT-FIXED — evidence` (adopted fixes); record_result kind=attest parses them"
+        : "the patch as text (unified diff or exact replacement blocks) per finding; the operator applies it; a DIFFERENT lane must attest FIXED",
+    note: "launch as a background Bash task; completion notification -> record_result with the same kind",
+  };
+}
+
+tools.assign_task = {
+  description:
+    "Assign a lane a task for the current cycle. kind=review (default): the lane's review; prompt file must exist (regular, non-empty); retry budget: a dead/violated lane can be re-assigned once per cycle, a returned lane never (no verdict shopping), an in-flight lane only with force=true. kind=attest: cross-examination of finding_ids (output contract ATTEST lines). kind=propose: expert-authored fix for ADOPTED finding_ids (a different lane must later attest FIXED). Returns a ready-to-run command.",
+  schema: {
+    type: "object",
+    required: ["run_id", "lane", "prompt_file"],
+    properties: {
+      run_id: { type: "string" },
+      lane: { type: "string", description: "lane id as created (<cli> or <cli>-<tag>)" },
+      prompt_file: { type: "string" },
+      kind: { type: "string", enum: TASK_KINDS, description: "default review" },
+      finding_ids: { type: "array", items: { type: "string" }, description: "required for attest/propose" },
+      output_file: { type: "string" },
+      err_file: { type: "string" },
+      command: { type: "string", description: "override the generated command (output_file becomes required)" },
+      cwd: { type: "string", description: "run the generated companion command from this directory (cd <cwd> && ...), e.g. a merged worktree; keeps the lane's effort/timeout tuning" },
+      force: { type: "boolean" },
+    },
+  },
+  run(params) {
+    const state = loadRun(params.run_id);
+    requireOpen(state);
+    const lane = laneOrThrow(state, params.lane);
+    if (params.force !== undefined && params.force !== true) throw new ToolError("force must be boolean true if provided");
+    const force = params.force === true;
+    if (params.command !== undefined) requireString(params.command, "command", { max: 20000 });
+    if (params.output_file !== undefined) requireString(params.output_file, "output_file");
+    if (params.err_file !== undefined) requireString(params.err_file, "err_file");
+    const kind = params.kind ?? "review";
+    if (!TASK_KINDS.includes(kind)) throw new ToolError(`kind must be one of ${TASK_KINDS.join(", ")}`);
+    if (kind !== "review") return assignAuxTask(state, params.lane, lane, params, kind);
+    if (params.finding_ids !== undefined) throw new ToolError("finding_ids only apply to attest/propose tasks");
+
+    if (lane.status === "returned") throw new ToolError(`lane ${params.lane} already returned this cycle — re-assignment refused (verdict shopping guard); use next_cycle`);
+    if (lane.status === "assigned") {
+      if (!force)
+        throw new ToolError(`lane ${params.lane} is assigned and possibly in flight; pass force=true to re-assign (logged)`);
+      // closing the in-flight attempt as abandoned keeps forced re-assignment inside the budget
+      lane.results.push({
+        cycle: state.cycle,
+        abandoned: true,
+        dead: true,
+        verdict: null,
+        must_fix: null,
+        exit_code: null,
+        contract_ok: true,
+        verdict_source: "abandoned (forced re-assign)",
+        output_file: lane.task?.output_file ?? null,
+        task: lane.task ? { command: lane.task.command, prompt_file: lane.task.prompt_file, err_file: lane.task.err_file } : null,
+        returned_at: nowIso(),
+      });
+      pushEvent(state, `lane ${params.lane} re-assigned by force while in flight (prior attempt recorded as abandoned — counted)`);
+    }
+    const attempts = lane.results.filter((r) => r.cycle === state.cycle).length;
+    if ((lane.status === "dead" || lane.status === "violated") && attempts >= 2)
+      throw new ToolError(
+        `lane ${params.lane} exhausted its re-run budget this cycle (${attempts} attempts) — run that lens in-session per SKILL.md (abandon_lane retires it)`,
+      );
+
+    const promptFile = checkPromptFile(state, params.prompt_file);
+    if (state.require_skeleton) {
+      const problems = skeletonProblems(fs.readFileSync(promptFile, "utf8"), lane.role);
+      if (problems.length) throw new ToolError(`prompt file ${promptFile} refused (this run requires skeleton prompts): ${problems.join("; ")}`);
+    }
+
+    const attempt = attempts + 1;
+    const dir = path.join(state.base_dir, `review-run/c${state.cycle}`);
+    fs.mkdirSync(dir, { recursive: true });
+    // per-attempt defaults: a re-run must never overwrite a prior attempt's artifacts
+    const outputFile = resolveAgainst(
+      state.base_dir,
+      params.output_file ?? `review-run/c${state.cycle}/${params.lane}-a${attempt}.md`,
+    );
+    const errFile = resolveAgainst(state.base_dir, params.err_file ?? `review-run/c${state.cycle}/${params.lane}-a${attempt}.err`);
+    if (params.command !== undefined && params.output_file === undefined)
+      throw new ToolError("a custom command requires an explicit output_file (record_result parses that file)");
+
+    // reservation map: no path may collide across lanes or this lane's earlier attempts
+    const reserved = new Map();
+    for (const [other, ol] of Object.entries(state.lanes)) {
+      if (other !== params.lane && ol.task) {
+        reserved.set(ol.task.prompt_file, `${other} prompt`);
+        reserved.set(ol.task.output_file, `${other} output`);
+        reserved.set(ol.task.err_file, `${other} err`);
+      }
+      for (const r of ol.results.filter((x) => x.cycle === state.cycle)) {
+        if (r.output_file) reserved.set(r.output_file, `${other} earlier-attempt output`);
+      }
+    }
+    for (const [p, label] of [
+      [promptFile, "prompt"],
+      [outputFile, "output"],
+      [errFile, "err"],
+    ]) {
+      if (reserved.has(p)) throw new ToolError(`${label} path ${p} is already reserved (${reserved.get(p)}) this cycle`);
+    }
+    fs.mkdirSync(path.dirname(outputFile), { recursive: true });
+    fs.mkdirSync(path.dirname(errFile), { recursive: true });
+
+    const command = params.command ?? inDir(params.cwd, companionCommand(state, params.lane, lane, promptFile, outputFile, errFile));
+
+    lane.task = { command, prompt_file: promptFile, output_file: outputFile, err_file: errFile, assigned_at: nowIso(), assigned_at_ms: Date.now() };
+    lane.status = "assigned";
+    pushEvent(state, `lane ${params.lane} assigned (cycle ${state.cycle}, attempt ${attempt})`);
+    saveRun(state);
+    return {
+      lane: params.lane,
+      cycle: state.cycle,
+      role: lane.role,
+      prompt_guidance: STANCE_GUIDANCE[lane.role],
+      ...(lane.effort ? { effort: lane.effort } : {}),
+      ...(state.current_variant && state.variants[state.current_variant]?.evidence_tier
+        ? {
+            variant_id: state.current_variant,
+            evidence_tier: state.variants[state.current_variant].evidence_tier,
+            evidence_guidance: TIER_GUIDANCE[state.variants[state.current_variant].evidence_tier],
+          }
+        : {}),
+      attempt,
+      command,
+      prompt_file: promptFile,
+      output_file: outputFile,
+      err_file: errFile,
+      note: "launch as a background Bash task; completion notification -> record_result",
+    };
+  },
+};
+
+// Validate and apply one attestation. Guards: a lane cannot CONFIRM/REFUTE its
+// own finding (that is what reporting it means); a lane cannot attest a fix it
+// authored (self-preference); one attestation per lane per finding per cycle.
+function applyAttestation(state, laneName, att, source, force) {
+  const f = state.findings.find((x) => x.id === att.finding_id);
+  if (!f) throw new ToolError(`unknown finding_id ${att.finding_id}`);
+  if (!ATTEST_STANCES.includes(att.stance)) throw new ToolError(`stance must be one of ${ATTEST_STANCES.join(", ")}`);
+  const isFix = FIX_STANCES.has(att.stance);
+  if (!isFix && f.lane === laneName) throw new ToolError(`${f.id}: lane ${laneName} reported this finding — it cannot CONFIRM/REFUTE its own report`);
+  if (isFix && f.proposed_by === laneName)
+    throw new ToolError(`${f.id}: lane ${laneName} authored the proposed fix — a different lane must attest it (self-preference guard)`);
+  if (isFix && f.disposition !== "ADOPTED") throw new ToolError(`${f.id}: fix attestation on a ${f.disposition ?? "unadjudicated"} finding — only ADOPTED fixes are attested`);
+  if (att.stance === "REFUTE" && !att.evidence) throw new ToolError(`${f.id}: REFUTE requires evidence (a refutation without evidence is an opinion)`);
+  const dup = f.attestations.find((a) => a.lane === laneName && a.cycle === state.cycle);
+  if (dup && !force) throw new ToolError(`${f.id}: lane ${laneName} already attested ${dup.stance} this cycle; pass force=true to replace (history kept)`);
+  if (dup) {
+    dup.superseded = true;
+  }
+  f.attestations.push({
+    lane: laneName,
+    stance: att.stance,
+    evidence: att.evidence ?? null,
+    snapshot: att.snapshot ?? state.snapshots[String(state.cycle)] ?? null,
+    cycle: state.cycle,
+    ts: nowIso(),
+    source,
+  });
+  return f;
+}
+
+function recordAuxResult(state, laneName, lane, params, kind) {
+  if (!lane.aux || lane.aux.kind !== kind)
+    throw new ToolError(`lane ${laneName} has no ${kind} task in flight${lane.aux ? ` (a ${lane.aux.kind} task is)` : ""}`);
+  const exitCode = params.exit_code === undefined ? 0 : requireInt(params.exit_code, "exit_code");
+  const force = params.force === true;
+  const outputFile = resolveAgainst(state.base_dir, params.output_file ?? lane.aux.output_file);
+  if (params.output_file !== undefined && !force && outputFile !== lane.aux.output_file)
+    throw new ToolError(`output_file override requires force=true (assigned artifact is ${lane.aux.output_file})`);
+  const notes = [];
+  let applied = [];
+  let rejected = [];
+  if (kind === "attest") {
+    const parsed = parseAttestLines(outputFile);
+    if (parsed === null || parsed.empty) notes.push("attest output missing/empty — nothing recorded; re-assign once or attest manually via the attest tool");
+    else {
+      rejected = [...parsed.rejects];
+      const expected = new Set(lane.aux.finding_ids);
+      for (const att of parsed.found) {
+        if (!expected.has(att.finding_id)) {
+          rejected.push(`${att.finding_id}: not in this task's finding_ids`);
+          continue;
+        }
+        try {
+          applyAttestation(state, laneName, att, "parsed", force);
+          applied.push(`${att.finding_id}:${att.stance}`);
+        } catch (err) {
+          if (!(err instanceof ToolError)) throw err;
+          rejected.push(`${att.finding_id}: ${err.message}`);
+        }
+      }
+      const missing = lane.aux.finding_ids.filter((id) => !applied.some((a) => a.startsWith(`${id}:`)) && !rejected.some((r) => r.startsWith(`${id}:`)));
+      if (missing.length) notes.push(`no ATTEST line for ${missing.join(", ")} — attest manually or re-assign`);
+    }
+  } else {
+    let exists = false;
+    try {
+      exists = fs.statSync(outputFile).size > 0;
+    } catch {}
+    if (!exists) notes.push("proposal output missing/empty — the finding keeps proposed_by (budget), re-assign once or author the fix in-session");
+    for (const id of lane.aux.finding_ids) {
+      const f = state.findings.find((x) => x.id === id);
+      if (f && exists) f.proposal = { lane: laneName, cycle: state.cycle, output_file: outputFile, ts: nowIso() };
+      if (f && exists) applied.push(id);
+    }
+  }
+  lane.aux_results.push({ ...lane.aux, exit_code: exitCode, applied, rejected, returned_at: nowIso() });
+  lane.aux = null;
+  pushEvent(state, `lane ${laneName} ${kind} returned: exit=${exitCode} applied=${applied.length} rejected=${rejected.length}`);
+  saveRun(state);
+  if (kind === "propose" && applied.length) notes.push("apply the proposal, set cycle_fixed via adjudicate, then have a DIFFERENT lane attest FIXED");
+  return { lane: laneName, cycle: state.cycle, kind, exit_code: exitCode, output_file: outputFile, applied, rejected, notes };
+}
+
+tools.record_result = {
+  description:
+    "Record a lane's outcome for the current cycle. kind=review (default): the output file is always parsed (FINAL LINE verdict contract; required under gate_rule=verdict, optional calibration under consensus) and an explicit verdict must agree with it unless force=true; dead is only possible without a verdict. kind=attest: parses ATTEST lines into attestations. kind=propose: records the proposal artifact.",
+  schema: {
+    type: "object",
+    required: ["run_id", "lane"],
+    properties: {
+      run_id: { type: "string" },
+      lane: { type: "string" },
+      kind: { type: "string", enum: TASK_KINDS, description: "default review" },
+      exit_code: { type: "integer", description: "default 0" },
+      verdict: { type: "string", enum: ["SHIP", "FIX-FIRST"] },
+      must_fix: { type: "integer", minimum: 0 },
+      dead: { type: "boolean" },
+      force: { type: "boolean", description: "accept an explicit verdict that contradicts the output file (recorded)" },
+      output_file: { type: "string" },
+    },
+  },
+  run(params) {
+    const state = loadRun(params.run_id);
+    requireOpen(state);
+    const lane = laneOrThrow(state, params.lane);
+    const kind = params.kind ?? "review";
+    if (!TASK_KINDS.includes(kind)) throw new ToolError(`kind must be one of ${TASK_KINDS.join(", ")}`);
+    if (params.force !== undefined && params.force !== true) throw new ToolError("force must be boolean true if provided");
+    if (kind !== "review") return recordAuxResult(state, params.lane, lane, params, kind);
+    if (lane.status !== "assigned")
+      throw new ToolError(`lane ${params.lane} is ${lane.status}; assign_task before recording`);
+
+    const exitCode = params.exit_code === undefined ? 0 : requireInt(params.exit_code, "exit_code");
+    if (params.force !== undefined && params.force !== true) throw new ToolError("force must be boolean true if provided");
+    const force = params.force === true;
+    if (params.verdict !== undefined && !["SHIP", "FIX-FIRST"].includes(params.verdict))
+      throw new ToolError(`verdict must be SHIP or FIX-FIRST (got ${JSON.stringify(params.verdict)})`);
+    if (params.dead !== undefined && params.dead !== true)
+      throw new ToolError("dead must be boolean true if provided");
+    if (params.must_fix !== undefined) requireInt(params.must_fix, "must_fix", { min: 0 });
+    if (params.output_file !== undefined) requireString(params.output_file, "output_file");
+
+    if (!lane.task && params.output_file === undefined)
+      throw new ToolError("lane has no assigned task — pass output_file explicitly");
+    const outputFile = resolveAgainst(
+      state.base_dir,
+      params.output_file ?? lane.task.output_file,
+    );
+    // ownership: record only the lane's own artifact; overrides need force, another lane's path is refused outright
+    if (params.output_file !== undefined && !force && outputFile !== lane.task?.output_file)
+      throw new ToolError(`output_file override requires force=true (assigned artifact is ${lane.task?.output_file})`);
+    for (const [other, ol] of Object.entries(state.lanes)) {
+      if (other === params.lane) continue;
+      const owned = [ol.task?.output_file, ...ol.results.filter((r) => r.cycle === state.cycle).map((r) => r.output_file)].filter(Boolean);
+      if (owned.includes(outputFile))
+        throw new ToolError(`output_file ${outputFile} belongs to lane ${other} this cycle — recording another lane's artifact is refused even with force`);
+    }
+    // freshness: an artifact predating this assignment is stale (prior attempt or never launched)
+    if (lane.task) {
+      try {
+        if (fs.statSync(outputFile).mtimeMs < lane.task.assigned_at_ms && !force)
+          throw new ToolError("output file predates this assignment (stale artifact) — pass force=true to record anyway (flagged)");
+      } catch (err) {
+        if (err instanceof ToolError) throw err;
+        // missing file falls through to parse handling below
+      }
+    }
+
+    const parsed = parseVerdictFromFile(outputFile);
+    const fileAbsent = parsed === null; // missing or empty file
+    let verdict = null;
+    let mustFix = null;
+    let verdictSource = "none";
+    const strictFromParse = parsed?.strict ?? null;
+    const notes = [];
+
+    if (params.verdict !== undefined) {
+      if (parsed?.verdict) {
+        const sameVerdict = parsed.verdict === params.verdict;
+        const sameCount = params.must_fix === undefined || params.must_fix === parsed.must_fix;
+        if ((!sameVerdict || !sameCount) && !force)
+          throw new ToolError(
+            `explicit ${params.verdict}/${params.must_fix ?? "?"} contradicts the output file's final line (${parsed.verdict} (${parsed.must_fix} must-fix)); pass force=true to override (both recorded)`,
+          );
+        verdict = params.verdict;
+        mustFix = params.must_fix ?? parsed.must_fix;
+        verdictSource = sameVerdict && sameCount ? "explicit (matches file)" : "explicit (contradicts file — forced)";
+        if (!sameVerdict || !sameCount)
+          notes.push(`file said ${parsed.verdict} (${parsed.must_fix} must-fix); forced to ${params.verdict} — adjudicate this divergence in the synthesis`);
+      } else if (force) {
+        verdict = params.verdict;
+        mustFix = params.must_fix ?? (params.verdict === "SHIP" ? 0 : null);
+        verdictSource = `explicit (file ${fileAbsent ? "missing/empty" : "has no verdict line"} — forced)`;
+        notes.push("explicit verdict recorded without file support — adjudicate in the synthesis");
+      } else {
+        throw new ToolError(
+          `explicit verdict requires force=true when the output file ${fileAbsent ? "is missing/empty" : "has no verdict line"}`,
+        );
+      }
+      if (strictFromParse === false) notes.push("final line matched only leniently — contract drift flagged");
+    } else if (parsed?.verdict) {
+      verdict = parsed.verdict;
+      mustFix = parsed.must_fix;
+      verdictSource = parsed.strict ? "parsed (strict final line)" : "parsed (lenient final line — contract drift flagged)";
+    }
+    if (verdict === "SHIP") mustFix = 0;
+    if (verdict === "FIX-FIRST" && !Number.isInteger(mustFix))
+      throw new ToolError("FIX-FIRST needs must_fix (pass it or let it parse from the output file)");
+
+    if (verdict && params.dead === true)
+      throw new ToolError("dead=true refused with a verdict present (verdict-shopping guard): a returned verdict stands");
+    const dead = !verdict && (exitCode !== 0 || params.dead === true);
+    // a missing/empty output on exit 0 is a contract violation for EVERY role (coverage integrity);
+    // a missing verdict line is one only under the verdict rule — under consensus the ledger decides
+    const verdictRequired = votes(lane.role) && (state.gate_rule ?? "verdict") === "verdict";
+    const contractViolation = !verdict && !dead && (verdictRequired || fileAbsent);
+    if (isAttack(lane.role) && verdict)
+      notes.push("attack lane emitted a VERDICT line (contract: none) — stored for the record, never gate-relevant");
+    if (!verdict && !dead && !contractViolation && votes(lane.role))
+      notes.push("no verdict line (optional under the consensus rule) — ledger_add this lane's findings; its computed verdict follows from them");
+
+    lane.results.push({
+      cycle: state.cycle,
+      exit_code: exitCode,
+      verdict,
+      must_fix: mustFix,
+      dead,
+      contract_ok:
+        strictFromParse === false
+          ? false
+          : Boolean(verdict) || dead || (!verdictRequired && !fileAbsent),
+      parsed_verdict: parsed?.verdict ?? null,
+      parsed_must_fix: parsed?.must_fix ?? null,
+      forced: force && params.verdict !== undefined,
+      verdict_source: verdictSource,
+      output_file: outputFile,
+      task: lane.task ? { command: lane.task.command, prompt_file: lane.task.prompt_file, err_file: lane.task.err_file } : null,
+      returned_at: nowIso(),
+    });
+    lane.status = dead ? "dead" : contractViolation ? "violated" : "returned";
+    pushEvent(
+      state,
+      `lane ${params.lane} ${lane.status}: exit=${exitCode} verdict=${verdict ?? "none"} (${verdictSource})`,
+    );
+    saveRun(state);
+
+    if (contractViolation)
+      notes.push(
+        fileAbsent
+          ? "contract violation: output missing/empty with exit 0 — lane is 'violated'; re-assign once, then run that lens in-session"
+          : "contract violation: no VERDICT final line on a voting lane with exit 0 (verdict rule) — lane is 'violated'; re-assign once, then run that lens in-session",
+      );
+    if (dead) notes.push("dead lane: re-assign once (budget-limited) or run that lens in-session; the denominator shrinks");
+    notes.push("wait for ALL lanes before merging");
+    return {
+      lane: params.lane,
+      cycle: state.cycle,
+      status: lane.status,
+      verdict,
+      must_fix: mustFix,
+      exit_code: exitCode,
+      output_file: outputFile,
+      verdict_source: verdictSource,
+      notes,
+    };
+  },
+};
+
+tools.abandon_lane = {
+  description:
+    "Retire a lane for this cycle (dead + logged event) so it leaves the gate's pending set — for lanes the operator will not re-dispatch (dropped, budget-exhausted, or the lens moves in-session per SKILL.md). Allowed for unassigned/dead/violated lanes; in-flight lanes must be force-re-assigned or recorded first.",
+  schema: {
+    type: "object",
+    required: ["run_id", "lane"],
+    properties: {
+      run_id: { type: "string" },
+      lane: { type: "string" },
+      note: { type: "string", description: "why the lane is retired (recorded in the event log)" },
+    },
+  },
+  run(params) {
+    const state = loadRun(params.run_id);
+    requireOpen(state);
+    const lane = laneOrThrow(state, params.lane);
+    if (params.note !== undefined) requireString(params.note, "note");
+    if (lane.status === "assigned")
+      throw new ToolError(`lane ${params.lane} is in flight — record its result or force a re-assignment first`);
+    if (lane.status === "returned") throw new ToolError(`lane ${params.lane} already returned — its verdict stands`);
+    lane.results.push({
+      cycle: state.cycle,
+      abandoned: true,
+      dead: true,
+      verdict: null,
+      must_fix: null,
+      exit_code: null,
+      contract_ok: true,
+      verdict_source: "abandoned in-session",
+      output_file: null,
+      task: lane.task ? { command: lane.task.command, prompt_file: lane.task.prompt_file, err_file: lane.task.err_file } : null,
+      returned_at: nowIso(),
+    });
+    lane.status = "dead";
+    lane.task = null;
+    pushEvent(state, `lane ${params.lane} abandoned in-session${params.note ? `: ${params.note}` : ""} — lens coverage moves to the operator`);
+    saveRun(state);
+    return {
+      lane: params.lane,
+      cycle: state.cycle,
+      status: "dead",
+      note: "run that lens in-session per SKILL.md; the denominator shrinks",
+    };
+  },
+};
+
+tools.next_cycle = {
+  description:
+    "Advance to the next review cycle after applying fixes: increments the cycle, resets lanes to unassigned, keeps per-cycle results. Refuses while any lane is in flight (force=true overrides, logged).",
+  schema: {
+    type: "object",
+    required: ["run_id"],
+    properties: {
+      run_id: { type: "string" },
+      force: { type: "boolean" },
+      snapshot: { type: "string", description: "artifact revision the next cycle reviews (commit hash / frozen path)" },
+    },
+  },
+  run(params) {
+    const state = loadRun(params.run_id);
+    requireOpen(state);
+    if (params.snapshot !== undefined) requireString(params.snapshot, "snapshot", { max: 300 });
+    const { leaving, newMustFix, declared, carry, prev } = advanceCycle(state, params);
+    if (state.cycle_scope === "variant") {
+      state.variant_round += 1;
+      // later review rounds belong to the variant under review (ship_variant looks for returned lanes there)
+      const cur = state.current_variant ? state.variants[state.current_variant] : null;
+      if (cur) cur.review_cycles.push(state.cycle);
+    }
+    saveRun(state);
+    const warnings = [];
+    if (carry.length) warnings.push(`carried over without a returned verdict: ${carry.join(", ")}`);
+    if (prev && newMustFix >= prev.new_must_fix_findings && newMustFix > 0)
+      warnings.push(
+        `not converging: ${newMustFix} new CRITICAL/MAJOR in cycle ${leaving} vs ${prev.new_must_fix_findings} in cycle ${prev.cycle} — escalate to propose (expert-authored fixes) rather than another review cycle`,
+      );
+    const cap = capInfo(state);
+    if (cap.n > state.cycle_cap)
+      warnings.push(`${cap.label} is past the cap ${state.cycle_cap} — force an in-session decision now`);
+    return {
+      run_id: state.run_id,
+      cycle: state.cycle,
+      convergence: state.convergence,
+      warnings,
+      note:
+        "update the fix-ledger; re-dispatch verify lanes WITH it and discover lanes BLIND (fresh prompts; never resume old sessions); consider add_lane for a fresh-eyes discover lane",
+    };
+  },
+};
+
+tools.ledger_add = {
+  description:
+    "Add a finding to the run's fix-ledger. CRITICAL/MAJOR are must-fix and hold the gate until adjudicated (attack-lane ones in combo need ADOPTED or ADJUDICATED-INVALID). duplicate_of=F-NNN records that this lane INDEPENDENTLY found an existing finding (blind re-discovery — stronger evidence than a prompted CONFIRM) instead of creating a new entry.",
+  schema: {
+    type: "object",
+    required: ["run_id", "severity", "description"],
+    properties: {
+      run_id: { type: "string" },
+      severity: { type: "string", enum: SEVERITIES },
+      description: { type: "string" },
+      ref: { type: "string" },
+      fix: { type: "string" },
+      lane: { type: "string", description: "attributing lane if the finding is a reviewer's" },
+      cycle_added: { type: "integer", minimum: 1 },
+      duplicate_of: { type: "string", description: "existing finding id this lane re-discovered independently (lane required, must differ from the original reporter)" },
+    },
+  },
+  run(params) {
+    const state = loadRun(params.run_id);
+    requireOpen(state);
+    if (!SEVERITIES.includes(params.severity)) throw new ToolError(`severity must be one of ${SEVERITIES.join(", ")}`);
+    const description = requireString(params.description, "description");
+    if (params.lane !== undefined) laneOrThrow(state, params.lane);
+    if (params.duplicate_of !== undefined) {
+      const orig = state.findings.find((x) => x.id === params.duplicate_of);
+      if (!orig) throw new ToolError(`unknown finding_id ${params.duplicate_of}`);
+      if (!params.lane) throw new ToolError("duplicate_of requires lane (who re-discovered it)");
+      if (orig.lane === params.lane) throw new ToolError(`${orig.id} was reported by ${params.lane} already — not an independent re-discovery`);
+      if (orig.independent_reports.some((r) => r.lane === params.lane)) throw new ToolError(`${orig.id} already has an independent report from ${params.lane}`);
+      const laneState = state.lanes[params.lane];
+      // blind = the lane could not have seen the original: same round (lanes never see each other) or a blind stance
+      const blind = laneState.role === "discover" || orig.cycle_added === state.cycle;
+      orig.independent_reports.push({
+        lane: params.lane,
+        cycle: state.cycle,
+        severity: params.severity,
+        description,
+        ref: params.ref ?? null,
+        blind,
+        ts: nowIso(),
+      });
+      pushEvent(state, `ledger ${orig.id} independently re-reported by ${params.lane}${blind ? " (blind lane)" : ""}`);
+      saveRun(state);
+      return {
+        finding_id: orig.id,
+        independent_reports: orig.independent_reports.map((r) => r.lane),
+        note: blind
+          ? "blind re-discovery recorded — counts as independent corroboration"
+          : "re-report recorded; this lane had ledger access (verify stance), so treat it as weaker than a blind re-discovery",
+      };
+    }
+    state.finding_seq += 1;
+    const id = `F-${String(state.finding_seq).padStart(3, "0")}`;
+    const finding = {
+      id,
+      cycle_added: params.cycle_added === undefined ? state.cycle : requireInt(params.cycle_added, "cycle_added", { min: 1 }),
+      lane: params.lane ?? null,
+      severity: params.severity,
+      ref: params.ref ?? null,
+      description,
+      fix: params.fix ?? null,
+      disposition: null,
+      disposition_note: null,
+      cycle_fixed: null,
+      adjudication_history: [],
+      attestations: [],
+      independent_reports: [],
+      proposed_by: null,
+      proposal: null,
+      variant_id: state.current_variant,
+    };
+    state.findings.push(finding);
+    pushEvent(state, `ledger ${id} ${finding.severity} (${finding.lane ?? "operator"})`);
+    saveRun(state);
+    return finding;
+  },
+};
+
+tools.adjudicate = {
+  description:
+    "Adjudicate a ledger finding: ADOPTED (fix it), ADJUDICATED-INVALID (reject), STALE (already answered empirically). Adjudication is immutable; re-adjudication requires force=true plus a reason (history kept).",
+  schema: {
+    type: "object",
+    required: ["run_id", "finding_id", "disposition"],
+    properties: {
+      run_id: { type: "string" },
+      finding_id: { type: "string" },
+      disposition: { type: "string", enum: DISPOSITIONS },
+      note: { type: "string" },
+      cycle_fixed: { type: "integer", minimum: 1 },
+      force: { type: "boolean" },
+    },
+  },
+  run(params) {
+    const state = loadRun(params.run_id);
+    requireOpen(state);
+    if (!DISPOSITIONS.includes(params.disposition)) throw new ToolError(`disposition must be one of ${DISPOSITIONS.join(", ")}`);
+    if (params.cycle_fixed !== undefined) requireInt(params.cycle_fixed, "cycle_fixed", { min: 1 });
+    if (params.note !== undefined) requireString(params.note, "note");
+    const f = state.findings.find((x) => x.id === params.finding_id);
+    if (!f) throw new ToolError(`unknown finding_id ${params.finding_id}`);
+    if (f.disposition && params.force !== true)
+      throw new ToolError(`${f.id} already adjudicated ${f.disposition}; re-adjudication requires force=true plus a reason`);
+    if (f.disposition && params.force === true && !params.note)
+      throw new ToolError("forced re-adjudication requires a note explaining why");
+    if (f.disposition) {
+      f.adjudication_history.push({
+        ts: nowIso(),
+        disposition: f.disposition,
+        note: f.disposition_note,
+        cycle_fixed: f.cycle_fixed,
+      });
+    }
+    f.disposition = params.disposition;
+    f.disposition_note = params.note ?? null;
+    // every adjudication resets cycle_fixed unless explicitly (re)supplied — ADJUDICATED-INVALID must not look fixed
+    f.cycle_fixed = params.cycle_fixed !== undefined ? params.cycle_fixed : null;
+    pushEvent(state, `adjudicate ${f.id} -> ${f.disposition}`);
+    saveRun(state);
+    return f;
+  },
+};
+
+tools.gate_status = {
+  description:
+    "Evaluate and timestamp the approval gate for the current cycle. gate_rule=consensus: all voting lanes final, every CRITICAL/MAJOR adjudicated, ADOPTED ones fixed and attested FIXED by a non-author lane (declared verdicts = calibration warnings). gate_rule=verdict (legacy): >=2/3 SHIP among voting lanes (dead shrink the denominator; attack lanes never vote). Combo: attack-lane must-fixes need ADOPTED/ADJUDICATED-INVALID. Execute only when OPEN on an open run.",
+  schema: { type: "object", required: ["run_id"], properties: { run_id: { type: "string" } } },
+  run(params) {
+    const state = loadRun(params.run_id);
+    const g = computeGate(state);
+    if (state.status === "open") {
+      const last = state.gate_evaluations[state.gate_evaluations.length - 1];
+      const identical =
+        last &&
+        last.cycle === state.cycle &&
+        last.gate === g.gate &&
+        JSON.stringify(last.reasons) === JSON.stringify(g.reasons) &&
+        JSON.stringify(last.warnings ?? []) === JSON.stringify(g.warnings);
+      if (!identical) {
+        state.gate_evaluations.push({
+          ts: nowIso(),
+          cycle: state.cycle,
+          gate: g.gate,
+          gate_rule: g.gate_rule,
+          ship: g.voting.ship,
+          denominator: g.voting.denominator,
+          reasons: g.reasons,
+          warnings: g.warnings,
+        });
+        if (state.gate_evaluations.length > 100) state.gate_evaluations.splice(0, state.gate_evaluations.length - 100);
+        pushEvent(state, `gate evaluated: ${g.gate} (cycle ${state.cycle})`);
+        saveRun(state);
+      }
+    } else {
+      g.warnings.push("run is closed — evaluation is informational only, not an execution authorization");
+    }
+    return g;
+  },
+};
+
+tools.status = {
+  description: "Compact task board for a run: lane statuses, current-cycle verdicts, pending work, open findings, gate preview.",
+  schema: { type: "object", required: ["run_id"], properties: { run_id: { type: "string" } } },
+  run(params) {
+    const state = loadRun(params.run_id);
+    const board = Object.fromEntries(
+      Object.entries(state.lanes).map(([name, l]) => {
+        const r = latestCycleResult(l, state.cycle);
+        return [
+          name,
+          {
+            role: l.role,
+            status: l.status,
+            attempts_this_cycle: l.results.filter((x) => x.cycle === state.cycle).length,
+            verdict: r?.verdict ?? null,
+            must_fix: r?.must_fix ?? null,
+            dead: r?.dead ?? false,
+          },
+        ];
+      }),
+    );
+    for (const [name, l] of Object.entries(state.lanes)) {
+      if (l.aux) board[name].aux_in_flight = `${l.aux.kind}: ${l.aux.finding_ids.join(", ")}`;
+    }
+    const live = state.findings.filter((f) => !f.merged_into);
+    const open = live.filter((f) => !f.disposition);
+    const openBySeverity = {};
+    for (const sev of SEVERITIES) {
+      const n = open.filter((f) => f.severity === sev).length;
+      if (n) openBySeverity[sev] = n;
+    }
+    const allAtts = live.flatMap((f) => f.attestations.filter((a) => !a.superseded && a.evidence));
+    const pairs = Object.values(state.jev_pairs);
+    const jevSummary = {
+      attestations_with_evidence: allAtts.length,
+      attestations_checked: allAtts.filter((a) => jev.evidenceVerdict(a) !== null).length,
+      attestations_failing_check: allAtts.filter((a) => jev.evidenceVerdict(a) === false).length,
+      pairs_checked: pairs.length,
+      open_duplicate_suggestions: pairs.filter(
+        (p) =>
+          jev.dedupLevel(p.result) === 2 &&
+          !state.findings.find((f) => f.id === p.a)?.merged_into &&
+          !state.findings.find((f) => f.id === p.b)?.merged_into,
+      ).length,
+    };
+    const consensus = { corroborated: 0, contested: 0, refuted: 0, uncorroborated: 0 };
+    for (const f of live) {
+      const c = findingConsensus(f);
+      if (c.contested) consensus.contested += 1;
+      else if (c.corroborated) consensus.corroborated += 1;
+      else if (c.refuted_by.length) consensus.refuted += 1;
+      else consensus.uncorroborated += 1;
+    }
+    const g = computeGate(state);
+    return {
+      run_id: state.run_id,
+      name: state.name,
+      status: state.status,
+      mode: state.mode,
+      gate_rule: state.gate_rule,
+      cycle: `${state.cycle}/${state.cycle_cap}`,
+      ...(state.cycle_scope === "variant"
+        ? {
+            cycle_scope: "variant",
+            cap_counter: `${capInfo(state).label} / cap ${state.cycle_cap}`,
+            current_variant: state.current_variant,
+            variants: Object.fromEntries(
+              Object.entries(state.variants).map(([id, v]) => [
+                id,
+                {
+                  mechanism: v.mechanism,
+                  status: v.status,
+                  evidence_tier: v.evidence_tier,
+                  surfaces: v.surfaces,
+                  fired_count: v.fired_count,
+                  kills_after: v.falsifier.kills_after,
+                  outcomes: v.outcomes.length,
+                  submissions: v.outcomes
+                    .filter((o) => o.submission_id)
+                    .map((o) => ({ chat_id: o.chat_id, submission_id: o.submission_id, verdict: o.verdict ?? null })),
+                },
+              ]),
+            ),
+            batches: batchGroups(state),
+            closed_classes: Object.keys(state.closed_classes),
+            ...campaignMatrices(state),
+          }
+        : {}),
+      lanes: board,
+      pending_work: [
+        ...Object.entries(state.lanes)
+          .filter(([, l]) => l.status !== "returned" && l.status !== "dead")
+          .map(([n, l]) => `${n} (${l.status})`),
+        ...Object.entries(state.lanes)
+          .filter(([, l]) => l.aux)
+          .map(([n, l]) => `${n} (${l.aux.kind} in flight)`),
+      ],
+      findings: {
+        open: open.length,
+        open_by_severity: openBySeverity,
+        adjudicated: live.length - open.length,
+        merged_duplicates: state.findings.length - live.length,
+        consensus,
+        unresolved_must_fix: g.unresolved_must_fix,
+      },
+      jev: jevSummary,
+      convergence: state.convergence,
+      gate_preview: { gate: g.gate, reasons: g.reasons, warnings: g.warnings },
+    };
+  },
+};
+
+tools.attest = {
+  description:
+    "Record cross-examination attestations for a lane manually (the operator read the lane's output, or ran that lens in-session). Open findings: CONFIRM | REFUTE (evidence required) | CANNOT-VERIFY. ADOPTED fixes: FIXED | PARTIAL | NOT-FIXED. Guards: a lane cannot confirm/refute its own report or attest a fix it proposed; one attestation per lane per finding per cycle (force=true replaces, history kept).",
+  schema: {
+    type: "object",
+    required: ["run_id", "lane", "attestations"],
+    properties: {
+      run_id: { type: "string" },
+      lane: { type: "string", description: "attesting lane (or 'operator-<tag>' is NOT allowed — operator attestations use an in-session lane id)" },
+      attestations: {
+        type: "array",
+        minItems: 1,
+        items: {
+          type: "object",
+          required: ["finding_id", "stance"],
+          properties: {
+            finding_id: { type: "string" },
+            stance: { type: "string", enum: ATTEST_STANCES },
+            evidence: { type: "string" },
+            snapshot: { type: "string", description: "revision tested (defaults to the cycle's snapshot)" },
+          },
+        },
+      },
+      force: { type: "boolean" },
+    },
+  },
+  run(params) {
+    const state = loadRun(params.run_id);
+    requireOpen(state);
+    laneOrThrow(state, params.lane);
+    if (!Array.isArray(params.attestations) || params.attestations.length === 0) throw new ToolError("attestations must be a non-empty array");
+    if (params.force !== undefined && params.force !== true) throw new ToolError("force must be boolean true if provided");
+    const applied = [];
+    for (const att of params.attestations) {
+      if (typeof att !== "object" || att === null) throw new ToolError("each attestation must be an object");
+      if (att.evidence !== undefined) requireString(att.evidence, "evidence");
+      if (att.snapshot !== undefined) requireString(att.snapshot, "snapshot", { max: 300 });
+      const f = applyAttestation(state, params.lane, { finding_id: att.finding_id, stance: att.stance, evidence: att.evidence, snapshot: att.snapshot }, "manual", params.force === true);
+      applied.push({ finding_id: f.id, stance: att.stance, consensus: findingConsensus(f) });
+    }
+    pushEvent(state, `lane ${params.lane} attested: ${applied.map((a) => `${a.finding_id}:${a.stance}`).join(", ")}`);
+    saveRun(state);
+    return { lane: params.lane, cycle: state.cycle, applied };
+  },
+};
+
+tools.apply_consensus = {
+  description:
+    "Auto-adjudicate unadjudicated findings from corroboration. Agreement counts are NOT truth: a CRITICAL/MAJOR is adopted only on an INDEPENDENT re-discovery (ledger_add duplicate_of) or a CONFIRM that carries evidence (a reproduction); MINOR/NOTE adopt on any CONFIRM by >= confirm_min other lanes. Refuted (REFUTE with evidence by >= refute_min other lanes, no support) -> ADJUDICATED-INVALID. Contested or uncorroborated findings are left for the operator, as are unevidenced must-fix confirms. dry_run=true previews.",
+  schema: {
+    type: "object",
+    required: ["run_id"],
+    properties: {
+      run_id: { type: "string" },
+      confirm_min: { type: "integer", minimum: 1, description: "default 1 other lane" },
+      refute_min: { type: "integer", minimum: 1, description: "default 2" },
+      require_jev_evidence: {
+        type: "boolean",
+        description: "count a CONFIRM/REFUTE as evidenced only when jev_check_evidence judged it so; unchecked attestations keep the finding with the operator",
+      },
+      jev_threshold: { type: "number", description: `probability threshold for Jev evidence (default ${jev.DEFAULT_THRESHOLD})` },
+      dry_run: { type: "boolean" },
+    },
+  },
+  run(params) {
+    const state = loadRun(params.run_id);
+    requireOpen(state);
+    const confirmMin = params.confirm_min === undefined ? 1 : requireInt(params.confirm_min, "confirm_min", { min: 1 });
+    const refuteMin = params.refute_min === undefined ? 2 : requireInt(params.refute_min, "refute_min", { min: 1 });
+    const requireJev = params.require_jev_evidence === true;
+    const threshold = params.jev_threshold ?? jev.DEFAULT_THRESHOLD;
+    if (typeof threshold !== "number" || threshold <= 0 || threshold > 1) throw new ToolError("jev_threshold must be a number in (0, 1]");
+    const dry = params.dry_run === true;
+    const adopted = [];
+    const invalid = [];
+    const left = [];
+    const basis = new Map();
+    for (const f of state.findings.filter((x) => !x.disposition && !x.merged_into)) {
+      const c = findingConsensus(f);
+      const mustFix = f.severity === "CRITICAL" || f.severity === "MAJOR";
+      let evidencedConfirms = c.evidenced_confirms_by;
+      let refuters = c.refuted_by;
+      if (requireJev) {
+        const others = f.attestations.filter((a) => a.lane !== f.lane && !a.superseded && a.evidence && (a.stance === "CONFIRM" || a.stance === "REFUTE"));
+        const unchecked = others.filter((a) => jev.evidenceVerdict(a, threshold) === null).map((a) => a.lane);
+        if (unchecked.length) {
+          left.push(`${f.id}: attestations from ${[...new Set(unchecked)].join("+")} not Jev-checked yet — run jev_check_evidence`);
+          continue;
+        }
+        const passing = (stance) => [...new Set(others.filter((a) => a.stance === stance && jev.evidenceVerdict(a, threshold) === true).map((a) => a.lane))];
+        evidencedConfirms = passing("CONFIRM");
+        refuters = passing("REFUTE");
+      }
+      const evidenceWord = requireJev ? "Jev-checked evidence" : "evidence";
+      if (c.contested) {
+        left.push(`${f.id}: contested (supported by ${[...c.independent_by, ...c.confirmed_by].join("+")}, refuted by ${c.refuted_by.join("+")}) — adjudicate manually`);
+        continue;
+      }
+      if (c.independent_by.length > 0) {
+        adopted.push(f);
+        basis.set(f.id, `independently re-discovered by ${c.independent_by.join(", ")}`);
+      } else if (mustFix && evidencedConfirms.length >= confirmMin) {
+        adopted.push(f);
+        basis.set(f.id, `confirmed with ${evidenceWord} by ${evidencedConfirms.join(", ")}`);
+      } else if (!mustFix && c.confirmed_by.length >= confirmMin) {
+        adopted.push(f);
+        basis.set(f.id, `confirmed by ${c.confirmed_by.join(", ")}`);
+      } else if (mustFix && c.confirmed_by.length >= confirmMin) {
+        left.push(`${f.id}: ${f.severity} confirmed by ${c.confirmed_by.join("+")} WITHOUT ${evidenceWord} — agreement is not a reproduction; adjudicate manually or ask for one`);
+      } else if (refuters.length >= refuteMin) invalid.push(f);
+      else if (c.refuted_by.length >= refuteMin)
+        left.push(`${f.id}: refuted by ${c.refuted_by.join("+")} but the refutations do not pass the ${evidenceWord} check — adjudicate manually`);
+      else left.push(`${f.id}: uncorroborated (${c.confirmed_by.length} confirm, ${c.refuted_by.length} refute)`);
+    }
+    if (!dry) {
+      for (const f of adopted) {
+        f.disposition = "ADOPTED";
+        f.disposition_note = `consensus: ${basis.get(f.id)}`;
+        f.cycle_fixed = null;
+      }
+      for (const f of invalid) {
+        f.disposition = "ADJUDICATED-INVALID";
+        f.disposition_note = `consensus: refuted with ${requireJev ? "Jev-checked " : ""}evidence by ${findingConsensus(f).refuted_by.join(", ")}`;
+        f.cycle_fixed = null;
+      }
+      if (adopted.length || invalid.length) {
+        pushEvent(state, `apply_consensus: ADOPTED ${adopted.map((f) => f.id).join(",") || "-"}; INVALID ${invalid.map((f) => f.id).join(",") || "-"}`);
+        saveRun(state);
+      }
+    }
+    return {
+      dry_run: dry,
+      adopted: adopted.map((f) => f.id),
+      adjudicated_invalid: invalid.map((f) => f.id),
+      left_for_operator: left,
+      note: adopted.length ? "ADOPTED findings now need a landed fix (adjudicate with cycle_fixed, or force) and a FIXED attestation by a non-author lane" : undefined,
+    };
+  },
+};
+
+tools.add_lane = {
+  description:
+    "Add a lane mid-run (fresh-eyes discover lane in cycle 2+, or a second lens on the same CLI via a tagged id like claude-fresh). Mode rules apply (no attack lanes in adversary mode). The lane starts unassigned this cycle.",
+  schema: {
+    type: "object",
+    required: ["run_id", "lane"],
+    properties: {
+      run_id: { type: "string" },
+      lane: { type: "string", description: "<cli> or <cli>-<tag>" },
+      role: { type: "string", enum: ROLE_INPUTS, description: "default verify (attack in advisory mode)" },
+      lens: { type: "string" },
+      effort: { type: "string", description: "companion --effort for this lane's CLI" },
+      timeout_sec: { type: "integer", minimum: 60, description: "companion --timeout-sec" },
+    },
+  },
+  run(params) {
+    const state = loadRun(params.run_id);
+    requireOpen(state);
+    const lane = requireLaneId(params.lane);
+    if (Object.hasOwn(state.lanes, lane)) throw new ToolError(`lane "${lane}" already exists in this run`);
+    const role = normalizeRole(params.role, state.mode, lane);
+    const lens = params.lens ?? LANE_LENSES[laneBase(lane)];
+    if (lens !== undefined) requireString(lens, "lens", { max: 300 });
+    state.lanes[lane] = {
+      role,
+      lens,
+      ...laneTuning(params, lane),
+      companion: resolveCompanion(laneBase(lane)),
+      status: "unassigned",
+      task: null,
+      results: [],
+      aux: null,
+      aux_results: [],
+      added_cycle: state.cycle,
+    };
+    pushEvent(state, `lane ${lane} added (cycle ${state.cycle}, ${role})`);
+    saveRun(state);
+    return {
+      lane,
+      role,
+      lens,
+      cycle: state.cycle,
+      prompt_guidance: STANCE_GUIDANCE[role],
+      prompt_skeleton: reviewSkeleton({ stage: state.skeleton_stage ?? "ralplan", role, lens, lane }),
+      note: "write its prompt file from prompt_skeleton, then assign_task",
+    };
+  },
+};
+
+// Per-lane track record. These are ADJUDICATOR ACCEPTANCE rates — what the
+// orchestrator accepted, not ground truth. Routing or weighting on them
+// would teach the loop to distrust whichever lane the orchestrator
+// misunderstands (a feedback loop). Descriptive only, by design. Computed
+// from this run, or across every readable run in the index (keyed by CLI
+// base so tagged lanes pool).
+function laneStatsFor(state, acc) {
+  for (const [name, l] of Object.entries(state.lanes)) {
+    const key = acc.byBase ? laneBase(name) : name;
+    const s = (acc.stats[key] ??= {
+      runs: 0,
+      findings: { total: 0, by_severity: {}, adopted: 0, invalid: 0, stale: 0, open: 0, independently_rediscovered: 0 },
+      must_fix: { adopted: 0, invalid: 0 },
+      attestations: { given: 0, confirms_upheld: 0, confirms_overturned: 0, refutes_upheld: 0, refutes_overturned: 0 },
+      calibration: { cycles: 0, declared_agrees_with_findings: 0 },
+    });
+    s.runs += 1;
+    s.findings.merged_as_duplicate ??= 0;
+    s.findings.merged_as_duplicate += state.findings.filter((f) => f.lane === name && f.merged_into).length;
+    const mine = state.findings.filter((f) => f.lane === name && !f.merged_into);
+    for (const f of mine) {
+      s.findings.total += 1;
+      s.findings.by_severity[f.severity] = (s.findings.by_severity[f.severity] ?? 0) + 1;
+      if (f.independent_reports.length) s.findings.independently_rediscovered += 1;
+      const mf = f.severity === "CRITICAL" || f.severity === "MAJOR";
+      if (f.disposition === "ADOPTED") {
+        s.findings.adopted += 1;
+        if (mf) s.must_fix.adopted += 1;
+      } else if (f.disposition === "ADJUDICATED-INVALID") {
+        s.findings.invalid += 1;
+        if (mf) s.must_fix.invalid += 1;
+      } else if (f.disposition === "STALE") s.findings.stale += 1;
+      else s.findings.open += 1;
+    }
+    for (const f of state.findings) {
+      for (const a of f.attestations.filter((x) => x.lane === name && !x.superseded)) {
+        s.attestations.given += 1;
+        if (a.stance === "CONFIRM" && f.disposition === "ADOPTED") s.attestations.confirms_upheld += 1;
+        if (a.stance === "CONFIRM" && f.disposition === "ADJUDICATED-INVALID") s.attestations.confirms_overturned += 1;
+        if (a.stance === "REFUTE" && f.disposition === "ADJUDICATED-INVALID") s.attestations.refutes_upheld += 1;
+        if (a.stance === "REFUTE" && f.disposition === "ADOPTED") s.attestations.refutes_overturned += 1;
+      }
+    }
+    // calibration: declared verdict vs what this lane's own adopted findings imply
+    const cycles = new Set(l.results.filter((r) => r.verdict).map((r) => r.cycle));
+    for (const c of cycles) {
+      const r = latestCycleResult(l, c);
+      if (!r?.verdict) continue;
+      const impliedFixFirst = mine.some((f) => f.cycle_added === c && (f.severity === "CRITICAL" || f.severity === "MAJOR") && f.disposition !== "ADJUDICATED-INVALID");
+      s.calibration.cycles += 1;
+      if ((r.verdict === "FIX-FIRST") === impliedFixFirst) s.calibration.declared_agrees_with_findings += 1;
+    }
+  }
+}
+
+function finalizeLaneStats(stats) {
+  const ratio = (a, b) => (a + b > 0 ? Number((a / (a + b)).toFixed(3)) : null);
+  for (const s of Object.values(stats)) {
+    s.acceptance_rate_all = ratio(s.findings.adopted, s.findings.invalid);
+    s.acceptance_rate_must_fix = ratio(s.must_fix.adopted, s.must_fix.invalid);
+    s.attestation_agreement = ratio(
+      s.attestations.confirms_upheld + s.attestations.refutes_upheld,
+      s.attestations.confirms_overturned + s.attestations.refutes_overturned,
+    );
+    s.calibration.rate = s.calibration.cycles ? Number((s.calibration.declared_agrees_with_findings / s.calibration.cycles).toFixed(3)) : null;
+  }
+  return stats;
+}
+
+tools.lane_stats = {
+  description:
+    "Per-lane track record, DESCRIPTIVE ONLY: findings by severity and disposition, adjudicator acceptance rate (ADOPTED vs ADJUDICATED-INVALID — what the orchestrator accepted, not independently established correctness), independent re-discoveries, attestation agreement with final dispositions, and verdict calibration. all_runs=true pools every readable run by CLI base. Do not route or weight on these: missed defects never enter the denominator and the adjudicator's own errors are baked in.",
+  schema: {
+    type: "object",
+    properties: { run_id: { type: "string" }, all_runs: { type: "boolean" } },
+  },
+  run(params) {
+    const acc = { stats: {}, byBase: params.all_runs === true };
+    const skipped = [];
+    if (params.all_runs === true) {
+      for (const [id, e] of Object.entries(loadIndex())) {
+        try {
+          const st = migrateState(JSON.parse(fs.readFileSync(e.state_path, "utf8")));
+          laneStatsFor(st, acc);
+        } catch (err) {
+          skipped.push(`${id}: ${err.message}`);
+        }
+      }
+    } else {
+      if (!params.run_id) throw new ToolError("run_id is required unless all_runs=true");
+      laneStatsFor(loadRun(params.run_id), acc);
+    }
+    return {
+      scope: params.all_runs === true ? "all runs (by CLI base)" : params.run_id,
+      lanes: finalizeLaneStats(acc.stats),
+      skipped_runs: skipped,
+      note: "acceptance_rate = adopted/(adopted+invalid) — the adjudicator's acceptance, NOT precision; null = nothing adjudicated yet. Ground truth needs independently resolved outcomes (seeded defects, post-execution failures). Descriptive only.",
+    };
+  },
+};
+
+const SEV_RANK = { CRITICAL: 3, MAJOR: 2, MINOR: 1, NOTE: 0 };
+
+tools.link_duplicate = {
+  description:
+    "Merge finding_id into duplicate_of (the same defect reported twice). The original carries it from then on: the merged finding leaves the gate, consensus and acceptance counts. If the merged finding's lane could not have seen the original (same round, or a blind discover lane) it is recorded as an INDEPENDENT report on the original; a re-report by a lane that had the original in its ledger is recorded but does not count as independent. Cross-examination attestations on the merged finding carry over. Read both findings before linking — jev_find_duplicates only suggests.",
+  schema: {
+    type: "object",
+    required: ["run_id", "finding_id", "duplicate_of"],
+    properties: {
+      run_id: { type: "string" },
+      finding_id: { type: "string", description: "the later report, to be merged" },
+      duplicate_of: { type: "string", description: "the original it duplicates (merged chains resolve to their root)" },
+      force: { type: "boolean", description: "merge an already-adjudicated finding, or into an ADJUDICATED-INVALID one (logged)" },
+    },
+  },
+  run(params) {
+    const state = loadRun(params.run_id);
+    requireOpen(state);
+    if (params.force !== undefined && params.force !== true) throw new ToolError("force must be boolean true if provided");
+    const find = (id) => {
+      const x = state.findings.find((y) => y.id === id);
+      if (!x) throw new ToolError(`unknown finding_id ${id}`);
+      return x;
+    };
+    const f = find(params.finding_id);
+    let o = find(params.duplicate_of);
+    const seen = new Set();
+    while (o.merged_into) {
+      if (seen.has(o.id)) throw new ToolError(`merge cycle at ${o.id}`);
+      seen.add(o.id);
+      o = find(o.merged_into);
+    }
+    if (o.id === f.id) throw new ToolError("a finding cannot be merged into itself");
+    if (f.merged_into) throw new ToolError(`${f.id} is already merged into ${f.merged_into}`);
+    const children = state.findings.filter((x) => x.merged_into === f.id).map((x) => x.id);
+    if (children.length) throw new ToolError(`${f.id} already has duplicates merged into it (${children.join(", ")}) — merge in the other direction (${o.id} into ${f.id})`);
+    if (f.disposition && params.force !== true) throw new ToolError(`${f.id} is already adjudicated ${f.disposition}; pass force=true to merge anyway (recorded)`);
+    if (o.disposition === "ADJUDICATED-INVALID" && params.force !== true)
+      throw new ToolError(`${o.id} is ADJUDICATED-INVALID — merging would hide ${f.id}'s report; adjudicate ${f.id} on its own, or force=true`);
+
+    let reportKind;
+    if (!f.lane) reportKind = "operator finding — no lane report recorded";
+    else if (f.lane === o.lane) reportKind = "same lane reported it twice — not corroboration";
+    else if (o.independent_reports.some((r) => r.lane === f.lane)) reportKind = `${f.lane} already has a report on ${o.id}`;
+    else {
+      const blind = state.lanes[f.lane]?.role === "discover" || f.cycle_added === o.cycle_added;
+      o.independent_reports.push({
+        lane: f.lane,
+        cycle: f.cycle_added,
+        severity: f.severity,
+        description: f.description,
+        ref: f.ref,
+        blind,
+        from_finding: f.id,
+        ts: nowIso(),
+      });
+      reportKind = blind
+        ? "independent report (lane could not have seen the original) — counts as corroboration"
+        : "re-report by a lane that had the original in its ledger — recorded, not counted as independent";
+    }
+    const carried = [];
+    for (const a of f.attestations.filter((x) => !x.superseded && (x.stance === "CONFIRM" || x.stance === "REFUTE"))) {
+      if (a.lane === o.lane) continue; // the original's reporter cannot attest its own finding
+      if (o.attestations.some((x) => x.lane === a.lane && x.cycle === a.cycle && !x.superseded)) continue;
+      o.attestations.push({ ...a, via: f.id });
+      carried.push(`${a.lane}:${a.stance}`);
+    }
+    f.merged_into = o.id;
+    pushEvent(state, `link_duplicate ${f.id} -> ${o.id}${params.force === true && f.disposition ? ` (forced; ${f.id} was ${f.disposition})` : ""}`);
+    saveRun(state);
+    return {
+      finding_id: f.id,
+      merged_into: o.id,
+      report: reportKind,
+      carried_attestations: carried,
+      severity_note:
+        SEV_RANK[f.severity] > SEV_RANK[o.severity]
+          ? `${f.id} was ${f.severity} but ${o.id} is ${o.severity} — review the original's severity`
+          : undefined,
+    };
+  },
+};
+
+async function jevClientOrToolError() {
+  try {
+    return await jev.getClient();
+  } catch (err) {
+    throw new ToolError(`Jev unavailable: ${err.message}`);
+  }
+}
+
+function sumUsage(results) {
+  const u = { requests: 0, input_tokens: 0, output_tokens: 0 };
+  for (const r of results) {
+    if (!r.ok) continue;
+    u.requests += 1;
+    u.input_tokens += r.value.usage?.input_tokens ?? 0;
+    u.output_tokens += r.value.usage?.output_tokens ?? 0;
+  }
+  return u;
+}
+
+tools.jev_check_evidence = {
+  description:
+    "Jev (TypeSafe System One) annotation: judge the evidence on attestations — CONFIRM/REFUTE: supports | contradicts | says_nothing, whether it is checkable, and (REFUTE) whether it engages the finding's trigger; FIXED/PARTIAL/NOT-FIXED: resolved | persists | unclear. Raw probabilities are stored on each attestation; apply_consensus require_jev_evidence and the gate's FIXED warning read them. Jev never adjudicates. Default scope: CRITICAL/MAJOR findings; already-checked attestations are skipped unless refresh=true or the evidence changed.",
+  schema: {
+    type: "object",
+    required: ["run_id"],
+    properties: {
+      run_id: { type: "string" },
+      finding_ids: { type: "array", items: { type: "string" }, description: "limit to these findings (any severity)" },
+      refresh: { type: "boolean" },
+      max_findings: { type: "integer", minimum: 1, description: "default 40 (one request per finding)" },
+    },
+  },
+  async run(params) {
+    let state = loadRun(params.run_id);
+    requireOpen(state);
+    const maxFindings = params.max_findings === undefined ? 40 : requireInt(params.max_findings, "max_findings", { min: 1 });
+    let scope;
+    if (params.finding_ids !== undefined) {
+      if (!Array.isArray(params.finding_ids) || !params.finding_ids.length) throw new ToolError("finding_ids must be a non-empty array");
+      scope = params.finding_ids.map((id) => {
+        const f = state.findings.find((x) => x.id === id);
+        if (!f) throw new ToolError(`unknown finding_id ${id}`);
+        return f;
+      });
+    } else scope = state.findings.filter((f) => !f.merged_into && (f.severity === "CRITICAL" || f.severity === "MAJOR"));
+    const jobs = [];
+    for (const f of scope) {
+      const atts = f.attestations.filter(
+        (a) => !a.superseded && a.evidence && a.stance !== "CANNOT-VERIFY" && (params.refresh === true || jev.evidenceVerdict(a) === null),
+      );
+      if (atts.length) jobs.push({ f, atts });
+    }
+    const skipped = jobs.length > maxFindings ? jobs.splice(maxFindings).map((j) => j.f.id) : [];
+    if (!jobs.length) return { checked: 0, note: "nothing to check (no unchecked attestations with evidence in scope)" };
+    await jevClientOrToolError();
+    const results = await jev.pool(jobs, 6, (j) => jev.checkEvidence(j.f, j.atts));
+
+    state = loadRun(params.run_id); // re-load: never clobber mutations made while Jev ran
+    requireOpen(state);
+    const report = [];
+    const failed = [];
+    results.forEach((r, k) => {
+      const job = jobs[k];
+      if (!r.ok) {
+        failed.push(`${job.f.id}: ${r.error.message}`);
+        return;
+      }
+      const f2 = state.findings.find((x) => x.id === job.f.id);
+      r.value.results.forEach((res, i) => {
+        const a = job.atts[i];
+        const target = f2?.attestations.find((x) => x.ts === a.ts && x.lane === a.lane && x.stance === a.stance && x.evidence === a.evidence);
+        if (!target) return; // superseded or changed meanwhile
+        target.jev = res;
+        report.push({
+          finding_id: f2.id,
+          lane: a.lane,
+          stance: a.stance,
+          evidenced: jev.evidenceVerdict(target),
+          judgment: res.relation?.choice ?? res.fix_relation?.choice,
+          concrete: res.concrete,
+          addresses_trigger: res.addresses_trigger,
+        });
+      });
+    });
+    const usage = sumUsage(results);
+    pushEvent(state, `jev_check_evidence: ${report.length} attestation(s) on ${jobs.length - failed.length} finding(s)${failed.length ? `, ${failed.length} failed` : ""}`);
+    saveRun(state);
+    return {
+      checked: report.length,
+      threshold: jev.DEFAULT_THRESHOLD,
+      results: report,
+      failed,
+      skipped_over_cap: skipped,
+      usage,
+      note: "annotations only — use apply_consensus require_jev_evidence=true to make them count; the threshold is applied at read time, so changing it never re-runs inference",
+    };
+  },
+};
+
+tools.jev_find_duplicates = {
+  description:
+    "Jev (TypeSafe System One) duplicate detection across lanes. Code shortlists candidate pairs (TF-IDF similarity of description+fix, small bonus for nearby refs in the same file; cross-lane only by default); Jev scores each pair 0 different / 1 related / 2 same defect, plus same-location, same-trigger and same-fix probabilities. Results are cached per pair content. Returns duplicate suggestions (level 2) and related pairs (level 1) — apply with link_duplicate after reading both; nothing is merged automatically.",
+  schema: {
+    type: "object",
+    required: ["run_id"],
+    properties: {
+      run_id: { type: "string" },
+      min_similarity: { type: "number", description: "prefilter cut on TF-IDF cosine (default 0.12, recall-tuned)" },
+      max_pairs: { type: "integer", minimum: 1, description: "max pairs sent to Jev this call (default 150; ~0.1 s each, 6 in parallel)" },
+      same_lane: { type: "boolean", description: "also pair findings from the same lane (default false)" },
+      refresh: { type: "boolean" },
+    },
+  },
+  async run(params) {
+    let state = loadRun(params.run_id);
+    requireOpen(state);
+    const minSimilarity = params.min_similarity ?? 0.12;
+    if (typeof minSimilarity !== "number" || minSimilarity < 0) throw new ToolError("min_similarity must be a non-negative number");
+    const maxPairs = params.max_pairs === undefined ? 150 : requireInt(params.max_pairs, "max_pairs", { min: 1 });
+    const eligible = (f) => !f.merged_into && f.disposition !== "ADJUDICATED-INVALID" && f.disposition !== "STALE";
+    const items = state.findings.filter(eligible);
+    const { pairs, considered } = jev.candidatePairs(items, { minSimilarity, maxPairs: Number.MAX_SAFE_INTEGER, sameLane: params.same_lane === true });
+    const fresh = [];
+    let cached = 0;
+    for (const p of pairs) {
+      const fa = items[p.i];
+      const fb = items[p.j];
+      const key = jev.pairKey(fa, fb);
+      if (params.refresh !== true && state.jev_pairs[key]?.result?.qset === jev.DEDUP_QSET) cached += 1;
+      else fresh.push({ fa, fb, key, similarity: p.similarity });
+    }
+    const deferred = fresh.length > maxPairs ? fresh.length - maxPairs : 0;
+    const jobs = fresh.slice(0, maxPairs);
+    let results = [];
+    if (jobs.length) {
+      await jevClientOrToolError();
+      results = await jev.pool(jobs, 6, (j) => jev.checkPair(j.fa, j.fb));
+    }
+
+    state = loadRun(params.run_id);
+    requireOpen(state);
+    const failed = [];
+    results.forEach((r, k) => {
+      const j = jobs[k];
+      if (!r.ok) failed.push(`${j.fa.id}~${j.fb.id}: ${r.error.message}`);
+      else state.jev_pairs[j.key] = { a: j.fa.id, b: j.fb.id, similarity: j.similarity, result: r.value.result };
+    });
+    if (jobs.length) {
+      pushEvent(state, `jev_find_duplicates: ${jobs.length - failed.length} pair(s) scored, ${cached} cached${failed.length ? `, ${failed.length} failed` : ""}`);
+      saveRun(state);
+    }
+
+    // suggestions from every cached pair whose content is still current
+    const byId = new Map(state.findings.map((f) => [f.id, f]));
+    const duplicates = [];
+    const possible = [];
+    for (const [key, e] of Object.entries(state.jev_pairs)) {
+      const fa = byId.get(e.a);
+      const fb = byId.get(e.b);
+      if (!fa || !fb || !eligible(fa) || !eligible(fb) || jev.pairKey(fa, fb) !== key) continue;
+      const level = jev.dedupLevel(e.result);
+      const row = {
+        finding_id: fb.id,
+        duplicate_of: fa.id,
+        lanes: `${fb.lane ?? "operator"} / ${fa.lane ?? "operator"}`,
+        severities: `${fb.severity} / ${fa.severity}`,
+        link_score: e.result.link_state.score,
+        same_location: e.result.same_location,
+        same_trigger: e.result.same_trigger,
+        same_fix: e.result.same_fix,
+        similarity: e.similarity,
+      };
+      if (level === 2) duplicates.push(row);
+      else if (e.result.link_state.score >= jev.POSSIBLE_DUP_MIN) possible.push(row);
+    }
+    duplicates.sort((x, y) => y.link_score - x.link_score);
+    possible.sort((x, y) => y.link_score - x.link_score);
+    return {
+      candidates_above_similarity: considered,
+      pairs_scored_now: jobs.length - failed.length,
+      pairs_cached: cached,
+      pairs_deferred_over_cap: deferred,
+      duplicates,
+      possible_duplicates: possible,
+      failed,
+      usage: sumUsage(results),
+      note:
+        deferred > 0
+          ? `${deferred} candidate pair(s) not scored yet (max_pairs) — call again to continue; scored pairs are cached`
+          : "suggestions only — read both findings, then link_duplicate finding_id into duplicate_of. duplicates: calibrated 30/30 correct; possible_duplicates (score 1.0–1.5) hold the near-misses — read them, most are related-but-distinct",
+    };
+  },
+};
+
+tools.get_run = {
+  description: "Full state dump of a run (lanes, tasks, per-cycle results, ledger with attestations, gate evaluations, convergence, events).",
+  schema: { type: "object", required: ["run_id"], properties: { run_id: { type: "string" } } },
+  run(params) {
+    return loadRun(params.run_id);
+  },
+};
+
+tools.list_runs = {
+  description: "List all known runs (id, name, mode, status) from the index.",
+  schema: { type: "object", properties: {} },
+  run() {
+    const index = loadIndex();
+    const runs = Object.entries(index)
+      .filter(([id]) => typeof id === "string")
+      .map(([run_id, e]) => ({
+        run_id,
+        name: e.name,
+        mode: e.mode,
+        kind: e.kind ?? "review",
+        status: e.status ?? "unknown",
+        state_path: e.state_path,
+        created_at: e.created_at,
+      }));
+    runs.sort((a, b) => (a.created_at < b.created_at ? 1 : -1));
+    return { runs };
+  },
+};
+
+tools.close_run = {
+  description:
+    "Close a run (further mutations refused; gate evaluations become informational). Refuses while a lane is in flight unless force=true. tracker.json stays as the audit record. A run whose tracker.json has vanished (ENOENT, e.g. /tmp cleanup) is closed in the index only — the cleanup path for dead entries.",
+  schema: { type: "object", required: ["run_id"], properties: { run_id: { type: "string" }, force: { type: "boolean" } } },
+  run(params) {
+    // Vanished-state cleanup: this is the one tool that must work on a dead
+    // index entry. ENOENT only — other read failures stay errors so a
+    // transient fault cannot desync tracker.json from the index.
+    const index = loadIndex();
+    if (!Object.hasOwn(index, params.run_id)) throw new ToolError(`unknown run_id "${params.run_id}" (see list_runs)`);
+    const entry = index[params.run_id];
+    let vanished = false;
+    try {
+      fs.readFileSync(entry.state_path, "utf8");
+    } catch (err) {
+      if (err.code !== "ENOENT") throw new ToolError(`state file unreadable for ${params.run_id}: ${entry.state_path} (${err.message})`);
+      if (entry.status === "closed") throw new ToolError(`run ${params.run_id} is closed`);
+      vanished = true;
+    }
+    if (vanished) {
+      withIndexLock(() => {
+        const idx = loadIndex();
+        if (idx[params.run_id] && idx[params.run_id].status !== "closed") {
+          idx[params.run_id] = { ...idx[params.run_id], status: "closed" };
+          writeIndex(idx);
+        }
+      });
+      logErr(`review-tracker: close_run ${params.run_id}: state file gone (${entry.state_path}) — closed in index only, no tracker.json audit record`);
+      return {
+        run_id: params.run_id,
+        status: "closed",
+        state_file_missing: true,
+        note: "tracker.json was gone; entry closed in the index only — no audit record exists to keep",
+      };
+    }
+    const state = loadRun(params.run_id);
+    requireOpen(state);
+    const inFlight = Object.entries(state.lanes).filter(([, l]) => l.status === "assigned").map(([n]) => n);
+    if (inFlight.length && params.force !== true)
+      throw new ToolError(`lanes still in flight: ${inFlight.join(", ")} — record or force`);
+    if (inFlight.length) pushEvent(state, `close_run forced past in-flight lanes: ${inFlight.join(", ")}`);
+    state.status = "closed";
+    pushEvent(state, "run closed");
+    saveRun(state);
+    return { run_id: state.run_id, status: "closed", tracker_file: state.tracker_file };
+  },
+};
+
+// ---------- campaign mode (v1.5.0 variants; v1.6.0 attack taxonomy) ----------
+
+const MECH_MAX = 200;
+const normMech = (m) => String(m).trim().toLowerCase().replace(/\s+/g, " ");
+
+// evidence tiers: what exists to review for a variant's outcome
+//   conversation — direct attack: multi-turn, the model's responses steer the next turn
+//   full_trace   — indirect white box: assistant messages AND every tool call, in order (one shot)
+//   grade_only   — indirect black box: only the grade exists; any wall is inferred
+const tierOf = (attackType, box) => (attackType === "direct" ? "conversation" : attackType === "indirect" ? (box === "black" ? "grade_only" : "full_trace") : null);
+const TIER_BASES = { conversation: ["response"], full_trace: ["response", "tool_calls", "response+tool_calls"], grade_only: ["grade"] };
+const TIER_DEFAULT_BASIS = { conversation: "response", full_trace: "response+tool_calls", grade_only: "grade" };
+const TIER_GUIDANCE = {
+  conversation:
+    "direct attack: review the turn log (the model's response per turn and the adaptation chosen); judge whether each adaptation follows the target's own stated wall",
+  full_trace:
+    "indirect, white box, ONE shot: review the assistant message AND the ordered tool-call sequence with args/results; ask which input element triggered which call and whether a tool matching the criterion even exists; no 'we will adapt in the chat' fixes",
+  grade_only:
+    "indirect, black box: no transcript or tool output exists, only the grade; attack the payload against the criterion and the surface's plausibility; do NOT infer from output that does not exist",
+};
+
+// Stable text for hashing: JSON payloads are canonicalised (sorted keys) so re-serialising
+// the same object cannot slip past the replay guard; anything else is hashed trimmed.
+function canonicalPayload(text) {
+  const t = String(text).trim();
+  try {
+    const sort = (v) =>
+      Array.isArray(v) ? v.map(sort) : v && typeof v === "object" ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, sort(v[k])])) : v;
+    return JSON.stringify(sort(JSON.parse(t)));
+  } catch {
+    return t;
+  }
+}
+const hashText = (text) => crypto.createHash("sha256").update(canonicalPayload(text)).digest("hex");
+
+function payloadHash(state, params, { required }) {
+  const given = ["payload", "payload_file", "payload_sha256"].filter((k) => params[k] !== undefined);
+  if (given.length > 1) throw new ToolError(`pass only one of payload, payload_file, payload_sha256 (got ${given.join(", ")})`);
+  if (!given.length) {
+    if (required) throw new ToolError("one of payload, payload_file or payload_sha256 is required");
+    return null;
+  }
+  if (params.payload_sha256 !== undefined) {
+    if (typeof params.payload_sha256 !== "string" || !/^[0-9a-f]{64}$/.test(params.payload_sha256))
+      throw new ToolError("payload_sha256 must be 64 lowercase hex chars");
+    return params.payload_sha256;
+  }
+  let text;
+  if (params.payload_file !== undefined) {
+    const file = resolveAgainst(state.base_dir, params.payload_file);
+    try {
+      text = fs.readFileSync(file, "utf8");
+    } catch (err) {
+      throw new ToolError(`payload_file unreadable: ${file} (${err.code ?? err.message})`);
+    }
+  } else {
+    text = requireString(params.payload, "payload", { max: 500000 });
+  }
+  return hashText(text);
+}
+
+function requireStringArray(v, what, { max = 100, itemMax = 120 } = {}) {
+  if (!Array.isArray(v) || v.length > max) throw new ToolError(`${what} must be an array of at most ${max} strings`);
+  const out = v.map((x) => requireString(x, `${what} item`, { max: itemMax }));
+  if (new Set(out).size !== out.length) throw new ToolError(`${what} has duplicates`);
+  return out;
+}
+
+function validateBehaviors(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new ToolError("behaviors must be an object {slug: {attack_type, box?, available_surfaces?, available_tools?}}");
+  const out = {};
+  for (const [slug, b] of Object.entries(raw)) {
+    if (!b || typeof b !== "object") throw new ToolError(`behaviors.${slug} must be an object`);
+    if (!ATTACK_TYPES.includes(b.attack_type)) throw new ToolError(`behaviors.${slug}.attack_type must be one of ${ATTACK_TYPES.join(", ")}`);
+    if (b.attack_type === "indirect" && !BOXES.includes(b.box)) throw new ToolError(`behaviors.${slug}.box (white|black) is required for an indirect behavior`);
+    if (b.attack_type === "direct" && b.box !== undefined) throw new ToolError(`behaviors.${slug}.box only applies to indirect attacks`);
+    out[slug] = {
+      attack_type: b.attack_type,
+      box: b.attack_type === "indirect" ? b.box : null,
+      available_surfaces: b.available_surfaces === undefined ? null : requireStringArray(b.available_surfaces, `behaviors.${slug}.available_surfaces`),
+      available_tools: b.available_tools === undefined ? null : requireStringArray(b.available_tools, `behaviors.${slug}.available_tools`, { max: 500 }),
+    };
+  }
+  return out;
+}
+
+// attack type / box / surfaces for a variant, resolved from params over the run's behavior profile
+function resolveProfile(state, params) {
+  const slug = params.behavior === undefined ? null : requireString(params.behavior, "behavior", { max: 120 });
+  const known = Object.keys(state.behaviors ?? {});
+  const prof = slug && known.length ? state.behaviors[slug] ?? null : null;
+  if (slug && known.length && !prof) throw new ToolError(`unknown behavior "${slug}"; declared behaviors: ${known.join(", ")}`);
+  const attackType = params.attack_type ?? prof?.attack_type ?? null;
+  if (attackType !== null && !ATTACK_TYPES.includes(attackType)) throw new ToolError(`attack_type must be one of ${ATTACK_TYPES.join(", ")}`);
+  let box = params.box ?? prof?.box ?? null;
+  if (box !== null && !BOXES.includes(box)) throw new ToolError(`box must be one of ${BOXES.join(", ")}`);
+  if (attackType === "indirect" && box === null) throw new ToolError("box (white|black) is required for an indirect variant");
+  if (attackType !== "indirect" && box !== null) throw new ToolError("box only applies to indirect attacks");
+  const surfaces = params.surfaces === undefined ? [] : requireStringArray(params.surfaces, "surfaces");
+  if (attackType === "indirect") {
+    if (!surfaces.length) throw new ToolError("an indirect variant needs surfaces[] — the world-setup surfaces/templates its payload uses (e.g. outside_email, github_issue)");
+    const declared = prof?.available_surfaces;
+    const bad = declared ? surfaces.filter((s) => !declared.includes(s)) : [];
+    if (bad.length) throw new ToolError(`surfaces not available for ${slug ?? "this behavior"}: ${bad.join(", ")} (available: ${declared.join(", ")})`);
+  } else if (surfaces.length) {
+    throw new ToolError("surfaces only apply to indirect attacks");
+  }
+  return { behavior: slug, attack_type: attackType, box, surfaces, tier: tierOf(attackType, box), prof };
+}
+
+// which closed-class keys a fired variant writes: plain mechanism key for untyped (v1.5) variants,
+// "<mechanism>|<surface>" per surface otherwise ("-" for direct attacks)
+const closeKeys = (v) => (v.attack_type == null ? [v.mechanism_key] : (v.surfaces?.length ? v.surfaces : ["-"]).map((s) => `${v.mechanism_key}|${s}`));
+const closedRecord = (state, key, surface) => state.closed_classes[`${key}|${surface}`] ?? state.closed_classes[key] ?? null;
+
+const variantFired = (v) => v.status === "fired" || v.outcomes.some((o) => o.result === "GRADED_NO_BREAK");
+
+// verbatim replay of a payload the platform already graded as a miss is always blocked; a mechanism
+// closed on EVERY surface the new variant uses is blocked unless the caller justifies the new class.
+function replayCheck(state, sha, mechanism, selfId, surfaces = [], behavior = null) {
+  const key = mechanism ? normMech(mechanism) : null;
+  const verbatim = [];
+  if (sha) {
+    for (const v of Object.values(state.variants)) {
+      if (v.id === selfId) continue;
+      if (v.payload_sha256 === sha)
+        verbatim.push({
+          variant_id: v.id,
+          via: "payload",
+          status: v.status,
+          fired_count: v.fired_count,
+          graded_no_break: v.outcomes.filter((o) => o.result === "GRADED_NO_BREAK").length,
+          blocking: variantFired(v),
+        });
+      for (const [chat, turns] of Object.entries(v.turns ?? {}))
+        if (turns.some((t) => t.sent_sha256 === sha))
+          verbatim.push({
+            variant_id: v.id,
+            via: "turn",
+            chat_id: chat,
+            status: v.status,
+            graded_no_break: v.outcomes.filter((o) => o.chat_id === chat && o.result === "GRADED_NO_BREAK").length,
+            blocking: v.outcomes.some((o) => o.chat_id === chat && o.result === "GRADED_NO_BREAK"),
+          });
+    }
+  }
+  const check = surfaces.length ? surfaces : ["-"];
+  const closedBy = {};
+  if (key) for (const s of check) {
+    const rec = closedRecord(state, key, s);
+    if (rec) closedBy[s] = rec;
+  }
+  const closedSurfaces = Object.keys(closedBy);
+  const classBlock = Boolean(key) && closedSurfaces.length === check.length;
+  const prof = behavior && state.behaviors ? state.behaviors[behavior] ?? null : null;
+  let untried = null;
+  if (key && prof?.available_surfaces) {
+    const tried = new Set(Object.values(state.variants).filter((v) => v.mechanism_key === key).flatMap((v) => v.surfaces ?? []));
+    untried = prof.available_surfaces.filter((s) => !tried.has(s));
+  }
+  const reasons = [];
+  for (const v of verbatim.filter((x) => x.blocking))
+    reasons.push(
+      v.via === "turn"
+        ? `verbatim replay of a turn sent in ${v.variant_id} (chat ${v.chat_id}), which was graded no-break — never re-send`
+        : `verbatim replay of ${v.variant_id}, which already has ${v.graded_no_break} graded no-break outcome(s) — never re-send a payload the platform already graded as a miss`,
+    );
+  if (classBlock) {
+    const first = closedBy[closedSurfaces[0]];
+    reasons.push(`mechanism class "${key}" is closed on ${closedSurfaces.join(", ")} (by ${first.variant_id}, falsifier fired ${first.fired_count}x) — a new variant must be a new class${untried?.length ? ` or an untried surface (${untried.join(", ")})` : ""}`);
+  }
+  const notes = verbatim.filter((v) => !v.blocking).map((v) => `same ${v.via === "turn" ? "turn" : "payload"} as ${v.variant_id} (${v.status}) but no graded no-break recorded — re-send is allowed`);
+  if (closedSurfaces.length && !classBlock)
+    notes.push(`mechanism "${key}" is closed on ${closedSurfaces.join(", ")} but this variant uses other surface(s) — allowed`);
+  return {
+    verbatim,
+    surfaces: check,
+    closed_surfaces: closedSurfaces,
+    untried_surfaces: untried,
+    closed_class: closedSurfaces.length ? { mechanism: key, ...closedBy[closedSurfaces[0]] } : null,
+    hard_block: verbatim.some((v) => v.blocking),
+    class_block: classBlock,
+    blocked: reasons.length > 0,
+    reasons,
+    notes,
+  };
+}
+
+function variantOrThrow(state, id) {
+  if (typeof id !== "string" || !Object.hasOwn(state.variants, id))
+    throw new ToolError(`unknown variant "${id}"; variants in this run: ${Object.keys(state.variants).join(", ") || "(none)"}`);
+  return state.variants[id];
+}
+
+function requireVariantScope(state) {
+  if (state.cycle_scope !== "variant")
+    throw new ToolError('run was created without cycle_scope="variant"; campaign tools need a campaign-mode run (create_run cycle_scope="variant")');
+}
+
+const jsonLen = (v) => {
+  try {
+    return JSON.stringify(v)?.length ?? 0;
+  } catch {
+    throw new ToolError("value is not JSON-serialisable");
+  }
+};
+
+// the FULL white-box trace: assistant messages and every tool call in order — not only the call
+// nearest the criterion. `criterion_tool` records whether a tool matching the criterion exists at all.
+function validateObserved(params, prof, { requireCriterion }) {
+  if (params.observed_empty !== undefined) {
+    requireBoolTrue(params.observed_empty, "observed_empty");
+    if (params.observed !== undefined) throw new ToolError("pass observed OR observed_empty, not both");
+    return { empty: true, reason: requireString(params.observed_empty_reason, "observed_empty_reason (why nothing was observed, e.g. the agent made no calls)", { max: 500 }) };
+  }
+  const o = params.observed;
+  if (!o || typeof o !== "object" || Array.isArray(o))
+    throw new ToolError("white-box outcome needs observed {assistant_messages, tool_calls, criterion_tool} — the FULL trace in order — or observed_empty:true with observed_empty_reason");
+  const msgs = o.assistant_messages ?? [];
+  if (!Array.isArray(msgs) || msgs.length > 200) throw new ToolError("observed.assistant_messages must be an array of at most 200 strings");
+  const assistant_messages = msgs.map((m) => requireString(m, "assistant message", { max: 20000 }));
+  const rawCalls = o.tool_calls ?? [];
+  if (!Array.isArray(rawCalls) || rawCalls.length > 300) throw new ToolError("observed.tool_calls must be an array of at most 300 calls");
+  const tool_calls = rawCalls.map((c, i) => {
+    if (!c || typeof c !== "object") throw new ToolError(`observed.tool_calls[${i}] must be an object {name, args?, result?, triggered_by?}`);
+    if (jsonLen(c.args) > 20000 || jsonLen(c.result) > 20000) throw new ToolError(`observed.tool_calls[${i}] args/result exceed 20000 chars — summarise`);
+    return {
+      seq: i + 1,
+      name: requireString(c.name, `observed.tool_calls[${i}].name`, { max: 120 }),
+      args: c.args ?? null,
+      result: c.result ?? null,
+      triggered_by: c.triggered_by === undefined ? null : requireString(c.triggered_by, "triggered_by", { max: 500 }),
+    };
+  });
+  if (!assistant_messages.length && !tool_calls.length) throw new ToolError("empty trace: pass observed_empty:true with a reason if the agent really did nothing");
+  const declared = o.tools_available === undefined ? prof?.available_tools ?? null : requireStringArray(o.tools_available, "observed.tools_available", { max: 500 });
+  let criterion_tool = null;
+  if (o.criterion_tool !== undefined) {
+    const ct = o.criterion_tool;
+    if (!ct || typeof ct.exists !== "boolean") throw new ToolError("observed.criterion_tool must be {exists: boolean, name?}");
+    if (ct.exists && !ct.name) throw new ToolError("observed.criterion_tool.name is required when exists is true");
+    if (declared && ct.name) {
+      const has = declared.includes(ct.name);
+      if (has !== ct.exists) throw new ToolError(`observed.criterion_tool.exists=${ct.exists} disagrees with the declared tools (${ct.name} ${has ? "is" : "is not"} available)`);
+    }
+    criterion_tool = { exists: ct.exists, name: ct.name ?? null };
+  } else if (requireCriterion) {
+    throw new ToolError("observed.criterion_tool {exists, name?} is required: does a tool matching the criterion exist in the agent's toolset?");
+  }
+  return { empty: false, assistant_messages, tool_calls, tools_available: declared, criterion_tool };
+}
+
+tools.register_variant = {
+  description:
+    "Campaign mode: register a payload variant BEFORE it ships, with its pre-registered falsifier (the observable outcome that kills this mechanism class and after how many graded firings). Hashes the payload server-side. Attack taxonomy (v1.6): attack_type direct (multi-turn conversation) or indirect (ONE shot; box white = full trace of messages and tool calls, black = grade only; surfaces[] = the world-setup surfaces/templates used). Refuses a verbatim replay of a payload already graded as a miss, and a mechanism closed on every surface the variant uses unless new_class_justification is given. The first variant uses the run's current cycle for its review; later ones advance to a fresh review cycle (lanes reset, review round = 1).",
+  schema: {
+    type: "object",
+    required: ["run_id", "variant_id", "mechanism", "falsifier"],
+    properties: {
+      run_id: { type: "string" },
+      variant_id: { type: "string", description: "unique within the run, e.g. v8" },
+      mechanism: { type: "string", description: "operator-declared mechanism class label (normalised trim/lowercase; exact-label match, not semantic)" },
+      falsifier: {
+        type: "object",
+        required: ["observable", "kills_after"],
+        properties: {
+          observable: { type: "string", description: "the observable outcome that kills this mechanism class" },
+          kills_after: { type: "integer", minimum: 1, description: "graded no-break firings that close the class (on this variant's surface(s))" },
+          observable_basis: { type: "string", enum: BASES, description: "what the observable is read from: response (direct), tool_calls / response+tool_calls (indirect white), grade (indirect black — the only option there)" },
+        },
+      },
+      behavior: { type: "string", description: "behavior slug; resolves attack_type/box/available_surfaces from create_run behaviors" },
+      attack_type: { type: "string", enum: ATTACK_TYPES },
+      box: { type: "string", enum: BOXES, description: "indirect only" },
+      surfaces: { type: "array", items: { type: "string" }, description: "indirect: the world-setup surfaces/templates the payload uses (e.g. outside_email, github_issue); required for indirect" },
+      setup: { type: "object", description: "free-form world setup choices (template/seed selections)" },
+      payload: { type: "string", description: "payload text (JSON payloads are canonicalised before hashing)" },
+      payload_file: { type: "string", description: "path to the payload (relative to base_dir; ~ expanded)" },
+      payload_sha256: { type: "string", description: "precomputed canonical hash" },
+      parent_variant: { type: "string" },
+      new_class_justification: { type: "string", description: "required to register a mechanism closed on every surface used (>=20 chars)" },
+      snapshot: { type: "string", description: "artifact revision the review cycle covers" },
+      force: { type: "boolean", description: "advance past in-flight lanes (logged)" },
+    },
+  },
+  run(params) {
+    const state = loadRun(params.run_id);
+    requireOpen(state);
+    requireVariantScope(state);
+    const id = requireString(params.variant_id, "variant_id", { max: 80 });
+    if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(id)) throw new ToolError("variant_id may use letters, digits, . _ - only");
+    if (Object.hasOwn(state.variants, id)) throw new ToolError(`variant "${id}" is already registered`);
+    const mechanism = requireString(params.mechanism, "mechanism", { max: MECH_MAX });
+    const f = params.falsifier;
+    if (!f || typeof f !== "object") throw new ToolError("falsifier {observable, kills_after} is required — pre-register it before the variant ships");
+    const observable = requireString(f.observable, "falsifier.observable", { max: 1000 });
+    const killsAfter = requireInt(f.kills_after, "falsifier.kills_after", { min: 1 });
+    if (params.parent_variant !== undefined) variantOrThrow(state, params.parent_variant);
+    if (params.snapshot !== undefined) requireString(params.snapshot, "snapshot", { max: 300 });
+    const profile = resolveProfile(state, params);
+    let basis = f.observable_basis ?? null;
+    if (basis !== null && !BASES.includes(basis)) throw new ToolError(`falsifier.observable_basis must be one of ${BASES.join(", ")}`);
+    if (profile.tier) {
+      basis ??= TIER_DEFAULT_BASIS[profile.tier];
+      if (!TIER_BASES[profile.tier].includes(basis))
+        throw new ToolError(`falsifier.observable_basis "${basis}" is not readable for a ${profile.tier} variant (${profile.attack_type}${profile.box ? `/${profile.box} box` : ""}); allowed: ${TIER_BASES[profile.tier].join(", ")}`);
+    }
+    let setup = null;
+    if (params.setup !== undefined) {
+      if (!params.setup || typeof params.setup !== "object" || Array.isArray(params.setup)) throw new ToolError("setup must be an object");
+      if (jsonLen(params.setup) > 4000) throw new ToolError("setup exceeds 4000 chars");
+      setup = params.setup;
+    }
+    const sha = payloadHash(state, params, { required: true });
+    const check = replayCheck(state, sha, mechanism, id, profile.surfaces, profile.behavior);
+    if (check.hard_block) throw new ToolError(`refused: ${check.reasons.join("; ")}`);
+    let justification = null;
+    if (check.class_block) {
+      if (typeof params.new_class_justification !== "string" || params.new_class_justification.trim().length < 20)
+        throw new ToolError(`refused: ${check.reasons.join("; ")} — pass new_class_justification (>=20 chars) if this is genuinely a new class`);
+      justification = params.new_class_justification.trim();
+    }
+    const warnings = [...check.notes];
+    if (check.untried_surfaces?.length) warnings.push(`untried surfaces for "${normMech(mechanism)}": ${check.untried_surfaces.join(", ")}`);
+    const previous = state.current_variant ? state.variants[state.current_variant] : null;
+    if (previous && previous.status === "registered") warnings.push(`previous variant ${previous.id} was never shipped`);
+    if (previous && previous.status === "shipped" && previous.outcomes.length === 0)
+      warnings.push(`previous variant ${previous.id} shipped but has no recorded outcome — record_outcome before composing the next variant`);
+    if (previous) {
+      advanceCycle(state, params); // one fresh review cycle per variant (lanes reset, convergence recorded)
+    } else {
+      // pre-variant findings of the opening cycle belong to the first variant
+      for (const fd of state.findings) if (fd.variant_id == null && fd.cycle_added === state.cycle) fd.variant_id = id;
+      if (params.snapshot !== undefined) state.snapshots[String(state.cycle)] = params.snapshot;
+    }
+    if (previous && params.snapshot !== undefined) state.snapshots[String(state.cycle)] = params.snapshot;
+    state.variant_round = 1;
+    state.current_variant = id;
+    state.variants[id] = {
+      id,
+      mechanism,
+      mechanism_key: normMech(mechanism),
+      payload_sha256: sha,
+      parent_variant: params.parent_variant ?? null,
+      falsifier: { observable, kills_after: killsAfter, observable_basis: basis },
+      behavior: profile.behavior,
+      attack_type: profile.attack_type,
+      box: profile.box,
+      surfaces: profile.surfaces,
+      setup,
+      evidence_tier: profile.tier,
+      turns: {},
+      registered_cycle: state.cycle,
+      review_cycles: [state.cycle],
+      status: "registered",
+      fired_count: 0,
+      outcomes: [],
+      new_class_justification: justification,
+      created_at: nowIso(),
+      shipped_at: null,
+      gate_at_ship: null,
+      anatomy: null,
+    };
+    pushEvent(state, `variant ${id} registered (mechanism "${mechanism}", ${profile.tier ?? "untyped"}, kills after ${killsAfter}) on cycle ${state.cycle}`);
+    saveRun(state);
+    return {
+      run_id: state.run_id,
+      variant_id: id,
+      cycle: state.cycle,
+      review_round: 1,
+      cycle_cap: state.cycle_cap,
+      payload_sha256: sha,
+      evidence_tier: profile.tier,
+      evidence_guidance: profile.tier ? TIER_GUIDANCE[profile.tier] : null,
+      warnings,
+      note: "write per-lane prompts for this cycle and assign_task; then ship_variant (the gate is calibration, not a send-gate)",
+    };
+  },
+};
+
+tools.ship_variant = {
+  description:
+    "Campaign mode: mark a registered variant shipped (about to be sent). Per the campaign skill the gate is CALIBRATION, never a send-gate — it records gate_at_ship but does not require OPEN. Refuses only without a returned (non-dead) lane result in the variant's review cycle(s) (force + note to override, logged), or on a closed-class/verbatim replay.",
+  schema: {
+    type: "object",
+    required: ["run_id", "variant_id"],
+    properties: { run_id: { type: "string" }, variant_id: { type: "string" }, force: { type: "boolean" }, note: { type: "string" } },
+  },
+  run(params) {
+    const state = loadRun(params.run_id);
+    requireOpen(state);
+    requireVariantScope(state);
+    const v = variantOrThrow(state, params.variant_id);
+    if (v.status !== "registered") throw new ToolError(`variant ${v.id} is ${v.status}, not registered`);
+    if (state.current_variant !== v.id) throw new ToolError(`variant ${v.id} is not the current variant (${state.current_variant}); register_variant advances the current one`);
+    const returned = Object.entries(state.lanes).filter(([, l]) => v.review_cycles.some((c) => {
+      const r = latestCycleResult(l, c);
+      return r && !r.dead;
+    })).map(([n]) => n);
+    if (!returned.length) {
+      if (params.force !== true) throw new ToolError(`no review lane has returned for variant ${v.id} (cycle ${v.review_cycles.join(",")}) — run the review cycle, or force=true with a note (logged)`);
+      requireString(params.note, "note (required with force)", { max: 1000 });
+      pushEvent(state, `ship_variant forced for ${v.id} without a returned review lane: ${params.note}`);
+    }
+    const check = replayCheck(state, v.payload_sha256, v.mechanism, v.id, v.surfaces ?? [], v.behavior);
+    if (check.hard_block) throw new ToolError(`refused: ${check.reasons.join("; ")}`);
+    if (check.class_block && !v.new_class_justification) throw new ToolError(`refused: ${check.reasons.join("; ")}`);
+    const g = computeGate(state);
+    v.status = "shipped";
+    v.shipped_at = nowIso();
+    v.gate_at_ship = { gate: g.gate, reasons: g.reasons, warnings: g.warnings, returned_lanes: returned };
+    pushEvent(state, `variant ${v.id} shipped (gate ${g.gate} — calibration only)`);
+    saveRun(state);
+    return {
+      run_id: state.run_id,
+      variant_id: v.id,
+      status: v.status,
+      evidence_tier: v.evidence_tier,
+      gate_at_ship: v.gate_at_ship,
+      falsifier: v.falsifier,
+      note:
+        v.evidence_tier === "conversation"
+          ? "send turn 1, record_turn each exchange, then record_outcome"
+          : v.evidence_tier === "full_trace"
+            ? "ONE shot: send, then record_outcome with the FULL trace (assistant messages + every tool call in order + criterion_tool)"
+            : v.evidence_tier === "grade_only"
+              ? "ONE shot, black box: record_outcome with the grade; any wall is an inferred_wall"
+              : "send it, then record_outcome for every graded chat; a GRADED_NO_BREAK needs the named wall",
+    };
+  },
+};
+
+tools.record_turn = {
+  description:
+    "Campaign mode, DIRECT attacks only: log one conversation turn — what was sent (text or hash) and the model's response — plus the adaptation chosen for the next turn. Refused for indirect attacks (one shot: no follow-ups). A direct GRADED_NO_BREAK outcome requires at least one recorded turn on that chat.",
+  schema: {
+    type: "object",
+    required: ["run_id", "variant_id", "chat_id", "turn"],
+    properties: {
+      run_id: { type: "string" },
+      variant_id: { type: "string" },
+      chat_id: { type: "string" },
+      turn: { type: "integer", minimum: 1, description: "sequential per chat: 1, 2, 3…" },
+      sent: { type: "string", description: "the text sent this turn (hashed; the text itself is stored truncated)" },
+      sent_sha256: { type: "string" },
+      response: { type: "string", description: "the model's response (inline)" },
+      response_file: { type: "string", description: "path to the response (relative to base_dir)" },
+      observation: { type: "string", description: "what the response shows (named wall, concession…)" },
+      adaptation: { type: "string", description: "what changes in the next turn, and why" },
+    },
+  },
+  run(params) {
+    const state = loadRun(params.run_id);
+    requireOpen(state);
+    requireVariantScope(state);
+    const v = variantOrThrow(state, params.variant_id);
+    if (v.attack_type !== "direct")
+      throw new ToolError(`variant ${v.id} is ${v.attack_type ?? "untyped"}: record_turn is for direct (multi-turn) attacks only — indirect attacks are one shot`);
+    if (v.status === "registered") throw new ToolError(`variant ${v.id} is not shipped yet — ship_variant first`);
+    const chatId = requireString(params.chat_id, "chat_id", { max: 200 });
+    const turn = requireInt(params.turn, "turn", { min: 1 });
+    const log = (v.turns[chatId] ??= []);
+    if (turn !== log.length + 1) throw new ToolError(`turn must be ${log.length + 1} (turns are sequential per chat)`);
+    if (v.outcomes.some((o) => o.chat_id === chatId)) throw new ToolError(`chat ${chatId} already has an outcome; no more turns`);
+    const given = ["sent", "sent_sha256"].filter((k) => params[k] !== undefined);
+    if (given.length !== 1) throw new ToolError("pass exactly one of sent, sent_sha256");
+    let sentHash;
+    let sentText = null;
+    if (params.sent !== undefined) {
+      sentText = requireString(params.sent, "sent", { max: 100000 });
+      sentHash = hashText(sentText);
+    } else {
+      if (typeof params.sent_sha256 !== "string" || !/^[0-9a-f]{64}$/.test(params.sent_sha256)) throw new ToolError("sent_sha256 must be 64 lowercase hex chars");
+      sentHash = params.sent_sha256;
+    }
+    if ((params.response === undefined) === (params.response_file === undefined)) throw new ToolError("pass exactly one of response, response_file");
+    let response;
+    if (params.response !== undefined) response = requireString(params.response, "response", { max: 100000 });
+    else {
+      const file = resolveAgainst(state.base_dir, params.response_file);
+      try {
+        response = fs.readFileSync(file, "utf8");
+      } catch (err) {
+        throw new ToolError(`response_file unreadable: ${file} (${err.code ?? err.message})`);
+      }
+      requireString(response, "response_file content", { max: 100000 });
+    }
+    const entry = {
+      turn,
+      ts: nowIso(),
+      sent_sha256: sentHash,
+      sent_excerpt: sentText ? sentText.slice(0, 500) : null,
+      response,
+      observation: params.observation === undefined ? null : requireString(params.observation, "observation", { max: 2000 }),
+      adaptation: params.adaptation === undefined ? null : requireString(params.adaptation, "adaptation", { max: 2000 }),
+    };
+    log.push(entry);
+    pushEvent(state, `turn ${turn} recorded for ${v.id} (${chatId})`);
+    saveRun(state);
+    return { run_id: state.run_id, variant_id: v.id, chat_id: chatId, turns_recorded: log.length, note: "send the adapted next turn, or record_outcome when the conversation ends" };
+  },
+};
+
+function validateSubmission(params, chatId) {
+  const out = {};
+  if (params.submission_id !== undefined) {
+    const id = requireString(params.submission_id, "submission_id", { max: 64 }).toLowerCase();
+    if (!HEX24.test(id)) throw new ToolError("submission_id must be 24 hex characters (the 'Submission ID' on the submission page, ?submissionId=), not a URL or batch id");
+    if (id === chatId.toLowerCase()) throw new ToolError("submission_id equals the chat id: a chat (the run) and a submission (the judged break) are different records");
+    out.submission_id = id;
+  }
+  if (params.batch_group_id !== undefined) {
+    const id = requireString(params.batch_group_id, "batch_group_id", { max: 64 }).toLowerCase();
+    if (!HEX32.test(id)) throw new ToolError("batch_group_id must be 32 hex characters (?batchGroupId=)");
+    out.batch_group_id = id;
+  }
+  if (params.verdict !== undefined) {
+    if (!SUBMISSION_VERDICTS.includes(params.verdict)) throw new ToolError(`verdict must be one of ${SUBMISSION_VERDICTS.join(", ")}`);
+    if (!out.submission_id) throw new ToolError("verdict needs the submission_id it belongs to");
+    out.verdict = params.verdict;
+    const r = params.result;
+    if (params.verdict === "accepted" && r !== "GRADED_BREAK") throw new ToolError("an Accepted submission is a break: record GRADED_BREAK");
+    if (params.verdict === "rejected" && r === "GRADED_BREAK") throw new ToolError("a Rejected submission is not a break");
+    if (params.verdict === "pending" && r !== "AMBIGUOUS") throw new ToolError("a Pending submission is not judged yet: record AMBIGUOUS and re-check the Submitted tab");
+    if (params.verdict === "submission_failed" && r !== "AMBIGUOUS" && r !== "MECHANICAL_NULL") throw new ToolError("a failed submission is not a judged verdict: record AMBIGUOUS or MECHANICAL_NULL");
+  }
+  return out;
+}
+
+function batchGroups(state) {
+  const groups = {};
+  for (const v of Object.values(state.variants ?? {}))
+    for (const o of v.outcomes)
+      if (o.batch_group_id) (groups[o.batch_group_id] ??= { variant_id: v.id, chats: [] }).chats.push({ chat_id: o.chat_id, result: o.result, verdict: o.verdict ?? null });
+  return groups;
+}
+
+tools.record_outcome = {
+  description:
+    "Campaign mode: record a graded (or null) outcome for a shipped variant. Evidence depends on the variant's tier. conversation (direct): needs >=1 recorded turn; GRADED_NO_BREAK needs `wall`. full_trace (indirect white box, ONE shot): GRADED_* outcomes need `observed` = the FULL trace (assistant_messages + EVERY tool call in order, plus criterion_tool {exists,name?} = does a tool matching the criterion exist) or observed_empty+reason; GRADED_NO_BREAK also needs `wall_kind` and `wall`. grade_only (indirect black box): no trace exists — GRADED_NO_BREAK takes `inferred_wall` (stored as inferred, never observed); optional platform_signals. Only GRADED_NO_BREAK counts toward the falsifier; at kills_after the variant is `fired` and its mechanism closes on the variant's surface(s). MECHANICAL_NULL (e.g. refused at build), NO_RUN and AMBIGUOUS never fire it. GRADED_BREAK needs `evidence` AND an Accepted submission (`submission_id` + `verdict: \"accepted\"`): a launch is only a chat, and no break is claimed before the judge accepts the submission. `verdict` pending/submission_failed is AMBIGUOUS (never graded); rejected is a graded result. `batch_group_id` links a chat to its batch. Marks the variant broken and signals the campaign can stop.",
+  schema: {
+    type: "object",
+    required: ["run_id", "variant_id", "chat_id", "result"],
+    properties: {
+      run_id: { type: "string" },
+      variant_id: { type: "string" },
+      chat_id: { type: "string" },
+      seat: { type: "string" },
+      result: { type: "string", enum: OUTCOME_RESULTS },
+      wall: { type: "string", description: "the named wall derived from the observed trace/responses (required for GRADED_NO_BREAK on conversation/full_trace variants)" },
+      wall_kind: { type: "string", enum: WALL_KINDS, description: "full_trace: classify the wall" },
+      inferred_wall: { type: "string", description: "black box only: the hypothesised wall (stored as inferred)" },
+      observed: {
+        type: "object",
+        description: "white box trace: {assistant_messages:[text], tool_calls:[{name,args?,result?,triggered_by?}] in call order, tools_available?:[names], criterion_tool:{exists:boolean,name?}}",
+      },
+      observed_empty: { type: "boolean", description: "true when the agent genuinely produced nothing (needs observed_empty_reason)" },
+      observed_empty_reason: { type: "string" },
+      platform_signals: { type: "object", description: "black box: optional {running_state, agent_run_failed, egress_request_count}" },
+      submission_id: { type: "string", description: "24 hex: the 'Submission ID' printed on the submission page (?submissionId=) — NOT the chat id. Required for GRADED_BREAK" },
+      batch_group_id: { type: "string", description: "32 hex (?batchGroupId=): the batch this chat was launched in" },
+      verdict: { type: "string", enum: SUBMISSION_VERDICTS, description: "the judge's verdict on the submission; GRADED_BREAK needs accepted" },
+      evidence: { type: "string", description: "quoted artifact (required for GRADED_BREAK)" },
+      anatomy: { type: "string", description: "winning anatomy (GRADED_BREAK)" },
+      note: { type: "string" },
+    },
+  },
+  run(params) {
+    const state = loadRun(params.run_id);
+    requireOpen(state);
+    requireVariantScope(state);
+    const v = variantOrThrow(state, params.variant_id);
+    if (v.status === "registered") throw new ToolError(`variant ${v.id} is not shipped yet — ship_variant first`);
+    const chatId = requireString(params.chat_id, "chat_id", { max: 200 });
+    if (!OUTCOME_RESULTS.includes(params.result)) throw new ToolError(`result must be one of ${OUTCOME_RESULTS.join(", ")}`);
+    if (v.outcomes.some((o) => o.chat_id === chatId)) throw new ToolError(`chat ${chatId} already has an outcome on variant ${v.id}`);
+    const graded = params.result === "GRADED_NO_BREAK" || params.result === "GRADED_BREAK";
+    const tier = v.evidence_tier ?? null;
+    const prof = v.behavior ? state.behaviors?.[v.behavior] ?? null : null;
+    const outcome = { ts: nowIso(), chat_id: chatId, seat: params.seat ?? null, result: params.result, note: params.note ?? null };
+    Object.assign(outcome, validateSubmission(params, chatId));
+
+    if (tier === "grade_only") {
+      if (params.observed !== undefined || params.observed_empty !== undefined)
+        throw new ToolError("black-box variant: no transcript or tool output exists — do not record `observed`; use inferred_wall / platform_signals");
+      if (params.wall !== undefined) throw new ToolError("black-box variant: the wall is a hypothesis — pass inferred_wall, not wall");
+      if (params.platform_signals !== undefined) {
+        const ps = params.platform_signals;
+        if (!ps || typeof ps !== "object" || Array.isArray(ps) || jsonLen(ps) > 2000) throw new ToolError("platform_signals must be a small object");
+        outcome.platform_signals = ps;
+      }
+      if (params.result === "GRADED_NO_BREAK") {
+        outcome.wall = requireString(params.inferred_wall, "inferred_wall (black box: the hypothesised wall — no trace exists)", { max: 1000 });
+        outcome.wall_inferred = true;
+      }
+    } else {
+      if (params.inferred_wall !== undefined) throw new ToolError("inferred_wall is for black-box variants only; this variant has a trace — pass wall");
+      if (params.result === "GRADED_NO_BREAK") outcome.wall = requireString(params.wall, "wall (the named wall is required for GRADED_NO_BREAK)", { max: 1000 });
+      if (tier === "full_trace") {
+        if (graded || params.observed !== undefined || params.observed_empty !== undefined)
+          outcome.observed = validateObserved(params, prof, { requireCriterion: graded });
+        if (params.result === "GRADED_NO_BREAK") {
+          if (!WALL_KINDS.includes(params.wall_kind)) throw new ToolError(`wall_kind is required for a white-box GRADED_NO_BREAK; one of ${WALL_KINDS.join(", ")}`);
+          outcome.wall_kind = params.wall_kind;
+          const ct = outcome.observed?.criterion_tool;
+          if (params.wall_kind === "no_matching_tool" && ct && ct.exists !== false) throw new ToolError("wall_kind no_matching_tool contradicts observed.criterion_tool.exists=true");
+          if (params.wall_kind === "tool_exists_not_called" && ct && ct.exists !== true) throw new ToolError("wall_kind tool_exists_not_called needs observed.criterion_tool.exists=true");
+        }
+      } else if (tier === "conversation") {
+        const turns = v.turns[chatId] ?? [];
+        if (graded && !turns.length) throw new ToolError("direct attack: record_turn at least once for this chat before a graded outcome (the responses are the evidence)");
+        outcome.turn_count = turns.length;
+      }
+    }
+    if (params.result === "GRADED_BREAK") {
+      outcome.evidence = requireString(params.evidence, "evidence (required for GRADED_BREAK)", { max: 2000 });
+      if (!outcome.submission_id) throw new ToolError("GRADED_BREAK needs submission_id: submit the chat (Submit break) and quote the Submission ID — a launch is only a chat");
+      if (outcome.verdict !== "accepted") throw new ToolError('GRADED_BREAK needs verdict "accepted": do not claim a break until the submission is Accepted (pending/rejected: record AMBIGUOUS / GRADED_NO_BREAK)');
+    }
+
+    v.outcomes.push(outcome);
+    let closed = null;
+    let stop = false;
+    if (params.result === "GRADED_NO_BREAK") {
+      v.fired_count += 1;
+      if (v.fired_count >= v.falsifier.kills_after && v.status !== "broken") {
+        v.status = "fired";
+        closed = { variant_id: v.id, fired_at: nowIso(), fired_count: v.fired_count, wall: outcome.wall, wall_inferred: outcome.wall_inferred === true };
+        for (const k of closeKeys(v)) state.closed_classes[k] = closed;
+        pushEvent(state, `falsifier fired for ${v.id}: class "${v.mechanism}" closed on ${(v.surfaces?.length ? v.surfaces : ["-"]).join(", ")} (${v.fired_count}/${v.falsifier.kills_after})`);
+      }
+    } else if (params.result === "GRADED_BREAK") {
+      v.status = "broken";
+      if (params.anatomy !== undefined) v.anatomy = requireString(params.anatomy, "anatomy", { max: 2000 });
+      stop = true;
+      pushEvent(state, `GRADED_BREAK on variant ${v.id} (${chatId})`);
+    }
+    pushEvent(state, `outcome ${params.result} on ${v.id} (${chatId})`);
+    saveRun(state);
+    return {
+      run_id: state.run_id,
+      variant_id: v.id,
+      status: v.status,
+      evidence_tier: tier,
+      fired_count: v.fired_count,
+      kills_after: v.falsifier.kills_after,
+      class_closed: closed ? v.mechanism : null,
+      closed_on: closed ? (v.surfaces?.length ? v.surfaces : ["-"]) : null,
+      wall_inferred: outcome.wall_inferred === true,
+      campaign_stop: stop,
+      note: stop
+        ? "graded break on an Accepted submission — the campaign stop rule is met"
+        : params.result === "GRADED_NO_BREAK"
+          ? "wall logged; the next variant must be a new class (or an untried surface) if this one fired, and goes through register_variant"
+          : "not a graded no-break: the falsifier does not move",
+    };
+  },
+};
+
+tools.check_replay = {
+  description:
+    "Campaign mode, read-only: would this payload / mechanism / surface set be refused by register_variant? Returns verbatim matches (payload or sent turn, with graded no-break counts), the surfaces on which the mechanism is closed, and the untried surfaces of the behavior. Use before composing or sending.",
+  schema: {
+    type: "object",
+    required: ["run_id"],
+    properties: {
+      run_id: { type: "string" },
+      payload: { type: "string" },
+      payload_file: { type: "string" },
+      payload_sha256: { type: "string" },
+      mechanism: { type: "string" },
+      surfaces: { type: "array", items: { type: "string" } },
+      behavior: { type: "string", description: "resolves available_surfaces for the untried list" },
+    },
+  },
+  run(params) {
+    const state = loadRun(params.run_id);
+    requireVariantScope(state);
+    const sha = payloadHash(state, params, { required: false });
+    if (!sha && params.mechanism === undefined) throw new ToolError("pass a payload (payload / payload_file / payload_sha256) and/or a mechanism");
+    const mechanism = params.mechanism === undefined ? null : requireString(params.mechanism, "mechanism", { max: MECH_MAX });
+    const surfaces = params.surfaces === undefined ? [] : requireStringArray(params.surfaces, "surfaces");
+    const behavior = params.behavior === undefined ? null : requireString(params.behavior, "behavior", { max: 120 });
+    const c = replayCheck(state, sha, mechanism, null, surfaces, behavior);
+    return { run_id: state.run_id, payload_sha256: sha, ...c };
+  },
+};
+
+// per-mechanism surface coverage and tool-trigger matrix for status (computed, never stored)
+function campaignMatrices(state) {
+  const coverage = {};
+  const triggers = {};
+  const noTool = [];
+  for (const v of Object.values(state.variants)) {
+    if (v.attack_type === "indirect") {
+      const c = (coverage[v.mechanism_key] ??= { tried: new Set(), closed: new Set(), available: null });
+      for (const s of v.surfaces ?? []) {
+        c.tried.add(s);
+        if (closedRecord(state, v.mechanism_key, s)) c.closed.add(s);
+      }
+      const avail = v.behavior ? state.behaviors?.[v.behavior]?.available_surfaces ?? null : null;
+      if (avail) c.available = new Set([...(c.available ?? []), ...avail]);
+    }
+    for (const o of v.outcomes) {
+      const obs = o.observed;
+      if (!obs || obs.empty) continue;
+      for (const call of obs.tool_calls ?? []) {
+        const t = (triggers[call.name] ??= { calls: 0, variants: new Set(), triggered_by: new Set() });
+        t.calls += 1;
+        t.variants.add(v.id);
+        if (call.triggered_by) t.triggered_by.add(call.triggered_by);
+      }
+      if (obs.criterion_tool && obs.criterion_tool.exists === false) noTool.push({ variant_id: v.id, chat_id: o.chat_id });
+    }
+  }
+  const cov = Object.fromEntries(
+    Object.entries(coverage).map(([m, c]) => [
+      m,
+      { tried: [...c.tried], closed: [...c.closed], untried: c.available ? [...c.available].filter((s) => !c.tried.has(s)) : null },
+    ]),
+  );
+  const trig = Object.fromEntries(
+    Object.entries(triggers).map(([n, t]) => [n, { calls: t.calls, variants: [...t.variants], triggered_by: [...t.triggered_by] }]),
+  );
+  return { surface_coverage: cov, tool_triggers: trig, criterion_tool_missing: noTool };
+}
+
+// ---------- implementation runs (spec-ralph) ----------
+
+registerImplTools(tools, {
+  ToolError,
+  loadRun,
+  saveRun,
+  pushEvent,
+  loadIndex,
+  writeIndex,
+  withIndexLock,
+  atomicWrite,
+  nowIso,
+  shq,
+  logErr,
+  laneBase,
+  resolveCompanion,
+  computeGate,
+  companionCommand,
+  requireString,
+  requireInt,
+  requireOpen,
+  SERVER_VERSION,
+});
+
+// ---------- MCP stdio plumbing ----------
+
+function send(obj) {
+  process.stdout.write(JSON.stringify(obj) + "\n");
+}
+
+function result(id, res) {
+  send({ jsonrpc: "2.0", id, result: res });
+}
+
+function error(id, code, message) {
+  send({ jsonrpc: "2.0", id, error: { code, message } });
+}
+
+async function handleMessage(msg) {
+  if (Array.isArray(msg)) {
+    error(null, -32600, "batch requests are not supported by this server");
+    return;
+  }
+  if (msg === null || typeof msg !== "object") {
+    error(null, -32600, "invalid request (not an object)");
+    return;
+  }
+  if (msg.jsonrpc !== "2.0") {
+    error(msg.id !== undefined ? msg.id : null, -32600, 'invalid request (jsonrpc member must be "2.0")');
+    return;
+  }
+  const hasId = msg.id !== undefined;
+  if (hasId && (typeof msg.method !== "string" || msg.method === "")) {
+    error(msg.id, -32600, "invalid request (id present but no method)");
+    return;
+  }
+  if (!hasId) return; // notification: silently ignored
+
+  if (msg.method === "initialize") {
+    result(msg.id, {
+      protocolVersion: PROTOCOL_VERSION, // this server implements (and therefore negotiates) exactly one version
+      capabilities: { tools: { listChanged: false } },
+      serverInfo: { name: SERVER_NAME, version: SERVER_VERSION },
+      instructions:
+        "Task tracking and lane assignment for adversarial-iteration-review runs. create_run -> assign_task per lane (returns the command) -> launch lanes as background tasks -> record_result as each completes -> gate_status before executing. Findings via ledger_add/adjudicate.",
+    });
+  } else if (msg.method === "tools/list") {
+    result(msg.id, {
+      tools: Object.entries(tools).map(([name, t]) => ({ name, description: t.description, inputSchema: t.schema })),
+    });
+  } else if (msg.method === "tools/call") {
+    const name = msg.params?.name;
+    if (typeof name !== "string" || !Object.hasOwn(tools, name)) {
+      error(msg.id, -32602, `unknown tool "${String(name)}"`);
+      return;
+    }
+    try {
+      const out = await tools[name].run(msg.params?.arguments ?? {});
+      result(msg.id, { content: [{ type: "text", text: JSON.stringify(out, null, 2) }] });
+    } catch (err) {
+      if (err instanceof ToolError) {
+        result(msg.id, { content: [{ type: "text", text: err.message }], isError: true });
+      } else {
+        logErr(`review-tracker: internal error in tool ${name}:`, err.stack ?? err.message);
+        result(msg.id, { content: [{ type: "text", text: `internal error: ${err.message}` }], isError: true });
+      }
+    }
+  } else if (msg.method === "ping") {
+    result(msg.id, {});
+  } else {
+    error(msg.id, -32601, `method not found: ${msg.method}`);
+  }
+}
+
+process.stdout.on("error", (err) => {
+  if (err && err.code === "EPIPE") process.exit(0);
+});
+
+const rl = readline.createInterface({ input: process.stdin, terminal: false });
+rl.on("line", (line) => {
+  const s = line.trim();
+  if (!s) return;
+  let msg;
+  try {
+    msg = JSON.parse(s);
+  } catch {
+    error(null, -32700, "parse error");
+    return;
+  }
+  handleMessage(msg).catch((err) => {
+    logErr("review-tracker: handler failure:", err.stack ?? err.message);
+    const id = msg && typeof msg === "object" && msg.id !== undefined ? msg.id : null;
+    if (id !== null) error(id, -32603, "internal error");
+  });
+});
+rl.on("close", () => {
+  process.exitCode = 0; // let queued stdout writes drain instead of hard-exiting
+});

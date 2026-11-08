@@ -1,0 +1,85 @@
+#!/bin/zsh
+# v1.2.1 contract test: close_run as cleanup path for vanished-state runs.
+# Usage: rt-v121-test.sh <expected-server-version>
+# Isolated: copies the server to $T and runs it there (INDEX_PATH follows the file).
+# Lives OUTSIDE $T — the script wipes $T on startup.
+set -u
+TD=${0:A:h}   # this test dir; the server under test is ../server
+export REVIEW_TRACKER_COMPANION_ROOT=${REVIEW_TRACKER_COMPANION_ROOT:-$TD/../companions}
+NODE=${NODE:-$(command -v node || ls -d $HOME/.nvm/versions/node/*/bin/node 2>/dev/null | tail -1)}
+SRC=$TD/../server/review-tracker.mjs
+T=/tmp/rt-v121
+WANTVER=${1:?usage: rt-v121-test.sh <expected-version>}
+
+rm -rf $T && mkdir -p $T/real
+cp "$SRC" $T/server.mjs
+cp "$(dirname $SRC)/jev.mjs" $T/jev.mjs && cp "$(dirname $SRC)/impl.mjs" $T/impl.mjs && cp "$(dirname $SRC)/prompts.mjs" "$(dirname $SRC)/jev-integrity.mjs" $T/   # sibling modules (jev v1.4+, impl v1.7)
+ln -s "$(dirname $SRC)/node_modules" $T/node_modules
+
+# Seed index: r-gone (open, vanished), r-gone-closed (closed, vanished), r-denied (open, unreadable).
+mkdir -p $T/vanished/review-run
+printf 'not json' > $T/denied.json && chmod 000 $T/denied.json
+cat > $T/runs-index.json <<'EOF'
+{
+  "r-gone": {
+    "name": "tmp smoke", "mode": "adversary",
+    "base_dir": "/tmp/rt-v121/vanished",
+    "state_path": "/tmp/rt-v121/vanished/review-run/tracker.json",
+    "created_at": "2026-10-14T21:00:00.000Z", "status": "open"
+  },
+  "r-gone-closed": {
+    "name": "tmp smoke", "mode": "adversary",
+    "base_dir": "/tmp/rt-v121/vanished",
+    "state_path": "/tmp/rt-v121/vanished/review-run/tracker.json",
+    "created_at": "2026-10-14T21:00:00.000Z", "status": "closed"
+  },
+  "r-denied": {
+    "name": "tmp smoke", "mode": "adversary",
+    "base_dir": "/tmp/rt-v121",
+    "state_path": "/tmp/rt-v121/denied.json",
+    "created_at": "2026-10-14T21:00:00.000Z", "status": "open"
+  }
+}
+EOF
+
+rt() { # rt <tool> <json-args> -> tool result text (TOOL-ERROR:/JSONRPC-ERROR: prefixed on failure)
+  local tool=$1 args=$2
+  ( printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"t","version":"0"}}}'
+    sleep 0.15
+    printf '%s\n' "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"$tool\",\"arguments\":$args}}"
+    sleep 0.25 ) | "$NODE" $T/server.mjs \
+    | jq -r 'select(.id==2) | if .error then "JSONRPC-ERROR: \(.error.message)" elif .result.isError then "TOOL-ERROR: \(.result.content[0].text)" else .result.content[0].text end'
+}
+
+pass=0; fail=0
+check() { # check <desc> <want-substring> <got>
+  if [[ "$3" == *"$2"* ]]; then pass=$((pass+1)); print "PASS: $1"
+  else fail=$((fail+1)); print "FAIL: $1\n  want substring: $2\n  got: $3"; fi
+}
+
+VER=$(( printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"t","version":"0"}}}'; sleep 0.15 ) \
+  | "$NODE" $T/server.mjs | jq -r 'select(.id==1).result.serverInfo.version')
+check "handshake version" "$WANTVER" "$VER"
+
+check "unknown run_id still errors" 'unknown run_id "r-unknown"' "$(rt close_run '{"run_id":"r-unknown"}')"
+
+GONE_OUT=$(rt close_run '{"run_id":"r-gone"}')
+check "vanished-state run closes (status)" '"status": "closed"' "$GONE_OUT"
+check "vanished-state run closes (missing flag)" '"state_file_missing": true' "$GONE_OUT"
+IDXSTATUS=$(jq -r '.["r-gone"].status' $T/runs-index.json)
+check "index entry flipped to closed" "closed" "$IDXSTATUS"
+check "re-close of vanished+closed refused" 'run r-gone is closed' "$(rt close_run '{"run_id":"r-gone"}')"
+check "closed+vanished refused up front" 'run r-gone-closed is closed' "$(rt close_run '{"run_id":"r-gone-closed"}')"
+check "non-ENOENT read failure still hard error" 'state file unreadable for r-denied' "$(rt close_run '{"run_id":"r-denied"}')"
+
+RID=$(rt create_run '{"name":"regression","lanes":["claude","codex"],"base_dir":"/tmp/rt-v121/real"}' | jq -r '.run_id')
+check "normal path: create_run succeeded" "r-" "$RID"
+check "normal path: close still works" '"status": "closed"' "$(rt close_run "{\"run_id\":\"$RID\"}")"
+TRK=$(jq -r '.status' $T/real/review-run/tracker.json)
+check "normal path: tracker.json closed" "closed" "$TRK"
+EVT=$(jq -r '.events[-1].what' $T/real/review-run/tracker.json)
+check "normal path: close event recorded" "run closed" "$EVT"
+
+print "\n$pass passed, $fail failed"
+chmod 644 $T/denied.json 2>/dev/null
+[[ $fail -eq 0 ]]

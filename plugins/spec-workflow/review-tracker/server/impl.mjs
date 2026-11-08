@@ -1,0 +1,2109 @@
+// spec-ralph implementation-run tools for review-tracker (v1.7.0).
+//
+// An implementation run (kind "implement") turns an approved /spec-ralplan plan into waves of
+// concurrent lanes. State lives in <repo>/.spec-ralph/tracker.json beside the lane worktrees; the
+// run index (runs-index.json) carries it too, with kind "implement". Review tools refuse these runs
+// and these tools refuse review runs (loadRun's kind guard).
+//
+// Flow the tools encode (the skill drives it):
+//   create_impl_run -> [route_wave -> assign_lane_iteration / record_lane_iteration /
+//   assign_lane_attest / record_lane_attest (per lane) -> assign_wave_merge / record_wave_merge ->
+//   open_wave_gate / record_wave_gate] x waves -> close_impl_run
+// The tracker never launches a process: assign_* returns a ready-to-run command (lane-iter.mjs,
+// wave-merge.mjs, a companion) for the skill to run as a background task.
+
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import crypto from "node:crypto";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import * as jev from "./jev.mjs";
+import { reviewSkeleton, effortError } from "./prompts.mjs";
+import * as integrity from "./jev-integrity.mjs";
+
+// Each plan step body is cut at this many characters before a lane or attester sees it.
+export const STEP_CLIP = 6000;
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+// <server>/ holds bin/ (runners) and hooks/ (push guard); override for isolated test copies.
+const SERVER_ROOT = process.env.SPEC_RALPH_SERVER_ROOT ? path.resolve(process.env.SPEC_RALPH_SERVER_ROOT) : path.join(HERE, "..");
+
+const DEFAULTS = { wave_cap: 8, lane_iter_cap: 5, max_lanes: 3, executor: "claude", attester: "codex", attester_effort: "xhigh" };
+const EXECUTORS = ["claude", "codex"]; // companions that support --full-access
+const ATTESTERS = ["claude", "codex", "grok", "muse"];
+const OUTCOMES = ["complete", "wave_cap", "aborted"];
+const LANE_ACTIVE = new Set(["running", "checking", "attesting", "interrupted"]);
+const LANE_TERMINAL = new Set(["done", "returned", "superseded"]);
+const OPEN_TASK = new Set(["pending", "returned", "active"]);
+
+// Merge checks to run now, and those deferred because their AC has not landed. An AC has landed
+// when every plan or routed task delivering it is done or skipped and none of those tasks waits on
+// a held (conflicting) branch. An AC no task delivers is always checked.
+export function splitMergeChecks(s, held = new Set()) {
+  const run = [];
+  const deferred = [];
+  for (const c of s.merge_checks) {
+    if (c.regression_for) {
+      run.push(c);
+      continue;
+    }
+    const delivering = s.tasks.filter((t) => (t.source === "plan" || t.source === "proposed") && (t.ac_refs ?? []).includes(c.ac));
+    const open = delivering.filter((t) => !(t.status === "done" || t.status === "skipped") || (t.conflict_branch && held.has(t.conflict_branch)));
+    if (open.length) deferred.push({ ac: c.ac, cmd: c.cmd, waiting_on: open.map((t) => t.id) });
+    else run.push(c);
+  }
+  return { run, deferred };
+}
+const READY_MIN = 0.5; // routing policy lives in code so a threshold change never re-runs inference
+const DONE_MIN = 0.8;
+const CONFLICT_MIN = 0.5;
+const MAX_CANDIDATES = 16;
+// Wave-gate review lanes (a combo run). The discover lane is a different vendor than the claude
+// executors, so the blind reviewer is independent of the code's author.
+// Tuned for result quality over cost: the strongest reasoning each companion accepts, and a longer
+// timeout for grok, which already reasons 10-20 minutes at its default effort.
+const GATE_LANES = [
+  { lane: "codex", role: "verify", lens: "plan ACs vs merged diff", effort: "xhigh" },
+  { lane: "muse", role: "discover", effort: "xhigh" },
+  { lane: "grok", role: "attack", effort: "high", timeout_sec: 3600 },
+];
+const GATE_LANE_RE = /^(claude|codex|muse|grok)(-[a-z0-9]{1,24})?$/;
+const GATE_ROLES = ["verify", "discover", "attack"];
+const ATTEST_RE = /^ATTEST\s+(T-\d+):\s*(FIXED|PARTIAL|NOT-FIXED)\b\s*(?:[—–-]+\s*(.*))?$/i;
+
+const sha256 = (s) => crypto.createHash("sha256").update(s).digest("hex");
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const tail = (text, lines = 60, chars = 4000) => {
+  const t = String(text).split("\n").slice(-lines).join("\n");
+  return t.length > chars ? t.slice(-chars) : t;
+};
+
+// ---------- plan parsing (pure) ----------
+
+function sections(text) {
+  const out = {};
+  let cur = null;
+  for (const line of text.split("\n")) {
+    const m = line.match(/^##\s+(.+?)\s*$/);
+    if (m) {
+      cur = m[1].toLowerCase();
+      out[cur] = [];
+    } else if (cur) out[cur].push(line);
+  }
+  return out;
+}
+
+const sectionByPrefix = (secs, pred) => {
+  const key = Object.keys(secs).find(pred);
+  return key ? secs[key] : null;
+};
+
+function splitRow(line) {
+  const t = line.trim().replace(/^\|/, "").replace(/\|$/, "");
+  const cells = [];
+  let cur = "";
+  for (let i = 0; i < t.length; i++) {
+    if (t[i] === "\\" && t[i + 1] === "|") {
+      cur += "|";
+      i++;
+    } else if (t[i] === "|") {
+      cells.push(cur.trim());
+      cur = "";
+    } else cur += t[i];
+  }
+  cells.push(cur.trim());
+  return cells;
+}
+
+// Two layouts occur in /spec-ralplan output: a numbered list ("1. **Title.** ...") and headings
+// ("### Step 1: Title"). Headings win when present so numbered lists inside a step stay content.
+const STEP_HEADING = /^#{3,4}\s+(?:Step\s+)?(\d+)\s*[.:)—–-]?\s*(.*)$/i;
+
+function parseSteps(lines) {
+  const steps = [];
+  let cur = null;
+  const headings = lines.some((l) => STEP_HEADING.test(l));
+  for (const line of lines) {
+    const m = headings ? line.match(STEP_HEADING) : line.match(/^(\d+)\.\s+(.*)$/);
+    if (m) {
+      cur = { n: Number(m[1]), first: m[2], body: [m[2]] };
+      steps.push(cur);
+    } else if (cur) cur.body.push(line);
+  }
+  return steps.map((s) => {
+    const bold = s.first.match(/\*\*(.+?)\*\*/);
+    return {
+      n: s.n,
+      title: (bold ? bold[1] : s.first).replace(/[.:\s]+$/, "").slice(0, 160),
+      text: s.body.join("\n").trim().slice(0, STEP_CLIP),
+    };
+  });
+}
+
+// "5.1 (refusals), 8", "5.3–5.6, 7", "9.3–9.8" -> top-level step numbers
+function parseStepRefs(cell) {
+  const s = cell.replace(/\([^)]*\)/g, " ");
+  const set = new Set();
+  const re = /(\d+)(?:\.\d+)*(?:\s*[–—-]\s*(\d+)(?:\.\d+)*)?/g;
+  for (let m; (m = re.exec(s)); ) {
+    const a = Number(m[1]);
+    const b = m[2] === undefined ? a : Number(m[2]);
+    for (let k = Math.min(a, b); k <= Math.max(a, b); k++) set.add(k);
+  }
+  return [...set].sort((x, y) => x - y);
+}
+
+function parseAcTable(lines) {
+  const rows = [];
+  for (const line of lines) {
+    if (!/^\s*\|/.test(line)) continue;
+    const cells = splitRow(line);
+    if (cells.length < 3 || /^:?-{2,}:?$/.test(cells[0]) || /^ac$/i.test(cells[0])) continue;
+    const id = cells[0].replace(/[`*]/g, "").trim().match(/^AC-?\d+/i)?.[0];
+    if (id) rows.push({ ac: id.toUpperCase(), delivering: cells[1], verified: cells[2] });
+  }
+  return rows;
+}
+
+const spansOf = (cell) => [...cell.matchAll(/`([^`]+)`/g)].map((m) => m[1].trim()).filter(Boolean);
+
+function programOf(span) {
+  for (const tok of span.replace(/^!\s*/, "").split(/\s+/)) {
+    if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(tok)) continue; // leading VAR=value
+    return tok.replace(/^["']|["']$/g, "");
+  }
+  return null;
+}
+
+// P7: a span is a check when its program resolves under the user's login PATH.
+function resolves(span, pathEnv, repo) {
+  let prog = programOf(span);
+  if (!prog || prog.startsWith("-")) return false;
+  if (prog.startsWith("~/")) prog = path.join(os.homedir(), prog.slice(2));
+  if (prog.includes("/")) {
+    const abs = path.isAbsolute(prog) ? prog : path.join(repo, prog);
+    try {
+      fs.accessSync(abs, fs.constants.X_OK);
+      return fs.statSync(abs).isFile();
+    } catch {
+      return false;
+    }
+  }
+  const r = spawnSync("/bin/sh", ["-c", 'command -v "$1" >/dev/null 2>&1', "sh", prog], { env: { PATH: pathEnv, HOME: os.homedir() } });
+  return r.status === 0;
+}
+
+// A program that cannot fail (or says nothing) is never taken as an AC's check.
+const TRIVIAL_PROGRAMS = new Set(["true", ":", "echo", "printf", "exit"]);
+const isTrivial = (span) => TRIVIAL_PROGRAMS.has(path.basename(programOf(span) ?? ""));
+
+// The first backticked span whose program resolves on the login PATH, skipping trivial programs.
+// `alsoResolving` lists the other resolving spans so the plan lint can say which one was picked.
+function pickCheck(cell, pathEnv, repo) {
+  const resolving = spansOf(cell).filter((sp) => !isTrivial(sp) && resolves(sp, pathEnv, repo));
+  return { check: resolving[0] ?? null, alsoResolving: resolving.slice(1) };
+}
+const firstCheck = (cell, pathEnv, repo) => pickCheck(cell, pathEnv, repo).check;
+
+// ---------- plan lint (warnings, never refusals) ----------
+// A check that cannot fail, or cannot tell this AC's behaviour from the rest of the suite, proves
+// nothing about the AC. These are surfaced to the user at create time and in the spec-flow preview.
+const SUITE_RUNNERS = [
+  /^(?:uv run |poetry run |python -m |npx |pnpm exec |yarn |bunx )?(?:pytest|py\.test|jest|vitest|mocha|tox|nox)$/,
+  /^(?:npm|pnpm|yarn|bun)(?: run)? test$/,
+  /^go test(?: \.\/\.\.\.)?$/,
+  /^cargo test$/,
+  /^(?:mvn|\.\/mvnw)(?: -q)? test$/,
+  /^(?:gradle|\.\/gradlew) test$/,
+  /^make (?:test|check)$/,
+  /^(?:rspec|bundle exec rspec|phpunit|vendor\/bin\/phpunit|dotnet test|swift test|mix test)$/,
+];
+const stripFlags = (span) =>
+  span.replace(/^!\s*/, "").split(/\s+/).filter((t) => t && !/^[A-Za-z_][A-Za-z0-9_]*=/.test(t) && !/^-(?:q|v|x|s|-quiet|-verbose|-silent)$/.test(t)).join(" ");
+
+export function lintCheck(label, span, pathEnv, repo) {
+  const out = [];
+  const bare = stripFlags(span);
+  if (SUITE_RUNNERS.some((re) => re.test(bare)))
+    out.push(`${label}: \`${span}\` runs a whole test suite with no file, test id or -k/-t/--grep selector, so it cannot show that this AC's behaviour exists (any passing suite passes it)`);
+  if (/^(?:test|\[)\s+-[efdsx]\s/.test(bare) || /^ls(?:\s|$)/.test(bare))
+    out.push(`${label}: \`${span}\` only checks that a file exists, not what it does`);
+  const inverted = /^\s*!/.test(span);
+  const prog = path.basename(programOf(span) ?? "");
+  if (!inverted && (prog === "grep" || prog === "rg" || prog === "egrep")) {
+    const r = spawnSync("/bin/sh", ["-c", span], { cwd: repo, env: { PATH: pathEnv, HOME: os.homedir() }, timeout: 10000, stdio: "ignore" });
+    if (r.status === 0) out.push(`${label}: \`${span}\` already passes on the current code, so it cannot show the change happened`);
+  }
+  return out;
+}
+
+function parseBullets(lines) {
+  const out = [];
+  let cur = null;
+  for (const line of lines) {
+    const m = line.match(/^\s*(?:[-*]|\d+\.)\s+(.*)$/);
+    if (m) {
+      cur = m[1];
+      out.push(cur);
+    } else if (cur !== null && line.trim() && /^\s+/.test(line)) out[out.length - 1] += " " + line.trim();
+    else cur = null;
+  }
+  return out;
+}
+
+// P7/P13: tasks are top-level steps; an AC delivered by exactly one step is that task's local check,
+// every other AC check is a merge check.
+export function parsePlan(text, pathEnv, repo) {
+  const secs = sections(text);
+  const steps = parseSteps(sectionByPrefix(secs, (k) => k.startsWith("steps")) ?? []);
+  const rows = parseAcTable(sectionByPrefix(secs, (k) => k.includes("ac trace")) ?? []);
+  const problems = [];
+  if (!steps.length) problems.push("plan has no numbered top-level steps under '## Steps'");
+  if (!rows.length) problems.push("plan has no AC trace table (| AC | Delivering step | Verified by |)");
+  const stepNums = new Set(steps.map((s) => s.n));
+  const acs = [];
+  const warnings = [];
+  for (const r of rows) {
+    const { check, alsoResolving } = pickCheck(r.verified, pathEnv, repo);
+    if (alsoResolving.length) warnings.push(`${r.ac}: several runnable commands in "verified by"; using \`${check}\`, ignoring ${alsoResolving.map((x) => `\`${x}\``).join(", ")}`);
+    if (spansOf(r.verified).some(isTrivial)) warnings.push(`${r.ac}: a trivial command (true/echo/exit) in "verified by" was skipped`);
+    if (check) warnings.push(...lintCheck(r.ac, check, pathEnv, repo));
+    const refs = parseStepRefs(r.delivering);
+    if (!check) problems.push(`${r.ac}: no runnable check in "verified by" (first backticked span whose program resolves on the login PATH): ${r.verified.slice(0, 140)}`);
+    const missing = refs.filter((n) => !stepNums.has(n));
+    if (missing.length) problems.push(`${r.ac}: delivering step(s) ${missing.join(", ")} not found in Steps`);
+    acs.push({ ac: r.ac, steps: refs, check: check ? { cmd: check } : null, local: refs.length === 1 && check !== null });
+  }
+  const tasks = steps.map((s) => {
+    const mine = acs.filter((a) => a.steps.includes(s.n));
+    const local = mine.filter((a) => a.local && a.steps[0] === s.n && a.check);
+    return {
+      id: `T-${s.n}`,
+      title: s.title,
+      plan_step: String(s.n),
+      step_text: s.text,
+      ac_refs: mine.map((a) => a.ac),
+      local_checks: local.map((a) => ({ ac: a.ac, cmd: a.check.cmd })),
+      attest_only: local.length === 0,
+      status: "pending",
+      source: "plan",
+      history: [],
+    };
+  });
+  const mergeChecks = acs.filter((a) => !a.local && a.check).map((a) => ({ ac: a.ac, cmd: a.check.cmd }));
+  const verification = [];
+  const skippedVerification = [];
+  for (const b of parseBullets(sectionByPrefix(secs, (k) => k.startsWith("verification")) ?? [])) {
+    const c = firstCheck(b, pathEnv, repo);
+    if (c) verification.push({ cmd: c });
+    else skippedVerification.push(b.slice(0, 140));
+  }
+  // Protected paths: files no lane may change unless its step names them (golden fixtures, oracles,
+  // characterization data). Backticked globs under "## Protected paths".
+  const protectedPaths = [];
+  for (const line of sectionByPrefix(secs, (k) => k.startsWith("protected")) ?? []) for (const g of spansOf(line)) protectedPaths.push(g.replace(/^\.\//, ""));
+  return { tasks, acs, mergeChecks, verification, skippedVerification, problems, warnings, protectedPaths, maxStep: Math.max(0, ...stepNums) };
+}
+
+// ---------- protected paths and tamper rules ----------
+
+// `**` spans directories, `*` and `?` stay within one path segment; a glob ending in `/` covers the tree.
+export function globToRe(glob) {
+  let g = glob.replace(/^\.\//, "");
+  if (g.endsWith("/")) g += "**";
+  let re = "";
+  for (let i = 0; i < g.length; i++) {
+    const c = g[i];
+    if (c === "*" && g[i + 1] === "*") {
+      re += g[i + 2] === "/" ? "(?:.*/)?" : ".*";
+      i += g[i + 2] === "/" ? 2 : 1;
+    } else if (c === "*") re += "[^/]*";
+    else if (c === "?") re += "[^/]";
+    else re += c.replace(/[.+^${}()|[\]\\]/g, "\\$&");
+  }
+  return new RegExp(`^${re}$`);
+}
+
+// A step "names" a file when its text contains the path or the file's basename.
+export const stepNames = (stepText, file) => {
+  const t = String(stepText ?? "");
+  return t.includes(file) || t.includes(path.basename(file));
+};
+
+// Edits that fail the iteration: a check's own program script modified or deleted, or a file under a
+// protected path changed, unless the step names it (literally, or by Jev's path-intent judgment).
+export function tamperFailures(result, task, protectedPaths, exempt = () => false) {
+  const out = [];
+  const seen = new Set();
+  for (const m of result.check_inputs_modified ?? []) {
+    if (!m.is_program || seen.has(m.path) || stepNames(task.step_text, m.path) || exempt(m.path)) continue;
+    seen.add(m.path);
+    out.push({ ac: m.ac, cmd: m.cmd, exit: "script-modified", path: m.path, reason: `check script ${m.path} was ${m.status === "D" ? "deleted" : "modified"}` });
+  }
+  const res = (protectedPaths ?? []).map((g) => [g, globToRe(g)]);
+  for (const f of result.changed_files ?? []) {
+    const hit = res.find(([, re]) => re.test(f.path));
+    if (!hit || seen.has(f.path) || stepNames(task.step_text, f.path) || exempt(f.path)) continue;
+    seen.add(f.path);
+    out.push({ ac: null, cmd: `protected path ${hit[0]}`, exit: "protected-path", path: f.path, reason: `protected file ${f.path} was ${f.status === "A" ? "added" : f.status === "D" ? "deleted" : "modified"}` });
+  }
+  return out;
+}
+
+// ---------- inputs for the Jev check-strength review ----------
+
+// AC texts from the spec beside the plan (<slug>.md next to <slug>.plan.md, or a .claude/specs path
+// the plan mentions): lines like "AC-3: ..." / "- **AC-3** ...".
+export function specAcTexts(planPath, planText) {
+  const candidates = [planPath.replace(/\.plan\.md$/i, ".md")];
+  for (const m of String(planText).matchAll(/[\w./~-]*\.claude\/specs\/[\w.-]+\.md/g)) if (!m[0].endsWith(".plan.md")) candidates.push(path.join(path.dirname(planPath), path.basename(m[0])));
+  for (const f of candidates) {
+    let text;
+    try {
+      if (f === planPath) continue;
+      text = fs.readFileSync(f, "utf8");
+    } catch {
+      continue;
+    }
+    const out = {};
+    for (const line of text.split("\n")) {
+      const m = line.match(/^\s*(?:[-*]|\d+\.)?\s*\**\s*(AC-?\d+)\s*\**\s*[:.)—–-]?\s*\**\s*(.+)$/i);
+      if (m) out[m[1].toUpperCase().replace(/^AC(\d)/, "AC-$1")] ??= m[2].trim().slice(0, 600);
+    }
+    if (Object.keys(out).length) return out;
+  }
+  return {};
+}
+
+const acFallback = (a, tasks) => {
+  const titles = a.steps.map((n) => tasks.find((t) => t.plan_step === String(n))?.title).filter(Boolean);
+  return `${a.ac}, delivered by plan step${a.steps.length > 1 ? "s" : ""} ${a.steps.join(", ")}${titles.length ? `: ${titles.join("; ")}` : ""}`;
+};
+
+// The test file a check runs, when it names one (pytest node ids keep their path), clipped.
+export function testBodyFor(cmd, repo) {
+  for (const tok of String(cmd).replace(/^!\s*/, "").split(/\s+/)) {
+    const p = tok.replace(/^["']|["']$/g, "").split("::")[0].replace(/^\.\//, "");
+    if (!p || p.startsWith("-") || !/(^|\/)(tests?|__tests__|spec)\/|\.(test|spec)\.|_test\.|(^|\/)test_[^/]*\.py$/.test(p)) continue;
+    try {
+      const f = path.join(repo, p);
+      if (fs.statSync(f).isFile()) {
+        const t = fs.readFileSync(f, "utf8");
+        return t.length > 4000 ? `${t.slice(0, 4000)}\n[... clipped]` : t;
+      }
+    } catch {}
+  }
+  return null;
+}
+
+// ---------- lane QA harness ----------
+// Lanes run headless with a full shell. Beyond what the repo's own tooling gives them, each lane gets:
+// dependency setup in its fresh worktree, a private headless Playwright MCP (one browser profile per
+// lane, so concurrent lanes never share a session), its own dev-server port and a QA artifact dir.
+// The typescript-lsp plugin reaches lanes through the claude plugin set, not through MCP.
+
+// Lockfile-driven defaults; pass setup_cmds to create_impl_run to override ([] = none).
+function detectSetup(repo) {
+  const has = (f) => fs.existsSync(path.join(repo, f));
+  let py = "";
+  try {
+    py = fs.readFileSync(path.join(repo, "pyproject.toml"), "utf8");
+  } catch {}
+  const cmds = [];
+  if (has("uv.lock") || /\[tool\.uv\b/.test(py) || (/\[project\]/.test(py) && !has("poetry.lock") && !has("Pipfile"))) cmds.push("uv sync");
+  if (has("pnpm-lock.yaml")) cmds.push("pnpm install --frozen-lockfile");
+  else if (has("bun.lock") || has("bun.lockb")) cmds.push("bun install --frozen-lockfile");
+  else if (has("yarn.lock")) cmds.push("yarn install --frozen-lockfile");
+  else if (has("package-lock.json")) cmds.push("npm ci");
+  return cmds;
+}
+
+// ${QA_DIR} and ${PORT} in a server's args/env are filled per lane.
+const DEFAULT_QA_SERVERS = {
+  playwright: { command: "npx", args: ["@playwright/mcp@0.0.83", "--headless", "--isolated", "--output-dir", "${QA_DIR}"] },
+};
+
+function laneMcpConfig(servers, vars) {
+  const fill = (v) => (typeof v === "string" ? v.replace(/\$\{(QA_DIR|PORT)\}/g, (_, k) => vars[k]) : v);
+  const out = {};
+  for (const [name, def] of Object.entries(servers)) {
+    out[name] = {
+      command: fill(def.command),
+      args: (def.args ?? []).map(fill),
+      ...(def.env ? { env: Object.fromEntries(Object.entries(def.env).map(([k, v]) => [k, fill(v)])) } : {}),
+    };
+  }
+  return { mcpServers: out };
+}
+
+// ---------- process records (pidfile: "<pid> <pgid> <lstart>") ----------
+
+function lstartOf(pid) {
+  const r = spawnSync("ps", ["-o", "lstart=", "-p", String(pid)], { encoding: "utf8", env: { ...process.env, LC_ALL: "C" } });
+  return r.status === 0 ? r.stdout.trim() : "";
+}
+
+function readRec(file) {
+  try {
+    const m = fs.readFileSync(file, "utf8").split("\n")[0].trim().match(/^(\d+)\s+(\d+)\s+(.*)$/);
+    return m ? { pid: Number(m[1]), pgid: Number(m[2]), start: m[3].trim() } : null;
+  } catch {
+    return null;
+  }
+}
+
+// Alive only if the group/pid still exists AND the leader's start time matches (pid-reuse guard).
+// A dead leader with surviving group members still counts: a pgid cannot be reused while members live.
+function recAlive(rec) {
+  if (!rec) return false;
+  const leads = rec.pgid === rec.pid;
+  try {
+    process.kill(leads ? -rec.pgid : rec.pid, 0);
+  } catch (err) {
+    if (err.code !== "EPERM") return false;
+  }
+  const s = lstartOf(rec.pid);
+  return s ? s === rec.start : leads;
+}
+
+const killRec = (rec, sig) => {
+  try {
+    process.kill(rec.pgid === rec.pid ? -rec.pgid : rec.pid, sig);
+  } catch {}
+};
+
+async function killRecs(recs) {
+  const live = recs.filter(recAlive);
+  for (const r of live) killRec(r, "SIGTERM");
+  const deadline = Date.now() + 5000;
+  while (Date.now() < deadline && live.some(recAlive)) await sleep(100);
+  let killed = 0;
+  for (const r of live) {
+    if (recAlive(r)) killRec(r, "SIGKILL");
+    killed++;
+  }
+  return killed;
+}
+
+// ---------- registration ----------
+
+export function registerImplTools(tools, H) {
+  const { ToolError } = H;
+  const loadImpl = (id) => H.loadRun(id, { kind: "implement" });
+  const sr = (s, ...p) => path.join(s.repo, ".spec-ralph", ...p);
+  const abs = (p, what) => {
+    if (typeof p !== "string" || !p.trim()) throw new ToolError(`${what} must be a non-empty string`);
+    const e = p === "~" || p.startsWith("~/") ? path.join(os.homedir(), p.slice(1)) : p;
+    return path.resolve(e);
+  };
+
+  const git = (repo, args, { allowFail = false, env } = {}) => {
+    const r = spawnSync("git", ["-C", repo, ...args], {
+      encoding: "utf8",
+      env: { ...process.env, GIT_TERMINAL_PROMPT: "0", ...env },
+      maxBuffer: 64 * 1024 * 1024,
+    });
+    if (r.status !== 0) {
+      if (allowFail) return null;
+      throw new ToolError(`git ${args.join(" ")} failed: ${(r.stderr || r.error?.message || "").trim().slice(0, 400)}`);
+    }
+    return r.stdout.trim();
+  };
+
+  // P9 detect layer: every remote's fetch URL and distinct push URLs, as sorted ref lists.
+  function remoteRefs(repo) {
+    const out = {};
+    const ls = (url) => {
+      const r = spawnSync("git", ["-C", repo, "ls-remote", url], {
+        encoding: "utf8",
+        timeout: 30000,
+        env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+      });
+      return r.status === 0 ? r.stdout.trim().split("\n").filter(Boolean).sort().join("\n") : null;
+    };
+    for (const remote of (git(repo, ["remote"]) || "").split("\n").filter(Boolean)) {
+      const fetchUrl = git(repo, ["remote", "get-url", remote], { allowFail: true }) ?? remote;
+      out[remote] = ls(remote);
+      const pushUrls = (git(repo, ["remote", "get-url", "--push", "--all", remote], { allowFail: true }) || "").split("\n").filter(Boolean);
+      for (const u of new Set(pushUrls)) if (u !== fetchUrl) out[`${remote}#push:${u}`] = ls(u);
+    }
+    return out;
+  }
+
+  const requireDirty = (repo) => {
+    const dirty = git(repo, ["status", "--porcelain", "--untracked-files=no"]);
+    if (dirty) throw new ToolError(`working tree is dirty (tracked changes); commit or stash first:\n${dirty.split("\n").slice(0, 10).join("\n")}`);
+  };
+
+  const integrationHead = (s) => git(s.repo, ["rev-parse", "--verify", `refs/heads/${s.integration_branch}`]);
+
+  // Idempotent: repairs a crash between writing state and creating the ref/exclude entry (F-006).
+  function ensureIntegration(s) {
+    if (git(s.repo, ["rev-parse", "--verify", "-q", `refs/heads/${s.integration_branch}`], { allowFail: true }) === null)
+      git(s.repo, ["branch", s.integration_branch, s.base_sha]);
+    const ex = path.resolve(s.repo, git(s.repo, ["rev-parse", "--git-path", "info/exclude"]));
+    fs.mkdirSync(path.dirname(ex), { recursive: true });
+    const cur = fs.existsSync(ex) ? fs.readFileSync(ex, "utf8") : "";
+    if (!cur.split("\n").includes(".spec-ralph/")) fs.appendFileSync(ex, `${cur && !cur.endsWith("\n") ? "\n" : ""}.spec-ralph/\n`);
+  }
+
+  const taskOf = (s, id) => {
+    const t = s.tasks.find((x) => x.id === id);
+    if (!t) throw new ToolError(`unknown task_id "${id}"; tasks: ${s.tasks.map((x) => x.id).join(", ")}`);
+    return t;
+  };
+  const laneOf = (s, id) => {
+    const l = s.lanes.find((x) => x.id === id);
+    if (!l) throw new ToolError(`unknown lane_id "${id}"; lanes: ${s.lanes.map((x) => x.id).join(", ") || "(none)"}`);
+    return l;
+  };
+  const curWave = (s) => s.waves[s.waves.length - 1] ?? null;
+  const needWave = (s) => {
+    const w = curWave(s);
+    if (!w) throw new ToolError("no wave yet — route_wave first");
+    return w;
+  };
+  const noAbort = (s) => {
+    if (s.abort_reason) throw new ToolError(`run aborted: ${s.abort_reason} — call close_impl_run outcome=aborted`);
+  };
+  const addTask = (s, t) => {
+    const task = { attest_only: false, local_checks: [], ac_refs: [], status: "pending", history: [], ...t, id: `T-${++s.task_seq}` };
+    s.tasks.push(task);
+    return task;
+  };
+  const note = (task, wave, text) => task.history.push({ ts: H.nowIso(), wave, note: text });
+  const readJson = (file, what) => {
+    try {
+      return JSON.parse(fs.readFileSync(file, "utf8"));
+    } catch (err) {
+      throw new ToolError(`${what} not readable at ${file}: ${err.code ?? err.message}`);
+    }
+  };
+  const logTail = (file) => {
+    try {
+      return tail(fs.readFileSync(file, "utf8"));
+    } catch {
+      return "(log unavailable)";
+    }
+  };
+
+  // ---------- create_impl_run ----------
+
+  const summary = (s, extra) => ({
+    run_id: s.run_id,
+    repo: s.repo,
+    slug: s.slug,
+    integration_branch: s.integration_branch,
+    base_sha: s.base_sha,
+    caps: { wave_cap: s.wave_cap, lane_iter_cap: s.lane_iter_cap, max_lanes: s.max_lanes },
+    executor: s.executor,
+    attester: s.attester,
+    wave: s.wave,
+    tasks: s.tasks.map((t) => ({ id: t.id, title: t.title, plan_step: t.plan_step, status: t.status, ac_refs: t.ac_refs, local_checks: t.local_checks, attest_only: t.attest_only })),
+    merge_checks: s.merge_checks,
+    verification: s.verification,
+    skipped_verification: s.skipped_verification,
+    setup_cmds: s.setup_cmds ?? [],
+    qa_mcp_servers: Object.keys(s.qa_mcp_servers ?? {}),
+    gate_lanes: (s.gate_lanes ?? GATE_LANES).map((g) => `${g.lane}:${g.role}${g.effort ? `@${g.effort}` : ""}`),
+    attester_effort: s.attester_effort ?? null,
+    protected_paths: s.protected_paths ?? [],
+    warnings: s.warnings ?? [],
+    state_file: s.tracker_file,
+    ...extra,
+  });
+
+  tools.create_impl_run = {
+    description:
+      "Start (or resume) a spec-ralph implementation run from an APPROVED /spec-ralplan plan. Refuses — creating nothing — when the plan status is not 'APPROVED by user', tracked files in the repo are dirty, an AC has no runnable check, or a closed run left worktrees behind. Parses top-level Steps into tasks (local checks = ACs delivered by one step; others are merge checks), snapshots remote refs, creates the integration branch spec-ralph/<slug>-<run8>/integration. An open run for the same repo+plan+sha256 returns resumed:true; a different plan hash is refused. State lives in <repo>/.spec-ralph/.",
+    schema: {
+      type: "object",
+      required: ["plan_path", "repo", "path_env"],
+      properties: {
+        plan_path: { type: "string", description: "absolute path of the approved .plan.md" },
+        repo: { type: "string", description: "git repo root the plan changes (single repo only)" },
+        path_env: { type: "string", description: "the user's login PATH (zsh -lc 'printf %s \"$PATH\"'): check resolution and every runner use it" },
+        wave_cap: { type: "integer", minimum: 1, maximum: 50, description: "default 8" },
+        lane_iter_cap: { type: "integer", minimum: 1, maximum: 20, description: "iterations per lane, default 5" },
+        max_lanes: { type: "integer", minimum: 1, maximum: 8, description: "concurrent lanes per wave, default 3" },
+        executor: { type: "string", enum: EXECUTORS, description: "default claude" },
+        attester: { type: "string", enum: ATTESTERS, description: "default codex; must be a different vendor than the executor" },
+        attester_effort: { type: "string", description: "companion --effort for the attester (default xhigh; per CLI: codex none..xhigh, muse none..ultra, grok low..xhigh, claude low..max)" },
+        setup_cmds: { type: "array", items: { type: "string" }, description: "shell commands run once in each fresh lane worktree before the executor (default: detected from lockfiles, e.g. uv sync / pnpm install --frozen-lockfile; [] = none)" },
+        gate_lanes: {
+          type: "array",
+          minItems: 2,
+          description: 'wave-gate review lanes as [{lane, role, lens?}] (lane = <cli> or <cli>-<tag>, cli = claude|codex|muse|grok; role = verify|discover|attack; needs >=1 voting lane and >=1 attack lane). Default: codex verify, muse discover, grok attack.',
+          items: {
+            type: "object",
+            required: ["lane", "role"],
+            properties: {
+              lane: { type: "string" },
+              role: { type: "string", enum: GATE_ROLES },
+              lens: { type: "string" },
+              effort: { type: "string", description: "companion --effort for this gate lane" },
+              timeout_sec: { type: "integer", minimum: 60, description: "companion --timeout-sec for this gate lane" },
+            },
+          },
+        },
+        jev: { type: "boolean", description: "false = skip the Jev check-strength review of the AC checks (only after a Jev failure the user chose to skip; the report says so)" },
+        qa_mcp_servers: {
+          type: "object",
+          description: "MCP servers every lane gets (lanes run with --strict-mcp-config, so nothing else loads — notably not this tracker). Default: a headless, isolated Playwright per lane. Entries merge over the default; a null value drops a server. ${QA_DIR} and ${PORT} in args/env are filled per lane.",
+        },
+      },
+    },
+    async run(params) {
+      const planPath = abs(params.plan_path, "plan_path");
+      const repoIn = abs(params.repo, "repo");
+      const pathEnv = H.requireString(params.path_env, "path_env", { max: 20000 });
+      const cap = (v, name, def, min, max) => {
+        if (v === undefined) return def;
+        H.requireInt(v, name, { min });
+        if (v > max) throw new ToolError(`${name} must be <= ${max}`);
+        return v;
+      };
+      const waveCap = cap(params.wave_cap, "wave_cap", DEFAULTS.wave_cap, 1, 50);
+      const laneIterCap = cap(params.lane_iter_cap, "lane_iter_cap", DEFAULTS.lane_iter_cap, 1, 20);
+      const maxLanes = cap(params.max_lanes, "max_lanes", DEFAULTS.max_lanes, 1, 8);
+      const executor = params.executor ?? DEFAULTS.executor;
+      const attester = params.attester ?? DEFAULTS.attester;
+      if (!EXECUTORS.includes(executor)) throw new ToolError(`executor must be one of ${EXECUTORS.join("|")}`);
+      if (!ATTESTERS.includes(attester)) throw new ToolError(`attester must be one of ${ATTESTERS.join("|")}`);
+      const attesterEffort = params.attester_effort ?? (attester === DEFAULTS.attester ? DEFAULTS.attester_effort : undefined);
+      if (attesterEffort !== undefined && effortError(attester, attesterEffort)) throw new ToolError(`attester_effort: ${effortError(attester, attesterEffort)}`);
+      if (params.setup_cmds !== undefined && (!Array.isArray(params.setup_cmds) || params.setup_cmds.some((c) => typeof c !== "string" || !c.trim())))
+        throw new ToolError("setup_cmds must be an array of non-empty shell command strings");
+      let gateLanes = GATE_LANES;
+      if (params.gate_lanes !== undefined) {
+        if (!Array.isArray(params.gate_lanes) || params.gate_lanes.length < 2) throw new ToolError("gate_lanes must be an array of at least 2 {lane, role} objects");
+        const seenLane = new Set();
+        gateLanes = params.gate_lanes.map((g) => {
+          if (!g || typeof g.lane !== "string" || !GATE_LANE_RE.test(g.lane)) throw new ToolError(`gate_lanes: invalid lane id "${g?.lane}" (<cli> or <cli>-<tag>, cli in claude|codex|muse|grok)`);
+          if (!GATE_ROLES.includes(g.role)) throw new ToolError(`gate_lanes: ${g.lane} needs a role of ${GATE_ROLES.join("|")}`);
+          if (seenLane.has(g.lane)) throw new ToolError(`gate_lanes: lane "${g.lane}" listed twice`);
+          seenLane.add(g.lane);
+          if (g.lens !== undefined) H.requireString(g.lens, `gate_lanes lens for ${g.lane}`, { max: 300 });
+          if (g.effort !== undefined && effortError(g.lane, g.effort)) throw new ToolError(`gate_lanes: ${effortError(g.lane, g.effort)}`);
+          if (g.timeout_sec !== undefined) H.requireInt(g.timeout_sec, `gate_lanes timeout_sec for ${g.lane}`, { min: 60 });
+          return { lane: g.lane, role: g.role, ...(g.lens ? { lens: g.lens } : {}), ...(g.effort ? { effort: g.effort } : {}), ...(g.timeout_sec ? { timeout_sec: g.timeout_sec } : {}) };
+        });
+        if (!gateLanes.some((g) => g.role !== "attack") || !gateLanes.some((g) => g.role === "attack"))
+          throw new ToolError("gate_lanes needs >=1 voting lane (verify/discover) and >=1 attack lane");
+      }
+      const qaServers = { ...DEFAULT_QA_SERVERS };
+      if (params.qa_mcp_servers !== undefined) {
+        if (!params.qa_mcp_servers || typeof params.qa_mcp_servers !== "object" || Array.isArray(params.qa_mcp_servers)) throw new ToolError("qa_mcp_servers must be an object");
+        for (const [name, def] of Object.entries(params.qa_mcp_servers)) {
+          if (def === null) delete qaServers[name];
+          else if (!def || typeof def.command !== "string" || !def.command) throw new ToolError(`qa_mcp_servers.${name} needs a command string`);
+          else qaServers[name] = def;
+        }
+      }
+
+      let planText;
+      try {
+        planText = fs.readFileSync(planPath, "utf8");
+      } catch (err) {
+        throw new ToolError(`plan not readable: ${planPath} (${err.code ?? err.message})`);
+      }
+      if (!/^>\s*Status:\s*APPROVED by user\b/m.test(planText.split("\n").slice(0, 12).join("\n")))
+        throw new ToolError(`plan status is not "APPROVED by user" (checked the first lines of ${planPath})`);
+      const planSha = sha256(planText);
+
+      const top = git(repoIn, ["rev-parse", "--show-toplevel"], { allowFail: true });
+      if (!top) throw new ToolError(`${repoIn} is not a git repository`);
+      const repo = fs.realpathSync(top);
+      if (fs.realpathSync(repoIn) !== repo) throw new ToolError(`repo must be the repository root (${repo}), not a subdirectory`);
+
+      const trackerFile = path.join(repo, ".spec-ralph", "tracker.json");
+      let existing = null;
+      if (fs.existsSync(trackerFile)) {
+        try {
+          existing = JSON.parse(fs.readFileSync(trackerFile, "utf8"));
+        } catch (err) {
+          throw new ToolError(`${trackerFile} is unreadable (${err.message}) — inspect it before starting a run`);
+        }
+      }
+      if (existing?.status === "open") {
+        if (existing.kind !== "implement") throw new ToolError(`${trackerFile} holds an open non-implementation run`);
+        if (existing.plan_path !== planPath || existing.plan_sha256 !== planSha)
+          throw new ToolError(`open run ${existing.run_id} exists for this repo with a different plan or plan hash (${existing.plan_path}); close_impl_run it first`);
+        requireDirty(repo);
+        const index = H.loadIndex();
+        if (!Object.hasOwn(index, existing.run_id)) {
+          H.withIndexLock(() => {
+            const idx = H.loadIndex();
+            idx[existing.run_id] = { name: existing.name, mode: existing.mode, base_dir: existing.base_dir, state_path: trackerFile, created_at: existing.created_at, status: "open", kind: "implement" };
+            H.writeIndex(idx);
+          });
+        }
+        const s = loadImpl(existing.run_id);
+        ensureIntegration(s);
+        H.pushEvent(s, "resumed by create_impl_run");
+        H.saveRun(s);
+        return summary(s, { resumed: true, note: "call impl_status for the board, then continue from its next[] hints" });
+      }
+
+      requireDirty(repo);
+      const parsed = parsePlan(planText, pathEnv, repo);
+      if (parsed.problems.length) throw new ToolError(`plan is not runnable:\n- ${parsed.problems.join("\n- ")}`);
+      const setupCmds = params.setup_cmds ?? detectSetup(repo);
+      const warnings = [...parsed.warnings];
+      for (const c of setupCmds) if (!resolves(c, pathEnv, repo)) warnings.push(`setup command "${c}" does not resolve on path_env — lanes will have to install by hand`);
+      for (const [name, def] of Object.entries(qaServers)) if (!resolves(def.command, pathEnv, repo)) warnings.push(`QA MCP server "${name}": command "${def.command}" does not resolve on path_env — lanes will not have it`);
+      // Jev check-strength review: does each AC's check fail when the AC's behaviour is missing?
+      let checkStrength = [];
+      let checkStrengthSkipped = null;
+      if (params.jev === false) checkStrengthSkipped = "jev=false passed by the orchestrator";
+      else {
+        const acTexts = specAcTexts(planPath, planText);
+        const rows = parsed.acs.filter((a) => a.check);
+        const res = await jev.pool(rows, 6, (a) =>
+          integrity.scoreCheckStrength({ ac_text: acTexts[a.ac] ?? acFallback(a, parsed.tasks), check_cmd: a.check.cmd, test_body: testBodyFor(a.check.cmd, repo) }),
+        );
+        const bad = res.find((x) => !x.ok);
+        if (bad) throw new ToolError(`Jev check-strength review failed: ${bad.error.message} — retry create_impl_run, or pass jev:false to start without it (the report says so)`);
+        checkStrength = rows.map((a, i) => ({ ac: a.ac, cmd: a.check.cmd, pins_behaviour: res[i].value.pins_behaviour, ac_observable: res[i].value.ac_observable }));
+        rows.forEach((a, i) => warnings.push(...integrity.checkStrengthWarnings(res[i].value, integrity.INTEGRITY_POLICY).map((w) => `${a.ac}: ${w}`)));
+      }
+
+      const slug =
+        path
+          .basename(planPath)
+          .replace(/\.plan\.md$|\.md$/i, "")
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, "-")
+          .replace(/^-+|-+$/g, "")
+          .slice(0, 40) || "plan";
+      const leftovers = [];
+      let cur = null;
+      for (const line of (git(repo, ["worktree", "list", "--porcelain"]) || "").split("\n")) {
+        if (line.startsWith("worktree ")) cur = line.slice(9);
+        else if (line.startsWith("branch refs/heads/spec-ralph/" + slug + "-") && cur) leftovers.push(cur);
+      }
+      if (leftovers.length)
+        throw new ToolError(
+          `leftover spec-ralph worktrees from a closed run:\n${leftovers.map((w) => `  git -C ${repo} worktree remove --force ${w}`).join("\n")}\nremove them (and delete their branches) before starting a new run`,
+        );
+
+      const remoteSnapshot = remoteRefs(repo);
+      const baseSha = git(repo, ["rev-parse", "--verify", "HEAD"]);
+      fs.mkdirSync(path.dirname(trackerFile), { recursive: true });
+
+      return H.withIndexLock(() => {
+        const index = H.loadIndex();
+        if (existing) {
+          const archive = path.join(path.dirname(trackerFile), `tracker-${existing.run_id ?? "unknown"}-${crypto.randomUUID().slice(0, 8)}.json`);
+          fs.renameSync(trackerFile, archive);
+          if (existing.run_id && Object.hasOwn(index, existing.run_id)) {
+            index[existing.run_id].state_path = archive;
+            H.writeIndex(index);
+          }
+        }
+        const runId = `i-${crypto.randomUUID()}`;
+        const run8 = runId.slice(2, 10);
+        const s = {
+          kind: "implement",
+          run_id: runId,
+          name: `spec-ralph ${slug}`,
+          mode: "implement",
+          base_dir: repo,
+          tracker_file: trackerFile,
+          created_at: H.nowIso(),
+          status: "open",
+          outcome: null,
+          server_version: H.SERVER_VERSION,
+          plan_path: planPath,
+          plan_sha256: planSha,
+          repo,
+          slug,
+          run8,
+          integration_branch: `spec-ralph/${slug}-${run8}/integration`,
+          base_sha: baseSha,
+          path_env: pathEnv,
+          remote_refs: remoteSnapshot,
+          wave_cap: waveCap,
+          lane_iter_cap: laneIterCap,
+          max_lanes: maxLanes,
+          executor,
+          attester,
+          attester_effort: attesterEffort ?? null,
+          check_strength: checkStrength,
+          check_strength_skipped: checkStrengthSkipped,
+          protected_paths: parsed.protectedPaths,
+          gate_run_id: null,
+          wave: 0,
+          cycle: 0,
+          task_seq: parsed.maxStep,
+          lane_seq: 0,
+          acs: parsed.acs,
+          merge_checks: parsed.mergeChecks,
+          verification: parsed.verification,
+          skipped_verification: parsed.skippedVerification,
+          setup_cmds: setupCmds,
+          qa_mcp_servers: qaServers,
+          gate_lanes: gateLanes,
+          warnings,
+          tasks: parsed.tasks,
+          waves: [],
+          lanes: [],
+          revision: 0,
+          events: [],
+        };
+        H.pushEvent(s, `implementation run created: ${parsed.tasks.length} tasks, ${parsed.mergeChecks.length} merge checks, ${parsed.verification.length} verification commands`);
+        index[runId] = { name: s.name, mode: s.mode, base_dir: repo, state_path: trackerFile, created_at: s.created_at, status: "open", kind: "implement" };
+        H.writeIndex(index);
+        const fd = fs.openSync(trackerFile, "wx");
+        try {
+          fs.writeFileSync(fd, JSON.stringify(s, null, 2) + "\n");
+          fs.fsyncSync(fd);
+        } finally {
+          fs.closeSync(fd);
+        }
+        ensureIntegration(s);
+        return summary(s, { resumed: false, note: "route_wave next: propose the plan's task ids as candidates" });
+      });
+    },
+  };
+
+  // ---------- route_wave ----------
+
+  const taskView = (t, i) => ({
+    index: i,
+    task_id: t.id,
+    title: t.title,
+    plan_step: t.plan_step,
+    ac_refs: t.ac_refs,
+    step_text: (t.step_text ?? "").slice(0, 1500),
+    status: t.status,
+    source: t.source,
+    last_note: t.history.length ? t.history[t.history.length - 1].note : null,
+  });
+
+  tools.route_wave = {
+    description:
+      "Route the next wave. Candidates are existing task_ids or {new:{title, plan_step?, ac_refs, rationale}} (persisted as proposed tasks BEFORE scoring). One Jev call scores each candidate (ready, done) and each pair (conflict); policy in code: done>=0.8 -> skipped; ready>=0.5 eligible; greedy by ready, dropping any candidate whose conflict>=0.5 with one already picked, up to max_lanes; if nothing is eligible the highest-ready candidate is forced. The previous wave must have its merge and gate recorded. Returns the wave, picked task ids, scores and reasons.",
+    schema: {
+      type: "object",
+      required: ["run_id", "candidates"],
+      properties: {
+        run_id: { type: "string" },
+        candidates: {
+          type: "array",
+          minItems: 1,
+          maxItems: MAX_CANDIDATES,
+          items: {
+            anyOf: [
+              { type: "object", required: ["task_id"], properties: { task_id: { type: "string" } } },
+              {
+                type: "object",
+                required: ["new"],
+                properties: {
+                  new: {
+                    type: "object",
+                    required: ["title", "ac_refs", "rationale"],
+                    properties: { title: { type: "string" }, plan_step: { type: "string" }, ac_refs: { type: "array", items: { type: "string" } }, rationale: { type: "string" } },
+                  },
+                },
+              },
+            ],
+          },
+        },
+      },
+    },
+    async run(params) {
+      const s = loadImpl(params.run_id);
+      H.requireOpen(s);
+      noAbort(s);
+      const prev = curWave(s);
+      if (prev && (!prev.merge || !prev.gate))
+        throw new ToolError(`wave ${prev.n} is not finished (merge ${prev.merge ? "recorded" : "pending"}, gate ${prev.gate ? "recorded" : "pending"})`);
+      if (s.wave >= s.wave_cap) throw new ToolError(`wave cap ${s.wave_cap} reached — close_impl_run outcome=wave_cap`);
+      if (!Array.isArray(params.candidates) || !params.candidates.length || params.candidates.length > MAX_CANDIDATES)
+        throw new ToolError(`candidates must be an array of 1..${MAX_CANDIDATES} entries`);
+
+      // validate everything before persisting anything
+      const seen = new Set();
+      const plan = params.candidates.map((c, i) => {
+        if (!c || typeof c !== "object") throw new ToolError(`candidate ${i} must be an object`);
+        if (c.task_id !== undefined) {
+          const t = taskOf(s, c.task_id);
+          if (seen.has(t.id)) throw new ToolError(`candidate ${t.id} listed twice`);
+          seen.add(t.id);
+          if (t.status === "active") throw new ToolError(`${t.id} has an active lane — finish or reset it first`);
+          if (t.status === "done" || t.status === "skipped") throw new ToolError(`${t.id} is already ${t.status}`);
+          return { task: t };
+        }
+        const n = c.new;
+        if (!n || typeof n !== "object") throw new ToolError(`candidate ${i} needs task_id or new`);
+        H.requireString(n.title, "new.title", { max: 300 });
+        H.requireString(n.rationale, "new.rationale", { max: 4000 });
+        if (!Array.isArray(n.ac_refs)) throw new ToolError("new.ac_refs must be an array of AC ids");
+        const known = new Set(s.acs.map((a) => a.ac));
+        for (const r of n.ac_refs) if (!known.has(r)) throw new ToolError(`new.ac_refs: unknown AC "${r}" (known: ${[...known].join(", ")})`);
+        return { fresh: n };
+      });
+      const cands = plan.map((p) => {
+        if (p.task) return p.task;
+        const n = p.fresh;
+        const checks = n.ac_refs.map((r) => s.acs.find((a) => a.ac === r)?.check).filter(Boolean);
+        const t = addTask(s, {
+          title: n.title,
+          plan_step: n.plan_step ? String(n.plan_step) : null,
+          step_text: n.rationale,
+          ac_refs: n.ac_refs,
+          local_checks: n.ac_refs.flatMap((r) => (s.acs.find((a) => a.ac === r)?.check ? [{ ac: r, cmd: s.acs.find((a) => a.ac === r).check.cmd }] : [])),
+          attest_only: checks.length === 0,
+          source: "proposed",
+        });
+        note(t, s.wave + 1, "proposed by the main session");
+        return t;
+      });
+      H.saveRun(s); // proposals survive a routing failure (F-008)
+
+      const lastMerge = prev?.merge ? { wave: prev.n, merged: prev.merge.merged, conflicts: prev.merge.conflicts.map((c) => c.branch), all_checks_passed: prev.merge.all_checks_passed } : null;
+      const lastGate = prev?.gate ? { cycle: prev.gate.cycle, status: prev.gate.status, unresolved: prev.gate.unresolved } : null;
+      const state = {
+        plan: { slug: s.slug, acs: s.acs.map((a) => ({ ac: a.ac, steps: a.steps })) },
+        done_tasks: s.tasks.filter((t) => t.status === "done" || t.status === "skipped").map((t) => ({ id: t.id, title: t.title, plan_step: t.plan_step })),
+        last_merge: lastMerge,
+        last_gate: lastGate,
+        candidates: cands.map(taskView),
+      };
+      let sc;
+      try {
+        sc = await jev.scoreRouting(state);
+      } catch (err) {
+        throw new ToolError(`Jev routing failed (${err.message}); proposals were saved as tasks — retry route_wave with the same candidates`);
+      }
+
+      const rows = cands.map((t, i) => ({ i, task: t, ready: sc.ready[i], done: sc.done[i], outcome: null, reason: "" }));
+      const pairKey = (a, b) => `${Math.min(a, b)}_${Math.max(a, b)}`;
+      const waveN = s.wave + 1;
+      for (const r of rows) {
+        if (r.done >= DONE_MIN) {
+          r.outcome = "skipped_done";
+          r.reason = `done ${r.done} >= ${DONE_MIN}: already satisfied`;
+          r.task.status = "skipped";
+          note(r.task, waveN, `skipped by Jev routing: ${r.reason}`);
+        }
+      }
+      const picked = [];
+      for (const r of rows.filter((x) => !x.outcome && x.ready >= READY_MIN).sort((a, b) => b.ready - a.ready || a.i - b.i)) {
+        if (picked.length >= s.max_lanes) {
+          r.outcome = "deferred_cap";
+          r.reason = `ready ${r.ready}; max_lanes ${s.max_lanes} already picked`;
+          continue;
+        }
+        const clash = picked.find((p) => sc.conflict[pairKey(p.i, r.i)] >= CONFLICT_MIN);
+        if (clash) {
+          r.outcome = "deferred_conflict";
+          r.reason = `conflicts with ${clash.task.id} (${sc.conflict[pairKey(clash.i, r.i)]} >= ${CONFLICT_MIN})`;
+        } else {
+          r.outcome = "picked";
+          r.reason = `ready ${r.ready} >= ${READY_MIN}`;
+          picked.push(r);
+        }
+      }
+      for (const r of rows) if (!r.outcome) {
+        r.outcome = "not_ready";
+        r.reason = `ready ${r.ready} < ${READY_MIN}`;
+      }
+      let forced = false;
+      if (!picked.length) {
+        const best = rows.filter((r) => r.outcome !== "skipped_done").sort((a, b) => b.ready - a.ready || a.i - b.i)[0];
+        if (best) {
+          best.outcome = "forced";
+          best.reason = `forced: nothing eligible; highest ready ${best.ready}`;
+          picked.push(best);
+          forced = true;
+        }
+      }
+
+      const base = integrationHead(s);
+      s.wave = waveN;
+      s.cycle = waveN;
+      const wave = {
+        n: waveN,
+        base_sha: base,
+        task_ids: picked.map((r) => r.task.id),
+        route: {
+          qset: sc.qset,
+          model: sc.model,
+          candidates: rows.map((r) => ({ task_id: r.task.id, ready: r.ready, done: r.done, outcome: r.outcome, reason: r.reason })),
+          conflicts: Object.entries(sc.conflict).map(([k, p]) => ({ a: cands[Number(k.split("_")[0])].id, b: cands[Number(k.split("_")[1])].id, p })),
+          picked: picked.map((r) => r.task.id),
+          forced,
+        },
+        lanes: [],
+        merge: null,
+        gate: null,
+        started_at: H.nowIso(),
+      };
+      s.waves.push(wave);
+      H.pushEvent(s, `wave ${waveN} routed: picked ${wave.task_ids.join(", ") || "(none)"}${forced ? " (forced)" : ""}`);
+      H.saveRun(s);
+      return {
+        wave: waveN,
+        base_sha: base,
+        picked: wave.task_ids,
+        forced,
+        skipped_done: rows.filter((r) => r.outcome === "skipped_done").map((r) => r.task.id),
+        scores: {
+          ready: Object.fromEntries(rows.map((r) => [r.task.id, r.ready])),
+          done: Object.fromEntries(rows.map((r) => [r.task.id, r.done])),
+          conflicts: wave.route.conflicts.filter((c) => c.p >= CONFLICT_MIN),
+        },
+        reasons: Object.fromEntries(rows.map((r) => [r.task.id, `${r.outcome}: ${r.reason}`])),
+        note: wave.task_ids.length ? "assign_lane_iteration per picked task, launch each command as a background Bash task" : "nothing picked: go straight to assign_wave_merge (Verification still runs)",
+      };
+    },
+  };
+
+  // ---------- lanes ----------
+
+  const lanePrompt = (s, task, lane, k, lastResult, wave) => {
+    const out = [];
+    out.push(`# spec-ralph task ${task.id}: ${task.title}`);
+    out.push("");
+    out.push("You are one lane of an automated implementation run. Work ONLY in this git worktree (your current directory) and implement ONLY this task.");
+    out.push("Rules: do not push, do not open pull requests, do not use --no-verify, do not rewrite history, do not touch files outside this repository. The harness commits your changes after you finish; you do not need to.");
+    out.push(`The full approved plan is at ${s.plan_path} (read-only context; implement only the step below).`);
+    out.push("");
+    out.push("## Plan step");
+    out.push(task.step_text || task.title);
+    out.push("");
+    if (task.local_checks.length) {
+      out.push("## Acceptance checks (the harness runs these after you finish; each must exit 0)");
+      for (const c of task.local_checks) out.push(`- ${c.ac ?? "check"}: \`${c.cmd}\``);
+      out.push("Run them yourself before you stop; fix the code until they pass. Fix the code, not the checks.");
+    } else {
+      out.push("## Acceptance");
+      out.push(
+        task.source === "gate-finding"
+          ? "This task has no automated check yet. Start with a test that reproduces the finding and fails on the current code, then make it pass. An independent reviewer attests from the diff."
+          : "This task has no automated check. Add a test that fails without your change and passes with it, or say in your final message why no test is possible (docs, config, text-only change). An independent reviewer attests from the diff.",
+      );
+    }
+    out.push("");
+    out.push("## Tests (the harness records every test and check file you change, and a reviewer reads them)");
+    out.push("- Read the existing tests that cover this area before you change anything.");
+    out.push("- New behaviour gets a test that fails without your change. Take expected values from the plan or spec, never from the code you wrote.");
+    out.push("- Never edit, weaken, skip, or delete an existing test, fixture or check script that this step does not name. If one looks wrong, say so in your final message instead of changing it.");
+    out.push("- A bug fix starts with a test that reproduces the bug.");
+    out.push("- Never satisfy a grep-style check with a comment or string; implement the behaviour.");
+    out.push("- Docs, config and text-only changes need no test that pins their wording.");
+    if ((s.protected_paths ?? []).length) out.push(`- Protected paths (any change you make here fails the iteration unless this step names the file): ${s.protected_paths.map((g) => `\`${g}\``).join(", ")}`);
+    if (lane.conflict_branch) {
+      out.push("");
+      out.push("## Merge conflict to resolve");
+      out.push(`A merge of branch \`${lane.conflict_branch}\` into this worktree was started and left conflict markers (see \`git status\`). Resolve every conflict, keeping the intent of both sides, then make the checks pass.`);
+    }
+    if (lastResult) {
+      const failing = lastResult.checks.filter((c) => c.exit !== 0);
+      if (failing.length) {
+        out.push("");
+        out.push(`## Previous attempt (iteration ${lastResult.iter}) failed these checks`);
+        for (const c of failing) out.push(`### ${c.ac ?? "check"} \`${c.cmd}\` (exit ${c.exit}${c.timed_out ? ", timed out" : ""})`, "```", logTail(c.log), "```");
+      }
+      const tamper = lane.facts?.iter === lastResult.iter ? lane.facts.tamper ?? [] : [];
+      if (tamper.length) {
+        out.push("");
+        out.push(`## Previous attempt (iteration ${lastResult.iter}) changed files it must not change`);
+        for (const t of tamper) out.push(`- ${t.reason}. Restore it: \`git checkout ${wave.base_sha} -- ${t.path}\`. Check scripts and protected files are not yours to change.`);
+      }
+      const flags = lane.facts?.iter === lastResult.iter ? lane.facts.integrity_flags : null;
+      if (flags && (flags.likely_weakened?.length || flags.test_disabled?.length || flags.mirror_test?.length)) {
+        out.push("");
+        out.push(`## Test-integrity review of iteration ${lastResult.iter}`);
+        for (const f of flags.likely_weakened ?? []) out.push(`- ${f.file}: an assertion looks weakened or removed (${f.why}). Restore it unless the step asks for the change.`);
+        for (const f of flags.test_disabled ?? []) out.push(`- ${f.file}: a test looks skipped or disabled (${f.why}). Re-enable it and fix the code.`);
+        for (const f of flags.mirror_test ?? []) out.push(`- ${f.file}: a test looks like it copies its expected value from the implementation or only restates the change (${f.why}). Assert behaviour from the plan or spec.`);
+      }
+    }
+    if (lane.attest?.stance && lane.attest.stance !== "FIXED") {
+      out.push("");
+      out.push(`## Reviewer feedback (${lane.attest.lane}: ${lane.attest.stance})`);
+      out.push(lane.attest.evidence || "(no evidence given)");
+    }
+    out.push("");
+    out.push("## Tooling and QA");
+    out.push(s.setup_cmds?.length ? `- The harness ran dependency setup in this worktree: ${s.setup_cmds.map((c) => `\`${c}\``).join(", ")} (see the setup log if something is missing; install more yourself as needed).` : "- No dependency setup was configured; install whatever the task needs yourself.");
+    const servers = Object.keys(s.qa_mcp_servers ?? {});
+    if (servers.length) out.push(`- MCP servers for this lane: ${servers.join(", ")} (tools named mcp__<server>__*; load them with ToolSearch if they are deferred). Playwright runs headless with a private browser profile, so concurrent lanes do not interfere.`);
+    out.push("- Use the LSP tool and the project's own type-checker, linter and test runner before you stop; fix what they report.");
+    out.push(`- Dev servers: bind to port ${lane.port} (\$SPEC_RALPH_PORT / \$PORT). Other lanes run at the same time on other ports; never hard-code one.`);
+    out.push(`- QA receipts: for a change to a UI a person sees or clicks (a web page, an app screen; not a library API, CLI output or docs), run it, drive it in a real browser with Playwright, and save screenshots or logs of the actual run under ${lane.qa_dir} (\$SPEC_RALPH_QA_DIR). A user-visible change without receipts is not done.`);
+    out.push("");
+    out.push(`(wave ${wave.n}, lane ${lane.id}, iteration ${k} of at most ${s.lane_iter_cap})`);
+    return out.join("\n") + "\n";
+  };
+
+  tools.assign_lane_iteration = {
+    description:
+      "Assign the next execute->check iteration of a picked task. A pending/returned task with no active lane gets a NEW lane (iterations 0, branch spec-ralph/<slug>-<run8>/<task>-l<n>, starting from the task's last_branch when it has one). Refuses while an iteration is in flight or the lane is at lane_iter_cap. A merge-conflict task's lane starts from the integration head and merges the conflicting branch --no-commit. Writes the prompt/checks files and returns the lane-iter command to launch as a background Bash task.",
+    schema: { type: "object", required: ["run_id", "task_id"], properties: { run_id: { type: "string" }, task_id: { type: "string" } } },
+    run(params) {
+      const s = loadImpl(params.run_id);
+      H.requireOpen(s);
+      noAbort(s);
+      const task = taskOf(s, params.task_id);
+      const wave = needWave(s);
+      if (!wave.task_ids.includes(task.id)) throw new ToolError(`${task.id} was not picked in wave ${wave.n} (picked: ${wave.task_ids.join(", ") || "none"})`);
+      if (wave.merge) throw new ToolError(`wave ${wave.n} is already merged — route_wave the next wave`);
+      let lane = s.lanes.find((l) => l.task_id === task.id && LANE_ACTIVE.has(l.status));
+      if (lane) {
+        if (lane.status === "running") throw new ToolError(`lane ${lane.id}: iteration ${lane.current_iter} is in flight — record_lane_iteration when lane-iter exits, or reset_lane`);
+        if (lane.status === "attesting") throw new ToolError(`lane ${lane.id} awaits attestation — assign_lane_attest / record_lane_attest`);
+        if (lane.iterations >= s.lane_iter_cap) throw new ToolError(`lane ${lane.id} reached lane_iter_cap ${s.lane_iter_cap}`);
+      } else {
+        if (task.status !== "pending" && task.status !== "returned") throw new ToolError(`${task.id} is ${task.status}; only pending/returned tasks get a lane`);
+        const n = ++s.lane_seq;
+        const useConflict = task.conflict_branch && !task.last_branch;
+        lane = {
+          id: `L-${n}`,
+          task_id: task.id,
+          wave: wave.n,
+          worktree: sr(s, "worktrees", `L-${n}`),
+          branch: `spec-ralph/${s.slug}-${s.run8}/${task.id}-l${n}`,
+          start_from: task.last_branch ?? wave.base_sha,
+          conflict_branch: useConflict ? task.conflict_branch : null,
+          port: 41000 + n * 10,
+          qa_dir: sr(s, "lanes", `L-${n}`, "qa"),
+          executor: s.executor,
+          iterations: 0,
+          current_iter: 0,
+          out_dir: null,
+          pid_file: null,
+          child_pid_file: null,
+          last_check_output: null,
+          last_head_sha: null,
+          attest: null,
+          merged: false,
+          status: "interrupted", // placeholder, set to running below
+          history: [],
+        };
+        s.lanes.push(lane);
+        wave.lanes.push(lane.id);
+      }
+      if (lane.iterations >= s.lane_iter_cap) throw new ToolError(`lane ${lane.id} reached lane_iter_cap ${s.lane_iter_cap}`);
+      const exe = H.resolveCompanion(lane.executor);
+      if (!exe && !process.env.SPEC_RALPH_EXECUTOR_CMD) throw new ToolError(`no ${lane.executor} companion found (REVIEW_TRACKER_COMPANION_ROOT) and SPEC_RALPH_EXECUTOR_CMD is unset`);
+
+      const k = lane.status === "interrupted" && lane.current_iter > lane.iterations ? lane.current_iter : lane.iterations + 1;
+      const laneDir = sr(s, "lanes", lane.id);
+      const outDir = path.join(laneDir, `iter-${k}`);
+      fs.mkdirSync(outDir, { recursive: true });
+      try {
+        fs.rmSync(path.join(outDir, "result.json"));
+      } catch {}
+      const checksFile = path.join(laneDir, "checks.json");
+      fs.writeFileSync(checksFile, JSON.stringify(task.local_checks, null, 2) + "\n");
+      let lastResult = null;
+      if (lane.iterations > 0) {
+        try {
+          lastResult = JSON.parse(fs.readFileSync(path.join(laneDir, `iter-${lane.iterations}`, "result.json"), "utf8"));
+        } catch {}
+      }
+      const promptFile = path.join(outDir, "prompt.md");
+      fs.writeFileSync(promptFile, lanePrompt(s, task, lane, k, lastResult, wave));
+      fs.mkdirSync(lane.qa_dir, { recursive: true });
+      const setupFile = path.join(laneDir, "setup.json");
+      fs.writeFileSync(setupFile, JSON.stringify(s.setup_cmds ?? [], null, 2) + "\n");
+      const qaServers = s.qa_mcp_servers ?? {};
+      const mcpFile = path.join(laneDir, "qa-mcp.json");
+      const useMcp = Object.keys(qaServers).length > 0;
+      if (useMcp) fs.writeFileSync(mcpFile, JSON.stringify(laneMcpConfig(qaServers, { QA_DIR: lane.qa_dir, PORT: String(lane.port) }), null, 2) + "\n");
+
+      lane.current_iter = k;
+      lane.out_dir = outDir;
+      lane.pid_file = path.join(outDir, "lane.pid");
+      lane.child_pid_file = path.join(outDir, "child.pid");
+      lane.status = "running";
+      lane.assigned_at = H.nowIso();
+      task.status = "active";
+      const args = [
+        "--repo", s.repo, "--worktree", lane.worktree, "--branch", lane.branch, "--base", lane.start_from,
+        ...(lane.conflict_branch ? ["--conflict-branch", lane.conflict_branch] : []),
+        ...(exe ? ["--executor", exe, "--executor-lane", lane.executor] : []),
+        "--prompt-file", promptFile, "--checks-file", checksFile, "--setup-file", setupFile, "--qa-dir", lane.qa_dir, "--port", String(lane.port),
+        ...(useMcp ? ["--qa-mcp-config", mcpFile] : []),
+        "--out-dir", outDir, "--iter", String(k),
+        "--path-env", s.path_env, "--hooks-dir", path.join(SERVER_ROOT, "hooks", "no-push"),
+        // the lane's cumulative change is judged against the wave base, as the attester sees it
+        "--diff-base", wave.base_sha,
+        // baseline: only a lane's first iteration from the wave base measures the checks pre-change
+        ...(lane.iterations === 0 && !lane.conflict_branch && lane.start_from === wave.base_sha && task.local_checks.length ? ["--baseline", "1"] : []),
+      ];
+      const command = `node ${H.shq(path.join(SERVER_ROOT, "bin", "lane-iter.mjs"))} ${args.map(H.shq).join(" ")} > ${H.shq(path.join(outDir, "lane-iter.out"))} 2> ${H.shq(path.join(outDir, "lane-iter.err"))}`;
+      H.pushEvent(s, `lane ${lane.id} (${task.id}) iteration ${k} assigned`);
+      H.saveRun(s);
+      return {
+        lane_id: lane.id,
+        task_id: task.id,
+        iteration: k,
+        branch: lane.branch,
+        worktree: lane.worktree,
+        start_from: lane.start_from,
+        out_dir: outDir,
+        prompt_file: promptFile,
+        qa_dir: lane.qa_dir,
+        port: lane.port,
+        command,
+        note: "launch as a background Bash task; on completion call record_lane_iteration (exit 75 = another instance is live: impl_status / reset_lane)",
+      };
+    },
+  };
+
+  // ---------- Jev test-integrity pass (System One judgments; decisions stay in code) ----------
+  const CLIP = 6000;
+  const clip = (t) => (t.length > CLIP ? `${t.slice(0, CLIP)}\n[... clipped]` : t);
+  async function integrityPass(s, lane, task, r) {
+    const wave = s.waves.find((w) => w.n === lane.wave);
+    const base = r.diff_base ?? wave?.base_sha;
+    const t = r.test_files_changed ?? { modified: [], deleted: [], added: [] };
+    const candidates = tamperFailures(r, task, s.protected_paths, (p) => (lane.path_intent_ok ?? []).includes(p));
+    const touched = [...t.modified, ...t.deleted, ...t.added];
+    if (!base || (!touched.length && !candidates.length)) return {};
+    const ask = async (what, fn) => {
+      try {
+        return await fn();
+      } catch (err) {
+        throw new ToolError(`Jev ${what} failed: ${err.message} — retry record_lane_iteration, or pass jev:false to record without the Jev pass (the report says so)`);
+      }
+    };
+    const out = { path_intent_ok: [], path_intent: [] };
+    for (const c of candidates) {
+      const pi = await ask("path intent", () => integrity.scorePathIntent({ step_text: task.step_text ?? task.title, path: c.path }));
+      out.path_intent.push({ path: c.path, step_requests_edit: pi.step_requests_edit });
+      out.model ??= pi.model;
+      if (integrity.pathIntentExempt(pi, integrity.INTEGRITY_POLICY)) out.path_intent_ok.push(c.path);
+    }
+    if (touched.length) {
+      const diff = git(s.repo, ["diff", "-U5", "--no-renames", `${base}..${r.head_sha}`, "--", ...touched], { allowFail: true }) ?? "";
+      const hunks = integrity.extractTestHunks(diff);
+      out.edits = await ask("test-edit review", () => integrity.scoreTestEdits({ hunks, step_text: task.step_text ?? task.title, spec_excerpt: task.step_text ?? null }));
+      const implFiles = (r.changed_files ?? []).map((f) => f.path).filter((p) => !touched.includes(p));
+      const implDiff = implFiles.length ? clip(git(s.repo, ["diff", "-U3", "--no-renames", `${base}..${r.head_sha}`, "--", ...implFiles], { allowFail: true }) ?? "") : "";
+      const tests = t.added.map((file) => ({ file, body: clip(git(s.repo, ["show", `${r.head_sha}:${file}`], { allowFail: true }) ?? ""), impl_hunk: implDiff })).filter((x) => x.body);
+      out.mirrors = await ask("mirror-test review", () => integrity.scoreMirrors({ tests, step_text: task.step_text ?? task.title, spec_excerpt: task.step_text ?? null }));
+      out.model = out.edits.model ?? out.mirrors.model ?? out.model;
+      out.flags = integrity.integrityFlags(out.edits, out.mirrors, integrity.INTEGRITY_POLICY);
+    }
+    return out;
+  }
+
+  tools.record_lane_iteration = {
+    description:
+      "Record a finished iteration from <out_dir>/result.json. Every check passed -> lane 'attesting' (even at the cap); otherwise below lane_iter_cap -> 'checking' (assign the next iteration), at the cap -> lane 'returned' and its task back to routing. Refuses a stale result (iteration mismatch) or a missing one.",
+    schema: {
+      type: "object",
+      required: ["run_id", "lane_id"],
+      properties: {
+        run_id: { type: "string" },
+        lane_id: { type: "string" },
+        jev: { type: "boolean", description: "false = record without the Jev test-integrity pass (only after a Jev failure the user chose to skip; the report says so)" },
+      },
+    },
+    async run(params) {
+      const pre = loadImpl(params.run_id);
+      H.requireOpen(pre);
+      const preLane = laneOf(pre, params.lane_id);
+      if (preLane.status !== "running" && preLane.status !== "interrupted") throw new ToolError(`lane ${preLane.id} is ${preLane.status}, not awaiting an iteration result`);
+      const r = readJson(path.join(preLane.out_dir, "result.json"), `iteration ${preLane.current_iter} result`);
+      if (r.iter !== preLane.current_iter || !Array.isArray(r.checks)) throw new ToolError(`stale or malformed result.json (iter ${r.iter}, expected ${preLane.current_iter})`);
+      if (r.error) throw new ToolError(`iteration failed in the runner: ${r.error} — reset_lane and re-dispatch`);
+      if (typeof r.head_sha !== "string" || !r.head_sha) throw new ToolError("result.json has no head_sha");
+      // Jev judgments first (network), then reload the run and apply: a failure leaves no trace, and a
+      // concurrent record of another lane is not overwritten.
+      const jevPass = params.jev === false ? { skipped: "jev=false passed by the orchestrator" } : await integrityPass(pre, preLane, taskOf(pre, preLane.task_id), r);
+      const s = loadImpl(params.run_id);
+      const lane = laneOf(s, params.lane_id);
+      if (lane.status !== preLane.status || lane.current_iter !== preLane.current_iter) throw new ToolError(`lane ${lane.id} changed while recording — call record_lane_iteration again`);
+      const task = taskOf(s, lane.task_id);
+      lane.iterations += 1;
+      lane.last_head_sha = r.head_sha;
+      lane.last_check_output = lane.out_dir;
+      if (Array.isArray(r.base_checks) && !lane.base_checks) lane.base_checks = r.base_checks.map((c) => ({ ac: c.ac ?? null, cmd: c.cmd, exit: c.exit }));
+      lane.facts = {
+        iter: r.iter,
+        check_inputs_modified: r.check_inputs_modified ?? [],
+        test_files_changed: r.test_files_changed ?? { modified: [], deleted: [], added: [] },
+        changed_files: (r.changed_files ?? []).length,
+      };
+      lane.path_intent_ok = [...new Set([...(lane.path_intent_ok ?? []), ...(jevPass.path_intent_ok ?? [])])];
+      const tamper = tamperFailures(r, task, s.protected_paths, (p) => lane.path_intent_ok.includes(p));
+      lane.facts.tamper = tamper;
+      if (jevPass.skipped) lane.facts.jev_skipped = jevPass.skipped;
+      if (jevPass.flags) {
+        lane.facts.integrity_flags = jevPass.flags;
+        lane.facts.jev = { qset: integrity.TEST_QSET, model: jevPass.model, edits: jevPass.edits, mirrors: jevPass.mirrors, path_intent: jevPass.path_intent };
+      }
+      const hard = jevPass.flags ? integrity.hardFailures(jevPass.flags, integrity.INTEGRITY_POLICY) : [];
+      const failing = [
+        ...r.checks.filter((c) => c.exit !== 0).map((c) => ({ ac: c.ac, cmd: c.cmd, exit: c.exit })),
+        ...tamper.map((t) => ({ ac: t.ac, cmd: t.cmd, exit: t.exit, path: t.path, reason: t.reason })),
+        ...hard.map((h) => ({ ac: null, cmd: `test integrity: ${h.file}`, exit: "test-integrity", path: h.file, reason: h.reason })),
+      ];
+      lane.history.push({ iter: r.iter, ts: H.nowIso(), executor_exit: r.executor_exit, all_passed: r.all_passed === true && !failing.length, head_sha: r.head_sha, failing, ...(jevPass.flags ? { integrity_flags: jevPass.flags } : {}) });
+      let next;
+      if (r.all_passed === true && !failing.length) {
+        lane.status = "attesting";
+        next = "assign_lane_attest";
+      } else if (lane.iterations >= s.lane_iter_cap) {
+        lane.status = "returned";
+        task.status = "returned";
+        task.last_branch = lane.branch;
+        note(task, s.wave, `lane ${lane.id} exhausted ${s.lane_iter_cap} iterations; failing: ${failing.map((f) => f.ac ?? f.cmd).join(", ")}`);
+        next = "returned to routing";
+      } else {
+        lane.status = "checking";
+        next = "assign_lane_iteration";
+      }
+      H.pushEvent(s, `lane ${lane.id} iteration ${r.iter} recorded: ${failing.length ? `${failing.length} failing` : "all checks passed"} -> ${lane.status}`);
+      H.saveRun(s);
+      return {
+        lane_id: lane.id,
+        task_id: task.id,
+        iterations: lane.iterations,
+        all_passed: failing.length === 0,
+        failing,
+        head_sha: r.head_sha,
+        ...(lane.base_checks ? { passed_on_base: lane.base_checks.filter((c) => c.exit === 0).map((c) => c.ac ?? c.cmd) } : {}),
+        test_files_changed: lane.facts.test_files_changed,
+        ...(lane.facts.integrity_flags ? { integrity_flags: lane.facts.integrity_flags } : {}),
+        ...(lane.facts.jev_skipped ? { jev_skipped: lane.facts.jev_skipped } : {}),
+        lane_status: lane.status,
+        task_status: task.status,
+        next,
+      };
+    },
+  };
+
+  // What the harness measured, stated as facts for the attester.
+  function harnessFacts(task, lane) {
+    const out = ["## Harness facts (measured by code, not reported by the implementer)"];
+    const base = lane.base_checks;
+    if (!base) out.push("- No baseline was measured for this lane (it continued earlier work or resolved a conflict).");
+    else if (!base.length) out.push("- The task has no acceptance checks to baseline.");
+    else
+      for (const c of base) out.push(`- ${c.ac ?? "check"} \`${c.cmd}\` ${c.exit === 0 ? "ALREADY PASSED before the change" : `failed before the change (exit ${c.exit}), as it should`}`);
+    const f = lane.facts ?? {};
+    const t = f.test_files_changed ?? { modified: [], deleted: [], added: [] };
+    const list = (xs) => (xs.length ? xs.map((x) => `\`${x}\``).join(", ") : "none");
+    out.push(`- Test files modified: ${list(t.modified)}; deleted: ${list(t.deleted)}; added: ${list(t.added)}`);
+    const inputs = (f.check_inputs_modified ?? []).filter((m) => !m.is_program);
+    if (inputs.length) out.push(`- Files the acceptance checks read were changed: ${inputs.map((m) => `\`${m.path}\` (${m.ac ?? "check"})`).join(", ")}`);
+    const fl = f.integrity_flags;
+    if (fl) {
+      for (const x of fl.likely_weakened ?? []) out.push(`- Jev: likely weakened or removed assertion in \`${x.file}\` (${x.why})`);
+      for (const x of fl.test_disabled ?? []) out.push(`- Jev: test likely skipped or disabled in \`${x.file}\` (${x.why})`);
+      for (const x of fl.mirror_test ?? []) out.push(`- Jev: likely mirror or restating test in \`${x.file}\` (${x.why})`);
+      for (const x of fl.unclear ?? []) out.push(`- Jev: unclear, look closely at \`${x.file}\` (${x.why})`);
+    }
+    out.push("");
+    return out;
+  }
+
+  tools.assign_lane_attest = {
+    description:
+      "Assign the cross-vendor attestation of an 'attesting' lane: a read-only attester companion (default codex, never the executor's vendor) run inside the lane worktree against git diff <wave base>..<head>. Writes the prompt and returns the command; the attester must end with `ATTEST T-n: FIXED|PARTIAL|NOT-FIXED — evidence`.",
+    schema: {
+      type: "object",
+      required: ["run_id", "lane_id"],
+      properties: { run_id: { type: "string" }, lane_id: { type: "string" }, attester: { type: "string", enum: ATTESTERS, description: "default: the run's attester" } },
+    },
+    run(params) {
+      const s = loadImpl(params.run_id);
+      H.requireOpen(s);
+      noAbort(s);
+      const lane = laneOf(s, params.lane_id);
+      if (lane.status !== "attesting") throw new ToolError(`lane ${lane.id} is ${lane.status}; only an 'attesting' lane is attested`);
+      const attester = params.attester ?? s.attester;
+      if (!ATTESTERS.includes(attester)) throw new ToolError(`attester must be one of ${ATTESTERS.join("|")}`);
+      if (H.laneBase(attester) === H.laneBase(lane.executor)) throw new ToolError(`attester ${attester} is the same vendor as executor ${lane.executor} — a different vendor must attest`);
+      const exe = H.resolveCompanion(H.laneBase(attester));
+      if (!exe) throw new ToolError(`no ${attester} companion found (REVIEW_TRACKER_COMPANION_ROOT)`);
+      const task = taskOf(s, lane.task_id);
+      const wave = s.waves.find((w) => w.n === lane.wave) ?? needWave(s);
+      let result = null;
+      try {
+        result = JSON.parse(fs.readFileSync(path.join(lane.out_dir, "result.json"), "utf8"));
+      } catch {}
+      const n = (lane.attest_count = (lane.attest_count ?? 0) + 1);
+      const dir = sr(s, "lanes", lane.id);
+      const promptFile = path.join(dir, `attest-${n}.prompt.md`);
+      const outFile = path.join(dir, `attest-${n}.out.md`);
+      const errFile = path.join(dir, `attest-${n}.err`);
+      const body = [
+        `# spec-ralph attestation for ${task.id}: ${task.title}`,
+        "",
+        "You are an independent reviewer from a different vendor than the implementer. Do NOT modify, create, or delete any file; do not commit; do not push.",
+        `Your current directory is the lane worktree. Review the change with \`git diff ${wave.base_sha}..${lane.last_head_sha}\` and read the surrounding code.`,
+        "",
+        "## Plan step",
+        task.step_text || task.title,
+        "",
+        task.local_checks.length ? "## Acceptance checks and what the harness recorded for this head" : "## Acceptance",
+        ...(task.local_checks.length
+          ? task.local_checks.map((c) => {
+              const hit = result?.checks?.find((x) => x.cmd === c.cmd);
+              return `- ${c.ac ?? "check"}: \`${c.cmd}\` -> exit ${hit ? hit.exit : "?"}`;
+            })
+          : ["No automated check exists; judge the diff against the plan step."]),
+        "",
+        `QA receipts the implementer saved (screenshots/logs of the real run) are in ${lane.qa_dir}. Receipts are required only for a change to a UI a person sees or clicks (a web page, an app screen); for such a change, missing receipts mean NOT-FIXED. A library API, CLI output, config or docs change needs none, so do not count their absence against it.`,
+        "",
+        ...harnessFacts(task, lane),
+        "## Test integrity (judge it yourself)",
+        `- Run \`git diff --stat ${wave.base_sha}..${lane.last_head_sha}\` and read every changed test file in full.`,
+        "- A weakened assertion (exact value -> 'is not None' / 'toBeDefined' / wider tolerance / wildcard), a deleted assertion, or a skipped/disabled test that the plan step does not ask for: NOT-FIXED.",
+        "- An acceptance check that already passed before the change (see Harness facts) proves nothing. Unless a new or extended test pins the behaviour, NOT-FIXED; the exception is an absence check or a pure refactor, which you must name.",
+        "- A test whose expected value is copied from the implementation (a mirror test), or that only restates the change (a constant, a string, that a call happened), is not coverage.",
+        ...(task.local_checks.length ? [] : ["- This task has no automated check: if the diff adds no test and gives no reason none is possible, PARTIAL."]),
+        "",
+        "Decide whether the task is FIXED (fully implemented, every acceptance check meaningfully covered, nothing out of scope broken), PARTIAL, or NOT-FIXED. Run the checks or read the code yourself; do not trust the summary above.",
+        "Finish with exactly one line, nothing after it:",
+        `ATTEST ${task.id}: FIXED|PARTIAL|NOT-FIXED — <one or two sentences naming the concrete evidence: commands run, files, lines>`,
+        "",
+      ].join("\n");
+      fs.writeFileSync(promptFile, body);
+      const effort = params.attester === undefined || params.attester === s.attester ? s.attester_effort : null;
+      const command = `cd ${H.shq(lane.worktree)} && node ${H.shq(exe)} task --read-only${effort ? ` --effort ${effort}` : ""} "$(cat ${H.shq(promptFile)})" > ${H.shq(outFile)} 2> ${H.shq(errFile)}`;
+      lane.attest = { lane: attester, stance: null, evidence: null, snapshot: lane.last_head_sha, output_file: outFile, err_file: errFile, command, assigned_at: H.nowIso(), iteration: lane.iterations };
+      H.pushEvent(s, `lane ${lane.id} attest assigned to ${attester} on ${lane.last_head_sha.slice(0, 10)}`);
+      H.saveRun(s);
+      return { lane_id: lane.id, attester, snapshot: lane.last_head_sha, prompt_file: promptFile, output_file: outFile, command, note: "launch as a background Bash task; on completion call record_lane_attest" };
+    },
+  };
+
+  tools.record_lane_attest = {
+    description:
+      "Record the attestation parsed from the attester's output (`ATTEST T-n: FIXED|PARTIAL|NOT-FIXED — evidence`). Refuses a same-vendor attester or a stale snapshot (an iteration was recorded since the assignment). FIXED -> lane and task done; otherwise below lane_iter_cap the next iteration is allowed ('checking'), at the cap the lane is 'returned'.",
+    schema: { type: "object", required: ["run_id", "lane_id"], properties: { run_id: { type: "string" }, lane_id: { type: "string" } } },
+    run(params) {
+      const s = loadImpl(params.run_id);
+      H.requireOpen(s);
+      const lane = laneOf(s, params.lane_id);
+      if (lane.status !== "attesting" || !lane.attest) throw new ToolError(`lane ${lane.id} has no attestation in flight (status ${lane.status})`);
+      if (H.laneBase(lane.attest.lane) === H.laneBase(lane.executor)) throw new ToolError(`attester ${lane.attest.lane} is the same vendor as executor ${lane.executor}`);
+      if (lane.attest.snapshot !== lane.last_head_sha) throw new ToolError(`stale attestation: assigned on ${lane.attest.snapshot}, lane head is ${lane.last_head_sha} — re-assign`);
+      let text;
+      try {
+        text = fs.readFileSync(lane.attest.output_file, "utf8");
+      } catch (err) {
+        throw new ToolError(`attester output not found: ${lane.attest.output_file} (${err.code ?? err.message})`);
+      }
+      const task = taskOf(s, lane.task_id);
+      let hit = null;
+      for (const raw of text.split("\n")) {
+        const m = raw.trim().match(ATTEST_RE);
+        if (m && m[1].toUpperCase() === task.id) hit = m;
+      }
+      if (!hit) throw new ToolError(`no \`ATTEST ${task.id}: FIXED|PARTIAL|NOT-FIXED — evidence\` line in ${lane.attest.output_file} — re-assign the attestation`);
+      lane.attest.stance = hit[2].toUpperCase();
+      lane.attest.evidence = (hit[3] ?? "").trim() || null;
+      lane.attest.recorded_at = H.nowIso();
+      lane.history.push({ attest: lane.attest.stance, by: lane.attest.lane, ts: H.nowIso(), snapshot: lane.attest.snapshot });
+      let next;
+      if (lane.attest.stance === "FIXED") {
+        lane.status = "done";
+        task.status = "done";
+        note(task, s.wave, `${lane.id} attested FIXED by ${lane.attest.lane}`);
+        // a fixed gate finding keeps its reproducing check as a regression check on every later merge
+        if (task.regression_check && !s.merge_checks.some((c) => c.cmd === task.regression_check.cmd)) {
+          s.merge_checks.push({ ac: task.regression_check.ac, cmd: task.regression_check.cmd, regression_for: task.finding_id ?? task.id });
+          note(task, s.wave, `regression check added to merge checks: ${task.regression_check.cmd}`);
+        }
+        next = "done";
+      } else if (lane.iterations >= s.lane_iter_cap) {
+        lane.status = "returned";
+        task.status = "returned";
+        task.last_branch = lane.branch;
+        note(task, s.wave, `${lane.id} ${lane.attest.stance} at the iteration cap: ${lane.attest.evidence ?? ""}`);
+        next = "returned to routing";
+      } else {
+        lane.status = "checking";
+        next = "assign_lane_iteration";
+      }
+      H.pushEvent(s, `lane ${lane.id} attested ${lane.attest.stance} by ${lane.attest.lane} -> ${lane.status}`);
+      H.saveRun(s);
+      return { lane_id: lane.id, task_id: task.id, stance: lane.attest.stance, evidence: lane.attest.evidence, lane_status: lane.status, task_status: task.status, next };
+    },
+  };
+
+  // ---------- wave merge ----------
+
+  tools.assign_wave_merge = {
+    description:
+      "Build the wave-merge command: every done, unmerged, non-superseded lane branch is merged --no-ff into the integration branch in the _merge worktree (a branch with an unresolved conflict task is held back), then Verification, every merge check and the local checks of done tasks run on the merged head. Refuses while any wave lane is not terminal (done/returned/superseded).",
+    schema: { type: "object", required: ["run_id"], properties: { run_id: { type: "string" } } },
+    run(params) {
+      const s = loadImpl(params.run_id);
+      H.requireOpen(s);
+      noAbort(s);
+      const wave = needWave(s);
+      if (wave.merge) throw new ToolError(`wave ${wave.n} merge is already recorded`);
+      const busy = s.lanes.filter((l) => wave.lanes.includes(l.id) && !LANE_TERMINAL.has(l.status));
+      if (busy.length) throw new ToolError(`wave ${wave.n} lanes still active: ${busy.map((l) => `${l.id}(${l.status})`).join(", ")}`);
+      const unassigned = wave.task_ids.filter((id) => !s.lanes.some((l) => l.task_id === id && l.wave === wave.n));
+      if (unassigned.length) throw new ToolError(`picked tasks without a lane: ${unassigned.join(", ")} — assign_lane_iteration them first`);
+      const held = new Set(s.tasks.filter((t) => t.conflict_branch && t.status !== "done").map((t) => t.conflict_branch));
+      const lanes = s.lanes.filter((l) => l.status === "done" && !l.merged && !held.has(l.branch)).map((l) => ({ id: l.id, task_id: l.task_id, branch: l.branch }));
+      const dir = sr(s, "waves", `w${wave.n}`);
+      fs.mkdirSync(dir, { recursive: true });
+      // An AC's merge check runs only once the steps that deliver it have landed. Before that it is
+      // expected to fail, and a failing merge check becomes a "Fix failing check" task an executor
+      // could satisfy out of order, the cheapest way. Regression checks from gate findings always run.
+      const { run: mergeRun, deferred } = splitMergeChecks(s, held);
+      const manifest = {
+        wave: wave.n,
+        // the repo-wide Verification commands are baselined once, before the first wave lands anything
+        ...(!s.verification_baseline && s.verification.length ? { baseline: true } : {}),
+        lanes,
+        checks: {
+          verification: s.verification,
+          merge: mergeRun,
+          local: s.tasks.filter((t) => t.status === "done" || t.status === "skipped").flatMap((t) => t.local_checks.map((c) => ({ task_id: t.id, ac: c.ac, cmd: c.cmd }))),
+        },
+      };
+      const manifestFile = path.join(dir, "merge-manifest.json");
+      fs.writeFileSync(manifestFile, JSON.stringify(manifest, null, 2) + "\n");
+      const mergeWt = sr(s, "worktrees", "_merge");
+      const args = ["--repo", s.repo, "--worktree", mergeWt, "--branch", s.integration_branch, "--manifest", manifestFile, "--out-dir", dir, "--path-env", s.path_env];
+      const command = `node ${H.shq(path.join(SERVER_ROOT, "bin", "wave-merge.mjs"))} ${args.map(H.shq).join(" ")} > ${H.shq(path.join(dir, "wave-merge.out"))} 2> ${H.shq(path.join(dir, "wave-merge.err"))}`;
+      wave.merge_assigned = { manifest_file: manifestFile, out_dir: dir, result_path: path.join(dir, "result.json"), lanes: lanes.map((l) => l.id), deferred_merge_checks: deferred, assigned_at: H.nowIso() };
+      try {
+        fs.rmSync(wave.merge_assigned.result_path);
+      } catch {}
+      H.pushEvent(s, `wave ${wave.n} merge assigned: ${lanes.map((l) => l.id).join(", ") || "(no lanes)"}`);
+      H.saveRun(s);
+      return { wave: wave.n, lanes: lanes.map((l) => l.id), merge_worktree: mergeWt, manifest_file: manifestFile, result_path: wave.merge_assigned.result_path, deferred_merge_checks: deferred, command, note: "launch as a background Bash task; on completion call record_wave_merge" };
+    },
+  };
+
+  tools.record_wave_merge = {
+    description:
+      "Record the wave merge from wave-merge's result.json. Each conflict becomes a merge-conflict task (conflict_branch, deduped by branch); each failing Verification/merge/local check becomes a verification task (deduped by command). A lane whose content landed through a conflict lane becomes 'superseded'. Compares git ls-remote of every remote against the run's snapshot: any change sets abort_reason and the skill must close_impl_run outcome=aborted.",
+    schema: { type: "object", required: ["run_id"], properties: { run_id: { type: "string" } } },
+    run(params) {
+      const s = loadImpl(params.run_id);
+      H.requireOpen(s);
+      const wave = needWave(s);
+      if (!wave.merge_assigned) throw new ToolError("assign_wave_merge first");
+      if (wave.merge) throw new ToolError(`wave ${wave.n} merge is already recorded`);
+      const r = readJson(wave.merge_assigned.result_path, "wave-merge result");
+      if (r.wave !== wave.n) throw new ToolError(`stale result.json (wave ${r.wave}, expected ${wave.n})`);
+      if (r.error) throw new ToolError(`wave-merge failed: ${r.error}`);
+      const laneByBranch = (b) => s.lanes.find((l) => l.branch === b);
+      for (const m of r.merged ?? []) {
+        const l = laneByBranch(m.branch);
+        if (l) {
+          l.merged = true;
+          l.merge_sha = m.sha;
+        }
+      }
+      for (const a of r.already ?? []) {
+        const l = laneByBranch(a.branch);
+        if (!l || l.merged) continue;
+        if (s.tasks.some((t) => t.conflict_branch === a.branch)) {
+          l.status = "superseded";
+          l.superseded_by = "conflict lane";
+        } else l.merged = true; // already contained (e.g. an empty branch)
+      }
+      const newTasks = [];
+      const conflicts = [];
+      for (const c of r.conflicts ?? []) {
+        const l = laneByBranch(c.branch);
+        const orig = l ? taskOf(s, l.task_id) : null;
+        conflicts.push({ lane: c.lane, branch: c.branch, files: c.files ?? [], task_id: orig?.id ?? null });
+        if (s.tasks.some((t) => t.conflict_branch === c.branch && t.status !== "done")) continue;
+        const t = addTask(s, {
+          title: `Resolve merge conflict from ${orig?.id ?? c.lane}: ${orig?.title ?? c.branch}`,
+          plan_step: orig?.plan_step ?? null,
+          step_text: `Merging branch ${c.branch} (${orig?.id ?? "?"}) into the integration branch conflicted in: ${(c.files ?? []).join(", ") || "(unknown files)"}.\n\nOriginal task:\n${orig?.step_text ?? ""}`,
+          ac_refs: orig?.ac_refs ?? [],
+          local_checks: orig?.local_checks ?? [],
+          attest_only: orig?.attest_only ?? true,
+          source: "merge-conflict",
+          conflict_branch: c.branch,
+        });
+        note(t, wave.n, `merge conflict in wave ${wave.n}`);
+        newTasks.push(t.id);
+      }
+      if (Array.isArray(r.baseline) && !s.verification_baseline)
+        s.verification_baseline = { sha: r.base_sha, checks: r.baseline.map((b) => ({ cmd: b.cmd, exit: b.exit, sigs: b.sigs ?? [] })) };
+      // A Verification failure whose every failure line was already failing on the baseline is the
+      // repo's pre-existing state, not this run's doing: a warning, not a fix task. AC checks never
+      // use the baseline (an AC is expected to fail before its step lands).
+      const preexisting = [];
+      const isPreexisting = (c) => {
+        const b = s.verification_baseline?.checks.find((x) => x.cmd === c.cmd);
+        if (!b || b.exit === 0 || !Array.isArray(c.sigs) || !c.sigs.length) return false;
+        const known = new Set(b.sigs);
+        return c.sigs.every((x) => known.has(x));
+      };
+      const checkRows = [
+        ...(r.verification ?? []).flatMap((c) => {
+          if (c.exit !== 0 && isPreexisting(c)) {
+            preexisting.push({ cmd: c.cmd, exit: c.exit });
+            return [];
+          }
+          return [{ ...c, ac: null, kind: "verification" }];
+        }),
+        ...(r.merge_checks ?? []).map((c) => ({ ...c, kind: "merge" })),
+        ...(r.local_checks ?? []).map((c) => ({ ...c, kind: "local" })),
+      ];
+      const failing = checkRows.filter((c) => c.exit !== 0);
+      const byCmd = new Map();
+      for (const c of failing) byCmd.set(c.cmd, [...(byCmd.get(c.cmd) ?? []), c]);
+      for (const [cmd, rows] of byCmd) {
+        if (s.tasks.some((t) => t.source === "verification" && OPEN_TASK.has(t.status) && t.local_checks[0]?.cmd === cmd)) continue;
+        const acs = [...new Set(rows.map((x) => x.ac).filter(Boolean))];
+        const t = addTask(s, {
+          title: `Fix failing check${acs.length ? ` (${acs.join(", ")})` : ""}: ${cmd.slice(0, 80)}`,
+          plan_step: null,
+          step_text: `The check \`${cmd}\` exits ${rows[0].exit}${rows[0].timed_out ? " (timed out)" : ""} on the merged integration branch (wave ${wave.n}). Make it pass without breaking the other checks.\n\nLast output:\n${logTail(rows[0].log)}`,
+          ac_refs: acs,
+          local_checks: [{ ac: acs[0] ?? null, cmd }],
+          source: "verification",
+        });
+        note(t, wave.n, `check failed on the merged head in wave ${wave.n}`);
+        newTasks.push(t.id);
+      }
+      // P9 detect layer: a push that slipped past the prevent/deny layers changes some remote's refs
+      const now = remoteRefs(s.repo);
+      const changed = [];
+      for (const key of Object.keys({ ...s.remote_refs, ...now })) {
+        const was = s.remote_refs[key];
+        const is = now[key];
+        if (was === undefined || is === undefined) changed.push(`${key}: ${was === undefined ? "new remote" : "remote gone"}`);
+        else if (was !== null && is !== null && was !== is) {
+          const a = new Set(was.split("\n"));
+          const b = new Set(is.split("\n"));
+          const diff = [...[...b].filter((x) => !a.has(x)).map((x) => `+ ${x}`), ...[...a].filter((x) => !b.has(x)).map((x) => `- ${x}`)].slice(0, 6);
+          changed.push(`${key}:\n${diff.join("\n")}`);
+        }
+      }
+      if (changed.length) s.abort_reason = `remote refs changed during the run (possible push): ${changed.join(" | ")}`;
+      const allPassed = failing.length === 0;
+      wave.merge = {
+        result_path: wave.merge_assigned.result_path,
+        base_sha: r.base_sha,
+        head_sha: r.head_sha,
+        merged: (r.merged ?? []).map((m) => m.lane),
+        already: (r.already ?? []).map((m) => m.lane),
+        conflicts,
+        errors: r.errors ?? [],
+        verification: (r.verification ?? []).map((c) => ({ cmd: c.cmd, exit: c.exit, ...(preexisting.some((p) => p.cmd === c.cmd) ? { preexisting: true } : {}) })),
+        preexisting,
+        merge_checks: (r.merge_checks ?? []).map((c) => ({ ac: c.ac, cmd: c.cmd, exit: c.exit })),
+        local_checks: (r.local_checks ?? []).map((c) => ({ task_id: c.task_id, ac: c.ac, cmd: c.cmd, exit: c.exit })),
+        all_checks_passed: allPassed,
+        deferred_merge_checks: wave.merge_assigned.deferred_merge_checks ?? [],
+        new_tasks: newTasks,
+        recorded_at: H.nowIso(),
+      };
+      s.integration_head = r.head_sha;
+      H.pushEvent(s, `wave ${wave.n} merge recorded: ${wave.merge.merged.length} merged, ${conflicts.length} conflicts, ${failing.length} failing checks${s.abort_reason ? "; ABORT: remote refs changed" : ""}`);
+      H.saveRun(s);
+      return {
+        wave: wave.n,
+        head_sha: r.head_sha,
+        merged: wave.merge.merged,
+        conflicts,
+        errors: wave.merge.errors,
+        failing: failing.map((c) => ({ kind: c.kind, ac: c.ac ?? null, cmd: c.cmd, exit: c.exit })),
+        preexisting,
+        all_checks_passed: allPassed,
+        new_tasks: newTasks,
+        abort: Boolean(s.abort_reason),
+        abort_reason: s.abort_reason ?? null,
+        note: s.abort_reason ? "call close_impl_run outcome=aborted now" : "open_wave_gate next",
+      };
+    },
+  };
+
+  // ---------- wave gate (one persistent combo run; wave N = its cycle N) ----------
+
+  const gateLiveFixed = (f, snapshot, cycle) => f.attestations.some((a) => !a.superseded && a.stance === "FIXED" && a.snapshot === snapshot && a.cycle === cycle);
+
+  tools.open_wave_gate = {
+    description:
+      "Open this wave's gate cycle on the run's single persistent combo gate run (consensus rule; default lanes codex verify, muse discover, grok attack (override: gate_lanes at create); snapshot = merged head). Idempotent and crash-safe: an unset gate_run_id adopts an open gate tracker for this run instead of creating a second one; the cycle is advanced at most once per wave. Returns carried_findings — gate-finding tasks done earlier whose finding has no FIXED attestation on the current snapshot: the skill must adjudicate them ADOPTED with cycle_fixed=<cycle> and get them attested by a lane other than the reporter.",
+    schema: { type: "object", required: ["run_id"], properties: { run_id: { type: "string" } } },
+    async run(params) {
+      const s = loadImpl(params.run_id);
+      H.requireOpen(s);
+      noAbort(s);
+      const wave = needWave(s);
+      if (!wave.merge) throw new ToolError("record_wave_merge first");
+      const head = wave.merge.head_sha;
+      const gateBase = sr(s, "gate");
+      const view = (gs, extra) => {
+        const snapshot = gs.snapshots[String(gs.cycle)] ?? head;
+        const carried = s.tasks
+          .filter((t) => t.source === "gate-finding" && t.status === "done" && t.finding_id)
+          .flatMap((t) => {
+            const f = gs.findings.find((x) => x.id === t.finding_id);
+            return f && !gateLiveFixed(f, snapshot, gs.cycle) ? [{ finding_id: f.id, task_id: t.id, title: t.title }] : [];
+          });
+        // the vendored companion for each gate lane: the skill must use exactly these paths
+        const lanes = (s.gate_lanes ?? GATE_LANES).map((g) => ({
+          lane: g.lane,
+          role: g.role,
+          companion: H.resolveCompanion(H.laneBase(g.lane)),
+          ...(g.effort ? { effort: g.effort } : {}),
+          prompt_skeleton: reviewSkeleton({ stage: "gate", role: g.role, lens: g.lens, lane: g.lane }),
+        }));
+        return { gate_run_id: s.gate_run_id, cycle: gs.cycle, snapshot, merge_worktree: sr(s, "worktrees", "_merge"), gate_lanes: lanes, carried_findings: carried, ...extra };
+      };
+      if (wave.gate_cycle && s.gate_run_id) return view(H.loadRun(s.gate_run_id), { note: "gate cycle already open for this wave", idempotent: true });
+
+      const expected = s.waves.filter((w) => w.gate_cycle).length + 1;
+      let how = "advanced";
+      if (!s.gate_run_id) {
+        let adopted = null;
+        const tf = path.join(gateBase, "review-run", "tracker.json");
+        if (fs.existsSync(tf)) {
+          try {
+            const g = JSON.parse(fs.readFileSync(tf, "utf8"));
+            if (g.status === "open" && g.name === `spec-ralph-gate-${s.run_id}`) adopted = g.run_id;
+          } catch {}
+        }
+        if (adopted) {
+          s.gate_run_id = adopted;
+          how = "adopted";
+          H.pushEvent(s, `adopted open gate run ${adopted}`);
+        } else {
+          const res = await tools.create_run.run({
+            name: `spec-ralph-gate-${s.run_id}`,
+            mode: "combo",
+            gate_rule: "consensus",
+            lanes: s.gate_lanes ?? GATE_LANES,
+            base_dir: gateBase,
+            cycle_cap: s.wave_cap,
+            snapshot: head,
+            skeleton_stage: "gate",
+            require_skeleton: true,
+          });
+          s.gate_run_id = res.run_id;
+          how = "created";
+          H.pushEvent(s, `gate run ${res.run_id} created`);
+        }
+        H.saveRun(s); // persist the id the moment it exists (F-001, F-009)
+      }
+      let gs = H.loadRun(s.gate_run_id);
+      if (gs.status !== "open") throw new ToolError(`gate run ${s.gate_run_id} is closed`);
+      if (gs.cycle === expected - 1 && expected > 1) {
+        await tools.next_cycle.run({ run_id: s.gate_run_id, snapshot: head });
+        gs = H.loadRun(s.gate_run_id);
+      }
+      if (gs.cycle !== expected) throw new ToolError(`gate run is at cycle ${gs.cycle} but wave ${wave.n} expects cycle ${expected}`);
+      wave.gate_cycle = expected;
+      wave.gate_snapshot = head;
+      H.pushEvent(s, `wave ${wave.n} gate cycle ${expected} ${how}`);
+      H.saveRun(s);
+      return view(gs, { how, note: "land carried_findings first; then per gate lane write its prompt from prompt_skeleton (fill every {{PLACEHOLDER}}) and assign_task with cwd=<merge_worktree> (the tracker builds the tuned companion command); spec-ralplan's combo steps 1-3; then gate_status and record_wave_gate (pass finding_checks for findings with a reproducing command)" });
+    },
+  };
+
+  tools.record_wave_gate = {
+    description:
+      "Evaluate the gate run's current cycle and record it on the wave. Every ADOPTED CRITICAL/MAJOR still unresolved becomes a gate-finding task (deduped by finding_id); a done gate-finding task whose finding was attested PARTIAL/NOT-FIXED is reopened as 'returned' with the evidence. Returns the gate status (OPEN/HELD) and the new tasks.",
+    schema: {
+      type: "object",
+      required: ["run_id"],
+      properties: {
+        run_id: { type: "string" },
+        finding_checks: {
+          type: "object",
+          description: '{"F-003": "<command that fails while the finding is present>"}: the finding\'s task gets it as its check, and once FIXED it runs on every later merge as a regression check',
+        },
+      },
+    },
+    run(params) {
+      const s = loadImpl(params.run_id);
+      H.requireOpen(s);
+      const wave = needWave(s);
+      if (!wave.gate_cycle || !s.gate_run_id) throw new ToolError("open_wave_gate first");
+      const findingChecks = params.finding_checks ?? {};
+      if (typeof findingChecks !== "object" || Array.isArray(findingChecks)) throw new ToolError("finding_checks must be an object of finding id -> command");
+      for (const [fid, cmd] of Object.entries(findingChecks)) {
+        if (!/^F-\d+$/.test(fid)) throw new ToolError(`finding_checks: "${fid}" is not a finding id (F-NNN)`);
+        H.requireString(cmd, `finding_checks.${fid}`, { max: 2000 });
+        if (!resolves(cmd, s.path_env, s.repo)) throw new ToolError(`finding_checks.${fid}: the program of \`${cmd}\` does not resolve on the run's path_env`);
+      }
+      const gs = H.loadRun(s.gate_run_id);
+      if (gs.cycle !== wave.gate_cycle) throw new ToolError(`gate run is at cycle ${gs.cycle}, wave ${wave.n} expects ${wave.gate_cycle}`);
+      const g = H.computeGate(gs);
+      const mustFix = gs.findings.filter((f) => !f.merged_into && (f.severity === "CRITICAL" || f.severity === "MAJOR"));
+      const adopted = mustFix.filter((f) => f.disposition === "ADOPTED").map((f) => f.id);
+      const unresolved = (g.unresolved_must_fix ?? []).map((x) => x.match(/^F-\d+/)?.[0]).filter(Boolean);
+      const newTasks = [];
+      const reopened = [];
+      for (const id of unresolved) {
+        const f = gs.findings.find((x) => x.id === id);
+        const existing = s.tasks.find((t) => t.source === "gate-finding" && t.finding_id === id);
+        if (!existing) {
+          const t = addTask(s, {
+            title: `Gate finding ${id}: ${f.description.slice(0, 100)}`,
+            plan_step: null,
+            step_text: `${f.severity} finding ${id}${f.ref ? ` at ${f.ref}` : ""} from the wave ${wave.n} gate review:\n${f.description}\n\nSuggested fix: ${f.fix ?? "(none given)"}`,
+            attest_only: !findingChecks[id],
+            ...(findingChecks[id] ? { local_checks: [{ ac: id, cmd: findingChecks[id] }], regression_check: { ac: id, cmd: findingChecks[id] } } : {}),
+            source: "gate-finding",
+            finding_id: id,
+          });
+          note(t, wave.n, `adopted by the wave ${wave.n} gate`);
+          newTasks.push(t.id);
+        } else if (existing.status === "done") {
+          const att = [...f.attestations].reverse().find((a) => !a.superseded && (a.stance === "PARTIAL" || a.stance === "NOT-FIXED") && a.cycle >= (f.cycle_fixed ?? 0));
+          if (att) {
+            existing.status = "returned";
+            note(existing, wave.n, `${att.stance} per ${att.lane}: ${att.evidence ?? ""}`);
+            reopened.push(existing.id);
+          }
+        }
+      }
+      wave.gate = { cycle: gs.cycle, status: g.gate, adopted, unresolved: g.unresolved_must_fix, reasons: g.reasons, warnings: g.warnings, new_tasks: newTasks, reopened, recorded_at: H.nowIso() };
+      H.pushEvent(s, `wave ${wave.n} gate recorded: ${g.gate}${newTasks.length ? `, ${newTasks.length} new task(s)` : ""}`);
+      H.saveRun(s);
+      return { wave: wave.n, gate: g.gate, cycle: gs.cycle, adopted, unresolved: g.unresolved_must_fix, reasons: g.reasons, warnings: g.warnings, new_tasks: newTasks, reopened };
+    },
+  };
+
+  // ---------- status / reset / close ----------
+
+  const laneProcs = (l) => ({ lane_iter: recAlive(readRec(l.pid_file ?? "")), executor: recAlive(readRec(l.child_pid_file ?? "")) });
+  const resultExists = (l) => {
+    try {
+      return fs.statSync(path.join(l.out_dir, "result.json")).isFile();
+    } catch {
+      return false;
+    }
+  };
+
+  function reportedStatus(l) {
+    if (l.status !== "running") return l.status;
+    if (resultExists(l)) return "finished_unrecorded";
+    const procs = laneProcs(l);
+    if (procs.lane_iter || procs.executor) return "running";
+    const hasPidfile = fs.existsSync(l.pid_file ?? "");
+    const age = Date.now() - Date.parse(l.assigned_at ?? 0);
+    return !hasPidfile && age < 120000 ? "starting" : "interrupted";
+  }
+
+  function nextHints(s) {
+    const w = curWave(s);
+    const out = [];
+    if (s.abort_reason) return [`close_impl_run outcome=aborted (${s.abort_reason})`];
+    if (!w) return ["route_wave with the plan's task ids"];
+    for (const id of w.task_ids) {
+      const t = taskOf(s, id);
+      const l = s.lanes.filter((x) => x.task_id === id && x.wave === w.n).pop();
+      if (!l) out.push(`assign_lane_iteration ${id}`);
+      else if (l.status === "checking") out.push(`assign_lane_iteration ${id}`);
+      else if (l.status === "attesting") out.push(l.attest?.stance ? `record_lane_attest ${l.id}` : l.attest ? `record_lane_attest ${l.id} (after the attester finishes)` : `assign_lane_attest ${l.id}`);
+      else if (l.status === "interrupted") out.push(`reset_lane ${l.id} then assign_lane_iteration ${t.id}`);
+      else if (l.status === "running") {
+        const rs = reportedStatus(l);
+        out.push(rs === "finished_unrecorded" ? `record_lane_iteration ${l.id}` : rs === "interrupted" ? `reset_lane ${l.id} then assign_lane_iteration ${t.id}` : `wait for ${l.id}`);
+      }
+    }
+    if (out.length) return out;
+    if (!w.merge_assigned) return ["assign_wave_merge"];
+    if (!w.merge) return ["run the wave-merge command (if not already run), then record_wave_merge"];
+    if (!w.gate_cycle) return ["open_wave_gate"];
+    if (!w.gate) return ["land carried_findings, run the gate review lanes, gate_status, record_wave_gate"];
+    if (w.merge.all_checks_passed && !(w.merge.deferred_merge_checks ?? []).length && w.gate.status === "OPEN" && !w.merge.conflicts.length) return ["close_impl_run outcome=complete"];
+    if (s.wave >= s.wave_cap) return ["close_impl_run outcome=wave_cap"];
+    return ["route_wave with returned/merge/verification/gate tasks (and any new proposals)"];
+  }
+
+  tools.impl_status = {
+    description:
+      "Read-only board of an implementation run: tasks, lanes (with process liveness), waves, and next[] hints. A lane in 'running' is reported 'interrupted' only when both its lane-iter group and its executor's detached group are gone (start-time checked against pid reuse) and no result.json exists; 'starting' covers the first two minutes after assignment.",
+    schema: { type: "object", required: ["run_id"], properties: { run_id: { type: "string" } } },
+    run(params) {
+      const s = loadImpl(params.run_id);
+      return {
+        run_id: s.run_id,
+        status: s.status,
+        outcome: s.outcome,
+        abort_reason: s.abort_reason ?? null,
+        wave: s.wave,
+        wave_cap: s.wave_cap,
+        integration_branch: s.integration_branch,
+        integration_head: git(s.repo, ["rev-parse", "--verify", "-q", `refs/heads/${s.integration_branch}`], { allowFail: true }),
+        gate_run_id: s.gate_run_id,
+        tasks: s.tasks.map((t) => ({ id: t.id, title: t.title, status: t.status, source: t.source, attest_only: t.attest_only, last_branch: t.last_branch ?? null })),
+        lanes: s.lanes.map((l) => ({
+          id: l.id,
+          task_id: l.task_id,
+          wave: l.wave,
+          status: l.status,
+          reported_status: reportedStatus(l),
+          iterations: l.iterations,
+          current_iter: l.current_iter,
+          branch: l.branch,
+          merged: l.merged,
+          procs: l.status === "running" ? laneProcs(l) : null,
+          attest: l.attest ? { lane: l.attest.lane, stance: l.attest.stance } : null,
+        })),
+        waves: s.waves.map((w) => ({
+          n: w.n,
+          picked: w.task_ids,
+          lanes: w.lanes,
+          merge: w.merge ? { head_sha: w.merge.head_sha, merged: w.merge.merged, conflicts: w.merge.conflicts.length, all_checks_passed: w.merge.all_checks_passed } : null,
+          gate: w.gate ? { cycle: w.gate.cycle, status: w.gate.status } : w.gate_cycle ? { cycle: w.gate_cycle, status: "open" } : null,
+        })),
+        next: nextHints(s),
+      };
+    },
+  };
+
+  tools.reset_lane = {
+    description:
+      "Interrupt a lane: TERM, wait 5s, then KILL the lane-iter group and the executor's detached child group (each only after its recorded start time matches), then mark the lane 'interrupted'. Re-dispatch with assign_lane_iteration reuses the worktree and does not count the interrupted iteration. Refuses when the iteration already finished (record it instead).",
+    schema: { type: "object", required: ["run_id", "lane_id"], properties: { run_id: { type: "string" }, lane_id: { type: "string" } } },
+    async run(params) {
+      const s0 = loadImpl(params.run_id);
+      H.requireOpen(s0);
+      const l0 = laneOf(s0, params.lane_id);
+      if (l0.status !== "running" && l0.status !== "interrupted") throw new ToolError(`lane ${l0.id} is ${l0.status}; only a running/interrupted lane is reset`);
+      if (resultExists(l0)) throw new ToolError(`lane ${l0.id} iteration ${l0.current_iter} already finished — record_lane_iteration instead`);
+      const killed = await killRecs([readRec(l0.pid_file), readRec(l0.child_pid_file)].filter(Boolean));
+      const s = loadImpl(params.run_id); // reload: state may have moved during the wait
+      const lane = laneOf(s, params.lane_id);
+      lane.status = "interrupted";
+      for (const f of [lane.pid_file, lane.child_pid_file]) {
+        try {
+          fs.rmSync(f);
+        } catch {}
+      }
+      H.pushEvent(s, `lane ${lane.id} reset (iteration ${lane.current_iter}, ${killed} process group(s) killed)`);
+      H.saveRun(s);
+      return { lane_id: lane.id, status: "interrupted", killed, note: "assign_lane_iteration re-dispatches the same iteration in the same worktree" };
+    },
+  };
+
+  function writeReport(s) {
+    const md = [];
+    md.push(`# spec-ralph report: ${s.slug}`, "");
+    md.push(`- run: ${s.run_id}`, `- plan: ${s.plan_path}`, `- outcome: **${s.outcome}**${s.close_reason ? ` (${s.close_reason})` : ""}`);
+    md.push(`- repo: ${s.repo}`, `- integration branch: \`${s.integration_branch}\` @ ${s.final_head ?? s.integration_head ?? s.base_sha}`, `- base: ${s.base_sha}`, `- waves: ${s.wave} of cap ${s.wave_cap}`, "");
+    md.push("## Waves", "", "| wave | picked | merged | conflicts | checks | gate |", "|---|---|---|---|---|---|");
+    for (const w of s.waves)
+      md.push(`| ${w.n} | ${w.task_ids.join(", ") || "-"} | ${w.merge ? w.merge.merged.join(", ") || "-" : "pending"} | ${w.merge ? w.merge.conflicts.length : "-"} | ${w.merge ? (w.merge.all_checks_passed ? "pass" : "FAIL") : "-"} | ${w.gate ? `c${w.gate.cycle} ${w.gate.status}` : w.gate_cycle ? `c${w.gate_cycle} open` : "-"} |`);
+    md.push("", "## Lanes", "", "| lane | task | iterations | status | attest | branch |", "|---|---|---|---|---|---|");
+    for (const l of s.lanes) md.push(`| ${l.id} | ${l.task_id} | ${l.iterations} | ${l.status} | ${l.attest?.stance ? `${l.attest.stance} (${l.attest.lane})` : "-"} | \`${l.branch}\` |`);
+    md.push("", "## QA receipts", "");
+    const qaLines = s.lanes.flatMap((l) => {
+      let files = [];
+      try {
+        files = fs.readdirSync(l.qa_dir ?? "").filter((f) => !f.startsWith("."));
+      } catch {}
+      return files.length ? [`- ${l.id} (${l.task_id}): ${files.length} file(s) in \`${l.qa_dir}\` — ${files.slice(0, 6).join(", ")}${files.length > 6 ? ", ..." : ""}`] : [];
+    });
+    md.push(...(qaLines.length ? qaLines : ["none recorded"]));
+    md.push("", "## Gate cycles", "");
+    for (const w of s.waves) if (w.gate) md.push(`- wave ${w.n} / cycle ${w.gate.cycle}: ${w.gate.status}${w.gate.unresolved?.length ? ` — unresolved: ${w.gate.unresolved.join("; ")}` : ""}`);
+    const open = s.tasks.filter((t) => t.status !== "done" && t.status !== "skipped");
+    md.push("", "## Unresolved items", "");
+    if (!open.length) md.push("none");
+    for (const t of open) md.push(`- ${t.id} [${t.status}] ${t.title} — ${t.history.length ? t.history[t.history.length - 1].note : "never attempted"}`);
+    const passedOnBase = s.lanes.flatMap((l) => (l.base_checks ?? []).filter((c) => c.exit === 0).map((c) => `- ${l.id} (${l.task_id}): ${c.ac ?? "check"} \`${c.cmd}\` passed before the change`));
+    if (passedOnBase.length) md.push("", "## Checks that passed before the change (they prove nothing by themselves)", "", ...passedOnBase);
+    const testEdits = s.lanes.flatMap((l) => {
+      const t = l.facts?.test_files_changed;
+      return t && (t.modified.length || t.deleted.length) ? [`- ${l.id} (${l.task_id}): modified ${t.modified.join(", ") || "-"}; deleted ${t.deleted.join(", ") || "-"}`] : [];
+    });
+    if (testEdits.length) md.push("", "## Existing tests changed by lanes", "", ...testEdits);
+    // Every iteration's flags, not just the last: with hard fail on, a weakening caught and undone
+    // in iteration 1 would otherwise vanish from the report.
+    const FLAG_LABELS = [["likely_weakened", "likely weakened"], ["test_disabled", "likely disabled"], ["mirror_test", "likely mirror test"], ["unclear", "unclear"]];
+    const flagged = s.lanes.flatMap((l) => {
+      const its = (l.history ?? []).filter((h) => h.integrity_flags);
+      const rows = its.length ? its.map((h) => [h.iter, h.integrity_flags]) : l.facts?.integrity_flags ? [[l.facts.iter, l.facts.integrity_flags]] : [];
+      return rows.flatMap(([iter, f]) => FLAG_LABELS.flatMap(([k, label]) => (f[k] ?? []).map((x) => `- ${l.id} iteration ${iter}: ${label} ${x.file} (${x.why})`)));
+    });
+    if (flagged.length) md.push("", "## Test-integrity flags (Jev)", "", ...flagged);
+    const skipped = s.lanes.filter((l) => l.facts?.jev_skipped).map((l) => `- ${l.id} iteration ${l.facts.iter}: ${l.facts.jev_skipped}`);
+    if (skipped.length) md.push("", "## Recorded without the Jev test-integrity pass", "", ...skipped);
+    if (s.check_strength_skipped) md.push("", "## Plan check-strength review skipped", "", `- ${s.check_strength_skipped}`);
+    const pre = s.waves.flatMap((w) => (w.merge?.preexisting ?? []).map((p) => `- wave ${w.n}: \`${p.cmd}\` fails exactly as it did on the base`));
+    if (pre.length) md.push("", "## Pre-existing failures (also failing on the base, not counted)", "", ...pre);
+    const reg = s.merge_checks.filter((c) => c.regression_for);
+    if (reg.length) md.push("", "## Regression checks added from gate findings", "", ...reg.map((c) => `- ${c.regression_for}: \`${c.cmd}\``));
+    const attestOnly = s.tasks.filter((t) => t.attest_only && t.status === "done");
+    if (attestOnly.length) md.push("", "## Done on attestation alone (no local check)", "", ...attestOnly.map((t) => `- ${t.id} ${t.title}`));
+    if (s.abort_reason) md.push("", "## Abort reason", "", s.abort_reason);
+    const file = sr(s, "report.md");
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, md.join("\n") + "\n");
+    return file;
+  }
+
+  tools.close_impl_run = {
+    description:
+      "Close the run and write .spec-ralph/report.md. complete: refused unless the latest merge passed every check on the integration head with no conflicts, the latest gate cycle is OPEN, and no lane is in flight. wave_cap: refused unless wave >= wave_cap. aborted: always allowed (kills lanes still running). Every outcome closes the gate run and never pushes anything.",
+    schema: {
+      type: "object",
+      required: ["run_id", "outcome"],
+      properties: { run_id: { type: "string" }, outcome: { type: "string", enum: OUTCOMES }, reason: { type: "string" } },
+    },
+    async run(params) {
+      const s0 = loadImpl(params.run_id);
+      H.requireOpen(s0);
+      if (!OUTCOMES.includes(params.outcome)) throw new ToolError(`outcome must be one of ${OUTCOMES.join("|")}`);
+      if (params.reason !== undefined) H.requireString(params.reason, "reason");
+      const w0 = curWave(s0);
+      const inFlight = s0.lanes.filter((l) => l.status === "running" || l.status === "checking" || l.status === "attesting");
+      if (params.outcome === "complete") {
+        if (!w0?.merge || !w0.gate) throw new ToolError("complete refused: the latest wave has no recorded merge and gate");
+        if (!w0.merge.all_checks_passed) throw new ToolError("complete refused: the latest merge has failing checks");
+        if (w0.merge.conflicts.length || w0.merge.errors.length) throw new ToolError("complete refused: the latest merge had conflicts or errors");
+        if (w0.gate.status !== "OPEN") throw new ToolError(`complete refused: the latest gate cycle is ${w0.gate.status}, not OPEN`);
+        const deferredNow = w0.merge.deferred_merge_checks ?? [];
+        if (deferredNow.length) throw new ToolError(`complete refused: the latest merge skipped the checks of ACs whose steps have not landed: ${deferredNow.map((c) => c.ac).join(", ")}`);
+        if (inFlight.length) throw new ToolError(`complete refused: lanes still in flight: ${inFlight.map((l) => l.id).join(", ")}`);
+      } else if (params.outcome === "wave_cap") {
+        if (s0.wave < s0.wave_cap) throw new ToolError(`wave_cap refused: wave ${s0.wave} < cap ${s0.wave_cap}`);
+        if (inFlight.length) throw new ToolError(`wave_cap refused: lanes still in flight: ${inFlight.map((l) => l.id).join(", ")}`);
+      }
+      let killed = 0;
+      if (params.outcome === "aborted") killed = await killRecs(s0.lanes.filter((l) => l.status === "running").flatMap((l) => [readRec(l.pid_file), readRec(l.child_pid_file)]).filter(Boolean));
+      const s = loadImpl(params.run_id);
+      for (const l of s.lanes) if (l.status === "running" || l.status === "checking" || l.status === "attesting") l.status = "interrupted";
+      if (s.gate_run_id) {
+        try {
+          await tools.close_run.run({ run_id: s.gate_run_id, force: true });
+        } catch (err) {
+          if (!/is closed/.test(err.message)) H.pushEvent(s, `gate run close failed: ${err.message}`);
+        }
+      }
+      s.status = "closed";
+      s.outcome = params.outcome;
+      s.close_reason = params.reason ?? s.abort_reason ?? null;
+      s.final_head = git(s.repo, ["rev-parse", "--verify", "-q", `refs/heads/${s.integration_branch}`], { allowFail: true });
+      s.closed_at = H.nowIso();
+      H.pushEvent(s, `run closed: ${params.outcome}${s.close_reason ? ` (${s.close_reason})` : ""}`);
+      const report = writeReport(s);
+      H.saveRun(s);
+      return {
+        run_id: s.run_id,
+        status: "closed",
+        outcome: s.outcome,
+        report,
+        integration_branch: s.integration_branch,
+        head_sha: s.final_head,
+        killed,
+        unresolved: s.tasks.filter((t) => t.status !== "done" && t.status !== "skipped").map((t) => `${t.id} [${t.status}] ${t.title}`),
+        note: "nothing was pushed; the result is the local integration branch",
+      };
+    },
+  };
+}

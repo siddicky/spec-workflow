@@ -1,0 +1,13 @@
+{
+  "name": "review-tracker",
+  "version": "1.7.0",
+  "private": true,
+  "type": "module",
+  "description": "MCP server for the adversarial-iteration-review skill",
+  "engines": {
+    "node": ">=22"
+  },
+  "dependencies": {
+    "@typesafe-ai/sdk": "0.7.0"
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "spec-workflow",
+  "version": "0.3.1",
+  "description": "Spec-first pipeline: /spec-interview turns an idea into an approved spec, /spec-ralplan turns it into an adversarially reviewed plan, /spec-ralph builds it in gated waves of worktree lanes, /spec-flow drives the stages. Lanes are held to test quality: harness-measured baselines and tamper stops, Jev test-integrity judgments, skeleton review prompts. Bundles the review-tracker MCP server.",
+  "author": { "name": "siddicky" }
+}

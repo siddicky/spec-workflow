@@ -1,0 +1,6 @@
+{
+  "name": "spec-workflow-local",
+  "owner": { "name": "siddicky" },
+  "description": "Local marketplace for the spec-workflow plugin",
+  "plugins": [{ "name": "spec-workflow", "source": "./plugins/spec-workflow" }]
+}
