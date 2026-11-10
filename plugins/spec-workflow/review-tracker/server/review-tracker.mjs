@@ -353,6 +353,7 @@ function migrateState(state) {
     f.adoption_evidence ??= null;
     f.scope ??= null;
     f.carried_from ??= null;
+    f.reopened ??= null;
     if (f.disposition && !DISPOSITIONS.includes(f.disposition)) {
       f.adjudication_history.push({ ts: nowIso(), disposition: f.disposition, note: f.disposition_note, cycle_fixed: f.cycle_fixed });
       f.disposition = null;
@@ -753,16 +754,15 @@ function computeGate(state) {
     // attested, but nothing checked them for what they broke. The resolution is automatic: one more
     // (confirmation) cycle; at the cycle cap the run closes HELD with the residue instead.
     // Carried findings (create_run carry_from) are never new: an earlier run surfaced them.
-    const fresh = mustFix.filter((f) => f.disposition === "ADOPTED" && f.cycle_added === cycle && !f.carried_from);
+    // A finding reopened this cycle (a re-report after its fix landed) is new again.
+    const fresh = mustFix.filter((f) => f.disposition === "ADOPTED" && newInCycle(f, cycle));
     out.new_must_fix_this_cycle = fresh.map((f) => f.id);
     // Diff-scoped confirmation cycles review what changed, so a MAJOR found outside the diff is a defect the
     // earlier blind cycles missed, not one the latest edits caused. Once fixed and attested FIXED by a
     // non-author lane it is a late finding (listed at approval), not a reason for yet another cycle, which
-    // would only re-run the same search. A CRITICAL, and any in-diff must-fix, still holds.
-    const late =
-      state.confirmation_scope === "diff"
-        ? fresh.filter((f) => f.severity === "MAJOR" && f.scope === "outside_diff" && f.cycle_fixed && findingConsensus(f).fix_attestation === "FIXED")
-        : [];
+    // would only re-run the same search. A CRITICAL, and any in-diff must-fix, still holds. Late findings
+    // of earlier cycles stay listed: the approval record needs all of them, whichever cycle opens the gate.
+    const late = mustFix.filter((f) => isLate(state, f));
     out.late_findings = late.map((f) => ({ id: f.id, severity: f.severity, title: findingTitle(f) }));
     const holding = fresh.filter((f) => !late.includes(f));
     if (holding.length && state.convergence_check !== false)
@@ -773,7 +773,7 @@ function computeGate(state) {
       );
     if (late.length)
       out.warnings.push(
-        `late findings (outside cycle ${cycle}'s diff, fixed and attested FIXED; they do not hold the gate): ${late.map((f) => f.id).join(", ")} — list them at approval`,
+        `late findings (reported outside a confirmation cycle's diff, fixed and attested FIXED; they do not hold the gate): ${late.map((f) => f.id).join(", ")} — list them at approval`,
       );
     // Jev annotation (if run): a FIXED attestation whose evidence does not show the failure resolved
     const weakFixed = [];
@@ -885,6 +885,43 @@ function findingOpen(f) {
   return f.disposition === "ADOPTED" && isMustFix(f) && findingConsensus(f).fix_attestation !== "FIXED";
 }
 
+// Every scope a finding was reported with: its own, its merged duplicates', its re-reports' (ledger_add
+// duplicate_of) and the one that reopened it. One in-diff report makes the defect in-diff: scopes reconcile to the
+// strictest, so linking an in-diff report into an outside-diff original cannot drop the confirmation hold.
+function reportScopes(state, f) {
+  return [
+    f.scope,
+    f.reopened?.scope,
+    ...state.findings.filter((x) => x.merged_into === f.id).map((x) => x.scope),
+    ...(f.independent_reports ?? []).map((r) => r.scope),
+  ];
+}
+
+// New in cycle c: added then (carried findings never are), or reopened then by a re-report after its fix.
+const newInCycle = (f, c) => (f.cycle_added === c && !f.carried_from) || f.reopened?.cycle === c;
+
+// Late finding (diff runs): a MAJOR that became new outside a confirmation cycle's diff (no in-diff report of it),
+// fixed and attested FIXED. It stays late for the rest of the run, so approval lists it whichever cycle opens the gate.
+function isLate(state, f) {
+  if (state.confirmation_scope !== "diff" || f.merged_into || f.severity !== "MAJOR" || f.disposition !== "ADOPTED" || !f.cycle_fixed) return false;
+  const newAs = f.reopened ? f.reopened.scope : f.carried_from ? null : f.scope;
+  if (newAs !== "outside_diff" || reportScopes(state, f).includes("in_diff")) return false;
+  return findingConsensus(f).fix_attestation === "FIXED";
+}
+
+// A report of a defect whose fix landed in an earlier cycle says the fix did not hold: a lane reviewing the fixed
+// revision found it again. Merging the report (link_duplicate, ledger_add duplicate_of) must not hide it behind the
+// old FIXED attestation, so the original reopens: fix not landed, and new again this cycle (with the report's scope)
+// for the confirmation rule. A report from the fix's own cycle or earlier predates the fix and reopens nothing.
+function reopenOnReport(state, o, { reportCycle, scope, by }) {
+  if (o.disposition !== "ADOPTED" || !o.cycle_fixed || !(reportCycle > o.cycle_fixed)) return null;
+  o.adjudication_history.push({ ts: nowIso(), disposition: o.disposition, note: o.disposition_note, cycle_fixed: o.cycle_fixed, reopened_by: by });
+  o.cycle_fixed = null;
+  o.reopened = { cycle: state.cycle, by, scope: scope ?? null };
+  pushEvent(state, `reopened ${o.id}: ${by} reports it after its fix landed`);
+  return `reopened ${o.id}: ${by} reports the defect after its fix landed, so the fix did not hold — land a new fix (adjudicate ADOPTED cycle_fixed=${state.cycle}) and get a FIXED attestation from a lane that did not author it. A report that is wrong is adjudicated ADJUDICATED-INVALID on its own, not linked`;
+}
+
 // The fix ledger as text for verify lanes ({{LEDGER}}): every live finding with its state, carried ones marked.
 function ledgerText(state) {
   const live = state.findings.filter((f) => !f.merged_into && (state.cycle_scope !== "variant" || f.variant_id === state.current_variant));
@@ -901,7 +938,7 @@ function ledgerText(state) {
             : c.fix_attestation
               ? `ADOPTED, fixed, attested ${c.fix_attestation} by ${c.fix_attested_by}`
               : "ADOPTED, fixed, not attested yet";
-      const carried = f.carried_from ? `, carried from earlier run ${f.carried_from}` : "";
+      const carried = `${f.carried_from ? `, carried from earlier run ${f.carried_from}` : ""}${f.reopened ? `, reopened in cycle ${f.reopened.cycle} by ${f.reopened.by}` : ""}`;
       const scope = f.scope ? `, ${f.scope === "in_diff" ? "in the diff" : "outside the diff"}` : "";
       return `- ${f.id} ${f.severity} [${st}${carried}${scope}]${f.ref ? ` ${f.ref}` : ""}: ${oneLine(f.description, 400)}${f.fix ? ` Fix: ${oneLine(f.fix, 240)}` : ""}${
         f.disposition_note ? ` Note: ${oneLine(f.disposition_note, 200)}` : ""
@@ -913,6 +950,31 @@ function ledgerText(state) {
 // The plan diff a confirmation cycle reviews (diff runs only; null = this cycle reviews the whole artifact).
 function cycleDiff(state, cycle = state.cycle) {
   return state.confirmation_scope === "diff" ? (state.cycle_diffs?.[String(cycle)] ?? null) : null;
+}
+
+// The cycle's diff names what its discover lanes will review. Until a review lane is dispatched (and before any finding of
+// the cycle exists), the revision gate_status records is what they will read: the propose strategy applies its
+// fixes after next_cycle and before the narrow review, and a diff frozen at next_cycle would leave them out. So a
+// newly gated revision moves the diff's target (and the cycle's snapshot) there; once a review lane is out, the
+// diff stays what it reviewed. Returns the new diff, or null when nothing moved.
+function retargetCycleDiff(state) {
+  if (state.confirmation_scope !== "diff" || state.cycle < 2 || state.cycle_scope === "variant") return null;
+  const cur = String(state.cycle);
+  // any review lane out (not only discover): the next cycle diffs from this cycle's snapshot, which must stay
+  // the revision this cycle's lanes read
+  const out = Object.values(state.lanes).some(
+    (l) => !l.replaced_by && !latestCycleResult(l, state.cycle)?.sat_out && (l.status !== "unassigned" || l.results.some((r) => r.cycle === state.cycle)),
+  );
+  if (out || state.findings.some((f) => f.cycle_added === state.cycle)) return null;
+  const from = state.cycle_diffs[cur]?.from ?? state.snapshots[String(state.cycle - 1)] ?? null;
+  const to = state.gated_snapshots[cur] ?? null;
+  const fromFile = snapshotCopy(state.base_dir, from);
+  const toFile = snapshotCopy(state.base_dir, to);
+  if (!fromFile || !toFile || state.cycle_diffs[cur]?.to === to) return null;
+  state.snapshots[cur] = to;
+  state.cycle_diffs[cur] = { from, to, cmd: `diff -u ${shq(fromFile)} ${shq(toFile)}` };
+  pushEvent(state, `cycle ${cur} reviews the plan diff ${from.slice(0, 12)}..${to.slice(0, 12)} (revision gated before any discover lane was dispatched)`);
+  return state.cycle_diffs[cur];
 }
 
 // Prompt skeleton for a lane in the current cycle: a diff-scoped cycle's discover skeleton carries the diff command.
@@ -2188,7 +2250,7 @@ tools.next_cycle = {
 
 tools.ledger_add = {
   description:
-    "Add a finding to the run's fix-ledger. CRITICAL/MAJOR are must-fix and hold the gate until adjudicated (attack-lane ones in combo need ADOPTED or ADJUDICATED-INVALID). In a diff-scoped confirmation cycle every new finding needs scope (in_diff | outside_diff). duplicate_of=F-NNN records that this lane INDEPENDENTLY found an existing finding (blind re-discovery — stronger evidence than a prompted CONFIRM) instead of creating a new entry.",
+    "Add a finding to the run's fix-ledger. CRITICAL/MAJOR are must-fix and hold the gate until adjudicated (attack-lane ones in combo need ADOPTED or ADJUDICATED-INVALID). In a diff-scoped confirmation cycle every new finding and re-report needs scope (in_diff | outside_diff). duplicate_of=F-NNN records that this lane INDEPENDENTLY found an existing finding (blind re-discovery — stronger evidence than a prompted CONFIRM) instead of creating a new entry; an in_diff re-report makes the original in-diff (it can no longer be a late finding), and a re-report of a finding whose fix landed in an earlier cycle (carried ones included) reopens it: fix not landed, new again this cycle. A wrong report is adjudicated ADJUDICATED-INVALID on its own instead.",
   schema: {
     type: "object",
     required: ["run_id", "severity", "description"],
@@ -2209,7 +2271,7 @@ tools.ledger_add = {
         type: "string",
         enum: FINDING_SCOPES,
         description:
-          "required for a new finding of a diff-scoped confirmation cycle (cycle 2+ of a confirmation_scope=diff run with a plan diff), refused otherwise: in_diff (the lane's [IN-DIFF] tag: in a changed hunk or caused by a change) or outside_diff ([OUTSIDE-DIFF]: text the changes do not touch). Untagged findings (verify lanes, the operator): decide from the diff. An outside_diff MAJOR, once fixed and attested FIXED, is a late finding and does not hold the gate",
+          "required for a new finding or a duplicate_of re-report in a diff-scoped confirmation cycle (cycle 2+ of a confirmation_scope=diff run with a plan diff), refused otherwise: in_diff (the lane's [IN-DIFF] tag: in a changed hunk or caused by a change) or outside_diff ([OUTSIDE-DIFF]: text the changes do not touch). Untagged findings (verify lanes, the operator): decide from the diff. An outside_diff MAJOR, once fixed and attested FIXED, is a late finding and does not hold the gate",
       },
     },
   },
@@ -2219,6 +2281,20 @@ tools.ledger_add = {
     if (!SEVERITIES.includes(params.severity)) throw new ToolError(`severity must be one of ${SEVERITIES.join(", ")}`);
     const description = requireString(params.description, "description");
     if (params.lane !== undefined) laneOrThrow(state, params.lane);
+    // a re-report (duplicate_of) belongs to this cycle; its scope reconciles into the original (reportScopes)
+    const cycleAdded = params.duplicate_of !== undefined || params.cycle_added === undefined ? state.cycle : requireInt(params.cycle_added, "cycle_added", { min: 1 });
+    if (params.scope !== undefined && !FINDING_SCOPES.includes(params.scope)) throw new ToolError(`scope must be one of ${FINDING_SCOPES.join(", ")}`);
+    const diff = cycleDiff(state, cycleAdded);
+    if (diff && params.scope === undefined)
+      throw new ToolError(
+        `cycle ${cycleAdded} reviews the plan diff (confirmation_scope=diff): pass scope — in_diff (the lane's [IN-DIFF] tag: in a changed hunk or caused by a change) or outside_diff ([OUTSIDE-DIFF]: text the changes do not touch); for an untagged finding decide from the diff (${diff.cmd})`,
+      );
+    if (!diff && params.scope !== undefined)
+      throw new ToolError(
+        `scope applies only to findings of a diff-scoped confirmation cycle; cycle ${cycleAdded} of this run ${
+          cycleAdded === 1 ? "is the blind full review" : state.confirmation_scope === "diff" ? "re-reviewed the whole plan (no stored snapshot copies to diff)" : "re-reviews the whole artifact (confirmation_scope=full)"
+        } — drop scope`,
+      );
     if (params.duplicate_of !== undefined) {
       const orig = state.findings.find((x) => x.id === params.duplicate_of);
       if (!orig) throw new ToolError(`unknown finding_id ${params.duplicate_of}`);
@@ -2235,9 +2311,11 @@ tools.ledger_add = {
         description,
         ref: params.ref ?? null,
         blind,
+        scope: params.scope ?? null,
         ts: nowIso(),
       });
       pushEvent(state, `ledger ${orig.id} independently re-reported by ${params.lane}${blind ? " (blind lane)" : ""}`);
+      const reopened = reopenOnReport(state, orig, { reportCycle: state.cycle, scope: params.scope, by: `${params.lane} (re-report)` });
       saveRun(state);
       return {
         finding_id: orig.id,
@@ -2245,21 +2323,9 @@ tools.ledger_add = {
         note: blind
           ? "blind re-discovery recorded — counts as independent corroboration"
           : "re-report recorded; this lane had ledger access (verify stance), so treat it as weaker than a blind re-discovery",
+        ...(reopened ? { reopened: reopened } : {}),
       };
     }
-    const cycleAdded = params.cycle_added === undefined ? state.cycle : requireInt(params.cycle_added, "cycle_added", { min: 1 });
-    if (params.scope !== undefined && !FINDING_SCOPES.includes(params.scope)) throw new ToolError(`scope must be one of ${FINDING_SCOPES.join(", ")}`);
-    const diff = cycleDiff(state, cycleAdded);
-    if (diff && params.scope === undefined)
-      throw new ToolError(
-        `cycle ${cycleAdded} reviews the plan diff (confirmation_scope=diff): pass scope — in_diff (the lane's [IN-DIFF] tag: in a changed hunk or caused by a change) or outside_diff ([OUTSIDE-DIFF]: text the changes do not touch); for an untagged finding decide from the diff (${diff.cmd})`,
-      );
-    if (!diff && params.scope !== undefined)
-      throw new ToolError(
-        `scope applies only to findings of a diff-scoped confirmation cycle; cycle ${cycleAdded} of this run ${
-          cycleAdded === 1 ? "is the blind full review" : state.confirmation_scope === "diff" ? "re-reviewed the whole plan (no stored snapshot copies to diff)" : "re-reviews the whole artifact (confirmation_scope=full)"
-        } — drop scope`,
-      );
     state.finding_seq += 1;
     const id = `F-${String(state.finding_seq).padStart(3, "0")}`;
     const finding = {
@@ -2283,6 +2349,7 @@ tools.ledger_add = {
       proposal: null,
       variant_id: state.current_variant,
       carried_from: null,
+      reopened: null,
     };
     state.findings.push(finding);
     pushEvent(state, `ledger ${id} ${finding.severity} (${finding.lane ?? "operator"})`);
@@ -2350,7 +2417,7 @@ tools.adjudicate = {
 
 tools.gate_status = {
   description:
-    "Evaluate and timestamp the approval gate for the current cycle. gate_rule=consensus: all voting lanes final, every CRITICAL/MAJOR adjudicated, ADOPTED ones fixed and attested FIXED by a non-author lane (declared verdicts = calibration warnings); a CRITICAL fixed this cycle must be attested on the gated revision (`snapshot`); a cycle that adopted new CRITICAL/MAJOR holds until a confirmation cycle reviews the fixed revision blind (runs created with convergence_check=false skip this; carried findings never count as new). confirmation_scope=diff: in a diff-scoped cycle an outside_diff MAJOR that is fixed and attested FIXED by a non-author lane does not hold — it is listed under late_findings (list them at approval); a CRITICAL or an in_diff must-fix still holds. gate_rule=verdict (legacy): >=2/3 SHIP among voting lanes (dead shrink the denominator; attack lanes never vote). Combo: attack-lane must-fixes need ADOPTED/ADJUDICATED-INVALID. Execute only when OPEN on an open run.",
+    "Evaluate and timestamp the approval gate for the current cycle. gate_rule=consensus: all voting lanes final, every CRITICAL/MAJOR adjudicated, ADOPTED ones fixed and attested FIXED by a non-author lane (declared verdicts = calibration warnings); a CRITICAL fixed this cycle must be attested on the gated revision (`snapshot`); a cycle that adopted new CRITICAL/MAJOR holds until a confirmation cycle reviews the fixed revision blind (runs created with convergence_check=false skip this; carried findings never count as new). confirmation_scope=diff: in a diff-scoped cycle an outside_diff MAJOR that is fixed and attested FIXED by a non-author lane does not hold — it is listed under late_findings for the rest of the run (list them at approval); a CRITICAL or an in_diff must-fix (any in_diff report of it counts) still holds. A finding reopened this cycle by a re-report counts as new. gate_rule=verdict (legacy): >=2/3 SHIP among voting lanes (dead shrink the denominator; attack lanes never vote). Combo: attack-lane must-fixes need ADOPTED/ADJUDICATED-INVALID. Execute only when OPEN on an open run.",
   schema: {
     type: "object",
     required: ["run_id"],
@@ -2362,13 +2429,14 @@ tools.gate_status = {
       },
       artifact_path: {
         type: "string",
-        description: "the file the snapshot names (the plan): sha256 checked against snapshot, copy kept (next_cycle without a snapshot reviews this revision). Required when a confirmation_scope=diff run records a new gated revision",
+        description: "the file the snapshot names (the plan): sha256 checked against snapshot, copy kept (next_cycle without a snapshot reviews this revision). Required when a confirmation_scope=diff run records a new gated revision. In cycle 2+ before any review lane of the cycle is dispatched (the propose strategy applies its fixes first), the new revision also becomes the cycle's plan diff target: the result carries the new plan_diff_cmd for the discover prompt",
       },
     },
   },
   run(params) {
     const state = loadRun(params.run_id);
     if (params.artifact_path !== undefined && params.snapshot === undefined) throw new ToolError("artifact_path needs snapshot (that file's sha256)");
+    let retargeted = null;
     if (params.snapshot !== undefined) {
       requireString(params.snapshot, "snapshot", { max: 300 });
       requireOpen(state);
@@ -2380,6 +2448,7 @@ tools.gate_status = {
         state.gated_snapshots[String(state.cycle)] = params.snapshot;
         if (stored) state.artifact_path = stored.artifact_path;
         if (changed) pushEvent(state, `gated revision for cycle ${state.cycle}: ${params.snapshot}`);
+        if (changed) retargeted = retargetCycleDiff(state);
         saveRun(state);
       }
     }
@@ -2410,6 +2479,8 @@ tools.gate_status = {
     } else {
       g.warnings.push("run is closed — evaluation is informational only, not an execution authorization");
     }
+    // the cycle's review lanes are not out yet: they review this revision, so their diff command moved with it
+    if (retargeted) g.plan_diff_cmd = retargeted.cmd;
     return g;
   },
 };
@@ -2533,7 +2604,7 @@ function nextActions(state) {
   const cap = capInfo(state);
   if (g.gate === "N/A") {
     // advisory: no gate; another attack round while a cycle still adopts must-fixes and the cap allows
-    const fresh = live.filter((f) => mf(f) && f.disposition === "ADOPTED" && f.cycle_added === cycle && !f.carried_from).map((f) => f.id);
+    const fresh = live.filter((f) => mf(f) && f.disposition === "ADOPTED" && newInCycle(f, cycle)).map((f) => f.id);
     if (fresh.length && cap.n < state.cycle_cap)
       return { phase: "gate", strategy, now: [{ tool: "next_cycle", args: { run_id: run }, why: `advisory: cycle ${cycle} adopted ${fresh.join(", ")}; attack the revised plan again`, needs: "snapshot = the revised plan's hash" }], waiting, gate: { gate: g.gate, reasons: g.reasons } };
     return { phase: "gate", strategy, now: [{ tool: "close_run", args: { run_id: run, reason: fresh.length ? `advisory: cap reached; unreviewed residue: ${fresh.join(", ")}` : `advisory: cycle ${cycle} adopted no CRITICAL/MAJOR` } }], waiting, gate: { gate: g.gate, reasons: g.reasons } };
@@ -3005,7 +3076,7 @@ const SEV_RANK = { CRITICAL: 3, MAJOR: 2, MINOR: 1, NOTE: 0 };
 
 tools.link_duplicate = {
   description:
-    "Merge finding_id into duplicate_of (the same defect reported twice). The original carries it from then on: the merged finding leaves the gate, consensus and acceptance counts. If the merged finding's lane could not have seen the original (same round, or a blind discover lane) it is recorded as an INDEPENDENT report on the original; a re-report by a lane that had the original in its ledger is recorded but does not count as independent. Cross-examination attestations on the merged finding carry over. Read both findings before linking — jev_find_duplicates only suggests.",
+    "Merge finding_id into duplicate_of (the same defect reported twice). The original carries it from then on: the merged finding leaves the gate, consensus and acceptance counts. If the merged finding's lane could not have seen the original (same round, or a blind discover lane) it is recorded as an INDEPENDENT report on the original; a re-report by a lane that had the original in its ledger is recorded but does not count as independent. Cross-examination attestations on the merged finding carry over. Scopes reconcile to the strictest: an in_diff report merged into an outside_diff original makes it in-diff (it holds for confirmation, never a late finding). A report from a later cycle than the original's fix (a carried fix included) says the fix did not hold: the original reopens (fix not landed, new again this cycle; the result says reopened) unless the report was adjudicated ADJUDICATED-INVALID or STALE. Read both findings before linking — jev_find_duplicates only suggests.",
   schema: {
     type: "object",
     required: ["run_id", "finding_id", "duplicate_of"],
@@ -3070,11 +3141,15 @@ tools.link_duplicate = {
     }
     f.merged_into = o.id;
     pushEvent(state, `link_duplicate ${f.id} -> ${o.id}${params.force === true && f.disposition ? ` (forced; ${f.id} was ${f.disposition})` : ""}`);
+    // a report the adjudicator rejected says nothing about the fix; any other one reported after the fix landed reopens it
+    const reopened =
+      f.disposition === "ADJUDICATED-INVALID" || f.disposition === "STALE" ? null : reopenOnReport(state, o, { reportCycle: f.cycle_added, scope: f.scope, by: f.id });
     saveRun(state);
     return {
       finding_id: f.id,
       merged_into: o.id,
       report: reportKind,
+      ...(reopened ? { reopened } : {}),
       carried_attestations: carried,
       severity_note:
         SEV_RANK[f.severity] > SEV_RANK[o.severity]

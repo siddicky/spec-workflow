@@ -306,6 +306,15 @@ check "same base_dir: the closed run's whole ledger carries (merged duplicate in
 check "…every finding marked with the run it came from" "[\"$NRID\"]" "$(rt get_run "{\"run_id\":\"$RRID\"}" | jq -c '[.findings[].carried_from] | unique')"
 check "…the source run is still readable after the archive" "$NRID closed 6" "$(rt get_run "{\"run_id\":\"$NRID\"}" | jq -r '"\(.run_id) \(.status) \(.findings|length)"')"
 check "…its index entry points at the archive" 'tracker-' "$(jq -r --arg r $NRID '.[$r].state_path' $T/runs-index.json)"
+# a fresh report that a carried, fixed finding persists must not vanish behind the old FIXED attestation
+OUT=$(rt ledger_add "$(jq -nc --arg r $RRID '{run_id:$r,severity:"MAJOR",description:"the step 3 migration still has no rollback",lane:"muse",repro:"plan:30"}')")
+check "a new report of a carried defect" '"id": "F-007"' "$OUT"
+OUT=$(rt link_duplicate "{\"run_id\":\"$RRID\",\"finding_id\":\"F-007\",\"duplicate_of\":\"F-001\"}")
+check "linking it into the carried FIXED original reopens the original" 'reopened F-001' "$OUT"
+OUT=$(rt gate_status "{\"run_id\":\"$RRID\"}")
+check "…the gate holds it again until a new fix lands" 'F-001(adopted, fix not landed)' "$OUT"
+check "…status lists it among the open carried findings again" 'true' "$(rt status "{\"run_id\":\"$RRID\"}" | jq -c '.findings.carried.open | index("F-001") != null')"
+check "…its history keeps the earlier fix (a carried cycle) and who reopened it" '{"earlier_fix":true,"reopened_by":"F-007"}' "$(rt get_run "{\"run_id\":\"$RRID\"}" | jq -c '.findings[0].adjudication_history[-1] | {earlier_fix:(.cycle_fixed < 1),reopened_by}')"
 
 print "== confirmation_scope=diff: snapshots the tracker can diff =="
 mkdir -p $T/p14
@@ -376,7 +385,7 @@ rt attest "{\"run_id\":\"$DID\",\"lane\":\"claude\",\"attestations\":[{\"finding
 OUT=$(rt gate_status "{\"run_id\":\"$DID\"}")
 check "fixed and attested FIXED: the gate is OPEN" '"gate": "OPEN"' "$OUT"
 check "…with it under late_findings" '[{"id":"F-003","severity":"MAJOR","title":"step 1 table has no index [OUTSIDE-DIFF]"}]' "$(print -r -- "$OUT" | jq -c .late_findings)"
-check "…and a warning to list it at approval" 'late findings (outside cycle 2' "$OUT"
+check "…and a warning to list it at approval" 'late findings (reported outside a confirmation cycle' "$OUT"
 check "next_action puts the late findings in the close reason" 'gate OPEN at cycle 2; late findings (outside the reviewed diff, fixed and attested FIXED): F-003 MAJOR step 1 table has no index' "$(rt next_action "{\"run_id\":\"$DID\"}" | jq -r '.now[0].args.reason')"
 DL MAJOR "batch size 500 overflows the lock timeout" muse '{"repro":"plan:4","scope":"in_diff"}' >/dev/null      # F-004
 DL CRITICAL "step 2 deletes the source rows [OUTSIDE-DIFF]" grok '{"repro":"plan:4","scope":"outside_diff"}' >/dev/null  # F-005
@@ -391,12 +400,81 @@ OUT=$(rt next_cycle "{\"run_id\":\"$DID\"}")
 check "convergence counts only cycle-1 and in-diff must-fixes (1 in-diff vs 2): no propose switch" '"strategy": "review"' "$OUT"
 check "…the outside-diff ones are reported apart" '{"cycle":2,"new_must_fix_findings":1,"outside_diff_must_fix":2}' "$(print -r -- "$OUT" | jq -c '.convergence[1] | {cycle,new_must_fix_findings,outside_diff_must_fix}')"
 check "next_cycle without a snapshot diffs against the revision gate_status recorded" "{\"from\":\"$H2\",\"to\":\"$H3\"}" "$(print -r -- "$OUT" | jq -c .plan_diff)"
+for l in claude muse grok; do print -r -- "$OUT" | jq -r ".prompt_skeletons[\"$l\"]" | fillsk > $T/p14/prompts/$l-c3.md; done
 DL MAJOR "step 3 has no rollback [OUTSIDE-DIFF]" grok '{"repro":"plan:5","scope":"outside_diff"}' >/dev/null   # F-006
 rt apply_consensus "{\"run_id\":\"$DID\"}" >/dev/null
 rt adjudicate "{\"run_id\":\"$DID\",\"finding_id\":\"F-006\",\"disposition\":\"ADOPTED\",\"force\":true,\"cycle_fixed\":3,\"note\":\"rollback added\"}" >/dev/null
 rt attest "{\"run_id\":\"$DID\",\"lane\":\"claude\",\"attestations\":[{\"finding_id\":\"F-006\",\"stance\":\"FIXED\",\"evidence\":\"e\"}]}" >/dev/null
-OUT=$(rt close_run "{\"run_id\":\"$DID\",\"reason\":\"test\",\"force\":true}")
-check "gate_at_close keeps this cycle's new must-fixes and late findings" '{"new_must_fix_this_cycle":["F-006"],"late_findings":["F-006"]}' "$(print -r -- "$OUT" | jq -c '.gate_at_close | {new_must_fix_this_cycle,late_findings:[.late_findings[].id]}')"
+check "late findings persist for the whole run (cycle 2's F-003 with cycle 3's F-006)" '["F-003","F-006"]' "$(rt gate_status "{\"run_id\":\"$DID\"}" | jq -c '[.late_findings[].id]')"
+mkdir -p $T/p14/review-run/c3
+for l in claude muse grok; do rt assign_task "{\"run_id\":\"$DID\",\"lane\":\"$l\",\"prompt_file\":\"/tmp/rt-v19/p14/prompts/$l-c3.md\"}" >/dev/null; print "clean\nVERDICT: SHIP" > $T/p14/review-run/c3/$l-a1.md; rt record_result "{\"run_id\":\"$DID\",\"lane\":\"$l\"}" >/dev/null; done
+OUT=$(rt gate_status "{\"run_id\":\"$DID\"}")
+check "cycle 3 lanes returned: the gate is OPEN" '"gate": "OPEN"' "$OUT"
+check "next_action's close reason lists every late finding of the run" 'late findings (outside the reviewed diff, fixed and attested FIXED): F-003 MAJOR step 1 table has no index [OUTSIDE-DIFF]; F-006 MAJOR step 3 has no rollback' "$(rt next_action "{\"run_id\":\"$DID\"}" | jq -r '.now[0].args.reason')"
+OUT=$(rt close_run "{\"run_id\":\"$DID\",\"reason\":\"test\"}")
+check "gate_at_close keeps this cycle's new must-fixes and every late finding" '{"gate":"OPEN","new_must_fix_this_cycle":["F-006"],"late_findings":["F-003","F-006"]}' "$(print -r -- "$OUT" | jq -c '.gate_at_close | {gate,new_must_fix_this_cycle,late_findings:[.late_findings[].id]}')"
+
+print "== diff runs: duplicates keep the strictest scope, re-reports reopen fixes, the propose cycle diffs its fixes =="
+mkdir -p $T/p17
+print "# plan\n1. a\n2. b\n3. c\n" > $T/p17/plan.md; G1=$(sha $T/p17/plan.md)
+XID=$(rt create_run "$(jq -nc --arg h $G1 '{name:"dups",lanes:[{lane:"claude",role:"verify"},{lane:"muse",role:"discover"},{lane:"grok",role:"discover"}],base_dir:"/tmp/rt-v19/p17",cycle_cap:4,snapshot:$h,artifact_path:"/tmp/rt-v19/p17/plan.md"}')" | jq -r .run_id)
+XL() { rt ledger_add "$(jq -nc --arg r $XID --arg s "$1" --arg d "$2" --arg l "$3" --argjson x "${4:-{\}}" '{run_id:$r,severity:$s,description:$d,lane:$l} + $x')"; }
+XG() { rt gate_status "{\"run_id\":\"$XID\"}"; }
+XL MAJOR "step 1 has no owner" muse '{"repro":"plan:2"}' >/dev/null    # F-001
+rt apply_consensus "{\"run_id\":\"$XID\"}" >/dev/null
+print "# plan\n1. a (owner: ops)\n2. b\n3. c\n" > $T/p17/plan.md; G2=$(sha $T/p17/plan.md)
+rt gate_status "{\"run_id\":\"$XID\",\"snapshot\":\"$G2\",\"artifact_path\":\"/tmp/rt-v19/p17/plan.md\"}" >/dev/null
+rt adjudicate "{\"run_id\":\"$XID\",\"finding_id\":\"F-001\",\"disposition\":\"ADOPTED\",\"force\":true,\"cycle_fixed\":1,\"note\":\"owner added\"}" >/dev/null
+rt attest "{\"run_id\":\"$XID\",\"lane\":\"claude\",\"attestations\":[{\"finding_id\":\"F-001\",\"stance\":\"FIXED\",\"evidence\":\"plan:2\"}]}" >/dev/null
+rt next_cycle "{\"run_id\":\"$XID\",\"snapshot\":\"$G2\",\"artifact_path\":\"/tmp/rt-v19/p17/plan.md\",\"force\":true}" >/dev/null
+# link_duplicate: one MAJOR reported outside the diff by grok and inside it by muse
+XL MAJOR "step 3 has no timeout" grok '{"repro":"plan:4","scope":"outside_diff"}' >/dev/null   # F-002
+XL MAJOR "the owner step leaves step 3 without a timeout" muse '{"repro":"plan:2","scope":"in_diff"}' >/dev/null   # F-003
+rt apply_consensus "{\"run_id\":\"$XID\"}" >/dev/null
+rt adjudicate "{\"run_id\":\"$XID\",\"finding_id\":\"F-002\",\"disposition\":\"ADOPTED\",\"force\":true,\"cycle_fixed\":2,\"note\":\"timeout\"}" >/dev/null
+rt attest "{\"run_id\":\"$XID\",\"lane\":\"claude\",\"attestations\":[{\"finding_id\":\"F-002\",\"stance\":\"FIXED\",\"evidence\":\"plan:4\"}]}" >/dev/null
+rt link_duplicate "{\"run_id\":\"$XID\",\"finding_id\":\"F-003\",\"duplicate_of\":\"F-002\",\"force\":true}" >/dev/null
+OUT=$(XG)
+check "link_duplicate: an in-diff report merged into an outside-diff original keeps the confirmation hold" 'cycle 2 adopted 1 new CRITICAL/MAJOR (F-002)' "$OUT"
+check "…so the original is not a late finding" '[]' "$(print -r -- "$OUT" | jq -c '[.late_findings[].id]')"
+check "…and a report from the fix's own cycle does not reopen it" 'false' "$(print -r -- "$OUT" | jq -c '[.unresolved_must_fix[] | test("F-002")] | any')"
+# ledger_add duplicate_of: the same through a re-report
+XL MAJOR "step 2 has no retry" grok '{"repro":"plan:3","scope":"outside_diff"}' >/dev/null   # F-004
+rt apply_consensus "{\"run_id\":\"$XID\"}" >/dev/null
+rt adjudicate "{\"run_id\":\"$XID\",\"finding_id\":\"F-004\",\"disposition\":\"ADOPTED\",\"force\":true,\"cycle_fixed\":2,\"note\":\"retry\"}" >/dev/null
+rt attest "{\"run_id\":\"$XID\",\"lane\":\"claude\",\"attestations\":[{\"finding_id\":\"F-004\",\"stance\":\"FIXED\",\"evidence\":\"plan:3\"}]}" >/dev/null
+check "F-004 alone would be a late finding" '"F-004"' "$(XG | jq -c '[.late_findings[].id]')"
+check "duplicate_of in a diff-scoped cycle needs scope" 'pass scope' "$(rt ledger_add "{\"run_id\":\"$XID\",\"severity\":\"MAJOR\",\"description\":\"no retry in step 2\",\"lane\":\"muse\",\"duplicate_of\":\"F-004\"}")"
+rt ledger_add "{\"run_id\":\"$XID\",\"severity\":\"MAJOR\",\"description\":\"no retry in step 2, caused by the owner change\",\"lane\":\"muse\",\"duplicate_of\":\"F-004\",\"scope\":\"in_diff\"}" >/dev/null
+OUT=$(XG)
+check "ledger_add duplicate_of: an in-diff re-report keeps the confirmation hold" 'cycle 2 adopted 2 new CRITICAL/MAJOR (F-002, F-004)' "$OUT"
+check "…no late findings left" '[]' "$(print -r -- "$OUT" | jq -c '[.late_findings[].id]')"
+# a re-report in a later cycle than the fix reopens it, through either path
+OUT=$(rt ledger_add "{\"run_id\":\"$XID\",\"severity\":\"MAJOR\",\"description\":\"step 1 still has no owner\",\"lane\":\"grok\",\"duplicate_of\":\"F-001\",\"scope\":\"in_diff\"}")
+check "ledger_add duplicate_of into a finding fixed in an earlier cycle reopens it" 'reopened F-001' "$OUT"
+OUT=$(XG)
+check "…the gate holds it until a new fix lands" 'F-001(adopted, fix not landed)' "$OUT"
+rt adjudicate "{\"run_id\":\"$XID\",\"finding_id\":\"F-001\",\"disposition\":\"ADOPTED\",\"force\":true,\"cycle_fixed\":2,\"note\":\"owner really added\"}" >/dev/null
+check "…the earlier FIXED attestation does not count for the new fix" 'F-001(fixed c2, no FIXED attestation yet)' "$(XG)"
+rt attest "{\"run_id\":\"$XID\",\"lane\":\"claude\",\"attestations\":[{\"finding_id\":\"F-001\",\"stance\":\"FIXED\",\"evidence\":\"plan:2 owner\"}]}" >/dev/null
+check "…and the reopened in-diff finding holds for confirmation like a new one" 'cycle 2 adopted 3 new CRITICAL/MAJOR (F-001, F-002, F-004)' "$(XG)"
+# the propose strategy applies its fixes before the narrow review: the cycle's diff must include them
+print "# plan\n1. a (owner: ops)\n2. b with retry\n3. c with timeout\n" > $T/p17/plan.md; G3=$(sha $T/p17/plan.md)
+OUT=$(rt next_cycle "{\"run_id\":\"$XID\",\"snapshot\":\"$G3\",\"artifact_path\":\"/tmp/rt-v19/p17/plan.md\",\"force\":true}")
+check "cycle 3 runs the propose strategy (in-diff must-fixes did not fall)" '"strategy": "propose"' "$OUT"
+check "…its diff starts as cycle 2's revision against the new one" "{\"from\":\"$G2\",\"to\":\"$G3\"}" "$(print -r -- "$OUT" | jq -c .plan_diff)"
+DISC=$(print -r -- "$OUT" | jq -r '[.prompt_skeletons | keys[] | select(. != "claude")][0]')
+print "# plan\n1. a (owner: ops)\n2. b with retry and backoff\n3. c with timeout\n" > $T/p17/plan.md; G4=$(sha $T/p17/plan.md)
+OUT=$(rt gate_status "{\"run_id\":\"$XID\",\"snapshot\":\"$G4\",\"artifact_path\":\"/tmp/rt-v19/p17/plan.md\"}")
+check "a revision gated before any review lane is dispatched becomes the cycle's diff target (the applied proposals)" "$T/p17/review-run/snapshots/$G4.md" "$(print -r -- "$OUT" | jq -r .plan_diff_cmd)"
+check "…status shows the same command" "$T/p17/review-run/snapshots/$G4.md" "$(rt status "{\"run_id\":\"$XID\"}" | jq -r .plan_diff_cmd)"
+check "…and it is the revision the cycle reviews" "$G4" "$(rt get_run "{\"run_id\":\"$XID\"}" | jq -r '.snapshots["3"]')"
+print "p" > $T/p17/$DISC-c3.md
+check "the discover lane gets that diff" "$G4.md" "$(rt assign_task "{\"run_id\":\"$XID\",\"lane\":\"$DISC\",\"prompt_file\":\"/tmp/rt-v19/p17/$DISC-c3.md\"}" | jq -r .plan_diff_cmd)"
+print "# plan\n1. a (owner: ops)\n2. b with retry and backoff\n3. c with a 30s timeout\n" > $T/p17/plan.md; G5=$(sha $T/p17/plan.md)
+OUT=$(rt gate_status "{\"run_id\":\"$XID\",\"snapshot\":\"$G5\",\"artifact_path\":\"/tmp/rt-v19/p17/plan.md\"}")
+check "once a lane is dispatched, a later gated revision leaves the reviewed diff alone" "$G4.md" "$(rt status "{\"run_id\":\"$XID\"}" | jq -r .plan_diff_cmd)"
+check "…and gate_status reports no new diff command" 'null' "$(print -r -- "$OUT" | jq -r .plan_diff_cmd)"
 
 print "== confirmation_scope=full and runs created before it keep the old behaviour =="
 FRID=$(rt create_run '{"name":"full","lanes":[{"lane":"claude","role":"verify"},{"lane":"muse","role":"discover"}],"base_dir":"/tmp/rt-v19/p15","confirmation_scope":"full","snapshot":"f1"}' | jq -r .run_id)
