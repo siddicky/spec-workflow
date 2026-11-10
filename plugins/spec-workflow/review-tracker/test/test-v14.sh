@@ -29,7 +29,7 @@ checknot() { if [[ "$3" != *"$2"* ]]; then pass=$((pass+1)); print "PASS: $1"; e
 J() { rt get_run "{\"run_id\":\"$RID\"}" | jq -r "$1"; }
 
 print "== setup =="
-RID=$(rt create_run '{"name":"v14","lanes":["claude",{"lane":"codex-blind","role":"discover"},"muse"],"base_dir":"/tmp/rt-v14/p1"}' | jq -r .run_id)
+RID=$(rt create_run '{"name":"v14","lanes":["claude",{"lane":"codex-blind","role":"discover"},"muse"],"base_dir":"/tmp/rt-v14/p1","confirmation_scope":"full"}' | jq -r .run_id)
 check "run created" "r-" "$RID"
 add() { rt ledger_add "{\"run_id\":\"$RID\",\"severity\":\"$1\",\"lane\":\"$2\",\"description\":\"$3\",\"ref\":\"review-tracker.mjs:$4\"}" >/dev/null; }
 add CRITICAL claude     "[same:A] re-assigned dead lane still counted dead by the gate" 187      # F-001

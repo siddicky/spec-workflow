@@ -34,7 +34,7 @@ print "== create_run: stances, tagged lanes, gate_rule =="
 check "invalid lane id refused" 'invalid lane id "gpt"' "$(rt create_run '{"name":"x","lanes":["gpt"],"base_dir":"/tmp/rt-v13/p1"}')"
 check "attack lane refused in adversary mode" 'attack stance only valid in combo' "$(rt create_run '{"name":"x","lanes":[{"lane":"grok","role":"attack"}],"base_dir":"/tmp/rt-v13/p1"}')"
 check "combo needs an attack lane" 'needs >=1 voting lane' "$(rt create_run '{"name":"x","mode":"combo","lanes":["claude"],"base_dir":"/tmp/rt-v13/p1"}')"
-OUT=$(rt create_run '{"name":"c13","mode":"combo","lanes":["claude",{"lane":"codex-blind","role":"discover"},{"lane":"muse","role":"adversary"},{"lane":"grok","role":"attack"}],"base_dir":"/tmp/rt-v13/p1"}')
+OUT=$(rt create_run '{"name":"c13","mode":"combo","lanes":["claude",{"lane":"codex-blind","role":"discover"},{"lane":"muse","role":"adversary"},{"lane":"grok","role":"attack"}],"base_dir":"/tmp/rt-v13/p1","confirmation_scope":"full"}')
 RID=$(print -r -- "$OUT" | jq -r .run_id)
 check "run created" "r-" "$RID"
 check "default gate_rule consensus" '"gate_rule": "consensus"' "$OUT"
