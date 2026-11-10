@@ -1359,6 +1359,108 @@ check "…the old wave keeps its stored route" 'routing-v1 true' "$(jq -r '.wave
 OUT=$(rt close_impl_run "{\"run_id\":\"$RO\",\"outcome\":\"aborted\"}")
 check "…and the run closes with a report" "yes" "$([[ -f $T/rob/.spec-ralph/report.md ]] && echo yes || echo no)"
 
+print "== resolution chains: a resolution pointing at a resolved task is followed to its end (merge checks, findings, dependencies) =="
+RCH=$(newrun $T/rch chain); C8=${RCH:2:8}
+TCH() { jq -r "$1" $T/rch/.spec-ralph/tracker.json; }
+rch() { rt resolve_task "$(jq -nc --arg r $RCH --arg t $1 --arg k $2 --arg by "${3:-}" '{run_id:$r,task_id:$t,resolution:$k,reason:"chain test"} + (if $by=="" then {} else {by_task:$by} end)')"; }
+rch T-1 superseded_by T-2 >/dev/null; rch T-2 superseded_by T-4 >/dev/null
+OUT=$(rch T-5 superseded_by T-3)
+check "an AC delivered by a task resolved to an open task still waits, on that task" 'AC-3 (T-3)' "$(print -r -- "$OUT" | jq -r .note)"
+check "impl_status shows where a chain of resolutions ends" '{"task_id":"T-4","status":"pending","state":"open"}' "$(rt impl_status "{\"run_id\":\"$RCH\"}" | jq -c '.tasks[]|select(.id=="T-1")|.resolved_to')"
+checknot "…and nothing for a task that is its own end" 'resolved_to' "$(rt impl_status "{\"run_id\":\"$RCH\"}" | jq -c '.tasks[]|select(.id=="T-4")')"
+rt route_wave "{\"run_id\":\"$RCH\",\"candidates\":[{\"task_id\":\"T-4\"}]}" >/dev/null
+CA=$(rt assign_lane_iteration "{\"run_id\":\"$RCH\",\"task_id\":\"T-4\"}"); iterfile $(print -r -- "$CA" | jq -r .out_dir) 1 0 c1 nochecks
+rt record_lane_iteration "{\"run_id\":\"$RCH\",\"lane_id\":\"L-1\"}" >/dev/null; doattest $RCH L-1 T-4 FIXED >/dev/null
+CM=$(rt assign_wave_merge "{\"run_id\":\"$RCH\"}"); CMAN=$T/rch/.spec-ralph/$C8/waves/w1/merge-manifest.json
+check "T-1 superseded_by T-2 superseded_by T-4 (done): T-1's acceptance check runs at the merge, and T-2's" '["T-1 test -f add.py","T-2 ! grep -q TODO mul.py"]' "$(jq -c '[.checks.local[]|"\(.task_id) \(.cmd)"]' $CMAN)"
+checknot "…the check of a task whose chain ends at an open task does not run yet" 'test -f wire.py' "$(jq -c '.checks.local' $CMAN)"
+check "…and its AC's merge check is deferred, waiting on the task at the end of the chain" '[{"ac":"AC-3","cmd":"test -f cli.py","waiting_on":["T-3"]}]' "$(print -r -- "$CM" | jq -c .deferred_merge_checks)"
+CB1=$(TCH '.lanes[]|select(.id=="L-1")|.branch')
+jq -n --arg b $CB1 '{wave:1,base_sha:"b",head_sha:"hch1",merged:[{lane:"L-1",branch:$b,sha:"m1"}],already:[],conflicts:[],errors:[],verification:[],merge_checks:[],local_checks:[{task_id:"T-1",ac:"AC-1",cmd:"test -f add.py",exit:0,log:"/dev/null"},{task_id:"T-2",ac:"AC-2",cmd:"! grep -q TODO mul.py",exit:0,log:"/dev/null"}],all_checks_passed:true}' > $(print -r -- "$CM" | jq -r .result_path)
+rt record_wave_merge "{\"run_id\":\"$RCH\"}" >/dev/null
+GC=$(rt open_wave_gate "{\"run_id\":\"$RCH\"}" | jq -r .gate_run_id); gate_cycle $GC 1
+rt ledger_add "$(jq -nc --arg r $GC '{run_id:$r,severity:"MAJOR",description:"cli prints the wrong usage line",ref:"docs.md:1",fix:"print the real usage",lane:"codex"}')" >/dev/null
+rt adjudicate "{\"run_id\":\"$GC\",\"finding_id\":\"F-001\",\"disposition\":\"ADOPTED\",\"evidence\":\"docs.md:1 shows it\"}" >/dev/null
+rt record_wave_gate "{\"run_id\":\"$RCH\"}" >/dev/null
+CKT=$(TCH '.tasks[]|select(.finding_id=="F-001")|.id')
+# the finding's task is handed to plan task T-3, which lists no finding itself
+rch $CKT superseded_by T-3 >/dev/null
+rt route_wave "{\"run_id\":\"$RCH\",\"candidates\":[{\"task_id\":\"T-3\"}]}" >/dev/null
+CA=$(rt assign_lane_iteration "{\"run_id\":\"$RCH\",\"task_id\":\"T-3\"}"); iterfile $(print -r -- "$CA" | jq -r .out_dir) 1 0 c2 nochecks
+rt record_lane_iteration "{\"run_id\":\"$RCH\",\"lane_id\":\"L-2\"}" >/dev/null; doattest $RCH L-2 T-3 FIXED >/dev/null
+CM=$(rt assign_wave_merge "{\"run_id\":\"$RCH\"}"); CMAN=$T/rch/.spec-ralph/$C8/waves/w2/merge-manifest.json
+check "once the task at the end is done, the resolved task's check runs" 'T-5 test -f wire.py' "$(jq -c '[.checks.local[]|"\(.task_id) \(.cmd)"]' $CMAN)"
+check "…and its AC's merge check is released" 'test -f cli.py' "$(jq -c '.checks.merge' $CMAN)"
+CB2=$(TCH '.lanes[]|select(.id=="L-2")|.branch')
+jq -n --arg b $CB2 '{wave:2,base_sha:"hch1",head_sha:"hch2",merged:[{lane:"L-2",branch:$b,sha:"m2"}],already:[],conflicts:[],errors:[],verification:[],merge_checks:[{ac:"AC-3",cmd:"test -f cli.py",exit:0,log:"/dev/null"}],local_checks:[],all_checks_passed:true}' > $(print -r -- "$CM" | jq -r .result_path)
+rt record_wave_merge "{\"run_id\":\"$RCH\"}" >/dev/null
+G=$(rt open_wave_gate "{\"run_id\":\"$RCH\"}")
+check "a finding whose task was superseded by T-3 is carried for attestation once T-3 is done" "[{\"finding_id\":\"F-001\",\"task_id\":\"T-3\",\"title\":\"Write cli\",\"covered_by\":\"$CKT\"}]" "$(print -r -- "$G" | jq -c .carried_findings)"
+rt adjudicate "{\"run_id\":\"$GC\",\"finding_id\":\"F-001\",\"disposition\":\"ADOPTED\",\"cycle_fixed\":2,\"force\":true,\"note\":\"T-3 rewrote the cli\"}" >/dev/null
+rt attest "{\"run_id\":\"$GC\",\"lane\":\"muse\",\"attestations\":[{\"finding_id\":\"F-001\",\"stance\":\"NOT-FIXED\",\"evidence\":\"usage line still wrong\"}]}" >/dev/null
+gate_cycle $GC 2
+OUT=$(rt record_wave_gate "{\"run_id\":\"$RCH\"}")
+check "attested NOT-FIXED: the gate is HELD" '"gate": "HELD"' "$OUT"
+check "…no redundant new task for the finding" '[]' "$(print -r -- "$OUT" | jq -c .new_tasks)"
+check "…the task that took the finding over is reopened instead" '["T-3"]' "$(print -r -- "$OUT" | jq -c .reopened)"
+check "…with the evidence, naming the finding" 'NOT-FIXED per muse on F-001: usage line still wrong' "$(TCH '.tasks[]|select(.id=="T-3")|.history[-1].note')"
+check "…its step now carries the finding it took over" "Also fix this gate finding, which T-3 took over from $CKT:" "$(TCH '.tasks[]|select(.id=="T-3")|.step_text')"
+check "…with the finding's text" 'cli prints the wrong usage line' "$(TCH '.tasks[]|select(.id=="T-3")|.step_text')"
+check "…and the result says whom the finding followed" "{\"finding_id\":\"F-001\",\"skipped_task\":\"$CKT\",\"by_task\":\"T-3\"}" "$(print -r -- "$OUT" | jq -c '.followed_by_task[0]')"
+check "re-recording changes nothing (the owner is open now)" '[] []' "$(rt record_wave_gate "{\"run_id\":\"$RCH\"}" | jq -r '"\(.new_tasks|tojson) \(.reopened|tojson)"')"
+rt route_wave "{\"run_id\":\"$RCH\",\"candidates\":[{\"task_id\":\"T-3\"}]}" >/dev/null
+CA=$(rt assign_lane_iteration "{\"run_id\":\"$RCH\",\"task_id\":\"T-3\"}")
+check "the reopened task's lane prompt names the inherited finding" 'cli prints the wrong usage line' "$(cat "$(print -r -- "$CA" | jq -r .prompt_file)" 2>&1)"
+iterfile $(print -r -- "$CA" | jq -r .out_dir) 1 0 c3 nochecks
+rt record_lane_iteration "{\"run_id\":\"$RCH\",\"lane_id\":\"L-3\"}" >/dev/null; doattest $RCH L-3 T-3 FIXED >/dev/null
+CM=$(rt assign_wave_merge "{\"run_id\":\"$RCH\"}")
+CB3=$(TCH '.lanes[]|select(.id=="L-3")|.branch')
+jq -n --arg b $CB3 '{wave:3,base_sha:"hch2",head_sha:"hch3",merged:[{lane:"L-3",branch:$b,sha:"m3"}],already:[],conflicts:[],errors:[],verification:[],merge_checks:[{ac:"AC-3",cmd:"test -f cli.py",exit:0,log:"/dev/null"}],local_checks:[],all_checks_passed:true}' > $(print -r -- "$CM" | jq -r .result_path)
+rt record_wave_merge "{\"run_id\":\"$RCH\"}" >/dev/null
+G=$(rt open_wave_gate "{\"run_id\":\"$RCH\"}")
+check "the finding is carried again under its owner" 'F-001 T-3' "$(print -r -- "$G" | jq -r '.carried_findings[]|"\(.finding_id) \(.task_id)"')"
+rt adjudicate "{\"run_id\":\"$GC\",\"finding_id\":\"F-001\",\"disposition\":\"ADOPTED\",\"cycle_fixed\":3,\"force\":true,\"note\":\"T-3 fixed the usage line\"}" >/dev/null
+rt attest "{\"run_id\":\"$GC\",\"lane\":\"muse\",\"force\":true,\"attestations\":[{\"finding_id\":\"F-001\",\"stance\":\"FIXED\",\"evidence\":\"ran cli --help: the usage line is right\"}]}" >/dev/null
+gate_cycle $GC 3
+OUT=$(rt record_wave_gate "{\"run_id\":\"$RCH\"}")
+check "attested FIXED under the owner: gate OPEN, no new task" 'OPEN []' "$(print -r -- "$OUT" | jq -r '"\(.gate) \(.new_tasks|tojson)"')"
+OUT=$(rt close_impl_run "{\"run_id\":\"$RCH\",\"outcome\":\"complete\"}")
+check "the run completes" '"outcome": "complete"' "$OUT"
+check "the report says where a chain of resolutions ends" 'T-1 Write add: superseded_by T-2 — chain test (the chain ends at T-4 [done])' "$(cat $T/rch/.spec-ralph/report.md)"
+checknot "…and adds nothing to a one-hop resolution" 'superseded_by T-4 — chain test (' "$(cat $T/rch/.spec-ralph/report.md)"
+
+# dependencies (rule-based routing) read a resolved prerequisite through the same chain
+RCD=$(depmk $T/rcd chaindep)
+rcd() { rt resolve_task "$(jq -nc --arg r $RCD --arg t $1 --arg k $2 --arg by "${3:-}" '{run_id:$r,task_id:$t,resolution:$k,reason:"chain test"} + (if $by=="" then {} else {by_task:$by} end)')"; }
+rcd T-1 superseded_by T-3 >/dev/null
+OUT=$(rt route_wave "{\"run_id\":\"$RCD\",\"candidates\":[{\"task_id\":\"T-2\"}]}")
+check "a dependency superseded_by an open task is not satisfied: the dependent waits on that task" 'not_ready: waits on T-3 (pending; T-1 was resolved to it)' "$(print -r -- "$OUT" | jq -r '.reasons["T-2"]')"
+check "…the blocked list names it" '[{"task_id":"T-3","status":"pending","for":"T-1"}]' "$(print -r -- "$OUT" | jq -c '.blocked[0].waits_on')"
+check "…and the note says to route it" 'route_wave with T-3' "$(print -r -- "$OUT" | jq -r .note)"
+rcd T-3 superseded_by T-4 >/dev/null
+check "a second hop is followed too" 'not_ready: waits on T-4 (pending; T-1 was resolved to it)' "$(rt route_wave "{\"run_id\":\"$RCD\",\"candidates\":[{\"task_id\":\"T-2\"}]}" | jq -r '.reasons["T-2"]')"
+# T-4 done on a lane whose branch has not merged: the chain ends at a done task that has not landed
+jq '(.tasks[]|select(.id=="T-4")|.status)="done" | .lane_seq=1 | .lanes=[{id:"L-1",task_id:"T-4",wave:1,branch:"b4",status:"done",merged:false,iterations:1,current_iter:1,history:[]}]' $T/rcd/.spec-ralph/tracker.json > $T/rcd.tmp && mv $T/rcd.tmp $T/rcd/.spec-ralph/tracker.json
+check "a chain that ends at a done task whose branch has not merged still blocks" 'T-4 is done but its branch has not merged' "$(rt route_wave "{\"run_id\":\"$RCD\",\"candidates\":[{\"task_id\":\"T-2\"}]}" | jq -r '.reasons["T-2"]')"
+jq '(.lanes[0].merged)=true' $T/rcd/.spec-ralph/tracker.json > $T/rcd.tmp && mv $T/rcd.tmp $T/rcd/.spec-ralph/tracker.json
+rcd T-6 landed_by T-4 >/dev/null
+OUT=$(rt route_wave "{\"run_id\":\"$RCD\",\"candidates\":[{\"task_id\":\"T-2\"},{\"new\":{\"title\":\"after f\",\"ac_refs\":[],\"rationale\":\"write \`src/h.py\`\",\"depends_on\":[\"T-6\"]}}]}")
+check "once the task at the end has landed, the dependents start (superseded_by chain, landed_by)" '["T-2","T-7"]' "$(print -r -- "$OUT" | jq -c .picked)"
+rt close_impl_run "{\"run_id\":\"$RCD\",\"outcome\":\"aborted\"}" >/dev/null
+RCW=$(depmk $T/rcw chainwaive)
+rt resolve_task "{\"run_id\":\"$RCW\",\"task_id\":\"T-1\",\"resolution\":\"superseded_by\",\"by_task\":\"T-3\",\"reason\":\"chain test\"}" >/dev/null
+rt resolve_task "{\"run_id\":\"$RCW\",\"task_id\":\"T-3\",\"resolution\":\"waived\",\"reason\":\"dropped\"}" >/dev/null
+check "a chain that ends at a waived task is a satisfied dependency (nothing more will land)" '["T-2"]' "$(rt route_wave "{\"run_id\":\"$RCW\",\"candidates\":[{\"task_id\":\"T-2\"}]}" | jq -c .picked)"
+rt close_impl_run "{\"run_id\":\"$RCW\",\"outcome\":\"aborted\"}" >/dev/null
+# a resolution may not close a cycle (its own run: on a server without the check this would skip the task for good)
+RCY=$(newrun $T/rcy cyc)
+rcy() { rt resolve_task "$(jq -nc --arg r $RCY --arg t $1 --arg by $2 '{run_id:$r,task_id:$t,resolution:"superseded_by",by_task:$by,reason:"cycle test"}')"; }
+rcy T-1 T-2 >/dev/null; rcy T-2 T-4 >/dev/null
+check "resolve_task refuses a resolution that would close a cycle, naming the chain" 'T-4 cannot be superseded_by T-1: T-1 -> T-2 -> T-4 already resolves to T-4' "$(rcy T-4 T-1)"
+check "…and the refused task is untouched" 'pending' "$(jq -r '.tasks[]|select(.id=="T-4")|.status' $T/rcy/.spec-ralph/tracker.json)"
+check "…a direct two-task loop is refused too" 'T-4 cannot be superseded_by T-2' "$(rcy T-4 T-2)"
+rt close_impl_run "{\"run_id\":\"$RCY\",\"outcome\":\"aborted\"}" >/dev/null
+
 check "impl.mjs has no git push / gh pr / gh repo" "0" "$(grep -cE 'git push|gh pr|gh repo' $SERVER/impl.mjs || true)"
 check "stderr clean" "0" "$(grep -vc '^$' $T/stderr.log 2>/dev/null || echo 0)"
 print "\n$pass passed, $fail failed"; [[ $fail -eq 0 ]]

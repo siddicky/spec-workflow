@@ -45,10 +45,11 @@ const LANE_TERMINAL = new Set(["done", "returned", "superseded"]);
 const OPEN_TASK = new Set(["pending", "returned", "active"]);
 
 // Merge checks to run now, and those deferred because their AC has not landed. An AC has landed
-// when every plan or routed task delivering it is done or skipped and none of those tasks' branches is
-// held back from this merge (a merge-conflict task for it is still open): its code is then not on the
-// merged head, and the failing check would become a "Fix failing check" task an executor could satisfy
-// out of order. An AC no task delivers is always checked.
+// when every plan or routed task delivering it is done or resolved, each taken at the end of its resolution
+// chain (delivery(): a task superseded by one that is still open has not landed), and none of those tasks'
+// branches is held back from this merge (a merge-conflict task for it is still open): its code is then not
+// on the merged head, and the failing check would become a "Fix failing check" task an executor could satisfy
+// out of order. An AC no task delivers is always checked. waiting_on names the tasks to finish.
 export function splitMergeChecks(s, held = new Set()) {
   const run = [];
   const deferred = [];
@@ -58,8 +59,8 @@ export function splitMergeChecks(s, held = new Set()) {
       continue;
     }
     const delivering = s.tasks.filter((t) => (t.source === "plan" || t.source === "proposed") && (t.ac_refs ?? []).includes(c.ac));
-    const open = delivering.filter((t) => !(t.status === "done" || t.status === "skipped") || heldBack(s, t, held));
-    if (open.length) deferred.push({ ac: c.ac, cmd: c.cmd, waiting_on: open.map((t) => t.id) });
+    const open = [...new Set(delivering.map((t) => delivery(s, t)).filter((d) => d.state === "open" || heldBack(s, d.task, held)).map((d) => d.task.id))];
+    if (open.length) deferred.push({ ac: c.ac, cmd: c.cmd, waiting_on: open });
     else run.push(c);
   }
   return { run, deferred };
@@ -67,6 +68,39 @@ export function splitMergeChecks(s, held = new Set()) {
 // The gate findings a task fixes: a bundle carries finding_ids, a single gate-finding task (and every task made
 // before bundles existed) only finding_id.
 export const taskFindings = (t) => (Array.isArray(t?.finding_ids) && t.finding_ids.length ? t.finding_ids : t?.finding_id ? [t.finding_id] : []);
+
+// A resolution can point at another task (landed_by / superseded_by -> by_task), and that task can be resolved
+// in turn. delivery() follows the chain from a task to the task that stands for its work now and says where that
+// leaves it. Everything that asks "is this task's work delivered" or "who owns this finding / this acceptance
+// check now" goes through here; no caller follows resolution.by_task by itself (one hop is not the answer).
+//   open     the end is pending/returned/active: the work is still to come, wait on `task`
+//   done     the end is done (whether its branch has merged is unlanded()'s question)
+//   claimed  the end was resolved on_base, or landed_by with no task named (also a task skipped before resolutions
+//            existed): the work is said to be on the integration branch already, so its checks must pass there
+//   dropped  the end was waived: nothing will deliver the work, and its checks are dropped with it. A broken chain
+//            (a cycle, a missing by_task; resolve_task refuses to create one) is read the same way, so it cannot
+//            hold anything back for ever
+// A done task is its own end whatever record it carries (a gate-finding task the gate closed keeps a landed_by).
+// `via` lists the resolved tasks passed on the way, the starting task first.
+export function delivery(s, t) {
+  const via = [];
+  for (let cur = t; ; ) {
+    if (cur.status !== "skipped") return { task: cur, state: cur.status === "done" ? "done" : "open", via };
+    const kind = cur.resolution?.kind;
+    const by = cur.resolution?.by_task;
+    if (!by) return { task: cur, state: kind === "waived" || kind === "superseded_by" ? "dropped" : "claimed", via };
+    const next = s.tasks.find((x) => x.id === by);
+    if (!next || next.id === cur.id || via.includes(next.id)) return { task: cur, state: "dropped", via, broken: true };
+    via.push(cur.id);
+    cur = next;
+  }
+}
+// Who answers for a gate finding now: the latest task that lists it, followed down its resolution chain (a task
+// that replaced the lister need not list the finding itself). null when no task ever covered it.
+export function findingOwner(s, id) {
+  const cover = s.tasks.filter((t) => taskFindings(t).includes(id)).pop();
+  return cover ? { cover, ...delivery(s, cover) } : null;
+}
 // a done task whose last done lane has not merged and whose branch the wave merge holds back
 const lastDoneLane = (s, t) => s.lanes.filter((l) => l.task_id === t.id && l.status === "done").pop();
 function heldBack(s, t, held) {
@@ -78,33 +112,49 @@ function heldBack(s, t, held) {
 // Has a prerequisite's work landed? Every lane starts from the integration head, so a dependent gets a
 // prerequisite's code only once it has merged there; the status alone says too little (record_lane_attest
 // marks a task done before the wave merge, and a branch that conflicted stays out while its merge-conflict
-// task is open). Landed (null): skipped (settled elsewhere); done with no lane (closed by hand); its last
-// done lane merged, or was superseded because a conflict lane carried it in; or a merge-conflict task for
-// that lane's branch is done and has itself landed; or the gate closed it without a lane (record_wave_gate
-// auto-close: its findings were attested FIXED on a merged head, whatever became of an earlier lane of its own).
-// Otherwise a blocker. For a done task whose branch is
-// out, repair_task names what to wait on: an open repair first (also one deeper in the chain), else a done
-// repair still waiting to merge; null when the branch failed to merge without conflicting (wave-merge
-// errors[]), which every later wave merge retries.
-function unlanded(s, t, seen = new Set()) {
-  if (t.status === "skipped") return null;
-  if (t.status !== "done") return { task_id: t.id, status: t.status };
+// task is open). A resolved task is judged at the end of its resolution chain (delivery()): still open there is
+// a blocker naming that task (`for` = the task it stands for); claimed on the base or waived is landed (nothing
+// more will come: on_base says the code is there, waived that the operator dropped it); done there is judged as
+// any done task. A done task has landed (null) when: it has no lane (closed by hand); its last done lane merged,
+// or was superseded because a conflict lane carried it in; a merge-conflict task for that lane's branch has
+// itself landed; or the gate closed it without a lane (record_wave_gate auto-close: its findings were attested
+// FIXED on a merged head, whatever became of an earlier lane of its own). A lane retired by resolve_task on its
+// repair task lands with whatever that repair was resolved to. Otherwise a blocker. For a done task whose branch
+// is out, repair_task names what to wait on: an open repair first (also one deeper in the chain, or the open
+// task a resolved repair now points at), else a done repair still waiting to merge; null when the branch failed
+// to merge without conflicting (wave-merge errors[]), which every later wave merge retries.
+function unlanded(s, t0, seen = new Set()) {
+  const d = delivery(s, t0);
+  const t = d.task;
+  if (d.state === "open") return { task_id: t.id, status: t.status, ...(t.id !== t0.id ? { for: t0.id } : {}) };
+  if (d.state !== "done" || seen.has(t.id)) return null;
   if (t.resolution?.auto) return null;
   const lane = s.lanes.filter((l) => l.task_id === t.id && (l.status === "done" || l.status === "superseded")).pop();
-  if (!lane || lane.merged === true || lane.status === "superseded") return null;
+  if (!lane || lane.merged === true) return null;
   seen.add(t.id);
+  if (lane.status === "superseded") {
+    const r = lane.superseded_task ? s.tasks.find((x) => x.id === lane.superseded_task) : null;
+    return r ? unlanded(s, r, seen) : null;
+  }
   const repairs = s.tasks.filter((x) => x.source === "merge-conflict" && x.conflict_branch === lane.branch && !seen.has(x.id));
   const waiting = [];
   for (const r of repairs) {
-    if (r.status === "skipped") return null;
-    if (r.status !== "done") continue;
+    if (OPEN_TASK.has(r.status)) continue;
     const b = unlanded(s, r, seen);
     if (!b) return null;
     waiting.push(b);
   }
-  const open = repairs.filter((r) => r.status !== "done").pop();
-  const deeper = waiting.find((b) => b.repair_task && b.repair_status !== "done");
-  const via = open ? [open.id, open.status] : deeper ? [deeper.repair_task, deeper.repair_status] : waiting.length ? [waiting[waiting.length - 1].task_id, "done"] : null;
+  const open = repairs.filter((r) => OPEN_TASK.has(r.status)).pop();
+  const deeper = waiting.find((b) => (b.repair_task && b.repair_status !== "done") || !b.unmerged);
+  const via = open
+    ? [open.id, open.status]
+    : deeper
+      ? deeper.unmerged
+        ? [deeper.repair_task, deeper.repair_status]
+        : [deeper.task_id, deeper.status]
+      : waiting.length
+        ? [waiting[waiting.length - 1].task_id, "done"]
+        : null;
   return { task_id: t.id, status: "done", unmerged: true, repair_task: via ? via[0] : null, ...(via ? { repair_status: via[1] } : {}) };
 }
 // Gate scaled to the diff: small or test/doc-only waves get the verify lane alone (toy run: 13 gate
@@ -710,6 +760,11 @@ export function registerImplTools(tools, H) {
     if (!l) throw new ToolError(`unknown lane_id "${id}"; lanes: ${s.lanes.map((x) => x.id).join(", ") || "(none)"}`);
     return l;
   };
+  // where a resolved task's chain ends (delivery()), for the board and the report; null when the task is its own end
+  const resolvedTo = (s, t) => {
+    const d = delivery(s, t);
+    return d.task.id === t.id ? null : { task_id: d.task.id, status: d.task.status, state: d.state };
+  };
   const curWave = (s) => s.waves[s.waves.length - 1] ?? null;
   const needWave = (s) => {
     const w = curWave(s);
@@ -1093,7 +1148,7 @@ export function registerImplTools(tools, H) {
           : `waits on ${b.repair_task} (${b.repair_status === "done" ? "done, its branch has not merged" : b.repair_status})`
       }`,
     );
-    return [...(plain.length ? [`waits on ${plain.map((b) => `${b.task_id} (${b.status})`).join(", ")}`] : []), ...out].join("; ");
+    return [...(plain.length ? [`waits on ${plain.map((b) => `${b.task_id} (${b.status}${b.for ? `; ${b.for} was resolved to it` : ""})`).join(", ")}`] : []), ...out].join("; ");
   };
 
   // Branches the wave merge holds back: a merge-conflict task for the branch is still open (its repair lane
@@ -1204,7 +1259,7 @@ export function registerImplTools(tools, H) {
 
   tools.route_wave = {
     description:
-      "Route the next wave by rules (no model call). Candidates are existing task_ids or {new:{title, plan_step?, ac_refs, rationale, depends_on?, covers_findings?}} (persisted as proposed tasks first; covers_findings makes the proposal a bundle of gate findings and supersedes the open gate-finding tasks it fully covers; a finding may be named by one proposal only, the call is refused otherwise). Order: repair tasks (merge-conflict, verification) first, then by task id (plan order, then oldest first). Per candidate in that order: not_ready while any depends_on task has not landed on the integration branch (lanes start from its head): landed = skipped, or done with no lane, or done with its lane merged, or done with a merge-conflict task for its branch that is itself done and merged. A done task whose branch conflicted or failed to merge still blocks: its waits_on entry is {task_id, status: done, unmerged: true, repair_task, repair_status} (repair_task = the merge-conflict task to finish first; null when the branch failed to merge without a conflict: every wave merge retries it, and candidates [] opens a merge-only wave for that); other entries are {task_id, status}. The reason names each blocker. deferred_cap once max_lanes are picked; deferred_conflict when it declares a file path (backticked in its step text) that a picked candidate also declares; else picked. If nothing is ready, no wave is opened: routed:false with a blocked list (task_id, waits_on) and a note naming what to route (unfinished blockers, or the repair tasks of unmerged ones, or the merge-only call); routed:false means do not merge. candidates [] opens a merge-only wave: allowed only while a done lane branch is waiting to merge (not merged, no open merge-conflict task for it: in practice one that failed to merge without a conflict); it returns routed:true, merge_only:true, picked [], retrying [{lane_id, task_id, branch, last_error}]; then assign_wave_merge (its merge retries those branches), record_wave_merge, open_wave_gate, record_wave_gate as for any wave (it counts against wave_cap). The previous wave must have its merge and gate recorded. Returns routed, merge_only, the wave, picked task ids and a reason per candidate.",
+      "Route the next wave by rules (no model call). Candidates are existing task_ids or {new:{title, plan_step?, ac_refs, rationale, depends_on?, covers_findings?}} (persisted as proposed tasks first; covers_findings makes the proposal a bundle of gate findings and supersedes the open gate-finding tasks it fully covers; a finding may be named by one proposal only, the call is refused otherwise). Order: repair tasks (merge-conflict, verification) first, then by task id (plan order, then oldest first). Per candidate in that order: not_ready while any depends_on task has not landed on the integration branch (lanes start from its head): landed = done with no lane, or done with its lane merged, or done with a merge-conflict task for its branch that is itself done and merged, or closed by the gate without a lane; a resolved (skipped) task is taken at the end of its resolution chain: resolved on_base or waived = landed, resolved to another task (superseded_by / landed_by, through any number of hops) = that task's state, so the candidate waits on it while it is open ({task_id, status, for: <the resolved dependency>}). A done task whose branch conflicted or failed to merge still blocks: its waits_on entry is {task_id, status: done, unmerged: true, repair_task, repair_status} (repair_task = the merge-conflict task to finish first; null when the branch failed to merge without a conflict: every wave merge retries it, and candidates [] opens a merge-only wave for that); other entries are {task_id, status}. The reason names each blocker. deferred_cap once max_lanes are picked; deferred_conflict when it declares a file path (backticked in its step text) that a picked candidate also declares; else picked. If nothing is ready, no wave is opened: routed:false with a blocked list (task_id, waits_on) and a note naming what to route (unfinished blockers, or the repair tasks of unmerged ones, or the merge-only call); routed:false means do not merge. candidates [] opens a merge-only wave: allowed only while a done lane branch is waiting to merge (not merged, no open merge-conflict task for it: in practice one that failed to merge without a conflict); it returns routed:true, merge_only:true, picked [], retrying [{lane_id, task_id, branch, last_error}]; then assign_wave_merge (its merge retries those branches), record_wave_merge, open_wave_gate, record_wave_gate as for any wave (it counts against wave_cap). The previous wave must have its merge and gate recorded. Returns routed, merge_only, the wave, picked task ids and a reason per candidate.",
     schema: {
       type: "object",
       required: ["run_id", "candidates"],
@@ -1230,7 +1285,7 @@ export function registerImplTools(tools, H) {
                       plan_step: { type: "string" },
                       ac_refs: { type: "array", items: { type: "string" } },
                       rationale: { type: "string", description: "the task's step text; backticked file paths in it keep other lanes off those files" },
-                      depends_on: { type: "array", items: { type: "string" }, description: "existing task ids whose work must be on the integration branch (done and merged, or skipped) before this task can start" },
+                      depends_on: { type: "array", items: { type: "string" }, description: "existing task ids whose work must be on the integration branch (done and merged, or resolved) before this task can start" },
                       covers_findings: {
                         type: "array",
                         items: { type: "string" },
@@ -2051,7 +2106,7 @@ export function registerImplTools(tools, H) {
 
   tools.assign_wave_merge = {
     description:
-      "Build the wave-merge command: every done, unmerged, non-superseded lane branch is merged --no-ff into the integration branch in the _merge worktree (a branch with an unresolved conflict task, or whose done repair is itself held back, is held back; a repair lane is merged before the branch it repairs, which then lands as already contained; a branch that failed to merge earlier is retried, which is all a merge-only wave does), then Verification, every merge check and the local checks of done and resolved tasks run on the merged head (not a waived task's, nor a superseded_by task's before its replacement is done). The merge check of an AC is deferred (deferred_merge_checks: {ac, cmd, waiting_on}) while a task delivering it is not done or skipped, or is done but its branch is held back. Refuses while any wave lane is not terminal (done/returned/superseded).",
+      "Build the wave-merge command: every done, unmerged, non-superseded lane branch is merged --no-ff into the integration branch in the _merge worktree (a branch with an unresolved conflict task, or whose done repair is itself held back, is held back; a repair lane is merged before the branch it repairs, which then lands as already contained; a branch that failed to merge earlier is retried, which is all a merge-only wave does), then Verification, every merge check and the local checks of done and resolved tasks run on the merged head. A resolved task's checks follow its resolution chain to the end: they run when the task at the end is done or was resolved on_base, wait while it is open, and are dropped when it was waived. The merge check of an AC is deferred (deferred_merge_checks: {ac, cmd, waiting_on}) while a task delivering it (taken at the end of its resolution chain) is still open, or is done but its branch is held back. Refuses while any wave lane is not terminal (done/returned/superseded).",
     schema: { type: "object", required: ["run_id"], properties: { run_id: { type: "string" } } },
     run(params) {
       const s = loadImpl(params.run_id);
@@ -2080,11 +2135,12 @@ export function registerImplTools(tools, H) {
         checks: {
           verification: s.verification,
           merge: mergeRun,
-          // a waived task's checks are dropped with it; on_base / landed_by tasks must still pass theirs, and a
-          // superseded_by task once the task replacing it is done (before that its change has not landed)
+          // a resolved task's checks follow its resolution chain to the end (delivery()): they run once the task at
+          // the end is done (T-1 superseded_by T-2 superseded_by T-3: T-1's check runs when T-3 is done) or when
+          // the end claims the work is on the base (on_base); they are dropped when the end was waived, and wait
+          // while it is still open (its change has not landed)
           local: s.tasks
-            .filter((t) => (t.status === "done" || t.status === "skipped") && t.resolution?.kind !== "waived")
-            .filter((t) => t.resolution?.kind !== "superseded_by" || s.tasks.find((x) => x.id === t.resolution.by_task)?.status === "done")
+            .filter((t) => (t.status === "done" || t.status === "skipped") && ["done", "claimed"].includes(delivery(s, t).state))
             .flatMap((t) => withBaseline(s, t.local_checks).map((c) => ({ task_id: t.id, ac: c.ac, cmd: c.cmd, ...(c.delta_of !== undefined ? { delta_of: c.delta_of } : {}), ...(c.baseline_sigs ? { baseline_sigs: c.baseline_sigs } : {}) }))),
         },
       };
@@ -2199,7 +2255,8 @@ export function registerImplTools(tools, H) {
       const notLanded = (c) => {
         if (c.kind === "verification" || !c.ac || s.merge_checks.some((m) => m.regression_for && m.cmd === c.cmd)) return [];
         const ts = c.kind === "local" ? s.tasks.filter((t) => t.id === c.task_id) : s.tasks.filter((t) => (t.source === "plan" || t.source === "proposed") && (t.ac_refs ?? []).includes(c.ac));
-        return ts.filter((t) => t.status === "done" && unlanded(s, t)).map((t) => t.id);
+        // a resolved task counts through its chain: its check ran because the task at the end is done
+        return [...new Set(ts.filter((t) => delivery(s, t).state === "done").flatMap((t) => unlanded(s, t)?.task_id ?? []))];
       };
       const failing = checkRows.filter((c) => {
         // a local check generated from a baselined Verification command was judged by the runner (delta_ok)
@@ -2294,6 +2351,17 @@ export function registerImplTools(tools, H) {
   // ---------- wave gate (one persistent combo run; wave N = its cycle N) ----------
 
   const gateLiveFixed = (f, snapshot, cycle) => f.attestations.some((a) => !a.superseded && a.stance === "FIXED" && a.snapshot === snapshot && a.cycle === cycle);
+  // Findings claimed fixed that the gate has not confirmed on this snapshot in this cycle. The claim is the
+  // finding's owner's (findingOwner: the task at the end of the resolution chain of the task that lists it, so a
+  // finding of T-1 superseded_by T-2 is carried once T-2 is done): a done owner, or one the operator resolved
+  // on_base (a claim that it is already fixed, which the gate checks). An open or waived owner claims nothing.
+  const carriedFindings = (s, gs, snapshot) =>
+    [...new Set(s.tasks.flatMap(taskFindings))].flatMap((id) => {
+      const o = findingOwner(s, id);
+      const f = gs.findings.find((x) => x.id === id);
+      const claimed = o.state === "done" || (o.state === "claimed" && Boolean(o.task.resolution));
+      return f && claimed && !gateLiveFixed(f, snapshot, gs.cycle) ? [{ finding_id: id, task_id: o.task.id, title: o.task.title, ...(o.task.id !== o.cover.id ? { covered_by: o.cover.id } : {}) }] : [];
+    });
 
   // Light or full gate for this wave. Full whenever there is anything to settle beyond the diff
   // itself (conflicts, protected files) or the diff cannot be measured. Carried findings do not force a
@@ -2332,7 +2400,7 @@ export function registerImplTools(tools, H) {
 
   tools.open_wave_gate = {
     description:
-      "Open this wave's gate cycle on the run's single persistent combo gate run (consensus rule; default lanes codex verify, muse discover, grok attack (override: gate_lanes at create); snapshot = merged head). Idempotent and crash-safe: an unset gate_run_id adopts an open gate tracker for this run instead of creating a second one; the cycle is advanced at most once per wave. Returns carried_findings — each finding of a task done earlier, or resolved landed_by/on_base (every finding of a bundle), with no FIXED attestation on the current snapshot: the skill must adjudicate them ADOPTED with cycle_fixed=<cycle> and get them attested FIXED by a lane other than the reporter. Carried findings do not force a full gate; in a light gate a lane that sits out the review may still take that attest (next_action on the gate run names it).",
+      "Open this wave's gate cycle on the run's single persistent combo gate run (consensus rule; default lanes codex verify, muse discover, grok attack (override: gate_lanes at create); snapshot = merged head). Idempotent and crash-safe: an unset gate_run_id adopts an open gate tracker for this run instead of creating a second one; the cycle is advanced at most once per wave. Returns carried_findings {finding_id, task_id, covered_by?} — each finding whose owner is done or was resolved on_base (every finding of a bundle), with no FIXED attestation on the current snapshot; the owner (task_id) is the task at the end of the resolution chain of the task that lists the finding (covered_by, when they differ: a finding of T-1 superseded_by T-2 is carried once T-2 is done): the skill must adjudicate them ADOPTED with cycle_fixed=<cycle> and get them attested FIXED by a lane other than the reporter. Carried findings do not force a full gate; in a light gate a lane that sits out the review may still take that attest (next_action on the gate run names it).",
     schema: { type: "object", required: ["run_id"], properties: { run_id: { type: "string" } } },
     async run(params) {
       const s = loadImpl(params.run_id);
@@ -2344,18 +2412,7 @@ export function registerImplTools(tools, H) {
       const gateBase = od(s, "gate");
       const view = (gs, extra) => {
         const snapshot = gs.snapshots[String(gs.cycle)] ?? head;
-        // every finding a done task landed (each finding of a bundle on its own) needs a FIXED on this snapshot; so
-        // does one an operator resolved landed_by / on_base (a claim that it is already fixed, which the gate checks)
-        const claimed = (t) => t.status === "done" || (t.status === "skipped" && (t.resolution?.kind === "landed_by" || t.resolution?.kind === "on_base"));
-        const carried = s.tasks
-          .filter((t) => claimed(t) && taskFindings(t).length)
-          .flatMap((t) =>
-            taskFindings(t).flatMap((id) => {
-              const f = gs.findings.find((x) => x.id === id);
-              return f && !gateLiveFixed(f, snapshot, gs.cycle) ? [{ finding_id: f.id, task_id: t.id, title: t.title }] : [];
-            }),
-          )
-          .filter((c, i, all) => all.findIndex((x) => x.finding_id === c.finding_id) === i);
+        const carried = carriedFindings(s, gs, snapshot);
         // the vendored companion for each gate lane: the skill must use exactly these paths
         const satOut = new Set(wave.gate_scope?.sat_out ?? []);
         const lanes = (s.gate_lanes ?? GATE_LANES).filter((g) => !satOut.has(g.lane)).map((g) => ({
@@ -2439,7 +2496,7 @@ export function registerImplTools(tools, H) {
 
   tools.record_wave_gate = {
     description:
-      "Evaluate the gate run's current cycle and record it on the wave. Every ADOPTED CRITICAL/MAJOR still unresolved becomes a gate-finding task, one per finding unless `bundles` groups findings into one task; a finding an OPEN task already covers gets no second task (a skipped covering task, resolved or auto-closed, does not count: its by_task is followed while that task is open or skipped, otherwise the finding gets a new task, listed in replaced_skipped; followed_by_task lists the follows). A covering task that is done and whose finding was attested PARTIAL/NOT-FIXED is reopened as 'returned' with the evidence (a bundle reopens as a whole). A pending/returned gate-finding task whose every finding is ADOPTED and attested FIXED on this cycle's merged head is closed 'done' with resolution landed_by (auto; by_task = a T-n named in the finding's adjudication note, else null) and no lane runs for it. Returns the gate status (OPEN/HELD), new_tasks, reopened and auto_closed.",
+      "Evaluate the gate run's current cycle and record it on the wave. Every ADOPTED CRITICAL/MAJOR still unresolved becomes a gate-finding task, one per finding unless `bundles` groups findings into one task; a finding whose owner is open gets no second task. The owner is the task at the end of the resolution chain of the latest task that lists the finding (T-1 superseded_by T-2 superseded_by T-3: T-3; followed_by_task lists each finding whose owner is not the task that lists it). An owner that is skipped at the end of the chain (on_base, waived) no longer answers for the finding: it gets a new task, listed in replaced_skipped. An owner that is done and whose finding was attested PARTIAL/NOT-FIXED is reopened as 'returned' with the evidence (a bundle reopens as a whole; an owner that took the finding over gets the finding's text added to its step). A pending/returned gate-finding task whose every finding is ADOPTED and attested FIXED on this cycle's merged head is closed 'done' with resolution landed_by (auto; by_task = a T-n named in the finding's adjudication note, else null) and no lane runs for it. Returns the gate status (OPEN/HELD), new_tasks, reopened and auto_closed.",
     schema: {
       type: "object",
       required: ["run_id"],
@@ -2515,26 +2572,13 @@ export function registerImplTools(tools, H) {
         autoClosed.push(t.id);
       }
 
-      // A finding some task already covers gets no second task; the task covering it now is the latest one that was
-      // not itself superseded.
-      const coverOf = (id) => {
-        const all = s.tasks.filter((t) => taskFindings(t).includes(id));
-        return all.filter((t) => t.resolution?.kind !== "superseded_by").pop() ?? all.pop() ?? null;
-      };
-      // A skipped task (resolve_task, or auto-closed) no longer carries its finding: follow its by_task while that
-      // is an open or skipped task. A chain that ends at a skipped task (on_base, waived, landed_by with nothing
-      // live behind it) means nothing is working on the finding, so a finding the gate still lists as unresolved gets
-      // work again; an open "covering" task keeps A1.3's no-second-task rule.
-      const carrierOf = (id) => {
-        const seen = new Set();
-        let t = coverOf(id);
-        while (t && t.status === "skipped" && !seen.has(t.id)) {
-          seen.add(t.id);
-          const by = t.resolution?.by_task ? s.tasks.find((x) => x.id === t.resolution.by_task) : null;
-          if (!by || !(by.status === "skipped" || OPEN_TASK.has(by.status))) break;
-          t = by;
-        }
-        return t;
+      // A finding some task already answers for gets no second task. Its owner is the task at the end of the
+      // resolution chain of the latest task that lists it (findingOwner), however many resolutions lie between:
+      // open -> nothing to do (listed in followed_by_task when the owner is not the lister itself); done -> its
+      // claim is the gate's to check (carried_findings), and a PARTIAL/NOT-FIXED reopens it; skipped (on_base,
+      // waived: nothing is working on the finding) -> a finding the gate still lists unresolved gets work again.
+      const follow = (id, o) => {
+        if (o.task.id !== o.cover.id && !followed.some((x) => x.finding_id === id)) followed.push({ finding_id: id, skipped_task: o.cover.id, by_task: o.task.id });
       };
       const replaced = [];
       const followed = [];
@@ -2544,11 +2588,12 @@ export function registerImplTools(tools, H) {
         const ids = [];
         const gone = []; // [finding, the skipped task that used to cover it]
         for (const id of b.finding_ids) {
-          const cover = carrierOf(id);
+          const o = findingOwner(s, id);
+          const cover = o?.task ?? null;
           if (!unresolved.includes(id)) bundleDropped.push({ bundle: i, finding_id: id, why: "not an unresolved ADOPTED must-fix finding this cycle" });
           else if (cover && cover.status !== "skipped") {
             bundleDropped.push({ bundle: i, finding_id: id, why: `already covered by ${cover.id} (${cover.status})` });
-            if (cover.id !== coverOf(id).id) followed.push({ finding_id: id, skipped_task: coverOf(id).id, by_task: cover.id });
+            follow(id, o);
           } else {
             ids.push(id);
             if (cover) gone.push([id, cover]);
@@ -2579,8 +2624,9 @@ export function registerImplTools(tools, H) {
       for (const id of unresolved) {
         if (bundled.has(id)) continue;
         const f = gs.findings.find((x) => x.id === id);
-        const existing = carrierOf(id);
-        if (existing && existing.status !== "skipped" && existing.id !== coverOf(id).id) followed.push({ finding_id: id, skipped_task: coverOf(id).id, by_task: existing.id });
+        const o = findingOwner(s, id);
+        const existing = o?.task ?? null;
+        if (existing && existing.status !== "skipped") follow(id, o);
         if (!existing || existing.status === "skipped") {
           const t = addTask(s, {
             title: `Gate finding ${id}: ${f.description.slice(0, 100)}`,
@@ -2597,14 +2643,19 @@ export function registerImplTools(tools, H) {
             replaced.push({ finding_id: id, skipped_task: existing.id, resolution: existing.resolution?.kind ?? null, new_task: t.id });
           }
           newTasks.push(t.id);
-        } else if (existing.status === "done" && !reopened.includes(existing.id)) {
+        } else if (existing.status === "done" || reopened.includes(existing.id)) {
           const att = [...f.attestations].reverse().find((a) => !a.superseded && (a.stance === "PARTIAL" || a.stance === "NOT-FIXED") && a.cycle >= (f.cycle_fixed ?? 0));
-          if (att) {
-            existing.status = "returned";
-            delete existing.resolution; // an auto-close the gate now contradicts
-            note(existing, wave.n, `${att.stance} per ${att.lane}${taskFindings(existing).length > 1 ? ` on ${id}` : ""}: ${att.evidence ?? ""}`);
-            reopened.push(existing.id);
-          }
+          if (!att) continue;
+          // an owner reached through a resolution chain does not list the finding: its step must name it, or the
+          // lane that picks the reopened task up would not know what is still wrong
+          const inherited = !taskFindings(existing).includes(id);
+          if (inherited && !new RegExp(`finding ${id}\\b`).test(existing.step_text ?? ""))
+            existing.step_text = `${existing.step_text || existing.title}\n\n---\n\nAlso fix this gate finding, which ${existing.id} took over from ${o.cover.id}:\n${findingText(f)}`;
+          if (existing.status !== "done") continue; // reopened by another of its findings in this call
+          existing.status = "returned";
+          delete existing.resolution; // an auto-close the gate now contradicts
+          note(existing, wave.n, `${att.stance} per ${att.lane}${taskFindings(existing).length > 1 || inherited ? ` on ${id}` : ""}: ${att.evidence ?? ""}`);
+          reopened.push(existing.id);
         }
       }
       wave.gate = { cycle: gs.cycle, status: g.gate, adopted, unresolved: g.unresolved_must_fix, reasons: g.reasons, warnings: g.warnings, new_tasks: newTasks, reopened, auto_closed: autoClosed, recorded_at: H.nowIso() };
@@ -2689,14 +2740,14 @@ export function registerImplTools(tools, H) {
     if (retry.length)
       return [
         `${mergeOnlyCall(s)} opens a merge-only wave whose merge retries ${laneList(retry)} (failed to merge without a conflict: fix the cause from the last wave merge's errors first); routing ready tasks instead also retries it in their wave merge`,
-        "route_wave with returned/merge/verification/gate tasks and the pending plan tasks (and any new proposals); repair tasks go first, a task waits until its depends_on have landed (done and merged, or skipped)",
+        "route_wave with returned/merge/verification/gate tasks and the pending plan tasks (and any new proposals); repair tasks go first, a task waits until its depends_on have landed (done and merged, or resolved)",
       ];
-    return ["route_wave with returned/merge/verification/gate tasks and the pending plan tasks (and any new proposals); repair tasks go first, a task waits until its depends_on have landed (done and merged, or skipped)"];
+    return ["route_wave with returned/merge/verification/gate tasks and the pending plan tasks (and any new proposals); repair tasks go first, a task waits until its depends_on have landed (done and merged, or resolved)"];
   }
 
   tools.impl_status = {
     description:
-      "Read-only board of an implementation run: tasks (with depends_on, finding_ids and any resolution), lanes (with process liveness), waves (merge_only marks a merge-only wave), and next[] hints (while a done branch waits to merge after failing without a conflict, next[0] is the exact route_wave call with candidates [] that retries it). A lane in 'running' is reported 'interrupted' only when both its lane-iter group and its executor's detached group are gone (start-time checked against pid reuse) and no result.json exists; 'starting' covers the first two minutes after assignment.",
+      "Read-only board of an implementation run: tasks (with depends_on, finding_ids, any resolution and, for a task resolved to another task, resolved_to {task_id, status, state}: the task at the end of its resolution chain, which now stands for its work, checks and findings), lanes (with process liveness), waves (merge_only marks a merge-only wave), and next[] hints (while a done branch waits to merge after failing without a conflict, next[0] is the exact route_wave call with candidates [] that retries it). A lane in 'running' is reported 'interrupted' only when both its lane-iter group and its executor's detached group are gone (start-time checked against pid reuse) and no result.json exists; 'starting' covers the first two minutes after assignment.",
     schema: { type: "object", required: ["run_id"], properties: { run_id: { type: "string" } } },
     run(params) {
       const s = loadImpl(params.run_id);
@@ -2721,6 +2772,7 @@ export function registerImplTools(tools, H) {
           last_branch: t.last_branch ?? null,
           ...(taskFindings(t).length ? { finding_ids: taskFindings(t) } : {}),
           ...(t.resolution ? { resolution: t.resolution } : {}),
+          ...(resolvedTo(s, t) ? { resolved_to: resolvedTo(s, t) } : {}),
         })),
         lanes: s.lanes.map((l) => ({
           id: l.id,
@@ -2780,7 +2832,7 @@ export function registerImplTools(tools, H) {
   const RESOLUTIONS = ["landed_by", "superseded_by", "on_base", "waived"];
   tools.resolve_task = {
     description:
-      "Close a pending or returned task without running a lane: resolution landed_by (by_task, which must be done, delivered it), superseded_by (by_task replaces it), on_base (the step was already on the base, e.g. after an 'empty diff' return) or waived (dropped on purpose). The task becomes 'skipped' with resolution {kind, by_task, reason, at}; a skipped task no longer holds back its ACs' deferred merge checks, so `complete` becomes reachable (for superseded_by, by_task should carry the same ac_refs: the AC's merge check then waits on by_task only if it lists them). At merge a waived task's local checks no longer run, a superseded_by task's run once by_task is done, and on_base / landed_by tasks' keep running. Refuses done/skipped tasks and a task whose lane is running (reset_lane first); a task whose lane is between iterations, attesting or interrupted has that lane retired as 'returned'. A merge-conflict task's held-back branch is marked superseded and never merged.",
+      "Close a pending or returned task without running a lane: resolution landed_by (by_task, which must be done, delivered it), superseded_by (by_task replaces it), on_base (the step was already on the base, e.g. after an 'empty diff' return) or waived (dropped on purpose). The task becomes 'skipped' with resolution {kind, by_task, reason, at}; a task resolved on_base, waived or landed_by no longer holds back its ACs' deferred merge checks, so `complete` becomes reachable. by_task may be resolved itself: everything follows the chain to its end (T-1 superseded_by T-2 superseded_by T-3 -> T-3), and a by_task whose chain comes back to this task is refused. The task at the end stands for this task's work: while it is open, this task's ACs' merge checks stay deferred (waiting on it), tasks that depend on this one wait for it, and its gate findings wait with it; once it is done this task's acceptance checks run at the merge and its findings are carried to the gate under it. At merge a waived task's local checks no longer run (nor those of a task whose chain ends at a waived one), and on_base / landed_by tasks' keep running. Refuses done/skipped tasks and a task whose lane is running (reset_lane first); a task whose lane is between iterations, attesting or interrupted has that lane retired as 'returned'. A merge-conflict task's held-back branch is marked superseded and never merged.",
     schema: {
       type: "object",
       required: ["run_id", "task_id", "resolution", "reason"],
@@ -2807,6 +2859,10 @@ export function registerImplTools(tools, H) {
         if (kind === "landed_by" && by.status !== "done") throw new ToolError(`by_task ${by.id} is ${by.status}; landed_by needs a done task (use superseded_by for one still open)`);
       } else if (params.by_task !== undefined) throw new ToolError(`by_task only applies to landed_by / superseded_by`);
       if (task.status === "done" || task.status === "skipped") throw new ToolError(`${task.id} is already ${task.status}${task.resolution ? ` (${task.resolution.kind})` : ""}`);
+      // by_task may be resolved itself: its chain must not come back to this task (it would deliver nothing, for ever)
+      const end = by ? delivery(s, by) : null;
+      if (end && end.task.id === task.id)
+        throw new ToolError(`${task.id} cannot be ${kind} ${by.id}: ${[...end.via, task.id].join(" -> ")} already resolves to ${task.id}, so this would be a cycle — name the task that really carries the work`);
       const lane = s.lanes.find((l) => l.task_id === task.id && LANE_ACTIVE.has(l.status));
       if (lane?.status === "running") throw new ToolError(`${task.id} has iteration ${lane.current_iter} in flight on ${lane.id} — reset_lane ${lane.id} first (or record it), then resolve_task`);
       if (task.status === "active" && !lane) throw new ToolError(`${task.id} is active with no live lane — impl_status, then reset_lane`);
@@ -2822,6 +2878,7 @@ export function registerImplTools(tools, H) {
         for (const l of s.lanes.filter((x) => x.branch === task.conflict_branch && x.status === "done" && !x.merged)) {
           l.status = "superseded";
           l.superseded_by = `resolve_task ${task.id} ${kind}`;
+          l.superseded_task = task.id; // its work now lands with whatever this task was resolved to (unlanded())
         }
       task.status = "skipped";
       task.resolution = { kind, by_task: by?.id ?? null, reason, at: H.nowIso() };
@@ -2867,7 +2924,12 @@ export function registerImplTools(tools, H) {
     md.push("", "## Unresolved items", "");
     if (!open.length) md.push("none");
     for (const t of open) md.push(`- ${t.id} [${t.status}] ${t.title} — ${t.history.length ? t.history[t.history.length - 1].note : "never attempted"}`);
-    const resolvedRow = (t) => `- ${t.id} ${t.title}: ${t.resolution.kind}${t.resolution.by_task ? ` ${t.resolution.by_task}` : ""}${t.resolution.reason ? ` — ${t.resolution.reason}` : ""}`;
+    // a resolution that points at a task which was resolved in turn: say where the chain ends
+    const chainEnd = (t) => {
+      const end = resolvedTo(s, t);
+      return end && end.task_id !== t.resolution.by_task ? ` (the chain ends at ${end.task_id} [${end.status}])` : "";
+    };
+    const resolvedRow = (t) => `- ${t.id} ${t.title}: ${t.resolution.kind}${t.resolution.by_task ? ` ${t.resolution.by_task}` : ""}${t.resolution.reason ? ` — ${t.resolution.reason}` : ""}${chainEnd(t)}`;
     const byOperator = s.tasks.filter((t) => t.resolution && !t.resolution.auto);
     if (byOperator.length) md.push("", "## Resolved by operator (resolve_task; no lane ran)", "", ...byOperator.map(resolvedRow));
     const autoClosed = s.tasks.filter((t) => t.resolution?.auto);
