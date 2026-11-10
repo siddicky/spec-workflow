@@ -236,6 +236,7 @@ class InProc {
         if (st.status !== "open") throw new ToolError(`run ${st.run_id} is closed`);
       },
       SERVER_VERSION: "inproc",
+      requireMinServerVersion: () => {}, // the version guard is tested against the real server (test-v19.sh)
       git: (repo, args) => {
         const a = args.join(" ");
         if (a.startsWith("rev-parse --show-toplevel")) return repo;
