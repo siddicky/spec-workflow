@@ -1034,21 +1034,81 @@ export function registerImplTools(tools, H) {
   }
   // a blocker the main session can route: an unfinished task, or the open repair of an unmerged one
   const routable = (b) => (!b.unmerged ? b.task_id : b.repair_task && b.repair_status !== "done" ? b.repair_task : null);
-  const blockerText = (bs) => {
+  const blockerText = (s, bs) => {
     const plain = bs.filter((b) => !b.unmerged);
     const out = bs.filter((b) => b.unmerged).map((b) =>
       `${b.task_id} is done but its branch has not merged: ${
         !b.repair_task
-          ? "no repair task (it failed to merge without a conflict: see the wave merge's errors); the next wave merge retries it"
+          ? `no repair task (it failed to merge without a conflict: see the wave merge's errors); every wave merge retries it, and ${mergeOnlyCall(s)} opens a merge-only wave for that`
           : `waits on ${b.repair_task} (${b.repair_status === "done" ? "done, its branch has not merged" : b.repair_status})`
       }`,
     );
     return [...(plain.length ? [`waits on ${plain.map((b) => `${b.task_id} (${b.status})`).join(", ")}`] : []), ...out].join("; ");
   };
 
+  // Branches the wave merge holds back: a merge-conflict task for the branch is still open (its repair lane
+  // carries the branch in).
+  const heldBranches = (s) => new Set(s.tasks.filter((t) => t.conflict_branch && t.status !== "done").map((t) => t.conflict_branch));
+  // Done lane branches the next wave merge takes: not merged and not held back. Once a merge is recorded, what is
+  // left here failed to merge without a conflict (wave-merge errors[], e.g. a missing branch); every later wave
+  // merge retries it, and a merge-only wave (route_wave with candidates []) exists so a retry can always be opened.
+  const mergeable = (s) => {
+    const held = heldBranches(s);
+    return s.lanes.filter((l) => l.status === "done" && !l.merged && !held.has(l.branch));
+  };
+  const mergeOnlyCall = (s) => `route_wave {"run_id":"${s.run_id}","candidates":[]}`;
+  const laneList = (ls) => ls.map((l) => `${l.id} (${l.task_id})`).join(", ");
+  const lastMergeError = (s, l) => {
+    for (const w of [...s.waves].reverse()) {
+      const e = (w.merge?.errors ?? []).find((x) => x.branch === l.branch);
+      if (e) return e.error ?? null;
+    }
+    return null;
+  };
+
+  // A wave with no lanes whose merge retries the branches waiting to merge. It is a normal wave: it counts against
+  // wave_cap and is merged, then gated. A retry that fails again leaves the branch mergeable, so the same call
+  // opens the next one (until wave_cap).
+  function mergeOnlyWave(s) {
+    const retry = mergeable(s);
+    if (!retry.length)
+      throw new ToolError(
+        "candidates is empty, but no done branch is waiting to merge: an empty list opens a merge-only wave, which only retries a branch that failed to merge without a conflict. Route task ids instead (impl_status lists the tasks), or close the run if nothing is left",
+      );
+    const waveN = s.wave + 1;
+    const base = integrationHead(s);
+    s.wave = waveN;
+    s.cycle = waveN;
+    const retrying = retry.map((l) => ({ lane_id: l.id, task_id: l.task_id, branch: l.branch, last_error: lastMergeError(s, l) }));
+    s.waves.push({
+      n: waveN,
+      base_sha: base,
+      task_ids: [],
+      route: { qset: "rules-v1", model: "rules-v1", merge_only: true, retrying: retry.map((l) => l.id), candidates: [], conflicts: [], picked: [] },
+      lanes: [],
+      merge: null,
+      gate: null,
+      started_at: H.nowIso(),
+    });
+    H.pushEvent(s, `wave ${waveN} routed: merge-only, retrying ${laneList(retry)}`);
+    H.saveRun(s);
+    return {
+      routed: true,
+      merge_only: true,
+      wave: waveN,
+      base_sha: base,
+      picked: [],
+      retrying,
+      deferred: [],
+      conflicts: [],
+      reasons: {},
+      note: `merge-only wave ${waveN}: no lanes to run. Call assign_wave_merge now (its merge retries ${laneList(retry)}), launch its command, record_wave_merge, then open_wave_gate and record_wave_gate as for any wave. If a branch fails again, fix the cause from that merge's errors and ${mergeOnlyCall(s)} again`,
+    };
+  }
+
   tools.route_wave = {
     description:
-      "Route the next wave by rules (no model call). Candidates are existing task_ids or {new:{title, plan_step?, ac_refs, rationale, depends_on?}} (persisted as proposed tasks first). Order: repair tasks (merge-conflict, verification) first, then by task id (plan order, then oldest first). Per candidate in that order: not_ready while any depends_on task has not landed on the integration branch (lanes start from its head): landed = skipped, or done with no lane, or done with its lane merged, or done with a merge-conflict task for its branch that is itself done and merged. A done task whose branch conflicted or failed to merge still blocks: its waits_on entry is {task_id, status: done, unmerged: true, repair_task, repair_status} (repair_task = the merge-conflict task to finish first; null when the branch failed without a conflict and the next wave merge retries it); other entries are {task_id, status}. The reason names each blocker. deferred_cap once max_lanes are picked; deferred_conflict when it declares a file path (backticked in its step text) that a picked candidate also declares; else picked. If nothing is ready, no wave is opened: routed:false with a blocked list (task_id, waits_on) and a note naming what to route (unfinished blockers, or the repair tasks of unmerged ones). The previous wave must have its merge and gate recorded. Returns the wave, picked task ids and a reason per candidate.",
+      "Route the next wave by rules (no model call). Candidates are existing task_ids or {new:{title, plan_step?, ac_refs, rationale, depends_on?}} (persisted as proposed tasks first). Order: repair tasks (merge-conflict, verification) first, then by task id (plan order, then oldest first). Per candidate in that order: not_ready while any depends_on task has not landed on the integration branch (lanes start from its head): landed = skipped, or done with no lane, or done with its lane merged, or done with a merge-conflict task for its branch that is itself done and merged. A done task whose branch conflicted or failed to merge still blocks: its waits_on entry is {task_id, status: done, unmerged: true, repair_task, repair_status} (repair_task = the merge-conflict task to finish first; null when the branch failed to merge without a conflict: every wave merge retries it, and candidates [] opens a merge-only wave for that); other entries are {task_id, status}. The reason names each blocker. deferred_cap once max_lanes are picked; deferred_conflict when it declares a file path (backticked in its step text) that a picked candidate also declares; else picked. If nothing is ready, no wave is opened: routed:false with a blocked list (task_id, waits_on) and a note naming what to route (unfinished blockers, or the repair tasks of unmerged ones, or the merge-only call); routed:false means do not merge. candidates [] opens a merge-only wave: allowed only while a done lane branch is waiting to merge (not merged, no open merge-conflict task for it: in practice one that failed to merge without a conflict); it returns routed:true, merge_only:true, picked [], retrying [{lane_id, task_id, branch, last_error}]; then assign_wave_merge (its merge retries those branches), record_wave_merge, open_wave_gate, record_wave_gate as for any wave (it counts against wave_cap). The previous wave must have its merge and gate recorded. Returns routed, merge_only, the wave, picked task ids and a reason per candidate.",
     schema: {
       type: "object",
       required: ["run_id", "candidates"],
@@ -1056,8 +1116,9 @@ export function registerImplTools(tools, H) {
         run_id: { type: "string" },
         candidates: {
           type: "array",
-          minItems: 1,
+          minItems: 0,
           maxItems: MAX_CANDIDATES,
+          description: "task ids and proposals to route; [] opens a merge-only wave that retries the done branches still waiting to merge",
           items: {
             anyOf: [
               { type: "object", required: ["task_id"], properties: { task_id: { type: "string" } } },
@@ -1091,8 +1152,9 @@ export function registerImplTools(tools, H) {
       if (prev && (!prev.merge || !prev.gate))
         throw new ToolError(`wave ${prev.n} is not finished (merge ${prev.merge ? "recorded" : "pending"}, gate ${prev.gate ? "recorded" : "pending"})`);
       if (s.wave >= s.wave_cap) throw new ToolError(`wave cap ${s.wave_cap} reached — close_impl_run outcome=wave_cap`);
-      if (!Array.isArray(params.candidates) || !params.candidates.length || params.candidates.length > MAX_CANDIDATES)
-        throw new ToolError(`candidates must be an array of 1..${MAX_CANDIDATES} entries`);
+      if (!Array.isArray(params.candidates) || params.candidates.length > MAX_CANDIDATES)
+        throw new ToolError(`candidates must be an array of 0..${MAX_CANDIDATES} entries ([] opens a merge-only wave)`);
+      if (!params.candidates.length) return mergeOnlyWave(s);
 
       // validate everything before persisting anything
       const seen = new Set();
@@ -1154,7 +1216,7 @@ export function registerImplTools(tools, H) {
         if (blockers.length) {
           r.outcome = "not_ready";
           r.blockers = blockers;
-          r.reason = blockerText(blockers);
+          r.reason = blockerText(s, blockers);
           continue;
         }
         if (picked.length >= s.max_lanes) {
@@ -1181,6 +1243,7 @@ export function registerImplTools(tools, H) {
         const all = blocked.flatMap((b) => b.waits_on);
         const blockerIds = [...new Set(all.map(routable).filter(Boolean))];
         const merging = [...new Set(all.filter((w) => !routable(w)).map((w) => w.task_id))];
+        const retry = mergeable(s);
         H.pushEvent(s, `route_wave: nothing ready, no wave opened (blocked: ${blocked.map((b) => `${b.task_id} on ${b.waits_on.map((w) => w.task_id).join("+")}`).join(", ")})`);
         H.saveRun(s);
         return {
@@ -1192,7 +1255,12 @@ export function registerImplTools(tools, H) {
           note: [
             "no wave opened: every candidate waits on a dependency whose work is not on the integration branch yet. This is NOT an empty wave (do not assign_wave_merge).",
             ...(blockerIds.length ? [`Propose the blockers as candidates (route_wave with ${blockerIds.join(", ")}) or settle them, then route again.`] : []),
-            ...(merging.length ? [`${merging.join(", ")}: done, but the branch has not merged and no repair task is open; the next wave merge retries it, so route other ready work (or check the last wave merge's errors).`] : []),
+            ...(merging.length
+              ? [
+                  `${merging.join(", ")}: done, but the branch has not merged and no repair task is open (it failed to merge without a conflict: see the last wave merge's errors).`,
+                  ...(retry.length ? [`Fix the cause, then ${mergeOnlyCall(s)} opens a merge-only wave whose merge retries ${laneList(retry)}.`] : []),
+                ]
+              : []),
           ].join(" "),
         };
       }
@@ -1221,6 +1289,7 @@ export function registerImplTools(tools, H) {
       H.saveRun(s);
       return {
         routed: true,
+        merge_only: false,
         wave: waveN,
         base_sha: base,
         picked: wave.task_ids,
@@ -1723,7 +1792,7 @@ export function registerImplTools(tools, H) {
 
   tools.assign_wave_merge = {
     description:
-      "Build the wave-merge command: every done, unmerged, non-superseded lane branch is merged --no-ff into the integration branch in the _merge worktree (a branch with an unresolved conflict task is held back), then Verification, every merge check and the local checks of done tasks run on the merged head. Refuses while any wave lane is not terminal (done/returned/superseded).",
+      "Build the wave-merge command: every done, unmerged, non-superseded lane branch is merged --no-ff into the integration branch in the _merge worktree (a branch with an unresolved conflict task is held back; a branch that failed to merge earlier is retried, which is all a merge-only wave does), then Verification, every merge check and the local checks of done tasks run on the merged head. Refuses while any wave lane is not terminal (done/returned/superseded).",
     schema: { type: "object", required: ["run_id"], properties: { run_id: { type: "string" } } },
     run(params) {
       const s = loadImpl(params.run_id);
@@ -1735,8 +1804,8 @@ export function registerImplTools(tools, H) {
       if (busy.length) throw new ToolError(`wave ${wave.n} lanes still active: ${busy.map((l) => `${l.id}(${l.status})`).join(", ")}`);
       const unassigned = wave.task_ids.filter((id) => !s.lanes.some((l) => l.task_id === id && l.wave === wave.n));
       if (unassigned.length) throw new ToolError(`picked tasks without a lane: ${unassigned.join(", ")} — assign_lane_iteration them first`);
-      const held = new Set(s.tasks.filter((t) => t.conflict_branch && t.status !== "done").map((t) => t.conflict_branch));
-      const lanes = s.lanes.filter((l) => l.status === "done" && !l.merged && !held.has(l.branch)).map((l) => ({ id: l.id, task_id: l.task_id, branch: l.branch }));
+      const held = heldBranches(s);
+      const lanes = mergeable(s).map((l) => ({ id: l.id, task_id: l.task_id, branch: l.branch }));
       const dir = sr(s, "waves", `w${wave.n}`);
       fs.mkdirSync(dir, { recursive: true });
       // An AC's merge check runs only once the steps that deliver it have landed. Before that it is
@@ -2163,12 +2232,20 @@ export function registerImplTools(tools, H) {
       }
     }
     if (out.length) return out;
-    if (!w.merge_assigned) return ["assign_wave_merge"];
+    if (!w.merge_assigned) return [w.route?.merge_only ? "assign_wave_merge (merge-only wave: no lanes to run)" : "assign_wave_merge"];
     if (!w.merge) return ["run the wave-merge command (if not already run), then record_wave_merge"];
     if (!w.gate_cycle) return ["open_wave_gate"];
     if (!w.gate) return ["land carried_findings, run the gate review lanes, gate_status, record_wave_gate"];
-    if (w.merge.all_checks_passed && !(w.merge.deferred_merge_checks ?? []).length && w.gate.status === "OPEN" && !w.merge.conflicts.length) return ["close_impl_run outcome=complete"];
+    const retry = mergeable(s);
+    if (w.merge.all_checks_passed && !(w.merge.deferred_merge_checks ?? []).length && w.gate.status === "OPEN" && !w.merge.conflicts.length && !(w.merge.errors ?? []).length && !retry.length)
+      return ["close_impl_run outcome=complete"];
     if (s.wave >= s.wave_cap) return ["close_impl_run outcome=wave_cap"];
+    // a branch that failed to merge without a conflict has no task to route: name the call that retries it
+    if (retry.length)
+      return [
+        `${mergeOnlyCall(s)} opens a merge-only wave whose merge retries ${laneList(retry)} (failed to merge without a conflict: fix the cause from the last wave merge's errors first); routing ready tasks instead also retries it in their wave merge`,
+        "route_wave with returned/merge/verification/gate tasks and the pending plan tasks (and any new proposals); repair tasks go first, a task waits until its depends_on have landed (done and merged, or skipped)",
+      ];
     return ["route_wave with returned/merge/verification/gate tasks and the pending plan tasks (and any new proposals); repair tasks go first, a task waits until its depends_on have landed (done and merged, or skipped)"];
   }
 
@@ -2206,6 +2283,7 @@ export function registerImplTools(tools, H) {
         waves: s.waves.map((w) => ({
           n: w.n,
           picked: w.task_ids,
+          merge_only: w.route?.merge_only === true,
           lanes: w.lanes,
           merge: w.merge ? { head_sha: w.merge.head_sha, merged: w.merge.merged, conflicts: w.merge.conflicts.length, all_checks_passed: w.merge.all_checks_passed } : null,
           gate: w.gate ? { cycle: w.gate.cycle, status: w.gate.status } : w.gate_cycle ? { cycle: w.gate_cycle, status: "open" } : null,
@@ -2247,7 +2325,7 @@ export function registerImplTools(tools, H) {
     md.push(`- repo: ${s.repo}`, `- integration branch: \`${s.integration_branch}\` @ ${s.final_head ?? s.integration_head ?? s.base_sha}`, `- base: ${s.base_sha}`, `- waves: ${s.wave} of cap ${s.wave_cap}`, "");
     md.push("## Waves", "", "| wave | picked | merged | conflicts | checks | gate |", "|---|---|---|---|---|---|");
     for (const w of s.waves)
-      md.push(`| ${w.n} | ${w.task_ids.join(", ") || "-"} | ${w.merge ? w.merge.merged.join(", ") || "-" : "pending"} | ${w.merge ? w.merge.conflicts.length : "-"} | ${w.merge ? (w.merge.all_checks_passed ? "pass" : "FAIL") : "-"} | ${w.gate ? `c${w.gate.cycle} ${w.gate.status}` : w.gate_cycle ? `c${w.gate_cycle} open` : "-"} |`);
+      md.push(`| ${w.n} | ${w.route?.merge_only ? "(merge-only)" : w.task_ids.join(", ") || "-"} | ${w.merge ? w.merge.merged.join(", ") || "-" : "pending"} | ${w.merge ? w.merge.conflicts.length : "-"} | ${w.merge ? (w.merge.all_checks_passed ? "pass" : "FAIL") : "-"} | ${w.gate ? `c${w.gate.cycle} ${w.gate.status}` : w.gate_cycle ? `c${w.gate_cycle} open` : "-"} |`);
     md.push("", "## Lanes", "", "| lane | task | iterations | status | attest | branch |", "|---|---|---|---|---|---|");
     for (const l of s.lanes) md.push(`| ${l.id} | ${l.task_id} | ${l.iterations} | ${l.status} | ${l.attest?.stance ? `${l.attest.stance} (${l.attest.lane})` : "-"} | \`${l.branch}\` |`);
     md.push("", "## QA receipts", "");

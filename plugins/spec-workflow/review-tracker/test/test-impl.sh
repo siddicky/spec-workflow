@@ -854,9 +854,63 @@ check "…with no open repair, it names the done one still waiting to merge" 'wa
 jq '(.lanes[]|select(.id=="L-1")|.status)="done" | (.tasks[]|select(.id=="T-7")|.conflict_branch)="elsewhere"' $T/rf.snap > $T/rf/.spec-ralph/tracker.json
 OUT=$(rt route_wave "{\"run_id\":\"$RF\",\"candidates\":[{\"task_id\":\"T-2\"}]}")
 check "a done task whose branch is out with no repair task still holds its dependent" 'T-1 is done but its branch has not merged: no repair task' "$(print -r -- "$OUT" | jq -r '.reasons["T-2"]')"
-check "…and the note says the next wave merge retries it" 'the next wave merge retries' "$OUT"
+check "…and the note names the merge-only wave that retries it" "route_wave {\"run_id\":\"$RF\",\"candidates\":[]} opens a merge-only wave whose merge retries L-1 (T-1)" "$(print -r -- "$OUT" | jq -r .note)"
 cp $T/rf.snap $T/rf/.spec-ralph/tracker.json
 rt close_impl_run "{\"run_id\":\"$RF\",\"outcome\":\"aborted\"}" >/dev/null
+
+print "== a prerequisite that failed to merge without a conflict: a merge-only wave retries it =="
+# wave-merge puts such a branch in errors[] (e.g. the branch was missing) and no repair task exists; once every
+# remaining task depends on it, route_wave with candidates [] must still open a wave whose merge retries it
+mres() { # mres <result path> <wave> <head> <merged json> <errors json> [local checks json]
+  jq -n --argjson w $2 --arg h $3 --argjson m "$4" --argjson e "$5" --argjson lc "${6:-[]}" '{wave:$w,base_sha:"b",head_sha:$h,merged:$m,already:[],conflicts:[],errors:$e,verification:[],merge_checks:[],local_checks:$lc,all_checks_passed:([$lc[]|select(.exit!=0)]|length==0)}' > $1
+}
+RM=$(depmk $T/rm routem)
+check "an empty candidate list with no branch awaiting a merge is refused, naming what to do" 'no done branch is waiting to merge' "$(rt route_wave "{\"run_id\":\"$RM\",\"candidates\":[]}")"
+rt route_wave "{\"run_id\":\"$RM\",\"candidates\":[{\"task_id\":\"T-1\"}]}" >/dev/null
+MA=$(rt assign_lane_iteration "{\"run_id\":\"$RM\",\"task_id\":\"T-1\"}"); iterfile $(print -r -- "$MA" | jq -r .out_dir) 1 0 m1 nochecks
+rt record_lane_iteration "{\"run_id\":\"$RM\",\"lane_id\":\"L-1\"}" >/dev/null; doattest $RM L-1 T-1 FIXED >/dev/null
+MB1=$(RTJ $T/rm '.lanes[]|select(.id=="L-1")|.branch')
+MERR="[{\"lane\":\"L-1\",\"branch\":\"$MB1\",\"error\":\"branch does not exist\"}]"
+MM=$(rt assign_wave_merge "{\"run_id\":\"$RM\"}")
+mres $(print -r -- "$MM" | jq -r .result_path) 1 hm1 '[]' "$MERR"
+OUT=$(rt record_wave_merge "{\"run_id\":\"$RM\"}")
+check "setup: the branch failed to merge without a conflict and no repair task was made" "branch does not exist []" "$(print -r -- "$OUT" | jq -r '"\(.errors[0].error) \(.new_tasks|tojson)"')"
+GM=$(rt open_wave_gate "{\"run_id\":\"$RM\"}" | jq -r .gate_run_id); gate_cycle $GM 1; rt record_wave_gate "{\"run_id\":\"$RM\"}" >/dev/null
+OUT=$(rt route_wave "{\"run_id\":\"$RM\",\"candidates\":[{\"task_id\":\"T-2\"}]}")
+check "its dependent is not ready: no wave opens" '"routed": false' "$OUT"
+check "…the reason names the merge-only call" "route_wave {\"run_id\":\"$RM\",\"candidates\":[]}" "$(print -r -- "$OUT" | jq -r '.reasons["T-2"]')"
+check "…and so does the note, naming the lane to retry" "L-1 (T-1)" "$(print -r -- "$OUT" | jq -r .note)"
+check "…the note gives the exact call" "route_wave {\"run_id\":\"$RM\",\"candidates\":[]}" "$(print -r -- "$OUT" | jq -r .note)"
+check "impl_status names the same call as the next action" "route_wave {\"run_id\":\"$RM\",\"candidates\":[]}" "$(rt impl_status "{\"run_id\":\"$RM\"}" | jq -r '.next[0]')"
+checknot "…and does not offer complete" 'outcome=complete' "$(rt impl_status "{\"run_id\":\"$RM\"}" | jq -c .next)"
+check "the recorded merge cannot be re-run (the dead end without a merge-only wave)" 'merge is already recorded' "$(rt assign_wave_merge "{\"run_id\":\"$RM\"}")"
+check "…and complete is refused" 'conflicts or errors' "$(rt close_impl_run "{\"run_id\":\"$RM\",\"outcome\":\"complete\"}")"
+OUT=$(rt route_wave "{\"run_id\":\"$RM\",\"candidates\":[]}")
+check "route_wave with candidates [] opens a merge-only wave" 'true true 2 []' "$(print -r -- "$OUT" | jq -r '"\(.routed) \(.merge_only) \(.wave) \(.picked|tojson)"')"
+check "…listing the branch it retries and its last error" "L-1 T-1 $MB1 branch does not exist" "$(print -r -- "$OUT" | jq -r '.retrying[0]|"\(.lane_id) \(.task_id) \(.branch) \(.last_error)"')"
+check "…its note names the next call" 'assign_wave_merge' "$(print -r -- "$OUT" | jq -r .note)"
+check "…the stored route says merge-only" 'true ["L-1"]' "$(RTJ $T/rm '.waves[1].route|"\(.merge_only) \(.retrying|tojson)"')"
+check "impl_status: the merge-only wave goes straight to assign_wave_merge" 'assign_wave_merge' "$(rt impl_status "{\"run_id\":\"$RM\"}" | jq -r '.next[0]')"
+check "…and marks the wave merge-only" 'true' "$(rt impl_status "{\"run_id\":\"$RM\"}" | jq -r '.waves[1].merge_only')"
+MM=$(rt assign_wave_merge "{\"run_id\":\"$RM\"}")
+check "the merge-only wave's merge retries the branch" "$MB1" "$(jq -c '.lanes' $T/rm/.spec-ralph/waves/w2/merge-manifest.json)"
+mres $(print -r -- "$MM" | jq -r .result_path) 2 hm2 '[]' "$MERR"
+rt record_wave_merge "{\"run_id\":\"$RM\"}" >/dev/null
+rt open_wave_gate "{\"run_id\":\"$RM\"}" >/dev/null; gate_cycle $GM 2; rt record_wave_gate "{\"run_id\":\"$RM\"}" >/dev/null
+check "a retry that fails again still leaves the merge-only call as the next action" "route_wave {\"run_id\":\"$RM\",\"candidates\":[]}" "$(rt impl_status "{\"run_id\":\"$RM\"}" | jq -r '.next[0]')"
+check "…and the dependent still waits" '"routed": false' "$(rt route_wave "{\"run_id\":\"$RM\",\"candidates\":[{\"task_id\":\"T-2\"}]}")"
+check "a second merge-only wave opens" 'true 3' "$(rt route_wave "{\"run_id\":\"$RM\",\"candidates\":[]}" | jq -r '"\(.merge_only) \(.wave)"')"
+MM=$(rt assign_wave_merge "{\"run_id\":\"$RM\"}")
+mres $(print -r -- "$MM" | jq -r .result_path) 3 hm3 "[{\"lane\":\"L-1\",\"branch\":\"$MB1\",\"sha\":\"mm3\"}]" '[]'
+OUT=$(rt record_wave_merge "{\"run_id\":\"$RM\"}")
+check "the cause fixed, the retry merges the branch" 'true' "$(RTJ $T/rm '.lanes[]|select(.id=="L-1")|.merged')"
+rt open_wave_gate "{\"run_id\":\"$RM\"}" >/dev/null; gate_cycle $GM 3; rt record_wave_gate "{\"run_id\":\"$RM\"}" >/dev/null
+checknot "…the merge-only hint is gone" '"candidates":[]' "$(rt impl_status "{\"run_id\":\"$RM\"}" | jq -c .next)"
+check "nothing left to retry: candidates [] is refused again" 'no done branch is waiting to merge' "$(rt route_wave "{\"run_id\":\"$RM\",\"candidates\":[]}")"
+OUT=$(rt route_wave "{\"run_id\":\"$RM\",\"candidates\":[{\"task_id\":\"T-2\"}]}")
+check "the dependent is released and picked" '["T-2"]' "$(print -r -- "$OUT" | jq -c .picked)"
+check "…its reason says T-1 landed" 'ready: T-1 landed' "$(print -r -- "$OUT" | jq -r '.reasons["T-2"]')"
+check "report: the merge-only waves are marked" '| 2 | (merge-only) |' "$(rt close_impl_run "{\"run_id\":\"$RM\",\"outcome\":\"aborted\"}" >/dev/null; cat $T/rm/.spec-ralph/report.md)"
 
 print "== an old-shape tracker (1.9.0: no depends_on, Jev route fields) loads and routes =="
 RO=$(newrun $T/ro oldshape)
