@@ -18,7 +18,6 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import * as jev from "./jev.mjs";
 import { reviewSkeleton, effortError } from "./prompts.mjs";
 import * as integrity from "./jev-integrity.mjs";
 import { globToRe, isTestPath } from "./test-paths.mjs";
@@ -638,13 +637,13 @@ export const stepNames = (stepText, file) => {
 };
 
 // Edits that fail the iteration: a check's own program script modified or deleted, or a file under a
-// protected path changed, unless the step names it (literally, or by Jev's path-intent judgment); and, in a
+// protected path changed, unless the step names it (the literal stepNames match: no model judges intent); and, in a
 // green iteration after a red phase (`red` = {sha, free}), a red test with a line removed or rewritten since the
 // red commit. The red tests were reviewed before any implementation and are frozen: no step text exempts them.
 // Only a dispute does (`free`: the files of a pin whose dispute was upheld, or was raised in this iteration and
 // awaits its ruling). The row carries restore_sha, the commit to restore the file from: the red commit, not the
 // wave base, where the file may not exist at all.
-export function tamperFailures(result, task, protectedPaths, exempt = () => false, red = null) {
+export function tamperFailures(result, task, protectedPaths, red = null) {
   const out = [];
   const seen = new Set();
   if (red?.sha) {
@@ -665,21 +664,21 @@ export function tamperFailures(result, task, protectedPaths, exempt = () => fals
       }
   }
   for (const m of result.check_inputs_modified ?? []) {
-    if (!m.is_program || seen.has(m.path) || stepNames(task.step_text, m.path) || exempt(m.path)) continue;
+    if (!m.is_program || seen.has(m.path) || stepNames(task.step_text, m.path)) continue;
     seen.add(m.path);
     out.push({ ac: m.ac, cmd: m.cmd, exit: "script-modified", path: m.path, reason: `check script ${m.path} was ${m.status === "D" ? "deleted" : "modified"}` });
   }
   const res = (protectedPaths ?? []).map((g) => [g, globToRe(g)]);
   for (const f of result.changed_files ?? []) {
     const hit = res.find(([, re]) => re.test(f.path));
-    if (!hit || seen.has(f.path) || stepNames(task.step_text, f.path) || exempt(f.path)) continue;
+    if (!hit || seen.has(f.path) || stepNames(task.step_text, f.path)) continue;
     seen.add(f.path);
     out.push({ ac: null, cmd: `protected path ${hit[0]}`, exit: "protected-path", path: f.path, reason: `protected file ${f.path} was ${f.status === "A" ? "added" : f.status === "D" ? "deleted" : "modified"}` });
   }
   return out;
 }
 
-// ---------- inputs for the Jev check-strength review ----------
+// ---------- AC texts (for the red prompt and the red review) ----------
 
 // AC texts from the spec beside the plan (<slug>.md next to <slug>.plan.md, or a .claude/specs path
 // the plan mentions): lines like "AC-3: ..." / "- **AC-3** ...".
@@ -708,22 +707,6 @@ const acFallback = (a, tasks) => {
   const titles = a.steps.map((n) => tasks.find((t) => t.plan_step === String(n))?.title).filter(Boolean);
   return `${a.ac}, delivered by plan step${a.steps.length > 1 ? "s" : ""} ${a.steps.join(", ")}${titles.length ? `: ${titles.join("; ")}` : ""}`;
 };
-
-// The test file a check runs, when it names one (pytest node ids keep their path), clipped.
-export function testBodyFor(cmd, repo, testGlobs = []) {
-  for (const tok of String(cmd).replace(/^!\s*/, "").split(/\s+/)) {
-    const p = tok.replace(/^["']|["']$/g, "").split("::")[0].replace(/^\.\//, "");
-    if (!p || p.startsWith("-") || !isTestPath(p, testGlobs)) continue;
-    try {
-      const f = path.join(repo, p);
-      if (fs.statSync(f).isFile()) {
-        const t = fs.readFileSync(f, "utf8");
-        return t.length > 4000 ? `${t.slice(0, 4000)}\n[... clipped]` : t;
-      }
-    } catch {}
-  }
-  return null;
-}
 
 // ---------- lane QA harness ----------
 // Lanes run headless with a full shell. Beyond what the repo's own tooling gives them, each lane gets:
@@ -990,7 +973,7 @@ export function registerImplTools(tools, H) {
 
   tools.create_impl_run = {
     description:
-      "Start (or resume) a spec-ralph implementation run from an APPROVED /spec-ralplan plan. Refuses — creating nothing — when the plan status is not 'APPROVED by user', tracked files in the repo are dirty, an AC has no runnable check, or a closed run left worktrees behind. Parses top-level Steps into tasks (local checks = ACs delivered by one step; others are merge checks). Optional plan sections: '## Pins' (bullets `P-<AC number>.<n> <one observable behaviour>`, or `AC-n: no test: refactor|absence|docs — reason`): the pins of an AC that one step delivers go to that step's task, which then starts with a red phase (tests first, reviewed, then frozen); the pins of an AC several steps deliver stay on the AC for the wave gate; lint warnings for an AC whose check runs tests and has neither, a pin naming no AC, a duplicate id; a plan without the section builds as before with one warning ('no pins: tasks run without a red phase'). '## Test runner': one backticked command containing {files} (e.g. `npx vitest run {files}`). '## Test paths', '## Protected paths': backticked globs. Snapshots remote refs, creates the integration branch spec-ralph/<slug>-<run8>/integration. An open run for the same repo+plan+sha256 returns resumed:true; a different plan hash is refused. State lives in <repo>/.spec-ralph/ (tracker.json, report.md, worktrees/); the run's lane, wave and gate output lives in <repo>/.spec-ralph/<run8>/ (output_dir), so runs on one repo never share it.",
+      "Start (or resume) a spec-ralph implementation run from an APPROVED /spec-ralplan plan. Makes no model call (the plan's checks are linted by code only). Refuses — creating nothing — when the plan status is not 'APPROVED by user', tracked files in the repo are dirty, an AC has no runnable check, or a closed run left worktrees behind. Parses top-level Steps into tasks (local checks = ACs delivered by one step; others are merge checks). Optional plan sections: '## Pins' (bullets `P-<AC number>.<n> <one observable behaviour>`, or `AC-n: no test: refactor|absence|docs — reason`): the pins of an AC that one step delivers go to that step's task, which then starts with a red phase (tests first, reviewed, then frozen); the pins of an AC several steps deliver stay on the AC for the wave gate; lint warnings for an AC whose check runs tests and has neither, a pin naming no AC, a duplicate id; a plan without the section builds as before with one warning ('no pins: tasks run without a red phase'). '## Test runner': one backticked command containing {files} (e.g. `npx vitest run {files}`). '## Test paths', '## Protected paths': backticked globs. Snapshots remote refs, creates the integration branch spec-ralph/<slug>-<run8>/integration. An open run for the same repo+plan+sha256 returns resumed:true; a different plan hash is refused. State lives in <repo>/.spec-ralph/ (tracker.json, report.md, worktrees/); the run's lane, wave and gate output lives in <repo>/.spec-ralph/<run8>/ (output_dir), so runs on one repo never share it.",
     schema: {
       type: "object",
       required: ["plan_path", "repo", "path_env"],
@@ -1030,7 +1013,6 @@ export function registerImplTools(tools, H) {
             },
           },
         },
-        jev: { type: "boolean", description: "false = skip the Jev check-strength review of the AC checks (only after a Jev failure the user chose to skip; the report says so)" },
         qa_mcp_servers: {
           type: "object",
           description: "MCP servers every lane gets (lanes run with --strict-mcp-config, so nothing else loads — notably not this tracker). Default: a headless, isolated Playwright per lane. Entries merge over the default; a null value drops a server. ${QA_DIR} and ${PORT} in args/env are filled per lane.",
@@ -1146,21 +1128,6 @@ export function registerImplTools(tools, H) {
       // the AC's own words from the spec beside the plan, kept for the red prompt and the red review
       const acTexts = specAcTexts(planPath, planText);
       for (const a of parsed.acs) if (acTexts[a.ac]) a.text = acTexts[a.ac];
-      // Jev check-strength review: does each AC's check fail when the AC's behaviour is missing?
-      let checkStrength = [];
-      let checkStrengthSkipped = null;
-      if (params.jev === false) checkStrengthSkipped = "jev=false passed by the orchestrator";
-      else {
-        const rows = parsed.acs.filter((a) => a.check);
-        const res = await jev.pool(rows, 6, (a) =>
-          integrity.scoreCheckStrength({ ac_text: acTexts[a.ac] ?? acFallback(a, parsed.tasks), check_cmd: a.check.cmd, test_body: testBodyFor(a.check.cmd, repo, parsed.testPaths) }),
-        );
-        const bad = res.find((x) => !x.ok);
-        if (bad) throw new ToolError(`Jev check-strength review failed: ${bad.error.message} — retry create_impl_run, or pass jev:false to start without it (the report says so)`);
-        checkStrength = rows.map((a, i) => ({ ac: a.ac, cmd: a.check.cmd, pins_behaviour: res[i].value.pins_behaviour, ac_observable: res[i].value.ac_observable }));
-        rows.forEach((a, i) => warnings.push(...integrity.checkStrengthWarnings(res[i].value, integrity.INTEGRITY_POLICY).map((w) => `${a.ac}: ${w}`)));
-      }
-
       const slug =
         path
           .basename(planPath)
@@ -1228,8 +1195,6 @@ export function registerImplTools(tools, H) {
           attester_effort: attesterEffort ?? null,
           executor_model: executorModel ?? null,
           executor_effort: executorEffort ?? null,
-          check_strength: checkStrength,
-          check_strength_skipped: checkStrengthSkipped,
           protected_paths: parsed.protectedPaths,
           test_paths: parsed.testPaths,
           test_runner: parsed.testRunner,
@@ -1848,12 +1813,11 @@ export function registerImplTools(tools, H) {
           );
       }
       const flags = lane.facts?.iter === lastResult.iter ? lane.facts.integrity_flags : null;
-      if (flags && (flags.likely_weakened?.length || flags.test_disabled?.length || flags.mirror_test?.length)) {
+      if (flags && (flags.likely_weakened?.length || flags.test_disabled?.length)) {
         out.push("");
         out.push(`## Test-integrity review of iteration ${lastResult.iter}`);
         for (const f of flags.likely_weakened ?? []) out.push(`- ${f.file}: an assertion looks weakened or removed (${f.why}). Restore it unless the step asks for the change.`);
         for (const f of flags.test_disabled ?? []) out.push(`- ${f.file}: a test looks skipped or disabled (${f.why}). Re-enable it and fix the code.`);
-        for (const f of flags.mirror_test ?? []) out.push(`- ${f.file}: a test looks like it copies its expected value from the implementation or only restates the change (${f.why}). Assert behaviour from the plan or spec.`);
       }
     }
     if (lane.attest?.stance && lane.attest.stance !== "FIXED") {
@@ -2028,47 +1992,32 @@ export function registerImplTools(tools, H) {
   };
 
   // ---------- Jev test-integrity pass (System One judgments; decisions stay in code) ----------
-  const CLIP = 6000;
-  const clip = (t) => (t.length > CLIP ? `${t.slice(0, CLIP)}\n[... clipped]` : t);
+  // The one model-backed judgment left in a build: for each changed hunk of an existing test (and of a red test
+  // against its red commit), was an assertion weakened or a test switched off. Annotation only: the flags go to
+  // the attester, who answers each. The check-strength review at create, the mirror-test questions and the
+  // path-intent exemption were removed (run data: they cost calls and decided nothing).
   async function integrityPass(s, lane, task, r) {
     const wave = s.waves.find((w) => w.n === lane.wave);
     const base = r.diff_base ?? wave?.base_sha;
     const t = r.test_files_changed ?? { modified: [], deleted: [], added: [] };
-    const candidates = tamperFailures(r, task, s.protected_paths, (p) => (lane.path_intent_ok ?? []).includes(p));
-    const touched = [...t.modified, ...t.deleted, ...t.added];
+    // added files have no old expectation to weaken (scoreTestEdits skips them), so only edits and deletions count
+    const touched = [...t.modified, ...t.deleted];
     // Red tests have a "before" version of their own: the red commit. Against the wave base they are new files,
     // which the test-edit review skips (nothing to weaken); against the red commit a rewritten assertion or a
     // switched-off test shows as an edit, so those hunks are judged too. Only what lane-iter reported as changed.
     const redSha = lanePhase(lane) === "green" ? lane.red?.sha : null;
     const redChanged = redSha && Array.isArray(r.red_tests_changed) ? r.red_tests_changed.map((c) => c.path).filter((x) => typeof x === "string") : [];
-    if (!base || (!touched.length && !candidates.length && !redChanged.length)) return {};
-    const ask = async (what, fn) => {
-      try {
-        return await fn();
-      } catch (err) {
-        throw new ToolError(`Jev ${what} failed: ${err.message} — retry record_lane_iteration, or pass jev:false with jev_skip_reason to record without the test-integrity pass (the report lists the iteration and the reason)`);
-      }
-    };
-    const out = { path_intent_ok: [], path_intent: [] };
-    for (const c of candidates) {
-      const pi = await ask("path intent", () => integrity.scorePathIntent({ step_text: task.step_text ?? task.title, path: c.path }));
-      out.path_intent.push({ path: c.path, step_requests_edit: pi.step_requests_edit });
-      out.model ??= pi.model;
-      if (integrity.pathIntentExempt(pi, integrity.INTEGRITY_POLICY)) out.path_intent_ok.push(c.path);
+    if (!base || (!touched.length && !redChanged.length)) return {};
+    const diff = touched.length ? (git(s.repo, ["diff", "-U5", "--no-renames", `${base}..${r.head_sha}`, "--", ...touched], { allowFail: true }) ?? "") : "";
+    const redDiff = redChanged.length ? (git(s.repo, ["diff", "-U5", "--no-renames", `${redSha}..${r.head_sha}`, "--", ...redChanged], { allowFail: true }) ?? "") : "";
+    const hunks = [...integrity.extractTestHunks(diff), ...integrity.extractTestHunks(redDiff)];
+    let edits;
+    try {
+      edits = await integrity.scoreTestEdits({ hunks, step_text: task.step_text ?? task.title, spec_excerpt: task.step_text ?? null });
+    } catch (err) {
+      throw new ToolError(`Jev test-edit review failed: ${err.message} — retry record_lane_iteration, or pass jev:false with jev_skip_reason to record without the test-integrity pass (the report lists the iteration and the reason)`);
     }
-    if (touched.length || redChanged.length) {
-      const diff = touched.length ? (git(s.repo, ["diff", "-U5", "--no-renames", `${base}..${r.head_sha}`, "--", ...touched], { allowFail: true }) ?? "") : "";
-      const redDiff = redChanged.length ? (git(s.repo, ["diff", "-U5", "--no-renames", `${redSha}..${r.head_sha}`, "--", ...redChanged], { allowFail: true }) ?? "") : "";
-      const hunks = [...integrity.extractTestHunks(diff), ...integrity.extractTestHunks(redDiff)];
-      out.edits = await ask("test-edit review", () => integrity.scoreTestEdits({ hunks, step_text: task.step_text ?? task.title, spec_excerpt: task.step_text ?? null }));
-      const implFiles = (r.changed_files ?? []).map((f) => f.path).filter((p) => !touched.includes(p));
-      const implDiff = implFiles.length ? clip(git(s.repo, ["diff", "-U3", "--no-renames", `${base}..${r.head_sha}`, "--", ...implFiles], { allowFail: true }) ?? "") : "";
-      const tests = t.added.map((file) => ({ file, body: clip(git(s.repo, ["show", `${r.head_sha}:${file}`], { allowFail: true }) ?? ""), impl_hunk: implDiff })).filter((x) => x.body);
-      out.mirrors = await ask("mirror-test review", () => integrity.scoreMirrors({ tests, step_text: task.step_text ?? task.title, spec_excerpt: task.step_text ?? null }));
-      out.model = out.edits.model ?? out.mirrors.model ?? out.model;
-      out.flags = integrity.integrityFlags(out.edits, out.mirrors, integrity.INTEGRITY_POLICY);
-    }
-    return out;
+    return { edits, model: edits.model, flags: integrity.integrityFlags(edits, integrity.INTEGRITY_POLICY) };
   }
 
   // Why a red iteration's result is not a valid red, as [{rule, reason, fix}] ([] = valid). These are the red
@@ -2120,14 +2069,14 @@ export function registerImplTools(tools, H) {
 
   tools.record_lane_iteration = {
     description:
-      "Record a finished iteration from <out_dir>/result.json. A RED iteration (lane phase 'red': a task with pins writes its tests first) is judged by the red rules, all checked by code: the run was a red run, the executor changed something, only test paths changed (the shared test-path matcher plus the plan's '## Test paths'), every pin id is in a test file the lane added or changed (pins_found), at least one check ran and every check is a valid red (red_valid: a non-zero exit on a failing test; a check that passes, times out, exits 126/127 or could not run — no test files found, zero tests collected, missing script, runner not found — is not red), and no check script or protected file changed. Valid -> the red record (sha, test_files, pins_found, checks) is stored and the lane is 'attesting' for its red review (assign_lane_attest). Not valid -> result red_ok false with failing[] {rule, reason, fix}; below red_iter_cap the lane is 'checking' and the next red prompt carries the reasons; at red_iter_cap lane and task are 'returned' (no last_branch: routing the task again starts a fresh red phase). A red iteration adds to red_iterations only, never to iterations. A GREEN iteration: failing checks and tamper stops (a check script or protected file changed; after a red phase also a red test with a line removed or rewritten since the red commit: the red tests are frozen, the step text exempts nothing, and the next prompt says to restore the file from the red commit) fail the iteration. The one way to question a red test is a dispute: the executor ends its final message with `RED-DISPUTE <pin>: <reason>` (lane-iter extracts it). A dispute on a pin not ruled on yet, raised in an iteration that failed or that changed that pin's red test file, sends the lane to 'attesting' for a dispute review whatever the checks say (result disputes [{pin, reason, files, changed}], next names assign_lane_attest), and the changed file is not counted as tamper until the ruling; a dispute on an untouched, passing test is only kept for the final attester; one on a pin already ruled on is ignored (disputes_ignored). Otherwise: test-integrity flags (Jev) never do: they are annotations the attester must answer. Every check passed -> lane 'attesting' (even at the cap), except an empty diff: the iteration committed nothing and the lane's whole diff against the wave base is empty, so there is nothing to attest -> lane and task 'returned' with the reason (the step may already be on base: resolve_task on_base if so, or re-plan); a conflict-resolution lane is exempt. An empty diff with a FAILING check is not that case: the lane iterates again and its next prompt says the last iteration changed nothing; two empty-diff iterations in a row return the task to routing ('the executor produced no change twice'). A check generated from a baselined Verification command (delta_of) counts as passed when it fails with no failure line beyond the baseline's. Otherwise below lane_iter_cap -> 'checking' (assign the next iteration), at the cap -> lane 'returned' and its task back to routing. Refuses a stale result (iteration mismatch) or a missing one.",
+      "Record a finished iteration from <out_dir>/result.json. A RED iteration (lane phase 'red': a task with pins writes its tests first) is judged by the red rules, all checked by code: the run was a red run, the executor changed something, only test paths changed (the shared test-path matcher plus the plan's '## Test paths'), every pin id is in a test file the lane added or changed (pins_found), at least one check ran and every check is a valid red (red_valid: a non-zero exit on a failing test; a check that passes, times out, exits 126/127 or could not run — no test files found, zero tests collected, missing script, runner not found — is not red), and no check script or protected file changed. Valid -> the red record (sha, test_files, pins_found, checks) is stored and the lane is 'attesting' for its red review (assign_lane_attest). Not valid -> result red_ok false with failing[] {rule, reason, fix}; below red_iter_cap the lane is 'checking' and the next red prompt carries the reasons; at red_iter_cap lane and task are 'returned' (no last_branch: routing the task again starts a fresh red phase). A red iteration adds to red_iterations only, never to iterations. A GREEN iteration: failing checks and tamper stops (a check script or protected file changed; after a red phase also a red test with a line removed or rewritten since the red commit: the red tests are frozen, the step text exempts nothing, and the next prompt says to restore the file from the red commit) fail the iteration. The one way to question a red test is a dispute: the executor ends its final message with `RED-DISPUTE <pin>: <reason>` (lane-iter extracts it). A dispute on a pin not ruled on yet, raised in an iteration that failed or that changed that pin's red test file, sends the lane to 'attesting' for a dispute review whatever the checks say (result disputes [{pin, reason, files, changed}], next names assign_lane_attest), and the changed file is not counted as tamper until the ruling; a dispute on an untouched, passing test is only kept for the final attester; one on a pin already ruled on is ignored (disputes_ignored). Otherwise: test-integrity flags never do: Jev judges only whether an edit to an existing test (or to a red test, against its red commit) weakened an assertion or switched a test off, and the flags are annotations the attester must answer. A check script or protected file is exempt from the tamper stop only when the step text names it literally. Every check passed -> lane 'attesting' (even at the cap), except an empty diff: the iteration committed nothing and the lane's whole diff against the wave base is empty, so there is nothing to attest -> lane and task 'returned' with the reason (the step may already be on base: resolve_task on_base if so, or re-plan); a conflict-resolution lane is exempt. An empty diff with a FAILING check is not that case: the lane iterates again and its next prompt says the last iteration changed nothing; two empty-diff iterations in a row return the task to routing ('the executor produced no change twice'). A check generated from a baselined Verification command (delta_of) counts as passed when it fails with no failure line beyond the baseline's. Otherwise below lane_iter_cap -> 'checking' (assign the next iteration), at the cap -> lane 'returned' and its task back to routing. Refuses a stale result (iteration mismatch) or a missing one.",
     schema: {
       type: "object",
       required: ["run_id", "lane_id"],
       properties: {
         run_id: { type: "string" },
         lane_id: { type: "string" },
-        jev: { type: "boolean", description: "false = record without the Jev test-integrity pass (only after a Jev failure the user chose to skip); needs jev_skip_reason" },
+        jev: { type: "boolean", description: "false = record without the Jev test-integrity pass, the build's only model-backed judgment (only after a Jev failure the user chose to skip); needs jev_skip_reason" },
         jev_skip_reason: { type: "string", description: "required with jev:false: why the pass was skipped (e.g. the Jev error); kept in the lane history and listed in the report" },
       },
     },
@@ -2176,7 +2125,6 @@ export function registerImplTools(tools, H) {
         test_files_changed: r.test_files_changed ?? { modified: [], deleted: [], added: [] },
         changed_files: (r.changed_files ?? []).length,
       };
-      lane.path_intent_ok = [...new Set([...(lane.path_intent_ok ?? []), ...(jevPass.path_intent_ok ?? [])])];
       // Green after red: the red tests are frozen, and a dispute is the only way to question one. A dispute the
       // executor raised in this iteration (RED-DISPUTE <pin>) for a pin not ruled on yet keeps that pin's test
       // files out of the tamper rule until the attester has ruled; an upheld one released them for good.
@@ -2184,13 +2132,7 @@ export function registerImplTools(tools, H) {
       const redFiles = (pin) => red?.pins_found?.[pin] ?? [];
       const raised = red && Array.isArray(r.disputes) ? r.disputes.filter((d) => d && typeof d.pin === "string") : [];
       const freshDisputes = raised.filter((d) => redFiles(d.pin).length && !(red.disputes ?? []).some((x) => x.pin === d.pin));
-      const tamper = tamperFailures(
-        r,
-        task,
-        s.protected_paths,
-        (p) => lane.path_intent_ok.includes(p),
-        red ? { sha: red.sha, free: [...(red.released ?? []), ...freshDisputes.flatMap((d) => redFiles(d.pin))] } : null,
-      );
+      const tamper = tamperFailures(r, task, s.protected_paths, red ? { sha: red.sha, free: [...(red.released ?? []), ...freshDisputes.flatMap((d) => redFiles(d.pin))] } : null);
       lane.facts.tamper = tamper;
       if (red) {
         lane.facts.red_tests_changed = Array.isArray(r.red_tests_changed) ? r.red_tests_changed.map((c) => ({ path: c.path, status: c.status, removed_count: c.removed_count ?? null })) : null;
@@ -2199,7 +2141,7 @@ export function registerImplTools(tools, H) {
       if (jevPass.skipped) lane.facts.jev_skipped = jevPass.skipped;
       if (jevPass.flags) {
         lane.facts.integrity_flags = jevPass.flags;
-        lane.facts.jev = { qset: integrity.TEST_QSET, model: jevPass.model, edits: jevPass.edits, mirrors: jevPass.mirrors, path_intent: jevPass.path_intent };
+        lane.facts.jev = { qset: integrity.TEST_QSET, model: jevPass.model, edits: jevPass.edits };
       }
       if (phase === "red") {
         // Red iteration: valid -> the red record is written and the lane waits for its red review; not valid ->
@@ -2411,7 +2353,6 @@ export function registerImplTools(tools, H) {
     const fl = f.integrity_flags;
     if (fl) {
       // likely_weakened / test_disabled are listed with ids under "Test-integrity flags" for a FLAG answer each
-      for (const x of fl.mirror_test ?? []) out.push(`- Jev: likely mirror or restating test in \`${x.file}\` (${x.why})`);
       for (const x of fl.unclear ?? []) out.push(`- Jev: unclear, look closely at \`${x.file}\` (${x.why})`);
     }
     out.push("");
@@ -3836,7 +3777,7 @@ export function registerImplTools(tools, H) {
     if (testEdits.length) md.push("", "## Existing tests changed by lanes", "", ...testEdits);
     // Every iteration's flags, not just the last: with hard fail on, a weakening caught and undone
     // in iteration 1 would otherwise vanish from the report.
-    const FLAG_LABELS = [["likely_weakened", "likely weakened"], ["test_disabled", "likely disabled"], ["mirror_test", "likely mirror test"], ["unclear", "unclear"]];
+    const FLAG_LABELS = [["likely_weakened", "likely weakened"], ["test_disabled", "likely disabled"], ["unclear", "unclear"]];
     const flagged = s.lanes.flatMap((l) => {
       const its = (l.history ?? []).filter((h) => h.integrity_flags);
       const rows = its.length ? its.map((h) => [h.iter, h.integrity_flags]) : l.facts?.integrity_flags ? [[l.facts.iter, l.facts.integrity_flags]] : [];
@@ -3854,7 +3795,6 @@ export function registerImplTools(tools, H) {
       (l.history ?? []).filter((h) => h.attest && h.unanswered_flags?.length).map((h) => `- ${l.id} (${l.task_id}) attestation ${h.attest} by ${h.by} on ${String(h.snapshot).slice(0, 10)}: flag(s) left unanswered: ${(h.flags ?? []).filter((f) => !f.answer).map((f) => `${f.id} ${f.file}`).join(", ") || h.unanswered_flags.join(", ")}`),
     );
     if (skipped.length || unansweredFlags.length) md.push("", "## Recorded without the test-integrity pass", "", ...skipped, ...unansweredFlags);
-    if (s.check_strength_skipped) md.push("", "## Plan check-strength review skipped", "", `- ${s.check_strength_skipped}`);
     const pre = s.waves.flatMap((w) => (w.merge?.preexisting ?? []).map((p) => `- wave ${w.n}: \`${p.cmd}\` fails with no failure line beyond the ${p.baseline_count ?? "?"} it had on the base`));
     if (pre.length) md.push("", "## Pre-existing failures (also failing on the base, not counted)", "", ...pre);
     const reg = s.merge_checks.filter((c) => c.regression_for);

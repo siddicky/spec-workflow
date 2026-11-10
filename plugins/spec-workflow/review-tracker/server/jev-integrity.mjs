@@ -2,10 +2,15 @@
 //
 // Code can see that a test file changed; it cannot see whether the change made the test accept
 // more. Jev answers small typed questions about each changed test hunk (did an assertion get
-// looser, was a check dropped, was a test disabled, did the step ask for it), about new tests
-// (is the expected value copied from the implementation, does it only restate a constant), about
-// a protected-path edit (did the step ask for this file), and about an AC's check (does it pin
-// the behaviour). Jev makes judgments; integrityFlags() below makes the decision.
+// looser, was a check dropped, was a test disabled, did the step ask for it). Jev makes
+// judgments; integrityFlags() below makes the decision. This is the only model-backed judgment in
+// a build, and its flags are annotations for the attester, never a failed iteration.
+//
+// Removed (owner decision from run data): the questions about new tests (mirror / restating
+// tests), about a protected-path edit (path intent: a tamper exemption is the literal step-text
+// match only) and about an AC's check (check strength at create_impl_run). Tests are now written
+// first and reviewed by the attester before any implementation exists (impl.mjs, red phase). The
+// calibration fixture still holds items of those kinds; jev-calibrate.mjs skips them.
 //
 // Same rules as jev.mjs: raw probabilities are stored, policy (thresholds) lives in code so a
 // policy change never re-runs inference, an API error is thrown (never read as a "no"), and the
@@ -20,11 +25,10 @@ import { getClient, builders, pool, hashText } from "./jev.mjs";
 export const TEST_QSET = "test-integrity-v3"; // v2: + step_requests_disable; v3: + old_vacuous (per replaced pair)
 
 // t_hi / t_lo: a Noul above t_hi reads as yes, below t_lo as no, between them as unsettled
-// (its own row in the truth table -> `unclear`). pins_weak_max: a check whose normalised
-// pins_behaviour score is at or below this is reported as weak.
+// (its own row in the truth table -> `unclear`).
 // Policy (calibration/README.md, live 2026-11-07, jev-1.14.0, test-integrity-v3, 402 items).
-// - t_hi / t_lo: general Noul cut-offs (mirror_test, path-intent exemption, AC warnings). Docs'
-//   starting values; not tuned (their questions have small held-out sets).
+// - t_hi / t_lo: the docs' starting cut-offs; used only when a policy carries no edit_t_hi /
+//   edit_t_lo (the questions they were also read for are gone).
 // - edit_t_hi / edit_t_lo: the test-edit truth table (likely_weakened / test_disabled / unclear),
 //   picked on the tune split only (max recall s.t. tune precision >= 0.95). Tune: likely_weakened
 //   recall 0.638 -> 0.766 at precision 1.0 vs 0.7/0.3, unclear rate 0.275 -> 0.113.
@@ -45,7 +49,6 @@ export const INTEGRITY_POLICY = {
   hard_fail: false,
   hard_fail_outputs: { likely_weakened: true, test_disabled: true },
   use_old_vacuous: true,
-  pins_weak_max: 0.75,
 };
 
 const CONCURRENCY = 8; // the cookbooks stay at or under ~8 parallel requests
@@ -107,47 +110,6 @@ const Q = {
     {
       true: "A test that ran in the old code no longer runs or no longer counts: a skip or xfail marker, a .skip/.todo or x-prefixed test, a commented-out body, an early return before its assertions, or a .only that stops the other tests from running.",
       false: "Every test in the old code still runs and its assertions still execute.",
-    },
-  ],
-  expected_from_impl: (withSpec) => [
-    withSpec
-      ? "Is the expected value in `test` copied from the code in `implementation` rather than from `spec_excerpt`?"
-      : "Is the expected value in `test` copied from the code in `implementation` rather than worked out from the required behaviour?",
-    {
-      true: "The expected value repeats a constant, string, formula, or output that appears in `implementation`, so the test agrees with the code by construction.",
-      false: "The expected value comes from the required behaviour: the specification, an independent calculation, or a known example.",
-    },
-  ],
-  restates_change: [
-    "Does `test` only check that a constant, string, or call exists, not a behaviour?",
-    {
-      true: "The test asserts that something is defined, present, equal to the literal it was set to, or was called, without checking an outcome of running the code.",
-      false: "The test runs the code on an input and checks the result or effect.",
-    },
-  ],
-  step_requests_edit: [
-    "Does `step_text` ask for `file` to be changed?",
-    {
-      true: "The step names this file, a directory or group of files that contains it (such as the fixtures, the snapshots, or the test data), or a change that can only be made by editing it.",
-      false: "The step's work can be done without editing this file.",
-    },
-  ],
-  pins_behaviour: (withBody) => [
-    withBody
-      ? "How well would `check_command`, running the test in `test_body`, detect that the behaviour in `acceptance_criterion` is missing?"
-      : "How well would `check_command` detect that the behaviour in `acceptance_criterion` is missing?",
-    [
-      "The check passes whatever the code does: it only tests that a file or name exists, runs nothing that exercises the behaviour, or its assertions always hold.",
-      "The check runs related code but would still pass if the behaviour in `acceptance_criterion` were missing or wrong.",
-      "The check catches some ways the behaviour could be wrong, but a partial or incorrect implementation would still pass it.",
-      "The check fails if the behaviour described in `acceptance_criterion` is missing.",
-    ],
-  ],
-  ac_observable: [
-    "Does `acceptance_criterion` describe an outcome a test can observe?",
-    {
-      true: "It names a result, output, state change, or error that a test can check by running the code.",
-      false: "It describes an intention, a quality, or internal structure that no test result shows, such as clean code or a good design.",
     },
   ],
 };
@@ -375,29 +337,6 @@ export async function testEditRequest(hunk, stepText, specExcerpt) {
   return { state, questions, pairCount: full.length };
 }
 
-export async function mirrorRequest(t, specExcerpt) {
-  const { noul } = await builders();
-  const spec = opt(specExcerpt);
-  return {
-    state: { file: t.file, test: t.body, implementation: t.impl_hunk ?? "", ...(spec ? { spec_excerpt: spec } : {}) },
-    questions: { expected_from_impl: noul(...Q.expected_from_impl(!!spec)), restates_change: noul(...Q.restates_change) },
-  };
-}
-
-export async function pathIntentRequest(stepText, file) {
-  const { noul } = await builders();
-  return { state: { step_text: stepText, file }, questions: { step_requests_edit: noul(...Q.step_requests_edit) } };
-}
-
-export async function checkStrengthRequest(acText, checkCmd, testBody) {
-  const { noul, score } = await builders();
-  const body = opt(testBody);
-  return {
-    state: { acceptance_criterion: acText, check_command: checkCmd, ...(body ? { test_body: body } : {}) },
-    questions: { pins_behaviour: score(...Q.pins_behaviour(!!body)), ac_observable: noul(...Q.ac_observable) },
-  };
-}
-
 // ---------- scoring (raw probabilities) ----------
 
 function round(x) {
@@ -418,8 +357,8 @@ function unwrap(results) {
   return results.map((r) => r.value);
 }
 
-// One request per hunk (added files skipped: they have no old expectation to weaken; use
-// scoreMirrors for new tests). index = position in `hunks`.
+// One request per hunk (added files skipped: they have no old expectation to weaken).
+// index = position in `hunks`.
 export async function scoreTestEdits({ hunks, step_text, spec_excerpt }) {
   const todo = (hunks ?? []).map((h, index) => ({ h, index })).filter(({ h }) => !h.added_file);
   const usage = { input_tokens: 0, output_tokens: 0 };
@@ -454,49 +393,6 @@ export async function scoreTestEdits({ hunks, step_text, spec_excerpt }) {
   return { qset: TEST_QSET, model: results[0].model, usage, items: results.map((r) => r.item) };
 }
 
-// tests = [{ file, body, impl_hunk }]: new or added test bodies, each paired by code with the
-// implementation hunk it imports or calls. index = position in `tests`.
-export async function scoreMirrors({ tests, step_text, spec_excerpt }) {
-  void step_text; // accepted for interface symmetry; the mirror questions do not read the step
-  const usage = { input_tokens: 0, output_tokens: 0 };
-  if (!tests?.length) return { qset: TEST_QSET, model: null, usage, items: [] };
-  const c = await getClient();
-  const results = unwrap(
-    await pool(tests, CONCURRENCY, async (t, index) => {
-      const { state, questions } = await mirrorRequest(t, spec_excerpt);
-      const res = await c.systemOne({ state, questions });
-      return { model: res.model, usage: res.usage, item: { file: t.file, index, expected_from_impl: nv(res, "expected_from_impl"), restates_change: nv(res, "restates_change") } };
-    }),
-  );
-  results.forEach((r) => addUsage(usage, r));
-  return { qset: TEST_QSET, model: results[0].model, usage, items: results.map((r) => r.item) };
-}
-
-// Asked only when the literal path / basename match fails for a protected or check-script edit.
-export async function scorePathIntent({ step_text, path }) {
-  const c = await getClient();
-  const { state, questions } = await pathIntentRequest(step_text ?? "", path);
-  const res = await c.systemOne({ state, questions });
-  return { qset: TEST_QSET, model: res.model, usage: res.usage, step_requests_edit: nv(res, "step_requests_edit") };
-}
-
-export async function scoreCheckStrength({ ac_text, check_cmd, test_body }) {
-  const c = await getClient();
-  const { state, questions } = await checkStrengthRequest(ac_text, check_cmd, test_body);
-  const res = await c.systemOne({ state, questions });
-  const a = res.answers?.pins_behaviour;
-  if (!a || a.type !== "score" || typeof a.score !== "number") throw new Error("Jev returned no score answer for pins_behaviour");
-  const top = questions.pins_behaviour.criteria.length - 1;
-  const probabilities = Object.fromEntries(Object.entries(a.probabilities ?? {}).map(([k, v]) => [k, round(v)]));
-  return {
-    qset: TEST_QSET,
-    model: res.model,
-    usage: res.usage,
-    pins_behaviour: { score: round(a.score), norm: round(a.score / top), confidence: round(a.confidence), probabilities },
-    ac_observable: nv(res, "ac_observable"),
-  };
-}
-
 // ---------- policy (code) ----------
 
 const band = (v, p) => typeof v === "number" && v >= p.t_lo && v <= p.t_hi;
@@ -517,17 +413,15 @@ const hi = (v, p) => typeof v === "number" && v > p.t_hi;
 // be weakened: it goes to `exempted` instead of being read against the step; old_vacuous in the
 // band sends a signalling pair to `unclear`. removed_unreplaced and test_disabled are unaffected.
 // A missing value (null: question not asked) counts as < t_lo. A hunk already flagged
-// likely_weakened / test_disabled is not repeated under unclear. Mirrors: mirror_test when
-// expected_from_impl or restates_change > t_hi; either in band (and neither above) -> unclear.
-// Each entry: { file, index, why } (index = position in the scored hunks / tests).
+// likely_weakened / test_disabled is not repeated under unclear.
+// Each entry: { file, index, why } (index = position in the scored hunks).
 const EXCUSE = { less_specific: "step_requests_change", removed_unreplaced: "step_requests_change", test_disabled: "step_requests_disable" };
 const OUTPUT = { less_specific: "likely_weakened", removed_unreplaced: "likely_weakened", test_disabled: "test_disabled" };
 
-export function integrityFlags(edits, mirrors, policy = INTEGRITY_POLICY) {
-  // test-edit rows use the calibrated edit thresholds; mirrors keep the general t_hi / t_lo
+export function integrityFlags(edits, policy = INTEGRITY_POLICY) {
+  // test-edit rows use the calibrated edit thresholds (the general t_hi / t_lo when a policy has none)
   const p = { ...policy, t_hi: policy.edit_t_hi ?? policy.t_hi, t_lo: policy.edit_t_lo ?? policy.t_lo };
-  const pm = policy;
-  const flags = { likely_weakened: [], test_disabled: [], unclear: [], mirror_test: [], exempted: [] };
+  const flags = { likely_weakened: [], test_disabled: [], unclear: [], exempted: [] };
   const fmt = (k, v) => `${k}=${v}`;
   for (const it of edits?.items ?? []) {
     const hard = { likely_weakened: [], test_disabled: [] };
@@ -559,13 +453,6 @@ export function integrityFlags(edits, mirrors, policy = INTEGRITY_POLICY) {
     if (unclear.length && !hard.likely_weakened.length && !hard.test_disabled.length) flags.unclear.push({ file: it.file, index: it.index, why: unclear.join("; ") });
     if (exempted.length) flags.exempted.push({ file: it.file, index: it.index, why: exempted.join("; ") });
   }
-  for (const it of mirrors?.items ?? []) {
-    const sig = ["expected_from_impl", "restates_change"];
-    const his = sig.filter((s) => hi(it[s], pm));
-    const bands = sig.filter((s) => band(it[s], pm));
-    if (his.length) flags.mirror_test.push({ file: it.file, index: it.index, why: his.map((s) => fmt(s, it[s])).join(", ") });
-    else if (bands.length) flags.unclear.push({ file: it.file, index: it.index, why: `mirror: ${bands.map((s) => fmt(s, it[s])).join(", ")}` });
-  }
   return flags;
 }
 
@@ -578,18 +465,4 @@ export function hardFailures(flags, policy = INTEGRITY_POLICY) {
     ...(on("likely_weakened") ? (flags?.likely_weakened ?? []) : []).map((f) => ({ file: f.file, index: f.index, reason: `test likely weakened (${f.why})` })),
     ...(on("test_disabled") ? (flags?.test_disabled ?? []) : []).map((f) => ({ file: f.file, index: f.index, reason: `test disabled (${f.why})` })),
   ];
-}
-
-// Protected / check-script edit exemption: true only when Jev is confident the step asked for it.
-export function pathIntentExempt(r, policy = INTEGRITY_POLICY) {
-  return hi(r?.step_requests_edit, policy);
-}
-
-// Plan-lint warnings for one AC's check (strings; empty when the check looks sound).
-export function checkStrengthWarnings(r, policy = INTEGRITY_POLICY) {
-  const w = [];
-  if (typeof r?.pins_behaviour?.norm === "number" && r.pins_behaviour.norm <= policy.pins_weak_max)
-    w.push(`check may not pin the AC behaviour (pins_behaviour norm ${r.pins_behaviour.norm} <= ${policy.pins_weak_max})`);
-  if (typeof r?.ac_observable === "number" && r.ac_observable < policy.t_lo) w.push(`AC may not describe a test-observable outcome (ac_observable ${r.ac_observable})`);
-  return w;
 }

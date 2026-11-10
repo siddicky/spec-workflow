@@ -680,7 +680,8 @@ check "an existence-only check is warned about" 'only checks that a file exists'
 check "a whole-suite runner with no selector is warned about" 'AC-2: `make test` runs a whole test suite' "$OUT"
 check "a grep that already passes is warned about" 'AC-3: `grep -q x README.md` already passes' "$OUT"
 check "several runnable commands: the one used is named" 'AC-4: several runnable commands' "$OUT"
-check "the Jev check-strength review ran (fake) and is stored" '"pins_behaviour"' "$(jq -c '.check_strength' $RW/.spec-ralph/tracker.json)"
+# the Jev check-strength review at create was removed (owner decision from run data): create makes no model call
+check "create stores no check-strength review and makes no model call" 'false false' "$(jq -r '"\(has("check_strength")) \(has("check_strength_skipped"))"' $RW/.spec-ralph/tracker.json)"
 rt close_impl_run "{\"run_id\":\"$RWID\",\"outcome\":\"aborted\"}" >/dev/null
 
 print "== v1.8 tamper stops, harness facts, effort =="

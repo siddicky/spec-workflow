@@ -658,6 +658,48 @@ greenres $(od "$A") 1 n2 0; record $RN L-2 >/dev/null
 check "…as does the attester's prompt" '- No red phase ran for this lane, although its task has pins: continues' "$(cat "$(rt assign_lane_attest "{\"run_id\":\"$RN\",\"lane_id\":\"L-2\"}" | jq -r .prompt_file)")"
 rt close_impl_run "{\"run_id\":\"$RN\",\"outcome\":\"aborted\"}" >/dev/null
 
+print "== R5: the removed judgments are gone; create_impl_run makes no model call =="
+# no fake Jev and no API key: any model call would fail, so a create that succeeds made none
+mkrepo $T/rr; mkpinplan $T/plans/rr.plan.md 'none' '## Protected paths
+
+- `fixtures/**` golden outputs'
+sed -i '' 's/Create `src\/add.py` with add()./Create `src\/add.py` with add(). [edit-ok] Regenerate the golden outputs; `fixtures\/named.json` is the one to edit./' $T/plans/rr.plan.md
+RR=$( (unset REVIEW_TRACKER_JEV_FAKE TYPESAFE_API_KEY; HOME=$T/nohome create $T/rr $T/plans/rr.plan.md) )
+check "create_impl_run succeeds with no Jev backend at all" "i-" "$RR"
+checkeq "…and stores no check-strength review" 'false false' "$(TJ $T/rr '"\(has("check_strength")) \(has("check_strength_skipped"))"')"
+checknot "…and warns about no Jev judgment" 'pins_behaviour' "$(cat $T/create.out)"
+TOOLS=$(rtlist)
+checkeq "create_impl_run has no jev parameter any more; record_lane_iteration keeps jev + jev_skip_reason" 'false true true' "$(print -r -- "$TOOLS" | jq -r '[(.[]|select(.name=="create_impl_run")|.inputSchema.properties|has("jev")), (.[]|select(.name=="record_lane_iteration")|.inputSchema.properties|has("jev")), (.[]|select(.name=="record_lane_iteration")|.inputSchema.properties|has("jev_skip_reason"))]|map(tostring)|join(" ")')"
+checknot "no tool description mentions the removed judgments" 'check-strength' "$(print -r -- "$TOOLS" | jq -r '[.[]|select(.name|test("impl_run|lane|wave|impl_status|resolve_task"))|.description]|join("\n")')"
+checknot "…nor path intent" 'path-intent' "$(print -r -- "$TOOLS" | jq -r '[.[]|select(.name|test("impl_run|lane|wave|impl_status|resolve_task"))|.description]|join("\n")')"
+BASE=$(git -C $T/rr rev-parse HEAD)
+route $RR T-1 T-2 >/dev/null
+A=$(assign $RR T-1)
+# a protected file the step does not name literally: the step text says [edit-ok], which the removed path-intent
+# question (fake Jev) would have read as "the step asks for it"
+greenres $(od "$A") 1 r1 0 '.changed_files += [{status:"M",path:"fixtures/golden.json"},{status:"M",path:"fixtures/named.json"}] | .test_files_changed={modified:[],deleted:[],added:["tests/test_add.sh"]}'
+OUT=$(record $RR L-1)
+checkeq "a protected file the step does not name literally fails the iteration: no model judges intent" '["fixtures/golden.json"]' "$(print -r -- "$OUT" | jq -c '[.failing[]|select(.exit=="protected-path")|.path]')"
+checkeq "…the one the step names is exempt (the literal match)" 'checking' "$(print -r -- "$OUT" | jq -r .lane_status)"
+checkeq "…and the lane keeps no path-intent state" 'false' "$(TJ $T/rr '.lanes[0]|has("path_intent_ok")')"
+# a new test that copies its expected value from the implementation: the mirror question is gone, so no flag and no call
+git -C $T/rr checkout -q -b side && mkdir -p $T/rr/tests $T/rr/src
+print 'def test_total():\n    assert total(10) == 10 * 1.2 + 0.3  # [mirror] [restate]' > $T/rr/tests/test_total.py
+print 'def total(p): return p * 1.2 + 0.3' > $T/rr/src/mul.py
+git -C $T/rr add -A && git -C $T/rr commit -qm side && SIDE=$(git -C $T/rr rev-parse HEAD) && git -C $T/rr checkout -q main
+A2=$(assign $RR T-2)
+jq -n --arg b "$BASE" --arg h "$SIDE" '{iter:1,phase:"green",executor_exit:0,committed:true,base_sha:$b,head_sha:$h,setup:[],diff_base:$b,
+  checks:[{ac:"AC-2",cmd:"sh tests/test_mul.sh",exit:0,timed_out:false,log:"/dev/null"}],all_passed:true,
+  changed_files:[{status:"A",path:"tests/test_total.py"},{status:"A",path:"src/mul.py"}],check_inputs_modified:[],test_files_changed:{modified:[],deleted:[],added:["tests/test_total.py"]}}' > $(od "$A2")/result.json
+OUT=$( (unset REVIEW_TRACKER_JEV_FAKE TYPESAFE_API_KEY; HOME=$T/nohome record $RR L-2) )
+checkeq "an iteration that only adds tests is recorded with no Jev backend: no mirror question is asked" 'attesting false' "$(print -r -- "$OUT" | jq -r '"\(.lane_status) \(has("integrity_flags"))"')"
+AT=$(rt assign_lane_attest "{\"run_id\":\"$RR\",\"lane_id\":\"L-2\"}")
+checknot "…and the attester's prompt has no Jev mirror line" 'Jev: likely mirror' "$(cat "$(print -r -- "$AT" | jq -r .prompt_file)")"
+rt close_impl_run "{\"run_id\":\"$RR\",\"outcome\":\"aborted\"}" >/dev/null
+REP=$(cat $T/rr/.spec-ralph/report.md)
+checknot "report: no check-strength section" 'check-strength' "$REP"
+checknot "report: no mirror flags" 'mirror' "$REP"
+
 #### END OF SECTIONS
 check "stderr clean" "0" "$(grep -vc '^$' $T/stderr.log 2>/dev/null || echo 0)"
 print "\n$pass passed, $fail failed"

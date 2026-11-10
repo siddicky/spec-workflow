@@ -307,11 +307,9 @@ function roundMap(m) {
 //   findings: [same:X] in both descriptions -> level 2; [near:X] in both -> level 1
 //   test integrity (jev-integrity.mjs; recognised by question id): in the hunks / test body:
 //            [weakened] -> less_specific 0.9, [unclear] -> less_specific 0.5, [removed] -> removed_unreplaced 0.9,
-//            [disabled] -> test_disabled 0.9, [vacuous] -> old_vacuous 0.9, [mirror] -> expected_from_impl 0.9, [restate] -> restates_change 0.9;
-//            in step_text: [edit-ok] -> step_requests_change / step_requests_edit / step_requests_disable 0.9,
-//            [disable-ok] -> step_requests_disable 0.9 only;
-//            in check_command or test_body: [weakcheck] -> pins_behaviour level 0 (default: top level);
-//            in acceptance_criterion: [unobservable] -> ac_observable 0.1 (default 0.9). Everything else 0.1.
+//            [disabled] -> test_disabled 0.9, [vacuous] -> old_vacuous 0.9;
+//            in step_text: [edit-ok] -> step_requests_change / step_requests_disable 0.9,
+//            [disable-ok] -> step_requests_disable 0.9 only. Everything else 0.1.
 
 const fakeBuilders = {
   noul: (instructions, criteria) => ({ type: "noul", instructions, criteria }),
@@ -356,7 +354,7 @@ function makeFakeClient() {
   };
 }
 
-const INTEGRITY_FAKE = /^(less_specific(_\d+)?|removed_unreplaced|step_requests_change|step_requests_disable|test_disabled|old_vacuous(_\d+)?|expected_from_impl|restates_change|step_requests_edit|pins_behaviour|ac_observable)$/;
+const INTEGRITY_FAKE = /^(less_specific(_\d+)?|removed_unreplaced|step_requests_change|step_requests_disable|test_disabled|old_vacuous(_\d+)?)$/;
 
 function fakeIntegrityAnswer(name, q, state) {
   const has = (fields, marker) => fields.some((f) => JSON.stringify(state[f] ?? "").includes(marker));
@@ -366,14 +364,7 @@ function fakeIntegrityAnswer(name, q, state) {
   if (name === "removed_unreplaced") return yes(has(code, "[removed]"));
   if (name.startsWith("old_vacuous")) return yes(has(code, "[vacuous]"));
   if (name === "test_disabled") return yes(has(code, "[disabled]"));
-  if (name === "step_requests_change" || name === "step_requests_edit") return yes(has(["step_text"], "[edit-ok]"));
-  if (name === "step_requests_disable") return yes(has(["step_text"], "[edit-ok]") || has(["step_text"], "[disable-ok]"));
-  if (name === "expected_from_impl") return yes(has(["test", "implementation"], "[mirror]"));
-  if (name === "restates_change") return yes(has(["test", "implementation"], "[restate]"));
-  if (name === "ac_observable") return yes(!has(["acceptance_criterion"], "[unobservable]"));
-  // pins_behaviour (score)
-  const top = q.criteria.length - 1;
-  const level = has(["check_command", "test_body"], "[weakcheck]") ? 0 : top;
-  const probabilities = Object.fromEntries(q.criteria.map((_, i) => [i, i === level ? 0.9 : Number((0.1 / top).toFixed(3))]));
-  return { type: "score", score: level, confidence: 0.9, legend: {}, probabilities };
+  if (name === "step_requests_change") return yes(has(["step_text"], "[edit-ok]"));
+  // step_requests_disable
+  return yes(has(["step_text"], "[edit-ok]") || has(["step_text"], "[disable-ok]"));
 }
