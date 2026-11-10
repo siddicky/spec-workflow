@@ -11,7 +11,7 @@ SRC=${SRC:-$TD/../server/review-tracker.mjs}
 EXPECT=${1:-1.6.2}
 T=/tmp/rt-v15
 rm -rf $T && mkdir -p $T/p1 $T/p2 $T/p3
-cp "$SRC" $T/server.mjs && cp "$(dirname $SRC)/jev.mjs" $T/jev.mjs && cp "$(dirname $SRC)/impl.mjs" $T/impl.mjs && cp "$(dirname $SRC)/prompts.mjs" "$(dirname $SRC)/jev-integrity.mjs" $T/ && ln -s "$(dirname $SRC)/node_modules" $T/node_modules
+cp "$SRC" $T/server.mjs && cp "$(dirname $SRC)/jev.mjs" $T/jev.mjs && cp "$(dirname $SRC)/impl.mjs" $T/impl.mjs && cp "$(dirname $SRC)/prompts.mjs" "$(dirname $SRC)/jev-integrity.mjs" "$(dirname $SRC)/gate-model.mjs" $T/ && ln -s "$(dirname $SRC)/node_modules" $T/node_modules
 echo '{}' > $T/runs-index.json
 
 rt() { # rt <tool> <json-args> -> result text; TOOL-ERROR:/JSONRPC-ERROR: on failure

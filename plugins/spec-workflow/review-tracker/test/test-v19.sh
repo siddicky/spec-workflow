@@ -16,7 +16,7 @@ SRC=${SRC:-$TD/../server/review-tracker.mjs}
 T=/tmp/rt-v19
 rm -rf $T && mkdir -p $T/p1 $T/p2 $T/p3
 cp "$SRC" $T/server.mjs
-cp "$(dirname $SRC)/jev.mjs" "$(dirname $SRC)/impl.mjs" "$(dirname $SRC)/prompts.mjs" "$(dirname $SRC)/jev-integrity.mjs" $T/
+cp "$(dirname $SRC)/jev.mjs" "$(dirname $SRC)/impl.mjs" "$(dirname $SRC)/prompts.mjs" "$(dirname $SRC)/jev-integrity.mjs" "$(dirname $SRC)/gate-model.mjs" $T/
 ln -s "$(dirname $SRC)/node_modules" $T/node_modules
 echo '{}' > $T/runs-index.json
 
@@ -315,7 +315,8 @@ check "linking it into the carried FIXED original reopens the original" 'reopene
 OUT=$(rt gate_status "{\"run_id\":\"$RRID\"}")
 check "…the gate holds it again until a new fix lands" 'F-001(adopted, fix not landed)' "$OUT"
 check "…status lists it among the open carried findings again" 'true' "$(rt status "{\"run_id\":\"$RRID\"}" | jq -c '.findings.carried.open | index("F-001") != null')"
-check "…its history keeps the earlier fix (a carried cycle) and who reopened it" '{"earlier_fix":true,"reopened_by":"F-007"}' "$(rt get_run "{\"run_id\":\"$RRID\"}" | jq -c '.findings[0].adjudication_history[-1] | {earlier_fix:(.cycle_fixed < 1),reopened_by}')"
+# the reopen is derived from the event order (a report later than the fix); the stored record is history only, and the fix event stays on the finding
+check "…the earlier fix (a carried cycle) stays on record, with who reopened it and when" '{"earlier_fix":true,"reopened_by":"F-007","in_cycle":1}' "$(rt get_run "{\"run_id\":\"$RRID\"}" | jq -c '.findings[0] | {earlier_fix:(.cycle_fixed < 1),reopened_by:.reopens[-1].by,in_cycle:.reopens[-1].cycle}')"
 
 print "== carry_from rebases EVERY cycle-numbered field: a finding reopened and re-fixed in the source run is not new in this one =="
 # run A fixes F-001; run B carries it, a re-report reopens it (cycle 1) and it is fixed again; run C carries it from B

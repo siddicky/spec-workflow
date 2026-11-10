@@ -1,0 +1,444 @@
+// gate-model — the plan-review gate's model of defects. Pure: plain state in, plain data out, no file or process
+// access, so every rule here can be tested in-process (test/test-gate-model.sh).
+//
+// Why this module exists. A defect reaches the ledger by several paths: an original finding, an independent
+// re-report (ledger_add duplicate_of), a merge of one finding into another (link_duplicate), a carry from an earlier
+// run. Decisions that read fields off the surviving finding see a report or not depending on the path it took. So
+// nothing decides from a raw finding any more. Three rules, each in one place:
+//
+//  1. One total order of ledger events (state.event_seq, stamped on every report, adjudication, fix, attestation,
+//     merge, review-target declaration and review assignment), and ONE derived view per defect (defectViews): the
+//     flat list of every report of it, whatever path it took, and its state derived from those reports plus the
+//     adjudication, fix and attestation events of every finding merged into it. The gate, the convergence count,
+//     late findings and next_action read only that view.
+//  2. A fix is confirmed only by a returned review that was pointed at a revision declared after the fix
+//     (review targets; gateHolds.uncovered).
+//  3. next_action is total (the server's last-resort branch reads gateHolds).
+//
+// Vocabulary
+//  - member: a finding in a defect's merge tree (the live root and everything merged into it, recursively).
+//  - report: an original finding's own report, or an independent_reports entry. Entries with from_finding are copies
+//    link_duplicate keeps for the consensus rules; the merged finding itself is a member, so they are skipped here.
+//  - answer of a report: the latest adjudication that speaks for it: one made after the report, on the finding that
+//    carries it or on a finding it had already been merged into at that time. A report answered ADJUDICATED-INVALID
+//    or STALE is rejected (it says nothing); every other report is live.
+//  - a defect is ADOPTED when a live report is answered ADOPTED; unadjudicated when it has live reports and none is;
+//    dismissed when it has no live report. So merging in either direction, or re-reporting a dismissed finding,
+//    can never hide a report: an unanswered report always leaves the defect at least unadjudicated.
+
+export const SEV_RANK = { CRITICAL: 3, MAJOR: 2, MINOR: 1, NOTE: 0 };
+const FIX_STANCES = new Set(["FIXED", "PARTIAL", "NOT-FIXED"]);
+const DISMISSALS = new Set(["ADJUDICATED-INVALID", "STALE"]);
+const VOTING_ROLES = new Set(["verify", "discover", "adversary"]);
+const num = (v, d = 0) => (Number.isFinite(v) ? v : d);
+const LATE = Number.MAX_SAFE_INTEGER; // "after everything on record" for a legacy adjudication with no stamp
+
+// ---------- the event order ----------
+
+export function nextSeq(state) {
+  state.event_seq = num(state.event_seq) + 1;
+  return state.event_seq;
+}
+
+// State written before sequence numbers: derive the order once, from cycle plus timestamp, and stamp it. Within a
+// cycle the old cycle-granular rules are reproduced exactly: review assignments, then reports, then fixes, then
+// attestations (a report reopened a fix only from a later cycle; an attestation counted from the fix's cycle on; a
+// review confirmed only fixes of earlier cycles). Adjudications carry no cycle, so they go last: an adjudication
+// answered everything then on record. Merged members: an ADOPTED one before its root (the root spoke for it), a
+// rejected one after (a rejected report never reopened anything). Returns true when it stamped.
+export function stampLegacyOrder(state) {
+  if (Number.isFinite(state.event_seq)) return false;
+  const ev = [];
+  let n = 0;
+  const add = (cycle, rank, ts, set) => ev.push({ cycle: num(cycle), rank, ts: typeof ts === "string" ? ts : "", n: n++, set });
+  const diffOf = (c) => state.cycle_diffs?.[String(c)] ?? null;
+  const targetOf = (c, s) => ({ snapshot: diffOf(c)?.to ?? state.snapshots?.[String(c)] ?? null, from: diffOf(c)?.from ?? null, to: diffOf(c)?.to ?? null, seq: s });
+  state.review_targets ??= {};
+  if (Number.isInteger(state.cycle)) add(state.cycle, -1, "", (s) => (state.review_targets[String(state.cycle)] ??= targetOf(state.cycle, s)));
+  const lanes = state.lanes && !Array.isArray(state.lanes) ? Object.values(state.lanes) : [];
+  for (const l of lanes) {
+    for (const r of l.results ?? [])
+      add(r.cycle, 0, r.returned_at, (s) => {
+        r.assigned_seq ??= s;
+        r.target ??= targetOf(r.cycle, s);
+      });
+    if (l.task)
+      add(state.cycle, 0, l.task.assigned_at, (s) => {
+        l.task.seq ??= s;
+        l.task.target ??= targetOf(state.cycle, s);
+      });
+  }
+  for (const f of state.findings ?? []) {
+    add(f.cycle_added, 1, "", (s) => (f.seq ??= s));
+    for (const r of f.independent_reports ?? []) add(r.cycle, 1, r.ts, (s) => (r.seq ??= s));
+    if (f.proposal) add(f.proposal.cycle, 1, f.proposal.ts, (s) => (f.proposal.seq ??= s));
+    const log = [];
+    let lastSet = null;
+    for (const h of f.adjudication_history ?? [])
+      if (Number.isInteger(h.cycle_fixed)) {
+        lastSet = h.cycle_fixed;
+        add(h.cycle_fixed, 2, `0${h.ts ?? ""}`, (s) => log.push({ seq: s, cycle: h.cycle_fixed }));
+      }
+    if (Number.isInteger(f.cycle_fixed)) add(f.cycle_fixed, 2, "1", (s) => log.push({ seq: s, cycle: f.cycle_fixed }));
+    else if (lastSet !== null) add(lastSet, 2, "2", (s) => log.push({ seq: s, cycle: null })); // an earlier fix, cleared since
+    if (!Array.isArray(f.fix_log)) f.fix_log = log;
+    for (const a of f.attestations ?? []) add(a.cycle, 3, a.ts, (s) => (a.seq ??= s));
+    if (f.merged_into) f.merged_seq ??= 0;
+    if (f.disposition) add(LATE, !f.merged_into ? 5 : DISMISSALS.has(f.disposition) ? 6 : 4, "", (s) => (f.adjudicated_seq ??= s));
+  }
+  ev.sort((a, b) => a.cycle - b.cycle || a.rank - b.rank || (a.ts < b.ts ? -1 : a.ts > b.ts ? 1 : 0) || a.n - b.n);
+  ev.forEach((e, i) => e.set(i + 1));
+  for (const f of state.findings ?? []) f.fix_log.sort((a, b) => a.seq - b.seq);
+  state.event_seq = ev.length;
+  return true;
+}
+
+// create_run carry_from: every cycle number of a carried finding moves below this run's cycle 1 and every sequence
+// number below this run's first event, order kept. ONE function rebases them all; a new cycle- or seq-numbered
+// field on a finding goes here too. The source's own cycle numbers stay as metadata (carried_cycles, source_cycle,
+// source_cycle_fixed).
+export function rebaseCarried(f, cycleShift, seqShift) {
+  const shc = (c) => (Number.isInteger(c) ? c + cycleShift : c);
+  const shs = (s) => (Number.isFinite(s) ? s + seqShift : s);
+  f.carried_cycles = { cycle_added: f.cycle_added ?? null, cycle_fixed: f.cycle_fixed ?? null };
+  f.cycle_added = shc(f.cycle_added);
+  f.cycle_fixed = shc(f.cycle_fixed);
+  f.seq = shs(f.seq);
+  f.adjudicated_seq = shs(f.adjudicated_seq);
+  f.merged_seq = shs(f.merged_seq);
+  for (const rec of [...(f.attestations ?? []), ...(f.independent_reports ?? []), ...(f.reopens ?? []), ...(f.proposal ? [f.proposal] : [])]) {
+    rec.source_cycle = rec.cycle;
+    rec.cycle = shc(rec.cycle);
+    rec.seq = shs(rec.seq);
+  }
+  for (const h of f.adjudication_history ?? []) {
+    h.source_cycle_fixed = h.cycle_fixed ?? null;
+    h.cycle_fixed = shc(h.cycle_fixed);
+  }
+  for (const e of f.fix_log ?? []) {
+    e.cycle = shc(e.cycle);
+    e.seq = shs(e.seq);
+  }
+  return f;
+}
+
+// ---------- recording events (the only writers of the ordered fields) ----------
+
+export function newFinding(state, fields) {
+  const f = {
+    cycle_added: state.cycle,
+    scope: null,
+    lane: null,
+    ref: null,
+    fix: null,
+    repro: null,
+    adoption_evidence: null,
+    disposition: null,
+    disposition_note: null,
+    cycle_fixed: null,
+    adjudication_history: [],
+    attestations: [],
+    independent_reports: [],
+    merged_into: null,
+    proposed_by: null,
+    proposal: null,
+    variant_id: null,
+    carried_from: null,
+    reopens: [],
+    fix_log: [],
+    ...fields,
+    seq: nextSeq(state),
+  };
+  state.findings.push(f);
+  return f;
+}
+
+export function recordReport(state, root, report) {
+  const rec = { ...report, seq: nextSeq(state) };
+  root.independent_reports.push(rec);
+  return rec;
+}
+
+// Every adjudication is an event: it answers the reports then on record, and it states the fix (cycle_fixed, or
+// null: no fix landed).
+export function recordAdjudication(state, f, disposition, cycleFixed = null) {
+  f.disposition = disposition;
+  f.adjudicated_seq = nextSeq(state);
+  f.cycle_fixed = Number.isInteger(cycleFixed) ? cycleFixed : null;
+  (f.fix_log ??= []).push({ seq: nextSeq(state), cycle: f.cycle_fixed });
+  return f;
+}
+
+export function recordAttestation(state, f, att) {
+  const rec = { ...att, seq: nextSeq(state) };
+  f.attestations.push(rec);
+  return rec;
+}
+
+export function recordMerge(state, f, into) {
+  f.merged_into = into.id;
+  f.merged_seq = nextSeq(state);
+  return f;
+}
+
+// The revision a cycle's lanes are pointed at. A diff-scoped cycle freezes it when it is declared (next_cycle, or
+// gate_status before any lane is out): the lanes diff stored copies. A cycle that reviews the whole artifact has no
+// frozen copy: a lane reads the artifact when it is dispatched (assignmentTarget).
+export function declareReviewTarget(state, cycle, { snapshot = null, from = null, to = null } = {}) {
+  state.review_targets ??= {};
+  state.review_targets[String(cycle)] = { snapshot, from, to, seq: nextSeq(state) };
+  return state.review_targets[String(cycle)];
+}
+
+// What a review assigned now is pointed at, and since when: stored on the task and copied to its result.
+export function assignmentTarget(state, { diffScoped, snapshot = null }) {
+  const assigned = nextSeq(state);
+  const t = state.review_targets?.[String(state.cycle)] ?? null;
+  if (diffScoped && t) return { assigned_seq: assigned, target: { snapshot: t.snapshot, from: t.from, to: t.to, seq: t.seq } };
+  return { assigned_seq: assigned, target: { snapshot, from: null, to: null, seq: assigned } };
+}
+
+// ---------- the derived view ----------
+
+function treeOf(findings) {
+  const byId = new Map(findings.map((f) => [f.id, f]));
+  const chains = new Map(); // id -> [member, parent, ..., live root]
+  for (const f of findings) {
+    const chain = [f];
+    const seen = new Set([f.id]);
+    let x = f;
+    while (x.merged_into && byId.has(x.merged_into) && !seen.has(x.merged_into)) {
+      x = byId.get(x.merged_into);
+      seen.add(x.id);
+      chain.push(x);
+    }
+    chains.set(f.id, chain);
+  }
+  return { byId, chains };
+}
+
+// Follow merged_into to the surviving finding. Every ledger operation that targets a finding resolves here first.
+export function liveRoot(findings, id) {
+  const { byId, chains } = treeOf(findings);
+  return byId.has(id) ? chains.get(id).at(-1) : null;
+}
+
+// The latest adjudication that speaks for a report made at `seq` on chain[0]: on that finding, or on an ancestor it
+// had already been merged into when the ancestor was adjudicated.
+function answerOf(seq, chain) {
+  let best = null;
+  let joined = -Infinity;
+  for (let i = 0; i < chain.length; i++) {
+    const m = chain[i];
+    if (i > 0) joined = Math.max(joined, num(chain[i - 1].merged_seq));
+    if (!m.disposition) continue;
+    const at = num(m.adjudicated_seq, LATE);
+    if (at > seq && (i === 0 || joined < at) && (!best || at >= best.seq)) best = { disposition: m.disposition, seq: at, by: m.id };
+  }
+  return best;
+}
+
+function reportsOfMember(m, chain, state) {
+  const out = [];
+  const push = (rep) => {
+    const ans = answerOf(rep.seq, chain);
+    rep.answer = ans ? ans.disposition : null;
+    rep.live = !(ans && DISMISSALS.has(ans.disposition));
+    rep.carried = !(rep.cycle >= 1);
+    // A scope tag counts only against the diff it was given for: not from an earlier run, and not from before the
+    // cycle's review target was last declared (gate_status may move a cycle's diff until a lane is out).
+    const tgt = state.review_targets?.[String(rep.cycle)];
+    rep.outside = rep.scope === "outside_diff" && !rep.carried && !(tgt && rep.seq < num(tgt.seq, -Infinity));
+    out.push(rep);
+  };
+  push({ on: m.id, kind: "original", lane: m.lane ?? null, severity: m.severity, scope: m.scope ?? null, cycle: m.cycle_added, seq: num(m.seq), blind: true });
+  for (const r of m.independent_reports ?? [])
+    if (!r.from_finding) push({ on: m.id, kind: "re-report", lane: r.lane ?? null, severity: r.severity, scope: r.scope ?? null, cycle: r.cycle, seq: num(r.seq), blind: r.blind !== false });
+  return out;
+}
+
+// Every report of the defect whose live root is `root`, whatever path it took.
+export function reportsOf(state, root) {
+  const { chains } = treeOf(state.findings);
+  return state.findings.filter((m) => chains.get(m.id).at(-1) === root).flatMap((m) => reportsOfMember(m, chains.get(m.id), state));
+}
+
+const maxSev = (reports) => reports.reduce((best, r) => ((SEV_RANK[r.severity] ?? -1) > (SEV_RANK[best] ?? -1) ? r.severity : best), null);
+const isMustFixSev = (s) => s === "CRITICAL" || s === "MAJOR";
+
+// Returned reviews by voting lanes, with what each was pointed at and since when.
+export function reviewsOf(state) {
+  const out = [];
+  if (!state.lanes || Array.isArray(state.lanes)) return out;
+  for (const [lane, l] of Object.entries(state.lanes)) {
+    if (!VOTING_ROLES.has(l.role)) continue;
+    for (const r of l.results ?? []) {
+      if (r.dead || r.abandoned || r.failed === true) continue;
+      out.push({ lane, cycle: r.cycle, assigned_seq: num(r.assigned_seq, null), target_seq: r.target ? num(r.target.seq, null) : null, snapshot: r.target?.snapshot ?? null, from: r.target?.from ?? null, to: r.target?.to ?? null });
+    }
+  }
+  return out;
+}
+
+function newIn(reports, firstFix, c) {
+  if (!reports.length) return false;
+  if (reports.reduce((lo, r) => Math.min(lo, num(r.cycle, 0)), Infinity) === c) return true; // found in c (a carried defect never is)
+  return firstFix !== null && reports.some((r) => r.cycle === c && r.seq > firstFix); // reported again in c after a fix had landed
+}
+
+function buildDefect(state, root, members, chains, reviews) {
+  const reports = members.flatMap((m) => reportsOfMember(m, chains.get(m.id), state));
+  const live = reports.filter((r) => r.live);
+  const adopted = live.some((r) => r.answer === "ADOPTED");
+  const dismissed = !live.length;
+  // a dismissed defect shows the dismissal that answered it (the root's, else the last one given)
+  const dismissedAs = DISMISSALS.has(root.disposition) ? root.disposition : (reports.map((r) => r.answer).filter((a) => DISMISSALS.has(a)).at(-1) ?? null);
+  const disposition = adopted ? "ADOPTED" : dismissed ? dismissedAs : null;
+  const severity = maxSev(live);
+  const severityReported = maxSev(reports);
+  const scoped = live.length ? live : reports;
+  const scope = scoped.every((r) => r.outside) ? "outside_diff" : "in_diff";
+  // fix and attestation events: every member the adjudicator accepted (a rejected member contributes nothing)
+  const accepted = members.filter((m) => m.disposition === "ADOPTED");
+  const fixLog = accepted
+    .flatMap((m) => (Array.isArray(m.fix_log) && m.fix_log.length ? m.fix_log : Number.isInteger(m.cycle_fixed) ? [{ seq: 0, cycle: m.cycle_fixed }] : []).map((e) => ({ seq: num(e.seq), cycle: e.cycle ?? null, on: m.id })))
+    .sort((a, b) => a.seq - b.seq);
+  const lastFix = fixLog.at(-1) ?? null;
+  const fix = adopted && lastFix && Number.isInteger(lastFix.cycle) ? lastFix : null;
+  const sets = fixLog.filter((e) => Number.isInteger(e.cycle));
+  const firstFix = sets.length ? sets[0].seq : null;
+  const rereported = fix ? live.filter((r) => r.seq > fix.seq) : [];
+  const fixLanded = Boolean(fix) && !rereported.length;
+  const authors = [...new Set(members.map((m) => m.proposed_by).filter(Boolean))];
+  const fixAtts = fix
+    ? accepted
+        .flatMap((m) => (m.attestations ?? []).filter((a) => FIX_STANCES.has(a.stance) && !a.superseded && !authors.includes(a.lane) && num(a.seq) > fix.seq).map((a) => ({ ...a, on: m.id })))
+        .sort((a, b) => num(a.seq) - num(b.seq))
+    : [];
+  const fixAttestation = fixAtts.at(-1) ?? null;
+  const resolved = adopted && fixLanded && fixAttestation?.stance === "FIXED";
+  const mustFix = isMustFixSev(severity);
+  const late = state.confirmation_scope === "diff" && severity === "MAJOR" && resolved && scope === "outside_diff";
+  const confirmedBy = fix ? (reviews.find((r) => r.target_seq !== null && r.target_seq > fix.seq) ?? null) : null;
+  return {
+    id: root.id,
+    root,
+    members: members.map((m) => m.id),
+    reports,
+    severity, // highest over live reports (null: dismissed)
+    severity_reported: severityReported, // highest over every report (the convergence count: what surfaced)
+    must_fix: mustFix,
+    reported_must_fix: isMustFixSev(severityReported),
+    scope, // strictest: outside_diff only if every (live) report says so against the diff it was given for
+    scope_recorded: scoped.some((r) => r.scope),
+    disposition, // ADOPTED | null (unadjudicated: a live report nobody accepted) | the dismissal
+    dismissed,
+    reported_again: !dismissed && !adopted && Boolean(root.disposition), // adjudicated once, then reported again: adjudicate again
+    carried: reports.some((r) => r.carried),
+    authors,
+    fix, // {cycle, seq, on} | null: the latest fix event of an ADOPTED defect
+    rereported, // live reports later than the fix: it did not hold
+    fix_landed: fixLanded,
+    fix_attestation: fixAttestation, // latest FIXED|PARTIAL|NOT-FIXED after the fix by a lane that authored no proposal for it
+    resolved,
+    late,
+    needs_confirmation: mustFix && adopted && !late,
+    confirmed_by: confirmedBy,
+    new_in: (c) => newIn(live, firstFix, c),
+    surfaced_in: (c) => newIn(reports, firstFix, c),
+  };
+}
+
+// One view per live root, in ledger order. THE input of every gate, convergence and next-step decision.
+export function defectViews(state) {
+  const findings = state.findings ?? [];
+  const { chains } = treeOf(findings);
+  const groups = new Map();
+  for (const f of findings) {
+    const root = chains.get(f.id).at(-1);
+    if (!groups.has(root)) groups.set(root, []);
+    groups.get(root).push(f);
+  }
+  const reviews = reviewsOf(state);
+  return findings.filter((f) => groups.has(f)).map((root) => buildDefect(state, root, groups.get(root), chains, reviews));
+}
+
+export function defectOf(state, id) {
+  const root = liveRoot(state.findings ?? [], id);
+  return root ? defectViews(state).find((d) => d.root === root) : null;
+}
+
+export const gatedSnapshotOf = (state) => state.gated_snapshots?.[String(state.cycle)] ?? state.snapshots?.[String(state.cycle)] ?? null;
+
+// Open = still needs work before the gate can pass: unadjudicated, or an ADOPTED must-fix not attested FIXED.
+export const defectOpen = (d) => d.disposition === null || (d.disposition === "ADOPTED" && d.must_fix && !d.resolved);
+
+// The finding-level gate decision, over the view only. Every list holds defect views.
+//  unadjudicated   live must-fix nobody accepted or rejected (every mode)
+//  not_fixed       ADOPTED, no fix landed, or reported again after it
+//  not_attested    fix landed, no FIXED|PARTIAL|NOT-FIXED attestation after it by a non-author lane
+//  fix_rejected    the latest such attestation is not FIXED
+//  stale_critical  fixed this cycle, attested FIXED on a revision other than the gated one (stale_major: a warning)
+//  fresh           ADOPTED and new this cycle (found, or reported again after a fix)
+//  late            diff runs: MAJOR, every report outside the diff, fixed and attested FIXED (listed at approval)
+//  holding         fresh minus late: the cycle's new must-fixes hold for a confirmation cycle
+//  uncovered       ADOPTED, not late, fix landed, and no returned review was pointed at a revision declared after it
+// `confirmation` is false for runs created with convergence_check=false (spec-ralph wave gates): holding and
+// uncovered do not hold there.
+export function gateHolds(state) {
+  const cycle = state.cycle;
+  const gated = gatedSnapshotOf(state);
+  const inScope = (d) => state.cycle_scope !== "variant" || d.root.variant_id === state.current_variant;
+  const defects = defectViews(state).filter(inScope);
+  const mustFix = defects.filter((d) => d.must_fix);
+  const unadjudicated = mustFix.filter((d) => d.disposition === null);
+  const adopted = mustFix.filter((d) => d.disposition === "ADOPTED");
+  const notFixed = adopted.filter((d) => !d.fix_landed);
+  const notAttested = adopted.filter((d) => d.fix_landed && !d.fix_attestation);
+  const fixRejected = adopted.filter((d) => d.fix_landed && d.fix_attestation && d.fix_attestation.stance !== "FIXED");
+  const staleAtt = adopted.filter((d) => d.resolved && gated && d.fix.cycle === cycle && (d.fix_attestation.snapshot ?? null) !== gated);
+  const staleCritical = staleAtt.filter((d) => d.severity === "CRITICAL");
+  const staleMajor = staleAtt.filter((d) => d.severity !== "CRITICAL");
+  const fresh = adopted.filter((d) => d.new_in(cycle));
+  const late = adopted.filter((d) => d.late);
+  const holding = fresh.filter((d) => !d.late);
+  const uncovered = adopted.filter((d) => !d.late && d.fix_landed && !d.confirmed_by);
+  const confirmation = state.convergence_check !== false;
+  const resolvedOk = !notFixed.length && !notAttested.length && !fixRejected.length && !staleCritical.length;
+  return {
+    cycle,
+    gated,
+    confirmation,
+    defects,
+    must_fix: mustFix,
+    unadjudicated,
+    adopted,
+    not_fixed: notFixed,
+    not_attested: notAttested,
+    fix_rejected: fixRejected,
+    stale_critical: staleCritical,
+    stale_major: staleMajor,
+    fresh,
+    late,
+    holding,
+    uncovered,
+    // the consensus rule's finding-level verdict (lane quorum and mode rules are the server's)
+    open: !unadjudicated.length && resolvedOk && (!confirmation || (!holding.length && !uncovered.length)),
+  };
+}
+
+// New CRITICAL/MAJOR defects surfaced in `cycle`: distinct defects (a merged re-report counts with its root; one
+// reported again after a fix counts again), carried ones never. Diff runs count outside-diff ones apart: a late find
+// in old text is not a sign the edits are diverging.
+export function convergenceCount(state, cycle) {
+  const surfaced = defectViews(state).filter((d) => d.reported_must_fix && d.surfaced_in(cycle));
+  const outside = state.confirmation_scope === "diff" ? surfaced.filter((d) => d.scope === "outside_diff").length : 0;
+  return { new_must_fix: surfaced.length - outside, outside_diff: outside };
+}
+
+// The latest fix event on record (any finding): a review target declared before it does not contain that fix.
+export function latestFixSeq(state) {
+  let best = null;
+  for (const f of state.findings ?? []) for (const e of f.fix_log ?? []) if (Number.isInteger(e.cycle) && (best === null || e.seq > best)) best = e.seq;
+  return best;
+}
