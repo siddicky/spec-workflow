@@ -446,6 +446,63 @@ function parseBullets(lines) {
   return out;
 }
 
+// ---------- pins (the behaviours a task's red-first tests must pin) ----------
+// "## Pins" lists, per AC, the observable behaviours a test must pin, one per bullet, with ids P-<ac number>.<n>:
+//   - P-3.1 dead-letters a row after exactly 10 failed publishes
+// or says why the AC gets no test:
+//   - AC-7: no test: refactor — pure rename, behaviour unchanged        (kind: refactor | absence | docs)
+// The pin id carries its AC, so no heading is needed (### lines are ignored). An indented line continues the pin
+// above it. The plan's "Fails today because" prose was never parsed; this is the part of it code can hold a lane to.
+const NO_TEST_KINDS = ["refactor", "absence", "docs"];
+const acNum = (ac) => Number(String(ac).replace(/\D/g, ""));
+function parsePins(lines) {
+  const pins = [];
+  const noTest = [];
+  const warnings = [];
+  let last = null;
+  for (const line of lines) {
+    const pm = line.match(/^\s*(?:[-*+]|\d+[.)])?\s*[*_`]*\s*(P-[\w.]+)[*_`]*\s*[:—–-]?\s*(.*)$/i);
+    if (pm) {
+      last = null;
+      const id = pm[1].toUpperCase().replace(/\.+$/, "");
+      const im = id.match(/^P-(\d+)\.(\d+)$/);
+      const text = pm[2].replace(/^[*_`\s]+/, "").trim();
+      if (!im) warnings.push(`pins: "${line.trim().slice(0, 80)}" is not a pin (ids look like P-<AC number>.<n>, e.g. P-3.1); ignored`);
+      else if (!text) warnings.push(`pins: ${id} states no behaviour; ignored`);
+      else if (pins.some((p) => p.id === id)) warnings.push(`pins: duplicate pin id ${id} (the first one is kept)`);
+      else pins.push((last = { id, n: Number(im[1]), text }));
+      continue;
+    }
+    const nm = line.match(/^\s*(?:[-*+]|\d+[.)])?\s*[*_`]*\s*(AC-?\d+)[*_`]*\s*:\s*[*_`]*no\s+tests?[*_`]*\s*:?\s*(.*)$/i);
+    if (nm) {
+      last = null;
+      const km = nm[2].match(/^[*_`]*([a-z]+)[*_`]*\s*(?:[—–:-]+\s*(.*))?$/i);
+      const kind = km?.[1].toLowerCase() ?? null;
+      const ac = `AC-${acNum(nm[1])}`;
+      if (!kind || !NO_TEST_KINDS.includes(kind)) warnings.push(`pins: ${ac}: "no test:" needs a kind of ${NO_TEST_KINDS.join(" | ")} and a reason (got "${nm[2].trim().slice(0, 60)}"); the AC counts as unpinned`);
+      else if (noTest.some((x) => x.n === acNum(nm[1]))) warnings.push(`pins: ${ac} has two "no test:" lines (the first one is kept)`);
+      else noTest.push({ n: acNum(nm[1]), kind, reason: (km[2] ?? "").trim() });
+      continue;
+    }
+    if (last && line.trim() && /^\s+\S/.test(line) && !/^\s*(?:[-*+]|\d+[.)])\s/.test(line)) last.text += ` ${line.trim()}`;
+    else last = null;
+  }
+  return { pins, noTest, warnings };
+}
+
+// Does a check command run tests? It names a test runner, or a file the test-path matcher takes for a test.
+const TEST_PROGRAM_RE = /(?:^|[\s/])(?:pytest|py\.test|jest|vitest|mocha|ava|jasmine|tox|nox|rspec|phpunit|pest|ctest|behave|playwright|cypress)(?:\s|$)/;
+const TEST_SUBCOMMAND_RE =
+  /(?:^|\s)(?:(?:go|cargo|dotnet|swift|mix|deno|bun|flutter|dart|zig)\s+test|(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?test[\w:.-]*|(?:make|just)\s+(?:test|check)[\w:.-]*|(?:gradle|\.\/gradlew|mvn|\.\/mvnw)\s.*\btest\b|node\s+(?:\S+\s+)*--test|python[\d.]*\s+-m\s+(?:pytest|unittest))(?:\s|$)/;
+export function runsTests(cmd, testGlobs = []) {
+  const bare = String(cmd ?? "").replace(/^!\s*/, "");
+  if (TEST_PROGRAM_RE.test(bare) || TEST_SUBCOMMAND_RE.test(bare)) return true;
+  return bare.split(/\s+/).some((tok) => {
+    const p = tok.replace(/^["']|["']$/g, "").split("::")[0].replace(/^\.\//, "");
+    return Boolean(p) && !p.startsWith("-") && isTestPath(p, testGlobs);
+  });
+}
+
 // P7/P13: tasks are top-level steps; an AC delivered by exactly one step is that task's local check,
 // every other AC check is a merge check.
 export function parsePlan(text, pathEnv, repo) {
@@ -481,9 +538,58 @@ export function parsePlan(text, pathEnv, repo) {
     warnings.push('the plan has no "Depends on" line at all: routing will use plan order and file overlap only');
   for (const s of steps)
     if (!s.declares_files) warnings.push(`step ${s.n}: declares no file path (backticked, e.g. a "Files:" line), so routing cannot keep it off another lane's files`);
+  // Test paths: extra globs for a repo whose tests the conventions miss (server/test-paths.mjs). Backticked globs
+  // under "## Test paths"; lane-iter counts a changed file matching one as a test file.
+  const testPaths = [];
+  for (const line of sectionByPrefix(secs, (k) => k.startsWith("test paths")) ?? []) for (const g of spansOf(line)) testPaths.push(g.replace(/^\.\//, ""));
+  // Pins: each goes to its AC (acs[].pins); an AC one step delivers hands them to that step's task, which then
+  // starts with a red phase (tests first, reviewed before any code). The pins of an AC several steps deliver go to
+  // no task: no single lane can make them fail-then-pass, so the wave gate is shown them as required coverage.
+  // A plan without the section builds as it always did.
+  const pinLines = sectionByPrefix(secs, (k) => /^pins\b/.test(k));
+  const parsedPins = parsePins(pinLines ?? []);
+  warnings.push(...parsedPins.warnings);
+  const pins = [];
+  for (const p of parsedPins.pins) {
+    const a = acs.find((x) => acNum(x.ac) === p.n);
+    if (!a) {
+      warnings.push(`pins: ${p.id} names AC-${p.n}, which is not in the AC trace table; ignored`);
+      continue;
+    }
+    (a.pins ??= []).push({ id: p.id, text: p.text });
+    pins.push({ id: p.id, ac: a.ac, text: p.text });
+  }
+  for (const n of parsedPins.noTest) {
+    const a = acs.find((x) => acNum(x.ac) === n.n);
+    if (!a) warnings.push(`pins: "AC-${n.n}: no test:" names an AC that is not in the AC trace table; ignored`);
+    else if (a.pins?.length) warnings.push(`pins: ${a.ac} has pins and a "no test:" line; the pins count`);
+    else a.no_test = { kind: n.kind, reason: n.reason };
+  }
+  if (!pins.length) warnings.push(`no pins: tasks run without a red phase (${pinLines === null ? 'the plan has no "## Pins" section' : 'the "## Pins" section lists no pin'})`);
+  else
+    for (const a of acs) {
+      if (!a.check) continue;
+      const tests = runsTests(a.check.cmd, testPaths);
+      if (tests && !a.pins?.length && !a.no_test) warnings.push(`${a.ac}: its check \`${a.check.cmd}\` runs tests, but the AC has no pin and no "no test:" line under "## Pins"`);
+      if (!tests && a.pins?.length) warnings.push(`${a.ac}: it has pins, but its check \`${a.check.cmd}\` runs no test, so the tests written for the pins are not what the check runs`);
+    }
+  // Test runner: how to run a given set of test files, e.g. `npx vitest run {files}`. With it, a gate-finding task
+  // gets a red phase too: its finding ids are the pins, and the runner over its red test files is its check.
+  let testRunner = null;
+  const runnerLines = sectionByPrefix(secs, (k) => k.startsWith("test runner"));
+  if (runnerLines) {
+    const spans = runnerLines.flatMap(spansOf).filter((sp) => sp.includes("{files}"));
+    if (!spans.length) warnings.push('"## Test runner" has no backticked command containing {files} (e.g. `npx vitest run {files}`); ignored, gate-finding tasks run without a red phase');
+    else if (!resolves(spans[0], pathEnv, repo)) warnings.push(`"## Test runner": the program of \`${spans[0]}\` does not resolve on the login PATH; ignored, gate-finding tasks run without a red phase`);
+    else {
+      testRunner = spans[0];
+      if (spans.length > 1) warnings.push(`"## Test runner": several commands contain {files}; using \`${testRunner}\``);
+    }
+  }
   const tasks = steps.map((s) => {
     const mine = acs.filter((a) => a.steps.includes(s.n));
     const local = mine.filter((a) => a.local && a.steps[0] === s.n && a.check);
+    const taskPins = local.flatMap((a) => (a.pins ?? []).map((p) => ({ id: p.id, ac: a.ac, text: p.text })));
     return {
       id: `T-${s.n}`,
       title: s.title,
@@ -493,6 +599,8 @@ export function parsePlan(text, pathEnv, repo) {
       ac_refs: mine.map((a) => a.ac),
       local_checks: local.map((a) => ({ ac: a.ac, cmd: a.check.cmd })),
       attest_only: local.length === 0,
+      // absent on a task without pins, so a plan without "## Pins" yields the tasks it always did
+      ...(taskPins.length ? { pins: taskPins } : {}),
       status: "pending",
       source: "plan",
       history: [],
@@ -510,11 +618,7 @@ export function parsePlan(text, pathEnv, repo) {
   // characterization data). Backticked globs under "## Protected paths".
   const protectedPaths = [];
   for (const line of sectionByPrefix(secs, (k) => k.startsWith("protected")) ?? []) for (const g of spansOf(line)) protectedPaths.push(g.replace(/^\.\//, ""));
-  // Test paths: extra globs for a repo whose tests the conventions miss (server/test-paths.mjs). Backticked globs
-  // under "## Test paths"; lane-iter counts a changed file matching one as a test file.
-  const testPaths = [];
-  for (const line of sectionByPrefix(secs, (k) => k.startsWith("test paths")) ?? []) for (const g of spansOf(line)) testPaths.push(g.replace(/^\.\//, ""));
-  return { tasks, acs, mergeChecks, verification, skippedVerification, problems, warnings, protectedPaths, testPaths, maxStep: Math.max(0, ...stepNums) };
+  return { tasks, acs, mergeChecks, verification, skippedVerification, problems, warnings, protectedPaths, testPaths, pins, testRunner, maxStep: Math.max(0, ...stepNums) };
 }
 
 // ---------- protected paths and tamper rules ----------
@@ -838,7 +942,7 @@ export function registerImplTools(tools, H) {
     executor: s.executor,
     attester: s.attester,
     wave: s.wave,
-    tasks: s.tasks.map((t) => ({ id: t.id, title: t.title, plan_step: t.plan_step, status: t.status, depends_on: t.depends_on ?? [], ac_refs: t.ac_refs, local_checks: t.local_checks, attest_only: t.attest_only, ...(t.resolution ? { resolution: t.resolution } : {}) })),
+    tasks: s.tasks.map((t) => ({ id: t.id, title: t.title, plan_step: t.plan_step, status: t.status, depends_on: t.depends_on ?? [], ac_refs: t.ac_refs, local_checks: t.local_checks, attest_only: t.attest_only, ...(t.pins?.length ? { pins: t.pins.map((p) => p.id) } : {}), ...(t.resolution ? { resolution: t.resolution } : {}) })),
     merge_checks: s.merge_checks,
     verification: s.verification,
     skipped_verification: s.skipped_verification,
@@ -850,6 +954,7 @@ export function registerImplTools(tools, H) {
     executor_effort: s.executor_effort ?? null,
     protected_paths: s.protected_paths ?? [],
     test_paths: s.test_paths ?? [],
+    test_runner: s.test_runner ?? null,
     warnings: s.warnings ?? [],
     state_file: s.tracker_file,
     output_dir: od(s), // lanes/, waves/ and gate/ of this run
@@ -1095,6 +1200,7 @@ export function registerImplTools(tools, H) {
           check_strength_skipped: checkStrengthSkipped,
           protected_paths: parsed.protectedPaths,
           test_paths: parsed.testPaths,
+          test_runner: parsed.testRunner,
           gate_run_id: null,
           wave: 0,
           cycle: 0,
