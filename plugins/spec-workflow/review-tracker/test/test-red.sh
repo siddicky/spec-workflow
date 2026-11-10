@@ -103,7 +103,7 @@ $3" >> $1
   return 0
 }
 create() { # create <repo dir> <plan file> [extra create args] -> prints the run id; the full result is in $T/create.out
-  rt create_impl_run "$(jq -nc --arg p $2 --arg r $1 --arg pe "$PATHENV" --argjson x "${3:-{\}}" '{plan_path:$p,repo:$r,path_env:$pe,setup_cmds:[]} + $x')" > $T/create.out
+  rt create_impl_run "$(jq -nc --arg p $2 --arg r $1 --arg pe "$PATHENV" --argjson x "${3:-{\}}" '{plan_path:$p,repo:$r,path_env:$pe,setup_cmds:[],red_first:true} + $x')" > $T/create.out
   jq -r '.run_id // empty' $T/create.out 2>/dev/null
 }
 TJ() { jq -r "$2" $1/.spec-ralph/tracker.json; }
@@ -675,6 +675,25 @@ route $RE T-1 >/dev/null; A=$(assign $RE T-1)
 checkeq "the red tests of L-1 do not cover F-001: the lane is red, for the finding alone" "red true" "$(print -r -- "$A" | jq -r '"\(.phase) \(.command|contains("'"'"'--pins'"'"' '"'"'[\"F-001\"]'"'"'"))"')"
 rt reset_lane "{\"run_id\":\"$RE\",\"lane_id\":\"L-2\"}" >/dev/null
 rt close_impl_run "{\"run_id\":\"$RE\",\"outcome\":\"aborted\"}" >/dev/null
+
+print "== red_first off (the default): a plan with pins and a test runner runs green-only =="
+mkrepo $T/off; mkpinplan $T/plans/off.plan.md "" '## Test runner
+
+Run one test file with `sh {files}`.'
+print -r -- '- **AC-1**: add returns the sum of two numbers and rejects anything else' > $T/plans/off.md
+OFF=$(rt create_impl_run "$(jq -nc --arg p $T/plans/off.plan.md --arg r $T/off --arg pe "$PATHENV" '{plan_path:$p,repo:$r,path_env:$pe,setup_cmds:[]}')" | jq -r .run_id); BASE=$(git -C $T/off rev-parse HEAD); gftask $T/off
+checkeq "the run says red_first is off" 'false' "$(TJ $T/off '.red_first')"
+checkeq "the plan's pins are still parsed and kept on the task and the AC" '["P-1.1","P-1.2"] ["P-1.1","P-1.2"]' "$(TJ $T/off '[.tasks[]|select(.id=="T-1")|.pins|map(.id)|tojson][0]') $(TJ $T/off '[.acs[]|select(.ac=="AC-1")|.pins|map(.id)|tojson][0]')"
+route $OFF T-1 T-6 >/dev/null
+A=$(assign $OFF T-1); A6=$(assign $OFF T-6)
+checkeq "a task with pins: green lane, no phase, no red command" 'false false' "$(print -r -- "$A" | jq -r 'has("phase")') $(print -r -- "$A" | jq -r '.command|contains("--phase")')"
+checkeq "a gate-finding task with a test runner configured: green too, no --test-runner" 'false false' "$(print -r -- "$A6" | jq -r 'has("phase")') $(print -r -- "$A6" | jq -r '.command|contains("--test-runner")')"
+checkeq "no lane carries a phase, a red record or a red_skipped note" '[false,false,false,false,false,false]' "$(TJ $T/off '[.lanes[]|(has("phase"),has("red"),has("red_skipped"))]|tojson')"
+checkeq "the board shows no pins for the task" 'false' "$(status $OFF | jq -r '.tasks[]|select(.id=="T-1")|has("pins")')"
+greenres $(od "$A") 1 o1 0 '.changed_files=[{status:"A",path:"src/add.py"}]'; OUT=$(record $OFF L-1)
+checkeq "a passing green iteration goes to the final attestation: no red review, nothing frozen" 'attesting' "$(print -r -- "$OUT" | jq -r .lane_status)"
+checkeq "…the attester is asked for the task, not for a red review" 'attest' "$(rt assign_lane_attest "{\"run_id\":\"$OFF\",\"lane_id\":\"L-1\"}" | jq -r '.kind // "attest"')"
+rt close_impl_run "{\"run_id\":\"$OFF\",\"outcome\":\"aborted\"}" >/dev/null
 
 #### END OF SECTIONS
 #### FOOTER
