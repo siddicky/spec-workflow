@@ -195,6 +195,19 @@ function cmpVer(a, b) {
   return 0;
 }
 
+// A skill that needs tools or behaviour from a newer tracker passes min_server_version. A running MCP server
+// keeps the code it started with, so a plugin reinstalled mid-session is not live until a new session starts:
+// refuse instead of silently running the old behaviour.
+function requireMinServerVersion(min) {
+  if (min === undefined) return;
+  if (typeof min !== "string" || !/^\d+(\.\d+){0,3}([-+][0-9A-Za-z.-]+)?$/.test(min))
+    throw new ToolError(`min_server_version must be a version string like "1.10.0" (got ${JSON.stringify(min)})`);
+  if (cmpVer(SERVER_VERSION, min) < 0)
+    throw new ToolError(
+      `this review-tracker server is ${SERVER_VERSION}, older than min_server_version ${min}: the running server predates the installed plugin. Reinstall the plugin if needed, then start a new Claude Code session (a running MCP server keeps the version it started with) and retry`,
+    );
+}
+
 // Latest cached companion script for a lane, or null (SKILL.md raw-CLI fallback applies).
 // Resolved at assign_task time: plugin updates move these paths mid-run.
 function resolveCompanion(lane) {
@@ -309,6 +322,7 @@ function migrateState(state) {
   state.gate_for ??= String(state.name ?? "").startsWith("spec-ralph-gate-") ? String(state.name).slice("spec-ralph-gate-".length) : null;
   state.gated_snapshots ??= {};
   state.aux_seq ??= 0;
+  state.server_version ??= null;
   for (const v of Object.values(state.variants)) {
     v.behavior ??= null;
     v.attack_type ??= null;
@@ -879,7 +893,7 @@ const tools = {};
 
 tools.create_run = {
   description:
-    "Start a tracked adversarial-iteration-review run (one per base_dir; existing open run blocks, closed ones are archived and re-indexed). Persists state at <base_dir>/review-run/tracker.json.",
+    "Start a tracked adversarial-iteration-review run (one per base_dir; existing open run blocks, closed ones are archived and re-indexed). Persists state at <base_dir>/review-run/tracker.json. min_server_version refuses an outdated server.",
   schema: {
     type: "object",
     required: ["name", "lanes"],
@@ -921,6 +935,7 @@ tools.create_run = {
         description: "consensus (default: finding-level, attestation-verified fixes) or verdict (legacy >=2/3 SHIP)",
       },
       snapshot: { type: "string", description: "artifact revision under review in cycle 1 (commit hash / frozen path); FIXED attestations are checked against the cycle's snapshot" },
+      min_server_version: { type: "string", description: 'refuse (creating nothing) when this tracker server is older, e.g. "1.10.0": a reinstalled plugin is live only in a new session' },
       skeleton_stage: { type: "string", enum: ["ralplan", "gate"], description: "which prompt skeletons lanes get (default ralplan)" },
       require_skeleton: { type: "boolean", description: "refuse review prompt files that lack the lane's skeleton sentinel or keep an unfilled {{PLACEHOLDER}}" },
       behaviors: {
@@ -945,6 +960,7 @@ tools.create_run = {
     },
   },
   run(params) {
+    requireMinServerVersion(params.min_server_version);
     const name = requireString(params.name, "name", { max: 200 });
     const behaviors = params.behaviors === undefined ? {} : validateBehaviors(params.behaviors);
     const cycleScope = params.cycle_scope ?? "run";
@@ -1056,6 +1072,7 @@ tools.create_run = {
         tracker_file: trackerFile,
         created_at: nowIso(),
         status: "open",
+        server_version: SERVER_VERSION,
         cycle_cap: cycleCap,
         cycle: 1,
         cycle_scope: cycleScope,
@@ -1113,6 +1130,7 @@ tools.create_run = {
         mode,
         gate_rule: gateRule,
         cycle_scope: cycleScope,
+        server_version: SERVER_VERSION,
         cycle: 1,
         cycle_cap: cycleCap,
         tracker_file: trackerFile,
@@ -3816,6 +3834,7 @@ registerImplTools(tools, {
   requireString,
   requireInt,
   requireOpen,
+  requireMinServerVersion,
   SERVER_VERSION,
 });
 

@@ -227,6 +227,18 @@ rt attest "{\"run_id\":\"$PID\",\"lane\":\"muse\",\"attestations\":[{\"finding_i
 OUT=$(rt next_action "{\"run_id\":\"$PID\"}")
 check "fixes attested: now the narrow review (verify + one discover)" '["claude","muse"]' "$(print -r -- "$OUT" | jq -c '[.now[]|select(.tool=="assign_task")|.args.lane]')"
 
+print "== min_server_version: refuse an outdated server; review runs store server_version =="
+VER=$(sed -n 's/^const SERVER_VERSION = "\(.*\)";/\1/p' "$SRC")
+check "create_run refuses an older server" "is $VER, older than min_server_version 99.0.0" "$(rt create_run '{"name":"v","lanes":["claude"],"base_dir":"/tmp/rt-v19/p20","min_server_version":"99.0.0"}')"
+check "…and says a new session picks up the reinstalled plugin" 'start a new Claude Code session' "$(rt create_run '{"name":"v","lanes":["claude"],"base_dir":"/tmp/rt-v19/p20","min_server_version":"99.0.0"}')"
+check "…creating nothing" 'false' "$( [[ -e $T/p20/review-run/tracker.json ]] && print true || print false)"
+check "a malformed version is refused" 'min_server_version must be a version string' "$(rt create_run '{"name":"v","lanes":["claude"],"base_dir":"/tmp/rt-v19/p20","min_server_version":"latest"}')"
+check "create_impl_run refuses an older server before reading anything" "older than min_server_version 99.1" "$(rt create_impl_run '{"plan_path":"/nonexistent/p.plan.md","repo":"/nonexistent","path_env":"/usr/bin","min_server_version":"99.1"}')"
+OUT=$(rt create_run '{"name":"v","lanes":["claude"],"base_dir":"/tmp/rt-v19/p20","min_server_version":"1.0.0"}')
+VID=$(print -r -- "$OUT" | jq -r .run_id)
+check "an older minimum passes" 'r-' "$VID"
+check "the run stores the server version it was created under" "$VER" "$(rt get_run "{\"run_id\":\"$VID\"}" | jq -r .server_version)"
+
 print "== stderr must be clean =="
 check "no server stderr" '0' "$(grep -vc '^$' $T/stderr.log 2>/dev/null || echo 0)"
 print "\n$pass passed, $fail failed"
