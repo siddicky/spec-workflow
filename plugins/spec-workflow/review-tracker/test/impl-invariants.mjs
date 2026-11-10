@@ -25,6 +25,28 @@ export function lateChanges(s) {
   return (s.changes ?? []).filter((c) => c.seq > (m ? (m.merge.seq ?? 0) : 0));
 }
 
+// What a wave merge is about to run (the manifest assign_wave_merge wrote), against the state it was built from:
+// an AC's merge check never runs while an open task delivers the AC (its own, or handed to it), every check a
+// done task or the run holds is run, none of an open or closed task is, and no branch of a closed task is merged.
+export function checkManifest(s, manifest) {
+  const bad = [];
+  const byId = new Map(s.tasks.map((t) => [t.id, t]));
+  const delivers = (t) => [...(t.source === "plan" || t.source === "proposed" ? (t.ac_refs ?? []) : []), ...(t.delivers_acs ?? [])];
+  for (const c of manifest.checks.merge.filter((x) => !x.regression_for)) {
+    const waiting = s.tasks.filter((t) => OPEN.has(t.status) && delivers(t).includes(c.ac));
+    if (waiting.length) bad.push(`the merge runs ${c.ac}'s check \`${c.cmd}\` while ${waiting.map((t) => t.id).join(", ")} (open) still delivers ${c.ac}`);
+  }
+  for (const r of manifest.checks.local) {
+    const holder = r.held_by ?? r.task_id;
+    if (holder !== "run" && byId.get(holder)?.status !== "done") bad.push(`the merge runs \`${r.cmd}\` for ${holder}, which is ${byId.get(holder)?.status ?? "unknown"}`);
+  }
+  const ran = new Set(manifest.checks.local.map((r) => r.cmd));
+  for (const t of s.tasks.filter((x) => x.status === "done")) for (const c of t.local_checks ?? []) if (!ran.has(c.cmd)) bad.push(`the merge does not run \`${c.cmd}\`, held by done task ${t.id}`);
+  for (const c of s.run_checks ?? []) if (!ran.has(c.cmd)) bad.push(`the merge does not run \`${c.cmd}\`, held by the run`);
+  for (const l of manifest.lanes) if (byId.get(l.task_id) && closed(byId.get(l.task_id))) bad.push(`the merge takes branch ${l.branch} of closed task ${l.task_id}`);
+  return bad;
+}
+
 export function checkInvariants(s, ledger = new Map(), opts = {}) {
   const bad = [];
   const byId = new Map(s.tasks.map((t) => [t.id, t]));
@@ -77,6 +99,13 @@ export function checkInvariants(s, ledger = new Map(), opts = {}) {
 
   // 4. no open (or done) task depends on a closed task
   for (const t of live) for (const d of t.depends_on ?? []) if (byId.get(d) && closed(byId.get(d))) bad.push(`${t.id} [${t.status}] depends on closed task ${d}`);
+
+  // 4b. a done task does not stand on a branch that a resolution retired before it merged (its work would never
+  //     land: such a task is closed with the repair that was resolved)
+  for (const t of s.tasks.filter((x) => x.status === "done" && !x.gate_closed)) {
+    const l = (s.lanes ?? []).filter((x) => x.task_id === t.id && (x.status === "done" || x.status === "superseded")).pop();
+    if (l && l.status === "superseded" && !l.merged && String(l.superseded_by ?? "").startsWith("resolve_task")) bad.push(`${t.id} is done on branch ${l.branch}, which ${l.superseded_by} retired before it merged`);
+  }
 
   // 5. the sequence is monotonic, and no merge claims a change that came after it
   const seqs = (s.changes ?? []).map((c) => c.seq);

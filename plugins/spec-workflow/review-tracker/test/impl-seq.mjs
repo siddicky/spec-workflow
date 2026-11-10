@@ -7,7 +7,7 @@
 // and attempts to close a cycle included), reset_lane, early `complete` attempts. Deterministic: one seed, one
 // sequence. After EVERY tool call, accepted or refused:
 //   - the state invariants hold (impl-invariants.mjs), a refused call changed nothing, and `complete` is offered
-//     by impl_status.next only on a state that may complete;
+//     by impl_status.next only on a state that may complete; a merge manifest runs exactly what must hold;
 //   - impl_status.next is not empty and next[0] is a form this driver knows how to issue.
 // next[0] is then issued (the call it names, or the work it describes followed by that call) and must not be
 // refused. Every step issues next[0]; an operator call, when the sequence injects one, comes before it, and the
@@ -24,7 +24,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
-import { checkInvariants, record } from "./impl-invariants.mjs";
+import { checkInvariants, checkManifest, record } from "./impl-invariants.mjs";
 
 const arg = (name, def) => {
   const i = process.argv.indexOf(`--${name}`);
@@ -604,6 +604,7 @@ async function runSequence(B, seed) {
     status = s.status === "open" ? await B.call("impl_status", { run_id: rid }) : null;
     const offered = Boolean(status?.next.some((h) => h.startsWith("close_impl_run outcome=complete")));
     for (const v of checkInvariants(s, ledger, { completeOffered: offered || (tool === "close_impl_run" && args.outcome === "complete" && !refused) })) fail(`after ${tool}: ${v}`);
+    if (tool === "assign_wave_merge" && out) for (const v of checkManifest(s, JSON.parse(fs.readFileSync(out.manifest_file, "utf8")))) fail(`after ${tool}: ${v}`);
     if (status) {
       if (!status.next.length) fail(`after ${tool}: impl_status.next is empty on an open run`);
       else if (!KNOWN.some((re) => re.test(status.next[0]))) fail(`after ${tool}: next[0] names no call this driver can issue: ${status.next[0].slice(0, 200)}`);

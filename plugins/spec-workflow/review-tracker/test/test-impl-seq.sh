@@ -59,6 +59,12 @@ for want in \
 done
 print "in-process: $(num "$SUM" '"\(.sequences) sequences, \(.steps) steps, \(.calls) tool calls (\(.refused) refused), \(.complete) complete, \(.wave_cap) wave_cap, \(.seconds) s"')"
 
+# seeds that once failed: 12684 (a finding task reopened, then closed by the gate: its check had not run as its
+# local check when complete was offered), 1199 (a task reopened after its branch failed to merge, then resolved:
+# the next merge took the branch of the closed task; seen with that rule switched off)
+OUT=$("$NODE" $TD/impl-seq.mjs --server $T/srv --work $T/work --mode inproc --seeds 12684,1199 2>&1)
+check "the seeds that found a defect pass" '"sequences":2,"failed":0,' "$(print -r -- "$OUT" | sed -n 's/^SUMMARY //p') $(print -r -- "$OUT" | grep -v '^COVER\|^SUMMARY' | head -20)"
+
 print "== ${#REAL} generated sequences through a real server process =="
 OUT=$("$NODE" $TD/impl-seq.mjs --server $T/srv --work $T/work --mode real --seeds ${(j:,:)REAL} 2>&1)
 SUM=$(print -r -- "$OUT" | sed -n 's/^SUMMARY //p')

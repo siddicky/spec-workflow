@@ -904,7 +904,8 @@ export function registerImplTools(tools, H) {
   //     makes work for it again if it is still unresolved), dependents are released.
   // A merge-conflict task also answers for a held-back branch. Closing it retires that branch (the lane becomes
   // superseded: it is never merged), and the task the branch belonged to (done, never landed) is closed with it
-  // in the same way, so what the branch was to deliver goes where the repair's obligations went.
+  // in the same way, so what the branch was to deliver goes where the repair's obligations went. A done branch
+  // of the closed task itself that never merged (it failed to merge, then the task was reopened) is retired too.
   // The closed task keeps a record only: resolution {kind, by_task, reason, at, seq, handed (what it held and
   // where that went), held_by (where that is now: updated here when the holder is closed in turn)}.
   function closeTask(s, task, { kind, by = null, reason, auto = false, wave = s.wave, lane = null, gate = null, legacy = false }) {
@@ -950,6 +951,9 @@ export function registerImplTools(tools, H) {
         if (o && o.status === "done" && last === l && !group.includes(o) && !(legacy && o === by)) group.push(o);
       }
     }
+    // a branch of a closed task that never merged is not merged later either (a retry would land work the operator
+    // replaced, claimed on the base, or dropped)
+    for (const g of group) for (const l of s.lanes.filter((x) => x.task_id === g.id && x.status === "done" && !x.merged)) if (!retire.includes(l)) retire.push(l);
     if (by && group.includes(by)) throw new ToolError(`${task.id} repairs the branch of ${by.id}, which has not landed: ${by.id} cannot stand for its own repair — name another task, or resolve ${task.id} on_base / waived`);
     const closing = new Set(group.map((g) => g.id));
     // dependents: re-pointed at `by`, or released
