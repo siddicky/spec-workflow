@@ -61,16 +61,11 @@ export function splitMergeChecks(s, held = new Set()) {
   }
   return { run, deferred };
 }
-const READY_MIN = 0.5; // routing policy lives in code so a threshold change never re-runs inference
-// Near-threshold fill: a candidate scored just under READY_MIN joins a wave that still has room when it
-// clearly does not conflict with anything picked (toy run: T-2 at 0.48 waited a whole wave for nothing).
-const READY_NEAR = 0.4;
-const NEAR_CONFLICT_MAX = 0.2;
 // Gate scaled to the diff: small or test/doc-only waves get the verify lane alone (toy run: 13 gate
 // findings over 4 waves, none must-fix, 62% invalid).
 const LIGHT_GATE_MAX_LINES = 150;
 const DOC_PATH_RE = /(^|\/)(docs?)\/|\.(md|mdx|rst|txt|adoc)$/i;
-// File paths a plan step declares (backticked), used to keep two lanes off the same file.
+// File paths a plan step declares (backticked, e.g. on its "Files:" line): route_wave keeps two lanes off the same file.
 const PATH_EXT_RE = /\.(py|pyi|js|mjs|cjs|jsx|ts|tsx|go|rs|java|kt|rb|php|cs|swift|c|h|cc|cpp|hpp|md|mdx|rst|txt|json|ya?ml|toml|ini|cfg|sql|sh|zsh|css|scss|html|vue|svelte|lock)$/i;
 export function declaredPaths(text) {
   const out = new Set();
@@ -81,8 +76,6 @@ export function declaredPaths(text) {
   }
   return [...out];
 }
-const DONE_MIN = 0.8;
-const CONFLICT_MIN = 0.5;
 const MAX_CANDIDATES = 16;
 // Wave-gate review lanes (a combo run). The discover lane is a different vendor than the claude
 // executors, so the blind reviewer is independent of the code's author.
@@ -159,12 +152,88 @@ function parseSteps(lines) {
   }
   return steps.map((s) => {
     const bold = s.first.match(/\*\*(.+?)\*\*/);
+    const full = s.body.join("\n").trim();
+    const meta = stepMeta(s.body);
+    let text = full.slice(0, STEP_CLIP);
+    // the routing lines are read from the full body; one past the clip is appended so lanes, attesters and
+    // declaredPaths still see the files the step declares
+    const lost = meta.lines.filter((l) => !text.includes(l.trim()));
+    if (lost.length) text += "\n" + lost.map((l) => l.trim()).join("\n");
     return {
       n: s.n,
       title: (bold ? bold[1] : s.first).replace(/[.:\s]+$/, "").slice(0, 160),
-      text: s.body.join("\n").trim().slice(0, STEP_CLIP),
+      text,
+      depends: meta.depends,
+      depends_unparsed: meta.unparsed,
+      declares_files: declaredPaths(full).length > 0,
     };
   });
+}
+
+// A step's routing lines: "Depends on: step 3, step 5" (also "3, 5", "steps 3-5", "none"; any case, optional
+// bold/italic markers and a leading list dash) and "Files: `a.py`, `b/c.ts`" (paths may continue on the
+// following bullet lines that hold only backticked spans). Labels are matched with the markers stripped;
+// paths are taken from the original line, since underscores live in file names.
+const DEPENDS_RE = /^depends\s+on\s*:\s*(.*)$/i;
+const FILES_RE = /^files(?:\s+[a-z]+)?\s*:/i;
+const bareLine = (l) => l.replace(/[*_]+/g, "").trim().replace(/^[-+]\s+/, "").trim();
+function stepMeta(body) {
+  const depends = new Set();
+  const unparsed = [];
+  const lines = [];
+  let inFiles = false;
+  let sawDepends = false;
+  for (const line of body) {
+    const bare = bareLine(line);
+    const dm = bare.match(DEPENDS_RE);
+    if (dm) {
+      sawDepends = true;
+      inFiles = false;
+      lines.push(line);
+      const v = dm[1].replace(/\([^)]*\)/g, " ").trim();
+      if (/^(none|nothing|n\/a|-|—|–)?\.?$/i.test(v)) continue;
+      const refs = /\d/.test(v) ? parseStepRefs(v.replace(/\bsteps?\b/gi, " ")) : [];
+      if (refs.length) refs.forEach((n) => depends.add(n));
+      else unparsed.push(dm[1].trim());
+      continue;
+    }
+    if (FILES_RE.test(bare)) {
+      inFiles = true;
+      lines.push(line);
+      continue;
+    }
+    if (inFiles && /^\s*(?:[-*+]\s+)?(?:`[^`]+`[\s,;]*)+$/.test(line)) lines.push(line);
+    else inFiles = false;
+  }
+  return { depends: sawDepends ? [...depends].sort((a, b) => a - b) : null, unparsed, lines };
+}
+
+// Dependency cycles among plan steps, each named as "step a -> step b -> step a".
+function dependencyCycles(steps) {
+  const deps = new Map(steps.map((s) => [s.n, s.depends ?? []]));
+  const state = new Map();
+  const stack = [];
+  const cycles = [];
+  const seen = new Set();
+  const visit = (n) => {
+    state.set(n, "open");
+    stack.push(n);
+    for (const d of deps.get(n) ?? []) {
+      if (!deps.has(d)) continue; // unknown steps are reported separately
+      if (state.get(d) === "open") {
+        const cyc = [...stack.slice(stack.indexOf(d)), d];
+        const key = [...new Set(cyc)].sort((a, b) => a - b).join(",");
+        if (!seen.has(key)) {
+          seen.add(key);
+          cycles.push(cyc.map((x) => `step ${x}`).join(" -> "));
+        }
+      } else if (!state.has(d)) visit(d);
+    }
+    stack.pop();
+    state.set(n, "closed");
+  };
+  for (const s of steps) if (!state.has(s.n)) visit(s.n);
+  return cycles;
 }
 
 // "5.1 (refusals), 8", "5.3–5.6, 7", "9.3–9.8" -> top-level step numbers
@@ -301,6 +370,17 @@ export function parsePlan(text, pathEnv, repo) {
     if (missing.length) problems.push(`${r.ac}: delivering step(s) ${missing.join(", ")} not found in Steps`);
     acs.push({ ac: r.ac, steps: refs, check: check ? { cmd: check } : null, local: refs.length === 1 && check !== null });
   }
+  // step-order dependencies: route_wave starts a task only once every task it depends on is done or skipped
+  for (const s of steps) {
+    const unknown = (s.depends ?? []).filter((n) => !stepNums.has(n));
+    if (unknown.length) problems.push(`step ${s.n}: "Depends on" names step(s) ${unknown.join(", ")}, not found in Steps`);
+    for (const u of s.depends_unparsed) warnings.push(`step ${s.n}: "Depends on: ${u.slice(0, 80)}" names no step number; ignored`);
+  }
+  for (const c of dependencyCycles(steps)) problems.push(`dependency cycle: ${c}`);
+  if (steps.length && !steps.some((s) => s.depends !== null))
+    warnings.push('the plan has no "Depends on" line at all: routing will use plan order and file overlap only');
+  for (const s of steps)
+    if (!s.declares_files) warnings.push(`step ${s.n}: declares no file path (backticked, e.g. a "Files:" line), so routing cannot keep it off another lane's files`);
   const tasks = steps.map((s) => {
     const mine = acs.filter((a) => a.steps.includes(s.n));
     const local = mine.filter((a) => a.local && a.steps[0] === s.n && a.check);
@@ -309,6 +389,7 @@ export function parsePlan(text, pathEnv, repo) {
       title: s.title,
       plan_step: String(s.n),
       step_text: s.text,
+      depends_on: (s.depends ?? []).filter((n) => stepNums.has(n) && n !== s.n).map((n) => `T-${n}`),
       ac_refs: mine.map((a) => a.ac),
       local_checks: local.map((a) => ({ ac: a.ac, cmd: a.check.cmd })),
       attest_only: local.length === 0,
@@ -626,7 +707,7 @@ export function registerImplTools(tools, H) {
     executor: s.executor,
     attester: s.attester,
     wave: s.wave,
-    tasks: s.tasks.map((t) => ({ id: t.id, title: t.title, plan_step: t.plan_step, status: t.status, ac_refs: t.ac_refs, local_checks: t.local_checks, attest_only: t.attest_only })),
+    tasks: s.tasks.map((t) => ({ id: t.id, title: t.title, plan_step: t.plan_step, status: t.status, depends_on: t.depends_on ?? [], ac_refs: t.ac_refs, local_checks: t.local_checks, attest_only: t.attest_only })),
     merge_checks: s.merge_checks,
     verification: s.verification,
     skipped_verification: s.skipped_verification,
@@ -916,21 +997,15 @@ export function registerImplTools(tools, H) {
 
   // ---------- route_wave ----------
 
-  const taskView = (t, i) => ({
-    index: i,
-    task_id: t.id,
-    title: t.title,
-    plan_step: t.plan_step,
-    ac_refs: t.ac_refs,
-    step_text: (t.step_text ?? "").slice(0, 1500),
-    status: t.status,
-    source: t.source,
-    last_note: t.history.length ? t.history[t.history.length - 1].note : null,
-  });
+  // Repair work first (a conflicting branch or a failing merged check blocks everything after it), then plan
+  // order, then later tasks oldest first: task ids are minted in that order.
+  const REPAIR_SOURCES = new Set(["merge-conflict", "verification"]);
+  const taskNum = (t) => Number(String(t.id).replace(/^T-/, "")) || 0;
+  const SETTLED = new Set(["done", "skipped"]);
 
   tools.route_wave = {
     description:
-      "Route the next wave. Candidates are existing task_ids or {new:{title, plan_step?, ac_refs, rationale}} (persisted as proposed tasks BEFORE scoring). One Jev call scores each candidate (ready, done) and each pair (conflict); policy in code: done>=0.8 -> skipped; ready>=0.5 eligible; greedy by ready, dropping any candidate whose conflict>=0.5 with one already picked, up to max_lanes; if nothing is eligible the highest-ready candidate is forced. The previous wave must have its merge and gate recorded. Returns the wave, picked task ids, scores and reasons.",
+      "Route the next wave by rules (no model call). Candidates are existing task_ids or {new:{title, plan_step?, ac_refs, rationale, depends_on?}} (persisted as proposed tasks first). Order: repair tasks (merge-conflict, verification) first, then by task id (plan order, then oldest first). Per candidate in that order: not_ready while any depends_on task is not done or skipped (the reason names each blocker and its status); deferred_cap once max_lanes are picked; deferred_conflict when it declares a file path (backticked in its step text) that a picked candidate also declares; else picked. If nothing is ready, no wave is opened: routed:false with a blocked list (task, waits_on) — propose the blockers as candidates or resolve them. The previous wave must have its merge and gate recorded. Returns the wave, picked task ids and a reason per candidate.",
     schema: {
       type: "object",
       required: ["run_id", "candidates"],
@@ -950,7 +1025,13 @@ export function registerImplTools(tools, H) {
                   new: {
                     type: "object",
                     required: ["title", "ac_refs", "rationale"],
-                    properties: { title: { type: "string" }, plan_step: { type: "string" }, ac_refs: { type: "array", items: { type: "string" } }, rationale: { type: "string" } },
+                    properties: {
+                      title: { type: "string" },
+                      plan_step: { type: "string" },
+                      ac_refs: { type: "array", items: { type: "string" } },
+                      rationale: { type: "string", description: "the task's step text; backticked file paths in it keep other lanes off those files" },
+                      depends_on: { type: "array", items: { type: "string" }, description: "existing task ids that must be done or skipped before this task can start" },
+                    },
                   },
                 },
               },
@@ -989,6 +1070,10 @@ export function registerImplTools(tools, H) {
         if (!Array.isArray(n.ac_refs)) throw new ToolError("new.ac_refs must be an array of AC ids");
         const known = new Set(s.acs.map((a) => a.ac));
         for (const r of n.ac_refs) if (!known.has(r)) throw new ToolError(`new.ac_refs: unknown AC "${r}" (known: ${[...known].join(", ")})`);
+        if (n.depends_on !== undefined) {
+          if (!Array.isArray(n.depends_on) || n.depends_on.some((d) => typeof d !== "string")) throw new ToolError("new.depends_on must be an array of task ids");
+          for (const d of n.depends_on) taskOf(s, d);
+        }
         return { fresh: n };
       });
       const cands = plan.map((p) => {
@@ -999,6 +1084,7 @@ export function registerImplTools(tools, H) {
           title: n.title,
           plan_step: n.plan_step ? String(n.plan_step) : null,
           step_text: n.rationale,
+          depends_on: [...new Set(n.depends_on ?? [])],
           ac_refs: n.ac_refs,
           local_checks: n.ac_refs.flatMap((r) => (s.acs.find((a) => a.ac === r)?.check ? [{ ac: r, cmd: s.acs.find((a) => a.ac === r).check.cmd }] : [])),
           attest_only: checks.length === 0,
@@ -1007,88 +1093,58 @@ export function registerImplTools(tools, H) {
         note(t, s.wave + 1, "proposed by the main session");
         return t;
       });
-      H.saveRun(s); // proposals survive a routing failure (F-008)
+      H.saveRun(s); // proposals survive a refused or blocked routing (F-008)
 
-      const lastMerge = prev?.merge ? { wave: prev.n, merged: prev.merge.merged, conflicts: prev.merge.conflicts.map((c) => c.branch), all_checks_passed: prev.merge.all_checks_passed } : null;
-      const lastGate = prev?.gate ? { cycle: prev.gate.cycle, status: prev.gate.status, unresolved: prev.gate.unresolved } : null;
-      const state = {
-        plan: { slug: s.slug, acs: s.acs.map((a) => ({ ac: a.ac, steps: a.steps })) },
-        done_tasks: s.tasks.filter((t) => t.status === "done" || t.status === "skipped").map((t) => ({ id: t.id, title: t.title, plan_step: t.plan_step })),
-        last_merge: lastMerge,
-        last_gate: lastGate,
-        candidates: cands.map(taskView),
-      };
-      let sc;
-      try {
-        sc = await jev.scoreRouting(state);
-      } catch (err) {
-        throw new ToolError(`routing failed (${err.message}); proposals were saved as tasks — retry route_wave with the same candidates`);
-      }
-
-      const rows = cands.map((t, i) => ({ i, task: t, ready: sc.ready[i], done: sc.done[i], outcome: null, reason: "" }));
-      const pairKey = (a, b) => `${Math.min(a, b)}_${Math.max(a, b)}`;
       const waveN = s.wave + 1;
-      for (const r of rows) {
-        if (r.done >= DONE_MIN) {
-          r.outcome = "skipped_done";
-          r.reason = `done ${r.done} >= ${DONE_MIN}: already satisfied`;
-          r.task.status = "skipped";
-          note(r.task, waveN, `skipped by Jev routing: ${r.reason}`);
-        }
-      }
+      const rows = cands
+        .map((t) => ({ task: t, paths: declaredPaths(t.step_text), outcome: null, reason: "" }))
+        .sort((a, b) => (REPAIR_SOURCES.has(b.task.source) ? 1 : 0) - (REPAIR_SOURCES.has(a.task.source) ? 1 : 0) || taskNum(a.task) - taskNum(b.task));
       const picked = [];
-      // two lanes on the same declared file would conflict at merge whatever Jev scored
-      for (const r of rows) r.paths = declaredPaths(r.task.step_text);
-      const pathClash = (r) => {
-        for (const p of picked) {
-          const shared = r.paths.filter((x) => p.paths.includes(x));
-          if (shared.length) return { with: p, shared };
-        }
-        return null;
-      };
-      for (const r of rows.filter((x) => !x.outcome && x.ready >= READY_MIN).sort((a, b) => b.ready - a.ready || a.i - b.i)) {
-        if (picked.length >= s.max_lanes) {
-          r.outcome = "deferred_cap";
-          r.reason = `ready ${r.ready}; max_lanes ${s.max_lanes} already picked`;
+      const clashes = [];
+      for (const r of rows) {
+        // runs created before rules routing have no depends_on: plan order and file overlap decide alone
+        const blockers = (r.task.depends_on ?? []).flatMap((id) => {
+          const d = s.tasks.find((x) => x.id === id);
+          return d && SETTLED.has(d.status) ? [] : [{ task_id: id, status: d ? d.status : "unknown task" }];
+        });
+        if (blockers.length) {
+          r.outcome = "not_ready";
+          r.blockers = blockers;
+          r.reason = `waits on ${blockers.map((b) => `${b.task_id} (${b.status})`).join(", ")}`;
           continue;
         }
-        const clash = picked.find((p) => sc.conflict[pairKey(p.i, r.i)] >= CONFLICT_MIN);
-        const overlap = clash ? null : pathClash(r);
+        if (picked.length >= s.max_lanes) {
+          r.outcome = "deferred_cap";
+          r.reason = `max_lanes ${s.max_lanes} already picked`;
+          continue;
+        }
+        const clash = picked.map((p) => ({ with: p, shared: r.paths.filter((x) => p.paths.includes(x)) })).find((c) => c.shared.length);
         if (clash) {
           r.outcome = "deferred_conflict";
-          r.reason = `conflicts with ${clash.task.id} (${sc.conflict[pairKey(clash.i, r.i)]} >= ${CONFLICT_MIN})`;
-        } else if (overlap) {
-          r.outcome = "deferred_conflict";
-          r.reason = `declares the same file(s) as ${overlap.with.task.id}: ${overlap.shared.join(", ")}`;
-        } else {
-          r.outcome = "picked";
-          r.reason = `ready ${r.ready} >= ${READY_MIN}`;
-          picked.push(r);
+          r.reason = `declares the same file(s) as ${clash.with.task.id}: ${clash.shared.join(", ")}`;
+          clashes.push({ a: clash.with.task.id, b: r.task.id, paths: clash.shared });
+          continue;
         }
+        r.outcome = "picked";
+        r.reason = r.task.depends_on?.length ? `ready: ${r.task.depends_on.join(", ")} settled` : REPAIR_SOURCES.has(r.task.source) ? `ready: ${r.task.source} repair goes first` : "ready";
+        picked.push(r);
       }
-      // near-threshold fill: room left in the wave, and the candidate clearly stays out of the picked lanes' way
-      if (picked.length)
-        for (const r of rows.filter((x) => !x.outcome && x.ready >= READY_NEAR && x.ready < READY_MIN).sort((a, b) => b.ready - a.ready || a.i - b.i)) {
-          if (picked.length >= s.max_lanes) break;
-          const worst = Math.max(...picked.map((p) => sc.conflict[pairKey(p.i, r.i)] ?? 1));
-          if (worst >= NEAR_CONFLICT_MAX || pathClash(r)) continue;
-          r.outcome = "picked_near";
-          r.reason = `ready ${r.ready} just under ${READY_MIN}, conflict with the picked tasks <= ${worst} and no shared declared files: filled the wave`;
-          picked.push(r);
-        }
-      for (const r of rows) if (!r.outcome) {
-        r.outcome = "not_ready";
-        r.reason = `ready ${r.ready} < ${READY_MIN}`;
-      }
-      let forced = false;
+      const reasons = Object.fromEntries(rows.map((r) => [r.task.id, `${r.outcome}: ${r.reason}`]));
+
+      // nothing can start: opening a wave would only burn one against wave_cap, so none is opened
       if (!picked.length) {
-        const best = rows.filter((r) => r.outcome !== "skipped_done").sort((a, b) => b.ready - a.ready || a.i - b.i)[0];
-        if (best) {
-          best.outcome = "forced";
-          best.reason = `forced: nothing eligible; highest ready ${best.ready}`;
-          picked.push(best);
-          forced = true;
-        }
+        const blocked = rows.map((r) => ({ task_id: r.task.id, waits_on: r.blockers ?? [] }));
+        const blockerIds = [...new Set(blocked.flatMap((b) => b.waits_on.map((w) => w.task_id)))];
+        H.pushEvent(s, `route_wave: nothing ready, no wave opened (blocked: ${blocked.map((b) => `${b.task_id} on ${b.waits_on.map((w) => w.task_id).join("+")}`).join(", ")})`);
+        H.saveRun(s);
+        return {
+          routed: false,
+          wave: null,
+          picked: [],
+          blocked,
+          reasons,
+          note: `no wave opened: every candidate waits on an unfinished dependency. This is NOT an empty wave (do not assign_wave_merge). Propose the blockers as candidates (route_wave with ${blockerIds.join(", ")}) or settle them, then route again.`,
+        };
       }
 
       const base = integrationHead(s);
@@ -1099,12 +1155,11 @@ export function registerImplTools(tools, H) {
         base_sha: base,
         task_ids: picked.map((r) => r.task.id),
         route: {
-          qset: sc.qset,
-          model: sc.model,
-          candidates: rows.map((r) => ({ task_id: r.task.id, ready: r.ready, done: r.done, outcome: r.outcome, reason: r.reason })),
-          conflicts: Object.entries(sc.conflict).map(([k, p]) => ({ a: cands[Number(k.split("_")[0])].id, b: cands[Number(k.split("_")[1])].id, p })),
+          qset: "rules-v1",
+          model: "rules-v1",
+          candidates: rows.map((r) => ({ task_id: r.task.id, outcome: r.outcome, reason: r.reason, ...(r.blockers ? { waits_on: r.blockers } : {}) })),
+          conflicts: clashes,
           picked: picked.map((r) => r.task.id),
-          forced,
         },
         lanes: [],
         merge: null,
@@ -1112,21 +1167,17 @@ export function registerImplTools(tools, H) {
         started_at: H.nowIso(),
       };
       s.waves.push(wave);
-      H.pushEvent(s, `wave ${waveN} routed: picked ${wave.task_ids.join(", ") || "(none)"}${forced ? " (forced)" : ""}`);
+      H.pushEvent(s, `wave ${waveN} routed: picked ${wave.task_ids.join(", ")}`);
       H.saveRun(s);
       return {
+        routed: true,
         wave: waveN,
         base_sha: base,
         picked: wave.task_ids,
-        forced,
-        skipped_done: rows.filter((r) => r.outcome === "skipped_done").map((r) => r.task.id),
-        scores: {
-          ready: Object.fromEntries(rows.map((r) => [r.task.id, r.ready])),
-          done: Object.fromEntries(rows.map((r) => [r.task.id, r.done])),
-          conflicts: wave.route.conflicts.filter((c) => c.p >= CONFLICT_MIN),
-        },
-        reasons: Object.fromEntries(rows.map((r) => [r.task.id, `${r.outcome}: ${r.reason}`])),
-        note: wave.task_ids.length ? "assign_lane_iteration per picked task, launch each command as a background Bash task" : "nothing picked: go straight to assign_wave_merge (Verification still runs)",
+        deferred: rows.filter((r) => r.outcome !== "picked").map((r) => r.task.id),
+        conflicts: clashes,
+        reasons,
+        note: "assign_lane_iteration per picked task, launch each command as a background Bash task; deferred candidates go to a later route_wave",
       };
     },
   };
@@ -1823,15 +1874,15 @@ export function registerImplTools(tools, H) {
   const gateLiveFixed = (f, snapshot, cycle) => f.attestations.some((a) => !a.superseded && a.stance === "FIXED" && a.snapshot === snapshot && a.cycle === cycle);
 
   // Light or full gate for this wave. Full whenever there is anything to settle beyond the diff
-  // itself (carried findings, conflicts, protected files) or the diff cannot be measured.
-  function gateScope(s, wave, gs, head) {
+  // itself (conflicts, protected files) or the diff cannot be measured. Carried findings do not force a
+  // full gate: each needs only its FIXED attestation from a lane other than its reporter, which the gate
+  // run's next_action assigns to any gate lane, a sat-out one included.
+  function gateScope(s, wave, head) {
     const full = (why) => ({ scope: "full", why, sat_out: [] });
     if (!s.light_gate_max_lines) return full("light gate disabled (light_gate_max_lines 0)");
     const gateLanes = s.gate_lanes ?? GATE_LANES;
     const keep = gateLanes.find((g) => g.role === "verify");
     if (!keep) return full("no verify lane to keep");
-    const pending = s.tasks.some((t) => t.source === "gate-finding" && t.status === "done" && t.finding_id && !gs.findings.find((f) => f.id === t.finding_id && gateLiveFixed(f, head, gs.cycle)));
-    if (pending) return full("carried findings to re-check");
     if (wave.merge.conflicts.length) return full("the merge had conflicts");
     const ns = git(s.repo, ["diff", "--numstat", wave.base_sha, head], { allowFail: true });
     if (ns === null) return full("diff unavailable");
@@ -1859,7 +1910,7 @@ export function registerImplTools(tools, H) {
 
   tools.open_wave_gate = {
     description:
-      "Open this wave's gate cycle on the run's single persistent combo gate run (consensus rule; default lanes codex verify, muse discover, grok attack (override: gate_lanes at create); snapshot = merged head). Idempotent and crash-safe: an unset gate_run_id adopts an open gate tracker for this run instead of creating a second one; the cycle is advanced at most once per wave. Returns carried_findings — gate-finding tasks done earlier whose finding has no FIXED attestation on the current snapshot: the skill must adjudicate them ADOPTED with cycle_fixed=<cycle> and get them attested by a lane other than the reporter.",
+      "Open this wave's gate cycle on the run's single persistent combo gate run (consensus rule; default lanes codex verify, muse discover, grok attack (override: gate_lanes at create); snapshot = merged head). Idempotent and crash-safe: an unset gate_run_id adopts an open gate tracker for this run instead of creating a second one; the cycle is advanced at most once per wave. Returns carried_findings — gate-finding tasks done earlier whose finding has no FIXED attestation on the current snapshot: the skill must adjudicate them ADOPTED with cycle_fixed=<cycle> and get them attested FIXED by a lane other than the reporter. Carried findings do not force a full gate; in a light gate a lane that sits out the review may still take that attest (next_action on the gate run names it).",
     schema: { type: "object", required: ["run_id"], properties: { run_id: { type: "string" } } },
     async run(params) {
       const s = loadImpl(params.run_id);
@@ -1945,7 +1996,7 @@ export function registerImplTools(tools, H) {
       wave.gate_cycle = expected;
       wave.gate_snapshot = head;
       // scale the gate to the diff: a small or test/doc-only wave gets the verify lane alone
-      const scope = gateScope(s, wave, gs, head);
+      const scope = gateScope(s, wave, head);
       if (scope.scope === "light") {
         for (const name of scope.sat_out) H.sitOutLane(gs, name, `sat out: light gate (${scope.why})`);
         H.pushEvent(gs, `wave ${wave.n}: light gate (${scope.why}); sitting out ${scope.sat_out.join(", ")}`);
@@ -2048,7 +2099,7 @@ export function registerImplTools(tools, H) {
     const w = curWave(s);
     const out = [];
     if (s.abort_reason) return [`close_impl_run outcome=aborted (${s.abort_reason})`];
-    if (!w) return ["route_wave with the plan's task ids"];
+    if (!w) return ["route_wave with the plan's task ids (tasks with no depends_on start first)"];
     for (const id of w.task_ids) {
       const t = taskOf(s, id);
       const l = s.lanes.filter((x) => x.task_id === id && x.wave === w.n).pop();
@@ -2068,7 +2119,7 @@ export function registerImplTools(tools, H) {
     if (!w.gate) return ["land carried_findings, run the gate review lanes, gate_status, record_wave_gate"];
     if (w.merge.all_checks_passed && !(w.merge.deferred_merge_checks ?? []).length && w.gate.status === "OPEN" && !w.merge.conflicts.length) return ["close_impl_run outcome=complete"];
     if (s.wave >= s.wave_cap) return ["close_impl_run outcome=wave_cap"];
-    return ["route_wave with returned/merge/verification/gate tasks (and any new proposals)"];
+    return ["route_wave with returned/merge/verification/gate tasks and the pending plan tasks (and any new proposals); repair tasks go first, a task waits until its depends_on are done or skipped"];
   }
 
   tools.impl_status = {
@@ -2088,7 +2139,7 @@ export function registerImplTools(tools, H) {
         integration_head: git(s.repo, ["rev-parse", "--verify", "-q", `refs/heads/${s.integration_branch}`], { allowFail: true }),
         gate_run_id: s.gate_run_id,
         plan_defects: s.plan_defects ?? [],
-        tasks: s.tasks.map((t) => ({ id: t.id, title: t.title, status: t.status, source: t.source, attest_only: t.attest_only, last_branch: t.last_branch ?? null })),
+        tasks: s.tasks.map((t) => ({ id: t.id, title: t.title, status: t.status, source: t.source, depends_on: t.depends_on ?? [], attest_only: t.attest_only, last_branch: t.last_branch ?? null })),
         lanes: s.lanes.map((l) => ({
           id: l.id,
           task_id: l.task_id,
