@@ -92,5 +92,16 @@ START=$SECONDS
 check "codex companion: a silent CLI is stopped by the idle heartbeat" 'idle heartbeat' "$(cat $T/err9)"
 check "…quickly" 'yes' "$( (( SECONDS - START < 15 )) && print yes || print no)"
 
+print "== codex companion: CODEX_COMPANION_MODEL is passed and logged (spec-workflow light path)"
+cat > $T/bin/codex-args <<CEOF
+#!/bin/sh
+printf '%s\n' "\$@" > $T/codex-args.txt
+cat >/dev/null
+CEOF
+chmod +x $T/bin/codex-args
+(cd $T/wt && CODEX_COMPANION_MODEL=gpt-test CODEX_BIN=$T/bin/codex-args node $TD/../companions/codex/2.1.0/scripts/codex-companion.mjs task --read-only "review" >/dev/null 2>$T/err10)
+check "the env model reaches codex as --model" 'yes' "$(grep -A1 -x -- '--model' $T/codex-args.txt | grep -qx gpt-test && print yes || print no)"
+check "the banner logs the model actually used, not 'default'" 'model=gpt-test' "$(head -1 $T/err10)"
+
 print "$pass passed, $fail failed"
 (( fail == 0 ))

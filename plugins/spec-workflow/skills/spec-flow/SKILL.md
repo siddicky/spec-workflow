@@ -1,7 +1,7 @@
 ---
 name: spec-flow
 description: "Lifecycle orchestrator for the spec pipeline /spec-interview → /spec-ralplan → /spec-ralph. Works out from the artifacts where an idea, spec or plan stands, briefs the operator at every stage boundary (what came out, what is still open, the exact next command, its cost), and starts the next stage only on an explicit go-ahead. Use whenever the user asks what's next for a spec or plan, wants to take an idea from spec through plan to build, asks to resume or check a spec-ralplan review run or spec-ralph build, or wants residue from one stage (an overridden gate, PARTIAL findings, open items) carried into the next — even if they never say 'spec-flow'. Not for one-off implement, fix or debug requests that need no spec."
-argument-hint: "[idea | spec path | plan path | slug] [--mode advisory|combo|adversary] [--cycles N] [--max-lanes N] [--wave-cap N]"
+argument-hint: "[idea | spec path | plan path | slug] [--light] [--mode advisory|combo|adversary] [--cycles N] [--max-lanes N] [--wave-cap N]"
 ---
 
 # Spec Flow
@@ -76,7 +76,7 @@ Preconditions to check before the brief:
 - Stage 3: plan status is `APPROVED by user`; `git -C <repo> status --porcelain --untracked-files=no` is empty; no leftover `spec-ralph` worktrees from a closed run (spec-ralph prints the removal commands; show them, never run them); plan mode is off.
 - Plan mode is fine for stage 1: the interview only reads until its own approval gate.
 
-Cost lines, roughly: stage 2 is `lanes × (review + cross-exam + fix-attest) × cycles` companion calls, about 27 for three lanes over three cycles, 36 for four; confirmation cycles review only the diff since the last cycle, so cycle 2 onward costs less than cycle 1 in tokens, not in calls. Stage 3 makes no routing calls. Per task it is executor plus attester calls per green iteration (up to 5 per lane); a task with pins adds a red iteration (up to 2) and one red-review attester call per valid red iteration, plus a dispute review when an executor raises one. Per wave it adds gate lanes: three for a full gate, one for a light gate (small or test/doc-only diff), none when the wave landed nothing and no finding awaits attestation; up to `wave_cap` waves (default 8).
+Cost lines, roughly: stage 2 is `lanes × (review + cross-exam + fix-attest) × cycles` companion calls, about 27 for three lanes over three cycles, 36 for four; confirmation cycles review only the diff since the last cycle, so cycle 2 onward costs less than cycle 1 in tokens, not in calls. Stage 3 makes no routing calls. Per task it is executor plus attester calls per green iteration (up to 5 per lane); a task with pins adds a red iteration (up to 2) and one red-review attester call per valid red iteration, plus a dispute review when an executor raises one. Per wave it adds gate lanes: three for a full gate, one for a light gate (small or test/doc-only diff), none when the wave landed nothing and no finding awaits attestation; up to `wave_cap` waves (default 8). Light path: stage 2 is one review call plus one attest call per batch of fixes (usually two or three in all); stage 3 is one lane per wave, up to 3 executor iterations with one attester call each, one gate lane per wave, at most 3 waves.
 
 ## 4. Arguments and lane policy
 
@@ -85,17 +85,20 @@ Lane choice depends on which harness is running you. A Claude lane under a Claud
 - **You are Claude (Claude Code):** lanes are codex, muse and grok, plus `claude-blind` as a discover lane (owner, 2026-11-07), recorded as same-vendor in the review record. It replaces a second codex lane: never two codex lanes. Never `claude` or `claude-attack`.
 - **You are GLM (ZCode):** a `claude` lane is allowed.
 
-Always pass `--lanes` explicitly to spec-ralplan so the operator sees the exact lanes (its defaults are the same lanes).
+Always pass `--lanes` explicitly to spec-ralplan so the operator sees the exact lanes (its defaults are the same lanes), except in light mode, where spec-ralplan fixes the one lane and refuses `--lanes`.
 
 | Mode | When | `--lanes` under Claude Code |
 |---|---|---|
 | `adversary` | Default for anything that touches safety, security, submissions or other irreversible actions | `codex:verify,claude-blind:discover,muse:discover,grok:discover` (the tracker rejects attack lanes in adversary mode) |
 | `combo` | Default otherwise | `codex:verify,claude-blind:discover,muse:discover,grok:attack` |
 | `advisory` | Cheap and ungated; only when the operator asks | Ask the operator which attack lanes to use |
+| `light` | Trivial tasks, only when the operator passes `--light` or says so | none: spec-ralplan's light mode fixes the one lane (`codex` verify, `gpt-6.1-sol`, `high`, backup `muse-verify`) |
 
-`--cycles`: 3 unless the operator says otherwise. spec-ralph: pass `--max-lanes` and `--wave-cap` only if the operator set them. Its gate lanes already default to codex, muse and grok.
+**Light path (`--light`).** One flag for the whole flow: stage 2 becomes `/spec-ralplan <spec> --mode light` (one codex review, one cycle) and stage 3 `/spec-ralph <plan> --light` (one lane per wave, light gates, codex at `gpt-6.1-sol` / `high`). Stage 1 is unchanged; a trivial idea still gets an approved spec, and the interview costs no paid lanes. Both checkpoints stay: light cuts lanes, not the operator's go-aheads or the plan approval. Never pick light yourself. You may suggest it in the brief when the spec has one or two ACs and nothing that touches safety, security, money movement, submissions or anything irreversible; the operator's Go on a brief that says light is the choice. Once chosen, carry it: a plan whose Review record says mode `light` is built with `--light` unless the operator says otherwise. If the plan has more than two steps, or the light build hit a full gate, say so at the next checkpoint and offer the normal path.
 
-Models: every companion passes `--model` by default (codex `gpt-6-astra`, claude `claude-fable-5-1`, muse `muse-wonder-1.0`, grok `grok-4.7-build-fast`; owner, 2026-11-07). `CODEX_COMPANION_MODEL`, `CLAUDE_COMPANION_MODEL`, `MUSE_COMPANION_MODEL` and `GROK_COMPANION_MODEL` override them, and an empty value uses the CLI's own default.
+`--cycles`: 3 unless the operator says otherwise (1 in light mode). spec-ralph: pass `--max-lanes` and `--wave-cap` only if the operator set them. Its gate lanes already default to codex, muse and grok.
+
+Models: every companion passes `--model` by default (codex `gpt-6-astra`, claude `claude-fable-5-1`, muse `muse-wonder-1.0`, grok `grok-4.7-build-fast`; owner, 2026-11-07). `CODEX_COMPANION_MODEL`, `CLAUDE_COMPANION_MODEL`, `MUSE_COMPANION_MODEL` and `GROK_COMPANION_MODEL` override them, and an empty value uses the CLI's own default. The light path sets `CODEX_COMPANION_MODEL=gpt-6.1-sol` on the codex commands it launches (owner, 2026-11-10); show that model in its `Lanes` line.
 
 ## 5. Carry residue forward
 

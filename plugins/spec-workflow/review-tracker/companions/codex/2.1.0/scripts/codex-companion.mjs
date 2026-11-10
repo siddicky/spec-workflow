@@ -505,7 +505,7 @@ async function main() {
       focus,
     });
     process.stderr.write(
-      `codex-companion: review scope=${target.kind}${target.base ? ` base=${target.base}` : ""} model=${opts.model || "default"} effort=${opts.effort || "default"} timeout=${opts.timeoutSec}s\n`
+      `codex-companion: review scope=${target.kind}${target.base ? ` base=${target.base}` : ""} model=${opts.model || DEFAULT_MODEL || "default"} effort=${opts.effort || "default"} timeout=${opts.timeoutSec}s\n`
     );
     const result = await runCodex({
       prompt,
@@ -533,7 +533,7 @@ async function main() {
       if (!resumeThreadId) die(`no previous codex-companion session to resume for ${repo}`);
     }
     process.stderr.write(
-      `codex-companion: task repo=${repo} ${resumeThreadId ? `(resumed ${resumeThreadId})` : "fresh"} ${opts.readOnly ? "read-only" : opts.fullAccess ? "full-access" : "write-capable"} model=${opts.model || "default"} effort=${opts.effort || "default"} timeout=${opts.timeoutSec}s\n`
+      `codex-companion: task repo=${repo} ${resumeThreadId ? `(resumed ${resumeThreadId})` : "fresh"} ${opts.readOnly ? "read-only" : opts.fullAccess ? "full-access" : "write-capable"} model=${opts.model || DEFAULT_MODEL || "default"} effort=${opts.effort || "default"} timeout=${opts.timeoutSec}s\n`
     );
     const result = await runCodex({
       prompt: text || "Continue from the previous session's state.",
