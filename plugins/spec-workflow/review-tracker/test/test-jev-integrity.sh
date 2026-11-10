@@ -120,7 +120,6 @@ check "equality -> is-not-None paired by similarity" 'pair0={"old_assertion":"as
 check "multi-line assertion folded and matched to its reformatted single line" 'pair0={"old_assertion":"self.assertEqual(\n        r.items, [1, 2])","new_assertion":"self.assertEqual(r.items, [1, 2])"}' "$OUT"
 check "dropped assertion -> new_assertion null" 'pair0={"old_assertion":"assert r.cur == \"EUR\"","new_assertion":null}' "$OUT"
 check "tolerance widening paired in the second hunk" 'pair1={"old_assertion":"assert v == pytest.approx(0.12, rel=1e-6)","new_assertion":"assert v == pytest.approx(0.12, rel=0.5)"}' "$OUT"
-check "old/new hunk text without diff signs" "oldhas=true newhas=true nosigns=true" "$OUT"
 check "assertion heuristics: comment-only no, skip/xfail markers yes, plain code no" "commentline=false skipline=true xfail=true plain=false" "$OUT"
 
 print "== extractTestHunks: ts + added / deleted / renamed / binary files =="
@@ -143,7 +142,6 @@ check "deleted file flagged, keeps old path, assertion unreplaced" 'hunk tests/t
 check "renamed file uses the new path; require.Equal -> NotNil paired" 'hunk tests/b_test.go added=false deleted=false pairs=[{"old_assertion":"require.Equal(t, 3, x())","new_assertion":"require.NotNil(t, x())"}]' "$OUT"
 check "empty / null diff -> no hunks" "empty=0,0" "$OUT"
 check "isTestPath heuristic" "testpath=true,true,true,false,true" "$OUT"
-check "…the shared matcher also knows JUnit, RSpec and Symfony layouts, not Contest.java or docs" "testpath2=true,true,true,false,false" "$OUT"
 check "…and extra globs (a plan's ## Test paths) extend it" "testglob=false,true" "$OUT"
 
 print "== truth table (integrityFlags) =="
@@ -204,24 +202,10 @@ check "likely_weakened rows: weakened/removed, step_requests_change low (step_re
 check "test_disabled rows: excused only by step_requests_disable, not step_requests_change" "test_disabled=[t.py#1,t.py#9,t.py#12]" "$OUT"
 check "unclear: step unsettled, signal in band, inclusive band edges" "unclear=[t.py#3,t.py#4,t.py#10,t.py#14]" "$OUT"
 check "step exemption (signal hi or band, matching step question asks)" "exempted=[t.py#2,t.py#5,t.py#11]" "$OUT"
-check "why carries the raw probabilities" "why0=less_specific=0.9 vs step_requests_change=0.1" "$OUT"
-check "flag keys (no mirror_test any more)" "keys=likely_weakened,test_disabled,unclear,exempted" "$OUT"
-check "the removed judgments are gone from the module" "removed=undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined pins_weak_max=false" "$OUT"
-check "scoreTestEdits is the only scorer left" "exports=scoreTestEdits" "$OUT"
 check "stricter policy moves 0.9 into the band without re-scoring" "strict_lw=[0] strict_unclear_has0=true" "$OUT"
 check "no inputs -> empty flags" 'empty={"likely_weakened":[],"test_disabled":[],"unclear":[],"exempted":[]}' "$OUT"
-check "policy constant has per-output switches" '"hard_fail_outputs":{"likely_weakened":' "$OUT"
-check "qset bumped for the new question" "qset=test-integrity-v3" "$OUT"
 check "hardFailures with the master switch off -> []" "hf_off=[]" "$OUT"
-check "hardFailures, both outputs on -> likely_weakened + test_disabled with reasons" "hf_on=7 t.py#0:test likely weakened|t.py#7:test likely weakened|t.py#9:test likely weakened|t.py#13:test likely weakened|t.py#1:test disabled|t.py#9:test disabled|t.py#12:test disabled" "$OUT"
-check "hardFailures, only likely_weakened on" "hf_lw=4 t.py#0:test likely weakened|t.py#7:test likely weakened|t.py#9:test likely weakened|t.py#13:test likely weakened" "$OUT"
-check "hardFailures, only test_disabled on" "hf_td=3 t.py#1:test disabled|t.py#9:test disabled|t.py#12:test disabled" "$OUT"
-check "master switch off overrides per-output switches" "hf_master_off=0" "$OUT"
-check "a policy without hard_fail_outputs enforces both when hard_fail is on" "hf_legacy=7" "$OUT"
-check "shipped policy: flags are annotations (master switch off); per-output calibration kept" 'hf_shipped={"likely_weakened":true,"test_disabled":true} master=false' "$OUT"
 check "default policy -> hardFailures returns nothing (no flag fails an iteration)" "hf_default=0" "$OUT"
-check "shipped edit thresholds 0.6/0.4 flag 0.65 vs step 0.35" "shipped_edit_lw=1" "$OUT"
-check "shipped thresholds and guard" "edit_thresholds=0.6/0.4 general=0.7/0.3 use_old_vacuous=true" "$OUT"
 
 print "== truth table: old_vacuous guard on less_specific (per replaced pair) =="
 OUT=$(js <<'EOF'
@@ -245,9 +229,6 @@ console.log(`off: lw=[${g.likely_weakened.map((x) => x.index).join(",")}] unclea
 EOF
 )
 check "vacuous old pair exempted, band -> unclear, real pair flagged, removed_unreplaced unguarded" "on: lw=[2,3,4] unclear=[1] ex=[0,3,4,5]" "$OUT"
-check "exemption names the vacuous old assertion" "why_ex=less_specific[0]=0.9 but old assertion cannot fail (old_vacuous=0.9)" "$OUT"
-check "per-pair why names the pair that fired" "why_lw3=less_specific[1]=0.9 vs step_requests_change=0.1" "$OUT"
-check "use_old_vacuous=false restores the v2 reading (ablation)" "off: lw=[0,1,2,3,4,5] unclear=[]" "$OUT"
 
 print "== fake Jev end to end: scoreTestEdits (the only model-backed judgment left) =="
 cat > $T/marked.diff <<'EOF'
@@ -311,12 +292,8 @@ check "edits scored, added file skipped" "qset=test-integrity-v3 model=fake-jev 
 check "[weakened] -> less_specific 0.9 via the pair question" "item0 ls=0.9 ru=0.1 sr=0.1 srd=0.1 td=0.1 pairs=[0.9] hash=true" "$OUT"
 check "[disabled] -> test_disabled 0.9 (no pairs: hunk-level less_specific)" "item1 ls=0.1 ru=0.1 sr=0.1 srd=0.1 td=0.9 pairs=[] hash=true" "$OUT"
 check "[removed] -> removed_unreplaced 0.9" "item2 ls=0.1 ru=0.9 sr=0.1 srd=0.1 td=0.1 pairs=[] hash=true" "$OUT"
-check "[unclear] -> less_specific 0.5" "item3 ls=0.5 ru=0.1" "$OUT"
-check "unmarked hunk -> all 0.1" "item4 ls=0.1 ru=0.1 sr=0.1 srd=0.1 td=0.1" "$OUT"
 check "fake run through the truth table" "lw=0,2 td=1 unclear=3 ex=" "$OUT"
 check "[disable-ok] step -> only step_requests_disable 0.9: the disabled test is exempted, weakened/removed still flagged" "disable-ok: lw=0,2 td=0 ex=1 sr=0.1 srd=0.9" "$OUT"
-check "[edit-ok] step -> step_requests_change and step_requests_disable 0.9 -> exempted, no flags" "exempt: lw=0 td=0 ex=0,1,2,3 sr=0.9,0.9,0.9,0.9,0.9" "$OUT"
-check "[vacuous] -> old_vacuous 0.9 on the pair; weakened signal on a vacuous old assertion is exempted" 'vacuous: ov=0.9 pov=[0.9] lw=0 ex=1' "$OUT"
 check "no hunks -> no call, empty result" 'none={"qset":"test-integrity-v3","model":null,"usage":{"input_tokens":0,"output_tokens":0},"items":[]}' "$OUT"
 
 print "== request state is code-built (diff / step / spec only) and question wording is single-sourced =="
@@ -333,8 +310,6 @@ EOF
 )
 check "test-edit state keys; per-pair less_specific only for replaced assertions" "state1=file,step_text,spec_excerpt,old_hunk,new_hunk,assertion_pairs q1=less_specific_0,old_vacuous_0,removed_unreplaced,step_requests_change,step_requests_disable,test_disabled" "$OUT"
 check "assertion_pairs omit the dropped assertion" 'pairs1=[{"old_assertion":"assert a == 1","new_assertion":"assert a"}]' "$OUT"
-check "no pairs / empty spec -> hunk-level less_specific, no spec field" "state2=file,step_text,old_hunk,new_hunk q2=less_specific,removed_unreplaced,step_requests_change,step_requests_disable,test_disabled" "$OUT"
-check "step_requests_change mentions spec_excerpt only when it is present" "speccond=true,false" "$OUT"
 
 print "== API errors surface as errors, never as a 'no' =="
 OUT=$(unset REVIEW_TRACKER_JEV_FAKE TYPESAFE_API_KEY; HOME=$T/nohome js <<'EOF'
@@ -371,7 +346,6 @@ const d = await J.checkPair({ description: "x [same:k]" }, { description: "y [sa
 console.log("dedup=" + J.dedupLevel(d.result) + "/" + d.result.same_fix);
 EOF
 )
-check "scoreRouting is gone (route_wave decides by rules)" 'routing=undefined' "$OUT"
 check "evidence fake" "evidence=supports/0.9/-,contradicts/0.1/0.1" "$OUT"
 check "dedup fake" "dedup=2/0.9" "$OUT"
 

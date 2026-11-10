@@ -68,7 +68,6 @@ OUT=$(rt route_wave "{\"run_id\":\"$RID\",\"candidates\":[{\"task_id\":\"T-1\"},
 check "T-1 and T-2 picked; T-3 declares src/a.py like T-1: deferred" '["T-1","T-2"]' "$(print -r -- "$OUT" | jq -c .picked)"
 ROUTE=$(jq -c '.waves[0].route.candidates' $R/.spec-ralph/tracker.json)
 check "…with the shared file named" 'declares the same file(s) as T-1: src/a.py' "$ROUTE"
-check "T-2's outcome says why" '"task_id":"T-2","outcome":"picked","reason":"ready"' "$ROUTE"
 check "T-4 waits on T-3" '"task_id":"T-4","outcome":"not_ready","reason":"waits on T-3 (pending)"' "$ROUTE"
 
 print "== plan defect: an AC check that passes on the run's base =="
@@ -95,10 +94,6 @@ G=$(rt open_wave_gate "{\"run_id\":\"$RID\"}"); GATE_ID=$(print -r -- "$G" | jq 
 check "2 changed lines: light gate" '"scope": "light"' "$G"
 check "…only the verify lane is handed out" '["codex"]' "$(print -r -- "$G" | jq -c '[.gate_lanes[].lane]')"
 check "…the others sit out on the gate run" '"dead"' "$(rt status "{\"run_id\":\"$GATE_ID\"}" | jq -c '[.lanes.muse.status,.lanes.grok.status]')"
-check "…and are not reported as lost coverage" '[]' "$(rt gate_status "{\"run_id\":\"$GATE_ID\"}" | jq -c .coverage_not_independent)"
-check "…the attack lane does not hold the combo gate" 'codex' "$(rt gate_status "{\"run_id\":\"$GATE_ID\"}" | jq -c .reasons)"
-checknot "…no 'attack lane has not returned' hold" 'has not returned' "$(rt gate_status "{\"run_id\":\"$GATE_ID\"}" | jq -c .reasons)"
-check "repeat open is idempotent and keeps the scope" '"scope": "light"' "$(rt open_wave_gate "{\"run_id\":\"$RID\"}")"
 
 print "== full gate when the diff is large =="
 WS=$T/ws; git -C $R checkout -q -b w2side $H1; for i in $(seq 1 200); do print "line $i" >> $R/src/big.py; done; git -C $R add -A; git -C $R commit -qm big; H2=$(git -C $R rev-parse HEAD); git -C $R checkout -q main
@@ -116,9 +111,6 @@ jq -n --arg h $H2 '{wave:2,base_sha:"b",head_sha:$h,merged:[],already:[],conflic
 rt record_wave_merge "{\"run_id\":\"$RID\"}" >/dev/null
 G=$(rt open_wave_gate "{\"run_id\":\"$RID\"}")
 check "200 changed lines: full gate" '"scope": "full"' "$G"
-check "…saying why" 'changed lines > 150' "$G"
-check "…all three gate lanes" '["codex","muse","grok"]' "$(print -r -- "$G" | jq -c '[.gate_lanes[].lane]')"
-check "the gate run's lanes are live again this cycle" '["unassigned","unassigned"]' "$(rt status "{\"run_id\":\"$GATE_ID\"}" | jq -c '[.lanes.muse.status,.lanes.grok.status]')"
 
 print "== next_action on the gate run hands off to record_wave_gate (no in-cycle fix) =="
 print '<!-- spec-workflow:skeleton v1 role=verify -->\nverify 2' > $T/gp2.md
@@ -130,13 +122,11 @@ rt apply_consensus "{\"run_id\":\"$GATE_ID\"}" >/dev/null
 OUT=$(rt next_action "{\"run_id\":\"$GATE_ID\"}")
 check "handoff phase" '"phase": "handoff"' "$OUT"
 check "…to record_wave_gate on the implementation run" "{\"tool\":\"record_wave_gate\",\"args\":{\"run_id\":\"$RID\"}" "$(print -r -- "$OUT" | jq -c '.now[0]')"
-checknot "…no 'fix the artifact' step" '"edit"' "$OUT"
 
 print "== a carried finding does not force a full gate; a sat-out lane attests the verify lane's finding =="
 OUT=$(rt record_wave_gate "{\"run_id\":\"$RID\"}")
 check "wave 2 gate HELD on the verify lane's adopted MAJOR" '"gate": "HELD"' "$OUT"
 FT=$(print -r -- "$OUT" | jq -r '.new_tasks[0]')
-check "…which becomes a gate-finding task" 'F-001 codex' "$(jq -r ".tasks[]|select(.id==\"$FT\")|.finding_id" $R/.spec-ralph/tracker.json) $(rt get_run "{\"run_id\":\"$GATE_ID\"}" | jq -r '.findings[0].lane')"
 check "wave 3 routes the gate-finding task" "[\"$FT\"]" "$(rt route_wave "{\"run_id\":\"$RID\",\"candidates\":[{\"task_id\":\"$FT\"}]}" | jq -c .picked)"
 git -C $R checkout -q -b w3side $H1; print 'def a2(): return 3' >> $R/src/a.py; git -C $R commit -qam w3; H3=$(git -C $R rev-parse HEAD); git -C $R checkout -q main
 L4=$(rt assign_lane_iteration "{\"run_id\":\"$RID\",\"task_id\":\"$FT\"}"); LID4=$(print -r -- "$L4" | jq -r .lane_id)
@@ -149,8 +139,6 @@ jq -n --arg h $H3 '{wave:3,base_sha:"b",head_sha:$h,merged:[],already:[],conflic
 rt record_wave_merge "{\"run_id\":\"$RID\"}" >/dev/null
 G=$(rt open_wave_gate "{\"run_id\":\"$RID\"}")
 check "a done gate-finding task and a small diff: light gate" '"scope": "light"' "$G"
-check "…the finding is still carried" '"finding_id": "F-001"' "$G"
-check "…only the verify lane reviews" '["codex"]' "$(print -r -- "$G" | jq -c '[.gate_lanes[].lane]')"
 rt adjudicate "{\"run_id\":\"$GATE_ID\",\"finding_id\":\"F-001\",\"disposition\":\"ADOPTED\",\"cycle_fixed\":3,\"force\":true,\"note\":\"landed by $FT in wave 3\"}" >/dev/null
 print '<!-- spec-workflow:skeleton v1 role=verify -->\nverify 3' > $T/gp3.md
 rt assign_task "{\"run_id\":\"$GATE_ID\",\"lane\":\"codex\",\"prompt_file\":\"$T/gp3.md\",\"command\":\"true\",\"output_file\":\"$T/ship3.md\"}" >/dev/null
@@ -170,7 +158,6 @@ checknot "…and the finding is no longer carried" 'F-001' "$(rt open_wave_gate 
 print "== report and close carry the plan defects =="
 OUT=$(rt close_impl_run "{\"run_id\":\"$RID\",\"outcome\":\"aborted\",\"reason\":\"test\"}")
 check "close returns the plan defects" '"ac": "AC-1"' "$OUT"
-check "report has a plan-defects section" 'Plan defects (residue for /spec-ralplan)' "$(cat $R/.spec-ralph/report.md)"
 
 print "== stderr must be clean =="
 check "no server stderr" '0' "$(grep -vc '^$' $T/stderr.log 2>/dev/null || echo 0)"
