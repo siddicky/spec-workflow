@@ -1675,7 +1675,7 @@ function assignAuxTask(state, laneName, lane, params, kind) {
 
 tools.assign_task = {
   description:
-    "Assign a lane a task for the current cycle. kind=review (default): the lane's review; prompt file must exist (regular, non-empty); retry budget: a dead/violated lane can be re-assigned once per cycle, a returned lane never (no verdict shopping), an in-flight lane only with force=true. kind=attest: cross-examination of finding_ids (output contract ATTEST lines). kind=propose: expert-authored fix for ADOPTED finding_ids (a different lane must later attest FIXED). Returns a ready-to-run command; kind=review also returns the lane's prompt_skeleton for this cycle (and plan_diff_cmd for a discover lane in a diff-scoped cycle). With require_skeleton, a discover prompt in a diff-scoped cycle must carry the scope section (the plan diff command).",
+    "Assign a lane a task for the current cycle. kind=review (default): the lane's review; prompt file must exist (regular, non-empty); retry budget: a dead/violated lane can be re-assigned once per cycle, a returned lane never (no verdict shopping), an in-flight lane only with force=true. kind=attest: cross-examination of finding_ids (output contract ATTEST lines). kind=propose: expert-authored fix for ADOPTED finding_ids (a different lane must later attest FIXED). Returns a ready-to-run command; kind=review also returns the lane's prompt_skeleton for this cycle (and plan_diff_cmd for a discover lane in a diff-scoped cycle). With require_skeleton, a discover prompt in a diff-scoped cycle must carry the scope section (the plan diff command). In a propose cycle of a diff-scoped run, review lanes are refused until gate_status has recorded the revision the applied proposals produced (snapshot + artifact_path): the lanes diff that revision.",
   schema: {
     type: "object",
     required: ["run_id", "lane", "prompt_file"],
@@ -2492,7 +2492,7 @@ tools.gate_status = {
       },
       artifact_path: {
         type: "string",
-        description: "the file the snapshot names (the plan): sha256 checked against snapshot, copy kept (next_cycle without a snapshot reviews this revision). Required when a confirmation_scope=diff run records a new gated revision. In cycle 2+ before any review lane of the cycle is dispatched (the propose strategy applies its fixes first), the new revision also becomes the cycle's plan diff target: the result carries the new plan_diff_cmd for the discover prompt",
+        description: "the file the snapshot names (the plan): sha256 checked against snapshot, copy kept (next_cycle without a snapshot reviews this revision). Required when a confirmation_scope=diff run records a new gated revision. In cycle 2+ before any review lane of the cycle is dispatched (the propose strategy applies its fixes first), the new revision also becomes the cycle's plan diff target: the result carries the new plan_diff_cmd and refreshed prompt_skeletons for the discover prompt. In a propose cycle of a diff-scoped run this call (snapshot + artifact_path, after the proposals are applied) is required before the proposals are attested and before any review lane (next_action asks for it; assign_task refuses review lanes until it is recorded)",
       },
     },
   },
@@ -2709,7 +2709,7 @@ function nextActions(state) {
 
 tools.next_action = {
   description:
-    "The run's next steps, derived from its state: what to call now (independent steps, safe to run in parallel), what to wait for (background tasks and the record call each one needs), and the gate when it decides the flow. Drive a review run by calling this after every record and doing what it says; it never asks for an operator decision (caps, failover, confirmation cycles and the propose strategy are resolved by the tracker).",
+    "The run's next steps, derived from its state: what to call now (independent steps, safe to run in parallel), what to wait for (background tasks and the record call each one needs), and the gate when it decides the flow. Drive a review run by calling this after every record and doing what it says; it never asks for an operator decision (caps, failover, confirmation cycles and the propose strategy are resolved by the tracker). In a propose cycle of a diff-scoped run it asks for the post-proposal revision (gate_status with artifact_path; you pass snapshot = the plan's sha256 now) as soon as every proposal is applied, before the attestations and the review lanes.",
   schema: { type: "object", required: ["run_id"], properties: { run_id: { type: "string" } } },
   run(params) {
     const state = loadRun(params.run_id);
