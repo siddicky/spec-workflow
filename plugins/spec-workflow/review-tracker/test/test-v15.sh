@@ -29,7 +29,7 @@ checknot() { if [[ "$3" != *"$2"* ]]; then pass=$((pass+1)); print "PASS: $1"; e
 print "== server identity =="
 INIT=$( ( printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"t","version":"0"}}}'; sleep 0.2; printf '%s\n' '{"jsonrpc":"2.0","id":2,"method":"tools/list"}'; sleep 0.3 ) | "$NODE" $T/server.mjs 2>>$T/stderr.log | jq -c 'if .id==1 then .result.serverInfo.version else (.result.tools|length) end' | tr '\n' ' ')
 check "version $EXPECT" "\"$EXPECT\"" "$INIT"
-check "${TOOLS:-38} tools" " ${TOOLS:-38}" "$INIT"   # 23 on 1.5.x, 24 from 1.6.0 (record_turn), 37 from 1.7.0 (spec-ralph impl tools), 38 from 1.9.0 (next_action)
+check "${TOOLS:-39} tools" " ${TOOLS:-39}" "$INIT"   # 23 on 1.5.x, 24 from 1.6.0 (record_turn), 37 from 1.7.0 (spec-ralph impl tools), 38 from 1.9.0 (next_action), 39 with resolve_task
 
 print "== campaign run setup =="
 OUT=$(rt create_run '{"name":"campaign","mode":"adversary","lanes":["claude","muse"],"base_dir":"/tmp/rt-v15/p1","cycle_cap":3,"cycle_scope":"variant"}')
