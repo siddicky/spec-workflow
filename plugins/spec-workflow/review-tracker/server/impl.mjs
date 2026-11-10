@@ -958,6 +958,19 @@ export function registerImplTools(tools, H) {
     return (s.changes ?? []).filter((c) => c.seq > (m ? (m.merge.seq ?? 0) : 0));
   };
 
+  // One acceptance check per command on a holder. The same command can arrive with different meanings: an ordinary
+  // check must exit 0, a baseline-delta check (`delta_of`) also passes with no failure beyond the baseline's, so the
+  // ordinary one is strictly stronger and dominates: a hand-over never weakens a check by landing it next to its
+  // delta twin. Returns true when the list changed.
+  const isDelta = (c) => Number.isInteger(c.delta_of);
+  const addCheck = (list, c) => {
+    const i = list.findIndex((x) => x.cmd === c.cmd);
+    if (i < 0) list.push(c);
+    else if (isDelta(list[i]) && !isDelta(c)) list[i] = c;
+    else return false;
+    return true;
+  };
+
   const setFindings = (t, ids) => {
     if (ids.length) {
       t.finding_id = ids[0]; // readers that predate bundles see the first finding
@@ -994,7 +1007,7 @@ export function registerImplTools(tools, H) {
       }
       if (to) {
         to.local_checks ??= [];
-        for (const c of checks) if (!to.local_checks.some((x) => x.cmd === c.cmd)) to.local_checks.push(c);
+        for (const c of checks) addCheck(to.local_checks, c);
         for (const c of regs) if (!(to.regression_checks ??= []).some((x) => x.cmd === c.cmd) && to.regression_check?.cmd !== c.cmd) to.regression_checks.push({ ac: c.ac, cmd: c.cmd });
         if (to.local_checks.length) to.attest_only = false;
       }
@@ -1157,9 +1170,9 @@ export function registerImplTools(tools, H) {
         if (by) {
           by.local_checks ??= [];
           // a finding's check is known by its finding; any other check keeps the task it came from
-          if (!by.local_checks.some((x) => x.cmd === c.cmd)) by.local_checks.push(isFindingId(c.ac) ? { ...c } : { ...c, from });
+          addCheck(by.local_checks, isFindingId(c.ac) ? { ...c } : { ...c, from });
         } else if (to === RUN) {
-          if (!(s.run_checks ??= []).some((x) => x.cmd === c.cmd)) s.run_checks.push({ ...c, from });
+          addCheck((s.run_checks ??= []), { ...c, from });
         } else (s.waived_checks ??= []).push({ ac: c.ac ?? null, cmd: c.cmd, from, by: task.id, at });
       }
       if (by) {
@@ -4141,7 +4154,7 @@ export function registerImplTools(tools, H) {
   const RESOLUTIONS = ["landed_by", "superseded_by", "on_base", "waived"];
   tools.resolve_task = {
     description:
-      "Close a task without running (or finishing) a lane, handing everything it holds over in the same call: resolution landed_by (by_task, which must be done, delivered it), superseded_by (by_task, open or done, replaces it), on_base (the step was already on the base, e.g. after an 'empty diff' return) or waived (dropped on purpose). The task becomes 'skipped' and keeps only a record: resolution {kind, by_task, reason, at, seq, handed, held_by}. landed_by / superseded_by: by_task takes over the task's acceptance checks (they are its own from now on: its lane runs them, and every merge once it is done), its gate findings (by_task is their single owner), the ACs whose merge check waited on the task (it stays deferred while by_task is open) and its dependents (they depend on by_task now). by_task must not be closed itself (the refusal names the task that carries its work now). If by_task depended on the task, that dependency is dropped; if it waits on the task through other tasks, the call is refused naming the cycle (close those in favour of by_task first). on_base: the acceptance checks become the run's (every merge runs them and they must pass), each finding is unowned with a claim the next gate must attest, dependents are released. waived: the acceptance checks are dropped (listed in impl_status.waived_checks and the report), each finding is unowned (the gate makes a new task if it is still unresolved), dependents are released. A merge-conflict task also answers for a held-back branch: closing it retires that branch (never merged), and the done task the branch belonged to is closed with it in the same way (closed_with_it), so its checks, findings and dependents go where the repair's went. Every resolution counts as a change no merge has run with yet: `complete` is refused until the next merge (impl_status.unverified). Allowed on pending and returned tasks, and on an active task whose lane is 'interrupted' (that lane is retired as 'returned'). Refuses done/skipped tasks and an active task whose lane is running, between iterations ('checking') or awaiting attestation: reset_lane that lane first (a running lane becomes interrupted; a checking or attesting lane is returned to routing with its task), then resolve_task. Returns handed {to, checks, findings, acs, dependents, dropped_dependencies?, closed_with_it?, retired_branches?} and still_deferred_merge_checks.",
+      "Close a task without running (or finishing) a lane, handing everything it holds over in the same call: resolution landed_by (by_task, which must be done, delivered it), superseded_by (by_task, open or done, replaces it), on_base (the step was already on the base, e.g. after an 'empty diff' return) or waived (dropped on purpose). The task becomes 'skipped' and keeps only a record: resolution {kind, by_task, reason, at, seq, handed, held_by}. landed_by / superseded_by: by_task takes over the task's acceptance checks (they are its own from now on: its lane runs them, and every merge once it is done; one command is one check, and when by_task already holds the same command as a baseline-delta check the ordinary exit-zero check replaces it), its gate findings (by_task is their single owner), the ACs whose merge check waited on the task (it stays deferred while by_task is open) and its dependents (they depend on by_task now). by_task must not be closed itself (the refusal names the task that carries its work now). If by_task depended on the task, that dependency is dropped; if it waits on the task through other tasks, the call is refused naming the cycle (close those in favour of by_task first). on_base: the acceptance checks become the run's (every merge runs them and they must pass), each finding is unowned with a claim the next gate must attest, dependents are released. waived: the acceptance checks are dropped (listed in impl_status.waived_checks and the report), each finding is unowned (the gate makes a new task if it is still unresolved), dependents are released. A merge-conflict task also answers for a held-back branch: closing it retires that branch (never merged), and the done task the branch belonged to is closed with it in the same way (closed_with_it), so its checks, findings and dependents go where the repair's went. Every resolution counts as a change no merge has run with yet: `complete` is refused until the next merge (impl_status.unverified). Allowed on pending and returned tasks, and on an active task whose lane is 'interrupted' (that lane is retired as 'returned'). Refuses done/skipped tasks and an active task whose lane is running, between iterations ('checking') or awaiting attestation: reset_lane that lane first (a running lane becomes interrupted; a checking or attesting lane is returned to routing with its task), then resolve_task. Returns handed {to, checks, findings, acs, dependents, dropped_dependencies?, closed_with_it?, retired_branches?} and still_deferred_merge_checks.",
     schema: {
       type: "object",
       required: ["run_id", "task_id", "resolution", "reason"],

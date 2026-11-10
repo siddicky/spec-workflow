@@ -155,6 +155,13 @@ OUT=$(rt record_wave_gate "{\"run_id\":\"$RID\"}")
 check "wave 3 gate recorded OPEN, nothing reopened" '"OPEN" []' "$(print -r -- "$OUT" | jq -r '"\(.gate|tojson) \(.reopened|tojson)"')"
 checknot "…and the finding is no longer carried" 'F-001' "$(rt open_wave_gate "{\"run_id\":\"$RID\"}" | jq -c .carried_findings)"
 
+print "== hand-over keeps the stricter of two checks on one command =="
+# the reopened gate-finding task holds the plan's Verification command as a baseline-delta check (delta_of); T-4's
+# acceptance check is the same command and must still exit 0 once T-4 is closed in favour of it
+jq --arg t $FT '.verification[0].cmd="test -f src/c.py" | (.tasks[]|select(.id==$t)|.local_checks) += [{ac:"verification",cmd:"test -f src/c.py",delta_of:0}]' $R/.spec-ralph/tracker.json > $T/tr.tmp && mv $T/tr.tmp $R/.spec-ralph/tracker.json
+rt resolve_task "{\"run_id\":\"$RID\",\"task_id\":\"T-4\",\"resolution\":\"superseded_by\",\"by_task\":\"$FT\",\"reason\":\"folded in\"}" >/dev/null
+check "T-4's ordinary check replaces the weaker delta check on the same command: one check, exit 0 required" '[false]' "$(jq -c --arg t $FT '[.tasks[]|select(.id==$t)|.local_checks[]|select(.cmd=="test -f src/c.py")|has("delta_of")]' $R/.spec-ralph/tracker.json)"
+
 print "== report and close carry the plan defects =="
 OUT=$(rt close_impl_run "{\"run_id\":\"$RID\",\"outcome\":\"aborted\",\"reason\":\"test\"}")
 check "close returns the plan defects" '"ac": "AC-1"' "$OUT"
