@@ -60,10 +60,20 @@ other artifacts and domains; cost/latency at production ledger sizes beyond thes
 
 ## test-integrity (`jev-integrity.mjs`, now `test-integrity-v3`)
 
-Questions: per changed test hunk `less_specific` (per replaced assertion, else per hunk),
+**Removed since these runs (2026-11-09, owner decision from build data):** the mirror-test
+questions (`expected_from_impl`, `restates_change`, the `mirror_test` flag), the path-intent
+question (`step_requests_edit`; a tamper exemption is now the literal step-text match only) and
+the check-strength questions at `create_impl_run` (`pins_behaviour`, `ac_observable`). They are no
+longer in `jev-integrity.mjs`, and `jev-calibrate.mjs --qset test-integrity` skips the fixture
+items of kinds `mirror`, `path_intent` and `check_strength` (the fixture, the cache and the
+reports below are unchanged; their rows for those questions are history). What is still asked is
+the test-edit review (`scoreTestEdits`: `likely_weakened` / `test_disabled`), annotation only.
+
+Questions asked today: per changed test hunk `less_specific` (per replaced assertion, else per hunk),
 `removed_unreplaced`, `step_requests_change`, `step_requests_disable` (v2), `test_disabled`; per
-new test `expected_from_impl`, `restates_change`; per replaced assertion `old_vacuous` (v3); per protected-path edit `step_requests_edit`;
-per AC check `pins_behaviour` (4-level Score, normalised to 0..1) and `ac_observable`. Code turns
+replaced assertion `old_vacuous` (v3). (Asked when the runs below were made, and since removed: per
+new test `expected_from_impl`, `restates_change`; per protected-path edit `step_requests_edit`;
+per AC check `pins_behaviour` (4-level Score, normalised to 0..1) and `ac_observable`.) Code turns
 them into `integrityFlags()` (truth table in `jev-integrity.mjs`): `less_specific` /
 `removed_unreplaced` are excused by `step_requests_change`, `test_disabled` by
 `step_requests_disable`; a replaced pair whose old assertion could never fail (`old_vacuous`)
@@ -197,6 +207,8 @@ Truth table (held-out; bar = precision ≥ 0.95 with ≥ 10 flags, per output):
   shipped as `edit_t_hi` / `edit_t_lo`, scoped to the test-edit truth table only; the general
   `t_hi` / `t_lo` (mirror_test, path-intent exemption, AC warnings) stay 0.7 / 0.3 because this
   search never evaluated those questions and step_requests_edit already over-fires at 0.7.
+  (Those questions were removed on 2026-11-09; `t_hi` / `t_lo` are now only the fallback for a
+  policy without `edit_t_hi` / `edit_t_lo`.)
 - `old_vacuous` kept: at the shipped 0.6 / 0.4 it lifts likely_weakened held-out precision
   0.96 → 1.0 at equal recall (0.889); at 0.7 / 0.3 it made no difference this run. The false
   flag it removes is the v2 one (less_specific 0.75, old_vacuous 0.73); it now lands in

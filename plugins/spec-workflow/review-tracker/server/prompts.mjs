@@ -1,4 +1,4 @@
-// Review-lane prompt skeletons (review-tracker v1.8.0).
+// Review-lane prompt skeletons (review-tracker v1.9.0).
 //
 // The orchestrator used to write every review prompt from scratch, so lane quality depended on how
 // carefully it was written that day. The tracker now hands out a skeleton per stance and stage: the
@@ -81,6 +81,7 @@ const LENSES = {
     verify: [
       "## Your stance: verify the merged result against the plan",
       "1. For each plan AC this wave touches, show the code in the merged diff that delivers it, or report it missing.",
+      "   Where the AC list marks pins as REQUIRED COVERAGE (an AC several steps deliver, so no lane wrote those tests first): once the code that delivers the AC is on this head, name for each pin the test on the merged head that would fail if the pinned behaviour were missing. A pin with no such test is a MAJOR finding.",
       "2. Check strength, restricted to the checks this wave added or changed:",
       ...CHECK_STRENGTH_TABLE,
       "3. Test integrity:",
@@ -99,16 +100,31 @@ const LENSES = {
   },
 };
 
+// Confirmation cycles of a confirmation_scope=diff plan review: discover lanes review what changed since the
+// revision the previous cycle reviewed, not the whole plan again (a blind full re-review always finds something
+// new, so the gate never opened). The tracker fills {{PLAN_DIFF_CMD}} itself (a `diff -u <old> <new>` over its
+// stored snapshot copies); the tags feed ledger_add scope.
+const DIFF_SCOPE = [
+  "## Scope of this cycle: the changes",
+  "An earlier cycle reviewed the whole plan blind. This cycle reviews what changed since the revision that cycle reviewed, and what those changes touch.",
+  "- The plan diff (old revision first, the revision under review second): run `{{PLAN_DIFF_CMD}}`",
+  "- Review every changed hunk, and the unchanged parts of the plan and spec a change depends on or affects: steps that reference changed text, ACs a changed step delivers, ordering around an added or moved step.",
+  "- Tag every finding `[IN-DIFF]` (in a changed hunk, or a defect a change caused) or `[OUTSIDE-DIFF]` (in text the changes do not touch). Report an OUTSIDE-DIFF defect you notice, but do not re-review the whole plan looking for them.",
+];
+
 // Observed per-vendor behaviour only (see SKILL.md Safety): grok starts the user's global MCP servers.
 const VENDOR_ADDENDA = {
   grok: ["", "Do not call any MCP tools (no review-tracker or other server tools). Work only from the files and commands named in this prompt."],
 };
 
-export function reviewSkeleton({ stage = "ralplan", role, lens, lane }) {
+// planDiffCmd: set for a diff-scoped confirmation cycle; adds the scope section to the ralplan discover skeleton
+// with the command filled in.
+export function reviewSkeleton({ stage = "ralplan", role, lens, lane, planDiffCmd }) {
   const stageLenses = LENSES[stage];
   if (!stageLenses) throw new Error(`unknown skeleton stage "${stage}"`);
   const body = stageLenses[role];
   if (!body) return null;
+  const scope = planDiffCmd && stage === "ralplan" && role === "discover" ? ["", ...DIFF_SCOPE.map((l) => l.replace("{{PLAN_DIFF_CMD}}", () => planDiffCmd))] : [];
   const cli = String(lane ?? "").split("-")[0];
   const inputs =
     stage === "gate"
@@ -132,6 +148,7 @@ export function reviewSkeleton({ stage = "ralplan", role, lens, lane }) {
     ...ledger,
     "",
     ...body,
+    ...scope,
     ...(lens ? ["", `Lens: ${lens}`] : []),
     "",
     ...(role === "attack" ? CONTRACT_ATTACK : CONTRACT_VOTING),
@@ -140,11 +157,14 @@ export function reviewSkeleton({ stage = "ralplan", role, lens, lane }) {
   ].join("\n");
 }
 
-// Problems with a prompt file against the skeleton for this role ([] = acceptable).
-export function skeletonProblems(text, role) {
+// Problems with a prompt file against the skeleton for this role ([] = acceptable). planDiffCmd: the cycle is
+// diff-scoped, so a discover prompt must carry the scope section (a cycle-1 skeleton would re-review the whole plan).
+export function skeletonProblems(text, role, { planDiffCmd } = {}) {
   const problems = [];
   if (!text.includes(sentinel(role))) problems.push(`missing the skeleton sentinel for role ${role} (start from the lane's prompt_skeleton)`);
   const left = text.match(PLACEHOLDER_RE);
   if (left) problems.push(`unfilled placeholder ${left[0]}`);
+  if (planDiffCmd && role === "discover" && !text.includes(planDiffCmd))
+    problems.push(`missing this cycle's diff scope (the plan diff command ${planDiffCmd}): write discover prompts from the prompt_skeleton next_cycle returned`);
   return problems;
 }

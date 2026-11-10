@@ -1,0 +1,742 @@
+{
+  "run_id": "r-605b8b7d-8a7b-4432-a1e5-3b83299c2ea8",
+  "name": "legacy",
+  "mode": "adversary",
+  "base_dir": "/tmp/rt-gate-model/legacy",
+  "tracker_file": "/tmp/rt-gate-model/legacy/review-run/tracker.json",
+  "created_at": "2026-11-10T04:19:05.683Z",
+  "status": "open",
+  "server_version": "1.9.0",
+  "cycle_cap": 4,
+  "cycle": 2,
+  "cycle_scope": "run",
+  "behaviors": {},
+  "variants": {},
+  "current_variant": null,
+  "variant_round": 0,
+  "closed_classes": {},
+  "gate_rule": "consensus",
+  "skeleton_stage": "ralplan",
+  "require_skeleton": false,
+  "revision": 38,
+  "lanes": {
+    "claude": {
+      "role": "verify",
+      "lens": "engineering-bug hunt",
+      "companion": "/PLUGIN/review-tracker/companions/claude/2.1.0/scripts/claude-companion.mjs",
+      "status": "returned",
+      "task": {
+        "command": "node '/PLUGIN/review-tracker/companions/claude/2.1.0/scripts/claude-companion.mjs' task --read-only \"$(cat '/tmp/rt-gate-model/legacy/claude-2.md')\" > '/tmp/rt-gate-model/legacy/review-run/c2/claude-a1.md' 2> '/tmp/rt-gate-model/legacy/review-run/c2/claude-a1.err'",
+        "prompt_file": "/tmp/rt-gate-model/legacy/claude-2.md",
+        "output_file": "/tmp/rt-gate-model/legacy/review-run/c2/claude-a1.md",
+        "err_file": "/tmp/rt-gate-model/legacy/review-run/c2/claude-a1.err",
+        "assigned_at": "2026-11-10T04:19:14.639Z",
+        "assigned_at_ms": 1794284354640
+      },
+      "results": [
+        {
+          "cycle": 1,
+          "exit_code": 0,
+          "verdict": "FIX-FIRST",
+          "must_fix": 1,
+          "dead": false,
+          "contract_ok": true,
+          "parsed_verdict": "FIX-FIRST",
+          "parsed_must_fix": 1,
+          "forced": false,
+          "failed": false,
+          "verdict_source": "parsed (strict final line)",
+          "output_file": "/tmp/rt-gate-model/legacy/review-run/c1/claude-a1.md",
+          "task": {
+            "command": "node '/PLUGIN/review-tracker/companions/claude/2.1.0/scripts/claude-companion.mjs' task --read-only \"$(cat '/tmp/rt-gate-model/legacy/claude-1.md')\" > '/tmp/rt-gate-model/legacy/review-run/c1/claude-a1.md' 2> '/tmp/rt-gate-model/legacy/review-run/c1/claude-a1.err'",
+            "prompt_file": "/tmp/rt-gate-model/legacy/claude-1.md",
+            "err_file": "/tmp/rt-gate-model/legacy/review-run/c1/claude-a1.err"
+          },
+          "returned_at": "2026-11-10T04:19:06.703Z"
+        },
+        {
+          "cycle": 2,
+          "exit_code": 0,
+          "verdict": "FIX-FIRST",
+          "must_fix": 1,
+          "dead": false,
+          "contract_ok": true,
+          "parsed_verdict": "FIX-FIRST",
+          "parsed_must_fix": 1,
+          "forced": false,
+          "failed": false,
+          "verdict_source": "parsed (strict final line)",
+          "output_file": "/tmp/rt-gate-model/legacy/review-run/c2/claude-a1.md",
+          "task": {
+            "command": "node '/PLUGIN/review-tracker/companions/claude/2.1.0/scripts/claude-companion.mjs' task --read-only \"$(cat '/tmp/rt-gate-model/legacy/claude-2.md')\" > '/tmp/rt-gate-model/legacy/review-run/c2/claude-a1.md' 2> '/tmp/rt-gate-model/legacy/review-run/c2/claude-a1.err'",
+            "prompt_file": "/tmp/rt-gate-model/legacy/claude-2.md",
+            "err_file": "/tmp/rt-gate-model/legacy/review-run/c2/claude-a1.err"
+          },
+          "returned_at": "2026-11-10T04:19:15.058Z"
+        }
+      ],
+      "aux_tasks": [],
+      "aux_results": [],
+      "added_cycle": 1
+    },
+    "muse": {
+      "role": "discover",
+      "lens": "architecture/protocol semantics; strictest verdict reading",
+      "companion": "/PLUGIN/review-tracker/companions/muse/0.2.0/scripts/muse-companion.mjs",
+      "status": "returned",
+      "task": {
+        "command": "node '/PLUGIN/review-tracker/companions/muse/0.2.0/scripts/muse-companion.mjs' task --read-only \"$(cat '/tmp/rt-gate-model/legacy/muse-2.md')\" > '/tmp/rt-gate-model/legacy/review-run/c2/muse-a1.md' 2> '/tmp/rt-gate-model/legacy/review-run/c2/muse-a1.err'",
+        "prompt_file": "/tmp/rt-gate-model/legacy/muse-2.md",
+        "output_file": "/tmp/rt-gate-model/legacy/review-run/c2/muse-a1.md",
+        "err_file": "/tmp/rt-gate-model/legacy/review-run/c2/muse-a1.err",
+        "assigned_at": "2026-11-10T04:19:15.548Z",
+        "assigned_at_ms": 1794284355549
+      },
+      "results": [
+        {
+          "cycle": 1,
+          "exit_code": 0,
+          "verdict": "FIX-FIRST",
+          "must_fix": 1,
+          "dead": false,
+          "contract_ok": true,
+          "parsed_verdict": "FIX-FIRST",
+          "parsed_must_fix": 1,
+          "forced": false,
+          "failed": false,
+          "verdict_source": "parsed (strict final line)",
+          "output_file": "/tmp/rt-gate-model/legacy/review-run/c1/muse-a1.md",
+          "task": {
+            "command": "node '/PLUGIN/review-tracker/companions/muse/0.2.0/scripts/muse-companion.mjs' task --read-only \"$(cat '/tmp/rt-gate-model/legacy/muse-1.md')\" > '/tmp/rt-gate-model/legacy/review-run/c1/muse-a1.md' 2> '/tmp/rt-gate-model/legacy/review-run/c1/muse-a1.err'",
+            "prompt_file": "/tmp/rt-gate-model/legacy/muse-1.md",
+            "err_file": "/tmp/rt-gate-model/legacy/review-run/c1/muse-a1.err"
+          },
+          "returned_at": "2026-11-10T04:19:07.688Z"
+        },
+        {
+          "cycle": 2,
+          "exit_code": 0,
+          "verdict": "FIX-FIRST",
+          "must_fix": 1,
+          "dead": false,
+          "contract_ok": true,
+          "parsed_verdict": "FIX-FIRST",
+          "parsed_must_fix": 1,
+          "forced": false,
+          "failed": false,
+          "verdict_source": "parsed (strict final line)",
+          "output_file": "/tmp/rt-gate-model/legacy/review-run/c2/muse-a1.md",
+          "task": {
+            "command": "node '/PLUGIN/review-tracker/companions/muse/0.2.0/scripts/muse-companion.mjs' task --read-only \"$(cat '/tmp/rt-gate-model/legacy/muse-2.md')\" > '/tmp/rt-gate-model/legacy/review-run/c2/muse-a1.md' 2> '/tmp/rt-gate-model/legacy/review-run/c2/muse-a1.err'",
+            "prompt_file": "/tmp/rt-gate-model/legacy/muse-2.md",
+            "err_file": "/tmp/rt-gate-model/legacy/review-run/c2/muse-a1.err"
+          },
+          "returned_at": "2026-11-10T04:19:16.040Z"
+        }
+      ],
+      "aux_tasks": [],
+      "aux_results": [],
+      "added_cycle": 1
+    },
+    "grok": {
+      "role": "discover",
+      "lens": "independent adversarial (operator-style); framing-attack license",
+      "companion": "/PLUGIN/review-tracker/companions/grok/0.2.0/scripts/grok-companion.mjs",
+      "status": "returned",
+      "task": {
+        "command": "node '/PLUGIN/review-tracker/companions/grok/0.2.0/scripts/grok-companion.mjs' task --read-only \"$(cat '/tmp/rt-gate-model/legacy/grok-2.md')\" > '/tmp/rt-gate-model/legacy/review-run/c2/grok-a1.md' 2> '/tmp/rt-gate-model/legacy/review-run/c2/grok-a1.err'",
+        "prompt_file": "/tmp/rt-gate-model/legacy/grok-2.md",
+        "output_file": "/tmp/rt-gate-model/legacy/review-run/c2/grok-a1.md",
+        "err_file": "/tmp/rt-gate-model/legacy/review-run/c2/grok-a1.err",
+        "assigned_at": "2026-11-10T04:19:16.502Z",
+        "assigned_at_ms": 1794284356503
+      },
+      "results": [
+        {
+          "cycle": 1,
+          "exit_code": 0,
+          "verdict": "FIX-FIRST",
+          "must_fix": 1,
+          "dead": false,
+          "contract_ok": true,
+          "parsed_verdict": "FIX-FIRST",
+          "parsed_must_fix": 1,
+          "forced": false,
+          "failed": false,
+          "verdict_source": "parsed (strict final line)",
+          "output_file": "/tmp/rt-gate-model/legacy/review-run/c1/grok-a1.md",
+          "task": {
+            "command": "node '/PLUGIN/review-tracker/companions/grok/0.2.0/scripts/grok-companion.mjs' task --read-only \"$(cat '/tmp/rt-gate-model/legacy/grok-1.md')\" > '/tmp/rt-gate-model/legacy/review-run/c1/grok-a1.md' 2> '/tmp/rt-gate-model/legacy/review-run/c1/grok-a1.err'",
+            "prompt_file": "/tmp/rt-gate-model/legacy/grok-1.md",
+            "err_file": "/tmp/rt-gate-model/legacy/review-run/c1/grok-a1.err"
+          },
+          "returned_at": "2026-11-10T04:19:08.639Z"
+        },
+        {
+          "cycle": 2,
+          "exit_code": 0,
+          "verdict": "FIX-FIRST",
+          "must_fix": 1,
+          "dead": false,
+          "contract_ok": true,
+          "parsed_verdict": "FIX-FIRST",
+          "parsed_must_fix": 1,
+          "forced": false,
+          "failed": false,
+          "verdict_source": "parsed (strict final line)",
+          "output_file": "/tmp/rt-gate-model/legacy/review-run/c2/grok-a1.md",
+          "task": {
+            "command": "node '/PLUGIN/review-tracker/companions/grok/0.2.0/scripts/grok-companion.mjs' task --read-only \"$(cat '/tmp/rt-gate-model/legacy/grok-2.md')\" > '/tmp/rt-gate-model/legacy/review-run/c2/grok-a1.md' 2> '/tmp/rt-gate-model/legacy/review-run/c2/grok-a1.err'",
+            "prompt_file": "/tmp/rt-gate-model/legacy/grok-2.md",
+            "err_file": "/tmp/rt-gate-model/legacy/review-run/c2/grok-a1.err"
+          },
+          "returned_at": "2026-11-10T04:19:16.965Z"
+        }
+      ],
+      "aux_tasks": [],
+      "aux_results": [],
+      "added_cycle": 1
+    }
+  },
+  "findings": [
+    {
+      "id": "F-001",
+      "cycle_added": 1,
+      "scope": null,
+      "lane": "muse",
+      "severity": "MAJOR",
+      "ref": null,
+      "description": "backfill has no batch size",
+      "fix": null,
+      "repro": "r",
+      "adoption_evidence": null,
+      "disposition": "ADOPTED",
+      "disposition_note": "fixed",
+      "cycle_fixed": null,
+      "adjudication_history": [
+        {
+          "ts": "2026-11-10T04:19:12.176Z",
+          "disposition": "ADOPTED",
+          "note": "consensus: repro on the finding (r)",
+          "cycle_fixed": null
+        },
+        {
+          "ts": "2026-11-10T04:19:23.005Z",
+          "disposition": "ADOPTED",
+          "note": "fixed",
+          "cycle_fixed": 1,
+          "reopened_by": "grok (re-report)"
+        }
+      ],
+      "attestations": [
+        {
+          "lane": "claude",
+          "stance": "FIXED",
+          "evidence": "checked",
+          "snapshot": "5bfc6fac8d695e240c377ac30011766a1856ea65a0dd7f0a99095e7b7edd8b60",
+          "cycle": 1,
+          "ts": "2026-11-10T04:19:12.638Z",
+          "source": "manual"
+        }
+      ],
+      "independent_reports": [
+        {
+          "lane": "grok",
+          "cycle": 2,
+          "severity": "MAJOR",
+          "description": "the backfill still has no batch size on the retry path",
+          "ref": null,
+          "blind": true,
+          "scope": "in_diff",
+          "ts": "2026-11-10T04:19:23.004Z"
+        }
+      ],
+      "proposed_by": null,
+      "proposal": null,
+      "variant_id": null,
+      "carried_from": null,
+      "reopens": [
+        {
+          "cycle": 2,
+          "by": "grok (re-report)",
+          "scope": "in_diff",
+          "ts": "2026-11-10T04:19:23.005Z"
+        }
+      ],
+      "merged_into": null
+    },
+    {
+      "id": "F-002",
+      "cycle_added": 1,
+      "scope": null,
+      "lane": "grok",
+      "severity": "CRITICAL",
+      "ref": null,
+      "description": "reads switch before the backfill ends",
+      "fix": null,
+      "repro": "r",
+      "adoption_evidence": null,
+      "disposition": "ADOPTED",
+      "disposition_note": "fixed",
+      "cycle_fixed": 1,
+      "adjudication_history": [
+        {
+          "ts": "2026-11-10T04:19:13.108Z",
+          "disposition": "ADOPTED",
+          "note": "consensus: repro on the finding (r)",
+          "cycle_fixed": null
+        }
+      ],
+      "attestations": [
+        {
+          "lane": "claude",
+          "stance": "FIXED",
+          "evidence": "checked",
+          "snapshot": "5bfc6fac8d695e240c377ac30011766a1856ea65a0dd7f0a99095e7b7edd8b60",
+          "cycle": 1,
+          "ts": "2026-11-10T04:19:13.580Z",
+          "source": "manual"
+        }
+      ],
+      "independent_reports": [],
+      "proposed_by": null,
+      "proposal": null,
+      "variant_id": null,
+      "carried_from": null,
+      "reopens": [],
+      "merged_into": null
+    },
+    {
+      "id": "F-003",
+      "cycle_added": 1,
+      "scope": null,
+      "lane": "claude",
+      "severity": "MINOR",
+      "ref": null,
+      "description": "naming",
+      "fix": null,
+      "repro": "r",
+      "adoption_evidence": null,
+      "disposition": "STALE",
+      "disposition_note": null,
+      "cycle_fixed": null,
+      "adjudication_history": [],
+      "attestations": [],
+      "independent_reports": [],
+      "proposed_by": null,
+      "proposal": null,
+      "variant_id": null,
+      "carried_from": null,
+      "reopens": [],
+      "merged_into": null
+    },
+    {
+      "id": "F-004",
+      "cycle_added": 2,
+      "scope": "outside_diff",
+      "lane": "grok",
+      "severity": "MAJOR",
+      "ref": null,
+      "description": "step 1 table has no index",
+      "fix": null,
+      "repro": "r",
+      "adoption_evidence": null,
+      "disposition": "ADOPTED",
+      "disposition_note": "fixed",
+      "cycle_fixed": 2,
+      "adjudication_history": [
+        {
+          "ts": "2026-11-10T04:19:21.003Z",
+          "disposition": "ADOPTED",
+          "note": "consensus: repro on the finding (r)",
+          "cycle_fixed": null
+        }
+      ],
+      "attestations": [
+        {
+          "lane": "claude",
+          "stance": "FIXED",
+          "evidence": "checked",
+          "snapshot": "f6996b246eb97a35ce4036796fa22064ff48a5f058aefca4d714c71d86ce8ab3",
+          "cycle": 2,
+          "ts": "2026-11-10T04:19:21.472Z",
+          "source": "manual"
+        }
+      ],
+      "independent_reports": [],
+      "proposed_by": null,
+      "proposal": null,
+      "variant_id": null,
+      "carried_from": null,
+      "reopens": [],
+      "merged_into": null
+    },
+    {
+      "id": "F-005",
+      "cycle_added": 2,
+      "scope": "in_diff",
+      "lane": "muse",
+      "severity": "MAJOR",
+      "ref": null,
+      "description": "batch size 500 overflows the lock timeout",
+      "fix": null,
+      "repro": "r",
+      "adoption_evidence": null,
+      "disposition": "ADOPTED",
+      "disposition_note": "fixed",
+      "cycle_fixed": 2,
+      "adjudication_history": [
+        {
+          "ts": "2026-11-10T04:19:22.026Z",
+          "disposition": "ADOPTED",
+          "note": "consensus: repro on the finding (r)",
+          "cycle_fixed": null
+        }
+      ],
+      "attestations": [
+        {
+          "lane": "claude",
+          "stance": "FIXED",
+          "evidence": "checked",
+          "snapshot": "f6996b246eb97a35ce4036796fa22064ff48a5f058aefca4d714c71d86ce8ab3",
+          "cycle": 2,
+          "ts": "2026-11-10T04:19:22.497Z",
+          "source": "manual"
+        }
+      ],
+      "independent_reports": [
+        {
+          "lane": "grok",
+          "cycle": 2,
+          "severity": "MAJOR",
+          "description": "500-row batches exceed the lock timeout",
+          "ref": null,
+          "blind": true,
+          "scope": "in_diff",
+          "ts": "2026-11-10T04:19:18.431Z"
+        }
+      ],
+      "proposed_by": null,
+      "proposal": null,
+      "variant_id": null,
+      "carried_from": null,
+      "reopens": [],
+      "merged_into": null
+    },
+    {
+      "id": "F-006",
+      "cycle_added": 2,
+      "scope": "in_diff",
+      "lane": "grok",
+      "severity": "MAJOR",
+      "ref": null,
+      "description": "the lock timeout is shorter than a batch",
+      "fix": null,
+      "repro": "r",
+      "adoption_evidence": null,
+      "disposition": "ADOPTED",
+      "disposition_note": "consensus: repro on the finding (r)",
+      "cycle_fixed": null,
+      "adjudication_history": [],
+      "attestations": [],
+      "independent_reports": [],
+      "proposed_by": null,
+      "proposal": null,
+      "variant_id": null,
+      "carried_from": null,
+      "reopens": [],
+      "merged_into": "F-005"
+    }
+  ],
+  "finding_seq": 6,
+  "carried_from": null,
+  "jev_pairs": {},
+  "gate_evaluations": [
+    {
+      "ts": "2026-11-10T04:19:11.870Z",
+      "cycle": 1,
+      "gate": "HELD",
+      "gate_rule": "consensus",
+      "ship": 0,
+      "denominator": 3,
+      "reasons": [
+        "cycle 1 adopted 2 new CRITICAL/MAJOR (F-001, F-002): their fixes have had no blind review — next_cycle for a confirmation round",
+        "2 ADOPTED CRITICAL/MAJOR not verified fixed: F-001(adopted, fix not landed), F-002(adopted, fix not landed)"
+      ],
+      "warnings": [
+        "calibration: declared verdicts 0/3 SHIP would not pass the legacy ship rule — the consensus gate decides, but note the divergence in the synthesis",
+        "uncorroborated single-lane CRITICAL/MAJOR: F-001, F-002 — cross-examine (attest) or settle empirically before relying on them"
+      ]
+    },
+    {
+      "ts": "2026-11-10T04:19:20.674Z",
+      "cycle": 2,
+      "gate": "HELD",
+      "gate_rule": "consensus",
+      "ship": 0,
+      "denominator": 3,
+      "reasons": [
+        "cycle 2 adopted 2 new CRITICAL/MAJOR (F-004, F-005): their fixes have had no blind review — next_cycle for a confirmation round",
+        "2 ADOPTED CRITICAL/MAJOR not verified fixed: F-004(adopted, fix not landed), F-005(adopted, fix not landed)"
+      ],
+      "warnings": [
+        "calibration: declared verdicts 0/3 SHIP would not pass the legacy ship rule — the consensus gate decides, but note the divergence in the synthesis",
+        "uncorroborated single-lane CRITICAL/MAJOR: F-004 — cross-examine (attest) or settle empirically before relying on them"
+      ]
+    },
+    {
+      "ts": "2026-11-10T04:19:23.478Z",
+      "cycle": 2,
+      "gate": "HELD",
+      "gate_rule": "consensus",
+      "ship": 0,
+      "denominator": 3,
+      "reasons": [
+        "cycle 2 adopted 2 new CRITICAL/MAJOR (F-001, F-005): their fixes have had no blind review — next_cycle for a confirmation round",
+        "1 ADOPTED CRITICAL/MAJOR not verified fixed: F-001(adopted, fix not landed)"
+      ],
+      "warnings": [
+        "calibration: declared verdicts 0/3 SHIP would not pass the legacy ship rule — the consensus gate decides, but note the divergence in the synthesis",
+        "late findings (reported outside a confirmation cycle's diff, fixed and attested FIXED; they do not hold the gate): F-004 — list them at approval"
+      ]
+    }
+  ],
+  "convergence": [
+    {
+      "cycle": 1,
+      "new_must_fix_findings": 2,
+      "declared_must_fix_total": 3
+    }
+  ],
+  "convergence_check": true,
+  "confirmation_scope": "diff",
+  "cycle_diffs": {
+    "2": {
+      "from": "9fa69c5f8fec9e17651918da242fbe27d254679c1cd5713a311e4c8700528ddf",
+      "to": "5bfc6fac8d695e240c377ac30011766a1856ea65a0dd7f0a99095e7b7edd8b60",
+      "cmd": "diff -u '/tmp/rt-gate-model/legacy/review-run/snapshots/9fa69c5f8fec9e17651918da242fbe27d254679c1cd5713a311e4c8700528ddf.md' '/tmp/rt-gate-model/legacy/review-run/snapshots/5bfc6fac8d695e240c377ac30011766a1856ea65a0dd7f0a99095e7b7edd8b60.md'"
+    }
+  },
+  "cycle_strategy": {},
+  "tags": [],
+  "ephemeral": false,
+  "gate_for": null,
+  "snapshots": {
+    "1": "9fa69c5f8fec9e17651918da242fbe27d254679c1cd5713a311e4c8700528ddf",
+    "2": "5bfc6fac8d695e240c377ac30011766a1856ea65a0dd7f0a99095e7b7edd8b60"
+  },
+  "gated_snapshots": {
+    "1": "5bfc6fac8d695e240c377ac30011766a1856ea65a0dd7f0a99095e7b7edd8b60",
+    "2": "f6996b246eb97a35ce4036796fa22064ff48a5f058aefca4d714c71d86ce8ab3"
+  },
+  "proposal_gated": {},
+  "artifact_path": "/tmp/rt-gate-model/legacy/plan.md",
+  "events": [
+    {
+      "ts": "2026-11-10T04:19:05.686Z",
+      "cycle": 1,
+      "what": "run created: mode=adversary, gate_rule=consensus, confirmation_scope=diff, lanes=claude:verify+muse:discover+grok:discover"
+    },
+    {
+      "ts": "2026-11-10T04:19:06.235Z",
+      "cycle": 1,
+      "what": "lane claude assigned (cycle 1, attempt 1)"
+    },
+    {
+      "ts": "2026-11-10T04:19:06.704Z",
+      "cycle": 1,
+      "what": "lane claude returned: exit=0 verdict=FIX-FIRST (parsed (strict final line))"
+    },
+    {
+      "ts": "2026-11-10T04:19:07.178Z",
+      "cycle": 1,
+      "what": "lane muse assigned (cycle 1, attempt 1)"
+    },
+    {
+      "ts": "2026-11-10T04:19:07.689Z",
+      "cycle": 1,
+      "what": "lane muse returned: exit=0 verdict=FIX-FIRST (parsed (strict final line))"
+    },
+    {
+      "ts": "2026-11-10T04:19:08.122Z",
+      "cycle": 1,
+      "what": "lane grok assigned (cycle 1, attempt 1)"
+    },
+    {
+      "ts": "2026-11-10T04:19:08.639Z",
+      "cycle": 1,
+      "what": "lane grok returned: exit=0 verdict=FIX-FIRST (parsed (strict final line))"
+    },
+    {
+      "ts": "2026-11-10T04:19:09.108Z",
+      "cycle": 1,
+      "what": "ledger F-001 MAJOR (muse)"
+    },
+    {
+      "ts": "2026-11-10T04:19:09.630Z",
+      "cycle": 1,
+      "what": "ledger F-002 CRITICAL (grok)"
+    },
+    {
+      "ts": "2026-11-10T04:19:10.120Z",
+      "cycle": 1,
+      "what": "ledger F-003 MINOR (claude)"
+    },
+    {
+      "ts": "2026-11-10T04:19:10.657Z",
+      "cycle": 1,
+      "what": "apply_consensus: ADOPTED F-001,F-002; INVALID -"
+    },
+    {
+      "ts": "2026-11-10T04:19:11.125Z",
+      "cycle": 1,
+      "what": "adjudicate F-003 -> STALE"
+    },
+    {
+      "ts": "2026-11-10T04:19:11.719Z",
+      "cycle": 1,
+      "what": "gated revision for cycle 1: 5bfc6fac8d695e240c377ac30011766a1856ea65a0dd7f0a99095e7b7edd8b60"
+    },
+    {
+      "ts": "2026-11-10T04:19:11.870Z",
+      "cycle": 1,
+      "what": "gate evaluated: HELD (cycle 1)"
+    },
+    {
+      "ts": "2026-11-10T04:19:12.177Z",
+      "cycle": 1,
+      "what": "adjudicate F-001 -> ADOPTED"
+    },
+    {
+      "ts": "2026-11-10T04:19:12.639Z",
+      "cycle": 1,
+      "what": "lane claude attested: F-001:FIXED"
+    },
+    {
+      "ts": "2026-11-10T04:19:13.109Z",
+      "cycle": 1,
+      "what": "adjudicate F-002 -> ADOPTED"
+    },
+    {
+      "ts": "2026-11-10T04:19:13.581Z",
+      "cycle": 1,
+      "what": "lane claude attested: F-002:FIXED"
+    },
+    {
+      "ts": "2026-11-10T04:19:14.089Z",
+      "cycle": 2,
+      "what": "advanced to cycle 2 on snapshot 5bfc6fac8d695e240c377ac30011766a1856ea65a0dd7f0a99095e7b7edd8b60 (cycle 1: 2 new CRITICAL/MAJOR, declared must-fix 3)"
+    },
+    {
+      "ts": "2026-11-10T04:19:14.221Z",
+      "cycle": 2,
+      "what": "cycle 2 reviews the plan diff 9fa69c5f8fec..5bfc6fac8d69"
+    },
+    {
+      "ts": "2026-11-10T04:19:14.640Z",
+      "cycle": 2,
+      "what": "lane claude assigned (cycle 2, attempt 1)"
+    },
+    {
+      "ts": "2026-11-10T04:19:15.059Z",
+      "cycle": 2,
+      "what": "lane claude returned: exit=0 verdict=FIX-FIRST (parsed (strict final line))"
+    },
+    {
+      "ts": "2026-11-10T04:19:15.549Z",
+      "cycle": 2,
+      "what": "lane muse assigned (cycle 2, attempt 1)"
+    },
+    {
+      "ts": "2026-11-10T04:19:16.077Z",
+      "cycle": 2,
+      "what": "lane muse returned: exit=0 verdict=FIX-FIRST (parsed (strict final line))"
+    },
+    {
+      "ts": "2026-11-10T04:19:16.503Z",
+      "cycle": 2,
+      "what": "lane grok assigned (cycle 2, attempt 1)"
+    },
+    {
+      "ts": "2026-11-10T04:19:16.966Z",
+      "cycle": 2,
+      "what": "lane grok returned: exit=0 verdict=FIX-FIRST (parsed (strict final line))"
+    },
+    {
+      "ts": "2026-11-10T04:19:17.434Z",
+      "cycle": 2,
+      "what": "ledger F-004 MAJOR (grok)"
+    },
+    {
+      "ts": "2026-11-10T04:19:17.919Z",
+      "cycle": 2,
+      "what": "ledger F-005 MAJOR (muse)"
+    },
+    {
+      "ts": "2026-11-10T04:19:18.432Z",
+      "cycle": 2,
+      "what": "ledger F-005 independently re-reported by grok (blind lane)"
+    },
+    {
+      "ts": "2026-11-10T04:19:18.962Z",
+      "cycle": 2,
+      "what": "ledger F-006 MAJOR (grok)"
+    },
+    {
+      "ts": "2026-11-10T04:19:19.490Z",
+      "cycle": 2,
+      "what": "apply_consensus: ADOPTED F-004,F-005,F-006; INVALID -"
+    },
+    {
+      "ts": "2026-11-10T04:19:19.964Z",
+      "cycle": 2,
+      "what": "link_duplicate F-006 -> F-005 (forced; F-006 was ADOPTED)"
+    },
+    {
+      "ts": "2026-11-10T04:19:20.550Z",
+      "cycle": 2,
+      "what": "gated revision for cycle 2: f6996b246eb97a35ce4036796fa22064ff48a5f058aefca4d714c71d86ce8ab3"
+    },
+    {
+      "ts": "2026-11-10T04:19:20.674Z",
+      "cycle": 2,
+      "what": "gate evaluated: HELD (cycle 2)"
+    },
+    {
+      "ts": "2026-11-10T04:19:21.003Z",
+      "cycle": 2,
+      "what": "adjudicate F-004 -> ADOPTED"
+    },
+    {
+      "ts": "2026-11-10T04:19:21.473Z",
+      "cycle": 2,
+      "what": "lane claude attested: F-004:FIXED"
+    },
+    {
+      "ts": "2026-11-10T04:19:22.027Z",
+      "cycle": 2,
+      "what": "adjudicate F-005 -> ADOPTED"
+    },
+    {
+      "ts": "2026-11-10T04:19:22.498Z",
+      "cycle": 2,
+      "what": "lane claude attested: F-005:FIXED"
+    },
+    {
+      "ts": "2026-11-10T04:19:23.004Z",
+      "cycle": 2,
+      "what": "ledger F-001 independently re-reported by grok (blind lane)"
+    },
+    {
+      "ts": "2026-11-10T04:19:23.005Z",
+      "cycle": 2,
+      "what": "reopened F-001: grok (re-report) reports it after its fix landed"
+    },
+    {
+      "ts": "2026-11-10T04:19:23.479Z",
+      "cycle": 2,
+      "what": "gate evaluated: HELD (cycle 2)"
+    }
+  ],
+  "aux_seq": 0
+}

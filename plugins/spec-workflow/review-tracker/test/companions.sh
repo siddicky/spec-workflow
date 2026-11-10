@@ -2,7 +2,7 @@
 # grok companion: OS read-only sandbox (macOS sandbox-exec) and loud failure on an unfinished turn.
 # Runs offline against a fake grok binary (GROK_BIN); no model calls.
 set -u
-TD=${0:A:h}
+TD=${RT_TD:-${0:A:h}}
 C=$TD/../companions/grok/0.2.0/scripts/grok-companion.mjs
 T=/tmp/rt-companions; rm -rf $T && mkdir -p $T/bin
 pass=0; fail=0
@@ -20,6 +20,9 @@ case "$FAKE_MODE" in
     echo 'permission required: run_terminal_command ls was not run, as a headless run cannot ask for approval' >&2
     printf '%s\n' '{"text":"I will read the files next.","stopReason":"cancelled"}' ;;
   silent) : ;;
+  hang) sleep 30 ;;
+  chatty) for i in 1 2 3 4 5 6; do echo "working $i" >&2; sleep 0.5; done
+    printf '%s\n' '{"text":"review body\nVERDICT: SHIP","stopReason":"end_turn","modelUsage":{"grok-fake":{}}}' ;;
   blank) printf '%s\n' '{"text":"  ","stopReason":"end_turn"}' ;;
 esac
 exit 0
@@ -66,6 +69,28 @@ check "…saying the prompt was never answered" 'without a JSON result' "$(cat $
 FAKE_MODE=blank node $C task --read-only --fresh "review" >/dev/null 2>$T/err5; RC=$?
 check "an empty answer exits non-zero" "3" "$RC"
 check "…saying so" 'empty answer' "$(cat $T/err5)"
+
+print "== idle heartbeat (--idle-timeout-sec)"
+START=$SECONDS
+FAKE_MODE=hang COMPANION_NO_SANDBOX=1 GROK_COMPANION_NO_SANDBOX=1 node $C task --read-only --fresh --idle-timeout-sec 2 "review" >/dev/null 2>$T/err6; RC=$?
+check "a silent CLI is stopped by the idle heartbeat" 'idle heartbeat' "$(cat $T/err6)"
+check "…well before the wall-clock timeout" 'yes' "$( (( SECONDS - START < 15 )) && print yes || print no)"
+check "…and the lane fails (non-zero exit)" 'nonzero' "$( (( RC != 0 )) && print nonzero || print zero)"
+OUT=$(FAKE_MODE=chatty COMPANION_NO_SANDBOX=1 GROK_COMPANION_NO_SANDBOX=1 node $C task --read-only --fresh --idle-timeout-sec 2 "review" 2>$T/err7); RC=$?
+check "a CLI that keeps printing is not stopped (3s run, 2s idle limit)" '0' "$RC"
+check "…its answer comes through" 'VERDICT: SHIP' "$OUT"
+FAKE_MODE=hang COMPANION_NO_SANDBOX=1 GROK_COMPANION_NO_SANDBOX=1 node $C task --read-only --fresh --idle-timeout-sec -1 "review" >/dev/null 2>$T/err8; RC=$?
+check "a negative idle timeout is refused" 'non-negative number' "$(cat $T/err8)"
+cat > $T/bin/codex <<'CEOF'
+#!/bin/sh
+cat >/dev/null
+sleep 30
+CEOF
+chmod +x $T/bin/codex
+START=$SECONDS
+(cd $T/wt && CODEX_BIN=$T/bin/codex node $TD/../companions/codex/2.1.0/scripts/codex-companion.mjs task --read-only --idle-timeout-sec 2 "review" >/dev/null 2>$T/err9)
+check "codex companion: a silent CLI is stopped by the idle heartbeat" 'idle heartbeat' "$(cat $T/err9)"
+check "…quickly" 'yes' "$( (( SECONDS - START < 15 )) && print yes || print no)"
 
 print "$pass passed, $fail failed"
 (( fail == 0 ))

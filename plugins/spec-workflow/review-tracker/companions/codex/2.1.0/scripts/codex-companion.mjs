@@ -8,6 +8,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { idleHeartbeat, parseIdleSeconds } from "../../../_shared/idle-heartbeat.mjs";
 
 const CODEX_BIN = process.env.CODEX_BIN || "codex";
 // Reviews run on the owner's chosen model unless a caller passes --model. CODEX_COMPANION_MODEL overrides; set it to "" for the CLI's own default.
@@ -18,6 +19,7 @@ const MODEL_ALIASES = new Map([["spark", "gpt-5.3-codex-spark"]]);
 // The sandbox is the read-only mechanism: read-only blocks every write,
 // while workspace-write (task default) only makes the workspace writable.
 const DEFAULT_TIMEOUT_SEC = 1800;
+let IDLE_TIMEOUT_SEC = 0; // --idle-timeout-sec (0 = off)
 const KILL_GRACE_MS = 5000;
 const STATE_DIR =
   process.env.CODEX_PLUGIN_STATE_DIR ||
@@ -29,12 +31,12 @@ function usage() {
     "",
     "Subcommands:",
     "  review [--wait|--background] [--base <ref>] [--scope auto|working-tree|branch]",
-    "         [--model <id>] [--effort none|minimal|low|medium|high|xhigh] [--timeout-sec <n>]",
+    "         [--model <id>] [--effort none|minimal|low|medium|high|xhigh] [--timeout-sec <n>] [--idle-timeout-sec <n>]",
     "      Review local git state (working tree or vs a base ref). No focus text.",
     "  adversarial-review [--wait|--background] [--base <ref>] [--scope ...] [focus ...]",
     "      Same target selection as review, with adversarial framing and focus text.",
     "  task [--read-only|--full-access] [--resume-last|--fresh] [--model <id>] [--effort <level>]",
-    "       [-c <key=value>]... [--timeout-sec <n>] <prompt text>",
+    "       [-c <key=value>]... [--timeout-sec <n>] [--idle-timeout-sec <n>] <prompt text>",
     "      Forward a delegated prompt to a fresh headless Codex run.",
     "",
     "Accepted no-ops (execution is controlled ZCode-side): --wait, --background.",
@@ -124,6 +126,9 @@ function parseArgs(argv, { allowTaskFlags }) {
         opts.effort = takeVal(a);
         if (!EFFORTS.includes(opts.effort))
           die(`--effort must be one of ${EFFORTS.join("|")}`);
+        break;
+      case "--idle-timeout-sec":
+        IDLE_TIMEOUT_SEC = parseIdleSeconds(takeVal(a), die);
         break;
       case "--timeout-sec": {
         const v = Number(takeVal(a));
@@ -376,6 +381,14 @@ function runCodex({ prompt, model, effort, readOnly, fullAccess, configs, resume
       killGroup("SIGTERM");
       killTimer = setTimeout(() => killGroup("SIGKILL"), KILL_GRACE_MS);
     }, timeoutSec * 1000);
+    const idle = idleHeartbeat(IDLE_TIMEOUT_SEC, "codex-companion", () => {
+      timedOut = true;
+      shutdownStarted = true;
+      killGroup("SIGTERM");
+      if (killTimer) clearTimeout(killTimer);
+      killTimer = setTimeout(() => killGroup("SIGKILL"), KILL_GRACE_MS);
+    });
+    idle.arm();
     // detached puts the CLI in its own process group, so an external kill of
     // the companion (Ctrl-C, task cancel) must forward to that group or the
     // CLI keeps running — possibly write-capable — with no timeout at all.
@@ -392,18 +405,23 @@ function runCodex({ prompt, model, effort, readOnly, fullAccess, configs, resume
     }
     const clearTimers = () => {
       clearTimeout(timer);
+      idle.clear();
       if (killTimer) clearTimeout(killTimer);
       for (const [sig, handler] of signalHandlers) process.removeListener(sig, handler);
     };
     child.stdout.setEncoding("utf8");
     child.stdout.on("data", (chunk) => {
       stdout += chunk;
+      idle.arm();
       pending += chunk;
       const lines = pending.split(/\r?\n/);
       pending = lines.pop() ?? "";
       for (const line of lines) consumeCodexEvent(line.trim(), capture);
     });
-    child.stderr.on("data", (d) => (stderr += d));
+    child.stderr.on("data", (d) => {
+      stderr += d;
+      idle.arm();
+    });
     child.on("error", (err) => {
       clearTimers();
       reject(err);

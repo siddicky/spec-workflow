@@ -3,28 +3,28 @@
 A spec-first pipeline for Claude Code. Each stage writes a file you approve before the next stage can start:
 
 1. `/spec-interview [--threshold PCT] [--resume <spec>] <idea>` runs a Socratic interview gated by a computed ambiguity score. It writes `.claude/specs/<slug>.md` and asks you to approve it.
-2. `/spec-ralplan <spec> [--mode advisory|combo|adversary] [--lanes a:role,...] [--cycles N] [--resume RUN_ID]` turns an approved spec into `.claude/specs/<slug>.plan.md`. Other model CLIs ("lanes": codex, muse, grok) review or attack the plan before you approve it.
-3. `/spec-ralph <plan> [--max-lanes N] [--wave-cap N]` builds an approved plan as a loop of waves. Jev picks each wave's tasks, every task runs in its own git worktree, and each wave is merged, checked and gate-reviewed. The result is a local branch `spec-ralph/<slug>-<run>/integration` plus `<repo>/.spec-ralph/report.md`. Nothing is pushed and no PR is opened.
+2. `/spec-ralplan <spec> [--mode advisory|combo|adversary] [--lanes a:role,...] [--cycles N] [--resume RUN_ID]` turns an approved spec into `.claude/specs/<slug>.plan.md`. Other model CLIs ("lanes": codex, muse, grok) review or attack the plan before you approve it. The plan states what the build needs: `Depends on:` and `Files:` per step and `## Pins`, the behaviours each AC's tests must pin.
+3. `/spec-ralph <plan> [--max-lanes N] [--wave-cap N]` builds an approved plan as a loop of waves. Rules pick each wave's tasks (plan order, `Depends on:` dependencies that have merged, shared `Files:`, the lane cap), every task runs in its own git worktree, and each wave is merged, checked and gate-reviewed. The result is a local branch `spec-ralph/<slug>-<run>/integration` plus `<repo>/.spec-ralph/report.md`. Nothing is pushed and no PR is opened.
 4. `/spec-flow [idea | spec | plan | slug]` drives the stages. It works out where an idea, spec or plan stands, briefs you at each stage boundary (output, open items, next command, cost), carries leftover findings forward, and starts the next stage only after you say go.
 
 `/spec-ralplan` and `/spec-ralph` make paid lane calls, and `/spec-ralph` gives its executors a full shell. They run only when you call them or approve them in `/spec-flow`. There is no `disable-model-invocation` flag, because spec-flow has to be able to invoke them after your go-ahead.
 
-## How lanes are held to test quality (0.3.0)
+## How lanes are held to test quality
 
-Passing checks prove only as much as the checks do. Three layers keep the checks honest:
+Passing checks prove only as much as the checks do. Four layers keep the checks honest:
 
-1. **The harness measures facts in plain code.** These facts cost nothing, are the same for the same commit, and a lane can't argue with them.
+1. **Tests are written first, against the plan (experimental, off by default).** With `create_impl_run red_first: true`, a task whose plan step has pins starts in a red phase (without it every lane is green and `## Pins` / `## Test runner` are only parsed and linted; known gaps, being finished in 0.6): the lane writes failing tests only, one per pin, with expected values taken from the plan or spec. The harness checks in code that only test files changed, every pin id is in a test, and every check fails because a test fails (not a missing runner, no tests found, or a timeout). A reviewer from a different vendor reads the tests before any code exists and answers per pin (`RED P-1.1: OK|WEAK`). Then the implementation iterations run with the red tests frozen: changing or deleting one fails the iteration, adding tests is free, and an executor that believes a red test is wrong can dispute it (`RED-DISPUTE`), which the reviewer rules on. Gate findings follow the same flow when the plan names a `## Test runner`. ACs several steps deliver have their pins checked at the wave gate as required coverage.
+2. **The harness measures facts in plain code.** These facts cost nothing, are the same for the same commit, and a lane can't argue with them.
    - Each lane's checks run on the wave base before the coder starts, and any that already pass are named to the coder and the attester.
-   - Every iteration's diff is scanned for changed test files and for files the checks read.
+   - Every iteration's diff is scanned for changed test files and for files the checks read. One test-path matcher serves the runner and the server; `## Test paths` extends it.
    - Editing a check's own script, or a file under `## Protected paths`, without the plan step naming it fails the iteration.
-   - The repo-wide Verification commands are baselined before wave 1, so failures that were already there aren't charged to the run.
-   - An AC's merge check runs only once every task that delivers it has landed. Before that it is expected to fail and would spawn an out-of-order fix task. `complete` is refused while any AC's check is still deferred.
+   - The repo-wide Verification commands are baselined before wave 1 and judged by delta: a failing command whose failure lines all match the baseline is pre-existing, and only new lines become a fix task. A wave whose only failures are pre-existing shows `pass*` in the report.
+   - An AC's merge check runs only once every task that delivers it has landed. Before that it is expected to fail and would spawn an out-of-order fix task. `complete` is refused while any AC's check is still deferred, a task is open, or anything changed after the latest merge.
    - Failure signatures mask runner summary counts ("3 failed, 120 passed"), so adding an unrelated test doesn't re-charge an old failure as new.
-2. **Jev judges the narrow questions code can't answer.** For each changed test hunk it judges: a weakened assertion, a removed check, a disabled test, or a mirror or restating test. At plan time it judges whether each AC's check would fail if the behaviour were missing. Jev gives the judgments and code makes the decisions. A weakened assertion or a disabled test fails the iteration (calibrated, see below); its other flags are annotations.
-3. **Model lanes judge, given the facts.**
-   - The attester gets a "Harness facts" section and explicit test-integrity rules.
+3. **TypeSafe flags test edits, and the attester answers.** For each changed test hunk TypeSafe (Jev) judges whether an assertion was weakened or a test disabled. A flag never fails an iteration: it becomes a note in the attester's prompt, and the attester answers every flag (`FLAG J-1: OK|PROBLEM`) before its verdict. A PROBLEM flag means not FIXED. This is the only model call the server makes itself. With no TypeSafe key the build runs without it and the report lists every iteration recorded without the pass.
+4. **Model lanes judge, given the facts.**
+   - The attester gets a "Harness facts" section (including the red record) and explicit test-integrity rules.
    - Review and gate prompts are built from skeletons the tracker hands out, and the run refuses a prompt that drops the skeleton or leaves a placeholder.
-   - Each skeleton includes a check-strength table (the behaviour each check pins, and a wrong implementation that would still pass it) and a "Tests missing or weak" section.
    - Effort is set per lane: codex and muse `xhigh`, grok `high` with a 3600 s timeout.
    - grok and muse read-only lanes are enforced by the OS (Claude lanes still rely on plan mode plus disallowed edit tools, untested against shell writes). grok's deny rules and muse's `--disable-write` were measured letting `git commit`, `touch` and interpreter writes through. On macOS both now run under `sandbox-exec`, which denies every write except to temp and the CLI's own state, and always denies the repo and its git dir (muse's own nested sandbox is turned off for this). codex keeps its own sandbox.
    - grok lanes run on `grok-4.7` (grok's own default is now 4.6; `GROK_COMPANION_MODEL` overrides).
@@ -32,9 +32,9 @@ Passing checks prove only as much as the checks do. Three layers keep the checks
    - Claude review lanes don't inherit the caller's MCP servers or `advisor` tool.
 
 Upstream:
-- `/spec-interview` asks that every AC fails on today's code.
-- `/spec-ralplan` adds a "Fails today because" column to the AC trace table.
-- `parsePlan` warns about suite-wide runners, existence-only checks, greps that already pass, and trivial commands. These warnings are shown in the spec-flow preview and at `create_impl_run`.
+- `/spec-interview` asks that every AC fails on today's code, or says why it cannot (an absence check or a pure refactor).
+- `/spec-ralplan` writes `## Pins` in place of a "fails today" column: per AC, `P-<ac>.<n>` behaviours, or `AC-n: no test: <refactor | absence | docs> — reason`.
+- `parsePlan` warns about suite-wide runners, existence-only checks, greps that already pass, trivial commands, an AC whose check runs tests but has no pin, a plan with no `Depends on` line, and a step with no declared file. These warnings are shown in the spec-flow preview and at `create_impl_run`.
 - A gate finding with a reproducing command keeps it as a regression check on every later merge.
 
 ## Install
@@ -56,7 +56,7 @@ claude mcp remove review-tracker -s user
 |---|---|
 | Everything past the interview | Node >= 22 (the launcher checks `REVIEW_TRACKER_NODE`, then `PATH`, `~/.nvm`, Homebrew) |
 | Lanes | The CLI for each lane you use: `codex`, `muse`, `grok`. Under Claude Code, `claude` lanes are not used: a Claude lane reviewing a Claude orchestrator is not independent |
-| `/spec-ralph` routing | A TypeSafe key in `TYPESAFE_API_KEY` or `~/.config/typesafe/api_key`. spec-ralph checks this before it creates anything |
+| `/spec-ralph` test-edit flags (optional) | A TypeSafe key (`TYPESAFE_API_KEY` or `~/.config/typesafe/api_key`). Without it the build runs and the report lists the iterations recorded without the pass. Routing needs no model |
 | `/spec-ralph` lane setup | Whatever the target repo's setup needs on your login PATH, e.g. `uv` for a `uv.lock` repo. An AC check whose program does not resolve makes `create_impl_run` refuse the plan |
 | UI tasks | `npx` (lanes start `@playwright/mcp@0.0.83` for browser QA) |
 
@@ -73,13 +73,124 @@ skills/spec-flow/              + scripts/preview_plan.mjs (build preview via spe
 review-tracker/                server/, bin/ runners, companions/, hooks/no-push, test/
 ```
 
-Tests: `zsh review-tracker/test/run-all.sh`. `companions.sh` tests the lane sandbox with a fake grok (the sandbox cases are macOS only). Two checks in `test-impl.sh` need `uv` on the login PATH. `test-jev-integrity.sh` runs offline against a fake Jev.
+Tests: `zsh review-tracker/test/run-all.sh` runs every suite. `companions.sh` tests the lane sandbox with a fake grok (the sandbox cases are macOS only). Two checks in `test-impl.sh` need `uv` on the login PATH. `test-jev-integrity.sh` runs offline against a fake Jev. `test-red.sh` covers the red phase (`ONLY=<text>` runs the sections whose header contains it). `test-impl-seq.sh` drives generated build runs by `impl_status.next[0]` alone and checks invariants after every call (`SEQ_INPROC` and `SEQ_REAL` set the number of in-process sequences and real-server seeds); `test-gate-model.sh` does the same for plan-review gates.
 
-Jev calibration for the test-integrity questions: `node review-tracker/server/jev-calibrate.mjs --qset test-integrity`. This makes live API calls and needs the TypeSafe key. It reports held-out precision and recall. `likely_weakened` and `test_disabled` become hard failures (`INTEGRITY_POLICY.hard_fail_outputs` in `server/jev-integrity.mjs`) only once held-out precision is at least 0.95 with at least 10 flags. Both met that bar on jev-1.14.0 (question set v3, synthetic mutations of real assertions), so both are on: `likely_weakened` had 24 flags, P 1.0, R 0.889, and `test_disabled` had 21 flags, P 1.0, R 1.0. Re-calibrate when the Jev version changes and once live lane diffs exist.
+Jev calibration for the test-integrity questions: `node review-tracker/server/jev-calibrate.mjs --qset test-integrity`. This makes live API calls and needs the TypeSafe key. It reports held-out precision and recall for the two questions still asked (a weakened assertion, a disabled test); fixture rows of the removed question kinds (mirror, path intent, check strength) are skipped and reported as `skipped_removed_kinds`. Both questions met the 0.95 bar on jev-1.14.0 (question set v3, synthetic mutations of real assertions): `likely_weakened` had 24 flags, P 1.0, R 0.889, and `test_disabled` had 21 flags, P 1.0, R 1.0. They are annotations the attester answers, not hard failures (`INTEGRITY_POLICY.hard_fail` is false). Re-calibrate when the Jev version changes and once live lane diffs exist.
+
+## 0.5.0: builds and reviews that finish (review-tracker 1.10.0)
+
+This release comes from an analysis of 22 recorded runs. Only the toy build ended `complete`; every real plan was approved by override. The causes were a plan review that could not open its gate, tasks that landed inside other tasks but could not be closed, a full gate paid on every wave, routing by a model that never improved an outcome, and checks that rarely decided anything.
+
+**Models**
+- The GLM backend and router are gone, with the GLM key preflight. TypeSafe is used for one optional annotation: flagging weakened or disabled test edits (see above). The check-strength review at create time, the mirror-test flag and the path-intent exemption are removed. A protected file or check script is exempt only when the plan step names it literally.
+- `create_impl_run` makes no model call (its `jev` parameter is gone). `record_lane_iteration` takes `jev: false` only with a `jev_skip_reason`.
+
+**Plan format** (`/spec-ralplan` writes it, `/spec-flow` previews it)
+- Each step has `Depends on: step N, ...` and `Files: ...` lines. An unknown step or a cycle makes `create_impl_run` refuse the plan; a missing `Depends on` line or declared file is a warning.
+- `## Pins` per AC (`P-<ac>.<n>` ids, or `AC-n: no test: <refactor | absence | docs> — reason`); optional `## Test runner` (a backticked command with `{files}`) and `## Test paths` (globs). The AC trace table drops its "Fails today because" column.
+- `preview_plan.mjs` also prints `wave_1`, `depends_on`, `pins`, `red_first`, `merge_pins`, `unpinned_acs` and `test_runner`.
+
+**Routing and waves**
+- `route_wave` routes by rules and makes no model call: repair tasks first, then task id; a task waits until every dependency has landed on the integration branch, is deferred when it declares a file a picked task also declares, and is cut by `max_lanes`. With nothing ready it opens no wave (`routed: false`). `candidates: []` opens a wave without lanes to retry a branch that failed to merge, or to verify the run after tasks were resolved.
+- A branch that conflicts holds its dependents until its repair task has merged. A repair lane merges before the branch it repairs. An AC's merge check waits while a task delivering it has not landed.
+- A wave that landed nothing and awaits no attestation opens no gate (`no_review`). Carried findings no longer force a full gate: they need only their FIXED attestation, and the diff size, conflicts and protected files decide the scope.
+- `resolve_task` closes a task that will not run (`landed_by`, `superseded_by`, `on_base`, `waived`) and hands over everything it held in the call: acceptance checks, findings, ACs and dependents. A closed task holds nothing and nothing follows links afterwards. Findings have one owner. Bundles let one task answer for several findings (`bundles`, `finding_ids`, `covers_findings`), and the gate closes a finding task whose finding was attested FIXED on the merged head.
+- `complete` is refused while a task is open or anything changed after the latest merge was assigned; `impl_status.next` names a call the server accepts in every state, and the generated-sequence tests check it.
+- An empty diff returns the task to routing with the hint to `resolve_task ... on_base` or re-plan. Baseline failures are judged by delta. Output goes to `.spec-ralph/<run8>/`. `min_server_version` on `create_run` and `create_impl_run` refuses an older bundled server; a 1.9.0 server ignores the parameter, so the skills read `server_version` from `list_runs` first (absent means older than 1.10.0) and stop. A hand-over keeps the stricter of two checks on one command and moves the closed task's pins to the task that takes over; a bundle that covers gate findings runs red-first like a gate-finding task; a gate finding reported again after its fix reopens its done owner.
+
+**Red-first phase** (experimental, off by default, enabled with `red_first: true`; known gaps, finished in 0.6): described above; `red_iter_cap` (default 2) is separate from the 5 green iterations.
+
+**Plan review that can converge**
+- A combo or adversary review defaults to `confirmation_scope: "diff"`: cycle 2 and later review the diff from the revision the previous cycle reviewed, and every finding is tagged `in_diff` or `outside_diff`. Snapshots carry `artifact_path`; the tracker keeps content-addressed copies under `review-run/snapshots/`. Only a new CRITICAL or an in-diff must-fix forces another cycle; a new outside-diff MAJOR that was fixed and attested FIXED is a late finding, listed at approval.
+- `create_run carry_from=<closed run>` restarts a review with the old ledger. A re-report after a fix reopens the original. Convergence counts distinct defects.
+- The plan-review gate decides from one event order and one view per defect, and `next_action` always has a step while the gate is not OPEN.
+- `lane_stats all_runs` ignores implementation runs.
+
+**Cost consequences**
+- Waves that land nothing, or little, cost fewer gate lanes; routing costs nothing.
+- With `red_first: true` (experimental), a pinned task adds a red iteration and a red review. Disputes add one attester call each.
+- Confirmation cycles review a diff, not the whole plan, so a plan review is less likely to run into its cycle cap.
+
+All of this is covered by the offline suites. It is not yet run through a full live `/spec-ralplan` and `/spec-ralph` pair.
+
+## 0.4.0: self-resolving orchestration (review-tracker 1.9.0)
+
+This release comes from an analysis of five recorded runs: plan reviews in three projects, the spec-ralph toy build and its gate. That analysis is in `~/.local/state/review-tracker/spec-workflow-research-20261107/`.
+
+The loop no longer stops to ask an operator. Every new rule ends in a step the tracker determines. The human checkpoints that remain are deliberate: spec-flow's go-ahead before each paid stage, and plan approval.
+
+**Driving the loop**
+- `next_action {run_id}` returns the run's next steps from its state:
+  - what to call now (independent steps, safe to run in parallel);
+  - what to wait for, with the record call each background task needs.
+
+  spec-ralplan drives every review cycle with it, and spec-ralph drives its gate reviews with it.
+
+**Gate rules**
+- **Cycle cap.** `next_cycle` refuses past `cycle_cap`, even with `force`. The run closes HELD, and `close_run` records the residue.
+- **Confirmation cycle.** A cycle that adopted new CRITICAL/MAJOR findings holds the gate for one more cycle, because nobody has reviewed those fixes blind (since 0.5.0 that cycle reviews the diff, and a fixed outside-diff MAJOR no longer holds it). Runs created with `convergence_check=false` skip this rule; spec-ralph's per-wave gate run is one of them.
+- **Propose strategy.** When review is not converging (a cycle surfaced at least as many new must-fixes as the one before), the next cycle switches to the propose strategy by itself:
+  - every open must-fix gets an expert-authored fix from a lane that did not report it;
+  - only the verify lanes and one blind discover lane review the result; the other lanes sit out.
+- **Gated revision.** `gate_status snapshot=<revision>` records the revision being gated. A CRITICAL fixed this cycle must be attested on that revision; a MAJOR only warns. Fixes from earlier cycles are not re-checked.
+- **Evidence to adopt.** Adopting a CRITICAL/MAJOR needs one of:
+  - an evidenced CONFIRM;
+  - a blind re-discovery;
+  - a `repro` on the finding;
+  - `adjudicate evidence=…`.
+
+  A `repro` outranks votes: `apply_consensus` adopts an unrefuted must-fix that has one, and refutations alone cannot invalidate it.
+- **Lost coverage.** The gate lists lenses that ran in-session under `coverage_not_independent`.
+
+**Lanes**
+- **Backups.** A lane can declare a `backup`. On its second failure in a cycle (dead, or a broken output contract), the backup takes over the lens: same role and lens, and `record_result` returns `failover` with the backup's prompt skeleton. The primary is retired for the rest of the run. spec-ralplan's default lanes and spec-ralph's gate lanes all declare backups.
+- **Idle heartbeat.** The companions accept `--idle-timeout-sec`, which stops the CLI after that long with no output. The tracker passes 900 s for codex lanes only. The claude companion prints its JSON answer only at the end, and grok and muse can reason silently for 10–20 minutes, so they get no default.
+- **Kill fix.** The grok and muse companions now escalate to SIGKILL and release the pipes on a timeout. Before, a grandchild process could hold the run open after its timeout fired.
+- **Attest task ids.** Attest and propose tasks now each have a `task_id` (`A-NNN`), so a lane can run several at once. `record_result kind=attest|propose` takes the `task_id`. When recording one attest task finishes covering another, that one closes too (`also_closed`). This replaces the single slot per lane; the 0.3.2 fix below was the first step.
+
+**spec-ralph**
+- **Light gate.** A wave whose merged diff is at most `light_gate_max_lines` changed lines (default 150), or that changes only tests and docs, is gated by the verify lane alone. It gets the full gate whenever the merge had conflicts, a protected file changed, or the diff cannot be measured. (Carried findings forced a full gate until 0.5.0.)
+- **Plan defects.** An AC check that passes on the run's original base is recorded as a plan defect: in `plan_defects`, the report, and `close_impl_run`. spec-flow carries it back to `/spec-ralplan`. The run keeps going.
+- **Autonomous run.** Weak-check warnings no longer stop the run to ask; they become residue.
+
+**Hygiene**
+- `close_run` requires a `reason` and records `gate_at_close`.
+- `list_runs` hides runs tagged `smoke` and closed runs that never assigned work. `include_hidden` shows them.
+- `create_run` refuses a `base_dir` inside a Claude Code session scratchpad unless `ephemeral=true`.
+
+**Cost consequences**
+- **Plan reviews take more cycles.** A plan review whose cycle 1 adopts a must-fix always runs a second cycle to review the fixed plan blind (0.5.0: on the diff only). With advisory's default cap of 2, that is the one allowed confirmation round, so budget at least two cycles of lane calls for any plan that has real findings.
+- **Waves cost less.** A small or test/doc-only wave runs one gate lane instead of three (none if it landed nothing, since 0.5.0).
+- **Failover adds calls.** A backup lane runs only after its primary has failed twice, which adds at most one lane call per failed lens.
+
+**Packaging note:** the companion directories keep their version names (`codex/2.1.0`, …) even though every companion now accepts `--idle-timeout-sec` and imports `_shared/idle-heartbeat.mjs`. They ship and update together with the plugin. A companion copied out of this plugin needs `_shared/` beside it.
+
+**Where this differs from the original recommendations**
+- **"Expire stale attestations":** re-checks only CRITICAL fixes landed this cycle. Re-checking every earlier fix would cost a paid attestation per fix per cycle, and later cycles already review blind.
+- **"Hold when lanes say FIX-FIRST":** holds on new must-fixes adopted this cycle instead. A lane's verdict is about the revision it reviewed, before the fixes.
+- **Heartbeat:** lives inside the companion. The output file is written only at the end, so it can't show progress.
+- **ACs that pass on base:** checked when a lane first runs, not at `create_impl_run`. Setup has not run at create time, and passing on a later wave's base is legitimate.
+
+**Not verified live:**
+- the idle heartbeat against real xhigh codex runs;
+- a failover to a real backup CLI;
+- a light gate on a real wave;
+- `next_action` driving a full live review.
+
+All of these are covered by offline tests (`test-v19.sh`, `test-impl-v19.sh`, `companions.sh`).
+
+## 0.3.2: attest tasks close when the attest tool covers them
+
+Recording a lane's attest output with the `attest` tool, which spec-ralph's gate step tells you to do, used to leave that lane's attest task open. The next attest assignment then needed `force=true`, and the finished task was logged as abandoned. In one recorded run, 24 of 30 completed attest tasks were logged that way.
+
+Now, once every finding of a lane's in-flight attest task has an attestation by that lane in the current cycle, the `attest` tool closes the task:
+- It returns `attest_task_closed`, and the closed task is kept as a result with `closed_by: "attest"`.
+- If some findings are still unattested, it returns `attest_task_open` with the ones left.
+- `record_result kind=attest` on a task that is already closed explains why instead of failing with "no attest task in flight".
 
 ## Verified and not verified
 
-Verified: the tracker's contract tests (v13 to v16, close-run, impl, runners, Jev integrity, state dir, launcher, companions).
+Verified: the tracker's contract tests (v13 to v16, close-run, impl, runners, red phase, generated sequences, gate model, Jev integrity, state dir, launcher, companions).
 
 Verified live (0.3.0, 2026-11-07, `spec-ralph-toy`): one full `/spec-ralph` run reached `complete`.
 - 4 waves, 6 tasks, all attested FIXED by codex, and 4 gate cycles all OPEN with codex, muse and grok.
@@ -88,7 +199,6 @@ Verified live (0.3.0, 2026-11-07, `spec-ralph-toy`): one full `/spec-ralph` run 
 - grok and muse ran under the OS sandbox and returned full reviews.
 
 Not yet verified live:
-- A Jev hard fail on a real lane diff (none was triggered).
 - Browser QA from a real UI task.
 - A deferred merge check (the toy plan has none).
 - `wave_cap`.
