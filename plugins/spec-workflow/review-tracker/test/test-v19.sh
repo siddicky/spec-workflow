@@ -208,6 +208,7 @@ check "fixes attested: now the narrow review (verify + one discover)" '["claude"
 print "== min_server_version: refuse an outdated server; review runs store server_version =="
 VER=$(sed -n 's/^const SERVER_VERSION = "\(.*\)";/\1/p' "$SRC")
 check "create_run refuses an older server" "is $VER, older than min_server_version 99.0.0" "$(rt create_run '{"name":"v","lanes":["claude"],"base_dir":"/tmp/rt-v19/p20","min_server_version":"99.0.0"}')"
+check "list_runs reports the running server's version: the skills read it before create_run / create_impl_run (a 1.9.0 server ignores min_server_version and reports none)" "\"server_version\": \"$VER\"" "$(rt list_runs '{}')"
 check "create_impl_run refuses an older server before reading anything" "older than min_server_version 99.1" "$(rt create_impl_run '{"plan_path":"/nonexistent/p.plan.md","repo":"/nonexistent","path_env":"/usr/bin","min_server_version":"99.1"}')"
 OUT=$(rt create_run '{"name":"v","lanes":["claude"],"base_dir":"/tmp/rt-v19/p20","min_server_version":"1.0.0"}')
 VID=$(print -r -- "$OUT" | jq -r .run_id)

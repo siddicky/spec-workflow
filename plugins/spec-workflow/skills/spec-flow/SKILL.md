@@ -64,6 +64,8 @@ Blocks: <failed preconditions; "none">
 
 Options: **Go** · **Change args** (mode, lanes, models, effort, cycles, caps) · **Stop**. If `Blocks` is not "none", leave Go out and say what clears each blocker.
 
+**Server preflight (stages 2 and 3):** before the brief, call `list_runs {}` and read `server_version`. Below `1.10.0`, or absent (a 1.9.0 server reports none, and it silently ignores the `min_server_version` and `carry_from` parameters the stages pass), put the blocker in `Blocks:` ("the running review-tracker is older than 1.10.0: start a new Claude Code session so it picks up the reinstalled plugin") and leave Go out. The stages repeat this check; a server that ignores unknown parameters cannot be stopped by a parameter.
+
 `Lanes` names the resolved model, never "default": read it from the companion's `DEFAULT_MODEL` and the `*_COMPANION_MODEL` env var (section 4), and check that the CLI resolves on the login PATH before you show it.
 
 **A Go covers exactly the brief it answered.** If anything in it has to change before or during the stage (the tracker rejects the mode, a CLI is missing and its backup would step in, a model, effort, lane, cycle or cap differs from what was shown), stop before launching anything, show the changed brief, and ask again with `AskUserQuestion`. Never substitute and report afterwards. Failover that the tracker performs on its own after a lane dies mid-cycle is the one exception: report it in the next status line.

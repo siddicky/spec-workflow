@@ -3554,7 +3554,7 @@ function runWasEmpty(state) {
 
 tools.list_runs = {
   description:
-    'List known runs (id, name, mode, status) from the index. Hidden by default: runs tagged "smoke" and closed runs that never assigned any work (include_hidden=true shows them).',
+    'List known runs (id, name, mode, status) from the index, and the running server\'s `server_version`: a skill checks it before create_run / create_impl_run, because a server older than 1.10.0 silently ignores min_server_version and carry_from (it reports no server_version at all: an absent field means older than 1.10.0). Hidden by default: runs tagged "smoke" and closed runs that never assigned any work (include_hidden=true shows them).',
   schema: { type: "object", properties: { include_hidden: { type: "boolean" } } },
   run(params = {}) {
     const index = loadIndex();
@@ -3589,7 +3589,7 @@ tools.list_runs = {
       });
     }
     runs.sort((a, b) => (a.created_at < b.created_at ? 1 : -1));
-    return { runs, ...(hidden ? { hidden, note: `${hidden} smoke/empty run(s) hidden; include_hidden=true lists them` } : {}) };
+    return { server_version: SERVER_VERSION, runs, ...(hidden ? { hidden, note: `${hidden} smoke/empty run(s) hidden; include_hidden=true lists them` } : {}) };
   },
 };
 
