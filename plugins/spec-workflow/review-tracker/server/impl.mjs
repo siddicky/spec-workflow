@@ -1475,7 +1475,7 @@ export function registerImplTools(tools, H) {
 
   tools.record_lane_iteration = {
     description:
-      "Record a finished iteration from <out_dir>/result.json. Failing checks and tamper stops (a check script or protected file changed) fail the iteration; test-integrity flags (Jev) never do: they are annotations the attester must answer. Every check passed -> lane 'attesting' (even at the cap), except an empty diff: the iteration committed nothing and the lane's whole diff against the wave base is empty, so there is nothing to attest -> lane and task 'returned' with the reason (the step may already be on base: resolve_task on_base if so, or re-plan); a conflict-resolution lane is exempt. Otherwise below lane_iter_cap -> 'checking' (assign the next iteration), at the cap -> lane 'returned' and its task back to routing. Refuses a stale result (iteration mismatch) or a missing one.",
+      "Record a finished iteration from <out_dir>/result.json. Failing checks and tamper stops (a check script or protected file changed) fail the iteration; test-integrity flags (Jev) never do: they are annotations the attester must answer. Every check passed -> lane 'attesting' (even at the cap), except an empty diff: the iteration committed nothing and the lane's whole diff against the wave base is empty, so there is nothing to attest -> lane and task 'returned' with the reason (the step may already be on base: resolve_task on_base if so, or re-plan); a conflict-resolution lane is exempt. An empty diff with a FAILING check is not that case: the lane iterates again and its next prompt says the last iteration changed nothing; two empty-diff iterations in a row return the task to routing ('the executor produced no change twice'). A check generated from a baselined Verification command (delta_of) counts as passed when it fails with no failure line beyond the baseline's. Otherwise below lane_iter_cap -> 'checking' (assign the next iteration), at the cap -> lane 'returned' and its task back to routing. Refuses a stale result (iteration mismatch) or a missing one.",
     schema: {
       type: "object",
       required: ["run_id", "lane_id"],
@@ -1546,6 +1546,9 @@ export function registerImplTools(tools, H) {
       // change, and the usual cause is a step that is already on the base. A conflict lane whose branch was already
       // contained legitimately has an empty diff; it is attested as before.
       const emptyDiff = r.committed === false && Array.isArray(r.changed_files) && r.changed_files.length === 0 && !lane.conflict_branch;
+      // an empty diff with a failing check is a different case from a step already on base: the executor did nothing
+      // useful, so the lane iterates again (the next prompt says so); twice in a row it goes back to routing
+      const lastEmpty = lane.history.length > 0 && lane.history[lane.history.length - 1].empty_diff === true;
       lane.history.push({
         iter: r.iter,
         ts: H.nowIso(),
@@ -1567,6 +1570,12 @@ export function registerImplTools(tools, H) {
       } else if (r.all_passed === true && !failing.length) {
         lane.status = "attesting";
         next = "assign_lane_attest";
+      } else if (emptyDiff && lastEmpty) {
+        lane.status = "returned";
+        task.status = "returned";
+        const why = "the executor produced no change twice";
+        note(task, s.wave, `lane ${lane.id} iterations ${r.iter - 1} and ${r.iter}: ${why}; failing: ${failing.map((f) => f.ac ?? f.cmd).join(", ")}`);
+        next = `returned to routing (${why}; re-plan the step, or resolve_task ${task.id} if the failing check is not this step's)`;
       } else if (lane.iterations >= s.lane_iter_cap) {
         lane.status = "returned";
         task.status = "returned";

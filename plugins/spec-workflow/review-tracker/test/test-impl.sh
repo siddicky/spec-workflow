@@ -608,6 +608,7 @@ check "a check that passed on base is reported" '"passed_on_base": [' "$OUT"
 A2=$(rt assign_lane_iteration "{\"run_id\":\"$R8\",\"task_id\":\"T-1\"}")
 check "the next prompt tells the executor to restore the files" "git checkout $BASE8 -- scripts/check.sh" "$(cat $(print -r -- "$A2" | jq -r .prompt_file))"
 checknot "…and only the first iteration takes a baseline" "'--baseline'" "$(print -r -- "$A2" | jq -r .command)"
+checknot "…and a failing iteration that did change files is not described as changing nothing" 'changed nothing' "$(cat $(print -r -- "$A2" | jq -r .prompt_file))"
 OD=$(print -r -- "$A2" | jq -r .out_dir)
 jq -n --arg b $BASE8 '{iter:2,executor_exit:0,committed:true,base_sha:"h8",head_sha:"h9",setup:[],
   checks:[{ac:"AC-1",cmd:"test -f add.py",exit:0,timed_out:false,log:"/dev/null"}],all_passed:true,diff_base:$b,
@@ -822,6 +823,14 @@ check "a conflict lane whose branch was already contained is still attested" '"l
 EC=$(rt assign_lane_iteration "{\"run_id\":\"$RE2\",\"task_id\":\"T-4\"}")
 jq -n '{iter:1,executor_exit:1,committed:false,base_sha:"b",head_sha:"b",setup:[],checks:[{ac:"AC-9",cmd:"false",exit:1,timed_out:false,log:"/dev/null"}],all_passed:false,changed_files:[],check_inputs_modified:[],test_files_changed:{modified:[],deleted:[],added:[]}}' > $(print -r -- "$EC" | jq -r .out_dir)/result.json
 check "an empty diff with a failing check iterates as before" '"lane_status": "checking"' "$(rt record_lane_iteration "{\"run_id\":\"$RE2\",\"lane_id\":\"L-3\"}")"
+EC2=$(rt assign_lane_iteration "{\"run_id\":\"$RE2\",\"task_id\":\"T-4\"}")
+check "…and the next prompt says the previous iteration changed nothing" 'Previous attempt (iteration 1) changed nothing' "$(cat $(print -r -- "$EC2" | jq -r .prompt_file))"
+jq -n '{iter:2,executor_exit:1,committed:false,base_sha:"b",head_sha:"b",setup:[],checks:[{ac:"AC-9",cmd:"false",exit:1,timed_out:false,log:"/dev/null"}],all_passed:false,changed_files:[],check_inputs_modified:[],test_files_changed:{modified:[],deleted:[],added:[]}}' > $(print -r -- "$EC2" | jq -r .out_dir)/result.json
+OUT=$(rt record_lane_iteration "{\"run_id\":\"$RE2\",\"lane_id\":\"L-3\"}")
+check "two empty-diff iterations in a row with a failing check: the lane is returned" '"lane_status": "returned"' "$OUT"
+check "…the task goes back to routing" '"task_status": "returned"' "$OUT"
+check "…with the reason, not the remaining iterations spent" 'returned to routing (the executor produced no change twice' "$OUT"
+check "…in the task history" 'the executor produced no change twice' "$(jq -r '.tasks[]|select(.id=="T-4")|.history[-1].note' $T/re2/.spec-ralph/tracker.json)"
 rt close_impl_run "{\"run_id\":\"$RE2\",\"outcome\":\"aborted\"}" >/dev/null
 
 print "== v1.10 baseline by signature delta =="
@@ -931,6 +940,10 @@ check "…as returned, naming the finding" "NOT-FIXED per muse on F-002" "$(TF "
 check "covers_findings: an unknown finding is refused" 'unknown finding(s) F-099' "$(rt route_wave "{\"run_id\":\"$RF\",\"candidates\":[{\"new\":{\"title\":\"b\",\"ac_refs\":[],\"rationale\":\"r\",\"covers_findings\":[\"F-099\"]}}]}")"
 check "…an open task that also covers other findings is not split" "also F-001, outside this bundle" "$(rt route_wave "{\"run_id\":\"$RF\",\"candidates\":[{\"new\":{\"title\":\"b\",\"ac_refs\":[],\"rationale\":\"r\",\"covers_findings\":[\"F-002\"]}}]}")"
 check "…a task listed next to the proposal that takes it over is refused" 'list either the proposal or the task' "$(rt route_wave "{\"run_id\":\"$RF\",\"candidates\":[{\"task_id\":\"$BT\"},{\"new\":{\"title\":\"b\",\"ac_refs\":[],\"rationale\":\"r\",\"covers_findings\":[\"F-001\",\"F-002\"]}}]}")"
+NTASKS=$(TF '.tasks|length')
+OUT=$(rt route_wave "{\"run_id\":\"$RF\",\"candidates\":[{\"new\":{\"title\":\"one\",\"ac_refs\":[],\"rationale\":\"r\",\"covers_findings\":[\"F-003\"]}},{\"new\":{\"title\":\"two\",\"ac_refs\":[],\"rationale\":\"r\",\"covers_findings\":[\"F-003\"]}}]}")
+check "two proposals naming the same finding are refused, naming the finding and both proposals" 'finding F-003 is covered by two proposals in this call (candidate 0 "one" and candidate 1 "two")' "$OUT"
+check "…and the refused call created and superseded nothing" "$NTASKS returned" "$(TF '.tasks|length') $(TF ".tasks[]|select(.id==\"$BT\")|.status")"
 OUT=$(rt route_wave "{\"run_id\":\"$RF\",\"candidates\":[{\"new\":{\"title\":\"redo the docs bundle\",\"ac_refs\":[],\"rationale\":\"one pass over docs.md\",\"covers_findings\":[\"F-001\",\"F-002\"]}}]}")
 NT=$(print -r -- "$OUT" | jq -r '.picked[0]')
 check "a bundle proposal records the findings it covers" '["F-001","F-002"]' "$(TF ".tasks[]|select(.id==\"$NT\")|.finding_ids|tojson")"
@@ -940,10 +953,6 @@ NA=$(rt assign_lane_iteration "{\"run_id\":\"$RF\",\"task_id\":\"$NT\"}")
 jq -n '{iter:1,executor_exit:0,committed:false,base_sha:"hf2",head_sha:"hf2",setup:[],checks:[{ac:"F-001",cmd:"test -f docs.md",exit:0,timed_out:false,log:"/dev/null"}],all_passed:true,changed_files:[],check_inputs_modified:[],test_files_changed:{modified:[],deleted:[],added:[]}}' > $(print -r -- "$NA" | jq -r .out_dir)/result.json
 rt record_lane_iteration "{\"run_id\":\"$RF\",\"lane_id\":\"$(print -r -- "$NA" | jq -r .lane_id)\"}" >/dev/null
 FM=$(rt assign_wave_merge "{\"run_id\":\"$RF\"}")
-NTASKS=$(TF '.tasks|length')
-OUT=$(rt route_wave "{\"run_id\":\"$RF\",\"candidates\":[{\"new\":{\"title\":\"one\",\"ac_refs\":[],\"rationale\":\"r\",\"covers_findings\":[\"F-003\"]}},{\"new\":{\"title\":\"two\",\"ac_refs\":[],\"rationale\":\"r\",\"covers_findings\":[\"F-003\"]}}]}")
-check "two proposals naming the same finding are refused, naming the finding and both proposals" 'finding F-003 is covered by two proposals in this call (candidate 0 "one" and candidate 1 "two")' "$OUT"
-check "…and the refused call created and superseded nothing" "$NTASKS returned" "$(TF '.tasks|length') $(TF ".tasks[]|select(.id==\"$BT\")|.status")"
 checknot "a superseded task's local checks do not run at merge before its replacement is done" "\"$BT\"" "$(jq -c '[.checks.local[].task_id]' $(print -r -- "$FM" | jq -r .manifest_file))"
 check "…while the auto-closed task's do" "\"$ST\"" "$(jq -c '[.checks.local[].task_id]' $(print -r -- "$FM" | jq -r .manifest_file))"
 rt close_impl_run "{\"run_id\":\"$RF\",\"outcome\":\"aborted\"}" >/dev/null
