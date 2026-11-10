@@ -156,6 +156,15 @@ OUT=$(rt record_wave_gate "{\"run_id\":\"$RID\"}")
 check "the re-report holds the gate (the fix did not hold) and reopens its owner, so the gate has work to wait for" "[\"HELD\",[\"$FT\"]]" "$(print -r -- "$OUT" | jq -c '[.gate,.reopened]')"
 check "…the owner is back in routing" 'returned' "$(jq -r --arg t $FT '.tasks[]|select(.id==$t)|.status' $R/.spec-ralph/tracker.json)"
 
+print "== a reopen a 1.9.0 tracker recorded (cycle_fixed cleared, no later report) reopens the done owner too =="
+# FT is done again, and the gate run's F-001 reads as 1.9.0 left it: an earlier fix in the history, cycle_fixed null
+jq --arg t $FT '(.tasks[]|select(.id==$t)).status="done"' $R/.spec-ralph/tracker.json > $T/tr.tmp && mv $T/tr.tmp $R/.spec-ralph/tracker.json
+GT=$(rt get_run "{\"run_id\":\"$GATE_ID\"}" | jq -r .tracker_file)
+[[ -f $GT ]] || GT=$(print -r -- $R/.spec-ralph/*/gate/review-run/tracker.json)
+jq '(.findings[]|select(.id=="F-001")) |= (.independent_reports=[] | .reopens=[{cycle:3,by:"grok (re-report)"}] | .cycle_fixed=null | .fix_log=(.fix_log + [{seq:((.fix_log|map(.seq)|max)+1),cycle:null}])) | .event_seq=(.event_seq+1)' $GT > $T/gt.tmp && mv $T/gt.tmp $GT
+OUT=$(rt record_wave_gate "{\"run_id\":\"$RID\"}")
+check "the legacy-shaped re-report holds the gate and reopens the owner" "[\"HELD\",[\"$FT\"]]" "$(print -r -- "$OUT" | jq -c '[.gate,.reopened]')"
+
 print "== hand-over keeps the stricter of two checks on one command =="
 # the reopened gate-finding task holds the plan's Verification command as a baseline-delta check (delta_of); T-4's
 # acceptance check is the same command and must still exit 0 once T-4 is closed in favour of it

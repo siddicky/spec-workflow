@@ -3880,8 +3880,14 @@ export function registerImplTools(tools, H) {
           // view says so (a fix on record, a live report later than it). A done owner of such a finding gets the work
           // again, or the gate waits for a fix nobody is making. A claim with no fix on record yet (a carried finding
           // the skill still has to adjudicate and attest) is not this case.
+          // Also a 1.9.0 tracker's reopen: it cleared cycle_fixed and kept the earlier fix in the history, so the view has
+          // no fix now and no later report, yet a fix did land once and the finding is unresolved again.
           const view = GM.defectOf(gs, id);
-          const again = view?.fix && view.rereported?.length ? view.rereported.at(-1) : null;
+          const fixedOnce = (view?.members ?? []).some((mid) => {
+            const m = gs.findings.find((x) => x.id === mid);
+            return Number.isInteger(m?.cycle_fixed) || (m?.fix_log ?? []).some((e) => Number.isInteger(e.cycle));
+          });
+          const again = view && !view.fix_landed && fixedOnce ? (view.rereported?.at(-1) ?? { lane: null, cycle: null }) : null;
           if (!att && !again) continue;
           // an owner that took the finding over was not written for it: its step must name it, or the lane that
           // picks the reopened task up would not know what is still wrong
