@@ -403,18 +403,17 @@ check "one failed request in the pool rejects the whole scoreTestEdits" "pool=TH
 check "a missing answer is an error, not a no" "missing=THREW Jev returned no noul answer for less_specific" "$OUT"
 check "a missing Score answer is an error" "score=THREW Jev returned no score answer for pins_behaviour" "$OUT"
 
-print "== existing fake-Jev branches unchanged (routing / evidence / dedup) =="
+print "== existing fake-Jev branches unchanged (evidence / dedup); routing is rules now, not Jev =="
 OUT=$(REVIEW_TRACKER_JEV_FAKE=1 js <<'EOF'
 const J = await import(process.env.SERVER + "/jev.mjs");
-const r = await J.scoreRouting({ candidates: [{ task_id: "T-1", text: "a [notready]" }, { task_id: "T-2", text: "b [conflict:T-1] [done]" }], done_tasks: [], last_merge: null });
-console.log("routing=" + JSON.stringify({ ready: r.ready, done: r.done, conflict: r.conflict }));
+console.log("routing=" + typeof J.scoreRouting);
 const e = await J.checkEvidence({ severity: "MAJOR", description: "d" }, [{ stance: "CONFIRM", evidence: "[rel:supports] [concrete]" }, { stance: "REFUTE", evidence: "[rel:contradicts]" }]);
 console.log("evidence=" + e.results.map((x) => `${x.relation.choice}/${x.concrete}/${x.addresses_trigger ?? "-"}`).join(","));
 const d = await J.checkPair({ description: "x [same:k]" }, { description: "y [same:k]" });
 console.log("dedup=" + J.dedupLevel(d.result) + "/" + d.result.same_fix);
 EOF
 )
-check "routing fake" 'routing={"ready":[0.1,0.9],"done":[0.1,0.9],"conflict":{"0_1":0.9}}' "$OUT"
+check "scoreRouting is gone (route_wave decides by rules)" 'routing=undefined' "$OUT"
 check "evidence fake" "evidence=supports/0.9/-,contradicts/0.1/0.1" "$OUT"
 check "dedup fake" "dedup=2/0.9" "$OUT"
 
