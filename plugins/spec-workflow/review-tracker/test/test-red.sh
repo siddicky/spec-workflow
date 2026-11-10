@@ -597,6 +597,64 @@ checkeq "…its lane has no phase" 'false false' "$(print -r -- "$A" | jq -r 'ha
 rt reset_lane "{\"run_id\":\"$RS\",\"lane_id\":\"L-1\"}" >/dev/null
 rt close_impl_run "{\"run_id\":\"$RS\",\"outcome\":\"aborted\"}" >/dev/null
 
+print "== hand-over keeps the red-first obligations: pins move with the work =="
+# (a) a pinned task closed in favour of an unpinned one: the replacement takes the pins and starts red
+RH=$(redrun rh); BASE=$(git -C $T/rh rev-parse HEAD)
+checkeq "T-1 holds its pins, T-2 none" '[["P-1.1","P-1.2"],null]' "$(status $RH | jq -c '[(.tasks[]|select(.id=="T-1")|.pins), (.tasks[]|select(.id=="T-2")|.pins)]')"
+OUT=$(rt resolve_task "{\"run_id\":\"$RH\",\"task_id\":\"T-1\",\"resolution\":\"superseded_by\",\"by_task\":\"T-2\",\"reason\":\"T-2 does it now\"}")
+checkeq "an unpinned task that takes over a pinned one takes its pins; the closed task keeps none" '[["P-1.1","P-1.2"],null]' "$(status $RH | jq -c '[(.tasks[]|select(.id=="T-2")|.pins), (.tasks[]|select(.id=="T-1")|.pins)]')"
+check "…and the hand-over record names them" '"pins": [' "$OUT"
+route $RH T-2 >/dev/null
+checkeq "…so the replacement's lane starts in a red phase" 'red' "$(assign $RH T-2 | jq -r .phase)"
+rt reset_lane "{\"run_id\":\"$RH\",\"lane_id\":\"L-1\"}" >/dev/null
+rt close_impl_run "{\"run_id\":\"$RH\",\"outcome\":\"aborted\"}" >/dev/null
+
+print "== a bundle that covers gate findings runs red-first when the plan has a test runner =="
+# (b) covers_findings: the proposed bundle owner has the finding ids as its pins, like a gate-finding task
+RB=$(redrun rbn '{}' '' '## Test runner
+
+Run one test file with `sh {files}`.'); BASE=$(git -C $T/rbn rev-parse HEAD)
+GRB=$T/rbn-gate; mkdir -p $GRB
+GRID=$(rt create_run "{\"name\":\"spec-ralph-gate-rbn\",\"mode\":\"combo\",\"lanes\":[{\"lane\":\"codex\",\"role\":\"verify\"},{\"lane\":\"grok\",\"role\":\"attack\"}],\"base_dir\":\"$GRB\"}" | jq -r .run_id)
+rt ledger_add "{\"run_id\":\"$GRID\",\"severity\":\"MAJOR\",\"description\":\"docs.md does not mention mul\",\"lane\":\"codex\",\"repro\":\"grep -c mul docs.md\"}" >/dev/null
+jq --arg g "$GRID" '.gate_run_id=$g' $T/rbn/.spec-ralph/tracker.json > $T/rbn.tmp && mv $T/rbn.tmp $T/rbn/.spec-ralph/tracker.json
+OUT=$(rt route_wave "{\"run_id\":\"$RB\",\"candidates\":[{\"new\":{\"title\":\"Document mul\",\"ac_refs\":[\"AC-5\"],\"rationale\":\"describe mul in docs.md\",\"covers_findings\":[\"F-001\"]}}]}")
+BT=$(print -r -- "$OUT" | jq -r '.picked[0]')
+checkeq "the bundle's finding id is its pin" '["F-001"]' "$(status $RB | jq -c --arg t "$BT" '.tasks[]|select(.id==$t)|.pins')"
+A=$(assign $RB $BT)
+checkeq "…its lane starts in a red phase with the plan's test runner" 'red true' "$(print -r -- "$A" | jq -r '"\(.phase) \(.command|contains("--test-runner"))"')"
+rt reset_lane "{\"run_id\":\"$RB\",\"lane_id\":\"L-1\"}" >/dev/null
+rt close_impl_run "{\"run_id\":\"$RB\",\"outcome\":\"aborted\"}" >/dev/null
+
+print "== hand-over keeps the red-first obligations: pins move with the work =="
+# (a) a pinned task closed in favour of an unpinned one: the replacement takes the pins and starts red
+RH=$(redrun rh); BASE=$(git -C $T/rh rev-parse HEAD)
+checkeq "T-1 holds its pins, T-2 none" '[["P-1.1","P-1.2"],null]' "$(status $RH | jq -c '[(.tasks[]|select(.id=="T-1")|.pins), (.tasks[]|select(.id=="T-2")|.pins)]')"
+OUT=$(rt resolve_task "{\"run_id\":\"$RH\",\"task_id\":\"T-1\",\"resolution\":\"superseded_by\",\"by_task\":\"T-2\",\"reason\":\"T-2 does it now\"}")
+checkeq "an unpinned task that takes over a pinned one takes its pins; the closed task keeps none" '[["P-1.1","P-1.2"],null]' "$(status $RH | jq -c '[(.tasks[]|select(.id=="T-2")|.pins), (.tasks[]|select(.id=="T-1")|.pins)]')"
+check "…and the hand-over record names them" '"pins": [' "$OUT"
+route $RH T-2 >/dev/null
+checkeq "…so the replacement's lane starts in a red phase" 'red' "$(assign $RH T-2 | jq -r .phase)"
+rt reset_lane "{\"run_id\":\"$RH\",\"lane_id\":\"L-1\"}" >/dev/null
+rt close_impl_run "{\"run_id\":\"$RH\",\"outcome\":\"aborted\"}" >/dev/null
+
+print "== a bundle that covers gate findings runs red-first when the plan has a test runner =="
+# (b) covers_findings: the proposed bundle owner has the finding ids as its pins, like a gate-finding task
+RB=$(redrun rbn '{}' '' '## Test runner
+
+Run one test file with `sh {files}`.'); BASE=$(git -C $T/rbn rev-parse HEAD)
+GRB=$T/rbn-gate; mkdir -p $GRB
+GRID=$(rt create_run "{\"name\":\"spec-ralph-gate-rbn\",\"mode\":\"combo\",\"lanes\":[{\"lane\":\"codex\",\"role\":\"verify\"},{\"lane\":\"grok\",\"role\":\"attack\"}],\"base_dir\":\"$GRB\"}" | jq -r .run_id)
+rt ledger_add "{\"run_id\":\"$GRID\",\"severity\":\"MAJOR\",\"description\":\"docs.md does not mention mul\",\"lane\":\"codex\",\"repro\":\"grep -c mul docs.md\"}" >/dev/null
+jq --arg g "$GRID" '.gate_run_id=$g' $T/rbn/.spec-ralph/tracker.json > $T/rbn.tmp && mv $T/rbn.tmp $T/rbn/.spec-ralph/tracker.json
+OUT=$(rt route_wave "{\"run_id\":\"$RB\",\"candidates\":[{\"new\":{\"title\":\"Document mul\",\"ac_refs\":[\"AC-5\"],\"rationale\":\"describe mul in docs.md\",\"covers_findings\":[\"F-001\"]}}]}")
+BT=$(print -r -- "$OUT" | jq -r '.picked[0]')
+checkeq "the bundle's finding id is its pin" '["F-001"]' "$(status $RB | jq -c --arg t "$BT" '.tasks[]|select(.id==$t)|.pins')"
+A=$(assign $RB $BT)
+checkeq "…its lane starts in a red phase with the plan's test runner" 'red true' "$(print -r -- "$A" | jq -r '"\(.phase) \(.command|contains("--test-runner"))"')"
+rt reset_lane "{\"run_id\":\"$RB\",\"lane_id\":\"L-1\"}" >/dev/null
+rt close_impl_run "{\"run_id\":\"$RB\",\"outcome\":\"aborted\"}" >/dev/null
+
 #### END OF SECTIONS
 check "stderr clean" "0" "$(grep -vc '^$' $T/stderr.log 2>/dev/null || echo 0)"
 print "\n$pass passed, $fail failed"
