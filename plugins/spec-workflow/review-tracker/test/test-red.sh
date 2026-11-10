@@ -700,6 +700,77 @@ REP=$(cat $T/rr/.spec-ralph/report.md)
 checknot "report: no check-strength section" 'check-strength' "$REP"
 checknot "report: no mirror flags" 'mirror' "$REP"
 
+print "== R6: a gate-finding task runs red-first when the plan has a test runner =="
+# the task record_wave_gate creates for an adopted finding (test-impl.sh covers its creation), put in by hand
+gftask() { jq '.task_seq=6 | .tasks += [{id:"T-6",title:"Gate finding F-001: docs.md does not mention mul",plan_step:null,step_text:"MAJOR finding F-001 at docs.md from the wave 1 gate review:\ndocs.md does not mention mul\n\nSuggested fix: describe mul",depends_on:[],ac_refs:[],local_checks:[],attest_only:true,status:"pending",source:"gate-finding",finding_id:"F-001",history:[]}]' $1/.spec-ralph/tracker.json > $1.tmp && mv $1.tmp $1/.spec-ralph/tracker.json; }
+RQ=$(redrun rq '{}' '' '## Test runner
+
+Run one test file with `sh {files}`.'); BASE=$(git -C $T/rq rev-parse HEAD); gftask $T/rq
+route $RQ T-6 >/dev/null
+checkeq "impl_status: the finding id is the task's pin" '["F-001"]' "$(status $RQ | jq -c '.tasks[]|select(.id=="T-6")|.pins')"
+A=$(assign $RQ T-6); CMD=$(print -r -- "$A" | jq -r .command); P=$(pf "$A")
+checkeq "a gate-finding task starts in a red phase" 'red 1' "$(print -r -- "$A" | jq -r '"\(.phase) \(.red_iteration)"')"
+check "…with the finding id as the pin" "'--pins' '[\"F-001\"]'" "$CMD"
+check "…and the plan's test runner" "'--test-runner' 'sh {files}'" "$CMD"
+check "red prompt: the finding is the pin" '- F-001: docs.md does not mention mul' "$P"
+check "red prompt: the runner over the red test files is the check" '- `sh {files}`, with {files} replaced by the test files you add or change: it must run your new tests and they must fail.' "$P"
+check "red prompt: the finding text" 'Suggested fix: describe mul' "$P"
+jq -n --arg b "$BASE" '{iter:1,phase:"red",executor_exit:0,committed:false,base_sha:$b,head_sha:$b,setup:[],diff_base:$b,checks:[],all_passed:true,changed_files:[],check_inputs_modified:[],test_files_changed:{modified:[],deleted:[],added:[]},pins_found:{"F-001":[]}}' > $(od "$A")/result.json
+OUT=$(record $RQ L-1)
+check "no test file written: no runner check ran, which is not a valid red" 'no check ran: the test runner `sh {files}` runs over the test files the lane adds or changes, and there was none' "$(print -r -- "$OUT" | jq -r '.failing|map(.reason)|join("\n")')"
+A=$(assign $RQ T-6)
+jq -n --arg b "$BASE" '{iter:2,phase:"red",executor_exit:0,committed:true,base_sha:$b,head_sha:"q2",setup:[],diff_base:$b,
+  checks:[{ac:null,cmd:"sh tests/test_f001.sh",red_runner:true,exit:1,timed_out:false,log:"/dev/null",red_valid:true,red_reason:"fails on a test failure (exit 1)"}],all_passed:false,
+  changed_files:[{status:"A",path:"tests/test_f001.sh"}],check_inputs_modified:[],test_files_changed:{modified:[],deleted:[],added:["tests/test_f001.sh"]},pins_found:{"F-001":["tests/test_f001.sh"]}}' > $(od "$A")/result.json
+OUT=$(record $RQ L-1)
+checkeq "a valid red: the runner over the red test files is recorded as the lane's check" 'true attesting F-001 sh tests/test_f001.sh' "$(print -r -- "$OUT" | jq -r '"\(.red_ok) \(.lane_status)"') $(TJ $T/rq '.lanes[0].red.runner_check|"\(.ac) \(.cmd)"')"
+checkeq "…not yet as a check of the task" '[]' "$(TJ $T/rq '.tasks[]|select(.id=="T-6")|.local_checks|tojson')"
+attest $RQ L-1 'RED F-001: OK — the test greps docs.md for mul
+RED-VERDICT: OK' >/dev/null
+A=$(assign $RQ T-6)
+checkeq "the green iteration runs the runner check" '[{"ac":"F-001","cmd":"sh tests/test_f001.sh"}]' "$(jq -c . $T/rq/.spec-ralph/${RQ:2:8}/lanes/L-1/checks.json)"
+check "…and its prompt lists it as the acceptance check" '- F-001: `sh tests/test_f001.sh`' "$(pf "$A")"
+check "…with the red test frozen" "'--red-sha' 'q2' '--red-files' '[\"tests/test_f001.sh\"]'" "$(print -r -- "$A" | jq -r .command)"
+jq -n --arg b "$BASE" '{iter:3,phase:"green",executor_exit:0,committed:true,base_sha:"q2",head_sha:"q3",setup:[],diff_base:$b,
+  checks:[{ac:"F-001",cmd:"sh tests/test_f001.sh",exit:0,timed_out:false,log:"/dev/null"}],all_passed:true,red_tests_changed:[],disputes:[],
+  changed_files:[{status:"A",path:"tests/test_f001.sh"},{status:"M",path:"docs.md"}],check_inputs_modified:[],test_files_changed:{modified:[],deleted:[],added:["tests/test_f001.sh"]}}' > $(od "$A")/result.json
+record $RQ L-1 >/dev/null
+OUT=$(attest $RQ L-1 'ATTEST T-6: FIXED — docs.md now describes mul and the red test passes')
+check "the attester sees the check and what it recorded" '- F-001: `sh tests/test_f001.sh` -> exit 0' "$(cat "$(jq -r .prompt_file $T/attest.out)")"
+check "…and the red record" '  - Pin F-001 (docs.md does not mention mul): test found in `tests/test_f001.sh`' "$(cat "$(jq -r .prompt_file $T/attest.out)")"
+checkeq "FIXED: the runner check becomes a check of the task, which is no longer attest-only" 'done [{"ac":"F-001","cmd":"sh tests/test_f001.sh"}] false' "$(print -r -- "$OUT" | jq -r .task_status) $(TJ $T/rq '.tasks[]|select(.id=="T-6")|"\(.local_checks|tojson) \(.attest_only)"')"
+checkeq "…and a regression check on every later merge, exactly as a finding_check" '[{"ac":"F-001","cmd":"sh tests/test_f001.sh","regression_for":"F-001"}]' "$(TJ $T/rq '[.merge_checks[]|select(.regression_for)]|tojson')"
+
+print "== R6: merge-level pins are shown to the wave gate as required coverage =="
+M=$(rt assign_wave_merge "{\"run_id\":\"$RQ\"}")
+check "the done gate-finding task's runner check runs at the merge" 'sh tests/test_f001.sh' "$(jq -c '.checks' "$(print -r -- "$M" | jq -r .manifest_file)")"
+BR=$(TJ $T/rq '.lanes[0].branch')
+jq -n --arg b "$BASE" --arg br "$BR" '{wave:1,base_sha:$b,head_sha:"m1",merged:[{lane:"L-1",branch:$br,sha:"m1"}],already:[],conflicts:[],errors:[],verification:[{cmd:"test -f README.md",exit:0,timed_out:false,log:"/dev/null"}],merge_checks:[],local_checks:[],all_checks_passed:true}' > "$(print -r -- "$M" | jq -r .result_path)"
+rt record_wave_merge "{\"run_id\":\"$RQ\"}" >/dev/null
+G=$(rt open_wave_gate "{\"run_id\":\"$RQ\"}")
+ACL=$(print -r -- "$G" | jq -r .ac_list)
+check "open_wave_gate returns the AC list for the gate prompts" '- AC-1: add returns the sum of two numbers and rejects anything else — check: `sh tests/test_add.sh` (plan step 1)' "$ACL"
+check "…an AC one step delivers lists its pins as written first by that task's lane" '  - pins (their tests were written first, by the lane of T-1):' "$ACL"
+check "…an AC several steps deliver lists its pins as required coverage" '  - REQUIRED COVERAGE (several steps deliver this AC, so no lane wrote these tests first; each pin needs a test on the merged head, and a pin without one is a finding):
+    - P-3.1: the cli prints the sum of its two arguments' "$ACL"
+check "…its text falls back to the plan when the spec has none" '- AC-3: AC-3, delivered by plan steps 3, 4: Write cli; Wire it up — check: `sh tests/test_cli.sh` (plan steps 3, 4)' "$ACL"
+check "…and an AC with a no-test line says so" '  - no test planned (refactor: mul is moved, its behaviour does not change)' "$ACL"
+check "the verify lane's skeleton takes the AC list and is told what required coverage means" 'Where the AC list marks pins as REQUIRED COVERAGE' "$(print -r -- "$G" | jq -r '.gate_lanes[]|select(.role=="verify")|.prompt_skeleton')"
+check "…through the {{AC_LIST}} placeholder" '{{AC_LIST}}' "$(print -r -- "$G" | jq -r '.gate_lanes[]|select(.role=="verify")|.prompt_skeleton')"
+rt close_impl_run "{\"run_id\":\"$RQ\",\"outcome\":\"aborted\"}" >/dev/null
+check "report: the gate-finding lane's red phase" '- L-1 (T-6): red tests at q2 in tests/test_f001.sh; pins F-001; red iterations 2; review OK' "$(cat $T/rq/.spec-ralph/report.md)"
+
+print "== R6: without a test runner a gate-finding task builds as before =="
+RS=$(redrun rs); BASE=$(git -C $T/rs rev-parse HEAD); gftask $T/rs
+route $RS T-6 >/dev/null
+checkeq "no test runner: the task has no pins" 'false' "$(status $RS | jq -r '.tasks[]|select(.id=="T-6")|has("pins")')"
+A=$(assign $RS T-6)
+checkeq "…its lane has no phase" 'false false' "$(print -r -- "$A" | jq -r 'has("phase")') $(TJ $T/rs '.lanes[0]|has("phase")')"
+checknot "…its command has no red flags" "--phase" "$(print -r -- "$A" | jq -r .command)"
+check "…and its prompt is the one it always was" 'This task has no automated check yet. Start with a test that reproduces the finding and fails on the current code, then make it pass.' "$(pf "$A")"
+rt reset_lane "{\"run_id\":\"$RS\",\"lane_id\":\"L-1\"}" >/dev/null
+rt close_impl_run "{\"run_id\":\"$RS\",\"outcome\":\"aborted\"}" >/dev/null
+
 #### END OF SECTIONS
 check "stderr clean" "0" "$(grep -vc '^$' $T/stderr.log 2>/dev/null || echo 0)"
 print "\n$pass passed, $fail failed"

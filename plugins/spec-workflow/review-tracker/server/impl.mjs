@@ -1638,10 +1638,25 @@ export function registerImplTools(tools, H) {
   const lanePhase = (l) => (l.phase === "red" ? "red" : "green");
   const redIters = (l) => l.red_iterations ?? 0;
   const lastRun = (l) => l.iterations + redIters(l);
-  // The pins a task's red tests must cover: the plan's, through the AC the task alone delivers.
-  const taskPins = (s, task) => (Array.isArray(task.pins) ? task.pins : []);
-  // The checks a lane runs: the task's.
-  const laneChecks = (s, task, lane) => task.local_checks;
+  // The pins a task's red tests must cover: the plan's, through the AC the task alone delivers. A gate-finding
+  // task has none in the plan; when the plan gives a test runner ("## Test runner"), its finding ids are its pins:
+  // the red test titles carry the finding id, and the runner over those test files is the task's check. Without a
+  // test runner there is no command that could run such tests, and the task builds as it always did.
+  const runnerFor = (s, task) => (task.source === "gate-finding" && typeof s.test_runner === "string" && s.test_runner.includes("{files}") ? s.test_runner : null);
+  const taskPins = (s, task) => {
+    if (Array.isArray(task.pins) && task.pins.length) return task.pins;
+    if (!runnerFor(s, task)) return [];
+    const ids = taskFindings(task);
+    return ids.map((id) => ({ id, text: ids.length === 1 ? String(task.title).replace(/^Gate finding F-\d+:\s*/, "") : `gate finding ${id}, described in the plan step below` }));
+  };
+  // The checks a lane runs: the task's, plus the runner check its red phase produced (the test runner over the red
+  // test files). That check lives on the lane's red record until the task is attested FIXED, when it becomes a
+  // check of the task and a regression check (record_lane_attest): a lane that dies leaves no check behind that
+  // names test files which never landed.
+  const laneChecks = (s, task, lane) => {
+    const rc = lane?.red?.runner_check;
+    return rc && !task.local_checks.some((c) => c.cmd === rc.cmd) ? [...task.local_checks, { ac: rc.ac, cmd: rc.cmd }] : task.local_checks;
+  };
   const acText = (s, ac) => {
     const a = (s.acs ?? []).find((x) => x.ac === ac);
     return a?.text ?? (a ? acFallback(a, s.tasks) : ac);
@@ -1694,6 +1709,7 @@ export function registerImplTools(tools, H) {
     out.push("");
     out.push("## Checks (the harness runs these after you finish; each must fail on a failing test)");
     for (const c of checks) out.push(`- ${c.ac ?? "check"}: \`${c.cmd}\``);
+    if (runnerFor(s, task)) out.push(`- \`${runnerFor(s, task)}\`, with {files} replaced by the test files you add or change: it must run your new tests and they must fail. From then on it is this task's acceptance check, and after the fix a regression check on every later merge.`);
     out.push("Run them yourself before you stop and read the output: each must fail on your new tests, for the reason its pin describes.");
     if (lastResult && (lane.red_problems ?? []).length) {
       out.push("");
@@ -1728,9 +1744,10 @@ export function registerImplTools(tools, H) {
     out.push("## Plan step");
     out.push(task.step_text || task.title);
     out.push("");
-    if (task.local_checks.length) {
+    const laneCks = laneChecks(s, task, lane);
+    if (laneCks.length) {
       out.push("## Acceptance checks (the harness runs these after you finish; each must exit 0)");
-      for (const c of task.local_checks) out.push(`- ${c.ac ?? "check"}: \`${c.cmd}\`${Number.isInteger(c.delta_of) && s.verification_baseline?.checks.some((x) => x.cmd === c.cmd && x.exit !== 0) ? " (this command already fails on the run's base: it passes when no failure line beyond the baseline ones remains, so fix the new failures named in the plan step)" : ""}`);
+      for (const c of laneCks) out.push(`- ${c.ac ?? "check"}: \`${c.cmd}\`${Number.isInteger(c.delta_of) && s.verification_baseline?.checks.some((x) => x.cmd === c.cmd && x.exit !== 0) ? " (this command already fails on the run's base: it passes when no failure line beyond the baseline ones remains, so fix the new failures named in the plan step)" : ""}`);
       out.push("Run them yourself before you stop; fix the code until they pass. Fix the code, not the checks.");
     } else {
       out.push("## Acceptance");
@@ -1836,7 +1853,7 @@ export function registerImplTools(tools, H) {
 
   tools.assign_lane_iteration = {
     description:
-      "Assign the next execute->check iteration of a picked task. A pending/returned task with no active lane gets a NEW lane (iterations 0, branch spec-ralph/<slug>-<run8>/<task>-l<n>, starting from the task's last_branch when it has one). A task with pins (plan section '## Pins') starts its fresh lane with a red phase (result: phase 'red', red_iteration, red_iter_cap): the prompt asks for the tests of the pins and nothing else, and the command runs lane-iter with --phase red. Red iterations are counted in red_iterations against red_iter_cap (default 2) and never against lane_iter_cap; `iteration` is the lane's run number (red and green runs share one sequence of iter-<n> directories). A lane is green (no red phase) when the task has no pins, when it resolves a merge conflict, when it continues an earlier branch (it inherits that lane's red record; if that lane never finished its red phase the result says red_skipped) or when the task's red tests are already on the wave base. Refuses while an iteration is in flight, while the lane awaits its red review or attestation, or when a green lane is at lane_iter_cap. A merge-conflict task's lane starts from the integration head and merges the conflicting branch --no-commit. Writes the prompt/checks files and returns the lane-iter command to launch as a background Bash task.",
+      "Assign the next execute->check iteration of a picked task. A pending/returned task with no active lane gets a NEW lane (iterations 0, branch spec-ralph/<slug>-<run8>/<task>-l<n>, starting from the task's last_branch when it has one). A task with pins (plan section '## Pins') starts its fresh lane with a red phase (result: phase 'red', red_iteration, red_iter_cap): the prompt asks for the tests of the pins and nothing else, and the command runs lane-iter with --phase red. Red iterations are counted in red_iterations against red_iter_cap (default 2) and never against lane_iter_cap; `iteration` is the lane's run number (red and green runs share one sequence of iter-<n> directories). With a plan '## Test runner', a gate-finding task starts red too: its finding id(s) are the pins and the command gets --test-runner; lane-iter runs that command over the test files the lane adds or changes as the lane's check. A lane is green (no red phase) when the task has no pins (a gate-finding task without a test runner builds as before), when it resolves a merge conflict, when it continues an earlier branch (it inherits that lane's red record; if that lane never finished its red phase the result says red_skipped) or when the task's red tests are already on the wave base. Refuses while an iteration is in flight, while the lane awaits its red review or attestation, or when a green lane is at lane_iter_cap. A merge-conflict task's lane starts from the integration head and merges the conflicting branch --no-commit. Writes the prompt/checks files and returns the lane-iter command to launch as a background Bash task.",
     schema: { type: "object", required: ["run_id", "task_id"], properties: { run_id: { type: "string" }, task_id: { type: "string" } } },
     run(params) {
       const s = loadImpl(params.run_id);
@@ -1964,7 +1981,7 @@ export function registerImplTools(tools, H) {
         "--diff-base", wave.base_sha,
         ...((s.test_paths ?? []).length ? ["--test-paths", JSON.stringify(s.test_paths)] : []),
         // red: the runner judges each check as a failing test or a non-run, and looks for the pin ids
-        ...(phase === "red" ? ["--phase", "red", "--pins", JSON.stringify(taskPins(s, task).map((p) => p.id))] : []),
+        ...(phase === "red" ? ["--phase", "red", "--pins", JSON.stringify(taskPins(s, task).map((p) => p.id)), ...(runnerFor(s, task) ? ["--test-runner", runnerFor(s, task)] : [])] : []),
         // green after red: the runner diffs each red test file against the red commit and collects RED-DISPUTE lines
         ...(phase === "green" && lane.red?.sha ? ["--red-sha", lane.red.sha, "--red-files", JSON.stringify(lane.red.test_files ?? [])] : []),
         // baseline: only a lane's first run from the wave base measures the checks pre-change
@@ -2048,7 +2065,12 @@ export function registerImplTools(tools, H) {
     const missing = pins.filter((p) => !(Array.isArray(found[p.id]) ? found[p.id] : []).some((f) => tests.includes(f))).map((p) => p.id);
     if (changed.length && missing.length)
       out.push({ rule: "pin-missing", pins: missing, reason: `no test file this lane added or changed contains the pin id ${missing.join(", ")}`, fix: "write one test per pin and put the pin id in the test's title" });
-    if (!r.checks.length) out.push({ rule: "no-check", reason: "no check ran, so nothing showed the tests failing", fix: "add or change at least one test file: the checks run over the tests" });
+    if (!r.checks.length)
+      out.push({
+        rule: "no-check",
+        reason: runnerFor(s, task) ? `no check ran: the test runner \`${runnerFor(s, task)}\` runs over the test files the lane adds or changes, and there was none` : "no check ran, so nothing showed the tests failing",
+        fix: "add or change at least one test file: the checks run over the tests",
+      });
     for (const c of r.checks) {
       if (c.red_valid === true) continue;
       const passes = c.exit === 0 && !c.timed_out;
@@ -2069,7 +2091,7 @@ export function registerImplTools(tools, H) {
 
   tools.record_lane_iteration = {
     description:
-      "Record a finished iteration from <out_dir>/result.json. A RED iteration (lane phase 'red': a task with pins writes its tests first) is judged by the red rules, all checked by code: the run was a red run, the executor changed something, only test paths changed (the shared test-path matcher plus the plan's '## Test paths'), every pin id is in a test file the lane added or changed (pins_found), at least one check ran and every check is a valid red (red_valid: a non-zero exit on a failing test; a check that passes, times out, exits 126/127 or could not run — no test files found, zero tests collected, missing script, runner not found — is not red), and no check script or protected file changed. Valid -> the red record (sha, test_files, pins_found, checks) is stored and the lane is 'attesting' for its red review (assign_lane_attest). Not valid -> result red_ok false with failing[] {rule, reason, fix}; below red_iter_cap the lane is 'checking' and the next red prompt carries the reasons; at red_iter_cap lane and task are 'returned' (no last_branch: routing the task again starts a fresh red phase). A red iteration adds to red_iterations only, never to iterations. A GREEN iteration: failing checks and tamper stops (a check script or protected file changed; after a red phase also a red test with a line removed or rewritten since the red commit: the red tests are frozen, the step text exempts nothing, and the next prompt says to restore the file from the red commit) fail the iteration. The one way to question a red test is a dispute: the executor ends its final message with `RED-DISPUTE <pin>: <reason>` (lane-iter extracts it). A dispute on a pin not ruled on yet, raised in an iteration that failed or that changed that pin's red test file, sends the lane to 'attesting' for a dispute review whatever the checks say (result disputes [{pin, reason, files, changed}], next names assign_lane_attest), and the changed file is not counted as tamper until the ruling; a dispute on an untouched, passing test is only kept for the final attester; one on a pin already ruled on is ignored (disputes_ignored). Otherwise: test-integrity flags never do: Jev judges only whether an edit to an existing test (or to a red test, against its red commit) weakened an assertion or switched a test off, and the flags are annotations the attester must answer. A check script or protected file is exempt from the tamper stop only when the step text names it literally. Every check passed -> lane 'attesting' (even at the cap), except an empty diff: the iteration committed nothing and the lane's whole diff against the wave base is empty, so there is nothing to attest -> lane and task 'returned' with the reason (the step may already be on base: resolve_task on_base if so, or re-plan); a conflict-resolution lane is exempt. An empty diff with a FAILING check is not that case: the lane iterates again and its next prompt says the last iteration changed nothing; two empty-diff iterations in a row return the task to routing ('the executor produced no change twice'). A check generated from a baselined Verification command (delta_of) counts as passed when it fails with no failure line beyond the baseline's. Otherwise below lane_iter_cap -> 'checking' (assign the next iteration), at the cap -> lane 'returned' and its task back to routing. Refuses a stale result (iteration mismatch) or a missing one.",
+      "Record a finished iteration from <out_dir>/result.json. A RED iteration (lane phase 'red': a task with pins writes its tests first) is judged by the red rules, all checked by code: the run was a red run, the executor changed something, only test paths changed (the shared test-path matcher plus the plan's '## Test paths'), every pin id is in a test file the lane added or changed (pins_found), at least one check ran and every check is a valid red (red_valid: a non-zero exit on a failing test; a check that passes, times out, exits 126/127 or could not run — no test files found, zero tests collected, missing script, runner not found — is not red), and no check script or protected file changed. Valid -> the red record (sha, test_files, pins_found, checks; for a gate-finding task also runner_check, the test runner over its red test files, which is the lane's check in every green iteration) is stored and the lane is 'attesting' for its red review (assign_lane_attest). Not valid -> result red_ok false with failing[] {rule, reason, fix}; below red_iter_cap the lane is 'checking' and the next red prompt carries the reasons; at red_iter_cap lane and task are 'returned' (no last_branch: routing the task again starts a fresh red phase). A red iteration adds to red_iterations only, never to iterations. A GREEN iteration: failing checks and tamper stops (a check script or protected file changed; after a red phase also a red test with a line removed or rewritten since the red commit: the red tests are frozen, the step text exempts nothing, and the next prompt says to restore the file from the red commit) fail the iteration. The one way to question a red test is a dispute: the executor ends its final message with `RED-DISPUTE <pin>: <reason>` (lane-iter extracts it). A dispute on a pin not ruled on yet, raised in an iteration that failed or that changed that pin's red test file, sends the lane to 'attesting' for a dispute review whatever the checks say (result disputes [{pin, reason, files, changed}], next names assign_lane_attest), and the changed file is not counted as tamper until the ruling; a dispute on an untouched, passing test is only kept for the final attester; one on a pin already ruled on is ignored (disputes_ignored). Otherwise: test-integrity flags never do: Jev judges only whether an edit to an existing test (or to a red test, against its red commit) weakened an assertion or switched a test off, and the flags are annotations the attester must answer. A check script or protected file is exempt from the tamper stop only when the step text names it literally. Every check passed -> lane 'attesting' (even at the cap), except an empty diff: the iteration committed nothing and the lane's whole diff against the wave base is empty, so there is nothing to attest -> lane and task 'returned' with the reason (the step may already be on base: resolve_task on_base if so, or re-plan); a conflict-resolution lane is exempt. An empty diff with a FAILING check is not that case: the lane iterates again and its next prompt says the last iteration changed nothing; two empty-diff iterations in a row return the task to routing ('the executor produced no change twice'). A check generated from a baselined Verification command (delta_of) counts as passed when it fails with no failure line beyond the baseline's. Otherwise below lane_iter_cap -> 'checking' (assign the next iteration), at the cap -> lane 'returned' and its task back to routing. Refuses a stale result (iteration mismatch) or a missing one.",
     schema: {
       type: "object",
       required: ["run_id", "lane_id"],
@@ -2176,6 +2198,9 @@ export function registerImplTools(tools, H) {
             weak_pins: [],
             recorded_at: H.nowIso(),
           };
+          // a gate-finding task: the runner over its red test files is its check from here on (laneChecks)
+          const rc = runnerFor(s, task) ? r.checks.find((c) => c.red_runner === true) : null;
+          if (rc) lane.red.runner_check = { ac: taskFindings(task)[0] ?? null, cmd: rc.cmd };
           delete lane.red_problems;
           lane.status = "attesting";
           next = `assign_lane_attest ${lane.id} (red review: the tests are reviewed before any implementation)`;
@@ -2506,9 +2531,9 @@ export function registerImplTools(tools, H) {
         "## Plan step",
         task.step_text || task.title,
         "",
-        task.local_checks.length ? "## Acceptance checks and what the harness recorded for this head" : "## Acceptance",
-        ...(task.local_checks.length
-          ? task.local_checks.map((c) => {
+        laneChecks(s, task, lane).length ? "## Acceptance checks and what the harness recorded for this head" : "## Acceptance",
+        ...(laneChecks(s, task, lane).length
+          ? laneChecks(s, task, lane).map((c) => {
               const hit = result?.checks?.find((x) => x.cmd === c.cmd);
               return `- ${c.ac ?? "check"}: \`${c.cmd}\` -> exit ${hit ? hit.exit : "?"}${hit?.delta_ok ? ` (passes by delta: it already failed on the run's base and shows no failure line beyond the ${hit.baseline_count} baseline one(s))` : ""}`;
             })
@@ -2537,7 +2562,7 @@ export function registerImplTools(tools, H) {
         ...(lane.red?.sha
           ? ["- The red tests (see Harness facts) were frozen after their review. A red test changed without an upheld dispute, a pin whose test is missing, or a pin the red review found WEAK that no added test now covers: not FIXED. A red test changed after an upheld dispute: read the change and judge whether it only corrects what the ruling named."]
           : []),
-        ...(task.local_checks.length ? [] : ["- This task has no automated check: if the diff adds no test and gives no reason none is possible, PARTIAL."]),
+        ...(laneChecks(s, task, lane).length ? [] : ["- This task has no automated check: if the diff adds no test and gives no reason none is possible, PARTIAL."]),
         "",
         "Decide whether the task is FIXED (fully implemented, every acceptance check meaningfully covered, nothing out of scope broken), PARTIAL, or NOT-FIXED. Run the checks or read the code yourself; do not trust the summary above.",
         flags.length ? `Finish with the ${flags.length} FLAG line(s), then exactly one ATTEST line, nothing after it:` : "Finish with exactly one line, nothing after it:",
@@ -2581,7 +2606,7 @@ export function registerImplTools(tools, H) {
 
   tools.record_lane_attest = {
     description:
-      "Record the attester's output. A RED REVIEW (assign_lane_attest returned kind 'red_review'): needs `RED-VERDICT: OK|WEAK` and a `RED <pin>: OK|WEAK — reason` line for every pin, else it is refused (assign_lane_attest again); one WEAK pin makes the review WEAK. OK -> the lane turns green ('checking': the next assign_lane_iteration is the first green iteration, with the red tests frozen). WEAK with red iterations left (red_iterations < red_iter_cap) -> another red iteration whose prompt carries the reviewer's lines; WEAK at the cap -> the lane turns green anyway and the red record keeps review 'WEAK' and weak_pins for the final attester. Result: kind, verdict, pins, weak_pins, phase, next. A DISPUTE REVIEW (kind 'dispute_review'): needs a `DISPUTE <pin>: UPHELD|REJECTED — reason` line per disputed pin, else it is refused (assign_lane_attest again). UPHELD releases that pin's red test files from the freeze (the edit stands, or may now be made; recorded and shown to the final attester); REJECTED keeps the test: the result has stance 'PARTIAL' and restore (the git checkout from the red commit), the next prompt repeats it, and a red test still changed fails the next iteration. Every dispute upheld and the iteration had passed -> the lane stays 'attesting' for the task's attestation (assign_lane_attest again); otherwise 'checking' (next iteration), or 'returned' with its branch when no green iteration is left. Result: kind, rulings, upheld, rejected, released, next. Otherwise the task's attestation, parsed from the attester's output (`ATTEST T-n: FIXED|PARTIAL|NOT-FIXED — evidence`, plus a `FLAG J-n: OK|PROBLEM — reason` line per test-integrity flag the prompt listed). Refuses a same-vendor attester or a stale snapshot (an iteration was recorded since the assignment). A flag left unanswered: the first time nothing is recorded, the lane stays 'attesting' and the result says needs_reattest (assign_lane_attest again); the second time on the same head the verdict is accepted and the flags are recorded as unanswered (listed in the report). A FIXED verdict with a flag answered PROBLEM is recorded as PARTIAL (contradiction). FIXED -> lane and task done; otherwise below lane_iter_cap the next iteration is allowed ('checking'), at the cap the lane is 'returned'.",
+      "Record the attester's output. A RED REVIEW (assign_lane_attest returned kind 'red_review'): needs `RED-VERDICT: OK|WEAK` and a `RED <pin>: OK|WEAK — reason` line for every pin, else it is refused (assign_lane_attest again); one WEAK pin makes the review WEAK. OK -> the lane turns green ('checking': the next assign_lane_iteration is the first green iteration, with the red tests frozen). WEAK with red iterations left (red_iterations < red_iter_cap) -> another red iteration whose prompt carries the reviewer's lines; WEAK at the cap -> the lane turns green anyway and the red record keeps review 'WEAK' and weak_pins for the final attester. Result: kind, verdict, pins, weak_pins, phase, next. A DISPUTE REVIEW (kind 'dispute_review'): needs a `DISPUTE <pin>: UPHELD|REJECTED — reason` line per disputed pin, else it is refused (assign_lane_attest again). UPHELD releases that pin's red test files from the freeze (the edit stands, or may now be made; recorded and shown to the final attester); REJECTED keeps the test: the result has stance 'PARTIAL' and restore (the git checkout from the red commit), the next prompt repeats it, and a red test still changed fails the next iteration. Every dispute upheld and the iteration had passed -> the lane stays 'attesting' for the task's attestation (assign_lane_attest again); otherwise 'checking' (next iteration), or 'returned' with its branch when no green iteration is left. Result: kind, rulings, upheld, rejected, released, next. Otherwise the task's attestation, parsed from the attester's output (`ATTEST T-n: FIXED|PARTIAL|NOT-FIXED — evidence`, plus a `FLAG J-n: OK|PROBLEM — reason` line per test-integrity flag the prompt listed). Refuses a same-vendor attester or a stale snapshot (an iteration was recorded since the assignment). A flag left unanswered: the first time nothing is recorded, the lane stays 'attesting' and the result says needs_reattest (assign_lane_attest again); the second time on the same head the verdict is accepted and the flags are recorded as unanswered (listed in the report). A FIXED verdict with a flag answered PROBLEM is recorded as PARTIAL (contradiction). FIXED -> lane and task done (a gate-finding task that ran red-first gets its runner check as a local check and, like a finding_check, as a regression check on every later merge); otherwise below lane_iter_cap the next iteration is allowed ('checking'), at the cap the lane is 'returned'.",
     schema: { type: "object", required: ["run_id", "lane_id"], properties: { run_id: { type: "string" }, lane_id: { type: "string" } } },
     run(params) {
       const s = loadImpl(params.run_id);
@@ -2772,6 +2797,16 @@ export function registerImplTools(tools, H) {
         lane.status = "done";
         task.status = "done";
         note(task, s.wave, `${lane.id} attested FIXED by ${lane.attest.lane}`);
+        // The red tests of a gate-finding task become its regression check, exactly as a finding_check does: the
+        // runner over the red test files is now a check of the task (it runs at every merge while the task is
+        // done) and, through addRegressionChecks, a merge check for every later wave.
+        const rc = lane.red?.runner_check;
+        if (rc) {
+          if (!task.local_checks.some((c) => c.cmd === rc.cmd)) task.local_checks.push({ ac: rc.ac, cmd: rc.cmd });
+          if (![...(task.regression_check ? [task.regression_check] : []), ...(task.regression_checks ?? [])].some((c) => c.cmd === rc.cmd)) (task.regression_checks ??= []).push({ ac: rc.ac, cmd: rc.cmd });
+          task.attest_only = false;
+          note(task, s.wave, `the red tests are now the task's check: ${rc.cmd}`);
+        }
         addRegressionChecks(s, task, s.wave);
         next = "done";
       } else if (lane.iterations >= s.lane_iter_cap) {
@@ -3106,9 +3141,34 @@ export function registerImplTools(tools, H) {
     };
   }
 
+  // The AC list a gate lane's prompt gets ({{AC_LIST}} in the skeleton): each AC with its text, its check and the
+  // steps that deliver it. Pins are listed with it. An AC one step delivers had its pins written red-first by that
+  // step's lane; the pins of an AC several steps deliver went to no lane (no single lane can make them fail, then
+  // pass), so the gate is where they are checked: the verify lane must find a test for each on the merged head.
+  const gateAcList = (s) =>
+    (s.acs ?? [])
+      .flatMap((a) => {
+        const pins = a.pins ?? [];
+        const local = a.local === true;
+        return [
+          `- ${a.ac}: ${a.text ?? acFallback(a, s.tasks)}${a.check ? ` — check: \`${a.check.cmd}\`` : ""} (plan step${a.steps.length > 1 ? "s" : ""} ${a.steps.join(", ")})`,
+          ...(pins.length
+            ? [
+                local
+                  ? `  - pins (their tests were written first, by the lane of T-${a.steps[0]}):`
+                  : "  - REQUIRED COVERAGE (several steps deliver this AC, so no lane wrote these tests first; each pin needs a test on the merged head, and a pin without one is a finding):",
+                ...pins.map((p) => `    - ${p.id}: ${p.text}`),
+              ]
+            : a.no_test
+              ? [`  - no test planned (${a.no_test.kind}${a.no_test.reason ? `: ${a.no_test.reason}` : ""})`]
+              : []),
+        ];
+      })
+      .join("\n");
+
   tools.open_wave_gate = {
     description:
-      "Open this wave's gate cycle on the run's single persistent combo gate run (consensus rule; default lanes codex verify, muse discover, grok attack (override: gate_lanes at create); snapshot = merged head). Idempotent and crash-safe: an unset gate_run_id adopts an open gate tracker for this run instead of creating a second one; the cycle is advanced at most once per wave. Returns carried_findings {finding_id, task_id, covered_by?} — each finding whose owner is done or was resolved on_base (every finding of a bundle), with no FIXED attestation on the current snapshot; the owner (task_id) is the task at the end of the resolution chain of the task that lists the finding (covered_by, when they differ: a finding of T-1 superseded_by T-2 is carried once T-2 is done): the skill must adjudicate them ADOPTED with cycle_fixed=<cycle> and get them attested FIXED by a lane other than the reporter. Carried findings do not force a full gate; in a light gate a lane that sits out the review may still take that attest (next_action on the gate run names it). A wave that landed nothing (empty diff against the head it was routed from: a verification wave, a merge retry that failed again) and has no carried finding gets no review: no cycle is opened, the result has no_review:true, gate_scope {scope: none, why}, gate_lanes [] and cycle null, and record_wave_gate is the next call; with carried findings such a wave gets a light gate (the verify lane alone) so they are attested.",
+      "Open this wave's gate cycle on the run's single persistent combo gate run. The result's ac_list is the text for the {{AC_LIST}} placeholder of every gate lane's prompt_skeleton: each AC with its text, check and delivering steps, its pins, and for an AC several steps deliver its pins as REQUIRED COVERAGE (no lane wrote those tests first: the verify lane must find a test for each pin on the merged head, a pin without one is a finding). (Consensus rule; default lanes codex verify, muse discover, grok attack (override: gate_lanes at create); snapshot = merged head). Idempotent and crash-safe: an unset gate_run_id adopts an open gate tracker for this run instead of creating a second one; the cycle is advanced at most once per wave. Returns carried_findings {finding_id, task_id, covered_by?} — each finding whose owner is done or was resolved on_base (every finding of a bundle), with no FIXED attestation on the current snapshot; the owner (task_id) is the task at the end of the resolution chain of the task that lists the finding (covered_by, when they differ: a finding of T-1 superseded_by T-2 is carried once T-2 is done): the skill must adjudicate them ADOPTED with cycle_fixed=<cycle> and get them attested FIXED by a lane other than the reporter. Carried findings do not force a full gate; in a light gate a lane that sits out the review may still take that attest (next_action on the gate run names it). A wave that landed nothing (empty diff against the head it was routed from: a verification wave, a merge retry that failed again) and has no carried finding gets no review: no cycle is opened, the result has no_review:true, gate_scope {scope: none, why}, gate_lanes [] and cycle null, and record_wave_gate is the next call; with carried findings such a wave gets a light gate (the verify lane alone) so they are attested.",
     schema: { type: "object", required: ["run_id"], properties: { run_id: { type: "string" } } },
     async run(params) {
       const s = loadImpl(params.run_id);
@@ -3138,6 +3198,7 @@ export function registerImplTools(tools, H) {
           gate_scope: wave.gate_scope ?? { scope: "full" },
           gate_lanes: lanes,
           carried_findings: carried,
+          ac_list: gateAcList(s), // the text for {{AC_LIST}} in each gate lane's prompt_skeleton
           ...extra,
         };
       };
@@ -3561,7 +3622,9 @@ export function registerImplTools(tools, H) {
             ? {
                 phase: lanePhase(l),
                 red_iterations: redIters(l),
-                red: l.red ? { sha: l.red.sha, test_files: l.red.test_files, pins: Object.keys(l.red.pins_found ?? {}), review: l.red.review ?? null, weak_pins: (l.red.weak_pins ?? []).map((w) => w.pin) } : null,
+                red: l.red
+                  ? { sha: l.red.sha, test_files: l.red.test_files, pins: Object.keys(l.red.pins_found ?? {}), review: l.red.review ?? null, weak_pins: (l.red.weak_pins ?? []).map((w) => w.pin), ...(l.red.runner_check ? { runner_check: l.red.runner_check.cmd } : {}) }
+                  : null,
                 ...(l.red_skipped ? { red_skipped: l.red_skipped } : {}),
               }
             : {}),
