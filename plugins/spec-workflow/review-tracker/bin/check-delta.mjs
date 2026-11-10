@@ -70,12 +70,15 @@ export function applyDelta(check, row) {
 //   runner missing  the runner, the interpreter's module or the script file itself was not found
 // An import or collection ERROR is not in the list on purpose (pytest "collected 0 items / 1 error", rspec
 // "0 examples, 0 failures, 1 error occurred outside of examples"): that is the missing module, a valid red.
+// A third element is a pattern that cancels the case: runners that walk several packages print "no test files"
+// for one package next to the real results of another (go test ./..., dotnet test), and that is a run.
+const GO_RAN = /^(?:ok|FAIL|--- (?:FAIL|PASS))\b/m;
 const NON_RUN = [
   // no test files
   ["no test files found", /no test files? found/i], // vitest, mocha
   ["no tests found", /\bno tests? (?:were )?found\b/i], // jest, playwright, bun, gradle
   ["no test files matched the filter", /did not match any test files/i], // bun
-  ["no test files", /\[no test files\]|\bno Go files in |\bmatched no packages\b/], // go
+  ["no test files", /\[no test files\]|\bno Go files in |\bmatched no packages\b/, GO_RAN], // go
   ["test file or directory not found", /\bfile or directory not found: /i], // pytest (exit 4)
   ["the named test does not exist", /^ERROR: not found: /m], // pytest node id
   ["no test modules found", /no test modules found/i], // deno
@@ -83,14 +86,14 @@ const NON_RUN = [
   ["test file not found", /Test file ".*" not found|Cannot open file ".*"/], // phpunit
   ["spec file not found", /cannot load such file -- \S*_spec\.rb/], // rspec
   ["no test target", /\bno test target named\b/], // cargo
-  ["no test is available", /\bNo test is available\b|No test matches the given testcase filter/i], // dotnet
+  ["no test is available", /\bNo test is available\b|No test matches the given testcase filter/i, /\b(?:Passed|Failed)!|Total tests: [1-9]/], // dotnet
   ["test file not found", /\bcan't open file '.*'/], // python <file>
   // zero tests
   ["no tests ran", /\bno tests ran\b/i], // pytest (exit 5)
   ["zero tests collected", /\bcollected 0 items(?!\s*\/\s*\d+\s+errors?)/], // pytest; "0 items / 1 error" is an import error
   ["every test was deselected", /\bdeselected \/ 0 selected\b/], // pytest -k / -m
   ["zero tests ran", /\bRan 0 tests\b|\bNO TESTS RAN\b/], // unittest
-  ["no tests to run", /\bno tests to run\b/i], // go, maven
+  ["no tests to run", /\bno tests to run\b/i, GO_RAN], // go, maven
   ["no tests were executed", /\bNo tests (?:were )?executed\b/i], // phpunit, surefire
   ["the test file contains no test", /no test suite found in file|must contain at least one test/i], // vitest, jest
   ["zero tests ran", /^(?:#|ℹ) tests 0\s*$/m], // node --test
@@ -122,9 +125,9 @@ const NON_RUN = [
 // The first non-run case the log shows, as a short reason, or null when none does. Pure (text in, reason out).
 export function nonRunReason(logText) {
   const text = String(logText ?? "").replace(ANSI, "");
-  for (const [why, re] of NON_RUN) {
+  for (const [why, re, unless] of NON_RUN) {
     const m = text.match(re);
-    if (m) return `${why} ("${m[0].trim().split("\n")[0].slice(0, 120)}")`;
+    if (m && !(unless && unless.test(text))) return `${why} ("${m[0].trim().split("\n")[0].slice(0, 120)}")`;
   }
   // mocha prints "0 passing" both when nothing ran and when every test failed; only the former is a non-run
   if (/\b0 passing\b/.test(text) && !/\b\d+ failing\b/.test(text)) return 'zero tests ran ("0 passing")';
@@ -152,4 +155,20 @@ export function redValidity(row, logText) {
   const nr = nonRunReason(text);
   if (nr) return no(`could not run: ${nr}`);
   return { red_valid: true, red_reason: `fails on a test failure (exit ${row.exit})` };
+}
+
+// The other side of the same question, for a green iteration after a red phase: a check that exits 0 without
+// having run a test (jest --passWithNoTests, a runner configured to skip the red tests) passes nothing. Returns
+// the non-run reason for such a row, else null.
+export function passedWithoutRunning(row, logText) {
+  if (row.exit !== 0 || row.timed_out) return null;
+  let text = logText;
+  if (text === undefined) {
+    try {
+      text = fs.readFileSync(row.log, "utf8");
+    } catch {
+      text = "";
+    }
+  }
+  return nonRunReason(text);
 }

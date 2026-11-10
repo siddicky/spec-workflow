@@ -615,7 +615,13 @@ greenres $(od "$A") 3 k3 0 ".red_tests_changed=$CHANGED | .disputes=[]"; OUT=$(r
 checkeq "the corrected test is not a tamper failure: the lane goes to its attestation" 'attesting [] true' "$(print -r -- "$OUT" | jq -r '"\(.lane_status) \(.failing|tojson) \(.all_passed)"')"
 rt close_impl_run "{\"run_id\":\"$RK\",\"outcome\":\"aborted\"}" >/dev/null
 RL=$(redrun rl); BASE=$(git -C $T/rl rev-parse HEAD); gored $RL
-greenres $(od "$A") 2 l2 0 '.red_tests_changed=[] | .disputes=[{pin:"P-1.2",reason:"I would have tested more"}]'; OUT=$(record $RL L-1)
+# freezing the files is not enough if the runner is told to skip them: a check that exits 0 without running a test
+greenres $(od "$A") 2 l2 0 '.red_tests_changed=[] | .disputes=[] | .checks[0].non_run="no tests found (\"No tests found\")"'; OUT=$(record $RL L-1)
+checkeq "a check that passes without running a test is not a pass: the iteration fails" 'false passed-without-running checking' "$(print -r -- "$OUT" | jq -r '"\(.all_passed) \(.failing[0].exit) \(.lane_status)"')"
+check "…saying why" 'AC-1 `sh tests/test_add.sh` exits 0 without running a test (no tests found ("No tests found"))' "$(print -r -- "$OUT" | jq -r '.failing[0].reason')"
+A=$(assign $RL T-1)
+check "…and the next prompt says what to undo" 'The red tests must run and pass: undo whatever makes the check skip them' "$(pf "$A")"
+greenres $(od "$A") 3 l3 0 '.red_tests_changed=[] | .disputes=[{pin:"P-1.2",reason:"I would have tested more"}]'; OUT=$(record $RL L-1)
 checkeq "a dispute on a test that was left alone and passes needs no ruling" 'attesting false assign_lane_attest' "$(print -r -- "$OUT" | jq -r '"\(.lane_status) \(has("disputes")) \(.next)"')"
 AT=$(rt assign_lane_attest "{\"run_id\":\"$RL\",\"lane_id\":\"L-1\"}")
 checkeq "…the next review is the task's attestation" 'null' "$(print -r -- "$AT" | jq -r .kind)"

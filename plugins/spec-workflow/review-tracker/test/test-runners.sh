@@ -574,6 +574,7 @@ rspec load error of the module under test|An error occurred while loading ./spec
 go build failure of the package under test|./add_test.go:8:12: undefined: Add  FAIL	example.com/pkg [build failed]
 tsc compile error|src/add.test.ts(3,20): error TS2307: Cannot find module './add' or its corresponding type declarations.
 mocha with every test failing|  0 passing (4ms)   2 failing
+go test over several packages, one without tests|FAIL	example.com/b	0.2s  ?   	example.com/a	[no test files]
 an empty log|
 EOF2
 rv() { "$NODE" --input-type=module -e "import { redValidity } from '$CD'; const [e, t, text] = process.argv.slice(1); const r = redValidity({ exit: Number(e), timed_out: t === 'true' }, text); console.log(r.red_valid + ' ' + r.red_reason)" "$@"; }
@@ -586,6 +587,13 @@ check "red validity: a check killed by a signal is not red" "false could not run
 check "red validity: a non-run is not red, and the reason quotes the runner" 'false could not run: no test files found ("No test files found")' "$(rv 1 false 'No test files found, exiting with code 1')"
 checkeq "red validity: an import error of the module under test is a valid red" "true fails on a test failure (exit 2)" "$(rv 2 false "collected 0 items / 1 error
 E   ModuleNotFoundError: No module named 'add'")"
+
+nrm() { "$NODE" --input-type=module -e "import { nonRunReason, passedWithoutRunning } from '$CD'; const [w, a, b] = process.argv.slice(1); console.log(w === 'nr' ? (nonRunReason(a) ?? 'ran') : (passedWithoutRunning({ exit: Number(a), timed_out: false }, b) ?? 'ran'))" "$@"; }
+checkeq "a runner that walks several packages: 'no test files' for one of them next to a real result is a run" "ran" "$(nrm nr "$(print -rl -- '--- FAIL: TestAdd (0.00s)' 'FAIL	example.com/b	0.2s' '?   	example.com/a	[no test files]')")"
+check "…alone it is a non-run" "no test files" "$(nrm nr '?   	example.com/a	[no test files]')"
+check "green: a check that exits 0 without running a test has not passed" 'no tests found ("No tests found")' "$(nrm pw 0 'No tests found, exiting with code 0')"
+checkeq "green: a check that ran its tests and passed is a pass" "ran" "$(nrm pw 0 '3 passed in 0.02s')"
+checkeq "green: a failing check is judged by its exit code as before" "ran" "$(nrm pw 1 'No tests found, exiting with code 1')"
 
 print "== red phase: lane-iter --phase red records red validity, pins and the runner check =="
 cat > $T/w-red.sh <<'EOF2'
@@ -632,7 +640,7 @@ echo 'I made the feature.'
 echo '- `RED-DISPUTE P-1.10: the pin says ten, the test can never pass`'
 echo 'RED-DISPUTE <pin>: <reason>'
 EOF2
-print -r -- '[{"ac":"AC-1","cmd":"sh tests/test_pin.sh"}]' > $T/c-green.json
+print -r -- '[{"ac":"AC-1","cmd":"sh tests/test_pin.sh"},{"ac":"AC-9","cmd":"echo No tests found, exiting with code 0"}]' > $T/c-green.json
 li $T/w-green.sh $T/wt-red red/lane $BF $T/out/red2 2 $T/c-green.json --diff-base $BF --red-sha $REDSHA --red-files '["tests/test_pin.sh","tests/test_ten.sh"]'; rc=$?
 RG=$T/out/red2/result.json
 checkeq "a green run after red exits 0, phase green, the red check now passes" "0 green true" "$rc $(J $RG '"\(.phase) \(.all_passed)"')"
@@ -641,10 +649,11 @@ checkeq "…a red test that only gained lines is not" "0" "$(J $RG '[.red_tests_
 checkeq "RED-DISPUTE lines of the final message are extracted (a placeholder line is not a pin)" '[{"pin":"P-1.10","reason":"the pin says ten, the test can never pass"}]' "$(J $RG '.disputes|tojson')"
 checkeq "…and the result names the red commit it compared against" "$REDSHA" "$(J $RG .red_sha)"
 checkeq "green rows carry no red verdict" "null" "$(J $RG '.checks[0].red_valid')"
+checkeq "a green check that exits 0 without running a test is marked; one that ran is not" 'null|no tests found ("No tests found")' "$(J $RG '"\(.checks[0].non_run)|\(.checks[1].non_run)"')"
 print 'git rm -q tests/test_pin.sh' > $T/w-green2.sh
 li $T/w-green2.sh $T/wt-red red/lane $BF $T/out/red3 3 $T/c-green.json --diff-base $BF --red-sha $REDSHA --red-files '["tests/test_pin.sh","tests/test_ten.sh"]'
 checkeq "a deleted red test is reported as deleted; the earlier change is still measured from the red commit" 'tests/test_pin.sh:D tests/test_ten.sh:M' "$(J $T/out/red3/result.json '[.red_tests_changed[]|"\(.path):\(.status)"]|join(" ")')"
-checkeq "a run without the red flags reports phase green and no red facts (as before)" "green null null null" "$(J $T/out/bf2/result.json '"\(.phase) \(.pins_found) \(.red_tests_changed) \(.disputes)"')"
+checkeq "a run without the red flags reports phase green and no red facts (as before)" "green null null null false" "$(J $T/out/bf2/result.json '"\(.phase) \(.pins_found) \(.red_tests_changed) \(.disputes) \(.checks|any(has("non_run") or has("red_valid")))"')"
 SCRIPT=$T/w-red0.sh SPEC_RALPH_EXECUTOR_CMD=$FAKE "$NODE" $LI --repo $R --worktree $T/wt-red --branch red/lane --base $BF --prompt-file $T/prompt.md \
   --checks-file $T/c-green.json --out-dir $T/out/red4 --iter 4 --path-env "$PATH" --hooks-dir $HOOKS --red-sha 0000000000000000000000000000000000000000 --red-files '["tests/test_ten.sh"]' 2>$T/logs/red4.err; rc=$?
 checkeq "a --red-sha that is not a commit is an infrastructure error" "1 yes" "$rc $(yn grep -q 'is not a commit' $T/out/red4/result.json)"

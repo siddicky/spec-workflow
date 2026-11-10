@@ -7,7 +7,8 @@
 // (did it fail on a failing test, or could it not run), result.json gets pins_found (which changed test file
 // holds each --pins id) and, with --test-runner, the runner over the changed test files runs as one more check.
 // --red-sha with --red-files (a green iteration after a red phase): result.json gets red_tests_changed (the red
-// test files with a line removed or changed since that commit) and disputes (RED-DISPUTE lines of the executor).
+// test files with a line removed or changed since that commit) and disputes (RED-DISPUTE lines of the executor),
+// and a check row that exits 0 without having run a test gets non_run (the reason).
 //
 // Exit: 0 ran to completion (the verdict is in result.json), 75 another live instance holds
 // <out-dir>/lane.pid, 1 infrastructure failure (result.json carries "error"), 128+n on signal n.
@@ -20,7 +21,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 // the one test-path matcher, shared with the server (jev-integrity's isTestPath)
 import { TEST_PATH_RE, testPathMatcher } from "../server/test-paths.mjs";
-import { applyDelta, redValidity } from "./check-delta.mjs";
+import { applyDelta, redValidity, passedWithoutRunning } from "./check-delta.mjs";
 
 export const EXIT_BUSY = 75;
 const KILL_GRACE_MS = 5000;
@@ -686,8 +687,10 @@ async function laneIter(flags, outDir, partial) {
   for (const [k, c] of toRun.entries()) {
     const log = path.join(outDir, `check-${k + 1}.log`);
     const row = applyDelta(c, await runCheck(c.cmd, { cwd: wt, pathEnv, extraEnv: checkEnv, timeoutSec: checkTimeout, log }));
-    // red: a failing check counts only when it ran the tests and one failed (check-delta.mjs lists the non-run cases)
-    results.push(phase === "red" ? { ...row, ...redValidity(row) } : row);
+    // red: a failing check counts only when it ran the tests and one failed (check-delta.mjs lists the non-run cases);
+    // green after red: a check that passes without running a test is marked, the server does not take it as a pass
+    const nonRun = phase === "green" && redSha ? passedWithoutRunning(row) : null;
+    results.push(phase === "red" ? { ...row, ...redValidity(row) } : nonRun ? { ...row, non_run: nonRun } : row);
   }
   let redFacts = {};
   if (phase === "red") redFacts = { pins_found: pinsFound(wt, redTestFiles, pins) };
