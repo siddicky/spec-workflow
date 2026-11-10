@@ -2111,7 +2111,7 @@ export function registerImplTools(tools, H) {
 
   tools.open_wave_gate = {
     description:
-      "Open this wave's gate cycle on the run's single persistent combo gate run (consensus rule; default lanes codex verify, muse discover, grok attack (override: gate_lanes at create); snapshot = merged head). Idempotent and crash-safe: an unset gate_run_id adopts an open gate tracker for this run instead of creating a second one; the cycle is advanced at most once per wave. Returns carried_findings — each finding of a task done earlier (every finding of a bundle) with no FIXED attestation on the current snapshot: the skill must adjudicate them ADOPTED with cycle_fixed=<cycle> and get them attested by a lane other than the reporter.",
+      "Open this wave's gate cycle on the run's single persistent combo gate run (consensus rule; default lanes codex verify, muse discover, grok attack (override: gate_lanes at create); snapshot = merged head). Idempotent and crash-safe: an unset gate_run_id adopts an open gate tracker for this run instead of creating a second one; the cycle is advanced at most once per wave. Returns carried_findings — each finding of a task done earlier, or resolved landed_by/on_base (every finding of a bundle), with no FIXED attestation on the current snapshot: the skill must adjudicate them ADOPTED with cycle_fixed=<cycle> and get them attested by a lane other than the reporter.",
     schema: { type: "object", required: ["run_id"], properties: { run_id: { type: "string" } } },
     async run(params) {
       const s = loadImpl(params.run_id);
@@ -2123,15 +2123,18 @@ export function registerImplTools(tools, H) {
       const gateBase = od(s, "gate");
       const view = (gs, extra) => {
         const snapshot = gs.snapshots[String(gs.cycle)] ?? head;
-        // every finding a done task landed (each finding of a bundle on its own) needs a FIXED on this snapshot
+        // every finding a done task landed (each finding of a bundle on its own) needs a FIXED on this snapshot; so
+        // does one an operator resolved landed_by / on_base (a claim that it is already fixed, which the gate checks)
+        const claimed = (t) => t.status === "done" || (t.status === "skipped" && (t.resolution?.kind === "landed_by" || t.resolution?.kind === "on_base"));
         const carried = s.tasks
-          .filter((t) => t.status === "done" && taskFindings(t).length)
+          .filter((t) => claimed(t) && taskFindings(t).length)
           .flatMap((t) =>
             taskFindings(t).flatMap((id) => {
               const f = gs.findings.find((x) => x.id === id);
               return f && !gateLiveFixed(f, snapshot, gs.cycle) ? [{ finding_id: f.id, task_id: t.id, title: t.title }] : [];
             }),
-          );
+          )
+          .filter((c, i, all) => all.findIndex((x) => x.finding_id === c.finding_id) === i);
         // the vendored companion for each gate lane: the skill must use exactly these paths
         const satOut = new Set(wave.gate_scope?.sat_out ?? []);
         const lanes = (s.gate_lanes ?? GATE_LANES).filter((g) => !satOut.has(g.lane)).map((g) => ({
@@ -2215,7 +2218,7 @@ export function registerImplTools(tools, H) {
 
   tools.record_wave_gate = {
     description:
-      "Evaluate the gate run's current cycle and record it on the wave. Every ADOPTED CRITICAL/MAJOR still unresolved becomes a gate-finding task, one per finding unless `bundles` groups findings into one task; a finding any task already covers gets no second task. A covering task that is done and whose finding was attested PARTIAL/NOT-FIXED is reopened as 'returned' with the evidence (a bundle reopens as a whole). A pending/returned gate-finding task whose every finding is ADOPTED and attested FIXED on this cycle's merged head is closed 'done' with resolution landed_by (auto; by_task = a T-n named in the finding's adjudication note, else null) and no lane runs for it. Returns the gate status (OPEN/HELD), new_tasks, reopened and auto_closed.",
+      "Evaluate the gate run's current cycle and record it on the wave. Every ADOPTED CRITICAL/MAJOR still unresolved becomes a gate-finding task, one per finding unless `bundles` groups findings into one task; a finding an OPEN task already covers gets no second task (a skipped covering task, resolved or auto-closed, does not count: its by_task is followed while that task is open or skipped, otherwise the finding gets a new task, listed in replaced_skipped; followed_by_task lists the follows). A covering task that is done and whose finding was attested PARTIAL/NOT-FIXED is reopened as 'returned' with the evidence (a bundle reopens as a whole). A pending/returned gate-finding task whose every finding is ADOPTED and attested FIXED on this cycle's merged head is closed 'done' with resolution landed_by (auto; by_task = a T-n named in the finding's adjudication note, else null) and no lane runs for it. Returns the gate status (OPEN/HELD), new_tasks, reopened and auto_closed.",
     schema: {
       type: "object",
       required: ["run_id"],
@@ -2297,15 +2300,38 @@ export function registerImplTools(tools, H) {
         const all = s.tasks.filter((t) => taskFindings(t).includes(id));
         return all.filter((t) => t.resolution?.kind !== "superseded_by").pop() ?? all.pop() ?? null;
       };
+      // A skipped task (resolve_task, or auto-closed) no longer carries its finding: follow its by_task while that
+      // is an open or skipped task. A chain that ends at a skipped task (on_base, waived, landed_by with nothing
+      // live behind it) means nothing is working on the finding, so a finding the gate still lists as unresolved gets
+      // work again; an open "covering" task keeps A1.3's no-second-task rule.
+      const carrierOf = (id) => {
+        const seen = new Set();
+        let t = coverOf(id);
+        while (t && t.status === "skipped" && !seen.has(t.id)) {
+          seen.add(t.id);
+          const by = t.resolution?.by_task ? s.tasks.find((x) => x.id === t.resolution.by_task) : null;
+          if (!by || !(by.status === "skipped" || OPEN_TASK.has(by.status))) break;
+          t = by;
+        }
+        return t;
+      };
+      const replaced = [];
+      const followed = [];
       const bundleDropped = [];
       const bundled = new Set();
       bundles.forEach((b, i) => {
         const ids = [];
+        const gone = []; // [finding, the skipped task that used to cover it]
         for (const id of b.finding_ids) {
-          const cover = coverOf(id);
+          const cover = carrierOf(id);
           if (!unresolved.includes(id)) bundleDropped.push({ bundle: i, finding_id: id, why: "not an unresolved ADOPTED must-fix finding this cycle" });
-          else if (cover) bundleDropped.push({ bundle: i, finding_id: id, why: `already covered by ${cover.id} (${cover.status})` });
-          else ids.push(id);
+          else if (cover && cover.status !== "skipped") {
+            bundleDropped.push({ bundle: i, finding_id: id, why: `already covered by ${cover.id} (${cover.status})` });
+            if (cover.id !== coverOf(id).id) followed.push({ finding_id: id, skipped_task: coverOf(id).id, by_task: cover.id });
+          } else {
+            ids.push(id);
+            if (cover) gone.push([id, cover]);
+          }
         }
         if (!ids.length) return;
         const checks = ids.filter((id) => findingChecks[id]).map((id) => ({ ac: id, cmd: findingChecks[id] }));
@@ -2321,6 +2347,10 @@ export function registerImplTools(tools, H) {
           finding_ids: ids,
         });
         note(t, wave.n, `bundle of ${ids.join(", ")} adopted by the wave ${wave.n} gate`);
+        for (const [id, old] of gone) {
+          note(t, wave.n, `${id}: ${old.id} was ${old.resolution?.kind ?? "skipped"} but the gate still lists it unresolved`);
+          replaced.push({ finding_id: id, skipped_task: old.id, resolution: old.resolution?.kind ?? null, new_task: t.id });
+        }
         newTasks.push(t.id);
         for (const id of ids) bundled.add(id);
       });
@@ -2328,8 +2358,9 @@ export function registerImplTools(tools, H) {
       for (const id of unresolved) {
         if (bundled.has(id)) continue;
         const f = gs.findings.find((x) => x.id === id);
-        const existing = coverOf(id);
-        if (!existing) {
+        const existing = carrierOf(id);
+        if (existing && existing.status !== "skipped" && existing.id !== coverOf(id).id) followed.push({ finding_id: id, skipped_task: coverOf(id).id, by_task: existing.id });
+        if (!existing || existing.status === "skipped") {
           const t = addTask(s, {
             title: `Gate finding ${id}: ${f.description.slice(0, 100)}`,
             plan_step: null,
@@ -2340,6 +2371,10 @@ export function registerImplTools(tools, H) {
             finding_id: id,
           });
           note(t, wave.n, `adopted by the wave ${wave.n} gate`);
+          if (existing) {
+            note(t, wave.n, `${existing.id} was ${existing.resolution?.kind ?? "skipped"} but the gate still lists ${id} unresolved`);
+            replaced.push({ finding_id: id, skipped_task: existing.id, resolution: existing.resolution?.kind ?? null, new_task: t.id });
+          }
           newTasks.push(t.id);
         } else if (existing.status === "done" && !reopened.includes(existing.id)) {
           const att = [...f.attestations].reverse().find((a) => !a.superseded && (a.stance === "PARTIAL" || a.stance === "NOT-FIXED") && a.cycle >= (f.cycle_fixed ?? 0));
@@ -2365,6 +2400,8 @@ export function registerImplTools(tools, H) {
         new_tasks: newTasks,
         reopened,
         auto_closed: autoClosed,
+        ...(replaced.length ? { replaced_skipped: replaced } : {}),
+        ...(followed.length ? { followed_by_task: followed } : {}),
         ...(bundleDropped.length ? { bundle_dropped: bundleDropped } : {}),
       };
     },

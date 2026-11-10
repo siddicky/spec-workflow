@@ -962,6 +962,47 @@ check "report: flags left unanswered" 'flag(s) left unanswered: J-1 tests/test_x
 check "report: tasks closed by the gate" "## Closed by the gate" "$REPF"
 check "…naming the landing task" "$ST Gate finding F-003: notes.md is missing: landed_by $BT" "$REPF"
 
+print "== v1.10.1 a skipped covering task does not hide a finding the gate still lists unresolved =="
+RSK=$(newrun $T/rsk skipcover); RSKR=$T/rsk
+TK() { jq -r "$1" $RSKR/.spec-ralph/tracker.json; }
+rt route_wave "{\"run_id\":\"$RSK\",\"candidates\":[{\"task_id\":\"T-4\"}]}" >/dev/null
+KA=$(rt assign_lane_iteration "{\"run_id\":\"$RSK\",\"task_id\":\"T-4\"}"); iterfile $(print -r -- "$KA" | jq -r .out_dir) 1 0 k1 nochecks
+rt record_lane_iteration "{\"run_id\":\"$RSK\",\"lane_id\":\"L-1\"}" >/dev/null; doattest $RSK L-1 T-4 FIXED >/dev/null
+KM=$(rt assign_wave_merge "{\"run_id\":\"$RSK\"}")
+jq -n '{wave:1,base_sha:"b",head_sha:"hk1",merged:[],already:[],conflicts:[],errors:[],verification:[],merge_checks:[],local_checks:[],all_checks_passed:true}' > $(print -r -- "$KM" | jq -r .result_path)
+rt record_wave_merge "{\"run_id\":\"$RSK\"}" >/dev/null
+GK=$(rt open_wave_gate "{\"run_id\":\"$RSK\"}" | jq -r .gate_run_id); gate_cycle $GK 1
+for d in "one is wrong" "two is wrong" "three is wrong"; do
+  rt ledger_add "$(jq -nc --arg r $GK --arg d "$d" '{run_id:$r,severity:"MAJOR",description:$d,ref:"docs.md:1",fix:"fix it",lane:"codex"}')" >/dev/null
+done
+for f in F-001 F-002 F-003; do rt adjudicate "{\"run_id\":\"$GK\",\"finding_id\":\"$f\",\"disposition\":\"ADOPTED\",\"evidence\":\"docs.md:1 shows it\"}" >/dev/null; done
+rt record_wave_gate "{\"run_id\":\"$RSK\"}" >/dev/null
+KT1=$(TK '.tasks[]|select(.finding_id=="F-001")|.id'); KT2=$(TK '.tasks[]|select(.finding_id=="F-002")|.id'); KT3=$(TK '.tasks[]|select(.finding_id=="F-003")|.id')
+rt resolve_task "{\"run_id\":\"$RSK\",\"task_id\":\"$KT1\",\"resolution\":\"on_base\",\"reason\":\"already on main\"}" >/dev/null
+rt resolve_task "{\"run_id\":\"$RSK\",\"task_id\":\"$KT2\",\"resolution\":\"on_base\",\"reason\":\"already on main\"}" >/dev/null
+rt resolve_task "{\"run_id\":\"$RSK\",\"task_id\":\"$KT3\",\"resolution\":\"superseded_by\",\"by_task\":\"T-3\",\"reason\":\"T-3 rewrites it\"}" >/dev/null
+rt route_wave "{\"run_id\":\"$RSK\",\"candidates\":[{\"new\":{\"title\":\"wave two\",\"ac_refs\":[],\"rationale\":\"r\"}}]}" >/dev/null
+KB=$(rt assign_lane_iteration "{\"run_id\":\"$RSK\",\"task_id\":\"$(TK '.tasks[-1].id')\"}"); iterfile $(print -r -- "$KB" | jq -r .out_dir) 1 0 k2 nochecks
+rt record_lane_iteration "{\"run_id\":\"$RSK\",\"lane_id\":\"L-2\"}" >/dev/null; doattest $RSK L-2 "$(TK '.tasks[-1].id')" FIXED >/dev/null
+KM=$(rt assign_wave_merge "{\"run_id\":\"$RSK\"}")
+jq -n '{wave:2,base_sha:"hk1",head_sha:"hk2",merged:[],already:[],conflicts:[],errors:[],verification:[],merge_checks:[],local_checks:[],all_checks_passed:true}' > $(print -r -- "$KM" | jq -r .result_path)
+rt record_wave_merge "{\"run_id\":\"$RSK\"}" >/dev/null
+G=$(rt open_wave_gate "{\"run_id\":\"$RSK\"}")
+check "findings of tasks resolved on_base are carried to the next gate (they are claimed fixed)" "F-001 $KT1,F-002 $KT2" "$(print -r -- "$G" | jq -r '[.carried_findings[]|"\(.finding_id) \(.task_id)"]|join(",")')"
+for f in F-001 F-002; do rt adjudicate "{\"run_id\":\"$GK\",\"finding_id\":\"$f\",\"disposition\":\"ADOPTED\",\"cycle_fixed\":2,\"force\":true,\"note\":\"claimed on base\"}" >/dev/null; done
+rt attest "{\"run_id\":\"$GK\",\"lane\":\"muse\",\"attestations\":[{\"finding_id\":\"F-001\",\"stance\":\"NOT-FIXED\",\"evidence\":\"still wrong on main\"},{\"finding_id\":\"F-002\",\"stance\":\"NOT-FIXED\",\"evidence\":\"still wrong on main\"}]}" >/dev/null
+gate_cycle $GK 2
+OUT=$(rt record_wave_gate "{\"run_id\":\"$RSK\",\"bundles\":[{\"title\":\"redo two\",\"finding_ids\":[\"F-002\"]}]}")
+check "the gate is HELD" '"gate": "HELD"' "$OUT"
+check "a finding whose only task is skipped on_base and is NOT-FIXED gets a new task (unbundled), and so does one named in an explicit bundle (not dropped as covered)" "[\"F-001 $KT1\",\"F-002 $KT2\"]" "$(print -r -- "$OUT" | jq -c '[.replaced_skipped[]|"\(.finding_id) \(.skipped_task)"]|sort')"
+check "…two new tasks" '2' "$(print -r -- "$OUT" | jq '.new_tasks|length')"
+check "…the new task says why" "$KT1 was on_base but the gate still lists F-001 unresolved" "$(TK '.tasks[]|select(.finding_id=="F-001" and .status=="pending")|.history[-1].note')"
+check "a skipped task whose by_task is open is followed: no new task, said in the result" "\"finding_id\": \"F-003\"" "$(print -r -- "$OUT" | jq '.followed_by_task[0]')"
+check "…naming the task it followed" '"by_task": "T-3"' "$(print -r -- "$OUT" | jq '.followed_by_task[0]')"
+OUT=$(rt record_wave_gate "{\"run_id\":\"$RSK\"}")
+check "re-recording the gate creates no further task (the replacements are open)" '0' "$(print -r -- "$OUT" | jq '.new_tasks|length')"
+rt close_impl_run "{\"run_id\":\"$RSK\",\"outcome\":\"aborted\"}" >/dev/null
+
 print "== v1.10 ## Test paths plan section =="
 RTP=$T/rtp; mkrepo $RTP
 mkplan $T/plans/testpaths.plan.md "APPROVED by user on 2026-11-09"
@@ -975,9 +1016,6 @@ rt reset_lane "{\"run_id\":\"$RTPID\",\"lane_id\":\"L-1\"}" >/dev/null 2>&1
 rt close_impl_run "{\"run_id\":\"$RTPID\",\"outcome\":\"aborted\"}" >/dev/null
 check "a plan without the section passes no --test-paths" "absent" "$(print -r -- "$A1" | jq -r .command | grep -q -- '--test-paths' && echo present || echo absent)"
 
-check "impl.mjs has no git push / gh pr / gh repo" "0" "$(grep -cE 'git push|gh pr|gh repo' $SERVER/impl.mjs || true)"
-check "stderr clean" "0" "$(grep -vc '^$' $T/stderr.log 2>/dev/null || echo 0)"
-print "\n$pass passed, $fail failed"; [[ $fail -eq 0 ]]
 print "== v1.10.1 baseline delta follows the fix task: the lane's own check and later merges =="
 # Real lane-iter and wave-merge. verify.sh is the plan's Verification command: it fails on the base ("FAIL old"),
 # and a file named new_failure adds a second failure line ("FAIL new"). Wave 1 lands a lane that adds new_failure.
@@ -1032,3 +1070,6 @@ check "…the local check row is recorded as passed by delta" 'true' "$(TDL '.wa
 check "an ordinary check carries no delta mark" '[{"ac":"AC-1","cmd":"test -f add.py"}]' "$(TDL '.tasks[0].local_checks|tojson')"
 rt close_impl_run "{\"run_id\":\"$RDLID\",\"outcome\":\"aborted\"}" >/dev/null
 
+check "impl.mjs has no git push / gh pr / gh repo" "0" "$(grep -cE 'git push|gh pr|gh repo' $SERVER/impl.mjs || true)"
+check "stderr clean" "0" "$(grep -vc '^$' $T/stderr.log 2>/dev/null || echo 0)"
+print "\n$pass passed, $fail failed"; [[ $fail -eq 0 ]]
