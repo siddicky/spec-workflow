@@ -156,6 +156,15 @@ check "muse independently rediscovered 1" '1' "$(print -r -- "$OUT" | jq -r '.la
 check "grok attestation agreement (F-005 confirm overturned)" '0.667' "$(print -r -- "$OUT" | jq -r '.lanes.grok.attestation_agreement')"
 check "note says NOT precision" 'NOT precision' "$OUT"
 check "all_runs pools by base" '"claude"' "$(rt lane_stats '{"all_runs":true}' | jq -c '.lanes | keys')"
+# implementation runs keep lanes as an array: all_runs used to report them as bogus lanes "0".."N"
+mkdir -p $T/impl1 $T/impl2
+print -r -- '{"kind":"implement","run_id":"i-fake1","lanes":[{"id":"L1"},{"id":"L2"}],"findings":[]}' > $T/impl1/tracker.json
+print -r -- '{"run_id":"i-fake2","lanes":[{"id":"L1"}],"findings":[]}' > $T/impl2/tracker.json
+jq --arg p1 "$T/impl1/tracker.json" --arg p2 "$T/impl2/tracker.json" '. + {"i-fake1": {name:"impl", mode:"implement", kind:"implement", base_dir:"/tmp/rt-v13/impl1", state_path:$p1, created_at:"2026-11-01T00:00:00.000Z", status:"open"}, "i-fake2": {name:"impl2", mode:"implement", base_dir:"/tmp/rt-v13/impl2", state_path:$p2, created_at:"2026-11-01T00:00:00.000Z", status:"open"}}' $T/runs-index.json > $T/idx.tmp && mv $T/idx.tmp $T/runs-index.json
+OUT=$(rt lane_stats '{"all_runs":true}')
+checknot "all_runs ignores implementation runs (no numeric lanes)" '"0"' "$(print -r -- "$OUT" | jq -c '.lanes | keys')"
+check "…by index kind and by an array of lanes" '2' "$(print -r -- "$OUT" | jq -r .implementation_runs_ignored)"
+check "…and does not report them as unreadable" '[]' "$(print -r -- "$OUT" | jq -c .skipped_runs)"
 
 print "== legacy verdict rule still exact =="
 OUT=$(rt create_run '{"name":"legacy","lanes":["claude","codex"],"base_dir":"/tmp/rt-v13/p2","gate_rule":"verdict"}')

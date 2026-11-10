@@ -2626,7 +2626,7 @@ function finalizeLaneStats(stats) {
 
 tools.lane_stats = {
   description:
-    "Per-lane track record, DESCRIPTIVE ONLY: findings by severity and disposition, adjudicator acceptance rate (ADOPTED vs ADJUDICATED-INVALID — what the orchestrator accepted, not independently established correctness), independent re-discoveries, attestation agreement with final dispositions, and verdict calibration. all_runs=true pools every readable run by CLI base. Do not route or weight on these: missed defects never enter the denominator and the adjudicator's own errors are baked in.",
+    "Per-lane track record, DESCRIPTIVE ONLY: findings by severity and disposition, adjudicator acceptance rate (ADOPTED vs ADJUDICATED-INVALID — what the orchestrator accepted, not independently established correctness), independent re-discoveries, attestation agreement with final dispositions, and verdict calibration. all_runs=true pools every readable review run by CLI base (implementation runs are skipped: their lanes are worktree lanes; implementation_runs_ignored counts them). Do not route or weight on these: missed defects never enter the denominator and the adjudicator's own errors are baked in.",
   schema: {
     type: "object",
     properties: { run_id: { type: "string" }, all_runs: { type: "boolean" } },
@@ -2634,10 +2634,21 @@ tools.lane_stats = {
   run(params) {
     const acc = { stats: {}, byBase: params.all_runs === true };
     const skipped = [];
+    let implementRuns = 0;
     if (params.all_runs === true) {
       for (const [id, e] of Object.entries(loadIndex())) {
+        // implementation runs keep their lanes as an array of worktree lanes, not review lanes: not lane stats
+        if (e.kind === "implement") {
+          implementRuns += 1;
+          continue;
+        }
         try {
-          const st = migrateState(JSON.parse(fs.readFileSync(e.state_path, "utf8")));
+          const raw = JSON.parse(fs.readFileSync(e.state_path, "utf8"));
+          if (raw.kind === "implement" || Array.isArray(raw.lanes)) {
+            implementRuns += 1;
+            continue;
+          }
+          const st = migrateState(raw);
           laneStatsFor(st, acc);
         } catch (err) {
           skipped.push(`${id}: ${err.message}`);
@@ -2651,6 +2662,7 @@ tools.lane_stats = {
       scope: params.all_runs === true ? "all runs (by CLI base)" : params.run_id,
       lanes: finalizeLaneStats(acc.stats),
       skipped_runs: skipped,
+      ...(params.all_runs === true ? { implementation_runs_ignored: implementRuns } : {}),
       note: "acceptance_rate = adopted/(adopted+invalid) — the adjudicator's acceptance, NOT precision; null = nothing adjudicated yet. Ground truth needs independently resolved outcomes (seeded defects, post-execution failures). Descriptive only.",
     };
   },
