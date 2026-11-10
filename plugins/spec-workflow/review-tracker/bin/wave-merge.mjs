@@ -22,6 +22,9 @@ const ANSI = /\x1b\[[0-9;]*[A-Za-z]/g;
 const VOLATILE = [
   [/\b\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?Z?/g, "<ts>"],
   [/\b\d+(?:\.\d+)?\s*(?:ms|s|sec|secs|seconds|m)\b/gi, "<dur>"],
+  // A UUID before the hex rule: its 4-digit middle groups are too short for <hex>, so a per-run id in a
+  // log line (a test's fresh user id) would otherwise make every run's signature unique.
+  [/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi, "<uuid>"],
   [/\b[0-9a-f]{8,}\b/gi, "<hex>"],
   [/(?:\/private)?\/(?:tmp|var\/folders)\/[^\s:'"]+/g, "<tmp>"],
   // Runner summary counts ("3 failed, 120 passed", "Tests: 1 failed, 4 total", cargo's "3 passed; 1
@@ -29,6 +32,10 @@ const VOLATILE = [
   // failure as new. Only counts next to a runner word are masked, never other numbers ("expected 3
   // got 4" stays distinct), and each failing test still shows up as its own line.
   [/\b\d+\s+(?:failed|failures?|passed|passing|skipped|errors?|errored|deselected|xfailed|xpassed|warnings?|ignored|measured|filtered out|pending|todo|total|tests?|suites?|snapshots?)\b/gi, (m) => m.replace(/^\d+/, "<n>")],
+  // vitest's total after the counts ("Tests  22 failed | 2379 passed (2401)") grows with every added test.
+  [/\b((?:passed|failed|skipped|todo)\s*)\(\d+\)/gi, "$1(<n>)"],
+  // Per-run trace and span ids in structured log lines (Encore, OpenTelemetry).
+  [/"(trace_id|span_id|parent_span_id|request_id|correlation_id|traceId|spanId)":"[^"]*"/g, '"$1":"<id>"'],
   [/:\d+(?::\d+)?\b/g, ":<n>"],
 ];
 const FAILURE_LINE = /fail|error|assert|exception|traceback|panic|expected|✗|×|✕|\bE\s{2,}/i;

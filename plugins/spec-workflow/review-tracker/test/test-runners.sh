@@ -365,6 +365,12 @@ checkeq "codex argv with --qa-mcp-config" "0 $(jq -nc --arg h $HOOKS --rawfile p
   "-c","mcp_servers.playwright.command=\"npx\"","-c","mcp_servers.playwright.args=[\"@playwright/mcp@0.0.41\",\"--headless\"]",
   "-c","mcp_servers.playwright.env.DEBUG=\"pw:api\"",$p]')" \
   "$(argv codex i3 3 --qa-mcp-config $T/mcp.json)"
+checkeq "claude argv with --executor-model/--executor-effort" "0 $(jq -nc --arg d "$DENY" --rawfile p $T/prompt.md '["task","--full-access","--model","claude-sonnet-5-5","--effort","high","--timeout-sec","1800","--disallowed-tools",$d,$p]')" \
+  "$(argv claude i4 4 --executor-model claude-sonnet-5-5 --executor-effort high)"
+checkeq "codex argv with --executor-model/--executor-effort" "0 $(jq -nc --arg h $HOOKS --rawfile p $T/prompt.md '["task","--full-access","--model","gpt-6-luna","--effort","high","--timeout-sec","1800",
+  "-c","shell_environment_policy.set.GIT_CONFIG_COUNT=\"1\"","-c","shell_environment_policy.set.GIT_CONFIG_KEY_0=\"core.hooksPath\"",
+  "-c","shell_environment_policy.set.GIT_CONFIG_VALUE_0=\"\($h)\"",$p]')" \
+  "$(argv codex i5 5 --executor-model gpt-6-luna --executor-effort high)"
 
 print "== baseline, check-input and test-file facts (v1.8) =="
 git -C $R branch bfacts main
@@ -420,6 +426,14 @@ checkeq "an unrelated added test changes no signature (summary counts are masked
 checkeq "…the masked summary line" '"=== <n> failed, <n> passed in <dur> ==="' "$(sigs $T/sig-a.log | jq -c '.[] | select(startswith("==="))')"
 checkeq "a different assertion value stays a different signature" "no" "$([[ $(sigs $T/sig-a.log) == $(sigs $T/sig-c.log) ]] && echo yes || echo no)"
 checkeq "jest and cargo summaries are masked too" '["Tests:       <n> failed, <n> passed, <n> total","test result: FAILED. <n> passed; <n> failed; <n> ignored"]' "$(sigs $T/sig-d.log)"
+print -r -- '{"error":"bad origin","level":"warn","user":"01a1be4e-3a57-7183-a228-66521ce89ad8"}' > $T/sig-e.log
+print -r -- '{"error":"bad origin","level":"warn","user":"01a1be4f-b205-73c8-8051-386fb445d39e"}' > $T/sig-f.log
+checkeq "a per-run UUID in a failure-looking log line is masked" '["{\"error\":\"bad origin\",\"level\":\"warn\",\"user\":\"<uuid>\"}"]' "$(sigs $T/sig-e.log)"
+checkeq "…so two runs with different UUIDs share one signature" "$(sigs $T/sig-e.log)" "$(sigs $T/sig-f.log)"
+print -rl -- ' Tests  22 failed | 2379 passed (2401)' '{"code":"permission_denied","level":"error","span_id":"q1gd1tq6pp0hm","trace_id":"hrtudn28ds38iaognho2kqkod"}' > $T/sig-g.log
+print -rl -- ' Tests  22 failed | 2419 passed (2441)' '{"code":"permission_denied","level":"error","span_id":"mlim2ckk9p7e8","trace_id":"17ocesg48h6q3p0csemfglsbc"}' > $T/sig-h.log
+checkeq "vitest's total and per-run trace/span ids are masked" '["Tests  <n> failed | <n> passed (<n>)","{\"code\":\"permission_denied\",\"level\":\"error\",\"span_id\":\"<id>\",\"trace_id\":\"<id>\"}"]' "$(sigs $T/sig-g.log)"
+checkeq "…so a run that only added tests shares the signature" "$(sigs $T/sig-g.log)" "$(sigs $T/sig-h.log)"
 print -r -- '{"wave":2,"lanes":[],"checks":{"verification":[{"cmd":"true"}]}}' > $T/m-bf2.json
 wm $T/wt-mbf intbf $T/m-bf2.json $T/out/mbf2
 checkeq "no baseline flag, no baseline" "null" "$(J $T/out/mbf2/result.json '.baseline')"

@@ -2,7 +2,8 @@
   "mcpServers": {
     "review-tracker": {
       "command": "sh",
-      "args": ["${CLAUDE_PLUGIN_ROOT}/review-tracker/bin/review-tracker.sh"]
+      "args": ["${CLAUDE_PLUGIN_ROOT}/review-tracker/bin/review-tracker.sh"],
+      "env": { "REVIEW_TRACKER_JEV": "typesafe" }
     }
   }
 }

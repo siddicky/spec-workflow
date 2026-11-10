@@ -57,11 +57,16 @@ spec-flow · <slug> · stage <n>/3 <stage name>
 Done:   <previous output, path, status line>
 Open:   <residue this stage inherits; "none" if none>
 Next:   /<stage> <exact args>
+Lanes:  <one line per paid lane: lane · role · model id · effort · backup (its model); "none" for stage 1>
 Cost:   <what gets paid for: lanes × cycles, or "no paid lanes">
 Blocks: <failed preconditions; "none">
 ```
 
-Options: **Go** · **Change args** (mode, lanes, cycles, caps) · **Stop**. If `Blocks` is not "none", leave Go out and say what clears each blocker.
+Options: **Go** · **Change args** (mode, lanes, models, effort, cycles, caps) · **Stop**. If `Blocks` is not "none", leave Go out and say what clears each blocker.
+
+`Lanes` names the resolved model, never "default": read it from the companion's `DEFAULT_MODEL` and the `*_COMPANION_MODEL` env var (section 4), and check that the CLI resolves on the login PATH before you show it.
+
+**A Go covers exactly the brief it answered.** If anything in it has to change before or during the stage (the tracker rejects the mode, a CLI is missing and its backup would step in, a model, effort, lane, cycle or cap differs from what was shown), stop before launching anything, show the changed brief, and ask again with `AskUserQuestion`. Never substitute and report afterwards. Failover that the tracker performs on its own after a lane dies mid-cycle is the one exception: report it in the next status line.
 
 Preconditions to check before the brief:
 

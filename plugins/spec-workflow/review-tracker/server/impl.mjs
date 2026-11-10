@@ -19,8 +19,15 @@ import crypto from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import * as jev from "./jev.mjs";
+import * as router from "./router.mjs";
 import { reviewSkeleton, effortError } from "./prompts.mjs";
 import * as integrity from "./jev-integrity.mjs";
+// The baseline matcher lives with wave-merge; a copy of the server without bin/ (the test harness) keeps the stored
+// signatures instead.
+let failureSignatures = null;
+try {
+  ({ failureSignatures } = await import("../bin/wave-merge.mjs"));
+} catch {}
 
 // Each plan step body is cut at this many characters before a lane or attester sees it.
 export const STEP_CLIP = 6000;
@@ -628,6 +635,8 @@ export function registerImplTools(tools, H) {
     qa_mcp_servers: Object.keys(s.qa_mcp_servers ?? {}),
     gate_lanes: (s.gate_lanes ?? GATE_LANES).map((g) => `${g.lane}:${g.role}${g.effort ? `@${g.effort}` : ""}`),
     attester_effort: s.attester_effort ?? null,
+    executor_model: s.executor_model ?? null,
+    executor_effort: s.executor_effort ?? null,
     protected_paths: s.protected_paths ?? [],
     warnings: s.warnings ?? [],
     state_file: s.tracker_file,
@@ -655,6 +664,8 @@ export function registerImplTools(tools, H) {
         },
         executor: { type: "string", enum: EXECUTORS, description: "default claude" },
         attester: { type: "string", enum: ATTESTERS, description: "default codex; must be a different vendor than the executor" },
+        executor_model: { type: "string", description: "companion --model for the executor (default: the companion's own, e.g. CLAUDE_COMPANION_MODEL / CODEX_COMPANION_MODEL)" },
+        executor_effort: { type: "string", description: "companion --effort for the executor (default: the CLI's own; per CLI: codex none..xhigh, claude low..max)" },
         attester_effort: { type: "string", description: "companion --effort for the attester (default xhigh; per CLI: codex none..xhigh, muse none..ultra, grok low..xhigh, claude low..max)" },
         setup_cmds: { type: "array", items: { type: "string" }, description: "shell commands run once in each fresh lane worktree before the executor (default: detected from lockfiles, e.g. uv sync / pnpm install --frozen-lockfile; [] = none)" },
         gate_lanes: {
@@ -700,6 +711,11 @@ export function registerImplTools(tools, H) {
       if (!ATTESTERS.includes(attester)) throw new ToolError(`attester must be one of ${ATTESTERS.join("|")}`);
       const attesterEffort = params.attester_effort ?? (attester === DEFAULTS.attester ? DEFAULTS.attester_effort : undefined);
       if (attesterEffort !== undefined && effortError(attester, attesterEffort)) throw new ToolError(`attester_effort: ${effortError(attester, attesterEffort)}`);
+      const executorEffort = params.executor_effort;
+      if (executorEffort !== undefined && effortError(executor, executorEffort)) throw new ToolError(`executor_effort: ${effortError(executor, executorEffort)}`);
+      const executorModel = params.executor_model;
+      if (executorModel !== undefined && (typeof executorModel !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._:\/-]{0,99}$/.test(executorModel)))
+        throw new ToolError("executor_model must be a model id (letters, digits, . _ : / -; at most 100 characters)");
       if (params.setup_cmds !== undefined && (!Array.isArray(params.setup_cmds) || params.setup_cmds.some((c) => typeof c !== "string" || !c.trim())))
         throw new ToolError("setup_cmds must be an array of non-empty shell command strings");
       let gateLanes = GATE_LANES;
@@ -859,6 +875,8 @@ export function registerImplTools(tools, H) {
           executor,
           attester,
           attester_effort: attesterEffort ?? null,
+          executor_model: executorModel ?? null,
+          executor_effort: executorEffort ?? null,
           check_strength: checkStrength,
           check_strength_skipped: checkStrengthSkipped,
           protected_paths: parsed.protectedPaths,
@@ -1003,9 +1021,9 @@ export function registerImplTools(tools, H) {
       };
       let sc;
       try {
-        sc = await jev.scoreRouting(state);
+        sc = await router.scoreRouting(state);
       } catch (err) {
-        throw new ToolError(`Jev routing failed (${err.message}); proposals were saved as tasks — retry route_wave with the same candidates`);
+        throw new ToolError(`routing failed (${err.message}); proposals were saved as tasks — retry route_wave with the same candidates`);
       }
 
       const rows = cands.map((t, i) => ({ i, task: t, ready: sc.ready[i], done: sc.done[i], outcome: null, reason: "" }));
@@ -1280,6 +1298,8 @@ export function registerImplTools(tools, H) {
         "--repo", s.repo, "--worktree", lane.worktree, "--branch", lane.branch, "--base", lane.start_from,
         ...(lane.conflict_branch ? ["--conflict-branch", lane.conflict_branch] : []),
         ...(exe ? ["--executor", exe, "--executor-lane", lane.executor] : []),
+        ...(exe && s.executor_model ? ["--executor-model", s.executor_model] : []),
+        ...(exe && s.executor_effort ? ["--executor-effort", s.executor_effort] : []),
         "--prompt-file", promptFile, "--checks-file", checksFile, "--setup-file", setupFile, "--qa-dir", lane.qa_dir, "--port", String(lane.port),
         ...(useMcp ? ["--qa-mcp-config", mcpFile] : []),
         "--out-dir", outDir, "--iter", String(k),
@@ -1699,7 +1719,15 @@ export function registerImplTools(tools, H) {
         newTasks.push(t.id);
       }
       if (Array.isArray(r.baseline) && !s.verification_baseline)
-        s.verification_baseline = { sha: r.base_sha, checks: r.baseline.map((b) => ({ cmd: b.cmd, exit: b.exit, sigs: b.sigs ?? [] })) };
+        s.verification_baseline = { sha: r.base_sha, checks: r.baseline.map((b) => ({ cmd: b.cmd, exit: b.exit, sigs: b.sigs ?? [], ...(b.log ? { log: b.log } : {}) })) };
+      // The baseline's signatures are re-read from its log with the current matcher, so a matcher change between
+      // waves cannot turn the same failure into a "new" one. A baseline recorded before logs were kept falls back
+      // to the first wave directory holding baseline-<k>.log, then to the stored signatures.
+      const baselineSigs = (b) => {
+        const k = s.verification_baseline.checks.indexOf(b);
+        const log = [b.log, ...s.waves.map((w) => sr(s, "waves", `w${w.n}`, `baseline-${k + 1}.log`))].find((f) => f && fs.existsSync(f));
+        return log && failureSignatures ? failureSignatures(log) : b.sigs;
+      };
       // A Verification failure whose every failure line was already failing on the baseline is the
       // repo's pre-existing state, not this run's doing: a warning, not a fix task. AC checks never
       // use the baseline (an AC is expected to fail before its step lands).
@@ -1707,7 +1735,7 @@ export function registerImplTools(tools, H) {
       const isPreexisting = (c) => {
         const b = s.verification_baseline?.checks.find((x) => x.cmd === c.cmd);
         if (!b || b.exit === 0 || !Array.isArray(c.sigs) || !c.sigs.length) return false;
-        const known = new Set(b.sigs);
+        const known = new Set(baselineSigs(b));
         return c.sigs.every((x) => known.has(x));
       };
       const checkRows = [

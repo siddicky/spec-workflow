@@ -11,7 +11,7 @@ MCP server for `/spec-ralplan` review runs and `/spec-ralph` implementation runs
 ## Requirements
 - Node >= 22 (launcher looks at `REVIEW_TRACKER_NODE`, then `PATH`, then `~/.nvm`, Homebrew).
 - `REVIEW_TRACKER_COMPANION_ROOT` overrides the companion lookup (default: `companions/` here).
-- Jev routing needs `TYPESAFE_API_KEY` or `~/.config/typesafe/api_key`; `REVIEW_TRACKER_JEV_FAKE=1` is the deterministic fake used by tests.
+- System One (routing, check strength, test integrity, evidence and duplicate checks) runs on GLM (`server/glm.mjs`, `server/router.mjs`): `glm-5.3-flash` on Z.ai's Anthropic-compatible endpoint, structured output through one forced tool call, checked in code and re-asked once. Key and endpoint come from `~/.chelper/config.yaml` (`npx @z_ai/coding-helper`) or `REVIEW_TRACKER_GLM_{KEY,URL,MODEL}`. `REVIEW_TRACKER_JEV=typesafe` uses TypeSafe's Jev (`TYPESAFE_API_KEY` or `~/.config/typesafe/api_key`) and its calibrated hard-fail policy; `REVIEW_TRACKER_JEV_FAKE=1` is the deterministic fake used by tests.
 
 ## State
 The run index lives in `${XDG_STATE_HOME:-~/.local/state}/review-tracker/` (`REVIEW_TRACKER_STATE_DIR`). Review runs keep `tracker.json` in the project's `review-run/`; implementation runs keep it, the lane worktrees, prompts, logs, QA artifacts and `report.md` in `<repo>/.spec-ralph/` (added to the repo's local `.git/info/exclude`).

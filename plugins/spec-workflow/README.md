@@ -56,7 +56,7 @@ claude mcp remove review-tracker -s user
 |---|---|
 | Everything past the interview | Node >= 22 (the launcher checks `REVIEW_TRACKER_NODE`, then `PATH`, `~/.nvm`, Homebrew) |
 | Lanes | The CLI for each lane you use: `codex`, `muse`, `grok`. Under Claude Code, `claude` lanes are not used: a Claude lane reviewing a Claude orchestrator is not independent |
-| `/spec-ralph` routing | A TypeSafe key in `TYPESAFE_API_KEY` or `~/.config/typesafe/api_key`. spec-ralph checks this before it creates anything |
+| `/spec-ralph` routing | A Z.ai GLM Coding Plan key in `~/.chelper/config.yaml` (`npx @z_ai/coding-helper`) or `REVIEW_TRACKER_GLM_KEY`. spec-ralph checks this before it creates anything. `REVIEW_TRACKER_JEV=typesafe` keeps TypeSafe's Jev instead |
 | `/spec-ralph` lane setup | Whatever the target repo's setup needs on your login PATH, e.g. `uv` for a `uv.lock` repo. An AC check whose program does not resolve makes `create_impl_run` refuse the plan |
 | UI tasks | `npx` (lanes start `@playwright/mcp@0.0.83` for browser QA) |
 

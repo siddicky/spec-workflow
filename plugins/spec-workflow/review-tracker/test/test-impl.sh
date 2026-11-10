@@ -11,7 +11,7 @@ NODE=${NODE:-$(command -v node || ls -d $HOME/.nvm/versions/node/*/bin/node 2>/d
 SERVER=$TD/../server
 T=$(cd /tmp && pwd -P)/rt-impl   # real path: the tracker records realpaths
 rm -rf $T && mkdir -p $T/srv $T/state $T/plans
-cp $SERVER/review-tracker.mjs $SERVER/jev.mjs $SERVER/impl.mjs $SERVER/prompts.mjs $SERVER/jev-integrity.mjs $T/srv/ && ln -s $SERVER/node_modules $T/srv/node_modules
+cp $SERVER/review-tracker.mjs $SERVER/jev.mjs $SERVER/impl.mjs $SERVER/prompts.mjs $SERVER/jev-integrity.mjs $SERVER/router.mjs $SERVER/glm.mjs $T/srv/ && ln -s $SERVER/node_modules $T/srv/node_modules
 export REVIEW_TRACKER_JEV_FAKE=1 REVIEW_TRACKER_STATE_DIR=$T/state REVIEW_TRACKER_COMPANION_ROOT=$TD/../companions SPEC_RALPH_SERVER_ROOT=$TD/..
 unset SPEC_RALPH_EXECUTOR_CMD
 PATHENV="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
@@ -578,6 +578,8 @@ mkdir -p $RT8/tests && print 'def test_add():\n    assert add(1, 2) == 3' > $RT8
 mkplan $T/plans/tamper.plan.md "APPROVED by user on 2026-10-31"
 print '\n## Protected paths\n\n- `fixtures/**` golden outputs' >> $T/plans/tamper.plan.md
 check "an unknown attester effort is refused" 'attester_effort: effort for codex must be one of' "$(rt create_impl_run "$(jq -nc --arg p $T/plans/tamper.plan.md --arg r $RT8 --arg pe "$PATHENV" '{plan_path:$p,repo:$r,path_env:$pe,attester_effort:"ultra"}')")"
+check "an unknown executor effort is refused" 'executor_effort: effort for claude must be one of' "$(rt create_impl_run "$(jq -nc --arg p $T/plans/tamper.plan.md --arg r $RT8 --arg pe "$PATHENV" '{plan_path:$p,repo:$r,path_env:$pe,executor_effort:"ultra"}')")"
+check "a malformed executor model is refused" 'executor_model must be a model id' "$(rt create_impl_run "$(jq -nc --arg p $T/plans/tamper.plan.md --arg r $RT8 --arg pe "$PATHENV" '{plan_path:$p,repo:$r,path_env:$pe,executor_model:"sonnet; rm -rf /"}')")"
 check "an unknown gate-lane effort is refused" 'gate_lanes: effort for grok must be one of' "$(rt create_impl_run "$(jq -nc --arg p $T/plans/tamper.plan.md --arg r $RT8 --arg pe "$PATHENV" '{plan_path:$p,repo:$r,path_env:$pe,gate_lanes:[{lane:"codex",role:"verify"},{lane:"grok",role:"attack",effort:"max"}]}')")"
 OUT=$(rt create_impl_run "$(jq -nc --arg p $T/plans/tamper.plan.md --arg r $RT8 --arg pe "$PATHENV" '{plan_path:$p,repo:$r,path_env:$pe}')")
 R8=$(print -r -- "$OUT" | jq -r .run_id)
@@ -589,6 +591,7 @@ A1=$(rt assign_lane_iteration "{\"run_id\":\"$R8\",\"task_id\":\"T-1\"}"); OD=$(
 BASE8=$(git -C $RT8 rev-parse HEAD)
 check "first iteration from the wave base asks for a baseline" "'--baseline' '1'" "$(print -r -- "$A1" | jq -r .command)"
 check "…and diffs against the wave base" "'--diff-base' '$BASE8'" "$(print -r -- "$A1" | jq -r .command)"
+check "no executor model or effort by default" "absent" "$(print -r -- "$A1" | jq -r .command | grep -q -- '--executor-model\|--executor-effort' && echo present || echo absent)"
 check "the executor prompt carries the test rules" 'Never edit, weaken, skip, or delete an existing test' "$(cat $(print -r -- "$A1" | jq -r .prompt_file))"
 check "…and names the protected paths" 'Protected paths' "$(cat $(print -r -- "$A1" | jq -r .prompt_file))"
 jq -n --arg b $BASE8 '{iter:1,executor_exit:0,committed:true,base_sha:$b,head_sha:"h8",setup:[],
@@ -619,6 +622,20 @@ check "the attester runs at the run's effort" 'task --read-only --effort xhigh' 
 check "the attest prompt states the baseline as a harness fact" 'ALREADY PASSED before the change' "$ATP"
 check "…and the changed test files" 'Test files modified: `tests/test_add.py`' "$ATP"
 check "…and asks for the test-integrity judgment" 'A weakened assertion' "$ATP"
+
+print "== executor model and effort =="
+RTE=$T/rte; mkrepo $RTE
+mkplan $T/plans/exec-tuning.plan.md "APPROVED by user on 2026-11-08"
+OUT=$(rt create_impl_run "$(jq -nc --arg p $T/plans/exec-tuning.plan.md --arg r $RTE --arg pe "$PATHENV" '{plan_path:$p,repo:$r,path_env:$pe,executor_model:"claude-sonnet-5-5",executor_effort:"high"}')")
+RE=$(print -r -- "$OUT" | jq -r .run_id)
+check "the summary shows the executor model" '"executor_model": "claude-sonnet-5-5"' "$OUT"
+check "…and the executor effort" '"executor_effort": "high"' "$OUT"
+rt route_wave "{\"run_id\":\"$RE\",\"candidates\":[{\"task_id\":\"T-1\"}]}" >/dev/null
+AE=$(rt assign_lane_iteration "{\"run_id\":\"$RE\",\"task_id\":\"T-1\"}")
+check "the lane command passes the executor model" "'--executor-model' 'claude-sonnet-5-5'" "$(print -r -- "$AE" | jq -r .command)"
+check "…and the executor effort" "'--executor-effort' 'high'" "$(print -r -- "$AE" | jq -r .command)"
+rt reset_lane "{\"run_id\":\"$RE\",\"lane_id\":\"L-1\"}" >/dev/null 2>&1
+rt close_impl_run "{\"run_id\":\"$RE\",\"outcome\":\"aborted\"}" >/dev/null 2>&1
 
 print "== v1.8 Jev test-integrity pass (fake Jev markers) =="
 git -C $RT8 checkout -q -b jevside

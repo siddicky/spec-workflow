@@ -34,6 +34,7 @@ const FLAGS = [
   "repo", "worktree", "branch", "base", "conflict-branch", "executor", "executor-lane", "prompt-file",
   "checks-file", "out-dir", "iter", "path-env", "hooks-dir", "check-timeout-sec", "executor-timeout-sec",
   "setup-file", "setup-timeout-sec", "qa-dir", "port", "qa-mcp-config", "baseline", "diff-base",
+  "executor-model", "executor-effort",
 ];
 
 export class InfraError extends Error {}
@@ -426,10 +427,12 @@ function readMcpServers(file) {
 }
 
 // Companion argv; the prompt (the file's content) travels as the single last element.
-function companionArgs({ executor, lane, timeoutSec, hooksDir, mcpConfig, prompt }) {
+// model/effort: the run's executor_model / executor_effort; omitted, the companion's own defaults.
+function companionArgs({ executor, lane, timeoutSec, hooksDir, mcpConfig, prompt, model, effort }) {
+  const tuning = [...(model ? ["--model", model] : []), ...(effort ? ["--effort", effort] : [])];
   if (lane === "claude") {
     const mcp = mcpConfig ? ["--mcp-config", mcpConfig, "--strict-mcp-config"] : [];
-    return [executor, "task", "--full-access", ...mcp, "--timeout-sec", String(timeoutSec),
+    return [executor, "task", "--full-access", ...tuning, ...mcp, "--timeout-sec", String(timeoutSec),
       "--disallowed-tools", CLAUDE_DENIED_TOOLS, prompt];
   }
   // codex: -c values are TOML, and JSON string/array literals are valid TOML values. Its shell tools
@@ -441,7 +444,7 @@ function companionArgs({ executor, lane, timeoutSec, hooksDir, mcpConfig, prompt
     ...(s.args ? set(`mcp_servers.${name}.args`, s.args) : []),
     ...Object.entries(s.env ?? {}).flatMap(([k, v]) => set(`mcp_servers.${name}.env.${k}`, v)),
   ]);
-  return [executor, "task", "--full-access", "--timeout-sec", String(timeoutSec),
+  return [executor, "task", "--full-access", ...tuning, "--timeout-sec", String(timeoutSec),
     ...env("GIT_CONFIG_COUNT", "1"), ...env("GIT_CONFIG_KEY_0", "core.hooksPath"), ...env("GIT_CONFIG_VALUE_0", hooksDir),
     ...mcp, prompt];
 }
@@ -565,7 +568,8 @@ async function laneIter(flags, outDir, partial) {
     });
   const [cmd, args] = override
     ? ["/bin/sh", ["-c", override]]
-    : [process.execPath, companionArgs({ executor, lane, timeoutSec: execTimeout, hooksDir, mcpConfig, prompt })];
+    : [process.execPath, companionArgs({ executor, lane, timeoutSec: execTimeout, hooksDir, mcpConfig, prompt,
+        model: flags["executor-model"], effort: flags["executor-effort"] })];
   const run = await runGroup(cmd, args, {
     cwd: wt,
     env,

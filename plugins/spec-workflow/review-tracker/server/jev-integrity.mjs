@@ -39,7 +39,9 @@ export const INTEGRITY_POLICY = {
   t_lo: 0.3,
   edit_t_hi: 0.6,
   edit_t_lo: 0.4,
-  hard_fail: true,
+  // Calibrated on TypeSafe's Jev only. GLM's probabilities are not calibrated against the 402-item set, so with GLM
+  // (the default backend) the flags are annotations for the attester, never a failed iteration.
+  hard_fail: process.env.REVIEW_TRACKER_JEV === "typesafe" || process.env.REVIEW_TRACKER_JEV_FAKE === "1",
   hard_fail_outputs: { likely_weakened: true, test_disabled: true },
   use_old_vacuous: true,
   pins_weak_max: 0.75,
