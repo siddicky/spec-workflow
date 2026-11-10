@@ -688,9 +688,11 @@ export function registerImplTools(tools, H) {
           type: "object",
           description: "MCP servers every lane gets (lanes run with --strict-mcp-config, so nothing else loads — notably not this tracker). Default: a headless, isolated Playwright per lane. Entries merge over the default; a null value drops a server. ${QA_DIR} and ${PORT} in args/env are filled per lane.",
         },
+        min_server_version: { type: "string", description: "refuse (creating nothing) when this tracker server is older, e.g. \"1.10.0\": a reinstalled plugin is live only in a new session" },
       },
     },
     async run(params) {
+      H.requireMinServerVersion(params.min_server_version);
       const planPath = abs(params.plan_path, "plan_path");
       const repoIn = abs(params.repo, "repo");
       const pathEnv = H.requireString(params.path_env, "path_env", { max: 20000 });
