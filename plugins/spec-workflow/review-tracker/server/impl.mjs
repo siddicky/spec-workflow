@@ -1017,7 +1017,8 @@ export function registerImplTools(tools, H) {
       l.superseded_by ??= `resolve_task ${task.id} ${kind}`;
       l.superseded_task ??= task.id; // a record: the task whose closing retired this branch
     }
-    for (const g of group) {
+    // the task a branch belonged to goes first, so a check it shares with its repair keeps its name
+    for (const g of [...group].reverse()) {
       const handed = { to, checks: [], findings: [...taskFindings(g)], acs: acsOf(g), ...(g.conflict_branch ? { branch: g.conflict_branch } : {}) };
       for (const c of g.local_checks ?? []) {
         handed.checks.push({ ac: c.ac ?? null, cmd: c.cmd });
@@ -1555,8 +1556,6 @@ export function registerImplTools(tools, H) {
     if (deferredNow.length) out.push(`the latest merge skipped the checks of ACs whose steps have not landed: ${deferredNow.map((c) => c.ac).join(", ")}`);
     const inFlight = s.lanes.filter((l) => l.status === "running" || l.status === "checking" || l.status === "attesting");
     if (inFlight.length) out.push(`lanes still in flight: ${inFlight.map((l) => l.id).join(", ")}`);
-    const retry = mergeable(s);
-    if (retry.length) out.push(`a done branch is still waiting to merge: ${laneList(retry)}`);
     if (open.length) out.push(`${open.length} task(s) are still open (${open.slice(0, 8).map((t) => `${t.id} ${t.status}`).join(", ")}${open.length > 8 ? ", ..." : ""}): route them, or resolve_task what will not run`);
     return out;
   };
@@ -2646,16 +2645,18 @@ export function registerImplTools(tools, H) {
       const lateDeferred = [];
       const notLanded = (c) => {
         if (c.kind === "verification" || !c.ac || s.merge_checks.some((m) => m.regression_for && m.cmd === c.cmd)) return [];
-        // who answers for the check now: for an AC's merge check the tasks that deliver the AC; for a local check
-        // the task it ran for while that task is done, else (the task was closed after the merge was assigned, or
-        // the row names the task the check came from) the tasks that hold the check now, fix tasks aside
+        // who answers for the check: for an AC's merge check the done tasks that deliver the AC; for a local check
+        // the task that holds it while that task is done; if that task was closed since the merge was assigned (or
+        // the row names the closed task the check came from), the tasks that hold the check now, fix tasks aside
         const row = c.kind === "local" ? s.tasks.find((t) => t.id === (c.held_by ?? c.task_id)) : null;
         const ts =
           c.kind !== "local"
-            ? s.tasks.filter((t) => deliversAcs(t).includes(c.ac))
+            ? s.tasks.filter((t) => t.status === "done" && deliversAcs(t).includes(c.ac))
             : row?.status === "done"
               ? [row]
-              : s.tasks.filter((t) => !isClosed(t) && t.source !== "verification" && (t.local_checks ?? []).some((x) => x.cmd === c.cmd));
+              : row && isClosed(row)
+                ? s.tasks.filter((t) => !isClosed(t) && t.source !== "verification" && (t.local_checks ?? []).some((x) => x.cmd === c.cmd))
+                : [];
         return uniq(ts.flatMap((t) => unlanded(s, t)?.task_id ?? []));
       };
       const failing = checkRows.filter((c) => {
@@ -3232,9 +3233,10 @@ export function registerImplTools(tools, H) {
     if (!w.gate_cycle && !noReview) return ["open_wave_gate"];
     if (!w.gate) return [noReview ? `record_wave_gate (nothing to review: ${w.gate_scope.why}; no gate lanes to run)` : "land carried_findings, run the gate review lanes, gate_status, record_wave_gate"];
     const blockers = completeBlockers(s);
-    if (!blockers.length) return ["close_impl_run outcome=complete"];
-    if (s.wave >= s.wave_cap) return ["close_impl_run outcome=wave_cap"];
     const retry = mergeable(s);
+    // a done branch still waiting to merge is retried before the close is offered (the close itself does not ask)
+    if (!blockers.length && !retry.length) return ["close_impl_run outcome=complete"];
+    if (s.wave >= s.wave_cap) return ["close_impl_run outcome=wave_cap"];
     const ew = emptyWave(s);
     const rc = routeCall(s);
     const late = unverifiedWhy(s);
@@ -3257,7 +3259,7 @@ export function registerImplTools(tools, H) {
       ...(w.gate.status !== "OPEN"
         ? [`record_wave_gate {"run_id":"${s.run_id}"} again once the wave ${w.n} gate can open: it is ${w.gate.status}${(w.gate.reasons ?? []).length ? ` (${w.gate.reasons.slice(0, 3).join("; ")})` : ""} and no task is open, so settle it on the gate run first${s.gate_run_id ? ` (next_action {"run_id":"${s.gate_run_id}"}: adjudicate, attest, finish its lanes)` : ""}`]
         : []),
-      ...(!mergeClean || w.gate.status === "OPEN" ? [`route_wave with a {new:{title, ac_refs, rationale}} proposal for the fix: ${blockers[0]}, and no task is open to fix it`] : []),
+      ...(!mergeClean || w.gate.status === "OPEN" ? [`route_wave with a {new:{title, ac_refs, rationale}} proposal for the fix: ${blockers[0] ?? "the run cannot complete"}, and no task is open to fix it`] : []),
     ];
   }
 
