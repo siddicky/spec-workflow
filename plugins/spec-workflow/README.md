@@ -13,7 +13,7 @@ A spec-first pipeline for Claude Code. Each stage writes a file you approve befo
 
 Passing checks prove only as much as the checks do. Four layers keep the checks honest:
 
-1. **Tests are written first, against the plan.** A task whose plan step has pins starts in a red phase: the lane writes failing tests only, one per pin, with expected values taken from the plan or spec. The harness checks in code that only test files changed, every pin id is in a test, and every check fails because a test fails (not a missing runner, no tests found, or a timeout). A reviewer from a different vendor reads the tests before any code exists and answers per pin (`RED P-1.1: OK|WEAK`). Then the implementation iterations run with the red tests frozen: changing or deleting one fails the iteration, adding tests is free, and an executor that believes a red test is wrong can dispute it (`RED-DISPUTE`), which the reviewer rules on. Gate findings follow the same flow when the plan names a `## Test runner`. ACs several steps deliver have their pins checked at the wave gate as required coverage.
+1. **Tests are written first, against the plan (experimental, off by default).** With `create_impl_run red_first: true`, a task whose plan step has pins starts in a red phase (without it every lane is green and `## Pins` / `## Test runner` are only parsed and linted; known gaps, being finished in 0.6): the lane writes failing tests only, one per pin, with expected values taken from the plan or spec. The harness checks in code that only test files changed, every pin id is in a test, and every check fails because a test fails (not a missing runner, no tests found, or a timeout). A reviewer from a different vendor reads the tests before any code exists and answers per pin (`RED P-1.1: OK|WEAK`). Then the implementation iterations run with the red tests frozen: changing or deleting one fails the iteration, adding tests is free, and an executor that believes a red test is wrong can dispute it (`RED-DISPUTE`), which the reviewer rules on. Gate findings follow the same flow when the plan names a `## Test runner`. ACs several steps deliver have their pins checked at the wave gate as required coverage.
 2. **The harness measures facts in plain code.** These facts cost nothing, are the same for the same commit, and a lane can't argue with them.
    - Each lane's checks run on the wave base before the coder starts, and any that already pass are named to the coder and the attester.
    - Every iteration's diff is scanned for changed test files and for files the checks read. One test-path matcher serves the runner and the server; `## Test paths` extends it.
@@ -98,7 +98,7 @@ This release comes from an analysis of 22 recorded runs. Only the toy build ende
 - `complete` is refused while a task is open or anything changed after the latest merge was assigned; `impl_status.next` names a call the server accepts in every state, and the generated-sequence tests check it.
 - An empty diff returns the task to routing with the hint to `resolve_task ... on_base` or re-plan. Baseline failures are judged by delta. Output goes to `.spec-ralph/<run8>/`. `min_server_version` on `create_run` and `create_impl_run` refuses an older bundled server; a 1.9.0 server ignores the parameter, so the skills read `server_version` from `list_runs` first (absent means older than 1.10.0) and stop. A hand-over keeps the stricter of two checks on one command and moves the closed task's pins to the task that takes over; a bundle that covers gate findings runs red-first like a gate-finding task; a gate finding reported again after its fix reopens its done owner.
 
-**Red-first phase**: described above; `red_iter_cap` (default 2) is separate from the 5 green iterations.
+**Red-first phase** (experimental, off by default, enabled with `red_first: true`; known gaps, finished in 0.6): described above; `red_iter_cap` (default 2) is separate from the 5 green iterations.
 
 **Plan review that can converge**
 - A combo or adversary review defaults to `confirmation_scope: "diff"`: cycle 2 and later review the diff from the revision the previous cycle reviewed, and every finding is tagged `in_diff` or `outside_diff`. Snapshots carry `artifact_path`; the tracker keeps content-addressed copies under `review-run/snapshots/`. Only a new CRITICAL or an in-diff must-fix forces another cycle; a new outside-diff MAJOR that was fixed and attested FIXED is a late finding, listed at approval.
@@ -108,7 +108,7 @@ This release comes from an analysis of 22 recorded runs. Only the toy build ende
 
 **Cost consequences**
 - Waves that land nothing, or little, cost fewer gate lanes; routing costs nothing.
-- A pinned task adds a red iteration and a red review. Disputes add one attester call each.
+- With `red_first: true` (experimental), a pinned task adds a red iteration and a red review. Disputes add one attester call each.
 - Confirmation cycles review a diff, not the whole plan, so a plan review is less likely to run into its cycle cap.
 
 All of this is covered by the offline suites. It is not yet run through a full live `/spec-ralplan` and `/spec-ralph` pair.
