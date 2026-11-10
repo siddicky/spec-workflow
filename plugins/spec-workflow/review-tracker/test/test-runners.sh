@@ -5,7 +5,7 @@
 # and waits for it.
 # Usage: zsh test-runners.sh      (wipes /tmp/rt-runners)
 set -u
-TD=${0:A:h}
+TD=${RT_TD:-${0:A:h}}
 SERVER=${TD:h}
 NODE=${NODE:-$(command -v node || ls -d $HOME/.nvm/versions/node/*/bin/node 2>/dev/null | tail -1)}
 LI=$SERVER/bin/lane-iter.mjs
@@ -130,7 +130,7 @@ cat > $T/w-hang.sh <<'EOF'
 sleep 30
 EOF
 print -r -- '[{"ac":"AC-T","cmd":"sleep 20"}]' > $T/c-slow.json
-li $T/w-hang.sh $T/wt-b $BB main $T/out/b2 2 $T/c-slow.json --executor-timeout-sec 1 --check-timeout-sec 1; rc=$?
+li $T/w-hang.sh $T/wt-b $BB main $T/out/b2 2 $T/c-slow.json --executor-timeout-sec 3 --check-timeout-sec 3; rc=$?
 R2=$T/out/b2/result.json
 checkeq "exits 0 despite the timeouts" 0 $rc
 checkeq "worktree was reset + cleaned before the executor ran" b "$(<$T/s1b-seen)"
@@ -203,12 +203,12 @@ checkeq "lane-iter leads its own group; lane.pid names it" "$LIPID yes" "$(ps -o
 read -r CPID CPGID CLS < $O4/child.pid
 FPID=$(ps -o ppid= -p $CPID | tr -d ' ')
 checkeq "the writer leads its own group, apart from lane-iter's" "$CPID yes" "$CPGID $([[ $CPGID != $LIPID ]] && print yes)"
-kill -9 -- -$LIPID
+[[ -n $LIPID ]] && kill -9 -- -$LIPID
 waitfor 5 dead $LIPID
 checkeq "lane-iter's group is gone" yes "$(yn dead $LIPID)"
 checkeq "the detached writer survived; child.pid is live per the start-time check" yes "$(yn reclive $O4/child.pid)"
 checkeq "a stale lane.pid is left behind, no result.json" "yes no" "$(yn test -e $O4/lane.pid) $(yn test -e $O4/result.json)"
-kill -TERM -- -$CPGID
+[[ -n $CPGID ]] && kill -TERM -- -$CPGID
 waitfor 10 dead $CPID; waitfor 10 dead $FPID
 checkeq "killing the group named in child.pid stops the writer; the fake executor exits" "yes yes" "$(yn dead $CPID) $(yn dead $FPID)"
 INO=$(inode $T/wt-g)
@@ -225,10 +225,10 @@ touch $T/s5-slow
 WMPID=$("$NODE" $T/detach.mjs $T/logs/s5-wave-merge.log "$NODE" $WM --repo $R --worktree $T/wt-merge5 --branch $INT5 \
   --manifest $T/m5.json --out-dir $T/out/w5 --path-env "$PATH")
 waitfor 20 test -s $T/s5-check.pid
-kill -9 -- -$WMPID
+[[ -n $WMPID ]] && kill -9 -- -$WMPID
 waitfor 5 dead $WMPID
 checkeq "wave-merge killed mid-check: stale merge.pid, no result.json" "yes yes no" "$(yn dead $WMPID) $(yn test -e $T/out/w5/merge.pid) $(yn test -e $T/out/w5/result.json)"
-kill -9 -- -$(<$T/s5-check.pid) 2>/dev/null   # the detached check outlives its runner; reap it
+[[ -s $T/s5-check.pid ]] && kill -9 -- -$(<$T/s5-check.pid) 2>/dev/null   # the detached check outlives its runner; reap it
 H5=$(git -C $R rev-parse $INT5)
 git -C $T/wt-merge5 merge --no-commit --no-ff $BC >/dev/null 2>&1
 echo junk > $T/wt-merge5/junk.txt; echo dirty >> $T/wt-merge5/a.txt
@@ -291,7 +291,7 @@ SIGJOB=$!
 waitfor 20 test -f $T/s4-started; waitfor 5 test -s $T/out/h2/child.pid
 read -r SPID SPGID SLS < $T/out/h2/child.pid
 read -r LPID LREST < $T/out/h2/lane.pid
-kill -TERM $LPID
+[[ -n $LPID ]] && kill -TERM $LPID
 wait $SIGJOB; rc=$?
 checkeq "lane-iter exits 143, writer stopped, lane.pid removed, no result.json" "143 yes no no" "$rc $(yn dead $SPID) $(yn test -e $T/out/h2/lane.pid) $(yn test -e $T/out/h2/result.json)"
 
@@ -431,11 +431,11 @@ cat > $T/c-dl.json <<'EOF2'
 [{"ac":null,"cmd":"echo 'FAIL old'; exit 1","delta_of":0,"baseline_sigs":["FAIL old"]},
  {"ac":null,"cmd":"echo 'FAIL old'; echo 'FAIL new'; exit 1","delta_of":0,"baseline_sigs":["FAIL old"]},
  {"ac":"AC-9","cmd":"echo 'FAIL old'; exit 1"},
- {"ac":null,"cmd":"echo 'FAIL old'; sleep 5; exit 1","delta_of":0,"baseline_sigs":["FAIL old"]},
+ {"ac":null,"cmd":"echo 'FAIL old'; sleep 20; exit 1","delta_of":0,"baseline_sigs":["FAIL old"]},
  {"ac":null,"cmd":"exit 1","delta_of":0,"baseline_sigs":["FAIL old"]},
  {"ac":null,"cmd":"true","delta_of":0,"baseline_sigs":["FAIL old"]}]
 EOF2
-li $T/w-dl.sh $T/wt-dl dl/lane main $T/out/dl1 1 $T/c-dl.json --check-timeout-sec 1; rc=$?
+li $T/w-dl.sh $T/wt-dl dl/lane main $T/out/dl1 1 $T/c-dl.json --check-timeout-sec 3; rc=$?
 RDL1=$T/out/dl1/result.json
 checkeq "delta check: exit 1 with only the baseline's failure line passes" "1 true []" "$(J $RDL1 '.checks[0]|"\(.exit) \(.delta_ok) \(.new_sigs|tojson)"')"
 checkeq "…one with a new failure line fails and names only that line" '1 false ["FAIL new"]' "$(J $RDL1 '.checks[1]|"\(.exit) \(.delta_ok) \(.new_sigs|tojson)"')"
@@ -525,9 +525,9 @@ cat > $T/c-red.json <<'EOF2'
  {"ac":"AC-2","cmd":"sh tests/test_missing.sh"},
  {"ac":"AC-3","cmd":"grep -q x calc.py"},
  {"ac":"AC-4","cmd":"echo 'No test files found, exiting with code 1'; exit 1"},
- {"ac":"AC-5","cmd":"sleep 5"}]
+ {"ac":"AC-5","cmd":"sleep 20"}]
 EOF2
-li $T/w-red.sh $T/wt-red red/lane $BF $T/out/red1 1 $T/c-red.json --diff-base $BF --phase red --pins '["P-1.1","P-1.2","P-1.10"]' --test-runner 'sh {files}' --check-timeout-sec 1; rc=$?
+li $T/w-red.sh $T/wt-red red/lane $BF $T/out/red1 1 $T/c-red.json --diff-base $BF --phase red --pins '["P-1.1","P-1.2","P-1.10"]' --test-runner 'sh {files}' --check-timeout-sec 3; rc=$?
 RR=$T/out/red1/result.json
 checkeq "a red run exits 0 and says its phase" "0 red" "$rc $(J $RR .phase)"
 checkeq "a check that fails on a failing test is a valid red" "1 true" "$(J $RR '.checks[0]|"\(.exit) \(.red_valid)"')"
@@ -539,7 +539,7 @@ checkeq "the test runner runs over the test files the lane changed, as one more 
 checkeq "pins_found names the changed test file that holds each pin id, as a whole token" '{"P-1.1":["tests/test_pin.sh"],"P-1.2":[],"P-1.10":["tests/test_ten.sh"]}' "$(J $RR '.pins_found|tojson')"
 REDSHA=$(J $RR .head_sha)
 print 'echo nothing > /dev/null' > $T/w-red0.sh
-li $T/w-red0.sh $T/wt-red0 red0/lane $BF $T/out/red0 1 $T/c-red.json --diff-base $BF --phase red --pins '["P-1.1"]' --test-runner 'sh {files}' --check-timeout-sec 1
+li $T/w-red0.sh $T/wt-red0 red0/lane $BF $T/out/red0 1 $T/c-red.json --diff-base $BF --phase red --pins '["P-1.1"]' --test-runner 'sh {files}' --check-timeout-sec 3
 checkeq "an executor that wrote nothing: no runner check, no pin found, nothing committed" '5 {"P-1.1":[]} false' "$(J $T/out/red0/result.json '"\(.checks|length) \(.pins_found|tojson) \(.committed)"')"
 
 print "== green after red: lane-iter --red-sha reports changed red tests and disputes =="
@@ -581,8 +581,9 @@ GATE="git pu""sh|gh p""r|gh re""po"
 checkeq "neither runner spells the push/PR/repo commands" "" "$(grep -nE "$GATE" $LI $WM)"
 
 print "== leftovers =="
-for f in $T/out/**/child.pid(N); do reclive $f && kill -9 -- -$(cut -d' ' -f2 $f) 2>/dev/null; done
+for f in $T/out/**/child.pid(N); do reclive $f && [[ -n "$(cut -d' ' -f2 $f)" ]] && kill -9 -- -$(cut -d' ' -f2 $f) 2>/dev/null; done
 checkeq "no stray runner, fake or writer processes" yes "$(yn waitfor 10 nostray)"
 checkeq "runners wrote nothing to stderr on the normal paths" "" "$(<$T/logs/runner.err)"
+#### FOOTER
 print "\n$pass passed, $fail failed"
 [[ $fail -eq 0 ]]

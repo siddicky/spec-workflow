@@ -4,7 +4,7 @@
 # and legacy (cycle_scope=run) behaviour unchanged.
 # Usage: zsh test-v15.sh [expected-version]      (lives OUTSIDE $T — the script wipes $T)
 set -u
-TD=${0:A:h}   # this test dir; the server under test is ../server
+TD=${RT_TD:-${0:A:h}}   # this test dir; the server under test is ../server
 export REVIEW_TRACKER_COMPANION_ROOT=${REVIEW_TRACKER_COMPANION_ROOT:-$TD/../companions}
 NODE=${NODE:-$(command -v node || ls -d $HOME/.nvm/versions/node/*/bin/node 2>/dev/null | tail -1)}
 SRC=${SRC:-$TD/../server/review-tracker.mjs}
@@ -14,14 +14,9 @@ rm -rf $T && mkdir -p $T/p1 $T/p2 $T/p3
 cp "$SRC" $T/server.mjs && cp "$(dirname $SRC)/jev.mjs" $T/jev.mjs && cp "$(dirname $SRC)/impl.mjs" $T/impl.mjs && cp "$(dirname $SRC)/prompts.mjs" "$(dirname $SRC)/jev-integrity.mjs" "$(dirname $SRC)/test-paths.mjs" "$(dirname $SRC)/gate-model.mjs" $T/ && ln -s "$(dirname $SRC)/node_modules" $T/node_modules
 echo '{}' > $T/runs-index.json
 
-rt() { # rt <tool> <json-args> -> result text; TOOL-ERROR:/JSONRPC-ERROR: on failure
-  local tool=$1 args=$2
-  ( printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"t","version":"0"}}}'
-    sleep 0.15
-    printf '%s\n' "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"$tool\",\"arguments\":$args}}"
-    sleep 0.3 ) | "$NODE" $T/server.mjs 2>>$T/stderr.log \
-    | jq -r 'select(.id==2) | if .error then "JSONRPC-ERROR: \(.error.message)" elif .result.isError then "TOOL-ERROR: \(.result.content[0].text)" else .result.content[0].text end'
-}
+source $TD/rt-persist.zsh
+rt_start $T/server.mjs $T/stderr.log
+trap rt_stop EXIT
 pass=0; fail=0
 check() { if [[ "$3" == *"$2"* ]]; then pass=$((pass+1)); print "PASS: $1"; else fail=$((fail+1)); print "FAIL: $1\n  want: $2\n  got: ${3:0:500}"; fi }
 checknot() { if [[ "$3" != *"$2"* ]]; then pass=$((pass+1)); print "PASS: $1"; else fail=$((fail+1)); print "FAIL: $1\n  must NOT contain: $2\n  got: ${3:0:500}"; fi }

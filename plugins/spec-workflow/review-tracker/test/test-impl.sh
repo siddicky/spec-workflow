@@ -6,7 +6,7 @@
 # Hand-written result.json files stand in for lane-iter / wave-merge / the attester (test-runners.sh covers
 # the real runners). Usage: zsh test-impl.sh      (lives OUTSIDE $T — the script wipes $T)
 set -u
-TD=${0:A:h}
+TD=${RT_TD:-${0:A:h}}
 NODE=${NODE:-$(command -v node || ls -d $HOME/.nvm/versions/node/*/bin/node 2>/dev/null | tail -1)}
 SERVER=$TD/../server
 T=$(cd /tmp && pwd -P)/rt-impl   # real path: the tracker records realpaths
@@ -16,14 +16,9 @@ export REVIEW_TRACKER_JEV_FAKE=1 REVIEW_TRACKER_STATE_DIR=$T/state REVIEW_TRACKE
 unset SPEC_RALPH_EXECUTOR_CMD
 PATHENV="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 
-rt() {
-  local tool=$1 args=$2
-  ( printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"t","version":"0"}}}'
-    sleep 0.15
-    printf '%s\n' "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"$tool\",\"arguments\":$args}}"
-    sleep 0.5 ) | "$NODE" $T/srv/review-tracker.mjs 2>>$T/stderr.log \
-    | jq -r 'select(.id==2) | if .error then "JSONRPC-ERROR: \(.error.message)" elif .result.isError then "TOOL-ERROR: \(.result.content[0].text)" else .result.content[0].text end'
-}
+source $TD/rt-persist.zsh
+rt_start $T/srv/review-tracker.mjs $T/stderr.log
+trap rt_stop EXIT
 pass=0; fail=0
 check() { if [[ "$3" == *"$2"* ]]; then pass=$((pass+1)); print "PASS: $1"; else fail=$((fail+1)); print "FAIL: $1\n  want: $2\n  got: ${3:0:700}"; fi }
 checknot() { if [[ "$3" != *"$2"* ]]; then pass=$((pass+1)); print "PASS: $1"; else fail=$((fail+1)); print "FAIL: $1\n  must NOT contain: $2\n  got: ${3:0:700}"; fi }
@@ -1556,6 +1551,7 @@ jq 'del(.handover, .seq, .changes) | .wave=1 | .cycle=1
 check "an unnumbered resolution made before a merge was assigned counts as verified, one made after it does not" '["T-1 was resolved waived"]' "$(rt impl_status "{\"run_id\":\"$HN\"}" | jq -c .unverified)"
 rt close_impl_run "{\"run_id\":\"$HN\",\"outcome\":\"aborted\"}" >/dev/null
 
+#### FOOTER
 check "impl.mjs has no git push / gh pr / gh repo" "0" "$(grep -cE 'git push|gh pr|gh repo' $SERVER/impl.mjs || true)"
 check "stderr clean" "0" "$(grep -vc '^$' $T/stderr.log 2>/dev/null || echo 0)"
 print "\n$pass passed, $fail failed"; [[ $fail -eq 0 ]]

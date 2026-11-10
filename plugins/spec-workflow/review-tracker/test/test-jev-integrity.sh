@@ -8,7 +8,7 @@
 # jev.mjs), request state built only from diff / step / spec, and API errors surfacing as errors.
 # No network. Usage: zsh test-jev-integrity.sh
 set -u
-TD=${0:A:h}
+TD=${RT_TD:-${0:A:h}}
 NODE=${NODE:-$(command -v node || ls -d $HOME/.nvm/versions/node/*/bin/node 2>/dev/null | tail -1)}
 export SERVER=${TD:h}/server
 export T=$(cd /tmp && pwd -P)/rt-jev-integrity

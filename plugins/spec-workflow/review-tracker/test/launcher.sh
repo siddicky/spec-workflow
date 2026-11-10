@@ -3,7 +3,7 @@
 # and the real .mcp.json spawn contract (initialize -> version, 39 tools, no stderr).
 set -u
 unset XDG_STATE_HOME REVIEW_TRACKER_STATE_DIR
-TD=${0:A:h}
+TD=${RT_TD:-${0:A:h}}
 SRV=$TD/..                  # review-tracker/ inside the plugin
 PLUGIN=$TD/../..            # plugin root: holds .mcp.json
 LAUNCH=$SRV/bin/review-tracker.sh

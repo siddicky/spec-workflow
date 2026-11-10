@@ -20,7 +20,7 @@
 # Deterministic: every generator runs on fixed seeds (mulberry32); no Math.random.
 # Usage: zsh test-gate-model.sh      (isolated under /tmp/rt-gate-model; lives OUTSIDE it)
 set -u
-TD=${0:A:h}
+TD=${RT_TD:-${0:A:h}}
 export REVIEW_TRACKER_COMPANION_ROOT=${REVIEW_TRACKER_COMPANION_ROOT:-$TD/../companions}
 NODE=${NODE:-$(command -v node || ls -d $HOME/.nvm/versions/node/*/bin/node 2>/dev/null | tail -1)}
 export SERVER=${SERVER:-$TD/../server}
@@ -911,7 +911,9 @@ sha() { shasum -a 256 "$1" | cut -d' ' -f1; }
 # duplicate with an independent report, all lanes returned. Its paths point at /tmp/rt-gate-model/legacy.
 L=$T/legacy
 mkdir -p $L/review-run/snapshots $L/review-run/c3
-cp $TD/fixtures/tracker-1.9.0-legacy.json $L/review-run/tracker.json
+# the fixture names the directory it was recorded in; point it at this run's (the pattern is built so the harness's path rewriting leaves it alone)
+FIXDIR=/tmp; FIXDIR+=/rt-gate-model
+sed "s#$FIXDIR/legacy#$L#g" $TD/fixtures/tracker-1.9.0-legacy.json > $L/review-run/tracker.json
 LR=$(jq -r .run_id $L/review-run/tracker.json)
 print "# plan\n1. add the table\n2. backfill rows\n3. switch reads\n" > $L/plan.md; cp $L/plan.md $L/review-run/snapshots/$(sha $L/plan.md).md
 print "# plan\n1. add the table\n2. backfill rows in batches of 500\n3. wait for the backfill, then switch reads\n" > $L/plan.md; cp $L/plan.md $L/review-run/snapshots/$(sha $L/plan.md).md

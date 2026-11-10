@@ -5,7 +5,7 @@
 # runs the same driver against a real review-tracker server process (real gate run, tracker files, git).
 # Deterministic: fixed seeds. Usage: zsh test-impl-seq.sh      (lives OUTSIDE $T — the script wipes $T)
 set -u
-TD=${0:A:h}
+TD=${RT_TD:-${0:A:h}}
 NODE=${NODE:-$(command -v node || ls -d $HOME/.nvm/versions/node/*/bin/node 2>/dev/null | tail -1)}
 SERVER=$TD/../server
 T=$(cd /tmp && pwd -P)/rt-impl-seq   # real path: the tracker records realpaths

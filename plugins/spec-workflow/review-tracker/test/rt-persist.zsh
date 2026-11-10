@@ -6,7 +6,7 @@
 # Usage: source this after NODE and T are set, then `rt_start <server.mjs> <stderr log>` and (at top level, not in a
 # function: zsh runs a function-scoped EXIT trap when the function returns) `trap rt_stop EXIT`; `rt` as before.
 RT_SRV=""; RT_ERR=""; RT_PID=""; RT_ENVSIG=""
-_rt_envsig() { print -r -- "${REVIEW_TRACKER_JEV_FAKE:-}|${REVIEW_TRACKER_STATE_DIR:-}|${REVIEW_TRACKER_NO_STDIO:-}|${REVIEW_TRACKER_COMPANION_ROOT:-}"; }
+_rt_envsig() { print -r -- "${REVIEW_TRACKER_JEV_FAKE:-}|${REVIEW_TRACKER_STATE_DIR:-}|${REVIEW_TRACKER_NO_STDIO:-}|${REVIEW_TRACKER_COMPANION_ROOT:-}|${HOME:-}|${TYPESAFE_API_KEY:-}|${SPEC_RALPH_SERVER_ROOT:-}"; }
 _rt_init='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"t","version":"0"}}}'
 rt_start() {
   RT_SRV=$1; RT_ERR=$2; RT_ENVSIG=$(_rt_envsig)
@@ -26,7 +26,7 @@ _rt_fmt() { jq -r 'select(.id==2) | if .error then "JSONRPC-ERROR: \(.error.mess
 rt() {
   local tool=$1 args=$2 line req out
   req="{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"$tool\",\"arguments\":$args}}"
-  if [[ "${REVIEW_TRACKER_JEV_FAKE:-}|${REVIEW_TRACKER_STATE_DIR:-}|${REVIEW_TRACKER_NO_STDIO:-}|${REVIEW_TRACKER_COMPANION_ROOT:-}" != $RT_ENVSIG ]]; then
+  if [[ "${REVIEW_TRACKER_JEV_FAKE:-}|${REVIEW_TRACKER_STATE_DIR:-}|${REVIEW_TRACKER_NO_STDIO:-}|${REVIEW_TRACKER_COMPANION_ROOT:-}|${HOME:-}|${TYPESAFE_API_KEY:-}|${SPEC_RALPH_SERVER_ROOT:-}" != $RT_ENVSIG ]]; then
     ( print -r -- "$_rt_init"; sleep 0.15; print -r -- "$req"; sleep 0.3 ) | "$NODE" $RT_SRV 2>>$RT_ERR | _rt_fmt
     return
   fi

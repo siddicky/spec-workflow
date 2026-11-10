@@ -9,7 +9,7 @@
 #  - convergence_check=false (spec-ralph's per-wave gate run) skips the review-only rules
 # Usage: zsh test-v19.sh      (isolated: copies the server to $T; lives OUTSIDE $T)
 set -u
-TD=${0:A:h}
+TD=${RT_TD:-${0:A:h}}
 export REVIEW_TRACKER_COMPANION_ROOT=${REVIEW_TRACKER_COMPANION_ROOT:-$TD/../companions}
 NODE=${NODE:-$(command -v node || ls -d $HOME/.nvm/versions/node/*/bin/node 2>/dev/null | tail -1)}
 SRC=${SRC:-$TD/../server/review-tracker.mjs}

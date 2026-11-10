@@ -5,7 +5,7 @@
 # apply_consensus require_jev_evidence, gate FIXED-evidence warning, Jev-unavailable path.
 # Usage: zsh test-v14.sh      (lives OUTSIDE $T — the script wipes $T)
 set -u
-TD=${0:A:h}   # this test dir; the server under test is ../server
+TD=${RT_TD:-${0:A:h}}   # this test dir; the server under test is ../server
 export REVIEW_TRACKER_COMPANION_ROOT=${REVIEW_TRACKER_COMPANION_ROOT:-$TD/../companions}
 NODE=${NODE:-$(command -v node || ls -d $HOME/.nvm/versions/node/*/bin/node 2>/dev/null | tail -1)}
 SRCDIR=$TD/../server
@@ -22,7 +22,11 @@ call() { # call <env-prefix-args...> -- <tool> <json>
     sleep 0.35 ) | env "$@" "$NODE" $T/server.mjs 2>>$T/stderr.log \
     | jq -r 'select(.id==2) | if .error then "JSONRPC-ERROR: \(.error.message)" elif .result.isError then "TOOL-ERROR: \(.result.content[0].text)" else .result.content[0].text end'
 }
-rt() { call "$1" "$2" REVIEW_TRACKER_JEV_FAKE=1; }
+source $TD/rt-persist.zsh
+REVIEW_TRACKER_JEV_FAKE=1 rt_start $T/server.mjs $T/stderr.log
+trap rt_stop EXIT
+functions[rt_p]=$functions[rt]
+rt() { REVIEW_TRACKER_JEV_FAKE=1 rt_p "$@"; }   # the persistent server runs with the fake Jev; `call` (a process of its own) takes any other environment
 pass=0; fail=0
 check() { if [[ "$3" == *"$2"* ]]; then pass=$((pass+1)); print "PASS: $1"; else fail=$((fail+1)); print "FAIL: $1\n  want: $2\n  got: ${3:0:500}"; fi }
 checknot() { if [[ "$3" != *"$2"* ]]; then pass=$((pass+1)); print "PASS: $1"; else fail=$((fail+1)); print "FAIL: $1\n  must NOT contain: $2\n  got: ${3:0:500}"; fi }

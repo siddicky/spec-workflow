@@ -2,7 +2,7 @@
 # grok companion: OS read-only sandbox (macOS sandbox-exec) and loud failure on an unfinished turn.
 # Runs offline against a fake grok binary (GROK_BIN); no model calls.
 set -u
-TD=${0:A:h}
+TD=${RT_TD:-${0:A:h}}
 C=$TD/../companions/grok/0.2.0/scripts/grok-companion.mjs
 T=/tmp/rt-companions; rm -rf $T && mkdir -p $T/bin
 pass=0; fail=0

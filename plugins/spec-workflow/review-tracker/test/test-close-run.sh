@@ -4,7 +4,7 @@
 # Isolated: copies the server to $T and runs it there (INDEX_PATH follows the file).
 # Lives OUTSIDE $T — the script wipes $T on startup.
 set -u
-TD=${0:A:h}   # this test dir; the server under test is ../server
+TD=${RT_TD:-${0:A:h}}   # this test dir; the server under test is ../server
 export REVIEW_TRACKER_COMPANION_ROOT=${REVIEW_TRACKER_COMPANION_ROOT:-$TD/../companions}
 NODE=${NODE:-$(command -v node || ls -d $HOME/.nvm/versions/node/*/bin/node 2>/dev/null | tail -1)}
 SRC=$TD/../server/review-tracker.mjs
@@ -42,14 +42,9 @@ cat > $T/runs-index.json <<'EOF'
 }
 EOF
 
-rt() { # rt <tool> <json-args> -> tool result text (TOOL-ERROR:/JSONRPC-ERROR: prefixed on failure)
-  local tool=$1 args=$2
-  ( printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"t","version":"0"}}}'
-    sleep 0.15
-    printf '%s\n' "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"$tool\",\"arguments\":$args}}"
-    sleep 0.25 ) | "$NODE" $T/server.mjs \
-    | jq -r 'select(.id==2) | if .error then "JSONRPC-ERROR: \(.error.message)" elif .result.isError then "TOOL-ERROR: \(.result.content[0].text)" else .result.content[0].text end'
-}
+source $TD/rt-persist.zsh
+rt_start $T/server.mjs $T/stderr.log
+trap rt_stop EXIT
 
 pass=0; fail=0
 check() { # check <desc> <want-substring> <got>
