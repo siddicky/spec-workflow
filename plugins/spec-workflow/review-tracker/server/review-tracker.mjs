@@ -353,7 +353,8 @@ function migrateState(state) {
     f.adoption_evidence ??= null;
     f.scope ??= null;
     f.carried_from ??= null;
-    f.reopened ??= null;
+    f.reopens ??= f.reopened ? [f.reopened] : [];
+    delete f.reopened;
     if (f.disposition && !DISPOSITIONS.includes(f.disposition)) {
       f.adjudication_history.push({ ts: nowIso(), disposition: f.disposition, note: f.disposition_note, cycle_fixed: f.cycle_fixed });
       f.disposition = null;
@@ -885,28 +886,32 @@ function findingOpen(f) {
   return f.disposition === "ADOPTED" && isMustFix(f) && findingConsensus(f).fix_attestation !== "FIXED";
 }
 
-// Every scope a finding was reported with: its own, its merged duplicates', its re-reports' (ledger_add
-// duplicate_of) and the one that reopened it. One in-diff report makes the defect in-diff: scopes reconcile to the
-// strictest, so linking an in-diff report into an outside-diff original cannot drop the confirmation hold.
-function reportScopes(state, f) {
-  return [
-    f.scope,
-    f.reopened?.scope,
-    ...state.findings.filter((x) => x.merged_into === f.id).map((x) => x.scope),
-    ...(f.independent_reports ?? []).map((r) => r.scope),
-  ];
+// A finding's effective scope, the ONE place a scope decides anything (the confirmation hold, late findings, the
+// convergence count): the strictest over its own scope, every re-report (independent_reports: ledger_add
+// duplicate_of and link_duplicate), every reopen record and, recursively, every finding merged into it. in_diff
+// wins, and a missing or unknown scope counts as in_diff (a cycle-1 report, a report from a cycle that re-reviewed
+// the whole plan, a record from before scopes existed): a defect is outside the diff only if every report of it says
+// so. Returns "in_diff" or "outside_diff".
+function effectiveScope(state, f, seen = new Set()) {
+  if (seen.has(f.id)) return "in_diff";
+  seen.add(f.id);
+  const own = [f.scope, ...(f.independent_reports ?? []).map((r) => r.scope), ...(f.reopens ?? []).map((r) => r.scope)];
+  if (own.some((sc) => sc !== "outside_diff")) return "in_diff";
+  for (const x of state.findings) if (x.merged_into === f.id && effectiveScope(state, x, seen) !== "outside_diff") return "in_diff";
+  return "outside_diff";
 }
 
-// New in cycle c: added then (carried findings never are), or reopened then by a re-report after its fix.
-const newInCycle = (f, c) => (f.cycle_added === c && !f.carried_from) || f.reopened?.cycle === c;
+// New in cycle c: added then (carried findings never are), or reopened then by a re-report after its fix. Carried
+// reopen records are rebased below cycle 1 like every other carried cycle number, so they never match.
+const newInCycle = (f, c) => (f.cycle_added === c && !f.carried_from) || (f.reopens ?? []).some((r) => r.cycle === c);
 
-// Late finding (diff runs): a MAJOR that became new outside a confirmation cycle's diff (no in-diff report of it),
-// fixed and attested FIXED. It stays late for the rest of the run, so approval lists it whichever cycle opens the gate.
+// Late finding (diff runs): a MAJOR new in this run (found here, or a carried one reopened here) whose effective
+// scope is outside the diff, fixed and attested FIXED. It stays late for the rest of the run, so approval lists it
+// whichever cycle opens the gate.
 function isLate(state, f) {
   if (state.confirmation_scope !== "diff" || f.merged_into || f.severity !== "MAJOR" || f.disposition !== "ADOPTED" || !f.cycle_fixed) return false;
-  const newAs = f.reopened ? f.reopened.scope : f.carried_from ? null : f.scope;
-  if (newAs !== "outside_diff" || reportScopes(state, f).includes("in_diff")) return false;
-  return findingConsensus(f).fix_attestation === "FIXED";
+  if (f.carried_from && !(f.reopens ?? []).some((r) => r.cycle >= 1)) return false;
+  return effectiveScope(state, f) === "outside_diff" && findingConsensus(f).fix_attestation === "FIXED";
 }
 
 // A report of a defect whose fix landed in an earlier cycle says the fix did not hold: a lane reviewing the fixed
@@ -917,7 +922,7 @@ function reopenOnReport(state, o, { reportCycle, scope, by }) {
   if (o.disposition !== "ADOPTED" || !o.cycle_fixed || !(reportCycle > o.cycle_fixed)) return null;
   o.adjudication_history.push({ ts: nowIso(), disposition: o.disposition, note: o.disposition_note, cycle_fixed: o.cycle_fixed, reopened_by: by });
   o.cycle_fixed = null;
-  o.reopened = { cycle: state.cycle, by, scope: scope ?? null };
+  o.reopens.push({ cycle: state.cycle, by, scope: scope ?? null, ts: nowIso() });
   pushEvent(state, `reopened ${o.id}: ${by} reports it after its fix landed`);
   return `reopened ${o.id}: ${by} reports the defect after its fix landed, so the fix did not hold — land a new fix (adjudicate ADOPTED cycle_fixed=${state.cycle}) and get a FIXED attestation from a lane that did not author it. A report that is wrong is adjudicated ADJUDICATED-INVALID on its own, not linked`;
 }
@@ -938,8 +943,9 @@ function ledgerText(state) {
             : c.fix_attestation
               ? `ADOPTED, fixed, attested ${c.fix_attestation} by ${c.fix_attested_by}`
               : "ADOPTED, fixed, not attested yet";
-      const carried = `${f.carried_from ? `, carried from earlier run ${f.carried_from}` : ""}${f.reopened ? `, reopened in cycle ${f.reopened.cycle} by ${f.reopened.by}` : ""}`;
-      const scope = f.scope ? `, ${f.scope === "in_diff" ? "in the diff" : "outside the diff"}` : "";
+      const reopen = (f.reopens ?? []).at(-1);
+      const carried = `${f.carried_from ? `, carried from earlier run ${f.carried_from}` : ""}${reopen ? `, reopened by ${reopen.by}` : ""}`;
+      const scope = f.scope ? `, ${effectiveScope(state, f) === "in_diff" ? "in the diff" : "outside the diff"}` : "";
       return `- ${f.id} ${f.severity} [${st}${carried}${scope}]${f.ref ? ` ${f.ref}` : ""}: ${oneLine(f.description, 400)}${f.fix ? ` Fix: ${oneLine(f.fix, 240)}` : ""}${
         f.disposition_note ? ` Note: ${oneLine(f.disposition_note, 200)}` : ""
       }`;
@@ -1062,13 +1068,18 @@ function advanceCycle(state, params) {
   const carry = Object.entries(state.lanes)
     .filter(([, l]) => l.status === "unassigned" || l.status === "dead" || l.status === "violated")
     .map(([n, l]) => `${n}(${l.status})`);
-  // convergence: new must-fixes surfaced this cycle vs the previous one. Carried findings are not new, and an
-  // outside-diff must-fix of a diff-scoped cycle is a late find in old text, not a sign the edits are diverging:
-  // only cycle-1 and in-diff must-fixes count.
+  // convergence: new must-fixes surfaced this cycle vs the previous one. Carried findings are not new.
+  // Diff runs count distinct defects (a merged re-report counts with its root, a reopened finding counts again)
+  // by effective scope: an outside-diff must-fix is a late find in old text, not a sign the edits are diverging,
+  // so only cycle-1 and in-diff ones count. Full runs keep counting every report added in the cycle.
   const leaving = state.cycle;
-  const surfaced = state.findings.filter((f) => f.cycle_added === leaving && !f.carried_from && isMustFix(f));
-  const newMustFix = surfaced.filter((f) => f.scope !== "outside_diff").length;
-  const outsideDiff = surfaced.length - newMustFix;
+  let newMustFix;
+  let outsideDiff = 0;
+  if (state.confirmation_scope === "diff") {
+    const roots = state.findings.filter((f) => !f.merged_into && isMustFix(f) && newInCycle(f, leaving));
+    outsideDiff = roots.filter((f) => effectiveScope(state, f) === "outside_diff").length;
+    newMustFix = roots.length - outsideDiff;
+  } else newMustFix = state.findings.filter((f) => f.cycle_added === leaving && !f.carried_from && isMustFix(f)).length;
   const declared = Object.values(state.lanes)
     .map((l) => latestCycleResult(l, leaving))
     .reduce((n, r) => n + (r && Number.isInteger(r.must_fix) ? r.must_fix : 0), 0);
@@ -2349,7 +2360,7 @@ tools.ledger_add = {
       proposal: null,
       variant_id: state.current_variant,
       carried_from: null,
-      reopened: null,
+      reopens: [],
     };
     state.findings.push(finding);
     pushEvent(state, `ledger ${id} ${finding.severity} (${finding.lane ?? "operator"})`);
@@ -3126,6 +3137,7 @@ tools.link_duplicate = {
         ref: f.ref,
         blind,
         from_finding: f.id,
+        scope: effectiveScope(state, f), // the merged finding stays the source of truth (effectiveScope recurses into it)
         ts: nowIso(),
       });
       reportKind = blind
@@ -3143,7 +3155,7 @@ tools.link_duplicate = {
     pushEvent(state, `link_duplicate ${f.id} -> ${o.id}${params.force === true && f.disposition ? ` (forced; ${f.id} was ${f.disposition})` : ""}`);
     // a report the adjudicator rejected says nothing about the fix; any other one reported after the fix landed reopens it
     const reopened =
-      f.disposition === "ADJUDICATED-INVALID" || f.disposition === "STALE" ? null : reopenOnReport(state, o, { reportCycle: f.cycle_added, scope: f.scope, by: f.id });
+      f.disposition === "ADJUDICATED-INVALID" || f.disposition === "STALE" ? null : reopenOnReport(state, o, { reportCycle: f.cycle_added, scope: effectiveScope(state, f), by: f.id });
     saveRun(state);
     return {
       finding_id: f.id,

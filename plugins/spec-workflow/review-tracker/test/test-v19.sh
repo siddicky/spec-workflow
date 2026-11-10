@@ -297,7 +297,7 @@ OUT=$(rt gate_status "{\"run_id\":\"$NRID\"}")
 check "only this run's new must-fix holds for confirmation (a carried one fixed now does not)" 'cycle 1 adopted 1 new CRITICAL/MAJOR (F-006)' "$OUT"
 check "lane_stats does not count carried findings again" '1' "$(rt lane_stats "{\"run_id\":\"$NRID\"}" | jq -r '.lanes.grok.findings.total')"
 check "…muse's carried reports stay with the source run" '0' "$(rt lane_stats "{\"run_id\":\"$NRID\"}" | jq -r '.lanes.muse.findings.total')"
-check "the convergence count ignores carried findings (F-005, F-006 only)" '"new_must_fix_findings": 2' "$(rt next_cycle "{\"run_id\":\"$NRID\",\"force\":true}")"
+check "the convergence count ignores carried findings and re-reports merged into them (F-005 counts with carried F-002): F-006 only" '"new_must_fix_findings": 1' "$(rt next_cycle "{\"run_id\":\"$NRID\",\"force\":true}")"
 # the usual restart: same base_dir, so the source's tracker.json is archived while the new run is created there
 rt close_run "{\"run_id\":\"$NRID\",\"reason\":\"restart again\",\"force\":true}" >/dev/null
 OUT=$(rt create_run "$(jq -nc --arg s $NRID --arg h $(sha $T/p13/plan.md) '{name:"restart2",lanes:[{lane:"claude",role:"verify"},{lane:"muse",role:"discover"}],base_dir:"/tmp/rt-v19/p13",carry_from:$s,snapshot:$h,artifact_path:"/tmp/rt-v19/p13/plan.md"}')")
@@ -475,6 +475,65 @@ print "# plan\n1. a (owner: ops)\n2. b with retry and backoff\n3. c with a 30s t
 OUT=$(rt gate_status "{\"run_id\":\"$XID\",\"snapshot\":\"$G5\",\"artifact_path\":\"/tmp/rt-v19/p17/plan.md\"}")
 check "once a lane is dispatched, a later gated revision leaves the reviewed diff alone" "$G4.md" "$(rt status "{\"run_id\":\"$XID\"}" | jq -r .plan_diff_cmd)"
 check "…and gate_status reports no new diff command" 'null' "$(print -r -- "$OUT" | jq -r .plan_diff_cmd)"
+
+print "== effective scope: one rule for the hold, late findings and convergence, over every composition =="
+mkdir -p $T/p18
+print "# plan\n1. a\n2. b\n3. c\n" > $T/p18/plan.md; K1=$(sha $T/p18/plan.md)
+YID=$(rt create_run "$(jq -nc --arg h $K1 '{name:"scopes",lanes:[{lane:"claude",role:"verify"},{lane:"muse",role:"discover"},{lane:"grok",role:"discover"},{lane:"codex",role:"discover"}],base_dir:"/tmp/rt-v19/p18",cycle_cap:4,snapshot:$h,artifact_path:"/tmp/rt-v19/p18/plan.md"}')" | jq -r .run_id)
+YL() { rt ledger_add "$(jq -nc --arg r $YID --arg s "$1" --arg d "$2" --arg l "$3" --argjson x "${4:-{\}}" '{run_id:$r,severity:$s,description:$d,lane:$l} + $x')" | jq -r '.id // .finding_id // .error // .'; }
+YDUP() { rt ledger_add "$(jq -nc --arg r $YID --arg o "$1" --arg l "$2" --arg sc "$3" '{run_id:$r,severity:"MAJOR",description:"re-report",lane:$l,duplicate_of:$o,scope:$sc}')" >/dev/null; }
+YLINK() { rt link_duplicate "{\"run_id\":\"$YID\",\"finding_id\":\"$1\",\"duplicate_of\":\"$2\",\"force\":true}" >/dev/null; }
+YL MAJOR "c1 one" muse '{"repro":"plan:2"}' >/dev/null     # F-001 (cycle 1, no scope)
+YL MAJOR "c1 two" muse '{"repro":"plan:3"}' >/dev/null     # F-002 (cycle 1, no scope)
+rt apply_consensus "{\"run_id\":\"$YID\"}" >/dev/null
+print "# plan\n1. a!\n2. b!\n3. c\n" > $T/p18/plan.md; K2=$(sha $T/p18/plan.md)
+rt gate_status "{\"run_id\":\"$YID\",\"snapshot\":\"$K2\",\"artifact_path\":\"/tmp/rt-v19/p18/plan.md\"}" >/dev/null
+for f in F-001 F-002; do rt adjudicate "{\"run_id\":\"$YID\",\"finding_id\":\"$f\",\"disposition\":\"ADOPTED\",\"force\":true,\"cycle_fixed\":1,\"note\":\"fixed\"}" >/dev/null; done
+rt attest "{\"run_id\":\"$YID\",\"lane\":\"claude\",\"attestations\":[{\"finding_id\":\"F-001\",\"stance\":\"FIXED\",\"evidence\":\"e\"},{\"finding_id\":\"F-002\",\"stance\":\"FIXED\",\"evidence\":\"e\"}]}" >/dev/null
+rt next_cycle "{\"run_id\":\"$YID\",\"snapshot\":\"$K2\",\"artifact_path\":\"/tmp/rt-v19/p18/plan.md\",\"force\":true}" >/dev/null
+# cycle 2, one row per composition (every finding MAJOR; roots fixed in cycle 2 and attested FIXED below)
+YL MAJOR "A: outside, alone" grok '{"repro":"r","scope":"outside_diff"}' >/dev/null                   # F-003 -> late
+YL MAJOR "B: outside + in-diff duplicate_of" grok '{"repro":"r","scope":"outside_diff"}' >/dev/null    # F-004 -> holds
+YDUP F-004 muse in_diff
+YL MAJOR "C: outside + outside duplicate_of" grok '{"repro":"r","scope":"outside_diff"}' >/dev/null   # F-005 -> late
+YDUP F-005 muse outside_diff
+YL MAJOR "D: outside + in-diff report linked" grok '{"repro":"r","scope":"outside_diff"}' >/dev/null   # F-006 -> holds
+YL MAJOR "D: the in-diff report" muse '{"repro":"r","scope":"in_diff"}' >/dev/null                   # F-007 -> into F-006
+YL MAJOR "E: outside + outside report linked" grok '{"repro":"r","scope":"outside_diff"}' >/dev/null  # F-008 -> late
+YL MAJOR "E: the outside report" muse '{"repro":"r","scope":"outside_diff"}' >/dev/null              # F-009 -> into F-008
+YL MAJOR "F: outside root" grok '{"repro":"r","scope":"outside_diff"}' >/dev/null                    # F-010 -> holds
+YL MAJOR "F: outside report with an in-diff re-report, then linked" muse '{"repro":"r","scope":"outside_diff"}' >/dev/null   # F-011
+YL MAJOR "G: outside root" grok '{"repro":"r","scope":"outside_diff"}' >/dev/null                    # F-012 -> holds
+YL MAJOR "G: outside report linked, then re-reported in-diff" muse '{"repro":"r","scope":"outside_diff"}' >/dev/null        # F-013
+rt apply_consensus "{\"run_id\":\"$YID\"}" >/dev/null
+YLINK F-007 F-006; YLINK F-009 F-008
+YDUP F-011 codex in_diff; YLINK F-011 F-010      # duplicate_of first, then link
+YLINK F-013 F-012; YDUP F-013 codex in_diff      # link first, then duplicate_of on the merged report
+YDUP F-001 codex outside_diff                    # H: a cycle-1 finding reopened by an outside-diff re-report -> holds (no scope of its own)
+YL MAJOR "I: outside report of a fixed cycle-1 finding" codex '{"repro":"r","scope":"outside_diff"}' >/dev/null   # F-014 -> into F-002
+YLINK F-014 F-002                                # I: reopened by a linked outside-diff report -> holds
+for f in F-001 F-002 F-003 F-004 F-005 F-006 F-008 F-010 F-012; do rt adjudicate "{\"run_id\":\"$YID\",\"finding_id\":\"$f\",\"disposition\":\"ADOPTED\",\"force\":true,\"cycle_fixed\":2,\"note\":\"fixed\"}" >/dev/null; done
+rt attest "$(jq -nc --arg r $YID '{run_id:$r,lane:"claude",attestations:[("F-001","F-002","F-003","F-004","F-005","F-006","F-008","F-010","F-012") | {finding_id:.,stance:"FIXED",evidence:"e"}]}')" >/dev/null
+OUT=$(rt gate_status "{\"run_id\":\"$YID\"}")
+check "late findings: only rows whose every report is outside the diff (A, C, E)" '["F-003","F-005","F-008"]' "$(print -r -- "$OUT" | jq -c '[.late_findings[].id]')"
+check "the confirmation hold: every other row (B, D, F, G; H and I reopened with no scope of their own)" 'cycle 2 adopted 6 new CRITICAL/MAJOR (F-001, F-002, F-004, F-006, F-010, F-012)' "$OUT"
+check "new this cycle: every root found or reopened in cycle 2" '["F-001","F-002","F-003","F-004","F-005","F-006","F-008","F-010","F-012"]' "$(print -r -- "$OUT" | jq -c .new_must_fix_this_cycle)"
+OUT=$(rt next_cycle "{\"run_id\":\"$YID\",\"force\":true}")
+check "convergence counts distinct defects with the same rule: 6 in-diff (B, D, F, G, H, I), 3 outside (A, C, E)" '{"cycle":2,"new_must_fix_findings":6,"outside_diff_must_fix":3}' "$(print -r -- "$OUT" | jq -c '.convergence[1] | {cycle,new_must_fix_findings,outside_diff_must_fix}')"
+check "…cycle 1 counted 2" '{"cycle":1,"new_must_fix_findings":2}' "$(print -r -- "$OUT" | jq -c '.convergence[0] | {cycle,new_must_fix_findings}')"
+check "…so 6 >= 2 switches to the propose strategy" '"strategy": "propose"' "$OUT"
+# finding 4's case on its own: one prior must-fix, one current outside-diff finding re-reported in-diff -> 1, propose
+mkdir -p $T/p19
+print "# plan\n1. a\n" > $T/p19/plan.md; M1=$(sha $T/p19/plan.md)
+ZID=$(rt create_run "$(jq -nc --arg h $M1 '{name:"conv",lanes:[{lane:"claude",role:"verify"},{lane:"muse",role:"discover"},{lane:"grok",role:"discover"}],base_dir:"/tmp/rt-v19/p19",cycle_cap:4,snapshot:$h,artifact_path:"/tmp/rt-v19/p19/plan.md"}')" | jq -r .run_id)
+rt ledger_add "{\"run_id\":\"$ZID\",\"severity\":\"MAJOR\",\"description\":\"p\",\"lane\":\"muse\",\"repro\":\"r\"}" >/dev/null
+print "# plan\n1. a!\n" > $T/p19/plan.md; M2=$(sha $T/p19/plan.md)
+rt next_cycle "{\"run_id\":\"$ZID\",\"snapshot\":\"$M2\",\"artifact_path\":\"/tmp/rt-v19/p19/plan.md\",\"force\":true}" >/dev/null
+rt ledger_add "{\"run_id\":\"$ZID\",\"severity\":\"MAJOR\",\"description\":\"q\",\"lane\":\"grok\",\"repro\":\"r\",\"scope\":\"outside_diff\"}" >/dev/null
+rt ledger_add "{\"run_id\":\"$ZID\",\"severity\":\"MAJOR\",\"description\":\"q again\",\"lane\":\"muse\",\"duplicate_of\":\"F-002\",\"scope\":\"in_diff\"}" >/dev/null
+OUT=$(rt next_cycle "{\"run_id\":\"$ZID\",\"force\":true}")
+check "an outside-diff finding re-reported in-diff counts as in-diff: exactly 1, none outside" '{"new_must_fix_findings":1,"outside_diff_must_fix":null}' "$(print -r -- "$OUT" | jq -c '.convergence[1] | {new_must_fix_findings,outside_diff_must_fix}')"
+check "…1 >= 1: propose" '"strategy": "propose"' "$OUT"
 
 print "== confirmation_scope=full and runs created before it keep the old behaviour =="
 FRID=$(rt create_run '{"name":"full","lanes":[{"lane":"claude","role":"verify"},{"lane":"muse","role":"discover"}],"base_dir":"/tmp/rt-v19/p15","confirmation_scope":"full","snapshot":"f1"}' | jq -r .run_id)
