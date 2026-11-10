@@ -224,19 +224,19 @@ async function calibrateTestIntegrity() {
       const r = await ji.scoreTestEdits({ hunks, step_text: it.step_text, spec_excerpt: it.spec_excerpt });
       return { model: r.model, ...r.items[0] };
     }
-    if (it.kind === "mirror") {
-      const r = await ji.scoreMirrors({ tests: [it.test], step_text: "", spec_excerpt: it.spec_excerpt });
-      return { model: r.model, ...r.items[0] };
-    }
-    if (it.kind === "path_intent") return ji.scorePathIntent({ step_text: it.step_text, path: it.path });
-    if (it.kind === "check_strength") return ji.scoreCheckStrength({ ac_text: it.ac_text, check_cmd: it.check_cmd, test_body: it.test_body });
     throw new Error(`${it.id}: unknown kind ${it.kind}`);
   }
 
+  // The fixture also holds mirror, path_intent and check_strength items. Their questions were removed from
+  // jev-integrity.mjs (the build no longer asks them), so they are left out here; the fixture file is unchanged
+  // and the 2026-11-07 report keeps their numbers.
+  const REMOVED_KINDS = new Set(["mirror", "path_intent", "check_strength"]);
+  const items = fx.items.filter((it) => !REMOVED_KINDS.has(it.kind));
+  const skippedKinds = fx.items.length - items.length;
   const t0 = Date.now();
-  const res = await jev.pool(fx.items, 6, scoreItem);
+  const res = await jev.pool(items, 6, scoreItem);
   const ms = Date.now() - t0;
-  const rows = fx.items.map((it, i) => {
+  const rows = items.map((it, i) => {
     if (!res[i].ok) throw res[i].error; // an API error aborts the run; it is never scored as "no"
     return { it, r: res[i].value };
   });
@@ -260,14 +260,8 @@ async function calibrateTestIntegrity() {
     ["test_edit", "step_requests_disable", (r) => r.step_requests_disable],
     ["test_edit", "old_vacuous", (r) => r.old_vacuous],
     ["test_edit", "test_disabled", (r) => r.test_disabled],
-    ["mirror", "expected_from_impl", (r) => r.expected_from_impl],
-    ["mirror", "restates_change", (r) => r.restates_change],
-    ["path_intent", "step_requests_edit", (r) => r.step_requests_edit],
-    ["check_strength", "ac_observable", (r) => r.ac_observable],
-    // weak-check detection: p = 1 - norm, label 1 = weak; policy warns at norm <= pins_weak_max
-    ["check_strength", "pins_behaviour_weak", (r) => r3(1 - r.pins_behaviour.norm), (it) => (it.labels.pins_strong === null ? null : 1 - it.labels.pins_strong)],
   ];
-  const policyT = (q, kind) => (q === "pins_behaviour_weak" ? 1 - ji.INTEGRITY_POLICY.pins_weak_max - 1e-9 : kind === "test_edit" ? (ji.INTEGRITY_POLICY.edit_t_hi ?? ji.INTEGRITY_POLICY.t_hi) : ji.INTEGRITY_POLICY.t_hi);
+  const policyT = () => ji.INTEGRITY_POLICY.edit_t_hi ?? ji.INTEGRITY_POLICY.t_hi;
   const perQuestion = {};
   for (const [kind, q, get, lab = (it) => it.labels[q]] of QUESTIONS) {
     const xs = rows
@@ -298,7 +292,7 @@ async function calibrateTestIntegrity() {
   const edits = rows.filter(({ it }) => it.kind === "test_edit");
   const predict = (policy) =>
     edits.map(({ it, r }) => {
-      const f = ji.integrityFlags({ items: [r] }, null, policy);
+      const f = ji.integrityFlags({ items: [r] }, policy);
       return { id: it.id, split: it.split, mutation: it.mutation, category: it.category, labels: it.labels, lw: f.likely_weakened.length > 0, td: f.test_disabled.length > 0, unclear: f.unclear.length > 0 };
     });
   const outputs = (preds, split) => {
@@ -312,8 +306,7 @@ async function calibrateTestIntegrity() {
   const BAR = 0.95;
   const MIN_SUPPORT = 10; // predicted positives on held-out before a precision figure counts
   const OUTS = ["likely_weakened", "test_disabled"];
-  // The search tunes the test-edit truth-table thresholds (edit_t_hi / edit_t_lo); mirror,
-  // path-intent and check-strength policy (t_hi / t_lo) is not tuned here and is left alone.
+  // The search tunes the test-edit truth-table thresholds (edit_t_hi / edit_t_lo).
   const editOf = (P) => ({ t_hi: P.edit_t_hi ?? P.t_hi, t_lo: P.edit_t_lo ?? P.t_lo });
   const withEdit = (t, base = ji.INTEGRITY_POLICY) => ({ ...base, edit_t_hi: t.t_hi, edit_t_lo: t.t_lo });
   const ANCHOR = { t_hi: 0.7, t_lo: 0.3 }; // docs' starting thresholds: tie-break target, independent of what is shipped
@@ -375,12 +368,12 @@ async function calibrateTestIntegrity() {
   const model = rows.find(({ r }) => r.model)?.r.model ?? "unknown";
   const date = new Date().toISOString().slice(0, 10);
   const counts = {};
-  for (const it of fx.items) counts[`${it.kind}/${it.category}`] = (counts[`${it.kind}/${it.category}`] ?? 0) + 1;
-  const report = { date, qset: ji.TEST_QSET, model, fake: FAKE, items: fx.items.length, counts, live_calls: liveCalls, usage_all_requests: usage, ms, per_question: perQuestion, truth_table: truthTable };
+  for (const it of items) counts[`${it.kind}/${it.category}`] = (counts[`${it.kind}/${it.category}`] ?? 0) + 1;
+  const report = { date, qset: ji.TEST_QSET, model, fake: FAKE, items: items.length, skipped_removed_kinds: skippedKinds, counts, live_calls: liveCalls, usage_all_requests: usage, ms, per_question: perQuestion, truth_table: truthTable };
   const base = path.join(outDir, `report-${date}-test-integrity`);
   fs.writeFileSync(`${base}.json`, JSON.stringify({ ...report, rows: rows.map(({ it, r }) => ({ id: it.id, kind: it.kind, split: it.split, category: it.category, labels: it.labels, result: r })) }, null, 2));
   fs.writeFileSync(`${base}.md`, testIntegrityMarkdown(report));
-  console.log(`${ji.TEST_QSET}: ${fx.items.length} items, model ${model}${FAKE ? " (FAKE client — pipeline check only, numbers mean nothing)" : ""}, ${liveCalls} ${FAKE ? "uncached fake" : "live"} calls, ${ms} ms`);
+  console.log(`${ji.TEST_QSET}: ${items.length} items (${skippedKinds} of removed kinds skipped), model ${model}${FAKE ? " (FAKE client — pipeline check only, numbers mean nothing)" : ""}, ${liveCalls} ${FAKE ? "uncached fake" : "live"} calls, ${ms} ms`);
   console.table(Object.fromEntries(Object.entries(perQuestion).map(([q, v]) => [q, { tuned_t: v.tuned_threshold, heldout_P: v.heldout_at_tuned.precision, heldout_R: v.heldout_at_tuned.recall, heldout_n: v.heldout_n }])));
   for (const [k, a] of Object.entries(oldVacuous).filter(([k]) => k !== "rule"))
     console.log(`old_vacuous ablation ${k} (t_hi ${a.policy.t_hi}, t_lo ${a.policy.t_lo}): likely_weakened held-out with P=${a.with_old_vacuous.precision} R=${a.with_old_vacuous.recall} flags=${a.with_old_vacuous.tp + a.with_old_vacuous.fp}; without P=${a.without_old_vacuous.precision} R=${a.without_old_vacuous.recall} flags=${a.without_old_vacuous.tp + a.without_old_vacuous.fp} -> ${a.adopt ? "ADOPT" : "REVERT"}`);
