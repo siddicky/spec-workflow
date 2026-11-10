@@ -85,7 +85,7 @@ Lane choice depends on which harness is running you. A Claude lane under a Claud
 - **You are Claude (Claude Code):** lanes are codex, muse and grok, plus `claude-blind` as a discover lane (owner, 2026-11-07), recorded as same-vendor in the review record. It replaces a second codex lane: never two codex lanes. Never `claude` or `claude-attack`.
 - **You are GLM (ZCode):** a `claude` lane is allowed.
 
-Always pass `--lanes` explicitly to spec-ralplan so the operator sees the exact lanes (its defaults are the same lanes).
+Always pass `--lanes` explicitly to spec-ralplan so the operator sees the exact lanes (its defaults are the same lanes), except in light mode, where spec-ralplan fixes the one lane and refuses `--lanes`.
 
 | Mode | When | `--lanes` under Claude Code |
 |---|---|---|
