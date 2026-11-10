@@ -1461,6 +1461,41 @@ check "…and the refused task is untouched" 'pending' "$(jq -r '.tasks[]|select
 check "…a direct two-task loop is refused too" 'T-4 cannot be superseded_by T-2' "$(rcy T-4 T-2)"
 rt close_impl_run "{\"run_id\":\"$RCY\",\"outcome\":\"aborted\"}" >/dev/null
 
+print "== resolve_task against each lane status: only an interrupted lane is retired with its task =="
+RRS=$(newrun $T/rrs lanestat)
+TRS() { jq -r "$1" $T/rrs/.spec-ralph/tracker.json; }
+rrs() { rt resolve_task "$(jq -nc --arg r $RRS --arg t $1 '{run_id:$r,task_id:$t,resolution:"waived",reason:"lane status test"}')"; }
+rt route_wave "{\"run_id\":\"$RRS\",\"candidates\":[{\"task_id\":\"T-1\"},{\"task_id\":\"T-2\"},{\"task_id\":\"T-3\"}]}" >/dev/null
+rt assign_lane_iteration "{\"run_id\":\"$RRS\",\"task_id\":\"T-1\"}" >/dev/null
+SA=$(rt assign_lane_iteration "{\"run_id\":\"$RRS\",\"task_id\":\"T-2\"}"); iterfile $(print -r -- "$SA" | jq -r .out_dir) 1 1 s2
+rt record_lane_iteration "{\"run_id\":\"$RRS\",\"lane_id\":\"L-2\"}" >/dev/null
+SA=$(rt assign_lane_iteration "{\"run_id\":\"$RRS\",\"task_id\":\"T-3\"}"); iterfile $(print -r -- "$SA" | jq -r .out_dir) 1 0 s3 nochecks
+rt record_lane_iteration "{\"run_id\":\"$RRS\",\"lane_id\":\"L-3\"}" >/dev/null
+check "setup: one lane running, one between iterations, one awaiting attestation" 'running checking attesting' "$(TRS '[.lanes[].status]|join(" ")')"
+check "an active task whose lane is running is refused, pointing at reset_lane" 'reset_lane L-1 first' "$(rrs T-1)"
+OUT=$(rrs T-2)
+check "an active task whose lane is between iterations (checking) is refused" 'T-2 has lane L-2 in flight (checking)' "$OUT"
+check "…pointing at reset_lane" 'reset_lane L-2 first' "$OUT"
+OUT=$(rrs T-3)
+check "an active task whose lane awaits attestation is refused" 'T-3 has lane L-3 in flight (attesting)' "$OUT"
+check "…pointing at reset_lane" 'reset_lane L-3 first' "$OUT"
+check "the refusals changed nothing" 'active active active | running checking attesting' "$(TRS '([.tasks[]|select(.id=="T-1" or .id=="T-2" or .id=="T-3")|.status]|join(" ")) + " | " + ([.lanes[].status]|join(" "))')"
+rt reset_lane "{\"run_id\":\"$RRS\",\"lane_id\":\"L-1\"}" >/dev/null
+OUT=$(rrs T-1)
+check "after reset_lane the running lane is interrupted: the task resolves and the lane is retired" '"retired_lane": "L-1"' "$OUT"
+check "…as returned, with the reason" 'returned resolve_task waived' "$(TRS '.lanes[]|select(.id=="L-1")|"\(.status) \(.retired_by)"')"
+OUT=$(rt reset_lane "{\"run_id\":\"$RRS\",\"lane_id\":\"L-2\"}")
+check "reset_lane on a lane between iterations returns it and its task to routing" 'returned returned' "$(print -r -- "$OUT" | jq -r '"\(.status) \(.task_status)"')"
+check "…keeping the lane's branch for the next lane" "$(TRS '.lanes[]|select(.id=="L-2")|.branch')" "$(TRS '.tasks[]|select(.id=="T-2")|.last_branch')"
+check "…then the returned task resolves, with no lane left to retire" 'skipped null' "$(rrs T-2 | jq -r '"\(.status) \(.retired_lane // null)"')"
+OUT=$(rt reset_lane "{\"run_id\":\"$RRS\",\"lane_id\":\"L-3\"}")
+check "reset_lane on a lane awaiting attestation does the same" 'returned returned' "$(print -r -- "$OUT" | jq -r '"\(.status) \(.task_status)"')"
+check "…an attestation that arrives afterwards is refused" 'no attestation in flight' "$(rt record_lane_attest "{\"run_id\":\"$RRS\",\"lane_id\":\"L-3\"}")"
+check "…and the task can run again in a new lane that continues from the branch" "$(TRS '.lanes[]|select(.id=="L-3")|.branch')" "$(rt assign_lane_iteration "{\"run_id\":\"$RRS\",\"task_id\":\"T-3\"}" | jq -r .start_from)"
+check "…which is running again, so resolve_task is refused again" 'reset_lane L-4 first' "$(rrs T-3)"
+check "a terminal lane is not reset" 'is returned' "$(rt reset_lane "{\"run_id\":\"$RRS\",\"lane_id\":\"L-2\"}")"
+rt close_impl_run "{\"run_id\":\"$RRS\",\"outcome\":\"aborted\"}" >/dev/null
+
 check "impl.mjs has no git push / gh pr / gh repo" "0" "$(grep -cE 'git push|gh pr|gh repo' $SERVER/impl.mjs || true)"
 check "stderr clean" "0" "$(grep -vc '^$' $T/stderr.log 2>/dev/null || echo 0)"
 print "\n$pass passed, $fail failed"; [[ $fail -eq 0 ]]

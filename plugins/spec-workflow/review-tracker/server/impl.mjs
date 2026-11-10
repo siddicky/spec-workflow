@@ -2802,13 +2802,28 @@ export function registerImplTools(tools, H) {
 
   tools.reset_lane = {
     description:
-      "Interrupt a lane: TERM, wait 5s, then KILL the lane-iter group and the executor's detached child group (each only after its recorded start time matches), then mark the lane 'interrupted'. Re-dispatch with assign_lane_iteration reuses the worktree and does not count the interrupted iteration. Refuses when the iteration already finished (record it instead).",
+      "Interrupt a lane: TERM, wait 5s, then KILL the lane-iter group and the executor's detached child group (each only after its recorded start time matches), then mark the lane 'interrupted'. Re-dispatch with assign_lane_iteration reuses the worktree and does not count the interrupted iteration. Refuses when the iteration already finished (record it instead). A lane with no iteration in flight, between iterations ('checking') or awaiting attestation ('attesting'), has no runner to interrupt: it is retired as 'returned' and its task goes back to routing with the lane's branch kept (resolve_task it, or assign_lane_iteration / route_wave it again: the new lane continues from that branch); an attestation still running for it is ignored.",
     schema: { type: "object", required: ["run_id", "lane_id"], properties: { run_id: { type: "string" }, lane_id: { type: "string" } } },
     async run(params) {
       const s0 = loadImpl(params.run_id);
       H.requireOpen(s0);
       const l0 = laneOf(s0, params.lane_id);
-      if (l0.status !== "running" && l0.status !== "interrupted") throw new ToolError(`lane ${l0.id} is ${l0.status}; only a running/interrupted lane is reset`);
+      if (l0.status === "checking" || l0.status === "attesting") {
+        // nothing is running for this lane (an attester, if any, is the skill's own task and its result is no
+        // longer accepted): hand the task back to routing, as at the iteration cap, so it can be resolved or re-run
+        const task = taskOf(s0, l0.task_id);
+        const was = l0.status;
+        l0.status = "returned";
+        l0.retired_by = `reset_lane (${was})`;
+        l0.history.push({ ts: H.nowIso(), retired: `reset_lane while ${was}` });
+        task.status = "returned";
+        task.last_branch = l0.branch;
+        note(task, s0.wave, `lane ${l0.id} reset while ${was}: returned to routing`);
+        H.pushEvent(s0, `lane ${l0.id} reset while ${was}: lane and task ${task.id} returned to routing`);
+        H.saveRun(s0);
+        return { lane_id: l0.id, status: "returned", task_id: task.id, task_status: "returned", killed: 0, note: `no iteration was in flight: ${task.id} is back in routing with the lane's branch kept — resolve_task it, or assign_lane_iteration / route_wave it again (the new lane continues from ${l0.branch})` };
+      }
+      if (l0.status !== "running" && l0.status !== "interrupted") throw new ToolError(`lane ${l0.id} is ${l0.status}; only a running, interrupted, checking or attesting lane is reset`);
       if (resultExists(l0)) throw new ToolError(`lane ${l0.id} iteration ${l0.current_iter} already finished — record_lane_iteration instead`);
       const killed = await killRecs([readRec(l0.pid_file), readRec(l0.child_pid_file)].filter(Boolean));
       const s = loadImpl(params.run_id); // reload: state may have moved during the wait
@@ -2832,7 +2847,7 @@ export function registerImplTools(tools, H) {
   const RESOLUTIONS = ["landed_by", "superseded_by", "on_base", "waived"];
   tools.resolve_task = {
     description:
-      "Close a pending or returned task without running a lane: resolution landed_by (by_task, which must be done, delivered it), superseded_by (by_task replaces it), on_base (the step was already on the base, e.g. after an 'empty diff' return) or waived (dropped on purpose). The task becomes 'skipped' with resolution {kind, by_task, reason, at}; a task resolved on_base, waived or landed_by no longer holds back its ACs' deferred merge checks, so `complete` becomes reachable. by_task may be resolved itself: everything follows the chain to its end (T-1 superseded_by T-2 superseded_by T-3 -> T-3), and a by_task whose chain comes back to this task is refused. The task at the end stands for this task's work: while it is open, this task's ACs' merge checks stay deferred (waiting on it), tasks that depend on this one wait for it, and its gate findings wait with it; once it is done this task's acceptance checks run at the merge and its findings are carried to the gate under it. At merge a waived task's local checks no longer run (nor those of a task whose chain ends at a waived one), and on_base / landed_by tasks' keep running. Refuses done/skipped tasks and a task whose lane is running (reset_lane first); a task whose lane is between iterations, attesting or interrupted has that lane retired as 'returned'. A merge-conflict task's held-back branch is marked superseded and never merged.",
+      "Close a task without running (or finishing) a lane: resolution landed_by (by_task, which must be done, delivered it), superseded_by (by_task replaces it), on_base (the step was already on the base, e.g. after an 'empty diff' return) or waived (dropped on purpose). The task becomes 'skipped' with resolution {kind, by_task, reason, at}; a task resolved on_base, waived or landed_by no longer holds back its ACs' deferred merge checks, so `complete` becomes reachable. by_task may be resolved itself: everything follows the chain to its end (T-1 superseded_by T-2 superseded_by T-3 -> T-3), and a by_task whose chain comes back to this task is refused. The task at the end stands for this task's work: while it is open, this task's ACs' merge checks stay deferred (waiting on it), tasks that depend on this one wait for it, and its gate findings wait with it; once it is done this task's acceptance checks run at the merge and its findings are carried to the gate under it. At merge a waived task's local checks no longer run (nor those of a task whose chain ends at a waived one), and on_base / landed_by tasks' keep running. Allowed on pending and returned tasks, and on an active task whose lane is 'interrupted' (that lane is retired as 'returned'). Refuses done/skipped tasks and an active task whose lane is running, between iterations ('checking') or awaiting attestation: reset_lane that lane first (a running lane becomes interrupted; a checking or attesting lane is returned to routing with its task), then resolve_task. A merge-conflict task's held-back branch is marked superseded and never merged.",
     schema: {
       type: "object",
       required: ["run_id", "task_id", "resolution", "reason"],
@@ -2864,7 +2879,11 @@ export function registerImplTools(tools, H) {
       if (end && end.task.id === task.id)
         throw new ToolError(`${task.id} cannot be ${kind} ${by.id}: ${[...end.via, task.id].join(" -> ")} already resolves to ${task.id}, so this would be a cycle — name the task that really carries the work`);
       const lane = s.lanes.find((l) => l.task_id === task.id && LANE_ACTIVE.has(l.status));
-      if (lane?.status === "running") throw new ToolError(`${task.id} has iteration ${lane.current_iter} in flight on ${lane.id} — reset_lane ${lane.id} first (or record it), then resolve_task`);
+      // Only an interrupted lane is retired with its task. One that is running, between iterations or awaiting
+      // attestation is work in flight: resolving under it would throw away a result nobody looked at. reset_lane
+      // is the explicit step out (running -> interrupted; checking / attesting -> lane and task returned).
+      if (lane && lane.status !== "interrupted")
+        throw new ToolError(`${task.id} has lane ${lane.id} in flight (${lane.status}${lane.status === "running" ? `, iteration ${lane.current_iter}` : ""}) — reset_lane ${lane.id} first (or let it finish), then resolve_task`);
       if (task.status === "active" && !lane) throw new ToolError(`${task.id} is active with no live lane — impl_status, then reset_lane`);
       const wave = s.wave;
       if (lane) {
