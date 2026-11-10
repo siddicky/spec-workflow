@@ -45,6 +45,8 @@ const FLAGS = [
   "checks-file", "out-dir", "iter", "path-env", "hooks-dir", "check-timeout-sec", "executor-timeout-sec",
   "setup-file", "setup-timeout-sec", "qa-dir", "port", "qa-mcp-config", "baseline", "diff-base",
   "executor-model", "executor-effort", "test-paths", "phase", "pins", "test-runner", "red-sha", "red-files",
+  // a workspace run: the merged workspace (the _merge worktrees laid out like the workspace), as $SPEC_RALPH_WS
+  "workspace-root",
 ];
 
 export class InfraError extends Error {}
@@ -605,6 +607,7 @@ async function laneIter(flags, outDir, partial) {
   const qaEnv = {
     ...(qaDir && { SPEC_RALPH_QA_DIR: qaDir }),
     ...(flags.port !== undefined && { SPEC_RALPH_PORT: flags.port, PORT: flags.port }),
+    ...(flags["workspace-root"] && { SPEC_RALPH_WS: path.resolve(flags["workspace-root"]) }),
   };
   const checkEnv = { ...qaEnv, PYTHONDONTWRITEBYTECODE: "1" };
   const childPidfile = path.join(outDir, "child.pid");

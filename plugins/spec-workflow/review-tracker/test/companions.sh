@@ -52,6 +52,15 @@ if [[ $(uname) == Darwin ]]; then
   rm -f $T/fake.log; OUT=$(cd $T/wt && FAKE_MODE=write GROK_COMPANION_NO_SANDBOX=1 node $C task --read-only --fresh "review" 2>$T/err2)
   check "control: without the sandbox the fake's commit lands (the hole the sandbox closes)" 'commit=ok' "$(cat $T/fake.log)"
   rm -f $T/wt/py.txt
+  # a workspace gate lane starts in the merged workspace: a plain directory holding one worktree per repo
+  mkdir -p $T/ws && git -C $T/repo worktree add -q $T/ws/api -b ws-api
+  HEAD_WS=$(git -C $T/repo rev-parse ws-api)
+  rm -f $T/fake.log; OUT=$(cd $T/ws && FAKE_MODE=write node $C task --read-only --fresh "review" 2>$T/err3); RC=$?
+  check "a read-only task started in a non-git workspace dir runs in the sandbox" 'sandbox denies writes under' "$(cat $T/err3)"
+  check "…an interpreter write there is denied" 'py=denied' "$(cat $T/fake.log)"
+  check "…nothing was written in the workspace" "no" "$([[ -e $T/ws/py.txt ]] && echo yes || echo no)"
+  check "…the repo worktree under it is untouched (its branch did not move)" "$HEAD_WS" "$(git -C $T/repo rev-parse ws-api)"
+  check "…and it exits 0 with the answer" "0" "$RC"
 else
   print "SKIP: sandbox-exec is macOS only"
 fi

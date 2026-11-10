@@ -51,7 +51,7 @@ One `AskUserQuestion` per round: 1-3 questions, 2-4 options each, recommended op
 
 ## 4. Spec
 
-Write `.claude/specs/<slug>.md` (create the directory; if that file exists, pick a new slug or ask, never overwrite). Exception: with `--resume <spec path>`, that file is a `DRAFT` you are continuing. Read it first and seed the entity table from it: its Locked decisions stay Locked only if they trace to a round or a `verified:` line, and everything else starts Assumed. Then revise that same file in place. Refuse `--resume` on a spec that is already `APPROVED`. Same template every time:
+Write `.claude/specs/<slug>.md` under the project root (create the directory; if that file exists, pick a new slug or ask, never overwrite). The project root is the nearest directory at or above the cwd holding `.spec-workspace.json` (a workspace of several repos), else the git toplevel. A goal that changes more than one repo is a multi-repo spec: it lives in the workspace's `.claude/specs/`, and the Fact base names each repo it touches. If those repos have no workspace marker above them, ask before writing `{"id": "<name>"}` to `.spec-workspace.json` in the directory that holds them (every child that is a git repo becomes a repo of the workspace under its directory name). Exception: with `--resume <spec path>`, that file is a `DRAFT` you are continuing. Read it first and seed the entity table from it: its Locked decisions stay Locked only if they trace to a round or a `verified:` line, and everything else starts Assumed. Then revise that same file in place. Refuse `--resume` on a spec that is already `APPROVED`. Same template every time:
 
 ```
 # <Title>
@@ -59,7 +59,7 @@ Write `.claude/specs/<slug>.md` (create the directory; if that file exists, pick
 
 ## Goal
 ## Fact base
-- Codebase: ...
+- Codebase: ... (a multi-repo spec: one line per repo it changes, `- Codebase (<alias>): ...`, with the contract between them: who calls whom, what crosses the boundary)
 - Research (verified): ... (verified: path:lines)
 - Research (unverified): ...
 - User: ...
@@ -89,4 +89,4 @@ If plan mode is active here, the interview itself is fine (it only reads). At th
 
 ## 6. Handoff
 
-Say: "Spec approved at `.claude/specs/<slug>.md`. Run `/spec-ralplan .claude/specs/<slug>.md` next (add `--mode combo` or `--mode adversary` for a gated review), or `/spec-flow <slug>`." Then stop. If spec-flow invoked you, return to it instead. Do not plan or implement from here; the only files this skill writes are under `.claude/specs/`.
+Say: "Spec approved at `<absolute path>`." and offer to take it to planning (the operator answers; you run it): on a yes, invoke spec-flow on the spec through the Skill tool, which briefs the review and its cost first. Never tell the operator to type the next command. Then stop. If spec-flow invoked you, return to it instead. Do not plan or implement from here; the only files this skill writes are under `.claude/specs/`.
