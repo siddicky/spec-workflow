@@ -935,6 +935,13 @@ OUT=$(rt route_wave "{\"run_id\":\"$RF\",\"candidates\":[{\"new\":{\"title\":\"r
 NT=$(print -r -- "$OUT" | jq -r '.picked[0]')
 check "a bundle proposal records the findings it covers" '["F-001","F-002"]' "$(TF ".tasks[]|select(.id==\"$NT\")|.finding_ids|tojson")"
 check "…and takes over the open task it replaces (superseded_by, auto)" "skipped superseded_by $NT true" "$(TF ".tasks[]|select(.id==\"$BT\")|\"\(.status) \(.resolution.kind) \(.resolution.by_task) \(.resolution.auto)\"")"
+check "…with its finding check, as local and regression check" 'false [{"ac":"F-001","cmd":"test -f docs.md"}] [{"ac":"F-001","cmd":"test -f docs.md"}]' "$(TF ".tasks[]|select(.id==\"$NT\")|\"\(.attest_only) \(.local_checks|tojson) \(.regression_checks|tojson)\"")"
+NA=$(rt assign_lane_iteration "{\"run_id\":\"$RF\",\"task_id\":\"$NT\"}")
+jq -n '{iter:1,executor_exit:0,committed:false,base_sha:"hf2",head_sha:"hf2",setup:[],checks:[{ac:"F-001",cmd:"test -f docs.md",exit:0,timed_out:false,log:"/dev/null"}],all_passed:true,changed_files:[],check_inputs_modified:[],test_files_changed:{modified:[],deleted:[],added:[]}}' > $(print -r -- "$NA" | jq -r .out_dir)/result.json
+rt record_lane_iteration "{\"run_id\":\"$RF\",\"lane_id\":\"$(print -r -- "$NA" | jq -r .lane_id)\"}" >/dev/null
+FM=$(rt assign_wave_merge "{\"run_id\":\"$RF\"}")
+checknot "a superseded task's local checks do not run at merge before its replacement is done" "\"$BT\"" "$(jq -c '[.checks.local[].task_id]' $(print -r -- "$FM" | jq -r .manifest_file))"
+check "…while the auto-closed task's do" "\"$ST\"" "$(jq -c '[.checks.local[].task_id]' $(print -r -- "$FM" | jq -r .manifest_file))"
 rt close_impl_run "{\"run_id\":\"$RF\",\"outcome\":\"aborted\"}" >/dev/null
 REPF=$(cat $RFR/.spec-ralph/report.md)
 check "report: iterations recorded without the test-integrity pass, with the reason" "L-1 (T-4) iteration 1: Jev quota exhausted (HTTP 429)" "$REPF"
