@@ -1,7 +1,7 @@
 ---
 name: spec-ralplan
 description: "Turn an approved .claude/specs spec into an implementation plan that survives adversarial multi-model review, then ask the user to approve it. It makes paid lane calls: run only on /spec-ralplan or when spec-flow invokes it after the operator's go-ahead, never on your own judgment."
-argument-hint: "<spec path> [--mode advisory|combo|adversary] [--lanes a:role,b:role] [--cycles N] [--resume RUN_ID]"
+argument-hint: "<spec path> [--mode advisory|combo|adversary|light] [--lanes a:role,b:role] [--cycles N] [--resume RUN_ID]"
 allowed-tools: mcp__plugin_spec-workflow_review-tracker__*
 ---
 
@@ -9,7 +9,7 @@ allowed-tools: mcp__plugin_spec-workflow_review-tracker__*
 
 Spec in, adversarially reviewed plan out. Writes only `.claude/specs/<slug>.plan.md` and `review-run/` under the project root. Never implements, never commits to the user's repo, never enters plan mode.
 
-Modes: `advisory` (default; attack lanes only, no gate, cheap), `combo` (voting + attack lanes, gated), `adversary` (voting lanes only, gated). `--lanes` takes `lane:role` pairs, e.g. `codex:verify,muse:discover,grok:attack`; roles are verify, discover, attack. Lanes are `codex`, `muse`, `grok`, and `claude`/`claude-blind`/`claude-attack`. Under Claude Code the only claude lane is `claude-blind` as a discover lane (owner, 2026-11-07): it is the same vendor as you, so record it as same-vendor in the review record, and it takes the place of a second codex lane. Never run two codex lanes. Any other claude lane is for a non-Claude orchestrator only.
+Modes: `advisory` (default; attack lanes only, no gate, cheap), `combo` (voting + attack lanes, gated), `adversary` (voting lanes only, gated), `light` (one codex verify lane, one cycle, gated; for trivial tasks only, see "Light mode" below). `--lanes` takes `lane:role` pairs, e.g. `codex:verify,muse:discover,grok:attack`; roles are verify, discover, attack. Lanes are `codex`, `muse`, `grok`, and `claude`/`claude-blind`/`claude-attack`. Under Claude Code the only claude lane is `claude-blind` as a discover lane (owner, 2026-11-07): it is the same vendor as you, so record it as same-vendor in the review record, and it takes the place of a second codex lane. Never run two codex lanes. Any other claude lane is for a non-Claude orchestrator only.
 
 ## 0. Preflight
 
@@ -37,8 +37,8 @@ Snapshot = `shasum -a 256 <plan file> | cut -d' ' -f1`. Re-run after every plan 
 
 `create_run` with every parameter explicit; the server defaults (adversary, 3 cycles, diff-scoped confirmation) must never apply silently. A diff-scoped run refuses a snapshot that is not the exact `shasum` of the file at `artifact_path` at that moment, on `create_run`, on `gate_status` when the gated revision changes and on `next_cycle`; the tracker keeps a copy of each snapshot under `review-run/snapshots/` to diff cycle against cycle. **Version guard, before `create_run`:** call `list_runs {}` and read `server_version` from its result. A server older than 1.10.0 ignores parameters it does not know, so `min_server_version` and `carry_from` would be dropped without a word and the run would start with an empty ledger: such a server reports no `server_version` at all, so an absent field counts as older than 1.10.0. When it is absent or below `1.10.0`, do not call `create_run`: tell the operator the running tracker predates the installed plugin and that a new Claude Code session picks up a reinstalled plugin, and stop. `min_server_version` below is the second guard (a newer server refuses, naming its version); it cannot stand in for the first. Then:
 
-- `name` `<slug>-plan`, `mode`, `gate_rule: consensus`, `snapshot` = hash, `artifact_path` = the absolute plan path, `confirmation_scope: "diff"` (combo and adversary; advisory and spec-ralph's gates stay `full`), `base_dir` = project root (absolute path), `skeleton_stage: "ralplan"`, `require_skeleton: true`, `min_server_version: "1.10.0"`, and `carry_from` when restarting (below)
-- `cycle_cap` = `--cycles`, else 2 for advisory, 3 otherwise
+- `name` `<slug>-plan`, `mode`, `gate_rule: consensus`, `snapshot` = hash, `artifact_path` = the absolute plan path, `confirmation_scope: "diff"` (combo and adversary; advisory, light and spec-ralph's gates stay `full`), `base_dir` = project root (absolute path), `skeleton_stage: "ralplan"`, `require_skeleton: true`, `min_server_version: "1.10.0"`, and `carry_from` when restarting (below)
+- `cycle_cap` = `--cycles`, else 2 for advisory, 1 for light, 3 otherwise
 - `lanes` as `{lane, role, lens?, effort, timeout_sec?, backup}` objects; defaults (effort favours result quality over cost: codex, muse and claude `xhigh`, grok `high` with `timeout_sec: 3600`, since grok already reasons 10-20 minutes at its default). Every lane except `claude-blind` declares a `backup`: when a lane dies or breaks its output contract twice in a cycle, the tracker hands its lens to the backup by itself (`record_result` returns `failover` with the backup's prompt skeleton). The backup is never a second codex lane.
 
 | Mode | Lanes (backup) |
@@ -46,6 +46,7 @@ Snapshot = `shasum -a 256 <plan file> | cut -d' ' -f1`. Re-run after every plan 
 | advisory | `grok` attack (`codex-attack`), `muse` attack (no backup: at most one codex lane) |
 | combo | `codex` verify, lens AC trace + check strength (`muse-verify`), `claude-blind` discover, `muse` discover (`grok-discover`), `grok` attack (`muse-attack`) |
 | adversary | `codex` verify, lens AC trace + check strength (`muse-verify`), `claude-blind` discover, `muse` discover (`grok-discover`), `grok` discover (`muse-discover2`) (the tracker rejects attack lanes here) |
+| light | `codex` verify, lens AC trace + check strength, effort `high`, model `gpt-6.1-sol` (`muse-verify`); tracker mode `adversary`, see "Light mode" in section 3 |
 
 Before `create_run`, check each chosen lane's CLI and each backup's CLI resolves on the login PATH (`zsh -lc 'command -v codex muse grok'`, only the ones you use). A backup whose CLI is missing is dropped from that lane (it would fail at failover). A missing CLI: propose its backup in its place (same role and lens), or dropping it if it has none, and confirm with the user before `create_run`. Never start a run with a lane that cannot launch.
 
@@ -70,6 +71,25 @@ Prompt contents: start from the lane's `prompt_skeleton` and fill every `{{PLACE
 - Voting contract: CRITICAL/MAJOR/MINOR/NOTE with ref and one-line fix, triggering condition for CRITICAL/MAJOR, zero findings valid, last line `VERDICT: SHIP` or `VERDICT: FIX-FIRST (N must-fix)`.
 
 A dead or contract-violating lane is re-run once (`next_action` says so); a second failure fails over to its backup automatically. Only a lane with no backup moves in-session, and the gate then lists it under `coverage_not_independent`; copy that into the synthesis. Write `review-run/review-synthesis-c<N>.md` after every cycle.
+
+### Light mode (trivial tasks)
+
+The operator's call, never yours: a task small enough that one reviewer is enough (one or two plan steps, a local change, nothing touching safety, security, money movement, submissions or anything irreversible). If the plan grows past two steps while you draft it, or touches any of those, stop and say that light mode no longer fits; continue only on the operator's answer.
+
+Run config (show it at the confirm step like any other):
+
+- `create_run` with `mode: "adversary"`, `gate_rule: "consensus"`, `cycle_cap: 1`, `convergence_check: false` (one cycle cannot hold for a confirmation cycle; spec-ralph's gate runs set it the same way), `confirmation_scope: "full"` (diff scope needs a cycle 2), `skeleton_stage: "ralplan"`, `require_skeleton: true`, `snapshot`, `artifact_path`, `base_dir`, `min_server_version: "1.10.0"`, name `<slug>-plan`.
+- `lanes`: one lane, `{lane: "codex", role: "verify", lens: "AC trace + check strength", effort: "high", backup: {lane: "muse-verify", effort: "xhigh"}}`.
+- Model `gpt-6.1-sol`. The tracker has no per-lane model field, so set it in the environment of every codex command you launch from this run: run `export CODEX_COMPANION_MODEL=gpt-6.1-sol && <command>` instead of `<command>`. The companion prints `model=<id>` on the first line of the lane's `.err` file: check it says `gpt-6.1-sol` after the first launch, and stop the lane if it does not.
+
+Cycle (driven by `next_action` as usual):
+
+1. The verify lane reviews. `ledger_add` its findings; pass `repro` when it gives a command or exact lines.
+2. There is no second lane to cross-examine with, so every CRITICAL/MAJOR is uncorroborated. Settle each one yourself: Read the lines it cites (and run its repro when it is safe and offline), then `adjudicate` ADOPTED with `evidence` (what you checked) or ADJUDICATED-INVALID with a note citing file:line. A must-fix you could not check stays adopted and says so in the Review record.
+3. Revise the plan, `gate_status snapshot=<new hash> artifact_path=<plan>`, land each fix (`adjudicate disposition=ADOPTED force=true cycle_fixed=1 note=<what changed>`), then have the codex lane attest them (`assign_task kind=attest`, same env prefix; a lane may attest FIXED on a fix it reported but did not author). PARTIAL or NOT-FIXED holds the gate: fix again and re-attest once, else close HELD with the residue.
+4. Gate OPEN → approval. There is no blind confirmation review of the fixes in light mode: write that in the Review record as unreviewed residue ("fixes attested by the reporting lane only, no confirmation cycle").
+
+Cost: one review call plus one attest call per batch of fixes, usually two or three paid calls in all. The Review record notes the lane count as 1 and that the lane is the same one the build's light gate uses.
 
 ### Advisory
 

@@ -322,7 +322,7 @@ async function main() {
       focus,
     });
     process.stderr.write(
-      `muse-companion: review scope=${target.kind}${target.base ? ` base=${target.base}` : ""} model=${opts.model || "default"} effort=${opts.effort || "default"} timeout=${opts.timeoutSec}s\n`
+      `muse-companion: review scope=${target.kind}${target.base ? ` base=${target.base}` : ""} model=${opts.model || DEFAULT_MODEL || "default"} effort=${opts.effort || "default"} timeout=${opts.timeoutSec}s\n`
     );
     const result = await runMuse({
       prompt,
@@ -355,7 +355,7 @@ async function main() {
       lastRun: { subcommand: "task", at: new Date().toISOString(), cwd },
     });
     process.stderr.write(
-      `muse-companion: task session=${sessionId}${opts.resumeLast ? " (resumed)" : ""} ${opts.readOnly ? "read-only" : "write-capable"} model=${opts.model || "default"} effort=${opts.effort || "default"} timeout=${opts.timeoutSec}s\n`
+      `muse-companion: task session=${sessionId}${opts.resumeLast ? " (resumed)" : ""} ${opts.readOnly ? "read-only" : "write-capable"} model=${opts.model || DEFAULT_MODEL || "default"} effort=${opts.effort || "default"} timeout=${opts.timeoutSec}s\n`
     );
     const result = await runMuse({
       prompt: text || "Continue from the previous session's state.",

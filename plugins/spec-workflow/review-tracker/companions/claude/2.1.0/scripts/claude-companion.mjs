@@ -480,7 +480,7 @@ async function main() {
       focus,
     });
     process.stderr.write(
-      `claude-companion: review scope=${target.kind}${target.base ? ` base=${target.base}` : ""} model=${opts.model || "default"} effort=${opts.effort || "default"} timeout=${opts.timeoutSec}s\n`
+      `claude-companion: review scope=${target.kind}${target.base ? ` base=${target.base}` : ""} model=${opts.model || DEFAULT_MODEL || "default"} effort=${opts.effort || "default"} timeout=${opts.timeoutSec}s\n`
     );
     const result = await runClaude({
       prompt,
@@ -508,7 +508,7 @@ async function main() {
       if (!resumeSessionId) die(`no previous claude-companion session to resume for ${repo}`);
     }
     process.stderr.write(
-      `claude-companion: task repo=${repo} ${resumeSessionId ? `(resumed ${resumeSessionId})` : "fresh"} ${opts.readOnly ? "read-only" : opts.fullAccess ? "full-access" : "write-capable"} model=${opts.model || "default"} effort=${opts.effort || "default"} timeout=${opts.timeoutSec}s\n`
+      `claude-companion: task repo=${repo} ${resumeSessionId ? `(resumed ${resumeSessionId})` : "fresh"} ${opts.readOnly ? "read-only" : opts.fullAccess ? "full-access" : "write-capable"} model=${opts.model || DEFAULT_MODEL || "default"} effort=${opts.effort || "default"} timeout=${opts.timeoutSec}s\n`
     );
     const result = await runClaude({
       prompt: text || "Continue from the previous session's state.",
