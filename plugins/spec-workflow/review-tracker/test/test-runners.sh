@@ -507,6 +507,151 @@ checkeq "…an ordinary local check still needs exit 0" "1 null" "$(J $RMDL '.lo
 checkeq "…all_checks_passed stays false while a check really fails" "false" "$(J $RMDL '.all_checks_passed')"
 checkeq "…the signature list is not echoed into the result" "null" "$(J $RMDL '.local_checks[0].baseline_sigs')"
 
+print "== red phase: the non-run matcher (check-delta.mjs) =="
+CD=$SERVER/bin/check-delta.mjs
+nr() { "$NODE" --input-type=module -e "import { nonRunReason } from '$CD'; console.log(nonRunReason(process.argv[1]) ?? 'ran')" "$1"; }
+# every line below is what a runner prints when it could not run a test: none of them is a failing test
+while IFS='|' read -r label want log; do
+  check "non-run: $label" "$want" "$(nr "$(print -r -- "$log")")"
+done <<'EOF2'
+vitest finds no file|no test files found|No test files found, exiting with code 1
+mocha finds no file|no test files found|Error: No test files found: "test/missing.js"
+jest finds no test|no tests found|No tests found, exiting with code 1
+bun filter matches nothing|no test files matched the filter|The following filters did not match any test files: nope
+go package has no test file|no test files|?   	example.com/pkg	[no test files]
+pytest file is missing|test file or directory not found|ERROR: file or directory not found: tests/test_missing.py
+pytest node id is missing|the named test does not exist|ERROR: not found: /repo/tests/test_a.py::test_missing
+deno finds no module|no test modules found|error: No test modules found
+node --test file is missing|test file not found|Could not find 'tests/missing.test.js'
+phpunit file is missing|test file not found|Test file "tests/MissingTest.php" not found
+rspec spec file is missing|spec file not found|cannot load such file -- /repo/spec/missing_spec.rb
+cargo has no such test target|no test target|error: no test target named `nope`
+dotnet has no test|no test is available|No test is available in /repo/bin/x.dll
+python file is missing|test file not found|python3: can't open file '/repo/tests/test_x.py': [Errno 2] No such file or directory
+pytest ran nothing|no tests ran|============ no tests ran in 0.01s ============
+pytest collected nothing|zero tests collected|collected 0 items
+pytest deselected everything|every test was deselected|collected 3 items / 3 deselected / 0 selected
+unittest ran nothing|zero tests ran|Ran 0 tests in 0.000s
+go has nothing to run|no tests to run|testing: warning: no tests to run
+phpunit executed nothing|no tests were executed|No tests executed!
+vitest file has no suite|the test file contains no test|Error: No test suite found in file /repo/tests/a.test.ts
+jest file has no test|the test file contains no test|Your test suite must contain at least one test.
+node --test ran nothing|zero tests ran|# tests 0
+TAP plan is empty|zero tests ran|1..0
+rspec ran no example|zero examples ran|0 examples, 0 failures
+mocha ran nothing|zero tests ran|  0 passing (2ms)
+npm script is missing|missing package script|npm error Missing script: "test"
+pnpm script is missing|missing package script| ERR_PNPM_NO_SCRIPT  Missing script: test
+yarn script is missing|missing package script|error Command "test" not found.
+yarn berry script is missing|missing package script|Usage Error: Couldn't find a script named "test".
+bun script is missing|missing package script|error: Script not found "test"
+make target is missing|missing make target|make: *** No rule to make target 'test'.  Stop.
+just recipe is missing|missing recipe|error: Justfile does not contain recipe `test`
+gradle task is missing|missing task|Task 'testx' not found in root project 'app'.
+cargo subcommand is missing|missing command|error: no such command: `nextest`
+sh cannot find the script|runner or script not found|sh: tests/test_add.sh: No such file or directory
+dash cannot find the runner|runner or script not found|sh: 1: vitest: not found
+bash cannot find the runner|runner or script not found|/bin/bash: line 1: pytest: command not found
+zsh cannot find the runner|runner or script not found|zsh: command not found: vitest
+env cannot find the runner|runner not found|env: pytest: No such file or directory
+bundler cannot find the runner|runner not found|bundler: command not found: rspec
+npx cannot find the runner|runner not found|npm error could not determine executable to run
+python has no runner module|runner not found|/usr/bin/python3: No module named pytest
+uv cannot spawn the runner|runner not found|error: Failed to spawn: `pytest`
+go tool is missing|runner not found|exec: "gotestsum": executable file not found in $PATH
+EOF2
+check "non-run: node cannot find the entry file itself" 'script file not found' "$(nr "$(print -rl -- "Error: Cannot find module '/repo/tests/missing.test.js'" '    at Module._resolveFilename' "  code: 'MODULE_NOT_FOUND'," '  requireStack: []')")"
+# a failing test, or a compile / import error of the module under test, is a run: these must NOT match
+while IFS='|' read -r label log; do
+  checkeq "ran: $label" "ran" "$(nr "$(print -r -- "$log")")"
+done <<'EOF2'
+an assertion failure|FAIL tests/add.test.ts > P-1.1 adds  AssertionError: expected undefined to be 5
+pytest import error of the module under test|collected 0 items / 1 error  E   ModuleNotFoundError: No module named 'add'
+vitest unresolved import of the module under test|Error: Failed to resolve import "../src/add" from "tests/add.test.ts". Does the file exist?
+jest missing module under test|Cannot find module '../src/add' from 'tests/add.test.js'
+node missing module required by the test|Error: Cannot find module '../src/add'  Require stack:  - /repo/tests/add.test.js
+rspec load error of the module under test|An error occurred while loading ./spec/add_spec.rb.  LoadError: cannot load such file -- add   0 examples, 0 failures, 1 error occurred outside of examples
+go build failure of the package under test|./add_test.go:8:12: undefined: Add  FAIL	example.com/pkg [build failed]
+tsc compile error|src/add.test.ts(3,20): error TS2307: Cannot find module './add' or its corresponding type declarations.
+mocha with every test failing|  0 passing (4ms)   2 failing
+an empty log|
+EOF2
+rv() { "$NODE" --input-type=module -e "import { redValidity } from '$CD'; const [e, t, text] = process.argv.slice(1); const r = redValidity({ exit: Number(e), timed_out: t === 'true' }, text); console.log(r.red_valid + ' ' + r.red_reason)" "$@"; }
+checkeq "red validity: a non-zero exit on a test failure is a valid red" "true fails on a test failure (exit 1)" "$(rv 1 false 'FAIL P-1.1 expected 5')"
+check "red validity: exit 0 is not red" "false passes (exit 0)" "$(rv 0 false 'ok')"
+check "red validity: a timeout is not red" "false timed out" "$(rv 124 true 'FAIL P-1.1 expected 5')"
+check "red validity: exit 126 is not red" "false could not run: exit 126" "$(rv 126 false '')"
+check "red validity: exit 127 is not red" "false could not run: exit 127" "$(rv 127 false '')"
+check "red validity: a check killed by a signal is not red" "false could not run to the end: exit 137" "$(rv 137 false 'FAIL P-1.1')"
+check "red validity: a non-run is not red, and the reason quotes the runner" 'false could not run: no test files found ("No test files found")' "$(rv 1 false 'No test files found, exiting with code 1')"
+checkeq "red validity: an import error of the module under test is a valid red" "true fails on a test failure (exit 2)" "$(rv 2 false "collected 0 items / 1 error
+E   ModuleNotFoundError: No module named 'add'")"
+
+print "== red phase: lane-iter --phase red records red validity, pins and the runner check =="
+cat > $T/w-red.sh <<'EOF2'
+mkdir -p tests
+cat > tests/test_pin.sh <<'T1'
+# P-1.1 calc has the feature flag
+grep -q 'feature' calc.py || { echo "FAIL P-1.1: feature is missing from calc.py"; exit 1; }
+T1
+printf '# P-1.10 ten\nexit 1\n' > tests/test_ten.sh
+EOF2
+cat > $T/c-red.json <<'EOF2'
+[{"ac":"AC-1","cmd":"sh tests/test_pin.sh"},
+ {"ac":"AC-2","cmd":"sh tests/test_missing.sh"},
+ {"ac":"AC-3","cmd":"grep -q x calc.py"},
+ {"ac":"AC-4","cmd":"echo 'No test files found, exiting with code 1'; exit 1"},
+ {"ac":"AC-5","cmd":"sleep 5"}]
+EOF2
+li $T/w-red.sh $T/wt-red red/lane $BF $T/out/red1 1 $T/c-red.json --diff-base $BF --phase red --pins '["P-1.1","P-1.2","P-1.10"]' --test-runner 'sh {files}' --check-timeout-sec 1; rc=$?
+RR=$T/out/red1/result.json
+checkeq "a red run exits 0 and says its phase" "0 red" "$rc $(J $RR .phase)"
+checkeq "a check that fails on a failing test is a valid red" "1 true" "$(J $RR '.checks[0]|"\(.exit) \(.red_valid)"')"
+check "…with the reason" "fails on a test failure (exit 1)" "$(J $RR '.checks[0].red_reason')"
+checkeq "a check whose script does not exist is not red" "false" "$(J $RR '.checks[1].red_valid')"
+check "…because it could not run" "could not run" "$(J $RR '.checks[1].red_reason')"
+checkeq "a check that passes is not red" "0 false" "$(J $RR '.checks[2]|"\(.exit) \(.red_valid)"')"
+check "…and says so" "passes (exit 0)" "$(J $RR '.checks[2].red_reason')"
+check "a runner that found no test file is not red" 'could not run: no test files found' "$(J $RR '.checks[3].red_reason')"
+checkeq "a check that timed out is not red" "true false" "$(J $RR '.checks[4]|"\(.timed_out) \(.red_valid)"')"
+checkeq "the test runner runs over the test files the lane changed, as one more check" 'sh tests/test_pin.sh tests/test_ten.sh|true|null' "$(J $RR '.checks[5]|"\(.cmd)|\(.red_runner)|\(.ac)"')"
+checkeq "…and is judged like the others" "true" "$(J $RR '.checks[5].red_valid')"
+checkeq "pins_found names the changed test file that holds each pin id, as a whole token" '{"P-1.1":["tests/test_pin.sh"],"P-1.2":[],"P-1.10":["tests/test_ten.sh"]}' "$(J $RR '.pins_found|tojson')"
+checkeq "all_passed keeps its meaning (every check exits 0)" "false" "$(J $RR .all_passed)"
+REDSHA=$(J $RR .head_sha)
+print 'echo nothing > /dev/null' > $T/w-red0.sh
+li $T/w-red0.sh $T/wt-red0 red0/lane $BF $T/out/red0 1 $T/c-red.json --diff-base $BF --phase red --pins '["P-1.1"]' --test-runner 'sh {files}' --check-timeout-sec 1
+checkeq "an executor that wrote nothing: no runner check, no pin found, nothing committed" '5 {"P-1.1":[]} false' "$(J $T/out/red0/result.json '"\(.checks|length) \(.pins_found|tojson) \(.committed)"')"
+
+print "== green after red: lane-iter --red-sha reports changed red tests and disputes =="
+cat > $T/w-green.sh <<'EOF2'
+echo 'feature = 1' >> calc.py
+echo '# an added line is fine' >> tests/test_pin.sh
+printf '# P-1.10 ten\nexit 0\n' > tests/test_ten.sh
+echo 'I made the feature.'
+echo '- `RED-DISPUTE P-1.10: the pin says ten, the test can never pass`'
+echo 'RED-DISPUTE <pin>: <reason>'
+EOF2
+print -r -- '[{"ac":"AC-1","cmd":"sh tests/test_pin.sh"}]' > $T/c-green.json
+li $T/w-green.sh $T/wt-red red/lane $BF $T/out/red2 2 $T/c-green.json --diff-base $BF --red-sha $REDSHA --red-files '["tests/test_pin.sh","tests/test_ten.sh"]'; rc=$?
+RG=$T/out/red2/result.json
+checkeq "a green run after red exits 0, phase green, the red check now passes" "0 green true" "$rc $(J $RG '"\(.phase) \(.all_passed)"')"
+checkeq "a red test with a changed line is reported with the line that is gone" '[{"path":"tests/test_ten.sh","status":"M","removed_count":1,"removed":["exit 1"]}]' "$(J $RG '.red_tests_changed|tojson')"
+checkeq "…a red test that only gained lines is not" "0" "$(J $RG '[.red_tests_changed[]|select(.path=="tests/test_pin.sh")]|length')"
+checkeq "RED-DISPUTE lines of the final message are extracted (a placeholder line is not a pin)" '[{"pin":"P-1.10","reason":"the pin says ten, the test can never pass"}]' "$(J $RG '.disputes|tojson')"
+checkeq "…and the result names the red commit it compared against" "$REDSHA" "$(J $RG .red_sha)"
+checkeq "green rows carry no red verdict" "null" "$(J $RG '.checks[0].red_valid')"
+print 'git rm -q tests/test_pin.sh' > $T/w-green2.sh
+li $T/w-green2.sh $T/wt-red red/lane $BF $T/out/red3 3 $T/c-green.json --diff-base $BF --red-sha $REDSHA --red-files '["tests/test_pin.sh","tests/test_ten.sh"]'
+checkeq "a deleted red test is reported as deleted; the earlier change is still measured from the red commit" 'tests/test_pin.sh:D tests/test_ten.sh:M' "$(J $T/out/red3/result.json '[.red_tests_changed[]|"\(.path):\(.status)"]|join(" ")')"
+checkeq "a run without the red flags reports phase green and no red facts (as before)" "green null null null" "$(J $T/out/bf2/result.json '"\(.phase) \(.pins_found) \(.red_tests_changed) \(.disputes)"')"
+SCRIPT=$T/w-red0.sh SPEC_RALPH_EXECUTOR_CMD=$FAKE "$NODE" $LI --repo $R --worktree $T/wt-red --branch red/lane --base $BF --prompt-file $T/prompt.md \
+  --checks-file $T/c-green.json --out-dir $T/out/red4 --iter 4 --path-env "$PATH" --hooks-dir $HOOKS --red-sha 0000000000000000000000000000000000000000 --red-files '["tests/test_ten.sh"]' 2>$T/logs/red4.err; rc=$?
+checkeq "a --red-sha that is not a commit is an infrastructure error" "1 yes" "$rc $(yn grep -q 'is not a commit' $T/out/red4/result.json)"
+SCRIPT=$T/w-red0.sh SPEC_RALPH_EXECUTOR_CMD=$FAKE "$NODE" $LI --repo $R --worktree $T/wt-red --branch red/lane --base $BF --prompt-file $T/prompt.md \
+  --checks-file $T/c-green.json --out-dir $T/out/red5 --iter 5 --path-env "$PATH" --hooks-dir $HOOKS --phase blue 2>$T/logs/red5.err; rc=$?
+checkeq "an unknown --phase is an infrastructure error" "1 yes" "$rc $(yn grep -q 'phase must be red or green' $T/out/red5/result.json)"
+
 print "== infrastructure failures =="
 "$NODE" $LI --out-dir $T/out/bad --iter x --bogus 1 2>$T/logs/bad.err; rc=$?
 checkeq "bad flags: exit 1, result.json carries the error, lane.pid released" "1 yes no" "$rc $(yn grep -q 'unknown argument --bogus' $T/out/bad/result.json) $(yn test -e $T/out/bad/lane.pid)"

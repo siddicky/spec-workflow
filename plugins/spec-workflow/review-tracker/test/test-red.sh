@@ -16,13 +16,17 @@ export REVIEW_TRACKER_JEV_FAKE=1 REVIEW_TRACKER_STATE_DIR=$T/state REVIEW_TRACKE
 unset SPEC_RALPH_EXECUTOR_CMD
 PATHENV="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 
+# One tool call against a fresh server copy. stdin stays open until the answer to the call is on disk (not for a
+# fixed sleep), so a call takes as long as the server needs and no longer.
 rt() {
-  local tool=$1 args=$2
+  local tool=$1 args=$2 out i=0
+  out=$(mktemp $T/rt.XXXXXX)
   ( printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"t","version":"0"}}}'
-    sleep 0.15
+    sleep 0.05
     printf '%s\n' "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"$tool\",\"arguments\":$args}}"
-    sleep 0.5 ) | "$NODE" $T/srv/review-tracker.mjs 2>>$T/stderr.log \
-    | jq -r 'select(.id==2) | if .error then "JSONRPC-ERROR: \(.error.message)" elif .result.isError then "TOOL-ERROR: \(.result.content[0].text)" else .result.content[0].text end'
+    until grep -q '"id":2' $out 2>/dev/null || (( ++i > 1200 )); do sleep 0.05; done ) | "$NODE" $T/srv/review-tracker.mjs 2>>$T/stderr.log > $out
+  jq -r 'select(.id==2) | if .error then "JSONRPC-ERROR: \(.error.message)" elif .result.isError then "TOOL-ERROR: \(.result.content[0].text)" else .result.content[0].text end' $out
+  rm -f $out
 }
 pass=0; fail=0
 check() { if [[ "$3" == *"$2"* ]]; then pass=$((pass+1)); print -r -- "PASS: $1"; else fail=$((fail+1)); print -r -- "FAIL: $1"; print -r -- "  want: $2"; print -r -- "  got: ${3:0:900}"; fi }
@@ -162,6 +166,182 @@ mkpinplan $T/plans/norunner.plan.md '' '## Test runner
 Run the suite with `sh tests/all.sh`.'
 OUTP=$("$NODE" $PREVIEW $T/plans/norunner.plan.md $R1C 2>&1)
 check "a test runner without {files} is ignored with a warning" '"## Test runner" has no backticked command containing {files}' "$(print -r -- "$OUTP" | jq -r '.warnings|join("\n")')"
+
+
+# ---- helpers for the lane flow -------------------------------------------------------------------------------
+redrun() { # redrun <name> [extra create args] [pins body] [extra plan sections] -> run id; repo is $T/<name>
+  mkrepo $T/$1; mkpinplan $T/plans/$1.plan.md "${3:-}" "${4:-}"
+  print -r -- '- **AC-1**: add returns the sum of two numbers and rejects anything else' > $T/plans/$1.md
+  create $T/$1 $T/plans/$1.plan.md "${2:-{\}}"
+}
+route() { rt route_wave "$(jq -nc --arg r $1 '{run_id:$r,candidates:($ARGS.positional|map({task_id:.}))}' --args "${@:2}")"; }
+attest() { # attest <run> <lane> <attester output> -> the record_lane_attest result (the prompt file is in $ATP)
+  local at; at=$(rt assign_lane_attest "{\"run_id\":\"$1\",\"lane_id\":\"$2\"}")
+  ATP=$(print -r -- "$at" | jq -r '.prompt_file // empty'); print -r -- "$at" > $T/attest.out
+  print -r -- "$3" > "$(print -r -- "$at" | jq -r .output_file)"
+  rt record_lane_attest "{\"run_id\":\"$1\",\"lane_id\":\"$2\"}"
+}
+assign() { rt assign_lane_iteration "{\"run_id\":\"$1\",\"task_id\":\"$2\"}"; }
+record() { rt record_lane_iteration "{\"run_id\":\"$1\",\"lane_id\":\"$2\"}"; }
+status() { rt impl_status "{\"run_id\":\"$1\"}"; }
+# redres <out_dir> <run number> <head> [jq filter]: the result.json lane-iter writes for a valid red of T-1
+redres() {
+  jq -n --argjson i $2 --arg h $3 --arg b "$BASE" '{iter:$i,phase:"red",executor_exit:0,committed:true,base_sha:$b,head_sha:$h,setup:[],diff_base:$b,
+    checks:[{ac:"AC-1",cmd:"sh tests/test_add.sh",exit:1,timed_out:false,log:"/dev/null",red_valid:true,red_reason:"fails on a test failure (exit 1)"}],all_passed:false,
+    changed_files:[{status:"A",path:"tests/test_add.sh"}],check_inputs_modified:[],
+    test_files_changed:{modified:[],deleted:[],added:["tests/test_add.sh"]},
+    pins_found:{"P-1.1":["tests/test_add.sh"],"P-1.2":["tests/test_add.sh"]}}' | jq "${4:-.}" > $1/result.json
+}
+# greenres <out_dir> <run number> <head> <check exit> [jq filter]: a green result of T-1
+greenres() {
+  jq -n --argjson i $2 --arg h $3 --argjson e $4 --arg b "$BASE" '{iter:$i,phase:"green",executor_exit:0,committed:true,base_sha:$b,head_sha:$h,setup:[],diff_base:$b,
+    checks:[{ac:"AC-1",cmd:"sh tests/test_add.sh",exit:$e,timed_out:false,log:"/dev/null"}],all_passed:($e==0),
+    changed_files:[{status:"A",path:"tests/test_add.sh"},{status:"A",path:"src/add.py"}],check_inputs_modified:[],
+    test_files_changed:{modified:[],deleted:[],added:["tests/test_add.sh"]}}' | jq "${5:-.}" > $1/result.json
+}
+od() { print -r -- "$1" | jq -r .out_dir; }
+pf() { cat "$(print -r -- "$1" | jq -r .prompt_file)"; }
+
+print "== R2: a task with pins starts in a red phase =="
+RA=$(redrun ra); BASE=$(git -C $T/ra rev-parse HEAD)
+route $RA T-1 T-2 >/dev/null
+A=$(assign $RA T-1)
+checkeq "a fresh lane of a task with pins is assigned in phase red" 'red 1 2' "$(print -r -- "$A" | jq -r '"\(.phase) \(.red_iteration) \(.red_iter_cap)"')"
+CMD=$(print -r -- "$A" | jq -r .command)
+check "the command runs lane-iter in the red phase" "'--phase' 'red'" "$CMD"
+check "…with the pin ids" "'--pins' '[\"P-1.1\",\"P-1.2\"]'" "$CMD"
+check "…and still baselines the checks on the wave base" "'--baseline' '1'" "$CMD"
+P=$(pf "$A")
+check "red prompt: it is the red phase" '# spec-ralph task T-1: Write add (red phase: tests only)' "$P"
+check "red prompt: tests only, no implementation and no stubs" 'Write tests only: no implementation, no stub, no placeholder module, no config change' "$P"
+check "red prompt: one test per pin with the pin id in the title" "One test per pin, with the pin id in the test's title" "$P"
+check "red prompt: expected values from the plan or spec" 'Take every expected value from the plan step or the spec text below' "$P"
+check "red prompt: the production entry point, not a helper or a double" 'Go through the production entry point' "$P"
+check "red prompt: the tests must fail now because the behaviour is missing" 'The tests must fail now because the behaviour is missing' "$P"
+check "red prompt: a check that could not run is refused" 'a check that could not run (no test files found, zero tests collected, a missing script, a runner that was not found, a timeout)' "$P"
+check "red prompt: the pins" '- P-1.2 (AC-1): add rejects a string argument with a TypeError' "$P"
+check "red prompt: the AC text, from the spec beside the plan" '- AC-1: add returns the sum of two numbers and rejects anything else' "$P"
+check "red prompt: the check command" '- AC-1: `sh tests/test_add.sh`' "$P"
+check "red prompt: the plan step" 'Create `src/add.py` with add().' "$P"
+check "red prompt: the red counter and the run number" '(wave 1, lane L-1, red iteration 1 of at most 2; run 1)' "$P"
+checknot "red prompt: no green instructions" 'fix the code until they pass' "$P"
+A2=$(assign $RA T-2)
+checkeq "a task without pins gets a lane without a phase" 'null false' "$(print -r -- "$A2" | jq -r '.phase') $(TJ $T/ra '.lanes[1]|has("phase") or has("red_iterations") or has("red")')"
+checknot "…its command has no red flags" "--phase" "$(print -r -- "$A2" | jq -r .command)"
+check "…and its prompt is the one it always was" 'fix the code until they pass' "$(pf "$A2")"
+check "…with the same footer" '(wave 1, lane L-2, iteration 1 of at most 5)' "$(pf "$A2")"
+ST=$(status $RA)
+checkeq "impl_status: the lane's phase and red counter" 'red 0 null' "$(print -r -- "$ST" | jq -r '.lanes[0]|"\(.phase) \(.red_iterations) \(.red)"')"
+checkeq "impl_status: a lane without a red phase has no phase field" 'false' "$(print -r -- "$ST" | jq -r '.lanes[1]|has("phase")')"
+checkeq "impl_status: the task's pins and the caps" '["P-1.1","P-1.2"] 5 2' "$(print -r -- "$ST" | jq -c '.tasks[0].pins') $(print -r -- "$ST" | jq -r '"\(.lane_iter_cap) \(.red_iter_cap)"')"
+check "an interrupted red run is re-dispatched as the same red run" '"red_iteration": 1' "$(rt reset_lane "{\"run_id\":\"$RA\",\"lane_id\":\"L-1\"}" >/dev/null; assign $RA T-1)"
+checkeq "…with the same run number" '1 red' "$(TJ $T/ra '.lanes[0]|"\(.current_iter) \(.phase)"')"
+
+print "== R2: a valid red is recorded and goes to the red review =="
+redres $(od "$A") 1 red1
+OUT=$(record $RA L-1)
+checkeq "valid red: red_ok, lane attesting" 'true attesting active' "$(print -r -- "$OUT" | jq -r '"\(.red_ok) \(.lane_status) \(.task_status)"')"
+checkeq "…it used a red iteration and no green one" '1 0' "$(print -r -- "$OUT" | jq -r '"\(.red_iterations) \(.iterations)"')"
+check "…the next call is the red review" 'assign_lane_attest L-1 (red review' "$(print -r -- "$OUT" | jq -r .next)"
+checkeq "the red record: sha, test files, pins found, checks" 'red1|["tests/test_add.sh"]|{"P-1.1":["tests/test_add.sh"],"P-1.2":["tests/test_add.sh"]}|AC-1:1' "$(TJ $T/ra '.lanes[0].red|"\(.sha)|\(.test_files|tojson)|\(.pins_found|tojson)|\(.checks|map("\(.ac):\(.exit)")|join(","))"')"
+checkeq "…with the pins' text for the reviewer" 'add(2, 3) returns 5' "$(TJ $T/ra '.lanes[0].red.pins[0].text')"
+check "impl_status names the red review" 'assign_lane_attest L-1 (red review)' "$(status $RA | jq -c .next)"
+check "an iteration is refused while the red review is pending" 'awaits its red review' "$(assign $RA T-1)"
+rt close_impl_run "{\"run_id\":\"$RA\",\"outcome\":\"aborted\"}" >/dev/null
+
+print "== R2: each red rule, enforced by code; a violating result is refused with what to do =="
+RB=$(redrun rb '{"red_iter_cap":20}'); BASE=$(git -C $T/rb rev-parse HEAD)
+route $RB T-1 >/dev/null
+N=1
+viol() { # viol <label> <jq filter on the valid red result> <rule> <text in the reason or fix> [the same in the prompt's words]
+  local a out
+  a=$(assign $RB T-1)
+  redres $(od "$a") $N "v$N" "$2"
+  out=$(record $RB L-1)
+  checkeq "$1: refused as rule $3, the lane stays in red" "false $3 checking" "$(print -r -- "$out" | jq -r --arg r "$3" '"\(.red_ok) \(.failing|map(select(.rule==$r))[0].rule) \(.lane_status)"')"
+  check "$1: the result says why and what to do" "$4" "$(print -r -- "$out" | jq -r '.failing|map("\(.reason) => \(.fix)")|join("\n")')"
+  a=$(assign $RB T-1)
+  check "$1: the next red prompt carries it" "${5:-$4}" "$(pf "$a")"
+  check "$1: …under the refused-attempt heading" "## Previous red attempt (run $N) was refused" "$(pf "$a")"
+  rt reset_lane "{\"run_id\":\"$RB\",\"lane_id\":\"L-1\"}" >/dev/null
+  N=$((N+1))
+}
+viol "a non-test path changed" '.changed_files += [{status:"A",path:"src/add.py"}]' non-test-path "1 file(s) that are not tests were changed in the red phase: src/add.py (A)"
+viol "…with the undo instruction" '.changed_files += [{status:"M",path:"README.md"}]' non-test-path "git checkout $BASE -- <path>"
+viol "a pin id in no changed test file" '.pins_found["P-1.2"]=[]' pin-missing "no test file this lane added or changed contains the pin id P-1.2 => write one test per pin and put the pin id in the test's title" "- no test file this lane added or changed contains the pin id P-1.2. Write one test per pin and put the pin id in the test's title."
+viol "a pin id only in a file the lane did not change" '.pins_found["P-1.1"]=["tests/old_test.sh"]' pin-missing "contains the pin id P-1.1"
+viol "a check that passes" '.checks[0] |= (.exit=0 | .red_valid=false | .red_reason="passes (exit 0): nothing fails without the implementation")' check-passes 'AC-1 `sh tests/test_add.sh` is not a valid red: passes (exit 0)'
+viol "…with the on_base way out" '.checks[0] |= (.exit=0 | .red_valid=false | .red_reason="passes (exit 0): nothing fails without the implementation")' check-passes 'resolve_task T-1 on_base'
+viol "a check that found no test file" '.checks[0] |= (.red_valid=false | .red_reason="could not run: no test files found (\"No test files found\")")' check-not-run 'is not a valid red: could not run: no test files found'
+viol "…with what to do" '.checks[0] |= (.red_valid=false | .red_reason="could not run: zero tests collected (\"collected 0 items\")")' check-not-run 'a check that cannot run is not a failing test: put the tests where this check looks for them' 'A check that cannot run is not a failing test: put the tests where this check looks for them'
+viol "a missing script" '.checks[0] |= (.red_valid=false | .red_reason="could not run: missing package script (\"Missing script: \")")' check-not-run 'could not run: missing package script'
+viol "a runner that was not found" '.checks[0] |= (.exit=127 | .red_valid=false | .red_reason="could not run: exit 127 (the check'"'"'s program or script was not found)")' check-not-run 'could not run: exit 127'
+viol "a check that timed out" '.checks[0] |= (.exit=124 | .timed_out=true | .red_valid=false | .red_reason="timed out: a check that did not finish is not a failing test")' check-not-run 'timed out'
+viol "an executor that wrote nothing" '.changed_files=[] | .committed=false | .pins_found={"P-1.1":[],"P-1.2":[]} | .checks[0] |= (.exit=127 | .red_valid=false | .red_reason="could not run: exit 127 (the check'"'"'s program or script was not found)")' no-change 'the executor changed no file => write the tests for P-1.1, P-1.2' '- the executor changed no file. Write the tests for P-1.1, P-1.2'
+viol "a result without a red verdict" '.checks[0] |= del(.red_valid, .red_reason)' check-not-run 'the runner recorded no red verdict for it'
+viol "a result that is not from a red run" 'del(.phase)' not-a-red-run 'result.json is not from a red run (phase missing)'
+viol "a changed check script" '.changed_files += [{status:"M",path:"tests/run.sh"}] | .check_inputs_modified=[{path:"tests/run.sh",status:"M",ac:"AC-1",cmd:"tests/run.sh",is_program:true}]' tamper 'check script tests/run.sh was modified'
+viol "no check at all" '.checks=[]' no-check 'no check ran, so nothing showed the tests failing'
+checkeq "sixteen refused red iterations used no green iteration" "0 $((N-1))" "$(TJ $T/rb '.lanes[0]|"\(.iterations) \(.red_iterations)"')"
+rt close_impl_run "{\"run_id\":\"$RB\",\"outcome\":\"aborted\"}" >/dev/null
+
+print "== R2: the red cap is its own counter =="
+RC=$(redrun rc); BASE=$(git -C $T/rc rev-parse HEAD)
+route $RC T-1 >/dev/null
+A=$(assign $RC T-1); redres $(od "$A") 1 c1 '.pins_found["P-1.2"]=[]'; OUT=$(record $RC L-1)
+checkeq "an invalid red below the cap of 2: the lane iterates in red" 'checking 1 0' "$(print -r -- "$OUT" | jq -r '"\(.lane_status) \(.red_iterations) \(.iterations)"')"
+check "…next names the red iteration" 'assign_lane_iteration T-1 (red iteration 2 of 2' "$(print -r -- "$OUT" | jq -r .next)"
+check "…and so does impl_status" 'assign_lane_iteration T-1 (red iteration 2 of 2)' "$(status $RC | jq -c .next)"
+A=$(assign $RC T-1)
+checkeq "the second red iteration is run 2" '2 2' "$(print -r -- "$A" | jq -r '"\(.iteration) \(.red_iteration)"')"
+check "…and says so in its prompt" '(wave 1, lane L-1, red iteration 2 of at most 2; run 2)' "$(pf "$A")"
+checknot "…and only a lane's first run takes a baseline" "--baseline" "$(print -r -- "$A" | jq -r .command)"
+redres $(od "$A") 2 c2 '.checks[0] |= (.exit=0 | .red_valid=false | .red_reason="passes (exit 0): nothing fails without the implementation")'; OUT=$(record $RC L-1)
+checkeq "an invalid red at the cap: lane and task go back to routing" 'returned returned 2 0' "$(print -r -- "$OUT" | jq -r '"\(.lane_status) \(.task_status) \(.red_iterations) \(.iterations)"')"
+check "…with the reason" 'returned to routing (red phase: no valid red after 2 red iteration(s): AC-1 `sh tests/test_add.sh` is not a valid red: passes (exit 0)' "$(print -r -- "$OUT" | jq -r .next)"
+check "…and the ways out" 'Routing T-1 again starts a new lane with a fresh red phase; if the pins cannot fail on this base because the behaviour is already there, resolve_task T-1 on_base' "$(print -r -- "$OUT" | jq -r .next)"
+checkeq "…the task keeps no branch to continue from" 'null' "$(TJ $T/rc '.tasks[0].last_branch')"
+check "…and its history has the reason" 'red phase: no valid red after 2 red iteration(s)' "$(TJ $T/rc '.tasks[0].history[-1].note')"
+check "impl_status names a call the server accepts (the wave has no lane left to run)" '["assign_wave_merge"]' "$(status $RC | jq -c .next)"
+A=$(assign $RC T-1)
+checkeq "the returned task gets a new lane with a fresh red phase, from the wave base" "L-2 red 1 $BASE" "$(print -r -- "$A" | jq -r '"\(.lane_id) \(.phase) \(.red_iteration) \(.start_from)"')"
+redres $(od "$A") 1 c3; record $RC L-2 >/dev/null
+jq '(.lanes[1].status)="checking" | (.lanes[1].red_iterations)=2' $T/rc/.spec-ralph/tracker.json > $T/rc.tmp && mv $T/rc.tmp $T/rc/.spec-ralph/tracker.json
+check "a red lane at its cap is never given another red run" 'used its 2 red iteration(s) (red_iter_cap)' "$(assign $RC T-1)"
+rt close_impl_run "{\"run_id\":\"$RC\",\"outcome\":\"aborted\"}" >/dev/null
+RD=$(redrun rd '{"red_iter_cap":1}'); BASE=$(git -C $T/rd rev-parse HEAD)
+route $RD T-1 >/dev/null
+A=$(assign $RD T-1); redres $(od "$A") 1 d1 '.changed_files += [{status:"A",path:"src/add.py"}]'; OUT=$(record $RD L-1)
+checkeq "red_iter_cap 1: the first invalid red returns the task" 'returned 1 1' "$(print -r -- "$OUT" | jq -r '"\(.lane_status) \(.red_iterations) \(.red_iter_cap)"')"
+rt close_impl_run "{\"run_id\":\"$RD\",\"outcome\":\"aborted\"}" >/dev/null
+mkrepo $T/rd2
+check "red_iter_cap is bounded" 'red_iter_cap must be <= 20' "$(create $T/rd2 $T/plans/rd.plan.md '{"red_iter_cap":21}'; cat $T/create.out)"
+
+print "== a tracker written before the red phase existed resumes and behaves as before =="
+RO=$(redrun ro '{}' none); BASE=$(git -C $T/ro rev-parse HEAD)
+route $RO T-1 T-2 >/dev/null
+A=$(assign $RO T-1)
+# what 1.9.0 wrote: no red cap, no test runner, no AC text, no pins, lanes without phase
+jq 'del(.red_iter_cap, .test_runner) | .acs |= map(del(.text, .pins, .no_test)) | .server_version="1.9.0"' $T/ro/.spec-ralph/tracker.json > $T/ro.tmp && mv $T/ro.tmp $T/ro/.spec-ralph/tracker.json
+checkeq "the old shape: no lane has a phase, no task has pins" 'false false' "$(TJ $T/ro '[(.lanes|any(has("phase") or has("red"))), (.tasks|any(has("pins")))]|map(tostring)|join(" ")')"
+greenres $(od "$A") 1 o1 1 'del(.phase)'; OUT=$(record $RO L-1)
+checkeq "a failing iteration: checking, one iteration used" 'checking 1 false' "$(print -r -- "$OUT" | jq -r '"\(.lane_status) \(.iterations) \(has("phase"))"')"
+A=$(assign $RO T-1)
+checkeq "the next iteration is iteration 2, with no phase in the result" '2 false' "$(print -r -- "$A" | jq -r '"\(.iteration) \(has("phase"))"')"
+check "…and the footer it always had" '(wave 1, lane L-1, iteration 2 of at most 5)' "$(pf "$A")"
+greenres $(od "$A") 2 o2 0 'del(.phase)'; OUT=$(record $RO L-1)
+checkeq "a passing iteration: attesting" 'attesting 2' "$(print -r -- "$OUT" | jq -r '"\(.lane_status) \(.iterations)"')"
+OUT=$(attest $RO L-1 'ATTEST T-1: FIXED — add works')
+checkeq "attested FIXED: done" 'done done' "$(print -r -- "$OUT" | jq -r '"\(.lane_status) \(.task_status)"')"
+checkeq "impl_status reads the missing red cap as its default and shows no phase on the lane" '2 false' "$(status $RO | jq -r '"\(.red_iter_cap) \(.lanes[0]|has("phase"))"')"
+rt close_impl_run "{\"run_id\":\"$RO\",\"outcome\":\"aborted\"}" >/dev/null
+RP=$(redrun rp); BASE=$(git -C $T/rp rev-parse HEAD)
+route $RP T-1 >/dev/null
+A=$(assign $RP T-1)
+jq 'del(.lanes[0].phase, .lanes[0].red_iterations)' $T/rp/.spec-ralph/tracker.json > $T/rp.tmp && mv $T/rp.tmp $T/rp/.spec-ralph/tracker.json
+greenres $(od "$A") 1 p1 0 'del(.phase)'; OUT=$(record $RP L-1)
+checkeq "a lane without a phase is green even when its task has pins: it is recorded as it always was" 'attesting 1 false' "$(print -r -- "$OUT" | jq -r '"\(.lane_status) \(.iterations) \(has("red_ok"))"')"
+rt close_impl_run "{\"run_id\":\"$RP\",\"outcome\":\"aborted\"}" >/dev/null
 
 print "\n$pass passed, $fail failed"
 [[ $fail -eq 0 ]]
