@@ -891,7 +891,7 @@ export function registerImplTools(tools, H) {
   // when it refuses.
   //   gate (the gate attested every finding of a gate-finding task FIXED on the merged head): the task becomes
   //     done and stays the holder of its findings and checks, as any done task; only the record and its
-  //     regression checks are added.
+  //     regression checks are added. Its checks have not run at a merge with the task done, so this is a change.
   //   superseded_by / landed_by X: X takes over the acceptance checks (they are X's own checks from now on: its
   //     lane runs them, and every merge once X is done), the findings (X is the single owner), the ACs whose
   //     merge check waited on the task, and its dependents (they depend on X now). X must be open or done: a
@@ -913,6 +913,9 @@ export function registerImplTools(tools, H) {
       task.gate_closed = gate;
       task.resolution = { kind, by_task: by?.id ?? null, auto: true, reason, at: H.nowIso() };
       note(task, wave, `closed without a lane: ${reason}${by ? `; landed by ${by.id} per the adjudication note` : ""}`);
+      // a done task's acceptance checks run at every merge, and no merge has run these with the task done (its
+      // lane never did, or the task was reopened since): the run is unverified until the next one
+      if ((task.local_checks ?? []).length) stamp(s, { kind: "resolved", task: task.id, what: `${task.id} was closed by the gate with ${task.local_checks.length} acceptance check(s) no merge has run for it` });
       addRegressionChecks(s, task, wave);
       return { group: [task] };
     }
@@ -2934,7 +2937,7 @@ export function registerImplTools(tools, H) {
 
   tools.record_wave_gate = {
     description:
-      "Evaluate the gate run's current cycle and record it on the wave. For a wave open_wave_gate found nothing to review in (gate_scope none) no cycle ran: the result has no_review, and the gate is OPEN when no gate run exists, else the gate run's standing verdict (its last cycle judged this same head; the task bookkeeping below still runs). A finding has at most one owner: the one task that lists it (resolve_task hands a closed task's findings to the task it was closed in favour of; on_base and waived leave them unowned). Every ADOPTED CRITICAL/MAJOR still unresolved and unowned becomes a gate-finding task, one per finding unless `bundles` groups findings into one task (replaced_skipped lists those whose last owner was resolved on_base or waived). One whose owner is open gets no second task (followed_by_task lists each finding its owner took over: {finding_id, skipped_task: the task it came from, by_task: the owner}). An owner that is done and whose finding was attested PARTIAL/NOT-FIXED is reopened as 'returned' with the evidence (a bundle reopens as a whole; an owner that took the finding over gets the finding's text added to its step). A pending/returned gate-finding task whose every finding is ADOPTED and attested FIXED on this cycle's merged head is closed 'done' with resolution landed_by (auto; by_task = a T-n named in the finding's adjudication note, else null) and no lane runs for it; a regression check this adds has not run yet, so the run is unverified until the next merge. Returns the gate status (OPEN/HELD), new_tasks, reopened and auto_closed.",
+      "Evaluate the gate run's current cycle and record it on the wave. For a wave open_wave_gate found nothing to review in (gate_scope none) no cycle ran: the result has no_review, and the gate is OPEN when no gate run exists, else the gate run's standing verdict (its last cycle judged this same head; the task bookkeeping below still runs). A finding has at most one owner: the one task that lists it (resolve_task hands a closed task's findings to the task it was closed in favour of; on_base and waived leave them unowned). Every ADOPTED CRITICAL/MAJOR still unresolved and unowned becomes a gate-finding task, one per finding unless `bundles` groups findings into one task (replaced_skipped lists those whose last owner was resolved on_base or waived). One whose owner is open gets no second task (followed_by_task lists each finding its owner took over: {finding_id, skipped_task: the task it came from, by_task: the owner}). An owner that is done and whose finding was attested PARTIAL/NOT-FIXED is reopened as 'returned' with the evidence (a bundle reopens as a whole; an owner that took the finding over gets the finding's text added to its step). A pending/returned gate-finding task whose every finding is ADOPTED and attested FIXED on this cycle's merged head is closed 'done' with resolution landed_by (auto; by_task = a T-n named in the finding's adjudication note, else null) and no lane runs for it; its checks have not run at a merge yet, so when it holds any the run is unverified until the next merge. Returns the gate status (OPEN/HELD), new_tasks, reopened and auto_closed.",
     schema: {
       type: "object",
       required: ["run_id"],

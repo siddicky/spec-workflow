@@ -10,7 +10,8 @@
 //     by impl_status.next only on a state that may complete;
 //   - impl_status.next is not empty and next[0] is a form this driver knows how to issue.
 // next[0] is then issued (the call it names, or the work it describes followed by that call) and must not be
-// refused. Every step issues next[0]; an operator call, when the sequence injects one, comes before it. From a
+// refused. Every step issues next[0]; an operator call, when the sequence injects one, comes before it, and the
+// state it replaces has its next[0] issued too, on a copy that is then taken back (in-process backend). From a
 // random point on a sequence follows next[0] alone until the run is closed, and must end complete or wave_cap.
 //
 // Two backends run the same driver: "inproc" calls the tool handlers of impl.mjs directly (run state in memory, a
@@ -50,6 +51,8 @@ const rng = (seed) => {
   f.int = (n) => Math.floor(f() * n);
   f.pick = (arr) => arr[f.int(arr.length)];
   f.chance = (p) => f() < p;
+  f.state = () => a;
+  f.set = (x) => (a = x >>> 0);
   return f;
 };
 
@@ -101,8 +104,8 @@ class InProc {
   // files per run of this script, and a loaded machine takes tens of milliseconds for each); everything else goes
   // to the real file system, looked up once. impl.mjs and this driver share the one `fs` object patched here.
   patchFs() {
-    const mem = new Map();
-    const dirs = new Set();
+    const mem = (this.mem = new Map());
+    const dirs = (this.dirs = new Set());
     const real = { ...fs };
     const seen = new Map();
     const under = (p) => typeof p === "string" && (p === WORK || p.startsWith(WORK + path.sep));
@@ -323,6 +326,20 @@ class InProc {
   setDiff(head, numstat) {
     this.diff.set(head, numstat);
   }
+  // everything a call can change, to try a call and take it back (see probe() in runSequence)
+  snapshot() {
+    return { runs: new Map(this.runs), mem: new Map(this.mem), dirs: new Set(this.dirs), diff: new Map(this.diff), index: { ...this.index }, gateSeq: this.gateSeq };
+  }
+  restore(x) {
+    for (const [k, live] of [["runs", this.runs], ["mem", this.mem], ["diff", this.diff]]) {
+      live.clear();
+      for (const [a, b] of x[k]) live.set(a, b);
+    }
+    this.dirs.clear();
+    for (const d of x.dirs) this.dirs.add(d);
+    this.index = x.index;
+    this.gateSeq = x.gateSeq;
+  }
   // gate work the skill does on the gate run
   async addFinding(desc) {
     const gs = this.gate();
@@ -491,7 +508,8 @@ async function runSequence(B, seed) {
   const fails = [];
   const log = [];
   const stats = { calls: 0, refused: 0, steps: 0, followed: 0, ops: 0, outcome: null, kinds: {}, cover: {} };
-  const hit = (k, n = 1) => n && (stats.cover[k] = (stats.cover[k] ?? 0) + (n === true ? 1 : n));
+  let probing = false; // inside probe(): calls are tried and taken back, and do not count
+  const hit = (k, n = 1) => !probing && n && (stats.cover[k] = (stats.cover[k] ?? 0) + (n === true ? 1 : n));
   // what the sequence exercised, read off the results and refusals (the summary adds these up; the test file
   // requires each kind to have occurred)
   const coverage = (tool, args, out, refused, was) => {
@@ -565,16 +583,18 @@ async function runSequence(B, seed) {
     const was = args.task_id ? JSON.parse(before).tasks.find((t) => t.id === args.task_id) : null;
     let out = null;
     let refused = null;
-    stats.calls += 1;
-    stats.kinds[tool] = (stats.kinds[tool] ?? 0) + 1;
+    if (!probing) {
+      stats.calls += 1;
+      stats.kinds[tool] = (stats.kinds[tool] ?? 0) + 1;
+    }
     try {
       out = await B.call(tool, { run_id: rid, ...args });
     } catch (err) {
       if (!(err instanceof Refused)) throw err;
       refused = err.message;
-      stats.refused += 1;
+      if (!probing) stats.refused += 1;
     }
-    log.push(`${tool} ${JSON.stringify(args).slice(0, 160)}${refused ? ` -> REFUSED: ${refused.slice(0, 200)}` : ""}`);
+    log.push(`${probing ? "(probe) " : ""}${tool} ${JSON.stringify(args).slice(0, 160)}${refused ? ` -> REFUSED: ${refused.slice(0, 200)}` : ""}`);
     if (process.env.SEQ_TRACE) console.log(`  [${seed}] ${log.at(-1)}`);
     coverage(tool, args, out, refused, was);
     if (refused && !mayRefuse) fail(`${tool} was refused: ${refused.slice(0, 300)}`);
@@ -719,7 +739,7 @@ async function runSequence(B, seed) {
   const follow = async () => {
     const hint = status.next[0];
     const s = st();
-    stats.followed += 1;
+    if (!probing) stats.followed += 1;
     let m;
     if (hint.startsWith("route_wave {")) {
       // the JSON runs to its matching brace
@@ -768,9 +788,29 @@ async function runSequence(B, seed) {
     else if (hint.startsWith("record_wave_gate {")) await call("record_wave_gate", await gateWork(s, { settle: true }));
     else if ((m = hint.match(/^close_impl_run outcome=(complete|wave_cap|aborted)/))) {
       await call("close_impl_run", { outcome: m[1] });
-      stats.outcome = m[1];
+      if (!probing) stats.outcome = m[1];
     } else if (hint.startsWith("route_wave with a {new:")) await call("route_wave", { candidates: [{ new: { title: "generated fix", ac_refs: [], rationale: "fix what the last merge left: `src/fix.py`" } }] });
     else fail(`next[0] names no call this driver can issue: ${hint.slice(0, 200)}`);
+  };
+
+  // Before an operator call is injected, the state it would replace still has to show that its next[0] is
+  // accepted: issue it on a copy of everything (run state, files, the random stream) and take it back. Only the
+  // in-process backend can do that; through a real server such a state has its next[0] parsed, not issued.
+  const probe = async () => {
+    if (!B.snapshot) return;
+    const keep = { b: B.snapshot(), rng: r.state(), headN, status, logLen: log.length };
+    probing = true;
+    try {
+      await follow();
+      stats.probed = (stats.probed ?? 0) + 1;
+    } finally {
+      probing = false;
+      B.restore(keep.b);
+      r.set(keep.rng);
+      headN = keep.headN;
+      status = keep.status;
+      if (!fails.length) log.length = keep.logLen;
+    }
   };
 
   // ---- what an operator may throw in ----
@@ -828,7 +868,11 @@ async function runSequence(B, seed) {
   for (let step = 0; step < 900 && st().status === "open"; step++) {
     stats.steps += 1;
     if (step >= chaos) trouble = Math.max(0.02, trouble * 0.85);
-    else if (r.chance(0.3)) await operator();
+    else if (r.chance(0.3)) {
+      await probe();
+      if (fails.length) break;
+      await operator();
+    }
     if (st().status !== "open") break;
     await follow();
     if (fails.length) break;
@@ -850,7 +894,7 @@ async function runSequence(B, seed) {
 const t0 = Date.now();
 const B = MODE === "real" ? new Real() : new InProc();
 await B.init();
-const total = { sequences: 0, failed: 0, steps: 0, calls: 0, refused: 0, complete: 0, wave_cap: 0, ops: 0, followed: 0, resolved: 0, kinds: {}, cover: {} };
+const total = { sequences: 0, failed: 0, steps: 0, calls: 0, refused: 0, complete: 0, wave_cap: 0, ops: 0, followed: 0, probed: 0, resolved: 0, kinds: {}, cover: {} };
 for (const seed of SEEDS) {
   let res;
   try {
@@ -859,7 +903,7 @@ for (const seed of SEEDS) {
     res = { fails: [`driver error: ${err.stack ?? err.message}`], stats: { calls: 0, refused: 0, steps: 0, ops: 0, followed: 0, kinds: {}, cover: {} } };
   }
   total.sequences += 1;
-  for (const k of ["steps", "calls", "refused", "ops", "followed"]) total[k] += res.stats[k] ?? 0;
+  for (const k of ["steps", "calls", "refused", "ops", "followed", "probed"]) total[k] += res.stats[k] ?? 0;
   total.resolved += res.stats.resolved ?? 0;
   for (const [k, v] of Object.entries(res.stats.kinds)) total.kinds[k] = (total.kinds[k] ?? 0) + v;
   for (const [k, v] of Object.entries(res.stats.cover)) total.cover[k] = (total.cover[k] ?? 0) + v;
