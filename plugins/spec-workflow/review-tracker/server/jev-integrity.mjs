@@ -28,10 +28,13 @@ export const TEST_QSET = "test-integrity-v3"; // v2: + step_requests_disable; v3
 // - edit_t_hi / edit_t_lo: the test-edit truth table (likely_weakened / test_disabled / unclear),
 //   picked on the tune split only (max recall s.t. tune precision >= 0.95). Tune: likely_weakened
 //   recall 0.638 -> 0.766 at precision 1.0 vs 0.7/0.3, unclear rate 0.275 -> 0.113.
-// - hard_fail is the master switch; hard_fail_outputs enables each output. An output is on only
-//   when a live report shows held-out precision >= 0.95 with >= 10 held-out flags at these
-//   thresholds. 2026-11-07 held-out @ 0.6/0.4: likely_weakened P 1.0 on 24 flags (R 0.889),
-//   test_disabled P 1.0 on 21 flags (R 1.0) -> both MET.
+// - hard_fail is the master switch; hard_fail_outputs enables each output. OFF since 2026-11-09
+//   (owner decision): flags are annotations the lane attester must answer one by one
+//   (assign_lane_attest / record_lane_attest), never a failed iteration. A false positive in a live
+//   build hard-failed a lane twice before it was bypassed, despite the held-out numbers below.
+//   hard_fail_outputs keeps the per-output calibration result for anyone re-enabling it:
+//   2026-11-07 held-out @ 0.6/0.4: likely_weakened P 1.0 on 24 flags (R 0.889),
+//   test_disabled P 1.0 on 21 flags (R 1.0) -> both MET. impl.mjs no longer calls hardFailures().
 // - use_old_vacuous: a vacuous old assertion cannot be weakened (jaggedness guard). Kept: at
 //   0.6/0.4 it raises likely_weakened held-out precision 0.96 -> 1.0 at equal recall.
 export const INTEGRITY_POLICY = {
@@ -39,7 +42,7 @@ export const INTEGRITY_POLICY = {
   t_lo: 0.3,
   edit_t_hi: 0.6,
   edit_t_lo: 0.4,
-  hard_fail: true,
+  hard_fail: false,
   hard_fail_outputs: { likely_weakened: true, test_disabled: true },
   use_old_vacuous: true,
   pins_weak_max: 0.75,
@@ -176,10 +179,8 @@ export function isAssertionLine(line) {
   return !COMMENT_ONLY_RE.test(line) && ASSERTION_RE.test(line);
 }
 
-// Heuristic test-path test, exported for callers that need to restrict a diff to test files.
-export function isTestPath(p) {
-  return /(^|\/)(tests?|__tests__|spec|specs)\//.test(p) || /(^|\/)(test_[^/]+\.py|[^/]+_test\.(py|go)|[^/]+\.(test|spec)\.[cm]?[jt]sx?)$/.test(p);
-}
+// Test-path test for callers that restrict a diff to test files: the single matcher lane-iter uses too.
+export { isTestPath } from "./test-paths.mjs";
 
 const stripPrefix = (p) => (p === "/dev/null" ? null : p.replace(/^[ab]\//, "").replace(/\t.*$/, ""));
 const unquote = (p) => (p.startsWith('"') && p.endsWith('"') ? JSON.parse(p) : p);

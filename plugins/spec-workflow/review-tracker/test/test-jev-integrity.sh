@@ -131,7 +131,9 @@ const h = M.extractTestHunks(fs.readFileSync(process.env.T + "/ts.diff", "utf8")
 console.log("count=" + h.length);
 for (const x of h) console.log(`hunk ${x.file} added=${x.added_file} deleted=${x.deleted_file} pairs=${JSON.stringify(x.pairs)}`);
 console.log("empty=" + M.extractTestHunks("").length + "," + M.extractTestHunks(null).length);
-console.log("testpath=" + ["tests/test_a.py", "src/__tests__/x.test.ts", "pkg/x_test.go", "src/x.ts", "lib/spec/helper.rb"].map(M.isTestPath).join(","));
+console.log("testpath=" + ["tests/test_a.py", "src/__tests__/x.test.ts", "pkg/x_test.go", "src/x.ts", "lib/spec/helper.rb"].map((p) => M.isTestPath(p)).join(","));
+console.log("testpath2=" + ["src/FooTest.java", "spec/foo_spec.rb", "app/Tests/FooTest.php", "src/Contest.java", "docs/guide.md"].map((p) => M.isTestPath(p)).join(","));
+console.log("testglob=" + M.isTestPath("qa/checks/login.feature") + "," + M.isTestPath("qa/checks/login.feature", ["qa/checks/**"]));
 EOF
 )
 check "four hunks (binary change has none)" "count=4" "$OUT"
@@ -141,6 +143,8 @@ check "deleted file flagged, keeps old path, assertion unreplaced" 'hunk tests/t
 check "renamed file uses the new path; require.Equal -> NotNil paired" 'hunk tests/b_test.go added=false deleted=false pairs=[{"old_assertion":"require.Equal(t, 3, x())","new_assertion":"require.NotNil(t, x())"}]' "$OUT"
 check "empty / null diff -> no hunks" "empty=0,0" "$OUT"
 check "isTestPath heuristic" "testpath=true,true,true,false,true" "$OUT"
+check "…the shared matcher also knows JUnit, RSpec and Symfony layouts, not Contest.java or docs" "testpath2=true,true,true,false,false" "$OUT"
+check "…and extra globs (a plan's ## Test paths) extend it" "testglob=false,true" "$OUT"
 
 print "== truth table (integrityFlags) =="
 OUT=$(js <<'EOF'
@@ -216,8 +220,8 @@ check "hardFailures, only likely_weakened on" "hf_lw=4 t.py#0:test likely weaken
 check "hardFailures, only test_disabled on" "hf_td=3 t.py#1:test disabled|t.py#9:test disabled|t.py#12:test disabled" "$OUT"
 check "master switch off overrides per-output switches" "hf_master_off=0" "$OUT"
 check "a policy without hard_fail_outputs enforces both when hard_fail is on" "hf_legacy=7" "$OUT"
-check "shipped policy enforces both outputs (calibration 2026-11-07 v3: both MET at 0.6/0.4)" 'hf_shipped={"likely_weakened":true,"test_disabled":true} master=true' "$OUT"
-check "default policy -> hardFailures returns the flagged rows" "hf_default=7" "$OUT"
+check "shipped policy: flags are annotations (master switch off); per-output calibration kept" 'hf_shipped={"likely_weakened":true,"test_disabled":true} master=false' "$OUT"
+check "default policy -> hardFailures returns nothing (no flag fails an iteration)" "hf_default=0" "$OUT"
 check "shipped edit thresholds 0.6/0.4 flag 0.65 vs step 0.35; mirrors keep 0.7/0.3 (0.65 -> unclear)" "shipped_edit_lw=1 shipped_mirror=unclear" "$OUT"
 check "shipped thresholds and guard" "edit_thresholds=0.6/0.4 general=0.7/0.3 use_old_vacuous=true" "$OUT"
 

@@ -12,6 +12,8 @@ import os from "node:os";
 import path from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+// the one test-path matcher, shared with the server (jev-integrity's isTestPath)
+import { TEST_PATH_RE, testPathMatcher } from "../server/test-paths.mjs";
 
 export const EXIT_BUSY = 75;
 const KILL_GRACE_MS = 5000;
@@ -34,7 +36,7 @@ const FLAGS = [
   "repo", "worktree", "branch", "base", "conflict-branch", "executor", "executor-lane", "prompt-file",
   "checks-file", "out-dir", "iter", "path-env", "hooks-dir", "check-timeout-sec", "executor-timeout-sec",
   "setup-file", "setup-timeout-sec", "qa-dir", "port", "qa-mcp-config", "baseline", "diff-base",
-  "executor-model", "executor-effort",
+  "executor-model", "executor-effort", "test-paths",
 ];
 
 export class InfraError extends Error {}
@@ -336,8 +338,8 @@ export function checkTokens(cmd) {
   return out;
 }
 
-// Test files by path convention, across the common languages.
-export const TEST_PATH_RE = /(^|\/)(tests?|__tests__|spec)\/|\.(test|spec)\.[^/]+$|_test\.[^/]+$|(^|\/)test_[^/]+\.py$|_spec\.rb$|Test\.(java|kt|cs)$/;
+// Test files by path convention (server/test-paths.mjs), plus the plan's "## Test paths" globs (--test-paths).
+export { TEST_PATH_RE };
 
 const normRel = (p) => p.replace(/^\.\//, "").replace(/\/+$/, "");
 
@@ -368,7 +370,7 @@ export function changedFiles(wt, fromSha, toSha) {
     });
 }
 
-export function diffFacts(wt, diffBase, headSha, checks) {
+export function diffFacts(wt, diffBase, headSha, checks, testGlobs = []) {
   const changed = changedFiles(wt, diffBase, headSha);
   const inputs = checkInputs(wt, diffBase, checks);
   const touches = (file, input) => file === input || file.startsWith(`${input}/`);
@@ -377,7 +379,8 @@ export function diffFacts(wt, diffBase, headSha, checks) {
     for (const f of changed)
       if (touches(f.path, inp.path) && f.status !== "A")
         check_inputs_modified.push({ path: f.path, status: f.status, ac: inp.ac, cmd: inp.cmd, is_program: inp.program && f.path === inp.path });
-  const tests = changed.filter((f) => TEST_PATH_RE.test(f.path));
+  const isTest = testPathMatcher(testGlobs);
+  const tests = changed.filter((f) => isTest(f.path));
   return {
     diff_base: diffBase,
     changed_files: changed,
@@ -498,6 +501,15 @@ async function laneIter(flags, outDir, partial) {
     ["repo", "worktree", "prompt-file", "hooks-dir", "executor", "qa-dir", "qa-mcp-config"].map(abs);
   const { branch, base, "conflict-branch": conflictBranch, "path-env": pathEnv } = flags;
   const checks = checkList(readJson(abs("checks-file"), "checks file"), `checks file ${abs("checks-file")}`);
+  let testGlobs = [];
+  if (flags["test-paths"] !== undefined) {
+    try {
+      testGlobs = JSON.parse(flags["test-paths"]);
+    } catch (e) {
+      throw new InfraError(`--test-paths: ${e.message}`);
+    }
+    if (!Array.isArray(testGlobs) || !testGlobs.every((g) => typeof g === "string" && g)) throw new InfraError("--test-paths needs a JSON array of glob strings");
+  }
   const setup = readSetup(flags["setup-file"]);
   if (!override && !fs.existsSync(executor)) throw new InfraError(`executor ${executor} does not exist`);
   let prompt;
@@ -601,7 +613,7 @@ async function laneIter(flags, outDir, partial) {
     ...(base_checks && { base_checks }),
     checks: results,
     all_passed: results.every((c) => c.exit === 0),
-    ...diffFacts(wt, diffBase, head_sha, checks),
+    ...diffFacts(wt, diffBase, head_sha, checks, testGlobs),
     qa_dir: qaDir ?? null,
   };
 }

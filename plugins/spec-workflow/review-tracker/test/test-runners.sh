@@ -406,6 +406,30 @@ li $T/w-bf.sh $T/wt-bf bf/lane $BF $T/out/bf2 2 $T/c-bf.json --diff-base $BF; rc
 checkeq "no --baseline: no base_checks, the prompt file is used as given" "null yes" "$(J $T/out/bf2/result.json '.base_checks') $(yn grep -q "SPEC_RALPH_PROMPT_FILE=$T/prompt.md" $T/bf-env.txt)"
 checkeq "…while the diff facts still cover the lane's cumulative change" '["tests/test_calc.py"]' "$(J $T/out/bf2/result.json '.test_files_changed.modified|tojson')"
 
+print "== one test-path matcher; a plan's ## Test paths extend it (v1.10) =="
+SAMPLES='["tests/FooTest.php","src/foo.test.ts","spec/foo_spec.rb","test_foo.py","pkg/foo_test.go","src/main/java/FooTest.java","src/__tests__/a.js","app/Tests/BarTest.php","lib/specs/x.rb","src/x.ts","src/Contest.java","docs/guide.md","qa/checks/login.feature"]'
+OUT=$("$NODE" --input-type=module -e "
+const li = await import('$LI');
+const ji = await import('$SERVER/server/jev-integrity.mjs');
+const xs = JSON.parse(process.argv[1]);
+const a = xs.map((p) => li.TEST_PATH_RE.test(p)), b = xs.map((p) => ji.isTestPath(p));
+console.log((JSON.stringify(a) === JSON.stringify(b) ? 'agree ' : 'DISAGREE ') + xs.filter((_, i) => a[i]).join(','));
+" "$SAMPLES" 2>&1)
+checkeq "lane-iter and the server classify every sample path the same way" "agree tests/FooTest.php,src/foo.test.ts,spec/foo_spec.rb,test_foo.py,pkg/foo_test.go,src/main/java/FooTest.java,src/__tests__/a.js,app/Tests/BarTest.php,lib/specs/x.rb" "$OUT"
+cat > $T/w-tp.sh <<'EOF2'
+mkdir -p qa/checks src
+printf 'Feature: login\n' > qa/checks/login.feature
+printf '<?php class FooTest {}\n' > src/FooTest.php
+printf 'x = 1\n' > src/app.py
+EOF2
+li $T/w-tp.sh $T/wt-tp tp/lane $BF $T/out/tp1 1 $T/c-bf.json --diff-base $BF --test-paths '["qa/checks/**"]'; rc=$?
+checkeq "--test-paths globs count as test files next to the conventions" '0 ["qa/checks/login.feature","src/FooTest.php"]' "$rc $(J $T/out/tp1/result.json '.test_files_changed.added|sort|tojson')"
+li $T/w-tp.sh $T/wt-tp2 tp2/lane $BF $T/out/tp2 1 $T/c-bf.json --diff-base $BF; rc=$?
+checkeq "…and without them only the conventions match" '0 ["src/FooTest.php"]' "$rc $(J $T/out/tp2/result.json '.test_files_changed.added|sort|tojson')"
+SCRIPT=$T/w-tp.sh SPEC_RALPH_EXECUTOR_CMD=$FAKE "$NODE" $LI --repo $R --worktree $T/wt-tp3 --branch tp3/lane --base $BF --prompt-file $T/prompt.md \
+  --checks-file $T/c-bf.json --out-dir $T/out/tp3 --iter 1 --path-env "$PATH" --hooks-dir $HOOKS --test-paths 'not json' 2>$T/logs/tp3.err; rc=$?
+checkeq "a malformed --test-paths is an infrastructure error" "1 yes" "$rc $(yn grep -q 'test-paths' $T/out/tp3/result.json)"
+
 print "== wave-merge verification baseline and failure signatures (v1.8) =="
 git -C $R branch intbf bfacts
 cat > $T/m-bf.json <<EOF2

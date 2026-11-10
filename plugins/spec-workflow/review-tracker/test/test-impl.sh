@@ -11,7 +11,7 @@ NODE=${NODE:-$(command -v node || ls -d $HOME/.nvm/versions/node/*/bin/node 2>/d
 SERVER=$TD/../server
 T=$(cd /tmp && pwd -P)/rt-impl   # real path: the tracker records realpaths
 rm -rf $T && mkdir -p $T/srv $T/state $T/plans
-cp $SERVER/review-tracker.mjs $SERVER/jev.mjs $SERVER/impl.mjs $SERVER/prompts.mjs $SERVER/jev-integrity.mjs $T/srv/ && ln -s $SERVER/node_modules $T/srv/node_modules
+cp $SERVER/review-tracker.mjs $SERVER/jev.mjs $SERVER/impl.mjs $SERVER/prompts.mjs $SERVER/jev-integrity.mjs $SERVER/test-paths.mjs $T/srv/ && ln -s $SERVER/node_modules $T/srv/node_modules
 export REVIEW_TRACKER_JEV_FAKE=1 REVIEW_TRACKER_STATE_DIR=$T/state REVIEW_TRACKER_COMPANION_ROOT=$TD/../companions SPEC_RALPH_SERVER_ROOT=$TD/..
 unset SPEC_RALPH_EXECUTOR_CMD
 PATHENV="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
@@ -74,8 +74,8 @@ newrun() { # newrun <repo dir> <plan name> [extra create args as json object fra
 waveinfo() { rt impl_status "{\"run_id\":\"$1\"}"; }
 
 print "== identity =="
-INIT=$( ( printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"t","version":"0"}}}'; sleep 0.2; printf '%s\n' '{"jsonrpc":"2.0","id":2,"method":"tools/list"}'; sleep 0.3 ) | "$NODE" $T/srv/review-tracker.mjs 2>>$T/stderr.log | jq -c 'if .id==1 then .result.serverInfo.version else ([.result.tools[].name]|map(select(test("^(create_impl_run|route_wave|assign_lane_iteration|record_lane_iteration|assign_lane_attest|record_lane_attest|assign_wave_merge|record_wave_merge|open_wave_gate|record_wave_gate|close_impl_run|impl_status|reset_lane)$")))|length) end' | tr '\n' ' ')
-check "version 1.9.0 and all 13 impl tools listed" '"1.9.0" 13' "$INIT"
+INIT=$( ( printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"t","version":"0"}}}'; sleep 0.2; printf '%s\n' '{"jsonrpc":"2.0","id":2,"method":"tools/list"}'; sleep 0.3 ) | "$NODE" $T/srv/review-tracker.mjs 2>>$T/stderr.log | jq -c 'if .id==1 then .result.serverInfo.version else ([.result.tools[].name]|map(select(test("^(create_impl_run|route_wave|assign_lane_iteration|record_lane_iteration|assign_lane_attest|record_lane_attest|assign_wave_merge|record_wave_merge|open_wave_gate|record_wave_gate|close_impl_run|impl_status|reset_lane|resolve_task)$")))|length) end' | tr '\n' ' ')
+check "version 1.9.0 and all 14 impl tools listed" '"1.9.0" 14' "$INIT"
 
 print "== create_impl_run refusals leave nothing behind (AC-1) =="
 R1=$T/r1; mkrepo $R1; BEFORE=$(runs)
@@ -231,13 +231,13 @@ check "…the QA dir flag" '--qa-dir' "$A1"
 check "…the port flag" '--port' "$A1"
 check "…the per-lane MCP config" '--qa-mcp-config' "$A1"
 check "…and the hook dir for the push guard" 'hooks/no-push' "$A1"
-check "setup file lists the detected command" "uv sync" "$(cat $R/.spec-ralph/lanes/L-1/setup.json)"
-check "per-lane Playwright is headless and isolated" '"--isolated"' "$(cat $R/.spec-ralph/lanes/L-1/qa-mcp.json)"
-check "…and writes to the lane's own QA dir" "$R/.spec-ralph/lanes/L-1/qa" "$(jq -r '.mcpServers.playwright.args|join(" ")' $R/.spec-ralph/lanes/L-1/qa-mcp.json)"
+check "setup file lists the detected command" "uv sync" "$(cat $R/.spec-ralph/${RID:2:8}/lanes/L-1/setup.json)"
+check "per-lane Playwright is headless and isolated" '"--isolated"' "$(cat $R/.spec-ralph/${RID:2:8}/lanes/L-1/qa-mcp.json)"
+check "…and writes to the lane's own QA dir" "$R/.spec-ralph/${RID:2:8}/lanes/L-1/qa" "$(jq -r '.mcpServers.playwright.args|join(" ")' $R/.spec-ralph/${RID:2:8}/lanes/L-1/qa-mcp.json)"
 A2=$(rt assign_lane_iteration "{\"run_id\":\"$RID\",\"task_id\":\"T-2\"}")
 check "each lane has its own port" "41020" "$A2"
 check "…distinct from lane 1" "41010" "$A1"
-check "QA dir exists on disk" "yes" "$([[ -d $R/.spec-ralph/lanes/L-1/qa ]] && echo yes || echo no)"
+check "QA dir exists on disk" "yes" "$([[ -d $R/.spec-ralph/${RID:2:8}/lanes/L-1/qa ]] && echo yes || echo no)"
 check "prompt tells the lane about Playwright, LSP and receipts" 'QA receipts' "$(cat $OD1/prompt.md)"
 check "prompt carries the lane's port" "41010" "$(cat $OD1/prompt.md)"
 check "prompt lists the acceptance check" 'test -f add.py' "$(cat $OD1/prompt.md)"
@@ -269,8 +269,8 @@ AT=$(rt assign_lane_attest "{\"run_id\":\"$RID\",\"lane_id\":\"$L1\"}")
 check "attester defaults to codex, read-only, inside the lane worktree" 'task --read-only' "$AT"
 check "…cd into the worktree (P10)" "cd '$R/.spec-ralph/worktrees/L-1' &&" "$AT"
 check "…against the lane head" '"snapshot": "h5"' "$AT"
-check "attest prompt points at the QA receipts" 'QA receipts' "$(cat $R/.spec-ralph/lanes/L-1/attest-1.prompt.md)"
-check "…and requires them only for a UI change, not a library API" 'A library API, CLI output, config or docs change needs none' "$(cat $R/.spec-ralph/lanes/L-1/attest-1.prompt.md)"
+check "attest prompt points at the QA receipts" 'QA receipts' "$(cat $R/.spec-ralph/${RID:2:8}/lanes/L-1/attest-1.prompt.md)"
+check "…and requires them only for a UI change, not a library API" 'A library API, CLI output, config or docs change needs none' "$(cat $R/.spec-ralph/${RID:2:8}/lanes/L-1/attest-1.prompt.md)"
 AOUT=$(print -r -- "$AT" | jq -r .output_file)
 print 'thinking...\nATTEST T-1: NOT-FIXED — add.py is a stub' > $AOUT
 OUT=$(rt record_lane_attest "{\"run_id\":\"$RID\",\"lane_id\":\"$L1\"}")
@@ -312,9 +312,9 @@ rt record_lane_attest "{\"run_id\":\"$RID\",\"lane_id\":\"$L3\"}" >/dev/null
 check "merge is refused while a wave lane is non-terminal" '' "$(rt assign_wave_merge "{\"run_id\":\"$RID\"}")"
 M=$(rt assign_wave_merge "{\"run_id\":\"$RID\"}")
 check "merge manifest lists done lanes only (returned L-1 is not merged)" 'L-2' "$M"
-checknot "…the returned lane is not in the manifest" '"L-1"' "$(jq -c '.lanes' $R/.spec-ralph/waves/w1/merge-manifest.json)"
-check "…the manifest carries Verification and done tasks' local checks" '! grep -q TODO mul.py' "$(jq -c '.checks.local' $R/.spec-ralph/waves/w1/merge-manifest.json)"
-checknot "…but not the merge check of an AC whose steps have not landed (AC-3: steps 3, 5 pending)" 'test -f cli.py' "$(jq -c '.checks.merge' $R/.spec-ralph/waves/w1/merge-manifest.json)"
+checknot "…the returned lane is not in the manifest" '"L-1"' "$(jq -c '.lanes' $R/.spec-ralph/${RID:2:8}/waves/w1/merge-manifest.json)"
+check "…the manifest carries Verification and done tasks' local checks" '! grep -q TODO mul.py' "$(jq -c '.checks.local' $R/.spec-ralph/${RID:2:8}/waves/w1/merge-manifest.json)"
+checknot "…but not the merge check of an AC whose steps have not landed (AC-3: steps 3, 5 pending)" 'test -f cli.py' "$(jq -c '.checks.merge' $R/.spec-ralph/${RID:2:8}/waves/w1/merge-manifest.json)"
 check "…and says it deferred it, naming the tasks it waits on" '"waiting_on":["T-3"' "$(print -r -- "$M" | jq -c '.deferred_merge_checks[]|select(.ac=="AC-3")')"
 RP=$(print -r -- "$M" | jq -r .result_path)
 BR2=$(jq -r '.lanes[]|select(.id=="L-2")|.branch' $R/.spec-ralph/tracker.json)
@@ -459,11 +459,11 @@ OD=$(print -r -- "$N" | jq -r .out_dir)
 jq -n '{iter:1,executor_exit:0,committed:true,base_sha:"b",head_sha:"cf1",checks:[],all_passed:true,setup:[]}' > $OD/result.json
 rt record_lane_iteration "{\"run_id\":\"$RID\",\"lane_id\":\"L-5\"}" >/dev/null; doattest $RID L-5 $CT FIXED >/dev/null
 # T-1's new lane: pass and finish so the wave can merge
-OD=$(rt impl_status "{\"run_id\":\"$RID\"}" | jq -r '.lanes[]|select(.id=="L-4")|.id'); OD4=$R/.spec-ralph/lanes/L-4/iter-1
+OD=$(rt impl_status "{\"run_id\":\"$RID\"}" | jq -r '.lanes[]|select(.id=="L-4")|.id'); OD4=$R/.spec-ralph/${RID:2:8}/lanes/L-4/iter-1
 iterfile $OD4 1 0 "n1"; rt record_lane_iteration "{\"run_id\":\"$RID\",\"lane_id\":\"L-4\"}" >/dev/null; doattest $RID L-4 T-1 FIXED >/dev/null
 M=$(rt assign_wave_merge "{\"run_id\":\"$RID\"}")
 BR5=$(TJ '.lanes[]|select(.id=="L-5")|.branch')
-check "the conflict lane's branch is in the manifest; the held-back original is not until resolved" "$BR5" "$(jq -c '.lanes' $R/.spec-ralph/waves/w2/merge-manifest.json)"
+check "the conflict lane's branch is in the manifest; the held-back original is not until resolved" "$BR5" "$(jq -c '.lanes' $R/.spec-ralph/${RID:2:8}/waves/w2/merge-manifest.json)"
 jq -n --arg b3 $BR3 --arg b5 $BR5 '{wave:2,base_sha:"head1",head_sha:"head2",merged:[{lane:"L-5",branch:$b5,sha:"mm"}],already:[{lane:"L-3",branch:$b3}],conflicts:[],errors:[],verification:[],merge_checks:[{ac:"AC-3",cmd:"test -f cli.py",exit:0,timed_out:false,log:"/dev/null"}],local_checks:[],all_checks_passed:true}' > $(print -r -- "$M" | jq -r .result_path)
 OUT=$(rt record_wave_merge "{\"run_id\":\"$RID\"}")
 check "after the conflict lane merges, the original branch (already contained) is superseded, never merged again" "superseded" "$(TJ '.lanes[]|select(.id=="L-3")|.status')"
@@ -648,11 +648,33 @@ jq -n --arg b $BASE8 --arg h $WEAK '{iter:1,executor_exit:0,committed:true,base_
 OUT=$(rt record_lane_iteration "{\"run_id\":\"$R8\",\"lane_id\":\"L-2\"}")
 check "Jev flags a weakened assertion" '"likely_weakened": [' "$OUT"
 check "…on the right file" 'tests/test_add.py' "$(print -r -- "$OUT" | jq -c '.integrity_flags.likely_weakened')"
-check "…and fails the iteration (calibrated hard fail)" '"exit":"test-integrity"' "$(print -r -- "$OUT" | jq -c '.failing')"
-check "…with Jev's reason" 'less_specific' "$(print -r -- "$OUT" | jq -c '.failing')"
+check "…with Jev's reason" 'less_specific' "$(print -r -- "$OUT" | jq -c '.integrity_flags.likely_weakened')"
+# v1.10: flags are annotations the attester answers, never a failed iteration (owner decision 2026-11-09)
+check "…but a flag never fails the iteration" '[]' "$(print -r -- "$OUT" | jq -c '.failing')"
+check "…so the lane goes to the attester" '"lane_status": "attesting"' "$OUT"
+AT=$(rt assign_lane_attest "{\"run_id\":\"$R8\",\"lane_id\":\"L-2\"}"); ATP=$(cat $(print -r -- "$AT" | jq -r .prompt_file)); AOUT=$(print -r -- "$AT" | jq -r .output_file)
+check "the attest prompt lists each flag with an id" 'J-1: assertion likely weakened or removed in `tests/test_add.py`' "$ATP"
+check "…and asks for one FLAG line per flag before the ATTEST line" 'Finish with the 1 FLAG line(s), then exactly one ATTEST line' "$ATP"
+check "…in the OK | PROBLEM form" '`FLAG <id>: OK' "$ATP"
+check "the assignment returns the flags" 'J-1 likely_weakened tests/test_add.py' "$AT"
+print 'ATTEST T-2: FIXED — looks fine' > $AOUT
+OUT=$(rt record_lane_attest "{\"run_id\":\"$R8\",\"lane_id\":\"L-2\"}")
+check "a verdict that leaves a flag unanswered is not recorded: needs_reattest" '"needs_reattest": true' "$OUT"
+check "…naming the flag" '"J-1"' "$(print -r -- "$OUT" | jq -c '.unanswered_flags')"
+check "…and the lane stays attesting" '"lane_status": "attesting"' "$OUT"
+check "recording the same output again is refused (re-assign first)" 'assign_lane_attest again' "$(rt record_lane_attest "{\"run_id\":\"$R8\",\"lane_id\":\"L-2\"}")"
+check "impl_status points at the re-attestation" 're-attest: flag(s) J-1 unanswered' "$(rt impl_status "{\"run_id\":\"$R8\"}" | jq -c .next)"
+AT=$(rt assign_lane_attest "{\"run_id\":\"$R8\",\"lane_id\":\"L-2\"}"); AOUT=$(print -r -- "$AT" | jq -r .output_file)
+check "the re-attest prompt names the missed flag" 'left J-1 unanswered' "$(cat $(print -r -- "$AT" | jq -r .prompt_file))"
+print 'FLAG J-1: PROBLEM — the exact value became is not None\nATTEST T-2: FIXED — the rest matches the step' > $AOUT
+OUT=$(rt record_lane_attest "{\"run_id\":\"$R8\",\"lane_id\":\"L-2\"}")
+check "PROBLEM with a FIXED verdict is recorded as PARTIAL" '"stance": "PARTIAL"' "$OUT"
+check "…with the contradiction as the reason" 'FLAG J-1 (tests/test_add.py) was answered PROBLEM — the exact value became is not None' "$(print -r -- "$OUT" | jq -r .contradiction)"
 check "…so the lane iterates again" '"lane_status": "checking"' "$OUT"
+check "the flag answer is kept in the lane history" '"answer":"PROBLEM"' "$(jq -c '.lanes[]|select(.id=="L-2")|.history[-1].flags' $RT8/.spec-ralph/tracker.json)"
 A3=$(rt assign_lane_iteration "{\"run_id\":\"$R8\",\"task_id\":\"T-2\"}"); OD=$(print -r -- "$A3" | jq -r .out_dir)
 check "the next prompt carries the test-integrity review" 'an assertion looks weakened or removed' "$(cat $(print -r -- "$A3" | jq -r .prompt_file))"
+check "…and the reviewer's contradiction" 'was answered PROBLEM' "$(cat $(print -r -- "$A3" | jq -r .prompt_file))"
 git -C $RT8 checkout -q jevside
 print 'def test_add():\n    assert add(1, 2) == 3  # [unclear]' > $RT8/tests/test_add.py && git -C $RT8 commit -qam restore
 UNC=$(git -C $RT8 rev-parse HEAD); git -C $RT8 checkout -q main
@@ -708,10 +730,230 @@ REP=$(cat $RT8/.spec-ralph/report.md)
 check "report: checks that passed before the change" 'Checks that passed before the change' "$REP"
 check "report: existing tests changed by lanes" 'Existing tests changed by lanes' "$REP"
 check "report: Jev flags" 'Test-integrity flags (Jev)' "$REP"
-check "…including a hard-failed iteration that was later fixed" 'L-2 iteration 1: likely weakened tests/test_add.py' "$REP"
+check "…including an iteration flagged and fixed later" 'L-2 iteration 1: likely weakened tests/test_add.py' "$REP"
 check "…and unclear answers" 'L-2 iteration 2: unclear tests/test_add.py' "$REP"
 check "report: pre-existing failures" 'Pre-existing failures' "$REP"
 check "report: regression checks from gate findings" 'Regression checks added from gate findings' "$REP"
+
+print "== v1.10 per-run output dirs and resolve_task =="
+RX=$(newrun $T/rx resolve); RXR=$T/rx; X8=${RX:2:8}
+TX() { jq -r "$1" $RXR/.spec-ralph/tracker.json; }
+check "a new run is layout 2" "2" "$(TX .layout)"
+rt route_wave "{\"run_id\":\"$RX\",\"candidates\":[{\"task_id\":\"T-1\"},{\"task_id\":\"T-3\"},{\"task_id\":\"T-4\"}]}" >/dev/null
+XA=$(rt assign_lane_iteration "{\"run_id\":\"$RX\",\"task_id\":\"T-1\"}")
+check "lane output lives under .spec-ralph/<run8>/lanes" "$RXR/.spec-ralph/$X8/lanes/L-1/iter-1" "$(print -r -- "$XA" | jq -r .out_dir)"
+check "…and so does its QA dir" "$RXR/.spec-ralph/$X8/lanes/L-1/qa" "$(print -r -- "$XA" | jq -r .qa_dir)"
+check "…while worktrees stay at .spec-ralph/worktrees" "$RXR/.spec-ralph/worktrees/L-1" "$(print -r -- "$XA" | jq -r .worktree)"
+rsv() { rt resolve_task "$(jq -nc --arg r $RX --arg t $1 --arg k $2 --arg why "${3:-}" --arg by "${4:-}" '{run_id:$r,task_id:$t,resolution:$k} + (if $why=="" then {} else {reason:$why} end) + (if $by=="" then {} else {by_task:$by} end)')"; }
+check "resolve_task: reason is required" 'reason must be a non-empty string' "$(rsv T-2 waived)"
+check "…an unknown resolution is refused" 'resolution must be one of' "$(rsv T-2 dropped why)"
+check "…landed_by needs by_task" 'landed_by needs by_task' "$(rsv T-2 landed_by why)"
+check "…landed_by needs a done by_task" 'landed_by needs a done task' "$(rsv T-2 landed_by why T-3)"
+check "…a task cannot resolve to itself" 'cannot be superseded_by itself' "$(rsv T-2 superseded_by why T-2)"
+check "…by_task only for landed_by / superseded_by" 'by_task only applies' "$(rsv T-2 on_base why T-3)"
+check "…an unknown task is refused" 'unknown task_id "T-99"' "$(rsv T-99 waived why)"
+check "…a task whose iteration is in flight is refused, pointing at reset_lane" 'reset_lane L-1 first' "$(rsv T-1 on_base 'add.py already exists')"
+rt reset_lane "{\"run_id\":\"$RX\",\"lane_id\":\"L-1\"}" >/dev/null
+OUT=$(rsv T-1 on_base 'add.py landed on main before the run (commit abc)')
+check "after reset_lane the task resolves on_base and its lane is retired" '"retired_lane": "L-1"' "$OUT"
+check "…the task is skipped with the resolution record" "skipped on_base add.py landed on main before the run (commit abc)" "$(TX '.tasks[]|select(.id=="T-1")|"\(.status) \(.resolution.kind) \(.resolution.reason)"')"
+check "…the lane is returned (terminal)" "returned" "$(TX '.lanes[]|select(.id=="L-1")|.status')"
+check "…an event is logged" 'task T-1 resolved on_base' "$(TX '.events|map(.what)|join(" ")')"
+check "a resolved task cannot be resolved again" 'already skipped (on_base)' "$(rsv T-1 waived again)"
+OUT=$(rsv T-3 superseded_by 'T-5 wires the cli too' T-5)
+check "superseded_by an open task, before the task got a lane" '"by_task": "T-5"' "$OUT"
+check "…the AC still waits on its other delivering task" 'AC-3 (T-5)' "$OUT"
+XB=$(rt assign_lane_iteration "{\"run_id\":\"$RX\",\"task_id\":\"T-4\"}"); iterfile $(print -r -- "$XB" | jq -r .out_dir) 1 0 x1 nochecks
+rt record_lane_iteration "{\"run_id\":\"$RX\",\"lane_id\":\"L-2\"}" >/dev/null; doattest $RX L-2 T-4 FIXED >/dev/null
+check "landed_by a done task" '"kind": "landed_by"' "$(rsv T-2 landed_by 'mul.py came in with the docs change' T-4)"
+OUT=$(rsv T-5 waived 'wiring dropped from scope by the owner')
+check "waived: no AC merge check is deferred any more, so complete becomes reachable" 'no AC merge check is deferred any more' "$OUT"
+check "impl_status shows the resolution" '"kind":"waived"' "$(rt impl_status "{\"run_id\":\"$RX\"}" | jq -c '.tasks[]|select(.id=="T-5")|.resolution')"
+check "…and no next hint for the picked task resolved before its lane" 'assign_wave_merge' "$(rt impl_status "{\"run_id\":\"$RX\"}" | jq -c .next)"
+M=$(rt assign_wave_merge "{\"run_id\":\"$RX\"}")
+check "the merge is not blocked by a picked task resolved before it got a lane" '"deferred_merge_checks": []' "$M"
+check "wave output lives under .spec-ralph/<run8>/waves" "$RXR/.spec-ralph/$X8/waves/w1/merge-manifest.json" "$(print -r -- "$M" | jq -r .manifest_file)"
+LOC=$(jq -c '[.checks.local[].cmd]' $RXR/.spec-ralph/$X8/waves/w1/merge-manifest.json)
+check "on_base / landed_by tasks keep their local checks at merge" '"test -f add.py","! grep -q TODO mul.py"' "$LOC"
+checknot "…a waived task's local checks are dropped" 'test -f wire.py' "$LOC"
+check "…and the released AC-3 merge check runs" 'test -f cli.py' "$(jq -c '.checks.merge' $RXR/.spec-ralph/$X8/waves/w1/merge-manifest.json)"
+jq -n '{wave:1,base_sha:"b",head_sha:"hx1",merged:[],already:[],conflicts:[],errors:[],verification:[{cmd:"test -f README.md",exit:0,log:"/dev/null"}],merge_checks:[{ac:"AC-3",cmd:"test -f cli.py",exit:0,log:"/dev/null"}],local_checks:[],all_checks_passed:true}' > $(print -r -- "$M" | jq -r .result_path)
+rt record_wave_merge "{\"run_id\":\"$RX\"}" >/dev/null
+G=$(rt open_wave_gate "{\"run_id\":\"$RX\"}"); GX=$(print -r -- "$G" | jq -r .gate_run_id)
+check "the gate's review run lives under .spec-ralph/<run8>/gate" "yes" "$([[ -f $RXR/.spec-ralph/$X8/gate/review-run/tracker.json ]] && echo yes || echo no)"
+gate_cycle $GX 1
+check "wave gate OPEN" '"gate": "OPEN"' "$(rt record_wave_gate "{\"run_id\":\"$RX\"}")"
+OUT=$(rt close_impl_run "{\"run_id\":\"$RX\",\"outcome\":\"complete\"}")
+check "complete is reachable once every open task is resolved" '"outcome": "complete"' "$OUT"
+check "close lists the resolved tasks" 'T-5 [skipped] waived' "$(print -r -- "$OUT" | jq -c .resolved)"
+check "…and none as unresolved" '[]' "$(print -r -- "$OUT" | jq -c .unresolved)"
+check "the report lists them under Resolved by operator" 'T-2 Write mul: landed_by T-4 — mul.py came in with the docs change' "$(cat $RXR/.spec-ralph/report.md)"
+check "…and report.md stays at .spec-ralph/report.md" "yes" "$([[ -f $RXR/.spec-ralph/report.md ]] && echo yes || echo no)"
+
+print "== v1.10 a 1.9.0-shaped tracker keeps the shared layout =="
+RO=$(newrun $T/ro oldlayout); ROR=$T/ro
+jq 'del(.layout, .test_paths)' $ROR/.spec-ralph/tracker.json > $T/ro.tmp && mv $T/ro.tmp $ROR/.spec-ralph/tracker.json
+rt route_wave "{\"run_id\":\"$RO\",\"candidates\":[{\"task_id\":\"T-4\"}]}" >/dev/null
+OA=$(rt assign_lane_iteration "{\"run_id\":\"$RO\",\"task_id\":\"T-4\"}")
+check "an old run's lanes stay at .spec-ralph/lanes" "$ROR/.spec-ralph/lanes/L-1/iter-1" "$(print -r -- "$OA" | jq -r .out_dir)"
+iterfile $(print -r -- "$OA" | jq -r .out_dir) 1 0 o1 nochecks; rt record_lane_iteration "{\"run_id\":\"$RO\",\"lane_id\":\"L-1\"}" >/dev/null; doattest $RO L-1 T-4 FIXED >/dev/null
+check "…its waves at .spec-ralph/waves" "$ROR/.spec-ralph/waves/w1/merge-manifest.json" "$(rt assign_wave_merge "{\"run_id\":\"$RO\"}" | jq -r .manifest_file)"
+jq -n '{wave:1,base_sha:"b",head_sha:"ho1",merged:[],already:[],conflicts:[],errors:[],verification:[],merge_checks:[],local_checks:[],all_checks_passed:true}' > $ROR/.spec-ralph/waves/w1/result.json
+rt record_wave_merge "{\"run_id\":\"$RO\"}" >/dev/null; rt open_wave_gate "{\"run_id\":\"$RO\"}" >/dev/null
+check "…and its gate at .spec-ralph/gate" "yes" "$([[ -f $ROR/.spec-ralph/gate/review-run/tracker.json ]] && echo yes || echo no)"
+rt close_impl_run "{\"run_id\":\"$RO\",\"outcome\":\"aborted\"}" >/dev/null
+
+print "== v1.10 empty diff returns the task to routing =="
+RE2=$(newrun $T/re2 emptydiff)
+check "covers_findings before the run has a gate is refused" 'has no gate run yet' "$(rt route_wave "{\"run_id\":\"$RE2\",\"candidates\":[{\"new\":{\"title\":\"b\",\"ac_refs\":[],\"rationale\":\"r\",\"covers_findings\":[\"F-001\"]}}]}")"
+rt route_wave "{\"run_id\":\"$RE2\",\"candidates\":[{\"task_id\":\"T-1\"},{\"task_id\":\"T-2\"},{\"task_id\":\"T-4\"}]}" >/dev/null
+EA=$(rt assign_lane_iteration "{\"run_id\":\"$RE2\",\"task_id\":\"T-1\"}")
+jq -n '{iter:1,executor_exit:0,committed:false,base_sha:"b",head_sha:"b",setup:[],checks:[{ac:"AC-1",cmd:"test -f add.py",exit:0,timed_out:false,log:"/dev/null"}],all_passed:true,changed_files:[],check_inputs_modified:[],test_files_changed:{modified:[],deleted:[],added:[]}}' > $(print -r -- "$EA" | jq -r .out_dir)/result.json
+OUT=$(rt record_lane_iteration "{\"run_id\":\"$RE2\",\"lane_id\":\"L-1\"}")
+check "nothing committed and an empty lane diff: not sent to the attester" '"lane_status": "returned"' "$OUT"
+check "…the task goes back to routing" '"task_status": "returned"' "$OUT"
+check "…next says why and what to do" 'empty diff: the step may already be on base; `resolve_task T-1 on_base` if so, or re-plan' "$OUT"
+check "…the reason is in the task history" 'empty diff' "$(jq -r '.tasks[]|select(.id=="T-1")|.history[-1].note' $T/re2/.spec-ralph/tracker.json)"
+check "…and resolve_task on_base closes it" '"status": "skipped"' "$(rt resolve_task "{\"run_id\":\"$RE2\",\"task_id\":\"T-1\",\"resolution\":\"on_base\",\"reason\":\"add.py is on main\"}")"
+EB=$(rt assign_lane_iteration "{\"run_id\":\"$RE2\",\"task_id\":\"T-2\"}")
+jq '(.lanes[]|select(.id=="L-2")|.conflict_branch)="spec-ralph/x/T-9-l9"' $T/re2/.spec-ralph/tracker.json > $T/re2.tmp && mv $T/re2.tmp $T/re2/.spec-ralph/tracker.json
+jq -n '{iter:1,executor_exit:0,committed:false,base_sha:"b",head_sha:"b",setup:[],checks:[],all_passed:true,changed_files:[],check_inputs_modified:[],test_files_changed:{modified:[],deleted:[],added:[]}}' > $(print -r -- "$EB" | jq -r .out_dir)/result.json
+check "a conflict lane whose branch was already contained is still attested" '"lane_status": "attesting"' "$(rt record_lane_iteration "{\"run_id\":\"$RE2\",\"lane_id\":\"L-2\"}")"
+EC=$(rt assign_lane_iteration "{\"run_id\":\"$RE2\",\"task_id\":\"T-4\"}")
+jq -n '{iter:1,executor_exit:1,committed:false,base_sha:"b",head_sha:"b",setup:[],checks:[{ac:"AC-9",cmd:"false",exit:1,timed_out:false,log:"/dev/null"}],all_passed:false,changed_files:[],check_inputs_modified:[],test_files_changed:{modified:[],deleted:[],added:[]}}' > $(print -r -- "$EC" | jq -r .out_dir)/result.json
+check "an empty diff with a failing check iterates as before" '"lane_status": "checking"' "$(rt record_lane_iteration "{\"run_id\":\"$RE2\",\"lane_id\":\"L-3\"}")"
+rt close_impl_run "{\"run_id\":\"$RE2\",\"outcome\":\"aborted\"}" >/dev/null
+
+print "== v1.10 baseline by signature delta =="
+wave1() { # wave1 <rid> <merge result json> -> record_wave_merge output (attest-only T-4 lane)
+  rt route_wave "{\"run_id\":\"$1\",\"candidates\":[{\"task_id\":\"T-4\"}]}" >/dev/null
+  local a m; a=$(rt assign_lane_iteration "{\"run_id\":\"$1\",\"task_id\":\"T-4\"}"); iterfile $(print -r -- "$a" | jq -r .out_dir) 1 0 q1 nochecks
+  rt record_lane_iteration "{\"run_id\":\"$1\",\"lane_id\":\"L-1\"}" >/dev/null; doattest $1 L-1 T-4 FIXED >/dev/null
+  m=$(rt assign_wave_merge "{\"run_id\":\"$1\"}"); print -r -- "$2" > $(print -r -- "$m" | jq -r .result_path)
+  rt record_wave_merge "{\"run_id\":\"$1\"}"
+}
+RD1=$(newrun $T/rd1 delta1)
+OUT=$(wave1 $RD1 '{"wave":1,"base_sha":"b","head_sha":"hd1","merged":[],"already":[],"conflicts":[],"errors":[],"baseline":[{"cmd":"test -f README.md","exit":1,"sigs":["FAILED a","FAILED b","FAILED c"]}],"verification":[{"cmd":"test -f README.md","exit":1,"sigs":["FAILED a","FAILED c"],"log":"/dev/null"}],"merge_checks":[],"local_checks":[],"all_checks_passed":false}')
+check "no new failure line: pre-existing" '"preexisting": [' "$OUT"
+check "…the merge counts as passing" '"all_checks_passed": true' "$OUT"
+check "the first merge warns that a Verification command fails on the base" 'judged by delta from 3 baseline failure line(s)' "$OUT"
+check "…and keeps the warning on the run" 'judged by delta from 3' "$(jq -c .warnings $T/rd1/.spec-ralph/tracker.json)"
+rt close_impl_run "{\"run_id\":\"$RD1\",\"outcome\":\"aborted\"}" >/dev/null
+check "the report shows pass* for a wave whose only failures are pre-existing" '| pass* |' "$(cat $T/rd1/.spec-ralph/report.md)"
+check "…with a footnote" "the only failures were Verification failure lines already failing on the run's base" "$(cat $T/rd1/.spec-ralph/report.md)"
+RD2=$(newrun $T/rd2 delta2)
+NEW=$(for i in {1..25}; do print -r -- "\"FAILED new$i\""; done | paste -sd, -)
+OUT=$(wave1 $RD2 "{\"wave\":1,\"base_sha\":\"b\",\"head_sha\":\"hd2\",\"merged\":[],\"already\":[],\"conflicts\":[],\"errors\":[],\"baseline\":[{\"cmd\":\"test -f README.md\",\"exit\":1,\"sigs\":[\"FAILED a\",\"FAILED b\",\"FAILED c\"]}],\"verification\":[{\"cmd\":\"test -f README.md\",\"exit\":1,\"sigs\":[\"FAILED a\",$NEW],\"log\":\"/dev/null\"}],\"merge_checks\":[],\"local_checks\":[],\"all_checks_passed\":false}")
+check "new failure lines: a fix task" '"all_checks_passed": false' "$OUT"
+FX=$(jq -r '.tasks[]|select(.source=="verification")|.step_text' $T/rd2/.spec-ralph/tracker.json)
+check "…its text lists the new lines" '- FAILED new1' "$FX"
+checknot "…but not the baseline ones" '- FAILED a' "$FX"
+check "…capped, saying how many more" '... and 5 more' "$FX"
+checknot "…(the 21st is not listed)" 'FAILED new21' "$FX"
+check "…and says how many baseline failure lines are ignored" 'leave the 3 baseline failure line(s) alone' "$FX"
+check "…the title counts the new lines" '(25 new failure lines)' "$(jq -r '.tasks[]|select(.source=="verification")|.title' $T/rd2/.spec-ralph/tracker.json)"
+check "the check row records new_sigs" '"FAILED new1"' "$(jq -c '.waves[0].merge.verification[0].new_sigs' $T/rd2/.spec-ralph/tracker.json)"
+rt close_impl_run "{\"run_id\":\"$RD2\",\"outcome\":\"aborted\"}" >/dev/null
+check "…and its wave shows FAIL, not pass*" '| FAIL |' "$(cat $T/rd2/.spec-ralph/report.md)"
+
+print "== v1.10 jev_skip_reason; flags left unanswered twice are accepted =="
+RF=$(newrun $T/rf bundles); RFR=$T/rf
+TF() { jq -r "$1" $RFR/.spec-ralph/tracker.json; }
+rt route_wave "{\"run_id\":\"$RF\",\"candidates\":[{\"task_id\":\"T-4\"}]}" >/dev/null
+FA=$(rt assign_lane_iteration "{\"run_id\":\"$RF\",\"task_id\":\"T-4\"}"); iterfile $(print -r -- "$FA" | jq -r .out_dir) 1 0 f1 nochecks
+check "jev:false without jev_skip_reason is refused" 'jev_skip_reason (required with jev:false)' "$(rt record_lane_iteration "{\"run_id\":\"$RF\",\"lane_id\":\"L-1\",\"jev\":false}")"
+check "jev_skip_reason without jev:false is refused" 'only applies with jev:false' "$(rt record_lane_iteration "{\"run_id\":\"$RF\",\"lane_id\":\"L-1\",\"jev_skip_reason\":\"x\"}")"
+OUT=$(rt record_lane_iteration "{\"run_id\":\"$RF\",\"lane_id\":\"L-1\",\"jev\":false,\"jev_skip_reason\":\"Jev quota exhausted (HTTP 429)\"}")
+check "jev:false with a reason records the iteration" '"jev_skipped": "Jev quota exhausted (HTTP 429)"' "$OUT"
+check "…and keeps the reason in the lane history" 'Jev quota exhausted (HTTP 429)' "$(TF '.lanes[0].history[-1].jev_skipped')"
+# a flag carried from an earlier pass (injected): the attester leaves it unanswered twice
+jq '.lanes[0].facts.integrity_flags={likely_weakened:[],test_disabled:[{file:"tests/test_x.py",index:0,why:"test_disabled=0.9 vs step_requests_disable=0.1"}],unclear:[],mirror_test:[],exempted:[]}' $RFR/.spec-ralph/tracker.json > $T/rf.tmp && mv $T/rf.tmp $RFR/.spec-ralph/tracker.json
+AT=$(rt assign_lane_attest "{\"run_id\":\"$RF\",\"lane_id\":\"L-1\"}"); print 'ATTEST T-4: FIXED — docs ok' > $(print -r -- "$AT" | jq -r .output_file)
+check "a disabled-test flag is listed too" 'J-1: test likely skipped or disabled in `tests/test_x.py`' "$(cat $(print -r -- "$AT" | jq -r .prompt_file))"
+check "first miss: needs_reattest" '"needs_reattest": true' "$(rt record_lane_attest "{\"run_id\":\"$RF\",\"lane_id\":\"L-1\"}")"
+AT=$(rt assign_lane_attest "{\"run_id\":\"$RF\",\"lane_id\":\"L-1\"}"); print 'ATTEST T-4: FIXED — docs ok, still no flag line' > $(print -r -- "$AT" | jq -r .output_file)
+OUT=$(rt record_lane_attest "{\"run_id\":\"$RF\",\"lane_id\":\"L-1\"}")
+check "second miss on the same head: the verdict is accepted" '"stance": "FIXED"' "$OUT"
+check "…and the flag is recorded as unanswered" '"J-1"' "$(print -r -- "$OUT" | jq -c .unanswered_flags)"
+check "…in the lane history" '["J-1"]' "$(TF '.lanes[0].history[-1].unanswered_flags|tojson')"
+
+print "== v1.10 bundles, auto-closed landed findings, covers_findings =="
+FM=$(rt assign_wave_merge "{\"run_id\":\"$RF\"}")
+jq -n '{wave:1,base_sha:"b",head_sha:"hf1",merged:[],already:[],conflicts:[],errors:[],verification:[],merge_checks:[],local_checks:[],all_checks_passed:true}' > $(print -r -- "$FM" | jq -r .result_path)
+rt record_wave_merge "{\"run_id\":\"$RF\"}" >/dev/null
+G=$(rt open_wave_gate "{\"run_id\":\"$RF\"}"); GF=$(print -r -- "$G" | jq -r .gate_run_id)
+gate_cycle $GF 1
+for d in "docs.md contradicts add.py" "docs.md misses mul" "notes.md is missing"; do
+  rt ledger_add "$(jq -nc --arg r $GF --arg d "$d" '{run_id:$r,severity:"MAJOR",description:$d,ref:"docs.md:1",fix:"fix it",lane:"codex"}')" >/dev/null
+done
+for f in F-001 F-002 F-003; do rt adjudicate "{\"run_id\":\"$GF\",\"finding_id\":\"$f\",\"disposition\":\"ADOPTED\",\"evidence\":\"docs.md:1 shows it\"}" >/dev/null; done
+check "bundles: an unknown finding is refused" 'unknown finding F-099' "$(rt record_wave_gate "{\"run_id\":\"$RF\",\"bundles\":[{\"title\":\"x\",\"finding_ids\":[\"F-099\"]}]}")"
+check "…a finding in two bundles is refused" 'a finding goes in one bundle' "$(rt record_wave_gate "{\"run_id\":\"$RF\",\"bundles\":[{\"title\":\"x\",\"finding_ids\":[\"F-001\"]},{\"title\":\"y\",\"finding_ids\":[\"F-001\"]}]}")"
+check "…unknown ac_refs are refused" 'must be known AC ids' "$(rt record_wave_gate "{\"run_id\":\"$RF\",\"bundles\":[{\"title\":\"x\",\"finding_ids\":[\"F-001\"],\"ac_refs\":[\"AC-77\"]}]}")"
+GWG='{"run_id":"'$RF'","bundles":[{"title":"docs fixes","finding_ids":["F-001","F-002"],"ac_refs":["AC-1"]}],"finding_checks":{"F-001":"test -f docs.md","F-003":"test -f notes.md"}}'
+OUT=$(rt record_wave_gate "$GWG")
+check "one task for the bundle and one for the unbundled finding" '2' "$(print -r -- "$OUT" | jq '.new_tasks|length')"
+BT=$(TF '.tasks[]|select(.finding_ids==["F-001","F-002"])|.id'); ST=$(TF '.tasks[]|select(.finding_id=="F-003")|.id')
+check "the bundle task covers both findings" "Gate findings F-001, F-002: docs fixes" "$(TF ".tasks[]|select(.id==\"$BT\")|.title")"
+check "…its step text carries each finding" 'docs.md misses mul' "$(TF ".tasks[]|select(.id==\"$BT\")|.step_text")"
+check "…finding_id stays readable as the first finding" "F-001" "$(TF ".tasks[]|select(.id==\"$BT\")|.finding_id")"
+check "finding_checks on a bundled finding become the bundle's local check" '[{"ac":"F-001","cmd":"test -f docs.md"}]' "$(TF ".tasks[]|select(.id==\"$BT\")|.local_checks|tojson")"
+check "…and its regression check" '"F-001"' "$(TF ".tasks[]|select(.id==\"$BT\")|.regression_checks|tojson")"
+check "the unbundled finding keeps one task with its own check" 'test -f notes.md' "$(TF ".tasks[]|select(.id==\"$ST\")|.local_checks|tojson")"
+OUT=$(rt record_wave_gate "$GWG")
+check "re-recording creates no second task for a covered finding" '0' "$(print -r -- "$OUT" | jq '.new_tasks|length')"
+check "…and says why the bundle was dropped" "already covered by $BT" "$OUT"
+rt route_wave "{\"run_id\":\"$RF\",\"candidates\":[{\"task_id\":\"$BT\"}]}" >/dev/null
+BA=$(rt assign_lane_iteration "{\"run_id\":\"$RF\",\"task_id\":\"$BT\"}"); BL=$(print -r -- "$BA" | jq -r .lane_id)
+jq -n '{iter:1,executor_exit:0,committed:true,base_sha:"hf1",head_sha:"fb1",setup:[],checks:[{ac:"F-001",cmd:"test -f docs.md",exit:0,timed_out:false,log:"/dev/null"}],all_passed:true}' > $(print -r -- "$BA" | jq -r .out_dir)/result.json
+rt record_lane_iteration "{\"run_id\":\"$RF\",\"lane_id\":\"$BL\"}" >/dev/null
+# a flag (injected) answered in the backticked form the prompt shows
+jq --arg l $BL '(.lanes[]|select(.id==$l)|.facts.integrity_flags)={likely_weakened:[{file:"tests/test_docs.py",index:0,why:"less_specific=0.8"}],test_disabled:[],unclear:[],mirror_test:[],exempted:[]}' $RFR/.spec-ralph/tracker.json > $T/rf.tmp && mv $T/rf.tmp $RFR/.spec-ralph/tracker.json
+AT=$(rt assign_lane_attest "{\"run_id\":\"$RF\",\"lane_id\":\"$BL\"}"); print -- '- `FLAG J-1: OK`\nATTEST '$BT': FIXED — docs.md fixed' > $(print -r -- "$AT" | jq -r .output_file)
+OUT=$(rt record_lane_attest "{\"run_id\":\"$RF\",\"lane_id\":\"$BL\"}")
+check "a FLAG line wrapped in backticks counts as an answer" '"stance": "FIXED"' "$OUT"
+check "…recorded OK, nothing unanswered" '["J-1 OK"] null' "$(print -r -- "$OUT" | jq -c .flags) $(print -r -- "$OUT" | jq -c .unanswered_flags)"
+check "a FIXED bundle adds its finding's regression check" '"regression_for":"F-001"' "$(TF '.merge_checks|tojson')"
+FM=$(rt assign_wave_merge "{\"run_id\":\"$RF\"}")
+jq -n '{wave:2,base_sha:"hf1",head_sha:"hf2",merged:[],already:[],conflicts:[],errors:[],verification:[],merge_checks:[],local_checks:[],all_checks_passed:true}' > $(print -r -- "$FM" | jq -r .result_path)
+rt record_wave_merge "{\"run_id\":\"$RF\"}" >/dev/null
+G=$(rt open_wave_gate "{\"run_id\":\"$RF\"}")
+check "each finding of a landed bundle is carried" "F-001 $BT,F-002 $BT" "$(print -r -- "$G" | jq -r '[.carried_findings[]|"\(.finding_id) \(.task_id)"]|join(",")')"
+for f in F-001 F-002 F-003; do rt adjudicate "{\"run_id\":\"$GF\",\"finding_id\":\"$f\",\"disposition\":\"ADOPTED\",\"cycle_fixed\":2,\"force\":true,\"note\":\"landed by $BT in wave 2\"}" >/dev/null; done
+rt attest "{\"run_id\":\"$GF\",\"lane\":\"muse\",\"attestations\":[{\"finding_id\":\"F-001\",\"stance\":\"FIXED\",\"evidence\":\"docs.md:1 now matches add.py\"},{\"finding_id\":\"F-002\",\"stance\":\"NOT-FIXED\",\"evidence\":\"mul still undocumented\"},{\"finding_id\":\"F-003\",\"stance\":\"FIXED\",\"evidence\":\"notes.md was added by the bundle\"}]}" >/dev/null
+gate_cycle $GF 2
+OUT=$(rt record_wave_gate "{\"run_id\":\"$RF\"}")
+check "a pending gate-finding task whose finding is FIXED on the merged head closes itself" "[\"$ST\"]" "$(print -r -- "$OUT" | jq -c .auto_closed)"
+check "…done, landed_by the task named in the adjudication note, auto" "done landed_by $BT true" "$(TF ".tasks[]|select(.id==\"$ST\")|\"\(.status) \(.resolution.kind) \(.resolution.by_task) \(.resolution.auto)\"")"
+check "…its finding check becomes a regression check" '"regression_for":"F-003"' "$(TF '.merge_checks|tojson')"
+check "a NOT-FIXED on one bundled finding reopens the bundle task" "[\"$BT\"]" "$(print -r -- "$OUT" | jq -c .reopened)"
+check "…as returned, naming the finding" "NOT-FIXED per muse on F-002" "$(TF ".tasks[]|select(.id==\"$BT\")|.history[-1].note")"
+check "covers_findings: an unknown finding is refused" 'unknown finding(s) F-099' "$(rt route_wave "{\"run_id\":\"$RF\",\"candidates\":[{\"new\":{\"title\":\"b\",\"ac_refs\":[],\"rationale\":\"r\",\"covers_findings\":[\"F-099\"]}}]}")"
+check "…an open task that also covers other findings is not split" "also F-001, outside this bundle" "$(rt route_wave "{\"run_id\":\"$RF\",\"candidates\":[{\"new\":{\"title\":\"b\",\"ac_refs\":[],\"rationale\":\"r\",\"covers_findings\":[\"F-002\"]}}]}")"
+check "…a task listed next to the proposal that takes it over is refused" 'list either the proposal or the task' "$(rt route_wave "{\"run_id\":\"$RF\",\"candidates\":[{\"task_id\":\"$BT\"},{\"new\":{\"title\":\"b\",\"ac_refs\":[],\"rationale\":\"r\",\"covers_findings\":[\"F-001\",\"F-002\"]}}]}")"
+OUT=$(rt route_wave "{\"run_id\":\"$RF\",\"candidates\":[{\"new\":{\"title\":\"redo the docs bundle\",\"ac_refs\":[],\"rationale\":\"one pass over docs.md\",\"covers_findings\":[\"F-001\",\"F-002\"]}}]}")
+NT=$(print -r -- "$OUT" | jq -r '.picked[0]')
+check "a bundle proposal records the findings it covers" '["F-001","F-002"]' "$(TF ".tasks[]|select(.id==\"$NT\")|.finding_ids|tojson")"
+check "…and takes over the open task it replaces (superseded_by, auto)" "skipped superseded_by $NT true" "$(TF ".tasks[]|select(.id==\"$BT\")|\"\(.status) \(.resolution.kind) \(.resolution.by_task) \(.resolution.auto)\"")"
+rt close_impl_run "{\"run_id\":\"$RF\",\"outcome\":\"aborted\"}" >/dev/null
+REPF=$(cat $RFR/.spec-ralph/report.md)
+check "report: iterations recorded without the test-integrity pass, with the reason" "L-1 (T-4) iteration 1: Jev quota exhausted (HTTP 429)" "$REPF"
+check "report: flags left unanswered" 'flag(s) left unanswered: J-1 tests/test_x.py' "$REPF"
+check "report: tasks closed by the gate" "## Closed by the gate" "$REPF"
+check "…naming the landing task" "$ST Gate finding F-003: notes.md is missing: landed_by $BT" "$REPF"
+
+print "== v1.10 ## Test paths plan section =="
+RTP=$T/rtp; mkrepo $RTP
+mkplan $T/plans/testpaths.plan.md "APPROVED by user on 2026-11-09"
+print '\n## Test paths\n\n- `qa/checks/**` Gherkin specs\n- `./e2e/` end-to-end suite' >> $T/plans/testpaths.plan.md
+OUT=$(rt create_impl_run "$(jq -nc --arg p $T/plans/testpaths.plan.md --arg r $RTP --arg pe "$PATHENV" '{plan_path:$p,repo:$r,path_env:$pe}')")
+RTPID=$(print -r -- "$OUT" | jq -r .run_id)
+check "test path globs are read from the plan" '["qa/checks/**","e2e/"]' "$(print -r -- "$OUT" | jq -c .test_paths)"
+rt route_wave "{\"run_id\":\"$RTPID\",\"candidates\":[{\"task_id\":\"T-1\"}]}" >/dev/null
+check "…and passed to lane-iter" "'--test-paths' '[\"qa/checks/**\",\"e2e/\"]'" "$(rt assign_lane_iteration "{\"run_id\":\"$RTPID\",\"task_id\":\"T-1\"}" | jq -r .command)"
+rt reset_lane "{\"run_id\":\"$RTPID\",\"lane_id\":\"L-1\"}" >/dev/null 2>&1
+rt close_impl_run "{\"run_id\":\"$RTPID\",\"outcome\":\"aborted\"}" >/dev/null
+check "a plan without the section passes no --test-paths" "absent" "$(print -r -- "$A1" | jq -r .command | grep -q -- '--test-paths' && echo present || echo absent)"
 
 check "impl.mjs has no git push / gh pr / gh repo" "0" "$(grep -cE 'git push|gh pr|gh repo' $SERVER/impl.mjs || true)"
 check "stderr clean" "0" "$(grep -vc '^$' $T/stderr.log 2>/dev/null || echo 0)"
