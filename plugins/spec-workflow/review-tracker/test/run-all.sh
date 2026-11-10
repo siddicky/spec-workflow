@@ -83,12 +83,14 @@ rc=0
 for sh in $todo; do
   name=${sh%%|*}
   r=$(cat $LOGS/$name.rc 2>/dev/null || print 99)
-  last=$(grep -aE '[0-9]+ passed, [0-9]+ failed' $LOGS/$name.log 2>/dev/null | tail -1)
+  # the summary is the last non-empty line of the log, and the whole line: "N passed, M failed" (a test that redefines print
+  # shows its leading \\n literally). A line that only quotes one in a diagnostic is not a summary.
+  last=$(grep -av '^[[:space:]]*$' $LOGS/$name.log 2>/dev/null | tail -1)
   # a shard passes only if it exited 0, ran in THIS invocation, and printed "N passed, 0 failed" with N > 0
   why=""
   if [[ "$(cat $LOGS/$name.run 2>/dev/null)" != "$RT_RUN_ID" ]]; then why="no result from this run"
   elif (( r != 0 )); then why="exit $r"
-  elif [[ $last =~ '([0-9]+) passed, ([0-9]+) failed' ]]; then (( match[1] > 0 && match[2] == 0 )) || why="summary: $last"
+  elif [[ $last =~ '^(\\n)?([0-9]+) passed, ([0-9]+) failed$' ]]; then (( match[2] > 0 && match[3] == 0 )) || why="summary: $last"
   else why="no summary line"; fi
   printf '%-14s %-4s %5ss  %s\n' $name $([[ -z $why ]] && print ok || print FAIL) "$(cat $LOGS/$name.sec 2>/dev/null || print '?')" "${last:-$why}"
   if [[ -n $why ]]; then rc=1; print -r -- "    [$name] $why"; grep -a -v '^PASS' $LOGS/$name.log 2>/dev/null | tail -15 | sed "s/^/    [$name] /"; fi
