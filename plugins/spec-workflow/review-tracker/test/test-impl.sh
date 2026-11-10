@@ -811,6 +811,53 @@ check "…and unclear answers" 'L-2 iteration 2: unclear tests/test_add.py' "$RE
 check "report: pre-existing failures" 'Pre-existing failures' "$REP"
 check "report: regression checks from gate findings" 'Regression checks added from gate findings' "$REP"
 
+print "== a dependency counts once its code has merged: a prerequisite whose branch conflicted holds its dependents =="
+# every lane starts from the integration head, so a done prerequisite whose branch is still out gives a dependent nothing
+RF=$(depmk $T/rf routef)
+rt route_wave "{\"run_id\":\"$RF\",\"candidates\":[{\"task_id\":\"T-1\"}]}" >/dev/null
+FA=$(rt assign_lane_iteration "{\"run_id\":\"$RF\",\"task_id\":\"T-1\"}"); iterfile $(print -r -- "$FA" | jq -r .out_dir) 1 0 f1 nochecks
+rt record_lane_iteration "{\"run_id\":\"$RF\",\"lane_id\":\"L-1\"}" >/dev/null; doattest $RF L-1 T-1 FIXED >/dev/null
+FB1=$(RTJ $T/rf '.lanes[]|select(.id=="L-1")|.branch')
+FM=$(rt assign_wave_merge "{\"run_id\":\"$RF\"}")
+jq -n --arg b $FB1 '{wave:1,base_sha:"b",head_sha:"hf1",merged:[],already:[],conflicts:[{lane:"L-1",branch:$b,files:["src/a.py"]}],errors:[],verification:[],merge_checks:[],local_checks:[],all_checks_passed:true}' > $(print -r -- "$FM" | jq -r .result_path)
+rt record_wave_merge "{\"run_id\":\"$RF\"}" >/dev/null
+GF=$(rt open_wave_gate "{\"run_id\":\"$RF\"}" | jq -r .gate_run_id); gate_cycle $GF 1; rt record_wave_gate "{\"run_id\":\"$RF\"}" >/dev/null
+check "setup: T-1 is done and its conflicting branch became merge-conflict task T-7" 'done merge-conflict' "$(RTJ $T/rf '[(.tasks[]|select(.id=="T-1")|.status),(.tasks[]|select(.id=="T-7")|.source)]|join(" ")')"
+OUT=$(rt route_wave "{\"run_id\":\"$RF\",\"candidates\":[{\"task_id\":\"T-2\"}]}")
+check "a dependent of a done but unmerged task is not ready: no wave opens" '"routed": false' "$OUT"
+check "…its reason says what it waits on" 'not_ready: T-1 is done but its branch has not merged: waits on T-7 (pending)' "$(print -r -- "$OUT" | jq -r '.reasons["T-2"]')"
+check "…the blocked list names the repair task" '[{"task_id":"T-1","status":"done","unmerged":true,"repair_task":"T-7","repair_status":"pending"}]' "$(print -r -- "$OUT" | jq -c '.blocked[0].waits_on')"
+check "…and the note proposes the repair, not the done T-1" 'route_wave with T-7)' "$OUT"
+OUT=$(rt route_wave "{\"run_id\":\"$RF\",\"candidates\":[{\"task_id\":\"T-2\"},{\"task_id\":\"T-7\"}]}")
+check "routed together with its repair, the repair goes alone (both lanes would start from the same head)" '["T-7"]' "$(print -r -- "$OUT" | jq -c .picked)"
+check "…and the dependent still waits on it" 'waits on T-7 (pending)' "$(print -r -- "$OUT" | jq -r '.reasons["T-2"]')"
+FA=$(rt assign_lane_iteration "{\"run_id\":\"$RF\",\"task_id\":\"T-7\"}"); iterfile $(print -r -- "$FA" | jq -r .out_dir) 1 0 f2 nochecks
+rt record_lane_iteration "{\"run_id\":\"$RF\",\"lane_id\":\"L-2\"}" >/dev/null; doattest $RF L-2 T-7 FIXED >/dev/null
+FB2=$(RTJ $T/rf '.lanes[]|select(.id=="L-2")|.branch')
+FM=$(rt assign_wave_merge "{\"run_id\":\"$RF\"}")
+jq -n --arg b1 $FB1 --arg b2 $FB2 '{wave:2,base_sha:"hf1",head_sha:"hf2",merged:[{lane:"L-2",branch:$b2,sha:"mf2"}],already:[{lane:"L-1",branch:$b1}],conflicts:[],errors:[],verification:[],merge_checks:[],local_checks:[],all_checks_passed:true}' > $(print -r -- "$FM" | jq -r .result_path)
+rt record_wave_merge "{\"run_id\":\"$RF\"}" >/dev/null
+rt open_wave_gate "{\"run_id\":\"$RF\"}" >/dev/null; gate_cycle $GF 2; rt record_wave_gate "{\"run_id\":\"$RF\"}" >/dev/null
+check "setup: the repair merged and the original branch is superseded" 'true superseded' "$(RTJ $T/rf '[(.lanes[]|select(.id=="L-2")|.merged|tostring),(.lanes[]|select(.id=="L-1")|.status)]|join(" ")')"
+cp $T/rf/.spec-ralph/tracker.json $T/rf.snap
+OUT=$(rt route_wave "{\"run_id\":\"$RF\",\"candidates\":[{\"task_id\":\"T-2\"}]}")
+check "once the repair has merged, the dependent is picked" '["T-2"]' "$(print -r -- "$OUT" | jq -c .picked)"
+# variants on the wave-2 state (route_wave reads only the tracker): the original branch re-merged ahead of the repair
+# and conflicted again, so its lane is still unmerged and a newer repair is open, yet the done repair's lane carries it
+jq --arg b $FB1 '(.lanes[]|select(.id=="L-1")|.status)="done" | .task_seq=8 | .tasks += [{id:"T-8",title:"Resolve again",plan_step:"1",step_text:"x",depends_on:[],ac_refs:[],local_checks:[],attest_only:true,status:"pending",source:"merge-conflict",conflict_branch:$b,history:[]}]' $T/rf.snap > $T/rf/.spec-ralph/tracker.json
+check "a done repair whose lane merged lands the prerequisite, whatever else is open on its branch" '["T-2"]' "$(rt route_wave "{\"run_id\":\"$RF\",\"candidates\":[{\"task_id\":\"T-2\"}]}" | jq -c .picked)"
+jq --arg b $FB1 '(.lanes[]|select(.id=="L-1")|.status)="done" | (.lanes[]|select(.id=="L-2")|.merged)=false | .task_seq=8 | .tasks += [{id:"T-8",title:"Resolve again",plan_step:"1",step_text:"x",depends_on:[],ac_refs:[],local_checks:[],attest_only:true,status:"pending",source:"merge-conflict",conflict_branch:$b,history:[]}]' $T/rf.snap > $T/rf/.spec-ralph/tracker.json
+check "a done repair that has not merged either does not count: waits on the open one" 'T-1 is done but its branch has not merged: waits on T-8 (pending)' "$(rt route_wave "{\"run_id\":\"$RF\",\"candidates\":[{\"task_id\":\"T-2\"}]}" | jq -r '.reasons["T-2"]')"
+jq '(.lanes[]|select(.id=="L-1")|.status)="done" | (.lanes[]|select(.id=="L-2")|.merged)=false' $T/rf.snap > $T/rf/.spec-ralph/tracker.json
+check "…with no open repair, it names the done one still waiting to merge" 'waits on T-7 (done, its branch has not merged)' "$(rt route_wave "{\"run_id\":\"$RF\",\"candidates\":[{\"task_id\":\"T-2\"}]}" | jq -r '.reasons["T-2"]')"
+# a branch that failed to merge without conflicting (wave-merge errors[]) gets no repair task; it stays out until a merge takes it
+jq '(.lanes[]|select(.id=="L-1")|.status)="done" | (.tasks[]|select(.id=="T-7")|.conflict_branch)="elsewhere"' $T/rf.snap > $T/rf/.spec-ralph/tracker.json
+OUT=$(rt route_wave "{\"run_id\":\"$RF\",\"candidates\":[{\"task_id\":\"T-2\"}]}")
+check "a done task whose branch is out with no repair task still holds its dependent" 'T-1 is done but its branch has not merged: no repair task' "$(print -r -- "$OUT" | jq -r '.reasons["T-2"]')"
+check "…and the note says the next wave merge retries it" 'the next wave merge retries' "$OUT"
+cp $T/rf.snap $T/rf/.spec-ralph/tracker.json
+rt close_impl_run "{\"run_id\":\"$RF\",\"outcome\":\"aborted\"}" >/dev/null
+
 print "== an old-shape tracker (1.9.0: no depends_on, Jev route fields) loads and routes =="
 RO=$(newrun $T/ro oldshape)
 rt route_wave "{\"run_id\":\"$RO\",\"candidates\":[{\"task_id\":\"T-4\"}]}" >/dev/null

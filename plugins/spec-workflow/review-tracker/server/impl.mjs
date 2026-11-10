@@ -370,7 +370,8 @@ export function parsePlan(text, pathEnv, repo) {
     if (missing.length) problems.push(`${r.ac}: delivering step(s) ${missing.join(", ")} not found in Steps`);
     acs.push({ ac: r.ac, steps: refs, check: check ? { cmd: check } : null, local: refs.length === 1 && check !== null });
   }
-  // step-order dependencies: route_wave starts a task only once every task it depends on is done or skipped
+  // step-order dependencies: route_wave starts a task only once every task it depends on has landed (done and
+  // merged into the integration branch, or skipped)
   for (const s of steps) {
     const unknown = (s.depends ?? []).filter((n) => !stepNums.has(n));
     if (unknown.length) problems.push(`step ${s.n}: "Depends on" names step(s) ${unknown.join(", ")}, not found in Steps`);
@@ -1001,11 +1002,53 @@ export function registerImplTools(tools, H) {
   // order, then later tasks oldest first: task ids are minted in that order.
   const REPAIR_SOURCES = new Set(["merge-conflict", "verification"]);
   const taskNum = (t) => Number(String(t.id).replace(/^T-/, "")) || 0;
-  const SETTLED = new Set(["done", "skipped"]);
+
+  // Has a prerequisite's work landed? Every lane starts from the integration head, so a dependent gets a
+  // prerequisite's code only once it has merged there; the status alone says too little (record_lane_attest
+  // marks a task done before the wave merge, and a branch that conflicted stays out while its merge-conflict
+  // task is open). Landed (null): skipped (settled elsewhere); done with no lane (closed by hand); its last
+  // done lane merged, or was superseded because a conflict lane carried it in; or a merge-conflict task for
+  // that lane's branch is done and has itself landed. Otherwise a blocker. For a done task whose branch is
+  // out, repair_task names what to wait on: an open repair first (also one deeper in the chain), else a done
+  // repair still waiting to merge; null when the branch failed to merge without conflicting (wave-merge
+  // errors[]), which every later wave merge retries.
+  function unlanded(s, t, seen = new Set()) {
+    if (t.status === "skipped") return null;
+    if (t.status !== "done") return { task_id: t.id, status: t.status };
+    const lane = s.lanes.filter((l) => l.task_id === t.id && (l.status === "done" || l.status === "superseded")).pop();
+    if (!lane || lane.merged === true || lane.status === "superseded") return null;
+    seen.add(t.id);
+    const repairs = s.tasks.filter((x) => x.source === "merge-conflict" && x.conflict_branch === lane.branch && !seen.has(x.id));
+    const waiting = [];
+    for (const r of repairs) {
+      if (r.status === "skipped") return null;
+      if (r.status !== "done") continue;
+      const b = unlanded(s, r, seen);
+      if (!b) return null;
+      waiting.push(b);
+    }
+    const open = repairs.filter((r) => r.status !== "done").pop();
+    const deeper = waiting.find((b) => b.repair_task && b.repair_status !== "done");
+    const via = open ? [open.id, open.status] : deeper ? [deeper.repair_task, deeper.repair_status] : waiting.length ? [waiting[waiting.length - 1].task_id, "done"] : null;
+    return { task_id: t.id, status: "done", unmerged: true, repair_task: via ? via[0] : null, ...(via ? { repair_status: via[1] } : {}) };
+  }
+  // a blocker the main session can route: an unfinished task, or the open repair of an unmerged one
+  const routable = (b) => (!b.unmerged ? b.task_id : b.repair_task && b.repair_status !== "done" ? b.repair_task : null);
+  const blockerText = (bs) => {
+    const plain = bs.filter((b) => !b.unmerged);
+    const out = bs.filter((b) => b.unmerged).map((b) =>
+      `${b.task_id} is done but its branch has not merged: ${
+        !b.repair_task
+          ? "no repair task (it failed to merge without a conflict: see the wave merge's errors); the next wave merge retries it"
+          : `waits on ${b.repair_task} (${b.repair_status === "done" ? "done, its branch has not merged" : b.repair_status})`
+      }`,
+    );
+    return [...(plain.length ? [`waits on ${plain.map((b) => `${b.task_id} (${b.status})`).join(", ")}`] : []), ...out].join("; ");
+  };
 
   tools.route_wave = {
     description:
-      "Route the next wave by rules (no model call). Candidates are existing task_ids or {new:{title, plan_step?, ac_refs, rationale, depends_on?}} (persisted as proposed tasks first). Order: repair tasks (merge-conflict, verification) first, then by task id (plan order, then oldest first). Per candidate in that order: not_ready while any depends_on task is not done or skipped (the reason names each blocker and its status); deferred_cap once max_lanes are picked; deferred_conflict when it declares a file path (backticked in its step text) that a picked candidate also declares; else picked. If nothing is ready, no wave is opened: routed:false with a blocked list (task, waits_on) — propose the blockers as candidates or resolve them. The previous wave must have its merge and gate recorded. Returns the wave, picked task ids and a reason per candidate.",
+      "Route the next wave by rules (no model call). Candidates are existing task_ids or {new:{title, plan_step?, ac_refs, rationale, depends_on?}} (persisted as proposed tasks first). Order: repair tasks (merge-conflict, verification) first, then by task id (plan order, then oldest first). Per candidate in that order: not_ready while any depends_on task has not landed on the integration branch (lanes start from its head): landed = skipped, or done with no lane, or done with its lane merged, or done with a merge-conflict task for its branch that is itself done and merged. A done task whose branch conflicted or failed to merge still blocks: its waits_on entry is {task_id, status: done, unmerged: true, repair_task, repair_status} (repair_task = the merge-conflict task to finish first; null when the branch failed without a conflict and the next wave merge retries it); other entries are {task_id, status}. The reason names each blocker. deferred_cap once max_lanes are picked; deferred_conflict when it declares a file path (backticked in its step text) that a picked candidate also declares; else picked. If nothing is ready, no wave is opened: routed:false with a blocked list (task_id, waits_on) and a note naming what to route (unfinished blockers, or the repair tasks of unmerged ones). The previous wave must have its merge and gate recorded. Returns the wave, picked task ids and a reason per candidate.",
     schema: {
       type: "object",
       required: ["run_id", "candidates"],
@@ -1030,7 +1073,7 @@ export function registerImplTools(tools, H) {
                       plan_step: { type: "string" },
                       ac_refs: { type: "array", items: { type: "string" } },
                       rationale: { type: "string", description: "the task's step text; backticked file paths in it keep other lanes off those files" },
-                      depends_on: { type: "array", items: { type: "string" }, description: "existing task ids that must be done or skipped before this task can start" },
+                      depends_on: { type: "array", items: { type: "string" }, description: "existing task ids whose work must be on the integration branch (done and merged, or skipped) before this task can start" },
                     },
                   },
                 },
@@ -1105,12 +1148,13 @@ export function registerImplTools(tools, H) {
         // runs created before rules routing have no depends_on: plan order and file overlap decide alone
         const blockers = (r.task.depends_on ?? []).flatMap((id) => {
           const d = s.tasks.find((x) => x.id === id);
-          return d && SETTLED.has(d.status) ? [] : [{ task_id: id, status: d ? d.status : "unknown task" }];
+          const b = d ? unlanded(s, d) : { task_id: id, status: "unknown task" };
+          return b ? [b] : [];
         });
         if (blockers.length) {
           r.outcome = "not_ready";
           r.blockers = blockers;
-          r.reason = `waits on ${blockers.map((b) => `${b.task_id} (${b.status})`).join(", ")}`;
+          r.reason = blockerText(blockers);
           continue;
         }
         if (picked.length >= s.max_lanes) {
@@ -1126,7 +1170,7 @@ export function registerImplTools(tools, H) {
           continue;
         }
         r.outcome = "picked";
-        r.reason = r.task.depends_on?.length ? `ready: ${r.task.depends_on.join(", ")} settled` : REPAIR_SOURCES.has(r.task.source) ? `ready: ${r.task.source} repair goes first` : "ready";
+        r.reason = r.task.depends_on?.length ? `ready: ${r.task.depends_on.join(", ")} landed` :REPAIR_SOURCES.has(r.task.source) ? `ready: ${r.task.source} repair goes first` : "ready";
         picked.push(r);
       }
       const reasons = Object.fromEntries(rows.map((r) => [r.task.id, `${r.outcome}: ${r.reason}`]));
@@ -1134,7 +1178,9 @@ export function registerImplTools(tools, H) {
       // nothing can start: opening a wave would only burn one against wave_cap, so none is opened
       if (!picked.length) {
         const blocked = rows.map((r) => ({ task_id: r.task.id, waits_on: r.blockers ?? [] }));
-        const blockerIds = [...new Set(blocked.flatMap((b) => b.waits_on.map((w) => w.task_id)))];
+        const all = blocked.flatMap((b) => b.waits_on);
+        const blockerIds = [...new Set(all.map(routable).filter(Boolean))];
+        const merging = [...new Set(all.filter((w) => !routable(w)).map((w) => w.task_id))];
         H.pushEvent(s, `route_wave: nothing ready, no wave opened (blocked: ${blocked.map((b) => `${b.task_id} on ${b.waits_on.map((w) => w.task_id).join("+")}`).join(", ")})`);
         H.saveRun(s);
         return {
@@ -1143,7 +1189,11 @@ export function registerImplTools(tools, H) {
           picked: [],
           blocked,
           reasons,
-          note: `no wave opened: every candidate waits on an unfinished dependency. This is NOT an empty wave (do not assign_wave_merge). Propose the blockers as candidates (route_wave with ${blockerIds.join(", ")}) or settle them, then route again.`,
+          note: [
+            "no wave opened: every candidate waits on a dependency whose work is not on the integration branch yet. This is NOT an empty wave (do not assign_wave_merge).",
+            ...(blockerIds.length ? [`Propose the blockers as candidates (route_wave with ${blockerIds.join(", ")}) or settle them, then route again.`] : []),
+            ...(merging.length ? [`${merging.join(", ")}: done, but the branch has not merged and no repair task is open; the next wave merge retries it, so route other ready work (or check the last wave merge's errors).`] : []),
+          ].join(" "),
         };
       }
 
@@ -2119,7 +2169,7 @@ export function registerImplTools(tools, H) {
     if (!w.gate) return ["land carried_findings, run the gate review lanes, gate_status, record_wave_gate"];
     if (w.merge.all_checks_passed && !(w.merge.deferred_merge_checks ?? []).length && w.gate.status === "OPEN" && !w.merge.conflicts.length) return ["close_impl_run outcome=complete"];
     if (s.wave >= s.wave_cap) return ["close_impl_run outcome=wave_cap"];
-    return ["route_wave with returned/merge/verification/gate tasks and the pending plan tasks (and any new proposals); repair tasks go first, a task waits until its depends_on are done or skipped"];
+    return ["route_wave with returned/merge/verification/gate tasks and the pending plan tasks (and any new proposals); repair tasks go first, a task waits until its depends_on have landed (done and merged, or skipped)"];
   }
 
   tools.impl_status = {
