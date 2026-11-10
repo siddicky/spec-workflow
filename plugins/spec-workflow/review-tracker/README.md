@@ -2,23 +2,24 @@
 
 MCP server for `/spec-ralplan` review runs and `/spec-ralph` implementation runs. Standalone: no path under `~/.zcode` or an OMC install is read at runtime.
 
-- **Review tools (24):** lanes, cycles, verdict/consensus gates, fix-ledger, attestations, Jev assist, campaign mode. Unchanged from 1.6.2.
-- **Implementation tools (13, `server/impl.mjs`):** `create_impl_run`, `route_wave`, `assign_lane_iteration`, `record_lane_iteration`, `assign_lane_attest`, `record_lane_attest`, `assign_wave_merge`, `record_wave_merge`, `open_wave_gate`, `record_wave_gate`, `close_impl_run`, `impl_status`, `reset_lane`. Runs are `kind: "implement"`; review tools refuse them and these tools refuse review runs.
-- **Runners (`bin/`):** `lane-iter.mjs` (one execute→check iteration in a lane worktree) and `wave-merge.mjs` (merge done lanes, run Verification and the AC checks). Deterministic Node, no model calls; the tracker only returns their commands.
+- **Review tools:** lanes, cycles, verdict/consensus gates, fix-ledger, attestations, `next_action`, Jev assist (`jev_find_duplicates`, `jev_check_evidence`; optional, TypeSafe), campaign mode. Plan-review gate decisions come from `server/gate-model.mjs` (one event order, one derived view per defect). `create_run` takes `carry_from`, `confirmation_scope`, `artifact_path` and `min_server_version`; `ledger_add` takes `scope`.
+- **Implementation tools (14, `server/impl.mjs`):** `create_impl_run`, `route_wave`, `resolve_task`, `assign_lane_iteration`, `record_lane_iteration`, `assign_lane_attest`, `record_lane_attest`, `assign_wave_merge`, `record_wave_merge`, `open_wave_gate`, `record_wave_gate`, `close_impl_run`, `impl_status`, `reset_lane`. Runs are `kind: "implement"`; review tools refuse them and these tools refuse review runs. `route_wave` routes by rules (plan order, `depends_on`, declared files, `max_lanes`) with no model call. `impl_status.next` names a call the server accepts in every state.
+- **Runners (`bin/`):** `lane-iter.mjs` (one execute→check iteration in a lane worktree; `--phase red`, `--pins`, `--test-runner`, `--red-sha`, `--red-files`, `--test-paths`) and `wave-merge.mjs` (merge done lanes, run Verification and the AC checks). `check-delta.mjs` holds the failure signatures, the baseline-delta judgment and the red-run validity rules both runners share; `server/test-paths.mjs` is the one test-file matcher. Deterministic Node, no model calls; the tracker only returns their commands.
 - **Companions (`companions/<lane>/<version>/scripts/`):** claude, codex, grok, muse. The claude and codex ones gained `--full-access`, claude `--disallowed-tools/--mcp-config/--strict-mcp-config`, codex `-c k=v`, and write `SPEC_RALPH_CHILD_PIDFILE` for supervision.
 - **`hooks/no-push/pre-push`:** injected into executors through `GIT_CONFIG_*`; blocks every push whatever the URL.
 
 ## Requirements
 - Node >= 22 (launcher looks at `REVIEW_TRACKER_NODE`, then `PATH`, then `~/.nvm`, Homebrew).
 - `REVIEW_TRACKER_COMPANION_ROOT` overrides the companion lookup (default: `companions/` here).
-- System One (routing, check strength, test integrity, evidence and duplicate checks) runs on GLM (`server/glm.mjs`, `server/router.mjs`): `glm-5.3-flash` on Z.ai's Anthropic-compatible endpoint, structured output through one forced tool call, checked in code and re-asked once. Key and endpoint come from `~/.chelper/config.yaml` (`npx @z_ai/coding-helper`) or `REVIEW_TRACKER_GLM_{KEY,URL,MODEL}`. `REVIEW_TRACKER_JEV=typesafe` uses TypeSafe's Jev (`TYPESAFE_API_KEY` or `~/.config/typesafe/api_key`) and its calibrated hard-fail policy; `REVIEW_TRACKER_JEV_FAKE=1` is the deterministic fake used by tests.
+- TypeSafe (optional): the test-edit pass at `record_lane_iteration` (a weakened assertion, a disabled test), plus the Jev assist review tools, use TypeSafe's Jev (`TYPESAFE_API_KEY` or `~/.config/typesafe/api_key`; `REVIEW_TRACKER_JEV_FAKE=1` is the deterministic fake used by tests). Flags are annotations, never a failed iteration. Nothing else in the server calls a model, and `create_impl_run` and `route_wave` never do.
+- `min_server_version` (on `create_run`, `create_impl_run`): the skills pass the version they were written for, and the call is refused when the running server is older. A reinstalled plugin needs a new Claude Code session.
 
 ## State
-The run index lives in `${XDG_STATE_HOME:-~/.local/state}/review-tracker/` (`REVIEW_TRACKER_STATE_DIR`). Review runs keep `tracker.json` in the project's `review-run/`; implementation runs keep it, the lane worktrees, prompts, logs, QA artifacts and `report.md` in `<repo>/.spec-ralph/` (added to the repo's local `.git/info/exclude`).
+The run index lives in `${XDG_STATE_HOME:-~/.local/state}/review-tracker/` (`REVIEW_TRACKER_STATE_DIR`). Review runs keep `tracker.json` in the project's `review-run/`; implementation runs keep `tracker.json`, `report.md`, `worktrees/` and `qa/` in `<repo>/.spec-ralph/` and each run's lane, wave and gate output (prompts, logs, QA artifacts) in `<repo>/.spec-ralph/<run8>/` (added to the repo's local `.git/info/exclude`). A run created before the per-run layout keeps `.spec-ralph/lanes|waves|gate`.
 
 ## Develop
-- `zsh test/run-all.sh` — v13/v14/v15/v16, close-run, impl, runners, state dir, launcher.
-- `test/test-impl.sh` drives the tools with hand-written `result.json` files; `test/test-runners.sh` runs the real runners against real git repos with a fake executor.
+- `zsh test/run-all.sh` — v13/v14/v15/v16, close-run, impl, red phase, generated sequences (`test-impl-seq.sh`, `test-gate-model.sh`), runners, Jev integrity, state dir, launcher, companions.
+- `test/test-impl.sh` drives the tools with hand-written `result.json` files; `test/impl-invariants.mjs` is the standalone invariant checker the sequence tests use; `test/test-runners.sh` runs the real runners against real git repos with a fake executor.
 - Never put a `git push`/`gh` invocation in `impl.mjs`, `bin/lane-iter.mjs` or `bin/wave-merge.mjs` (AC-10 grep gate).
 - `server/node_modules` vendors the pinned `@typesafe-ai/sdk` (Jev is lazily loaded).
 
