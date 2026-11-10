@@ -990,7 +990,7 @@ export function registerImplTools(tools, H) {
 
   tools.route_wave = {
     description:
-      "Route the next wave. Candidates are existing task_ids or {new:{title, plan_step?, ac_refs, rationale, covers_findings?}} (persisted as proposed tasks BEFORE scoring; covers_findings makes the proposal a bundle of gate findings and supersedes the open gate-finding tasks it fully covers). One Jev call scores each candidate (ready, done) and each pair (conflict); policy in code: done>=0.8 -> skipped; ready>=0.5 eligible; greedy by ready, dropping any candidate whose conflict>=0.5 with one already picked, up to max_lanes; if nothing is eligible the highest-ready candidate is forced. The previous wave must have its merge and gate recorded. Returns the wave, picked task ids, scores and reasons.",
+      "Route the next wave. Candidates are existing task_ids or {new:{title, plan_step?, ac_refs, rationale, covers_findings?}} (persisted as proposed tasks BEFORE scoring; covers_findings makes the proposal a bundle of gate findings and supersedes the open gate-finding tasks it fully covers; a finding may be named by one proposal only, the call is refused otherwise). One Jev call scores each candidate (ready, done) and each pair (conflict); policy in code: done>=0.8 -> skipped; ready>=0.5 eligible; greedy by ready, dropping any candidate whose conflict>=0.5 with one already picked, up to max_lanes; if nothing is eligible the highest-ready candidate is forced. The previous wave must have its merge and gate recorded. Returns the wave, picked task ids, scores and reasons.",
     schema: {
       type: "object",
       required: ["run_id", "candidates"],
@@ -1060,6 +1060,18 @@ export function registerImplTools(tools, H) {
         const known = new Set(s.acs.map((a) => a.ac));
         for (const r of n.ac_refs) if (!known.has(r)) throw new ToolError(`new.ac_refs: unknown AC "${r}" (known: ${[...known].join(", ")})`);
         return { fresh: n, supersedes: n.covers_findings === undefined ? [] : coversCheck(s, n.covers_findings, i) };
+      });
+      // one finding, one proposal: coversCheck ran against the state before any proposal exists, so two proposals
+      // naming the same finding would both pass it and leave two open tasks for it (and two claims on one task to supersede)
+      const owner = new Map();
+      plan.forEach((p, i) => {
+        for (const id of p.fresh?.covers_findings ?? []) {
+          if (owner.has(id)) {
+            const j = owner.get(id);
+            throw new ToolError(`finding ${id} is covered by two proposals in this call (candidate ${j} "${String(plan[j].fresh.title).slice(0, 60)}" and candidate ${i} "${String(p.fresh.title).slice(0, 60)}"): give it to one proposal`);
+          }
+          owner.set(id, i);
+        }
       });
       // a task a bundle proposal takes over cannot also run as its own candidate
       const both = plan.flatMap((p) => p.supersedes ?? []).filter((t) => seen.has(t.id));

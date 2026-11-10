@@ -940,6 +940,10 @@ NA=$(rt assign_lane_iteration "{\"run_id\":\"$RF\",\"task_id\":\"$NT\"}")
 jq -n '{iter:1,executor_exit:0,committed:false,base_sha:"hf2",head_sha:"hf2",setup:[],checks:[{ac:"F-001",cmd:"test -f docs.md",exit:0,timed_out:false,log:"/dev/null"}],all_passed:true,changed_files:[],check_inputs_modified:[],test_files_changed:{modified:[],deleted:[],added:[]}}' > $(print -r -- "$NA" | jq -r .out_dir)/result.json
 rt record_lane_iteration "{\"run_id\":\"$RF\",\"lane_id\":\"$(print -r -- "$NA" | jq -r .lane_id)\"}" >/dev/null
 FM=$(rt assign_wave_merge "{\"run_id\":\"$RF\"}")
+NTASKS=$(TF '.tasks|length')
+OUT=$(rt route_wave "{\"run_id\":\"$RF\",\"candidates\":[{\"new\":{\"title\":\"one\",\"ac_refs\":[],\"rationale\":\"r\",\"covers_findings\":[\"F-003\"]}},{\"new\":{\"title\":\"two\",\"ac_refs\":[],\"rationale\":\"r\",\"covers_findings\":[\"F-003\"]}}]}")
+check "two proposals naming the same finding are refused, naming the finding and both proposals" 'finding F-003 is covered by two proposals in this call (candidate 0 "one" and candidate 1 "two")' "$OUT"
+check "…and the refused call created and superseded nothing" "$NTASKS returned" "$(TF '.tasks|length') $(TF ".tasks[]|select(.id==\"$BT\")|.status")"
 checknot "a superseded task's local checks do not run at merge before its replacement is done" "\"$BT\"" "$(jq -c '[.checks.local[].task_id]' $(print -r -- "$FM" | jq -r .manifest_file))"
 check "…while the auto-closed task's do" "\"$ST\"" "$(jq -c '[.checks.local[].task_id]' $(print -r -- "$FM" | jq -r .manifest_file))"
 rt close_impl_run "{\"run_id\":\"$RF\",\"outcome\":\"aborted\"}" >/dev/null
