@@ -24,6 +24,7 @@ import { fileURLToPath } from "node:url";
 import { reviewSkeleton, effortError } from "./prompts.mjs";
 import * as integrity from "./jev-integrity.mjs";
 import { globToRe, isTestPath } from "./test-paths.mjs";
+import * as GM from "./gate-model.mjs";
 // The baseline matcher lives with wave-merge; a copy of the server without bin/ (the test harness) keeps the stored
 // signatures instead.
 let failureSignatures = null;
@@ -3695,7 +3696,7 @@ export function registerImplTools(tools, H) {
 
   tools.record_wave_gate = {
     description:
-      "Evaluate the gate run's current cycle and record it on the wave. For a wave open_wave_gate found nothing to review in (gate_scope none) no cycle ran: the result has no_review, and the gate is OPEN when no gate run exists, else the gate run's standing verdict (its last cycle judged this same head; the task bookkeeping below still runs). A finding has at most one owner: the one task that lists it (resolve_task hands a closed task's findings to the task it was closed in favour of; on_base and waived leave them unowned). Every ADOPTED CRITICAL/MAJOR still unresolved and unowned becomes a gate-finding task, one per finding unless `bundles` groups findings into one task (replaced_skipped lists those whose last owner was resolved on_base or waived). One whose owner is open gets no second task (followed_by_task lists each finding its owner took over: {finding_id, skipped_task: the task it came from, by_task: the owner}). An owner that is done and whose finding was attested PARTIAL/NOT-FIXED is reopened as 'returned' with the evidence (a bundle reopens as a whole; an owner that took the finding over gets the finding's text added to its step). A pending/returned gate-finding task whose every finding is ADOPTED and attested FIXED on this cycle's merged head is closed 'done' with resolution landed_by (auto; by_task = a T-n named in the finding's adjudication note, else null) and no lane runs for it; its checks have not run at a merge yet, so when it holds any the run is unverified until the next merge. Returns the gate status (OPEN/HELD), new_tasks, reopened and auto_closed.",
+      "Evaluate the gate run's current cycle and record it on the wave. For a wave open_wave_gate found nothing to review in (gate_scope none) no cycle ran: the result has no_review, and the gate is OPEN when no gate run exists, else the gate run's standing verdict (its last cycle judged this same head; the task bookkeeping below still runs). A finding has at most one owner: the one task that lists it (resolve_task hands a closed task's findings to the task it was closed in favour of; on_base and waived leave them unowned). Every ADOPTED CRITICAL/MAJOR still unresolved and unowned becomes a gate-finding task, one per finding unless `bundles` groups findings into one task (replaced_skipped lists those whose last owner was resolved on_base or waived). One whose owner is open gets no second task (followed_by_task lists each finding its owner took over: {finding_id, skipped_task: the task it came from, by_task: the owner}). An owner that is done and whose finding was attested PARTIAL/NOT-FIXED, or reported again after its fix (the fix did not hold), is reopened as 'returned' with the evidence (a bundle reopens as a whole; an owner that took the finding over gets the finding's text added to its step). A pending/returned gate-finding task whose every finding is ADOPTED and attested FIXED on this cycle's merged head is closed 'done' with resolution landed_by (auto; by_task = a T-n named in the finding's adjudication note, else null) and no lane runs for it; its checks have not run at a merge yet, so when it holds any the run is unverified until the next merge. Returns the gate status (OPEN/HELD), new_tasks, reopened and auto_closed.",
     schema: {
       type: "object",
       required: ["run_id"],
@@ -3860,7 +3861,13 @@ export function registerImplTools(tools, H) {
         follow(id, existing);
         if (existing.status === "done" || reopened.includes(existing.id)) {
           const att = [...f.attestations].reverse().find((a) => !a.superseded && (a.stance === "PARTIAL" || a.stance === "NOT-FIXED") && a.cycle >= (f.cycle_fixed ?? 0));
-          if (!att) continue;
+          // The gate model invalidates a fix when a report arrives after it, with no attestation involved: the defect
+          // view says so (a fix on record, a live report later than it). A done owner of such a finding gets the work
+          // again, or the gate waits for a fix nobody is making. A claim with no fix on record yet (a carried finding
+          // the skill still has to adjudicate and attest) is not this case.
+          const view = GM.defectOf(gs, id);
+          const again = view?.fix && view.rereported?.length ? view.rereported.at(-1) : null;
+          if (!att && !again) continue;
           // an owner that took the finding over was not written for it: its step must name it, or the lane that
           // picks the reopened task up would not know what is still wrong
           const from = existing.inherited_findings?.[id];
@@ -3871,7 +3878,7 @@ export function registerImplTools(tools, H) {
           delete existing.resolution; // an auto-close the gate now contradicts
           delete existing.gate_closed;
           giveFinding(s, id, existing); // it is the owner already; said through the one place that keeps it to one
-          note(existing, wave.n, `${att.stance} per ${att.lane}${taskFindings(existing).length > 1 || from ? ` on ${id}` : ""}: ${att.evidence ?? ""}`);
+          note(existing, wave.n, att ? `${att.stance} per ${att.lane}${taskFindings(existing).length > 1 || from ? ` on ${id}` : ""}: ${att.evidence ?? ""}` : `${id} was reported again${again.lane ? ` by ${again.lane}` : ""} after its fix (cycle ${again.cycle ?? "?"}): the fix did not hold`);
           reopened.push(existing.id);
         }
       }

@@ -155,6 +155,12 @@ OUT=$(rt record_wave_gate "{\"run_id\":\"$RID\"}")
 check "wave 3 gate recorded OPEN, nothing reopened" '"OPEN" []' "$(print -r -- "$OUT" | jq -r '"\(.gate|tojson) \(.reopened|tojson)"')"
 checknot "…and the finding is no longer carried" 'F-001' "$(rt open_wave_gate "{\"run_id\":\"$RID\"}" | jq -c .carried_findings)"
 
+print "== a gate finding reported again after its fix reopens its done owner =="
+rt ledger_add "{\"run_id\":\"$GATE_ID\",\"severity\":\"MAJOR\",\"description\":\"big.py leaks again\",\"lane\":\"muse\",\"repro\":\"grep -c leak src/big.py\",\"duplicate_of\":\"F-001\"}" >/dev/null
+OUT=$(rt record_wave_gate "{\"run_id\":\"$RID\"}")
+check "the re-report holds the gate (the fix did not hold) and reopens its owner, so the gate has work to wait for" "[\"HELD\",[\"$FT\"]]" "$(print -r -- "$OUT" | jq -c '[.gate,.reopened]')"
+check "…the owner is back in routing" 'returned' "$(jq -r --arg t $FT '.tasks[]|select(.id==$t)|.status' $R/.spec-ralph/tracker.json)"
+
 print "== hand-over keeps the stricter of two checks on one command =="
 # the reopened gate-finding task holds the plan's Verification command as a baseline-delta check (delta_of); T-4's
 # acceptance check is the same command and must still exit 0 once T-4 is closed in favour of it
