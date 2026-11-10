@@ -500,6 +500,64 @@ OUT=$(rt gate_status "{\"run_id\":\"$XID\",\"snapshot\":\"$G5\",\"artifact_path\
 check "once a lane is dispatched, a later gated revision leaves the reviewed diff alone" "$G4.md" "$(rt status "{\"run_id\":\"$XID\"}" | jq -r .plan_diff_cmd)"
 check "…and gate_status reports no new diff command" 'null' "$(print -r -- "$OUT" | jq -r .plan_diff_cmd)"
 
+print "== a propose cycle driven only by next_action: the post-proposal snapshot comes before any review =="
+mkdir -p $T/pdrive
+print "# plan\n1. a\n2. b\n3. c\n" > $T/pdrive/plan.md; P1=$(sha $T/pdrive/plan.md)
+QID=$(rt create_run "$(jq -nc --arg h $P1 '{name:"pdrive",lanes:[{lane:"claude",role:"verify"},{lane:"muse",role:"discover"},{lane:"grok",role:"discover"}],base_dir:"/tmp/rt-v19/pdrive",cycle_cap:5,snapshot:$h,artifact_path:"/tmp/rt-v19/pdrive/plan.md"}')" | jq -r .run_id)
+QL() { rt ledger_add "$(jq -nc --arg r $QID --arg d "$1" --arg l "$2" --argjson x "${3:-{\}}" '{run_id:$r,severity:"MAJOR",description:$d,lane:$l,repro:"r"} + $x')" >/dev/null; }
+QL "c1 muse" muse; QL "c1 grok" grok                                   # F-001, F-002
+rt apply_consensus "{\"run_id\":\"$QID\"}" >/dev/null
+print "# plan\n1. a!\n2. b!\n3. c\n" > $T/pdrive/plan.md; P2=$(sha $T/pdrive/plan.md)
+rt gate_status "{\"run_id\":\"$QID\",\"snapshot\":\"$P2\",\"artifact_path\":\"/tmp/rt-v19/pdrive/plan.md\"}" >/dev/null
+for f in F-001 F-002; do rt adjudicate "{\"run_id\":\"$QID\",\"finding_id\":\"$f\",\"disposition\":\"ADOPTED\",\"force\":true,\"cycle_fixed\":1,\"note\":\"fixed\"}" >/dev/null; done
+rt attest "{\"run_id\":\"$QID\",\"lane\":\"claude\",\"attestations\":[{\"finding_id\":\"F-001\",\"stance\":\"FIXED\",\"evidence\":\"e\"},{\"finding_id\":\"F-002\",\"stance\":\"FIXED\",\"evidence\":\"e\"}]}" >/dev/null
+rt next_cycle "{\"run_id\":\"$QID\",\"snapshot\":\"$P2\",\"artifact_path\":\"/tmp/rt-v19/pdrive/plan.md\",\"force\":true}" >/dev/null
+QL "c2 muse" muse '{"scope":"in_diff"}'; QL "c2 grok" grok '{"scope":"in_diff"}'      # F-003, F-004: 2 in-diff >= 2: propose
+rt apply_consensus "{\"run_id\":\"$QID\"}" >/dev/null
+OUT=$(rt next_cycle "{\"run_id\":\"$QID\",\"snapshot\":\"$P2\",\"artifact_path\":\"/tmp/rt-v19/pdrive/plan.md\",\"force\":true}")
+check "cycle 3 runs the propose strategy" '"strategy": "propose"' "$OUT"
+check "…and its steps name the post-proposal gate_status" 'then gate_status with snapshot' "$OUT"
+QN() { rt next_action "{\"run_id\":\"$QID\"}"; }
+# 1. next_action asks for a proposal per open must-fix
+OUT=$(QN)
+checkeq "next_action: propose phase, a proposal for each open must-fix" '["propose",["F-003","F-004"]]' "$(print -r -- "$OUT" | jq -c '[.phase,[.now[]|select(.args.kind=="propose")|.args.finding_ids[]]]')"
+print propose > $T/pdrive/pp.md
+print -r -- "$OUT" | jq -c '.now[] | select(.args.kind=="propose") | .args' | while read -r a; do
+  PT=$(rt assign_task "$(print -r -- "$a" | jq -c '. + {prompt_file:"/tmp/rt-v19/pdrive/pp.md"}')")
+  print "patch" > $(print -r -- "$PT" | jq -r .output_file)
+done
+# 2. record each proposal exactly as next_action's waiting list says
+QN | jq -c '.waiting[].then.args' | while read -r a; do rt record_result "$a" >/dev/null; done
+OUT=$(QN)
+checkeq "proposals in: next_action says apply each, then adjudicate cycle_fixed=3" '[3,3]' "$(print -r -- "$OUT" | jq -c '[.now[].then.args.cycle_fixed]')"
+print "# plan\n1. a!\n2. b! (retry)\n3. c (timeout)\n" > $T/pdrive/plan.md; P3=$(sha $T/pdrive/plan.md)      # the orchestrator applies the proposals
+print -r -- "$OUT" | jq -c '.now[].then.args' | while read -r a; do rt adjudicate "$a" >/dev/null; done
+# 3. every proposal is applied: next_action must ask for the post-proposal snapshot, hash-checked, before attest or review
+OUT=$(QN)
+checkeq "applied: the next step is gate_status with artifact_path (no attest, no review lane yet)" '["gate_status","/tmp/rt-v19/pdrive/plan.md"]' "$(print -r -- "$OUT" | jq -c '[.now[0].tool, .now[0].args.artifact_path]')"
+checkeq "…and it is the only action" '1' "$(print -r -- "$OUT" | jq '.now | length')"
+checkeq "until it is recorded the cycle's diff is the old revision against itself" '2' "$(rt status "{\"run_id\":\"$QID\"}" | jq -r --arg k $P2 '.plan_diff_cmd | [match($k;"g")] | length')"
+OUT2=$(rt assign_task "{\"run_id\":\"$QID\",\"lane\":\"muse\",\"prompt_file\":\"/tmp/rt-v19/pdrive/pp.md\"}")
+check "a review lane cannot be assigned before that snapshot" 'record that revision first' "$OUT2"
+checkeq "…and the lane stays unassigned" 'unassigned' "$(rt get_run "{\"run_id\":\"$QID\"}" | jq -r .lanes.muse.status)"
+check "a snapshot that is not the file's hash is refused" 'hashes to' "$(rt gate_status "{\"run_id\":\"$QID\",\"snapshot\":\"$P2\",\"artifact_path\":\"/tmp/rt-v19/pdrive/plan.md\"}")"
+checkeq "…and does not count as the post-proposal snapshot" 'gate_status' "$(QN | jq -r '.now[0].tool')"
+# 4. record the post-proposal snapshot, with the args next_action gave
+GA=$(print -r -- "$OUT" | jq -c '.now[0].args + {snapshot:"'$P3'"}')
+OUT=$(rt gate_status "$GA")
+check "the recorded snapshot moves the discover diff to old revision -> post-proposal revision" "$T/pdrive/review-run/snapshots/$P2.md" "$(print -r -- "$OUT" | jq -r .plan_diff_cmd)"
+check "…ending at the post-proposal revision" "$T/pdrive/review-run/snapshots/$P3.md" "$(print -r -- "$OUT" | jq -r .plan_diff_cmd)"
+check "…and gate_status returns the refreshed discover skeleton carrying exactly that command" "$(print -r -- "$OUT" | jq -r .plan_diff_cmd)" "$(print -r -- "$OUT" | jq -r .prompt_skeletons.muse)"
+# 5. now the proposals are attested (not before), then the review
+OUT=$(QN)
+checkeq "next: attest the applied proposals by a lane that did not propose them" '["assign_task","attest"]' "$(print -r -- "$OUT" | jq -c '[.now[0].tool,.now[0].args.kind]')"
+AL=$(print -r -- "$OUT" | jq -r '.now[0].args.lane')
+rt attest "$(jq -nc --arg r $QID --arg l "$AL" '{run_id:$r,lane:$l,attestations:[{finding_id:"F-003",stance:"FIXED",evidence:"e"},{finding_id:"F-004",stance:"FIXED",evidence:"e"}]}')" >/dev/null
+OUT=$(QN)
+checkeq "attested: the narrow review is next (verify + one discover)" '["claude","muse"]' "$(print -r -- "$OUT" | jq -c '[.now[]|select(.tool=="assign_task")|.args.lane]')"
+print x > $T/pdrive/muse.md
+check "the discover lane's diff starts at the revision cycle 2 reviewed and ends at the post-proposal revision" "$P3.md" "$(rt assign_task "{\"run_id\":\"$QID\",\"lane\":\"muse\",\"prompt_file\":\"/tmp/rt-v19/pdrive/muse.md\"}" | jq -r .plan_diff_cmd)"
+
 print "== effective scope: one rule for the hold, late findings and convergence, over every composition =="
 mkdir -p $T/p18
 print "# plan\n1. a\n2. b\n3. c\n" > $T/p18/plan.md; K1=$(sha $T/p18/plan.md)

@@ -325,6 +325,7 @@ function migrateState(state) {
   state.ephemeral ??= false;
   state.gate_for ??= String(state.name ?? "").startsWith("spec-ralph-gate-") ? String(state.name).slice("spec-ralph-gate-".length) : null;
   state.gated_snapshots ??= {};
+  state.proposal_gated ??= {};
   state.aux_seq ??= 0;
   // runs created before diff-scoped confirmation cycles keep re-reviewing the whole artifact
   state.confirmation_scope ??= "full";
@@ -989,6 +990,38 @@ function retargetCycleDiff(state) {
   return state.cycle_diffs[cur];
 }
 
+// The propose strategy's applied fixes: ADOPTED must-fixes whose expert-authored proposal landed in the plan this cycle.
+function appliedProposals(state) {
+  return state.findings
+    .filter((f) => !f.merged_into && f.proposal && f.disposition === "ADOPTED" && (f.severity === "CRITICAL" || f.severity === "MAJOR") && f.cycle_fixed === state.cycle)
+    .map((f) => f.id)
+    .sort();
+}
+
+// A propose cycle of a diff run must record the revision the proposals produced (gate_status snapshot + artifact_path,
+// hash-checked) before any review lane is assigned: the narrow review reads that revision, so its diff target has to
+// be it, or the discover lane would diff the old revision against itself and every proposal would sit outside the diff.
+// Needed while proposals are applied and no snapshot has been recorded for exactly that set (a proposal applied after
+// the snapshot needs a new one).
+function proposalGateNeeded(state) {
+  if (state.confirmation_scope !== "diff" || state.cycle < 2 || state.cycle_scope === "variant") return false;
+  if (!cycleDiff(state)) return false; // a cycle that re-reviews the whole plan (no stored copies) has no diff to move
+  if ((state.cycle_strategy?.[String(state.cycle)] ?? "review") !== "propose") return false;
+  const applied = appliedProposals(state);
+  if (!applied.length) return false;
+  const rec = state.proposal_gated?.[String(state.cycle)];
+  return !(rec && JSON.stringify(rec.applied) === JSON.stringify(applied));
+}
+
+// This cycle's prompt skeletons for the lanes still in play (a diff-scoped cycle's discover skeleton carries the diff command).
+function cycleSkeletons(state) {
+  return Object.fromEntries(
+    Object.entries(state.lanes)
+      .filter(([, l]) => !l.replaced_by && !latestCycleResult(l, state.cycle)?.sat_out)
+      .map(([n, l]) => [n, skeletonFor(state, l.role, l.lens, n)]),
+  );
+}
+
 // Prompt skeleton for a lane in the current cycle: a diff-scoped cycle's discover skeleton carries the diff command.
 function skeletonFor(state, role, lens, lane) {
   const stage = state.skeleton_stage ?? "ralplan";
@@ -1380,6 +1413,7 @@ tools.create_run = {
         gate_for: params.gate_for === undefined ? null : requireString(params.gate_for, "gate_for", { max: 100 }),
         snapshots: snapshot !== undefined ? { 1: snapshot } : {},
         gated_snapshots: {},
+        proposal_gated: {},
         ...(stored ? { artifact_path: stored.artifact_path } : {}),
         events: [],
       };
@@ -1671,6 +1705,10 @@ tools.assign_task = {
     if (!TASK_KINDS.includes(kind)) throw new ToolError(`kind must be one of ${TASK_KINDS.join(", ")}`);
     if (kind !== "review") return assignAuxTask(state, params.lane, lane, params, kind);
     if (params.finding_ids !== undefined) throw new ToolError("finding_ids only apply to attest/propose tasks");
+    if (proposalGateNeeded(state))
+      throw new ToolError(
+        `cycle ${state.cycle} runs the propose strategy and ${appliedProposals(state).join(", ")} ${appliedProposals(state).length > 1 ? "are" : "is"} applied in the plan: record that revision first (gate_status snapshot = the plan's sha256 now, artifact_path = the plan file) so the review lanes diff the revision with the proposals in it, then assign review lanes`,
+      );
 
     if (lane.status === "returned") throw new ToolError(`lane ${params.lane} already returned this cycle — re-assignment refused (verdict shopping guard); use next_cycle`);
     if (lane.status === "assigned") {
@@ -2251,6 +2289,9 @@ tools.next_cycle = {
             sat_out: sitOut,
             steps: [
               "for each propose_for finding: assign_task kind=propose to a lane that did not report it; apply the proposal; adjudicate ADOPTED force=true cycle_fixed=<this cycle> note=<proposal applied>",
+              ...(state.confirmation_scope === "diff"
+                ? ["then gate_status with snapshot = the plan's sha256 now and artifact_path = the plan file: the tracker keeps that revision and moves this cycle's plan diff to it (the result carries plan_diff_cmd and refreshed prompt_skeletons; the skeletons below diff the revision BEFORE the proposals). assign_task refuses review lanes until it is recorded"]
+                : []),
               "then a FIXED attestation by a lane other than the proposer (assign_task kind=attest)",
               "then the review lanes still in play (verify with the ledger, the remaining discover lane blind) on the new revision",
             ],
@@ -2260,11 +2301,7 @@ tools.next_cycle = {
       confirmation_scope: state.confirmation_scope,
       ...(cycleDiff(state) ? { plan_diff: { from: cycleDiff(state).from, to: cycleDiff(state).to }, plan_diff_cmd: cycleDiff(state).cmd } : {}),
       // this cycle's skeletons: a diff-scoped cycle's discover skeleton carries the scope section with the diff command filled
-      prompt_skeletons: Object.fromEntries(
-        Object.entries(state.lanes)
-          .filter(([, l]) => !l.replaced_by && !latestCycleResult(l, state.cycle)?.sat_out)
-          .map(([n, l]) => [n, skeletonFor(state, l.role, l.lens, n)]),
-      ),
+      prompt_skeletons: cycleSkeletons(state),
       ledger_text: ledgerText(state),
       warnings,
       note: `write fresh prompts from prompt_skeletons: verify lanes WITH the ledger ({{LEDGER}} = ledger_text), discover lanes BLIND${
@@ -2477,6 +2514,12 @@ tools.gate_status = {
         if (changed) retargeted = retargetCycleDiff(state);
         saveRun(state);
       }
+      // propose cycle of a diff run: the proposals applied so far are in the revision just recorded (next_action asks for
+      // this before any review lane); a hash-checked artifact_path is what makes the recording count
+      if (stored && state.cycle_strategy?.[String(state.cycle)] === "propose") {
+        state.proposal_gated[String(state.cycle)] = { snapshot: params.snapshot, applied: appliedProposals(state), ts: nowIso() };
+        saveRun(state);
+      }
     }
     const g = computeGate(state);
     if (state.status === "open") {
@@ -2506,7 +2549,10 @@ tools.gate_status = {
       g.warnings.push("run is closed — evaluation is informational only, not an execution authorization");
     }
     // the cycle's review lanes are not out yet: they review this revision, so their diff command moved with it
-    if (retargeted) g.plan_diff_cmd = retargeted.cmd;
+    if (retargeted) {
+      g.plan_diff_cmd = retargeted.cmd;
+      g.prompt_skeletons = cycleSkeletons(state); // the discover skeleton carries the new diff command
+    }
     return g;
   },
 };
@@ -2532,6 +2578,7 @@ function nextActions(state) {
 
   // 2. propose strategy: expert-authored fixes, applied and attested BEFORE the narrow review runs on them
   if (strategy === "propose") {
+    const gateNeeded = proposalGateNeeded(state);
     const inFlight = new Set(Object.values(state.lanes).flatMap((l) => l.aux_tasks.flatMap((t) => t.finding_ids)));
     const pending = live.filter((f) => mf(f) && f.disposition === "ADOPTED" && findingConsensus(f).fix_attestation !== "FIXED");
     const attestBy = new Map();
@@ -2541,13 +2588,22 @@ function nextActions(state) {
         if (by) now.push({ tool: "assign_task", args: { run_id: run, lane: by, kind: "propose", finding_ids: [f.id] }, why: `propose strategy: an expert-authored fix for ${f.id} by a lane that did not report it`, needs: "prompt_file: the finding, the artifact, and the ask for a patch" });
       } else if (f.proposal && f.cycle_fixed !== cycle) {
         now.push({ edit: `apply ${f.proposal.lane}'s proposal for ${f.id} (${f.proposal.output_file})`, then: { tool: "adjudicate", args: { run_id: run, finding_id: f.id, disposition: "ADOPTED", force: true, cycle_fixed: cycle, note: "proposal applied" } } });
-      } else if (f.cycle_fixed === cycle) {
+      } else if (f.cycle_fixed === cycle && !gateNeeded) {
         const by = Object.keys(state.lanes).find((n) => n !== f.proposed_by && n !== f.proposal?.lane && !state.lanes[n].replaced_by);
         if (by) attestBy.set(by, [...(attestBy.get(by) ?? []), f.id]);
       }
     }
     for (const [lane, ids] of attestBy) now.push({ tool: "assign_task", args: { run_id: run, lane, kind: "attest", finding_ids: ids }, why: "FIXED attestation of the applied proposals by a lane that did not propose them" });
-    if (pending.length) return { phase: "propose", strategy, now, waiting, gate: null };
+    // Diff run: once every proposal is applied (nothing left to assign, apply or wait for), the revision they produced
+    // is recorded, hash-checked, BEFORE the attestations and the review lanes: the narrow review diffs that revision.
+    if (gateNeeded && !now.length && !waiting.length)
+      now.push({
+        tool: "gate_status",
+        args: { run_id: run, artifact_path: state.artifact_path ?? null },
+        why: `propose strategy: ${appliedProposals(state).join(", ")} applied in the plan — record that revision so the narrow review diffs it (the cycle's plan diff moves to it; without this the discover lane reviews the revision from before the proposals)`,
+        needs: "snapshot = shasum -a 256 of artifact_path now, after the last proposal was applied (hash-checked; refused if it does not match). The result carries plan_diff_cmd and refreshed prompt_skeletons: write the discover lane's prompt from those",
+      });
+    if (pending.length || gateNeeded) return { phase: "propose", strategy, now, waiting, gate: null };
   }
 
   // 3. review lanes this cycle
@@ -2559,7 +2615,7 @@ function nextActions(state) {
         tool: "assign_task",
         args: { run_id: run, lane: n },
         why: `${l.role}${l.lens ? ` (${l.lens})` : ""} review for cycle ${cycle}${cycleDiff(state) && l.role === "discover" ? " (scoped to the plan diff)" : ""}`,
-        needs: `prompt_file written from the lane's prompt_skeleton for this cycle (create_run in cycle 1, next_cycle's prompt_skeletons later, add_lane / failover output), every {{PLACEHOLDER}} filled${
+        needs: `prompt_file written from the lane's prompt_skeleton for this cycle (create_run in cycle 1, next_cycle's prompt_skeletons later, or gate_status's after a propose cycle's proposals moved the diff; add_lane / failover output), every {{PLACEHOLDER}} filled${
           l.role === "verify" ? " ({{LEDGER}} = ledger_text)" : ""
         }${cycleDiff(state) && l.role === "discover" ? "; keep the scope section with the plan diff command" : ""}; then launch the returned command as a background task`,
       });
