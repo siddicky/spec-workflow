@@ -1030,24 +1030,33 @@ function storeSnapshot(baseDir, snapshot, artifactPath) {
 // per-cycle rule here (new this cycle, fixed this cycle, attested after the fix, one attestation per lane per
 // cycle) sees them as earlier work, and an attestation made in this run always counts as after a carried fix.
 // carried_cycles and attestations[].source_cycle keep the source run's own numbers.
+// ONE function rebases every cycle-numbered field of a finding (the reviewers found these one at a time: reopened
+// records stayed in the source numbering and made a resolved carried finding "new" in cycle 1). The fields:
+// cycle_added, cycle_fixed, attestations[].cycle, independent_reports[].cycle, reopens[].cycle, proposal.cycle and
+// adjudication_history[].cycle_fixed. A new cycle-numbered field on a finding goes here too. The source numbers stay
+// as metadata: carried_cycles (cycle_added, cycle_fixed) and source_cycle / source_cycle_fixed on each record.
+function rebaseFindingCycles(f, shift) {
+  const sh = (c) => (Number.isInteger(c) ? c + shift : c);
+  f.carried_cycles = { cycle_added: f.cycle_added ?? null, cycle_fixed: f.cycle_fixed ?? null };
+  f.cycle_added = sh(f.cycle_added);
+  f.cycle_fixed = sh(f.cycle_fixed);
+  for (const rec of [...(f.attestations ?? []), ...(f.independent_reports ?? []), ...(f.reopens ?? []), ...(f.proposal ? [f.proposal] : [])]) {
+    rec.source_cycle = rec.cycle;
+    rec.cycle = sh(rec.cycle);
+  }
+  for (const h of f.adjudication_history ?? []) {
+    h.source_cycle_fixed = h.cycle_fixed ?? null;
+    h.cycle_fixed = sh(h.cycle_fixed);
+  }
+  return f;
+}
+
 function carryFindings(src) {
   const shift = -((src.cycle ?? 1) + 1);
-  const sh = (c) => (Number.isInteger(c) ? c + shift : c);
   return src.findings.map((f0) => {
     const f = structuredClone(f0);
     f.carried_from = src.run_id;
-    f.carried_cycles = { cycle_added: f0.cycle_added ?? null, cycle_fixed: f0.cycle_fixed ?? null };
-    f.cycle_added = sh(f.cycle_added);
-    f.cycle_fixed = sh(f.cycle_fixed);
-    for (const a of f.attestations ?? []) {
-      a.source_cycle = a.cycle;
-      a.cycle = sh(a.cycle);
-    }
-    for (const r of f.independent_reports ?? []) {
-      r.source_cycle = r.cycle;
-      r.cycle = sh(r.cycle);
-    }
-    return f;
+    return rebaseFindingCycles(f, shift);
   });
 }
 

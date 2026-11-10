@@ -317,6 +317,29 @@ check "…the gate holds it again until a new fix lands" 'F-001(adopted, fix not
 check "…status lists it among the open carried findings again" 'true' "$(rt status "{\"run_id\":\"$RRID\"}" | jq -c '.findings.carried.open | index("F-001") != null')"
 check "…its history keeps the earlier fix (a carried cycle) and who reopened it" '{"earlier_fix":true,"reopened_by":"F-007"}' "$(rt get_run "{\"run_id\":\"$RRID\"}" | jq -c '.findings[0].adjudication_history[-1] | {earlier_fix:(.cycle_fixed < 1),reopened_by}')"
 
+print "== carry_from rebases EVERY cycle-numbered field: a finding reopened and re-fixed in the source run is not new in this one =="
+# run A fixes F-001; run B carries it, a re-report reopens it (cycle 1) and it is fixed again; run C carries it from B
+mkdir -p $T/p21a $T/p21b $T/p21c
+AID=$(rt create_run '{"name":"A","lanes":[{"lane":"claude","role":"verify"},{"lane":"muse","role":"discover"},{"lane":"grok","role":"discover"}],"base_dir":"/tmp/rt-v19/p21a","confirmation_scope":"full"}' | jq -r .run_id)
+rt ledger_add "{\"run_id\":\"$AID\",\"severity\":\"MAJOR\",\"description\":\"a defect\",\"lane\":\"muse\",\"repro\":\"r\"}" >/dev/null; rt apply_consensus "{\"run_id\":\"$AID\"}" >/dev/null
+rt adjudicate "{\"run_id\":\"$AID\",\"finding_id\":\"F-001\",\"disposition\":\"ADOPTED\",\"force\":true,\"cycle_fixed\":1,\"note\":\"fixed\"}" >/dev/null
+rt attest "{\"run_id\":\"$AID\",\"lane\":\"claude\",\"attestations\":[{\"finding_id\":\"F-001\",\"stance\":\"FIXED\",\"evidence\":\"e\"}]}" >/dev/null
+rt close_run "{\"run_id\":\"$AID\",\"reason\":\"A\",\"force\":true}" >/dev/null
+BID=$(rt create_run "{\"name\":\"B\",\"lanes\":[{\"lane\":\"claude\",\"role\":\"verify\"},{\"lane\":\"muse\",\"role\":\"discover\"},{\"lane\":\"grok\",\"role\":\"discover\"}],\"base_dir\":\"/tmp/rt-v19/p21b\",\"confirmation_scope\":\"full\",\"carry_from\":\"$AID\"}" | jq -r .run_id)
+check "run B: the re-report of a carried fixed finding reopens it" 'reopened F-001' "$(rt ledger_add "{\"run_id\":\"$BID\",\"severity\":\"MAJOR\",\"description\":\"still there\",\"lane\":\"grok\",\"duplicate_of\":\"F-001\"}")"
+rt adjudicate "{\"run_id\":\"$BID\",\"finding_id\":\"F-001\",\"disposition\":\"ADOPTED\",\"force\":true,\"cycle_fixed\":1,\"note\":\"fixed again\"}" >/dev/null
+rt attest "{\"run_id\":\"$BID\",\"lane\":\"claude\",\"attestations\":[{\"finding_id\":\"F-001\",\"stance\":\"FIXED\",\"evidence\":\"e2\"}]}" >/dev/null
+rt close_run "{\"run_id\":\"$BID\",\"reason\":\"B\",\"force\":true}" >/dev/null
+CID2=$(rt create_run "{\"name\":\"C\",\"lanes\":[{\"lane\":\"claude\",\"role\":\"verify\"},{\"lane\":\"muse\",\"role\":\"discover\"},{\"lane\":\"grok\",\"role\":\"discover\"}],\"base_dir\":\"/tmp/rt-v19/p21c\",\"confirmation_scope\":\"full\",\"carry_from\":\"$BID\"}" | jq -r .run_id)
+F=$(rt get_run "{\"run_id\":\"$CID2\"}" | jq -c '.findings[0]')
+checkeq "every cycle number is re-based below cycle 1 (A's numbers shifted twice)" '{"added":-3,"fixed":-1,"attested":[-3,-1],"reports":[-1],"reopens":[-1],"history":[-3]}' "$(print -r -- "$F" | jq -c '{added:.cycle_added,fixed:.cycle_fixed,attested:[.attestations[].cycle],reports:[.independent_reports[].cycle],reopens:[.reopens[].cycle],history:[.adjudication_history[].cycle_fixed | select(. != null)]}')"
+checkeq "…and the source numbers stay as metadata" '{"carried":{"cycle_added":-1,"cycle_fixed":1},"attested":[-1,1],"reopens":[1],"history":[-1]}' "$(print -r -- "$F" | jq -c '{carried:.carried_cycles,attested:[.attestations[].source_cycle],reopens:[.reopens[].source_cycle],history:[.adjudication_history[].source_cycle_fixed | select(. != null)]}')"
+for l in claude muse grok; do print x > $T/p21c/$l.md; rt assign_task "{\"run_id\":\"$CID2\",\"lane\":\"$l\",\"prompt_file\":\"/tmp/rt-v19/p21c/$l.md\"}" >/dev/null; print "ok\nVERDICT: SHIP" > $T/p21c/review-run/c1/$l-a1.md; rt record_result "{\"run_id\":\"$CID2\",\"lane\":\"$l\"}" >/dev/null; done
+OUT=$(rt gate_status "{\"run_id\":\"$CID2\"}")
+checkeq "the carried, reopened and re-fixed finding is not new in this run's cycle 1" '[]' "$(print -r -- "$OUT" | jq -c .new_must_fix_this_cycle)"
+checkeq "…so it does not hold the gate" 'OPEN' "$(print -r -- "$OUT" | jq -r .gate)"
+checkeq "…and it is not counted in the convergence entry" '0' "$(rt next_cycle "{\"run_id\":\"$CID2\",\"force\":true}" | jq -r '.convergence[0].new_must_fix_findings')"
+
 print "== confirmation_scope=diff: snapshots the tracker can diff =="
 mkdir -p $T/p14
 print "# plan\n## Steps\n1. add the table\n2. backfill rows\n3. switch reads\n" > $T/p14/plan.md
