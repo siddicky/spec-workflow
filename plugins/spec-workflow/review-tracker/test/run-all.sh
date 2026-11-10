@@ -60,8 +60,10 @@ SHARDS=(
   "launcher|launcher.sh|all|"
   "jev-integrity|test-jev-integrity.sh|all|"
   "state-dir|state-dir.sh|all|"
+  "runner-selftest|run-all-selftest.sh|all|"
 )
 
+[[ -n ${RT_SHARDS:-} ]] && SHARDS=(${(f)RT_SHARDS})   # the runner's own self-test supplies its shards
 print -r -- "run-all: ${#SHARDS} shards, RT_JOBS=$JOBS, logs in $LOGS"
 t0=$EPOCHREALTIME
 typeset -a todo
@@ -69,17 +71,27 @@ for sh in $SHARDS; do
   name=${sh%%|*}
   [[ -z ${RT_ONLY:-} || $name == *${RT_ONLY}* ]] && todo+=("$sh")
 done
+export RT_RUN_ID=$$.$EPOCHREALTIME
+for sh in $todo; do rm -f $LOGS/${sh%%|*}.{log,rc,sec,run}; done   # only results written by this invocation count
 print -rl -- $todo | xargs -P $JOBS -I{} zsh -c '
   IFS="|" read -r name file secs args <<< "$1"
   zsh '"${(q)TD}"'/rt-shard.zsh '"${(q)LOGS}"' $name $file $secs ${=args}
 ' _ {} > /dev/null 2>&1
+dispatch=$?
 rc=0
+(( dispatch >= 124 )) && { rc=1; print -r -- "run-all: the dispatcher failed (xargs status $dispatch)"; }   # 123 only says some shard failed; each is judged below
 for sh in $todo; do
   name=${sh%%|*}
   r=$(cat $LOGS/$name.rc 2>/dev/null || print 99)
-  last=$(grep -a 'passed,' $LOGS/$name.log 2>/dev/null | tail -1)
-  printf '%-14s %-4s %5ss  %s\n' $name $( (( r == 0 )) && print ok || print FAIL ) "$(cat $LOGS/$name.sec 2>/dev/null || print '?')" "${last:-no result line}"
-  if (( r != 0 )); then rc=1; grep -a -v '^PASS' $LOGS/$name.log | tail -15 | sed "s/^/    [$name] /"; fi
+  last=$(grep -aE '[0-9]+ passed, [0-9]+ failed' $LOGS/$name.log 2>/dev/null | tail -1)
+  # a shard passes only if it exited 0, ran in THIS invocation, and printed "N passed, 0 failed" with N > 0
+  why=""
+  if [[ "$(cat $LOGS/$name.run 2>/dev/null)" != "$RT_RUN_ID" ]]; then why="no result from this run"
+  elif (( r != 0 )); then why="exit $r"
+  elif [[ $last =~ '([0-9]+) passed, ([0-9]+) failed' ]]; then (( match[1] > 0 && match[2] == 0 )) || why="summary: $last"
+  else why="no summary line"; fi
+  printf '%-14s %-4s %5ss  %s\n' $name $([[ -z $why ]] && print ok || print FAIL) "$(cat $LOGS/$name.sec 2>/dev/null || print '?')" "${last:-$why}"
+  if [[ -n $why ]]; then rc=1; print -r -- "    [$name] $why"; grep -a -v '^PASS' $LOGS/$name.log 2>/dev/null | tail -15 | sed "s/^/    [$name] /"; fi
 done
 printf 'wall %.0f s\n' $((EPOCHREALTIME - t0))
 exit $rc

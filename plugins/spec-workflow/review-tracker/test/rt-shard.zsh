@@ -9,7 +9,9 @@
 # root) and its own persistent server (rt-persist.zsh). The shard's output goes to <log dir>/<name>.log, its exit code to
 # <log dir>/<name>.rc and its wall seconds to <log dir>/<name>.sec.
 set -u
+set -o pipefail
 LOGDIR=$1 NAME=$2 FILE=$3 SECS=$4; shift 4
+rm -f $LOGDIR/$NAME.{log,rc,sec,run}   # nothing from an earlier run can be read as this one's
 export RT_TD=${0:A:h}
 unset REVIEW_TRACKER_STATE_DIR
 export REVIEW_TRACKER_COMPANION_ROOT=$RT_TD/../companions   # the isolated server copies sit outside the plugin, so point them at the vendored companions
@@ -35,9 +37,17 @@ awk -v secs="$SECS" '
   -e "s#\\\$\\(cd /tmp && pwd -P\\)/rt-([A-Za-z0-9_-]+)#$ROOT/\\1#g" \
   -e "s#/tmp/rt-([A-Za-z0-9_-]+)#$ROOT/\\1#g" \
   -e "s#rt-(runners)#$U/\\1#g" > $ROOT/test.zsh
+# the generation pipeline must have worked and produced a script: an unreadable file must not run as an empty one
+gen=$?
+if (( gen != 0 )) || [[ ! -s $ROOT/test.zsh ]]; then
+  print -r -- "rt-shard: could not generate a script from $FILE (status $gen)" > $LOGDIR/$NAME.log
+  print 2 > $LOGDIR/$NAME.rc; print 0 > $LOGDIR/$NAME.sec; print -r -- "${RT_RUN_ID:-}" > $LOGDIR/$NAME.run
+  rm -rf $ROOT; exit 2
+fi
 env RT_ROOT=$ROOT perl -MPOSIX -e 'POSIX::setsid(); exec @ARGV' zsh $ROOT/test.zsh "$@" > $LOGDIR/$NAME.log 2>&1
 rc=$?
 print $rc > $LOGDIR/$NAME.rc
 printf '%.0f\n' $((EPOCHREALTIME - t0)) > $LOGDIR/$NAME.sec
+print -r -- "${RT_RUN_ID:-}" > $LOGDIR/$NAME.run
 [[ -n ${RT_KEEP:-} && $rc -ne 0 ]] || rm -rf $ROOT
 exit $rc
