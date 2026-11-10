@@ -562,6 +562,7 @@ iterfile $OD4 1 0 "n1"; rt record_lane_iteration "{\"run_id\":\"$RID\",\"lane_id
 M=$(rt assign_wave_merge "{\"run_id\":\"$RID\"}")
 BR5=$(TJ '.lanes[]|select(.id=="L-5")|.branch')
 check "the conflict lane's branch is in the manifest; the held-back original is not until resolved" "$BR5" "$(jq -c '.lanes' $R/.spec-ralph/waves/w2/merge-manifest.json)"
+check "…and it merges before the original it repairs" '["L-4","L-5","L-3"]' "$(jq -c '[.lanes[].id]' $R/.spec-ralph/waves/w2/merge-manifest.json)"
 jq -n --arg b3 $BR3 --arg b5 $BR5 '{wave:2,base_sha:"head1",head_sha:"head2",merged:[{lane:"L-5",branch:$b5,sha:"mm"}],already:[{lane:"L-3",branch:$b3}],conflicts:[],errors:[],verification:[],merge_checks:[{ac:"AC-3",cmd:"test -f cli.py",exit:0,timed_out:false,log:"/dev/null"}],local_checks:[],all_checks_passed:true}' > $(print -r -- "$M" | jq -r .result_path)
 OUT=$(rt record_wave_merge "{\"run_id\":\"$RID\"}")
 check "after the conflict lane merges, the original branch (already contained) is superseded, never merged again" "superseded" "$(TJ '.lanes[]|select(.id=="L-3")|.status')"
@@ -911,6 +912,65 @@ OUT=$(rt route_wave "{\"run_id\":\"$RM\",\"candidates\":[{\"task_id\":\"T-2\"}]}
 check "the dependent is released and picked" '["T-2"]' "$(print -r -- "$OUT" | jq -c .picked)"
 check "…its reason says T-1 landed" 'ready: T-1 landed' "$(print -r -- "$OUT" | jq -r '.reasons["T-2"]')"
 check "report: the merge-only waves are marked" '| 2 | (merge-only) |' "$(rt close_impl_run "{\"run_id\":\"$RM\",\"outcome\":\"aborted\"}" >/dev/null; cat $T/rm/.spec-ralph/report.md)"
+
+print "== an AC check waits while a done task delivering it has not landed; a repair lane merges before its original =="
+# toy plan: AC-1 is T-1's local check, AC-3 (steps 3, 5) a merge check. Wave 1: T-5 merges, T-3 conflicts, T-1 fails to merge
+RN=$(newrun $T/rn waitland)
+TN() { jq -r "$1" $T/rn/.spec-ralph/tracker.json; }
+rt route_wave "{\"run_id\":\"$RN\",\"candidates\":[{\"task_id\":\"T-1\"},{\"task_id\":\"T-3\"},{\"task_id\":\"T-5\"}]}" >/dev/null
+for t in T-1 T-3 T-5; do
+  NA=$(rt assign_lane_iteration "{\"run_id\":\"$RN\",\"task_id\":\"$t\"}"); iterfile $(print -r -- "$NA" | jq -r .out_dir) 1 0 n$t nochecks
+  rt record_lane_iteration "{\"run_id\":\"$RN\",\"lane_id\":\"$(print -r -- "$NA" | jq -r .lane_id)\"}" >/dev/null; doattest $RN $(print -r -- "$NA" | jq -r .lane_id) $t FIXED >/dev/null
+done
+NB1=$(TN '.lanes[]|select(.id=="L-1")|.branch'); NB2=$(TN '.lanes[]|select(.id=="L-2")|.branch'); NB3=$(TN '.lanes[]|select(.id=="L-3")|.branch')
+NM=$(rt assign_wave_merge "{\"run_id\":\"$RN\"}")
+check "setup: wave 1 runs AC-3's merge check (both delivering tasks done, nothing held)" 'test -f cli.py' "$(jq -c '.checks.merge' $T/rn/.spec-ralph/waves/w1/merge-manifest.json)"
+jq -n --arg b1 $NB1 --arg b2 $NB2 --arg b3 $NB3 '{wave:1,base_sha:"b",head_sha:"hn1",merged:[{lane:"L-3",branch:$b3,sha:"mn3"}],already:[],conflicts:[{lane:"L-2",branch:$b2,files:["cli.py"]}],errors:[{lane:"L-1",branch:$b1,error:"branch does not exist"}],verification:[],merge_checks:[{ac:"AC-3",cmd:"test -f cli.py",exit:1,timed_out:false,log:"/dev/null"}],local_checks:[{task_id:"T-1",ac:"AC-1",cmd:"test -f add.py",exit:1,timed_out:false,log:"/dev/null"},{task_id:"T-5",ac:"AC-4",cmd:"test -f wire.py",exit:0,timed_out:false,log:"/dev/null"}],all_checks_passed:false}' > $(print -r -- "$NM" | jq -r .result_path)
+OUT=$(rt record_wave_merge "{\"run_id\":\"$RN\"}")
+check "checks that failed because their done task's branch did not land make no fix task: only the conflict task" '["T-6"]' "$(print -r -- "$OUT" | jq -c .new_tasks)"
+check "…no verification task exists" '0' "$(TN '[.tasks[]|select(.source=="verification")]|length')"
+check "…they are deferred, naming the unmerged task (merge check and local check)" '[{"ac":"AC-3","waiting_on":["T-3"]},{"ac":"AC-1","waiting_on":["T-1"]}]' "$(print -r -- "$OUT" | jq -c '[.deferred_merge_checks[]|select(.ac=="AC-3" or .ac=="AC-1")|{ac,waiting_on}]')"
+check "…and stored on the wave, so complete stays refused" 'AC-1' "$(TN '.waves[0].merge.deferred_merge_checks|map(.ac)|join(",")')"
+GN=$(rt open_wave_gate "{\"run_id\":\"$RN\"}" | jq -r .gate_run_id); gate_cycle $GN 1; rt record_wave_gate "{\"run_id\":\"$RN\"}" >/dev/null
+rt route_wave "{\"run_id\":\"$RN\",\"candidates\":[{\"task_id\":\"T-2\"}]}" >/dev/null
+NA=$(rt assign_lane_iteration "{\"run_id\":\"$RN\",\"task_id\":\"T-2\"}"); iterfile $(print -r -- "$NA" | jq -r .out_dir) 1 0 n2 nochecks
+rt record_lane_iteration "{\"run_id\":\"$RN\",\"lane_id\":\"L-4\"}" >/dev/null; doattest $RN L-4 T-2 FIXED >/dev/null
+NM=$(rt assign_wave_merge "{\"run_id\":\"$RN\"}")
+check "while T-3's branch is held back (T-6 open), AC-3's merge check is deferred, naming T-3" '{"ac":"AC-3","cmd":"test -f cli.py","waiting_on":["T-3"]}' "$(print -r -- "$NM" | jq -c '.deferred_merge_checks[]|select(.ac=="AC-3")')"
+checknot "…and is not run" 'test -f cli.py' "$(jq -c '.checks.merge' $T/rn/.spec-ralph/waves/w2/merge-manifest.json)"
+check "…a normal wave's merge also retries the branch that failed (L-1), not the held one" '["L-1","L-4"]' "$(jq -c '[.lanes[].id]' $T/rn/.spec-ralph/waves/w2/merge-manifest.json)"
+NB4=$(TN '.lanes[]|select(.id=="L-4")|.branch')
+jq -n --arg b1 $NB1 --arg b4 $NB4 '{wave:2,base_sha:"hn1",head_sha:"hn2",merged:[{lane:"L-1",branch:$b1,sha:"mn1"},{lane:"L-4",branch:$b4,sha:"mn4"}],already:[],conflicts:[],errors:[],verification:[],merge_checks:[],local_checks:[{task_id:"T-1",ac:"AC-1",cmd:"test -f add.py",exit:0,timed_out:false,log:"/dev/null"}],all_checks_passed:true}' > $(print -r -- "$NM" | jq -r .result_path)
+rt record_wave_merge "{\"run_id\":\"$RN\"}" >/dev/null
+rt open_wave_gate "{\"run_id\":\"$RN\"}" >/dev/null; gate_cycle $GN 2; rt record_wave_gate "{\"run_id\":\"$RN\"}" >/dev/null
+rt route_wave "{\"run_id\":\"$RN\",\"candidates\":[{\"task_id\":\"T-6\"}]}" >/dev/null
+NA=$(rt assign_lane_iteration "{\"run_id\":\"$RN\",\"task_id\":\"T-6\"}"); iterfile $(print -r -- "$NA" | jq -r .out_dir) 1 0 n6 nochecks
+rt record_lane_iteration "{\"run_id\":\"$RN\",\"lane_id\":\"L-5\"}" >/dev/null; doattest $RN L-5 T-6 FIXED >/dev/null
+NM=$(rt assign_wave_merge "{\"run_id\":\"$RN\"}")
+check "once its repair is done, the repair lane merges before the original branch" '["L-5","L-2"]' "$(jq -c '[.lanes[].id]' $T/rn/.spec-ralph/waves/w3/merge-manifest.json)"
+check "…and AC-3's merge check runs again" 'test -f cli.py' "$(jq -c '.checks.merge' $T/rn/.spec-ralph/waves/w3/merge-manifest.json)"
+NB5=$(TN '.lanes[]|select(.id=="L-5")|.branch'); NRP=$(print -r -- "$NM" | jq -r .result_path)
+cp $T/rn/.spec-ralph/tracker.json $T/rn.snap
+w3res() { # w3res <merged json> <already json> <conflicts json> <errors json>
+  jq -n --argjson m "$1" --argjson a "$2" --argjson c "$3" --argjson e "$4" '{wave:3,base_sha:"hn2",head_sha:"hn3",merged:$m,already:$a,conflicts:$c,errors:$e,verification:[],merge_checks:[{ac:"AC-3",cmd:"test -f cli.py",exit:(if ($m|length)>0 then 0 else 1 end),timed_out:false,log:"/dev/null"}],local_checks:[],all_checks_passed:(($m|length)>0)}' > $NRP
+}
+w3res "[{\"lane\":\"L-5\",\"branch\":\"$NB5\",\"sha\":\"mn5\"}]" "[{\"lane\":\"L-2\",\"branch\":\"$NB2\"}]" '[]' '[]'
+OUT=$(rt record_wave_merge "{\"run_id\":\"$RN\"}")
+check "the repair merged first: the original is already contained and superseded, with no second repair task" 'superseded []' "$(TN '.lanes[]|select(.id=="L-2")|.status') $(print -r -- "$OUT" | jq -c .new_tasks)"
+cp $T/rn.snap $T/rn/.spec-ralph/tracker.json
+w3res '[]' '[]' "[{\"lane\":\"L-2\",\"branch\":\"$NB2\",\"files\":[\"cli.py\"]}]" "[{\"lane\":\"L-5\",\"branch\":\"$NB5\",\"error\":\"branch does not exist\"}]"
+OUT=$(rt record_wave_merge "{\"run_id\":\"$RN\"}")
+check "a repair that failed to merge leaves the original conflicting again, but no second repair task is made" '[]' "$(print -r -- "$OUT" | jq -c .new_tasks)"
+check "…and AC-3's failing check waits on T-3 instead of becoming a fix task" '["T-3"]' "$(print -r -- "$OUT" | jq -c '.deferred_merge_checks[]|select(.ac=="AC-3")|.waiting_on')"
+cp $T/rn.snap $T/rn/.spec-ralph/tracker.json
+w3res '[]' '[]' "[{\"lane\":\"L-5\",\"branch\":\"$NB5\",\"files\":[\"cli.py\"]},{\"lane\":\"L-2\",\"branch\":\"$NB2\",\"files\":[\"cli.py\"]}]" '[]'
+OUT=$(rt record_wave_merge "{\"run_id\":\"$RN\"}")
+check "a repair that conflicted in turn gets its own repair task; the original gets none" "$NB5" "$(TN '[.tasks[]|select(.source=="merge-conflict")|.conflict_branch]|join(" ")') $(print -r -- "$OUT" | jq -r '.new_tasks|length')"
+check "…exactly one new task" '1' "$(print -r -- "$OUT" | jq -r '.new_tasks|length')"
+rt open_wave_gate "{\"run_id\":\"$RN\"}" >/dev/null; gate_cycle $GN 3; rt record_wave_gate "{\"run_id\":\"$RN\"}" >/dev/null
+check "…the original is held back behind that chain: nothing is offered for a merge-only retry" 'no done branch is waiting to merge' "$(rt route_wave "{\"run_id\":\"$RN\",\"candidates\":[]}")"
+checknot "…nor named by impl_status" '"candidates":[]' "$(rt impl_status "{\"run_id\":\"$RN\"}" | jq -c .next)"
+rt close_impl_run "{\"run_id\":\"$RN\",\"outcome\":\"aborted\"}" >/dev/null
 
 print "== an old-shape tracker (1.9.0: no depends_on, Jev route fields) loads and routes =="
 RO=$(newrun $T/ro oldshape)

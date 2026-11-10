@@ -44,8 +44,10 @@ const LANE_TERMINAL = new Set(["done", "returned", "superseded"]);
 const OPEN_TASK = new Set(["pending", "returned", "active"]);
 
 // Merge checks to run now, and those deferred because their AC has not landed. An AC has landed
-// when every plan or routed task delivering it is done or skipped and none of those tasks waits on
-// a held (conflicting) branch. An AC no task delivers is always checked.
+// when every plan or routed task delivering it is done or skipped and none of those tasks' branches is
+// held back from this merge (a merge-conflict task for it is still open): its code is then not on the
+// merged head, and the failing check would become a "Fix failing check" task an executor could satisfy
+// out of order. An AC no task delivers is always checked.
 export function splitMergeChecks(s, held = new Set()) {
   const run = [];
   const deferred = [];
@@ -55,11 +57,48 @@ export function splitMergeChecks(s, held = new Set()) {
       continue;
     }
     const delivering = s.tasks.filter((t) => (t.source === "plan" || t.source === "proposed") && (t.ac_refs ?? []).includes(c.ac));
-    const open = delivering.filter((t) => !(t.status === "done" || t.status === "skipped") || (t.conflict_branch && held.has(t.conflict_branch)));
+    const open = delivering.filter((t) => !(t.status === "done" || t.status === "skipped") || heldBack(s, t, held));
     if (open.length) deferred.push({ ac: c.ac, cmd: c.cmd, waiting_on: open.map((t) => t.id) });
     else run.push(c);
   }
   return { run, deferred };
+}
+// a done task whose last done lane has not merged and whose branch the wave merge holds back
+const lastDoneLane = (s, t) => s.lanes.filter((l) => l.task_id === t.id && l.status === "done").pop();
+function heldBack(s, t, held) {
+  if (t.status !== "done") return false;
+  const lane = lastDoneLane(s, t);
+  return Boolean(lane && lane.merged !== true && held.has(lane.branch));
+}
+
+// Has a prerequisite's work landed? Every lane starts from the integration head, so a dependent gets a
+// prerequisite's code only once it has merged there; the status alone says too little (record_lane_attest
+// marks a task done before the wave merge, and a branch that conflicted stays out while its merge-conflict
+// task is open). Landed (null): skipped (settled elsewhere); done with no lane (closed by hand); its last
+// done lane merged, or was superseded because a conflict lane carried it in; or a merge-conflict task for
+// that lane's branch is done and has itself landed. Otherwise a blocker. For a done task whose branch is
+// out, repair_task names what to wait on: an open repair first (also one deeper in the chain), else a done
+// repair still waiting to merge; null when the branch failed to merge without conflicting (wave-merge
+// errors[]), which every later wave merge retries.
+function unlanded(s, t, seen = new Set()) {
+  if (t.status === "skipped") return null;
+  if (t.status !== "done") return { task_id: t.id, status: t.status };
+  const lane = s.lanes.filter((l) => l.task_id === t.id && (l.status === "done" || l.status === "superseded")).pop();
+  if (!lane || lane.merged === true || lane.status === "superseded") return null;
+  seen.add(t.id);
+  const repairs = s.tasks.filter((x) => x.source === "merge-conflict" && x.conflict_branch === lane.branch && !seen.has(x.id));
+  const waiting = [];
+  for (const r of repairs) {
+    if (r.status === "skipped") return null;
+    if (r.status !== "done") continue;
+    const b = unlanded(s, r, seen);
+    if (!b) return null;
+    waiting.push(b);
+  }
+  const open = repairs.filter((r) => r.status !== "done").pop();
+  const deeper = waiting.find((b) => b.repair_task && b.repair_status !== "done");
+  const via = open ? [open.id, open.status] : deeper ? [deeper.repair_task, deeper.repair_status] : waiting.length ? [waiting[waiting.length - 1].task_id, "done"] : null;
+  return { task_id: t.id, status: "done", unmerged: true, repair_task: via ? via[0] : null, ...(via ? { repair_status: via[1] } : {}) };
 }
 // Gate scaled to the diff: small or test/doc-only waves get the verify lane alone (toy run: 13 gate
 // findings over 4 waves, none must-fix, 62% invalid).
@@ -1003,35 +1042,6 @@ export function registerImplTools(tools, H) {
   const REPAIR_SOURCES = new Set(["merge-conflict", "verification"]);
   const taskNum = (t) => Number(String(t.id).replace(/^T-/, "")) || 0;
 
-  // Has a prerequisite's work landed? Every lane starts from the integration head, so a dependent gets a
-  // prerequisite's code only once it has merged there; the status alone says too little (record_lane_attest
-  // marks a task done before the wave merge, and a branch that conflicted stays out while its merge-conflict
-  // task is open). Landed (null): skipped (settled elsewhere); done with no lane (closed by hand); its last
-  // done lane merged, or was superseded because a conflict lane carried it in; or a merge-conflict task for
-  // that lane's branch is done and has itself landed. Otherwise a blocker. For a done task whose branch is
-  // out, repair_task names what to wait on: an open repair first (also one deeper in the chain), else a done
-  // repair still waiting to merge; null when the branch failed to merge without conflicting (wave-merge
-  // errors[]), which every later wave merge retries.
-  function unlanded(s, t, seen = new Set()) {
-    if (t.status === "skipped") return null;
-    if (t.status !== "done") return { task_id: t.id, status: t.status };
-    const lane = s.lanes.filter((l) => l.task_id === t.id && (l.status === "done" || l.status === "superseded")).pop();
-    if (!lane || lane.merged === true || lane.status === "superseded") return null;
-    seen.add(t.id);
-    const repairs = s.tasks.filter((x) => x.source === "merge-conflict" && x.conflict_branch === lane.branch && !seen.has(x.id));
-    const waiting = [];
-    for (const r of repairs) {
-      if (r.status === "skipped") return null;
-      if (r.status !== "done") continue;
-      const b = unlanded(s, r, seen);
-      if (!b) return null;
-      waiting.push(b);
-    }
-    const open = repairs.filter((r) => r.status !== "done").pop();
-    const deeper = waiting.find((b) => b.repair_task && b.repair_status !== "done");
-    const via = open ? [open.id, open.status] : deeper ? [deeper.repair_task, deeper.repair_status] : waiting.length ? [waiting[waiting.length - 1].task_id, "done"] : null;
-    return { task_id: t.id, status: "done", unmerged: true, repair_task: via ? via[0] : null, ...(via ? { repair_status: via[1] } : {}) };
-  }
   // a blocker the main session can route: an unfinished task, or the open repair of an unmerged one
   const routable = (b) => (!b.unmerged ? b.task_id : b.repair_task && b.repair_status !== "done" ? b.repair_task : null);
   const blockerText = (s, bs) => {
@@ -1047,8 +1057,31 @@ export function registerImplTools(tools, H) {
   };
 
   // Branches the wave merge holds back: a merge-conflict task for the branch is still open (its repair lane
-  // carries the branch in).
-  const heldBranches = (s) => new Set(s.tasks.filter((t) => t.conflict_branch && t.status !== "done").map((t) => t.conflict_branch));
+  // carries the branch in), or the done repair's own branch is held back (its repair conflicted in turn): the
+  // original would only conflict again.
+  const heldBranches = (s) => {
+    const held = new Set(s.tasks.filter((t) => t.conflict_branch && t.status !== "done").map((t) => t.conflict_branch));
+    for (let grew = true; grew; ) {
+      grew = false;
+      for (const r of s.tasks) {
+        if (r.source !== "merge-conflict" || r.status !== "done" || held.has(r.conflict_branch)) continue;
+        const lane = lastDoneLane(s, r);
+        if (lane && lane.merged !== true && held.has(lane.branch)) {
+          held.add(r.conflict_branch);
+          grew = true;
+        }
+      }
+    }
+    return held;
+  };
+  // Merge order: a repair lane goes before the branch it repairs. The repair merged the original in, so once it
+  // lands the original is an ancestor of the head and is recorded as already contained (superseded), instead of
+  // being merged first, conflicting again and getting a second merge-conflict task.
+  function mergeOrder(s, lanes) {
+    const repairs = (l) => lanes.filter((x) => s.tasks.some((t) => t.id === x.task_id && t.source === "merge-conflict" && t.conflict_branch === l.branch));
+    const rank = (l, seen = new Set()) => (seen.has(l.id) ? 0 : Math.max(0, ...repairs(l).map((x) => 1 + rank(x, new Set([...seen, l.id])))));
+    return lanes.map((l, i) => ({ l, i, r: rank(l) })).sort((a, b) => a.r - b.r || a.i - b.i).map((x) => x.l);
+  }
   // Done lane branches the next wave merge takes: not merged and not held back. Once a merge is recorded, what is
   // left here failed to merge without a conflict (wave-merge errors[], e.g. a missing branch); every later wave
   // merge retries it, and a merge-only wave (route_wave with candidates []) exists so a retry can always be opened.
@@ -1792,7 +1825,7 @@ export function registerImplTools(tools, H) {
 
   tools.assign_wave_merge = {
     description:
-      "Build the wave-merge command: every done, unmerged, non-superseded lane branch is merged --no-ff into the integration branch in the _merge worktree (a branch with an unresolved conflict task is held back; a branch that failed to merge earlier is retried, which is all a merge-only wave does), then Verification, every merge check and the local checks of done tasks run on the merged head. Refuses while any wave lane is not terminal (done/returned/superseded).",
+      "Build the wave-merge command: every done, unmerged, non-superseded lane branch is merged --no-ff into the integration branch in the _merge worktree (a branch with an unresolved conflict task, or whose done repair is itself held back, is held back; a repair lane is merged before the branch it repairs, which then lands as already contained; a branch that failed to merge earlier is retried, which is all a merge-only wave does), then Verification, every merge check and the local checks of done tasks run on the merged head. The merge check of an AC is deferred (deferred_merge_checks: {ac, cmd, waiting_on}) while a task delivering it is not done or skipped, or is done but its branch is held back. Refuses while any wave lane is not terminal (done/returned/superseded).",
     schema: { type: "object", required: ["run_id"], properties: { run_id: { type: "string" } } },
     run(params) {
       const s = loadImpl(params.run_id);
@@ -1805,7 +1838,7 @@ export function registerImplTools(tools, H) {
       const unassigned = wave.task_ids.filter((id) => !s.lanes.some((l) => l.task_id === id && l.wave === wave.n));
       if (unassigned.length) throw new ToolError(`picked tasks without a lane: ${unassigned.join(", ")} — assign_lane_iteration them first`);
       const held = heldBranches(s);
-      const lanes = mergeable(s).map((l) => ({ id: l.id, task_id: l.task_id, branch: l.branch }));
+      const lanes = mergeOrder(s, mergeable(s)).map((l) => ({ id: l.id, task_id: l.task_id, branch: l.branch }));
       const dir = sr(s, "waves", `w${wave.n}`);
       fs.mkdirSync(dir, { recursive: true });
       // An AC's merge check runs only once the steps that deliver it have landed. Before that it is
@@ -1840,7 +1873,7 @@ export function registerImplTools(tools, H) {
 
   tools.record_wave_merge = {
     description:
-      "Record the wave merge from wave-merge's result.json. Each conflict becomes a merge-conflict task (conflict_branch, deduped by branch); each failing Verification/merge/local check becomes a verification task (deduped by command). A lane whose content landed through a conflict lane becomes 'superseded'. Compares git ls-remote of every remote against the run's snapshot: any change sets abort_reason and the skill must close_impl_run outcome=aborted.",
+      "Record the wave merge from wave-merge's result.json. Each conflict becomes a merge-conflict task (conflict_branch, deduped by branch; none when a done repair for that branch exists that did not land in this merge); each failing Verification/merge/local check becomes a verification task (deduped by command), except an AC check whose delivering task's branch did not land in this merge: that one joins deferred_merge_checks ({ac, cmd, waiting_on}) and is not counted as failing. A lane whose content landed through a conflict lane becomes 'superseded'. Compares git ls-remote of every remote against the run's snapshot: any change sets abort_reason and the skill must close_impl_run outcome=aborted.",
     schema: { type: "object", required: ["run_id"], properties: { run_id: { type: "string" } } },
     run(params) {
       const s = loadImpl(params.run_id);
@@ -1874,6 +1907,9 @@ export function registerImplTools(tools, H) {
         const orig = l ? taskOf(s, l.task_id) : null;
         conflicts.push({ lane: c.lane, branch: c.branch, files: c.files ?? [], task_id: orig?.id ?? null });
         if (s.tasks.some((t) => t.conflict_branch === c.branch && t.status !== "done")) continue;
+        // a done repair for this branch that did not land in this merge (it conflicted or failed first) still
+        // carries it: its own repair or retry lands both, so a second repair task would redo the same work
+        if (s.tasks.some((t) => t.source === "merge-conflict" && t.conflict_branch === c.branch && t.status === "done" && unlanded(s, t))) continue;
         const t = addTask(s, {
           title: `Resolve merge conflict from ${orig?.id ?? c.lane}: ${orig?.title ?? c.branch}`,
           plan_step: orig?.plan_step ?? null,
@@ -1918,7 +1954,23 @@ export function registerImplTools(tools, H) {
         ...(r.merge_checks ?? []).map((c) => ({ ...c, kind: "merge" })),
         ...(r.local_checks ?? []).map((c) => ({ ...c, kind: "local" })),
       ];
-      const failing = checkRows.filter((c) => c.exit !== 0);
+      // An AC check that failed because a done task delivering it did not land in this merge (its branch conflicted,
+      // failed to merge, or is held back) is deferred like one split off at assign time, not turned into a "Fix
+      // failing check" task: the code it checks is not on the merged head yet. Verification and regression
+      // checks never wait.
+      const lateDeferred = [];
+      const notLanded = (c) => {
+        if (c.kind === "verification" || !c.ac || s.merge_checks.some((m) => m.regression_for && m.cmd === c.cmd)) return [];
+        const ts = c.kind === "local" ? s.tasks.filter((t) => t.id === c.task_id) : s.tasks.filter((t) => (t.source === "plan" || t.source === "proposed") && (t.ac_refs ?? []).includes(c.ac));
+        return ts.filter((t) => t.status === "done" && unlanded(s, t)).map((t) => t.id);
+      };
+      const failing = checkRows.filter((c) => {
+        if (c.exit === 0) return false;
+        const waiting = notLanded(c);
+        if (!waiting.length) return true;
+        if (!lateDeferred.some((d) => d.cmd === c.cmd && d.ac === c.ac)) lateDeferred.push({ ac: c.ac, cmd: c.cmd, waiting_on: waiting });
+        return false;
+      });
       const byCmd = new Map();
       for (const c of failing) byCmd.set(c.cmd, [...(byCmd.get(c.cmd) ?? []), c]);
       for (const [cmd, rows] of byCmd) {
@@ -1964,7 +2016,7 @@ export function registerImplTools(tools, H) {
         merge_checks: (r.merge_checks ?? []).map((c) => ({ ac: c.ac, cmd: c.cmd, exit: c.exit })),
         local_checks: (r.local_checks ?? []).map((c) => ({ task_id: c.task_id, ac: c.ac, cmd: c.cmd, exit: c.exit })),
         all_checks_passed: allPassed,
-        deferred_merge_checks: wave.merge_assigned.deferred_merge_checks ?? [],
+        deferred_merge_checks: [...(wave.merge_assigned.deferred_merge_checks ?? []), ...lateDeferred],
         new_tasks: newTasks,
         recorded_at: H.nowIso(),
       };
@@ -1980,6 +2032,7 @@ export function registerImplTools(tools, H) {
         failing: failing.map((c) => ({ kind: c.kind, ac: c.ac ?? null, cmd: c.cmd, exit: c.exit })),
         preexisting,
         all_checks_passed: allPassed,
+        deferred_merge_checks: wave.merge.deferred_merge_checks,
         new_tasks: newTasks,
         abort: Boolean(s.abort_reason),
         abort_reason: s.abort_reason ?? null,
@@ -2251,7 +2304,7 @@ export function registerImplTools(tools, H) {
 
   tools.impl_status = {
     description:
-      "Read-only board of an implementation run: tasks, lanes (with process liveness), waves, and next[] hints. A lane in 'running' is reported 'interrupted' only when both its lane-iter group and its executor's detached group are gone (start-time checked against pid reuse) and no result.json exists; 'starting' covers the first two minutes after assignment.",
+      "Read-only board of an implementation run: tasks, lanes (with process liveness), waves (merge_only marks a merge-only wave), and next[] hints (while a done branch waits to merge after failing without a conflict, next[0] is the exact route_wave call with candidates [] that retries it). A lane in 'running' is reported 'interrupted' only when both its lane-iter group and its executor's detached group are gone (start-time checked against pid reuse) and no result.json exists; 'starting' covers the first two minutes after assignment.",
     schema: { type: "object", required: ["run_id"], properties: { run_id: { type: "string" } } },
     run(params) {
       const s = loadImpl(params.run_id);
