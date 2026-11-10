@@ -6,7 +6,18 @@
 # Hand-written result.json files stand in for lane-iter and the attester (test-runners.sh covers the real runner).
 # Usage: zsh test-red.sh      (lives OUTSIDE $T — the script wipes $T)
 set -u
-TD=${0:A:h}
+TD=${RT_RED_TD:-${0:A:h}}
+# ONLY=<text>: run only the sections whose header line contains the text (the preamble and the footer always run).
+# The full file is what run-all.sh and the lock wrapper run; this is for iterating on one section.
+if [[ -n ${ONLY:-} && -z ${RT_RED_TD:-} ]]; then
+  F=$(mktemp /tmp/rt-red-only.XXXXXX)
+  awk -v only="$ONLY" '
+    /^#### SECTIONS/ { mode = "sec"; keep = 0; next }
+    /^#### END OF SECTIONS/ { mode = "post"; next }
+    mode == "sec" && /^print "== / { keep = (index($0, only) > 0) }
+    mode != "sec" || keep { print }' $0 > $F
+  RT_RED_TD=$TD zsh $F; rc=$?; rm -f $F; exit $rc
+fi
 NODE=${NODE:-$(command -v node || ls -d $HOME/.nvm/versions/node/*/bin/node 2>/dev/null | tail -1)}
 SERVER=$TD/../server
 T=$(cd /tmp && pwd -P)/rt-red   # real path: the tracker records realpaths
@@ -26,6 +37,17 @@ rt() {
     printf '%s\n' "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"$tool\",\"arguments\":$args}}"
     until grep -q '"id":2' $out 2>/dev/null || (( ++i > 1200 )); do sleep 0.05; done ) | "$NODE" $T/srv/review-tracker.mjs 2>>$T/stderr.log > $out
   jq -r 'select(.id==2) | if .error then "JSONRPC-ERROR: \(.error.message)" elif .result.isError then "TOOL-ERROR: \(.result.content[0].text)" else .result.content[0].text end' $out
+  rm -f $out
+}
+# the tool list (names, descriptions, input schemas) as the server advertises it
+rtlist() {
+  local out i=0
+  out=$(mktemp $T/rt.XXXXXX)
+  ( printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"t","version":"0"}}}'
+    sleep 0.05
+    printf '%s\n' '{"jsonrpc":"2.0","id":2,"method":"tools/list"}'
+    until grep -q '"id":2' $out 2>/dev/null || (( ++i > 1200 )); do sleep 0.05; done ) | "$NODE" $T/srv/review-tracker.mjs 2>>$T/stderr.log > $out
+  jq -c 'select(.id==2)|.result.tools' $out
   rm -f $out
 }
 pass=0; fail=0
@@ -94,6 +116,52 @@ create() { # create <repo dir> <plan file> [extra create args] -> prints the run
 TJ() { jq -r "$2" $1/.spec-ralph/tracker.json; }
 PREVIEW=$TD/../../skills/spec-flow/scripts/preview_plan.mjs
 
+# ---- helpers for the lane flow -------------------------------------------------------------------------------
+redrun() { # redrun <name> [extra create args] [pins body] [extra plan sections] -> run id; repo is $T/<name>
+  mkrepo $T/$1; mkpinplan $T/plans/$1.plan.md "${3:-}" "${4:-}"
+  print -r -- '- **AC-1**: add returns the sum of two numbers and rejects anything else' > $T/plans/$1.md
+  create $T/$1 $T/plans/$1.plan.md "${2:-{\}}"
+}
+route() { rt route_wave "$(jq -nc --arg r $1 '{run_id:$r,candidates:($ARGS.positional|map({task_id:.}))}' --args "${@:2}")"; }
+attest() { # attest <run> <lane> <attester output> -> the record_lane_attest result (the assignment is in $T/attest.out)
+  local at; at=$(rt assign_lane_attest "{\"run_id\":\"$1\",\"lane_id\":\"$2\"}")
+  print -r -- "$at" > $T/attest.out
+  print -r -- "$3" > "$(print -r -- "$at" | jq -r .output_file)"
+  rt record_lane_attest "{\"run_id\":\"$1\",\"lane_id\":\"$2\"}"
+}
+assign() { rt assign_lane_iteration "{\"run_id\":\"$1\",\"task_id\":\"$2\"}"; }
+record() { rt record_lane_iteration "{\"run_id\":\"$1\",\"lane_id\":\"$2\"}"; }
+status() { rt impl_status "{\"run_id\":\"$1\"}"; }
+# redres <out_dir> <run number> <head> [jq filter]: the result.json lane-iter writes for a valid red of T-1
+redres() {
+  jq -n --argjson i $2 --arg h $3 --arg b "$BASE" '{iter:$i,phase:"red",executor_exit:0,committed:true,base_sha:$b,head_sha:$h,setup:[],diff_base:$b,
+    checks:[{ac:"AC-1",cmd:"sh tests/test_add.sh",exit:1,timed_out:false,log:"/dev/null",red_valid:true,red_reason:"fails on a test failure (exit 1)"}],all_passed:false,
+    changed_files:[{status:"A",path:"tests/test_add.sh"}],check_inputs_modified:[],
+    test_files_changed:{modified:[],deleted:[],added:["tests/test_add.sh"]},
+    pins_found:{"P-1.1":["tests/test_add.sh"],"P-1.2":["tests/test_add.sh"]}}' | jq "${4:-.}" > $1/result.json
+}
+# greenres <out_dir> <run number> <head> <check exit> [jq filter]: a green result of T-1
+greenres() {
+  jq -n --argjson i $2 --arg h $3 --argjson e $4 --arg b "$BASE" '{iter:$i,phase:"green",executor_exit:0,committed:true,base_sha:$b,head_sha:$h,setup:[],diff_base:$b,
+    checks:[{ac:"AC-1",cmd:"sh tests/test_add.sh",exit:$e,timed_out:false,log:"/dev/null"}],all_passed:($e==0),
+    changed_files:[{status:"A",path:"tests/test_add.sh"},{status:"A",path:"src/add.py"}],check_inputs_modified:[],
+    test_files_changed:{modified:[],deleted:[],added:["tests/test_add.sh"]}}' | jq "${5:-.}" > $1/result.json
+}
+od() { print -r -- "$1" | jq -r .out_dir; }
+pf() { cat "$(print -r -- "$1" | jq -r .prompt_file)"; }
+# gored <run> [red head] [more tasks to route]: drives T-1 through a valid red and an OK red review; $A is then the
+# first green assignment
+gored() {
+  local a
+  route $1 T-1 ${@:3} >/dev/null; a=$(assign $1 T-1); redres $(od "$a") 1 ${2:-red1} '.base_checks=[{ac:"AC-1",cmd:"sh tests/test_add.sh",exit:127}]'; record $1 L-1 >/dev/null
+  attest $1 L-1 'RED P-1.1: OK — asserts the sum
+RED P-1.2: OK — asserts the error
+RED-VERDICT: OK' >/dev/null
+  A=$(assign $1 T-1)
+}
+CHANGED='[{path:"tests/test_add.sh",status:"M",removed_count:1,removed:["grep -qx 5"]}]'
+
+#### SECTIONS (each starts with a print "== ..." line and builds its own runs; ONLY=<text> runs the matching ones)
 print "== R1: pins in the plan =="
 R1=$T/r1; mkrepo $R1
 mkpinplan $T/plans/pins.plan.md '- P-1.1 add(2, 3) returns 5
@@ -167,40 +235,6 @@ Run the suite with `sh tests/all.sh`.'
 OUTP=$("$NODE" $PREVIEW $T/plans/norunner.plan.md $R1C 2>&1)
 check "a test runner without {files} is ignored with a warning" '"## Test runner" has no backticked command containing {files}' "$(print -r -- "$OUTP" | jq -r '.warnings|join("\n")')"
 
-
-# ---- helpers for the lane flow -------------------------------------------------------------------------------
-redrun() { # redrun <name> [extra create args] [pins body] [extra plan sections] -> run id; repo is $T/<name>
-  mkrepo $T/$1; mkpinplan $T/plans/$1.plan.md "${3:-}" "${4:-}"
-  print -r -- '- **AC-1**: add returns the sum of two numbers and rejects anything else' > $T/plans/$1.md
-  create $T/$1 $T/plans/$1.plan.md "${2:-{\}}"
-}
-route() { rt route_wave "$(jq -nc --arg r $1 '{run_id:$r,candidates:($ARGS.positional|map({task_id:.}))}' --args "${@:2}")"; }
-attest() { # attest <run> <lane> <attester output> -> the record_lane_attest result (the prompt file is in $ATP)
-  local at; at=$(rt assign_lane_attest "{\"run_id\":\"$1\",\"lane_id\":\"$2\"}")
-  ATP=$(print -r -- "$at" | jq -r '.prompt_file // empty'); print -r -- "$at" > $T/attest.out
-  print -r -- "$3" > "$(print -r -- "$at" | jq -r .output_file)"
-  rt record_lane_attest "{\"run_id\":\"$1\",\"lane_id\":\"$2\"}"
-}
-assign() { rt assign_lane_iteration "{\"run_id\":\"$1\",\"task_id\":\"$2\"}"; }
-record() { rt record_lane_iteration "{\"run_id\":\"$1\",\"lane_id\":\"$2\"}"; }
-status() { rt impl_status "{\"run_id\":\"$1\"}"; }
-# redres <out_dir> <run number> <head> [jq filter]: the result.json lane-iter writes for a valid red of T-1
-redres() {
-  jq -n --argjson i $2 --arg h $3 --arg b "$BASE" '{iter:$i,phase:"red",executor_exit:0,committed:true,base_sha:$b,head_sha:$h,setup:[],diff_base:$b,
-    checks:[{ac:"AC-1",cmd:"sh tests/test_add.sh",exit:1,timed_out:false,log:"/dev/null",red_valid:true,red_reason:"fails on a test failure (exit 1)"}],all_passed:false,
-    changed_files:[{status:"A",path:"tests/test_add.sh"}],check_inputs_modified:[],
-    test_files_changed:{modified:[],deleted:[],added:["tests/test_add.sh"]},
-    pins_found:{"P-1.1":["tests/test_add.sh"],"P-1.2":["tests/test_add.sh"]}}' | jq "${4:-.}" > $1/result.json
-}
-# greenres <out_dir> <run number> <head> <check exit> [jq filter]: a green result of T-1
-greenres() {
-  jq -n --argjson i $2 --arg h $3 --argjson e $4 --arg b "$BASE" '{iter:$i,phase:"green",executor_exit:0,committed:true,base_sha:$b,head_sha:$h,setup:[],diff_base:$b,
-    checks:[{ac:"AC-1",cmd:"sh tests/test_add.sh",exit:$e,timed_out:false,log:"/dev/null"}],all_passed:($e==0),
-    changed_files:[{status:"A",path:"tests/test_add.sh"},{status:"A",path:"src/add.py"}],check_inputs_modified:[],
-    test_files_changed:{modified:[],deleted:[],added:["tests/test_add.sh"]}}' | jq "${5:-.}" > $1/result.json
-}
-od() { print -r -- "$1" | jq -r .out_dir; }
-pf() { cat "$(print -r -- "$1" | jq -r .prompt_file)"; }
 
 print "== R2: a task with pins starts in a red phase =="
 RA=$(redrun ra); BASE=$(git -C $T/ra rev-parse HEAD)
@@ -441,5 +475,190 @@ checkeq "a WEAK verdict line with every pin OK is still WEAK" 'WEAK [] red' "$(p
 check "…and the red prompt says to read the reviewer's output" 'RED-VERDICT: WEAK without naming a pin' "$(pf "$(assign $RG T-1)")"
 rt close_impl_run "{\"run_id\":\"$RG\",\"outcome\":\"aborted\"}" >/dev/null
 
+print "== R4: green iterations: the red tests are frozen relative to the red commit =="
+RH=$(redrun rh); BASE=$(git -C $T/rh rev-parse HEAD); gored $RH red1 T-2
+check "a green run after red is told the red commit and the red test files" "'--red-sha' 'red1' '--red-files' '[\"tests/test_add.sh\"]'" "$(print -r -- "$A" | jq -r .command)"
+P=$(pf "$A")
+check "green prompt: the red tests are frozen" '## Red tests (frozen)' "$P"
+check "green prompt: frozen at the red commit, naming the files" 'They are frozen at commit red1: `tests/test_add.sh`.' "$P"
+check "green prompt: make them pass by writing the implementation" 'Make them pass by writing the implementation. Do not edit, delete, rename, skip or disable them' "$P"
+check "green prompt: adding tests is fine" 'Adding tests is fine: new test files, or new lines in these files.' "$P"
+check "green prompt: a wrong red test is disputed, not edited" 'do not edit it. End your final message with one line per pin: `RED-DISPUTE <pin>: <reason>`' "$P"
+check "green prompt: where each pin's test is" 'Pins: P-1.1 in `tests/test_add.sh`; P-1.2 in `tests/test_add.sh`.' "$P"
+check "green prompt: the usual acceptance section is still there" 'fix the code until they pass' "$P"
+greenres $(od "$A") 2 h2 0 ".red_tests_changed=$CHANGED | .disputes=[]"; OUT=$(record $RH L-1)
+checkeq "every check passes but a red test was changed: the iteration fails" 'false red-test-changed checking' "$(print -r -- "$OUT" | jq -r '"\(.all_passed) \(.failing[0].exit) \(.lane_status)"')"
+check "…saying what was changed" 'red test tests/test_add.sh was changed (1 line(s) of the frozen test removed or rewritten)' "$(print -r -- "$OUT" | jq -r '.failing[0].reason')"
+A=$(assign $RH T-1); P=$(pf "$A")
+check "the next prompt restores the file from the red commit" 'Restore it: `git checkout red1 -- tests/test_add.sh`' "$P"
+checknot "…not from the wave base, where it does not exist" "git checkout $BASE -- tests/test_add.sh" "$P"
+check "…and repeats the way to question a red test" 'if a red test is wrong, leave it and end your final message with `RED-DISPUTE <pin>: <reason>`' "$P"
+# the step text naming the file exempts a check script or a protected file, never a red test
+jq '.tasks[0].step_text += " Also see tests/test_add.sh."' $T/rh/.spec-ralph/tracker.json > $T/rh.tmp && mv $T/rh.tmp $T/rh/.spec-ralph/tracker.json
+greenres $(od "$A") 3 h3 0 '.red_tests_changed=[{path:"tests/test_add.sh",status:"D",removed_count:null,removed:[]}] | .disputes=[]'; OUT=$(record $RH L-1)
+checkeq "a deleted red test fails the iteration, even when the step text names the file" 'red-test-changed checking' "$(print -r -- "$OUT" | jq -r '"\(.failing[0].exit) \(.lane_status)"')"
+check "…as deleted" 'red test tests/test_add.sh was deleted' "$(print -r -- "$OUT" | jq -r '.failing[0].reason')"
+A=$(assign $RH T-1); greenres $(od "$A") 4 h4 0; OUT=$(record $RH L-1)
+checkeq "a result that does not say whether the red tests changed fails the iteration (it is not taken on trust)" 'red-not-measured checking' "$(print -r -- "$OUT" | jq -r '"\(.failing[0].exit) \(.lane_status)"')"
+A=$(assign $RH T-1)
+check "…and the lane is not stuck: the next run measures it" 'Nothing for you to undo: the next run measures it.' "$(pf "$A")"
+greenres $(od "$A") 5 h5 0 '.red_tests_changed=[] | .disputes=[] | .test_files_changed={modified:["tests/test_add.sh"],deleted:[],added:["tests/test_more.sh"]} | .changed_files += [{status:"A",path:"tests/test_more.sh"}]'; OUT=$(record $RH L-1)
+checkeq "added tests and added lines are allowed: the lane goes to its attestation" 'true attesting [] 4 1' "$(print -r -- "$OUT" | jq -r '"\(.all_passed) \(.lane_status) \(.red_tests_changed|tojson) \(.iterations)"') $(TJ $T/rh '.lanes[0].red_iterations')"
+AT=$(rt assign_lane_attest "{\"run_id\":\"$RH\",\"lane_id\":\"L-1\"}"); ATP=$(cat "$(print -r -- "$AT" | jq -r .prompt_file)")
+checkeq "after the red phase assign_lane_attest is the task's attestation again" 'null' "$(print -r -- "$AT" | jq -r .kind)"
+check "harness facts: the red record replaces 'failed before the change'" "- Red phase: the tests for this task's pins were written before any implementation, at commit red1, in \`tests/test_add.sh\`." "$ATP"
+check "harness facts: each pin, found" '  - Pin P-1.2 (add rejects a string argument with a TypeError): test found in `tests/test_add.sh`' "$ATP"
+check "harness facts: each check's red verdict with its reason" '  - On the red commit AC-1 `sh tests/test_add.sh` exited 1: fails on a test failure (exit 1)' "$ATP"
+check "harness facts: the red review verdict" '  - Red review: OK (codex)' "$ATP"
+check "harness facts: red tests changed since" '  - Red tests changed since the red commit: none (lines were only added, if anything)' "$ATP"
+checknot "harness facts: no 'as it should'" 'as it should' "$ATP"
+checknot "harness facts: no bare 'failed before the change' line for a lane with a red record" 'failed before the change' "$ATP"
+check "the attester is told what the freeze means for its verdict" 'A red test changed without an upheld dispute, a pin whose test is missing, or a pin the red review found WEAK that no added test now covers: not FIXED.' "$ATP"
+print -r -- 'ATTEST T-1: FIXED — add works and the red tests pass' > "$(print -r -- "$AT" | jq -r .output_file)"
+checkeq "FIXED: done" 'done done' "$(rt record_lane_attest "{\"run_id\":\"$RH\",\"lane_id\":\"L-1\"}" | jq -r '"\(.lane_status) \(.task_status)"')"
+# a lane without a red phase: the base failure is stated for what it is
+A2=$(assign $RH T-2)
+jq -n --arg b "$BASE" '{iter:1,phase:"green",executor_exit:0,committed:true,base_sha:$b,head_sha:"m1",setup:[],diff_base:$b,base_checks:[{ac:"AC-2",cmd:"sh tests/test_mul.sh",exit:127}],
+  checks:[{ac:"AC-2",cmd:"sh tests/test_mul.sh",exit:0,timed_out:false,log:"/dev/null"}],all_passed:true,changed_files:[{status:"A",path:"src/mul.py"}],check_inputs_modified:[],test_files_changed:{modified:[],deleted:[],added:[]}}' > $(od "$A2")/result.json
+record $RH L-2 >/dev/null
+ATP=$(cat "$(rt assign_lane_attest "{\"run_id\":\"$RH\",\"lane_id\":\"L-2\"}" | jq -r .prompt_file)")
+check "harness facts without a red phase: a failing base check is not called proof" '- AC-2 `sh tests/test_mul.sh` failed before the change (exit 127); no red phase ran, so this does not show that a test fails without the behaviour' "$ATP"
+checknot "…and has no red record" 'Red phase:' "$ATP"
+# the task is reopened after its red tests landed: the new lane starts from the wave base without a second red phase
+jq '(.lanes[0].merged)=true | (.tasks[0].status)="returned"' $T/rh/.spec-ralph/tracker.json > $T/rh.tmp && mv $T/rh.tmp $T/rh/.spec-ralph/tracker.json
+A=$(assign $RH T-1)
+checkeq "a task whose red tests already landed gets a green lane from the wave base" "L-3 green $BASE" "$(print -r -- "$A" | jq -r '"\(.lane_id) \(.phase) \(.start_from)"')"
+check "…saying why no red phase runs" 'the red tests of L-1 (red1) are already on the wave base' "$(print -r -- "$A" | jq -r .red_skipped)"
+checknot "…and it is not frozen against a commit of another lane" '--red-sha' "$(print -r -- "$A" | jq -r .command)"
+rt reset_lane "{\"run_id\":\"$RH\",\"lane_id\":\"L-3\"}" >/dev/null
+rt close_impl_run "{\"run_id\":\"$RH\",\"outcome\":\"aborted\"}" >/dev/null
+REP=$(cat $T/rh/.spec-ralph/report.md)
+check "report: the red phase section" '## Red phase (tests written and reviewed before the implementation)' "$REP"
+check "report: the lane's red record" '- L-1 (T-1): red tests at red1 in tests/test_add.sh; pins P-1.1, P-1.2; red iterations 1; review OK' "$REP"
+check "report: a lane that ran no red phase although its task has pins" '- L-3 (T-1): no red phase (the red tests of L-1 (red1) are already on the wave base)' "$REP"
+
+print "== R4: a dispute with an edit: upheld, the edit stands and is recorded =="
+RI=$(redrun ri); BASE=$(git -C $T/ri rev-parse HEAD); gored $RI
+greenres $(od "$A") 2 i2 0 ".red_tests_changed=$CHANGED | .disputes=[{pin:\"P-1.2\",reason:\"the spec says ValueError\"},{pin:\"P-9.9\",reason:\"not a pin\"}]"; OUT=$(record $RI L-1)
+checkeq "a changed red test with a dispute on a pin in that file is not a tamper failure: the lane goes to the attester" 'attesting [] true' "$(print -r -- "$OUT" | jq -r '"\(.lane_status) \(.failing|tojson) \(.all_passed)"')"
+checkeq "…the result carries the dispute, its files and what was changed" '[{"pin":"P-1.2","reason":"the spec says ValueError","files":["tests/test_add.sh"],"changed":["tests/test_add.sh"]}]' "$(print -r -- "$OUT" | jq -c .disputes)"
+checkeq "…a dispute on an id that is no pin of the lane is ignored" '[{"pin":"P-9.9","why":"not a pin of this lane'"'"'s red tests"}]' "$(print -r -- "$OUT" | jq -c .disputes_ignored)"
+check "…next names the dispute review" 'assign_lane_attest L-1 (dispute review: the attester rules on P-1.2)' "$(print -r -- "$OUT" | jq -r .next)"
+check "impl_status names it too" 'assign_lane_attest L-1 (dispute review: P-1.2)' "$(status $RI | jq -c .next)"
+check "no iteration is assigned before the ruling" 'awaits a dispute ruling' "$(assign $RI T-1)"
+AT=$(rt assign_lane_attest "{\"run_id\":\"$RI\",\"lane_id\":\"L-1\"}"); ATP=$(cat "$(print -r -- "$AT" | jq -r .prompt_file)"); AOUT=$(print -r -- "$AT" | jq -r .output_file)
+checkeq "assign_lane_attest is the dispute review" 'dispute_review ["P-1.2"]' "$(print -r -- "$AT" | jq -r '"\(.kind) \(.pins|tojson)"')"
+check "dispute prompt: what it is" '# spec-ralph dispute review for T-1: Write add' "$ATP"
+check "dispute prompt: the pin and its test file" '- P-1.2 (AC-1): add rejects a string argument with a TypeError — test in `tests/test_add.sh`' "$ATP"
+check "dispute prompt: the implementer's reason" "The implementer's reason: the spec says ValueError" "$ATP"
+check "dispute prompt: the edit, as a diff from the red commit" 'The implementer CHANGED the frozen test: read `git diff red1..i2 -- tests/test_add.sh`' "$ATP"
+check "dispute prompt: the checks" 'Every check passes on this head.' "$ATP"
+check "dispute prompt: the ruling format" '`DISPUTE <pin>: UPHELD — <what in the plan step or spec the test contradicts>` or `DISPUTE <pin>: REJECTED — <what in the plan step or spec the test states correctly>`' "$ATP"
+check "impl_status: the ruling is in flight" 'record_lane_attest L-1 (dispute review: P-1.2) (after the attester finishes)' "$(status $RI | jq -c .next)"
+print -r -- 'I looked at both.' > $AOUT
+check "a dispute review without a ruling line is refused, naming the call" 'has no `DISPUTE <pin>: UPHELD|REJECTED — reason` line for P-1.2 — re-assign it (assign_lane_attest L-1)' "$(rt record_lane_attest "{\"run_id\":\"$RI\",\"lane_id\":\"L-1\"}")"
+OUT=$(attest $RI L-1 '- `DISPUTE P-1.2: UPHELD` — the spec asks for ValueError, the test expected TypeError')
+checkeq "UPHELD with every check passing: the edit stands, the file is released, the lane waits for the task's attestation" 'dispute_review ["P-1.2"] [] ["tests/test_add.sh"] attesting' "$(print -r -- "$OUT" | jq -r '"\(.kind) \(.upheld|tojson) \(.rejected|tojson) \(.released|tojson) \(.lane_status)"')"
+check "…next is the task's attestation" "assign_lane_attest L-1 (the task's attestation: P-1.2 UPHELD, and every check passed on this head)" "$(print -r -- "$OUT" | jq -r .next)"
+checkeq "…the ruling is on the red record; no dispute is left pending" 'UPHELD codex i2 ["tests/test_add.sh"] false null' "$(TJ $T/ri '.lanes[0]|"\(.red.disputes[0].ruling) \(.red.disputes[0].by) \(.red.disputes[0].snapshot) \(.red.released|tojson) \(has("dispute")) \(.attest)"')"
+check "impl_status: the attestation is next" '["assign_lane_attest L-1"' "$(status $RI | jq -c .next)"
+AT=$(rt assign_lane_attest "{\"run_id\":\"$RI\",\"lane_id\":\"L-1\"}"); ATP=$(cat "$(print -r -- "$AT" | jq -r .prompt_file)")
+check "harness facts: the dispute and its ruling" '  - Dispute on P-1.2: UPHELD by codex — the spec asks for ValueError, the test expected TypeError (the implementer said: the spec says ValueError)' "$ATP"
+check "harness facts: the red test changed since, released by the dispute, with the diff to read" '  - Red tests changed since the red commit: `tests/test_add.sh` (1 line(s) removed or rewritten, released by an upheld dispute). Read `git diff red1..i2 -- tests/test_add.sh`.' "$ATP"
+check "…and the attester is told to judge the change" 'A red test changed after an upheld dispute: read the change and judge whether it only corrects what the ruling named.' "$ATP"
+rt close_impl_run "{\"run_id\":\"$RI\",\"outcome\":\"aborted\"}" >/dev/null
+check "report: the dispute" '  - dispute on P-1.2: UPHELD by codex — the spec asks for ValueError, the test expected TypeError' "$(cat $T/ri/.spec-ralph/report.md)"
+
+print "== R4: a dispute without an edit, rejected; a rejected test cannot be edited or disputed again; a ruling at the cap =="
+RJ=$(redrun rj '{"lane_iter_cap":3}'); BASE=$(git -C $T/rj rev-parse HEAD); gored $RJ
+greenres $(od "$A") 2 j2 1 '.red_tests_changed=[] | .disputes=[{pin:"P-1.1",reason:"the test expects 6"}]'; OUT=$(record $RJ L-1)
+checkeq "a failing iteration that disputes a red test it left alone goes to the attester, not into another iteration" 'attesting 1 []' "$(print -r -- "$OUT" | jq -r '"\(.lane_status) \(.iterations) \(.disputes[0].changed|tojson)"')"
+check "…its failing check is still reported" '"exit": 1' "$(print -r -- "$OUT" | jq '.failing[0]')"
+AT=$(rt assign_lane_attest "{\"run_id\":\"$RJ\",\"lane_id\":\"L-1\"}"); ATP=$(cat "$(print -r -- "$AT" | jq -r .prompt_file)")
+check "dispute prompt: the test was left unchanged" 'The implementer left the test unchanged (read it at `git show j2:tests/test_add.sh`).' "$ATP"
+check "dispute prompt: the failing checks" '- AC-1: `sh tests/test_add.sh` -> exit 1' "$ATP"
+print -r -- 'DISPUTE P-1.1: REJECTED — the plan step says add(2, 3) returns 5 and the test expects 5' > "$(print -r -- "$AT" | jq -r .output_file)"
+OUT=$(rt record_lane_attest "{\"run_id\":\"$RJ\",\"lane_id\":\"L-1\"}")
+checkeq "REJECTED: recorded like a PARTIAL: the lane iterates again" 'PARTIAL ["P-1.1"] [] checking' "$(print -r -- "$OUT" | jq -r '"\(.stance) \(.rejected|tojson) \(.restore|tojson) \(.lane_status)"')"
+check "…next says the test stands" 'assign_lane_iteration T-1 (the test of P-1.1 stands: the next prompt says to restore it and change the implementation)' "$(print -r -- "$OUT" | jq -r .next)"
+A=$(assign $RJ T-1); P=$(pf "$A")
+check "the next prompt carries the ruling" '## Dispute ruling on your last iteration (codex)' "$P"
+check "…and what it means" '- P-1.1: REJECTED — the plan step says add(2, 3) returns 5 and the test expects 5. The test stands: change the implementation, not the test.' "$P"
+greenres $(od "$A") 3 j3 0 ".red_tests_changed=$CHANGED | .disputes=[{pin:\"P-1.1\",reason:\"again\"}]"; OUT=$(record $RJ L-1)
+checkeq "editing the test of a rejected dispute fails the iteration; disputing the pin again is ignored" 'red-test-changed checking [{"pin":"P-1.1","why":"already ruled REJECTED"}]' "$(print -r -- "$OUT" | jq -r '"\(.failing[0].exit) \(.lane_status) \(.disputes_ignored|tojson)"')"
+A=$(assign $RJ T-1); P=$(pf "$A")
+check "…with the restore from the red commit" 'Restore it: `git checkout red1 -- tests/test_add.sh`' "$P"
+check "…and the rulings so far" 'Disputes ruled so far: P-1.1 REJECTED (the plan step says add(2, 3) returns 5 and the test expects 5). A rejected test stands as frozen and cannot be disputed again' "$P"
+greenres $(od "$A") 4 j4 1 ".red_tests_changed=$CHANGED | .disputes=[{pin:\"P-1.2\",reason:\"wrong error type\"}]"; OUT=$(record $RJ L-1)
+checkeq "a dispute raised in the last green iteration still gets its ruling (the lane is not returned first)" 'attesting 3' "$(print -r -- "$OUT" | jq -r '"\(.lane_status) \(.iterations)"')"
+OUT=$(attest $RJ L-1 'DISPUTE P-1.2: REJECTED — TypeError is what the plan step says')
+checkeq "REJECTED with no green iteration left: lane and task returned, with the restore command" 'returned returned ["git checkout red1 -- tests/test_add.sh"]' "$(print -r -- "$OUT" | jq -r '"\(.lane_status) \(.task_status) \(.restore|tojson)"')"
+check "…next says where the task goes" 'returned to routing (dispute ruling P-1.2 REJECTED; the lane has no green iteration left: the next lane continues from its branch with the ruling in place)' "$(print -r -- "$OUT" | jq -r .next)"
+check "impl_status names an accepted call" '["assign_wave_merge"]' "$(status $RJ | jq -c .next)"
+A=$(assign $RJ T-1)
+checkeq "the lane that continues the branch inherits the red record with both rulings and stays frozen" 'L-2 green 2' "$(print -r -- "$A" | jq -r '"\(.lane_id) \(.phase)"') $(TJ $T/rj '.lanes[-1].red.disputes|length')"
+check "…against the same red commit" "'--red-sha' 'red1'" "$(print -r -- "$A" | jq -r .command)"
+check "…and its first prompt already says which tests stand" 'Disputes ruled so far: P-1.1 REJECTED' "$(pf "$A")"
+rt reset_lane "{\"run_id\":\"$RJ\",\"lane_id\":\"L-2\"}" >/dev/null
+rt close_impl_run "{\"run_id\":\"$RJ\",\"outcome\":\"aborted\"}" >/dev/null
+
+print "== R4: a dispute upheld while the checks fail releases the test for a correction; a quiet dispute needs no ruling =="
+RK=$(redrun rk); BASE=$(git -C $T/rk rev-parse HEAD); gored $RK
+greenres $(od "$A") 2 k2 1 '.red_tests_changed=[] | .disputes=[{pin:"P-1.1",reason:"the test expects 6"}]'; record $RK L-1 >/dev/null
+OUT=$(attest $RK L-1 'DISPUTE P-1.1: UPHELD — the plan step says 5, the test expects 6')
+checkeq "UPHELD while a check fails: the lane iterates, with the file released" 'checking ["tests/test_add.sh"] null' "$(print -r -- "$OUT" | jq -r '"\(.lane_status) \(.released|tojson) \(.stance)"')"
+check "…next says so" 'assign_lane_iteration T-1 (the dispute was upheld: the next prompt releases the test of P-1.1 for a correction)' "$(print -r -- "$OUT" | jq -r .next)"
+A=$(assign $RK T-1); P=$(pf "$A")
+check "the next prompt releases the test" '- P-1.1: UPHELD — the plan step says 5, the test expects 6. You may correct the test of P-1.1 in `tests/test_add.sh`: change what the ruling names and nothing else.' "$P"
+check "…and lists the released file" 'Released by an upheld dispute (you may correct the disputed pin'"'"'s test in them): `tests/test_add.sh`.' "$P"
+greenres $(od "$A") 3 k3 0 ".red_tests_changed=$CHANGED | .disputes=[]"; OUT=$(record $RK L-1)
+checkeq "the corrected test is not a tamper failure: the lane goes to its attestation" 'attesting [] true' "$(print -r -- "$OUT" | jq -r '"\(.lane_status) \(.failing|tojson) \(.all_passed)"')"
+rt close_impl_run "{\"run_id\":\"$RK\",\"outcome\":\"aborted\"}" >/dev/null
+RL=$(redrun rl); BASE=$(git -C $T/rl rev-parse HEAD); gored $RL
+greenres $(od "$A") 2 l2 0 '.red_tests_changed=[] | .disputes=[{pin:"P-1.2",reason:"I would have tested more"}]'; OUT=$(record $RL L-1)
+checkeq "a dispute on a test that was left alone and passes needs no ruling" 'attesting false assign_lane_attest' "$(print -r -- "$OUT" | jq -r '"\(.lane_status) \(has("disputes")) \(.next)"')"
+AT=$(rt assign_lane_attest "{\"run_id\":\"$RL\",\"lane_id\":\"L-1\"}")
+checkeq "…the next review is the task's attestation" 'null' "$(print -r -- "$AT" | jq -r .kind)"
+check "…which is told about it" '  - The implementer disputed P-1.2 but left its test unchanged and the checks pass, so no ruling was needed: I would have tested more' "$(cat "$(print -r -- "$AT" | jq -r .prompt_file)")"
+rt close_impl_run "{\"run_id\":\"$RL\",\"outcome\":\"aborted\"}" >/dev/null
+
+print "== R4: red-to-head hunks reach the test-edit integrity pass =="
+RM=$(redrun rm); BASE=$(git -C $T/rm rev-parse HEAD)
+git -C $T/rm checkout -q -b side && mkdir -p $T/rm/tests $T/rm/src
+print -r -- '# P-1.1 add(2, 3) returns 5
+# P-1.2 add rejects a string
+def test_add():
+    assert add(2, 3) == 5' > $T/rm/tests/test_add.sh
+git -C $T/rm add -A && git -C $T/rm commit -qm red && REDSHA=$(git -C $T/rm rev-parse HEAD)
+print -r -- '# P-1.1 add(2, 3) returns 5
+# P-1.2 add rejects a string
+def test_add():
+    assert add(2, 3) is not None  # [weakened]' > $T/rm/tests/test_add.sh
+print 'def add(a, b): return a + b' > $T/rm/src/add.py
+git -C $T/rm add -A && git -C $T/rm commit -qm green && GREENSHA=$(git -C $T/rm rev-parse HEAD) && git -C $T/rm checkout -q main
+gored $RM $REDSHA
+greenres $(od "$A") 2 $GREENSHA 0 '.red_tests_changed=[{path:"tests/test_add.sh",status:"M",removed_count:1,removed:["    assert add(2, 3) == 5"]}] | .disputes=[{pin:"P-1.1",reason:"the exact value is too strict"}]'; OUT=$(record $RM L-1)
+checkeq "a red test weakened in green is flagged, although the file is new against the wave base" '["tests/test_add.sh"]' "$(print -r -- "$OUT" | jq -c '[.integrity_flags.likely_weakened[].file]')"
+check "…from the red-to-head hunk" 'less_specific' "$(print -r -- "$OUT" | jq -c '.integrity_flags.likely_weakened')"
+OUT=$(attest $RM L-1 'DISPUTE P-1.1: UPHELD — ok')
+AT=$(rt assign_lane_attest "{\"run_id\":\"$RM\",\"lane_id\":\"L-1\"}")
+check "…and the final attester must answer the flag" 'J-1: assertion likely weakened or removed in `tests/test_add.sh`' "$(cat "$(print -r -- "$AT" | jq -r .prompt_file)")"
+rt close_impl_run "{\"run_id\":\"$RM\",\"outcome\":\"aborted\"}" >/dev/null
+
+print "== a lane reset in its red phase: the next lane continues the branch, green, and says no red phase ran =="
+RN=$(redrun rn); BASE=$(git -C $T/rn rev-parse HEAD)
+route $RN T-1 >/dev/null
+A=$(assign $RN T-1); redres $(od "$A") 1 n1 '.pins_found["P-1.2"]=[]'; record $RN L-1 >/dev/null
+OUT=$(rt reset_lane "{\"run_id\":\"$RN\",\"lane_id\":\"L-1\"}")
+checkeq "reset_lane takes a lane between red iterations back to routing" 'returned returned' "$(print -r -- "$OUT" | jq -r '"\(.status) \(.task_status)"')"
+A=$(assign $RN T-1)
+checkeq "the next lane continues the branch in green" 'L-2 green' "$(print -r -- "$A" | jq -r '"\(.lane_id) \(.phase)"')"
+check "…and the result says no red phase ran for this work" 'whose lane L-1 did not finish a red phase: no red phase ran for this work' "$(print -r -- "$A" | jq -r .red_skipped)"
+greenres $(od "$A") 1 n2 0; record $RN L-2 >/dev/null
+check "…as does the attester's prompt" '- No red phase ran for this lane, although its task has pins: continues' "$(cat "$(rt assign_lane_attest "{\"run_id\":\"$RN\",\"lane_id\":\"L-2\"}" | jq -r .prompt_file)")"
+rt close_impl_run "{\"run_id\":\"$RN\",\"outcome\":\"aborted\"}" >/dev/null
+
+#### END OF SECTIONS
+check "stderr clean" "0" "$(grep -vc '^$' $T/stderr.log 2>/dev/null || echo 0)"
 print "\n$pass passed, $fail failed"
 [[ $fail -eq 0 ]]
