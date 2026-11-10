@@ -502,16 +502,15 @@ AT=$(rt assign_lane_attest "{\"run_id\":\"$RM\",\"lane_id\":\"L-1\"}")
 check "…and the final attester must answer the flag" 'J-1: assertion likely weakened or removed in `tests/test_add.sh`' "$(cat "$(print -r -- "$AT" | jq -r .prompt_file)")"
 rt close_impl_run "{\"run_id\":\"$RM\",\"outcome\":\"aborted\"}" >/dev/null
 
-print "== a lane reset in its red phase: the next lane continues the branch, green, and says no red phase ran =="
+print "== a lane reset in its red phase proved nothing: the next lane starts red again, from the wave base =="
 RN=$(redrun rn); BASE=$(git -C $T/rn rev-parse HEAD)
 route $RN T-1 >/dev/null
 A=$(assign $RN T-1); redres $(od "$A") 1 n1 '.pins_found["P-1.2"]=[]'; record $RN L-1 >/dev/null
 OUT=$(rt reset_lane "{\"run_id\":\"$RN\",\"lane_id\":\"L-1\"}")
 checkeq "reset_lane takes a lane between red iterations back to routing" 'returned returned' "$(print -r -- "$OUT" | jq -r '"\(.status) \(.task_status)"')"
 A=$(assign $RN T-1)
-checkeq "the next lane continues the branch in green" 'L-2 green' "$(print -r -- "$A" | jq -r '"\(.lane_id) \(.phase)"')"
-greenres $(od "$A") 1 n2 0; record $RN L-2 >/dev/null
-check "…as does the attester's prompt" '- No red phase ran for this lane, although its task has pins: continues' "$(cat "$(rt assign_lane_attest "{\"run_id\":\"$RN\",\"lane_id\":\"L-2\"}" | jq -r .prompt_file)")"
+checkeq "no red evidence was recorded: the next lane is red, from the wave base, not on the old branch" "L-2 red $BASE" "$(print -r -- "$A" | jq -r '"\(.lane_id) \(.phase)"') $(TJ $T/rn '.lanes[1].start_from')"
+rt reset_lane "{\"run_id\":\"$RN\",\"lane_id\":\"L-2\"}" >/dev/null
 rt close_impl_run "{\"run_id\":\"$RN\",\"outcome\":\"aborted\"}" >/dev/null
 
 print "== R5: the removed judgments are gone; create_impl_run makes no model call =="
@@ -661,6 +660,21 @@ route $RV T-2 >/dev/null
 checkeq "…and its lane starts in a red phase with the runner" 'red true' "$(assign $RV T-2 | jq -r '"\(.phase) \(.command|contains("--test-runner"))"')"
 rt reset_lane "{\"run_id\":\"$RV\",\"lane_id\":\"L-1\"}" >/dev/null
 rt close_impl_run "{\"run_id\":\"$RV\",\"outcome\":\"aborted\"}" >/dev/null
+
+print "== a done task that acquires a finding after its red evidence landed proves the finding red; its old pins stay proven =="
+RE=$(redrun re '{}' '' '## Test runner
+
+Run one test file with `sh {files}`.'); BASE=$(git -C $T/re rev-parse HEAD)
+gored $RE red1
+greenres $(od "$A") 2 g1 1; record $RE L-1 >/dev/null   # a failing green iteration: the lane waits for the next one
+rt reset_lane "{\"run_id\":\"$RE\",\"lane_id\":\"L-1\"}" >/dev/null
+# T-1's red tests (P-1.1, P-1.2) are on the base; the gate then reopens it with F-001 (no branch left to continue)
+jq '(.lanes[0].merged)=true | (.tasks[]|select(.id=="T-1")) |= (del(.last_branch) | .finding_id="F-001" | .finding_ids=["F-001"])' $T/re/.spec-ralph/tracker.json > $T/re.tmp && mv $T/re.tmp $T/re/.spec-ralph/tracker.json
+checkeq "the task's pins: its plan pins and the finding" '["P-1.1","P-1.2","F-001"]' "$(status $RE | jq -c '.tasks[]|select(.id=="T-1")|.pins')"
+route $RE T-1 >/dev/null; A=$(assign $RE T-1)
+checkeq "the red tests of L-1 do not cover F-001: the lane is red, for the finding alone" "red true" "$(print -r -- "$A" | jq -r '"\(.phase) \(.command|contains("'"'"'--pins'"'"' '"'"'[\"F-001\"]'"'"'"))"')"
+rt reset_lane "{\"run_id\":\"$RE\",\"lane_id\":\"L-2\"}" >/dev/null
+rt close_impl_run "{\"run_id\":\"$RE\",\"outcome\":\"aborted\"}" >/dev/null
 
 #### END OF SECTIONS
 #### FOOTER
