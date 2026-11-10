@@ -13,7 +13,7 @@ WANTVER=${1:?usage: rt-v121-test.sh <expected-version>}
 
 rm -rf $T && mkdir -p $T/real
 cp "$SRC" $T/server.mjs
-cp "$(dirname $SRC)/jev.mjs" $T/jev.mjs && cp "$(dirname $SRC)/impl.mjs" $T/impl.mjs && cp "$(dirname $SRC)/prompts.mjs" "$(dirname $SRC)/jev-integrity.mjs" "$(dirname $SRC)/router.mjs" "$(dirname $SRC)/glm.mjs" $T/   # sibling modules (jev v1.4+, impl v1.7)
+cp "$(dirname $SRC)/jev.mjs" $T/jev.mjs && cp "$(dirname $SRC)/impl.mjs" $T/impl.mjs && cp "$(dirname $SRC)/prompts.mjs" "$(dirname $SRC)/jev-integrity.mjs" $T/   # sibling modules (jev v1.4+, impl v1.7)
 ln -s "$(dirname $SRC)/node_modules" $T/node_modules
 
 # Seed index: r-gone (open, vanished), r-gone-closed (closed, vanished), r-denied (open, unreadable).

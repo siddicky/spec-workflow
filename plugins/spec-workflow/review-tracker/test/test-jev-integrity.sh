@@ -216,8 +216,8 @@ check "hardFailures, only likely_weakened on" "hf_lw=4 t.py#0:test likely weaken
 check "hardFailures, only test_disabled on" "hf_td=3 t.py#1:test disabled|t.py#9:test disabled|t.py#12:test disabled" "$OUT"
 check "master switch off overrides per-output switches" "hf_master_off=0" "$OUT"
 check "a policy without hard_fail_outputs enforces both when hard_fail is on" "hf_legacy=7" "$OUT"
-check "shipped policy: both outputs on, master off on the GLM backend (uncalibrated; flags are annotations)" 'hf_shipped={"likely_weakened":true,"test_disabled":true} master=false' "$OUT"
-check "default policy on the GLM backend -> hardFailures returns nothing" "hf_default=0" "$OUT"
+check "shipped policy enforces both outputs (calibration 2026-11-07 v3: both MET at 0.6/0.4)" 'hf_shipped={"likely_weakened":true,"test_disabled":true} master=true' "$OUT"
+check "default policy -> hardFailures returns the flagged rows" "hf_default=7" "$OUT"
 check "shipped edit thresholds 0.6/0.4 flag 0.65 vs step 0.35; mirrors keep 0.7/0.3 (0.65 -> unclear)" "shipped_edit_lw=1 shipped_mirror=unclear" "$OUT"
 check "shipped thresholds and guard" "edit_thresholds=0.6/0.4 general=0.7/0.3 use_old_vacuous=true" "$OUT"
 
@@ -377,10 +377,10 @@ for (const [n, f] of [["edits", () => M.scoreTestEdits({ hunks, step_text: "s" }
 }
 EOF
 )
-check "no key: scoreTestEdits throws" "edits=THREW no GLM API key" "$OUT"
-check "no key: scoreMirrors throws" "mirrors=THREW no GLM API key" "$OUT"
-check "no key: scorePathIntent throws" "path=THREW no GLM API key" "$OUT"
-check "no key: scoreCheckStrength throws" "check=THREW no GLM API key" "$OUT"
+check "no key: scoreTestEdits throws" "edits=THREW no TypeSafe API key" "$OUT"
+check "no key: scoreMirrors throws" "mirrors=THREW no TypeSafe API key" "$OUT"
+check "no key: scorePathIntent throws" "path=THREW no TypeSafe API key" "$OUT"
+check "no key: scoreCheckStrength throws" "check=THREW no TypeSafe API key" "$OUT"
 OUT=$(REVIEW_TRACKER_JEV_FAKE=1 js <<'EOF'
 const M = await import(process.env.SERVER + "/jev-integrity.mjs");
 const J = await import(process.env.SERVER + "/jev.mjs");

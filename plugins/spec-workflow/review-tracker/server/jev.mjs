@@ -15,7 +15,6 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
-import * as glm from "./glm.mjs";
 
 export const EVIDENCE_QSET = "evidence-v1";
 export const DEDUP_QSET = "dedup-v1";
@@ -42,18 +41,9 @@ let client = null;
 // The SDK is imported lazily so every non-Jev tool keeps working when the
 // package or the key is missing. The SDK's default logger is console (stdout),
 // which would corrupt the MCP stdio stream — it is always routed to stderr.
-// The System One backend: GLM (Z.ai GLM Coding Plan, glm.mjs) by default; REVIEW_TRACKER_JEV=typesafe goes back to
-// TypeSafe's Jev; REVIEW_TRACKER_JEV_FAKE=1 is the deterministic fake the tests use.
-export const backend = () =>
-  process.env.REVIEW_TRACKER_JEV_FAKE === "1" ? "fake" : process.env.REVIEW_TRACKER_JEV === "typesafe" ? "typesafe" : "glm";
-
 export async function getClient() {
   if (client) return client;
-  if (backend() === "fake") return (client = makeFakeClient());
-  if (backend() === "glm") {
-    glm.glmKey(); // fail before any work, as a missing TypeSafe key did
-    return (client = glm.makeGlmClient());
-  }
+  if (process.env.REVIEW_TRACKER_JEV_FAKE === "1") return (client = makeFakeClient());
   try {
     sdk ??= await import("@typesafe-ai/sdk");
   } catch (err) {
@@ -74,8 +64,7 @@ export async function getClient() {
 }
 
 export async function builders() {
-  if (backend() === "fake") return fakeBuilders;
-  if (backend() === "glm") return glm.builders;
+  if (process.env.REVIEW_TRACKER_JEV_FAKE === "1") return fakeBuilders;
   sdk ??= await import("@typesafe-ai/sdk");
   return { noul: sdk.noul, choice: sdk.choice, score: sdk.score };
 }

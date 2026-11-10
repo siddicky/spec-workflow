@@ -19,7 +19,6 @@ import crypto from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import * as jev from "./jev.mjs";
-import * as router from "./router.mjs";
 import { reviewSkeleton, effortError } from "./prompts.mjs";
 import * as integrity from "./jev-integrity.mjs";
 // The baseline matcher lives with wave-merge; a copy of the server without bin/ (the test harness) keeps the stored
@@ -1021,7 +1020,7 @@ export function registerImplTools(tools, H) {
       };
       let sc;
       try {
-        sc = await router.scoreRouting(state);
+        sc = await jev.scoreRouting(state);
       } catch (err) {
         throw new ToolError(`routing failed (${err.message}); proposals were saved as tasks — retry route_wave with the same candidates`);
       }

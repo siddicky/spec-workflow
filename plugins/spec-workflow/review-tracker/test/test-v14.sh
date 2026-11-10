@@ -11,7 +11,7 @@ NODE=${NODE:-$(command -v node || ls -d $HOME/.nvm/versions/node/*/bin/node 2>/d
 SRCDIR=$TD/../server
 T=/tmp/rt-v14
 rm -rf $T && mkdir -p $T/p1
-cp $SRCDIR/review-tracker.mjs $T/server.mjs && cp $SRCDIR/jev.mjs $T/jev.mjs && cp $SRCDIR/impl.mjs $T/impl.mjs && cp $SRCDIR/prompts.mjs $SRCDIR/jev-integrity.mjs $SRCDIR/router.mjs $SRCDIR/glm.mjs $T/ && ln -s $SRCDIR/node_modules $T/node_modules
+cp $SRCDIR/review-tracker.mjs $T/server.mjs && cp $SRCDIR/jev.mjs $T/jev.mjs && cp $SRCDIR/impl.mjs $T/impl.mjs && cp $SRCDIR/prompts.mjs $SRCDIR/jev-integrity.mjs $T/ && ln -s $SRCDIR/node_modules $T/node_modules
 echo '{}' > $T/runs-index.json
 
 call() { # call <env-prefix-args...> -- <tool> <json>
@@ -121,7 +121,7 @@ check "lane_stats counts merged duplicates (muse: F-002, F-008)" '2' "$(rt lane_
 print "== Jev unavailable: clean ToolError, other tools unaffected =="
 mkdir -p $T/nohome
 OUT=$(call jev_find_duplicates "{\"run_id\":\"$RID\",\"min_similarity\":0,\"refresh\":true}" HOME=$T/nohome TYPESAFE_API_KEY=)
-check "missing key -> Jev unavailable ToolError" 'TOOL-ERROR: Jev unavailable: no GLM API key' "$OUT"
+check "missing key -> Jev unavailable ToolError" 'TOOL-ERROR: Jev unavailable: no TypeSafe API key' "$OUT"
 check "non-Jev tools still work without a key" '"run_id"' "$(call status "{\"run_id\":\"$RID\"}" HOME=$T/nohome TYPESAFE_API_KEY=)"
 check "no-op Jev call needs no client" 'nothing to check' "$(call jev_check_evidence "{\"run_id\":\"$RID\"}" HOME=$T/nohome TYPESAFE_API_KEY=)"
 
