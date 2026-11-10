@@ -47,6 +47,7 @@ SHARDS=(
   "red-14-15|test-red.sh|14-15|"
   "red-19-20|test-red.sh|19-20|"
   "red-2-3|test-red.sh|2-3|"
+  "red-21-22|test-red.sh|21-22|"
   "gate-model|test-gate-model.sh|all|"
   "impl-seq|test-impl-seq.sh|all|"
   "impl-v19|test-impl-v19.sh|all|"

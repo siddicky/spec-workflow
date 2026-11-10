@@ -213,6 +213,7 @@ check "create_impl_run refuses an older server before reading anything" "older t
 OUT=$(rt create_run '{"name":"v","lanes":["claude"],"base_dir":"/tmp/rt-v19/p20","min_server_version":"1.0.0"}')
 VID=$(print -r -- "$OUT" | jq -r .run_id)
 check "an older minimum passes" 'r-' "$VID"
+check "a malformed version is refused" 'min_server_version must be a version string' "$(rt create_run '{"name":"v","lanes":["claude"],"base_dir":"/tmp/rt-v19/p20","min_server_version":"latest"}')"
 check "the run stores the server version it was created under" "$VER" "$(rt get_run "{\"run_id\":\"$VID\"}" | jq -r .server_version)"
 
 print "== carry_from: a restarted review seeds its ledger from a closed run =="
@@ -235,6 +236,9 @@ rt close_run "{\"run_id\":\"$SID\",\"reason\":\"restarting after a plan rewrite\
 mkdir -p $T/impl
 print -r -- '{"kind":"implement","run_id":"i-fake","lanes":[],"status":"closed"}' > $T/impl/tracker.json
 jq --arg p "$T/impl/tracker.json" '. + {"i-fake": {name:"impl", mode:"implement", kind:"implement", base_dir:"/tmp/rt-v19/impl", state_path:$p, created_at:"2026-11-01T00:00:00.000Z", status:"closed"}, "r-gone": {name:"gone", mode:"adversary", base_dir:"/tmp/rt-v19/gone", state_path:"/tmp/rt-v19/gone/tracker.json", created_at:"2026-11-01T00:00:00.000Z", status:"closed"}}' $T/runs-index.json > $T/idx.tmp && mv $T/idx.tmp $T/runs-index.json
+check "carry_from: an unknown run is refused" 'carry_from: unknown run_id "r-nope"' "$(rt create_run '{"name":"n","lanes":["claude"],"base_dir":"/tmp/rt-v19/p13","carry_from":"r-nope"}')"
+check "…an implementation run is refused" 'carry_from: run i-fake is an implementation run' "$(rt create_run '{"name":"n","lanes":["claude"],"base_dir":"/tmp/rt-v19/p13","carry_from":"i-fake"}')"
+check "…a run whose state file cannot be read is refused" 'carry_from: state file unreadable for r-gone' "$(rt create_run '{"name":"n","lanes":["claude"],"base_dir":"/tmp/rt-v19/p13","carry_from":"r-gone"}')"
 mkdir -p $T/p13; print "# plan v1\nstep 1\nstep 2\nstep 3\n" > $T/p13/plan.md
 OUT=$(rt create_run "$(jq -nc --arg s $SID --arg h $(sha $T/p13/plan.md) '{name:"restart",lanes:[{lane:"claude",role:"verify"},{lane:"muse",role:"discover"},{lane:"grok",role:"discover"}],base_dir:"/tmp/rt-v19/p13",cycle_cap:3,carry_from:$s,snapshot:$h,artifact_path:"/tmp/rt-v19/p13/plan.md"}')")
 NRID=$(print -r -- "$OUT" | jq -r .run_id)
@@ -269,6 +273,8 @@ rt close_run "{\"run_id\":\"$NRID\",\"reason\":\"restart again\",\"force\":true}
 OUT=$(rt create_run "$(jq -nc --arg s $NRID --arg h $(sha $T/p13/plan.md) '{name:"restart2",lanes:[{lane:"claude",role:"verify"},{lane:"muse",role:"discover"}],base_dir:"/tmp/rt-v19/p13",carry_from:$s,snapshot:$h,artifact_path:"/tmp/rt-v19/p13/plan.md"}')")
 RRID=$(print -r -- "$OUT" | jq -r .run_id)
 check "same base_dir: the closed run's whole ledger carries (merged duplicate included), ids continue" '{"findings":6,"next_finding_id":"F-007"}' "$(print -r -- "$OUT" | jq -c '.carried | {findings,next_finding_id}')"
+check "…the archived source run is still readable, with its whole ledger" "$NRID closed 6" "$(rt get_run "{\"run_id\":\"$NRID\"}" | jq -r '"\(.run_id) \(.status) \(.findings|length)"')"
+check "…and its index entry points at the archive" 'tracker-' "$(jq -r --arg r $NRID '.[$r].state_path' $T/runs-index.json)"
 # a fresh report that a carried, fixed finding persists must not vanish behind the old FIXED attestation
 OUT=$(rt ledger_add "$(jq -nc --arg r $RRID '{run_id:$r,severity:"MAJOR",description:"the step 3 migration still has no rollback",lane:"muse",repro:"plan:30"}')")
 check "a new report of a carried defect" '"id": "F-007"' "$OUT"
