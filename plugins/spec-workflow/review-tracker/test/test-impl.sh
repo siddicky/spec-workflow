@@ -284,9 +284,9 @@ check "a dependency resolved on_base by resolve_task is satisfied" '["T-2"]' "$(
 rt close_impl_run "{\"run_id\":\"$RB3\",\"outcome\":\"aborted\"}" >/dev/null
 RB4=$(depmk $T/rb4 routeb4)
 # T-1 was done on a lane whose branch never merged, reopened, then closed by the gate (auto landed_by): the gate saw it FIXED on the merged head
-jq '(.tasks[]|select(.id=="T-1")) |= (.status="done" | .resolution={kind:"landed_by",by_task:null,auto:true,reason:"F-001 attested FIXED",at:"2026-11-09T00:00:00Z"}) | .lane_seq=1 | .lanes=[{id:"L-1",task_id:"T-1",wave:1,branch:"b1",status:"done",merged:false,iterations:1,current_iter:1,history:[]}]' $T/rb4/.spec-ralph/tracker.json > $T/rb.tmp && mv $T/rb.tmp $T/rb4/.spec-ralph/tracker.json
+jq '(.tasks[]|select(.id=="T-1")) |= (.status="done" | .gate_closed={cycle:1,snapshot:"h1"} | .resolution={kind:"landed_by",by_task:null,auto:true,reason:"F-001 attested FIXED",at:"2026-11-09T00:00:00Z"}) | .lane_seq=1 | .lanes=[{id:"L-1",task_id:"T-1",wave:1,branch:"b1",status:"done",merged:false,iterations:1,current_iter:1,history:[]}]' $T/rb4/.spec-ralph/tracker.json > $T/rb.tmp && mv $T/rb.tmp $T/rb4/.spec-ralph/tracker.json
 check "a dependency the gate closed without a lane is satisfied, whatever its earlier lane" '["T-2"]' "$(rt route_wave "{\"run_id\":\"$RB4\",\"candidates\":[{\"task_id\":\"T-2\"}]}" | jq -c .picked)"
-jq 'del(.tasks[0].resolution) | del(.waves[]) | .wave=0 | .cycle=0 | (.tasks[]|select(.id=="T-2")|.status)="pending"' $T/rb4/.spec-ralph/tracker.json > $T/rb.tmp && mv $T/rb.tmp $T/rb4/.spec-ralph/tracker.json
+jq 'del(.tasks[0].resolution) | del(.tasks[0].gate_closed) | del(.waves[]) | .wave=0 | .cycle=0 | (.tasks[]|select(.id=="T-2")|.status)="pending"' $T/rb4/.spec-ralph/tracker.json > $T/rb.tmp && mv $T/rb.tmp $T/rb4/.spec-ralph/tracker.json
 check "…without that record the unmerged lane still holds the dependent" '"routed": false' "$(rt route_wave "{\"run_id\":\"$RB4\",\"candidates\":[{\"task_id\":\"T-2\"}]}")"
 rt close_impl_run "{\"run_id\":\"$RB4\",\"outcome\":\"aborted\"}" >/dev/null
 
@@ -1445,7 +1445,10 @@ check "a chain that ends at a done task whose branch has not merged still blocks
 jq '(.lanes[0].merged)=true' $T/rcd/.spec-ralph/tracker.json > $T/rcd.tmp && mv $T/rcd.tmp $T/rcd/.spec-ralph/tracker.json
 rcd T-6 landed_by T-4 >/dev/null
 OUT=$(rt route_wave "{\"run_id\":\"$RCD\",\"candidates\":[{\"task_id\":\"T-2\"},{\"new\":{\"title\":\"after f\",\"ac_refs\":[],\"rationale\":\"write \`src/h.py\`\",\"depends_on\":[\"T-6\"]}}]}")
-check "once the task at the end has landed, the dependents start (superseded_by chain, landed_by)" '["T-2","T-7"]' "$(print -r -- "$OUT" | jq -c .picked)"
+check "a proposal cannot depend on a closed task: the refusal names the task that carries its work now" 'new.depends_on names T-6, which is closed (landed_by T-4) and cannot be waited on — depend on T-4, which carries its work now' "$OUT"
+check "…and nothing was created" '6' "$(RTJ $T/rcd '.tasks|length')"
+OUT=$(rt route_wave "{\"run_id\":\"$RCD\",\"candidates\":[{\"task_id\":\"T-2\"},{\"new\":{\"title\":\"after f\",\"ac_refs\":[],\"rationale\":\"write \`src/h.py\`\",\"depends_on\":[\"T-4\"]}}]}")
+check "once the task the dependency was handed to has landed, the dependents start (superseded_by twice, landed_by)" '["T-2","T-7"]' "$(print -r -- "$OUT" | jq -c .picked)"
 rt close_impl_run "{\"run_id\":\"$RCD\",\"outcome\":\"aborted\"}" >/dev/null
 RCW=$(depmk $T/rcw chainwaive)
 rt resolve_task "{\"run_id\":\"$RCW\",\"task_id\":\"T-1\",\"resolution\":\"superseded_by\",\"by_task\":\"T-3\",\"reason\":\"chain test\"}" >/dev/null
@@ -1456,7 +1459,7 @@ rt close_impl_run "{\"run_id\":\"$RCW\",\"outcome\":\"aborted\"}" >/dev/null
 RCY=$(newrun $T/rcy cyc)
 rcy() { rt resolve_task "$(jq -nc --arg r $RCY --arg t $1 --arg by $2 '{run_id:$r,task_id:$t,resolution:"superseded_by",by_task:$by,reason:"cycle test"}')"; }
 rcy T-1 T-2 >/dev/null; rcy T-2 T-4 >/dev/null
-check "resolve_task refuses a resolution that would close a cycle, naming the chain" 'T-4 cannot be superseded_by T-1: T-1 -> T-2 -> T-4 already resolves to T-4' "$(rcy T-4 T-1)"
+check "resolve_task refuses a resolution that would close a cycle: the task named is closed, and what it stood for is with this task" 'T-4 cannot be superseded_by T-1: T-1 is closed itself (superseded_by T-2) and holds nothing any more; what it stood for is with T-4 now, so this would be a cycle' "$(rcy T-4 T-1)"
 check "…and the refused task is untouched" 'pending' "$(jq -r '.tasks[]|select(.id=="T-4")|.status' $T/rcy/.spec-ralph/tracker.json)"
 check "…a direct two-task loop is refused too" 'T-4 cannot be superseded_by T-2' "$(rcy T-4 T-2)"
 rt close_impl_run "{\"run_id\":\"$RCY\",\"outcome\":\"aborted\"}" >/dev/null
@@ -1529,7 +1532,8 @@ GMC=$(rt open_wave_gate "{\"run_id\":\"$RMC\"}" | jq -r .gate_run_id); gate_cycl
 rt resolve_task "{\"run_id\":\"$RMC\",\"task_id\":\"T-7\",\"resolution\":\"superseded_by\",\"by_task\":\"T-3\",\"reason\":\"T-3 rewrites src/a.py anyway\"}" >/dev/null
 check "resolving a merge-conflict task retires the branch it repaired, recording which task did" 'superseded T-7' "$(RTJ $T/rmc '.lanes[0]|"\(.status) \(.superseded_task)"')"
 OUT=$(rt route_wave "{\"run_id\":\"$RMC\",\"candidates\":[{\"task_id\":\"T-2\"},{\"task_id\":\"T-4\"}]}")
-check "…the original task's dependent now waits on the task the repair was resolved to" 'not_ready: waits on T-3 (pending; T-7 was resolved to it)' "$(print -r -- "$OUT" | jq -r '.reasons["T-2"]')"
+check "…the original task, whose branch never landed, is closed with its repair, in favour of the same task" 'skipped superseded_by T-3 true T-7' "$(RTJ $T/rmc '.tasks[]|select(.id=="T-1")|"\(.status) \(.resolution.kind) \(.resolution.by_task) \(.resolution.auto) \(.resolution.with)"')"
+check "…so its dependent now waits on that task" 'not_ready: waits on T-3 (pending; T-1 was resolved to it)' "$(print -r -- "$OUT" | jq -r '.reasons["T-2"]')"
 check "…while independent work goes on" '["T-4"]' "$(print -r -- "$OUT" | jq -c .picked)"
 MCA=$(rt assign_lane_iteration "{\"run_id\":\"$RMC\",\"task_id\":\"T-4\"}"); iterfile $(print -r -- "$MCA" | jq -r .out_dir) 1 0 mc2 nochecks
 rt record_lane_iteration "{\"run_id\":\"$RMC\",\"lane_id\":\"L-2\"}" >/dev/null; doattest $RMC L-2 T-4 FIXED >/dev/null
@@ -1660,10 +1664,12 @@ check "…" '| 3 | (merge-only) | L-1 |' "$(cat $T/rvc/.spec-ralph/report.md)"
 # D. a chain of three resolutions, all before any wave
 VD=$(newrun $T/rvd vd); TVD() { jq -r "$1" $T/rvd/.spec-ralph/tracker.json; }
 rvd() { rt resolve_task "$(jq -nc --arg r $VD --arg t $1 --arg k $2 --arg by "${3:-}" '{run_id:$r,task_id:$t,resolution:$k,reason:"chain"} + (if $by=="" then {} else {by_task:$by} end)')" >/dev/null; }
-rvd T-1 superseded_by T-2; rvd T-2 superseded_by T-3; rvd T-3 on_base; rvd T-4 waived; rvd T-5 superseded_by T-4
+rvd T-1 superseded_by T-2; rvd T-2 superseded_by T-3; rvd T-3 on_base
+check "a closed task cannot take a task over (it holds nothing): the refusal says how it was closed" 'T-5 cannot be superseded_by T-3: T-3 is closed itself (on_base) and holds nothing any more — name a task that is open or done, or resolve T-5 on_base / waived' "$(rt resolve_task "{\"run_id\":\"$VD\",\"task_id\":\"T-5\",\"resolution\":\"superseded_by\",\"by_task\":\"T-3\",\"reason\":\"chain\"}")"
+rvd T-5 superseded_by T-4; rvd T-4 waived
 drive $VD $T/rvd fakemerge close_impl_run
 check "a chain of three resolutions: next[0] drives the run up to the close" 'ok route_wave assign_wave_merge record_wave_merge open_wave_gate record_wave_gate' "${DRIVE_ERR:-ok} ${(j: :)DRIVE_LOG}"
-check "…the verification merge runs the checks of tasks whose chain ends on_base (T-1 -> T-2 -> T-3), not of one whose chain ends waived (T-5 -> T-4)" '["T-1 test -f add.py","T-2 ! grep -q TODO mul.py"]' "$(jq -c '[.checks.local[]|"\(.task_id) \(.cmd)"]' $(TVD '.waves[0].merge_assigned.manifest_file'))"
+check "…the verification merge runs the checks that ended with the run (T-1 -> T-2 -> T-3 on_base), not the one that was waived (T-5 -> T-4 waived)" '["T-1 test -f add.py","T-2 ! grep -q TODO mul.py"]' "$(jq -c '[.checks.local[]|"\(.task_id) \(.cmd)"]' $(TVD '.waves[0].merge_assigned.manifest_file'))"
 check "…verified now: another empty wave is refused, pointing at next[]" 'a wave without lanes has nothing to do' "$(rt route_wave "{\"run_id\":\"$VD\",\"candidates\":[]}")"
 check "…and next[0] is the close" 'close_impl_run outcome=complete' "$(nx0 $VD)"
 drive $VD $T/rvd fakemerge
@@ -1699,6 +1705,157 @@ check "a wave that landed nothing but carries a finding claimed fixed opens a cy
 check "…saying why" 'the wave landed nothing: only carried findings to attest' "$(print -r -- "$G" | jq -r .gate_scope.why)"
 check "…with the finding to attest" "F-001 $EKT2" "$(print -r -- "$G" | jq -r '.carried_findings[]|"\(.finding_id) \(.task_id)"')"
 rt close_impl_run "{\"run_id\":\"$VE\",\"outcome\":\"aborted\"}" >/dev/null
+
+print "== hand-over: what a closed task held goes to the task it was closed for, to the run, or to the waived list (AB-r1 1-4) =="
+# inv <repo>: the state invariants of impl-invariants.mjs on the run's tracker ("ok", or the violations)
+inv() { "$NODE" --input-type=module -e 'import fs from "node:fs"; const { checkInvariants } = await import(process.argv[2]); const v = checkInvariants(JSON.parse(fs.readFileSync(process.argv[1], "utf8"))); console.log(v.length ? v.join("; ") : "ok");' $1/.spec-ralph/tracker.json $TD/impl-invariants.mjs; }
+rsx() { rt resolve_task "$(jq -nc --arg r $1 --arg t $2 --arg k $3 --arg by "${4:-}" '{run_id:$r,task_id:$t,resolution:$k,reason:"hand-over test"} + (if $by=="" then {} else {by_task:$by} end)')"; }
+hlane() { # hlane <run> <task> <lane> <head>: one passing iteration, attested FIXED
+  local a; a=$(rt assign_lane_iteration "{\"run_id\":\"$1\",\"task_id\":\"$2\"}"); iterfile $(print -r -- "$a" | jq -r .out_dir) 1 0 $4 nochecks
+  rt record_lane_iteration "{\"run_id\":\"$1\",\"lane_id\":\"$3\"}" >/dev/null; doattest $1 $3 $2 FIXED >/dev/null
+}
+
+# AB-r1 1: a task resolved after the latest merge was assigned is a change no merge has run with. Complete is
+# refused and not offered, whatever else is open (it used to depend on no task being open)
+H1=$(depmk $T/h1 handone)
+rt route_wave "{\"run_id\":\"$H1\",\"candidates\":[{\"task_id\":\"T-4\"}]}" >/dev/null
+hlane $H1 T-4 L-1 h1a
+HM=$(rt assign_wave_merge "{\"run_id\":\"$H1\"}")
+mres $(print -r -- "$HM" | jq -r .result_path) 1 hh1 "[{\"lane\":\"L-1\",\"branch\":\"$(RTJ $T/h1 '.lanes[0].branch')\",\"sha\":\"m1\"}]" '[]'
+rt record_wave_merge "{\"run_id\":\"$H1\"}" >/dev/null
+GH1=$(rt open_wave_gate "{\"run_id\":\"$H1\"}" | jq -r .gate_run_id); gate_cycle $GH1 1; rt record_wave_gate "{\"run_id\":\"$H1\"}" >/dev/null
+rsx $H1 T-6 on_base >/dev/null
+ST1=$(rt impl_status "{\"run_id\":\"$H1\"}")
+checknot "a task resolved after a clean merge while other tasks are open: complete is not offered" 'outcome=complete' "$(print -r -- "$ST1" | jq -c .next)"
+check "…the board says what no merge has run with" '["T-6 was resolved on_base"]' "$(print -r -- "$ST1" | jq -c .unverified)"
+check "…next[0] is the exact call that routes what can start now" "route_wave {\"run_id\":\"$H1\",\"candidates\":[{\"task_id\":\"T-1\"},{\"task_id\":\"T-3\"}]} " "$(print -r -- "$ST1" | jq -r '.next[0]')"
+check "…and says its merge verifies the run" 'its merge also verifies the run (T-6 was resolved after the wave 1 merge was assigned)' "$(print -r -- "$ST1" | jq -r '.next[0]')"
+check "…complete is refused, naming the change and the call" 'complete refused: T-6 was resolved after the wave 1 merge was assigned, so the run has not been verified in its current state — route the open tasks (route_wave {' "$(rt close_impl_run "{\"run_id\":\"$H1\",\"outcome\":\"complete\"}")"
+check "the on_base task's acceptance check is the run's now" '[{"ac":"AC-6","cmd":"test -f src/f.py","from":"T-6"}]' "$(print -r -- "$ST1" | jq -c .run_checks)"
+OUT=$(rt route_wave "$(print -r -- "$ST1" | jq -r '.next[0]' | sed -E 's/^route_wave (.*\]\}) — .*$/\1/')")
+check "the call next[0] names is accepted as written (T-3 shares a file with T-1 and waits)" '["T-1"]' "$(print -r -- "$OUT" | jq -c .picked)"
+hlane $H1 T-1 L-2 h1b
+HM=$(rt assign_wave_merge "{\"run_id\":\"$H1\"}")
+check "the routed wave's merge runs the check the run holds" '["T-1 test -f src/a.py","T-4 test -f src/d.py","T-6 test -f src/f.py"] run' "$(jq -r '"\([.checks.local[]|"\(.task_id) \(.cmd)"]|tojson) \(.checks.local[]|select(.task_id=="T-6")|.held_by)"' $(print -r -- "$HM" | jq -r .manifest_file))"
+mres $(print -r -- "$HM" | jq -r .result_path) 2 hh2 "[{\"lane\":\"L-2\",\"branch\":\"$(RTJ $T/h1 '.lanes[1].branch')\",\"sha\":\"m2\"}]" '[]'
+rt record_wave_merge "{\"run_id\":\"$H1\"}" >/dev/null
+rt open_wave_gate "{\"run_id\":\"$H1\"}" >/dev/null; gate_cycle $GH1 2; rt record_wave_gate "{\"run_id\":\"$H1\"}" >/dev/null
+ST1=$(rt impl_status "{\"run_id\":\"$H1\"}")
+check "that merge ran with the resolution: nothing is unverified" '[]' "$(print -r -- "$ST1" | jq -c .unverified)"
+checknot "complete is still not offered: tasks are open" 'outcome=complete' "$(print -r -- "$ST1" | jq -c .next)"
+check "…and refused, naming them" 'complete refused: 3 task(s) are still open (T-2 pending, T-3 pending, T-5 pending): route them, or resolve_task what will not run' "$(rt close_impl_run "{\"run_id\":\"$H1\",\"outcome\":\"complete\"}")"
+check "the state invariants hold" 'ok' "$(inv $T/h1)"
+rt close_impl_run "{\"run_id\":\"$H1\",\"outcome\":\"aborted\"}" >/dev/null
+
+# AB-r1 2: the repair of a conflicting branch closed in favour of another task. The branch is retired, the task it
+# belonged to is closed with the repair, and the AC that branch was to deliver waits on the task that took over
+H2=$(newrun $T/h2 handtwo)
+rt route_wave "{\"run_id\":\"$H2\",\"candidates\":[{\"task_id\":\"T-3\"}]}" >/dev/null
+hlane $H2 T-3 L-1 h2a
+H2B=$(RTJ $T/h2 '.lanes[0].branch')
+HM=$(rt assign_wave_merge "{\"run_id\":\"$H2\"}")
+jq -n --arg b $H2B '{wave:1,base_sha:"b",head_sha:"hh21",merged:[],already:[],conflicts:[{lane:"L-1",branch:$b,files:["cli.py"]}],errors:[],verification:[],merge_checks:[],local_checks:[],all_checks_passed:true}' > $(print -r -- "$HM" | jq -r .result_path)
+rt record_wave_merge "{\"run_id\":\"$H2\"}" >/dev/null
+GH2=$(rt open_wave_gate "{\"run_id\":\"$H2\"}" | jq -r .gate_run_id); gate_cycle $GH2 1; rt record_wave_gate "{\"run_id\":\"$H2\"}" >/dev/null
+rsx $H2 T-5 waived >/dev/null   # AC-3 is then delivered by T-3 alone, whose branch conflicted (repair: T-6)
+OUT=$(rsx $H2 T-6 superseded_by T-1)
+check "a conflict repair resolved in favour of an open task: the AC its branch was to deliver waits on that task" '[{"ac":"AC-3","cmd":"test -f cli.py","waiting_on":["T-1"]}]' "$(print -r -- "$OUT" | jq -c .still_deferred_merge_checks)"
+check "…the result says what changed hands: the task the branch belonged to is closed with the repair, the branch retired" '["T-3"] ["L-1"] T-1' "$(print -r -- "$OUT" | jq -r '"\(.handed.closed_with_it|tojson) \(.handed.retired_branches|tojson) \(.handed.to)"')"
+check "…T-1 delivers AC-3 from now on" '["AC-3"]' "$(RTJ $T/h2 '.tasks[]|select(.id=="T-1")|.delivers_acs|tojson')"
+check "…the waived task's check is listed as waived, not lost" '[{"ac":"AC-4","cmd":"test -f wire.py","from":"T-5","by":"T-5"}]' "$(rt impl_status "{\"run_id\":\"$H2\"}" | jq -c .waived_checks)"
+check "…and the closed tasks hold nothing (state invariants)" 'ok' "$(inv $T/h2)"
+rt route_wave "{\"run_id\":\"$H2\",\"candidates\":[{\"task_id\":\"T-4\"}]}" >/dev/null
+hlane $H2 T-4 L-2 h2b
+HM=$(rt assign_wave_merge "{\"run_id\":\"$H2\"}")
+check "the next merge defers the AC's check before it runs anything" '[{"ac":"AC-3","cmd":"test -f cli.py","waiting_on":["T-1"]}] []' "$(print -r -- "$HM" | jq -c .deferred_merge_checks) $(jq -c '.checks.merge' $(print -r -- "$HM" | jq -r .manifest_file))"
+checknot "…and does not take the retired branch" "$H2B" "$(jq -c .lanes $(print -r -- "$HM" | jq -r .manifest_file))"
+rt close_impl_run "{\"run_id\":\"$H2\",\"outcome\":\"aborted\"}" >/dev/null
+
+# AB-r1 3: a hand-over may not leave a task waiting on itself. A cycle through other tasks is refused; a direct
+# dependency of the replacement on the task it replaces is dropped (it stands for that work now)
+H3=$(depmk $T/h3 handthree)
+check "superseded_by a task that waits on this one through another task is refused, naming the cycle" "T-1 cannot be superseded_by T-5: T-2 depends on T-1 and T-5 waits on T-2, so handing T-1's dependents to T-5 would leave T-5 waiting on itself (T-5 -> T-2 -> T-5) — close T-2 in favour of T-5 first, or name a task that does not depend on T-1" "$(rsx $H3 T-1 superseded_by T-5)"
+check "…and nothing changed" 'pending ["T-1"] 0' "$(RTJ $T/h3 '"\(.tasks[0].status) \(.tasks[1].depends_on|tojson) \(.seq)"')"
+OUT=$(rsx $H3 T-1 superseded_by T-2)
+check "superseded_by a task that depends on this one directly: accepted, and that dependency is dropped" '["T-1"]' "$(print -r -- "$OUT" | jq -c .handed.dropped_dependencies)"
+check "…the replacement waits on nothing and holds the closed task's acceptance check next to its own" '[] [{"ac":"AC-2","cmd":"test -f src/b.py"},{"ac":"AC-1","cmd":"test -f src/a.py","from":"T-1"}]' "$(RTJ $T/h3 '.tasks[]|select(.id=="T-2")|"\(.depends_on|tojson) \(.local_checks|tojson)"')"
+check "…so it can be routed" '["T-2"]' "$(rt route_wave "{\"run_id\":\"$H3\",\"candidates\":[{\"task_id\":\"T-2\"}]}" | jq -c .picked)"
+check "…state invariants" 'ok' "$(inv $T/h3)"
+rt close_impl_run "{\"run_id\":\"$H3\",\"outcome\":\"aborted\"}" >/dev/null
+
+# AB-r1 4 (and 3, the proposal case): one owner per finding, and the finding's check moves with it
+H4=$(newrun $T/h4 handfour)
+rt route_wave "{\"run_id\":\"$H4\",\"candidates\":[{\"task_id\":\"T-4\"}]}" >/dev/null
+hlane $H4 T-4 L-1 h4a
+HM=$(rt assign_wave_merge "{\"run_id\":\"$H4\"}")
+jq -n '{wave:1,base_sha:"b",head_sha:"hh41",merged:[],already:[],conflicts:[],errors:[],verification:[],merge_checks:[],local_checks:[],all_checks_passed:true}' > $(print -r -- "$HM" | jq -r .result_path)
+rt record_wave_merge "{\"run_id\":\"$H4\"}" >/dev/null
+GH4=$(rt open_wave_gate "{\"run_id\":\"$H4\"}" | jq -r .gate_run_id); gate_cycle $GH4 1
+for d in "docs name the wrong function" "docs miss mul"; do
+  rt ledger_add "$(jq -nc --arg r $GH4 --arg d "$d" '{run_id:$r,severity:"MAJOR",description:$d,ref:"docs.md:1",fix:"fix it",lane:"codex"}')" >/dev/null
+done
+for f in F-001 F-002; do rt adjudicate "{\"run_id\":\"$GH4\",\"finding_id\":\"$f\",\"disposition\":\"ADOPTED\",\"evidence\":\"docs.md:1 shows it\"}" >/dev/null; done
+rt record_wave_gate "{\"run_id\":\"$H4\",\"finding_checks\":{\"F-001\":\"test -f docs.md\"}}" >/dev/null
+HG1=$(RTJ $T/h4 '.tasks[]|select(.finding_id=="F-001")|.id'); HG2=$(RTJ $T/h4 '.tasks[]|select(.finding_id=="F-002")|.id')
+rsx $H4 $HG1 superseded_by T-2 >/dev/null
+check "a finding task closed in favour of a plan task: that task owns the finding, with the finding's check" '["F-001"] [{"ac":"AC-2","cmd":"! grep -q TODO mul.py"},{"ac":"F-001","cmd":"test -f docs.md"}]' "$(RTJ $T/h4 '.tasks[]|select(.id=="T-2")|"\(.finding_ids|tojson) \(.local_checks|tojson)"')"
+check "…the closed task owns nothing" 'null []' "$(RTJ $T/h4 ".tasks[]|select(.id==\"$HG1\")|\"\(.finding_id) \(.local_checks|tojson)\"")"
+NT4=$(RTJ $T/h4 '.tasks|length')
+OUT=$(rt route_wave "{\"run_id\":\"$H4\",\"candidates\":[{\"new\":{\"title\":\"again\",\"ac_refs\":[],\"rationale\":\"r\",\"covers_findings\":[\"F-001\"]}}]}")
+check "a proposal covering a finding an open task took over is refused: no second owner, no duplicate work" "open task T-2 covers F-001 (it took F-001 over from $HG1) — it already answers for F-001: leave F-001 out, or resolve_task T-2 first" "$OUT"
+check "…and nothing was created" "$NT4 0" "$(RTJ $T/h4 '.tasks|length') $(RTJ $T/h4 '[.waves[]|select(.n>1)]|length')"
+OUT=$(rt route_wave "{\"run_id\":\"$H4\",\"candidates\":[{\"task_id\":\"T-2\"},{\"new\":{\"title\":\"fix two\",\"ac_refs\":[],\"rationale\":\"r2\",\"covers_findings\":[\"F-002\"],\"depends_on\":[\"$HG2\"]}}]}")
+HP=$(RTJ $T/h4 '.tasks[-1].id')
+check "a proposal that depends on the finding task it takes over does not wait on itself: it starts" "[\"T-2\",\"$HP\"]" "$(print -r -- "$OUT" | jq -c .picked)"
+check "…its dependency on that task is dropped; it is the finding's one owner; the finding task is closed" "[] [\"F-002\"] skipped" "$(RTJ $T/h4 '.tasks[-1]|"\(.depends_on|tojson) \(.finding_ids|tojson)"') $(RTJ $T/h4 ".tasks[]|select(.id==\"$HG2\")|.status")"
+hlane $H4 T-2 L-2 h4b; hlane $H4 $HP L-3 h4c
+HM=$(rt assign_wave_merge "{\"run_id\":\"$H4\"}")
+mres $(print -r -- "$HM" | jq -r .result_path) 2 hh42 "[{\"lane\":\"L-2\",\"branch\":\"$(RTJ $T/h4 '.lanes[1].branch')\",\"sha\":\"m2\"},{\"lane\":\"L-3\",\"branch\":\"$(RTJ $T/h4 '.lanes[2].branch')\",\"sha\":\"m3\"}]" '[]'
+rt record_wave_merge "{\"run_id\":\"$H4\"}" >/dev/null
+G=$(rt open_wave_gate "{\"run_id\":\"$H4\"}")
+check "each finding is carried under its one owner (covered_by: the task it was taken over from)" "F-001 T-2 $HG1,F-002 $HP null" "$(print -r -- "$G" | jq -r '[.carried_findings[]|"\(.finding_id) \(.task_id) \(.covered_by)"]|join(",")')"
+gate_cycle $GH4 2; rt record_wave_gate "{\"run_id\":\"$H4\"}" >/dev/null
+rt route_wave "{\"run_id\":\"$H4\",\"candidates\":[{\"new\":{\"title\":\"redo one\",\"ac_refs\":[],\"rationale\":\"r3\",\"covers_findings\":[\"F-001\"]}}]}" >/dev/null
+check "a proposal covering a finding whose owner is done takes it over, with its check" '["F-001"] [{"ac":"F-001","cmd":"test -f docs.md"}] false' "$(RTJ $T/h4 '.tasks[-1]|"\(.finding_ids|tojson) \(.local_checks|tojson) \(.attest_only)"')"
+check "…the done task no longer owns the finding or its check" 'null [{"ac":"AC-2","cmd":"! grep -q TODO mul.py"}]' "$(RTJ $T/h4 '.tasks[]|select(.id=="T-2")|"\(.finding_ids) \(.local_checks|tojson)"')"
+check "…state invariants" 'ok' "$(inv $T/h4)"
+rt close_impl_run "{\"run_id\":\"$H4\",\"outcome\":\"aborted\"}" >/dev/null
+
+print "== a tracker written before the hand-over model (obligations still on closed tasks) is normalised on load and behaves the same =="
+HL=$(depmk $T/hl legacy)
+# the shape ad78b1a wrote: closed tasks keep their checks, ACs and findings, dependents still name them, resolutions are numbered by resolved_seq
+jq 'del(.handover, .seq, .changes) | .resolved_seq=4 | .task_seq=7
+  | (.tasks[]|select(.id=="T-1")) |= (.status="skipped" | .resolution={kind:"superseded_by",by_task:"T-3",reason:"r",at:"2026-11-09T09:00:00Z",seq:1})
+  | (.tasks[]|select(.id=="T-3")) |= (.status="skipped" | .resolution={kind:"superseded_by",by_task:"T-4",reason:"r",at:"2026-11-09T09:01:00Z",seq:2})
+  | (.tasks[]|select(.id=="T-6")) |= (.status="skipped" | .resolution={kind:"on_base",by_task:null,reason:"r",at:"2026-11-09T09:02:00Z",seq:3})
+  | .tasks += [{id:"T-7",title:"Gate finding F-001: x",plan_step:null,step_text:"MAJOR finding F-001",attest_only:false,local_checks:[{ac:"F-001",cmd:"test -f docs.md"}],regression_check:{ac:"F-001",cmd:"test -f docs.md"},ac_refs:[],source:"gate-finding",finding_id:"F-001",status:"skipped",history:[],resolution:{kind:"superseded_by",by_task:"T-2",reason:"r",at:"2026-11-09T09:03:00Z",seq:4}}]' $T/hl/.spec-ralph/tracker.json > $T/hl.tmp && mv $T/hl.tmp $T/hl/.spec-ralph/tracker.json
+STL=$(rt impl_status "{\"run_id\":\"$HL\"}")
+check "the board of the old tracker: a chain of resolutions shows where it ends" '{"task_id":"T-4","status":"pending","state":"open"}' "$(print -r -- "$STL" | jq -c '.tasks[]|select(.id=="T-1")|.resolved_to')"
+check "…dependents name the task at the end (T-2: T-4 for T-1; T-5: T-2 and T-4)" '["T-4"] ["T-2","T-4"]' "$(print -r -- "$STL" | jq -r '"\(.tasks[]|select(.id=="T-2")|.depends_on|tojson) \(.tasks[]|select(.id=="T-5")|.depends_on|tojson)"')"
+check "…the closed finding task's finding is the replacement's" '["F-001"]' "$(print -r -- "$STL" | jq -c '.tasks[]|select(.id=="T-2")|.finding_ids')"
+check "…the on_base task's check is the run's" '[{"ac":"AC-6","cmd":"test -f src/f.py","from":"T-6"}]' "$(print -r -- "$STL" | jq -c .run_checks)"
+check "…the old resolution numbers are kept: no merge has run with any of the four" '4' "$(print -r -- "$STL" | jq '.unverified|length')"
+check "…and a read writes nothing: the file is still in the old shape" 'null' "$(RTJ $T/hl '.handover')"
+OUT=$(rt route_wave "{\"run_id\":\"$HL\",\"candidates\":[{\"task_id\":\"T-2\"}]}")
+check "a dependent of a superseded task waits on the task at the end of the old chain, as before" 'not_ready: waits on T-4 (pending; T-1 was resolved to it)' "$(print -r -- "$OUT" | jq -r '.reasons["T-2"]')"
+check "the first write stores the normalised state: closed tasks hold nothing" '1 [] [] null' "$(RTJ $T/hl '"\(.handover) \(.tasks[0].local_checks|tojson) \(.tasks[0].ac_refs|tojson) \(.tasks[]|select(.id=="T-7")|.finding_id)"')"
+check "…state invariants" 'ok' "$(inv $T/hl)"
+rt route_wave "{\"run_id\":\"$HL\",\"candidates\":[{\"task_id\":\"T-4\"}]}" >/dev/null
+hlane $HL T-4 L-1 hla
+HM=$(rt assign_wave_merge "{\"run_id\":\"$HL\"}")
+check "once the task at the end is done, the merge runs the superseded tasks' check and the run's (the finding's check waits with its open owner)" '["T-1 test -f src/a.py","T-4 test -f src/d.py","T-6 test -f src/f.py"]' "$(jq -c '[.checks.local[]|"\(.task_id) \(.cmd)"]' $(print -r -- "$HM" | jq -r .manifest_file))"
+mres $(print -r -- "$HM" | jq -r .result_path) 1 hl1 "[{\"lane\":\"L-1\",\"branch\":\"$(RTJ $T/hl '.lanes[0].branch')\",\"sha\":\"m1\"}]" '[]'
+rt record_wave_merge "{\"run_id\":\"$HL\"}" >/dev/null
+check "that merge ran with every old resolution: nothing is unverified" '[]' "$(rt impl_status "{\"run_id\":\"$HL\"}" | jq -c .unverified)"
+rt close_impl_run "{\"run_id\":\"$HL\",\"outcome\":\"aborted\"}" >/dev/null
+# resolutions from before the numbering are judged against the merges by timestamp
+HN=$(depmk $T/hn legacyn)
+jq 'del(.handover, .seq, .changes) | .wave=1 | .cycle=1
+  | .waves=[{n:1,base_sha:.base_sha,task_ids:[],route:{},lanes:[],merge_assigned:{assigned_at:"2026-11-09T10:00:00Z"},merge:{recorded_at:"2026-11-09T10:05:00Z",head_sha:.base_sha,merged:[],already:[],conflicts:[],errors:[],verification:[],merge_checks:[],local_checks:[],all_checks_passed:true,deferred_merge_checks:[],new_tasks:[]},gate:{cycle:null,status:"OPEN",no_review:"x"},gate_scope:{scope:"none",why:"x"}}]
+  | (.tasks[]|select(.id=="T-6")) |= (.status="skipped" | .resolution={kind:"on_base",by_task:null,reason:"r",at:"2026-11-09T09:00:00Z"})
+  | (.tasks[]|select(.id=="T-1")) |= (.status="skipped" | .resolution={kind:"waived",by_task:null,reason:"r",at:"2026-11-09T11:00:00Z"})' $T/hn/.spec-ralph/tracker.json > $T/hn.tmp && mv $T/hn.tmp $T/hn/.spec-ralph/tracker.json
+check "an unnumbered resolution made before a merge was assigned counts as verified, one made after it does not" '["T-1 was resolved waived"]' "$(rt impl_status "{\"run_id\":\"$HN\"}" | jq -c .unverified)"
+rt close_impl_run "{\"run_id\":\"$HN\",\"outcome\":\"aborted\"}" >/dev/null
 
 check "impl.mjs has no git push / gh pr / gh repo" "0" "$(grep -cE 'git push|gh pr|gh repo' $SERVER/impl.mjs || true)"
 check "stderr clean" "0" "$(grep -vc '^$' $T/stderr.log 2>/dev/null || echo 0)"
