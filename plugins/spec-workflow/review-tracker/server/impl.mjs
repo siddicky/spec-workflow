@@ -9,6 +9,9 @@
 //   create_impl_run -> [route_wave -> assign_lane_iteration / record_lane_iteration /
 //   assign_lane_attest / record_lane_attest (per lane) -> assign_wave_merge / record_wave_merge ->
 //   open_wave_gate / record_wave_gate] x waves -> close_impl_run
+// A task with pins (plan section "## Pins") runs red-first inside the same four lane tools: red iteration(s)
+// (tests only, judged by code) -> red review (assign/record_lane_attest) -> green iterations with the red tests
+// frozen -> the task's attestation. See "Red phase" above lanePrompt.
 // The tracker never launches a process: assign_* returns a ready-to-run command (lane-iter.mjs,
 // wave-merge.mjs, a companion) for the skill to run as a background task.
 
