@@ -1095,7 +1095,8 @@ export function registerImplTools(tools, H) {
     if (by && group.includes(by)) throw new ToolError(`${task.id} repairs the branch of ${by.id}, which has not landed: ${by.id} cannot stand for its own repair — name another task, or resolve ${task.id} on_base / waived`);
     if (by && !legacy) {
       // pins move to `by` (below); a lane already in flight cannot run a red phase for pins it did not start with
-      const fresh = uniq(group.flatMap((g) => (g.pins ?? []).map((p) => p.id))).filter((id) => !(by.pins ?? []).some((p) => p.id === id));
+      const have = taskPins(s, by).map((p) => p.id);
+      const fresh = uniq(group.flatMap((g) => taskPins(s, g).map((p) => p.id))).filter((id) => !have.includes(id));
       const live = fresh.length ? s.lanes.find((l) => l.task_id === by.id && LANE_ACTIVE.has(l.status)) : null;
       if (live) throw new ToolError(`${task.id} holds pins ${fresh.join(", ")} that ${by.id} would take over, but ${by.id} has a lane in flight (${live.id}, ${live.status}) and its red phase cannot cover them — reset_lane ${live.id} first, then resolve_task again`);
     }
@@ -2042,14 +2043,20 @@ export function registerImplTools(tools, H) {
   // task has none in the plan; when the plan gives a test runner ("## Test runner"), its finding ids are its pins:
   // the red test titles carry the finding id, and the runner over those test files is the task's check. Without a
   // test runner there is no command that could run such tests, and the task builds as it always did.
-  // A bundle (a proposed task that covers_findings) owns gate findings like a gate-finding task does, so it gets the same.
-  const answersFindings = (task) => task.source === "gate-finding" || (task.source === "proposed" && taskFindings(task).length > 0);
-  const runnerFor = (s, task) => (answersFindings(task) && typeof s.test_runner === "string" && s.test_runner.includes("{files}") ? s.test_runner : null);
+  // ONE rule decides which pins a task must prove red before it goes green (assignment, the red rules, the board, the
+  // hand-over check all call it): the pins the plan gave it (task.pins, which a hand-over adds to), plus, when the plan
+  // has a test runner, the id of every gate finding it owns, whatever the task's source (a gate-finding task, a bundle
+  // that covers_findings, or a plan task that took a finding over). The runner over the red test files is then its check.
+  // Without a test runner there is no command that could run finding tests, and finding ids are no pins.
+  const runnerFor = (s, task) => (taskFindings(task).length && typeof s.test_runner === "string" && s.test_runner.includes("{files}") ? s.test_runner : null);
   const taskPins = (s, task) => {
-    if (Array.isArray(task.pins) && task.pins.length) return task.pins;
-    if (!runnerFor(s, task)) return [];
+    const out = Array.isArray(task.pins) ? [...task.pins] : [];
+    if (!runnerFor(s, task)) return out;
     const ids = taskFindings(task);
-    return ids.map((id) => ({ id, text: ids.length === 1 ? String(task.title).replace(/^Gate finding F-\d+:\s*/, "") : `gate finding ${id}, described in the plan step below` }));
+    const single = ids.length === 1 && (task.source === "gate-finding" || task.source === "proposed");
+    for (const id of ids)
+      if (!out.some((p) => p.id === id)) out.push({ id, text: single ? String(task.title).replace(/^Gate finding F-\d+:\s*/, "") : `gate finding ${id}, described in the plan step below` });
+    return out;
   };
   // The checks a lane runs: the task's, plus the runner check its red phase produced (the test runner over the red
   // test files). That check lives on the lane's red record until the task is attested FIXED, when it becomes a
@@ -2290,9 +2297,17 @@ export function registerImplTools(tools, H) {
         let phase = null;
         let red = null;
         let redSkipped = null;
+        // pins this task did not have when its earlier lane started (a hand-over gave them) were never written red by
+        // that lane, whatever it recorded: the continuing branch cannot stand in for their red phase
+        const prevLane = task.last_branch ? s.lanes.filter((l) => l.branch === task.last_branch).pop() : null;
+        const knownPins = prevLane ? (prevLane.pins_required ?? (prevLane.red ? (prevLane.red.pins ?? []).map((p) => p.id) : prevLane.phase || prevLane.red_skipped ? pins.map((p) => p.id) : [])) : [];
+        const acquired = pins.filter((p) => !knownPins.includes(p.id));
+        const freshRed = Boolean(task.last_branch && prevLane && acquired.length && !useConflict);
+        if (freshRed) note(task, wave.n, `pins ${acquired.map((p) => p.id).join(", ")} came with a hand-over after ${prevLane.id} started: the new lane starts from the wave base and runs their red phase; ${task.last_branch} is not continued`);
         if (pins.length) {
-          const prev = task.last_branch ? s.lanes.filter((l) => l.branch === task.last_branch).pop() : null;
+          const prev = prevLane;
           if (useConflict) redSkipped = "a conflict-resolution lane runs no red phase";
+          else if (freshRed) phase = "red";
           else if (task.last_branch) {
             if (prev?.red?.sha && lanePhase(prev) === "green") red = JSON.parse(JSON.stringify(prev.red));
             else redSkipped = `continues ${task.last_branch}${prev ? `, whose lane ${prev.id} did not finish a red phase` : ""}: no red phase ran for this work`;
@@ -2308,7 +2323,7 @@ export function registerImplTools(tools, H) {
           wave: wave.n,
           worktree: sr(s, "worktrees", `L-${n}`),
           branch: `spec-ralph/${s.slug}-${s.run8}/${task.id}-l${n}`,
-          start_from: task.last_branch ?? wave.base_sha,
+          start_from: freshRed ? wave.base_sha : task.last_branch ?? wave.base_sha,
           conflict_branch: useConflict ? task.conflict_branch : null,
           port: 41000 + n * 10,
           qa_dir: od(s, "lanes", `L-${n}`, "qa"),
@@ -2326,6 +2341,7 @@ export function registerImplTools(tools, H) {
           history: [],
           // absent on a lane of a task without pins, which is written as it always was
           ...(phase === "red" ? { phase: "red", red_iterations: 0 } : {}),
+          ...(pins.length ? { pins_required: pins.map((p) => p.id) } : {}),
           ...(red ? { phase: "green", red } : {}),
           ...(redSkipped ? { red_skipped: redSkipped } : {}),
         };

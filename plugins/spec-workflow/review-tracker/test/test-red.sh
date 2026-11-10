@@ -619,6 +619,49 @@ checkeq "…its lane starts in a red phase with the plan's test runner" 'red tru
 rt reset_lane "{\"run_id\":\"$RB\",\"lane_id\":\"L-1\"}" >/dev/null
 rt close_impl_run "{\"run_id\":\"$RB\",\"outcome\":\"aborted\"}" >/dev/null
 
+print "== pins acquired by hand-over need a red phase even after reset_lane (the recipient continues a branch) =="
+RR2=$(redrun rr2); BASE=$(git -C $T/rr2 rev-parse HEAD)
+route $RR2 T-2 >/dev/null; A=$(assign $RR2 T-2)
+checkeq "T-2 has no pins: its lane is green" 'null' "$(print -r -- "$A" | jq -r '.phase')"
+jq -n --arg b "$BASE" '{iter:1,phase:"green",executor_exit:0,committed:true,base_sha:$b,head_sha:"g1",setup:[],diff_base:$b,
+  checks:[{ac:"AC-2",cmd:"sh tests/test_mul.sh",exit:1,timed_out:false,log:"/dev/null"}],all_passed:false,
+  changed_files:[{status:"A",path:"src/mul.py"}],check_inputs_modified:[],test_files_changed:{modified:[],deleted:[],added:[]}}' > $(od "$A")/result.json
+record $RR2 L-1 >/dev/null
+check "T-1's pins cannot move into a lane that is mid-flight" 'reset_lane L-1 first' "$(rt resolve_task "{\"run_id\":\"$RR2\",\"task_id\":\"T-1\",\"resolution\":\"superseded_by\",\"by_task\":\"T-2\",\"reason\":\"folded in\"}")"
+rt reset_lane "{\"run_id\":\"$RR2\",\"lane_id\":\"L-1\"}" >/dev/null
+rt resolve_task "{\"run_id\":\"$RR2\",\"task_id\":\"T-1\",\"resolution\":\"superseded_by\",\"by_task\":\"T-2\",\"reason\":\"folded in\"}" >/dev/null
+route $RR2 T-2 >/dev/null; A=$(assign $RR2 T-2)
+checkeq "after the reset and the transfer the next lane runs the red phase for the acquired pins, whatever branch the task left" 'red' "$(print -r -- "$A" | jq -r '.phase')"
+rt reset_lane "{\"run_id\":\"$RR2\",\"lane_id\":\"L-2\"}" >/dev/null
+rt close_impl_run "{\"run_id\":\"$RR2\",\"outcome\":\"aborted\"}" >/dev/null
+
+print "== one function decides the pins: explicit pins plus owned findings, for every owner and every source =="
+# (a) a bundle that holds a plan pin (handed over) and a gate finding proves both red
+RU=$(redrun ru '{}' '' '## Test runner
+
+Run one test file with `sh {files}`.'); BASE=$(git -C $T/ru rev-parse HEAD)
+GRU=$T/ru-gate; mkdir -p $GRU
+GRUID=$(rt create_run "{\"name\":\"spec-ralph-gate-ru\",\"mode\":\"combo\",\"lanes\":[{\"lane\":\"codex\",\"role\":\"verify\"},{\"lane\":\"grok\",\"role\":\"attack\"}],\"base_dir\":\"$GRU\"}" | jq -r .run_id)
+rt ledger_add "{\"run_id\":\"$GRUID\",\"severity\":\"MAJOR\",\"description\":\"docs.md does not mention mul\",\"lane\":\"codex\",\"repro\":\"grep -c mul docs.md\"}" >/dev/null
+jq --arg g "$GRUID" '.gate_run_id=$g' $T/ru/.spec-ralph/tracker.json > $T/ru.tmp && mv $T/ru.tmp $T/ru/.spec-ralph/tracker.json
+BT=$(rt route_wave "{\"run_id\":\"$RU\",\"candidates\":[{\"new\":{\"title\":\"Document mul\",\"ac_refs\":[\"AC-5\"],\"rationale\":\"describe mul in docs.md\",\"covers_findings\":[\"F-001\"]}}]}" | jq -r '.picked[0]')
+rt resolve_task "{\"run_id\":\"$RU\",\"task_id\":\"T-1\",\"resolution\":\"superseded_by\",\"by_task\":\"$BT\",\"reason\":\"the bundle takes it\"}" >/dev/null
+checkeq "the bundle's pins: the plan pins it took over and its finding" '["P-1.1","P-1.2","F-001"]' "$(status $RU | jq -c --arg t "$BT" '.tasks[]|select(.id==$t)|.pins')"
+A=$(assign $RU $BT)
+check "…and its red command covers all of them" "'--pins' '[\"P-1.1\",\"P-1.2\",\"F-001\"]'" "$(print -r -- "$A" | jq -r .command)"
+rt reset_lane "{\"run_id\":\"$RU\",\"lane_id\":\"L-1\"}" >/dev/null
+rt close_impl_run "{\"run_id\":\"$RU\",\"outcome\":\"aborted\"}" >/dev/null
+# (b) a plan task that receives a gate finding's task starts red for it when the plan has a test runner
+RV=$(redrun rv '{}' '' '## Test runner
+
+Run one test file with `sh {files}`.'); BASE=$(git -C $T/rv rev-parse HEAD); gftask $T/rv
+rt resolve_task "{\"run_id\":\"$RV\",\"task_id\":\"T-6\",\"resolution\":\"superseded_by\",\"by_task\":\"T-2\",\"reason\":\"T-2 fixes docs too\"}" >/dev/null
+checkeq "a plan task that took the finding over has it as a pin" '["F-001"]' "$(status $RV | jq -c '.tasks[]|select(.id=="T-2")|.pins')"
+route $RV T-2 >/dev/null
+checkeq "…and its lane starts in a red phase with the runner" 'red true' "$(assign $RV T-2 | jq -r '"\(.phase) \(.command|contains("--test-runner"))"')"
+rt reset_lane "{\"run_id\":\"$RV\",\"lane_id\":\"L-1\"}" >/dev/null
+rt close_impl_run "{\"run_id\":\"$RV\",\"outcome\":\"aborted\"}" >/dev/null
+
 #### END OF SECTIONS
 #### FOOTER
 check "stderr clean" "0" "$(grep -vc '^$' $T/stderr.log 2>/dev/null || echo 0)"
