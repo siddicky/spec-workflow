@@ -189,6 +189,9 @@ const ATTEST_RE = /^ATTEST\s+(T-\d+):\s*(FIXED|PARTIAL|NOT-FIXED)\b\s*(?:[—–
 // The attester's answer to one test-integrity flag; a list marker or backticks in front are tolerated.
 // The prompt shows the format in backticks, so a line wrapped in them (`FLAG J-1: OK`) counts too.
 const FLAG_RE = /^[-*>`\s]*FLAG\s+(J-\d+)`?:\s*(OK|PROBLEM)\b`?\s*(?:[—–:-]+\s*(.*?))?`?\s*$/i;
+// The red reviewer's answer per pin and its verdict line, with the same tolerance for list markers and backticks.
+const RED_RE = /^[-*>`\s]*RED\s+`?([A-Za-z]+-\d[\w.]*?)`?\s*:\s*`?(OK|WEAK)\b`?\s*(?:[—–:-]+\s*(.*?))?`?\s*$/i;
+const RED_VERDICT_RE = /^[-*>`\s]*RED-VERDICT`?\s*:\s*`?(OK|WEAK)\b/i;
 
 const sha256 = (s) => crypto.createHash("sha256").update(s).digest("hex");
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -1709,6 +1712,13 @@ export function registerImplTools(tools, H) {
       for (const pr of lane.red_problems) out.push(`- ${pr.reason}. ${pr.fix[0].toUpperCase()}${pr.fix.slice(1)}.`);
       for (const c of (lastResult.checks ?? []).filter((x) => x.red_valid !== true && x.exit !== 0)) out.push(`### ${c.ac ?? "check"} \`${c.cmd}\` (exit ${c.exit}${c.timed_out ? ", timed out" : ""})`, "```", logTail(c.log), "```");
     }
+    if (lane.red_feedback) {
+      out.push("");
+      out.push(`## Red review of your tests (${lane.red_feedback.by}: WEAK)`);
+      out.push("An independent reviewer read the tests of your last red iteration and found these weak. Rewrite the test for each pin listed; the tests of the other pins may stay as they are.");
+      for (const w of lane.red_feedback.weak ?? []) out.push(`- ${w.pin}: WEAK — ${w.reason ?? "(no reason given)"}`);
+      if (lane.red_feedback.note) out.push(`- ${lane.red_feedback.note}`);
+    }
     out.push("");
     out.push("## Tooling");
     out.push(...toolingLines(s, lane));
@@ -2278,9 +2288,54 @@ export function registerImplTools(tools, H) {
     return rows.map((x, i) => ({ id: `J-${i + 1}`, kind: x.kind, file: x.file, why: x.why }));
   };
 
+  // The red review: the cross-vendor attester reads the red tests before any implementation exists and answers
+  // per pin. About 7 of 37 gate MAJORs in one build were tests that were vacuous or went around the production
+  // path; writing the test first does not fix that, reading it first does.
+  const RED_DIFF_CLIP = 20000;
+  const redReviewPrompt = (s, task, lane, wave) => {
+    const red = lane.red;
+    const files = red.test_files ?? [];
+    const diff = files.length ? git(s.repo, ["diff", "-U3", "--no-renames", `${wave.base_sha}..${red.sha}`, "--", ...files], { allowFail: true }) : null;
+    const acs = [...new Set((red.pins ?? []).map((p) => p.ac).filter(Boolean))];
+    return [
+      `# spec-ralph red review for ${task.id}: ${task.title}`,
+      "",
+      "You are an independent reviewer from a different vendor than the implementer. Do NOT modify, create, or delete any file; do not commit; do not push.",
+      "Your current directory is the lane worktree. The implementer has written tests only: no implementation exists yet, and none is written before you have judged these tests. After your review the tests are frozen: the implementer may add tests but not change these.",
+      "For each pin, decide whether its test would fail if the pinned behaviour were missing or wrong once the code exists.",
+      "",
+      "## Pins",
+      ...(red.pins ?? []).map((p) => `- ${p.id}${p.ac ? ` (${p.ac})` : ""}: ${p.text} — in ${(red.pins_found?.[p.id] ?? []).map((f) => `\`${f}\``).join(", ") || "(no file)"}`),
+      ...(acs.length ? ["", "## Acceptance criteria the pins belong to", ...acs.map((ac) => `- ${ac}: ${acText(s, ac)}`)] : []),
+      "",
+      "## Plan step",
+      task.step_text || task.title,
+      "",
+      "## Red tests",
+      `Files: ${files.map((f) => `\`${f}\``).join(", ")}. Read them in full. Their diff: \`git diff ${wave.base_sha}..${red.sha} -- ${files.join(" ")}\``,
+      ...(diff ? ["```diff", diff.length > RED_DIFF_CLIP ? `${diff.slice(0, RED_DIFF_CLIP)}\n[... clipped: run the command above for the rest]` : diff, "```"] : []),
+      "",
+      `## Observed failures (the harness ran every check on ${String(red.sha).slice(0, 10)}; each failed, none passed, none failed to run)`,
+      ...(red.checks ?? []).flatMap((c) => [`- ${c.ac ?? "check"}: \`${c.cmd}\` -> exit ${c.exit}${c.red_reason ? ` (${c.red_reason})` : ""}`, ...(c.log && logTail(c.log) !== "(log unavailable)" && logTail(c.log).trim() ? ["```", tail(logTail(c.log), 30, 2500), "```"] : [])]),
+      "",
+      "## What makes a red test WEAK",
+      "- vacuous: it passes whatever the code does (it asserts nothing, or only that something is defined, truthy or was called);",
+      "- it bypasses the production path: it calls a private helper, or a double it built of the thing under test, instead of the entry point the plan step names;",
+      "- it restates a constant or the implementation: the expected value is not worked out from the plan step or the spec;",
+      "- it would pass with the behaviour missing: it fails now only for another reason (an import that any empty stub would satisfy, after which its assertions hold);",
+      "- its expected value is wrong: it contradicts the plan step or the spec.",
+      "A test that is none of these is OK, even if you would have written it differently.",
+      "",
+      `Answer with one line per pin (${(red.pins ?? []).length} line(s)), then the verdict as the last line, nothing after it:`,
+      "`RED <pin>: OK — <what the test asserts>` or `RED <pin>: WEAK — <which weakness, and what the test must assert instead>`",
+      "`RED-VERDICT: OK` when every pin is OK, `RED-VERDICT: WEAK` when at least one pin is WEAK",
+      "",
+    ].join("\n");
+  };
+
   tools.assign_lane_attest = {
     description:
-      "Assign the cross-vendor attestation of an 'attesting' lane: a read-only attester companion (default codex, never the executor's vendor) run inside the lane worktree against git diff <wave base>..<head>. Writes the prompt and returns the command; the attester must end with `ATTEST T-n: FIXED|PARTIAL|NOT-FIXED — evidence`. When the test-integrity pass flagged a test edit (likely weakened / disabled), the prompt lists each flag with an id (J-n) and the attester must answer each with a line `FLAG J-n: OK|PROBLEM — reason` before the ATTEST line (returned as flags). Also used to re-attest after record_lane_attest returned needs_reattest.",
+      "Assign the cross-vendor review of an 'attesting' lane. For a lane in its red phase this is the RED REVIEW (result kind 'red_review', pins): the attester reads the red tests before any implementation exists (prompt: the pins, the AC text, the plan step, the red test diff, the observed failure of every check) and must answer one line per pin, `RED <pin>: OK — reason` or `RED <pin>: WEAK — reason` (weak = vacuous, bypasses the production path, restates a constant or the implementation, would pass with the behaviour missing, wrong expected value), then `RED-VERDICT: OK|WEAK` as the last line. Otherwise it is the task's attestation: a read-only attester companion (default codex, never the executor's vendor) run inside the lane worktree against git diff <wave base>..<head>. Writes the prompt and returns the command; the attester must end with `ATTEST T-n: FIXED|PARTIAL|NOT-FIXED — evidence`. When the test-integrity pass flagged a test edit (likely weakened / disabled), the prompt lists each flag with an id (J-n) and the attester must answer each with a line `FLAG J-n: OK|PROBLEM — reason` before the ATTEST line (returned as flags). Also used to re-attest after record_lane_attest returned needs_reattest.",
     schema: {
       type: "object",
       required: ["run_id", "lane_id"],
@@ -2304,14 +2359,16 @@ export function registerImplTools(tools, H) {
         result = JSON.parse(fs.readFileSync(path.join(lane.out_dir, "result.json"), "utf8"));
       } catch {}
       const prev = lane.attest;
-      const flags = attestFlags(lane);
-      const reattest = prev?.needs_reattest && prev.snapshot === lane.last_head_sha ? prev.needs_reattest : null;
+      // a lane in its red phase is attesting for its red review, not for the task's attestation
+      const kind = lanePhase(lane) === "red" && lane.red ? "red" : "final";
+      const flags = kind === "final" ? attestFlags(lane) : [];
+      const reattest = kind === "final" && prev?.needs_reattest && prev.snapshot === lane.last_head_sha ? prev.needs_reattest : null;
       const n = (lane.attest_count = (lane.attest_count ?? 0) + 1);
       const dir = od(s, "lanes", lane.id);
       const promptFile = path.join(dir, `attest-${n}.prompt.md`);
       const outFile = path.join(dir, `attest-${n}.out.md`);
       const errFile = path.join(dir, `attest-${n}.err`);
-      const body = [
+      const body = kind === "red" ? redReviewPrompt(s, task, lane, wave) : [
         `# spec-ralph attestation for ${task.id}: ${task.title}`,
         "",
         "You are an independent reviewer from a different vendor than the implementer. Do NOT modify, create, or delete any file; do not commit; do not push.",
@@ -2359,6 +2416,7 @@ export function registerImplTools(tools, H) {
       const effort = params.attester === undefined || params.attester === s.attester ? s.attester_effort : null;
       const command = `cd ${H.shq(lane.worktree)} && node ${H.shq(exe)} task --read-only${effort ? ` --effort ${effort}` : ""} "$(cat ${H.shq(promptFile)})" > ${H.shq(outFile)} 2> ${H.shq(errFile)}`;
       lane.attest = {
+        ...(kind === "red" ? { kind } : {}),
         lane: attester,
         stance: null,
         evidence: null,
@@ -2372,15 +2430,25 @@ export function registerImplTools(tools, H) {
         // one re-attestation per snapshot for unanswered flags (record_lane_attest)
         flag_misses: reattest ? prev.flag_misses ?? 1 : 0,
       };
-      H.pushEvent(s, `lane ${lane.id} attest assigned to ${attester} on ${lane.last_head_sha.slice(0, 10)}`);
+      H.pushEvent(s, `lane ${lane.id} ${kind === "red" ? "red review" : "attest"} assigned to ${attester} on ${lane.last_head_sha.slice(0, 10)}`);
       H.saveRun(s);
-      return { lane_id: lane.id, attester, snapshot: lane.last_head_sha, prompt_file: promptFile, output_file: outFile, command, ...(flags.length ? { flags: flags.map((f) => `${f.id} ${f.kind} ${f.file}`) } : {}), note: "launch as a background Bash task; on completion call record_lane_attest" };
+      return {
+        lane_id: lane.id,
+        attester,
+        snapshot: lane.last_head_sha,
+        prompt_file: promptFile,
+        output_file: outFile,
+        command,
+        ...(kind === "red" ? { kind: "red_review", pins: (lane.red.pins ?? []).map((p) => p.id) } : {}),
+        ...(flags.length ? { flags: flags.map((f) => `${f.id} ${f.kind} ${f.file}`) } : {}),
+        note: `${kind === "red" ? "red review (the tests are judged before any implementation exists): " : ""}launch as a background Bash task; on completion call record_lane_attest`,
+      };
     },
   };
 
   tools.record_lane_attest = {
     description:
-      "Record the attestation parsed from the attester's output (`ATTEST T-n: FIXED|PARTIAL|NOT-FIXED — evidence`, plus a `FLAG J-n: OK|PROBLEM — reason` line per test-integrity flag the prompt listed). Refuses a same-vendor attester or a stale snapshot (an iteration was recorded since the assignment). A flag left unanswered: the first time nothing is recorded, the lane stays 'attesting' and the result says needs_reattest (assign_lane_attest again); the second time on the same head the verdict is accepted and the flags are recorded as unanswered (listed in the report). A FIXED verdict with a flag answered PROBLEM is recorded as PARTIAL (contradiction). FIXED -> lane and task done; otherwise below lane_iter_cap the next iteration is allowed ('checking'), at the cap the lane is 'returned'.",
+      "Record the attester's output. A RED REVIEW (assign_lane_attest returned kind 'red_review'): needs `RED-VERDICT: OK|WEAK` and a `RED <pin>: OK|WEAK — reason` line for every pin, else it is refused (assign_lane_attest again); one WEAK pin makes the review WEAK. OK -> the lane turns green ('checking': the next assign_lane_iteration is the first green iteration, with the red tests frozen). WEAK with red iterations left (red_iterations < red_iter_cap) -> another red iteration whose prompt carries the reviewer's lines; WEAK at the cap -> the lane turns green anyway and the red record keeps review 'WEAK' and weak_pins for the final attester. Result: kind, verdict, pins, weak_pins, phase, next. Otherwise the task's attestation, parsed from the attester's output (`ATTEST T-n: FIXED|PARTIAL|NOT-FIXED — evidence`, plus a `FLAG J-n: OK|PROBLEM — reason` line per test-integrity flag the prompt listed). Refuses a same-vendor attester or a stale snapshot (an iteration was recorded since the assignment). A flag left unanswered: the first time nothing is recorded, the lane stays 'attesting' and the result says needs_reattest (assign_lane_attest again); the second time on the same head the verdict is accepted and the flags are recorded as unanswered (listed in the report). A FIXED verdict with a flag answered PROBLEM is recorded as PARTIAL (contradiction). FIXED -> lane and task done; otherwise below lane_iter_cap the next iteration is allowed ('checking'), at the cap the lane is 'returned'.",
     schema: { type: "object", required: ["run_id", "lane_id"], properties: { run_id: { type: "string" }, lane_id: { type: "string" } } },
     run(params) {
       const s = loadImpl(params.run_id);
@@ -2397,6 +2465,66 @@ export function registerImplTools(tools, H) {
         throw new ToolError(`attester output not found: ${lane.attest.output_file} (${err.code ?? err.message})`);
       }
       const task = taskOf(s, lane.task_id);
+      if (lane.attest.kind === "red") {
+        // Red review. OK -> the lane turns green with the red tests frozen. WEAK -> another red iteration with the
+        // reviewer's lines, while red iterations are left; past red_iter_cap the lane turns green anyway and the
+        // verdict and the weak pins stay on the red record for the final attester.
+        const pins = (lane.red.pins ?? []).map((p) => p.id);
+        const said = new Map();
+        let verdictLine = null;
+        for (const raw of text.split("\n")) {
+          const v = raw.trim().match(RED_VERDICT_RE);
+          if (v) verdictLine = v[1].toUpperCase();
+          const m = raw.trim().match(RED_RE);
+          if (m) said.set(m[1].toUpperCase(), { answer: m[2].toUpperCase(), reason: (m[3] ?? "").trim() || null });
+        }
+        if (!verdictLine) throw new ToolError(`no \`RED-VERDICT: OK|WEAK\` line in ${lane.attest.output_file} — re-assign the red review (assign_lane_attest ${lane.id})`);
+        const unanswered = pins.filter((p) => !said.has(p));
+        if (unanswered.length) throw new ToolError(`the red review in ${lane.attest.output_file} has no \`RED <pin>: OK|WEAK — reason\` line for ${unanswered.join(", ")} — re-assign the red review (assign_lane_attest ${lane.id})`);
+        const answers = pins.map((p) => ({ pin: p, ...said.get(p) }));
+        const weak = answers.filter((a) => a.answer === "WEAK").map((a) => ({ pin: a.pin, reason: a.reason }));
+        // the pins decide: one WEAK pin makes the review WEAK whatever the verdict line says; a WEAK verdict line
+        // with every pin OK is kept as WEAK too (the reviewer objects to the tests as a whole)
+        const verdict = weak.length || verdictLine === "WEAK" ? "WEAK" : "OK";
+        const by = lane.attest.lane;
+        lane.red.review = verdict;
+        lane.red.weak_pins = weak;
+        lane.red.reviewed_by = by;
+        lane.red.reviewed_at = H.nowIso();
+        lane.history.push({ red_review: verdict, by, ts: H.nowIso(), snapshot: lane.attest.snapshot, pins: answers });
+        let next;
+        if (verdict === "WEAK" && redIters(lane) < redCap(s)) {
+          lane.red_feedback = { by, weak, ...(weak.length ? {} : { note: "the reviewer gave RED-VERDICT: WEAK without naming a pin: read its output and strengthen the tests" }) };
+          lane.status = "checking";
+          next = `assign_lane_iteration ${task.id} (red iteration ${redIters(lane) + 1} of ${redCap(s)}: the next red prompt carries the reviewer's lines)`;
+        } else {
+          delete lane.red_feedback;
+          lane.phase = "green";
+          lane.status = "checking";
+          next =
+            verdict === "OK"
+              ? `assign_lane_iteration ${task.id} (the first green iteration; the red tests are frozen at ${String(lane.red.sha).slice(0, 10)})`
+              : `assign_lane_iteration ${task.id} (the first green iteration: the red review stayed WEAK after ${redIters(lane)} red iteration(s), the cap; the weak pins ${weak.map((w) => w.pin).join(", ") || "(none named)"} are recorded and shown to the final attester)`;
+        }
+        // the red review is not the task's attestation: clear it so nothing reads it as one
+        lane.attest = null;
+        H.pushEvent(s, `lane ${lane.id} red review ${verdict} by ${by} -> ${lanePhase(lane)} phase, ${lane.status}`);
+        H.saveRun(s);
+        return {
+          lane_id: lane.id,
+          task_id: task.id,
+          kind: "red_review",
+          verdict,
+          pins: answers.map((a) => `${a.pin} ${a.answer}${a.reason ? ` — ${a.reason}` : ""}`),
+          weak_pins: weak.map((w) => w.pin),
+          phase: lanePhase(lane),
+          red_iterations: redIters(lane),
+          red_iter_cap: redCap(s),
+          lane_status: lane.status,
+          task_status: task.status,
+          next,
+        };
+      }
       let hit = null;
       for (const raw of text.split("\n")) {
         const m = raw.trim().match(ATTEST_RE);

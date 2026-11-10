@@ -343,5 +343,103 @@ greenres $(od "$A") 1 p1 0 'del(.phase)'; OUT=$(record $RP L-1)
 checkeq "a lane without a phase is green even when its task has pins: it is recorded as it always was" 'attesting 1 false' "$(print -r -- "$OUT" | jq -r '"\(.lane_status) \(.iterations) \(has("red_ok"))"')"
 rt close_impl_run "{\"run_id\":\"$RP\",\"outcome\":\"aborted\"}" >/dev/null
 
+print "== R3: the red review =="
+RE=$(redrun re); BASE=$(git -C $T/re rev-parse HEAD)
+# a real red commit, so the review prompt can show the diff, and a real check log
+git -C $T/re checkout -q -b redside && mkdir -p $T/re/tests
+print -r -- '# P-1.1 add(2, 3) returns 5
+# P-1.2 add rejects a string argument
+python3 src/add.py 2 3 | grep -qx 5 || { echo "FAIL P-1.1: expected 5"; exit 1; }' > $T/re/tests/test_add.sh
+git -C $T/re add -A && git -C $T/re commit -qm red && REDSHA=$(git -C $T/re rev-parse HEAD) && git -C $T/re checkout -q main
+print -r -- 'python3: cannot open src/add.py
+FAIL P-1.1: expected 5' > $T/re-check.log
+route $RE T-1 >/dev/null
+A=$(assign $RE T-1); redres $(od "$A") 1 $REDSHA ".checks[0].log=\"$T/re-check.log\""; record $RE L-1 >/dev/null
+AT=$(rt assign_lane_attest "{\"run_id\":\"$RE\",\"lane_id\":\"L-1\"}")
+checkeq "assign_lane_attest on a lane in red is the red review" 'red_review ["P-1.1","P-1.2"]' "$(print -r -- "$AT" | jq -r '"\(.kind) \(.pins|tojson)"')"
+check "…run by the cross-vendor attester, read-only, in the lane worktree" "cd '$T/re/.spec-ralph/worktrees/L-1' && node" "$(print -r -- "$AT" | jq -r .command)"
+check "…read-only" 'task --read-only --effort xhigh' "$(print -r -- "$AT" | jq -r .command)"
+ATP=$(cat "$(print -r -- "$AT" | jq -r .prompt_file)"); AOUT=$(print -r -- "$AT" | jq -r .output_file)
+check "red review prompt: what it is" '# spec-ralph red review for T-1: Write add' "$ATP"
+check "red review prompt: no implementation exists yet" 'The implementer has written tests only: no implementation exists yet' "$ATP"
+check "red review prompt: each pin with the file it was found in" '- P-1.1 (AC-1): add(2, 3) returns 5 — in `tests/test_add.sh`' "$ATP"
+check "red review prompt: the AC text" '- AC-1: add returns the sum of two numbers and rejects anything else' "$ATP"
+check "red review prompt: the plan step" 'Create `src/add.py` with add().' "$ATP"
+check "red review prompt: the command for the red test diff" "git diff $BASE..$REDSHA -- tests/test_add.sh" "$ATP"
+check "red review prompt: the diff itself" '+python3 src/add.py 2 3 | grep -qx 5' "$ATP"
+check "red review prompt: the observed failure of each check" '- AC-1: `sh tests/test_add.sh` -> exit 1 (fails on a test failure (exit 1))' "$ATP"
+check "red review prompt: the failure lines" 'FAIL P-1.1: expected 5' "$ATP"
+for w in 'vacuous: it passes whatever the code does' 'it bypasses the production path' 'it restates a constant or the implementation' 'it would pass with the behaviour missing' 'its expected value is wrong'; do
+  check "red review prompt: weak means: ${w%%:*}" "$w" "$ATP"
+done
+check "red review prompt: one line per pin" '`RED <pin>: OK — <what the test asserts>` or `RED <pin>: WEAK — <which weakness, and what the test must assert instead>`' "$ATP"
+check "red review prompt: the verdict line" '`RED-VERDICT: OK` when every pin is OK, `RED-VERDICT: WEAK` when at least one pin is WEAK' "$ATP"
+check "impl_status: the red review is in flight" 'record_lane_attest L-1 (red review) (after the attester finishes)' "$(status $RE | jq -c .next)"
+print -r -- 'RED P-1.1: OK — asserts the printed sum' > $AOUT
+check "a red review without a verdict line is refused" 'no `RED-VERDICT: OK|WEAK` line' "$(rt record_lane_attest "{\"run_id\":\"$RE\",\"lane_id\":\"L-1\"}")"
+print -r -- 'RED P-1.1: OK — asserts the printed sum
+RED-VERDICT: OK' > $AOUT
+check "a red review that skips a pin is refused, naming it and the call" 'has no `RED <pin>: OK|WEAK — reason` line for P-1.2 — re-assign the red review (assign_lane_attest L-1)' "$(rt record_lane_attest "{\"run_id\":\"$RE\",\"lane_id\":\"L-1\"}")"
+checkeq "…and the lane still waits for its review" 'attesting red' "$(TJ $T/re '.lanes[0]|"\(.status) \(.phase)"')"
+OUT=$(attest $RE L-1 'I read the tests.
+RED P-1.1: OK — asserts the printed sum of 2 and 3 through the script
+- `RED P-1.2: OK` — runs add with a string and expects the error
+RED-VERDICT: OK')
+checkeq "re-assigning is accepted; OK turns the lane green, ready for its first green iteration" 'red_review OK green checking active' "$(print -r -- "$OUT" | jq -r '"\(.kind) \(.verdict) \(.phase) \(.lane_status) \(.task_status)"')"
+check "…next names the first green iteration and the frozen red commit" "assign_lane_iteration T-1 (the first green iteration; the red tests are frozen at ${REDSHA:0:10})" "$(print -r -- "$OUT" | jq -r .next)"
+checkeq "…the red record has the verdict; the review is not left behind as the task's attestation" 'green OK codex null 1 0' "$(TJ $T/re '.lanes[0]|"\(.phase) \(.red.review) \(.red.reviewed_by) \(.attest) \(.red_iterations) \(.iterations)"')"
+check "…and the answers are in the lane history" '"red_review":"OK"' "$(TJ $T/re '.lanes[0].history[-1]|tojson')"
+check "impl_status: the next call is the green iteration" '["assign_lane_iteration T-1"]' "$(status $RE | jq -c .next)"
+checkeq "impl_status: the lane's red record" 'green OK []' "$(status $RE | jq -r '.lanes[0]|"\(.phase) \(.red.review) \(.red.weak_pins|tojson)"')"
+A=$(assign $RE T-1)
+checkeq "the first green iteration is run 2 and takes none of the red cap" '2 green' "$(print -r -- "$A" | jq -r '"\(.iteration) \(.phase)"')"
+check "…its prompt counts green iterations from 1" '(wave 1, lane L-1, iteration 1 of at most 5; run 2, after 1 red iteration(s))' "$(pf "$A")"
+checknot "…and it is not a red run" "'--phase' 'red'" "$(print -r -- "$A" | jq -r .command)"
+rt close_impl_run "{\"run_id\":\"$RE\",\"outcome\":\"aborted\"}" >/dev/null
+
+print "== R3: a WEAK red review: another red iteration within the cap, green anyway past it; the green cap counts green only =="
+RF=$(redrun rf '{"lane_iter_cap":2}'); BASE=$(git -C $T/rf rev-parse HEAD)
+route $RF T-1 >/dev/null
+A=$(assign $RF T-1); redres $(od "$A") 1 f1; record $RF L-1 >/dev/null
+OUT=$(attest $RF L-1 'RED P-1.1: OK — fine
+RED P-1.2: WEAK — it only checks that add is defined; assert the TypeError
+RED-VERDICT: OK')
+checkeq "one WEAK pin makes the review WEAK whatever the verdict line says; red iterations are left, so the lane stays red" 'WEAK ["P-1.2"] red checking' "$(print -r -- "$OUT" | jq -r '"\(.verdict) \(.weak_pins|tojson) \(.phase) \(.lane_status)"')"
+check "…next is another red iteration" "assign_lane_iteration T-1 (red iteration 2 of 2: the next red prompt carries the reviewer's lines)" "$(print -r -- "$OUT" | jq -r .next)"
+check "…impl_status agrees" 'assign_lane_iteration T-1 (red iteration 2 of 2)' "$(status $RF | jq -c .next)"
+A=$(assign $RF T-1)
+checkeq "the retry is a red run" 'red 2' "$(print -r -- "$A" | jq -r '"\(.phase) \(.red_iteration)"')"
+check "…whose prompt carries the reviewer's lines" '## Red review of your tests (codex: WEAK)' "$(pf "$A")"
+check "…per pin" '- P-1.2: WEAK — it only checks that add is defined; assert the TypeError' "$(pf "$A")"
+redres $(od "$A") 2 f2; record $RF L-1 >/dev/null
+OUT=$(attest $RF L-1 'RED P-1.1: OK — fine
+RED P-1.2: WEAK — still vacuous
+RED-VERDICT: WEAK')
+checkeq "WEAK at the red cap: the lane goes green anyway" 'WEAK green checking 2' "$(print -r -- "$OUT" | jq -r '"\(.verdict) \(.phase) \(.lane_status) \(.red_iterations)"')"
+check "…and next says so" 'the red review stayed WEAK after 2 red iteration(s), the cap; the weak pins P-1.2 are recorded and shown to the final attester' "$(print -r -- "$OUT" | jq -r .next)"
+checkeq "…with the verdict and the weak pins on the red record" 'WEAK P-1.2 still vacuous f2' "$(TJ $T/rf '.lanes[0].red|"\(.review) \(.weak_pins[0].pin) \(.weak_pins[0].reason) \(.sha)"')"
+checkeq "impl_status shows the weak pins" '["P-1.2"]' "$(status $RF | jq -c '.lanes[0].red.weak_pins')"
+A=$(assign $RF T-1)
+checkeq "the first green iteration is run 3" '3 green' "$(print -r -- "$A" | jq -r '"\(.iteration) \(.phase)"')"
+check "…green iteration 1 of the green cap" '(wave 1, lane L-1, iteration 1 of at most 2; run 3, after 2 red iteration(s))' "$(pf "$A")"
+greenres $(od "$A") 3 f3 1; OUT=$(record $RF L-1)
+checkeq "a failing green iteration below the green cap of 2: checking; the red counter is untouched" 'checking 1 2' "$(print -r -- "$OUT" | jq -r '"\(.lane_status) \(.iterations)"') $(TJ $T/rf '.lanes[0].red_iterations')"
+A=$(assign $RF T-1); greenres $(od "$A") 4 f4 1; OUT=$(record $RF L-1)
+checkeq "the second failing green iteration reaches lane_iter_cap 2: returned (two red runs did not use it up earlier)" 'returned returned 2' "$(print -r -- "$OUT" | jq -r '"\(.lane_status) \(.task_status) \(.iterations)"')"
+check "a green lane at its cap keeps its branch for the next lane" "T-1-l1" "$(TJ $T/rf '.tasks[0].last_branch')"
+A=$(assign $RF T-1)
+checkeq "the lane that continues that branch is green and inherits the red record" 'L-2 green f2 WEAK' "$(print -r -- "$A" | jq -r '"\(.lane_id) \(.phase)"') $(TJ $T/rf '.lanes[1].red|"\(.sha) \(.review)"')"
+checknot "…it runs no red phase" "'--phase' 'red'" "$(print -r -- "$A" | jq -r .command)"
+rt close_impl_run "{\"run_id\":\"$RF\",\"outcome\":\"aborted\"}" >/dev/null
+RG=$(redrun rg); BASE=$(git -C $T/rg rev-parse HEAD)
+route $RG T-1 >/dev/null
+A=$(assign $RG T-1); redres $(od "$A") 1 g1; record $RG L-1 >/dev/null
+OUT=$(attest $RG L-1 'RED P-1.1: OK — fine
+RED P-1.2: OK — fine
+RED-VERDICT: WEAK')
+checkeq "a WEAK verdict line with every pin OK is still WEAK" 'WEAK [] red' "$(print -r -- "$OUT" | jq -r '"\(.verdict) \(.weak_pins|tojson) \(.phase)"')"
+check "…and the red prompt says to read the reviewer's output" 'RED-VERDICT: WEAK without naming a pin' "$(pf "$(assign $RG T-1)")"
+rt close_impl_run "{\"run_id\":\"$RG\",\"outcome\":\"aborted\"}" >/dev/null
+
 print "\n$pass passed, $fail failed"
 [[ $fail -eq 0 ]]
