@@ -298,8 +298,11 @@ function buildDefect(state, root, members, chains, reviews) {
   const severityReported = maxSev(reports);
   const scoped = live.length ? live : reports;
   const scope = scoped.every((r) => r.outside) ? "outside_diff" : "in_diff";
-  // fix and attestation events: every member the adjudicator accepted (a rejected member contributes nothing)
-  const accepted = members.filter((m) => m.disposition === "ADOPTED");
+  // fix and attestation events: every member the adjudicator did not reject (a rejected member contributes nothing).
+  // Operations after a merge land on the live root whatever its own adjudication was, so a root that was itself
+  // dismissed before the merge still carries the defect's attestations made since that dismissal.
+  const accepted = members.filter((m) => !DISMISSALS.has(m.disposition));
+  const attSources = [...accepted.map((m) => ({ m, after: -Infinity })), ...(accepted.includes(root) ? [] : [{ m: root, after: num(root.adjudicated_seq, LATE) }])];
   const fixLog = accepted
     .flatMap((m) => (Array.isArray(m.fix_log) && m.fix_log.length ? m.fix_log : Number.isInteger(m.cycle_fixed) ? [{ seq: 0, cycle: m.cycle_fixed }] : []).map((e) => ({ seq: num(e.seq), cycle: e.cycle ?? null, on: m.id })))
     .sort((a, b) => a.seq - b.seq);
@@ -311,8 +314,8 @@ function buildDefect(state, root, members, chains, reviews) {
   const fixLanded = Boolean(fix) && !rereported.length;
   const authors = [...new Set(members.map((m) => m.proposed_by).filter(Boolean))];
   const fixAtts = fix
-    ? accepted
-        .flatMap((m) => (m.attestations ?? []).filter((a) => FIX_STANCES.has(a.stance) && !a.superseded && !authors.includes(a.lane) && num(a.seq) > fix.seq).map((a) => ({ ...a, on: m.id })))
+    ? attSources
+        .flatMap(({ m, after }) => (m.attestations ?? []).filter((a) => FIX_STANCES.has(a.stance) && !a.superseded && !authors.includes(a.lane) && num(a.seq) > fix.seq && num(a.seq) > after).map((a) => ({ ...a, on: m.id })))
         .sort((a, b) => num(a.seq) - num(b.seq))
     : [];
   const fixAttestation = fixAtts.at(-1) ?? null;

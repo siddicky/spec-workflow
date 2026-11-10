@@ -2609,10 +2609,15 @@ function nextActionsCore(state) {
   const lanesOf = (reports) => [...new Set(reports.map((r) => r.lane ?? "operator"))].join("+");
   const fixedStep = (d) => ({ tool: "adjudicate", args: { run_id: run, finding_id: d.id, disposition: "ADOPTED", force: true, cycle_fixed: cycle, note: "fix landed" } });
   const strategy = state.cycle_strategy?.[String(cycle)] ?? "review";
+  // one attestation per lane per finding per cycle: prefer a lane that has not attested it this cycle; when only
+  // such lanes are left, the record call replaces the earlier attestation (force), or the step could never land
+  const attestedNow = (id, n) => Boolean(G.liveRoot(state.findings, id)?.attestations.some((a) => a.lane === n && a.cycle === cycle));
+  const pickAttester = (d, lanes) => lanes.find((n) => !attestedNow(d.id, n)) ?? lanes[0];
 
   // 1. aux tasks in flight -> wait for them
   for (const [n, l] of Object.entries(state.lanes))
-    for (const t of l.aux_tasks) waiting.push({ lane: n, task_id: t.id, kind: t.kind, then: { tool: "record_result", args: { run_id: run, lane: n, kind: t.kind, task_id: t.id } } });
+    for (const t of l.aux_tasks)
+      waiting.push({ lane: n, task_id: t.id, kind: t.kind, then: { tool: "record_result", args: { run_id: run, lane: n, kind: t.kind, task_id: t.id, ...(t.kind === "attest" && t.finding_ids.some((id) => attestedNow(id, n)) ? { force: true } : {}) } } });
 
   // 2. propose strategy: expert-authored fixes, applied and attested BEFORE the narrow review runs on them
   if (strategy === "propose") {
@@ -2628,7 +2633,7 @@ function nextActionsCore(state) {
       if (d.fix_landed && !d.fix_attestation && (!prop || applied)) {
         // a landed fix waiting for its FIXED attestation; this cycle's applied proposals wait for the recorded revision
         if (d.fix.cycle === cycle && gateNeeded) continue;
-        const by = Object.keys(state.lanes).find((n) => usable(n) && !d.authors.includes(n) && n !== prop?.lane);
+        const by = pickAttester(d, Object.keys(state.lanes).filter((n) => usable(n) && !d.authors.includes(n) && n !== prop?.lane));
         if (by) attestBy.set(by, [...(attestBy.get(by) ?? []), d.id]);
       } else if (prop && !applied) {
         now.push({ edit: `apply ${prop.lane}'s proposal for ${d.id} (${prop.output_file})`, then: { tool: "adjudicate", args: { run_id: run, finding_id: d.id, disposition: "ADOPTED", force: true, cycle_fixed: cycle, note: "proposal applied" } } });
@@ -2745,7 +2750,7 @@ function nextActionsCore(state) {
       now.push({ edit: `fix ${d.id} again in the artifact: ${att.lane} attested the c${d.fix.cycle} fix ${att.stance}${att.evidence ? ` (${String(att.evidence).slice(0, 160)})` : ""}`, then: fixedStep(d) });
       continue;
     }
-    const lane = activeLanes.find(([n]) => !d.authors.includes(n))?.[0];
+    const lane = pickAttester(d, activeLanes.map(([n]) => n).filter((n) => !d.authors.includes(n)));
     if (lane) attestBy.set(lane, [...(attestBy.get(lane) ?? []), d.id]);
   }
   for (const [lane, ids] of attestBy) now.push({ tool: "assign_task", args: { run_id: run, lane, kind: "attest", finding_ids: ids }, why: `FIXED/PARTIAL/NOT-FIXED attestation on the gated revision${gated ? ` (${gated})` : ""} by a lane that did not author the fix` });
