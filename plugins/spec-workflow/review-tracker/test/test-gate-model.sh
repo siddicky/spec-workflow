@@ -26,7 +26,7 @@ NODE=${NODE:-$(command -v node || ls -d $HOME/.nvm/versions/node/*/bin/node 2>/d
 export SERVER=${SERVER:-$TD/../server}
 export T=/tmp/rt-gate-model
 rm -rf $T && mkdir -p $T/srv $T/state $T/legacy
-cp $SERVER/review-tracker.mjs $SERVER/jev.mjs $SERVER/impl.mjs $SERVER/prompts.mjs $SERVER/jev-integrity.mjs $SERVER/gate-model.mjs $T/srv/ && ln -s $SERVER/node_modules $T/srv/node_modules
+cp $SERVER/review-tracker.mjs $SERVER/jev.mjs $SERVER/impl.mjs $SERVER/prompts.mjs $SERVER/jev-integrity.mjs $SERVER/gate-model.mjs $SERVER/test-paths.mjs $T/srv/ && ln -s $SERVER/node_modules $T/srv/node_modules
 echo '{}' > $T/state/runs-index.json
 export REVIEW_TRACKER_STATE_DIR=$T/state
 

@@ -3,6 +3,13 @@
 // prepare the lane worktree, run the optional QA setup, run the executor companion in the worktree,
 // commit what it wrote, run the lane's checks on that commit, write <out-dir>/result.json.
 //
+// --phase red (a task's tests-first iteration; default green): every check row also gets red_valid / red_reason
+// (did it fail on a failing test, or could it not run), result.json gets pins_found (which changed test file
+// holds each --pins id) and, with --test-runner, the runner over the changed test files runs as one more check.
+// --red-sha with --red-files (a green iteration after a red phase): result.json gets red_tests_changed (the red
+// test files with a line removed or changed since that commit) and disputes (RED-DISPUTE lines of the executor),
+// and a check row that exits 0 without having run a test gets non_run (the reason).
+//
 // Exit: 0 ran to completion (the verdict is in result.json), 75 another live instance holds
 // <out-dir>/lane.pid, 1 infrastructure failure (result.json carries "error"), 128+n on signal n.
 //
@@ -12,6 +19,9 @@ import os from "node:os";
 import path from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+// the one test-path matcher, shared with the server (jev-integrity's isTestPath)
+import { TEST_PATH_RE, testPathMatcher } from "../server/test-paths.mjs";
+import { applyDelta, redValidity, passedWithoutRunning } from "./check-delta.mjs";
 
 export const EXIT_BUSY = 75;
 const KILL_GRACE_MS = 5000;
@@ -34,7 +44,7 @@ const FLAGS = [
   "repo", "worktree", "branch", "base", "conflict-branch", "executor", "executor-lane", "prompt-file",
   "checks-file", "out-dir", "iter", "path-env", "hooks-dir", "check-timeout-sec", "executor-timeout-sec",
   "setup-file", "setup-timeout-sec", "qa-dir", "port", "qa-mcp-config", "baseline", "diff-base",
-  "executor-model", "executor-effort",
+  "executor-model", "executor-effort", "test-paths", "phase", "pins", "test-runner", "red-sha", "red-files",
 ];
 
 export class InfraError extends Error {}
@@ -336,8 +346,8 @@ export function checkTokens(cmd) {
   return out;
 }
 
-// Test files by path convention, across the common languages.
-export const TEST_PATH_RE = /(^|\/)(tests?|__tests__|spec)\/|\.(test|spec)\.[^/]+$|_test\.[^/]+$|(^|\/)test_[^/]+\.py$|_spec\.rb$|Test\.(java|kt|cs)$/;
+// Test files by path convention (server/test-paths.mjs), plus the plan's "## Test paths" globs (--test-paths).
+export { TEST_PATH_RE };
 
 const normRel = (p) => p.replace(/^\.\//, "").replace(/\/+$/, "");
 
@@ -368,7 +378,7 @@ export function changedFiles(wt, fromSha, toSha) {
     });
 }
 
-export function diffFacts(wt, diffBase, headSha, checks) {
+export function diffFacts(wt, diffBase, headSha, checks, testGlobs = []) {
   const changed = changedFiles(wt, diffBase, headSha);
   const inputs = checkInputs(wt, diffBase, checks);
   const touches = (file, input) => file === input || file.startsWith(`${input}/`);
@@ -377,7 +387,8 @@ export function diffFacts(wt, diffBase, headSha, checks) {
     for (const f of changed)
       if (touches(f.path, inp.path) && f.status !== "A")
         check_inputs_modified.push({ path: f.path, status: f.status, ac: inp.ac, cmd: inp.cmd, is_program: inp.program && f.path === inp.path });
-  const tests = changed.filter((f) => TEST_PATH_RE.test(f.path));
+  const isTest = testPathMatcher(testGlobs);
+  const tests = changed.filter((f) => isTest(f.path));
   return {
     diff_base: diffBase,
     changed_files: changed,
@@ -388,6 +399,72 @@ export function diffFacts(wt, diffBase, headSha, checks) {
       added: tests.filter((f) => f.status === "A").map((f) => f.path),
     },
   };
+}
+
+// ---- red phase facts (deterministic; the server decides from them)
+
+const shq = (v) => (/^[A-Za-z0-9_@%+=:,./-]+$/.test(v) ? v : `'${String(v).replace(/'/g, `'\\''`)}'`);
+
+// A pin id as a whole token: P-3.1 is not found in P-3.10, P-3.1.2 or XP-3.1.
+const pinRe = (id) => new RegExp(`(?<![\\w.-])${id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w-]|\\.\\d)`);
+
+// Which of the given test files (as they are in the worktree) contain each pin id.
+export function pinsFound(wt, files, pins) {
+  const out = Object.fromEntries(pins.map((p) => [p, []]));
+  for (const f of files) {
+    let text;
+    try {
+      text = fs.readFileSync(path.join(wt, f), "utf8");
+    } catch {
+      continue;
+    }
+    for (const p of pins) if (pinRe(p).test(text)) out[p].push(f);
+  }
+  return out;
+}
+
+// The check a test-runner template gives for a set of test files ({files} -> the quoted paths).
+export const runnerCheck = (template, files) => ({ ac: null, cmd: template.split("{files}").join(files.map(shq).join(" ")), red_runner: true });
+
+// Red test files with a line removed or changed since the red commit (additions are free). A deleted or renamed
+// file counts as changed. Whitespace-only lines are ignored. `removed` lists the lines that are gone (capped).
+export function redTestsChanged(wt, redSha, files, headSha) {
+  const out = [];
+  for (const f of files) {
+    if (!gitOk(wt, ["cat-file", "-e", `${headSha}:${f}`])) {
+      out.push({ path: f, status: "D", removed_count: null, removed: [] });
+      continue;
+    }
+    const removed = git(wt, ["diff", "-U0", "--no-renames", `${redSha}..${headSha}`, "--", f]).out
+      .split("\n")
+      .filter((l) => l.startsWith("-") && !l.startsWith("---") && l.slice(1).trim())
+      .map((l) => l.slice(1));
+    if (removed.length) out.push({ path: f, status: "M", removed_count: removed.length, removed: removed.slice(0, 40).map((l) => l.slice(0, 300)) });
+  }
+  return out;
+}
+
+// RED-DISPUTE lines of the executor's final message: `RED-DISPUTE <pin>: <reason>` (list markers, quotes and
+// backticks around it are tolerated; the last line for a pin wins).
+export function redDisputes(text) {
+  const out = new Map();
+  for (const line of String(text ?? "").split("\n")) {
+    const m = line.match(/^[\s>*`_~-]*RED-DISPUTE\s+[`*_]*([A-Za-z]+-\d[\w.]*)[`*_]*\s*:\s*(.+?)[`*_\s]*$/);
+    if (m) out.set(m[1].toUpperCase().replace(/\.+$/, ""), m[2].trim().slice(0, 600));
+  }
+  return [...out].map(([pin, reason]) => ({ pin, reason }));
+}
+
+function jsonFlag(flags, name, what) {
+  if (flags[name] === undefined) return null;
+  let v;
+  try {
+    v = JSON.parse(flags[name]);
+  } catch (e) {
+    throw new InfraError(`--${name}: ${e.message}`);
+  }
+  if (!Array.isArray(v) || !v.every((x) => typeof x === "string" && x)) throw new InfraError(`--${name} needs a JSON array of ${what}`);
+  return v;
 }
 
 function baselineSection(baseChecks) {
@@ -498,6 +575,23 @@ async function laneIter(flags, outDir, partial) {
     ["repo", "worktree", "prompt-file", "hooks-dir", "executor", "qa-dir", "qa-mcp-config"].map(abs);
   const { branch, base, "conflict-branch": conflictBranch, "path-env": pathEnv } = flags;
   const checks = checkList(readJson(abs("checks-file"), "checks file"), `checks file ${abs("checks-file")}`);
+  let testGlobs = [];
+  if (flags["test-paths"] !== undefined) {
+    try {
+      testGlobs = JSON.parse(flags["test-paths"]);
+    } catch (e) {
+      throw new InfraError(`--test-paths: ${e.message}`);
+    }
+    if (!Array.isArray(testGlobs) || !testGlobs.every((g) => typeof g === "string" && g)) throw new InfraError("--test-paths needs a JSON array of glob strings");
+  }
+  const phase = flags.phase ?? "green";
+  if (phase !== "red" && phase !== "green") throw new InfraError("--phase must be red or green");
+  const pins = jsonFlag(flags, "pins", "pin ids") ?? [];
+  const testRunner = flags["test-runner"];
+  if (testRunner !== undefined && !testRunner.includes("{files}")) throw new InfraError("--test-runner needs a command containing {files}");
+  const redSha = flags["red-sha"];
+  const redFiles = jsonFlag(flags, "red-files", "test file paths") ?? [];
+  if (phase === "red" && redSha) throw new InfraError("--red-sha belongs to a green iteration, not to --phase red");
   const setup = readSetup(flags["setup-file"]);
   if (!override && !fs.existsSync(executor)) throw new InfraError(`executor ${executor} does not exist`);
   let prompt;
@@ -538,7 +632,7 @@ async function laneIter(flags, outDir, partial) {
     for (const [k, c] of checks.entries()) {
       const log = path.join(outDir, `base-check-${k + 1}.log`);
       const r = await runCheck(c.cmd, { cwd: wt, pathEnv, extraEnv: checkEnv, timeoutSec: checkTimeout, log });
-      base_checks.push({ ...c, exit: r.exit, timed_out: r.timed_out, log });
+      base_checks.push(applyDelta(c, { exit: r.exit, timed_out: r.timed_out, log }));
     }
     partial.base_checks = base_checks;
     prompt += baselineSection(base_checks);
@@ -584,14 +678,33 @@ async function laneIter(flags, outDir, partial) {
 
   const committed = commitWork(wt, branch, iter);
   const head_sha = headSha(wt);
-  const results = [];
-  for (const [k, c] of checks.entries()) {
-    const log = path.join(outDir, `check-${k + 1}.log`);
-    results.push({ ...c, ...(await runCheck(c.cmd, { cwd: wt, pathEnv, extraEnv: checkEnv, timeoutSec: checkTimeout, log })) });
-  }
   const diffBase = flags["diff-base"] || base_sha;
+  const facts = diffFacts(wt, diffBase, head_sha, checks, testGlobs);
+  // Red phase: the test files this lane wrote are what a test-runner check runs and where the pin ids must be.
+  const redTestFiles = [...facts.test_files_changed.added, ...facts.test_files_changed.modified];
+  const toRun = phase === "red" && testRunner && redTestFiles.length ? [...checks, runnerCheck(testRunner, redTestFiles)] : checks;
+  const results = [];
+  for (const [k, c] of toRun.entries()) {
+    const log = path.join(outDir, `check-${k + 1}.log`);
+    const row = applyDelta(c, await runCheck(c.cmd, { cwd: wt, pathEnv, extraEnv: checkEnv, timeoutSec: checkTimeout, log }));
+    // red: a failing check counts only when it ran the tests and one failed (check-delta.mjs lists the non-run cases);
+    // green after red: a check that passes without running a test is marked, the server does not take it as a pass
+    const nonRun = phase === "green" && redSha ? passedWithoutRunning(row) : null;
+    results.push(phase === "red" ? { ...row, ...redValidity(row) } : nonRun ? { ...row, non_run: nonRun } : row);
+  }
+  let redFacts = {};
+  if (phase === "red") redFacts = { pins_found: pinsFound(wt, redTestFiles, pins) };
+  else if (redSha) {
+    if (!gitOk(wt, ["cat-file", "-e", `${redSha}^{commit}`])) throw new InfraError(`--red-sha ${redSha} is not a commit in ${wt}`);
+    let finalMessage = "";
+    try {
+      finalMessage = fs.readFileSync(path.join(outDir, "executor.out"), "utf8");
+    } catch {}
+    redFacts = { red_sha: redSha, red_tests_changed: redTestsChanged(wt, redSha, redFiles, head_sha), disputes: redDisputes(finalMessage) };
+  }
   return {
     iter,
+    phase,
     executor_exit: run.exit,
     executor_timed_out: run.timed_out,
     committed,
@@ -600,8 +713,10 @@ async function laneIter(flags, outDir, partial) {
     setup: setupResults,
     ...(base_checks && { base_checks }),
     checks: results,
-    all_passed: results.every((c) => c.exit === 0),
-    ...diffFacts(wt, diffBase, head_sha, checks),
+    // a check generated from a baselined Verification command (delta_of + baseline_sigs) also passes when only baseline failures remain
+    all_passed: results.every((c) => c.exit === 0 || c.delta_ok === true),
+    ...facts,
+    ...redFacts,
     qa_dir: qaDir ?? null,
   };
 }

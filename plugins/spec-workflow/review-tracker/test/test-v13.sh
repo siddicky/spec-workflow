@@ -14,7 +14,7 @@ LEGACY=${1:-}   # optional: path to a real pre-1.3 tracker.json for the migratio
 
 rm -rf $T && mkdir -p $T/p1 $T/p2 $T/legacy/review-run
 cp "$SRC" $T/server.mjs
-cp "$(dirname $SRC)/jev.mjs" $T/jev.mjs && cp "$(dirname $SRC)/impl.mjs" $T/impl.mjs && cp "$(dirname $SRC)/prompts.mjs" "$(dirname $SRC)/jev-integrity.mjs" "$(dirname $SRC)/gate-model.mjs" $T/   # sibling modules (jev v1.4+, impl v1.7)
+cp "$(dirname $SRC)/jev.mjs" $T/jev.mjs && cp "$(dirname $SRC)/impl.mjs" $T/impl.mjs && cp "$(dirname $SRC)/prompts.mjs" "$(dirname $SRC)/jev-integrity.mjs" "$(dirname $SRC)/test-paths.mjs" "$(dirname $SRC)/gate-model.mjs" $T/   # sibling modules (jev v1.4+, impl v1.7)
 ln -s "$(dirname $SRC)/node_modules" $T/node_modules
 echo '{}' > $T/runs-index.json
 

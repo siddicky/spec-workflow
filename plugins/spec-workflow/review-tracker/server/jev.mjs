@@ -301,82 +301,15 @@ function roundMap(m) {
   return Object.fromEntries(Object.entries(m ?? {}).map(([k, v]) => [k, round(v)]));
 }
 
-// ---------- 3. wave routing (spec-ralph) ----------
-// One systemOne call per wave: per candidate task "is it ready" and "is it already done", per pair
-// "do they conflict". The tool picks the wave from the raw probabilities (policy lives in impl.mjs).
-// Question ids are never sent to the model, so each instruction pins its item with a backticked
-// state path.
-
-export const ROUTING_QSET = "routing-v1";
-
-export async function routingRequest(state) {
-  const { noul } = await builders();
-  const questions = {};
-  const n = state.candidates.length;
-  for (let i = 0; i < n; i++) {
-    const c = `\`candidates[${i}]\``;
-    questions[`ready_${i}`] = noul(
-      `Is ${c} ready to be implemented right now — every task it depends on (by the plan text) appears in \`done_tasks\` or in the merged work, and nothing else outstanding has to land first?`,
-      {
-        true: "Its prerequisites are already done and it can be started now.",
-        false: "It needs work that is not done yet, or its prerequisites are unclear.",
-      },
-    );
-    questions[`done_${i}`] = noul(
-      `Does \`done_tasks\` together with \`last_merge\` already satisfy ${c}, so that there is nothing left to implement for it?`,
-      {
-        true: "The work it describes is already present in the done tasks or the merged result.",
-        false: "Work for it remains.",
-      },
-    );
-  }
-  for (let i = 0; i < n; i++) {
-    for (let j = i + 1; j < n; j++) {
-      questions[`conflict_${i}_${j}`] = noul(
-        `Would implementing \`candidates[${i}]\` and \`candidates[${j}]\` in parallel branches likely edit the same files or need each other's unmerged output, so that they should not run in the same wave?`,
-        {
-          true: "They touch the same files or one needs the other's output; they should run in separate waves.",
-          false: "They are independent and can run side by side.",
-        },
-      );
-    }
-  }
-  return { state, questions };
-}
-
-// Raw probabilities: { ready: [p], done: [p], conflict: { "i_j": p }, model, usage }.
-export async function scoreRouting(state) {
-  const c = await getClient();
-  const { questions } = await routingRequest(state);
-  const res = await c.systemOne({ state, questions });
-  const out = { qset: ROUTING_QSET, model: res.model, ready: [], done: [], conflict: {}, usage: res.usage };
-  const val = (name) => {
-    const a = res.answers[name];
-    if (!a || a.type !== "noul") throw new Error(`Jev returned no noul answer for ${name}`);
-    return round(a.noul);
-  };
-  const n = state.candidates.length;
-  for (let i = 0; i < n; i++) {
-    out.ready.push(val(`ready_${i}`));
-    out.done.push(val(`done_${i}`));
-  }
-  for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) out.conflict[`${i}_${j}`] = val(`conflict_${i}_${j}`);
-  return out;
-}
-
 // ---------- deterministic fake (tests only; REVIEW_TRACKER_JEV_FAKE=1) ----------
 // Answers are driven by markers in the text so tests control them:
 //   evidence: [rel:supports|contradicts|says_nothing] [fix:resolved|persists|unclear] [concrete] [trigger]
 //   findings: [same:X] in both descriptions -> level 2; [near:X] in both -> level 1
-//   routing: [notready] -> ready 0.1, [near] -> ready 0.45 (default 0.9); [done] -> done 0.9 (default 0.1);
-//            [conflict:T-n] in candidate i naming candidate j's task id (or the reverse) -> conflict 0.9
 //   test integrity (jev-integrity.mjs; recognised by question id): in the hunks / test body:
 //            [weakened] -> less_specific 0.9, [unclear] -> less_specific 0.5, [removed] -> removed_unreplaced 0.9,
-//            [disabled] -> test_disabled 0.9, [vacuous] -> old_vacuous 0.9, [mirror] -> expected_from_impl 0.9, [restate] -> restates_change 0.9;
-//            in step_text: [edit-ok] -> step_requests_change / step_requests_edit / step_requests_disable 0.9,
-//            [disable-ok] -> step_requests_disable 0.9 only;
-//            in check_command or test_body: [weakcheck] -> pins_behaviour level 0 (default: top level);
-//            in acceptance_criterion: [unobservable] -> ac_observable 0.1 (default 0.9). Everything else 0.1.
+//            [disabled] -> test_disabled 0.9, [vacuous] -> old_vacuous 0.9;
+//            in step_text: [edit-ok] -> step_requests_change / step_requests_disable 0.9,
+//            [disable-ok] -> step_requests_disable 0.9 only. Everything else 0.1.
 
 const fakeBuilders = {
   noul: (instructions, criteria) => ({ type: "noul", instructions, criteria }),
@@ -391,20 +324,8 @@ function makeFakeClient() {
     async systemOne({ state, questions }) {
       const answers = {};
       for (const [name, q] of Object.entries(questions)) {
-        if (!state.candidates && !state.finding_a && !state.attestations && INTEGRITY_FAKE.test(name)) {
+        if (!state.finding_a && !state.attestations && INTEGRITY_FAKE.test(name)) {
           answers[name] = fakeIntegrityAnswer(name, q, state);
-          continue;
-        }
-        if (state.candidates) {
-          const text = (i) => JSON.stringify(state.candidates[i]);
-          let m;
-          if ((m = name.match(/^ready_(\d+)$/))) answers[name] = { type: "noul", noul: text(m[1]).includes("[notready]") ? 0.1 : text(m[1]).includes("[near]") ? 0.45 : 0.9 };
-          else if ((m = name.match(/^done_(\d+)$/))) answers[name] = { type: "noul", noul: text(m[1]).includes("[done]") ? 0.9 : 0.1 };
-          else if ((m = name.match(/^conflict_(\d+)_(\d+)$/))) {
-            const [i, j] = [m[1], m[2]];
-            const hit = (a, b) => text(a).includes(`[conflict:${state.candidates[b].task_id}]`);
-            answers[name] = { type: "noul", noul: hit(i, j) || hit(j, i) ? 0.9 : 0.1 };
-          }
           continue;
         }
         const idx = String(q.instructions).match(/attestations\[(\d+)\]/);
@@ -433,7 +354,7 @@ function makeFakeClient() {
   };
 }
 
-const INTEGRITY_FAKE = /^(less_specific(_\d+)?|removed_unreplaced|step_requests_change|step_requests_disable|test_disabled|old_vacuous(_\d+)?|expected_from_impl|restates_change|step_requests_edit|pins_behaviour|ac_observable)$/;
+const INTEGRITY_FAKE = /^(less_specific(_\d+)?|removed_unreplaced|step_requests_change|step_requests_disable|test_disabled|old_vacuous(_\d+)?)$/;
 
 function fakeIntegrityAnswer(name, q, state) {
   const has = (fields, marker) => fields.some((f) => JSON.stringify(state[f] ?? "").includes(marker));
@@ -443,14 +364,7 @@ function fakeIntegrityAnswer(name, q, state) {
   if (name === "removed_unreplaced") return yes(has(code, "[removed]"));
   if (name.startsWith("old_vacuous")) return yes(has(code, "[vacuous]"));
   if (name === "test_disabled") return yes(has(code, "[disabled]"));
-  if (name === "step_requests_change" || name === "step_requests_edit") return yes(has(["step_text"], "[edit-ok]"));
-  if (name === "step_requests_disable") return yes(has(["step_text"], "[edit-ok]") || has(["step_text"], "[disable-ok]"));
-  if (name === "expected_from_impl") return yes(has(["test", "implementation"], "[mirror]"));
-  if (name === "restates_change") return yes(has(["test", "implementation"], "[restate]"));
-  if (name === "ac_observable") return yes(!has(["acceptance_criterion"], "[unobservable]"));
-  // pins_behaviour (score)
-  const top = q.criteria.length - 1;
-  const level = has(["check_command", "test_body"], "[weakcheck]") ? 0 : top;
-  const probabilities = Object.fromEntries(q.criteria.map((_, i) => [i, i === level ? 0.9 : Number((0.1 / top).toFixed(3))]));
-  return { type: "score", score: level, confidence: 0.9, legend: {}, probabilities };
+  if (name === "step_requests_change") return yes(has(["step_text"], "[edit-ok]"));
+  // step_requests_disable
+  return yes(has(["step_text"], "[edit-ok]") || has(["step_text"], "[disable-ok]"));
 }

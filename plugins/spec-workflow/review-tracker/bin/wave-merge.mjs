@@ -11,46 +11,12 @@ import {
   AS_SPEC_RALPH, InfraError, assertWorktree, branchExists, checkList, git, headSha, mergeInProgress, readJson,
   required, runCheck, runMain, seconds,
 } from "./lane-iter.mjs";
+import { applyDelta, failureSignatures } from "./check-delta.mjs";
 
 const FLAGS = ["repo", "worktree", "branch", "manifest", "out-dir", "path-env", "check-timeout-sec"];
 
-// Failure signature of a check log (after OMC's feedback baseline): the lines that look like a failure,
-// with colour codes, durations, timestamps, hex ids, tmp paths and line:col numbers masked, deduplicated
-// and sorted. A later failure whose signatures are all in the baseline's is the same pre-existing
-// failure, not a new one. Without failure-looking lines the last 20 lines stand in.
-const ANSI = /\x1b\[[0-9;]*[A-Za-z]/g;
-const VOLATILE = [
-  [/\b\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?Z?/g, "<ts>"],
-  [/\b\d+(?:\.\d+)?\s*(?:ms|s|sec|secs|seconds|m)\b/gi, "<dur>"],
-  // A UUID before the hex rule: its 4-digit middle groups are too short for <hex>, so a per-run id in a
-  // log line (a test's fresh user id) would otherwise make every run's signature unique.
-  [/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi, "<uuid>"],
-  [/\b[0-9a-f]{8,}\b/gi, "<hex>"],
-  [/(?:\/private)?\/(?:tmp|var\/folders)\/[^\s:'"]+/g, "<tmp>"],
-  // Runner summary counts ("3 failed, 120 passed", "Tests: 1 failed, 4 total", cargo's "3 passed; 1
-  // failed"): adding or fixing an unrelated test changes them, which would re-charge a pre-existing
-  // failure as new. Only counts next to a runner word are masked, never other numbers ("expected 3
-  // got 4" stays distinct), and each failing test still shows up as its own line.
-  [/\b\d+\s+(?:failed|failures?|passed|passing|skipped|errors?|errored|deselected|xfailed|xpassed|warnings?|ignored|measured|filtered out|pending|todo|total|tests?|suites?|snapshots?)\b/gi, (m) => m.replace(/^\d+/, "<n>")],
-  // vitest's total after the counts ("Tests  22 failed | 2379 passed (2401)") grows with every added test.
-  [/\b((?:passed|failed|skipped|todo)\s*)\(\d+\)/gi, "$1(<n>)"],
-  // Per-run trace and span ids in structured log lines (Encore, OpenTelemetry).
-  [/"(trace_id|span_id|parent_span_id|request_id|correlation_id|traceId|spanId)":"[^"]*"/g, '"$1":"<id>"'],
-  [/:\d+(?::\d+)?\b/g, ":<n>"],
-];
-const FAILURE_LINE = /fail|error|assert|exception|traceback|panic|expected|✗|×|✕|\bE\s{2,}/i;
-export function failureSignatures(logFile) {
-  let text = "";
-  try {
-    text = fs.readFileSync(logFile, "utf8");
-  } catch {
-    return [];
-  }
-  const norm = (l) => VOLATILE.reduce((acc, [re, sub]) => acc.replace(re, sub), l.replace(ANSI, "")).trim();
-  const lines = text.split("\n").map(norm).filter(Boolean);
-  const failing = lines.filter((l) => FAILURE_LINE.test(l));
-  return [...new Set(failing.length ? failing : lines.slice(-20))].sort().slice(0, 200);
-}
+// The failure-signature matcher and the delta verdict live in check-delta.mjs (lane-iter shares them).
+export { failureSignatures };
 
 function readManifest(file) {
   const m = readJson(file, "manifest");
@@ -126,7 +92,7 @@ async function waveMerge(flags, outDir, partial) {
     for (const [k, c] of list.entries()) {
       if (!ran.has(c.cmd))
         ran.set(c.cmd, await runCheck(c.cmd, { cwd: wt, pathEnv, timeoutSec, log: path.join(outDir, `${prefix}-${k + 1}.log`) }));
-      results.push({ ...c, ...ran.get(c.cmd) });
+      results.push(applyDelta(c, ran.get(c.cmd)));
     }
     return results;
   };
@@ -142,7 +108,7 @@ async function waveMerge(flags, outDir, partial) {
     verification,
     merge_checks,
     local_checks,
-    all_checks_passed: [...verification, ...merge_checks, ...local_checks].every((c) => c.exit === 0),
+    all_checks_passed: [...verification, ...merge_checks, ...local_checks].every((c) => c.exit === 0 || c.delta_ok === true),
   };
 }
 

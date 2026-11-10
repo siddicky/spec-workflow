@@ -11,7 +11,7 @@ NODE=${NODE:-$(command -v node || ls -d $HOME/.nvm/versions/node/*/bin/node 2>/d
 SRCDIR=$TD/../server
 T=/tmp/rt-v14
 rm -rf $T && mkdir -p $T/p1
-cp $SRCDIR/review-tracker.mjs $T/server.mjs && cp $SRCDIR/jev.mjs $T/jev.mjs && cp $SRCDIR/impl.mjs $T/impl.mjs && cp $SRCDIR/prompts.mjs $SRCDIR/jev-integrity.mjs $SRCDIR/gate-model.mjs $T/ && ln -s $SRCDIR/node_modules $T/node_modules
+cp $SRCDIR/review-tracker.mjs $T/server.mjs && cp $SRCDIR/jev.mjs $T/jev.mjs && cp $SRCDIR/impl.mjs $T/impl.mjs && cp $SRCDIR/prompts.mjs $SRCDIR/jev-integrity.mjs $SRCDIR/test-paths.mjs $SRCDIR/gate-model.mjs $T/ && ln -s $SRCDIR/node_modules $T/node_modules
 echo '{}' > $T/runs-index.json
 
 call() { # call <env-prefix-args...> -- <tool> <json>

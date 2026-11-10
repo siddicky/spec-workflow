@@ -96,7 +96,7 @@ import { reviewSkeleton, skeletonProblems, effortError } from "./prompts.mjs";
 import * as G from "./gate-model.mjs";
 
 const SERVER_NAME = "review-tracker";
-const SERVER_VERSION = "1.9.0";
+const SERVER_VERSION = "1.10.0";
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 // Where the run index (+ its lock/quarantine files) lives. Default: beside this file (legacy install,
 // tests). Packaged as a plugin the install dir is replaced on update, so the launcher points

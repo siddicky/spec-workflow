@@ -16,7 +16,7 @@ SRC=${SRC:-$TD/../server/review-tracker.mjs}
 T=/tmp/rt-v19
 rm -rf $T && mkdir -p $T/p1 $T/p2 $T/p3
 cp "$SRC" $T/server.mjs
-cp "$(dirname $SRC)/jev.mjs" "$(dirname $SRC)/impl.mjs" "$(dirname $SRC)/prompts.mjs" "$(dirname $SRC)/jev-integrity.mjs" "$(dirname $SRC)/gate-model.mjs" $T/
+cp "$(dirname $SRC)/jev.mjs" "$(dirname $SRC)/impl.mjs" "$(dirname $SRC)/prompts.mjs" "$(dirname $SRC)/jev-integrity.mjs" "$(dirname $SRC)/test-paths.mjs" "$(dirname $SRC)/gate-model.mjs" $T/
 ln -s "$(dirname $SRC)/node_modules" $T/node_modules
 echo '{}' > $T/runs-index.json
 
