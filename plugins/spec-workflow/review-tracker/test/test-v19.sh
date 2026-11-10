@@ -30,6 +30,7 @@ rt() {
 }
 pass=0; fail=0
 check() { if [[ "$3" == *"$2"* ]]; then pass=$((pass+1)); print "PASS: $1"; else fail=$((fail+1)); print "FAIL: $1\n  want: $2\n  got: ${3:0:500}"; fi }
+checkeq() { if [[ "$3" == "$2" ]]; then pass=$((pass+1)); print -r -- "PASS: $1"; else fail=$((fail+1)); print -r -- "FAIL: $1"; print -r -- "  want exactly: $2"; print -r -- "  got: ${3:0:600}"; fi }
 checknot() { if [[ "$3" != *"$2"* ]]; then pass=$((pass+1)); print "PASS: $1"; else fail=$((fail+1)); print "FAIL: $1\n  must NOT contain: $2\n  got: ${3:0:500}"; fi }
 
 RID=$(rt create_run '{"name":"v19","lanes":["claude",{"lane":"codex","role":"verify"},{"lane":"muse","role":"discover"},{"lane":"grok","role":"discover"}],"base_dir":"/tmp/rt-v19/p1","cycle_cap":3,"snapshot":"s1","confirmation_scope":"full"}' | jq -r .run_id)
@@ -534,6 +535,55 @@ rt ledger_add "{\"run_id\":\"$ZID\",\"severity\":\"MAJOR\",\"description\":\"q a
 OUT=$(rt next_cycle "{\"run_id\":\"$ZID\",\"force\":true}")
 check "an outside-diff finding re-reported in-diff counts as in-diff: exactly 1, none outside" '{"new_must_fix_findings":1,"outside_diff_must_fix":null}' "$(print -r -- "$OUT" | jq -c '.convergence[1] | {new_must_fix_findings,outside_diff_must_fix}')"
 check "…1 >= 1: propose" '"strategy": "propose"' "$OUT"
+
+print "== effective scope table: each composition, one fresh run: gate, late_findings, convergence count =="
+# One rule (effectiveScope) decides the confirmation hold, late_findings and the convergence count. Every row is its own
+# run: cycle 2 of a diff run (muse/grok discover, claude verify), the row's setup, every root fixed and attested, all lanes
+# returned, then the gate and next_cycle's convergence entry. R1 (setup F-001, fixed in cycle 1) exists only when a row needs a
+# cycle-1 finding. Findings: muse reports roots (F-00n), grok reports re-reports.
+SN=0
+sha() { shasum -a 256 "$1" | cut -d' ' -f1; }
+SA() { rt ledger_add "$(jq -nc --arg r $SID --arg d "$1" --arg l "$2" --argjson x "$3" '{run_id:$r,severity:"MAJOR",description:$d,lane:$l,repro:"r"} + $x')" >/dev/null; }
+SDUP() { rt ledger_add "$(jq -nc --arg r $SID --arg o "$1" --arg sc "$2" --arg l "${3:-grok}" '{run_id:$r,severity:"MAJOR",description:"re-report",lane:$l,duplicate_of:$o,scope:$sc}')" >/dev/null; }
+SLINK() { rt link_duplicate "{\"run_id\":\"$SID\",\"finding_id\":\"$1\",\"duplicate_of\":\"$2\",\"force\":true}" >/dev/null; }
+SFIX() { local c=$1; shift; for f in "$@"; do rt adjudicate "{\"run_id\":\"$SID\",\"finding_id\":\"$f\",\"disposition\":\"ADOPTED\",\"force\":true,\"cycle_fixed\":$c,\"note\":\"fixed\"}" >/dev/null; done
+  rt attest "$(jq -nc --arg r $SID '{run_id:$r,lane:"claude",attestations:($ARGS.positional | map({finding_id:.,stance:"FIXED",evidence:"e"}))}' --args "$@")" >/dev/null; }
+SNEXT() { rt next_cycle "{\"run_id\":\"$SID\",\"snapshot\":\"$SK\",\"artifact_path\":\"$SD/plan.md\",\"force\":true}" >/dev/null; }
+SCN() { # name wantGate wantLate wantConv setupFn
+  local name=$1 wg=$2 wl=$3 wc=$4 setup=$5
+  SN=$((SN+1)); SD=/tmp/rt-v19/sc$SN; mkdir -p $SD; print "# plan\n1. a\n2. b\n3. c\n" > $SD/plan.md; SK=$(sha $SD/plan.md)
+  SID=$(rt create_run "$(jq -nc --arg h $SK --arg d $SD '{name:"scope",lanes:[{lane:"claude",role:"verify"},{lane:"muse",role:"discover"},{lane:"grok",role:"discover"}],base_dir:$d,cycle_cap:4,snapshot:$h,artifact_path:($d+"/plan.md")}')" | jq -r .run_id)
+  SC=2; FIX=()
+  eval "$setup"
+  mkdir -p $SD/p; for l in claude muse grok; do print x > $SD/p/$l.md; rt assign_task "{\"run_id\":\"$SID\",\"lane\":\"$l\",\"prompt_file\":\"$SD/p/$l.md\"}" >/dev/null
+    print "ok\nVERDICT: SHIP" > $SD/review-run/c$SC/$l-a1.md; rt record_result "{\"run_id\":\"$SID\",\"lane\":\"$l\"}" >/dev/null; done
+  local g=$(rt gate_status "{\"run_id\":\"$SID\"}")
+  local late=$(print -r -- "$g" | jq -c '[.late_findings[].id]')
+  local conv=$(rt next_cycle "{\"run_id\":\"$SID\",\"force\":true,\"snapshot\":\"$SK\",\"artifact_path\":\"$SD/plan.md\"}" | jq -c '.convergence[-1] | {n:.new_must_fix_findings,o:(.outside_diff_must_fix // 0)}')
+  checkeq "$name: gate" "$wg" "$(print -r -- "$g" | jq -r .gate)"
+  checkeq "$name: late_findings" "$wl" "$late"
+  checkeq "$name: convergence (in-diff, outside-diff)" "$wc" "$conv"
+}
+# cycle-1 finding fixed and attested, then cycle 2 starts
+R1() { SA "c1 defect" muse '{}'; rt apply_consensus "{\"run_id\":\"$SID\"}" >/dev/null; print "# plan\n1. a!\n2. b\n3. c\n" > $SD/plan.md; SK=$(sha $SD/plan.md)
+  rt gate_status "{\"run_id\":\"$SID\",\"snapshot\":\"$SK\",\"artifact_path\":\"$SD/plan.md\"}" >/dev/null; SFIX 1 F-001; SNEXT; }
+# cycle 2 without a cycle-1 finding
+C2() { print "# plan\n1. a!\n2. b\n3. c\n" > $SD/plan.md; SK=$(sha $SD/plan.md); SNEXT; }
+SCN "own scope outside" OPEN '["F-001"]' '{"n":0,"o":1}' 'C2; SA "x" muse "{\"scope\":\"outside_diff\"}"; rt apply_consensus "{\"run_id\":\"$SID\"}" >/dev/null; SFIX 2 F-001'
+SCN "own scope in_diff" HELD '[]' '{"n":1,"o":0}' 'C2; SA "x" muse "{\"scope\":\"in_diff\"}"; rt apply_consensus "{\"run_id\":\"$SID\"}" >/dev/null; SFIX 2 F-001'
+SCN "outside + duplicate_of in_diff" HELD '[]' '{"n":1,"o":0}' 'C2; SA "x" muse "{\"scope\":\"outside_diff\"}"; SDUP F-001 in_diff; rt apply_consensus "{\"run_id\":\"$SID\"}" >/dev/null; SFIX 2 F-001'
+SCN "outside + duplicate_of outside" OPEN '["F-001"]' '{"n":0,"o":1}' 'C2; SA "x" muse "{\"scope\":\"outside_diff\"}"; SDUP F-001 outside_diff; rt apply_consensus "{\"run_id\":\"$SID\"}" >/dev/null; SFIX 2 F-001'
+SCN "outside root + in_diff report linked" HELD '[]' '{"n":1,"o":0}' 'C2; SA "x" muse "{\"scope\":\"outside_diff\"}"; SA "x again" grok "{\"scope\":\"in_diff\"}"; rt apply_consensus "{\"run_id\":\"$SID\"}" >/dev/null; SLINK F-002 F-001; SFIX 2 F-001'
+SCN "outside root + outside report linked" OPEN '["F-001"]' '{"n":0,"o":1}' 'C2; SA "x" muse "{\"scope\":\"outside_diff\"}"; SA "x again" grok "{\"scope\":\"outside_diff\"}"; rt apply_consensus "{\"run_id\":\"$SID\"}" >/dev/null; SLINK F-002 F-001; SFIX 2 F-001'
+# a finding that already carries an in-diff re-report, merged into a fixed outside-diff original (either order)
+SCN "merge A: report carrying an in_diff duplicate_of linked into an outside root" HELD '[]' '{"n":1,"o":0}' 'C2; SA "root" muse "{\"scope\":\"outside_diff\"}"; SA "report" muse "{\"scope\":\"outside_diff\"}"; SDUP F-002 in_diff; rt apply_consensus "{\"run_id\":\"$SID\"}" >/dev/null; SLINK F-002 F-001; SFIX 2 F-001'
+SCN "merge B: linked first, then an in_diff duplicate_of on the merged report" HELD '[]' '{"n":1,"o":0}' 'C2; SA "root" muse "{\"scope\":\"outside_diff\"}"; SA "report" muse "{\"scope\":\"outside_diff\"}"; rt apply_consensus "{\"run_id\":\"$SID\"}" >/dev/null; SLINK F-002 F-001; SDUP F-002 in_diff; SFIX 2 F-001'
+SCN "merge A2: the same with a cross-lane report (an independent report is recorded on the root)" HELD '[]' '{"n":1,"o":0}' 'C2; SA "root" muse "{\"scope\":\"outside_diff\"}"; SA "report" grok "{\"scope\":\"outside_diff\"}"; SDUP F-002 in_diff muse; rt apply_consensus "{\"run_id\":\"$SID\"}" >/dev/null; SLINK F-002 F-001; SFIX 2 F-001'
+# a reopen: the cycle-1 finding has no scope of its own (it counts as in-diff), whatever scope the re-report carries
+SCN "reopen of a cycle-1 finding by an outside-diff duplicate_of" HELD '[]' '{"n":1,"o":0}' 'R1; SDUP F-001 outside_diff; SFIX 2 F-001'
+# a reopen in cycle 3 of an outside-diff finding fixed in cycle 2: only an in-diff report (or reopen) holds
+SCN "outside finding reopened by an outside-diff re-report" OPEN '["F-001"]' '{"n":0,"o":1}' 'C2; SA "x" muse "{\"scope\":\"outside_diff\"}"; rt apply_consensus "{\"run_id\":\"$SID\"}" >/dev/null; SFIX 2 F-001; SNEXT; SC=3; SDUP F-001 outside_diff; SFIX 3 F-001'
+SCN "outside finding reopened by an in_diff re-report" HELD '[]' '{"n":1,"o":0}' 'C2; SA "x" muse "{\"scope\":\"outside_diff\"}"; rt apply_consensus "{\"run_id\":\"$SID\"}" >/dev/null; SFIX 2 F-001; SNEXT; SC=3; SDUP F-001 in_diff; SFIX 3 F-001'
 
 print "== confirmation_scope=full and runs created before it keep the old behaviour =="
 FRID=$(rt create_run '{"name":"full","lanes":[{"lane":"claude","role":"verify"},{"lane":"muse","role":"discover"}],"base_dir":"/tmp/rt-v19/p15","confirmation_scope":"full","snapshot":"f1"}' | jq -r .run_id)

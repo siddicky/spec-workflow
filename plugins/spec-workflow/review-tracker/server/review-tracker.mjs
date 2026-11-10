@@ -901,6 +901,12 @@ function effectiveScope(state, f, seen = new Set()) {
   return "outside_diff";
 }
 
+// The ledger label for a finding that has a scope on record anywhere (never for a cycle-1 finding), from the same rule.
+function scopeLabel(state, f) {
+  const recorded = f.scope || (f.independent_reports ?? []).some((r) => r.scope) || (f.reopens ?? []).some((r) => r.scope);
+  return recorded ? `, ${effectiveScope(state, f) === "in_diff" ? "in the diff" : "outside the diff"}` : "";
+}
+
 // New in cycle c: added then (carried findings never are), or reopened then by a re-report after its fix. Carried
 // reopen records are rebased below cycle 1 like every other carried cycle number, so they never match.
 const newInCycle = (f, c) => (f.cycle_added === c && !f.carried_from) || (f.reopens ?? []).some((r) => r.cycle === c);
@@ -945,7 +951,7 @@ function ledgerText(state) {
               : "ADOPTED, fixed, not attested yet";
       const reopen = (f.reopens ?? []).at(-1);
       const carried = `${f.carried_from ? `, carried from earlier run ${f.carried_from}` : ""}${reopen ? `, reopened by ${reopen.by}` : ""}`;
-      const scope = f.scope ? `, ${effectiveScope(state, f) === "in_diff" ? "in the diff" : "outside the diff"}` : "";
+      const scope = scopeLabel(state, f);
       return `- ${f.id} ${f.severity} [${st}${carried}${scope}]${f.ref ? ` ${f.ref}` : ""}: ${oneLine(f.description, 400)}${f.fix ? ` Fix: ${oneLine(f.fix, 240)}` : ""}${
         f.disposition_note ? ` Note: ${oneLine(f.disposition_note, 200)}` : ""
       }`;
@@ -2292,7 +2298,7 @@ tools.ledger_add = {
     if (!SEVERITIES.includes(params.severity)) throw new ToolError(`severity must be one of ${SEVERITIES.join(", ")}`);
     const description = requireString(params.description, "description");
     if (params.lane !== undefined) laneOrThrow(state, params.lane);
-    // a re-report (duplicate_of) belongs to this cycle; its scope reconciles into the original (reportScopes)
+    // a re-report (duplicate_of) belongs to this cycle; its scope reconciles into the original (effectiveScope)
     const cycleAdded = params.duplicate_of !== undefined || params.cycle_added === undefined ? state.cycle : requireInt(params.cycle_added, "cycle_added", { min: 1 });
     if (params.scope !== undefined && !FINDING_SCOPES.includes(params.scope)) throw new ToolError(`scope must be one of ${FINDING_SCOPES.join(", ")}`);
     const diff = cycleDiff(state, cycleAdded);
