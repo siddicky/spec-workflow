@@ -1506,6 +1506,24 @@ check "a proposal covering a finding whose owner is done takes it over, with its
 check "…the done task no longer owns the finding or its check" 'null [{"ac":"AC-2","cmd":"! grep -q TODO mul.py"}]' "$(RTJ $T/h4 '.tasks[]|select(.id=="T-2")|"\(.finding_ids) \(.local_checks|tojson)"')"
 rt close_impl_run "{\"run_id\":\"$H4\",\"outcome\":\"aborted\"}" >/dev/null
 
+print "== a tracker written by the 1.9.0 server (no layout, no test_paths, tasks without depends_on) resumes routing and keeps the shared output directories =="
+RO=$(newrun $T/ro oldshape); ROR=$T/ro
+jq 'del(.layout, .test_paths, .tasks[].depends_on)' $ROR/.spec-ralph/tracker.json > $T/ro.tmp && mv $T/ro.tmp $ROR/.spec-ralph/tracker.json
+check "impl_status reads it: depends_on defaults to []" '[]' "$(rt impl_status "{\"run_id\":\"$RO\"}" | jq -c '.tasks[]|select(.id=="T-1")|.depends_on')"
+rt route_wave "{\"run_id\":\"$RO\",\"candidates\":[{\"task_id\":\"T-4\"}]}" >/dev/null
+OA=$(rt assign_lane_iteration "{\"run_id\":\"$RO\",\"task_id\":\"T-4\"}")
+check "its lanes stay at .spec-ralph/lanes" "$ROR/.spec-ralph/lanes/L-1/iter-1" "$(print -r -- "$OA" | jq -r .out_dir)"
+iterfile $(print -r -- "$OA" | jq -r .out_dir) 1 0 o1 nochecks; rt record_lane_iteration "{\"run_id\":\"$RO\",\"lane_id\":\"L-1\"}" >/dev/null; doattest $RO L-1 T-4 FIXED >/dev/null
+OM=$(rt assign_wave_merge "{\"run_id\":\"$RO\"}")
+check "…its waves at .spec-ralph/waves" "$ROR/.spec-ralph/waves/w1/merge-manifest.json" "$(print -r -- "$OM" | jq -r .manifest_file)"
+jq -n '{wave:1,base_sha:"b",head_sha:"ho1",merged:[],already:[],conflicts:[],errors:[],verification:[],merge_checks:[],local_checks:[],all_checks_passed:true}' > $(print -r -- "$OM" | jq -r .result_path)
+rt record_wave_merge "{\"run_id\":\"$RO\"}" >/dev/null
+GO=$(rt open_wave_gate "{\"run_id\":\"$RO\"}" | jq -r .gate_run_id); gate_cycle $GO 1
+check "…and its gate at .spec-ralph/gate" "yes" "$([[ -f $ROR/.spec-ralph/gate/review-run/tracker.json ]] && echo yes || echo no)"
+rt record_wave_gate "{\"run_id\":\"$RO\"}" >/dev/null
+check "wave 2 of the old run routes by rules (no depends_on on any task: plan order and file overlap decide)" '["T-1","T-2"]' "$(rt route_wave "{\"run_id\":\"$RO\",\"candidates\":[{\"task_id\":\"T-2\"},{\"task_id\":\"T-1\"}]}" | jq -c .picked)"
+rt close_impl_run "{\"run_id\":\"$RO\",\"outcome\":\"aborted\"}" >/dev/null
+
 print "== a tracker written before the hand-over model (obligations still on closed tasks) is normalised on load and behaves the same =="
 HL=$(depmk $T/hl legacy)
 # the shape ad78b1a wrote: closed tasks keep their checks, ACs and findings, dependents still name them, resolutions are numbered by resolved_seq

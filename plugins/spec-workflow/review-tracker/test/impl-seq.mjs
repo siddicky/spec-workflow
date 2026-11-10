@@ -513,8 +513,12 @@ async function runSequence(B, seed) {
   const hit = (k, n = 1) => !probing && n && (stats.cover[k] = (stats.cover[k] ?? 0) + (n === true ? 1 : n));
   // what the sequence exercised, read off the results and refusals (the summary adds these up; the test file
   // requires each kind to have occurred)
-  const coverage = (tool, args, out, refused, was) => {
+  const coverage = (tool, args, out, refused, was, openBefore = false) => {
     if (refused) {
+      // close_impl_run names only its first blocker ("complete refused: <first reason>"), so a refused complete is
+      // classed by what was open when it was asked, not by wording: a task open at the time counts as "while a task is
+      // open" next to the reason it was refused for
+      if (tool === "close_impl_run" && args.outcome === "complete" && openBefore) hit("refused: complete while a task is open");
       hit(
         /waiting on itself/.test(refused) ? "refused: a cycle through other tasks"
         : /this would be a cycle/.test(refused) ? "refused: by_task is closed and its work is with the task itself"
@@ -523,7 +527,6 @@ async function runSequence(B, seed) {
         : /cannot be waited on/.test(refused) ? "refused: a proposal depends on a closed task"
         : /covered by two proposals|already covers|open task T-\d+ covers/.test(refused) ? "refused: covers_findings would split or double an owner"
         : /has not been verified/.test(refused) ? "refused: complete while a change is newer than the latest merge"
-        : /still open/.test(refused) && tool === "close_impl_run" ? "refused: complete while a task is open"
         : /complete refused/.test(refused) ? "refused: complete (merge, gate or wave not ready)"
         : /landed_by needs a done task/.test(refused) ? "refused: landed_by an unfinished task"
         : /nothing to do|no done branch is waiting/.test(refused) ? "refused: an empty wave with nothing to do"
@@ -582,6 +585,7 @@ async function runSequence(B, seed) {
   const call = async (tool, args, { mayRefuse = false } = {}) => {
     const before = B.raw();
     const was = args.task_id ? JSON.parse(before).tasks.find((t) => t.id === args.task_id) : null;
+    const openBefore = tool === "close_impl_run" && args.outcome === "complete" && JSON.parse(before).tasks.some((t) => ["pending", "returned", "active"].includes(t.status));
     let out = null;
     let refused = null;
     if (!probing) {
@@ -597,7 +601,7 @@ async function runSequence(B, seed) {
     }
     log.push(`${probing ? "(probe) " : ""}${tool} ${JSON.stringify(args).slice(0, 160)}${refused ? ` -> REFUSED: ${refused.slice(0, 200)}` : ""}`);
     if (process.env.SEQ_TRACE) console.log(`  [${seed}] ${log.at(-1)}`);
-    coverage(tool, args, out, refused, was);
+    coverage(tool, args, out, refused, was, openBefore);
     if (refused && !mayRefuse) fail(`${tool} was refused: ${refused.slice(0, 300)}`);
     if (refused && B.raw() !== before) fail(`refused ${tool} changed the state`);
     const s = B.state();
