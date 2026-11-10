@@ -14,6 +14,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 // the one test-path matcher, shared with the server (jev-integrity's isTestPath)
 import { TEST_PATH_RE, testPathMatcher } from "../server/test-paths.mjs";
+import { applyDelta } from "./check-delta.mjs";
 
 export const EXIT_BUSY = 75;
 const KILL_GRACE_MS = 5000;
@@ -550,7 +551,7 @@ async function laneIter(flags, outDir, partial) {
     for (const [k, c] of checks.entries()) {
       const log = path.join(outDir, `base-check-${k + 1}.log`);
       const r = await runCheck(c.cmd, { cwd: wt, pathEnv, extraEnv: checkEnv, timeoutSec: checkTimeout, log });
-      base_checks.push({ ...c, exit: r.exit, timed_out: r.timed_out, log });
+      base_checks.push(applyDelta(c, { exit: r.exit, timed_out: r.timed_out, log }));
     }
     partial.base_checks = base_checks;
     prompt += baselineSection(base_checks);
@@ -599,7 +600,7 @@ async function laneIter(flags, outDir, partial) {
   const results = [];
   for (const [k, c] of checks.entries()) {
     const log = path.join(outDir, `check-${k + 1}.log`);
-    results.push({ ...c, ...(await runCheck(c.cmd, { cwd: wt, pathEnv, extraEnv: checkEnv, timeoutSec: checkTimeout, log })) });
+    results.push(applyDelta(c, await runCheck(c.cmd, { cwd: wt, pathEnv, extraEnv: checkEnv, timeoutSec: checkTimeout, log })));
   }
   const diffBase = flags["diff-base"] || base_sha;
   return {
@@ -612,7 +613,8 @@ async function laneIter(flags, outDir, partial) {
     setup: setupResults,
     ...(base_checks && { base_checks }),
     checks: results,
-    all_passed: results.every((c) => c.exit === 0),
+    // a check generated from a baselined Verification command (delta_of + baseline_sigs) also passes when only baseline failures remain
+    all_passed: results.every((c) => c.exit === 0 || c.delta_ok === true),
     ...diffFacts(wt, diffBase, head_sha, checks, testGlobs),
     qa_dir: qaDir ?? null,
   };

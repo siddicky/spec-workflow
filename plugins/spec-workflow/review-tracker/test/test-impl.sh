@@ -965,3 +965,57 @@ check "a plan without the section passes no --test-paths" "absent" "$(print -r -
 check "impl.mjs has no git push / gh pr / gh repo" "0" "$(grep -cE 'git push|gh pr|gh repo' $SERVER/impl.mjs || true)"
 check "stderr clean" "0" "$(grep -vc '^$' $T/stderr.log 2>/dev/null || echo 0)"
 print "\n$pass passed, $fail failed"; [[ $fail -eq 0 ]]
+print "== v1.10.1 baseline delta follows the fix task: the lane's own check and later merges =="
+# Real lane-iter and wave-merge. verify.sh is the plan's Verification command: it fails on the base ("FAIL old"),
+# and a file named new_failure adds a second failure line ("FAIL new"). Wave 1 lands a lane that adds new_failure.
+RDL=$T/rdl; mkrepo $RDL
+print 'echo "FAIL old"\n[ -f new_failure ] && echo "FAIL new"\nexit 1' > $RDL/verify.sh; git -C $RDL add -A; git -C $RDL commit -qm verify
+mkplan $T/plans/dl.plan.md "APPROVED by user on 2026-11-09"
+sed -i '' 's/`test -f README.md` exists/`sh verify.sh` exits 0/' $T/plans/dl.plan.md
+OUT=$(rt create_impl_run "$(jq -nc --arg p $T/plans/dl.plan.md --arg r $RDL --arg pe "$PATHENV" '{plan_path:$p,repo:$r,path_env:$pe}')")
+RDLID=$(print -r -- "$OUT" | jq -r .run_id); TDL() { jq -r "$1" $RDL/.spec-ralph/tracker.json; }
+runcmd() { # runcmd <executor shell snippet> <assigned json> : run the real lane-iter / wave-merge command
+  ( export SPEC_RALPH_EXECUTOR_CMD="$1"; eval "$(print -r -- "$2" | jq -r .command)" ); }
+rt route_wave "{\"run_id\":\"$RDLID\",\"candidates\":[{\"task_id\":\"T-4\"}]}" >/dev/null
+DA=$(rt assign_lane_iteration "{\"run_id\":\"$RDLID\",\"task_id\":\"T-4\"}")
+runcmd 'touch new_failure; print docs > docs.md' "$DA"
+rt record_lane_iteration "{\"run_id\":\"$RDLID\",\"lane_id\":\"L-1\"}" >/dev/null; doattest $RDLID L-1 T-4 FIXED >/dev/null
+DM=$(rt assign_wave_merge "{\"run_id\":\"$RDLID\"}"); runcmd true "$DM"
+OUT=$(rt record_wave_merge "{\"run_id\":\"$RDLID\"}")
+FT=$(TDL '[.tasks[]|select(.source=="verification")][0].id')
+check "wave 1: the baseline fails with one line, the merge adds a second: a fix task with only the new line" '- FAIL new' "$(TDL ".tasks[]|select(.id==\"$FT\")|.step_text")"
+check "…its check is marked as a delta check (delta_of = the Verification command's index)" '[{"ac":null,"cmd":"sh verify.sh","delta_of":0}]' "$(TDL ".tasks[]|select(.id==\"$FT\")|.local_checks|tojson")"
+GD=$(rt open_wave_gate "{\"run_id\":\"$RDLID\"}"); gate_cycle $(print -r -- "$GD" | jq -r .gate_run_id) 1
+rt record_wave_gate "{\"run_id\":\"$RDLID\"}" >/dev/null
+rt route_wave "{\"run_id\":\"$RDLID\",\"candidates\":[{\"task_id\":\"$FT\"}]}" >/dev/null
+DB=$(rt assign_lane_iteration "{\"run_id\":\"$RDLID\",\"task_id\":\"$FT\"}")
+check "the lane's checks file hands the runner the baseline signatures" '"baseline_sigs": [' "$(cat $(dirname $(print -r -- "$DB" | jq -r .out_dir))/checks.json)"
+check "the task prompt says the command already fails on the base" 'it passes when no failure line beyond the baseline ones remains' "$(cat $(print -r -- "$DB" | jq -r .prompt_file))"
+# iteration 1: the executor leaves new_failure in place -> the delta check still fails, naming only the new line
+runcmd 'echo attempt > attempt.txt' "$DB"
+OUT=$(rt record_lane_iteration "{\"run_id\":\"$RDLID\",\"lane_id\":\"L-2\"}")
+check "a lane result that still has the new failure line fails" '"lane_status": "checking"' "$OUT"
+check "…and names only the new line" '["FAIL new"]' "$(print -r -- "$OUT" | jq -c '.failing[0].new_sigs')"
+DC=$(rt assign_lane_iteration "{\"run_id\":\"$RDLID\",\"task_id\":\"$FT\"}"); PR=$(cat $(print -r -- "$DC" | jq -r .prompt_file))
+check "the next prompt shows the new failure line" '- FAIL new' "$PR"
+checknot "…and not the baseline noise" '- FAIL old' "$PR"
+# iteration 2: the executor fixes the new failure; the command still exits 1 because of FAIL old
+runcmd 'rm -f new_failure' "$DC"
+OUT=$(rt record_lane_iteration "{\"run_id\":\"$RDLID\",\"lane_id\":\"L-2\"}")
+check "after the new failure is fixed the delta check passes although the command still exits 1" '"lane_status": "attesting"' "$OUT"
+check "…no failing check is reported" '"failing": []' "$OUT"
+check "…the attester is told it passed by delta" 'passes by delta' "$(rt assign_lane_attest "{\"run_id\":\"$RDLID\",\"lane_id\":\"L-2\"}" | jq -r .prompt_file | xargs cat)"
+OUT=$(doattest $RDLID L-2 $FT FIXED)
+check "…and the task is done" '"task_status": "done"' "$OUT"
+DM=$(rt assign_wave_merge "{\"run_id\":\"$RDLID\"}")
+check "the next merge hands wave-merge the baseline signatures for the done task's local check" '"baseline_sigs": [' "$(cat $(print -r -- "$DM" | jq -r .manifest_file))"
+runcmd true "$DM"
+OUT=$(rt record_wave_merge "{\"run_id\":\"$RDLID\"}")
+check "…and its local check does not fail that merge" '"all_checks_passed": true' "$OUT"
+check "…the Verification command is still classified pre-existing" '"preexisting": [' "$OUT"
+check "…no new task" '"new_tasks": []' "$OUT"
+check "…the local check row is recorded as passed by delta" 'true' "$(TDL '.waves[1].merge.local_checks[0].delta_ok')"
+# a task's check from the plan is not a delta check: it still needs exit 0
+check "an ordinary check carries no delta mark" '[{"ac":"AC-1","cmd":"test -f add.py"}]' "$(TDL '.tasks[0].local_checks|tojson')"
+rt close_impl_run "{\"run_id\":\"$RDLID\",\"outcome\":\"aborted\"}" >/dev/null
+

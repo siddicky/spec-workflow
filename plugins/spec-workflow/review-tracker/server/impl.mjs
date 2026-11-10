@@ -624,6 +624,28 @@ export function registerImplTools(tools, H) {
       return "(log unavailable)";
     }
   };
+  // The baseline's signatures are re-read from its log with the current matcher, so a matcher change between
+  // waves cannot turn the same failure into a "new" one. A baseline recorded before logs were kept falls back
+  // to the first wave directory holding baseline-<k>.log, then to the stored signatures.
+  const baselineSigs = (s, b) => {
+    const k = s.verification_baseline.checks.indexOf(b);
+    const log = [b.log, ...s.waves.map((w) => od(s, "waves", `w${w.n}`, `baseline-${k + 1}.log`))].find((f) => f && fs.existsSync(f));
+    return log && failureSignatures ? failureSignatures(log) : b.sigs;
+  };
+  // A check generated from a baselined Verification command carries `delta_of` (that command's index in the plan's
+  // Verification list). Handed to a runner (lane-iter for the lane's own checks, wave-merge for the later merges) it
+  // gets `baseline_sigs`, and the runner passes it when it exits 0 OR fails with no signature beyond those: the
+  // task's job is the new failures, the baseline ones stay red. Without a failing baseline the check stays ordinary.
+  const withBaseline = (s, checks) =>
+    checks.map((c) => {
+      const cmd = Number.isInteger(c.delta_of) ? s.verification?.[c.delta_of]?.cmd : null;
+      const b = cmd === c.cmd ? s.verification_baseline?.checks.find((x) => x.cmd === cmd && x.exit !== 0) : null;
+      return b ? { ...c, baseline_sigs: baselineSigs(s, b) } : c;
+    });
+  // exit 0, or a delta check (see withBaseline) with no failure beyond the baseline's; the runners compute delta_ok
+  const checkOk = (c) => c.exit === 0 || c.delta_ok === true;
+  const SHOW_SIGS = 20;
+  const sigList = (sigs) => `${sigs.slice(0, SHOW_SIGS).map((x) => `- ${x}`).join("\n")}${sigs.length > SHOW_SIGS ? `\n- ... and ${sigs.length - SHOW_SIGS} more` : ""}`;
 
   // ---------- create_impl_run ----------
 
@@ -1212,7 +1234,7 @@ export function registerImplTools(tools, H) {
     out.push("");
     if (task.local_checks.length) {
       out.push("## Acceptance checks (the harness runs these after you finish; each must exit 0)");
-      for (const c of task.local_checks) out.push(`- ${c.ac ?? "check"}: \`${c.cmd}\``);
+      for (const c of task.local_checks) out.push(`- ${c.ac ?? "check"}: \`${c.cmd}\`${Number.isInteger(c.delta_of) && s.verification_baseline?.checks.some((x) => x.cmd === c.cmd && x.exit !== 0) ? " (this command already fails on the run's base: it passes when no failure line beyond the baseline ones remains, so fix the new failures named in the plan step)" : ""}`);
       out.push("Run them yourself before you stop; fix the code until they pass. Fix the code, not the checks.");
     } else {
       out.push("## Acceptance");
@@ -1237,11 +1259,17 @@ export function registerImplTools(tools, H) {
       out.push(`A merge of branch \`${lane.conflict_branch}\` into this worktree was started and left conflict markers (see \`git status\`). Resolve every conflict, keeping the intent of both sides, then make the checks pass.`);
     }
     if (lastResult) {
-      const failing = lastResult.checks.filter((c) => c.exit !== 0);
+      if (lane.history.find((h) => h.iter === lastResult.iter)?.empty_diff)
+        out.push("", `## Previous attempt (iteration ${lastResult.iter}) changed nothing`, "Your last iteration made no change to any file, so the checks below still fail exactly as before. Make the change this time: read the failing output, edit the code, and do not stop without editing. If you believe the step is already satisfied, say so in your final message and why the check still fails.");
+      const failing = lastResult.checks.filter((c) => !checkOk(c));
       if (failing.length) {
         out.push("");
         out.push(`## Previous attempt (iteration ${lastResult.iter}) failed these checks`);
-        for (const c of failing) out.push(`### ${c.ac ?? "check"} \`${c.cmd}\` (exit ${c.exit}${c.timed_out ? ", timed out" : ""})`, "```", logTail(c.log), "```");
+        for (const c of failing)
+          // a delta check lists only the failure lines that are new since the run's base, never the baseline noise
+          if (Array.isArray(c.new_sigs) && c.new_sigs.length)
+            out.push(`### ${c.ac ?? "check"} \`${c.cmd}\` (exit ${c.exit}: ${c.new_sigs.length} new failure line(s); the ${c.baseline_count ?? 0} baseline failure line(s) are ignored)`, "```", sigList(c.new_sigs), "```");
+          else out.push(`### ${c.ac ?? "check"} \`${c.cmd}\` (exit ${c.exit}${c.timed_out ? ", timed out" : ""})`, "```", logTail(c.log), "```");
       }
       const tamper = lane.facts?.iter === lastResult.iter ? lane.facts.tamper ?? [] : [];
       if (tamper.length) {
@@ -1335,7 +1363,7 @@ export function registerImplTools(tools, H) {
         fs.rmSync(path.join(outDir, "result.json"));
       } catch {}
       const checksFile = path.join(laneDir, "checks.json");
-      fs.writeFileSync(checksFile, JSON.stringify(task.local_checks, null, 2) + "\n");
+      fs.writeFileSync(checksFile, JSON.stringify(withBaseline(s, task.local_checks), null, 2) + "\n");
       let lastResult = null;
       if (lane.iterations > 0) {
         try {
@@ -1499,7 +1527,7 @@ export function registerImplTools(tools, H) {
       // Integrity flags are annotations the attester answers (assign_lane_attest lists them), never a failed
       // iteration: a false positive hard-failed a lane twice before it was bypassed.
       const failing = [
-        ...r.checks.filter((c) => c.exit !== 0).map((c) => ({ ac: c.ac, cmd: c.cmd, exit: c.exit })),
+        ...r.checks.filter((c) => !checkOk(c)).map((c) => ({ ac: c.ac, cmd: c.cmd, exit: c.exit, ...(Array.isArray(c.new_sigs) ? { new_sigs: c.new_sigs } : {}) })),
         ...tamper.map((t) => ({ ac: t.ac, cmd: t.cmd, exit: t.exit, path: t.path, reason: t.reason })),
       ];
       // Nothing committed and nothing in the lane's diff against the wave base: an attester cannot pass an empty
@@ -1637,7 +1665,7 @@ export function registerImplTools(tools, H) {
         ...(task.local_checks.length
           ? task.local_checks.map((c) => {
               const hit = result?.checks?.find((x) => x.cmd === c.cmd);
-              return `- ${c.ac ?? "check"}: \`${c.cmd}\` -> exit ${hit ? hit.exit : "?"}`;
+              return `- ${c.ac ?? "check"}: \`${c.cmd}\` -> exit ${hit ? hit.exit : "?"}${hit?.delta_ok ? ` (passes by delta: it already failed on the run's base and shows no failure line beyond the ${hit.baseline_count} baseline one(s))` : ""}`;
             })
           : ["No automated check exists; judge the diff against the plan step."]),
         "",
@@ -1835,7 +1863,7 @@ export function registerImplTools(tools, H) {
           local: s.tasks
             .filter((t) => (t.status === "done" || t.status === "skipped") && t.resolution?.kind !== "waived")
             .filter((t) => t.resolution?.kind !== "superseded_by" || s.tasks.find((x) => x.id === t.resolution.by_task)?.status === "done")
-            .flatMap((t) => t.local_checks.map((c) => ({ task_id: t.id, ac: c.ac, cmd: c.cmd }))),
+            .flatMap((t) => withBaseline(s, t.local_checks).map((c) => ({ task_id: t.id, ac: c.ac, cmd: c.cmd, ...(c.delta_of !== undefined ? { delta_of: c.delta_of } : {}), ...(c.baseline_sigs ? { baseline_sigs: c.baseline_sigs } : {}) }))),
         },
       };
       const manifestFile = path.join(dir, "merge-manifest.json");
@@ -1912,14 +1940,6 @@ export function registerImplTools(tools, H) {
           (s.warnings ??= []).push(w);
         }
       }
-      // The baseline's signatures are re-read from its log with the current matcher, so a matcher change between
-      // waves cannot turn the same failure into a "new" one. A baseline recorded before logs were kept falls back
-      // to the first wave directory holding baseline-<k>.log, then to the stored signatures.
-      const baselineSigs = (b) => {
-        const k = s.verification_baseline.checks.indexOf(b);
-        const log = [b.log, ...s.waves.map((w) => od(s, "waves", `w${w.n}`, `baseline-${k + 1}.log`))].find((f) => f && fs.existsSync(f));
-        return log && failureSignatures ? failureSignatures(log) : b.sigs;
-      };
       // A failing Verification command is judged by signature delta against the baseline: failure lines that were
       // already failing there are the repo's pre-existing state, not this run's doing. No new line: pre-existing (a
       // warning, not a fix task). Some new lines: a fix task that names only those, so a suite red on base (119
@@ -1928,8 +1948,8 @@ export function registerImplTools(tools, H) {
       const preexisting = [];
       const delta = (c) => {
         const b = s.verification_baseline?.checks.find((x) => x.cmd === c.cmd);
-        if (!b || b.exit === 0 || !Array.isArray(c.sigs) || !c.sigs.length) return null;
-        const known = new Set(baselineSigs(b));
+        if (!b || b.exit === 0 || c.timed_out || !Array.isArray(c.sigs) || !c.sigs.length) return null;
+        const known = new Set(baselineSigs(s, b));
         return { new_sigs: c.sigs.filter((x) => !known.has(x)), baseline_count: known.size };
       };
       const deltas = new Map();
@@ -1946,23 +1966,25 @@ export function registerImplTools(tools, H) {
         ...(r.merge_checks ?? []).map((c) => ({ ...c, kind: "merge" })),
         ...(r.local_checks ?? []).map((c) => ({ ...c, kind: "local" })),
       ];
-      const failing = checkRows.filter((c) => c.exit !== 0);
+      // a local check generated from a baselined Verification command was judged by the runner (delta_ok)
+      const failing = checkRows.filter((c) => !checkOk(c));
       const byCmd = new Map();
       for (const c of failing) byCmd.set(c.cmd, [...(byCmd.get(c.cmd) ?? []), c]);
       for (const [cmd, rows] of byCmd) {
         if (s.tasks.some((t) => t.source === "verification" && OPEN_TASK.has(t.status) && t.local_checks[0]?.cmd === cmd)) continue;
         const acs = [...new Set(rows.map((x) => x.ac).filter(Boolean))];
         const d = deltas.get(cmd);
-        const SHOW = 20;
         const text = d
-          ? `The check \`${cmd}\` exits ${rows[0].exit}${rows[0].timed_out ? " (timed out)" : ""} on the merged integration branch (wave ${wave.n}). It already failed on the run's base, so only the failures that are new since then are this run's: fix these ${d.new_sigs.length} new failure line(s) and leave the ${d.baseline_count} baseline failure line(s) alone (they are ignored; the full log is ${rows[0].log ?? "not kept"}).\n\nNew failure lines:\n${d.new_sigs.slice(0, SHOW).map((x) => `- ${x}`).join("\n")}${d.new_sigs.length > SHOW ? `\n- ... and ${d.new_sigs.length - SHOW} more` : ""}`
+          ? `The check \`${cmd}\` exits ${rows[0].exit}${rows[0].timed_out ? " (timed out)" : ""} on the merged integration branch (wave ${wave.n}). It already failed on the run's base, so only the failures that are new since then are this run's: fix these ${d.new_sigs.length} new failure line(s) and leave the ${d.baseline_count} baseline failure line(s) alone (they are ignored; the full log is ${rows[0].log ?? "not kept"}).\n\nNew failure lines:\n${sigList(d.new_sigs)}`
           : `The check \`${cmd}\` exits ${rows[0].exit}${rows[0].timed_out ? " (timed out)" : ""} on the merged integration branch (wave ${wave.n}). Make it pass without breaking the other checks.\n\nLast output:\n${logTail(rows[0].log)}`;
         const t = addTask(s, {
           title: `Fix failing check${acs.length ? ` (${acs.join(", ")})` : ""}${d ? ` (${d.new_sigs.length} new failure line${d.new_sigs.length === 1 ? "" : "s"})` : ""}: ${cmd.slice(0, 80)}`,
           plan_step: null,
           step_text: text,
           ac_refs: acs,
-          local_checks: [{ ac: acs[0] ?? null, cmd }],
+          // marked, not inferred from the command text: this check follows the delta semantics of its text (the
+          // lane's own run and every later merge pass it when no failure line beyond the baseline's remains)
+          local_checks: [{ ac: acs[0] ?? null, cmd, ...(d && s.verification.some((v) => v.cmd === cmd) ? { delta_of: s.verification.findIndex((v) => v.cmd === cmd) } : {}) }],
           source: "verification",
         });
         note(t, wave.n, `check failed on the merged head in wave ${wave.n}`);
@@ -2000,7 +2022,7 @@ export function registerImplTools(tools, H) {
         })),
         preexisting,
         merge_checks: (r.merge_checks ?? []).map((c) => ({ ac: c.ac, cmd: c.cmd, exit: c.exit })),
-        local_checks: (r.local_checks ?? []).map((c) => ({ task_id: c.task_id, ac: c.ac, cmd: c.cmd, exit: c.exit })),
+        local_checks: (r.local_checks ?? []).map((c) => ({ task_id: c.task_id, ac: c.ac, cmd: c.cmd, exit: c.exit, ...(c.delta_ok ? { delta_ok: true } : {}) })),
         all_checks_passed: allPassed,
         deferred_merge_checks: wave.merge_assigned.deferred_merge_checks ?? [],
         new_tasks: newTasks,

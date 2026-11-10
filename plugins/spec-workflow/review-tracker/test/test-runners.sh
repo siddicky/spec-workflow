@@ -462,6 +462,51 @@ print -r -- '{"wave":2,"lanes":[],"checks":{"verification":[{"cmd":"true"}]}}' >
 wm $T/wt-mbf intbf $T/m-bf2.json $T/out/mbf2
 checkeq "no baseline flag, no baseline" "null" "$(J $T/out/mbf2/result.json '.baseline')"
 
+print "== delta checks: a check from a baselined Verification command passes when only baseline failures remain (v1.10.1) =="
+print -r -- 'echo work >> calc.py' > $T/w-dl.sh
+cat > $T/c-dl.json <<'EOF2'
+[{"ac":null,"cmd":"echo 'FAIL old'; exit 1","delta_of":0,"baseline_sigs":["FAIL old"]},
+ {"ac":null,"cmd":"echo 'FAIL old'; echo 'FAIL new'; exit 1","delta_of":0,"baseline_sigs":["FAIL old"]},
+ {"ac":"AC-9","cmd":"echo 'FAIL old'; exit 1"},
+ {"ac":null,"cmd":"echo 'FAIL old'; sleep 5; exit 1","delta_of":0,"baseline_sigs":["FAIL old"]},
+ {"ac":null,"cmd":"exit 1","delta_of":0,"baseline_sigs":["FAIL old"]},
+ {"ac":null,"cmd":"true","delta_of":0,"baseline_sigs":["FAIL old"]}]
+EOF2
+li $T/w-dl.sh $T/wt-dl dl/lane main $T/out/dl1 1 $T/c-dl.json --check-timeout-sec 1; rc=$?
+RDL1=$T/out/dl1/result.json
+checkeq "delta check: exit 1 with only the baseline's failure line passes" "1 true []" "$(J $RDL1 '.checks[0]|"\(.exit) \(.delta_ok) \(.new_sigs|tojson)"')"
+checkeq "…one with a new failure line fails and names only that line" '1 false ["FAIL new"]' "$(J $RDL1 '.checks[1]|"\(.exit) \(.delta_ok) \(.new_sigs|tojson)"')"
+checkeq "…an ordinary check (no baseline_sigs) with the same output still needs exit 0" "1 null" "$(J $RDL1 '.checks[2]|"\(.exit) \(.delta_ok)"')"
+checkeq "…a timed-out delta check is never judged by delta" "true null" "$(J $RDL1 '.checks[3]|"\(.timed_out) \(.delta_ok)"')"
+checkeq "…a failing check with no failure-looking line is not judged by delta" "null" "$(J $RDL1 '.checks[4].delta_ok')"
+checkeq "…a passing delta check stays exit 0, no delta verdict" "0 null" "$(J $RDL1 '.checks[5]|"\(.exit) \(.delta_ok)"')"
+checkeq "…the rows carry baseline_count, not the signature list" "1 null" "$(J $RDL1 '.checks[0]|"\(.baseline_count) \(.baseline_sigs)"')"
+checkeq "all_passed is false while any check fails" "false" "$(J $RDL1 '.all_passed')"
+print -r -- '[{"ac":null,"cmd":"echo '"'"'FAIL old'"'"'; exit 1","delta_of":0,"baseline_sigs":["FAIL old"]},{"ac":null,"cmd":"true"}]' > $T/c-dl2.json
+li $T/w-dl.sh $T/wt-dl dl/lane main $T/out/dl2 2 $T/c-dl2.json; rc=$?
+checkeq "a delta check that is the only failure: all_passed" "true" "$(J $T/out/dl2/result.json '.all_passed')"
+print -r -- '[{"ac":"AC-1","cmd":"echo '"'"'FAIL old'"'"'; exit 1"}]' > $T/c-dl3.json
+li $T/w-dl.sh $T/wt-dl dl/lane main $T/out/dl3 3 $T/c-dl3.json; rc=$?
+checkeq "…the same command as an ordinary check: not all_passed" "false" "$(J $T/out/dl3/result.json '.all_passed')"
+# the delta matcher is wave-merge's failureSignatures: a masked line (timestamp, duration) still matches the baseline
+print -r -- '[{"ac":null,"cmd":"echo \"FAILED t.py::a at 12:50 in 9.9s\"; exit 1","delta_of":0,"baseline_sigs":["FAILED t.py::a at 12:<n> in <dur>"]}]' > $T/c-dl4.json
+li $T/w-dl.sh $T/wt-dl dl/lane main $T/out/dl4 4 $T/c-dl4.json; rc=$?
+checkeq "a baseline signature written by the shared matcher matches a line whose time and duration differ" "true" "$(J $T/out/dl4/result.json '.checks[0].delta_ok')"
+git -C $R branch intdl main
+cat > $T/m-dl.json <<'EOF2'
+{"wave":3,"lanes":[],"checks":{"verification":[{"cmd":"echo 'FAIL old'; exit 1"}],"local":[
+ {"task_id":"T-9","ac":null,"cmd":"echo 'FAIL old'; exit 1","delta_of":0,"baseline_sigs":["FAIL old"]},
+ {"task_id":"T-8","ac":null,"cmd":"echo 'FAIL old'; echo 'FAIL new'; exit 1","delta_of":0,"baseline_sigs":["FAIL old"]},
+ {"task_id":"T-7","ac":"AC-2","cmd":"echo 'FAIL old'; exit 1"}]}}
+EOF2
+wm $T/wt-mdl intdl $T/m-dl.json $T/out/mdl; rc=$?
+RMDL=$T/out/mdl/result.json
+checkeq "wave-merge: a done task's delta check passes at a later merge with only baseline failures" "1 true" "$(J $RMDL '.local_checks[0]|"\(.exit) \(.delta_ok)"')"
+checkeq "…one with a new failure line fails, naming it" '1 false ["FAIL new"]' "$(J $RMDL '.local_checks[1]|"\(.exit) \(.delta_ok) \(.new_sigs|tojson)"')"
+checkeq "…an ordinary local check still needs exit 0" "1 null" "$(J $RMDL '.local_checks[2]|"\(.exit) \(.delta_ok)"')"
+checkeq "…all_checks_passed stays false while a check really fails" "false" "$(J $RMDL '.all_checks_passed')"
+checkeq "…the signature list is not echoed into the result" "null" "$(J $RMDL '.local_checks[0].baseline_sigs')"
+
 print "== infrastructure failures =="
 "$NODE" $LI --out-dir $T/out/bad --iter x --bogus 1 2>$T/logs/bad.err; rc=$?
 checkeq "bad flags: exit 1, result.json carries the error, lane.pid released" "1 yes no" "$rc $(yn grep -q 'unknown argument --bogus' $T/out/bad/result.json) $(yn test -e $T/out/bad/lane.pid)"
