@@ -79,7 +79,7 @@ export function genCase(r, opt = {}) {
     const scope = cycle === 1 ? null : lateLike && r() < 0.9 ? "outside_diff" : pick(r, ["in_diff", "outside_diff", "outside_diff"]);
     reports.push({ key: i, before, cycle, severity, scope, lane: pick(r, ["muse", "grok", "codex"]) });
   }
-  return { reports, hasFix, fixCycle, review: pick(r, ["none", "none", "after_all"]) };
+  return { reports, hasFix, fixCycle, review: pick(r, ["none", "before_fix", "after_all"]) };
 }
 
 // What the gate must decide for the case, computed from the case alone (no ledger, no model): the reference value.
@@ -150,6 +150,15 @@ function realise(c, r) {
     if (r() < 0.5) link();
     else (paths.deferred++, deferred.push(link));
   };
+  const review = (cycle) => {
+    const was = state.cycle;
+    state.cycle = cycle;
+    G.declareReviewTarget(state, cycle, { snapshot: `s${cycle}`, from: `s${cycle - 1}`, to: `s${cycle}` });
+    const at = G.assignmentTarget(state, { diffScoped: true });
+    state.lanes.muse.results.push({ cycle, verdict: "SHIP", dead: false, assigned_seq: at.assigned_seq, target: at.target });
+    state.cycle = was;
+  };
+  if (c.review === "before_fix") review(0); // a returned review pointed at a revision from before every report and the fix
   for (const rep of shuffle(r, c.reports.filter((x) => x.before))) arrive(rep);
   if (c.hasFix) {
     const f = root();
@@ -159,11 +168,7 @@ function realise(c, r) {
   for (const rep of shuffle(r, c.reports.filter((x) => !x.before))) arrive(rep);
   for (const link of shuffle(r, deferred)) link();
   state.cycle = c.review === "after_all" ? 4 : 3;
-  if (c.review === "after_all") {
-    G.declareReviewTarget(state, 4, { snapshot: "s4", from: "s3", to: "s4" });
-    const at = G.assignmentTarget(state, { diffScoped: true });
-    state.lanes.muse.results.push({ cycle: 4, verdict: "SHIP", dead: false, assigned_seq: at.assigned_seq, target: at.target });
-  }
+  if (c.review === "after_all") review(4);
   const h = G.gateHolds(state);
   const d = h.defects[0];
   return {
@@ -200,7 +205,7 @@ for (const b of bad.slice(0, 5)) console.log("MISMATCH " + b);
 console.log("variety=" + (Object.values(paths).every((n) => n > 50) && Object.values(outcomes).every((n) => n > 10)));
 EOF
 )
-check "400 generated report sets x 8 arrival orders and paths: every one gives the same gate decision, late findings and convergence counts, equal to the value computed from the case" "cases=400 realisations=3200 mismatches=0" "$OUT"
+check "400 generated report sets x 8 arrival orders and paths (a confirming review after everything, one from before the fix, or none): every one gives the same gate decision, late findings and convergence counts, equal to the value computed from the case" "cases=400 realisations=3200 mismatches=0" "$OUT"
 check "…the realisations really vary (duplicate_of, links in both directions, deferred past the fix, merges of trees) and the cases cover open, held, late, re-reported, unconfirmed and unadjudicated" "variety=true" "$OUT"
 print -r -- "$OUT" | grep -E '^(paths|outcomes)='
 
@@ -314,13 +319,14 @@ const S = await import(process.env.SERVER + "/review-tracker.mjs");
 const { rng, pick } = await import(process.env.T + "/lib.mjs");
 const T = process.env.T;
 const SEQUENCES = 60;
-const LANES = [{ lane: "claude", role: "verify" }, { lane: "muse", role: "discover" }, { lane: "grok", role: "discover" }, { lane: "codex", role: "discover" }];
-const NAMES = LANES.map((l) => l.lane);
+const ALL_LANES = [{ lane: "claude", role: "verify" }, { lane: "muse", role: "discover" }, { lane: "grok", role: "discover" }, { lane: "codex", role: "discover" }];
 const RANK = { CRITICAL: 3, MAJOR: 2, MINOR: 1, NOTE: 0 };
 const DISMISS = new Set(["ADJUDICATED-INVALID", "STALE"]);
 const sha = (file) => crypto.createHash("sha256").update(fs.readFileSync(file)).digest("hex");
 const failures = [];
 const stat = { steps: 0, ops: {}, refused: 0, open_seen: 0, oracle_holds: 0, closed_open: 0, closed_held: 0, last_resort: 0, carries: 0, propose_cycles: 0, driver_steps: 0 };
+let LANES = ALL_LANES;
+let NAMES = LANES.map((l) => l.lane);
 
 async function call(tool, args) {
   try {
@@ -508,11 +514,11 @@ class Seq {
   scope() {
     return this.o.scoped() ? { scope: pick(this.r, ["in_diff", "outside_diff", "outside_diff"]) } : {};
   }
-  async add() {
-    const sev = pick(this.r, ["CRITICAL", "MAJOR", "MAJOR", "MAJOR", "MINOR", "NOTE"]);
-    const lane = this.r() < 0.1 ? null : pick(this.r, NAMES);
+  async add(fixed = null) {
+    const sev = fixed?.sev ?? pick(this.r, ["CRITICAL", "MAJOR", "MAJOR", "MAJOR", "MINOR", "NOTE"]);
+    const lane = fixed ? fixed.lane : this.r() < 0.1 ? null : pick(this.r, NAMES);
     const sc = this.scope();
-    const res = await call("ledger_add", { run_id: this.run, severity: sev, description: `defect ${this.ids.length + 1}`, ...(lane ? { lane } : {}), ...sc, ...(this.r() < 0.5 ? { repro: "r" } : {}) });
+    const res = await call("ledger_add", { run_id: this.run, severity: sev, description: `defect ${this.ids.length + 1}`, ...(lane ? { lane } : {}), ...sc, ...(fixed || this.r() < 0.5 ? { repro: "r" } : {}) });
     if (res.ok) {
       this.ids.push(res.res.id);
       this.o.add(res.res.id, { sev, scope: sc.scope ?? null, lane });
@@ -528,9 +534,7 @@ class Seq {
     if (res.ok) this.o.dup(target, { sev, scope: sc.scope ?? null, lane });
     return res;
   }
-  async link() {
-    const a = pick(this.r, this.ids);
-    const b = pick(this.r, this.ids);
+  async link(a = pick(this.r, this.ids), b = pick(this.r, this.ids)) {
     const res = await call("link_duplicate", { run_id: this.run, finding_id: a, duplicate_of: b, force: true });
     if (res.ok) this.o.link(a, b);
     return res;
@@ -591,13 +595,13 @@ class Seq {
     return c;
   }
   // an aux task as next_action asks for it: assign, write the output, record with the args next_action gives
-  async auxTask(args, step) {
+  async auxTask(args, step, withOutput = this.r() > 0.2) {
     const res = await call("assign_task", { ...args, prompt_file: this.promptFile() });
     if (!res.ok) return res;
     const ids = res.res.finding_ids;
     if (args.kind === "propose") {
-      for (const id of ids) this.o.root(id).proposer = args.lane;
-      if (this.r() > 0.2) fs.writeFileSync(res.res.output_file, "patch\n"); // one in five comes back empty
+      for (const id of ids) Object.assign(this.o.root(id), { proposer: args.lane, hasProposal: false });
+      if (withOutput) fs.writeFileSync(res.res.output_file, "patch\n"); // one in five comes back empty
     } else {
       const lines = ids.map((id) => `ATTEST ${id}: ${this.o.adopted(id) ? (step < 60 && this.r() < 0.12 ? pick(this.r, ["NOT-FIXED", "PARTIAL"]) : "FIXED") : this.r() < 0.85 ? "CONFIRM" : "REFUTE"} — evidence ${step}`);
       fs.writeFileSync(res.res.output_file, lines.join("\n") + "\n");
@@ -614,6 +618,20 @@ class Seq {
       }
     return rr;
   }
+  // Two-lane runs start from the state the last-resort step exists for: one defect, found by both lanes, each lane
+  // the author of a proposed fix for it, in a propose cycle. Once its fix lands nobody is left to attest it.
+  async bothLanesAuthors() {
+    const steps = [];
+    const a = (await this.add({ sev: "MAJOR", lane: "muse" })).res.id;
+    steps.push("add");
+    const b = (await this.add({ sev: "MAJOR", lane: "claude" })).res.id;
+    steps.push("add", `consensus${(await this.consensus()).ok ? "" : "(refused)"}`);
+    for (const [lane, id] of [["claude", a], ["muse", b]]) steps.push(`propose${(await this.auxTask({ run_id: this.run, lane, kind: "propose", finding_ids: [id] }, 0, true)).ok ? "" : "(refused)"}`);
+    steps.push(`link${(await this.link(b, a)).ok ? "" : "(refused)"}`, `next_cycle${(await this.nextCycle(true)).ok ? "" : "(refused)"}`);
+    await this.add({ sev: "MAJOR", lane: "muse" });
+    steps.push("add", `consensus${(await this.consensus()).ok ? "" : "(refused)"}`, `next_cycle${(await this.nextCycle(true)).ok ? "" : "(refused)"}`);
+    return steps;
+  }
   async randomOp() {
     const r = this.r;
     const x = r();
@@ -629,8 +647,9 @@ class Seq {
     else if (x < 0.79) (name = "attest"), (res = await this.attest(id(), pick(r, NAMES), pick(r, ["FIXED", "FIXED", "FIXED", "FIXED", "PARTIAL", "NOT-FIXED"])));
     else if (x < 0.84) (name = "gate_status"), (res = await this.gateSnap());
     else if (x < 0.93) (name = "review"), (res = await this.review(pick(r, NAMES)));
-    else if (x < 0.96) (name = "consensus"), (res = await this.consensus());
-    else if (x < 0.985) (name = "next_cycle"), (res = await this.nextCycle(true));
+    else if (x < 0.955) (name = "consensus"), (res = await this.consensus());
+    else if (x < 0.975) (name = "propose"), (res = await this.auxTask({ run_id: this.run, lane: pick(r, NAMES), kind: "propose", finding_ids: [id()], force: true }, 0));
+    else if (x < 0.99) (name = "next_cycle"), (res = await this.nextCycle(true));
     else (name = "carry_from"), (res = await this.carry());
     stat.ops[name] = (stat.ops[name] ?? 0) + 1;
     if (!res.ok) stat.refused++;
@@ -691,10 +710,13 @@ class Seq {
 
 for (let n = 0; n < SEQUENCES; n++) {
   const r = rng(424200 + n);
+  LANES = n % 5 === 4 ? ALL_LANES.slice(0, 2) : ALL_LANES; // one run in five has two lanes: both can end up as authors of a fix
+  NAMES = LANES.map((l) => l.lane);
   const seq = new Seq(n, r, n % 3 !== 2);
   await seq.create(null);
   await seq.check("create");
-  const ops = 6 + Math.floor(r() * 26);
+  if (LANES.length === 2) for (const label of await seq.bothLanesAuthors()) await seq.check(label);
+  const ops = (LANES.length === 2 ? 2 : 6) + Math.floor(r() * (LANES.length === 2 ? 8 : 26));
   for (let i = 0; i < ops; i++) await seq.check(await seq.randomOp());
   const end = await seq.drive(160);
   if (end !== "closed") seq.fail(`the driver did not reach close_run: ${end}`);
@@ -702,11 +724,11 @@ for (let n = 0; n < SEQUENCES; n++) {
 console.log(`sequences=${SEQUENCES} failures=${failures.length}`);
 console.log(`stat=${JSON.stringify(stat)}`);
 for (const f of failures.slice(0, 6)) console.log("FAILURE " + f);
-console.log("meaningful=" + (stat.open_seen > 20 && stat.closed_open > 20 && stat.oracle_holds > 500 && stat.carries > 5 && stat.propose_cycles > 5 && ["add", "duplicate_of", "link", "adopt", "fix", "dismiss", "attest", "gate_status", "review", "consensus", "next_cycle", "carry_from"].every((k) => stat.ops[k] > 5)));
+console.log("meaningful=" + (stat.open_seen > 20 && stat.closed_open > 20 && stat.oracle_holds > 500 && stat.carries >= 3 && stat.propose_cycles > 5 && stat.last_resort > 0 && stat.closed_held > 0 && ["add", "duplicate_of", "link", "adopt", "fix", "dismiss", "attest", "gate_status", "review", "consensus", "propose", "next_cycle", "carry_from"].every((k) => stat.ops[k] > 5)));
 EOF
 )
 check "60 generated sequences: after every step the gate holds every defect the oracle's own event log says is unresolved or unconfirmed, is never OPEN while one is, and next_action is never empty; every run is driven to close_run by next_action alone" "sequences=60 failures=0" "$OUT"
-check "…the sequences exercise every operation, carry_from and propose cycles, and many runs do reach an OPEN gate" "meaningful=true" "$OUT"
+check "…the sequences exercise every operation, carry_from, propose cycles and the last-resort step, and many runs do reach an OPEN gate" "meaningful=true" "$OUT"
 print -r -- "$OUT" | grep -E '^(stat)=' | cut -c1-600
 print -r -- "$OUT" | grep -E '^FAILURE' | cut -c1-900
 

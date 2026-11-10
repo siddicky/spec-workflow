@@ -832,6 +832,96 @@ OUT=$(rt next_action "{\"run_id\":\"$RF\"}")
 checkeq "an empty proposal: next_action still has a step (the fix is authored in-session, then recorded)" '[1,"adjudicate",3]' "$(print -r -- "$OUT" | jq -c '[(.now|length),.now[0].then.tool,.now[0].then.args.cycle_fixed]')"
 check "…and says why" "proposal came back empty" "$(print -r -- "$OUT" | jq -r '.now[0].edit')"
 
+print "== one event order: a report after a dismissal, a merge into a dismissed finding, a report after a fix in its own cycle =="
+mkdir -p $T/r41
+RG=$(rt create_run '{"name":"order","lanes":[{"lane":"claude","role":"verify"},{"lane":"muse","role":"discover"},{"lane":"grok","role":"discover"},{"lane":"codex","role":"verify"}],"base_dir":"/tmp/rt-v19/r41","cycle_cap":4,"confirmation_scope":"full"}' | jq -r .run_id)
+RGL() { rt ledger_add "$(jq -nc --arg r $RG --arg s "$1" --arg d "$2" --arg l "$3" --argjson x "${4:-{\}}" '{run_id:$r,severity:$s,description:$d,lane:$l} + $x')"; }
+RGG() { rt gate_status "{\"run_id\":\"$RG\"}"; }
+check "a finding cannot be dated into a later cycle" 'cycle_added 5 is later than the current cycle 1' "$(RGL MAJOR "x" muse '{"cycle_added":5}')"
+RGL CRITICAL "queue is unbounded" muse >/dev/null                                                  # F-001
+rt adjudicate "{\"run_id\":\"$RG\",\"finding_id\":\"F-001\",\"disposition\":\"ADJUDICATED-INVALID\",\"note\":\"bounded at q.py:9\"}" >/dev/null
+checkeq "a dismissed CRITICAL does not hold the gate" '[]' "$(RGG | jq -c .unadjudicated_must_fix)"
+OUT=$(RGL CRITICAL "the queue has no bound on the retry path" grok '{"duplicate_of":"F-001"}')
+check "a re-report recorded after the dismissal re-opens it" 'F-001 was adjudicated ADJUDICATED-INVALID; this report came after that, so the defect is open again' "$(print -r -- "$OUT" | jq -r .readjudicate)"
+OUT=$(RGG)
+checkeq "…the gate holds it as unadjudicated" '["F-001"]' "$(print -r -- "$OUT" | jq -c .unadjudicated_must_fix)"
+check "…and says why" '(F-001: reported again after being adjudicated — adjudicate again, force=true with a note)' "$OUT"
+rt adjudicate "{\"run_id\":\"$RG\",\"finding_id\":\"F-001\",\"disposition\":\"ADJUDICATED-INVALID\",\"force\":true,\"note\":\"the retry path shares the bound\"}" >/dev/null
+checkeq "adjudicated again: dismissed again" '[]' "$(RGG | jq -c .unadjudicated_must_fix)"
+# refutations on record do not answer a report that came after the adjudication they produced
+RGL MAJOR "cache is never invalidated" muse >/dev/null                                             # F-002
+rt attest "{\"run_id\":\"$RG\",\"lane\":\"grok\",\"attestations\":[{\"finding_id\":\"F-002\",\"stance\":\"REFUTE\",\"evidence\":\"invalidated at c.py:4\"}]}" >/dev/null
+rt attest "{\"run_id\":\"$RG\",\"lane\":\"claude\",\"attestations\":[{\"finding_id\":\"F-002\",\"stance\":\"REFUTE\",\"evidence\":\"c.py:4 clears it\"}]}" >/dev/null
+check "two evidenced refutations dismiss a finding (unchanged)" '"F-002"' "$(rt apply_consensus "{\"run_id\":\"$RG\"}" | jq -c .adjudicated_invalid)"
+check "the next cycle's ledger text for the verify lanes shows both dismissed" 'F-002 MAJOR [ADJUDICATED-INVALID]' "$(rt next_cycle "{\"run_id\":\"$RG\",\"force\":true}" | jq -r .ledger_text)"
+RGL MAJOR "the cache is stale after a write" codex '{"duplicate_of":"F-002"}' >/dev/null           # a verify lane's re-report: not blind, so not independent
+OUT=$(rt apply_consensus "{\"run_id\":\"$RG\"}")
+checkeq "apply_consensus does not dismiss it again on the old refutations" '[]' "$(print -r -- "$OUT" | jq -c .adjudicated_invalid)"
+check "…it goes to the adjudicator" 'F-002: refuted by grok+claude, but it was reported again after being adjudicated ADJUDICATED-INVALID' "$OUT"
+for l in claude muse grok codex; do rt abandon_lane "{\"run_id\":\"$RG\",\"lane\":\"$l\"}" >/dev/null; done
+OUT=$(rt next_action "{\"run_id\":\"$RG\"}")
+checkeq "next_action: adjudicate phase, never apply_consensus for it" '["adjudicate",false]' "$(print -r -- "$OUT" | jq -c '[.phase, ([.now[].tool] | index("apply_consensus") != null)]')"
+rt adjudicate "{\"run_id\":\"$RG\",\"finding_id\":\"F-002\",\"disposition\":\"ADJUDICATED-INVALID\",\"force\":true,\"note\":\"c.py:4 covers the write path too\"}" >/dev/null
+checkeq "adjudicated again by the operator: nothing unadjudicated" '[]' "$(RGG | jq -c .unadjudicated_must_fix)"
+# merging an unanswered report into a dismissed finding (force) does not hide it
+RGL CRITICAL "retries can overflow the queue" grok >/dev/null                                      # F-003
+OUT=$(rt link_duplicate "{\"run_id\":\"$RG\",\"finding_id\":\"F-003\",\"duplicate_of\":\"F-001\",\"force\":true}")
+check "a forced merge into an ADJUDICATED-INVALID finding says the defect is open again" 'brings a report that adjudication did not answer' "$(print -r -- "$OUT" | jq -r .readjudicate)"
+checkeq "…and the gate holds the merged defect" '["F-001"]' "$(RGG | jq -c .unadjudicated_must_fix)"
+rt adjudicate "{\"run_id\":\"$RG\",\"finding_id\":\"F-003\",\"disposition\":\"ADOPTED\",\"force\":true,\"note\":\"real on the retry path\",\"evidence\":\"q.py:31\",\"cycle_fixed\":2}" >/dev/null
+rt attest "{\"run_id\":\"$RG\",\"lane\":\"claude\",\"attestations\":[{\"finding_id\":\"F-001\",\"stance\":\"FIXED\",\"evidence\":\"bounded\"}]}" >/dev/null
+checkeq "adjudicated through the merged id: the defect (F-001) is ADOPTED, fixed and attested" '[[],[]]' "$(RGG | jq -c '[.unadjudicated_must_fix,.unresolved_must_fix]')"
+# a report recorded after the fix reopens it, in the fix's own cycle too; a re-recorded fix needs its own attestation
+OUT=$(RGL CRITICAL "still overflows under load" codex '{"duplicate_of":"F-001"}')
+check "a re-report recorded after the fix, in the same cycle, reopens it" 'reopened F-001' "$OUT"
+check "…the gate: fix not landed, and who reported it again" 'F-001(adopted, fix not landed) [reported again by codex after the c2 fix: land a new fix]' "$(RGG)"
+rt adjudicate "{\"run_id\":\"$RG\",\"finding_id\":\"F-001\",\"disposition\":\"ADOPTED\",\"force\":true,\"note\":\"bounded under load\",\"cycle_fixed\":2}" >/dev/null
+check "the new fix needs its own FIXED attestation: the earlier one predates it" 'F-001(fixed c2, no FIXED attestation yet)' "$(RGG)"
+rt attest "{\"run_id\":\"$RG\",\"lane\":\"claude\",\"attestations\":[{\"finding_id\":\"F-001\",\"stance\":\"NOT-FIXED\",\"evidence\":\"still overflows at 10k\"}],\"force\":true}" >/dev/null
+OUT=$(rt next_action "{\"run_id\":\"$RG\"}")
+check "attested NOT-FIXED: next_action asks for the fix again, not for another attestation of the same fix" 'fix F-001 again in the artifact: claude attested the c2 fix NOT-FIXED (still overflows at 10k)' "$(print -r -- "$OUT" | jq -r '.now[0].edit')"
+rt adjudicate "$(print -r -- "$OUT" | jq -c '.now[0].then.args')" >/dev/null
+OUT=$(rt next_action "{\"run_id\":\"$RG\"}")
+checkeq "fixed again: the attestation goes to a lane that has not attested it this cycle (claude has)" '["attest","muse"]' "$(print -r -- "$OUT" | jq -c '[.now[0].args.kind,.now[0].args.lane]')"
+for l in muse grok codex; do rt attest "{\"run_id\":\"$RG\",\"lane\":\"$l\",\"attestations\":[{\"finding_id\":\"F-001\",\"stance\":\"PARTIAL\",\"evidence\":\"ok at 10k, not at 100k\"}]}" >/dev/null; done
+rt adjudicate "{\"run_id\":\"$RG\",\"finding_id\":\"F-001\",\"disposition\":\"ADOPTED\",\"force\":true,\"note\":\"bounded at any load\",\"cycle_fixed\":2}" >/dev/null
+OUT=$(rt next_action "{\"run_id\":\"$RG\"}")
+print attest > $T/r41/att.md
+PT=$(rt assign_task "$(print -r -- "$OUT" | jq -c '.now[0].args + {prompt_file:"/tmp/rt-v19/r41/att.md"}')")
+checkeq "every lane has attested it this cycle: the record call next_action gives replaces the lane's earlier attestation" 'true' "$(rt next_action "{\"run_id\":\"$RG\"}" | jq -c '.waiting[0].then.args.force')"
+print "ATTEST F-001: FIXED — holds at 100k" > $(print -r -- "$PT" | jq -r .output_file)
+checkeq "…and it lands" '["F-001:FIXED"]' "$(rt record_result "$(rt next_action "{\"run_id\":\"$RG\"}" | jq -c '.waiting[0].then.args')" | jq -c .applied)"
+checkeq "…the fix is attested FIXED" '[]' "$(RGG | jq -c .unresolved_must_fix)"
+
+print "== next_action is total: nobody is left to attest a fix -> the last-resort step says what blocks the gate =="
+mkdir -p $T/r42
+RH=$(rt create_run '{"name":"total","lanes":[{"lane":"claude","role":"verify"},{"lane":"muse","role":"discover"}],"base_dir":"/tmp/rt-v19/r42","cycle_cap":4,"confirmation_scope":"full"}' | jq -r .run_id)
+RHL() { rt ledger_add "{\"run_id\":\"$RH\",\"severity\":\"MAJOR\",\"description\":\"$1\",\"lane\":\"$2\",\"repro\":\"r\"}" >/dev/null; }
+RHFIX() { rt adjudicate "{\"run_id\":\"$RH\",\"finding_id\":\"$1\",\"disposition\":\"ADOPTED\",\"force\":true,\"cycle_fixed\":$2,\"note\":\"fixed\"}" >/dev/null; rt attest "{\"run_id\":\"$RH\",\"lane\":\"$3\",\"attestations\":[{\"finding_id\":\"$1\",\"stance\":\"FIXED\",\"evidence\":\"e\"}]}" >/dev/null; }
+RHL "no timeout" muse; RHL "the call can hang" claude                     # F-001, F-002: the same defect, found by both lanes
+rt apply_consensus "{\"run_id\":\"$RH\"}" >/dev/null
+rt next_cycle "{\"run_id\":\"$RH\",\"force\":true}" >/dev/null
+RHL "c2 a" muse; RHL "c2 b" claude                                        # F-003, F-004
+rt apply_consensus "{\"run_id\":\"$RH\"}" >/dev/null
+RHFIX F-003 2 claude; RHFIX F-004 2 muse
+check "cycle 3 runs the propose strategy" '"strategy": "propose"' "$(rt next_cycle "{\"run_id\":\"$RH\",\"force\":true}")"
+print propose > $T/r42/pp.md
+for pair in "claude F-001" "muse F-002"; do
+  PT=$(rt assign_task "{\"run_id\":\"$RH\",\"lane\":\"${pair%% *}\",\"prompt_file\":\"/tmp/rt-v19/r42/pp.md\",\"kind\":\"propose\",\"finding_ids\":[\"${pair##* }\"]}")
+  print patch > $(print -r -- "$PT" | jq -r .output_file)
+  rt record_result "{\"run_id\":\"$RH\",\"lane\":\"${pair%% *}\",\"kind\":\"propose\",\"task_id\":\"$(print -r -- "$PT" | jq -r .task_id)\"}" >/dev/null
+done
+rt link_duplicate "{\"run_id\":\"$RH\",\"finding_id\":\"F-002\",\"duplicate_of\":\"F-001\",\"force\":true}" >/dev/null
+rt adjudicate "{\"run_id\":\"$RH\",\"finding_id\":\"F-001\",\"disposition\":\"ADOPTED\",\"force\":true,\"cycle_fixed\":3,\"note\":\"proposal applied\"}" >/dev/null
+check "both lanes proposed a fix for the merged defect: neither may attest it" 'authored the proposed fix' "$(rt attest "{\"run_id\":\"$RH\",\"lane\":\"muse\",\"attestations\":[{\"finding_id\":\"F-001\",\"stance\":\"FIXED\",\"evidence\":\"e\"}]}")"
+OUT=$(rt next_action "{\"run_id\":\"$RH\"}")
+checkeq "no phase has a step, the gate is HELD: the last-resort step is another cycle" '["propose",true,"next_cycle"]' "$(print -r -- "$OUT" | jq -c '[.phase,.last_resort,.now[0].tool]')"
+check "…and it says what blocks the gate" 'gate HELD and no other step applies:' "$(print -r -- "$OUT" | jq -r '.now[0].why')"
+check "…naming the fix nobody can attest" 'F-001(fixed c3, no FIXED attestation yet)' "$(print -r -- "$OUT" | jq -r '.now[0].why')"
+rt next_cycle "{\"run_id\":\"$RH\",\"force\":true}" >/dev/null
+for l in claude muse; do rt abandon_lane "{\"run_id\":\"$RH\",\"lane\":\"$l\"}" >/dev/null; done
+checkeq "…at the cap the run closes with the residue instead" '["close_run",true]' "$(rt next_action "{\"run_id\":\"$RH\"}" | jq -c '[.now[0].tool, (.now[0].args.reason | test("F-001"))]')"
+
 print "== stderr must be clean =="
 check "no server stderr" '0' "$(grep -vc '^$' $T/stderr.log 2>/dev/null || echo 0)"
 print "\n$pass passed, $fail failed"

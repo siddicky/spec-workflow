@@ -1193,7 +1193,7 @@ tools.create_run = {
       carry_from: {
         type: "string",
         description:
-          "a CLOSED review run whose ledger seeds this one (a restarted plan review): its findings are copied with ids, severities, dispositions, attestations and notes, marked carried_from; new ids continue after them. Carried findings never count as new in a cycle (no confirmation hold, not in the convergence count), but an open one (unadjudicated, or ADOPTED and not attested FIXED) holds the gate as before. Returns ledger_text for the verify lanes; jev_find_duplicates pairs new findings with carried ones",
+          "a CLOSED review run whose ledger seeds this one (a restarted plan review): its findings are copied with ids, severities, dispositions, attestations and notes, marked carried_from; new ids continue after them. Carried findings never count as new in a cycle (no confirmation hold, not in the convergence count), but an open one (unadjudicated, or ADOPTED and not attested FIXED) holds the gate as before. Proposal ownership without a proposal (an unfinished propose task) is not carried. Returns ledger_text for the verify lanes; jev_find_duplicates pairs new findings with carried ones",
       },
       min_server_version: { type: "string", description: 'refuse (creating nothing) when this tracker server is older, e.g. "1.10.0": a reinstalled plugin is live only in a new session' },
       skeleton_stage: { type: "string", enum: ["ralplan", "gate"], description: "which prompt skeletons lanes get (default ralplan)" },
@@ -1657,7 +1657,7 @@ function assignAuxTask(state, laneName, lane, params, kind) {
 
 tools.assign_task = {
   description:
-    "Assign a lane a task for the current cycle. kind=review (default): the lane's review; prompt file must exist (regular, non-empty); retry budget: a dead/violated lane can be re-assigned once per cycle, a returned lane never (no verdict shopping), an in-flight lane only with force=true. kind=attest: cross-examination of finding_ids (output contract ATTEST lines). kind=propose: expert-authored fix for ADOPTED finding_ids (a different lane must later attest FIXED). Returns a ready-to-run command; kind=review also returns the lane's prompt_skeleton for this cycle (and plan_diff_cmd for a discover lane in a diff-scoped cycle). With require_skeleton, a discover prompt in a diff-scoped cycle must carry the scope section (the plan diff command). In a propose cycle of a diff-scoped run, review lanes are refused until gate_status has recorded the revision the applied proposals produced (snapshot + artifact_path): the lanes diff that revision.",
+    "Assign a lane a task for the current cycle. kind=review (default): the lane's review; prompt file must exist (regular, non-empty); retry budget: a dead/violated lane can be re-assigned once per cycle, a returned lane never (no verdict shopping), an in-flight lane only with force=true. kind=attest: cross-examination of finding_ids (output contract ATTEST lines). kind=propose: expert-authored fix for ADOPTED finding_ids (a different lane must later attest FIXED). Returns a ready-to-run command; kind=review also returns the lane's prompt_skeleton for this cycle (and plan_diff_cmd for a discover lane in a diff-scoped cycle). With require_skeleton, a discover prompt in a diff-scoped cycle must carry the scope section (the plan diff command). In a propose cycle of a diff-scoped run, review lanes are refused until gate_status has recorded the revision the applied proposals produced (snapshot + artifact_path): the lanes diff that revision. A review task records what it is pointed at (target: the cycle's snapshot, and from/to in a diff-scoped cycle); the gate counts a fix as reviewed only by a returned review whose target was declared after it.",
   schema: {
     type: "object",
     required: ["run_id", "lane", "prompt_file"],
@@ -2178,7 +2178,7 @@ tools.abandon_lane = {
 
 tools.next_cycle = {
   description:
-    "Advance to the next review cycle after applying fixes: increments the cycle, resets lanes to unassigned, keeps per-cycle results. Refuses while any lane is in flight (force=true overrides, logged). Refuses past cycle_cap: there is no further cycle, so close_run with the unresolved findings as residue. confirmation_scope=diff runs: pass snapshot with artifact_path (the plan); the new cycle reviews the diff between the revision the previous cycle reviewed and this one (plan_diff_cmd, filled into the discover lanes' prompt_skeletons; without both stored copies the cycle re-reviews the whole plan, with a warning). Returns this cycle's prompt_skeletons and ledger_text (the fix ledger for verify lanes). Self-resolving when review is not converging (a cycle surfaced at least as many new CRITICAL/MAJOR as the one before; carried and outside-diff findings are not counted): the next cycle runs the propose strategy — expert-authored fixes for the unresolved must-fixes, reviewed by the verify lanes plus one blind discover lane; the other lanes sit it out.",
+    "Advance to the next review cycle after applying fixes: increments the cycle, resets lanes to unassigned, keeps per-cycle results. Refuses while any lane is in flight (force=true overrides, logged). Refuses past cycle_cap: there is no further cycle, so close_run with the unresolved findings as residue. confirmation_scope=diff runs: pass snapshot with artifact_path (the plan); the new cycle reviews the diff between the revision the previous cycle reviewed and this one (plan_diff_cmd, filled into the discover lanes' prompt_skeletons; without both stored copies the cycle re-reviews the whole plan, with a warning; without snapshot it reuses the revision gate_status recorded, and refuses when the plan file no longer hashes to it). Returns this cycle's prompt_skeletons and ledger_text (the fix ledger for verify lanes). Self-resolving when review is not converging (a cycle surfaced at least as many new CRITICAL/MAJOR as the one before, counted as distinct defects: a merged re-report counts with its original, one reported again after a fix counts again; carried and outside-diff ones are not counted): the next cycle runs the propose strategy — expert-authored fixes for the unresolved must-fixes, reviewed by the verify lanes plus one blind discover lane; the other lanes sit it out.",
   schema: {
     type: "object",
     required: ["run_id"],
@@ -2315,7 +2315,7 @@ tools.next_cycle = {
 
 tools.ledger_add = {
   description:
-    "Add a finding to the run's fix-ledger. CRITICAL/MAJOR are must-fix and hold the gate until adjudicated (attack-lane ones in combo need ADOPTED or ADJUDICATED-INVALID). In a diff-scoped confirmation cycle every new finding and re-report needs scope (in_diff | outside_diff). duplicate_of=F-NNN records that this lane INDEPENDENTLY found an existing finding (blind re-discovery — stronger evidence than a prompted CONFIRM) instead of creating a new entry; an in_diff re-report makes the original in-diff (it can no longer be a late finding), and a re-report of a finding whose fix landed in an earlier cycle (carried ones included) reopens it: fix not landed, new again this cycle. A wrong report is adjudicated ADJUDICATED-INVALID on its own instead.",
+    "Add a finding to the run's fix-ledger. CRITICAL/MAJOR are must-fix and hold the gate until adjudicated (attack-lane ones in combo need ADOPTED or ADJUDICATED-INVALID). In a diff-scoped confirmation cycle every new finding and re-report needs scope (in_diff | outside_diff). duplicate_of=F-NNN records that this lane INDEPENDENTLY found an existing finding (blind re-discovery — stronger evidence than a prompted CONFIRM) instead of creating a new entry; a merged finding resolves to the finding that carries it (resolved_from). The re-report counts for the defect: an in_diff one makes it in-diff (it can no longer be a late finding), a higher severity raises it (severity_note), one recorded after its fix landed (carried fixes included) reopens it — fix not landed, new again this cycle (reopened) — and one recorded after it was adjudicated ADJUDICATED-INVALID or STALE makes it unadjudicated again (readjudicate). Record every lane's reports of a cycle before landing fixes. A wrong report is adjudicated ADJUDICATED-INVALID on its own instead.",
   schema: {
     type: "object",
     required: ["run_id", "severity", "description"],
@@ -2326,7 +2326,7 @@ tools.ledger_add = {
       ref: { type: "string" },
       fix: { type: "string" },
       lane: { type: "string", description: "attributing lane if the finding is a reviewer's" },
-      cycle_added: { type: "integer", minimum: 1 },
+      cycle_added: { type: "integer", minimum: 1, description: "the cycle whose review reported it (default and maximum: the current cycle)" },
       duplicate_of: { type: "string", description: "existing finding id this lane re-discovered independently (lane required, must differ from the original reporter)" },
       repro: {
         type: "string",
@@ -2348,6 +2348,7 @@ tools.ledger_add = {
     if (params.lane !== undefined) laneOrThrow(state, params.lane);
     // a re-report (duplicate_of) belongs to this cycle; its scope counts for the defect it reports (gate-model view)
     const cycleAdded = params.duplicate_of !== undefined || params.cycle_added === undefined ? state.cycle : requireInt(params.cycle_added, "cycle_added", { min: 1 });
+    if (cycleAdded > state.cycle) throw new ToolError(`cycle_added ${cycleAdded} is later than the current cycle ${state.cycle}: a finding belongs to the cycle whose review reported it`);
     if (params.scope !== undefined && !FINDING_SCOPES.includes(params.scope)) throw new ToolError(`scope must be one of ${FINDING_SCOPES.join(", ")}`);
     const diff = cycleDiff(state, cycleAdded);
     if (diff && params.scope === undefined)
@@ -2421,7 +2422,7 @@ tools.ledger_add = {
 
 tools.adjudicate = {
   description:
-    "Adjudicate a ledger finding: ADOPTED (fix it), ADJUDICATED-INVALID (reject), STALE (already answered empirically). Adjudication is immutable; re-adjudication requires force=true plus a reason (history kept). Adopting a CRITICAL/MAJOR needs evidence: an evidenced CONFIRM, a blind re-discovery, a repro on the finding, or `evidence` here (what you checked). Without it, cross-examine first (assign_task kind=attest): agreement between models is weak evidence.",
+    "Adjudicate a ledger finding: ADOPTED (fix it), ADJUDICATED-INVALID (reject), STALE (already answered empirically). Adjudication is immutable; re-adjudication requires force=true plus a reason (history kept). Adopting a CRITICAL/MAJOR needs evidence: an evidenced CONFIRM, a blind re-discovery, a repro on the finding, or `evidence` here (what you checked). Without it, cross-examine first (assign_task kind=attest): agreement between models is weak evidence. A merged finding resolves to the finding that carries it (resolved_from). cycle_fixed records a fix event: FIXED attestations and reviews count for it only when they come after it, and a report recorded after it reopens the finding, so record the fix first, then attest. A report recorded after an ADJUDICATED-INVALID or STALE adjudication makes the finding unadjudicated again: adjudicate it again (force=true with a note).",
   schema: {
     type: "object",
     required: ["run_id", "finding_id", "disposition"],
@@ -2480,7 +2481,7 @@ tools.adjudicate = {
 
 tools.gate_status = {
   description:
-    "Evaluate and timestamp the approval gate for the current cycle. gate_rule=consensus: all voting lanes final, every CRITICAL/MAJOR adjudicated, ADOPTED ones fixed and attested FIXED by a non-author lane (declared verdicts = calibration warnings); a CRITICAL fixed this cycle must be attested on the gated revision (`snapshot`); a cycle that adopted new CRITICAL/MAJOR holds until a confirmation cycle reviews the fixed revision blind (runs created with convergence_check=false skip this; carried findings never count as new). confirmation_scope=diff: in a diff-scoped cycle an outside_diff MAJOR that is fixed and attested FIXED by a non-author lane does not hold — it is listed under late_findings for the rest of the run (list them at approval); a CRITICAL or an in_diff must-fix (any in_diff report of it counts) still holds. A finding reopened this cycle by a re-report counts as new. gate_rule=verdict (legacy): >=2/3 SHIP among voting lanes (dead shrink the denominator; attack lanes never vote). Combo: attack-lane must-fixes need ADOPTED/ADJUDICATED-INVALID. Execute only when OPEN on an open run.",
+    "Evaluate and timestamp the approval gate for the current cycle. gate_rule=consensus: all voting lanes final, every CRITICAL/MAJOR adjudicated, ADOPTED ones fixed and attested FIXED by a non-author lane (declared verdicts = calibration warnings); a CRITICAL fixed this cycle must be attested on the gated revision (`snapshot`); a cycle that adopted new CRITICAL/MAJOR holds until a confirmation cycle reviews the fixed revision blind (carried findings never count as new). Each decision is taken per defect, over every report of it whatever path the report took (its own finding, a duplicate_of re-report, a finding merged by link_duplicate in either direction, a carried one): its severity is the highest any report gave it; a report recorded after its fix says the fix did not hold (not fixed until a new fix lands and is attested; new again in that cycle); a report recorded after it was adjudicated INVALID/STALE makes it unadjudicated again. A fix is confirmed only by a returned review of a voting lane that was pointed at a revision declared after the fix: a diff-scoped cycle's lanes at the cycle's diff (declared by next_cycle, or by gate_status snapshot + artifact_path while no lane of the cycle is out), any other review at the artifact as the lane was dispatched. A fix without one holds the gate — the reason reads `N fix(es) not covered by a review of the gated revision (F-...)`, the findings are listed under unconfirmed_must_fix — whatever the order of the calls; the cure is next_cycle (runs created with convergence_check=false skip both confirmation rules). confirmation_scope=diff: in a diff-scoped cycle an outside_diff MAJOR that is fixed and attested FIXED by a non-author lane does not hold and needs no confirming review — it is listed under late_findings for the rest of the run (list them at approval); a CRITICAL or an in_diff must-fix (any in_diff report of it counts) still holds. gate_rule=verdict (legacy): >=2/3 SHIP among voting lanes (dead shrink the denominator; attack lanes never vote). Combo: attack-lane must-fixes need ADOPTED/ADJUDICATED-INVALID. Execute only when OPEN on an open run.",
   schema: {
     type: "object",
     required: ["run_id"],
@@ -2492,7 +2493,7 @@ tools.gate_status = {
       },
       artifact_path: {
         type: "string",
-        description: "the file the snapshot names (the plan): sha256 checked against snapshot, copy kept (next_cycle without a snapshot reviews this revision). Required when a confirmation_scope=diff run records a new gated revision. In cycle 2+ before any review lane of the cycle is dispatched (the propose strategy applies its fixes first), the new revision also becomes the cycle's plan diff target: the result carries the new plan_diff_cmd and refreshed prompt_skeletons for the discover prompt. In a propose cycle of a diff-scoped run this call (snapshot + artifact_path, after the proposals are applied) is required before the proposals are attested and before any review lane (next_action asks for it; assign_task refuses review lanes until it is recorded)",
+        description: "the file the snapshot names (the plan): sha256 checked against snapshot, copy kept (next_cycle without a snapshot reviews this revision). Required when a confirmation_scope=diff run records a new gated revision. In cycle 2+ before any review lane of the cycle is dispatched (the propose strategy applies its fixes first), the new revision also becomes the cycle's plan diff target: the result carries the new plan_diff_cmd and refreshed prompt_skeletons for the discover prompt. The same revision recorded again after a later fix declares the diff again, so it covers that fix. In a propose cycle of a diff-scoped run this call (snapshot + artifact_path, after the proposals are applied) comes before the proposals are attested and before any review lane (next_action asks for it; assign_task refuses review lanes until it is recorded); once a lane is out the diff no longer moves and the gate holds those fixes for the next cycle",
       },
     },
   },
@@ -2698,7 +2699,8 @@ function nextActionsCore(state) {
       if (c.contested) return false;
       if (c.independent_by.length) return true;
       if (d.must_fix ? c.evidenced_confirms_by.length : c.confirmed_by.length) return true;
-      return c.refuted_by.length >= 2;
+      // refutations on record predate a report that came after the last adjudication: they do not answer it
+      return !d.reported_again && c.refuted_by.length >= 2;
     });
     if (resolvable.length) now.push({ tool: "apply_consensus", args: { run_id: run }, why: `${resolvable.length} finding(s) have enough corroboration to settle` });
     const byLane = new Map();
@@ -2784,7 +2786,7 @@ function nextActionsCore(state) {
 
 tools.next_action = {
   description:
-    "The run's next steps, derived from its state: what to call now (independent steps, safe to run in parallel), what to wait for (background tasks and the record call each one needs), and the gate when it decides the flow. Drive a review run by calling this after every record and doing what it says; it never asks for an operator decision (caps, failover, confirmation cycles and the propose strategy are resolved by the tracker). In a propose cycle of a diff-scoped run it asks for the post-proposal revision (gate_status with artifact_path; you pass snapshot = the plan's sha256 now) as soon as every proposal is applied, before the attestations and the review lanes.",
+    "The run's next steps, derived from its state: what to call now (independent steps, safe to run in parallel), what to wait for (background tasks and the record call each one needs), and the gate when it decides the flow. Drive a review run by calling this after every record and doing what it says; it never asks for an operator decision (caps, failover, confirmation cycles and the propose strategy are resolved by the tracker). In a propose cycle of a diff-scoped run it asks for the post-proposal revision (gate_status with artifact_path; you pass snapshot = the plan's sha256 now) as soon as every proposal is applied, before the attestations and the review lanes. Total: while the run is open and the gate is not OPEN it always has a step in now or a task in waiting; when no phase has one, last_resort=true and the step names what blocks the gate and the call that unblocks it (adjudicate, a fix authored in-session, next_cycle, or close_run with the residue at the cap). A waiting attest task's record call carries force=true when that lane already attested the finding this cycle.",
   schema: { type: "object", required: ["run_id"], properties: { run_id: { type: "string" } } },
   run(params) {
     const state = loadRun(params.run_id);
@@ -2793,7 +2795,7 @@ tools.next_action = {
 };
 
 tools.status = {
-  description: "Compact task board for a run: lane statuses, current-cycle verdicts, pending work, open findings (findings.carried: the carried_from run and its still-open findings), confirmation scope and this cycle's plan diff command, gate preview with late findings.",
+  description: "Compact task board for a run: lane statuses, current-cycle verdicts, pending work, open findings (findings.carried: the carried_from run and its still-open findings), confirmation scope and this cycle's plan diff command, gate preview with late findings and unconfirmed fixes. Counts are per defect (one per live finding, with the highest severity any report of it gave).",
   schema: { type: "object", required: ["run_id"], properties: { run_id: { type: "string" } } },
   run(params) {
     const state = loadRun(params.run_id);
@@ -2918,7 +2920,7 @@ tools.status = {
 
 tools.attest = {
   description:
-    "Record cross-examination attestations for a lane manually (the operator read the lane's output, or ran that lens in-session). Open findings: CONFIRM | REFUTE (evidence required) | CANNOT-VERIFY. ADOPTED fixes: FIXED | PARTIAL | NOT-FIXED. Guards: a lane cannot confirm/refute its own report or attest a fix it proposed; one attestation per lane per finding per cycle (force=true replaces, history kept). If the lane has an attest task in flight, it is closed once every one of its findings is attested by that lane this cycle (attest_task_closed); otherwise attest_task_open lists what is left.",
+    "Record cross-examination attestations for a lane manually (the operator read the lane's output, or ran that lens in-session). Open findings: CONFIRM | REFUTE (evidence required) | CANNOT-VERIFY. ADOPTED fixes: FIXED | PARTIAL | NOT-FIXED. Guards: a lane cannot confirm/refute its own report or attest a fix it proposed; one attestation per lane per finding per cycle (force=true replaces, history kept). If the lane has an attest task in flight, it is closed once every one of its findings is attested by that lane this cycle (attest_task_closed); otherwise attest_task_open lists what is left. A merged finding resolves to the finding that carries it. A FIXED attestation counts for the fix recorded before it (adjudicate cycle_fixed first).",
   schema: {
     type: "object",
     required: ["run_id", "lane", "attestations"],
@@ -3038,7 +3040,9 @@ tools.apply_consensus = {
         basis.set(f.id, `confirmed by ${c.confirmed_by.join(", ")}`);
       } else if (mustFix && c.confirmed_by.length >= confirmMin) {
         left.push(`${f.id}: ${d.severity} confirmed by ${c.confirmed_by.join("+")} WITHOUT ${evidenceWord} — agreement is not a reproduction; adjudicate manually or ask for one`);
-      } else if (refuters.length >= refuteMin) invalid.push(f);
+      } else if (refuters.length >= refuteMin && d.reported_again)
+        left.push(`${f.id}: refuted by ${refuters.join("+")}, but it was reported again after being adjudicated ${f.disposition} — those refutations do not answer the new report; adjudicate manually (force=true with a note)`);
+      else if (refuters.length >= refuteMin) invalid.push(f);
       else if (c.refuted_by.length >= refuteMin)
         left.push(`${f.id}: refuted by ${c.refuted_by.join("+")} but the refutations do not pass the ${evidenceWord} check — adjudicate manually`);
       else left.push(`${f.id}: uncorroborated (${c.confirmed_by.length} confirm, ${c.refuted_by.length} refute)`);
@@ -3233,7 +3237,7 @@ tools.lane_stats = {
 
 tools.link_duplicate = {
   description:
-    "Merge finding_id into duplicate_of (the same defect reported twice). The original carries it from then on: the merged finding leaves the gate, consensus and acceptance counts. If the merged finding's lane could not have seen the original (same round, or a blind discover lane) it is recorded as an INDEPENDENT report on the original; a re-report by a lane that had the original in its ledger is recorded but does not count as independent. Cross-examination attestations on the merged finding carry over. Scopes reconcile to the strictest: an in_diff report merged into an outside_diff original makes it in-diff (it holds for confirmation, never a late finding). A report from a later cycle than the original's fix (a carried fix included) says the fix did not hold: the original reopens (fix not landed, new again this cycle; the result says reopened) unless the report was adjudicated ADJUDICATED-INVALID or STALE. Read both findings before linking — jev_find_duplicates only suggests.",
+    "Merge finding_id into duplicate_of (the same defect reported twice). The original carries it from then on: the merged finding leaves the gate, consensus and acceptance counts. If the merged finding's lane could not have seen the original (same round, or a blind discover lane) it is recorded as an INDEPENDENT report on the original; a re-report by a lane that had the original in its ledger is recorded but does not count as independent. Cross-examination attestations on the merged finding carry over. The merged finding's reports become the defect's, each with its own severity, scope and place in the order events were recorded, whichever finding is merged into which: scopes reconcile to the strictest (an in_diff report merged into an outside_diff original makes it in-diff: it holds for confirmation, never a late finding), severity to the highest (severity_note), and a report recorded after the original's fix (a carried fix included, and any re-report the merged finding carries) says the fix did not hold: the original reopens (fix not landed, new again this cycle; the result says reopened). A report adjudicated ADJUDICATED-INVALID or STALE says nothing. Merging an unanswered report into an ADJUDICATED-INVALID finding (force) does not hide it: the defect is unadjudicated again (readjudicate). Read both findings before linking — jev_find_duplicates only suggests.",
   schema: {
     type: "object",
     required: ["run_id", "finding_id", "duplicate_of"],
@@ -3520,7 +3524,7 @@ tools.jev_find_duplicates = {
 };
 
 tools.get_run = {
-  description: "Full state dump of a run (lanes, tasks, per-cycle results, ledger with attestations, gate evaluations, convergence, events). Carried findings have carried_from and carried_cycles (their cycle numbers in the source run; here they are re-based below cycle 1); cycle_diffs holds each diff-scoped cycle's plan diff.",
+  description: "Full state dump of a run (lanes, tasks, per-cycle results, ledger with attestations, gate evaluations, convergence, events). Carried findings have carried_from and carried_cycles (their cycle numbers in the source run; here they are re-based below cycle 1); cycle_diffs holds each diff-scoped cycle's plan diff. event_seq is the ledger's one event order: findings (seq, adjudicated_seq, merged_seq, fix_log), their independent_reports and attestations (seq), review_targets (what each cycle's lanes are pointed at) and each review result (assigned_seq, target) carry their place in it; reopens[] is history only.",
   schema: { type: "object", required: ["run_id"], properties: { run_id: { type: "string" } } },
   run(params) {
     return loadRun(params.run_id);
@@ -3576,7 +3580,7 @@ tools.list_runs = {
 
 tools.close_run = {
   description:
-    "Close a run (further mutations refused; gate evaluations become informational). reason is required: why it ends, and for a HELD gate the unresolved findings that go forward as residue. gate_at_close records the gate, unresolved/unadjudicated must-fixes, this cycle's new must-fixes and late_findings; a restarted review seeds its ledger from a closed run with create_run carry_from. Refuses while a lane is in flight unless force=true. tracker.json stays as the audit record. A run whose tracker.json has vanished (ENOENT, e.g. /tmp cleanup) is closed in the index only — the cleanup path for dead entries.",
+    "Close a run (further mutations refused; gate evaluations become informational). reason is required: why it ends, and for a HELD gate the unresolved findings that go forward as residue. gate_at_close records the gate, unresolved/unadjudicated must-fixes, this cycle's new must-fixes, fixes no review has confirmed (unconfirmed_must_fix) and late_findings; a restarted review seeds its ledger from a closed run with create_run carry_from. Refuses while a lane is in flight unless force=true. tracker.json stays as the audit record. A run whose tracker.json has vanished (ENOENT, e.g. /tmp cleanup) is closed in the index only — the cleanup path for dead entries.",
   schema: {
     type: "object",
     required: ["run_id", "reason"],
@@ -3634,6 +3638,7 @@ tools.close_run = {
       unresolved_must_fix: g.unresolved_must_fix,
       unadjudicated_must_fix: g.unadjudicated_must_fix,
       new_must_fix_this_cycle: g.new_must_fix_this_cycle ?? [],
+      unconfirmed_must_fix: g.unconfirmed_must_fix ?? [],
       late_findings: g.late_findings,
     };
     pushEvent(state, `run closed (gate ${g.gate}): ${reason}`);
