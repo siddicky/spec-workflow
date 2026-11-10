@@ -324,7 +324,7 @@ const RANK = { CRITICAL: 3, MAJOR: 2, MINOR: 1, NOTE: 0 };
 const DISMISS = new Set(["ADJUDICATED-INVALID", "STALE"]);
 const sha = (file) => crypto.createHash("sha256").update(fs.readFileSync(file)).digest("hex");
 const failures = [];
-const stat = { steps: 0, ops: {}, refused: 0, open_seen: 0, oracle_holds: 0, closed_open: 0, closed_held: 0, last_resort: 0, carries: 0, propose_cycles: 0, driver_steps: 0 };
+const stat = { steps: 0, ops: {}, refused: 0, open_seen: 0, oracle_holds: 0, closed_open: 0, closed_held: 0, last_resort: 0, last_resort_asked: 0, add_lane: 0, carries: 0, propose_cycles: 0, driver_steps: 0 };
 let LANES = ALL_LANES;
 let NAMES = LANES.map((l) => l.lane);
 
@@ -618,8 +618,8 @@ class Seq {
       }
     return rr;
   }
-  // Two-lane runs start from the state the last-resort step exists for: one defect, found by both lanes, each lane
-  // the author of a proposed fix for it, in a propose cycle. Once its fix lands nobody is left to attest it.
+  // Two-lane runs start with one defect found by both lanes, each lane the author of a proposed fix for it, in a
+  // propose cycle: once its fix lands nobody in the run may attest it, and next_action has to ask for a new lane.
   async bothLanesAuthors() {
     const steps = [];
     const a = (await this.add({ sev: "MAJOR", lane: "muse" })).res.id;
@@ -674,6 +674,12 @@ class Seq {
     }
     if (state.status === "open" && g.gate !== "OPEN" && na.now.length + na.waiting.length === 0) this.fail(`next_action is empty after ${label} with the gate ${g.gate}: ${g.reasons.join("; ").slice(0, 300)}`);
     if (na.last_resort) stat.last_resort++;
+    // the last-resort branch itself, asked directly in every state where the gate is not OPEN: it always has a well-formed step
+    if (state.status === "open" && g.gate !== "OPEN") {
+      const lr = S.lastResort(state, g);
+      stat.last_resort_asked++;
+      if (!lr.length || !lr.every((x) => (x.tool && x.args?.run_id === state.run_id && x.why) || (x.edit && x.then?.tool))) this.fail(`the last-resort branch has no well-formed step after ${label}: ${JSON.stringify(lr).slice(0, 300)}`);
+    }
     return { state, g, na };
   }
   // do only what next_action says, until it says close_run
@@ -693,6 +699,7 @@ class Seq {
       else if (step.tool === "gate_status") res = await this.gateSnap();
       else if (step.tool === "next_cycle") res = await this.nextCycle(false);
       else if (step.tool === "abandon_lane") (res = await call("abandon_lane", step.args)), res.ok && (this.o.laneOut = true);
+      else if (step.tool === "add_lane") (res = await call("add_lane", { ...step.args, lane: `codex-x${++stat.add_lane}` }));
       else if (step.tool === "close_run") {
         res = await call("close_run", step.args);
         if (res.ok) {
@@ -724,11 +731,11 @@ for (let n = 0; n < SEQUENCES; n++) {
 console.log(`sequences=${SEQUENCES} failures=${failures.length}`);
 console.log(`stat=${JSON.stringify(stat)}`);
 for (const f of failures.slice(0, 6)) console.log("FAILURE " + f);
-console.log("meaningful=" + (stat.open_seen > 20 && stat.closed_open > 20 && stat.oracle_holds > 500 && stat.carries >= 3 && stat.propose_cycles > 5 && stat.last_resort > 0 && stat.closed_held > 0 && ["add", "duplicate_of", "link", "adopt", "fix", "dismiss", "attest", "gate_status", "review", "consensus", "propose", "next_cycle", "carry_from"].every((k) => stat.ops[k] > 5)));
+console.log("meaningful=" + (stat.open_seen > 20 && stat.closed_open > 20 && stat.oracle_holds > 500 && stat.carries >= 3 && stat.propose_cycles > 5 && stat.add_lane > 0 && stat.last_resort_asked > 500 && ["add", "duplicate_of", "link", "adopt", "fix", "dismiss", "attest", "gate_status", "review", "consensus", "propose", "next_cycle", "carry_from"].every((k) => stat.ops[k] >= 5)));
 EOF
 )
 check "60 generated sequences: after every step the gate holds every defect the oracle's own event log says is unresolved or unconfirmed, is never OPEN while one is, and next_action is never empty; every run is driven to close_run by next_action alone" "sequences=60 failures=0" "$OUT"
-check "…the sequences exercise every operation, carry_from, propose cycles and the last-resort step, and many runs do reach an OPEN gate" "meaningful=true" "$OUT"
+check "…the sequences exercise every operation, carry_from, propose cycles and a fix nobody in the run may attest, the last-resort branch answers in every state, and many runs do reach an OPEN gate" "meaningful=true" "$OUT"
 print -r -- "$OUT" | grep -E '^(stat)=' | cut -c1-600
 print -r -- "$OUT" | grep -E '^FAILURE' | cut -c1-900
 

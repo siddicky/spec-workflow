@@ -2614,6 +2614,17 @@ function nextActionsCore(state) {
   // such lanes are left, the record call replaces the earlier attestation (force), or the step could never land
   const attestedNow = (id, n) => Boolean(G.liveRoot(state.findings, id)?.attestations.some((a) => a.lane === n && a.cycle === cycle));
   const pickAttester = (d, lanes) => lanes.find((n) => !attestedNow(d.id, n)) ?? lanes[0];
+  // every lane authored a proposed fix for the defect (merged findings bring their proposers): only a lane that
+  // authored none can attest it, so the step that unblocks it is a new lane
+  const noAttester = [];
+  const addAttester = () =>
+    noAttester.length &&
+    now.push({
+      tool: "add_lane",
+      args: { run_id: run, role: "verify" },
+      why: `every lane of the run authored a proposed fix for ${noAttester.map((d) => d.id).join(", ")}: a lane that authored none must attest it FIXED (self-preference guard)`,
+      needs: "lane = a lane id not in the run yet (<cli> or <cli>-<tag>); next_action then gives it the attestation",
+    });
 
   // 1. aux tasks in flight -> wait for them
   for (const [n, l] of Object.entries(state.lanes))
@@ -2636,6 +2647,7 @@ function nextActionsCore(state) {
         if (d.fix.cycle === cycle && gateNeeded) continue;
         const by = pickAttester(d, Object.keys(state.lanes).filter((n) => usable(n) && !d.authors.includes(n) && n !== prop?.lane));
         if (by) attestBy.set(by, [...(attestBy.get(by) ?? []), d.id]);
+        else noAttester.push(d);
       } else if (prop && !applied) {
         now.push({ edit: `apply ${prop.lane}'s proposal for ${d.id} (${prop.output_file})`, then: { tool: "adjudicate", args: { run_id: run, finding_id: d.id, disposition: "ADOPTED", force: true, cycle_fixed: cycle, note: "proposal applied" } } });
       } else if (!prop && !f.proposed_by) {
@@ -2655,6 +2667,7 @@ function nextActionsCore(state) {
       }
     }
     for (const [lane, ids] of attestBy) now.push({ tool: "assign_task", args: { run_id: run, lane, kind: "attest", finding_ids: ids }, why: "FIXED attestation of the applied proposals by a lane that did not propose them" });
+    addAttester();
     // Diff run: once every proposal is applied (nothing left to assign, apply or wait for), the revision they produced
     // is recorded, hash-checked, BEFORE the attestations and the review lanes: the narrow review diffs that revision.
     if (gateNeeded && !now.length && !waiting.length)
@@ -2754,8 +2767,10 @@ function nextActionsCore(state) {
     }
     const lane = pickAttester(d, activeLanes.map(([n]) => n).filter((n) => !d.authors.includes(n)));
     if (lane) attestBy.set(lane, [...(attestBy.get(lane) ?? []), d.id]);
+    else noAttester.push(d);
   }
   for (const [lane, ids] of attestBy) now.push({ tool: "assign_task", args: { run_id: run, lane, kind: "attest", finding_ids: ids }, why: `FIXED/PARTIAL/NOT-FIXED attestation on the gated revision${gated ? ` (${gated})` : ""} by a lane that did not author the fix` });
+  addAttester();
   if (now.length) return { phase: "fix", strategy, now, waiting, gate: { gate: g.gate, reasons: g.reasons } };
 
   // 6. the gate
@@ -2786,7 +2801,7 @@ function nextActionsCore(state) {
 
 tools.next_action = {
   description:
-    "The run's next steps, derived from its state: what to call now (independent steps, safe to run in parallel), what to wait for (background tasks and the record call each one needs), and the gate when it decides the flow. Drive a review run by calling this after every record and doing what it says; it never asks for an operator decision (caps, failover, confirmation cycles and the propose strategy are resolved by the tracker). In a propose cycle of a diff-scoped run it asks for the post-proposal revision (gate_status with artifact_path; you pass snapshot = the plan's sha256 now) as soon as every proposal is applied, before the attestations and the review lanes. Total: while the run is open and the gate is not OPEN it always has a step in now or a task in waiting; when no phase has one, last_resort=true and the step names what blocks the gate and the call that unblocks it (adjudicate, a fix authored in-session, next_cycle, or close_run with the residue at the cap). A waiting attest task's record call carries force=true when that lane already attested the finding this cycle.",
+    "The run's next steps, derived from its state: what to call now (independent steps, safe to run in parallel), what to wait for (background tasks and the record call each one needs), and the gate when it decides the flow. Drive a review run by calling this after every record and doing what it says; it never asks for an operator decision (caps, failover, confirmation cycles and the propose strategy are resolved by the tracker). In a propose cycle of a diff-scoped run it asks for the post-proposal revision (gate_status with artifact_path; you pass snapshot = the plan's sha256 now) as soon as every proposal is applied, before the attestations and the review lanes. Total: while the run is open and the gate is not OPEN it always has a step in now or a task in waiting; when no phase has one, last_resort=true and the step names what blocks the gate and the call that unblocks it (adjudicate, a fix authored in-session, next_cycle, or close_run with the residue at the cap). When every lane authored a proposed fix for a finding it asks for add_lane (only a lane that authored none can attest it). A waiting attest task's record call carries force=true when that lane already attested the finding this cycle.",
   schema: { type: "object", required: ["run_id"], properties: { run_id: { type: "string" } } },
   run(params) {
     const state = loadRun(params.run_id);
@@ -4478,7 +4493,7 @@ async function handleMessage(msg) {
 
 // In-process contract tests (test/test-gate-model.sh) import this module and call the tool handlers directly:
 // REVIEW_TRACKER_NO_STDIO=1 keeps it off stdin/stdout. Never set by the plugin.
-export { tools, ToolError, computeGate, nextActions };
+export { tools, ToolError, computeGate, nextActions, lastResort };
 
 if (process.env.REVIEW_TRACKER_NO_STDIO !== "1") {
   process.stdout.on("error", (err) => {

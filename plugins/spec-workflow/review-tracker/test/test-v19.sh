@@ -893,7 +893,7 @@ print "ATTEST F-001: FIXED — holds at 100k" > $(print -r -- "$PT" | jq -r .out
 checkeq "…and it lands" '["F-001:FIXED"]' "$(rt record_result "$(rt next_action "{\"run_id\":\"$RG\"}" | jq -c '.waiting[0].then.args')" | jq -c .applied)"
 checkeq "…the fix is attested FIXED" '[]' "$(RGG | jq -c .unresolved_must_fix)"
 
-print "== next_action is total: nobody is left to attest a fix -> the last-resort step says what blocks the gate =="
+print "== next_action is total: nobody in the run may attest a fix -> it asks for a lane that can =="
 mkdir -p $T/r42
 RH=$(rt create_run '{"name":"total","lanes":[{"lane":"claude","role":"verify"},{"lane":"muse","role":"discover"}],"base_dir":"/tmp/rt-v19/r42","cycle_cap":4,"confirmation_scope":"full"}' | jq -r .run_id)
 RHL() { rt ledger_add "{\"run_id\":\"$RH\",\"severity\":\"MAJOR\",\"description\":\"$1\",\"lane\":\"$2\",\"repro\":\"r\"}" >/dev/null; }
@@ -915,12 +915,13 @@ rt link_duplicate "{\"run_id\":\"$RH\",\"finding_id\":\"F-002\",\"duplicate_of\"
 rt adjudicate "{\"run_id\":\"$RH\",\"finding_id\":\"F-001\",\"disposition\":\"ADOPTED\",\"force\":true,\"cycle_fixed\":3,\"note\":\"proposal applied\"}" >/dev/null
 check "both lanes proposed a fix for the merged defect: neither may attest it" 'authored the proposed fix' "$(rt attest "{\"run_id\":\"$RH\",\"lane\":\"muse\",\"attestations\":[{\"finding_id\":\"F-001\",\"stance\":\"FIXED\",\"evidence\":\"e\"}]}")"
 OUT=$(rt next_action "{\"run_id\":\"$RH\"}")
-checkeq "no phase has a step, the gate is HELD: the last-resort step is another cycle" '["propose",true,"next_cycle"]' "$(print -r -- "$OUT" | jq -c '[.phase,.last_resort,.now[0].tool]')"
-check "…and it says what blocks the gate" 'gate HELD and no other step applies:' "$(print -r -- "$OUT" | jq -r '.now[0].why')"
-check "…naming the fix nobody can attest" 'F-001(fixed c3, no FIXED attestation yet)' "$(print -r -- "$OUT" | jq -r '.now[0].why')"
-rt next_cycle "{\"run_id\":\"$RH\",\"force\":true}" >/dev/null
-for l in claude muse; do rt abandon_lane "{\"run_id\":\"$RH\",\"lane\":\"$l\"}" >/dev/null; done
-checkeq "…at the cap the run closes with the residue instead" '["close_run",true]' "$(rt next_action "{\"run_id\":\"$RH\"}" | jq -c '[.now[0].tool, (.now[0].args.reason | test("F-001"))]')"
+checkeq "nobody may attest it: next_action asks for a lane that authored no fix" '["propose","add_lane","verify"]' "$(print -r -- "$OUT" | jq -c '[.phase,.now[0].tool,.now[0].args.role]')"
+check "…and says why" 'every lane of the run authored a proposed fix for F-001' "$(print -r -- "$OUT" | jq -r '.now[0].why')"
+rt add_lane "$(print -r -- "$OUT" | jq -c '.now[0].args + {lane:"codex"}')" >/dev/null
+OUT=$(rt next_action "{\"run_id\":\"$RH\"}")
+checkeq "the new lane gets the attestation" '["assign_task","attest","codex",["F-001"]]' "$(print -r -- "$OUT" | jq -c '[.now[0].tool,.now[0].args.kind,.now[0].args.lane,.now[0].args.finding_ids]')"
+rt attest "{\"run_id\":\"$RH\",\"lane\":\"codex\",\"attestations\":[{\"finding_id\":\"F-001\",\"stance\":\"FIXED\",\"evidence\":\"e\"}]}" >/dev/null
+checkeq "attested: the narrow review is next" '["review",["claude","muse","codex"]]' "$(rt next_action "{\"run_id\":\"$RH\"}" | jq -c '[.phase,[.now[]|select(.tool=="assign_task")|.args.lane]]')"
 
 print "== stderr must be clean =="
 check "no server stderr" '0' "$(grep -vc '^$' $T/stderr.log 2>/dev/null || echo 0)"
