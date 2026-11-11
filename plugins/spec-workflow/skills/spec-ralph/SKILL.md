@@ -90,7 +90,7 @@ Closing a repair task retires its branch and closes the task whose branch it rep
 
 ### Red-first phase (tasks with pins; experimental, off by default)
 
-Experimental and off by default: enable it with `create_impl_run red_first: true`. It has known gaps that are being finished in 0.6. A run created without `red_first` parses and lints `## Pins` and `## Test runner` but every lane is green: no red phase, no red review, no frozen tests. Do not turn it on for real builds. What follows describes a run with `red_first: true`.
+Experimental and off by default: enable it with `create_impl_run red_first: true`. It has not been run on a real build with paid lanes yet, and workspace runs refuse it. A run created without `red_first` parses and lints `## Pins` and `## Test runner` but every lane is green: no red phase, no red review, no frozen tests. What follows describes a run with `red_first: true`.
 
 A task whose plan pins are its own (the AC is delivered by that step alone) starts a fresh lane in a red phase, and so does a gate-finding task when the plan has a `## Test runner`. Follow `next` at every step.
 

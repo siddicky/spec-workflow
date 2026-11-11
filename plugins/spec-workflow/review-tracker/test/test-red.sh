@@ -695,6 +695,103 @@ checkeq "a passing green iteration goes to the final attestation: no red review,
 checkeq "…the attester is asked for the task, not for a red review" 'attest' "$(rt assign_lane_attest "{\"run_id\":\"$OFF\",\"lane_id\":\"L-1\"}" | jq -r '.kind // "attest"')"
 rt close_impl_run "{\"run_id\":\"$OFF\",\"outcome\":\"aborted\"}" >/dev/null
 
+print "== a lane reset before its red review finished proved nothing: the next lane resumes the red phase, never green =="
+# (a) reset while the red review is pending
+GA=$(redrun ga); BASE=$(git -C $T/ga rev-parse HEAD)
+route $GA T-1 >/dev/null
+A=$(assign $GA T-1); redres $(od "$A") 1 red1; record $GA L-1 >/dev/null
+rt reset_lane "{\"run_id\":\"$GA\",\"lane_id\":\"L-1\"}" >/dev/null
+A=$(assign $GA T-1)
+checkeq "an unreviewed red record is no evidence: the next lane is red and starts from the red commit" 'L-2 red 1 red1 L-1' "$(print -r -- "$A" | jq -r '"\(.lane_id) \(.phase) \(.red_iteration) \(.start_from) \(.red_resumed)"')"
+checkeq "…with no inherited red record" 'false' "$(TJ $T/ga '.lanes[1]|has("red")')"
+check "the red prompt says the earlier tests are in the worktree" '## Tests already in this worktree (from lane L-1)' "$(pf "$A")"
+redres $(od "$A") 1 red1; OUT=$(record $GA L-2)
+checkeq "the resumed red iteration is judged like any other and goes to the red review" 'true attesting' "$(print -r -- "$OUT" | jq -r '"\(.red_ok) \(.lane_status)"')"
+attest $GA L-2 'RED P-1.1: OK — asserts the sum
+RED P-1.2: OK — asserts the error
+RED-VERDICT: OK' >/dev/null
+checkeq "after the review the lane is green on the reviewed record" 'green OK L-1' "$(assign $GA T-1 | jq -r .phase) $(TJ $T/ga '.lanes[1].red|"\(.review) \(.resumed_from)"')"
+rt reset_lane "{\"run_id\":\"$GA\",\"lane_id\":\"L-2\"}" >/dev/null
+rt close_impl_run "{\"run_id\":\"$GA\",\"outcome\":\"aborted\"}" >/dev/null
+# (b) reset after a WEAK review that still asked for another red iteration
+GB=$(redrun gb); BASE=$(git -C $T/gb rev-parse HEAD)
+route $GB T-1 >/dev/null
+A=$(assign $GB T-1); redres $(od "$A") 1 red1; record $GB L-1 >/dev/null
+attest $GB L-1 'RED P-1.1: OK — fine
+RED P-1.2: WEAK — it only checks that add is defined
+RED-VERDICT: WEAK' >/dev/null
+rt reset_lane "{\"run_id\":\"$GB\",\"lane_id\":\"L-1\"}" >/dev/null
+A=$(assign $GB T-1)
+checkeq "a WEAK review with a red iteration left is no evidence: the next lane is red, from the red commit" 'L-2 red 1 red1' "$(print -r -- "$A" | jq -r '"\(.lane_id) \(.phase) \(.red_iteration) \(.start_from)"')"
+check "…and its prompt carries the reviewer's lines" '- P-1.2: WEAK — it only checks that add is defined' "$(pf "$A")"
+rt reset_lane "{\"run_id\":\"$GB\",\"lane_id\":\"L-2\"}" >/dev/null
+rt close_impl_run "{\"run_id\":\"$GB\",\"outcome\":\"aborted\"}" >/dev/null
+
+print "== a red lane leaves the task's branch: pins proven only on that branch are proven again =="
+GC=$(redrun gc '{}' '' '## Test runner
+
+Run one test file with `sh {files}`.'); BASE=$(git -C $T/gc rev-parse HEAD)
+gored $GC red1
+greenres $(od "$A") 2 g1 1; record $GC L-1 >/dev/null
+rt reset_lane "{\"run_id\":\"$GC\",\"lane_id\":\"L-1\"}" >/dev/null
+# P-1.1 and P-1.2 are reviewed on the unmerged branch of L-1 only; the task then acquires F-001
+jq '(.tasks[]|select(.id=="T-1")) |= (.finding_id="F-001" | .finding_ids=["F-001"])' $T/gc/.spec-ralph/tracker.json > $T/gc.tmp && mv $T/gc.tmp $T/gc/.spec-ralph/tracker.json
+A=$(assign $GC T-1)
+checkeq "the lane starts red from the wave base" "L-2 red $BASE" "$(print -r -- "$A" | jq -r '"\(.lane_id) \(.phase) \(.start_from)"')"
+check "…for every pin whose tests are not on that base, not for the new one alone" "'--pins' '[\"P-1.1\",\"P-1.2\",\"F-001\"]'" "$(print -r -- "$A" | jq -r .command)"
+checkeq "…so the lane records no narrowed pin list" 'false' "$(TJ $T/gc '.lanes[1]|has("red_pins")')"
+rt reset_lane "{\"run_id\":\"$GC\",\"lane_id\":\"L-2\"}" >/dev/null
+rt close_impl_run "{\"run_id\":\"$GC\",\"outcome\":\"aborted\"}" >/dev/null
+
+print "== a red phase for later-acquired pins asks only their checks to fail; satisfied acceptance checks stay =="
+GD=$(redrun gd '{}' '' '## Test runner
+
+Run one test file with `sh {files}`.'); BASE=$(git -C $T/gd rev-parse HEAD)
+gored $GD red1
+greenres $(od "$A") 2 g1 1; record $GD L-1 >/dev/null
+rt reset_lane "{\"run_id\":\"$GD\",\"lane_id\":\"L-1\"}" >/dev/null
+jq '(.lanes[0].merged)=true | (.tasks[]|select(.id=="T-1")) |= (del(.last_branch) | .finding_id="F-001" | .finding_ids=["F-001"])' $T/gd/.spec-ralph/tracker.json > $T/gd.tmp && mv $T/gd.tmp $T/gd/.spec-ralph/tracker.json
+A=$(assign $GD T-1)
+checkeq "the lane is red for the finding alone" '["F-001"]' "$(print -r -- "$A" | jq -c .red_pins)"
+P=$(pf "$A")
+check "red prompt: the satisfied check is listed as not part of this red phase" '## Checks that already pass (not part of this red phase)' "$P"
+gdres() { # gdres <out_dir> <run number> <checks json>
+  jq -n --argjson i $2 --arg b "$BASE" --argjson c "$3" '{iter:$i,phase:"red",executor_exit:0,committed:true,base_sha:$b,head_sha:"d\($i)",setup:[],diff_base:$b,checks:$c,all_passed:false,
+    changed_files:[{status:"A",path:"tests/test_f001.sh"}],check_inputs_modified:[],test_files_changed:{modified:[],deleted:[],added:["tests/test_f001.sh"]},pins_found:{"F-001":["tests/test_f001.sh"]}}' > $1/result.json
+}
+AC1='{"ac":"AC-1","cmd":"sh tests/test_add.sh","exit":0,"timed_out":false,"log":"/dev/null","red_valid":false,"red_reason":"it passes (exit 0)"}'
+gdres $(od "$A") 1 "[$AC1]"; OUT=$(record $GD L-2)
+checkeq "only the satisfied check ran: nothing proved the new pin, which is not a valid red" 'false ["no-check"]' "$(print -r -- "$OUT" | jq -r '"\(.red_ok) \(.failing|map(.rule)|tojson)"')"
+A=$(assign $GD T-1)
+gdres $(od "$A") 2 "[$AC1,{\"ac\":null,\"cmd\":\"sh tests/test_f001.sh\",\"red_runner\":true,\"exit\":1,\"timed_out\":false,\"log\":\"/dev/null\",\"red_valid\":true,\"red_reason\":\"fails on a test failure (exit 1)\"}]"; OUT=$(record $GD L-2)
+checkeq "the runner check fails on the new test and AC-1 passes: a valid red" 'true attesting []' "$(print -r -- "$OUT" | jq -r '"\(.red_ok) \(.lane_status) \(.failing|tojson)"')"
+checkeq "…the passing check is recorded as exempt" 'AC-1:true,null:false' "$(TJ $T/gd '.lanes[1].red.checks|map("\(.ac):\(.exempt // false)")|join(",")')"
+AT=$(rt assign_lane_attest "{\"run_id\":\"$GD\",\"lane_id\":\"L-2\"}")
+checknot "…and is not shown to the red reviewer as an observed failure" 'AC-1: `sh tests/test_add.sh` -> exit 0' "$(cat "$(print -r -- "$AT" | jq -r .prompt_file)")"
+rt reset_lane "{\"run_id\":\"$GD\",\"lane_id\":\"L-2\"}" >/dev/null
+rt close_impl_run "{\"run_id\":\"$GD\",\"outcome\":\"aborted\"}" >/dev/null
+# a lane that proves every pin still needs every check to fail
+GE=$(redrun ge); BASE=$(git -C $T/ge rev-parse HEAD)
+route $GE T-1 >/dev/null; A=$(assign $GE T-1)
+redres $(od "$A") 1 e1 '.checks[0] |= (.exit=0 | .red_valid=false | .red_reason="it passes (exit 0)")'; OUT=$(record $GE L-1)
+checkeq "a full red phase: a passing check is still refused" 'false ["check-passes"]' "$(print -r -- "$OUT" | jq -r '"\(.red_ok) \(.failing|map(.rule)|tojson)"')"
+rt reset_lane "{\"run_id\":\"$GE\",\"lane_id\":\"L-1\"}" >/dev/null
+rt close_impl_run "{\"run_id\":\"$GE\",\"outcome\":\"aborted\"}" >/dev/null
+
+print "== a merge-conflict task runs no red phase, so it takes no pin without reviewed red tests on the base =="
+cftask() { jq '.task_seq=6 | .tasks += [{id:"T-6",title:"Resolve the merge conflict of T-2",plan_step:null,step_text:"Merge the branch and resolve the conflict.",depends_on:[],ac_refs:[],local_checks:[],attest_only:true,status:"pending",source:"merge-conflict",conflict_branch:"spec-ralph/x/T-2-l9",history:[]}]' $1/.spec-ralph/tracker.json > $1.tmp && mv $1.tmp $1/.spec-ralph/tracker.json; }
+GF=$(redrun gf); BASE=$(git -C $T/gf rev-parse HEAD); cftask $T/gf
+OUT=$(rt resolve_task "{\"run_id\":\"$GF\",\"task_id\":\"T-1\",\"resolution\":\"superseded_by\",\"by_task\":\"T-6\",\"reason\":\"fold it into the repair\"}")
+check "handing unproven pins to a conflict repair is refused" 'T-1 holds pins P-1.1, P-1.2 with no reviewed red tests on the base, and T-6 resolves a merge conflict' "$OUT"
+checkeq "…and nothing moved" '["P-1.1","P-1.2"] pending' "$(TJ $T/gf '.tasks[0]|"\(.pins|map(.id)|tojson) \(.status)"')"
+# a tracker that already holds such a hand-over (written before the refusal): the lane is refused, not started green
+jq '(.tasks[]|select(.id=="T-6")) |= (.pins=[{id:"P-2.1",ac:"AC-2",text:"mul(2, 3) returns 6"}] | .pin_from={"P-2.1":"T-2"})' $T/gf/.spec-ralph/tracker.json > $T/gf.tmp && mv $T/gf.tmp $T/gf/.spec-ralph/tracker.json
+route $GF T-6 >/dev/null
+OUT=$(assign $GF T-6)
+check "a conflict lane whose task holds an unproven pin is not started" 'T-6 resolves a merge conflict, and a conflict lane runs no red phase, but its pins P-2.1 have no reviewed red tests on the wave base' "$OUT"
+checkeq "…no lane was created" '0' "$(TJ $T/gf '.lanes|length')"
+rt close_impl_run "{\"run_id\":\"$GF\",\"outcome\":\"aborted\"}" >/dev/null
+
 #### END OF SECTIONS
 #### FOOTER
 check "stderr clean" "0" "$(grep -vc '^$' $T/stderr.log 2>/dev/null || echo 0)"

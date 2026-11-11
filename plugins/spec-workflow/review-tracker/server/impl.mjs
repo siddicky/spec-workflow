@@ -1258,6 +1258,17 @@ export function registerImplTools(tools, H) {
       const fresh = uniq(group.flatMap((g) => taskPins(s, g).map((p) => p.id))).filter((id) => !have.includes(id));
       const live = fresh.length ? s.lanes.find((l) => l.task_id === by.id && LANE_ACTIVE.has(l.status)) : null;
       if (live) throw new ToolError(`${task.id} holds pins ${fresh.join(", ")} that ${by.id} would take over, but ${by.id} has a lane in flight (${live.id}, ${live.status}) and its red phase cannot cover them — reset_lane ${live.id} first, then resolve_task again`);
+      // a task that repairs a merge conflict runs no red phase (its lane starts inside a half-done merge), so it
+      // can take a pin only when that pin's reviewed red tests are already on the base
+      if (fresh.length && by.conflict_branch && by.status !== "done") {
+        const w = curWave(s);
+        const unproven = fresh.filter((id) => !group.some((g) => {
+          const pin = taskPins(s, g).find((x) => x.id === id);
+          return pin && redEvidence(s, g, w, [pin]).get(id)?.landed;
+        }));
+        if (unproven.length)
+          throw new ToolError(`${task.id} holds pins ${unproven.join(", ")} with no reviewed red tests on the base, and ${by.id} resolves a merge conflict (${by.conflict_branch}): its lane runs no red phase, so the pins would never be proven red — name a task that is not a conflict repair, or finish ${by.id} first`);
+      }
     }
     const closing = new Set(group.map((g) => g.id));
     // dependents: re-pointed at `by`, or released
@@ -1711,7 +1722,7 @@ export function registerImplTools(tools, H) {
 
   tools.create_impl_run = {
     description:
-      "Start (or resume) a spec-ralph implementation run from an APPROVED /spec-ralplan plan. Makes no model call (the plan's checks are linted by code only). Refuses — creating nothing — when the plan status is not 'APPROVED by user', tracked files in the repo are dirty, an AC has no runnable check, or a closed run left worktrees behind. Parses top-level Steps into tasks (local checks = ACs delivered by one step; others are merge checks). red_first (default false, EXPERIMENTAL: known gaps, being finished in 0.6) opts the run in to the red-first phase described below; off, the sections below are parsed and linted but no lane starts red. Optional plan sections: '## Pins' (bullets `P-<AC number>.<n> <one observable behaviour>`, or `AC-n: no test: refactor|absence|docs — reason`): the pins of an AC that one step delivers go to that step's task, which then starts with a red phase (tests first, reviewed, then frozen); the pins of an AC several steps deliver stay on the AC for the wave gate; lint warnings for an AC whose check runs tests and has neither, a pin naming no AC, a duplicate id; a plan without the section builds as before with one warning ('no pins: tasks run without a red phase'). '## Test runner': one backticked command containing {files} (e.g. `npx vitest run {files}`). '## Test paths', '## Protected paths': backticked globs. Snapshots remote refs, creates the integration branch spec-ralph/<slug>-<run8>/integration. An open run for the same repo+plan+sha256 returns resumed:true; a different plan hash is refused. State lives in <repo>/.spec-ralph/ (tracker.json, report.md, worktrees/); the run's lane, wave and gate output lives in <repo>/.spec-ralph/<run8>/ (output_dir), so runs on one repo never share it. WORKSPACE RUNS (several repos): pass workspace (the root holding .spec-workspace.json) instead of repo, for a plan with '## Repos' (the aliases of the repos it changes; each step has 'Repo: <alias>', a check or glob that runs elsewhere than its step's repo carries an [alias] tag). Each repo gets its own integration branch spec-ralph/<slug>-<run8>/integration, clean check, leftover-worktree check and remote-ref snapshot; every stored check command starts SR_REPO=<alias> (the repo it runs in). State lives in <workspace>/.spec-ralph/runs/<run8>/ and the run is indexed in <workspace>/.spec-ralph/state.json, which also records the repos it holds: a second open run that declares any of them is refused (disjoint plans run side by side), and so is a repo with an open single-repo run. Refused for a workspace run: red_first, light, nested repos, an alias the workspace does not have.",
+      "Start (or resume) a spec-ralph implementation run from an APPROVED /spec-ralplan plan. Makes no model call (the plan's checks are linted by code only). Refuses — creating nothing — when the plan status is not 'APPROVED by user', tracked files in the repo are dirty, an AC has no runnable check, or a closed run left worktrees behind. Parses top-level Steps into tasks (local checks = ACs delivered by one step; others are merge checks). red_first (default false, EXPERIMENTAL) opts the run in to the red-first phase described below; off, the sections below are parsed and linted but no lane starts red. Optional plan sections: '## Pins' (bullets `P-<AC number>.<n> <one observable behaviour>`, or `AC-n: no test: refactor|absence|docs — reason`): the pins of an AC that one step delivers go to that step's task, which then starts with a red phase (tests first, reviewed, then frozen); the pins of an AC several steps deliver stay on the AC for the wave gate; lint warnings for an AC whose check runs tests and has neither, a pin naming no AC, a duplicate id; a plan without the section builds as before with one warning ('no pins: tasks run without a red phase'). '## Test runner': one backticked command containing {files} (e.g. `npx vitest run {files}`). '## Test paths', '## Protected paths': backticked globs. Snapshots remote refs, creates the integration branch spec-ralph/<slug>-<run8>/integration. An open run for the same repo+plan+sha256 returns resumed:true; a different plan hash is refused. State lives in <repo>/.spec-ralph/ (tracker.json, report.md, worktrees/); the run's lane, wave and gate output lives in <repo>/.spec-ralph/<run8>/ (output_dir), so runs on one repo never share it. WORKSPACE RUNS (several repos): pass workspace (the root holding .spec-workspace.json) instead of repo, for a plan with '## Repos' (the aliases of the repos it changes; each step has 'Repo: <alias>', a check or glob that runs elsewhere than its step's repo carries an [alias] tag). Each repo gets its own integration branch spec-ralph/<slug>-<run8>/integration, clean check, leftover-worktree check and remote-ref snapshot; every stored check command starts SR_REPO=<alias> (the repo it runs in). State lives in <workspace>/.spec-ralph/runs/<run8>/ and the run is indexed in <workspace>/.spec-ralph/state.json, which also records the repos it holds: a second open run that declares any of them is refused (disjoint plans run side by side), and so is a repo with an open single-repo run. Refused for a workspace run: red_first, light, nested repos, an alias the workspace does not have.",
     schema: {
       type: "object",
       required: ["plan_path", "path_env"],
@@ -1723,7 +1734,7 @@ export function registerImplTools(tools, H) {
         path_env: { type: "string", description: "the user's login PATH (zsh -lc 'printf %s \"$PATH\"'): check resolution and every runner use it" },
         wave_cap: { type: "integer", minimum: 1, maximum: 50, description: "default 8" },
         lane_iter_cap: { type: "integer", minimum: 1, maximum: 20, description: "green (implementation) iterations per lane, default 5; red iterations do not count against it" },
-        red_first: { type: "boolean", description: "EXPERIMENTAL, default false (known gaps, being finished in 0.6): opt in to the red-first phase. Off: the plan's '## Pins' and '## Test runner' are parsed, linted and previewed, but no lane starts red, no red review is assigned, no red test is frozen, and a gate-finding task builds as it did before the red phase existed. Stored on the run; runs written before default to false" },
+        red_first: { type: "boolean", description: "EXPERIMENTAL, default false: opt in to the red-first phase. Off: the plan's '## Pins' and '## Test runner' are parsed, linted and previewed, but no lane starts red, no red review is assigned, no red test is frozen, and a gate-finding task builds as it did before the red phase existed. Stored on the run; runs written before default to false" },
         red_iter_cap: { type: "integer", minimum: 1, maximum: 20, description: "red (tests-first) iterations per lane of a task with pins, default 2; counted separately from lane_iter_cap" },
         max_lanes: { type: "integer", minimum: 1, maximum: 8, description: "concurrent lanes per wave, default 3" },
         light_gate_max_lines: {
@@ -2506,17 +2517,38 @@ export function registerImplTools(tools, H) {
   // be proven red first. Evidence for a pin is a red record that lists it, on a lane of this task or of the task the
   // pin came from (a hand-over, a finding taken over), whose tests the new lane starts from: its own branch when the
   // new lane continues it, else the wave base (the lane merged, or its red commit is an ancestor of the base).
-  // Nothing recorded, or nothing that can be checked, is not evidence.
+  // Nothing recorded, or nothing that can be checked, is not evidence. Neither is a red record whose review did not
+  // finish (redReviewed): a lane reset while it waited for its red review, or for the red iteration a WEAK review
+  // asked for, proved nothing yet. Each entry says where the evidence sits: onBranch (the branch the task would
+  // continue) and landed (the wave base), so the caller counts only what the new lane's starting point holds.
+  const redReviewed = (l) => Boolean(l.red?.sha) && lanePhase(l) === "green" && (l.red.review === "OK" || l.red.review === "WEAK");
   const redEvidence = (s, task, wave, pins) => {
     const out = new Map();
     for (const p of pins) {
       const owners = [task.id, task.pin_from?.[p.id], task.inherited_findings?.[p.id]].filter(Boolean);
-      const lanes = s.lanes.filter((l) => owners.includes(l.task_id) && l.red?.sha && (l.red.pins ?? []).some((x) => x.id === p.id));
+      const lanes = s.lanes.filter((l) => owners.includes(l.task_id) && redReviewed(l) && (l.red.pins ?? []).some((x) => x.id === p.id));
       const onBranch = lanes.filter((l) => task.last_branch && l.branch === task.last_branch).pop();
-      const landed = lanes.filter((l) => l.merged === true || git(repoPath(s, laneRepo(s, l)), ["merge-base", "--is-ancestor", l.red.sha, waveBase(s, wave, laneRepo(s, l))], { allowFail: true }) !== null).pop();
-      if (onBranch || landed) out.set(p.id, { lane: onBranch ?? landed, onBranch: Boolean(onBranch) });
+      const landed = lanes
+        .filter((l) => {
+          if (l.merged === true) return true;
+          const wb = waveBase(s, wave, laneRepo(s, l));
+          return Boolean(wb) && git(repoPath(s, laneRepo(s, l)), ["merge-base", "--is-ancestor", l.red.sha, wb], { allowFail: true }) !== null;
+        })
+        .pop();
+      if (onBranch || landed) out.set(p.id, { lane: onBranch ?? landed, onBranch: Boolean(onBranch), landed: Boolean(landed) });
     }
     return out;
+  };
+  // The checks a red iteration must see fail. A lane that runs the red phase for all of its task's pins: every
+  // check. A lane that runs it for the pins the task acquired later (lane.red_pins): the checks that prove those
+  // pins, which are the test runner over its red test files and the check of an AC (or finding) one of those pins
+  // belongs to. The task's other acceptance checks are already satisfied on the base and stay for the green
+  // iterations; asking them to fail returned such a task without end.
+  const redProves = (s, task, lane) => {
+    if (!Array.isArray(lane?.red_pins)) return () => true;
+    const pins = lanePins(s, task, lane);
+    const keys = new Set([...pins.map((p) => p.ac).filter(Boolean), ...pins.map((p) => p.id)]);
+    return (c) => c.red_runner === true || (c.ac != null && keys.has(c.ac));
   };
   // The checks a lane runs: the task's, plus the runner check its red phase produced (the test runner over the red
   // test files). That check lives on the lane's red record until the task is attested FIXED, when it becomes a
@@ -2582,10 +2614,24 @@ export function registerImplTools(tools, H) {
     out.push("## Plan step");
     out.push(task.step_text || task.title);
     out.push("");
+    const proves = redProves(s, task, lane);
+    const must = checks.filter(proves);
+    const kept = checks.filter((c) => !proves(c));
     out.push("## Checks (the harness runs these after you finish; each must fail on a failing test)");
-    for (const c of checks) out.push(`- ${c.ac ?? "check"}: \`${c.cmd}\``);
+    for (const c of must) out.push(`- ${c.ac ?? "check"}: \`${c.cmd}\``);
     if (runnerFor(s, task)) out.push(`- \`${runnerFor(s, task)}\`, with {files} replaced by the test files you add or change: it must run your new tests and they must fail. From then on it is this task's acceptance check, and after the fix a regression check on every later merge.`);
     out.push("Run them yourself before you stop and read the output: each must fail on your new tests, for the reason its pin describes.");
+    if (kept.length) {
+      out.push("");
+      out.push("## Checks that already pass (not part of this red phase)");
+      out.push("These belong to pins proven earlier, whose tests and code are on the base. They need not fail now; do not change their tests.");
+      for (const c of kept) out.push(`- ${c.ac ?? "check"}: \`${c.cmd}\``);
+    }
+    if (lane.red_resumed) {
+      out.push("");
+      out.push(`## Tests already in this worktree (from lane ${lane.red_resumed.lane})`);
+      out.push(`An earlier lane of this task wrote red tests (commit ${lane.red_resumed.sha}${lane.red_resumed.test_files.length ? `: ${lane.red_resumed.test_files.map((f) => `\`${f}\``).join(", ")}` : ""}) and was stopped before their review finished. You start from that commit. Keep those tests, add a test for every pin above that has none, and rewrite a test only where a review below asks for it. The harness judges the whole set by the rules above.`);
+    }
     if (lastResult && (lane.red_problems ?? []).length) {
       out.push("");
       out.push(`## Previous red attempt (run ${lastResult.iter}) was refused`);
@@ -2730,7 +2776,7 @@ export function registerImplTools(tools, H) {
 
   tools.assign_lane_iteration = {
     description:
-      "Assign the next execute->check iteration of a picked task. A pending/returned task with no active lane gets a NEW lane (iterations 0, branch spec-ralph/<slug>-<run8>/<task>-l<n>, starting from the task's last_branch when it has one). Only on a run created with red_first: true (experimental, off by default: otherwise every lane is green and the rest of this paragraph about red does not apply), a task with pins (plan section '## Pins') starts its fresh lane with a red phase (result: phase 'red', red_iteration, red_iter_cap): the prompt asks for the tests of the pins and nothing else, and the command runs lane-iter with --phase red. Red iterations are counted in red_iterations against red_iter_cap (default 2) and never against lane_iter_cap; `iteration` is the lane's run number (red and green runs share one sequence of iter-<n> directories). With a plan '## Test runner', every task that owns gate findings (a gate-finding task, a bundle, a plan task that took a finding over) starts red too, and its finding id(s) are pins next to any plan pins it holds and the command gets --test-runner; lane-iter runs that command over the test files the lane adds or changes as the lane's check. One rule decides red or green: every pin of the task with no recorded red evidence must be proven red first, so the lane starts red, from the wave base (any earlier branch is not continued), for exactly those pins (result red_pins when fewer than all); evidence for a pin is a red record listing it on a lane of this task or of the task it came from by hand-over, on the branch the lane continues or already on the wave base (merged, or an ancestor of it). A lane is green (no red phase) when the task has no pins, when it resolves a merge conflict, or when every pin has such evidence (it then inherits the red record of the branch it continues, or the result says red_skipped: red tests already on the base). Refuses while an iteration is in flight, while the lane awaits its red review or attestation, or when a green lane is at lane_iter_cap. A merge-conflict task's lane starts from the integration head and merges the conflicting branch --no-commit. Writes the prompt/checks files and returns the lane-iter command to launch as a background Bash task.",
+      "Assign the next execute->check iteration of a picked task. A pending/returned task with no active lane gets a NEW lane (iterations 0, branch spec-ralph/<slug>-<run8>/<task>-l<n>, starting from the task's last_branch when it has one). Only on a run created with red_first: true (experimental, off by default: otherwise every lane is green and the rest of this paragraph about red does not apply), a task with pins (plan section '## Pins') starts its fresh lane with a red phase (result: phase 'red', red_iteration, red_iter_cap): the prompt asks for the tests of the pins and nothing else, and the command runs lane-iter with --phase red. Red iterations are counted in red_iterations against red_iter_cap (default 2) and never against lane_iter_cap; `iteration` is the lane's run number (red and green runs share one sequence of iter-<n> directories). With a plan '## Test runner', every task that owns gate findings (a gate-finding task, a bundle, a plan task that took a finding over) starts red too, and its finding id(s) are pins next to any plan pins it holds and the command gets --test-runner; lane-iter runs that command over the test files the lane adds or changes as the lane's check. One rule decides red or green: a pin of the task with no red evidence makes the lane red. Evidence for a pin is a red record listing it whose red review finished (OK, or WEAK past red_iter_cap; a record still waiting for its review, or for the red iteration a WEAK review asked for, is none), on a lane of this task or of the task the pin came from by hand-over, on the branch the lane continues or already on the wave base (merged, or an ancestor of it). A red lane does not continue the task's branch, so it runs the red phase for every pin whose reviewed tests are not on the wave base (result red_pins when fewer than all; only the checks that prove those pins must then fail red: the test runner over the lane's test files and the check of an AC or finding such a pin belongs to, while the task's other, already satisfied checks stay for the green iterations). It starts from the wave base, or, when the task's last lane was reset in this wave before its red review finished, from that lane's red commit (result red_resumed: the tests are kept, the red phase runs again and is reviewed). A lane is green (no red phase) when the task has no pins or when every pin has evidence (it then inherits the red record of the branch it continues, or the result says red_skipped: red tests already on the base). A merge-conflict lane runs no red phase: it is refused while its task holds a pin without reviewed red tests on the wave base. Refuses while an iteration is in flight, while the lane awaits its red review or attestation, or when a green lane is at lane_iter_cap. A merge-conflict task's lane starts from the integration head and merges the conflicting branch --no-commit. Writes the prompt/checks files and returns the lane-iter command to launch as a background Bash task.",
     schema: { type: "object", required: ["run_id", "task_id"], properties: { run_id: { type: "string" }, task_id: { type: "string" } } },
     run(params) {
       const s = loadImpl(params.run_id);
@@ -2756,25 +2802,39 @@ export function registerImplTools(tools, H) {
         const wb = waveBase(s, wave, tr);
         const n = ++s.lane_seq;
         const useConflict = task.conflict_branch && !task.last_branch;
-        // Red or green: one decision (redEvidence). A conflict-resolution lane runs no red phase. Otherwise the lane
-        // starts red, from the wave base, for every pin of the task without red evidence; with evidence for all of
-        // them it is green, inheriting the red record when it continues the branch that holds it.
+        // Red or green: one decision (redEvidence, which counts reviewed red records only). A conflict-resolution
+        // lane runs no red phase, so every pin it holds must have its red tests on the wave base already. Otherwise
+        // a pin without evidence makes the lane red. A red lane does not continue the task's branch, so it runs the
+        // red phase for every pin whose tests are not on the wave base (evidence on the dropped branch goes with the
+        // branch). Its starting point is the wave base, or, when the task's last lane was reset in this wave before
+        // its red review finished, that lane's red commit: the tests are kept and the red phase is resumed. With
+        // evidence for every pin the lane is green, inheriting the red record when it continues the branch that
+        // holds it.
         const pins = taskPins(s, task);
         let phase = null;
         let red = null;
         let redSkipped = null;
         let redPins = null;
         let freshRed = false;
+        let resume = null;
         if (pins.length) {
-          if (useConflict) redSkipped = "a conflict-resolution lane runs no red phase";
-          else {
-            const ev = redEvidence(s, task, wave, pins);
+          const ev = redEvidence(s, task, wave, pins);
+          if (useConflict) {
+            const unproven = pins.filter((p) => !ev.get(p.id)?.landed).map((p) => p.id);
+            if (unproven.length)
+              throw new ToolError(`${task.id} resolves a merge conflict, and a conflict lane runs no red phase, but its pins ${unproven.join(", ")} have no reviewed red tests on the wave base — resolve_task ${task.id} superseded_by a task that is not a conflict repair (it takes the pins and the branch), or waive it`);
+            redSkipped = "a conflict-resolution lane runs no red phase; the red tests of its pins are already on the wave base";
+          } else {
             const need = pins.filter((p) => !ev.has(p.id));
             if (need.length) {
               phase = "red";
               freshRed = true;
-              if (need.length < pins.length) redPins = need.map((p) => p.id);
-              if (task.last_branch) note(task, wave.n, `${need.map((p) => p.id).join(", ")} have no recorded red evidence: the new lane starts from the wave base and runs their red phase; ${task.last_branch} is not continued`);
+              const todo = pins.filter((p) => !ev.get(p.id)?.landed);
+              if (todo.length < pins.length) redPins = todo.map((p) => p.id);
+              const prev = task.last_branch ? s.lanes.filter((l) => l.task_id === task.id && l.branch === task.last_branch).pop() : null;
+              if (prev && lanePhase(prev) === "red" && prev.red?.sha && prev.wave === wave.n) resume = prev;
+              if (resume) note(task, wave.n, `lane ${resume.id} was reset before its red review finished: the new lane starts from its red commit ${String(resume.red.sha).slice(0, 10)} and resumes the red phase for ${todo.map((p) => p.id).join(", ")}`);
+              else if (task.last_branch) note(task, wave.n, `${need.map((p) => p.id).join(", ")} have no reviewed red evidence: the new lane starts from the wave base and runs the red phase for ${todo.map((p) => p.id).join(", ")}; ${task.last_branch} is not continued`);
             } else {
               const own = [...ev.values()].find((e) => e.onBranch);
               if (own) red = JSON.parse(JSON.stringify(own.lane.red));
@@ -2789,7 +2849,7 @@ export function registerImplTools(tools, H) {
           worktree: sr(s, "worktrees", `L-${n}`),
           branch: `spec-ralph/${s.slug}-${s.run8}/${task.id}-l${n}`,
           ...(multi(s) ? { repo: tr } : {}),
-          start_from: freshRed ? wb : task.last_branch ?? wb,
+          start_from: resume ? resume.red.sha : freshRed ? wb : task.last_branch ?? wb,
           conflict_branch: useConflict ? task.conflict_branch : null,
           port: 41000 + n * 10,
           qa_dir: od(s, "lanes", `L-${n}`, "qa"),
@@ -2806,7 +2866,10 @@ export function registerImplTools(tools, H) {
           status: "interrupted", // placeholder, set to running below
           history: [],
           // absent on a lane of a task without pins, which is written as it always was
+          // (a resumed red phase counts its red iterations from 0, as every new lane counts its own)
           ...(phase === "red" ? { phase: "red", red_iterations: 0 } : {}),
+          ...(resume ? { red_resumed: { lane: resume.id, sha: resume.red.sha, test_files: resume.red.test_files ?? [], review: resume.red.review ?? null } } : {}),
+          ...(resume?.red_feedback ? { red_feedback: JSON.parse(JSON.stringify(resume.red_feedback)) } : {}),
           ...(phase === "red" && redPins ? { red_pins: redPins } : {}),
           ...(red ? { phase: "green", red } : {}),
           ...(redSkipped ? { red_skipped: redSkipped } : {}),
@@ -2883,7 +2946,7 @@ export function registerImplTools(tools, H) {
         lane_id: lane.id,
         task_id: task.id,
         iteration: k,
-        ...(phase === "red" ? { phase, red_iteration: redIters(lane) + 1, red_iter_cap: redCap(s) } : lane.phase || lane.red_skipped ? { phase, ...(lane.red_skipped ? { red_skipped: lane.red_skipped } : {}) } : {}),
+        ...(phase === "red" ? { phase, red_iteration: redIters(lane) + 1, red_iter_cap: redCap(s), ...(lane.red_pins ? { red_pins: lane.red_pins } : {}), ...(lane.red_resumed ? { red_resumed: lane.red_resumed.lane } : {}) } : lane.phase || lane.red_skipped ? { phase, ...(lane.red_skipped ? { red_skipped: lane.red_skipped } : {}) } : {}),
         branch: lane.branch,
         worktree: lane.worktree,
         start_from: lane.start_from,
@@ -2955,13 +3018,21 @@ export function registerImplTools(tools, H) {
     const missing = pins.filter((p) => !(Array.isArray(found[p.id]) ? found[p.id] : []).some((f) => tests.includes(f))).map((p) => p.id);
     if (changed.length && missing.length)
       out.push({ rule: "pin-missing", pins: missing, reason: `no test file this lane added or changed contains the pin id ${missing.join(", ")}`, fix: "write one test per pin and put the pin id in the test's title" });
+    // the checks that must fail: all of them, or for a lane that proves later-acquired pins only theirs (redProves)
+    const proving = r.checks.filter(redProves(s, task, lane));
     if (!r.checks.length)
       out.push({
         rule: "no-check",
         reason: runnerFor(s, task) ? `no check ran: the test runner \`${runnerFor(s, task)}\` runs over the test files the lane adds or changes, and there was none` : "no check ran, so nothing showed the tests failing",
         fix: "add or change at least one test file: the checks run over the tests",
       });
-    for (const c of r.checks) {
+    else if (!proving.length)
+      out.push({
+        rule: "no-check",
+        reason: `no check that proves ${pins.map((p) => p.id).join(", ")} ran: the checks that ran belong to pins proven earlier`,
+        fix: runnerFor(s, task) ? "add or change at least one test file: the test runner runs over the tests this lane adds or changes" : "put the tests where the check of the pin's AC runs them",
+      });
+    for (const c of proving) {
       if (c.red_valid === true) continue;
       const passes = c.exit === 0 && !c.timed_out;
       out.push({
@@ -2981,7 +3052,7 @@ export function registerImplTools(tools, H) {
 
   tools.record_lane_iteration = {
     description:
-      "Record a finished iteration from <out_dir>/result.json. A RED iteration (lane phase 'red': a task with pins writes its tests first) is judged by the red rules, all checked by code: the run was a red run, the executor changed something, only test paths changed (the shared test-path matcher plus the plan's '## Test paths'), every pin id is in a test file the lane added or changed (pins_found), at least one check ran and every check is a valid red (red_valid: a non-zero exit on a failing test; a check that passes, times out, exits 126/127 or could not run — no test files found, zero tests collected, missing script, runner not found — is not red), and no check script or protected file changed. Valid -> the red record (sha, test_files, pins_found, checks; for a gate-finding task also runner_check, the test runner over its red test files, which is the lane's check in every green iteration) is stored and the lane is 'attesting' for its red review (assign_lane_attest). Not valid -> result red_ok false with failing[] {rule, reason, fix}; below red_iter_cap the lane is 'checking' and the next red prompt carries the reasons; at red_iter_cap lane and task are 'returned' (no last_branch: routing the task again starts a fresh red phase). A red iteration adds to red_iterations only, never to iterations. A GREEN iteration: failing checks and tamper stops (a check script or protected file changed; after a red phase also a red test with a line removed or rewritten since the red commit: the red tests are frozen, the step text exempts nothing, and the next prompt says to restore the file from the red commit; and a check that exits 0 without having run a test, lane-iter's non_run) fail the iteration. The one way to question a red test is a dispute: the executor ends its final message with `RED-DISPUTE <pin>: <reason>` (lane-iter extracts it). A dispute on a pin not ruled on yet, raised in an iteration that failed or that changed that pin's red test file, sends the lane to 'attesting' for a dispute review whatever the checks say (result disputes [{pin, reason, files, changed}], next names assign_lane_attest), and the changed file is not counted as tamper until the ruling; a dispute on an untouched, passing test is only kept for the final attester; one on a pin already ruled on is ignored (disputes_ignored). Otherwise: test-integrity flags never do: Jev judges only whether an edit to an existing test (or to a red test, against its red commit) weakened an assertion or switched a test off, and the flags are annotations the attester must answer. A check script or protected file is exempt from the tamper stop only when the step text names it literally. Every check passed -> lane 'attesting' (even at the cap), except an empty diff: the iteration committed nothing and the lane's whole diff against the wave base is empty, so there is nothing to attest -> lane and task 'returned' with the reason (the step may already be on base: resolve_task on_base if so, or re-plan); a conflict-resolution lane is exempt. An empty diff with a FAILING check is not that case: the lane iterates again and its next prompt says the last iteration changed nothing; two empty-diff iterations in a row return the task to routing ('the executor produced no change twice'). A check generated from a baselined Verification command (delta_of) counts as passed when it fails with no failure line beyond the baseline's. Otherwise below lane_iter_cap -> 'checking' (assign the next iteration), at the cap -> lane 'returned' and its task back to routing. Refuses a stale result (iteration mismatch) or a missing one.",
+      "Record a finished iteration from <out_dir>/result.json. A RED iteration (lane phase 'red': a task with pins writes its tests first) is judged by the red rules, all checked by code: the run was a red run, the executor changed something, only test paths changed (the shared test-path matcher plus the plan's '## Test paths'), every pin id is in a test file the lane added or changed (pins_found), at least one check ran and every check is a valid red (for a lane with red_pins: every check that proves those pins, and at least one of them ran; red_valid: a non-zero exit on a failing test; a check that passes, times out, exits 126/127 or could not run — no test files found, zero tests collected, missing script, runner not found — is not red), and no check script or protected file changed. Valid -> the red record (sha, test_files, pins_found, checks; for a gate-finding task also runner_check, the test runner over its red test files, which is the lane's check in every green iteration) is stored and the lane is 'attesting' for its red review (assign_lane_attest). Not valid -> result red_ok false with failing[] {rule, reason, fix}; below red_iter_cap the lane is 'checking' and the next red prompt carries the reasons; at red_iter_cap lane and task are 'returned' (no last_branch: routing the task again starts a fresh red phase). A red iteration adds to red_iterations only, never to iterations. A GREEN iteration: failing checks and tamper stops (a check script or protected file changed; after a red phase also a red test with a line removed or rewritten since the red commit: the red tests are frozen, the step text exempts nothing, and the next prompt says to restore the file from the red commit; and a check that exits 0 without having run a test, lane-iter's non_run) fail the iteration. The one way to question a red test is a dispute: the executor ends its final message with `RED-DISPUTE <pin>: <reason>` (lane-iter extracts it). A dispute on a pin not ruled on yet, raised in an iteration that failed or that changed that pin's red test file, sends the lane to 'attesting' for a dispute review whatever the checks say (result disputes [{pin, reason, files, changed}], next names assign_lane_attest), and the changed file is not counted as tamper until the ruling; a dispute on an untouched, passing test is only kept for the final attester; one on a pin already ruled on is ignored (disputes_ignored). Otherwise: test-integrity flags never do: Jev judges only whether an edit to an existing test (or to a red test, against its red commit) weakened an assertion or switched a test off, and the flags are annotations the attester must answer. A check script or protected file is exempt from the tamper stop only when the step text names it literally. Every check passed -> lane 'attesting' (even at the cap), except an empty diff: the iteration committed nothing and the lane's whole diff against the wave base is empty, so there is nothing to attest -> lane and task 'returned' with the reason (the step may already be on base: resolve_task on_base if so, or re-plan); a conflict-resolution lane is exempt. An empty diff with a FAILING check is not that case: the lane iterates again and its next prompt says the last iteration changed nothing; two empty-diff iterations in a row return the task to routing ('the executor produced no change twice'). A check generated from a baselined Verification command (delta_of) counts as passed when it fails with no failure line beyond the baseline's. Otherwise below lane_iter_cap -> 'checking' (assign the next iteration), at the cap -> lane 'returned' and its task back to routing. Refuses a stale result (iteration mismatch) or a missing one.",
     schema: {
       type: "object",
       required: ["run_id", "lane_id"],
@@ -3084,7 +3155,9 @@ export function registerImplTools(tools, H) {
             test_files: tests,
             pins: pins.map((p) => ({ id: p.id, ...(p.ac ? { ac: p.ac } : {}), text: p.text })),
             pins_found: Object.fromEntries(pins.map((p) => [p.id, r.pins_found[p.id].filter((f) => tests.includes(f))])),
-            checks: r.checks.map((c) => ({ ac: c.ac ?? null, cmd: c.cmd, exit: c.exit, red_reason: c.red_reason ?? null, log: c.log ?? null })),
+            // exempt: a check of pins proven earlier, not required to fail in this red phase (redProves)
+            checks: r.checks.map((c) => ({ ac: c.ac ?? null, cmd: c.cmd, exit: c.exit, red_reason: c.red_reason ?? null, log: c.log ?? null, ...(redProves(s, task, lane)(c) ? {} : { exempt: true }) })),
+            ...(lane.red_resumed ? { resumed_from: lane.red_resumed.lane } : {}),
             review: null,
             weak_pins: [],
             recorded_at: H.nowIso(),
@@ -3248,7 +3321,8 @@ export function registerImplTools(tools, H) {
         const files = red.pins_found?.[p.id] ?? [];
         out.push(`  - Pin ${p.id} (${p.text}): ${files.length ? `test found in ${files.map((x) => `\`${x}\``).join(", ")}` : "MISSING: no red test carries its id"}`);
       }
-      for (const c of red.checks ?? []) out.push(`  - On the red commit ${c.ac ?? "check"} \`${c.cmd}\` exited ${c.exit}: ${c.red_reason ?? "recorded as a valid red"}`);
+      for (const c of red.checks ?? [])
+        out.push(c.exempt ? `  - On the red commit ${c.ac ?? "check"} \`${c.cmd}\` exited ${c.exit}: not required to fail (it belongs to pins proven before this red phase)` : `  - On the red commit ${c.ac ?? "check"} \`${c.cmd}\` exited ${c.exit}: ${c.red_reason ?? "recorded as a valid red"}`);
       out.push(`  - Red review: ${red.review ?? "not recorded"}${red.reviewed_by ? ` (${red.reviewed_by})` : ""}${(red.weak_pins ?? []).length ? `; found WEAK and left as they were: ${red.weak_pins.map((w) => `${w.pin} (${w.reason ?? "no reason given"})`).join("; ")}` : ""}`);
       const changed = lane.facts?.red_tests_changed;
       if (!Array.isArray(changed)) out.push("  - Red tests changed since the red commit: not measured on this head");
@@ -3312,8 +3386,8 @@ export function registerImplTools(tools, H) {
       `Files: ${files.map((f) => `\`${f}\``).join(", ")}. Read them in full. Their diff: \`git diff ${rb}..${red.sha} -- ${files.join(" ")}\``,
       ...(diff ? ["```diff", diff.length > RED_DIFF_CLIP ? `${diff.slice(0, RED_DIFF_CLIP)}\n[... clipped: run the command above for the rest]` : diff, "```"] : []),
       "",
-      `## Observed failures (the harness ran every check on ${String(red.sha).slice(0, 10)}; each failed, none passed, none failed to run)`,
-      ...(red.checks ?? []).flatMap((c) => [`- ${c.ac ?? "check"}: \`${c.cmd}\` -> exit ${c.exit}${c.red_reason ? ` (${c.red_reason})` : ""}`, ...(c.log && logTail(c.log) !== "(log unavailable)" && logTail(c.log).trim() ? ["```", tail(logTail(c.log), 30, 2500), "```"] : [])]),
+      `## Observed failures (the harness ran every check of these pins on ${String(red.sha).slice(0, 10)}; each failed, none passed, none failed to run)`,
+      ...(red.checks ?? []).filter((c) => !c.exempt).flatMap((c) => [`- ${c.ac ?? "check"}: \`${c.cmd}\` -> exit ${c.exit}${c.red_reason ? ` (${c.red_reason})` : ""}`, ...(c.log && logTail(c.log) !== "(log unavailable)" && logTail(c.log).trim() ? ["```", tail(logTail(c.log), 30, 2500), "```"] : [])]),
       "",
       "## What makes a red test WEAK",
       "- vacuous: it passes whatever the code does (it asserts nothing, or only that something is defined, truthy or was called);",
@@ -4766,7 +4840,7 @@ export function registerImplTools(tools, H) {
   const RESOLUTIONS = ["landed_by", "superseded_by", "on_base", "waived"];
   tools.resolve_task = {
     description:
-      "Close a task without running (or finishing) a lane, handing everything it holds over in the same call: resolution landed_by (by_task, which must be done, delivered it), superseded_by (by_task, open or done, replaces it), on_base (the step was already on the base, e.g. after an 'empty diff' return) or waived (dropped on purpose). The task becomes 'skipped' and keeps only a record: resolution {kind, by_task, reason, at, seq, handed, held_by}. landed_by / superseded_by: by_task takes over the task's acceptance checks (they are its own from now on: its lane runs them, and every merge once it is done; one command is one check, and when by_task already holds the same command as a baseline-delta check the ordinary exit-zero check replaces it), its pins (by_task's lane then starts with a red phase for them; refused while by_task has a lane in flight and would take pins it did not start with), its gate findings (by_task is their single owner), the ACs whose merge check waited on the task (it stays deferred while by_task is open) and its dependents (they depend on by_task now). by_task must not be closed itself (the refusal names the task that carries its work now). If by_task depended on the task, that dependency is dropped; if it waits on the task through other tasks, the call is refused naming the cycle (close those in favour of by_task first). on_base: the acceptance checks become the run's (every merge runs them and they must pass), each finding is unowned with a claim the next gate must attest, dependents are released. waived: the acceptance checks are dropped (listed in impl_status.waived_checks and the report), each finding is unowned (the gate makes a new task if it is still unresolved), dependents are released. A merge-conflict task also answers for a held-back branch: closing it retires that branch (never merged), and the done task the branch belonged to is closed with it in the same way (closed_with_it), so its checks, findings and dependents go where the repair's went. Every resolution counts as a change no merge has run with yet: `complete` is refused until the next merge (impl_status.unverified). Allowed on pending and returned tasks, and on an active task whose lane is 'interrupted' (that lane is retired as 'returned'). Refuses done/skipped tasks and an active task whose lane is running, between iterations ('checking') or awaiting attestation: reset_lane that lane first (a running lane becomes interrupted; a checking or attesting lane is returned to routing with its task), then resolve_task. Returns handed {to, checks, findings, acs, pins?, dependents, dropped_dependencies?, closed_with_it?, retired_branches?} and still_deferred_merge_checks.",
+      "Close a task without running (or finishing) a lane, handing everything it holds over in the same call: resolution landed_by (by_task, which must be done, delivered it), superseded_by (by_task, open or done, replaces it), on_base (the step was already on the base, e.g. after an 'empty diff' return) or waived (dropped on purpose). The task becomes 'skipped' and keeps only a record: resolution {kind, by_task, reason, at, seq, handed, held_by}. landed_by / superseded_by: by_task takes over the task's acceptance checks (they are its own from now on: its lane runs them, and every merge once it is done; one command is one check, and when by_task already holds the same command as a baseline-delta check the ordinary exit-zero check replaces it), its pins (by_task's lane then starts with a red phase for them; refused while by_task has a lane in flight and would take pins it did not start with), its gate findings (by_task is their single owner), the ACs whose merge check waited on the task (it stays deferred while by_task is open) and its dependents (they depend on by_task now). by_task must not be closed itself (the refusal names the task that carries its work now). If by_task depended on the task, that dependency is dropped; if it waits on the task through other tasks, the call is refused naming the cycle (close those in favour of by_task first). on_base: the acceptance checks become the run's (every merge runs them and they must pass), each finding is unowned with a claim the next gate must attest, dependents are released. waived: the acceptance checks are dropped (listed in impl_status.waived_checks and the report), each finding is unowned (the gate makes a new task if it is still unresolved), dependents are released. A merge-conflict task also answers for a held-back branch: closing it retires that branch (never merged), and the done task the branch belonged to is closed with it in the same way (closed_with_it), so its checks, findings and dependents go where the repair's went. Every resolution counts as a change no merge has run with yet: `complete` is refused until the next merge (impl_status.unverified). Allowed on pending and returned tasks, and on an active task whose lane is 'interrupted' (that lane is retired as 'returned'). Refuses done/skipped tasks and an active task whose lane is running, between iterations ('checking') or awaiting attestation: reset_lane that lane first (a running lane becomes interrupted; a checking or attesting lane is returned to routing with its task), then resolve_task. Returns handed {to, checks, findings, acs, pins?, dependents, dropped_dependencies?, closed_with_it?, retired_branches?} and still_deferred_merge_checks. Also refused: handing pins (red_first runs) to a task that still repairs a merge conflict unless their reviewed red tests are already on the base, since a conflict lane runs no red phase.",
     schema: {
       type: "object",
       required: ["run_id", "task_id", "resolution", "reason"],
