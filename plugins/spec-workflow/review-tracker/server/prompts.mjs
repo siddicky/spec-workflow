@@ -119,7 +119,9 @@ const VENDOR_ADDENDA = {
 
 // planDiffCmd: set for a diff-scoped confirmation cycle; adds the scope section to the ralplan discover skeleton
 // with the command filled in.
-export function reviewSkeleton({ stage = "ralplan", role, lens, lane, planDiffCmd }) {
+// workspace: a gate over a workspace run (several repos): the lane starts in the merged workspace, where each repo's
+// merged worktree sits at its path relative to the workspace, and {{DIFF_CMD}} is one git diff per repo.
+export function reviewSkeleton({ stage = "ralplan", role, lens, lane, planDiffCmd, workspace = false }) {
   const stageLenses = LENSES[stage];
   if (!stageLenses) throw new Error(`unknown skeleton stage "${stage}"`);
   const body = stageLenses[role];
@@ -127,7 +129,17 @@ export function reviewSkeleton({ stage = "ralplan", role, lens, lane, planDiffCm
   const scope = planDiffCmd && stage === "ralplan" && role === "discover" ? ["", ...DIFF_SCOPE.map((l) => l.replace("{{PLAN_DIFF_CMD}}", () => planDiffCmd))] : [];
   const cli = String(lane ?? "").split("-")[0];
   const inputs =
-    stage === "gate"
+    stage === "gate" && workspace
+      ? [
+          "## Inputs (read them yourself; your current directory is the merged workspace: each repo's merged worktree is the directory named in the diff commands)",
+          "- Plan: {{PLAN_PATH}}",
+          "- Merged heads under review (one per repo): {{SNAPSHOT}}",
+          "- This wave's diff, one command per repo: run `{{DIFF_CMD}}`",
+          "- The change spans several repos: check that what one repo now calls, sends or expects matches what the other repo now provides (routes, payloads, types, config, versions). A branch held back by a merge conflict is not in its repo yet; do not report its absence as a defect.",
+          "- Acceptance criteria:",
+          "{{AC_LIST}}",
+        ]
+      : stage === "gate"
       ? [
           "## Inputs (read them yourself; your current directory is the merged worktree)",
           "- Plan: {{PLAN_PATH}}",

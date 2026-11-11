@@ -94,9 +94,10 @@ import * as jev from "./jev.mjs";
 import { registerImplTools } from "./impl.mjs";
 import { reviewSkeleton, skeletonProblems, effortError } from "./prompts.mjs";
 import * as G from "./gate-model.mjs";
+import * as WS from "./workspace.mjs";
 
 const SERVER_NAME = "review-tracker";
-const SERVER_VERSION = "1.10.0";
+const SERVER_VERSION = "1.11.0";
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 // Where the run index (+ its lock/quarantine files) lives. Default: beside this file (legacy install,
 // tests). Packaged as a plugin the install dir is replaced on update, so the launcher points
@@ -1168,6 +1169,11 @@ tools.create_run = {
         },
       },
       base_dir: { type: "string", description: "project dir holding review-run/ (pass explicitly; ~ expanded)" },
+      workspace: {
+        type: "string",
+        description:
+          "workspace root (holds .spec-workspace.json) of a plan that changes several repos: base_dir must lie inside it (<workspace>/.spec-ralph/reviews/<slug>), and the run is listed in <workspace>/.spec-ralph/state.json reviews until close_run",
+      },
       cycle_cap: { type: "integer", minimum: 1, description: "default 3" },
       gate_rule: {
         type: "string",
@@ -1272,6 +1278,15 @@ tools.create_run = {
     const tags = params.tags === undefined ? [] : requireStringArray(params.tags, "tags", { max: 20, itemMax: 60 });
     if (params.ephemeral !== undefined && typeof params.ephemeral !== "boolean") throw new ToolError("ephemeral must be a boolean");
     const baseDir = resolveAgainst(process.cwd(), expandHome(params.base_dir ?? "."));
+    let wsRoot = null;
+    if (params.workspace !== undefined) {
+      wsRoot = resolveAgainst(process.cwd(), expandHome(requireString(params.workspace, "workspace", { max: 4096 })));
+      if (!fs.existsSync(path.join(wsRoot, WS.MARKER))) throw new ToolError(`workspace ${wsRoot} has no ${WS.MARKER}: not a workspace root`);
+      wsRoot = fs.realpathSync(wsRoot);
+      const bd = path.resolve(baseDir);
+      if (!(bd + path.sep).startsWith(wsRoot + path.sep) && !(fs.existsSync(bd) && (fs.realpathSync(bd) + path.sep).startsWith(wsRoot + path.sep)))
+        throw new ToolError(`base_dir ${baseDir} is not inside workspace ${wsRoot} (use ${WS.reviewDir(wsRoot, "<slug>")})`);
+    }
     if (isSessionScratchpad(baseDir) && params.ephemeral !== true)
       throw new ToolError(
         `base_dir ${baseDir} is inside a Claude Code session scratchpad: the run's evidence would vanish with the session. Use the project directory the artifact belongs to (review-run/ is added to .git/info/exclude), or pass ephemeral=true for a throwaway run`,
@@ -1407,6 +1422,7 @@ tools.create_run = {
           .join("+")}`,
       );
       declareCycleTarget(state);
+      if (wsRoot) state.workspace = wsRoot;
       const carriedOpen = carried ? G.defectViews(state).filter(G.defectOpen) : [];
       if (carried) pushEvent(state, `carried ${state.findings.length} finding(s) from ${carried.from} (${carriedOpen.length} open: ${carriedOpen.map((f) => f.id).join(", ") || "-"})`);
       // index entry first, then the state file itself (crash leaves a findable error, not an orphan)
@@ -1430,6 +1446,15 @@ tools.create_run = {
         }
       }
       const warnings = [];
+      if (wsRoot) {
+        try {
+          WS.updateState(wsRoot, (st) => {
+            st.reviews[runId] = { name, base_dir: baseDir, tracker: trackerFile, artifact_path: state.artifact_path ?? null, status: "open", created_at: state.created_at };
+          });
+        } catch (err) {
+          warnings.push(`workspace state.json not updated: ${err.message}`);
+        }
+      }
       if (confirmationScope === "diff" && !stored)
         warnings.push("no snapshot + artifact_path: cycle 2 has no copy of the revision cycle 1 reviews to diff against, so it would re-review the whole plan");
       return {
@@ -3658,6 +3683,15 @@ tools.close_run = {
     };
     pushEvent(state, `run closed (gate ${g.gate}): ${reason}`);
     saveRun(state);
+    if (state.workspace) {
+      try {
+        WS.updateState(state.workspace, (st) => {
+          st.reviews[state.run_id] = { ...(st.reviews[state.run_id] ?? { name: state.name, base_dir: state.base_dir, tracker: state.tracker_file }), status: "closed", gate: g.gate, closed_at: state.closed_at };
+        });
+      } catch (err) {
+        logErr(`review-tracker: close_run ${state.run_id}: workspace state.json not updated: ${err.message}`);
+      }
+    }
     return {
       run_id: state.run_id,
       status: "closed",

@@ -4,7 +4,7 @@ A spec-first pipeline for Claude Code. Each stage writes a file you approve befo
 
 1. `/spec-interview [--threshold PCT] [--resume <spec>] <idea>` runs a Socratic interview gated by a computed ambiguity score. It writes `.claude/specs/<slug>.md` and asks you to approve it.
 2. `/spec-ralplan <spec> [--mode advisory|combo|adversary|light] [--lanes a:role,...] [--cycles N] [--resume RUN_ID]` turns an approved spec into `.claude/specs/<slug>.plan.md`. Other model CLIs ("lanes": codex, muse, grok) review or attack the plan before you approve it. The plan states what the build needs: `Depends on:` and `Files:` per step and `## Pins`, the behaviours each AC's tests must pin.
-3. `/spec-ralph <plan> [--light] [--max-lanes N] [--wave-cap N]` builds an approved plan as a loop of waves. Rules pick each wave's tasks (plan order, `Depends on:` dependencies that have merged, shared `Files:`, the lane cap), every task runs in its own git worktree, and each wave is merged, checked and gate-reviewed. The result is a local branch `spec-ralph/<slug>-<run>/integration` plus `<repo>/.spec-ralph/report.md`. Nothing is pushed and no PR is opened.
+3. `/spec-ralph <plan> [--light] [--max-lanes N] [--wave-cap N] [--workspace <root>]` builds an approved plan as a loop of waves. Rules pick each wave's tasks (plan order, `Depends on:` dependencies that have merged, shared `Files:`, the lane cap), every task runs in its own git worktree, and each wave is merged, checked and gate-reviewed. The result is a local branch `spec-ralph/<slug>-<run>/integration` plus `<repo>/.spec-ralph/report.md`. Nothing is pushed and no PR is opened. A plan with `## Repos` changes several repos of a workspace: one integration branch per repo (see 0.6.0 below).
 4. `/spec-flow [idea | spec | plan | slug] [--light]` drives the stages. It works out where an idea, spec or plan stands, briefs you at each stage boundary (output, open items, next command, cost), carries leftover findings forward, and starts the next stage only after you say go.
 
 `/spec-ralplan` and `/spec-ralph` make paid lane calls, and `/spec-ralph` gives its executors a full shell. They run only when you call them or approve them in `/spec-flow`. There is no `disable-model-invocation` flag, because spec-flow has to be able to invoke them after your go-ahead.
@@ -13,7 +13,7 @@ A spec-first pipeline for Claude Code. Each stage writes a file you approve befo
 
 Passing checks prove only as much as the checks do. Four layers keep the checks honest:
 
-1. **Tests are written first, against the plan (experimental, off by default).** With `create_impl_run red_first: true`, a task whose plan step has pins starts in a red phase (without it every lane is green and `## Pins` / `## Test runner` are only parsed and linted; known gaps, being finished in 0.6): the lane writes failing tests only, one per pin, with expected values taken from the plan or spec. The harness checks in code that only test files changed, every pin id is in a test, and every check fails because a test fails (not a missing runner, no tests found, or a timeout). A reviewer from a different vendor reads the tests before any code exists and answers per pin (`RED P-1.1: OK|WEAK`). Then the implementation iterations run with the red tests frozen: changing or deleting one fails the iteration, adding tests is free, and an executor that believes a red test is wrong can dispute it (`RED-DISPUTE`), which the reviewer rules on. Gate findings follow the same flow when the plan names a `## Test runner`. ACs several steps deliver have their pins checked at the wave gate as required coverage.
+1. **Tests are written first, against the plan (experimental, off by default).** With `create_impl_run red_first: true`, a task whose plan step has pins starts in a red phase (without it every lane is green and `## Pins` / `## Test runner` are only parsed and linted): the lane writes failing tests only, one per pin, with expected values taken from the plan or spec. The harness checks in code that only test files changed, every pin id is in a test, and every check fails because a test fails (not a missing runner, no tests found, or a timeout). A reviewer from a different vendor reads the tests before any code exists and answers per pin (`RED P-1.1: OK|WEAK`). Then the implementation iterations run with the red tests frozen: changing or deleting one fails the iteration, adding tests is free, and an executor that believes a red test is wrong can dispute it (`RED-DISPUTE`), which the reviewer rules on. Gate findings follow the same flow when the plan names a `## Test runner`. ACs several steps deliver have their pins checked at the wave gate as required coverage.
 2. **The harness measures facts in plain code.** These facts cost nothing, are the same for the same commit, and a lane can't argue with them.
    - Each lane's checks run on the wave base before the coder starts, and any that already pass are named to the coder and the attester.
    - Every iteration's diff is scanned for changed test files and for files the checks read. One test-path matcher serves the runner and the server; `## Test paths` extends it.
@@ -60,7 +60,7 @@ claude mcp remove review-tracker -s user
 | `/spec-ralph` lane setup | Whatever the target repo's setup needs on your login PATH, e.g. `uv` for a `uv.lock` repo. An AC check whose program does not resolve makes `create_impl_run` refuse the plan |
 | UI tasks | `npx` (lanes start `@playwright/mcp@0.0.83` for browser QA) |
 
-State: the run index lives in `${XDG_STATE_HOME:-~/.local/state}/review-tracker/`. Review runs keep `review-run/` in the project; build runs keep `.spec-ralph/` in the repo. Both are added to the repo's `.git/info/exclude`.
+State: the run index lives in `${XDG_STATE_HOME:-~/.local/state}/review-tracker/`. Review runs keep `review-run/` in the project; build runs keep `.spec-ralph/` in the repo. Both are added to the repo's `.git/info/exclude`. A workspace keeps everything under `<workspace>/.spec-ralph/` (`state.json`, `runs/<run8>/`, `reviews/<slug>/`), outside every repo.
 
 ## Layout
 
@@ -73,9 +73,39 @@ skills/spec-flow/              + scripts/preview_plan.mjs (build preview via spe
 review-tracker/                server/, bin/ runners, companions/, hooks/no-push, test/
 ```
 
-Tests: `zsh review-tracker/test/run-all.sh` runs every suite. `companions.sh` tests the lane sandbox with a fake grok (the sandbox cases are macOS only). Two checks in `test-impl.sh` need `uv` on the login PATH. `test-jev-integrity.sh` runs offline against a fake Jev. `test-red.sh` covers the red phase (`ONLY=<text>` runs the sections whose header contains it). `test-impl-seq.sh` drives generated build runs by `impl_status.next[0]` alone and checks invariants after every call (`SEQ_INPROC` and `SEQ_REAL` set the number of in-process sequences and real-server seeds); `test-gate-model.sh` does the same for plan-review gates.
+Tests: `zsh review-tracker/test/run-all.sh` runs every suite. `test-workspace.sh` builds a two-repo plan end to end with the real runners. `companions.sh` tests the lane sandbox with a fake grok (the sandbox cases are macOS only). Two checks in `test-impl.sh` need `uv` on the login PATH. `test-jev-integrity.sh` runs offline against a fake Jev. `test-red.sh` covers the red phase (`ONLY=<text>` runs the sections whose header contains it). `test-impl-seq.sh` drives generated build runs by `impl_status.next[0]` alone and checks invariants after every call (`SEQ_INPROC` and `SEQ_REAL` set the number of in-process sequences and real-server seeds); `test-gate-model.sh` does the same for plan-review gates.
 
 Jev calibration for the test-integrity questions: `node review-tracker/server/jev-calibrate.mjs --qset test-integrity`. This makes live API calls and needs the TypeSafe key. It reports held-out precision and recall for the two questions still asked (a weakened assertion, a disabled test); fixture rows of the removed question kinds (mirror, path intent, check strength) are skipped and reported as `skipped_removed_kinds`. Both questions met the 0.95 bar on jev-1.14.0 (question set v3, synthetic mutations of real assertions): `likely_weakened` had 24 flags, P 1.0, R 0.889, and `test_disabled` had 21 flags, P 1.0, R 1.0. They are annotations the attester answers, not hard failures (`INTEGRITY_POLICY.hard_fail` is false). Re-calibrate when the Jev version changes and once live lane diffs exist.
+
+## 0.6.0: multi-repo builds (review-tracker 1.11.0)
+
+One spec, one plan and one build can now change several git repos: a backend and the frontend that calls it, a service and its SDK.
+
+**Workspaces.** A workspace is a directory that holds the repos (it need not be a repo itself), marked by `.spec-workspace.json` at its root:
+
+```
+{"id": "acme", "repos": {"sdk": "packages/sdk"}}
+```
+
+Every immediate child directory that is a git repo is a repo of the workspace under its directory name; `repos` adds a deeper one or renames one. Specs and plans for cross-repo work live in the workspace's `.claude/specs/`. The stages find the workspace by walking up from the plan or the cwd.
+
+**State.** `<workspace>/.spec-ralph/state.json` indexes the workspace, in the same spirit as an OMC workspace's state file: `builds` (per run: plan, tracker, status, outcome, report, and per repo the path, integration branch, base and head), `reviews` (plan review runs) and `claims` (which open build holds which repo). It is written under a lock, through a temp file and a rename, by the tracker at create, every merge and close; each run's own `tracker.json` stays the truth. spec-flow reads it to tell where a build stands without probing every repo.
+
+**Plan format.** A `## Repos` section lists the aliases the plan changes (only those, not the whole workspace). Every step has `Repo: <alias>` and changes that repo only; work that spans repos is one step per repo with `Depends on` between them. A check runs in a repo: an AC delivered by steps of one repo runs there, any other check takes an `[alias]` tag (``[web] `npx playwright test e2e/checkout.spec.ts` ``), and so does a protected or test glob for one repo. A check that reads another repo uses `$SPEC_RALPH_WS`, the merged workspace. A plan without `## Repos` is a single-repo plan, exactly as before.
+
+**Build.** `create_impl_run {workspace, ...}` in place of `repo`:
+- Per repo: clean check, leftover-worktree check, remote-ref snapshot, base and an integration branch `spec-ralph/<slug>-<run8>/integration`.
+- Every task and lane is bound to one repo; lanes run there. Each stored check starts `SR_REPO=<alias>`, so `npm test` in two repos is two checks.
+- One wave merge covers every repo, in a merge worktree laid out like the workspace (`runs/<run8>/worktrees/_merge/<repo dir>`), and runs each check in its repo. A Verification command that newly fails while one repo's branch is held back by a conflict waits for the repair instead of becoming a fix task.
+- One gate per wave over all repos: its snapshot names every repo's head, `diff_cmd` is one `git -C <repo dir> diff` per repo, and the skeleton asks reviewers to check the contract between repos. `record_wave_gate finding_repos` says where each new finding's fix goes.
+- **Claims:** an open build holds the repos it lists. Another plan that lists one of them is refused, naming the holder, and so is a single-repo run on it; plans on other repos of the workspace run side by side.
+- Refused for a workspace build: `--light`, `red_first`, nested repos, an alias the workspace does not have, and `resolve_task` hand-overs across repos.
+
+**Plan review** of a multi-repo plan runs in `<workspace>/.spec-ralph/reviews/<slug>/` (`create_run workspace`), so one review never blocks another plan of the workspace.
+
+Single-repo plans, open 1.10 runs and their state are untouched: a single-repo run is read through the same accessors as a one-repo view of its existing fields, so nothing is migrated.
+
+**Not verified live:** a real workspace build with paid lanes, and the real muse and grok CLIs with a non-git cwd (the gate lanes of a workspace build start in the merged workspace, which is not a repo; `companions.sh` checks with a fake grok that the sandbox still denies writes there). `review-tracker/KNOWN-ISSUES.md` lists what is deferred.
 
 ## 0.5.1: a light path for trivial tasks
 
@@ -109,7 +139,7 @@ This release comes from an analysis of 22 recorded runs. Only the toy build ende
 - `complete` is refused while a task is open or anything changed after the latest merge was assigned; `impl_status.next` names a call the server accepts in every state, and the generated-sequence tests check it.
 - An empty diff returns the task to routing with the hint to `resolve_task ... on_base` or re-plan. Baseline failures are judged by delta. Output goes to `.spec-ralph/<run8>/`. `min_server_version` on `create_run` and `create_impl_run` refuses an older bundled server; a 1.9.0 server ignores the parameter, so the skills read `server_version` from `list_runs` first (absent means older than 1.10.0) and stop. A hand-over keeps the stricter of two checks on one command and moves the closed task's pins to the task that takes over; a bundle that covers gate findings runs red-first like a gate-finding task; a gate finding reported again after its fix reopens its done owner.
 
-**Red-first phase** (experimental, off by default, enabled with `red_first: true`; known gaps, finished in 0.6): described above; `red_iter_cap` (default 2) is separate from the 5 green iterations.
+**Red-first phase** (experimental, off by default, enabled with `red_first: true`): described above; `red_iter_cap` (default 2) is separate from the 5 green iterations.
 
 **Plan review that can converge**
 - A combo or adversary review defaults to `confirmation_scope: "diff"`: cycle 2 and later review the diff from the revision the previous cycle reviewed, and every finding is tagged `in_diff` or `outside_diff`. Snapshots carry `artifact_path`; the tracker keeps content-addressed copies under `review-run/snapshots/`. Only a new CRITICAL or an in-diff must-fix forces another cycle; a new outside-diff MAJOR that was fixed and attested FIXED is a late finding, listed at approval.
