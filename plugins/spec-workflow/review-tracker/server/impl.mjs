@@ -645,12 +645,32 @@ export function parsePlan(text, pathEnv, repo, ws = null) {
   if (runnerLines) {
     const spans = runnerLines.flatMap(spansOf).filter((sp) => sp.includes("{files}"));
     if (!spans.length) warnings.push('"## Test runner" has no backticked command containing {files} (e.g. `npx vitest run {files}`); ignored, gate-finding tasks run without a red phase');
-    else if (!resolves(spans[0], pathEnv, aliases ? pathOf(aliases[0]) : repo)) warnings.push(`"## Test runner": the program of \`${spans[0]}\` does not resolve on the login PATH; ignored, gate-finding tasks run without a red phase`);
+    else if (aliases) {
+      // a multi-repo plan: one runner per repo, each on a line tagged [alias] (a plan with one repo needs no tag).
+      // Stored as {alias: "SR_REPO=<alias> <command>"}, so the check a red phase makes of it runs in its repo at the merge.
+      const byRepo = {};
+      for (const line of runnerLines) {
+        const sp = spansOf(line).find((x) => x.includes("{files}"));
+        if (!sp) continue;
+        const tag = repoTagOf(line, declared.aliases) ?? (declared.aliases.length === 1 ? declared.aliases[0] : null);
+        if (!tag) warnings.push(`"## Test runner": \`${sp}\` names no repo; tag the line [alias] (${declared.aliases.join(", ")}); ignored`);
+        else if (!aliases.includes(tag)) continue;
+        else if (byRepo[tag]) warnings.push(`"## Test runner": several commands for ${tag}; using \`${byRepo[tag].replace(SR_REPO_RE, "")}\``);
+        else if (!resolves(sp, pathEnv, pathOf(tag))) warnings.push(`"## Test runner": the program of \`${sp}\` does not resolve on the login PATH in ${tag}; ignored, gate-finding tasks of ${tag} run without a red phase`);
+        else byRepo[tag] = withRepo(tag, sp);
+      }
+      if (Object.keys(byRepo).length) testRunner = byRepo;
+    } else if (!resolves(spans[0], pathEnv, repo)) warnings.push(`"## Test runner": the program of \`${spans[0]}\` does not resolve on the login PATH; ignored, gate-finding tasks run without a red phase`);
     else {
       testRunner = spans[0];
       if (spans.length > 1) warnings.push(`"## Test runner": several commands contain {files}; using \`${testRunner}\``);
     }
   }
+  // a multi-repo plan: an AC with pins whose check does not run in the one repo that delivers it has no lane that
+  // could make its tests fail then pass, so its pins get no red phase (they are shown to the wave gate instead)
+  if (aliases)
+    for (const a of acs.filter((x) => x.pins?.length && !x.local))
+      warnings.push(`${a.ac}: its pins (${a.pins.map((p) => p.id).join(", ")}) get no red phase: ${a.steps.length > 1 ? `steps ${a.steps.join(", ")} deliver it` : `its check runs in ${a.repo ?? "another repo"}, not in the repo of step ${a.steps[0]}`}. A red phase belongs to one repo; behaviour across repos is proven by the AC's check at the merge`);
   const tasks = steps.map((s) => {
     const mine = acs.filter((a) => a.steps.includes(s.n));
     const local = mine.filter((a) => a.local && a.steps[0] === s.n && a.check);
@@ -1706,7 +1726,7 @@ export function registerImplTools(tools, H) {
         repos: repoState,
         slug,
         run8,
-        red_first: false,
+        red_first: params.red_first === true,
         protected_paths: parsed.protectedPaths,
         test_paths: parsed.testPaths,
         test_runner: parsed.testRunner,
@@ -1730,7 +1750,7 @@ export function registerImplTools(tools, H) {
 
   tools.create_impl_run = {
     description:
-      "Start (or resume) a spec-ralph implementation run from an APPROVED /spec-ralplan plan. Makes no model call (the plan's checks are linted by code only). Refuses — creating nothing — when the plan status is not 'APPROVED by user', tracked files in the repo are dirty, an AC has no runnable check, or a closed run left worktrees behind. Parses top-level Steps into tasks (local checks = ACs delivered by one step; others are merge checks). red_first (default false, EXPERIMENTAL) opts the run in to the red-first phase described below; off, the sections below are parsed and linted but no lane starts red. Optional plan sections: '## Pins' (bullets `P-<AC number>.<n> <one observable behaviour>`, or `AC-n: no test: refactor|absence|docs — reason`): the pins of an AC that one step delivers go to that step's task, which then starts with a red phase (tests first, reviewed, then frozen); the pins of an AC several steps deliver stay on the AC for the wave gate; lint warnings for an AC whose check runs tests and has neither, a pin naming no AC, a duplicate id; a plan without the section builds as before with one warning ('no pins: tasks run without a red phase'). '## Test runner': one backticked command containing {files} (e.g. `npx vitest run {files}`). '## Test paths', '## Protected paths': backticked globs. Snapshots remote refs, creates the integration branch spec-ralph/<slug>-<run8>/integration. An open run for the same repo+plan+sha256 returns resumed:true; a different plan hash is refused. State lives in <repo>/.spec-ralph/ (tracker.json, report.md, worktrees/); the run's lane, wave and gate output lives in <repo>/.spec-ralph/<run8>/ (output_dir), so runs on one repo never share it. WORKSPACE RUNS (several repos): pass workspace (the root holding .spec-workspace.json) instead of repo, for a plan with '## Repos' (the aliases of the repos it changes; each step has 'Repo: <alias>', a check or glob that runs elsewhere than its step's repo carries an [alias] tag). Each repo gets its own integration branch spec-ralph/<slug>-<run8>/integration, clean check, leftover-worktree check and remote-ref snapshot; every stored check command starts SR_REPO=<alias> (the repo it runs in). State lives in <workspace>/.spec-ralph/runs/<run8>/ and the run is indexed in <workspace>/.spec-ralph/state.json, which also records the repos it holds: a second open run that declares any of them is refused (disjoint plans run side by side), and so is a repo with an open single-repo run. Refused for a workspace run: red_first, light, nested repos, an alias the workspace does not have.",
+      "Start (or resume) a spec-ralph implementation run from an APPROVED /spec-ralplan plan. Makes no model call (the plan's checks are linted by code only). Refuses — creating nothing — when the plan status is not 'APPROVED by user', tracked files in the repo are dirty, an AC has no runnable check, or a closed run left worktrees behind. Parses top-level Steps into tasks (local checks = ACs delivered by one step; others are merge checks). red_first (default false, EXPERIMENTAL) opts the run in to the red-first phase described below; off, the sections below are parsed and linted but no lane starts red. Optional plan sections: '## Pins' (bullets `P-<AC number>.<n> <one observable behaviour>`, or `AC-n: no test: refactor|absence|docs — reason`): the pins of an AC that one step delivers go to that step's task, which then starts with a red phase (tests first, reviewed, then frozen); the pins of an AC several steps deliver stay on the AC for the wave gate; lint warnings for an AC whose check runs tests and has neither, a pin naming no AC, a duplicate id; a plan without the section builds as before with one warning ('no pins: tasks run without a red phase'). '## Test runner': one backticked command containing {files} (e.g. `npx vitest run {files}`). '## Test paths', '## Protected paths': backticked globs. Snapshots remote refs, creates the integration branch spec-ralph/<slug>-<run8>/integration. An open run for the same repo+plan+sha256 returns resumed:true; a different plan hash is refused. State lives in <repo>/.spec-ralph/ (tracker.json, report.md, worktrees/); the run's lane, wave and gate output lives in <repo>/.spec-ralph/<run8>/ (output_dir), so runs on one repo never share it. WORKSPACE RUNS (several repos): pass workspace (the root holding .spec-workspace.json) instead of repo, for a plan with '## Repos' (the aliases of the repos it changes; each step has 'Repo: <alias>', a check or glob that runs elsewhere than its step's repo carries an [alias] tag). Each repo gets its own integration branch spec-ralph/<slug>-<run8>/integration, clean check, leftover-worktree check and remote-ref snapshot; every stored check command starts SR_REPO=<alias> (the repo it runs in). State lives in <workspace>/.spec-ralph/runs/<run8>/ and the run is indexed in <workspace>/.spec-ralph/state.json, which also records the repos it holds: a second open run that declares any of them is refused (disjoint plans run side by side), and so is a repo with an open single-repo run. Refused for a workspace run: light, nested repos, an alias the workspace does not have.",
     schema: {
       type: "object",
       required: ["plan_path", "path_env"],
@@ -1788,7 +1808,6 @@ export function registerImplTools(tools, H) {
       const wsIn = params.workspace !== undefined ? abs(params.workspace, "workspace") : null;
       const repoIn = wsIn ? null : abs(params.repo, "repo");
       if (wsIn && params.light === true) throw new ToolError("the light path does not take a multi-repo plan: a plan that changes several repos runs the full path (drop --light)");
-      if (wsIn && params.red_first === true) throw new ToolError("red_first is not available for a workspace run yet (a pin's tests and code may sit in different repos); run without it");
       const pathEnv = H.requireString(params.path_env, "path_env", { max: 20000 });
       const cap = (v, name, def, min, max) => {
         if (v === undefined) return def;
@@ -2504,7 +2523,9 @@ export function registerImplTools(tools, H) {
   // continued branch, conflict lane, hand-over, gate-finding task) ever starts, reviews or freezes a red phase. The plan's
   // pins stay parsed on the tasks and the ACs, for the lint and the preview.
   const redFirst = (s) => s.red_first === true;
-  const runnerFor = (s, task) => (redFirst(s) && taskFindings(task).length && typeof s.test_runner === "string" && s.test_runner.includes("{files}") ? s.test_runner : null);
+  // (a workspace run keeps one runner per repo, {alias: command}: the task's repo decides)
+  const runnerOf = (s, task) => (s.test_runner && typeof s.test_runner === "object" ? s.test_runner[taskRepo(s, task)] : s.test_runner);
+  const runnerFor = (s, task) => (redFirst(s) && taskFindings(task).length && typeof runnerOf(s, task) === "string" && runnerOf(s, task).includes("{files}") ? runnerOf(s, task) : null);
   const taskPins = (s, task) => {
     if (!redFirst(s)) return [];
     const out = Array.isArray(task.pins) ? [...task.pins] : [];
@@ -2534,7 +2555,8 @@ export function registerImplTools(tools, H) {
     const out = new Map();
     for (const p of pins) {
       const owners = [task.id, task.pin_from?.[p.id], task.inherited_findings?.[p.id]].filter(Boolean);
-      const lanes = s.lanes.filter((l) => owners.includes(l.task_id) && redReviewed(l) && (l.red.pins ?? []).some((x) => x.id === p.id));
+      // (a workspace run: only a lane of the task's own repo; a red commit in one repo proves nothing in another)
+      const lanes = s.lanes.filter((l) => owners.includes(l.task_id) && redReviewed(l) && (l.red.pins ?? []).some((x) => x.id === p.id) && (!multi(s) || laneRepo(s, l) === taskRepo(s, task)));
       const onBranch = lanes.filter((l) => task.last_branch && l.branch === task.last_branch).pop();
       const landed = lanes
         .filter((l) => {

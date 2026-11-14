@@ -99,7 +99,6 @@ print "== 2. create_impl_run refusals (nothing is created or claimed) =="
 check "repo and workspace together are refused" 'exactly one of repo' "$(rt create_impl_run "$(jq -nc --arg p $SPECS/feat.plan.md --arg w $W --arg pe "$PATHENV" '{plan_path:$p,workspace:$w,repo:$w,path_env:$pe}')")"
 check "a multi-repo plan with repo= is refused" 'run it with a workspace' "$(rt create_impl_run "$(jq -nc --arg p $SPECS/feat.plan.md --arg r $W/api --arg pe "$PATHENV" '{plan_path:$p,repo:$r,path_env:$pe}')")"
 check "light is refused for a workspace run" 'light path does not take a multi-repo plan' "$(create $SPECS/feat.plan.md '{"light":true}')"
-check "red_first is refused for a workspace run" 'red_first is not available' "$(create $SPECS/feat.plan.md '{"red_first":true}')"
 check "a directory without the marker is not a workspace" 'is not a workspace root' "$(rt create_impl_run "$(jq -nc --arg p $SPECS/feat.plan.md --arg w $W/api --arg pe "$PATHENV" '{plan_path:$p,workspace:$w,path_env:$pe}')")"
 sed 's/- `web` — the frontend/- `nope` — missing/' $SPECS/feat.plan.md > $SPECS/unknown.plan.md
 check "an alias the workspace does not have is refused, naming the repos it has" 'repos: api, deep, lib, web' "$(create $SPECS/unknown.plan.md)"
@@ -425,6 +424,96 @@ rt record_wave_merge "{\"run_id\":\"$R1\"}" >/dev/null
 check "one changed repo: single-change, naming it" 'single-change ["api"]' "$(jq -r '.waves[0].merge.verification[0].attribution | "\(.method) \(.introduced_by|tojson)"' $W/.spec-ralph/runs/$R18/tracker.json)"
 check "…with no rerun" "0" "$(ls $W/.spec-ralph/runs/$R18/waves/w1 | grep -c '^attr-')"
 rt close_impl_run "{\"run_id\":\"$R1\",\"outcome\":\"aborted\"}" >/dev/null
+
+print "== 10. red-first on a workspace run: each red phase stays in its task's repo =="
+cat > $SPECS/redws.plan.md <<'EOF'
+# redws
+> Status: APPROVED by user on 2026-11-10
+
+## Repos
+- `api`
+- `web`
+
+## Steps
+1. **Feature.** Add the feature line to `calc.txt`; its test is `tests/test_feature.sh`.
+   Repo: api
+2. **Page.** Create `page.txt`.
+   Repo: web
+
+## AC trace table
+| AC | Delivering step | Verified by |
+|---|---|---|
+| AC-1 | 1 | `sh tests/test_feature.sh` |
+| AC-2 | 2 | `test -f page.txt` |
+| AC-3 | 1, 2 | [web] `test -f page.txt` |
+
+## Pins
+- P-1.1 calc.txt carries the feature line
+- AC-2: no test: docs — a text file
+- P-3.1 the page and the feature ship together
+
+## Test runner
+- [api] `sh {files}`
+- `sh {files}`
+EOF
+OUT=$(create $SPECS/redws.plan.md '{"red_first":true}'); RR=$(print -r -- "$OUT" | jq -r .run_id); RR8=${RR:2:8}
+TRR=$W/.spec-ralph/runs/$RR8/tracker.json
+TQ() { jq -r "$1" $TRR; }
+redreview() { # redreview <lane> <pin> : the cross-vendor red review answers OK
+  local at; at=$(rt assign_lane_attest "{\"run_id\":\"$RR\",\"lane_id\":\"$1\"}"); print "RED $2: OK — asserts it\nRED-VERDICT: OK" > $(print -r -- "$at" | jq -r .output_file)
+  rt record_lane_attest "{\"run_id\":\"$RR\",\"lane_id\":\"$1\"}"
+}
+rec() { rt record_lane_iteration "{\"run_id\":\"$RR\",\"lane_id\":\"$1\",\"jev\":false,\"jev_skip_reason\":\"test\"}"; }
+check "a workspace run is created with red_first" "true" "$(TQ .red_first)"
+check "the cross-repo AC's pin gets no red phase, and create says so" "AC-3: its pins (P-3.1) get no red phase: steps 1, 2 deliver it" "$OUT"
+check "a runner line without a repo tag is ignored with a warning" 'names no repo; tag the line [alias]' "$OUT"
+check "the test runner is kept per repo, bound to it" '{"api":"SR_REPO=api sh {files}"}' "$(TQ '.test_runner|tojson')"
+check "only the single-repo AC's pin sits on a task" 'T-1:P-1.1' "$(TQ '[.tasks[]|select(.pins)|"\(.id):\(.pins|map(.id)|join(","))"]|join(" ")')"
+rt route_wave "{\"run_id\":\"$RR\",\"candidates\":[{\"task_id\":\"T-1\"},{\"task_id\":\"T-2\"}]}" >/dev/null
+A=$(rt assign_lane_iteration "{\"run_id\":\"$RR\",\"task_id\":\"T-1\"}")
+check "the pinned api task starts red" "red" "$(print -r -- "$A" | jq -r .phase)"
+check "…in the api repo" "--repo $W/api" "$(print -r -- "$A" | jq -r .command | tr -d "'")"
+runcmd "mkdir -p tests && printf '# P-1.1 the feature line\ngrep -q feature calc.txt || { echo \"FAIL P-1.1: no feature line\"; exit 1; }\n' > tests/test_feature.sh" "$A"
+check "a valid red iteration goes to its red review" '"lane_status": "attesting"' "$(rec L-1)"
+check "the red review turns the lane green" 'green' "$(redreview L-1 P-1.1)"
+REDSHA=$(TQ '.lanes[0].red.sha')
+check "the red commit is in api, not in web" "yes no" "$(git -C $W/api cat-file -e $REDSHA 2>/dev/null && echo yes || echo no) $(git -C $W/web cat-file -e $REDSHA 2>/dev/null && echo yes || echo no)"
+A=$(rt assign_lane_iteration "{\"run_id\":\"$RR\",\"task_id\":\"T-1\"}")
+check "the green iteration holds the lane to the red commit" "--red-sha $REDSHA" "$(print -r -- "$A" | jq -r .command | tr -d "'")"
+runcmd "printf '# P-1.1\nexit 0\n' > tests/test_feature.sh" "$A"
+check "rewriting the frozen test fails the iteration" 'red-test-changed' "$(rec L-1)"
+A=$(rt assign_lane_iteration "{\"run_id\":\"$RR\",\"task_id\":\"T-1\"}")
+runcmd "git checkout -q $REDSHA -- tests/test_feature.sh; echo feature > calc.txt" "$A"
+check "with the test restored and the feature written the lane passes" '"lane_status": "attesting"' "$(rec L-1)"
+doattest $RR L-1 T-1 FIXED >/dev/null
+A=$(rt assign_lane_iteration "{\"run_id\":\"$RR\",\"task_id\":\"T-2\"}")
+check "the web task (no pin) has no red phase" "false" "$(print -r -- "$A" | jq -r 'has("phase")')"
+runcmd 'echo page > page.txt' "$A"; rec L-2 >/dev/null; doattest $RR L-2 T-2 FIXED >/dev/null
+M=$(rt assign_wave_merge "{\"run_id\":\"$RR\"}"); runcmd true "$M"
+check "wave 1 merges both repos with every check passing" '"all_checks_passed": true' "$(rt record_wave_merge "{\"run_id\":\"$RR\"}")"
+G=$(rt open_wave_gate "{\"run_id\":\"$RR\"}"); gate_cycle $(print -r -- "$G" | jq -r .gate_run_id) 1; rt record_wave_gate "{\"run_id\":\"$RR\"}" >/dev/null
+# a gate-finding task in api: the finding id is its pin, api's runner over its red tests becomes its check
+jq '.task_seq=3 | .tasks += [{id:"T-3",title:"Gate finding F-001: calc.txt has no unit",plan_step:null,step_text:"MAJOR finding F-001 at calc.txt: no unit",depends_on:[],ac_refs:[],local_checks:[],attest_only:true,status:"pending",source:"gate-finding",finding_id:"F-001",repo:"api",history:[]}]' $TRR > $TRR.tmp && mv $TRR.tmp $TRR
+# …and one in web that claims api's pin: api's red evidence must not count for it
+jq '.task_seq=4 | .tasks += [{id:"T-4",title:"web takes the pin",plan_step:null,step_text:"web side of the feature; test in tests/test_web.sh",depends_on:[],ac_refs:[],local_checks:[{ac:"AC-1",cmd:"SR_REPO=web sh tests/test_web.sh"}],attest_only:false,status:"pending",source:"proposed",repo:"web",pins:[{id:"P-1.1",ac:"AC-1",text:"the feature line"}],pin_from:{"P-1.1":"T-1"},history:[]}]' $TRR > $TRR.tmp && mv $TRR.tmp $TRR
+rt route_wave "{\"run_id\":\"$RR\",\"candidates\":[{\"task_id\":\"T-3\"},{\"task_id\":\"T-4\"}]}" >/dev/null
+A=$(rt assign_lane_iteration "{\"run_id\":\"$RR\",\"task_id\":\"T-3\"}"); LF=$(print -r -- "$A" | jq -r .lane_id)
+check "a gate-finding task in api starts red with api's runner" "--test-runner SR_REPO=api sh {files}" "$(print -r -- "$A" | jq -r .command | tr -d "'")"
+runcmd "printf '# F-001 the unit\ngrep -q unit calc.txt || { echo \"FAIL F-001: no unit\"; exit 1; }\n' > tests/test_f001.sh" "$A"
+rec $LF >/dev/null
+check "its runner check is bound to api" "SR_REPO=api sh tests/test_f001.sh" "$(TQ ".lanes[]|select(.id==\"$LF\")|.red.runner_check.cmd")"
+redreview $LF F-001 >/dev/null
+A=$(rt assign_lane_iteration "{\"run_id\":\"$RR\",\"task_id\":\"T-3\"}"); runcmd 'echo unit >> calc.txt' "$A"; rec $LF >/dev/null; doattest $RR $LF T-3 FIXED >/dev/null
+A=$(rt assign_lane_iteration "{\"run_id\":\"$RR\",\"task_id\":\"T-4\"}"); LW=$(print -r -- "$A" | jq -r .lane_id)
+check "api's reviewed red tests are no evidence for a web task: it starts red" "red" "$(print -r -- "$A" | jq -r .phase)"
+runcmd "mkdir -p tests && printf '# P-1.1 web side\ngrep -q feature page.txt || { echo \"FAIL P-1.1: page lacks the feature\"; exit 1; }\n' > tests/test_web.sh" "$A"
+rec $LW >/dev/null; redreview $LW P-1.1 >/dev/null
+A=$(rt assign_lane_iteration "{\"run_id\":\"$RR\",\"task_id\":\"T-4\"}"); runcmd 'echo feature >> page.txt' "$A"; rec $LW >/dev/null; doattest $RR $LW T-4 FIXED >/dev/null
+M=$(rt assign_wave_merge "{\"run_id\":\"$RR\"}"); runcmd true "$M"
+OUT=$(rt record_wave_merge "{\"run_id\":\"$RR\"}")
+check "wave 2: the red runner check ran at the merge, in api, and passed" '"all_checks_passed": true' "$OUT"
+check "…it is in the manifest with its repo" "SR_REPO=api sh tests/test_f001.sh" "$(jq -c '.checks' "$(print -r -- "$M" | jq -r .manifest_file)")"
+rt close_impl_run "{\"run_id\":\"$RR\",\"outcome\":\"aborted\"}" >/dev/null
 
 print "\n$pass passed, $fail failed"
 (( fail == 0 ))

@@ -99,7 +99,7 @@ Every immediate child directory that is a git repo is a repo of the workspace un
 - One wave merge covers every repo, in a merge worktree laid out like the workspace (`runs/<run8>/worktrees/_merge/<repo dir>`), and runs each check in its repo. A Verification command that newly fails while one repo's branch is held back by a conflict waits for the repair instead of becoming a fix task.
 - One gate per wave over all repos: its snapshot names every repo's head, `diff_cmd` is one `git -C <repo dir> diff` per repo, and the skeleton asks reviewers to check the contract between repos. `record_wave_gate finding_repos` says where each new finding's fix goes.
 - **Claims:** an open build holds the repos it lists. Another plan that lists one of them is refused, naming the holder, and so is a single-repo run on it; plans on other repos of the workspace run side by side.
-- Refused for a workspace build: `--light`, `red_first`, nested repos, an alias the workspace does not have, and `resolve_task` hand-overs across repos.
+- Refused for a workspace build: `--light`, nested repos, an alias the workspace does not have, and `resolve_task` hand-overs across repos.
 
 **Plan review** of a multi-repo plan runs in `<workspace>/.spec-ralph/reviews/<slug>/` (`create_run workspace`), so one review never blocks another plan of the workspace.
 
