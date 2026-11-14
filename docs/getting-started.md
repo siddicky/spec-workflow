@@ -1,0 +1,86 @@
+# Getting started
+
+## Install
+
+Clone the repository, then in Claude Code:
+
+```
+/plugin marketplace add <path to your clone>
+/plugin install spec-workflow@spec-workflow-local
+```
+
+The marketplace is `spec-workflow-local` (from `.claude-plugin/marketplace.json`); the plugin itself is in `plugins/spec-workflow/`.
+
+The plugin starts its own `review-tracker` MCP server. Its tools appear as `mcp__plugin_spec-workflow_review-tracker__*`. If you ever registered a standalone copy, remove it so only one tracker runs:
+
+```
+claude mcp remove review-tracker -s user
+```
+
+After installing or updating the plugin, start a new Claude Code session: a running session keeps the server it started with, and the skills refuse to run against an older server.
+
+## Requirements
+
+| Needed for | What |
+|---|---|
+| Everything after the interview | Node 22 or newer. The launcher looks at `REVIEW_TRACKER_NODE`, then `PATH`, `~/.nvm` and Homebrew. |
+| Review and gate lanes | The CLI of each lane you use: `codex`, `muse`, `grok`, signed in. Under Claude Code, Claude itself is not used as a reviewer of Claude's own work, except one blind discovery lane. |
+| Builds | Whatever the target repo needs on your login `PATH` (for example `uv` for a `uv.lock` repo). A plan whose check names a program that does not resolve is refused. |
+| Test-edit flags (optional) | A TypeSafe key in `TYPESAFE_API_KEY` or `~/.config/typesafe/api_key`. Without it builds still run; the report lists the iterations recorded without the check. |
+| UI tasks | `npx`: lanes start a private headless Playwright MCP for browser QA. |
+
+## A first run
+
+The easiest way in is `/spec-flow`, which runs the stages and stops between them:
+
+```
+/spec-flow add a --json flag to the export command
+```
+
+What happens:
+
+1. **Interview.** Claude reads the code it needs, then asks questions until the ambiguity score is below the threshold (10% by default). It writes `.claude/specs/<slug>.md` with status `DRAFT` and asks you to approve it. Approving sets the status line to `APPROVED by user on <date>`.
+2. **Brief.** `/spec-flow` shows what the spec says, what is still open, and the next stage with its lanes and estimated paid calls. Nothing runs until you say go.
+3. **Plan.** `/spec-ralplan` writes `.claude/specs/<slug>.plan.md` and has the review lanes check it. Findings are fixed in the plan, then you approve it.
+4. **Brief** again, with a build preview: which tasks start in wave 1, dependencies, pins, and any weak-check warnings.
+5. **Build.** `/spec-ralph` runs the plan in waves until every task is done and the last gate is open, or it hits its wave cap.
+6. **Result.** A local branch `spec-ralph/<slug>-<run>/integration` and a report at `<repo>/.spec-ralph/report.md`. Review the branch and merge it yourself.
+
+You can also run each stage directly:
+
+```
+/spec-interview [--threshold PCT] [--resume <spec>] <idea>
+/spec-ralplan <spec> [--mode advisory|combo|adversary|light] [--lanes a:role,...] [--cycles N] [--resume RUN_ID]
+/spec-ralph <plan> [--light] [--max-lanes N] [--wave-cap N] [--workspace <root>]
+/spec-flow [idea | spec | plan | slug] [--light]
+```
+
+## Choosing how much review
+
+| Choice | When | Cost |
+|---|---|---|
+| `--light` on `/spec-flow` | A one- or two-step change touching nothing safety-, security- or money-related, and nothing irreversible. You decide; spec-flow may suggest it but never picks it. | One reviewer for the plan, one lane per wave, mostly one gate lane |
+| `--mode advisory` (default for `/spec-ralplan`) | Most plans | Attack lanes only, no gate |
+| `--mode combo` or `adversary` | Plans where a mistake is expensive | Voting lanes plus a gate; more cycles |
+
+Builds always gate each wave; a small or test-only wave gets one gate lane, a large one gets all of them.
+
+## Where state lives
+
+- **Run index:** `${XDG_STATE_HOME:-~/.local/state}/review-tracker/` (override with `REVIEW_TRACKER_STATE_DIR`). The lane port registry is kept here too.
+- **Plan reviews:** `review-run/` in the project.
+- **Builds:** `.spec-ralph/` in the repo: the tracker, worktrees, and each run's prompts, logs and QA artifacts.
+- **Multi-repo builds:** everything under `<workspace>/.spec-ralph/`, outside every repo.
+
+`review-run/` and `.spec-ralph/` are added to the repo's local `.git/info/exclude`, so they never show up as changes.
+
+Do not create projects you want to build inside a Claude Code session scratchpad: the tracker refuses to keep review evidence there, because it is deleted with the session.
+
+## When something goes wrong
+
+- **"the running tracker predates the installed plugin"**: start a new Claude Code session.
+- **"open run already exists"**: the skill offers to resume it. A build is resumed from its state, never from memory: `impl_status` says what to do next.
+- **A plan is refused at build time:** the message names the step or check. Common causes are a check whose program is not on your login `PATH`, a `Depends on` cycle, or a dirty working tree.
+- **A run is interrupted:** run the same command again. Lanes that were still running are picked up; lanes that died are reset and re-run.
+
+Gaps that are known and not yet fixed are listed in [`KNOWN-ISSUES.md`](../plugins/spec-workflow/review-tracker/KNOWN-ISSUES.md).
