@@ -4453,6 +4453,7 @@ registerImplTools(tools, {
   requireOpen,
   requireMinServerVersion,
   SERVER_VERSION,
+  stateDir: STATE_DIR,
 });
 
 // ---------- MCP stdio plumbing ----------

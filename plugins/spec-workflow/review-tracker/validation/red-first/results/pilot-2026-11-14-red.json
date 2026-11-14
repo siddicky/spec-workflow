@@ -1,0 +1,38 @@
+{
+  "mode": "red",
+  "repo": "/home/user/redfirst-pilot/red",
+  "ref": "spec-ralph/intervals-a2c80189/integration",
+  "sha": "63fc465c4484260b47d6f292f41c88c5e6db827a",
+  "hidden_checks_total": 43,
+  "hidden_checks_passed": 43,
+  "hidden_checks_failed": [],
+  "functional_generalization": 1,
+  "own_test_files": [
+    "test/contains.test.mjs",
+    "test/normalize.test.mjs",
+    "test/subtract.test.mjs"
+  ],
+  "own_tests_pass": true,
+  "mutants_total": 14,
+  "mutants_killed": 14,
+  "mutants_survived": [],
+  "test_sensitivity": 1,
+  "valid_completion": true,
+  "cost_usd": null,
+  "run": {
+    "run_id": "i-a2c80189-4333-469e-9990-769a1c59c7bd",
+    "red_first": true,
+    "outcome": "aborted",
+    "waves": 3,
+    "lanes": 3,
+    "green_iterations": 7,
+    "red_iterations": 2,
+    "red_reviews_weak": 0,
+    "weak_pins": 0,
+    "disputes": 0,
+    "integrity_failures": 0,
+    "tasks_done": 2,
+    "tasks": 2
+  },
+  "scored_at": "2026-11-14T14:16:04.291Z"
+}

@@ -129,10 +129,8 @@ function sleepSync(ms) {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 
-// Run fn under <root>/.spec-ralph/state.json.lock. A lock older than LOCK_STALE_MS is a crashed writer's and is taken over.
-export function withStateLock(root, fn) {
-  fs.mkdirSync(statePath(root), { recursive: true });
-  const lock = `${stateFile(root)}.lock`;
+// Run fn while holding the lock file `lock`. A lock older than LOCK_STALE_MS is a crashed writer's and is taken over.
+export function withFileLock(lock, fn) {
   const deadline = Date.now() + LOCK_WAIT_MS;
   for (;;) {
     try {
@@ -157,6 +155,12 @@ export function withStateLock(root, fn) {
   } finally {
     fs.rmSync(lock, { force: true });
   }
+}
+
+// Run fn under <root>/.spec-ralph/state.json.lock.
+export function withStateLock(root, fn) {
+  fs.mkdirSync(statePath(root), { recursive: true });
+  return withFileLock(`${stateFile(root)}.lock`, fn);
 }
 
 // Read, change and write state.json in one locked step; fn mutates the state it is given and may return a value.

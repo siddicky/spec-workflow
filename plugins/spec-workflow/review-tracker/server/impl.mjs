@@ -26,6 +26,7 @@ import * as integrity from "./jev-integrity.mjs";
 import { globToRe, isTestPath } from "./test-paths.mjs";
 import * as GM from "./gate-model.mjs";
 import * as WS from "./workspace.mjs";
+import { reservePort, legacyPort } from "./ports.mjs";
 // The baseline matcher lives with wave-merge; a copy of the server without bin/ (the test harness) keeps the stored
 // signatures instead.
 let failureSignatures = null;
@@ -644,12 +645,32 @@ export function parsePlan(text, pathEnv, repo, ws = null) {
   if (runnerLines) {
     const spans = runnerLines.flatMap(spansOf).filter((sp) => sp.includes("{files}"));
     if (!spans.length) warnings.push('"## Test runner" has no backticked command containing {files} (e.g. `npx vitest run {files}`); ignored, gate-finding tasks run without a red phase');
-    else if (!resolves(spans[0], pathEnv, aliases ? pathOf(aliases[0]) : repo)) warnings.push(`"## Test runner": the program of \`${spans[0]}\` does not resolve on the login PATH; ignored, gate-finding tasks run without a red phase`);
+    else if (aliases) {
+      // a multi-repo plan: one runner per repo, each on a line tagged [alias] (a plan with one repo needs no tag).
+      // Stored as {alias: "SR_REPO=<alias> <command>"}, so the check a red phase makes of it runs in its repo at the merge.
+      const byRepo = {};
+      for (const line of runnerLines) {
+        const sp = spansOf(line).find((x) => x.includes("{files}"));
+        if (!sp) continue;
+        const tag = repoTagOf(line, declared.aliases) ?? (declared.aliases.length === 1 ? declared.aliases[0] : null);
+        if (!tag) warnings.push(`"## Test runner": \`${sp}\` names no repo; tag the line [alias] (${declared.aliases.join(", ")}); ignored`);
+        else if (!aliases.includes(tag)) continue;
+        else if (byRepo[tag]) warnings.push(`"## Test runner": several commands for ${tag}; using \`${byRepo[tag].replace(SR_REPO_RE, "")}\``);
+        else if (!resolves(sp, pathEnv, pathOf(tag))) warnings.push(`"## Test runner": the program of \`${sp}\` does not resolve on the login PATH in ${tag}; ignored, gate-finding tasks of ${tag} run without a red phase`);
+        else byRepo[tag] = withRepo(tag, sp);
+      }
+      if (Object.keys(byRepo).length) testRunner = byRepo;
+    } else if (!resolves(spans[0], pathEnv, repo)) warnings.push(`"## Test runner": the program of \`${spans[0]}\` does not resolve on the login PATH; ignored, gate-finding tasks run without a red phase`);
     else {
       testRunner = spans[0];
       if (spans.length > 1) warnings.push(`"## Test runner": several commands contain {files}; using \`${testRunner}\``);
     }
   }
+  // a multi-repo plan: an AC with pins whose check does not run in the one repo that delivers it has no lane that
+  // could make its tests fail then pass, so its pins get no red phase (they are shown to the wave gate instead)
+  if (aliases)
+    for (const a of acs.filter((x) => x.pins?.length && !x.local))
+      warnings.push(`${a.ac}: its pins (${a.pins.map((p) => p.id).join(", ")}) get no red phase: ${a.steps.length > 1 ? `steps ${a.steps.join(", ")} deliver it` : `its check runs in ${a.repo ?? "another repo"}, not in the repo of step ${a.steps[0]}`}. A red phase belongs to one repo; behaviour across repos is proven by the AC's check at the merge`);
   const tasks = steps.map((s) => {
     const mine = acs.filter((a) => a.steps.includes(s.n));
     const local = mine.filter((a) => a.local && a.steps[0] === s.n && a.check);
@@ -970,6 +991,13 @@ export function registerImplTools(tools, H) {
   const mergedHead = (s, wave, id = SOLO) => (multi(s) ? (wave?.merge?.heads?.[id] ?? null) : (wave?.merge?.head_sha ?? null));
   // One string for the heads of every repo, the gate's snapshot of a workspace run: "api@<12 hex>+web@<12 hex>", sorted
   // by alias. Compared only for equality; past 300 characters (many repos) it is the sha256 of that string instead.
+  // How a failing Verification command of a workspace run was traced to a repo's change (wave-merge), for a person.
+  const attributionLine = (a) =>
+    a.method === "single-change"
+      ? `Introduced by the change in repo ${a.introduced_by[0]}, the only repo this wave changed.`
+      : a.method === "bisect"
+        ? `Introduced by the change in repo ${a.introduced_by.join(" and ")}: with ${a.introduced_by.length === 1 ? "that repo" : "either"} put back on its wave base the failure is gone (repos changed in this wave: ${a.changed.join(", ")}).`
+        : `Not traced to one repo's change (${a.reason ?? "inconclusive"}; repos changed in this wave: ${a.changed.join(", ")}).`;
   const headsSnapshot = (heads) => {
     const full = Object.keys(heads)
       .sort()
@@ -1698,7 +1726,7 @@ export function registerImplTools(tools, H) {
         repos: repoState,
         slug,
         run8,
-        red_first: false,
+        red_first: params.red_first === true,
         protected_paths: parsed.protectedPaths,
         test_paths: parsed.testPaths,
         test_runner: parsed.testRunner,
@@ -1722,7 +1750,7 @@ export function registerImplTools(tools, H) {
 
   tools.create_impl_run = {
     description:
-      "Start (or resume) a spec-ralph implementation run from an APPROVED /spec-ralplan plan. Makes no model call (the plan's checks are linted by code only). Refuses — creating nothing — when the plan status is not 'APPROVED by user', tracked files in the repo are dirty, an AC has no runnable check, or a closed run left worktrees behind. Parses top-level Steps into tasks (local checks = ACs delivered by one step; others are merge checks). red_first (default false, EXPERIMENTAL) opts the run in to the red-first phase described below; off, the sections below are parsed and linted but no lane starts red. Optional plan sections: '## Pins' (bullets `P-<AC number>.<n> <one observable behaviour>`, or `AC-n: no test: refactor|absence|docs — reason`): the pins of an AC that one step delivers go to that step's task, which then starts with a red phase (tests first, reviewed, then frozen); the pins of an AC several steps deliver stay on the AC for the wave gate; lint warnings for an AC whose check runs tests and has neither, a pin naming no AC, a duplicate id; a plan without the section builds as before with one warning ('no pins: tasks run without a red phase'). '## Test runner': one backticked command containing {files} (e.g. `npx vitest run {files}`). '## Test paths', '## Protected paths': backticked globs. Snapshots remote refs, creates the integration branch spec-ralph/<slug>-<run8>/integration. An open run for the same repo+plan+sha256 returns resumed:true; a different plan hash is refused. State lives in <repo>/.spec-ralph/ (tracker.json, report.md, worktrees/); the run's lane, wave and gate output lives in <repo>/.spec-ralph/<run8>/ (output_dir), so runs on one repo never share it. WORKSPACE RUNS (several repos): pass workspace (the root holding .spec-workspace.json) instead of repo, for a plan with '## Repos' (the aliases of the repos it changes; each step has 'Repo: <alias>', a check or glob that runs elsewhere than its step's repo carries an [alias] tag). Each repo gets its own integration branch spec-ralph/<slug>-<run8>/integration, clean check, leftover-worktree check and remote-ref snapshot; every stored check command starts SR_REPO=<alias> (the repo it runs in). State lives in <workspace>/.spec-ralph/runs/<run8>/ and the run is indexed in <workspace>/.spec-ralph/state.json, which also records the repos it holds: a second open run that declares any of them is refused (disjoint plans run side by side), and so is a repo with an open single-repo run. Refused for a workspace run: red_first, light, nested repos, an alias the workspace does not have.",
+      "Start (or resume) a spec-ralph implementation run from an APPROVED /spec-ralplan plan. Makes no model call (the plan's checks are linted by code only). Refuses — creating nothing — when the plan status is not 'APPROVED by user', tracked files in the repo are dirty, an AC has no runnable check, or a closed run left worktrees behind. Parses top-level Steps into tasks (local checks = ACs delivered by one step; others are merge checks). red_first (default false, EXPERIMENTAL) opts the run in to the red-first phase described below; off, the sections below are parsed and linted but no lane starts red. Optional plan sections: '## Pins' (bullets `P-<AC number>.<n> <one observable behaviour>`, or `AC-n: no test: refactor|absence|docs — reason`): the pins of an AC that one step delivers go to that step's task, which then starts with a red phase (tests first, reviewed, then frozen); the pins of an AC several steps deliver stay on the AC for the wave gate; lint warnings for an AC whose check runs tests and has neither, a pin naming no AC, a duplicate id; a plan without the section builds as before with one warning ('no pins: tasks run without a red phase'). '## Test runner': one backticked command containing {files} (e.g. `npx vitest run {files}`). '## Test paths', '## Protected paths': backticked globs. Snapshots remote refs, creates the integration branch spec-ralph/<slug>-<run8>/integration. An open run for the same repo+plan+sha256 returns resumed:true; a different plan hash is refused. State lives in <repo>/.spec-ralph/ (tracker.json, report.md, worktrees/); the run's lane, wave and gate output lives in <repo>/.spec-ralph/<run8>/ (output_dir), so runs on one repo never share it. WORKSPACE RUNS (several repos): pass workspace (the root holding .spec-workspace.json) instead of repo, for a plan with '## Repos' (the aliases of the repos it changes; each step has 'Repo: <alias>', a check or glob that runs elsewhere than its step's repo carries an [alias] tag). Each repo gets its own integration branch spec-ralph/<slug>-<run8>/integration, clean check, leftover-worktree check and remote-ref snapshot; every stored check command starts SR_REPO=<alias> (the repo it runs in). State lives in <workspace>/.spec-ralph/runs/<run8>/ and the run is indexed in <workspace>/.spec-ralph/state.json, which also records the repos it holds: a second open run that declares any of them is refused (disjoint plans run side by side), and so is a repo with an open single-repo run. Refused for a workspace run: light, nested repos, an alias the workspace does not have.",
     schema: {
       type: "object",
       required: ["plan_path", "path_env"],
@@ -1780,7 +1808,6 @@ export function registerImplTools(tools, H) {
       const wsIn = params.workspace !== undefined ? abs(params.workspace, "workspace") : null;
       const repoIn = wsIn ? null : abs(params.repo, "repo");
       if (wsIn && params.light === true) throw new ToolError("the light path does not take a multi-repo plan: a plan that changes several repos runs the full path (drop --light)");
-      if (wsIn && params.red_first === true) throw new ToolError("red_first is not available for a workspace run yet (a pin's tests and code may sit in different repos); run without it");
       const pathEnv = H.requireString(params.path_env, "path_env", { max: 20000 });
       const cap = (v, name, def, min, max) => {
         if (v === undefined) return def;
@@ -2496,7 +2523,9 @@ export function registerImplTools(tools, H) {
   // continued branch, conflict lane, hand-over, gate-finding task) ever starts, reviews or freezes a red phase. The plan's
   // pins stay parsed on the tasks and the ACs, for the lint and the preview.
   const redFirst = (s) => s.red_first === true;
-  const runnerFor = (s, task) => (redFirst(s) && taskFindings(task).length && typeof s.test_runner === "string" && s.test_runner.includes("{files}") ? s.test_runner : null);
+  // (a workspace run keeps one runner per repo, {alias: command}: the task's repo decides)
+  const runnerOf = (s, task) => (s.test_runner && typeof s.test_runner === "object" ? s.test_runner[taskRepo(s, task)] : s.test_runner);
+  const runnerFor = (s, task) => (redFirst(s) && taskFindings(task).length && typeof runnerOf(s, task) === "string" && runnerOf(s, task).includes("{files}") ? runnerOf(s, task) : null);
   const taskPins = (s, task) => {
     if (!redFirst(s)) return [];
     const out = Array.isArray(task.pins) ? [...task.pins] : [];
@@ -2526,7 +2555,8 @@ export function registerImplTools(tools, H) {
     const out = new Map();
     for (const p of pins) {
       const owners = [task.id, task.pin_from?.[p.id], task.inherited_findings?.[p.id]].filter(Boolean);
-      const lanes = s.lanes.filter((l) => owners.includes(l.task_id) && redReviewed(l) && (l.red.pins ?? []).some((x) => x.id === p.id));
+      // (a workspace run: only a lane of the task's own repo; a red commit in one repo proves nothing in another)
+      const lanes = s.lanes.filter((l) => owners.includes(l.task_id) && redReviewed(l) && (l.red.pins ?? []).some((x) => x.id === p.id) && (!multi(s) || laneRepo(s, l) === taskRepo(s, task)));
       const onBranch = lanes.filter((l) => task.last_branch && l.branch === task.last_branch).pop();
       const landed = lanes
         .filter((l) => {
@@ -2774,6 +2804,19 @@ export function registerImplTools(tools, H) {
     return out.join("\n") + "\n";
   };
 
+  // A lane's port block, reserved across every run of this tracker's state dir (ports.mjs). A host without a state
+  // dir (the in-process test backend), or a registry that cannot be written, gets the per-run number a lane had
+  // before: a build must not stop for want of the registry.
+  const lanePort = (s, n) => {
+    if (!H.stateDir) return legacyPort(n);
+    try {
+      return reservePort(H.stateDir, { run_id: s.run_id, lane_id: `L-${n}`, tracker: s.tracker_file });
+    } catch (err) {
+      H.pushEvent(s, `lane port not reserved (${err.message}); L-${n} uses ${legacyPort(n)}, which another open run may also use`);
+      return legacyPort(n);
+    }
+  };
+
   tools.assign_lane_iteration = {
     description:
       "Assign the next execute->check iteration of a picked task. A pending/returned task with no active lane gets a NEW lane (iterations 0, branch spec-ralph/<slug>-<run8>/<task>-l<n>, starting from the task's last_branch when it has one). Only on a run created with red_first: true (experimental, off by default: otherwise every lane is green and the rest of this paragraph about red does not apply), a task with pins (plan section '## Pins') starts its fresh lane with a red phase (result: phase 'red', red_iteration, red_iter_cap): the prompt asks for the tests of the pins and nothing else, and the command runs lane-iter with --phase red. Red iterations are counted in red_iterations against red_iter_cap (default 2) and never against lane_iter_cap; `iteration` is the lane's run number (red and green runs share one sequence of iter-<n> directories). With a plan '## Test runner', every task that owns gate findings (a gate-finding task, a bundle, a plan task that took a finding over) starts red too, and its finding id(s) are pins next to any plan pins it holds and the command gets --test-runner; lane-iter runs that command over the test files the lane adds or changes as the lane's check. One rule decides red or green: a pin of the task with no red evidence makes the lane red. Evidence for a pin is a red record listing it whose red review finished (OK, or WEAK past red_iter_cap; a record still waiting for its review, or for the red iteration a WEAK review asked for, is none), on a lane of this task or of the task the pin came from by hand-over, on the branch the lane continues or already on the wave base (merged, or an ancestor of it). A red lane does not continue the task's branch, so it runs the red phase for every pin whose reviewed tests are not on the wave base (result red_pins when fewer than all; only the checks that prove those pins must then fail red: the test runner over the lane's test files and the check of an AC or finding such a pin belongs to, while the task's other, already satisfied checks stay for the green iterations). It starts from the wave base, or, when the task's last lane was reset in this wave before its red review finished, from that lane's red commit (result red_resumed: the tests are kept, the red phase runs again and is reviewed). A lane is green (no red phase) when the task has no pins or when every pin has evidence (it then inherits the red record of the branch it continues, or the result says red_skipped: red tests already on the base). A merge-conflict lane runs no red phase: it is refused while its task holds a pin without reviewed red tests on the wave base. Refuses while an iteration is in flight, while the lane awaits its red review or attestation, or when a green lane is at lane_iter_cap. A merge-conflict task's lane starts from the integration head and merges the conflicting branch --no-commit. Writes the prompt/checks files and returns the lane-iter command to launch as a background Bash task.",
@@ -2851,7 +2894,7 @@ export function registerImplTools(tools, H) {
           ...(multi(s) ? { repo: tr } : {}),
           start_from: resume ? resume.red.sha : freshRed ? wb : task.last_branch ?? wb,
           conflict_branch: useConflict ? task.conflict_branch : null,
-          port: 41000 + n * 10,
+          port: lanePort(s, n),
           qa_dir: od(s, "lanes", `L-${n}`, "qa"),
           executor: s.executor,
           iterations: 0,
@@ -3831,6 +3874,10 @@ export function registerImplTools(tools, H) {
         wave: wave.n,
         // the repo-wide Verification commands are baselined once, before the first wave lands anything
         ...(!s.verification_baseline && s.verification.length ? { baseline: true } : {}),
+        // what already failed on the run's base, so the merge attributes only failures that are new (wave-merge)
+        ...(multi(s) && s.verification_baseline
+          ? { attribution_baseline: Object.fromEntries(s.verification_baseline.checks.filter((b) => b.exit !== 0).map((b) => [b.cmd, baselineSigs(s, b)])) }
+          : {}),
         lanes,
         // a workspace run: every repo of the run (so the merged workspace is complete), each with its own lanes
         ...(multi(s)
@@ -3932,7 +3979,8 @@ export function registerImplTools(tools, H) {
       }
       const mergeWarnings = [];
       if (Array.isArray(r.baseline) && !s.verification_baseline) {
-        s.verification_baseline = { sha: r.base_sha, checks: r.baseline.map((b) => ({ cmd: b.cmd, exit: b.exit, sigs: b.sigs ?? [], ...(b.log ? { log: b.log } : {}) })) };
+        // a workspace run's baseline ran on every repo's base at once: the composite, and each repo's own sha
+        s.verification_baseline = { sha: multi(s) ? headsSnapshot(bases) : r.base_sha, ...(multi(s) ? { repos: bases } : {}), checks: r.baseline.map((b) => ({ cmd: b.cmd, exit: b.exit, sigs: b.sigs ?? [], ...(b.log ? { log: b.log } : {}) })) };
         // the Verification commands first run here (create_impl_run runs nothing), so this is where a red base shows
         for (const b of s.verification_baseline.checks.filter((x) => x.exit !== 0)) {
           const w = `Verification \`${b.cmd}\` fails on the run's base (exit ${b.exit}): judged by delta from ${b.sigs.length} baseline failure line(s); only new failure lines make a fix task`;
@@ -4011,9 +4059,11 @@ export function registerImplTools(tools, H) {
         if (s.tasks.some((t) => t.source === "verification" && OPEN_TASK.has(t.status) && t.local_checks[0]?.cmd === cmd)) continue;
         const acs = [...new Set(rows.map((x) => x.ac).filter(Boolean))];
         const d = deltas.get(cmd);
-        const text = d
+        const text0 = d
           ? `The check \`${cmd}\` exits ${rows[0].exit}${rows[0].timed_out ? " (timed out)" : ""} on the merged integration branch (wave ${wave.n}). It already failed on the run's base, so only the failures that are new since then are this run's: fix these ${d.new_sigs.length} new failure line(s) and leave the ${d.baseline_count} baseline failure line(s) alone (they are ignored; the full log is ${rows[0].log ?? "not kept"}).\n\nNew failure lines:\n${sigList(d.new_sigs)}`
           : `The check \`${cmd}\` exits ${rows[0].exit}${rows[0].timed_out ? " (timed out)" : ""} on the merged integration branch (wave ${wave.n}). Make it pass without breaking the other checks.\n\nLast output:\n${logTail(rows[0].log)}`;
+        const attr = rows.find((x) => x.attribution)?.attribution ?? null;
+        const text = attr ? `${text0}\n\n${attributionLine(attr)}` : text0;
         const t = addTask(s, {
           title: `Fix failing check${acs.length ? ` (${acs.join(", ")})` : ""}${d ? ` (${d.new_sigs.length} new failure line${d.new_sigs.length === 1 ? "" : "s"})` : ""}: ${cmd.slice(0, 80)}`,
           plan_step: null,
@@ -4023,8 +4073,10 @@ export function registerImplTools(tools, H) {
           // lane's own run and every later merge pass it when no failure line beyond the baseline's remains)
           local_checks: [{ ac: acs[0] ?? null, cmd, ...(d && s.verification.some((v) => v.cmd === cmd) ? { delta_of: s.verification.findIndex((v) => v.cmd === cmd) } : {}) }],
           source: "verification",
-          // the fix belongs to the repo the failing command runs in
+          // the fix belongs to the repo the failing command runs in, whichever repo's change brought the failure
+          // (attribution, recorded beside it): a break between two repos can be mended on either side
           ...(multi(s) ? { repo: checkRepo(cmd) } : {}),
+          ...(attr ? { attribution: attr } : {}),
         });
         note(t, wave.n, `check failed on the merged head in wave ${wave.n}`);
         newTasks.push(t.id);
@@ -4064,6 +4116,9 @@ export function registerImplTools(tools, H) {
           exit: c.exit,
           ...(preexisting.some((p) => p.cmd === c.cmd) ? { preexisting: true } : {}),
           ...(deltas.has(c.cmd) ? { new_sigs: deltas.get(c.cmd).new_sigs, baseline_count: deltas.get(c.cmd).baseline_count } : {}),
+          // a workspace run: the repo the command ran in and, for a new failure, whose change brought it
+          ...(multi(s) ? { repo: c.repo ?? checkRepo(c.cmd) } : {}),
+          ...(c.attribution ? { attribution: { changed: c.attribution.changed, introduced_by: c.attribution.introduced_by, method: c.attribution.method, ...(c.attribution.reason ? { reason: c.attribution.reason } : {}) } } : {}),
         })),
         preexisting,
         merge_checks: (r.merge_checks ?? []).map((c) => ({ ac: c.ac, cmd: c.cmd, exit: c.exit })),
@@ -5009,6 +5064,8 @@ export function registerImplTools(tools, H) {
     );
     if (skipped.length || unansweredFlags.length) md.push("", "## Recorded without the test-integrity pass", "", ...skipped, ...unansweredFlags);
     const pre = s.waves.flatMap((w) => (w.merge?.preexisting ?? []).map((p) => `- wave ${w.n}: \`${p.cmd}\` fails with no failure line beyond the ${p.baseline_count ?? "?"} it had on the base`));
+    const traced = s.waves.flatMap((w) => (w.merge?.verification ?? []).filter((c) => c.attribution).map((c) => `| ${w.n} | \`${c.cmd}\` | ${c.repo ?? "-"} | ${c.attribution.introduced_by.join(", ") || "-"} | ${c.attribution.method} |`));
+    if (traced.length) md.push("", "## Failing Verification commands by repo", "", "| wave | command | runs in | introduced by | how |", "|---|---|---|---|---|", ...traced);
     if (pre.length) md.push("", "## Pre-existing failures (also failing on the base, not counted)", "", ...pre);
     const reg = s.merge_checks.filter((c) => c.regression_for);
     if (reg.length) md.push("", "## Regression checks added from gate findings", "", ...reg.map((c) => `- ${c.regression_for}: \`${c.cmd}\``));

@@ -53,6 +53,7 @@ SHARDS=(
   "impl-seq|test-impl-seq.sh|all|"
   "impl-v19|test-impl-v19.sh|all|"
   "workspace|test-workspace.sh|all|"
+  "validation-kit|test-validation-kit.sh|all|"
   "v13|test-v13.sh|all|"
   "v14|test-v14.sh|all|"
   "v15|test-v15.sh|all|$VER"
