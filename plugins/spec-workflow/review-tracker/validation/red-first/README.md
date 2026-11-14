@@ -26,7 +26,7 @@ Sets of integers as closed intervals: `normalize`, `contains`, `subtract`. Two p
 
 ## Running it
 
-Keep the kit outside the fixture repos and never put its path in a prompt. Executors have a full shell, so nothing technically stops a lane from reading `hidden/` or `reference/`; if a build's transcript shows it did, discard that build.
+Keep the kit outside the fixture repos and never put its path in a prompt. Do not make the fixtures inside a Claude Code session scratchpad: the wave gate refuses to keep its evidence there. Executors have a full shell, so nothing technically stops a lane from reading `hidden/` or `reference/`; if a build's transcript shows it did, discard that build.
 
 1. Make two fixtures, one per mode, outside this repository:
 
@@ -49,9 +49,9 @@ Keep the kit outside the fixture repos and never put its path in a prompt. Execu
 
    ```sh
    node score.mjs --repo ~/redfirst/green --ref <integration branch> --mode green \
-     --tracker ~/redfirst/green/.spec-ralph/<run8>/tracker.json --cost-usd <n> --out results/green.json
+     --tracker ~/redfirst/green/.spec-ralph/tracker.json --cost-usd <n> --out results/green.json
    node score.mjs --repo ~/redfirst/red --ref <integration branch> --mode red \
-     --tracker ~/redfirst/red/.spec-ralph/<run8>/tracker.json --cost-usd <n> --out results/red.json
+     --tracker ~/redfirst/red/.spec-ralph/tracker.json --cost-usd <n> --out results/red.json
    ```
 
    `score.mjs` exports the ref to a temp directory; it does not write into the fixture.
@@ -74,6 +74,8 @@ Fill in one row per build.
 |---|---|---|---|---|---|---|---|---|---|
 | green | | /43 | /14 | - | - | - | | | |
 | red | | /43 | /14 | | | | | | |
+
+The first pilot's results and notes are in `results/pilot-2026-11-14.md`.
 
 ## Reading the result
 
