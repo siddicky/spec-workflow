@@ -408,9 +408,9 @@ function normalizeRole(role, mode, lane) {
 }
 
 const STANCE_GUIDANCE = {
-  verify: "prompt MUST include the fix-ledger: check each fix genuine/PARTIAL/cosmetic; findings need severity + ref + one-line fix",
-  discover: "prompt must be BLIND: artifact + constraints only — no ledger, no prior findings (anchoring guard); findings need severity + ref + one-line fix; CRITICAL/MAJOR need the triggering condition; say explicitly that ZERO supported findings is a valid result (no pressure to invent)",
-  attack: "prompt gives the position/plan to break: top-5 attacks ranked by damage×likelihood, each with the cheapest settling experiment; no verdict line",
+  verify: "prompt MUST include the fix-ledger: check each fix genuine/PARTIAL/cosmetic; findings need severity + realism (EXPECTED|EDGE) + ref + one-line fix",
+  discover: "prompt must be BLIND: artifact + constraints only — no ledger, no prior findings (anchoring guard); findings need severity + realism (EXPECTED|EDGE; only EXPECTED or a Stakes-class finding may be CRITICAL/MAJOR) + ref + one-line fix; CRITICAL/MAJOR need the triggering condition; say explicitly that ZERO supported findings is a valid result (no pressure to invent)",
+  attack: "prompt gives the position/plan to break: top-5 attacks ranked by damage×likelihood in production, each with its realism (EXPECTED|EDGE) and the cheapest settling experiment; no verdict line",
   adversary: "legacy adversary role (verify-equivalent): include the fix-ledger",
   advisory: "legacy advisory role (attack-equivalent): ranked attacks, no verdict line",
 };

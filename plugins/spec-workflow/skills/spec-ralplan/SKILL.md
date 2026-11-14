@@ -22,7 +22,7 @@ Modes: `advisory` (default; attack lanes only, no gate, cheap), `combo` (voting 
 
 ## 1. Draft the plan
 
-Write `.claude/specs/<slug>.plan.md`: Context, Steps, Critical files, Reused utilities, **AC trace table** with three columns (`| AC | Delivering step | Verified by |`: spec AC-n → delivering step → a backticked command that pins this AC's behaviour: a test file or test id, never a bare suite runner, never `true`/`echo`, never an existence-only `test -f`), `## Pins`, Verification, and optionally `## Test runner`, `## Test paths` and `## Protected paths` (backticked globs for golden fixtures, oracles or characterization data no lane may change unless its step names the file). Research with Haiku `Explore` agents (`model: "haiku"`, cite `path:lines`); a finding is Locked only after you Read the cited lines, else Assumed.
+Write `.claude/specs/<slug>.plan.md`: Context, **`## Stakes`** (the spec's `## Stakes` section copied word for word, or "None stated: defaults apply" when the spec has none; gate reviewers of the build see the plan, not the spec, and rate realism against this), Steps, Critical files, Reused utilities, **AC trace table** with three columns (`| AC | Delivering step | Verified by |`: spec AC-n → delivering step → a backticked command that pins this AC's behaviour: a test file or test id, never a bare suite runner, never `true`/`echo`, never an existence-only `test -f`), `## Pins`, Verification, and optionally `## Test runner`, `## Test paths` and `## Protected paths` (backticked globs for golden fixtures, oracles or characterization data no lane may change unless its step names the file). Research with Haiku `Explore` agents (`model: "haiku"`, cite `path:lines`); a finding is Locked only after you Read the cited lines, else Assumed.
 
 spec-ralph routes and builds from what the plan states, so state it:
 
@@ -49,7 +49,7 @@ Snapshot = `shasum -a 256 <plan file> | cut -d' ' -f1`. Re-run after every plan 
 | advisory | `grok` attack (`codex-attack`), `muse` attack (no backup: at most one codex lane) |
 | combo | `codex` verify, lens AC trace + check strength (`muse-verify`), `claude-blind` discover, `muse` discover (`grok-discover`), `grok` attack (`muse-attack`) |
 | adversary | `codex` verify, lens AC trace + check strength (`muse-verify`), `claude-blind` discover, `muse` discover (`grok-discover`), `grok` discover (`muse-discover2`) (the tracker rejects attack lanes here) |
-| light | `codex` verify, lens AC trace + check strength, effort `high`, model `gpt-6.1-sol` (`muse-verify`); tracker mode `adversary`, see "Light mode" in section 3 |
+| light | `codex` verify, lens AC trace + check strength, effort `high`, model `gpt-6-luna` (`muse-verify`); tracker mode `adversary`, see "Light mode" in section 3 |
 
 Before `create_run`, check each chosen lane's CLI and each backup's CLI resolves on the login PATH (`zsh -lc 'command -v codex muse grok'`, only the ones you use). A backup whose CLI is missing is dropped from that lane (it would fail at failover). A missing CLI: propose its backup in its place (same role and lens), or dropping it if it has none, and confirm with the user before `create_run`. Never start a run with a lane that cannot launch.
 
@@ -71,7 +71,18 @@ Prompt contents: start from the lane's `prompt_skeleton` and fill every `{{PLACE
 - discover: blind (no ledger, no earlier findings), includes ACs whose check would pass without the behaviour.
   In cycle 2 and later of a diff-scoped run, the discover skeleton adds `## Scope of this cycle: the changes`: run the plan diff command, review every changed hunk and the unchanged text a change depends on or affects, tag every finding `[IN-DIFF]` (in a changed hunk or caused by a change) or `[OUTSIDE-DIFF]` (text the changes do not touch), and report an outside-diff defect noticed without re-reviewing the whole plan. With `require_skeleton`, a discover prompt in such a cycle that lacks this cycle's diff command is refused.
 - attack: top 5 attacks, #1 is the cheapest wrong implementation that passes every check. No verdict line.
-- Voting contract: CRITICAL/MAJOR/MINOR/NOTE with ref and one-line fix, triggering condition for CRITICAL/MAJOR, zero findings valid, last line `VERDICT: SHIP` or `VERDICT: FIX-FIRST (N must-fix)`.
+- Voting contract: CRITICAL/MAJOR/MINOR/NOTE with ref and one-line fix, triggering condition for CRITICAL/MAJOR, `Realism: EXPECTED|EDGE` on every finding, zero findings valid, last line `VERDICT: SHIP` or `VERDICT: FIX-FIRST (N must-fix)`.
+
+### Realism: what holds the gate and what ships as a known issue
+
+The gate holds on the severity **you** record with `ledger_add`, not on what a lane wrote, so the realism rule is applied here, in every mode and in spec-ralph's wave gates:
+
+- **EXPECTED** (it happens in the workflow and at the scale the spec states: every run, or a case the spec names as routine): record the lane's severity.
+- **EDGE** (it needs a coincidence the spec does not call routine: a crash between two calls, a lost or late response, a volume past the stated scale, a timing window, an outside outage; or a test gap that leaves only such behaviour unpinned): record it as `MINOR`, whatever the lane called it, with the description starting `[EDGE]` and carrying the trigger, the production signal and the fix. It does not hold the gate and gets no plan change. Adopt it (`adjudicate ADOPTED`, note "known issue KI-n") and add it to the known-issues file (section 4).
+- **Stakes override.** A finding whose damage is in the plan's `## Stakes` "Never acceptable" list (none stated: money moved wrongly, data lost or corrupted, a security or privacy exposure, anything that cannot be undone) keeps the lane's severity at any realism.
+- **The lane gave no rating, or you disagree with it:** rate it yourself against the spec's workflow, scale and Stakes, and say in the `ledger_add` description which spec line decided it. A lane that calls something EDGE which the spec names as routine is wrong: record it EXPECTED. Example (IWD-9707 card): "one late credit closes two open alerts of the same member" is EXPECTED, because the spec's CSR workflow names retries and double charges as the normal case; "the process dies between the row write and the Slack call, so the card is never updated" is EDGE, and ships as a known issue.
+- **A fix that grows the plan.** When fixing a finding would add a plan step, a new mechanism (a sweep, a reconciliation pass, a pending state) or a new table or column, and the finding is not both EXPECTED and Stakes damage, do not write the fix on your own. Ask (`AskUserQuestion`), first option **Ship as a known issue (Recommended)**, then **Fix now** (say what it adds: steps, files, another review cycle). Each fix made in review is reviewed again, and most later-cycle findings are against text earlier fixes added.
+- **Operator questions** about any finding that is not EXPECTED put "ship as a known issue" first and mark it Recommended.
 
 A dead or contract-violating lane is re-run once (`next_action` says so); a second failure fails over to its backup automatically. Only a lane with no backup moves in-session, and the gate then lists it under `coverage_not_independent`; copy that into the synthesis. Write `review-run/review-synthesis-c<N>.md` after every cycle.
 
@@ -83,7 +94,7 @@ Run config (show it at the confirm step like any other):
 
 - `create_run` with `mode: "adversary"`, `gate_rule: "consensus"`, `cycle_cap: 1`, `convergence_check: false` (one cycle cannot hold for a confirmation cycle; spec-ralph's gate runs set it the same way), `confirmation_scope: "full"` (diff scope needs a cycle 2), `skeleton_stage: "ralplan"`, `require_skeleton: true`, `snapshot`, `artifact_path`, `base_dir`, `min_server_version: "1.10.0"`, name `<slug>-plan`.
 - `lanes`: one lane, `{lane: "codex", role: "verify", lens: "AC trace + check strength", effort: "high", backup: {lane: "muse-verify", effort: "xhigh"}}`. Light mode fixes this lane: `--lanes` with `--mode light` is refused (say so and ask whether the operator wants light with this lane or a normal mode with theirs).
-- Model `gpt-6.1-sol`. The tracker has no per-lane model field, so set it in the environment of every codex command you launch from this run: run `export CODEX_COMPANION_MODEL=gpt-6.1-sol && <command>` instead of `<command>`. The companion prints `model=<id>` on the first line of the lane's `.err` file: check it says `gpt-6.1-sol` after the first launch, and stop the lane if it does not.
+- Model `gpt-6-luna`. The tracker has no per-lane model field, so set it in the environment of every codex command you launch from this run: run `export CODEX_COMPANION_MODEL=gpt-6-luna && <command>` instead of `<command>`. The companion prints `model=<id>` on the first line of the lane's `.err` file: check it says `gpt-6-luna` after the first launch, and stop the lane if it does not.
 
 Cycle (driven by `next_action` as usual):
 
@@ -96,14 +107,14 @@ Cost: one review call plus one attest call per batch of fixes, usually two or th
 
 ### Advisory
 
-1. `ledger_add` each attack with a severity: damage × likelihood high → CRITICAL/MAJOR, else MINOR/NOTE.
+1. `ledger_add` each attack with a severity by the realism rule above: damage high and `Realism: EXPECTED` (or Stakes damage) → CRITICAL/MAJOR, else MINOR/NOTE and a known issue.
 2. `adjudicate` each: ADOPTED (revise the plan, then `cycle_fixed=N`) or ADJUDICATED-INVALID (`note` must cite file:line or a settling-experiment result; opinion alone is not enough).
 3. **Stop** when a cycle adopts no CRITICAL/MAJOR, or at the cap. If the last cycle adopted a must-fix, list that revision as **unreviewed residue**.
 4. Cycle 2: recompute the snapshot, `next_cycle`, re-run attack lanes only (`add_lane` rejects discover/verify here). `gate_status` is always N/A.
 
 ### Combo and adversary
 
-1. `ledger_add` every finding with its lane; a second lane re-finding the same defect is `duplicate_of` (independent re-discovery). In a diff-scoped cycle (cycle 2 and later) pass `scope` on every new finding and every `duplicate_of` re-report: `in_diff` for `[IN-DIFF]`, `outside_diff` for `[OUTSIDE-DIFF]`; a finding from a verify or attack lane or from you carries no tag, so decide from the cycle's diff (`plan_diff_cmd`). `scope` is refused in cycle 1, in a `full` run, and in a cycle that fell back to a whole-plan review (no stored copy of a revision: `next_cycle` warns). A finding's scope is the strictest of everything reported about it, merged duplicates included; a missing scope counts as `in_diff`. When a lane gives a reproducing command or the exact lines that show the defect, pass it as `repro`: executable evidence outranks votes (`apply_consensus` adopts an unrefuted must-fix with one, and refutations alone cannot invalidate it).
+1. `ledger_add` every finding with its lane, at the severity the realism rule above gives it (an EDGE finding is `MINOR` with an `[EDGE]` description and goes to the known-issues file); a second lane re-finding the same defect is `duplicate_of` (independent re-discovery). In a diff-scoped cycle (cycle 2 and later) pass `scope` on every new finding and every `duplicate_of` re-report: `in_diff` for `[IN-DIFF]`, `outside_diff` for `[OUTSIDE-DIFF]`; a finding from a verify or attack lane or from you carries no tag, so decide from the cycle's diff (`plan_diff_cmd`). `scope` is refused in cycle 1, in a `full` run, and in a cycle that fell back to a whole-plan review (no stored copy of a revision: `next_cycle` warns). A finding's scope is the strictest of everything reported about it, merged duplicates included; a missing scope counts as `in_diff`. When a lane gives a reproducing command or the exact lines that show the defect, pass it as `repro`: executable evidence outranks votes (`apply_consensus` adopts an unrefuted must-fix with one, and refutations alone cannot invalidate it).
 2. **Cross-examine** (`next_action` names the lane and findings): `assign_task kind=attest` with `ATTEST F-NNN: CONFIRM|REFUTE|CANNOT-VERIFY — evidence` lines, then `record_result kind=attest task_id=<A-NNN>`. A lane can run several attest tasks at once; each has its own `task_id`. Lens run in-session: `attest` directly; it closes the lane's attest task once every finding in it is attested. Agreement between models is weak evidence: a CRITICAL/MAJOR is adopted only with an evidenced CONFIRM, a blind re-discovery or a repro, and `adjudicate ADOPTED` on one without them needs `evidence` (what you checked).
 3. `apply_consensus`. `adjudicate` what it leaves, with evidence.
 4. Revise the plan, recompute the snapshot, and record it as the gated revision: `gate_status snapshot=<new hash> artifact_path=<plan>`. Attestations recorded after that default to it.
@@ -119,7 +130,9 @@ Cost: one review call plus one attest call per batch of fixes, usually two or th
 
 ## 4. Approval gate
 
-Append a **Review record** to the plan: run id; mode; lanes with stances (and any failover: which lane took over which lens); cycles used and each cycle's strategy (review or propose); gate result (OPEN, HELD, or N/A) with warnings, or the advisory dispositions; `carry_from` run id if any; late findings (each F-id, severity, title); the confirmation scope; `coverage_not_independent` if any lens ran in-session; unreviewed residue; lane count, flagged if under 3.
+Write the known issues first: `.claude/specs/<slug>.known-issues.md` (create it; append when it exists, ids continue), one row per finding recorded `[EDGE]` and per accepted residual, in the format of spec-deep-dive section 6 (`| KI | From | Trigger | Signal in production | Fix if it happens | Status |`, `From` = `plan F-NNN`, status `open`). It is a separate file because the plan is hash-locked once a build starts and the wave gates append to the same list. The approval question states the count and the three most likely ones ("Approving ships with N known issues").
+
+Append a **Review record** to the plan: run id; mode; lanes with stances (and any failover: which lane took over which lens); cycles used and each cycle's strategy (review or propose); gate result (OPEN, HELD, or N/A) with warnings, or the advisory dispositions; `carry_from` run id if any; late findings (each F-id, severity, title); the confirmation scope; `coverage_not_independent` if any lens ran in-session; unreviewed residue; the known-issues file path and its count; lane count, flagged if under 3.
 
 `AskUserQuestion`: Approve / Request changes / Cancel.
 

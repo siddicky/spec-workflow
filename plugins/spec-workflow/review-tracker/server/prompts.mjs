@@ -27,17 +27,31 @@ export function effortError(laneId, effort) {
   return null;
 }
 
+// Realism: how likely a finding is to happen in production. The gate holds on the severity the orchestrator records
+// (CRITICAL/MAJOR), so the rating has to be on every finding for the orchestrator to record an EDGE one as a known
+// issue (MINOR) instead of a must-fix. Shipping with known issues is intended: they are fixed when production hits them.
+const REALISM = [
+  "- Every finding carries `Realism: EXPECTED` or `Realism: EDGE`, judged against the workflow and scale the spec states, not against what could be imagined:",
+  "  - EXPECTED: it happens in the workflow the spec describes, at the scale the spec states: on every run, or in a case the spec names as routine.",
+  "  - EDGE: it needs a coincidence the spec does not describe as routine: a crash between two calls, a lost or late response, a volume past the stated scale, a timing window, an outage of something outside the system.",
+  "  - A test gap or weak check is rated by the behaviour it leaves unpinned: EXPECTED when that behaviour is on the routine path, EDGE otherwise.",
+  "- Only an EXPECTED finding may be CRITICAL or MAJOR. One exception: a finding whose damage is in the Stakes the spec or plan lists as never acceptable (when it lists none: money moved wrongly, data lost or corrupted, a security or privacy exposure, anything that cannot be undone) keeps its severity at any realism; write `Stakes: <which>` on it.",
+  "- An EDGE finding is MINOR or NOTE and ships as a known issue. Give it three short parts: the trigger, the signal that would show it in production (a log line, an error, what a user would report), and the fix to apply if it happens.",
+];
+
 const CONTRACT_VOTING = [
   "## Output contract",
   "- Findings ranked CRITICAL / MAJOR / MINOR / NOTE. Each has a ref (`plan:line` or `file:line`), the problem, and a one-line fix.",
   "- Every CRITICAL or MAJOR states its triggering condition: the input, state or sequence that makes it fail.",
+  ...REALISM,
   "- Ground every finding in something you read or ran; say so when you could not verify it.",
   "- Zero supported findings is a valid result. Do not invent findings to have something to report.",
-  "- The last line is exactly `VERDICT: SHIP` or `VERDICT: FIX-FIRST (N must-fix)`, nothing after it.",
+  "- The last line is exactly `VERDICT: SHIP` or `VERDICT: FIX-FIRST (N must-fix)`, nothing after it. N counts CRITICAL and MAJOR only: known issues do not hold a ship.",
 ];
 const CONTRACT_ATTACK = [
   "## Output contract",
-  "- Exactly the top 5 attacks, ranked by damage × likelihood.",
+  "- Exactly the top 5 attacks, ranked by damage × likelihood in production. Attacks on the routine path come first.",
+  "- Each attack carries `Realism: EXPECTED` (it happens in the workflow and at the scale the spec states) or `Realism: EDGE` (it needs a coincidence the spec does not describe as routine: a crash window, a lost response, a volume past the stated scale, a timing window, an outside outage). An EDGE attack also names the signal that would show it in production. Write `Stakes: <which>` when the damage is one the spec or plan lists as never acceptable (when it lists none: money moved wrongly, data lost or corrupted, a security or privacy exposure, anything that cannot be undone).",
   "- Each attack names the cheapest experiment that would settle it (a command to run, a file to read, an input to try).",
   "- No verdict line.",
 ];
@@ -47,7 +61,7 @@ const CHECK_STRENGTH_TABLE = [
   "",
   "| AC | check | behaviour the check pins | a plausible WRONG implementation that would still pass it | strong / weak |",
   "",
-  "A check is weak when it passes on today's code, runs a whole suite with no selector, only checks that a file exists, greps for text a comment could satisfy, or compares against a value copied from the implementation. A weak check that is the only evidence for an AC is a MAJOR finding.",
+  "A check is weak when it passes on today's code, runs a whole suite with no selector, only checks that a file exists, greps for text a comment could satisfy, or compares against a value copied from the implementation. A weak check that is the only evidence for an AC is a finding rated by the behaviour it leaves unpinned: MAJOR when that behaviour is on the routine path (Realism: EXPECTED), a known issue (MINOR, Realism: EDGE) when only an edge case is unpinned.",
 ];
 
 const TEST_INTEGRITY = [
@@ -81,7 +95,7 @@ const LENSES = {
     verify: [
       "## Your stance: verify the merged result against the plan",
       "1. For each plan AC this wave touches, show the code in the merged diff that delivers it, or report it missing.",
-      "   Where the AC list marks pins as REQUIRED COVERAGE (an AC several steps deliver, so no lane wrote those tests first): once the code that delivers the AC is on this head, name for each pin the test on the merged head that would fail if the pinned behaviour were missing. A pin with no such test is a MAJOR finding.",
+      "   Where the AC list marks pins as REQUIRED COVERAGE (an AC several steps deliver, so no lane wrote those tests first): once the code that delivers the AC is on this head, name for each pin the test on the merged head that would fail if the pinned behaviour were missing. A pin with no such test is a finding rated by the pinned behaviour: MAJOR when it is on the routine path (Realism: EXPECTED), a known issue (MINOR, Realism: EDGE) when the pin covers an edge case.",
       "2. Check strength, restricted to the checks this wave added or changed:",
       ...CHECK_STRENGTH_TABLE,
       "3. Test integrity:",
@@ -95,7 +109,7 @@ const LENSES = {
     ],
     attack: [
       "## Your stance: attack",
-      "Break the merged result: inputs, states, concurrency, error paths and integration points where it fails in real use, and any AC it only appears to meet because its check is weak.",
+      "Break the merged result where it fails in real use: start with the routine path (the inputs, states and integration points every run goes through), then concurrency and error paths, and any AC it only appears to meet because its check is weak.",
     ],
   },
 };
