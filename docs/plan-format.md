@@ -1,0 +1,128 @@
+# Spec and plan format
+
+Both files live in `.claude/specs/` (for a multi-repo plan, the workspace's `.claude/specs/`). The skills write them; you approve them. This page is the reference for what each section means to the stages that read it.
+
+## Spec: `<slug>.md`
+
+Written by `/spec-interview`.
+
+```markdown
+# Export as JSON
+> Status: APPROVED by user on 2026-11-14
+
+## Goal
+## Fact base
+## Locked decisions
+## Unconfirmed assumptions
+## Acceptance criteria
+- AC-1: `export --json` writes one JSON object per record to stdout.
+- AC-2: an unknown field name exits 2 with the field named on stderr.
+## Non-goals
+## Open items
+## Ambiguity
+## Challenge mode
+```
+
+- **Status line.** `> Status: DRAFT — unapproved` until you approve; `> Status: APPROVED by user on <YYYY-MM-DD>` after. `/spec-ralplan` refuses anything else.
+- **Acceptance criteria.** Numbered `AC-n`. Each names an outcome a test can observe and that fails on today's code, or says why it cannot (an absence check, or a pure refactor).
+- **Ambiguity.** The interview's final score, the threshold, and whether the threshold came from `--threshold` or the default (10%).
+
+## Plan: `<slug>.plan.md`
+
+Written by `/spec-ralplan`. The build reads the sections below; others (Context, Critical files, Reused utilities) are for people and reviewers.
+
+```markdown
+# Export as JSON
+> Status: APPROVED by user on 2026-11-14
+
+## Steps
+1. **Serializer.** Add `toJson` in `src/export/json.ts`; tests in `test/json.test.ts`.
+   Depends on: none
+   Files: `src/export/json.ts`, `test/json.test.ts`
+2. **CLI flag.** Wire `--json` in `src/cli.ts`.
+   Depends on: step 1
+   Files: `src/cli.ts`
+
+## AC trace table
+| AC | Delivering step | Verified by |
+|---|---|---|
+| AC-1 | 1, 2 | `npx vitest run test/cli-json.test.ts` |
+| AC-2 | 2 | `npx vitest run test/cli-fields.test.ts` |
+
+## Pins
+- P-1.1 each record is one line of valid JSON
+- P-2.1 an unknown field exits 2 and names the field on stderr
+
+## Test runner
+- `npx vitest run {files}`
+
+## Verification
+- `npm test`
+
+## Protected paths
+- `test/fixtures/golden/**`
+```
+
+### Steps
+
+Numbered top-level items. Each step becomes one build task.
+
+| Line | Meaning |
+|---|---|
+| `Depends on: step 2, step 4` | The task starts only once those steps have merged. `none`, `n/a` and ranges (`steps 3-5`) parse. An unknown step or a cycle makes the build refuse the plan. |
+| `Files: ...` | Backticked paths the step creates or edits (bullet lines of paths below it count too). Two tasks that declare the same file never run in the same wave. |
+| `Repo: <alias>` | Multi-repo plans only: the one repo this step changes. See [Multi-repo builds](multi-repo.md). |
+
+A plan with no `Depends on` line at all, or a step that declares no file, is allowed with a warning: routing falls back to plan order and cannot keep overlapping steps apart.
+
+### AC trace table
+
+Three columns: `| AC | Delivering step | Verified by |`. The check is the first backticked command in the last column whose program resolves on your login `PATH`.
+
+- **One delivering step:** the check runs in that task's lane after every iteration, and again at every merge.
+- **Several delivering steps:** the check is a merge check. It runs only once every delivering task has landed; before that it is expected to fail.
+
+The check must fail if the AC's behaviour were missing. The plan preview warns about checks that cannot: a whole-suite runner with no selector, an existence-only `test -f`, a `grep` that already passes, or `true` / `echo`.
+
+### Pins
+
+The behaviours each AC's tests must pin, one per line:
+
+- `- P-<ac>.<n> <behaviour>`: for example `P-3.1`, `P-3.2` for AC-3. An indented line continues the pin above it.
+- `- AC-<n>: no test: <refactor | absence | docs> — <reason>`: an AC no test can pin.
+
+Pins of an AC that exactly one step delivers belong to that step's task. With red-first on, that task writes one failing test per pin before any implementation (see [Red-first tests](red-first.md)). Pins of an AC several steps deliver go to the wave gate as required coverage instead.
+
+### Test runner (optional)
+
+One backticked command containing `{files}` that runs given test files, for example `` `npx vitest run {files}` ``. With red-first on, gate-finding tasks use it too: the finding id becomes the pin, and the runner over the new test files becomes the task's regression check. In a multi-repo plan, give one line per repo, tagged `[alias]`.
+
+### Test paths (optional)
+
+Backticked globs that extend the built-in test-file matcher, for repos whose tests live somewhere unusual.
+
+### Verification
+
+Repo-wide commands (a full test suite, a type-check, a linter) that run at every merge. They are baselined before wave 1 and judged by delta, so a suite that already fails on the base only produces tasks for failures that are new.
+
+### Protected paths (optional)
+
+Backticked globs for files no lane may change unless its step names the path literally: golden fixtures, oracles, characterization data. An unnamed edit fails the iteration.
+
+### Repos (multi-repo plans only)
+
+```markdown
+## Repos
+- `api` — the backend
+- `web` — the frontend
+```
+
+The aliases of the repos this plan changes. Its presence makes the plan a multi-repo plan; see [Multi-repo builds](multi-repo.md).
+
+## Previewing a plan
+
+```
+node plugins/spec-workflow/skills/spec-flow/scripts/preview_plan.mjs .claude/specs/<slug>.plan.md
+```
+
+It prints what the build will see, without starting one: tasks with their dependencies and pins, the wave-1 tasks, merge pins, unpinned ACs, the test runner, and every warning. `/spec-flow` shows the same preview in its brief before a build.
