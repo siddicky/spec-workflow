@@ -8,7 +8,16 @@
 // lanes merge, and only then do the checks run, each in the repo its command names (a leading SR_REPO=<alias>), with
 // SPEC_RALPH_WS set to --workspace-root (the _merge worktrees laid out like the workspace) so a check can reach a
 // sibling repo at its merged head. result.json then carries repos {alias: {base_sha, head_sha}}; every merged,
-// already, conflict and error row names its repo.
+// already, conflict and error row names its repo, and every check row the repo it ran in.
+//
+// Attribution (workspace runs; --attribute 0 turns it off): a Verification command that fails with a failure the
+// run's base did not have is traced to the repo whose change brought it. One repo changed in this wave: that repo.
+// Several: the command is run again with one changed repo at a time put back on its wave base (the others at
+// their merged heads); a repo without whose change the failure is gone introduced it (two repos are both named
+// when the failure takes both changes together). The row then carries attribution {changed, introduced_by, method:
+// "single-change" | "bisect" | "inconclusive"}. Inconclusive: putting back any one repo leaves the failure (two
+// changes each bring it alone, or it was there before this wave), a rerun timed out, or a branch was left out of
+// the merge.
 //
 // Exit: 0 ran to completion (the verdict is in result.json), 75 another live instance holds
 // <out-dir>/merge.pid, 1 infrastructure failure (result.json carries "error"), 128+n on signal n.
@@ -20,7 +29,7 @@ import {
 } from "./lane-iter.mjs";
 import { applyDelta, failureSignatures } from "./check-delta.mjs";
 
-const FLAGS = ["repo", "worktree", "branch", "manifest", "out-dir", "path-env", "check-timeout-sec", "workspace-root"];
+const FLAGS = ["repo", "worktree", "branch", "manifest", "out-dir", "path-env", "check-timeout-sec", "workspace-root", "attribute"];
 const SR_REPO_RE = /^SR_REPO=([A-Za-z0-9][A-Za-z0-9._-]*)\s+/;
 
 // The failure-signature matcher and the delta verdict live in check-delta.mjs (lane-iter shares them).
@@ -42,6 +51,8 @@ function readManifest(file) {
     lanes: m.lanes,
     repos: m.repos ?? null,
     verification: checkList(checks.verification, `manifest ${file} checks.verification`),
+    // {cmd: failure signatures on the run's base}, for the Verification commands that failed there
+    attributionBaseline: m.attribution_baseline && typeof m.attribution_baseline === "object" ? m.attribution_baseline : {},
     merge: checkList(checks.merge, `manifest ${file} checks.merge`),
     local: checkList(checks.local, `manifest ${file} checks.local`),
     baseline: m.baseline === true,
@@ -119,13 +130,50 @@ async function workspaceMerge(flags, outDir, partial, manifest) {
     const results = [];
     for (const [k, c] of list.entries()) {
       if (!ran.has(c.cmd)) ran.set(c.cmd, await runCheck(c.cmd, { cwd: cwdOf(c.cmd), pathEnv, extraEnv, timeoutSec, log: path.join(outDir, `${prefix}-${k + 1}.log`) }));
-      results.push(applyDelta(c, ran.get(c.cmd)));
+      results.push({ ...applyDelta(c, ran.get(c.cmd)), repo: String(c.cmd).match(SR_REPO_RE)?.[1] ?? null });
     }
     return results;
   };
   const verification = (await runAll(manifest.verification, "vcheck")).map((c) => (c.exit === 0 ? c : { ...c, sigs: failureSignatures(c.log) }));
   const merge_checks = await runAll(manifest.merge, "mcheck");
   const local_checks = await runAll(manifest.local, "lcheck");
+  if (flags.attribute !== "0") {
+    const changed = repos.filter((r) => heads[r.alias] !== bases[r.alias]).map((r) => r.alias);
+    const partialMerge = outcome.conflicts.length + outcome.errors.length > 0;
+    for (const [k, c] of verification.entries()) {
+      if (c.exit === 0 || c.timed_out || !changed.length) continue;
+      const known = new Set(baseline?.find((b) => b.cmd === c.cmd)?.sigs ?? manifest.attributionBaseline[c.cmd] ?? []);
+      const fresh = (c.sigs ?? []).filter((x) => !known.has(x));
+      // every failure line was already there on the run's base: nobody's change
+      if ((c.sigs ?? []).length && !fresh.length) continue;
+      const attribution = { changed, introduced_by: [], method: "inconclusive" };
+      if (partialMerge) attribution.reason = "a branch was left out of this merge";
+      else if (changed.length === 1) Object.assign(attribution, { introduced_by: changed, method: "single-change" });
+      else {
+        attribution.reruns = [];
+        for (const alias of changed) {
+          const r = byAlias.get(alias);
+          const log = path.join(outDir, `attr-${k + 1}-${alias}.log`);
+          let row;
+          try {
+            git(r.worktree, ["checkout", "-f", "--detach", bases[alias]]);
+            row = await runCheck(c.cmd, { cwd: cwdOf(c.cmd), pathEnv, extraEnv, timeoutSec, log });
+          } finally {
+            git(r.worktree, ["checkout", "-f", r.branch]);
+            if (headSha(r.worktree) !== heads[alias]) throw new InfraError(`attribution left ${r.worktree} off its merged head ${heads[alias]}`);
+          }
+          const left = row.exit === 0 ? [] : failureSignatures(log);
+          // gone without this repo's change: it passes, or none of the new failure lines is left
+          const gone = !row.timed_out && (row.exit === 0 || (fresh.length > 0 && !fresh.some((x) => left.includes(x))));
+          attribution.reruns.push({ without: alias, exit: row.exit, timed_out: row.timed_out, log, gone });
+          if (gone) attribution.introduced_by.push(alias);
+        }
+        if (attribution.introduced_by.length) attribution.method = "bisect";
+        else attribution.reason = attribution.reruns.some((x) => x.timed_out) ? "a rerun timed out" : "the failure stays whichever single repo is put back on its wave base";
+      }
+      verification[k] = { ...c, attribution };
+    }
+  }
   return {
     wave: manifest.wave,
     base_sha: null,

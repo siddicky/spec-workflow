@@ -12,7 +12,7 @@ NODE=${NODE:-$(command -v node || ls -d $HOME/.nvm/versions/node/*/bin/node 2>/d
 SERVER=$TD/../server
 T=$(cd /tmp && pwd -P)/rt-ws   # real path: the tracker records realpaths
 rm -rf $T && mkdir -p $T/srv $T/state
-cp $SERVER/review-tracker.mjs $SERVER/jev.mjs $SERVER/impl.mjs $SERVER/prompts.mjs $SERVER/jev-integrity.mjs $SERVER/test-paths.mjs $SERVER/gate-model.mjs $SERVER/workspace.mjs $T/srv/ && ln -s $SERVER/node_modules $T/srv/node_modules
+cp $SERVER/review-tracker.mjs $SERVER/jev.mjs $SERVER/impl.mjs $SERVER/prompts.mjs $SERVER/jev-integrity.mjs $SERVER/test-paths.mjs $SERVER/gate-model.mjs $SERVER/workspace.mjs $SERVER/ports.mjs $T/srv/ && ln -s $SERVER/node_modules $T/srv/node_modules
 export REVIEW_TRACKER_JEV_FAKE=1 REVIEW_TRACKER_STATE_DIR=$T/state REVIEW_TRACKER_COMPANION_ROOT=$TD/../companions SPEC_RALPH_SERVER_ROOT=$TD/..
 unset SPEC_RALPH_EXECUTOR_CMD
 PATHENV="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
@@ -287,6 +287,144 @@ check "state.json lists it open" "open feat-plan" "$(jq -r ".reviews[\"$RR\"] | 
 rt close_run "{\"run_id\":\"$RR\",\"reason\":\"test\",\"force\":true}" >/dev/null
 check "close_run marks it closed there" "closed" "$(jq -r ".reviews[\"$RR\"].status" $W/.spec-ralph/state.json)"
 check "the server reports 1.11.0" '"1.11.0"' "$(rt list_runs '{}' | jq .server_version)"
+
+print "== 8. a failing Verification command is traced to the repo whose change brought it =="
+cat > $SPECS/attr.plan.md <<'EOF'
+# attr
+> Status: APPROVED by user on 2026-11-10
+
+## Repos
+- `api`
+- `web`
+- `lib`
+
+## Steps
+1. **Api.** Create `a.txt`.
+   Repo: api
+2. **Web.** Create `b.txt`.
+   Repo: web
+3. **Lib.** Create `c.txt`.
+   Repo: lib
+
+## AC trace table
+| AC | Delivering step | Verified by |
+|---|---|---|
+| AC-1 | 1 | `test -f a.txt` |
+| AC-2 | 2 | `test -f b.txt` |
+| AC-3 | 3 | `test -f c.txt` |
+
+## Verification
+- [web] `sh attr-one.sh`
+- [lib] `sh attr-either.sh`
+EOF
+# web's command breaks on api's change alone; lib's breaks on api's change or on web's, each by itself
+print 'test ! -f "$SPEC_RALPH_WS/api/break.txt" || { echo "FAIL contract with api"; exit 1; }' > $W/web/attr-one.sh
+print 'test ! -f "$SPEC_RALPH_WS/api/break.txt" && test ! -f "$SPEC_RALPH_WS/web/b.txt" || { echo "FAIL lib sees a change"; exit 1; }' > $W/lib/attr-either.sh
+for r in web lib; do git -C $W/$r add -A; git -C $W/$r commit -qm attr; done
+OUT=$(create $SPECS/attr.plan.md); RA=$(print -r -- "$OUT" | jq -r .run_id); RA8=${RA:2:8}
+check "the attribution run is created" '"resumed": false' "$OUT"
+TA() { jq -r "$1" $W/.spec-ralph/runs/$RA8/tracker.json; }
+rt route_wave "{\"run_id\":\"$RA\",\"candidates\":[{\"task_id\":\"T-1\"},{\"task_id\":\"T-2\"},{\"task_id\":\"T-3\"}]}" >/dev/null
+PORTS=()
+for tk in "T-1:echo a > a.txt; echo x > break.txt" "T-2:echo b > b.txt" "T-3:echo c > c.txt"; do
+  A=$(rt assign_lane_iteration "{\"run_id\":\"$RA\",\"task_id\":\"${tk%%:*}\"}"); PORTS+=($(print -r -- "$A" | jq -r .port)); runcmd "${tk#*:}" "$A"
+done
+check "the three lanes of one run have three ports" "3" "$(print -l $PORTS | sort -u | grep -c .)"
+
+print "== 9. lane ports are reserved across runs (the registry in the state dir) =="
+W2=$T/ws2; mkdir -p $W2/.claude/specs; mkrepo $W2/zed; print '{"id":"other"}' > $W2/.spec-workspace.json
+cat > $W2/.claude/specs/zed.plan.md <<'EOF'
+# zed
+> Status: APPROVED by user on 2026-11-10
+
+## Repos
+- `zed`
+
+## Steps
+1. **Zed.** Create `z.txt`.
+   Repo: zed
+
+## AC trace table
+| AC | Delivering step | Verified by |
+|---|---|---|
+| AC-1 | 1 | `test -f z.txt` |
+EOF
+zcreate() { rt create_impl_run "$(jq -nc --arg p $W2/.claude/specs/zed.plan.md --arg w $W2 --arg pe "$PATHENV" '{plan_path:$p,workspace:$w,path_env:$pe}')"; }
+RZ=$(zcreate | jq -r .run_id)
+rt route_wave "{\"run_id\":\"$RZ\",\"candidates\":[{\"task_id\":\"T-1\"}]}" >/dev/null
+AZ=$(rt assign_lane_iteration "{\"run_id\":\"$RZ\",\"task_id\":\"T-1\"}"); PZ=$(print -r -- "$AZ" | jq -r .port)
+check "a second open run's first lane is L-1 too" "L-1" "$(print -r -- "$AZ" | jq -r .lane_id)"
+check "…and gets a port no lane of the other open run holds" "free" "$( (( ${PORTS[(Ie)$PZ]} )) && echo taken || echo free)"
+check "the registry names the run and lane holding each port" "$RZ L-1" "$(jq -r ".ports[\"$PZ\"] | \"\(.run_id) \(.lane_id)\"" $T/state/ports.json)"
+rt close_impl_run "{\"run_id\":\"$RZ\",\"outcome\":\"aborted\"}" >/dev/null
+RZ2=$(zcreate | jq -r .run_id)
+rt route_wave "{\"run_id\":\"$RZ2\",\"candidates\":[{\"task_id\":\"T-1\"}]}" >/dev/null
+check "a closed run's port is handed out again" "$PZ" "$(rt assign_lane_iteration "{\"run_id\":\"$RZ2\",\"task_id\":\"T-1\"}" | jq -r .port)"
+rt close_impl_run "{\"run_id\":\"$RZ2\",\"outcome\":\"aborted\"}" >/dev/null
+# six reservations at once, each for a lane of its own open run: the lock makes them six different ports
+mkdir -p $T/pstate; PIDS=()
+for i in 1 2 3 4 5 6; do
+  print "{\"status\":\"open\",\"lanes\":[{\"id\":\"L-1\",\"status\":\"running\"}]}" > $T/pstate/t$i.json
+  ( cd $T/srv && "$NODE" --input-type=module -e "import {reservePort} from './ports.mjs'; console.log(reservePort('$T/pstate',{run_id:'r$i',lane_id:'L-1',tracker:'$T/pstate/t$i.json'}))" > $T/pstate/p$i.txt ) &
+  PIDS+=($!)
+done
+wait $PIDS   # not a bare wait: the tracker server is a background job of this shell too
+check "six concurrent reservations get six ports" "6" "$(cat $T/pstate/p*.txt | sort -u | grep -c .)"
+print '{"status":"closed","lanes":[]}' > $T/pstate/t1.json
+check "a port whose run closed goes to the next lane that asks" "$(cat $T/pstate/p1.txt)" "$(cd $T/srv && "$NODE" --input-type=module -e "import {reservePort} from './ports.mjs'; console.log(reservePort('$T/pstate',{run_id:'r7',lane_id:'L-1',tracker:'$T/pstate/t2.json'}))")"
+
+print "== 8 (continued). the merge: bisect over the changed repos =="
+for l in L-1:T-1 L-2:T-2 L-3:T-3; do
+  rt record_lane_iteration "{\"run_id\":\"$RA\",\"lane_id\":\"${l%%:*}\",\"jev\":false,\"jev_skip_reason\":\"test\"}" >/dev/null; doattest $RA ${l%%:*} ${l##*:} FIXED >/dev/null
+done
+M=$(rt assign_wave_merge "{\"run_id\":\"$RA\"}"); runcmd true "$M"
+OUT=$(rt record_wave_merge "{\"run_id\":\"$RA\"}")
+WD=$W/.spec-ralph/runs/$RA8/waves/w1
+check "both Verification commands fail on the merged heads" "2" "$(print -r -- "$OUT" | jq '[.failing[]|select(.kind=="verification")]|length')"
+check "the baseline records each repo's base sha" "$(git -C $W/api rev-parse main) $(git -C $W/web rev-parse main)" "$(TA '.verification_baseline | "\(.repos.api) \(.repos.web)"')"
+check "…and a composite sha, not null" "api@" "$(TA '.verification_baseline.sha')"
+check "web's failure is traced to api's change by bisect" '{"changed":["api","web","lib"],"introduced_by":["api"],"method":"bisect"}' "$(TA '.waves[0].merge.verification[0].attribution|tojson')"
+check "…the row names the repo the command ran in" "web" "$(TA '.waves[0].merge.verification[0].repo')"
+check "…one rerun per changed repo" "3" "$(ls $WD/attr-1-*.log | wc -l | tr -d ' ')"
+check "the fix task stays bound to the repo the command runs in" "web" "$(TA '[.tasks[]|select(.source=="verification")][0].repo')"
+check "…carries the attribution" '["api"]' "$(TA '[.tasks[]|select(.source=="verification")][0].attribution.introduced_by|tojson')"
+check "…and says so in its text" "Introduced by the change in repo api" "$(TA '[.tasks[]|select(.source=="verification")][0].step_text')"
+check "a failure either change brings alone is inconclusive" 'inconclusive []' "$(TA '.waves[0].merge.verification[1].attribution | "\(.method) \(.introduced_by|tojson)"')"
+check "…and its task says it was not traced" "Not traced to one repo" "$(TA '[.tasks[]|select(.source=="verification")][1].step_text')"
+check "the merge worktrees are back on the merged heads" "$(TA '.integration_heads.api') $(TA '.integration_heads.web')" "$(git -C $W/.spec-ralph/runs/$RA8/worktrees/_merge/api rev-parse HEAD) $(git -C $W/.spec-ralph/runs/$RA8/worktrees/_merge/web rev-parse HEAD)"
+check "…on the integration branch, not detached" "spec-ralph/attr-$RA8/integration" "$(git -C $W/.spec-ralph/runs/$RA8/worktrees/_merge/api symbolic-ref --short HEAD)"
+rt close_impl_run "{\"run_id\":\"$RA\",\"outcome\":\"aborted\"}" >/dev/null
+check "the report lists the traced failures" "| introduced by |" "$(cat $W/.spec-ralph/runs/$RA8/report.md)"
+# one changed repo: no rerun, the answer is that repo
+cat > $SPECS/attr1.plan.md <<'EOF'
+# attr1
+> Status: APPROVED by user on 2026-11-10
+
+## Repos
+- `api`
+- `web`
+
+## Steps
+1. **Api.** Create `a.txt`.
+   Repo: api
+
+## AC trace table
+| AC | Delivering step | Verified by |
+|---|---|---|
+| AC-1 | 1 | `test -f a.txt` |
+
+## Verification
+- [web] `sh attr-one.sh`
+EOF
+OUT=$(create $SPECS/attr1.plan.md); R1=$(print -r -- "$OUT" | jq -r .run_id); R18=${R1:2:8}
+rt route_wave "{\"run_id\":\"$R1\",\"candidates\":[{\"task_id\":\"T-1\"}]}" >/dev/null
+A=$(rt assign_lane_iteration "{\"run_id\":\"$R1\",\"task_id\":\"T-1\"}"); runcmd 'echo a > a.txt; echo x > break.txt' "$A"
+rt record_lane_iteration "{\"run_id\":\"$R1\",\"lane_id\":\"L-1\",\"jev\":false,\"jev_skip_reason\":\"test\"}" >/dev/null; doattest $R1 L-1 T-1 FIXED >/dev/null
+M=$(rt assign_wave_merge "{\"run_id\":\"$R1\"}"); runcmd true "$M"
+rt record_wave_merge "{\"run_id\":\"$R1\"}" >/dev/null
+check "one changed repo: single-change, naming it" 'single-change ["api"]' "$(jq -r '.waves[0].merge.verification[0].attribution | "\(.method) \(.introduced_by|tojson)"' $W/.spec-ralph/runs/$R18/tracker.json)"
+check "…with no rerun" "0" "$(ls $W/.spec-ralph/runs/$R18/waves/w1 | grep -c '^attr-')"
+rt close_impl_run "{\"run_id\":\"$R1\",\"outcome\":\"aborted\"}" >/dev/null
 
 print "\n$pass passed, $fail failed"
 (( fail == 0 ))

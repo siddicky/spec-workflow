@@ -26,6 +26,7 @@ import * as integrity from "./jev-integrity.mjs";
 import { globToRe, isTestPath } from "./test-paths.mjs";
 import * as GM from "./gate-model.mjs";
 import * as WS from "./workspace.mjs";
+import { reservePort, legacyPort } from "./ports.mjs";
 // The baseline matcher lives with wave-merge; a copy of the server without bin/ (the test harness) keeps the stored
 // signatures instead.
 let failureSignatures = null;
@@ -970,6 +971,13 @@ export function registerImplTools(tools, H) {
   const mergedHead = (s, wave, id = SOLO) => (multi(s) ? (wave?.merge?.heads?.[id] ?? null) : (wave?.merge?.head_sha ?? null));
   // One string for the heads of every repo, the gate's snapshot of a workspace run: "api@<12 hex>+web@<12 hex>", sorted
   // by alias. Compared only for equality; past 300 characters (many repos) it is the sha256 of that string instead.
+  // How a failing Verification command of a workspace run was traced to a repo's change (wave-merge), for a person.
+  const attributionLine = (a) =>
+    a.method === "single-change"
+      ? `Introduced by the change in repo ${a.introduced_by[0]}, the only repo this wave changed.`
+      : a.method === "bisect"
+        ? `Introduced by the change in repo ${a.introduced_by.join(" and ")}: with ${a.introduced_by.length === 1 ? "that repo" : "either"} put back on its wave base the failure is gone (repos changed in this wave: ${a.changed.join(", ")}).`
+        : `Not traced to one repo's change (${a.reason ?? "inconclusive"}; repos changed in this wave: ${a.changed.join(", ")}).`;
   const headsSnapshot = (heads) => {
     const full = Object.keys(heads)
       .sort()
@@ -2774,6 +2782,19 @@ export function registerImplTools(tools, H) {
     return out.join("\n") + "\n";
   };
 
+  // A lane's port block, reserved across every run of this tracker's state dir (ports.mjs). A host without a state
+  // dir (the in-process test backend), or a registry that cannot be written, gets the per-run number a lane had
+  // before: a build must not stop for want of the registry.
+  const lanePort = (s, n) => {
+    if (!H.stateDir) return legacyPort(n);
+    try {
+      return reservePort(H.stateDir, { run_id: s.run_id, lane_id: `L-${n}`, tracker: s.tracker_file });
+    } catch (err) {
+      H.pushEvent(s, `lane port not reserved (${err.message}); L-${n} uses ${legacyPort(n)}, which another open run may also use`);
+      return legacyPort(n);
+    }
+  };
+
   tools.assign_lane_iteration = {
     description:
       "Assign the next execute->check iteration of a picked task. A pending/returned task with no active lane gets a NEW lane (iterations 0, branch spec-ralph/<slug>-<run8>/<task>-l<n>, starting from the task's last_branch when it has one). Only on a run created with red_first: true (experimental, off by default: otherwise every lane is green and the rest of this paragraph about red does not apply), a task with pins (plan section '## Pins') starts its fresh lane with a red phase (result: phase 'red', red_iteration, red_iter_cap): the prompt asks for the tests of the pins and nothing else, and the command runs lane-iter with --phase red. Red iterations are counted in red_iterations against red_iter_cap (default 2) and never against lane_iter_cap; `iteration` is the lane's run number (red and green runs share one sequence of iter-<n> directories). With a plan '## Test runner', every task that owns gate findings (a gate-finding task, a bundle, a plan task that took a finding over) starts red too, and its finding id(s) are pins next to any plan pins it holds and the command gets --test-runner; lane-iter runs that command over the test files the lane adds or changes as the lane's check. One rule decides red or green: a pin of the task with no red evidence makes the lane red. Evidence for a pin is a red record listing it whose red review finished (OK, or WEAK past red_iter_cap; a record still waiting for its review, or for the red iteration a WEAK review asked for, is none), on a lane of this task or of the task the pin came from by hand-over, on the branch the lane continues or already on the wave base (merged, or an ancestor of it). A red lane does not continue the task's branch, so it runs the red phase for every pin whose reviewed tests are not on the wave base (result red_pins when fewer than all; only the checks that prove those pins must then fail red: the test runner over the lane's test files and the check of an AC or finding such a pin belongs to, while the task's other, already satisfied checks stay for the green iterations). It starts from the wave base, or, when the task's last lane was reset in this wave before its red review finished, from that lane's red commit (result red_resumed: the tests are kept, the red phase runs again and is reviewed). A lane is green (no red phase) when the task has no pins or when every pin has evidence (it then inherits the red record of the branch it continues, or the result says red_skipped: red tests already on the base). A merge-conflict lane runs no red phase: it is refused while its task holds a pin without reviewed red tests on the wave base. Refuses while an iteration is in flight, while the lane awaits its red review or attestation, or when a green lane is at lane_iter_cap. A merge-conflict task's lane starts from the integration head and merges the conflicting branch --no-commit. Writes the prompt/checks files and returns the lane-iter command to launch as a background Bash task.",
@@ -2851,7 +2872,7 @@ export function registerImplTools(tools, H) {
           ...(multi(s) ? { repo: tr } : {}),
           start_from: resume ? resume.red.sha : freshRed ? wb : task.last_branch ?? wb,
           conflict_branch: useConflict ? task.conflict_branch : null,
-          port: 41000 + n * 10,
+          port: lanePort(s, n),
           qa_dir: od(s, "lanes", `L-${n}`, "qa"),
           executor: s.executor,
           iterations: 0,
@@ -3831,6 +3852,10 @@ export function registerImplTools(tools, H) {
         wave: wave.n,
         // the repo-wide Verification commands are baselined once, before the first wave lands anything
         ...(!s.verification_baseline && s.verification.length ? { baseline: true } : {}),
+        // what already failed on the run's base, so the merge attributes only failures that are new (wave-merge)
+        ...(multi(s) && s.verification_baseline
+          ? { attribution_baseline: Object.fromEntries(s.verification_baseline.checks.filter((b) => b.exit !== 0).map((b) => [b.cmd, baselineSigs(s, b)])) }
+          : {}),
         lanes,
         // a workspace run: every repo of the run (so the merged workspace is complete), each with its own lanes
         ...(multi(s)
@@ -3932,7 +3957,8 @@ export function registerImplTools(tools, H) {
       }
       const mergeWarnings = [];
       if (Array.isArray(r.baseline) && !s.verification_baseline) {
-        s.verification_baseline = { sha: r.base_sha, checks: r.baseline.map((b) => ({ cmd: b.cmd, exit: b.exit, sigs: b.sigs ?? [], ...(b.log ? { log: b.log } : {}) })) };
+        // a workspace run's baseline ran on every repo's base at once: the composite, and each repo's own sha
+        s.verification_baseline = { sha: multi(s) ? headsSnapshot(bases) : r.base_sha, ...(multi(s) ? { repos: bases } : {}), checks: r.baseline.map((b) => ({ cmd: b.cmd, exit: b.exit, sigs: b.sigs ?? [], ...(b.log ? { log: b.log } : {}) })) };
         // the Verification commands first run here (create_impl_run runs nothing), so this is where a red base shows
         for (const b of s.verification_baseline.checks.filter((x) => x.exit !== 0)) {
           const w = `Verification \`${b.cmd}\` fails on the run's base (exit ${b.exit}): judged by delta from ${b.sigs.length} baseline failure line(s); only new failure lines make a fix task`;
@@ -4011,9 +4037,11 @@ export function registerImplTools(tools, H) {
         if (s.tasks.some((t) => t.source === "verification" && OPEN_TASK.has(t.status) && t.local_checks[0]?.cmd === cmd)) continue;
         const acs = [...new Set(rows.map((x) => x.ac).filter(Boolean))];
         const d = deltas.get(cmd);
-        const text = d
+        const text0 = d
           ? `The check \`${cmd}\` exits ${rows[0].exit}${rows[0].timed_out ? " (timed out)" : ""} on the merged integration branch (wave ${wave.n}). It already failed on the run's base, so only the failures that are new since then are this run's: fix these ${d.new_sigs.length} new failure line(s) and leave the ${d.baseline_count} baseline failure line(s) alone (they are ignored; the full log is ${rows[0].log ?? "not kept"}).\n\nNew failure lines:\n${sigList(d.new_sigs)}`
           : `The check \`${cmd}\` exits ${rows[0].exit}${rows[0].timed_out ? " (timed out)" : ""} on the merged integration branch (wave ${wave.n}). Make it pass without breaking the other checks.\n\nLast output:\n${logTail(rows[0].log)}`;
+        const attr = rows.find((x) => x.attribution)?.attribution ?? null;
+        const text = attr ? `${text0}\n\n${attributionLine(attr)}` : text0;
         const t = addTask(s, {
           title: `Fix failing check${acs.length ? ` (${acs.join(", ")})` : ""}${d ? ` (${d.new_sigs.length} new failure line${d.new_sigs.length === 1 ? "" : "s"})` : ""}: ${cmd.slice(0, 80)}`,
           plan_step: null,
@@ -4023,8 +4051,10 @@ export function registerImplTools(tools, H) {
           // lane's own run and every later merge pass it when no failure line beyond the baseline's remains)
           local_checks: [{ ac: acs[0] ?? null, cmd, ...(d && s.verification.some((v) => v.cmd === cmd) ? { delta_of: s.verification.findIndex((v) => v.cmd === cmd) } : {}) }],
           source: "verification",
-          // the fix belongs to the repo the failing command runs in
+          // the fix belongs to the repo the failing command runs in, whichever repo's change brought the failure
+          // (attribution, recorded beside it): a break between two repos can be mended on either side
           ...(multi(s) ? { repo: checkRepo(cmd) } : {}),
+          ...(attr ? { attribution: attr } : {}),
         });
         note(t, wave.n, `check failed on the merged head in wave ${wave.n}`);
         newTasks.push(t.id);
@@ -4064,6 +4094,9 @@ export function registerImplTools(tools, H) {
           exit: c.exit,
           ...(preexisting.some((p) => p.cmd === c.cmd) ? { preexisting: true } : {}),
           ...(deltas.has(c.cmd) ? { new_sigs: deltas.get(c.cmd).new_sigs, baseline_count: deltas.get(c.cmd).baseline_count } : {}),
+          // a workspace run: the repo the command ran in and, for a new failure, whose change brought it
+          ...(multi(s) ? { repo: c.repo ?? checkRepo(c.cmd) } : {}),
+          ...(c.attribution ? { attribution: { changed: c.attribution.changed, introduced_by: c.attribution.introduced_by, method: c.attribution.method, ...(c.attribution.reason ? { reason: c.attribution.reason } : {}) } } : {}),
         })),
         preexisting,
         merge_checks: (r.merge_checks ?? []).map((c) => ({ ac: c.ac, cmd: c.cmd, exit: c.exit })),
@@ -5009,6 +5042,8 @@ export function registerImplTools(tools, H) {
     );
     if (skipped.length || unansweredFlags.length) md.push("", "## Recorded without the test-integrity pass", "", ...skipped, ...unansweredFlags);
     const pre = s.waves.flatMap((w) => (w.merge?.preexisting ?? []).map((p) => `- wave ${w.n}: \`${p.cmd}\` fails with no failure line beyond the ${p.baseline_count ?? "?"} it had on the base`));
+    const traced = s.waves.flatMap((w) => (w.merge?.verification ?? []).filter((c) => c.attribution).map((c) => `| ${w.n} | \`${c.cmd}\` | ${c.repo ?? "-"} | ${c.attribution.introduced_by.join(", ") || "-"} | ${c.attribution.method} |`));
+    if (traced.length) md.push("", "## Failing Verification commands by repo", "", "| wave | command | runs in | introduced by | how |", "|---|---|---|---|---|", ...traced);
     if (pre.length) md.push("", "## Pre-existing failures (also failing on the base, not counted)", "", ...pre);
     const reg = s.merge_checks.filter((c) => c.regression_for);
     if (reg.length) md.push("", "## Regression checks added from gate findings", "", ...reg.map((c) => `- ${c.regression_for}: \`${c.cmd}\``));
