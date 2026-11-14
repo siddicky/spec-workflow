@@ -5,7 +5,11 @@ A spec-first pipeline for Claude Code. Each stage writes a file you approve befo
 1. `/spec-interview [--threshold PCT] [--resume <spec>] <idea>` runs a Socratic interview gated by a computed ambiguity score. It writes `.claude/specs/<slug>.md` and asks you to approve it.
 2. `/spec-ralplan <spec> [--mode advisory|combo|adversary|light] [--lanes a:role,...] [--cycles N] [--resume RUN_ID]` turns an approved spec into `.claude/specs/<slug>.plan.md`. Other model CLIs ("lanes": codex, muse, grok) review or attack the plan before you approve it. The plan states what the build needs: `Depends on:` and `Files:` per step and `## Pins`, the behaviours each AC's tests must pin.
 3. `/spec-ralph <plan> [--light] [--max-lanes N] [--wave-cap N] [--workspace <root>]` builds an approved plan as a loop of waves. Rules pick each wave's tasks (plan order, `Depends on:` dependencies that have merged, shared `Files:`, the lane cap), every task runs in its own git worktree, and each wave is merged, checked and gate-reviewed. The result is a local branch `spec-ralph/<slug>-<run>/integration` plus `<repo>/.spec-ralph/report.md`. Nothing is pushed and no PR is opened. A plan with `## Repos` changes several repos of a workspace: one integration branch per repo (see 0.6.0 below).
-4. `/spec-flow [idea | spec | plan | slug] [--light]` drives the stages. It works out where an idea, spec or plan stands, briefs you at each stage boundary (output, open items, next command, cost), carries leftover findings forward, and starts the next stage only after you say go.
+4. `/spec-flow [idea | problem | spec | plan | slug] [--deep-dive] [--light]` drives the stages. It works out where an idea, spec or plan stands, briefs you at each stage boundary (output, open items, next command, cost), carries leftover findings forward, and starts the next stage only after you say go.
+
+5. `/spec-deep-dive <problem or production report> [--skip-trace] [--resume <trace>]` comes first when the cause is not known. Three read-only lanes each test one hypothesis, a rebuttal round ranks them, and the result (`.claude/specs/<slug>.trace.md`) seeds `/spec-interview --trace`. It is also the fix loop after a ship: a production report is matched to the build's known-issues file and becomes a small fix spec.
+
+**Ship, then fix what production shows.** Every review finding carries a realism rating. `EXPECTED` (it happens in the workflow and at the scale the spec states) holds the gate; `EDGE` (it needs a crash window, a lost response, a volume spike or a similar coincidence) is written to `.claude/specs/<slug>.known-issues.md` with its trigger, production signal and fix, and the build ships with it. Damage listed in the spec's `## Stakes` blocks at any realism.
 
 `/spec-ralplan` and `/spec-ralph` make paid lane calls, and `/spec-ralph` gives its executors a full shell. They run only when you call them or approve them in `/spec-flow`. There is no `disable-model-invocation` flag, because spec-flow has to be able to invoke them after your go-ahead.
 
@@ -50,6 +54,8 @@ The plugin bundles the `review-tracker` MCP server, which keeps run, lane, ledge
 claude mcp remove review-tracker -s user
 ```
 
+Running from Orca: `orca-plugin/` at the repo root adds a sidebar panel that shows the pipeline and starts the next stage (see its README).
+
 ## Requirements
 
 | Needed for | What |
@@ -70,12 +76,27 @@ skills/spec-interview/
 skills/spec-ralplan/           + reference.md (review-loop sections from adversarial-iteration-review)
 skills/spec-ralph/
 skills/spec-flow/              + scripts/preview_plan.mjs (build preview via spec-ralph's parser)
+skills/spec-deep-dive/         trace, then interview; the fix loop for known issues
 review-tracker/                server/, bin/ runners, companions/, hooks/no-push, test/
 ```
 
 Tests: `zsh review-tracker/test/run-all.sh` runs every suite. `test-workspace.sh` builds a two-repo plan end to end with the real runners. `companions.sh` tests the lane sandbox with a fake grok (the sandbox cases are macOS only). Two checks in `test-impl.sh` need `uv` on the login PATH. `test-jev-integrity.sh` runs offline against a fake Jev. `test-red.sh` covers the red phase (`ONLY=<text>` runs the sections whose header contains it). `test-impl-seq.sh` drives generated build runs by `impl_status.next[0]` alone and checks invariants after every call (`SEQ_INPROC` and `SEQ_REAL` set the number of in-process sequences and real-server seeds); `test-gate-model.sh` does the same for plan-review gates.
 
 Jev calibration for the test-integrity questions: `node review-tracker/server/jev-calibrate.mjs --qset test-integrity`. This makes live API calls and needs the TypeSafe key. It reports held-out precision and recall for the two questions still asked (a weakened assertion, a disabled test); fixture rows of the removed question kinds (mirror, path intent, check strength) are skipped and reported as `skipped_removed_kinds`. Both questions met the 0.95 bar on jev-1.14.0 (question set v3, synthetic mutations of real assertions): `likely_weakened` had 24 flags, P 1.0, R 0.889, and `test_disabled` had 21 flags, P 1.0, R 1.0. They are annotations the attester answers, not hard failures (`INTEGRITY_POLICY.hard_fail` is false). Re-calibrate when the Jev version changes and once live lane diffs exist.
+
+## 0.7.0: realism, known issues and deep-dive
+
+A run on a Slack alert card took 26 hours because every cycle and every wave gate adopted rare-coincidence defects and test gaps as must-fix: the plan grew from 10 to 16 steps, and six wave gates found no defect on the routine path. This release changes what blocks a ship.
+
+**Realism.** Reviewer contracts (`server/prompts.mjs`) ask for `Realism: EXPECTED` or `Realism: EDGE` on every finding, judged against the workflow and scale the spec states. A weak check or missing test is rated by the behaviour it leaves unpinned; it is no longer a MAJOR by rule. The gate holds on the severity the orchestrator records, so `/spec-ralplan` (section 3) and `/spec-ralph`'s wave gates record an EDGE finding as MINOR: it holds nothing and makes no build task. A fix that would add a plan step or a new mechanism is asked about first, with "ship as a known issue" as the recommended answer.
+
+**Stakes.** The spec has a `## Stakes` section (what is never acceptable, the routine scale and workflow, what may ship broken), asked in the interview and copied into the plan so gate reviewers see it. Damage on the never-acceptable list blocks at any realism. With none stated the defaults are money moved wrongly, data lost or corrupted, a security or privacy exposure, and anything that cannot be undone. The interview also offers to move an AC that outweighs the rest into a follow-up spec.
+
+**Known issues.** `.claude/specs/<slug>.known-issues.md` lists what the build ships with: id, source finding, trigger, signal in production, fix if it happens, status. The plan review creates it and each wave gate appends to it (the plan is hash-locked during a build, so the list is its own file).
+
+**`/spec-deep-dive`.** Modelled on oh-my-claudecode's `deep-dive` (trace, then interview, joined by a three-point injection): three hypotheses confirmed in one question, three parallel read-only `Agent` lanes (evidence for, evidence against, the critical unknown, a probe), a rebuttal round, then `/spec-interview --trace`, which takes the explanation as the idea, the trace as the fact base and the unknowns as its first questions. A report that matches a known issue skips the trace. It makes no paid lane call. `/spec-flow` routes problems and production reports to it as stage 0 and closes the known-issues entry when the fix build completes.
+
+**Not verified live:** no paid lane has run with the new contracts, and no deep dive has run end to end. The tracker's version is unchanged (prompt text only; the gate model is untouched). Lanes of a run started before the upgrade keep the old contract until their next prompt is written.
 
 ## 0.6.0: multi-repo builds (review-tracker 1.11.0)
 
@@ -111,10 +132,10 @@ Single-repo plans, open 1.10 runs and their state are untouched: a single-repo r
 
 `/spec-flow <idea> --light` (or `/spec-ralplan <spec> --mode light` and `/spec-ralph <plan> --light` directly) runs the same three stages with one reviewer instead of an ensemble. It is the operator's choice, for one- or two-step changes that touch nothing safety-, security- or money-related and nothing irreversible; spec-flow may suggest it but never picks it.
 
-- **Plan review:** one codex verify lane (`gpt-6.1-sol`, effort `high`, backup `muse-verify`), one cycle, consensus gate with `convergence_check: false`. With no second lane to cross-examine, the orchestrator checks every must-fix against the cited lines before adopting it, fixes the plan, and the same lane attests the fixes. There is no blind confirmation cycle, and the Review record says so.
-- **Build:** one lane per wave, at most 3 waves and 3 iterations per lane, attester and gate codex at `high` on `gpt-6.1-sol`. `light_gate_max_lines` is raised to its cap, so every gate is codex verify alone unless a protected file changed or the diff cannot be measured; then the full three-lane gate runs and the run says why.
+- **Plan review:** one codex verify lane (`gpt-6-luna`, effort `high`, backup `muse-verify`), one cycle, consensus gate with `convergence_check: false`. With no second lane to cross-examine, the orchestrator checks every must-fix against the cited lines before adopting it, fixes the plan, and the same lane attests the fixes. There is no blind confirmation cycle, and the Review record says so.
+- **Build:** one lane per wave, at most 3 waves and 3 iterations per lane, attester and gate codex at `high` on `gpt-6-luna`. `light_gate_max_lines` is raised to its cap, so every gate is codex verify alone unless a protected file changed or the diff cannot be measured; then the full three-lane gate runs and the run says why.
 - **Cost:** about two or three paid calls for the plan, then per wave the executor iterations, one attester call per attempt and one gate lane.
-- **Model:** the tracker has no per-lane model field yet, so the skills set `CODEX_COMPANION_MODEL=gpt-6.1-sol` on the codex commands they launch and check the companion's `model=` line. The codex, muse and claude companions now log the model they actually pass (an env override used to show as `model=default`; grok already did). Recording the model in run state (an attester model and `model` on review and gate lanes) is a follow-up.
+- **Model:** the tracker has no per-lane model field yet, so the skills set `CODEX_COMPANION_MODEL=gpt-6-luna` on the codex commands they launch and check the companion's `model=` line. The codex, muse and claude companions now log the model they actually pass (an env override used to show as `model=default`; grok already did). Recording the model in run state (an attester model and `model` on review and gate lanes) is a follow-up.
 
 Both checkpoints stay: the go-ahead before each paid stage and the plan approval. Default runs are unchanged.
 

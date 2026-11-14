@@ -79,7 +79,7 @@ anchoring and verdict-fitting problems above.
 |---|---|---|---|---|
 | `verify` | artifact + fix-ledger | per-fix GENUINE / PARTIAL / COSMETIC + any new findings | yes | Muse has read strictest here (catches cosmetic fixes); Codex recomputes arithmetic |
 | `discover` | artifact + constraints ONLY — **blind**: no ledger, no prior findings | findings with severity + ref + fix; CRITICAL/MAJOR carry the triggering condition; **zero supported findings is a valid result** | yes | Claude on engineering bugs; any fresh invocation in cycle 2+ |
-| `attack` | the position / plan / question set | top-5 attacks ranked by damage × likelihood, each with the cheapest settling experiment; no verdict | never | Grok has taken the framing license best here |
+| `attack` | the position / plan / question set | top-5 attacks ranked by damage × likelihood in production, each with `Realism: EXPECTED\|EDGE` and the cheapest settling experiment; no verdict | never | Grok has taken the framing license best here |
 
 Legacy role names still work: `adversary` = verify, `advisory` = attack.
 The "fit" column records what these CLIs did under *these* prompts and
@@ -203,8 +203,13 @@ role label sets the stance; the output structure decides what it produces.
   ~80 lines. Verdict line (`VERDICT: SHIP` | `VERDICT: FIX-FIRST (N
   must-fix)`): required under the `verdict` rule; under `consensus` ask
   for it only as the lane's calibrated call — recorded, never gating.
-- **attack lanes**: exactly the top-5 attacks ranked by damage × likelihood,
-  each with the cheapest experiment that would settle it. No verdict line.
+- **attack lanes**: exactly the top-5 attacks ranked by damage × likelihood
+  in production, each with its realism (EXPECTED or EDGE) and the cheapest
+  experiment that would settle it. No verdict line.
+- **every lane, spec-workflow 0.7.0**: each finding carries `Realism:
+  EXPECTED|EDGE`. Only EXPECTED findings (or ones with Stakes damage) are
+  recorded CRITICAL/MAJOR; EDGE ones are recorded MINOR and go to the
+  known-issues file (SKILL.md section 3, "Realism").
 - **attest (cross-examination) tasks**: one line per finding,
   `ATTEST F-NNN: CONFIRM|REFUTE|CANNOT-VERIFY — evidence` for open
   findings, `ATTEST F-NNN: FIXED|PARTIAL|NOT-FIXED — evidence` for adopted
