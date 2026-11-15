@@ -216,6 +216,23 @@ check "an older minimum passes" 'r-' "$VID"
 check "a malformed version is refused" 'min_server_version must be a version string' "$(rt create_run '{"name":"v","lanes":["claude"],"base_dir":"/tmp/rt-v19/p20","min_server_version":"latest"}')"
 check "the run stores the server version it was created under" "$VER" "$(rt get_run "{\"run_id\":\"$VID\"}" | jq -r .server_version)"
 
+# Exercise the actual guard with the minimum advertised by the installed skill.
+# Simulate a still-running pre-fix tracker by changing only its reported version.
+MIN=$($NODE --input-type=module -e 'import fs from "node:fs"; const s=fs.readFileSync(process.argv[1],"utf8"); console.log(s.match(/min_server_version: "([0-9.]+)"/)[1]);' $TD/../../skills/spec-ralph/SKILL.md)
+checkeq "spec-ralph requires the freeze fix version" '1.11.1' "$MIN"
+checkeq "current tracker advertises the required version" "$MIN" "$(rt list_runs '{}' | jq -r .server_version)"
+rt_stop
+cp $T/server.mjs $T/current-server.mjs
+$NODE --input-type=module -e 'import fs from "node:fs"; const p=process.argv[1]; fs.writeFileSync(p,fs.readFileSync(p,"utf8").replace(/const SERVER_VERSION = "[^"]+"/, `const SERVER_VERSION = "1.11.0"`));' $T/server.mjs
+rt_start $T/server.mjs $T/stderr.log
+checkeq "pre-fix tracker reports its old version" '1.11.0' "$(rt list_runs '{}' | jq -r .server_version)"
+ARGS=$(jq -nc --arg min "$MIN" '{plan_path:"/nonexistent/p.plan.md",repo:"/nonexistent",path_env:"/usr/bin",min_server_version:$min}')
+check "pre-fix tracker refuses the installed skill before opening a plan" "is 1.11.0, older than min_server_version $MIN" "$(rt create_impl_run "$ARGS")"
+rt_stop
+mv $T/current-server.mjs $T/server.mjs
+rt_start $T/server.mjs $T/stderr.log
+check "updated tracker accepts the skill version and proceeds to plan validation" 'plan not readable: /nonexistent/p.plan.md' "$(rt create_impl_run "$ARGS")"
+
 print "== carry_from: a restarted review seeds its ledger from a closed run =="
 sha() { shasum -a 256 "$1" | cut -d' ' -f1; }
 SID=$(rt create_run '{"name":"src","lanes":[{"lane":"claude","role":"verify"},{"lane":"muse","role":"discover"},{"lane":"codex","role":"discover"}],"base_dir":"/tmp/rt-v19/p11","cycle_cap":3,"confirmation_scope":"full"}' | jq -r .run_id)

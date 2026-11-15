@@ -84,6 +84,10 @@ Tests: `zsh review-tracker/test/run-all.sh` runs every suite. `test-workspace.sh
 
 Jev calibration for the test-integrity questions: `node review-tracker/server/jev-calibrate.mjs --qset test-integrity`. This makes live API calls and needs the TypeSafe key. It reports held-out precision and recall for the two questions still asked (a weakened assertion, a disabled test); fixture rows of the removed question kinds (mirror, path intent, check strength) are skipped and reported as `skipped_removed_kinds`. Both questions met the 0.95 bar on jev-1.14.0 (question set v3, synthetic mutations of real assertions): `likely_weakened` had 24 flags, P 1.0, R 0.889, and `test_disabled` had 21 flags, P 1.0, R 1.0. They are annotations the attester answers, not hard failures (`INTEGRITY_POLICY.hard_fail` is false). Re-calibrate when the Jev version changes and once live lane diffs exist.
 
+## Unreleased: red-first fixes (review-tracker 1.11.1)
+
+Red-first freezes only lines contributed by its cumulative red phase and accepts canonical pin IDs in comments attached to tests. Pre-existing test edits are shown to the attester. Build skills require tracker 1.11.1 so a session still running the previous tracker cannot silently use the old freeze behavior. Restart the Claude Code session after reinstalling the plugin.
+
 ## 0.7.0: realism, known issues and deep-dive
 
 A run on a Slack alert card took 26 hours because every cycle and every wave gate adopted rare-coincidence defects and test gaps as must-fix: the plan grew from 10 to 16 steps, and six wave gates found no defect on the routine path. This release changes what blocks a ship.
