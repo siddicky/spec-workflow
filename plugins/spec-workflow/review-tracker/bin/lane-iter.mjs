@@ -7,7 +7,9 @@
 // (did it fail on a failing test, or could it not run), result.json gets pins_found (which changed test file
 // holds each --pins id) and, with --test-runner, the runner over the changed test files runs as one more check.
 // --red-base and --red-sha with --red-files (a green iteration after a red phase): result.json gets red_tests_changed (the red
-// test files with a contributed red line removed or changed since that commit) and disputes (RED-DISPUTE lines of the executor),
+// test files with a contributed red line removed or changed since that commit), red_preexisting_changed (lines that
+// were in those files before the red phase and were removed or changed: reported, never failed) and disputes
+// (RED-DISPUTE lines of the executor),
 // and a check row that exits 0 without having run a test gets non_run (the reason).
 //
 // Exit: 0 ran to completion (the verdict is in result.json), 75 another live instance holds
@@ -451,23 +453,35 @@ function diffLines(wt, from, to, file, side) {
   return out;
 }
 
-// Freeze only nonblank lines contributed by the cumulative red phase. Without
-// provenance (legacy direct runner callers), conservatively retain the file freeze.
-export function redTestsChanged(wt, redSha, files, headSha, redBase = null) {
-  const out = [];
+// Lines removed or rewritten in the red test files since the red commit, split by provenance. `frozen`: nonblank
+// lines the cumulative red phase contributed (redBase..redSha); without provenance (legacy direct runner callers),
+// conservatively every nonblank line of the file. `preexisting`: nonblank lines that were already in the file before
+// the red phase (only with redBase). Those may be edited (a plan step can require it), but a red test can be weakened
+// through them (a shared helper, fixture or setup block it calls), so they are reported for the attester, not failed.
+export function redLineChanges(wt, redSha, files, headSha, redBase = null) {
+  const frozen = [];
+  const preexisting = [];
   if (redBase && !gitOk(wt, ["merge-base", "--is-ancestor", redBase, redSha]))
     throw new InfraError("--red-base must be an ancestor of --red-sha");
+  const entry = (f, lines) => ({ path: f, status: "M", removed_count: lines.length, removed: lines.slice(0, 40).map((l) => l.slice(0, 300)) });
   for (const f of files) {
     if (!gitOk(wt, ["cat-file", "-e", `${headSha}:${f}`])) {
-      out.push({ path: f, status: "D", removed_count: null, removed: [] });
+      frozen.push({ path: f, status: "D", removed_count: null, removed: [] });
       continue;
     }
     const protectedLines = redBase ? new Set(diffLines(wt, redBase, redSha, f, "new").filter((x) => x.text.trim()).map((x) => x.line)) : null;
-    const removed = diffLines(wt, redSha, headSha, f, "old")
-      .filter((x) => x.text.trim() && (!protectedLines || protectedLines.has(x.line))).map((x) => x.text);
-    if (removed.length) out.push({ path: f, status: "M", removed_count: removed.length, removed: removed.slice(0, 40).map((l) => l.slice(0, 300)) });
+    const removed = diffLines(wt, redSha, headSha, f, "old").filter((x) => x.text.trim());
+    const red = removed.filter((x) => !protectedLines || protectedLines.has(x.line)).map((x) => x.text);
+    const old = protectedLines ? removed.filter((x) => !protectedLines.has(x.line)).map((x) => x.text) : [];
+    if (red.length) frozen.push(entry(f, red));
+    if (old.length) preexisting.push(entry(f, old));
   }
-  return out;
+  return { frozen, preexisting };
+}
+
+// The frozen part alone: what fails a green iteration (red-test-changed).
+export function redTestsChanged(wt, redSha, files, headSha, redBase = null) {
+  return redLineChanges(wt, redSha, files, headSha, redBase).frozen;
 }
 
 // RED-DISPUTE lines of the executor's final message: `RED-DISPUTE <pin>: <reason>` (list markers, quotes and
@@ -727,7 +741,8 @@ async function laneIter(flags, outDir, partial) {
     try {
       finalMessage = fs.readFileSync(path.join(outDir, "executor.out"), "utf8");
     } catch {}
-    redFacts = { red_sha: redSha, red_tests_changed: redTestsChanged(wt, redSha, redFiles, head_sha, flags["red-base"]), disputes: redDisputes(finalMessage) };
+    const changes = redLineChanges(wt, redSha, redFiles, head_sha, flags["red-base"]);
+    redFacts = { red_sha: redSha, red_tests_changed: changes.frozen, red_preexisting_changed: changes.preexisting, disputes: redDisputes(finalMessage) };
   }
   return {
     iter,

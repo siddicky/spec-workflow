@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import assert from 'node:assert/strict';
-import { pinsFound, pinMatches, redTestsChanged } from '../bin/lane-iter.mjs';
+import { pinsFound, pinMatches, redTestsChanged, redLineChanges } from '../bin/lane-iter.mjs';
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'red-provenance-'));
 const g = (...args) => execFileSync('git', ['-C', root, ...args], {encoding:'utf8'}).trim();
 const file = 'tests/profile.rs';
@@ -38,5 +38,21 @@ try {
   const replacementHead=change(baseText.replace('value(), 1', 'value(), 4'));
   assert.equal(redTestsChanged(root,replacementRed,[file],replacementHead,base)[0].removed_count,1);
   assert.throws(()=>redTestsChanged(root,red,[file],red,red1+'bad'),/ancestor/);
+  // a pre-existing helper the red test calls, weakened in green: allowed (not frozen), but reported
+  const helperFile='tests/helper.test.mjs';
+  const hw=(t)=>fs.writeFileSync(path.join(root,helperFile),t);
+  const helperBase='const expectEqual = (a, b) => assert.equal(a, b);\n';
+  hw(helperBase);const hBase=commit();
+  hw(helperBase+'test("P-1.1 sum is 5", () => expectEqual(sum(2, 3), 5));\n');const hRed=commit();
+  hw(helperBase.replace('assert.equal(a, b)','true')+'test("P-1.1 sum is 5", () => expectEqual(sum(2, 3), 5));\n');const hWeak=commit();
+  const hc=redLineChanges(root,hRed,[helperFile],hWeak,hBase);
+  assert.deepEqual(hc.frozen,[]);
+  assert.deepEqual(hc.preexisting,[{path:helperFile,status:'M',removed_count:1,removed:['const expectEqual = (a, b) => assert.equal(a, b);']}]);
+  assert.deepEqual(redTestsChanged(root,hRed,[helperFile],hWeak,hBase),[]); // the frozen part alone, as before
+  assert.deepEqual(redLineChanges(root,hRed,[helperFile],hWeak).preexisting,[]); // no provenance: whole-file freeze, nothing split out
+  assert.equal(redLineChanges(root,hRed,[helperFile],hWeak).frozen[0].removed_count,1);
+  // a real commit that is not an ancestor of the red commit is refused, not only an invalid one
+  g('checkout','-q','-b','side',hBase);hw(helperBase+'// side\n');const side=commit();g('checkout','-q','-');
+  assert.throws(()=>redTestsChanged(root,hRed,[helperFile],hWeak,side),/ancestor/);
   console.log('red provenance and canonical pin-tag regressions passed');
 } finally {fs.rmSync(root,{recursive:true,force:true});}
