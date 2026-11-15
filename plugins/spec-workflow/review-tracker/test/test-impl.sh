@@ -70,7 +70,7 @@ waveinfo() { rt impl_status "{\"run_id\":\"$1\"}"; }
 
 print "== identity =="
 INIT=$( ( printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"t","version":"0"}}}'; sleep 0.2; printf '%s\n' '{"jsonrpc":"2.0","id":2,"method":"tools/list"}'; sleep 0.3 ) | "$NODE" $T/srv/review-tracker.mjs 2>>$T/stderr.log | jq -c 'if .id==1 then .result.serverInfo.version else ([.result.tools[].name]|map(select(test("^(create_impl_run|route_wave|assign_lane_iteration|record_lane_iteration|assign_lane_attest|record_lane_attest|assign_wave_merge|record_wave_merge|open_wave_gate|record_wave_gate|close_impl_run|impl_status|reset_lane|resolve_task)$")))|length) end' | tr '\n' ' ')
-check "version 1.11.1 and all 14 impl tools listed" '"1.11.1" 14' "$INIT"
+check "version 1.11.2 and all 14 impl tools listed" '"1.11.2" 14' "$INIT"
 
 print "== create_impl_run refusals leave nothing behind (AC-1) =="
 R1=$T/r1; mkrepo $R1; BEFORE=$(runs)

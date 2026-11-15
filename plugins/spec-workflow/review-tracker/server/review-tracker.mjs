@@ -97,7 +97,7 @@ import * as G from "./gate-model.mjs";
 import * as WS from "./workspace.mjs";
 
 const SERVER_NAME = "review-tracker";
-const SERVER_VERSION = "1.11.1";
+const SERVER_VERSION = "1.11.2";
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 // Where the run index (+ its lock/quarantine files) lives. Default: beside this file (legacy install,
 // tests). Packaged as a plugin the install dir is replaced on update, so the launcher points

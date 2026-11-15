@@ -11,6 +11,8 @@
 // were in those files before the red phase and were removed or changed: reported, never failed) and disputes
 // (RED-DISPUTE lines of the executor),
 // and a check row that exits 0 without having run a test gets non_run (the reason).
+// Executors may save [{pin, reason}] to $SPEC_RALPH_DISPUTES_FILE before timing out.
+// Companion timeouts use exit 124; the supervisor allows 10s for their cleanup/reporting.
 //
 // Exit: 0 ran to completion (the verdict is in result.json), 75 another live instance holds
 // <out-dir>/lane.pid, 1 infrastructure failure (result.json carries "error"), 128+n on signal n.
@@ -495,6 +497,30 @@ export function redDisputes(text) {
   return [...out].map(([pin, reason]) => ({ pin, reason }));
 }
 
+// A bounded, per-iteration sidecar survives a missing final message. Invalid entries
+// are diagnostics, never permission to bypass a freeze. Final-message reasons win.
+export function collectDisputes(file, finalMessage, pins) {
+  const errors = [];
+  const found = new Map();
+  try {
+    const stat = fs.lstatSync(file);
+    if (!stat.isFile() || stat.size > 65536) throw new Error("expected a regular file of at most 65536 bytes");
+    const rows = JSON.parse(fs.readFileSync(file, "utf8"));
+    if (!Array.isArray(rows) || rows.length > 64) throw new Error("expected an array of at most 64 disputes");
+    for (const row of rows) {
+      if (!row || typeof row.pin !== "string" || !pins.includes(row.pin) || typeof row.reason !== "string" || !row.reason.trim() || row.reason.length > 600) {
+        errors.push("ignored sidecar entry: expected a known pin and a nonempty reason of at most 600 characters");
+        continue;
+      }
+      found.set(row.pin, { pin: row.pin, reason: row.reason.trim(), source: "sidecar" });
+    }
+  } catch (err) {
+    if (err.code !== "ENOENT") errors.push(`disputes.json: ${err.message}`);
+  }
+  for (const d of redDisputes(finalMessage)) found.set(d.pin, { ...d, source: "final_message" });
+  return { disputes: [...found.values()], dispute_errors: errors };
+}
+
 function jsonFlag(flags, name, what) {
   if (flags[name] === undefined) return null;
   let v;
@@ -545,7 +571,7 @@ function readMcpServers(file) {
 
 // Companion argv; the prompt (the file's content) travels as the single last element.
 // model/effort: the run's executor_model / executor_effort; omitted, the companion's own defaults.
-function companionArgs({ executor, lane, timeoutSec, hooksDir, mcpConfig, prompt, model, effort }) {
+function companionArgs({ executor, lane, timeoutSec, hooksDir, mcpConfig, prompt, model, effort, disputesFile }) {
   const tuning = [...(model ? ["--model", model] : []), ...(effort ? ["--effort", effort] : [])];
   if (lane === "claude") {
     const mcp = mcpConfig ? ["--mcp-config", mcpConfig, "--strict-mcp-config"] : [];
@@ -562,6 +588,7 @@ function companionArgs({ executor, lane, timeoutSec, hooksDir, mcpConfig, prompt
     ...Object.entries(s.env ?? {}).flatMap(([k, v]) => set(`mcp_servers.${name}.env.${k}`, v)),
   ]);
   return [executor, "task", "--full-access", ...tuning, "--timeout-sec", String(timeoutSec),
+    ...env("SPEC_RALPH_DISPUTES_FILE", disputesFile),
     ...env("GIT_CONFIG_COUNT", "1"), ...env("GIT_CONFIG_KEY_0", "core.hooksPath"), ...env("GIT_CONFIG_VALUE_0", hooksDir),
     ...mcp, prompt];
 }
@@ -685,9 +712,12 @@ async function laneIter(flags, outDir, partial) {
     fs.writeFileSync(effectivePrompt, prompt);
   }
 
+  const disputesFile = path.join(outDir, "disputes.json");
+  fs.rmSync(disputesFile, { force: true }); // re-dispatch must not reuse an earlier executor's dispute
   const env = {
     ...process.env,
     ...qaEnv,
+    SPEC_RALPH_DISPUTES_FILE: disputesFile,
     PATH: pathEnv,
     PYTHONDONTWRITEBYTECODE: "1",
     GIT_CONFIG_COUNT: "1",
@@ -704,13 +734,14 @@ async function laneIter(flags, outDir, partial) {
   const [cmd, args] = override
     ? ["/bin/sh", ["-c", override]]
     : [process.execPath, companionArgs({ executor, lane, timeoutSec: execTimeout, hooksDir, mcpConfig, prompt,
-        model: flags["executor-model"], effort: flags["executor-effort"] })];
+        model: flags["executor-model"], effort: flags["executor-effort"], disputesFile })];
   const run = await runGroup(cmd, args, {
     cwd: wt,
     env,
     stdout: path.join(outDir, "executor.out"),
     stderr: path.join(outDir, "executor.err"),
-    timeoutSec: execTimeout,
+    // The companion owns its timeout and cleanup; leave time for it to report exit 124.
+    timeoutSec: override ? execTimeout : execTimeout + 10,
   });
   // the companion waits for the CLI it spawned; one still live here (companion crashed or was killed
   // on timeout) must stop before we commit, or it keeps writing into the next iteration
@@ -742,13 +773,13 @@ async function laneIter(flags, outDir, partial) {
       finalMessage = fs.readFileSync(path.join(outDir, "executor.out"), "utf8");
     } catch {}
     const changes = redLineChanges(wt, redSha, redFiles, head_sha, flags["red-base"]);
-    redFacts = { red_sha: redSha, red_tests_changed: changes.frozen, red_preexisting_changed: changes.preexisting, disputes: redDisputes(finalMessage) };
+    redFacts = { red_sha: redSha, red_tests_changed: changes.frozen, red_preexisting_changed: changes.preexisting, ...collectDisputes(disputesFile, finalMessage, pins) };
   }
   return {
     iter,
     phase,
     executor_exit: run.exit,
-    executor_timed_out: run.timed_out,
+    executor_timed_out: run.timed_out || run.exit === 124,
     committed,
     base_sha,
     head_sha,

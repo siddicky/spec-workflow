@@ -458,7 +458,7 @@ async function finish(result, timeoutSec) {
     process.stderr.write(
       `codex-companion: codex run timed out after ${timeoutSec}s — partial output follows\n${result.sawAgentMessage ? result.finalMessage : result.stdout}\n`
     );
-    process.exit(1);
+    process.exit(124);
   }
   if (result.code !== 0 || result.failure) {
     const how = result.signal ? ` (signal ${result.signal})` : "";

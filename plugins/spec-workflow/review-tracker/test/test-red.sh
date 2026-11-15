@@ -807,6 +807,58 @@ check "a conflict lane whose task holds an unproven pin is not started" 'T-6 res
 checkeq "…no lane was created" '0' "$(TJ $T/gf '.lanes|length')"
 rt close_impl_run "{\"run_id\":\"$GF\",\"outcome\":\"aborted\"}" >/dev/null
 
+print "== executor timeout, saved disputes and operator guidance =="
+REC=$(redrun recovery '{"executor_timeout_sec":3600}'); BASE=$(git -C $T/recovery rev-parse HEAD)
+checkeq "create stores and returns the configured executor budget" '3600 3600' "$(TJ $T/recovery '.executor_timeout_sec') $(jq -r .executor_timeout_sec $T/create.out)"
+for invalid in '0' '-1' '1.5' '86401' '"slow"'; do
+  BAD=$(rt create_impl_run "$(jq -nc --arg p $T/plans/recovery.plan.md --arg r $T/recovery --arg pe "$PATHENV" --argjson budget "$invalid" '{plan_path:$p,repo:$r,path_env:$pe,executor_timeout_sec:$budget}')")
+  check "invalid executor budget $invalid is refused" 'executor_timeout_sec' "$BAD"
+done
+route $REC T-1 >/dev/null
+BAD=$(rt assign_lane_iteration "$(jq -nc --arg r $REC '{run_id:$r,task_id:"T-1",operator_note:("x"*8001)}')")
+check "an oversized operator note is refused" 'operator_note' "$BAD"
+checkeq "a rejected note creates no lane" 0 "$(TJ $T/recovery '.lane_seq')"
+A=$(rt assign_lane_iteration "$(jq -nc --arg r $REC '{run_id:$r,task_id:"T-1",operator_note:"Use canonical IDs in attached Rust comments."}')")
+check "the configured budget reaches the red runner" "'--executor-timeout-sec' '3600'" "$(print -r -- "$A" | jq -r .command)"
+check "operator guidance is in the generated executor prompt" 'Use canonical IDs in attached Rust comments.' "$(pf "$A")"
+checkeq "operator guidance is persisted with its iteration" '1 Use canonical IDs in attached Rust comments.' "$(TJ $T/recovery '.lanes[0].operator_notes[0]|"\(.iter) \(.text)"')"
+redres $(od "$A") 1 red1 '.executor_exit=124 | .executor_timed_out=true'; OUT=$(record $REC L-1)
+checkeq "a red timeout is retained even when the red checks are valid" 'true true' "$(print -r -- "$OUT" | jq -r .executor_timed_out) $(TJ $T/recovery '.lanes[0].history[-1].executor_timed_out')"
+attest $REC L-1 'RED P-1.1: OK — sum is checked
+RED P-1.2: OK — error is checked
+RED-VERDICT: OK' >/dev/null
+ATP=$(cat "$(jq -r .prompt_file $T/attest.out)")
+check "the red reviewer sees operator guidance" 'Use canonical IDs in attached Rust comments.' "$ATP"
+check "the red reviewer sees the timeout" 'Executor timed out in iteration 1' "$ATP"
+A=$(rt assign_lane_iteration "$(jq -nc --arg r $REC '{run_id:$r,task_id:"T-1",operator_note:"Keep the plan-required guard edit and raise a dispute if needed."}')")
+check "the green prompt explains the durable dispute file" 'SPEC_RALPH_DISPUTES_FILE' "$(pf "$A")"
+check "the green runner knows which pins the sidecar may dispute" "'--pins' '[\"P-1.1\",\"P-1.2\"]'" "$(print -r -- "$A" | jq -r .command)"
+greenres $(od "$A") 2 g2 1 '.executor_exit=124 | .executor_timed_out=true | .red_tests_changed=[] | .disputes=[{pin:"P-1.2",reason:"the spec requires a different error",source:"sidecar"}]'; OUT=$(record $REC L-1)
+checkeq "a saved dispute after timeout goes to independent review" 'true attesting sidecar' "$(print -r -- "$OUT" | jq -r '"\(.executor_timed_out) \(.lane_status) \(.disputes[0].source)"')"
+checkeq "the status board exposes recorded notes and timeout" '2 true 3600' "$(status $REC | jq -r '"\(.lanes[0].operator_notes|length) \(.lanes[0].executor_timed_out) \(.executor_timeout_sec)"')"
+attest $REC L-1 'DISPUTE P-1.2: UPHELD — spec requires that error' >/dev/null
+ATP=$(cat "$(jq -r .prompt_file $T/attest.out)")
+checkeq "the dispute ruling retains the saved-dispute source" sidecar "$(TJ $T/recovery '.lanes[0].red.disputes[0].source')"
+check "the dispute reviewer sees the source" '(source: sidecar)' "$ATP"
+check "the dispute reviewer sees both guidance and timeout" 'Keep the plan-required guard edit' "$ATP"
+check "the green timeout is shown to the dispute reviewer" 'Executor timed out in iteration 2' "$ATP"
+A=$(assign $REC T-1)
+checknot "guidance applies only to its assignment, not the next executor prompt" 'Keep the plan-required guard edit' "$(pf "$A")"
+greenres $(od "$A") 3 g3 0 '.red_tests_changed=[] | .disputes=[]'; record $REC L-1 >/dev/null
+attest $REC L-1 'ATTEST T-1: FIXED — behavior and tests pass' >/dev/null
+ATP=$(cat "$(jq -r .prompt_file $T/attest.out)")
+check "the final attester still sees earlier operator notes" 'Keep the plan-required guard edit' "$ATP"
+rt close_impl_run "{\"run_id\":\"$REC\",\"outcome\":\"aborted\"}" >/dev/null
+REP=$(cat $T/recovery/.spec-ralph/report.md)
+check "the report preserves operator guidance" 'Use canonical IDs in attached Rust comments.' "$REP"
+check "the report preserves the timeout" 'Executor timed out in iteration 2' "$REP"
+# Existing runs without a budget retain the old default.
+LEG=$(redrun legacytime); route $LEG T-1 >/dev/null
+jq 'del(.executor_timeout_sec)' $T/legacytime/.spec-ralph/tracker.json > $T/legacytime.tmp && mv $T/legacytime.tmp $T/legacytime/.spec-ralph/tracker.json
+A=$(assign $LEG T-1)
+check "an older run uses the 1800s budget" "'--executor-timeout-sec' '1800'" "$(print -r -- "$A" | jq -r .command)"
+rt close_impl_run "{\"run_id\":\"$LEG\",\"outcome\":\"aborted\"}" >/dev/null
+
 #### END OF SECTIONS
 #### FOOTER
 check "stderr clean" "0" "$(grep -vc '^$' $T/stderr.log 2>/dev/null || echo 0)"

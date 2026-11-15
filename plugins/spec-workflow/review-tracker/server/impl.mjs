@@ -1502,6 +1502,7 @@ export function registerImplTools(tools, H) {
     attester_effort: s.attester_effort ?? null,
     executor_model: s.executor_model ?? null,
     executor_effort: s.executor_effort ?? null,
+    executor_timeout_sec: s.executor_timeout_sec ?? 1800,
     protected_paths: s.protected_paths ?? [],
     test_paths: s.test_paths ?? [],
     test_runner: s.test_runner ?? null,
@@ -1559,6 +1560,7 @@ export function registerImplTools(tools, H) {
     attester_effort: cfg.attesterEffort ?? null,
     executor_model: cfg.executorModel ?? null,
     executor_effort: cfg.executorEffort ?? null,
+    executor_timeout_sec: cfg.executorTimeout,
     gate_run_id: null,
     wave: 0,
     cycle: 0,
@@ -1773,6 +1775,7 @@ export function registerImplTools(tools, H) {
         },
         executor: { type: "string", enum: EXECUTORS, description: "default claude" },
         attester: { type: "string", enum: ATTESTERS, description: "default codex; must be a different vendor than the executor" },
+        executor_timeout_sec: { type: "integer", minimum: 1, maximum: 86400, description: "executor wall-clock timeout in seconds, default 1800; applies to red and green iterations" },
         executor_model: { type: "string", description: "companion --model for the executor (default: the companion's own, e.g. CLAUDE_COMPANION_MODEL / CODEX_COMPANION_MODEL)" },
         executor_effort: { type: "string", description: "companion --effort for the executor (default: the CLI's own; per CLI: codex none..xhigh, claude low..max)" },
         attester_effort: { type: "string", description: "companion --effort for the attester (default xhigh; per CLI: codex none..xhigh, muse none..ultra, grok low..xhigh, claude low..max)" },
@@ -1827,6 +1830,7 @@ export function registerImplTools(tools, H) {
       if (!ATTESTERS.includes(attester)) throw new ToolError(`attester must be one of ${ATTESTERS.join("|")}`);
       const attesterEffort = params.attester_effort ?? (attester === DEFAULTS.attester ? DEFAULTS.attester_effort : undefined);
       if (attesterEffort !== undefined && effortError(attester, attesterEffort)) throw new ToolError(`attester_effort: ${effortError(attester, attesterEffort)}`);
+      const executorTimeout = cap(params.executor_timeout_sec, "executor_timeout_sec", 1800, 1, 86400);
       const executorEffort = params.executor_effort;
       if (executorEffort !== undefined && effortError(executor, executorEffort)) throw new ToolError(`executor_effort: ${effortError(executor, executorEffort)}`);
       const executorModel = params.executor_model;
@@ -1873,7 +1877,7 @@ export function registerImplTools(tools, H) {
       if (!/^>\s*Status:\s*APPROVED by user\b/m.test(planText.split("\n").slice(0, 12).join("\n")))
         throw new ToolError(`plan status is not "APPROVED by user" (checked the first lines of ${planPath})`);
       const planSha = sha256(planText);
-      const cfg = { planPath, planText, planSha, pathEnv, waveCap, laneIterCap, redIterCap, maxLanes, lightGateMax, executor, attester, attesterEffort, executorEffort, executorModel, gateLanes, qaServers };
+      const cfg = { planPath, planText, planSha, pathEnv, waveCap, laneIterCap, redIterCap, maxLanes, lightGateMax, executor, attester, attesterEffort, executorEffort, executorModel, executorTimeout, gateLanes, qaServers };
       if (wsIn) return createWorkspaceRun(params, wsIn, cfg);
 
       const top = git(repoIn, ["rev-parse", "--show-toplevel"], { allowFail: true });
@@ -1983,6 +1987,7 @@ export function registerImplTools(tools, H) {
           attester_effort: attesterEffort ?? null,
           executor_model: executorModel ?? null,
           executor_effort: executorEffort ?? null,
+          executor_timeout_sec: executorTimeout,
           protected_paths: parsed.protectedPaths,
           test_paths: parsed.testPaths,
           test_runner: parsed.testRunner,
@@ -2728,6 +2733,7 @@ export function registerImplTools(tools, H) {
       out.push("- Make them pass by writing the implementation. Do not edit, delete, rename, skip or disable them: the harness compares each file with that commit, and removing or rewriting a contributed red line fails the iteration.");
       out.push("- Adding tests is fine: new test files, or new lines in these files.");
       out.push("- Only nonblank lines added or replaced by the cumulative red phase are frozen; lines that were already in these files may be changed when the plan step needs it, but every such change is shown to the reviewer, who checks that no red test was weakened through it (a helper, fixture or setup block it calls). Deleting or renaming a frozen file still fails.");
+      out.push('Save disputes as soon as you identify them, before long builds: write a JSON array to `$SPEC_RALPH_DISPUTES_FILE`, e.g. `[{"pin":"P-1.2","reason":"the spec requires a different value"}]`. Use only this lane\'s pins, at most 64 entries, reasons at most 600 characters. This survives a timeout; final-message disputes take precedence for the same pin.');
       out.push("- If a red test is wrong (it contradicts the plan step or the spec), do not edit it. End your final message with one line per pin: `RED-DISPUTE <pin>: <reason>`. An independent reviewer rules on it: UPHELD releases that pin's test file for a correction, REJECTED means the test stands.");
       out.push(`- Pins: ${Object.entries(red.pins_found ?? {}).map(([pin, files]) => `${pin} in ${files.map((f) => `\`${f}\``).join(", ")}`).join("; ")}.`);
       if (red.review === "WEAK" && (red.weak_pins ?? []).length)
@@ -2821,9 +2827,10 @@ export function registerImplTools(tools, H) {
 
   tools.assign_lane_iteration = {
     description:
-      "Assign the next execute->check iteration of a picked task. A pending/returned task with no active lane gets a NEW lane (iterations 0, branch spec-ralph/<slug>-<run8>/<task>-l<n>, starting from the task's last_branch when it has one). Only on a run created with red_first: true (experimental, off by default: otherwise every lane is green and the rest of this paragraph about red does not apply), a task with pins (plan section '## Pins') starts its fresh lane with a red phase (result: phase 'red', red_iteration, red_iter_cap): the prompt asks for the tests of the pins and nothing else, and the command runs lane-iter with --phase red. Red iterations are counted in red_iterations against red_iter_cap (default 2) and never against lane_iter_cap; `iteration` is the lane's run number (red and green runs share one sequence of iter-<n> directories). With a plan '## Test runner', every task that owns gate findings (a gate-finding task, a bundle, a plan task that took a finding over) starts red too, and its finding id(s) are pins next to any plan pins it holds and the command gets --test-runner; lane-iter runs that command over the test files the lane adds or changes as the lane's check. One rule decides red or green: a pin of the task with no red evidence makes the lane red. Evidence for a pin is a red record listing it whose red review finished (OK, or WEAK past red_iter_cap; a record still waiting for its review, or for the red iteration a WEAK review asked for, is none), on a lane of this task or of the task the pin came from by hand-over, on the branch the lane continues or already on the wave base (merged, or an ancestor of it). A red lane does not continue the task's branch, so it runs the red phase for every pin whose reviewed tests are not on the wave base (result red_pins when fewer than all; only the checks that prove those pins must then fail red: the test runner over the lane's test files and the check of an AC or finding such a pin belongs to, while the task's other, already satisfied checks stay for the green iterations). It starts from the wave base, or, when the task's last lane was reset in this wave before its red review finished, from that lane's red commit (result red_resumed: the tests are kept, the red phase runs again and is reviewed). A lane is green (no red phase) when the task has no pins or when every pin has evidence (it then inherits the red record of the branch it continues, or the result says red_skipped: red tests already on the base). A merge-conflict lane runs no red phase: it is refused while its task holds a pin without reviewed red tests on the wave base. Refuses while an iteration is in flight, while the lane awaits its red review or attestation, or when a green lane is at lane_iter_cap. A merge-conflict task's lane starts from the integration head and merges the conflicting branch --no-commit. Writes the prompt/checks files and returns the lane-iter command to launch as a background Bash task.",
-    schema: { type: "object", required: ["run_id", "task_id"], properties: { run_id: { type: "string" }, task_id: { type: "string" } } },
+      "Optional operator_note is guidance for this assignment only, persisted in lane.operator_notes and shown to every reviewer and the final report; it exempts no checks. Assign the next execute->check iteration of a picked task. A pending/returned task with no active lane gets a NEW lane (iterations 0, branch spec-ralph/<slug>-<run8>/<task>-l<n>, starting from the task's last_branch when it has one). Only on a run created with red_first: true (experimental, off by default: otherwise every lane is green and the rest of this paragraph about red does not apply), a task with pins (plan section '## Pins') starts its fresh lane with a red phase (result: phase 'red', red_iteration, red_iter_cap): the prompt asks for the tests of the pins and nothing else, and the command runs lane-iter with --phase red. Red iterations are counted in red_iterations against red_iter_cap (default 2) and never against lane_iter_cap; `iteration` is the lane's run number (red and green runs share one sequence of iter-<n> directories). With a plan '## Test runner', every task that owns gate findings (a gate-finding task, a bundle, a plan task that took a finding over) starts red too, and its finding id(s) are pins next to any plan pins it holds and the command gets --test-runner; lane-iter runs that command over the test files the lane adds or changes as the lane's check. One rule decides red or green: a pin of the task with no red evidence makes the lane red. Evidence for a pin is a red record listing it whose red review finished (OK, or WEAK past red_iter_cap; a record still waiting for its review, or for the red iteration a WEAK review asked for, is none), on a lane of this task or of the task the pin came from by hand-over, on the branch the lane continues or already on the wave base (merged, or an ancestor of it). A red lane does not continue the task's branch, so it runs the red phase for every pin whose reviewed tests are not on the wave base (result red_pins when fewer than all; only the checks that prove those pins must then fail red: the test runner over the lane's test files and the check of an AC or finding such a pin belongs to, while the task's other, already satisfied checks stay for the green iterations). It starts from the wave base, or, when the task's last lane was reset in this wave before its red review finished, from that lane's red commit (result red_resumed: the tests are kept, the red phase runs again and is reviewed). A lane is green (no red phase) when the task has no pins or when every pin has evidence (it then inherits the red record of the branch it continues, or the result says red_skipped: red tests already on the base). A merge-conflict lane runs no red phase: it is refused while its task holds a pin without reviewed red tests on the wave base. Refuses while an iteration is in flight, while the lane awaits its red review or attestation, or when a green lane is at lane_iter_cap. A merge-conflict task's lane starts from the integration head and merges the conflicting branch --no-commit. Writes the prompt/checks files and returns the lane-iter command to launch as a background Bash task.",
+    schema: { type: "object", required: ["run_id", "task_id"], properties: { run_id: { type: "string" }, task_id: { type: "string" }, operator_note: { type: "string", maxLength: 8000, description: "guidance for this assignment only; persisted and shown to reviewers, never exempts checks" } } },
     run(params) {
+      if (params.operator_note !== undefined) H.requireString(params.operator_note, "operator_note", { max: 8000 });
       const s = loadImpl(params.run_id);
       H.requireOpen(s);
       noAbort(s);
@@ -2945,7 +2952,13 @@ export function registerImplTools(tools, H) {
         } catch {}
       }
       const promptFile = path.join(outDir, "prompt.md");
-      fs.writeFileSync(promptFile, lanePrompt(s, task, lane, k, lastResult, wave));
+      const assignedAt = H.nowIso();
+      if (params.operator_note !== undefined) {
+        lane.operator_notes ??= [];
+        lane.operator_notes.push({ iter: k, at: assignedAt, text: params.operator_note });
+      }
+      fs.writeFileSync(promptFile, lanePrompt(s, task, lane, k, lastResult, wave) + (params.operator_note !== undefined
+        ? `\n## Operator guidance for this assignment\n${params.operator_note}\nThis guidance does not exempt any harness check or replace the approved plan.\n` : ""));
       fs.mkdirSync(lane.qa_dir, { recursive: true });
       const setupFile = path.join(laneDir, "setup.json");
       const lr = laneRepo(s, lane);
@@ -2961,7 +2974,7 @@ export function registerImplTools(tools, H) {
       lane.pid_file = path.join(outDir, "lane.pid");
       lane.child_pid_file = path.join(outDir, "child.pid");
       lane.status = "running";
-      lane.assigned_at = H.nowIso();
+      lane.assigned_at = assignedAt;
       task.status = "active";
       // Where the red phase started (its lines are what a green iteration may not change): stored on red records
       // from this version on; for an older record, the base of the wave whose lane made that red commit. A base that
@@ -2980,6 +2993,7 @@ export function registerImplTools(tools, H) {
         "--prompt-file", promptFile, "--checks-file", checksFile, "--setup-file", setupFile, "--qa-dir", lane.qa_dir, "--port", String(lane.port),
         ...(useMcp ? ["--qa-mcp-config", mcpFile] : []),
         "--out-dir", outDir, "--iter", String(k),
+        "--executor-timeout-sec", String(s.executor_timeout_sec ?? 1800),
         "--path-env", s.path_env, "--hooks-dir", path.join(SERVER_ROOT, "hooks", "no-push"),
         ...(multi(s) ? ["--workspace-root", mergeRoot(s)] : []),
         // the lane's cumulative change is judged against the wave base, as the attester sees it
@@ -2989,7 +3003,7 @@ export function registerImplTools(tools, H) {
         ...(phase === "red" ? ["--phase", "red", "--pins", JSON.stringify(lanePins(s, task, lane).map((p) => p.id)), ...(runnerFor(s, task) ? ["--test-runner", runnerFor(s, task)] : [])] : []),
         // green after red: the runner diffs each red test file against the red commit and collects RED-DISPUTE lines
         // (--red-base only when the base is known: without it the runner freezes each red file whole, as it always did)
-        ...(phase === "green" && lane.red?.sha ? ["--red-sha", lane.red.sha, ...(redBase ? ["--red-base", redBase] : []), "--red-files", JSON.stringify(lane.red.test_files ?? [])] : []),
+        ...(phase === "green" && lane.red?.sha ? ["--red-sha", lane.red.sha, ...(redBase ? ["--red-base", redBase] : []), "--red-files", JSON.stringify(lane.red.test_files ?? []), "--pins", JSON.stringify(Object.keys(lane.red.pins_found ?? {}))] : []),
         // baseline: only a lane's first run from the wave base measures the checks pre-change
         ...(lastRun(lane) === 0 && !lane.conflict_branch && lane.start_from === laneBase && checks.length ? ["--baseline", "1"] : []),
       ];
@@ -3006,6 +3020,8 @@ export function registerImplTools(tools, H) {
         start_from: lane.start_from,
         out_dir: outDir,
         prompt_file: promptFile,
+        operator_note: params.operator_note ?? null,
+        executor_timeout_sec: s.executor_timeout_sec ?? 1800,
         qa_dir: lane.qa_dir,
         port: lane.port,
         command,
@@ -3159,6 +3175,8 @@ export function registerImplTools(tools, H) {
       }
       lane.facts = {
         iter: r.iter,
+        executor_timed_out: r.executor_timed_out === true,
+        dispute_errors: r.dispute_errors ?? [],
         check_inputs_modified: r.check_inputs_modified ?? [],
         test_files_changed: r.test_files_changed ?? { modified: [], deleted: [], added: [] },
         changed_files: (r.changed_files ?? []).length,
@@ -3179,7 +3197,7 @@ export function registerImplTools(tools, H) {
         lane.facts.red_preexisting_changed = Array.isArray(r.red_preexisting_changed)
           ? r.red_preexisting_changed.filter((c) => c && typeof c.path === "string").map((c) => ({ path: c.path, removed_count: c.removed_count ?? null, removed: (Array.isArray(c.removed) ? c.removed : []).slice(0, 5) }))
           : [];
-        if (raised.length) lane.facts.disputes = raised.map((d) => ({ pin: d.pin, reason: d.reason ?? null }));
+        if (raised.length) lane.facts.disputes = raised.map((d) => ({ pin: d.pin, reason: d.reason ?? null, source: d.source ?? "final_message" }));
       }
       if (jevPass.skipped) lane.facts.jev_skipped = jevPass.skipped;
       if (jevPass.flags) {
@@ -3199,6 +3217,7 @@ export function registerImplTools(tools, H) {
           phase: "red",
           ts: H.nowIso(),
           executor_exit: r.executor_exit,
+          executor_timed_out: r.executor_timed_out === true,
           red_ok: !problems.length,
           head_sha: r.head_sha,
           failing,
@@ -3248,6 +3267,7 @@ export function registerImplTools(tools, H) {
           task_id: task.id,
           phase: "red",
           red_ok: !problems.length,
+          executor_timed_out: r.executor_timed_out === true,
           red_iterations: redIters(lane),
           red_iter_cap: redCap(s),
           iterations: lane.iterations,
@@ -3276,11 +3296,11 @@ export function registerImplTools(tools, H) {
       // final attester. Disputes on a pin already ruled on, or on an id that is not a pin of this lane, are ignored.
       const redChangedPaths = red && Array.isArray(r.red_tests_changed) ? r.red_tests_changed.map((c) => c.path) : [];
       const toRule = freshDisputes
-        .map((d) => ({ pin: d.pin, reason: String(d.reason ?? "").slice(0, 600), files: redFiles(d.pin), changed: redFiles(d.pin).filter((f) => redChangedPaths.includes(f)) }))
+        .map((d) => ({ pin: d.pin, reason: String(d.reason ?? "").slice(0, 600), source: d.source ?? "final_message", files: redFiles(d.pin), changed: redFiles(d.pin).filter((f) => redChangedPaths.includes(f)) }))
         .filter((d) => failing.length > 0 || d.changed.length > 0);
       if (red) {
         const quiet = freshDisputes.filter((d) => !toRule.some((x) => x.pin === d.pin));
-        if (quiet.length) red.raised = [...(red.raised ?? []).filter((x) => !quiet.some((q) => q.pin === x.pin)), ...quiet.map((d) => ({ pin: d.pin, reason: String(d.reason ?? "").slice(0, 600), iter: r.iter }))];
+        if (quiet.length) red.raised = [...(red.raised ?? []).filter((x) => !quiet.some((q) => q.pin === x.pin)), ...quiet.map((d) => ({ pin: d.pin, reason: String(d.reason ?? "").slice(0, 600), source: d.source ?? "final_message", iter: r.iter }))];
       }
       const ignoredDisputes = raised.filter((d) => !freshDisputes.includes(d)).map((d) => ({ pin: d.pin, why: redFiles(d.pin).length ? `already ruled ${(red.disputes ?? []).find((x) => x.pin === d.pin)?.ruling}` : "not a pin of this lane's red tests" }));
       // Nothing committed and nothing in the lane's diff against the wave base: an attester cannot pass an empty
@@ -3294,6 +3314,8 @@ export function registerImplTools(tools, H) {
         iter: r.iter,
         ts: H.nowIso(),
         executor_exit: r.executor_exit,
+        executor_timed_out: r.executor_timed_out === true,
+        dispute_errors: r.dispute_errors ?? [],
         all_passed: r.all_passed === true && !failing.length,
         head_sha: r.head_sha,
         failing,
@@ -3341,6 +3363,8 @@ export function registerImplTools(tools, H) {
         lane_id: lane.id,
         task_id: task.id,
         iterations: lane.iterations,
+        executor_timed_out: r.executor_timed_out === true,
+        dispute_errors: r.dispute_errors ?? [],
         all_passed: failing.length === 0,
         failing,
         head_sha: r.head_sha,
@@ -3360,9 +3384,15 @@ export function registerImplTools(tools, H) {
     },
   };
 
+  const executionContext = (lane) => [
+    ...(lane.operator_notes ?? []).map((n) => `- Operator guidance for iteration ${n.iter}, assigned ${n.at}: ${n.text} (guidance only; the approved plan and checks still apply)`),
+    ...(lane.history ?? []).filter((h) => h.executor_timed_out).map((h) => `- Executor timed out in iteration ${h.iter} (exit ${h.executor_exit}); its final message may be missing and some instructions may be unfinished. Review the committed work and receipts.`),
+    ...(lane.history ?? []).flatMap((h) => (h.dispute_errors ?? []).map((e) => `- Iteration ${h.iter} dispute sidecar diagnostic: ${e}`)),
+  ];
+
   // What the harness measured, stated as facts for the attester.
   function harnessFacts(task, lane) {
-    const out = ["## Harness facts (measured by code, not reported by the implementer)"];
+    const out = ["## Harness facts (measured by code, not reported by the implementer)", ...executionContext(lane)];
     const base = lane.base_checks;
     const red = lane.red?.sha ? lane.red : null;
     // A check that failed on the base says little: in one build it only ever meant "the test file does not exist
@@ -3458,6 +3488,7 @@ export function registerImplTools(tools, H) {
       `## Observed failures (the harness ran every check of these pins on ${String(red.sha).slice(0, 10)}; each failed, none passed, none failed to run)`,
       ...(red.checks ?? []).filter((c) => !c.exempt).flatMap((c) => [`- ${c.ac ?? "check"}: \`${c.cmd}\` -> exit ${c.exit}${c.red_reason ? ` (${c.red_reason})` : ""}`, ...(c.log && logTail(c.log) !== "(log unavailable)" && logTail(c.log).trim() ? ["```", tail(logTail(c.log), 30, 2500), "```"] : [])]),
       "",
+      ...executionContext(lane),
       "## What makes a red test WEAK",
       "- vacuous: it passes whatever the code does (it asserts nothing, or only that something is defined, truthy or was called);",
       "- it bypasses the production path: it calls a private helper, or a double it built of the thing under test, instead of the entry point the plan step names;",
@@ -3491,13 +3522,14 @@ export function registerImplTools(tools, H) {
       "You are an independent reviewer from a different vendor than the implementer. Do NOT modify, create, or delete any file; do not commit; do not push.",
       `Your current directory is the lane worktree, at ${lane.last_head_sha}. The tests for this task's pins were written first, reviewed, and frozen at commit ${red.sha}. The implementer now says the test of a pin is wrong. Rule on each disputed pin from the plan step and the spec, not from the implementation.`,
       "",
+      ...executionContext(lane),
       "## Disputed pins",
       ...d.pins.flatMap((x) => {
         const p = pinOf(x.pin);
         const earlier = (red.weak_pins ?? []).find((w) => w.pin === x.pin);
         return [
           `- ${x.pin}${p.ac ? ` (${p.ac})` : ""}: ${p.text} — test in ${x.files.map((f) => `\`${f}\``).join(", ")}`,
-          `  - The implementer's reason: ${x.reason || "(none given)"}`,
+          `  - The implementer's reason: ${x.reason || "(none given)"} (source: ${x.source ?? "final_message"})`,
           x.changed.length
             ? `  - The implementer CHANGED the frozen test: read \`git diff ${red.sha}..${lane.last_head_sha} -- ${x.changed.join(" ")}\`. If you uphold the dispute the change stands; if you reject it, it is undone.`
             : `  - The implementer left the test unchanged (read it at \`git show ${lane.last_head_sha}:${x.files[0]}\`).`,
@@ -3734,7 +3766,7 @@ export function registerImplTools(tools, H) {
         const unruled = d.pins.filter((x) => !said.has(x.pin)).map((x) => x.pin);
         if (unruled.length) throw new ToolError(`the dispute review in ${lane.attest.output_file} has no \`DISPUTE <pin>: UPHELD|REJECTED — reason\` line for ${unruled.join(", ")} — re-assign it (assign_lane_attest ${lane.id})`);
         const by = lane.attest.lane;
-        const rulings = d.pins.map((x) => ({ pin: x.pin, reason: x.reason, ruling: said.get(x.pin).ruling, ruling_reason: said.get(x.pin).reason, by, iter: d.iter, snapshot: lane.attest.snapshot, files: x.files, changed: x.changed, at: H.nowIso() }));
+        const rulings = d.pins.map((x) => ({ pin: x.pin, reason: x.reason, source: x.source ?? "final_message", ruling: said.get(x.pin).ruling, ruling_reason: said.get(x.pin).reason, by, iter: d.iter, snapshot: lane.attest.snapshot, files: x.files, changed: x.changed, at: H.nowIso() }));
         lane.red.disputes = [...(lane.red.disputes ?? []), ...rulings];
         const upheld = rulings.filter((x) => x.ruling === "UPHELD");
         const rejected = rulings.filter((x) => x.ruling === "REJECTED");
@@ -4803,6 +4835,7 @@ export function registerImplTools(tools, H) {
         wave: s.wave,
         wave_cap: s.wave_cap,
         lane_iter_cap: s.lane_iter_cap,
+        executor_timeout_sec: s.executor_timeout_sec ?? 1800,
         red_iter_cap: redCap(s),
         integration_branch: multi(s) ? null : s.integration_branch,
         integration_head: multi(s) ? null : integrationHeadOrNull(s),
@@ -4836,6 +4869,8 @@ export function registerImplTools(tools, H) {
           reported_status: reportedStatus(l),
           iterations: l.iterations,
           current_iter: l.current_iter,
+          operator_notes: l.operator_notes ?? [],
+          executor_timed_out: l.facts?.executor_timed_out ?? false,
           branch: l.branch,
           merged: l.merged,
           procs: l.status === "running" ? laneProcs(l) : null,
@@ -5088,6 +5123,8 @@ export function registerImplTools(tools, H) {
     const unansweredFlags = s.lanes.flatMap((l) =>
       (l.history ?? []).filter((h) => h.attest && h.unanswered_flags?.length).map((h) => `- ${l.id} (${l.task_id}) attestation ${h.attest} by ${h.by} on ${String(h.snapshot).slice(0, 10)}: flag(s) left unanswered: ${(h.flags ?? []).filter((f) => !f.answer).map((f) => `${f.id} ${f.file}`).join(", ") || h.unanswered_flags.join(", ")}`),
     );
+    const context = s.lanes.flatMap((l) => executionContext(l).map((line) => `- ${l.id} (${l.task_id}) ${line.slice(2)}`));
+    if (context.length) md.push("", "## Executor timeouts and operator guidance", "", ...context);
     if (skipped.length || unansweredFlags.length) md.push("", "## Recorded without the test-integrity pass", "", ...skipped, ...unansweredFlags);
     const pre = s.waves.flatMap((w) => (w.merge?.preexisting ?? []).map((p) => `- wave ${w.n}: \`${p.cmd}\` fails with no failure line beyond the ${p.baseline_count ?? "?"} it had on the base`));
     const traced = s.waves.flatMap((w) => (w.merge?.verification ?? []).filter((c) => c.attribution).map((c) => `| ${w.n} | \`${c.cmd}\` | ${c.repo ?? "-"} | ${c.attribution.introduced_by.join(", ") || "-"} | ${c.attribution.method} |`));

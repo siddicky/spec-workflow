@@ -335,7 +335,8 @@ checkeq "claude argv" "0 $(jq -nc --arg d "$DENY" --rawfile p $T/prompt.md '["ta
 checkeq "no work, no checks: not committed, vacuously passed" "false true []" "$(J $T/out/i1/result.json '"\(.committed) \(.all_passed) \(.checks|tostring)"')"
 checkeq "claude argv with --qa-mcp-config" "0 $(jq -nc --arg d "$DENY" --arg m $T/mcp.json --rawfile p $T/prompt.md '["task","--full-access","--mcp-config",$m,"--strict-mcp-config","--timeout-sec","1800","--disallowed-tools",$d,$p]')" \
   "$(argv claude i2 2 --qa-mcp-config $T/mcp.json)"
-checkeq "codex argv with --qa-mcp-config" "0 $(jq -nc --arg h $HOOKS --rawfile p $T/prompt.md '["task","--full-access","--timeout-sec","1800",
+checkeq "codex argv with --qa-mcp-config" "0 $(jq -nc --arg h $HOOKS --arg df "$T/out/i3/disputes.json" --rawfile p $T/prompt.md '["task","--full-access","--timeout-sec","1800",
+  "-c","shell_environment_policy.set.SPEC_RALPH_DISPUTES_FILE=\"\($df)\"",
   "-c","shell_environment_policy.set.GIT_CONFIG_COUNT=\"1\"","-c","shell_environment_policy.set.GIT_CONFIG_KEY_0=\"core.hooksPath\"",
   "-c","shell_environment_policy.set.GIT_CONFIG_VALUE_0=\"\($h)\"",
   "-c","mcp_servers.playwright.command=\"npx\"","-c","mcp_servers.playwright.args=[\"@playwright/mcp@0.0.41\",\"--headless\"]",
@@ -343,7 +344,8 @@ checkeq "codex argv with --qa-mcp-config" "0 $(jq -nc --arg h $HOOKS --rawfile p
   "$(argv codex i3 3 --qa-mcp-config $T/mcp.json)"
 checkeq "claude argv with --executor-model/--executor-effort" "0 $(jq -nc --arg d "$DENY" --rawfile p $T/prompt.md '["task","--full-access","--model","claude-sonnet-5-5","--effort","high","--timeout-sec","1800","--disallowed-tools",$d,$p]')" \
   "$(argv claude i4 4 --executor-model claude-sonnet-5-5 --executor-effort high)"
-checkeq "codex argv with --executor-model/--executor-effort" "0 $(jq -nc --arg h $HOOKS --rawfile p $T/prompt.md '["task","--full-access","--model","gpt-6-luna","--effort","high","--timeout-sec","1800",
+checkeq "codex argv with --executor-model/--executor-effort" "0 $(jq -nc --arg h $HOOKS --arg df "$T/out/i5/disputes.json" --rawfile p $T/prompt.md '["task","--full-access","--model","gpt-6-luna","--effort","high","--timeout-sec","1800",
+  "-c","shell_environment_policy.set.SPEC_RALPH_DISPUTES_FILE=\"\($df)\"",
   "-c","shell_environment_policy.set.GIT_CONFIG_COUNT=\"1\"","-c","shell_environment_policy.set.GIT_CONFIG_KEY_0=\"core.hooksPath\"",
   "-c","shell_environment_policy.set.GIT_CONFIG_VALUE_0=\"\($h)\"",$p]')" \
   "$(argv codex i5 5 --executor-model gpt-6-luna --executor-effort high)"
@@ -557,7 +559,7 @@ RG=$T/out/red2/result.json
 checkeq "a green run after red exits 0, phase green, the red check now passes" "0 green true" "$rc $(J $RG '"\(.phase) \(.all_passed)"')"
 checkeq "a red test with a changed line is reported with the line that is gone" '[{"path":"tests/test_ten.sh","status":"M","removed_count":1,"removed":["exit 1"]}]' "$(J $RG '.red_tests_changed|tojson')"
 checkeq "…a red test that only gained lines is not" "0" "$(J $RG '[.red_tests_changed[]|select(.path=="tests/test_pin.sh")]|length')"
-checkeq "RED-DISPUTE lines of the final message are extracted (a placeholder line is not a pin)" '[{"pin":"P-1.10","reason":"the pin says ten, the test can never pass"}]' "$(J $RG '.disputes|tojson')"
+checkeq "RED-DISPUTE lines of the final message are extracted (a placeholder line is not a pin)" '[{"pin":"P-1.10","reason":"the pin says ten, the test can never pass","source":"final_message"}]' "$(J $RG '.disputes|tojson')"
 checkeq "a green check that exits 0 without running a test is marked; one that ran is not" 'null|no tests found ("No tests found")' "$(J $RG '"\(.checks[0].non_run)|\(.checks[1].non_run)"')"
 print 'git rm -q tests/test_pin.sh' > $T/w-green2.sh
 li $T/w-green2.sh $T/wt-red red/lane $BF $T/out/red3 3 $T/c-green.json --diff-base $BF --red-sha $REDSHA --red-files '["tests/test_pin.sh","tests/test_ten.sh"]'
