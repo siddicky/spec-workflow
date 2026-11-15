@@ -253,7 +253,7 @@ viol() { # viol <label> <jq filter on the valid red result> <rule> <text in the 
   N=$((N+1))
 }
 viol "a non-test path changed" '.changed_files += [{status:"A",path:"src/add.py"}]' non-test-path "1 file(s) that are not tests were changed in the red phase: src/add.py (A)"
-viol "a pin id in no changed test file" '.pins_found["P-1.2"]=[]' pin-missing "no test file this lane added or changed contains the pin id P-1.2 => write one test per pin and put the pin id in the test's title" "- no test file this lane added or changed contains the pin id P-1.2. Write one test per pin and put the pin id in the test's title."
+viol "a pin id in no changed test file" '.pins_found["P-1.2"]=[]' pin-missing "no test file this lane added or changed contains the pin id P-1.2 => write one test per pin and put the canonical pin id in its title or a comment immediately attached to that test" "- no test file this lane added or changed contains the pin id P-1.2. Write one test per pin and put the canonical pin id in its title or a comment immediately attached to that test."
 viol "a check that passes" '.checks[0] |= (.exit=0 | .red_valid=false | .red_reason="passes (exit 0): nothing fails without the implementation")' check-passes 'AC-1 `sh tests/test_add.sh` is not a valid red: passes (exit 0)'
 viol "a check that found no test file" '.checks[0] |= (.red_valid=false | .red_reason="could not run: no test files found (\"No test files found\")")' check-not-run 'is not a valid red: could not run: no test files found'
 viol "a result without a red verdict" '.checks[0] |= del(.red_valid, .red_reason)' check-not-run 'the runner recorded no red verdict for it'
@@ -376,7 +376,8 @@ rt close_impl_run "{\"run_id\":\"$RG\",\"outcome\":\"aborted\"}" >/dev/null
 
 print "== R4: green iterations: the red tests are frozen relative to the red commit =="
 RH=$(redrun rh); BASE=$(git -C $T/rh rev-parse HEAD); gored $RH red1 T-2
-check "a green run after red is told the red commit and the red test files" "'--red-sha' 'red1' '--red-files' '[\"tests/test_add.sh\"]'" "$(print -r -- "$A" | jq -r .command)"
+check "a green run after red is told the red commit and the red test files" "'--red-sha' 'red1' '--red-base' '$BASE' '--red-files' '[\"tests/test_add.sh\"]'" "$(print -r -- "$A" | jq -r .command)"
+checkeq "red provenance stores the wave base" "$BASE" "$(TJ $T/rh '.lanes[0].red.base_sha')"
 P=$(pf "$A")
 check "green prompt: frozen at the red commit, naming the files" 'They are frozen at commit red1: `tests/test_add.sh`.' "$P"
 check "green prompt: a wrong red test is disputed, not edited" 'do not edit it. End your final message with one line per pin: `RED-DISPUTE <pin>: <reason>`' "$P"
@@ -702,6 +703,7 @@ route $GA T-1 >/dev/null
 A=$(assign $GA T-1); redres $(od "$A") 1 red1; record $GA L-1 >/dev/null
 rt reset_lane "{\"run_id\":\"$GA\",\"lane_id\":\"L-1\"}" >/dev/null
 A=$(assign $GA T-1)
+check "red prompt accepts Rust comment tags" "canonical ID in the comment" "$(pf "$A")"
 checkeq "an unreviewed red record is no evidence: the next lane is red and starts from the red commit" 'L-2 red 1 red1 L-1' "$(print -r -- "$A" | jq -r '"\(.lane_id) \(.phase) \(.red_iteration) \(.start_from) \(.red_resumed)"')"
 checkeq "…with no inherited red record" 'false' "$(TJ $T/ga '.lanes[1]|has("red")')"
 check "the red prompt says the earlier tests are in the worktree" '## Tests already in this worktree (from lane L-1)' "$(pf "$A")"

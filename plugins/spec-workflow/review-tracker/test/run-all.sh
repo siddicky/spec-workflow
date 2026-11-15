@@ -38,6 +38,7 @@ SHARDS=(
   "runners-7-9|test-runners.sh|1,5,7-9,21|"
   "runners-20|test-runners.sh|1,20,21|"
   "v19|test-v19.sh|all|"
+  "red-provenance|test-red-provenance.sh|all|"
   "red-4-6|test-red.sh|4-6|"
   "red-11-13|test-red.sh|11-13|"
   "red-7-8|test-red.sh|7-8|"

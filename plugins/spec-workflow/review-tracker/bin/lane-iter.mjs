@@ -6,8 +6,8 @@
 // --phase red (a task's tests-first iteration; default green): every check row also gets red_valid / red_reason
 // (did it fail on a failing test, or could it not run), result.json gets pins_found (which changed test file
 // holds each --pins id) and, with --test-runner, the runner over the changed test files runs as one more check.
-// --red-sha with --red-files (a green iteration after a red phase): result.json gets red_tests_changed (the red
-// test files with a line removed or changed since that commit) and disputes (RED-DISPUTE lines of the executor),
+// --red-base and --red-sha with --red-files (a green iteration after a red phase): result.json gets red_tests_changed (the red
+// test files with a contributed red line removed or changed since that commit) and disputes (RED-DISPUTE lines of the executor),
 // and a check row that exits 0 without having run a test gets non_run (the reason).
 //
 // Exit: 0 ran to completion (the verdict is in result.json), 75 another live instance holds
@@ -44,7 +44,7 @@ const FLAGS = [
   "repo", "worktree", "branch", "base", "conflict-branch", "executor", "executor-lane", "prompt-file",
   "checks-file", "out-dir", "iter", "path-env", "hooks-dir", "check-timeout-sec", "executor-timeout-sec",
   "setup-file", "setup-timeout-sec", "qa-dir", "port", "qa-mcp-config", "baseline", "diff-base",
-  "executor-model", "executor-effort", "test-paths", "phase", "pins", "test-runner", "red-sha", "red-files",
+  "executor-model", "executor-effort", "test-paths", "phase", "pins", "test-runner", "red-sha", "red-files", "red-base",
   // a workspace run: the merged workspace (the _merge worktrees laid out like the workspace), as $SPEC_RALPH_WS
   "workspace-root",
 ];
@@ -411,7 +411,7 @@ const shq = (v) => (/^[A-Za-z0-9_@%+=:,./-]+$/.test(v) ? v : `'${String(v).repla
 const pinRe = (id) => new RegExp(`(?<![\\w.-])${id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w-]|\\.\\d)`);
 
 // Which of the given test files (as they are in the worktree) contain each pin id.
-export function pinsFound(wt, files, pins) {
+export function pinMatches(wt, files, pins) {
   const out = Object.fromEntries(pins.map((p) => [p, []]));
   for (const f of files) {
     let text;
@@ -420,27 +420,51 @@ export function pinsFound(wt, files, pins) {
     } catch {
       continue;
     }
-    for (const p of pins) if (pinRe(p).test(text)) out[p].push(f);
+    for (const [i, line] of text.split("\n").entries())
+      for (const p of pins) if (pinRe(p).test(line)) out[p].push({ file: f, line: i + 1 });
   }
   return out;
+}
+
+// Keep the existing file-list contract; locations are separate reviewer evidence.
+export function pinsFound(wt, files, pins) {
+  return Object.fromEntries(Object.entries(pinMatches(wt, files, pins)).map(([p, matches]) => [p, [...new Set(matches.map((m) => m.file))]]));
 }
 
 // The check a test-runner template gives for a set of test files ({files} -> the quoted paths).
 export const runnerCheck = (template, files) => ({ ac: null, cmd: template.split("{files}").join(files.map(shq).join(" ")), red_runner: true });
 
-// Red test files with a line removed or changed since the red commit (additions are free). A deleted or renamed
-// file counts as changed. Whitespace-only lines are ignored. `removed` lists the lines that are gone (capped).
-export function redTestsChanged(wt, redSha, files, headSha) {
+// Parse a zero-context diff into line positions. Positions refer to the old or new
+// side, never line text: duplicate assertions must not share provenance.
+function diffLines(wt, from, to, file, side) {
+  const lines = git(wt, ["diff", "--no-ext-diff", "--no-textconv", "-U0", "--no-renames", `${from}..${to}`, "--", file]).out.split("\n");
   const out = [];
+  let old = 0, next = 0, inHunk = false;
+  for (const line of lines) {
+    const h = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(line);
+    if (h) { old = Number(h[1]); next = Number(h[2]); inHunk = true; continue; }
+    if (!inHunk) continue;
+    if (line.startsWith("-")) { if (side === "old") out.push({ line: old, text: line.slice(1) }); old++; }
+    else if (line.startsWith("+")) { if (side === "new") out.push({ line: next, text: line.slice(1) }); next++; }
+    else if (line.startsWith(" ")) { old++; next++; }
+  }
+  return out;
+}
+
+// Freeze only nonblank lines contributed by the cumulative red phase. Without
+// provenance (legacy direct runner callers), conservatively retain the file freeze.
+export function redTestsChanged(wt, redSha, files, headSha, redBase = null) {
+  const out = [];
+  if (redBase && !gitOk(wt, ["merge-base", "--is-ancestor", redBase, redSha]))
+    throw new InfraError("--red-base must be an ancestor of --red-sha");
   for (const f of files) {
     if (!gitOk(wt, ["cat-file", "-e", `${headSha}:${f}`])) {
       out.push({ path: f, status: "D", removed_count: null, removed: [] });
       continue;
     }
-    const removed = git(wt, ["diff", "-U0", "--no-renames", `${redSha}..${headSha}`, "--", f]).out
-      .split("\n")
-      .filter((l) => l.startsWith("-") && !l.startsWith("---") && l.slice(1).trim())
-      .map((l) => l.slice(1));
+    const protectedLines = redBase ? new Set(diffLines(wt, redBase, redSha, f, "new").filter((x) => x.text.trim()).map((x) => x.line)) : null;
+    const removed = diffLines(wt, redSha, headSha, f, "old")
+      .filter((x) => x.text.trim() && (!protectedLines || protectedLines.has(x.line))).map((x) => x.text);
     if (removed.length) out.push({ path: f, status: "M", removed_count: removed.length, removed: removed.slice(0, 40).map((l) => l.slice(0, 300)) });
   }
   return out;
@@ -696,14 +720,14 @@ async function laneIter(flags, outDir, partial) {
     results.push(phase === "red" ? { ...row, ...redValidity(row) } : nonRun ? { ...row, non_run: nonRun } : row);
   }
   let redFacts = {};
-  if (phase === "red") redFacts = { pins_found: pinsFound(wt, redTestFiles, pins) };
+  if (phase === "red") redFacts = { pins_found: pinsFound(wt, redTestFiles, pins), pin_matches: pinMatches(wt, redTestFiles, pins) };
   else if (redSha) {
     if (!gitOk(wt, ["cat-file", "-e", `${redSha}^{commit}`])) throw new InfraError(`--red-sha ${redSha} is not a commit in ${wt}`);
     let finalMessage = "";
     try {
       finalMessage = fs.readFileSync(path.join(outDir, "executor.out"), "utf8");
     } catch {}
-    redFacts = { red_sha: redSha, red_tests_changed: redTestsChanged(wt, redSha, redFiles, head_sha), disputes: redDisputes(finalMessage) };
+    redFacts = { red_sha: redSha, red_tests_changed: redTestsChanged(wt, redSha, redFiles, head_sha, flags["red-base"]), disputes: redDisputes(finalMessage) };
   }
   return {
     iter,
