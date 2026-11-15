@@ -722,7 +722,7 @@ export const stepNames = (stepText, file) => {
 
 // Edits that fail the iteration: a check's own program script modified or deleted, or a file under a
 // protected path changed, unless the step names it (the literal stepNames match: no model judges intent); and, in a
-// green iteration after a red phase (`red` = {sha, free}), a red test with a line removed or rewritten since the
+// green iteration after a red phase (`red` = {sha, free}), a contributed red line removed or rewritten since the
 // red commit, and a check that exits 0 without having run a test. The red tests were reviewed before any
 // implementation and are frozen: no step text exempts them.
 // Only a dispute does (`free`: the files of a pin whose dispute was upheld, or was raised in this iteration and
@@ -2625,7 +2625,8 @@ export function registerImplTools(tools, H) {
     out.push("## This iteration writes the failing tests and nothing else");
     out.push("The implementation is written in a later iteration, after an independent reviewer has read your tests; from then on the tests are frozen. The harness checks the rules below by code and refuses the iteration when one is broken.");
     out.push(`- Write tests only: no implementation, no stub, no placeholder module, no config change. Every file you add or change must be a test file (${testPathWords(s, lane)}).`);
-    out.push('- One test per pin, with the pin id in the test\'s title, e.g. `test("P-3.1 dead-letters a row after exactly 10 failed publishes", ...)`.');
+    out.push('- One test per pin, with the pin id in the test\'s title or a comment immediately attached to that test, e.g. `test("P-3.1 dead-letters a row after exactly 10 failed publishes", ...)`.');
+    out.push('Rust example: `// P-3.1: rejects invalid input` immediately above `#[test] fn p_3_1_rejects_invalid_input() { /* ... */ }`. Use the canonical ID in the comment; an identifier alone does not count.');
     out.push("- Take every expected value from the plan step or the spec text below, never from code you expect to write.");
     out.push("- Go through the production entry point (the public function, route, command or component the plan step names), not a private helper and not a hand-built double of the thing under test.");
     out.push("- The tests must fail now because the behaviour is missing: a failing assertion, or the import or compile error of the module that does not exist yet. A test that passes now is refused; so is a check that could not run (no test files found, zero tests collected, a missing script, a runner that was not found, a timeout).");
@@ -2724,8 +2725,9 @@ export function registerImplTools(tools, H) {
       out.push("");
       out.push("## Red tests (frozen)");
       out.push(`The tests for this task's pins were written and reviewed before any implementation. They are frozen at commit ${red.sha}: ${(red.test_files ?? []).map((f) => `\`${f}\``).join(", ")}.`);
-      out.push("- Make them pass by writing the implementation. Do not edit, delete, rename, skip or disable them: the harness compares each file with that commit, and a removed or rewritten line fails the iteration.");
+      out.push("- Make them pass by writing the implementation. Do not edit, delete, rename, skip or disable them: the harness compares each file with that commit, and removing or rewriting a contributed red line fails the iteration.");
       out.push("- Adding tests is fine: new test files, or new lines in these files.");
+      out.push("- Only nonblank lines added or replaced by the cumulative red phase are frozen; lines that were already in these files may be changed when the plan step needs it, but every such change is shown to the reviewer, who checks that no red test was weakened through it (a helper, fixture or setup block it calls). Deleting or renaming a frozen file still fails.");
       out.push("- If a red test is wrong (it contradicts the plan step or the spec), do not edit it. End your final message with one line per pin: `RED-DISPUTE <pin>: <reason>`. An independent reviewer rules on it: UPHELD releases that pin's test file for a correction, REJECTED means the test stands.");
       out.push(`- Pins: ${Object.entries(red.pins_found ?? {}).map(([pin, files]) => `${pin} in ${files.map((f) => `\`${f}\``).join(", ")}`).join("; ")}.`);
       if (red.review === "WEAK" && (red.weak_pins ?? []).length)
@@ -2961,6 +2963,14 @@ export function registerImplTools(tools, H) {
       lane.status = "running";
       lane.assigned_at = H.nowIso();
       task.status = "active";
+      // Where the red phase started (its lines are what a green iteration may not change): stored on red records
+      // from this version on; for an older record, the base of the wave whose lane made that red commit. A base that
+      // cannot be found is left out rather than passed as text.
+      const redBaseOf = () => {
+        const b = lane.red.base_sha ?? waveBase(s, s.waves.find((w) => w.n === (s.lanes.find((l) => l.red?.sha === lane.red.sha && laneRepo(s, l) === lr)?.wave ?? lane.wave)), lr);
+        return typeof b === "string" && b ? b : null;
+      };
+      const redBase = phase === "green" && lane.red?.sha ? redBaseOf() : null;
       const args = [
         "--repo", repoPath(s, lr), "--worktree", lane.worktree, "--branch", lane.branch, "--base", lane.start_from,
         ...(lane.conflict_branch ? ["--conflict-branch", lane.conflict_branch] : []),
@@ -2978,7 +2988,8 @@ export function registerImplTools(tools, H) {
         // red: the runner judges each check as a failing test or a non-run, and looks for the pin ids
         ...(phase === "red" ? ["--phase", "red", "--pins", JSON.stringify(lanePins(s, task, lane).map((p) => p.id)), ...(runnerFor(s, task) ? ["--test-runner", runnerFor(s, task)] : [])] : []),
         // green after red: the runner diffs each red test file against the red commit and collects RED-DISPUTE lines
-        ...(phase === "green" && lane.red?.sha ? ["--red-sha", lane.red.sha, "--red-files", JSON.stringify(lane.red.test_files ?? [])] : []),
+        // (--red-base only when the base is known: without it the runner freezes each red file whole, as it always did)
+        ...(phase === "green" && lane.red?.sha ? ["--red-sha", lane.red.sha, ...(redBase ? ["--red-base", redBase] : []), "--red-files", JSON.stringify(lane.red.test_files ?? [])] : []),
         // baseline: only a lane's first run from the wave base measures the checks pre-change
         ...(lastRun(lane) === 0 && !lane.conflict_branch && lane.start_from === laneBase && checks.length ? ["--baseline", "1"] : []),
       ];
@@ -3060,7 +3071,7 @@ export function registerImplTools(tools, H) {
     const found = r.pins_found && typeof r.pins_found === "object" ? r.pins_found : {};
     const missing = pins.filter((p) => !(Array.isArray(found[p.id]) ? found[p.id] : []).some((f) => tests.includes(f))).map((p) => p.id);
     if (changed.length && missing.length)
-      out.push({ rule: "pin-missing", pins: missing, reason: `no test file this lane added or changed contains the pin id ${missing.join(", ")}`, fix: "write one test per pin and put the pin id in the test's title" });
+      out.push({ rule: "pin-missing", pins: missing, reason: `no test file this lane added or changed contains the pin id ${missing.join(", ")}`, fix: "write one test per pin and put the canonical pin id in its title or a comment immediately attached to that test" });
     // the checks that must fail: all of them, or for a lane that proves later-acquired pins only theirs (redProves)
     const proving = r.checks.filter(redProves(s, task, lane));
     if (!r.checks.length)
@@ -3163,6 +3174,11 @@ export function registerImplTools(tools, H) {
       lane.facts.tamper = tamper;
       if (red) {
         lane.facts.red_tests_changed = Array.isArray(r.red_tests_changed) ? r.red_tests_changed.map((c) => ({ path: c.path, status: c.status, removed_count: c.removed_count ?? null })) : null;
+        // lines that were in the red files before the red phase and changed: allowed, but a red test can be weakened
+        // through them (a helper or fixture it calls), so the attester is shown them (harnessFacts)
+        lane.facts.red_preexisting_changed = Array.isArray(r.red_preexisting_changed)
+          ? r.red_preexisting_changed.filter((c) => c && typeof c.path === "string").map((c) => ({ path: c.path, removed_count: c.removed_count ?? null, removed: (Array.isArray(c.removed) ? c.removed : []).slice(0, 5) }))
+          : [];
         if (raised.length) lane.facts.disputes = raised.map((d) => ({ pin: d.pin, reason: d.reason ?? null }));
       }
       if (jevPass.skipped) lane.facts.jev_skipped = jevPass.skipped;
@@ -3194,6 +3210,8 @@ export function registerImplTools(tools, H) {
           const tests = r.changed_files.filter((f) => f.status !== "D" && isTestPath(f.path, laneTestPaths(s, lane))).map((f) => f.path);
           lane.red = {
             sha: r.head_sha,
+            base_sha: waveBase(s, s.waves.find((w) => w.n === lane.wave), laneRepo(s, lane)),
+            pin_matches: r.pin_matches ?? {},
             iter: r.iter,
             test_files: tests,
             pins: pins.map((p) => ({ id: p.id, ...(p.ac ? { ac: p.ac } : {}), text: p.text })),
@@ -3330,6 +3348,7 @@ export function registerImplTools(tools, H) {
         test_files_changed: lane.facts.test_files_changed,
         ...(emptyDiff ? { empty_diff: true } : {}),
         ...(red ? { red_tests_changed: lane.facts.red_tests_changed } : {}),
+        ...(red && lane.facts.red_preexisting_changed?.length ? { red_preexisting_changed: lane.facts.red_preexisting_changed } : {}),
         ...(toRule.length ? { disputes: toRule } : {}),
         ...(ignoredDisputes.length ? { disputes_ignored: ignoredDisputes } : {}),
         ...(lane.facts.integrity_flags ? { integrity_flags: lane.facts.integrity_flags } : {}),
@@ -3374,6 +3393,11 @@ export function registerImplTools(tools, H) {
         out.push(
           `  - Red tests changed since the red commit: ${changed.map((c) => `\`${c.path}\` (${c.status === "D" ? "deleted" : `${c.removed_count ?? "some"} line(s) removed or rewritten`}${released.includes(c.path) ? ", released by an upheld dispute" : ""})`).join(", ")}. Read \`git diff ${red.sha}..${head} -- ${changed.map((c) => c.path).join(" ")}\`.`,
         );
+      const pre = lane.facts?.red_preexisting_changed ?? [];
+      if (pre.length)
+        out.push(
+          `  - Lines that were in the red test files BEFORE the red phase were removed or rewritten: ${pre.map((c) => `\`${c.path}\` (${c.removed_count ?? "some"} line(s), e.g. ${c.removed.slice(0, 2).map((l) => `\`${l.trim().slice(0, 120)}\``).join(", ") || "not shown"})`).join(", ")}. The harness allows this (a plan step may require it), but a red test can be weakened through them: a helper, fixture or setup block it calls. Read \`git diff ${red.sha}..${head} -- ${pre.map((c) => c.path).join(" ")}\` and check that no red test now passes without the pinned behaviour; if one does, the task is not FIXED.`,
+        );
       for (const d of red.disputes ?? []) out.push(`  - Dispute on ${d.pin}: ${d.ruling} by ${d.by}${d.ruling_reason ? ` — ${d.ruling_reason}` : ""} (the implementer said: ${d.reason || "no reason"})`);
       for (const d of (red.raised ?? []).filter((x) => !(red.disputes ?? []).some((y) => y.pin === x.pin))) out.push(`  - The implementer disputed ${d.pin} but left its test unchanged and the checks pass, so no ruling was needed: ${d.reason || "no reason"}`);
     } else if (lane.red_skipped) out.push(`- No red phase ran for this lane, although its task has pins: ${lane.red_skipped}.`);
@@ -3417,6 +3441,8 @@ export function registerImplTools(tools, H) {
       "You are an independent reviewer from a different vendor than the implementer. Do NOT modify, create, or delete any file; do not commit; do not push.",
       "Your current directory is the lane worktree. The implementer has written tests only: no implementation exists yet, and none is written before you have judged these tests. After your review the tests are frozen: the implementer may add tests but not change these.",
       "For each pin, decide whether its test would fail if the pinned behaviour were missing or wrong once the code exists.",
+      "Pin matches are file-level hints, not proof of coverage. Reject a pin mentioned only in an unrelated helper or comment; verify its title or directly attached comment identifies an actual test.",
+      ...Object.entries(red.pin_matches ?? {}).flatMap(([pin, matches]) => matches.map((m) => `- Pin match ${pin}: ${m.file}:${m.line} (read surrounding test context)`)),
       "",
       "## Pins",
       ...(red.pins ?? []).map((p) => `- ${p.id}${p.ac ? ` (${p.ac})` : ""}: ${p.text} — in ${(red.pins_found?.[p.id] ?? []).map((f) => `\`${f}\``).join(", ") || "(no file)"}`),

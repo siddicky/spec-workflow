@@ -253,7 +253,7 @@ viol() { # viol <label> <jq filter on the valid red result> <rule> <text in the 
   N=$((N+1))
 }
 viol "a non-test path changed" '.changed_files += [{status:"A",path:"src/add.py"}]' non-test-path "1 file(s) that are not tests were changed in the red phase: src/add.py (A)"
-viol "a pin id in no changed test file" '.pins_found["P-1.2"]=[]' pin-missing "no test file this lane added or changed contains the pin id P-1.2 => write one test per pin and put the pin id in the test's title" "- no test file this lane added or changed contains the pin id P-1.2. Write one test per pin and put the pin id in the test's title."
+viol "a pin id in no changed test file" '.pins_found["P-1.2"]=[]' pin-missing "no test file this lane added or changed contains the pin id P-1.2 => write one test per pin and put the canonical pin id in its title or a comment immediately attached to that test" "- no test file this lane added or changed contains the pin id P-1.2. Write one test per pin and put the canonical pin id in its title or a comment immediately attached to that test."
 viol "a check that passes" '.checks[0] |= (.exit=0 | .red_valid=false | .red_reason="passes (exit 0): nothing fails without the implementation")' check-passes 'AC-1 `sh tests/test_add.sh` is not a valid red: passes (exit 0)'
 viol "a check that found no test file" '.checks[0] |= (.red_valid=false | .red_reason="could not run: no test files found (\"No test files found\")")' check-not-run 'is not a valid red: could not run: no test files found'
 viol "a result without a red verdict" '.checks[0] |= del(.red_valid, .red_reason)' check-not-run 'the runner recorded no red verdict for it'
@@ -376,7 +376,8 @@ rt close_impl_run "{\"run_id\":\"$RG\",\"outcome\":\"aborted\"}" >/dev/null
 
 print "== R4: green iterations: the red tests are frozen relative to the red commit =="
 RH=$(redrun rh); BASE=$(git -C $T/rh rev-parse HEAD); gored $RH red1 T-2
-check "a green run after red is told the red commit and the red test files" "'--red-sha' 'red1' '--red-files' '[\"tests/test_add.sh\"]'" "$(print -r -- "$A" | jq -r .command)"
+check "a green run after red is told the red commit and the red test files" "'--red-sha' 'red1' '--red-base' '$BASE' '--red-files' '[\"tests/test_add.sh\"]'" "$(print -r -- "$A" | jq -r .command)"
+checkeq "red provenance stores the wave base" "$BASE" "$(TJ $T/rh '.lanes[0].red.base_sha')"
 P=$(pf "$A")
 check "green prompt: frozen at the red commit, naming the files" 'They are frozen at commit red1: `tests/test_add.sh`.' "$P"
 check "green prompt: a wrong red test is disputed, not edited" 'do not edit it. End your final message with one line per pin: `RED-DISPUTE <pin>: <reason>`' "$P"
@@ -392,10 +393,13 @@ checkeq "a deleted red test fails the iteration, even when the step text names t
 A=$(assign $RH T-1); greenres $(od "$A") 4 h4 0; OUT=$(record $RH L-1)
 checkeq "a result that does not say whether the red tests changed fails the iteration (it is not taken on trust)" 'red-not-measured checking' "$(print -r -- "$OUT" | jq -r '"\(.failing[0].exit) \(.lane_status)"')"
 A=$(assign $RH T-1)
-greenres $(od "$A") 5 h5 0 '.red_tests_changed=[] | .disputes=[] | .test_files_changed={modified:["tests/test_add.sh"],deleted:[],added:["tests/test_more.sh"]} | .changed_files += [{status:"A",path:"tests/test_more.sh"}]'; OUT=$(record $RH L-1)
+greenres $(od "$A") 5 h5 0 '.red_tests_changed=[] | .red_preexisting_changed=[{path:"tests/test_add.sh",status:"M",removed_count:1,removed:["const expectEqual = (a, b) => assert.equal(a, b);"]}] | .disputes=[] | .test_files_changed={modified:["tests/test_add.sh"],deleted:[],added:["tests/test_more.sh"]} | .changed_files += [{status:"A",path:"tests/test_more.sh"}]'; OUT=$(record $RH L-1)
 checkeq "added tests and added lines are allowed: the lane goes to its attestation" 'true attesting [] 4 1' "$(print -r -- "$OUT" | jq -r '"\(.all_passed) \(.lane_status) \(.red_tests_changed|tojson) \(.iterations)"') $(TJ $T/rh '.lanes[0].red_iterations')"
 AT=$(rt assign_lane_attest "{\"run_id\":\"$RH\",\"lane_id\":\"L-1\"}"); ATP=$(cat "$(print -r -- "$AT" | jq -r .prompt_file)")
 checkeq "after the red phase assign_lane_attest is the task's attestation again" 'null' "$(print -r -- "$AT" | jq -r .kind)"
+checkeq "a changed pre-existing line in a red file does not fail the iteration, and is recorded" 'tests/test_add.sh 1' "$(print -r -- "$OUT" | jq -r '.red_preexisting_changed[0]|"\(.path) \(.removed_count)"')"
+check "harness facts: the attester is told pre-existing lines of a red file changed, and what to check" 'Lines that were in the red test files BEFORE the red phase were removed or rewritten: `tests/test_add.sh` (1 line(s), e.g. `const expectEqual = (a, b) => assert.equal(a, b);`)' "$ATP"
+check "…with the diff to read and the consequence" 'and check that no red test now passes without the pinned behaviour; if one does, the task is not FIXED.' "$ATP"
 check "harness facts: the red record replaces 'failed before the change'" "- Red phase: the tests for this task's pins were written before any implementation, at commit red1, in \`tests/test_add.sh\`." "$ATP"
 print -r -- 'ATTEST T-1: FIXED — add works and the red tests pass' > "$(print -r -- "$AT" | jq -r .output_file)"
 checkeq "FIXED: done" 'done done' "$(rt record_lane_attest "{\"run_id\":\"$RH\",\"lane_id\":\"L-1\"}" | jq -r '"\(.lane_status) \(.task_status)"')"
@@ -415,6 +419,16 @@ rt close_impl_run "{\"run_id\":\"$RH\",\"outcome\":\"aborted\"}" >/dev/null
 REP=$(cat $T/rh/.spec-ralph/report.md)
 check "report: the lane's red record" '- L-1 (T-1): red tests at red1 in tests/test_add.sh; pins P-1.1, P-1.2; red iterations 1; review OK' "$REP"
 check "report: a lane that ran no red phase although its task has pins" '- L-3 (T-1): no red phase (the red tests of L-1 (red1) are already on the wave base)' "$REP"
+
+# a red record whose base cannot be found (an older record whose wave is gone): --red-base is left out, so the runner
+# keeps the whole-file freeze, instead of being passed the text "null"
+RB=$(redrun rb); BASE=$(git -C $T/rb rev-parse HEAD); gored $RB red1
+greenres $(od "$A") 2 h2 1 '.red_tests_changed=[] | .disputes=[]'; record $RB L-1 >/dev/null
+jq 'del(.lanes[0].red.base_sha) | .lanes[0].wave = 99' $T/rb/.spec-ralph/tracker.json > $T/rb.tmp && mv $T/rb.tmp $T/rb/.spec-ralph/tracker.json
+A=$(assign $RB T-1)
+check "a red record without a known base still gets the red commit" "'--red-sha' 'red1' '--red-files'" "$(print -r -- "$A" | jq -r .command)"
+checknot "…and no --red-base" "--red-base" "$(print -r -- "$A" | jq -r .command)"
+rt close_impl_run "{\"run_id\":\"$RB\",\"outcome\":\"aborted\"}" >/dev/null
 
 print "== R4: a dispute with an edit: upheld, the edit stands and is recorded =="
 RI=$(redrun ri); BASE=$(git -C $T/ri rev-parse HEAD); gored $RI
@@ -702,6 +716,7 @@ route $GA T-1 >/dev/null
 A=$(assign $GA T-1); redres $(od "$A") 1 red1; record $GA L-1 >/dev/null
 rt reset_lane "{\"run_id\":\"$GA\",\"lane_id\":\"L-1\"}" >/dev/null
 A=$(assign $GA T-1)
+check "red prompt accepts Rust comment tags" "canonical ID in the comment" "$(pf "$A")"
 checkeq "an unreviewed red record is no evidence: the next lane is red and starts from the red commit" 'L-2 red 1 red1 L-1' "$(print -r -- "$A" | jq -r '"\(.lane_id) \(.phase) \(.red_iteration) \(.start_from) \(.red_resumed)"')"
 checkeq "…with no inherited red record" 'false' "$(TJ $T/ga '.lanes[1]|has("red")')"
 check "the red prompt says the earlier tests are in the worktree" '## Tests already in this worktree (from lane L-1)' "$(pf "$A")"

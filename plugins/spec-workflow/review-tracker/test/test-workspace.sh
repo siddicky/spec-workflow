@@ -285,7 +285,7 @@ check "the review run lives under the workspace" "$RV/review-run/tracker.json" "
 check "state.json lists it open" "open feat-plan" "$(jq -r ".reviews[\"$RR\"] | \"\(.status) \(.name)\"" $W/.spec-ralph/state.json)"
 rt close_run "{\"run_id\":\"$RR\",\"reason\":\"test\",\"force\":true}" >/dev/null
 check "close_run marks it closed there" "closed" "$(jq -r ".reviews[\"$RR\"].status" $W/.spec-ralph/state.json)"
-check "the server reports 1.11.0" '"1.11.0"' "$(rt list_runs '{}' | jq .server_version)"
+check "the server reports 1.11.1" '"1.11.1"' "$(rt list_runs '{}' | jq .server_version)"
 
 print "== 8. a failing Verification command is traced to the repo whose change brought it =="
 cat > $SPECS/attr.plan.md <<'EOF'

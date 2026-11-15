@@ -17,9 +17,10 @@ A task whose plan pins are its own (its AC is delivered by that step alone) star
 
    A broken rule sends the lane to another red iteration, up to `red_iter_cap` (default 2).
 2. **Red review.** An attester from a different vendor reads the tests before any implementation and answers per pin: `RED P-1.1: OK|WEAK — reason`. WEAK means the test is vacuous, bypasses the production path, restates a constant, would pass with the behaviour missing, or expects a wrong value. All OK: the lane turns green. WEAK: another red iteration while under the cap; at the cap the lane turns green anyway and the report lists the weak pins.
-3. **Green iterations.** The executor implements, with the red tests frozen at the red commit:
+3. **Green iterations.** The executor implements, with only the nonblank lines contributed by the cumulative red phase frozen at the red commit:
    - changing, deleting or skipping a red test fails the iteration (`red-test-changed`), and the next prompt says how to restore it;
    - adding more tests is free;
+   - lines that were in the file before the red phase may be changed (a plan step can require it), but each such change is shown to the final attester, who checks that no red test was weakened through a helper, fixture or setup block it calls;
    - a check that passes without running a test fails the iteration (`passed-without-running`).
 4. **Disputes.** An executor that believes a red test is wrong ends its message with `RED-DISPUTE <pin>: <reason>`. The attester rules `UPHELD` (that pin's test may be corrected) or `REJECTED` (the test stands). A pin can be disputed once.
 5. **Final attestation** sees the whole red record. A changed red test without an upheld dispute, a missing pin test, or a WEAK pin no new test covers is not FIXED.
