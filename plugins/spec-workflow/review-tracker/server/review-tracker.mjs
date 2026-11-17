@@ -95,9 +95,10 @@ import { registerImplTools } from "./impl.mjs";
 import { reviewSkeleton, skeletonProblems, effortError } from "./prompts.mjs";
 import * as G from "./gate-model.mjs";
 import * as WS from "./workspace.mjs";
+import * as EXP from "./experiment.mjs";
 
 const SERVER_NAME = "review-tracker";
-const SERVER_VERSION = "1.11.2";
+const SERVER_VERSION = "1.13.0";
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 // Where the run index (+ its lock/quarantine files) lives. Default: beside this file (legacy install,
 // tests). Packaged as a plugin the install dir is replaced on update, so the launcher points
@@ -486,7 +487,17 @@ function saveRun(state) {
     index[state.run_id] = entry;
     writeIndex(index);
   });
+  EXP.prepareCapture(state);
   atomicWrite(state.tracker_file, JSON.stringify(state, null, 2) + "\n");
+  finishCapture(state);
+}
+
+function finishCapture(state) {
+  if (!state.experiment) return;
+  EXP.drainCapture(state);
+  // Synchronous capture has no interleaving tracker mutations in this process.
+  try { atomicWrite(state.tracker_file, JSON.stringify(state, null, 2) + "\n"); }
+  catch (e) { logErr(`capture receipt persistence failed; durable pending queue will retry: ${e.message}`); }
 }
 
 function pushEvent(state, what) {
@@ -727,6 +738,10 @@ function computeGate(state) {
   // report of it, whatever path the report took (original, duplicate_of, link_duplicate, carry). Campaign mode: the
   // view holds only the variant under review.
   const h = G.gateHolds(state);
+  out.unreconciled_reviews = h.unreconciled;
+  out.deferred_review_risks = Object.entries(state.lanes ?? {}).flatMap(([lane, l]) => (l.results ?? []).flatMap((r) => (r.review_reconciliation?.findings ?? []).filter((f) => r.review_reconciliation.resolutions?.[f.local_id]?.disposition === "deferred").map((f) => ({ lane, cycle: r.cycle, ...f, resolution: r.review_reconciliation.resolutions[f.local_id] }))));
+  if (out.deferred_review_risks.length) out.warnings.push(`retained deferred review risk: ${out.deferred_review_risks.map((r) => `${r.lane}/${r.local_id}: ${r.description}`).join("; ")}`);
+  if (h.unreconciled.length) out.reasons.push(`${h.unreconciled.length} review findings/results await reconcile_review`);
   const ids = (list) => list.map((d) => d.id);
   if (h.unadjudicated.length) {
     const again = h.unadjudicated.filter((d) => d.reported_again);
@@ -845,7 +860,7 @@ function computeGate(state) {
     );
 
   if (state.mode === "advisory") {
-    out.gate = "N/A";
+    out.gate = h.unreconciled.length ? "HELD" : "N/A";
     out.reasons.push("advisory mode: gate is the operator's judgment; adjudicate findings, then decide");
   } else {
     out.gate = out.reasons.length === 0 ? "OPEN" : "HELD";
@@ -1140,6 +1155,8 @@ tools.create_run = {
     required: ["name", "lanes"],
     properties: {
       name: { type: "string", description: "run name" },
+      experiment_manifest: EXP.experimentProperty,
+      review_contract_version: { type: "integer", enum: [0, 1], description: "default 1; 0 imports legacy review contracts" },
       mode: { type: "string", enum: MODES, description: "default adversary" },
       lanes: {
         type: "array",
@@ -1227,6 +1244,8 @@ tools.create_run = {
   },
   run(params) {
     requireMinServerVersion(params.min_server_version);
+    if (params.review_contract_version !== undefined && ![0, 1].includes(params.review_contract_version)) throw new ToolError("review_contract_version must be 0 or 1");
+    const experiment = EXP.enrollExperiment(params.experiment_manifest, STATE_DIR);
     const name = requireString(params.name, "name", { max: 200 });
     const behaviors = params.behaviors === undefined ? {} : validateBehaviors(params.behaviors);
     const cycleScope = params.cycle_scope ?? "run";
@@ -1381,6 +1400,8 @@ tools.create_run = {
         created_at: nowIso(),
         status: "open",
         server_version: SERVER_VERSION,
+        review_contract_version: params.review_contract_version ?? 1,
+        ...(experiment ? { experiment } : {}),
         cycle_cap: cycleCap,
         cycle: 1,
         cycle_scope: cycleScope,
@@ -1436,6 +1457,7 @@ tools.create_run = {
         ...(tags.length ? { tags } : {}),
       };
       writeIndex(index);
+      EXP.prepareCapture(state);
       {
         const fd = fs.openSync(trackerFile, "wx");
         try {
@@ -1445,6 +1467,7 @@ tools.create_run = {
           fs.closeSync(fd);
         }
       }
+      finishCapture(state);
       const warnings = [];
       if (wsRoot) {
         try {
@@ -1459,6 +1482,7 @@ tools.create_run = {
         warnings.push("no snapshot + artifact_path: cycle 2 has no copy of the revision cycle 1 reviews to diff against, so it would re-review the whole plan");
       return {
         run_id: runId,
+        ...(experiment ? { experiment, capture: state.capture_status ?? null } : {}),
         mode,
         gate_rule: gateRule,
         cycle_scope: cycleScope,
@@ -1644,6 +1668,7 @@ function assignAuxTask(state, laneName, lane, params, kind) {
   const taskId = `A-${String(state.aux_seq).padStart(3, "0")}`;
   lane.aux_tasks.push({
     id: taskId,
+    attempt_id: crypto.randomUUID(),
     kind,
     finding_ids: findings.map((f) => f.id),
     command,
@@ -1732,7 +1757,7 @@ tools.assign_task = {
         contract_ok: true,
         verdict_source: "abandoned (forced re-assign)",
         output_file: lane.task?.output_file ?? null,
-        task: lane.task ? { command: lane.task.command, prompt_file: lane.task.prompt_file, err_file: lane.task.err_file } : null,
+        task: lane.task ? { attempt_id: lane.task.attempt_id, command: lane.task.command, prompt_file: lane.task.prompt_file, err_file: lane.task.err_file, assigned_at: lane.task.assigned_at } : null,
         returned_at: nowIso(),
       });
       pushEvent(state, `lane ${params.lane} re-assigned by force while in flight (prior attempt recorded as abandoned — counted)`);
@@ -1789,7 +1814,7 @@ tools.assign_task = {
 
     // what this review is pointed at, and since when: a fix is confirmed only by a review whose target was declared after it
     const at = G.assignmentTarget(state, { diffScoped: Boolean(cycleDiff(state)), snapshot: gatedSnapshot(state) });
-    lane.task = { command, prompt_file: promptFile, output_file: outputFile, err_file: errFile, assigned_at: nowIso(), assigned_at_ms: Date.now(), seq: at.assigned_seq, target: at.target };
+    lane.task = { attempt_id: crypto.randomUUID(), command, prompt_file: promptFile, output_file: outputFile, err_file: errFile, assigned_at: nowIso(), assigned_at_ms: Date.now(), seq: at.assigned_seq, target: at.target };
     lane.status = "assigned";
     pushEvent(state, `lane ${params.lane} assigned (cycle ${state.cycle}, attempt ${attempt})`);
     saveRun(state);
@@ -1826,6 +1851,7 @@ function applyAttestation(state, laneName, att, source, force) {
   const d = G.defectOf(state, f.id);
   if (!ATTEST_STANCES.includes(att.stance)) throw new ToolError(`stance must be one of ${ATTEST_STANCES.join(", ")}`);
   const isFix = FIX_STANCES.has(att.stance);
+  if (isFix && state.review_contract_version === 1) requireString(att.evidence, "fix attestation evidence for the original claim");
   if (!isFix && f.lane === laneName) throw new ToolError(`${f.id}: lane ${laneName} reported this finding — it cannot CONFIRM/REFUTE its own report`);
   if (isFix && d.authors.includes(laneName))
     throw new ToolError(`${f.id}: lane ${laneName} authored the proposed fix — a different lane must attest it (self-preference guard)`);
@@ -1838,6 +1864,7 @@ function applyAttestation(state, laneName, att, source, force) {
   }
   G.recordAttestation(state, f, {
     lane: laneName,
+    claim_sha256: f.claim_sha256 ?? null,
     stance: att.stance,
     evidence: att.evidence ?? null,
     snapshot: att.snapshot ?? gatedSnapshot(state),
@@ -1967,6 +1994,73 @@ function recordAuxResult(state, laneName, lane, params, kind) {
   };
 }
 
+function canonicalReview(value) {
+  if (Array.isArray(value)) return value.map(canonicalReview);
+  if (value && typeof value === "object") return Object.fromEntries(Object.keys(value).sort().map((key) => [key, canonicalReview(value[key])]));
+  return value;
+}
+function reviewReceipt(raw, structured, target, mustFix) {
+  try {
+    const value = structured ?? JSON.parse(raw.split("\n").find((l) => l.startsWith("SPEC_FLOW_REVIEW "))?.slice(17) ?? "null");
+    if (!value || value.schema_version !== 1 || !Array.isArray(value.findings)) throw new Error("version 1 structured review result required");
+    if (typeof value.reviewed_revision !== "string" || !value.reviewed_revision.trim()) throw new Error("reviewed_revision required");
+    if (target?.snapshot && value.reviewed_revision !== target.snapshot) throw new Error("reviewed_revision differs from assigned revision");
+    const ids = new Set();
+    for (const f of value.findings) {
+      if (!f || typeof f.local_id !== "string" || !/^[A-Za-z0-9._-]{1,100}$/.test(f.local_id) || ids.has(f.local_id)) throw new Error("unique local finding IDs required");
+      ids.add(f.local_id);
+      if (!SEVERITIES.includes(f.severity)) throw new Error("invalid finding severity");
+      for (const field of ["description", "evidence"]) if (typeof f[field] !== "string" || !f[field].trim()) throw new Error(`${f.local_id}: ${field} required`);
+      if (["MAJOR", "CRITICAL"].includes(f.severity)) for (const field of ["scope_kind", "scope_ref", "trigger", "consequence"]) {
+        if (typeof f[field] !== "string" || !f[field].trim()) throw new Error(`${f.local_id}: ${field} required`);
+      }
+      if (f.scope_kind && !["requirement", "stakes", "new_scope"].includes(f.scope_kind)) throw new Error("invalid scope_kind");
+    }
+    const count = value.findings.filter((f) => ["CRITICAL", "MAJOR"].includes(f.severity)).length;
+    if (Number.isInteger(mustFix) && count !== mustFix) throw new Error(`FIX-FIRST/SHIP count ${mustFix} differs from structured finding count ${count}`);
+    return { ...value, review_hash: crypto.createHash("sha256").update(JSON.stringify(canonicalReview(value))).digest("hex"), resolutions: {}, raw_sha256: crypto.createHash("sha256").update(raw).digest("hex") };
+  } catch (e) { return { error: e.message, findings: [], resolutions: {} }; }
+}
+
+tools.reconcile_review = {
+  description: "Account for every returned review finding. Map to a ledger finding (new or duplicate), reject with evidence, or defer MINOR/NOTE or explicit new scope with risk retained. Supply review_result to repair a malformed contract; replacing it invalidates prior reconciliation. Never adopts model allegations automatically.",
+  schema: { type: "object", required: ["run_id", "lane"], properties: { run_id: { type: "string" }, lane: { type: "string" }, attempt_id: { type: "string" }, review_result: { type: "object" }, resolutions: { type: "array", items: { type: "object", required: ["local_id", "disposition", "evidence"], properties: { local_id: { type: "string" }, disposition: { type: "string", enum: ["new", "duplicate", "rejected", "deferred"] }, finding_id: { type: "string" }, evidence: { type: "string" }, override: { type: "boolean" } } } } } },
+  run(params) {
+    const state = loadRun(params.run_id); requireOpen(state);
+    const lane = laneOrThrow(state, params.lane);
+    const result = [...lane.results].reverse().find((r) => r.cycle === state.cycle && !r.abandoned && !r.dead && (!params.attempt_id || r.task?.attempt_id === params.attempt_id));
+    if (!result) throw new ToolError("no returned review to reconcile");
+    if (params.review_result) {
+      const replacement = reviewReceipt(result.raw_output ?? "", params.review_result, result.target, result.parsed_must_fix ?? result.must_fix);
+      if (replacement.error) throw new ToolError(replacement.error);
+      if (replacement.review_hash !== result.review_reconciliation?.review_hash) {
+        (result.review_reconciliation_history ??= []).push(result.review_reconciliation ?? null);
+        result.review_reconciliation = replacement;
+      }
+    }
+    const receipt = result.review_reconciliation;
+    if (!receipt || receipt.error) throw new ToolError(receipt?.error ?? "supply review_result first");
+    for (const resolution of params.resolutions ?? []) {
+      const f = receipt.findings.find((f) => f.local_id === resolution.local_id);
+      if (!f) throw new ToolError("unknown local_id");
+      requireString(resolution.evidence, "resolution evidence");
+      if (!["new", "duplicate", "rejected", "deferred"].includes(resolution.disposition)) throw new ToolError("invalid resolution disposition");
+      if (["new", "duplicate"].includes(resolution.disposition)) {
+        const ledger = liveFinding(state, resolution.finding_id);
+        if (ledger.severity !== f.severity) throw new ToolError("ledger severity must match review finding");
+        if (resolution.disposition === "new" && ledger.lane !== params.lane) throw new ToolError("new finding must retain reporting lane");
+      }
+      if (resolution.disposition === "deferred" && ["CRITICAL", "MAJOR"].includes(f.severity) && !(f.scope_kind === "new_scope" && resolution.override === true)) throw new ToolError("blocking contract/stakes findings cannot be deferred");
+      const old = receipt.resolutions[resolution.local_id];
+      if (old && JSON.stringify(old) !== JSON.stringify(resolution)) throw new ToolError("resolution immutable; replace the review result to revise it");
+      receipt.resolutions[resolution.local_id] = resolution;
+    }
+    pushEvent(state, `review ${params.lane} reconciled ${Object.keys(receipt.resolutions).length}/${receipt.findings.length}`);
+    saveRun(state);
+    return { pending: receipt.findings.filter((f) => !receipt.resolutions[f.local_id]), retained_risks: Object.entries(receipt.resolutions).filter(([, r]) => r.disposition === "deferred"), next: "next_action" };
+  },
+};
+
 tools.record_result = {
   description:
     "Record a lane's outcome for the current cycle. kind=review (default): the output file is always parsed (FINAL LINE verdict contract; required under gate_rule=verdict, optional calibration under consensus) and an explicit verdict must agree with it unless force=true; dead is only possible without a verdict. kind=attest: parses ATTEST lines into attestations. kind=propose: records the proposal artifact.",
@@ -1984,6 +2078,7 @@ tools.record_result = {
       task_id: { type: "string", description: "kind=attest|propose: which of the lane's open aux tasks (A-NNN from assign_task); optional when only one is open" },
       force: { type: "boolean", description: "accept an explicit verdict that contradicts the output file (recorded)" },
       output_file: { type: "string" },
+      review_result: { type: "object", description: "version 1 structured result; alternatively emit SPEC_FLOW_REVIEW JSON in output" },
     },
   },
   run(params) {
@@ -2086,7 +2181,12 @@ tools.record_result = {
     if (!verdict && !dead && !contractViolation && votes(lane.role))
       notes.push("no verdict line (optional under the consensus rule) — ledger_add this lane's findings; its computed verdict follows from them");
 
+    let rawOutput = "";
+    try { rawOutput = fs.readFileSync(outputFile, "utf8"); } catch {}
+    const reconciliation = state.review_contract_version === 1 && !dead ? reviewReceipt(rawOutput, params.review_result, lane.task?.target, parsed?.must_fix ?? mustFix) : null;
     lane.results.push({
+      raw_output: rawOutput,
+      ...(reconciliation ? { review_reconciliation: reconciliation } : {}),
       cycle: state.cycle,
       exit_code: exitCode,
       verdict,
@@ -2102,7 +2202,7 @@ tools.record_result = {
       failed: dead || contractViolation,
       verdict_source: verdictSource,
       output_file: outputFile,
-      task: lane.task ? { command: lane.task.command, prompt_file: lane.task.prompt_file, err_file: lane.task.err_file } : null,
+      task: lane.task ? { attempt_id: lane.task.attempt_id, command: lane.task.command, prompt_file: lane.task.prompt_file, err_file: lane.task.err_file, assigned_at: lane.task.assigned_at } : null,
       // when the review was assigned and what it was pointed at (gate-model: which fixes this review covers)
       assigned_seq: lane.task?.seq ?? null,
       target: lane.task?.target ?? null,
@@ -2185,7 +2285,7 @@ tools.abandon_lane = {
       contract_ok: true,
       verdict_source: "abandoned in-session",
       output_file: null,
-      task: lane.task ? { command: lane.task.command, prompt_file: lane.task.prompt_file, err_file: lane.task.err_file } : null,
+      task: lane.task ? { attempt_id: lane.task.attempt_id, command: lane.task.command, prompt_file: lane.task.prompt_file, err_file: lane.task.err_file, assigned_at: lane.task.assigned_at } : null,
       returned_at: nowIso(),
     });
     lane.status = "dead";
@@ -2348,6 +2448,8 @@ tools.ledger_add = {
       run_id: { type: "string" },
       severity: { type: "string", enum: SEVERITIES },
       description: { type: "string" },
+      scope_kind: { type: "string", enum: ["requirement", "stakes", "new_scope"] },
+      scope_ref: { type: "string" }, trigger: { type: "string" }, consequence: { type: "string" }, evidence: { type: "string" },
       ref: { type: "string" },
       fix: { type: "string" },
       lane: { type: "string", description: "attributing lane if the finding is a reviewer's" },
@@ -2370,6 +2472,11 @@ tools.ledger_add = {
     requireOpen(state);
     if (!SEVERITIES.includes(params.severity)) throw new ToolError(`severity must be one of ${SEVERITIES.join(", ")}`);
     const description = requireString(params.description, "description");
+    const claim = {};
+    if (state.review_contract_version === 1 && ["CRITICAL", "MAJOR"].includes(params.severity)) {
+      for (const key of ["scope_kind", "scope_ref", "trigger", "consequence", "evidence"]) claim[key] = requireString(params[key], key);
+      if (!["requirement", "stakes", "new_scope"].includes(claim.scope_kind)) throw new ToolError("invalid scope_kind");
+    }
     if (params.lane !== undefined) laneOrThrow(state, params.lane);
     // a re-report (duplicate_of) belongs to this cycle; its scope counts for the defect it reports (gate-model view)
     const cycleAdded = params.duplicate_of !== undefined || params.cycle_added === undefined ? state.cycle : requireInt(params.cycle_added, "cycle_added", { min: 1 });
@@ -2403,6 +2510,7 @@ tools.ledger_add = {
         cycle: state.cycle,
         severity: params.severity,
         description,
+        ...(Object.keys(claim).length ? { claim } : {}),
         ref: params.ref ?? null,
         blind,
         scope: params.scope ?? null,
@@ -2435,6 +2543,7 @@ tools.ledger_add = {
       severity: params.severity,
       ref: params.ref ?? null,
       description,
+      ...(Object.keys(claim).length ? { claim: { ...claim, description }, claim_sha256: crypto.createHash("sha256").update(JSON.stringify({ ...claim, description })).digest("hex") } : {}),
       fix: params.fix ?? null,
       repro: params.repro === undefined ? null : requireString(params.repro, "repro"),
       variant_id: state.current_variant,
@@ -2442,6 +2551,19 @@ tools.ledger_add = {
     pushEvent(state, `ledger ${id} ${finding.severity} (${finding.lane ?? "operator"})`);
     saveRun(state);
     return finding;
+  },
+};
+
+tools.approve_review_scope = {
+  description: "Record the explicit scope decision for a proposed new concern. Retains the original claim and evidence; does not adopt or fix it.",
+  schema: { type: "object", required: ["run_id", "finding_id", "evidence"], properties: { run_id: { type: "string" }, finding_id: { type: "string" }, evidence: { type: "string" } } },
+  run(params) {
+    const state = loadRun(params.run_id); requireOpen(state);
+    const finding = liveFinding(state, params.finding_id);
+    if (finding.claim?.scope_kind !== "new_scope") throw new ToolError("finding is already within requirements/stakes");
+    requireString(params.evidence, "scope decision evidence");
+    finding.scope_approval ??= { evidence: params.evidence, claim_sha256: finding.claim_sha256, at: nowIso() };
+    saveRun(state); return finding;
   },
 };
 
@@ -2484,6 +2606,7 @@ tools.adjudicate = {
           `${f.id} is a ${d.severity ?? d.severity_reported} with no evidenced corroboration (no evidenced CONFIRM, blind re-discovery or repro): pass evidence (what you checked), or cross-examine it first with assign_task kind=attest`,
         );
     }
+    if (state.review_contract_version === 1 && params.disposition === "ADOPTED" && f.claim?.scope_kind === "new_scope" && !f.scope_approval) throw new ToolError("new scope requires approve_review_scope before adoption");
     if (params.evidence !== undefined) f.adoption_evidence = params.evidence;
     if (f.disposition) {
       f.adjudication_history.push({
@@ -2626,6 +2749,8 @@ function nextActionsCore(state) {
   const run = state.run_id;
   if (state.status !== "open") return { phase: "closed", now, waiting, gate: null };
   const cycle = state.cycle;
+  const unreconciled = G.reviewIssues(state);
+  if (unreconciled.length) return { phase: "reconcile", now: [...new Map(unreconciled.map((r) => [r.lane, { tool: "reconcile_review", args: { run_id: run, lane: r.lane, attempt_id: r.attempt_id }, needs: "review_result for malformed output; resolutions mapping every local finding to ledger/rejection/defer evidence", why: r.reason }])).values()], waiting, gate: null };
   // every step below is derived from the defect view (gate-model.mjs), never from a raw finding
   const defects = defectsInScope(state);
   const adopted = defects.filter((d) => d.must_fix && d.disposition === "ADOPTED");
@@ -3086,6 +3211,9 @@ tools.apply_consensus = {
       else if (c.refuted_by.length >= refuteMin)
         left.push(`${f.id}: refuted by ${c.refuted_by.join("+")} but the refutations do not pass the ${evidenceWord} check — adjudicate manually`);
       else left.push(`${f.id}: uncorroborated (${c.confirmed_by.length} confirm, ${c.refuted_by.length} refute)`);
+    }
+    for (let i = adopted.length - 1; i >= 0; i--) if (state.review_contract_version === 1 && adopted[i].claim?.scope_kind === "new_scope" && !adopted[i].scope_approval) {
+      left.push(`${adopted[i].id}: approve_review_scope required before adoption`); adopted.splice(i, 1);
     }
     if (!dry) {
       // an adjudication is an event in the ledger order; one that replaces an earlier adjudication keeps it in the history
@@ -4454,7 +4582,35 @@ registerImplTools(tools, {
   requireMinServerVersion,
   SERVER_VERSION,
   stateDir: STATE_DIR,
+  finishCapture,
 });
+
+tools.retry_experiment_capture = {
+  description: "Retry pending experiment capture without replaying an already committed tracker mutation. Works on closed runs.",
+  schema: { type: "object", required: ["run_id"], properties: { run_id: { type: "string" } } },
+  run({ run_id }) {
+    const entry = loadIndex()[run_id];
+    if (!entry) throw new ToolError("unknown run_id");
+    const state = loadRun(run_id, { kind: entry.kind === "implement" ? "implement" : "review" });
+    finishCapture(state);
+    return { run_id, capture: state.capture_status ?? null };
+  },
+};
+
+tools.record_experiment_observation = {
+  description: "Append experiment evidence, checkpoints, human intervention, deviations, independent evaluations, delivery or escaped defects. Works after a run closes. Never changes a gate or run outcome.",
+  schema: { type: "object", required: ["run_id", "kind", "source", "data"], properties: {
+    run_id: { type: "string" }, kind: { type: "string", enum: ["checkpoint", "intervention", "deviation", "evaluation", "delivery", "escaped_defect"] },
+    source: { type: "string", enum: ["operator", "external", "harness"] }, data: { type: "object" },
+    evidence_files: { type: "array", items: { type: "string" } },
+  } },
+  run(params) {
+    const entry = loadIndex()[params.run_id];
+    if (!entry) throw new ToolError("unknown run_id");
+    const state = loadRun(params.run_id, { kind: entry.kind === "implement" ? "implement" : "review" });
+    return EXP.recordObservation(state.experiment, params);
+  },
+};
 
 // ---------- MCP stdio plumbing ----------
 
@@ -4510,6 +4666,10 @@ async function handleMessage(msg) {
     }
     try {
       const out = await tools[name].run(msg.params?.arguments ?? {});
+      const runId = out?.run_id ?? msg.params?.arguments?.run_id;
+      if (out && typeof out === "object" && !Array.isArray(out) && runId) {
+        try { const entry = loadIndex()[runId]; const state = JSON.parse(fs.readFileSync(entry.state_path, "utf8")); if (state.capture_status) out.capture = state.capture_status; } catch {}
+      }
       result(msg.id, { content: [{ type: "text", text: JSON.stringify(out, null, 2) }] });
     } catch (err) {
       if (err instanceof ToolError) {

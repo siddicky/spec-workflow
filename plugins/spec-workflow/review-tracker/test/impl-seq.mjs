@@ -298,7 +298,7 @@ class InProc {
     const repo = path.join(dir, "repo");
     fs.mkdirSync(repo, { recursive: true });
     // no QA server and absolute check programs: nothing here asks a shell whether a command resolves
-    const out = await this.tools.create_impl_run.run({ plan_path: planPath, repo, path_env: PATHENV, jev: false, setup_cmds: [], qa_mcp_servers: { playwright: null }, ...caps });
+    const out = await this.tools.create_impl_run.run({ review_contract_version: 0, plan_path: planPath, repo, path_env: PATHENV, jev: false, setup_cmds: [], qa_mcp_servers: { playwright: null }, ...caps });
     this.runs.set(out.run_id, fs.readFileSync(out.state_file, "utf8"));
     this.rid = out.run_id;
     return out.run_id;
@@ -423,7 +423,7 @@ class Real {
     fs.writeFileSync(path.join(repo, "README.md"), "x\n");
     g("add", "-A");
     g("commit", "-qm", "init");
-    const out = await this.call("create_impl_run", { plan_path: planPath, repo, path_env: PATHENV, setup_cmds: [], ...caps });
+    const out = await this.call("create_impl_run", { review_contract_version: 0, plan_path: planPath, repo, path_env: PATHENV, setup_cmds: [], ...caps });
     this.rid = out.run_id;
     this.tracker = out.state_file;
     this.dir = dir;

@@ -388,8 +388,21 @@ export const defectOpen = (d) => d.disposition === null || (d.disposition === "A
 //  uncovered       ADOPTED, not late, fix landed, and no returned review was pointed at a revision declared after it
 // `confirmation` is false for runs created with convergence_check=false (spec-ralph wave gates): holding and
 // uncovered do not hold there.
+// Versioned review receipts keep model allegations separate from adjudicated ledger defects.
+export function reviewIssues(state) {
+  if (state.review_contract_version !== 1) return [];
+  return Object.entries(state.lanes ?? {}).flatMap(([lane, l]) => (l.results ?? [])
+    .filter((r) => r.cycle === state.cycle && !r.abandoned && !r.dead && !r.failed && !r.sat_out)
+    .flatMap((r) => {
+      const receipt = r.review_reconciliation;
+      if (!receipt || receipt.error) return [{ lane, attempt_id: r.task?.attempt_id, reason: receipt?.error ?? "structured review result required" }];
+      return receipt.findings.filter((f) => !receipt.resolutions?.[f.local_id]).map((f) => ({ lane, attempt_id: r.task?.attempt_id, local_id: f.local_id, reason: "finding awaits reconciliation" }));
+    }));
+}
+
 export function gateHolds(state) {
   const cycle = state.cycle;
+  const unreconciled = reviewIssues(state);
   const gated = gatedSnapshotOf(state);
   const inScope = (d) => state.cycle_scope !== "variant" || d.root.variant_id === state.current_variant;
   const defects = defectViews(state).filter(inScope);
@@ -412,6 +425,7 @@ export function gateHolds(state) {
     cycle,
     gated,
     confirmation,
+    unreconciled,
     defects,
     must_fix: mustFix,
     unadjudicated,
@@ -426,7 +440,7 @@ export function gateHolds(state) {
     holding,
     uncovered,
     // the consensus rule's finding-level verdict (lane quorum and mode rules are the server's)
-    open: !unadjudicated.length && resolvedOk && (!confirmation || (!holding.length && !uncovered.length)),
+    open: !unreconciled.length && !unadjudicated.length && resolvedOk && (!confirmation || (!holding.length && !uncovered.length)),
   };
 }
 

@@ -437,6 +437,11 @@ function runClaude({ prompt, model, effort, readOnly, fullAccess, disallowedTool
 }
 
 async function finish(result, timeoutSec) {
+  // Preserve provider-reported usage before reducing the CLI response to its final message.
+  try {
+    const raw = JSON.parse(result.stdout);
+    if (raw.usage || raw.modelUsage) process.stderr.write("SPEC_FLOW_TELEMETRY " + JSON.stringify({ provider: "claude", usage: raw.usage ?? null, model_usage: raw.modelUsage ?? null, reported_cost_usd: raw.total_cost_usd ?? null }) + "\n");
+  } catch {}
   if (result.timedOut) {
     process.stderr.write(
       `claude-companion: claude run timed out after ${timeoutSec}s — partial output follows\n${result.parsedOk ? (result.finalMessage ?? "") : result.stdout}\n`

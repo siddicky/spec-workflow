@@ -25,6 +25,7 @@ rt_stop() { [[ -n $RT_PID ]] && kill $RT_PID $RT_JQ 2>/dev/null; RT_PID=""; exec
 _rt_fmt() { jq -r 'select(.id==2) | if .error then "JSONRPC-ERROR: \(.error.message)" elif .result.isError then "TOOL-ERROR: \(.result.content[0].text)" else .result.content[0].text end'; }
 rt() {
   local tool=$1 args=$2 line req out
+  if [[ $tool == create_run || $tool == create_impl_run ]]; then args=$(print -r -- "$args" | jq -c '{review_contract_version:0} + .'); fi
   req="{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"$tool\",\"arguments\":$args}}"
   if [[ "${REVIEW_TRACKER_JEV_FAKE:-}|${REVIEW_TRACKER_STATE_DIR:-}|${REVIEW_TRACKER_NO_STDIO:-}|${REVIEW_TRACKER_COMPANION_ROOT:-}|${HOME:-}|${TYPESAFE_API_KEY:-}|${SPEC_RALPH_SERVER_ROOT:-}" != $RT_ENVSIG ]]; then
     ( print -r -- "$_rt_init"; sleep 0.15; print -r -- "$req"; sleep 0.3 ) | "$NODE" $RT_SRV 2>>$RT_ERR | _rt_fmt

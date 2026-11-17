@@ -26,7 +26,7 @@ NODE=${NODE:-$(command -v node || ls -d $HOME/.nvm/versions/node/*/bin/node 2>/d
 export SERVER=${SERVER:-$TD/../server}
 export T=/tmp/rt-gate-model
 rm -rf $T && mkdir -p $T/srv $T/state $T/legacy
-cp $SERVER/review-tracker.mjs $SERVER/jev.mjs $SERVER/impl.mjs $SERVER/prompts.mjs $SERVER/jev-integrity.mjs $SERVER/gate-model.mjs $SERVER/test-paths.mjs $SERVER/workspace.mjs $SERVER/ports.mjs $T/srv/ && ln -s $SERVER/node_modules $T/srv/node_modules
+cp $SERVER/review-tracker.mjs $SERVER/jev.mjs $SERVER/impl.mjs $SERVER/prompts.mjs $SERVER/jev-integrity.mjs $SERVER/gate-model.mjs $SERVER/test-paths.mjs $SERVER/workspace.mjs $SERVER/ports.mjs $SERVER/experiment.mjs $T/srv/ && ln -s $SERVER/node_modules $T/srv/node_modules
 echo '{}' > $T/state/runs-index.json
 export REVIEW_TRACKER_STATE_DIR=$T/state
 
@@ -333,6 +333,7 @@ let LANES = ALL_LANES;
 let NAMES = LANES.map((l) => l.lane);
 
 async function call(tool, args) {
+  if (tool === "create_run") args = { review_contract_version: 0, ...args };
   try {
     return { ok: true, res: await S.tools[tool].run(args) };
   } catch (err) {
@@ -774,6 +775,7 @@ const rpc = (method, params) => new Promise((resolve) => (waiters.set(nextId, re
 await rpc("initialize", { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "t", version: "0" } });
 let calls = 0;
 const call = async (tool, args) => {
+  if (tool === "create_run") args = { review_contract_version: 0, ...args };
   calls++;
   const m = await rpc("tools/call", { name: tool, arguments: args });
   if (m.error) throw new Error(`${tool}: ${m.error.message}`);

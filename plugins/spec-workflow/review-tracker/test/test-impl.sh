@@ -11,7 +11,7 @@ NODE=${NODE:-$(command -v node || ls -d $HOME/.nvm/versions/node/*/bin/node 2>/d
 SERVER=$TD/../server
 T=$(cd /tmp && pwd -P)/rt-impl   # real path: the tracker records realpaths
 rm -rf $T && mkdir -p $T/srv $T/state $T/plans
-cp $SERVER/review-tracker.mjs $SERVER/jev.mjs $SERVER/impl.mjs $SERVER/prompts.mjs $SERVER/jev-integrity.mjs $SERVER/test-paths.mjs $SERVER/gate-model.mjs $SERVER/workspace.mjs $SERVER/ports.mjs $T/srv/ && ln -s $SERVER/node_modules $T/srv/node_modules
+cp $SERVER/review-tracker.mjs $SERVER/jev.mjs $SERVER/impl.mjs $SERVER/prompts.mjs $SERVER/jev-integrity.mjs $SERVER/test-paths.mjs $SERVER/gate-model.mjs $SERVER/workspace.mjs $SERVER/ports.mjs $SERVER/experiment.mjs $T/srv/ && ln -s $SERVER/node_modules $T/srv/node_modules
 export REVIEW_TRACKER_JEV_FAKE=1 REVIEW_TRACKER_STATE_DIR=$T/state REVIEW_TRACKER_COMPANION_ROOT=$TD/../companions SPEC_RALPH_SERVER_ROOT=$TD/..
 unset SPEC_RALPH_EXECUTOR_CMD
 PATHENV="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
@@ -70,7 +70,7 @@ waveinfo() { rt impl_status "{\"run_id\":\"$1\"}"; }
 
 print "== identity =="
 INIT=$( ( printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"t","version":"0"}}}'; sleep 0.2; printf '%s\n' '{"jsonrpc":"2.0","id":2,"method":"tools/list"}'; sleep 0.3 ) | "$NODE" $T/srv/review-tracker.mjs 2>>$T/stderr.log | jq -c 'if .id==1 then .result.serverInfo.version else ([.result.tools[].name]|map(select(test("^(create_impl_run|route_wave|assign_lane_iteration|record_lane_iteration|assign_lane_attest|record_lane_attest|assign_wave_merge|record_wave_merge|open_wave_gate|record_wave_gate|close_impl_run|impl_status|reset_lane|resolve_task)$")))|length) end' | tr '\n' ' ')
-check "version 1.11.2 and all 14 impl tools listed" '"1.11.2" 14' "$INIT"
+check "version 1.13.0 and all 14 impl tools listed" '"1.13.0" 14' "$INIT"
 
 print "== create_impl_run refusals leave nothing behind (AC-1) =="
 R1=$T/r1; mkrepo $R1; BEFORE=$(runs)
@@ -569,8 +569,8 @@ mkremote_repo $RQ
 RQID=$(rt create_impl_run "$(jq -nc --arg p $T/plans/remote.plan.md --arg r $RQ --arg pe "$PATHENV" '{plan_path:$p,repo:$r,path_env:$pe}')" | jq -r .run_id)
 sneak() { local p="pu""sh"; print sneaky > $RQ/sneak.txt; git -C $RQ add sneak.txt; git -C $RQ commit -qm sneak; git -C $RQ $p -q --no-verify origin main; }
 PUSH_FN=sneak OUT=$(quick_wave $RQID)
-check "a push through an explicit pushurl (hook bypassed) is detected" '"abort": true' "$OUT"
-check "an aborted run refuses further routing and gating" 'run aborted' "$(rt open_wave_gate "{\"run_id\":\"$RQID\"}")"
+check "publication through a distinct pushurl creates a recoverable incident" '"classification": "possible_publication"' "$OUT"
+check "a publication hold refuses routing and gating until resolution" 'resolve_remote_hold' "$(rt open_wave_gate "{\"run_id\":\"$RQID\"}")"
 OUT=$(rt close_impl_run "{\"run_id\":\"$RQID\",\"outcome\":\"aborted\"}")
 unset PUSH_FN
 

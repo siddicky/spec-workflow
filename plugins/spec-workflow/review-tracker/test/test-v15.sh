@@ -11,7 +11,7 @@ SRC=${SRC:-$TD/../server/review-tracker.mjs}
 EXPECT=${1:-1.6.2}
 T=/tmp/rt-v15
 rm -rf $T && mkdir -p $T/p1 $T/p2 $T/p3
-cp "$SRC" $T/server.mjs && cp "$(dirname $SRC)/jev.mjs" $T/jev.mjs && cp "$(dirname $SRC)/impl.mjs" $T/impl.mjs && cp "$(dirname $SRC)/prompts.mjs" "$(dirname $SRC)/jev-integrity.mjs" "$(dirname $SRC)/test-paths.mjs" "$(dirname $SRC)/gate-model.mjs" "$(dirname $SRC)/workspace.mjs" "$(dirname $SRC)/ports.mjs" $T/ && ln -s "$(dirname $SRC)/node_modules" $T/node_modules
+cp "$SRC" $T/server.mjs && cp "$(dirname $SRC)/jev.mjs" $T/jev.mjs && cp "$(dirname $SRC)/impl.mjs" $T/impl.mjs && cp "$(dirname $SRC)/prompts.mjs" "$(dirname $SRC)/jev-integrity.mjs" "$(dirname $SRC)/test-paths.mjs" "$(dirname $SRC)/gate-model.mjs" "$(dirname $SRC)/workspace.mjs" "$(dirname $SRC)/ports.mjs" "$(dirname $SRC)/experiment.mjs" $T/ && ln -s "$(dirname $SRC)/node_modules" $T/node_modules
 echo '{}' > $T/runs-index.json
 
 source $TD/rt-persist.zsh
@@ -24,7 +24,7 @@ checknot() { if [[ "$3" != *"$2"* ]]; then pass=$((pass+1)); print "PASS: $1"; e
 print "== server identity =="
 INIT=$( ( printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"t","version":"0"}}}'; sleep 0.2; printf '%s\n' '{"jsonrpc":"2.0","id":2,"method":"tools/list"}'; sleep 0.3 ) | "$NODE" $T/server.mjs 2>>$T/stderr.log | jq -c 'if .id==1 then .result.serverInfo.version else (.result.tools|length) end' | tr '\n' ' ')
 check "version $EXPECT" "\"$EXPECT\"" "$INIT"
-check "${TOOLS:-39} tools" " ${TOOLS:-39}" "$INIT"   # 23 on 1.5.x, 24 from 1.6.0 (record_turn), 37 from 1.7.0 (spec-ralph impl tools), 38 from 1.9.0 (next_action), 39 with resolve_task
+check "${TOOLS:-46} tools" " ${TOOLS:-46}" "$INIT"   # 23 on 1.5.x, 24 from 1.6.0 (record_turn), 37 from 1.7.0 (spec-ralph impl tools), 38 from 1.9.0 (next_action), 39 with resolve_task
 
 print "== campaign run setup =="
 OUT=$(rt create_run '{"name":"campaign","mode":"adversary","lanes":["claude","muse"],"base_dir":"/tmp/rt-v15/p1","cycle_cap":3,"cycle_scope":"variant"}')

@@ -12,7 +12,7 @@ NODE=${NODE:-$(command -v node || ls -d $HOME/.nvm/versions/node/*/bin/node 2>/d
 SERVER=$TD/../server
 T=$(cd /tmp && pwd -P)/rt-ws   # real path: the tracker records realpaths
 rm -rf $T && mkdir -p $T/srv $T/state
-cp $SERVER/review-tracker.mjs $SERVER/jev.mjs $SERVER/impl.mjs $SERVER/prompts.mjs $SERVER/jev-integrity.mjs $SERVER/test-paths.mjs $SERVER/gate-model.mjs $SERVER/workspace.mjs $SERVER/ports.mjs $T/srv/ && ln -s $SERVER/node_modules $T/srv/node_modules
+cp $SERVER/review-tracker.mjs $SERVER/jev.mjs $SERVER/impl.mjs $SERVER/prompts.mjs $SERVER/jev-integrity.mjs $SERVER/test-paths.mjs $SERVER/gate-model.mjs $SERVER/workspace.mjs $SERVER/ports.mjs $SERVER/experiment.mjs $T/srv/ && ln -s $SERVER/node_modules $T/srv/node_modules
 export REVIEW_TRACKER_JEV_FAKE=1 REVIEW_TRACKER_STATE_DIR=$T/state REVIEW_TRACKER_COMPANION_ROOT=$TD/../companions SPEC_RALPH_SERVER_ROOT=$TD/..
 unset SPEC_RALPH_EXECUTOR_CMD
 PATHENV="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
@@ -285,7 +285,7 @@ check "the review run lives under the workspace" "$RV/review-run/tracker.json" "
 check "state.json lists it open" "open feat-plan" "$(jq -r ".reviews[\"$RR\"] | \"\(.status) \(.name)\"" $W/.spec-ralph/state.json)"
 rt close_run "{\"run_id\":\"$RR\",\"reason\":\"test\",\"force\":true}" >/dev/null
 check "close_run marks it closed there" "closed" "$(jq -r ".reviews[\"$RR\"].status" $W/.spec-ralph/state.json)"
-check "the server reports 1.11.2" '"1.11.2"' "$(rt list_runs '{}' | jq .server_version)"
+check "the server reports 1.13.0" '"1.13.0"' "$(rt list_runs '{}' | jq .server_version)"
 
 print "== 8. a failing Verification command is traced to the repo whose change brought it =="
 cat > $SPECS/attr.plan.md <<'EOF'

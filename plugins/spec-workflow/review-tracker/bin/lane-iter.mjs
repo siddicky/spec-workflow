@@ -25,7 +25,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 // the one test-path matcher, shared with the server (jev-integrity's isTestPath)
 import { TEST_PATH_RE, testPathMatcher } from "../server/test-paths.mjs";
-import { applyDelta, redValidity, passedWithoutRunning } from "./check-delta.mjs";
+import { checkResult, checkPassed, environmentReceipt, failureEvidence, applyDelta, redValidity, passedWithoutRunning } from "./check-delta.mjs";
 
 export const EXIT_BUSY = 75;
 const KILL_GRACE_MS = 5000;
@@ -297,6 +297,8 @@ export async function runMain({ name, pidfile, flagNames, body, onStop = async (
   }
   const outDir = path.resolve(flags["out-dir"]);
   const resultFile = path.join(outDir, "result.json");
+  const startedAt = new Date().toISOString();
+  const timing = () => ({ started_at: startedAt, finished_at: new Date().toISOString() });
   const partial = {};
   let release = () => {};
   let code = 1;
@@ -306,7 +308,7 @@ export async function runMain({ name, pidfile, flagNames, body, onStop = async (
     stopOnSignals(release, () => onStop(outDir));
     fs.rmSync(resultFile, { force: true }); // never let a reader take an earlier run's verdict for this one
     if (problems.length) throw new InfraError(problems.join("; "));
-    writeJsonAtomic(resultFile, await body(flags, outDir, partial));
+    writeJsonAtomic(resultFile, { ...await body(flags, outDir, partial), ...timing() });
     code = 0;
   } catch (e) {
     if (e instanceof BusyError) {
@@ -315,7 +317,7 @@ export async function runMain({ name, pidfile, flagNames, body, onStop = async (
     }
     process.stderr.write(`${name}: ${e instanceof InfraError ? e.message : e.stack}\n`);
     try {
-      writeJsonAtomic(resultFile, { ...partial, error: e.message });
+      writeJsonAtomic(resultFile, { ...partial, error: e.message, ...timing() });
     } catch {}
   } finally {
     release();
@@ -684,7 +686,7 @@ async function laneIter(flags, outDir, partial) {
   const fresh = prepareWorktree({ repo, wt, branch, base, conflictBranch });
   const base_sha = (partial.base_sha = headSha(wt));
 
-  const setupResults = [];
+  const setupResults = (partial.setup = []);
   if (fresh || iter === 1) {
     for (const [k, cmd] of setup.entries()) {
       const log = path.join(outDir, `setup-${k + 1}.log`);
@@ -692,6 +694,8 @@ async function laneIter(flags, outDir, partial) {
     }
   }
 
+  if (setupResults.some((r) => r.exit !== 0 || r.timed_out)) throw new InfraError("environment setup failed; baseline and executor were not run");
+  const environment = environmentReceipt(wt, pathEnv, setup);
   // Baseline: the lane's checks on the code as it was before the executor touched it. A check that
   // already passes here cannot prove the change; the executor is told so in its prompt.
   let base_checks = null;
@@ -700,7 +704,7 @@ async function laneIter(flags, outDir, partial) {
     for (const [k, c] of checks.entries()) {
       const log = path.join(outDir, `base-check-${k + 1}.log`);
       const r = await runCheck(c.cmd, { cwd: wt, pathEnv, extraEnv: checkEnv, timeoutSec: checkTimeout, log });
-      base_checks.push(applyDelta(c, { exit: r.exit, timed_out: r.timed_out, log }));
+      base_checks.push({ ...applyDelta(c, checkResult(c, r, { revision: base_sha, cwd: wt, environment })), failure_evidence: failureEvidence(log), setup_succeeded: true });
     }
     partial.base_checks = base_checks;
     prompt += baselineSection(base_checks);
@@ -735,6 +739,7 @@ async function laneIter(flags, outDir, partial) {
     ? ["/bin/sh", ["-c", override]]
     : [process.execPath, companionArgs({ executor, lane, timeoutSec: execTimeout, hooksDir, mcpConfig, prompt,
         model: flags["executor-model"], effort: flags["executor-effort"], disputesFile })];
+  const executorStartedAt = new Date().toISOString();
   const run = await runGroup(cmd, args, {
     cwd: wt,
     env,
@@ -743,6 +748,7 @@ async function laneIter(flags, outDir, partial) {
     // The companion owns its timeout and cleanup; leave time for it to report exit 124.
     timeoutSec: override ? execTimeout : execTimeout + 10,
   });
+  const executorFinishedAt = new Date().toISOString();
   // the companion waits for the CLI it spawned; one still live here (companion crashed or was killed
   // on timeout) must stop before we commit, or it keeps writing into the next iteration
   await stopRecorded(childPidfile);
@@ -758,10 +764,10 @@ async function laneIter(flags, outDir, partial) {
   const results = [];
   for (const [k, c] of toRun.entries()) {
     const log = path.join(outDir, `check-${k + 1}.log`);
-    const row = applyDelta(c, await runCheck(c.cmd, { cwd: wt, pathEnv, extraEnv: checkEnv, timeoutSec: checkTimeout, log }));
+    const row = applyDelta(c, checkResult(c, await runCheck(c.cmd, { cwd: wt, pathEnv, extraEnv: checkEnv, timeoutSec: checkTimeout, log }), { revision: head_sha, cwd: wt, environment: environmentReceipt(wt, pathEnv, setup) }));
     // red: a failing check counts only when it ran the tests and one failed (check-delta.mjs lists the non-run cases);
     // green after red: a check that passes without running a test is marked, the server does not take it as a pass
-    const nonRun = phase === "green" && redSha ? passedWithoutRunning(row) : null;
+    const nonRun = phase === "green" ? row.non_run ?? (redSha && !c.check_kind ? passedWithoutRunning(row) : null) : null;
     results.push(phase === "red" ? { ...row, ...redValidity(row) } : nonRun ? { ...row, non_run: nonRun } : row);
   }
   let redFacts = {};
@@ -778,6 +784,8 @@ async function laneIter(flags, outDir, partial) {
   return {
     iter,
     phase,
+    executor_started_at: executorStartedAt,
+    executor_finished_at: executorFinishedAt,
     executor_exit: run.exit,
     executor_timed_out: run.timed_out || run.exit === 124,
     committed,
@@ -787,7 +795,7 @@ async function laneIter(flags, outDir, partial) {
     ...(base_checks && { base_checks }),
     checks: results,
     // a check generated from a baselined Verification command (delta_of + baseline_sigs) also passes when only baseline failures remain
-    all_passed: results.every((c) => c.exit === 0 || c.delta_ok === true),
+    all_passed: results.every(checkPassed),
     ...facts,
     ...redFacts,
     qa_dir: qaDir ?? null,

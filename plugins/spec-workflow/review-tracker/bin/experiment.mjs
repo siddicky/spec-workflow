@@ -1,0 +1,29 @@
+#!/usr/bin/env node
+import fs from "node:fs";
+import path from "node:path";
+import os from "node:os";
+import crypto from "node:crypto";
+import { enrollExperiment, exportExperiment, recordObservation } from "../server/experiment.mjs";
+
+// init accepts a protocol JSON with all required fields except schema_version/episode_id.
+// export is read-only; redirect stdout to keep analysis separate from frozen evidence.
+try {
+  const [command, file, observationFile] = process.argv.slice(2);
+  if (!file || !["init", "export", "observe"].includes(command)) throw new Error("Usage: experiment.mjs init <protocol.json> | export <manifest.json> | observe <manifest.json> <observation.json>");
+  const stateDir = process.env.REVIEW_TRACKER_STATE_DIR || path.join(process.env.XDG_STATE_HOME || path.join(os.homedir(), ".local/state"), "review-tracker");
+  if (command === "init") {
+    const protocol = JSON.parse(fs.readFileSync(file, "utf8"));
+    const manifest = { ...protocol, schema_version: 1, episode_id: protocol.episode_id ?? crypto.randomUUID() };
+    const out = path.resolve(path.dirname(file), `${manifest.episode_id}.experiment.json`);
+    fs.writeFileSync(out, JSON.stringify(manifest, null, 2) + "\n", { flag: "wx", mode: 0o600 });
+    try { enrollExperiment(out, stateDir); } catch (e) { fs.unlinkSync(out); throw e; }
+    process.stdout.write(out + "\n");
+  } else {
+    const resolved = path.resolve(file);
+    const experiment = fs.statSync(resolved).isDirectory()
+      ? { root: resolved }
+      : enrollExperiment(resolved, stateDir, { existingOnly: command === "export" });
+    const out = command === "observe" ? recordObservation(experiment, JSON.parse(fs.readFileSync(observationFile, "utf8"))) : exportExperiment(experiment.root);
+    process.stdout.write(JSON.stringify(out, null, 2) + "\n");
+  }
+} catch (e) { process.stderr.write(e.message + "\n"); process.exitCode = 1; }

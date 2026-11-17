@@ -26,13 +26,21 @@ import * as integrity from "./jev-integrity.mjs";
 import { globToRe, isTestPath } from "./test-paths.mjs";
 import * as GM from "./gate-model.mjs";
 import * as WS from "./workspace.mjs";
+import * as EXP from "./experiment.mjs";
 import { reservePort, legacyPort } from "./ports.mjs";
 // The baseline matcher lives with wave-merge; a copy of the server without bin/ (the test harness) keeps the stored
 // signatures instead.
-let failureSignatures = null;
+let failureSignatures = null, failureEvidence = null, signatureDelta = null, environmentReceipt = null;
 try {
   ({ failureSignatures } = await import("../bin/wave-merge.mjs"));
-} catch {}
+  ({ failureEvidence, signatureDelta, environmentReceipt } = await import("../bin/check-delta.mjs"));
+} catch {
+  // Contract suites and legacy installs may copy server/ independently from bin/.
+  try {
+    const root = process.env.SPEC_RALPH_SERVER_ROOT;
+    if (root) ({ failureSignatures, failureEvidence, signatureDelta, environmentReceipt } = await import(path.join(root, "bin/check-delta.mjs")));
+  } catch {}
+}
 
 // Each plan step body is cut at this many characters before a lane or attester sees it.
 export const STEP_CLIP = 6000;
@@ -580,7 +588,7 @@ export function parsePlan(text, pathEnv, repo, ws = null) {
     // its own repo's worktree and nothing else
     const stepRepo = refs.length === 1 ? steps.find((s) => s.n === refs[0])?.repo : null;
     const local = refs.length === 1 && check !== null && (!aliases || home === stepRepo);
-    acs.push({ ac: r.ac, steps: refs, check: check ? { cmd: withRepo(aliases && home, check) } : null, local, ...(aliases && home ? { repo: home } : {}) });
+    acs.push({ ac: r.ac, steps: refs, check: check ? { cmd: withRepo(aliases && home, check), check_kind: /\[behavioral_test\]/.test(r.verified) ? "behavioral_test" : /\[regression_check\]/.test(r.verified) ? "regression_check" : /\[static_assertion\]/.test(r.verified) ? "static_assertion" : undefined, behavior: /\[existing\]/.test(r.verified) ? "existing" : /\[new\]/.test(r.verified) ? "new" : undefined } : null, local, ...(aliases && home ? { repo: home } : {}) });
   }
   // step-order dependencies: route_wave starts a task only once every task it depends on has landed (done and
   // merged into the integration branch, or skipped)
@@ -682,7 +690,7 @@ export function parsePlan(text, pathEnv, repo, ws = null) {
       step_text: s.text,
       depends_on: (s.depends ?? []).filter((n) => stepNums.has(n) && n !== s.n).map((n) => `T-${n}`),
       ac_refs: mine.map((a) => a.ac),
-      local_checks: local.map((a) => ({ ac: a.ac, cmd: a.check.cmd })),
+      local_checks: local.map((a) => ({ ac: a.ac, ...a.check })),
       attest_only: local.length === 0,
       ...(aliases ? { repo: s.repo ?? null } : {}),
       // absent on a task without pins, so a plan without "## Pins" yields the tasks it always did
@@ -692,7 +700,7 @@ export function parsePlan(text, pathEnv, repo, ws = null) {
       history: [],
     };
   });
-  const mergeChecks = acs.filter((a) => !a.local && a.check).map((a) => ({ ac: a.ac, cmd: a.check.cmd }));
+  const mergeChecks = acs.filter((a) => !a.local && a.check).map((a) => ({ ac: a.ac, ...a.check }));
   const verification = [];
   const skippedVerification = [];
   for (const b of parseBullets(sectionByPrefix(secs, (k) => k.startsWith("verification")) ?? [])) {
@@ -970,6 +978,85 @@ export function registerImplTools(tools, H) {
     return out;
   }
 
+  const openRemoteHolds = (s) => (s.remote_incidents ?? []).filter((r) => !r.resolution && r.classification !== "external_movement");
+  function observeRemoteRefs(s) {
+    s.remote_incidents ??= [];
+    s.remote_observed ??= {};
+    for (const id of repoIds(s)) {
+      const before = s.remote_observed[id] ?? repoOf(s, id).remote_refs ?? {};
+      const after = remoteRefs(repoPath(s, id));
+      for (const remote of Object.keys({ ...before, ...after })) {
+        const was = before[remote], now = after[remote];
+        if (was === now && now !== null) continue;
+        const unavailable = was === null || now === null;
+        const refs = (v) => new Map(String(v ?? "").split("\n").filter(Boolean).map((line) => { const [sha, ref] = line.split(/\s+/); return [ref, sha]; }));
+        const old = refs(was), next = refs(now);
+        const changes = [...new Set([...old.keys(), ...next.keys()])].filter((ref) => old.get(ref) !== next.get(ref)).map((ref) => ({ ref, before: old.get(ref) ?? null, after: next.get(ref) ?? null }));
+        const runHeads = [repoOf(s, id).integration_branch, ...s.lanes.filter((l) => laneRepo(s, l) === id).map((l) => l.branch)];
+        const runCommits = new Set(runHeads.flatMap((branch) => (git(repoPath(s, id), ["rev-list", `${repoOf(s, id).base_sha}..${branch}`], { allowFail: true }) ?? "").split("\n").filter(Boolean)));
+        const possible = changes.some((c) => c.after && (runCommits.has(c.after) || c.ref.includes(`spec-ralph/${s.slug}-${s.run8}`)));
+        // Absence from run branches cannot prove external authorship: a writer may publish another branch.
+        const classification = unavailable ? "verification_unavailable" : "possible_publication";
+        const key = crypto.createHash("sha256").update(JSON.stringify([id, remote, was, now])).digest("hex");
+        if (!s.remote_incidents.some((r) => r.id === key)) s.remote_incidents.push({ id: key, repo: id, remote, before: was ?? null, after: now ?? null, changes, classification, observed_at: H.nowIso(), evidence: { run_ref_match: possible, matched_run_commits: changes.filter((c) => runCommits.has(c.after)).map((c) => c.after) } });
+      }
+      s.remote_observed[id] = after;
+    }
+  }
+
+  tools.resume_remote_held_run = {
+    description: "Recover a legacy build closed solely because remote refs moved. Preserves tasks, branches, checks, closure history and linked gate. Refuses conflicting open builds. Requires explicit attribution evidence.",
+    schema: { type: "object", required: ["run_id", "evidence"], properties: { run_id: { type: "string" }, evidence: { type: "string" } } },
+    run(params) {
+      const s = loadImpl(params.run_id);
+      H.requireString(params.evidence, "external-movement evidence");
+      const legacy = (s.remote_incidents ?? []).filter((r) => r.legacy_abort_reason && !r.resolution);
+      if (s.status !== "closed" || s.outcome !== "aborted" || !legacy.length) throw new ToolError("only a legacy remote-ref abort can be resumed here");
+      const paths = new Set(repoIds(s).map((id) => repoPath(s, id)));
+      for (const [id, entry] of Object.entries(H.loadIndex())) if (id !== s.run_id && entry.kind === "implement" && entry.status === "open") {
+        const other = loadImpl(id);
+        if (repoIds(other).some((r) => paths.has(repoPath(other, r)))) throw new ToolError(`open build ${id} holds this repository; resolve it before resuming`);
+      }
+      let gate = null;
+      if (s.gate_run_id) {
+        gate = H.loadRun(s.gate_run_id);
+        if (gate.status === "closed" && !String(gate.close_reason ?? "").startsWith(`implementation run ${s.run_id} closed:`)) throw new ToolError("linked gate closed independently; review recovery before resuming");
+      }
+      (s.closure_history ??= []).push({ outcome: s.outcome, closed_at: s.closed_at, reason: s.close_reason, recovery_evidence: params.evidence });
+      for (const incident of legacy) incident.resolution = { kind: "external_movement", evidence: params.evidence, at: H.nowIso() };
+      s.status = "open"; s.outcome = null; delete s.closed_at; delete s.close_reason;
+      if (gate?.status === "closed") {
+        (gate.closure_history ??= []).push({ closed_at: gate.closed_at, reason: gate.close_reason });
+        gate.status = "open"; delete gate.closed_at; delete gate.close_reason; H.saveRun(gate);
+      }
+      H.pushEvent(s, "legacy remote-ref abort recovered with attribution evidence"); H.saveRun(s); syncWorkspace(s);
+      return { run_id: s.run_id, recovered: true, next: nextHints(s) };
+    },
+  };
+
+  tools.resolve_remote_hold = {
+    description: "Resolve attributable publication evidence and continue the same build. external_movement, verification_restored or acknowledged_publication retains the incident and evidence; never rewrites it as a clean remote check.",
+    schema: { type: "object", required: ["run_id", "incident_id", "resolution", "evidence"], properties: { run_id: { type: "string" }, incident_id: { type: "string" }, resolution: { type: "string", enum: ["external_movement", "verification_restored", "acknowledged_publication"] }, evidence: { type: "string" } } },
+    run(params) {
+      const s = loadImpl(params.run_id); H.requireOpen(s);
+      H.requireString(params.evidence, "attribution evidence");
+      const incident = s.remote_incidents?.find((r) => r.id === params.incident_id);
+      if (!incident) throw new ToolError("unknown incident_id");
+      if (!["external_movement", "verification_restored", "acknowledged_publication"].includes(params.resolution)) throw new ToolError("invalid remote resolution");
+      if (params.resolution === "verification_restored") {
+        const snapshot = remoteRefs(repoPath(s, incident.repo));
+        if (snapshot[incident.remote] == null || Object.values(snapshot).some((r) => r === null)) throw new ToolError("remote verification still unavailable");
+        if (incident.before !== null && snapshot[incident.remote] !== incident.before) throw new ToolError("remote refs differ from pre-outage evidence; resolve external_movement or acknowledged_publication with evidence");
+        s.remote_observed ??= {}; s.remote_observed[incident.repo] = snapshot;
+        incident.restored_snapshot = snapshot;
+      }
+      if (incident.resolution && (incident.resolution.kind !== params.resolution || incident.resolution.evidence !== params.evidence)) throw new ToolError("incident resolution is immutable");
+      incident.resolution ??= { kind: params.resolution, evidence: params.evidence, at: H.nowIso(), retained_risk: params.resolution === "acknowledged_publication" };
+      H.pushEvent(s, `remote incident ${incident.id} resolved ${params.resolution}`); H.saveRun(s);
+      return { incident, next: nextHints(s) };
+    },
+  };
+
   const requireDirty = (repo, alias = null) => {
     const dirty = git(repo, ["status", "--porcelain", "--untracked-files=no"]);
     if (dirty) throw new ToolError(`${alias ? `repo ${alias} (${repo}): ` : ""}working tree is dirty (tracked changes); commit or stash first:\n${dirty.split("\n").slice(0, 10).join("\n")}`);
@@ -1055,6 +1142,7 @@ export function registerImplTools(tools, H) {
     return w;
   };
   const noAbort = (s) => {
+    if (openRemoteHolds(s).length) throw new ToolError("publication evidence held — resolve_remote_hold with evidence, then continue");
     if (s.abort_reason) throw new ToolError(`run aborted: ${s.abort_reason} — call close_impl_run outcome=aborted`);
   };
   const addTask = (s, t) => {
@@ -1105,10 +1193,10 @@ export function registerImplTools(tools, H) {
     checks.map((c) => {
       const cmd = Number.isInteger(c.delta_of) ? s.verification?.[c.delta_of]?.cmd : null;
       const b = cmd === c.cmd ? s.verification_baseline?.checks.find((x) => x.cmd === cmd && x.exit !== 0) : null;
-      return b ? { ...c, baseline_sigs: baselineSigs(s, b) } : c;
+      return b ? { ...c, baseline_sigs: baselineSigs(s, b), baseline_complete: (b.failure_evidence?.complete ?? false) && b.environment?.dependencies?.traversal_complete !== false, baseline_environment: b.environment?.fingerprint ?? null } : c;
     });
   // exit 0, or a delta check (see withBaseline) with no failure beyond the baseline's; the runners compute delta_ok
-  const checkOk = (c) => c.exit === 0 || c.delta_ok === true;
+  const checkOk = (c) => c.acceptance_valid !== false && !c.non_run && (c.exit === 0 || c.delta_ok === true);
   const SHOW_SIGS = 20;
   const sigList = (sigs) => `${sigs.slice(0, SHOW_SIGS).map((x) => `- ${x}`).join("\n")}${sigs.length > SHOW_SIGS ? `\n- ... and ${sigs.length - SHOW_SIGS} more` : ""}`;
 
@@ -1434,6 +1522,12 @@ export function registerImplTools(tools, H) {
   // closing without one (a bundle's supersession, a pre-number resolution, a 1.9.0 skip) counts as verified only
   // if a merge was assigned after it by timestamp, else as a change no merge has seen.
   function normalise(s) {
+    if (typeof s.abort_reason === "string" && s.abort_reason.startsWith("remote refs changed during the run")) {
+      const id = crypto.createHash("sha256").update(s.abort_reason).digest("hex");
+      s.remote_incidents ??= [];
+      if (!s.remote_incidents.some((r) => r.id === id)) s.remote_incidents.push({ id, repo: repoIds(s).find((id) => typeof id === "string" && s.abort_reason.includes(`${id}:`)) ?? repoIds(s)[0], classification: "possible_publication", legacy_abort_reason: s.abort_reason, observed_at: H.nowIso() });
+      delete s.abort_reason;
+    }
     if (s.handover >= 1) return s;
     s.seq = Math.max(s.seq ?? 0, s.resolved_seq ?? 0);
     s.changes ??= [];
@@ -1483,6 +1577,7 @@ export function registerImplTools(tools, H) {
 
   const summary = (s, extra) => ({
     run_id: s.run_id,
+    ...(s.experiment ? { experiment: s.experiment, capture: s.capture_status ?? null } : {}),
     repo: multi(s) ? null : s.repo,
     slug: s.slug,
     integration_branch: multi(s) ? null : s.integration_branch,
@@ -1546,6 +1641,7 @@ export function registerImplTools(tools, H) {
     status: "open",
     outcome: null,
     server_version: H.SERVER_VERSION,
+    ...(cfg.experiment ? { experiment: cfg.experiment } : {}),
     plan_path: cfg.planPath,
     plan_sha256: cfg.planSha,
     path_env: cfg.pathEnv,
@@ -1555,6 +1651,9 @@ export function registerImplTools(tools, H) {
     max_lanes: cfg.maxLanes,
     light_gate_max_lines: cfg.lightGateMax,
     plan_defects: [],
+    review_policy: cfg.reviewPolicy,
+    review_boundary_interval: cfg.reviewBoundary,
+    review_contract_version: cfg.reviewContract,
     executor: cfg.executor,
     attester: cfg.attester,
     attester_effort: cfg.attesterEffort ?? null,
@@ -1575,6 +1674,7 @@ export function registerImplTools(tools, H) {
   });
   const writeNewTracker = (file, s) => {
     fs.mkdirSync(path.dirname(file), { recursive: true });
+    EXP.prepareCapture(s);
     const fd = fs.openSync(file, "wx");
     try {
       fs.writeFileSync(fd, JSON.stringify(s, null, 2) + "\n");
@@ -1658,6 +1758,7 @@ export function registerImplTools(tools, H) {
             H.writeIndex(idx);
           });
         const s = loadImpl(ex.run_id);
+        EXP.assertExperimentResume(s, cfg.experiment);
         ensureIntegration(s);
         H.pushEvent(s, "resumed by create_impl_run");
         H.saveRun(s);
@@ -1745,6 +1846,7 @@ export function registerImplTools(tools, H) {
       H.writeIndex(index);
       writeNewTracker(trackerFile, s);
       ensureIntegration(s);
+      H.finishCapture?.(s);
       syncWorkspace(s);
       return summary(s, { resumed: false, note: "route_wave next: propose the plan's task ids as candidates" });
     });
@@ -1757,6 +1859,10 @@ export function registerImplTools(tools, H) {
       type: "object",
       required: ["plan_path", "path_env"],
       properties: {
+        review_policy: { type: "string", enum: ["standard", "reduced"], description: "opt-in reduced review; default standard" },
+        review_boundary_interval: { type: "integer", minimum: 1, maximum: 50, description: "predefined broad-review boundary every N waves; default 2" },
+        review_contract_version: { type: "integer", enum: [0, 1], description: "default 1; 0 imports legacy review runs" },
+        experiment_manifest: EXP.experimentProperty,
         plan_path: { type: "string", description: "absolute path of the approved .plan.md" },
         repo: { type: "string", description: "git repo root a single-repo plan changes (exactly one of repo / workspace)" },
         workspace: { type: "string", description: "workspace root (holds .spec-workspace.json) for a plan with '## Repos' (exactly one of repo / workspace)" },
@@ -1805,6 +1911,10 @@ export function registerImplTools(tools, H) {
     },
     async run(params) {
       H.requireMinServerVersion(params.min_server_version);
+      if (params.review_policy !== undefined && !["standard", "reduced"].includes(params.review_policy)) throw new ToolError("invalid review_policy");
+      if (params.review_contract_version !== undefined && ![0, 1].includes(params.review_contract_version)) throw new ToolError("invalid review_contract_version");
+      if (params.review_boundary_interval !== undefined && (!Number.isInteger(params.review_boundary_interval) || params.review_boundary_interval < 1 || params.review_boundary_interval > 50)) throw new ToolError("review_boundary_interval must be 1..50");
+      const experiment = EXP.enrollExperiment(params.experiment_manifest, H.stateDir);
       const planPath = abs(params.plan_path, "plan_path");
       if ((params.repo === undefined) === (params.workspace === undefined)) throw new ToolError("give exactly one of repo (the repo a single-repo plan changes) or workspace (the workspace root, for a plan with '## Repos')");
       if (params.light !== undefined && typeof params.light !== "boolean") throw new ToolError("light must be a boolean");
@@ -1877,7 +1987,7 @@ export function registerImplTools(tools, H) {
       if (!/^>\s*Status:\s*APPROVED by user\b/m.test(planText.split("\n").slice(0, 12).join("\n")))
         throw new ToolError(`plan status is not "APPROVED by user" (checked the first lines of ${planPath})`);
       const planSha = sha256(planText);
-      const cfg = { planPath, planText, planSha, pathEnv, waveCap, laneIterCap, redIterCap, maxLanes, lightGateMax, executor, attester, attesterEffort, executorEffort, executorModel, executorTimeout, gateLanes, qaServers };
+      const cfg = { reviewPolicy: params.review_policy ?? "standard", reviewBoundary: params.review_boundary_interval ?? 2, reviewContract: params.review_contract_version ?? 1, experiment, planPath, planText, planSha, pathEnv, waveCap, laneIterCap, redIterCap, maxLanes, lightGateMax, executor, attester, attesterEffort, executorEffort, executorModel, executorTimeout, gateLanes, qaServers };
       if (wsIn) return createWorkspaceRun(params, wsIn, cfg);
 
       const top = git(repoIn, ["rev-parse", "--show-toplevel"], { allowFail: true });
@@ -1908,6 +2018,8 @@ export function registerImplTools(tools, H) {
           });
         }
         const s = loadImpl(existing.run_id);
+        EXP.assertExperimentResume(s, experiment);
+        for (const setting of ["review_policy", "review_boundary_interval", "red_first"]) if (params[setting] !== undefined && params[setting] !== (s[setting] ?? (setting === "review_policy" ? "standard" : setting === "red_first" ? false : 2))) throw new ToolError(`${setting} cannot change on resume`);
         ensureIntegration(s);
         H.pushEvent(s, "resumed by create_impl_run");
         H.saveRun(s);
@@ -1966,6 +2078,7 @@ export function registerImplTools(tools, H) {
           status: "open",
           outcome: null,
           server_version: H.SERVER_VERSION,
+          ...(experiment ? { experiment } : {}),
           plan_path: planPath,
           plan_sha256: planSha,
           repo,
@@ -1982,6 +2095,9 @@ export function registerImplTools(tools, H) {
           max_lanes: maxLanes,
           light_gate_max_lines: lightGateMax,
           plan_defects: [],
+          review_policy: params.review_policy ?? "standard",
+          review_boundary_interval: params.review_boundary_interval ?? 2,
+          review_contract_version: params.review_contract_version ?? 1,
           executor,
           attester,
           attester_effort: attesterEffort ?? null,
@@ -2013,6 +2129,7 @@ export function registerImplTools(tools, H) {
         H.pushEvent(s, `implementation run created: ${parsed.tasks.length} tasks, ${parsed.mergeChecks.length} merge checks, ${parsed.verification.length} verification commands`);
         index[runId] = { name: s.name, mode: s.mode, base_dir: repo, state_path: trackerFile, created_at: s.created_at, status: "open", kind: "implement" };
         H.writeIndex(index);
+        EXP.prepareCapture(s);
         const fd = fs.openSync(trackerFile, "wx");
         try {
           fs.writeFileSync(fd, JSON.stringify(s, null, 2) + "\n");
@@ -2021,6 +2138,7 @@ export function registerImplTools(tools, H) {
           fs.closeSync(fd);
         }
         ensureIntegration(s);
+        H.finishCapture?.(s);
         return summary(s, { resumed: false, note: "route_wave next: propose the plan's task ids as candidates" });
       });
     },
@@ -2138,6 +2256,7 @@ export function registerImplTools(tools, H) {
   // are still owed: route it, or resolve_task it).
   const completeBlockers = (s) => {
     const w = curWave(s);
+    if (openRemoteHolds(s).length) return ["publication evidence held — resolve_remote_hold"];
     if (w && (!w.merge || !w.gate)) return ["the latest wave has no recorded merge and gate"];
     const open = openTasks(s);
     const why = unverifiedWhy(s);
@@ -2149,6 +2268,12 @@ export function registerImplTools(tools, H) {
       ];
     if (!w) return ["the latest wave has no recorded merge and gate"];
     const out = [];
+    const currentHeads = Object.fromEntries(repoIds(s).map((id) => [id, git(repoPath(s, id), ["rev-parse", repoOf(s, id).integration_branch], { allowFail: true })]));
+    const currentRevision = multi(s) ? headsSnapshot(currentHeads) : Object.values(currentHeads)[0];
+    if (w.merge.check_contract_version === 1 && w.merge.head_sha !== currentRevision) out.push("verification receipt is stale: integration revision changed; retry_wave_verification");
+    for (const c of [...(w.merge.verification ?? []), ...(w.merge.merge_checks ?? []), ...(w.merge.local_checks ?? [])]) {
+      if (c.environment && environmentReceipt && c.environment.fingerprint !== environmentReceipt(c.cwd, s.path_env, multi(s) && !checkRepo(c.cmd) ? repoIds(s).flatMap((id) => repoOf(s, id).setup_cmds ?? []) : repoOf(s, checkRepo(c.cmd)).setup_cmds ?? []).fingerprint) out.push("verification environment changed; retry_wave_verification");
+    }
     if (!w.merge.all_checks_passed) out.push("the latest merge has failing checks");
     if (w.merge.conflicts.length || (w.merge.errors ?? []).length) out.push("the latest merge had conflicts or errors");
     if (w.gate.status !== "OPEN") out.push(`the latest gate cycle is ${w.gate.status}, not OPEN`);
@@ -2937,7 +3062,8 @@ export function registerImplTools(tools, H) {
       // the run number: red and green iterations of a lane share one sequence (see the counters note above)
       const k = lane.status === "interrupted" && lane.current_iter > lastRun(lane) ? lane.current_iter : lastRun(lane) + 1;
       const laneDir = od(s, "lanes", lane.id);
-      const outDir = path.join(laneDir, `iter-${k}`);
+      const dispatchId = crypto.randomUUID();
+      const outDir = path.join(laneDir, s.review_contract_version !== 0 && lane.status === "interrupted" && lane.current_iter > 0 ? `iter-${k}-${dispatchId}` : `iter-${k}`);
       fs.mkdirSync(outDir, { recursive: true });
       try {
         fs.rmSync(path.join(outDir, "result.json"));
@@ -2971,10 +3097,14 @@ export function registerImplTools(tools, H) {
 
       lane.current_iter = k;
       lane.out_dir = outDir;
+      lane.prompt_file = promptFile;
+      lane.checks_file = checksFile;
+      lane.setup_file = setupFile;
       lane.pid_file = path.join(outDir, "lane.pid");
       lane.child_pid_file = path.join(outDir, "child.pid");
       lane.status = "running";
       lane.assigned_at = assignedAt;
+      lane.attempt_id = dispatchId;
       task.status = "active";
       // Where the red phase started (its lines are what a green iteration may not change): stored on red records
       // from this version on; for an older record, the base of the wave whose lane made that red commit. A base that
@@ -3166,7 +3296,7 @@ export function registerImplTools(tools, H) {
         const runBase = repoOf(s, laneRepo(s, lane)).base_sha;
         if (lane.start_from === runBase) {
           s.plan_defects ??= [];
-          for (const c of lane.base_checks.filter((x) => x.ac && x.exit === 0)) {
+          for (const c of lane.base_checks.filter((x) => x.ac && x.exit === 0 && (x.behavior === "new" || (s.review_contract_version === 0 && x.behavior === undefined)))) {
             if (s.plan_defects.some((d) => d.ac === c.ac)) continue;
             s.plan_defects.push({ ac: c.ac, cmd: c.cmd, lane: lane.id, task_id: lane.task_id, base_sha: runBase, ...(multi(s) ? { repo: laneRepo(s, lane) } : {}), found_at: H.nowIso() });
             H.pushEvent(s, `plan defect: ${c.ac}'s check \`${c.cmd}\` passed on the run's base before any change — it does not test the AC`);
@@ -3287,7 +3417,7 @@ export function registerImplTools(tools, H) {
       // Integrity flags are annotations the attester answers (assign_lane_attest lists them), never a failed
       // iteration: a false positive hard-failed a lane twice before it was bypassed.
       const failing = [
-        ...r.checks.filter((c) => !checkOk(c)).map((c) => ({ ac: c.ac, cmd: c.cmd, exit: c.exit, ...(Array.isArray(c.new_sigs) ? { new_sigs: c.new_sigs } : {}) })),
+        ...r.checks.filter((c) => !checkOk(c) && !c.non_run).map((c) => ({ ac: c.ac, cmd: c.cmd, exit: c.exit, ...(Array.isArray(c.new_sigs) ? { new_sigs: c.new_sigs } : {}) })),
         ...tamper.map((t) => ({ ac: t.ac, cmd: t.cmd, exit: t.exit, path: t.path, reason: t.reason })),
       ];
       // Which of this iteration's disputes need a ruling now: the iteration failed (the executor says a red test is
@@ -3624,7 +3754,7 @@ export function registerImplTools(tools, H) {
         "## Test integrity (judge it yourself)",
         `- Run \`git diff --stat ${waveBase(s, wave, laneRepo(s, lane))}..${lane.last_head_sha}\` and read every changed test file in full.`,
         "- A weakened assertion (exact value -> 'is not None' / 'toBeDefined' / wider tolerance / wildcard), a deleted assertion, or a skipped/disabled test that the plan step does not ask for: NOT-FIXED.",
-        "- An acceptance check that already passed before the change (see Harness facts) proves nothing. Unless a new or extended test pins the behaviour, NOT-FIXED; the exception is an absence check or a pure refactor, which you must name.",
+        "- Distinguish checks proving new behaviour from regression checks protecting existing behaviour. A regression, static assertion or absence check may legitimately pass on base. New behaviour needs evidence that would fail without it.",
         "- A test whose expected value is copied from the implementation (a mirror test), or that only restates the change (a constant, a string, that a call happened), is not coverage.",
         ...(lane.red?.sha
           ? ["- The red tests (see Harness facts) were frozen after their review. A red test changed without an upheld dispute, a pin whose test is missing, or a pin the red review found WEAK that no added test now covers: not FIXED. A red test changed after an upheld dispute: read the change and judge whether it only corrects what the ruling named."]
@@ -3640,12 +3770,14 @@ export function registerImplTools(tools, H) {
       const effort = params.attester === undefined || params.attester === s.attester ? s.attester_effort : null;
       const command = `cd ${H.shq(lane.worktree)} && node ${H.shq(exe)} task --read-only${effort ? ` --effort ${effort}` : ""} "$(cat ${H.shq(promptFile)})" > ${H.shq(outFile)} 2> ${H.shq(errFile)}`;
       lane.attest = {
+        attempt_id: crypto.randomUUID(),
         ...(kind !== "final" ? { kind } : {}),
         lane: attester,
         stance: null,
         evidence: null,
         snapshot: lane.last_head_sha,
         output_file: outFile,
+        prompt_file: promptFile,
         err_file: errFile,
         command,
         assigned_at: H.nowIso(),
@@ -3716,7 +3848,7 @@ export function registerImplTools(tools, H) {
         lane.red.weak_pins = weak;
         lane.red.reviewed_by = by;
         lane.red.reviewed_at = H.nowIso();
-        lane.history.push({ red_review: verdict, by, ts: H.nowIso(), snapshot: lane.attest.snapshot, pins: answers });
+        lane.history.push({ red_review: verdict, by, ts: H.nowIso(), snapshot: lane.attest.snapshot, pins: answers, review_assignment: { ...lane.attest, recorded_at: H.nowIso(), stance: verdict } });
         let next;
         if (verdict === "WEAK" && redIters(lane) < redCap(s)) {
           lane.red_feedback = { by, weak, ...(weak.length ? {} : { note: "the reviewer gave RED-VERDICT: WEAK without naming a pin: read its output and strengthen the tests" }) };
@@ -3771,7 +3903,7 @@ export function registerImplTools(tools, H) {
         const upheld = rulings.filter((x) => x.ruling === "UPHELD");
         const rejected = rulings.filter((x) => x.ruling === "REJECTED");
         lane.red.released = [...new Set([...(lane.red.released ?? []), ...upheld.flatMap((x) => x.files)])];
-        lane.history.push({ dispute_review: rulings.map((x) => ({ pin: x.pin, ruling: x.ruling, reason: x.ruling_reason })), by, ts: H.nowIso(), snapshot: lane.attest.snapshot });
+        lane.history.push({ dispute_review: rulings.map((x) => ({ pin: x.pin, ruling: x.ruling, reason: x.ruling_reason })), by, ts: H.nowIso(), snapshot: lane.attest.snapshot, review_assignment: { ...lane.attest, recorded_at: H.nowIso() } });
         const restore = rejected.filter((x) => x.changed.length).map((x) => `git checkout ${lane.red.sha} -- ${x.changed.join(" ")}`);
         const summary = rulings.map((x) => `${x.pin} ${x.ruling}`).join(", ");
         let next;
@@ -3922,19 +4054,20 @@ export function registerImplTools(tools, H) {
       if (unassigned.length) throw new ToolError(`picked tasks without a lane: ${unassigned.join(", ")} — assign_lane_iteration them first`);
       const held = heldBranches(s);
       const lanes = mergeOrder(s, mergeable(s)).map((l) => ({ id: l.id, task_id: l.task_id, branch: l.branch, ...(multi(s) ? { repo: laneRepo(s, l) } : {}) }));
-      const dir = od(s, "waves", `w${wave.n}`);
+      const dir = wave.verification_attempts?.length ? od(s, "waves", `w${wave.n}`, `verification-${wave.verification_attempts.length + 1}`) : od(s, "waves", `w${wave.n}`);
       fs.mkdirSync(dir, { recursive: true });
       // An AC's merge check runs only once the steps that deliver it have landed. Before that it is
       // expected to fail, and a failing merge check becomes a "Fix failing check" task an executor
       // could satisfy out of order, the cheapest way. Regression checks from gate findings always run.
       const { run: mergeRun, deferred } = splitMergeChecks(s, held);
       const manifest = {
+        setup: repoIds(s).flatMap((id) => (repoOf(s, id).setup_cmds ?? []).map((cmd) => ({ cmd: withRepo(multi(s) ? id : null, cmd) }))),
         wave: wave.n,
         // the repo-wide Verification commands are baselined once, before the first wave lands anything
         ...(!s.verification_baseline && s.verification.length ? { baseline: true } : {}),
         // what already failed on the run's base, so the merge attributes only failures that are new (wave-merge)
         ...(multi(s) && s.verification_baseline
-          ? { attribution_baseline: Object.fromEntries(s.verification_baseline.checks.filter((b) => b.exit !== 0).map((b) => [b.cmd, baselineSigs(s, b)])) }
+          ? { attribution_baseline: Object.fromEntries(s.verification_baseline.checks.filter((b) => b.exit !== 0).map((b) => [b.cmd, s.review_contract_version === 0 ? baselineSigs(s, b) : { ...b, sigs: baselineSigs(s, b) }])) }
           : {}),
         lanes,
         // a workspace run: every repo of the run (so the merged workspace is complete), each with its own lanes
@@ -3953,7 +4086,7 @@ export function registerImplTools(tools, H) {
             ...withBaseline(s, s.run_checks ?? []).map((c) => ({ task_id: c.from ?? null, held_by: RUN, c })),
           ]
             .sort((a, b) => taskNum({ id: a.task_id }) - taskNum({ id: b.task_id }))
-            .map(({ c, ...row }) => ({ ...row, ac: c.ac, cmd: c.cmd, ...(c.delta_of !== undefined ? { delta_of: c.delta_of } : {}), ...(c.baseline_sigs ? { baseline_sigs: c.baseline_sigs } : {}) })),
+            .map(({ c, ...row }) => ({ ...row, ...c, ac: c.ac, cmd: c.cmd, ...(c.delta_of !== undefined ? { delta_of: c.delta_of } : {}), ...(c.baseline_sigs ? { baseline_sigs: c.baseline_sigs } : {}) })),
         },
       };
       const manifestFile = path.join(dir, "merge-manifest.json");
@@ -3964,7 +4097,7 @@ export function registerImplTools(tools, H) {
         : ["--repo", repoPath(s), "--worktree", mwt, "--branch", repoOf(s).integration_branch, "--manifest", manifestFile, "--out-dir", dir, "--path-env", s.path_env];
       const command = `node ${H.shq(path.join(SERVER_ROOT, "bin", "wave-merge.mjs"))} ${args.map(H.shq).join(" ")} > ${H.shq(path.join(dir, "wave-merge.out"))} 2> ${H.shq(path.join(dir, "wave-merge.err"))}`;
       // seq: the changes (stamp) this manifest was built with; one made later is not covered by this merge
-      wave.merge_assigned = { manifest_file: manifestFile, out_dir: dir, result_path: path.join(dir, "result.json"), lanes: lanes.map((l) => l.id), deferred_merge_checks: deferred, seq: s.seq ?? 0, assigned_at: H.nowIso() };
+      wave.merge_assigned = { attempt_id: crypto.randomUUID(), manifest_file: manifestFile, out_dir: dir, result_path: path.join(dir, "result.json"), lanes: lanes.map((l) => l.id), deferred_merge_checks: deferred, seq: s.seq ?? 0, assigned_at: H.nowIso() };
       try {
         fs.rmSync(wave.merge_assigned.result_path);
       } catch {}
@@ -3974,9 +4107,31 @@ export function registerImplTools(tools, H) {
     },
   };
 
+  tools.retry_wave_verification = {
+    description: "Retry all required checks on the same integration revision, preserving every attempt and consuming a verification budget (two retries per wave), without an implementation wave or fabricated repair task.",
+    schema: { type: "object", required: ["run_id"], properties: { run_id: { type: "string" } } },
+    run(params) {
+      const s = loadImpl(params.run_id); H.requireOpen(s); noAbort(s);
+      const wave = needWave(s);
+      if (!wave.merge) throw new ToolError("record the current merge first");
+      if ((wave.verification_attempts?.length ?? 0) >= 2) throw new ToolError("verification retry budget exhausted");
+      if (s.gate_run_id && wave.gate_cycle) {
+        const gate = H.loadRun(s.gate_run_id);
+        if (Object.values(gate.lanes).some((l) => l.status === "assigned" || l.aux_tasks?.length)) throw new ToolError("gate reviews are in flight; finish recording them before verification retry");
+        if (gate.cycle_cap < s.wave_cap * 3) { gate.cycle_cap = s.wave_cap * 3; H.saveRun(gate); }
+      }
+      (wave.verification_attempts ??= []).push({ merge: wave.merge, assignment: wave.merge_assigned, gate: wave.gate ?? null, gate_cycle: wave.gate_cycle ?? null, gate_scope: wave.gate_scope ?? null, at: H.nowIso() });
+      wave.retry_gate_cycle_floor = Math.max(wave.retry_gate_cycle_floor ?? 0, wave.gate_cycle ?? 0);
+      delete wave.merge; delete wave.merge_assigned; delete wave.gate; delete wave.gate_cycle; delete wave.gate_scope; delete wave.gate_snapshot;
+      wave.verification_retry = false;
+      H.pushEvent(s, `wave ${wave.n} verification retry ${wave.verification_attempts.length}`); H.saveRun(s);
+      return tools.assign_wave_merge.run({ run_id: s.run_id });
+    },
+  };
+
   tools.record_wave_merge = {
     description:
-      "Record the wave merge from wave-merge's result.json. Each conflict becomes a merge-conflict task (conflict_branch, deduped by branch; none when a done repair for that branch exists that did not land in this merge); each failing Verification/merge/local check becomes a verification task (deduped by command), except an AC check whose delivering task's branch did not land in this merge: that one joins deferred_merge_checks ({ac, cmd, waiting_on}) and is not counted as failing. A Verification command that also failed on the run's base (baselined at the first merge, which then warns) is judged by failure-signature delta: no new failure line -> pre-existing (no task; the report shows the wave's checks as pass*); new lines -> the task lists only those (new_sigs on the check row). A lane whose content landed through a conflict lane becomes 'superseded'. Compares git ls-remote of every remote against the run's snapshot: any change sets abort_reason and the skill must close_impl_run outcome=aborted.",
+      "Record the wave merge from wave-merge's result.json. Each conflict becomes a merge-conflict task (conflict_branch, deduped by branch; none when a done repair for that branch exists that did not land in this merge); each failing Verification/merge/local check becomes a verification task (deduped by command), except an AC check whose delivering task's branch did not land in this merge: that one joins deferred_merge_checks ({ac, cmd, waiting_on}) and is not counted as failing. A Verification command that also failed on the run's base (baselined at the first merge, which then warns) is judged by failure-signature delta: no new failure line -> pre-existing (no task; the report shows the wave's checks as pass*); new lines -> the task lists only those (new_sigs on the check row). A lane whose content landed through a conflict lane becomes 'superseded'. Records remote observations and attributable, recoverable publication holds; unresolved holds require resolve_remote_hold before continuing.",
     schema: { type: "object", required: ["run_id"], properties: { run_id: { type: "string" } } },
     run(params) {
       const s = loadImpl(params.run_id);
@@ -4038,7 +4193,7 @@ export function registerImplTools(tools, H) {
       const mergeWarnings = [];
       if (Array.isArray(r.baseline) && !s.verification_baseline) {
         // a workspace run's baseline ran on every repo's base at once: the composite, and each repo's own sha
-        s.verification_baseline = { sha: multi(s) ? headsSnapshot(bases) : r.base_sha, ...(multi(s) ? { repos: bases } : {}), checks: r.baseline.map((b) => ({ cmd: b.cmd, exit: b.exit, sigs: b.sigs ?? [], ...(b.log ? { log: b.log } : {}) })) };
+        s.verification_baseline = { sha: multi(s) ? headsSnapshot(bases) : r.base_sha, ...(multi(s) ? { repos: bases } : {}), checks: r.baseline.map((b) => ({ ...b, sigs: b.sigs ?? [] })) };
         // the Verification commands first run here (create_impl_run runs nothing), so this is where a red base shows
         for (const b of s.verification_baseline.checks.filter((x) => x.exit !== 0)) {
           const w = `Verification \`${b.cmd}\` fails on the run's base (exit ${b.exit}): judged by delta from ${b.sigs.length} baseline failure line(s); only new failure lines make a fix task`;
@@ -4055,8 +4210,10 @@ export function registerImplTools(tools, H) {
       const delta = (c) => {
         const b = s.verification_baseline?.checks.find((x) => x.cmd === c.cmd);
         if (!b || b.exit === 0 || c.timed_out || !Array.isArray(c.sigs) || !c.sigs.length) return null;
-        const known = new Set(baselineSigs(s, b));
-        return { new_sigs: c.sigs.filter((x) => !known.has(x)), baseline_count: known.size };
+        if (s.review_contract_version === 0 && !b.failure_evidence && !c.failure_evidence) { const known = baselineSigs(s, b); return { new_sigs: c.sigs.filter((x) => !known.includes(x)), baseline_count: known.length }; }
+        if (b.environment?.dependencies?.traversal_complete === false || c.environment?.dependencies?.traversal_complete === false || !b.setup_succeeded || !b.failure_evidence?.complete || !c.failure_evidence?.complete || b.failure_evidence.infrastructure_failure || c.failure_evidence.infrastructure_failure || b.environment?.fingerprint !== c.environment?.fingerprint) return null;
+        const known = baselineSigs(s, b);
+        return { new_sigs: signatureDelta ? signatureDelta(known, c.sigs) : c.sigs, baseline_count: known.length };
       };
       const deltas = new Map();
       const checkRows = [
@@ -4113,7 +4270,9 @@ export function registerImplTools(tools, H) {
       });
       const byCmd = new Map();
       for (const c of failing) byCmd.set(c.cmd, [...(byCmd.get(c.cmd) ?? []), c]);
+      wave.verification_retry = s.review_contract_version !== 0 && r.check_contract_version === 1 && failing.length > 0 && !conflicts.length && !(r.errors ?? []).length && (wave.verification_attempts?.length ?? 0) < 2;
       for (const [cmd, rows] of byCmd) {
+        if (wave.verification_retry) continue;
         if (s.tasks.some((t) => t.source === "verification" && OPEN_TASK.has(t.status) && t.local_checks[0]?.cmd === cmd)) continue;
         const acs = [...new Set(rows.map((x) => x.ac).filter(Boolean))];
         const d = deltas.get(cmd);
@@ -4139,28 +4298,10 @@ export function registerImplTools(tools, H) {
         note(t, wave.n, `check failed on the merged head in wave ${wave.n}`);
         newTasks.push(t.id);
       }
-      // P9 detect layer: a push that slipped past the prevent/deny layers changes some remote's refs (of any repo
-      // the run changes)
-      const changed = [];
-      for (const id of repoIds(s)) {
-        const snap = repoOf(s, id).remote_refs ?? {};
-        const now = remoteRefs(repoPath(s, id));
-        for (const key of Object.keys({ ...snap, ...now })) {
-          const was = snap[key];
-          const is = now[key];
-          const label = `${repoTag(s, id)}${key}`;
-          if (was === undefined || is === undefined) changed.push(`${label}: ${was === undefined ? "new remote" : "remote gone"}`);
-          else if (was !== null && is !== null && was !== is) {
-            const a = new Set(was.split("\n"));
-            const b = new Set(is.split("\n"));
-            const diff = [...[...b].filter((x) => !a.has(x)).map((x) => `+ ${x}`), ...[...a].filter((x) => !b.has(x)).map((x) => `- ${x}`)].slice(0, 6);
-            changed.push(`${label}:\n${diff.join("\n")}`);
-          }
-        }
-      }
-      if (changed.length) s.abort_reason = `remote refs changed during the run (possible push): ${changed.join(" | ")}`;
+      observeRemoteRefs(s);
       const allPassed = failing.length === 0;
       wave.merge = {
+        check_contract_version: r.check_contract_version ?? 0,
         result_path: wave.merge_assigned.result_path,
         base_sha: multi(s) ? headsSnapshot(bases) : r.base_sha,
         head_sha: multi(s) ? headsSnapshot(heads) : r.head_sha,
@@ -4170,6 +4311,7 @@ export function registerImplTools(tools, H) {
         conflicts,
         errors: r.errors ?? [],
         verification: (r.verification ?? []).map((c) => ({
+          ...c,
           cmd: c.cmd,
           exit: c.exit,
           ...(preexisting.some((p) => p.cmd === c.cmd) ? { preexisting: true } : {}),
@@ -4179,8 +4321,8 @@ export function registerImplTools(tools, H) {
           ...(c.attribution ? { attribution: { changed: c.attribution.changed, introduced_by: c.attribution.introduced_by, method: c.attribution.method, ...(c.attribution.reason ? { reason: c.attribution.reason } : {}) } } : {}),
         })),
         preexisting,
-        merge_checks: (r.merge_checks ?? []).map((c) => ({ ac: c.ac, cmd: c.cmd, exit: c.exit })),
-        local_checks: (r.local_checks ?? []).map((c) => ({ task_id: c.task_id, ac: c.ac, cmd: c.cmd, exit: c.exit, ...(c.delta_ok ? { delta_ok: true } : {}) })),
+        merge_checks: (r.merge_checks ?? []).map((c) => ({ ...c, ac: c.ac, cmd: c.cmd, exit: c.exit })),
+        local_checks: (r.local_checks ?? []).map((c) => ({ ...c, task_id: c.task_id, ac: c.ac, cmd: c.cmd, exit: c.exit, ...(c.delta_ok ? { delta_ok: true } : {}) })),
         all_checks_passed: allPassed,
         deferred_merge_checks: [...(wave.merge_assigned.deferred_merge_checks ?? []), ...lateDeferred],
         seq: wave.merge_assigned.seq ?? 0, // the changes this merge ran with (unverified())
@@ -4189,7 +4331,7 @@ export function registerImplTools(tools, H) {
       };
       if (multi(s)) s.integration_heads = heads;
       else s.integration_head = r.head_sha;
-      H.pushEvent(s, `wave ${wave.n} merge recorded: ${wave.merge.merged.length} merged, ${conflicts.length} conflicts, ${failing.length} failing checks${s.abort_reason ? "; ABORT: remote refs changed" : ""}`);
+      H.pushEvent(s, `wave ${wave.n} merge recorded: ${wave.merge.merged.length} merged, ${conflicts.length} conflicts, ${failing.length} failing checks${openRemoteHolds(s).length ? "; remote evidence held" : ""}`);
       H.saveRun(s);
       syncWorkspace(s);
       return {
@@ -4205,9 +4347,12 @@ export function registerImplTools(tools, H) {
         deferred_merge_checks: wave.merge.deferred_merge_checks,
         new_tasks: newTasks,
         ...(mergeWarnings.length ? { warnings: mergeWarnings } : {}),
+        remote_holds: openRemoteHolds(s),
         abort: Boolean(s.abort_reason),
+        capture: s.capture_status ?? null,
+        remote_incidents: s.remote_incidents ?? [],
         abort_reason: s.abort_reason ?? null,
-        note: s.abort_reason ? "call close_impl_run outcome=aborted now" : "open_wave_gate next",
+        note: openRemoteHolds(s).length ? "resolve_remote_hold, then continue this build" : wave.verification_retry ? "retry_wave_verification next" : "open_wave_gate next",
       };
     },
   };
@@ -4230,12 +4375,13 @@ export function registerImplTools(tools, H) {
 
   // The {{DIFF_CMD}} of a gate lane: this wave's diff, run from the merge worktree (a workspace run: one git diff per
   // repo, from the merged workspace, each in that repo's directory)
+  const gateReviewBase = (s, wave, id = null) => s.review_policy === "reduced" && wave.gate_scope?.scope === "full" ? repoOf(s, id).base_sha : waveBase(s, wave, id);
   const gateDiffCmd = (s, wave) =>
     multi(s)
       ? repoIds(s)
-          .map((id) => `git -C ${H.shq(repoOf(s, id).rel || ".")} diff ${waveBase(s, wave, id)}..${mergedHead(s, wave, id)}`)
+          .map((id) => `git -C ${H.shq(repoOf(s, id).rel || ".")} diff ${gateReviewBase(s, wave, id)}..${mergedHead(s, wave, id)}`)
           .join("; ")
-      : `git diff ${wave.base_sha}..${wave.merge?.head_sha}`;
+      : `git diff ${gateReviewBase(s, wave)}..${wave.merge?.head_sha}`;
   // Did this wave's merge change anything? Its diff against the head the wave was routed from is empty when the
   // head did not move (a wave without lanes, a retry that failed again) or when what merged changed no file.
   // A workspace run asks every repo: the wave landed nothing only if no repo's head moved.
@@ -4253,6 +4399,14 @@ export function registerImplTools(tools, H) {
   // has no carried finding never gets here: open_wave_gate records scope "none" (no review) for it.
   function gateScope(s, wave) {
     const full = (why) => ({ scope: "full", why, sat_out: [] });
+    if (s.review_policy === "reduced") {
+      const final = !openTasks(s).length;
+      if (final || wave.n % (s.review_boundary_interval ?? 2) === 0) return full(final ? "reduced policy final completion boundary" : "reduced policy predefined integration boundary");
+      const gateLanes = s.gate_lanes ?? GATE_LANES;
+      const keep = gateLanes.find((g) => g.role === "verify");
+      if (!keep || wave.merge.conflicts.length) return full("reduced policy escalation");
+      return { scope: "light", why: "reduced policy focused review between boundaries", sat_out: gateLanes.filter((g) => g.lane !== keep.lane).map((g) => g.lane) };
+    }
     if (!s.light_gate_max_lines) return full("light gate disabled (light_gate_max_lines 0)");
     const gateLanes = s.gate_lanes ?? GATE_LANES;
     const keep = gateLanes.find((g) => g.role === "verify");
@@ -4344,7 +4498,7 @@ export function registerImplTools(tools, H) {
           snapshot,
           merge_worktree: mergeRoot(s),
           diff_cmd: gateDiffCmd(s, wave), // the text for {{DIFF_CMD}}
-          ...(multi(s) ? { repos: Object.fromEntries(repoIds(s).map((id) => [id, { dir: repoOf(s, id).rel, base: waveBase(s, wave, id), head: mergedHead(s, wave, id) }])), held_back: [...heldBranches(s)] } : {}),
+          ...(multi(s) ? { repos: Object.fromEntries(repoIds(s).map((id) => [id, { dir: repoOf(s, id).rel, base: gateReviewBase(s, wave, id), head: mergedHead(s, wave, id) }])), held_back: [...heldBranches(s)] } : {}),
           gate_scope: wave.gate_scope ?? { scope: "full" },
           gate_lanes: lanes,
           carried_findings: carried,
@@ -4371,7 +4525,7 @@ export function registerImplTools(tools, H) {
       });
       if (wave.gate_scope?.scope === "none") return noReview({ idempotent: true });
       if (wave.gate_cycle && s.gate_run_id) return view(H.loadRun(s.gate_run_id), { note: "gate cycle already open for this wave", idempotent: true });
-      if (nothingLanded(s, wave)) {
+      if (nothingLanded(s, wave) && !(s.review_policy === "reduced" && !openTasks(s).length)) {
         const gs0 = s.gate_run_id ? H.loadRun(s.gate_run_id) : null;
         const waiting = gs0 ? carriedFindings(s, gs0, gs0.snapshots?.[String(gs0.cycle)] ?? head) : [];
         if (!waiting.length) {
@@ -4382,7 +4536,7 @@ export function registerImplTools(tools, H) {
         }
       }
 
-      const expected = s.waves.filter((w) => w.gate_cycle).length + 1;
+      const expected = Math.max(0, wave.retry_gate_cycle_floor ?? 0, ...s.waves.map((w) => w.gate_cycle ?? 0)) + 1;
       let how = "advanced";
       if (!s.gate_run_id) {
         let adopted = null;
@@ -4404,13 +4558,15 @@ export function registerImplTools(tools, H) {
             gate_rule: "consensus",
             lanes: s.gate_lanes ?? GATE_LANES,
             base_dir: gateBase,
-            cycle_cap: s.wave_cap,
+            cycle_cap: s.review_contract_version === 0 ? s.wave_cap : s.wave_cap * 3,
             snapshot: head,
             skeleton_stage: "gate",
             require_skeleton: true,
             // one cycle per wave over a different diff each time: the convergence and confirmation-cycle rules do not apply
             convergence_check: false,
+            review_contract_version: s.review_contract_version ?? 0,
             gate_for: s.run_id,
+            ...(s.experiment ? { experiment_manifest: path.join(s.experiment.root, "manifest.json") } : {}),
           });
           s.gate_run_id = res.run_id;
           how = "created";
@@ -4731,6 +4887,9 @@ export function registerImplTools(tools, H) {
     const w = curWave(s);
     const out = [];
     if (s.status !== "open") return [];
+    if (s.capture_status?.status === "degraded") out.push(`retry_experiment_capture ${JSON.stringify({ run_id: s.run_id })}`);
+    if (openRemoteHolds(s).length) return openRemoteHolds(s).map((h) => `resolve_remote_hold ${JSON.stringify({ run_id: s.run_id, incident_id: h.id, resolution: "external_movement", evidence: "<attribution evidence>" })}`);
+    if (w?.verification_retry) return [`retry_wave_verification ${JSON.stringify({ run_id: s.run_id })} (same revision, independent verification budget)`];
     if (s.abort_reason) return [`close_impl_run outcome=aborted (${s.abort_reason})`];
     const verifyHint = (ew) => `${mergeOnlyCall(s)} opens a verification wave: no task is open and ${ew.verify}, so its merge runs Verification, the merge checks and the acceptance checks of done and resolved tasks, and its gate is recorded like any wave's`;
     // no open task can start although some are open: only a dependency nothing will ever deliver does that
@@ -4778,6 +4937,8 @@ export function registerImplTools(tools, H) {
       }
     }
     if (out.length) return out;
+    if (w.merge?.check_contract_version === 1 && w.gate && completeBlockers(s).some((r) => /receipt is stale|environment changed/.test(r)) && (w.verification_attempts?.length ?? 0) < 2) return [`retry_wave_verification ${JSON.stringify({ run_id: s.run_id })}`];
+    if (w.merge?.check_contract_version === 1 && w.gate && completeBlockers(s).some((r) => /receipt is stale|environment changed/.test(r)) && (w.verification_attempts?.length ?? 0) >= 2) return [`close_impl_run ${JSON.stringify({ run_id: s.run_id, outcome: "aborted", reason: "verification retry budget exhausted after receipt invalidation" })}`];
     if (!w.merge_assigned) return [w.route?.merge_only ? "assign_wave_merge (merge-only wave: no lanes to run)" : "assign_wave_merge"];
     if (!w.merge) {
       // a wave-merge run that failed as a whole left a result record_wave_merge refuses: assigning again is the way on

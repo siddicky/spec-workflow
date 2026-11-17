@@ -57,6 +57,8 @@ Any suite also runs on its own, for example `zsh plugins/spec-workflow/review-tr
 
 | Suite | Covers |
 |---|---|
+| `test-reliability.sh` | fault injection, structured reconciliation/scope, runner receipts, historical remote/baseline recovery, verification retries and reduced-policy boundaries |
+| `test-experiment.sh` | opt-in enrollment, immutable evidence, episode linkage, timing, gate inheritance and post-close evaluation |
 | `test-impl.sh` | build tools against hand-written runner results |
 | `test-runners.sh` | the real `lane-iter` and `wave-merge` against real git repos, with a fake executor |
 | `test-red.sh` | the red-first phase (`ONLY=<text>` runs matching sections) |

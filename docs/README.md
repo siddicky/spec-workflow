@@ -5,6 +5,8 @@
 - [Spec and plan format](plan-format.md): every section of a spec and a plan, and what each stage does with it.
 - [Multi-repo builds](multi-repo.md): workspaces, multi-repo plans, per-repo branches, cross-repo failure tracing.
 - [Red-first tests](red-first.md): the experimental tests-first phase, the evidence so far, and the validation kit.
+- [Reliability contracts](reliability.md): structured review reconciliation, check receipts, baselines and recovery.
+- [Experiments](experiments.md): capture, matched assignment, blinded evaluation and opt-in policies.
 - [Development](development.md): repository layout, running the tests, conventions.
 
 Elsewhere in the repository:

@@ -13,6 +13,14 @@ A spec-first pipeline for Claude Code. Each stage writes a file you approve befo
 
 `/spec-ralplan` and `/spec-ralph` make paid lane calls, and `/spec-ralph` gives its executors a full shell. They run only when you call them or approve them in `/spec-flow`. There is no `disable-model-invocation` flag, because spec-flow has to be able to invoke them after your go-ahead.
 
+## 0.9.0 — reliability and experiment readiness (tracker 1.13.0)
+
+New review results reconcile every finding before the gate opens, with explicit scope and original-claim attestation. Lane and merge checks share execution receipts; empty test selections and infrastructure failures do not verify acceptance. Baselines retain setup/environment provenance and failure multiplicity, and verification gets two retries without spending implementation waves. Remote-ref movement creates recoverable publication holds; legacy remote-only aborts can resume with evidence. Capture failures preserve successful tracker mutations and pending snapshots for idempotent repair. Reduced review is opt-in, with broad cumulative review at fixed boundaries and completion; matched assignment, blinded packets and independent scoring/analysis tooling support a feasibility study. See [reliability contracts](../../docs/reliability.md) and [experiments](../../docs/experiments.md).
+
+## 0.8.0 — experiment capture (tracker 1.12.0)
+
+`/spec-flow`, `/spec-ralplan` and `/spec-ralph` accept `--experiment <manifest.json>`. A frozen study/task/arm/episode manifest links reviews, builds, retries and automatic gates. Opted-in runs preserve revision histories and content-addressed evidence under the persistent tracker state directory, independent of tracker-path reuse and worktree cleanup. `record_experiment_observation` records checkpoints, interventions, deviations, external evaluations, delivery and escaped defects, including after closure. `bin/experiment.mjs` initializes manifests and exports a versioned JSON dataset. Review assignments now retain timestamps; runners record execution timing. Missing usage stays null. This changes capture, not workflow policy. See [Experiment capture](../../docs/experiments.md).
+
 ## How lanes are held to test quality
 
 Passing checks prove only as much as the checks do. Four layers keep the checks honest:

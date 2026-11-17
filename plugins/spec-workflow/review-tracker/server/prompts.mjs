@@ -39,7 +39,14 @@ const REALISM = [
   "- An EDGE finding is MINOR or NOTE and ships as a known issue. Give it three short parts: the trigger, the signal that would show it in production (a log line, an error, what a user would report), and the fix to apply if it happens.",
 ];
 
+const STRUCTURED_REVIEW = [
+  '- Emit one line before any final verdict: `SPEC_FLOW_REVIEW {"schema_version":1,"reviewed_revision":"<assigned snapshot or concrete revision>","findings":[...]}`.',
+  '- Each finding has a unique local_id, severity, description, evidence. CRITICAL/MAJOR also require scope_kind (requirement|stakes|new_scope), scope_ref, trigger and consequence. New scope is a proposal requiring an explicit decision.',
+  '- Include every supported finding in that array; an empty array is valid. FIX-FIRST N must equal its CRITICAL/MAJOR count.',
+  '- Fix attestation answers the original claim. New concerns get separate finding IDs and scope decisions; an override retains unresolved risk.',
+];
 const CONTRACT_VOTING = [
+  ...STRUCTURED_REVIEW,
   "## Output contract",
   "- Findings ranked CRITICAL / MAJOR / MINOR / NOTE. Each has a ref (`plan:line` or `file:line`), the problem, and a one-line fix.",
   "- Every CRITICAL or MAJOR states its triggering condition: the input, state or sequence that makes it fail.",
@@ -49,8 +56,9 @@ const CONTRACT_VOTING = [
   "- The last line is exactly `VERDICT: SHIP` or `VERDICT: FIX-FIRST (N must-fix)`, nothing after it. N counts CRITICAL and MAJOR only: known issues do not hold a ship.",
 ];
 const CONTRACT_ATTACK = [
+  ...STRUCTURED_REVIEW,
   "## Output contract",
-  "- Exactly the top 5 attacks, ranked by damage × likelihood in production. Attacks on the routine path come first.",
+  "- Up to 5 supported attacks, ranked by damage × likelihood in production. Attacks on the routine path come first.",
   "- Each attack carries `Realism: EXPECTED` (it happens in the workflow and at the scale the spec states) or `Realism: EDGE` (it needs a coincidence the spec does not describe as routine: a crash window, a lost response, a volume past the stated scale, a timing window, an outside outage). An EDGE attack also names the signal that would show it in production. Write `Stakes: <which>` when the damage is one the spec or plan lists as never acceptable (when it lists none: money moved wrongly, data lost or corrupted, a security or privacy exposure, anything that cannot be undone).",
   "- Each attack names the cheapest experiment that would settle it (a command to run, a file to read, an input to try).",
   "- No verdict line.",
@@ -61,7 +69,7 @@ const CHECK_STRENGTH_TABLE = [
   "",
   "| AC | check | behaviour the check pins | a plausible WRONG implementation that would still pass it | strong / weak |",
   "",
-  "A check is weak when it passes on today's code, runs a whole suite with no selector, only checks that a file exists, greps for text a comment could satisfy, or compares against a value copied from the implementation. A weak check that is the only evidence for an AC is a finding rated by the behaviour it leaves unpinned: MAJOR when that behaviour is on the routine path (Realism: EXPECTED), a known issue (MINOR, Realism: EDGE) when only an edge case is unpinned.",
+  "A check proving NEW behaviour is weak when it passes without that behaviour. A regression check protecting existing behaviour may pass on the base. A check is also weak when it runs a whole suite with no selector, only checks that a file exists, greps for text a comment could satisfy, or compares against a value copied from the implementation. A weak check that is the only evidence for an AC is a finding rated by the behaviour it leaves unpinned: MAJOR when that behaviour is on the routine path (Realism: EXPECTED), a known issue (MINOR, Realism: EDGE) when only an edge case is unpinned.",
 ];
 
 const TEST_INTEGRITY = [

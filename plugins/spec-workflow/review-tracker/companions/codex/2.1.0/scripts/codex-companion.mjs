@@ -454,6 +454,11 @@ function runCodex({ prompt, model, effort, readOnly, fullAccess, configs, resume
 }
 
 async function finish(result, timeoutSec) {
+  // Keep each completed turn's usage; subscription billing may still be unavailable.
+  const usage = result.stdout.split(/\r?\n/).flatMap((line) => {
+    try { const e = JSON.parse(line); return e.type === "turn.completed" && e.usage ? [e.usage] : []; } catch { return []; }
+  });
+  if (usage.length) process.stderr.write("SPEC_FLOW_TELEMETRY " + JSON.stringify({ provider: "codex", usage, reported_cost_usd: null }) + "\n");
   if (result.timedOut) {
     process.stderr.write(
       `codex-companion: codex run timed out after ${timeoutSec}s — partial output follows\n${result.sawAgentMessage ? result.finalMessage : result.stdout}\n`

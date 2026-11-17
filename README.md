@@ -57,3 +57,7 @@ Release notes for each version are in [`plugins/spec-workflow/README.md`](plugin
 - `/spec-ralplan` and `/spec-ralph` make paid model calls. They run only when you call them, or approve them in `/spec-flow`.
 - `/spec-ralph` gives its executor lanes a full shell inside their worktrees. Pushes are blocked by a git hook and by the executor's tool rules; nothing else outside the worktree is technically fenced off.
 - Review and gate lanes run read-only. On macOS, grok and muse run under an OS sandbox; elsewhere their read-only mode rests on each CLI's own switches.
+
+## Experiment capture
+
+Use `/spec-flow <target> --experiment <manifest.json>` to preserve comparable run histories and evidence across reviews, builds and retries. Capture does not change the workflow. See [Experiment setup and data contract](docs/experiments.md).

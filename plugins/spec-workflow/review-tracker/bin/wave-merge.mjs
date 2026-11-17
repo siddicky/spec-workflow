@@ -27,7 +27,7 @@ import {
   AS_SPEC_RALPH, InfraError, assertWorktree, branchExists, checkList, git, headSha, mergeInProgress, readJson,
   required, runCheck, runMain, seconds,
 } from "./lane-iter.mjs";
-import { applyDelta, failureSignatures } from "./check-delta.mjs";
+import { checkResult, checkPassed, environmentReceipt, failureEvidence, signatureDelta, applyDelta, failureSignatures } from "./check-delta.mjs";
 
 const FLAGS = ["repo", "worktree", "branch", "manifest", "out-dir", "path-env", "check-timeout-sec", "workspace-root", "attribute"];
 const SR_REPO_RE = /^SR_REPO=([A-Za-z0-9][A-Za-z0-9._-]*)\s+/;
@@ -40,6 +40,7 @@ function readManifest(file) {
   if (!m || !Array.isArray(m.lanes) || !m.lanes.every((l) => l && typeof l.id === "string" && typeof l.branch === "string" && l.branch))
     throw new InfraError(`manifest ${file}: want "lanes": [{"id","task_id","branch"}]`);
   const checks = m.checks ?? {};
+  if (m.setup !== undefined && (!Array.isArray(m.setup) || !m.setup.every((c) => c && typeof c.cmd === "string" && c.cmd))) throw new InfraError("manifest setup must be [{cmd}]");
   if (m.repos !== undefined) {
     if (!Array.isArray(m.repos) || !m.repos.length || !m.repos.every((r) => r && typeof r.alias === "string" && r.alias && [r.repo, r.worktree, r.branch].every((x) => typeof x === "string" && x) && Array.isArray(r.lanes)))
       throw new InfraError(`manifest ${file}: want "repos": [{"alias","repo","worktree","branch","lanes":[...]}]`);
@@ -56,7 +57,13 @@ function readManifest(file) {
     merge: checkList(checks.merge, `manifest ${file} checks.merge`),
     local: checkList(checks.local, `manifest ${file} checks.local`),
     baseline: m.baseline === true,
+    setup: m.setup ?? [],
   };
+}
+
+function environmentFor(manifest, cwd, pathEnv, alias = null) {
+  const setup = manifest.setup.filter((entry) => !alias || entry.cmd.match(SR_REPO_RE)?.[1] === alias).map((entry) => entry.cmd.replace(SR_REPO_RE, ""));
+  return environmentReceipt(cwd, pathEnv, setup);
 }
 
 // Back to a clean HEAD: a run killed mid-merge (or a lane that just conflicted) leaves MERGE_HEAD and
@@ -111,13 +118,20 @@ async function workspaceMerge(flags, outDir, partial, manifest) {
     return a ? byAlias.get(a).worktree : wsRoot;
   };
   const extraEnv = { SPEC_RALPH_WS: wsRoot };
+  const setupResults = (partial.setup = []);
+  for (const entry of manifest.setup) {
+    const cwd = cwdOf(entry.cmd);
+    const r = await runCheck(entry.cmd, { cwd, pathEnv, extraEnv, timeoutSec: 900, log: path.join(outDir, `setup-${setupResults.length + 1}.log`) });
+    setupResults.push({ ...entry, ...r });
+    if (r.exit !== 0 || r.timed_out) throw new InfraError("environment setup failed; baseline and verification were not run");
+  }
   let baseline = null;
   if (manifest.baseline) {
     baseline = [];
     for (const [k, c] of manifest.verification.entries()) {
       const log = path.join(outDir, `baseline-${k + 1}.log`);
       const r = await runCheck(c.cmd, { cwd: cwdOf(c.cmd), pathEnv, extraEnv, timeoutSec, log });
-      baseline.push({ cmd: c.cmd, exit: r.exit, timed_out: r.timed_out, log, sigs: r.exit === 0 ? [] : failureSignatures(log) });
+      baseline.push({ ...c, ...checkResult(c, r, { revision: bases, cwd: cwdOf(c.cmd), environment: environmentFor(manifest, cwdOf(c.cmd), pathEnv, String(c.cmd).match(SR_REPO_RE)?.[1] ?? null) }), sigs: r.exit === 0 ? [] : failureSignatures(log), failure_evidence: failureEvidence(log), setup_succeeded: true, setup: setupResults });
     }
     for (const r of repos) resetWorktree(r.worktree);
   }
@@ -130,11 +144,11 @@ async function workspaceMerge(flags, outDir, partial, manifest) {
     const results = [];
     for (const [k, c] of list.entries()) {
       if (!ran.has(c.cmd)) ran.set(c.cmd, await runCheck(c.cmd, { cwd: cwdOf(c.cmd), pathEnv, extraEnv, timeoutSec, log: path.join(outDir, `${prefix}-${k + 1}.log`) }));
-      results.push({ ...applyDelta(c, ran.get(c.cmd)), repo: String(c.cmd).match(SR_REPO_RE)?.[1] ?? null });
+      results.push({ ...applyDelta(c, checkResult(c, ran.get(c.cmd), { revision: heads, cwd: cwdOf(c.cmd), environment: environmentFor(manifest, cwdOf(c.cmd), pathEnv, String(c.cmd).match(SR_REPO_RE)?.[1] ?? null) })), repo: String(c.cmd).match(SR_REPO_RE)?.[1] ?? null });
     }
     return results;
   };
-  const verification = (await runAll(manifest.verification, "vcheck")).map((c) => (c.exit === 0 ? c : { ...c, sigs: failureSignatures(c.log) }));
+  const verification = (await runAll(manifest.verification, "vcheck")).map((c) => (c.exit === 0 ? c : { ...c, sigs: failureSignatures(c.log), failure_evidence: failureEvidence(c.log) }));
   const merge_checks = await runAll(manifest.merge, "mcheck");
   const local_checks = await runAll(manifest.local, "lcheck");
   if (flags.attribute !== "0") {
@@ -142,8 +156,9 @@ async function workspaceMerge(flags, outDir, partial, manifest) {
     const partialMerge = outcome.conflicts.length + outcome.errors.length > 0;
     for (const [k, c] of verification.entries()) {
       if (c.exit === 0 || c.timed_out || !changed.length) continue;
-      const known = new Set(baseline?.find((b) => b.cmd === c.cmd)?.sigs ?? manifest.attributionBaseline[c.cmd] ?? []);
-      const fresh = (c.sigs ?? []).filter((x) => !known.has(x));
+      const baselineRow = baseline?.find((b) => b.cmd === c.cmd) ?? manifest.attributionBaseline[c.cmd];
+      const known = Array.isArray(baselineRow) ? baselineRow : baselineRow?.failure_evidence?.complete && baselineRow.environment?.fingerprint === c.environment?.fingerprint ? baselineRow.sigs : [];
+      const fresh = signatureDelta(known ?? [], c.sigs ?? []);
       // every failure line was already there on the run's base: nobody's change
       if ((c.sigs ?? []).length && !fresh.length) continue;
       const attribution = { changed, introduced_by: [], method: "inconclusive" };
@@ -164,7 +179,9 @@ async function workspaceMerge(flags, outDir, partial, manifest) {
           }
           const left = row.exit === 0 ? [] : failureSignatures(log);
           // gone without this repo's change: it passes, or none of the new failure lines is left
-          const gone = !row.timed_out && (row.exit === 0 || (fresh.length > 0 && !fresh.some((x) => left.includes(x))));
+          const remainingFresh = signatureDelta(known ?? [], left);
+          const evidence = failureEvidence(log);
+          const gone = !row.timed_out && (row.exit === 0 || (evidence.complete && !evidence.infrastructure_failure && fresh.length > 0 && !fresh.some((x) => remainingFresh.includes(x))));
           attribution.reruns.push({ without: alias, exit: row.exit, timed_out: row.timed_out, log, gone });
           if (gone) attribution.introduced_by.push(alias);
         }
@@ -179,12 +196,13 @@ async function workspaceMerge(flags, outDir, partial, manifest) {
     base_sha: null,
     head_sha: null,
     repos: Object.fromEntries(repos.map((r) => [r.alias, { base_sha: bases[r.alias], head_sha: heads[r.alias] }])),
+    check_contract_version: 1,
     ...(baseline && { baseline }),
     ...outcome,
     verification,
     merge_checks,
     local_checks,
-    all_checks_passed: [...verification, ...merge_checks, ...local_checks].every((c) => c.exit === 0 || c.delta_ok === true),
+    all_checks_passed: [...verification, ...merge_checks, ...local_checks].every(checkPassed),
   };
 }
 
@@ -210,13 +228,20 @@ async function waveMerge(flags, outDir, partial) {
 
   const base_sha = (partial.base_sha = headSha(wt));
   // Verification baseline (first wave only): the repo-wide checks on the code before any lane lands.
+  const setupResults = (partial.setup = []);
+  for (const entry of manifest.setup) {
+    const cwd = wt;
+    const r = await runCheck(entry.cmd, { cwd, pathEnv, timeoutSec: 900, log: path.join(outDir, `setup-${setupResults.length + 1}.log`) });
+    setupResults.push({ ...entry, ...r });
+    if (r.exit !== 0 || r.timed_out) throw new InfraError("environment setup failed; baseline and verification were not run");
+  }
   let baseline = null;
   if (manifest.baseline) {
     baseline = [];
     for (const [k, c] of manifest.verification.entries()) {
       const log = path.join(outDir, `baseline-${k + 1}.log`);
       const r = await runCheck(c.cmd, { cwd: wt, pathEnv, timeoutSec, log });
-      baseline.push({ cmd: c.cmd, exit: r.exit, timed_out: r.timed_out, log, sigs: r.exit === 0 ? [] : failureSignatures(log) });
+      baseline.push({ ...c, ...checkResult(c, r, { revision: base_sha, cwd: wt, environment: environmentFor(manifest, wt, pathEnv) }), sigs: r.exit === 0 ? [] : failureSignatures(log), failure_evidence: failureEvidence(log), setup_succeeded: true, setup: setupResults });
     }
     resetWorktree(wt);
   }
@@ -230,23 +255,24 @@ async function waveMerge(flags, outDir, partial) {
     for (const [k, c] of list.entries()) {
       if (!ran.has(c.cmd))
         ran.set(c.cmd, await runCheck(c.cmd, { cwd: wt, pathEnv, timeoutSec, log: path.join(outDir, `${prefix}-${k + 1}.log`) }));
-      results.push(applyDelta(c, ran.get(c.cmd)));
+      results.push(applyDelta(c, checkResult(c, ran.get(c.cmd), { revision: head_sha, cwd: wt, environment: environmentFor(manifest, wt, pathEnv) })));
     }
     return results;
   };
-  const verification = (await runAll(manifest.verification, "vcheck")).map((c) => (c.exit === 0 ? c : { ...c, sigs: failureSignatures(c.log) }));
+  const verification = (await runAll(manifest.verification, "vcheck")).map((c) => (c.exit === 0 ? c : { ...c, sigs: failureSignatures(c.log), failure_evidence: failureEvidence(c.log) }));
   const merge_checks = await runAll(manifest.merge, "mcheck");
   const local_checks = await runAll(manifest.local, "lcheck");
   return {
     wave: manifest.wave,
     base_sha,
     head_sha,
+    check_contract_version: 1,
     ...(baseline && { baseline }),
     ...outcome,
     verification,
     merge_checks,
     local_checks,
-    all_checks_passed: [...verification, ...merge_checks, ...local_checks].every((c) => c.exit === 0 || c.delta_ok === true),
+    all_checks_passed: [...verification, ...merge_checks, ...local_checks].every(checkPassed),
   };
 }
 

@@ -57,7 +57,7 @@ Each lane gets its own port block for dev servers (`$SPEC_RALPH_PORT`), reserved
 Passing checks prove only as much as the checks do. Four layers work on that:
 
 1. **Facts measured in plain code.** These cost nothing and a lane cannot argue with them.
-   - Each lane's checks first run on the wave base. A check that already passes there is named to the executor and the attester, and an AC check that passes on the run's original base is recorded as a plan defect.
+   - Each lane's checks first run on the wave base. A check that already passes there is named to the executor and the attester, and a check marked [new] that passes on the original base is recorded as potential plan-defect residue. Existing-behavior regression checks may pass there.
    - Every iteration's diff is scanned for changed test files and for files the checks read.
    - Editing a check's own script, or a file under `## Protected paths`, without the plan step naming it, fails the iteration.
    - Repo-wide Verification commands are baselined before wave 1. A failing command whose failure lines all match the baseline is pre-existing; only new failure lines become a fix task.
@@ -77,6 +77,6 @@ The tracker only hands out the command lines; Claude Code launches them as backg
 
 ## Safety
 
-- Executors cannot push: a `pre-push` hook that always fails is injected into their git config, and Claude executors are also denied push and PR commands. A change to a remote's refs during a build aborts the run.
+- Executors cannot push: a `pre-push` hook that always fails is injected into their git config, and Claude executors are also denied push and PR commands. A change to remote refs creates an attributable, recoverable publication hold; missing verification is also held. Resolve it with evidence and continue the same build.
 - Executors otherwise have a full shell. "Stay inside the worktree" is an instruction, not an enforced boundary.
 - Review, attest and gate lanes run read-only: codex with its own sandbox, Claude in plan mode with edit tools disabled, and grok and muse under an OS sandbox on macOS. On other platforms, grok and muse rely on their CLI's own switches, which were measured letting shell writes through.

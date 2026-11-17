@@ -2,6 +2,9 @@
 // Verification and local checks) and the server (record_wave_merge). One matcher, so a failure is never "pre-existing"
 // in one place and "new" in another.
 import fs from "node:fs";
+import path from "node:path";
+import crypto from "node:crypto";
+import { spawnSync } from "node:child_process";
 
 // Failure signature of a check log (after OMC's feedback baseline): the lines that look like a failure,
 // with colour codes, durations, timestamps, hex ids, tmp paths and line:col numbers masked, deduplicated
@@ -31,14 +34,29 @@ const FAILURE_LINE = /fail|error|assert|exception|traceback|panic|expected|✗|�
 export function failureSignatures(logFile) {
   let text = "";
   try {
+    if (fs.statSync(logFile).size > 8 * 1024 * 1024) return [];
     text = fs.readFileSync(logFile, "utf8");
   } catch {
     return [];
   }
   const norm = (l) => VOLATILE.reduce((acc, [re, sub]) => acc.replace(re, sub), l.replace(ANSI, "")).trim();
   const lines = text.split("\n").map(norm).filter(Boolean);
+  const structured = [];
+  try {
+    const report = JSON.parse(text);
+    for (const suite of report.testResults ?? []) for (const test of suite.assertionResults ?? []) if (test.status === "failed") structured.push(`test:${test.fullName ?? test.title}:${norm((test.failureMessages ?? []).join(" "))}`);
+  } catch {}
+  for (const line of text.split("\n")) {
+    const compiler = line.replace(ANSI, "").match(/^(.*?)\(\d+,\d+\): (?:error|warning) (TS\d+): (.*)$/);
+    if (compiler) structured.push(`compiler:${compiler[1]}:${compiler[2]}:${norm(compiler[3])}`);
+    try {
+      const event = JSON.parse(line);
+      if (event.reason === "compiler-message" && event.message?.level === "error") structured.push(`compiler:${event.message.spans?.find((s) => s.is_primary)?.file_name ?? "unknown"}:${event.message.code?.code ?? "error"}:${norm(event.message.message)}`);
+    } catch {}
+  }
+  if (structured.length) return structured.sort().slice(0, 200);
   const failing = lines.filter((l) => FAILURE_LINE.test(l));
-  return [...new Set(failing.length ? failing : lines.slice(-20))].sort().slice(0, 200);
+  return (failing.length ? failing : lines.slice(-20)).sort().slice(0, 200);
 }
 
 // A check generated from a baselined Verification command carries `delta_of` (that command's index in the plan's
@@ -53,8 +71,9 @@ export function applyDelta(check, row) {
   if (row.exit === 0 || row.timed_out || !row.log) return base;
   const sigs = failureSignatures(row.log);
   if (!sigs.length) return base;
-  const known = new Set(baseline);
-  const new_sigs = sigs.filter((x) => !known.has(x));
+  const evidence = failureEvidence(row.log);
+  if (!evidence.complete || evidence.infrastructure_failure || check.baseline_complete === false || row.environment?.dependencies?.traversal_complete === false || (check.baseline_environment && row.environment?.fingerprint !== check.baseline_environment)) return { ...base, delta_incomplete: true };
+  const new_sigs = signatureDelta(baseline, sigs);
   return { ...base, delta_ok: new_sigs.length === 0, new_sigs };
 }
 
@@ -171,4 +190,113 @@ export function passedWithoutRunning(row, logText) {
     }
   }
   return nonRunReason(text);
+}
+
+
+export function signatureDelta(baseline, current) {
+  const remaining = new Map();
+  for (const sig of baseline) remaining.set(sig, (remaining.get(sig) ?? 0) + 1);
+  return current.filter((sig) => { const n = remaining.get(sig) ?? 0; if (n) { remaining.set(sig, n - 1); return false; } return true; });
+}
+
+export function failureEvidence(log) {
+  let text;
+  try { const stat = fs.statSync(log); if (stat.size > 8 * 1024 * 1024) return { complete: false, truncated: true, sigs: [] }; text = fs.readFileSync(log, "utf8"); }
+  catch { return { complete: false, truncated: false, sigs: [] }; }
+  const lines = text.split("\n").filter((l) => l.trim());
+  const failing = lines.filter((l) => FAILURE_LINE.test(l.replace(ANSI, "")));
+  let structuredFailures = 0;
+  try { const report = JSON.parse(text); structuredFailures = Math.max(report.numFailedTests ?? 0, (report.testResults ?? []).reduce((n, suite) => n + (suite.assertionResults ?? []).filter((t) => t.status === "failed").length, 0)); } catch {}
+  const truncated = structuredFailures > 200 || failing.length > 200 || /(?:output|diagnostics?).*(?:truncated|omitted)|maxBuffer/i.test(text);
+  return { complete: !truncated && failing.length > 0, truncated, infrastructure_failure: infrastructureFailure(text), sigs: failureSignatures(log) };
+}
+
+export function infrastructureFailure(text) {
+  return /cannot connect to (?:the )?docker|docker daemon.*(?:not running|unavailable)|ECONNREFUSED|ENOTFOUND|EAI_AGAIN|network is unreachable|no space left on device|missing script:|command not found|ERR_PNPM_NO_SCRIPT|Could not open input file:/i.test(text);
+}
+
+const toolchainCache = new Map();
+export function environmentReceipt(cwd, pathEnv = process.env.PATH, setupCommands = []) {
+  const fingerprints = {};
+  for (const name of ["package-lock.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock", "Cargo.lock", "go.sum", "uv.lock", "poetry.lock", "requirements.txt", ".tool-versions", ".node-version", "package.json"]) {
+    try { fingerprints[name] = crypto.createHash("sha256").update(fs.readFileSync(path.join(cwd, name))).digest("hex"); } catch {}
+  }
+  // Include tracked dependency manifests in nested projects and the installation receipts beside them.
+  const tracked = spawnSync("git", ["ls-files", "-z"], { cwd, encoding: "utf8", timeout: 5000, maxBuffer: 2 * 1024 * 1024 });
+  const dependencyFiles = (tracked.status === 0 ? tracked.stdout.split("\0") : []).filter((f) => /(?:^|\/)(?:package\.json|package-lock\.json|pnpm-lock\.yaml|yarn\.lock|Cargo\.lock|go\.sum|uv\.lock|poetry\.lock|requirements\.txt)$/.test(f));
+  for (const file of dependencyFiles.slice(0, 512)) {
+    try { fingerprints[file] = crypto.createHash("sha256").update(fs.readFileSync(path.join(cwd, file))).digest("hex"); } catch { fingerprints[file] = null; }
+    if (path.basename(file) === "package.json") {
+      const installed = path.join(path.dirname(file), "node_modules/.package-lock.json");
+      try { fingerprints[installed] = crypto.createHash("sha256").update(fs.readFileSync(path.join(cwd, installed))).digest("hex"); } catch { fingerprints[installed] = null; }
+    }
+  }
+  fingerprints.traversal_complete = tracked.status === 0 && dependencyFiles.length <= 512;
+  const tools = [["node", ["--version"]], ["npm", ["--version"]], ["python3", ["--version"]], ["go", ["version"]], ["rustc", ["--version"]]];
+  const identities = tools.map(([tool]) => {
+    for (const dir of String(pathEnv ?? "").split(path.delimiter)) {
+      try { const file = fs.realpathSync(path.join(dir, tool)); const stat = fs.statSync(file); return [tool, file, stat.size, stat.mtimeMs]; } catch {}
+    }
+    return [tool, null];
+  });
+  const key = JSON.stringify([pathEnv, identities]);
+  let toolchain = toolchainCache.get(key);
+  if (!toolchain) {
+    toolchain = {};
+    for (const [tool, args] of tools) {
+      const r = spawnSync(tool, args, { cwd, env: { ...process.env, PATH: pathEnv }, encoding: "utf8", timeout: 5000 });
+      toolchain[tool] = r.status === 0 ? r.stdout.trim() : null;
+    }
+    toolchainCache.set(key, toolchain);
+  }
+  const value = { toolchain, executables: identities, dependencies: fingerprints, path_env: pathEnv, setup_commands: setupCommands };
+  return { ...value, fingerprint: crypto.createHash("sha256").update(JSON.stringify(value)).digest("hex") };
+}
+
+export function checkResult(check, row, { revision = null, cwd = null, environment = null } = {}) {
+  let text = ""; try { text = fs.readFileSync(row.log, "utf8").replace(ANSI, ""); } catch {}
+  const kind = check.check_kind ?? (/\b(?:pytest|vitest|jest|mocha|playwright|phpunit|rspec|unittest)\b|\b(?:cargo|go|dotnet|bun|npm|pnpm|yarn)\s+(?:run\s+)?test\b|node\s+--test/.test(check.cmd ?? "") || nonRunReason(text) !== null ? "behavioral_test" : "static_assertion");
+  const kindValid = ["behavioral_test", "regression_check", "static_assertion", "manual_evidence"].includes(kind);
+  const testKind = ["behavioral_test", "regression_check"].includes(kind);
+  let selected = null, executed = null, adapter = null;
+  // JSON runner reports are preferable to prose when a command emits them.
+  try {
+    const report = JSON.parse(text);
+    if (Number.isInteger(report.numTotalTests)) { adapter = "jest-vitest-json"; selected = report.numTotalTests; executed = (report.numPassedTests ?? 0) + (report.numFailedTests ?? 0); }
+    else if (report.stats && Number.isInteger(report.stats.expected)) { adapter = "playwright-json"; executed = report.stats.expected + (report.stats.unexpected ?? 0) + (report.stats.flaky ?? 0); selected = executed + (report.stats.skipped ?? 0); }
+  } catch {}
+  if (executed === null) {
+    const events = text.trim().split("\n").flatMap((line) => { try { const event = JSON.parse(line); return event && typeof event === "object" && !Array.isArray(event) ? [event] : []; } catch { return []; } });
+    const goTests = events.filter((e) => e.Test && ["pass", "fail"].includes(e.Action));
+    if (goTests.length) { adapter = "go-json"; executed = new Set(goTests.map((e) => `${e.Package}:${e.Test}`)).size; }
+    const pytest = events.find((e) => e.summary && Number.isInteger(e.summary.collected));
+    if (pytest) { adapter = "pytest-json"; selected = pytest.summary.collected; executed = (pytest.summary.passed ?? 0) + (pytest.summary.failed ?? 0); }
+    const tapPass = text.match(/^(?:#|ℹ) pass (\d+)\s*$/m), tapFail = text.match(/^(?:#|ℹ) fail (\d+)\s*$/m);
+    if (tapPass && tapFail) { adapter = "node-tap"; executed = Number(tapPass[1]) + Number(tapFail[1]); selected = Number(text.match(/^(?:#|ℹ) tests (\d+)\s*$/m)?.[1] ?? executed); }
+  }
+  if (executed === null) {
+    const patterns = [
+      ["node-tap", /^(?:#|ℹ) tests (\d+)\s*$/gm], ["unittest", /Ran (\d+) tests?/g],
+      ["cargo", /test result:.*?(\d+) passed; (\d+) failed/g], ["pytest", /(?:^|[=, ])(\d+) passed(?:[, ]|$)/gm],
+      ["vitest-jest", /Tests:\s+(?:(\d+) failed,?\s*)?(\d+) passed/g],
+      ["vitest", /Tests\s+(?:(\d+) failed\s*\|\s*)?(\d+) passed/g], ["playwright", /(?:^|\n)\s*(\d+) passed\s*\(/g], ["phpunit", /OK \((\d+) tests?/g], ["mocha", /(\d+) passing/g], ["rspec", /(\d+) examples?, (\d+) failures?/g], ["dotnet", /Total tests:\s*(\d+)/g],
+    ];
+    for (const [name, pattern] of patterns) {
+      const matches = [...text.matchAll(pattern)];
+      if (matches.length) { adapter = name; executed = matches.reduce((sum, m) => sum + Number(m[1] ?? 0) + (["cargo", "vitest-jest", "vitest"].includes(name) ? Number(m[2] ?? 0) : 0), 0); break; }
+    }
+  }
+  if (selected !== null && (!Number.isInteger(selected) || selected < 0)) selected = null;
+  if (executed !== null && (!Number.isInteger(executed) || executed < 0)) executed = null;
+  const nonRun = testKind ? executed > 0 ? null : passedWithoutRunning(row, text) ?? (executed === 0 ? "zero executed tests" : null) : null;
+  const infra = row.timed_out || [126, 127].includes(row.exit) || (row.exit !== 0 && infrastructureFailure(text));
+  const execution = infra ? "infrastructure_failure" : nonRun ? "did_not_run" : executed > 0 || !testKind ? "ran" : "unknown";
+  const result = { ...row, check_contract_version: 1, check_kind: kind, execution_status: execution, selected_count: selected, executed_count: executed, runner_adapter: adapter, expected_ids: check.expected_ids ?? (check.ac ? [check.ac] : []), evidence_revision: revision, cwd, environment, behavior: check.behavior ?? "unspecified", ...(nonRun ? { non_run: nonRun } : {}) };
+  const manualValid = kind !== "manual_evidence" || (check.manual_evidence?.revision === revision && typeof check.manual_evidence?.evidence === "string" && check.manual_evidence.evidence.trim());
+  result.acceptance_valid = Boolean(kindValid && manualValid && !infra && !nonRun && (!testKind || executed > 0));
+  return result;
+}
+
+export function checkPassed(row) {
+  return row.acceptance_valid !== false && !row.non_run && (row.exit === 0 || row.delta_ok === true);
 }

@@ -299,7 +299,7 @@ print "== 8. QA harness: setup commands, QA env, MCP config =="
 BQ=$P/T-10-l10; OQ=$T/out/q1; QA=$T/qa
 print -r -- '{"mcpServers":{"playwright":{"command":"npx","args":["@playwright/mcp@0.0.41","--headless"],"env":{"DEBUG":"pw:api"}}}}' > $T/mcp.json
 jq -n --arg a 'mkdir -p .venv && echo ready > .venv/setup-ran && echo "$PORT|$SPEC_RALPH_PORT|$SPEC_RALPH_QA_DIR|$PYTHONDONTWRITEBYTECODE" > "$RT/s8-setup-env" && echo once >> "$RT/s8-setup-count"' \
-  '[$a, "echo failing; exit 3"]' > $T/setup.json
+  '[$a]' > $T/setup.json
 cat > $T/w-q.sh <<'EOF'
 if [ -f .venv/setup-ran ]; then echo yes > "$RT/s8-seen"; else echo no > "$RT/s8-seen"; fi
 echo "$PORT|$SPEC_RALPH_PORT|$SPEC_RALPH_QA_DIR|$SPEC_RALPH_QA_MCP_CONFIG" > "$RT/s8-exec-env"
@@ -311,7 +311,7 @@ li $T/w-q.sh $T/wt-q $BQ main $OQ 1 $T/c-q.json $QFLAGS; rc=$?
 RQ=$OQ/result.json
 checkeq "exit 0, committed, all_passed" "0 true true" "$rc $(J $RQ '"\(.committed) \(.all_passed)"')"
 checkeq "setup ran before the executor (the writer saw its file)" yes "$(<$T/s8-seen)"
-checkeq "a failing setup command is recorded, not fatal" "0:false 3:false" "$(J $RQ '[.setup[]|"\(.exit):\(.timed_out)"]|join(" ")')"
+checkeq "successful setup receipt is recorded" "0:false" "$(J $RQ '[.setup[]|"\(.exit):\(.timed_out)"]|join(" ")')"
 checkeq "setup sees PORT, SPEC_RALPH_PORT, SPEC_RALPH_QA_DIR, no-bytecode" "4321|4321|$QA|1" "$(<$T/s8-setup-env)"
 checkeq "executor sees PORT, SPEC_RALPH_PORT, SPEC_RALPH_QA_DIR, SPEC_RALPH_QA_MCP_CONFIG" "4321|4321|$QA|$T/mcp.json" "$(<$T/s8-exec-env)"
 checkeq "setup artifacts (.venv) are not committed" "calc.py q.txt" "$(git -C $R ls-tree -r --name-only $BQ | tr '\n' ' ' | sed 's/ $//')"
@@ -556,7 +556,7 @@ EOF2
 print -r -- '[{"ac":"AC-1","cmd":"sh tests/test_pin.sh"},{"ac":"AC-9","cmd":"echo No tests found, exiting with code 0"}]' > $T/c-green.json
 li $T/w-green.sh $T/wt-red red/lane $BF $T/out/red2 2 $T/c-green.json --diff-base $BF --red-sha $REDSHA --red-files '["tests/test_pin.sh","tests/test_ten.sh"]'; rc=$?
 RG=$T/out/red2/result.json
-checkeq "a green run after red exits 0, phase green, the red check now passes" "0 green true" "$rc $(J $RG '"\(.phase) \(.all_passed)"')"
+checkeq "a green run with an empty test selection cannot pass acceptance" "0 green false" "$rc $(J $RG '"\(.phase) \(.all_passed)"')"
 checkeq "a red test with a changed line is reported with the line that is gone" '[{"path":"tests/test_ten.sh","status":"M","removed_count":1,"removed":["exit 1"]}]' "$(J $RG '.red_tests_changed|tojson')"
 checkeq "…a red test that only gained lines is not" "0" "$(J $RG '[.red_tests_changed[]|select(.path=="tests/test_pin.sh")]|length')"
 checkeq "RED-DISPUTE lines of the final message are extracted (a placeholder line is not a pin)" '[{"pin":"P-1.10","reason":"the pin says ten, the test can never pass","source":"final_message"}]' "$(J $RG '.disputes|tojson')"

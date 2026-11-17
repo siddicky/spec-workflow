@@ -106,3 +106,5 @@ If plan mode is active here, the interview itself is fine (it only reads). At th
 ## 6. Handoff
 
 Say: "Spec approved at `<absolute path>`." and offer to take it to planning (the operator answers; you run it): on a yes, invoke spec-flow on the spec through the Skill tool, which briefs the review and its cost first. Never tell the operator to type the next command. Then stop. If spec-flow invoked you, return to it instead. Do not plan or implement from here; the only files this skill writes are under `.claude/specs/`.
+
+The ambiguity score is a discussion aid, not calibrated confidence or a measured quality outcome. Do not use it to score review-policy experiments.
