@@ -98,7 +98,7 @@ import * as WS from "./workspace.mjs";
 import * as EXP from "./experiment.mjs";
 
 const SERVER_NAME = "review-tracker";
-const SERVER_VERSION = "1.13.0";
+const SERVER_VERSION = "1.13.1";
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 // Where the run index (+ its lock/quarantine files) lives. Default: beside this file (legacy install,
 // tests). Packaged as a plugin the install dir is replaced on update, so the launcher points
@@ -1105,6 +1105,10 @@ function capInfo(state) {
 
 // Shared by next_cycle and register_variant: in-flight guards, convergence entry, lane reset.
 function advanceCycle(state, params) {
+  // a returned review's findings are scoped to its cycle: advancing would drop the unreconciled ones from every gate
+  const unreconciled = G.reviewIssues(state);
+  if (unreconciled.length)
+    throw new ToolError(`${unreconciled.length} returned review finding(s) await reconciliation (${unreconciled.slice(0, 5).map((u) => `${u.lane}${u.local_id ? `:${u.local_id}` : ""} ${u.reason}`).join("; ")}): reconcile_review every one before advancing the cycle`);
   const inFlight = Object.entries(state.lanes).filter(([, l]) => l.status === "assigned").map(([n]) => n);
   if (inFlight.length && params.force !== true)
     throw new ToolError(`lanes still in flight: ${inFlight.join(", ")} — record their results first, or pass force=true (logged)`);
@@ -1999,15 +2003,47 @@ function canonicalReview(value) {
   if (value && typeof value === "object") return Object.fromEntries(Object.keys(value).sort().map((key) => [key, canonicalReview(value[key])]));
   return value;
 }
-function reviewReceipt(raw, structured, target, mustFix) {
+// Models wrap the SPEC_FLOW_REVIEW line in backticks, bold or a bullet, pretty-print it, or fence it. A marker counts
+// only at the start of a line (markup aside), never mentioned mid-sentence; the first balanced JSON object after it
+// (only markup in between) is parsed. An echoed prompt example ("findings":[...]) does not parse; two parsed objects
+// that differ are ambiguous and need review_result, so a later example can never replace the real review.
+export function extractStructuredReview(raw) {
+  const text = String(raw ?? "").replace(/\r\n?/g, "\n");
+  const MARK = "SPEC_FLOW_REVIEW";
+  const found = new Map();
+  for (let at = text.indexOf(MARK); at !== -1; at = text.indexOf(MARK, at + MARK.length)) {
+    if (!/^[\s*`>_~-]*$/.test(text.slice(text.lastIndexOf("\n", at - 1) + 1, at))) continue;
+    const open = text.indexOf("{", at);
+    if (open === -1) break;
+    if (!/^[\s*`:_~>-]*(?:json)?[\s`]*$/i.test(text.slice(at + MARK.length, open))) continue;
+    let depth = 0, inString = false, escaped = false, end = -1;
+    for (let i = open; i < text.length && end === -1; i++) {
+      const ch = text[i];
+      if (inString) { if (escaped) escaped = false; else if (ch === "\\") escaped = true; else if (ch === '"') inString = false; }
+      else if (ch === '"') inString = true;
+      else if (ch === "{") depth++;
+      else if (ch === "}" && --depth === 0) end = i;
+    }
+    if (end === -1) continue;
+    try { const v = JSON.parse(text.slice(open, end + 1)); if (v && typeof v === "object" && !Array.isArray(v)) found.set(JSON.stringify(canonicalReview(v)), v); } catch {}
+  }
+  if (found.size > 1) throw new Error("several different SPEC_FLOW_REVIEW objects in the output: supply review_result");
+  return found.size ? [...found.values()][0] : null;
+}
+function reviewReceipt(raw, structured, target, mustFix, countMismatchEvidence = null) {
   try {
-    const value = structured ?? JSON.parse(raw.split("\n").find((l) => l.startsWith("SPEC_FLOW_REVIEW "))?.slice(17) ?? "null");
+    let value = structured ?? extractStructuredReview(raw);
     if (!value || value.schema_version !== 1 || !Array.isArray(value.findings)) throw new Error("version 1 structured review result required");
     if (typeof value.reviewed_revision !== "string" || !value.reviewed_revision.trim()) throw new Error("reviewed_revision required");
-    if (target?.snapshot && value.reviewed_revision !== target.snapshot) throw new Error("reviewed_revision differs from assigned revision");
+    if (target?.snapshot && value.reviewed_revision.trim() !== target.snapshot) {
+      // an abbreviated commit/sha256 (7+ hex chars) of the assigned revision names it unambiguously
+      const rev = value.reviewed_revision.trim().toLowerCase();
+      if (/^[0-9a-f]{7,}$/.test(rev) && /^[0-9a-f]{40,64}$/i.test(String(target.snapshot)) && String(target.snapshot).toLowerCase().startsWith(rev)) value = { ...value, reviewed_revision: target.snapshot };
+      else throw new Error("reviewed_revision differs from assigned revision");
+    }
     const ids = new Set();
     for (const f of value.findings) {
-      if (!f || typeof f.local_id !== "string" || !/^[A-Za-z0-9._-]{1,100}$/.test(f.local_id) || ids.has(f.local_id)) throw new Error("unique local finding IDs required");
+      if (!f || typeof f.local_id !== "string" || !/^[A-Za-z0-9._-]{1,100}$/.test(f.local_id) || f.local_id === "__proto__" || ids.has(f.local_id)) throw new Error("unique local finding IDs required");
       ids.add(f.local_id);
       if (!SEVERITIES.includes(f.severity)) throw new Error("invalid finding severity");
       for (const field of ["description", "evidence"]) if (typeof f[field] !== "string" || !f[field].trim()) throw new Error(`${f.local_id}: ${field} required`);
@@ -2017,21 +2053,27 @@ function reviewReceipt(raw, structured, target, mustFix) {
       if (f.scope_kind && !["requirement", "stakes", "new_scope"].includes(f.scope_kind)) throw new Error("invalid scope_kind");
     }
     const count = value.findings.filter((f) => ["CRITICAL", "MAJOR"].includes(f.severity)).length;
-    if (Number.isInteger(mustFix) && count !== mustFix) throw new Error(`FIX-FIRST/SHIP count ${mustFix} differs from structured finding count ${count}`);
-    return { ...value, review_hash: crypto.createHash("sha256").update(JSON.stringify(canonicalReview(value))).digest("hex"), resolutions: {}, raw_sha256: crypto.createHash("sha256").update(raw).digest("hex") };
+    let countMismatch = null;
+    if (Number.isInteger(mustFix) && count !== mustFix) {
+      if (typeof countMismatchEvidence !== "string" || !countMismatchEvidence.trim())
+        throw new Error(`FIX-FIRST/SHIP count ${mustFix} differs from structured finding count ${count} (reconcile_review with count_mismatch_evidence accepts the structured list)`);
+      countMismatch = { declared: mustFix, structured: count, evidence: countMismatchEvidence };
+    }
+    return { ...value, ...(countMismatch ? { count_mismatch: countMismatch } : {}), review_hash: crypto.createHash("sha256").update(JSON.stringify(canonicalReview(value))).digest("hex"), resolutions: {}, raw_sha256: crypto.createHash("sha256").update(raw).digest("hex") };
   } catch (e) { return { error: e.message, findings: [], resolutions: {} }; }
 }
 
 tools.reconcile_review = {
-  description: "Account for every returned review finding. Map to a ledger finding (new or duplicate), reject with evidence, or defer MINOR/NOTE or explicit new scope with risk retained. Supply review_result to repair a malformed contract; replacing it invalidates prior reconciliation. Never adopts model allegations automatically.",
-  schema: { type: "object", required: ["run_id", "lane"], properties: { run_id: { type: "string" }, lane: { type: "string" }, attempt_id: { type: "string" }, review_result: { type: "object" }, resolutions: { type: "array", items: { type: "object", required: ["local_id", "disposition", "evidence"], properties: { local_id: { type: "string" }, disposition: { type: "string", enum: ["new", "duplicate", "rejected", "deferred"] }, finding_id: { type: "string" }, evidence: { type: "string" }, override: { type: "boolean" } } } } } },
+  description: "Account for every returned review finding. Map to a ledger finding (new or duplicate), reject with evidence, or defer MINOR/NOTE or explicit new scope with risk retained. The ledger finding may carry a higher severity than the lane gave; a lower one (an EDGE finding recorded as MINOR/NOTE per the realism rule) needs downgrade_evidence, and so does deferring a CRITICAL/MAJOR as a known issue; a scope_kind=stakes finding is never downgraded or deferred. Downgraded and deferred findings are listed under retained_risks. Supply review_result to repair a malformed contract; replacing it invalidates prior reconciliation. When the FIX-FIRST count differs from the structured CRITICAL/MAJOR count, count_mismatch_evidence (why the structured list is the complete one) accepts it. Never adopts model allegations automatically.",
+  schema: { type: "object", required: ["run_id", "lane"], properties: { run_id: { type: "string" }, lane: { type: "string" }, attempt_id: { type: "string" }, review_result: { type: "object" }, count_mismatch_evidence: { type: "string", description: "accept a structured result whose CRITICAL/MAJOR count differs from the lane's FIX-FIRST count (recorded)" }, resolutions: { type: "array", items: { type: "object", required: ["local_id", "disposition", "evidence"], properties: { local_id: { type: "string" }, disposition: { type: "string", enum: ["new", "duplicate", "rejected", "deferred"] }, finding_id: { type: "string" }, evidence: { type: "string" }, downgrade_evidence: { type: "string", description: "realism evidence (why the finding is EDGE) for a ledger severity below the lane's, or for deferring a CRITICAL/MAJOR; refused for scope_kind=stakes" }, override: { type: "boolean" } } } } } },
   run(params) {
     const state = loadRun(params.run_id); requireOpen(state);
     const lane = laneOrThrow(state, params.lane);
     const result = [...lane.results].reverse().find((r) => r.cycle === state.cycle && !r.abandoned && !r.dead && (!params.attempt_id || r.task?.attempt_id === params.attempt_id));
     if (!result) throw new ToolError("no returned review to reconcile");
-    if (params.review_result) {
-      const replacement = reviewReceipt(result.raw_output ?? "", params.review_result, result.target, result.parsed_must_fix ?? result.must_fix);
+    if (params.count_mismatch_evidence !== undefined) requireString(params.count_mismatch_evidence, "count_mismatch_evidence");
+    if (params.review_result || (params.count_mismatch_evidence && result.review_reconciliation?.error)) {
+      const replacement = reviewReceipt(result.raw_output ?? "", params.review_result ?? null, result.target, result.parsed_must_fix ?? result.must_fix, params.count_mismatch_evidence ?? null);
       if (replacement.error) throw new ToolError(replacement.error);
       if (replacement.review_hash !== result.review_reconciliation?.review_hash) {
         (result.review_reconciliation_history ??= []).push(result.review_reconciliation ?? null);
@@ -2045,19 +2087,29 @@ tools.reconcile_review = {
       if (!f) throw new ToolError("unknown local_id");
       requireString(resolution.evidence, "resolution evidence");
       if (!["new", "duplicate", "rejected", "deferred"].includes(resolution.disposition)) throw new ToolError("invalid resolution disposition");
+      if (resolution.downgrade_evidence !== undefined) requireString(resolution.downgrade_evidence, "downgrade_evidence");
+      const downgraded = typeof resolution.downgrade_evidence === "string" && resolution.downgrade_evidence.trim() !== "";
       if (["new", "duplicate"].includes(resolution.disposition)) {
         const ledger = liveFinding(state, resolution.finding_id);
-        if (ledger.severity !== f.severity) throw new ToolError("ledger severity must match review finding");
+        // the defect's severity is the highest any report of it gave (a duplicate_of re-report can raise it)
+        const effective = G.defectOf(state, ledger.id)?.severity ?? ledger.severity;
+        if (SEVERITIES.indexOf(effective) > SEVERITIES.indexOf(f.severity)) {
+          if (f.scope_kind === "stakes") throw new ToolError(`${f.local_id} is a stakes finding: it keeps its ${f.severity} severity at any realism`);
+          if (!downgraded) throw new ToolError(`ledger severity ${effective} is below the review's ${f.severity}: pass downgrade_evidence (realism: why it is EDGE) or map it to a ledger finding of at least that severity`);
+        }
         if (resolution.disposition === "new" && ledger.lane !== params.lane) throw new ToolError("new finding must retain reporting lane");
       }
-      if (resolution.disposition === "deferred" && ["CRITICAL", "MAJOR"].includes(f.severity) && !(f.scope_kind === "new_scope" && resolution.override === true)) throw new ToolError("blocking contract/stakes findings cannot be deferred");
-      const old = receipt.resolutions[resolution.local_id];
+      if (resolution.disposition === "deferred" && ["CRITICAL", "MAJOR"].includes(f.severity) && !(f.scope_kind === "new_scope" && resolution.override === true)) {
+        if (f.scope_kind === "stakes") throw new ToolError(`${f.local_id} is a stakes finding: it cannot be deferred`);
+        if (!downgraded) throw new ToolError("a blocking finding can be deferred only as a known issue with downgrade_evidence (realism: why it is EDGE), or as explicit new scope with override");
+      }
+      const old = Object.hasOwn(receipt.resolutions, resolution.local_id) ? receipt.resolutions[resolution.local_id] : undefined;
       if (old && JSON.stringify(old) !== JSON.stringify(resolution)) throw new ToolError("resolution immutable; replace the review result to revise it");
       receipt.resolutions[resolution.local_id] = resolution;
     }
     pushEvent(state, `review ${params.lane} reconciled ${Object.keys(receipt.resolutions).length}/${receipt.findings.length}`);
     saveRun(state);
-    return { pending: receipt.findings.filter((f) => !receipt.resolutions[f.local_id]), retained_risks: Object.entries(receipt.resolutions).filter(([, r]) => r.disposition === "deferred"), next: "next_action" };
+    return { pending: receipt.findings.filter((f) => !Object.hasOwn(receipt.resolutions, f.local_id)), retained_risks: Object.entries(receipt.resolutions).filter(([, r]) => r.disposition === "deferred" || (typeof r.downgrade_evidence === "string" && r.downgrade_evidence.trim())), ...(receipt.count_mismatch ? { count_mismatch: receipt.count_mismatch } : {}), next: "next_action" };
   },
 };
 

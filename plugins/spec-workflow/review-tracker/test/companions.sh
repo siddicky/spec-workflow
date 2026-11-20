@@ -112,5 +112,17 @@ chmod +x $T/bin/codex-args
 check "the env model reaches codex as --model" 'yes' "$(grep -A1 -x -- '--model' $T/codex-args.txt | grep -qx gpt-test && print yes || print no)"
 check "the banner logs the model actually used, not 'default'" 'model=gpt-test' "$(head -1 $T/err10)"
 
+print "== claude companion: a failed CLI's JSON error result reaches stderr"
+cat > $T/bin/claude-err <<'CEOF'
+#!/bin/sh
+cat >/dev/null
+printf '%s\n' '{"type":"result","is_error":true,"result":"model not found: bogus-model","session_id":"s1"}'
+exit 1
+CEOF
+chmod +x $T/bin/claude-err
+(cd $T/wt && CLAUDE_BIN=$T/bin/claude-err CLAUDE_PLUGIN_STATE_DIR=$T/state-claude node $TD/../companions/claude/2.1.0/scripts/claude-companion.mjs task --read-only --fresh "review" >/dev/null 2>$T/err11); RC=$?
+check "claude companion: the CLI's error text is kept" 'model not found: bogus-model' "$(cat $T/err11)"
+check "…and the exit code" '1' "$RC"
+
 print "$pass passed, $fail failed"
 (( fail == 0 ))

@@ -451,7 +451,11 @@ async function finish(result, timeoutSec) {
   if (result.code !== 0) {
     const how = result.signal ? ` (signal ${result.signal})` : "";
     const tail = result.stderr.trim().split("\n").slice(-10).join("\n");
-    process.stderr.write(`claude-companion: claude exited with code ${result.code ?? "unknown"}${how}\n${tail}\n`);
+    // The CLI reports most failures (auth, quota, bad model) as a JSON result with is_error on stdout, not on stderr.
+    let detail = "";
+    try { const p = JSON.parse(result.stdout); detail = [Array.isArray(p.errors) ? p.errors.map((e) => (typeof e === "string" ? e : JSON.stringify(e))).join("\n") : "", p.subtype && p.subtype !== "success" ? `subtype=${p.subtype}` : ""].filter(Boolean).join("\n"); } catch {}
+    const said = [(result.parsedOk ? result.finalMessage ?? "" : result.stdout).trim(), detail].filter(Boolean).join("\n").split("\n").slice(-10).join("\n");
+    process.stderr.write(`claude-companion: claude exited with code ${result.code ?? "unknown"}${how}\n${[tail, said].filter(Boolean).join("\n")}\n`);
     process.exit(result.code || 1);
   }
   process.stdout.write(result.parsedOk ? (result.finalMessage ?? "") : result.stdout);

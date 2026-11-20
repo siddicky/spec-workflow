@@ -2897,8 +2897,8 @@ export function registerImplTools(tools, H) {
         for (const c of failing)
           // a delta check lists only the failure lines that are new since the run's base, never the baseline noise
           if (Array.isArray(c.new_sigs) && c.new_sigs.length)
-            out.push(`### ${c.ac ?? "check"} \`${c.cmd}\` (exit ${c.exit}: ${c.new_sigs.length} new failure line(s); the ${c.baseline_count ?? 0} baseline failure line(s) are ignored)`, "```", sigList(c.new_sigs), "```");
-          else out.push(`### ${c.ac ?? "check"} \`${c.cmd}\` (exit ${c.exit}${c.timed_out ? ", timed out" : ""})`, "```", logTail(c.log), "```");
+            out.push(`### ${c.ac ?? "check"} \`${c.cmd}\` (exit ${c.exit}: ${c.new_sigs.length} new failure line(s); the ${c.baseline_count ?? 0} baseline failure line(s) are ignored)`, ...(c.acceptance_reason ? [`Not accepted: ${c.acceptance_reason}.`] : []), "```", sigList(c.new_sigs), "```");
+          else out.push(`### ${c.ac ?? "check"} \`${c.cmd}\` (exit ${c.exit}${c.timed_out ? ", timed out" : ""})`, ...(c.acceptance_reason ? [`Not accepted: ${c.acceptance_reason}.`] : []), "```", logTail(c.log), "```");
       }
       const tamper = lane.facts?.iter === lastResult.iter ? lane.facts.tamper ?? [] : [];
       if (tamper.length) {
@@ -3289,14 +3289,14 @@ export function registerImplTools(tools, H) {
       lane.last_head_sha = r.head_sha;
       lane.last_check_output = lane.out_dir;
       if (Array.isArray(r.base_checks) && !lane.base_checks) {
-        lane.base_checks = r.base_checks.map((c) => ({ ac: c.ac ?? null, cmd: c.cmd, exit: c.exit }));
+        lane.base_checks = r.base_checks.map((c) => ({ ac: c.ac ?? null, cmd: c.cmd, exit: c.exit, ...(typeof c.behavior === "string" ? { behavior: c.behavior } : {}), ...(c.non_run ? { ran_no_test: true } : {}) }));
         // An AC check that passes on the run's ORIGINAL base passes without the feature: it does not test
         // the AC (a plan defect). On a later wave's base it may pass because an earlier wave delivered it.
         // Recorded as residue for spec-flow to carry back to /spec-ralplan; the run keeps going.
         const runBase = repoOf(s, laneRepo(s, lane)).base_sha;
         if (lane.start_from === runBase) {
           s.plan_defects ??= [];
-          for (const c of lane.base_checks.filter((x) => x.ac && x.exit === 0 && (x.behavior === "new" || (s.review_contract_version === 0 && x.behavior === undefined)))) {
+          for (const c of lane.base_checks.filter((x) => x.ac && x.exit === 0 && !x.ran_no_test && (x.behavior === "new" || (s.review_contract_version === 0 && (x.behavior === undefined || x.behavior === "unspecified"))))) {
             if (s.plan_defects.some((d) => d.ac === c.ac)) continue;
             s.plan_defects.push({ ac: c.ac, cmd: c.cmd, lane: lane.id, task_id: lane.task_id, base_sha: runBase, ...(multi(s) ? { repo: laneRepo(s, lane) } : {}), found_at: H.nowIso() });
             H.pushEvent(s, `plan defect: ${c.ac}'s check \`${c.cmd}\` passed on the run's base before any change — it does not test the AC`);
@@ -3417,7 +3417,7 @@ export function registerImplTools(tools, H) {
       // Integrity flags are annotations the attester answers (assign_lane_attest lists them), never a failed
       // iteration: a false positive hard-failed a lane twice before it was bypassed.
       const failing = [
-        ...r.checks.filter((c) => !checkOk(c) && !c.non_run).map((c) => ({ ac: c.ac, cmd: c.cmd, exit: c.exit, ...(Array.isArray(c.new_sigs) ? { new_sigs: c.new_sigs } : {}) })),
+        ...r.checks.filter((c) => !checkOk(c) && !c.non_run).map((c) => ({ ac: c.ac, cmd: c.cmd, exit: c.exit, ...(c.acceptance_reason ? { reason: c.acceptance_reason, execution_status: c.execution_status } : {}), ...(Array.isArray(c.new_sigs) ? { new_sigs: c.new_sigs } : {}) })),
         ...tamper.map((t) => ({ ac: t.ac, cmd: t.cmd, exit: t.exit, path: t.path, reason: t.reason })),
       ];
       // Which of this iteration's disputes need a ruling now: the iteration failed (the executor says a red test is
@@ -4278,7 +4278,7 @@ export function registerImplTools(tools, H) {
         const d = deltas.get(cmd);
         const text0 = d
           ? `The check \`${cmd}\` exits ${rows[0].exit}${rows[0].timed_out ? " (timed out)" : ""} on the merged integration branch (wave ${wave.n}). It already failed on the run's base, so only the failures that are new since then are this run's: fix these ${d.new_sigs.length} new failure line(s) and leave the ${d.baseline_count} baseline failure line(s) alone (they are ignored; the full log is ${rows[0].log ?? "not kept"}).\n\nNew failure lines:\n${sigList(d.new_sigs)}`
-          : `The check \`${cmd}\` exits ${rows[0].exit}${rows[0].timed_out ? " (timed out)" : ""} on the merged integration branch (wave ${wave.n}). Make it pass without breaking the other checks.\n\nLast output:\n${logTail(rows[0].log)}`;
+          : `The check \`${cmd}\` exits ${rows[0].exit}${rows[0].timed_out ? " (timed out)" : ""} on the merged integration branch (wave ${wave.n}).${rows[0].acceptance_reason ? ` It is not accepted: ${rows[0].acceptance_reason}.` : ""} Make it pass without breaking the other checks.\n\nLast output:\n${logTail(rows[0].log)}`;
         const attr = rows.find((x) => x.attribution)?.attribution ?? null;
         const text = attr ? `${text0}\n\n${attributionLine(attr)}` : text0;
         const t = addTask(s, {
@@ -4341,7 +4341,7 @@ export function registerImplTools(tools, H) {
         merged: wave.merge.merged,
         conflicts,
         errors: wave.merge.errors,
-        failing: failing.map((c) => ({ kind: c.kind, ac: c.ac ?? null, cmd: c.cmd, exit: c.exit })),
+        failing: failing.map((c) => ({ kind: c.kind, ac: c.ac ?? null, cmd: c.cmd, exit: c.exit, ...(c.acceptance_reason ? { reason: c.acceptance_reason, execution_status: c.execution_status } : {}) })),
         preexisting,
         all_checks_passed: allPassed,
         deferred_merge_checks: wave.merge.deferred_merge_checks,

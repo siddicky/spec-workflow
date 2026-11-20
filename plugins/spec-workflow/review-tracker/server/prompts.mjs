@@ -40,7 +40,7 @@ const REALISM = [
 ];
 
 const STRUCTURED_REVIEW = [
-  '- Emit one line before any final verdict: `SPEC_FLOW_REVIEW {"schema_version":1,"reviewed_revision":"<assigned snapshot or concrete revision>","findings":[...]}`.',
+  '- Before any final verdict, emit one plain line (no backticks, bullet or code fence) of the form: SPEC_FLOW_REVIEW {"schema_version":1,"reviewed_revision":"<assigned snapshot or concrete revision>","findings":[...]}',
   '- Each finding has a unique local_id, severity, description, evidence. CRITICAL/MAJOR also require scope_kind (requirement|stakes|new_scope), scope_ref, trigger and consequence. New scope is a proposal requiring an explicit decision.',
   '- Include every supported finding in that array; an empty array is valid. FIX-FIRST N must equal its CRITICAL/MAJOR count.',
   '- Fix attestation answers the original claim. New concerns get separate finding IDs and scope decisions; an override retains unresolved risk.',
