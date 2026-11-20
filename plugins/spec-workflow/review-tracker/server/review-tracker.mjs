@@ -2908,18 +2908,23 @@ function nextActionsCore(state) {
   const unadj = defects.filter((d) => d.disposition === null);
   if (unadj.length) {
     // exactly what apply_consensus settles (default thresholds); anything else must not be sent there again
-    const resolvable = unadj.filter((d) => {
+    const settles = (d) => {
       const c = findingConsensus(d.root);
-      if (d.must_fix && c.has_repro) return c.refuted_by.length === 0;
-      if (c.contested) return false;
-      if (c.independent_by.length) return true;
-      if (d.must_fix ? c.evidenced_confirms_by.length : c.confirmed_by.length) return true;
+      if (d.must_fix && c.has_repro) return c.refuted_by.length === 0 ? "adopt" : null;
+      if (c.contested) return null;
+      if (c.independent_by.length) return "adopt";
+      if (d.must_fix ? c.evidenced_confirms_by.length : c.confirmed_by.length) return "adopt";
       // refutations on record predate a report that came after the last adjudication: they do not answer it
-      return !d.reported_again && c.refuted_by.length >= 2;
-    });
+      return !d.reported_again && c.refuted_by.length >= 2 ? "invalidate" : null;
+    };
+    // apply_consensus never adopts unapproved new scope: such a finding needs the scope decision first
+    const scopeBlocked = unadj.filter((d) => state.review_contract_version === 1 && d.root.claim?.scope_kind === "new_scope" && !d.root.scope_approval && settles(d) === "adopt");
+    for (const d of scopeBlocked)
+      now.push({ tool: "approve_review_scope", args: { run_id: run, finding_id: d.id }, why: `${d.id} is corroborated but proposes new scope: record the operator's decision to take it into scope (evidence = that decision) before consensus can adopt it, or adjudicate it ADJUDICATED-INVALID if the scope is declined`, needs: "the operator's explicit scope decision" });
+    const resolvable = unadj.filter((d) => settles(d) !== null && !scopeBlocked.includes(d));
     if (resolvable.length) now.push({ tool: "apply_consensus", args: { run_id: run }, why: `${resolvable.length} finding(s) have enough corroboration to settle` });
     const byLane = new Map();
-    for (const d of unadj.filter((x) => !resolvable.includes(x))) {
+    for (const d of unadj.filter((x) => !resolvable.includes(x) && !scopeBlocked.includes(x))) {
       const f = d.root;
       const attested = new Set(f.attestations.filter((a) => a.cycle === cycle).map((a) => a.lane));
       const lane = activeLanes.find(([n]) => n !== f.lane && !attested.has(n))?.[0];

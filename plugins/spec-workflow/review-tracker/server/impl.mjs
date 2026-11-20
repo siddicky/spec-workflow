@@ -1596,6 +1596,7 @@ export function registerImplTools(tools, H) {
     gate_lanes: (s.gate_lanes ?? GATE_LANES).map((g) => `${g.lane}:${g.role}${g.effort ? `@${g.effort}` : ""}`),
     attester_effort: s.attester_effort ?? null,
     executor_model: s.executor_model ?? null,
+    executor_advisor_model: s.executor_advisor_model ?? null,
     executor_effort: s.executor_effort ?? null,
     executor_timeout_sec: s.executor_timeout_sec ?? 1800,
     protected_paths: s.protected_paths ?? [],
@@ -1658,6 +1659,7 @@ export function registerImplTools(tools, H) {
     attester: cfg.attester,
     attester_effort: cfg.attesterEffort ?? null,
     executor_model: cfg.executorModel ?? null,
+    executor_advisor_model: cfg.executorAdvisorModel ?? null,
     executor_effort: cfg.executorEffort ?? null,
     executor_timeout_sec: cfg.executorTimeout,
     gate_run_id: null,
@@ -1883,6 +1885,7 @@ export function registerImplTools(tools, H) {
         attester: { type: "string", enum: ATTESTERS, description: "default codex; must be a different vendor than the executor" },
         executor_timeout_sec: { type: "integer", minimum: 1, maximum: 86400, description: "executor wall-clock timeout in seconds, default 1800; applies to red and green iterations" },
         executor_model: { type: "string", description: "companion --model for the executor (default: the companion's own, e.g. CLAUDE_COMPANION_MODEL / CODEX_COMPANION_MODEL)" },
+        executor_advisor_model: { type: "string", description: "claude executors only: the advisor model their lanes may consult (companion --advisor-model). Default off: no lane inherits the operator's advisorModel setting. Attesters and gate reviews never get it" },
         executor_effort: { type: "string", description: "companion --effort for the executor (default: the CLI's own; per CLI: codex none..xhigh, claude low..max)" },
         attester_effort: { type: "string", description: "companion --effort for the attester (default xhigh; per CLI: codex none..xhigh, muse none..ultra, grok low..xhigh, claude low..max)" },
         setup_cmds: { description: "shell commands run once in each fresh lane worktree before the executor (default: detected from lockfiles, e.g. uv sync / pnpm install --frozen-lockfile; [] = none). A workspace run takes an array for every repo, or {alias: [commands]} (a repo left out is detected)" },
@@ -1946,6 +1949,9 @@ export function registerImplTools(tools, H) {
       const executorModel = params.executor_model;
       if (executorModel !== undefined && (typeof executorModel !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._:\/-]{0,99}$/.test(executorModel)))
         throw new ToolError("executor_model must be a model id (letters, digits, . _ : / -; at most 100 characters)");
+      const executorAdvisorModel = params.executor_advisor_model;
+      if (executorAdvisorModel !== undefined && (typeof executorAdvisorModel !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._:\/-]{0,99}$/.test(executorAdvisorModel)))
+        throw new ToolError("executor_advisor_model must be a model id (letters, digits, . _ : / -; at most 100 characters)");
       const cmdList = (v) => Array.isArray(v) && v.every((c) => typeof c === "string" && c.trim());
       if (params.setup_cmds !== undefined) {
         const ok = cmdList(params.setup_cmds) || (wsIn && params.setup_cmds && typeof params.setup_cmds === "object" && Object.values(params.setup_cmds).every(cmdList));
@@ -1987,7 +1993,7 @@ export function registerImplTools(tools, H) {
       if (!/^>\s*Status:\s*APPROVED by user\b/m.test(planText.split("\n").slice(0, 12).join("\n")))
         throw new ToolError(`plan status is not "APPROVED by user" (checked the first lines of ${planPath})`);
       const planSha = sha256(planText);
-      const cfg = { reviewPolicy: params.review_policy ?? "standard", reviewBoundary: params.review_boundary_interval ?? 2, reviewContract: params.review_contract_version ?? 1, experiment, planPath, planText, planSha, pathEnv, waveCap, laneIterCap, redIterCap, maxLanes, lightGateMax, executor, attester, attesterEffort, executorEffort, executorModel, executorTimeout, gateLanes, qaServers };
+      const cfg = { reviewPolicy: params.review_policy ?? "standard", reviewBoundary: params.review_boundary_interval ?? 2, reviewContract: params.review_contract_version ?? 1, experiment, planPath, planText, planSha, pathEnv, waveCap, laneIterCap, redIterCap, maxLanes, lightGateMax, executor, attester, attesterEffort, executorEffort, executorModel, executorAdvisorModel, executorTimeout, gateLanes, qaServers };
       if (wsIn) return createWorkspaceRun(params, wsIn, cfg);
 
       const top = git(repoIn, ["rev-parse", "--show-toplevel"], { allowFail: true });
@@ -2102,6 +2108,7 @@ export function registerImplTools(tools, H) {
           attester,
           attester_effort: attesterEffort ?? null,
           executor_model: executorModel ?? null,
+          executor_advisor_model: executorAdvisorModel ?? null,
           executor_effort: executorEffort ?? null,
           executor_timeout_sec: executorTimeout,
           protected_paths: parsed.protectedPaths,
@@ -3119,6 +3126,7 @@ export function registerImplTools(tools, H) {
         ...(lane.conflict_branch ? ["--conflict-branch", lane.conflict_branch] : []),
         ...(exe ? ["--executor", exe, "--executor-lane", lane.executor] : []),
         ...(exe && s.executor_model ? ["--executor-model", s.executor_model] : []),
+        ...(exe && s.executor_advisor_model ? ["--executor-advisor-model", s.executor_advisor_model] : []),
         ...(exe && s.executor_effort ? ["--executor-effort", s.executor_effort] : []),
         "--prompt-file", promptFile, "--checks-file", checksFile, "--setup-file", setupFile, "--qa-dir", lane.qa_dir, "--port", String(lane.port),
         ...(useMcp ? ["--qa-mcp-config", mcpFile] : []),

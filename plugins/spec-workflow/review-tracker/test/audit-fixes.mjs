@@ -148,6 +148,19 @@ try {
     const st = await call("impl_status", { run_id: b.run_id });
     assert.equal(st.plan_defects?.length, 1, JSON.stringify(st.plan_defects));
   });
+  await test("executor_advisor_model reaches the executor command; omitted, no advisor flag", async () => {
+    for (const adv of ["adv-model-1", undefined]) {
+      const repo = makeRepo(`advisor-${adv ?? "none"}`);
+      const plan = path.join(root, `advisor-${adv ?? "none"}.plan.md`);
+      write(plan, "# fixture\n> Status: APPROVED by user\n\n## Steps\n\n1. **Add newfile.** Files: `NEWFILE`.\n   Depends on: none\n\n## AC trace table\n\n| AC | Delivering step | Verified by |\n|---|---|---|\n| AC-1 | 1 | [static_assertion] [new] `test -f NEWFILE` |\n\n## Verification\n\n- `test -f NEWFILE`\n");
+      const b = await call("create_impl_run", { plan_path: plan, repo, path_env: process.env.PATH, setup_cmds: [], qa_mcp_servers: { playwright: null }, executor: "claude", ...(adv ? { executor_advisor_model: adv } : {}) });
+      await call("route_wave", { run_id: b.run_id, candidates: [{ task_id: "T-1" }] });
+      const a = await call("assign_lane_iteration", { run_id: b.run_id, task_id: "T-1" });
+      if (adv) assert.match(a.command, /--executor-advisor-model'? '?adv-model-1/, a.command);
+      else assert.doesNotMatch(a.command, /--executor-advisor-model/);
+    }
+    await assert.rejects(call("create_impl_run", { plan_path: "/nonexistent", repo: root, path_env: process.env.PATH, executor_advisor_model: "bad model;" }), /executor_advisor_model|plan/);
+  });
   await test("#7 setup output survives the baseline reset and setup runs after the merge", async () => {
     const repo = makeRepo("setup-after-merge");
     const plan = path.join(root, "setup.plan.md");
@@ -186,6 +199,31 @@ try {
     await call("ledger_add", { run_id: run.run_id, lane: "claude", severity: "CRITICAL", description: "claim", duplicate_of: f.id, ...scope });
     await call("reconcile_review", { run_id: run.run_id, lane: "codex", resolutions: [{ local_id: "X", disposition: "new", finding_id: f.id, evidence: "same" }] });
     await call("reconcile_review", { run_id: run.run_id, lane: "claude", resolutions: [{ local_id: "X", disposition: "duplicate", finding_id: f.id, evidence: "same defect" }] });
+  });
+  await test("next_action asks for approve_review_scope, not apply_consensus, for corroborated new scope", async () => {
+    const name = `scope${++seq}`;
+    const run = await call("create_run", { name, lanes: ["codex", "claude"], base_dir: path.join(root, name), snapshot: SNAP, confirmation_scope: "full" });
+    const claim = major("N", { scope_kind: "new_scope", scope_ref: "proposal-1" });
+    for (const lane of ["codex", "claude"]) {
+      const prompt = path.join(root, `${name}-${lane}.md`); write(prompt, "review");
+      const a = await call("assign_task", { run_id: run.run_id, lane, prompt_file: prompt });
+      write(a.output_file, `${line([claim])}\nVERDICT: FIX-FIRST (1 must-fix)\n`);
+      await call("record_result", { run_id: run.run_id, lane });
+    }
+    const scope = { scope_kind: "new_scope", scope_ref: "proposal-1", trigger: "t", consequence: "c", evidence: "file:1" };
+    const f = await call("ledger_add", { run_id: run.run_id, lane: "codex", severity: "MAJOR", description: "claim", ...scope });
+    await call("ledger_add", { run_id: run.run_id, lane: "claude", severity: "MAJOR", description: "claim", duplicate_of: f.id, ...scope });
+    await call("reconcile_review", { run_id: run.run_id, lane: "codex", resolutions: [{ local_id: "N", disposition: "new", finding_id: f.id, evidence: "same" }] });
+    await call("reconcile_review", { run_id: run.run_id, lane: "claude", resolutions: [{ local_id: "N", disposition: "duplicate", finding_id: f.id, evidence: "same" }] });
+    let next = await call("next_action", { run_id: run.run_id });
+    const tools = next.now.map((s) => s.tool);
+    assert.ok(tools.includes("approve_review_scope"), JSON.stringify(next.now));
+    assert.ok(!tools.includes("apply_consensus"), JSON.stringify(next.now));
+    await call("approve_review_scope", { run_id: run.run_id, finding_id: f.id, evidence: "operator accepted the extension" });
+    next = await call("next_action", { run_id: run.run_id });
+    assert.ok(next.now.some((s) => s.tool === "apply_consensus"), JSON.stringify(next.now));
+    await call("apply_consensus", { run_id: run.run_id });
+    assert.equal(read(run.tracker_file).findings.find((x) => x.id === f.id).disposition, "ADOPTED");
   });
   await test("#5 wrapped runners stay behavioral; list-only go runs, MTP dotnet and truncation", () => {
     for (const cmd of ["env CI=1 pytest -qq", "npx --no-install jest --silent", "pnpm dlx vitest run --silent", "cd web && npm test"]) {

@@ -124,5 +124,24 @@ chmod +x $T/bin/claude-err
 check "claude companion: the CLI's error text is kept" 'model not found: bogus-model' "$(cat $T/err11)"
 check "…and the exit code" '1' "$RC"
 
+print "== claude companion: no lane inherits the caller's advisorModel"
+cat > $T/bin/claude-args <<CEOF
+#!/bin/sh
+printf '%s\n' "\$@" > $T/claude-args.txt
+cat >/dev/null
+printf '%s\n' '{"type":"result","result":"done","session_id":"s1"}'
+CEOF
+chmod +x $T/bin/claude-args
+for mode in --read-only --full-access ""; do
+  rm -f $T/claude-args.txt
+  (cd $T/wt && CLAUDE_BIN=$T/bin/claude-args CLAUDE_PLUGIN_STATE_DIR=$T/state-claude node $TD/../companions/claude/2.1.0/scripts/claude-companion.mjs task ${mode:+$mode} --fresh "work" >/dev/null 2>&1)
+  check "claude companion ${mode:-default (write)}: advisorModel is turned off" '{"advisorModel":""}' "$(grep -A1 -x -- '--settings' $T/claude-args.txt)"
+done
+(cd $T/wt && CLAUDE_BIN=$T/bin/claude-args CLAUDE_PLUGIN_STATE_DIR=$T/state-claude node $TD/../companions/claude/2.1.0/scripts/claude-companion.mjs task --full-access --advisor-model adv-test --fresh "work" >/dev/null 2>$T/err12)
+check "claude companion: --advisor-model opts a write task in" '{"advisorModel":"adv-test"}' "$(grep -A1 -x -- '--settings' $T/claude-args.txt)"
+check "…and the banner names it" 'advisor=adv-test' "$(head -1 $T/err12)"
+(cd $T/wt && CLAUDE_BIN=$T/bin/claude-args CLAUDE_PLUGIN_STATE_DIR=$T/state-claude node $TD/../companions/claude/2.1.0/scripts/claude-companion.mjs task --read-only --advisor-model adv-test --fresh "review" >/dev/null 2>&1)
+check "claude companion: a read-only review never gets the advisor" '{"advisorModel":""}' "$(grep -A1 -x -- '--settings' $T/claude-args.txt)"
+
 print "$pass passed, $fail failed"
 (( fail == 0 ))
