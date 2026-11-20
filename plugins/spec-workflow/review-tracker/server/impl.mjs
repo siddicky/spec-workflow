@@ -1596,6 +1596,7 @@ export function registerImplTools(tools, H) {
     gate_lanes: (s.gate_lanes ?? GATE_LANES).map((g) => `${g.lane}:${g.role}${g.effort ? `@${g.effort}` : ""}`),
     attester_effort: s.attester_effort ?? null,
     executor_model: s.executor_model ?? null,
+    executor_advisor_model: s.executor_advisor_model ?? null,
     executor_effort: s.executor_effort ?? null,
     executor_timeout_sec: s.executor_timeout_sec ?? 1800,
     protected_paths: s.protected_paths ?? [],
@@ -1658,6 +1659,7 @@ export function registerImplTools(tools, H) {
     attester: cfg.attester,
     attester_effort: cfg.attesterEffort ?? null,
     executor_model: cfg.executorModel ?? null,
+    executor_advisor_model: cfg.executorAdvisorModel ?? null,
     executor_effort: cfg.executorEffort ?? null,
     executor_timeout_sec: cfg.executorTimeout,
     gate_run_id: null,
@@ -1883,6 +1885,7 @@ export function registerImplTools(tools, H) {
         attester: { type: "string", enum: ATTESTERS, description: "default codex; must be a different vendor than the executor" },
         executor_timeout_sec: { type: "integer", minimum: 1, maximum: 86400, description: "executor wall-clock timeout in seconds, default 1800; applies to red and green iterations" },
         executor_model: { type: "string", description: "companion --model for the executor (default: the companion's own, e.g. CLAUDE_COMPANION_MODEL / CODEX_COMPANION_MODEL)" },
+        executor_advisor_model: { type: "string", description: "claude executors only: the advisor model their lanes may consult (companion --advisor-model). Default off: no lane inherits the operator's advisorModel setting. Attesters and gate reviews never get it" },
         executor_effort: { type: "string", description: "companion --effort for the executor (default: the CLI's own; per CLI: codex none..xhigh, claude low..max)" },
         attester_effort: { type: "string", description: "companion --effort for the attester (default xhigh; per CLI: codex none..xhigh, muse none..ultra, grok low..xhigh, claude low..max)" },
         setup_cmds: { description: "shell commands run once in each fresh lane worktree before the executor (default: detected from lockfiles, e.g. uv sync / pnpm install --frozen-lockfile; [] = none). A workspace run takes an array for every repo, or {alias: [commands]} (a repo left out is detected)" },
@@ -1946,6 +1949,9 @@ export function registerImplTools(tools, H) {
       const executorModel = params.executor_model;
       if (executorModel !== undefined && (typeof executorModel !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._:\/-]{0,99}$/.test(executorModel)))
         throw new ToolError("executor_model must be a model id (letters, digits, . _ : / -; at most 100 characters)");
+      const executorAdvisorModel = params.executor_advisor_model;
+      if (executorAdvisorModel !== undefined && (typeof executorAdvisorModel !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._:\/-]{0,99}$/.test(executorAdvisorModel)))
+        throw new ToolError("executor_advisor_model must be a model id (letters, digits, . _ : / -; at most 100 characters)");
       const cmdList = (v) => Array.isArray(v) && v.every((c) => typeof c === "string" && c.trim());
       if (params.setup_cmds !== undefined) {
         const ok = cmdList(params.setup_cmds) || (wsIn && params.setup_cmds && typeof params.setup_cmds === "object" && Object.values(params.setup_cmds).every(cmdList));
@@ -1987,7 +1993,7 @@ export function registerImplTools(tools, H) {
       if (!/^>\s*Status:\s*APPROVED by user\b/m.test(planText.split("\n").slice(0, 12).join("\n")))
         throw new ToolError(`plan status is not "APPROVED by user" (checked the first lines of ${planPath})`);
       const planSha = sha256(planText);
-      const cfg = { reviewPolicy: params.review_policy ?? "standard", reviewBoundary: params.review_boundary_interval ?? 2, reviewContract: params.review_contract_version ?? 1, experiment, planPath, planText, planSha, pathEnv, waveCap, laneIterCap, redIterCap, maxLanes, lightGateMax, executor, attester, attesterEffort, executorEffort, executorModel, executorTimeout, gateLanes, qaServers };
+      const cfg = { reviewPolicy: params.review_policy ?? "standard", reviewBoundary: params.review_boundary_interval ?? 2, reviewContract: params.review_contract_version ?? 1, experiment, planPath, planText, planSha, pathEnv, waveCap, laneIterCap, redIterCap, maxLanes, lightGateMax, executor, attester, attesterEffort, executorEffort, executorModel, executorAdvisorModel, executorTimeout, gateLanes, qaServers };
       if (wsIn) return createWorkspaceRun(params, wsIn, cfg);
 
       const top = git(repoIn, ["rev-parse", "--show-toplevel"], { allowFail: true });
@@ -2102,6 +2108,7 @@ export function registerImplTools(tools, H) {
           attester,
           attester_effort: attesterEffort ?? null,
           executor_model: executorModel ?? null,
+          executor_advisor_model: executorAdvisorModel ?? null,
           executor_effort: executorEffort ?? null,
           executor_timeout_sec: executorTimeout,
           protected_paths: parsed.protectedPaths,
@@ -2897,8 +2904,8 @@ export function registerImplTools(tools, H) {
         for (const c of failing)
           // a delta check lists only the failure lines that are new since the run's base, never the baseline noise
           if (Array.isArray(c.new_sigs) && c.new_sigs.length)
-            out.push(`### ${c.ac ?? "check"} \`${c.cmd}\` (exit ${c.exit}: ${c.new_sigs.length} new failure line(s); the ${c.baseline_count ?? 0} baseline failure line(s) are ignored)`, "```", sigList(c.new_sigs), "```");
-          else out.push(`### ${c.ac ?? "check"} \`${c.cmd}\` (exit ${c.exit}${c.timed_out ? ", timed out" : ""})`, "```", logTail(c.log), "```");
+            out.push(`### ${c.ac ?? "check"} \`${c.cmd}\` (exit ${c.exit}: ${c.new_sigs.length} new failure line(s); the ${c.baseline_count ?? 0} baseline failure line(s) are ignored)`, ...(c.acceptance_reason ? [`Not accepted: ${c.acceptance_reason}.`] : []), "```", sigList(c.new_sigs), "```");
+          else out.push(`### ${c.ac ?? "check"} \`${c.cmd}\` (exit ${c.exit}${c.timed_out ? ", timed out" : ""})`, ...(c.acceptance_reason ? [`Not accepted: ${c.acceptance_reason}.`] : []), "```", logTail(c.log), "```");
       }
       const tamper = lane.facts?.iter === lastResult.iter ? lane.facts.tamper ?? [] : [];
       if (tamper.length) {
@@ -3119,6 +3126,7 @@ export function registerImplTools(tools, H) {
         ...(lane.conflict_branch ? ["--conflict-branch", lane.conflict_branch] : []),
         ...(exe ? ["--executor", exe, "--executor-lane", lane.executor] : []),
         ...(exe && s.executor_model ? ["--executor-model", s.executor_model] : []),
+        ...(exe && s.executor_advisor_model ? ["--executor-advisor-model", s.executor_advisor_model] : []),
         ...(exe && s.executor_effort ? ["--executor-effort", s.executor_effort] : []),
         "--prompt-file", promptFile, "--checks-file", checksFile, "--setup-file", setupFile, "--qa-dir", lane.qa_dir, "--port", String(lane.port),
         ...(useMcp ? ["--qa-mcp-config", mcpFile] : []),
@@ -3289,14 +3297,14 @@ export function registerImplTools(tools, H) {
       lane.last_head_sha = r.head_sha;
       lane.last_check_output = lane.out_dir;
       if (Array.isArray(r.base_checks) && !lane.base_checks) {
-        lane.base_checks = r.base_checks.map((c) => ({ ac: c.ac ?? null, cmd: c.cmd, exit: c.exit }));
+        lane.base_checks = r.base_checks.map((c) => ({ ac: c.ac ?? null, cmd: c.cmd, exit: c.exit, ...(typeof c.behavior === "string" ? { behavior: c.behavior } : {}), ...(c.non_run ? { ran_no_test: true } : {}) }));
         // An AC check that passes on the run's ORIGINAL base passes without the feature: it does not test
         // the AC (a plan defect). On a later wave's base it may pass because an earlier wave delivered it.
         // Recorded as residue for spec-flow to carry back to /spec-ralplan; the run keeps going.
         const runBase = repoOf(s, laneRepo(s, lane)).base_sha;
         if (lane.start_from === runBase) {
           s.plan_defects ??= [];
-          for (const c of lane.base_checks.filter((x) => x.ac && x.exit === 0 && (x.behavior === "new" || (s.review_contract_version === 0 && x.behavior === undefined)))) {
+          for (const c of lane.base_checks.filter((x) => x.ac && x.exit === 0 && !x.ran_no_test && (x.behavior === "new" || (s.review_contract_version === 0 && (x.behavior === undefined || x.behavior === "unspecified"))))) {
             if (s.plan_defects.some((d) => d.ac === c.ac)) continue;
             s.plan_defects.push({ ac: c.ac, cmd: c.cmd, lane: lane.id, task_id: lane.task_id, base_sha: runBase, ...(multi(s) ? { repo: laneRepo(s, lane) } : {}), found_at: H.nowIso() });
             H.pushEvent(s, `plan defect: ${c.ac}'s check \`${c.cmd}\` passed on the run's base before any change — it does not test the AC`);
@@ -3417,7 +3425,7 @@ export function registerImplTools(tools, H) {
       // Integrity flags are annotations the attester answers (assign_lane_attest lists them), never a failed
       // iteration: a false positive hard-failed a lane twice before it was bypassed.
       const failing = [
-        ...r.checks.filter((c) => !checkOk(c) && !c.non_run).map((c) => ({ ac: c.ac, cmd: c.cmd, exit: c.exit, ...(Array.isArray(c.new_sigs) ? { new_sigs: c.new_sigs } : {}) })),
+        ...r.checks.filter((c) => !checkOk(c) && !c.non_run).map((c) => ({ ac: c.ac, cmd: c.cmd, exit: c.exit, ...(c.acceptance_reason ? { reason: c.acceptance_reason, execution_status: c.execution_status } : {}), ...(Array.isArray(c.new_sigs) ? { new_sigs: c.new_sigs } : {}) })),
         ...tamper.map((t) => ({ ac: t.ac, cmd: t.cmd, exit: t.exit, path: t.path, reason: t.reason })),
       ];
       // Which of this iteration's disputes need a ruling now: the iteration failed (the executor says a red test is
@@ -4278,7 +4286,7 @@ export function registerImplTools(tools, H) {
         const d = deltas.get(cmd);
         const text0 = d
           ? `The check \`${cmd}\` exits ${rows[0].exit}${rows[0].timed_out ? " (timed out)" : ""} on the merged integration branch (wave ${wave.n}). It already failed on the run's base, so only the failures that are new since then are this run's: fix these ${d.new_sigs.length} new failure line(s) and leave the ${d.baseline_count} baseline failure line(s) alone (they are ignored; the full log is ${rows[0].log ?? "not kept"}).\n\nNew failure lines:\n${sigList(d.new_sigs)}`
-          : `The check \`${cmd}\` exits ${rows[0].exit}${rows[0].timed_out ? " (timed out)" : ""} on the merged integration branch (wave ${wave.n}). Make it pass without breaking the other checks.\n\nLast output:\n${logTail(rows[0].log)}`;
+          : `The check \`${cmd}\` exits ${rows[0].exit}${rows[0].timed_out ? " (timed out)" : ""} on the merged integration branch (wave ${wave.n}).${rows[0].acceptance_reason ? ` It is not accepted: ${rows[0].acceptance_reason}.` : ""} Make it pass without breaking the other checks.\n\nLast output:\n${logTail(rows[0].log)}`;
         const attr = rows.find((x) => x.attribution)?.attribution ?? null;
         const text = attr ? `${text0}\n\n${attributionLine(attr)}` : text0;
         const t = addTask(s, {
@@ -4341,7 +4349,7 @@ export function registerImplTools(tools, H) {
         merged: wave.merge.merged,
         conflicts,
         errors: wave.merge.errors,
-        failing: failing.map((c) => ({ kind: c.kind, ac: c.ac ?? null, cmd: c.cmd, exit: c.exit })),
+        failing: failing.map((c) => ({ kind: c.kind, ac: c.ac ?? null, cmd: c.cmd, exit: c.exit, ...(c.acceptance_reason ? { reason: c.acceptance_reason, execution_status: c.execution_status } : {}) })),
         preexisting,
         all_checks_passed: allPassed,
         deferred_merge_checks: wave.merge.deferred_merge_checks,

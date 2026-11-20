@@ -118,15 +118,19 @@ async function workspaceMerge(flags, outDir, partial, manifest) {
     return a ? byAlias.get(a).worktree : wsRoot;
   };
   const extraEnv = { SPEC_RALPH_WS: wsRoot };
-  const setupResults = (partial.setup = []);
-  for (const entry of manifest.setup) {
-    const cwd = cwdOf(entry.cmd);
-    const r = await runCheck(entry.cmd, { cwd, pathEnv, extraEnv, timeoutSec: 900, log: path.join(outDir, `setup-${setupResults.length + 1}.log`) });
-    setupResults.push({ ...entry, ...r });
-    if (r.exit !== 0 || r.timed_out) throw new InfraError("environment setup failed; baseline and verification were not run");
-  }
+  // Setup runs before the baseline (on the bases) and again after the merge (see waveMerge).
+  const runSetup = async (prefix) => {
+    const results = [];
+    for (const entry of manifest.setup) {
+      const r = await runCheck(entry.cmd, { cwd: cwdOf(entry.cmd), pathEnv, extraEnv, timeoutSec: 900, log: path.join(outDir, `${prefix}-${results.length + 1}.log`) });
+      results.push({ ...entry, ...r });
+      if (r.exit !== 0 || r.timed_out) throw new InfraError("environment setup failed; baseline and verification were not run");
+    }
+    return results;
+  };
   let baseline = null;
   if (manifest.baseline) {
+    const setupResults = (partial.baseline_setup = await runSetup("setup-base"));
     baseline = [];
     for (const [k, c] of manifest.verification.entries()) {
       const log = path.join(outDir, `baseline-${k + 1}.log`);
@@ -139,6 +143,12 @@ async function workspaceMerge(flags, outDir, partial, manifest) {
   for (const r of repos) for (const lane of r.lanes) mergeLane(r.worktree, manifest.wave, lane, outcome, r.alias);
   const heads = Object.fromEntries(repos.map((r) => [r.alias, headSha(r.worktree)]));
   for (const r of repos) partial.repos[r.alias].head_sha = heads[r.alias];
+  try { partial.setup = await runSetup("setup"); }
+  catch (e) {
+    // see waveMerge: restore every repo's pre-merge head so a retried baseline does not measure merged code
+    for (const r of repos) { git(r.worktree, ["reset", "--hard", bases[r.alias]]); git(r.worktree, ["clean", "-fd"]); partial.repos[r.alias].head_sha = bases[r.alias]; }
+    throw new InfraError(`environment setup failed after the merge (${e.message}); the integration branches were restored to their pre-merge heads and verification was not run`);
+  }
   const ran = new Map();
   const runAll = async (list, prefix) => {
     const results = [];
@@ -197,6 +207,8 @@ async function workspaceMerge(flags, outDir, partial, manifest) {
     head_sha: null,
     repos: Object.fromEntries(repos.map((r) => [r.alias, { base_sha: bases[r.alias], head_sha: heads[r.alias] }])),
     check_contract_version: 1,
+    setup: partial.setup,
+    ...(partial.baseline_setup && { baseline_setup: partial.baseline_setup }),
     ...(baseline && { baseline }),
     ...outcome,
     verification,
@@ -227,16 +239,22 @@ async function waveMerge(flags, outDir, partial) {
   resetWorktree(wt);
 
   const base_sha = (partial.base_sha = headSha(wt));
+  // Setup runs on the tree its checks run on: before the baseline (on the base) and again after the merge, so a
+  // wave that changes a lockfile is verified against its own install, and setup output the baseline reset removed
+  // (untracked files) is back.
+  const runSetup = async (prefix) => {
+    const results = [];
+    for (const entry of manifest.setup) {
+      const r = await runCheck(entry.cmd, { cwd: wt, pathEnv, timeoutSec: 900, log: path.join(outDir, `${prefix}-${results.length + 1}.log`) });
+      results.push({ ...entry, ...r });
+      if (r.exit !== 0 || r.timed_out) throw new InfraError("environment setup failed; baseline and verification were not run");
+    }
+    return results;
+  };
   // Verification baseline (first wave only): the repo-wide checks on the code before any lane lands.
-  const setupResults = (partial.setup = []);
-  for (const entry of manifest.setup) {
-    const cwd = wt;
-    const r = await runCheck(entry.cmd, { cwd, pathEnv, timeoutSec: 900, log: path.join(outDir, `setup-${setupResults.length + 1}.log`) });
-    setupResults.push({ ...entry, ...r });
-    if (r.exit !== 0 || r.timed_out) throw new InfraError("environment setup failed; baseline and verification were not run");
-  }
   let baseline = null;
   if (manifest.baseline) {
+    const setupResults = (partial.baseline_setup = await runSetup("setup-base"));
     baseline = [];
     for (const [k, c] of manifest.verification.entries()) {
       const log = path.join(outDir, `baseline-${k + 1}.log`);
@@ -248,6 +266,14 @@ async function waveMerge(flags, outDir, partial) {
   const outcome = { merged: [], already: [], conflicts: [], errors: [] };
   for (const lane of manifest.lanes) mergeLane(wt, manifest.wave, lane, outcome);
   const head_sha = (partial.head_sha = headSha(wt));
+  try { partial.setup = await runSetup("setup"); }
+  catch (e) {
+    // The recorder rejects this result, so the next attempt re-runs the baseline: it must measure the pre-merge
+    // head again, not a merged one whose new failures would read as pre-existing.
+    git(wt, ["reset", "--hard", base_sha]); git(wt, ["clean", "-fd"]);
+    partial.head_sha = base_sha;
+    throw new InfraError(`environment setup failed after the merge (${e.message}); the integration branch was restored to ${base_sha} and verification was not run`);
+  }
 
   const ran = new Map(); // cmd -> result: a command shared by several entries runs once
   const runAll = async (list, prefix) => {
@@ -267,6 +293,8 @@ async function waveMerge(flags, outDir, partial) {
     base_sha,
     head_sha,
     check_contract_version: 1,
+    setup: partial.setup,
+    ...(partial.baseline_setup && { baseline_setup: partial.baseline_setup }),
     ...(baseline && { baseline }),
     ...outcome,
     verification,

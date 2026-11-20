@@ -396,7 +396,7 @@ export function reviewIssues(state) {
     .flatMap((r) => {
       const receipt = r.review_reconciliation;
       if (!receipt || receipt.error) return [{ lane, attempt_id: r.task?.attempt_id, reason: receipt?.error ?? "structured review result required" }];
-      return receipt.findings.filter((f) => !receipt.resolutions?.[f.local_id]).map((f) => ({ lane, attempt_id: r.task?.attempt_id, local_id: f.local_id, reason: "finding awaits reconciliation" }));
+      return receipt.findings.filter((f) => !Object.hasOwn(receipt.resolutions ?? {}, f.local_id)).map((f) => ({ lane, attempt_id: r.task?.attempt_id, local_id: f.local_id, reason: "finding awaits reconciliation" }));
     }));
 }
 

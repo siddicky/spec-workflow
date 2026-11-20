@@ -48,7 +48,7 @@ const FLAGS = [
   "repo", "worktree", "branch", "base", "conflict-branch", "executor", "executor-lane", "prompt-file",
   "checks-file", "out-dir", "iter", "path-env", "hooks-dir", "check-timeout-sec", "executor-timeout-sec",
   "setup-file", "setup-timeout-sec", "qa-dir", "port", "qa-mcp-config", "baseline", "diff-base",
-  "executor-model", "executor-effort", "test-paths", "phase", "pins", "test-runner", "red-sha", "red-files", "red-base",
+  "executor-model", "executor-effort", "executor-advisor-model", "test-paths", "phase", "pins", "test-runner", "red-sha", "red-files", "red-base",
   // a workspace run: the merged workspace (the _merge worktrees laid out like the workspace), as $SPEC_RALPH_WS
   "workspace-root",
 ];
@@ -573,11 +573,12 @@ function readMcpServers(file) {
 
 // Companion argv; the prompt (the file's content) travels as the single last element.
 // model/effort: the run's executor_model / executor_effort; omitted, the companion's own defaults.
-function companionArgs({ executor, lane, timeoutSec, hooksDir, mcpConfig, prompt, model, effort, disputesFile }) {
+// advisorModel: claude only (the run's executor_advisor_model); without it the companion turns the advisor off.
+function companionArgs({ executor, lane, timeoutSec, hooksDir, mcpConfig, prompt, model, effort, advisorModel, disputesFile }) {
   const tuning = [...(model ? ["--model", model] : []), ...(effort ? ["--effort", effort] : [])];
   if (lane === "claude") {
     const mcp = mcpConfig ? ["--mcp-config", mcpConfig, "--strict-mcp-config"] : [];
-    return [executor, "task", "--full-access", ...tuning, ...mcp, "--timeout-sec", String(timeoutSec),
+    return [executor, "task", "--full-access", ...tuning, ...(advisorModel ? ["--advisor-model", advisorModel] : []), ...mcp, "--timeout-sec", String(timeoutSec),
       "--disallowed-tools", CLAUDE_DENIED_TOOLS, prompt];
   }
   // codex: -c values are TOML, and JSON string/array literals are valid TOML values. Its shell tools
@@ -738,7 +739,7 @@ async function laneIter(flags, outDir, partial) {
   const [cmd, args] = override
     ? ["/bin/sh", ["-c", override]]
     : [process.execPath, companionArgs({ executor, lane, timeoutSec: execTimeout, hooksDir, mcpConfig, prompt,
-        model: flags["executor-model"], effort: flags["executor-effort"], disputesFile })];
+        model: flags["executor-model"], effort: flags["executor-effort"], advisorModel: flags["executor-advisor-model"], disputesFile })];
   const executorStartedAt = new Date().toISOString();
   const run = await runGroup(cmd, args, {
     cwd: wt,

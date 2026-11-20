@@ -55,7 +55,7 @@ When it is multi-repo:
 - **State** `<root>/.spec-ralph/`: `state.json` (`builds` per run: `slug`, `plan_path`, `tracker`, `status`, `outcome`, `report`, per repo `path` / `integration_branch` / `base_sha` / `head`; `reviews` per review run; `claims` alias → the open build holding it), `runs/<run8>/` (a build's tracker, report, worktrees, lanes, waves, gate, qa), `reviews/<slug>/` (a plan review's `review-run/`). The tracker writes `state.json`; you only read it. A run's own `tracker.json` is the truth when they disagree.
 - **Plan** (stage 2 writes it, you check it): `## Repos` bullets, alias first, only the repos the plan changes; `Repo: <alias>` per step, one repo per step, cross-repo work split into steps with `Depends on`; `[alias]` on an AC cell, Verification bullet or protected/test glob that runs outside its step's repo; a check reading another repo uses `$SPEC_RALPH_WS/<repo dir>/...`, which exists at the wave merge (in a lane it shows the other repos at their last merged state). Every stored check becomes `SR_REPO=<alias> <command>`.
 - **Build** (stage 3): `create_impl_run workspace=<root>`; one integration branch per repo; one merge and one gate per wave over all repos; refused with `--light`, nested repos, unknown aliases, dirty repos or a repo another open build holds. Closing releases the claims.
-- **Server**: 1.13.0 or later (section 3 preflight).
+- **Server**: 1.13.1 or later (section 3 preflight).
 
 When it is single-repo and a workspace exists above the cwd, still read `claims`: a repo held by an open workspace build cannot take a single-repo build (`create_impl_run` refuses), so it goes in `Blocks:` at stage 3.
 
@@ -103,7 +103,7 @@ Stage 0 uses the same brief: `Next: /spec-deep-dive <args>`, `Lanes: none (three
 
 Options: **Go** · **Change args** (mode, lanes, models, effort, cycles, caps) · **Stop**. If `Blocks` is not "none", leave Go out and say what clears each blocker.
 
-**Server preflight (stages 2 and 3):** before the brief, call `list_runs {}` and read `server_version`. Required: `1.13.0` for stage 3 (spec-ralph requires it for every build), `1.13.0` for stage 2 as well, including multi-repo and light reviews. Below that, or absent (a 1.9.0 server reports none, and it silently ignores the `min_server_version` and `carry_from` parameters the stages pass), put the blocker in `Blocks:` ("the running review-tracker is older than <version>: start a new Claude Code session so it picks up the reinstalled plugin") and leave Go out. The stages repeat this check; a server that ignores unknown parameters cannot be stopped by a parameter.
+**Server preflight (stages 2 and 3):** before the brief, call `list_runs {}` and read `server_version`. Required: `1.13.1` for stage 3 (spec-ralph requires it for every build), `1.13.1` for stage 2 as well, including multi-repo and light reviews. Below that, or absent (a 1.9.0 server reports none, and it silently ignores the `min_server_version` and `carry_from` parameters the stages pass), put the blocker in `Blocks:` ("the running review-tracker is older than <version>: start a new Claude Code session so it picks up the reinstalled plugin") and leave Go out. The stages repeat this check; a server that ignores unknown parameters cannot be stopped by a parameter.
 
 `Lanes` names the resolved model, never "default": read it from the companion's `DEFAULT_MODEL` and the `*_COMPANION_MODEL` env var (section 4), and check that the CLI resolves on the login PATH before you show it.
 
@@ -148,7 +148,7 @@ Always pass `--lanes` explicitly to spec-ralplan so the operator sees the exact 
 
 `--cycles`: 3 unless the operator says otherwise (1 in light mode). spec-ralph: pass `--max-lanes` and `--wave-cap` only if the operator set them. Its gate lanes already default to codex, muse and grok.
 
-Models: every companion passes `--model` by default (codex `gpt-6-astra`, claude `claude-fable-5-1`, muse `muse-wonder-1.0`, grok `grok-4.7-build-fast`; owner, 2026-11-07). `CODEX_COMPANION_MODEL`, `CLAUDE_COMPANION_MODEL`, `MUSE_COMPANION_MODEL` and `GROK_COMPANION_MODEL` override them, and an empty value uses the CLI's own default. The light path sets `CODEX_COMPANION_MODEL=gpt-6-luna` on the codex commands it launches (owner, 2026-11-12; `gpt-6.1-sol` before that); show that model in its `Lanes` line.
+Models: every companion passes `--model` by default (codex `gpt-6-astra`, claude `claude-fable-5-1`, muse `muse-wonder-1.0`, grok `grok-4.7-build-fast`; owner, 2026-11-07). `CODEX_COMPANION_MODEL`, `CLAUDE_COMPANION_MODEL`, `MUSE_COMPANION_MODEL` and `GROK_COMPANION_MODEL` override them, and an empty value uses the CLI's own default. The light path sets `CODEX_COMPANION_MODEL=gpt-6-luna` on the codex commands it launches (owner, 2026-11-12; `gpt-6.1-sol` before that); show that model in its `Lanes` line. A non-light stage 2 (spec-ralplan) sets codex `gpt-6.1-sol`, claude-blind `claude-fable-5-2`, muse `muse-wonder-1.0` and grok `grok-4.7-build-fast`, every lane at effort `high` (owner, 2026-11-16); show those in its `Lanes` line.
 
 ## 5. Carry residue forward
 

@@ -40,6 +40,7 @@ SHARDS=(
   "v19|test-v19.sh|all|"
   "experiment|test-experiment.sh|all|"
   "reliability|test-reliability.sh|all|"
+  "audit-fixes|test-audit-fixes.sh|all|"
   "executor-recovery|test-executor-recovery.sh|all|"
   "red-provenance|test-red-provenance.sh|all|"
   "red-4-6|test-red.sh|4-6|"

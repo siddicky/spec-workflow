@@ -36,7 +36,7 @@ function usage() {
     "      Review local git state (working tree or vs a base ref). No focus text.",
     "  adversarial-review [--wait|--background] [--base <ref>] [--scope ...] [focus ...]",
     "      Same target selection as review, with adversarial framing and focus text.",
-    "  task [--read-only|--full-access] [--resume-last|--fresh] [--model <id>] [--effort <level>]",
+    "  task [--read-only|--full-access] [--resume-last|--fresh] [--model <id>] [--effort <level>] [--advisor-model <id>]",
     "       [--disallowed-tools <csv>] [--mcp-config <file>] [--strict-mcp-config] [--timeout-sec <n>] [--idle-timeout-sec <n>] <prompt text>",
     "      Forward a delegated prompt to a fresh headless Claude run.",
     "",
@@ -88,6 +88,7 @@ function parseArgs(argv, { allowTaskFlags }) {
     scope: null,
     model: null,
     effort: null,
+    advisorModel: "",
     timeoutSec: DEFAULT_TIMEOUT_SEC,
     readOnly: false,
     fullAccess: false,
@@ -122,6 +123,9 @@ function parseArgs(argv, { allowTaskFlags }) {
         break;
       case "--model":
         opts.model = takeVal(a);
+        break;
+      case "--advisor-model":
+        opts.advisorModel = takeVal(a);
         break;
       case "--effort":
         opts.effort = takeVal(a);
@@ -318,9 +322,14 @@ function writeChildPidfile(child) {
   }
 }
 
-function runClaude({ prompt, model, effort, readOnly, fullAccess, disallowedTools, mcpConfig, strictMcp, resumeSessionId, timeoutSec }) {
+function runClaude({ prompt, model, effort, advisorModel = "", readOnly, fullAccess, disallowedTools, mcpConfig, strictMcp, resumeSessionId, timeoutSec }) {
   return new Promise((resolve, reject) => {
     const args = ["-p", "--output-format", "json"];
+    // No lane inherits the caller's advisorModel: it adds a server-side `advisor` tool that --disallowed-tools
+    // cannot remove, and one call to it took ~25 min of a 30 min lane (clauth run, 2026-11-07). An empty value turns
+    // it off. A write-capable task may opt in with --advisor-model (spec-ralph's executor_advisor_model); a
+    // read-only review never gets it.
+    args.push("--settings", JSON.stringify({ advisorModel: readOnly ? "" : advisorModel || "" }));
     if (resumeSessionId) args.push("--resume", resumeSessionId);
     const useModel = model || DEFAULT_MODEL;
     if (useModel) args.push("--model", useModel);
@@ -328,11 +337,8 @@ function runClaude({ prompt, model, effort, readOnly, fullAccess, disallowedTool
     if (readOnly) {
       args.push("--permission-mode", "plan");
       args.push("--disallowed-tools", [...READ_ONLY_DISALLOWED_TOOLS, ...(disallowedTools ? [disallowedTools] : [])].join(","));
-      // A review lane must not inherit the caller's session tooling. A user-level advisorModel adds a
-      // server-side `advisor` tool that --disallowed-tools cannot remove; one call to it took ~25 min
-      // of a 30 min lane (clauth run, 2026-11-07). An empty advisorModel turns it off. The caller's
-      // MCP servers are dropped too, unless the caller passes its own --mcp-config.
-      args.push("--settings", JSON.stringify({ advisorModel: "" }));
+      // A review lane must not inherit the caller's session tooling: the caller's MCP servers are dropped,
+      // unless the caller passes its own --mcp-config.
       if (!mcpConfig) strictMcp = true;
     } else {
       args.push("--permission-mode", fullAccess ? "bypassPermissions" : "acceptEdits");
@@ -451,7 +457,11 @@ async function finish(result, timeoutSec) {
   if (result.code !== 0) {
     const how = result.signal ? ` (signal ${result.signal})` : "";
     const tail = result.stderr.trim().split("\n").slice(-10).join("\n");
-    process.stderr.write(`claude-companion: claude exited with code ${result.code ?? "unknown"}${how}\n${tail}\n`);
+    // The CLI reports most failures (auth, quota, bad model) as a JSON result with is_error on stdout, not on stderr.
+    let detail = "";
+    try { const p = JSON.parse(result.stdout); detail = [Array.isArray(p.errors) ? p.errors.map((e) => (typeof e === "string" ? e : JSON.stringify(e))).join("\n") : "", p.subtype && p.subtype !== "success" ? `subtype=${p.subtype}` : ""].filter(Boolean).join("\n"); } catch {}
+    const said = [(result.parsedOk ? result.finalMessage ?? "" : result.stdout).trim(), detail].filter(Boolean).join("\n").split("\n").slice(-10).join("\n");
+    process.stderr.write(`claude-companion: claude exited with code ${result.code ?? "unknown"}${how}\n${[tail, said].filter(Boolean).join("\n")}\n`);
     process.exit(result.code || 1);
   }
   process.stdout.write(result.parsedOk ? (result.finalMessage ?? "") : result.stdout);
@@ -513,12 +523,13 @@ async function main() {
       if (!resumeSessionId) die(`no previous claude-companion session to resume for ${repo}`);
     }
     process.stderr.write(
-      `claude-companion: task repo=${repo} ${resumeSessionId ? `(resumed ${resumeSessionId})` : "fresh"} ${opts.readOnly ? "read-only" : opts.fullAccess ? "full-access" : "write-capable"} model=${opts.model || DEFAULT_MODEL || "default"} effort=${opts.effort || "default"} timeout=${opts.timeoutSec}s\n`
+      `claude-companion: task repo=${repo} ${resumeSessionId ? `(resumed ${resumeSessionId})` : "fresh"} ${opts.readOnly ? "read-only" : opts.fullAccess ? "full-access" : "write-capable"} model=${opts.model || DEFAULT_MODEL || "default"} effort=${opts.effort || "default"} advisor=${(!opts.readOnly && opts.advisorModel) || "off"} timeout=${opts.timeoutSec}s\n`
     );
     const result = await runClaude({
       prompt: text || "Continue from the previous session's state.",
       model: opts.model,
       effort: opts.effort,
+      advisorModel: opts.advisorModel,
       readOnly: opts.readOnly,
       fullAccess: opts.fullAccess,
       disallowedTools: opts.disallowedTools,
