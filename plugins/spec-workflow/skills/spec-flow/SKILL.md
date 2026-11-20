@@ -148,7 +148,7 @@ Always pass `--lanes` explicitly to spec-ralplan so the operator sees the exact 
 
 `--cycles`: 3 unless the operator says otherwise (1 in light mode). spec-ralph: pass `--max-lanes` and `--wave-cap` only if the operator set them. Its gate lanes already default to codex, muse and grok.
 
-Models: every companion passes `--model` by default (codex `gpt-6-astra`, claude `claude-fable-5-1`, muse `muse-wonder-1.0`, grok `grok-4.7-build-fast`; owner, 2026-11-07). `CODEX_COMPANION_MODEL`, `CLAUDE_COMPANION_MODEL`, `MUSE_COMPANION_MODEL` and `GROK_COMPANION_MODEL` override them, and an empty value uses the CLI's own default. The light path sets `CODEX_COMPANION_MODEL=gpt-6-luna` on the codex commands it launches (owner, 2026-11-12; `gpt-6.1-sol` before that); show that model in its `Lanes` line.
+Models: every companion passes `--model` by default (codex `gpt-6-astra`, claude `claude-fable-5-1`, muse `muse-wonder-1.0`, grok `grok-4.7-build-fast`; owner, 2026-11-07). `CODEX_COMPANION_MODEL`, `CLAUDE_COMPANION_MODEL`, `MUSE_COMPANION_MODEL` and `GROK_COMPANION_MODEL` override them, and an empty value uses the CLI's own default. The light path sets `CODEX_COMPANION_MODEL=gpt-6-luna` on the codex commands it launches (owner, 2026-11-12; `gpt-6.1-sol` before that); show that model in its `Lanes` line. A non-light stage 2 (spec-ralplan) sets codex `gpt-6.1-sol`, claude-blind `claude-fable-5-2`, muse `muse-wonder-1.0` and grok `grok-4.7-build-fast`, every lane at effort `high` (owner, 2026-11-16); show those in its `Lanes` line.
 
 ## 5. Carry residue forward
 

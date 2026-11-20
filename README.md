@@ -48,6 +48,8 @@ You need Node 22 or newer, and the CLI for each review lane you use (`codex`, `m
 | [Spec and plan format](docs/plan-format.md) | Every section a spec or plan can have, with examples |
 | [Multi-repo builds](docs/multi-repo.md) | Workspaces, per-repo branches, cross-repo checks |
 | [Red-first tests](docs/red-first.md) | The experimental tests-first phase and how it was validated |
+| [Reliability and recovery](docs/reliability.md) | Review reconciliation, acceptance evidence, remote holds and verification retries |
+| [Experiment capture](docs/experiments.md) | Enable capture, export results and compare review policies |
 | [Development](docs/development.md) | Repository layout, running the tests, contributing |
 
 Release notes for each version are in [`plugins/spec-workflow/README.md`](plugins/spec-workflow/README.md). Known gaps are in [`KNOWN-ISSUES.md`](plugins/spec-workflow/review-tracker/KNOWN-ISSUES.md).
@@ -60,4 +62,50 @@ Release notes for each version are in [`plugins/spec-workflow/README.md`](plugin
 
 ## Experiment capture
 
-Use `/spec-flow <target> --experiment <manifest.json>` to preserve comparable run histories and evidence across reviews, builds and retries. Capture does not change the workflow. See [Experiment setup and data contract](docs/experiments.md).
+Experiment output is opt-in for each new episode. Capture preserves run histories, prompts, checks, findings, model usage when available, and final revisions. It leaves the selected workflow unchanged; red-first stays off by default.
+
+Requires plugin **0.9.0 / tracker 1.13.0** or newer. Update the installed plugin and start a new Claude Code session before using it.
+
+1. From this repository's root, create a protocol outside the task's tracked source:
+
+   ```sh
+   mkdir -p ~/experiments/spec-workflow
+   cat > ~/experiments/spec-workflow/protocol.json <<'JSON'
+   {
+     "study_id": "workflow-observations",
+     "task_id": "task-01",
+     "arm": "standard",
+     "hypothesis": "Measure workflow reliability and review overhead",
+     "primary_metric": "Verified delivery and independently measured important defects",
+     "evaluation_protocol": "independent-review-v1",
+     "assignment_method": "Manual capture; not a randomized comparison",
+     "workflow": {
+       "review_policy": "standard",
+       "red_first": false
+     }
+   }
+   JSON
+   node plugins/spec-workflow/review-tracker/bin/experiment.mjs init ~/experiments/spec-workflow/protocol.json
+   ```
+
+   The helper prints the absolute path of a generated `<episode UUID>.experiment.json`.
+
+2. Copy that path into the Claude Code command:
+
+   ```text
+   /spec-flow <target> --experiment /absolute/path/<episode UUID>.experiment.json
+   ```
+
+   The same flag works on `/spec-ralplan` and `/spec-ralph`. Reuse the manifest for review, build and recovery within that episode. Existing runs cannot be enrolled retroactively. An arm label records the assignment; it does not select a different review policy.
+
+3. Export a JSON dataset during or after the run, using the same manifest:
+
+   ```sh
+   node plugins/spec-workflow/review-tracker/bin/experiment.mjs export /absolute/path/<episode UUID>.experiment.json > ~/experiments/spec-workflow/episode.dataset.json
+   ```
+
+Archives are saved by default under `~/.local/state/review-tracker/experiments/<study_id>/<episode_id>/`. If you override `REVIEW_TRACKER_STATE_DIR` or `XDG_STATE_HOME`, use the same configuration for the tracker and helper. Export also accepts the archive directory if the original manifest is gone.
+
+Missing usage remains unknown, rather than zero. If a successful tracker action reports `capture.status: degraded`, call the tracker tool `retry_experiment_capture {run_id}` to repair capture without repeating the action.
+
+See [Experiment setup and data contract](docs/experiments.md) for independent evaluations, randomized matched assignments and the opt-in reduced-review policy.
