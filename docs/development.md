@@ -67,6 +67,10 @@ Any suite also runs on its own, for example `zsh plugins/spec-workflow/review-tr
 | `test-gate-model.sh` | generated plan-review sequences against the gate model |
 | `test-v13.sh` to `test-v19.sh`, `test-close-run.sh` | plan-review tools, version by version |
 | `test-jev-integrity.sh` | test-edit flags against a fake TypeSafe client |
+| `test-test-edit-fallback.sh` | TypeSafe availability and the heuristic test-edit check used without it |
+| `test-vacuous-checks.sh` | a `[new]` test check that passes at base because its test files are missing |
+| `test-ref-diffs.sh`, `test-env-dedupe.sh` | compact remote-ref sidecars, interned environment receipts |
+| `test-integration-wiring.sh` | how those reach `create_impl_run`, `record_lane_iteration`, plan defects and the report |
 | `companions.sh` | lane companions, including the read-only sandbox with a fake grok (macOS only) |
 | `test-validation-kit.sh` | the red-first validation kit, with no model calls |
 | `launcher.sh`, `state-dir.sh`, `run-all-selftest.sh` | the launcher, state-dir handling, the runner itself |

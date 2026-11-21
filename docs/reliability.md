@@ -29,13 +29,25 @@ The count in `FIX-FIRST (N must-fix)` equals CRITICAL/MAJOR entries. Empty findi
 
 Use `ledger_add` to record a supported claim, including the scope fields for CRITICAL/MAJOR findings. `reconcile_review.resolutions` maps a `local_id` to disposition `new`/`duplicate` plus `finding_id`, or `rejected` plus evidence. MINOR/NOTE can be `deferred`. A blocking `new_scope` proposal can be deferred only with `override: true`; its risk remains recorded. A mapping does not adopt the claim. Adoption still needs evidence and the normal adjudication process. New scope in the ledger additionally requires `approve_review_scope`. Fix attestations retain the hash of the original claim; a newly discovered concern receives a separate finding and scope decision.
 
+## Reviewer rosters
+
+Plan review and full build gates default to Codex verification and Claude blind discovery. A light build gate uses the verify lane alone. The build freezes `gate_lanes` at creation and rejects an explicit roster change on resume. The roster is independent of `review_policy`, which controls when full or focused reviews run. Select an attack lane or extra providers explicitly. Existing runs continue with the roster they started with.
+
 ## Acceptance checks
 
 Every real runner check carries contract version 1: kind, execution status, available selected/executed counts, expected acceptance IDs, result, evidence revision, command/cwd and environment receipt. Test output adapters prefer JSON (Jest/Vitest, Playwright, Go, pytest) and support common text summaries (Node TAP, unittest, cargo, pytest, Jest/Vitest, Mocha, RSpec, PHPUnit and dotnet). Unrecognized test coverage stays `unknown` and cannot verify acceptance. Explicit zero-selection/zero-execution, timeouts and infrastructure failures cannot verify acceptance. Static assertions need no test count.
 
 In an AC trace table's Verified by cell, use `[behavioral_test]`, `[regression_check]` or `[static_assertion]`, and `[new]` or `[existing]`. These tags are outside the backticked command. A regression protecting existing behavior can pass on base. Only a check explicitly marked `[new]` is automatically reported as potential plan-defect residue for passing on the original base. Untagged legacy imports keep their earlier reporting contract.
 
+A `[new]` behavioral or regression check can also pass on any base for a worse reason: it names test files that do not exist yet, and runners such as vitest or `encore test` skip a missing path and exit 0. The baseline marks that row vacuous (`vacuous`, `missing_tests`), the lane's answer lists it under `vacuous_on_base` rather than `passed_on_base`, a `vacuous_on_base` plan defect is recorded whatever the base, and the check fails until every named file exists (a green iteration that leaves one missing is a non-run). Plan lint warns before the build when a `[new]` check names a missing test file that no step's `Files:` creates.
+
 The shared API also represents `manual_evidence`; it requires evidence explicitly bound to the checked revision. A populated receipt or count is evidence of execution, not proof that a test asserts the right behavior; review and attestation still judge that claim.
+
+## Lane recovery and red test review
+
+Each lane assignment records its attempt ID and effective executor timeout. A retry can override the run budget with `assign_lane_iteration.executor_timeout_sec` and `executor_timeout_reason`. Both resume paths reject a request to change the saved budget. The next prompt reads the previous recorded result from that attempt's artifact directory, including after an interrupted dispatch. A missing or mismatched recorded result stops assignment with its path.
+
+Red test review examines the full change from the reviewed red revision, including insertions. If Jev is skipped (including when TypeSafe is not configured, where a heuristic check still flags what it can), the final attester must explicitly dispose of each changed red file. A dispute can approve specific Git hunks on the reviewed candidate. Existing file-wide releases are re-evaluated on the next recorded iteration.
 
 ## Baselines and verification
 
@@ -47,7 +59,7 @@ Comparison prefers structured failing-test identities and compiler codes/message
 
 ## Remote observations
 
-Push-prevention layers remain active. Every fetch and distinct push URL is observed after merges, across every ref name. Changed or unavailable refs produce persistent incidents with before/after evidence, repository and any match to this run's commits. A nonmatching ref name does not prove external authorship. The tracker holds uncertain publication evidence instead of aborting the build.
+Push-prevention layers remain active. Every fetch and distinct push URL is observed after merges, across every ref name. Changed or unavailable refs produce persistent incidents with before/after evidence, repository and any match to this run's commits. A nonmatching ref name does not prove external authorship. The tracker holds uncertain publication evidence instead of aborting the build. To keep `tracker.json` readable, each distinct ref snapshot is written once to `remote-refs/<sha256>.txt` beside it and the tracker keeps a compact ref (hash, ref count, file); incidents keep the per-ref changes. Likewise a check's environment receipt is stored once in the tracker's `environments` and rows point to it with `environment_ref`. Trackers written before either keep their inline copies.
 
 Use `resolve_remote_hold {run_id, incident_id, resolution, evidence}`. Resolutions are `external_movement`, `verification_restored`, or `acknowledged_publication`; the last retains publication risk explicitly. Restoration requires an available snapshot, and unexplained changes across an outage require attribution. Repeated observations do not duplicate incidents. Continue the same build after resolution; `impl_status.next` supplies the recovery step.
 

@@ -57,13 +57,13 @@ Each lane gets its own port block for dev servers (`$SPEC_RALPH_PORT`), reserved
 Passing checks prove only as much as the checks do. Four layers work on that:
 
 1. **Facts measured in plain code.** These cost nothing and a lane cannot argue with them.
-   - Each lane's checks first run on the wave base. A check that already passes there is named to the executor and the attester, and a check marked [new] that passes on the original base is recorded as potential plan-defect residue. Existing-behavior regression checks may pass there.
+   - Each lane's checks first run on the wave base. A check that already passes there is named to the executor and the attester, and a check marked [new] that passes on the original base is recorded as potential plan-defect residue. Existing-behavior regression checks may pass there. A `[new]` test check that passes there only because the test files it names do not exist yet (the runner skipped them) is marked vacuous: it fails until they exist, and it is recorded as a plan defect with the missing files.
    - Every iteration's diff is scanned for changed test files and for files the checks read.
    - Editing a check's own script, or a file under `## Protected paths`, without the plan step naming it, fails the iteration.
    - Repo-wide Verification commands are baselined before wave 1. A failing command whose failure lines all match the baseline is pre-existing; only new failure lines become a fix task.
    - An AC's merge check runs only once every task that delivers it has landed.
 2. **Red-first tests (experimental).** Failing tests are written and reviewed before any implementation, then frozen. See [Red-first tests](red-first.md).
-3. **Test-edit flags.** With a TypeSafe key, each changed test hunk is judged for a weakened assertion or a disabled test. A flag never fails an iteration on its own; the attester must answer it, and a PROBLEM answer means not FIXED.
+3. **Test-edit flags.** With a TypeSafe key, each changed test hunk is judged for a weakened assertion or a disabled test. Without one, a deterministic heuristic reads the same hunks (assertions removed or loosened, skip markers added) and its flags say `heuristic:`; `create_impl_run` reports which applies. A flag never fails an iteration on its own; the attester must answer it, and a PROBLEM answer means not FIXED.
 4. **Model judges, given the facts.** Attester and gate prompts carry the harness facts and are built from skeletons the tracker hands out; the tracker refuses a prompt that drops the skeleton or leaves a placeholder.
 
 ## The review-tracker server

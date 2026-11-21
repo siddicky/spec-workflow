@@ -3,7 +3,7 @@
 A spec-first pipeline for Claude Code. Each stage writes a file you approve before the next stage can start:
 
 1. `/spec-interview [--threshold PCT] [--resume <spec>] <idea>` runs a Socratic interview gated by a computed ambiguity score. It writes `.claude/specs/<slug>.md` and asks you to approve it.
-2. `/spec-ralplan <spec> [--mode advisory|combo|adversary|light] [--lanes a:role,...] [--cycles N] [--resume RUN_ID]` turns an approved spec into `.claude/specs/<slug>.plan.md`. Other model CLIs ("lanes": codex, muse, grok) review or attack the plan before you approve it. The plan states what the build needs: `Depends on:` and `Files:` per step and `## Pins`, the behaviours each AC's tests must pin.
+2. `/spec-ralplan <spec> [--mode advisory|combo|adversary|light] [--lanes a:role,...] [--cycles N] [--resume RUN_ID]` turns an approved spec into `.claude/specs/<slug>.plan.md`. The default plan gate uses Codex verification and Claude blind discovery. Use `--mode combo` for a separate attack review and `--lanes` to opt into a different roster. The plan states what the build needs: `Depends on:` and `Files:` per step and `## Pins`, the behaviours each AC's tests must pin.
 3. `/spec-ralph <plan> [--light] [--max-lanes N] [--wave-cap N] [--workspace <root>]` builds an approved plan as a loop of waves. Rules pick each wave's tasks (plan order, `Depends on:` dependencies that have merged, shared `Files:`, the lane cap), every task runs in its own git worktree, and each wave is merged, checked and gate-reviewed. The result is a local branch `spec-ralph/<slug>-<run>/integration` plus `<repo>/.spec-ralph/report.md`. Nothing is pushed and no PR is opened. A plan with `## Repos` changes several repos of a workspace: one integration branch per repo (see 0.6.0 below).
 4. `/spec-flow [idea | problem | spec | plan | slug] [--deep-dive] [--light]` drives the stages. It works out where an idea, spec or plan stands, briefs you at each stage boundary (output, open items, next command, cost), carries leftover findings forward, and starts the next stage only after you say go.
 
@@ -12,6 +12,18 @@ A spec-first pipeline for Claude Code. Each stage writes a file you approve befo
 **Ship, then fix what production shows.** Every review finding carries a realism rating. `EXPECTED` (it happens in the workflow and at the scale the spec states) holds the gate; `EDGE` (it needs a crash window, a lost response, a volume spike or a similar coincidence) is written to `.claude/specs/<slug>.known-issues.md` with its trigger, production signal and fix, and the build ships with it. Damage listed in the spec's `## Stakes` blocks at any realism.
 
 `/spec-ralplan` and `/spec-ralph` make paid lane calls, and `/spec-ralph` gives its executors a full shell. They run only when you call them or approve them in `/spec-flow`. There is no `disable-model-invocation` flag, because spec-flow has to be able to invoke them after your go-ahead.
+
+## 0.10.0 — vacuous checks, test-edit fallback, smaller tracker (tracker 1.14.0)
+
+- A `[new]` test check that exits 0 on the base while test files it names do not exist is **vacuous**, not passed: the base row carries `vacuous` and `missing_tests`, the executor is told to create the files, and on any wave base it becomes a plan defect of kind `vacuous_on_base` (a real pass on the run's base stays `passed_on_base`). A green iteration that leaves a named test file missing fails the check. Paths resolve through `--prefix`/`cd` directories and workspace selectors (`pnpm --filter`, `npm -w`). The plan lint warns when a `[new]` check names a test file that does not exist and no step creates.
+- Test-edit review without TypeSafe: `create_impl_run`, `impl_status` and the spec-flow preview report `test_edit_review` (TypeSafe available or not, how to configure it). Without TypeSafe, `record_lane_iteration` runs a deterministic heuristic over changed test hunks (removed, commented-out or loosened assertions, lowered assertion counts, added skip/only markers) and records the skip itself; its flags reach the attester as `FLAG J-n`. `jev:false` is no longer needed when TypeSafe is not configured.
+- Smaller tracker: remote-ref snapshots are stored once, content-addressed, in `remote-refs/<sha256>.txt` next to `tracker.json`; the tracker keeps `{sha256, refs, file}` per remote and per-ref `changes` on incidents. Environment receipts are interned in `s.environments` and rows carry `environment_ref`. Older trackers are migrated when loaded. The tracker format changed: a 1.13.x server must not open a run written by 1.14.0.
+
+## 0.9.2 — Claude and Codex review defaults (tracker 1.13.2)
+
+- Plan reviews and full build gates default to Codex verification and Claude blind discovery. Light waves use only Codex verification. Task attestation stays cross-vendor.
+- Standard plan review uses GPT 6.2 Sol and Claude Opus 5.5 at high effort. Standard builds use GPT 6.2 Sol at low effort (medium on light wave gates) and Claude Sonnet 5.5 at xhigh, with Claude Opus 5.5 available as the Claude executor advisor.
+- Select attack review or extra providers explicitly with plan `--mode combo` / `--lanes` and build `--gate-lanes`. Build rosters are fixed at creation. Existing builds keep their saved choices.
 
 ## 0.9.1 — review reconciliation and acceptance fixes (tracker 1.13.1)
 
@@ -31,13 +43,13 @@ Passing checks prove only as much as the checks do. Four layers keep the checks 
 
 1. **Tests are written first, against the plan (experimental, off by default).** With `create_impl_run red_first: true`, a task whose plan step has pins starts in a red phase (without it every lane is green and `## Pins` / `## Test runner` are only parsed and linted): the lane writes failing tests only, one per pin, with expected values taken from the plan or spec. The harness checks in code that only test files changed, every pin id is in a test, and every check fails because a test fails (not a missing runner, no tests found, or a timeout). A reviewer from a different vendor reads the tests before any code exists and answers per pin (`RED P-1.1: OK|WEAK`). Then the implementation iterations run with the red tests frozen: changing or deleting one fails the iteration, adding tests is free, and an executor that believes a red test is wrong can dispute it (`RED-DISPUTE`), which the reviewer rules on. Gate findings follow the same flow when the plan names a `## Test runner`. ACs several steps deliver have their pins checked at the wave gate as required coverage.
 2. **The harness measures facts in plain code.** These facts cost nothing, are the same for the same commit, and a lane can't argue with them.
-   - Each lane's checks run on the wave base before the coder starts, and any that already pass are named to the coder and the attester.
+   - Each lane's checks run on the wave base before the coder starts, and any that already pass are named to the coder and the attester. A `[new]` test check that passes there only because its test files are missing is marked vacuous instead and fails until they exist.
    - Every iteration's diff is scanned for changed test files and for files the checks read. One test-path matcher serves the runner and the server; `## Test paths` extends it.
    - Editing a check's own script, or a file under `## Protected paths`, without the plan step naming it fails the iteration.
    - The repo-wide Verification commands are baselined before wave 1 and judged by delta: a failing command whose failure lines all match the baseline is pre-existing, and only new lines become a fix task. A wave whose only failures are pre-existing shows `pass*` in the report.
    - An AC's merge check runs only once every task that delivers it has landed. Before that it is expected to fail and would spawn an out-of-order fix task. `complete` is refused while any AC's check is still deferred, a task is open, or anything changed after the latest merge.
    - Failure signatures mask runner summary counts ("3 failed, 120 passed"), so adding an unrelated test doesn't re-charge an old failure as new.
-3. **TypeSafe flags test edits, and the attester answers.** For each changed test hunk TypeSafe (Jev) judges whether an assertion was weakened or a test disabled. A flag never fails an iteration: it becomes a note in the attester's prompt, and the attester answers every flag (`FLAG J-1: OK|PROBLEM`) before its verdict. A PROBLEM flag means not FIXED. This is the only model call the server makes itself. With no TypeSafe key the build runs without it and the report lists every iteration recorded without the pass.
+3. **TypeSafe flags test edits, and the attester answers.** For each changed test hunk TypeSafe (Jev) judges whether an assertion was weakened or a test disabled. A flag never fails an iteration: it becomes a note in the attester's prompt, and the attester answers every flag (`FLAG J-1: OK|PROBLEM`) before its verdict. A PROBLEM flag means not FIXED. This is the only model call the server makes itself. With no TypeSafe key or SDK a deterministic heuristic reads the same hunks instead (an assertion removed with nothing replacing it, commented out or reduced to a truthiness check, an assertion count lowered, a skip or `.only` marker added). Its flags start with `heuristic:` and reach the attester as `J-n` the same way. `create_impl_run` and `impl_status` report which one a build has (`test_edit_review`, with how to configure TypeSafe, plus a lint warning), and `record_lane_iteration` then needs no `jev` argument: it records the skip (`TypeSafe not configured: ...`) by itself, and the report lists those iterations and says the heuristic ran on them.
 4. **Model lanes judge, given the facts.**
    - The attester gets a "Harness facts" section (including the red record) and explicit test-integrity rules.
    - Review and gate prompts are built from skeletons the tracker hands out, and the run refuses a prompt that drops the skeleton or leaves a placeholder.
@@ -73,12 +85,12 @@ Running from Orca: `orca-plugin/` at the repo root adds a sidebar panel that sho
 | Needed for | What |
 |---|---|
 | Everything past the interview | Node >= 22 (the launcher checks `REVIEW_TRACKER_NODE`, then `PATH`, `~/.nvm`, Homebrew) |
-| Lanes | The CLI for each lane you use: `codex`, `muse`, `grok`. Under Claude Code, `claude` lanes are not used: a Claude lane reviewing a Claude orchestrator is not independent |
-| `/spec-ralph` test-edit flags (optional) | A TypeSafe key (`TYPESAFE_API_KEY` or `~/.config/typesafe/api_key`). Without it the build runs and the report lists the iterations recorded without the pass. Routing needs no model |
+| Lanes | Signed-in `claude` and `codex` for the default roster. A Claude blind discovery lane under Claude Code is same-vendor. `muse` and `grok` are optional. |
+| `/spec-ralph` test-edit flags (optional) | A TypeSafe key (`TYPESAFE_API_KEY` or `~/.config/typesafe/api_key`; the SDK is vendored, `npm ci` in `review-tracker/server` if it is missing). Without it test edits get the heuristic check only; `create_impl_run` says so and how to enable TypeSafe, and the report lists the iterations recorded without the pass. Routing needs no model |
 | `/spec-ralph` lane setup | Whatever the target repo's setup needs on your login PATH, e.g. `uv` for a `uv.lock` repo. An AC check whose program does not resolve makes `create_impl_run` refuse the plan |
 | UI tasks | `npx` (lanes start `@playwright/mcp@0.0.83` for browser QA) |
 
-State: the run index lives in `${XDG_STATE_HOME:-~/.local/state}/review-tracker/`. Review runs keep `review-run/` in the project; build runs keep `.spec-ralph/` in the repo. Both are added to the repo's `.git/info/exclude`. A workspace keeps everything under `<workspace>/.spec-ralph/` (`state.json`, `runs/<run8>/`, `reviews/<slug>/`), outside every repo.
+State: the run index lives in `${XDG_STATE_HOME:-~/.local/state}/review-tracker/`. Review runs keep `review-run/` in the project; build runs keep `.spec-ralph/` in the repo. Both are added to the repo's `.git/info/exclude`. A workspace keeps everything under `<workspace>/.spec-ralph/` (`state.json`, `runs/<run8>/`, `reviews/<slug>/`), outside every repo. To keep `tracker.json` small, a build stores remote-ref snapshots as compact refs with the text in sidecar files (`remote-refs/<sha256>.txt` next to `tracker.json`), and check environment receipts once in `environments` (a check row carries `environment_ref`).
 
 ## Layout
 
@@ -163,7 +175,7 @@ This release comes from an analysis of 22 recorded runs. Only the toy build ende
 
 **Models**
 - The GLM backend and router are gone, with the GLM key preflight. TypeSafe is used for one optional annotation: flagging weakened or disabled test edits (see above). The check-strength review at create time, the mirror-test flag and the path-intent exemption are removed. A protected file or check script is exempt only when the plan step names it literally.
-- `create_impl_run` makes no model call (its `jev` parameter is gone). `record_lane_iteration` takes `jev: false` only with a `jev_skip_reason`.
+- `create_impl_run` makes no model call (its `jev` parameter is gone). `record_lane_iteration` takes `jev: false` only with a `jev_skip_reason` (the heuristic test-edit check runs then too); an unconfigured TypeSafe needs no `jev` argument, and a configured one that errors still refuses the record.
 
 **Plan format** (`/spec-ralplan` writes it, `/spec-flow` previews it)
 - Each step has `Depends on: step N, ...` and `Files: ...` lines. An unknown step or a cycle makes `create_impl_run` refuse the plan; a missing `Depends on` line or declared file is a warning.
@@ -230,7 +242,7 @@ The loop no longer stops to ask an operator. Every new rule ends in a step the t
 
 **spec-ralph**
 - **Light gate.** A wave whose merged diff is at most `light_gate_max_lines` changed lines (default 150), or that changes only tests and docs, is gated by the verify lane alone. It gets the full gate whenever the merge had conflicts, a protected file changed, or the diff cannot be measured. (Carried findings forced a full gate until 0.5.0.)
-- **Plan defects.** An AC check that passes on the run's original base is recorded as a plan defect: in `plan_defects`, the report, and `close_impl_run`. spec-flow carries it back to `/spec-ralplan`. The run keeps going.
+- **Plan defects.** An AC check that passes on the run's original base is recorded as a plan defect (`kind: passed_on_base`): in `plan_defects`, the report, and `close_impl_run`. A `[new]` test check that exits 0 on the base only because the test files it names do not exist yet (the runner skipped them) is a `vacuous_on_base` defect on any base, with the missing files: the harness fails that check until the files exist, and plan lint warns up front when no step's `Files:` creates a file such a check names. spec-flow carries both back to `/spec-ralplan`. The run keeps going.
 - **Autonomous run.** Weak-check warnings no longer stop the run to ask; they become residue.
 
 **Hygiene**

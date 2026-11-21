@@ -108,6 +108,8 @@ printf '%s\n' "\$@" > $T/codex-args.txt
 cat >/dev/null
 CEOF
 chmod +x $T/bin/codex-args
+(cd $T/wt && unset CODEX_COMPANION_MODEL && CODEX_BIN=$T/bin/codex-args node $TD/../companions/codex/2.1.0/scripts/codex-companion.mjs task --read-only "review" >/dev/null 2>&1)
+check "the default Codex model reaches the CLI" 'gpt-6.2-sol' "$(grep -A1 -x -- '--model' $T/codex-args.txt)"
 (cd $T/wt && CODEX_COMPANION_MODEL=gpt-test CODEX_BIN=$T/bin/codex-args node $TD/../companions/codex/2.1.0/scripts/codex-companion.mjs task --read-only "review" >/dev/null 2>$T/err10)
 check "the env model reaches codex as --model" 'yes' "$(grep -A1 -x -- '--model' $T/codex-args.txt | grep -qx gpt-test && print yes || print no)"
 check "the banner logs the model actually used, not 'default'" 'model=gpt-test' "$(head -1 $T/err10)"
@@ -132,6 +134,8 @@ cat >/dev/null
 printf '%s\n' '{"type":"result","result":"done","session_id":"s1"}'
 CEOF
 chmod +x $T/bin/claude-args
+(cd $T/wt && unset CLAUDE_COMPANION_MODEL && CLAUDE_BIN=$T/bin/claude-args CLAUDE_PLUGIN_STATE_DIR=$T/state-claude node $TD/../companions/claude/2.1.0/scripts/claude-companion.mjs task --read-only --fresh "review" >/dev/null 2>&1)
+check "the default Claude model reaches the CLI" 'claude-sonnet-5-5' "$(grep -A1 -x -- '--model' $T/claude-args.txt)"
 for mode in --read-only --full-access ""; do
   rm -f $T/claude-args.txt
   (cd $T/wt && CLAUDE_BIN=$T/bin/claude-args CLAUDE_PLUGIN_STATE_DIR=$T/state-claude node $TD/../companions/claude/2.1.0/scripts/claude-companion.mjs task ${mode:+$mode} --fresh "work" >/dev/null 2>&1)

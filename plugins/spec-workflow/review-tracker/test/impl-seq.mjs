@@ -250,7 +250,7 @@ class InProc {
     tools.create_run = {
       run: async (p) => {
         const id = `g-${++this.gateSeq}`;
-        save({ kind: "review", run_id: id, name: p.name, status: "open", cycle: 1, snapshots: { 1: p.snapshot }, findings: [], finding_seq: 0, voted: {}, events: [], revision: 0 });
+        save({ kind: "review", run_id: id, name: p.name, status: "open", cycle: 1, snapshots: { 1: p.snapshot }, lanes: Object.fromEntries(p.lanes.map((lane) => [lane.lane, { ...lane }])), findings: [], finding_seq: 0, voted: {}, events: [], revision: 0 });
         return { run_id: id };
       },
     };
@@ -359,8 +359,8 @@ class InProc {
   async attest(id, stance) {
     const gs = this.gate();
     const f = gs.findings.find((x) => x.id === id);
-    for (const a of f.attestations) if (a.lane === "muse") a.superseded = true;
-    f.attestations.push({ lane: "muse", stance, evidence: "seen in the merged head", snapshot: gs.snapshots[gs.cycle], cycle: gs.cycle });
+    for (const a of f.attestations) if (a.lane === "claude-blind") a.superseded = true;
+    f.attestations.push({ lane: "claude-blind", stance, evidence: "seen in the merged head", snapshot: gs.snapshots[gs.cycle], cycle: gs.cycle });
     this.save(gs);
   }
   async review() {
@@ -456,7 +456,7 @@ class Real {
     await this.call("adjudicate", { run_id: gs.run_id, finding_id: id, disposition: "ADOPTED", cycle_fixed: gs.cycle, force: true, note });
   }
   async attest(id, stance) {
-    await this.call("attest", { run_id: this.state().gate_run_id, lane: "muse", force: true, attestations: [{ finding_id: id, stance, evidence: "ran the check on the merged head: src/x.py:1" }] });
+    await this.call("attest", { run_id: this.state().gate_run_id, lane: "claude-blind", force: true, attestations: [{ finding_id: id, stance, evidence: "ran the check on the merged head: src/x.py:1" }] });
   }
   // the cycle's review: the verify lane returns SHIP, the others retire (as the contract tests do)
   async review() {
@@ -469,7 +469,7 @@ class Real {
     const later = new Date(Date.now() + 5000); // record_result wants output newer than the assignment
     fs.utimesSync(outFile, later, later);
     await this.call("record_result", { run_id: gs.run_id, lane: "codex", exit_code: 0 });
-    for (const lane of ["muse", "grok"]) {
+    for (const lane of ["claude-blind"]) {
       try {
         await this.call("abandon_lane", { run_id: gs.run_id, lane });
       } catch (err) {

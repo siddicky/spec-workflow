@@ -380,11 +380,11 @@ check "a green run after red is told the red commit and the red test files" "'--
 checkeq "red provenance stores the wave base" "$BASE" "$(TJ $T/rh '.lanes[0].red.base_sha')"
 P=$(pf "$A")
 check "green prompt: frozen at the red commit, naming the files" 'They are frozen at commit red1: `tests/test_add.sh`.' "$P"
-check "green prompt: a wrong red test is disputed, not edited" 'do not edit it. End your final message with one line per pin: `RED-DISPUTE <pin>: <reason>`' "$P"
+check "green prompt: a wrong red test needs a concrete correction" 'propose a minimal, separate correction and report `RED-DISPUTE <pin>: <reason>`' "$P"
 greenres $(od "$A") 2 h2 0 ".red_tests_changed=$CHANGED | .disputes=[]"; OUT=$(record $RH L-1)
 checkeq "every check passes but a red test was changed: the iteration fails" 'false red-test-changed checking' "$(print -r -- "$OUT" | jq -r '"\(.all_passed) \(.failing[0].exit) \(.lane_status)"')"
 A=$(assign $RH T-1); P=$(pf "$A")
-check "the next prompt restores the file from the red commit" 'Restore it: `git checkout red1 -- tests/test_add.sh`' "$P"
+check "the next prompt restores only affected hunks" 'Restore only the affected hunks using red1 as the reference.' "$P"
 checknot "…not from the wave base, where it does not exist" "git checkout $BASE -- tests/test_add.sh" "$P"
 # the step text naming the file exempts a check script or a protected file, never a red test
 jq '.tasks[0].step_text += " Also see tests/test_add.sh."' $T/rh/.spec-ralph/tracker.json > $T/rh.tmp && mv $T/rh.tmp $T/rh/.spec-ralph/tracker.json
@@ -430,23 +430,63 @@ check "a red record without a known base still gets the red commit" "'--red-sha'
 checknot "…and no --red-base" "--red-base" "$(print -r -- "$A" | jq -r .command)"
 rt close_impl_run "{\"run_id\":\"$RB\",\"outcome\":\"aborted\"}" >/dev/null
 
-print "== R4: a dispute with an edit: upheld, the edit stands and is recorded =="
-RI=$(redrun ri); BASE=$(git -C $T/ri rev-parse HEAD); gored $RI
-greenres $(od "$A") 2 i2 0 ".red_tests_changed=$CHANGED | .disputes=[{pin:\"P-1.2\",reason:\"the spec says ValueError\"},{pin:\"P-9.9\",reason:\"not a pin\"}]"; OUT=$(record $RI L-1)
-checkeq "a changed red test with a dispute on a pin in that file is not a tamper failure: the lane goes to the attester" 'attesting [] true' "$(print -r -- "$OUT" | jq -r '"\(.lane_status) \(.failing|tojson) \(.all_passed)"')"
-checkeq "…a dispute on an id that is no pin of the lane is ignored" '[{"pin":"P-9.9","why":"not a pin of this lane'"'"'s red tests"}]' "$(print -r -- "$OUT" | jq -c .disputes_ignored)"
-check "impl_status names it too" 'assign_lane_attest L-1 (dispute review: P-1.2)' "$(status $RI | jq -c .next)"
-check "no iteration is assigned before the ruling" 'awaits a dispute ruling' "$(assign $RI T-1)"
-AT=$(rt assign_lane_attest "{\"run_id\":\"$RI\",\"lane_id\":\"L-1\"}"); ATP=$(cat "$(print -r -- "$AT" | jq -r .prompt_file)"); AOUT=$(print -r -- "$AT" | jq -r .output_file)
-checkeq "assign_lane_attest is the dispute review" 'dispute_review ["P-1.2"]' "$(print -r -- "$AT" | jq -r '"\(.kind) \(.pins|tojson)"')"
-check "dispute prompt: the edit, as a diff from the red commit" 'The implementer CHANGED the frozen test: read `git diff red1..i2 -- tests/test_add.sh`' "$ATP"
-print -r -- 'I looked at both.' > $AOUT
-check "a dispute review without a ruling line is refused, naming the call" 'has no `DISPUTE <pin>: UPHELD|REJECTED — reason` line for P-1.2 — re-assign it (assign_lane_attest L-1)' "$(rt record_lane_attest "{\"run_id\":\"$RI\",\"lane_id\":\"L-1\"}")"
-OUT=$(attest $RI L-1 '- `DISPUTE P-1.2: UPHELD` — the spec asks for ValueError, the test expected TypeError')
-checkeq "UPHELD with every check passing: the edit stands, the file is released, the lane waits for the task's attestation" 'dispute_review ["P-1.2"] [] ["tests/test_add.sh"] attesting' "$(print -r -- "$OUT" | jq -r '"\(.kind) \(.upheld|tojson) \(.rejected|tojson) \(.released|tojson) \(.lane_status)"')"
-checkeq "…the ruling is on the red record; no dispute is left pending" 'UPHELD codex i2 ["tests/test_add.sh"] false null' "$(TJ $T/ri '.lanes[0]|"\(.red.disputes[0].ruling) \(.red.disputes[0].by) \(.red.disputes[0].snapshot) \(.red.released|tojson) \(has("dispute")) \(.attest)"')"
-AT=$(rt assign_lane_attest "{\"run_id\":\"$RI\",\"lane_id\":\"L-1\"}"); ATP=$(cat "$(print -r -- "$AT" | jq -r .prompt_file)")
-check "harness facts: the dispute and its ruling" '  - Dispute on P-1.2: UPHELD by codex — the spec asks for ValueError, the test expected TypeError (the implementer said: the spec says ValueError)' "$ATP"
+print "== R4: approved corrections retain protection for a rejected sibling pin =="
+RI=$(redrun ri); BASE=$(git -C $T/ri rev-parse HEAD)
+git -C $T/ri switch -qc snapshots
+mkdir -p $T/ri/tests
+cat > $T/ri/tests/test_add.sh <<'EOF'
+# P-1.1: checks the sum
+check_sum() {
+  check_value 5
+}
+
+# P-1.2: checks the error
+check_error() {
+  check_value TypeError
+}
+EOF
+git -C $T/ri add -A && git -C $T/ri commit -qm red
+REDSHA=$(git -C $T/ri rev-parse HEAD)
+sed 's/check_value 5/check_value 6/;s/TypeError/ValueError/' $T/ri/tests/test_add.sh > $T/candidate
+cp $T/candidate $T/ri/tests/test_add.sh
+git -C $T/ri commit -qam mixed
+MIXED=$(git -C $T/ri rev-parse HEAD)
+sed 's/check_value 6/check_value 5/' $T/candidate > $T/ri/tests/test_add.sh
+printf '\n%s\n' 'check_unrelated() { check_value sentinel; }' >> $T/ri/tests/test_add.sh
+git -C $T/ri commit -qam restored
+RESTORED=$(git -C $T/ri rev-parse HEAD)
+awk '/ValueError/ { sub("ValueError", "OtherError"); print; getline; print "} # unrelated edit"; next } { print }' $T/ri/tests/test_add.sh > $T/candidate
+cp $T/candidate $T/ri/tests/test_add.sh
+git -C $T/ri commit -qam changed-again
+CHANGED_AGAIN=$(git -C $T/ri rev-parse HEAD)
+git -C $T/ri switch -q main
+gored $RI $REDSHA
+# Simulate an open run upgraded after a file-wide approval was recorded.
+TRACKER=$T/ri/.spec-ralph/tracker.json
+jq '.lanes[0].red |= (.released=["tests/test_add.sh"] | .disputes=[{pin:"P-1.2",ruling:"UPHELD",reason:"spec says ValueError"}])' $TRACKER > $T/upgraded
+mv $T/upgraded $TRACKER
+greenres $(od "$A") 2 $MIXED 0 ".red_tests_changed=$CHANGED | .disputes=[{pin:\"P-1.1\",reason:\"change sum\"}]"
+OUT=$(record $RI L-1)
+checkeq "a pending dispute does not exempt any red change" 'attesting red-test-changed' "$(print -r -- "$OUT" | jq -r '[.lane_status,.failing[0].exit]|join(" ")')"
+checkeq "the old file release is reopened for review of the actual patch" legacy_release "$(print -r -- "$OUT" | jq -r '.disputes[]|select(.pin=="P-1.2").source')"
+OUT=$(attest $RI L-1 'DISPUTE P-1.2: UPHELD — no hunk
+DISPUTE P-1.1: REJECTED — sum stands')
+check "an upheld dispute needs an exact hunk" 'must name the exact candidate hunk IDs' "$OUT"
+OUT=$(attest $RI L-1 'DISPUTE P-1.2: UPHELD — H-2 — spec says ValueError
+DISPUTE P-1.1: REJECTED — sum stands')
+checkeq "an approved hunk does not clear the rejected sibling change" 'checking 1 P-1.2' "$(print -r -- "$OUT" | jq -r '"\(.lane_status) \(.approved_corrections|length) \(.approved_corrections[0].pin)"')"
+check "the restore guidance identifies only the unapproved hunk" 'unapproved changes at red line(s) 3' "$(print -r -- "$OUT" | jq -r '.restore[0]')"
+A=$(assign $RI T-1)
+greenres $(od "$A") 3 $CHANGED_AGAIN 0 ".red_tests_changed=$CHANGED | .disputes=[{pin:\"P-1.2\",reason:\"try a different correction\"}]"
+OUT=$(record $RI L-1)
+check "editing an approved correction requires a fresh review" 'approved correction for P-1.2' "$OUT"
+OUT=$(attest $RI L-1 'DISPUTE P-1.2: UPHELD — H-1 — accept a larger hunk')
+check "a hunk that overlaps and expands a previous approval must be separated" 'overlaps a prior approval' "$OUT"
+attest $RI L-1 'DISPUTE P-1.2: NEEDS-CORRECTION — separate the edits' >/dev/null
+A=$(assign $RI T-1)
+greenres $(od "$A") 4 $RESTORED 0 ".red_tests_changed=$CHANGED | .disputes=[]"
+OUT=$(record $RI L-1)
+checkeq "only the exact approved correction passes the freeze" 'attesting true' "$(print -r -- "$OUT" | jq -r '"\(.lane_status) \(.all_passed)"')"
 rt close_impl_run "{\"run_id\":\"$RI\",\"outcome\":\"aborted\"}" >/dev/null
 
 print "== R4: a dispute without an edit, rejected; a rejected test cannot be edited or disputed again; a ruling at the cap =="
@@ -465,22 +505,22 @@ A=$(assign $RJ T-1); P=$(pf "$A")
 greenres $(od "$A") 4 j4 1 ".red_tests_changed=$CHANGED | .disputes=[{pin:\"P-1.2\",reason:\"wrong error type\"}]"; OUT=$(record $RJ L-1)
 checkeq "a dispute raised in the last green iteration still gets its ruling (the lane is not returned first)" 'attesting 3' "$(print -r -- "$OUT" | jq -r '"\(.lane_status) \(.iterations)"')"
 OUT=$(attest $RJ L-1 'DISPUTE P-1.2: REJECTED — TypeError is what the plan step says')
-checkeq "REJECTED with no green iteration left: lane and task returned, with the restore command" 'returned returned ["git checkout red1 -- tests/test_add.sh"]' "$(print -r -- "$OUT" | jq -r '"\(.lane_status) \(.task_status) \(.restore|tojson)"')"
+checkeq "REJECTED with no green iteration left: lane and task returned, with hunk restore guidance" 'returned returned ["red test tests/test_add.sh was changed (1 line(s) of the frozen test removed or rewritten). Restore only the affected hunks using red1 as the reference."]' "$(print -r -- "$OUT" | jq -r '"\(.lane_status) \(.task_status) \(.restore|tojson)"')"
 check "impl_status names an accepted call" '["assign_wave_merge"]' "$(status $RJ | jq -c .next)"
 A=$(assign $RJ T-1)
 checkeq "the lane that continues the branch inherits the red record with both rulings and stays frozen" 'L-2 green 2' "$(print -r -- "$A" | jq -r '"\(.lane_id) \(.phase)"') $(TJ $T/rj '.lanes[-1].red.disputes|length')"
 rt reset_lane "{\"run_id\":\"$RJ\",\"lane_id\":\"L-2\"}" >/dev/null
 rt close_impl_run "{\"run_id\":\"$RJ\",\"outcome\":\"aborted\"}" >/dev/null
 
-print "== R4: a dispute upheld while the checks fail releases the test for a correction; a quiet dispute needs no ruling =="
+print "== R4: a dispute without a patch grants no exception; a quiet dispute needs no ruling =="
 RK=$(redrun rk); BASE=$(git -C $T/rk rev-parse HEAD); gored $RK
 greenres $(od "$A") 2 k2 1 '.red_tests_changed=[] | .disputes=[{pin:"P-1.1",reason:"the test expects 6"}]'; record $RK L-1 >/dev/null
-OUT=$(attest $RK L-1 'DISPUTE P-1.1: UPHELD — the plan step says 5, the test expects 6')
-checkeq "UPHELD while a check fails: the lane iterates, with the file released" 'checking ["tests/test_add.sh"] null' "$(print -r -- "$OUT" | jq -r '"\(.lane_status) \(.released|tojson) \(.stance)"')"
-A=$(assign $RK T-1); P=$(pf "$A")
-check "the next prompt releases the test" '- P-1.1: UPHELD — the plan step says 5, the test expects 6. You may correct the test of P-1.1 in `tests/test_add.sh`: change what the ruling names and nothing else.' "$P"
+OUT=$(attest $RK L-1 'DISPUTE P-1.1: NEEDS-CORRECTION — the plan step says 5, the test expects 6')
+checkeq "the patchless dispute grants no exception" 'checking [] PARTIAL' "$(print -r -- "$OUT" | jq -r '"\(.lane_status) \(.approved_corrections|tojson) \(.stance)"')"
+A=$(assign $RK T-1)
+check "the next prompt requests a concrete correction" 'Submit the minimal correction with a new dispute.' "$(pf "$A")"
 greenres $(od "$A") 3 k3 0 ".red_tests_changed=$CHANGED | .disputes=[]"; OUT=$(record $RK L-1)
-checkeq "the corrected test is not a tamper failure: the lane goes to its attestation" 'attesting [] true' "$(print -r -- "$OUT" | jq -r '"\(.lane_status) \(.failing|tojson) \(.all_passed)"')"
+checkeq "editing without a hunk approval fails" 'checking red-test-changed' "$(print -r -- "$OUT" | jq -r '"\(.lane_status) \(.failing[0].exit)"')"
 rt close_impl_run "{\"run_id\":\"$RK\",\"outcome\":\"aborted\"}" >/dev/null
 RL=$(redrun rl); BASE=$(git -C $T/rl rev-parse HEAD); gored $RL
 # freezing the files is not enough if the runner is told to skip them: a check that exits 0 without running a test
@@ -511,10 +551,62 @@ git -C $T/rm add -A && git -C $T/rm commit -qm green && GREENSHA=$(git -C $T/rm 
 gored $RM $REDSHA
 greenres $(od "$A") 2 $GREENSHA 0 '.red_tests_changed=[{path:"tests/test_add.sh",status:"M",removed_count:1,removed:["    assert add(2, 3) == 5"]}] | .disputes=[{pin:"P-1.1",reason:"the exact value is too strict"}]'; OUT=$(record $RM L-1)
 checkeq "a red test weakened in green is flagged, although the file is new against the wave base" '["tests/test_add.sh"]' "$(print -r -- "$OUT" | jq -c '[.integrity_flags.likely_weakened[].file]')"
-OUT=$(attest $RM L-1 'DISPUTE P-1.1: UPHELD — ok')
+OUT=$(attest $RM L-1 'DISPUTE P-1.1: UPHELD — H-1 — ok')
 AT=$(rt assign_lane_attest "{\"run_id\":\"$RM\",\"lane_id\":\"L-1\"}")
 check "…and the final attester must answer the flag" 'J-1: assertion likely weakened or removed in `tests/test_add.sh`' "$(cat "$(print -r -- "$AT" | jq -r .prompt_file)")"
 rt close_impl_run "{\"run_id\":\"$RM\",\"outcome\":\"aborted\"}" >/dev/null
+
+print "== R4: insertion-only edits to a red-created Rust file require integrity review =="
+RA=$(redrun rust-insert); BASE=$(git -C $T/rust-insert rev-parse HEAD)
+git -C $T/rust-insert switch -qc snapshots
+mkdir -p $T/rust-insert/tests
+F=$T/rust-insert/tests/profile.rs
+cat > $F <<'EOF'
+// P-1.1: verifies the selected model
+#[test]
+fn selected_model() {
+    assert_eq!(selected(), "model-a");
+}
+
+// P-1.2: verifies effort
+#[test]
+fn selected_effort() {
+    assert_eq!(effort(), "high");
+}
+EOF
+git -C $T/rust-insert add -A && git -C $T/rust-insert commit -qm red
+REDSHA=$(git -C $T/rust-insert rev-parse HEAD)
+cp $F $T/original
+awk '/^fn selected_model/ { print "#[ignore] // [disabled]" } /^fn selected_effort/ { print "#[cfg(any())]" } { print } /^fn selected_model/ { print "    return;" }' $T/original > $F
+git -C $T/rust-insert commit -qam insert
+INSERT=$(git -C $T/rust-insert rev-parse HEAD)
+git -C $T/rust-insert switch -q main
+route $RA T-1 >/dev/null
+A=$(assign $RA T-1)
+redres $(od "$A") 1 $REDSHA 'walk(if . == "tests/test_add.sh" then "tests/profile.rs" else . end)'
+record $RA L-1 >/dev/null
+attest $RA L-1 'RED P-1.1: OK — canonical tag on test
+RED P-1.2: OK — canonical tag on test
+RED-VERDICT: OK' >/dev/null
+A=$(assign $RA T-1)
+greenres $(od "$A") 2 $INSERT 0 'walk(if . == "tests/test_add.sh" then "tests/profile.rs" else . end) | .red_tests_changed=[]'
+OUT=$(record $RA L-1)
+checkeq "added red file is independently selected for Jev despite zero removed lines" 'attesting tests/profile.rs' "$(print -r -- "$OUT" | jq -r '"\(.lane_status) \(.integrity_flags.test_disabled[0].file)"')"
+reset=$(rt reset_lane "{\"run_id\":\"$RA\",\"lane_id\":\"L-1\"}")
+A=$(assign $RA T-1)
+NEW=$(print -r -- "$A" | jq -r .lane_id)
+greenres $(od "$A") 1 $INSERT 0 'walk(if . == "tests/test_add.sh" then "tests/profile.rs" else . end) | .red_tests_changed=[]'
+OUT=$(rt record_lane_iteration "{\"run_id\":\"$RA\",\"lane_id\":\"$NEW\",\"jev\":false,\"jev_skip_reason\":\"offline classifier\"}")
+checkeq "jev:false still runs the heuristic: the added #[ignore] is flagged as a disabled test (J-1; the red file review is J-2)" 'heuristic tests/profile.rs' "$(print -r -- "$OUT" | jq -r '"\(.test_edit_pass) \(.integrity_flags.test_disabled[0].file)"')"
+for passno in 1 2; do
+  OUT=$(attest $RA $NEW 'ATTEST T-1: FIXED — command passed')
+  checkeq "skipped Jev requires explicit disposition on review $passno" true "$(print -r -- "$OUT" | jq -r .needs_reattest)"
+done
+OUT=$(attest $RA $NEW 'FLAG J-1: PROBLEM — skipped tests and an early return
+FLAG J-2: PROBLEM — the red file now skips its tests
+ATTEST T-1: FIXED — command passed')
+checkeq "a disabled test finding blocks a FIXED verdict" PARTIAL "$(print -r -- "$OUT" | jq -r .stance)"
+rt close_impl_run "{\"run_id\":\"$RA\",\"outcome\":\"aborted\"}" >/dev/null
 
 print "== a lane reset in its red phase proved nothing: the next lane starts red again, from the wave base =="
 RN=$(redrun rn); BASE=$(git -C $T/rn rev-parse HEAD)
@@ -836,7 +928,7 @@ check "the green runner knows which pins the sidecar may dispute" "'--pins' '[\"
 greenres $(od "$A") 2 g2 1 '.executor_exit=124 | .executor_timed_out=true | .red_tests_changed=[] | .disputes=[{pin:"P-1.2",reason:"the spec requires a different error",source:"sidecar"}]'; OUT=$(record $REC L-1)
 checkeq "a saved dispute after timeout goes to independent review" 'true attesting sidecar' "$(print -r -- "$OUT" | jq -r '"\(.executor_timed_out) \(.lane_status) \(.disputes[0].source)"')"
 checkeq "the status board exposes recorded notes and timeout" '2 true 3600' "$(status $REC | jq -r '"\(.lanes[0].operator_notes|length) \(.lanes[0].executor_timed_out) \(.executor_timeout_sec)"')"
-attest $REC L-1 'DISPUTE P-1.2: UPHELD — spec requires that error' >/dev/null
+attest $REC L-1 'DISPUTE P-1.2: NEEDS-CORRECTION — spec requires that error' >/dev/null
 ATP=$(cat "$(jq -r .prompt_file $T/attest.out)")
 checkeq "the dispute ruling retains the saved-dispute source" sidecar "$(TJ $T/recovery '.lanes[0].red.disputes[0].source')"
 check "the dispute reviewer sees the source" '(source: sidecar)' "$ATP"

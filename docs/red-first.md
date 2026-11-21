@@ -22,8 +22,8 @@ A task whose plan pins are its own (its AC is delivered by that step alone) star
    - adding more tests is free;
    - lines that were in the file before the red phase may be changed (a plan step can require it), but each such change is shown to the final attester, who checks that no red test was weakened through a helper, fixture or setup block it calls;
    - a check that passes without running a test fails the iteration (`passed-without-running`).
-4. **Disputes.** An executor that believes a red test is wrong ends its message with `RED-DISPUTE <pin>: <reason>`. The attester rules `UPHELD` (that pin's test may be corrected) or `REJECTED` (the test stands). A pin can be disputed once.
-5. **Final attestation** sees the whole red record. A changed red test without an upheld dispute, a missing pin test, or a WEAK pin no new test covers is not FIXED.
+4. **Disputes.** Submit a minimal correction and save its pin and reason in the dispute sidecar or report `RED-DISPUTE <pin>: <reason>`. The independent reviewer can uphold specific candidate hunks using `DISPUTE <pin>: UPHELD — H-1 — reason`, reject the dispute, or ask for a separable patch with `NEEDS-CORRECTION`. The tracker freezes approved hunks on later attempts and keeps the original protection for other changes.
+5. **Final attestation** sees every changed red file, including insertion-only edits. If Jev was skipped (including when TypeSafe is not configured, where a heuristic check still flags what it can), the attester must answer the required flags with evidence. A missing pin test, a weakened assertion or disabled test, or a WEAK pin no new test covers prevents a FIXED verdict.
 
 Gate findings follow the same flow when the plan has a `## Test runner`: the finding id is the pin, and once fixed, the red tests become a regression check on every later merge.
 

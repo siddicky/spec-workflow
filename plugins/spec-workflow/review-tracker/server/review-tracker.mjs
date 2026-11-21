@@ -98,7 +98,7 @@ import * as WS from "./workspace.mjs";
 import * as EXP from "./experiment.mjs";
 
 const SERVER_NAME = "review-tracker";
-const SERVER_VERSION = "1.13.1";
+const SERVER_VERSION = "1.14.0";
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 // Where the run index (+ its lock/quarantine files) lives. Default: beside this file (legacy install,
 // tests). Packaged as a plugin the install dir is replaced on update, so the launcher points

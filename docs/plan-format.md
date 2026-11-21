@@ -84,6 +84,8 @@ Three columns: `| AC | Delivering step | Verified by |`. The check is the first 
 
 The check must fail if the AC's behaviour were missing. The plan preview warns about checks that cannot: a whole-suite runner with no selector, an existence-only `test -f`, a `grep` that already passes, or `true` / `echo`.
 
+A `[new]` test check that names test files must name files its step creates, and that step's `Files:` line lists them. Runners such as vitest and `encore test` skip a path that does not exist and exit 0, so on the base the check would pass without testing anything. The preview warns when a `[new]` check names a file that is absent at base and that no step's `Files:` mentions, and a build fails such a check until the files exist.
+
 ### Pins
 
 The behaviours each AC's tests must pin, one per line:

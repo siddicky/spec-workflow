@@ -271,7 +271,7 @@ export function environmentReceipt(cwd, pathEnv = process.env.PATH, setupCommand
 // A test runner named as a word of a command (wrappers such as env, npx --no-install or pnpm dlx included), except in a
 // command segment whose program only inspects files or text (test -f vitest.config.ts, grep -q 'go test' README.md).
 const RUNNER_WORD = /(?:^|[\s(\/])(?:pytest|vitest|jest|mocha|playwright|phpunit|rspec)(?=\s|$|[;&|)])|\bpython3?\s+-m\s+(?:pytest|unittest)\b|\b(?:cargo|go|dotnet|bun|deno|npm|pnpm|yarn)\s+(?:run\s+)?test\b|\bnode\s+--test\b/;
-const INSPECT_ONLY = new Set(["test", "[", "[[", "grep", "egrep", "fgrep", "rg", "cat", "ls", "find", "echo", "printf", "head", "tail", "wc", "sed", "awk", "jq", "stat", "diff", "cmp", "file", "cd", "true", "false", "!"]);
+export const INSPECT_ONLY = new Set(["test", "[", "[[", "grep", "egrep", "fgrep", "rg", "cat", "ls", "find", "echo", "printf", "head", "tail", "wc", "sed", "awk", "jq", "stat", "diff", "cmp", "file", "cd", "true", "false", "!"]);
 const RUNNER_CMD = { test: (cmd) => String(cmd).split(/&&|\|\||[;|\n]/).some((seg) => {
   const words = seg.trim().replace(/^(?:SR_REPO=\S+\s+)?(?:\w+=\S*\s+)*/, "").split(/\s+/);
   return !INSPECT_ONLY.has(words[0]) && RUNNER_WORD.test(seg);

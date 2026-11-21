@@ -24,9 +24,9 @@ After installing or updating the plugin, start a new Claude Code session: a runn
 | Needed for | What |
 |---|---|
 | Everything after the interview | Node 22 or newer. The launcher looks at `REVIEW_TRACKER_NODE`, then `PATH`, `~/.nvm` and Homebrew. |
-| Review and gate lanes | The CLI of each lane you use: `codex`, `muse`, `grok`, signed in. Under Claude Code, Claude itself is not used as a reviewer of Claude's own work, except one blind discovery lane. |
+| Review and gate lanes | `claude` and `codex`, signed in. Install `muse` and `grok` only if you select them. Claude blind discovery is a same-vendor review when Claude authored the plan or change. |
 | Builds | Whatever the target repo needs on your login `PATH` (for example `uv` for a `uv.lock` repo). A plan whose check names a program that does not resolve is refused. |
-| Test-edit flags (optional) | A TypeSafe key in `TYPESAFE_API_KEY` or `~/.config/typesafe/api_key`. Without it builds still run; the report lists the iterations recorded without the check. |
+| Test-edit flags (optional) | A TypeSafe key in `TYPESAFE_API_KEY` or `~/.config/typesafe/api_key`. Without it builds still run: test edits get a built-in heuristic check instead (`create_impl_run` and the spec-flow brief say so and how to enable TypeSafe), and the report lists the iterations recorded without the TypeSafe check. |
 | UI tasks | `npx`: lanes start a private headless Playwright MCP for browser QA. |
 
 ## A first run
@@ -51,7 +51,7 @@ You can also run each stage directly:
 ```
 /spec-interview [--threshold PCT] [--resume <spec>] <idea>
 /spec-ralplan <spec> [--mode advisory|combo|adversary|light] [--lanes a:role,...] [--cycles N] [--resume RUN_ID]
-/spec-ralph <plan> [--light] [--max-lanes N] [--wave-cap N] [--workspace <root>]
+/spec-ralph <plan> [--gate-lanes a:role,...] [--light] [--max-lanes N] [--wave-cap N] [--workspace <root>]
 /spec-flow [idea | spec | plan | slug] [--light]
 ```
 
@@ -60,10 +60,11 @@ You can also run each stage directly:
 | Choice | When | Cost |
 |---|---|---|
 | `--light` on `/spec-flow` | A one- or two-step change touching nothing safety-, security- or money-related, and nothing irreversible. You decide; spec-flow may suggest it but never picks it. | One reviewer for the plan, one lane per wave, mostly one gate lane |
-| `--mode advisory` (default for `/spec-ralplan`) | Most plans | Attack lanes only, no gate |
-| `--mode combo` or `adversary` | Plans where a mistake is expensive | Voting lanes plus a gate; more cycles |
+| `--mode adversary` (default) | Routine plans | Codex verification and Claude blind discovery, with a gate |
+| `--mode combo` | Approved high-stakes plans | Adds a separate Codex attack call by default |
+| `--mode advisory` | Opt-in quick check | Attack review without a gate |
 
-Builds always gate each wave; a small or test-only wave gets one gate lane, a large one gets all of them.
+Small waves normally use Codex verification, and full gates add Claude blind discovery. Set `--gate-lanes codex:verify,claude-blind:discover,codex-attack:attack` before starting a build to add a separate attack review to full gates. You can also explicitly select Muse or Grok. Waves with no landed change or carried finding skip model review.
 
 ## Where state lives
 

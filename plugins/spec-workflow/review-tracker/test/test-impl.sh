@@ -70,7 +70,7 @@ waveinfo() { rt impl_status "{\"run_id\":\"$1\"}"; }
 
 print "== identity =="
 INIT=$( ( printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"t","version":"0"}}}'; sleep 0.2; printf '%s\n' '{"jsonrpc":"2.0","id":2,"method":"tools/list"}'; sleep 0.3 ) | "$NODE" $T/srv/review-tracker.mjs 2>>$T/stderr.log | jq -c 'if .id==1 then .result.serverInfo.version else ([.result.tools[].name]|map(select(test("^(create_impl_run|route_wave|assign_lane_iteration|record_lane_iteration|assign_lane_attest|record_lane_attest|assign_wave_merge|record_wave_merge|open_wave_gate|record_wave_gate|close_impl_run|impl_status|reset_lane|resolve_task)$")))|length) end' | tr '\n' ' ')
-check "version 1.13.0 and all 14 impl tools listed" '"1.13.1" 14' "$INIT"
+check "version 1.13.0 and all 14 impl tools listed" '"1.14.0" 14' "$INIT"
 
 print "== create_impl_run refusals leave nothing behind (AC-1) =="
 R1=$T/r1; mkrepo $R1; BEFORE=$(runs)
@@ -282,9 +282,9 @@ mkdepplan $T/plans/cycle.plan.md ', step 5'
 OUT=$(rt create_impl_run "$(jq -nc --arg p $T/plans/cycle.plan.md --arg r $RX --arg pe "$PATHENV" '{plan_path:$p,repo:$r,path_env:$pe}')")
 check "a dependency cycle refuses the run, naming the cycle" 'dependency cycle: step 3 -> step 5 -> step 3' "$OUT"
 check "refused plans created nothing" "no" "$([[ -e $RX/.spec-ralph ]] && echo yes || echo no)"
-# a long step: its Files / Depends lines past the 6000-character clip still count
+# a long step: its Files / Depends lines past the 12000-character clip still count
 { mkdepplan /dev/stdout | sed -n '1,/^6\. /p' | sed '$d'
-  print '6. **Write f.** Long step.'; print "   $(printf 'x%.0s' {1..6100})"; print '   Depends on: step 4'; print '   Files: `src/a.py`'
+  print '6. **Write f.** Long step.'; print "   $(printf 'x%.0s' {1..12100})"; print '   Depends on: step 4'; print '   Files: `src/a.py`'
   mkdepplan /dev/stdout | sed -n '/^## AC trace table/,$p'; } > $T/plans/long.plan.md
 OUT=$(rt create_impl_run "$(jq -nc --arg p $T/plans/long.plan.md --arg r $RX --arg pe "$PATHENV" '{plan_path:$p,repo:$r,path_env:$pe,setup_cmds:[]}')")
 RXID=$(print -r -- "$OUT" | jq -r '.run_id // empty')
@@ -387,7 +387,7 @@ G=$(rt open_wave_gate "{\"run_id\":\"$RID\"}")
 GR=$(print -r -- "$G" | jq -r .gate_run_id)
 check "gate run created on the persistent gate base_dir" "r-" "$GR"
 G2=$(rt open_wave_gate "{\"run_id\":\"$RID\"}")
-check "gate is a combo/consensus run: codex verify, muse discover, grok attack" "combo consensus codex:verify,grok:attack,muse:discover" "$(rt get_run "{\"run_id\":\"$GR\"}" | jq -r '[.mode,.gate_rule,(.lanes|to_entries|sort_by(.key)|map("\(.key):\(.value.role)")|join(","))]|join(" ")')"
+check "the default full gate uses Codex verify and Claude blind discovery" "adversary consensus claude-blind:discover,codex:verify" "$(rt get_run "{\"run_id\":\"$GR\"}" | jq -r '[.mode,.gate_rule,(.lanes|to_entries|sort_by(.key)|map("\(.key):\(.value.role)")|join(","))]|join(" ")')"
 
 print "== gate crash-safety: a lost gate_run_id is adopted, never duplicated (F-001, F-017) =="
 RH=$(newrun $T/rh crash)
@@ -413,8 +413,7 @@ gate_cycle() { # gate_cycle <gate run id> <cycle> : codex returns SHIP, the othe
   rt assign_task "{\"run_id\":\"$1\",\"lane\":\"codex\",\"prompt_file\":\"$T/gp.md\",\"command\":\"true\",\"output_file\":\"$T/ship-$1-$2.md\"}" >/dev/null
   sleep 1.1; print 'VERDICT: SHIP' > $T/ship-$1-$2.md   # record_result wants output newer than the assignment
   rt record_result "{\"run_id\":\"$1\",\"lane\":\"codex\",\"exit_code\":0}" >/dev/null
-  rt abandon_lane "{\"run_id\":\"$1\",\"lane\":\"muse\"}" >/dev/null
-  rt abandon_lane "{\"run_id\":\"$1\",\"lane\":\"grok\"}" >/dev/null
+  rt abandon_lane "{\"run_id\":\"$1\",\"lane\":\"claude-blind\"}" >/dev/null
 }
 doattest() { # doattest <run> <lane> <task> <stance> -> lane must be attesting
   local at; at=$(rt assign_lane_attest "{\"run_id\":\"$1\",\"lane_id\":\"$2\"}"); print "ATTEST $3: $4 — evidence" > $(print -r -- "$at" | jq -r .output_file)
@@ -453,11 +452,11 @@ check "carried_findings re-derived from state: F-001" '"finding_id": "F-001"' "$
 G2=$(rt open_wave_gate "{\"run_id\":\"$RG\"}")
 check "…and a repeated open still reports the carried finding (resume sees it)" '"finding_id": "F-001"' "$G2"
 rt adjudicate "{\"run_id\":\"$GG\",\"finding_id\":\"F-001\",\"disposition\":\"ADOPTED\",\"cycle_fixed\":2,\"force\":true,\"note\":\"landed by $FT in wave 2\"}" >/dev/null
-rt attest "{\"run_id\":\"$GG\",\"lane\":\"muse\",\"attestations\":[{\"finding_id\":\"F-001\",\"stance\":\"NOT-FIXED\",\"evidence\":\"docs.md still says add(a,b,c)\"}]}" >/dev/null
+rt attest "{\"run_id\":\"$GG\",\"lane\":\"claude-blind\",\"attestations\":[{\"finding_id\":\"F-001\",\"stance\":\"NOT-FIXED\",\"evidence\":\"docs.md still says add(a,b,c)\"}]}" >/dev/null
 gate_cycle $GG 2
 OUT=$(rt record_wave_gate "{\"run_id\":\"$RG\"}")
 check "NOT-FIXED attestation reopens the done gate-finding task" '"reopened": [' "$OUT"
-rt attest "{\"run_id\":\"$GG\",\"lane\":\"muse\",\"force\":true,\"attestations\":[{\"finding_id\":\"F-001\",\"stance\":\"FIXED\",\"evidence\":\"re-ran the docs build; add(a,b) documented\"}]}" >/dev/null
+rt attest "{\"run_id\":\"$GG\",\"lane\":\"claude-blind\",\"force\":true,\"attestations\":[{\"finding_id\":\"F-001\",\"stance\":\"FIXED\",\"evidence\":\"re-ran the docs build; add(a,b) documented\"}]}" >/dev/null
 check "a codex-or-other FIXED on the cycle snapshot opens the gate" '"gate": "OPEN"' "$(rt gate_status "{\"run_id\":\"$GG\"}")"
 OUT=$(rt record_wave_gate "{\"run_id\":\"$RG\"}")
 jq '.waves[-1].merge.deferred_merge_checks=[{ac:"AC-9",cmd:"x",waiting_on:["T-9"]}]' $T/rg/.spec-ralph/tracker.json > $T/rg.tmp && mv $T/rg.tmp $T/rg/.spec-ralph/tracker.json
@@ -535,10 +534,11 @@ jq -n '{wave:1,base_sha:"b",head_sha:"hv1",merged:[],already:[],conflicts:[],err
 rt record_wave_merge "{\"run_id\":\"$RV\"}" >/dev/null
 VG=$(rt open_wave_gate "{\"run_id\":\"$RV\"}")
 check "the gate run is built from the custom lanes" "claude-fresh:discover,muse:attack" "$(rt get_run "{\"run_id\":\"$(print -r -- "$VG" | jq -r .gate_run_id)\"}" | jq -r '.lanes|to_entries|sort_by(.key)|map("\(.key):\(.value.role)")|join(",")')"
+check "explicit attack lanes select combo mode" combo "$(rt get_run "{\"run_id\":\"$(print -r -- "$VG" | jq -r .gate_run_id)\"}" | jq -r .mode)"
 rt close_impl_run "{\"run_id\":\"$RV\",\"outcome\":\"aborted\"}" >/dev/null
 mkrepo $T/rw; mkplan $T/plans/gl2.plan.md "APPROVED by user on 2026-10-31"
 glc() { rt create_impl_run "$(jq -nc --arg p $T/plans/gl2.plan.md --arg r $T/rw --arg pe "$PATHENV" --argjson g "$1" '{plan_path:$p,repo:$r,path_env:$pe,gate_lanes:$g}')"; }
-check "gate_lanes without an attack lane refused" '>=1 voting lane' "$(glc '[{"lane":"codex","role":"verify"},{"lane":"muse","role":"discover"}]')"
+check "an attack-only gate roster is refused" 'at least one voting lane' "$(glc '[{"lane":"grok","role":"attack"},{"lane":"codex-attack","role":"attack"}]')"
 check "an unknown CLI in a lane id is refused" 'invalid lane id' "$(glc '[{"lane":"gemini","role":"verify"},{"lane":"grok","role":"attack"}]')"
 check "a duplicate lane is refused" 'listed twice' "$(glc '[{"lane":"codex","role":"verify"},{"lane":"codex","role":"attack"}]')"
 check "refused gate_lanes created nothing" "no" "$([[ -e $T/rw/.spec-ralph ]] && echo yes || echo no)"
@@ -612,7 +612,7 @@ OUT=$(rt record_lane_iteration "{\"run_id\":\"$R8\",\"lane_id\":\"L-1\"}")
 check "a script edit the step names (add.py) is allowed" '"lane_status": "attesting"' "$OUT"
 AT=$(rt assign_lane_attest "{\"run_id\":\"$R8\",\"lane_id\":\"L-1\"}")
 ATP=$(cat $(print -r -- "$AT" | jq -r .prompt_file))
-check "the attester runs at the run's effort" 'task --read-only --effort xhigh' "$(print -r -- "$AT" | jq -r .command)"
+check "the attester runs at the run's effort" 'task --read-only --effort low' "$(print -r -- "$AT" | jq -r .command)"
 check "the attest prompt states the baseline as a harness fact" 'ALREADY PASSED before the change' "$ATP"
 
 print "== executor model and effort =="
@@ -696,7 +696,7 @@ rt record_lane_iteration "{\"run_id\":\"$R8\",\"lane_id\":\"$LID\"}" >/dev/null;
 check "once FIXED, the finding's check becomes a regression merge check" '"regression_for":"F-001"' "$(jq -c '.merge_checks' $RT8/.spec-ralph/tracker.json)"
 rt close_impl_run "{\"run_id\":\"$R8\",\"outcome\":\"aborted\"}" >/dev/null
 REP=$(cat $RT8/.spec-ralph/report.md)
-check "report: Jev flags" 'Test-integrity flags (Jev)' "$REP"
+check "report: Jev flags" 'Test-integrity flags (TypeSafe or heuristic)' "$REP"
 check "report: pre-existing failures" 'Pre-existing failures' "$REP"
 
 print "== v1.10 per-run output dirs and resolve_task =="
@@ -841,7 +841,7 @@ rt record_wave_merge "{\"run_id\":\"$RF\"}" >/dev/null
 G=$(rt open_wave_gate "{\"run_id\":\"$RF\"}")
 check "each finding of a landed bundle is carried" "F-001 $BT,F-002 $BT" "$(print -r -- "$G" | jq -r '[.carried_findings[]|"\(.finding_id) \(.task_id)"]|join(",")')"
 for f in F-001 F-002 F-003; do rt adjudicate "{\"run_id\":\"$GF\",\"finding_id\":\"$f\",\"disposition\":\"ADOPTED\",\"cycle_fixed\":2,\"force\":true,\"note\":\"landed by $BT in wave 2\"}" >/dev/null; done
-rt attest "{\"run_id\":\"$GF\",\"lane\":\"muse\",\"attestations\":[{\"finding_id\":\"F-001\",\"stance\":\"FIXED\",\"evidence\":\"docs.md:1 now matches add.py\"},{\"finding_id\":\"F-002\",\"stance\":\"NOT-FIXED\",\"evidence\":\"mul still undocumented\"},{\"finding_id\":\"F-003\",\"stance\":\"FIXED\",\"evidence\":\"notes.md was added by the bundle\"}]}" >/dev/null
+rt attest "{\"run_id\":\"$GF\",\"lane\":\"claude-blind\",\"attestations\":[{\"finding_id\":\"F-001\",\"stance\":\"FIXED\",\"evidence\":\"docs.md:1 now matches add.py\"},{\"finding_id\":\"F-002\",\"stance\":\"NOT-FIXED\",\"evidence\":\"mul still undocumented\"},{\"finding_id\":\"F-003\",\"stance\":\"FIXED\",\"evidence\":\"notes.md was added by the bundle\"}]}" >/dev/null
 gate_cycle $GF 2
 OUT=$(rt record_wave_gate "{\"run_id\":\"$RF\"}")
 check "a pending gate-finding task whose finding is FIXED on the merged head closes itself" "[\"$ST\"]" "$(print -r -- "$OUT" | jq -c .auto_closed)"
@@ -894,7 +894,7 @@ rt record_wave_merge "{\"run_id\":\"$RSK\"}" >/dev/null
 G=$(rt open_wave_gate "{\"run_id\":\"$RSK\"}")
 check "findings of tasks resolved on_base are carried to the next gate (they are claimed fixed)" "F-001 $KT1,F-002 $KT2" "$(print -r -- "$G" | jq -r '[.carried_findings[]|"\(.finding_id) \(.task_id)"]|join(",")')"
 for f in F-001 F-002; do rt adjudicate "{\"run_id\":\"$GK\",\"finding_id\":\"$f\",\"disposition\":\"ADOPTED\",\"cycle_fixed\":2,\"force\":true,\"note\":\"claimed on base\"}" >/dev/null; done
-rt attest "{\"run_id\":\"$GK\",\"lane\":\"muse\",\"attestations\":[{\"finding_id\":\"F-001\",\"stance\":\"NOT-FIXED\",\"evidence\":\"still wrong on main\"},{\"finding_id\":\"F-002\",\"stance\":\"NOT-FIXED\",\"evidence\":\"still wrong on main\"}]}" >/dev/null
+rt attest "{\"run_id\":\"$GK\",\"lane\":\"claude-blind\",\"attestations\":[{\"finding_id\":\"F-001\",\"stance\":\"NOT-FIXED\",\"evidence\":\"still wrong on main\"},{\"finding_id\":\"F-002\",\"stance\":\"NOT-FIXED\",\"evidence\":\"still wrong on main\"}]}" >/dev/null
 gate_cycle $GK 2
 OUT=$(rt record_wave_gate "{\"run_id\":\"$RSK\",\"bundles\":[{\"title\":\"redo two\",\"finding_ids\":[\"F-002\"]}]}")
 check "the gate is HELD" '"gate": "HELD"' "$OUT"
@@ -1130,7 +1130,7 @@ rt record_wave_merge "{\"run_id\":\"$RCH\"}" >/dev/null
 G=$(rt open_wave_gate "{\"run_id\":\"$RCH\"}")
 check "a finding whose task was superseded by T-3 is carried for attestation once T-3 is done" "[{\"finding_id\":\"F-001\",\"task_id\":\"T-3\",\"title\":\"Write cli\",\"covered_by\":\"$CKT\"}]" "$(print -r -- "$G" | jq -c .carried_findings)"
 rt adjudicate "{\"run_id\":\"$GC\",\"finding_id\":\"F-001\",\"disposition\":\"ADOPTED\",\"cycle_fixed\":2,\"force\":true,\"note\":\"T-3 rewrote the cli\"}" >/dev/null
-rt attest "{\"run_id\":\"$GC\",\"lane\":\"muse\",\"attestations\":[{\"finding_id\":\"F-001\",\"stance\":\"NOT-FIXED\",\"evidence\":\"usage line still wrong\"}]}" >/dev/null
+rt attest "{\"run_id\":\"$GC\",\"lane\":\"claude-blind\",\"attestations\":[{\"finding_id\":\"F-001\",\"stance\":\"NOT-FIXED\",\"evidence\":\"usage line still wrong\"}]}" >/dev/null
 gate_cycle $GC 2
 OUT=$(rt record_wave_gate "{\"run_id\":\"$RCH\"}")
 check "attested NOT-FIXED: the gate is HELD" '"gate": "HELD"' "$OUT"
@@ -1148,7 +1148,7 @@ rt record_wave_merge "{\"run_id\":\"$RCH\"}" >/dev/null
 G=$(rt open_wave_gate "{\"run_id\":\"$RCH\"}")
 check "the finding is carried again under its owner" 'F-001 T-3' "$(print -r -- "$G" | jq -r '.carried_findings[]|"\(.finding_id) \(.task_id)"')"
 rt adjudicate "{\"run_id\":\"$GC\",\"finding_id\":\"F-001\",\"disposition\":\"ADOPTED\",\"cycle_fixed\":3,\"force\":true,\"note\":\"T-3 fixed the usage line\"}" >/dev/null
-rt attest "{\"run_id\":\"$GC\",\"lane\":\"muse\",\"force\":true,\"attestations\":[{\"finding_id\":\"F-001\",\"stance\":\"FIXED\",\"evidence\":\"ran cli --help: the usage line is right\"}]}" >/dev/null
+rt attest "{\"run_id\":\"$GC\",\"lane\":\"claude-blind\",\"force\":true,\"attestations\":[{\"finding_id\":\"F-001\",\"stance\":\"FIXED\",\"evidence\":\"ran cli --help: the usage line is right\"}]}" >/dev/null
 gate_cycle $GC 3
 OUT=$(rt record_wave_gate "{\"run_id\":\"$RCH\"}")
 check "attested FIXED under the owner: gate OPEN, no new task" 'OPEN []' "$(print -r -- "$OUT" | jq -r '"\(.gate) \(.new_tasks|tojson)"')"

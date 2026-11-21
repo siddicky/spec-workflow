@@ -38,8 +38,7 @@ gate_cycle() { # gate_cycle <gate run id> <cycle> : codex returns SHIP, the othe
   rt assign_task "{\"run_id\":\"$1\",\"lane\":\"codex\",\"prompt_file\":\"$T/gp.md\",\"command\":\"true\",\"output_file\":\"$T/ship-$1-$2.md\"}" >/dev/null
   sleep 1.1; print 'VERDICT: SHIP' > $T/ship-$1-$2.md
   rt record_result "{\"run_id\":\"$1\",\"lane\":\"codex\",\"exit_code\":0}" >/dev/null
-  rt abandon_lane "{\"run_id\":\"$1\",\"lane\":\"muse\"}" >/dev/null
-  rt abandon_lane "{\"run_id\":\"$1\",\"lane\":\"grok\"}" >/dev/null
+  rt abandon_lane "{\"run_id\":\"$1\",\"lane\":\"claude-blind\"}" >/dev/null
 }
 create() { # create <plan> <extra json> -> create_impl_run output (workspace W)
   rt create_impl_run "$(jq -nc --arg p $1 --arg w $W --arg pe "$PATHENV" --argjson x "${2:-{\}}" '{plan_path:$p,workspace:$w,path_env:$pe} + $x')"
@@ -127,6 +126,8 @@ check "…and the claims" "$RID $RID" "$(jq -r '"\(.claims.api.run_id) \(.claims
 check "no exclude entry was written into a repo (state is outside them)" "no" "$(grep -q spec-ralph $W/api/.git/info/exclude && echo yes || echo no)"
 OUT2=$(create $SPECS/feat.plan.md)
 check "the same plan again resumes the open run" '"resumed": true' "$OUT2"
+check "a workspace resume rejects a changed timeout" 'executor_timeout_sec cannot change on resume' "$(create $SPECS/feat.plan.md '{"executor_timeout_sec":3600}')"
+check "a workspace resume rejects a different reviewer roster" 'gate_lanes cannot change on resume' "$(create $SPECS/feat.plan.md '{"gate_lanes":[{"lane":"codex","role":"verify"},{"lane":"muse","role":"discover"}]}')"
 cat > $SPECS/other.plan.md <<'EOF'
 # other
 > Status: APPROVED by user on 2026-11-10
@@ -285,7 +286,7 @@ check "the review run lives under the workspace" "$RV/review-run/tracker.json" "
 check "state.json lists it open" "open feat-plan" "$(jq -r ".reviews[\"$RR\"] | \"\(.status) \(.name)\"" $W/.spec-ralph/state.json)"
 rt close_run "{\"run_id\":\"$RR\",\"reason\":\"test\",\"force\":true}" >/dev/null
 check "close_run marks it closed there" "closed" "$(jq -r ".reviews[\"$RR\"].status" $W/.spec-ralph/state.json)"
-check "the server reports 1.13.1" '"1.13.1"' "$(rt list_runs '{}' | jq .server_version)"
+check "the server reports 1.14.0" '"1.14.0"' "$(rt list_runs '{}' | jq .server_version)"
 
 print "== 8. a failing Verification command is traced to the repo whose change brought it =="
 cat > $SPECS/attr.plan.md <<'EOF'

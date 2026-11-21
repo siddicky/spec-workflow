@@ -7,6 +7,7 @@ import { execSync } from "node:child_process";
 // spec-ralph's own parser, from the review-tracker bundled with this plugin (skills/spec-flow/scripts -> plugin root).
 import { parsePlan, planRepos, STEP_CLIP } from "../../../review-tracker/server/impl.mjs";
 import { findWorkspace, workspaceRepos } from "../../../review-tracker/server/workspace.mjs";
+import { jevAvailability } from "../../../review-tracker/server/jev.mjs";
 
 // A plan with "## Repos" changes several repos of a workspace: the second argument is then the workspace root
 // (default: the nearest .spec-workspace.json above the plan); otherwise it is the repo (default: the plan's git toplevel).
@@ -39,6 +40,8 @@ if (multi) {
     test_runner: r.testRunner,
     protected_paths: r.protectedPaths,
     warnings: r.warnings,
+    // how a build would review test edits from this shell (create_impl_run reports the server's own view): TypeSafe, or only the heuristic
+    test_edit_review: { typesafe: jevAvailability(), fallback: "heuristic" },
     problems: r.problems,
   }, null, 1));
 }

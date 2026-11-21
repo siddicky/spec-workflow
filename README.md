@@ -14,8 +14,8 @@ Nothing is pushed and no pull request is opened: the build ends at a local integ
 ## What it does
 
 - **Interview until the spec is clear.** `/spec-interview` asks questions until a computed ambiguity score is below a threshold, then writes a spec with numbered acceptance criteria (ACs), each one observable by a test.
-- **Plans that survive review.** `/spec-ralplan` writes a plan with per-step dependencies, the files each step touches, and the behaviours each AC's tests must pin. Other model CLIs (codex, muse, grok) review or attack it before you approve it.
-- **Builds held to their checks.** `/spec-ralph` routes tasks into waves by rule, runs each task in its own worktree, and keeps the checks honest in plain code: baselines taken before work starts, failures judged by what is new, stops on edits to check scripts or protected files, and an optional red-first phase where reviewed failing tests are written before any implementation.
+- **Plans that survive review.** `/spec-ralplan` writes a plan with per-step dependencies, the files each step touches, and the behaviours each AC's tests must pin. Codex verifies it and Claude reviews it without the finding ledger before you approve it. A separate attack review, Muse, and Grok are opt-in.
+- **Builds held to their checks.** `/spec-ralph` routes tasks into waves by rule, runs each task in its own worktree, and keeps the checks honest in plain code: baselines taken before work starts (a `[new]` test check that only passes because its test files do not exist yet fails until they do), failures judged by what is new, stops on edits to check scripts or protected files, test edits flagged for weakened assertions (by TypeSafe when configured, else by a built-in heuristic), and an optional red-first phase where reviewed failing tests are written before any implementation.
 - **Multi-repo builds.** One plan can change several repos of a workspace, with one integration branch per repo and checks that run where they belong.
 
 ## Install
@@ -29,7 +29,7 @@ Clone the repository, then in Claude Code:
 
 The plugin bundles the `review-tracker` MCP server, which keeps run, lane, finding and gate state. Start a new Claude Code session after installing or updating it.
 
-You need Node 22 or newer, and the CLI for each review lane you use (`codex`, `muse`, `grok`). See [Getting started](docs/getting-started.md) for the full list.
+You need Node 22 or newer, and the Claude and Codex CLIs for the default workflow. See [Getting started](docs/getting-started.md) for the full list.
 
 ## Quick start
 

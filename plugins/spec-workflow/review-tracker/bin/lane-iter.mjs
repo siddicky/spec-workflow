@@ -25,7 +25,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 // the one test-path matcher, shared with the server (jev-integrity's isTestPath)
 import { TEST_PATH_RE, testPathMatcher } from "../server/test-paths.mjs";
-import { checkResult, checkPassed, environmentReceipt, failureEvidence, applyDelta, redValidity, passedWithoutRunning } from "./check-delta.mjs";
+import { checkResult, checkPassed, environmentReceipt, failureEvidence, applyDelta, redValidity, passedWithoutRunning, INSPECT_ONLY } from "./check-delta.mjs";
 
 export const EXIT_BUSY = 75;
 const KILL_GRACE_MS = 5000;
@@ -375,6 +375,73 @@ export function checkInputs(wt, baseSha, checks) {
   return inputs;
 }
 
+// The test files a check command names that do not exist in the worktree yet (paths as written, `./` dropped, in
+// command order). A [new] check names files its step creates; runners such as vitest and `encore test` run the files
+// that exist and exit 0 for the rest, so such a check passes on the base without testing anything.
+// A token counts only when it is not a segment's program, matches the test-path matcher as written and is a plain
+// relative path: no `$`, `*`, `~`, `...`, `..` or absolute path. It counts as present when it exists relative to wt or
+// relative to wt/<D> for any other non-program token D that is an existing directory (`--prefix app`, `cd app && ...`,
+// `-C dir`). The matcher never sees D/token: with a `tests/` directory named, any word (`run`, `-k smoke`) would match.
+// Every doubt answers "present": a false report would leave a lane that can never pass, a missed one is what the
+// harness did before. Not reported: files named by a
+// segment that only inspects files (`! test -f old.test.ts`), and everything when the command moves into a directory
+// the harness cannot resolve (`cd $WS/app && ...`).
+export function missingNamedTests(wt, cmd, testGlobs = []) {
+  const isTest = testPathMatcher(testGlobs);
+  const exists = (rel) => fs.existsSync(path.join(wt, rel));
+  const isDir = (rel) => {
+    try {
+      return fs.statSync(path.join(wt, rel)).isDirectory();
+    } catch {
+      return false;
+    }
+  };
+  const named = [];
+  const dirs = [];
+  let segmentProgram = "";
+  for (const { token, program } of checkTokens(cmd)) {
+    if (program) {
+      segmentProgram = path.basename(token);
+      continue;
+    }
+    if (token.includes("*")) continue;
+    if (token.startsWith("/") || /[$~]/.test(token)) {
+      // a directory outside the worktree or from a variable (`cd $WS/app`) may be where the command runs: judge nothing
+      if (!/\.[^/.]+$/.test(path.basename(token.replace(/\/+$/, "")))) return [];
+      continue;
+    }
+    const rel = normRel(token);
+    if (!rel || rel === ".." || rel.startsWith("../") || rel.includes("...")) continue;
+    if (isDir(rel)) dirs.push(rel);
+    if (!INSPECT_ONLY.has(segmentProgram)) named.push(rel);
+  }
+  // A workspace selector (`pnpm --filter web`, `npm -w web`, `nx run web:test`) runs in a package directory the
+  // command does not spell out: a file anywhere in the worktree whose path ends with the token counts as present.
+  let files = null;
+  const anywhere = (rel) => {
+    if (files === null) {
+      const r = spawnSync("git", ["-C", wt, "ls-files", "-co", "--exclude-standard", "-z"], { encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });
+      files = r.status === 0 ? r.stdout.split("\0").filter(Boolean) : [];
+    }
+    return files.some((f) => f === rel || f.endsWith(`/${rel}`));
+  };
+  const missing = [];
+  for (const rel of named) {
+    if (missing.includes(rel) || !isTest(rel)) continue;
+    if (exists(rel) || dirs.some((d) => exists(`${d}/${rel}`)) || anywhere(rel)) continue;
+    missing.push(rel);
+  }
+  return missing;
+}
+
+// The missing test files of a [new] test check that exited 0 (else []): exit 0 with files absent means the runner
+// skipped them, so the pass says nothing about the change.
+const NEW_TEST_KINDS = new Set(["behavioral_test", "regression_check"]);
+export function newCheckMissingTests(wt, check, row, testGlobs = []) {
+  if (row.behavior !== "new" || !NEW_TEST_KINDS.has(row.check_kind) || row.exit !== 0 || row.timed_out) return [];
+  return missingNamedTests(wt, check.cmd, testGlobs);
+}
+
 export function changedFiles(wt, fromSha, toSha) {
   if (!fromSha || !toSha || fromSha === toSha) return [];
   return git(wt, ["diff", "--name-status", "--no-renames", `${fromSha}..${toSha}`]).out
@@ -537,11 +604,18 @@ function jsonFlag(flags, name, what) {
 
 function baselineSection(baseChecks) {
   const passing = baseChecks.filter((c) => c.exit === 0);
+  const vacuous = passing.filter((c) => c.vacuous);
+  const real = passing.filter((c) => !c.vacuous);
   const lines = ["", "## Baseline (measured by the harness before you started)"];
   if (!passing.length) lines.push("Every acceptance check fails on the starting code, so each one can prove your change.");
-  else {
+  if (real.length) {
     lines.push("These acceptance checks ALREADY PASS on the starting code, so they cannot prove your change. Add or extend a test that fails without your change and passes with it:");
-    for (const c of passing) lines.push(`- ${c.ac ?? "check"}: \`${c.cmd}\``);
+    for (const c of real) lines.push(`- ${c.ac ?? "check"}: \`${c.cmd}\``);
+  }
+  if (vacuous.length) {
+    // exit 0 only because the runner skipped files that do not exist yet: not a pass the change has to preserve
+    lines.push("These acceptance checks passed on the starting code only because the test files they name do not exist yet, so the runner skipped them. Each one will fail until every named file exists, so create them:");
+    for (const c of vacuous) lines.push(`- ${c.ac ?? "check"}: \`${c.cmd}\` (missing: ${c.missing_tests.join(", ")})`);
   }
   return `${lines.join("\n")}\n`;
 }
@@ -705,7 +779,14 @@ async function laneIter(flags, outDir, partial) {
     for (const [k, c] of checks.entries()) {
       const log = path.join(outDir, `base-check-${k + 1}.log`);
       const r = await runCheck(c.cmd, { cwd: wt, pathEnv, extraEnv: checkEnv, timeoutSec: checkTimeout, log });
-      base_checks.push({ ...applyDelta(c, checkResult(c, r, { revision: base_sha, cwd: wt, environment })), failure_evidence: failureEvidence(log), setup_succeeded: true });
+      const row = { ...applyDelta(c, checkResult(c, r, { revision: base_sha, cwd: wt, environment })), failure_evidence: failureEvidence(log), setup_succeeded: true };
+      // a [new] test check that exits 0 while files it names are absent passed because the runner skipped them
+      const missing = newCheckMissingTests(wt, c, row, testGlobs);
+      if (missing.length) {
+        row.vacuous = `${missing.length} named test file(s) absent at base, so the runner skipped them: ${missing.join(", ")}`;
+        row.missing_tests = missing;
+      }
+      base_checks.push(row);
     }
     partial.base_checks = base_checks;
     prompt += baselineSection(base_checks);
@@ -769,6 +850,13 @@ async function laneIter(flags, outDir, partial) {
     // red: a failing check counts only when it ran the tests and one failed (check-delta.mjs lists the non-run cases);
     // green after red: a check that passes without running a test is marked, the server does not take it as a pass
     const nonRun = phase === "green" ? row.non_run ?? (redSha && !c.check_kind ? passedWithoutRunning(row) : null) : null;
+    // green: a [new] test check that exits 0 while a file it names is still absent ran nothing for that file
+    const missing = phase === "green" && !nonRun ? newCheckMissingTests(wt, c, row, testGlobs) : [];
+    if (missing.length) {
+      const reason = `named test file(s) missing after the iteration: ${missing.join(", ")}`;
+      results.push({ ...row, non_run: reason, missing_tests: missing, acceptance_valid: false, acceptance_reason: `exits without running a test: ${reason}` });
+      continue;
+    }
     results.push(phase === "red" ? { ...row, ...redValidity(row) } : nonRun ? { ...row, non_run: nonRun } : row);
   }
   let redFacts = {};
