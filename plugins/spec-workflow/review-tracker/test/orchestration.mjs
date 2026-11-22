@@ -29,6 +29,12 @@ const { parsePlan } = await import("../server/impl.mjs");
 const OR = await import("../server/orchestration.mjs");
 const RT = await import("../server/ready-time.mjs");
 const write = (p, v) => { fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, typeof v === "string" ? v : JSON.stringify(v)); };
+// Give the fixture distinct assignment, finish and record timestamps.
+async function finishFixtureAfter(file, startsAt) {
+  const finished = Date.parse(startsAt) + 10;
+  fs.utimesSync(file, new Date(finished), new Date(finished));
+  while (Date.now() <= finished) await sleep(5);
+}
 const read = (p) => JSON.parse(fs.readFileSync(p, "utf8"));
 const only = process.argv[2] ? new RegExp(process.argv[2]) : null;
 let passed = 0, failed = 0;
@@ -507,6 +513,7 @@ try {
     const a = await call("assign_lane_iteration", { run_id: x.id, task_id: "T-1" });
     const resultFile = path.join(a.out_dir, "result.json");
     write(resultFile, { iter: a.iteration, executor_exit: 0, committed: true, setup: [], checks: [], all_passed: true, changed_files: ["a"], check_inputs_modified: [], test_files_changed: { modified: [], deleted: [], added: [] }, head_sha: String(++n).padStart(40, "0") });
+    await finishFixtureAfter(resultFile, stateOf(x).lanes[0].assigned_at);
     await sleep(1100);
     await call("record_lane_iteration", { run_id: x.id, lane_id: a.lane_id });
     const wrote = fs.statSync(resultFile).mtime.toISOString();
@@ -526,6 +533,7 @@ try {
     // the attester's output file
     const at = await call("assign_lane_attest", { run_id: x.id, lane_id: a.lane_id });
     write(at.output_file, "ATTEST T-1: FIXED — fine\n");
+    await finishFixtureAfter(at.output_file, stateOf(x).lanes[0].attest.assigned_at);
     await sleep(1100);
     await call("record_lane_attest", { run_id: x.id, lane_id: a.lane_id });
     const wroteAt = fs.statSync(at.output_file).mtime.toISOString();
@@ -536,6 +544,7 @@ try {
     // the wave merge's result file (written by hand here)
     const m = await call("assign_wave_merge", { run_id: x.id });
     write(m.result_path, { wave: 1, base_sha: git(x.repo, "rev-parse", "HEAD"), head_sha: git(x.repo, "rev-parse", "HEAD"), merged: [], already: [], conflicts: [], errors: [], verification: [], merge_checks: [], local_checks: [] });
+    await finishFixtureAfter(m.result_path, stateOf(x).waves[0].merge_assigned.assigned_at);
     await sleep(1100);
     await call("record_wave_merge", { run_id: x.id });
     st = stateOf(x);
@@ -579,7 +588,9 @@ try {
     assert.deepEqual(st.next_actions[0].args, { run_id: x.id });
     assert.ok(st.next_actions.every((q) => q.mechanical === false), "nothing is mechanical while paused");
     // a worker that was already running can still be recorded
-    write(path.join(a.out_dir, "result.json"), { iter: 1, executor_exit: 0, committed: true, setup: [], checks: [], all_passed: true, changed_files: ["a"], check_inputs_modified: [], test_files_changed: { modified: [], deleted: [], added: [] }, head_sha: String(++n).padStart(40, "0") });
+    const resultFile = path.join(a.out_dir, "result.json");
+    write(resultFile, { iter: 1, executor_exit: 0, committed: true, setup: [], checks: [], all_passed: true, changed_files: ["a"], check_inputs_modified: [], test_files_changed: { modified: [], deleted: [], added: [] }, head_sha: String(++n).padStart(40, "0") });
+    await finishFixtureAfter(resultFile, p.pause.since);
     assert.equal((await call("record_lane_iteration", { run_id: x.id, lane_id: a.lane_id })).lane_status, "attesting");
     // paused time is reported as paused: what is ready while paused waits on the pause
     let t = (await status(x)).ready_time;

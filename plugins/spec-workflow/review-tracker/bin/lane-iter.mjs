@@ -433,34 +433,54 @@ export function missingNamedTests(wt, cmd, testGlobs = []) {
     if (isDir(rel)) dirs.push(rel);
     if (!INSPECT_ONLY.has(segmentProgram)) named.push(rel);
   }
-  // A workspace selector (`pnpm --filter web`, `npm -w web`, `nx run web:test`) runs in a package directory the
-  // command does not spell out: a file whose path ends with the token under a directory named like the selector counts
-  // as present. Only when no directory in the worktree carries the selector's name (a package whose name is not its
-  // directory's) does a file anywhere count. Without a selector the lookup stays in the directories the command names,
-  // so a sibling package's file of the same name cannot stand in for the missing one.
+  // Package names need not match directory names. Resolve exact names from manifests first, then use
+  // directory names for selectors without a manifest match (including Nx project names).
   const selectors = [];
   for (const m of String(cmd).matchAll(/(?:^|\s)(?:--filter|-F|--workspace|-w)(?:=|\s+)["']?([^\s"']+)/g)) selectors.push(m[1]);
   for (const m of String(cmd).matchAll(/\bnx\s+(?:run\s+)?([^\s:]+):/g)) selectors.push(m[1]);
-  const selNames = selectors.map((s) => s.replace(/^\.{0,2}\//, "").replace(/\.\.\.$/, "").replace(/[{}^!]/g, "").split("/").pop()).filter(Boolean);
-  let files = null;
-  const listed = () => {
-    if (files === null) {
-      const r = spawnSync("git", ["-C", wt, "ls-files", "-co", "--exclude-standard", "-z"], { encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });
-      files = r.status === 0 ? r.stdout.split("\0").filter(Boolean) : [];
+  let selectedDirs = null;
+  let listedFiles = [];
+  const resolveSelected = () => {
+    if (selectedDirs !== null) return selectedDirs;
+    const r = spawnSync("git", ["-C", wt, "ls-files", "-co", "--exclude-standard", "-z"], { encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });
+    listedFiles = r.status === 0 ? r.stdout.split("\0").filter(Boolean) : [];
+    const packages = new Map();
+    for (const file of new Set(listedFiles.filter((name) => path.basename(name) === "package.json"))) {
+      let name;
+      try {
+        name = JSON.parse(fs.readFileSync(path.join(wt, file), "utf8"))?.name;
+      } catch {
+        continue;
+      }
+      if (typeof name !== "string") continue;
+      const roots = packages.get(name) ?? [];
+      roots.push(path.dirname(file));
+      packages.set(name, roots);
     }
-    return files;
+    selectedDirs = selectors.map((selector) => {
+      if (packages.has(selector)) return packages.get(selector);
+      if (!selector.startsWith("@") && !path.isAbsolute(selector) && !selector.split("/").includes("..") && selector.includes("/") && isDir(normRel(selector))) return [normRel(selector)];
+      const name = selector.replace(/\.\.\.$/, "").replace(/[{}^!]/g, "");
+      if (name.includes("/") || name.startsWith("@")) return [];
+      const roots = new Set();
+      for (const file of listedFiles) {
+        const dirs = file.split("/").slice(0, -1);
+        for (const [index, dir] of dirs.entries()) {
+          if (dir === name) roots.add(dirs.slice(0, index + 1).join("/"));
+        }
+      }
+      return [...roots];
+    });
+    return selectedDirs;
   };
-  const inSelected = (rel) => {
-    if (!selNames.length) return false;
-    const all = listed();
-    const known = selNames.filter((name) => all.some((f) => f.split("/").slice(0, -1).includes(name)));
-    if (!known.length) return all.some((f) => f === rel || f.endsWith(`/${rel}`));
-    return all.some((f) => f.endsWith(`/${rel}`) && known.some((name) => f.slice(0, -rel.length - 1).split("/").includes(name)));
-  };
+  const inSelected = (rel) => resolveSelected().some((roots) => roots.length
+    ? roots.some((root) => exists(path.join(root, rel)))
+    // Unresolved selectors may refer to a project outside the known package layout.
+    : listedFiles.some((file) => (file === rel || file.endsWith(`/${rel}`)) && exists(file)));
   const missing = [];
   for (const rel of named) {
     if (missing.includes(rel) || !isTest(rel)) continue;
-    if (exists(rel) || dirs.some((d) => exists(`${d}/${rel}`)) || inSelected(rel)) continue;
+    if (selectors.length ? inSelected(rel) : exists(rel) || dirs.some((d) => exists(`${d}/${rel}`))) continue;
     missing.push(rel);
   }
   return missing;

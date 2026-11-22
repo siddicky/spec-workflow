@@ -59,7 +59,15 @@ try {
     assert.deepEqual(missingNamedTests(mono, "cd apps/web && npm test -- src/sib.test.ts"), ["src/sib.test.ts"]);
     assert.deepEqual(missingNamedTests(mono, "cd apps/web && npx vitest run tests/checkout.test.ts"), ["tests/checkout.test.ts"]);
   });
-  check("a selector naming no directory (a scoped package name) still finds the file anywhere", () => assert.deepEqual(missingNamedTests(mono, "pnpm --filter @acme/frontend test -- src/foo.test.ts"), []));
+  put(mono, "apps/web/package.json", '{"name":"@acme/frontend"}');
+  put(mono, "apps/frontend/tests/checkout.test.ts");
+  put(mono, "tests/checkout.test.ts");
+  check("scoped selectors use the manifest even when another directory matches the package name", () => {
+    for (const selector of ["pnpm --filter @acme/frontend", "npm -w @acme/frontend"]) {
+      assert.deepEqual(missingNamedTests(mono, `${selector} test -- src/foo.test.ts tests/checkout.test.ts`), ["tests/checkout.test.ts"]);
+    }
+  });
+  check("a selector with no manifest or directory match retains the fallback", () => assert.deepEqual(missingNamedTests(mono, "pnpm --filter @acme/unresolved test -- src/foo.test.ts"), []));
   check("pnpm --filter: a file absent everywhere is still missing", () => assert.deepEqual(missingNamedTests(mono, "pnpm --filter web test -- src/bar.test.ts"), ["src/bar.test.ts"]));
   put(ms, "messaging/history-import.test.ts");
   put(ms, "messaging/member-block.test.ts");
