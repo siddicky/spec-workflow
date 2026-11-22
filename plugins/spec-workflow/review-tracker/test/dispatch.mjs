@@ -241,6 +241,8 @@ else if (tool === "reset_lane") {
   await call("assign_lane_iteration", { task_id: st.lanes.find((l) => l.id === decision.args.lane_id).task_id });
 } else if (tool === "assign_wave_merge") await call("assign_wave_merge");
 else await call("pause_impl_run", { reason: "fake decider has no rule for " + tool });
+// auto-pause: decide as auto, then the operator pauses before the session returns
+if (mode === "auto-pause") await call("pause_impl_run", { reason: "operator paused while the session ran" });
 `;
 const FAKE_PATH = path.join(root, "fake-decider.mjs");
 fs.writeFileSync(FAKE_PATH, FAKE_DECIDER.replace("__SERVER_URL__", pathToFileURL(path.join(rt, "server", "review-tracker.mjs")).href));
@@ -705,6 +707,17 @@ try {
     assert.match(st.lanes[1].operator_notes[0].text, /^RULE \(fake decider\)/);
     assert.equal(st.tasks[0].status, "done");
     assert.deepEqual(deciderRows(r.log, "launch").map((e) => e.args.what), ["L-2 iteration"]);
+  });
+
+  await test("a pause made while a decider session runs: the worker the session assigned is not launched", async () => {
+    const fx = await scenario("pause-during-session", { verdicts: { "T-1": ["PARTIAL", "PARTIAL", "FIXED"] } });
+    await fx.route(["T-1"]);
+    const r = withDecider(fx, ["auto-pause"]);
+    assert.equal(r.code, 0, `${r.out}${r.err}`);
+    assert.match(r.stop.reason, /^paused: operator paused while the session ran/);
+    assert.deepEqual(deciderRows(r.log, "launch"), [], "nothing launched after the pause");
+    assert.equal(deciderRows(r.log, "launch_skipped").length, 1);
+    assert.equal(deciderLog(fx).length, 1, "no second session");
   });
 
   await test("--no-decider keeps today's stops: a gate and a replan end it with exit 0, whatever --decider and the environment say", async () => {

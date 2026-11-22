@@ -329,13 +329,33 @@ export async function runMain({ name, pidfile, flagNames, body, onStop = async (
 // `!`, VAR=value assignments and flags are dropped (a --flag=value keeps its value), quotes are
 // stripped, and a pytest node id `path::name` keeps its path. Each token says whether it is the
 // program of its segment.
+// Words are split on whitespace outside quotes, so `"tests/my feature.test.mjs"` stays one path.
+function shellWords(seg) {
+  const words = [];
+  let cur = "", quote = null, any = false;
+  for (const ch of seg) {
+    if (quote) {
+      if (ch === quote) quote = null;
+      else cur += ch;
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+      any = true;
+    } else if (/\s/.test(ch)) {
+      if (cur || any) words.push(cur);
+      cur = "";
+      any = false;
+    } else cur += ch;
+  }
+  if (cur || any) words.push(cur);
+  return words;
+}
+
 export function checkTokens(cmd) {
   const out = [];
   for (const seg of String(cmd).split(/&&|\|\||[;|]/)) {
     let first = true;
-    for (let tok of seg.trim().replace(/^!\s*/, "").split(/\s+/)) {
+    for (let tok of shellWords(seg.trim().replace(/^!\s*/, ""))) {
       if (!tok) continue;
-      tok = tok.replace(/^["']|["']$/g, "");
       if (first && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tok)) continue;
       if (tok.startsWith("-")) {
         const eq = tok.indexOf("=");
@@ -414,19 +434,33 @@ export function missingNamedTests(wt, cmd, testGlobs = []) {
     if (!INSPECT_ONLY.has(segmentProgram)) named.push(rel);
   }
   // A workspace selector (`pnpm --filter web`, `npm -w web`, `nx run web:test`) runs in a package directory the
-  // command does not spell out: a file anywhere in the worktree whose path ends with the token counts as present.
+  // command does not spell out: a file whose path ends with the token under a directory named like the selector counts
+  // as present. Only when no directory in the worktree carries the selector's name (a package whose name is not its
+  // directory's) does a file anywhere count. Without a selector the lookup stays in the directories the command names,
+  // so a sibling package's file of the same name cannot stand in for the missing one.
+  const selectors = [];
+  for (const m of String(cmd).matchAll(/(?:^|\s)(?:--filter|-F|--workspace|-w)(?:=|\s+)["']?([^\s"']+)/g)) selectors.push(m[1]);
+  for (const m of String(cmd).matchAll(/\bnx\s+(?:run\s+)?([^\s:]+):/g)) selectors.push(m[1]);
+  const selNames = selectors.map((s) => s.replace(/^\.{0,2}\//, "").replace(/\.\.\.$/, "").replace(/[{}^!]/g, "").split("/").pop()).filter(Boolean);
   let files = null;
-  const anywhere = (rel) => {
+  const listed = () => {
     if (files === null) {
       const r = spawnSync("git", ["-C", wt, "ls-files", "-co", "--exclude-standard", "-z"], { encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });
       files = r.status === 0 ? r.stdout.split("\0").filter(Boolean) : [];
     }
-    return files.some((f) => f === rel || f.endsWith(`/${rel}`));
+    return files;
+  };
+  const inSelected = (rel) => {
+    if (!selNames.length) return false;
+    const all = listed();
+    const known = selNames.filter((name) => all.some((f) => f.split("/").slice(0, -1).includes(name)));
+    if (!known.length) return all.some((f) => f === rel || f.endsWith(`/${rel}`));
+    return all.some((f) => f.endsWith(`/${rel}`) && known.some((name) => f.slice(0, -rel.length - 1).split("/").includes(name)));
   };
   const missing = [];
   for (const rel of named) {
     if (missing.includes(rel) || !isTest(rel)) continue;
-    if (exists(rel) || dirs.some((d) => exists(`${d}/${rel}`)) || anywhere(rel)) continue;
+    if (exists(rel) || dirs.some((d) => exists(`${d}/${rel}`)) || inSelected(rel)) continue;
     missing.push(rel);
   }
   return missing;

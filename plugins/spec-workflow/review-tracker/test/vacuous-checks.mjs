@@ -52,6 +52,14 @@ try {
   execFileSync("git", ["init", "-q", mono]);
   check("pnpm --filter: a file under the package directory is present", () => assert.deepEqual(missingNamedTests(mono, "pnpm --filter web test -- src/foo.test.ts"), []));
   check("npm -w: a file under the package directory is present", () => assert.deepEqual(missingNamedTests(mono, "npm -w web test -- src/foo.test.ts"), []));
+  put(mono, "apps/api/src/sib.test.ts");
+  put(mono, "apps/api/tests/checkout.test.ts");
+  check("pnpm --filter: a same-named file in a sibling package does not count", () => assert.deepEqual(missingNamedTests(mono, "pnpm --filter web test -- src/sib.test.ts"), ["src/sib.test.ts"]));
+  check("cd <pkg>: a same-named file in a sibling package does not count", () => {
+    assert.deepEqual(missingNamedTests(mono, "cd apps/web && npm test -- src/sib.test.ts"), ["src/sib.test.ts"]);
+    assert.deepEqual(missingNamedTests(mono, "cd apps/web && npx vitest run tests/checkout.test.ts"), ["tests/checkout.test.ts"]);
+  });
+  check("a selector naming no directory (a scoped package name) still finds the file anywhere", () => assert.deepEqual(missingNamedTests(mono, "pnpm --filter @acme/frontend test -- src/foo.test.ts"), []));
   check("pnpm --filter: a file absent everywhere is still missing", () => assert.deepEqual(missingNamedTests(mono, "pnpm --filter web test -- src/bar.test.ts"), ["src/bar.test.ts"]));
   put(ms, "messaging/history-import.test.ts");
   put(ms, "messaging/member-block.test.ts");
@@ -112,6 +120,12 @@ try {
   check("a program that is not the first word of a later segment is still a program there", () => {
     assert.deepEqual(missingNamedTests(em, "echo ok && ./tests/missing.spec.sh"), []);
     assert.deepEqual(missingNamedTests(em, "echo ok && vitest run tests/missing.spec.ts"), ["tests/missing.spec.ts"]);
+  });
+  check("a quoted path with a space is one path", () => {
+    put(em, "tests/my feature.test.mjs");
+    assert.deepEqual(missingNamedTests(em, 'node --test --test-reporter=tap "tests/my feature.test.mjs"'), []);
+    assert.deepEqual(missingNamedTests(em, "node --test 'tests/other one.test.mjs'"), ["tests/other one.test.mjs"]);
+    fs.rmSync(path.join(em, "tests"), { recursive: true, force: true });
   });
   check("globs, $VARs, ~ and absolute paths are skipped", () => {
     assert.deepEqual(missingNamedTests(em, "vitest run 'src/**/*.test.ts' tests/*.spec.ts"), []);

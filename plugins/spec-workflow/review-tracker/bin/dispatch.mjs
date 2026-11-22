@@ -522,6 +522,9 @@ async function main() {
     const decision = async (stop) => {
       const used = sessionsUsed(ctx.runDir);
       const st = (ctx.last = await tracker.call("impl_status", { run_id: opts.run })); // the prompt states the run as it is now
+      // paused, unattended revoked or closed since the stop was read: no session
+      const pre = decide(st);
+      if (pre.stop?.kind === "end") return finish(pre.stop.code, pre.stop.reason);
       const fp = fingerprint(stop, st);
       const sessions = carry?.fp === fp ? carry.sessions : 0;
       if (sessions >= NO_PROGRESS_TRIES) return stuck(stop, sessions);
@@ -552,7 +555,11 @@ async function main() {
       let launched = 0;
       if (!ctx.shutdown) {
         const st1 = await tracker.call("impl_status", { run_id: opts.run });
-        launched = adopt(st1, startedAt, n);
+        // the operator may have paused the run or revoked unattended while the session ran: then nothing it assigned is launched
+        const after = decide(st1);
+        if (after.stop?.kind === "end" && st1.status !== "open") launched = 0;
+        else if (after.stop?.kind === "end") log({ tool: "decider", args: { event: "launch_skipped", n }, outcome: after.stop.reason });
+        else launched = adopt(st1, startedAt, n);
         st2 = st1;
         // a launched worker needs a moment to show its process record (a lane assigned minutes ago reads interrupted, a merge gone, until
         // it does): wait for that, at most 15 s, so the instant is not taken for a failure and given to a second session

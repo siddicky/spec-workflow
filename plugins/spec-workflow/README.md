@@ -13,6 +13,14 @@ A spec-first pipeline for Claude Code. Each stage writes a file you approve befo
 
 `/spec-ralplan` and `/spec-ralph` make paid lane calls, and `/spec-ralph` gives its executors a full shell. They run only when you call them or approve them in `/spec-flow`. There is no `disable-model-invocation` flag, because spec-flow has to be able to invoke them after your go-ahead.
 
+## 0.11.2 — review fixes on PR #11 (tracker 1.15.0)
+
+- The dispatcher reads the run again before it starts a decider session and before it launches what a session assigned: a pause, a revoked `unattended` or a close made meanwhile means no session and no launch (`launch_skipped` in `dispatch.log`).
+- A named test file is looked up only in the directory the command runs in (`cd`, `--prefix`, `-C`), or under a directory named like the workspace selector (`--filter`, `-w`, `nx run`). A same-named file in a sibling package no longer counts as present. A selector that names no directory (a scoped package name) still finds the file anywhere.
+- Check commands are split with quotes respected, so `"tests/my feature.test.mjs"` is one path.
+- A check that ran no test (a missing named test file) is listed in `record_lane_iteration`'s `failing` with its reason and `missing_tests`, and `all_passed` is false.
+- Study analysis compares `red_first` again when an older protocol froze it, so a historical departure is still reported.
+
 ## 0.11.1 — instructions for the session that drives a build (tracker 1.15.0, unchanged)
 
 Skill text only. spec-ralph has a new section 1a, "Driving the run from a live session": check for a live dispatcher before changing a run, do not end the turn while a worker is running or the tracker names a next step, record each finished lane at once, wait on notifications instead of polling, rebuild from `impl_status` after a compaction, and the short list of points where the turn may end. It does not apply to a headless decider. Resume checks for a dispatcher first, and spec-flow section 6 points to the section for plan-review lanes too.

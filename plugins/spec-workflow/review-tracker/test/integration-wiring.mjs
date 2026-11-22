@@ -181,6 +181,23 @@ try {
     await call("close_impl_run", { run_id: run.run_id, outcome: "aborted" });
   });
 
+  await test("a green iteration that left a named test file missing: all_passed false, failing names the check, the reason and the file", async () => {
+    const { run, lane, head } = await oneLane("vac-green-missing", { ac: AC2 });
+    const why = "named test file(s) missing after the iteration: tests/new.test.mjs";
+    result(lane, { base_sha: head, head_sha: head, all_passed: false, base_checks: baseRows, checks: [
+      { ac: "AC-1", cmd: NEW_TEST, exit: 0, behavior: "new", non_run: why, missing_tests: ["tests/new.test.mjs"], acceptance_valid: false, acceptance_reason: `exits without running a test: ${why}`, execution_status: "did_not_run" },
+      { ac: "AC-2", cmd: "test -f README.md", exit: 0, behavior: "new" },
+    ] });
+    const out = await call("record_lane_iteration", { run_id: run.run_id, lane_id: lane.lane_id });
+    assert.equal(out.all_passed, false);
+    const f = out.failing.find((x) => x.ac === "AC-1");
+    assert.ok(f, JSON.stringify(out.failing));
+    assert.match(f.reason, /missing after the iteration: tests\/new\.test\.mjs/);
+    assert.deepEqual(f.missing_tests, ["tests/new.test.mjs"]);
+    assert.equal(out.failing.some((x) => x.ac === "AC-2"), false);
+    await call("close_impl_run", { run_id: run.run_id, outcome: "aborted" });
+  });
+
   // two existing tests; a lane's commit drops one assertion
   const TEST_BASE = "def test_add():\n    assert add(1, 2) == 3\n    assert add(2, 2) == 4\n";
   const TEST_WEAK = "def test_add():\n    assert add(1, 2) == 3\n";

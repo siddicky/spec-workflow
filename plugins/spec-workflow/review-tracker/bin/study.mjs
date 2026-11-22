@@ -73,7 +73,7 @@ export function analyzeStudy(study, archiveRoot = path.join(stateDir(), "experim
     }
     const defects = evaluation?.data.important_defects;
     if (evaluation && (!Number.isInteger(defects) || defects < 0)) diagnostics.push({ episode_id: episode.episode_id, error: "important_defects must be a nonnegative integer" });
-    const actual = build ? { settings: Object.fromEntries(["executor", "executor_model", "executor_effort", "attester", "attester_effort", "gate_lanes", "wave_cap", "lane_iter_cap", "max_lanes", "executor_timeout_sec"].map((key) => [key, build[key] ?? null])), source_hashes: data.histories.find((h) => h[0]?.state.run_id === build.run_id)?.[0]?.runtime.source_hashes ?? null, review_policy: build.review_policy ?? "standard", server_version: build.server_version } : null;
+    const actual = build ? { settings: Object.fromEntries(["executor", "executor_model", "executor_effort", "attester", "attester_effort", "gate_lanes", "wave_cap", "lane_iter_cap", "max_lanes", "executor_timeout_sec"].map((key) => [key, build[key] ?? null]).concat([["red_first", build.red_first === true]])), source_hashes: data.histories.find((h) => h[0]?.state.run_id === build.run_id)?.[0]?.runtime.source_hashes ?? null, review_policy: build.review_policy ?? "standard", server_version: build.server_version } : null;
     const departures = [];
     if (actual && actual.review_policy !== episode.arm) departures.push("review policy differs from assignment");
     if (actual && actual.server_version !== study.protocol.harness_version) departures.push("harness differs from frozen version");

@@ -3579,9 +3579,9 @@ export function registerImplTools(tools, H) {
       // Integrity flags are annotations the attester answers (assign_lane_attest lists them), never a failed
       // iteration: a false positive hard-failed a lane twice before it was bypassed.
       const failing = [
-        ...r.checks.filter((c) => !checkOk(c) && !c.non_run).map((c) => ({ ac: c.ac, cmd: c.cmd, exit: c.exit, ...(c.acceptance_reason ? { reason: c.acceptance_reason, execution_status: c.execution_status } : {}), ...(Array.isArray(c.new_sigs) ? { new_sigs: c.new_sigs } : {}) })),
-        // a reproduction that ran no test (its file deleted, or a runner that skipped it) fails the iteration, and says so
-        ...r.checks.filter((c) => c.repro && c.non_run).map((c) => ({ ac: c.ac, cmd: c.cmd, exit: c.exit, reason: c.acceptance_reason ?? c.non_run, execution_status: c.execution_status })),
+        // a check that ran no test (a missing named test file, a deleted reproduction, a runner that skipped everything) fails
+        // the iteration and says why, so the answer and the next prompt name the missing test
+        ...r.checks.filter((c) => !checkOk(c)).map((c) => ({ ac: c.ac, cmd: c.cmd, exit: c.exit, ...(c.acceptance_reason || c.non_run ? { reason: c.acceptance_reason ?? c.non_run, execution_status: c.execution_status } : {}), ...(c.missing_tests?.length ? { missing_tests: c.missing_tests } : {}), ...(Array.isArray(c.new_sigs) ? { new_sigs: c.new_sigs } : {}) })),
         ...tamper.map((t) => ({ ac: t.ac, cmd: t.cmd, exit: t.exit, path: t.path, reason: t.reason })),
       ];
       // Nothing committed and nothing in the lane's diff against the wave base: an attester cannot pass an empty
