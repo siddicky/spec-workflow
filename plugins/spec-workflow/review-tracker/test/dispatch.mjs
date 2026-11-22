@@ -384,6 +384,24 @@ try {
     assert.match(r.stop.reason, /^once: nothing more to take/);
   });
 
+  await test("the tracker keeps a worker's arguments, not its command: path_env is not stored per assignment, impl_status rebuilds the same command", async () => {
+    const fx = await scenario("launch-spec");
+    await fx.route(["T-1"]);
+    const a = await call("assign_lane_iteration", { run_id: fx.id, task_id: "T-1" });
+    const lane = fx.state().lanes[0];
+    assert.equal(lane.launch_command, undefined);
+    assert.equal(lane.launch_spec.bin, "lane-iter.mjs");
+    assert.ok(!lane.launch_spec.args.includes("--path-env"), "path_env is the run's, not stored with the lane");
+    assert.ok(!JSON.stringify(lane.launch_spec).includes(process.env.PATH));
+    assert.equal((await fx.status()).lanes[0].launch.command, a.command);
+    // a tracker from before keeps its stored command string, and impl_status returns it as is
+    const st = fx.state();
+    delete st.lanes[0].launch_spec;
+    st.lanes[0].launch_command = "legacy lane command";
+    write(fx.run.state_file, st);
+    assert.equal((await fx.status()).lanes[0].launch.command, "legacy lane command");
+  });
+
   await test("an iteration still running is waited for, then recorded (never a second launch)", async () => {
     const fx = await scenario("running", { holdExec: true });
     await fx.route(["T-1"]);

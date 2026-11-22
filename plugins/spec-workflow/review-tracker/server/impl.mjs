@@ -1075,6 +1075,14 @@ async function killRecs(recs) {
 // ---------- registration ----------
 
 export function registerImplTools(tools, H) {
+  // A worker command (lane-iter, wave-merge) rebuilt from its stored arguments. The run's path_env is added here rather
+  // than stored with every assignment; an older tracker stored the whole command string, which is returned as is.
+  function launchCommand(s, spec) {
+    if (!spec) return null;
+    if (typeof spec === "string") return spec;
+    const args = [...spec.args, "--path-env", s.path_env];
+    return `node ${H.shq(path.join(SERVER_ROOT, "bin", spec.bin))} ${args.map(H.shq).join(" ")} > ${H.shq(spec.out)} 2> ${H.shq(spec.err)}`;
+  }
   const { ToolError } = H;
   // every tool reads the run through here: state written before the hand-over model is normalised once (normalise)
   const loadImpl = (id) => normalise(H.loadRun(id, { kind: "implement" }));
@@ -3508,7 +3516,7 @@ export function registerImplTools(tools, H) {
         "--out-dir", outDir, "--iter", String(k),
         ...(reproPlan ? ["--repros-file", reproPlan.file] : []),
         "--executor-timeout-sec", String(effectiveTimeout),
-        "--path-env", s.path_env, "--hooks-dir", path.join(SERVER_ROOT, "hooks", "no-push"),
+        "--hooks-dir", path.join(SERVER_ROOT, "hooks", "no-push"),
         ...(multi(s) ? ["--workspace-root", mergeRoot(s)] : []),
         // the lane's cumulative change is judged against the wave base, as the attester sees it
         "--diff-base", laneBase,
@@ -3516,9 +3524,11 @@ export function registerImplTools(tools, H) {
         // baseline: only a lane's first run from the wave base measures the checks pre-change
         ...(lane.iterations === 0 && !lane.conflict_branch && lane.start_from === laneBase && checks.length ? ["--baseline", "1"] : []),
       ];
-      const command = `node ${H.shq(path.join(SERVER_ROOT, "bin", "lane-iter.mjs"))} ${args.map(H.shq).join(" ")} > ${H.shq(path.join(outDir, "lane-iter.out"))} 2> ${H.shq(path.join(outDir, "lane-iter.err"))}`;
-      // kept so a dispatcher can launch an assignment a decider session made and left unlaunched (impl_status lanes[].launch)
-      lane.launch_command = command;
+      // kept (as arguments, not the command) so a dispatcher can launch an assignment a decider session made and left
+      // unlaunched (impl_status lanes[].launch rebuilds the command)
+      lane.launch_spec = { bin: "lane-iter.mjs", args, out: path.join(outDir, "lane-iter.out"), err: path.join(outDir, "lane-iter.err") };
+      delete lane.launch_command;
+      const command = launchCommand(s, lane.launch_spec);
       H.pushEvent(s, `lane ${lane.id} (${task.id}) iteration ${k} assigned`);
       H.saveRun(s);
       return {
@@ -4161,11 +4171,12 @@ export function registerImplTools(tools, H) {
       fs.writeFileSync(manifestFile, JSON.stringify(manifest, null, 2) + "\n");
       const mwt = multi(s) ? mergeRoot(s) : mergeWt(s);
       const args = multi(s)
-        ? ["--manifest", manifestFile, "--workspace-root", mwt, "--out-dir", dir, "--path-env", s.path_env]
-        : ["--repo", repoPath(s), "--worktree", mwt, "--branch", repoOf(s).integration_branch, "--manifest", manifestFile, "--out-dir", dir, "--path-env", s.path_env];
-      const command = `node ${H.shq(path.join(SERVER_ROOT, "bin", "wave-merge.mjs"))} ${args.map(H.shq).join(" ")} > ${H.shq(path.join(dir, "wave-merge.out"))} 2> ${H.shq(path.join(dir, "wave-merge.err"))}`;
+        ? ["--manifest", manifestFile, "--workspace-root", mwt, "--out-dir", dir]
+        : ["--repo", repoPath(s), "--worktree", mwt, "--branch", repoOf(s).integration_branch, "--manifest", manifestFile, "--out-dir", dir];
+      const launch_spec = { bin: "wave-merge.mjs", args, out: path.join(dir, "wave-merge.out"), err: path.join(dir, "wave-merge.err") };
+      const command = launchCommand(s, launch_spec);
       // seq: the changes (stamp) this manifest was built with; one made later is not covered by this merge
-      wave.merge_assigned = { attempt_id: crypto.randomUUID(), manifest_file: manifestFile, out_dir: dir, result_path: path.join(dir, "result.json"), lanes: lanes.map((l) => l.id), deferred_merge_checks: deferred, seq: s.seq ?? 0, assigned_at: H.nowIso(), command };
+      wave.merge_assigned = { attempt_id: crypto.randomUUID(), manifest_file: manifestFile, out_dir: dir, result_path: path.join(dir, "result.json"), lanes: lanes.map((l) => l.id), deferred_merge_checks: deferred, seq: s.seq ?? 0, assigned_at: H.nowIso(), launch_spec };
       try {
         fs.rmSync(wave.merge_assigned.result_path);
       } catch {}
@@ -5165,7 +5176,7 @@ export function registerImplTools(tools, H) {
           merged: l.merged,
           procs: l.status === "running" ? laneProcs(l) : null,
           // the command of the iteration assigned last, while it runs: a dispatcher launches one a decider session left unlaunched
-          launch: l.status === "running" && l.launch_command ? { command: l.launch_command, assigned_at: l.assigned_at ?? null } : null,
+          launch: l.status === "running" && (l.launch_spec || l.launch_command) ? { command: launchCommand(s, l.launch_spec ?? l.launch_command), assigned_at: l.assigned_at ?? null } : null,
           // output_file and assigned_at: where an attester that is still running writes, for a dispatcher that waits on it (command: to launch it)
           attest: l.attest ? { lane: l.attest.lane, stance: l.attest.stance, output_file: l.attest.output_file ?? null, assigned_at: l.attest.assigned_at ?? null, command: l.attest.command ?? null } : null,
         })),
@@ -5176,7 +5187,7 @@ export function registerImplTools(tools, H) {
           lanes: w.lanes,
           merge: w.merge ? { head_sha: w.merge.head_sha, merged: w.merge.merged, conflicts: w.merge.conflicts.length, all_checks_passed: w.merge.all_checks_passed } : null,
           // the assigned merge's output dir (merge.pid lives there) and result file: a worker that is still running writes them
-          ...(w.merge_assigned ? { merge_assigned: { out_dir: w.merge_assigned.out_dir, result_path: w.merge_assigned.result_path, assigned_at: w.merge_assigned.assigned_at, command: w.merge_assigned.command ?? null } } : {}),
+          ...(w.merge_assigned ? { merge_assigned: { out_dir: w.merge_assigned.out_dir, result_path: w.merge_assigned.result_path, assigned_at: w.merge_assigned.assigned_at, command: launchCommand(s, w.merge_assigned.launch_spec ?? w.merge_assigned.command) } } : {}),
           ...(w.route?.verify ? { verify: w.route.verify } : {}),
           gate: w.gate
             ? { cycle: w.gate.cycle, status: w.gate.status, ...(w.gate.no_review ? { no_review: true } : {}) }
