@@ -14,6 +14,7 @@
 // The tracker never launches a process: assign_* returns a ready-to-run command (lane-iter.mjs,
 // wave-merge.mjs, a companion) for the skill to run as a background task.
 
+import * as Orb from "./orbstack.mjs";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -523,6 +524,12 @@ export function runsTests(cmd, testGlobs = []) {
 // or table cell ("[web] `npm run e2e`"; a glob may also be written "api:src/golden/**"). A plan without the section
 // changes one repo, as plans always did.
 export const ALIAS_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+export function planRuntimePins(text) {
+  const secs = sections(text);
+  const ids = new Set(parseAcTable(sectionByPrefix(secs, (key) => key.includes("ac trace")) ?? []).map((row) => acNum(row.ac)));
+  return parsePins(sectionByPrefix(secs, (key) => /^pins\b/.test(key)) ?? []).pins.filter((pin) => ids.has(pin.n));
+}
+
 export function planRepos(text) {
   const lines = sectionByPrefix(sections(String(text ?? "")), (k) => /^repos\b/.test(k));
   if (!lines) return null;
@@ -1101,6 +1108,67 @@ export function registerImplTools(tools, H) {
   // gate lane started at worktrees/_merge sees every repo's merged head side by side, at the same relative paths.
   const mergeRoot = (s) => sr(s, "worktrees", "_merge");
   const mergeWt = (s, id = SOLO) => (multi(s) ? path.join(mergeRoot(s), repoOf(s, id).rel) : mergeRoot(s));
+  const implRuntimeTarget = (s, laneId, expected) => {
+    const lane = laneId ? laneOf(s, laneId) : null;
+    const wave = lane ? s.waves.find((w) => w.n === lane.wave) : needWave(s);
+    if (lane && expected === undefined && ["running", "interrupted"].includes(lane.status)) {
+      const result = readJson(path.join(lane.out_dir, "result.json"), "lane result");
+      if (result.iter !== lane.current_iter || !result.head_sha) throw new ToolError("lane has no result for its current iteration");
+      expected = result.head_sha;
+    }
+    const repos = repoIds(s).map((id) => {
+      const rel = multi(s) ? repoOf(s, id).rel : ".";
+      const own = lane && laneRepo(s, lane) === id;
+      const dir = own ? lane.worktree : lane && !fs.existsSync(mergeWt(s, id)) ? repoPath(s, id) : mergeWt(s, id);
+      const head = own ? expected ?? lane.last_head_sha : lane ? waveBase(s, wave, id) : multi(s) ? expected?.[id] ?? wave.merge?.heads?.[id] : expected ?? wave.merge?.head_sha;
+      return { rel, dir, head };
+    });
+    return {
+      key: lane ? `lane:${lane.id}:${lane.attempt_id ?? lane.current_iter}` : `merge:${wave.n}:${wave.merge_assigned?.attempt_id ?? "-"}`,
+      repos,
+      ...(repos.every((r) => r.head) ? { heads: Object.fromEntries(repos.map((r) => [r.rel, r.head])) } : {}),
+    };
+  };
+
+  const laneRuntimeClaims = (s, task, checks = []) => {
+    const ids = Orb.runtimeClaims(s.acs, [...task.local_checks, ...checks]);
+    return ids.length ? ids : [task.id];
+  };
+  const uncheckedPlanSteps = (s) => s.tasks.filter((t) => t.source === "plan" && !s.acs.some((a) => a.steps.includes(Number(t.plan_step))));
+
+  const runtimeReceiptSet = (s, target, claims) => {
+    let source;
+    try { source = Orb.fingerprint(target); }
+    catch (err) { throw new ToolError(`OrbStack evidence: ${err.message}`); }
+    const all = H.runtimeStore.receipts(s.run_id, target, source);
+    const latest = new Map();
+    for (const item of all.sort((a, b) => a.finished_at.localeCompare(b.finished_at))) latest.set(item.claim, item);
+    const missing = claims.filter((claim) => latest.get(claim)?.outcome !== "verified");
+    return { source, missing, evidence: Object.fromEntries(claims.filter((claim) => !missing.includes(claim)).map((claim) => [claim, latest.get(claim).evidence_id])) };
+  };
+
+  const requireRuntimeClaims = (s, target, claims) => {
+    if (!s.runtime || !claims.length) return {};
+    const current = runtimeReceiptSet(s, target, claims);
+    if (current.missing.length) throw new ToolError(`OrbStack evidence required for ${current.missing.join(", ")} on ${target.key}. Start the deployment for this run/target and run_claim_check for each pending claim, then retry recording.`);
+    return current.evidence;
+  };
+
+  const autoRuntimeClaims = async (s, target, claims) => {
+    if (!s.runtime || !claims.length) return;
+    const { missing } = runtimeReceiptSet(s, target, claims);
+    const configured = missing.filter((claim) => Object.hasOwn(s.runtime.checks ?? {}, claim));
+    if (!configured.length) return;
+    let deployment;
+    try {
+      deployment = await H.runtimeStore.start(s.run_id, target, s.runtime);
+      for (const claim of configured) {
+        await H.runtimeStore.check(s.run_id, { ...s.runtime.checks[claim], claim, verdict: "verified", deployment_id: deployment.deployment_id });
+      }
+    } catch (err) { throw new ToolError(`OrbStack verification blocked: ${err.message}`); }
+    finally { if (deployment) await H.runtimeStore.stop(s.run_id, deployment.deployment_id).catch((err) => { throw new ToolError(err.message); }); }
+  };
+
   const abs = (p, what) => {
     if (typeof p !== "string" || !p.trim()) throw new ToolError(`${what} must be a non-empty string`);
     const e = p === "~" || p.startsWith("~/") ? path.join(os.homedir(), p.slice(1)) : p;
@@ -1956,6 +2024,7 @@ export function registerImplTools(tools, H) {
     review_policy: cfg.reviewPolicy,
     review_boundary_interval: cfg.reviewBoundary,
     review_contract_version: cfg.reviewContract,
+    ...(cfg.runtime ? { runtime: cfg.runtime } : {}),
     executor: cfg.executor,
     attester: cfg.attester,
     attester_effort: cfg.attesterEffort ?? null,
@@ -2073,6 +2142,9 @@ export function registerImplTools(tools, H) {
         H.pushEvent(s, "resumed by create_impl_run");
         H.saveRun(s);
         syncWorkspace(s);
+        if (cfg.runtime && !s.runtime) throw new ToolError("this legacy run cannot resume as an OrbStack run; close it and start a new build");
+        if (cfg.runtime && Object.keys(cfg.runtime).length && !isDeepStrictEqual(cfg.runtime, s.runtime))
+          throw new ToolError("runtime configuration cannot change on resume; use the saved configuration and run additional checks through OrbStack");
         return summary(s, { resumed: true, note: "call impl_status for the board, then continue from its next[] hints" });
       }
     }
@@ -2167,6 +2239,7 @@ export function registerImplTools(tools, H) {
       type: "object",
       required: ["plan_path", "path_env"],
       properties: {
+        runtime: Orb.runtimeProperty,
         review_policy: { type: "string", enum: ["standard", "reduced"], description: "opt-in reduced review; default standard" },
         review_boundary_interval: { type: "integer", minimum: 1, maximum: 50, description: "predefined broad-review boundary every N waves; default 2" },
         review_contract_version: { type: "integer", enum: [0, 1], description: "default 1; 0 imports legacy review runs" },
@@ -2227,6 +2300,7 @@ export function registerImplTools(tools, H) {
       if (params.review_policy !== undefined && !["standard", "reduced"].includes(params.review_policy)) throw new ToolError("invalid review_policy");
       if (params.review_contract_version !== undefined && ![0, 1].includes(params.review_contract_version)) throw new ToolError("invalid review_contract_version");
       if (params.review_boundary_interval !== undefined && (!Number.isInteger(params.review_boundary_interval) || params.review_boundary_interval < 1 || params.review_boundary_interval > 50)) throw new ToolError("review_boundary_interval must be 1..50");
+      const runtime = Orb.runtimeConfig(params.runtime, ToolError);
       const experiment = EXP.enrollExperiment(params.experiment_manifest, H.stateDir);
       const planPath = abs(params.plan_path, "plan_path");
       if ((params.repo === undefined) === (params.workspace === undefined)) throw new ToolError("give exactly one of repo (the repo a single-repo plan changes) or workspace (the workspace root, for a plan with '## Repos')");
@@ -2314,7 +2388,7 @@ export function registerImplTools(tools, H) {
       if (!/^>\s*Status:\s*APPROVED by user\b/m.test(planText.split("\n").slice(0, 12).join("\n")))
         throw new ToolError(`plan status is not "APPROVED by user" (checked the first lines of ${planPath})`);
       const planSha = sha256(planText);
-      const cfg = { reviewPolicy: params.review_policy ?? "standard", reviewBoundary: params.review_boundary_interval ?? 2, reviewContract: params.review_contract_version ?? 1, experiment, planPath, planText, planSha, pathEnv, waveCap, laneIterCap, maxLanes, lightGateMax, executor, attester, attesterEffort, executorEffort, executorModel, executorAdvisorModel, executorTimeout, gateLanes, qaServers, replanAfter, unattended };
+      const cfg = { runtime, reviewPolicy: params.review_policy ?? "standard", reviewBoundary: params.review_boundary_interval ?? 2, reviewContract: params.review_contract_version ?? 1, experiment, planPath, planText, planSha, pathEnv, waveCap, laneIterCap, maxLanes, lightGateMax, executor, attester, attesterEffort, executorEffort, executorModel, executorAdvisorModel, executorTimeout, gateLanes, qaServers, replanAfter, unattended };
       cfg.reproHandoff = reproHandoff;
       if (wsIn) return createWorkspaceRun(params, wsIn, cfg);
 
@@ -2357,6 +2431,9 @@ export function registerImplTools(tools, H) {
         resumeSettings(s, params, replanAfter, unattended);
         H.pushEvent(s, "resumed by create_impl_run");
         H.saveRun(s);
+        if (runtime && !s.runtime) throw new ToolError("this legacy run cannot resume as an OrbStack run; close it and start a new build");
+        if (runtime && Object.keys(runtime).length && !isDeepStrictEqual(runtime, s.runtime))
+          throw new ToolError("runtime configuration cannot change on resume; use the saved configuration and run additional checks through OrbStack");
         return summary(s, { resumed: true, note: "call impl_status for the board, then continue from its next[] hints" });
       }
 
@@ -2432,6 +2509,7 @@ export function registerImplTools(tools, H) {
           review_policy: params.review_policy ?? "standard",
           review_boundary_interval: params.review_boundary_interval ?? 2,
           review_contract_version: params.review_contract_version ?? 1,
+          ...(runtime ? { runtime } : {}),
           executor,
           attester,
           attester_effort: attesterEffort ?? null,
@@ -2609,6 +2687,12 @@ export function registerImplTools(tools, H) {
     for (const c of [...(w.merge.verification ?? []), ...(w.merge.merge_checks ?? []), ...(w.merge.local_checks ?? [])]) {
       const env = envOf(s, c);
       if (env && environmentReceipt && env.fingerprint !== environmentReceipt(c.cwd, s.path_env, multi(s) && !checkRepo(c.cmd) ? repoIds(s).flatMap((id) => repoOf(s, id).setup_cmds ?? []) : repoOf(s, checkRepo(c.cmd)).setup_cmds ?? []).fingerprint) out.push("verification environment changed; retry_wave_verification");
+    }
+    if (s.runtime && w.merge.all_checks_passed && !w.merge.conflicts.length && !w.merge.errors?.length) {
+      try {
+        const claims = [...new Set([...Orb.runtimeClaims(s.acs, [...s.acs, ...s.verification]), ...Object.keys(w.merge.runtime_evidence ?? {}), ...uncheckedPlanSteps(s).map((task) => task.id)])];
+        requireRuntimeClaims(s, implRuntimeTarget(s), claims);
+      } catch (err) { out.push(err.message); }
     }
     if (!w.merge.all_checks_passed) out.push("the latest merge has failing checks");
     if (w.merge.conflicts.length || (w.merge.errors ?? []).length) out.push("the latest merge had conflicts or errors");
@@ -3507,6 +3591,9 @@ export function registerImplTools(tools, H) {
       if (params.jev !== undefined && typeof params.jev !== "boolean") throw new ToolError("jev must be a boolean");
       if (params.jev === false) H.requireString(params.jev_skip_reason, "jev_skip_reason (required with jev:false)", { max: 2000 });
       else if (params.jev_skip_reason !== undefined) throw new ToolError("jev_skip_reason only applies with jev:false");
+      const claims = pre.runtime && r.all_passed === true && r.checks.every(checkOk)
+        ? laneRuntimeClaims(pre, taskOf(pre, preLane.task_id), r.checks) : [];
+      if (pre.runtime) await autoRuntimeClaims(pre, implRuntimeTarget(pre, preLane.id, r.head_sha), claims);
       // Jev judgments first (network), then reload the run and apply: a failure leaves no trace, and a
       // concurrent record of another lane is not overwritten.
       const jevPass = await integrityPass(pre, preLane, taskOf(pre, preLane.task_id), r, { jev: params.jev, skipReason: params.jev_skip_reason });
@@ -3514,6 +3601,7 @@ export function registerImplTools(tools, H) {
       const lane = laneOf(s, params.lane_id);
       if (lane.status !== preLane.status || lane.current_iter !== preLane.current_iter || lane.attempt_id !== preLane.attempt_id) throw new ToolError(`lane ${lane.id} changed while recording — call record_lane_iteration again`);
       const task = taskOf(s, lane.task_id);
+      const runtimeEvidence = s.runtime && claims.length ? requireRuntimeClaims(s, implRuntimeTarget(s, lane.id, r.head_sha), claims) : null;
       lane.iterations += 1;
       lane.last_head_sha = r.head_sha;
       lane.last_check_output = lane.out_dir;
@@ -3593,6 +3681,7 @@ export function registerImplTools(tools, H) {
       const lastEmpty = lane.history.length > 0 && lane.history[lane.history.length - 1].empty_diff === true;
       lane.history.push({
         ...attemptEvidence,
+        ...(runtimeEvidence ? { runtime_evidence: runtimeEvidence } : {}),
         iter: r.iter,
         ts: H.nowIso(),
         executor_exit: r.executor_exit,
@@ -3642,6 +3731,7 @@ export function registerImplTools(tools, H) {
         iterations: lane.iterations,
         executor_timed_out: r.executor_timed_out === true,
         all_passed: failing.length === 0,
+        ...(runtimeEvidence ? { runtime_evidence: runtimeEvidence } : {}),
         failing,
         head_sha: r.head_sha,
         ...baseLists(lane),
@@ -3772,6 +3862,7 @@ export function registerImplTools(tools, H) {
         "",
         `QA receipts the implementer saved (screenshots/logs of the real run) are in ${lane.qa_dir}. Receipts are required only for a change to a UI a person sees or clicks (a web page, an app screen); for such a change, missing receipts mean NOT-FIXED. A library API, CLI output, config or docs change needs none, so do not count their absence against it.`,
         "",
+        ...(s.runtime ? [`OrbStack evidence for this lane head: ${JSON.stringify(lane.history.findLast((r) => r.head_sha === lane.last_head_sha)?.runtime_evidence ?? {})}. Inspect whether the assertions demonstrate each claim. Treat additional untested behavioral findings as hypotheses.`] : []),
         ...harnessFacts(task, lane),
         ...(flags.length
           ? [
@@ -3898,6 +3989,11 @@ export function registerImplTools(tools, H) {
         contradiction = `recorded as PARTIAL: the verdict says FIXED but ${problems.map((f) => `FLAG ${f.id} (${f.file}) was answered PROBLEM${f.reason ? ` — ${f.reason}` : ""}`).join("; ")}`;
         stance = "PARTIAL";
         evidence = `${contradiction}${evidence ? ` | attester: ${evidence}` : ""}`;
+      }
+      if (s.runtime && stance === "FIXED") {
+        const iteration = lane.history.findLast((row) => row.head_sha === lane.last_head_sha);
+        const claims = new Set([...laneRuntimeClaims(s, task), ...Object.keys(iteration?.runtime_evidence ?? {})]);
+        if (claims.size) requireRuntimeClaims(s, implRuntimeTarget(s, lane.id), [...claims]);
       }
       // what a later prompt or the replan signal needs from this verdict (the history keeps no full text): the iteration it
       // reviewed, the verdict line, the output file, when the file was written, and the PRIOR lines it answered
@@ -4088,22 +4184,36 @@ export function registerImplTools(tools, H) {
     description:
       "Record the wave merge from wave-merge's result.json. Each conflict becomes a merge-conflict task (conflict_branch, deduped by branch; none when a done repair for that branch exists that did not land in this merge); each failing Verification/merge/local check becomes a verification task (deduped by command), except an AC check whose delivering task's branch did not land in this merge: that one joins deferred_merge_checks ({ac, cmd, waiting_on}) and is not counted as failing. A Verification command that also failed on the run's base (baselined at the first merge, which then warns) is judged by failure-signature delta: no new failure line -> pre-existing (no task; the report shows the wave's checks as pass*); new lines -> the task lists only those (new_sigs on the check row). A lane whose content landed through a conflict lane becomes 'superseded'. Records remote observations and attributable, recoverable publication holds; unresolved holds require resolve_remote_hold before continuing.",
     schema: { type: "object", required: ["run_id"], properties: { run_id: { type: "string" } } },
-    run(params) {
-      const s = loadImpl(params.run_id);
-      H.requireOpen(s);
-      const wave = needWave(s);
-      if (!wave.merge_assigned) throw new ToolError("assign_wave_merge first");
-      if (wave.merge) throw new ToolError(`wave ${wave.n} merge is already recorded`);
-      const r = readJson(wave.merge_assigned.result_path, "wave-merge result");
-      if (r.wave !== wave.n) throw new ToolError(`stale result.json (wave ${r.wave}, expected ${wave.n})`);
+    async run(params) {
+      const pre = loadImpl(params.run_id);
+      H.requireOpen(pre);
+      const initialWave = needWave(pre);
+      if (!initialWave.merge_assigned) throw new ToolError("assign_wave_merge first");
+      if (initialWave.merge) throw new ToolError(`wave ${initialWave.n} merge is already recorded`);
+      const r = readJson(initialWave.merge_assigned.result_path, "wave-merge result");
+      if (r.wave !== initialWave.n) throw new ToolError(`stale result.json (wave ${r.wave}, expected ${initialWave.n})`);
       if (r.error) throw new ToolError(`wave-merge failed: ${r.error}`);
-      if (multi(s)) {
-        const missing = repoIds(s).filter((id) => !r.repos?.[id]?.head_sha);
+      if (multi(pre)) {
+        const missing = repoIds(pre).filter((id) => !r.repos?.[id]?.head_sha);
         if (missing.length) throw new ToolError(`wave-merge result has no head for repo(s) ${missing.join(", ")}`);
       }
-      // a workspace run's merge leaves one head per repo; its gate snapshot is all of them in one string
-      const heads = multi(s) ? Object.fromEntries(repoIds(s).map((id) => [id, r.repos[id].head_sha])) : null;
-      const bases = multi(s) ? Object.fromEntries(repoIds(s).map((id) => [id, r.repos[id].base_sha])) : null;
+      const heads = multi(pre) ? Object.fromEntries(repoIds(pre).map((id) => [id, r.repos[id].head_sha])) : null;
+      const bases = multi(pre) ? Object.fromEntries(repoIds(pre).map((id) => [id, r.repos[id].base_sha])) : null;
+      const expected = heads ?? r.head_sha;
+      let claims = [];
+      if (pre.runtime && !(r.errors?.length || r.conflicts?.length)) {
+        const manifest = readJson(initialWave.merge_assigned.manifest_file, "merge manifest");
+        const rows = Object.values(manifest.checks).flat();
+        const deferred = new Set(initialWave.merge_assigned.deferred_merge_checks?.map((c) => c.ac));
+        claims = Orb.runtimeClaims(pre.acs, [...rows, ...pre.acs.filter((a) => !deferred.has(a.ac) && !openTasks(pre).some((t) => deliversAcs(t).includes(a.ac)))]);
+        claims.push(...uncheckedPlanSteps(pre).filter((task) => task.status === "done" || task.status === "skipped").map((task) => task.id));
+        if ([...(r.verification ?? []), ...(r.merge_checks ?? []), ...(r.local_checks ?? [])].every(checkOk))
+          await autoRuntimeClaims(pre, implRuntimeTarget(pre, null, expected), claims);
+      }
+      const s = loadImpl(params.run_id);
+      const wave = needWave(s);
+      if (wave.n !== initialWave.n || wave.merge || wave.merge_assigned?.attempt_id !== initialWave.merge_assigned.attempt_id)
+        throw new ToolError("merge changed while recording; retry record_wave_merge");
       const laneByBranch = (b) => s.lanes.find((l) => l.branch === b);
       for (const m of r.merged ?? []) {
         const l = laneByBranch(m.branch);
@@ -4258,7 +4368,9 @@ export function registerImplTools(tools, H) {
       }
       observeRemoteRefs(s);
       const allPassed = failing.length === 0;
+      const runtimeEvidence = allPassed && claims.length ? requireRuntimeClaims(s, implRuntimeTarget(s, null, expected), claims) : {};
       wave.merge = {
+        ...(s.runtime ? { runtime_evidence: runtimeEvidence } : {}),
         check_contract_version: r.check_contract_version ?? 0,
         result_path: wave.merge_assigned.result_path,
         base_sha: multi(s) ? headsSnapshot(bases) : r.base_sha,
@@ -4303,6 +4415,7 @@ export function registerImplTools(tools, H) {
         failing: failing.map((c) => ({ kind: c.kind, ac: c.ac ?? null, cmd: c.cmd, exit: c.exit, ...(c.acceptance_reason ? { reason: c.acceptance_reason, execution_status: c.execution_status } : {}) })),
         preexisting,
         all_checks_passed: allPassed,
+        ...(s.runtime ? { runtime_evidence: runtimeEvidence } : {}),
         deferred_merge_checks: wave.merge.deferred_merge_checks,
         new_tasks: newTasks,
         ...(mergeWarnings.length ? { warnings: mergeWarnings } : {}),
@@ -4522,6 +4635,7 @@ export function registerImplTools(tools, H) {
             convergence_check: false,
             review_contract_version: s.review_contract_version ?? 0,
             gate_for: s.run_id,
+            ...(s.runtime ? { runtime: s.runtime } : {}),
             ...(s.experiment ? { experiment_manifest: path.join(s.experiment.root, "manifest.json") } : {}),
           });
           s.gate_run_id = res.run_id;
@@ -4634,6 +4748,8 @@ export function registerImplTools(tools, H) {
         if (!resolves(bare, s.path_env, repoPath(s, fr))) throw new ToolError(`finding_checks.${fid}: the program of \`${cmd}\` does not resolve on the run's path_env`);
         findingChecks[fid] = multi(s) ? withRepo(fr, bare) : cmd;
       }
+      if (s.runtime && wave.merge.all_checks_passed && Object.keys(wave.merge.runtime_evidence ?? {}).length)
+        requireRuntimeClaims(s, implRuntimeTarget(s), Object.keys(wave.merge.runtime_evidence));
       if (noReview && !s.gate_run_id) {
         // no gate cycle has ever run, so there is no finding to settle: the wave's gate is OPEN without a review
         wave.gate = { cycle: null, status: "OPEN", no_review: wave.gate_scope.why, adopted: [], unresolved: [], reasons: [], warnings: [], new_tasks: [], reopened: [], auto_closed: [], recorded_at: H.nowIso() };
@@ -4996,6 +5112,7 @@ export function registerImplTools(tools, H) {
         integration_head: multi(s) ? null : integrationHeadOrNull(s),
         ...(multi(s) ? { workspace: s.workspace, repos: Object.fromEntries(repoIds(s).map((id) => [id, { path: repoPath(s, id), integration_branch: repoOf(s, id).integration_branch, integration_head: integrationHeadOrNull(s, id) }])) } : {}),
         gate_run_id: s.gate_run_id,
+        ...(s.runtime ? { runtime_claims: Orb.runtimeClaims(s.acs, [...s.acs, ...s.verification]), runtime_verification: Object.fromEntries(s.verification.map(({ cmd }) => [Orb.commandClaim(cmd), cmd])), runtime_evidence: curWave(s)?.merge?.runtime_evidence ?? {} } : {}),
         test_edit_review: testEditReview(),
         plan_defects: s.plan_defects ?? [],
         // what changed after the latest recorded merge was assigned: `complete` is refused until a merge has run with it
@@ -5251,6 +5368,12 @@ export function registerImplTools(tools, H) {
     if (s.waves.some((w) => checksCell(w.merge) === "pass*")) md.push("", "\\* pass*: the only failures were Verification failure lines already failing on the run's base (see Pre-existing failures).");
     md.push("", "## Lanes", "", "| lane | task | iterations | status | attest | branch |", "|---|---|---|---|---|---|");
     for (const l of s.lanes) md.push(`| ${l.id} | ${l.task_id} | ${l.iterations} | ${l.status} | ${l.attest?.stance ? `${l.attest.stance} (${l.attest.lane})` : "-"} | ${repoTag(s, laneRepo(s, l))}\`${l.branch}\` |`);
+    if (s.runtime) {
+      const rows = s.waves.flatMap((w) => Object.entries(w.merge?.runtime_evidence ?? {})
+        .map(([claim, id]) => `| ${w.n} | ${claim} | \`${id}\` |`));
+      md.push("", "## OrbStack deployment evidence", "",
+        ...(rows.length ? ["| wave | claim | evidence |", "|---|---|---|", ...rows] : ["No merged deployment evidence recorded."]));
+    }
     md.push("", "## QA receipts", "");
     const qaLines = s.lanes.flatMap((l) => {
       let files = [];
@@ -5397,6 +5520,7 @@ export function registerImplTools(tools, H) {
       const report = writeReport(s);
       H.saveRun(s);
       syncWorkspace(s);
+      const runtimeCleanup = s.runtime ? (await Promise.all([s.run_id, ...(s.gate_run_id ? [s.gate_run_id] : [])].map((id) => H.runtimeStore.cleanup(id)))).flat() : [];
       return {
         run_id: s.run_id,
         status: "closed",
@@ -5414,8 +5538,10 @@ export function registerImplTools(tools, H) {
           const st = OR.reviewStatus(s, t, laneDirOf(s));
           return OR.replanAfterOf(s) && st.max_streak >= OR.replanAfterOf(s) ? [{ task: t.id, max_streak: st.max_streak, ended: t.status === "done" ? "FIXED" : `not FIXED (${t.status})` }] : [];
         }),
+        ...(runtimeCleanup.length ? { runtime_cleanup: runtimeCleanup } : {}),
         note: "nothing was pushed; the result is the local integration branch",
       };
     },
   };
+  return { implRuntimeTarget };
 }

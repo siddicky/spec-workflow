@@ -13,6 +13,12 @@ A spec-first pipeline for Claude Code. Each stage writes a file you approve befo
 
 `/spec-ralplan` and `/spec-ralph` make paid lane calls, and `/spec-ralph` gives its executors a full shell. They run only when you call them or approve them in `/spec-flow`. There is no `disable-model-invocation` flag, because spec-flow has to be able to invoke them after your go-ahead.
 
+## 0.12.0 — local deployment evidence (tracker 1.16.0)
+
+- The bundled OrbStack MCP starts disposable Compose deployments from review, lane, and merged-workspace snapshots. It records the assertion, outcome, source identity, and image identity for each check.
+- Plan review requires deployment evidence to settle behavioral findings. Proposed behavior can be bound to a plan pin and verified during the build. Build acceptance requires fresh receipts for the applicable claims on the latest merged snapshot.
+- Compose recipes can come from the project or be supplied inline. Projects without Compose use a recipe derived from their development tooling. See [local deployment evidence](review-tracker/README.md#local-deployment-evidence).
+
 ## 0.11.2 — review fixes on PR #11 (tracker 1.15.0)
 
 - The dispatcher reads the run again before it starts a decider session and before it launches what a session assigned: a pause, a revoked `unattended` or a close made meanwhile means no session and no launch (`launch_skipped` in `dispatch.log`).

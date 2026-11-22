@@ -1,0 +1,360 @@
+import fs from "node:fs";
+import path from "node:path";
+import crypto from "node:crypto";
+import { execFile, execFileSync } from "node:child_process";
+import { promisify } from "node:util";
+
+const exec = promisify(execFile);
+const digest = (value) => crypto.createHash("sha256").update(value).digest("hex");
+const json = (file) => JSON.parse(fs.readFileSync(file, "utf8"));
+function write(file, value) {
+  const temp = file + "." + crypto.randomUUID();
+  fs.writeFileSync(temp, JSON.stringify(value, null, 2) + "\n", { mode: 0o600 });
+  fs.renameSync(temp, file);
+}
+const inside = (root, file) => file === root || file.startsWith(root + path.sep);
+const git = (dir, args) => execFileSync("git", ["-C", dir, ...args], { maxBuffer: 16 * 1024 * 1024 });
+export function gitRepo(dir) {
+  return git(dir, ["rev-parse", "--show-toplevel"]).toString().trim();
+}
+
+// Capture Git's tracked and non-ignored working files. The exact bytes copied are the bytes hashed.
+export function snapshot(repos, destination) {
+  const heads = {}, contents = {};
+  for (const { dir, rel = ".", exclude = [] } of repos) {
+    heads[rel] = git(dir, ["rev-parse", "HEAD"]).toString().trim();
+    const realDir = fs.realpathSync(dir);
+    const files = git(dir, ["ls-files", "-z", "--deduplicate", "--cached", "--others", "--exclude-standard"]).toString().split("\0").filter(Boolean).sort();
+    const hash = crypto.createHash("sha256");
+    for (const name of files) {
+      if (name.split("/").some((part) => [".git", ".spec-ralph", "review-run"].includes(part))) continue;
+      const from = path.resolve(dir, name);
+      if (exclude.includes(from)) continue;
+      if (!inside(dir, from)) throw new Error("invalid path in Git snapshot");
+      const st = fs.lstatSync(from, { throwIfNoEntry: false });
+      if (!st) continue;
+      if (!inside(realDir, fs.realpathSync(path.dirname(from)))) throw new Error(`snapshot parent leaves its repo: ${name}`);
+      if (st.isDirectory()) throw new Error(`snapshot requires checked-in files at ${name}; submodules need an explicit workspace repo`);
+      let bytes, mode;
+      if (st.isSymbolicLink()) {
+        const link = fs.readlinkSync(from);
+        if (path.isAbsolute(link) || !inside(dir, path.resolve(path.dirname(from), link))) throw new Error(`snapshot link leaves its repo: ${name}`);
+        bytes = Buffer.from(link);
+        mode = "link";
+      } else if (st.isFile()) {
+        bytes = fs.readFileSync(from);
+        mode = st.mode & 0o111 ? "755" : "644";
+      } else throw new Error(`unsupported snapshot file: ${name}`);
+      hash.update(JSON.stringify([name, mode, digest(bytes)]));
+      if (destination) {
+        const to = path.resolve(destination, rel, name);
+        fs.mkdirSync(path.dirname(to), { recursive: true });
+        if (mode === "link") fs.symlinkSync(bytes.toString(), to);
+        else fs.writeFileSync(to, bytes, { mode: Number.parseInt(mode, 8) });
+      }
+    }
+    contents[rel] = hash.digest("hex");
+  }
+  return { heads, digest: digest(JSON.stringify(contents)) };
+}
+
+const recipeNames = ["compose.yaml", "compose.yml", "docker-compose.yml", "docker-compose.yaml"];
+const claimPattern = /^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,127}$/;
+export const runtimeRunId = /^[ri]-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+const idPattern = /^[0-9a-f]{32}$/;
+const servicePattern = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/;
+const env = () => Object.fromEntries(["PATH", "HOME", "TMPDIR", "DOCKER_CONFIG"].filter((key) => process.env[key] !== undefined).map((key) => [key, process.env[key]]));
+const stopTimeout = 60;
+const deploymentTimeout = 600;
+const maxOutput = 512 * 1024;
+
+export function fingerprint(target) {
+  const current = snapshot(target.repos);
+  if (target.baseline && JSON.stringify(current) !== JSON.stringify(target.baseline)) throw new Error("review baseline changed; restore the source snapshot or restart the review");
+  if (target.heads && JSON.stringify(current.heads) !== JSON.stringify(target.heads)) throw new Error("worktree HEAD does not match the tracker result");
+  return current;
+}
+
+export function runtimeClaims(acs, rows) {
+  const claims = new Set();
+  for (const row of rows) {
+    if (!row.ac) {
+      if (row.cmd) claims.add(commandClaim(row.cmd));
+      continue;
+    }
+    const pins = acs.find((a) => a.ac === row.ac)?.pins ?? [];
+    claims.add(row.ac);
+    for (const pin of pins) claims.add(pin.id);
+  }
+  return [...claims];
+}
+
+export const commandClaim = (command) => "check-" + digest(command).slice(0, 20);
+export const runtimeAssertion = (value) => /\bE-[0-9a-f]{32}\b/.exec(value ?? "")?.[0];
+
+function validateRecipe(model, root) {
+  const local = (value) => {
+    if (typeof value !== "string") throw new Error("invalid Compose path");
+    const candidate = path.resolve(root, value);
+    if (!inside(root, candidate)) throw new Error("Compose paths must stay inside the deployment snapshot");
+    let parent = candidate;
+    while (!fs.lstatSync(parent, { throwIfNoEntry: false })) parent = path.dirname(parent);
+    if (!inside(fs.realpathSync(root), fs.realpathSync(parent))) throw new Error("Compose path resolves outside the deployment snapshot");
+  };
+  for (const [name, service] of Object.entries(model.services ?? {})) {
+    if (service.container_name || service.privileged || service.devices?.length || service.volumes_from?.length ||
+        service.pid || service.ipc || service.network_mode || service.use_api_socket || service.cap_add?.length ||
+        service.security_opt?.length || service.provider || service.develop || service.device_cgroup_rules?.length)
+      throw new Error(`service ${name} must use project-scoped containers and resources`);
+    for (const envFile of service.env_file ?? []) local(envFile.path ?? envFile);
+    if (service.build) {
+      const build = service.build;
+      local(build.context);
+      if (build.dockerfile) local(path.resolve(build.context, build.dockerfile));
+      if (build.ssh || build.network === "host" || build.entitlements?.length || build.privileged || build.additional_contexts)
+        throw new Error(`service ${name} uses an unsupported build context or entitlement`);
+      // Built image tags must never replace a shared local tag.
+      delete service.image;
+    }
+    for (const volume of service.volumes ?? []) {
+      if (volume.type === "bind") {
+        local(volume.source);
+        volume.read_only = true;
+      } else if (!["volume", "tmpfs"].includes(volume.type)) throw new Error(`service ${name} uses an unsupported mount`);
+    }
+    for (const port of service.ports ?? []) {
+      port.host_ip = "127.0.0.1";
+      delete port.published;
+    }
+  }
+  if (!Object.values(model.services ?? {}).some((service) => service.build || service.volumes?.some((volume) => volume.type === "bind")))
+    throw new Error("deployment must build or mount source from its snapshot");
+  for (const kind of ["networks", "volumes", "secrets", "configs"]) {
+    for (const resource of Object.values(model[kind] ?? {})) {
+      if (resource.external || resource.driver_opts || resource.environment || resource.driver && !["bridge", "local"].includes(resource.driver))
+        throw new Error(`Compose ${kind} must be owned by the deployment`);
+      if (resource.file) local(resource.file);
+      delete resource.name;
+    }
+  }
+}
+
+// The upstream OrbStack MCP supplied the Compose lifecycle and container exec operations.
+// This implementation uses structured argv, run-owned projects and tracker-issued receipts.
+export function deploymentStore(stateDir) {
+  const runDir = (run) => {
+    if (!runtimeRunId.test(run ?? "")) throw new Error("invalid run id");
+    return path.join(stateDir, "orbstack", run);
+  };
+  const location = (run, id) => {
+    if (!idPattern.test(id ?? "")) throw new Error("invalid deployment id");
+    return path.join(runDir(run), id);
+  };
+  const metadata = (dir) => json(path.join(dir, "deployment.json"));
+  const save = (dir, info) => write(path.join(dir, "deployment.json"), info);
+  const docker = (args, cwd, seconds) => exec("docker", ["--context", "orbstack", ...args], {
+    cwd, env: env(), timeout: seconds * 1000, maxBuffer: maxOutput, killSignal: "SIGKILL",
+  });
+  const compose = (dir, info, args, seconds) => docker([
+    "compose", "--project-directory", path.join(dir, "source"), "--env-file", "/dev/null",
+    "-p", info.project, "-f", path.join(dir, "compose.json"), ...args,
+  ], path.join(dir, "source"), seconds);
+  const services = async (dir, info) => {
+    const { stdout } = await compose(dir, info, ["ps", "--all", "--format", "json"], 20);
+    if (!stdout.trim()) return [];
+    const data = stdout.trim();
+    const rows = data.startsWith("[") ? JSON.parse(data) : data.split("\n").map((line) => JSON.parse(line));
+    return rows.map(({ ID, Service, State, Health, Publishers }) => ({ id: ID, service: Service, state: State, health: Health, ports: Publishers }));
+  };
+  const healthy = (row) => row.state === "running" && (!row.health || row.health === "healthy");
+  const stop = async (run, id, duringStart = false) => {
+    const dir = location(run, id);
+    const info = metadata(dir);
+    if (info.status === "stopped") return info;
+    if (!duringStart && ["preparing", "starting"].includes(info.status)) {
+      let alive = true;
+      try { process.kill(info.owner_pid, 0); }
+      catch (err) { if (err.code === "ESRCH") alive = false; }
+      if (alive) throw new Error("deployment is still starting; retry cleanup when startup finishes");
+    }
+    if (fs.existsSync(path.join(dir, "compose.json"))) {
+      await compose(dir, info, ["down", "--volumes", "--remove-orphans", "--rmi", "local", "--timeout", "10"], stopTimeout)
+        .catch(() => { throw new Error(`unable to clean up OrbStack deployment ${id}; retry stop_deployment`); });
+    }
+    save(dir, { ...info, status: "stopped" });
+    return metadata(dir);
+  };
+  const list = (run) => {
+    const dir = runDir(run);
+    if (!fs.existsSync(dir)) return [];
+    return fs.readdirSync(dir).filter((id) => idPattern.test(id) && fs.existsSync(path.join(dir, id, "deployment.json"))).map((id) => metadata(location(run, id)));
+  };
+  const start = async (run, target, { compose_file, recipe } = {}) => {
+    if (compose_file !== undefined && recipe !== undefined) throw new Error("choose a Compose file or an inline recipe");
+    const id = crypto.randomBytes(16).toString("hex");
+    const dir = location(run, id);
+    const root = path.join(dir, "source");
+    fs.mkdirSync(root, { recursive: true, mode: 0o700 });
+    const info = { deployment_id: id, owner_pid: process.pid, project: "specwf-" + id, target: target.key, status: "preparing", created_at: new Date().toISOString() };
+    save(dir, info);
+    let phase = "snapshot";
+    try {
+      info.source = snapshot(target.repos, root);
+      if (JSON.stringify(info.source) !== JSON.stringify(fingerprint(target))) throw new Error("worktree changed while taking snapshot");
+      phase = "resolve Compose recipe";
+      const input = path.join(dir, "recipe.json");
+      const found = compose_file ?? recipeNames.find((name) => fs.existsSync(path.join(root, name)));
+      let file;
+      if (recipe !== undefined) {
+        write(input, recipe);
+        file = input;
+      } else {
+        if (!found) throw new Error("no Compose recipe found; supply a generated inline recipe or a snapshot-relative compose_file");
+        file = path.resolve(root, found);
+        if (!inside(root, file) || !inside(fs.realpathSync(root), fs.realpathSync(file))) throw new Error("Compose file leaves the snapshot");
+      }
+      const projectDir = recipe !== undefined ? root : path.dirname(file);
+      const { stdout } = await docker(["compose", "--project-directory", projectDir, "--env-file", "/dev/null", "-p", info.project, "-f", file, "config", "--no-env-resolution", "--format", "json"], root, 30)
+        .catch(() => { throw new Error("Compose config failed; check the recipe, local Docker context and test-only environment"); });
+      const model = JSON.parse(stdout);
+      validateRecipe(model, root);
+      if (!Object.keys(model.services ?? {}).length) throw new Error("Compose recipe has no services");
+      delete model.name;
+      // Normalized Compose is interpolated once. Escape literal dollar signs for the second parse.
+      const normalized = JSON.stringify(model).replaceAll("$", () => "$$");
+      fs.writeFileSync(path.join(dir, "compose.json"), normalized + "\n", { mode: 0o600 });
+      info.recipe_digest = digest(normalized);
+      info.status = "starting";
+      save(dir, info);
+      phase = "start and wait for services";
+      await compose(dir, info, ["up", "--build", "--wait", "--wait-timeout", "120"], deploymentTimeout)
+        .catch(() => { throw new Error("Compose up failed or readiness timed out"); });
+      info.status = "ready";
+      save(dir, info);
+      return info;
+    } catch (error) {
+      save(dir, { ...info, status: "blocked", error: `${phase}: ${error.message}` });
+      const cleanup = await stop(run, id, true).catch((err) => err.message);
+      throw new Error(`${phase}: ${error.message} (deployment ${id})${typeof cleanup === "string" ? "; " + cleanup : ""}`);
+    }
+  };
+  const status = async (run, id, logService) => {
+    const dir = location(run, id);
+    const info = metadata(dir);
+    const rows = info.status === "ready" ? await services(dir, info) : null;
+    if (logService === undefined) return { ...info, ...(rows ? { services: rows } : {}) };
+    if (!rows?.some((row) => row.service === logService)) throw new Error("logs require a service in this deployment");
+    const { stdout, stderr } = await compose(dir, info, ["logs", "--no-color", "--tail", "25", logService], 15);
+    const model = json(path.join(dir, "compose.json"));
+    const values = Object.values(model.services).flatMap((service) => Object.entries(service.environment ?? {}))
+      .filter(([key, value]) => /token|key|pass|secret|credential|url/i.test(key) && typeof value === "string" && value.length >= 4);
+    let logs = stdout + stderr;
+    for (const [, value] of values) logs = logs.replaceAll(value.replaceAll("$$", "$"), "[redacted]");
+    logs = logs.split("\n").map((line) => /authorization|password|secret|token|credential/i.test(line) ? "[redacted line]" : line).join("\n");
+    return { ...info, services: rows, logs: logs.slice(-8000) };
+  };
+  const check = async (run, { deployment_id: id, claim, service, argv, expected, observation, verdict = "verified", timeout_sec = 120 }) => {
+    if (!claimPattern.test(claim ?? "") || !servicePattern.test(service ?? "") || !Array.isArray(argv) || !argv.length ||
+        argv.some((arg) => typeof arg !== "string" || arg.includes("\0")) || !argv[0] ||
+        typeof expected !== "string" || !expected.trim() || expected.includes("\n") || expected.length > 1000 ||
+        typeof observation !== "string" || !observation.trim() || observation.length > 1000 ||
+        !["verified", "contradicted"].includes(verdict) || !Number.isInteger(timeout_sec) || timeout_sec < 1 || timeout_sec > 600)
+      throw new Error("claim, service, argv, observation and one exact expected output line are required");
+    const dir = location(run, id);
+    const info = metadata(dir);
+    if (info.status !== "ready") throw new Error("deployment is not ready");
+    const rows = await services(dir, info);
+    const live = rows.filter(healthy);
+    const selected = rows.filter((row) => row.service === service && healthy(row));
+    if (selected.length !== 1) throw new Error("claim check needs exactly one healthy container for its service");
+    const images = Object.fromEntries(await Promise.all(live.map(async (row) => {
+      const { stdout } = await docker(["inspect", "--format", "{{.Image}}", row.id], path.join(dir, "source"), 20);
+      return [row.id, { service: row.service, image: stdout.trim() }];
+    })));
+    let outcome = "blocked", reason, exitCode = null;
+    try {
+      const { nonRunReason } = await import("../bin/check-delta.mjs");
+      const { stdout, stderr } = await compose(dir, info, ["exec", "-T", service, ...argv], timeout_sec);
+      exitCode = 0;
+      if (nonRunReason(stdout + "\n" + stderr)) reason = "runner reported that no tests executed";
+      else if (stdout.split(/\r?\n/).includes(expected)) outcome = verdict;
+      else reason = "expected assertion output absent";
+    } catch (err) {
+      exitCode = typeof err.code === "number" ? err.code : null;
+      reason = err.killed ? "check exceeded its time or output limit" : `check failed (exit ${typeof err.code === "number" ? err.code : "unknown"})`;
+    }
+    // Raw program output can contain secrets. Persist only the selected assertion and outcome.
+    const receipt = { evidence_id: "E-" + crypto.randomBytes(16).toString("hex"), run_id: run, deployment_id: id,
+      target: info.target, source: info.source, recipe_digest: info.recipe_digest, images, claim, service, argv, expected, observation,
+      outcome, exit_code: exitCode, ...(reason ? { reason } : {}), finished_at: new Date().toISOString() };
+    write(path.join(runDir(run), receipt.evidence_id + ".json"), receipt);
+    return receipt;
+  };
+  const evidence = (run, id) => {
+    if (!/^E-[0-9a-f]{32}$/.test(id ?? "")) return null;
+    try { return json(path.join(runDir(run), id + ".json")); }
+    catch (err) { if (err.code === "ENOENT") return null; throw err; }
+  };
+  const cleanup = async (run) => {
+    const failures = [];
+    for (const item of list(run).filter((entry) => entry.status !== "stopped")) {
+      try { await stop(run, item.deployment_id); }
+      catch (err) { failures.push({ deployment_id: item.deployment_id, error: err.message }); }
+    }
+    return failures;
+  };
+  const receipts = (run, target, source) => {
+    const dir = runDir(run);
+    if (!fs.existsSync(dir)) return [];
+    return fs.readdirSync(dir).filter((file) => /^E-[0-9a-f]{32}\.json$/.test(file)).map((file) => json(path.join(dir, file)))
+      .filter((item) => (!target || item.target === target.key) && (!source || JSON.stringify(item.source) === JSON.stringify(source)));
+  };
+  return { start, status, stop, check, list, evidence, receipts, cleanup };
+}
+
+export const runtimeProperty = {
+  type: "object",
+  description: "Require local OrbStack execution. Pass {} to discover Compose, or supply a snapshot-relative compose_file or inline Compose recipe. Optional checks maps claim IDs to {service, argv, expected, observation, timeout_sec?} for automatic build verification.",
+  properties: { compose_file: { type: "string" }, recipe: { type: "object" }, checks: { type: "object" } },
+};
+
+export function runtimeConfig(value, ToolError) {
+  if (value === undefined) return null;
+  if (!value || typeof value !== "object" || Array.isArray(value) ||
+      value.compose_file !== undefined && (typeof value.compose_file !== "string" || !value.compose_file.trim()) ||
+      value.recipe !== undefined && (!value.recipe || typeof value.recipe !== "object" || Array.isArray(value.recipe)) ||
+      value.compose_file !== undefined && value.recipe !== undefined ||
+      value.checks !== undefined && (!value.checks || typeof value.checks !== "object" || Array.isArray(value.checks)))
+    throw new ToolError("runtime must be an object with an optional Compose file or recipe and optional checks");
+  return value;
+}
+
+export function registerDeploymentTools(tools, { store, resolveTarget, ToolError }) {
+  const string = { type: "string" };
+  const definitions = {
+    start_deployment: ["Snapshot a review baseline, build lane or merged wave and start a local OrbStack deployment. Omit recipe to use the run recipe or discover Compose.",
+      { lane_id: string, compose_file: string, recipe: { type: "object" } }, [],
+      (p) => {
+        const { config, target } = resolveTarget(p);
+        return store.start(p.run_id, target, p.compose_file === undefined && p.recipe === undefined ? config : p);
+      }],
+    run_claim_check: ["Run a targeted check in a deployed service. Evidence requires exit zero with the exact expected assertion line on stdout.",
+      { deployment_id: string, claim: string, service: string, argv: { type: "array", items: string }, expected: string,
+        observation: string, verdict: { type: "string", enum: ["verified", "contradicted"] }, timeout_sec: { type: "integer" } },
+      ["deployment_id", "claim", "service", "argv", "expected", "observation"], (p) => store.check(p.run_id, p)],
+    get_deployment_status: ["List a run's deployments or return one deployment and service readiness, including historical deployments. Optionally read recent test-service logs by name.",
+      { deployment_id: string, logs_service: string }, [], (p) => p.deployment_id ? store.status(p.run_id, p.deployment_id, p.logs_service) : { deployments: store.list(p.run_id), claims: store.receipts(p.run_id) }],
+    stop_deployment: ["Tear down one run-owned deployment. Safe to retry following a failure or server restart.",
+      { deployment_id: string }, ["deployment_id"], (p) => store.stop(p.run_id, p.deployment_id)],
+  };
+  for (const [name, [description, properties, required, run]] of Object.entries(definitions)) {
+    tools[name] = {
+      description, schema: { type: "object", properties: { run_id: string, ...properties }, required: ["run_id", ...required] },
+      async run(params) {
+        try { return await run(params); }
+        catch (error) { throw new ToolError(error.message); }
+      },
+    };
+  }
+  return new Set(Object.keys(definitions));
+}

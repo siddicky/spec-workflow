@@ -32,4 +32,4 @@ fi
 STATE=${REVIEW_TRACKER_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/review-tracker}
 mkdir -p "$STATE" || { echo "review-tracker: cannot create state dir $STATE" >&2; exit 1; }
 export REVIEW_TRACKER_STATE_DIR="$STATE"
-exec "$NODE" "$ROOT/server/review-tracker.mjs"
+exec "$NODE" "$ROOT/server/review-tracker.mjs" "$@"

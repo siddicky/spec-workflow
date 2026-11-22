@@ -91,7 +91,8 @@ import readline from "node:readline";
 import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
 import * as jev from "./jev.mjs";
-import { registerImplTools } from "./impl.mjs";
+import * as Orb from "./orbstack.mjs";
+import { registerImplTools, planRepos, planRuntimePins } from "./impl.mjs";
 import { reviewSkeleton, skeletonProblems, effortError } from "./prompts.mjs";
 import * as G from "./gate-model.mjs";
 import * as WS from "./workspace.mjs";
@@ -99,7 +100,7 @@ import * as EXP from "./experiment.mjs";
 import * as RT from "./ready-time.mjs";
 
 const SERVER_NAME = "review-tracker";
-const SERVER_VERSION = "1.15.0";
+const SERVER_VERSION = "1.16.0";
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 // Where the run index (+ its lock/quarantine files) lives. Default: beside this file (legacy install,
 // tests). Packaged as a plugin the install dir is replaced on update, so the launcher points
@@ -870,8 +871,13 @@ function computeGate(state) {
       `coverage not independent this cycle — these lenses ran in-session, not on another vendor: ${out.coverage_not_independent.join(", ")}`,
     );
 
+  if (state.runtime) {
+    out.runtime_claims = reviewRuntimeStatus(state, G.defectViews(state));
+    const blocked = out.runtime_claims.filter((item) => !item.build_obligation && ["pending", "blocked"].includes(item.status));
+    if (blocked.length) out.reasons.push(`OrbStack evidence pending for ${blocked.map((item) => item.claim).join(", ")}`);
+  }
   if (state.mode === "advisory") {
-    out.gate = h.unreconciled.length ? "HELD" : "N/A";
+    out.gate = h.unreconciled.length || out.runtime_claims?.some((item) => !item.build_obligation && ["pending", "blocked"].includes(item.status)) ? "HELD" : "N/A";
     out.reasons.push("advisory mode: gate is the operator's judgment; adjudicate findings, then decide");
   } else {
     out.gate = out.reasons.length === 0 ? "OPEN" : "HELD";
@@ -1160,6 +1166,61 @@ function advanceCycle(state, params) {
   return { leaving, newMustFix, declared, carry, prev };
 }
 
+const runtimeStore = Orb.deploymentStore(STATE_DIR);
+function reviewDeploymentTarget(state) {
+  const key = `review:${state.cycle}:${gatedSnapshot(state) ?? "-"}`;
+  if (state.gate_for) {
+    const build = loadRun(state.gate_for, { kind: "implement" });
+    if (build.waves.at(-1)?.merge?.head_sha !== gatedSnapshot(state)) throw new ToolError("review snapshot differs from the current merged wave");
+    return { ...implRuntimeTarget(build), key };
+  }
+  return { ...state.runtime_baseline, key };
+}
+
+function planObligation(state, id) {
+  if (state.gate_for || !state.artifact_path || !/^P-\d+\.\d+$/.test(id ?? "")) return false;
+  try {
+    const text = fs.readFileSync(state.artifact_path, "utf8");
+    return crypto.createHash("sha256").update(text).digest("hex") === gatedSnapshot(state) && planRuntimePins(text).some((pin) => pin.id === id);
+  } catch { return false; }
+}
+
+function reviewRunEvidence(state, claim, evidence, outcome) {
+  const id = Orb.runtimeAssertion(evidence);
+  const receipt = runtimeStore.evidence(state.run_id, id);
+  const target = reviewDeploymentTarget(state);
+  let source;
+  try { source = Orb.fingerprint(target); }
+  catch (err) { throw new ToolError(err.message); }
+  if (!receipt || receipt.target !== target.key || receipt.claim !== claim || receipt.outcome !== outcome ||
+      JSON.stringify(receipt.source) !== JSON.stringify(source))
+    throw new ToolError(`${claim} needs ${outcome} OrbStack evidence on the current review target; run run_claim_check and cite its E- id`);
+  return receipt;
+}
+
+function reviewRuntimeStatus(state, defects) {
+  if (!state.runtime) return [];
+  return defects.map((d) => {
+    const f = d.root;
+    const result = (status, evidence_id, reason) => ({ claim: f.id, status, evidence_id: evidence_id ?? null, ...(reason ? { reason } : {}) });
+    if (!d.disposition) return result("pending", null, "awaiting adjudication");
+    if (f.runtime_obligation && planObligation(state, f.runtime_obligation))
+      return { ...result("pending", null), build_obligation: f.runtime_obligation };
+    if (d.disposition === "ADOPTED" && !d.fix_attestation) {
+      if (!d.must_fix && runtimeStore.evidence(state.run_id, f.runtime_disposition)?.outcome === "verified") return result("verified", f.runtime_disposition);
+      return result("pending", f.runtime_disposition, "awaiting fix verification");
+    }
+    try {
+      if (!runtimeStore.evidence(state.run_id, f.runtime_disposition))
+        return result("blocked", null, "requires deployment evidence for the adjudication");
+      const evidence = d.disposition === "ADOPTED" ? d.fix_attestation?.evidence : f.runtime_disposition;
+      const outcome = "contradicted"; // either the original claim was refuted or replay no longer observes it
+      const receipt = reviewRunEvidence(state, f.id, evidence, outcome);
+      return result(d.disposition === "ADOPTED" ? "verified" : "contradicted", receipt.evidence_id);
+    } catch (err) { return result("blocked", null, err.message); }
+  });
+}
+
 const tools = {};
 
 tools.create_run = {
@@ -1200,6 +1261,8 @@ tools.create_run = {
           ],
         },
       },
+      runtime: Orb.runtimeProperty,
+      runtime_repo: { type: "string", description: "repo root for a local review baseline when base_dir is outside Git" },
       base_dir: { type: "string", description: "project dir holding review-run/ (pass explicitly; ~ expanded)" },
       workspace: {
         type: "string",
@@ -1261,6 +1324,7 @@ tools.create_run = {
     requireMinServerVersion(params.min_server_version);
     if (params.review_contract_version !== undefined && ![0, 1].includes(params.review_contract_version)) throw new ToolError("review_contract_version must be 0 or 1");
     const experiment = EXP.enrollExperiment(params.experiment_manifest, STATE_DIR);
+    const runtime = Orb.runtimeConfig(params.runtime, ToolError);
     const name = requireString(params.name, "name", { max: 200 });
     const behaviors = params.behaviors === undefined ? {} : validateBehaviors(params.behaviors);
     const cycleScope = params.cycle_scope ?? "run";
@@ -1356,6 +1420,26 @@ tools.create_run = {
       if (src.cycle_scope === "variant" || cycleScope === "variant") throw new ToolError("carry_from: campaign (cycle_scope=variant) runs track findings per variant and cannot carry a ledger");
       carried = { from: srcId, findings: carryFindings(src), seq: src.finding_seq ?? 0, jev_pairs: src.jev_pairs ?? {} };
     }
+    let runtimeBaseline;
+    if (runtime && !params.gate_for) {
+      try {
+        const excluded = params.artifact_path ? [path.resolve(params.artifact_path)] : [];
+        let repos;
+        if (wsRoot) {
+          const all = WS.workspaceRepos(wsRoot);
+          const plan = params.artifact_path && fs.readFileSync(params.artifact_path, "utf8");
+          const aliases = (plan && planRepos(plan)?.aliases) || Object.keys(all);
+          repos = aliases.map((alias) => {
+            if (!Object.hasOwn(all, alias)) throw new Error(`unknown workspace repo: ${alias}`);
+            return { dir: all[alias], rel: path.relative(wsRoot, all[alias]), exclude: excluded };
+          });
+        } else {
+          repos = [{ dir: Orb.gitRepo(params.runtime_repo ?? baseDir), rel: ".", exclude: excluded }];
+        }
+        if (!repos.length) throw new Error("no Git repositories in the review baseline");
+        runtimeBaseline = { repos, baseline: Orb.snapshot(repos) };
+      } catch (err) { throw new ToolError(`OrbStack baseline: ${err.message}`); }
+    }
     const reviewDir = path.join(baseDir, "review-run");
     fs.mkdirSync(reviewDir, { recursive: true });
     const trackerFile = path.join(reviewDir, "tracker.json");
@@ -1416,6 +1500,7 @@ tools.create_run = {
         status: "open",
         server_version: SERVER_VERSION,
         review_contract_version: params.review_contract_version ?? 1,
+        ...(runtime ? { runtime, runtime_baseline: runtimeBaseline } : {}),
         ...(experiment ? { experiment } : {}),
         cycle_cap: cycleCap,
         cycle: 1,
@@ -1872,6 +1957,18 @@ function applyAttestation(state, laneName, att, source, force) {
     throw new ToolError(`${f.id}: lane ${laneName} authored the proposed fix — a different lane must attest it (self-preference guard)`);
   if (isFix && d.disposition !== "ADOPTED") throw new ToolError(`${f.id}: fix attestation on a ${d.disposition ?? "unadjudicated"} finding — only ADOPTED fixes are attested`);
   if (att.stance === "REFUTE" && !att.evidence) throw new ToolError(`${f.id}: REFUTE requires evidence (a refutation without evidence is an opinion)`);
+  if (state.runtime && att.stance !== "CANNOT-VERIFY") {
+    if (att.snapshot !== undefined && att.snapshot !== gatedSnapshot(state)) throw new ToolError("attestation snapshot is stale");
+    if (!(isFix && att.stance === "FIXED" && f.runtime_obligation && planObligation(state, f.runtime_obligation))) {
+      const outcome = ["FIXED", "REFUTE"].includes(att.stance) ? "contradicted" : "verified";
+      const receipt = reviewRunEvidence(state, f.id, att.evidence, outcome);
+      if (att.stance === "FIXED") {
+        const before = runtimeStore.evidence(state.run_id, f.runtime_disposition);
+        if (!before || JSON.stringify(before.argv) !== JSON.stringify(receipt.argv) || before.service !== receipt.service || before.expected === receipt.expected)
+          throw new ToolError(`${f.id}: replay the baseline assertion command and demonstrate a different candidate observation`);
+      }
+    }
+  }
   const dup = f.attestations.find((a) => a.lane === laneName && a.cycle === state.cycle);
   if (dup && !force) throw new ToolError(`${f.id}: lane ${laneName} already attested ${dup.stance} this cycle; pass force=true to replace (history kept)`);
   if (dup) {
@@ -2113,6 +2210,9 @@ tools.reconcile_review = {
       if (resolution.disposition === "deferred" && ["CRITICAL", "MAJOR"].includes(f.severity) && !(f.scope_kind === "new_scope" && resolution.override === true)) {
         if (f.scope_kind === "stakes") throw new ToolError(`${f.local_id} is a stakes finding: it cannot be deferred`);
         if (!downgraded) throw new ToolError("a blocking finding can be deferred only as a known issue with downgrade_evidence (realism: why it is EDGE), or as explicit new scope with override");
+      }
+      if (state.runtime && ["rejected", "deferred"].includes(resolution.disposition)) {
+        reviewRunEvidence(state, `${params.lane}/${f.local_id}`, resolution.evidence, resolution.disposition === "rejected" ? "contradicted" : "verified");
       }
       const old = Object.hasOwn(receipt.resolutions, resolution.local_id) ? receipt.resolutions[resolution.local_id] : undefined;
       if (old && JSON.stringify(old) !== JSON.stringify(resolution)) throw new ToolError("resolution immutable; replace the review result to revise it");
@@ -2560,6 +2660,7 @@ tools.ledger_add = {
       // A re-report lands on the live root: one aimed at a merged finding would otherwise sit on a discarded entry,
       // where no decision looks. Its severity, scope and place in the event order then count for the defect.
       const orig = liveFinding(state, params.duplicate_of);
+      const duplicateEvidence = state.runtime ? reviewRunEvidence(state, orig.id, params.evidence, "verified").evidence_id : null;
       const before = G.defectOf(state, orig.id);
       if (!params.lane) throw new ToolError("duplicate_of requires lane (who re-discovered it)");
       const same = `add it as a new finding and link_duplicate it into ${orig.id} (a report made after a fix still reopens it)`;
@@ -2575,6 +2676,7 @@ tools.ledger_add = {
         description,
         ...(Object.keys(claim).length ? { claim } : {}),
         ref: params.ref ?? null,
+        ...(duplicateEvidence ? { runtime_evidence: duplicateEvidence } : {}),
         blind,
         scope: params.scope ?? null,
         ts: nowIso(),
@@ -2639,6 +2741,7 @@ tools.adjudicate = {
     properties: {
       run_id: { type: "string" },
       finding_id: { type: "string" },
+      runtime_obligation: { type: "string", description: "Future behavior only: pin ID in the current gated plan; binds a finding to mandatory build evidence." },
       disposition: { type: "string", enum: DISPOSITIONS },
       note: { type: "string" },
       evidence: { type: "string", description: "what shows the CRITICAL/MAJOR is real (a reproduction, the exact lines, a check you ran); required to adopt one with no evidenced corroboration" },
@@ -2659,11 +2762,26 @@ tools.adjudicate = {
     if (f.disposition && params.force === true && !params.note)
       throw new ToolError("forced re-adjudication requires a note explaining why");
     if (params.evidence !== undefined) requireString(params.evidence, "evidence");
+    if (state.runtime) {
+      if (params.runtime_obligation !== undefined && (params.disposition !== "ADOPTED" || !planObligation(state, params.runtime_obligation)))
+        throw new ToolError("runtime_obligation must name a pin in the current gated plan for proposed behavior");
+      const obligation = params.runtime_obligation ?? f.runtime_obligation;
+      if (params.disposition === "ADOPTED" && obligation && planObligation(state, obligation)) {
+        f.runtime_obligation = obligation;
+        f.runtime_disposition = null;
+      } else {
+        const outcome = params.disposition === "ADOPTED" ? "verified" : "contradicted";
+        const existing = params.disposition === "ADOPTED" && d.disposition === "ADOPTED" && !d.reported_again && runtimeStore.evidence(state.run_id, f.runtime_disposition);
+        const receipt = existing || reviewRunEvidence(state, f.id, params.evidence, outcome);
+        f.runtime_disposition = receipt.evidence_id;
+        f.runtime_obligation = null;
+      }
+    }
     // the defect's severity: the highest any report of it gave (a dismissed one: the highest reported)
     const mustFix = d.must_fix || (d.dismissed && d.reported_must_fix);
     if (params.disposition === "ADOPTED" && d.disposition !== "ADOPTED" && mustFix) {
       const c = findingConsensus(f);
-      const evidenced = c.evidenced_confirms_by.length > 0 || c.independent_by.length > 0 || c.has_repro || params.evidence !== undefined;
+      const evidenced = c.evidenced_confirms_by.length > 0 || c.independent_by.length > 0 || c.has_repro || params.evidence !== undefined || Boolean(f.runtime_obligation);
       if (!evidenced)
         throw new ToolError(
           `${f.id} is a ${d.severity ?? d.severity_reported} with no evidenced corroboration (no evidenced CONFIRM, blind re-discovery or repro): pass evidence (what you checked), or cross-examine it first with assign_task kind=attest`,
@@ -2918,6 +3036,15 @@ function nextActionsCore(state) {
   // 4. adjudication: consensus first, then cross-examination for what consensus left open
   const unadj = defects.filter((d) => d.disposition === null);
   if (unadj.length) {
+    if (state.runtime) {
+      for (const d of unadj) now.push({
+        tool: "adjudicate",
+        args: { run_id: run, finding_id: d.id, ...(d.root.disposition ? { force: true } : {}) },
+        why: `${d.id}: settle using a demonstrated local claim or bind proposed behavior to a plan pin`,
+        needs: "Use start_deployment and run_claim_check for an existing behavior. Pass its evidence receipt, or runtime_obligation for a proposed behavior.",
+      });
+      return { phase: "adjudicate", strategy, now, waiting, gate: null };
+    }
     // exactly what apply_consensus settles (default thresholds); anything else must not be sent there again
     const settles = (d) => {
       const c = findingConsensus(d.root);
@@ -3146,6 +3273,7 @@ tools.status = {
       convergence: state.convergence,
       confirmation_scope: state.confirmation_scope,
       ...(cycleDiff(state) ? { plan_diff_cmd: cycleDiff(state).cmd } : {}),
+      ...(g.runtime_claims ? { runtime_claims: g.runtime_claims } : {}),
       gate_preview: { gate: g.gate, reasons: g.reasons, warnings: g.warnings, late_findings: g.late_findings, ...(g.unconfirmed_must_fix?.length ? { unconfirmed_must_fix: g.unconfirmed_must_fix } : {}) },
     };
   },
@@ -3219,6 +3347,9 @@ tools.apply_consensus = {
   run(params) {
     const state = loadRun(params.run_id);
     requireOpen(state);
+    if (state.runtime) {
+      return { adopted: [], adjudicated_invalid: [], left_for_operator: G.defectViews(state).filter((d) => !d.disposition).map((d) => `${d.id}: adjudicate with OrbStack evidence or a plan pin for future behavior`) };
+    }
     const confirmMin = params.confirm_min === undefined ? 1 : requireInt(params.confirm_min, "confirm_min", { min: 1 });
     const refuteMin = params.refute_min === undefined ? 2 : requireInt(params.refute_min, "refute_min", { min: 1 });
     const requireJev = params.require_jev_evidence === true;
@@ -3481,6 +3612,7 @@ tools.link_duplicate = {
       run_id: { type: "string" },
       finding_id: { type: "string", description: "the later report, to be merged" },
       duplicate_of: { type: "string", description: "the original it duplicates (merged chains resolve to their root)" },
+      evidence: { type: "string", description: "OrbStack receipt for the finding being merged, or its shared future pin when both claims already carry one" },
       force: { type: "boolean", description: "merge an already-adjudicated finding, or into an ADJUDICATED-INVALID one (logged)" },
     },
   },
@@ -3503,6 +3635,9 @@ tools.link_duplicate = {
     if (f.disposition && params.force !== true) throw new ToolError(`${f.id} is already adjudicated ${f.disposition}; pass force=true to merge anyway (recorded)`);
     if (o.disposition === "ADJUDICATED-INVALID" && params.force !== true)
       throw new ToolError(`${o.id} is ADJUDICATED-INVALID — adjudicate ${f.id} on its own, or force=true (the merged defect then needs adjudicating again unless ${f.id}'s report was rejected too)`);
+    if (state.runtime && !(f.runtime_obligation && f.runtime_obligation === o.runtime_obligation && planObligation(state, f.runtime_obligation))) {
+      f.runtime_duplicate = reviewRunEvidence(state, f.id, params.evidence, f.disposition === "ADJUDICATED-INVALID" ? "contradicted" : "verified").evidence_id;
+    }
     const before = G.defectOf(state, o.id);
     const merging = G.defectOf(state, f.id);
 
@@ -4627,7 +4762,7 @@ function campaignMatrices(state) {
 
 // ---------- implementation runs (spec-ralph) ----------
 
-registerImplTools(tools, {
+const { implRuntimeTarget } = registerImplTools(tools, {
   ToolError,
   loadRun,
   saveRun,
@@ -4650,6 +4785,7 @@ registerImplTools(tools, {
   requireMinServerVersion,
   SERVER_VERSION,
   stateDir: STATE_DIR,
+  runtimeStore,
   finishCapture,
 });
 
@@ -4679,6 +4815,20 @@ tools.record_experiment_observation = {
     return EXP.recordObservation(state.experiment, params);
   },
 };
+
+const deploymentToolNames = Orb.registerDeploymentTools(tools, {
+  store: runtimeStore, ToolError,
+  resolveTarget(params) {
+    const entry = loadIndex()[params.run_id];
+    if (!entry) throw new ToolError("unknown run_id");
+    const state = loadRun(params.run_id, { kind: entry.kind === "implement" ? "implement" : "review" });
+    requireOpen(state);
+    if (!state.runtime) throw new ToolError("this run has no OrbStack evidence contract");
+    return { config: state.runtime, target: entry.kind === "implement" ? implRuntimeTarget(state, params.lane_id) : reviewDeploymentTarget(state) };
+  },
+});
+const deploymentOnly = process.argv.includes("--orbstack");
+const exposedTools = deploymentOnly ? Object.fromEntries(Object.entries(tools).filter(([name]) => deploymentToolNames.has(name))) : tools;
 
 // ---------- MCP stdio plumbing ----------
 
@@ -4718,22 +4868,26 @@ async function handleMessage(msg) {
     result(msg.id, {
       protocolVersion: PROTOCOL_VERSION, // this server implements (and therefore negotiates) exactly one version
       capabilities: { tools: { listChanged: false } },
-      serverInfo: { name: SERVER_NAME, version: SERVER_VERSION },
+      serverInfo: { name: deploymentOnly ? "orbstack" : SERVER_NAME, version: SERVER_VERSION },
       instructions:
         "Task tracking and lane assignment for adversarial-iteration-review runs. create_run -> assign_task per lane (returns the command) -> launch lanes as background tasks -> record_result as each completes -> gate_status before executing. Findings via ledger_add/adjudicate.",
     });
   } else if (msg.method === "tools/list") {
     result(msg.id, {
-      tools: Object.entries(tools).map(([name, t]) => ({ name, description: t.description, inputSchema: t.schema })),
+      tools: Object.entries(exposedTools).map(([name, t]) => ({ name, description: t.description, inputSchema: t.schema })),
     });
   } else if (msg.method === "tools/call") {
     const name = msg.params?.name;
-    if (typeof name !== "string" || !Object.hasOwn(tools, name)) {
+    if (typeof name !== "string" || !Object.hasOwn(exposedTools, name)) {
       error(msg.id, -32602, `unknown tool "${String(name)}"`);
       return;
     }
     try {
-      const out = await tools[name].run(msg.params?.arguments ?? {});
+      const out = await exposedTools[name].run(msg.params?.arguments ?? {});
+      if (name === "close_run" && Orb.runtimeRunId.test(out.run_id)) {
+        const failures = await runtimeStore.cleanup(out.run_id);
+        if (failures.length) out.runtime_cleanup = failures;
+      }
       const runId = out?.run_id ?? msg.params?.arguments?.run_id;
       if (out && typeof out === "object" && !Array.isArray(out) && runId) {
         try { const entry = loadIndex()[runId]; const state = JSON.parse(fs.readFileSync(entry.state_path, "utf8")); if (state.capture_status) out.capture = state.capture_status; } catch {}
