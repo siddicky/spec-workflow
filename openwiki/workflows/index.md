@@ -1,4 +1,5 @@
 # Files
 
-- [Build waves, lanes, and gates](build-waves-and-gates.md) - Explains how spec-ralph routes plan tasks into dependency-safe waves, iterates isolated executor and attester lanes, verifies merged changes, and decides whether a build can advance or complete.
-- [End-to-end spec lifecycle](spec-lifecycle.md) - Traces how ideas and uncertain problems move through investigation, user-approved specifications, reviewed plans, implementation waves, and production recovery. Explains approval boundaries, artifacts, handoffs, and the distinct responsibilities of the workflow skills.
+- [Implementation Waves and Verification](build-waves.md) - How approved plans become dependency-routed worktree lanes, verified integration waves, review gates, and locally closed builds, including workspace safeguards and refusal conditions.
+- [Plan Review, Findings and Consensus Gate](plan-review.md) - How the review tracker assigns independent plan reviews, reconciles findings, and decides whether a reviewed revision can pass the consensus gate. Covers realism, evidence, confirmation cycles, refusals, and the approval record.
+- [Spec Pipeline and Operator Contract](spec-pipeline.md) - How spec-flow routes an idea or production report through investigation, approval, plan review, and a resumable build, carrying unresolved evidence and known issues between stages.

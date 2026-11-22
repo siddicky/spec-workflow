@@ -1,0 +1,288 @@
+{
+  "schemaVersion": 1,
+  "pageVersion": "sha256:ecabeb2c643936e5bf23e7166683b49d18b032461890d539c422443f48c6cd06",
+  "claims": [
+    {
+      "id": "claim_19575eaed77846cc91bacac3a378f9ce",
+      "statement": "Spec-ralplan reviews an approved spec into a plan for user approval, while the tracker persists lane reviews, findings and gate state; server rules are authoritative for enforcement.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/review-tracker.mjs",
+          "version": "repo-file-v1:sha256:4bb0c5968dcaf25e02947a5f2446601ff553a6f9d7689c1e80055f60ac996584"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md",
+          "version": "repo-file-v1:sha256:9b1b6b482ee71e35378cc7fbbb486f1a9295defed06ca2db19ae1b4db181fc95"
+        }
+      ]
+    },
+    {
+      "id": "claim_1d9088eb9c29473488caaf104d8dfcbf",
+      "statement": "The skill requires a user-approved roster and paid-call estimate, checks tracker version 1.17.0, and uses runtime-enabled runs; its default gated review combines verification and blind discovery, with attack review in combo mode.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md",
+          "version": "repo-file-v1:sha256:9b1b6b482ee71e35378cc7fbbb486f1a9295defed06ca2db19ae1b4db181fc95"
+        }
+      ]
+    },
+    {
+      "id": "claim_3b0933894d734a9e8d0069b72f14ec79",
+      "statement": "Review runs validate their configuration and snapshot, reject unsuitable or incompatible carry sources, and rebase carried finding history before the new run's first cycle.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/gate-model.mjs",
+          "version": "repo-file-v1:sha256:a31addfaa63d4fcac693bfe427f1238ee6d5a43e84e3e5f639c46db8537ac2fc"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/review-tracker.mjs",
+          "version": "repo-file-v1:sha256:4bb0c5968dcaf25e02947a5f2446601ff553a6f9d7689c1e80055f60ac996584"
+        }
+      ]
+    },
+    {
+      "id": "claim_49030d7a9a2c4a9e99f0bec139efcd44",
+      "statement": "Task assignment uses role-specific prompt skeletons and validates vendor effort; skeleton-enforced runs refuse missing role markers, unfilled placeholders and missing diff commands for diff-scoped discover reviews.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/prompts.mjs",
+          "version": "repo-file-v1:sha256:e159cd9e3eaebea1a61e7b3548828a1804fa12de1d381a193a370ac6c149dd17"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/review-tracker.mjs",
+          "version": "repo-file-v1:sha256:4bb0c5968dcaf25e02947a5f2446601ff553a6f9d7689c1e80055f60ac996584"
+        }
+      ]
+    },
+    {
+      "id": "claim_1fd3ae3273314554873ddff6822ea2e5",
+      "statement": "Result recording checks attempt artifacts and verdict contracts, while next_action derives outstanding work and recovery from persisted review state.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/review-tracker.mjs",
+          "version": "repo-file-v1:sha256:4bb0c5968dcaf25e02947a5f2446601ff553a6f9d7689c1e80055f60ac996584"
+        }
+      ]
+    },
+    {
+      "id": "claim_0b2ba33e4b504079ac73e71b72d4c58e",
+      "statement": "Verify reviewers see the ledger, discover reviewers are blind to earlier findings, and attack reviewers challenge premises without voting; structured review and role-specific output contracts preserve these distinctions.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/prompts.mjs",
+          "version": "repo-file-v1:sha256:e159cd9e3eaebea1a61e7b3548828a1804fa12de1d381a193a370ac6c149dd17"
+        }
+      ]
+    },
+    {
+      "id": "claim_f62d47297bc544b28a08a68ad05c9a15",
+      "statement": "Realism policy distinguishes routine EXPECTED behavior from EDGE coincidences, generally records EDGE issues as known MINOR risks, and preserves severity for never-acceptable stakes; the gate uses recorded severity.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/gate-model.mjs",
+          "version": "repo-file-v1:sha256:a31addfaa63d4fcac693bfe427f1238ee6d5a43e84e3e5f639c46db8537ac2fc"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/prompts.mjs",
+          "version": "repo-file-v1:sha256:e159cd9e3eaebea1a61e7b3548828a1804fa12de1d381a193a370ac6c149dd17"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md",
+          "version": "repo-file-v1:sha256:9b1b6b482ee71e35378cc7fbbb486f1a9295defed06ca2db19ae1b4db181fc95"
+        }
+      ]
+    },
+    {
+      "id": "claim_a55ed56fc418431a92117002be35eadb",
+      "statement": "Structured review reconciliation requires each finding to be mapped, rejected with evidence or retained as risk; unjustified downgrades and stakes downgrades are refused, changed results invalidate reconciliation, and unresolved receipts block progression.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/gate-model.mjs",
+          "version": "repo-file-v1:sha256:a31addfaa63d4fcac693bfe427f1238ee6d5a43e84e3e5f639c46db8537ac2fc"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/review-tracker.mjs",
+          "version": "repo-file-v1:sha256:4bb0c5968dcaf25e02947a5f2446601ff553a6f9d7689c1e80055f60ac996584"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/reliability.mjs",
+          "version": "repo-file-v1:sha256:9540020debabfa35925a80dae7406aa06f9c0e43f99229df63c39e1a1a110728"
+        }
+      ]
+    },
+    {
+      "id": "claim_cf6398536f3b49fc986447d586374fc3",
+      "statement": "Blocking findings carry scope classification and new-scope findings require explicit scope approval before adoption.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/review-tracker.mjs",
+          "version": "repo-file-v1:sha256:4bb0c5968dcaf25e02947a5f2446601ff553a6f9d7689c1e80055f60ac996584"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/reliability.mjs",
+          "version": "repo-file-v1:sha256:9540020debabfa35925a80dae7406aa06f9c0e43f99229df63c39e1a1a110728"
+        }
+      ]
+    },
+    {
+      "id": "claim_989be2c6b8de4b9bb5ec261a80b954bf",
+      "statement": "Duplicate reports and merged findings contribute to one defect, and a live report after a landed fix reopens it; blind independent rediscovery is distinguished from prompted corroboration.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/gate-model.mjs",
+          "version": "repo-file-v1:sha256:a31addfaa63d4fcac693bfe427f1238ee6d5a43e84e3e5f639c46db8537ac2fc"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/review-tracker.mjs",
+          "version": "repo-file-v1:sha256:4bb0c5968dcaf25e02947a5f2446601ff553a6f9d7689c1e80055f60ac996584"
+        }
+      ]
+    },
+    {
+      "id": "claim_d536048968524a00836b86aae2056bee",
+      "statement": "Runtime-enabled reviews require appropriate deployment evidence or future-behavior obligations; unresolved required evidence holds the gate, while non-observable disputed claims are escalated for a user ruling.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/review-tracker.mjs",
+          "version": "repo-file-v1:sha256:4bb0c5968dcaf25e02947a5f2446601ff553a6f9d7689c1e80055f60ac996584"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md",
+          "version": "repo-file-v1:sha256:9b1b6b482ee71e35378cc7fbbb486f1a9295defed06ca2db19ae1b4db181fc95"
+        }
+      ]
+    },
+    {
+      "id": "claim_412237127ad54f388070febc1dc48c1e",
+      "statement": "Attestations cross-examine claims and fixes, and a fix author cannot supply the qualifying fix attestation; adjudication records adoption, invalidation or staleness and fix events, while consensus automation weighs independent and evidenced support.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/gate-model.mjs",
+          "version": "repo-file-v1:sha256:a31addfaa63d4fcac693bfe427f1238ee6d5a43e84e3e5f639c46db8537ac2fc"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/review-tracker.mjs",
+          "version": "repo-file-v1:sha256:4bb0c5968dcaf25e02947a5f2446601ff553a6f9d7689c1e80055f60ac996584"
+        }
+      ]
+    },
+    {
+      "id": "claim_fddc34004860422681f4105ed80dccd2",
+      "statement": "The pure gate model derives defect state from ordered reports, merges, adjudications, fixes and attestations, including migration of legacy event order, so that an unanswered later report cannot be hidden by an earlier dismissal.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/gate-model.mjs",
+          "version": "repo-file-v1:sha256:a31addfaa63d4fcac693bfe427f1238ee6d5a43e84e3e5f639c46db8537ac2fc"
+        }
+      ]
+    },
+    {
+      "id": "claim_3e17915f3a2842c98923b903459570a7",
+      "statement": "Consensus requires final voting coverage and adjudication of must-fixes, with landed and independently attested fixes for adopted defects; legacy verdict gating uses a two-thirds SHIP rule, combo adds attack coverage, and advisory is normally ungated.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/gate-model.mjs",
+          "version": "repo-file-v1:sha256:a31addfaa63d4fcac693bfe427f1238ee6d5a43e84e3e5f639c46db8537ac2fc"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/review-tracker.mjs",
+          "version": "repo-file-v1:sha256:4bb0c5968dcaf25e02947a5f2446601ff553a6f9d7689c1e80055f60ac996584"
+        }
+      ]
+    },
+    {
+      "id": "claim_18553f6dcbd842789065b0a18a35dd62",
+      "statement": "Confirmation requires a returned voting review targeted after the fix and normally holds newly adopted must-fixes; a resolved outside-diff MAJOR can be reported as a late finding, whereas CRITICAL or in-diff reports do not receive that exception.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/gate-model.mjs",
+          "version": "repo-file-v1:sha256:a31addfaa63d4fcac693bfe427f1238ee6d5a43e84e3e5f639c46db8537ac2fc"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/review-tracker.mjs",
+          "version": "repo-file-v1:sha256:4bb0c5968dcaf25e02947a5f2446601ff553a6f9d7689c1e80055f60ac996584"
+        }
+      ]
+    },
+    {
+      "id": "claim_c12e20df706d4b7b8b487d14239c72d5",
+      "statement": "Disabling convergence_check removes fresh and uncovered confirmation holds for light and wave gates but does not remove the other finding-resolution requirements.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/gate-model.mjs",
+          "version": "repo-file-v1:sha256:a31addfaa63d4fcac693bfe427f1238ee6d5a43e84e3e5f639c46db8537ac2fc"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md",
+          "version": "repo-file-v1:sha256:9b1b6b482ee71e35378cc7fbbb486f1a9295defed06ca2db19ae1b4db181fc95"
+        }
+      ]
+    },
+    {
+      "id": "claim_ad5b773368114210a4f402cde08d3fd6",
+      "statement": "A current-cycle CRITICAL fix attestation on a different gated snapshot holds the consensus gate; the comparable MAJOR condition is a warning.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/gate-model.mjs",
+          "version": "repo-file-v1:sha256:a31addfaa63d4fcac693bfe427f1238ee6d5a43e84e3e5f639c46db8537ac2fc"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/review-tracker.mjs",
+          "version": "repo-file-v1:sha256:4bb0c5968dcaf25e02947a5f2446601ff553a6f9d7689c1e80055f60ac996584"
+        }
+      ]
+    },
+    {
+      "id": "claim_24e78180e4864ee88303ccb02478d4f1",
+      "statement": "Cycle advancement enforces reconciliation and the cycle cap, and nonconvergence can switch to a proposal strategy requiring a recorded post-proposal review target; at the cap the run closes HELD with residue.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/review-tracker.mjs",
+          "version": "repo-file-v1:sha256:4bb0c5968dcaf25e02947a5f2446601ff553a6f9d7689c1e80055f60ac996584"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md",
+          "version": "repo-file-v1:sha256:9b1b6b482ee71e35378cc7fbbb486f1a9295defed06ca2db19ae1b4db181fc95"
+        }
+      ]
+    },
+    {
+      "id": "claim_d3722af3955c49989d27d9d444beeebe",
+      "statement": "The review record discloses gate warnings, late findings, known risks, user rulings, non-independent coverage and residue; approval of a HELD plan is a user override, not an OPEN gate.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md",
+          "version": "repo-file-v1:sha256:9b1b6b482ee71e35378cc7fbbb486f1a9295defed06ca2db19ae1b4db181fc95"
+        }
+      ]
+    },
+    {
+      "id": "claim_2a206dac9621414f8d8d01da1c1918e2",
+      "statement": "The gate model test exercises report order and merge invariants, review target timing, legacy and carried state, real tool handlers and stdio; reliability tests cover structured reconciliation and scope approval.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/reliability.mjs",
+          "version": "repo-file-v1:sha256:9540020debabfa35925a80dae7406aa06f9c0e43f99229df63c39e1a1a110728"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/test-gate-model.sh",
+          "version": "repo-file-v1:sha256:6e91a094b062f521869824c59c2f912c1ab89d92baec61a6e09c8e0e3f5bea46"
+        }
+      ]
+    },
+    {
+      "id": "claim_9bde6c77175e4602b28b4826c8096280",
+      "statement": "Tracker state is persisted per run with a configurable index and companion root, using index locking, optimistic revision checks and spill-before-removal for overflow audit events.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/review-tracker.mjs",
+          "version": "repo-file-v1:sha256:4bb0c5968dcaf25e02947a5f2446601ff553a6f9d7689c1e80055f60ac996584"
+        }
+      ]
+    }
+  ],
+  "verification": {
+    "by": "openwiki/0.9.0",
+    "at": "2026-11-22T22:33:40.547Z"
+  }
+}

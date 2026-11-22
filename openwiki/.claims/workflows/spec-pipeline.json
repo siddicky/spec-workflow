@@ -1,0 +1,300 @@
+{
+  "schemaVersion": 1,
+  "pageVersion": "sha256:377494aa373445e51dc6b2fd1873ee944b57baf7755b534a85b832eec8d4a02f",
+  "claims": [
+    {
+      "id": "claim_d368ed31b68a4e80a82ad68619cf6809",
+      "statement": "Spec-flow derives the next stage from artifacts and tracker state, briefs the operator, and requires a stage-specific explicit go-ahead; stages retain their own approval gates.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/skills/spec-flow/SKILL.md",
+          "version": "repo-file-v1:sha256:1e087c2d84cf3f1caec0d5b8ced6df9bef7be395f755b6a95725d94bddf3e43e"
+        }
+      ]
+    },
+    {
+      "id": "claim_431e9f6ab6194638a6e9dc127dbf5eb1",
+      "statement": "Spec-flow routes unexplained problems and production reports through deep dive, ideas through interview, and resumes interrupted stages according to artifact and tracker status.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/skills/spec-deep-dive/SKILL.md",
+          "version": "repo-file-v1:sha256:67e782243315f92ba7eacddec2806eeaf24a8b4062a84c3460c5e8161270d9eb"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/skills/spec-flow/SKILL.md",
+          "version": "repo-file-v1:sha256:1e087c2d84cf3f1caec0d5b8ced6df9bef7be395f755b6a95725d94bddf3e43e"
+        }
+      ]
+    },
+    {
+      "id": "claim_9eca5ef1aed741d5bb4b3c2501dec191",
+      "statement": "Runtime-enabled plan and build stages require tracker version 1.17.0 and runtime enrollment, a stricter requirement than the coordinator's older 1.15.0 preflight text.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/review-tracker.mjs",
+          "version": "repo-file-v1:sha256:4bb0c5968dcaf25e02947a5f2446601ff553a6f9d7689c1e80055f60ac996584"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/skills/spec-flow/SKILL.md",
+          "version": "repo-file-v1:sha256:1e087c2d84cf3f1caec0d5b8ced6df9bef7be395f755b6a95725d94bddf3e43e"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md",
+          "version": "repo-file-v1:sha256:cbebfae1fc07b695a597c2f428a13848ce20842ebc9ad82f5e003ad1ad256989"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md",
+          "version": "repo-file-v1:sha256:9b1b6b482ee71e35378cc7fbbb486f1a9295defed06ca2db19ae1b4db181fc95"
+        }
+      ]
+    },
+    {
+      "id": "claim_0def3216eb1348f5a978458b8de37b22",
+      "statement": "Deep dive investigates competing hypotheses using read-only lanes and verified citations, records uncertainty, and hands its trace to interview without implementing a fix.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/skills/spec-deep-dive/SKILL.md",
+          "version": "repo-file-v1:sha256:67e782243315f92ba7eacddec2806eeaf24a8b4062a84c3460c5e8161270d9eb"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/skills/spec-interview/SKILL.md",
+          "version": "repo-file-v1:sha256:9fc23860e8aae31a06b07a5dce98c64dc5bd14f6382ada3e16f97dad47132350"
+        }
+      ]
+    },
+    {
+      "id": "claim_22b5c4e5597e422db593ed50bb7ebfa7",
+      "statement": "Deep dive requires disposable local deployment evidence and counter-hypothesis testing, and a known-issue match remains unverified until replay supports it.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/skills/spec-deep-dive/SKILL.md",
+          "version": "repo-file-v1:sha256:67e782243315f92ba7eacddec2806eeaf24a8b4062a84c3460c5e8161270d9eb"
+        }
+      ]
+    },
+    {
+      "id": "claim_a377a57ffb3e4c2eb018672ea9926655",
+      "statement": "Interview uses weighted ambiguity and verified research to develop a spec, exiting below its threshold only when all weight-3 entities are locked, or stalling after two unchanged rounds.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/skills/spec-interview/SKILL.md",
+          "version": "repo-file-v1:sha256:9fc23860e8aae31a06b07a5dce98c64dc5bd14f6382ada3e16f97dad47132350"
+        }
+      ]
+    },
+    {
+      "id": "claim_eee0c852fe1f462793ab4ed3b539a64b",
+      "statement": "Only explicit user approval changes a draft spec to approved; resume revises drafts in place and refuses approved specs.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/skills/spec-interview/SKILL.md",
+          "version": "repo-file-v1:sha256:9fc23860e8aae31a06b07a5dce98c64dc5bd14f6382ada3e16f97dad47132350"
+        }
+      ]
+    },
+    {
+      "id": "claim_dd79f3148f0342eb954b63a61a5c2417",
+      "statement": "Plan review requires an approved spec and produces a plan with steps, dependency and file declarations, acceptance checks, pins and verification commands consumed by the build.",
+      "evidence": [
+        {
+          "resource": "repo://docs/plan-format.md",
+          "version": "repo-file-v1:sha256:557770b7ef3fde6458b3e5aa760ed2e37d25f0ce303911229a39f6c1b21dccac"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md",
+          "version": "repo-file-v1:sha256:9b1b6b482ee71e35378cc7fbbb486f1a9295defed06ca2db19ae1b4db181fc95"
+        }
+      ]
+    },
+    {
+      "id": "claim_6d712aa5e9af41eeac2ca9f9648a9dde",
+      "statement": "The plan preview uses the build parser to expose task routing, checks, pins and warnings; single-step acceptance checks run in the task lane while multi-step checks wait for merge.",
+      "evidence": [
+        {
+          "resource": "repo://docs/plan-format.md",
+          "version": "repo-file-v1:sha256:557770b7ef3fde6458b3e5aa760ed2e37d25f0ce303911229a39f6c1b21dccac"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/skills/spec-flow/scripts/preview_plan.mjs",
+          "version": "repo-file-v1:sha256:f7cc693b62770ea307a57ad15493874a83f7cb3ca2fcf50b1f19334d092ca89d"
+        }
+      ]
+    },
+    {
+      "id": "claim_7e5b901f9d2240669fb3fdd1b0f276f8",
+      "statement": "A new test check that passes because named test files are absent is recorded as vacuous on base and fails until those files exist; verification commands are baselined and judged by delta.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/test-vacuous-checks.sh",
+          "version": "repo-file-v1:sha256:75ccdbef1fcbbcaacb656a30bf5e3f45b94ed9299d3886c407c0762136b9ef65"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md",
+          "version": "repo-file-v1:sha256:cbebfae1fc07b695a597c2f428a13848ce20842ebc9ad82f5e003ad1ad256989"
+        }
+      ]
+    },
+    {
+      "id": "claim_022ba44fb03543148f9938e22e8c50b0",
+      "statement": "Plan review uses tracker-directed review cycles, findings and attestations, runtime evidence for observable claims, and an operator decision for unsupported rejections that no check can settle.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/review-tracker.mjs",
+          "version": "repo-file-v1:sha256:4bb0c5968dcaf25e02947a5f2446601ff553a6f9d7689c1e80055f60ac996584"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md",
+          "version": "repo-file-v1:sha256:9b1b6b482ee71e35378cc7fbbb486f1a9295defed06ca2db19ae1b4db181fc95"
+        }
+      ]
+    },
+    {
+      "id": "claim_10a94e5a9536439a99d5cea80c890dea",
+      "statement": "Routine findings retain severity while EDGE findings normally ship as known issues, except that damage in the approved Stakes retains severity; approving a held plan gate is an explicit override.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md",
+          "version": "repo-file-v1:sha256:cbebfae1fc07b695a597c2f428a13848ce20842ebc9ad82f5e003ad1ad256989"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md",
+          "version": "repo-file-v1:sha256:9b1b6b482ee71e35378cc7fbbb486f1a9295defed06ca2db19ae1b4db181fc95"
+        }
+      ]
+    },
+    {
+      "id": "claim_d8595da68c2c4efe9d8ed0cdcce131f7",
+      "statement": "Before a build, spec-flow carries review residue and preview warnings to the operator; since the plan hash is locked and lanes see step text and pins rather than the review record, first-wave requirements must be put into the steps before run creation.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/skills/spec-flow/SKILL.md",
+          "version": "repo-file-v1:sha256:1e087c2d84cf3f1caec0d5b8ced6df9bef7be395f755b6a95725d94bddf3e43e"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md",
+          "version": "repo-file-v1:sha256:cbebfae1fc07b695a597c2f428a13848ce20842ebc9ad82f5e003ad1ad256989"
+        }
+      ]
+    },
+    {
+      "id": "claim_bf7a169950c246228a0e41af32d717d8",
+      "statement": "Spec-ralph uses deterministic dependency and file-overlap routing, isolated worktree lanes, checks, attestations, merges and gates, producing local integration branches and a report rather than publishing changes.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/impl.mjs",
+          "version": "repo-file-v1:sha256:88114bf58adf88ba3200a0fe8604701b82ce974ab3739d842112038906968464"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md",
+          "version": "repo-file-v1:sha256:cbebfae1fc07b695a597c2f428a13848ce20842ebc9ad82f5e003ad1ad256989"
+        }
+      ]
+    },
+    {
+      "id": "claim_82c7873911744de3994b33e6c149021d",
+      "statement": "Build resume follows tracker state, preserving live workers and requiring user permission to unpause; completion requires settled tasks and current merge verification.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md",
+          "version": "repo-file-v1:sha256:cbebfae1fc07b695a597c2f428a13848ce20842ebc9ad82f5e003ad1ad256989"
+        }
+      ]
+    },
+    {
+      "id": "claim_432b1726eb734ab282d1ef4336f019aa",
+      "statement": "Reproduction handoff can turn an attester's failing test into a verified required check, running its command without separate operator approval; repeated rejected reviews trigger a replan signal by default.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/README.md",
+          "version": "repo-file-v1:sha256:920157503d53134c4e7509326f3d6730e9ea74dce4ec5470000706ba4916c365"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md",
+          "version": "repo-file-v1:sha256:cbebfae1fc07b695a597c2f428a13848ce20842ebc9ad82f5e003ad1ad256989"
+        }
+      ]
+    },
+    {
+      "id": "claim_ab0836718ddb46e585be6df718240061",
+      "statement": "When TypeSafe test-edit review is unavailable, a deterministic heuristic flags suspicious test changes for the attester and the report records the limitation.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/README.md",
+          "version": "repo-file-v1:sha256:920157503d53134c4e7509326f3d6730e9ea74dce4ec5470000706ba4916c365"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md",
+          "version": "repo-file-v1:sha256:cbebfae1fc07b695a597c2f428a13848ce20842ebc9ad82f5e003ad1ad256989"
+        }
+      ]
+    },
+    {
+      "id": "claim_74d015cdd47d403285facc9dda5b0e42",
+      "statement": "Unattended dispatch requires explicit authorization, uses paid headless decision sessions, and stops for pauses or remote holds; unattended completion discloses that the user-visible QA pass was not run.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/README.md",
+          "version": "repo-file-v1:sha256:920157503d53134c4e7509326f3d6730e9ea74dce4ec5470000706ba4916c365"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md",
+          "version": "repo-file-v1:sha256:cbebfae1fc07b695a597c2f428a13848ce20842ebc9ad82f5e003ad1ad256989"
+        }
+      ]
+    },
+    {
+      "id": "claim_ae00208ce2df41c6841dc56b71c0ed93",
+      "statement": "Multi-repo workspace plans assign each step to one repo, hold exclusive repo claims until close, and produce per-repo integration branches with a shared wave and gate; light builds are refused.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/test-workspace.sh",
+          "version": "repo-file-v1:sha256:9d87d85c55b0c2c11525a847d09a4522939d38171136b9187ef919e99e944580"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/skills/spec-flow/SKILL.md",
+          "version": "repo-file-v1:sha256:1e087c2d84cf3f1caec0d5b8ced6df9bef7be395f755b6a95725d94bddf3e43e"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md",
+          "version": "repo-file-v1:sha256:cbebfae1fc07b695a597c2f428a13848ce20842ebc9ad82f5e003ad1ad256989"
+        }
+      ]
+    },
+    {
+      "id": "claim_9366b2cbf8d04f259f9d686f3239dfa7",
+      "statement": "Known issues are stored separately from the hash-locked plan with triggers and production signals; a reported issue can start a small fix spec and is marked fixed after its build completes.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/skills/spec-deep-dive/SKILL.md",
+          "version": "repo-file-v1:sha256:67e782243315f92ba7eacddec2806eeaf24a8b4062a84c3460c5e8161270d9eb"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/skills/spec-flow/SKILL.md",
+          "version": "repo-file-v1:sha256:1e087c2d84cf3f1caec0d5b8ced6df9bef7be395f755b6a95725d94bddf3e43e"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md",
+          "version": "repo-file-v1:sha256:cbebfae1fc07b695a597c2f428a13848ce20842ebc9ad82f5e003ad1ad256989"
+        }
+      ]
+    },
+    {
+      "id": "claim_0fb4e8bba13445aeb34b7d6e3b037a01",
+      "statement": "The final handoff reports the outcome and relevant verification and review residue; merging, pushing and PR creation remain operator actions, and the executor push backstop has residual risk.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/skills/spec-flow/SKILL.md",
+          "version": "repo-file-v1:sha256:1e087c2d84cf3f1caec0d5b8ced6df9bef7be395f755b6a95725d94bddf3e43e"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md",
+          "version": "repo-file-v1:sha256:cbebfae1fc07b695a597c2f428a13848ce20842ebc9ad82f5e003ad1ad256989"
+        }
+      ]
+    }
+  ],
+  "verification": {
+    "by": "openwiki/0.9.0",
+    "at": "2026-11-22T22:33:40.547Z"
+  }
+}

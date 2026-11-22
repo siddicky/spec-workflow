@@ -1,66 +1,103 @@
 ---
-type: contributor guide
-title: Wiki quickstart and system map
-description: Route a contribution to the workflow, tracker, integration, operations, or testing documentation that explains it. Summarizes the repository's primary evidence sources and the supported validation entrypoint.
-tags: [quickstart, contributor-guide, navigation, testing]
+type: guide
+title: Repository Quickstart
+description: Install and orient yourself in the spec-workflow plugin, its tracker and optional Orca panel, then find the right guide for a contribution or operational task.
+tags: [quickstart, spec-workflow, development, navigation]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-11-22T19:59:27.810Z
+    at: 2026-11-22T22:33:40.547Z
 sources:
+  - id: openwiki-source-4f2678f93d3fd3835f9f2909
+    resource: repo://.github/workflows/test.yml
   - id: openwiki-source-70991026f1538e8215a8789e
     resource: repo://docs/development.md
   - id: openwiki-source-1453aa758a930efe85c45f2d
     resource: repo://docs/getting-started.md
+  - id: openwiki-source-3e4edd106fa6a8bf23b2624b
+    resource: repo://orca-plugin/main.mjs
+  - id: openwiki-source-385e8348f9dc91e4d21d43b4
+    resource: repo://orca-plugin/README.md
+  - id: openwiki-source-85272c0d19b17d10c89f17c1
+    resource: repo://plugins/spec-workflow/.mcp.json
+  - id: openwiki-source-fca918fe3996ebc9dd969a7e
+    resource: repo://plugins/spec-workflow/review-tracker/bin/review-tracker.sh
+  - id: openwiki-source-e08c4e0ab178189ce06000b3
+    resource: repo://plugins/spec-workflow/review-tracker/test/run-all.sh
+  - id: openwiki-source-a1ba83dad1c342147092f396
+    resource: repo://plugins/spec-workflow/skills/spec-flow/SKILL.md
   - id: openwiki-source-23775c3de52f3ab95a13cb8b
     resource: repo://README.md
-generated: { by: "openwiki/0.9.0", at: "2026-11-22T19:59:27.810Z" }
+generated: { by: "openwiki/0.9.0", at: "2026-11-22T22:33:40.547Z" }
 ---
 
-# Wiki quickstart and system map
+# Repository Quickstart
 
-This repository implements a spec-first Claude Code workflow: an idea is clarified into an approved spec, reviewed as a plan, then implemented in parallel task worktrees and merged through gates. The workflow ends at a local integration branch; contributors review and merge it themselves. The skill layer guides model-driven stages, while the review-tracker and its runners enforce routing, state transitions, checks, and merge/gate decisions deterministically. Start with the domain page below, then follow its source links to verify behavior before changing it.
+`spec-workflow` is a Claude Code plugin for taking an idea through an approved specification, a reviewed plan and a build in parallel Git worktrees. The build produces a local integration branch and report; it does not push or open a pull request. The operator reviews and merges the result. The plugin combines stage skills with the `review-tracker` MCP server, which enforces and records review and build decisions.
 
-## Choose a route
+## Install and try it
 
-| Your task | Start here |
-|---|---|
-| Understand the whole spec-to-build journey, stage approvals, or recovery handoffs | [End-to-end spec lifecycle](workflows/spec-lifecycle.md) |
-| Change task routing, dependencies, worktrees, executor/attester iteration, merge verification, or gates | [Build waves, lanes, and gates](workflows/build-waves-and-gates.md) |
-| Change how the Claude Code plugin's skills divide work from deterministic enforcement | [Plugin workflow architecture](architecture/plugin-workflow.md) |
-| Change tracker tools, run boundaries, persistence, locks, or server/runner responsibilities | [Review-tracker architecture and state](architecture/review-tracker.md) |
-| Change spec or plan structure, pins, scope, or executable checks | [Specs, plans, pins, and checks](concepts/spec-and-plan-format.md) |
-| Work on experiment capture or local deployment evidence | [Experiment capture and local deployment evidence](integrations/experiments-and-deployment-evidence.md) |
-| Change lane CLI companions, runner receipts, environment evidence, or push prevention | [Model companions and deterministic runners](integrations/lane-companions-and-runners.md) |
-| Work on the separate Orca pipeline panel | [Orca pipeline panel integration](integrations/orca-panel.md) |
-| Install, configure, diagnose runtime discovery, or locate persistent state | [Installation, configuration, and persistent state](operations/install-and-state.md) |
-| Handle pauses, holds, retries, reproduction handoffs, or other operational failures | [Safety, failure handling, and recovery](operations/safety-and-recovery.md) |
-| Add or revise tests, or select validation for a change | [Test architecture and contribution validation](testing/test-strategy.md) |
+Clone this repository and run the following in Claude Code:
 
-## Evidence and validation
-
-Use repository sources as the authority, not this routing page. The root [README](../README.md) summarizes user-visible workflow and safety boundaries; [Getting started](../docs/getting-started.md) describes installation, requirements, operation, and state; [Development](../docs/development.md) maps the repository, test suites, conventions, and platform assumptions. For implementation details, follow those docs into `plugins/spec-workflow/skills/`, `plugins/spec-workflow/review-tracker/server/`, `plugins/spec-workflow/review-tracker/bin/`, and their contract suites under `plugins/spec-workflow/review-tracker/test/`. These are complementary evidence sources: skills express stage guidance, server code owns tracker decisions, runners perform deterministic execution, and tests exercise the boundaries and invariants.
-
-The supported full validation entrypoint is:
-
-```sh
-zsh plugins/spec-workflow/review-tracker/test/run-all.sh
+```text
+/plugin marketplace add <path to your clone>
+/plugin install spec-workflow@spec-workflow-local
 ```
 
-It runs the contract suites in parallel shards. For a focused change, run the relevant suite directly (for example `zsh plugins/spec-workflow/review-tracker/test/test-workspace.sh`) and consult the development guide's suite map. Tests require no paid model calls. The suites target macOS; Linux runs can have known path/platform failures, so compare against `main` before interpreting such failures as regressions. Changes to deterministic lifecycle rules belong in the server or runner with contract tests, rather than in skill prose alone.
+Start a **new Claude Code session** after installation or an update: an existing session retains its old server, and the skills check server compatibility. The plugin starts its own tracker; if you previously registered a standalone copy, remove it with `claude mcp remove review-tracker -s user` to avoid duplicate trackers.
 
-## System at a glance
+You need Node 22 or newer after the interview and signed-in `claude` and `codex` CLIs for the default review and gate lanes. The launcher checks `REVIEW_TRACKER_NODE`, then `PATH`, then nvm and Homebrew locations. Target-repository check programs must be on the login `PATH`; builds refuse checks whose programs cannot be resolved. Muse and Grok are optional lanes; UI tasks need `npx` for browser QA. TypeSafe is optional: configure `TYPESAFE_API_KEY` or `~/.config/typesafe/api_key` for model-backed test-edit flags; without it, the build uses a heuristic instead.
+
+Start with an idea, for example:
+
+```text
+/spec-flow add a --json flag to the export command
+```
+
+`/spec-flow` derives the next stage from artifacts, briefs you about open items, costs and the next command, and asks for a go-ahead at each boundary. An optional deep dive precedes the interview when the problem's cause is not yet known.
 
 ```mermaid
 flowchart LR
-    Idea["Idea or problem"] --> Interview["Interview skill"]
-    Interview --> Spec["Approved spec"]
-    Spec --> Plan["Plan review and approval"]
-    Plan --> Tracker["Review-tracker routes tasks"]
-    Tracker --> Runners["Lane and merge runners"]
-    Runners --> Gates["Wave gates"]
-    Gates --> Branch["Local integration branch"]
+    Idea["Idea or problem"] --> Investigate["Optional deep dive"]
+    Investigate --> Interview["Interview and approve spec"]
+    Interview --> Plan["Review and approve plan"]
+    Plan --> Build["Build and gate waves"]
+    Build --> Result["Local branch and report"]
 ```
 
-This is the high-level contributor route from intake through the local result; detailed stage mechanics and enforced boundaries are documented in the linked workflow and architecture pages.
+The diagram shows the usual pipeline; a change idea can enter directly at the interview, and existing artifacts can be resumed at later stages.
 
-Validation claims to checkout platforms: suites are designed for macOS, and Linux may expose path/platform differences.
+The interview writes `.claude/specs/<slug>.md`; planning writes `.claude/specs/<slug>.plan.md`; the build writes `.spec-ralph/report.md` and an integration branch. Paid review and build stages require approval. Executors have a full shell in their worktrees, not a complete security sandbox; review lanes are read-only. Reviewer-provided reproduction commands can run without a separate approval; use `--repro-handoff off` if that is unacceptable. See [Spec Pipeline and Operator Contract](workflows/spec-pipeline.md) for checkpoints, resume and carried-forward issues.
+
+## How the pieces fit
+
+- **Skills** under [`plugins/spec-workflow/skills/`](../plugins/spec-workflow/skills/) orchestrate the operator-facing stages. The server and deterministic runners own lifecycle rules, routing, gates and refusals; add a contract test when changing a rule rather than relying only on skill instructions.
+- **MCP and tracker:** [`.mcp.json`](../plugins/spec-workflow/.mcp.json) registers both `review-tracker` and `orbstack` through the packaged launcher. The Node ESM server and runners live under [`review-tracker/`](../plugins/spec-workflow/review-tracker/). The run index defaults to `${XDG_STATE_HOME:-~/.local/state}/review-tracker/`, overridable with `REVIEW_TRACKER_STATE_DIR`. Project review state lives in `review-run/`; build state, worktrees and artifacts live in `.spec-ralph/`. A workspace uses its root's `.spec-ralph/`; an individual run's tracker is authoritative over the workspace index. See [Tracker Runtime and State](architecture/tracker-runtime.md).
+- **Companions and integrations:** model-specific companion scripts launch review and execution lanes; the optional Orca plugin is a separate UI, not the source of tracker state. It reads state files without writing them or calling the tracker, and its Go action sends `spec-flow` to a Claude agent, retaining the workflow's approval checkpoints. See [Model Companions and Review Lanes](integrations/model-lanes.md) and [Orca Pipeline Panel](integrations/orca-panel.md).
+
+## Find the right route
+
+| If you want to… | Start here |
+|---|---|
+| Understand stage selection, approvals, artifacts or resume | [Spec Pipeline and Operator Contract](workflows/spec-pipeline.md) |
+| Change review findings, consensus or gate decisions | [Plan Review, Findings and Consensus Gate](workflows/plan-review.md) |
+| Change task routing, worktrees, checks, merge or wave gates | [Implementation Waves and Verification](workflows/build-waves.md) |
+| Change tracker dispatch, persistence, locks or workspace claims | [Tracker Runtime and State](architecture/tracker-runtime.md) |
+| Configure model lanes, roles or optional TypeSafe | [Model Companions and Review Lanes](integrations/model-lanes.md) |
+| Work on the separate Orca UI | [Orca Pipeline Panel](integrations/orca-panel.md) |
+| Investigate deployments, receipts or runtime evidence | [OrbStack Deployments and Runtime Evidence](integrations/runtime-evidence.md) |
+| Recover, pause or dispatch a run, or capture experiments | [Recovery, Dispatch and Experiment Capture](operations/recovery-and-dispatch.md) |
+| Select or extend contract coverage | [Testing and Contract Shards](testing/test-suite.md) |
+
+## Contributor test loop
+
+From the repository root, run the tracker contract suite or narrow it by shard name:
+
+```sh
+zsh plugins/spec-workflow/review-tracker/test/run-all.sh
+RT_ONLY=workspace RT_JOBS=1 zsh plugins/spec-workflow/review-tracker/test/run-all.sh
+node --test orca-plugin/test
+```
+
+The tracker runner isolates shards in private temporary roots with separate server sessions; `RT_JOBS` controls parallelism, `RT_LOGS` selects the retained log directory, and `RT_KEEP=1` preserves a failing shard's root. The suites make no paid model calls. They target macOS, using `/private/tmp` and BSD tools; CI uses macOS, Node 22 and `uv`. Linux can run many shards with `zsh` and `jq`, but compare platform-specific failures with `main`. For lifecycle changes, generated sequence tests exercise accepted next actions; runner and workspace suites exercise real Git repositories with a fake executor.
+
+For repository layout, contribution conventions and the full suite list, see [Development](../docs/development.md). For installation details and common recovery messages, see [Getting started](../docs/getting-started.md); known gaps are tracked in [KNOWN-ISSUES.md](../plugins/spec-workflow/review-tracker/KNOWN-ISSUES.md).

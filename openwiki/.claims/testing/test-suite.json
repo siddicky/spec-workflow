@@ -1,0 +1,162 @@
+{
+  "schemaVersion": 1,
+  "pageVersion": "sha256:f2659463170eebd1a4f17b4919a1905efbe4e7000a894e396c02fe401dadb576",
+  "claims": [
+    {
+      "id": "claim_2b957df53a9f4431a90cce99473e85e7",
+      "statement": "The tracker runner selects named whole-file or grouped-section shards and dispatches them in parallel, with RT_ONLY filtering names and RT_JOBS, RT_LOGS, RT_KEEP and RT_SHARDS controlling execution and results.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/rt-shard.zsh",
+          "version": "repo-file-v1:sha256:688a90a9a0f3d6548bce86a5b635d4ada91864ff3a62f9f0c3d4334a8977d65e"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/run-all.sh",
+          "version": "repo-file-v1:sha256:9a4f103a97636fb088c7dbc77c9a7a49f75f94a87fd0456f76d0f30de4afee94"
+        }
+      ]
+    },
+    {
+      "id": "claim_c4496aa32cdf4f3e811d73ed60533f04",
+      "statement": "Shard generation preserves the preamble, footer and helpers of unselected sections, rewrites fixed paths into a private root, and runs each script in its own session with inherited tracker state cleared and fsync and port probing disabled.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/rt-shard.zsh",
+          "version": "repo-file-v1:sha256:688a90a9a0f3d6548bce86a5b635d4ada91864ff3a62f9f0c3d4334a8977d65e"
+        }
+      ]
+    },
+    {
+      "id": "claim_da090af2086346a69459695fbcc49cea",
+      "statement": "Persistent test servers use a private state index and reread tracker state; changed relevant environment variables cause calls to use a one-shot server instead.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/rt-persist.zsh",
+          "version": "repo-file-v1:sha256:4f63b08cdb6a1fcef3a27217a3b67d28af329444b98187a3a4d0bdb0fcbd2555"
+        }
+      ]
+    },
+    {
+      "id": "claim_836df5b1a52a40ed8b973bfc47426d3b",
+      "statement": "A shard passes only with a current-run marker, zero exit status, and a final whole-line positive pass count and zero failures; the runner rejects missing, stale, zero-check and misleading results, and reports dispatcher failures.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/run-all-selftest.sh",
+          "version": "repo-file-v1:sha256:d0b0c036149c98158bc951437dfef72ee7f133da44dfb446e269adf0911b18e2"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/run-all.sh",
+          "version": "repo-file-v1:sha256:9a4f103a97636fb088c7dbc77c9a7a49f75f94a87fd0456f76d0f30de4afee94"
+        }
+      ]
+    },
+    {
+      "id": "claim_f2e9ae02ca1641c29818c48c5ddf220c",
+      "statement": "Tracker suites target macOS and CI runs them on macOS 15 with Node 22, uv and eight jobs; Linux can have platform-related failures and two implementation checks require uv on the login PATH.",
+      "evidence": [
+        {
+          "resource": "repo://.github/workflows/test.yml",
+          "version": "repo-file-v1:sha256:33fc00ad4feb2f986dff1d562b939152a9a9b9606a0f9d66dd58203ae73a23ae"
+        },
+        {
+          "resource": "repo://docs/development.md",
+          "version": "repo-file-v1:sha256:9fa27b274f4cceed320344a3230c479821b05eeb949045cce194188db87e5245"
+        }
+      ]
+    },
+    {
+      "id": "claim_697bdea9d8ec485c8168ab30c0db2d44",
+      "statement": "The tracker contract suites cover build and review lifecycles, real Git runners with fake executors, workspaces, evidence, reliability and orchestration without paid model calls.",
+      "evidence": [
+        {
+          "resource": "repo://docs/development.md",
+          "version": "repo-file-v1:sha256:9fa27b274f4cceed320344a3230c479821b05eeb949045cce194188db87e5245"
+        }
+      ]
+    },
+    {
+      "id": "claim_6c50b5bbedb7402dbaf271d2fb5bd976",
+      "statement": "Generated build sequences use fixed seeds, default to 400 in-process runs plus regression seeds and real-server samples, and check invariants and the acceptance of impl_status.next after every call.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/impl-invariants.mjs",
+          "version": "repo-file-v1:sha256:fc6afb59f9fbddd4596edb262dd8e3d16deed46f55f46634079d769c8217f280"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/test-impl-seq.sh",
+          "version": "repo-file-v1:sha256:d887d5c65b8cef9fdf49f193b91ff0a837d698711994efa594aaea1bb3e7c6ec"
+        }
+      ]
+    },
+    {
+      "id": "claim_d95ea935361242d3915a3996ba716c30",
+      "statement": "The independent build invariant checker verifies dependency acyclicity, finding ownership, preservation of checks, merge manifest obligations and completion only after a clean current merge and OPEN gate.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/impl-invariants.mjs",
+          "version": "repo-file-v1:sha256:fc6afb59f9fbddd4596edb262dd8e3d16deed46f55f46634079d769c8217f280"
+        }
+      ]
+    },
+    {
+      "id": "claim_c76aba0f6c284b6db84eec80a714d89a",
+      "statement": "New server modules may need to be included in temporary-server copy commands, and lifecycle rules should be implemented in server or runner code with contract tests rather than only skill prose.",
+      "evidence": [
+        {
+          "resource": "repo://docs/development.md",
+          "version": "repo-file-v1:sha256:9fa27b274f4cceed320344a3230c479821b05eeb949045cce194188db87e5245"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/test-impl-seq.sh",
+          "version": "repo-file-v1:sha256:d887d5c65b8cef9fdf49f193b91ff0a837d698711994efa594aaea1bb3e7c6ec"
+        }
+      ]
+    },
+    {
+      "id": "claim_aa795df8351b477cab6bafbb9cb36a8f",
+      "statement": "Orca panel tests run with node --test using temporary fixtures and a mocked host, covering state projection, workspace and gate display, paid-stage confirmation, agent dispatch and notifications without a live Orca host.",
+      "evidence": [
+        {
+          "resource": "repo://orca-plugin/README.md",
+          "version": "repo-file-v1:sha256:db7e1131cfe16803c2a761291b4c0997f861d50b09d376011b228eee509d3217"
+        },
+        {
+          "resource": "repo://orca-plugin/test/read-state.test.mjs",
+          "version": "repo-file-v1:sha256:42d44068259ff163b649da3d4d7d1bbda725a8143d315daa17c3d9428144b1e4"
+        },
+        {
+          "resource": "repo://orca-plugin/test/worker.test.mjs",
+          "version": "repo-file-v1:sha256:072db0215aff9bcb25d880ccd6fa4dfb017675c182ce9b244f2ea8764815d53b"
+        }
+      ]
+    },
+    {
+      "id": "claim_7c38a3116fea4373bf0f437af25e1d32",
+      "statement": "The live OrbStack test is not in the standard shard list; run separately, it requires a running OrbStack context and local nginx:latest and exercises real deployment and runtime evidence lifecycles with cleanup.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/orbstack.mjs",
+          "version": "repo-file-v1:sha256:bb9d38ab3b409bd324ce6f3b6e7691ed66ed25473296f5601a3e574b98e0f130"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/run-all.sh",
+          "version": "repo-file-v1:sha256:9a4f103a97636fb088c7dbc77c9a7a49f75f94a87fd0456f76d0f30de4afee94"
+        }
+      ]
+    },
+    {
+      "id": "claim_5a88665184034870910a90cef040b3db",
+      "statement": "TypeSafe test-edit calibration makes live calls and requires a key, unlike the ordinary fake-client integrity contracts.",
+      "evidence": [
+        {
+          "resource": "repo://docs/development.md",
+          "version": "repo-file-v1:sha256:9fa27b274f4cceed320344a3230c479821b05eeb949045cce194188db87e5245"
+        }
+      ]
+    }
+  ],
+  "verification": {
+    "by": "openwiki/0.9.0",
+    "at": "2026-11-22T22:33:40.547Z"
+  }
+}

@@ -1,0 +1,89 @@
+---
+type: workflow
+title: Plan Review, Findings and Consensus Gate
+description: How the review tracker assigns independent plan reviews, reconciles findings, and decides whether a reviewed revision can pass the consensus gate. Covers realism, evidence, confirmation cycles, refusals, and the approval record.
+tags: [plan-review, review-tracker, consensus, findings, confirmation]
+verified:
+  - by: openwiki/0.9.0
+    at: 2026-11-22T22:33:40.547Z
+sources:
+  - id: openwiki-source-02f8dcdd9f8f39ae4a2ff2a8
+    resource: repo://plugins/spec-workflow/review-tracker/server/gate-model.mjs
+  - id: openwiki-source-c83c0c761a4bb47ab4a27be8
+    resource: repo://plugins/spec-workflow/review-tracker/server/prompts.mjs
+  - id: openwiki-source-414b714eca3b326710951069
+    resource: repo://plugins/spec-workflow/review-tracker/server/review-tracker.mjs
+  - id: openwiki-source-80e52fba71642617a44bcb2f
+    resource: repo://plugins/spec-workflow/review-tracker/test/reliability.mjs
+  - id: openwiki-source-bd28943f63536f1f6ffc42cf
+    resource: repo://plugins/spec-workflow/review-tracker/test/test-gate-model.sh
+  - id: openwiki-source-e45e98009bb12669bb16aece
+    resource: repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md
+generated: { by: "openwiki/0.9.0", at: "2026-11-22T22:33:40.547Z" }
+---
+
+# Plan Review, Findings and Consensus Gate
+
+`spec-ralplan` turns an approved spec into a plan and asks for user approval; it does not implement the plan. Its tracker is an MCP stdio server that persists review runs, lane attempts, the finding ledger and gate evaluations. The skill describes the operator workflow; the server and its [gate model](../../plugins/spec-workflow/review-tracker/server/gate-model.mjs) are authoritative for actual checks and refusals. The downstream implementation workflow uses related review machinery but has different confirmation settings; see [Build Waves](build-waves.md) and [Spec Pipeline](spec-pipeline.md).
+
+```mermaid
+flowchart TD
+    A["Create run and snapshot"] --> B["Assign independent lane reviews"]
+    B --> C["Record results and reconcile findings"]
+    C --> D["Ledger, cross-examine and adjudicate"]
+    D --> E["Revise, land and attest fixes"]
+    E --> F["Evaluate gate"]
+    F -->|"Confirmation needed and cap permits"| G["Next cycle on review target"]
+    G --> B
+    F -->|"Requirements satisfied"| H["OPEN and user approval"]
+    F -->|"Cap reached with blockers"| I["HELD with residue"]
+```
+
+*The consensus review cycle; advisory mode instead normally reports N/A, and the user makes the final approval decision.*
+
+## Setup and independent review
+
+The [skill](../../plugins/spec-workflow/skills/spec-ralplan/SKILL.md) requires an approved spec, a plan with an AC trace, checks, pins and copied Stakes, and explicit user agreement to the roster and paid-call estimate. It checks `list_runs.server_version` and passes `min_server_version: "1.17.0"` and `runtime: {}` for new reviews. A running older server must be replaced by a new session, not silently trusted to understand new parameters. The skill's default gated roster uses a verify lane and a blind discover lane; combo adds an attack lane. Light review is an operator-selected one-lane exception with no confirmation cycle. Model selection and failover details are covered in [Model Lanes](../integrations/model-lanes.md).
+
+The tracker tools below are implemented in [review-tracker.mjs](../../plugins/spec-workflow/review-tracker/server/review-tracker.mjs), except the prompt rules in [prompts.mjs](../../plugins/spec-workflow/review-tracker/server/prompts.mjs) and the derived gate rules in [gate-model.mjs](../../plugins/spec-workflow/review-tracker/server/gate-model.mjs):
+
+- **`create_run`** validates the mode, lane roles, paths and settings, creates cycle 1 and its persistent state, and refuses incompatible runs and invalid configurations. Diff confirmation requires a matching artifact hash and stores snapshot copies. `carry_from` requires a closed review run; carried ledger history is rebased before cycle 1, retaining IDs and unresolved obligations without counting as new discoveries. A session scratchpad is not a durable base directory.
+- **`assign_task`** produces a companion command and attempt-specific output path for a review, attestation or proposal. With `require_skeleton`, it refuses missing role sentinels, unfilled placeholders and, for a diff-scoped discover review, the missing current diff command. Vendor effort is validated against the allowed values in `prompts.mjs`. A propose-strategy review cannot dispatch before the post-proposal revision is recorded.
+- **`record_result`** checks the assigned attempt and output ownership and freshness, and checks a voting verdict against the output. Contract violations are not silently counted as successful reviews; explicit mismatches require `force`. Structured review results are kept as allegations until reconciled. `abandon_lane` and `add_lane` provide recovery or fresh coverage subject to run and mode checks; in-session coverage is reported as not independent.
+- **`next_action`** derives actionable work and waiting calls from persisted state, including reconciliation, evidence, attestation, confirmation and closure. Its last-resort path names a blocker rather than leaving a held run without a next step. Resume with this tool rather than rerunning already returned lanes.
+
+Verify sees the ledger and checks fixes and AC trace strength; discover sees the artifact without previous findings; attack challenges premises and checks without voting. The read-only skeletons require evidence, allow zero findings and demand a structured `SPEC_FLOW_REVIEW` line. Voting lanes also end with an exact `VERDICT: SHIP` or `VERDICT: FIX-FIRST (N must-fix)`; attack lanes do not. These are prompt contracts, not a substitute for ledger adjudication.
+
+## Realism, scope and reconciliation
+
+`EXPECTED` means a routine workflow at the stated scale; `EDGE` requires a non-routine coincidence such as a crash window, late response or external outage. The skill directs the operator to record an EDGE issue as MINOR with trigger, production signal and eventual fix, and put it in the known-issues file. Damage in the plan's never-acceptable Stakes retains severity even at EDGE; absent stated stakes, the skeleton names wrong money movement, lost or corrupted data, security or privacy exposure, and irreversible harm. The gate uses the **recorded severity**, not an automatic interpretation of the realism label. Prompt policy is in `prompts.mjs`; the operator procedure is in `spec-ralplan/SKILL.md`.
+
+- **`ledger_add`** records supported findings, their lane, severity and evidence. Blocking structured findings need requirement, stakes or new-scope classification with a reference, trigger and consequence. `duplicate_of` records a re-report rather than creating an unrelated defect. Scope tags apply only to an actual diff-scoped confirmation cycle; invalid scope uses are refused. These validations are in `review-tracker.mjs`.
+- **`reconcile_review`** maps each local structured finding to a ledger finding, an evidenced rejection or a retained/deferred risk. It refuses an unsupported downgrade without `downgrade_evidence`, and refuses a stakes downgrade. A changed structured result invalidates prior reconciliation; a verdict/count mismatch needs an evidenced correction. Missing or unresolved receipts hold the gate and `next_cycle` refuses to advance. Mapping is not adoption. **`approve_review_scope`** records explicit acceptance of proposed new scope; adoption of that scope is refused without it. See `review-tracker.mjs` and `gate-model.mjs`.
+- **`link_duplicate`** merges a finding into its live root; **`jev_find_duplicates`** can suggest candidates but does not decide equivalence. A blind independent re-discovery is distinct from prompted agreement. A report made after a landed fix reopens the defect, including when it was carried from an earlier run; a wrong report should instead be adjudicated on its own. Rules and event ordering are in `review-tracker.mjs` and `gate-model.mjs`.
+
+For runtime-enabled reviews, the skill calls for local deployment checks and `E-…` receipts for observable claims, or an observable plan pin for future behavior. If a claim cannot be settled by a deployment check, the user—not the operator pretending to be the user—must decide whether to reject, adopt or ship it as a known issue. A quoted `user_decision` records a rejection; the gate reports such escalated rejections for approval. Pending or blocked required runtime evidence holds the gate. See [Runtime Evidence](../integrations/runtime-evidence.md) and `review-tracker.mjs`.
+
+## Adjudication and cross-examination
+
+- **`attest`**, or an `assign_task kind=attest` followed by `record_result`, records `CONFIRM`, `REFUTE`, `CANNOT-VERIFY`, `FIXED`, `PARTIAL` or `NOT-FIXED` with evidence. The server guards against a fix author attesting their own fix; repeated same-cycle attestations require the appropriate forced replacement. Fix attestations address the original claim, not a new concern. These rules are in `review-tracker.mjs`.
+- **`adjudicate`** records `ADOPTED`, `ADJUDICATED-INVALID` or `STALE`, notes and, when a fix actually lands, `cycle_fixed`. A must-fix adoption without independent support needs evidence; runtime and scope requirements can impose further refusals. Re-adjudication requires an explicit forced decision. **`apply_consensus`** can automate supported legacy adjudications: independent discovery, evidenced confirmation or a repro matters more than unsupported agreement, and evidence of a repro cannot simply be outvoted. The current skill uses runtime receipts or pins rather than relying on this automation for runtime reviews. Rules are in `review-tracker.mjs`.
+- **`gate_status`** evaluates the current state and can record the gated snapshot. For diff-scoped runs a changed snapshot must match the artifact; attestations for a fix made this cycle are compared with the gated revision. A stale CRITICAL attestation holds; a stale MAJOR produces a warning. See `review-tracker.mjs` and `gate-model.mjs`.
+
+The pure gate model derives one defect view from all original reports, independent re-reports and merge-tree members. Its event order determines which adjudication answers a report, the highest live severity, whether a later report reopened a fix, and whether an eligible non-author attestation follows that fix. A dismissal cannot hide an unanswered later report. Legacy state is stamped with a compatible derived order. This shared view prevents different ledger paths from producing different gate decisions.
+
+## OPEN, HELD and confirmation
+
+For a consensus gate, voting lanes must be final and at least one live voting result must remain. Every CRITICAL/MAJOR must be adjudicated; an adopted must-fix needs a landed fix and a later `FIXED` attestation by a non-author. Pending or violated lanes hold; dead lanes leave the denominator, with a low-quorum warning when only one remains. Declared verdicts are calibration under consensus, not the deciding vote. Legacy verdict gates instead require at least two-thirds SHIP among live voting lanes. Combo also requires attack-lane coverage and does not accept `STALE` as sufficient disposition for an attack-lane must-fix. Advisory normally returns N/A, although unresolved structured reviews or required runtime evidence can make it HELD. These mode and quorum decisions are in `review-tracker.mjs`.
+
+With confirmation enabled, a new adopted must-fix normally holds for another cycle, and a landed fix needs a returned voting review whose target was declared **after** the fix. In a diff-scoped confirmation, the discover lane reviews changed hunks and affected dependencies, tagging findings in or outside the diff. A resolved, independently attested MAJOR whose reports are all outside the diff is a listed *late finding* rather than another hold; CRITICAL or any in-diff report does not get that exception. Missing scope is treated conservatively as in-diff. `convergence_check: false`, used for light and wave gates, disables the fresh and uncovered confirmation holds, not the other resolution requirements. These decisions are in `gate-model.mjs` and `review-tracker.mjs`.
+
+**`next_cycle`** refuses to exceed the cap and refuses unresolved reconciliation; it resets lane work and returns new skeletons and, when available, a stored-snapshot diff. When distinct new in-scope must-fixes stop decreasing, it can choose a propose strategy: a non-reporting expert proposes fixes, the operator applies them and records the post-proposal snapshot before reviews resume. At the cap, **`close_run`** records HELD residue rather than manufacturing an OPEN result; it requires a reason and protects in-flight work unless explicitly forced. Carrying a closed run starts a new review with the history intact. See `review-tracker.mjs`.
+
+The skill asks for a synthesis and review record containing gate status, warnings, late findings, user-ruling rejections, known issues, non-independent coverage and unreviewed residue. User approval of a HELD plan is explicitly an override, not a tracker OPEN. The plan's final approval remains the user's decision.
+
+## Focused tests and operation
+
+[`test-gate-model.sh`](../../plugins/spec-workflow/review-tracker/test/test-gate-model.sh) exercises seeded report order and merge paths, post-fix review targets, carried and legacy state, real handlers and stdio, and checks that `next_action` can progress held runs. [`reliability.mjs`](../../plugins/spec-workflow/review-tracker/test/reliability.mjs) covers structured review reconciliation, count mismatches, scope approval and claim-preserving attestations, among other reliability cases. These are tests of the tracker, not proof that any particular plan or model finding is correct.
+
+Runs store `tracker.json` beneath the review directory; an index locates them. `REVIEW_TRACKER_STATE_DIR` relocates the index and `REVIEW_TRACKER_COMPANION_ROOT` changes companion lookup. Writes use a lock and revision checks to avoid silently overwriting concurrent updates, and overflowing audit events are spilled before removal from the state file. See `review-tracker.mjs`.

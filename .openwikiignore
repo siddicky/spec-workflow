@@ -1,0 +1,13 @@
+# Paths OpenWiki never reads. Keep the wiki on source, skills and docs.
+
+# vendored dependencies
+**/node_modules/
+
+# calibration data and reports (large JSON, not behaviour)
+plugins/spec-workflow/review-tracker/server/calibration/
+
+# test fixtures (recorded tracker states)
+plugins/spec-workflow/review-tracker/test/fixtures/
+
+# local logs
+error.log
