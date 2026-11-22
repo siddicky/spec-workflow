@@ -77,3 +77,58 @@ The plugin's root `.mcp.json` starts this server as `review-tracker` (`${CLAUDE_
 ## Reliability contracts (1.13)
 
 New review runs require structured receipts and reconcile_review before completion. approve_review_scope records explicit extensions; attestations retain original claims. Both runners use versioned acceptance receipts. resolve_remote_hold and resume_remote_held_run preserve builds across external publication incidents; retry_wave_verification reruns checks with an independent budget. retry_experiment_capture repairs degraded capture without replaying mutations. See [contracts, migrations and recovery](../../../docs/reliability.md).
+
+## Local deployment evidence
+
+Spec-ralplan and spec-ralph enable OrbStack evidence on new runs. Start OrbStack
+and make its local Docker context available as `orbstack`. The same deployment
+tools are available through the bundled `orbstack` MCP or the review tracker.
+Existing tracker runs retain their original contract. For direct tracker calls,
+pass `runtime: {}` to enable the contract when creating a run.
+
+1. Call `start_deployment` with the tracker run ID. For a build iteration, also
+   pass its `lane_id` after the iteration runner has written its result. A build
+   deployment without `lane_id` uses the current wave's merged worktree.
+2. The runner discovers a root Compose file, uses a snapshot-relative
+   `compose_file`, or accepts an inline Compose `recipe` object. If the project
+   has no suitable recipe, derive one from the runtime and lockfiles. Use a
+   snapshot-local build context or mount the source read-only. An app can start
+   its usual dev service with test dependencies and a health check. A library
+   or CLI can run a long-lived harness service with the runtime and dependencies
+   installed, then invoke a targeted public API or CLI test with `exec`.
+   Published ports are assigned dynamically on loopback. Project namespaces and
+   volumes are disposable. Use fixture data and test-only environment values.
+3. Call `run_claim_check` with the deployment ID, a claim ID, Compose service,
+   argv array, the observation being tested, and the exact expected stdout line.
+   Print that line only after a targeted assertion executes and passes. A green
+   exit with no assertion output yields a blocked receipt. For example, a test
+   can check the status and body returned by the deployed API, then print
+   `P-1.1 observable behavior passed`. Raw subprocess output is discarded.
+4. Use the returned `E-…` ID in review evidence. A confirmed finding uses
+   `verdict: "verified"`. A refutation or fix replay supplies a positive
+   assertion for what contradicts the original claim and sets
+   `verdict: "contradicted"`. Stop the deployment once checks finish.
+
+Pin IDs (`P-n.n`) and acceptance IDs (`AC-n`) get separate evidence. A scenario
+can cover several IDs when it prints a distinct expected assertion for each.
+A step without an AC or named check uses its task ID (`T-n`). The tracker
+reports IDs for other checks as `check-…`. Set `runtime.checks` at
+build creation to automate checks for those IDs using the same tool arguments
+(`service`, `argv`, `expected`, `observation`, optional `timeout_sec`). The
+runner reuses those definitions at the lane and merged-wave stages and tears
+down the automatic deployments. Manually run checks for any IDs missing from
+that mapping. After a restart, call `get_deployment_status` for the run to
+recover deployment IDs and `stop_deployment` to finish cleanup if necessary.
+`get_deployment_status` can return a bounded log tail for a named test service.
+Run the live integration fixture with `node test/orbstack.mjs` from this directory
+when OrbStack is running and `nginx:latest` is available locally.
+
+Plan reviewers can attach a future-behavior finding to a pin on the gated
+plan. Approval records that obligation and the merged build must demonstrate
+the pin. A finding about currently deployed behavior needs execution evidence.
+Source citations can document how a hypothesis arose.
+
+The lifecycle and container-exec operations were adapted in design from
+[Rhevin/orbstack-cursor-mcp at d708bea](https://github.com/Rhevin/orbstack-cursor-mcp/tree/d708beaff588ddabc0709b0ef1ef508ea6d29172).
+The plugin implements these operations in Node using the existing MCP
+launcher and structured Docker arguments.

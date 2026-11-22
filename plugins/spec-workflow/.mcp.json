@@ -1,5 +1,9 @@
 {
   "mcpServers": {
+    "orbstack": {
+      "command": "sh",
+      "args": ["${CLAUDE_PLUGIN_ROOT}/review-tracker/bin/review-tracker.sh", "--orbstack"]
+    },
     "review-tracker": {
       "command": "sh",
       "args": ["${CLAUDE_PLUGIN_ROOT}/review-tracker/bin/review-tracker.sh"]
