@@ -102,7 +102,7 @@ import * as RT from "./ready-time.mjs";
 // Durable writes; the test runner turns fsync off (it dominates run time under parallel load). Production keeps it.
 const FSYNC = process.env.REVIEW_TRACKER_NO_FSYNC !== "1";
 const SERVER_NAME = "review-tracker";
-const SERVER_VERSION = "1.17.0";
+const SERVER_VERSION = "1.18.0";
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 // Where the run index (+ its lock/quarantine files) lives. Default: beside this file (legacy install,
 // tests). Packaged as a plugin the install dir is replaced on update, so the launcher points
@@ -1333,7 +1333,7 @@ tools.create_run = {
           "a CLOSED review run whose ledger seeds this one (a restarted plan review): its findings are copied with ids, severities, dispositions, attestations and notes, marked carried_from; new ids continue after them. Carried findings never count as new in a cycle (no confirmation hold, not in the convergence count), but an open one (unadjudicated, or ADOPTED and not attested FIXED) holds the gate as before. Proposal ownership without a proposal (an unfinished propose task) is not carried. Returns ledger_text for the verify lanes; jev_find_duplicates pairs new findings with carried ones",
       },
       min_server_version: { type: "string", description: 'refuse (creating nothing) when this tracker server is older, e.g. "1.10.0": a reinstalled plugin is live only in a new session' },
-      skeleton_stage: { type: "string", enum: ["ralplan", "gate"], description: "which prompt skeletons lanes get (default ralplan)" },
+      skeleton_stage: { type: "string", enum: ["ralplan", "gate", "pr"], description: "which prompt skeletons lanes get (default ralplan; pr: review of a pull request, 1.18.0)" },
       require_skeleton: { type: "boolean", description: "refuse review prompt files that lack the lane's skeleton sentinel or keep an unfilled {{PLACEHOLDER}}" },
       behaviors: {
         type: "object",
@@ -1372,7 +1372,7 @@ tools.create_run = {
     const cycleCap = params.cycle_cap === undefined ? 3 : requireInt(params.cycle_cap, "cycle_cap", { min: 1 });
     if (!Array.isArray(params.lanes) || params.lanes.length === 0) throw new ToolError("lanes must be a non-empty array");
     const skeletonStage = params.skeleton_stage ?? "ralplan";
-    if (!["ralplan", "gate"].includes(skeletonStage)) throw new ToolError("skeleton_stage must be ralplan or gate");
+    if (!["ralplan", "gate", "pr"].includes(skeletonStage)) throw new ToolError("skeleton_stage must be ralplan, gate or pr");
     if (params.require_skeleton !== undefined && typeof params.require_skeleton !== "boolean") throw new ToolError("require_skeleton must be a boolean");
 
     const lanes = {};

@@ -63,6 +63,7 @@ SHARDS=(
   "v15|test-v15.sh|all|"
   "v16|test-v16.sh|all|"
   "close-run|test-close-run.sh|all|"
+  "pr-stage|test-pr-stage.sh|all|"
   "launcher|launcher.sh|all|"
   "jev-integrity|test-jev-integrity.sh|all|"
   "ready-time|test-ready-time.sh|all|"

@@ -7,6 +7,7 @@ A spec-first pipeline for [Claude Code](https://claude.com/claude-code). An idea
 /spec-ralplan    spec  ─▶  .claude/specs/<slug>.plan.md    plan, reviewed by other models, approved by you
 /spec-ralph      plan  ─▶  spec-ralph/<slug>-<run>/integration    a local branch, plus a report
 /spec-flow       drives the three stages and briefs you at each boundary
+/spec-pr-review  PR    ─▶  a review in your draft queue     tracker lanes, codex cross-exam, local repro
 ```
 
 Nothing is pushed and no pull request is opened: the build ends at a local integration branch you review and merge yourself.
