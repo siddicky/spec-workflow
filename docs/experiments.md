@@ -1,6 +1,6 @@
 # Experiment capture
 
-`--experiment <manifest.json>` opts a flow into persistent measurement. It does not change reviewers, gates, red-first, light mode, approvals or budgets. An arm names the workflow assigned to a task; configure that workflow through the existing options. The opt-in reduced-review policy is described below.
+`--experiment <manifest.json>` opts a flow into persistent measurement. It does not change reviewers, gates, light mode, approvals or budgets. An arm names the workflow assigned to a task; configure that workflow through the existing options. The opt-in reduced-review policy is described below.
 
 ## Start an episode
 
@@ -18,7 +18,6 @@ Write a protocol JSON outside the task's tracked source, for example `~/experime
   "workflow": {
     "review_mode": "combo",
     "light": false,
-    "red_first": false,
     "cycles": 3,
     "max_lanes": 3,
     "wave_cap": 8
@@ -124,7 +123,7 @@ node plugins/spec-workflow/review-tracker/bin/experiment.mjs export /absolute/ar
 
 `create_impl_run` accepts `review_policy: "standard"` (default) or opt-in `"reduced"`, with `review_boundary_interval` fixed at creation (default 2). Reduced policy keeps deterministic checks and cross-vendor task attestation, uses focused verify reviews between boundaries, and broad review at each predefined interval and final completion. A policy cannot change during resume. This is experimental; no measured efficacy result supports changing the default.
 
-Prepare a protocol with `study_id`, `hypothesis`, `primary_metric`, `evaluation_protocol`, `evaluation_window_days`, `missing_measurement_policy`, `harness_version`, and `workflow` (including fixed `red_first`, models, efforts and budgets). Optionally freeze `harness_source_hashes` from capture runtime metadata. Use **verified delivery rate together with independently measured important defects** as primary outcomes, retaining missing measurements explicitly. Do not use interview ambiguity scores, ledger counts or absence of defect reports as quality outcomes.
+Prepare a protocol with `study_id`, `hypothesis`, `primary_metric`, `evaluation_protocol`, `evaluation_window_days`, `missing_measurement_policy`, `harness_version`, and `workflow` (including fixed models, efforts and budgets). Optionally freeze `harness_source_hashes` from capture runtime metadata. Use **verified delivery rate together with independently measured important defects** as primary outcomes, retaining missing measurements explicitly. Do not use interview ambiguity scores, ledger counts or absence of defect reports as quality outcomes.
 
 A matched-tasks JSON array has two episodes per `pair_id`, each with `task_id` and `base_sha`. These can be matched tasks or independent repeats of the same task/base. The assignment roster is frozen before enrollment, including episodes that subsequently fail to start:
 
@@ -145,3 +144,8 @@ node plugins/spec-workflow/review-tracker/bin/study.mjs analyze ./pilot/study.js
 Evaluation identity, revision and protocol must match. Analysis applies the predefined evaluation window; stale/malformed/missing measurements remain unknown. Both arms retain every assignment, including aborts, nondelivery and archive failures. Results include policy/settings departures, provider usage gaps, measured elapsed/human time, recovery attempts and capture failures. A missing evaluation contributes no confirmed delivery to the assigned-episode delivery rate, and its missing verification is also reported. Observed defect totals never imply zero defects in unevaluated episodes.
 
 Run a small feasibility pilot to check capture and scoring before choosing a comparison sample size from its variability. The tooling produces descriptive results, not an efficacy claim, a power estimate, or an automated default-policy change.
+
+## Finding-to-test handoff: not yet measured
+
+The reproduction handoff (`repro_handoff`, on by default) and the replan signal (`replan_after`) have been exercised only by contract tests with fake executors and hand-written attester output. Neither has been measured in a controlled replay, so no result supports keeping or changing either default. One way to compare: replay a task from the commit at which a reviewer first returned PARTIAL, give both arms only what was known at that point, and use the same models, budget and starting revision. The control arm runs with `repro_handoff: false` (`--repro-handoff off` through the skills); the other arm runs the default. Record the setting in the protocol's `workflow` object, since that object is free-form, and keep later event-order cases with the blinded evaluator. Measure time to a patch that passes held-out behaviors, unresolved defects at the budget cap and model cost, then repeat on unrelated tasks before changing a default. `ready_time` in `impl_status` and the report measures scheduling delay separately, so faster dispatch and better repairs each get credit for the outcome they improve. The same design works for the replan signal with `--replan-after 0` as the control.
+

@@ -17,7 +17,7 @@ const read = (p) => JSON.parse(fs.readFileSync(p, "utf8"));
 let passed = 0;
 const test = async (name, fn) => { await fn(); passed++; console.log(`PASS: ${name}`); };
 const call = async (name, args) => tools[name].run(args);
-const protocol = { schema_version: 1, study_id: "reliability", episode_id: "capture", task_id: "capture", arm: "standard", hypothesis: "capture", primary_metric: "delivery and defects", evaluation_protocol: "blind-v1", assignment_method: "fixture", workflow: { red_first: false } };
+const protocol = { schema_version: 1, study_id: "reliability", episode_id: "capture", task_id: "capture", arm: "standard", hypothesis: "capture", primary_metric: "delivery and defects", evaluation_protocol: "blind-v1", assignment_method: "fixture", workflow: { light: false } };
 try {
   await test("capture failure preserves a successful assignment and repairs after restart", async () => {
     const manifest = path.join(root, "manifest.json"); write(manifest, protocol);

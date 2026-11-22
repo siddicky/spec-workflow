@@ -72,7 +72,7 @@ export function assertExperimentResume(state, experiment) {
 // Explicit evidence graph: JSON is followed only through known runner containers and fields.
 // Relative references belong to the artifact that contains them, never to the process cwd.
 const FILE_FIELDS = ["prompt_file", "output_file", "err_file", "checks_file", "setup_file", "manifest_file", "result_path", "artifact_path", "plan_path", "log", "stdout", "stderr", "evidence_file"];
-const CONTAINERS = ["task", "tasks", "results", "aux_tasks", "aux_results", "lanes", "history", "review_assignment", "attest", "red", "review", "waves", "merge", "merge_assigned", "checks", "verification", "merge_checks", "local_checks", "baseline", "verification_baseline", "base_checks", "setup", "artifacts", "snapshots", "cycle_diffs"];
+const CONTAINERS = ["task", "tasks", "results", "aux_tasks", "aux_results", "lanes", "history", "review_assignment", "attest", "review", "waves", "merge", "merge_assigned", "checks", "verification", "merge_checks", "local_checks", "baseline", "verification_baseline", "base_checks", "setup", "artifacts", "snapshots", "cycle_diffs"];
 function artifacts(root, value, baseDir) {
   const found = new Map(); let bytes = 0, nodes = 0;
   const visitFile = (p, owner, depth) => {

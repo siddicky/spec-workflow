@@ -21,7 +21,7 @@ A **lane** is one model CLI doing one job. Lanes run as background processes thr
 | discover | plan review, wave gate | Looks for defects without seeing other lanes' findings |
 | attack | plan review, wave gate | Argues against the approach |
 | executor | build | Writes the code and tests for one task, in its own worktree, with a full shell |
-| attester | build | Reads one lane's finished work and answers FIXED, PARTIAL or NOT-FIXED |
+| attester | build | Reads one lane's finished work and answers FIXED, PARTIAL or NOT-FIXED; on a rejection it may attach a failing test for each defect it can demonstrate |
 
 Lanes are deliberately from different vendors: an attester is never the same vendor as the executor it judges. Each lane can name a **backup** that takes over its job if it fails twice.
 
@@ -45,16 +45,37 @@ route ──▶ lanes run in parallel ──▶ attest ──▶ merge ──▶
 ```
 
 - **Route.** Plain rules pick the wave's tasks, with no model call: repair tasks first, then plan order. A task waits until every step it depends on has merged, two tasks that declare the same file never share a wave, and `max_lanes` caps the wave.
-- **Lanes.** Each task gets a git worktree on its own branch. The executor iterates: write, then the harness runs the task's checks. When all pass, an attester reviews the change.
+- **Lanes.** Each task gets a git worktree on its own branch. The executor iterates: write, then the harness runs the task's checks. When all pass, an attester reviews the change. A rejection feeds the next iteration (see [When a reviewer rejects a task](#when-a-reviewer-rejects-a-task)).
 - **Merge.** Done branches merge into the integration branch, and the merged result runs the Verification commands and each AC's merge check.
 - **Gate.** Review lanes look at the merged diff. A small or test-only wave gets the verify lane alone; a large one, one with conflicts, or one touching a protected file gets every gate lane. Must-fix findings become tasks for the next wave.
 - **Finish.** The run is `complete` only when every task is done, nothing changed after the last merge, every deferred check has run, and the last gate is open. Otherwise it ends at its wave cap, or is aborted.
 
 Each lane gets its own port block for dev servers (`$SPEC_RALPH_PORT`), reserved across every open run, and a private headless browser for QA.
 
+## When a reviewer rejects a task
+
+Two mechanisms act on a PARTIAL or NOT-FIXED verdict. Both are on by default and have a run setting that turns them off.
+
+**Reproduction handoff (`repro_handoff`).** The attester is read-only, so it cannot write a test into the worktree. Its prompt asks it to put one failing test in its output for each defect it can demonstrate: a `REPRO R-n:` line, a `FILE:` (a new test file), a `CMD:` (a command that runs only that file) and the whole file in a fenced block. The tracker stores them on the task, not the lane, so they outlive a lane that is returned. At the start of the task's next iteration, before the executor runs, the lane runner writes each file into the lane's worktree and runs its command. A reproduction is kept only if the command fails because a test failed; a pass, a timeout, a command that could not start, a runner that ran no test, a command that names a test file that does not exist, or a silent exit rejects it. A kept reproduction is then:
+
+- listed in the executor's prompt as a check it must make pass, and put back into a fresh lane that lacks the file;
+- a check of every iteration, so the iteration fails while it does not pass;
+- a merge check for its wave and every later wave, once it has passed on a lane that merges.
+
+The executor may fix a defect in the test itself (a wrong import or path), but an edit or a deletion is recorded and the next attester must answer it as a `FLAG J-n`, like a test-edit flag. Deleting the file fails the iteration. A reproduction that was not kept reaches the executor as prose.
+
+**Replan signal (`replan_after`, default 2).** The tracker counts the reviews in a row that found defects on a task (PARTIAL or NOT-FIXED since its last FIXED), across lanes, so a fresh lane does not reset the count (`review_streak`). From the first rejection on, the executor's and the attester's prompts list the earlier findings (the last 8, oldest first), and the attester answers each with a `PRIOR <lane>#<iter>` line (`FIXED`, `STILL-BROKEN` or `NOT-CHECKED`). `impl_status.tasks[].review` shows which earlier findings still stand, so a fresh defect in another place is told apart from a failed repair. At the threshold, `record_lane_attest` and `impl_status` return `replan`: the findings and an instruction to group them, name the rule they share, and pass it as `operator_note` on the next `assign_lane_iteration`. The tracker cannot tell whether two findings are the same behaviour, so the orchestrator does the grouping. `replan_after: 0` turns the signal and its prompt sections off. The report lists the tasks that reached the threshold under "Review streaks".
+
+## Waiting, pausing and unattended runs
+
+The tracker records when each action became ready and when a worker claimed it. It splits a run's wall clock into worker time (an executor, attester, wave merge or gate review running), time work sat ready with no worker running, and anything no event accounts for. Ready time is split by what it waited on: the orchestrator, an operator decision, or a pause. A worker whose output file was written before the orchestrator recorded it stops counting as worker time at that moment. `impl_status.ready_time`, `close_impl_run` and the report's "Time waiting" section show the totals and the longest waits. `node bin/ready-time.mjs <tracker.json | run directory> [--json] [--now <iso>]` prints the same summary for any tracker file, open or closed, and reads the older trackers that have no explicit log from their events.
+
+- **Pause.** `pause_impl_run {run_id, reason}` stops new work: `route_wave`, the `assign_*` tools, `retry_wave_verification` and `open_wave_gate` refuse until `unpause_impl_run {run_id}`. Recording what already ran keeps working. Paused time is counted as paused, not as idle time of the orchestrator.
+- **Unattended.** `create_impl_run unattended: true` (or `set_unattended {run_id, unattended, reason}` later) records the operator's authorization for a dispatcher to continue the run without a live session. `impl_status.next_actions` lists the same steps as `next` as `{tool, args, mechanical, why}`; `mechanical: true` means the call needs no judgement (a lane assignment or record, `route_wave` with candidates, a wave merge). A gate, a replan, a proposal, a remote hold, a pause and the close are never mechanical. The tracker only records the flag and never starts a process. `bin/dispatch.mjs` is the dispatcher (you start it, or `/spec-ralph` does when you said so after Go): on a run with `unattended` set it takes the `mechanical: true` steps itself and hands each decision (a gate, a replan, a failed lane or merge, the close as `complete`) to a headless Claude session that follows the "Unattended runs" rules of the spec-ralph skill, so the build can run to its end with no session open. It stops for a pause, a remote hold, the wave cap, a close other than `complete`, an error, `--max-decisions`, and two sessions in a row that leave the same decision pending (it pauses the run then). `--no-decider` stops at every decision instead. The sessions are paid and unwatched (see the [review-tracker README](../plugins/spec-workflow/review-tracker/README.md#dispatcher-unattended-runs) and its [known issues](../plugins/spec-workflow/review-tracker/KNOWN-ISSUES.md)).
+
 ## How checks are kept honest
 
-Passing checks prove only as much as the checks do. Four layers work on that:
+Passing checks prove only as much as the checks do. Three layers work on that:
 
 1. **Facts measured in plain code.** These cost nothing and a lane cannot argue with them.
    - Each lane's checks first run on the wave base. A check that already passes there is named to the executor and the attester, and a check marked [new] that passes on the original base is recorded as potential plan-defect residue. Existing-behavior regression checks may pass there. A `[new]` test check that passes there only because the test files it names do not exist yet (the runner skipped them) is marked vacuous: it fails until they exist, and it is recorded as a plan defect with the missing files.
@@ -62,9 +83,8 @@ Passing checks prove only as much as the checks do. Four layers work on that:
    - Editing a check's own script, or a file under `## Protected paths`, without the plan step naming it, fails the iteration.
    - Repo-wide Verification commands are baselined before wave 1. A failing command whose failure lines all match the baseline is pre-existing; only new failure lines become a fix task.
    - An AC's merge check runs only once every task that delivers it has landed.
-2. **Red-first tests (experimental).** Failing tests are written and reviewed before any implementation, then frozen. See [Red-first tests](red-first.md).
-3. **Test-edit flags.** With a TypeSafe key, each changed test hunk is judged for a weakened assertion or a disabled test. Without one, a deterministic heuristic reads the same hunks (assertions removed or loosened, skip markers added) and its flags say `heuristic:`; `create_impl_run` reports which applies. A flag never fails an iteration on its own; the attester must answer it, and a PROBLEM answer means not FIXED.
-4. **Model judges, given the facts.** Attester and gate prompts carry the harness facts and are built from skeletons the tracker hands out; the tracker refuses a prompt that drops the skeleton or leaves a placeholder.
+2. **Test-edit flags.** With a TypeSafe key, each changed test hunk is judged for a weakened assertion or a disabled test. Without one, a deterministic heuristic reads the same hunks (assertions removed or loosened, skip markers added) and its flags say `heuristic:`; `create_impl_run` reports which applies. A flag never fails an iteration on its own; the attester must answer it, and a PROBLEM answer means not FIXED.
+3. **Model judges, given the facts.** Attester and gate prompts carry the harness facts and are built from skeletons the tracker hands out; the tracker refuses a prompt that drops the skeleton or leaves a placeholder.
 
 ## The review-tracker server
 
@@ -73,10 +93,13 @@ The bundled MCP server keeps all state on disk and decides what is allowed next.
 - `bin/lane-iter.mjs`: one execute-then-check iteration in a lane's worktree.
 - `bin/wave-merge.mjs`: merges a wave's branches and runs the checks on the merged head.
 
+Two more programs read the tracker's state: `bin/ready-time.mjs` (read-only ready-time summary of a tracker file) and `bin/dispatch.mjs` (the unattended dispatcher, with `bin/decider.mjs` holding its decider command and prompt).
+
 The tracker only hands out the command lines; Claude Code launches them as background tasks and records the results. Because the lifecycle lives in code, its rules are tested without paid model calls (see [Development](development.md)).
 
 ## Safety
 
 - Executors cannot push: a `pre-push` hook that always fails is injected into their git config, and Claude executors are also denied push and PR commands. A change to remote refs creates an attributable, recoverable publication hold; missing verification is also held. Resolve it with evidence and continue the same build.
 - Executors otherwise have a full shell. "Stay inside the worktree" is an instruction, not an enforced boundary.
+- A reproduction's `CMD` is written by an attester model and run in the lane's worktree without an approval step. `repro_handoff: false` removes the feature.
 - Review, attest and gate lanes run read-only: codex with its own sandbox, Claude in plan mode with edit tools disabled, and grok and muse under an OS sandbox on macOS. On other platforms, grok and muse rely on their CLI's own switches, which were measured letting shell writes through.

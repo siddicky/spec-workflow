@@ -8,6 +8,8 @@ This plan follows the review of `stack_united/notes/specflow-data` and the local
 
 The earlier 4/17 completion figure indicates workflow friction, not a defensible failure rate: the attempts include deliberate stops, rebuilds and a toy run.
 
+Note: the red-first phase this plan mentions was removed in 0.11.0. The mentions below are kept as history.
+
 ## Implementation order
 
 | Order | Change | Priority | Dependency |

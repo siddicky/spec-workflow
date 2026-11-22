@@ -20,7 +20,7 @@ It loads as a development folder. It is not listed in a catalog: Orca's communit
 
 - **Pipeline**: one card per slug under `.claude/specs/` (the workspace's and, inside a workspace, the focused repo's). Each card shows the five stages, the current status, residue the next stage inherits (a gate overridden at approval, PARTIAL or NOT-FIXED fixes, open known issues), the next stage command and a **Go** button.
 - **Review run** (click a slug): cycle and cap, lanes with role, status and verdict, findings grouped by severity with dispositions, the last attestation stance and an `[EDGE]` tag, the gate the tracker recorded with its reasons and warnings.
-- **Build**: waves newest first, with lanes (task, status, red or green phase, iteration), merge check exit codes, the wave gate (OPEN or HELD) and the outcome.
+- **Build**: waves newest first, with lanes (task, status, iteration), merge check exit codes, the wave gate (OPEN or HELD) and the outcome.
 - **Known issues**: the `<slug>.known-issues.md` table with each entry's status.
 
 The status bar names the open build (`alert-card · wave 2/5 · gate HELD`) or review (`checkout-fix · cycle 2/3 · gate HELD`), or counts the specs waiting for a go-ahead. A desktop notification fires when a review gate or wave gate is recorded, when a build closes, and when a spec reaches a stage that waits for a go-ahead.

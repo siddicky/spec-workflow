@@ -15,7 +15,7 @@ let checks = 0;
 async function check(name, fn) { await fn(); checks++; console.log(`PASS: ${name}`); }
 const write = (p, v) => { fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, typeof v === "string" ? v : JSON.stringify(v)); };
 const manifestPath = path.join(root, "episode.json");
-const manifest = { schema_version: 1, study_id: "review-v1", episode_id: "episode-1", task_id: "task-1", arm: "standard", hypothesis: "An extra reviewer reduces escaped defects", primary_metric: "held-out failures per task", evaluation_protocol: "external-v1", assignment_method: "preassigned matched pairs", workflow: { light: false, red_first: false } };
+const manifest = { schema_version: 1, study_id: "review-v1", episode_id: "episode-1", task_id: "task-1", arm: "standard", hypothesis: "An extra reviewer reduces escaped defects", primary_metric: "held-out failures per task", evaluation_protocol: "external-v1", assignment_method: "preassigned matched pairs", workflow: { light: false } };
 const git = (repo, ...args) => execFileSync("git", ["-C", repo, ...args], { encoding: "utf8" }).trim();
 try {
   write(manifestPath, manifest);
@@ -105,7 +105,7 @@ try {
   const head = git(repo, "rev-parse", "HEAD");
   write(path.join(iteration.out_dir, "executor.err"), 'claude-companion: task model=executor-fixture\nSPEC_FLOW_TELEMETRY {"provider":"claude","usage":{"input_tokens":123,"output_tokens":5},"reported_cost_usd":0.01}\n');
   write(path.join(iteration.out_dir, "executor.out"), "finished");
-  write(path.join(iteration.out_dir, "result.json"), { iter: 1, phase: "green", executor_exit: 0, executor_started_at: "2026-11-16T01:00:00Z", executor_finished_at: "2026-11-16T01:00:03Z", base_sha: head, head_sha: head, committed: true, checks: [], all_passed: true, changed_files: [{ status: "A", path: "result.txt" }] });
+  write(path.join(iteration.out_dir, "result.json"), { iter: 1, executor_exit: 0, executor_started_at: "2026-11-16T01:00:00Z", executor_finished_at: "2026-11-16T01:00:03Z", base_sha: head, head_sha: head, committed: true, checks: [], all_passed: true, changed_files: [{ status: "A", path: "result.txt" }] });
   await tools.record_lane_iteration.run({ run_id: build.run_id, lane_id: iteration.lane_id });
   await check("executor results, logs and measured process timing are archived", () => {
     const c = exportExperiment(experiment.root).calls.find((c) => c.role === "executor");

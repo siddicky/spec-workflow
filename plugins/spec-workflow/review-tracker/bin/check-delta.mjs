@@ -91,18 +91,16 @@ export function applyDelta(check, row) {
   return { ...base, delta_ok: new_sigs.length === 0, new_sigs };
 }
 
-// ---- red validity: did the check fail on a failing test, or because it could not run?
-// In a task's red phase the tests exist and the implementation does not, so every check must fail. A failure is
-// evidence only when the check ran the tests and a test failed (an assertion, or a compile/import error of the
-// module under test, which does not exist yet). A check that could not run "fails" too, and proves nothing: in one
-// build "the check fails on base" only ever meant "the test file does not exist yet". The non-run cases are listed
-// here, by what the runner printed; exit codes and timeouts are judged in redValidity().
+// ---- non-run: did the check run a test, or could it not run?
+// A check that "fails" because it could not run proves nothing, and one that exits 0 without having run a test
+// passes nothing: in one build "the check fails on base" only ever meant "the test file does not exist yet". The
+// non-run cases are listed here, by what the runner printed; exit codes and timeouts are judged by the caller.
 //   no test files   the runner found no file to run (wrong path, wrong glob, the file was never written)
 //   zero tests      the runner ran and collected or executed no test
 //   missing script  the package script, make target or task the check calls does not exist
 //   runner missing  the runner, the interpreter's module or the script file itself was not found
 // An import or collection ERROR is not in the list on purpose (pytest "collected 0 items / 1 error", rspec
-// "0 examples, 0 failures, 1 error occurred outside of examples"): that is the missing module, a valid red.
+// "0 examples, 0 failures, 1 error occurred outside of examples"): that is a missing module, a failing run.
 // A third element is a pattern that cancels the case: runners that walk several packages print "no test files"
 // for one package next to the real results of another (go test ./..., dotnet test), and that is a run.
 const GO_RAN = /^(?:ok|FAIL|--- (?:FAIL|PASS))\b/m;
@@ -167,32 +165,8 @@ export function nonRunReason(logText) {
   return null;
 }
 
-// The red verdict for one finished check row ({exit, timed_out, log}): red_valid is true only for a non-zero exit
-// that is not a timeout, not "could not execute" (126), not "not found" (127), not a kill by signal, and whose log
-// shows none of the non-run cases. red_reason says which, in words a prompt can carry.
-export function redValidity(row, logText) {
-  const no = (red_reason) => ({ red_valid: false, red_reason });
-  if (row.timed_out) return no("timed out: a check that did not finish is not a failing test");
-  if (row.exit === 0) return no("passes (exit 0): nothing fails without the implementation");
-  if (row.exit === 126) return no("could not run: exit 126 (the check's program is not executable)");
-  if (row.exit === 127) return no("could not run: exit 127 (the check's program or script was not found)");
-  if (typeof row.exit !== "number" || row.exit > 128) return no(`could not run to the end: exit ${row.exit} (killed by a signal)`);
-  let text = logText;
-  if (text === undefined) {
-    try {
-      text = fs.readFileSync(row.log, "utf8");
-    } catch {
-      text = "";
-    }
-  }
-  const nr = nonRunReason(text);
-  if (nr) return no(`could not run: ${nr}`);
-  return { red_valid: true, red_reason: `fails on a test failure (exit ${row.exit})` };
-}
-
-// The other side of the same question, for a green iteration after a red phase: a check that exits 0 without
-// having run a test (jest --passWithNoTests, a runner configured to skip the red tests) passes nothing. Returns
-// the non-run reason for such a row, else null.
+// A check that exits 0 without having run a test (jest --passWithNoTests, a runner configured to skip the tests)
+// passes nothing. Returns the non-run reason for such a row, else null.
 export function passedWithoutRunning(row, logText) {
   if (row.exit !== 0 || row.timed_out) return null;
   let text = logText;

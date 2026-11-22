@@ -8,9 +8,8 @@
 //
 // Removed (owner decision from run data): the questions about new tests (mirror / restating
 // tests), about a protected-path edit (path intent: a tamper exemption is the literal step-text
-// match only) and about an AC's check (check strength at create_impl_run). Tests are now written
-// first and reviewed by the attester before any implementation exists (impl.mjs, red phase). The
-// calibration fixture still holds items of those kinds; jev-calibrate.mjs skips them.
+// match only) and about an AC's check (check strength at create_impl_run). The calibration fixture
+// still holds items of those kinds; jev-calibrate.mjs skips them.
 //
 // Same rules as jev.mjs: raw probabilities are stored, policy (thresholds) lives in code so a
 // policy change never re-runs inference, an API error is thrown (never read as a "no"), and the

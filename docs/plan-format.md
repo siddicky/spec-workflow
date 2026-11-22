@@ -53,9 +53,6 @@ Written by `/spec-ralplan`. The build reads the sections below; others (Context,
 - P-1.1 each record is one line of valid JSON
 - P-2.1 an unknown field exits 2 and names the field on stderr
 
-## Test runner
-- `npx vitest run {files}`
-
 ## Verification
 - `npm test`
 
@@ -75,6 +72,23 @@ Numbered top-level items. Each step becomes one build task.
 
 A plan with no `Depends on` line at all, or a step that declares no file, is allowed with a warning: routing falls back to plan order and cannot keep overlapping steps apart.
 
+### Splitting a large step
+
+A step becomes one task, and a task has one acceptance decision. The attester judges the whole diff, so when one behaviour is wrong the whole task is rejected, and no coherent part can finish while another still needs repair. Split a step by behaviour that can be verified independently:
+
+- **Separate acceptance decisions.** Give each behaviour its own step, its own AC check and its own pins. For a messaging inbox that could be client compatibility (the generated client matches its lock file and existing callers still type-check), the request lifecycle (sign-out and disabling make late responses harmless) and thread arrival and scroll behaviour. Each can be accepted, or sent back, without the others. Prefer one delivering step per AC: that check runs in the task's lane after every iteration, while an AC that several steps deliver is only a merge check, and runs once all of them have landed.
+- **A single writer for shared state code.** One step lists the shared store or reducer in `Files:`, and the steps that use it `Depends on` that step.
+- **One integrated scenario before accepting the feature.** The last step depends on the others and delivers an AC whose check runs one scenario across them (an end-to-end or browser test), so the feature is accepted on the combination as well as on the parts.
+
+```markdown
+1. **Client.** Regenerate the API client.        Depends on: none
+2. **Inbox lifecycle.** Cancel work on sign-out.  Depends on: step 1
+3. **Thread arrival and scroll.** Keep position.  Depends on: step 1
+4. **Integrated scenario.** One browser run.      Depends on: step 2, step 3
+```
+
+**The lint.** `create_impl_run` and the plan preview warn `T-n carries N pins across AC-x ...` for a step that carries more than 8 pins, or 5 or more pins while its `Files:` span 3 or more areas. A step carries the pins of every AC it delivers. An area is the first path segment (`src`, `tests`, `docs`); under `apps`, `packages`, `services`, `libs`, `modules`, `projects`, `crates` and `plugins` it is the first two (`apps/web` and `apps/api` are two areas), and a file at the repo root belongs to no area. It is a warning: a plan that keeps the step still builds.
+
 ### AC trace table
 
 Three columns: `| AC | Delivering step | Verified by |`. The check is the first backticked command in the last column whose program resolves on your login `PATH`.
@@ -88,16 +102,16 @@ A `[new]` test check that names test files must name files its step creates, and
 
 ### Pins
 
-The behaviours each AC's tests must pin, one per line:
+The behaviours the tests must cover, one per line:
 
 - `- P-<ac>.<n> <behaviour>`: for example `P-3.1`, `P-3.2` for AC-3. An indented line continues the pin above it.
 - `- AC-<n>: no test: <refactor | absence | docs> — <reason>`: an AC no test can pin.
 
-Pins of an AC that exactly one step delivers belong to that step's task. With red-first on, that task writes one failing test per pin before any implementation (see [Red-first tests](red-first.md)). Pins of an AC several steps deliver go to the wave gate as required coverage instead.
+A pin is a behaviour the wave gate checks the tests cover, not a test written first. The plan is parsed and linted for pins, the preview shows them, and the gate's verify lane gets the pins of every AC that has any as required coverage. A step that carries many pins draws the split warning described under [Splitting a large step](#splitting-a-large-step).
 
-### Test runner (optional)
+### Test runner (ignored)
 
-One backticked command containing `{files}` that runs given test files, for example `` `npx vitest run {files}` ``. With red-first on, gate-finding tasks use it too: the finding id becomes the pin, and the runner over the new test files becomes the task's regression check. In a multi-repo plan, give one line per repo, tagged `[alias]`.
+Older plans may carry a `## Test runner` section. It is still accepted, but the tracker ignores it and adds a plan warning. Leave it out of new plans.
 
 ### Test paths (optional)
 
@@ -127,4 +141,4 @@ The aliases of the repos this plan changes. Its presence makes the plan a multi-
 node plugins/spec-workflow/skills/spec-flow/scripts/preview_plan.mjs .claude/specs/<slug>.plan.md
 ```
 
-It prints what the build will see, without starting one: tasks with their dependencies and pins, the wave-1 tasks, merge pins, unpinned ACs, the test runner, and every warning. `/spec-flow` shows the same preview in its brief before a build.
+It prints what the build will see, without starting one: tasks with their dependencies and pins, the wave-1 tasks, the pins the wave gate will check, unpinned ACs, and every warning. `/spec-flow` shows the same preview in its brief before a build.

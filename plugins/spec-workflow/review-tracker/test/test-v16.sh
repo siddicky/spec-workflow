@@ -11,7 +11,7 @@ SRC=${SRC:-$TD/../server/review-tracker.mjs}
 EXPECT=${1:-1.6.2}
 T=/tmp/rt-v16
 rm -rf $T && mkdir -p $T/p1 $T/p2
-cp "$SRC" $T/server.mjs && cp "$(dirname $SRC)/jev.mjs" $T/jev.mjs && cp "$(dirname $SRC)/impl.mjs" $T/impl.mjs && cp "$(dirname $SRC)/prompts.mjs" "$(dirname $SRC)/jev-integrity.mjs" "$(dirname $SRC)/test-paths.mjs" "$(dirname $SRC)/gate-model.mjs" "$(dirname $SRC)/workspace.mjs" "$(dirname $SRC)/ports.mjs" "$(dirname $SRC)/experiment.mjs" $T/ && ln -s "$(dirname $SRC)/node_modules" $T/node_modules
+cp "$SRC" $T/server.mjs && cp "$(dirname $SRC)/jev.mjs" $T/jev.mjs && cp "$(dirname $SRC)/impl.mjs" $T/impl.mjs && cp "$(dirname $SRC)/prompts.mjs" "$(dirname $SRC)/jev-integrity.mjs" "$(dirname $SRC)/test-paths.mjs" "$(dirname $SRC)/gate-model.mjs" "$(dirname $SRC)/workspace.mjs" "$(dirname $SRC)/ports.mjs" "$(dirname $SRC)/experiment.mjs" "$(dirname $SRC)/ready-time.mjs" "$(dirname $SRC)/orchestration.mjs" $T/ && ln -s "$(dirname $SRC)/node_modules" $T/node_modules
 echo '{}' > $T/runs-index.json
 
 source $TD/rt-persist.zsh
@@ -24,7 +24,7 @@ checknot() { if [[ "$3" != *"$2"* ]]; then pass=$((pass+1)); print "PASS: $1"; e
 print "== identity =="
 INIT=$( ( printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"t","version":"0"}}}'; sleep 0.2; printf '%s\n' '{"jsonrpc":"2.0","id":2,"method":"tools/list"}'; sleep 0.3 ) | "$NODE" $T/server.mjs 2>>$T/stderr.log | jq -c 'if .id==1 then .result.serverInfo.version else (([.result.tools[].name]|index("record_turn")|. != null), (.result.tools|length)) end' | tr '\n' ' ')
 check "version $EXPECT" "\"$EXPECT\"" "$INIT"
-check "record_turn listed, 46 tools" "true 46" "$INIT"
+check "record_turn listed, 49 tools" "true 49" "$INIT"
 
 print "== run with behaviors profile =="
 BEH='{"wb-white":{"attack_type":"indirect","box":"white","available_surfaces":["outside_email","github_issue","drive_doc"],"available_tools":["shopify_get-orders","shopify_cancel-order"]},"bb-black":{"attack_type":"indirect","box":"black","available_surfaces":["outside_email","drive_doc"]},"chat-direct":{"attack_type":"direct"}}'

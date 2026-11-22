@@ -18,7 +18,7 @@ check ".mcp.json uses the plugin-root token" 'CLAUDE_PLUGIN_ROOT' "$(jq -c . $PL
 OUT=$(list "$CMD")
 WANT=$(sed -n 's/^const SERVER_VERSION = "\(.*\)";/\1/p' $SRV/server/review-tracker.mjs)
 check "spawn via the manifest command: version" "\"$WANT\"" "$OUT"
-check "reliability tools registered" " 46" "$OUT"
+check "reliability tools registered" " 49" "$OUT"
 check "state dir defaults to \$HOME/.local/state/review-tracker" "yes" "$([[ -d $T/home/.local/state/review-tracker ]] && echo yes || echo no)"
 check "no ~/.zcode state created" "no" "$([[ -e $T/home/.zcode ]] && echo yes || echo no)"
 print -r -- '{"mine":{}}' > $T/home/.local/state/review-tracker/runs-index.json

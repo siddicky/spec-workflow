@@ -240,6 +240,27 @@ try {
     await call("close_impl_run", { run_id: run.run_id, outcome: "aborted" });
   });
 
+  await test("jev:false: an #[ignore] added to a Rust test file is flagged as a disabled test, reaches the attester as J-1 and blocks a FIXED verdict", async () => {
+    const RS_BASE = "// covers the selected model\n#[test]\nfn selected_model() {\n    assert_eq!(selected(), \"model-a\");\n}\n";
+    const RS_OFF = "// covers the selected model\n#[ignore] // [disabled]\n#[test]\nfn selected_model() {\n    return;\n    assert_eq!(selected(), \"model-a\");\n}\n";
+    const x = await oneLane("fallback-ignore", {
+      files: { "tests/profile.rs": RS_BASE },
+      steps: "1. **Add a.** Files: `src/a.rs`.\n   Depends on: none",
+      ac: "| AC-1 | 1 | [static_assertion] [new] `test -f README.md` |",
+    });
+    const off = sideCommit(x.repo, "ignore-fallback", { "tests/profile.rs": RS_OFF });
+    result(x.lane, { base_sha: x.head, head_sha: off, diff_base: x.head, changed_files: [{ status: "M", path: "tests/profile.rs" }], test_files_changed: { modified: ["tests/profile.rs"], deleted: [], added: [] } });
+    const out = await call("record_lane_iteration", { run_id: x.run.run_id, lane_id: x.lane.lane_id, jev: false, jev_skip_reason: "offline classifier" });
+    assert.equal(out.test_edit_pass, "heuristic");
+    assert.equal(out.lane_status, "attesting", "a flag is an annotation, never a failed iteration");
+    assert.deepEqual(out.integrity_flags.test_disabled.map((f) => [f.file, f.source]), [["tests/profile.rs", "heuristic"]]);
+    const at = await call("assign_lane_attest", { run_id: x.run.run_id, lane_id: x.lane.lane_id });
+    assert.match(fs.readFileSync(at.prompt_file, "utf8"), /- J-1: test likely skipped or disabled in `tests\/profile\.rs` \(heuristic: /);
+    write(at.output_file, "FLAG J-1: PROBLEM — the test is skipped and returns early\nATTEST T-1: FIXED — command passed\n");
+    assert.equal((await call("record_lane_attest", { run_id: x.run.run_id, lane_id: x.lane.lane_id })).stance, "PARTIAL", "a disabled test finding blocks a FIXED verdict");
+    await call("close_impl_run", { run_id: x.run.run_id, outcome: "aborted" });
+  });
+
   await test("jev:false with nothing to review records the skip and no flags, as before", async () => {
     const { run, lane, head } = await oneLane("fallback-none", { ac: "| AC-1 | 1 | [static_assertion] [new] `test -f README.md` |" });
     result(lane, { base_sha: head, head_sha: head });

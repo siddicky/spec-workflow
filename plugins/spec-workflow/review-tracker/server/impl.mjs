@@ -9,9 +9,8 @@
 //   create_impl_run -> [route_wave -> assign_lane_iteration / record_lane_iteration /
 //   assign_lane_attest / record_lane_attest (per lane) -> assign_wave_merge / record_wave_merge ->
 //   open_wave_gate / record_wave_gate] x waves -> close_impl_run
-// A task with pins (plan section "## Pins") runs red-first inside the same four lane tools: red iteration(s)
-// (tests only, judged by code) -> red review (assign/record_lane_attest) -> green iterations with the red tests
-// frozen -> the task's attestation. See "Red phase" above lanePrompt.
+// The plan's "## Pins" are parsed, linted and shown to the wave gate as required coverage; no lane writes a pin's
+// tests first (the red-first phase was removed in 1.15.0; a tracker that holds red data is read, never run).
 // The tracker never launches a process: assign_* returns a ready-to-run command (lane-iter.mjs,
 // wave-merge.mjs, a companion) for the skill to run as a background task.
 
@@ -30,6 +29,8 @@ import * as GM from "./gate-model.mjs";
 import * as WS from "./workspace.mjs";
 import * as EXP from "./experiment.mjs";
 import { reservePort, legacyPort } from "./ports.mjs";
+import * as OR from "./orchestration.mjs";
+import * as RT from "./ready-time.mjs";
 // The baseline matcher lives with wave-merge; a copy of the server without bin/ (the test harness) keeps the stored
 // signatures instead.
 let failureSignatures = null, failureEvidence = null, signatureDelta = null, environmentReceipt = null;
@@ -63,7 +64,7 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 // <server>/ holds bin/ (runners) and hooks/ (push guard); override for isolated test copies.
 const SERVER_ROOT = process.env.SPEC_RALPH_SERVER_ROOT ? path.resolve(process.env.SPEC_RALPH_SERVER_ROOT) : path.join(HERE, "..");
 
-const DEFAULTS = { wave_cap: 8, lane_iter_cap: 5, red_iter_cap: 2, max_lanes: 3, executor: "claude", attester: "codex" };
+const DEFAULTS = { wave_cap: 8, lane_iter_cap: 5, max_lanes: 3, executor: "claude", attester: "codex" };
 const EXECUTORS = ["claude", "codex"]; // companions that support --full-access
 const ATTESTERS = ["claude", "codex", "grok", "muse"];
 const OUTCOMES = ["complete", "wave_cap", "aborted"];
@@ -186,11 +187,8 @@ const ATTEST_RE = /^ATTEST\s+(T-\d+):\s*(FIXED|PARTIAL|NOT-FIXED)\b\s*(?:[—–
 // The attester's answer to one test-integrity flag; a list marker or backticks in front are tolerated.
 // The prompt shows the format in backticks, so a line wrapped in them (`FLAG J-1: OK`) counts too.
 const FLAG_RE = /^[-*>`\s]*FLAG\s+(J-\d+)`?:\s*(OK|PROBLEM)\b`?\s*(?:[—–:-]+\s*(.*?))?`?\s*$/i;
-// The red reviewer's answer per pin and its verdict line, with the same tolerance for list markers and backticks.
-const RED_RE = /^[-*>`\s]*RED\s+`?([A-Za-z]+-\d[\w.]*?)`?\s*:\s*`?(OK|WEAK)\b`?\s*(?:[—–:-]+\s*(.*?))?`?\s*$/i;
-const RED_VERDICT_RE = /^[-*>`\s]*RED-VERDICT`?\s*:\s*`?(OK|WEAK)\b/i;
-// The attester's ruling on a disputed red test.
-const DISPUTE_RE = /^[-*>`\s]*DISPUTE\s+`?([A-Za-z]+-\d[\w.]*?)`?\s*:\s*`?(UPHELD|REJECTED|NEEDS-CORRECTION)\b`?\s*(?:[—–:-]+\s*(.*?))?`?\s*$/i;
+// A run created with red_first (removed in 1.15.0) keeps the flag; the lane tools refuse it while it is open.
+const REDFIRST_REMOVED = "red-first was removed in 1.15.0";
 
 const sha256 = (s) => crypto.createHash("sha256").update(s).digest("hex");
 const uniqArr = (a) => [...new Set(a)];
@@ -461,7 +459,7 @@ function parseBullets(lines) {
   return out;
 }
 
-// ---------- pins (the behaviours a task's red-first tests must pin) ----------
+// ---------- pins (the behaviours the plan says a test must pin; the wave gate checks them) ----------
 // "## Pins" lists, per AC, the observable behaviours a test must pin, one per bullet, with ids P-<ac number>.<n>:
 //   - P-3.1 dead-letters a row after exactly 10 failed publishes
 // or says why the AC gets no test:
@@ -634,9 +632,8 @@ export function parsePlan(text, pathEnv, repo, ws = null) {
     return tag ? `${tag}:${bare}` : bare;
   };
   for (const line of sectionByPrefix(secs, (k) => k.startsWith("test paths")) ?? []) for (const g of spansOf(line)) testPaths.push(tagGlob(line, g));
-  // Pins: each goes to its AC (acs[].pins); an AC one step delivers hands them to that step's task, which then
-  // starts with a red phase (tests first, reviewed before any code). The pins of an AC several steps deliver go to
-  // no task: no single lane can make them fail-then-pass, so the wave gate is shown them as required coverage.
+  // Pins: each goes to its AC (acs[].pins). No lane writes a pin's tests first: the wave gate is shown every AC's pins
+  // as required coverage and its verify lane looks for a test on the merged head for each.
   // A plan without the section builds as it always did.
   const pinLines = sectionByPrefix(secs, (k) => /^pins\b/.test(k));
   const parsedPins = parsePins(pinLines ?? []);
@@ -657,47 +654,18 @@ export function parsePlan(text, pathEnv, repo, ws = null) {
     else if (a.pins?.length) warnings.push(`pins: ${a.ac} has pins and a "no test:" line; the pins count`);
     else a.no_test = { kind: n.kind, reason: n.reason };
   }
-  if (!pins.length) warnings.push(`no pins: tasks run without a red phase (${pinLines === null ? 'the plan has no "## Pins" section' : 'the "## Pins" section lists no pin'})`);
-  else
+  if (pins.length)
     for (const a of acs) {
       if (!a.check) continue;
       const tests = runsTests(a.check.cmd, testPaths);
       if (tests && !a.pins?.length && !a.no_test) warnings.push(`${a.ac}: its check \`${a.check.cmd}\` runs tests, but the AC has no pin and no "no test:" line under "## Pins"`);
       if (!tests && a.pins?.length) warnings.push(`${a.ac}: it has pins, but its check \`${a.check.cmd}\` runs no test, so the tests written for the pins are not what the check runs`);
     }
-  // Test runner: how to run a given set of test files, e.g. `npx vitest run {files}`. With it, a gate-finding task
-  // gets a red phase too: its finding ids are the pins, and the runner over its red test files is its check.
-  let testRunner = null;
-  const runnerLines = sectionByPrefix(secs, (k) => k.startsWith("test runner"));
-  if (runnerLines) {
-    const spans = runnerLines.flatMap(spansOf).filter((sp) => sp.includes("{files}"));
-    if (!spans.length) warnings.push('"## Test runner" has no backticked command containing {files} (e.g. `npx vitest run {files}`); ignored, gate-finding tasks run without a red phase');
-    else if (aliases) {
-      // a multi-repo plan: one runner per repo, each on a line tagged [alias] (a plan with one repo needs no tag).
-      // Stored as {alias: "SR_REPO=<alias> <command>"}, so the check a red phase makes of it runs in its repo at the merge.
-      const byRepo = {};
-      for (const line of runnerLines) {
-        const sp = spansOf(line).find((x) => x.includes("{files}"));
-        if (!sp) continue;
-        const tag = repoTagOf(line, declared.aliases) ?? (declared.aliases.length === 1 ? declared.aliases[0] : null);
-        if (!tag) warnings.push(`"## Test runner": \`${sp}\` names no repo; tag the line [alias] (${declared.aliases.join(", ")}); ignored`);
-        else if (!aliases.includes(tag)) continue;
-        else if (byRepo[tag]) warnings.push(`"## Test runner": several commands for ${tag}; using \`${byRepo[tag].replace(SR_REPO_RE, "")}\``);
-        else if (!resolves(sp, pathEnv, pathOf(tag))) warnings.push(`"## Test runner": the program of \`${sp}\` does not resolve on the login PATH in ${tag}; ignored, gate-finding tasks of ${tag} run without a red phase`);
-        else byRepo[tag] = withRepo(tag, sp);
-      }
-      if (Object.keys(byRepo).length) testRunner = byRepo;
-    } else if (!resolves(spans[0], pathEnv, repo)) warnings.push(`"## Test runner": the program of \`${spans[0]}\` does not resolve on the login PATH; ignored, gate-finding tasks run without a red phase`);
-    else {
-      testRunner = spans[0];
-      if (spans.length > 1) warnings.push(`"## Test runner": several commands contain {files}; using \`${testRunner}\``);
-    }
-  }
-  // a multi-repo plan: an AC with pins whose check does not run in the one repo that delivers it has no lane that
-  // could make its tests fail then pass, so its pins get no red phase (they are shown to the wave gate instead)
-  if (aliases)
-    for (const a of acs.filter((x) => x.pins?.length && !x.local))
-      warnings.push(`${a.ac}: its pins (${a.pins.map((p) => p.id).join(", ")}) get no red phase: ${a.steps.length > 1 ? `steps ${a.steps.join(", ")} deliver it` : `its check runs in ${a.repo ?? "another repo"}, not in the repo of step ${a.steps[0]}`}. A red phase belongs to one repo; behaviour across repos is proven by the AC's check at the merge`);
+  // "## Test runner" served only the removed red phase: the section is accepted, never read, and said to be ignored.
+  if (sectionByPrefix(secs, (k) => k.startsWith("test runner")))
+    warnings.push('"## Test runner" is ignored: it served only the red-first phase, which was removed in 1.15.0 (delete the section)');
+  // A step that carries too many pins is one acceptance decision for too many behaviours (orchestration.mjs)
+  warnings.push(...OR.splitWarnings(steps, acs));
   // A [new] check that names a test file which is absent at base and that no step creates: the runner may skip the
   // file silently (vitest and `encore test` run the files that exist and exit 0), so the check would pass without the
   // change. lane-iter fails such a check at run time (vacuous / missing_tests); this tells the author up front.
@@ -727,7 +695,6 @@ export function parsePlan(text, pathEnv, repo, ws = null) {
   const tasks = steps.map((s) => {
     const mine = acs.filter((a) => a.steps.includes(s.n));
     const local = mine.filter((a) => a.local && a.steps[0] === s.n && a.check);
-    const taskPins = local.flatMap((a) => (a.pins ?? []).map((p) => ({ id: p.id, ac: a.ac, text: p.text })));
     return {
       id: `T-${s.n}`,
       title: s.title,
@@ -738,8 +705,6 @@ export function parsePlan(text, pathEnv, repo, ws = null) {
       local_checks: local.map((a) => ({ ac: a.ac, ...a.check })),
       attest_only: local.length === 0,
       ...(aliases ? { repo: s.repo ?? null } : {}),
-      // absent on a task without pins, so a plan without "## Pins" yields the tasks it always did
-      ...(taskPins.length ? { pins: taskPins } : {}),
       status: "pending",
       source: "plan",
       history: [],
@@ -759,7 +724,7 @@ export function parsePlan(text, pathEnv, repo, ws = null) {
   // characterization data). Backticked globs under "## Protected paths".
   const protectedPaths = [];
   for (const line of sectionByPrefix(secs, (k) => k.startsWith("protected")) ?? []) for (const g of spansOf(line)) protectedPaths.push(tagGlob(line, g));
-  return { tasks, acs, mergeChecks, verification, skippedVerification, problems, warnings, protectedPaths, testPaths, pins, testRunner, maxStep: Math.max(0, ...stepNums), repos: aliases };
+  return { tasks, acs, mergeChecks, verification, skippedVerification, problems, warnings, protectedPaths, testPaths, pins, maxStep: Math.max(0, ...stepNums), repos: aliases };
 }
 
 // ---------- protected paths and tamper rules ----------
@@ -774,37 +739,10 @@ export const stepNames = (stepText, file) => {
 };
 
 // Edits that fail the iteration: a check's own program script modified or deleted, or a file under a
-// protected path changed, unless the step names it (the literal stepNames match: no model judges intent); and, in a
-// green iteration after a red phase (`red` = {sha}), a contributed red line removed or rewritten since the
-// red commit, and a check that exits 0 without having run a test. The red tests were reviewed before any
-// implementation and are frozen: no step text exempts them.
-// Dispute corrections are checked separately against exact Git hunks by the tracker.
-export function tamperFailures(result, task, protectedPaths, red = null) {
+// protected path changed, unless the step names it (the literal stepNames match: no model judges intent).
+export function tamperFailures(result, task, protectedPaths) {
   const out = [];
   const seen = new Set();
-  if (red?.sha) {
-    if (!Array.isArray(result.red_tests_changed))
-      out.push({ ac: null, cmd: "red tests", exit: "red-not-measured", path: null, reason: "the runner did not report whether the red tests changed (result.json has no red_tests_changed), so they cannot be shown to be intact" });
-    else
-      for (const c of result.red_tests_changed) {
-        if (!c || typeof c.path !== "string" || seen.has(c.path)) continue;
-        seen.add(c.path);
-        out.push({
-          ac: null,
-          cmd: `red test ${c.path}`,
-          exit: "red-test-changed",
-          path: c.path,
-          restore_sha: red.sha,
-          reason: `red test ${c.path} was ${c.status === "D" ? "deleted" : `changed (${c.removed_count ?? "some"} line(s) of the frozen test removed or rewritten)`}`,
-        });
-      }
-    // freezing the test files is worth nothing if the runner can be told to skip them: a check that was red and
-    // now exits 0 without having run a test (lane-iter's non_run: no test files found, zero tests collected, ...)
-    // has not passed
-    for (const c of result.checks ?? [])
-      if (c && c.exit === 0 && typeof c.non_run === "string" && c.non_run)
-        out.push({ ac: c.ac ?? null, cmd: c.cmd, exit: "passed-without-running", path: null, reason: `${c.ac ?? "check"} \`${c.cmd}\` exits 0 without running a test (${c.non_run})` });
-  }
   for (const m of result.check_inputs_modified ?? []) {
     if (!m.is_program || seen.has(m.path) || stepNames(task.step_text, m.path)) continue;
     seen.add(m.path);
@@ -820,7 +758,189 @@ export function tamperFailures(result, task, protectedPaths, red = null) {
   return out;
 }
 
-// ---------- AC texts (for the red prompt and the red review) ----------
+// ---------- reproductions: the finding-to-test handoff (pure parts) ----------
+//
+// An attester that returns PARTIAL or NOT-FIXED may attach, per defect it can demonstrate, a failing test in its output (it is
+// read-only and cannot write into the worktree):
+//   REPRO R-1: <one line: the behaviour that is wrong>
+//   FILE: <new test file path, relative to the repo root>
+//   CMD: <full command that runs only this file, from the repo root>
+//   ```<lang>
+//   <the complete test file>
+//   ```
+// record_lane_attest parses and validates the blocks and stores them on the TASK (task.repros), so they outlive a lane that is
+// returned; bin/lane-iter.mjs verifies each one on the reviewed commit before the next executor runs and keeps it as a check of
+// the task; assign_wave_merge turns one that passed on a lane that merges into a merge check. The switch is the run's
+// repro_handoff (default true).
+export const REPRO_MAX = 5; // stored per attestation
+export const REPRO_MAX_BYTES = 100 * 1024; // per test file
+// list marker, bold and backtick in front of a key; bold and backtick after it, then the colon
+const R_LEAD = String.raw`^[\s>*+-]*(?:\d+[.)]\s+)?(?:\*\*|__)?\x60?`;
+const R_COLON = String.raw`\x60?(?:\*\*|__)?\s*:(?:\*\*|__)?\s*`;
+const REPRO_HEAD_RE = new RegExp(`${R_LEAD}REPRO\\s+R-?(\\d+)${R_COLON}(.*)$`, "i");
+const REPRO_NONE_RE = new RegExp(`${R_LEAD}REPRO${R_COLON}none\\b[\\s*_\\x60]*(?:[—–:-]+\\s*(.*?))?[\\s*_\\x60]*$`, "i");
+const REPRO_FILE_RE = new RegExp(`${R_LEAD}FILE${R_COLON}(.*)$`, "i");
+const REPRO_CMD_RE = new RegExp(`${R_LEAD}CMD${R_COLON}(.*)$`, "i");
+const REPRO_FENCE_RE = /^(\s*)(?:[-*+>]\s+)*(`{3,}|~{3,})[^`]*$/;
+const REPRO_STOP_RE = /^[-*>`\s]*(?:ATTEST\s+T-\d+\s*:|FLAG\s+J-\d+)/i;
+const reproValue = (v) => {
+  let t = String(v ?? "").trim().replace(/(?:\*\*|__)$/, "").trim();
+  const ticks = (t.match(/`/g) ?? []).length;
+  if (ticks === 2 && t.startsWith("`") && t.endsWith("`")) t = t.slice(1, -1);
+  else if (ticks === 1 && t.endsWith("`")) t = t.slice(0, -1);
+  else if (ticks === 1 && t.startsWith("`")) t = t.slice(1);
+  return t.trim();
+};
+
+// Every REPRO block of an attester's output, tolerantly (list markers, backticks or bold around the keys, CRLF, a language tag
+// or a longer fence on the code block), plus a `REPRO: none — reason` note. A block that cannot be used carries `problem`; the
+// caller stores a note for it and never refuses the verdict. Pure.
+export function parseRepros(text) {
+  const lines = String(text ?? "").split(/\r\n|\r|\n/);
+  const blocks = [];
+  const notes = [];
+  for (let i = 0; i < lines.length; i++) {
+    const none = REPRO_NONE_RE.exec(lines[i]);
+    if (none) {
+      notes.push(`the attester wrote no reproduction${none[1] ? `: ${reproValue(none[1])}` : ""}`);
+      continue;
+    }
+    const head = REPRO_HEAD_RE.exec(lines[i]);
+    if (!head) continue;
+    const b = { attester_id: `R-${Number(head[1])}`, behaviour: reproValue(head[2]), file: null, cmd: null, content: null, problem: null };
+    let j = i + 1;
+    let stray = 0;
+    let end = i;
+    for (; j < lines.length; j++) {
+      const l = lines[j];
+      if (REPRO_HEAD_RE.test(l) || REPRO_NONE_RE.test(l) || REPRO_STOP_RE.test(l)) {
+        end = j - 1;
+        break;
+      }
+      let m;
+      if (b.file === null && (m = REPRO_FILE_RE.exec(l))) {
+        b.file = reproValue(m[1]);
+        end = j;
+        continue;
+      }
+      if (b.cmd === null && (m = REPRO_CMD_RE.exec(l))) {
+        b.cmd = reproValue(m[1]);
+        end = j;
+        continue;
+      }
+      const f = REPRO_FENCE_RE.exec(l);
+      if (f) {
+        const close = new RegExp(`^[${f[2][0]}]{${f[2].length},}$`);
+        const body = [];
+        let k = j + 1;
+        for (; k < lines.length && !close.test(lines[k].trim()); k++) body.push(lines[k].startsWith(f[1]) ? lines[k].slice(f[1].length) : lines[k]);
+        if (k >= lines.length) b.problem = "the code block is not closed";
+        else b.content = `${body.join("\n")}\n`;
+        end = Math.min(k, lines.length - 1);
+        break;
+      }
+      if (l.trim() && ++stray > 4) {
+        end = j - 1;
+        break;
+      }
+      end = j;
+    }
+    if (j >= lines.length) end = lines.length - 1;
+    if (!b.problem) b.problem = !b.file ? "no FILE line" : !b.cmd ? "no CMD line" : b.content === null ? "no code block" : null;
+    blocks.push(b);
+    i = Math.max(end, i);
+  }
+  return { blocks, notes };
+}
+
+// The repo-relative form of a FILE, or why it cannot be one: relative, inside the repo, a plain path.
+export function normaliseReproPath(raw) {
+  let f = String(raw ?? "").trim();
+  if (!f) return { problem: "FILE is empty" };
+  if (/[\0-\x1f\x7f]/.test(f)) return { problem: "FILE has a control character" };
+  if (f.includes("\\")) return { problem: "FILE must use / separators" };
+  if (f.startsWith("/") || f.startsWith("~") || /^[A-Za-z]:/.test(f)) return { problem: "FILE must be relative to the repo root" };
+  f = f.replace(/^(?:\.\/)+/, "");
+  const parts = f.split("/");
+  if (parts.includes("..")) return { problem: "FILE must stay inside the repo (no `..`)" };
+  if (parts.some((p) => p === "" || p === ".")) return { problem: "FILE must be a plain path (no empty or `.` segment)" };
+  if (parts.some((p) => p.toLowerCase() === ".git")) return { problem: "FILE may not be under .git" };
+  return { file: f };
+}
+
+// A CMD is one line that names the file it runs (its path, its name or directory, or its stem): a command that names
+// nothing of the file runs more than that file, and its failure would say nothing about the defect.
+export function reproCmdProblem(cmd, file) {
+  const c = String(cmd ?? "").trim();
+  if (!c) return "CMD is empty";
+  if (/[\r\n]/.test(c) || c.length > 1000) return "CMD must be one line of at most 1000 characters";
+  const base = path.posix.basename(file);
+  const stem = base.replace(/\.[^.]+$/, "");
+  const dir = path.posix.dirname(file);
+  if (c.includes(file) || c.includes(base) || (stem.length >= 3 && c.includes(stem)) || (dir !== "." && c.includes(dir))) return null;
+  return `CMD does not name FILE (${file}), so it may run more than that one file`;
+}
+
+// The section of the attester's prompt that asks for reproductions (only with the run's repro_handoff on).
+export const REPRO_PROMPT = [
+  "## Reproductions (only with a PARTIAL or NOT-FIXED verdict)",
+  "You cannot write files, so for each defect you can demonstrate, put a failing test in your output. The harness writes it into a fresh copy of the commit you reviewed and runs it; it keeps the test only when the run fails because a test failed, and the next implementer gets it as a check it must make pass. Write each one before the FLAG lines and the ATTEST line (the ATTEST line stays the last line of your output):",
+  "REPRO R-1: <one line: the behaviour that is wrong>",
+  "FILE: <new test file path, relative to the repo root>",
+  "CMD: <full command that runs only this file, from the repo root>",
+  "followed by ONE fenced code block holding the complete test file. Rules:",
+  "- A new file: never a path that already exists at this commit.",
+  "- Use the repo's existing test framework and its test directory and file-name conventions, so its runner finds the file.",
+  "- Assert observable behaviour (a return value, a stored result, an output), not how the code is written.",
+  "- It must FAIL on this commit because of the defect and for no other reason: import only what exists at this commit and set up its own data.",
+  "- Self-contained: no other new file, no network, no state outside the repo and its installed dependencies.",
+  "- If you already ran a reproduction while reviewing, reuse it as the file.",
+  `- At most ${REPRO_MAX}. A defect you could not demonstrate gets no block; if you cannot write any, write \`REPRO: none — <reason>\`.`,
+  "Reproductions are optional: a verdict without them is recorded as it is.",
+  "",
+];
+
+// What a FLAG J-n of a reproduction says to the attester (assign_lane_attest).
+export const reproFlagLine = (f) =>
+  `- ${f.id}: reproduction ${f.repro}'s test file \`${f.file}\` was ${f.kind === "repro_deleted" ? "DELETED" : "EDITED"} in iteration ${f.iter}, after the harness had verified that it fails${f.kind === "repro_deleted" ? " (the harness puts it back for the next iteration)" : ""}. The original is saved at ${f.content_file}${f.kind === "repro_deleted" ? "" : `: \`diff ${f.content_file} ${f.file}\``}. Answer OK only if it still asserts the same behaviour (a wrong import or path fixed); PROBLEM if an assertion was weakened, removed or skipped, or the file was removed so that the check cannot fail.`;
+
+// impl_status: counts of a task's reproductions by status, and how many verified ones pass on the lane head now. null: none.
+export function reproCounts(t) {
+  const rs = t?.repros ?? [];
+  if (!rs.length) return null;
+  const c = { proposed: 0, verified: 0, rejected: 0 };
+  for (const r of rs) c[r.status] = (c[r.status] ?? 0) + 1;
+  return { ...c, passing: rs.filter((r) => r.status === "verified" && r.passed).length };
+}
+
+// Where a reproduction ended, for the report.
+export function reproEnd(r) {
+  const edits = (r.edits ?? []).map((e) => `${e.kind === "repro_deleted" ? "deleted" : "edited"} in ${e.lane} iteration ${e.iter}`);
+  const tail = edits.length ? `; ${edits.join(", ")}` : "";
+  if (r.status === "rejected") return `rejected: ${r.reject_reason ?? "no reason recorded"}`;
+  if (r.status === "proposed") return "never verified (no iteration has started since it was stored)";
+  if (r.merge?.passed) return `passed on merge (wave ${r.merge_passed_wave ?? r.merge.wave})${tail}`;
+  if (r.merge) return `failed on merge (wave ${r.merge.wave})${r.merge_passed_wave ? `, after passing in wave ${r.merge_passed_wave}` : ""}${tail}`;
+  if (r.passed) return `passed in ${r.passed.lane} iteration ${r.passed.iter}, not merged${tail}`;
+  if (r.ever_passed) return `passed in ${r.ever_passed.lane} iteration ${r.ever_passed.iter}, failing since${tail}`;
+  return `never passed${tail}`;
+}
+
+// The report's "Reproductions" section: per task, each reproduction's id, behaviour, origin, status and where it ended, then
+// the notes of attestations whose blocks were partly or wholly not kept. [] when nothing was ever proposed or noted.
+export function reproReportLines(s) {
+  const tasks = s.tasks.filter((t) => (t.repros ?? []).length);
+  const notes = s.lanes.flatMap((l) => (l.history ?? []).filter((h) => h.attest && h.repros?.notes?.length).map((h) => `- ${l.task_id} attestation by ${h.by} (${l.id}, ${String(h.snapshot).slice(0, 10)}): ${h.repros.notes.join("; ")}`));
+  if (!tasks.length && !notes.length) return [];
+  const lines = ["", "## Reproductions (failing tests an attester attached to a PARTIAL or NOT-FIXED verdict)", ""];
+  for (const t of tasks)
+    for (const r of t.repros)
+      lines.push(`- ${t.id} ${r.id}${r.repo ? ` [${r.repo}]` : ""}: ${r.behaviour || "(no description)"} — from ${r.from_lane} iteration ${r.from_iter} (${r.by}, reviewed ${String(r.reviewed_sha).slice(0, 10)}), \`${r.file}\`; ${r.status}${r.verified_on ? ` on ${String(r.verified_on.sha).slice(0, 10)}${r.verified_on.same_commit === false ? " (the lane's own base, not the reviewed commit)" : ""}` : ""}; ${reproEnd(r)}`);
+  if (notes.length) lines.push("", "Not kept:", ...notes);
+  return lines;
+}
+
+// ---------- AC texts (for the wave gate's AC list) ----------
 
 // AC texts from the spec beside the plan (<slug>.md next to <slug>.plan.md, or a .claude/specs path
 // the plan mentions): lines like "AC-3: ..." / "- **AC-3** ...".
@@ -1278,6 +1398,26 @@ export function registerImplTools(tools, H) {
     if (openRemoteHolds(s).length) throw new ToolError("publication evidence held — resolve_remote_hold with evidence, then continue");
     if (s.abort_reason) throw new ToolError(`run aborted: ${s.abort_reason} — call close_impl_run outcome=aborted`);
   };
+  // A paused run hands out no new work: route_wave, the assign_* tools, retry_wave_verification and open_wave_gate refuse
+  // (record_*, reset_lane, resolve_task and close_impl_run keep working, so what is running can still be recorded).
+  const noPause = (s) => {
+    if (s.pause) throw new ToolError(`run ${s.run_id} is paused${s.pause.reason ? ` (${s.pause.reason})` : ""} since ${s.pause.since}: call unpause_impl_run first`);
+  };
+  // where a lane keeps its attestation files (attest-<n>.out.md): the places the replan signal reads findings from
+  const laneDirOf = (s) => (lane) => od(s, "lanes", lane.id);
+  // when the worker wrote its output file (mtime, ISO): stored as finished_at on the record that reads it, so the time
+  // between the worker finishing and the orchestrator recording it is ready time, not worker time (ready-time.mjs)
+  const fileFinishedAt = (file) => {
+    try {
+      return fs.statSync(file).mtime.toISOString();
+    } catch {
+      return null;
+    }
+  };
+  const finishedField = (file) => {
+    const t = fileFinishedAt(file);
+    return t ? { finished_at: t } : {};
+  };
   const addTask = (s, t) => {
     const task = { attest_only: false, local_checks: [], ac_refs: [], status: "pending", history: [], ...t, id: `T-${++s.task_seq}` };
     s.tasks.push(task);
@@ -1527,24 +1667,6 @@ export function registerImplTools(tools, H) {
     // replaced, claimed on the base, or dropped)
     for (const g of group) for (const l of s.lanes.filter((x) => x.task_id === g.id && x.status === "done" && !x.merged)) if (!retire.includes(l)) retire.push(l);
     if (by && group.includes(by)) throw new ToolError(`${task.id} repairs the branch of ${by.id}, which has not landed: ${by.id} cannot stand for its own repair — name another task, or resolve ${task.id} on_base / waived`);
-    if (by && !legacy) {
-      // pins move to `by` (below); a lane already in flight cannot run a red phase for pins it did not start with
-      const have = taskPins(s, by).map((p) => p.id);
-      const fresh = uniq(group.flatMap((g) => taskPins(s, g).map((p) => p.id))).filter((id) => !have.includes(id));
-      const live = fresh.length ? s.lanes.find((l) => l.task_id === by.id && LANE_ACTIVE.has(l.status)) : null;
-      if (live) throw new ToolError(`${task.id} holds pins ${fresh.join(", ")} that ${by.id} would take over, but ${by.id} has a lane in flight (${live.id}, ${live.status}) and its red phase cannot cover them — reset_lane ${live.id} first, then resolve_task again`);
-      // a task that repairs a merge conflict runs no red phase (its lane starts inside a half-done merge), so it
-      // can take a pin only when that pin's reviewed red tests are already on the base
-      if (fresh.length && by.conflict_branch && by.status !== "done") {
-        const w = curWave(s);
-        const unproven = fresh.filter((id) => !group.some((g) => {
-          const pin = taskPins(s, g).find((x) => x.id === id);
-          return pin && redEvidence(s, g, w, [pin]).get(id)?.landed;
-        }));
-        if (unproven.length)
-          throw new ToolError(`${task.id} holds pins ${unproven.join(", ")} with no reviewed red tests on the base, and ${by.id} resolves a merge conflict (${by.conflict_branch}): its lane runs no red phase, so the pins would never be proven red — name a task that is not a conflict repair, or finish ${by.id} first`);
-      }
-    }
     const closing = new Set(group.map((g) => g.id));
     // dependents: re-pointed at `by`, or released
     const rewired = [];
@@ -1629,16 +1751,6 @@ export function registerImplTools(tools, H) {
         } else (s.waived_checks ??= []).push({ ac: c.ac ?? null, cmd: c.cmd, from, by: task.id, at });
       }
       if (by) {
-        // red-first obligations move with the work: the task that takes over a pinned task's checks takes its pins, so
-        // a replacement without pins of its own does not start green (its fresh lane runs the red phase for them)
-        if (g.pins?.length) {
-          by.pins ??= [];
-          for (const p of g.pins) {
-            if (!by.pins.some((x) => x.id === p.id)) by.pins.push(p);
-            (by.pin_from ??= {})[p.id] ??= g.pin_from?.[p.id] ?? g.id; // whose red evidence counts for it
-          }
-          handed.pins = g.pins.map((p) => p.id);
-        }
         for (const c of [...(g.regression_check ? [g.regression_check] : []), ...(g.regression_checks ?? [])])
           if (!(by.regression_checks ??= []).some((x) => x.cmd === c.cmd) && by.regression_check?.cmd !== c.cmd) by.regression_checks.push({ ac: c.ac, cmd: c.cmd });
         if (by.regression_checks && !by.regression_checks.length) delete by.regression_checks;
@@ -1650,7 +1762,7 @@ export function registerImplTools(tools, H) {
       for (const id of handed.findings) giveFinding(s, id, by, { from: g.id, kind });
       g.local_checks = [];
       g.ac_refs = [];
-      for (const k of ["regression_check", "regression_checks", "delivers_acs", "inherited_findings", "conflict_branch", "depends_via", "pins", "pin_from"]) delete g[k];
+      for (const k of ["regression_check", "regression_checks", "delivers_acs", "inherited_findings", "conflict_branch", "depends_via"]) delete g[k];
       const was = g.status;
       g.status = "skipped";
       // a task a 1.9.0 server skipped has no record, and gets none
@@ -1739,6 +1851,12 @@ export function registerImplTools(tools, H) {
   // (jev-integrity.mjs heuristicTestEditFlags). Read live, so a resumed run reports the key that exists now. The
   // warning rides the lint channel (`warnings`) so the operator sees it before the first lane runs.
   const testEditReview = () => ({ typesafe: jevAvailability(), fallback: "heuristic" });
+  // A run created with red_first: true before 1.15.0 can still be read and closed, but no lane moves on it: the
+  // red phase it was started in no longer exists.
+  const refuseLegacyRedFirst = (s) => {
+    if (s.red_first === true)
+      throw new ToolError(`run ${s.run_id} was created with red_first, which was removed in 1.15.0: close_impl_run it and start a new run (its red data is kept in the tracker and ignored)`);
+  };
   const typesafeWarnings = () => {
     const ts = jevAvailability();
     return ts.available ? [] : [`TypeSafe not configured: test edits get only the heuristic check (removed/loosened assertions, skips). To enable: ${ts.configure}`];
@@ -1752,11 +1870,11 @@ export function registerImplTools(tools, H) {
     integration_branch: multi(s) ? null : s.integration_branch,
     base_sha: multi(s) ? null : s.base_sha,
     ...(multi(s) ? { workspace: s.workspace, repos: Object.fromEntries(repoIds(s).map((id) => [id, { path: repoPath(s, id), base_sha: repoOf(s, id).base_sha, integration_branch: repoOf(s, id).integration_branch, setup_cmds: repoOf(s, id).setup_cmds }])) } : {}),
-    caps: { wave_cap: s.wave_cap, lane_iter_cap: s.lane_iter_cap, red_iter_cap: s.red_iter_cap ?? DEFAULTS.red_iter_cap, max_lanes: s.max_lanes },
+    caps: { wave_cap: s.wave_cap, lane_iter_cap: s.lane_iter_cap, max_lanes: s.max_lanes },
     executor: s.executor,
     attester: s.attester,
     wave: s.wave,
-    tasks: s.tasks.map((t) => ({ id: t.id, title: t.title, plan_step: t.plan_step, status: t.status, depends_on: t.depends_on ?? [], ac_refs: t.ac_refs, local_checks: t.local_checks, attest_only: t.attest_only, ...(t.pins?.length ? { pins: t.pins.map((p) => p.id) } : {}), ...(t.resolution ? { resolution: t.resolution } : {}) })),
+    tasks: s.tasks.map((t) => ({ id: t.id, title: t.title, plan_step: t.plan_step, status: t.status, depends_on: t.depends_on ?? [], ac_refs: t.ac_refs, local_checks: t.local_checks, attest_only: t.attest_only, ...(t.resolution ? { resolution: t.resolution } : {}) })),
     merge_checks: s.merge_checks,
     verification: s.verification,
     skipped_verification: s.skipped_verification,
@@ -1768,15 +1886,27 @@ export function registerImplTools(tools, H) {
     executor_advisor_model: s.executor_advisor_model ?? null,
     executor_effort: s.executor_effort ?? null,
     executor_timeout_sec: s.executor_timeout_sec ?? 1800,
+    repro_handoff: s.repro_handoff !== false,
     protected_paths: s.protected_paths ?? [],
     test_paths: s.test_paths ?? [],
-    test_runner: s.test_runner ?? null,
     warnings: [...(s.warnings ?? []), ...typesafeWarnings()],
     test_edit_review: testEditReview(),
     state_file: s.tracker_file,
     output_dir: od(s), // lanes/, waves/ and gate/ of this run
+    replan_after: OR.replanAfterOf(s),
+    unattended: s.unattended === true,
     ...extra,
   });
+
+  // A resume takes the two settings that may change on an open run when the caller passed them; the rest of the
+  // arguments are compared with the run's (and refused when they differ) by the caller.
+  const resumeSettings = (s, params, replanAfter, unattended) => {
+    if (params.replan_after !== undefined) s.replan_after = replanAfter;
+    if (params.unattended !== undefined && s.unattended !== unattended) {
+      s.unattended = unattended;
+      H.pushEvent(s, `unattended authorization ${unattended ? "set" : "cleared"} (create_impl_run resume)`);
+    }
+  };
 
   const slugOf = (planPath) =>
     path
@@ -1818,8 +1948,9 @@ export function registerImplTools(tools, H) {
     path_env: cfg.pathEnv,
     wave_cap: cfg.waveCap,
     lane_iter_cap: cfg.laneIterCap,
-    red_iter_cap: cfg.redIterCap,
     max_lanes: cfg.maxLanes,
+    replan_after: cfg.replanAfter,
+    unattended: cfg.unattended,
     light_gate_max_lines: cfg.lightGateMax,
     plan_defects: [],
     review_policy: cfg.reviewPolicy,
@@ -1832,6 +1963,7 @@ export function registerImplTools(tools, H) {
     executor_advisor_model: cfg.executorAdvisorModel ?? null,
     executor_effort: cfg.executorEffort ?? null,
     executor_timeout_sec: cfg.executorTimeout,
+    repro_handoff: cfg.reproHandoff !== false,
     gate_run_id: null,
     wave: 0,
     cycle: 0,
@@ -1922,6 +2054,7 @@ export function registerImplTools(tools, H) {
       } catch {}
       if (ex?.status === "open") {
         if (ex.plan_sha256 !== planSha) throw new ToolError(`open run ${ex.run_id} exists for this plan with a different plan hash; close_impl_run it first`);
+        refuseLegacyRedFirst(ex);
         for (const a of Object.keys(ex.repos)) requireDirty(ex.repos[a].path, a);
         if (!Object.hasOwn(H.loadIndex(), ex.run_id))
           H.withIndexLock(() => {
@@ -1936,6 +2069,7 @@ export function registerImplTools(tools, H) {
         if (params.executor_timeout_sec !== undefined && cfg.executorTimeout !== (s.executor_timeout_sec ?? 1800))
           throw new ToolError("executor_timeout_sec cannot change on resume; use an audited override on assign_lane_iteration");
         ensureIntegration(s);
+        resumeSettings(s, params, cfg.replanAfter, cfg.unattended);
         H.pushEvent(s, "resumed by create_impl_run");
         H.saveRun(s);
         syncWorkspace(s);
@@ -2005,10 +2139,8 @@ export function registerImplTools(tools, H) {
         repos: repoState,
         slug,
         run8,
-        red_first: params.red_first === true,
         protected_paths: parsed.protectedPaths,
         test_paths: parsed.testPaths,
-        test_runner: parsed.testRunner,
         task_seq: parsed.maxStep,
         acs: parsed.acs,
         merge_checks: parsed.mergeChecks,
@@ -2030,7 +2162,7 @@ export function registerImplTools(tools, H) {
 
   tools.create_impl_run = {
     description:
-      "Start (or resume) a spec-ralph implementation run from an APPROVED /spec-ralplan plan. Makes no model call (the plan's checks are linted by code only). Refuses — creating nothing — when the plan status is not 'APPROVED by user', tracked files in the repo are dirty, an AC has no runnable check, or a closed run left worktrees behind. Parses top-level Steps into tasks (local checks = ACs delivered by one step; others are merge checks). red_first (default false, EXPERIMENTAL) opts the run in to the red-first phase described below; off, the sections below are parsed and linted but no lane starts red. Optional plan sections: '## Pins' (bullets `P-<AC number>.<n> <one observable behaviour>`, or `AC-n: no test: refactor|absence|docs — reason`): the pins of an AC that one step delivers go to that step's task, which then starts with a red phase (tests first, reviewed, then frozen); the pins of an AC several steps deliver stay on the AC for the wave gate; lint warnings for an AC whose check runs tests and has neither, a pin naming no AC, a duplicate id; a plan without the section builds as before with one warning ('no pins: tasks run without a red phase'). '## Test runner': one backticked command containing {files} (e.g. `npx vitest run {files}`). '## Test paths', '## Protected paths': backticked globs. The answer carries test_edit_review {typesafe: {available, source, reason, configure}, fallback: 'heuristic'}: whether test edits will be reviewed by TypeSafe or only by the deterministic heuristic (a lint warning says how to enable TypeSafe when it is not configured); another lint warns when a [new] check names a test file that does not exist at base and that no step's Files names. Snapshots remote refs, creates the integration branch spec-ralph/<slug>-<run8>/integration. An open run for the same repo+plan+sha256 returns resumed:true; a different plan hash is refused. State lives in <repo>/.spec-ralph/ (tracker.json, report.md, worktrees/); the run's lane, wave and gate output lives in <repo>/.spec-ralph/<run8>/ (output_dir), so runs on one repo never share it. WORKSPACE RUNS (several repos): pass workspace (the root holding .spec-workspace.json) instead of repo, for a plan with '## Repos' (the aliases of the repos it changes; each step has 'Repo: <alias>', a check or glob that runs elsewhere than its step's repo carries an [alias] tag). Each repo gets its own integration branch spec-ralph/<slug>-<run8>/integration, clean check, leftover-worktree check and remote-ref snapshot; every stored check command starts SR_REPO=<alias> (the repo it runs in). State lives in <workspace>/.spec-ralph/runs/<run8>/ and the run is indexed in <workspace>/.spec-ralph/state.json, which also records the repos it holds: a second open run that declares any of them is refused (disjoint plans run side by side), and so is a repo with an open single-repo run. Refused for a workspace run: light, nested repos, an alias the workspace does not have.",
+      "Start (or resume) a spec-ralph implementation run from an APPROVED /spec-ralplan plan. Makes no model call (the plan's checks are linted by code only). Refuses — creating nothing — when the plan status is not 'APPROVED by user', tracked files in the repo are dirty, an AC has no runnable check, or a closed run left worktrees behind. Parses top-level Steps into tasks (local checks = ACs delivered by one step; others are merge checks). Optional plan sections: '## Pins' (bullets `P-<AC number>.<n> <one observable behaviour>`, or `AC-n: no test: refactor|absence|docs — reason`): the pins of every AC stay on the AC and are shown to the wave gate as REQUIRED COVERAGE (no lane writes a pin's tests first); lint warnings for an AC whose check runs tests and has neither, a pin naming no AC, a duplicate id; a plan without the section builds as before. '## Test runner' is accepted and ignored, with one warning. '## Test paths', '## Protected paths': backticked globs. The answer carries test_edit_review {typesafe: {available, source, reason, configure}, fallback: 'heuristic'}: whether test edits will be reviewed by TypeSafe or only by the deterministic heuristic (a lint warning says how to enable TypeSafe when it is not configured); another lint warns when a [new] check names a test file that does not exist at base and that no step's Files names. Snapshots remote refs, creates the integration branch spec-ralph/<slug>-<run8>/integration. An open run for the same repo+plan+sha256 returns resumed:true; a different plan hash is refused. State lives in <repo>/.spec-ralph/ (tracker.json, report.md, worktrees/); the run's lane, wave and gate output lives in <repo>/.spec-ralph/<run8>/ (output_dir), so runs on one repo never share it. WORKSPACE RUNS (several repos): pass workspace (the root holding .spec-workspace.json) instead of repo, for a plan with '## Repos' (the aliases of the repos it changes; each step has 'Repo: <alias>', a check or glob that runs elsewhere than its step's repo carries an [alias] tag). Each repo gets its own integration branch spec-ralph/<slug>-<run8>/integration, clean check, leftover-worktree check and remote-ref snapshot; every stored check command starts SR_REPO=<alias> (the repo it runs in). State lives in <workspace>/.spec-ralph/runs/<run8>/ and the run is indexed in <workspace>/.spec-ralph/state.json, which also records the repos it holds: a second open run that declares any of them is refused (disjoint plans run side by side), and so is a repo with an open single-repo run. Refused for a workspace run: light, nested repos, an alias the workspace does not have.",
     schema: {
       type: "object",
       required: ["plan_path", "path_env"],
@@ -2045,10 +2177,11 @@ export function registerImplTools(tools, H) {
         light: { type: "boolean", description: "the operator chose the light path (spec-ralph --light): refused with workspace (a multi-repo plan takes the full path)" },
         path_env: { type: "string", description: "the user's login PATH (zsh -lc 'printf %s \"$PATH\"'): check resolution and every runner use it" },
         wave_cap: { type: "integer", minimum: 1, maximum: 50, description: "default 8" },
-        lane_iter_cap: { type: "integer", minimum: 1, maximum: 20, description: "green (implementation) iterations per lane, default 5; red iterations do not count against it" },
-        red_first: { type: "boolean", description: "EXPERIMENTAL, default false: opt in to the red-first phase. Off: the plan's '## Pins' and '## Test runner' are parsed, linted and previewed, but no lane starts red, no red review is assigned, no red test is frozen, and a gate-finding task builds as it did before the red phase existed. Stored on the run; runs written before default to false" },
-        red_iter_cap: { type: "integer", minimum: 1, maximum: 20, description: "red (tests-first) iterations per lane of a task with pins, default 2; counted separately from lane_iter_cap" },
+        lane_iter_cap: { type: "integer", minimum: 1, maximum: 20, description: "iterations per lane, default 5" },
         max_lanes: { type: "integer", minimum: 1, maximum: 8, description: "concurrent lanes per wave, default 3" },
+        repro_handoff: { type: "boolean", description: "finding-to-test handoff, default true: an attester that returns PARTIAL or NOT-FIXED is asked to attach a failing test per defect it can demonstrate (REPRO blocks), the next iteration verifies each on the reviewed commit and keeps it as a check the executor must make pass, and one that passed on a lane that merges becomes a merge check. false: no prompt section, the blocks are ignored" },
+        replan_after: { type: ["integer", "boolean"], minimum: 0, maximum: OR.REPLAN_AFTER_MAX, description: `replan signal: when a task has had this many reviews in a row that found defects (PARTIAL or NOT-FIXED since its last FIXED, counted across lanes), record_lane_attest and impl_status carry replan: [{task, streak, findings, instruction}], an event is recorded, and the next executor and attester prompts for the task list the earlier findings. Integer 1..${OR.REPLAN_AFTER_MAX}, default ${OR.REPLAN_AFTER_DEFAULT}; 0 or false turns it off`.replace(/\s+/g, " ") },
+        unattended: { type: "boolean", description: "authorization for a dispatcher to issue the mechanical next_actions of impl_status without a live session; default false. Change it later with set_unattended" },
         light_gate_max_lines: {
           type: "integer",
           minimum: 0,
@@ -2057,7 +2190,7 @@ export function registerImplTools(tools, H) {
         },
         executor: { type: "string", enum: EXECUTORS, description: "default claude" },
         attester: { type: "string", enum: ATTESTERS, description: "defaults to codex for a Claude executor, or claude for a Codex executor; must be a different vendor than the executor" },
-        executor_timeout_sec: { type: "integer", minimum: 1, maximum: 86400, description: "executor wall-clock timeout in seconds, default 1800; applies to red and green iterations" },
+        executor_timeout_sec: { type: "integer", minimum: 1, maximum: 86400, description: "executor wall-clock timeout in seconds, default 1800; applies to every iteration" },
         executor_model: { type: "string", description: "companion --model for the executor (default: the companion's own, e.g. CLAUDE_COMPANION_MODEL / CODEX_COMPANION_MODEL)" },
         executor_advisor_model: { type: ["string", "null"], description: "Claude executor advisor model, defaults to claude-opus-5-5. Pass null to disable. Attesters and gate reviewers never get an advisor" },
         executor_effort: { type: "string", description: "companion --effort for the executor (defaults: codex low, claude xhigh; per CLI: codex none..xhigh, claude low..max)" },
@@ -2088,6 +2221,8 @@ export function registerImplTools(tools, H) {
       },
     },
     async run(params) {
+      // red_first: true is refused before anything is read or created; red_first: false and a stray red_iter_cap are ignored
+      if (params.red_first === true) throw new ToolError(`${REDFIRST_REMOVED}; drop red_first`);
       H.requireMinServerVersion(params.min_server_version);
       if (params.review_policy !== undefined && !["standard", "reduced"].includes(params.review_policy)) throw new ToolError("invalid review_policy");
       if (params.review_contract_version !== undefined && ![0, 1].includes(params.review_contract_version)) throw new ToolError("invalid review_contract_version");
@@ -2096,6 +2231,8 @@ export function registerImplTools(tools, H) {
       const planPath = abs(params.plan_path, "plan_path");
       if ((params.repo === undefined) === (params.workspace === undefined)) throw new ToolError("give exactly one of repo (the repo a single-repo plan changes) or workspace (the workspace root, for a plan with '## Repos')");
       if (params.light !== undefined && typeof params.light !== "boolean") throw new ToolError("light must be a boolean");
+      if (params.repro_handoff !== undefined && typeof params.repro_handoff !== "boolean") throw new ToolError("repro_handoff must be a boolean");
+      const reproHandoff = params.repro_handoff !== false;
       const wsIn = params.workspace !== undefined ? abs(params.workspace, "workspace") : null;
       const repoIn = wsIn ? null : abs(params.repo, "repo");
       if (wsIn && params.light === true) throw new ToolError("the light path does not take a multi-repo plan: a plan that changes several repos runs the full path (drop --light)");
@@ -2108,9 +2245,11 @@ export function registerImplTools(tools, H) {
       };
       const waveCap = cap(params.wave_cap, "wave_cap", DEFAULTS.wave_cap, 1, 50);
       const laneIterCap = cap(params.lane_iter_cap, "lane_iter_cap", DEFAULTS.lane_iter_cap, 1, 20);
-      const redIterCap = cap(params.red_iter_cap, "red_iter_cap", DEFAULTS.red_iter_cap, 1, 20);
-      if (params.red_first !== undefined && typeof params.red_first !== "boolean") throw new ToolError("red_first must be a boolean");
       const maxLanes = cap(params.max_lanes, "max_lanes", DEFAULTS.max_lanes, 1, 8);
+      const replanAfter = OR.normalizeReplanAfter(params.replan_after);
+      if (replanAfter === null) throw new ToolError(`replan_after must be an integer 1..${OR.REPLAN_AFTER_MAX}, or 0 / false for off`);
+      if (params.unattended !== undefined && typeof params.unattended !== "boolean") throw new ToolError("unattended must be a boolean");
+      const unattended = params.unattended === true;
       const lightGateMax = cap(params.light_gate_max_lines, "light_gate_max_lines", LIGHT_GATE_MAX_LINES, 0, 100000);
       const executor = params.executor ?? DEFAULTS.executor;
       const attester = params.attester ?? (executor === "codex" ? "claude" : DEFAULTS.attester);
@@ -2175,7 +2314,8 @@ export function registerImplTools(tools, H) {
       if (!/^>\s*Status:\s*APPROVED by user\b/m.test(planText.split("\n").slice(0, 12).join("\n")))
         throw new ToolError(`plan status is not "APPROVED by user" (checked the first lines of ${planPath})`);
       const planSha = sha256(planText);
-      const cfg = { reviewPolicy: params.review_policy ?? "standard", reviewBoundary: params.review_boundary_interval ?? 2, reviewContract: params.review_contract_version ?? 1, experiment, planPath, planText, planSha, pathEnv, waveCap, laneIterCap, redIterCap, maxLanes, lightGateMax, executor, attester, attesterEffort, executorEffort, executorModel, executorAdvisorModel, executorTimeout, gateLanes, qaServers };
+      const cfg = { reviewPolicy: params.review_policy ?? "standard", reviewBoundary: params.review_boundary_interval ?? 2, reviewContract: params.review_contract_version ?? 1, experiment, planPath, planText, planSha, pathEnv, waveCap, laneIterCap, maxLanes, lightGateMax, executor, attester, attesterEffort, executorEffort, executorModel, executorAdvisorModel, executorTimeout, gateLanes, qaServers, replanAfter, unattended };
+      cfg.reproHandoff = reproHandoff;
       if (wsIn) return createWorkspaceRun(params, wsIn, cfg);
 
       const top = git(repoIn, ["rev-parse", "--show-toplevel"], { allowFail: true });
@@ -2196,6 +2336,7 @@ export function registerImplTools(tools, H) {
         if (existing.kind !== "implement") throw new ToolError(`${trackerFile} holds an open non-implementation run`);
         if (existing.plan_path !== planPath || existing.plan_sha256 !== planSha)
           throw new ToolError(`open run ${existing.run_id} exists for this repo with a different plan or plan hash (${existing.plan_path}); close_impl_run it first`);
+        refuseLegacyRedFirst(existing);
         requireDirty(repo);
         const index = H.loadIndex();
         if (!Object.hasOwn(index, existing.run_id)) {
@@ -2211,8 +2352,9 @@ export function registerImplTools(tools, H) {
           throw new ToolError("gate_lanes cannot change on resume; start a new run to change the reviewer roster");
         if (params.executor_timeout_sec !== undefined && executorTimeout !== (s.executor_timeout_sec ?? 1800))
           throw new ToolError("executor_timeout_sec cannot change on resume; use an audited override on assign_lane_iteration");
-        for (const setting of ["review_policy", "review_boundary_interval", "red_first"]) if (params[setting] !== undefined && params[setting] !== (s[setting] ?? (setting === "review_policy" ? "standard" : setting === "red_first" ? false : 2))) throw new ToolError(`${setting} cannot change on resume`);
+        for (const setting of ["review_policy", "review_boundary_interval"]) if (params[setting] !== undefined && params[setting] !== (s[setting] ?? (setting === "review_policy" ? "standard" : 2))) throw new ToolError(`${setting} cannot change on resume`);
         ensureIntegration(s);
+        resumeSettings(s, params, replanAfter, unattended);
         H.pushEvent(s, "resumed by create_impl_run");
         H.saveRun(s);
         return summary(s, { resumed: true, note: "call impl_status for the board, then continue from its next[] hints" });
@@ -2233,7 +2375,7 @@ export function registerImplTools(tools, H) {
       const warnings = [...parsed.warnings];
       for (const c of setupCmds) if (!resolves(c, pathEnv, repo)) warnings.push(`setup command "${c}" does not resolve on path_env — lanes will have to install by hand`);
       for (const [name, def] of Object.entries(qaServers)) if (!resolves(def.command, pathEnv, repo)) warnings.push(`QA MCP server "${name}": command "${def.command}" does not resolve on path_env — lanes will not have it`);
-      // the AC's own words from the spec beside the plan, kept for the red prompt and the red review
+      // the AC's own words from the spec beside the plan, kept for the wave gate's AC list
       const acTexts = specAcTexts(planPath, planText);
       for (const a of parsed.acs) if (acTexts[a.ac]) a.text = acTexts[a.ac];
       const slug = slugOf(planPath);
@@ -2282,9 +2424,9 @@ export function registerImplTools(tools, H) {
           remote_refs: remoteSnapshot,
           wave_cap: waveCap,
           lane_iter_cap: laneIterCap,
-          red_iter_cap: redIterCap,
-          red_first: params.red_first === true,
           max_lanes: maxLanes,
+          replan_after: replanAfter,
+          unattended,
           light_gate_max_lines: lightGateMax,
           plan_defects: [],
           review_policy: params.review_policy ?? "standard",
@@ -2297,9 +2439,9 @@ export function registerImplTools(tools, H) {
           executor_advisor_model: executorAdvisorModel ?? null,
           executor_effort: executorEffort ?? null,
           executor_timeout_sec: executorTimeout,
+          repro_handoff: reproHandoff,
           protected_paths: parsed.protectedPaths,
           test_paths: parsed.testPaths,
-          test_runner: parsed.testRunner,
           gate_run_id: null,
           wave: 0,
           cycle: 0,
@@ -2606,7 +2748,9 @@ export function registerImplTools(tools, H) {
     async run(params) {
       const s = loadImpl(params.run_id);
       H.requireOpen(s);
+      refuseLegacyRedFirst(s);
       noAbort(s);
+      noPause(s);
       const prev = curWave(s);
       if (prev && (!prev.merge || !prev.gate))
         throw new ToolError(`wave ${prev.n} is not finished (merge ${prev.merge ? "recorded" : "pending"}, gate ${prev.gate ? "recorded" : "pending"})`);
@@ -2820,109 +2964,9 @@ export function registerImplTools(tools, H) {
 
   // ---------- lanes ----------
 
-  // Red phase (tests first). A task with pins starts its fresh lane in phase "red": the executor writes the tests
-  // for the pins and nothing else, code checks the result (only test paths changed, every pin id is in a changed
-  // test file, every check fails on a failing test), and the cross-vendor attester reviews the tests before any
-  // implementation exists. Then the lane turns "green" and iterates as lanes always did, with the red tests frozen.
-  // A lane without `phase` (every lane of a task without pins, and every lane written before the red phase
-  // existed) is green.
-  // Counters: lane.red_iterations counts red iterations against red_iter_cap; lane.iterations counts green ones
-  // against lane_iter_cap. Neither is ever reset or charged for the other. The run number k (directory iter-<k>,
-  // current_iter, result.json iter, the commit message) is their sum plus one, so a lane's runs stay in one sequence.
-  const redCap = (s) => s.red_iter_cap ?? DEFAULTS.red_iter_cap;
-  const lanePhase = (l) => (l.phase === "red" ? "red" : "green");
-  const redIters = (l) => l.red_iterations ?? 0;
-  const lastRun = (l) => l.iterations + redIters(l);
-  // The pins a task's red tests must cover: the plan's, through the AC the task alone delivers. A gate-finding
-  // task has none in the plan; when the plan gives a test runner ("## Test runner"), its finding ids are its pins:
-  // the red test titles carry the finding id, and the runner over those test files is the task's check. Without a
-  // test runner there is no command that could run such tests, and the task builds as it always did.
-  // ONE rule decides which pins a task must prove red before it goes green (assignment, the red rules, the board, the
-  // hand-over check all call it): the pins the plan gave it (task.pins, which a hand-over adds to), plus, when the plan
-  // has a test runner, the id of every gate finding it owns, whatever the task's source (a gate-finding task, a bundle
-  // that covers_findings, or a plan task that took a finding over). The runner over the red test files is then its check.
-  // Without a test runner there is no command that could run finding tests, and finding ids are no pins.
-  // The red-first phase is opt-in (create_impl_run red_first, stored as s.red_first; older runs have none = off). This is
-  // its ONE switch: with it off a task has no pins to prove and no test runner for findings, so no path (fresh lane,
-  // continued branch, conflict lane, hand-over, gate-finding task) ever starts, reviews or freezes a red phase. The plan's
-  // pins stay parsed on the tasks and the ACs, for the lint and the preview.
-  const redFirst = (s) => s.red_first === true;
-  // (a workspace run keeps one runner per repo, {alias: command}: the task's repo decides)
-  const runnerOf = (s, task) => (s.test_runner && typeof s.test_runner === "object" ? s.test_runner[taskRepo(s, task)] : s.test_runner);
-  const runnerFor = (s, task) => (redFirst(s) && taskFindings(task).length && typeof runnerOf(s, task) === "string" && runnerOf(s, task).includes("{files}") ? runnerOf(s, task) : null);
-  const taskPins = (s, task) => {
-    if (!redFirst(s)) return [];
-    const out = Array.isArray(task.pins) ? [...task.pins] : [];
-    if (!runnerFor(s, task)) return out;
-    const ids = taskFindings(task);
-    const single = ids.length === 1 && (task.source === "gate-finding" || task.source === "proposed");
-    for (const id of ids)
-      if (!out.some((p) => p.id === id)) out.push({ id, text: single ? String(task.title).replace(/^Gate finding F-\d+:\s*/, "") : `gate finding ${id}, described in the plan step below` });
-    return out;
-  };
-  // The pins one lane's red phase writes tests for: the task's pins that had no red evidence when the lane started
-  // (lane.red_pins; absent = all of them).
-  const lanePins = (s, task, lane) => {
-    const all = taskPins(s, task);
-    return Array.isArray(lane?.red_pins) ? all.filter((p) => lane.red_pins.includes(p.id)) : all;
-  };
-  // THE decision whether a lane starts red: every pin of the task (taskPins) that has no recorded red evidence must
-  // be proven red first. Evidence for a pin is a red record that lists it, on a lane of this task or of the task the
-  // pin came from (a hand-over, a finding taken over), whose tests the new lane starts from: its own branch when the
-  // new lane continues it, else the wave base (the lane merged, or its red commit is an ancestor of the base).
-  // Nothing recorded, or nothing that can be checked, is not evidence. Neither is a red record whose review did not
-  // finish (redReviewed): a lane reset while it waited for its red review, or for the red iteration a WEAK review
-  // asked for, proved nothing yet. Each entry says where the evidence sits: onBranch (the branch the task would
-  // continue) and landed (the wave base), so the caller counts only what the new lane's starting point holds.
-  const redReviewed = (l) => Boolean(l.red?.sha) && lanePhase(l) === "green" && (l.red.review === "OK" || l.red.review === "WEAK");
-  const redEvidence = (s, task, wave, pins) => {
-    const out = new Map();
-    for (const p of pins) {
-      const owners = [task.id, task.pin_from?.[p.id], task.inherited_findings?.[p.id]].filter(Boolean);
-      // (a workspace run: only a lane of the task's own repo; a red commit in one repo proves nothing in another)
-      const lanes = s.lanes.filter((l) => owners.includes(l.task_id) && redReviewed(l) && (l.red.pins ?? []).some((x) => x.id === p.id) && (!multi(s) || laneRepo(s, l) === taskRepo(s, task)));
-      const onBranch = lanes.filter((l) => task.last_branch && l.branch === task.last_branch).pop();
-      const landed = lanes
-        .filter((l) => {
-          if (l.merged === true) return true;
-          const wb = waveBase(s, wave, laneRepo(s, l));
-          return Boolean(wb) && git(repoPath(s, laneRepo(s, l)), ["merge-base", "--is-ancestor", l.red.sha, wb], { allowFail: true }) !== null;
-        })
-        .pop();
-      if (onBranch || landed) out.set(p.id, { lane: onBranch ?? landed, onBranch: Boolean(onBranch), landed: Boolean(landed) });
-    }
-    return out;
-  };
-  // The checks a red iteration must see fail. A lane that runs the red phase for all of its task's pins: every
-  // check. A lane that runs it for the pins the task acquired later (lane.red_pins): the checks that prove those
-  // pins, which are the test runner over its red test files and the check of an AC (or finding) one of those pins
-  // belongs to. The task's other acceptance checks are already satisfied on the base and stay for the green
-  // iterations; asking them to fail returned such a task without end.
-  const redProves = (s, task, lane) => {
-    if (!Array.isArray(lane?.red_pins)) return () => true;
-    const pins = lanePins(s, task, lane);
-    const keys = new Set([...pins.map((p) => p.ac).filter(Boolean), ...pins.map((p) => p.id)]);
-    return (c) => c.red_runner === true || (c.ac != null && keys.has(c.ac));
-  };
-  // The checks a lane runs: the task's, plus the runner check its red phase produced (the test runner over the red
-  // test files). That check lives on the lane's red record until the task is attested FIXED, when it becomes a
-  // check of the task and a regression check (record_lane_attest): a lane that dies leaves no check behind that
-  // names test files which never landed.
-  const laneChecks = (s, task, lane) => {
-    const rc = lane?.red?.runner_check;
-    return rc && !task.local_checks.some((c) => c.cmd === rc.cmd) ? [...task.local_checks, { ac: rc.ac, cmd: rc.cmd }] : task.local_checks;
-  };
-  const acText = (s, ac) => {
-    const a = (s.acs ?? []).find((x) => x.ac === ac);
-    return a?.text ?? (a ? acFallback(a, s.tasks) : ac);
-  };
   // the plan's protected and test path globs that apply to a lane (its repo's, in a workspace run)
   const laneProtected = (s, lane) => pathsFor(s, s.protected_paths ?? [], laneRepo(s, lane));
   const laneTestPaths = (s, lane) => pathsFor(s, s.test_paths ?? [], laneRepo(s, lane));
-  const testPathWords = (s, lane) => {
-    const tp = laneTestPaths(s, lane);
-    return `a tests/, test/, __tests__/ or spec/ directory, or a file named like *.test.*, *.spec.*, *_test.*, test_*.py or *Test.java${tp.length ? `, or one of the plan's test paths ${tp.map((g) => `\`${g}\``).join(", ")}` : ""}`;
-  };
   const toolingLines = (s, lane) => {
     const out = [];
     const setup = repoOf(s, laneRepo(s, lane)).setup_cmds ?? [];
@@ -2934,82 +2978,7 @@ export function registerImplTools(tools, H) {
     return out;
   };
 
-  // The red iteration's prompt: tests only. Every rule in it is also checked by code (redProblems), so the wording
-  // here is help, not enforcement.
-  const redPrompt = (s, task, lane, k, lastResult, wave) => {
-    const pins = lanePins(s, task, lane);
-    const checks = laneChecks(s, task, lane);
-    const out = [];
-    out.push(`# spec-ralph task ${task.id}: ${task.title} (red phase: tests only)`);
-    out.push("");
-    out.push("You are one lane of an automated implementation run. Work ONLY in this git worktree (your current directory) and ONLY on this task.");
-    out.push("Rules: do not push, do not open pull requests, do not use --no-verify, do not rewrite history, do not touch files outside this repository. The harness commits your changes after you finish; you do not need to.");
-    out.push(`The full approved plan is at ${s.plan_path} (read-only context).`);
-    out.push("");
-    out.push("## This iteration writes the failing tests and nothing else");
-    out.push("The implementation is written in a later iteration, after an independent reviewer has read your tests; from then on the tests are frozen. The harness checks the rules below by code and refuses the iteration when one is broken.");
-    out.push(`- Write tests only: no implementation, no stub, no placeholder module, no config change. Every file you add or change must be a test file (${testPathWords(s, lane)}).`);
-    out.push('- One test per pin, with the pin id in the test\'s title or a comment immediately attached to that test, e.g. `test("P-3.1 dead-letters a row after exactly 10 failed publishes", ...)`.');
-    out.push('Rust example: `// P-3.1: rejects invalid input` immediately above `#[test] fn p_3_1_rejects_invalid_input() { /* ... */ }`. Use the canonical ID in the comment; an identifier alone does not count.');
-    out.push("- Take every expected value from the plan step or the spec text below, never from code you expect to write.");
-    out.push("- Go through the production entry point (the public function, route, command or component the plan step names), not a private helper and not a hand-built double of the thing under test.");
-    out.push("- The tests must fail now because the behaviour is missing: a failing assertion, or the import or compile error of the module that does not exist yet. A test that passes now is refused; so is a check that could not run (no test files found, zero tests collected, a missing script, a runner that was not found, a timeout).");
-    out.push("- Leave existing tests, fixtures and check scripts as they are.");
-    if (laneProtected(s, lane).length) out.push(`- Protected paths (any change you make here fails the iteration unless this step names the file): ${laneProtected(s, lane).map((g) => `\`${g}\``).join(", ")}`);
-    out.push("");
-    out.push("## Pins (one test each)");
-    for (const p of pins) out.push(`- ${p.id}${p.ac ? ` (${p.ac})` : ""}: ${p.text}`);
-    const acs = [...new Set(pins.map((p) => p.ac).filter(Boolean))];
-    if (acs.length) {
-      out.push("");
-      out.push("## Acceptance criteria the pins belong to");
-      for (const ac of acs) out.push(`- ${ac}: ${acText(s, ac)}`);
-    }
-    out.push("");
-    out.push("## Plan step");
-    out.push(task.step_text || task.title);
-    out.push("");
-    const proves = redProves(s, task, lane);
-    const must = checks.filter(proves);
-    const kept = checks.filter((c) => !proves(c));
-    out.push("## Checks (the harness runs these after you finish; each must fail on a failing test)");
-    for (const c of must) out.push(`- ${c.ac ?? "check"}: \`${c.cmd}\``);
-    if (runnerFor(s, task)) out.push(`- \`${runnerFor(s, task)}\`, with {files} replaced by the test files you add or change: it must run your new tests and they must fail. From then on it is this task's acceptance check, and after the fix a regression check on every later merge.`);
-    out.push("Run them yourself before you stop and read the output: each must fail on your new tests, for the reason its pin describes.");
-    if (kept.length) {
-      out.push("");
-      out.push("## Checks that already pass (not part of this red phase)");
-      out.push("These belong to pins proven earlier, whose tests and code are on the base. They need not fail now; do not change their tests.");
-      for (const c of kept) out.push(`- ${c.ac ?? "check"}: \`${c.cmd}\``);
-    }
-    if (lane.red_resumed) {
-      out.push("");
-      out.push(`## Tests already in this worktree (from lane ${lane.red_resumed.lane})`);
-      out.push(`An earlier lane of this task wrote red tests (commit ${lane.red_resumed.sha}${lane.red_resumed.test_files.length ? `: ${lane.red_resumed.test_files.map((f) => `\`${f}\``).join(", ")}` : ""}) and was stopped before their review finished. You start from that commit. Keep those tests, add a test for every pin above that has none, and rewrite a test only where a review below asks for it. The harness judges the whole set by the rules above.`);
-    }
-    if (lastResult && (lane.red_problems ?? []).length) {
-      out.push("");
-      out.push(`## Previous red attempt (run ${lastResult.iter}) was refused`);
-      for (const pr of lane.red_problems) out.push(`- ${pr.reason}. ${pr.fix[0].toUpperCase()}${pr.fix.slice(1)}.`);
-      for (const c of (lastResult.checks ?? []).filter((x) => x.red_valid !== true && x.exit !== 0)) out.push(`### ${c.ac ?? "check"} \`${c.cmd}\` (exit ${c.exit}${c.timed_out ? ", timed out" : ""})`, "```", logTail(c.log), "```");
-    }
-    if (lane.red_feedback) {
-      out.push("");
-      out.push(`## Red review of your tests (${lane.red_feedback.by}: WEAK)`);
-      out.push("An independent reviewer read the tests of your last red iteration and found these weak. Rewrite the test for each pin listed; the tests of the other pins may stay as they are.");
-      for (const w of lane.red_feedback.weak ?? []) out.push(`- ${w.pin}: WEAK — ${w.reason ?? "(no reason given)"}`);
-      if (lane.red_feedback.note) out.push(`- ${lane.red_feedback.note}`);
-    }
-    out.push("");
-    out.push("## Tooling");
-    out.push(...toolingLines(s, lane));
-    out.push("");
-    out.push(`(wave ${wave.n}, lane ${lane.id}, red iteration ${redIters(lane) + 1} of at most ${redCap(s)}; run ${k})`);
-    return out.join("\n") + "\n";
-  };
-
   const lanePrompt = (s, task, lane, k, lastResult, wave) => {
-    if (lanePhase(lane) === "red") return redPrompt(s, task, lane, k, lastResult, wave);
     const out = [];
     out.push(`# spec-ralph task ${task.id}: ${task.title}`);
     out.push("");
@@ -3020,7 +2989,7 @@ export function registerImplTools(tools, H) {
     out.push("## Plan step");
     out.push(task.step_text || task.title);
     out.push("");
-    const laneCks = laneChecks(s, task, lane);
+    const laneCks = task.local_checks;
     if (laneCks.length) {
       out.push("## Acceptance checks (the harness runs these after you finish; each must exit 0)");
       for (const c of laneCks) out.push(`- ${c.ac ?? "check"}: \`${c.cmd}\`${Number.isInteger(c.delta_of) && s.verification_baseline?.checks.some((x) => x.cmd === c.cmd && x.exit !== 0) ? " (this command already fails on the run's base: it passes when no failure line beyond the baseline ones remains, so fix the new failures named in the plan step)" : ""}`);
@@ -3042,35 +3011,6 @@ export function registerImplTools(tools, H) {
     out.push("- Never satisfy a grep-style check with a comment or string; implement the behaviour.");
     out.push("- Docs, config and text-only changes need no test that pins their wording.");
     if (laneProtected(s, lane).length) out.push(`- Protected paths (any change you make here fails the iteration unless this step names the file): ${laneProtected(s, lane).map((g) => `\`${g}\``).join(", ")}`);
-    const red = lane.red?.sha ? lane.red : null;
-    if (red) {
-      // Green after red: the tests exist and were reviewed; from here on they are frozen (tamperFailures).
-      out.push("");
-      out.push("## Red tests (frozen)");
-      out.push(`The tests for this task's pins were written and reviewed before any implementation. They are frozen at commit ${red.sha}: ${(red.test_files ?? []).map((f) => `\`${f}\``).join(", ")}.`);
-      out.push("- Make them pass by writing the implementation. Do not edit, delete, rename, skip or disable them: the harness compares each file with that commit, and removing or rewriting a contributed red line fails the iteration.");
-      out.push("- Adding tests is fine: new test files, or new lines in these files.");
-      out.push("- Only nonblank lines added or replaced by the cumulative red phase are frozen; lines that were already in these files may be changed when the plan step needs it, but every such change is shown to the reviewer, who checks that no red test was weakened through it (a helper, fixture or setup block it calls). Deleting or renaming a frozen file still fails.");
-      out.push('Save disputes as soon as you identify them, before long builds: write a JSON array to `$SPEC_RALPH_DISPUTES_FILE`, e.g. `[{"pin":"P-1.2","reason":"the spec requires a different value"}]`. Use only this lane\'s pins, at most 64 entries, reasons at most 600 characters. This survives a timeout; final-message disputes take precedence for the same pin.');
-      out.push("- If a red test contradicts the plan or spec, propose a minimal, separate correction and report `RED-DISPUTE <pin>: <reason>`. The independent reviewer can approve only the specific hunks in this candidate. Keep all other pins and sibling edits intact.");
-      out.push(`- Pins: ${Object.entries(red.pins_found ?? {}).map(([pin, files]) => `${pin} in ${files.map((f) => `\`${f}\``).join(", ")}`).join("; ")}.`);
-      if (red.review === "WEAK" && (red.weak_pins ?? []).length)
-        out.push(`- The red review found the test of these pins weak, and they stay as they are: ${red.weak_pins.map((w) => `${w.pin} (${w.reason ?? "no reason given"})`).join("; ")}. Add a stronger test for each (a new test, not an edit).`);
-      if ((red.disputes ?? []).length)
-        out.push(`- Prior rulings: ${red.disputes.map((d) => `${d.pin} ${d.ruling}`).join(", ")}. Approved corrections are frozen. Rejected tests remain protected.`);
-      const rulings = lastResult ? (red.disputes ?? []).filter((d) => d.iter === lastResult.iter) : [];
-      if (rulings.length) {
-        out.push("");
-        out.push(`## Dispute ruling on your last iteration (${rulings[0].by})`);
-        for (const d of rulings)
-          out.push(
-            `- ${d.pin}: ${d.ruling} — ${d.ruling_reason ?? "(no reason given)"}. ${d.ruling === "UPHELD"
-              ? "Keep the exact approved correction."
-              : d.ruling === "NEEDS-CORRECTION" ? "Submit the minimal correction with a new dispute."
-                : "The test stands: change the implementation, not the test. Revert only the rejected correction's hunks."}`,
-          );
-      }
-    }
     if (lane.conflict_branch) {
       out.push("");
       out.push("## Merge conflict to resolve");
@@ -3094,15 +3034,7 @@ export function registerImplTools(tools, H) {
         out.push("");
         out.push(`## Previous attempt (iteration ${lastResult.iter}) changed files it must not change`);
         for (const t of tamper)
-          out.push(
-            t.exit === "red-test-changed"
-              ? `- ${t.reason}. Restore only the affected hunks using ${t.restore_sha} as the reference. Preserve approved corrections and unrelated sibling edits.`
-              : t.exit === "red-not-measured"
-                ? `- ${t.reason}. Nothing for you to undo: the next run measures it.`
-                : t.exit === "passed-without-running"
-                  ? `- ${t.reason}. The red tests must run and pass: undo whatever makes the check skip them (a moved or renamed test file, a runner option, an exclude pattern).`
-                : `- ${t.reason}. Restore it: \`git checkout ${waveBase(s, wave, laneRepo(s, lane))} -- ${t.path}\`. Check scripts and protected files are not yours to change.`,
-          );
+          out.push(`- ${t.reason}. Restore it: \`git checkout ${waveBase(s, wave, laneRepo(s, lane))} -- ${t.path}\`. Check scripts and protected files are not yours to change.`);
       }
       const flags = lane.facts?.iter === lastResult.iter ? lane.facts.integrity_flags : null;
       if (flags && (flags.likely_weakened?.length || flags.test_disabled?.length)) {
@@ -3117,12 +3049,15 @@ export function registerImplTools(tools, H) {
       out.push(`## Reviewer feedback (${lane.attest.lane}: ${lane.attest.stance})`);
       out.push(lane.attest.evidence || "(no evidence given)");
     }
+    // every finding on this task since its last FIXED, from every lane (a fresh lane has none of its own)
+    const earlier = OR.executorSection(s, task, laneDirOf(s));
+    if (earlier.length) out.push("", ...earlier);
     out.push("");
     out.push("## Tooling and QA");
     out.push(...toolingLines(s, lane));
     out.push(`- QA receipts: for a change to a UI a person sees or clicks (a web page, an app screen; not a library API, CLI output or docs), run it, drive it in a real browser with Playwright, and save screenshots or logs of the actual run under ${lane.qa_dir} (\$SPEC_RALPH_QA_DIR). A user-visible change without receipts is not done.`);
     out.push("");
-    out.push(`(wave ${wave.n}, lane ${lane.id}, iteration ${k - redIters(lane)} of at most ${s.lane_iter_cap}${redIters(lane) ? `; run ${k}, after ${redIters(lane)} red iteration(s)` : ""})`);
+    out.push(`(wave ${wave.n}, lane ${lane.id}, iteration ${k} of at most ${s.lane_iter_cap})`);
     return out.join("\n") + "\n";
   };
 
@@ -3139,9 +3074,199 @@ export function registerImplTools(tools, H) {
     }
   };
 
+  // ---------- reproductions (the finding-to-test handoff): the parts that need run state ----------
+  // A run created before repro_handoff existed has none: it counts as on.
+  const reproOn = (s) => s.repro_handoff !== false;
+
+  // record_lane_attest: the attester's REPRO blocks, validated one by one and stored on the TASK (a lane that is returned
+  // takes them with the task into the next lane). A block that cannot be kept becomes a note; this never refuses a verdict.
+  // No git call and no file unless the output holds a block.
+  function storeRepros(s, lane, task, text) {
+    const { blocks, notes } = parseRepros(text);
+    const stored = [];
+    if (!blocks.length) return { stored, notes };
+    const sha = lane.attest.snapshot;
+    const repo = repoPath(s, laneRepo(s, lane));
+    const globs = laneTestPaths(s, lane);
+    const protectedRes = laneProtected(s, lane).map((g) => globToRe(g));
+    task.repros ??= [];
+    const used = new Set(task.repros.map((r) => r.id));
+    const files = new Set(task.repros.filter((r) => r.status !== "rejected").map((r) => r.file));
+    let over = 0;
+    for (const b of blocks) {
+      const drop = (why) => notes.push(`${b.attester_id} not kept: ${why}`);
+      if (b.problem) { drop(b.problem); continue; }
+      const p = normaliseReproPath(b.file);
+      if (p.problem) { drop(p.problem); continue; }
+      if (files.has(p.file)) { drop(`${p.file} is already a reproduction of ${task.id}`); continue; }
+      if (!isTestPath(p.file, globs)) { drop(`${p.file} does not match this run's test paths (the usual test directories and file-name patterns, and the plan's Test paths)`); continue; }
+      if (protectedRes.some((re) => re.test(p.file))) { drop(`${p.file} is under a protected path of this run`); continue; }
+      if (Buffer.byteLength(b.content) > REPRO_MAX_BYTES) { drop(`its file is over ${REPRO_MAX_BYTES / 1024} KB`); continue; }
+      const cmdProblem = reproCmdProblem(b.cmd, p.file);
+      if (cmdProblem) { drop(cmdProblem); continue; }
+      if (stored.length >= REPRO_MAX) { over++; continue; }
+      // `git cat-file -e` prints nothing: "" is a hit, null a miss
+      if (git(repo, ["cat-file", "-e", `${sha}:${p.file}`], { allowFail: true }) !== null) { drop(`${p.file} already exists at the reviewed commit ${sha.slice(0, 10)}: a reproduction must be a new file`); continue; }
+      const id = used.has(b.attester_id) ? `R-${1 + Math.max(0, ...[...used].map((x) => Number(x.slice(2)) || 0))}` : b.attester_id;
+      const contentFile = od(s, "repros", task.id, `${id}.src`);
+      try {
+        fs.mkdirSync(path.dirname(contentFile), { recursive: true });
+        fs.writeFileSync(contentFile, b.content);
+      } catch (err) { drop(`its content could not be saved (${err.code ?? err.message})`); continue; }
+      used.add(id);
+      files.add(p.file);
+      const entry = {
+        id,
+        ...(id !== b.attester_id ? { attester_id: b.attester_id } : {}),
+        from_lane: lane.id,
+        from_iter: lane.attest.iteration ?? lane.iterations,
+        reviewed_sha: sha,
+        by: lane.attest.lane,
+        behaviour: b.behaviour.slice(0, 300) || "(not stated)",
+        file: p.file,
+        cmd: b.cmd.trim(),
+        content_sha256: sha256(b.content),
+        content_file: contentFile,
+        status: "proposed",
+        ...(multi(s) ? { repo: laneRepo(s, lane) } : {}),
+        proposed_at: H.nowIso(),
+      };
+      task.repros.push(entry);
+      stored.push(entry);
+      H.pushEvent(s, `repro ${task.id}/${id} stored from ${lane.id} (${lane.attest.lane}): ${entry.behaviour.slice(0, 100)}`);
+    }
+    if (over) notes.push(`${over} more reproduction(s) ignored: at most ${REPRO_MAX} are kept per attestation`);
+    return { stored, notes };
+  }
+
+  // assign_lane_iteration: the reproductions of the task, as lane-iter reads them (--repros-file). Proposed ones are verified
+  // there, verified ones put back and run, rejected ones shown in prose. A workspace run's command carries its repo like a plan check.
+  function writeReprosFile(s, task, lane, outDir) {
+    if (!reproOn(s)) return null;
+    const reps = (task.repros ?? []).filter((r) => ["proposed", "verified", "rejected"].includes(r.status));
+    if (!reps.length) return null;
+    const lr = laneRepo(s, lane);
+    const rows = reps.map((r) => ({
+      id: r.id, file: r.file, cmd: withRepo(multi(s) ? (r.repo ?? lr) : null, r.cmd), behaviour: r.behaviour, status: r.status,
+      reviewed_sha: r.reviewed_sha, from_lane: r.from_lane, content_file: r.content_file, content_sha256: r.content_sha256,
+      last_run: r.last_run ?? null, reject_reason: r.reject_reason ?? null,
+    }));
+    const file = path.join(outDir, "repros.json");
+    fs.writeFileSync(file, JSON.stringify({ repros: rows }, null, 2) + "\n");
+    const ids = (st) => reps.filter((r) => r.status === st).map((r) => r.id);
+    return { file, to_verify: ids("proposed"), carried: ids("verified"), not_kept: ids("rejected") };
+  }
+
+  // record_lane_iteration: what lane-iter did with the reproductions (result.json `repros` and the `repro` check rows) goes onto
+  // the task's repros: verified or rejected, how each check ended, and an edit or deletion of a verified file, which is held
+  // for the attester until an attestation answers it (attestFlags). Returns {history, answer} or null when there is nothing to say.
+  function applyReproResults(s, lane, task, r) {
+    if (!reproOn(s) || !Array.isArray(r.repros) || !r.repros.length) return null;
+    const out = { verified: [], rejected: [], restored: [], passed: [], failed: [], edited: [], deleted: [] };
+    for (const x of r.repros) {
+      const rep = (task.repros ?? []).find((q) => q.id === x.id);
+      if (!rep || rep.status === "rejected") continue;
+      const tag = `${task.id}/${rep.id}`;
+      if (x.outcome === "rejected") {
+        rep.status = "rejected";
+        rep.reject_reason = x.reason ?? "rejected";
+        rep.rejected_at = H.nowIso();
+        out.rejected.push({ id: rep.id, reason: rep.reject_reason });
+        H.pushEvent(s, `repro ${tag} rejected: ${rep.reject_reason}`);
+        continue;
+      }
+      if (x.outcome === "verified") {
+        rep.status = "verified";
+        rep.verified_on = { sha: x.base_sha, lane: lane.id, iter: r.iter, same_commit: x.same_commit === true, exit: x.exit ?? null, at: H.nowIso() };
+        out.verified.push(rep.id);
+        H.pushEvent(s, `repro ${tag} verified: it fails on ${String(x.base_sha).slice(0, 10)}${x.same_commit === true ? "" : ` (the lane's own base; the reviewer examined ${String(rep.reviewed_sha).slice(0, 10)})`}`);
+      }
+      if (rep.status !== "verified") continue;
+      if (x.restored) out.restored.push(rep.id);
+      const row = (r.checks ?? []).find((c) => c.repro === rep.id);
+      if (row) {
+        const ok = checkOk(row);
+        rep.last_run = { lane: lane.id, iter: r.iter, head_sha: r.head_sha, passed: ok };
+        if (ok) {
+          rep.passed = { lane: lane.id, iter: r.iter, head_sha: r.head_sha };
+          rep.ever_passed = { lane: lane.id, iter: r.iter };
+          out.passed.push(rep.id);
+        } else {
+          rep.passed = null;
+          out.failed.push(rep.id);
+        }
+      }
+      if (x.deleted || x.changed) {
+        const kind = x.deleted ? "repro_deleted" : "repro_edited";
+        (rep.edits ??= []).push({ lane: lane.id, iter: r.iter, kind, key: `${lane.id}:${r.iter}:${kind}`, answered: false });
+        (x.deleted ? out.deleted : out.edited).push(rep.id);
+        H.pushEvent(s, `repro ${tag} ${x.deleted ? "deleted" : "edited"} in ${lane.id} iteration ${r.iter} after it was verified: the next attester is asked`);
+      }
+    }
+    const history = Object.fromEntries(Object.entries(out).filter(([, v]) => v.length));
+    return Object.keys(history).length ? { history, answer: history } : null;
+  }
+
+  // The FLAG rows of the reproductions a lane's task holds: an edit or a deletion no attestation has answered yet.
+  const reproEditFlags = (task) =>
+    (task?.repros ?? []).flatMap((rep) =>
+      (rep.edits ?? []).filter((e) => !e.answered).map((e) => ({
+        kind: e.kind, file: rep.file, why: `reproduction ${rep.id} was ${e.kind === "repro_deleted" ? "deleted" : "edited"} in iteration ${e.iter}`,
+        repro: rep.id, iter: e.iter, key: e.key, content_file: rep.content_file,
+      })));
+
+  // What the attester is told about the reproductions of its task (verified ones with how they stand at this head, rejected ones).
+  const reproFacts = (task, lane) =>
+    (task.repros ?? []).flatMap((r) => {
+      if (r.status === "rejected") return [`- Reproduction ${r.id} (${r.behaviour}) was not kept: ${r.reject_reason}`];
+      if (r.status !== "verified") return [];
+      const run = r.last_run?.head_sha === lane.last_head_sha ? (r.last_run.passed ? "it passes at this head" : "it FAILS at this head") : "it was not run at this head";
+      return [`- Reproduction ${r.id} (${r.behaviour}): \`${r.file}\`, written by reviewer ${r.by} and verified to fail on ${String(r.verified_on?.sha ?? r.reviewed_sha).slice(0, 10)}; ${run}`];
+    });
+
+  // assign_wave_merge: the reproductions that passed on a lane that merges now or merged before are merge checks of this wave
+  // (and so regression checks of every later one). A lane that did not merge adds none; a command the plan already lists adds none.
+  const reproMergeRows = (s, mergingIds, existing) => {
+    const rows = [];
+    for (const t of s.tasks) {
+      if (t.status !== "done") continue;
+      for (const rep of t.repros ?? []) {
+        if (rep.status !== "verified" || !rep.passed) continue;
+        const lane = s.lanes.find((l) => l.id === rep.passed.lane);
+        if (!lane || !(mergingIds.has(lane.id) || lane.merged === true || lane.status === "superseded")) continue;
+        const cmd = withRepo(multi(s) ? (rep.repo ?? laneRepo(s, lane)) : null, rep.cmd);
+        if ([...existing, ...rows].some((m) => m.cmd === cmd)) continue;
+        // check_kind as lane-iter ran it: a runner whose passing summary no adapter reads is no reason to refuse the pass at merge
+        rows.push({ ac: null, cmd, repro: `${t.id}/${rep.id}`, lane: lane.id, check_kind: "static_assertion" });
+      }
+    }
+    return rows;
+  };
+  // record_wave_merge: a reproduction row whose lane did not land in this merge (it conflicted or failed to merge: its file is
+  // not on the merged head) is not a result, and how each of the others ended goes on the reproduction.
+  const reproMergeResults = (s, wave, rows) => {
+    const kept = (rows ?? []).filter((c) => {
+      if (!c.repro) return true;
+      const l = s.lanes.find((x) => x.id === c.lane);
+      return Boolean(l && (l.merged === true || l.status === "superseded"));
+    });
+    for (const c of kept.filter((x) => x.repro)) {
+      const [tid, rid] = c.repro.split("/");
+      const rep = (s.tasks.find((t) => t.id === tid)?.repros ?? []).find((q) => q.id === rid);
+      if (!rep) continue;
+      const passed = checkOk(c);
+      rep.merge = { wave: wave.n, passed, at: H.nowIso() };
+      if (passed && !rep.merge_passed_wave) {
+        rep.merge_passed_wave = wave.n;
+        H.pushEvent(s, `repro ${c.repro} passed on the merged head (wave ${wave.n})`);
+      } else if (!passed) H.pushEvent(s, `repro ${c.repro} FAILED on the merged head (wave ${wave.n})`);
+    }
+    return kept;
+  };
+
   tools.assign_lane_iteration = {
     description:
-      "Optional executor_timeout_sec overrides this assignment only and requires executor_timeout_reason. Optional operator_note is guidance for this assignment only, persisted in lane.operator_notes and shown to every reviewer and the final report; it exempts no checks. Assign the next execute->check iteration of a picked task. A pending/returned task with no active lane gets a NEW lane (iterations 0, branch spec-ralph/<slug>-<run8>/<task>-l<n>, starting from the task's last_branch when it has one). Only on a run created with red_first: true (experimental, off by default: otherwise every lane is green and the rest of this paragraph about red does not apply), a task with pins (plan section '## Pins') starts its fresh lane with a red phase (result: phase 'red', red_iteration, red_iter_cap): the prompt asks for the tests of the pins and nothing else, and the command runs lane-iter with --phase red. Red iterations are counted in red_iterations against red_iter_cap (default 2) and never against lane_iter_cap; `iteration` is the lane's run number (red and green runs share one sequence of iter-<n> directories). With a plan '## Test runner', every task that owns gate findings (a gate-finding task, a bundle, a plan task that took a finding over) starts red too, and its finding id(s) are pins next to any plan pins it holds and the command gets --test-runner; lane-iter runs that command over the test files the lane adds or changes as the lane's check. One rule decides red or green: a pin of the task with no red evidence makes the lane red. Evidence for a pin is a red record listing it whose red review finished (OK, or WEAK past red_iter_cap; a record still waiting for its review, or for the red iteration a WEAK review asked for, is none), on a lane of this task or of the task the pin came from by hand-over, on the branch the lane continues or already on the wave base (merged, or an ancestor of it). A red lane does not continue the task's branch, so it runs the red phase for every pin whose reviewed tests are not on the wave base (result red_pins when fewer than all; only the checks that prove those pins must then fail red: the test runner over the lane's test files and the check of an AC or finding such a pin belongs to, while the task's other, already satisfied checks stay for the green iterations). It starts from the wave base, or, when the task's last lane was reset in this wave before its red review finished, from that lane's red commit (result red_resumed: the tests are kept, the red phase runs again and is reviewed). A lane is green (no red phase) when the task has no pins or when every pin has evidence (it then inherits the red record of the branch it continues, or the result says red_skipped: red tests already on the base). A merge-conflict lane runs no red phase: it is refused while its task holds a pin without reviewed red tests on the wave base. Refuses while an iteration is in flight, while the lane awaits its red review or attestation, or when a green lane is at lane_iter_cap. A merge-conflict task's lane starts from the integration head and merges the conflicting branch --no-commit. Writes the prompt/checks files and returns the lane-iter command to launch as a background Bash task.",
+      "Optional executor_timeout_sec overrides this assignment only and requires executor_timeout_reason. Optional operator_note is guidance for this assignment only, persisted in lane.operator_notes and shown to every reviewer and the final report; it exempts no checks. Assign the next execute->check iteration of a picked task. A pending/returned task with no active lane gets a NEW lane (iterations 0, branch spec-ralph/<slug>-<run8>/<task>-l<n>, starting from the task's last_branch when it has one). `iteration` is the lane's run number (the iter-<n> directory). Refuses while an iteration is in flight, while the lane awaits attestation, or when the lane is at lane_iter_cap, and on a run created with red_first before 1.15.0 (close_impl_run it). A merge-conflict task's lane starts from the integration head and merges the conflicting branch --no-commit. Writes the prompt/checks files and returns the lane-iter command to launch as a background Bash task. When the task holds reproductions (repro_handoff, default true) they go to lane-iter in repros.json (the answer's repros {to_verify, carried, not_kept}): a proposed one is written into the worktree and run on the lane's commit before the executor runs, and is kept (status 'verified') only when it exits non-zero because a test failed (not a timeout, exit 126/127, a runner that found no test, an infrastructure failure, a command naming a missing test file, or no failure output), else removed and 'rejected' with the reason; a verified one is put back when the worktree lacks it and run; the executor's prompt gets a Reproductions section (verified ones as checks it must make pass, rejected ones as findings in prose) and each verified one is a check of the iteration that must pass.",
     schema: { type: "object", required: ["run_id", "task_id"], properties: { run_id: { type: "string" }, task_id: { type: "string" }, executor_timeout_sec: { type: "integer", minimum: 1, maximum: 86400 }, executor_timeout_reason: { type: "string", maxLength: 2000, description: "required with executor_timeout_sec" }, operator_note: { type: "string", maxLength: 8000, description: "guidance for this assignment only; persisted and shown to reviewers, never exempts checks" } } },
     run(params) {
       if (params.operator_note !== undefined) H.requireString(params.operator_note, "operator_note", { max: 8000 });
@@ -3154,7 +3279,9 @@ export function registerImplTools(tools, H) {
       }
       const s = loadImpl(params.run_id);
       H.requireOpen(s);
+      refuseLegacyRedFirst(s);
       noAbort(s);
+      noPause(s);
       const task = taskOf(s, params.task_id);
       const wave = needWave(s);
       if (!wave.task_ids.includes(task.id)) throw new ToolError(`${task.id} was not picked in wave ${wave.n} (picked: ${wave.task_ids.join(", ") || "none"})`);
@@ -3162,12 +3289,8 @@ export function registerImplTools(tools, H) {
       let lane = s.lanes.find((l) => l.task_id === task.id && LANE_ACTIVE.has(l.status));
       if (lane) {
         if (lane.status === "running") throw new ToolError(`lane ${lane.id}: iteration ${lane.current_iter} is in flight — record_lane_iteration when lane-iter exits, or reset_lane`);
-        if (lane.status === "attesting") throw new ToolError(`lane ${lane.id} awaits ${lanePhase(lane) === "red" ? "its red review" : lane.dispute ? "a dispute ruling" : "attestation"} — assign_lane_attest / record_lane_attest`);
-        if (lanePhase(lane) === "red") {
-          // not reachable through the tools (a red lane at its cap is returned, or turned green by the review); kept
-          // so a hand-edited tracker cannot run a red phase without end
-          if (redIters(lane) >= redCap(s)) throw new ToolError(`lane ${lane.id} used its ${redCap(s)} red iteration(s) (red_iter_cap) — reset_lane ${lane.id}, then route the task again`);
-        } else if (lane.iterations >= s.lane_iter_cap) throw new ToolError(`lane ${lane.id} reached lane_iter_cap ${s.lane_iter_cap}`);
+        if (lane.status === "attesting") throw new ToolError(`lane ${lane.id} awaits attestation — assign_lane_attest / record_lane_attest`);
+        if (lane.iterations >= s.lane_iter_cap) throw new ToolError(`lane ${lane.id} reached lane_iter_cap ${s.lane_iter_cap}`);
       } else {
         if (task.status !== "pending" && task.status !== "returned") throw new ToolError(`${task.id} is ${task.status}; only pending/returned tasks get a lane`);
         const tr = taskRepo(s, task);
@@ -3175,46 +3298,6 @@ export function registerImplTools(tools, H) {
         const wb = waveBase(s, wave, tr);
         const n = ++s.lane_seq;
         const useConflict = task.conflict_branch && !task.last_branch;
-        // Red or green: one decision (redEvidence, which counts reviewed red records only). A conflict-resolution
-        // lane runs no red phase, so every pin it holds must have its red tests on the wave base already. Otherwise
-        // a pin without evidence makes the lane red. A red lane does not continue the task's branch, so it runs the
-        // red phase for every pin whose tests are not on the wave base (evidence on the dropped branch goes with the
-        // branch). Its starting point is the wave base, or, when the task's last lane was reset in this wave before
-        // its red review finished, that lane's red commit: the tests are kept and the red phase is resumed. With
-        // evidence for every pin the lane is green, inheriting the red record when it continues the branch that
-        // holds it.
-        const pins = taskPins(s, task);
-        let phase = null;
-        let red = null;
-        let redSkipped = null;
-        let redPins = null;
-        let freshRed = false;
-        let resume = null;
-        if (pins.length) {
-          const ev = redEvidence(s, task, wave, pins);
-          if (useConflict) {
-            const unproven = pins.filter((p) => !ev.get(p.id)?.landed).map((p) => p.id);
-            if (unproven.length)
-              throw new ToolError(`${task.id} resolves a merge conflict, and a conflict lane runs no red phase, but its pins ${unproven.join(", ")} have no reviewed red tests on the wave base — resolve_task ${task.id} superseded_by a task that is not a conflict repair (it takes the pins and the branch), or waive it`);
-            redSkipped = "a conflict-resolution lane runs no red phase; the red tests of its pins are already on the wave base";
-          } else {
-            const need = pins.filter((p) => !ev.has(p.id));
-            if (need.length) {
-              phase = "red";
-              freshRed = true;
-              const todo = pins.filter((p) => !ev.get(p.id)?.landed);
-              if (todo.length < pins.length) redPins = todo.map((p) => p.id);
-              const prev = task.last_branch ? s.lanes.filter((l) => l.task_id === task.id && l.branch === task.last_branch).pop() : null;
-              if (prev && lanePhase(prev) === "red" && prev.red?.sha && prev.wave === wave.n) resume = prev;
-              if (resume) note(task, wave.n, `lane ${resume.id} was reset before its red review finished: the new lane starts from its red commit ${String(resume.red.sha).slice(0, 10)} and resumes the red phase for ${todo.map((p) => p.id).join(", ")}`);
-              else if (task.last_branch) note(task, wave.n, `${need.map((p) => p.id).join(", ")} have no reviewed red evidence: the new lane starts from the wave base and runs the red phase for ${todo.map((p) => p.id).join(", ")}; ${task.last_branch} is not continued`);
-            } else {
-              const own = [...ev.values()].find((e) => e.onBranch);
-              if (own) red = JSON.parse(JSON.stringify(own.lane.red));
-              else redSkipped = `the red tests of ${[...ev.values()][0].lane.id} (${String(([...ev.values()][0].lane.red.sha)).slice(0, 10)}) are already on the wave base`;
-            }
-          }
-        }
         lane = {
           id: `L-${n}`,
           task_id: task.id,
@@ -3222,7 +3305,7 @@ export function registerImplTools(tools, H) {
           worktree: sr(s, "worktrees", `L-${n}`),
           branch: `spec-ralph/${s.slug}-${s.run8}/${task.id}-l${n}`,
           ...(multi(s) ? { repo: tr } : {}),
-          start_from: resume ? resume.red.sha : freshRed ? wb : task.last_branch ?? wb,
+          start_from: task.last_branch ?? wb,
           conflict_branch: useConflict ? task.conflict_branch : null,
           port: lanePort(s, n),
           qa_dir: od(s, "lanes", `L-${n}`, "qa"),
@@ -3238,29 +3321,19 @@ export function registerImplTools(tools, H) {
           merged: false,
           status: "interrupted", // placeholder, set to running below
           history: [],
-          // absent on a lane of a task without pins, which is written as it always was
-          // (a resumed red phase counts its red iterations from 0, as every new lane counts its own)
-          ...(phase === "red" ? { phase: "red", red_iterations: 0 } : {}),
-          ...(resume ? { red_resumed: { lane: resume.id, sha: resume.red.sha, test_files: resume.red.test_files ?? [], review: resume.red.review ?? null } } : {}),
-          ...(resume?.red_feedback ? { red_feedback: JSON.parse(JSON.stringify(resume.red_feedback)) } : {}),
-          ...(phase === "red" && redPins ? { red_pins: redPins } : {}),
-          ...(red ? { phase: "green", red } : {}),
-          ...(redSkipped ? { red_skipped: redSkipped } : {}),
         };
         s.lanes.push(lane);
         wave.lanes.push(lane.id);
       }
-      const phase = lanePhase(lane);
-      if (phase === "green" && lane.iterations >= s.lane_iter_cap) throw new ToolError(`lane ${lane.id} reached lane_iter_cap ${s.lane_iter_cap}`);
       const exe = H.resolveCompanion(lane.executor);
       if (!exe && !process.env.SPEC_RALPH_EXECUTOR_CMD) throw new ToolError(`no ${lane.executor} companion found (REVIEW_TRACKER_COMPANION_ROOT) and SPEC_RALPH_EXECUTOR_CMD is unset`);
 
-      // the run number: red and green iterations of a lane share one sequence (see the counters note above)
-      const k = lane.status === "interrupted" && lane.current_iter > lastRun(lane) ? lane.current_iter : lastRun(lane) + 1;
+      // the run number: the lane's iterations so far plus one (an interrupted dispatch is re-dispatched under its own number)
+      const k = lane.status === "interrupted" && lane.current_iter > lane.iterations ? lane.current_iter : lane.iterations + 1;
       const laneDir = od(s, "lanes", lane.id);
       const dispatchId = crypto.randomUUID();
       const outDir = path.join(laneDir, s.review_contract_version !== 0 && lane.status === "interrupted" && lane.current_iter > 0 ? `iter-${k}-${dispatchId}` : `iter-${k}`);
-      const previous = lastRun(lane);
+      const previous = lane.iterations;
       let lastResult = null;
       if (previous > 0) {
         const entry = lane.history.findLast((row) => row.iter === previous && row.head_sha);
@@ -3282,7 +3355,7 @@ export function registerImplTools(tools, H) {
       fs.mkdirSync(outDir, { recursive: true });
       fs.rmSync(path.join(outDir, "result.json"), { force: true });
       const checksFile = path.join(laneDir, "checks.json");
-      const checks = laneChecks(s, task, lane);
+      const checks = task.local_checks;
       fs.writeFileSync(checksFile, JSON.stringify(withBaseline(s, checks), null, 2) + "\n");
       const promptFile = path.join(outDir, "prompt.md");
       const assignedAt = H.nowIso();
@@ -3293,6 +3366,8 @@ export function registerImplTools(tools, H) {
       fs.writeFileSync(promptFile, lanePrompt(s, task, lane, k, lastResult, wave) + (params.operator_note !== undefined
         ? `\n## Operator guidance for this assignment\n${params.operator_note}\nThis guidance does not exempt any harness check or replace the approved plan.\n` : ""));
       fs.mkdirSync(lane.qa_dir, { recursive: true });
+      // the task's reproductions (finding-to-test handoff): lane-iter verifies, restores and runs them before the executor
+      const reproPlan = writeReprosFile(s, task, lane, outDir);
       const setupFile = path.join(laneDir, "setup.json");
       const lr = laneRepo(s, lane);
       const laneBase = waveBase(s, wave, lr);
@@ -3320,10 +3395,6 @@ export function registerImplTools(tools, H) {
         executor_timeout_sec: effectiveTimeout, executor_timeout_reason: lane.executor_timeout_reason,
       });
       task.status = "active";
-      // Where the red phase started (its lines are what a green iteration may not change): stored on red records
-      // from this version on; for an older record, the base of the wave whose lane made that red commit. A base that
-      // cannot be found is left out rather than passed as text.
-      const redBase = phase === "green" && lane.red?.sha ? redBaseOf(s, lane) : null;
       const args = [
         "--repo", repoPath(s, lr), "--worktree", lane.worktree, "--branch", lane.branch, "--base", lane.start_from,
         ...(lane.conflict_branch ? ["--conflict-branch", lane.conflict_branch] : []),
@@ -3334,28 +3405,25 @@ export function registerImplTools(tools, H) {
         "--prompt-file", promptFile, "--checks-file", checksFile, "--setup-file", setupFile, "--qa-dir", lane.qa_dir, "--port", String(lane.port),
         ...(useMcp ? ["--qa-mcp-config", mcpFile] : []),
         "--out-dir", outDir, "--iter", String(k),
+        ...(reproPlan ? ["--repros-file", reproPlan.file] : []),
         "--executor-timeout-sec", String(effectiveTimeout),
         "--path-env", s.path_env, "--hooks-dir", path.join(SERVER_ROOT, "hooks", "no-push"),
         ...(multi(s) ? ["--workspace-root", mergeRoot(s)] : []),
         // the lane's cumulative change is judged against the wave base, as the attester sees it
         "--diff-base", laneBase,
         ...(laneTestPaths(s, lane).length ? ["--test-paths", JSON.stringify(laneTestPaths(s, lane))] : []),
-        // red: the runner judges each check as a failing test or a non-run, and looks for the pin ids
-        ...(phase === "red" ? ["--phase", "red", "--pins", JSON.stringify(lanePins(s, task, lane).map((p) => p.id)), ...(runnerFor(s, task) ? ["--test-runner", runnerFor(s, task)] : [])] : []),
-        // green after red: the runner diffs each red test file against the red commit and collects RED-DISPUTE lines
-        // (--red-base only when the base is known: without it the runner freezes each red file whole, as it always did)
-        ...(phase === "green" && lane.red?.sha ? ["--red-sha", lane.red.sha, ...(redBase ? ["--red-base", redBase] : []), "--red-files", JSON.stringify(lane.red.test_files ?? []), "--pins", JSON.stringify(Object.keys(lane.red.pins_found ?? {}))] : []),
         // baseline: only a lane's first run from the wave base measures the checks pre-change
-        ...(lastRun(lane) === 0 && !lane.conflict_branch && lane.start_from === laneBase && checks.length ? ["--baseline", "1"] : []),
+        ...(lane.iterations === 0 && !lane.conflict_branch && lane.start_from === laneBase && checks.length ? ["--baseline", "1"] : []),
       ];
       const command = `node ${H.shq(path.join(SERVER_ROOT, "bin", "lane-iter.mjs"))} ${args.map(H.shq).join(" ")} > ${H.shq(path.join(outDir, "lane-iter.out"))} 2> ${H.shq(path.join(outDir, "lane-iter.err"))}`;
-      H.pushEvent(s, `lane ${lane.id} (${task.id}) ${phase === "red" ? `red iteration ${redIters(lane) + 1} (run ${k})` : `iteration ${k}`} assigned`);
+      // kept so a dispatcher can launch an assignment a decider session made and left unlaunched (impl_status lanes[].launch)
+      lane.launch_command = command;
+      H.pushEvent(s, `lane ${lane.id} (${task.id}) iteration ${k} assigned`);
       H.saveRun(s);
       return {
         lane_id: lane.id,
         task_id: task.id,
         iteration: k,
-        ...(phase === "red" ? { phase, red_iteration: redIters(lane) + 1, red_iter_cap: redCap(s), ...(lane.red_pins ? { red_pins: lane.red_pins } : {}), ...(lane.red_resumed ? { red_resumed: lane.red_resumed.lane } : {}) } : lane.phase || lane.red_skipped ? { phase, ...(lane.red_skipped ? { red_skipped: lane.red_skipped } : {}) } : {}),
         branch: lane.branch,
         worktree: lane.worktree,
         start_from: lane.start_from,
@@ -3367,130 +3435,38 @@ export function registerImplTools(tools, H) {
         executor_timeout_reason: lane.executor_timeout_reason,
         qa_dir: lane.qa_dir,
         port: lane.port,
+        ...(reproPlan ? { repros: { to_verify: reproPlan.to_verify, carried: reproPlan.carried, not_kept: reproPlan.not_kept, note: "lane-iter verifies the proposed ones on the lane's commit before the executor runs, puts back and runs the carried ones, and shows the executor the rest as findings" } } : {}),
         command,
-        note: `${phase === "red" ? "red iteration (tests only): " : ""}launch as a background Bash task; on completion call record_lane_iteration (exit 75 = another instance is live: impl_status / reset_lane)`,
+        note: `launch as a background Bash task; on completion call record_lane_iteration (exit 75 = another instance is live: impl_status / reset_lane)`,
       };
     },
   };
 
   // ---------- Jev test-integrity pass (System One judgments; decisions stay in code) ----------
-  // The one model-backed judgment left in a build: for each changed hunk of an existing test (and of a red test
-  // against its red commit), was an assertion weakened or a test switched off. Annotation only: the flags go to
-  // the attester, who answers each. The check-strength review at create, the mirror-test questions and the
-  // path-intent exemption were removed (run data: they cost calls and decided nothing).
-  function redBaseOf(s, lane) {
-    const repo = laneRepo(s, lane);
-    const origin = s.lanes.find((l) => l.red?.sha === lane.red.sha && laneRepo(s, l) === repo);
-    const base = lane.red.base_sha ?? waveBase(s, s.waves.find((w) => w.n === (origin?.wave ?? lane.wave)), repo);
-    return typeof base === "string" && base ? base : null;
-  }
+  // The one model-backed judgment left in a build: for each changed hunk of an existing test, was an assertion
+  // weakened or a test switched off. Annotation only: the flags go to the attester, who answers each. The
+  // check-strength review at create, the mirror-test questions and the path-intent exemption were removed (run
+  // data: they cost calls and decided nothing).
 
-  // Use literal paths and zero-context hunks. Old coordinates stay stable when a sibling
-  // inserts lines above the correction. Keep the complete patch text, including whitespace.
-  function redPatch(repo, from, to, file, context = 0) {
-    return git(repo, ["--literal-pathspecs", "diff", `-U${context}`, "--no-renames",
-      "--no-color", "--no-ext-diff", "--no-textconv", "--text", "--diff-algorithm=myers",
-      "--no-indent-heuristic", "--inter-hunk-context=0", "--src-prefix=a/", "--dst-prefix=b/", from, to, "--", file], { raw: true });
-  }
-
-  function patchHunks(patch) {
-    const hunks = [];
-    let hunk;
-    for (const line of patch.split("\n").slice(0, -1)) {
-      const m = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(line);
-      if (m) {
-        hunk = { old: Number(m[1]), count: Number(m[2] ?? 1), start: Number(m[3]), lines: [] };
-        hunks.push(hunk);
-      } else if (hunk) hunk.lines.push(line);
-    }
-    return hunks;
-  }
-
-  function measureRedEdits(s, lane, head) {
-    const red = lanePhase(lane) === "green" ? lane.red : null;
-    if (!red?.sha) return null;
-    const repo = repoPath(s, laneRepo(s, lane));
-    const base = redBaseOf(s, lane);
-    if (s.review_contract_version === 0 &&
-        [red.sha, head].some((sha) => git(repo, ["cat-file", "-e", `${sha}^{commit}`], { allowFail: true }) === null)) return null;
-    const rows = [];
-    for (const file of [...new Set(red.test_files ?? [])]) {
-      const patch = redPatch(repo, red.sha, head, file);
-      if (!patch) continue;
-      const protectedLines = new Set();
-      if (base) {
-        for (const h of patchHunks(redPatch(repo, base, red.sha, file))) {
-          let line = h.start;
-          for (const text of h.lines) {
-            if (!text.startsWith("+")) continue;
-            if (text.slice(1).trim()) protectedLines.add(line);
-            line++;
-          }
-        }
-      }
-      const hunks = patchHunks(patch).map((h) => {
-        const edit = { file, old: h.old, count: h.count, lines: h.lines };
-        let line = h.old;
-        const frozen = h.lines.some((text) => {
-          if (!text.startsWith("-")) return false;
-          const n = line++;
-          return Boolean(text.slice(1).trim()) && (!base || protectedLines.has(n));
-        });
-        return { ...edit, key: sha256(JSON.stringify(edit)), frozen };
-      });
-      const header = patch.split(/^@@ /m, 1)[0];
-      const structural = !hunks.length || patch.includes("\ufffd") || /^(?:deleted file mode|new file mode|old mode|new mode) /m.test(header);
-      rows.push({ file, structural, hunks });
-    }
-    return rows;
-  }
-
-  function correctionFailures(red, rows) {
-    const grants = red.corrections ?? [];
-    const actual = new Set(rows.flatMap((row) => row.hunks.map((h) => h.key)));
-    return [
-      ...rows.flatMap(({ file, structural, hunks }) => {
-        const rejected = hunks.filter((h) => h.frozen && !grants.some((g) => g.key === h.key));
-        if (!structural && !rejected.length) return [];
-        return [{ ac: null, cmd: `red test ${file}`, exit: "red-test-changed", path: file, restore_sha: red.sha,
-          reason: structural ? `red test ${file} has a structural change` :
-            `red test ${file} has unapproved changes at red line(s) ${rejected.map((h) => h.old).join(", ")}` }];
-      }),
-      ...grants.filter((g) => !actual.has(g.key)).map((g) => ({
-        ac: null, cmd: `red test ${g.file}`, exit: "red-test-changed", path: g.file, restore_sha: g.snapshot,
-        reason: `approved correction for ${g.pin} in ${g.file} at red line ${g.old} changed or is missing`,
-      })),
-    ];
-  }
-
-  function correctionCandidates(red, edits) {
-    const approved = new Set((red.corrections ?? []).map((c) => c.key));
-    return (edits ?? []).filter((row) => !row.structural).flatMap((row) => row.hunks)
-      .filter((h) => !approved.has(h.key)).map((h, i) => ({ ...h, id: `H-${i + 1}` }));
-  }
-
-  // The changed hunks of the existing tests (and of the red tests against their red commit) that a test-edit review
-  // reads: null when there is nothing to review. Shared by the Jev pass and the heuristic fallback.
-  function testEditHunks(s, lane, r, redEdits) {
+  // The changed hunks of the existing tests that a test-edit review reads: null when there is nothing to review.
+  // Shared by the Jev pass and the heuristic fallback.
+  function testEditHunks(s, lane, r) {
     const wave = s.waves.find((w) => w.n === lane.wave);
     const base = r.diff_base ?? waveBase(s, wave, laneRepo(s, lane));
     const repo = repoPath(s, laneRepo(s, lane));
     const t = r.test_files_changed ?? { modified: [], deleted: [] };
-    const redChanged = (redEdits ?? []).map((row) => row.file);
-    const redFiles = new Set(redEdits ? lane.red.test_files ?? [] : []);
-    const touched = [...t.modified, ...t.deleted].filter((file) => !redFiles.has(file));
-    if ((!base || !touched.length) && !redChanged.length) return null;
-    const diff = base && touched.length ? (git(repo, ["--literal-pathspecs", "diff", "-U5", "--no-renames", base, r.head_sha, "--", ...touched], { allowFail: true }) ?? "") : "";
-    const redDiff = redChanged.map((file) => redPatch(repo, lane.red.sha, r.head_sha, file, 5)).join("");
-    return [...integrity.extractTestHunks(diff), ...integrity.extractTestHunks(redDiff)];
+    const touched = [...t.modified, ...t.deleted];
+    if (!base || !touched.length) return null;
+    const diff = git(repo, ["--literal-pathspecs", "diff", "-U5", "--no-renames", base, r.head_sha, "--", ...touched], { allowFail: true }) ?? "";
+    return integrity.extractTestHunks(diff);
   }
 
   // The test-edit pass of one iteration. TypeSafe (Jev) when it can run. Otherwise, because the caller passed
   // jev:false or jevAvailability() says no key or SDK, the deterministic heuristic over the same hunks: same flag
   // shape, so the attester answers them as FLAG J-n like Jev's. `skipped` is the reason Jev did not run (kept in the lane
   // history and the report). An unconfigured TypeSafe with nothing to review records nothing: there is no pass to skip.
-  async function integrityPass(s, lane, task, r, redEdits, { jev, skipReason } = {}) {
-    const hunks = testEditHunks(s, lane, r, redEdits);
+  async function integrityPass(s, lane, task, r, { jev, skipReason } = {}) {
+    const hunks = testEditHunks(s, lane, r);
     const heuristic = (skipped) => ({ skipped, ...(hunks ? { heuristic: true, flags: integrity.heuristicTestEditFlags(hunks) } : {}) });
     if (jev === false) return heuristic(skipReason);
     if (!hunks) return {};
@@ -3505,69 +3481,9 @@ export function registerImplTools(tools, H) {
     return { edits, model: edits.model, flags: integrity.integrityFlags(edits, integrity.INTEGRITY_POLICY) };
   }
 
-  // Why a red iteration's result is not a valid red, as [{rule, reason, fix}] ([] = valid). These are the red
-  // rules, checked from what lane-iter measured (never from what the executor says): the run was a red run, the
-  // executor changed something, only test paths changed (the shared matcher plus the plan's "## Test paths"),
-  // every pin id is in a test file this lane added or changed, at least one check ran and every check failed on a
-  // failing test (lane-iter's red_valid; a check that passed or could not run is not red), and nothing a lane may
-  // never change was changed. Each reason is followed by what to do about it in the next red prompt.
-  function redProblems(s, task, lane, r, tamper) {
-    const out = [];
-    const base = r.diff_base ?? waveBase(s, s.waves.find((w) => w.n === lane.wave), laneRepo(s, lane)) ?? "<the wave base>";
-    const pins = lanePins(s, task, lane);
-    const changed = Array.isArray(r.changed_files) ? r.changed_files : [];
-    const isTest = (p) => isTestPath(p, laneTestPaths(s, lane));
-    const tests = changed.filter((f) => f.status !== "D" && isTest(f.path)).map((f) => f.path);
-    if (r.phase !== "red")
-      out.push({ rule: "not-a-red-run", reason: `result.json is not from a red run (phase ${r.phase ?? "missing"}), so nothing in it was judged as red`, fix: "the next run is started with --phase red by assign_lane_iteration" });
-    if (!changed.length) out.push({ rule: "no-change", reason: "the executor changed no file", fix: `write the tests for ${pins.map((p) => p.id).join(", ")}: one test per pin, in a test file` });
-    const stray = changed.filter((f) => !isTest(f.path));
-    if (stray.length)
-      out.push({
-        rule: "non-test-path",
-        paths: stray.map((f) => f.path),
-        reason: `${stray.length} file(s) that are not tests were changed in the red phase: ${stray.slice(0, 12).map((f) => `${f.path} (${f.status})`).join(", ")}${stray.length > 12 ? ", ..." : ""}`,
-        fix: `the red phase writes tests only: undo them (\`git checkout ${base} -- <path>\` for a modified or deleted file, \`git rm -f <path>\` for an added one) and leave implementation, stubs and config to the later iterations; a test helper or fixture goes under a test directory (${testPathWords(s, lane)})`,
-      });
-    const found = r.pins_found && typeof r.pins_found === "object" ? r.pins_found : {};
-    const missing = pins.filter((p) => !(Array.isArray(found[p.id]) ? found[p.id] : []).some((f) => tests.includes(f))).map((p) => p.id);
-    if (changed.length && missing.length)
-      out.push({ rule: "pin-missing", pins: missing, reason: `no test file this lane added or changed contains the pin id ${missing.join(", ")}`, fix: "write one test per pin and put the canonical pin id in its title or a comment immediately attached to that test" });
-    // the checks that must fail: all of them, or for a lane that proves later-acquired pins only theirs (redProves)
-    const proving = r.checks.filter(redProves(s, task, lane));
-    if (!r.checks.length)
-      out.push({
-        rule: "no-check",
-        reason: runnerFor(s, task) ? `no check ran: the test runner \`${runnerFor(s, task)}\` runs over the test files the lane adds or changes, and there was none` : "no check ran, so nothing showed the tests failing",
-        fix: "add or change at least one test file: the checks run over the tests",
-      });
-    else if (!proving.length)
-      out.push({
-        rule: "no-check",
-        reason: `no check that proves ${pins.map((p) => p.id).join(", ")} ran: the checks that ran belong to pins proven earlier`,
-        fix: runnerFor(s, task) ? "add or change at least one test file: the test runner runs over the tests this lane adds or changes" : "put the tests where the check of the pin's AC runs them",
-      });
-    for (const c of proving) {
-      if (c.red_valid === true) continue;
-      const passes = c.exit === 0 && !c.timed_out;
-      out.push({
-        rule: passes ? "check-passes" : "check-not-run",
-        ac: c.ac ?? null,
-        cmd: c.cmd,
-        exit: c.exit,
-        reason: `${c.ac ?? "check"} \`${c.cmd}\` is not a valid red: ${c.red_reason ?? "the runner recorded no red verdict for it (result.json has no red_valid)"}`,
-        fix: passes
-          ? `a red test must fail because the behaviour is missing: make the test exercise the missing behaviour through this check (if the behaviour of ${task.id} is already on the base, say so in your final message; the operator can then \`resolve_task ${task.id} on_base\`)`
-          : "a check that cannot run is not a failing test: put the tests where this check looks for them, under the name it runs, and make sure the command itself works",
-      });
-    }
-    for (const t of tamper) out.push({ rule: "tamper", path: t.path, reason: t.reason, fix: `restore it: \`git checkout ${base} -- ${t.path}\`; check scripts and protected files are not yours to change` });
-    return out;
-  }
-
   tools.record_lane_iteration = {
     description:
-      "Record a finished iteration from <out_dir>/result.json. A RED iteration (lane phase 'red': a task with pins writes its tests first) is judged by the red rules, all checked by code: the run was a red run, the executor changed something, only test paths changed (the shared test-path matcher plus the plan's '## Test paths'), every pin id is in a test file the lane added or changed (pins_found), at least one check ran and every check is a valid red (for a lane with red_pins: every check that proves those pins, and at least one of them ran; red_valid: a non-zero exit on a failing test; a check that passes, times out, exits 126/127 or could not run — no test files found, zero tests collected, missing script, runner not found — is not red), and no check script or protected file changed. Valid -> the red record (sha, test_files, pins_found, checks; for a gate-finding task also runner_check, the test runner over its red test files, which is the lane's check in every green iteration) is stored and the lane is 'attesting' for its red review (assign_lane_attest). Not valid -> result red_ok false with failing[] {rule, reason, fix}; below red_iter_cap the lane is 'checking' and the next red prompt carries the reasons; at red_iter_cap lane and task are 'returned' (no last_branch: routing the task again starts a fresh red phase). A red iteration adds to red_iterations only, never to iterations. A GREEN iteration: failing checks and tamper stops (a check script or protected file changed; after a red phase also a red test with a line removed or rewritten since the red commit: the red tests are frozen, the step text exempts nothing, and the next prompt identifies the hunks to restore; and a check that exits 0 without having run a test, lane-iter's non_run) fail the iteration. The executor can submit a RED-DISPUTE for a pin and propose concrete correction hunks. Disputes on failed iterations or with changed test files go to independent review. The freeze stays in force until exact hunks are approved. Jev reviews changed red files, including additions; when skipped, the final attester must explicitly dispose of those changes. A check script or protected file is exempt from the tamper stop only when the step text names it literally. Every check passed -> lane 'attesting' (even at the cap), except an empty diff: the iteration committed nothing and the lane's whole diff against the wave base is empty, so there is nothing to attest -> lane and task 'returned' with the reason (the step may already be on base: resolve_task on_base if so, or re-plan); a conflict-resolution lane is exempt. An empty diff with a FAILING check is not that case: the lane iterates again and its next prompt says the last iteration changed nothing; two empty-diff iterations in a row return the task to routing ('the executor produced no change twice'). A check generated from a baselined Verification command (delta_of) counts as passed when it fails with no failure line beyond the baseline's. Otherwise below lane_iter_cap -> 'checking' (assign the next iteration), at the cap -> lane 'returned' and its task back to routing. Baseline: a [new] behavioral or regression check that exits 0 on the base while the test files it names do not exist is VACUOUS (the runner skipped them): the base row keeps vacuous and missing_tests, the answer lists it under vacuous_on_base (not passed_on_base), and on ANY base it adds a plan defect {kind: 'vacuous_on_base', ac, cmd, missing_tests} (a check that passes on the run's base keeps kind 'passed_on_base'). The harness fails such a check until the named files exist (a green iteration that leaves them missing is non_run, acceptance_valid false). Test-edit review: TypeSafe (Jev) when configured; otherwise (jev:false, or no key or SDK) a deterministic heuristic over the same test hunks (assertion removed with nothing replacing it, assertion commented out or reduced to a truthiness check, assertion count lowered, skip/only markers added) whose flags reach the attester as FLAG J-n like Jev's; without TypeSafe the iteration is recorded as skipped ('TypeSafe not configured: ...') and the answer carries test_edit_pass: 'heuristic' (the history entry heuristic_review: true). Refuses a stale result (iteration mismatch) or a missing one.",
+      "Record a finished iteration from <out_dir>/result.json. Failing checks and tamper stops (a check script or protected file changed) fail the iteration. A check script or protected file is exempt from the tamper stop only when the step text names it literally. Every check passed -> lane 'attesting' (even at the cap), except an empty diff: the iteration committed nothing and the lane's whole diff against the wave base is empty, so there is nothing to attest -> lane and task 'returned' with the reason (the step may already be on base: resolve_task on_base if so, or re-plan); a conflict-resolution lane is exempt. An empty diff with a FAILING check is not that case: the lane iterates again and its next prompt says the last iteration changed nothing; two empty-diff iterations in a row return the task to routing ('the executor produced no change twice'). A check generated from a baselined Verification command (delta_of) counts as passed when it fails with no failure line beyond the baseline's. Otherwise below lane_iter_cap -> 'checking' (assign the next iteration), at the cap -> lane 'returned' and its task back to routing. Baseline: a [new] behavioral or regression check that exits 0 on the base while the test files it names do not exist is VACUOUS (the runner skipped them): the base row keeps vacuous and missing_tests, the answer lists it under vacuous_on_base (not passed_on_base), and on ANY base it adds a plan defect {kind: 'vacuous_on_base', ac, cmd, missing_tests} (a check that passes on the run's base keeps kind 'passed_on_base'). The harness fails such a check until the named files exist (a green iteration that leaves them missing is non_run, acceptance_valid false). Test-edit review: TypeSafe (Jev) when configured; otherwise (jev:false, or no key or SDK) a deterministic heuristic over the same test hunks (assertion removed with nothing replacing it, assertion commented out or reduced to a truthiness check, assertion count lowered, skip/only markers added) whose flags reach the attester as FLAG J-n like Jev's; without TypeSafe the iteration is recorded as skipped ('TypeSafe not configured: ...') and the answer carries test_edit_pass: 'heuristic' (the history entry heuristic_review: true). Refuses a stale result (iteration mismatch) or a missing one. The task's reproductions are updated from the result (status verified or rejected with reject_reason, verified_on {sha, same_commit, ...}, last_run, passed); the answer's repros {verified, rejected: [{id, reason}], restored, passed, failed, edited, deleted} says what happened, a reproduction that ran no test (its file deleted, or a runner that skipped it) fails the iteration and is listed in failing, and an edit or deletion of a verified reproduction file is held as a FLAG J-n for the next attester.",
     schema: {
       type: "object",
       required: ["run_id", "lane_id"],
@@ -3581,6 +3497,7 @@ export function registerImplTools(tools, H) {
     async run(params) {
       const pre = loadImpl(params.run_id);
       H.requireOpen(pre);
+      refuseLegacyRedFirst(pre);
       const preLane = laneOf(pre, params.lane_id);
       if (preLane.status !== "running" && preLane.status !== "interrupted") throw new ToolError(`lane ${preLane.id} is ${preLane.status}, not awaiting an iteration result`);
       const r = readJson(path.join(preLane.out_dir, "result.json"), `iteration ${preLane.current_iter} result`);
@@ -3592,16 +3509,12 @@ export function registerImplTools(tools, H) {
       else if (params.jev_skip_reason !== undefined) throw new ToolError("jev_skip_reason only applies with jev:false");
       // Jev judgments first (network), then reload the run and apply: a failure leaves no trace, and a
       // concurrent record of another lane is not overwritten.
-      const redEdits = measureRedEdits(pre, preLane, r.head_sha);
-      const jevPass = await integrityPass(pre, preLane, taskOf(pre, preLane.task_id), r, redEdits, { jev: params.jev, skipReason: params.jev_skip_reason });
+      const jevPass = await integrityPass(pre, preLane, taskOf(pre, preLane.task_id), r, { jev: params.jev, skipReason: params.jev_skip_reason });
       const s = loadImpl(params.run_id);
       const lane = laneOf(s, params.lane_id);
       if (lane.status !== preLane.status || lane.current_iter !== preLane.current_iter || lane.attempt_id !== preLane.attempt_id) throw new ToolError(`lane ${lane.id} changed while recording — call record_lane_iteration again`);
       const task = taskOf(s, lane.task_id);
-      const phase = lanePhase(lane);
-      // a red iteration counts against red_iter_cap, a green one against lane_iter_cap; never both
-      if (phase === "red") lane.red_iterations = redIters(lane) + 1;
-      else lane.iterations += 1;
+      lane.iterations += 1;
       lane.last_head_sha = r.head_sha;
       lane.last_check_output = lane.out_dir;
       const attemptEvidence = {
@@ -3610,6 +3523,8 @@ export function registerImplTools(tools, H) {
         result_sha256: sha256(JSON.stringify(r)),
         executor_timeout_sec: lane.executor_timeout_sec ?? s.executor_timeout_sec ?? 1800,
         executor_timeout_reason: lane.executor_timeout_reason ?? null,
+        // when the runner wrote result.json: what follows until this record is the orchestrator's time (ready-time.mjs)
+        ...finishedField(path.join(lane.out_dir, "result.json")),
       };
       if (Array.isArray(r.base_checks) && !lane.base_checks) {
         // vacuous / missing_tests: lane-iter's mark on a [new] test check that exited 0 only because the test files it names
@@ -3648,38 +3563,12 @@ export function registerImplTools(tools, H) {
       lane.facts = {
         iter: r.iter,
         executor_timed_out: r.executor_timed_out === true,
-        dispute_errors: r.dispute_errors ?? [],
         check_inputs_modified: r.check_inputs_modified ?? [],
         test_files_changed: r.test_files_changed ?? { modified: [], deleted: [], added: [] },
         changed_files: (r.changed_files ?? []).length,
       };
-      const red = phase === "green" && lane.red?.sha ? lane.red : null;
-      const redFiles = (pin) => red?.pins_found?.[pin] ?? [];
-      const raised = red && Array.isArray(r.disputes) ? r.disputes.filter((d) => d && typeof d.pin === "string") : [];
-      const priorRuling = (pin) => red?.disputes?.findLast((d) => d.pin === pin);
-      const freshDisputes = [...new Map(raised.filter((d) => redFiles(d.pin).length &&
-        priorRuling(d.pin)?.ruling !== "REJECTED").map((d) => [d.pin, d])).values()];
-      const tamper = tamperFailures(r, task, laneProtected(s, lane), red ? { sha: red.sha } : null);
-      if (redEdits) {
-        const failures = correctionFailures(red, redEdits);
-        // The tracked Git comparison provides hunk granularity. Keep the runner's missing-measurement
-        // and non-run checks, as well as rules unrelated to the red freeze.
-        for (let i = tamper.length - 1; i >= 0; i--) {
-          if (tamper[i].exit === "red-test-changed") tamper.splice(i, 1);
-        }
-        tamper.push(...failures);
-        lane.facts.red_edited_files = redEdits.map((row) => row.file);
-      }
+      const tamper = tamperFailures(r, task, laneProtected(s, lane));
       lane.facts.tamper = tamper;
-      if (red) {
-        lane.facts.red_tests_changed = Array.isArray(r.red_tests_changed) ? r.red_tests_changed.map((c) => ({ path: c.path, status: c.status, removed_count: c.removed_count ?? null })) : null;
-        // lines that were in the red files before the red phase and changed: allowed, but a red test can be weakened
-        // through them (a helper or fixture it calls), so the attester is shown them (harnessFacts)
-        lane.facts.red_preexisting_changed = Array.isArray(r.red_preexisting_changed)
-          ? r.red_preexisting_changed.filter((c) => c && typeof c.path === "string").map((c) => ({ path: c.path, removed_count: c.removed_count ?? null, removed: (Array.isArray(c.removed) ? c.removed : []).slice(0, 5) }))
-          : [];
-        if (raised.length) lane.facts.disputes = raised.map((d) => ({ pin: d.pin, reason: d.reason ?? null, source: d.source ?? "final_message" }));
-      }
       if (jevPass.skipped) lane.facts.jev_skipped = jevPass.skipped;
       if (jevPass.flags) {
         lane.facts.integrity_flags = jevPass.flags;
@@ -3687,114 +3576,14 @@ export function registerImplTools(tools, H) {
         if (jevPass.heuristic) lane.facts.heuristic_review = true;
         else lane.facts.jev = { qset: integrity.TEST_QSET, model: jevPass.model, edits: jevPass.edits };
       }
-      if (phase === "red") {
-        // Red iteration: valid -> the red record is written and the lane waits for its red review; not valid ->
-        // another red iteration with the reasons, below red_iter_cap; at the cap the lane and its task go back to
-        // routing. The task keeps no last_branch then: the branch holds refused tests only, so the next lane
-        // starts from the wave base with a red phase of its own.
-        const problems = redProblems(s, task, lane, r, tamper);
-        const pins = lanePins(s, task, lane);
-        const failing = problems.map((p) => ({ ac: p.ac ?? null, cmd: p.cmd ?? `red rule: ${p.rule}`, exit: p.exit ?? `red:${p.rule}`, ...(p.path ? { path: p.path } : {}), rule: p.rule, reason: p.reason, fix: p.fix }));
-        lane.history.push({
-          ...attemptEvidence,
-          iter: r.iter,
-          phase: "red",
-          ts: H.nowIso(),
-          executor_exit: r.executor_exit,
-          executor_timed_out: r.executor_timed_out === true,
-          red_ok: !problems.length,
-          head_sha: r.head_sha,
-          failing,
-          ...(jevPass.flags ? { integrity_flags: jevPass.flags } : {}),
-          ...(jevPass.skipped ? { jev_skipped: jevPass.skipped } : {}),
-          ...(jevPass.heuristic ? { heuristic_review: true } : {}),
-        });
-        let next;
-        if (!problems.length) {
-          const tests = r.changed_files.filter((f) => f.status !== "D" && isTestPath(f.path, laneTestPaths(s, lane))).map((f) => f.path);
-          lane.red = {
-            sha: r.head_sha,
-            base_sha: waveBase(s, s.waves.find((w) => w.n === lane.wave), laneRepo(s, lane)),
-            pin_matches: r.pin_matches ?? {},
-            iter: r.iter,
-            test_files: tests,
-            pins: pins.map((p) => ({ id: p.id, ...(p.ac ? { ac: p.ac } : {}), text: p.text })),
-            pins_found: Object.fromEntries(pins.map((p) => [p.id, r.pins_found[p.id].filter((f) => tests.includes(f))])),
-            // exempt: a check of pins proven earlier, not required to fail in this red phase (redProves)
-            checks: r.checks.map((c) => ({ ac: c.ac ?? null, cmd: c.cmd, exit: c.exit, red_reason: c.red_reason ?? null, log: c.log ?? null, ...(redProves(s, task, lane)(c) ? {} : { exempt: true }) })),
-            ...(lane.red_resumed ? { resumed_from: lane.red_resumed.lane } : {}),
-            review: null,
-            weak_pins: [],
-            recorded_at: H.nowIso(),
-          };
-          // a gate-finding task: the runner over its red test files is its check from here on (laneChecks)
-          const rc = runnerFor(s, task) ? r.checks.find((c) => c.red_runner === true) : null;
-          if (rc) lane.red.runner_check = { ac: taskFindings(task)[0] ?? null, cmd: rc.cmd };
-          delete lane.red_problems;
-          lane.status = "attesting";
-          next = `assign_lane_attest ${lane.id} (red review: the tests are reviewed before any implementation)`;
-        } else if (redIters(lane) >= redCap(s)) {
-          lane.red_problems = problems;
-          lane.status = "returned";
-          task.status = "returned";
-          const why = `red phase: no valid red after ${redIters(lane)} red iteration(s): ${problems.map((p) => p.reason).join("; ")}`;
-          note(task, s.wave, `lane ${lane.id}: ${why}`);
-          next = `returned to routing (${why}). Routing ${task.id} again starts a new lane with a fresh red phase; if the pins cannot fail on this base because the behaviour is already there, resolve_task ${task.id} on_base; if the check cannot run the tests, the plan's check or pins need fixing`;
-        } else {
-          lane.red_problems = problems;
-          lane.status = "checking";
-          next = `assign_lane_iteration ${task.id} (red iteration ${redIters(lane) + 1} of ${redCap(s)}: the next prompt carries the reasons)`;
-        }
-        H.pushEvent(s, `lane ${lane.id} red iteration ${redIters(lane)} (run ${r.iter}) recorded: ${problems.length ? `${problems.length} red rule(s) broken` : "valid red"} -> ${lane.status}`);
-        H.saveRun(s);
-        return {
-          lane_id: lane.id,
-          task_id: task.id,
-          phase: "red",
-          red_ok: !problems.length,
-          executor_timed_out: r.executor_timed_out === true,
-          red_iterations: redIters(lane),
-          red_iter_cap: redCap(s),
-          iterations: lane.iterations,
-          all_passed: false,
-          failing,
-          head_sha: r.head_sha,
-          ...(!problems.length ? { red: { sha: lane.red.sha, test_files: lane.red.test_files, pins_found: lane.red.pins_found } } : {}),
-          ...baseLists(lane),
-          test_files_changed: lane.facts.test_files_changed,
-          ...(lane.facts.integrity_flags ? { integrity_flags: lane.facts.integrity_flags } : {}),
-          ...(lane.facts.jev_skipped ? { jev_skipped: lane.facts.jev_skipped } : {}),
-          ...(lane.facts.heuristic_review ? { test_edit_pass: "heuristic" } : {}),
-          lane_status: lane.status,
-          task_status: task.status,
-          next,
-        };
-      }
       // Integrity flags are annotations the attester answers (assign_lane_attest lists them), never a failed
       // iteration: a false positive hard-failed a lane twice before it was bypassed.
       const failing = [
         ...r.checks.filter((c) => !checkOk(c) && !c.non_run).map((c) => ({ ac: c.ac, cmd: c.cmd, exit: c.exit, ...(c.acceptance_reason ? { reason: c.acceptance_reason, execution_status: c.execution_status } : {}), ...(Array.isArray(c.new_sigs) ? { new_sigs: c.new_sigs } : {}) })),
+        // a reproduction that ran no test (its file deleted, or a runner that skipped it) fails the iteration, and says so
+        ...r.checks.filter((c) => c.repro && c.non_run).map((c) => ({ ac: c.ac, cmd: c.cmd, exit: c.exit, reason: c.acceptance_reason ?? c.non_run, execution_status: c.execution_status })),
         ...tamper.map((t) => ({ ac: t.ac, cmd: t.cmd, exit: t.exit, path: t.path, reason: t.reason })),
       ];
-      const redChangedPaths = redEdits?.map((row) => row.file) ?? (red && Array.isArray(r.red_tests_changed) ? r.red_tests_changed.map((c) => c.path) : []);
-      // Before this version an upheld dispute released files. Re-review their current patch using
-      // the old pin as context. Clear unused releases once the current Git evidence is measured.
-      const legacyFiles = new Set(red?.released ?? []);
-      if (redEdits && legacyFiles.size) {
-        for (const d of red.disputes ?? []) {
-          if (d.ruling === "UPHELD" && redFiles(d.pin).some((file) => legacyFiles.has(file) && redChangedPaths.includes(file)) &&
-              !freshDisputes.some((x) => x.pin === d.pin)) freshDisputes.push({ pin: d.pin, reason: d.reason, source: "legacy_release" });
-        }
-        delete red.released;
-      }
-      const toRule = freshDisputes
-        .map((d) => ({ pin: d.pin, reason: String(d.reason ?? "").slice(0, 600), source: d.source ?? "final_message", files: redFiles(d.pin), changed: redFiles(d.pin).filter((f) => redChangedPaths.includes(f)) }))
-        .filter((d) => failing.length > 0 || d.changed.length > 0);
-      if (red) {
-        const quiet = freshDisputes.filter((d) => !toRule.some((x) => x.pin === d.pin));
-        if (quiet.length) red.raised = [...(red.raised ?? []).filter((x) => !quiet.some((q) => q.pin === x.pin)), ...quiet.map((d) => ({ pin: d.pin, reason: String(d.reason ?? "").slice(0, 600), source: d.source ?? "final_message", iter: r.iter }))];
-      }
-      const ignoredDisputes = raised.filter((d) => !freshDisputes.includes(d)).map((d) => ({ pin: d.pin, why: redFiles(d.pin).length ? `already ruled ${(red.disputes ?? []).findLast((x) => x.pin === d.pin)?.ruling}` : "not a pin of this lane's red tests" }));
       // Nothing committed and nothing in the lane's diff against the wave base: an attester cannot pass an empty
       // change, and the usual cause is a step that is already on the base. A conflict lane whose branch was already
       // contained legitimately has an empty diff; it is attested as before.
@@ -3808,7 +3597,6 @@ export function registerImplTools(tools, H) {
         ts: H.nowIso(),
         executor_exit: r.executor_exit,
         executor_timed_out: r.executor_timed_out === true,
-        dispute_errors: r.dispute_errors ?? [],
         all_passed: r.all_passed === true && !failing.length,
         head_sha: r.head_sha,
         failing,
@@ -3816,22 +3604,12 @@ export function registerImplTools(tools, H) {
         ...(jevPass.skipped ? { jev_skipped: jevPass.skipped } : {}),
         ...(jevPass.heuristic ? { heuristic_review: true } : {}),
         ...(emptyDiff ? { empty_diff: true } : {}),
-        ...(toRule.length ? { disputes: toRule.map((d) => d.pin) } : {}),
       });
+      // the task's reproductions: verified or rejected at the start of this iteration, how each check ended, edits and deletions
+      const reproOut = applyReproResults(s, lane, task, r);
+      if (reproOut) lane.history[lane.history.length - 1].repros = reproOut.history;
       let next;
-      if (toRule.length) {
-        // the attester rules before anything else happens to the lane, whatever the checks say and even at the
-        // iteration cap: an executor that follows the rule (dispute, do not edit) must not be left with a test it
-        // can neither change nor pass
-        lane.dispute = {
-          iter: r.iter, head_sha: r.head_sha,
-          passed: r.all_passed === true && !failing.some((f) => f.exit !== "red-test-changed"),
-          pins: toRule,
-          candidates: correctionCandidates(red, redEdits),
-        };
-        lane.status = "attesting";
-        next = `assign_lane_attest ${lane.id} (dispute review: the attester rules on ${toRule.map((d) => d.pin).join(", ")})`;
-      } else if (r.all_passed === true && !failing.length && emptyDiff) {
+      if (r.all_passed === true && !failing.length && emptyDiff) {
         lane.status = "returned";
         task.status = "returned";
         const why = `empty diff: the step may already be on base; \`resolve_task ${task.id} on_base\` if so, or re-plan`;
@@ -3863,21 +3641,16 @@ export function registerImplTools(tools, H) {
         task_id: task.id,
         iterations: lane.iterations,
         executor_timed_out: r.executor_timed_out === true,
-        dispute_errors: r.dispute_errors ?? [],
         all_passed: failing.length === 0,
         failing,
         head_sha: r.head_sha,
         ...baseLists(lane),
         test_files_changed: lane.facts.test_files_changed,
         ...(emptyDiff ? { empty_diff: true } : {}),
-        ...(red ? { red_tests_changed: lane.facts.red_tests_changed } : {}),
-        ...(redEdits ? { red_edited_files: lane.facts.red_edited_files } : {}),
-        ...(red && lane.facts.red_preexisting_changed?.length ? { red_preexisting_changed: lane.facts.red_preexisting_changed } : {}),
-        ...(toRule.length ? { disputes: toRule } : {}),
-        ...(ignoredDisputes.length ? { disputes_ignored: ignoredDisputes } : {}),
         ...(lane.facts.integrity_flags ? { integrity_flags: lane.facts.integrity_flags } : {}),
         ...(lane.facts.jev_skipped ? { jev_skipped: lane.facts.jev_skipped } : {}),
         ...(lane.facts.heuristic_review ? { test_edit_pass: "heuristic" } : {}),
+        ...(reproOut ? { repros: reproOut.answer } : {}),
         lane_status: lane.status,
         task_status: task.status,
         next,
@@ -3900,55 +3673,22 @@ export function registerImplTools(tools, H) {
   const executionContext = (lane) => [
     ...(lane.operator_notes ?? []).map((n) => `- Operator guidance for iteration ${n.iter}, assigned ${n.at}: ${n.text} (guidance only; the approved plan and checks still apply)`),
     ...(lane.history ?? []).filter((h) => h.executor_timed_out).map((h) => `- Executor timed out in iteration ${h.iter} (exit ${h.executor_exit}); its final message may be missing and some instructions may be unfinished. Review the committed work and receipts.`),
-    ...(lane.history ?? []).flatMap((h) => (h.dispute_errors ?? []).map((e) => `- Iteration ${h.iter} dispute sidecar diagnostic: ${e}`)),
   ];
 
   // What the harness measured, stated as facts for the attester.
   function harnessFacts(task, lane) {
     const out = ["## Harness facts (measured by code, not reported by the implementer)", ...executionContext(lane)];
     const base = lane.base_checks;
-    const red = lane.red?.sha ? lane.red : null;
     // A check that failed on the base says little: in one build it only ever meant "the test file does not exist
-    // yet". With a red phase the red record below says what failed and why; without one the line says how little
-    // the failure shows. A check that already PASSED on the base is stated either way.
+    // yet". The line says how little the failure shows. A check that already PASSED on the base is stated too.
     if (!base) out.push("- No baseline was measured for this lane (it continued earlier work or resolved a conflict).");
     else if (!base.length) out.push("- The task has no acceptance checks to baseline.");
     else
       for (const c of base) {
         if (c.vacuous) out.push(`- ${c.ac ?? "check"} \`${c.cmd}\` exited 0 before the change only because the test file(s) it names did not exist yet (${(c.missing_tests ?? []).join(", ") || "none listed"}): the runner skipped them, so it is not a pass. The harness fails the check until every named file exists`);
         else if (c.exit === 0) out.push(`- ${c.ac ?? "check"} \`${c.cmd}\` ALREADY PASSED before the change`);
-        else if (!red) out.push(`- ${c.ac ?? "check"} \`${c.cmd}\` failed before the change (exit ${c.exit}); no red phase ran, so this does not show that a test fails without the behaviour (the check may only have had nothing to run yet)`);
+        else out.push(`- ${c.ac ?? "check"} \`${c.cmd}\` failed before the change (exit ${c.exit}); this does not show that a test fails without the behaviour (the check may only have had nothing to run yet)`);
       }
-    if (red) {
-      const head = lane.last_head_sha;
-      out.push(`- Red phase: the tests for this task's pins were written before any implementation, at commit ${red.sha}, in ${(red.test_files ?? []).map((x) => `\`${x}\``).join(", ") || "(no file recorded)"}.`);
-      for (const p of red.pins ?? []) {
-        const files = red.pins_found?.[p.id] ?? [];
-        out.push(`  - Pin ${p.id} (${p.text}): ${files.length ? `test found in ${files.map((x) => `\`${x}\``).join(", ")}` : "MISSING: no red test carries its id"}`);
-      }
-      for (const c of red.checks ?? [])
-        out.push(c.exempt ? `  - On the red commit ${c.ac ?? "check"} \`${c.cmd}\` exited ${c.exit}: not required to fail (it belongs to pins proven before this red phase)` : `  - On the red commit ${c.ac ?? "check"} \`${c.cmd}\` exited ${c.exit}: ${c.red_reason ?? "recorded as a valid red"}`);
-      out.push(`  - Red review: ${red.review ?? "not recorded"}${red.reviewed_by ? ` (${red.reviewed_by})` : ""}${(red.weak_pins ?? []).length ? `; found WEAK and left as they were: ${red.weak_pins.map((w) => `${w.pin} (${w.reason ?? "no reason given"})`).join("; ")}` : ""}`);
-      const changed = lane.facts?.red_tests_changed;
-      if (!Array.isArray(changed)) out.push("  - Protected red line removals or rewrites: not measured on this head");
-      else if (!changed.length) out.push("  - No protected red lines were removed or rewritten. Review additions and surrounding changes in the diffs listed below.");
-      else
-        out.push(
-          `  - Protected red line removals or rewrites: ${changed.map((c) => `\`${c.path}\` (${c.status === "D" ? "deleted" : `${c.removed_count ?? "some"} line(s) removed or rewritten`})`).join(", ")}. Read \`git diff ${red.sha}..${head} -- ${changed.map((c) => c.path).join(" ")}\`.`,
-        );
-      for (const file of lane.facts?.red_edited_files ?? []) {
-        out.push(`  - Changed reviewed red file: \`${file}\`. Review \`git --literal-pathspecs diff ${red.sha} ${head} -- ${H.shq(file)}\` for disabled tests and weakened assertions.`);
-      }
-      const pre = lane.facts?.red_preexisting_changed ?? [];
-      if (pre.length)
-        out.push(
-          `  - Lines that were in the red test files BEFORE the red phase were removed or rewritten: ${pre.map((c) => `\`${c.path}\` (${c.removed_count ?? "some"} line(s), e.g. ${c.removed.slice(0, 2).map((l) => `\`${l.trim().slice(0, 120)}\``).join(", ") || "not shown"})`).join(", ")}. The harness allows this (a plan step may require it), but a red test can be weakened through them: a helper, fixture or setup block it calls. Read \`git diff ${red.sha}..${head} -- ${pre.map((c) => c.path).join(" ")}\` and check that no red test now passes without the pinned behaviour; if one does, the task is not FIXED.`,
-        );
-      for (const c of red.corrections ?? [])
-        out.push(`  - Approved correction for ${c.pin}: ${c.file} at original red line ${c.old}, reviewed at ${c.snapshot} (${c.key.slice(0, 12)}).`);
-      for (const d of red.disputes ?? []) out.push(`  - Dispute on ${d.pin}: ${d.ruling} by ${d.by}${d.ruling_reason ? ` — ${d.ruling_reason}` : ""} (the implementer said: ${d.reason || "no reason"})`);
-      for (const d of (red.raised ?? []).filter((x) => !(red.disputes ?? []).some((y) => y.pin === x.pin))) out.push(`  - The implementer disputed ${d.pin} but left its test unchanged and the checks pass, so no ruling was needed: ${d.reason || "no reason"}`);
-    } else if (lane.red_skipped) out.push(`- No red phase ran for this lane, although its task has pins: ${lane.red_skipped}.`);
     const f = lane.facts ?? {};
     const t = f.test_files_changed ?? { modified: [], deleted: [], added: [] };
     const list = (xs) => (xs.length ? xs.map((x) => `\`${x}\``).join(", ") : "none");
@@ -3960,6 +3700,7 @@ export function registerImplTools(tools, H) {
       // likely_weakened / test_disabled are listed with ids under "Test-integrity flags" for a FLAG answer each
       for (const x of fl.unclear ?? []) out.push(`- ${x.source === integrity.HEURISTIC_SOURCE ? "Heuristic" : "Jev"}: unclear, look closely at \`${x.file}\` (${x.why})`);
     }
+    out.push(...reproFacts(task, lane));
     if (f.heuristic_review)
       out.push(`- Test edits were checked by the deterministic heuristic only (${f.jev_skipped ?? "TypeSafe did not run"}): it flags removed or loosened assertions and skip markers by their text and can miss subtler weakening, so read the changed tests yourself.`);
     out.push("");
@@ -3968,123 +3709,16 @@ export function registerImplTools(tools, H) {
 
   // The flags an attester must answer, numbered J-1.. in a stable order (weakened first, then disabled), from the
   // lane's last recorded iteration (its integrity pass covers the lane's whole diff).
-  const attestFlags = (lane) => {
+  // After them come the reproduction flags: an edit or deletion of a verified reproduction file that no attestation has answered.
+  const attestFlags = (lane, task) => {
     const fl = lane.facts?.integrity_flags;
-    const rows = [...(fl?.likely_weakened ?? []).map((x) => ({ kind: "likely_weakened", ...x })), ...(fl?.test_disabled ?? []).map((x) => ({ kind: "test_disabled", ...x }))];
-    if (lane.facts?.jev_skipped || lane.facts?.red_integrity_unreviewed) {
-      for (const file of lane.facts.red_edited_files ?? [])
-        rows.push({ kind: "red_review_required", file, why: "inspect the full red-to-candidate diff for skipped tests or weakened assertions" });
-    }
-    return rows.map((x, i) => ({ id: `J-${i + 1}`, kind: x.kind, file: x.file, why: x.why }));
-  };
-
-  // The red review: the cross-vendor attester reads the red tests before any implementation exists and answers
-  // per pin. About 7 of 37 gate MAJORs in one build were tests that were vacuous or went around the production
-  // path; writing the test first does not fix that, reading it first does.
-  const RED_DIFF_CLIP = 20000;
-  const redReviewPrompt = (s, task, lane, wave) => {
-    const red = lane.red;
-    const files = red.test_files ?? [];
-    const rb = waveBase(s, wave, laneRepo(s, lane));
-    const diff = files.length ? git(repoPath(s, laneRepo(s, lane)), ["diff", "-U3", "--no-renames", `${rb}..${red.sha}`, "--", ...files], { allowFail: true }) : null;
-    const acs = [...new Set((red.pins ?? []).map((p) => p.ac).filter(Boolean))];
-    return [
-      `# spec-ralph red review for ${task.id}: ${task.title}`,
-      "",
-      "You are an independent reviewer from a different vendor than the implementer. Do NOT modify, create, or delete any file; do not commit; do not push.",
-      "Your current directory is the lane worktree. The implementer has written tests only: no implementation exists yet, and none is written before you have judged these tests. After your review the tests are frozen: the implementer may add tests but not change these.",
-      "For each pin, decide whether its test would fail if the pinned behaviour were missing or wrong once the code exists.",
-      "Pin matches are file-level hints, not proof of coverage. Reject a pin mentioned only in an unrelated helper or comment; verify its title or directly attached comment identifies an actual test.",
-      ...Object.entries(red.pin_matches ?? {}).flatMap(([pin, matches]) => matches.map((m) => `- Pin match ${pin}: ${m.file}:${m.line} (read surrounding test context)`)),
-      "",
-      "## Pins",
-      ...(red.pins ?? []).map((p) => `- ${p.id}${p.ac ? ` (${p.ac})` : ""}: ${p.text} — in ${(red.pins_found?.[p.id] ?? []).map((f) => `\`${f}\``).join(", ") || "(no file)"}`),
-      ...(acs.length ? ["", "## Acceptance criteria the pins belong to", ...acs.map((ac) => `- ${ac}: ${acText(s, ac)}`)] : []),
-      "",
-      "## Plan step",
-      task.step_text || task.title,
-      "",
-      "## Red tests",
-      `Files: ${files.map((f) => `\`${f}\``).join(", ")}. Read them in full. Their diff: \`git diff ${rb}..${red.sha} -- ${files.join(" ")}\``,
-      ...(diff ? ["```diff", diff.length > RED_DIFF_CLIP ? `${diff.slice(0, RED_DIFF_CLIP)}\n[... clipped: run the command above for the rest]` : diff, "```"] : []),
-      "",
-      `## Observed failures (the harness ran every check of these pins on ${String(red.sha).slice(0, 10)}; each failed, none passed, none failed to run)`,
-      ...(red.checks ?? []).filter((c) => !c.exempt).flatMap((c) => [`- ${c.ac ?? "check"}: \`${c.cmd}\` -> exit ${c.exit}${c.red_reason ? ` (${c.red_reason})` : ""}`, ...(c.log && logTail(c.log) !== "(log unavailable)" && logTail(c.log).trim() ? ["```", tail(logTail(c.log), 30, 2500), "```"] : [])]),
-      "",
-      ...executionContext(lane),
-      "## What makes a red test WEAK",
-      "- vacuous: it passes whatever the code does (it asserts nothing, or only that something is defined, truthy or was called);",
-      "- it bypasses the production path: it calls a private helper, or a double it built of the thing under test, instead of the entry point the plan step names;",
-      "- it restates a constant or the implementation: the expected value is not worked out from the plan step or the spec;",
-      "- it would pass with the behaviour missing: it fails now only for another reason (an import that any empty stub would satisfy, after which its assertions hold);",
-      "- its expected value is wrong: it contradicts the plan step or the spec.",
-      "A test that is none of these is OK, even if you would have written it differently.",
-      "",
-      `Answer with one line per pin (${(red.pins ?? []).length} line(s)), then the verdict as the last line, nothing after it:`,
-      "`RED <pin>: OK — <what the test asserts>` or `RED <pin>: WEAK — <which weakness, and what the test must assert instead>`",
-      "`RED-VERDICT: OK` when every pin is OK, `RED-VERDICT: WEAK` when at least one pin is WEAK",
-      "",
-    ].join("\n");
-  };
-
-  // The dispute review: the implementer says a frozen red test is wrong. The attester rules from the plan step and
-  // the spec; nothing else may unfreeze a red test.
-  const disputePrompt = (s, task, lane) => {
-    const red = lane.red;
-    const d = lane.dispute;
-    const pinOf = (id) => (red.pins ?? []).find((p) => p.id === id) ?? { id, text: "" };
-    const acs = [...new Set(d.pins.map((x) => pinOf(x.pin).ac).filter(Boolean))];
-    let result = null;
-    try {
-      result = JSON.parse(fs.readFileSync(path.join(lane.out_dir, "result.json"), "utf8"));
-    } catch {}
-    const failing = (result?.checks ?? []).filter((c) => !checkOk(c));
-    return [
-      `# spec-ralph dispute review for ${task.id}: ${task.title}`,
-      "",
-      "You are an independent reviewer from a different vendor than the implementer. Do NOT modify, create, or delete any file; do not commit; do not push.",
-      `Your current directory is the lane worktree, at ${lane.last_head_sha}. The tests for this task's pins were written first, reviewed, and frozen at commit ${red.sha}. The implementer now says the test of a pin is wrong. Rule on each disputed pin from the plan step and the spec, not from the implementation.`,
-      "",
-      ...executionContext(lane),
-      "## Disputed pins",
-      ...d.pins.flatMap((x) => {
-        const p = pinOf(x.pin);
-        const earlier = (red.weak_pins ?? []).find((w) => w.pin === x.pin);
-        return [
-          `- ${x.pin}${p.ac ? ` (${p.ac})` : ""}: ${p.text} — test in ${x.files.map((f) => `\`${f}\``).join(", ")}`,
-          `  - The implementer's reason: ${x.reason || "(none given)"} (source: ${x.source ?? "final_message"})`,
-          x.changed.length
-            ? `  - The implementer CHANGED the frozen test: read \`git --literal-pathspecs diff ${red.sha} ${lane.last_head_sha} -- ${x.changed.map(H.shq).join(" ")}\`. Only selected correction hunks can be approved.`
-            : `  - The implementer left the test unchanged (read it at \`git show ${lane.last_head_sha}:${x.files[0]}\`).`,
-          ...(earlier ? [`  - The red review had found this pin's test WEAK: ${earlier.reason ?? "(no reason recorded)"}`] : []),
-        ];
-      }),
-      ...(failing.length ? ["", "## Checks failing on this head", ...failing.flatMap((c) => [`- ${c.ac ?? "check"}: \`${c.cmd}\` -> exit ${c.exit}`, "```", tail(logTail(c.log), 30, 2500), "```"])] : ["", "Every check passes on this head."]),
-      ...(acs.length ? ["", "## Acceptance criteria the pins belong to", ...acs.map((ac) => `- ${ac}: ${acText(s, ac)}`)] : []),
-      "",
-      "## Plan step",
-      task.step_text || task.title,
-      "",
-      "## Candidate correction hunks",
-      ...(d.candidates ?? []).flatMap((h) => [
-        `- ${h.id} in \`${h.file}\` at original red line ${h.old}`,
-        "\`\`\`diff", ...h.lines, "\`\`\`",
-      ]),
-      "",
-      "## How to rule",
-      "- UPHELD requires a present correction. Select only complete hunks that specifically correct this pin. Read each test in context and confirm its coverage. A hunk shared with another pin or mixed with unrelated edits needs a separate correction.",
-      "- REJECTED means the pinned test stands. NEEDS-CORRECTION requests a concrete, separable candidate for review and grants no exception.",
-      "Return one ruling per pin:",
-      `DISPUTE <pin>: UPHELD — H-1,H-2 — <why these exact hunks correct only this pin>`,
-      `DISPUTE <pin>: REJECTED — <reason>`,
-      `DISPUTE <pin>: NEEDS-CORRECTION — <reason>`,
-      "",
-    ].join("\n");
+    const rows = [...(fl?.likely_weakened ?? []).map((x) => ({ kind: "likely_weakened", ...x })), ...(fl?.test_disabled ?? []).map((x) => ({ kind: "test_disabled", ...x })), ...reproEditFlags(task)];
+    return rows.map((x, i) => ({ id: `J-${i + 1}`, kind: x.kind, file: x.file, why: x.why, ...(x.repro ? { repro: x.repro, iter: x.iter, key: x.key, content_file: x.content_file } : {}) }));
   };
 
   tools.assign_lane_attest = {
     description:
-      "Assign the cross-vendor review of an 'attesting' lane. For a lane in its red phase this is the RED REVIEW (result kind 'red_review', pins): the attester reads the red tests before any implementation exists (prompt: the pins, the AC text, the plan step, the red test diff, the observed failure of every check) and must answer one line per pin, `RED <pin>: OK — reason` or `RED <pin>: WEAK — reason` (weak = vacuous, bypasses the production path, restates a constant or the implementation, would pass with the behaviour missing, wrong expected value), then `RED-VERDICT: OK|WEAK` as the last line. For a lane with an unruled dispute it is the DISPUTE REVIEW (kind 'dispute_review', pins): the attester rules on each disputed pin from the plan step and the spec with `DISPUTE <pin>: UPHELD — H-1 — reason`, `DISPUTE <pin>: REJECTED — reason`, or `DISPUTE <pin>: NEEDS-CORRECTION — reason`. Otherwise it is the task's attestation (after a red phase its harness facts carry the red record: each pin found or missing, each check's red verdict, the red review and its weak pins, the red tests changed since, the disputes): a read-only attester companion (defaults to the other executor vendor) run inside the lane worktree against git diff <wave base>..<head>. Writes the prompt and returns the command; the attester must end with `ATTEST T-n: FIXED|PARTIAL|NOT-FIXED — evidence`. When the test-integrity pass flagged a test edit (likely weakened / disabled), the prompt lists each flag with an id (J-n) and the attester must answer each with a line `FLAG J-n: OK|PROBLEM — reason` before the ATTEST line (returned as flags). Also used to re-attest after record_lane_attest returned needs_reattest.",
+      "Assign the cross-vendor review of an 'attesting' lane: the task's attestation, by a read-only attester companion (defaults to the other executor vendor) run inside the lane worktree against git diff <wave base>..<head>. Writes the prompt and returns the command; the attester must end with `ATTEST T-n: FIXED|PARTIAL|NOT-FIXED — evidence`. When the test-integrity pass flagged a test edit (likely weakened / disabled), the prompt lists each flag with an id (J-n) and the attester must answer each with a line `FLAG J-n: OK|PROBLEM — reason` before the ATTEST line (returned as flags). Also used to re-attest after record_lane_attest returned needs_reattest. With repro_handoff (default true) the prompt also asks a PARTIAL or NOT-FIXED attester for a failing test per defect it can demonstrate (REPRO R-n / FILE / CMD lines and a fenced code block, before the FLAG and ATTEST lines); an edit or a deletion of a verified reproduction file since the harness verified it is listed as one more FLAG J-n, answered like a test-integrity flag.",
     schema: {
       type: "object",
       required: ["run_id", "lane_id"],
@@ -4093,7 +3727,9 @@ export function registerImplTools(tools, H) {
     run(params) {
       const s = loadImpl(params.run_id);
       H.requireOpen(s);
+      refuseLegacyRedFirst(s);
       noAbort(s);
+      noPause(s);
       const lane = laneOf(s, params.lane_id);
       if (lane.status !== "attesting") throw new ToolError(`lane ${lane.id} is ${lane.status}; only an 'attesting' lane is attested`);
       const attester = params.attester ?? s.attester;
@@ -4108,36 +3744,16 @@ export function registerImplTools(tools, H) {
         result = JSON.parse(fs.readFileSync(path.join(lane.out_dir, "result.json"), "utf8"));
       } catch {}
       const prev = lane.attest;
-      // a lane in its red phase is attesting for its red review, not for the task's attestation
-      // (red), and a lane with an unruled dispute for its dispute review, before anything else
-      const kind = lanePhase(lane) === "red" && lane.red ? "red" : lane.dispute && lane.red ? "dispute" : "final";
-      if (kind === "final" && lane.red?.sha && !Array.isArray(lane.facts?.red_edited_files)) {
-        const edits = measureRedEdits(s, lane, lane.last_head_sha);
-        if (edits) {
-          if (correctionFailures(lane.red, edits).length || (lane.red.released ?? []).some((file) => edits.some((row) => row.file === file)))
-            throw new ToolError("red test protection changed since this iteration was recorded; reset the lane and run another iteration to review the current red test patch");
-          lane.facts ??= {};
-          lane.facts.red_edited_files = edits.map((row) => row.file);
-          lane.facts.red_integrity_unreviewed = true;
-        }
-      }
-      if (kind === "dispute" && !Array.isArray(lane.dispute.candidates)) {
-        const edits = measureRedEdits(s, lane, lane.last_head_sha);
-        lane.dispute.candidates = correctionCandidates(lane.red, edits);
-        if (edits) {
-          lane.facts ??= {};
-          lane.facts.red_edited_files = edits.map((row) => row.file);
-          lane.facts.red_integrity_unreviewed = true;
-        }
-      }
-      const flags = kind === "final" ? attestFlags(lane) : [];
-      const reattest = kind === "final" && prev?.needs_reattest && prev.snapshot === lane.last_head_sha ? prev.needs_reattest : null;
+      const flags = attestFlags(lane, task);
+      const reattest = prev?.needs_reattest && prev.snapshot === lane.last_head_sha ? prev.needs_reattest : null;
       const n = (lane.attest_count = (lane.attest_count ?? 0) + 1);
       const dir = od(s, "lanes", lane.id);
       const promptFile = path.join(dir, `attest-${n}.prompt.md`);
       const outFile = path.join(dir, `attest-${n}.out.md`);
       const errFile = path.join(dir, `attest-${n}.err`);
-      const body = kind === "red" ? redReviewPrompt(s, task, lane, wave) : kind === "dispute" ? disputePrompt(s, task, lane) : [
+      // the task's earlier findings from every lane, and a PRIOR line asked for each (never required)
+      const priorSec = OR.attesterSection(s, task, laneDirOf(s));
+      const body = [
         `# spec-ralph attestation for ${task.id}: ${task.title}`,
         "",
         "You are an independent reviewer from a different vendor than the implementer. Do NOT modify, create, or delete any file; do not commit; do not push.",
@@ -4146,9 +3762,9 @@ export function registerImplTools(tools, H) {
         "## Plan step",
         task.step_text || task.title,
         "",
-        laneChecks(s, task, lane).length ? "## Acceptance checks and what the harness recorded for this head" : "## Acceptance",
-        ...(laneChecks(s, task, lane).length
-          ? laneChecks(s, task, lane).map((c) => {
+        task.local_checks.length ? "## Acceptance checks and what the harness recorded for this head" : "## Acceptance",
+        ...(task.local_checks.length
+          ? task.local_checks.map((c) => {
               const hit = result?.checks?.find((x) => x.cmd === c.cmd);
               return `- ${c.ac ?? "check"}: \`${c.cmd}\` -> exit ${hit ? hit.exit : "?"}${hit?.delta_ok ? ` (passes by delta: it already failed on the run's base and shows no failure line beyond the ${hit.baseline_count} baseline one(s))` : ""}`;
             })
@@ -4160,8 +3776,8 @@ export function registerImplTools(tools, H) {
         ...(flags.length
           ? [
               "## Test-integrity flags (answer each one)",
-              "Review these test edits against the plan. For required red file reviews, record an explicit disposition with the evidence you inspected.",
-              ...flags.map((f) => `- ${f.id}: ${f.kind === "red_review_required" ? "red file review required" : f.kind === "test_disabled" ? "test likely skipped or disabled" : "assertion likely weakened or removed"} in \`${f.file}\` (${f.why})`),
+              "Review these test edits against the plan.",
+              ...flags.map((f) => (f.repro ? reproFlagLine(f) : `- ${f.id}: ${f.kind === "test_disabled" ? "test likely skipped or disabled" : "assertion likely weakened or removed"} in \`${f.file}\` (${f.why})`)),
               "For every flag, write one line before the ATTEST line:",
               "`FLAG <id>: OK — <why the edit is legitimate (the step asks for it, the assertion is equivalent or stricter)>` or `FLAG <id>: PROBLEM — <what got weaker or switched off>`.",
               "A PROBLEM flag means the task is not FIXED.",
@@ -4174,13 +3790,15 @@ export function registerImplTools(tools, H) {
         "- A weakened assertion (exact value -> 'is not None' / 'toBeDefined' / wider tolerance / wildcard), a deleted assertion, or a skipped/disabled test that the plan step does not ask for: NOT-FIXED.",
         "- Distinguish checks proving new behaviour from regression checks protecting existing behaviour. A regression, static assertion or absence check may legitimately pass on base. New behaviour needs evidence that would fail without it.",
         "- A test whose expected value is copied from the implementation (a mirror test), or that only restates the change (a constant, a string, that a call happened), is not coverage.",
-        ...(lane.red?.sha
-          ? ["- The red tests (see Harness facts) were frozen after their review. A red test changed without an upheld dispute, a pin whose test is missing, or a pin the red review found WEAK that no added test now covers: not FIXED. A red test changed after an upheld dispute: read the change and judge whether it only corrects what the ruling named."]
-          : []),
-        ...(laneChecks(s, task, lane).length ? [] : ["- This task has no automated check: if the diff adds no test and gives no reason none is possible, PARTIAL."]),
+        ...(task.local_checks.length ? [] : ["- This task has no automated check: if the diff adds no test and gives no reason none is possible, PARTIAL."]),
         "",
+        ...priorSec.lines,
         "Decide whether the task is FIXED (fully implemented, every acceptance check meaningfully covered, nothing out of scope broken), PARTIAL, or NOT-FIXED. Run the checks or read the code yourself; do not trust the summary above.",
-        flags.length ? `Finish with the ${flags.length} FLAG line(s), then exactly one ATTEST line, nothing after it:` : "Finish with exactly one line, nothing after it:",
+        // the finding-to-test handoff: the REPRO blocks come first, the ATTEST line stays last
+        ...(reproOn(s) ? ["", ...REPRO_PROMPT] : []),
+        reproOn(s)
+          ? `Finish with any REPRO blocks, any PRIOR lines asked for above, ${flags.length ? `the ${flags.length} FLAG line(s), ` : ""}then exactly one ATTEST line, nothing after it:`
+          : flags.length ? `Finish with the ${flags.length} FLAG line(s), then exactly one ATTEST line, nothing after it:` : "Finish with exactly one line, nothing after it:",
         `ATTEST ${task.id}: FIXED|PARTIAL|NOT-FIXED — <one or two sentences naming the concrete evidence: commands run, files, lines>`,
         "",
       ].join("\n");
@@ -4189,7 +3807,6 @@ export function registerImplTools(tools, H) {
       const command = `cd ${H.shq(lane.worktree)} && node ${H.shq(exe)} task --read-only${effort ? ` --effort ${effort}` : ""} "$(cat ${H.shq(promptFile)})" > ${H.shq(outFile)} 2> ${H.shq(errFile)}`;
       lane.attest = {
         attempt_id: crypto.randomUUID(),
-        ...(kind !== "final" ? { kind } : {}),
         lane: attester,
         stance: null,
         evidence: null,
@@ -4204,7 +3821,7 @@ export function registerImplTools(tools, H) {
         // one re-attestation per snapshot for unanswered flags (record_lane_attest)
         flag_misses: reattest ? prev.flag_misses ?? 1 : 0,
       };
-      H.pushEvent(s, `lane ${lane.id} ${kind === "red" ? "red review" : kind === "dispute" ? "dispute review" : "attest"} assigned to ${attester} on ${lane.last_head_sha.slice(0, 10)}`);
+      H.pushEvent(s, `lane ${lane.id} attest assigned to ${attester} on ${lane.last_head_sha.slice(0, 10)}`);
       H.saveRun(s);
       return {
         lane_id: lane.id,
@@ -4213,21 +3830,20 @@ export function registerImplTools(tools, H) {
         prompt_file: promptFile,
         output_file: outFile,
         command,
-        ...(kind === "red" ? { kind: "red_review", pins: (lane.red.pins ?? []).map((p) => p.id) } : {}),
-        ...(kind === "dispute" ? { kind: "dispute_review", pins: lane.dispute.pins.map((d) => d.pin) } : {}),
         ...(flags.length ? { flags: flags.map((f) => `${f.id} ${f.kind} ${f.file}`) } : {}),
-        note: `${kind === "red" ? "red review (the tests are judged before any implementation exists): " : kind === "dispute" ? "dispute review (the attester rules on a red test the implementer says is wrong): " : ""}launch as a background Bash task; on completion call record_lane_attest`,
+        note: "launch as a background Bash task; on completion call record_lane_attest",
       };
     },
   };
 
   tools.record_lane_attest = {
     description:
-      "Record the attester's output. A RED REVIEW (assign_lane_attest returned kind 'red_review'): needs `RED-VERDICT: OK|WEAK` and a `RED <pin>: OK|WEAK — reason` line for every pin, else it is refused (assign_lane_attest again); one WEAK pin makes the review WEAK. OK -> the lane turns green ('checking': the next assign_lane_iteration is the first green iteration, with the red tests frozen). WEAK with red iterations left (red_iterations < red_iter_cap) -> another red iteration whose prompt carries the reviewer's lines; WEAK at the cap -> the lane turns green anyway and the red record keeps review 'WEAK' and weak_pins for the final attester. Result: kind, verdict, pins, weak_pins, phase, next. A DISPUTE REVIEW (kind 'dispute_review'): needs a `DISPUTE <pin>: UPHELD|REJECTED|NEEDS-CORRECTION — reason` line per disputed pin, else it is refused (assign_lane_attest again). UPHELD requires candidate hunk IDs and a reason. REJECTED preserves the test; NEEDS-CORRECTION requests a separable patch. Unapproved hunks and changes to prior corrections still fail the freeze. When the checks and freeze pass after the ruling the lane awaits final attestation. Otherwise it iterates or returns at the cap. Otherwise the task's attestation, parsed from the attester's output (`ATTEST T-n: FIXED|PARTIAL|NOT-FIXED — evidence`, plus a `FLAG J-n: OK|PROBLEM — reason` line per test-integrity flag the prompt listed). Refuses a same-vendor attester or a stale snapshot (an iteration was recorded since the assignment). A required red file review must always be answered with evidence. For other flags, the first time nothing is recorded, the lane stays 'attesting' and the result says needs_reattest (assign_lane_attest again); the second time on the same head the verdict is accepted and the flags are recorded as unanswered (listed in the report). A FIXED verdict with a flag answered PROBLEM is recorded as PARTIAL (contradiction). FIXED -> lane and task done (a gate-finding task that ran red-first gets its runner check as a local check and, like a finding_check, as a regression check on every later merge); otherwise below lane_iter_cap the next iteration is allowed ('checking'), at the cap the lane is 'returned'.",
+      "Record the attester's output: the task's attestation, parsed from it (`ATTEST T-n: FIXED|PARTIAL|NOT-FIXED — evidence`, plus a `FLAG J-n: OK|PROBLEM — reason` line per test-integrity flag the prompt listed). Refuses a same-vendor attester or a stale snapshot (an iteration was recorded since the assignment). For flags, the first time one is unanswered nothing is recorded, the lane stays 'attesting' and the result says needs_reattest (assign_lane_attest again); the second time on the same head the verdict is accepted and the flags are recorded as unanswered (listed in the report). A FIXED verdict with a flag answered PROBLEM is recorded as PARTIAL (contradiction). FIXED -> lane and task done; otherwise below lane_iter_cap the next iteration is allowed ('checking'), at the cap the lane is 'returned'. Finding-to-test handoff (run setting repro_handoff, default true): the REPRO blocks of a PARTIAL or NOT-FIXED output (`REPRO R-1: <behaviour>`, `FILE:`, `CMD:`, one fenced code block with the whole test file) are parsed tolerantly and stored on the TASK, not the lane, so they outlive a returned lane: task.repros[] {id (unique per task, renumbered on collision), from_lane, from_iter, reviewed_sha, by, behaviour, file, cmd, content_sha256, content_file (the file's text is kept beside the run's output, never in tracker.json), status 'proposed'}. At most 5 per attestation and 100 KB per file; a block whose FILE is not a new relative test path inside the repo (it must match the run's test paths, not be protected, not exist at the reviewed commit) or whose CMD does not name it is dropped with a note. The answer's repros {stored: [{id, behaviour, file}], notes, then} says what was kept; a verdict without blocks, with malformed ones, or FIXED is recorded all the same, and nothing is parsed with repro_handoff false.",
     schema: { type: "object", required: ["run_id", "lane_id"], properties: { run_id: { type: "string" }, lane_id: { type: "string" } } },
     run(params) {
       const s = loadImpl(params.run_id);
       H.requireOpen(s);
+      refuseLegacyRedFirst(s);
       const lane = laneOf(s, params.lane_id);
       if (lane.status !== "attesting" || !lane.attest) throw new ToolError(`lane ${lane.id} has no attestation in flight (status ${lane.status})`);
       if (lane.attest.needs_reattest) throw new ToolError(`lane ${lane.id}: the last attestation left flag(s) ${lane.attest.needs_reattest.join(", ")} unanswered and was not recorded — assign_lane_attest again, then record that one`);
@@ -4239,186 +3855,29 @@ export function registerImplTools(tools, H) {
       } catch (err) {
         throw new ToolError(`attester output not found: ${lane.attest.output_file} (${err.code ?? err.message})`);
       }
-      if (!lane.attest.kind && lane.red?.sha && !Array.isArray(lane.facts?.red_edited_files) &&
-          measureRedEdits(s, lane, lane.last_head_sha)?.length) {
-        throw new ToolError("this attestation predates changed red file review; call assign_lane_attest again");
-      }
+      const finishedAt = fileFinishedAt(lane.attest.output_file);
       const task = taskOf(s, lane.task_id);
-      if (lane.attest.kind === "red") {
-        // Red review. OK -> the lane turns green with the red tests frozen. WEAK -> another red iteration with the
-        // reviewer's lines, while red iterations are left; past red_iter_cap the lane turns green anyway and the
-        // verdict and the weak pins stay on the red record for the final attester.
-        const pins = (lane.red.pins ?? []).map((p) => p.id);
-        const said = new Map();
-        let verdictLine = null;
-        for (const raw of text.split("\n")) {
-          const v = raw.trim().match(RED_VERDICT_RE);
-          if (v) verdictLine = v[1].toUpperCase();
-          const m = raw.trim().match(RED_RE);
-          if (m) said.set(m[1].toUpperCase(), { answer: m[2].toUpperCase(), reason: (m[3] ?? "").trim() || null });
-        }
-        if (!verdictLine) throw new ToolError(`no \`RED-VERDICT: OK|WEAK\` line in ${lane.attest.output_file} — re-assign the red review (assign_lane_attest ${lane.id})`);
-        const unanswered = pins.filter((p) => !said.has(p));
-        if (unanswered.length) throw new ToolError(`the red review in ${lane.attest.output_file} has no \`RED <pin>: OK|WEAK — reason\` line for ${unanswered.join(", ")} — re-assign the red review (assign_lane_attest ${lane.id})`);
-        const answers = pins.map((p) => ({ pin: p, ...said.get(p) }));
-        const weak = answers.filter((a) => a.answer === "WEAK").map((a) => ({ pin: a.pin, reason: a.reason }));
-        // the pins decide: one WEAK pin makes the review WEAK whatever the verdict line says; a WEAK verdict line
-        // with every pin OK is kept as WEAK too (the reviewer objects to the tests as a whole)
-        const verdict = weak.length || verdictLine === "WEAK" ? "WEAK" : "OK";
-        const by = lane.attest.lane;
-        lane.red.review = verdict;
-        lane.red.weak_pins = weak;
-        lane.red.reviewed_by = by;
-        lane.red.reviewed_at = H.nowIso();
-        lane.history.push({ red_review: verdict, by, ts: H.nowIso(), snapshot: lane.attest.snapshot, pins: answers, review_assignment: { ...lane.attest, recorded_at: H.nowIso(), stance: verdict } });
-        let next;
-        if (verdict === "WEAK" && redIters(lane) < redCap(s)) {
-          lane.red_feedback = { by, weak, ...(weak.length ? {} : { note: "the reviewer gave RED-VERDICT: WEAK without naming a pin: read its output and strengthen the tests" }) };
-          lane.status = "checking";
-          next = `assign_lane_iteration ${task.id} (red iteration ${redIters(lane) + 1} of ${redCap(s)}: the next red prompt carries the reviewer's lines)`;
-        } else {
-          delete lane.red_feedback;
-          lane.phase = "green";
-          lane.status = "checking";
-          next =
-            verdict === "OK"
-              ? `assign_lane_iteration ${task.id} (the first green iteration; the red tests are frozen at ${String(lane.red.sha).slice(0, 10)})`
-              : `assign_lane_iteration ${task.id} (the first green iteration: the red review stayed WEAK after ${redIters(lane)} red iteration(s), the cap; the weak pins ${weak.map((w) => w.pin).join(", ") || "(none named)"} are recorded and shown to the final attester)`;
-        }
-        // the red review is not the task's attestation: clear it so nothing reads it as one
-        lane.attest = null;
-        H.pushEvent(s, `lane ${lane.id} red review ${verdict} by ${by} -> ${lanePhase(lane)} phase, ${lane.status}`);
-        H.saveRun(s);
-        return {
-          lane_id: lane.id,
-          task_id: task.id,
-          kind: "red_review",
-          verdict,
-          pins: answers.map((a) => `${a.pin} ${a.answer}${a.reason ? ` — ${a.reason}` : ""}`),
-          weak_pins: weak.map((w) => w.pin),
-          phase: lanePhase(lane),
-          red_iterations: redIters(lane),
-          red_iter_cap: redCap(s),
-          lane_status: lane.status,
-          task_status: task.status,
-          next,
-        };
-      }
-      if (lane.attest.kind === "dispute") {
-        const d = lane.dispute;
-        const said = new Map();
-        for (const raw of text.split("\n")) {
-          const m = raw.trim().match(DISPUTE_RE);
-          if (m) said.set(m[1].toUpperCase(), { ruling: m[2].toUpperCase(), reason: (m[3] ?? "").trim() || null });
-        }
-        const unruled = d.pins.filter((x) => !said.has(x.pin)).map((x) => x.pin);
-        if (unruled.length) throw new ToolError(`the dispute review in ${lane.attest.output_file} has no \`DISPUTE <pin>: UPHELD|REJECTED|NEEDS-CORRECTION — reason\` line for ${unruled.join(", ")} — re-assign it (assign_lane_attest ${lane.id})`);
-        const by = lane.attest.lane;
-        const selected = new Set();
-        const grants = [...(lane.red.corrections ?? [])];
-        const rulings = d.pins.map((x) => {
-          const { ruling, reason } = said.get(x.pin);
-          let corrections = [];
-          let rulingReason = reason;
-          if (ruling === "UPHELD") {
-            const choice = /^(H-\d+(?:\s*,\s*H-\d+)*)\s+[—–-]\s+(\S.*)$/i.exec(reason ?? "");
-            if (!choice) throw new ToolError(`UPHELD for ${x.pin} must name the exact candidate hunk IDs and give a reason; use NEEDS-CORRECTION when no separable patch exists`);
-            rulingReason = choice[2];
-            corrections = choice[1].toUpperCase().split(/\s*,\s*/).map((id) => {
-              const h = (d.candidates ?? []).find((candidate) => candidate.id === id);
-              if (!h || selected.has(id) || !x.files.includes(h.file))
-                throw new ToolError(`invalid or ambiguous correction hunk ${id} for ${x.pin}`);
-              const otherPins = Object.keys(lane.red.pins_found ?? {}).filter((pin) => pin !== x.pin);
-              const mentioned = h.lines.join("\n").match(/[A-Za-z]+-\d+(?:\.\d+)*/g) ?? [];
-              if (otherPins.some((pin) => mentioned.includes(pin)))
-                throw new ToolError(`correction hunk ${id} also names another pin; submit a separable correction`);
-              // An insertion at old line N is anchored after N. Use half-line units to
-              // distinguish that gap from the lines on either side of it.
-              const range = ({ old, count }) => count ? [2 * old, 2 * (old + count - 1)] : [2 * old + 1, 2 * old + 1];
-              const [start, end] = range(h);
-              const previous = grants.findIndex((g) => {
-                if (g.file !== h.file) return false;
-                const [from, to] = range(g);
-                return start <= to && from <= end;
-              });
-              if (previous >= 0) {
-                const prior = grants[previous];
-                if (prior.pin !== x.pin || prior.old !== h.old || prior.count !== h.count)
-                  throw new ToolError(`correction hunk ${id} overlaps a prior approval; submit a separable correction`);
-                grants.splice(previous, 1);
-              }
-              selected.add(id);
-              const grant = { ...h, pin: x.pin, snapshot: lane.attest.snapshot };
-              grants.push(grant);
-              return grant;
-            });
-          }
-          return { ...x, ruling, ruling_reason: rulingReason, by, iter: d.iter, snapshot: lane.attest.snapshot, corrections, at: H.nowIso() };
-        });
-        const edits = measureRedEdits(s, lane, d.head_sha);
-        const remaining = edits ? correctionFailures({ ...lane.red, corrections: grants }, edits) :
-          (lane.facts?.tamper ?? []).filter((f) => f.exit === "red-test-changed");
-        lane.red.corrections = grants;
-        lane.red.disputes = [...(lane.red.disputes ?? []), ...rulings];
-        const upheld = rulings.filter((x) => x.ruling === "UPHELD");
-        const rejected = rulings.filter((x) => x.ruling === "REJECTED");
-        const unresolved = rulings.some((x) => x.ruling !== "UPHELD");
-        lane.history.push({ dispute_review: rulings, by, ts: H.nowIso(), snapshot: lane.attest.snapshot, review_assignment: { ...lane.attest, recorded_at: H.nowIso() } });
-        const restore = remaining.map((x) => `${x.reason}. Restore only the affected hunks using ${x.restore_sha} as the reference.`);
-        lane.facts ??= {};
-        lane.facts.tamper = [...(lane.facts.tamper ?? []).filter((f) => f.exit !== "red-test-changed"), ...remaining];
-        const summary = rulings.map((x) => `${x.pin} ${x.ruling}`).join(", ");
-        let next;
-        if (!unresolved && d.passed && !remaining.length) {
-          next = `assign_lane_attest ${lane.id} (the task's attestation: ${summary}, and every check passed on this head)`;
-        } else if (lane.iterations >= s.lane_iter_cap) {
-          lane.status = "returned";
-          task.status = "returned";
-          task.last_branch = lane.branch;
-          note(task, s.wave, `${lane.id}: dispute ruling ${summary} at the iteration cap`);
-          next = `returned to routing (dispute ruling ${summary}; the lane has no green iteration left: the next lane continues from its branch with the ruling in place)`;
-        } else {
-          lane.status = "checking";
-          next = `assign_lane_iteration ${task.id} (${rejected.length ? `the test of ${rejected.map((x) => x.pin).join(", ")} stands: the next prompt says to restore it and change the implementation` : `resolve the remaining checks or submit a concrete correction for review`})`;
-        }
-        delete lane.dispute;
-        lane.attest = null;
-        H.pushEvent(s, `lane ${lane.id} dispute ruling by ${by}: ${summary} -> ${lane.status}`);
-        H.saveRun(s);
-        return {
-          lane_id: lane.id,
-          task_id: task.id,
-          kind: "dispute_review",
-          rulings: rulings.map((x) => `${x.pin} ${x.ruling}${x.ruling_reason ? ` — ${x.ruling_reason}` : ""}`),
-          upheld: upheld.map((x) => x.pin),
-          rejected: rejected.map((x) => x.pin),
-          approved_corrections: upheld.flatMap((x) => x.corrections.map((c) => ({ pin: x.pin, file: c.file, hunk: c.id }))),
-          // a rejected dispute leaves the task where a PARTIAL attestation does: not done, another iteration
-          ...(unresolved || remaining.length ? { stance: "PARTIAL", restore } : {}),
-          lane_status: lane.status,
-          task_status: task.status,
-          next,
-        };
-      }
+      // the verdict, FLAG and PRIOR lines are read outside the test files of REPRO blocks: a test may quote such a line
+      let scan = text;
+      for (const b of parseRepros(text).blocks) if (b.content) scan = scan.split(b.content).join("");
       let hit = null;
-      for (const raw of text.split("\n")) {
+      for (const raw of scan.split("\n")) {
         const m = raw.trim().match(ATTEST_RE);
         if (m && m[1].toUpperCase() === task.id) hit = m;
       }
       if (!hit) throw new ToolError(`no \`ATTEST ${task.id}: FIXED|PARTIAL|NOT-FIXED — evidence\` line in ${lane.attest.output_file} — re-assign the attestation`);
       // one answer per test-integrity flag; the last line for an id wins
       const said = new Map();
-      for (const raw of text.split("\n")) {
+      for (const raw of scan.split("\n")) {
         const m = raw.trim().match(FLAG_RE);
         if (m) said.set(m[1].toUpperCase(), { answer: m[2].toUpperCase(), reason: (m[3] ?? "").trim() || null });
       }
       const flags = (lane.attest.flags ?? []).map((f) => ({ ...f, answer: said.get(f.id)?.answer ?? null, reason: said.get(f.id)?.reason ?? null }));
-      const unanswered = flags.filter((f) => !f.answer || (f.kind === "red_review_required" && !f.reason)).map((f) => f.id);
-      const requiredMissing = flags.some((f) => f.kind === "red_review_required" && (!f.answer || !f.reason));
-      if (requiredMissing || (unanswered.length && !(lane.attest.flag_misses >= 1))) {
+      const unanswered = flags.filter((f) => !f.answer).map((f) => f.id);
+      if (unanswered.length && !(lane.attest.flag_misses >= 1)) {
         lane.attest.flag_misses = 1;
         lane.attest.needs_reattest = unanswered;
-        lane.history.push({ attest_unrecorded: hit[2].toUpperCase(), by: lane.attest.lane, ts: H.nowIso(), snapshot: lane.attest.snapshot, unanswered_flags: unanswered });
+        lane.history.push({ attest_unrecorded: hit[2].toUpperCase(), by: lane.attest.lane, ts: H.nowIso(), snapshot: lane.attest.snapshot, unanswered_flags: unanswered, ...(finishedAt ? { finished_at: finishedAt } : {}) });
         H.pushEvent(s, `lane ${lane.id} attestation not recorded: flag(s) ${unanswered.join(", ")} unanswered — re-attest`);
         H.saveRun(s);
         return {
@@ -4427,7 +3886,7 @@ export function registerImplTools(tools, H) {
           needs_reattest: true,
           unanswered_flags: unanswered,
           lane_status: lane.status,
-          next: `assign_lane_attest ${lane.id} again: the attester must answer ${unanswered.join(", ")} with FLAG lines (required red file reviews must be answered with evidence)`,
+          next: `assign_lane_attest ${lane.id} again: the attester must answer ${unanswered.join(", ")} with FLAG lines`,
         };
       }
       let stance = hit[2].toUpperCase();
@@ -4440,6 +3899,18 @@ export function registerImplTools(tools, H) {
         stance = "PARTIAL";
         evidence = `${contradiction}${evidence ? ` | attester: ${evidence}` : ""}`;
       }
+      // what a later prompt or the replan signal needs from this verdict (the history keeps no full text): the iteration it
+      // reviewed, the verdict line, the output file, when the file was written, and the PRIOR lines it answered
+      const prior = OR.parsePrior(scan);
+      const attestExtra = {
+        reviewed_iter: lane.history.findLast((h) => Number.isInteger(h.iter) && h.attest === undefined && h.attest_unrecorded === undefined)?.iter ?? lane.attest.iteration,
+        summary: OR.capSummary(evidence),
+        output_file: lane.attest.output_file,
+        ...(finishedAt ? { finished_at: finishedAt } : {}),
+        ...(prior.length ? { prior } : {}),
+      };
+      lane.attest.prior = prior;
+      if (finishedAt) lane.attest.finished_at = finishedAt;
       lane.attest.stance = stance;
       lane.attest.evidence = evidence;
       lane.attest.flags = flags;
@@ -4450,25 +3921,34 @@ export function registerImplTools(tools, H) {
         by: lane.attest.lane,
         ts: H.nowIso(),
         snapshot: lane.attest.snapshot,
+        ...attestExtra,
         ...(flags.length ? { flags: flags.map((f) => ({ id: f.id, kind: f.kind, file: f.file, answer: f.answer, reason: f.reason })) } : {}),
         ...(unanswered.length ? { unanswered_flags: unanswered } : {}),
         ...(contradiction ? { contradiction } : {}),
       });
+      // The finding-to-test handoff. The reproduction flags this attestation was asked are answered now. The REPRO blocks of a
+      // PARTIAL / NOT-FIXED verdict are stored on the task (none for FIXED); a block that cannot be kept becomes a note, and
+      // nothing here refuses the verdict.
+      for (const f of flags.filter((x) => x.repro))
+        for (const e of (task.repros ?? []).find((q) => q.id === f.repro)?.edits ?? []) if (e.key === f.key) e.answered = true;
+      let reproAnswer = null;
+      if (reproOn(s)) {
+        const ro = stance === "FIXED"
+          ? { stored: [], notes: parseRepros(text).blocks.length ? ["the verdict is FIXED: the reproductions were ignored"] : [] }
+          : storeRepros(s, lane, task, text);
+        lane.attest.repros = { stored: ro.stored.map((r) => r.id), notes: ro.notes };
+        if (ro.stored.length || ro.notes.length) lane.history[lane.history.length - 1].repros = lane.attest.repros;
+        reproAnswer = {
+          stored: ro.stored.map((r) => ({ id: r.id, behaviour: r.behaviour, file: r.file })),
+          notes: stance !== "FIXED" && !ro.stored.length && !ro.notes.length ? ["no reproduction came with the verdict"] : ro.notes,
+          ...(ro.stored.length ? { then: "the next iteration of this task verifies each on its starting commit before the executor runs; one that fails there because a test failed becomes a check the executor must make pass" } : {}),
+        };
+      }
       let next;
       if (lane.attest.stance === "FIXED") {
         lane.status = "done";
         task.status = "done";
         note(task, s.wave, `${lane.id} attested FIXED by ${lane.attest.lane}`);
-        // The red tests of a gate-finding task become its regression check, exactly as a finding_check does: the
-        // runner over the red test files is now a check of the task (it runs at every merge while the task is
-        // done) and, through addRegressionChecks, a merge check for every later wave.
-        const rc = lane.red?.runner_check;
-        if (rc) {
-          if (!task.local_checks.some((c) => c.cmd === rc.cmd)) task.local_checks.push({ ac: rc.ac, cmd: rc.cmd });
-          if (![...(task.regression_check ? [task.regression_check] : []), ...(task.regression_checks ?? [])].some((c) => c.cmd === rc.cmd)) (task.regression_checks ??= []).push({ ac: rc.ac, cmd: rc.cmd });
-          task.attest_only = false;
-          note(task, s.wave, `the red tests are now the task's check: ${rc.cmd}`);
-        }
         addRegressionChecks(s, task, s.wave);
         next = "done";
       } else if (lane.iterations >= s.lane_iter_cap) {
@@ -4481,6 +3961,11 @@ export function registerImplTools(tools, H) {
         lane.status = "checking";
         next = "assign_lane_iteration";
       }
+      // the replan signal: reviews in a row that found defects on this task, across lanes (the event goes before the
+      // attested event, so the lane's own event stays last)
+      const streak = OR.reviewStatus(s, task, laneDirOf(s));
+      const replan = OR.replanFor(s, task, laneDirOf(s));
+      if (replan) H.pushEvent(s, OR.replanEvent(task, streak));
       H.pushEvent(s, `lane ${lane.id} attested ${lane.attest.stance} by ${lane.attest.lane} -> ${lane.status}`);
       H.saveRun(s);
       return {
@@ -4488,9 +3973,13 @@ export function registerImplTools(tools, H) {
         task_id: task.id,
         stance: lane.attest.stance,
         evidence: lane.attest.evidence,
+        ...(streak.streak ? { review_streak: streak.streak } : {}),
+        ...(replan ? { replan: [replan] } : {}),
+        ...(prior.length ? { prior } : {}),
         ...(flags.length ? { flags: flags.map((f) => `${f.id} ${f.answer ?? "UNANSWERED"}${f.reason ? ` — ${f.reason}` : ""}`) } : {}),
         ...(unanswered.length ? { unanswered_flags: unanswered } : {}),
         ...(contradiction ? { contradiction } : {}),
+        ...(reproAnswer ? { repros: reproAnswer } : {}),
         lane_status: lane.status,
         task_status: task.status,
         next,
@@ -4502,12 +3991,14 @@ export function registerImplTools(tools, H) {
 
   tools.assign_wave_merge = {
     description:
-      "Build the wave-merge command: every done, unmerged, non-superseded lane branch is merged --no-ff into the integration branch in the _merge worktree (a branch with an unresolved conflict task, or whose done repair is itself held back, is held back; a repair lane is merged before the branch it repairs, which then lands as already contained; a branch that failed to merge earlier is retried, which is all a merge-only wave does), then Verification, every merge check and the acceptance checks that must hold now run on the merged head: those a done task holds (its own and the ones handed to it when resolve_task closed a task in its favour) and those the run holds (a task resolved on_base). An open task's checks wait for its lane; a waived task's are gone (impl_status.waived_checks). Manifest rows are {task_id: the task the check came from, held_by?: the task holding it now, or run, ac, cmd}. The merge check of an AC is deferred (deferred_merge_checks: {ac, cmd, waiting_on}) while a task delivering it is still open (a task closed in favour of another hands its ACs to that task), or is done but its branch is held back. The merge records the change number it was assigned at: something changed later (impl_status.unverified) is not covered by it. Refuses while any wave lane is not terminal (done/returned/superseded).",
+      "Build the wave-merge command: every done, unmerged, non-superseded lane branch is merged --no-ff into the integration branch in the _merge worktree (a branch with an unresolved conflict task, or whose done repair is itself held back, is held back; a repair lane is merged before the branch it repairs, which then lands as already contained; a branch that failed to merge earlier is retried, which is all a merge-only wave does), then Verification, every merge check and the acceptance checks that must hold now run on the merged head: those a done task holds (its own and the ones handed to it when resolve_task closed a task in its favour) and those the run holds (a task resolved on_base). An open task's checks wait for its lane; a waived task's are gone (impl_status.waived_checks). Manifest rows are {task_id: the task the check came from, held_by?: the task holding it now, or run, ac, cmd}. The merge check of an AC is deferred (deferred_merge_checks: {ac, cmd, waiting_on}) while a task delivering it is still open (a task closed in favour of another hands its ACs to that task), or is done but its branch is held back. The merge records the change number it was assigned at: something changed later (impl_status.unverified) is not covered by it. Refuses while any wave lane is not terminal (done/returned/superseded). A verified reproduction (task.repros) that passed on a lane that merges now, or merged in an earlier wave, is added to the merge checks as {ac: null, cmd, repro: '<task>/<id>', lane}: a merge check of this wave and a regression check of every later one; a lane that did not merge adds none (record_wave_merge ignores the row of a lane that conflicted or failed to merge).",
     schema: { type: "object", required: ["run_id"], properties: { run_id: { type: "string" } } },
     run(params) {
       const s = loadImpl(params.run_id);
       H.requireOpen(s);
+      refuseLegacyRedFirst(s);
       noAbort(s);
+      noPause(s);
       const wave = needWave(s);
       if (wave.merge) throw new ToolError(`wave ${wave.n} merge is already recorded`);
       const busy = s.lanes.filter((l) => wave.lanes.includes(l.id) && !LANE_TERMINAL.has(l.status));
@@ -4539,7 +4030,8 @@ export function registerImplTools(tools, H) {
           : {}),
         checks: {
           verification: s.verification,
-          merge: mergeRun,
+          // the plan's merge checks, then the reproductions that passed on a lane that merges now or merged before
+          merge: [...mergeRun, ...reproMergeRows(s, new Set(lanes.map((l) => l.id)), mergeRun)],
           // the acceptance checks that must hold on the merged head: those a done task holds (its own and the ones
           // handed to it when a task was closed in its favour) and those the run holds (a task resolved on_base).
           // An open task's checks wait for its lane; a waived check is gone. task_id names the task the check came
@@ -4560,7 +4052,7 @@ export function registerImplTools(tools, H) {
         : ["--repo", repoPath(s), "--worktree", mwt, "--branch", repoOf(s).integration_branch, "--manifest", manifestFile, "--out-dir", dir, "--path-env", s.path_env];
       const command = `node ${H.shq(path.join(SERVER_ROOT, "bin", "wave-merge.mjs"))} ${args.map(H.shq).join(" ")} > ${H.shq(path.join(dir, "wave-merge.out"))} 2> ${H.shq(path.join(dir, "wave-merge.err"))}`;
       // seq: the changes (stamp) this manifest was built with; one made later is not covered by this merge
-      wave.merge_assigned = { attempt_id: crypto.randomUUID(), manifest_file: manifestFile, out_dir: dir, result_path: path.join(dir, "result.json"), lanes: lanes.map((l) => l.id), deferred_merge_checks: deferred, seq: s.seq ?? 0, assigned_at: H.nowIso() };
+      wave.merge_assigned = { attempt_id: crypto.randomUUID(), manifest_file: manifestFile, out_dir: dir, result_path: path.join(dir, "result.json"), lanes: lanes.map((l) => l.id), deferred_merge_checks: deferred, seq: s.seq ?? 0, assigned_at: H.nowIso(), command };
       try {
         fs.rmSync(wave.merge_assigned.result_path);
       } catch {}
@@ -4574,7 +4066,7 @@ export function registerImplTools(tools, H) {
     description: "Retry all required checks on the same integration revision, preserving every attempt and consuming a verification budget (two retries per wave), without an implementation wave or fabricated repair task.",
     schema: { type: "object", required: ["run_id"], properties: { run_id: { type: "string" } } },
     run(params) {
-      const s = loadImpl(params.run_id); H.requireOpen(s); noAbort(s);
+      const s = loadImpl(params.run_id); H.requireOpen(s); noAbort(s); noPause(s);
       const wave = needWave(s);
       if (!wave.merge) throw new ToolError("record the current merge first");
       if ((wave.verification_attempts?.length ?? 0) >= 2) throw new ToolError("verification retry budget exhausted");
@@ -4628,6 +4120,8 @@ export function registerImplTools(tools, H) {
           l.superseded_by = "conflict lane";
         } else l.merged = true; // already contained (e.g. an empty branch)
       }
+      // reproduction merge checks (assign_wave_merge): drop the rows of a lane that did not land, note how the others ended
+      r.merge_checks = reproMergeResults(s, wave, r.merge_checks);
       const newTasks = [];
       const conflicts = [];
       for (const c of r.conflicts ?? []) {
@@ -4791,6 +4285,7 @@ export function registerImplTools(tools, H) {
         deferred_merge_checks: [...(wave.merge_assigned.deferred_merge_checks ?? []), ...lateDeferred],
         seq: wave.merge_assigned.seq ?? 0, // the changes this merge ran with (unverified())
         new_tasks: newTasks,
+        ...finishedField(wave.merge_assigned.result_path),
         recorded_at: H.nowIso(),
       };
       if (multi(s)) s.integration_heads = heads;
@@ -4908,21 +4403,17 @@ export function registerImplTools(tools, H) {
   }
 
   // The AC list a gate lane's prompt gets ({{AC_LIST}} in the skeleton): each AC with its text, its check and the
-  // steps that deliver it. Pins are listed with it. An AC one step delivers had its pins written red-first by that
-  // step's lane; the pins of an AC several steps deliver went to no lane (no single lane can make them fail, then
-  // pass), so the gate is where they are checked: the verify lane must find a test for each on the merged head.
+  // steps that deliver it. Every AC's pins are listed with it as required coverage: no lane writes a pin's tests
+  // first, so the gate is where they are checked: the verify lane must find a test for each on the merged head.
   const gateAcList = (s) =>
     (s.acs ?? [])
       .flatMap((a) => {
         const pins = a.pins ?? [];
-        const local = a.local === true;
         return [
           `- ${a.ac}: ${a.text ?? acFallback(a, s.tasks)}${a.check ? ` — check: \`${a.check.cmd}\`` : ""} (plan step${a.steps.length > 1 ? "s" : ""} ${a.steps.join(", ")})`,
           ...(pins.length
             ? [
-                local
-                  ? `  - pins (their tests were written first, by the lane of T-${a.steps[0]}):`
-                  : "  - REQUIRED COVERAGE (several steps deliver this AC, so no lane wrote these tests first; each pin needs a test on the merged head, and a pin without one is a finding):",
+                "  - REQUIRED COVERAGE (no lane writes these tests first; each pin needs a test on the merged head, and a pin without one is a finding):",
                 ...pins.map((p) => `    - ${p.id}: ${p.text}`),
               ]
             : a.no_test
@@ -4934,12 +4425,13 @@ export function registerImplTools(tools, H) {
 
   tools.open_wave_gate = {
     description:
-      "Open this wave's gate cycle on the run's single persistent gate run. The result's ac_list is the text for the {{AC_LIST}} placeholder of every gate lane's prompt_skeleton: each AC with its text, check and delivering steps, its pins, and for an AC several steps deliver its pins as REQUIRED COVERAGE (no lane wrote those tests first: the verify lane must find a test for each pin on the merged head, a pin without one is a finding). (Consensus rule; default lanes codex verify and claude-blind discover (override: gate_lanes at create); snapshot = merged head). Idempotent and crash-safe: an unset gate_run_id adopts an open gate tracker for this run instead of creating a second one; the cycle is advanced at most once per wave. Returns carried_findings {finding_id, task_id, title, covered_by?, claim?}: each finding with no FIXED attestation on the current snapshot that a done task owns (task_id; every finding of a bundle; covered_by names the task the finding was taken over from when resolve_task handed it over: a finding of T-1 superseded_by T-2 is carried once T-2 is done), and each finding whose owner was resolved on_base (task_id: that task, claim: on_base). The skill must adjudicate them ADOPTED with cycle_fixed=<cycle> and get them attested FIXED by a lane other than the reporter. Carried findings do not force a full gate; in a light gate a lane that sits out the review may still take that attest (next_action on the gate run names it). A wave that landed nothing (empty diff against the head it was routed from: a verification wave, a merge retry that failed again) and has no carried finding gets no review: no cycle is opened, the result has no_review:true, gate_scope {scope: none, why}, gate_lanes [] and cycle null, and record_wave_gate is the next call; with carried findings such a wave gets a light gate (the verify lane alone) so they are attested.",
+      "Open this wave's gate cycle on the run's single persistent gate run. The result's ac_list is the text for the {{AC_LIST}} placeholder of every gate lane's prompt_skeleton: each AC with its text, check and delivering steps, and its pins as REQUIRED COVERAGE (no lane writes those tests first: the verify lane must find a test for each pin on the merged head, a pin without one is a finding). (Consensus rule; default lanes codex verify and claude-blind discover (override: gate_lanes at create); snapshot = merged head). Idempotent and crash-safe: an unset gate_run_id adopts an open gate tracker for this run instead of creating a second one; the cycle is advanced at most once per wave. Returns carried_findings {finding_id, task_id, title, covered_by?, claim?}: each finding with no FIXED attestation on the current snapshot that a done task owns (task_id; every finding of a bundle; covered_by names the task the finding was taken over from when resolve_task handed it over: a finding of T-1 superseded_by T-2 is carried once T-2 is done), and each finding whose owner was resolved on_base (task_id: that task, claim: on_base). The skill must adjudicate them ADOPTED with cycle_fixed=<cycle> and get them attested FIXED by a lane other than the reporter. Carried findings do not force a full gate; in a light gate a lane that sits out the review may still take that attest (next_action on the gate run names it). A wave that landed nothing (empty diff against the head it was routed from: a verification wave, a merge retry that failed again) and has no carried finding gets no review: no cycle is opened, the result has no_review:true, gate_scope {scope: none, why}, gate_lanes [] and cycle null, and record_wave_gate is the next call; with carried findings such a wave gets a light gate (the verify lane alone) so they are attested.",
     schema: { type: "object", required: ["run_id"], properties: { run_id: { type: "string" } } },
     async run(params) {
       const s = loadImpl(params.run_id);
       H.requireOpen(s);
       noAbort(s);
+      noPause(s);
       const wave = needWave(s);
       if (!wave.merge) throw new ToolError("record_wave_merge first");
       const head = wave.merge.head_sha;
@@ -5361,6 +4853,8 @@ export function registerImplTools(tools, H) {
     const w = curWave(s);
     const out = [];
     if (s.status !== "open") return [];
+    // a run created with red_first (removed in 1.15.0): its lane tools refuse, so the only call the server accepts is the close
+    if (s.red_first === true) return [`close_impl_run ${JSON.stringify({ run_id: s.run_id, outcome: "aborted", reason: `${REDFIRST_REMOVED}: this run was created with red_first and cannot continue` })}`];
     if (s.capture_status?.status === "degraded") out.push(`retry_experiment_capture ${JSON.stringify({ run_id: s.run_id })}`);
     if (openRemoteHolds(s).length) return openRemoteHolds(s).map((h) => `resolve_remote_hold ${JSON.stringify({ run_id: s.run_id, incident_id: h.id, resolution: "external_movement", evidence: "<attribution evidence>" })}`);
     if (w?.verification_retry) return [`retry_wave_verification ${JSON.stringify({ run_id: s.run_id })} (same revision, independent verification budget)`];
@@ -5382,18 +4876,17 @@ export function registerImplTools(tools, H) {
       const l = s.lanes.filter((x) => x.task_id === id && x.wave === w.n).pop();
       if (!l && (t.status === "done" || t.status === "skipped")) continue; // resolved before it got a lane
       if (!l) out.push(`assign_lane_iteration ${id}`);
-      else if (l.status === "checking") out.push(`assign_lane_iteration ${id}${lanePhase(l) === "red" ? ` (red iteration ${redIters(l) + 1} of ${redCap(s)})` : ""}`);
+      else if (l.status === "checking") out.push(`assign_lane_iteration ${id}`);
       else if (l.status === "attesting") {
         // an attestation left from an earlier iteration (already recorded, or assigned on an older head) is not in
         // flight: record_lane_attest would refuse it as stale, so the call is a fresh assignment
-        const what = lanePhase(l) === "red" ? " (red review)" : l.dispute ? ` (dispute review: ${(l.dispute.pins ?? []).map((d) => d.pin).join(", ")})` : "";
         const cur = l.attest && !l.attest.stance && l.attest.snapshot === l.last_head_sha ? l.attest : null;
         out.push(
           cur?.needs_reattest
             ? `assign_lane_attest ${l.id} (re-attest: flag(s) ${cur.needs_reattest.join(", ")} unanswered)`
             : cur
-              ? `record_lane_attest ${l.id}${what} (after the attester finishes)`
-              : `assign_lane_attest ${l.id}${what}`,
+              ? `record_lane_attest ${l.id} (after the attester finishes)`
+              : `assign_lane_attest ${l.id}`,
         );
       }
       else if (l.status === "interrupted") out.push(resultExists(l) && !resultUnusable(l) ? `record_lane_iteration ${l.id}` : `reset_lane ${l.id} then assign_lane_iteration ${t.id}`);
@@ -5456,22 +4949,49 @@ export function registerImplTools(tools, H) {
     ];
   }
 
+  // next[] of a paused run: the unpause call first, then only what a paused run still accepts (a record, a reset, a wait,
+  // the close): the assign_* tools, route_wave, retry_wave_verification and open_wave_gate refuse until it is unpaused
+  const PAUSED_REFUSES = /^(?:assign_lane_iteration|assign_lane_attest|assign_wave_merge|retry_wave_verification|open_wave_gate|route_wave)\b/;
+  function nextWithPause(s) {
+    const hints = nextHints(s);
+    if (!s.pause || s.status !== "open") return hints;
+    return [
+      `unpause_impl_run ${JSON.stringify({ run_id: s.run_id })} — the run is paused since ${s.pause.since} by ${s.pause.by || "?"}${s.pause.reason ? `: ${s.pause.reason}` : ""}; assign_* tools and route_wave refuse until it is unpaused`,
+      ...hints.filter((h) => !PAUSED_REFUSES.test(h)),
+    ];
+  }
+
   tools.impl_status = {
     description:
-      "Read-only board of an implementation run: tasks (with depends_on, pins when the task starts with a red phase, finding_ids, any resolution: {kind, by_task, reason, handed: what the task held when it was closed and where that went, held_by: the task, run or waived holding it now} and, for a task closed in favour of another, resolved_to {task_id, status, state}: that holder), unverified (what changed after the latest recorded merge was assigned: tasks resolved, regression checks added; `complete` is refused until a merge has run with it), run_checks (acceptance checks of tasks resolved on_base: every merge runs them), waived_checks, lanes (with process liveness; a lane of a task with pins also shows phase red|green, red_iterations and its red record {sha, test_files, pins, review, weak_pins}, or red_skipped with the reason no red phase ran), waves (merge_only marks a wave without lanes, verify says why it verifies; gate.no_review marks a gate recorded without a review), and next[] hints. While the run is open next[] always names a call the server accepts as written; for a lane of a task with pins: `assign_lane_iteration T-n (red iteration k of cap)` while it retries its red phase, `assign_lane_attest L-n (red review)` once its red is valid, `assign_lane_attest L-n (dispute review: <pins>)` when a green iteration disputed a red test, and `record_lane_attest L-n ... (after the attester finishes)` only while a review assigned on the lane's current head is unrecorded. Also: routing hints start with the exact call (route_wave {run_id, candidates: [the tasks that can start now]}); while a done branch waits to merge after failing without a conflict, or no task is open and the run is unverified, next[0] is the exact route_wave call with candidates []; close_impl_run outcome=complete is offered exactly when it would be accepted; when nothing can be routed or verified and the run is not complete it names what holds it (a HELD gate to settle and record again, a merge that needs a proposal). A lane in 'running' is reported 'interrupted' only when both its lane-iter group and its executor's detached group are gone (start-time checked against pid reuse) and no result.json exists; 'starting' covers the first two minutes after assignment.",
+      "Read-only board of an implementation run: tasks (with depends_on, finding_ids, any resolution: {kind, by_task, reason, handed: what the task held when it was closed and where that went, held_by: the task, run or waived holding it now} and, for a task closed in favour of another, resolved_to {task_id, status, state}: that holder), unverified (what changed after the latest recorded merge was assigned: tasks resolved, regression checks added; `complete` is refused until a merge has run with it), run_checks (acceptance checks of tasks resolved on_base: every merge runs them), waived_checks, lanes (with process liveness), waves (merge_only marks a wave without lanes, verify says why it verifies; gate.no_review marks a gate recorded without a review), and next[] hints. While the run is open next[] always names a call the server accepts as written; `record_lane_attest L-n (after the attester finishes)` only while a review assigned on the lane's current head is unrecorded; a run created with red_first before 1.15.0 gets only the close_impl_run call. Also: routing hints start with the exact call (route_wave {run_id, candidates: [the tasks that can start now]}); while a done branch waits to merge after failing without a conflict, or no task is open and the run is unverified, next[0] is the exact route_wave call with candidates []; close_impl_run outcome=complete is offered exactly when it would be accepted; when nothing can be routed or verified and the run is not complete it names what holds it (a HELD gate to settle and record again, a merge that needs a proposal). A lane in 'running' is reported 'interrupted' only when both its lane-iter group and its executor's detached group are gone (start-time checked against pid reuse) and no result.json exists; 'starting' covers the first two minutes after assignment. Orchestration fields: replan [{task, streak, findings: [{lane, iter, verdict, reviewed_sha, summary, output_file}], instruction}] lists the open tasks whose reviews in a row that found defects (PARTIAL or NOT-FIXED since the last FIXED, across lanes) reached replan_after (default 2; 0 = off); tasks[].review {streak, max_streak, replan?, findings: [{id: '<lane>#<iter>', verdict, status: fixed|still_broken|not_checked|no_answer|latest}], standing: [ids not fixed]} says which earlier findings still stand (the attester's PRIOR lines decide); ready_time {source, total_wall_minutes, worker_minutes, ready_minutes: {orchestrator, paused, decision}, other_minutes, open, longest[3]}; pause {since, reason, by} | null (pause_impl_run / unpause_impl_run; while paused next[] leads with the unpause call and the assign_* tools refuse); unattended (set_unattended); next_actions [{tool, args, mechanical, why}], one per next[] hint that names a call (a bare wait has none): mechanical true = no judgement needed, false = a decision or model work (a gate, a replan, a proposal, a remote hold, a pause, the close). Facts for a dispatcher (bin/dispatch.mjs): output_dir, plan_path, repo (null for a workspace run), lanes[].attest {output_file, assigned_at, command}, lanes[].launch {command, assigned_at} (the iteration assigned last while the lane runs), waves[].merge_assigned {out_dir, result_path, assigned_at, command}: a command is there so a dispatcher can launch a worker that a headless decider session assigned and did not start.",
     schema: { type: "object", required: ["run_id"], properties: { run_id: { type: "string" } } },
     run(params) {
       const s = loadImpl(params.run_id);
+      const open = s.status === "open";
+      // the replan signal (tasks with enough reviews in a row that found defects) and what the dispatcher may do next
+      const replan = open ? OR.replanAll(s, laneDirOf(s)) : [];
+      const next = nextWithPause(s);
+      const boards = new Map(s.tasks.map((t) => [t.id, OR.reviewBoard(s, t, laneDirOf(s))]));
       return {
         run_id: s.run_id,
         status: s.status,
         outcome: s.outcome,
         abort_reason: s.abort_reason ?? null,
+        unattended: s.unattended === true,
+        ...(s.unattended_note ? { unattended_note: s.unattended_note } : {}),
+        // where this run keeps its lane, wave and gate output (a dispatcher keeps its lock, log and stop file there)
+        output_dir: od(s),
+        // what a headless decider session needs to find the run: the plan, and the repo (a workspace run has workspace and repos below)
+        plan_path: s.plan_path ?? null,
+        repo: multi(s) ? null : repoPath(s),
+        pause: s.pause ?? null,
+        replan_after: OR.replanAfterOf(s),
+        replan,
+        ready_time: RT.readyBrief(s, { now: H.nowIso() }),
         wave: s.wave,
         wave_cap: s.wave_cap,
         lane_iter_cap: s.lane_iter_cap,
         executor_timeout_sec: s.executor_timeout_sec ?? 1800,
-        red_iter_cap: redCap(s),
         integration_branch: multi(s) ? null : s.integration_branch,
         integration_head: multi(s) ? null : integrationHeadOrNull(s),
         ...(multi(s) ? { workspace: s.workspace, repos: Object.fromEntries(repoIds(s).map((id) => [id, { path: repoPath(s, id), integration_branch: repoOf(s, id).integration_branch, integration_head: integrationHeadOrNull(s, id) }])) } : {}),
@@ -5491,10 +5011,12 @@ export function registerImplTools(tools, H) {
           depends_on: t.depends_on ?? [],
           attest_only: t.attest_only,
           last_branch: t.last_branch ?? null,
-          ...(taskPins(s, t).length ? { pins: taskPins(s, t).map((p) => p.id) } : {}),
           ...(taskFindings(t).length ? { finding_ids: taskFindings(t) } : {}),
           ...(t.resolution ? { resolution: t.resolution } : {}),
           ...(resolvedTo(s, t) ? { resolved_to: resolvedTo(s, t) } : {}),
+          ...(reproCounts(t) ? { repros: reproCounts(t) } : {}),
+          // reviews in a row that found defects, and which earlier findings still stand (a later review's PRIOR line decides)
+          ...(boards.get(t.id) ? { review: boards.get(t.id) } : {}),
         })),
         lanes: s.lanes.map((l) => ({
           id: l.id,
@@ -5512,18 +5034,10 @@ export function registerImplTools(tools, H) {
           branch: l.branch,
           merged: l.merged,
           procs: l.status === "running" ? laneProcs(l) : null,
-          attest: l.attest ? { lane: l.attest.lane, stance: l.attest.stance } : null,
-          // only on a lane that has or had a red phase (a task with pins)
-          ...(l.phase || l.red || l.red_skipped
-            ? {
-                phase: lanePhase(l),
-                red_iterations: redIters(l),
-                red: l.red
-                  ? { sha: l.red.sha, test_files: l.red.test_files, pins: Object.keys(l.red.pins_found ?? {}), review: l.red.review ?? null, weak_pins: (l.red.weak_pins ?? []).map((w) => w.pin), ...(l.red.runner_check ? { runner_check: l.red.runner_check.cmd } : {}) }
-                  : null,
-                ...(l.red_skipped ? { red_skipped: l.red_skipped } : {}),
-              }
-            : {}),
+          // the command of the iteration assigned last, while it runs: a dispatcher launches one a decider session left unlaunched
+          launch: l.status === "running" && l.launch_command ? { command: l.launch_command, assigned_at: l.assigned_at ?? null } : null,
+          // output_file and assigned_at: where an attester that is still running writes, for a dispatcher that waits on it (command: to launch it)
+          attest: l.attest ? { lane: l.attest.lane, stance: l.attest.stance, output_file: l.attest.output_file ?? null, assigned_at: l.attest.assigned_at ?? null, command: l.attest.command ?? null } : null,
         })),
         waves: s.waves.map((w) => ({
           n: w.n,
@@ -5531,6 +5045,8 @@ export function registerImplTools(tools, H) {
           merge_only: w.route?.merge_only === true,
           lanes: w.lanes,
           merge: w.merge ? { head_sha: w.merge.head_sha, merged: w.merge.merged, conflicts: w.merge.conflicts.length, all_checks_passed: w.merge.all_checks_passed } : null,
+          // the assigned merge's output dir (merge.pid lives there) and result file: a worker that is still running writes them
+          ...(w.merge_assigned ? { merge_assigned: { out_dir: w.merge_assigned.out_dir, result_path: w.merge_assigned.result_path, assigned_at: w.merge_assigned.assigned_at, command: w.merge_assigned.command ?? null } } : {}),
           ...(w.route?.verify ? { verify: w.route.verify } : {}),
           gate: w.gate
             ? { cycle: w.gate.cycle, status: w.gate.status, ...(w.gate.no_review ? { no_review: true } : {}) }
@@ -5540,8 +5056,63 @@ export function registerImplTools(tools, H) {
                 ? { cycle: null, status: "open", no_review: true }
                 : null,
         })),
-        next: nextHints(s),
+        next,
+        // the same steps as {tool, args, mechanical, why} for a dispatcher: mechanical means no judgement is needed (assign or
+        // record a lane iteration or attest, route_wave with candidates, assign or record a wave merge). A hint that only
+        // waits for a running worker has no entry
+        next_actions: open ? OR.nextActions(s.run_id, next, { replanTasks: new Set(replan.map((r) => r.task)), paused: Boolean(s.pause) }) : [],
       };
+    },
+  };
+
+  // ---------- pause and unattended authorization ----------
+
+  tools.pause_impl_run = {
+    description:
+      "Pause an open run: no new work is handed out until unpause_impl_run. route_wave, assign_lane_iteration, assign_lane_attest, assign_wave_merge, retry_wave_verification and open_wave_gate refuse with one error; record_*, reset_lane, resolve_task, impl_status and close_impl_run keep working, so a worker already running can still be recorded. impl_status.next leads with the unpause call and states the pause (impl_status.pause {since, reason, by}). The time paused is reported as paused (ready_time.ready_minutes.paused), not as orchestrator idle time. Pausing a paused run changes nothing (the first reason and time stand).",
+    schema: { type: "object", required: ["run_id", "reason"], properties: { run_id: { type: "string" }, reason: { type: "string", maxLength: 2000, description: "why the run is paused (kept in impl_status.pause and the event log)" } } },
+    run(params) {
+      const s = loadImpl(params.run_id);
+      H.requireOpen(s);
+      H.requireString(params.reason, "reason", { max: 2000 });
+      if (s.pause) return { run_id: s.run_id, paused: true, already: true, pause: s.pause, next: nextWithPause(s) };
+      RT.setPause(s, params.reason.trim(), "operator", H.nowIso());
+      H.pushEvent(s, `run paused: ${params.reason.trim()}`);
+      H.saveRun(s);
+      return { run_id: s.run_id, paused: true, pause: s.pause, next: nextWithPause(s) };
+    },
+  };
+
+  tools.unpause_impl_run = {
+    description:
+      "Lift a pause_impl_run: the assign_* tools, route_wave, retry_wave_verification and open_wave_gate work again. The window (since, until, reason) is kept (ready_time counts it as paused). Unpausing a run that is not paused changes nothing. (Not resume_remote_held_run, which recovers a legacy remote-ref abort, nor create_impl_run's resume.)",
+    schema: { type: "object", required: ["run_id"], properties: { run_id: { type: "string" } } },
+    run(params) {
+      const s = loadImpl(params.run_id);
+      H.requireOpen(s);
+      if (!s.pause) return { run_id: s.run_id, paused: false, already: true, next: nextWithPause(s) };
+      const window = RT.clearPause(s, H.nowIso());
+      const minutes = Math.round((Date.parse(window.until) - Date.parse(window.since)) / 600) / 100;
+      H.pushEvent(s, `run unpaused after ${minutes} min (paused since ${window.since}${window.reason ? `: ${window.reason}` : ""})`);
+      H.saveRun(s);
+      return { run_id: s.run_id, paused: false, window, minutes, next: nextWithPause(s) };
+    },
+  };
+
+  tools.set_unattended = {
+    description:
+      "Authorize (unattended: true) or revoke (false) a dispatcher to issue this run's mechanical next_actions (impl_status.next_actions with mechanical: true) without a live session. Default false (create_impl_run unattended: true sets it at the start). The tracker only records the flag and shows it in impl_status.unattended; it never starts a process itself. A decision or model step (a gate, a replan, a task proposal, a remote hold, a pause, the close) is never mechanical, whatever this says.",
+    schema: { type: "object", required: ["run_id", "unattended"], properties: { run_id: { type: "string" }, unattended: { type: "boolean" }, reason: { type: "string", maxLength: 2000, description: "who authorized it and why (kept in impl_status.unattended_note and the event log)" } } },
+    run(params) {
+      const s = loadImpl(params.run_id);
+      H.requireOpen(s);
+      if (typeof params.unattended !== "boolean") throw new ToolError("unattended must be a boolean");
+      if (params.reason !== undefined) H.requireString(params.reason, "reason", { max: 2000 });
+      s.unattended = params.unattended;
+      s.unattended_note = { at: H.nowIso(), set: params.unattended, reason: params.reason?.trim() || null };
+      H.pushEvent(s, `unattended authorization ${params.unattended ? "set" : "cleared"}${params.reason?.trim() ? `: ${params.reason.trim()}` : ""}`);
+      H.saveRun(s);
+      return { run_id: s.run_id, unattended: s.unattended, unattended_note: s.unattended_note };
     },
   };
 
@@ -5594,7 +5165,7 @@ export function registerImplTools(tools, H) {
   const RESOLUTIONS = ["landed_by", "superseded_by", "on_base", "waived"];
   tools.resolve_task = {
     description:
-      "Close a task without running (or finishing) a lane, handing everything it holds over in the same call: resolution landed_by (by_task, which must be done, delivered it), superseded_by (by_task, open or done, replaces it), on_base (the step was already on the base, e.g. after an 'empty diff' return) or waived (dropped on purpose). The task becomes 'skipped' and keeps only a record: resolution {kind, by_task, reason, at, seq, handed, held_by}. landed_by / superseded_by: by_task takes over the task's acceptance checks (they are its own from now on: its lane runs them, and every merge once it is done; one command is one check, and when by_task already holds the same command as a baseline-delta check the ordinary exit-zero check replaces it), its pins (by_task's lane then starts with a red phase for them; refused while by_task has a lane in flight and would take pins it did not start with), its gate findings (by_task is their single owner), the ACs whose merge check waited on the task (it stays deferred while by_task is open) and its dependents (they depend on by_task now). by_task must not be closed itself (the refusal names the task that carries its work now). If by_task depended on the task, that dependency is dropped; if it waits on the task through other tasks, the call is refused naming the cycle (close those in favour of by_task first). on_base: the acceptance checks become the run's (every merge runs them and they must pass), each finding is unowned with a claim the next gate must attest, dependents are released. waived: the acceptance checks are dropped (listed in impl_status.waived_checks and the report), each finding is unowned (the gate makes a new task if it is still unresolved), dependents are released. A merge-conflict task also answers for a held-back branch: closing it retires that branch (never merged), and the done task the branch belonged to is closed with it in the same way (closed_with_it), so its checks, findings and dependents go where the repair's went. Every resolution counts as a change no merge has run with yet: `complete` is refused until the next merge (impl_status.unverified). Allowed on pending and returned tasks, and on an active task whose lane is 'interrupted' (that lane is retired as 'returned'). Refuses done/skipped tasks and an active task whose lane is running, between iterations ('checking') or awaiting attestation: reset_lane that lane first (a running lane becomes interrupted; a checking or attesting lane is returned to routing with its task), then resolve_task. Returns handed {to, checks, findings, acs, pins?, dependents, dropped_dependencies?, closed_with_it?, retired_branches?} and still_deferred_merge_checks. Also refused: handing pins (red_first runs) to a task that still repairs a merge conflict unless their reviewed red tests are already on the base, since a conflict lane runs no red phase.",
+      "Close a task without running (or finishing) a lane, handing everything it holds over in the same call: resolution landed_by (by_task, which must be done, delivered it), superseded_by (by_task, open or done, replaces it), on_base (the step was already on the base, e.g. after an 'empty diff' return) or waived (dropped on purpose). The task becomes 'skipped' and keeps only a record: resolution {kind, by_task, reason, at, seq, handed, held_by}. landed_by / superseded_by: by_task takes over the task's acceptance checks (they are its own from now on: its lane runs them, and every merge once it is done; one command is one check, and when by_task already holds the same command as a baseline-delta check the ordinary exit-zero check replaces it), its gate findings (by_task is their single owner), the ACs whose merge check waited on the task (it stays deferred while by_task is open) and its dependents (they depend on by_task now). by_task must not be closed itself (the refusal names the task that carries its work now). If by_task depended on the task, that dependency is dropped; if it waits on the task through other tasks, the call is refused naming the cycle (close those in favour of by_task first). on_base: the acceptance checks become the run's (every merge runs them and they must pass), each finding is unowned with a claim the next gate must attest, dependents are released. waived: the acceptance checks are dropped (listed in impl_status.waived_checks and the report), each finding is unowned (the gate makes a new task if it is still unresolved), dependents are released. A merge-conflict task also answers for a held-back branch: closing it retires that branch (never merged), and the done task the branch belonged to is closed with it in the same way (closed_with_it), so its checks, findings and dependents go where the repair's went. Every resolution counts as a change no merge has run with yet: `complete` is refused until the next merge (impl_status.unverified). Allowed on pending and returned tasks, and on an active task whose lane is 'interrupted' (that lane is retired as 'returned'). Refuses done/skipped tasks and an active task whose lane is running, between iterations ('checking') or awaiting attestation: reset_lane that lane first (a running lane becomes interrupted; a checking or attesting lane is returned to routing with its task), then resolve_task. Returns handed {to, checks, findings, acs, dependents, dropped_dependencies?, closed_with_it?, retired_branches?} and still_deferred_merge_checks.",
     schema: {
       type: "object",
       required: ["run_id", "task_id", "resolution", "reason"],
@@ -5733,20 +5304,8 @@ export function registerImplTools(tools, H) {
           ...defectsOf("vacuous_on_base").map((d) => `- ${d.ac ?? "check"}: \`${d.cmd}\` — missing on base: ${(d.missing_tests ?? []).map((f) => `\`${f}\``).join(", ") || "(none listed)"} (seen by ${d.lane}, ${d.task_id})`),
         );
     }
-    // every lane that had a red phase, or that should have had one and did not
-    const redRows = s.lanes.flatMap((l) => {
-      const out = [];
-      if (l.red?.sha) {
-        const r = l.red;
-        out.push(
-          `- ${l.id} (${l.task_id}): red tests at ${String(r.sha).slice(0, 10)} in ${(r.test_files ?? []).join(", ") || "-"}; pins ${Object.keys(r.pins_found ?? {}).join(", ") || "-"}; red iterations ${l.red_iterations ?? 0}; review ${r.review ?? "not recorded"}${(r.weak_pins ?? []).length ? ` (weak: ${r.weak_pins.map((w) => w.pin).join(", ")})` : ""}${(r.corrections ?? []).length ? `; approved correction hunks: ${r.corrections.length}` : ""}`,
-        );
-        for (const d of r.disputes ?? []) out.push(`  - dispute on ${d.pin}: ${d.ruling} by ${d.by}${d.ruling_reason ? ` — ${d.ruling_reason}` : ""}`);
-      } else if (l.phase === "red") out.push(`- ${l.id} (${l.task_id}): no valid red after ${l.red_iterations ?? 0} red iteration(s)${(l.red_problems ?? []).length ? `: ${l.red_problems.map((p) => p.reason).join("; ")}` : ""}`);
-      if (l.red_skipped) out.push(`- ${l.id} (${l.task_id}): no red phase (${l.red_skipped})`);
-      return out;
-    });
-    if (redRows.length) md.push("", "## Red phase (tests written and reviewed before the implementation)", "", ...redRows);
+    // a run closed from before 1.15.0 may hold red data: it is not reported, only said
+    if (s.red_first === true) md.push("", "## Red-first (removed)", "", "This run used the red-first phase, which was removed in 1.15.0; its red data is kept in the tracker and not reported here.");
     const testEdits = s.lanes.flatMap((l) => {
       const t = l.facts?.test_files_changed;
       return t && (t.modified.length || t.deleted.length) ? [`- ${l.id} (${l.task_id}): modified ${t.modified.join(", ") || "-"}; deleted ${t.deleted.join(", ") || "-"}`] : [];
@@ -5781,8 +5340,12 @@ export function registerImplTools(tools, H) {
     if (pre.length) md.push("", "## Pre-existing failures (also failing on the base, not counted)", "", ...pre);
     const reg = s.merge_checks.filter((c) => c.regression_for);
     if (reg.length) md.push("", "## Regression checks added from gate findings", "", ...reg.map((c) => `- ${c.regression_for}: \`${c.cmd}\``));
+    md.push(...reproReportLines(s));
     const attestOnly = s.tasks.filter((t) => t.attest_only && t.status === "done");
     if (attestOnly.length) md.push("", "## Done on attestation alone (no local check)", "", ...attestOnly.map((t) => `- ${t.id} ${t.title}`));
+    // the tasks that kept failing review, and where the run's wall clock went (ready-time.mjs, orchestration.mjs)
+    md.push("", ...OR.reviewStreaksSection(s, laneDirOf(s)));
+    md.push("", ...OR.timeWaitingSection(RT.readySummary(s, { now: H.nowIso() })));
     if (s.abort_reason) md.push("", "## Abort reason", "", s.abort_reason);
     const file = sr(s, "report.md");
     fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -5846,6 +5409,11 @@ export function registerImplTools(tools, H) {
         unresolved: s.tasks.filter((t) => t.status !== "done" && t.status !== "skipped").map((t) => `${t.id} [${t.status}] ${t.title}`),
         resolved: s.tasks.filter((t) => t.resolution).map((t) => `${t.id} [${t.status}] ${t.resolution.kind}${t.resolution.by_task ? ` ${t.resolution.by_task}` : ""}${t.resolution.auto ? " (auto)" : ""}: ${t.title}`),
         plan_defects: s.plan_defects ?? [],
+        ready_time: RT.readyBrief(s, { now: H.nowIso() }),
+        review_streaks: s.tasks.flatMap((t) => {
+          const st = OR.reviewStatus(s, t, laneDirOf(s));
+          return OR.replanAfterOf(s) && st.max_streak >= OR.replanAfterOf(s) ? [{ task: t.id, max_streak: st.max_streak, ended: t.status === "done" ? "FIXED" : `not FIXED (${t.status})` }] : [];
+        }),
         note: "nothing was pushed; the result is the local integration branch",
       };
     },

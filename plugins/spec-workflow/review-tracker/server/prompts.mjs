@@ -103,7 +103,7 @@ const LENSES = {
     verify: [
       "## Your stance: verify the merged result against the plan",
       "1. For each plan AC this wave touches, show the code in the merged diff that delivers it, or report it missing.",
-      "   Where the AC list marks pins as REQUIRED COVERAGE (an AC several steps deliver, so no lane wrote those tests first): once the code that delivers the AC is on this head, name for each pin the test on the merged head that would fail if the pinned behaviour were missing. A pin with no such test is a finding rated by the pinned behaviour: MAJOR when it is on the routine path (Realism: EXPECTED), a known issue (MINOR, Realism: EDGE) when the pin covers an edge case.",
+      "   Where the AC list marks pins as REQUIRED COVERAGE (no lane writes a pin's tests first): once the code that delivers the AC is on this head, name for each pin the test on the merged head that would fail if the pinned behaviour were missing. A pin with no such test is a finding rated by the pinned behaviour: MAJOR when it is on the routine path (Realism: EXPECTED), a known issue (MINOR, Realism: EDGE) when the pin covers an edge case.",
       "2. Check strength, restricted to the checks this wave added or changed:",
       ...CHECK_STRENGTH_TABLE,
       "3. Test integrity:",
