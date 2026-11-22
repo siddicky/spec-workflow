@@ -22,17 +22,21 @@ plugins/spec-workflow/
       workspace.mjs                   workspace discovery, state.json, file locks
       ports.mjs                       lane port registry
       gate-model.mjs                  plan-review gate decisions
+      orchestration.mjs               replan signal, task-split lint, next_actions, report sections (pure)
+      ready-time.mjs                  ready-work timing arithmetic (pure)
       jev-integrity.mjs               optional TypeSafe test-edit flags
       test-paths.mjs                  the one test-file matcher
       calibration/                    test-edit flag calibration data and reports
     bin/                              deterministic runners
       lane-iter.mjs                   one execute-then-check iteration in a lane worktree
       wave-merge.mjs                  merge a wave and run its checks
-      check-delta.mjs                 failure signatures, baseline delta, red validity
+      check-delta.mjs                 failure signatures, baseline delta
+      ready-time.mjs                  read-only ready-time summary of a tracker file
+      dispatch.mjs                    the unattended dispatcher
+      decider.mjs                     its decider command, prompt and session runner
     companions/                       one script per lane CLI: claude, codex, grok, muse
     hooks/no-push/pre-push            injected into executors; blocks every push
     test/                             contract suites (zsh) and the parallel runner
-    validation/red-first/             the red-first validation kit and pilot results
     KNOWN-ISSUES.md
 ```
 
@@ -61,14 +65,19 @@ Any suite also runs on its own, for example `zsh plugins/spec-workflow/review-tr
 | `test-experiment.sh` | opt-in enrollment, immutable evidence, episode linkage, timing, gate inheritance and post-close evaluation |
 | `test-impl.sh` | build tools against hand-written runner results |
 | `test-runners.sh` | the real `lane-iter` and `wave-merge` against real git repos, with a fake executor |
-| `test-red.sh` | the red-first phase (`ONLY=<text>` runs matching sections) |
-| `test-workspace.sh` | a multi-repo build end to end with the real runners, lane ports, cross-repo attribution, workspace red-first |
+| `test-workspace.sh` | a multi-repo build end to end with the real runners, lane ports and cross-repo attribution |
 | `test-impl-seq.sh` | generated build sequences driven only by `impl_status.next[0]`, with invariants checked after every call |
 | `test-gate-model.sh` | generated plan-review sequences against the gate model |
 | `test-v13.sh` to `test-v19.sh`, `test-close-run.sh` | plan-review tools, version by version |
 | `test-jev-integrity.sh` | test-edit flags against a fake TypeSafe client |
+| `test-test-edit-fallback.sh` | TypeSafe availability and the heuristic test-edit check used without it |
+| `test-vacuous-checks.sh` | a `[new]` test check that passes at base because its test files are missing |
+| `test-repro-handoff.sh` | the finding-to-test handoff: parsing, storage, verification in the lane runner, merge checks, flags, the report |
+| `test-orchestration.sh` | the replan signal, the task-split lint, pause, the unattended flag, `next_actions` and legacy trackers |
+| `test-ready-time.sh` | ready-work timing from explicit logs and from events |
+| `test-ref-diffs.sh`, `test-env-dedupe.sh` | compact remote-ref sidecars, interned environment receipts |
+| `test-integration-wiring.sh` | how those reach `create_impl_run`, `record_lane_iteration`, plan defects and the report |
 | `companions.sh` | lane companions, including the read-only sandbox with a fake grok (macOS only) |
-| `test-validation-kit.sh` | the red-first validation kit, with no model calls |
 | `launcher.sh`, `state-dir.sh`, `run-all-selftest.sh` | the launcher, state-dir handling, the runner itself |
 
 No suite makes a paid model call.

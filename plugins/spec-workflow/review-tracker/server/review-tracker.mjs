@@ -96,9 +96,10 @@ import { reviewSkeleton, skeletonProblems, effortError } from "./prompts.mjs";
 import * as G from "./gate-model.mjs";
 import * as WS from "./workspace.mjs";
 import * as EXP from "./experiment.mjs";
+import * as RT from "./ready-time.mjs";
 
 const SERVER_NAME = "review-tracker";
-const SERVER_VERSION = "1.13.1";
+const SERVER_VERSION = "1.15.0";
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 // Where the run index (+ its lock/quarantine files) lives. Default: beside this file (legacy install,
 // tests). Packaged as a plugin the install dir is replaced on update, so the launcher points
@@ -501,7 +502,17 @@ function finishCapture(state) {
 }
 
 function pushEvent(state, what) {
-  state.events.push({ ts: nowIso(), cycle: state.cycle, what });
+  const ev = { ts: nowIso(), cycle: state.cycle, what };
+  state.events.push(ev);
+  // The one place an implement run's events are pushed: its ready-work log (state.ready_log) follows every event, with
+  // the event's own time. An event ready-time cannot classify changes nothing, and a failure here never fails the call.
+  if (state.kind === "implement") {
+    try {
+      RT.recordEvent(state, what, ev.ts);
+    } catch (err) {
+      logErr(`ready_log not updated: ${err.message}`);
+    }
+  }
 }
 
 function requireOpen(state) {

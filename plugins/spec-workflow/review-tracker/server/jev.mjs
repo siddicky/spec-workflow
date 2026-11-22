@@ -15,6 +15,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
+import { fileURLToPath } from "node:url";
 
 export const EVIDENCE_QSET = "evidence-v1";
 export const DEDUP_QSET = "dedup-v1";
@@ -37,6 +38,55 @@ const stderrLogger = {
 
 let sdk = null;
 let client = null;
+
+// Can the test-integrity pass (jev-integrity.mjs) run in this process? Answers up front, so an
+// orchestrator can see a missing key or SDK before the first iteration instead of at the first
+// refused record_lane_iteration. Synchronous, no network call, never throws, and the SDK is only
+// resolved (import.meta.resolve checks the package exists), never imported: a key that the API
+// would reject still reads as available here, that failure surfaces at the first real call.
+//   source: "fake" (REVIEW_TRACKER_JEV_FAKE=1), "env" (TYPESAFE_API_KEY), "file" (KEY_FILE), null when not available
+//   reason: what is missing (null when available); configure: one line saying how to fix it ("" when available)
+// Same key order as getClient: env before file. KEY_FILE is fixed at module load, the env vars are read per call.
+export function jevAvailability() {
+  const serverDir = path.dirname(fileURLToPath(import.meta.url));
+  const keyHelp = "export TYPESAFE_API_KEY=<key> (or write the key to ~/.config/typesafe/api_key)";
+  const sdkHelp = `run \`npm ci\` in ${serverDir}`;
+  try {
+    if (process.env.REVIEW_TRACKER_JEV_FAKE === "1") return { available: true, source: "fake", reason: null, configure: "" };
+    let source = null;
+    if (process.env.TYPESAFE_API_KEY?.trim()) source = "env";
+    else {
+      try {
+        if (fs.readFileSync(KEY_FILE, "utf8").trim()) source = "file";
+      } catch {}
+    }
+    const sdkOk = sdkResolvable();
+    if (source && sdkOk) return { available: true, source, reason: null, configure: "" };
+    const problems = [];
+    const fixes = [];
+    if (!source) {
+      problems.push(`no TypeSafe API key (TYPESAFE_API_KEY is unset or empty and ${KEY_FILE} is missing or empty)`);
+      fixes.push(keyHelp);
+    }
+    if (!sdkOk) {
+      problems.push(`the TypeSafe SDK (@typesafe-ai/sdk) is not installed${source ? ` (an API key was found in ${source === "env" ? "TYPESAFE_API_KEY" : KEY_FILE})` : ""}`);
+      fixes.push(sdkHelp);
+    }
+    return { available: false, source: null, reason: problems.join("; "), configure: fixes.join(", then ") };
+  } catch (err) {
+    return { available: false, source: null, reason: `could not check TypeSafe availability: ${err?.message ?? err}`, configure: `${keyHelp}, then ${sdkHelp}` };
+  }
+}
+
+// import.meta.resolve finds the package the way `import` would (honours its exports map) without loading it.
+function sdkResolvable() {
+  try {
+    import.meta.resolve("@typesafe-ai/sdk");
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 // The SDK is imported lazily so every non-Jev tool keeps working when the
 // package or the key is missing. The SDK's default logger is console (stdout),

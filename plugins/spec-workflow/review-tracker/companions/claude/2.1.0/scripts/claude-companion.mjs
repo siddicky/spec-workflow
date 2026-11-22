@@ -12,7 +12,7 @@ import { idleHeartbeat, parseIdleSeconds } from "../../../_shared/idle-heartbeat
 
 const CLAUDE_BIN = process.env.CLAUDE_BIN || "claude";
 // Reviews run on the owner's chosen model unless a caller passes --model. CLAUDE_COMPANION_MODEL overrides; set it to "" for the CLI's own default.
-const DEFAULT_MODEL = process.env.CLAUDE_COMPANION_MODEL ?? "claude-fable-5-1";
+const DEFAULT_MODEL = process.env.CLAUDE_COMPANION_MODEL ?? "claude-sonnet-5-5";
 const EFFORTS = ["low", "medium", "high", "xhigh", "max"];
 const SCOPES = ["auto", "working-tree", "branch"];
 // Read-only runs use plan mode plus tool denial: plan mode blocks edits by

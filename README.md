@@ -14,8 +14,10 @@ Nothing is pushed and no pull request is opened: the build ends at a local integ
 ## What it does
 
 - **Interview until the spec is clear.** `/spec-interview` asks questions until a computed ambiguity score is below a threshold, then writes a spec with numbered acceptance criteria (ACs), each one observable by a test.
-- **Plans that survive review.** `/spec-ralplan` writes a plan with per-step dependencies, the files each step touches, and the behaviours each AC's tests must pin. Other model CLIs (codex, muse, grok) review or attack it before you approve it.
-- **Builds held to their checks.** `/spec-ralph` routes tasks into waves by rule, runs each task in its own worktree, and keeps the checks honest in plain code: baselines taken before work starts, failures judged by what is new, stops on edits to check scripts or protected files, and an optional red-first phase where reviewed failing tests are written before any implementation.
+- **Plans that survive review.** `/spec-ralplan` writes a plan with per-step dependencies, the files each step touches, and the behaviours each AC's tests must pin. Codex verifies it and Claude reviews it without the finding ledger before you approve it. A separate attack review, Muse, and Grok are opt-in.
+- **Builds held to their checks.** `/spec-ralph` routes tasks into waves by rule, runs each task in its own worktree, and keeps the checks honest in plain code: baselines taken before work starts (a `[new]` test check that only passes because its test files do not exist yet fails until they do), failures judged by what is new, stops on edits to check scripts or protected files, test edits flagged for weakened assertions (by TypeSafe when configured, else by a built-in heuristic).
+- **Rejections that carry evidence.** When a reviewer rejects a task it can attach a failing test; the harness verifies it and the next executor must make it pass. When the same task is rejected twice in a row, the orchestrator groups the findings under the rule they share instead of assigning another narrow fix. Plans that put too many behaviours in one step get a split warning before the build starts.
+- **Builds you can pause or leave running.** The tracker measures how long work sat ready and unclaimed, `pause_impl_run` holds new work, and a dispatcher you authorize (`unattended`) can continue a build's routine steps while no session is live. A gate, a replan, a remote hold and the close always wait for a session.
 - **Multi-repo builds.** One plan can change several repos of a workspace, with one integration branch per repo and checks that run where they belong.
 
 ## Install
@@ -29,7 +31,7 @@ Clone the repository, then in Claude Code:
 
 The plugin bundles the `review-tracker` MCP server, which keeps run, lane, finding and gate state. Start a new Claude Code session after installing or updating it.
 
-You need Node 22 or newer, and the CLI for each review lane you use (`codex`, `muse`, `grok`). See [Getting started](docs/getting-started.md) for the full list.
+You need Node 22 or newer, and the Claude and Codex CLIs for the default workflow. See [Getting started](docs/getting-started.md) for the full list.
 
 ## Quick start
 
@@ -47,8 +49,7 @@ You need Node 22 or newer, and the CLI for each review lane you use (`codex`, `m
 | [How it works](docs/how-it-works.md) | Stages, lanes, waves, gates, and how checks are kept honest |
 | [Spec and plan format](docs/plan-format.md) | Every section a spec or plan can have, with examples |
 | [Multi-repo builds](docs/multi-repo.md) | Workspaces, per-repo branches, cross-repo checks |
-| [Red-first tests](docs/red-first.md) | The experimental tests-first phase and how it was validated |
-| [Reliability and recovery](docs/reliability.md) | Review reconciliation, acceptance evidence, remote holds and verification retries |
+| [Reliability and recovery](docs/reliability.md) | Review reconciliation, acceptance evidence, remote holds, verification retries, reproductions, the replan signal, pause and ready time |
 | [Experiment capture](docs/experiments.md) | Enable capture, export results and compare review policies |
 | [Development](docs/development.md) | Repository layout, running the tests, contributing |
 
@@ -59,10 +60,11 @@ Release notes for each version are in [`plugins/spec-workflow/README.md`](plugin
 - `/spec-ralplan` and `/spec-ralph` make paid model calls. They run only when you call them, or approve them in `/spec-flow`.
 - `/spec-ralph` gives its executor lanes a full shell inside their worktrees. Pushes are blocked by a git hook and by the executor's tool rules; nothing else outside the worktree is technically fenced off.
 - Review and gate lanes run read-only. On macOS, grok and muse run under an OS sandbox; elsewhere their read-only mode rests on each CLI's own switches.
+- A reviewer's reproduction test command runs in the lane's worktree without an approval step. `--repro-handoff off` on `/spec-ralph` (or `/spec-flow`) removes the feature.
 
 ## Experiment capture
 
-Experiment output is opt-in for each new episode. Capture preserves run histories, prompts, checks, findings, model usage when available, and final revisions. It leaves the selected workflow unchanged; red-first stays off by default.
+Experiment output is opt-in for each new episode. Capture preserves run histories, prompts, checks, findings, model usage when available, and final revisions. It leaves the selected workflow unchanged.
 
 Requires plugin **0.9.0 / tracker 1.13.0** or newer. Update the installed plugin and start a new Claude Code session before using it.
 
@@ -80,8 +82,7 @@ Requires plugin **0.9.0 / tracker 1.13.0** or newer. Update the installed plugin
      "evaluation_protocol": "independent-review-v1",
      "assignment_method": "Manual capture; not a randomized comparison",
      "workflow": {
-       "review_policy": "standard",
-       "red_first": false
+       "review_policy": "standard"
      }
    }
    JSON

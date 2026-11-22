@@ -17,7 +17,7 @@ const read = (p) => JSON.parse(fs.readFileSync(p, "utf8"));
 let passed = 0;
 const test = async (name, fn) => { await fn(); passed++; console.log(`PASS: ${name}`); };
 const call = async (name, args) => tools[name].run(args);
-const protocol = { schema_version: 1, study_id: "reliability", episode_id: "capture", task_id: "capture", arm: "standard", hypothesis: "capture", primary_metric: "delivery and defects", evaluation_protocol: "blind-v1", assignment_method: "fixture", workflow: { red_first: false } };
+const protocol = { schema_version: 1, study_id: "reliability", episode_id: "capture", task_id: "capture", arm: "standard", hypothesis: "capture", primary_metric: "delivery and defects", evaluation_protocol: "blind-v1", assignment_method: "fixture", workflow: { light: false } };
 try {
   await test("capture failure preserves a successful assignment and repairs after restart", async () => {
     const manifest = path.join(root, "manifest.json"); write(manifest, protocol);
@@ -133,7 +133,7 @@ try {
     assert.equal(blind.arm, undefined); assert.equal(blind.delivered, false);
   });
   const git = (repo, ...args) => execFileSync("git", ["-C", repo, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
-  const makeBuild = async (name, { verification = "test -f README.md", setup = [], remote = false, policy = "standard" } = {}) => {
+  const makeBuild = async (name, { verification = "test -f README.md", setup = [], remote = false, policy = "standard", executor } = {}) => {
     const repo = path.join(root, name); fs.mkdirSync(repo);
     git(repo, "init", "-q", "-b", "main"); git(repo, "config", "user.email", "fixture@localhost"); git(repo, "config", "user.name", "fixture");
     write(path.join(repo, "README.md"), "base"); git(repo, "add", "."); git(repo, "-c", "commit.gpgsign=false", "commit", "-qm", "base");
@@ -141,11 +141,73 @@ try {
     if (remote) { remotePath = path.join(root, `${name}-remote`); fs.mkdirSync(remotePath); git(remotePath, "init", "--bare", "-q"); git(remotePath, "fetch", repo, "main:main"); git(repo, "remote", "add", "origin", remotePath); }
     const plan = path.join(root, `${name}.plan.md`);
     write(plan, `# fixture\n> Status: APPROVED by user\n\n## Steps\n\n1. **Preserve existing readme.** Files: \`README.md\`.\n   Depends on: none\n\n## AC trace table\n\n| AC | Delivering step | Verified by |\n|---|---|---|\n| AC-1 | 1 | [static_assertion] [existing] \`test -f README.md\` |\n\n## Verification\n\n- \`${verification}\`\n`);
-    const build = await call("create_impl_run", { plan_path: plan, repo, path_env: process.env.PATH, setup_cmds: setup, review_policy: policy, qa_mcp_servers: { playwright: null } });
+    const build = await call("create_impl_run", { plan_path: plan, repo, path_env: process.env.PATH, setup_cmds: setup, review_policy: policy, ...(executor ? { executor } : {}), qa_mcp_servers: { playwright: null } });
     await call("resolve_task", { run_id: build.run_id, task_id: "T-1", resolution: "on_base", reason: "existing behavior" });
     await call("route_wave", { run_id: build.run_id, candidates: [] });
     return { build, repo, remotePath };
   };
+  await test("Codex execution defaults to Claude task attestation", async () => {
+    const { build } = await makeBuild("codex-execution", { executor: "codex" });
+    assert.equal(build.executor, "codex");
+    assert.equal(build.attester, "claude");
+    assert.equal(build.executor_effort, "low");
+    assert.equal(build.attester_effort, "xhigh");
+    assert.equal(build.executor_advisor_model, null);
+  });
+  await test("interrupted assignments retain the retry result and audit attempt-specific budgets", async () => {
+    const repo = path.join(root, "lane-retry");
+    fs.mkdirSync(repo);
+    git(repo, "init", "-q", "-b", "main");
+    write(path.join(repo, "README.md"), "base");
+    git(repo, "add", ".");
+    git(repo, "-c", "user.email=fixture@localhost", "-c", "user.name=fixture", "-c", "commit.gpgsign=false", "commit", "-qm", "base");
+    const plan = path.join(root, "lane-retry.plan.md");
+    write(plan, "# fixture\n> Status: APPROVED by user\n\n## Steps\n\n1. **Write a marker.** Files: `README.md`.\n   Depends on: none\n\n## AC trace table\n\n| AC | Delivering step | Verified by |\n|---|---|---|\n| AC-1 | 1 | [static_assertion] [new] `test -f marker` |\n");
+    const create = { plan_path: plan, repo, path_env: process.env.PATH, setup_cmds: [], qa_mcp_servers: { playwright: null } };
+    const build = await call("create_impl_run", create);
+    assert.equal((await call("create_impl_run", { ...create, executor_timeout_sec: 1800 })).resumed, true);
+    assert.deepEqual(build.gate_lanes, ["codex:verify@low", "claude-blind:discover@xhigh"]);
+    await assert.rejects(call("create_impl_run", { ...create, gate_lanes: [{ lane: "codex", role: "verify" }, { lane: "muse", role: "discover" }] }), /gate_lanes cannot change on resume/);
+    assert.equal((await call("create_impl_run", { ...create, gate_lanes: [
+      { lane: "codex", role: "verify", lens: "plan ACs vs merged diff", effort: "low", light_effort: "medium" },
+      { lane: "claude-blind", role: "discover", effort: "xhigh" },
+    ] })).resumed, true);
+    await assert.rejects(call("create_impl_run", { ...create, executor_timeout_sec: 3600 }), /cannot change on resume/);
+    const args = { run_id: build.run_id, task_id: "T-1" };
+    await call("route_wave", { run_id: build.run_id, candidates: [{ task_id: "T-1" }] });
+    await assert.rejects(call("assign_lane_iteration", { ...args, executor_timeout_sec: 3600 }), /executor_timeout_reason/);
+    const initial = await call("assign_lane_iteration", args);
+    const lane = { run_id: build.run_id, lane_id: initial.lane_id };
+    assert.match(initial.command, /'--executor-effort' 'xhigh'/);
+    assert.match(initial.command, /'--executor-advisor-model' 'claude-opus-5-5'/);
+    assert.match(initial.command, /'--executor-timeout-sec' '1800'/);
+    await assert.rejects(call("assign_lane_iteration", { ...args, executor_timeout_sec: 3600, executor_timeout_reason: "compile" }), /running|already|in flight/);
+    await call("reset_lane", lane);
+    const retry = await call("assign_lane_iteration", { ...args, executor_timeout_sec: 3600, executor_timeout_reason: "slow compile" });
+    assert.equal(retry.iteration, initial.iteration);
+    assert.notEqual(retry.attempt_id, initial.attempt_id);
+    assert.match(path.basename(retry.out_dir), /^iter-1-/);
+    assert.match(retry.command, /'--executor-timeout-sec' '3600'/);
+    const log = path.join(retry.out_dir, "check-1.log");
+    write(log, "distinctive evidence from retried iteration");
+    const result = { iter: 1, head_sha: git(repo, "rev-parse", "HEAD"), checks: [{ cmd: "test -f marker", exit: 1, log }], all_passed: false };
+    const resultPath = path.join(retry.out_dir, "result.json");
+    write(resultPath, result);
+    await call("record_lane_iteration", { ...lane, jev: false, jev_skip_reason: "offline fixture" });
+    const saved = read(path.join(repo, ".spec-ralph", "tracker.json")).lanes[0];
+    assert.deepEqual(saved.attempts.map((a) => a.executor_timeout_sec), [1800, 3600]);
+    assert.equal(saved.history.at(-1).attempt_id, retry.attempt_id);
+    assert.equal(saved.history.at(-1).result_path, resultPath);
+    assert.equal(saved.history.at(-1).executor_timeout_reason, "slow compile");
+    fs.unlinkSync(resultPath);
+    await assert.rejects(call("assign_lane_iteration", args), /previous iteration result not readable/);
+    write(resultPath, { ...result, checks: [] });
+    await assert.rejects(call("assign_lane_iteration", args), /does not match recorded attempt/);
+    write(resultPath, result);
+    const next = await call("assign_lane_iteration", args);
+    assert.match(next.command, /'--executor-timeout-sec' '1800'/);
+    assert.match(fs.readFileSync(next.prompt_file, "utf8"), /distinctive evidence from retried iteration/);
+  });
   const runMerge = async (build, assignment = null) => {
     const a = assignment ?? await call("assign_wave_merge", { run_id: build.run_id });
     const run = spawnSync("/bin/sh", ["-c", a.command], { encoding: "utf8", timeout: 60000 });
@@ -285,15 +347,18 @@ try {
         const prompt = path.join(root, `policy-${gate.cycle}-${lane.lane}.md`);
         write(prompt, lane.prompt_skeleton.replace(/\{\{[A-Z_]+\}\}/g, "fixture"));
         const a = await call("assign_task", { run_id: gate.gate_run_id, lane: lane.lane, prompt_file: prompt });
+        const effort = lane.lane === "codex" ? (gate.gate_scope.scope === "light" ? "medium" : "low") : "xhigh";
+        assert.equal(lane.effort, effort);
+        assert.match(a.command, new RegExp(`--effort ${effort}\\b`));
         write(a.output_file, `SPEC_FLOW_REVIEW ${JSON.stringify({ schema_version: 1, reviewed_revision: gate.snapshot, findings: [] })}\n${lane.role === "attack" ? "" : "VERDICT: SHIP\n"}`);
         await call("record_result", { run_id: gate.gate_run_id, lane: lane.lane });
       }
       const result = await call("record_wave_gate", { run_id: build.run_id }); assert.equal(result.gate, "OPEN");
     };
-    const first = await call("open_wave_gate", { run_id: build.run_id }); assert.equal(first.gate_scope.scope, "light"); assert.equal(first.gate_lanes.length, 1); await finishGate(first);
+    const first = await call("open_wave_gate", { run_id: build.run_id }); assert.equal(first.gate_scope.scope, "light"); assert.deepEqual(first.gate_lanes.map((l) => l.lane), ["codex"]); await finishGate(first);
     await call("resolve_task", { run_id: build.run_id, task_id: "T-2", resolution: "on_base", reason: "fixture existing behavior" });
     await call("route_wave", { run_id: build.run_id, candidates: [] }); await runMerge(build);
-    const final = await call("open_wave_gate", { run_id: build.run_id }); assert.equal(final.gate_scope.scope, "full"); assert.equal(final.gate_lanes.length, 3);
+    const final = await call("open_wave_gate", { run_id: build.run_id }); assert.equal(final.gate_scope.scope, "full"); assert.deepEqual(final.gate_lanes.map((l) => [l.lane, l.role]), [["codex", "verify"], ["claude-blind", "discover"]]);
     assert.ok(final.diff_cmd.includes(build.base_sha)); assert.ok(final.diff_cmd.includes(head)); await finishGate(final);
     const verificationCwd = read(build.state_file).waves.at(-1).merge.verification[0].cwd;
     write(path.join(verificationCwd, "package.json"), { name: "environment-drift" });

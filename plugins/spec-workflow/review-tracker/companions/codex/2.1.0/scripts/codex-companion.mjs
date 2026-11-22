@@ -12,7 +12,7 @@ import { idleHeartbeat, parseIdleSeconds } from "../../../_shared/idle-heartbeat
 
 const CODEX_BIN = process.env.CODEX_BIN || "codex";
 // Reviews run on the owner's chosen model unless a caller passes --model. CODEX_COMPANION_MODEL overrides; set it to "" for the CLI's own default.
-const DEFAULT_MODEL = process.env.CODEX_COMPANION_MODEL ?? "gpt-6-astra";
+const DEFAULT_MODEL = process.env.CODEX_COMPANION_MODEL ?? "gpt-6.2-sol";
 const EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh"];
 const SCOPES = ["auto", "working-tree", "branch"];
 const MODEL_ALIASES = new Map([["spark", "gpt-5.3-codex-spark"]]);

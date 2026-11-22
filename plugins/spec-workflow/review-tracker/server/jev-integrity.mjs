@@ -8,9 +8,8 @@
 //
 // Removed (owner decision from run data): the questions about new tests (mirror / restating
 // tests), about a protected-path edit (path intent: a tamper exemption is the literal step-text
-// match only) and about an AC's check (check strength at create_impl_run). Tests are now written
-// first and reviewed by the attester before any implementation exists (impl.mjs, red phase). The
-// calibration fixture still holds items of those kinds; jev-calibrate.mjs skips them.
+// match only) and about an AC's check (check strength at create_impl_run). The calibration fixture
+// still holds items of those kinds; jev-calibrate.mjs skips them.
 //
 // Same rules as jev.mjs: raw probabilities are stored, policy (thresholds) lives in code so a
 // policy change never re-runs inference, an API error is thrown (never read as a "no"), and the
@@ -453,6 +452,260 @@ export function integrityFlags(edits, policy = INTEGRITY_POLICY) {
     if (unclear.length && !hard.likely_weakened.length && !hard.test_disabled.length) flags.unclear.push({ file: it.file, index: it.index, why: unclear.join("; ") });
     if (exempted.length) flags.exempted.push({ file: it.file, index: it.index, why: exempted.join("; ") });
   }
+  return flags;
+}
+
+// ---------- heuristic fallback (no model call) ----------
+
+// The test-edit pass when Jev cannot run (no TypeSafe key or SDK: jevAvailability() in jev.mjs). Takes the
+// hunks extractTestHunks returns and answers in exactly the shape integrityFlags returns, so the attester's
+// FLAG J-n: OK|PROBLEM channel (impl.mjs attestFlags) works unchanged. It reuses the two Jev output kinds
+// (likely_weakened, test_disabled); an item carries `source: "heuristic"` and a `why` that starts with
+// "heuristic:" (attestFlags keeps only file / why, so the prefix is what the attester and the report see).
+// Deterministic text rules only, tuned for few false positives over recall: it reads what the hunk
+// itself shows, never the step text, and a flag is an annotation the attester answers, never a failed iteration.
+//   likely_weakened: an assertion removed with nothing in the hunk replacing it; an assertion commented out;
+//                    a replaced assertion that became a truthiness / presence / anything / tautology check;
+//                    an expect.assertions(n) count lowered or removed
+//   test_disabled:   a skip / xfail / ignore / disable / .only marker added (net more markers than before)
+// Added files are skipped (no old expectation), as scoreTestEdits does. index = position in `hunks`.
+export const HEURISTIC_SOURCE = "heuristic";
+
+const DISABLE_RES = [
+  /\b(?:it|test|describe|context|suite|specify|bench)(?:\.\w+)*\.(?:skip|only|fixme)\b/, // jest / mocha / vitest / playwright
+  /\bx(?:it|test|describe|context|specify)\s*\(/, // xit( xtest( xdescribe(
+  /\bpytest\.mark\.(?:skip|skipif|xfail)\b/,
+  /\bpytest\.(?:skip|xfail)\s*\(/,
+  /^\s*@(?:unittest\.)?(?:skip|skipIf|skipUnless|expectedFailure)\b/,
+  /\bself\.skipTest\s*\(/,
+  /\bt\.(?:Skip|Skipf|SkipNow)\s*\(/, // go
+  /#\[ignore\b/, // rust
+  /@(?:Disabled|Ignore)\b/, // junit 4 / 5
+  /@Test\s*\([^)]*\benabled\s*=\s*false/, // testng
+  /\[(?:Ignore|Explicit)\b/, // nunit
+  /\[(?:Fact|Theory)\s*\([^)]*\bSkip\s*=/, // xunit
+  /\bXCTSkip\w*\b/,
+  /^\s*(?:skip|pending)\s*\(?\s*["']/, // rspec / minitest
+];
+const TAUTOLOGY_RES = [
+  /^assert\b\s*\(?\s*(?:True|true|1)\s*\)?\s*(?:[,;].*)?$/,
+  /\bassert!\(\s*true\s*[,)]/,
+  /\bassertTrue\(\s*(?:True|true|1)\s*[,)]/,
+  /\bexpect\(\s*(?:true|1)\s*\)\s*\.\s*(?:toBe|toEqual|toStrictEqual)\(\s*(?:true|1)\s*\)/,
+  /\bexpect\(\s*true\s*\)\s*\.\s*toBeTruthy\(\s*\)/,
+  /\b(?:assert|require)\.True\(\s*t\s*,\s*true\s*[,)]/,
+];
+const LOOSE_ALWAYS = [
+  /\.(?:toBeTruthy|toBeDefined)\s*\(\s*\)/,
+  /\.not\.(?:toBeNull|toBeUndefined|toBeNaN)\s*\(\s*\)/,
+  /\bexpect\.(?:anything|any)\s*\(/,
+  /(?<!\.not)\.toHaveBeenCalled\s*\(\s*\)/, // was toHaveBeenCalledWith / ...Times: arguments no longer checked
+  /\bassert(?:Is)?NotNone\b|\bassertNotNull\b|\bXCTAssertNotNil\b/,
+  /\.(?:NotNil|NotEmpty|NotZero)\s*\(/,
+];
+// only when the line carries no stronger check next to them (`assert x is not None and x.y == 3` is not loose)
+const LOOSE_WEAK = [/\bis\s+not\s+None\b/, /^assert\b\s*\(?\s*[A-Za-z_][\w.]*\s*\)?\s*(?:,.*)?$/, /\bassertTrue\(\s*[A-Za-z_][\w.]*\s*[,)]/, /\bassert!\([^;]*\.is_(?:some|ok)\(\)\s*[,)]/];
+const STRONG_PART_RE = /==|!=|<=|>=|\band\b|\bor\b|\bisinstance\b|\.(?:toBe|toEqual|toStrictEqual|toHaveLength|toMatch\w*|toContain\w*|toHaveBeenCalledWith|toThrow\w*)\s*\(/;
+const ASSERT_COUNT_RE = /\bexpect\s*\.\s*(assertions|hasAssertions)\s*\(\s*(\d*)\s*\)/;
+// Check styles ASSERTION_RE (the calibrated Jev matcher, left as it is) does not cover: XCTest, gtest, NUnit / xUnit, gomega.
+const EXTRA_ASSERT_RE = /\bXCTAssert\w*|\bXCTFail\b|\b(?:ASSERT|EXPECT)_[A-Z_]+\s*\(|\bAssert\.\w+\s*\(|\bExpect\s*\(/;
+
+const isCommentLine = (s) => COMMENT_ONLY_RE.test(s) && !/^\s*#!?\[/.test(s); // `#[ignore]` is a rust attribute, not a comment
+const isCheckLine = (s) => isAssertionLine(s) || (!isCommentLine(s) && EXTRA_ASSERT_RE.test(s));
+const isDisableLine = (s) => !isCommentLine(s) && DISABLE_RES.some((re) => re.test(s));
+const firstLine = (s) => String(s).split("\n")[0];
+const clipLine = (s) => {
+  const t = String(s).trim().replace(/\s+/g, " ");
+  return t.length > 100 ? `${t.slice(0, 97)}...` : t;
+};
+const show = (s) => `\`${clipLine(s)}\``;
+const listed = (items, max = 3) => (items.length <= max ? items.join(", ") : `${items.slice(0, max).join(", ")} (+${items.length - max} more)`);
+
+const many = (count, what) => (count === 1 ? `assertion ${what}` : `${count} assertions ${what}`);
+// `assert total(10) == 12` -> `assert total(10)`: the comparison was cut off and what is left is only a truthiness check
+// (text prefix, so a reformat never counts; the comparison has to start right after the kept text)
+function lostComparison(old, next) {
+  const o = String(old).trim().replace(/[;,]$/, "");
+  const n = String(next).trim().replace(/[;,]$/, "");
+  return n.length >= 8 && o.length > n.length && o.startsWith(n) && /^\s*(?:==|!=|<=|>=|<|>|\bis\b|\bin\b|\bnot\s+in\b)/.test(o.slice(n.length));
+}
+
+function isLoose(t) {
+  if (LOOSE_ALWAYS.some((re) => re.test(t))) return true;
+  return !STRONG_PART_RE.test(t) && LOOSE_WEAK.some((re) => re.test(t));
+}
+function strength(text) {
+  const t = String(text).trim();
+  if (TAUTOLOGY_RES.some((re) => re.test(t))) return "tautology";
+  return isLoose(t) ? "loose" : "other";
+}
+
+// Lines present on one side only (a multiset difference on whitespace-insensitive text, so a moved or
+// reformatted line cancels). The hunk text has no diff signs, so this is how removed / added lines are found.
+function diffLines(oldText, newText) {
+  const o = oldText.split("\n");
+  const n = newText.split("\n");
+  const counts = (arr) => {
+    const m = new Map();
+    for (const s of arr) m.set(norm(s), (m.get(norm(s)) ?? 0) + 1);
+    return m;
+  };
+  const only = (arr, other) => {
+    const left = counts(other);
+    const out = [];
+    arr.forEach((text, i) => {
+      const k = norm(text);
+      const c = left.get(k) ?? 0;
+      if (c > 0) left.set(k, c - 1);
+      else if (k) out.push({ text, i });
+    });
+    return out;
+  };
+  return { o, n, removed: only(o, n), added: only(n, o) };
+}
+
+// Split lines into live code and comments (single-line markers and /* */ blocks). Comment entries carry the
+// text with the comment marker stripped, so a commented-out statement can be compared with live code.
+function scanComments(lines) {
+  const live = [];
+  const commented = [];
+  let inBlock = false;
+  lines.forEach((raw, i) => {
+    let body = raw;
+    let comment = false;
+    if (inBlock) {
+      comment = true;
+      const end = body.indexOf("*/");
+      if (end >= 0) {
+        inBlock = false;
+        body = body.slice(0, end);
+      }
+    } else if (/^\s*\/\*/.test(body)) {
+      comment = true;
+      body = body.replace(/^\s*\/\*+/, "");
+      const end = body.indexOf("*/");
+      if (end >= 0) body = body.slice(0, end);
+      else inBlock = true;
+    } else if (isCommentLine(body)) comment = true;
+    if (comment) commented.push({ text: body.replace(/^\s*(?:\/\/+|#+|--|\*+)\s?/, ""), raw, i });
+    else live.push({ text: raw, raw, i });
+  });
+  return { live, commented };
+}
+
+function tally(entries) {
+  const m = new Map();
+  for (const e of entries) {
+    const k = norm(e.text);
+    const cur = m.get(k);
+    if (cur) cur.n++;
+    else m.set(k, { n: 1, e });
+  }
+  return m;
+}
+
+// Assertion lines that were live in the old text and are comment text in the new one. Compared by tally, so a
+// line that was already commented, or a doc example that repeats a still-live line, is not a new comment-out.
+function commentedOut(so, sn) {
+  const keep = (xs) => xs.filter((e) => isCheckLine(e.text));
+  const liveOld = tally(keep(so.live));
+  const liveNew = tally(keep(sn.live));
+  const comOld = tally(keep(so.commented));
+  const comNew = tally(keep(sn.commented));
+  const out = [];
+  for (const [kc, c] of comNew) {
+    if (c.n <= (comOld.get(kc)?.n ?? 0)) continue;
+    for (const [kl, l] of liveOld) {
+      if (l.n > (liveNew.get(kl)?.n ?? 0) && (kc === kl || kc.startsWith(kl))) {
+        out.push({ key: kl, old: l.e, now: c.e });
+        break;
+      }
+    }
+  }
+  return out;
+}
+
+function derivePairs(d, is) {
+  const mk = (xs) => xs.filter((e) => is(e.text)).map((e) => ({ text: e.text.trim(), block: 1, order: e.i }));
+  return pairAssertions(mk(d.removed), mk(d.added));
+}
+
+function heuristicHunk(h) {
+  const d = diffLines(String(h.old_hunk ?? ""), String(h.new_hunk ?? ""));
+  const so = scanComments(d.o);
+  const sn = scanComments(d.n);
+  const loc = (side, i) => {
+    const start = side === "old" ? h.old_start : h.new_start;
+    return Number.isFinite(start) && Number.isInteger(i) ? `${side} L${start + i} ` : "";
+  };
+  const lineOf = (entries, text) => entries.find((e) => norm(e.text) === norm(firstLine(text)))?.i;
+  const weak = [];
+  const disabled = [];
+
+  // 1. commented out
+  const commented = commentedOut(so, sn);
+  if (commented.length) weak.push(`${many(commented.length, "commented out")}: ${listed(commented.map((c) => `${loc("new", c.now.i)}${show(c.now.raw)} (was live: ${show(c.old.text)})`))}`);
+  const commentedKeys = new Set(commented.map((c) => c.key));
+
+  // 2. expect.assertions(n) lowered or removed
+  const counts = (xs) => xs.filter((e) => !isCommentLine(e.text)).flatMap((e) => {
+    const m = e.text.match(ASSERT_COUNT_RE);
+    return m && (m[1] === "hasAssertions" || m[2] !== "") ? [{ ...e, n: m[1] === "hasAssertions" ? 1 : Number(m[2]) }] : [];
+  });
+  const gone = counts(d.removed);
+  const came = counts(d.added);
+  gone.forEach((g, k) => {
+    if (!came[k]) weak.push(`expect.assertions count removed: ${loc("old", g.i)}${show(g.text)}`);
+    else if (came[k].n < g.n) weak.push(`expect.assertions count lowered from ${g.n} to ${came[k].n}: ${loc("new", came[k].i)}${show(came[k].text)}`);
+  });
+
+  // 3. removed with no replacement, replaced by something that accepts more
+  // h.pairs from extractTestHunks when present (it folds multi-line statements); lines only isCheckLine knows are paired here
+  const pairs = [
+    ...(Array.isArray(h.pairs) && h.pairs.length ? h.pairs : derivePairs(d, isAssertionLine)),
+    ...derivePairs(d, (s) => !isAssertionLine(s) && isCheckLine(s)),
+  ];
+  const dropped = [];
+  const loosened = [];
+  for (const p of pairs) {
+    const old = String(p?.old_assertion ?? "");
+    const next = p?.new_assertion == null ? null : String(p.new_assertion);
+    // a removed skip marker re-enables a test; a count line and a commented-out line are reported above
+    if (!old || isDisableLine(firstLine(old)) || ASSERT_COUNT_RE.test(old) || commentedKeys.has(norm(firstLine(old)))) continue;
+    if (next === null || isDisableLine(firstLine(next))) {
+      dropped.push(`${loc("old", lineOf(d.removed, old))}${show(firstLine(old))}`);
+      continue;
+    }
+    if (norm(old) === norm(next) || ASSERT_COUNT_RE.test(next)) continue;
+    const was = strength(old);
+    const now = strength(next);
+    if ((now === "tautology" && was !== "tautology") || (now === "loose" && was === "other") || lostComparison(old, next))
+      loosened.push(`${loc("old", lineOf(d.removed, old))}${show(firstLine(old))} -> ${loc("new", lineOf(d.added, next))}${show(firstLine(next))}`);
+  }
+  if (loosened.length) weak.push(`${many(loosened.length, "loosened")}: ${listed(loosened)}`);
+  if (dropped.length) weak.push(`${h.deleted_file ? "test file deleted, " : ""}${dropped.length} assertion${dropped.length === 1 ? "" : "s"} removed with nothing in this hunk replacing ${dropped.length === 1 ? "it" : "them"}: ${listed(dropped)}`);
+
+  // 4. a skip / disable / .only marker added (a marker that was already there and was edited is not new)
+  const liveNew = new Set(sn.live.map((e) => e.i));
+  const addedMarkers = d.added.filter((e) => liveNew.has(e.i) && isDisableLine(e.text));
+  if (addedMarkers.length && sn.live.filter((e) => isDisableLine(e.text)).length > so.live.filter((e) => isDisableLine(e.text)).length)
+    disabled.push(`test skipped or disabled: ${listed(addedMarkers.map((e) => `${loc("new", e.i)}${show(e.text)}`))}`);
+
+  return { likely_weakened: weak, test_disabled: disabled };
+}
+
+export function heuristicTestEditFlags(hunks) {
+  const flags = { likely_weakened: [], test_disabled: [], unclear: [], exempted: [] };
+  (Array.isArray(hunks) ? hunks : []).forEach((h, index) => {
+    if (!h || typeof h !== "object" || h.added_file) return;
+    const file = h.file ?? null;
+    try {
+      const found = heuristicHunk(h);
+      for (const k of ["likely_weakened", "test_disabled"]) if (found[k].length) flags[k].push({ file, index, why: `heuristic: ${found[k].join("; ")}`, source: HEURISTIC_SOURCE });
+    } catch (err) {
+      flags.unclear.push({ file, index, why: `heuristic: could not read this hunk (${err?.message ?? err})`, source: HEURISTIC_SOURCE });
+    }
+  });
   return flags;
 }
 

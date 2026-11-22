@@ -65,10 +65,6 @@ Specs and plans for cross-repo work live in the workspace's `.claude/specs/`. Th
 - The fix task stays bound to the repo the failing command runs in: a break between two repos can be mended on either side, so the trace informs the fix rather than moving it.
 - If one repo's branch conflicted, a Verification command that newly fails waits for the repair instead of becoming a fix task.
 
-## Red-first in a workspace
-
-Red-first works per repo. A pin gets a red phase only when its AC is delivered by one step and checked in that step's repo; its tests, their review and the frozen-test rule then stay in that repo. Pins of an AC that spans repos get no red phase (the build warns at creation, naming them): no lane sees another repo's unmerged change, so that behaviour is proven by the merge check only. Give one `[alias]`-tagged `## Test runner` line per repo.
-
 ## Limits
 
 - `--light` is refused for a multi-repo plan.

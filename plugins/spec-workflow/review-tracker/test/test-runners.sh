@@ -335,8 +335,7 @@ checkeq "claude argv" "0 $(jq -nc --arg d "$DENY" --rawfile p $T/prompt.md '["ta
 checkeq "no work, no checks: not committed, vacuously passed" "false true []" "$(J $T/out/i1/result.json '"\(.committed) \(.all_passed) \(.checks|tostring)"')"
 checkeq "claude argv with --qa-mcp-config" "0 $(jq -nc --arg d "$DENY" --arg m $T/mcp.json --rawfile p $T/prompt.md '["task","--full-access","--mcp-config",$m,"--strict-mcp-config","--timeout-sec","1800","--disallowed-tools",$d,$p]')" \
   "$(argv claude i2 2 --qa-mcp-config $T/mcp.json)"
-checkeq "codex argv with --qa-mcp-config" "0 $(jq -nc --arg h $HOOKS --arg df "$T/out/i3/disputes.json" --rawfile p $T/prompt.md '["task","--full-access","--timeout-sec","1800",
-  "-c","shell_environment_policy.set.SPEC_RALPH_DISPUTES_FILE=\"\($df)\"",
+checkeq "codex argv with --qa-mcp-config" "0 $(jq -nc --arg h $HOOKS --rawfile p $T/prompt.md '["task","--full-access","--timeout-sec","1800",
   "-c","shell_environment_policy.set.GIT_CONFIG_COUNT=\"1\"","-c","shell_environment_policy.set.GIT_CONFIG_KEY_0=\"core.hooksPath\"",
   "-c","shell_environment_policy.set.GIT_CONFIG_VALUE_0=\"\($h)\"",
   "-c","mcp_servers.playwright.command=\"npx\"","-c","mcp_servers.playwright.args=[\"@playwright/mcp@0.0.41\",\"--headless\"]",
@@ -344,8 +343,7 @@ checkeq "codex argv with --qa-mcp-config" "0 $(jq -nc --arg h $HOOKS --arg df "$
   "$(argv codex i3 3 --qa-mcp-config $T/mcp.json)"
 checkeq "claude argv with --executor-model/--executor-effort" "0 $(jq -nc --arg d "$DENY" --rawfile p $T/prompt.md '["task","--full-access","--model","claude-sonnet-5-5","--effort","high","--timeout-sec","1800","--disallowed-tools",$d,$p]')" \
   "$(argv claude i4 4 --executor-model claude-sonnet-5-5 --executor-effort high)"
-checkeq "codex argv with --executor-model/--executor-effort" "0 $(jq -nc --arg h $HOOKS --arg df "$T/out/i5/disputes.json" --rawfile p $T/prompt.md '["task","--full-access","--model","gpt-6-luna","--effort","high","--timeout-sec","1800",
-  "-c","shell_environment_policy.set.SPEC_RALPH_DISPUTES_FILE=\"\($df)\"",
+checkeq "codex argv with --executor-model/--executor-effort" "0 $(jq -nc --arg h $HOOKS --rawfile p $T/prompt.md '["task","--full-access","--model","gpt-6-luna","--effort","high","--timeout-sec","1800",
   "-c","shell_environment_policy.set.GIT_CONFIG_COUNT=\"1\"","-c","shell_environment_policy.set.GIT_CONFIG_KEY_0=\"core.hooksPath\"",
   "-c","shell_environment_policy.set.GIT_CONFIG_VALUE_0=\"\($h)\"",$p]')" \
   "$(argv codex i5 5 --executor-model gpt-6-luna --executor-effort high)"
@@ -464,7 +462,7 @@ RMDL=$T/out/mdl/result.json
 checkeq "wave-merge: a done task's delta check passes at a later merge with only baseline failures" "1 true" "$(J $RMDL '.local_checks[0]|"\(.exit) \(.delta_ok)"')"
 checkeq "…one with a new failure line fails, naming it" '1 false ["FAIL new"]' "$(J $RMDL '.local_checks[1]|"\(.exit) \(.delta_ok) \(.new_sigs|tojson)"')"
 
-print "== red phase: the non-run matcher (check-delta.mjs) =="
+print "== the non-run matcher (check-delta.mjs) =="
 CD=$SERVER/bin/check-delta.mjs
 nr() { "$NODE" --input-type=module -e "import { nonRunReason } from '$CD'; console.log(nonRunReason(process.argv[1]) ?? 'ran')" "$1"; }
 # every line below is what a runner prints when it could not run a test: none of them is a failing test
@@ -498,78 +496,21 @@ mocha with every test failing|  0 passing (4ms)   2 failing
 go test over several packages, one without tests|FAIL	example.com/b	0.2s  ?   	example.com/a	[no test files]
 an empty log|
 EOF2
-rv() { "$NODE" --input-type=module -e "import { redValidity } from '$CD'; const [e, t, text] = process.argv.slice(1); const r = redValidity({ exit: Number(e), timed_out: t === 'true' }, text); console.log(r.red_valid + ' ' + r.red_reason)" "$@"; }
-checkeq "red validity: a non-zero exit on a test failure is a valid red" "true fails on a test failure (exit 1)" "$(rv 1 false 'FAIL P-1.1 expected 5')"
-check "red validity: exit 0 is not red" "false passes (exit 0)" "$(rv 0 false 'ok')"
-check "red validity: a timeout is not red" "false timed out" "$(rv 124 true 'FAIL P-1.1 expected 5')"
-check "red validity: a non-run is not red, and the reason quotes the runner" 'false could not run: no test files found ("No test files found")' "$(rv 1 false 'No test files found, exiting with code 1')"
-checkeq "red validity: an import error of the module under test is a valid red" "true fails on a test failure (exit 2)" "$(rv 2 false "collected 0 items / 1 error
-E   ModuleNotFoundError: No module named 'add'")"
-
 nrm() { "$NODE" --input-type=module -e "import { nonRunReason, passedWithoutRunning } from '$CD'; const [w, a, b] = process.argv.slice(1); console.log(w === 'nr' ? (nonRunReason(a) ?? 'ran') : (passedWithoutRunning({ exit: Number(a), timed_out: false }, b) ?? 'ran'))" "$@"; }
 checkeq "a runner that walks several packages: 'no test files' for one of them next to a real result is a run" "ran" "$(nrm nr "$(print -rl -- '--- FAIL: TestAdd (0.00s)' 'FAIL	example.com/b	0.2s' '?   	example.com/a	[no test files]')")"
 check "…alone it is a non-run" "no test files" "$(nrm nr '?   	example.com/a	[no test files]')"
 check "green: a check that exits 0 without running a test has not passed" 'no tests found ("No tests found")' "$(nrm pw 0 'No tests found, exiting with code 0')"
 checkeq "green: a check that ran its tests and passed is a pass" "ran" "$(nrm pw 0 '3 passed in 0.02s')"
 checkeq "green: a failing check is judged by its exit code as before" "ran" "$(nrm pw 1 'No tests found, exiting with code 1')"
-
-print "== red phase: lane-iter --phase red records red validity, pins and the runner check =="
-cat > $T/w-red.sh <<'EOF2'
-mkdir -p tests
-cat > tests/test_pin.sh <<'T1'
-# P-1.1 calc has the feature flag
-grep -q 'feature' calc.py || { echo "FAIL P-1.1: feature is missing from calc.py"; exit 1; }
-T1
-printf '# P-1.10 ten\nexit 1\n' > tests/test_ten.sh
-EOF2
-cat > $T/c-red.json <<'EOF2'
-[{"ac":"AC-1","cmd":"sh tests/test_pin.sh"},
- {"ac":"AC-2","cmd":"sh tests/test_missing.sh"},
- {"ac":"AC-3","cmd":"grep -q x calc.py"},
- {"ac":"AC-4","cmd":"echo 'No test files found, exiting with code 1'; exit 1"},
- {"ac":"AC-5","cmd":"sleep 20"}]
-EOF2
-li $T/w-red.sh $T/wt-red red/lane $BF $T/out/red1 1 $T/c-red.json --diff-base $BF --phase red --pins '["P-1.1","P-1.2","P-1.10"]' --test-runner 'sh {files}' --check-timeout-sec 3; rc=$?
-RR=$T/out/red1/result.json
-checkeq "a red run exits 0 and says its phase" "0 red" "$rc $(J $RR .phase)"
-checkeq "a check that fails on a failing test is a valid red" "1 true" "$(J $RR '.checks[0]|"\(.exit) \(.red_valid)"')"
-checkeq "a check whose script does not exist is not red" "false" "$(J $RR '.checks[1].red_valid')"
-checkeq "a check that passes is not red" "0 false" "$(J $RR '.checks[2]|"\(.exit) \(.red_valid)"')"
-check "a runner that found no test file is not red" 'could not run: no test files found' "$(J $RR '.checks[3].red_reason')"
-checkeq "a check that timed out is not red" "true false" "$(J $RR '.checks[4]|"\(.timed_out) \(.red_valid)"')"
-checkeq "the test runner runs over the test files the lane changed, as one more check" 'sh tests/test_pin.sh tests/test_ten.sh|true|null' "$(J $RR '.checks[5]|"\(.cmd)|\(.red_runner)|\(.ac)"')"
-checkeq "pins_found names the changed test file that holds each pin id, as a whole token" '{"P-1.1":["tests/test_pin.sh"],"P-1.2":[],"P-1.10":["tests/test_ten.sh"]}' "$(J $RR '.pins_found|tojson')"
-REDSHA=$(J $RR .head_sha)
-print 'echo nothing > /dev/null' > $T/w-red0.sh
-li $T/w-red0.sh $T/wt-red0 red0/lane $BF $T/out/red0 1 $T/c-red.json --diff-base $BF --phase red --pins '["P-1.1"]' --test-runner 'sh {files}' --check-timeout-sec 3
-checkeq "an executor that wrote nothing: no runner check, no pin found, nothing committed" '5 {"P-1.1":[]} false' "$(J $T/out/red0/result.json '"\(.checks|length) \(.pins_found|tojson) \(.committed)"')"
-
-print "== green after red: lane-iter --red-sha reports changed red tests and disputes =="
-cat > $T/w-green.sh <<'EOF2'
-echo 'feature = 1' >> calc.py
-echo '# an added line is fine' >> tests/test_pin.sh
-printf '# P-1.10 ten\nexit 0\n' > tests/test_ten.sh
-echo 'I made the feature.'
-echo '- `RED-DISPUTE P-1.10: the pin says ten, the test can never pass`'
-echo 'RED-DISPUTE <pin>: <reason>'
-EOF2
-print -r -- '[{"ac":"AC-1","cmd":"sh tests/test_pin.sh"},{"ac":"AC-9","cmd":"echo No tests found, exiting with code 0"}]' > $T/c-green.json
-li $T/w-green.sh $T/wt-red red/lane $BF $T/out/red2 2 $T/c-green.json --diff-base $BF --red-sha $REDSHA --red-files '["tests/test_pin.sh","tests/test_ten.sh"]'; rc=$?
-RG=$T/out/red2/result.json
-checkeq "a green run with an empty test selection cannot pass acceptance" "0 green false" "$rc $(J $RG '"\(.phase) \(.all_passed)"')"
-checkeq "a red test with a changed line is reported with the line that is gone" '[{"path":"tests/test_ten.sh","status":"M","removed_count":1,"removed":["exit 1"]}]' "$(J $RG '.red_tests_changed|tojson')"
-checkeq "…a red test that only gained lines is not" "0" "$(J $RG '[.red_tests_changed[]|select(.path=="tests/test_pin.sh")]|length')"
-checkeq "RED-DISPUTE lines of the final message are extracted (a placeholder line is not a pin)" '[{"pin":"P-1.10","reason":"the pin says ten, the test can never pass","source":"final_message"}]' "$(J $RG '.disputes|tojson')"
-checkeq "a green check that exits 0 without running a test is marked; one that ran is not" 'null|no tests found ("No tests found")' "$(J $RG '"\(.checks[0].non_run)|\(.checks[1].non_run)"')"
-print 'git rm -q tests/test_pin.sh' > $T/w-green2.sh
-li $T/w-green2.sh $T/wt-red red/lane $BF $T/out/red3 3 $T/c-green.json --diff-base $BF --red-sha $REDSHA --red-files '["tests/test_pin.sh","tests/test_ten.sh"]'
-checkeq "a deleted red test is reported as deleted; the earlier change is still measured from the red commit" 'tests/test_pin.sh:D tests/test_ten.sh:M' "$(J $T/out/red3/result.json '[.red_tests_changed[]|"\(.path):\(.status)"]|join(" ")')"
-checkeq "a run without the red flags reports phase green and no red facts (as before)" "green null null null false" "$(J $T/out/bf2/result.json '"\(.phase) \(.pins_found) \(.red_tests_changed) \(.disputes) \(.checks|any(has("non_run") or has("red_valid")))"')"
-SCRIPT=$T/w-red0.sh SPEC_RALPH_EXECUTOR_CMD=$FAKE "$NODE" $LI --repo $R --worktree $T/wt-red --branch red/lane --base $BF --prompt-file $T/prompt.md \
-  --checks-file $T/c-green.json --out-dir $T/out/red4 --iter 4 --path-env "$PATH" --hooks-dir $HOOKS --red-sha 0000000000000000000000000000000000000000 --red-files '["tests/test_ten.sh"]' 2>$T/logs/red4.err; rc=$?
-checkeq "a --red-sha that is not a commit is an infrastructure error" "1 yes" "$rc $(yn grep -q 'is not a commit' $T/out/red4/result.json)"
-SCRIPT=$T/w-red0.sh SPEC_RALPH_EXECUTOR_CMD=$FAKE "$NODE" $LI --repo $R --worktree $T/wt-red --branch red/lane --base $BF --prompt-file $T/prompt.md \
-  --checks-file $T/c-green.json --out-dir $T/out/red5 --iter 5 --path-env "$PATH" --hooks-dir $HOOKS --phase blue 2>$T/logs/red5.err; rc=$?
+# lane-iter itself: the acceptance a check row gets (a lane run, ported from the removed red-first suite)
+print 'echo feature >> calc.py' > $T/w-nr.sh
+print -r -- '[{"ac":"AC-1","cmd":"grep -q feature calc.py"},{"ac":"AC-9","cmd":"echo No tests found, exiting with code 0"}]' > $T/c-nr.json
+li $T/w-nr.sh $T/wt-nr nr/lane $BF $T/out/nr1 1 $T/c-nr.json --diff-base $BF; rc=$?
+RN=$T/out/nr1/result.json
+checkeq "a check that exits 0 without running a test cannot pass acceptance: the run is not all_passed" "0 false" "$rc $(J $RN '.all_passed')"
+checkeq "…its row says why, and a check that ran and passed is accepted" 'exits without running a test: no tests found ("No tests found")|true' "$(J $RN '"\(.checks[1].acceptance_reason)|\(.checks[0].acceptance_valid)"')"
+checkeq "…it is marked non_run, and the one that ran is not" 'null|no tests found ("No tests found")' "$(J $RN '"\(.checks[0].non_run)|\(.checks[1].non_run)"')"
+checkeq "a lane-iter result has no phase and no red facts" "null null null null" "$(J $RN '"\(.phase) \(.pins_found) \(.red_tests_changed) \(.disputes)"')"
 
 print "== infrastructure failures =="
 "$NODE" $LI --out-dir $T/out/bad --iter x --bogus 1 2>$T/logs/bad.err; rc=$?

@@ -11,7 +11,7 @@ NODE=${NODE:-$(command -v node || ls -d $HOME/.nvm/versions/node/*/bin/node 2>/d
 SERVER=$TD/../server
 T=$(cd /tmp && pwd -P)/rt-impl19
 rm -rf $T && mkdir -p $T/srv $T/state $T/plans
-cp $SERVER/review-tracker.mjs $SERVER/jev.mjs $SERVER/impl.mjs $SERVER/prompts.mjs $SERVER/jev-integrity.mjs $SERVER/test-paths.mjs $SERVER/gate-model.mjs $SERVER/workspace.mjs $SERVER/ports.mjs $SERVER/experiment.mjs $T/srv/ && ln -s $SERVER/node_modules $T/srv/node_modules
+cp $SERVER/review-tracker.mjs $SERVER/jev.mjs $SERVER/impl.mjs $SERVER/prompts.mjs $SERVER/jev-integrity.mjs $SERVER/test-paths.mjs $SERVER/gate-model.mjs $SERVER/workspace.mjs $SERVER/ports.mjs $SERVER/experiment.mjs $SERVER/ready-time.mjs $SERVER/orchestration.mjs $T/srv/ && ln -s $SERVER/node_modules $T/srv/node_modules
 export REVIEW_TRACKER_JEV_FAKE=1 REVIEW_TRACKER_STATE_DIR=$T/state REVIEW_TRACKER_COMPANION_ROOT=$TD/../companions SPEC_RALPH_SERVER_ROOT=$TD/..
 unset SPEC_RALPH_EXECUTOR_CMD
 PATHENV="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
@@ -88,7 +88,7 @@ rt record_wave_merge "{\"run_id\":\"$RID\"}" >/dev/null
 G=$(rt open_wave_gate "{\"run_id\":\"$RID\"}"); GATE_ID=$(print -r -- "$G" | jq -r .gate_run_id)
 check "2 changed lines: light gate" '"scope": "light"' "$G"
 check "…only the verify lane is handed out" '["codex"]' "$(print -r -- "$G" | jq -c '[.gate_lanes[].lane]')"
-check "…the others sit out on the gate run" '"dead"' "$(rt status "{\"run_id\":\"$GATE_ID\"}" | jq -c '[.lanes.muse.status,.lanes.grok.status]')"
+check "…the others sit out on the gate run" '"dead"' "$(rt status "{\"run_id\":\"$GATE_ID\"}" | jq -c '.lanes["claude-blind"].status')"
 
 print "== full gate when the diff is large =="
 WS=$T/ws; git -C $R checkout -q -b w2side $H1; for i in $(seq 1 200); do print "line $i" >> $R/src/big.py; done; git -C $R add -A; git -C $R commit -qm big; H2=$(git -C $R rev-parse HEAD); git -C $R checkout -q main
@@ -111,7 +111,7 @@ print "== next_action on the gate run hands off to record_wave_gate (no in-cycle
 print '<!-- spec-workflow:skeleton v1 role=verify -->\nverify 2' > $T/gp2.md
 rt assign_task "{\"run_id\":\"$GATE_ID\",\"lane\":\"codex\",\"prompt_file\":\"$T/gp2.md\",\"command\":\"true\",\"output_file\":\"$T/ship2.md\"}" >/dev/null
 sleep 1.1; print 'VERDICT: FIX-FIRST (1 must-fix)' > $T/ship2.md; rt record_result "{\"run_id\":\"$GATE_ID\",\"lane\":\"codex\",\"exit_code\":0}" >/dev/null
-rt abandon_lane "{\"run_id\":\"$GATE_ID\",\"lane\":\"muse\"}" >/dev/null; rt abandon_lane "{\"run_id\":\"$GATE_ID\",\"lane\":\"grok\"}" >/dev/null
+rt abandon_lane "{\"run_id\":\"$GATE_ID\",\"lane\":\"claude-blind\"}" >/dev/null
 rt ledger_add "{\"run_id\":\"$GATE_ID\",\"severity\":\"MAJOR\",\"description\":\"big.py leaks\",\"lane\":\"codex\",\"repro\":\"grep -c leak src/big.py\"}" >/dev/null
 rt apply_consensus "{\"run_id\":\"$GATE_ID\"}" >/dev/null
 OUT=$(rt next_action "{\"run_id\":\"$GATE_ID\"}")
@@ -140,18 +140,18 @@ rt assign_task "{\"run_id\":\"$GATE_ID\",\"lane\":\"codex\",\"prompt_file\":\"$T
 sleep 1.1; print 'VERDICT: SHIP' > $T/ship3.md; rt record_result "{\"run_id\":\"$GATE_ID\",\"lane\":\"codex\",\"exit_code\":0}" >/dev/null
 check "without the attest the gate holds" '"gate": "HELD"' "$(rt gate_status "{\"run_id\":\"$GATE_ID\"}")"
 NA=$(rt next_action "{\"run_id\":\"$GATE_ID\"}" | jq -c '.now[0]')
-check "next_action assigns the attest to a lane other than the reporter, though it sat out the review" '"lane":"muse","kind":"attest","finding_ids":["F-001"]' "$NA"
+check "next_action assigns the attest to a lane other than the reporter, though it sat out the review" '"lane":"claude-blind","kind":"attest","finding_ids":["F-001"]' "$NA"
 print 'attest F-001 on the merged head' > $T/att3.md
-rt assign_task "{\"run_id\":\"$GATE_ID\",\"lane\":\"muse\",\"kind\":\"attest\",\"finding_ids\":[\"F-001\"],\"prompt_file\":\"$T/att3.md\",\"command\":\"true\",\"output_file\":\"$T/att3.out\"}" >/dev/null
+rt assign_task "{\"run_id\":\"$GATE_ID\",\"lane\":\"claude-blind\",\"kind\":\"attest\",\"finding_ids\":[\"F-001\"],\"prompt_file\":\"$T/att3.md\",\"command\":\"true\",\"output_file\":\"$T/att3.out\"}" >/dev/null
 sleep 1.1; print 'ATTEST F-001: FIXED — big.py no longer leaks' > $T/att3.out
-check "the sat-out lane's attest result is recorded" '"F-001:FIXED"' "$(rt record_result "{\"run_id\":\"$GATE_ID\",\"lane\":\"muse\",\"kind\":\"attest\",\"exit_code\":0}")"
+check "the sat-out lane's attest result is recorded" '"F-001:FIXED"' "$(rt record_result "{\"run_id\":\"$GATE_ID\",\"lane\":\"claude-blind\",\"kind\":\"attest\",\"exit_code\":0}")"
 check "the light gate opens" '"gate": "OPEN"' "$(rt gate_status "{\"run_id\":\"$GATE_ID\"}")"
 OUT=$(rt record_wave_gate "{\"run_id\":\"$RID\"}")
 check "wave 3 gate recorded OPEN, nothing reopened" '"OPEN" []' "$(print -r -- "$OUT" | jq -r '"\(.gate|tojson) \(.reopened|tojson)"')"
 checknot "…and the finding is no longer carried" 'F-001' "$(rt open_wave_gate "{\"run_id\":\"$RID\"}" | jq -c .carried_findings)"
 
 print "== a gate finding reported again after its fix reopens its done owner =="
-rt ledger_add "{\"run_id\":\"$GATE_ID\",\"severity\":\"MAJOR\",\"description\":\"big.py leaks again\",\"lane\":\"muse\",\"repro\":\"grep -c leak src/big.py\",\"duplicate_of\":\"F-001\"}" >/dev/null
+rt ledger_add "{\"run_id\":\"$GATE_ID\",\"severity\":\"MAJOR\",\"description\":\"big.py leaks again\",\"lane\":\"claude-blind\",\"repro\":\"grep -c leak src/big.py\",\"duplicate_of\":\"F-001\"}" >/dev/null
 OUT=$(rt record_wave_gate "{\"run_id\":\"$RID\"}")
 check "the re-report holds the gate (the fix did not hold) and reopens its owner, so the gate has work to wait for" "[\"HELD\",[\"$FT\"]]" "$(print -r -- "$OUT" | jq -c '[.gate,.reopened]')"
 check "…the owner is back in routing" 'returned' "$(jq -r --arg t $FT '.tasks[]|select(.id==$t)|.status' $R/.spec-ralph/tracker.json)"

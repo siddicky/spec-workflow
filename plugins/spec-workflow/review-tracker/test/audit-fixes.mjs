@@ -148,15 +148,15 @@ try {
     const st = await call("impl_status", { run_id: b.run_id });
     assert.equal(st.plan_defects?.length, 1, JSON.stringify(st.plan_defects));
   });
-  await test("executor_advisor_model reaches the executor command; omitted, no advisor flag", async () => {
-    for (const adv of ["adv-model-1", undefined]) {
-      const repo = makeRepo(`advisor-${adv ?? "none"}`);
-      const plan = path.join(root, `advisor-${adv ?? "none"}.plan.md`);
+  await test("Claude executor advisor defaults to Opus, with explicit override and disable", async () => {
+    for (const [label, adv, expected] of [["custom", "adv-model-1", "adv-model-1"], ["default", undefined, "claude-opus-5-5"], ["disabled", null, null]]) {
+      const repo = makeRepo(`advisor-${label}`);
+      const plan = path.join(root, `advisor-${label}.plan.md`);
       write(plan, "# fixture\n> Status: APPROVED by user\n\n## Steps\n\n1. **Add newfile.** Files: `NEWFILE`.\n   Depends on: none\n\n## AC trace table\n\n| AC | Delivering step | Verified by |\n|---|---|---|\n| AC-1 | 1 | [static_assertion] [new] `test -f NEWFILE` |\n\n## Verification\n\n- `test -f NEWFILE`\n");
-      const b = await call("create_impl_run", { plan_path: plan, repo, path_env: process.env.PATH, setup_cmds: [], qa_mcp_servers: { playwright: null }, executor: "claude", ...(adv ? { executor_advisor_model: adv } : {}) });
+      const b = await call("create_impl_run", { plan_path: plan, repo, path_env: process.env.PATH, setup_cmds: [], qa_mcp_servers: { playwright: null }, executor: "claude", ...(adv !== undefined ? { executor_advisor_model: adv } : {}) });
       await call("route_wave", { run_id: b.run_id, candidates: [{ task_id: "T-1" }] });
       const a = await call("assign_lane_iteration", { run_id: b.run_id, task_id: "T-1" });
-      if (adv) assert.match(a.command, /--executor-advisor-model'? '?adv-model-1/, a.command);
+      if (expected) assert.ok(a.command.includes(`'--executor-advisor-model' '${expected}'`), a.command);
       else assert.doesNotMatch(a.command, /--executor-advisor-model/);
     }
     await assert.rejects(call("create_impl_run", { plan_path: "/nonexistent", repo: root, path_env: process.env.PATH, executor_advisor_model: "bad model;" }), /executor_advisor_model|plan/);
