@@ -426,8 +426,8 @@ check "one changed repo: single-change, naming it" 'single-change ["api"]' "$(jq
 check "…with no rerun" "0" "$(ls $W/.spec-ralph/runs/$R18/waves/w1 | grep -c '^attr-')"
 rt close_impl_run "{\"run_id\":\"$R1\",\"outcome\":\"aborted\"}" >/dev/null
 
-print "== 10. pins and a ## Test runner in a workspace plan: the pins go to the gate, the runner is ignored, each lane stays in its task's repo =="
-cat > $SPECS/redws.plan.md <<'EOF'
+print "== 10. pins in a workspace plan: the pins go to the gate, each lane stays in its task's repo =="
+cat > $SPECS/pinsws.plan.md <<'EOF'
 # pinsws
 > Status: APPROVED by user on 2026-11-10
 
@@ -452,35 +452,20 @@ cat > $SPECS/redws.plan.md <<'EOF'
 - P-1.1 calc.txt carries the feature line
 - AC-2: no test: docs — a text file
 - P-3.1 the page and the feature ship together
-
-## Test runner
-- [api] `sh {files}`
-- `sh {files}`
 EOF
-check "red_first: true is refused for a workspace run too, and nothing is created" 'red-first was removed in 1.15.0; drop red_first' "$(create $SPECS/redws.plan.md '{"red_first":true}')"
-OUT=$(create $SPECS/redws.plan.md '{"red_first":false,"red_iter_cap":3}'); RR=$(print -r -- "$OUT" | jq -r .run_id); RR8=${RR:2:8}
+OUT=$(create $SPECS/pinsws.plan.md); RR=$(print -r -- "$OUT" | jq -r .run_id); RR8=${RR:2:8}
 TRR=$W/.spec-ralph/runs/$RR8/tracker.json
 TQ() { jq -r "$1" $TRR; }
 rec() { rt record_lane_iteration "{\"run_id\":\"$RR\",\"lane_id\":\"$1\",\"jev\":false,\"jev_skip_reason\":\"test\"}"; }
-check "a workspace run with pins and a ## Test runner is created (red_first false and red_iter_cap are ignored)" "i-" "$RR"
-check "the ## Test runner section is ignored with one warning" '"## Test runner" is ignored: it served only the red-first phase, which was removed in 1.15.0 (delete the section)' "$(print -r -- "$OUT" | jq -r '.warnings|join("\n")')"
-check "…it is the only warning about the section" "warnings=1" "warnings=$(print -r -- "$OUT" | jq '[.warnings[]|select(contains("Test runner"))]|length')"
-checknot "…no warning mentions a red phase" 'red phase' "$OUT"
-check "no test runner, red flag or red cap is stored on the run" "null null null" "$(TQ '"\(.test_runner) \(.red_first) \(.red_iter_cap)"')"
+check "a workspace run with pins is created" "i-" "$RR"
 check "the pins stay on their ACs, the cross-repo AC's too" 'P-1.1 P-3.1' "$(TQ '[.acs[]|select(.pins)|.pins[].id]|join(" ")')"
 check "no task carries pins" 'false' "$(TQ '[.tasks[]|has("pins")]|any')"
-# a workspace run an older server created with red_first: resuming it is refused, with the way out (then the flag is taken off again)
-jq '.red_first=true' $TRR > $TRR.tmp && mv $TRR.tmp $TRR
-check "resuming an open workspace run created with red_first is refused" "run $RR was created with red_first, which was removed in 1.15.0: close_impl_run it and start a new run" "$(create $SPECS/redws.plan.md)"
-jq 'del(.red_first)' $TRR > $TRR.tmp && mv $TRR.tmp $TRR
-check "…and without the flag the same call resumes it" '"resumed": true' "$(create $SPECS/redws.plan.md)"
 rt route_wave "{\"run_id\":\"$RR\",\"candidates\":[{\"task_id\":\"T-1\"},{\"task_id\":\"T-2\"}]}" >/dev/null
 A=$(rt assign_lane_iteration "{\"run_id\":\"$RR\",\"task_id\":\"T-1\"}")
 check "the api task's lane runs in the api repo" "--repo $W/api" "$(print -r -- "$A" | jq -r .command | tr -d "'")"
-check "…as a plain iteration: no phase in the answer, no phase or runner flag in the command" "false false false" "$(print -r -- "$A" | jq -r '"\(has("phase")) \(.command|contains("--phase")) \(.command|contains("--test-runner"))"')"
 runcmd "mkdir -p tests && printf 'grep -q feature calc.txt\n' > tests/test_feature.sh && echo feature > calc.txt" "$A"
-check "its iteration passes and goes to the attester, not to a review of its tests" '"lane_status": "attesting"' "$(rec L-1)"
-check "…the attester is asked for the task's attestation, not for a review of its tests" "kind=false" "kind=$(rt assign_lane_attest "{\"run_id\":\"$RR\",\"lane_id\":\"L-1\"}" | jq -r 'has("kind")')"
+check "its iteration passes and goes to the attester" '"lane_status": "attesting"' "$(rec L-1)"
+rt assign_lane_attest "{\"run_id\":\"$RR\",\"lane_id\":\"L-1\"}" >/dev/null
 doattest $RR L-1 T-1 FIXED >/dev/null
 A=$(rt assign_lane_iteration "{\"run_id\":\"$RR\",\"task_id\":\"T-2\"}")
 check "the web task's lane runs in the web repo" "--repo $W/web" "$(print -r -- "$A" | jq -r .command | tr -d "'")"

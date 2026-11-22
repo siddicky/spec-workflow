@@ -169,15 +169,6 @@ const VOCAB = [
   ["lane L-16 attested NOT-FIXED by codex -> checking", "attested"],
   ["lane L-2 attested FIXED by codex -> done", "attested"],
   ["lane L-17 attested PARTIAL by codex -> returned", "attested"],
-  // the red-first phase (removed in 1.15.0); runs recorded before then still carry these
-  ["lane L-1 (T-1) red iteration 1 (run 1) assigned", "iteration_assigned"],
-  ["lane L-1 red iteration 1 (run 1) recorded: valid red -> attesting", "iteration_recorded"],
-  ["lane L-1 red iteration 2 (run 3) recorded: 2 red rule(s) broken -> checking", "iteration_recorded"],
-  ["lane L-1 red review assigned to codex on 7f20ed3808", "attest_assigned"],
-  ["lane L-1 dispute review assigned to codex on 7f20ed3808", "attest_assigned"],
-  ["lane L-1 red review OK by codex -> green phase, checking", "attested"],
-  ["lane L-1 red review WEAK by codex -> red phase, checking", "attested"],
-  ["lane L-1 dispute ruling by codex: P-1 UPHELD -> checking", "attested"],
   ["lane L-1 attestation not recorded: flag(s) F-1 unanswered — re-attest", "attest_unanswered"],
   ["lane L-1 reset while checking: lane and task T-1 returned to routing", "lane_reset_returned"],
   ["lane L-1 reset (iteration 2, 1 process group(s) killed)", "lane_reset"],
@@ -432,32 +423,6 @@ test("attestation not recorded, then re-attest; a reset lane waits to be re-disp
   assert.deepEqual(brief(kind(iv, "iteration_failing")), [["iteration_failing", "lane_reset_returned", 19, "orchestrator"]]);
   assert.deepEqual(brief(kind(iv, "lane_returned")), [["lane_returned", "merge_assigned", 10, "orchestrator"]]);
   identity(readySummary(run(events)));
-});
-
-test("a run from the red-first phase (before 1.15.0): red executor, red review and the first green iteration are worker and ready time", () => {
-  const events = [
-    ev(0, "wave 1 routed: picked T-1"),
-    ev(1, "lane L-1 (T-1) red iteration 1 (run 1) assigned"),
-    ev(5, "lane L-1 red iteration 1 (run 1) recorded: valid red -> attesting"),
-    ev(7, "lane L-1 red review assigned to codex on aaaaaaaaaa"),
-    ev(9, "lane L-1 red review OK by codex -> green phase, checking"),
-    ev(20, "lane L-1 (T-1) iteration 1 assigned"),
-    ev(30, "lane L-1 iteration 1 recorded: all checks passed -> attesting"),
-    ev(31, "lane L-1 attest assigned to codex on bbbbbbbbbb"),
-    ev(33, "lane L-1 attested FIXED by codex -> done"),
-  ];
-  const st = run(events);
-  assert.deepEqual(brief(readyIntervals(st)), [
-    ["wave_routed", "iteration_assigned", 1, "orchestrator"],
-    ["iteration_recorded", "attest_assigned", 2, "orchestrator"],
-    ["attested_red_ok", "iteration_assigned", 11, "orchestrator"],
-    ["iteration_recorded", "attest_assigned", 1, "orchestrator"],
-    ["wave_settled", "run_closed", 0, "orchestrator"],
-  ]);
-  const s = readySummary(st);
-  assert.equal(s.worker_minutes, 4 + 2 + 10 + 2);
-  assert.equal(s.unclassified.count, 0);
-  identity(s);
 });
 
 test("a plan defect logged a millisecond before the iteration is recorded opens and claims nothing", () => {

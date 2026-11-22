@@ -41,7 +41,7 @@ SHARDS=(
   "reliability|test-reliability.sh|all|"
   "audit-fixes|test-audit-fixes.sh|all|"
   "executor-recovery|test-executor-recovery.sh|all|"
-  "red-removed|test-red-removed.sh|all|"
+  "pins-and-lanes|test-pins-and-lanes.sh|all|"
   "repro-handoff|test-repro-handoff.sh|all|"
   "escalation|test-escalation.sh|all|"
   "gate-model|test-gate-model.sh|all|"

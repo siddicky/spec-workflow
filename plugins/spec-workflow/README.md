@@ -16,6 +16,7 @@ A spec-first pipeline for Claude Code. Each stage writes a file you approve befo
 ## 0.13.0 — escalated rejections and the alternatives rule (tracker 1.17.0)
 
 - A review finding that no deployment check can settle (wording, design, scope) can be rejected on the user's ruling. Pass it as `user_decision` on `adjudicate` (`ADJUDICATED-INVALID`) or on a `rejected` resolution of `reconcile_review`. It replaces the contradicted receipt for that rejection only. The orchestrator never writes one itself. `gate_status` and `close_run` list these under `escalated_rejections`, and the plan's Review record carries them. See [local deployment evidence](review-tracker/README.md#local-deployment-evidence).
+- Red-first compatibility is gone. The tracker no longer refuses `red_first`, no longer blocks runs an older tracker created with it, and no longer warns about a `## Test runner` section (both are ignored). Close any such run before upgrading.
 - `/spec-interview` cannot lock the approach until at least two materially different options were weighed, one of them the smallest version or no change. Each rejected option records a concrete trade-off. The spec gains an `## Alternatives considered` table.
 
 ## 0.12.0 — local deployment evidence (tracker 1.16.0)

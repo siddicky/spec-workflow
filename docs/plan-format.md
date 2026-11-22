@@ -110,10 +110,6 @@ The behaviours the tests must cover, one per line:
 
 A pin is a behaviour the wave gate checks the tests cover, not a test written first. The plan is parsed and linted for pins, the preview shows them, and the gate's verify lane gets the pins of every AC that has any as required coverage. A step that carries many pins draws the split warning described under [Splitting a large step](#splitting-a-large-step).
 
-### Test runner (ignored)
-
-Older plans may carry a `## Test runner` section. It is still accepted, but the tracker ignores it and adds a plan warning. Leave it out of new plans.
-
 ### Test paths (optional)
 
 Backticked globs that extend the built-in test-file matcher, for repos whose tests live somewhere unusual.
