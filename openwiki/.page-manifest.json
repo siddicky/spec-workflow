@@ -1,0 +1,89 @@
+{
+  "schemaVersion": 1,
+  "pages": {
+    "/openwiki/architecture/plugin-workflow.md": {
+      "pageVersion": "sha256:4f04a32072dd6d6a5c4abc3b00461e60794e07c90d4a9e88d6fdbf9e988f3c74",
+      "completedBy": "openwiki/0.9.0",
+      "completedRunId": "6cd08c61-4ed0-4de5-a483-36c73b018cb8",
+      "gitHead": "0df9d73ece98d4798288831e6393d711fef9ce96",
+      "sourceFingerprint": "sha256:1ae0f3babbd46d1e28c0768bc1151531a585d280816051fb0601245900478692"
+    },
+    "/openwiki/architecture/review-tracker.md": {
+      "pageVersion": "sha256:332c0b5c77dd44cda9155edcf8469312bf385203dab6b94821bb13b692c5fb0a",
+      "completedBy": "openwiki/0.9.0",
+      "completedRunId": "6cd08c61-4ed0-4de5-a483-36c73b018cb8",
+      "gitHead": "0df9d73ece98d4798288831e6393d711fef9ce96",
+      "sourceFingerprint": "sha256:1ae0f3babbd46d1e28c0768bc1151531a585d280816051fb0601245900478692"
+    },
+    "/openwiki/concepts/spec-and-plan-format.md": {
+      "pageVersion": "sha256:03cbed71bc92f86c577ef52737c16325046670aa5ca945bd304e5ec8446cc0a9",
+      "completedBy": "openwiki/0.9.0",
+      "completedRunId": "6cd08c61-4ed0-4de5-a483-36c73b018cb8",
+      "gitHead": "0df9d73ece98d4798288831e6393d711fef9ce96",
+      "sourceFingerprint": "sha256:1ae0f3babbd46d1e28c0768bc1151531a585d280816051fb0601245900478692"
+    },
+    "/openwiki/integrations/experiments-and-deployment-evidence.md": {
+      "pageVersion": "sha256:277f0a8ed485fa6c4bc4091de641b783316c79a081a5fcbbf626657964ce9170",
+      "completedBy": "openwiki/0.9.0",
+      "completedRunId": "6cd08c61-4ed0-4de5-a483-36c73b018cb8",
+      "gitHead": "0df9d73ece98d4798288831e6393d711fef9ce96",
+      "sourceFingerprint": "sha256:1ae0f3babbd46d1e28c0768bc1151531a585d280816051fb0601245900478692"
+    },
+    "/openwiki/integrations/lane-companions-and-runners.md": {
+      "pageVersion": "sha256:634587286962593b5ee05368dc9cbefba37450ea1413ff2444af812a4417dabf",
+      "completedBy": "openwiki/0.9.0",
+      "completedRunId": "6cd08c61-4ed0-4de5-a483-36c73b018cb8",
+      "gitHead": "0df9d73ece98d4798288831e6393d711fef9ce96",
+      "sourceFingerprint": "sha256:1ae0f3babbd46d1e28c0768bc1151531a585d280816051fb0601245900478692"
+    },
+    "/openwiki/integrations/orca-panel.md": {
+      "pageVersion": "sha256:f393a015be80bc26136d36621cb06f205936dda77ca8f09427831250bc02d0a3",
+      "completedBy": "openwiki/0.9.0",
+      "completedRunId": "6cd08c61-4ed0-4de5-a483-36c73b018cb8",
+      "gitHead": "0df9d73ece98d4798288831e6393d711fef9ce96",
+      "sourceFingerprint": "sha256:1ae0f3babbd46d1e28c0768bc1151531a585d280816051fb0601245900478692"
+    },
+    "/openwiki/operations/install-and-state.md": {
+      "pageVersion": "sha256:82eb354a632064bce5457b441104db85237fb1d2ae101d810ee6986d4849cca5",
+      "completedBy": "openwiki/0.9.0",
+      "completedRunId": "6cd08c61-4ed0-4de5-a483-36c73b018cb8",
+      "gitHead": "0df9d73ece98d4798288831e6393d711fef9ce96",
+      "sourceFingerprint": "sha256:1ae0f3babbd46d1e28c0768bc1151531a585d280816051fb0601245900478692"
+    },
+    "/openwiki/operations/safety-and-recovery.md": {
+      "pageVersion": "sha256:53140affe06779e14ff9396e7b29c0c8017c3e622f31d09e17d5c0310c0a3a78",
+      "completedBy": "openwiki/0.9.0",
+      "completedRunId": "6cd08c61-4ed0-4de5-a483-36c73b018cb8",
+      "gitHead": "0df9d73ece98d4798288831e6393d711fef9ce96",
+      "sourceFingerprint": "sha256:1ae0f3babbd46d1e28c0768bc1151531a585d280816051fb0601245900478692"
+    },
+    "/openwiki/quickstart.md": {
+      "pageVersion": "sha256:4040f4fc6c3c401894ce818b79ac2ad247f0b33cdfc2fcb64e6ab344b4b12bbc",
+      "completedBy": "openwiki/0.9.0",
+      "completedRunId": "6cd08c61-4ed0-4de5-a483-36c73b018cb8",
+      "gitHead": "0df9d73ece98d4798288831e6393d711fef9ce96",
+      "sourceFingerprint": "sha256:1ae0f3babbd46d1e28c0768bc1151531a585d280816051fb0601245900478692"
+    },
+    "/openwiki/testing/test-strategy.md": {
+      "pageVersion": "sha256:e06b2b6b8cfb850f75d06eb351fa6a39cb9437e4fcaa717087f255220c19909a",
+      "completedBy": "openwiki/0.9.0",
+      "completedRunId": "6cd08c61-4ed0-4de5-a483-36c73b018cb8",
+      "gitHead": "0df9d73ece98d4798288831e6393d711fef9ce96",
+      "sourceFingerprint": "sha256:1ae0f3babbd46d1e28c0768bc1151531a585d280816051fb0601245900478692"
+    },
+    "/openwiki/workflows/build-waves-and-gates.md": {
+      "pageVersion": "sha256:efbd3688f8e9230a568f2e42a5c31d9cb762ea0e14e390d0bf8e7166883de5e4",
+      "completedBy": "openwiki/0.9.0",
+      "completedRunId": "6cd08c61-4ed0-4de5-a483-36c73b018cb8",
+      "gitHead": "0df9d73ece98d4798288831e6393d711fef9ce96",
+      "sourceFingerprint": "sha256:1ae0f3babbd46d1e28c0768bc1151531a585d280816051fb0601245900478692"
+    },
+    "/openwiki/workflows/spec-lifecycle.md": {
+      "pageVersion": "sha256:a320bd65a06e7992139cc70ee592c9e51557adfcd161a369e2b75fff9782d00f",
+      "completedBy": "openwiki/0.9.0",
+      "completedRunId": "6cd08c61-4ed0-4de5-a483-36c73b018cb8",
+      "gitHead": "0df9d73ece98d4798288831e6393d711fef9ce96",
+      "sourceFingerprint": "sha256:1ae0f3babbd46d1e28c0768bc1151531a585d280816051fb0601245900478692"
+    }
+  }
+}

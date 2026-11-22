@@ -1,0 +1,72 @@
+{
+  "schemaVersion": 1,
+  "pageVersion": "sha256:4040f4fc6c3c401894ce818b79ac2ad247f0b33cdfc2fcb64e6ab344b4b12bbc",
+  "claims": [
+    {
+      "id": "claim_cf44af30173c40738fc16140ebc18c6e",
+      "statement": "The repository's primary workflow turns an idea into an approved spec, turns that spec into a reviewed and approved plan, and builds the plan in parallel worktrees through wave merges and gates, ending at a local integration branch for the user to review and merge.",
+      "evidence": [
+        {
+          "resource": "repo://README.md#L1-L10",
+          "version": "repo-lines-v1:sha256:25eef95058619ad09594fcef7378920c1f295f798c06f87dfc9caa5688a02dbb:eyJzZWxlY3RlZExpbmVDb3VudCI6MTAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjBlOWFlMjY5NjFjZjFlNmQ2NTdkNTMzYmQ2Yjc2MzA5MDgxMDQyNDNiZmQ2YzQ4MDBjZDgzY2RmMzlkN2ViOWEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQ3YzA2YzU2MWQ1YzMyNzM0MzY4NTI2OGE0NmIzMzkxZjM5OThlZWU4OTBkMmJlNTFmMGQyMWNjNGE1M2FlNmQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjowLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjhiMGUzYmQ0Y2IzNjliZDg5YzAyMDdhYTJiMmUxYzA0ZWQzMzVkMjk2YTk0ZjgxNjYwOTljYWNhYTFhMjdjNjEifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_5ec284f7bfa04ac796208e62c042839b",
+      "statement": "The Claude Code skills guide the workflow stages, while deterministic review-tracker server and runner code owns routing, lifecycle decisions, checks, merges, and gates; contributors should test lifecycle rule changes in code rather than relying on skill prose alone.",
+      "evidence": [
+        {
+          "resource": "repo://docs/development.md#L1-L38",
+          "version": "repo-lines-v1:sha256:841b23ae369d5e16da9e3e8446d4635642ea5cac5c29c3165e1f1812a3bcde2f:eyJzZWxlY3RlZExpbmVDb3VudCI6MzgsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImU3MGM1MDIyODU2OWI5MTg2YWFjNGI1MmE0MDJkY2E1OTUzN2M2NzdkZjQ0MGVlMWRhNGIwMTI0MDI0MzY1Y2MiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjlmNWVmNzg2ZGU4ZGI0OGU0ZjBlYWExMmQxM2FlNmIwZGQ3MGUzNzU0ZThhZDRiMmYzOWRmY2IwMmViYzAxYzkiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjowLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjY3YmIwN2QxNDVmOGM3NzJkMzMwMjg2MjhjZDU4ZDk3MjMxY2IzZTE2NTg3NGY4Yjc1MDhhNmVjMjVkMGFiNTkifQ"
+        },
+        {
+          "resource": "repo://docs/development.md#L70-L88",
+          "version": "repo-lines-v1:sha256:b10403fe8669cd1130e394f7989d2681303ea3438925512715b25663dba2bbf7:eyJzZWxlY3RlZExpbmVDb3VudCI6MTksImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjM2YTE5MDU3ZTZkZmIxNmE5ZGNkMTdhNmU2MGQ1YzVlZTViNDQ4OTQ0YjgzZmZmMTg5YTE2MDM2NmU0NzA1YTYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjI1M2IzMGNkNTc5MzAxYzg5YWFkYTgzM2UyMjc5OTQ4NmQ2MmRiOWJlMDBmZjJmOThiNWQxMmFiMzJlZDk3MmEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImFiNTk5MDg3Y2YxYTAxYjc5MmVjYTNkOTc5NGYzMmE0ZDY1NjdiNmM1NDIxYmIzNzhhOGM2NDBkYzFkZDViM2MifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_37cb0614b5b54a68949605520511bc86",
+      "statement": "The supported full contract-test entrypoint is `zsh plugins/spec-workflow/review-tracker/test/run-all.sh`; it runs suites in parallel shards, and the suites make no paid model calls.",
+      "evidence": [
+        {
+          "resource": "repo://docs/development.md#L38-L67",
+          "version": "repo-lines-v1:sha256:0b5d070602ff3a925303fbbb0c6982ca7cb131f963be47e63b65d7d84e5c5a7b:eyJzZWxlY3RlZExpbmVDb3VudCI6MzAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjlmNWVmNzg2ZGU4ZGI0OGU0ZjBlYWExMmQxM2FlNmIwZGQ3MGUzNzU0ZThhZDRiMmYzOWRmY2IwMmViYzAxYzkiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImNmYTcyMzFmMDhiYzg1Yzg3ZmUzODVjYzdkYzNmNmQ3Yjc4OTM4M2VjY2NiYTQwNTUxMmZmYjVkNzkxYzhkNGMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImQwZGEzNjNhNWM4N2MyNDA1ZGFhMWQ1NzY5NmUxZWQxYWVlYjYxZTU0N2NlZDhkYTRhMzEwYmNhYzk2ZjlhMmYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjVjZGRiNjA1YjI2MjNmMWQ0ODY3ZDU2OTM5N2I1NmJiMTk4NjUxZWQ1YWVkMGQ4YWQ1MzYwOTcwOGU3MGRjOTEifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_b91940a4f676402a9bd981d0816a1dd4",
+      "statement": "The test suites target macOS; Linux may have path/platform-related failures, which should be compared against `main` before being treated as regressions.",
+      "evidence": [
+        {
+          "resource": "repo://docs/development.md#L68-L75",
+          "version": "repo-lines-v1:sha256:2ec91287c4b858a40284b6b4b575ce918a35414401c032f13827811d7f72353d:eyJzZWxlY3RlZExpbmVDb3VudCI6OCwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiMmQ3YjFkMDVkNmRkN2QyZGNlMTAzMzc3ZGQ1YzA2OGYxYjdjZjZjZjY4NjE1NWM4YmY2MTE3NzAyYzM5OWMyNiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiZjE4ODYzYWMzNmI0YjliNzUxNTNhMTBmMTkwZWNlNzNhOWYzMThmOTk5NDVhYzQ4MjdkZjY3MjFjNThmMGM3MyIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiZmE5NzA3MzhlN2MzZDc1NTQ2MWIxMjg0MmE2NTRhYzAxYmU4MDY5ODllZjc2NWRlMmFjYjE1Y2YxYzlmZDhjMiIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiMDMxMTBlNmFjNGIzNDhmYjk0ZDc4OTJiZmU0NmMxMTkwMjNhMmZlMDkyNTMxNDI2MTAyOWE3ZDJiN2VmNGYyNCJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_127b7437b8d24383b85bb98341c0dd05",
+      "statement": "The repository's principal evidence sources for contributors include the root README, getting-started and development documentation, plugin skills, tracker server and runner code, and tracker contract suites.",
+      "evidence": [
+        {
+          "resource": "repo://README.md#L1-L9",
+          "version": "repo-lines-v1:sha256:e5fddc78e23a181a1c23035dddaa6fbbc5a41112acddbd7a105b326040c4ca7f:eyJzZWxlY3RlZExpbmVDb3VudCI6OSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiMGU5YWUyNjk2MWNmMWU2ZDY1N2Q1MzNiZDZiNzYzMDkwODEwNDI0M2JmZDZjNDgwMGNkODNjZGYzOWQ3ZWI5YSIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiYWE0ZDQxZWNhZTdhNjdhYTRhNDdmNTlhMDUyYzhhODgyYzU1ZmY5NzE0ZmIwYjI1ODRiOTc4N2VkZDA3MzNmZCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjAsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiZTNiMGM0NDI5OGZjMWMxNDlhZmJmNGM4OTk2ZmI5MjQyN2FlNDFlNDY0OWI5MzRjYTQ5NTk5MWI3ODUyYjg1NSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiNDYwMWIyMTFjZGEzNDhhZGMwOTg0MzZkYTkzMDg4NTA4ODQyZjk2MmQyZWI1MWRlNzczYTk3ZDlhYTQ3MDZjMiJ9"
+        },
+        {
+          "resource": "repo://docs/development.md#L1-L37",
+          "version": "repo-lines-v1:sha256:2d9c028ca8ed988e469adeb5fb1ddec829c84236c698c5a3ef9d8c1197b57c92:eyJzZWxlY3RlZExpbmVDb3VudCI6MzcsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImU3MGM1MDIyODU2OWI5MTg2YWFjNGI1MmE0MDJkY2E1OTUzN2M2NzdkZjQ0MGVlMWRhNGIwMTI0MDI0MzY1Y2MiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjgzOTY2OTRmMDQzNjM4ZGZiOGNlODFlODMyYmJmMGVhOGZhY2FmZTVhODk3ZDc2MjE1ZDEyZmQ3Y2Y5M2Y3NjYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjowLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6Ijk0MGI3ZmVhMGE5NzE1ODM5YWI4ZmIwNWJmNGJkMzk0YTkyYTZlOWQ5MGI1Mjc2YTI3NGJhMTJjNzZmZmFmOTgifQ"
+        },
+        {
+          "resource": "repo://docs/getting-started.md#L1-L13",
+          "version": "repo-lines-v1:sha256:18c56b05ebd24338674328527a62fef5dcb4f384428c3c2b49c7662309cf30ce:eyJzZWxlY3RlZExpbmVDb3VudCI6MTMsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImIxNDY2ZDE4MTQzOGVlYTY5YjQ4OWNkNmY0OGIwY2M0OTRkNjE1ZTkxOWYwZDlkZWVhNGIwZTU4OGZmZDYxYjYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjowLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjQ3YWQyNzZiZTU3YzNmNzJmOGZkMDYyNTk0MTAxNzNlNGVhNmQ2ZGM5ZjAwNzhkYjVhNDBmOWZkNjIyMDc3NDIifQ"
+        }
+      ]
+    }
+  ],
+  "verification": {
+    "by": "openwiki/0.9.0",
+    "at": "2026-11-22T19:59:27.810Z"
+  }
+}

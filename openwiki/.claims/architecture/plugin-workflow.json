@@ -1,0 +1,166 @@
+{
+  "schemaVersion": 1,
+  "pageVersion": "sha256:4f04a32072dd6d6a5c4abc3b00461e60794e07c90d4a9e88d6fdbf9e988f3c74",
+  "claims": [
+    {
+      "id": "claim_313b14585e6d44ccbafe47f57211dc1f",
+      "statement": "The spec-workflow plugin composes five Claude Code skills—spec-deep-dive, spec-interview, spec-ralplan, spec-ralph, and spec-flow—with the first four owning stage work and spec-flow coordinating artifact-driven lifecycle progression and operator checkpoints.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/README.md#L1-L18",
+          "version": "repo-lines-v1:sha256:209a19b9043ef8892b999b589a8ddf61279220d821872415fd7eefa4180f92b9:eyJzZWxlY3RlZExpbmVDb3VudCI6MTgsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjBlOWFlMjY5NjFjZjFlNmQ2NTdkNTMzYmQ2Yjc2MzA5MDgxMDQyNDNiZmQ2YzQ4MDBjZDgzY2RmMzlkN2ViOWEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjY3Yzk1MTYyZmQyYThiNTUxNzEyOTkyNzVlNjEwNjI5NzAxZjQ4MDk4YzI2NGM3MmVhNmRmZjI1MTBkYzU4NTciLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjowLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImU1Yzc3Mjc0NjNlNmNhZjNiNjBjY2U4ZWI0N2Q2NzE2YmJjOTFjYjJhZDI5NzBlYjQ1MTFjNjE5N2Q4OWFjNTYifQ"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/skills/spec-flow/SKILL.md#L1-L40",
+          "version": "repo-lines-v1:sha256:07f5b4d3435583cfe6d8446402560df70367d1873bb127109497090f526a436e:eyJzZWxlY3RlZExpbmVDb3VudCI6NDAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImY1MmQ3MTExMDNkNTBhNDM3ODMwYzZmYmNkMDRmYjRiYWI0OWEwZjgyZjZkMjZkMWM3OTFjNmU4NDg4ZGQwOTAiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjdmNTkxM2M4YTZjYjcxMmMzYjIwZDZjNGE2ZmEwYzkzYWYyMDYxNjVmZGE0YjY5MWY2OTE5OGE2OTRiMjNmZDQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjowLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjQyOTA1Y2UzZmI2ZjBlZjQxMWFiYjMyZjU0ZjFmNDVlNzVmNzc4MzM5ZWU1OTg3NjEwODAzMzc1ODdkOTA0OGEifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_c16964144add464b9bd216a79ab8fdeb",
+      "statement": "The bundled Claude Code MCP configuration launches review-tracker and orbstack through the same review-tracker launcher, with the --orbstack flag selecting the latter service.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/.mcp.json#L1-L12",
+          "version": "repo-lines-v1:sha256:f31f0ab76a61a37d933d1f105a2695dce46c80b254f646e7e49e376a06f5710d:eyJzZWxlY3RlZExpbmVDb3VudCI6MTIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImE2ZmIwOGZkYTFhY2I5NTdiNjExNmJkMzc4MTFhMWZlNDFhMDE2MTFjMDYzMWVkYmY3ODZkNjg4OWEyN2E1NWMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQxMmNhMzQ1Y2NmNzViZjljMDgwNmJjZTY5NWJlOGRlODA4Yjc5OTg0MjUxYTdhNTRkMjAyY2Y2MTAxZGQ0NTEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjowLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjowLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_c6b06b0d070f46e1afbd232fccc29255",
+      "statement": "Stage handoffs use persistent artifacts: investigation writes a trace consumed by interview; interview writes an approved spec; plan review produces an approved plan and review residue; implementation produces a local integration branch and report, with no automatic push or pull request.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/skills/spec-deep-dive/SKILL.md#L1-L14",
+          "version": "repo-lines-v1:sha256:d13ff79263984d9b84c301bc968d950a30a9792ac9ec9c9d885f80ad46fbb208:eyJzZWxlY3RlZExpbmVDb3VudCI6MTQsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImY1MmQ3MTExMDNkNTBhNDM3ODMwYzZmYmNkMDRmYjRiYWI0OWEwZjgyZjZkMjZkMWM3OTFjNmU4NDg4ZGQwOTAiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjowLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImU1MTE4MDQwZjBjZWNmZDAzNWU2NGRkNzU2YTJhYjhhNTcyODRlNDQ3ODY4NjM5Y2FkOGI0ZGJhNjQ1M2FjOTEifQ"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/skills/spec-flow/SKILL.md#L18-L36",
+          "version": "repo-lines-v1:sha256:7a72e891876acb415c142f9f35325dbd38129a6145a85475356d54a669d8074e:eyJzZWxlY3RlZExpbmVDb3VudCI6MTksImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjRmNmNlNDAzNDQ3MzQ3ZjFjYzZkMzY4ODZlMDM3ODVkMmE4N2RjMzY4NmU4MjExMDlkYjRiZThjNTFmMzM4ZGYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjU2MjFiNDg3OWU3ZTZkZWE0ZjU0YjhlNDM2YmQxMTEwYzFmMjkzMjU3ZjMxMTRkNDFiZTE0MzVlMTA3MDUyODMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6Ijg4MzdlYmY5NGRjYjFjZDBhZjMwOWVlZDEyMTFiN2YwZDFiMzRiOGE5NjgyZDFiZmVmNmY1MDNkYjllNjAxOGQifQ"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/skills/spec-interview/SKILL.md#L1-L8",
+          "version": "repo-lines-v1:sha256:976861dccd5a3e09556b9291235d4e4cadee52c0b5b5ddd3dcf603bfe54e37e3:eyJzZWxlY3RlZExpbmVDb3VudCI6OCwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiZjUyZDcxMTEwM2Q1MGE0Mzc4MzBjNmZiY2QwNGZiNGJhYjQ5YTBmODJmNmQyNmQxYzc5MWM2ZTg0ODhkZDA5MCIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMDFiYTQ3MTljODBiNmZlOTExYjA5MWE3YzA1MTI0YjY0ZWVlY2U5NjRlMDljMDU4ZWY4Zjk4MDVkYWNhNTQ2YiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjAsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiZTNiMGM0NDI5OGZjMWMxNDlhZmJmNGM4OTk2ZmI5MjQyN2FlNDFlNDY0OWI5MzRjYTQ5NTk5MWI3ODUyYjg1NSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiNDIyZGEzNTRlMTBhNTNmOGU3NzExN2U3NWI4OGQ3YjVjNmUwOTRjNTRiNTI5NDkyNmJlM2MyOTBhZWIxMDczZiJ9"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md#L1-L14",
+          "version": "repo-lines-v1:sha256:77764262247c194f932d65cc4449b55a28ae85ca3d58d589e96c071d006ef923:eyJzZWxlY3RlZExpbmVDb3VudCI6MTQsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImY1MmQ3MTExMDNkNTBhNDM3ODMwYzZmYmNkMDRmYjRiYWI0OWEwZjgyZjZkMjZkMWM3OTFjNmU4NDg4ZGQwOTAiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6Ijc1N2Y0ZjhmNDIxM2RiYTI2NDlmYzFiOGYzODMzODg3Yzc4YTk4NWMyZDM4MjMwOTc2MTEwNDM4YzU2ZDI4YWEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjowLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjZhM2NmNTE5MjM1NGY3MTYxNWFjNTEwMzRiM2U5N2MyMGVkYTk5NjQzZmNhZjViYmU2ZDQxYWQ1OWJkMTIxNjcifQ"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md#L1-L10",
+          "version": "repo-lines-v1:sha256:9ece94d5eb9eaa3329d0d8673aed31b41991067eb6563c937a60530381287fb0:eyJzZWxlY3RlZExpbmVDb3VudCI6MTAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImY1MmQ3MTExMDNkNTBhNDM3ODMwYzZmYmNkMDRmYjRiYWI0OWEwZjgyZjZkMjZkMWM3OTFjNmU4NDg4ZGQwOTAiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImFkZWFhYzY1ODQzNzZkNDcyMzNjMTM0Y2U1Yjk0ZmFiY2RiNjg0NmJjNTk4OTRjNGVjMDBiYzBmZmJhZTQ1NGUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjowLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjBmMDMzODgwNGIzZmNkNjhkMmU3MjY2NzVkMWEzMDJhYmE0MDZmYzFkZDEyYmYzM2QwYmExOGUwMDIxMmQzMmIifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_8745745ef19549fd92211d3382f611eb",
+      "statement": "Spec-flow derives lifecycle state from artifacts and tracker state, briefs the operator at stage boundaries, and only invokes the next stage after explicit authorization; each stage also retains its own artifact approval gate where applicable.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/skills/spec-flow/SKILL.md#L1-L12",
+          "version": "repo-lines-v1:sha256:08703bc53f0a04cf9ca157904f055097a0da42ea3c894b0b8ff37a238fdb8931:eyJzZWxlY3RlZExpbmVDb3VudCI6MTIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImY1MmQ3MTExMDNkNTBhNDM3ODMwYzZmYmNkMDRmYjRiYWI0OWEwZjgyZjZkMjZkMWM3OTFjNmU4NDg4ZGQwOTAiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjgzMWZlM2MwNGRmN2E5NjM2NzA0ODk3YWI4YTc2Y2M1OWY3NzNjMzRiZmE2ODYwZjJhMmMwMmU2MGEwMzM4MzIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjowLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjdjMmM2ODExM2ZkOWIzZjEzNDliODQxNDViZWJmNGZmMzhiMmYzZTMyOWVlMjViNTNhY2Q4ODFmMzI3Y2U0NTgifQ"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/skills/spec-flow/SKILL.md#L45-L54",
+          "version": "repo-lines-v1:sha256:4167ddb4a0dbd566164d187c6c7c415b5cdba934b07664f25081d67ac9720bdd:eyJzZWxlY3RlZExpbmVDb3VudCI6MTAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImUwMjRiZDQyZWFiNjU3YmU0NjcxNWYyNjg0NWY2NTUyNTBkNWI5ODRiYTNhOGI0MTE3YmNmM2E0ZDE1YTg3YTEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImRmZTUyNjg5YmZiN2VkN2Y0YWMxZjkyMGQ0ZTg0NGE0ZjFiMmM1NmZhOWE1ODMyYjRiOWExYTg0ODg2ZjQ2NDYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImYyYTg1M2ViN2FjZjUzMzM5ZTU4YzcwMjMzMjRmZjFmZWZmMjdhZDMyNDM5ZWIzMzcyZTcwMjc4NTQyZmFiMzEifQ"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/skills/spec-interview/SKILL.md#L81-L96",
+          "version": "repo-lines-v1:sha256:fac56dc447306bca89489517e1f2f09a9a6e6b8b85bd21f94649205c7656cde4:eyJzZWxlY3RlZExpbmVDb3VudCI6MTYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImRmMjk1MTFiMTQwMjAxY2VlMjA2YzliYTQ2YTEzMTg4NzhiYTRiOWNhZTFkYzM0ZGFjNzczYzMwYzMxOGM4YWQiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQ5YTRlYTg0MmRiZTJiMzg1NTFhNjFkYzkxNjg3MGVmZTRkMzI4YWEwY2MyNDlkOTExOTU1YTYwMzJlMWY4N2UiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImFmOWYyMWI2YzE0ZmY0NDg1YjJiNWRjY2ZiNzlhNzM1Zjk4MzMxMWM3YzE1YjUxZGQzNjczYmIzNTU2OTg5YTYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImI5YjE4ZmZmNDk5MTc5OTU0ZTNjNjNhZTAwOTBlODVkOGYyNDlkMmJjZDMwYjY1NDVkYjM3ZmI5YjE3MmZiZTIifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_53df21a828ce4424a363d36334d51fc0",
+      "statement": "The review-tracker owns persistent review and implementation run state and controls legal progression, while skills draft artifacts, launch lane processes, interpret judgments, and follow tracker-returned next actions when resuming or advancing work.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/skills/spec-flow/SKILL.md#L76-L89",
+          "version": "repo-lines-v1:sha256:20005485c542cb60ae7a52e5c996dc92e35d0165692b224276b0feb9bba881d5:eyJzZWxlY3RlZExpbmVDb3VudCI6MTQsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjM0NDA4MjAyZGFiZWFlYWY2NGM2OGFkY2ViNTM4YTUyNGVhZDRiZWZmMmIyOGUyM2NjOWY2MTMyMWUxMmEwNzkiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjEzNTJkNzNiMmEyYTBhYmI5N2Y3NWVlYWVjMjYzZDg0YjllYmI5MDNlYWIzZWU0OWRlMjgzM2NhOTc2ZDg3MzciLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6Ijc5YjQ0ZDA2ZjA2ZWEwYzk1NTNlOTI1MDA2MTNlMThjNjJiNmQ4ZTEyN2QwMDk4YTNkMmU0N2QwYTA0MTliNjAiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImFiY2RjOTVhMzk0YWY2NTI3MjEwNDk1MGM3NTcwYTQyZjFmNmMyMWI2ZjFlNTFiNjVhYWFmMTJlYTdjZDA4N2EifQ"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md#L110-L125",
+          "version": "repo-lines-v1:sha256:752a1423474f72bcbb08602a1911e86bc807ac5cf1b9aca3b025e26b9cc49be6:eyJzZWxlY3RlZExpbmVDb3VudCI6MTYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjYyZDgwNTQ2ZGQ4OTEyZGQyMGY3MzQ4ZTlmYjcwOWVjMTU3OGVlMmIxMzIyYzc1ZWM4OTkzOTUyMWIyN2RkN2EiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImY3NzJkYzhiODlhYWIyMTY1NWZjZWQyNTNhM2Y2OGEzNGY5NmM3ZDFiZjlhNGViMzUwMWRhMGIxYTY0ZTEzNTgiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjFmMWM4YjA3YThhYmUzZjBiMzI0Y2IyMzZmOWEyMDRjNTMwOTcyZDE3NzczYmI1ZWU3OWM3Zjg4YWZhMDljNjQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImRlMTM5YjFiZjNhYzNiZjFkZTZjYmNhOWRmMGIyZTIwYThmMzU5NGZjNTQyMWNmNTk1MGRjMmY0MzY5N2RmNTQifQ"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md#L8-L12",
+          "version": "repo-lines-v1:sha256:90e4b0d872c98a8f4c592f84bf298eba2f96a7e7104bf4cb45a39814bd8e4056:eyJzZWxlY3RlZExpbmVDb3VudCI6NSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiNWFhNTMyYTAxNjg4YWUxOWVkYzcwYTJiZGNjMTkxYWQ4YmMzMTcwZjk5MmYzZjhmMzkzMDg1YjE5MGZmOTQ4NiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMDcwOTkwNzgyYjE1MTY4Mjg5ZWU4YTNhZDRjM2UyMGU0M2E1NmY2Yjk1MTFhNzhiNWJhYTBmNDk4ZDhkZTRmYSIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiMDJhMDEwOGU3ZjBmYzYwODc3MzJmODU5ZDQ3Mjg3NWJkMTI0Y2ZlOWI3OTY2NGI2ZWZiMGJmNGRmOGU5OGQyMyIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiZjJmYjM3ZTY5OTA5ZGQ0MjE5MmUyZDE2ZTkzMTAwYTQ3NGU0Zjk4NDIwZmJlODc0MjdlMTIzYzRlOWUxMjQzZCJ9"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md#L65-L82",
+          "version": "repo-lines-v1:sha256:5ec3475c368e439290c5adc442b7e5dd00144db0731697fc4c54ed803047fa6f:eyJzZWxlY3RlZExpbmVDb3VudCI6MTgsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImFlMWE3Mjk4NDY1ZTk3ZTE0Y2U3OTc4M2M5MGNiN2E5YmY0NTY3ZTY1ZGY0YWU0MDJhNDljNGZhNGM5NjBmN2MiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjE1M2U4OTQwNmI5MGE5MGM2Mjg3MmQxZjIxYzQ0N2Q2ZjkyNWY3YTM5YjgzZDM2NzZjNDk4Y2JmNjcyMDViMjUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6Ijc0NzcyMzhhMjc4MDBkNjM4YjM1MTMzODYzN2ZmZmY5MWNmY2E0YjVhMGRkNjdiNWI0NTg5NjRkNjNmMmMxMzUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImRhZTI2ZmVkNzA3ZWNhN2U5MjM0NzIxZGY4NTgyYmQyOThiNGVjNGVkZjUzYTBlNGU0MGFkZjBmYzU1NTkyYzgifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_f3b3997063554093831c6479a8e1757c",
+      "statement": "Implementation scheduling is deterministic: route_wave selects work by plan order, dependencies, shared files, and lane caps without a model routing call, while the tracker/harness measures checks, deltas, protected/check-script edits, vacuous tests, and verified reproduction handoffs.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/README.md#L1-L18",
+          "version": "repo-lines-v1:sha256:209a19b9043ef8892b999b589a8ddf61279220d821872415fd7eefa4180f92b9:eyJzZWxlY3RlZExpbmVDb3VudCI6MTgsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjBlOWFlMjY5NjFjZjFlNmQ2NTdkNTMzYmQ2Yjc2MzA5MDgxMDQyNDNiZmQ2YzQ4MDBjZDgzY2RmMzlkN2ViOWEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjY3Yzk1MTYyZmQyYThiNTUxNzEyOTkyNzVlNjEwNjI5NzAxZjQ4MDk4YzI2NGM3MmVhNmRmZjI1MTBkYzU4NTciLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjowLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImU1Yzc3Mjc0NjNlNmNhZjNiNjBjY2U4ZWI0N2Q2NzE2YmJjOTFjYjJhZDI5NzBlYjQ1MTFjNjE5N2Q4OWFjNTYifQ"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md#L111-L116",
+          "version": "repo-lines-v1:sha256:756d61d74b3f76598ac9ef76a944ce319cea868f2b0b3847d1d93af66c2406e9:eyJzZWxlY3RlZExpbmVDb3VudCI6NiwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiY2Q0MDg5YTE3YjIyZDc0ZjM1ZTI1NDZmYTk5M2Q3MzBjOTg3MjUyYzUyYTc5MGNmMTM3ZDEyYWQ4NTZkODVmYyIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiNjZmN2U3ZjZjNzJiZWFjZDA5YjU2MDU0YzFmMjIxNzE4ZDVjYTk2NjQ0ZGExNjhhNGQ5ZTE1ZDg5MjM0YTMyYSIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiYjQ5ZTZhMzc0NzY1ZGQwZTEzMGUyMjBhYzEzYWM0NDZiMTMyMTFjMjUwNTYxOTM4OTU2ZjU1NmYxYTU0NGQwNSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiOTI2YmVjMzc4ODhkNjdmMmI1ZDE5NmE3ZjVlNTI3ZjUyODgzYzQzMWVkZTg1YTI0MWY3NmUyY2Y2YjZhMGJiZiJ9"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md#L96-L100",
+          "version": "repo-lines-v1:sha256:32765f15134f5fce8503aba3205ab875a8d1a75bf0bbaa85e96d4d024d466402:eyJzZWxlY3RlZExpbmVDb3VudCI6NSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiNTQ4MDE5OTNjMDNkYzFlMjljYTc0ZjBkN2E1YTA3NjlkZjQwNjUzZmY4ZjMzMmNmZTY4NzJhZjczYmZhOGFiNCIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiZDU0YTlkMjJlNDdiNjQ1Y2Q5MTYxYTQwMWIwNWNmZDA1MDM3ZmY2MDhhZDY1ZDgxMjdhOGJhMzY5OTI5ZWQ5MiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiNDViZTkzYjRkMTBhYzU0ZTc2M2FjNzJkOWEzZDc5NjcxY2E5ZWZhNTM4Njg3OGE0NDQ1MWI2ZGFlMTU2Yjc3MCIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiMjRkOTM0ZTNiNThmMjIzNWJjODFhOTQ5NTE1MTE0ODUwOTY0MGFmYjBjNWMzNDBiOTA4MDk4Njg1MTAwZjA1YiJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_b80b487cf9984f359498240c386dacbf",
+      "statement": "Model-based analysis and review remain complementary to deterministic enforcement: test-integrity flags are annotations for an attester, and automated checks prove only the behaviors they actually exercise.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/README.md#L1-L18",
+          "version": "repo-lines-v1:sha256:209a19b9043ef8892b999b589a8ddf61279220d821872415fd7eefa4180f92b9:eyJzZWxlY3RlZExpbmVDb3VudCI6MTgsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjBlOWFlMjY5NjFjZjFlNmQ2NTdkNTMzYmQ2Yjc2MzA5MDgxMDQyNDNiZmQ2YzQ4MDBjZDgzY2RmMzlkN2ViOWEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjY3Yzk1MTYyZmQyYThiNTUxNzEyOTkyNzVlNjEwNjI5NzAxZjQ4MDk4YzI2NGM3MmVhNmRmZjI1MTBkYzU4NTciLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjowLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImU1Yzc3Mjc0NjNlNmNhZjNiNjBjY2U4ZWI0N2Q2NzE2YmJjOTFjYjJhZDI5NzBlYjQ1MTFjNjE5N2Q4OWFjNTYifQ"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md#L96-L99",
+          "version": "repo-lines-v1:sha256:87d3247199ec8dbb523d12b18af027fefbf1905b437f10e587f7879767482bbe:eyJzZWxlY3RlZExpbmVDb3VudCI6NCwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiNTQ4MDE5OTNjMDNkYzFlMjljYTc0ZjBkN2E1YTA3NjlkZjQwNjUzZmY4ZjMzMmNmZTY4NzJhZjczYmZhOGFiNCIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiY2ViZWNjMTM0NmNiODNkYjVjMzczMTM0NzdmMDJmOTRmNWE1Zjg0ZmMxMWEzMmQwOWU5NjUwYTVmYTdiY2I0ZSIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiNDViZTkzYjRkMTBhYzU0ZTc2M2FjNzJkOWEzZDc5NjcxY2E5ZWZhNTM4Njg3OGE0NDQ1MWI2ZGFlMTU2Yjc3MCIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiOGVjMjdkNmNkOWU2Zjk4NGMxNTVlMmIyZjcxMmQ5YmFkZmI4MWJlOWRiNDEyNTY2MGNiYjgyMDAzMzMzNmQwMyJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_af204b74f5f740639e1cb25afce278b6",
+      "statement": "The plugin has focused offline tests for implementation state sequences, plan-review gates, multi-repo builds, reproduction handoff, test-edit fallback, and dispatch orchestration; offline test coverage does not establish that all paid provider workflows ran live.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/README.md#L160-L180",
+          "version": "repo-lines-v1:sha256:f3045bbf69e8593d2ca0dddcdec7b610cca85ff9e45b5d881aa344431fdc5603:eyJzZWxlY3RlZExpbmVDb3VudCI6MjEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImZhMzg2NGY4ODRhZGU4N2Y3ZWZjZmNhNDRkN2RiNjUxOTQ1YzNlMjlmNjhmNGZhNDMxYzg2YTY4ZmE1MGZkZDciLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImMyNTJmYzIyZWMxMTlhYzVmNzQ3NmJkOWNhYTMxNTkyYjAyNDQ3NDNmZjhlMjY1OTc4Y2I1N2RlNmJkZjc1OTEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImE1MWRkY2U1N2JjNGQyMTI2N2UyYTIxZDBhYWM3NzM1Njg2OWNhMjYwMjkxZWEwN2QzNTNmN2JhMmRmNmM5OTkiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6Ijk3NDAxMDY2OGZlNTE3NWE5OGJhYzJhOWNmOWRjYTAzNDdmNTcyMTkyNmU0MWViYTU0Yzg1N2RiNDk3MjQ5ZjYifQ"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/test-dispatch.sh",
+          "version": "repo-file-v1:sha256:5f0ce0969a5c152d5d71505e5a4c15f09f995e6ab7590096107d2fd1ce3946ac"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/test-gate-model.sh",
+          "version": "repo-file-v1:sha256:3da47f2677da5833bd2c3b044b0b5bdcc74070528ad4ea04d0299e58abda4f54"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/test-impl-seq.sh",
+          "version": "repo-file-v1:sha256:4a7baaa3a3756737f4997a299e934d521c3e1ebe9c1e233d047ff4ef903fef88"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/test-repro-handoff.sh",
+          "version": "repo-file-v1:sha256:910937e9aebf2c56af1c1bcccb4f1327b8dc03fc4720e2b4d078fb3e6dc77310"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/test-test-edit-fallback.sh",
+          "version": "repo-file-v1:sha256:085369e2be20b6097ef484508bacef7057b5ca6772d8c891864b560a9ade5493"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/test-workspace.sh",
+          "version": "repo-file-v1:sha256:94ab88f05b561b307c208c944170bd600253d91e5bf17e361136913c00584de7"
+        }
+      ]
+    }
+  ],
+  "verification": {
+    "by": "openwiki/0.9.0",
+    "at": "2026-11-22T19:59:27.810Z"
+  }
+}

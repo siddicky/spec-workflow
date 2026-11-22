@@ -1,0 +1,98 @@
+{
+  "schemaVersion": 1,
+  "pageVersion": "sha256:e06b2b6b8cfb850f75d06eb351fa6a39cb9437e4fcaa717087f255220c19909a",
+  "claims": [
+    {
+      "id": "claim_7901ed688d614bdc82bdf487bf7ca273",
+      "statement": "The review-tracker contract runner dispatches named test shards concurrently in isolated temporary roots and accepts a shard only when it produced a current-invocation result, exited successfully, and emitted a nonempty passing summary.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/rt-shard.zsh",
+          "version": "repo-file-v1:sha256:e0aa72a670819607bf4f095cdaedd1f43ae7fa6be3d38887b6932938397e3f07"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/run-all.sh",
+          "version": "repo-file-v1:sha256:496fbd4e5603b2f36455c506b4f72c3ac8fa26390e6ae98027c3f3d55c500005"
+        }
+      ]
+    },
+    {
+      "id": "claim_800a879683574cc1a9c02367be86cdea",
+      "statement": "The review-tracker test suites exercise lifecycle contracts at server, runner, state-recovery, orchestration, integrity, and generated-sequence boundaries; generated implementation sequence tests enforce that impl_status.next always names a server-accepted call.",
+      "evidence": [
+        {
+          "resource": "repo://docs/development.md",
+          "version": "repo-file-v1:sha256:9fa27b274f4cceed320344a3230c479821b05eeb949045cce194188db87e5245"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/impl-seq.mjs",
+          "version": "repo-file-v1:sha256:664f0c08a415812e648702958f3056993d503a54345eba8ba4b372ba05933ec5"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/test-gate-model.sh",
+          "version": "repo-file-v1:sha256:3da47f2677da5833bd2c3b044b0b5bdcc74070528ad4ea04d0299e58abda4f54"
+        }
+      ]
+    },
+    {
+      "id": "claim_a9c77f4574034f75abc59932906116f4",
+      "statement": "Review-tracker tests are designed to avoid paid model calls, while live test-integrity calibration is a separate TypeSafe operation requiring credentials; integrity judgments annotate attestation rather than failing an iteration.",
+      "evidence": [
+        {
+          "resource": "repo://docs/development.md",
+          "version": "repo-file-v1:sha256:9fa27b274f4cceed320344a3230c479821b05eeb949045cce194188db87e5245"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/jev-integrity.mjs",
+          "version": "repo-file-v1:sha256:60533e0179e5e3ce55063fffccedc2425934d32acf89df3ee9e44ec17a8fc9bf"
+        }
+      ]
+    },
+    {
+      "id": "claim_a09db7a7b425426ca0054badb85d613a",
+      "statement": "CI runs the review-tracker contract runner on macos-15 with Node 22 and uv; platform assumptions include /private/tmp, BSD tools, sandbox-exec for companion tests, and uv on login PATH for selected acceptance checks.",
+      "evidence": [
+        {
+          "resource": "repo://.github/workflows/test.yml",
+          "version": "repo-file-v1:sha256:33fc00ad4feb2f986dff1d562b939152a9a9b9606a0f9d66dd58203ae73a23ae"
+        },
+        {
+          "resource": "repo://docs/development.md",
+          "version": "repo-file-v1:sha256:9fa27b274f4cceed320344a3230c479821b05eeb949045cce194188db87e5245"
+        }
+      ]
+    },
+    {
+      "id": "claim_683a59d1c5c247809691b2f02eac4851",
+      "statement": "The Orca worker reads tracker files without calling the MCP server or writing state, and its tests cover fixture-based state derivation and mocked host interactions.",
+      "evidence": [
+        {
+          "resource": "repo://orca-plugin/README.md",
+          "version": "repo-file-v1:sha256:db7e1131cfe16803c2a761291b4c0997f861d50b09d376011b228eee509d3217"
+        },
+        {
+          "resource": "repo://orca-plugin/test/read-state.test.mjs",
+          "version": "repo-file-v1:sha256:42d44068259ff163b649da3d4d7d1bbda725a8143d315daa17c3d9428144b1e4"
+        },
+        {
+          "resource": "repo://orca-plugin/test/worker.test.mjs",
+          "version": "repo-file-v1:sha256:072db0215aff9bcb25d880ccd6fa4dfb017675c182ce9b244f2ea8764815d53b"
+        }
+      ]
+    },
+    {
+      "id": "claim_06ab01019f664a3e8e1d99d7d1a4b74e",
+      "statement": "Safe server and skill changes require contract coverage for deterministic behavior, coordinating skill min_server_version with SERVER_VERSION, and adding new server modules to temporary-server copy setup in relevant suites.",
+      "evidence": [
+        {
+          "resource": "repo://docs/development.md",
+          "version": "repo-file-v1:sha256:9fa27b274f4cceed320344a3230c479821b05eeb949045cce194188db87e5245"
+        }
+      ]
+    }
+  ],
+  "verification": {
+    "by": "openwiki/0.9.0",
+    "at": "2026-11-22T19:59:27.810Z"
+  }
+}

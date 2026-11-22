@@ -1,0 +1,134 @@
+{
+  "schemaVersion": 1,
+  "pageVersion": "sha256:53140affe06779e14ff9396e7b29c0c8017c3e622f31d09e17d5c0310c0a3a78",
+  "claims": [
+    {
+      "id": "claim_c94de5a1f5134aec98f0a4793dbae75e",
+      "statement": "The tracker distinguishes remote publication holds from pauses: remote-ref movement or unavailable observations create persistent incidents requiring evidence-based operator resolution, while a pause blocks specified new-work operations without stopping an already-running worker; both can be followed by continuing the same build after the appropriate resolution or unpause.",
+      "evidence": [
+        {
+          "resource": "repo://docs/reliability.md#L59-L63",
+          "version": "repo-lines-v1:sha256:1c64a53b402a1260d8e3828b6b593476d3864ff725f6e93960c3891be43bae98:eyJzZWxlY3RlZExpbmVDb3VudCI6NSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiMDFiYTQ3MTljODBiNmZlOTExYjA5MWE3YzA1MTI0YjY0ZWVlY2U5NjRlMDljMDU4ZWY4Zjk4MDVkYWNhNTQ2YiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMDFiYTQ3MTljODBiNmZlOTExYjA5MWE3YzA1MTI0YjY0ZWVlY2U5NjRlMDljMDU4ZWY4Zjk4MDVkYWNhNTQ2YiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiNmM0OTlmYWUwZTQxNTVjNDkyZjUwOWY1Mzg2MTA2NWI3MDU1OTU1ZWI3NjgxYWM2ZTI1ZTFiNTFjZmNmZTYyNyIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiYzIxMWI0ZWZlMGE1ZGZiYzE4OWJjYzkxYTk2ZjlkYzA1MjM5MjU1MzhlZjQwYjhlODNkNmMwM2Y0MjIyNDdkZiJ9"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/impl.mjs",
+          "version": "repo-file-v1:sha256:904414fa849ba53175ef39b6e43120b7dd66b3da1b0351afad153287020a2e25"
+        }
+      ]
+    },
+    {
+      "id": "claim_0d2d246dced346efb27e10f88d918665",
+      "statement": "Wave verification retries rerun required checks at the current integration revision while preserving earlier merge and gate history, are capped at two per wave independently of the implementation-wave cap, and completion receipts are invalidated by integration-revision or detected environment changes.",
+      "evidence": [
+        {
+          "resource": "repo://docs/reliability.md#L52-L55",
+          "version": "repo-lines-v1:sha256:5ec7ddce0942674d810a714e459efe9e7cc7b6d9baa9fe7c7c7d70357c4d740b:eyJzZWxlY3RlZExpbmVDb3VudCI6NCwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiMGMzNTJjODBkNzc3NDIzYmE2MjYwNDliOTIzZWNkYjEzMTg1MWJmMDIxYjEzMzFmNGY3ZTY3OGY0OTMzMjI3ZiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMDFiYTQ3MTljODBiNmZlOTExYjA5MWE3YzA1MTI0YjY0ZWVlY2U5NjRlMDljMDU4ZWY4Zjk4MDVkYWNhNTQ2YiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiOGM0YTg4MDkyN2EwMTQyZGRiOWUzOTBjZGU3YTQ0YmE5NDUyYmU5YTcwZjY4MzQ1NmVhYWJiMDA5N2I2ZDg3ZCIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiNmM0OTlmYWUwZTQxNTVjNDkyZjUwOWY1Mzg2MTA2NWI3MDU1OTU1ZWI3NjgxYWM2ZTI1ZTFiNTFjZmNmZTYyNyJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_ed4a702a779f47d3bdd2569ba0198370",
+      "statement": "The unattended dispatcher is a tracker client that repeatedly derives mechanical work from impl_status and launches/records worker commands; it delegates judgment-required decisions to a headless decider, and stops for operator-only remote holds, pauses, authorization revocation, non-complete closures, limits, or errors rather than autonomously resolving those boundaries.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/bin/decider.mjs#L49-L76",
+          "version": "repo-lines-v1:sha256:1bd00149a9acefd87e042f4605c35cf65ac7d6dfe8ff80f90dc47333a7f4ecbd:eyJzZWxlY3RlZExpbmVDb3VudCI6MjgsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImZlMGU0MDI0ZGMzMjVlMThiNzVlNTYwMTI4MDMwZmNkZjQxOTFmZmEyMTEwYzVhMzY2M2NkNTBjMmI2NTRjMzMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImY2YWU3ODcxOWNhMjM0MDM2NGNkMzFjNjA4YWFmNzdhYWVlMjFiMWYyNWY2NzgyZDVlN2ViOWE5ZDdiMzRmZDkiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImFjNjhlOTIwZDZjNDI0ZjJkMTc3Y2RhZDgyYzVjZWUwYWU3YWU0NGFhNjkxZTZhZDJkYjlkNTA0MTIyZjgyNjEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjdlM2Q3ZGRiNmZlNWVmYzAwYzQ0YjQzYmVlMDQ2OWFkOGE5MGVlMjNmZDU3MDE5MTI5ZWVkZmNlMzdhMzBhYWEifQ"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/bin/dispatch.mjs#L1-L39",
+          "version": "repo-lines-v1:sha256:570a5f2fe09050e597c038218dd5b5105f182f962a7d82ced3faefa46aa14644:eyJzZWxlY3RlZExpbmVDb3VudCI6MzksImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImE1OWM0Nzg3MmI3MWYxMjU4OTk0Mjg5MjQ2NGU3NjRjMGRiMzUwYzIwYjcyMjI4NjQ1NjE1Y2MzNmUwYTA3MjUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImU1ZjJkOGJlY2FhYzQyYTcyYjEyOTBiYmZkNjE3M2VhYTA4Mjg1NDFjZjE3NjliM2ZkNWRiMTViZjdkZjQ5YTQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjowLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjYxNzk0MjBlZTViNTI2ZjlkNjVjM2EyZWUzMTIyMzk0OTJlNTkyZTk5NTY5MDJlYmM5NWI4YWNiZDcwMjA4ODYifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_1c268c269318490f9d80ae3a76ec79b2",
+      "statement": "Unattended dispatch is explicitly authorized by a tracker flag but is not itself a process launcher owned by the tracker; per-session timeout and optional budget do not impose a total-run spend cap, and decider decisions may be taken without human observation.",
+      "evidence": [
+        {
+          "resource": "repo://docs/how-it-works.md#L51-L54",
+          "version": "repo-lines-v1:sha256:2bf7dbe28191fdcf4dc106deafa57d11c5906afb0c6ebca628a9b779f8943aaf:eyJzZWxlY3RlZExpbmVDb3VudCI6NCwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiN2NiYTVhYTlmMjJjOGU2MWNiYjQ3YzhiMzhjN2EzZGQxODgzNDZhMWVkZWE3ZmFhNDhkMzZmZjNmNzcwMzk0MCIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMDFiYTQ3MTljODBiNmZlOTExYjA5MWE3YzA1MTI0YjY0ZWVlY2U5NjRlMDljMDU4ZWY4Zjk4MDVkYWNhNTQ2YiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiNGZhYTMxNTM4MDJlMDMwNTcyMTgzYzc0MDhlZWNmMzAwODNjY2QzMDgyYjE4OTk2MDA3MmFkMzc5Y2IxNmM3YSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiMGIyYTcwYjk3ZjY4NTdlMmU4OWIyNWZlYWM0MTY5Y2M2MTk1NTM0MTA5MzQ0OTNkNmNjODJiOTI2N2M0ZWNlOSJ9"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/KNOWN-ISSUES.md#L5-L12",
+          "version": "repo-lines-v1:sha256:13fce5d8e63c6f80e71c58bfe0902c285844ada81199882885826a0c273471da:eyJzZWxlY3RlZExpbmVDb3VudCI6OCwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiODQxNjU1ZGNlNzE3OWYzNmQ1YzdmNjQ4ZTdiNjEyMjZlNTcwZDg2NmRkYmM3NGJlMmVjZGRlNThiOWU1YWI2MiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiNmRkZTcyYTNmYzVkYjQ0ZWU5ZTdlMWJjMzkwMGI1OWI0YjZlZmIxZjgyMWQxZDRmY2M2NTEyY2M1ZDMwY2ExYSIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiYThhNTIxOTJkOTgzY2RkNjJhYTE0NzZlNmQ2MGJhMjRhMmQwOTM0OTEwOWQ5YmJmOGVmZGI1YzE1ZGVmNzJhYSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiMGQ4OWNkMTczY2RmZjY0MDk4OWM2M2Y1MmZmYmFjYWVmZGUwOWQyZjYxODAxZTg4NGRjYjJjMmVhNmU5ZTA0YSJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_27b55e1580544584be0e2afe46242f06",
+      "statement": "A proposed reproduction is run before the next executor iteration and is retained as verified only when its command exits nonzero because a test failed; verified reproductions become iteration and qualifying wave-merge checks, but their attester-supplied commands execute without operator approval in the lane environment.",
+      "evidence": [
+        {
+          "resource": "repo://docs/reliability.md#L37-L40",
+          "version": "repo-lines-v1:sha256:608db1936f4609cffda1097ffc0f141afb06dfc15de43342432fcdf08b01ee4a:eyJzZWxlY3RlZExpbmVDb3VudCI6NCwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiMDFiYTQ3MTljODBiNmZlOTExYjA5MWE3YzA1MTI0YjY0ZWVlY2U5NjRlMDljMDU4ZWY4Zjk4MDVkYWNhNTQ2YiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiN2VlY2QxOTc2NWVlNTMwNTIxNDRmMGQ2NWYzODdjOTQwYzZjMTEzMGJmYWQ2NDUyOTIyMzQwNmI0ZTJjOWUxYyIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiZTliZjFiY2ExMGRjN2M3Mjk0OGY5YTI4NTljYWQ3MmFmMzc2ODIyNWRiNmYxMDE5YzIwNDFjMzc3ZmY1MDIxZSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiMGEzODVlN2RiYzViMjg1MmY2ZGNlZGYzMGU4NDViYzRmN2I1YTk5ZDRhODZjYWU4MGU5YTk3ODAzOGMxMjM2ZSJ9"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/KNOWN-ISSUES.md#L16-L22",
+          "version": "repo-lines-v1:sha256:ebb2dd5c14bce83e8ac605c74874ff41e9b83d14100e1d7c8c76725539894afb:eyJzZWxlY3RlZExpbmVDb3VudCI6NywiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiYTEwMzJlN2YzZTRiOTdiYzFmZTkxZWEzNmQ2YTU4Y2Q4NTlmNmM3NWNmYzc4NzE3Njg2NTZjYTgyMmQ3YWQ2ZCIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiZWY2NWJmZWM5NTBiMTMwMDE0YzYwMGMwMGE4ZTFjMDUwMjgwNzA3ZTU0MTU2YTY3MmI0ZGZhMDIxZDg2YWViNyIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiMGQ4OWNkMTczY2RmZjY0MDk4OWM2M2Y1MmZmYmFjYWVmZGUwOWQyZjYxODAxZTg4NGRjYjJjMmVhNmU5ZTA0YSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiZmY2OGJiMzRlYjJkODM3NDNmMmRkYWJmNjhiMTZhYjJkMGRkNDM1NmNhMjY2M2Q0MjY0ZWNmNDEzYjliNWZmNyJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_a5c9a9055bf942c397def3449fe8d3c4",
+      "statement": "The replan signal counts consecutive rejecting attestations across lanes since the task's last FIXED, exposes prior findings at its threshold, and requires the orchestrator to group findings into a shared rule because the tracker cannot decide whether findings describe the same behavior.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/orchestration.mjs#L1-L8",
+          "version": "repo-lines-v1:sha256:d92f3fab24064b4aa832a46062f97714a207e9dcf92080ad3aaec8cce266a7e8:eyJzZWxlY3RlZExpbmVDb3VudCI6OCwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiYWNhMjU5YmI4ZThjMTExYWQ3ODE2YjA4YjAyNTgzYjY4ZDNmYjM4Y2NkNTBlNDFmNGRkODY5ZDA3MjUxMzZmMCIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiYzRkNDcyY2Y2MDJjNDgxNTMxZjc5OGE3MTlmNTM1NWY4Nzg1OTQ1YmUyZmE4ZmMxZDZlNDgyM2ZlY2ExZjVhOCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjAsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiZTNiMGM0NDI5OGZjMWMxNDlhZmJmNGM4OTk2ZmI5MjQyN2FlNDFlNDY0OWI5MzRjYTQ5NTk5MWI3ODUyYjg1NSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiNDEwOTM1YTNjY2QzMjQ4YjkxMjYzZTczM2UxMzc2ODkyYjRhN2EyOTM0OGVlZThjZmRhNmU1MWJiMjQ4OTgwNiJ9"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/orchestration.mjs#L68-L101",
+          "version": "repo-lines-v1:sha256:348e07f2c073a08117cf3c926d8e53c2304618ba066ac8bf976392c17bc2e4db:eyJzZWxlY3RlZExpbmVDb3VudCI6MzQsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImFhMjQ2Njc1YzhjZWFlN2VkNjAzYTBlMTIxOTE3M2MwODU2NDVkM2U1MGFiMTIyMWRlNGYyM2I3MzNlNTQ0MGIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjgzZTEwNTlkZDNkNjg5ZGY3NzI2OTQwNGJjYzgzMTc2ZjBkMDI4N2MzZTQ3NTc3OTUzY2RkZTNjMDdmMmQxZjQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6Ijk5MDFlYjRiNWI4ZDVjNjg4OTk4YzVkZDJhMDY0MTZhYmIxYjJkNjZmZjk5NmU0Y2FlZjZmMjM1MWI3YWM0MmYifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_1ab4be1e1de44c909894eab886b52421",
+      "statement": "Worktree separation and push-prevention controls do not constitute a security sandbox: executors otherwise have a full shell, and read-only protections for review lanes vary by provider and platform.",
+      "evidence": [
+        {
+          "resource": "repo://docs/how-it-works.md#L90-L95",
+          "version": "repo-lines-v1:sha256:d468fffe874917707011fbe85784234e324c1a547748ede52aa5b6925a1a23d7:eyJzZWxlY3RlZExpbmVDb3VudCI6NiwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiMDFiYTQ3MTljODBiNmZlOTExYjA5MWE3YzA1MTI0YjY0ZWVlY2U5NjRlMDljMDU4ZWY4Zjk4MDVkYWNhNTQ2YiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMDFiYTQ3MTljODBiNmZlOTExYjA5MWE3YzA1MTI0YjY0ZWVlY2U5NjRlMDljMDU4ZWY4Zjk4MDVkYWNhNTQ2YiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiM2RjYjJlODFkZDY3N2E2MDg4MTljMGE1NWU1OTc1N2ExODhhNjZjMjdiMTg0ZmRiNzFiNDFkOTQxZWZiZWNlOSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiYTIyNzY1ZTA3MjRiZDA4MGY3YTljNzIyMjg5YmE5ZjQ4YWZlOGM4ZDNjMzgzZTUxYTM5MjMwZTJlZDUzMjM2MSJ9"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/KNOWN-ISSUES.md#L16-L22",
+          "version": "repo-lines-v1:sha256:ebb2dd5c14bce83e8ac605c74874ff41e9b83d14100e1d7c8c76725539894afb:eyJzZWxlY3RlZExpbmVDb3VudCI6NywiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiYTEwMzJlN2YzZTRiOTdiYzFmZTkxZWEzNmQ2YTU4Y2Q4NTlmNmM3NWNmYzc4NzE3Njg2NTZjYTgyMmQ3YWQ2ZCIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiZWY2NWJmZWM5NTBiMTMwMDE0YzYwMGMwMGE4ZTFjMDUwMjgwNzA3ZTU0MTU2YTY3MmI0ZGZhMDIxZDg2YWViNyIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiMGQ4OWNkMTczY2RmZjY0MDk4OWM2M2Y1MmZmYmFjYWVmZGUwOWQyZjYxODAxZTg4NGRjYjJjMmVhNmU5ZTA0YSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiZmY2OGJiMzRlYjJkODM3NDNmMmRkYWJmNjhiMTZhYjJkMGRkNDM1NmNhMjY2M2Q0MjY0ZWNmNDEzYjliNWZmNyJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_7faa182ef4ad4a11bd98400168dd4b78",
+      "statement": "Focused contract coverage includes reproduction handoff, orchestration/replan, ready-time, dispatcher behavior, and reliability lifecycle tests, but the unattended decider tests do not verify full real headless-model operation end to end.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/KNOWN-ISSUES.md#L5-L12",
+          "version": "repo-lines-v1:sha256:13fce5d8e63c6f80e71c58bfe0902c285844ada81199882885826a0c273471da:eyJzZWxlY3RlZExpbmVDb3VudCI6OCwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiODQxNjU1ZGNlNzE3OWYzNmQ1YzdmNjQ4ZTdiNjEyMjZlNTcwZDg2NmRkYmM3NGJlMmVjZGRlNThiOWU1YWI2MiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiNmRkZTcyYTNmYzVkYjQ0ZWU5ZTdlMWJjMzkwMGI1OWI0YjZlZmIxZjgyMWQxZDRmY2M2NTEyY2M1ZDMwY2ExYSIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiYThhNTIxOTJkOTgzY2RkNjJhYTE0NzZlNmQ2MGJhMjRhMmQwOTM0OTEwOWQ5YmJmOGVmZGI1YzE1ZGVmNzJhYSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiMGQ4OWNkMTczY2RmZjY0MDk4OWM2M2Y1MmZmYmFjYWVmZGUwOWQyZjYxODAxZTg4NGRjYjJjMmVhNmU5ZTA0YSJ9"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/dispatch.mjs",
+          "version": "repo-file-v1:sha256:97a3336838d4e290c1e780754e85685b223d273cee882a7681846f4c5ad669c2"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/orchestration.mjs",
+          "version": "repo-file-v1:sha256:39b930263db1a91b756f8909139577367aae1f0ef863ebcbee7c75ba335b68c7"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/ready-time.mjs",
+          "version": "repo-file-v1:sha256:6c14b01cb0bc42e4dca365966f2f56f8e5591262d8e1ea1a14249a886e93e564"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/reliability.mjs",
+          "version": "repo-file-v1:sha256:95f3088ccadca961053ef6459b072563fd06c7d8a89cb1383e4e018e2bea6df4"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/repro-handoff.mjs",
+          "version": "repo-file-v1:sha256:6e1189d83071bd5b2eba11c45e3817af07ec32872267d2f2915dcc06bc6183b1"
+        }
+      ]
+    }
+  ],
+  "verification": {
+    "by": "openwiki/0.9.0",
+    "at": "2026-11-22T19:59:27.810Z"
+  }
+}

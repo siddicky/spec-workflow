@@ -1,0 +1,126 @@
+{
+  "schemaVersion": 1,
+  "pageVersion": "sha256:03cbed71bc92f86c577ef52737c16325046670aa5ca945bd304e5ec8446cc0a9",
+  "claims": [
+    {
+      "id": "claim_578592652ce04a2dbfbf6b4afa4996aa",
+      "statement": "The spec-interview workflow produces a user-approved specification with numbered observable acceptance criteria, and spec-ralplan refuses to plan from a spec that is not marked approved.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/skills/spec-interview/SKILL.md",
+          "version": "repo-file-v1:sha256:7d3eee024994566d5749aebd84fd2fb489891031f55362f407faaaadcf3be2df"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md",
+          "version": "repo-file-v1:sha256:7e01226d0299f2545a7584fe2bb7c27e77da833c2a5cc4120319ecbcde8d801c"
+        }
+      ]
+    },
+    {
+      "id": "claim_21f6cdc549354fcdb70859be89a23b35",
+      "statement": "Implementation plans express numbered work steps, dependencies, declared files, and an AC trace table; the implementation tracker parses these into tasks and local versus merge checks, rejects unknown dependencies and cycles, and uses dependencies and file overlap to constrain wave routing.",
+      "evidence": [
+        {
+          "resource": "repo://docs/plan-format.md",
+          "version": "repo-file-v1:sha256:c2943236bbd2963f14060f2179d5e9ddc0bd158b40a80474e0f902feee575ac7"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/impl.mjs",
+          "version": "repo-file-v1:sha256:904414fa849ba53175ef39b6e43120b7dd66b3da1b0351afad153287020a2e25"
+        }
+      ]
+    },
+    {
+      "id": "claim_1f3529c225da411ab13aadbcca6d33b7",
+      "statement": "A single-step AC check is executed in its task lane, while a criterion delivered by multiple steps is deferred to a merge check until all delivering work has landed.",
+      "evidence": [
+        {
+          "resource": "repo://docs/plan-format.md",
+          "version": "repo-file-v1:sha256:c2943236bbd2963f14060f2179d5e9ddc0bd158b40a80474e0f902feee575ac7"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/impl.mjs",
+          "version": "repo-file-v1:sha256:904414fa849ba53175ef39b6e43120b7dd66b3da1b0351afad153287020a2e25"
+        }
+      ]
+    },
+    {
+      "id": "claim_bc4eca34cf654233ac53091ac6c66a47",
+      "statement": "AC checks must be runnable and behavior-discriminating; plan lint warns about weak checks and about new checks naming test files that no step creates, because runners may silently skip missing files and succeed.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/impl.mjs",
+          "version": "repo-file-v1:sha256:904414fa849ba53175ef39b6e43120b7dd66b3da1b0351afad153287020a2e25"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/vacuous-checks.mjs",
+          "version": "repo-file-v1:sha256:da06f3c6b5de68f4c453ebc030df2848ea8ff685d36193e70f126f2dd2aa28e5"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md",
+          "version": "repo-file-v1:sha256:7e01226d0299f2545a7584fe2bb7c27e77da833c2a5cc4120319ecbcde8d801c"
+        }
+      ]
+    },
+    {
+      "id": "claim_12a33ad4f9a7436586cca7c521857986",
+      "statement": "Plan pins associate explicit expected behaviors with ACs and are supplied to the wave gate as required test coverage; plans may instead explain why a criterion has no test using the supported refactor, absence, or docs categories.",
+      "evidence": [
+        {
+          "resource": "repo://docs/plan-format.md",
+          "version": "repo-file-v1:sha256:c2943236bbd2963f14060f2179d5e9ddc0bd158b40a80474e0f902feee575ac7"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/impl.mjs",
+          "version": "repo-file-v1:sha256:904414fa849ba53175ef39b6e43120b7dd66b3da1b0351afad153287020a2e25"
+        }
+      ]
+    },
+    {
+      "id": "claim_bb77b8fe81ef44e0a4a31409f477d481",
+      "statement": "Task-split warnings are emitted when a step carries more than eight pins, or at least five pins across at least three file areas; they advise splitting independent acceptance decisions and do not refuse the plan.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/impl.mjs",
+          "version": "repo-file-v1:sha256:904414fa849ba53175ef39b6e43120b7dd66b3da1b0351afad153287020a2e25"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/orchestration.mjs",
+          "version": "repo-file-v1:sha256:985d5659021f27b40977e3091104035a3ef8562a5c738d005c6e46df6ae7d3c0"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/orchestration.mjs",
+          "version": "repo-file-v1:sha256:39b930263db1a91b756f8909139577367aae1f0ef863ebcbee7c75ba335b68c7"
+        }
+      ]
+    },
+    {
+      "id": "claim_360a75e46bc84385bc9c08ba21f4adc7",
+      "statement": "Plan preview invokes the implementation tracker's parser without starting a build and reports parsed tasks, wave candidates, checks, gate pins, unpinned ACs, warnings, and problems.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/skills/spec-flow/scripts/preview_plan.mjs",
+          "version": "repo-file-v1:sha256:f7cc693b62770ea307a57ad15493874a83f7cb3ca2fcf50b1f19334d092ca89d"
+        }
+      ]
+    },
+    {
+      "id": "claim_8179df6b8bfd49ed8dd85dbfb6f46c76",
+      "statement": "Plans can declare repository-wide verification commands, protected paths, test path globs, and multi-repository aliases; multi-repository steps bind to one repo and cross-repo checks are assigned a repository context.",
+      "evidence": [
+        {
+          "resource": "repo://docs/plan-format.md",
+          "version": "repo-file-v1:sha256:c2943236bbd2963f14060f2179d5e9ddc0bd158b40a80474e0f902feee575ac7"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/impl.mjs",
+          "version": "repo-file-v1:sha256:904414fa849ba53175ef39b6e43120b7dd66b3da1b0351afad153287020a2e25"
+        }
+      ]
+    }
+  ],
+  "verification": {
+    "by": "openwiki/0.9.0",
+    "at": "2026-11-22T19:59:27.810Z"
+  }
+}
