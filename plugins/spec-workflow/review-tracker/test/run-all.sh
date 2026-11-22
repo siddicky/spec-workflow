@@ -43,6 +43,7 @@ SHARDS=(
   "executor-recovery|test-executor-recovery.sh|all|"
   "red-removed|test-red-removed.sh|all|"
   "repro-handoff|test-repro-handoff.sh|all|"
+  "escalation|test-escalation.sh|all|"
   "gate-model|test-gate-model.sh|all|"
   "impl-seq|test-impl-seq.sh|all|"
   "impl-v19|test-impl-v19.sh|all|"

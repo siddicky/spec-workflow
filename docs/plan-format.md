@@ -13,6 +13,7 @@ Written by `/spec-interview`.
 ## Goal
 ## Fact base
 ## Locked decisions
+## Alternatives considered
 ## Unconfirmed assumptions
 ## Acceptance criteria
 - AC-1: `export --json` writes one JSON object per record to stdout.

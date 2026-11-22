@@ -53,6 +53,7 @@ Rules:
 - **Stall**: no entity changed state in 2 consecutive rounds. Stop and hand over a partial spec with the stuck items under Open items. New entities that raise the score are not a stall.
 - **Stakes** is always an entity (weight 2): what must never go wrong when this ships (the damage that blocks a release at any likelihood), the scale it runs at, and what the user accepts shipping broken and fixing when production shows it. Reviews rate every finding against this, so a vague answer costs review cycles later. Ask it as a choice, with "ship and fix when it happens" first for anything that moves no money, loses no data and exposes nothing.
 - **First slice.** When one AC would take more work than the rest together, or needs guarantees the platform does not give (exactly-once delivery over an API with no idempotency key, recovery from every crash point), offer to move it to a follow-up spec and ship the rest first. Record the answer as a Locked decision either way.
+- **Alternatives.** "Approach" is always an entity, weight 3. It stays Assumed until a round has weighed at least two materially different approaches, one of them the smallest version that meets the goal or leaving things as they are. Each rejected option records a concrete trade-off (cost, risk, or what it fails to deliver), never a bare preference, and is never attributed to a person without a round or a link. When only one path is feasible, give the reason in one line instead of inventing a second option, and lock Approach on that reason.
 - **Challenge round**: at most one, when the ontology looks too comfortable. Contrarian ("what would make this the wrong approach?") or Simplifier ("what is the smallest version that still meets the goal?"). Record which ran.
 
 ## 3. Asking
@@ -75,6 +76,8 @@ Write `.claude/specs/<slug>.md` under the project root (create the directory; if
 - User: ...
 ## Locked decisions
 | # | Decision | Round | Why |
+## Alternatives considered
+| Option | Trade-offs | Verdict | Round |
 ## Unconfirmed assumptions
 ## Acceptance criteria
 AC-1 ... (numbered; each one names an outcome a test can observe AND that fails on today's code, or says why it cannot: an absence check or a pure refactor)

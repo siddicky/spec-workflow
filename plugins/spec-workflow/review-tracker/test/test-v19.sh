@@ -219,7 +219,7 @@ check "the run stores the server version it was created under" "$VER" "$(rt get_
 # Exercise the actual guard with the minimum advertised by the installed skill.
 # Simulate a still-running pre-fix tracker by changing only its reported version.
 MIN=$($NODE --input-type=module -e 'import fs from "node:fs"; const s=fs.readFileSync(process.argv[1],"utf8"); console.log(s.match(/min_server_version: "([0-9.]+)"/)[1]);' $TD/../../skills/spec-ralph/SKILL.md)
-checkeq "spec-ralph requires the OrbStack evidence version" '1.16.0' "$MIN"
+checkeq "spec-ralph requires the OrbStack evidence version" '1.17.0' "$MIN"
 checkeq "current tracker advertises the required version" "$MIN" "$(rt list_runs '{}' | jq -r .server_version)"
 rt_stop
 cp $T/server.mjs $T/current-server.mjs
