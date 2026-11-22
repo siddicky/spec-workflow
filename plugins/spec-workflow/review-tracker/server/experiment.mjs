@@ -5,6 +5,8 @@ import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { execFileSync } from "node:child_process";
 
+// Durable writes; the test runner turns fsync off (it dominates run time under parallel load). Production keeps it.
+const FSYNC = process.env.REVIEW_TRACKER_NO_FSYNC !== "1";
 export const experimentProperty = { type: "string", description: "Absolute path to a preregistered experiment JSON manifest (capture only; does not select a workflow arm)" };
 const hash = (b) => crypto.createHash("sha256").update(b).digest("hex");
 const json = (v) => JSON.stringify(v, null, 2) + "\n";
@@ -24,7 +26,7 @@ function exclusive(file, content) {
     tmp = `${file}.tmp-${crypto.randomUUID()}`;
     fd = fs.openSync(tmp, "wx", 0o600);
     fs.writeFileSync(fd, content);
-    fs.fsyncSync(fd);
+    if (FSYNC) fs.fsyncSync(fd);
     fs.closeSync(fd); fd = undefined;
     // A hard link publishes complete bytes without replacing an immutable record.
     try { fs.linkSync(tmp, file); }
@@ -40,7 +42,7 @@ function exclusive(file, content) {
       }
     }
     const directory = fs.openSync(dir, "r");
-    try { fs.fsyncSync(directory); } finally { fs.closeSync(directory); }
+    try { if (FSYNC) fs.fsyncSync(directory); } finally { fs.closeSync(directory); }
   } catch (e) {
     throw Object.assign(new Error(`experiment evidence cannot be written or changed: ${file} (${e.message})`), { storageFailure: true });
   } finally {

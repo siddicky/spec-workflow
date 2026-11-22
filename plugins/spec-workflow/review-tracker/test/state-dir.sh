@@ -10,8 +10,8 @@ pass=0; fail=0
 check() { if [[ "$3" == *"$2"* ]]; then pass=$((pass+1)); print "PASS: $1"; else fail=$((fail+1)); print "FAIL: $1\n  want: $2\n  got: ${3:0:300}"; fi }
 call() { # call <tool> <json> [ENV=val ...]
   local tool=$1 args=$2; shift 2
-  ( printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"t","version":"0"}}}'; sleep 0.15
-    printf '%s\n' "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"$tool\",\"arguments\":$args}}"; sleep 0.3 ) \
+  ( printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"t","version":"0"}}}'
+    printf '%s\n' "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"$tool\",\"arguments\":$args}}" ) \
     | env "$@" "$NODE" $T/srv/review-tracker.mjs 2>>$T/stderr.log | jq -r 'select(.id==2)|.result.content[0].text'
 }
 RID=$(call create_run '{"name":"s","lanes":["claude"],"base_dir":"/tmp/rt-state/p1"}' REVIEW_TRACKER_STATE_DIR=$T/state | jq -r .run_id)

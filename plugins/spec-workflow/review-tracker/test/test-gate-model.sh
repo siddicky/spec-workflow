@@ -25,14 +25,12 @@ export REVIEW_TRACKER_COMPANION_ROOT=${REVIEW_TRACKER_COMPANION_ROOT:-$TD/../com
 NODE=${NODE:-$(command -v node || ls -d $HOME/.nvm/versions/node/*/bin/node 2>/dev/null | tail -1)}
 export SERVER=${SERVER:-$TD/../server}
 export T=/tmp/rt-gate-model
-rm -rf $T && mkdir -p $T/srv $T/state $T/legacy
-cp $SERVER/review-tracker.mjs $SERVER/jev.mjs $SERVER/impl.mjs $SERVER/prompts.mjs $SERVER/jev-integrity.mjs $SERVER/gate-model.mjs $SERVER/test-paths.mjs $SERVER/workspace.mjs $SERVER/ports.mjs $SERVER/experiment.mjs $SERVER/ready-time.mjs $SERVER/orchestration.mjs $SERVER/orbstack.mjs $T/srv/ && ln -s $SERVER/node_modules $T/srv/node_modules
-echo '{}' > $T/state/runs-index.json
-export REVIEW_TRACKER_STATE_DIR=$T/state
+rm -rf $T && mkdir -p $T/legacy
+RT_GOT_W=1500
+source $TD/rt-persist.zsh
+rt_use_server $T   # the packaged server in place; its run index is $RT_INDEX, REVIEW_TRACKER_STATE_DIR=$T/state
 
 pass=0; fail=0
-check() { if [[ "$3" == *"$2"* ]]; then pass=$((pass+1)); print -r -- "PASS: $1"; else fail=$((fail+1)); print -r -- "FAIL: $1"; print -r -- "  want: $2"; print -r -- "  got: ${3:0:1500}"; fi }
-checkeq() { if [[ "$3" == "$2" ]]; then pass=$((pass+1)); print -r -- "PASS: $1"; else fail=$((fail+1)); print -r -- "FAIL: $1"; print -r -- "  want exactly: $2"; print -r -- "  got: ${3:0:1500}"; fi }
 js() { "$NODE" --input-type=module 2>&1; }   # script on stdin; imports via process.env.SERVER / process.env.T
 
 # ---------- shared by the generators: seeded PRNG, the report-set generator, the value straight from a case ----------
@@ -754,7 +752,7 @@ const { rng, pick, shuffle, genCase, expected } = await import(process.env.T + "
 const T = process.env.T;
 const sha = (file) => crypto.createHash("sha256").update(fs.readFileSync(file)).digest("hex");
 // a real MCP client: one server process, newline-delimited JSON-RPC over its stdin/stdout
-const proc = spawn(process.execPath, [path.join(T, "srv", "review-tracker.mjs")], { stdio: ["pipe", "pipe", "pipe"] });
+const proc = spawn(process.execPath, [process.env.RT_SERVER], { stdio: ["pipe", "pipe", "pipe"] });
 let buf = "";
 let stderr = "";
 let nextId = 1;
@@ -904,8 +902,7 @@ check "…with nothing on the server's stderr" 'stderr=""' "$OUT"
 print -r -- "$OUT" | grep -E '^(paths|MISMATCH)' | cut -c1-900
 
 print "== E. a tracker written by the 1.9.0 server (no sequence numbers, no review targets) loads, gates and advances =="
-source $TD/rt-persist.zsh
-rt_start $T/srv/review-tracker.mjs $T/stderr.log
+rt_start $RT_SERVER $T/stderr.log
 trap rt_stop EXIT
 sha() { shasum -a 256 "$1" | cut -d' ' -f1; }
 # the fixture: a diff-scoped plan review at rest in cycle 2, driven on the 1.9.0 server (lane/c 9493848): a cycle-1 fix
@@ -920,7 +917,7 @@ LR=$(jq -r .run_id $L/review-run/tracker.json)
 print "# plan\n1. add the table\n2. backfill rows\n3. switch reads\n" > $L/plan.md; cp $L/plan.md $L/review-run/snapshots/$(sha $L/plan.md).md
 print "# plan\n1. add the table\n2. backfill rows in batches of 500\n3. wait for the backfill, then switch reads\n" > $L/plan.md; cp $L/plan.md $L/review-run/snapshots/$(sha $L/plan.md).md
 print "# plan\n1. add the table with an index on user_id\n2. backfill rows in batches of 100\n3. wait for the backfill, then switch reads\n" > $L/plan.md; H3=$(sha $L/plan.md); cp $L/plan.md $L/review-run/snapshots/$H3.md
-jq --arg r $LR --arg p $L/review-run/tracker.json --arg b $L '. + {($r): {name:"legacy", mode:"adversary", base_dir:$b, state_path:$p, created_at:"2026-11-10T04:19:05.683Z", status:"open"}}' $T/state/runs-index.json > $T/state/idx.tmp && mv $T/state/idx.tmp $T/state/runs-index.json
+jq --arg r $LR --arg p $L/review-run/tracker.json --arg b $L '. + {($r): {name:"legacy", mode:"adversary", base_dir:$b, state_path:$p, created_at:"2026-11-10T04:19:05.683Z", status:"open"}}' $RT_INDEX > $T/state/idx.tmp && mv $T/state/idx.tmp $RT_INDEX
 checkeq "the fixture is what the 1.9.0 server wrote: no event order, no review targets, no fix log" '["1.9.0",null,null,null,null]' "$(jq -c '[.server_version,.event_seq,.review_targets,.findings[0].seq,.findings[0].fix_log]' $L/review-run/tracker.json)"
 checkeq "…and its recorded plan revisions are on disk" "$H3" "$(jq -r '.gated_snapshots["2"]' $L/review-run/tracker.json)"
 OUT=$(rt get_run "{\"run_id\":\"$LR\"}")

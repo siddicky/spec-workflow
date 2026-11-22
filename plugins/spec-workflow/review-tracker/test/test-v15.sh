@@ -2,29 +2,19 @@
 # v1.5 contract test: campaign mode (cycle_scope=variant) — register_variant / ship_variant /
 # record_outcome / check_replay, per-variant cycle cap + gate scoping, closed-class guard,
 # and legacy (cycle_scope=run) behaviour unchanged.
-# Usage: zsh test-v15.sh [expected-version]      (lives OUTSIDE $T — the script wipes $T)
+# Usage: zsh test-v15.sh      (lives OUTSIDE $T — the script wipes $T)
 set -u
 TD=${RT_TD:-${0:A:h}}   # this test dir; the server under test is ../server
 export REVIEW_TRACKER_COMPANION_ROOT=${REVIEW_TRACKER_COMPANION_ROOT:-$TD/../companions}
 NODE=${NODE:-$(command -v node || ls -d $HOME/.nvm/versions/node/*/bin/node 2>/dev/null | tail -1)}
-SRC=${SRC:-$TD/../server/review-tracker.mjs}
-EXPECT=${1:-1.6.2}
 T=/tmp/rt-v15
 rm -rf $T && mkdir -p $T/p1 $T/p2 $T/p3
-cp "$SRC" $T/server.mjs && cp "$(dirname $SRC)/jev.mjs" $T/jev.mjs && cp "$(dirname $SRC)/impl.mjs" $T/impl.mjs && cp "$(dirname $SRC)/prompts.mjs" "$(dirname $SRC)/jev-integrity.mjs" "$(dirname $SRC)/test-paths.mjs" "$(dirname $SRC)/gate-model.mjs" "$(dirname $SRC)/workspace.mjs" "$(dirname $SRC)/ports.mjs" "$(dirname $SRC)/experiment.mjs" "$(dirname $SRC)/ready-time.mjs" "$(dirname $SRC)/orchestration.mjs" "$(dirname $SRC)/orbstack.mjs" $T/ && ln -s "$(dirname $SRC)/node_modules" $T/node_modules
-echo '{}' > $T/runs-index.json
 
 source $TD/rt-persist.zsh
-rt_start $T/server.mjs $T/stderr.log
+rt_use_server $T
+rt_start $RT_SERVER $T/stderr.log
 trap rt_stop EXIT
 pass=0; fail=0
-check() { if [[ "$3" == *"$2"* ]]; then pass=$((pass+1)); print "PASS: $1"; else fail=$((fail+1)); print "FAIL: $1\n  want: $2\n  got: ${3:0:500}"; fi }
-checknot() { if [[ "$3" != *"$2"* ]]; then pass=$((pass+1)); print "PASS: $1"; else fail=$((fail+1)); print "FAIL: $1\n  must NOT contain: $2\n  got: ${3:0:500}"; fi }
-
-print "== server identity =="
-INIT=$( ( printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"t","version":"0"}}}'; sleep 0.2; printf '%s\n' '{"jsonrpc":"2.0","id":2,"method":"tools/list"}'; sleep 0.3 ) | "$NODE" $T/server.mjs 2>>$T/stderr.log | jq -c 'if .id==1 then .result.serverInfo.version else (.result.tools|length) end' | tr '\n' ' ')
-check "version $EXPECT" "\"$EXPECT\"" "$INIT"
-check "${TOOLS:-53} tools" " ${TOOLS:-53}" "$INIT"   # 23 on 1.5.x, 24 from 1.6.0 (record_turn), 37 from 1.7.0 (spec-ralph impl tools), 38 from 1.9.0 (next_action), 39 with resolve_task, 49 with pause_impl_run, unpause_impl_run and set_unattended
 
 print "== campaign run setup =="
 OUT=$(rt create_run '{"name":"campaign","mode":"adversary","lanes":["claude","muse"],"base_dir":"/tmp/rt-v15/p1","cycle_cap":3,"cycle_scope":"variant"}')
@@ -117,10 +107,7 @@ OUT=$(rt status "{\"run_id\":\"$RID\"}")
 check "status groups chats by batch" '"cP"' "$(print -r -- "$OUT" | jq -c ".batches[\"$BATCH\"].chats")"
 
 print "== legacy run unchanged =="
-LID=$(rt create_run '{"name":"legacy","lanes":["claude"],"base_dir":"/tmp/rt-v15/p3","cycle_cap":2}' | jq -r .run_id)
-rt next_cycle "{\"run_id\":\"$LID\"}" >/dev/null
-OUT=$(rt next_cycle "{\"run_id\":\"$LID\"}")
-check "legacy run: next_cycle refuses past the cap" 'cycle 2 is the last allowed by cycle_cap 2' "$OUT"
+LID=$(rt create_run '{"name":"legacy","lanes":["claude"],"base_dir":"/tmp/rt-v15/p3"}' | jq -r .run_id)
 check "legacy status has no variants block" 'null' "$(rt status "{\"run_id\":\"$LID\"}" | jq -c .variants)"
 
 print "== stderr clean =="

@@ -122,6 +122,7 @@ try {
 
   await test("a vacuous base row on a lane that starts from the run's base: vacuous_on_base, and passed_on_base keeps only the real pass", async () => {
     const { run, lane, repo, head } = await oneLane("vac-runbase", { ac: AC2 });
+    assert.deepEqual(read(path.join(path.dirname(lane.out_dir), "checks.json")).map((c) => c.behavior), ["new", "new"], "the plan's [new] tag reaches the lane's checks");
     result(lane, { base_sha: head, head_sha: head, base_checks: baseRows });
     const out = await call("record_lane_iteration", { run_id: run.run_id, lane_id: lane.lane_id });
     assert.deepEqual(out.passed_on_base, ["AC-2"], "the vacuous row is not a pass");
@@ -212,8 +213,9 @@ try {
     return x;
   };
 
-  await test("TypeSafe unconfigured: record_lane_iteration needs no jev:false, records the skip, flags the removed assertion", async () => {
+  await test("TypeSafe unconfigured: record_lane_iteration needs no jev:false, records the skip, flags the removed assertion; jev:false still needs its reason", async () => {
     const { run, lane } = await edited("fallback-auto");
+    await assert.rejects(call("record_lane_iteration", { run_id: run.run_id, lane_id: lane.lane_id, jev: false }), /jev_skip_reason \(required with jev:false\)/);
     const out = await call("record_lane_iteration", { run_id: run.run_id, lane_id: lane.lane_id });
     assert.match(out.jev_skipped, /^TypeSafe not configured: no TypeSafe API key/);
     assert.equal(out.test_edit_pass, "heuristic");
@@ -245,16 +247,6 @@ try {
     assert.match(report, /likely weakened tests\/test_add\.py \(heuristic: /);
     assert.match(report, /## Recorded without the test-integrity pass/);
     assert.match(report, /iteration 1: TypeSafe not configured: .*\(the heuristic check ran on its test edits instead/);
-  });
-
-  await test("jev:false still works and runs the heuristic; jev_skip_reason stays required", async () => {
-    const { run, lane } = await edited("fallback-false");
-    await assert.rejects(call("record_lane_iteration", { run_id: run.run_id, lane_id: lane.lane_id, jev: false }), /jev_skip_reason \(required with jev:false\)/);
-    const out = await call("record_lane_iteration", { run_id: run.run_id, lane_id: lane.lane_id, jev: false, jev_skip_reason: "Jev quota exhausted (HTTP 429)" });
-    assert.equal(out.jev_skipped, "Jev quota exhausted (HTTP 429)");
-    assert.equal(out.test_edit_pass, "heuristic");
-    assert.equal(out.integrity_flags.likely_weakened.length, 1);
-    await call("close_impl_run", { run_id: run.run_id, outcome: "aborted" });
   });
 
   await test("jev:false: an #[ignore] added to a Rust test file is flagged as a disabled test, reaches the attester as J-1 and blocks a FIXED verdict", async () => {

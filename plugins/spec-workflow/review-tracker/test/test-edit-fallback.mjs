@@ -204,16 +204,13 @@ await test("flag shape: index is the position in the hunks array, files without 
   assert.deepEqual(f.likely_weakened.map((x) => `${x.file}#${x.index}`), ["t/bad.test.ts#1", "t/both.test.ts#2"]);
   assert.deepEqual(f.test_disabled.map((x) => `${x.file}#${x.index}`), ["t/both.test.ts#2"]);
 });
-await test("flag shape: works with hardFailures unchanged, is deterministic and does not touch its input", () => {
+// hardFailures over these flags (policy on and off, the shipped default) is test-jev-integrity.sh's: it reads only each flag's file, index and why
+await test("flag shape: is deterministic and does not touch its input", () => {
   const hunks = M.extractTestHunks(diff("t/a.test.ts", ` it('a', () => {\n-  expect(a()).toBe(1);\n+  expect(a()).toBeTruthy();\n });\n`));
   const before = JSON.stringify(hunks);
   const a = M.heuristicTestEditFlags(hunks);
   assert.deepEqual(M.heuristicTestEditFlags(hunks), a);
   assert.equal(JSON.stringify(hunks), before);
-  const hf = M.hardFailures(a, { ...M.INTEGRITY_POLICY, hard_fail: true });
-  assert.equal(hf.length, 1);
-  assert.match(hf[0].reason, /^test likely weakened \(heuristic: /);
-  assert.deepEqual(M.hardFailures(a), []); // shipped policy: annotation only
 });
 await test("empty, null and malformed input -> empty flags, never throws", () => {
   for (const x of [undefined, null, [], {}, "x", [null], [undefined, 3, "s"], [{}], [{ file: "f", old_hunk: null, new_hunk: undefined }]]) none(M.heuristicTestEditFlags(x), JSON.stringify(x));

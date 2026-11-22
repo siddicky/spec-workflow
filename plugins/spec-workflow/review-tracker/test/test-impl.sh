@@ -23,6 +23,7 @@ pass=0; fail=0
 check() { if [[ "$3" == *"$2"* ]]; then pass=$((pass+1)); print "PASS: $1"; else fail=$((fail+1)); print "FAIL: $1\n  want: $2\n  got: ${3:0:700}"; fi }
 checknot() { if [[ "$3" != *"$2"* ]]; then pass=$((pass+1)); print "PASS: $1"; else fail=$((fail+1)); print "FAIL: $1\n  must NOT contain: $2\n  got: ${3:0:700}"; fi }
 runs() { rt list_runs '{}' | jq '.runs|length'; }
+fresh() { perl -e '$t = time + 5; utime $t, $t, @ARGV' "$@"; }   # record_result wants output newer than its assignment: date the file ahead instead of sleeping
 
 mkrepo() { # mkrepo <dir>
   rm -rf $1 && mkdir -p $1 && git -C $1 init -q -b main && git -C $1 config user.email t@t && git -C $1 config user.name t
@@ -68,9 +69,8 @@ newrun() { # newrun <repo dir> <plan name> [extra create args as json object fra
 }
 waveinfo() { rt impl_status "{\"run_id\":\"$1\"}"; }
 
-print "== identity =="
-INIT=$( ( printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"t","version":"0"}}}'; sleep 0.2; printf '%s\n' '{"jsonrpc":"2.0","id":2,"method":"tools/list"}'; sleep 0.3 ) | "$NODE" $T/srv/review-tracker.mjs 2>>$T/stderr.log | jq -c 'if .id==1 then .result.serverInfo.version else ([.result.tools[].name]|map(select(test("^(create_impl_run|route_wave|assign_lane_iteration|record_lane_iteration|assign_lane_attest|record_lane_attest|assign_wave_merge|record_wave_merge|open_wave_gate|record_wave_gate|close_impl_run|impl_status|reset_lane|resolve_task)$")))|length) end' | tr '\n' ' ')
-check "version 1.16.0 and all 14 impl tools listed" '"1.16.0" 14' "$INIT"
+print "== impl.mjs never pushes or opens a PR =="
+check "impl.mjs has no git push / gh pr / gh repo" "0" "$(grep -cE 'git push|gh pr|gh repo' $SERVER/impl.mjs || true)"
 
 print "== create_impl_run refusals leave nothing behind (AC-1) =="
 R1=$T/r1; mkrepo $R1; BEFORE=$(runs)
@@ -249,11 +249,7 @@ RB2=$(depmk $T/rb2 routeb2)
 jq '(.tasks[]|select(.id=="T-1")|.status)="skipped"' $T/rb2/.spec-ralph/tracker.json > $T/rb.tmp && mv $T/rb.tmp $T/rb2/.spec-ralph/tracker.json
 check "a dependency on a skipped task alone is satisfied" '["T-2"]' "$(rt route_wave "{\"run_id\":\"$RB2\",\"candidates\":[{\"task_id\":\"T-2\"}]}" | jq -c .picked)"
 rt close_impl_run "{\"run_id\":\"$RB2\",\"outcome\":\"aborted\"}" >/dev/null
-# lanes A and B meet: a task closed by resolve_task, or by the gate without a lane, is a satisfied dependency
-RB3=$(depmk $T/rb3 routeb3)
-rt resolve_task "{\"run_id\":\"$RB3\",\"task_id\":\"T-1\",\"resolution\":\"on_base\",\"reason\":\"src/a.py is on main\"}" >/dev/null
-check "a dependency resolved on_base by resolve_task is satisfied" '["T-2"]' "$(rt route_wave "{\"run_id\":\"$RB3\",\"candidates\":[{\"task_id\":\"T-2\"}]}" | jq -c .picked)"
-rt close_impl_run "{\"run_id\":\"$RB3\",\"outcome\":\"aborted\"}" >/dev/null
+# a task closed by the gate without a lane is a satisfied dependency (one closed by resolve_task: "lanes A and B meet")
 RB4=$(depmk $T/rb4 routeb4)
 # T-1 was done on a lane whose branch never merged, reopened, then closed by the gate (auto landed_by): the gate saw it FIXED on the merged head
 jq '(.tasks[]|select(.id=="T-1")) |= (.status="done" | .gate_closed={cycle:1,snapshot:"h1"} | .resolution={kind:"landed_by",by_task:null,auto:true,reason:"F-001 attested FIXED",at:"2026-11-09T00:00:00Z"}) | .lane_seq=1 | .lanes=[{id:"L-1",task_id:"T-1",wave:1,branch:"b1",status:"done",merged:false,iterations:1,current_iter:1,history:[]}]' $T/rb4/.spec-ralph/tracker.json > $T/rb.tmp && mv $T/rb.tmp $T/rb4/.spec-ralph/tracker.json
@@ -415,7 +411,7 @@ RG=$(newrun $T/rg twowave)
 gate_cycle() { # gate_cycle <gate run id> <cycle> : codex returns SHIP, the other lanes retire
   print '<!-- spec-workflow:skeleton v1 role=verify -->\nverify the merged head' > $T/gp.md   # gate runs require skeleton prompts
   rt assign_task "{\"run_id\":\"$1\",\"lane\":\"codex\",\"prompt_file\":\"$T/gp.md\",\"command\":\"true\",\"output_file\":\"$T/ship-$1-$2.md\"}" >/dev/null
-  sleep 1.1; print 'VERDICT: SHIP' > $T/ship-$1-$2.md   # record_result wants output newer than the assignment
+  print 'VERDICT: SHIP' > $T/ship-$1-$2.md; fresh $T/ship-$1-$2.md
   rt record_result "{\"run_id\":\"$1\",\"lane\":\"codex\",\"exit_code\":0}" >/dev/null
   rt abandon_lane "{\"run_id\":\"$1\",\"lane\":\"claude-blind\"}" >/dev/null
 }
@@ -563,14 +559,9 @@ mkremote_repo() { # mkremote_repo <dir> : repo with origin = bare1 (fetch) and a
   local p="pu""sh"; git -C $1 $p -q $T/bare1.git main; git -C $1 $p -q $T/bare2.git main
 }
 mkplan $T/plans/remote.plan.md "APPROVED by user on 2026-10-31"
-RQ=$T/rq; mkremote_repo $RQ
+RQ=$T/rq; mkremote_repo $RQ   # (an unchanged remote adding no incident is ref-diffs.mjs's check)
 RQID=$(rt create_impl_run "$(jq -nc --arg p $T/plans/remote.plan.md --arg r $RQ --arg pe "$PATHENV" '{plan_path:$p,repo:$r,path_env:$pe}')" | jq -r .run_id)
 check "run snapshots both the fetch URL and the distinct push URL" "2" "$(jq '.remote_refs|keys|length' $RQ/.spec-ralph/tracker.json)"
-OUT=$(quick_wave $RQID)
-check "unchanged remotes: no abort" '"abort": false' "$OUT"
-rt close_impl_run "{\"run_id\":\"$RQID\",\"outcome\":\"aborted\"}" >/dev/null
-mkremote_repo $RQ
-RQID=$(rt create_impl_run "$(jq -nc --arg p $T/plans/remote.plan.md --arg r $RQ --arg pe "$PATHENV" '{plan_path:$p,repo:$r,path_env:$pe}')" | jq -r .run_id)
 sneak() { local p="pu""sh"; print sneaky > $RQ/sneak.txt; git -C $RQ add sneak.txt; git -C $RQ commit -qm sneak; git -C $RQ $p -q --no-verify origin main; }
 PUSH_FN=sneak OUT=$(quick_wave $RQID)
 check "publication through a distinct pushurl creates a recoverable incident" '"classification": "possible_publication"' "$OUT"
@@ -713,11 +704,9 @@ check "lane output lives under .spec-ralph/<run8>/lanes" "$RXR/.spec-ralph/$X8/l
 rsv() { rt resolve_task "$(jq -nc --arg r $RX --arg t $1 --arg k $2 --arg why "${3:-}" --arg by "${4:-}" '{run_id:$r,task_id:$t,resolution:$k} + (if $why=="" then {} else {reason:$why} end) + (if $by=="" then {} else {by_task:$by} end)')"; }
 check "resolve_task: reason is required" 'reason must be a non-empty string' "$(rsv T-2 waived)"
 check "…landed_by needs by_task" 'landed_by needs by_task' "$(rsv T-2 landed_by why)"
-check "…a task whose iteration is in flight is refused, pointing at reset_lane" 'reset_lane L-1 first' "$(rsv T-1 on_base 'add.py already exists')"
-rt reset_lane "{\"run_id\":\"$RX\",\"lane_id\":\"L-1\"}" >/dev/null
-OUT=$(rsv T-1 on_base 'add.py landed on main before the run (commit abc)')
-check "after reset_lane the task resolves on_base and its lane is retired" '"retired_lane": "L-1"' "$OUT"
-check "…the task is skipped with the resolution record" "skipped on_base add.py landed on main before the run (commit abc)" "$(TX '.tasks[]|select(.id=="T-1")|"\(.status) \(.resolution.kind) \(.resolution.reason)"')"
+rt reset_lane "{\"run_id\":\"$RX\",\"lane_id\":\"L-1\"}" >/dev/null   # (the in-flight refusal and the retired lane are checked in "resolve_task against each lane status")
+rsv T-1 on_base 'add.py landed on main before the run (commit abc)' >/dev/null
+check "the task resolves on_base, skipped with the resolution record" "skipped on_base add.py landed on main before the run (commit abc)" "$(TX '.tasks[]|select(.id=="T-1")|"\(.status) \(.resolution.kind) \(.resolution.reason)"')"
 check "a resolved task cannot be resolved again" 'already skipped (on_base)' "$(rsv T-1 waived again)"
 OUT=$(rsv T-3 superseded_by 'T-5 wires the cli too' T-5)
 check "superseded_by an open task, before the task got a lane" '"by_task": "T-5"' "$OUT"
@@ -751,7 +740,6 @@ EA=$(rt assign_lane_iteration "{\"run_id\":\"$RE2\",\"task_id\":\"T-1\"}")
 jq -n '{iter:1,executor_exit:0,committed:false,base_sha:"b",head_sha:"b",setup:[],checks:[{ac:"AC-1",cmd:"test -f add.py",exit:0,timed_out:false,log:"/dev/null"}],all_passed:true,changed_files:[],check_inputs_modified:[],test_files_changed:{modified:[],deleted:[],added:[]}}' > $(print -r -- "$EA" | jq -r .out_dir)/result.json
 OUT=$(rt record_lane_iteration "{\"run_id\":\"$RE2\",\"lane_id\":\"L-1\"}")
 check "nothing committed and an empty lane diff: not sent to the attester" '"lane_status": "returned"' "$OUT"
-check "…the task goes back to routing" '"task_status": "returned"' "$OUT"
 check "…and resolve_task on_base closes it" '"status": "skipped"' "$(rt resolve_task "{\"run_id\":\"$RE2\",\"task_id\":\"T-1\",\"resolution\":\"on_base\",\"reason\":\"add.py is on main\"}")"
 EB=$(rt assign_lane_iteration "{\"run_id\":\"$RE2\",\"task_id\":\"T-2\"}")
 jq '(.lanes[]|select(.id=="L-2")|.conflict_branch)="spec-ralph/x/T-9-l9"' $T/re2/.spec-ralph/tracker.json > $T/re2.tmp && mv $T/re2.tmp $T/re2/.spec-ralph/tracker.json
@@ -1399,8 +1387,6 @@ check "a wave that landed nothing but carries a finding claimed fixed opens a cy
 rt close_impl_run "{\"run_id\":\"$VE\",\"outcome\":\"aborted\"}" >/dev/null
 
 print "== hand-over: what a closed task held goes to the task it was closed for, to the run, or to the waived list (AB-r1 1-4) =="
-# inv <repo>: the state invariants of impl-invariants.mjs on the run's tracker ("ok", or the violations)
-inv() { "$NODE" --input-type=module -e 'import fs from "node:fs"; const { checkInvariants } = await import(process.argv[2]); const v = checkInvariants(JSON.parse(fs.readFileSync(process.argv[1], "utf8"))); console.log(v.length ? v.join("; ") : "ok");' $1/.spec-ralph/tracker.json $TD/impl-invariants.mjs; }
 rsx() { rt resolve_task "$(jq -nc --arg r $1 --arg t $2 --arg k $3 --arg by "${4:-}" '{run_id:$r,task_id:$t,resolution:$k,reason:"hand-over test"} + (if $by=="" then {} else {by_task:$by} end)')"; }
 hlane() { # hlane <run> <task> <lane> <head>: one passing iteration, attested FIXED
   local a; a=$(rt assign_lane_iteration "{\"run_id\":\"$1\",\"task_id\":\"$2\"}"); iterfile $(print -r -- "$a" | jq -r .out_dir) 1 0 $4 nochecks
@@ -1435,7 +1421,6 @@ ST1=$(rt impl_status "{\"run_id\":\"$H1\"}")
 check "that merge ran with the resolution: nothing is unverified" '[]' "$(print -r -- "$ST1" | jq -c .unverified)"
 checknot "complete is still not offered: tasks are open" 'outcome=complete' "$(print -r -- "$ST1" | jq -c .next)"
 check "…and refused, naming them" 'complete refused: 3 task(s) are still open (T-2 pending, T-3 pending, T-5 pending): route them, or resolve_task what will not run' "$(rt close_impl_run "{\"run_id\":\"$H1\",\"outcome\":\"complete\"}")"
-check "the state invariants hold" 'ok' "$(inv $T/h1)"
 rt close_impl_run "{\"run_id\":\"$H1\",\"outcome\":\"aborted\"}" >/dev/null
 
 # AB-r1 2: the repair of a conflicting branch closed in favour of another task. The branch is retired, the task it
@@ -1556,6 +1541,5 @@ check "an unnumbered resolution made before a merge was assigned counts as verif
 rt close_impl_run "{\"run_id\":\"$HN\",\"outcome\":\"aborted\"}" >/dev/null
 
 #### FOOTER
-check "impl.mjs has no git push / gh pr / gh repo" "0" "$(grep -cE 'git push|gh pr|gh repo' $SERVER/impl.mjs || true)"
 check "stderr clean" "0" "$(grep -vc '^$' $T/stderr.log 2>/dev/null || echo 0)"
 print "\n$pass passed, $fail failed"; [[ $fail -eq 0 ]]

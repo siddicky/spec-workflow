@@ -415,7 +415,7 @@ try {
     assert.equal(fx.state().lanes[0].attempts.length, 1);
     // a dispatcher that waits: it records the iteration when the worker is done, then the budget is spent
     const loop = dispatchAsync(fx, ["--max-actions", "1"]);
-    await sleep(1000);
+    await waitFor(() => readLog(fx).some((e) => e.tool === "dispatch" && e.args.event === "start"), "the dispatcher to start"); // it has read the board by then; one poll with a running worker taking nothing is the --once check above
     assert.deepEqual(toolsOf(readLog(fx)), [], "still running: it only waits");
     fx.release("exec");
     const done = await loop.done;
@@ -942,11 +942,13 @@ try {
     launchByHand(a.command, fx.env);
     await waitFor(() => exists(path.join(a.out_dir, "lane.pid")), "lane.pid");
     const wait = dispatchAsync(fx, ["--decider", FAKE_TEMPLATE, "--max-decisions", "1"], { decider: true });
-    await sleep(1500);
-    assert.deepEqual(deciderRows(readLog(fx)), [], "a running lane is waited for, not a decision");
+    await waitFor(() => readLog(fx).some((e) => e.tool === "dispatch" && e.args.event === "start"), "the dispatcher to start"); // while the lane is held
     fx.release("exec");
     const r = await wait.done;
     assert.equal(r.code, 0, `${r.out}${r.err}`);
+    const recorded = r.log.findIndex((e) => e.tool === "record_lane_iteration");
+    assert.ok(recorded >= 0, "the finished lane was recorded");
+    assert.deepEqual(deciderRows(r.log.slice(0, recorded)), [], "a running lane is waited for, not a decision: no session before the record");
     assert.equal(intervals(fx).length, 1, "the executor ran once");
     assert.deepEqual(deciderRows(r.log, "launch"), []);
   });
@@ -1031,8 +1033,7 @@ try {
 } finally {
   for (const fx of scenarios) await stopWorkers(fx);
   for (const pid of launched) for (const target of [-pid, pid]) try { process.kill(target, "SIGKILL"); } catch {}
-  await sleep(300);
-  fs.rmSync(root, { recursive: true, force: true });
+  fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }); // a just-killed worker may still be writing into it
 }
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

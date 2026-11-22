@@ -10,8 +10,8 @@ LAUNCH=$SRV/bin/review-tracker.sh
 T=/tmp/rt-launch; rm -rf $T && mkdir -p $T/home
 pass=0; fail=0
 check() { if [[ "$3" == *"$2"* ]]; then pass=$((pass+1)); print "PASS: $1"; else fail=$((fail+1)); print "FAIL: $1\n  want: $2\n  got: ${3:0:300}"; fi }
-list() { ( printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"t","version":"0"}}}'; sleep 0.3
-  printf '%s\n' '{"jsonrpc":"2.0","id":2,"method":"tools/list"}'; sleep 0.4 ) | HOME=$T/home CLAUDE_PLUGIN_ROOT=$PLUGIN sh -c "$1" 2>$T/stderr.log | jq -c 'if .id==1 then .result.serverInfo.version else (.result.tools|length) end' | tr '\n' ' '; }
+list() { ( printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"t","version":"0"}}}'
+  printf '%s\n' '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' ) | HOME=$T/home CLAUDE_PLUGIN_ROOT=$PLUGIN sh -c "$1" 2>$T/stderr.log | jq -c 'if .id==1 then .result.serverInfo.version else (.result.tools|length) end' | tr '\n' ' '; }
 # the exact command/args the manifest declares
 CMD=$(jq -r '.mcpServers["review-tracker"] | .command + " " + (.args|join(" "))' $PLUGIN/.mcp.json | sed 's#${CLAUDE_PLUGIN_ROOT}#'"$PLUGIN"'#')
 check ".mcp.json uses the plugin-root token" 'CLAUDE_PLUGIN_ROOT' "$(jq -c . $PLUGIN/.mcp.json)"
@@ -37,5 +37,5 @@ check "too-old node is refused with a clear message" "need Node >= 22" "$ERR"
 check "…exit code 127" "127" "$RC"
 ERR=$(HOME=$T/home REVIEW_TRACKER_NODE=$T/does-not-exist sh $LAUNCH 2>&1 </dev/null); RC=$?
 check "explicit missing node is reported" "Node >= 22 not found" "$ERR"
-check "explicit REVIEW_TRACKER_STATE_DIR wins" "yes" "$(HOME=$T/home REVIEW_TRACKER_STATE_DIR=$T/custom sh -c "( printf '%s\n' '{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{},\"clientInfo\":{\"name\":\"t\",\"version\":\"0\"}}}'; sleep 0.4 ) | sh $LAUNCH >/dev/null 2>&1; [ -d $T/custom ] && echo yes || echo no")"
+check "explicit REVIEW_TRACKER_STATE_DIR wins" "yes" "$(HOME=$T/home REVIEW_TRACKER_STATE_DIR=$T/custom sh -c "( printf '%s\n' '{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{},\"clientInfo\":{\"name\":\"t\",\"version\":\"0\"}}}' ) | sh $LAUNCH >/dev/null 2>&1; [ -d $T/custom ] && echo yes || echo no")"
 print "\n$pass passed, $fail failed"; [[ $fail -eq 0 ]]

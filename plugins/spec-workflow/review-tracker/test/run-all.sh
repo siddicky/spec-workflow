@@ -1,6 +1,6 @@
 #!/bin/zsh
 # Run every review-tracker contract test against the packaged server (../server), in parallel.
-# Usage: zsh run-all.sh [expected-version]     (default: the version in server/review-tracker.mjs)
+# Usage: zsh run-all.sh
 #   RT_JOBS=<n>   shards at once (default 50; RT_JOBS=1 runs them one after another, same shards, same checks)
 #   RT_LOGS=<dir> where each shard's log, exit code and seconds go (default: a new temp dir, kept)
 #   RT_ONLY=<text> only the shards whose name contains the text
@@ -10,7 +10,6 @@
 # Exit code: 1 if any shard failed.
 set -u
 TD=${0:A:h}
-VER=${1:-$(sed -n 's/^const SERVER_VERSION = "\(.*\)";/\1/p' $TD/../server/review-tracker.mjs)}
 JOBS=${RT_JOBS:-50}
 LOGS=${RT_LOGS:-$(mktemp -d /private/tmp/rt-logs.XXXXXX)}
 mkdir -p $LOGS
@@ -19,7 +18,19 @@ zmodload zsh/datetime
 # name | file | sections (all, or "3,7-9") | arguments of the test file
 SHARDS=(
   # the long shards first: xargs starts them in this order
-  "impl-5-16|test-impl.sh|5-16|"
+  "dispatch|test-dispatch.sh|all|"
+  "repro-handoff|test-repro-handoff.sh|all|"
+  "workspace-1-5|test-workspace.sh|1-5|"
+  "workspace-6-7-11|test-workspace.sh|6-7,11|"
+  "workspace-8-10|test-workspace.sh|8-10|"
+  "v19|test-v19.sh|all|"
+  "runners-12-16|test-runners.sh|12-16,19|"
+  "runners-1-2-6|test-runners.sh|1,2,6,19|"
+  "runners-3-5|test-runners.sh|3-5,19|"
+  "runners-10-18|test-runners.sh|10-11,17-18,19|"
+  "runners-7-9|test-runners.sh|7-9,19|"
+  "impl-5-6_9-16|test-impl.sh|5-6,9-16|"
+  "impl-7-8|test-impl.sh|7-8|"
   "impl-38|test-impl.sh|38|"
   "impl-39|test-impl.sh|39|"
   "impl-18-23|test-impl.sh|18-23|"
@@ -31,38 +42,30 @@ SHARDS=(
   "impl-40-41|test-impl.sh|40-41|"
   "impl-1-4|test-impl.sh|1-4|"
   "impl-17|test-impl.sh|17|"
-  "runners-12-16|test-runners.sh|1,12-16,19|"
-  "runners-1-6|test-runners.sh|1-6,19|"
-  "runners-17-18|test-runners.sh|1,17-18,19|"
-  "runners-10-11|test-runners.sh|1,10-11,19|"
-  "runners-7-9|test-runners.sh|1,5,7-9,19|"
-  "v19|test-v19.sh|all|"
-  "experiment|test-experiment.sh|all|"
+  "orchestration|test-orchestration.sh|all|"
   "reliability|test-reliability.sh|all|"
-  "audit-fixes|test-audit-fixes.sh|all|"
-  "executor-recovery|test-executor-recovery.sh|all|"
-  "red-removed|test-red-removed.sh|all|"
-  "repro-handoff|test-repro-handoff.sh|all|"
   "gate-model|test-gate-model.sh|all|"
+  "integration-wiring|test-integration-wiring.sh|all|"
+  "ref-diffs|test-ref-diffs.sh|all|"
+  "audit-fixes|test-audit-fixes.sh|all|"
+  "env-dedupe|test-env-dedupe.sh|all|"
+  "experiment|test-experiment.sh|all|"
+  "vacuous-checks|test-vacuous-checks.sh|all|"
   "impl-seq|test-impl-seq.sh|all|"
   "impl-v19|test-impl-v19.sh|all|"
-  "workspace|test-workspace.sh|all|"
+  "executor-recovery|test-executor-recovery.sh|all|"
+  "pins-and-lanes|test-pins-and-lanes.sh|all|"
+  "escalation|test-escalation.sh|all|"
+  "companions|companions.sh|all|"
+  "edit-fallback|test-test-edit-fallback.sh|all|"
   "v13|test-v13.sh|all|"
   "v14|test-v14.sh|all|"
-  "v15|test-v15.sh|all|$VER"
-  "v16|test-v16.sh|all|$VER"
-  "close-run|test-close-run.sh|all|$VER"
-  "companions|companions.sh|all|"
+  "v15|test-v15.sh|all|"
+  "v16|test-v16.sh|all|"
+  "close-run|test-close-run.sh|all|"
   "launcher|launcher.sh|all|"
   "jev-integrity|test-jev-integrity.sh|all|"
-  "vacuous-checks|test-vacuous-checks.sh|all|"
-  "edit-fallback|test-test-edit-fallback.sh|all|"
-  "ref-diffs|test-ref-diffs.sh|all|"
-  "env-dedupe|test-env-dedupe.sh|all|"
-  "integration-wiring|test-integration-wiring.sh|all|"
   "ready-time|test-ready-time.sh|all|"
-  "orchestration|test-orchestration.sh|all|"
-  "dispatch|test-dispatch.sh|all|"
   "state-dir|state-dir.sh|all|"
   "runner-selftest|run-all-selftest.sh|all|"
 )

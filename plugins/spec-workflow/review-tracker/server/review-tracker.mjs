@@ -99,8 +99,10 @@ import * as WS from "./workspace.mjs";
 import * as EXP from "./experiment.mjs";
 import * as RT from "./ready-time.mjs";
 
+// Durable writes; the test runner turns fsync off (it dominates run time under parallel load). Production keeps it.
+const FSYNC = process.env.REVIEW_TRACKER_NO_FSYNC !== "1";
 const SERVER_NAME = "review-tracker";
-const SERVER_VERSION = "1.16.0";
+const SERVER_VERSION = "1.17.0";
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 // Where the run index (+ its lock/quarantine files) lives. Default: beside this file (legacy install,
 // tests). Packaged as a plugin the install dir is replaced on update, so the launcher points
@@ -173,7 +175,7 @@ function atomicWrite(file, data) {
   try {
     fd = fs.openSync(tmp, "w");
     fs.writeFileSync(fd, data);
-    fs.fsyncSync(fd);
+    if (FSYNC) fs.fsyncSync(fd);
     fs.renameSync(tmp, file);
   } finally {
     if (fd >= 0) {
@@ -754,6 +756,9 @@ function computeGate(state) {
   out.deferred_review_risks = Object.entries(state.lanes ?? {}).flatMap(([lane, l]) => (l.results ?? []).flatMap((r) => (r.review_reconciliation?.findings ?? []).filter((f) => r.review_reconciliation.resolutions?.[f.local_id]?.disposition === "deferred").map((f) => ({ lane, cycle: r.cycle, ...f, resolution: r.review_reconciliation.resolutions[f.local_id] }))));
   if (out.deferred_review_risks.length) out.warnings.push(`retained deferred review risk: ${out.deferred_review_risks.map((r) => `${r.lane}/${r.local_id}: ${r.description}`).join("; ")}`);
   if (h.unreconciled.length) out.reasons.push(`${h.unreconciled.length} review findings/results await reconcile_review`);
+  out.escalated_rejections = escalatedRejections(state);
+  if (out.escalated_rejections.length)
+    out.warnings.push(`rejected on the user's ruling with no runtime evidence: ${out.escalated_rejections.map((e) => e.id).join(", ")} — list them at approval`);
   const ids = (list) => list.map((d) => d.id);
   if (h.unadjudicated.length) {
     const again = h.unadjudicated.filter((d) => d.reported_again);
@@ -1202,6 +1207,24 @@ function reviewRunEvidence(state, claim, evidence, outcome, { stored = false, cu
   return receipt;
 }
 
+// Rejections that rest on the user's ruling instead of a receipt: ledger findings adjudicated INVALID with
+// user_decision (still in force), and review findings reconciled as rejected with one. Every cycle's are kept.
+function escalatedRejections(state) {
+  const out = G.defectViews(state)
+    .filter((d) => d.disposition === "ADJUDICATED-INVALID" && d.root.user_decision)
+    .map((d) => ({ id: d.id, severity: d.severity ?? d.severity_reported, title: findingTitle(d.root), decision: d.root.user_decision.text }));
+  for (const [name, lane] of Object.entries(state.lanes ?? {}))
+    for (const r of lane.results ?? []) {
+      const receipt = r.review_reconciliation;
+      for (const [local, res] of Object.entries(receipt?.resolutions ?? {}))
+        if (res.disposition === "rejected" && res.user_decision) {
+          const f = receipt.findings?.find((x) => x.local_id === local);
+          out.push({ id: `${name}/${local}`, cycle: r.cycle ?? null, severity: f?.severity ?? null, title: f?.description ?? null, decision: res.user_decision });
+        }
+    }
+  return out;
+}
+
 function reviewRuntimeStatus(state, defects) {
   if (!state.runtime) return [];
   // Fingerprint once per call, a failure included; never across calls, so a changed baseline is still caught.
@@ -1215,6 +1238,7 @@ function reviewRuntimeStatus(state, defects) {
     const f = d.root;
     const result = (status, evidence_id, reason) => ({ claim: f.id, status, evidence_id: evidence_id ?? null, ...(reason ? { reason } : {}) });
     if (!d.disposition) return result("pending", null, "awaiting adjudication");
+    if (d.disposition === "ADJUDICATED-INVALID" && f.user_decision) return result("user_decision", null);
     if (f.runtime_obligation && planObligation(state, f.runtime_obligation))
       return { ...result("pending", null), build_obligation: f.runtime_obligation };
     if (d.disposition === "ADOPTED" && !d.fix_attestation) {
@@ -1574,7 +1598,7 @@ tools.create_run = {
         const fd = fs.openSync(trackerFile, "wx");
         try {
           fs.writeFileSync(fd, JSON.stringify(state, null, 2) + "\n");
-          fs.fsyncSync(fd);
+          if (FSYNC) fs.fsyncSync(fd);
         } finally {
           fs.closeSync(fd);
         }
@@ -2184,8 +2208,8 @@ function reviewReceipt(raw, structured, target, mustFix, countMismatchEvidence =
 }
 
 tools.reconcile_review = {
-  description: "Account for every returned review finding. Map to a ledger finding (new or duplicate), reject with evidence, or defer MINOR/NOTE or explicit new scope with risk retained. The ledger finding may carry a higher severity than the lane gave; a lower one (an EDGE finding recorded as MINOR/NOTE per the realism rule) needs downgrade_evidence, and so does deferring a CRITICAL/MAJOR as a known issue; a scope_kind=stakes finding is never downgraded or deferred. Downgraded and deferred findings are listed under retained_risks. Supply review_result to repair a malformed contract; replacing it invalidates prior reconciliation. When the FIX-FIRST count differs from the structured CRITICAL/MAJOR count, count_mismatch_evidence (why the structured list is the complete one) accepts it. Never adopts model allegations automatically.",
-  schema: { type: "object", required: ["run_id", "lane"], properties: { run_id: { type: "string" }, lane: { type: "string" }, attempt_id: { type: "string" }, review_result: { type: "object" }, count_mismatch_evidence: { type: "string", description: "accept a structured result whose CRITICAL/MAJOR count differs from the lane's FIX-FIRST count (recorded)" }, resolutions: { type: "array", items: { type: "object", required: ["local_id", "disposition", "evidence"], properties: { local_id: { type: "string" }, disposition: { type: "string", enum: ["new", "duplicate", "rejected", "deferred"] }, finding_id: { type: "string" }, evidence: { type: "string" }, downgrade_evidence: { type: "string", description: "realism evidence (why the finding is EDGE) for a ledger severity below the lane's, or for deferring a CRITICAL/MAJOR; refused for scope_kind=stakes" }, override: { type: "boolean" } } } } } },
+  description: "Account for every returned review finding. Map to a ledger finding (new or duplicate), reject with evidence (on a runtime run: a contradicted OrbStack receipt, or user_decision when no runtime check can settle it and the user ruled it out), or defer MINOR/NOTE or explicit new scope with risk retained. The ledger finding may carry a higher severity than the lane gave; a lower one (an EDGE finding recorded as MINOR/NOTE per the realism rule) needs downgrade_evidence, and so does deferring a CRITICAL/MAJOR as a known issue; a scope_kind=stakes finding is never downgraded or deferred. Downgraded and deferred findings are listed under retained_risks. Supply review_result to repair a malformed contract; replacing it invalidates prior reconciliation. When the FIX-FIRST count differs from the structured CRITICAL/MAJOR count, count_mismatch_evidence (why the structured list is the complete one) accepts it. Never adopts model allegations automatically.",
+  schema: { type: "object", required: ["run_id", "lane"], properties: { run_id: { type: "string" }, lane: { type: "string" }, attempt_id: { type: "string" }, review_result: { type: "object" }, count_mismatch_evidence: { type: "string", description: "accept a structured result whose CRITICAL/MAJOR count differs from the lane's FIX-FIRST count (recorded)" }, resolutions: { type: "array", items: { type: "object", required: ["local_id", "disposition", "evidence"], properties: { local_id: { type: "string" }, disposition: { type: "string", enum: ["new", "duplicate", "rejected", "deferred"] }, finding_id: { type: "string" }, evidence: { type: "string" }, downgrade_evidence: { type: "string", description: "realism evidence (why the finding is EDGE) for a ledger severity below the lane's, or for deferring a CRITICAL/MAJOR; refused for scope_kind=stakes" }, override: { type: "boolean" }, user_decision: { type: "string", description: "rejected only: the user's own ruling, quoted, for a finding no runtime check can settle (ambiguous wording, a design objection). Replaces the contradicted OrbStack receipt. Never your own judgment" } } } } } },
   run(params) {
     const state = loadRun(params.run_id); requireOpen(state);
     const lane = laneOrThrow(state, params.lane);
@@ -2223,7 +2247,11 @@ tools.reconcile_review = {
         if (f.scope_kind === "stakes") throw new ToolError(`${f.local_id} is a stakes finding: it cannot be deferred`);
         if (!downgraded) throw new ToolError("a blocking finding can be deferred only as a known issue with downgrade_evidence (realism: why it is EDGE), or as explicit new scope with override");
       }
-      if (state.runtime && ["rejected", "deferred"].includes(resolution.disposition)) {
+      if (resolution.user_decision !== undefined) {
+        requireString(resolution.user_decision, "user_decision");
+        if (resolution.disposition !== "rejected") throw new ToolError("user_decision applies only to a rejected finding");
+      }
+      if (state.runtime && ["rejected", "deferred"].includes(resolution.disposition) && resolution.user_decision === undefined) {
         reviewRunEvidence(state, `${params.lane}/${f.local_id}`, resolution.evidence, resolution.disposition === "rejected" ? "contradicted" : "verified");
       }
       const old = Object.hasOwn(receipt.resolutions, resolution.local_id) ? receipt.resolutions[resolution.local_id] : undefined;
@@ -2746,7 +2774,7 @@ tools.approve_review_scope = {
 
 tools.adjudicate = {
   description:
-    "Adjudicate a ledger finding: ADOPTED (fix it), ADJUDICATED-INVALID (reject), STALE (already answered empirically). Adjudication is immutable; re-adjudication requires force=true plus a reason (history kept). Adopting a CRITICAL/MAJOR needs evidence: an evidenced CONFIRM, a blind re-discovery, a repro on the finding, or `evidence` here (what you checked). Without it, cross-examine first (assign_task kind=attest): agreement between models is weak evidence. A merged finding resolves to the finding that carries it (resolved_from). cycle_fixed records a fix event: FIXED attestations and reviews count for it only when they come after it, and a report recorded after it reopens the finding, so record the fix first, then attest. A report recorded after an ADJUDICATED-INVALID or STALE adjudication makes the finding unadjudicated again: adjudicate it again (force=true with a note).",
+    "Adjudicate a ledger finding: ADOPTED (fix it), ADJUDICATED-INVALID (reject), STALE (already answered empirically). On a runtime run a rejection needs a contradicted OrbStack receipt, or user_decision: the user's own ruling on a claim no runtime check can settle, quoted (never your own judgment; listed under escalated_rejections at the gate). Adjudication is immutable; re-adjudication requires force=true plus a reason (history kept). Adopting a CRITICAL/MAJOR needs evidence: an evidenced CONFIRM, a blind re-discovery, a repro on the finding, or `evidence` here (what you checked). Without it, cross-examine first (assign_task kind=attest): agreement between models is weak evidence. A merged finding resolves to the finding that carries it (resolved_from). cycle_fixed records a fix event: FIXED attestations and reviews count for it only when they come after it, and a report recorded after it reopens the finding, so record the fix first, then attest. A report recorded after an ADJUDICATED-INVALID or STALE adjudication makes the finding unadjudicated again: adjudicate it again (force=true with a note).",
   schema: {
     type: "object",
     required: ["run_id", "finding_id", "disposition"],
@@ -2759,12 +2787,17 @@ tools.adjudicate = {
       evidence: { type: "string", description: "what shows the CRITICAL/MAJOR is real (a reproduction, the exact lines, a check you ran); required to adopt one with no evidenced corroboration" },
       cycle_fixed: { type: "integer", minimum: 1 },
       force: { type: "boolean" },
+      user_decision: { type: "string", description: "ADJUDICATED-INVALID only: the user's ruling, quoted, for a claim no runtime check can settle (ambiguous wording, a design objection). Replaces the contradicted OrbStack receipt on a runtime run. Never your own judgment" },
     },
   },
   run(params) {
     const state = loadRun(params.run_id);
     requireOpen(state);
     if (!DISPOSITIONS.includes(params.disposition)) throw new ToolError(`disposition must be one of ${DISPOSITIONS.join(", ")}`);
+    if (params.user_decision !== undefined) {
+      requireString(params.user_decision, "user_decision");
+      if (params.disposition !== "ADJUDICATED-INVALID") throw new ToolError("user_decision applies only to ADJUDICATED-INVALID (STALE is answered empirically; adopting needs no ruling)");
+    }
     if (params.cycle_fixed !== undefined) requireInt(params.cycle_fixed, "cycle_fixed", { min: 1 });
     if (params.note !== undefined) requireString(params.note, "note");
     const f = liveFinding(state, params.finding_id); // a merged finding resolves to the one that carries it
@@ -2774,7 +2807,11 @@ tools.adjudicate = {
     if (f.disposition && params.force === true && !params.note)
       throw new ToolError("forced re-adjudication requires a note explaining why");
     if (params.evidence !== undefined) requireString(params.evidence, "evidence");
-    if (state.runtime) {
+    if (state.runtime && params.user_decision !== undefined) {
+      if (params.runtime_obligation !== undefined) throw new ToolError("runtime_obligation applies only to ADOPTED");
+      f.runtime_disposition = null;
+      f.runtime_obligation = null;
+    } else if (state.runtime) {
       if (params.runtime_obligation !== undefined && (params.disposition !== "ADOPTED" || !planObligation(state, params.runtime_obligation)))
         throw new ToolError("runtime_obligation must name a pin in the current gated plan for proposed behavior");
       const obligation = params.runtime_obligation ?? f.runtime_obligation;
@@ -2807,8 +2844,12 @@ tools.adjudicate = {
         disposition: f.disposition,
         note: f.disposition_note,
         cycle_fixed: f.cycle_fixed,
+        ...(f.user_decision ? { user_decision: f.user_decision } : {}),
       });
     }
+    // A ruling answers this adjudication only: any later one (a re-report forces it) needs its own receipt or ruling.
+    if (params.user_decision !== undefined) f.user_decision = { text: params.user_decision, at: nowIso() };
+    else delete f.user_decision;
     // every adjudication resets cycle_fixed unless explicitly (re)supplied — ADJUDICATED-INVALID must not look fixed.
     // It is an event in the ledger order: it answers the reports on record now (a later report re-opens a dismissed
     // defect), and a cycle_fixed is a fix event (a later report says that fix did not hold).
@@ -4023,6 +4064,7 @@ tools.close_run = {
       new_must_fix_this_cycle: g.new_must_fix_this_cycle ?? [],
       unconfirmed_must_fix: g.unconfirmed_must_fix ?? [],
       late_findings: g.late_findings,
+      escalated_rejections: g.escalated_rejections ?? [],
     };
     pushEvent(state, `run closed (gate ${g.gate}): ${reason}`);
     saveRun(state);

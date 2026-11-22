@@ -10,7 +10,7 @@
 //   assign_lane_attest / record_lane_attest (per lane) -> assign_wave_merge / record_wave_merge ->
 //   open_wave_gate / record_wave_gate] x waves -> close_impl_run
 // The plan's "## Pins" are parsed, linted and shown to the wave gate as required coverage; no lane writes a pin's
-// tests first (the red-first phase was removed in 1.15.0; a tracker that holds red data is read, never run).
+// tests first.
 // The tracker never launches a process: assign_* returns a ready-to-run command (lane-iter.mjs,
 // wave-merge.mjs, a companion) for the skill to run as a background task.
 
@@ -32,6 +32,8 @@ import * as EXP from "./experiment.mjs";
 import { reservePort, legacyPort } from "./ports.mjs";
 import * as OR from "./orchestration.mjs";
 import * as RT from "./ready-time.mjs";
+// Durable writes; the test runner turns fsync off (it dominates run time under parallel load). Production keeps it.
+const FSYNC = process.env.REVIEW_TRACKER_NO_FSYNC !== "1";
 // The baseline matcher lives with wave-merge; a copy of the server without bin/ (the test harness) keeps the stored
 // signatures instead.
 let failureSignatures = null, failureEvidence = null, signatureDelta = null, environmentReceipt = null;
@@ -188,8 +190,6 @@ const ATTEST_RE = /^ATTEST\s+(T-\d+):\s*(FIXED|PARTIAL|NOT-FIXED)\b\s*(?:[—–
 // The attester's answer to one test-integrity flag; a list marker or backticks in front are tolerated.
 // The prompt shows the format in backticks, so a line wrapped in them (`FLAG J-1: OK`) counts too.
 const FLAG_RE = /^[-*>`\s]*FLAG\s+(J-\d+)`?:\s*(OK|PROBLEM)\b`?\s*(?:[—–:-]+\s*(.*?))?`?\s*$/i;
-// A run created with red_first (removed in 1.15.0) keeps the flag; the lane tools refuse it while it is open.
-const REDFIRST_REMOVED = "red-first was removed in 1.15.0";
 
 const sha256 = (s) => crypto.createHash("sha256").update(s).digest("hex");
 const uniqArr = (a) => [...new Set(a)];
@@ -674,9 +674,6 @@ export function parsePlan(text, pathEnv, repo, ws = null) {
       if (tests && !a.pins?.length && !a.no_test) warnings.push(`${a.ac}: its check \`${a.check.cmd}\` runs tests, but the AC has no pin and no "no test:" line under "## Pins"`);
       if (!tests && a.pins?.length) warnings.push(`${a.ac}: it has pins, but its check \`${a.check.cmd}\` runs no test, so the tests written for the pins are not what the check runs`);
     }
-  // "## Test runner" served only the removed red phase: the section is accepted, never read, and said to be ignored.
-  if (sectionByPrefix(secs, (k) => k.startsWith("test runner")))
-    warnings.push('"## Test runner" is ignored: it served only the red-first phase, which was removed in 1.15.0 (delete the section)');
   // A step that carries too many pins is one acceptance decision for too many behaviours (orchestration.mjs)
   warnings.push(...OR.splitWarnings(steps, acs));
   // A [new] check that names a test file which is absent at base and that no step creates: the runner may skip the
@@ -1944,12 +1941,6 @@ export function registerImplTools(tools, H) {
   // (jev-integrity.mjs heuristicTestEditFlags). Read live, so a resumed run reports the key that exists now. The
   // warning rides the lint channel (`warnings`) so the operator sees it before the first lane runs.
   const testEditReview = () => ({ typesafe: jevAvailability(), fallback: "heuristic" });
-  // A run created with red_first: true before 1.15.0 can still be read and closed, but no lane moves on it: the
-  // red phase it was started in no longer exists.
-  const refuseLegacyRedFirst = (s) => {
-    if (s.red_first === true)
-      throw new ToolError(`run ${s.run_id} was created with red_first, which was removed in 1.15.0: close_impl_run it and start a new run (its red data is kept in the tracker and ignored)`);
-  };
   const typesafeWarnings = () => {
     const ts = jevAvailability();
     return ts.available ? [] : [`TypeSafe not configured: test edits get only the heuristic check (removed/loosened assertions, skips). To enable: ${ts.configure}`];
@@ -2076,7 +2067,7 @@ export function registerImplTools(tools, H) {
     const fd = fs.openSync(file, "wx");
     try {
       fs.writeFileSync(fd, JSON.stringify(s, null, 2) + "\n");
-      fs.fsyncSync(fd);
+      if (FSYNC) fs.fsyncSync(fd);
     } finally {
       fs.closeSync(fd);
     }
@@ -2148,7 +2139,6 @@ export function registerImplTools(tools, H) {
       } catch {}
       if (ex?.status === "open") {
         if (ex.plan_sha256 !== planSha) throw new ToolError(`open run ${ex.run_id} exists for this plan with a different plan hash; close_impl_run it first`);
-        refuseLegacyRedFirst(ex);
         for (const a of Object.keys(ex.repos)) requireDirty(ex.repos[a].path, a);
         if (!Object.hasOwn(H.loadIndex(), ex.run_id))
           H.withIndexLock(() => {
@@ -2319,8 +2309,6 @@ export function registerImplTools(tools, H) {
       },
     },
     async run(params) {
-      // red_first: true is refused before anything is read or created; red_first: false and a stray red_iter_cap are ignored
-      if (params.red_first === true) throw new ToolError(`${REDFIRST_REMOVED}; drop red_first`);
       H.requireMinServerVersion(params.min_server_version);
       if (params.review_policy !== undefined && !["standard", "reduced"].includes(params.review_policy)) throw new ToolError("invalid review_policy");
       if (params.review_contract_version !== undefined && ![0, 1].includes(params.review_contract_version)) throw new ToolError("invalid review_contract_version");
@@ -2435,7 +2423,6 @@ export function registerImplTools(tools, H) {
         if (existing.kind !== "implement") throw new ToolError(`${trackerFile} holds an open non-implementation run`);
         if (existing.plan_path !== planPath || existing.plan_sha256 !== planSha)
           throw new ToolError(`open run ${existing.run_id} exists for this repo with a different plan or plan hash (${existing.plan_path}); close_impl_run it first`);
-        refuseLegacyRedFirst(existing);
         requireDirty(repo);
         const index = H.loadIndex();
         if (!Object.hasOwn(index, existing.run_id)) {
@@ -2571,7 +2558,7 @@ export function registerImplTools(tools, H) {
         const fd = fs.openSync(trackerFile, "wx");
         try {
           fs.writeFileSync(fd, JSON.stringify(s, null, 2) + "\n");
-          fs.fsyncSync(fd);
+          if (FSYNC) fs.fsyncSync(fd);
         } finally {
           fs.closeSync(fd);
         }
@@ -2857,7 +2844,6 @@ export function registerImplTools(tools, H) {
     async run(params) {
       const s = loadImpl(params.run_id);
       H.requireOpen(s);
-      refuseLegacyRedFirst(s);
       noAbort(s);
       noPause(s);
       const prev = curWave(s);
@@ -3388,7 +3374,6 @@ export function registerImplTools(tools, H) {
       }
       const s = loadImpl(params.run_id);
       H.requireOpen(s);
-      refuseLegacyRedFirst(s);
       noAbort(s);
       noPause(s);
       const task = taskOf(s, params.task_id);
@@ -3608,7 +3593,6 @@ export function registerImplTools(tools, H) {
     async run(params) {
       const pre = loadImpl(params.run_id);
       H.requireOpen(pre);
-      refuseLegacyRedFirst(pre);
       const preLane = laneOf(pre, params.lane_id);
       if (preLane.status !== "running" && preLane.status !== "interrupted") throw new ToolError(`lane ${preLane.id} is ${preLane.status}, not awaiting an iteration result`);
       const r = readJson(path.join(preLane.out_dir, "result.json"), `iteration ${preLane.current_iter} result`);
@@ -3844,7 +3828,6 @@ export function registerImplTools(tools, H) {
     run(params) {
       const s = loadImpl(params.run_id);
       H.requireOpen(s);
-      refuseLegacyRedFirst(s);
       noAbort(s);
       noPause(s);
       const lane = laneOf(s, params.lane_id);
@@ -3961,7 +3944,6 @@ export function registerImplTools(tools, H) {
     run(params) {
       const s = loadImpl(params.run_id);
       H.requireOpen(s);
-      refuseLegacyRedFirst(s);
       const lane = laneOf(s, params.lane_id);
       if (lane.status !== "attesting" || !lane.attest) throw new ToolError(`lane ${lane.id} has no attestation in flight (status ${lane.status})`);
       if (lane.attest.needs_reattest) throw new ToolError(`lane ${lane.id}: the last attestation left flag(s) ${lane.attest.needs_reattest.join(", ")} unanswered and was not recorded — assign_lane_attest again, then record that one`);
@@ -4119,7 +4101,6 @@ export function registerImplTools(tools, H) {
     run(params) {
       const s = loadImpl(params.run_id);
       H.requireOpen(s);
-      refuseLegacyRedFirst(s);
       noAbort(s);
       noPause(s);
       const wave = needWave(s);
@@ -4993,8 +4974,6 @@ export function registerImplTools(tools, H) {
     const w = curWave(s);
     const out = [];
     if (s.status !== "open") return [];
-    // a run created with red_first (removed in 1.15.0): its lane tools refuse, so the only call the server accepts is the close
-    if (s.red_first === true) return [`close_impl_run ${JSON.stringify({ run_id: s.run_id, outcome: "aborted", reason: `${REDFIRST_REMOVED}: this run was created with red_first and cannot continue` })}`];
     if (s.capture_status?.status === "degraded") out.push(`retry_experiment_capture ${JSON.stringify({ run_id: s.run_id })}`);
     if (openRemoteHolds(s).length) return openRemoteHolds(s).map((h) => `resolve_remote_hold ${JSON.stringify({ run_id: s.run_id, incident_id: h.id, resolution: "external_movement", evidence: "<attribution evidence>" })}`);
     if (w?.verification_retry) return [`retry_wave_verification ${JSON.stringify({ run_id: s.run_id })} (same revision, independent verification budget)`];
@@ -5451,8 +5430,6 @@ export function registerImplTools(tools, H) {
           ...defectsOf("vacuous_on_base").map((d) => `- ${d.ac ?? "check"}: \`${d.cmd}\` — missing on base: ${(d.missing_tests ?? []).map((f) => `\`${f}\``).join(", ") || "(none listed)"} (seen by ${d.lane}, ${d.task_id})`),
         );
     }
-    // a run closed from before 1.15.0 may hold red data: it is not reported, only said
-    if (s.red_first === true) md.push("", "## Red-first (removed)", "", "This run used the red-first phase, which was removed in 1.15.0; its red data is kept in the tracker and not reported here.");
     const testEdits = s.lanes.flatMap((l) => {
       const t = l.facts?.test_files_changed;
       return t && (t.modified.length || t.deleted.length) ? [`- ${l.id} (${l.task_id}): modified ${t.modified.join(", ") || "-"}; deleted ${t.deleted.join(", ") || "-"}`] : [];

@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { checkResult, checkPassed, failureEvidence, signatureDelta } from "../bin/check-delta.mjs";
+import { failureEvidence, signatureDelta } from "../bin/check-delta.mjs";
 const root = fs.mkdtempSync(path.join(os.tmpdir(), "rt-audit-"));
 process.env.REVIEW_TRACKER_NO_STDIO = "1";
 process.env.REVIEW_TRACKER_STATE_DIR = path.join(root, "state");
@@ -97,28 +97,6 @@ try {
     const run = await reviewed(`${line([{ local_id: "__proto__", severity: "MINOR", description: "nit", evidence: "file:2" }])}\nVERDICT: SHIP\n`);
     assert.equal((await call("gate_status", { run_id: run.run_id })).gate, "HELD");
   });
-  await test("#5 runner classification and adapters: no false behavioral tag, plain go and dotnet summaries count", () => {
-    const cases = [
-      ["test -f vitest.config.ts", "", true], ["test -f pytest.ini", "", true], ["grep -q jest package.json", "", true],
-      ["go test ./...", "ok  \tgithub.com/x/y\t0.003s\nok  \tgithub.com/x/z\t0.004s\n", true],
-      ["go test ./...", "ok  \tgithub.com/x/y\t(cached)\n", true],
-      ["go test -v ./...", "=== RUN   TestA\n--- PASS: TestA (0.00s)\nPASS\nok  \tgithub.com/x/y\t0.003s\n", true],
-      ["go test ./...", "ok  \tgithub.com/x/y\t0.003s [no tests to run]\n?   \tgithub.com/x/z\t[no test files]\n", false],
-      ["dotnet test", "Passed!  - Failed:     0, Passed:     5, Skipped:     0, Total:     5, Duration: 10 ms - x.dll (net8.0)\n", true],
-      ["dotnet test", "Passed!  - Failed:     0, Passed:     0, Skipped:     2, Total:     2, Duration: 10 ms - x.dll (net8.0)\n", false],
-      ["npx jest", "Tests:       1 skipped, 4 passed, 5 total\n", true],
-      ["npx vitest run", " Test Files  1 passed (1)\n      Tests  1 skipped | 3 passed (4)\n", true],
-    ];
-    for (const [cmd, output, valid] of cases) {
-      const log = path.join(root, "adapter.log"); write(log, output);
-      const r = checkResult({ cmd, ac: "AC-1" }, { exit: 0, log }, { revision: "r1" });
-      assert.equal(checkPassed(r), valid, `${cmd} :: ${output.slice(0, 40)} -> ${JSON.stringify(r)}`);
-      if (!valid) assert.ok(r.acceptance_reason, `${cmd}: reason surfaced`);
-    }
-    const log = path.join(root, "opaque.log"); write(log, "opaque output\n");
-    const r = checkResult({ cmd: "npm test" }, { exit: 0, log });
-    assert.equal(checkPassed(r), false); assert.match(r.acceptance_reason, /adapter|runner/);
-  });
   await test("failureSignatures keeps plain failure lines next to compiler diagnostics", () => {
     const base = path.join(root, "l-base.log"), cur = path.join(root, "l-cur.log");
     const ts = "src/a.ts(1,2): error TS2322: Type 'string' is not assignable to type 'number'.\n";
@@ -133,21 +111,6 @@ try {
     write(path.join(repo, "README.md"), "base"); git(repo, "add", "."); git(repo, "-c", "commit.gpgsign=false", "commit", "-qm", "base");
     return repo;
   };
-  await test("#4 plan defect recorded under contract 1 for a [new] AC check that passes on base", async () => {
-    const repo = makeRepo("plandefect");
-    const plan = path.join(root, "plandefect.plan.md");
-    write(plan, "# fixture\n> Status: APPROVED by user\n\n## Steps\n\n1. **Add newfile.** Files: `NEWFILE`.\n   Depends on: none\n\n## AC trace table\n\n| AC | Delivering step | Verified by |\n|---|---|---|\n| AC-1 | 1 | [behavioral_test] [new] `test -f README.md` |\n\n## Verification\n\n- `test -f README.md`\n");
-    const b = await call("create_impl_run", { plan_path: plan, repo, path_env: process.env.PATH, setup_cmds: [], qa_mcp_servers: { playwright: null } });
-    await call("route_wave", { run_id: b.run_id, candidates: [{ task_id: "T-1" }] });
-    const a1 = await call("assign_lane_iteration", { run_id: b.run_id, task_id: "T-1" });
-    const checks = read(path.join(path.dirname(a1.out_dir), "checks.json"));
-    assert.equal(checks[0].behavior, "new");
-    const head = git(repo, "rev-parse", "HEAD");
-    write(path.join(a1.out_dir, "result.json"), { iter: 1, executor_exit: 0, committed: true, base_sha: head, head_sha: head, checks: [], all_passed: true, setup: [], base_checks: [{ ac: "AC-1", cmd: "test -f README.md", exit: 0, behavior: "new" }] });
-    await call("record_lane_iteration", { run_id: b.run_id, lane_id: a1.lane_id, jev: false, jev_skip_reason: "fixture" });
-    const st = await call("impl_status", { run_id: b.run_id });
-    assert.equal(st.plan_defects?.length, 1, JSON.stringify(st.plan_defects));
-  });
   await test("Claude executor advisor defaults to Opus, with explicit override and disable", async () => {
     for (const [label, adv, expected] of [["custom", "adv-model-1", "adv-model-1"], ["default", undefined, "claude-opus-5-5"], ["disabled", null, null]]) {
       const repo = makeRepo(`advisor-${label}`);
@@ -224,26 +187,6 @@ try {
     assert.ok(next.now.some((s) => s.tool === "apply_consensus"), JSON.stringify(next.now));
     await call("apply_consensus", { run_id: run.run_id });
     assert.equal(read(run.tracker_file).findings.find((x) => x.id === f.id).disposition, "ADOPTED");
-  });
-  await test("#5 wrapped runners stay behavioral; list-only go runs, MTP dotnet and truncation", () => {
-    for (const cmd of ["env CI=1 pytest -qq", "npx --no-install jest --silent", "pnpm dlx vitest run --silent", "cd web && npm test"]) {
-      const log = path.join(root, "w.log"); write(log, "");
-      assert.equal(checkResult({ cmd }, { exit: 0, log }).check_kind, "behavioral_test", cmd);
-    }
-    for (const cmd of ["grep -q 'go test' README.md", "test -f jest.config.js && cat pytest.ini"]) {
-      const log = path.join(root, "w.log"); write(log, "");
-      assert.equal(checkResult({ cmd }, { exit: 0, log }).check_kind, "static_assertion", cmd);
-    }
-    const log = path.join(root, "go-list.log"); write(log, "TestA\nTestB\nok  \tgithub.com/x/y\t0.002s\n");
-    assert.equal(checkPassed(checkResult({ cmd: "go test -list . ./..." }, { exit: 0, log })), false);
-    write(log, "Test run summary: Passed! - bin/x.dll (net9.0|arm64)\n  total: 4\n  failed: 0\n  succeeded: 4\n  skipped: 0\n  duration: 1s\n");
-    assert.equal(checkPassed(checkResult({ cmd: "dotnet test" }, { exit: 0, log })), true);
-    const many = Array.from({ length: 199 }, (_, n) => `src/w${n}.ts(1,1): warning TS6133: unused ${n}`).join("\n");
-    write(log, `${many}\nFAIL base\npanic: new failure\n`);
-    assert.equal(failureEvidence(log).truncated, true);
-    const json = path.join(root, "pretty.json");
-    write(json, JSON.stringify({ meta: Object.fromEntries(Array.from({ length: 30 }, (_, n) => [`k${n}`, n])), failure: "boom" }, null, 2));
-    assert.ok(failureEvidence(json).sigs.some((s) => s.includes("failure")));
   });
 } finally { fs.rmSync(root, { recursive: true, force: true }); }
 console.log(`${passed} passed, ${failed} failed`);

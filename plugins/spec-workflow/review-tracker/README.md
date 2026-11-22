@@ -123,6 +123,14 @@ recover deployment IDs and `stop_deployment` to finish cleanup if necessary.
 Run the live integration fixture with `node test/orbstack.mjs` from this directory
 when OrbStack is running and `nginx:latest` is available locally.
 
+Some claims cannot be observed at runtime: ambiguous wording, a design objection,
+a disagreement about scope. To reject one, ask the user and pass their ruling,
+quoted, as `user_decision` on `adjudicate` (`ADJUDICATED-INVALID`) or on a
+`rejected` resolution of `reconcile_review`. It replaces the contradicted receipt
+for that rejection only. A later adjudication of the finding needs its own
+receipt or ruling. `gate_status` and `close_run` list these under
+`escalated_rejections`. Adopting, `STALE` and deferring still need a receipt.
+
 Plan reviewers can attach a future-behavior finding to a pin on the gated
 plan. Approval records that obligation and the merged build must demonstrate
 the pin. A finding about currently deployed behavior needs execution evidence.

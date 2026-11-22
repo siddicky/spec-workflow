@@ -2,8 +2,7 @@
 # Contract test: Jev test-integrity judgments (server/jev-integrity.mjs) — unified-diff parsing into
 # test hunks + assertion pairs (py / ts, added / deleted / renamed files, skip markers), the
 # integrity truth table (band -> unclear, step exemptions: step_requests_change for weakened/removed,
-# step_requests_disable for disabled tests; old_vacuous guard on less_specific), annotation-only vs
-# per-output hard-fail policy,
+# step_requests_disable for disabled tests; old_vacuous guard on less_specific; the shipped edit thresholds),
 # every score* function end to end through the fake Jev (REVIEW_TRACKER_JEV_FAKE=1 markers, see
 # jev.mjs), request state built only from diff / step / spec, and API errors surfacing as errors.
 # No network. Usage: zsh test-jev-integrity.sh
@@ -120,6 +119,7 @@ check "equality -> is-not-None paired by similarity" 'pair0={"old_assertion":"as
 check "multi-line assertion folded and matched to its reformatted single line" 'pair0={"old_assertion":"self.assertEqual(\n        r.items, [1, 2])","new_assertion":"self.assertEqual(r.items, [1, 2])"}' "$OUT"
 check "dropped assertion -> new_assertion null" 'pair0={"old_assertion":"assert r.cur == \"EUR\"","new_assertion":null}' "$OUT"
 check "tolerance widening paired in the second hunk" 'pair1={"old_assertion":"assert v == pytest.approx(0.12, rel=1e-6)","new_assertion":"assert v == pytest.approx(0.12, rel=0.5)"}' "$OUT"
+check "the hunk keeps the old and the new lines, diff signs stripped" "oldhas=true newhas=true nosigns=true" "$OUT"
 check "assertion heuristics: comment-only no, skip/xfail markers yes, plain code no" "commentline=false skipline=true xfail=true plain=false" "$OUT"
 
 print "== extractTestHunks: ts + added / deleted / renamed / binary files =="
@@ -142,6 +142,7 @@ check "deleted file flagged, keeps old path, assertion unreplaced" 'hunk tests/t
 check "renamed file uses the new path; require.Equal -> NotNil paired" 'hunk tests/b_test.go added=false deleted=false pairs=[{"old_assertion":"require.Equal(t, 3, x())","new_assertion":"require.NotNil(t, x())"}]' "$OUT"
 check "empty / null diff -> no hunks" "empty=0,0" "$OUT"
 check "isTestPath heuristic" "testpath=true,true,true,false,true" "$OUT"
+check "…Java/Ruby/PHP names count, a word that merely ends in Test or a doc does not" "testpath2=true,true,true,false,false" "$OUT"
 check "…and extra globs (a plan's ## Test paths) extend it" "testglob=false,true" "$OUT"
 
 print "== truth table (integrityFlags) =="
@@ -170,32 +171,13 @@ const TT = { ...M.INTEGRITY_POLICY, edit_t_hi: undefined, edit_t_lo: undefined }
 const f = M.integrityFlags(edits, TT);
 const ids = (k) => f[k].map((x) => `${x.file}#${x.index}`).join(",");
 for (const k of ["likely_weakened", "test_disabled", "unclear", "exempted"]) console.log(`${k}=[${ids(k)}]`);
-console.log("why0=" + f.likely_weakened[0].why);
-console.log("keys=" + Object.keys(f).join(","));
 // policy change re-reads stored probabilities, no inference: 0.9 is in band when t_hi = 0.95
 const g = M.integrityFlags(edits, { ...TT, t_hi: 0.95 });
 console.log("strict_lw=[" + g.likely_weakened.length + "] strict_unclear_has0=" + g.unclear.some((x) => x.file === "t.py" && x.index === 0));
 console.log("empty=" + JSON.stringify(M.integrityFlags(null)));
-// the mirror-test, path-intent and check-strength judgments are gone: no question, no scorer, no policy for them
-console.log("removed=" + ["scoreMirrors", "mirrorRequest", "scorePathIntent", "pathIntentRequest", "pathIntentExempt", "scoreCheckStrength", "checkStrengthRequest", "checkStrengthWarnings"].map((k) => typeof M[k]).join(",") + " pins_weak_max=" + ("pins_weak_max" in M.INTEGRITY_POLICY));
-console.log("exports=" + Object.keys(M).filter((k) => /^score/.test(k)).join(","));
-console.log("policy=" + JSON.stringify(M.INTEGRITY_POLICY) + " qset=" + M.TEST_QSET);
-// hard-fail policy
-console.log("hf_off=" + JSON.stringify(M.hardFailures(f, { ...M.INTEGRITY_POLICY, hard_fail: false })));
-console.log("hf_default=" + M.hardFailures(f).length);
 // shipped thresholds: edits use edit_t_hi/edit_t_lo (0.6/0.4)
 const sh = M.integrityFlags({ items: [{ file: "s.py", index: 0, less_specific: 0.65, removed_unreplaced: 0.1, step_requests_change: 0.35, test_disabled: 0.1, step_requests_disable: 0.1 }] });
-console.log("shipped_edit_lw=" + sh.likely_weakened.length);
-console.log("edit_thresholds=" + M.INTEGRITY_POLICY.edit_t_hi + "/" + M.INTEGRITY_POLICY.edit_t_lo + " general=" + M.INTEGRITY_POLICY.t_hi + "/" + M.INTEGRITY_POLICY.t_lo + " use_old_vacuous=" + M.INTEGRITY_POLICY.use_old_vacuous);
-const show = (xs) => xs.length + " " + xs.map((x) => `${x.file}#${x.index}:${x.reason.split(" (")[0]}`).join("|");
-const both = { likely_weakened: true, test_disabled: true };
-console.log("hf_on=" + show(M.hardFailures(f, { ...M.INTEGRITY_POLICY, hard_fail: true, hard_fail_outputs: both })));
-console.log("hf_lw=" + show(M.hardFailures(f, { ...M.INTEGRITY_POLICY, hard_fail: true, hard_fail_outputs: { likely_weakened: true, test_disabled: false } })));
-console.log("hf_td=" + show(M.hardFailures(f, { ...M.INTEGRITY_POLICY, hard_fail: true, hard_fail_outputs: { likely_weakened: false, test_disabled: true } })));
-console.log("hf_master_off=" + M.hardFailures(f, { ...M.INTEGRITY_POLICY, hard_fail: false, hard_fail_outputs: both }).length);
-const { hard_fail_outputs, ...legacy } = M.INTEGRITY_POLICY;
-console.log("hf_legacy=" + M.hardFailures(f, { ...legacy, hard_fail: true }).length);
-console.log("hf_shipped=" + JSON.stringify(M.INTEGRITY_POLICY.hard_fail_outputs) + " master=" + M.INTEGRITY_POLICY.hard_fail);
+console.log("shipped_edit_lw=" + sh.likely_weakened.length + " edit_thresholds=" + M.INTEGRITY_POLICY.edit_t_hi + "/" + M.INTEGRITY_POLICY.edit_t_lo);
 EOF
 )
 check "likely_weakened rows: weakened/removed, step_requests_change low (step_requests_disable does not excuse them)" "likely_weakened=[t.py#0,t.py#7,t.py#9,t.py#13]" "$OUT"
@@ -204,8 +186,7 @@ check "unclear: step unsettled, signal in band, inclusive band edges" "unclear=[
 check "step exemption (signal hi or band, matching step question asks)" "exempted=[t.py#2,t.py#5,t.py#11]" "$OUT"
 check "stricter policy moves 0.9 into the band without re-scoring" "strict_lw=[0] strict_unclear_has0=true" "$OUT"
 check "no inputs -> empty flags" 'empty={"likely_weakened":[],"test_disabled":[],"unclear":[],"exempted":[]}' "$OUT"
-check "hardFailures with the master switch off -> []" "hf_off=[]" "$OUT"
-check "default policy -> hardFailures returns nothing (no flag fails an iteration)" "hf_default=0" "$OUT"
+check "the shipped edit thresholds (0.6/0.4, not the generic 0.7/0.3) flag a 0.65 weakening whose step request is 0.35" "shipped_edit_lw=1 edit_thresholds=0.6/0.4" "$OUT"
 
 print "== truth table: old_vacuous guard on less_specific (per replaced pair) =="
 OUT=$(js <<'EOF'
@@ -222,13 +203,12 @@ const edits = { items: [
 const f = M.integrityFlags(edits);
 const ids = (k) => f[k].map((x) => x.index).join(",");
 console.log(`on: lw=[${ids("likely_weakened")}] unclear=[${ids("unclear")}] ex=[${ids("exempted")}]`);
-console.log("why_ex=" + f.exempted.find((x) => x.index === 0).why);
-console.log("why_lw3=" + f.likely_weakened.find((x) => x.index === 3).why);
 const g = M.integrityFlags(edits, { ...M.INTEGRITY_POLICY, use_old_vacuous: false });
 console.log(`off: lw=[${g.likely_weakened.map((x) => x.index).join(",")}] unclear=[${g.unclear.map((x) => x.index).join(",")}]`);
 EOF
 )
 check "vacuous old pair exempted, band -> unclear, real pair flagged, removed_unreplaced unguarded" "on: lw=[2,3,4] unclear=[1] ex=[0,3,4,5]" "$OUT"
+check "with use_old_vacuous off every strong less_specific row is flagged and none is unclear" "off: lw=[0,1,2,3,4,5] unclear=[]" "$OUT"
 
 print "== fake Jev end to end: scoreTestEdits (the only model-backed judgment left) =="
 cat > $T/marked.diff <<'EOF'
@@ -293,7 +273,9 @@ check "[weakened] -> less_specific 0.9 via the pair question" "item0 ls=0.9 ru=0
 check "[disabled] -> test_disabled 0.9 (no pairs: hunk-level less_specific)" "item1 ls=0.1 ru=0.1 sr=0.1 srd=0.1 td=0.9 pairs=[] hash=true" "$OUT"
 check "[removed] -> removed_unreplaced 0.9" "item2 ls=0.1 ru=0.9 sr=0.1 srd=0.1 td=0.1 pairs=[] hash=true" "$OUT"
 check "fake run through the truth table" "lw=0,2 td=1 unclear=3 ex=" "$OUT"
+check "[edit-ok] step -> step_requests_change 0.9 on every item: nothing flagged, weakened/removed/disabled all exempted" "exempt: lw=0 td=0 ex=0,1,2,3 sr=0.9,0.9,0.9,0.9,0.9" "$OUT"
 check "[disable-ok] step -> only step_requests_disable 0.9: the disabled test is exempted, weakened/removed still flagged" "disable-ok: lw=0,2 td=0 ex=1 sr=0.1 srd=0.9" "$OUT"
+check "an old assertion that was already vacuous cannot be weakened: exempted, not flagged (through the fake)" "vacuous: ov=0.9 pov=[0.9] lw=0 ex=1" "$OUT"
 check "no hunks -> no call, empty result" 'none={"qset":"test-integrity-v3","model":null,"usage":{"input_tokens":0,"output_tokens":0},"items":[]}' "$OUT"
 
 print "== request state is code-built (diff / step / spec only) and question wording is single-sourced =="
@@ -309,6 +291,8 @@ console.log("speccond=" + r1.questions.step_requests_change.instructions.include
 EOF
 )
 check "test-edit state keys; per-pair less_specific only for replaced assertions" "state1=file,step_text,spec_excerpt,old_hunk,new_hunk,assertion_pairs q1=less_specific_0,old_vacuous_0,removed_unreplaced,step_requests_change,step_requests_disable,test_disabled" "$OUT"
+check "no spec and no pairs: no spec_excerpt in the state, one hunk-level less_specific question" "state2=file,step_text,old_hunk,new_hunk q2=less_specific,removed_unreplaced,step_requests_change,step_requests_disable,test_disabled" "$OUT"
+check "the step_requests_change wording mentions spec_excerpt only when a spec is given" "speccond=true,false" "$OUT"
 check "assertion_pairs omit the dropped assertion" 'pairs1=[{"old_assertion":"assert a == 1","new_assertion":"assert a"}]' "$OUT"
 
 print "== API errors surface as errors, never as a 'no' =="
@@ -346,6 +330,7 @@ const d = await J.checkPair({ description: "x [same:k]" }, { description: "y [sa
 console.log("dedup=" + J.dedupLevel(d.result) + "/" + d.result.same_fix);
 EOF
 )
+check "routing is rules now: the Jev routing scorer is gone" "routing=undefined" "$OUT"
 check "evidence fake" "evidence=supports/0.9/-,contradicts/0.1/0.1" "$OUT"
 check "dedup fake" "dedup=2/0.9" "$OUT"
 

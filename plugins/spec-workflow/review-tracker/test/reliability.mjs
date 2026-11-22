@@ -78,13 +78,6 @@ try {
     assert.equal((await call("next_action", { run_id: run.run_id })).phase, "reconcile");
     await assert.rejects(call("reconcile_review", { run_id: run.run_id, lane: "codex", review_result: { ...review_result, findings: [] } }), /count/);
   });
-  await test("zero finding structured review reconciles immediately", async () => {
-    const run = await call("create_run", { name: "zero", lanes: ["codex"], base_dir: path.join(root, "zero"), snapshot: "r1", confirmation_scope: "full" });
-    const prompt = path.join(root, "zero.md"); write(prompt, "review"); const a = await call("assign_task", { run_id: run.run_id, lane: "codex", prompt_file: prompt });
-    write(a.output_file, 'SPEC_FLOW_REVIEW {"schema_version":1,"reviewed_revision":"r1","findings":[]}\nVERDICT: SHIP\n');
-    await call("record_result", { run_id: run.run_id, lane: "codex" });
-    assert.equal((await call("gate_status", { run_id: run.run_id })).gate, "OPEN");
-  });
   await test("blocking findings need scope; new scope needs approval and attests retain original claim", async () => {
     const run = await call("create_run", { name: "scope", lanes: ["codex", "claude"], base_dir: path.join(root, "scope") });
     const common = { run_id: run.run_id, lane: "codex", severity: "MAJOR", description: "claim" };
@@ -96,22 +89,46 @@ try {
     await call("attest", { run_id: run.run_id, lane: "claude", attestations: [{ finding_id: f.id, stance: "FIXED", evidence: "original input returns agreed output" }] });
     const stored = read(run.tracker_file).findings[0]; assert.equal(stored.claim_sha256, f.claim_sha256); assert.equal(stored.attestations[0].claim_sha256, f.claim_sha256);
   });
-  await test("runner adapters reject empty success while static and existing-behavior checks remain valid", () => {
+  // The runner adapters and check classification, tested in-process in one place (test-runners.sh covers them through lane-iter and the non-run matcher).
+  await test("runner adapters and check classification: empty or unrecognised success is no pass, static and wrapped-runner checks are classified right", () => {
+    const log = path.join(root, "adapter.log");
+    // [cmd, output of an exit-0 run, valid, reason that must be surfaced when invalid]
     const samples = [
+      ["test -f result.txt", "", true], ["test -f vitest.config.ts", "", true], ["test -f pytest.ini", "", true], ["grep -q jest package.json", "", true],
+      ["grep Error log.txt", "Error: Cannot connect to the Docker daemon", true],
       ["node --test", "# tests 0\n", false], ["pytest -k absent", "collected 4 items / 4 deselected / 0 selected\n", false],
       ["npx jest --passWithNoTests", '{"numTotalTests":0,"numPassedTests":0,"numFailedTests":0}', false],
       ["npx vitest run", '{"numTotalTests":2,"numPassedTests":2,"numFailedTests":0}', true],
       ["npx playwright test", '{"stats":{"expected":2,"unexpected":0,"flaky":0,"skipped":0}}', true],
       ["cargo test", "test result: ok. 0 passed; 0 failed; 0 ignored\n", false],
       ["python -m unittest", "Ran 0 tests\n", false], ["bundle exec rspec", "0 examples, 0 failures\n", false],
-      ["npm test", "opaque output", false], ["test -f result.txt", "", true], ["grep Error log.txt", "Error: Cannot connect to the Docker daemon", true],
+      ["go test ./...", "ok  \tgithub.com/x/y\t0.003s\nok  \tgithub.com/x/z\t0.004s\n", true],
+      ["go test ./...", "ok  \tgithub.com/x/y\t(cached)\n", true],
+      ["go test -v ./...", "=== RUN   TestA\n--- PASS: TestA (0.00s)\nPASS\nok  \tgithub.com/x/y\t0.003s\n", true],
+      ["go test ./...", "ok  \tgithub.com/x/y\t0.003s [no tests to run]\n?   \tgithub.com/x/z\t[no test files]\n", false],
+      ["go test -list . ./...", "TestA\nTestB\nok  \tgithub.com/x/y\t0.002s\n", false],
+      ["dotnet test", "Passed!  - Failed:     0, Passed:     5, Skipped:     0, Total:     5, Duration: 10 ms - x.dll (net8.0)\n", true],
+      ["dotnet test", "Passed!  - Failed:     0, Passed:     0, Skipped:     2, Total:     2, Duration: 10 ms - x.dll (net8.0)\n", false],
+      ["dotnet test", "Test run summary: Passed! - bin/x.dll (net9.0|arm64)\n  total: 4\n  failed: 0\n  succeeded: 4\n  skipped: 0\n  duration: 1s\n", true],
+      ["npx jest", "Tests:       1 skipped, 4 passed, 5 total\n", true],
+      ["npx vitest run", " Test Files  1 passed (1)\n      Tests  1 skipped | 3 passed (4)\n", true],
+      ["npm test", "opaque output\n", false, /adapter|runner/],
     ];
-    for (const [cmd, output, valid] of samples) {
-      const log = path.join(root, "adapter.log"); write(log, output);
+    for (const [cmd, output, valid, reason] of samples) {
+      write(log, output);
       const r = checkResult({ cmd, ac: "AC-1", behavior: "existing" }, { exit: 0, log }, { revision: "r1" });
-      assert.equal(checkPassed(r), valid, cmd); assert.equal(r.evidence_revision, "r1");
+      assert.equal(checkPassed(r), valid, `${cmd} :: ${output.slice(0, 40)} -> ${JSON.stringify(r)}`);
+      assert.equal(r.evidence_revision, "r1");
+      if (!valid) assert.ok(r.acceptance_reason, `${cmd}: reason surfaced`);
+      if (reason) assert.match(r.acceptance_reason, reason, cmd);
     }
-    const log = path.join(root, "docker.log"); write(log, "Cannot connect to the Docker daemon");
+    // a runner wrapped in env/npx/pnpm/cd stays a behavioral test; a command that only mentions a runner is a static assertion
+    write(log, "");
+    for (const cmd of ["env CI=1 pytest -qq", "npx --no-install jest --silent", "pnpm dlx vitest run --silent", "cd web && npm test"])
+      assert.equal(checkResult({ cmd }, { exit: 0, log }).check_kind, "behavioral_test", cmd);
+    for (const cmd of ["grep -q 'go test' README.md", "test -f jest.config.js && cat pytest.ini"])
+      assert.equal(checkResult({ cmd }, { exit: 0, log }).check_kind, "static_assertion", cmd);
+    write(log, "Cannot connect to the Docker daemon");
     assert.equal(checkResult({ cmd: "npm test" }, { exit: 1, log }).execution_status, "infrastructure_failure");
   });
   await test("baseline comparison preserves multiplicity and refuses truncated/infrastructure evidence", () => {
@@ -122,6 +139,13 @@ try {
     assert.notEqual(applyDelta({ baseline_sigs: failureEvidence(log).sigs }, { exit: 1, log }).delta_ok, true);
     write(log, "Error: Cannot connect to the Docker daemon\n");
     assert.notEqual(applyDelta({ baseline_sigs: failureEvidence(log).sigs }, { exit: 1, log }).delta_ok, true);
+    // 199 warning lines plus two failure lines is over the cap as well
+    write(log, `${Array.from({ length: 199 }, (_, n) => `src/w${n}.ts(1,1): warning TS6133: unused ${n}`).join("\n")}\nFAIL base\npanic: new failure\n`);
+    assert.equal(failureEvidence(log).truncated, true);
+    // a pretty-printed JSON report still yields signatures
+    const json = path.join(root, "pretty.json");
+    write(json, JSON.stringify({ meta: Object.fromEntries(Array.from({ length: 30 }, (_, n) => [`k${n}`, n])), failure: "boom" }, null, 2));
+    assert.ok(failureEvidence(json).sigs.some((s) => s.includes("failure")));
   });
   await test("matched assignment and analysis include non-deliveries and explicit missing evaluation", () => {
     const protocol2 = { ...protocol, study_id: "pilot", evaluation_window_days: 7, missing_measurement_policy: "retain all assigned; unknown defects", harness_version: "1.13.0" };

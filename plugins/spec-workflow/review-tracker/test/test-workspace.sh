@@ -11,18 +11,17 @@ TD=${RT_TD:-${0:A:h}}
 NODE=${NODE:-$(command -v node || ls -d $HOME/.nvm/versions/node/*/bin/node 2>/dev/null | tail -1)}
 SERVER=$TD/../server
 T=$(cd /tmp && pwd -P)/rt-ws   # real path: the tracker records realpaths
-rm -rf $T && mkdir -p $T/srv $T/state
-cp $SERVER/review-tracker.mjs $SERVER/jev.mjs $SERVER/impl.mjs $SERVER/prompts.mjs $SERVER/jev-integrity.mjs $SERVER/test-paths.mjs $SERVER/gate-model.mjs $SERVER/workspace.mjs $SERVER/ports.mjs $SERVER/experiment.mjs $SERVER/ready-time.mjs $SERVER/orchestration.mjs $SERVER/orbstack.mjs $T/srv/ && ln -s $SERVER/node_modules $T/srv/node_modules
-export REVIEW_TRACKER_JEV_FAKE=1 REVIEW_TRACKER_STATE_DIR=$T/state REVIEW_TRACKER_COMPANION_ROOT=$TD/../companions SPEC_RALPH_SERVER_ROOT=$TD/..
+rm -rf $T && mkdir -p $T
+export REVIEW_TRACKER_JEV_FAKE=1 REVIEW_TRACKER_COMPANION_ROOT=$TD/../companions SPEC_RALPH_SERVER_ROOT=$TD/..
 unset SPEC_RALPH_EXECUTOR_CMD
 PATHENV="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 
+RT_GOT_W=900
 source $TD/rt-persist.zsh
-rt_start $T/srv/review-tracker.mjs $T/stderr.log
+rt_use_server $T   # the packaged server in place, run index and port registry in $T/state
+rt_start $RT_SERVER $T/stderr.log
 trap rt_stop EXIT
 pass=0; fail=0
-check() { if [[ "$3" == *"$2"* ]]; then pass=$((pass+1)); print "PASS: $1"; else fail=$((fail+1)); print "FAIL: $1\n  want: $2\n  got: ${3:0:900}"; fi }
-checknot() { if [[ "$3" != *"$2"* ]]; then pass=$((pass+1)); print "PASS: $1"; else fail=$((fail+1)); print "FAIL: $1\n  must NOT contain: $2\n  got: ${3:0:900}"; fi }
 mkrepo() { # mkrepo <dir>
   rm -rf $1 && mkdir -p $1 && git -C $1 init -q -b main && git -C $1 config user.email t@t && git -C $1 config user.name t
   print x > $1/README.md; git -C $1 add -A; git -C $1 commit -qm init
@@ -36,7 +35,7 @@ doattest() { # doattest <run> <lane> <task> <stance>
 gate_cycle() { # gate_cycle <gate run id> <cycle> : codex returns SHIP, the other lanes retire
   print '<!-- spec-workflow:skeleton v1 role=verify -->\nverify the merged head' > $T/gp.md
   rt assign_task "{\"run_id\":\"$1\",\"lane\":\"codex\",\"prompt_file\":\"$T/gp.md\",\"command\":\"true\",\"output_file\":\"$T/ship-$1-$2.md\"}" >/dev/null
-  sleep 1.1; print 'VERDICT: SHIP' > $T/ship-$1-$2.md
+  print 'VERDICT: SHIP' > $T/ship-$1-$2.md
   rt record_result "{\"run_id\":\"$1\",\"lane\":\"codex\",\"exit_code\":0}" >/dev/null
   rt abandon_lane "{\"run_id\":\"$1\",\"lane\":\"claude-blind\"}" >/dev/null
 }
@@ -286,7 +285,6 @@ check "the review run lives under the workspace" "$RV/review-run/tracker.json" "
 check "state.json lists it open" "open feat-plan" "$(jq -r ".reviews[\"$RR\"] | \"\(.status) \(.name)\"" $W/.spec-ralph/state.json)"
 rt close_run "{\"run_id\":\"$RR\",\"reason\":\"test\",\"force\":true}" >/dev/null
 check "close_run marks it closed there" "closed" "$(jq -r ".reviews[\"$RR\"].status" $W/.spec-ralph/state.json)"
-check "the server reports 1.16.0" '"1.16.0"' "$(rt list_runs '{}' | jq .server_version)"
 
 print "== 8. a failing Verification command is traced to the repo whose change brought it =="
 cat > $SPECS/attr.plan.md <<'EOF'
@@ -365,13 +363,13 @@ rt close_impl_run "{\"run_id\":\"$RZ2\",\"outcome\":\"aborted\"}" >/dev/null
 mkdir -p $T/pstate; PIDS=()
 for i in 1 2 3 4 5 6; do
   print "{\"status\":\"open\",\"lanes\":[{\"id\":\"L-1\",\"status\":\"running\"}]}" > $T/pstate/t$i.json
-  ( cd $T/srv && "$NODE" --input-type=module -e "import {reservePort} from './ports.mjs'; console.log(reservePort('$T/pstate',{run_id:'r$i',lane_id:'L-1',tracker:'$T/pstate/t$i.json'}))" > $T/pstate/p$i.txt ) &
+  ( "$NODE" --input-type=module -e "import {reservePort} from '$SERVER/ports.mjs'; console.log(reservePort('$T/pstate',{run_id:'r$i',lane_id:'L-1',tracker:'$T/pstate/t$i.json'}))" > $T/pstate/p$i.txt ) &
   PIDS+=($!)
 done
 wait $PIDS   # not a bare wait: the tracker server is a background job of this shell too
 check "six concurrent reservations get six ports" "6" "$(cat $T/pstate/p*.txt | sort -u | grep -c .)"
 print '{"status":"closed","lanes":[]}' > $T/pstate/t1.json
-check "a port whose run closed goes to the next lane that asks" "$(cat $T/pstate/p1.txt)" "$(cd $T/srv && "$NODE" --input-type=module -e "import {reservePort} from './ports.mjs'; console.log(reservePort('$T/pstate',{run_id:'r7',lane_id:'L-1',tracker:'$T/pstate/t2.json'}))")"
+check "a port whose run closed goes to the next lane that asks" "$(cat $T/pstate/p1.txt)" "$("$NODE" --input-type=module -e "import {reservePort} from '$SERVER/ports.mjs'; console.log(reservePort('$T/pstate',{run_id:'r7',lane_id:'L-1',tracker:'$T/pstate/t2.json'}))")"
 
 print "== 8 (continued). the merge: bisect over the changed repos =="
 for l in L-1:T-1 L-2:T-2 L-3:T-3; do
@@ -426,8 +424,8 @@ check "one changed repo: single-change, naming it" 'single-change ["api"]' "$(jq
 check "…with no rerun" "0" "$(ls $W/.spec-ralph/runs/$R18/waves/w1 | grep -c '^attr-')"
 rt close_impl_run "{\"run_id\":\"$R1\",\"outcome\":\"aborted\"}" >/dev/null
 
-print "== 10. pins and a ## Test runner in a workspace plan: the pins go to the gate, the runner is ignored, each lane stays in its task's repo =="
-cat > $SPECS/redws.plan.md <<'EOF'
+print "== 10. pins in a workspace plan: the pins go to the gate, each lane stays in its task's repo =="
+cat > $SPECS/pinsws.plan.md <<'EOF'
 # pinsws
 > Status: APPROVED by user on 2026-11-10
 
@@ -452,35 +450,20 @@ cat > $SPECS/redws.plan.md <<'EOF'
 - P-1.1 calc.txt carries the feature line
 - AC-2: no test: docs — a text file
 - P-3.1 the page and the feature ship together
-
-## Test runner
-- [api] `sh {files}`
-- `sh {files}`
 EOF
-check "red_first: true is refused for a workspace run too, and nothing is created" 'red-first was removed in 1.15.0; drop red_first' "$(create $SPECS/redws.plan.md '{"red_first":true}')"
-OUT=$(create $SPECS/redws.plan.md '{"red_first":false,"red_iter_cap":3}'); RR=$(print -r -- "$OUT" | jq -r .run_id); RR8=${RR:2:8}
+OUT=$(create $SPECS/pinsws.plan.md); RR=$(print -r -- "$OUT" | jq -r .run_id); RR8=${RR:2:8}
 TRR=$W/.spec-ralph/runs/$RR8/tracker.json
 TQ() { jq -r "$1" $TRR; }
 rec() { rt record_lane_iteration "{\"run_id\":\"$RR\",\"lane_id\":\"$1\",\"jev\":false,\"jev_skip_reason\":\"test\"}"; }
-check "a workspace run with pins and a ## Test runner is created (red_first false and red_iter_cap are ignored)" "i-" "$RR"
-check "the ## Test runner section is ignored with one warning" '"## Test runner" is ignored: it served only the red-first phase, which was removed in 1.15.0 (delete the section)' "$(print -r -- "$OUT" | jq -r '.warnings|join("\n")')"
-check "…it is the only warning about the section" "warnings=1" "warnings=$(print -r -- "$OUT" | jq '[.warnings[]|select(contains("Test runner"))]|length')"
-checknot "…no warning mentions a red phase" 'red phase' "$OUT"
-check "no test runner, red flag or red cap is stored on the run" "null null null" "$(TQ '"\(.test_runner) \(.red_first) \(.red_iter_cap)"')"
+check "a workspace run with pins is created" "i-" "$RR"
 check "the pins stay on their ACs, the cross-repo AC's too" 'P-1.1 P-3.1' "$(TQ '[.acs[]|select(.pins)|.pins[].id]|join(" ")')"
 check "no task carries pins" 'false' "$(TQ '[.tasks[]|has("pins")]|any')"
-# a workspace run an older server created with red_first: resuming it is refused, with the way out (then the flag is taken off again)
-jq '.red_first=true' $TRR > $TRR.tmp && mv $TRR.tmp $TRR
-check "resuming an open workspace run created with red_first is refused" "run $RR was created with red_first, which was removed in 1.15.0: close_impl_run it and start a new run" "$(create $SPECS/redws.plan.md)"
-jq 'del(.red_first)' $TRR > $TRR.tmp && mv $TRR.tmp $TRR
-check "…and without the flag the same call resumes it" '"resumed": true' "$(create $SPECS/redws.plan.md)"
 rt route_wave "{\"run_id\":\"$RR\",\"candidates\":[{\"task_id\":\"T-1\"},{\"task_id\":\"T-2\"}]}" >/dev/null
 A=$(rt assign_lane_iteration "{\"run_id\":\"$RR\",\"task_id\":\"T-1\"}")
 check "the api task's lane runs in the api repo" "--repo $W/api" "$(print -r -- "$A" | jq -r .command | tr -d "'")"
-check "…as a plain iteration: no phase in the answer, no phase or runner flag in the command" "false false false" "$(print -r -- "$A" | jq -r '"\(has("phase")) \(.command|contains("--phase")) \(.command|contains("--test-runner"))"')"
 runcmd "mkdir -p tests && printf 'grep -q feature calc.txt\n' > tests/test_feature.sh && echo feature > calc.txt" "$A"
-check "its iteration passes and goes to the attester, not to a review of its tests" '"lane_status": "attesting"' "$(rec L-1)"
-check "…the attester is asked for the task's attestation, not for a review of its tests" "kind=false" "kind=$(rt assign_lane_attest "{\"run_id\":\"$RR\",\"lane_id\":\"L-1\"}" | jq -r 'has("kind")')"
+check "its iteration passes and goes to the attester" '"lane_status": "attesting"' "$(rec L-1)"
+rt assign_lane_attest "{\"run_id\":\"$RR\",\"lane_id\":\"L-1\"}" >/dev/null
 doattest $RR L-1 T-1 FIXED >/dev/null
 A=$(rt assign_lane_iteration "{\"run_id\":\"$RR\",\"task_id\":\"T-2\"}")
 check "the web task's lane runs in the web repo" "--repo $W/web" "$(print -r -- "$A" | jq -r .command | tr -d "'")"
@@ -497,5 +480,6 @@ check "…exactly two ACs carry required coverage" "coverage=2" "coverage=$(prin
 gate_cycle $(print -r -- "$G" | jq -r .gate_run_id) 1; rt record_wave_gate "{\"run_id\":\"$RR\"}" >/dev/null
 rt close_impl_run "{\"run_id\":\"$RR\",\"outcome\":\"aborted\"}" >/dev/null
 
+#### FOOTER (rt-shard.zsh: what every group of sections ends with)
 print "\n$pass passed, $fail failed"
 (( fail == 0 ))
