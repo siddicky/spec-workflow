@@ -9,11 +9,21 @@ const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "specwf-orb-"
 process.env.REVIEW_TRACKER_NO_STDIO = "1";
 process.env.REVIEW_TRACKER_STATE_DIR = path.join(root, "state");
 const { tools } = await import("../server/review-tracker.mjs");
+const { redact, commandClaim } = await import("../server/orbstack.mjs");
 const call = (name, params) => tools[name].run(params);
+const deploymentDir = (run, id) => path.join(root, "state", "orbstack", run, id);
+// stop keeps the deployment record and drops its source copy
+const assertCleaned = (run, id) => {
+  assert.ok(fs.existsSync(path.join(deploymentDir(run, id), "deployment.json")), "deployment record kept");
+  assert.ok(!fs.existsSync(path.join(deploymentDir(run, id), "source")), "snapshot copy removed on stop");
+};
+assert.equal(redact("ok\nAuthorization: Bearer abc\nkey=s3cr3t-v4lue", { services: { web: { environment: { API_KEY: "s3cr3t-v4lue" } } } }),
+  "ok\n[redacted line]\nkey=[redacted]");
+assert.equal(redact("line\npassword=x"), "line\n[redacted line]");
 const repo = path.join(root, "repo");
 fs.mkdirSync(repo);
 const git = (...argv) => execFileSync("git", ["-C", repo, ...argv], {stdio: "pipe"});
-let run_id, buildId, laneBuildId, workspaceId;
+let run_id, buildId, laneBuildId, passBuildId, workspaceId;
 try {
   git("init", "-q", "-b", "main");
   git("config", "user.name", "Fixture");
@@ -27,8 +37,11 @@ try {
   ({ run_id } = await call("create_run", { name: "orb smoke", base_dir: repo, lanes: ["codex", "claude-blind"], runtime: {}, confirmation_scope: "full", review_contract_version: 0 }));
   const finding = await call("ledger_add", { run_id, severity: "MAJOR", description: "nginx serves baseline-response" });
   const failedRecipe = { services: { web: { ...recipe.services.web, entrypoint: ["false"] } } };
-  await assert.rejects(call("start_deployment", { run_id, recipe: failedRecipe }), /Compose up failed or readiness timed out/);
-  assert.equal((await call("get_deployment_status", { run_id })).deployments[0].status, "stopped");
+  // Docker's own output follows the message, so a failed start can be diagnosed
+  await assert.rejects(call("start_deployment", { run_id, recipe: failedRecipe }), /Compose up failed or readiness timed out: \S/);
+  const failedStart = (await call("get_deployment_status", { run_id })).deployments[0];
+  assert.equal(failedStart.status, "stopped");
+  assertCleaned(run_id, failedStart.deployment_id);
   const deployment = await call("start_deployment", { run_id });
   const args = { run_id, deployment_id: deployment.deployment_id, claim: finding.id, service: "web", argv: ["curl", "-fsS", "http://localhost/"], observation: "GET / serves fixture body" };
   assert.throws(() => call("adjudicate", { run_id, finding_id: finding.id, disposition: "ADOPTED", evidence: "E-" + "0".repeat(32) }), /needs verified OrbStack/);
@@ -57,6 +70,8 @@ try {
   fs.writeFileSync(path.join(repo, "index.html"), "changed\n");
   assert.throws(() => call("attest", { run_id, lane: "codex", attestations: [{ finding_id: finding.id, stance: "CONFIRM", evidence: verified.evidence_id }] }), /baseline changed/);
   await call("stop_deployment", { run_id, deployment_id: deployment.deployment_id });
+  assertCleaned(run_id, deployment.deployment_id);
+  assert.equal((await call("stop_deployment", { run_id, deployment_id: deployment.deployment_id })).status, "stopped", "stop is safe to retry");
   await call("close_run", { run_id, reason: "fixture complete" });
 
   const planPath = path.join(root, "fixture.plan.md");
@@ -124,6 +139,7 @@ try {
   const auto = await call("get_deployment_status", scope);
   assert.equal(auto.claims.find((item) => item.claim === "AC-1")?.outcome, "verified");
   assert.ok(auto.deployments.every((item) => item.status === "stopped"));
+  for (const item of auto.deployments) assertCleaned(buildId, item.deployment_id);
   const candidate = await call("start_deployment", scope);
   const observed = { ...scope, deployment_id: candidate.deployment_id, ...checkDefinition };
   const pin = await call("run_claim_check", { ...observed, claim: "P-1.1" });
@@ -165,6 +181,27 @@ try {
   fs.writeFileSync(attester.output_file, `ATTEST T-1: FIXED — replayed ${iteration.runtime_evidence["P-1.1"]}\n`);
   assert.equal((await call("record_lane_attest", laneArgs)).stance, "FIXED");
   await call("close_impl_run", { ...laneScope, outcome: "aborted", reason: "lane fixture complete" });
+
+  // pass*: a wave whose only failure is a Verification command already failing on the base still runs the automatic checks
+  const passRepo = path.join(root, "pass-repo");
+  execFileSync("git", ["clone", "--local", "--quiet", repo, passRepo]);
+  const known = "sh -c 'echo FAIL known issue; exit 1'";
+  const passPlan = path.join(root, "pass.plan.md");
+  fs.writeFileSync(passPlan, plan + `\n## Verification\n\n- \`${known}\`\n`);
+  const passBuild = await call("create_impl_run", { plan_path: passPlan, repo: passRepo, path_env: process.env.PATH, setup_cmds: [],
+    qa_mcp_servers: { playwright: null }, review_contract_version: 0,
+    runtime: { recipe, checks: { "AC-1": checkDefinition, "P-1.1": checkDefinition, [commandClaim(known)]: checkDefinition } } });
+  passBuildId = passBuild.run_id;
+  const passScope = { run_id: passBuildId };
+  await call("resolve_task", { ...passScope, task_id: "T-1", resolution: "on_base", reason: "candidate already on base" });
+  await call("route_wave", { ...passScope, candidates: [] });
+  const passMerge = await call("assign_wave_merge", passScope);
+  execFileSync("/bin/sh", ["-c", passMerge.command], { timeout: 60_000 });
+  const passRecorded = await call("record_wave_merge", passScope);
+  assert.equal(passRecorded.all_checks_passed, true);
+  assert.equal(passRecorded.preexisting.length, 1, "the wave is pass*, not a plain pass");
+  assert.deepEqual(Object.keys(passRecorded.runtime_evidence).sort(), ["AC-1", "P-1.1", commandClaim(known)].sort());
+  await call("close_impl_run", { ...passScope, outcome: "aborted", reason: "pass* fixture complete" });
   const workspace = path.join(root, "workspace");
   fs.mkdirSync(workspace);
   fs.writeFileSync(path.join(workspace, ".spec-workspace.json"), "{}");
@@ -193,7 +230,7 @@ try {
   console.log("Passed real OrbStack review, future obligation, lane, merged build and workspace smoke");
 
 } finally {
-  for (const id of [run_id, buildId, laneBuildId, workspaceId].filter(Boolean)) {
+  for (const id of [run_id, buildId, laneBuildId, passBuildId, workspaceId].filter(Boolean)) {
     for (const deployment of (await call("get_deployment_status", { run_id: id })).deployments) {
       await call("stop_deployment", { run_id: id, deployment_id: deployment.deployment_id });
     }

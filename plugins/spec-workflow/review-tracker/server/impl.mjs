@@ -1547,10 +1547,21 @@ export function registerImplTools(tools, H) {
   // The baseline's signatures are re-read from its log with the current matcher, so a matcher change between
   // waves cannot turn the same failure into a "new" one. A baseline recorded before logs were kept falls back
   // to the first wave directory holding baseline-<k>.log, then to the stored signatures.
-  const baselineSigs = (s, b) => {
-    const k = s.verification_baseline.checks.indexOf(b);
+  const baselineSigs = (s, b, baseline = s.verification_baseline) => {
+    const k = baseline.checks.indexOf(b);
     const log = [b.log, ...s.waves.map((w) => od(s, "waves", `w${w.n}`, `baseline-${k + 1}.log`))].find((f) => f && fs.existsSync(f));
     return log && failureSignatures ? failureSignatures(log) : b.sigs;
+  };
+  // A failing Verification row judged by signature delta against `baseline` (the stored one, or on the first merge the
+  // result's own baseline before it is stored): null when the row cannot be judged that way, else its new failure lines.
+  const verificationDelta = (s, baseline, c) => {
+    const b = baseline?.checks.find((x) => x.cmd === c.cmd);
+    if (!b || b.exit === 0 || c.timed_out || !Array.isArray(c.sigs) || !c.sigs.length) return null;
+    if (s.review_contract_version === 0 && !b.failure_evidence && !c.failure_evidence) { const known = baselineSigs(s, b, baseline); return { new_sigs: c.sigs.filter((x) => !known.includes(x)), baseline_count: known.length }; }
+    // b is a stored baseline row (interned, or inline if written before environment_ref), c a fresh row from result.json
+    if (envOf(s, b)?.dependencies?.traversal_complete === false || envOf(s, c)?.dependencies?.traversal_complete === false || !b.setup_succeeded || !b.failure_evidence?.complete || !c.failure_evidence?.complete || b.failure_evidence.infrastructure_failure || c.failure_evidence.infrastructure_failure || envOf(s, b)?.fingerprint !== envOf(s, c)?.fingerprint) return null;
+    const known = baselineSigs(s, b, baseline);
+    return { new_sigs: signatureDelta ? signatureDelta(known, c.sigs) : c.sigs, baseline_count: known.length };
   };
   // A check generated from a baselined Verification command carries `delta_of` (that command's index in the plan's
   // Verification list). Handed to a runner (lane-iter for the lane's own checks, wave-merge for the later merges) it
@@ -4207,7 +4218,11 @@ export function registerImplTools(tools, H) {
         const deferred = new Set(initialWave.merge_assigned.deferred_merge_checks?.map((c) => c.ac));
         claims = Orb.runtimeClaims(pre.acs, [...rows, ...pre.acs.filter((a) => !deferred.has(a.ac) && !openTasks(pre).some((t) => deliversAcs(t).includes(a.ac)))]);
         claims.push(...uncheckedPlanSteps(pre).filter((task) => task.status === "done" || task.status === "skipped").map((task) => task.id));
-        if ([...(r.verification ?? []), ...(r.merge_checks ?? []), ...(r.local_checks ?? [])].every(checkOk))
+        // The same pass rule the merge records below: a Verification failure with no line beyond the base's is
+        // pre-existing (pass*), so the automatic checks still run. The first merge's baseline is not stored yet.
+        const baseline = pre.verification_baseline ?? (Array.isArray(r.baseline) ? { checks: r.baseline.map((b) => ({ ...b, sigs: b.sigs ?? [] })) } : null);
+        const preexisting = (c) => c.exit !== 0 && verificationDelta(pre, baseline, c)?.new_sigs.length === 0;
+        if ((r.verification ?? []).every((c) => preexisting(c) || checkOk(c)) && [...(r.merge_checks ?? []), ...(r.local_checks ?? [])].every(checkOk))
           await autoRuntimeClaims(pre, implRuntimeTarget(pre, null, expected), claims);
       }
       const s = loadImpl(params.run_id);
@@ -4274,15 +4289,7 @@ export function registerImplTools(tools, H) {
       // signature lines in one run) no longer spawns an unfixable "make the whole suite pass" task. AC merge checks
       // and local checks never use the baseline (an AC is expected to fail before its step lands).
       const preexisting = [];
-      const delta = (c) => {
-        const b = s.verification_baseline?.checks.find((x) => x.cmd === c.cmd);
-        if (!b || b.exit === 0 || c.timed_out || !Array.isArray(c.sigs) || !c.sigs.length) return null;
-        if (s.review_contract_version === 0 && !b.failure_evidence && !c.failure_evidence) { const known = baselineSigs(s, b); return { new_sigs: c.sigs.filter((x) => !known.includes(x)), baseline_count: known.length }; }
-        // b is a stored baseline row (interned, or inline if written before environment_ref), c a fresh row from result.json
-        if (envOf(s, b)?.dependencies?.traversal_complete === false || envOf(s, c)?.dependencies?.traversal_complete === false || !b.setup_succeeded || !b.failure_evidence?.complete || !c.failure_evidence?.complete || b.failure_evidence.infrastructure_failure || c.failure_evidence.infrastructure_failure || envOf(s, b)?.fingerprint !== envOf(s, c)?.fingerprint) return null;
-        const known = baselineSigs(s, b);
-        return { new_sigs: signatureDelta ? signatureDelta(known, c.sigs) : c.sigs, baseline_count: known.length };
-      };
+      const delta = (c) => verificationDelta(s, s.verification_baseline, c);
       const deltas = new Map();
       const checkRows = [
         ...(r.verification ?? []).flatMap((c) => {

@@ -89,6 +89,23 @@ export function runtimeClaims(acs, rows) {
   return [...claims];
 }
 
+// Docker and service output can carry secrets: drop the recipe's secret-looking environment values, then any line
+// that names a credential. Without a Compose model (config failed before one existed) only the line rule applies.
+export function redact(text, model) {
+  const values = Object.values(model?.services ?? {}).flatMap((service) => Object.entries(service.environment ?? {}))
+    .filter(([key, value]) => /token|key|pass|secret|credential|url/i.test(key) && typeof value === "string" && value.length >= 4);
+  let out = String(text ?? "");
+  for (const [, value] of values) out = out.replaceAll(value.replaceAll("$$", "$"), "[redacted]");
+  return out.split("\n").map((line) => /authorization|password|secret|token|credential/i.test(line) ? "[redacted line]" : line).join("\n");
+}
+
+// Redact the whole stderr before cutting it, so a secret is never split past the redaction.
+function dockerError(prefix, err, model) {
+  const tail = redact(String(err?.stderr ?? "").trim(), model).slice(-2000).trim();
+  const limit = err?.killed ? " (exceeded its time or output limit)" : "";
+  return new Error(`${prefix}${limit}${tail ? ": " + tail : ""}`);
+}
+
 export const commandClaim = (command) => "check-" + digest(command).slice(0, 20);
 export const runtimeAssertion = (value) => /\bE-[0-9a-f]{32}\b/.exec(value ?? "")?.[0];
 
@@ -154,6 +171,9 @@ export function deploymentStore(stateDir) {
     return path.join(runDir(run), id);
   };
   const metadata = (dir) => json(path.join(dir, "deployment.json"));
+  const composeModel = (dir) => { try { return json(path.join(dir, "compose.json")); } catch { return null; } };
+  // The snapshot copy is only needed while containers run; deployment.json, compose.json and receipts stay.
+  const dropSource = (dir) => fs.rmSync(path.join(dir, "source"), { recursive: true, force: true });
   const save = (dir, info) => write(path.join(dir, "deployment.json"), info);
   const docker = (args, cwd, seconds) => exec("docker", ["--context", "orbstack", ...args], {
     cwd, env: env(), timeout: seconds * 1000, maxBuffer: maxOutput, killSignal: "SIGKILL",
@@ -173,7 +193,10 @@ export function deploymentStore(stateDir) {
   const stop = async (run, id, duringStart = false) => {
     const dir = location(run, id);
     const info = metadata(dir);
-    if (info.status === "stopped") return info;
+    if (info.status === "stopped") {
+      dropSource(dir); // a stop from before this cleanup, or one whose delete failed
+      return info;
+    }
     if (!duringStart && ["preparing", "starting"].includes(info.status)) {
       let alive = true;
       try { process.kill(info.owner_pid, 0); }
@@ -182,9 +205,11 @@ export function deploymentStore(stateDir) {
     }
     if (fs.existsSync(path.join(dir, "compose.json"))) {
       await compose(dir, info, ["down", "--volumes", "--remove-orphans", "--rmi", "local", "--timeout", "10"], stopTimeout)
-        .catch(() => { throw new Error(`unable to clean up OrbStack deployment ${id}; retry stop_deployment`); });
+        .catch((err) => { throw dockerError(`unable to clean up OrbStack deployment ${id}; retry stop_deployment`, err, composeModel(dir)); });
     }
+    // Saved before the delete: a retried stop must never run Compose without its project directory.
     save(dir, { ...info, status: "stopped" });
+    dropSource(dir);
     return metadata(dir);
   };
   const list = (run) => {
@@ -218,7 +243,7 @@ export function deploymentStore(stateDir) {
       }
       const projectDir = recipe !== undefined ? root : path.dirname(file);
       const { stdout } = await docker(["compose", "--project-directory", projectDir, "--env-file", "/dev/null", "-p", info.project, "-f", file, "config", "--no-env-resolution", "--format", "json"], root, 30)
-        .catch(() => { throw new Error("Compose config failed; check the recipe, local Docker context and test-only environment"); });
+        .catch((err) => { throw dockerError("Compose config failed; check the recipe, local Docker context and test-only environment", err); });
       const model = JSON.parse(stdout);
       validateRecipe(model, root);
       if (!Object.keys(model.services ?? {}).length) throw new Error("Compose recipe has no services");
@@ -231,7 +256,7 @@ export function deploymentStore(stateDir) {
       save(dir, info);
       phase = "start and wait for services";
       await compose(dir, info, ["up", "--build", "--wait", "--wait-timeout", "120"], deploymentTimeout)
-        .catch(() => { throw new Error("Compose up failed or readiness timed out"); });
+        .catch((err) => { throw dockerError("Compose up failed or readiness timed out", err, model); });
       info.status = "ready";
       save(dir, info);
       return info;
@@ -248,12 +273,7 @@ export function deploymentStore(stateDir) {
     if (logService === undefined) return { ...info, ...(rows ? { services: rows } : {}) };
     if (!rows?.some((row) => row.service === logService)) throw new Error("logs require a service in this deployment");
     const { stdout, stderr } = await compose(dir, info, ["logs", "--no-color", "--tail", "25", logService], 15);
-    const model = json(path.join(dir, "compose.json"));
-    const values = Object.values(model.services).flatMap((service) => Object.entries(service.environment ?? {}))
-      .filter(([key, value]) => /token|key|pass|secret|credential|url/i.test(key) && typeof value === "string" && value.length >= 4);
-    let logs = stdout + stderr;
-    for (const [, value] of values) logs = logs.replaceAll(value.replaceAll("$$", "$"), "[redacted]");
-    logs = logs.split("\n").map((line) => /authorization|password|secret|token|credential/i.test(line) ? "[redacted line]" : line).join("\n");
+    const logs = redact(stdout + stderr, json(path.join(dir, "compose.json")));
     return { ...info, services: rows, logs: logs.slice(-8000) };
   };
   const check = async (run, { deployment_id: id, claim, service, argv, expected, observation, verdict = "verified", timeout_sec = 120 }) => {

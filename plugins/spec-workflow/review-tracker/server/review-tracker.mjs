@@ -1185,13 +1185,17 @@ function planObligation(state, id) {
   } catch { return false; }
 }
 
-function reviewRunEvidence(state, claim, evidence, outcome, { stored = false } = {}) {
+// The review target and its source fingerprint (hashes every file). gate_status passes one memo for the whole call.
+function reviewCurrentSource(state) {
+  const target = reviewDeploymentTarget(state);
+  try { return { target, source: Orb.fingerprint(target) }; }
+  catch (err) { throw new ToolError(err.message); }
+}
+
+function reviewRunEvidence(state, claim, evidence, outcome, { stored = false, current = () => reviewCurrentSource(state) } = {}) {
   const id = Orb.runtimeAssertion(evidence);
   const receipt = runtimeStore.evidence(state.run_id, id);
-  const target = reviewDeploymentTarget(state);
-  let source;
-  try { source = Orb.fingerprint(target); }
-  catch (err) { throw new ToolError(err.message); }
+  const { target, source } = current();
   if (!receipt || (!stored && receipt.target !== target.key) || receipt.claim !== claim || receipt.outcome !== outcome ||
       JSON.stringify(receipt.source) !== JSON.stringify(source))
     throw new ToolError(`${claim} needs ${outcome} OrbStack evidence on the current review target; run run_claim_check and cite its E- id`);
@@ -1200,6 +1204,13 @@ function reviewRunEvidence(state, claim, evidence, outcome, { stored = false } =
 
 function reviewRuntimeStatus(state, defects) {
   if (!state.runtime) return [];
+  // Fingerprint once per call, a failure included; never across calls, so a changed baseline is still caught.
+  let memo;
+  const current = () => {
+    memo ??= (() => { try { return { value: reviewCurrentSource(state) }; } catch (error) { return { error }; } })();
+    if (memo.error) throw memo.error;
+    return memo.value;
+  };
   return defects.map((d) => {
     const f = d.root;
     const result = (status, evidence_id, reason) => ({ claim: f.id, status, evidence_id: evidence_id ?? null, ...(reason ? { reason } : {}) });
@@ -1216,7 +1227,7 @@ function reviewRuntimeStatus(state, defects) {
       const evidence = d.disposition === "ADOPTED" ? d.fix_attestation?.evidence : f.runtime_disposition;
       const outcome = "contradicted"; // either the original claim was refuted or replay no longer observes it
       // Stored receipts were checked against the target key when accepted; cycles and plan revisions change the key.
-      const receipt = reviewRunEvidence(state, f.id, evidence, outcome, { stored: true });
+      const receipt = reviewRunEvidence(state, f.id, evidence, outcome, { stored: true, current });
       return result(d.disposition === "ADOPTED" ? "verified" : "contradicted", receipt.evidence_id);
     } catch (err) { return result("blocked", null, err.message); }
   });
