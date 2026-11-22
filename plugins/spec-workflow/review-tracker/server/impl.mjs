@@ -2137,14 +2137,14 @@ export function registerImplTools(tools, H) {
           throw new ToolError("gate_lanes cannot change on resume; start a new run to change the reviewer roster");
         if (params.executor_timeout_sec !== undefined && cfg.executorTimeout !== (s.executor_timeout_sec ?? 1800))
           throw new ToolError("executor_timeout_sec cannot change on resume; use an audited override on assign_lane_iteration");
+        if (cfg.runtime && !s.runtime) throw new ToolError("this legacy run cannot resume as an OrbStack run; close it and start a new build");
+        if (cfg.runtime && Object.keys(cfg.runtime).length && !isDeepStrictEqual(cfg.runtime, s.runtime))
+          throw new ToolError("runtime configuration cannot change on resume; use the saved configuration and run additional checks through OrbStack");
         ensureIntegration(s);
         resumeSettings(s, params, cfg.replanAfter, cfg.unattended);
         H.pushEvent(s, "resumed by create_impl_run");
         H.saveRun(s);
         syncWorkspace(s);
-        if (cfg.runtime && !s.runtime) throw new ToolError("this legacy run cannot resume as an OrbStack run; close it and start a new build");
-        if (cfg.runtime && Object.keys(cfg.runtime).length && !isDeepStrictEqual(cfg.runtime, s.runtime))
-          throw new ToolError("runtime configuration cannot change on resume; use the saved configuration and run additional checks through OrbStack");
         return summary(s, { resumed: true, note: "call impl_status for the board, then continue from its next[] hints" });
       }
     }
@@ -2426,14 +2426,14 @@ export function registerImplTools(tools, H) {
           throw new ToolError("gate_lanes cannot change on resume; start a new run to change the reviewer roster");
         if (params.executor_timeout_sec !== undefined && executorTimeout !== (s.executor_timeout_sec ?? 1800))
           throw new ToolError("executor_timeout_sec cannot change on resume; use an audited override on assign_lane_iteration");
+        if (runtime && !s.runtime) throw new ToolError("this legacy run cannot resume as an OrbStack run; close it and start a new build");
+        if (runtime && Object.keys(runtime).length && !isDeepStrictEqual(runtime, s.runtime))
+          throw new ToolError("runtime configuration cannot change on resume; use the saved configuration and run additional checks through OrbStack");
         for (const setting of ["review_policy", "review_boundary_interval"]) if (params[setting] !== undefined && params[setting] !== (s[setting] ?? (setting === "review_policy" ? "standard" : 2))) throw new ToolError(`${setting} cannot change on resume`);
         ensureIntegration(s);
         resumeSettings(s, params, replanAfter, unattended);
         H.pushEvent(s, "resumed by create_impl_run");
         H.saveRun(s);
-        if (runtime && !s.runtime) throw new ToolError("this legacy run cannot resume as an OrbStack run; close it and start a new build");
-        if (runtime && Object.keys(runtime).length && !isDeepStrictEqual(runtime, s.runtime))
-          throw new ToolError("runtime configuration cannot change on resume; use the saved configuration and run additional checks through OrbStack");
         return summary(s, { resumed: true, note: "call impl_status for the board, then continue from its next[] hints" });
       }
 

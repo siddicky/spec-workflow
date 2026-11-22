@@ -1185,14 +1185,14 @@ function planObligation(state, id) {
   } catch { return false; }
 }
 
-function reviewRunEvidence(state, claim, evidence, outcome) {
+function reviewRunEvidence(state, claim, evidence, outcome, { stored = false } = {}) {
   const id = Orb.runtimeAssertion(evidence);
   const receipt = runtimeStore.evidence(state.run_id, id);
   const target = reviewDeploymentTarget(state);
   let source;
   try { source = Orb.fingerprint(target); }
   catch (err) { throw new ToolError(err.message); }
-  if (!receipt || receipt.target !== target.key || receipt.claim !== claim || receipt.outcome !== outcome ||
+  if (!receipt || (!stored && receipt.target !== target.key) || receipt.claim !== claim || receipt.outcome !== outcome ||
       JSON.stringify(receipt.source) !== JSON.stringify(source))
     throw new ToolError(`${claim} needs ${outcome} OrbStack evidence on the current review target; run run_claim_check and cite its E- id`);
   return receipt;
@@ -1215,7 +1215,8 @@ function reviewRuntimeStatus(state, defects) {
         return result("blocked", null, "requires deployment evidence for the adjudication");
       const evidence = d.disposition === "ADOPTED" ? d.fix_attestation?.evidence : f.runtime_disposition;
       const outcome = "contradicted"; // either the original claim was refuted or replay no longer observes it
-      const receipt = reviewRunEvidence(state, f.id, evidence, outcome);
+      // Stored receipts were checked against the target key when accepted; cycles and plan revisions change the key.
+      const receipt = reviewRunEvidence(state, f.id, evidence, outcome, { stored: true });
       return result(d.disposition === "ADOPTED" ? "verified" : "contradicted", receipt.evidence_id);
     } catch (err) { return result("blocked", null, err.message); }
   });

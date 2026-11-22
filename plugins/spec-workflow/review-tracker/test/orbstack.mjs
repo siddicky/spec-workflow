@@ -20,7 +20,7 @@ try {
   git("config", "user.email", "fixture@example.test");
   git("config", "commit.gpgsign", "false");
   fs.writeFileSync(path.join(repo, "index.html"), "baseline-response\n");
-  const recipe = { services: { web: { image: "nginx:latest", volumes: ["./index.html:/usr/share/nginx/html/index.html:ro"], healthcheck: { test: ["CMD", "curl", "-fsS", "http://localhost/"], interval: "1s", timeout: "2s", retries: 10 } } } };
+  const recipe = { services: { web: { image: "nginx:latest", environment: { MARK: "a$$b" }, volumes: ["./index.html:/usr/share/nginx/html/index.html:ro"], healthcheck: { test: ["CMD", "curl", "-fsS", "http://localhost/"], interval: "1s", timeout: "2s", retries: 10 } } } };
   fs.writeFileSync(path.join(repo, "compose.yaml"), JSON.stringify(recipe));
   git("add", ".");
   git("commit", "-qm", "fixture");
@@ -43,6 +43,17 @@ try {
   assert.equal((await call("adjudicate", { run_id, finding_id: finding.id, disposition: "ADOPTED", evidence: verified.evidence_id })).runtime_disposition, verified.evidence_id);
   const status = await call("get_deployment_status", { run_id, deployment_id: deployment.deployment_id });
   assert.equal(status.services[0].health, "healthy");
+  // A literal `$$` in the recipe reaches the container as one `$`: compose config output is not escaped a second time.
+  const dollar = await call("run_claim_check", { ...args, claim: "dollar-mark", argv: ["printenv", "MARK"], expected: "a$b", observation: "MARK keeps one literal dollar" });
+  assert.equal(dollar.outcome, "verified");
+  await assert.rejects(call("start_deployment", { run_id, recipe: { services: { web: { ...recipe.services.web, sysctls: { "net.core.somaxconn": "1024" } } } } }), /project-scoped/);
+  const probeTag = "specwf-tagprobe:latest";
+  const removeProbe = () => { try { execFileSync("docker", ["image", "rm", "-f", probeTag], { stdio: "pipe" }); } catch {} };
+  removeProbe();
+  const tagged = await call("start_deployment", { run_id, recipe: { services: { web: { build: { context: ".", dockerfile_inline: "FROM nginx:latest", tags: [probeTag] } } } } });
+  await call("stop_deployment", { run_id, deployment_id: tagged.deployment_id });
+  assert.throws(() => execFileSync("docker", ["image", "inspect", probeTag], { stdio: "pipe" }), "build.tags must not create a shared local tag");
+  removeProbe();
   fs.writeFileSync(path.join(repo, "index.html"), "changed\n");
   assert.throws(() => call("attest", { run_id, lane: "codex", attestations: [{ finding_id: finding.id, stance: "CONFIRM", evidence: verified.evidence_id }] }), /baseline changed/);
   await call("stop_deployment", { run_id, deployment_id: deployment.deployment_id });
@@ -72,6 +83,33 @@ try {
   assert.equal(gate.runtime_claims[0].build_obligation, "P-1.1");
   assert.ok(gate.reasons.every((reason) => !reason.includes("OrbStack evidence pending")));
   await call("close_run", { run_id, reason: "plan obligation fixture complete" });
+
+  // A stored receipt survives next_cycle on a diff-scoped plan review: the cycle and plan sha change, the source does not.
+  const reviewPlan = path.join(root, "review.plan.md");
+  const planSha = (text) => crypto.createHash("sha256").update(text).digest("hex");
+  fs.writeFileSync(reviewPlan, plan);
+  ({ run_id } = await call("create_run", {
+    name: "receipt across cycles", base_dir: repo, lanes: ["codex"], runtime: { recipe },
+    artifact_path: reviewPlan, snapshot: planSha(plan), confirmation_scope: "diff", review_contract_version: 0,
+  }));
+  const refuted = await call("ledger_add", { run_id, severity: "MAJOR", description: "nginx does not serve the candidate body" });
+  const cycleDeployment = await call("start_deployment", { run_id });
+  const contradiction = await call("run_claim_check", { run_id, deployment_id: cycleDeployment.deployment_id, claim: refuted.id, service: "web",
+    argv: ["curl", "-fsS", "http://localhost/"], expected: "changed", observation: "GET / serves the candidate body", verdict: "contradicted" });
+  assert.equal(contradiction.outcome, "contradicted");
+  await call("adjudicate", { run_id, finding_id: refuted.id, disposition: "ADJUDICATED-INVALID", evidence: contradiction.evidence_id });
+  await call("stop_deployment", { run_id, deployment_id: cycleDeployment.deployment_id });
+  const claimStatus = async () => {
+    const g = await call("gate_status", { run_id });
+    assert.ok(g.reasons.every((reason) => !reason.includes("OrbStack evidence pending")), JSON.stringify(g.reasons));
+    return g.runtime_claims.find((item) => item.claim === refuted.id)?.status;
+  };
+  assert.equal(await claimStatus(), "contradicted");
+  const revised = plan + "\n<!-- revised -->\n";
+  fs.writeFileSync(reviewPlan, revised);
+  await call("next_cycle", { run_id, snapshot: planSha(revised), artifact_path: reviewPlan });
+  assert.equal(await claimStatus(), "contradicted");
+  await call("close_run", { run_id, reason: "receipt across cycles fixture complete" });
 
   const checkDefinition = { service: "web", argv: args.argv, expected: "changed", observation: "GET / serves the candidate body" };
   const build = await call("create_impl_run", { plan_path: planPath, repo, path_env: process.env.PATH,

@@ -104,7 +104,9 @@ function validateRecipe(model, root) {
   for (const [name, service] of Object.entries(model.services ?? {})) {
     if (service.container_name || service.privileged || service.devices?.length || service.volumes_from?.length ||
         service.pid || service.ipc || service.network_mode || service.use_api_socket || service.cap_add?.length ||
-        service.security_opt?.length || service.provider || service.develop || service.device_cgroup_rules?.length)
+        service.security_opt?.length || service.provider || service.develop || service.device_cgroup_rules?.length ||
+        service.userns_mode || service.uts || service.cgroup || service.cgroup_parent || service.external_links?.length ||
+        (service.sysctls && Object.keys(service.sysctls).length) || service.runtime || service.credential_spec || service.isolation)
       throw new Error(`service ${name} must use project-scoped containers and resources`);
     for (const envFile of service.env_file ?? []) local(envFile.path ?? envFile);
     if (service.build) {
@@ -115,6 +117,7 @@ function validateRecipe(model, root) {
         throw new Error(`service ${name} uses an unsupported build context or entitlement`);
       // Built image tags must never replace a shared local tag.
       delete service.image;
+      delete build.tags;
     }
     for (const volume of service.volumes ?? []) {
       if (volume.type === "bind") {
@@ -220,8 +223,8 @@ export function deploymentStore(stateDir) {
       validateRecipe(model, root);
       if (!Object.keys(model.services ?? {}).length) throw new Error("Compose recipe has no services");
       delete model.name;
-      // Normalized Compose is interpolated once. Escape literal dollar signs for the second parse.
-      const normalized = JSON.stringify(model).replaceAll("$", () => "$$");
+      // `compose config` already emits literal dollar signs as `$$`, so the output survives the second parse as is.
+      const normalized = JSON.stringify(model);
       fs.writeFileSync(path.join(dir, "compose.json"), normalized + "\n", { mode: 0o600 });
       info.recipe_digest = digest(normalized);
       info.status = "starting";

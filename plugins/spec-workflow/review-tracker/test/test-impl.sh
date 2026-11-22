@@ -165,6 +165,10 @@ check "same repo+plan+sha resumes the same run" "\"resumed\": true" "$OUT"
 cp $T/plans/toy.plan.md $T/plans/toy.plan.md.bak; print "<!-- changed -->" >> $T/plans/toy.plan.md
 check "a changed plan hash is refused while the run is open" 'different plan or plan hash' "$(rt create_impl_run "$CREATE")"
 mv $T/plans/toy.plan.md.bak $T/plans/toy.plan.md
+TBEFORE=$(shasum $R/.spec-ralph/tracker.json)
+OUT=$(rt create_impl_run "$(print -r -- "$CREATE" | jq -c '. + {runtime:{}, unattended:true}')")
+check "a legacy run cannot resume as an OrbStack run" 'legacy run cannot resume as an OrbStack run' "$OUT"
+check "the refused resume leaves tracker.json untouched" "$TBEFORE" "$(shasum $R/.spec-ralph/tracker.json)"
 check "gate_status refuses an implement run id" 'implementation run' "$(rt gate_status "{\"run_id\":\"$RID\"}")"
 
 print "== route_wave by rules: plan order, dependencies, declared-file overlap, cap, repair first =="
