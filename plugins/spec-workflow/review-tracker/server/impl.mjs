@@ -32,6 +32,8 @@ import * as EXP from "./experiment.mjs";
 import { reservePort, legacyPort } from "./ports.mjs";
 import * as OR from "./orchestration.mjs";
 import * as RT from "./ready-time.mjs";
+// Durable writes; the test runner turns fsync off (it dominates run time under parallel load). Production keeps it.
+const FSYNC = process.env.REVIEW_TRACKER_NO_FSYNC !== "1";
 // The baseline matcher lives with wave-merge; a copy of the server without bin/ (the test harness) keeps the stored
 // signatures instead.
 let failureSignatures = null, failureEvidence = null, signatureDelta = null, environmentReceipt = null;
@@ -2065,7 +2067,7 @@ export function registerImplTools(tools, H) {
     const fd = fs.openSync(file, "wx");
     try {
       fs.writeFileSync(fd, JSON.stringify(s, null, 2) + "\n");
-      fs.fsyncSync(fd);
+      if (FSYNC) fs.fsyncSync(fd);
     } finally {
       fs.closeSync(fd);
     }
@@ -2556,7 +2558,7 @@ export function registerImplTools(tools, H) {
         const fd = fs.openSync(trackerFile, "wx");
         try {
           fs.writeFileSync(fd, JSON.stringify(s, null, 2) + "\n");
-          fs.fsyncSync(fd);
+          if (FSYNC) fs.fsyncSync(fd);
         } finally {
           fs.closeSync(fd);
         }

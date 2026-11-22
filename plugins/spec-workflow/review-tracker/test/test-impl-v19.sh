@@ -2,8 +2,8 @@
 # v1.9 contract test for spec-ralph (impl.mjs): rule routing defers tasks that declare the same file and
 # holds tasks whose dependencies are open, gates small or test/doc-only waves with the verify lane alone
 # (full gate otherwise; a carried gate finding no longer forces a full gate, and a sat-out lane attests it
-# when the verify lane reported it), and records an AC check that passes on the run's original base as
-# plan-defect residue without stopping the run. Real git commits stand in for merged heads.
+# when the verify lane reported it), and does not count an AC check that fails on the run's base as a plan defect
+# (the passing case is integration-wiring.mjs's). Real git commits stand in for merged heads.
 # Usage: zsh test-impl-v19.sh      (lives OUTSIDE $T)
 set -u
 TD=${RT_TD:-${0:A:h}}
@@ -19,6 +19,7 @@ source $TD/rt-persist.zsh
 rt_start $T/srv/review-tracker.mjs $T/stderr.log
 trap rt_stop EXIT
 pass=0; fail=0
+fresh() { perl -e '$t = time + 5; utime $t, $t, @ARGV' "$@"; }   # record_result wants output newer than its assignment: date the file ahead instead of sleeping
 check() { if [[ "$3" == *"$2"* ]]; then pass=$((pass+1)); print "PASS: $1"; else fail=$((fail+1)); print "FAIL: $1\n  want: $2\n  got: ${3:0:700}"; fi }
 checknot() { if [[ "$3" != *"$2"* ]]; then pass=$((pass+1)); print "PASS: $1"; else fail=$((fail+1)); print "FAIL: $1\n  must NOT contain: $2\n  got: ${3:0:700}"; fi }
 
@@ -58,19 +59,13 @@ RID=$(print -r -- "$RAW" | jq -r '.run_id // empty')
 check "run created" "i-" "$RID"
 BASE=$(git -C $R rev-parse HEAD)
 
-print "== routing: plan order, declared-file overlap, dependency wait =="
-OUT=$(rt route_wave "{\"run_id\":\"$RID\",\"candidates\":[{\"task_id\":\"T-1\"},{\"task_id\":\"T-2\"},{\"task_id\":\"T-3\"},{\"task_id\":\"T-4\"}]}")
-check "T-1 and T-2 picked; T-3 declares src/a.py like T-1: deferred" '["T-1","T-2"]' "$(print -r -- "$OUT" | jq -c .picked)"
-ROUTE=$(jq -c '.waves[0].route.candidates' $R/.spec-ralph/tracker.json)
-check "…with the shared file named" 'declares the same file(s) as T-1: src/a.py' "$ROUTE"
-check "T-4 waits on T-3" '"task_id":"T-4","outcome":"not_ready","reason":"waits on T-3 (pending)"' "$ROUTE"
+print "== wave 1: T-1 and T-2 (T-3 shares src/a.py with T-1 and T-4 waits on T-3: the rule routing itself is test-impl.sh's) =="
+rt route_wave "{\"run_id\":\"$RID\",\"candidates\":[{\"task_id\":\"T-1\"},{\"task_id\":\"T-2\"},{\"task_id\":\"T-3\"},{\"task_id\":\"T-4\"}]}" >/dev/null
 
-print "== plan defect: an AC check that passes on the run's base =="
+print "== plan defect: an AC check that fails on the run's base is not one (the passing case is integration-wiring.mjs's) =="
 L=$(rt assign_lane_iteration "{\"run_id\":\"$RID\",\"task_id\":\"T-1\"}"); OD=$(print -r -- "$L" | jq -r .out_dir); LID=$(print -r -- "$L" | jq -r .lane_id)
 jq -n --arg h $BASE '{iter:1,executor_exit:0,committed:true,base_sha:"b",head_sha:$h,checks:[{ac:"AC-1",cmd:"test -f README.md",exit:0,timed_out:false,log:"/dev/null"}],all_passed:true,setup:[],base_checks:[{ac:"AC-1",cmd:"test -f README.md",exit:0}]}' > $OD/result.json
-OUT=$(rt record_lane_iteration "{\"run_id\":\"$RID\",\"lane_id\":\"$LID\"}")
-checknot "the run is not stopped" 'TOOL-ERROR' "$OUT"
-check "recorded as plan-defect residue" '"ac": "AC-1"' "$(rt impl_status "{\"run_id\":\"$RID\"}" | jq '.plan_defects')"
+rt record_lane_iteration "{\"run_id\":\"$RID\",\"lane_id\":\"$LID\"}" >/dev/null
 L2=$(rt assign_lane_iteration "{\"run_id\":\"$RID\",\"task_id\":\"T-2\"}"); OD2=$(print -r -- "$L2" | jq -r .out_dir); LID2=$(print -r -- "$L2" | jq -r .lane_id)
 jq -n --arg h $BASE '{iter:1,executor_exit:0,committed:true,base_sha:"b",head_sha:$h,checks:[],all_passed:true,setup:[],base_checks:[{ac:"AC-2",cmd:"test -f src/b.py",exit:1}]}' > $OD2/result.json
 rt record_lane_iteration "{\"run_id\":\"$RID\",\"lane_id\":\"$LID2\"}" >/dev/null
@@ -94,7 +89,7 @@ print "== full gate when the diff is large =="
 WS=$T/ws; git -C $R checkout -q -b w2side $H1; for i in $(seq 1 200); do print "line $i" >> $R/src/big.py; done; git -C $R add -A; git -C $R commit -qm big; H2=$(git -C $R rev-parse HEAD); git -C $R checkout -q main
 print '<!-- spec-workflow:skeleton v1 role=verify -->\nverify' > $T/gp.md
 rt assign_task "{\"run_id\":\"$GATE_ID\",\"lane\":\"codex\",\"prompt_file\":\"$T/gp.md\",\"command\":\"true\",\"output_file\":\"$T/ship1.md\"}" >/dev/null
-sleep 1.1; print 'VERDICT: SHIP' > $T/ship1.md; rt record_result "{\"run_id\":\"$GATE_ID\",\"lane\":\"codex\",\"exit_code\":0}" >/dev/null
+print 'VERDICT: SHIP' > $T/ship1.md; fresh $T/ship1.md; rt record_result "{\"run_id\":\"$GATE_ID\",\"lane\":\"codex\",\"exit_code\":0}" >/dev/null
 check "wave 1 light gate opens on the verify lane's SHIP" '"gate": "OPEN"' "$(rt record_wave_gate "{\"run_id\":\"$RID\"}")"
 rt route_wave "{\"run_id\":\"$RID\",\"candidates\":[{\"task_id\":\"T-3\"}]}" >/dev/null
 L3=$(rt assign_lane_iteration "{\"run_id\":\"$RID\",\"task_id\":\"T-3\"}"); OD3=$(print -r -- "$L3" | jq -r .out_dir); LID3=$(print -r -- "$L3" | jq -r .lane_id)
@@ -110,7 +105,7 @@ check "200 changed lines: full gate" '"scope": "full"' "$G"
 print "== next_action on the gate run hands off to record_wave_gate (no in-cycle fix) =="
 print '<!-- spec-workflow:skeleton v1 role=verify -->\nverify 2' > $T/gp2.md
 rt assign_task "{\"run_id\":\"$GATE_ID\",\"lane\":\"codex\",\"prompt_file\":\"$T/gp2.md\",\"command\":\"true\",\"output_file\":\"$T/ship2.md\"}" >/dev/null
-sleep 1.1; print 'VERDICT: FIX-FIRST (1 must-fix)' > $T/ship2.md; rt record_result "{\"run_id\":\"$GATE_ID\",\"lane\":\"codex\",\"exit_code\":0}" >/dev/null
+print 'VERDICT: FIX-FIRST (1 must-fix)' > $T/ship2.md; fresh $T/ship2.md; rt record_result "{\"run_id\":\"$GATE_ID\",\"lane\":\"codex\",\"exit_code\":0}" >/dev/null
 rt abandon_lane "{\"run_id\":\"$GATE_ID\",\"lane\":\"claude-blind\"}" >/dev/null
 rt ledger_add "{\"run_id\":\"$GATE_ID\",\"severity\":\"MAJOR\",\"description\":\"big.py leaks\",\"lane\":\"codex\",\"repro\":\"grep -c leak src/big.py\"}" >/dev/null
 rt apply_consensus "{\"run_id\":\"$GATE_ID\"}" >/dev/null
@@ -137,13 +132,13 @@ check "a done gate-finding task and a small diff: light gate" '"scope": "light"'
 rt adjudicate "{\"run_id\":\"$GATE_ID\",\"finding_id\":\"F-001\",\"disposition\":\"ADOPTED\",\"cycle_fixed\":3,\"force\":true,\"note\":\"landed by $FT in wave 3\"}" >/dev/null
 print '<!-- spec-workflow:skeleton v1 role=verify -->\nverify 3' > $T/gp3.md
 rt assign_task "{\"run_id\":\"$GATE_ID\",\"lane\":\"codex\",\"prompt_file\":\"$T/gp3.md\",\"command\":\"true\",\"output_file\":\"$T/ship3.md\"}" >/dev/null
-sleep 1.1; print 'VERDICT: SHIP' > $T/ship3.md; rt record_result "{\"run_id\":\"$GATE_ID\",\"lane\":\"codex\",\"exit_code\":0}" >/dev/null
+print 'VERDICT: SHIP' > $T/ship3.md; fresh $T/ship3.md; rt record_result "{\"run_id\":\"$GATE_ID\",\"lane\":\"codex\",\"exit_code\":0}" >/dev/null
 check "without the attest the gate holds" '"gate": "HELD"' "$(rt gate_status "{\"run_id\":\"$GATE_ID\"}")"
 NA=$(rt next_action "{\"run_id\":\"$GATE_ID\"}" | jq -c '.now[0]')
 check "next_action assigns the attest to a lane other than the reporter, though it sat out the review" '"lane":"claude-blind","kind":"attest","finding_ids":["F-001"]' "$NA"
 print 'attest F-001 on the merged head' > $T/att3.md
 rt assign_task "{\"run_id\":\"$GATE_ID\",\"lane\":\"claude-blind\",\"kind\":\"attest\",\"finding_ids\":[\"F-001\"],\"prompt_file\":\"$T/att3.md\",\"command\":\"true\",\"output_file\":\"$T/att3.out\"}" >/dev/null
-sleep 1.1; print 'ATTEST F-001: FIXED — big.py no longer leaks' > $T/att3.out
+print 'ATTEST F-001: FIXED — big.py no longer leaks' > $T/att3.out; fresh $T/att3.out
 check "the sat-out lane's attest result is recorded" '"F-001:FIXED"' "$(rt record_result "{\"run_id\":\"$GATE_ID\",\"lane\":\"claude-blind\",\"kind\":\"attest\",\"exit_code\":0}")"
 check "the light gate opens" '"gate": "OPEN"' "$(rt gate_status "{\"run_id\":\"$GATE_ID\"}")"
 OUT=$(rt record_wave_gate "{\"run_id\":\"$RID\"}")
@@ -172,9 +167,7 @@ jq --arg t $FT '.verification[0].cmd="test -f src/c.py" | (.tasks[]|select(.id==
 rt resolve_task "{\"run_id\":\"$RID\",\"task_id\":\"T-4\",\"resolution\":\"superseded_by\",\"by_task\":\"$FT\",\"reason\":\"folded in\"}" >/dev/null
 check "T-4's ordinary check replaces the weaker delta check on the same command: one check, exit 0 required" '[false]' "$(jq -c --arg t $FT '[.tasks[]|select(.id==$t)|.local_checks[]|select(.cmd=="test -f src/c.py")|has("delta_of")]' $R/.spec-ralph/tracker.json)"
 
-print "== report and close carry the plan defects =="
-OUT=$(rt close_impl_run "{\"run_id\":\"$RID\",\"outcome\":\"aborted\",\"reason\":\"test\"}")
-check "close returns the plan defects" '"ac": "AC-1"' "$OUT"
+rt close_impl_run "{\"run_id\":\"$RID\",\"outcome\":\"aborted\",\"reason\":\"test\"}" >/dev/null
 
 print "== stderr must be clean =="
 check "no server stderr" '0' "$(grep -vc '^$' $T/stderr.log 2>/dev/null || echo 0)"

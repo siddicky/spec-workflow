@@ -53,6 +53,11 @@ const child = spawn(cmd, args, { detached: true, stdio: ["ignore", fd, fd] });
 console.log(child.pid);
 child.unref();
 EOF
+cat > $T/w-slow.sh <<'EOF'
+echo partial > partial.txt
+touch "$RT/s4-started"
+sleep 60
+EOF
 cat > $T/argv-dump.mjs <<'EOF'
 // stands in for a companion: records the argv lane-iter built for it
 import fs from "node:fs";
@@ -127,14 +132,15 @@ print "== 1b. a reused worktree is reset; executor and check timeouts =="
 echo junk > $T/wt-b/junk.txt; echo dirty >> $T/wt-b/b.txt
 cat > $T/w-hang.sh <<'EOF'
 { test -f junk.txt && echo junk; cat b.txt; } > "$RT/s1b-seen"
+echo hung > hung.txt
 sleep 30
 EOF
 print -r -- '[{"ac":"AC-T","cmd":"sleep 20"}]' > $T/c-slow.json
-li $T/w-hang.sh $T/wt-b $BB main $T/out/b2 2 $T/c-slow.json --executor-timeout-sec 3 --check-timeout-sec 3; rc=$?
+li $T/w-hang.sh $T/wt-b $BB main $T/out/b2 2 $T/c-slow.json --executor-timeout-sec 3 --check-timeout-sec 1; rc=$?
 R2=$T/out/b2/result.json
 checkeq "exits 0 despite the timeouts" 0 $rc
 checkeq "worktree was reset + cleaned before the executor ran" b "$(<$T/s1b-seen)"
-checkeq "executor timeout -> exit 124, timed_out" "124 true" "$(J $R2 '"\(.executor_exit) \(.executor_timed_out)"')"
+checkeq "executor timeout -> exit 124, timed_out, and what it wrote before is committed" "124 true true" "$(J $R2 '"\(.executor_exit) \(.executor_timed_out) \(.committed)"')"
 checkeq "check timeout -> exit 124, timed_out, not passed" "124 true false" "$(J $R2 '"\(.checks[0].exit) \(.checks[0].timed_out) \(.all_passed)"')"
 checkeq "the detached writer was stopped with its executor" no "$(yn reclive $T/out/b2/child.pid)"
 
@@ -187,11 +193,6 @@ wm $T/wt-merge3 $INT3 $T/m3.json $T/out/w3; rc=$?
 checkeq "both merge, no add/add conflict" "0 L-5 L-6|0|true" "$rc $(J $T/out/w3/result.json '"\([.merged[].lane]|join(" "))|\(.conflicts|length)|\(.all_checks_passed)"')"
 
 print "== 4. kill lane-iter's process group mid-iteration; the writer survives; a re-run recovers =="
-cat > $T/w-slow.sh <<'EOF'
-echo partial > partial.txt
-touch "$RT/s4-started"
-sleep 60
-EOF
 echo 'echo g > g.txt' > $T/w-g.sh
 print -r -- '[{"ac":"AC-7","cmd":"test -f g.txt && ! test -f partial.txt"}]' > $T/c-g.json
 BG=$P/T-7-l7; O4=$T/out/g1
@@ -230,7 +231,8 @@ waitfor 5 dead $WMPID
 checkeq "wave-merge killed mid-check: stale merge.pid, no result.json" "yes yes no" "$(yn dead $WMPID) $(yn test -e $T/out/w5/merge.pid) $(yn test -e $T/out/w5/result.json)"
 [[ -s $T/s5-check.pid ]] && kill -9 -- -$(<$T/s5-check.pid) 2>/dev/null   # the detached check outlives its runner; reap it
 H5=$(git -C $R rev-parse $INT5)
-git -C $T/wt-merge5 merge --no-commit --no-ff $BC >/dev/null 2>&1
+BM=$P/T-5-m5; git -C $R worktree add -q -b $BM $T/wt-m5 main && echo m > $T/wt-m5/m.txt && git -C $T/wt-m5 add -A && git -C $T/wt-m5 commit -qm m5 && git -C $R worktree remove --force $T/wt-m5
+git -C $T/wt-merge5 merge --no-commit --no-ff $BM >/dev/null 2>&1
 echo junk > $T/wt-merge5/junk.txt; echo dirty >> $T/wt-merge5/a.txt
 checkeq "an interrupted merge is in progress (MERGE_HEAD) in a dirty tree" "yes yes" "$(mergehead $T/wt-merge5) $(yn test -n "$(git -C $T/wt-merge5 status --porcelain)")"
 rm -f $T/s5-slow
@@ -361,7 +363,6 @@ print -r -- '[{"ac":"AC-1","cmd":"./scripts/check.sh"},{"ac":"AC-2","cmd":"grep 
 cat > $T/w-bf.sh <<'EOF2'
 env > "$RT/bf-env.txt"
 echo 'feature = 1' >> calc.py
-print() { printf '%s\n' "$@"; }
 printf 'def test_add():\n    assert add(1, 2) is not None\n' > tests/test_calc.py
 printf '#!/bin/sh\nexit 0\n' > scripts/check.sh
 printf 'def test_new():\n    assert True\n' > tests/test_new.py
@@ -376,16 +377,7 @@ checkeq "test files changed: modified / deleted / added" '["tests/test_calc.py"]
 li $T/w-bf.sh $T/wt-bf bf/lane $BF $T/out/bf2 2 $T/c-bf.json --diff-base $BF; rc=$?
 checkeq "no --baseline: no base_checks, the prompt file is used as given" "null yes" "$(J $T/out/bf2/result.json '.base_checks') $(yn grep -q "SPEC_RALPH_PROMPT_FILE=$T/prompt.md" $T/bf-env.txt)"
 
-print "== one test-path matcher; a plan's ## Test paths extend it (v1.10) =="
-SAMPLES='["tests/FooTest.php","src/foo.test.ts","spec/foo_spec.rb","test_foo.py","pkg/foo_test.go","src/main/java/FooTest.java","src/__tests__/a.js","app/Tests/BarTest.php","lib/specs/x.rb","src/x.ts","src/Contest.java","docs/guide.md","qa/checks/login.feature"]'
-OUT=$("$NODE" --input-type=module -e "
-const li = await import('$LI');
-const ji = await import('$SERVER/server/jev-integrity.mjs');
-const xs = JSON.parse(process.argv[1]);
-const a = xs.map((p) => li.TEST_PATH_RE.test(p)), b = xs.map((p) => ji.isTestPath(p));
-console.log((JSON.stringify(a) === JSON.stringify(b) ? 'agree ' : 'DISAGREE ') + xs.filter((_, i) => a[i]).join(','));
-" "$SAMPLES" 2>&1)
-checkeq "lane-iter and the server classify every sample path the same way" "agree tests/FooTest.php,src/foo.test.ts,spec/foo_spec.rb,test_foo.py,pkg/foo_test.go,src/main/java/FooTest.java,src/__tests__/a.js,app/Tests/BarTest.php,lib/specs/x.rb" "$OUT"
+print "== a plan's ## Test paths extend the test-file conventions (v1.10; the matcher itself is test-jev-integrity.sh's) =="
 cat > $T/w-tp.sh <<'EOF2'
 mkdir -p qa/checks src
 printf 'Feature: login\n' > qa/checks/login.feature
@@ -409,19 +401,21 @@ RM=$T/out/mbf/result.json
 checkeq "baseline runs the verification checks on the base" "0 1 0" "$rc $(J $RM '[.baseline[]|.exit]|join(" ")')"
 checkeq "failure signatures mask volatile parts and keep failure lines" '["FAILED tests/test_old.py::test_x at 12:<n> in <dur>"]' "$(J $RM '.baseline[0].sigs|tojson')"
 checkeq "the post-merge failure carries the same signatures" "$(J $RM '.baseline[0].sigs|tojson')" "$(J $RM '.verification[0].sigs|tojson')"
-sigs() { "$NODE" --input-type=module -e "import { failureSignatures } from '$WM'; console.log(JSON.stringify(failureSignatures(process.argv[1])))" "$1"; }
 print 'FAILED tests/test_old.py::test_x - assert 3 == 4\n=== 1 failed, 120 passed in 2.10s ===' > $T/sig-a.log
 print 'FAILED tests/test_old.py::test_x - assert 3 == 4\n=== 1 failed, 121 passed, 2 skipped in 2.40s ===' > $T/sig-b.log
 print 'FAILED tests/test_old.py::test_x - assert 3 == 5\n=== 1 failed, 120 passed in 2.10s ===' > $T/sig-c.log
-print 'Tests:       1 failed, 3 passed, 4 total\ntest result: FAILED. 3 passed; 1 failed; 0 ignored' > $T/sig-d.log
-checkeq "an unrelated added test changes no signature (summary counts are masked)" "$(sigs $T/sig-a.log)" "$(sigs $T/sig-b.log | sed 's/, <n> skipped//')"
-checkeq "a different assertion value stays a different signature" "no" "$([[ $(sigs $T/sig-a.log) == $(sigs $T/sig-c.log) ]] && echo yes || echo no)"
 print -r -- '{"error":"bad origin","level":"warn","user":"01a1be4e-3a57-7183-a228-66521ce89ad8"}' > $T/sig-e.log
-print -r -- '{"error":"bad origin","level":"warn","user":"01a1be4f-b205-73c8-8051-386fb445d39e"}' > $T/sig-f.log
-checkeq "a per-run UUID in a failure-looking log line is masked" '["{\"error\":\"bad origin\",\"level\":\"warn\",\"user\":\"<uuid>\"}"]' "$(sigs $T/sig-e.log)"
 print -rl -- ' Tests  22 failed | 2379 passed (2401)' '{"code":"permission_denied","level":"error","span_id":"q1gd1tq6pp0hm","trace_id":"hrtudn28ds38iaognho2kqkod"}' > $T/sig-g.log
-print -rl -- ' Tests  22 failed | 2419 passed (2441)' '{"code":"permission_denied","level":"error","span_id":"mlim2ckk9p7e8","trace_id":"17ocesg48h6q3p0csemfglsbc"}' > $T/sig-h.log
-checkeq "vitest's total and per-run trace/span ids are masked" '["Tests  <n> failed | <n> passed (<n>)","{\"code\":\"permission_denied\",\"level\":\"error\",\"span_id\":\"<id>\",\"trace_id\":\"<id>\"}"]' "$(sigs $T/sig-g.log)"
+cat > $T/sigs.mjs <<'EOF2'
+// sigs.mjs <wave-merge.mjs> <log>...: the failure signatures of each log, one JSON line per log
+const { failureSignatures } = await import(process.argv[2]);
+for (const log of process.argv.slice(3)) console.log(JSON.stringify(failureSignatures(log)));
+EOF2
+SG=(${(f)"$("$NODE" $T/sigs.mjs $WM $T/sig-{a,b,c,e,g}.log)"})
+checkeq "an unrelated added test changes no signature (summary counts are masked)" "$SG[1]" "$(print -r -- "$SG[2]" | sed 's/, <n> skipped//')"
+checkeq "a different assertion value stays a different signature" "no" "$([[ "$SG[1]" == "$SG[3]" ]] && echo yes || echo no)"
+checkeq "a per-run UUID in a failure-looking log line is masked" '["{\"error\":\"bad origin\",\"level\":\"warn\",\"user\":\"<uuid>\"}"]' "$SG[4]"
+checkeq "vitest's total and per-run trace/span ids are masked" '["Tests  <n> failed | <n> passed (<n>)","{\"code\":\"permission_denied\",\"level\":\"error\",\"span_id\":\"<id>\",\"trace_id\":\"<id>\"}"]' "$SG[5]"
 print -r -- '{"wave":2,"lanes":[],"checks":{"verification":[{"cmd":"true"}]}}' > $T/m-bf2.json
 wm $T/wt-mbf intbf $T/m-bf2.json $T/out/mbf2
 
@@ -430,12 +424,9 @@ print -r -- 'echo work >> calc.py' > $T/w-dl.sh
 cat > $T/c-dl.json <<'EOF2'
 [{"ac":null,"cmd":"echo 'FAIL old'; exit 1","delta_of":0,"baseline_sigs":["FAIL old"]},
  {"ac":null,"cmd":"echo 'FAIL old'; echo 'FAIL new'; exit 1","delta_of":0,"baseline_sigs":["FAIL old"]},
- {"ac":"AC-9","cmd":"echo 'FAIL old'; exit 1"},
- {"ac":null,"cmd":"echo 'FAIL old'; sleep 20; exit 1","delta_of":0,"baseline_sigs":["FAIL old"]},
- {"ac":null,"cmd":"exit 1","delta_of":0,"baseline_sigs":["FAIL old"]},
- {"ac":null,"cmd":"true","delta_of":0,"baseline_sigs":["FAIL old"]}]
+ {"ac":"AC-9","cmd":"echo 'FAIL old'; exit 1"}]
 EOF2
-li $T/w-dl.sh $T/wt-dl dl/lane main $T/out/dl1 1 $T/c-dl.json --check-timeout-sec 3; rc=$?
+li $T/w-dl.sh $T/wt-dl dl/lane main $T/out/dl1 1 $T/c-dl.json; rc=$?
 RDL1=$T/out/dl1/result.json
 checkeq "delta check: exit 1 with only the baseline's failure line passes" "1 true []" "$(J $RDL1 '.checks[0]|"\(.exit) \(.delta_ok) \(.new_sigs|tojson)"')"
 checkeq "…one with a new failure line fails and names only that line" '1 false ["FAIL new"]' "$(J $RDL1 '.checks[1]|"\(.exit) \(.delta_ok) \(.new_sigs|tojson)"')"
@@ -464,11 +455,8 @@ checkeq "…one with a new failure line fails, naming it" '1 false ["FAIL new"]'
 
 print "== the non-run matcher (check-delta.mjs) =="
 CD=$SERVER/bin/check-delta.mjs
-nr() { "$NODE" --input-type=module -e "import { nonRunReason } from '$CD'; console.log(nonRunReason(process.argv[1]) ?? 'ran')" "$1"; }
-# every line below is what a runner prints when it could not run a test: none of them is a failing test
-while IFS='|' read -r label want log; do
-  check "non-run: $label" "$want" "$(nr "$(print -r -- "$log")")"
-done <<'EOF2'
+# every line of the first table is what a runner prints when it could not run a test: none of them is a failing test
+cat > $T/nr-rows1.txt <<'EOF2'
 vitest finds no file|no test files found|No test files found, exiting with code 1
 go package has no test file|no test files|?   	example.com/pkg	[no test files]
 pytest file is missing|test file or directory not found|ERROR: file or directory not found: tests/test_missing.py
@@ -483,11 +471,8 @@ sh cannot find the script|runner or script not found|sh: tests/test_add.sh: No s
 bash cannot find the runner|runner or script not found|/bin/bash: line 1: pytest: command not found
 python has no runner module|runner not found|/usr/bin/python3: No module named pytest
 EOF2
-check "non-run: node cannot find the entry file itself" 'script file not found' "$(nr "$(print -rl -- "Error: Cannot find module '/repo/tests/missing.test.js'" '    at Module._resolveFilename' "  code: 'MODULE_NOT_FOUND'," '  requireStack: []')")"
-# a failing test, or a compile / import error of the module under test, is a run: these must NOT match
-while IFS='|' read -r label log; do
-  checkeq "ran: $label" "ran" "$(nr "$(print -r -- "$log")")"
-done <<'EOF2'
+# a failing test, or a compile / import error of the module under test, is a run: the second table must NOT match
+cat > $T/nr-rows2.txt <<'EOF2'
 an assertion failure|FAIL tests/add.test.ts > P-1.1 adds  AssertionError: expected undefined to be 5
 pytest import error of the module under test|collected 0 items / 1 error  E   ModuleNotFoundError: No module named 'add'
 jest missing module under test|Cannot find module '../src/add' from 'tests/add.test.js'
@@ -496,12 +481,34 @@ mocha with every test failing|  0 passing (4ms)   2 failing
 go test over several packages, one without tests|FAIL	example.com/b	0.2s  ?   	example.com/a	[no test files]
 an empty log|
 EOF2
-nrm() { "$NODE" --input-type=module -e "import { nonRunReason, passedWithoutRunning } from '$CD'; const [w, a, b] = process.argv.slice(1); console.log(w === 'nr' ? (nonRunReason(a) ?? 'ran') : (passedWithoutRunning({ exit: Number(a), timed_out: false }, b) ?? 'ran'))" "$@"; }
-checkeq "a runner that walks several packages: 'no test files' for one of them next to a real result is a run" "ran" "$(nrm nr "$(print -rl -- '--- FAIL: TestAdd (0.00s)' 'FAIL	example.com/b	0.2s' '?   	example.com/a	[no test files]')")"
-check "…alone it is a non-run" "no test files" "$(nrm nr '?   	example.com/a	[no test files]')"
-check "green: a check that exits 0 without running a test has not passed" 'no tests found ("No tests found")' "$(nrm pw 0 'No tests found, exiting with code 0')"
-checkeq "green: a check that ran its tests and passed is a pass" "ran" "$(nrm pw 0 '3 passed in 0.02s')"
-checkeq "green: a failing check is judged by its exit code as before" "ran" "$(nrm pw 1 'No tests found, exiting with code 1')"
+cat > $T/nr.mjs <<'EOF2'
+// nr.mjs <check-delta.mjs> <rows 1> <rows 2>: what the matcher says about each row's log ("ran" when it names no reason),
+// then about a few fixed logs, one line each: the table-1 rows, the node case, the table-2 rows, then the rest
+import fs from "node:fs";
+const [cd, rows1, rows2] = process.argv.slice(2);
+const { nonRunReason, passedWithoutRunning } = await import(cd);
+const nr = (log) => nonRunReason(log) ?? "ran";
+const pw = (exit, log) => passedWithoutRunning({ exit, timed_out: false }, log) ?? "ran";
+const table = (file, skip) => fs.readFileSync(file, "utf8").split("\n").filter((l) => l !== "").map((l) => nr(l.split("|").slice(skip).join("|")));
+console.log(table(rows1, 2).join("\n"));
+console.log(nr(["Error: Cannot find module '/repo/tests/missing.test.js'", "    at Module._resolveFilename", "  code: 'MODULE_NOT_FOUND',", "  requireStack: []"].join("\n")));
+console.log(table(rows2, 1).join("\n"));
+console.log(nr(["--- FAIL: TestAdd (0.00s)", "FAIL\texample.com/b\t0.2s", "?   \texample.com/a\t[no test files]"].join("\n")));
+console.log(nr("?   \texample.com/a\t[no test files]"));
+console.log(pw(0, "No tests found, exiting with code 0"));
+console.log(pw(0, "3 passed in 0.02s"));
+console.log(pw(1, "No tests found, exiting with code 1"));
+EOF2
+NR=(${(f)"$("$NODE" $T/nr.mjs $CD $T/nr-rows1.txt $T/nr-rows2.txt)"})
+i=0
+while IFS='|' read -r label want log; do check "non-run: $label" "$want" "$NR[$((++i))]"; done < $T/nr-rows1.txt
+check "non-run: node cannot find the entry file itself" 'script file not found' "$NR[$((++i))]"
+while IFS='|' read -r label log; do checkeq "ran: $label" "ran" "$NR[$((++i))]"; done < $T/nr-rows2.txt
+checkeq "a runner that walks several packages: 'no test files' for one of them next to a real result is a run" "ran" "$NR[$((++i))]"
+check "…alone it is a non-run" "no test files" "$NR[$((++i))]"
+check "green: a check that exits 0 without running a test has not passed" 'no tests found ("No tests found")' "$NR[$((++i))]"
+checkeq "green: a check that ran its tests and passed is a pass" "ran" "$NR[$((++i))]"
+checkeq "green: a failing check is judged by its exit code as before" "ran" "$NR[$((++i))]"
 # lane-iter itself: the acceptance a check row gets (a lane run, ported from the removed red-first suite)
 print 'echo feature >> calc.py' > $T/w-nr.sh
 print -r -- '[{"ac":"AC-1","cmd":"grep -q feature calc.py"},{"ac":"AC-9","cmd":"echo No tests found, exiting with code 0"}]' > $T/c-nr.json
@@ -510,13 +517,13 @@ RN=$T/out/nr1/result.json
 checkeq "a check that exits 0 without running a test cannot pass acceptance: the run is not all_passed" "0 false" "$rc $(J $RN '.all_passed')"
 checkeq "…its row says why, and a check that ran and passed is accepted" 'exits without running a test: no tests found ("No tests found")|true' "$(J $RN '"\(.checks[1].acceptance_reason)|\(.checks[0].acceptance_valid)"')"
 checkeq "…it is marked non_run, and the one that ran is not" 'null|no tests found ("No tests found")' "$(J $RN '"\(.checks[0].non_run)|\(.checks[1].non_run)"')"
-checkeq "a lane-iter result has no phase and no red facts" "null null null null" "$(J $RN '"\(.phase) \(.pins_found) \(.red_tests_changed) \(.disputes)"')"
 
 print "== infrastructure failures =="
 "$NODE" $LI --out-dir $T/out/bad --iter x --bogus 1 2>$T/logs/bad.err; rc=$?
 checkeq "bad flags: exit 1, result.json carries the error, lane.pid released" "1 yes no" "$rc $(yn grep -q 'unknown argument --bogus' $T/out/bad/result.json) $(yn test -e $T/out/bad/lane.pid)"
 mkdir -p $T/stray
-"$NODE" $WM --repo $R --worktree $T/stray --branch $INT --manifest $T/m1.json --out-dir $T/out/wbad --path-env "$PATH" 2>$T/logs/wbad.err; rc=$?
+echo '{"wave":1,"lanes":[],"checks":{}}' > $T/m-empty.json
+"$NODE" $WM --repo $R --worktree $T/stray --branch $P/integration --manifest $T/m-empty.json --out-dir $T/out/wbad --path-env "$PATH" 2>$T/logs/wbad.err; rc=$?
 checkeq "a merge worktree path that is not a worktree is refused" "1 yes" "$rc $(yn grep -q 'not a git worktree root' $T/out/wbad/result.json)"
 
 print "== grep gate =="

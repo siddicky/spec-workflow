@@ -99,6 +99,8 @@ import * as WS from "./workspace.mjs";
 import * as EXP from "./experiment.mjs";
 import * as RT from "./ready-time.mjs";
 
+// Durable writes; the test runner turns fsync off (it dominates run time under parallel load). Production keeps it.
+const FSYNC = process.env.REVIEW_TRACKER_NO_FSYNC !== "1";
 const SERVER_NAME = "review-tracker";
 const SERVER_VERSION = "1.17.0";
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -173,7 +175,7 @@ function atomicWrite(file, data) {
   try {
     fd = fs.openSync(tmp, "w");
     fs.writeFileSync(fd, data);
-    fs.fsyncSync(fd);
+    if (FSYNC) fs.fsyncSync(fd);
     fs.renameSync(tmp, file);
   } finally {
     if (fd >= 0) {
@@ -1596,7 +1598,7 @@ tools.create_run = {
         const fd = fs.openSync(trackerFile, "wx");
         try {
           fs.writeFileSync(fd, JSON.stringify(state, null, 2) + "\n");
-          fs.fsyncSync(fd);
+          if (FSYNC) fs.fsyncSync(fd);
         } finally {
           fs.closeSync(fd);
         }

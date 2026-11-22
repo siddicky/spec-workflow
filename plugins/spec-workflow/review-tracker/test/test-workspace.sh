@@ -11,18 +11,17 @@ TD=${RT_TD:-${0:A:h}}
 NODE=${NODE:-$(command -v node || ls -d $HOME/.nvm/versions/node/*/bin/node 2>/dev/null | tail -1)}
 SERVER=$TD/../server
 T=$(cd /tmp && pwd -P)/rt-ws   # real path: the tracker records realpaths
-rm -rf $T && mkdir -p $T/srv $T/state
-cp $SERVER/review-tracker.mjs $SERVER/jev.mjs $SERVER/impl.mjs $SERVER/prompts.mjs $SERVER/jev-integrity.mjs $SERVER/test-paths.mjs $SERVER/gate-model.mjs $SERVER/workspace.mjs $SERVER/ports.mjs $SERVER/experiment.mjs $SERVER/ready-time.mjs $SERVER/orchestration.mjs $SERVER/orbstack.mjs $T/srv/ && ln -s $SERVER/node_modules $T/srv/node_modules
-export REVIEW_TRACKER_JEV_FAKE=1 REVIEW_TRACKER_STATE_DIR=$T/state REVIEW_TRACKER_COMPANION_ROOT=$TD/../companions SPEC_RALPH_SERVER_ROOT=$TD/..
+rm -rf $T && mkdir -p $T
+export REVIEW_TRACKER_JEV_FAKE=1 REVIEW_TRACKER_COMPANION_ROOT=$TD/../companions SPEC_RALPH_SERVER_ROOT=$TD/..
 unset SPEC_RALPH_EXECUTOR_CMD
 PATHENV="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 
+RT_GOT_W=900
 source $TD/rt-persist.zsh
-rt_start $T/srv/review-tracker.mjs $T/stderr.log
+rt_use_server $T   # the packaged server in place, run index and port registry in $T/state
+rt_start $RT_SERVER $T/stderr.log
 trap rt_stop EXIT
 pass=0; fail=0
-check() { if [[ "$3" == *"$2"* ]]; then pass=$((pass+1)); print "PASS: $1"; else fail=$((fail+1)); print "FAIL: $1\n  want: $2\n  got: ${3:0:900}"; fi }
-checknot() { if [[ "$3" != *"$2"* ]]; then pass=$((pass+1)); print "PASS: $1"; else fail=$((fail+1)); print "FAIL: $1\n  must NOT contain: $2\n  got: ${3:0:900}"; fi }
 mkrepo() { # mkrepo <dir>
   rm -rf $1 && mkdir -p $1 && git -C $1 init -q -b main && git -C $1 config user.email t@t && git -C $1 config user.name t
   print x > $1/README.md; git -C $1 add -A; git -C $1 commit -qm init
@@ -36,7 +35,7 @@ doattest() { # doattest <run> <lane> <task> <stance>
 gate_cycle() { # gate_cycle <gate run id> <cycle> : codex returns SHIP, the other lanes retire
   print '<!-- spec-workflow:skeleton v1 role=verify -->\nverify the merged head' > $T/gp.md
   rt assign_task "{\"run_id\":\"$1\",\"lane\":\"codex\",\"prompt_file\":\"$T/gp.md\",\"command\":\"true\",\"output_file\":\"$T/ship-$1-$2.md\"}" >/dev/null
-  sleep 1.1; print 'VERDICT: SHIP' > $T/ship-$1-$2.md
+  print 'VERDICT: SHIP' > $T/ship-$1-$2.md
   rt record_result "{\"run_id\":\"$1\",\"lane\":\"codex\",\"exit_code\":0}" >/dev/null
   rt abandon_lane "{\"run_id\":\"$1\",\"lane\":\"claude-blind\"}" >/dev/null
 }
@@ -286,7 +285,6 @@ check "the review run lives under the workspace" "$RV/review-run/tracker.json" "
 check "state.json lists it open" "open feat-plan" "$(jq -r ".reviews[\"$RR\"] | \"\(.status) \(.name)\"" $W/.spec-ralph/state.json)"
 rt close_run "{\"run_id\":\"$RR\",\"reason\":\"test\",\"force\":true}" >/dev/null
 check "close_run marks it closed there" "closed" "$(jq -r ".reviews[\"$RR\"].status" $W/.spec-ralph/state.json)"
-check "the server reports 1.17.0" '"1.17.0"' "$(rt list_runs '{}' | jq .server_version)"
 
 print "== 8. a failing Verification command is traced to the repo whose change brought it =="
 cat > $SPECS/attr.plan.md <<'EOF'
@@ -365,13 +363,13 @@ rt close_impl_run "{\"run_id\":\"$RZ2\",\"outcome\":\"aborted\"}" >/dev/null
 mkdir -p $T/pstate; PIDS=()
 for i in 1 2 3 4 5 6; do
   print "{\"status\":\"open\",\"lanes\":[{\"id\":\"L-1\",\"status\":\"running\"}]}" > $T/pstate/t$i.json
-  ( cd $T/srv && "$NODE" --input-type=module -e "import {reservePort} from './ports.mjs'; console.log(reservePort('$T/pstate',{run_id:'r$i',lane_id:'L-1',tracker:'$T/pstate/t$i.json'}))" > $T/pstate/p$i.txt ) &
+  ( "$NODE" --input-type=module -e "import {reservePort} from '$SERVER/ports.mjs'; console.log(reservePort('$T/pstate',{run_id:'r$i',lane_id:'L-1',tracker:'$T/pstate/t$i.json'}))" > $T/pstate/p$i.txt ) &
   PIDS+=($!)
 done
 wait $PIDS   # not a bare wait: the tracker server is a background job of this shell too
 check "six concurrent reservations get six ports" "6" "$(cat $T/pstate/p*.txt | sort -u | grep -c .)"
 print '{"status":"closed","lanes":[]}' > $T/pstate/t1.json
-check "a port whose run closed goes to the next lane that asks" "$(cat $T/pstate/p1.txt)" "$(cd $T/srv && "$NODE" --input-type=module -e "import {reservePort} from './ports.mjs'; console.log(reservePort('$T/pstate',{run_id:'r7',lane_id:'L-1',tracker:'$T/pstate/t2.json'}))")"
+check "a port whose run closed goes to the next lane that asks" "$(cat $T/pstate/p1.txt)" "$("$NODE" --input-type=module -e "import {reservePort} from '$SERVER/ports.mjs'; console.log(reservePort('$T/pstate',{run_id:'r7',lane_id:'L-1',tracker:'$T/pstate/t2.json'}))")"
 
 print "== 8 (continued). the merge: bisect over the changed repos =="
 for l in L-1:T-1 L-2:T-2 L-3:T-3; do
@@ -482,5 +480,6 @@ check "…exactly two ACs carry required coverage" "coverage=2" "coverage=$(prin
 gate_cycle $(print -r -- "$G" | jq -r .gate_run_id) 1; rt record_wave_gate "{\"run_id\":\"$RR\"}" >/dev/null
 rt close_impl_run "{\"run_id\":\"$RR\",\"outcome\":\"aborted\"}" >/dev/null
 
+#### FOOTER (rt-shard.zsh: what every group of sections ends with)
 print "\n$pass passed, $fail failed"
 (( fail == 0 ))

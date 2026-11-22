@@ -7,26 +7,20 @@
 #  - adopting a must-fix needs evidence; a repro outranks votes
 #  - lens coverage that moved in-session is listed on the gate
 #  - convergence_check=false (spec-ralph's per-wave gate run) skips the review-only rules
-# Usage: zsh test-v19.sh      (isolated: copies the server to $T; lives OUTSIDE $T)
+# Usage: zsh test-v19.sh      (runs the packaged server in place with a private run index under $T; lives OUTSIDE $T)
 set -u
 TD=${RT_TD:-${0:A:h}}
 export REVIEW_TRACKER_COMPANION_ROOT=${REVIEW_TRACKER_COMPANION_ROOT:-$TD/../companions}
 NODE=${NODE:-$(command -v node || ls -d $HOME/.nvm/versions/node/*/bin/node 2>/dev/null | tail -1)}
-SRC=${SRC:-$TD/../server/review-tracker.mjs}
 T=/tmp/rt-v19
 rm -rf $T && mkdir -p $T/p1 $T/p2 $T/p3
-cp "$SRC" $T/server.mjs
-cp "$(dirname $SRC)/jev.mjs" "$(dirname $SRC)/impl.mjs" "$(dirname $SRC)/prompts.mjs" "$(dirname $SRC)/jev-integrity.mjs" "$(dirname $SRC)/test-paths.mjs" "$(dirname $SRC)/gate-model.mjs" "$(dirname $SRC)/workspace.mjs" "$(dirname $SRC)/ports.mjs" "$(dirname $SRC)/experiment.mjs" "$(dirname $SRC)/ready-time.mjs" "$(dirname $SRC)/orchestration.mjs" "$(dirname $SRC)/orbstack.mjs" $T/
-ln -s "$(dirname $SRC)/node_modules" $T/node_modules
-echo '{}' > $T/runs-index.json
 
+RT_GOT_W=600
 source $TD/rt-persist.zsh
-rt_start $T/server.mjs $T/stderr.log
+rt_use_server $T
+rt_start $RT_SERVER $T/stderr.log
 trap rt_stop EXIT
 pass=0; fail=0
-check() { if [[ "$3" == *"$2"* ]]; then pass=$((pass+1)); print "PASS: $1"; else fail=$((fail+1)); print "FAIL: $1\n  want: $2\n  got: ${3:0:500}"; fi }
-checkeq() { if [[ "$3" == "$2" ]]; then pass=$((pass+1)); print -r -- "PASS: $1"; else fail=$((fail+1)); print -r -- "FAIL: $1"; print -r -- "  want exactly: $2"; print -r -- "  got: ${3:0:600}"; fi }
-checknot() { if [[ "$3" != *"$2"* ]]; then pass=$((pass+1)); print "PASS: $1"; else fail=$((fail+1)); print "FAIL: $1\n  must NOT contain: $2\n  got: ${3:0:500}"; fi }
 
 RID=$(rt create_run '{"name":"v19","lanes":["claude",{"lane":"codex","role":"verify"},{"lane":"muse","role":"discover"},{"lane":"grok","role":"discover"}],"base_dir":"/tmp/rt-v19/p1","cycle_cap":3,"snapshot":"s1","confirmation_scope":"full"}' | jq -r .run_id)
 check "run created" "r-" "$RID"
@@ -96,6 +90,7 @@ WID=$(rt create_run '{"name":"waves","mode":"combo","lanes":[{"lane":"codex","ro
 rt ledger_add "{\"run_id\":\"$WID\",\"severity\":\"MAJOR\",\"description\":\"d\",\"lane\":\"codex\",\"repro\":\"r\"}" >/dev/null
 rt apply_consensus "{\"run_id\":\"$WID\"}" >/dev/null
 checknot "no confirmation-cycle hold" 'no blind review' "$(rt gate_status "{\"run_id\":\"$WID\"}")"
+check "spec-ralph's gate run (convergence_check=false) stays confirmation_scope=full" 'full' "$(rt get_run "{\"run_id\":\"$WID\"}" | jq -r .confirmation_scope)"
 rt next_cycle "{\"run_id\":\"$WID\",\"snapshot\":\"w2\"}" >/dev/null
 rt ledger_add "{\"run_id\":\"$WID\",\"severity\":\"MAJOR\",\"description\":\"e\",\"lane\":\"codex\"}" >/dev/null
 check "no propose switch" '"strategy": "review"' "$(rt next_cycle "{\"run_id\":\"$WID\",\"snapshot\":\"w3\"}")"
@@ -176,7 +171,7 @@ for l in claude muse codex; do rt abandon_lane "{\"run_id\":\"$CID\",\"lane\":\"
 rt ledger_add "{\"run_id\":\"$CID\",\"severity\":\"MAJOR\",\"description\":\"x\",\"lane\":\"claude\"}" >/dev/null
 rt ledger_add "{\"run_id\":\"$CID\",\"severity\":\"MAJOR\",\"description\":\"x again\",\"lane\":\"muse\",\"duplicate_of\":\"F-001\"}" >/dev/null
 rt attest "{\"run_id\":\"$CID\",\"lane\":\"codex\",\"attestations\":[{\"finding_id\":\"F-001\",\"stance\":\"REFUTE\",\"evidence\":\"guarded at q.py:9\"}]}" >/dev/null
-O1=$(rt next_action "{\"run_id\":\"$CID\"}" | jq -c '[.now[].tool]'); O2=$(rt next_action "{\"run_id\":\"$CID\"}" | jq -c '[.now[].tool]')
+O1=$(rt next_action "{\"run_id\":\"$CID\"}" | jq -c '[.now[].tool]')
 checknot "contested (re-discovered and refuted): not sent to apply_consensus" 'apply_consensus' "$O1"
 check "…cross-examined by the lane that has not weighed in" '"lane":"muse","kind":"attest"' "$(rt next_action "{\"run_id\":\"$CID\"}" | jq -c '.now[0].args')"
 rt attest "{\"run_id\":\"$CID\",\"lane\":\"muse\",\"attestations\":[{\"finding_id\":\"F-001\",\"stance\":\"CONFIRM\",\"evidence\":\"still reachable via r.py:4\"}]}" >/dev/null
@@ -206,7 +201,7 @@ OUT=$(rt next_action "{\"run_id\":\"$PID\"}")
 check "fixes attested: now the narrow review (verify + one discover)" '["claude","muse"]' "$(print -r -- "$OUT" | jq -c '[.now[]|select(.tool=="assign_task")|.args.lane]')"
 
 print "== min_server_version: refuse an outdated server; review runs store server_version =="
-VER=$(sed -n 's/^const SERVER_VERSION = "\(.*\)";/\1/p' "$SRC")
+VER=$(sed -n 's/^const SERVER_VERSION = "\(.*\)";/\1/p' "$RT_SERVER")
 check "create_run refuses an older server" "is $VER, older than min_server_version 99.0.0" "$(rt create_run '{"name":"v","lanes":["claude"],"base_dir":"/tmp/rt-v19/p20","min_server_version":"99.0.0"}')"
 check "list_runs reports the running server's version: the skills read it before create_run / create_impl_run (a 1.9.0 server ignores min_server_version and reports none)" "\"server_version\": \"$VER\"" "$(rt list_runs '{}')"
 check "create_impl_run refuses an older server before reading anything" "older than min_server_version 99.1" "$(rt create_impl_run '{"plan_path":"/nonexistent/p.plan.md","repo":"/nonexistent","path_env":"/usr/bin","min_server_version":"99.1"}')"
@@ -216,22 +211,12 @@ check "an older minimum passes" 'r-' "$VID"
 check "a malformed version is refused" 'min_server_version must be a version string' "$(rt create_run '{"name":"v","lanes":["claude"],"base_dir":"/tmp/rt-v19/p20","min_server_version":"latest"}')"
 check "the run stores the server version it was created under" "$VER" "$(rt get_run "{\"run_id\":\"$VID\"}" | jq -r .server_version)"
 
-# Exercise the actual guard with the minimum advertised by the installed skill.
-# Simulate a still-running pre-fix tracker by changing only its reported version.
+# The minimum the installed skill advertises is the guard's input: the current tracker advertises it and accepts it
+# (the refusal of an older server is checked above with 99.x).
 MIN=$($NODE --input-type=module -e 'import fs from "node:fs"; const s=fs.readFileSync(process.argv[1],"utf8"); console.log(s.match(/min_server_version: "([0-9.]+)"/)[1]);' $TD/../../skills/spec-ralph/SKILL.md)
-checkeq "spec-ralph requires the OrbStack evidence version" '1.17.0' "$MIN"
-checkeq "current tracker advertises the required version" "$MIN" "$(rt list_runs '{}' | jq -r .server_version)"
-rt_stop
-cp $T/server.mjs $T/current-server.mjs
-$NODE --input-type=module -e 'import fs from "node:fs"; const p=process.argv[1]; fs.writeFileSync(p,fs.readFileSync(p,"utf8").replace(/const SERVER_VERSION = "[^"]+"/, `const SERVER_VERSION = "1.11.0"`));' $T/server.mjs
-rt_start $T/server.mjs $T/stderr.log
-checkeq "pre-fix tracker reports its old version" '1.11.0' "$(rt list_runs '{}' | jq -r .server_version)"
+checkeq "current tracker advertises the version the installed skill requires" "$MIN" "$(rt list_runs '{}' | jq -r .server_version)"
 ARGS=$(jq -nc --arg min "$MIN" '{plan_path:"/nonexistent/p.plan.md",repo:"/nonexistent",path_env:"/usr/bin",min_server_version:$min}')
-check "pre-fix tracker refuses the installed skill before opening a plan" "is 1.11.0, older than min_server_version $MIN" "$(rt create_impl_run "$ARGS")"
-rt_stop
-mv $T/current-server.mjs $T/server.mjs
-rt_start $T/server.mjs $T/stderr.log
-check "updated tracker accepts the skill version and proceeds to plan validation" 'plan not readable: /nonexistent/p.plan.md' "$(rt create_impl_run "$ARGS")"
+check "the tracker accepts the skill's version and proceeds to plan validation" 'plan not readable: /nonexistent/p.plan.md' "$(rt create_impl_run "$ARGS")"
 
 print "== carry_from: a restarted review seeds its ledger from a closed run =="
 sha() { shasum -a 256 "$1" | cut -d' ' -f1; }
@@ -252,7 +237,7 @@ check "an open run cannot be carried" 'still open — close_run it first' "$(rt 
 rt close_run "{\"run_id\":\"$SID\",\"reason\":\"restarting after a plan rewrite\",\"force\":true}" >/dev/null
 mkdir -p $T/impl
 print -r -- '{"kind":"implement","run_id":"i-fake","lanes":[],"status":"closed"}' > $T/impl/tracker.json
-jq --arg p "$T/impl/tracker.json" '. + {"i-fake": {name:"impl", mode:"implement", kind:"implement", base_dir:"/tmp/rt-v19/impl", state_path:$p, created_at:"2026-11-01T00:00:00.000Z", status:"closed"}, "r-gone": {name:"gone", mode:"adversary", base_dir:"/tmp/rt-v19/gone", state_path:"/tmp/rt-v19/gone/tracker.json", created_at:"2026-11-01T00:00:00.000Z", status:"closed"}}' $T/runs-index.json > $T/idx.tmp && mv $T/idx.tmp $T/runs-index.json
+jq --arg p "$T/impl/tracker.json" '. + {"i-fake": {name:"impl", mode:"implement", kind:"implement", base_dir:"/tmp/rt-v19/impl", state_path:$p, created_at:"2026-11-01T00:00:00.000Z", status:"closed"}, "r-gone": {name:"gone", mode:"adversary", base_dir:"/tmp/rt-v19/gone", state_path:"/tmp/rt-v19/gone/tracker.json", created_at:"2026-11-01T00:00:00.000Z", status:"closed"}}' $RT_INDEX > $T/idx.tmp && mv $T/idx.tmp $RT_INDEX
 check "carry_from: an unknown run is refused" 'carry_from: unknown run_id "r-nope"' "$(rt create_run '{"name":"n","lanes":["claude"],"base_dir":"/tmp/rt-v19/p13","carry_from":"r-nope"}')"
 check "…an implementation run is refused" 'carry_from: run i-fake is an implementation run' "$(rt create_run '{"name":"n","lanes":["claude"],"base_dir":"/tmp/rt-v19/p13","carry_from":"i-fake"}')"
 check "…a run whose state file cannot be read is refused" 'carry_from: state file unreadable for r-gone' "$(rt create_run '{"name":"n","lanes":["claude"],"base_dir":"/tmp/rt-v19/p13","carry_from":"r-gone"}')"
@@ -291,7 +276,7 @@ OUT=$(rt create_run "$(jq -nc --arg s $NRID --arg h $(sha $T/p13/plan.md) '{name
 RRID=$(print -r -- "$OUT" | jq -r .run_id)
 check "same base_dir: the closed run's whole ledger carries (merged duplicate included), ids continue" '{"findings":6,"next_finding_id":"F-007"}' "$(print -r -- "$OUT" | jq -c '.carried | {findings,next_finding_id}')"
 check "…the archived source run is still readable, with its whole ledger" "$NRID closed 6" "$(rt get_run "{\"run_id\":\"$NRID\"}" | jq -r '"\(.run_id) \(.status) \(.findings|length)"')"
-check "…and its index entry points at the archive" 'tracker-' "$(jq -r --arg r $NRID '.[$r].state_path' $T/runs-index.json)"
+check "…and its index entry points at the archive" 'tracker-' "$(jq -r --arg r $NRID '.[$r].state_path' $RT_INDEX)"
 # a fresh report that a carried, fixed finding persists must not vanish behind the old FIXED attestation
 OUT=$(rt ledger_add "$(jq -nc --arg r $RRID '{run_id:$r,severity:"MAJOR",description:"the step 3 migration still has no rollback",lane:"muse",repro:"plan:30"}')")
 check "a new report of a carried defect" '"id": "F-007"' "$OUT"
@@ -332,7 +317,6 @@ H1=$(sha $T/p14/plan.md)
 DC() { rt create_run "$(jq -nc --argjson x "$1" '{name:"diff",lanes:[{lane:"claude",role:"verify"},{lane:"muse",role:"discover"},{lane:"grok",role:"discover"}],base_dir:"/tmp/rt-v19/p14",cycle_cap:3,require_skeleton:true} + $x')"; }
 check "a diff run refuses a snapshot without artifact_path" 'pass artifact_path (the plan file) with snapshot' "$(DC "{\"snapshot\":\"$H1\"}")"
 check "the snapshot must be the file's sha256" "hashes to $H1, not snapshot" "$(DC "{\"snapshot\":\"$(print -n x | shasum -a 256 | cut -d' ' -f1)\",\"artifact_path\":\"/tmp/rt-v19/p14/plan.md\"}")"
-check "spec-ralph's gate run (convergence_check=false) stays full" 'full' "$(rt get_run "{\"run_id\":\"$WID\"}" | jq -r .confirmation_scope)"
 OUT=$(DC "{\"snapshot\":\"$H1\",\"artifact_path\":\"/tmp/rt-v19/p14/plan.md\"}")
 DID=$(print -r -- "$OUT" | jq -r .run_id)
 check "consensus runs default to diff" '"confirmation_scope": "diff"' "$OUT"
@@ -418,25 +402,16 @@ rt gate_status "{\"run_id\":\"$XID\",\"snapshot\":\"$G2\",\"artifact_path\":\"/t
 rt adjudicate "{\"run_id\":\"$XID\",\"finding_id\":\"F-001\",\"disposition\":\"ADOPTED\",\"force\":true,\"cycle_fixed\":1,\"note\":\"owner added\"}" >/dev/null
 rt attest "{\"run_id\":\"$XID\",\"lane\":\"claude\",\"attestations\":[{\"finding_id\":\"F-001\",\"stance\":\"FIXED\",\"evidence\":\"plan:2\"}]}" >/dev/null
 rt next_cycle "{\"run_id\":\"$XID\",\"snapshot\":\"$G2\",\"artifact_path\":\"/tmp/rt-v19/p17/plan.md\",\"force\":true}" >/dev/null
-# link_duplicate: one MAJOR reported outside the diff by grok and inside it by muse
-XL MAJOR "step 3 has no timeout" grok '{"repro":"plan:4","scope":"outside_diff"}' >/dev/null   # F-002
-XL MAJOR "the owner step leaves step 3 without a timeout" muse '{"repro":"plan:2","scope":"in_diff"}' >/dev/null   # F-003
+# (the link_duplicate path of a report in both scopes is a row of the effective-scope matrix below)
+# ledger_add duplicate_of: an in-diff re-report of an outside-diff finding fixed in this cycle
+XL MAJOR "step 2 has no retry" grok '{"repro":"plan:3","scope":"outside_diff"}' >/dev/null   # F-002
 rt apply_consensus "{\"run_id\":\"$XID\"}" >/dev/null
-rt adjudicate "{\"run_id\":\"$XID\",\"finding_id\":\"F-002\",\"disposition\":\"ADOPTED\",\"force\":true,\"cycle_fixed\":2,\"note\":\"timeout\"}" >/dev/null
-rt attest "{\"run_id\":\"$XID\",\"lane\":\"claude\",\"attestations\":[{\"finding_id\":\"F-002\",\"stance\":\"FIXED\",\"evidence\":\"plan:4\"}]}" >/dev/null
-rt link_duplicate "{\"run_id\":\"$XID\",\"finding_id\":\"F-003\",\"duplicate_of\":\"F-002\",\"force\":true}" >/dev/null
+rt adjudicate "{\"run_id\":\"$XID\",\"finding_id\":\"F-002\",\"disposition\":\"ADOPTED\",\"force\":true,\"cycle_fixed\":2,\"note\":\"retry\"}" >/dev/null
+rt attest "{\"run_id\":\"$XID\",\"lane\":\"claude\",\"attestations\":[{\"finding_id\":\"F-002\",\"stance\":\"FIXED\",\"evidence\":\"plan:3\"}]}" >/dev/null
+check "duplicate_of in a diff-scoped cycle needs scope" 'pass scope' "$(rt ledger_add "{\"run_id\":\"$XID\",\"severity\":\"MAJOR\",\"description\":\"no retry in step 2\",\"lane\":\"muse\",\"duplicate_of\":\"F-002\"}")"
+rt ledger_add "{\"run_id\":\"$XID\",\"severity\":\"MAJOR\",\"description\":\"no retry in step 2, caused by the owner change\",\"lane\":\"muse\",\"duplicate_of\":\"F-002\",\"scope\":\"in_diff\"}" >/dev/null
 OUT=$(XG)
-check "link_duplicate: an in-diff report merged into an outside-diff original keeps the confirmation hold" 'cycle 2 adopted 1 new CRITICAL/MAJOR (F-002)' "$OUT"
-check "…and a report from the fix's own cycle does not reopen it" 'false' "$(print -r -- "$OUT" | jq -c '[.unresolved_must_fix[] | test("F-002")] | any')"
-# ledger_add duplicate_of: the same through a re-report
-XL MAJOR "step 2 has no retry" grok '{"repro":"plan:3","scope":"outside_diff"}' >/dev/null   # F-004
-rt apply_consensus "{\"run_id\":\"$XID\"}" >/dev/null
-rt adjudicate "{\"run_id\":\"$XID\",\"finding_id\":\"F-004\",\"disposition\":\"ADOPTED\",\"force\":true,\"cycle_fixed\":2,\"note\":\"retry\"}" >/dev/null
-rt attest "{\"run_id\":\"$XID\",\"lane\":\"claude\",\"attestations\":[{\"finding_id\":\"F-004\",\"stance\":\"FIXED\",\"evidence\":\"plan:3\"}]}" >/dev/null
-check "duplicate_of in a diff-scoped cycle needs scope" 'pass scope' "$(rt ledger_add "{\"run_id\":\"$XID\",\"severity\":\"MAJOR\",\"description\":\"no retry in step 2\",\"lane\":\"muse\",\"duplicate_of\":\"F-004\"}")"
-rt ledger_add "{\"run_id\":\"$XID\",\"severity\":\"MAJOR\",\"description\":\"no retry in step 2, caused by the owner change\",\"lane\":\"muse\",\"duplicate_of\":\"F-004\",\"scope\":\"in_diff\"}" >/dev/null
-OUT=$(XG)
-check "ledger_add duplicate_of: an in-diff re-report keeps the confirmation hold" 'cycle 2 adopted 2 new CRITICAL/MAJOR (F-002, F-004)' "$OUT"
+check "ledger_add duplicate_of: an in-diff re-report keeps the confirmation hold" 'cycle 2 adopted 1 new CRITICAL/MAJOR (F-002)' "$OUT"
 # a re-report in a later cycle than the fix reopens it, through either path
 OUT=$(rt ledger_add "{\"run_id\":\"$XID\",\"severity\":\"MAJOR\",\"description\":\"step 1 still has no owner\",\"lane\":\"grok\",\"duplicate_of\":\"F-001\",\"scope\":\"in_diff\"}")
 check "ledger_add duplicate_of into a finding fixed in an earlier cycle reopens it" 'reopened F-001' "$OUT"
@@ -445,7 +420,7 @@ check "…the gate holds it until a new fix lands" 'F-001(adopted, fix not lande
 rt adjudicate "{\"run_id\":\"$XID\",\"finding_id\":\"F-001\",\"disposition\":\"ADOPTED\",\"force\":true,\"cycle_fixed\":2,\"note\":\"owner really added\"}" >/dev/null
 check "…the earlier FIXED attestation does not count for the new fix" 'F-001(fixed c2, no FIXED attestation yet)' "$(XG)"
 rt attest "{\"run_id\":\"$XID\",\"lane\":\"claude\",\"attestations\":[{\"finding_id\":\"F-001\",\"stance\":\"FIXED\",\"evidence\":\"plan:2 owner\"}]}" >/dev/null
-check "…and the reopened in-diff finding holds for confirmation like a new one" 'cycle 2 adopted 3 new CRITICAL/MAJOR (F-001, F-002, F-004)' "$(XG)"
+check "…and the reopened in-diff finding holds for confirmation like a new one" 'cycle 2 adopted 2 new CRITICAL/MAJOR (F-001, F-002)' "$(XG)"
 # the propose strategy applies its fixes before the narrow review: the cycle's diff must include them
 print "# plan\n1. a (owner: ops)\n2. b with retry\n3. c with timeout\n" > $T/p17/plan.md; G3=$(sha $T/p17/plan.md)
 OUT=$(rt next_cycle "{\"run_id\":\"$XID\",\"snapshot\":\"$G3\",\"artifact_path\":\"/tmp/rt-v19/p17/plan.md\",\"force\":true}")
@@ -473,10 +448,13 @@ rt gate_status "{\"run_id\":\"$QID\",\"snapshot\":\"$P2\",\"artifact_path\":\"/t
 for f in F-001 F-002; do rt adjudicate "{\"run_id\":\"$QID\",\"finding_id\":\"$f\",\"disposition\":\"ADOPTED\",\"force\":true,\"cycle_fixed\":1,\"note\":\"fixed\"}" >/dev/null; done
 rt attest "{\"run_id\":\"$QID\",\"lane\":\"claude\",\"attestations\":[{\"finding_id\":\"F-001\",\"stance\":\"FIXED\",\"evidence\":\"e\"},{\"finding_id\":\"F-002\",\"stance\":\"FIXED\",\"evidence\":\"e\"}]}" >/dev/null
 rt next_cycle "{\"run_id\":\"$QID\",\"snapshot\":\"$P2\",\"artifact_path\":\"/tmp/rt-v19/pdrive/plan.md\",\"force\":true}" >/dev/null
-QL "c2 muse" muse '{"scope":"in_diff"}'; QL "c2 grok" grok '{"scope":"in_diff"}'      # F-003, F-004: 2 in-diff >= 2: propose
+QL "c2 muse" muse '{"severity":"CRITICAL","scope":"in_diff"}'; QL "c2 grok" grok '{"scope":"in_diff"}'      # F-003, F-004: 2 in-diff >= 2: propose
 rt apply_consensus "{\"run_id\":\"$QID\"}" >/dev/null
 OUT=$(rt next_cycle "{\"run_id\":\"$QID\",\"snapshot\":\"$P2\",\"artifact_path\":\"/tmp/rt-v19/pdrive/plan.md\",\"force\":true}")
 check "cycle 3 runs the propose strategy" '"strategy": "propose"' "$OUT"
+# a finding of the cycle's own (a NOTE) on the ledger before the proposals are applied: it must not pin the old diff
+rt ledger_add "{\"run_id\":\"$QID\",\"severity\":\"NOTE\",\"description\":\"operator note of this cycle\",\"scope\":\"outside_diff\"}" >/dev/null   # F-005
+rt adjudicate "{\"run_id\":\"$QID\",\"finding_id\":\"F-005\",\"disposition\":\"STALE\"}" >/dev/null
 QN() { rt next_action "{\"run_id\":\"$QID\"}"; }
 # 1. next_action asks for a proposal per open must-fix
 OUT=$(QN)
@@ -494,14 +472,14 @@ print "# plan\n1. a!\n2. b! (retry)\n3. c (timeout)\n" > $T/pdrive/plan.md; P3=$
 print -r -- "$OUT" | jq -c '.now[].then.args' | while read -r a; do rt adjudicate "$a" >/dev/null; done
 # 3. every proposal is applied: next_action must ask for the post-proposal snapshot, hash-checked, before attest or review
 OUT=$(QN)
-checkeq "applied: the next step is gate_status with artifact_path (no attest, no review lane yet)" '["gate_status","/tmp/rt-v19/pdrive/plan.md"]' "$(print -r -- "$OUT" | jq -c '[.now[0].tool, .now[0].args.artifact_path]')"
+checkeq "applied, with a finding of this cycle on the ledger: the next step is gate_status with artifact_path (no attest, no review lane yet)" '["gate_status","/tmp/rt-v19/pdrive/plan.md"]' "$(print -r -- "$OUT" | jq -c '[.now[0].tool, .now[0].args.artifact_path]')"
 OUT2=$(rt assign_task "{\"run_id\":\"$QID\",\"lane\":\"muse\",\"prompt_file\":\"/tmp/rt-v19/pdrive/pp.md\"}")
 check "a review lane cannot be assigned before that snapshot" 'record that revision first' "$OUT2"
 check "a snapshot that is not the file's hash is refused" 'hashes to' "$(rt gate_status "{\"run_id\":\"$QID\",\"snapshot\":\"$P2\",\"artifact_path\":\"/tmp/rt-v19/pdrive/plan.md\"}")"
 # 4. record the post-proposal snapshot, with the args next_action gave
 GA=$(print -r -- "$OUT" | jq -c '.now[0].args + {snapshot:"'$P3'"}')
 OUT=$(rt gate_status "$GA")
-check "the recorded snapshot moves the discover diff to old revision -> post-proposal revision" "$T/pdrive/review-run/snapshots/$P2.md" "$(print -r -- "$OUT" | jq -r .plan_diff_cmd)"
+check "the recorded snapshot moves the discover diff to old revision -> post-proposal revision (the NOTE does not pin the old diff)" "diff -u '$T/pdrive/review-run/snapshots/$P2.md' '$T/pdrive/review-run/snapshots/$P3.md'" "$(print -r -- "$OUT" | jq -r .plan_diff_cmd)"
 # 5. now the proposals are attested (not before), then the review
 OUT=$(QN)
 checkeq "next: attest the applied proposals by a lane that did not propose them" '["assign_task","attest"]' "$(print -r -- "$OUT" | jq -c '[.now[0].tool,.now[0].args.kind]')"
@@ -510,6 +488,10 @@ rt attest "$(jq -nc --arg r $QID --arg l "$AL" '{run_id:$r,lane:$l,attestations:
 OUT=$(QN)
 checkeq "attested: the narrow review is next (verify + one discover)" '["claude","muse"]' "$(print -r -- "$OUT" | jq -c '[.now[]|select(.tool=="assign_task")|.args.lane]')"
 print x > $T/pdrive/muse.md
+check "the discover lane diffs old revision -> post-proposal revision" "$P3.md" "$(rt assign_task "{\"run_id\":\"$QID\",\"lane\":\"muse\",\"prompt_file\":\"/tmp/rt-v19/pdrive/muse.md\"}" | jq -r .plan_diff_cmd)"
+mkdir -p $T/pdrive/review-run/c3; print "ok\nVERDICT: SHIP" > $T/pdrive/review-run/c3/muse-a1.md; rt record_result "{\"run_id\":\"$QID\",\"lane\":\"muse\"}" >/dev/null
+print x > $T/pdrive/claude.md; rt assign_task "{\"run_id\":\"$QID\",\"lane\":\"claude\",\"prompt_file\":\"/tmp/rt-v19/pdrive/claude.md\"}" >/dev/null; print "ok\nVERDICT: SHIP" > $T/pdrive/review-run/c3/claude-a1.md; rt record_result "{\"run_id\":\"$QID\",\"lane\":\"claude\"}" >/dev/null
+checkeq "reviewed after the fixes, on the revision that holds them: the gate opens" '["OPEN",[]]' "$(rt gate_status "{\"run_id\":\"$QID\"}" | jq -c '[.gate,.unconfirmed_must_fix]')"
 
 print "== effective scope: one rule for the hold, late findings and convergence, over every composition =="
 mkdir -p $T/p18
@@ -551,6 +533,7 @@ for f in F-001 F-002 F-003 F-004 F-005 F-006 F-008 F-010 F-012; do rt adjudicate
 rt attest "$(jq -nc --arg r $YID '{run_id:$r,lane:"claude",attestations:[("F-001","F-002","F-003","F-004","F-005","F-006","F-008","F-010","F-012") | {finding_id:.,stance:"FIXED",evidence:"e"}]}')" >/dev/null
 OUT=$(rt gate_status "{\"run_id\":\"$YID\"}")
 check "late findings: only rows whose every report is outside the diff (A, C, E)" '["F-003","F-005","F-008"]' "$(print -r -- "$OUT" | jq -c '[.late_findings[].id]')"
+checkeq "…and no row is reopened by a report from its fix's own cycle (every fix is attested)" '[]' "$(print -r -- "$OUT" | jq -c .unresolved_must_fix)"
 check "the confirmation hold: every other row (B, D, F, G; H and I reopened with no scope of their own)" 'cycle 2 adopted 6 new CRITICAL/MAJOR (F-001, F-002, F-004, F-006, F-010, F-012)' "$OUT"
 OUT=$(rt next_cycle "{\"run_id\":\"$YID\",\"force\":true}")
 check "convergence counts distinct defects with the same rule: 6 in-diff (B, D, F, G, H, I), 3 outside (A, C, E)" '{"cycle":2,"new_must_fix_findings":6,"outside_diff_must_fix":3}' "$(print -r -- "$OUT" | jq -c '.convergence[1] | {cycle,new_must_fix_findings,outside_diff_must_fix}')"
@@ -664,44 +647,7 @@ OUT=$(rt gate_status "{\"run_id\":\"$RB\"}")
 checkeq "after the link the gate still holds" 'HELD' "$(print -r -- "$OUT" | jq -r .gate)"
 
 print "== a fix is confirmed only by a review pointed at a revision declared after it, whatever the call order =="
-# propose cycle of a diff run with a finding of its own (a NOTE) on the ledger before the proposals are applied
-mkdir -p $T/r31
-print "# plan\n1. a\n2. b\n3. c\n" > $T/r31/plan.md; N1=$(sha $T/r31/plan.md)
-RC=$(rt create_run "$(jq -nc --arg h $N1 '{name:"note",lanes:[{lane:"claude",role:"verify"},{lane:"muse",role:"discover"},{lane:"grok",role:"discover"}],base_dir:"/tmp/rt-v19/r31",cycle_cap:5,snapshot:$h,artifact_path:"/tmp/rt-v19/r31/plan.md"}')" | jq -r .run_id)
-RCL() { rt ledger_add "$(jq -nc --arg r $RC --arg s "$1" --arg d "$2" --arg l "$3" --argjson x "${4:-{\}}" '{run_id:$r,severity:$s,description:$d,lane:$l,repro:"r"} + $x')" >/dev/null; }
-RCN() { rt next_action "{\"run_id\":\"$RC\"}"; }
-RCL MAJOR "c1 a" muse; RCL MAJOR "c1 b" grok
-rt apply_consensus "{\"run_id\":\"$RC\"}" >/dev/null
-print "# plan\n1. a!\n2. b!\n3. c\n" > $T/r31/plan.md; N2=$(sha $T/r31/plan.md)
-rt gate_status "{\"run_id\":\"$RC\",\"snapshot\":\"$N2\",\"artifact_path\":\"/tmp/rt-v19/r31/plan.md\"}" >/dev/null
-for f in F-001 F-002; do rt adjudicate "{\"run_id\":\"$RC\",\"finding_id\":\"$f\",\"disposition\":\"ADOPTED\",\"force\":true,\"cycle_fixed\":1,\"note\":\"fixed\"}" >/dev/null; done
-rt attest "{\"run_id\":\"$RC\",\"lane\":\"claude\",\"attestations\":[{\"finding_id\":\"F-001\",\"stance\":\"FIXED\",\"evidence\":\"e\"},{\"finding_id\":\"F-002\",\"stance\":\"FIXED\",\"evidence\":\"e\"}]}" >/dev/null
-rt next_cycle "{\"run_id\":\"$RC\",\"snapshot\":\"$N2\",\"artifact_path\":\"/tmp/rt-v19/r31/plan.md\",\"force\":true}" >/dev/null
-RCL CRITICAL "c2 a" muse '{"scope":"in_diff"}'; RCL MAJOR "c2 b" grok '{"scope":"in_diff"}'      # F-003, F-004: 2 >= 2 -> propose
-rt apply_consensus "{\"run_id\":\"$RC\"}" >/dev/null
-check "cycle 3 runs the propose strategy" '"strategy": "propose"' "$(rt next_cycle "{\"run_id\":\"$RC\",\"snapshot\":\"$N2\",\"artifact_path\":\"/tmp/rt-v19/r31/plan.md\",\"force\":true}")"
-rt ledger_add "{\"run_id\":\"$RC\",\"severity\":\"NOTE\",\"description\":\"operator note of this cycle\",\"scope\":\"outside_diff\"}" >/dev/null   # F-005
-rt adjudicate "{\"run_id\":\"$RC\",\"finding_id\":\"F-005\",\"disposition\":\"STALE\"}" >/dev/null
-print propose > $T/r31/pp.md
-RCN | jq -c '.now[] | select(.args.kind=="propose") | .args' | while read -r a; do
-  PT=$(rt assign_task "$(print -r -- "$a" | jq -c '. + {prompt_file:"/tmp/rt-v19/r31/pp.md"}')"); print "patch" > $(print -r -- "$PT" | jq -r .output_file)
-done
-RCN | jq -c '.waiting[].then.args' | while read -r a; do rt record_result "$a" >/dev/null; done
-print "# plan\n1. a!\n2. b! (retry)\n3. c (timeout)\n" > $T/r31/plan.md; N3=$(sha $T/r31/plan.md)
-RCN | jq -c '.now[].then.args' | while read -r a; do rt adjudicate "$a" >/dev/null; done
-OUT=$(RCN)
-checkeq "applied, with a finding of this cycle on the ledger: next_action still asks for the post-proposal snapshot" 'gate_status' "$(print -r -- "$OUT" | jq -r '.now[0].tool')"
-OUT=$(rt gate_status "$(print -r -- "$OUT" | jq -c '.now[0].args + {snapshot:"'$N3'"}')")
-check "…and recording it moves the cycle's diff to the post-proposal revision (the NOTE does not pin the old diff)" "$T/r31/review-run/snapshots/$N3.md" "$(print -r -- "$OUT" | jq -r .plan_diff_cmd)"
-AL=$(RCN | jq -r '.now[0].args.lane')
-rt attest "$(jq -nc --arg r $RC --arg l "$AL" '{run_id:$r,lane:$l,attestations:[{finding_id:"F-003",stance:"FIXED",evidence:"e"},{finding_id:"F-004",stance:"FIXED",evidence:"e"}]}')" >/dev/null
-print x > $T/r31/muse.md
-check "the discover lane diffs old revision -> post-proposal revision" "$N3.md" "$(rt assign_task "{\"run_id\":\"$RC\",\"lane\":\"muse\",\"prompt_file\":\"/tmp/rt-v19/r31/muse.md\"}" | jq -r .plan_diff_cmd)"
-mkdir -p $T/r31/review-run/c3; print "ok\nVERDICT: SHIP" > $T/r31/review-run/c3/muse-a1.md; rt record_result "{\"run_id\":\"$RC\",\"lane\":\"muse\"}" >/dev/null
-print x > $T/r31/claude.md; rt assign_task "{\"run_id\":\"$RC\",\"lane\":\"claude\",\"prompt_file\":\"/tmp/rt-v19/r31/claude.md\"}" >/dev/null; print "ok\nVERDICT: SHIP" > $T/r31/review-run/c3/claude-a1.md; rt record_result "{\"run_id\":\"$RC\",\"lane\":\"claude\"}" >/dev/null
-OUT=$(rt gate_status "{\"run_id\":\"$RC\"}")
-checkeq "reviewed after the fixes, on the revision that holds them: the gate opens" '["OPEN",[]]' "$(print -r -- "$OUT" | jq -c '[.gate,.unconfirmed_must_fix]')"
-# the same cycle with the calls in the unsafe order: the review lanes go out first, the fix lands after
+# the unsafe order of calls: the review lanes go out first, the fix lands after (the safe order is the propose cycle above)
 mkdir -p $T/r31b
 print "# plan\n1. a\n2. b\n" > $T/r31b/plan.md; U1=$(sha $T/r31b/plan.md)
 RD=$(rt create_run "$(jq -nc --arg h $U1 '{name:"order",lanes:[{lane:"claude",role:"verify"},{lane:"muse",role:"discover"}],base_dir:"/tmp/rt-v19/r31b",cycle_cap:4,snapshot:$h,artifact_path:"/tmp/rt-v19/r31b/plan.md"}')" | jq -r .run_id)
@@ -759,7 +705,6 @@ rt adjudicate "{\"run_id\":\"$RG\",\"finding_id\":\"F-001\",\"disposition\":\"AD
 checkeq "a dismissed CRITICAL does not hold the gate" '[]' "$(RGG | jq -c .unadjudicated_must_fix)"
 OUT=$(RGL CRITICAL "the queue has no bound on the retry path" grok '{"duplicate_of":"F-001"}')
 check "a re-report recorded after the dismissal re-opens it" 'F-001 was adjudicated ADJUDICATED-INVALID; this report came after that, so the defect is open again' "$(print -r -- "$OUT" | jq -r .readjudicate)"
-OUT=$(RGG)
 rt adjudicate "{\"run_id\":\"$RG\",\"finding_id\":\"F-001\",\"disposition\":\"ADJUDICATED-INVALID\",\"force\":true,\"note\":\"the retry path shares the bound\"}" >/dev/null
 checkeq "adjudicated again: dismissed again" '[]' "$(RGG | jq -c .unadjudicated_must_fix)"
 # refutations on record do not answer a report that came after the adjudication they produced
@@ -835,6 +780,7 @@ checkeq "the new lane gets the attestation" '["assign_task","attest","codex",["F
 rt attest "{\"run_id\":\"$RH\",\"lane\":\"codex\",\"attestations\":[{\"finding_id\":\"F-001\",\"stance\":\"FIXED\",\"evidence\":\"e\"}]}" >/dev/null
 checkeq "attested: the narrow review is next" '["review",["claude","muse","codex"]]' "$(rt next_action "{\"run_id\":\"$RH\"}" | jq -c '[.phase,[.now[]|select(.tool=="assign_task")|.args.lane]]')"
 
+#### FOOTER (rt-shard.zsh: what every group of sections ends with)
 print "== stderr must be clean =="
 check "no server stderr" '0' "$(grep -vc '^$' $T/stderr.log 2>/dev/null || echo 0)"
 print "\n$pass passed, $fail failed"

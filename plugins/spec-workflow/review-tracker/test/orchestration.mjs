@@ -29,9 +29,10 @@ const { parsePlan } = await import("../server/impl.mjs");
 const OR = await import("../server/orchestration.mjs");
 const RT = await import("../server/ready-time.mjs");
 const write = (p, v) => { fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, typeof v === "string" ? v : JSON.stringify(v)); };
-// Give the fixture distinct assignment, finish and record timestamps.
-async function finishFixtureAfter(file, startsAt) {
-  const finished = Date.parse(startsAt) + 10;
+// Give the fixture distinct assignment, finish and record timestamps. The worker span starts at the assignment
+// event, which the server stamps after assigned_at (and later still under load), so finish after the latest event.
+async function finishFixtureAfter(file, state) {
+  const finished = Date.parse(state.events.at(-1).ts) + 10;
   fs.utimesSync(file, new Date(finished), new Date(finished));
   while (Date.now() <= finished) await sleep(5);
 }
@@ -83,6 +84,13 @@ const create = (name, extra = {}, planText = PLAN) => {
 };
 const stateOf = (x) => read(x.file);
 const patchState = (x, fn) => { const st = stateOf(x); fn(st); write(x.file, st); };
+// Move every timestamp in the tracker back by `ms`, as if the run had started that much earlier: a test that needs a non-zero number of
+// rounded minutes shifts the history instead of waiting for it.
+const rewind = (x, ms) => patchState(x, (st) => {
+  const walk = (v) => typeof v === "string" && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?Z$/.test(v) ? new Date(Date.parse(v) - ms).toISOString()
+    : Array.isArray(v) ? v.map(walk) : v && typeof v === "object" ? Object.fromEntries(Object.entries(v).map(([k, w]) => [k, walk(w)])) : v;
+  for (const k of Object.keys(st)) st[k] = walk(st[k]);
+});
 const status = (x) => call("impl_status", { run_id: x.id });
 const reportOf = (x) => fs.readFileSync(path.join(x.repo, ".spec-ralph", "report.md"), "utf8");
 // one iteration of a task: assign, a hand-written result.json (all checks pass), record
@@ -507,52 +515,44 @@ try {
     assert.ok(Math.abs(parts - t.total_wall_minutes) <= 0.03, `worker + ready + other == wall (each is rounded to 0.01): ${parts} vs ${t.total_wall_minutes}`);
   });
 
+  // The ready-time arithmetic of finished_at (spans, minutes, explicit against derived) is ready-time.mjs's; what only the server decides is
+  // that the mtime of the worker's file is what it stores, for each of the three kinds, and that the interval it opens is there.
   await test("finished_at: the mtime of the worker's file is stored on the record, and finished -> recorded is orchestrator time, not worker time", async () => {
     const x = await create("finished");
     await call("route_wave", { run_id: x.id, candidates: [{ task_id: "T-1" }] });
     const a = await call("assign_lane_iteration", { run_id: x.id, task_id: "T-1" });
     const resultFile = path.join(a.out_dir, "result.json");
     write(resultFile, { iter: a.iteration, executor_exit: 0, committed: true, setup: [], checks: [], all_passed: true, changed_files: ["a"], check_inputs_modified: [], test_files_changed: { modified: [], deleted: [], added: [] }, head_sha: String(++n).padStart(40, "0") });
-    await finishFixtureAfter(resultFile, stateOf(x).lanes[0].assigned_at);
-    await sleep(1100);
+    await finishFixtureAfter(resultFile, stateOf(x));
     await call("record_lane_iteration", { run_id: x.id, lane_id: a.lane_id });
     const wrote = fs.statSync(resultFile).mtime.toISOString();
     let st = stateOf(x);
-    const it = st.lanes[0].history.find((h) => h.iter === 1);
-    assert.equal(it.finished_at, wrote);
-    let an = RT.analyzeReady(st, { now: new Date(Date.now() + 1000) });
-    const exec = an.spans.find((s) => s.kind === "executor");
-    assert.equal(new Date(exec.end).toISOString(), wrote, "the executor span ends when its file was written");
-    const gap = RT.readyIntervals(st, { now: new Date(Date.now() + 1000) }).find((r) => r.ready_kind === "executor_finished");
+    assert.equal(st.lanes[0].history.find((h) => h.iter === 1).finished_at, wrote);
+    const now = () => new Date(Date.now() + 1000);
+    const gap = RT.readyIntervals(st, { now: now() }).find((r) => r.ready_kind === "executor_finished");
     assert.ok(gap, "the time until the record is ready time");
     assert.equal(gap.ready_at, wrote);
     assert.equal(gap.claim_kind, "iteration_recorded");
     assert.equal(gap.waiting_on, "orchestrator");
-    assert.ok(gap.minutes > 0 && gap.idle_minutes > 0);
     assert.ok(st.ready_log.some((r) => r.action === "executor_finished" && r.finished === true), "and the explicit log has the row too");
     // the attester's output file
     const at = await call("assign_lane_attest", { run_id: x.id, lane_id: a.lane_id });
     write(at.output_file, "ATTEST T-1: FIXED — fine\n");
-    await finishFixtureAfter(at.output_file, stateOf(x).lanes[0].attest.assigned_at);
-    await sleep(1100);
+    await finishFixtureAfter(at.output_file, stateOf(x));
     await call("record_lane_attest", { run_id: x.id, lane_id: a.lane_id });
     const wroteAt = fs.statSync(at.output_file).mtime.toISOString();
     st = stateOf(x);
     assert.equal(st.lanes[0].history.find((h) => h.attest === "FIXED").finished_at, wroteAt);
     assert.equal(st.lanes[0].attest.finished_at, wroteAt);
-    assert.ok(RT.readyIntervals(st, { now: new Date(Date.now() + 1000) }).some((r) => r.ready_kind === "attester_finished" && r.ready_at === wroteAt && r.claim_kind === "attested"));
+    assert.ok(RT.readyIntervals(st, { now: now() }).some((r) => r.ready_kind === "attester_finished" && r.ready_at === wroteAt && r.claim_kind === "attested"));
     // the wave merge's result file (written by hand here)
     const m = await call("assign_wave_merge", { run_id: x.id });
     write(m.result_path, { wave: 1, base_sha: git(x.repo, "rev-parse", "HEAD"), head_sha: git(x.repo, "rev-parse", "HEAD"), merged: [], already: [], conflicts: [], errors: [], verification: [], merge_checks: [], local_checks: [] });
-    await finishFixtureAfter(m.result_path, stateOf(x).waves[0].merge_assigned.assigned_at);
-    await sleep(1100);
+    await finishFixtureAfter(m.result_path, stateOf(x));
     await call("record_wave_merge", { run_id: x.id });
     st = stateOf(x);
     assert.equal(st.waves[0].merge.finished_at, fs.statSync(m.result_path).mtime.toISOString());
-    assert.ok(RT.readyIntervals(st, { now: new Date(Date.now() + 1000) }).some((r) => r.ready_kind === "merge_finished" && r.claim_kind === "merge_recorded"));
-    const derived = { ...st }; delete derived.ready_log; delete derived.ready_ctx;
-    const now = new Date(Date.now() + 1000);
-    assert.deepEqual(brief(RT.readyIntervals(st, { now })), brief(RT.readyIntervals(derived, { now })), "explicit and derived agree with finished_at in play");
+    assert.ok(RT.readyIntervals(st, { now: now() }).some((r) => r.ready_kind === "merge_finished" && r.claim_kind === "merge_recorded"));
     await call("close_impl_run", { run_id: x.id, outcome: "aborted" });
   });
 
@@ -590,12 +590,12 @@ try {
     // a worker that was already running can still be recorded
     const resultFile = path.join(a.out_dir, "result.json");
     write(resultFile, { iter: 1, executor_exit: 0, committed: true, setup: [], checks: [], all_passed: true, changed_files: ["a"], check_inputs_modified: [], test_files_changed: { modified: [], deleted: [], added: [] }, head_sha: String(++n).padStart(40, "0") });
-    await finishFixtureAfter(resultFile, p.pause.since);
+    await finishFixtureAfter(resultFile, stateOf(x));
     assert.equal((await call("record_lane_iteration", { run_id: x.id, lane_id: a.lane_id })).lane_status, "attesting");
     // paused time is reported as paused: what is ready while paused waits on the pause
     let t = (await status(x)).ready_time;
     assert.equal(t.open.waiting_on, "paused");
-    await sleep(1300);
+    rewind(x, 5000); // the pause has lasted five seconds
     const u = await call("unpause_impl_run", { run_id: x.id });
     assert.equal(u.paused, false);
     assert.equal(u.window.reason, "waiting for the design review");
@@ -756,7 +756,7 @@ try {
     const x = await create("time-report");
     await call("route_wave", { run_id: x.id, candidates: [{ task_id: "T-1" }] });
     await iterate(x, "T-1");
-    await sleep(1100);
+    rewind(x, 5000);
     const closed = await call("close_impl_run", { run_id: x.id, outcome: "aborted" });
     assert.deepEqual(Object.keys(closed.ready_time), ["source", "total_wall_minutes", "worker_minutes", "ready_minutes", "other_minutes", "open", "longest"]);
     assert.equal(closed.ready_time.open, null);

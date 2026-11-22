@@ -22,9 +22,26 @@ pass=0; fail=0
 check() { if [[ "$3" == *"$2"* ]]; then pass=$((pass+1)); print "PASS: $1"; else fail=$((fail+1)); print "FAIL: $1\n  want: $2\n  got: ${3:0:1500}"; fi }
 num() { print -r -- "$1" | jq -r "$2"; }
 
+# One driver process per slice, all side by side: a sequence depends on its seed alone, so the slices (and the
+# seeds that once failed, and each real-server sequence with a state dir of its own) give what one long run gave.
+SEQOUT=$T/seq-out; mkdir -p $SEQOUT
+CHUNK=$(( (INPROC + 3) / 4 ))
+for k in 0 1 2 3; do
+  from=$((1 + k * CHUNK)); count=$((INPROC - k * CHUNK)); (( count > CHUNK )) && count=$CHUNK
+  (( count > 0 )) && "$NODE" $TD/impl-seq.mjs --server $T/srv --work $T/work --mode inproc --from $from --count $count > $SEQOUT/inproc-$k.txt 2>&1 &
+done
+"$NODE" $TD/impl-seq.mjs --server $T/srv --work $T/work --mode inproc --seeds 12684,1199 > $SEQOUT/seeds.txt 2>&1 &
+for sd in $REAL; do
+  mkdir -p $T/state-$sd
+  REVIEW_TRACKER_STATE_DIR=$T/state-$sd "$NODE" $TD/impl-seq.mjs --server $T/srv --work $T/work --mode real --seeds $sd > $SEQOUT/real-$sd.txt 2>&1 &
+done
+wait
+# the SUMMARY lines of one or more driver outputs, added up
+sumof() { sed -n 's/^SUMMARY //p' | jq -sc '{sequences:(map(.sequences)|add),failed:(map(.failed)|add),steps:(map(.steps)|add),calls:(map(.calls)|add),refused:(map(.refused)|add),complete:(map(.complete)|add),wave_cap:(map(.wave_cap)|add),seconds:(map(.seconds)|max)}'; }
+
 print "== $INPROC generated sequences in-process =="
-OUT=$("$NODE" $TD/impl-seq.mjs --server $T/srv --work $T/work --mode inproc --from 1 --count $INPROC 2>&1)
-SUM=$(print -r -- "$OUT" | sed -n 's/^SUMMARY //p')
+OUT=$(cat $SEQOUT/inproc-*.txt)
+SUM=$(print -r -- "$OUT" | sumof)
 FAILS=$(print -r -- "$OUT" | grep -v '^COVER\|^SUMMARY' | head -60)
 check "every sequence ran: the invariants held after every call, a refused call changed nothing, next[0] was issued at every step and never refused, and every run closed complete or wave_cap" "\"sequences\":$INPROC,\"failed\":0," "$SUM ${FAILS:+
 $FAILS}"
@@ -54,7 +71,7 @@ for want in \
   "gate: done owner reopened" "gate: finding task closed by the gate" \
   "gate: unowned finding (on_base / waived) gets work again" "gate: finding followed to the task that took it over" \
   "closed complete" "closed wave_cap"; do
-  n=$(print -r -- "$OUT" | awk -v w="$want" '$1=="COVER" { k=$0; sub(/^COVER +[0-9]+  /, "", k); if (k==w) print $2 }')
+  n=$(print -r -- "$OUT" | awk -v w="$want" '$1=="COVER" { k=$0; sub(/^COVER +[0-9]+  /, "", k); if (k==w) s += $2 } END { print s + 0 }')
   check "exercised: $want (${n:-0} times)" 'yes' "$( (( ${n:-0} > 0 )) && print yes || print no)"
 done
 print "in-process: $(num "$SUM" '"\(.sequences) sequences, \(.steps) steps, \(.calls) tool calls (\(.refused) refused), \(.complete) complete, \(.wave_cap) wave_cap, \(.seconds) s"')"
@@ -62,12 +79,12 @@ print "in-process: $(num "$SUM" '"\(.sequences) sequences, \(.steps) steps, \(.c
 # seeds that once failed: 12684 (a finding task reopened, then closed by the gate: its check had not run as its
 # local check when complete was offered), 1199 (a task reopened after its branch failed to merge, then resolved:
 # the next merge took the branch of the closed task; seen with that rule switched off)
-OUT=$("$NODE" $TD/impl-seq.mjs --server $T/srv --work $T/work --mode inproc --seeds 12684,1199 2>&1)
-check "the seeds that found a defect pass" '"sequences":2,"failed":0,' "$(print -r -- "$OUT" | sed -n 's/^SUMMARY //p') $(print -r -- "$OUT" | grep -v '^COVER\|^SUMMARY' | head -20)"
+OUT=$(cat $SEQOUT/seeds.txt)
+check "the seeds that found a defect pass" '"sequences":2,"failed":0,' "$(print -r -- "$OUT" | sumof) $(print -r -- "$OUT" | grep -v '^COVER\|^SUMMARY' | head -20)"
 
 print "== ${#REAL} generated sequences through a real server process =="
-OUT=$("$NODE" $TD/impl-seq.mjs --server $T/srv --work $T/work --mode real --seeds ${(j:,:)REAL} 2>&1)
-SUM=$(print -r -- "$OUT" | sed -n 's/^SUMMARY //p')
+OUT=$(cat $SEQOUT/real-*.txt)
+SUM=$(print -r -- "$OUT" | sumof)
 FAILS=$(print -r -- "$OUT" | grep -v '^COVER\|^SUMMARY' | head -60)
 check "the same driver against the real tools: invariants, next[0] and the close hold there too" "\"sequences\":${#REAL},\"failed\":0," "$SUM ${FAILS:+
 $FAILS}"

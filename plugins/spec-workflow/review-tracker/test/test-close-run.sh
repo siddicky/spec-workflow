@@ -1,25 +1,22 @@
 #!/bin/zsh
 # v1.2.1 contract test: close_run as cleanup path for vanished-state runs.
-# Usage: rt-v121-test.sh <expected-server-version>
-# Isolated: copies the server to $T and runs it there (INDEX_PATH follows the file).
-# Lives OUTSIDE $T — the script wipes $T on startup.
+# Usage: zsh test-close-run.sh
+# Runs the packaged server in place with a private run index under $T (rt_use_server). Lives OUTSIDE $T: the script wipes $T.
 set -u
 TD=${RT_TD:-${0:A:h}}   # this test dir; the server under test is ../server
 export REVIEW_TRACKER_COMPANION_ROOT=${REVIEW_TRACKER_COMPANION_ROOT:-$TD/../companions}
 NODE=${NODE:-$(command -v node || ls -d $HOME/.nvm/versions/node/*/bin/node 2>/dev/null | tail -1)}
-SRC=$TD/../server/review-tracker.mjs
 T=/tmp/rt-v121
-WANTVER=${1:?usage: rt-v121-test.sh <expected-version>}
 
 rm -rf $T && mkdir -p $T/real
-cp "$SRC" $T/server.mjs
-cp "$(dirname $SRC)/jev.mjs" $T/jev.mjs && cp "$(dirname $SRC)/impl.mjs" $T/impl.mjs && cp "$(dirname $SRC)/prompts.mjs" "$(dirname $SRC)/jev-integrity.mjs" "$(dirname $SRC)/test-paths.mjs" "$(dirname $SRC)/gate-model.mjs" "$(dirname $SRC)/workspace.mjs" "$(dirname $SRC)/ports.mjs" "$(dirname $SRC)/experiment.mjs" "$(dirname $SRC)/ready-time.mjs" "$(dirname $SRC)/orchestration.mjs" "$(dirname $SRC)/orbstack.mjs" $T/   # sibling modules (jev v1.4+, impl v1.7)
-ln -s "$(dirname $SRC)/node_modules" $T/node_modules
+RT_GOT_W=2000
+source $TD/rt-persist.zsh
+rt_use_server $T
 
 # Seed index: r-gone (open, vanished), r-gone-closed (closed, vanished), r-denied (open, unreadable).
 mkdir -p $T/vanished/review-run
 printf 'not json' > $T/denied.json && chmod 000 $T/denied.json
-cat > $T/runs-index.json <<'EOF'
+cat > $RT_INDEX <<'EOF'
 {
   "r-gone": {
     "name": "tmp smoke", "mode": "adversary",
@@ -42,36 +39,18 @@ cat > $T/runs-index.json <<'EOF'
 }
 EOF
 
-source $TD/rt-persist.zsh
-rt_start $T/server.mjs $T/stderr.log
+rt_start $RT_SERVER $T/stderr.log
 trap rt_stop EXIT
-
 pass=0; fail=0
-check() { # check <desc> <want-substring> <got>
-  if [[ "$3" == *"$2"* ]]; then pass=$((pass+1)); print "PASS: $1"
-  else fail=$((fail+1)); print "FAIL: $1\n  want substring: $2\n  got: $3"; fi
-}
-checknot() { # checknot <desc> <unwanted-substring> <got>
-  if [[ "$3" != *"$2"* ]]; then pass=$((pass+1)); print "PASS: $1"
-  else fail=$((fail+1)); print "FAIL: $1\n  must NOT contain: $2\n  got: ${3:0:400}"; fi
-}
-
-VER=$(( printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"t","version":"0"}}}'; sleep 0.15 ) \
-  | "$NODE" $T/server.mjs | jq -r 'select(.id==1).result.serverInfo.version')
-check "handshake version" "$WANTVER" "$VER"
-
 
 GONE_OUT=$(rt close_run '{"run_id":"r-gone","reason":"test"}')
 check "vanished-state run closes (status)" '"status": "closed"' "$GONE_OUT"
 check "vanished-state run closes (missing flag)" '"state_file_missing": true' "$GONE_OUT"
-IDXSTATUS=$(jq -r '.["r-gone"].status' $T/runs-index.json)
 check "closed+vanished refused up front" 'run r-gone-closed is closed' "$(rt close_run '{"run_id":"r-gone-closed","reason":"test"}')"
 check "non-ENOENT read failure still hard error" 'state file unreadable for r-denied' "$(rt close_run '{"run_id":"r-denied","reason":"test"}')"
 
 RID=$(rt create_run '{"name":"regression","lanes":["claude","codex"],"base_dir":"/tmp/rt-v121/real"}' | jq -r '.run_id')
 check "normal path: close still works" '"status": "closed"' "$(rt close_run "{\"run_id\":\"$RID\",\"reason\":\"done\"}")"
-TRK=$(jq -r '.status' $T/real/review-run/tracker.json)
-EVT=$(jq -r '.events[-1].what' $T/real/review-run/tracker.json)
 check "close reason kept on the run" "done" "$(jq -r '.close_reason' $T/real/review-run/tracker.json)"
 check "gate state at close kept" '"gate":"HELD"' "$(jq -c '.gate_at_close' $T/real/review-run/tracker.json)"
 

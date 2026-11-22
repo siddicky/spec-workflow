@@ -5,8 +5,9 @@ import { fileURLToPath } from "node:url";
 import { execFileSync, spawnSync } from "node:child_process";
 import assert from "node:assert/strict";
 
-// Executor timeout recovery: a companion that times out (exit 124), a supervisor timeout and a plain failure each come back
-// as a typed result.json from the real lane-iter runner; the work the executor committed before the timeout is checked.
+// Executor timeout recovery: a companion that times out (exit 124) and a plain failure each come back as a typed result.json
+// from the real lane-iter runner; the work the executor committed before the timeout is checked. (The supervisor timeout,
+// an executor that ignores its own timeout, is test-runners.sh's "reused worktree" run.)
 const rt = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const root = fs.mkdtempSync(path.join(os.tmpdir(), "executor-recovery-"));
 const git = (...args) => execFileSync("git", ["-C", root, ...args], { encoding: "utf8" }).trim();
@@ -43,16 +44,9 @@ try {
     assert.equal(result.all_passed, true); assert.equal(result.committed, true);
     assert.equal(fs.readFileSync(path.join(out, "executor.out"), "utf8"), "");
   });
-  check("the supervisor timeout is typed too", () => {
-    const r = run("claude", "echo changed >> source.txt; sleep 30").result;
-    assert.equal(r.executor_timed_out, true); assert.equal(r.committed, true);
-  });
-  check("a non-timeout failure stays distinct", () => {
+  check("a non-timeout failure stays distinct, and a lane-iter result carries no dispute or red field", () => {
     const r = run("claude", "exit 1").result;
     assert.equal(r.executor_exit, 1); assert.equal(r.executor_timed_out, false);
-  });
-  check("a lane-iter result carries no dispute or red field", () => {
-    const r = run("claude", "exit 0").result;
     for (const k of ["disputes", "dispute_errors", "red_tests_changed", "pins_found", "phase"]) assert.equal(k in r, false, k);
   });
   console.log(`${checks} passed, 0 failed`);

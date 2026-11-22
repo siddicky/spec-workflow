@@ -115,6 +115,25 @@ const partial = async (name, blocks, opts = {}) => {
   return { run, repo, it1, at, laneId: it1.lane.lane_id };
 };
 
+// The same start with every iteration written by hand: a test that only reads what the attester's answer did to the task needs the lane to
+// reach `attesting` at a commit that exists, and a real lane-iter run (worktree, executor, checks, commit) costs seconds. Nothing is
+// verified on the lane, so these are not for tests of verification, merging or the executor's prompt.
+const handIterate = async (run, repo, { task = "T-1", route = false } = {}) => {
+  if (route) await call("route_wave", { run_id: run.run_id, candidates: [{ task_id: task }] });
+  const lane = await call("assign_lane_iteration", { run_id: run.run_id, task_id: task });
+  const head = git(repo, "rev-parse", "HEAD");
+  write(path.join(lane.out_dir, "result.json"), { iter: lane.iteration, executor_exit: 0, committed: true, setup: [], checks: [], all_passed: true, base_sha: head, head_sha: head, changed_files: [], check_inputs_modified: [], test_files_changed: { modified: [], deleted: [], added: [] } });
+  const rec = await call("record_lane_iteration", { run_id: run.run_id, lane_id: lane.lane_id });
+  assert.equal(rec.lane_status, "attesting");
+  return { lane, rec };
+};
+const partialQuick = async (name, blocks, opts = {}) => {
+  const { run, repo } = await mk(name, opts);
+  const it1 = await handIterate(run, repo, { route: true });
+  const at = await attest(run, it1.lane.lane_id, `${blocks}${verdict(opts.stance ?? "PARTIAL")}`);
+  return { run, repo, it1, at, laneId: it1.lane.lane_id };
+};
+
 try {
   // ------------------------------------------------------------------------------------------------ parsing (pure)
 
@@ -250,7 +269,7 @@ try {
   // ------------------------------------------------------------------------------------------------ record_lane_attest
 
   await test("PARTIAL with a block: stored on the task with the full shape, the content in a file, never inline in tracker.json", async () => {
-    const { run, at, it1 } = await partial("store", block("R-1"));
+    const { run, at, it1 } = await partialQuick("store", block("R-1"));
     assert.equal(at.rec.stance, "PARTIAL");
     assert.deepEqual(at.rec.repros.stored, [{ id: "R-1", behaviour: BEHAVIOUR, file: REPRO_FILE }]);
     assert.deepEqual(at.rec.repros.notes, []);
@@ -283,7 +302,7 @@ try {
       "REPRO R-8: no fence\nFILE: tests/nofence.test.mjs\nCMD: node --test tests/nofence.test.mjs\n",
       block("R-9"),
     ].join("\n");
-    const { at, run } = await partial("notes", bad, { plan: {}, files: { "golden/keep.txt": "g\n" }, create: {} });
+    const { at, run } = await partialQuick("notes", bad, { plan: {}, files: { "golden/keep.txt": "g\n" }, create: {} });
     // the protected glob comes from the plan: re-run with it below; here golden/ is not protected yet
     assert.equal(at.rec.stance, "PARTIAL", "the verdict is recorded");
     const notes = at.rec.repros.notes;
@@ -306,7 +325,7 @@ try {
       block("R-1", { file: "golden/g.test.mjs", cmd: "node --test golden/g.test.mjs" }),
       block("R-2", { file: "e2e/flow.sh", cmd: "sh e2e/flow.sh", code: 'echo "assertion failed: add(-1, 1)"; exit 1\n', lang: "sh" }),
     ].join("\n");
-    const { at, run } = await partial("protected", text, { plan });
+    const { at, run } = await partialQuick("protected", text, { plan });
     assert.deepEqual(at.rec.repros.stored.map((r) => r.id), ["R-2"]);
     assert.deepEqual(at.rec.repros.notes, ["R-1 not kept: golden/g.test.mjs is under a protected path of this run"]);
     await call("close_impl_run", { run_id: run.run_id, outcome: "aborted" });
@@ -315,7 +334,7 @@ try {
   await test("at most 5 per attestation: the first five stay, the rest are noted; a duplicate FILE is dropped", async () => {
     const blocks = Array.from({ length: 7 }, (_, i) => block(`R-${i + 1}`, { file: `tests/many-${i + 1}.test.mjs`, behaviour: `defect ${i + 1}` })).join("\n")
       + block("R-8", { file: "tests/many-1.test.mjs", behaviour: "same file again" });
-    const { at, run } = await partial("cap", blocks);
+    const { at, run } = await partialQuick("cap", blocks);
     assert.deepEqual(at.rec.repros.stored.map((r) => r.id), ["R-1", "R-2", "R-3", "R-4", "R-5"]);
     assert.ok(at.rec.repros.notes.includes("R-8 not kept: tests/many-1.test.mjs is already a reproduction of T-1"));
     assert.ok(at.rec.repros.notes.includes("2 more reproduction(s) ignored: at most 5 are kept per attestation"), at.rec.repros.notes.join("\n"));
@@ -323,20 +342,20 @@ try {
   });
 
   await test("a FIXED verdict stores nothing; PARTIAL without a block says so; a second attestation renumbers a colliding id", async () => {
-    const f = await partial("fixed", block("R-1"), { stance: "FIXED" });
+    const f = await partialQuick("fixed", block("R-1"), { stance: "FIXED" });
     assert.equal(f.at.rec.stance, "FIXED");
     assert.deepEqual(f.at.rec.repros, { stored: [], notes: ["the verdict is FIXED: the reproductions were ignored"] });
     assert.equal(repo1(f.run).length, 0);
     await call("close_impl_run", { run_id: f.run.run_id, outcome: "aborted" });
-    const none = await partial("none", "REPRO: none — only visible in a browser\n");
+    const none = await partialQuick("none", "REPRO: none — only visible in a browser\n");
     assert.deepEqual(none.at.rec.repros, { stored: [], notes: ["the attester wrote no reproduction: only visible in a browser"] });
     await call("close_impl_run", { run_id: none.run.run_id, outcome: "aborted" });
-    const bare = await partial("bare", "");
+    const bare = await partialQuick("bare", "");
     assert.deepEqual(bare.at.rec.repros, { stored: [], notes: ["no reproduction came with the verdict"] });
     await call("close_impl_run", { run_id: bare.run.run_id, outcome: "aborted" });
     // second PARTIAL: the attester numbers from R-1 again
-    const { run, laneId } = await partial("renumber", block("R-1", { file: "tests/first.test.mjs" }) + block("R-2", { file: "tests/second.test.mjs" }));
-    await iterate(run, EXEC_FIX);
+    const { run, repo, laneId } = await partialQuick("renumber", block("R-1", { file: "tests/first.test.mjs" }) + block("R-2", { file: "tests/second.test.mjs" }));
+    await handIterate(run, repo);
     const again = await attest(run, laneId, `${block("R-1", { file: "tests/third.test.mjs", behaviour: "third" })}${block("R-1", { file: "tests/fourth.test.mjs", behaviour: "fourth" })}${verdict("PARTIAL")}`);
     assert.deepEqual(again.rec.repros.stored.map((r) => r.id), ["R-3", "R-4"]);
     const all = repo1(run);

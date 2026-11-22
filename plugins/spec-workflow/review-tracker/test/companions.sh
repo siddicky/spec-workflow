@@ -21,7 +21,7 @@ case "$FAKE_MODE" in
     printf '%s\n' '{"text":"I will read the files next.","stopReason":"cancelled"}' ;;
   silent) : ;;
   hang) sleep 30 ;;
-  chatty) for i in 1 2 3 4 5 6; do echo "working $i" >&2; sleep 0.5; done
+  chatty) i=0; while [ $i -lt 40 ]; do echo "working $i" >&2; i=$((i+1)); sleep 0.1; done
     printf '%s\n' '{"text":"review body\nVERDICT: SHIP","stopReason":"end_turn","modelUsage":{"grok-fake":{}}}' ;;
   blank) printf '%s\n' '{"text":"  ","stopReason":"end_turn"}' ;;
 esac
@@ -80,26 +80,31 @@ check "an empty answer exits non-zero" "3" "$RC"
 check "…saying so" 'empty answer' "$(cat $T/err5)"
 
 print "== idle heartbeat (--idle-timeout-sec)"
-START=$SECONDS
-FAKE_MODE=hang COMPANION_NO_SANDBOX=1 GROK_COMPANION_NO_SANDBOX=1 node $C task --read-only --fresh --idle-timeout-sec 2 "review" >/dev/null 2>$T/err6; RC=$?
-check "a silent CLI is stopped by the idle heartbeat" 'idle heartbeat' "$(cat $T/err6)"
-check "…well before the wall-clock timeout" 'yes' "$( (( SECONDS - START < 15 )) && print yes || print no)"
-check "…and the lane fails (non-zero exit)" 'nonzero' "$( (( RC != 0 )) && print nonzero || print zero)"
-OUT=$(FAKE_MODE=chatty COMPANION_NO_SANDBOX=1 GROK_COMPANION_NO_SANDBOX=1 node $C task --read-only --fresh --idle-timeout-sec 2 "review" 2>$T/err7); RC=$?
-check "a CLI that keeps printing is not stopped (3s run, 2s idle limit)" '0' "$RC"
-check "…its answer comes through" 'VERDICT: SHIP' "$OUT"
-FAKE_MODE=hang COMPANION_NO_SANDBOX=1 GROK_COMPANION_NO_SANDBOX=1 node $C task --read-only --fresh --idle-timeout-sec -1 "review" >/dev/null 2>$T/err8; RC=$?
-check "a negative idle timeout is refused" 'non-negative number' "$(cat $T/err8)"
+zmodload zsh/datetime
 cat > $T/bin/codex <<'CEOF'
 #!/bin/sh
 cat >/dev/null
 sleep 30
 CEOF
 chmod +x $T/bin/codex
-START=$SECONDS
-(cd $T/wt && CODEX_BIN=$T/bin/codex node $TD/../companions/codex/2.1.0/scripts/codex-companion.mjs task --read-only --idle-timeout-sec 2 "review" >/dev/null 2>$T/err9)
+# the three runs that wait out an idle limit go side by side (each its own CLI process); every one is timed on its own.
+# The fakes hang for 30 s, so a run that takes under 25 s was stopped by the heartbeat, with load to spare.
+timed() { local t0=$EPOCHREALTIME; "$@"; print $? > $T/rc.$TAG; print $((EPOCHREALTIME - t0)) > $T/sec.$TAG; }
+TAG=hang   timed env FAKE_MODE=hang GROK_PLUGIN_STATE_DIR=$T/state-hang COMPANION_NO_SANDBOX=1 GROK_COMPANION_NO_SANDBOX=1 node $C task --read-only --fresh --idle-timeout-sec 2 "review" >/dev/null 2>$T/err6 &
+# a CLI that prints every 0.1 s for 4 s is not stopped by a 3 s idle limit: it is the silence that counts, not the run time
+# (a pause of 2.9 s, 29 times the cadence, would be needed to stop it)
+TAG=chatty timed env FAKE_MODE=chatty GROK_PLUGIN_STATE_DIR=$T/state-chatty COMPANION_NO_SANDBOX=1 GROK_COMPANION_NO_SANDBOX=1 node $C task --read-only --fresh --idle-timeout-sec 3 "review" >$T/out7 2>$T/err7 &
+( cd $T/wt && TAG=codex timed env CODEX_BIN=$T/bin/codex node $TD/../companions/codex/2.1.0/scripts/codex-companion.mjs task --read-only --idle-timeout-sec 2 "review" >/dev/null 2>$T/err9 ) &
+FAKE_MODE=hang COMPANION_NO_SANDBOX=1 GROK_COMPANION_NO_SANDBOX=1 node $C task --read-only --fresh --idle-timeout-sec -1 "review" >/dev/null 2>$T/err8; RC=$?
+check "a negative idle timeout is refused" 'non-negative number' "$(cat $T/err8)"
+wait
+check "a silent CLI is stopped by the idle heartbeat" 'idle heartbeat' "$(cat $T/err6)"
+check "…well before the wall-clock timeout" 'yes' "$( (( $(<$T/sec.hang) < 25 )) && print yes || print no)"
+check "…and the lane fails (non-zero exit)" 'nonzero' "$( (( $(<$T/rc.hang) != 0 )) && print nonzero || print zero)"
+check "a CLI that keeps printing is not stopped (4s run, 3s idle limit)" '0' "$(<$T/rc.chatty)"
+check "…its answer comes through" 'VERDICT: SHIP' "$(<$T/out7)"
 check "codex companion: a silent CLI is stopped by the idle heartbeat" 'idle heartbeat' "$(cat $T/err9)"
-check "…quickly" 'yes' "$( (( SECONDS - START < 15 )) && print yes || print no)"
+check "…quickly" 'yes' "$( (( $(<$T/sec.codex) < 25 )) && print yes || print no)"
 
 print "== codex companion: CODEX_COMPANION_MODEL is passed and logged (spec-workflow light path)"
 cat > $T/bin/codex-args <<CEOF

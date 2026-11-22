@@ -3,11 +3,32 @@
 # The server keeps no state between calls (every handler re-reads the tracker and the index from disk), so tests that
 # edit those files between calls behave exactly as with a process per call. A call whose environment differs from the
 # one the server started with (REVIEW_TRACKER_JEV_FAKE etc.) falls back to a one-shot process.
-# Usage: source this after NODE and T are set, then `rt_start <server.mjs> <stderr log>` and (at top level, not in a
+# Usage: source this after NODE and T are set, then `rt_use_server $T` (the packaged server in place, a private run index),
+# `rt_start $RT_SERVER <stderr log>` and (at top level, not in a
 # function: zsh runs a function-scoped EXIT trap when the function returns) `trap rt_stop EXIT`; `rt` as before.
 RT_SRV=""; RT_ERR=""; RT_PID=""; RT_ENVSIG=""
 _rt_envsig() { print -r -- "${REVIEW_TRACKER_JEV_FAKE:-}|${REVIEW_TRACKER_STATE_DIR:-}|${REVIEW_TRACKER_NO_STDIO:-}|${REVIEW_TRACKER_COMPANION_ROOT:-}|${HOME:-}|${TYPESAFE_API_KEY:-}|${SPEC_RALPH_SERVER_ROOT:-}"; }
 _rt_init='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"t","version":"0"}}}'
+
+# rt_use_server <dir>: run the packaged server where it is (it needs nothing beside it: no copy of its modules) with a
+# private run index in <dir>/state, seeded with {}. Sets REVIEW_TRACKER_STATE_DIR (exported, so call this BEFORE rt_start),
+# RT_INDEX (the index file a test may edit between calls) and RT_SERVER (the server to start). $SERVER, when set, names
+# another server directory. Needs TD (the test directory).
+rt_use_server() {
+  export REVIEW_TRACKER_STATE_DIR=$1/state
+  mkdir -p $REVIEW_TRACKER_STATE_DIR
+  RT_INDEX=$REVIEW_TRACKER_STATE_DIR/runs-index.json
+  print -r -- '{}' > $RT_INDEX
+  export RT_SERVER=${SERVER:-$TD/../server}/review-tracker.mjs
+}
+
+# The pass/fail helpers the tests share. Each test keeps its own `pass=0; fail=0`. RT_GOT_W is how much of the actual
+# value a failure prints; a test whose values are long sets it before its first check.
+RT_GOT_W=${RT_GOT_W:-500}
+check() { if [[ "$3" == *"$2"* ]]; then pass=$((pass+1)); print -r -- "PASS: $1"; else fail=$((fail+1)); print -r -- "FAIL: $1"; print -r -- "  want: $2"; print -r -- "  got: ${3:0:$RT_GOT_W}"; fi }
+checknot() { if [[ "$3" != *"$2"* ]]; then pass=$((pass+1)); print -r -- "PASS: $1"; else fail=$((fail+1)); print -r -- "FAIL: $1"; print -r -- "  must NOT contain: $2"; print -r -- "  got: ${3:0:$RT_GOT_W}"; fi }
+checkeq() { if [[ "$3" == "$2" ]]; then pass=$((pass+1)); print -r -- "PASS: $1"; else fail=$((fail+1)); print -r -- "FAIL: $1"; print -r -- "  want exactly: $2"; print -r -- "  got: ${3:0:$RT_GOT_W}"; fi }
+
 rt_start() {
   RT_SRV=$1; RT_ERR=$2; RT_ENVSIG=$(_rt_envsig)
   RT_DIR=$(mktemp -d /tmp/rt-persist.XXXXXX)
@@ -28,7 +49,8 @@ rt() {
   if [[ $tool == create_run || $tool == create_impl_run ]]; then args=$(print -r -- "$args" | jq -c '{review_contract_version:0} + .'); fi
   req="{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"$tool\",\"arguments\":$args}}"
   if [[ "${REVIEW_TRACKER_JEV_FAKE:-}|${REVIEW_TRACKER_STATE_DIR:-}|${REVIEW_TRACKER_NO_STDIO:-}|${REVIEW_TRACKER_COMPANION_ROOT:-}|${HOME:-}|${TYPESAFE_API_KEY:-}|${SPEC_RALPH_SERVER_ROOT:-}" != $RT_ENVSIG ]]; then
-    ( print -r -- "$_rt_init"; sleep 0.15; print -r -- "$req"; sleep 0.3 ) | "$NODE" $RT_SRV 2>>$RT_ERR | _rt_fmt
+    # a one-shot process: the server answers every line it was sent before it exits on end of input, so no pause is needed
+    { print -r -- "$_rt_init"; print -r -- "$req" } | "$NODE" $RT_SRV 2>>$RT_ERR | _rt_fmt
     return
   fi
   print -r -u8 -- "$req"

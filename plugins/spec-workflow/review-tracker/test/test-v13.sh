@@ -1,29 +1,21 @@
 #!/bin/zsh
 # v1.3 contract test: stances, tagged lanes, consensus gate, attestations,
-# apply_consensus, propose, add_lane, lane_stats, convergence, legacy rule,
-# and lossless migration of a real pre-1.3 tracker.
-# Usage: zsh test-v13.sh [path-to-a-real-pre-1.3-tracker.json]
-# Isolated: copies the server to $T (INDEX_PATH follows the file). Lives OUTSIDE $T.
+# apply_consensus, propose, add_lane, lane_stats, convergence, legacy rule.
+# Usage: zsh test-v13.sh
+# Runs the packaged server in place with a private run index under $T (rt_use_server). Lives OUTSIDE $T.
 set -u
 TD=${RT_TD:-${0:A:h}}   # this test dir; the server under test is ../server
 export REVIEW_TRACKER_COMPANION_ROOT=${REVIEW_TRACKER_COMPANION_ROOT:-$TD/../companions}
 NODE=${NODE:-$(command -v node || ls -d $HOME/.nvm/versions/node/*/bin/node 2>/dev/null | tail -1)}
-SRC=${SRC:-$TD/../server/review-tracker.mjs}
 T=/tmp/rt-v13
-LEGACY=${1:-}   # optional: path to a real pre-1.3 tracker.json for the migration check
 
-rm -rf $T && mkdir -p $T/p1 $T/p2 $T/legacy/review-run
-cp "$SRC" $T/server.mjs
-cp "$(dirname $SRC)/jev.mjs" $T/jev.mjs && cp "$(dirname $SRC)/impl.mjs" $T/impl.mjs && cp "$(dirname $SRC)/prompts.mjs" "$(dirname $SRC)/jev-integrity.mjs" "$(dirname $SRC)/test-paths.mjs" "$(dirname $SRC)/gate-model.mjs" "$(dirname $SRC)/workspace.mjs" "$(dirname $SRC)/ports.mjs" "$(dirname $SRC)/experiment.mjs" "$(dirname $SRC)/ready-time.mjs" "$(dirname $SRC)/orchestration.mjs" "$(dirname $SRC)/orbstack.mjs" $T/   # sibling modules (jev v1.4+, impl v1.7)
-ln -s "$(dirname $SRC)/node_modules" $T/node_modules
-echo '{}' > $T/runs-index.json
+rm -rf $T && mkdir -p $T/p1 $T/p2
 
 source $TD/rt-persist.zsh
-rt_start $T/server.mjs $T/stderr.log
+rt_use_server $T
+rt_start $RT_SERVER $T/stderr.log
 trap rt_stop EXIT
 pass=0; fail=0
-check() { if [[ "$3" == *"$2"* ]]; then pass=$((pass+1)); print "PASS: $1"; else fail=$((fail+1)); print "FAIL: $1\n  want: $2\n  got: ${3:0:400}"; fi }
-checknot() { if [[ "$3" != *"$2"* ]]; then pass=$((pass+1)); print "PASS: $1"; else fail=$((fail+1)); print "FAIL: $1\n  must NOT contain: $2\n  got: ${3:0:400}"; fi }
 
 print "== create_run: stances, tagged lanes, gate_rule =="
 check "invalid lane id refused" 'invalid lane id "gpt"' "$(rt create_run '{"name":"x","lanes":["gpt"],"base_dir":"/tmp/rt-v13/p1"}')"
@@ -132,7 +124,7 @@ check "all_runs pools by base" '"claude"' "$(rt lane_stats '{"all_runs":true}' |
 mkdir -p $T/impl1 $T/impl2
 print -r -- '{"kind":"implement","run_id":"i-fake1","lanes":[{"id":"L1"},{"id":"L2"}],"findings":[]}' > $T/impl1/tracker.json
 print -r -- '{"run_id":"i-fake2","lanes":[{"id":"L1"}],"findings":[]}' > $T/impl2/tracker.json
-jq --arg p1 "$T/impl1/tracker.json" --arg p2 "$T/impl2/tracker.json" '. + {"i-fake1": {name:"impl", mode:"implement", kind:"implement", base_dir:"/tmp/rt-v13/impl1", state_path:$p1, created_at:"2026-11-01T00:00:00.000Z", status:"open"}, "i-fake2": {name:"impl2", mode:"implement", base_dir:"/tmp/rt-v13/impl2", state_path:$p2, created_at:"2026-11-01T00:00:00.000Z", status:"open"}}' $T/runs-index.json > $T/idx.tmp && mv $T/idx.tmp $T/runs-index.json
+jq --arg p1 "$T/impl1/tracker.json" --arg p2 "$T/impl2/tracker.json" '. + {"i-fake1": {name:"impl", mode:"implement", kind:"implement", base_dir:"/tmp/rt-v13/impl1", state_path:$p1, created_at:"2026-11-01T00:00:00.000Z", status:"open"}, "i-fake2": {name:"impl2", mode:"implement", base_dir:"/tmp/rt-v13/impl2", state_path:$p2, created_at:"2026-11-01T00:00:00.000Z", status:"open"}}' $RT_INDEX > $T/idx.tmp && mv $T/idx.tmp $RT_INDEX
 OUT=$(rt lane_stats '{"all_runs":true}')
 check "…by index kind and by an array of lanes" '2' "$(print -r -- "$OUT" | jq -r .implementation_runs_ignored)"
 
@@ -150,23 +142,6 @@ OUT=$(rt gate_status "{\"run_id\":\"$R2\"}")
 check "verdict rule gate OPEN on 1/1 SHIP" '"gate": "OPEN"' "$OUT"
 check "verdict rule low-quorum warning" 'low-quorum' "$OUT"
 
-print "== migration of a real pre-1.3 tracker (read-only copy) =="
-if [[ -r "$LEGACY" ]]; then
-  cp "$LEGACY" $T/legacy/review-run/tracker.json
-  LID=$(jq -r .run_id $T/legacy/review-run/tracker.json)
-  BEFORE=$(jq -c '{c:.cycle,f:(.findings|length),l:(.lanes|keys),d:[.findings[].disposition]}' $T/legacy/review-run/tracker.json)
-  # seed the index entry so loadRun resolves it
-  jq --arg id "$LID" --arg p "$T/legacy/review-run/tracker.json" '. + {($id): {name:"legacy", mode:"adversary", base_dir:"/tmp/rt-v13/legacy", state_path:$p, created_at:"2026-10-15T00:00:00.000Z", status:"open"}}' $T/runs-index.json > $T/idx.tmp && mv $T/idx.tmp $T/runs-index.json
-  OUT=$(rt status "{\"run_id\":\"$LID\"}")
-  check "legacy run migrates to verdict rule" '"gate_rule": "verdict"' "$OUT"
-  G=$(rt gate_status "{\"run_id\":\"$LID\"}")
-  check "legacy gate evaluates under the ship rule" '>=2/3 SHIP among voting lanes' "$G"
-  AFTER=$(jq -c '{c:.cycle,f:(.findings|length),l:(.lanes|keys),d:[.findings[].disposition]}' $T/legacy/review-run/tracker.json)
-  check "migration lossless (cycle/findings/lanes/dispositions)" "$BEFORE" "$AFTER"
-else
-  print "SKIP: legacy tracker not readable at $LEGACY"
-fi
-
 print "== attest tool closes the lane's in-flight attest task once it covers every finding =="
 ARID=$(rt create_run '{"name":"slot","lanes":["claude","muse","grok"],"base_dir":"/tmp/rt-v13/p3"}' | jq -r .run_id)
 mkdir -p $T/p3; print "attest prompt" > $T/p3/grok.md
@@ -183,7 +158,7 @@ print "ATTEST F-002: CANNOT-VERIFY — no access" > $(print -r -- "$OUT" | jq -r
 check "with two open, record_result needs task_id" 'pass task_id' "$(rt record_result "{\"run_id\":\"$ARID\",\"lane\":\"grok\",\"kind\":\"attest\"}")"
 REC=$(rt record_result "{\"run_id\":\"$ARID\",\"lane\":\"grok\",\"kind\":\"attest\",\"task_id\":\"A-002\"}" | jq -c '{applied,also_closed}')
 check "recording A-002 by id applies its attestation" '"F-002:CANNOT-VERIFY"' "$REC"
-check "…and closes A-001 too: its findings are now all attested this cycle" '"also_closed":["A-001"]' "$(rt get_run "{\"run_id\":\"$ARID\"}" >/dev/null; print -r -- "$REC")"
+check "…and closes A-001 too: its findings are now all attested this cycle" '"also_closed":["A-001"]' "$REC"
 check "next attest task needs no force (the bug)" 'ATTEST F-NNN' "$(TASK '["F-001"]')"
 OUT=$(AT '[{"finding_id":"F-001","stance":"REFUTE","evidence":"guarded at line 40"}]')
 check "force needed to replace this cycle's attestation" 'already attested' "$OUT"
