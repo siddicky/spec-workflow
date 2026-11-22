@@ -1,0 +1,79 @@
+---
+type: architecture
+title: Tracker Runtime and State
+description: How the review-tracker MCP server dispatches review and implementation work, persists runs, and coordinates workspace claims and recovery.
+tags: [tracker, mcp, persistence, workspace, recovery]
+verified:
+  - by: openwiki/0.9.0
+    at: 2026-11-22T22:33:40.547Z
+sources:
+  - id: openwiki-source-85272c0d19b17d10c89f17c1
+    resource: repo://plugins/spec-workflow/.mcp.json
+  - id: openwiki-source-fca918fe3996ebc9dd969a7e
+    resource: repo://plugins/spec-workflow/review-tracker/bin/review-tracker.sh
+  - id: openwiki-source-0e0fd0da03255e056218ba92
+    resource: repo://plugins/spec-workflow/review-tracker/server/impl.mjs
+  - id: openwiki-source-414b714eca3b326710951069
+    resource: repo://plugins/spec-workflow/review-tracker/server/review-tracker.mjs
+  - id: openwiki-source-0c4efbe2ba806ad39800e339
+    resource: repo://plugins/spec-workflow/review-tracker/server/workspace.mjs
+  - id: openwiki-source-b09c6f86d4a10e6f444c4757
+    resource: repo://plugins/spec-workflow/review-tracker/test/state-dir.sh
+  - id: openwiki-source-d0769e9116a21b62e39f7fcd
+    resource: repo://plugins/spec-workflow/review-tracker/test/test-close-run.sh
+generated: { by: "openwiki/0.9.0", at: "2026-11-22T22:33:40.547Z" }
+---
+
+# Tracker Runtime and State
+
+The tracker is a local MCP service and durable coordination record, not the process that performs a review or build. The workflow operator launches the commands it returns and records their results; the server validates and persists the resulting state. For the detailed operator workflows, see [Plan Review](../workflows/plan-review.md), [Build Waves](../workflows/build-waves.md), and [Recovery and Dispatch](../operations/recovery-and-dispatch.md).
+
+```mermaid
+flowchart TD
+    Client["MCP client and workflow operator"] --> Launcher["Shell launcher"]
+    Launcher --> Server["Tracker server"]
+    Server --> Registry["Review and implementation tools"]
+    Registry --> Commands["Commands returned to operator"]
+    Client --> Commands
+    Registry --> Tracker["Per-run tracker.json"]
+    Registry --> Index["Global runs-index.json"]
+    Index --> Tracker
+    Registry --> Workspace["Workspace state.json and claims"]
+    Workspace --> Tracker
+```
+*The registered server dispatches tools and returns commands; the run tracker is authoritative while the global and workspace indexes locate and coordinate runs.* Sources: `review-tracker.mjs`, `impl.mjs`, and `workspace.mjs`.
+
+## Registration and dispatch
+
+[`plugins/spec-workflow/.mcp.json`](../../plugins/spec-workflow/.mcp.json) registers both `review-tracker` and `orbstack` through the same [`review-tracker.sh`](../../plugins/spec-workflow/review-tracker/bin/review-tracker.sh) launcher. The latter passes `--orbstack`: [`review-tracker.mjs`](../../plugins/spec-workflow/review-tracker/server/review-tracker.mjs) filters its exposed tool registry to deployment tools, whereas the normal endpoint exposes the full registry. Implementation tools are registered by [`impl.mjs`](../../plugins/spec-workflow/review-tracker/server/impl.mjs); OrbStack deployment tools are registered separately.
+
+The server speaks newline-delimited JSON-RPC over stdio. `initialize` advertises protocol `2024-11-05`; `tools/list` presents schemas and `tools/call` awaits the named handler. Notifications are ignored, batches rejected, and malformed JSON and unknown methods receive JSON-RPC errors. Handler failures instead return MCP tool results with `isError`; unexpected failures are also logged to stderr. The server's dispatch code is authoritative for these details (`review-tracker.mjs`).
+
+**Operator contract versus enforcement:** `impl.mjs` describes the implementation sequence as create, route a wave, assign and record lane iterations and attestations, merge, gate, and close. Its assignment tools return commands rather than launching the lane processes. The operator must run those commands and report results; server-side tool handlers and persisted state enforce the transitions, not the prose sequence alone. Review follows the analogous create, assign, record, gate and close pattern in `review-tracker.mjs`.
+
+## Run state and persistence
+
+`review-tracker.mjs` resolves a run ID through `runs-index.json`, reads the referenced `tracker.json`, verifies the stored ID, and applies a kind guard. Missing `kind` means a legacy review run; `implement` runs are accepted only by implementation tools, while review tools reject them. Review state is migrated on load; for example, old runs retain the legacy `verdict` gate rule rather than silently acquiring the new-run `consensus` default. `impl.mjs` stores implementation tasks, lanes, waves and gate state; review state tracks lanes, cycles, findings and gate evaluations in `review-tracker.mjs`.
+
+Review trackers normally live under `<base_dir>/review-run/tracker.json`. Single-repository implementation state lives under `<repo>/.spec-ralph/`; workspace builds have their own `<workspace>/.spec-ralph/runs/<run8>/tracker.json`. The global index stores lookup metadata and the tracker path, not the full run. The workspace's `.spec-ralph/state.json` is likewise an index, not the authoritative run record (`workspace.mjs`, `impl.mjs`). Do not treat a listing or a claim entry as a substitute for inspecting the tracker.
+
+For a save, `review-tracker.mjs` checks the on-disk revision and refuses a detected conflicting rewrite, increments the revision, updates the global index under its lock, and atomically replaces the tracker using a temporary file and rename. File contents are fsynced by default; `REVIEW_TRACKER_NO_FSYNC=1` disables this for tests. This is not a transaction across index and tracker: an interruption can leave them temporarily inconsistent, and revision checking is not a per-run lock. Events beyond 500 are appended to `tracker-events-spill.jsonl` before removal from the tracker; if the spill fails, they remain in the tracker.
+
+The global index lock uses exclusive creation, a token checked on release, a three-second wait and a ten-second stale threshold (`review-tracker.mjs`). Invalid JSON or a non-object index is quarantined as a `.corrupt-<timestamp>` file and a fresh index is started; other read errors fail instead. On review creation, an already-open tracker missing from the index is adopted into it and creation is refused. A closed prior tracker is archived, its index path repointed before replacement, and cycle directories are moved aside. These are targeted recovery measures, not a general promise to reconstruct every lost index entry.
+
+## Workspaces and claims
+
+[`workspace.mjs`](../../plugins/spec-workflow/review-tracker/server/workspace.mjs) finds the nearest `.spec-workspace.json` above a plan or directory. Immediate child Git roots become aliases; marker `repos` can add or override aliases, but paths must resolve inside the workspace and to Git roots. `impl.mjs` uses the plan's `## Repos` aliases and per-step repo bindings, rather than taking repository paths from the plan. Nested repositories are refused for workspace builds.
+
+Before creating a workspace build, `impl.mjs` claims its repositories together in a locked workspace-state update; an overlapping live claim prevents another workspace build, while disjoint sets can proceed. It also checks for open single-repository runs. Conversely, a new single-repository run checks workspace claims for its repository. A claim remains live while its tracker says `open`, or for five minutes while a newly claimed tracker has not yet appeared; otherwise `liveClaims` drops it. Early setup failure releases claims owned by that creation. The workspace lock has a ten-second wait and a 30-second stale threshold, and state updates use temp-file rename (`workspace.mjs`). An unreadable workspace index raises an error with instructions to inspect or delete it; it is rebuilt from trackers as runs are touched, not by an immediate comprehensive scan.
+
+## Configuration and recovery boundaries
+
+* The launcher selects `REVIEW_TRACKER_NODE`, then `node` on `PATH`, then common installed locations; it requires Node 22 or later. It creates and exports `REVIEW_TRACKER_STATE_DIR`, defaulting to `${XDG_STATE_HOME:-$HOME/.local/state}/review-tracker`. Direct server invocation without that variable instead uses the server directory. This separation keeps the packaged index outside the replaceable plugin installation (`review-tracker.sh`, `review-tracker.mjs`).
+* `REVIEW_TRACKER_COMPANION_ROOT` overrides the vendored companion tree. `review-tracker.mjs` resolves the latest version directory at assignment time. A `min_server_version` request can reject an older still-running process: updating the plugin does not replace a server already running in a session.
+* A missing or unreadable tracker is not automatically equivalent to a closed run. The review server's `close_run` has a special index-only cleanup for a missing tracker; other read failures remain errors. Inspect the underlying files and resolve permissions or corruption rather than assuming all failures are safe to discard (`review-tracker.mjs`).
+* The tracker coordinates recorded state, not the external processes or Git operations themselves. A returned command may fail or be interrupted; use the workflow's status and recovery tools before retrying rather than assuming assignment means completion (`impl.mjs`).
+
+## Focused verification
+
+[`test/state-dir.sh`](../../plugins/spec-workflow/review-tracker/test/state-dir.sh) exercises isolated and legacy index locations, creation of a missing state directory, and listing from the selected index. [`test/test-workspace.sh`](../../plugins/spec-workflow/review-tracker/test/test-workspace.sh) covers workspace behavior; [`test/test-close-run.sh`](../../plugins/spec-workflow/review-tracker/test/test-close-run.sh) targets close recovery. These tests document specific boundaries, not an assertion that external lane processes always succeed.

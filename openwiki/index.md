@@ -4,12 +4,11 @@ okf_version: "0.2"
 
 # Files
 
-- [Wiki quickstart and system map](quickstart.md) - Route a contribution to the workflow, tracker, integration, operations, or testing documentation that explains it. Summarizes the repository's primary evidence sources and the supported validation entrypoint.
+- [Repository Quickstart](quickstart.md) - Install and orient yourself in the spec-workflow plugin, its tracker and optional Orca panel, then find the right guide for a contribution or operational task.
 
 # Directories
 
 - [architecture](architecture/)
-- [concepts](concepts/)
 - [integrations](integrations/)
 - [operations](operations/)
 - [testing](testing/)

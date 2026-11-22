@@ -1,0 +1,102 @@
+---
+type: guide
+title: Testing and Contract Shards
+description: Run and target review-tracker contract shards and Orca tests, interpret their results, and choose coverage for lifecycle invariants and live runtime evidence.
+tags: [testing, review-tracker, contract-tests, orca, orbstack]
+verified:
+  - by: openwiki/0.9.0
+    at: 2026-11-22T22:33:40.547Z
+sources:
+  - id: openwiki-source-4f2678f93d3fd3835f9f2909
+    resource: repo://.github/workflows/test.yml
+  - id: openwiki-source-70991026f1538e8215a8789e
+    resource: repo://docs/development.md
+  - id: openwiki-source-385e8348f9dc91e4d21d43b4
+    resource: repo://orca-plugin/README.md
+  - id: openwiki-source-6912e61a0496e3a23edeb34d
+    resource: repo://orca-plugin/test/read-state.test.mjs
+  - id: openwiki-source-f8f7485c982d16fb1dbda63a
+    resource: repo://orca-plugin/test/worker.test.mjs
+  - id: openwiki-source-5077f548f21a4d8bd1c191a8
+    resource: repo://plugins/spec-workflow/review-tracker/test/impl-invariants.mjs
+  - id: openwiki-source-bc86c7a63b5a441fea61ce62
+    resource: repo://plugins/spec-workflow/review-tracker/test/orbstack.mjs
+  - id: openwiki-source-93ec1b47c5ad38aaea4556f4
+    resource: repo://plugins/spec-workflow/review-tracker/test/rt-persist.zsh
+  - id: openwiki-source-60e77c0d9d8d73203399d033
+    resource: repo://plugins/spec-workflow/review-tracker/test/rt-shard.zsh
+  - id: openwiki-source-cb3055454b8d4dd00fe13ef6
+    resource: repo://plugins/spec-workflow/review-tracker/test/run-all-selftest.sh
+  - id: openwiki-source-e08c4e0ab178189ce06000b3
+    resource: repo://plugins/spec-workflow/review-tracker/test/run-all.sh
+  - id: openwiki-source-85295bb28acca81888cb0d8b
+    resource: repo://plugins/spec-workflow/review-tracker/test/test-impl-seq.sh
+generated: { by: "openwiki/0.9.0", at: "2026-11-22T22:33:40.547Z" }
+---
+
+# Testing and Contract Shards
+
+The tracker suites exercise server-owned lifecycle rules without paid model calls. The parallel runner uses the packaged review-tracker server, while individual suites range from pure model checks to real Git repositories and fake executors. The Orca panel has a separate Node test suite. See [Build Waves](../workflows/build-waves.md), [Plan Review](../workflows/plan-review.md), and [Orca Panel](../integrations/orca-panel.md) for the behaviors under test.
+
+## Run and target tracker contracts
+
+From the repository root:
+
+```sh
+zsh plugins/spec-workflow/review-tracker/test/run-all.sh
+RT_ONLY=impl-seq RT_JOBS=1 zsh plugins/spec-workflow/review-tracker/test/run-all.sh
+zsh plugins/spec-workflow/review-tracker/test/test-workspace.sh
+```
+
+`RT_ONLY` is a substring match against **shard names**, not file names or section numbers; it can select multiple shards. A standalone suite runs its whole file rather than the runner's selected section groups. The runner lists long shards first and dispatches the selected list in parallel with `xargs`.
+
+| Environment variable | Meaning |
+| --- | --- |
+| `RT_JOBS` | Maximum concurrent shards; default 50. Set to 1 for sequential execution of the same shards. |
+| `RT_ONLY` | Select names containing this text. |
+| `RT_LOGS` | Directory for per-shard `.log`, `.rc`, `.sec`, and `.run` files; defaults to a new retained `/private/tmp/rt-logs.*` directory. |
+| `RT_KEEP` | A nonempty value retains a shard root when its process exits nonzero; it does not retain a zero-exit shard that later fails summary validation. |
+| `RT_SHARDS` | Newline-separated `name|file|sections|arguments` records replace the built-in list; intended for the runner self-test. |
+
+Each record selects a whole file or numbered `print "== ` sections. The shard generator retains the preamble, footer from `#### FOOTER`, and helper functions from unselected sections. Sections sharing state must be grouped together when editing the list. Some runner sections are deliberately repeated across shards; consult the list rather than inferring selection from the name.
+
+`rt-shard.zsh` rewrites fixed test paths into a private temporary root, starts the generated script in its own session, clears inherited `REVIEW_TRACKER_STATE_DIR`, and sets the companion root. It disables fsync and host port probing for parallel tests, so these runs do not test durability or real port probing. Tests using `rt-persist.zsh` reuse a server with a private state index; handlers reread disk, and calls with a changed relevant environment fall back to a one-shot server. A failed script-generation pipeline or empty generated script is an error.
+
+### What counts as a pass
+
+For every selected shard, the runner requires a result marker from the current invocation, exit status zero, and a final nonempty log line exactly of the form `N passed, 0 failed`, with `N > 0` (the runner also accepts the literal leading `\n` emitted by some test print helpers). A quoted summary in a diagnostic, a zero-check run, or output after the summary is not a pass. It removes old selected results before dispatch and checks a unique run ID, so stale successes cannot mask a crash. Dispatcher failures with `xargs` status at least 124 fail the run; status 123 is resolved by checking each shard. Failure output includes a diagnostic and the tail of non-`PASS` log lines. `run-all-selftest.sh` exercises these failure modes, including missing input and stale results.
+
+The expected platform is macOS: suites use `/private/tmp`, BSD tools, and in some cases `sandbox-exec`. CI uses macOS 15, Node 22, `uv`, and eight jobs, uploading logs on failure. On Linux, install `zsh` and `jq` and compare platform-related failures with `main`; some path-sensitive shards fail there. Two `test-impl.sh` checks need `uv` on the login `PATH`. The server dependency is vendored; no installation step is needed for it.
+
+## Choosing coverage
+
+| Change or invariant | Useful starting point |
+| --- | --- |
+| Build routing, resolution, checks and completion | `test-impl.sh` for hand-built states; `test-impl-seq.sh` and `impl-invariants.mjs` for generated lifecycle sequences. |
+| Runner and workspace behavior | `test-runners.sh` uses real Git repos and a fake executor; `test-workspace.sh` covers multi-repo builds, ports and attribution. |
+| Plan review and gates | `test-gate-model.sh`, `test-v13.sh` through `test-v19.sh`, and `test-close-run.sh`. |
+| Failures and evidence | `test-reliability.sh`, `test-repro-handoff.sh`, `test-jev-integrity.sh`, `test-test-edit-fallback.sh`, and `test-vacuous-checks.sh`. |
+| Orchestration and telemetry | `test-orchestration.sh`, `test-ready-time.sh`, `test-ref-diffs.sh`, `test-env-dedupe.sh`, and `test-integration-wiring.sh`. |
+| Runner infrastructure | `run-all-selftest.sh`, `launcher.sh`, `state-dir.sh`, and `companions.sh`. |
+
+The sequence test uses fixed seeds, 400 in-process sequences by default, retained regression seeds, and a sample through a real server. It checks after each call that refused calls do not change state and that the first `impl_status.next` action is accepted. Its independent tracker reader checks, among other things, acyclic dependencies, unique finding ownership, preservation or waiver of acceptance checks, and monotonic change sequences. Its merge-manifest check prevents premature AC checks and merging closed-task branches. Completion requires no open tasks or later changes, a clean latest merge with all owed checks passing, and an OPEN gate. Add new cross-operation invariants to this independent checker and add representative transitions or regression seeds to the sequence driver; use focused contract tests for specific refusal and boundary cases.
+
+A new server module may also need to be added to the copy commands in suites that stage server files in temporary directories. Keep new lifecycle rules in server or runner code with contract coverage, rather than only in skill prose; tests also enforce the no-push rule.
+
+## Orca panel tests
+
+```sh
+node --test orca-plugin/test
+```
+
+These tests build temporary fixtures and clean them up. `read-state.test.mjs` checks board and run derivation, workspace scope, stored gates, residue and stage selection. `worker.test.mjs` supplies a mock Orca host and checks focused-workspace reads, paid-stage confirmation, sending to an idle Claude terminal versus launching one, and change notifications. Extend fixtures and reader tests for state projection changes; extend worker tests for host calls and action policy. They do not require a live Orca host.
+
+## Live integration is separate
+
+The standard `run-all.sh` shard list does **not** include the live OrbStack smoke test. Run it explicitly only with a running OrbStack Docker context and a locally available `nginx:latest` image:
+
+```sh
+node plugins/spec-workflow/review-tracker/test/orbstack.mjs
+```
+
+It creates temporary Git repositories and real deployments, tests verified, blocked and contradicted claims, source freshness, review obligations, build and workspace evidence, and stops deployments in a `finally` cleanup. It writes tracker state under its temporary root and removes that root afterward. This is a live container integration test, not a parallel shard or a paid model test; see [Runtime Evidence](../integrations/runtime-evidence.md). Separately, the documented `jev-calibrate.mjs --qset test-integrity` calibration makes live TypeSafe calls and requires a key; ordinary integrity contracts use fakes.

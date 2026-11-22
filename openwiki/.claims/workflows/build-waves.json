@@ -1,0 +1,286 @@
+{
+  "schemaVersion": 1,
+  "pageVersion": "sha256:94b2f7daed416f95c863cb3a19574c3816ea6cc663b9298db146d58722d28994",
+  "claims": [
+    {
+      "id": "claim_0fe41909256c479399bc5c2161dd5654",
+      "statement": "The implementation tracker persists and enforces a wave lifecycle from approved-plan tasks through isolated execution, verification, independent attestation, merge, gate review and local completion.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/impl.mjs",
+          "version": "repo-file-v1:sha256:88114bf58adf88ba3200a0fe8604701b82ce974ab3739d842112038906968464"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md",
+          "version": "repo-file-v1:sha256:cbebfae1fc07b695a597c2f428a13848ce20842ebc9ad82f5e003ad1ad256989"
+        }
+      ]
+    },
+    {
+      "id": "claim_e56a06831f9043208ed96fe1fe3f2cec",
+      "statement": "Plan parsing extracts steps, runnable acceptance checks, dependencies, pins and verification settings, rejecting invalid dependency graphs and separating lane-local from merge checks.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/impl.mjs#L566-L740",
+          "version": "repo-lines-v1:sha256:a9a2c8ed780f1779ff2f95d82ee5264a3052f4d5b0d3340d32913536f2edcd04:eyJzZWxlY3RlZExpbmVDb3VudCI6MTc1LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiJjNjMyOWJjZDc5ZjhmOTdmYmM3MDU0NDhjMWMxNTQ0MzVlNzRlOThhNWU4OTEwODI2NDY3YzlhYTZlZmVjNGI3IiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI4NWZhNmM2OGUzMGIxYWE1YjNiZTkwN2ZhNzVjNzdjYjdhNzBmYmFiYzE4YzM1ZDY1MjdmZDk2Mzc1MDgxNWRlIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiIyMTY2YzBkNjVlMmY3ZGQ0ZjRhMWQ5MDI3ZTZkYmU5NzkwMDM4MzNhNzc3NTdhMDEzMmY0ZWMwNWQ4N2IxOWFiIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiIwYjU3NmFjODk2ZTczYjQ2M2EzZDU0NWYyNTVmMGU2OTBlZGJlZmE2Y2YyNjlmYjk1NTE3NDZiMWUyOWJjMDg1In0"
+        }
+      ]
+    },
+    {
+      "id": "claim_be1e843355ed4795abb984972737f02d",
+      "statement": "Wave routing prioritizes repair tasks and defers tasks whose dependencies have not landed, exceed the lane cap, or overlap declared files; merge-only waves require work to verify or merge.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/impl.mjs#L2800-L3361",
+          "version": "repo-lines-v1:sha256:9189bfd79897449593e70b6ed5807a971f8ab56be01f559967513324a3ecc54c:eyJzZWxlY3RlZExpbmVDb3VudCI6NTYyLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiIxOTk0NDRhYjc5MmIxZTNhMTNhODFlODUxYmM1MjQwODA4ZDE4NGRmNDcwOTMzOWZiOWQwNDJjNDA2YjYwYmQwIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiIwMWJhNDcxOWM4MGI2ZmU5MTFiMDkxYTdjMDUxMjRiNjRlZWVjZTk2NGUwOWMwNThlZjhmOTgwNWRhY2E1NDZiIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiIzNGViOGZjNzhkMTc3MmRiNzc2MTQyNzUxYzNhNDY2MDE3OTZiYTViZjBkMWQyM2Y2NjgxM2Q5YmE5YWY5YTlhIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiJkMDExZWI5ODk4YTZlY2U4MmU1ZTlhNzcwOTgwYjM5OTQ4NjNhYzM5OTE2ODc3ODU0YTQwOTFkYmZiZTE4NTE3In0"
+        }
+      ]
+    },
+    {
+      "id": "claim_13dc2efcc9034d4ba556832dba673194",
+      "statement": "Run status exposes next actions and distinguishes mechanical work from decisions; pausing blocks new work while allowing already running work to be recorded.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/impl.mjs#L5083-L5238",
+          "version": "repo-lines-v1:sha256:61feea331e1893f366af7c6f711ea6f9aff94123934267125e01e8a3fe84ff99:eyJzZWxlY3RlZExpbmVDb3VudCI6MTU2LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiIzZmFiYTAxODg0MmIzY2EyNjhiZjc4OGNiYzAwYTY3YTRjNDg5YWIzZTE3ZTllMjZhN2VmOGExN2JkN2RmM2ZiIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiIwMWJhNDcxOWM4MGI2ZmU5MTFiMDkxYTdjMDUxMjRiNjRlZWVjZTk2NGUwOWMwNThlZjhmOTgwNWRhY2E1NDZiIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiJjMjYxNzA2ZjlhNTc4MGM0OTQ0MzZhNzMwZTc2NDY3ZDE5N2I2MDNhMDNmNmFjMWUzOTBiYWY4ZjNjNTg5ZWNlIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiJjY2FkMTIyYjFiN2Q4NzI5MDJlZTU2YjllMmEzMTI4NDM2MGFlZjBiZjJjOWY4YjIxNzI1MTMxY2E1OTEyNWExIn0"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/orchestration.mjs#L313-L388",
+          "version": "repo-lines-v1:sha256:c20f6b74cdb9c7b91c960673c06b3a370e3e1fa6f820e11e20f5cc1a63e47a91:eyJzZWxlY3RlZExpbmVDb3VudCI6NzYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjFlYzE5MDk5NTFhNDYzMWRlYTYwNzAyYTQxMTZmNTJmNTkxNTI4YjAwYTI4YjM4ODMxYmFiZjgzYmU1MDE4ZGUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQxMmNhMzQ1Y2NmNzViZjljMDgwNmJjZTY5NWJlOGRlODA4Yjc5OTg0MjUxYTdhNTRkMjAyY2Y2MTAxZGQ0NTEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImU1NjQwN2I1ZTExOGNlOTgzMTdmOGEzMTc5NGQ0NWZjM2YzZDUxZjg3YmIzOWExMWNjNDM2MmZjNGRlZTEzMWMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjowLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_1e3298066ce54f3fab4f0c071e10e126",
+      "statement": "Lane iterations run an executor in an isolated worktree, commit its changes and execute checks, with a separate result verdict and pidfile protection against concurrent runner instances.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/bin/lane-iter.mjs",
+          "version": "repo-file-v1:sha256:435ff08e01f1065196a7d8bc12687511159ba0cbe61c4f6a21ad44ec22e28f1b"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/impl.mjs#L3362-L3820",
+          "version": "repo-lines-v1:sha256:f61bdeed79e2625c3c705a452945f2b0a06eb287b412930190368155f3537e28:eyJzZWxlY3RlZExpbmVDb3VudCI6NDU5LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiJlMTUwODM1MjA2NGEzZWI0NzRhNWI1YmM4MWY2ODUxNDIwMmU4ZDk2ZTNiNDQxZjMxZTI5NzRlMGE1ZGJjZDhhIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI4M2RhNGU4ZTRjNTUyYjZiY2I2MzhmNmIzMDlkNTU2ODNjMDlkZGZjMDlmMTdhNGEyM2ZjYzNjYWI2ZDdkNTk1IiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiI2NWVmMzRlZTljNWZiZmY2ZWRhMWM2NDZhYTYxZTQ0NGI1MzYxZmU1ZWI2YmRmMTZiYjFmNzZjNjgyNjc2MzM5IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiIxZTgzZTcwYTYyNDY4NzY5YThlY2E2ZDliODY2MjRhZjBhNjMxNDA4NGIxNmIyZTJhNWZlZTg2NDI5OTU2YzNjIn0"
+        }
+      ]
+    },
+    {
+      "id": "claim_a4ce72c191a9412ca19c5eae22d4d7f4",
+      "statement": "New checks that pass on the base and vacuous checks with missing named test files are reported as plan defects; test checks that run no tests cannot satisfy lane verification.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/bin/check-delta.mjs",
+          "version": "repo-file-v1:sha256:7ab554506d1fa3d874699dc6ccc346786e888d2e977dc84dc9bb0420f5a8c963"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/bin/lane-iter.mjs",
+          "version": "repo-file-v1:sha256:435ff08e01f1065196a7d8bc12687511159ba0cbe61c4f6a21ad44ec22e28f1b"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/vacuous-checks.mjs",
+          "version": "repo-file-v1:sha256:da06f3c6b5de68f4c453ebc030df2848ea8ff685d36193e70f126f2dd2aa28e5"
+        }
+      ]
+    },
+    {
+      "id": "claim_fafed3fb53dd402bbf567f8e44bc257d",
+      "statement": "Repo-wide verification is judged against normalized baseline failure signatures, but incomplete evidence, infrastructure failures, timeouts and environment changes cannot safely qualify failures as baseline-only; AC checks are not baseline-exempt.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/bin/check-delta.mjs",
+          "version": "repo-file-v1:sha256:7ab554506d1fa3d874699dc6ccc346786e888d2e977dc84dc9bb0420f5a8c963"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/impl.mjs",
+          "version": "repo-file-v1:sha256:88114bf58adf88ba3200a0fe8604701b82ce974ab3739d842112038906968464"
+        }
+      ]
+    },
+    {
+      "id": "claim_185e2ff3f5834e4eb14e80b58bc4bb9c",
+      "statement": "The server rejects unauthorized modifications to check scripts and protected paths unless the step names the path or basename, and assesses changed test hunks with TypeSafe or a heuristic as flags for attestation.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/impl.mjs#L3580-L4096",
+          "version": "repo-lines-v1:sha256:097f6bc9ef31b6ac39ca886ce9e675193cda06a47cac1fc17052d4be79c68b49:eyJzZWxlY3RlZExpbmVDb3VudCI6NTE3LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiJjNDZlOGI0MzUwNGI0MTY3YjY3ZmZiY2UxNGIxZDE3ODBlMTRmOTQ5ZGVkNDY0NWM3YjRiYjMwYzRhYWY3YzY3IiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiIwMWJhNDcxOWM4MGI2ZmU5MTFiMDkxYTdjMDUxMjRiNjRlZWVjZTk2NGUwOWMwNThlZjhmOTgwNWRhY2E1NDZiIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiJlYTVlMTg2NzY3NDg0YWE4MWEzMDk0MDIwNjQ4M2U5YmJmM2I5ZmQxNDJhMjIyZjU3YmQxNzUzZDc4OThmZGM4IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiJhMmQyNzZmZmI3MDY0ZmQzMDAyZDBmYWI5OTZjOTQzNThkOGU4N2Q0M2NhNzNlNWNkOTc1YTViYjk0NDZlOTllIn0"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/impl.mjs#L743-L782",
+          "version": "repo-lines-v1:sha256:b8355ad5831fb12ce354151defa3fe4734a1025dfa790c313e6ab8defc671d7d:eyJzZWxlY3RlZExpbmVDb3VudCI6NDAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjRmNTc1Zjk4YmNmMGE0YmIwMTkzNWNlYWI2OGNmMGExNTU4OGQyMGI1OWEzNGM5ZGQxZThhZWQ3MjM0ZjRiYzAiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjVjMmE3MWEzMmU4NGE0MGU5Y2Q2ZmI3Mzg2NGU5NTZhM2MxMzdmM2Y5Y2MwMjQzYzk4MjllMjhlNzYzMGZlNzMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6Ijk4ZTMyNjM1MTc2ZDBkMmYwN2QyYTFhZjdjZjAzZTEzYWY3M2U1ODNiZDExMWM3MzgzOTAxNjg1YWRmZDA4NzQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjlkOWViZGY2NWNhODUyNDI3YzVjNWNhYWNkMzdjMDc1MWQ3ZDc1ZTlkMWVmMDI1MGJkNTZkYjk0NjEzYjMzMDgifQ"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/jev-integrity.mjs",
+          "version": "repo-file-v1:sha256:60533e0179e5e3ce55063fffccedc2425934d32acf89df3ee9e44ec17a8fc9bf"
+        }
+      ]
+    },
+    {
+      "id": "claim_208f30d7227948a9b33b58192aab5be3",
+      "statement": "Cross-vendor attestation reviews passing lanes and test-edit flags; repeated non-fixed reviews across lanes trigger a configurable replan signal and retain earlier findings.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/impl.mjs#L3820-L4096",
+          "version": "repo-lines-v1:sha256:58fb484352f0aa33dc0ebf7203cc39c098b668b4ab5d4f95897d34acb26a97b7:eyJzZWxlY3RlZExpbmVDb3VudCI6Mjc3LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiI4M2RhNGU4ZTRjNTUyYjZiY2I2MzhmNmIzMDlkNTU2ODNjMDlkZGZjMDlmMTdhNGEyM2ZjYzNjYWI2ZDdkNTk1IiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiIwMWJhNDcxOWM4MGI2ZmU5MTFiMDkxYTdjMDUxMjRiNjRlZWVjZTk2NGUwOWMwNThlZjhmOTgwNWRhY2E1NDZiIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiIyZjFjODUwMjkyNzU3NDU0MjQ5ZmRiZGQzNWY2ZjIzMDUxN2Y0MzdjYWFlNTgwYmE3MGQ5ZTRjMTgxY2Q1ZjY2IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiJhMmQyNzZmZmI3MDY0ZmQzMDAyZDBmYWI5OTZjOTQzNThkOGU4N2Q0M2NhNzNlNWNkOTc1YTViYjk0NDZlOTllIn0"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/orchestration.mjs#L16-L208",
+          "version": "repo-lines-v1:sha256:6a9c482d5bdab828b483f8fdd4e1730ef764f6f63943b9f4edc72c250d51ae65:eyJzZWxlY3RlZExpbmVDb3VudCI6MTkzLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiI5YmFkNDE5MGZmMzBlYmZlMTVmYzBmYzMyNTlmZTAzNTY1ZGJmZWMzN2JhOGE1MDY0ZGM0OTEyNmNjYjlkNjMyIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI2NGM4NWQxZTU3OWIyOWU4MGY5ZGMwZDU2ZmIzNDI1MGU1ZDlmZmZiNDA3MTRiNWFhMWE4ZmE5OWQ5ZTg3ZmZjIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiI5MmVjNTdiZWI2YWNhYTkyY2Y4MWIxNDQ3YjQ1YmMwNDA2ODg0NTA2OTQxZmU2NDBhOTQ1NjgwZTA0ZTVmNTcxIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiJjNmI1ZjM5MTExMGVlMTU1OTMzNzUxOWZmMzNiNjUwOGYzMWExMWY3ZTY3NWJhMzNjZTY3NzM2ZjhkNTRiMTdhIn0"
+        }
+      ]
+    },
+    {
+      "id": "claim_8844131cb8304086b5bf7edeb74317e8",
+      "statement": "Non-fixed attesters can propose bounded new test reproductions stored on the task; the runner keeps only tests demonstrated to fail and enforces them as checks, later carrying passing merged reproductions into regression verification.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/bin/lane-iter.mjs",
+          "version": "repo-file-v1:sha256:435ff08e01f1065196a7d8bc12687511159ba0cbe61c4f6a21ad44ec22e28f1b"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/impl.mjs#L780-L927",
+          "version": "repo-lines-v1:sha256:8b7c2a4c7ed642d96b92e00b240ce8f053e02fac055b495a4fa055a0172dc603:eyJzZWxlY3RlZExpbmVDb3VudCI6MTQ4LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiI0MmFlZTAwYTM5ZmJiYjkwZDRlZGFkNDg5NGQ5OTRiMmRjMzQzMDc0ZGU4MDA1NTNiYjg5ZGExNDJhMjc4MWQwIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI3ZjczNzg2YjFkMWE0MjFlN2MxYWY3ZDAyNzhhODVjM2M0ZGQ2Y2I2YWUxZGQ4M2MyYzNiNzAwOTY5YTRiMjQyIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiJkMDFiNGFhZjVhMzYzZmM0MjQwOTdlNGFjODVhZWRhNGJjZDMzOGEyNzViNTc0NjFmYTFkMTVmZGNkMDhhYzU1IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiIyYmViZmVjNzg3MWJlOTI1NGM5NjdmYWE5ODE4MjgzYjM3MGU3ZWY2ZjA5NWQzNzczZGNjMjlkZGRlYWFhNDQ4In0"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/repro-handoff.mjs",
+          "version": "repo-file-v1:sha256:14e4c7dac8747f8f1893bc79902c0dafe043856086d1204950422315fb170158"
+        }
+      ]
+    },
+    {
+      "id": "claim_aa9986fa97cc4acc992dc8fe1060fa0c",
+      "statement": "Reproduction commands run without separate operator approval; reproduction non-run protection is strongest at lane verification and reproductions are not transferred to replacement tasks.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/repro-handoff.mjs",
+          "version": "repo-file-v1:sha256:14e4c7dac8747f8f1893bc79902c0dafe043856086d1204950422315fb170158"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md",
+          "version": "repo-file-v1:sha256:cbebfae1fc07b695a597c2f428a13848ce20842ebc9ad82f5e003ad1ad256989"
+        }
+      ]
+    },
+    {
+      "id": "claim_cfdc72240e9940a8acdc20cb8ce8b58c",
+      "statement": "The wave merge runner merges completed branches in order, continues after individual conflicts, runs verification on integration heads, and restores heads if post-merge setup fails; the server creates repairs and defers checks for unlanded work.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/bin/wave-merge.mjs",
+          "version": "repo-file-v1:sha256:e3f1baa86f15c34196fcebdc7c4743d4ae9cd620cf335b47cc01eb54127bdbef"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/impl.mjs#L4097-L4543",
+          "version": "repo-lines-v1:sha256:7e50a33086e77c973b1e186b3f8872a31917a464095befb62b92b102c9a4a171:eyJzZWxlY3RlZExpbmVDb3VudCI6NDQ3LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiIxZjRlYzIxMzdkMjBlZGEzNjg1NzE5YTg4YTczMjcxZTBiYTAwOWYzZTY0ODEwNzZmZDcyZDk2NTI2ZjFhYzk0IiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiIwMWJhNDcxOWM4MGI2ZmU5MTFiMDkxYTdjMDUxMjRiNjRlZWVjZTk2NGUwOWMwNThlZjhmOTgwNWRhY2E1NDZiIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiI1YjAyNTEwNWMwYTg2NjYwYWY1MDZkMjNjMmUwMGU0YTkxNjdjMWJmNDdlZTMzNGNiNWUwM2MxZDk3MDA3ODg3IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiJlZGU4NDJjNzcyYTdiMjdkYzIzYmEwM2UyMDY5ZGM0NmE3MzdjZjIwOTE4Y2IwZDIyMDM1MmQ2YjkxMDc1NjY5In0"
+        }
+      ]
+    },
+    {
+      "id": "claim_c6e0e06390264aa9b99d05ba9fbe4f27",
+      "statement": "Wave gates review merged snapshots with scope based on the diff and risks, reconcile findings and carried attestations, and create tasks for adopted major findings; an empty wave can require no review.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/gate-model.mjs",
+          "version": "repo-file-v1:sha256:a31addfaa63d4fcac693bfe427f1238ee6d5a43e84e3e5f639c46db8537ac2fc"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/impl.mjs#L4544-L5082",
+          "version": "repo-lines-v1:sha256:896086fc3d608925509cc45d6a2af0ce7f67f5ec4d1e33dc331a0c5c49ad5e27:eyJzZWxlY3RlZExpbmVDb3VudCI6NTM5LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiI0ZDRiNmYzYjEyYzk0NmIwY2Y4MWEwMzRiNDNjZGYxODRlMTViNTIwOTA5ZTI0MTYyM2ZmOTY2NjYzYmRmNmFlIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiIwMWJhNDcxOWM4MGI2ZmU5MTFiMDkxYTdjMDUxMjRiNjRlZWVjZTk2NGUwOWMwNThlZjhmOTgwNWRhY2E1NDZiIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiJjZTU1YTIyMGIwZWZhNTlkNTY0Yzg4ODIxMjExY2RhYTJjZjQ0NDZjODNlZGI5ZTQxZGY5MDdkZjA0NDVkMjFjIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiJiZWUxZDM2MmQ1OTdkMjUwZGY4NzY3YWI5NzU1ZjE2MTEzMzJhNzlmNmIyZDNjZDkwN2E0OGNkNDk1YWQ5ZDM0In0"
+        }
+      ]
+    },
+    {
+      "id": "claim_7104b92cef24451ea7a99e933400beb4",
+      "statement": "Task resolution transfers or waives responsibility for checks and findings and requires fresh merge verification; complete close refuses outstanding work or an insufficiently verified and gated state.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/impl.mjs#L5286-L5548",
+          "version": "repo-lines-v1:sha256:9d79226c85dcd51d2984eb7eb8a33837f80d0eccf3aec2b61c126a498436fa43:eyJzZWxlY3RlZExpbmVDb3VudCI6MjYzLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiJmZDVjZGM0MzczMzY2MDJlMWFkNmRhNzljNDdkMDFkMWE4ZDQyOWQyOTAzYzA2NTRlNjk3NjQ1YjJjOWQxYWVkIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI0MTJjYTM0NWNjZjc1YmY5YzA4MDZiY2U2OTViZThkZTgwOGI3OTk4NDI1MWE3YTU0ZDIwMmNmNjEwMWRkNDUxIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiI5MDEzZmVjZGViMWNkMWJlY2U4YmQ1ZDE3YjdmY2VjNTk1YzhmZDJhMzMyMmM5Y2Q2Yjg2M2U1NmVkMTU3YWZlIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MCwiZm9sbG93aW5nQ29udGV4dEhhc2giOiJlM2IwYzQ0Mjk4ZmMxYzE0OWFmYmY0Yzg5OTZmYjkyNDI3YWU0MWU0NjQ5YjkzNGNhNDk1OTkxYjc4NTJiODU1In0"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/impl-invariants.mjs",
+          "version": "repo-file-v1:sha256:fc6afb59f9fbddd4596edb262dd8e3d16deed46f55f46634079d769c8217f280"
+        }
+      ]
+    },
+    {
+      "id": "claim_ff86f2650b804694afea12c14aefa6cb",
+      "statement": "Workspace builds claim listed repositories until close, bind each step to one repository and reject overlapping claims, invalid repository layouts, dirty repositories, ambiguous checks and light workspace mode.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/impl.mjs",
+          "version": "repo-file-v1:sha256:88114bf58adf88ba3200a0fe8604701b82ce974ab3739d842112038906968464"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/workspace.mjs",
+          "version": "repo-file-v1:sha256:f2f06e69456c098892c548b37ce16cabb91d43db4989f6bf8cb2d4d3c9d6e291"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/test-workspace.sh",
+          "version": "repo-file-v1:sha256:9d87d85c55b0c2c11525a847d09a4522939d38171136b9187ef919e99e944580"
+        }
+      ]
+    },
+    {
+      "id": "claim_3f304b9b941e42249652d3502baf2522",
+      "statement": "Workspace checks identify their repository and can access the merged workspace; merge verification can attempt attribution by rerunning with individual repositories reverted, but partial or inconclusive results cannot establish attribution.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/bin/wave-merge.mjs",
+          "version": "repo-file-v1:sha256:e3f1baa86f15c34196fcebdc7c4743d4ae9cd620cf335b47cc01eb54127bdbef"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/impl.mjs#L566-L740",
+          "version": "repo-lines-v1:sha256:a9a2c8ed780f1779ff2f95d82ee5264a3052f4d5b0d3340d32913536f2edcd04:eyJzZWxlY3RlZExpbmVDb3VudCI6MTc1LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiJjNjMyOWJjZDc5ZjhmOTdmYmM3MDU0NDhjMWMxNTQ0MzVlNzRlOThhNWU4OTEwODI2NDY3YzlhYTZlZmVjNGI3IiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI4NWZhNmM2OGUzMGIxYWE1YjNiZTkwN2ZhNzVjNzdjYjdhNzBmYmFiYzE4YzM1ZDY1MjdmZDk2Mzc1MDgxNWRlIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiIyMTY2YzBkNjVlMmY3ZGQ0ZjRhMWQ5MDI3ZTZkYmU5NzkwMDM4MzNhNzc3NTdhMDEzMmY0ZWMwNWQ4N2IxOWFiIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiIwYjU3NmFjODk2ZTczYjQ2M2EzZDU0NWYyNTVmMGU2OTBlZGJlZmE2Y2YyNjlmYjk1NTE3NDZiMWUyOWJjMDg1In0"
+        }
+      ]
+    },
+    {
+      "id": "claim_a3d58feb70ed4de3a492034c5477b9ef",
+      "statement": "Push prevention and remote observations are backstops rather than a shell sandbox; unresolved remote movement or unavailable verification can hold a run pending attribution.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/bin/lane-iter.mjs",
+          "version": "repo-file-v1:sha256:435ff08e01f1065196a7d8bc12687511159ba0cbe61c4f6a21ad44ec22e28f1b"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/impl.mjs#L1336-L1450",
+          "version": "repo-lines-v1:sha256:afa50f299ee1c938140b4f4721b67c07db5343a3f1816d6a42734b5e7c9d2c2d:eyJzZWxlY3RlZExpbmVDb3VudCI6MTE1LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiJjOGQwMDMwNTk3ODZhNmQ4NDhmMzQyNWVjN2FiYjc5N2M2ZjM2NzdkOGQ4ZTc3MjZjOWZmYzI0ZmFhODc5YjRkIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiIyN2U1Nzg4ZDVkOWQ3M2QyNGE4MWRiYzBhNWE3NGJmYTgyYzljM2IzYWY5OWU1MmFmNzk2ZTkwYjQ2OGE4YTNkIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiI5N2Q4NjMyZTU0ZTkyOThhYmI5NTg3MjdlMmQ1MTQwOGFiYWYxMzY2MDM1Mzc5MTAxNDBhYmY2NWIzMGFiNjEzIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiI0ZDdjNzM0OTIyYWU3MGVkMGU4Yzk5MzBhMTA5ZTlhOGZmNzFjODgxZGI4YjVkZDY1NmI1YTQ4YTg1ZDAzNDA2In0"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md",
+          "version": "repo-file-v1:sha256:cbebfae1fc07b695a597c2f428a13848ce20842ebc9ad82f5e003ad1ad256989"
+        }
+      ]
+    },
+    {
+      "id": "claim_e4d0cd07c4fb467c9bff27935be61061",
+      "statement": "Independent invariant and reproduction tests exercise state ownership, merge manifests and the finding-to-test handoff, supplemented by vacuous-check, test-edit fallback and workspace tests.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/impl-invariants.mjs",
+          "version": "repo-file-v1:sha256:fc6afb59f9fbddd4596edb262dd8e3d16deed46f55f46634079d769c8217f280"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/repro-handoff.mjs",
+          "version": "repo-file-v1:sha256:14e4c7dac8747f8f1893bc79902c0dafe043856086d1204950422315fb170158"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/test-edit-fallback.mjs",
+          "version": "repo-file-v1:sha256:7fbbc363df1240812c68e292e6436d0141b48a88e0341e19d79fca86b51342ae"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/test-workspace.sh",
+          "version": "repo-file-v1:sha256:9d87d85c55b0c2c11525a847d09a4522939d38171136b9187ef919e99e944580"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/vacuous-checks.mjs",
+          "version": "repo-file-v1:sha256:da06f3c6b5de68f4c453ebc030df2848ea8ff685d36193e70f126f2dd2aa28e5"
+        }
+      ]
+    }
+  ],
+  "verification": {
+    "by": "openwiki/0.9.0",
+    "at": "2026-11-22T22:33:40.547Z"
+  }
+}

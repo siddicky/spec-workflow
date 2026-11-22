@@ -1,0 +1,260 @@
+{
+  "schemaVersion": 1,
+  "pageVersion": "sha256:6404b2edab700866713925b5b662ebb2a08da65305c479390868735dc14b3ed6",
+  "claims": [
+    {
+      "id": "claim_dcec97f9df264f70a26cfb2540d37c8b",
+      "statement": "Review-tracker assigns review lanes targets and roles, returns launch commands, and records results while the workflow launches and reconciles them separately from gate decisions.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/review-tracker.mjs",
+          "version": "repo-file-v1:sha256:4bb0c5968dcaf25e02947a5f2446601ff553a6f9d7689c1e80055f60ac996584"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md",
+          "version": "repo-file-v1:sha256:9b1b6b482ee71e35378cc7fbbb486f1a9295defed06ca2db19ae1b4db181fc95"
+        }
+      ]
+    },
+    {
+      "id": "claim_d8cdecdd4a374d238096588abbb4e34b",
+      "statement": "Plan and gate skeletons separate verify with ledger access, blind discover, and non-voting attack roles, with specialized diff-scoped and multi-repository prompts.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/prompts.mjs",
+          "version": "repo-file-v1:sha256:e159cd9e3eaebea1a61e7b3548828a1804fa12de1d381a193a370ac6c149dd17"
+        }
+      ]
+    },
+    {
+      "id": "claim_3917fb40b47745cbab547b037313a41c",
+      "statement": "Review skeletons specify structured findings, realism and severity guidance, and voting or attack-specific output contracts; these instructions are not themselves verification of compliance.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/prompts.mjs",
+          "version": "repo-file-v1:sha256:e159cd9e3eaebea1a61e7b3548828a1804fa12de1d381a193a370ac6c149dd17"
+        }
+      ]
+    },
+    {
+      "id": "claim_2170e81fd8a44de4a92f19b4f955c6fc",
+      "statement": "With require_skeleton enabled the server checks role sentinel, unfilled placeholders and applicable discover diff command, rather than verifying the full content of the skeleton.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/prompts.mjs",
+          "version": "repo-file-v1:sha256:e159cd9e3eaebea1a61e7b3548828a1804fa12de1d381a193a370ac6c149dd17"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/review-tracker.mjs#L1906-L1914",
+          "version": "repo-lines-v1:sha256:9225ea7150e5e77353c8ca3f25dab5c59f5913505cf155cb53499c47a6304a6a:eyJzZWxlY3RlZExpbmVDb3VudCI6OSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiZmVmNjkwMDdhN2U3NWNjZGIyYzE5ZWZhOWQ5NWM0M2JmNzg3ZjMzYTJiOWM4MjY1YzRhNWNlNjQyZmU2ZGJlYSIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMDFiYTQ3MTljODBiNmZlOTExYjA5MWE3YzA1MTI0YjY0ZWVlY2U5NjRlMDljMDU4ZWY4Zjk4MDVkYWNhNTQ2YiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiNWU2NThkNTJmMzNkOGM4ODhmYjVlMTVhZGRiNTliMTY2YWVmMDkwNWMzNTRmZDQ0YzdjMDhiMGVmZmUwYTdlNCIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiZGRlMjA1NDYyNTE1YWE4ZTYxMWE0YzU1NTE4NGUwNzBmMTc5NmZiYWEyNjIxNzAxOGY0ZTRiNWZkYWQxNmU0OCJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_53768cd42de94ddd86a3b50423074fc4",
+      "statement": "Review assignment requires a nonempty prompt, reserves distinct artifact paths and records an attempt and target; returned lanes cannot be reassigned in the same cycle and failed lanes have bounded retries.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/review-tracker.mjs#L1845-L1980",
+          "version": "repo-lines-v1:sha256:b2330be5b844669b5a43bc0fb7f2ce7e085c1783f1e96b09a98e7636e561188a:eyJzZWxlY3RlZExpbmVDb3VudCI6MTM2LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiI4NTkxZmEyZWVhODc4ZjY3ZmM4NzNiZGE2OWM5YjNjNzJhZjViMDdlNWIzMWRmOTFhMDdiM2VkZDBhNWY4Y2U5IiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiJhYTFkMWE2MzM5MDIyOWM3OTgzNDdlODNhMDQwNTQ0MWM5NDAwMDM1Mjg0YWQxNjhjMWJmNmNkZjFkNzBhMzcwIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiIyMDcxZTZlYzgyOThjYWY5ZWQ2YjZjMTY1MmE0M2VhMzQxNzhjMGU2MmI1MDUyOWI1MDkyNGE1NTJhMTJmNGFjIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiIyOTU1MDZiYTc3YzZlYjE4NjJhYmFmZDhjZjdjMTIyNTY5Y2MxNDg0ZDliNDEwZjA0MDQwNTk2MTkwN2RjYjAxIn0"
+        }
+      ]
+    },
+    {
+      "id": "claim_79eb8d3f075b4146bf1edee7a4a8406c",
+      "statement": "Companions wrap headless vendor CLIs with review, adversarial-review and delegated task entrypoints, return final answers on successful stdout, and leave background execution to the caller.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/companions/claude/2.1.0/scripts/claude-companion.mjs",
+          "version": "repo-file-v1:sha256:6fdb3d42ece242830cb660053b69c36f07cca524dd431ae7ad2f545188fe3212"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/companions/codex/2.1.0/scripts/codex-companion.mjs",
+          "version": "repo-file-v1:sha256:46a3c72926cdff7320c935010ff05907cc83df5b85fe7e9ef00855cc8f42ad6f"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/companions/grok/0.2.0/scripts/grok-companion.mjs",
+          "version": "repo-file-v1:sha256:53f4dd63dd90e96d810e0045518d419a99e3bca742de770f97b32cb5002edb23"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/companions/muse/0.2.0/scripts/muse-companion.mjs",
+          "version": "repo-file-v1:sha256:29eb332ae0ec3d60292be8d6bb2a387a4a2f1e3f62bb67bb8fb9a01e985cc348"
+        }
+      ]
+    },
+    {
+      "id": "claim_7445a39fec6d4e0882f9b70d4787639e",
+      "statement": "Companion model defaults can be overridden with vendor-specific environment variables or per-call model flags, and accepted effort levels differ by vendor; workflow skills may select different models.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/companions/claude/2.1.0/scripts/claude-companion.mjs",
+          "version": "repo-file-v1:sha256:6fdb3d42ece242830cb660053b69c36f07cca524dd431ae7ad2f545188fe3212"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/companions/codex/2.1.0/scripts/codex-companion.mjs",
+          "version": "repo-file-v1:sha256:46a3c72926cdff7320c935010ff05907cc83df5b85fe7e9ef00855cc8f42ad6f"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/companions/grok/0.2.0/scripts/grok-companion.mjs",
+          "version": "repo-file-v1:sha256:53f4dd63dd90e96d810e0045518d419a99e3bca742de770f97b32cb5002edb23"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/companions/muse/0.2.0/scripts/muse-companion.mjs",
+          "version": "repo-file-v1:sha256:29eb332ae0ec3d60292be8d6bb2a387a4a2f1e3f62bb67bb8fb9a01e985cc348"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/prompts.mjs#L13-L29",
+          "version": "repo-lines-v1:sha256:876a9deb1208c09a528317ce6f9178f3dbba5b25acadd7ec41b827dbc6efab2b:eyJzZWxlY3RlZExpbmVDb3VudCI6MTcsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6Ijg1NWVjODRjODM4NTljZGM3Y2JlMWJlOWZkM2Q1YWUwNWNmYWU1YTEzZGFjZTFkNGI2NTU5OTViMmY3M2E2MGIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjlmYjhjMGQzYTBlMGI3OTQwNmFkY2M3YTIxYWE1YmE1OWEwYWU1MmViMjllNzE1YmFjMWUyMjMzMmRhYzg5MjIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImNmZDU4ZGY0OWMxYzAwODkxZDMwNTgxZTBhNjk1ODZkZDYzM2QxN2ZkMWZjMDdmNzM5ZjM4MWM0MDIxNmVlNmMifQ"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/skills/spec-flow/SKILL.md",
+          "version": "repo-file-v1:sha256:1e087c2d84cf3f1caec0d5b8ced6df9bef7be395f755b6a95725d94bddf3e43e"
+        }
+      ]
+    },
+    {
+      "id": "claim_023df6ee44b840868848d2dfd4abdcd7",
+      "statement": "Claude companion disables inherited advisorModel, allowing an explicit advisor for write tasks but not read-only review tasks.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/companions/claude/2.1.0/scripts/claude-companion.mjs",
+          "version": "repo-file-v1:sha256:6fdb3d42ece242830cb660053b69c36f07cca524dd431ae7ad2f545188fe3212"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/companions.sh",
+          "version": "repo-file-v1:sha256:6c71a63dc811c59990d3d46e29da396a8d8fcb5c46206d57ccb2a971b6f120cc"
+        }
+      ]
+    },
+    {
+      "id": "claim_6f21eca682104b63a893be4c7cef2365",
+      "statement": "Companions support wall-clock and optional idle timeouts, and Grok fails unfinished or empty answers rather than treating them as successful reviews.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/companions/_shared/idle-heartbeat.mjs",
+          "version": "repo-file-v1:sha256:b57873baf9285ac9cb0c12986be60b60f1a0d5055cf95ba26028313cd6056095"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/companions/grok/0.2.0/scripts/grok-companion.mjs",
+          "version": "repo-file-v1:sha256:53f4dd63dd90e96d810e0045518d419a99e3bca742de770f97b32cb5002edb23"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/companions.sh",
+          "version": "repo-file-v1:sha256:6c71a63dc811c59990d3d46e29da396a8d8fcb5c46206d57ccb2a971b6f120cc"
+        }
+      ]
+    },
+    {
+      "id": "claim_11467d1fa6e34b17b35b793c87483ae5",
+      "statement": "Read-only review protection differs by vendor; Grok and Muse additionally use a macOS OS sandbox that protects the worktree and Git common directory, but unsupported platforms warn and run without that layer and environment switches can bypass it.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/companions/_shared/read-only-sandbox.mjs",
+          "version": "repo-file-v1:sha256:75bcd2258790809058243796e0bff425417d266d73858406d797de280eda3f00"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/companions/claude/2.1.0/scripts/claude-companion.mjs",
+          "version": "repo-file-v1:sha256:6fdb3d42ece242830cb660053b69c36f07cca524dd431ae7ad2f545188fe3212"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/companions/codex/2.1.0/scripts/codex-companion.mjs",
+          "version": "repo-file-v1:sha256:46a3c72926cdff7320c935010ff05907cc83df5b85fe7e9ef00855cc8f42ad6f"
+        }
+      ]
+    },
+    {
+      "id": "claim_5fc36b347fe140ca85c21f07df974952",
+      "statement": "Grok review prompts prohibit MCP calls because Grok has been observed starting global MCP servers; read-only filesystem isolation does not by itself isolate external tools.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/prompts.mjs",
+          "version": "repo-file-v1:sha256:e159cd9e3eaebea1a61e7b3548828a1804fa12de1d381a193a370ac6c149dd17"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md",
+          "version": "repo-file-v1:sha256:cbebfae1fc07b695a597c2f428a13848ce20842ebc9ad82f5e003ad1ad256989"
+        }
+      ]
+    },
+    {
+      "id": "claim_cfcc7446037643e1ba75064826d3140d",
+      "statement": "The review receipt parser tolerates common Markdown wrapping but rejects ambiguous distinct JSON objects and validates revision, IDs, evidence, severity, major finding fields and verdict count consistency.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/review-tracker.mjs#L2150-L2222",
+          "version": "repo-lines-v1:sha256:63018f1335e0624d35d73cb6ac4b4cb66aa067be852b53e1f36a971993999770:eyJzZWxlY3RlZExpbmVDb3VudCI6NzMsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjdmYTFkMGQ1YTg2YjI4Nzg3YjBlYmY4OGUxNTdjN2YzMDA4NDk3ZmZkMDQ1NWViOGQ4ZTg5YTRjNjg5Nzc1ZGYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImYxODQwNDQ1MjYxY2QxZTM1MWQ0NzgyODBmNDE5NTE1ZTFjZDVmNDMwYTQ0OGI1ODE1NDZlOTA1Y2I5ZjBlMDMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6Ijg2NDlmOTk2ODM2OTZlNjQxODY0YWFjOWU1YzNhNjgyNjA5MTliZTIwYzZiYTQ5YTkyY2I0N2EyMDk1N2E5ZjEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImI1YjcxNGE3NDU4ZDc2MWRkZDgwNTU1YjU4ZTBkMGNmMWY0NWY2ZDhkYjYwMDQ4YTI2ZjgxNjc5ZWE3OTNmZjgifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_1fee0f54784948b7aa4ccaa193f62455",
+      "statement": "Result recording enforces artifact ownership and freshness, while reconciliation requires evidence-backed dispositions rather than automatically adopting allegations and protects stakes findings from downgrade or deferral.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/review-tracker.mjs#L2223-L2330",
+          "version": "repo-lines-v1:sha256:46f2888f809b3ee25025c9b441a58cbf9038586934a1c94eebae8b51163bdbf4:eyJzZWxlY3RlZExpbmVDb3VudCI6MTA4LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiIxYjIxM2MwZjg3OWI4ODcwYTk4OTg3MjE0YTE0MjIyZDJjMmY4NTU1N2NhMDRkMDFkNzZkZGUyYTE3YTZjNDkxIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiJjNGQ0OGM1YzhkN2VhZWJjOWMzNjQ3ZDBlYWM2ZTk3NGRjYjg3ZTQzMjU0MzNmOTZlNmZjNDg3MTgyYzU0MjkyIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiIyYzA3YmMyOTM5NGE5OTk5YjdmZmM5Njg0NmM1NTUwZTcwMTc4NTI2NDk5ZmY1YjAyZDFkZmU0MDFiZjFiOWI0IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiIwNGI5YTBiMTZiOTkxMGJhYTVkMGE0ZGNhZmY4YTYwYzQyOTYzM2JmMmFlM2NiYWNjODIwMjkwNzU4MGQxMGNhIn0"
+        }
+      ]
+    },
+    {
+      "id": "claim_1cc6d12f84e9480da6d39cc520b5197a",
+      "statement": "TypeSafe evidence and duplicate checks store model probabilities for code-side policy, and evidence judgments become stale when evidence hashes or question-set versions change.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/jev.mjs",
+          "version": "repo-file-v1:sha256:df73252973e2741c4c17d1e93323d8aec8f012e82ff03d601e2871c25f10706a"
+        }
+      ]
+    },
+    {
+      "id": "claim_0e810d680d824834b57cbbcb11a54c3c",
+      "statement": "The TypeSafe test-integrity pass judges changed test hunks using diff and task context, produces attester annotations rather than hard failures, and propagates API errors rather than interpreting them as negative results.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/jev-integrity.mjs",
+          "version": "repo-file-v1:sha256:60533e0179e5e3ce55063fffccedc2425934d32acf89df3ee9e44ec17a8fc9bf"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/test-jev-integrity.sh",
+          "version": "repo-file-v1:sha256:f1a678c53c3374783b30aa55a85fb08149acccbb5e08f97514ab16ba5952a54c"
+        }
+      ]
+    },
+    {
+      "id": "claim_3113d6a214c4414d93d165b121fa7959",
+      "statement": "The TypeSafe SDK is lazy-loaded, with environment-key precedence over the key file, a non-network availability check, fake test mode and stderr logging to protect MCP stdio.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/jev.mjs#L29-L126",
+          "version": "repo-lines-v1:sha256:ef6898293e3c57a647ebb41cb5d57f0f34df395bf2ca77bdbd1af73183b0a4a9:eyJzZWxlY3RlZExpbmVDb3VudCI6OTgsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQyYjMxZjg0YjFkMTc2YjNjZGE0OWZhOTJiODM0MDcxZmNlZTQwYWU2NjA5ZmIwYTljZmY4MjU2NmViOTU1ZjgiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQxMmNhMzQ1Y2NmNzViZjljMDgwNmJjZTY5NWJlOGRlODA4Yjc5OTg0MjUxYTdhNTRkMjAyY2Y2MTAxZGQ0NTEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjRlZWNhODliMGVjMTRkMDgxYTlhOThiZTdmZWM5NTAzMzEwNWIxMmJiMmRmNDExZDY0OTc0Yjk3ZDRmMjIzMjYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjQ1NmUzZWRhYjIxNTliMzA5ZGVjNzk1MWY0MWI3ODI5NjczMDQyYTFjOWU1YjI5ZmZjODUwYzkzNmE2YTRlNWQifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_f25ee7d704e749ebb0b595234ca3dc39",
+      "statement": "Claude and Codex retain per-repository session fragments while Muse and Grok use state files, and companions support fresh and resumed sessions.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/companions/claude/2.1.0/scripts/claude-companion.mjs",
+          "version": "repo-file-v1:sha256:6fdb3d42ece242830cb660053b69c36f07cca524dd431ae7ad2f545188fe3212"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/companions/codex/2.1.0/scripts/codex-companion.mjs",
+          "version": "repo-file-v1:sha256:46a3c72926cdff7320c935010ff05907cc83df5b85fe7e9ef00855cc8f42ad6f"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/companions/grok/0.2.0/scripts/grok-companion.mjs",
+          "version": "repo-file-v1:sha256:53f4dd63dd90e96d810e0045518d419a99e3bca742de770f97b32cb5002edb23"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/companions/muse/0.2.0/scripts/muse-companion.mjs",
+          "version": "repo-file-v1:sha256:29eb332ae0ec3d60292be8d6bb2a387a4a2f1e3f62bb67bb8fb9a01e985cc348"
+        }
+      ]
+    }
+  ],
+  "verification": {
+    "by": "openwiki/0.9.0",
+    "at": "2026-11-22T22:33:40.547Z"
+  }
+}

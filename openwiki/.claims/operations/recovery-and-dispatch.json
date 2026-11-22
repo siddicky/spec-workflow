@@ -1,0 +1,288 @@
+{
+  "schemaVersion": 1,
+  "pageVersion": "sha256:e36b493299149eec6347db7e0d1d70cf5ea4de97eb3e228a4e735f7f241dfebc",
+  "claims": [
+    {
+      "id": "claim_653dca86f93345fbbaabc56878a6b40f",
+      "statement": "The tracker owns implementation run state and exposes next_actions that distinguish mechanical operations from decisions; a dispatcher is a client that rereads those hints after each action.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/bin/dispatch.mjs",
+          "version": "repo-file-v1:sha256:033c668b1d1e6da376d96bf1b9f6e3ab705c8a2638b9aff838f4f1fc60e5c3d3"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/impl.mjs",
+          "version": "repo-file-v1:sha256:88114bf58adf88ba3200a0fe8604701b82ce974ab3739d842112038906968464"
+        }
+      ]
+    },
+    {
+      "id": "claim_bbd1b705885e4b679fc54912cf29d29f",
+      "statement": "Unattended authorization is recorded separately from launching a dispatcher, which acts only on an open, authorized and unpaused run; dry-run, once and action limits bound its operation.",
+      "evidence": [
+        {
+          "resource": "repo://docs/reliability.md",
+          "version": "repo-file-v1:sha256:4903fefee2097aa033dfbab70302ecca39a067d8edcabdd0e30d86b0e75e51ea"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/bin/dispatch.mjs",
+          "version": "repo-file-v1:sha256:033c668b1d1e6da376d96bf1b9f6e3ab705c8a2638b9aff838f4f1fc60e5c3d3"
+        }
+      ]
+    },
+    {
+      "id": "claim_de68bd2eb349445d9a71eccc5b11b73b",
+      "statement": "The dispatcher launches assigned workers detached, checks process and result evidence before recording, and can adopt work launched by a live session without duplicating it.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/bin/dispatch.mjs",
+          "version": "repo-file-v1:sha256:033c668b1d1e6da376d96bf1b9f6e3ab705c8a2638b9aff838f4f1fc60e5c3d3"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/dispatch.mjs",
+          "version": "repo-file-v1:sha256:73ab8eec99763997b7ff09b92451169848126221f5435626d13ac4e918a53d93"
+        }
+      ]
+    },
+    {
+      "id": "claim_e78de3c1ce30442cbd6b6199e2f12612",
+      "statement": "The dispatcher delegates eligible nonmechanical decisions to a headless session, refrains from tracker calls while it writes, and adopts newly assigned unlaunched workers afterward; remote holds and non-complete closure remain operator decisions.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/bin/decider.mjs",
+          "version": "repo-file-v1:sha256:bf0cbb9d834ea3adacaa3d9afc2e346fb354269750209dc195b6cf39da71ae22"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/bin/dispatch.mjs",
+          "version": "repo-file-v1:sha256:033c668b1d1e6da376d96bf1b9f6e3ab705c8a2638b9aff838f4f1fc60e5c3d3"
+        }
+      ]
+    },
+    {
+      "id": "claim_f4d0935a3bd04cd2a9b6563a98dd21a6",
+      "statement": "The decider prompt restricts publishing and interaction, assigns gate lane execution to the session, and directs unattended completion to disclose skipped user-visible QA; session timeout kills its process group.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/KNOWN-ISSUES.md",
+          "version": "repo-file-v1:sha256:01c0aace2b78b17b14cd35c90bd4f965605bf3ceb428e65b8f557ef7317496b9"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/bin/decider.mjs",
+          "version": "repo-file-v1:sha256:bf0cbb9d834ea3adacaa3d9afc2e346fb354269750209dc195b6cf39da71ae22"
+        }
+      ]
+    },
+    {
+      "id": "claim_19fa9b6fe1bf4c26a1772279dbc857c5",
+      "statement": "Two consecutive decider sessions that leave the same decision unchanged cause the dispatcher to pause; session limits and optional per-session budget do not constitute a run-wide spending cap.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/KNOWN-ISSUES.md",
+          "version": "repo-file-v1:sha256:01c0aace2b78b17b14cd35c90bd4f965605bf3ceb428e65b8f557ef7317496b9"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/bin/dispatch.mjs",
+          "version": "repo-file-v1:sha256:033c668b1d1e6da376d96bf1b9f6e3ab705c8a2638b9aff838f4f1fc60e5c3d3"
+        }
+      ]
+    },
+    {
+      "id": "claim_aee72f4469f64267bfd257d828b7dd6a",
+      "statement": "A per-run exclusive dispatcher lock rejects a live or unverifiable remote-host holder, permits takeover from a dead same-host holder, and dispatch logs and stop files record operations and reasons.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/bin/dispatch.mjs",
+          "version": "repo-file-v1:sha256:033c668b1d1e6da376d96bf1b9f6e3ab705c8a2638b9aff838f4f1fc60e5c3d3"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/dispatch.mjs",
+          "version": "repo-file-v1:sha256:73ab8eec99763997b7ff09b92451169848126221f5435626d13ac4e918a53d93"
+        }
+      ]
+    },
+    {
+      "id": "claim_983d03102f04478fbc9f58a466aa63c4",
+      "statement": "Pause blocks new implementation routing, lane and merge assignments, verification retries and opening a wave gate, but permits result recording and recovery tools, does not terminate workers, and does not cover the gate run's own assignments.",
+      "evidence": [
+        {
+          "resource": "repo://docs/reliability.md",
+          "version": "repo-file-v1:sha256:4903fefee2097aa033dfbab70302ecca39a067d8edcabdd0e30d86b0e75e51ea"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/impl.mjs",
+          "version": "repo-file-v1:sha256:88114bf58adf88ba3200a0fe8604701b82ce974ab3739d842112038906968464"
+        }
+      ]
+    },
+    {
+      "id": "claim_66667d0ee523488e900171d0f3fdb41b",
+      "statement": "Lane continuation requires the previous attempt's matching recorded result; retry can override executor timeout with a reason while resume rejects changes to the saved budget.",
+      "evidence": [
+        {
+          "resource": "repo://docs/reliability.md",
+          "version": "repo-file-v1:sha256:4903fefee2097aa033dfbab70302ecca39a067d8edcabdd0e30d86b0e75e51ea"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/impl.mjs",
+          "version": "repo-file-v1:sha256:88114bf58adf88ba3200a0fe8604701b82ce974ab3739d842112038906968464"
+        }
+      ]
+    },
+    {
+      "id": "claim_01da3407c4ec46948c093a5ced1f2da5",
+      "statement": "The replan threshold counts consecutive PARTIAL or NOT-FIXED attestations across lanes since the last FIXED; it defaults to two and status supplies prior findings for a behavior-level repair decision.",
+      "evidence": [
+        {
+          "resource": "repo://docs/reliability.md",
+          "version": "repo-file-v1:sha256:4903fefee2097aa033dfbab70302ecca39a067d8edcabdd0e30d86b0e75e51ea"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/bin/decider.mjs",
+          "version": "repo-file-v1:sha256:bf0cbb9d834ea3adacaa3d9afc2e346fb354269750209dc195b6cf39da71ae22"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/impl.mjs",
+          "version": "repo-file-v1:sha256:88114bf58adf88ba3200a0fe8604701b82ce974ab3739d842112038906968464"
+        }
+      ]
+    },
+    {
+      "id": "claim_2129f1153c474f5db2f34996d075b7bf",
+      "statement": "Wave verification retries preserve earlier merge and gate evidence, rerun checks on the current integration revision and have a two-retry per-wave budget independent of implementation wave limits.",
+      "evidence": [
+        {
+          "resource": "repo://docs/reliability.md",
+          "version": "repo-file-v1:sha256:4903fefee2097aa033dfbab70302ecca39a067d8edcabdd0e30d86b0e75e51ea"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/impl.mjs",
+          "version": "repo-file-v1:sha256:88114bf58adf88ba3200a0fe8604701b82ce974ab3739d842112038906968464"
+        }
+      ]
+    },
+    {
+      "id": "claim_0aa8012bc8cc4108aae8b939298cc649",
+      "statement": "Remote observations create persistent incidents for changed or unavailable refs; explicit hold resolution requires evidence and restoration conditions, and legacy remote-held reopening is restricted and refuses conflicting open runs.",
+      "evidence": [
+        {
+          "resource": "repo://docs/reliability.md",
+          "version": "repo-file-v1:sha256:4903fefee2097aa033dfbab70302ecca39a067d8edcabdd0e30d86b0e75e51ea"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/impl.mjs",
+          "version": "repo-file-v1:sha256:88114bf58adf88ba3200a0fe8604701b82ce974ab3739d842112038906968464"
+        }
+      ]
+    },
+    {
+      "id": "claim_9199540356644572a6c8d8aa07c86745",
+      "statement": "Ready-time accounting derives worker, scheduling, decision, paused and other intervals from explicit logs, legacy events or both, including completed-but-unrecorded worker time.",
+      "evidence": [
+        {
+          "resource": "repo://docs/reliability.md",
+          "version": "repo-file-v1:sha256:4903fefee2097aa033dfbab70302ecca39a067d8edcabdd0e30d86b0e75e51ea"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/ready-time.mjs",
+          "version": "repo-file-v1:sha256:68a3d9f4a83389c1e06a7b33b5219e30193ede914ddc65f8c77a1be93f2892c4"
+        }
+      ]
+    },
+    {
+      "id": "claim_98adbe875d894452bbe9fe460ec0fb18",
+      "statement": "Experiment enrollment is opt-in capture only; the absolute manifest is validated and frozen, and an existing run cannot acquire or switch experiment enrollment on resume.",
+      "evidence": [
+        {
+          "resource": "repo://docs/experiments.md",
+          "version": "repo-file-v1:sha256:37f811a1b5be3599b15a7c83d5d89aa45f7c90ad237f2b8ec33ce0695d00703c"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/experiment.mjs",
+          "version": "repo-file-v1:sha256:c82dda49b1532b669cc5bc837c44d9693d5bfee3514dcc94e4afde259fd50379"
+        }
+      ]
+    },
+    {
+      "id": "claim_9d199644d9d7463991b0b33ba304edf9",
+      "statement": "Experiment saves queue snapshots durably alongside tracker mutations, publish immutable archive records and bounded content-addressed evidence, and include binary diffs of closed builds where available.",
+      "evidence": [
+        {
+          "resource": "repo://docs/experiments.md",
+          "version": "repo-file-v1:sha256:37f811a1b5be3599b15a7c83d5d89aa45f7c90ad237f2b8ec33ce0695d00703c"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/experiment.mjs",
+          "version": "repo-file-v1:sha256:c82dda49b1532b669cc5bc837c44d9693d5bfee3514dcc94e4afde259fd50379"
+        }
+      ]
+    },
+    {
+      "id": "claim_3248b591f36e4fddba68fce48690f94c",
+      "statement": "A degraded capture status can follow a successful tracker mutation; pending capture survives restart and retry_experiment_capture repairs the archive without replaying the mutation while preserving failure history.",
+      "evidence": [
+        {
+          "resource": "repo://docs/experiments.md",
+          "version": "repo-file-v1:sha256:37f811a1b5be3599b15a7c83d5d89aa45f7c90ad237f2b8ec33ce0695d00703c"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/experiment.mjs",
+          "version": "repo-file-v1:sha256:c82dda49b1532b669cc5bc837c44d9693d5bfee3514dcc94e4afde259fd50379"
+        }
+      ]
+    },
+    {
+      "id": "claim_dfd32f9fec0b43099c9e02be33bc700b",
+      "statement": "Experiment observations are append-only labeled evidence rather than automatic grades or gate overrides, and archive export retains attempt histories and reports missing usage as unknown.",
+      "evidence": [
+        {
+          "resource": "repo://docs/experiments.md",
+          "version": "repo-file-v1:sha256:37f811a1b5be3599b15a7c83d5d89aa45f7c90ad237f2b8ec33ce0695d00703c"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/experiment.mjs",
+          "version": "repo-file-v1:sha256:c82dda49b1532b669cc5bc837c44d9693d5bfee3514dcc94e4afde259fd50379"
+        }
+      ]
+    },
+    {
+      "id": "claim_920a857d52304ed887c2dd5795eda7b3",
+      "statement": "Study tooling freezes matched assignments, prepares blinded packets, validates evaluation identity and revisions, and analyzes all assigned episodes including missing measurements; independent scoring remains necessary.",
+      "evidence": [
+        {
+          "resource": "repo://docs/experiments.md",
+          "version": "repo-file-v1:sha256:37f811a1b5be3599b15a7c83d5d89aa45f7c90ad237f2b8ec33ce0695d00703c"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/bin/study.mjs",
+          "version": "repo-file-v1:sha256:d920285cc9583ab8fd9a9b4149e82437de35da06916313fb52e1ca347890c51e"
+        }
+      ]
+    },
+    {
+      "id": "claim_c70078965a6f410badeeb20a6f8ef9c3",
+      "statement": "Dispatcher, experiment and reliability contract tests exercise recovery with real tracker lifecycles and fake workers or fixtures, not paid-model efficacy.",
+      "evidence": [
+        {
+          "resource": "repo://docs/reliability.md",
+          "version": "repo-file-v1:sha256:4903fefee2097aa033dfbab70302ecca39a067d8edcabdd0e30d86b0e75e51ea"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/dispatch.mjs",
+          "version": "repo-file-v1:sha256:73ab8eec99763997b7ff09b92451169848126221f5435626d13ac4e918a53d93"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/experiment.mjs",
+          "version": "repo-file-v1:sha256:8f6799bc7dda0c2457bc42a7bfe317121718ef70f39f3f8e74e35c555dceed9b"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/reliability.mjs",
+          "version": "repo-file-v1:sha256:9540020debabfa35925a80dae7406aa06f9c0e43f99229df63c39e1a1a110728"
+        }
+      ]
+    }
+  ],
+  "verification": {
+    "by": "openwiki/0.9.0",
+    "at": "2026-11-22T22:33:40.547Z"
+  }
+}
