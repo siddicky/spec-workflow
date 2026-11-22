@@ -384,7 +384,7 @@ function programOf(span) {
 }
 
 // P7: a span is a check when its program resolves under the user's login PATH.
-function resolves(span, pathEnv, repo) {
+function resolves(span, pathEnv, repo, commandCache) {
   let prog = programOf(span);
   if (!prog || prog.startsWith("-")) return false;
   if (prog.startsWith("~/")) prog = path.join(os.homedir(), prog.slice(2));
@@ -397,8 +397,11 @@ function resolves(span, pathEnv, repo) {
       return false;
     }
   }
+  if (commandCache?.has(prog)) return commandCache.get(prog);
   const r = spawnSync("/bin/sh", ["-c", 'command -v "$1" >/dev/null 2>&1', "sh", prog], { env: { PATH: pathEnv, HOME: os.homedir() } });
-  return r.status === 0;
+  const found = r.status === 0;
+  if (!r.error && r.status !== null) commandCache?.set(prog, found);
+  return found;
 }
 
 // A program that cannot fail (or says nothing) is never taken as an AC's check.
@@ -407,11 +410,10 @@ const isTrivial = (span) => TRIVIAL_PROGRAMS.has(path.basename(programOf(span) ?
 
 // The first backticked span whose program resolves on the login PATH, skipping trivial programs.
 // `alsoResolving` lists the other resolving spans so the plan lint can say which one was picked.
-function pickCheck(cell, pathEnv, repo) {
-  const resolving = spansOf(cell).filter((sp) => !isTrivial(sp) && resolves(sp, pathEnv, repo));
+function pickCheck(cell, pathEnv, repo, commandCache) {
+  const resolving = spansOf(cell).filter((sp) => !isTrivial(sp) && resolves(sp, pathEnv, repo, commandCache));
   return { check: resolving[0] ?? null, alsoResolving: resolving.slice(1) };
 }
-const firstCheck = (cell, pathEnv, repo) => pickCheck(cell, pathEnv, repo).check;
 
 // ---------- plan lint (warnings, never refusals) ----------
 // A check that cannot fail, or cannot tell this AC's behaviour from the rest of the suite, proves
@@ -429,7 +431,7 @@ const SUITE_RUNNERS = [
 const stripFlags = (span) =>
   span.replace(/^!\s*/, "").split(/\s+/).filter((t) => t && !/^[A-Za-z_][A-Za-z0-9_]*=/.test(t) && !/^-(?:q|v|x|s|-quiet|-verbose|-silent)$/.test(t)).join(" ");
 
-export function lintCheck(label, span, pathEnv, repo) {
+export function lintCheck(label, span, pathEnv, repo, commandCache) {
   const out = [];
   const bare = stripFlags(span);
   if (SUITE_RUNNERS.some((re) => re.test(bare)))
@@ -440,6 +442,8 @@ export function lintCheck(label, span, pathEnv, repo) {
   const prog = path.basename(programOf(span) ?? "");
   if (!inverted && (prog === "grep" || prog === "rg" || prog === "egrep")) {
     const r = spawnSync("/bin/sh", ["-c", span], { cwd: repo, env: { PATH: pathEnv, HOME: os.homedir() }, timeout: 10000, stdio: "ignore" });
+    // This lint executes the check, which can change what the shell would find on PATH.
+    commandCache?.clear();
     if (r.status === 0) out.push(`${label}: \`${span}\` already passes on the current code, so it cannot show the change happened`);
   }
   return out;
@@ -553,6 +557,8 @@ const withRepo = (alias, cmd) => (alias ? `SR_REPO=${alias} ${cmd}` : cmd);
 // every other AC check is a merge check. `ws` ({repos: {alias: absolute path}}) parses a multi-repo plan ("## Repos"):
 // each step is bound to its repo, each check resolved, linted and run in its repo; `repo` is then unused.
 export function parsePlan(text, pathEnv, repo, ws = null) {
+  // The login PATH is fixed for this parse. Explicit paths still resolve against each check's repo.
+  const commandCache = new Map();
   const secs = sections(text);
   const steps = parseSteps(sectionByPrefix(secs, (k) => k.startsWith("steps")) ?? []);
   const rows = parseAcTable(sectionByPrefix(secs, (k) => k.includes("ac trace")) ?? []);
@@ -593,10 +599,10 @@ export function parsePlan(text, pathEnv, repo, ws = null) {
     const refs = parseStepRefs(r.delivering);
     const home = homeOf(r.ac, r.verified, refs);
     const where = usable(home) ? pathOf(home) : null;
-    const { check, alsoResolving } = where ? pickCheck(r.verified, pathEnv, where) : { check: null, alsoResolving: [] };
+    const { check, alsoResolving } = where ? pickCheck(r.verified, pathEnv, where, commandCache) : { check: null, alsoResolving: [] };
     if (alsoResolving.length) warnings.push(`${r.ac}: several runnable commands in "verified by"; using \`${check}\`, ignoring ${alsoResolving.map((x) => `\`${x}\``).join(", ")}`);
     if (spansOf(r.verified).some(isTrivial)) warnings.push(`${r.ac}: a trivial command (true/echo/exit) in "verified by" was skipped`);
-    if (check) warnings.push(...lintCheck(r.ac, check, pathEnv, where));
+    if (check) warnings.push(...lintCheck(r.ac, check, pathEnv, where, commandCache));
     if (check && aliases && /(^|[\s=])\.\.\//.test(check)) warnings.push(`${r.ac}: \`${check}\` reaches outside its repo (../): that works only at the merge, where the repos sit side by side; a lane runs it in its own worktree. Use $SPEC_RALPH_WS (the merged workspace) for a path in another repo`);
     if (!check && where) problems.push(`${r.ac}: no runnable check in "verified by" (first backticked span whose program resolves on the login PATH): ${r.verified.slice(0, 140)}`);
     const missing = refs.filter((n) => !stepNums.has(n));
@@ -716,7 +722,7 @@ export function parsePlan(text, pathEnv, repo, ws = null) {
   for (const b of parseBullets(sectionByPrefix(secs, (k) => k.startsWith("verification")) ?? [])) {
     const home = homeOf("Verification", b, []);
     if (!usable(home)) continue;
-    const c = firstCheck(b, pathEnv, pathOf(home));
+    const { check: c } = pickCheck(b, pathEnv, pathOf(home), commandCache);
     if (c) verification.push({ cmd: withRepo(aliases && home, c) });
     else skippedVerification.push(b.slice(0, 140));
   }
