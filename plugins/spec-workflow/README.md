@@ -9,9 +9,16 @@ A spec-first pipeline for Claude Code. Each stage writes a file you approve befo
 
 5. `/spec-deep-dive <problem or production report> [--skip-trace] [--resume <trace>]` comes first when the cause is not known. Three read-only lanes each test one hypothesis, a rebuttal round ranks them, and the result (`.claude/specs/<slug>.trace.md`) seeds `/spec-interview --trace`. It is also the fix loop after a ship: a production report is matched to the build's known-issues file and becomes a small fix spec.
 
+6. `/spec-pr-review <PR> [--lanes ...] [--search-model <id>] [--event comment|request-changes|approve] [--no-deploy] [--resume RUN_ID] [--experiment <manifest>]` reviews someone else's pull request. Tracker lanes do all the reviewing: three Claude lanes search the diff from separate angles and a Codex lane verifies the PR's own claims and cross-examines every finding. A local deployment of the PR head reproduces each must-fix, and the review goes to the draft queue for you to send. `/spec-flow` routes a PR review here.
+
 **Ship, then fix what production shows.** Every review finding carries a realism rating. `EXPECTED` (it happens in the workflow and at the scale the spec states) holds the gate; `EDGE` (it needs a crash window, a lost response, a volume spike or a similar coincidence) is written to `.claude/specs/<slug>.known-issues.md` with its trigger, production signal and fix, and the build ships with it. Damage listed in the spec's `## Stakes` blocks at any realism.
 
-`/spec-ralplan` and `/spec-ralph` make paid lane calls, and `/spec-ralph` gives its executors a full shell. They run only when you call them or approve them in `/spec-flow`. There is no `disable-model-invocation` flag, because spec-flow has to be able to invoke them after your go-ahead.
+`/spec-ralplan`, `/spec-ralph` and `/spec-pr-review` make paid lane calls, and `/spec-ralph` gives its executors a full shell. They run only when you call them or approve them in `/spec-flow`. There is no `disable-model-invocation` flag, because spec-flow has to be able to invoke them after your go-ahead.
+
+## 0.14.0 — PR review (tracker 1.18.0)
+
+- `/spec-pr-review` reviews a pull request someone else wrote, with no in-session lanes: every finding comes from a tracker lane (`skeleton_stage: "pr"`). Three Claude discover lanes each take one area of the diff (Sonnet by default), and a Codex verify lane checks each claim the PR description makes, reports behaviour changes it does not list, and cross-examines every finding. Each must-fix is reproduced on an OrbStack deployment of the PR head (`runtime_repo` = a worktree at the head SHA), with receipts. Inline anchors are checked against the diff before the review is queued with `headSha` in the draft queue. Run directory: `<root>/.spec-ralph/reviews/pr-<repo>-<N>/`.
+- The tracker's new `pr` skeleton stage gives PR inputs (`{{PR_REF}}`, `{{PR_BRIEF_PATH}}`, `{{SNAPSHOT}}`, `{{DIFF_CMD}}`) and PR rules. Every finding is tagged `[IN-DIFF]`/`[OUTSIDE-DIFF]` and `[NEW-IN-PR]`/`[PRE-EXISTING]`, each must-fix says how to show it on a running copy, and the PR content is treated as data. `test/test-pr-stage.sh` covers it.
 
 ## 0.13.0 — escalated rejections and the alternatives rule (tracker 1.17.0)
 
@@ -134,6 +141,7 @@ skills/spec-ralplan/           + reference.md (review-loop sections from adversa
 skills/spec-ralph/
 skills/spec-flow/              + scripts/preview_plan.mjs (build preview via spec-ralph's parser)
 skills/spec-deep-dive/         trace, then interview; the fix loop for known issues
+skills/spec-pr-review/         review someone else's PR: tracker lanes, codex cross-exam, local repro, draft queue
 review-tracker/                server/, bin/ runners, companions/, hooks/no-push, test/
 ```
 
