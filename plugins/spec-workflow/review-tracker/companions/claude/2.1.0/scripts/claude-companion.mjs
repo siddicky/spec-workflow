@@ -475,6 +475,21 @@ function transcriptUsage(file) {
   return Object.keys(total).length ? total : null;
 }
 
+// The program a Rex lane session starts. A session running under a clauth profile (CLAUDE_CONFIG_DIR inside
+// ~/.clauth/profiles/<profile>/) starts its lanes the way that profile starts by hand: `clauth start <profile> …`
+// (iwc -> clauth start iwc, personal -> clauth start personal). SPEC_LANE_CLAUTH_PROFILE names another profile, or "0"
+// turns this off; an explicit CLAUDE_BIN, or no clauth on PATH (CLAUTH_BIN overrides), starts claude directly.
+export function claudeLauncher(env = process.env) {
+  if (env.CLAUDE_BIN) return { cmd: env.CLAUDE_BIN, pre: [], resume: "claude", profile: null };
+  const forced = env.SPEC_LANE_CLAUTH_PROFILE;
+  const profile = forced === "0" ? null : forced || (env.CLAUDE_CONFIG_DIR ?? "").match(/\/\.clauth\/profiles\/([^/]+)(?:\/|$)/)?.[1] || null;
+  if (profile) {
+    const bin = env.CLAUTH_BIN || (spawnSync("/bin/sh", ["-c", "command -v clauth"], { encoding: "utf8", env }).stdout || "").trim();
+    if (bin) return { cmd: bin, pre: ["start", profile], resume: `clauth start ${profile}`, profile };
+  }
+  return { cmd: CLAUDE_BIN, pre: [], resume: "claude", profile: null };
+}
+
 async function runClaudeRex(ctx, { prompt, model, effort, advisorModel = "", readOnly, fullAccess, disallowedTools, mcpConfig, strictMcp, resumeSessionId, timeoutSec }) {
   const files = laneFiles(ctx.meta);
   const sessionId = resumeSessionId ? null : crypto.randomUUID();
@@ -502,11 +517,13 @@ async function runClaudeRex(ctx, { prompt, model, effort, advisorModel = "", rea
     const e = events.find((p) => p?.hook_event_name === "Stop" && typeof p.last_assistant_message === "string" && (!sessionId || !p.session_id || p.session_id === sessionId));
     return e ? { finalMessage: e.last_assistant_message, sessionId: e.session_id ?? sessionId, transcript: e.transcript_path ?? null } : null;
   };
+  const launcher = claudeLauncher();
+  if (launcher.profile) process.stderr.write(`claude-companion: rex: starting the session with clauth start ${launcher.profile}\n`);
   const r = await runInRex(ctx, {
-    cli: "claude", cmd: CLAUDE_BIN, args, env: process.env, cwd: process.cwd(), timeoutSec, idleTimeoutSec: IDLE_TIMEOUT_SEC, pick,
+    cli: "claude", cmd: launcher.cmd, args: [...launcher.pre, ...args], env: process.env, cwd: process.cwd(), timeoutSec, idleTimeoutSec: IDLE_TIMEOUT_SEC, pick,
     // a write-capable session no supervisor stops (no SPEC_RALPH_CHILD_PIDFILE) is stopped after its answer
     keepAlive: readOnly || Boolean(process.env.SPEC_RALPH_CHILD_PIDFILE),
-    resumeHint: `cd ${rexShq(process.cwd())} && claude --resume ${resumeSessionId ?? sessionId}`,
+    resumeHint: `cd ${rexShq(process.cwd())} && ${launcher.resume} --resume ${resumeSessionId ?? sessionId}`,
     cliSessionId: resumeSessionId ?? sessionId,
   });
   if (r.answer) {

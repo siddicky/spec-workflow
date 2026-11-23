@@ -97,7 +97,20 @@ checkeq "…exit 0" 0 "$RC"
 checkeq "…thread id in the sidecar" t-live "$(jq -r .cli_session_id $T/x.md.rex.json)"
 check "…read-only sandbox, approvals never, folder trusted for this run" 'sandbox_mode="read-only" never' "$(tail -1 $T/cli.log | jq -r '.args | [.[1], .[3]] | join(" ")')"
 
-print "== 6. the tracker: lane metadata inside a live Rex only"
+print "== 6. a session under a clauth profile starts its lanes with clauth start <profile>"
+cd $T/wt
+mkmeta $T/m7.json lane-p $T/p.md $T/tabs/clauth
+OUT=$(env -u CLAUDE_BIN CLAUTH_BIN=$FX/clauth FAKE_CLAUTH_LOG=$T/clauth.log CLAUDE_CONFIG_DIR=$T/home/.clauth/profiles/iwc/runtime-7-0 SPEC_LANE_META=$T/m7.json node $CC task --read-only "review it" 2>$T/p.err); RC=$?
+checkeq "an iwc session's lane answers" "0 $OUT_H" "$RC $OUT"
+checkeq "…started with clauth start iwc" "start iwc" "$(cat $T/clauth.log)"
+check "…and says so" 'starting the session with clauth start iwc' "$(cat $T/p.err)"
+env -u CLAUDE_BIN CLAUTH_BIN=$FX/clauth FAKE_CLAUTH_LOG=$T/clauth.log CLAUDE_CONFIG_DIR=$T/home/.clauth/profiles/personal/runtime-7-0 SPEC_LANE_META=$T/m7.json node $CC task --read-only "review it" >/dev/null 2>&1
+checkeq "a personal session's lane: clauth start personal" "start personal" "$(tail -1 $T/clauth.log)"
+env -u CLAUDE_BIN CLAUTH_BIN=$FX/clauth FAKE_CLAUTH_LOG=$T/clauth.log CLAUDE_CONFIG_DIR=$T/home/.clauth/profiles/personal/runtime-7-0 SPEC_LANE_CLAUTH_PROFILE=iwc SPEC_LANE_META=$T/m7.json node $CC task --read-only "review it" >/dev/null 2>&1
+checkeq "SPEC_LANE_CLAUTH_PROFILE picks another profile" "start iwc" "$(tail -1 $T/clauth.log)"
+checkeq "an explicit CLAUDE_BIN starts claude directly" 3 "$(CLAUTH_BIN=$FX/clauth FAKE_CLAUTH_LOG=$T/clauth.log CLAUDE_CONFIG_DIR=$T/home/.clauth/profiles/iwc/runtime-7-0 SPEC_LANE_META=$T/m7.json node $CC task --read-only "review it" >/dev/null 2>&1; wc -l < $T/clauth.log | tr -d ' ')"
+
+print "== 7. the tracker: lane metadata inside a live Rex only"
 cd $T
 rt_use_server $T/srv
 rt_start $RT_SERVER $T/srv.err
