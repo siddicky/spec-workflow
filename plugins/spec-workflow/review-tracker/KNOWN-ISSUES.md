@@ -1,5 +1,18 @@
 # Known issues
 
+## Lanes as Rex sessions (tracker 1.19.0)
+
+Limits of running lanes as live CLI sessions in Rex blocks (`companions/_shared/rex-lane.mjs`). Each is documented rather than handled.
+
+1. **Grok and Muse lanes stay headless.** Both run inside the OS read-only sandbox, and no turn-end signal was confirmed for their TUIs, so only Claude and Codex lanes get a block. Fix: a turn-end hook for each, then the same adapter as Claude and Codex.
+2. **Closing a lane's pane kills the lane.** The lane's command exits non-zero ("was closed before … answered"), and the lane is recorded dead and retried under the usual rules. A pane closed after the answer only ends the idle session.
+3. **The trust prompt is answered by reading the screen.** On a folder the CLI has not seen, the companion matches the CLI's trust dialog text and the lane's own path in the block, then sends the accepting keys (at most three times, in the first minute). Claude, Grok and Codex save that trust (Codex also gets `-c projects.<cwd>.trust_level="trusted"`, which did not stop its dialog in a live run). A CLI update that rewords the dialog leaves the lane waiting until its timeout. Fix: per-run trust flags in each CLI.
+4. **Claude lanes in Rex report no usage when launched from a Claude Code session.** Lanes inherit `CLAUDE_CODE_CHILD_SESSION`, which turns transcript saving off, so the Stop hook's `transcript_path` does not exist and no `SPEC_FLOW_TELEMETRY` line is written. Codex usage comes from its rollout file.
+5. **`--idle-timeout-sec` uses Rex's program status.** Activity is measured from the block's reported `working` state, not from output chunks, so a CLI that does not report status to Rex is stopped only by the overall timeout.
+6. **Build executors end at the end of their turn.** `lane-iter` stops the recorded session before it commits the worktree, as before; the block keeps the scrollback and prints the resume command. A write-capable session no supervisor stops is ended by the companion after its answer.
+7. **Agent-tool subagents have no block.** The in-session lanes of /spec-deep-dive and /spec-interview run inside the orchestrator and appear as child status records on its own block.
+8. **Codex's notify program is replaced for lane sessions.** The lane's `-c notify=` overrides a `notify` in the user's Codex config for that session only.
+
 ## Unattended builds with a decider (unreleased, tracker 1.15.0)
 
 Limits of `bin/dispatch.mjs` taking gate, replan and failure decisions through headless Claude sessions. Each is documented rather than handled.

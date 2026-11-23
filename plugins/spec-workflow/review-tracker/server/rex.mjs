@@ -1,0 +1,81 @@
+// rex.mjs — the tracker's side of running lanes as live CLI sessions in Rex blocks (companions/_shared/rex-lane.mjs).
+//
+// Only when the server itself runs inside a live Rex (REVIEW_TRACKER_REX not "0", REX_SESSION set and confirmed by the
+// Rex server, cached for a minute) does an assignment write lane metadata (<output>.lane.json) and prefix its command
+// with SPEC_LANE_META=… . Outside Rex nothing here writes a file or changes a command. The companion writes
+// <output>.rex.json once its block starts; record_* copies it onto the result, close_run closes the run's tabs.
+import fs from "node:fs";
+import path from "node:path";
+import { spawnSync } from "node:child_process";
+
+const CACHE_MS = 60000;
+let cache = null;
+
+function rex(args, timeout = 5000) {
+  const r = spawnSync(process.env.REX_BIN || "rex", args, { encoding: "utf8", timeout });
+  return r.status === 0 && !r.error;
+}
+
+export function rexLive() {
+  if (process.env.REVIEW_TRACKER_REX === "0" || !process.env.REX_SESSION) return false;
+  const key = `${process.env.REX_BIN ?? ""}|${process.env.REX_SESSION}`;
+  if (cache && cache.key === key && Date.now() - cache.at < CACHE_MS) return cache.live;
+  const live = rex(["session", "inspect", process.env.REX_SESSION, "--json"]);
+  cache = { key, at: Date.now(), live };
+  return live;
+}
+
+const slug = (s) => String(s).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 60) || "tab";
+const shq = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
+
+export function sidecarPath(outputFile) {
+  return `${outputFile}.rex.json`;
+}
+
+// The lane metadata for one assignment; null (and nothing written) outside Rex.
+//   tabsRoot: the run's directory of tab state; tab: the tab label; label: the block label; key: replaced in place on reuse
+export function writeLaneMeta({ metaFile, outputFile, tabsRoot, tab, label, key, run_id, lane, kind }) {
+  if (!rexLive()) return null;
+  const meta = { label, tab, tab_dir: path.join(tabsRoot, slug(tab)), lane_key: key, sidecar: sidecarPath(outputFile), run_id, lane, kind };
+  fs.mkdirSync(path.dirname(metaFile), { recursive: true });
+  fs.writeFileSync(metaFile, JSON.stringify(meta, null, 2) + "\n");
+  return metaFile;
+}
+
+// command prefix for a companion command string ("" outside Rex)
+export function laneMetaPrefix(opts) {
+  const file = writeLaneMeta({ metaFile: `${opts.outputFile}.lane.json`, ...opts });
+  return file ? `SPEC_LANE_META=${shq(file)} ` : "";
+}
+
+// what the companion recorded about its block, or null (headless run, or not started yet)
+export function readRexSidecar(outputFile) {
+  if (!outputFile) return null;
+  try {
+    const j = JSON.parse(fs.readFileSync(sidecarPath(outputFile), "utf8"));
+    return j && typeof j.block_id === "string" ? j : null;
+  } catch {
+    return null;
+  }
+}
+
+// { rex } for spreading into a stored result, {} when there is none (so headless records are unchanged)
+export function rexField(outputFile) {
+  const r = readRexSidecar(outputFile);
+  return r ? { rex: r } : {};
+}
+
+// Close every tab the run opened (unless REVIEW_TRACKER_REX_KEEP=1). Returns the window ids closed.
+export function closeRunTabs(tabsRoot) {
+  if (process.env.REVIEW_TRACKER_REX_KEEP === "1" || !tabsRoot) return [];
+  let dirs = [];
+  try { dirs = fs.readdirSync(tabsRoot, { withFileTypes: true }).filter((d) => d.isDirectory()); } catch { return []; }
+  const closed = [];
+  for (const d of dirs) {
+    try {
+      const tab = JSON.parse(fs.readFileSync(path.join(tabsRoot, d.name, "tab.json"), "utf8"));
+      if (tab.window_id && rex(["window", "close", tab.window_id])) closed.push(tab.window_id);
+    } catch {}
+  }
+  return closed;
+}

@@ -9,6 +9,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { idleHeartbeat, parseIdleSeconds } from "../../../_shared/idle-heartbeat.mjs";
+import { rexLaneContext, runInRex, laneFiles, RexUnavailable, shq as rexShq, REX_TURN_END } from "../../../_shared/rex-lane.mjs";
 
 const CLAUDE_BIN = process.env.CLAUDE_BIN || "claude";
 // Reviews run on the owner's chosen model unless a caller passes --model. CLAUDE_COMPANION_MODEL overrides; set it to "" for the CLI's own default.
@@ -442,6 +443,81 @@ function runClaude({ prompt, model, effort, advisorModel = "", readOnly, fullAcc
   });
 }
 
+// Inside Rex (the tracker set SPEC_LANE_META and a live Rex session is confirmed) the lane runs as a live interactive
+// claude session in a Rex block; anything that stops that before the block starts falls back to the headless run.
+async function runClaudeLane(opts) {
+  const ctx = rexLaneContext();
+  if (ctx) {
+    try {
+      return await runClaudeRex(ctx, opts);
+    } catch (e) {
+      if (!(e instanceof RexUnavailable)) throw e;
+      process.stderr.write(`claude-companion: rex: ${e.message} — running headless\n`);
+    }
+  }
+  return runClaude(opts);
+}
+
+// Token usage of a session, summed from its transcript (one entry per assistant message id).
+function transcriptUsage(file) {
+  const total = {};
+  const seen = new Set();
+  try {
+    for (const line of fs.readFileSync(file, "utf8").split("\n")) {
+      let e;
+      try { e = JSON.parse(line); } catch { continue; }
+      const u = e?.type === "assistant" ? e.message?.usage : null;
+      if (!u || seen.has(e.message.id)) continue;
+      seen.add(e.message.id);
+      for (const [k, v] of Object.entries(u)) if (typeof v === "number") total[k] = (total[k] ?? 0) + v;
+    }
+  } catch {}
+  return Object.keys(total).length ? total : null;
+}
+
+async function runClaudeRex(ctx, { prompt, model, effort, advisorModel = "", readOnly, fullAccess, disallowedTools, mcpConfig, strictMcp, resumeSessionId, timeoutSec }) {
+  const files = laneFiles(ctx.meta);
+  const sessionId = resumeSessionId ? null : crypto.randomUUID();
+  const hook = `${rexShq(process.execPath)} ${rexShq(REX_TURN_END)} ${rexShq(files.events)}`;
+  // same flags as the headless run, plus the Stop hook that reports the end of the turn. Nothing may wait on a person:
+  // AskUserQuestion is denied everywhere, ExitPlanMode on read-only runs (plan mode would otherwise ask to leave it).
+  const args = ["--settings", JSON.stringify({ advisorModel: readOnly ? "" : advisorModel || "", hooks: { Stop: [{ hooks: [{ type: "command", command: hook }] }] } })];
+  args.push(...(resumeSessionId ? ["--resume", resumeSessionId] : ["--session-id", sessionId]));
+  const useModel = model || DEFAULT_MODEL;
+  if (useModel) args.push("--model", useModel);
+  if (effort) args.push("--effort", effort);
+  if (readOnly) {
+    args.push("--permission-mode", "plan");
+    args.push("--disallowed-tools", [...READ_ONLY_DISALLOWED_TOOLS, "ExitPlanMode", "AskUserQuestion", ...(disallowedTools ? [disallowedTools] : [])].join(","));
+    if (!mcpConfig) strictMcp = true;
+  } else {
+    args.push("--permission-mode", fullAccess ? "bypassPermissions" : "acceptEdits");
+    args.push("--disallowed-tools", ["AskUserQuestion", ...(disallowedTools ? [disallowedTools] : [])].join(","));
+  }
+  if (mcpConfig) args.push("--mcp-config", mcpConfig);
+  if (strictMcp) args.push("--strict-mcp-config");
+  // --disallowed-tools and --mcp-config are variadic: "--" ends the options before the prompt
+  args.push("--", prompt);
+  const pick = (events) => {
+    const e = events.find((p) => p?.hook_event_name === "Stop" && typeof p.last_assistant_message === "string" && (!sessionId || !p.session_id || p.session_id === sessionId));
+    return e ? { finalMessage: e.last_assistant_message, sessionId: e.session_id ?? sessionId, transcript: e.transcript_path ?? null } : null;
+  };
+  const r = await runInRex(ctx, {
+    cli: "claude", cmd: CLAUDE_BIN, args, env: process.env, cwd: process.cwd(), timeoutSec, idleTimeoutSec: IDLE_TIMEOUT_SEC, pick,
+    // a write-capable session no supervisor stops (no SPEC_RALPH_CHILD_PIDFILE) is stopped after its answer
+    keepAlive: readOnly || Boolean(process.env.SPEC_RALPH_CHILD_PIDFILE),
+    resumeHint: `cd ${rexShq(process.cwd())} && claude --resume ${resumeSessionId ?? sessionId}`,
+    cliSessionId: resumeSessionId ?? sessionId,
+  });
+  if (r.answer) {
+    const usage = r.answer.transcript ? transcriptUsage(r.answer.transcript) : null;
+    const stdout = JSON.stringify({ result: r.answer.finalMessage, session_id: r.answer.sessionId, ...(usage ? { usage } : {}) });
+    return { code: 0, signal: null, stdout, stderr: "", timedOut: false, sessionId: r.answer.sessionId, finalMessage: r.answer.finalMessage, parsedOk: true };
+  }
+  if (r.timedOut) return { code: null, signal: "SIGTERM", stdout: "", stderr: "", timedOut: true, sessionId: null, finalMessage: "", parsedOk: true };
+  return { code: r.exit?.code || 1, signal: r.exit?.signal ?? null, stdout: "", stderr: r.failure ?? "the rex session failed", timedOut: false, sessionId: null, finalMessage: null, parsedOk: false };
+}
+
 async function finish(result, timeoutSec) {
   // Preserve provider-reported usage before reducing the CLI response to its final message.
   try {
@@ -497,7 +573,7 @@ async function main() {
     process.stderr.write(
       `claude-companion: review scope=${target.kind}${target.base ? ` base=${target.base}` : ""} model=${opts.model || DEFAULT_MODEL || "default"} effort=${opts.effort || "default"} timeout=${opts.timeoutSec}s\n`
     );
-    const result = await runClaude({
+    const result = await runClaudeLane({
       prompt,
       model: opts.model,
       effort: opts.effort,
@@ -525,7 +601,7 @@ async function main() {
     process.stderr.write(
       `claude-companion: task repo=${repo} ${resumeSessionId ? `(resumed ${resumeSessionId})` : "fresh"} ${opts.readOnly ? "read-only" : opts.fullAccess ? "full-access" : "write-capable"} model=${opts.model || DEFAULT_MODEL || "default"} effort=${opts.effort || "default"} advisor=${(!opts.readOnly && opts.advisorModel) || "off"} timeout=${opts.timeoutSec}s\n`
     );
-    const result = await runClaude({
+    const result = await runClaudeLane({
       prompt: text || "Continue from the previous session's state.",
       model: opts.model,
       effort: opts.effort,

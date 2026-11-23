@@ -9,6 +9,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { idleHeartbeat, parseIdleSeconds } from "../../../_shared/idle-heartbeat.mjs";
+import { rexLaneContext, runInRex, laneFiles, RexUnavailable, shq as rexShq, REX_TURN_END } from "../../../_shared/rex-lane.mjs";
 
 const CODEX_BIN = process.env.CODEX_BIN || "codex";
 // Reviews run on the owner's chosen model unless a caller passes --model. CODEX_COMPANION_MODEL overrides; set it to "" for the CLI's own default.
@@ -453,6 +454,110 @@ function runCodex({ prompt, model, effort, readOnly, fullAccess, configs, resume
   });
 }
 
+// Inside Rex (the tracker set SPEC_LANE_META and a live Rex session is confirmed) the lane runs as a live interactive
+// codex session in a Rex block; anything that stops that before the block starts falls back to the headless run.
+async function runCodexLane(opts) {
+  const ctx = rexLaneContext();
+  if (ctx) {
+    try {
+      return await runCodexRex(ctx, opts);
+    } catch (e) {
+      if (!(e instanceof RexUnavailable)) throw e;
+      process.stderr.write(`codex-companion: rex: ${e.message} — running headless\n`);
+    }
+  }
+  return runCodex(opts);
+}
+
+// codex's TUI also reports its hidden session-title turn through notify; that one is never the lane's answer
+const TITLE_TURN = "Generate a concise, single-line task title";
+
+function codexSessionsDir() {
+  return path.join(process.env.CODEX_HOME || path.join(os.homedir(), ".codex"), "sessions");
+}
+
+// The rollout file codex writes for a thread (sessions/YYYY/MM/DD/rollout-…-<thread>.jsonl); without a thread id, the
+// newest one started in cwd since the lane began.
+function findRollout(threadId, cwd, sinceMs) {
+  const root = codexSessionsDir();
+  const files = [];
+  const walk = (dir, depth) => {
+    let ents = [];
+    try { ents = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    for (const e of ents) {
+      const p = path.join(dir, e.name);
+      if (e.isDirectory() && depth < 3) walk(p, depth + 1);
+      else if (e.isFile() && e.name.startsWith("rollout-") && e.name.endsWith(".jsonl")) files.push(p);
+    }
+  };
+  // only the last two days' folders: a lane never runs longer
+  for (const d of [0, 1]) {
+    const t = new Date(Date.now() - d * 86400000);
+    walk(path.join(root, String(t.getFullYear()), String(t.getMonth() + 1).padStart(2, "0"), String(t.getDate()).padStart(2, "0")), 3);
+  }
+  if (threadId) return files.find((f) => f.endsWith(`${threadId}.jsonl`)) ?? null;
+  const fresh = files.filter((f) => { try { return fs.statSync(f).mtimeMs >= sinceMs; } catch { return false; } });
+  return fresh.find((f) => { try { return JSON.parse(fs.readFileSync(f, "utf8").split("\n")[0])?.payload?.cwd === cwd; } catch { return false; } }) ?? null;
+}
+
+function readRollout(file) {
+  const out = { finalMessage: null, usage: null };
+  try {
+    for (const line of fs.readFileSync(file, "utf8").split("\n")) {
+      let e;
+      try { e = JSON.parse(line); } catch { continue; }
+      if (e?.type !== "event_msg") continue;
+      if (e.payload?.type === "task_complete" && typeof e.payload.last_agent_message === "string") out.finalMessage = e.payload.last_agent_message;
+      if (e.payload?.type === "token_count" && e.payload.info?.total_token_usage) out.usage = e.payload.info.total_token_usage;
+    }
+  } catch {}
+  return out;
+}
+
+async function runCodexRex(ctx, { prompt, model, effort, readOnly, fullAccess, configs, resumeThreadId, timeoutSec }) {
+  const files = laneFiles(ctx.meta);
+  const cwd = process.cwd();
+  const sandbox = readOnly ? "read-only" : fullAccess ? "danger-full-access" : "workspace-write";
+  // same settings as the headless run; approvals never (nothing may wait on a person), the lane's folder trusted for
+  // this run only, and notify reporting the end of each turn
+  const args = resumeThreadId ? ["resume", resumeThreadId] : [];
+  args.push("--config", `sandbox_mode="${sandbox}"`, "--ask-for-approval", "never");
+  const useModel = model || DEFAULT_MODEL;
+  if (useModel) args.push("--model", useModel);
+  if (effort) args.push("--config", `model_reasoning_effort="${effort}"`);
+  for (const c of configs ?? []) args.push("--config", c);
+  args.push("--config", `notify=${JSON.stringify([process.execPath, REX_TURN_END, files.events])}`);
+  args.push("--config", `projects.${JSON.stringify(cwd)}.trust_level="trusted"`);
+  args.push("--", prompt);
+  let threadId = resumeThreadId ?? null;
+  const pick = (events) => {
+    for (const p of events) if (p?.["thread-id"]) threadId ??= p["thread-id"];
+    const e = events.find((p) => p?.type === "agent-turn-complete" && typeof p["last-assistant-message"] === "string" && !JSON.stringify(p["input-messages"] ?? "").includes(TITLE_TURN));
+    return e ? { finalMessage: e["last-assistant-message"], sessionId: e["thread-id"] ?? threadId } : null;
+  };
+  // the turn ended (Rex reports the program done) without a usable notify: the rollout file has the answer
+  const fallback = (w) => {
+    const file = findRollout(threadId, cwd, w.startedAt - 5000);
+    const r = file ? readRollout(file) : null;
+    return r?.finalMessage != null ? { finalMessage: r.finalMessage, sessionId: threadId ?? path.basename(file).match(/([0-9a-f-]{36})\.jsonl$/)?.[1] ?? null } : null;
+  };
+  const r = await runInRex(ctx, {
+    cli: "codex", cmd: CODEX_BIN, args, env: process.env, cwd, timeoutSec, idleTimeoutSec: IDLE_TIMEOUT_SEC, pick, fallback,
+    keepAlive: readOnly || Boolean(process.env.SPEC_RALPH_CHILD_PIDFILE),
+    resumeHint: `cd ${rexShq(cwd)} && codex resume${resumeThreadId ? ` ${resumeThreadId}` : ""}`,
+    cliSessionId: resumeThreadId,
+  });
+  if (r.answer) {
+    const file = findRollout(r.answer.sessionId, cwd, 0);
+    const usage = file ? readRollout(file).usage : null;
+    // finish() reads usage from turn.completed lines, as codex exec --json prints them
+    const stdout = usage ? JSON.stringify({ type: "turn.completed", usage }) + "\n" : "";
+    return { code: 0, signal: null, stdout, stderr: "", timedOut: false, sessionId: r.answer.sessionId, finalMessage: r.answer.finalMessage, sawAgentMessage: true, failure: null };
+  }
+  if (r.timedOut) return { code: null, signal: "SIGTERM", stdout: "", stderr: "", timedOut: true, sessionId: null, finalMessage: "", sawAgentMessage: false, failure: null };
+  return { code: r.exit?.code || 1, signal: r.exit?.signal ?? null, stdout: "", stderr: "", timedOut: false, sessionId: null, finalMessage: "", sawAgentMessage: false, failure: r.failure ?? "the rex session failed" };
+}
+
 async function finish(result, timeoutSec) {
   // Keep each completed turn's usage; subscription billing may still be unavailable.
   const usage = result.stdout.split(/\r?\n/).flatMap((line) => {
@@ -512,7 +617,7 @@ async function main() {
     process.stderr.write(
       `codex-companion: review scope=${target.kind}${target.base ? ` base=${target.base}` : ""} model=${opts.model || DEFAULT_MODEL || "default"} effort=${opts.effort || "default"} timeout=${opts.timeoutSec}s\n`
     );
-    const result = await runCodex({
+    const result = await runCodexLane({
       prompt,
       model: opts.model,
       effort: opts.effort,
@@ -540,7 +645,7 @@ async function main() {
     process.stderr.write(
       `codex-companion: task repo=${repo} ${resumeThreadId ? `(resumed ${resumeThreadId})` : "fresh"} ${opts.readOnly ? "read-only" : opts.fullAccess ? "full-access" : "write-capable"} model=${opts.model || DEFAULT_MODEL || "default"} effort=${opts.effort || "default"} timeout=${opts.timeoutSec}s\n`
     );
-    const result = await runCodex({
+    const result = await runCodexLane({
       prompt: text || "Continue from the previous session's state.",
       model: opts.model,
       effort: opts.effort,

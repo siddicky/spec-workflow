@@ -16,6 +16,7 @@ export RT_TD=${0:A:h}
 unset REVIEW_TRACKER_STATE_DIR
 export REVIEW_TRACKER_COMPANION_ROOT=$RT_TD/../companions   # the isolated server copies sit outside the plugin, so point them at the vendored companions
 export REVIEW_TRACKER_NO_FSYNC=1        # durability is not under test, and fsync cost grows with every shard writing at once
+export REVIEW_TRACKER_REX=0             # a developer's Rex terminal must not turn lanes into live Rex sessions (test-rex.sh covers that path)
 export REVIEW_TRACKER_NO_PORT_PROBE=1   # probing binds real host ports, so parallel shards would disturb "lowest free port"
 zmodload zsh/datetime
 t0=$EPOCHREALTIME

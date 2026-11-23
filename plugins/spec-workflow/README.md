@@ -15,6 +15,12 @@ A spec-first pipeline for Claude Code. Each stage writes a file you approve befo
 
 `/spec-ralplan`, `/spec-ralph` and `/spec-pr-review` make paid lane calls, and `/spec-ralph` gives its executors a full shell. They run only when you call them or approve them in `/spec-flow`. There is no `disable-model-invocation` flag, because spec-flow has to be able to invoke them after your go-ahead.
 
+## 0.15.0 — lanes as live Rex sessions (tracker 1.19.0)
+
+- Inside a Rex terminal, every Claude and Codex lane (review, cross-examination, proposal, gate, PR review, build executor, attester) runs as the real interactive CLI session in a Rex block, so you can watch it work, scroll it, and ask it follow-ups after it answers. Each run gets one tab (`review <name>`, `build <slug> w<n>`, `gate <slug> w<n>`) with its lanes tiled. A retry or the next cycle replaces the lane's pane. `close_run` / `close_impl_run` close the tabs (`REVIEW_TRACKER_REX_KEEP=1` keeps them).
+- Nothing else changes. The tracker hands out the same commands with a `SPEC_LANE_META=…` prefix. The companion prints the lane's answer and exits with the same code as before, so the orchestrator launches, waits and records as it always has. Results, `status` and `impl_status` carry the block as `rex` (`session_id`, `window_id`, `block_id`, `cli_session_id`).
+- Outside Rex, or with `REVIEW_TRACKER_REX=0`, a stale `REX_SESSION` or no `rex` on PATH, lanes run headless exactly as in 0.14.0: same commands, no extra files. Grok and Muse lanes always run headless for now. Limits are listed in [KNOWN-ISSUES](review-tracker/KNOWN-ISSUES.md#lanes-as-rex-sessions-tracker-1190).
+
 ## 0.14.0 — PR review (tracker 1.18.0)
 
 - `/spec-pr-review` reviews a pull request someone else wrote, with no in-session lanes: every finding comes from a tracker lane (`skeleton_stage: "pr"`). Three Claude discover lanes each take one area of the diff (Sonnet by default), and a Codex verify lane checks each claim the PR description makes, reports behaviour changes it does not list, and cross-examines every finding. Each must-fix is reproduced on an OrbStack deployment of the PR head (`runtime_repo` = a worktree at the head SHA), with receipts. Inline anchors are checked against the diff before the review is queued with `headSha` in the draft queue. Run directory: `<root>/.spec-ralph/reviews/pr-<repo>-<N>/`.
