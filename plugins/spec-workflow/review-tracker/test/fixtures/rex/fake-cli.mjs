@@ -25,6 +25,11 @@ if (kind === "claude" && args.includes("-p")) {
     process.stdout.write(JSON.stringify({ type: "item.completed", item: { type: "agent_message", text: ANSWER } }) + "\n");
     process.stdout.write(JSON.stringify({ type: "turn.completed", usage: { input_tokens: 1, output_tokens: 1 } }) + "\n");
   });
+} else if (process.env.FAKE_DELAY_MS && !process.env.FAKE_DELAYED) {
+  // answer later: re-run this fake after the delay, as a TUI that is still busy
+  process.env.FAKE_DELAYED = "1";
+  setTimeout(() => { spawnSync(process.execPath, [process.argv[1], ...args], { stdio: "inherit", env: process.env }); }, Number(process.env.FAKE_DELAY_MS));
+  stayOpen();
 } else if (mode === "exit") {
   process.exit(3);
 } else if (mode === "hang") {
@@ -40,6 +45,14 @@ if (kind === "claude" && args.includes("-p")) {
   const notify = JSON.parse(cfg.find((c) => c.startsWith("notify=")).slice(7));
   const tell = (p) => spawnSync(notify[0], [...notify.slice(1), JSON.stringify(p)]);
   tell({ type: "agent-turn-complete", "thread-id": "t-live", "input-messages": ["Generate a concise, single-line task title of at most 36 characters"], "last-assistant-message": '{"title":"x"}' });
-  tell({ type: "agent-turn-complete", "thread-id": "t-live", "input-messages": [prompt], "last-assistant-message": ANSWER });
+  if (mode === "nonotify") {
+    // no notify for the real turn: the answer is only in the rollout file, next to an older turn's answer
+    const d = new Date();
+    const dir = path.join(process.env.CODEX_HOME, "sessions", String(d.getFullYear()), String(d.getMonth() + 1).padStart(2, "0"), String(d.getDate()).padStart(2, "0"));
+    fs.mkdirSync(dir, { recursive: true });
+    const ev = (ts, msg) => JSON.stringify({ timestamp: ts, type: "event_msg", payload: { type: "task_complete", last_agent_message: msg } });
+    fs.writeFileSync(path.join(dir, "rollout-x-t-live.jsonl"), [ev("2020-01-01T00:00:00Z", "an earlier turn's answer"), ev(new Date().toISOString(), ANSWER)].join("\n") + "\n");
+    fs.writeFileSync(path.join(dir, "rollout-y-t-other.jsonl"), ev(new Date().toISOString(), "another lane's answer") + "\n");
+  } else tell({ type: "agent-turn-complete", "thread-id": "t-live", "input-messages": [prompt], "last-assistant-message": ANSWER });
   stayOpen();
 }

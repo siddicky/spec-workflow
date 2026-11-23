@@ -3516,7 +3516,8 @@ export function registerImplTools(tools, H) {
       delete lane.launch_command;
       // inside Rex: lane-iter passes this to the executor companion (SPEC_LANE_META), which runs the executor as a live
       // session in the wave's tab; outside Rex no file is written and nothing changes
-      fs.rmSync(path.join(outDir, "lane.meta.json"), { force: true });
+      // a lane metadata file left by an earlier assignment of this iteration's directory (the tracker's own artifact)
+      try { if (fs.statSync(path.join(outDir, "lane.meta.json")).isFile()) fs.rmSync(path.join(outDir, "lane.meta.json")); } catch {}
       REX.writeLaneMeta({
         metaFile: path.join(outDir, "lane.meta.json"), outputFile: path.join(outDir, "executor.out"), tabsRoot: od(s, "rex"),
         tab: `build ${s.slug} w${lane.wave}`, label: `${lane.id} ${task.id} i${k}`, key: lane.id, run_id: s.run_id, lane: lane.id, kind: "executor",

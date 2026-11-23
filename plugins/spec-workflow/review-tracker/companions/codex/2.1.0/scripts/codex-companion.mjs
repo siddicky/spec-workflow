@@ -476,9 +476,10 @@ function codexSessionsDir() {
   return path.join(process.env.CODEX_HOME || path.join(os.homedir(), ".codex"), "sessions");
 }
 
-// The rollout file codex writes for a thread (sessions/YYYY/MM/DD/rollout-…-<thread>.jsonl); without a thread id, the
-// newest one started in cwd since the lane began.
-function findRollout(threadId, cwd, sinceMs) {
+// The rollout file codex writes for a thread (sessions/YYYY/MM/DD/rollout-…-<thread>.jsonl). Only by thread id: two
+// codex lanes in one checkout share a cwd, so a lookup by folder could hand one lane the other's answer.
+function findRollout(threadId) {
+  if (!threadId) return null;
   const root = codexSessionsDir();
   const files = [];
   const walk = (dir, depth) => {
@@ -495,18 +496,18 @@ function findRollout(threadId, cwd, sinceMs) {
     const t = new Date(Date.now() - d * 86400000);
     walk(path.join(root, String(t.getFullYear()), String(t.getMonth() + 1).padStart(2, "0"), String(t.getDate()).padStart(2, "0")), 3);
   }
-  if (threadId) return files.find((f) => f.endsWith(`${threadId}.jsonl`)) ?? null;
-  const fresh = files.filter((f) => { try { return fs.statSync(f).mtimeMs >= sinceMs; } catch { return false; } });
-  return fresh.find((f) => { try { return JSON.parse(fs.readFileSync(f, "utf8").split("\n")[0])?.payload?.cwd === cwd; } catch { return false; } }) ?? null;
+  return files.find((f) => f.endsWith(`${threadId}.jsonl`)) ?? null;
 }
 
-function readRollout(file) {
+// The last answer and usage recorded since sinceMs (a resumed thread's file also holds the earlier turns' answers).
+function readRollout(file, sinceMs = 0) {
   const out = { finalMessage: null, usage: null };
   try {
     for (const line of fs.readFileSync(file, "utf8").split("\n")) {
       let e;
       try { e = JSON.parse(line); } catch { continue; }
       if (e?.type !== "event_msg") continue;
+      if (sinceMs && !(Date.parse(e.timestamp) >= sinceMs)) continue;
       if (e.payload?.type === "task_complete" && typeof e.payload.last_agent_message === "string") out.finalMessage = e.payload.last_agent_message;
       if (e.payload?.type === "token_count" && e.payload.info?.total_token_usage) out.usage = e.payload.info.total_token_usage;
     }
@@ -531,15 +532,17 @@ async function runCodexRex(ctx, { prompt, model, effort, readOnly, fullAccess, c
   args.push("--", prompt);
   let threadId = resumeThreadId ?? null;
   const pick = (events) => {
+    // the title turn runs in the lane's own thread, so its thread id is the lane's; its message is never the answer
     for (const p of events) if (p?.["thread-id"]) threadId ??= p["thread-id"];
-    const e = events.find((p) => p?.type === "agent-turn-complete" && typeof p["last-assistant-message"] === "string" && !JSON.stringify(p["input-messages"] ?? "").includes(TITLE_TURN));
+    const isTitle = (p) => String((p["input-messages"] ?? [])[0] ?? "").startsWith(TITLE_TURN);
+    const e = events.find((p) => p?.type === "agent-turn-complete" && typeof p["last-assistant-message"] === "string" && !isTitle(p));
     return e ? { finalMessage: e["last-assistant-message"], sessionId: e["thread-id"] ?? threadId } : null;
   };
   // the turn ended (Rex reports the program done) without a usable notify: the rollout file has the answer
   const fallback = (w) => {
-    const file = findRollout(threadId, cwd, w.startedAt - 5000);
-    const r = file ? readRollout(file) : null;
-    return r?.finalMessage != null ? { finalMessage: r.finalMessage, sessionId: threadId ?? path.basename(file).match(/([0-9a-f-]{36})\.jsonl$/)?.[1] ?? null } : null;
+    const file = findRollout(threadId);
+    const r = file ? readRollout(file, w.startedAt) : null;
+    return r?.finalMessage != null ? { finalMessage: r.finalMessage, sessionId: threadId } : null;
   };
   const r = await runInRex(ctx, {
     cli: "codex", cmd: CODEX_BIN, args, env: process.env, cwd, timeoutSec, idleTimeoutSec: IDLE_TIMEOUT_SEC, pick, fallback,
@@ -548,7 +551,7 @@ async function runCodexRex(ctx, { prompt, model, effort, readOnly, fullAccess, c
     cliSessionId: resumeThreadId,
   });
   if (r.answer) {
-    const file = findRollout(r.answer.sessionId, cwd, 0);
+    const file = findRollout(r.answer.sessionId);
     const usage = file ? readRollout(file).usage : null;
     // finish() reads usage from turn.completed lines, as codex exec --json prints them
     const stdout = usage ? JSON.stringify({ type: "turn.completed", usage }) + "\n" : "";

@@ -26,6 +26,7 @@ trap cleanup EXIT
 
 # mkmeta <meta file> <lane key> <output file> [tab dir]
 mkmeta() { jq -nc --arg k $2 --arg s $3.rex.json --arg t ${4:-$T/tabs/review-x} '{label:("lane " + $k), tab:"review x", tab_dir:$t, lane_key:$k, sidecar:$s}' > $1; }
+keys() { [[ -f $T/rex/keys.log ]] && wc -l < $T/rex/keys.log | tr -d ' ' || print 0; }
 calls() { grep -c "^$1 " $T/rex/calls.log 2>/dev/null || print 0; }
 
 print "== 1. a claude lane in Rex answers exactly as the headless run"
@@ -110,7 +111,38 @@ env -u CLAUDE_BIN CLAUTH_BIN=$FX/clauth FAKE_CLAUTH_LOG=$T/clauth.log CLAUDE_CON
 checkeq "SPEC_LANE_CLAUTH_PROFILE picks another profile" "start iwc" "$(tail -1 $T/clauth.log)"
 checkeq "an explicit CLAUDE_BIN starts claude directly" 3 "$(CLAUTH_BIN=$FX/clauth FAKE_CLAUTH_LOG=$T/clauth.log CLAUDE_CONFIG_DIR=$T/home/.clauth/profiles/iwc/runtime-7-0 SPEC_LANE_META=$T/m7.json node $CC task --read-only "review it" >/dev/null 2>&1; wc -l < $T/clauth.log | tr -d ' ')"
 
-print "== 7. the tracker: lane metadata inside a live Rex only"
+print "== 7. review fixes: trust prompt, flaky Rex calls, uncertain launch, codex rollout fallback"
+cd $T/wt
+mkmeta $T/m8.json lane-t $T/t.md $T/tabs/trust
+# a dialog for another folder whose path starts with the lane's: never answered
+print -- "Folder access\n$(pwd -P)-other\nTrust this folder? Codex can read files here." > $T/rex/screen
+FAKE_DELAY_MS=2500 SPEC_LANE_META=$T/m8.json node $CX task --read-only "review it" >/dev/null 2>&1
+checkeq "a trust dialog for a sibling folder is not answered" 0 "$(keys)"
+# the lane's own dialog, still on screen after the answer: answered exactly once
+print -- "Folder access\n$(pwd -P)\nTrust this folder? Codex can read files here." > $T/rex/screen
+OUT=$(FAKE_DELAY_MS=3000 SPEC_LANE_META=$T/m8.json node $CX task --read-only "review it" 2>/dev/null)
+checkeq "the lane's own dialog is answered once" "1 enter" "$(keys) $(tail -1 $T/rex/keys.log 2>/dev/null)"
+checkeq "…and the lane still answers" "$OUT_CH" "$OUT"
+rm -f $T/rex/screen
+# one failed block inspect (a lost connection) is not a closed pane
+touch $T/rex/flaky
+OUT=$(FAKE_DELAY_MS=2000 SPEC_LANE_META=$T/m8.json node $CC task --read-only "review it" 2>$T/f.err); RC=$?
+checkeq "a transient Rex failure does not fail the lane" "0 $OUT_H" "$RC $OUT"
+# rex run reports failure but the block started: the lane fails, it is never also run headless
+mkmeta $T/m9.json lane-u $T/u.md $T/tabs/uncertain
+heads=$(grep -c '"-p"' $T/cli.log)
+FAKE_DELAY_MS=60000 FAKE_REX_RUN_LIE=1 SPEC_LANE_META=$T/m9.json node $CC task --read-only "review it" >/dev/null 2>$T/u.err; RC=$?
+checknot "an uncertain launch fails the lane" 0 "$RC"
+check "…saying the session started" 'but the lane' "$(cat $T/u.err)"
+checkeq "…and runs no headless copy" "$heads" "$(grep -c '"-p"' $T/cli.log)"
+# codex: no notify for the real turn, Rex reports done -> the answer of this thread, from this turn
+mkmeta $T/m10.json lane-r $T/r.md $T/tabs/rollout
+print done > $T/rex/state
+OUT=$(FAKE_MODE=nonotify SPEC_LANE_META=$T/m10.json node $CX task --read-only --timeout-sec 30 "review it" 2>$T/r.err); RC=$?
+rm -f $T/rex/state
+checkeq "codex rollout fallback: this thread's answer from this turn" "0 $OUT_CH" "$RC $OUT"
+
+print "== 8. the tracker: lane metadata inside a live Rex only"
 cd $T
 rt_use_server $T/srv
 rt_start $RT_SERVER $T/srv.err

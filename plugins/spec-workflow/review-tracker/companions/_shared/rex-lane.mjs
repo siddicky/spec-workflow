@@ -24,6 +24,8 @@ export const REX_TURN_END = path.join(HERE, "rex-turn-end.mjs");
 const KILL_GRACE_MS = 5000;
 
 export class RexUnavailable extends Error {}
+// the launch may have started a session: the lane must fail, not fall back to headless
+export class RexLaunchUncertain extends Error {}
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -41,7 +43,9 @@ export function rex(env, args, { timeoutMs = 10000 } = {}) {
   const out = (r.stdout || "").trim();
   let json = null;
   try { json = out ? JSON.parse(out) : null; } catch {}
-  return { ok: r.status === 0 && !r.error, out, err: [(r.stderr || "").trim(), r.error?.message].filter(Boolean).join(" "), json };
+  const err = [(r.stderr || "").trim(), r.error?.message].filter(Boolean).join(" ");
+  // gone: Rex answered that the target does not exist (exit 3 / "not found"), as opposed to a timeout or a lost connection
+  return { ok: r.status === 0 && !r.error, out, err, json, gone: !r.error && r.status !== 0 && (r.status === 3 || /not found/i.test(err)) };
 }
 
 // The lane's Rex context, or null for the headless path: lane metadata from the tracker, REVIEW_TRACKER_REX not "0",
@@ -80,8 +84,9 @@ async function withLock(dir, fn) {
   try { return await fn(); } finally { fs.rmSync(lock, { recursive: true, force: true }); }
 }
 
-function blockAlive(ctx, id) {
-  return Boolean(id) && rex(ctx.env, ["block", "inspect", id, "-s", ctx.session, "--json"], { timeoutMs: 5000 }).ok;
+// only a block Rex says does not exist is gone; a failed call (timeout, lost connection) proves nothing
+function blockGone(ctx, id) {
+  return !id || rex(ctx.env, ["block", "inspect", id, "-s", ctx.session, "--json"], { timeoutMs: 5000 }).gone;
 }
 function windowAlive(ctx, id) {
   return Boolean(id) && rex(ctx.env, ["window", "inspect", id, "-s", ctx.session, "--json"], { timeoutMs: 5000 }).ok;
@@ -89,59 +94,80 @@ function windowAlive(ctx, id) {
 
 // Place the block: the run's first lane opens the tab (a new window, focus kept where it is); later lanes split it into
 // two columns stacked alternately; a lane key already in the tab (a retry, the next cycle) replaces its old pane.
-async function placeBlock(ctx, { label, cwd, command }) {
+async function placeBlock(ctx, { label, cwd, command, specFile }) {
   const { meta } = ctx;
   return withLock(meta.tab_dir, async () => {
     const tabFile = path.join(meta.tab_dir, "tab.json");
     let tab = readJson(tabFile);
     if (!tab || !windowAlive(ctx, tab.window_id)) tab = { window_id: null, label: meta.tab, blocks: [] };
-    tab.blocks = tab.blocks.filter((b) => blockAlive(ctx, b.block_id));
+    tab.blocks = tab.blocks.filter((b) => !blockGone(ctx, b.block_id));
     const common = ["-s", ctx.session, "--focus=false", "--json", "--keep-open", "--shell=none", "--label", label, "-c", cwd, "--", ...command];
     let res, windowId = tab.window_id;
     const prev = tab.blocks.find((b) => b.key === meta.lane_key);
+    // A failed rex run/split may still have started the block (a reply lost to a timeout). The trampoline deletes
+    // spec.json as it starts, so: spec.json gone = the session is running somewhere, never fall back to headless
+    // (that would put two writers in one worktree); still there = nothing started, remove it so a late start
+    // cannot run, and fall back.
+    const failed = async (what, r) => {
+      await sleep(2000);
+      if (!fs.existsSync(specFile)) throw new RexLaunchUncertain(`${what} reported failure (${r.err || r.out || "no reply"}) but the lane's session started; its block is unknown`);
+      fs.rmSync(specFile, { force: true });
+      throw new RexUnavailable(`${what} failed: ${r.err || r.out}`);
+    };
     if (!windowId) {
       res = rex(ctx.env, ["run", ...common]);
-      if (!res.ok || !res.json?.window_id) throw new RexUnavailable(`rex run failed: ${res.err || res.out}`);
+      if (!res.ok || !res.json?.window_id || !res.json?.block_ids?.[0]) await failed("rex run", res);
       windowId = res.json.window_id;
-      if (meta.tab) rex(ctx.env, ["window", "rename", windowId, meta.tab, "-s", ctx.session]);
     } else {
       const k = tab.blocks.length;
       const anchor = prev ? prev.block_id : k === 1 ? tab.blocks[0].block_id : tab.blocks[k - 2].block_id;
       const dir = prev || k === 1 ? "right" : "below";
       res = rex(ctx.env, ["split", "-b", anchor, "--split", dir, ...common]);
-      if (!res.ok) throw new RexUnavailable(`rex split failed: ${res.err || res.out}`);
+      if (!res.ok || !res.json?.block_ids?.[0]) await failed("rex split", res);
     }
-    const blockId = res.json?.block_ids?.[0];
-    if (!blockId) throw new RexUnavailable(`rex returned no block id: ${res.out}`);
-    if (prev) {
-      rex(ctx.env, ["block", "close", prev.block_id, "-s", ctx.session]);
-      tab.blocks = tab.blocks.map((b) => (b === prev ? { key: meta.lane_key, block_id: blockId } : b));
-    } else tab.blocks.push({ key: meta.lane_key, block_id: blockId });
-    tab.window_id = windowId;
-    writeAtomic(tabFile, JSON.stringify(tab, null, 2) + "\n");
+    const blockId = res.json.block_ids[0];
+    // the block exists: nothing below may fail the launch (bookkeeping is best-effort)
+    try {
+      if (!tab.window_id && meta.tab) rex(ctx.env, ["window", "rename", windowId, meta.tab, "-s", ctx.session]);
+      if (prev) {
+        rex(ctx.env, ["block", "close", prev.block_id, "-s", ctx.session]);
+        tab.blocks = tab.blocks.map((b) => (b === prev ? { key: meta.lane_key, block_id: blockId } : b));
+      } else tab.blocks.push({ key: meta.lane_key, block_id: blockId });
+      tab.window_id = windowId;
+      writeAtomic(tabFile, JSON.stringify(tab, null, 2) + "\n");
+    } catch (e) {
+      process.stderr.write(`rex-lane: tab bookkeeping failed (${e.message}); the lane runs on\n`);
+    }
     return { windowId, blockId };
   });
 }
 
 // Each CLI's first-run "trust this folder?" dialog, as it reads on screen, and the keys that accept it.
+// after: the text the dialog shows right after the folder path, so the path must match exactly (not as a prefix)
 export const TRUST_PROMPTS = {
-  claude: { re: /Is this a project you created or one you trust/, keys: ["down", "enter"] },
-  codex: { re: /Trust this folder\?/, keys: ["enter"] },
-  grok: { re: /Do you trust the contents of this directory\?/, keys: ["y"] },
-  muse: { re: /Do you trust this workspace\?/, keys: ["1", "enter"] },
+  claude: { re: /Is this a project you created or one you trust/, after: "Quick safety check", keys: ["down", "enter"] },
+  codex: { re: /Trust this folder\?/, after: "Trust this folder?", keys: ["enter"] },
+  grok: { re: /Do you trust the contents of this directory\?/, after: "Grok Build may", keys: ["y"] },
+  muse: { re: /Do you trust this workspace\?/, after: "Trusting allows", keys: ["1", "enter"] },
 };
+const SCREEN_LINES = 60; // the dialog on screen now, not one left in scrollback
 const compact = (s) => String(s).replace(/\s+/g, "");
 
-// Accept the trust dialog for the lane's own folder only: the screen must name the lane's cwd.
+// Accept the trust dialog once, for the lane's own folder only: the dialog on screen must name exactly the lane's cwd
+// (the path immediately followed by the dialog's next words). After one answer the dialog stays in the scrollback,
+// so it is never answered again.
 function answerTrust(ctx, blockId, cli, cwd, state) {
   const t = TRUST_PROMPTS[cli];
-  if (!t || state.answered >= 3) return;
-  const cap = rex(ctx.env, ["capture", "-b", blockId, "-s", ctx.session], { timeoutMs: 5000 });
-  if (!cap.ok || !t.re.test(cap.out)) return;
-  const screen = compact(cap.out);
+  if (!t || state.answered >= 1) return;
+  const cap = rex(ctx.env, ["capture", "-b", blockId, "-s", ctx.session, "--trim"], { timeoutMs: 5000 });
+  if (!cap.ok) return;
+  const visible = cap.out.split("\n").slice(-SCREEN_LINES).join("\n");
+  if (!t.re.test(visible)) return;
+  const screen = compact(visible);
   let real = cwd;
   try { real = fs.realpathSync(cwd); } catch {}
-  if (!screen.includes(compact(cwd)) && !screen.includes(compact(real))) return;
+  const tail = compact(t.after);
+  if (!screen.includes(compact(cwd) + tail) && !screen.includes(compact(real) + tail)) return;
   rex(ctx.env, ["send-key", "-b", blockId, "-s", ctx.session, ...t.keys]);
   state.answered += 1;
   process.stderr.write(`${cli}-companion: rex: accepted the ${cli} trust prompt for ${real}\n`);
@@ -191,19 +217,20 @@ export async function runInRex(ctx, { cli, cmd, args, env, cwd, timeoutSec, idle
   const { meta } = ctx;
   const files = laneFiles(meta);
   const work = files.work;
-  // the hook's log is left alone: the CLI's argv already names it
-  for (const f of [files.pidfile, files.exitfile]) fs.rmSync(f, { force: true });
-  fs.mkdirSync(work, { recursive: true });
-  try { fs.writeFileSync(files.events, ""); } catch {}
   const w = { ...files, startedAt: Date.now(), cwd };
   const specFile = path.join(work, "spec.json");
-  writeAtomic(specFile, JSON.stringify({ cmd, args, env, cwd, pidfile: w.pidfile, exitfile: w.exitfile, resume_hint: resumeHint }));
   const label = meta.label || `${cli} lane`;
   let placed;
   try {
-    placed = await placeBlock(ctx, { label, cwd, command: [process.execPath, REX_EXEC, specFile] });
+    // the hook's log is emptied, not removed: the CLI's argv already names it
+    for (const f of [files.pidfile, files.exitfile]) fs.rmSync(f, { force: true });
+    fs.mkdirSync(work, { recursive: true });
+    fs.writeFileSync(files.events, "");
+    writeAtomic(specFile, JSON.stringify({ cmd, args, env, cwd, pidfile: w.pidfile, exitfile: w.exitfile, resume_hint: resumeHint }));
+    placed = await placeBlock(ctx, { label, cwd, specFile, command: [process.execPath, REX_EXEC, specFile] });
   } catch (e) {
-    fs.rmSync(work, { recursive: true, force: true });
+    if (e instanceof RexLaunchUncertain) throw e;
+    fs.rmSync(specFile, { force: true });
     throw e instanceof RexUnavailable ? e : new RexUnavailable(e.message);
   }
   const info = { session_id: ctx.session, window_id: placed.windowId, block_id: placed.blockId, label, tab: meta.tab ?? null, cli, cli_session_id: cliSessionId, started_at: new Date(w.startedAt).toISOString() };
@@ -256,7 +283,8 @@ export async function runInRex(ctx, { cli, cmd, args, env, cwd, timeoutSec, idle
       }
       if (Date.now() - lastBlockCheck > 5000) {
         lastBlockCheck = Date.now();
-        if (!blockAlive(ctx, placed.blockId)) {
+        // twice in a row, a second apart: one confirmed answer can still race the pane's creation
+        if (blockGone(ctx, placed.blockId) && (await sleep(1000), blockGone(ctx, placed.blockId))) {
           const late = pick(readEvents(w.events), w);
           if (late) { result.answer = late; break; }
           result.failure = `the lane's Rex block ${placed.blockId} was closed before the ${cli} session answered`;

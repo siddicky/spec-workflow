@@ -19,17 +19,21 @@ start_block() {
 }
 case "$1 $2" in
   "session inspect") [[ $3 == session:live ]] && { print '{"session_id":"session:live"}'; exit 0 } || { print -u2 "session target \"$3\" not found"; exit 3 } ;;
-  "block inspect") [[ -f $D/blocks/${3#block:}.pid && ! -f $D/blocks/${3#block:}.closed ]] && { print '{"block":{}}'; exit 0 } || exit 3 ;;
+  "block inspect") [[ -f $D/flaky ]] && { rm -f $D/flaky; print -u2 "fake rex: connection reset"; exit 1 }
+    [[ -f $D/blocks/${3#block:}.pid && ! -f $D/blocks/${3#block:}.closed ]] && { print '{"block":{}}'; exit 0 } || exit 3 ;;
   "window inspect") [[ -f $D/windows/${3#window:} ]] && { print '{}'; exit 0 } || exit 3 ;;
   "window rename") exit 0 ;;
   "window close") rm -f $D/windows/${3#window:}; for p in $D/blocks/*.pid(N); do kill -HUP -- -$(cat $p) 2>/dev/null; touch ${p%.pid}.closed; done; exit 0 ;;
   "block close") [[ -f $D/blocks/${3#block:}.pid ]] && kill -HUP -- -$(cat $D/blocks/${3#block:}.pid) 2>/dev/null; touch $D/blocks/${3#block:}.closed; exit 0 ;;
-  "block call") print '{"records":[]}'; exit 0 ;;
+  "block call") [[ -f $D/state ]] && print -r -- "{\"records\":[{\"state\":\"$(cat $D/state)\"}]}" || print '{"records":[]}'; exit 0 ;;
 esac
 case $1 in
-  run) w=$(next_id window); touch $D/windows/${w#window:}; b=$(start_block "$@"); print -r -- "{\"window_id\":\"$w\",\"block_ids\":[\"$b\"]}" ;;
+  run) w=$(next_id window); touch $D/windows/${w#window:}; b=$(start_block "$@")
+    # FAKE_REX_RUN_LIE: the block starts but the reply is lost (a timeout)
+    [[ -n ${FAKE_REX_RUN_LIE:-} ]] && { print -u2 "fake rex: timeout"; exit 1 }
+    print -r -- "{\"window_id\":\"$w\",\"block_ids\":[\"$b\"]}" ;;
   split) b=$(start_block "$@"); print -r -- "{\"block_ids\":[\"$b\"]}" ;;
   capture) cat $D/screen 2>/dev/null; exit 0 ;;
-  send-key) exit 0 ;;
+  send-key) print -r -- "${@[-1]}" >> $D/keys.log; exit 0 ;;
   *) print -u2 "fake rex: unsupported: $*"; exit 2 ;;
 esac
