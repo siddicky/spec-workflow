@@ -490,6 +490,26 @@ export function claudeLauncher(env = process.env) {
   return { cmd: CLAUDE_BIN, pre: [], resume: "claude", profile: null };
 }
 
+// The orchestrating Claude Code session's own markers, which a lane inherits through the background task that
+// launched it. A live lane is a session of its own: with CLAUDE_CODE_CHILD_SESSION it saves no transcript (no usage, no
+// resume), and the parent's session id, messaging socket and effort would leak into it. SPEC_LANE_CLAUDE_KEEP_ENV=1 keeps them.
+const PARENT_SESSION_ENV = ["CLAUDECODE", "CLAUDE_CODE_CHILD_SESSION", "CLAUDE_CODE_CHILD_NOTES_DIR", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_MESSAGING_SOCKET", "CLAUDE_CODE_MESSAGING_TOKEN", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_EXECPATH", "CLAUDE_CODE_SESSION_ATTENDED", "CLAUDE_PID", "CLAUDE_EFFORT"];
+export function laneSessionEnv(env = process.env) {
+  if (env.SPEC_LANE_CLAUDE_KEEP_ENV === "1") return env;
+  const out = { ...env };
+  for (const k of PARENT_SESSION_ENV) delete out[k];
+  return out;
+}
+
+// Extra flags every live Claude lane starts with, as `clauth start` adds CLAUTH_START_FLAGS by hand. Default
+// --dangerously-skip-permissions: a lane session never stops on a permission prompt. It replaces plan mode on read-only
+// lanes; their edit tools stay denied (--disallowed-tools), but a Bash command could still write.
+// SPEC_LANE_CLAUDE_FLAGS overrides (space-separated; "" for none, which keeps plan mode on read-only lanes).
+export function laneSessionFlags(env = process.env) {
+  const v = env.SPEC_LANE_CLAUDE_FLAGS ?? "--dangerously-skip-permissions";
+  return v.split(/\s+/).filter(Boolean);
+}
+
 async function runClaudeRex(ctx, { prompt, model, effort, advisorModel = "", readOnly, fullAccess, disallowedTools, mcpConfig, strictMcp, resumeSessionId, timeoutSec }) {
   const files = laneFiles(ctx.meta);
   const sessionId = resumeSessionId ? null : crypto.randomUUID();
@@ -501,12 +521,15 @@ async function runClaudeRex(ctx, { prompt, model, effort, advisorModel = "", rea
   const useModel = model || DEFAULT_MODEL;
   if (useModel) args.push("--model", useModel);
   if (effort) args.push("--effort", effort);
+  const extra = laneSessionFlags();
+  const skipPerms = extra.includes("--dangerously-skip-permissions");
+  args.push(...extra);
   if (readOnly) {
-    args.push("--permission-mode", "plan");
+    if (!skipPerms) args.push("--permission-mode", "plan");
     args.push("--disallowed-tools", [...READ_ONLY_DISALLOWED_TOOLS, "ExitPlanMode", "AskUserQuestion", ...(disallowedTools ? [disallowedTools] : [])].join(","));
     if (!mcpConfig) strictMcp = true;
   } else {
-    args.push("--permission-mode", fullAccess ? "bypassPermissions" : "acceptEdits");
+    if (!skipPerms) args.push("--permission-mode", fullAccess ? "bypassPermissions" : "acceptEdits");
     args.push("--disallowed-tools", ["AskUserQuestion", ...(disallowedTools ? [disallowedTools] : [])].join(","));
   }
   if (mcpConfig) args.push("--mcp-config", mcpConfig);
@@ -520,7 +543,7 @@ async function runClaudeRex(ctx, { prompt, model, effort, advisorModel = "", rea
   const launcher = claudeLauncher();
   if (launcher.profile) process.stderr.write(`claude-companion: rex: starting the session with clauth start ${launcher.profile}\n`);
   const r = await runInRex(ctx, {
-    cli: "claude", cmd: launcher.cmd, args: [...launcher.pre, ...args], env: process.env, cwd: process.cwd(), timeoutSec, idleTimeoutSec: IDLE_TIMEOUT_SEC, pick,
+    cli: "claude", cmd: launcher.cmd, args: [...launcher.pre, ...args], env: laneSessionEnv(), cwd: process.cwd(), timeoutSec, idleTimeoutSec: IDLE_TIMEOUT_SEC, pick,
     // a write-capable session no supervisor stops (no SPEC_RALPH_CHILD_PIDFILE) is stopped after its answer
     keepAlive: readOnly || Boolean(process.env.SPEC_RALPH_CHILD_PIDFILE),
     resumeHint: `cd ${rexShq(process.cwd())} && ${launcher.resume} --resume ${resumeSessionId ?? sessionId}`,

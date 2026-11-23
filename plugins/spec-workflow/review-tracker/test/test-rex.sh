@@ -43,9 +43,13 @@ check "the sidecar records the block" 'block:fake-' "$(jq -r .block_id $T/a.md.r
 check "…and the claude session id" '-' "$(jq -r .cli_session_id $T/a.md.rex.json)"
 checkeq "…outcome answered" answered "$(jq -r .outcome $T/a.md.rex.json)"
 checkeq "the CLI ran interactively (no -p) with lane metadata" 'false true' "$(tail -1 $T/cli.log | jq -r '[(.args | index("-p") != null), .rex] | join(" ")')"
-check "read-only flags carried over: plan mode, edit tools and the prompts denied" 'plan Edit,Write,NotebookEdit,ExitPlanMode,AskUserQuestion' "$(tail -1 $T/cli.log | jq -r '.args as $a | [$a[($a | index("--permission-mode")) + 1], $a[($a | index("--disallowed-tools")) + 1]] | join(" ")')"
+checkeq "a live lane skips permission prompts (no plan mode), edit tools and the prompts still denied" 'true false Edit,Write,NotebookEdit,ExitPlanMode,AskUserQuestion' "$(tail -1 $T/cli.log | jq -r '.args as $a | [($a | index("--dangerously-skip-permissions") != null), ($a | index("--permission-mode") != null), $a[($a | index("--disallowed-tools")) + 1]] | map(tostring) | join(" ")')"
+mkmeta $T/m1b.json lane-flags $T/a-flags.md $T/tabs/flags
+CLAUDE_CODE_CHILD_SESSION=1 SPEC_LANE_CLAUDE_FLAGS= SPEC_LANE_META=$T/m1b.json node $CC task --read-only "review it" >/dev/null 2>&1
+checkeq "SPEC_LANE_CLAUDE_FLAGS='' keeps plan mode on a read-only lane" 'false plan' "$(tail -1 $T/cli.log | jq -r '.args as $a | [($a | index("--dangerously-skip-permissions") != null), $a[($a | index("--permission-mode")) + 1]] | map(tostring) | join(" ")')"
+checkeq "the parent session's CLAUDE_CODE_CHILD_SESSION does not reach the lane session" null "$(tail -1 $T/cli.log | jq -r .child)"
 checkeq "the session stays open after the answer" alive "$(kill -0 $(cut -d' ' -f1 $T/a.md.rex.d/child.pid) 2>/dev/null && print alive || print gone)"
-checkeq "the tab was opened with rex run" 1 "$(calls run)"
+checkeq "the tab was opened with rex run" 2 "$(calls run)"
 
 print "== 2. lanes of one run share a tab; a lane's next attempt replaces its pane"
 mkmeta $T/m2.json lane-b $T/b.md
@@ -54,7 +58,7 @@ mkmeta $T/m3.json lane-c $T/c.md
 ( SPEC_LANE_META=$T/m3.json node $CC task --read-only "review c" > $T/c.md 2>$T/c.err ) &
 wait
 checkeq "both concurrent lanes answered" "$OUT_H|$OUT_H" "$(cat $T/b.md)|$(cat $T/c.md)"
-checkeq "no second window: the run's tab was split" "1 2" "$(calls run) $(calls split)"
+checkeq "no second window: the run's tab was split (one more window: the flags check's own tab)" "2 2" "$(calls run) $(calls split)"
 checkeq "the tab holds three lane blocks" 3 "$(jq '.blocks | length' $T/tabs/review-x/tab.json)"
 OLD=$(jq -r '.blocks[] | select(.key == "lane-a") | .block_id' $T/tabs/review-x/tab.json)
 SPEC_LANE_META=$T/m1.json node $CC task --read-only "review again" > $T/a2.md 2>/dev/null
