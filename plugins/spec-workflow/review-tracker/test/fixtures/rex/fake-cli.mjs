@@ -11,7 +11,7 @@ const kind = path.basename(process.argv[1]).replace(/\.mjs$/, "");
 const args = process.argv.slice(2);
 const mode = process.env.FAKE_MODE || "answer";
 const ANSWER = "review body\nVERDICT: SHIP";
-if (process.env.FAKE_CLI_LOG) fs.appendFileSync(process.env.FAKE_CLI_LOG, JSON.stringify({ kind, args, rex: Boolean(process.env.SPEC_LANE_META) }) + "\n");
+if (process.env.FAKE_CLI_LOG) fs.appendFileSync(process.env.FAKE_CLI_LOG, JSON.stringify({ kind, args, rex: Boolean(process.env.SPEC_LANE_META), child: process.env.CLAUDE_CODE_CHILD_SESSION ?? null }) + "\n");
 const prompt = args.includes("--") ? args[args.indexOf("--") + 1] : null;
 const stayOpen = () => setInterval(() => {}, 1000);
 
