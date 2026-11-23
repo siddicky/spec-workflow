@@ -107,6 +107,9 @@ function dockerError(prefix, err, model) {
 }
 
 export const commandClaim = (command) => "check-" + digest(command).slice(0, 20);
+// What a receipt's check exercised (1.20.0): a SQL statement against a database (sql), a test run (unit), or a request
+// through the deployed app's own interface (app). Absent = not stated. Reviews may claim user-facing effects only from app.
+export const CHECK_LEVELS = ["sql", "unit", "app"];
 export const runtimeAssertion = (value) => /\bE-[0-9a-f]{32}\b/.exec(value ?? "")?.[0];
 
 function validateRecipe(model, root) {
@@ -276,13 +279,14 @@ export function deploymentStore(stateDir) {
     const logs = redact(stdout + stderr, json(path.join(dir, "compose.json")));
     return { ...info, services: rows, logs: logs.slice(-8000) };
   };
-  const check = async (run, { deployment_id: id, claim, service, argv, expected, observation, verdict = "verified", timeout_sec = 120 }) => {
+  const check = async (run, { deployment_id: id, claim, service, argv, expected, observation, verdict = "verified", timeout_sec = 120, level }) => {
     if (!claimPattern.test(claim ?? "") || !servicePattern.test(service ?? "") || !Array.isArray(argv) || !argv.length ||
         argv.some((arg) => typeof arg !== "string" || arg.includes("\0")) || !argv[0] ||
         typeof expected !== "string" || !expected.trim() || expected.includes("\n") || expected.length > 1000 ||
         typeof observation !== "string" || !observation.trim() || observation.length > 1000 ||
         !["verified", "contradicted"].includes(verdict) || !Number.isInteger(timeout_sec) || timeout_sec < 1 || timeout_sec > 600)
       throw new Error("claim, service, argv, observation and one exact expected output line are required");
+    if (level !== undefined && !CHECK_LEVELS.includes(level)) throw new Error(`level must be one of ${CHECK_LEVELS.join(", ")}`);
     const dir = location(run, id);
     const info = metadata(dir);
     if (info.status !== "ready") throw new Error("deployment is not ready");
@@ -309,7 +313,7 @@ export function deploymentStore(stateDir) {
     // Raw program output can contain secrets. Persist only the selected assertion and outcome.
     const receipt = { evidence_id: "E-" + crypto.randomBytes(16).toString("hex"), run_id: run, deployment_id: id,
       target: info.target, source: info.source, recipe_digest: info.recipe_digest, images, claim, service, argv, expected, observation,
-      outcome, exit_code: exitCode, ...(reason ? { reason } : {}), finished_at: new Date().toISOString() };
+      outcome, exit_code: exitCode, ...(level ? { level } : {}), ...(reason ? { reason } : {}), finished_at: new Date().toISOString() };
     write(path.join(runDir(run), receipt.evidence_id + ".json"), receipt);
     return receipt;
   };
@@ -363,7 +367,8 @@ export function registerDeploymentTools(tools, { store, resolveTarget, ToolError
       }],
     run_claim_check: ["Run a targeted check in a deployed service. Evidence requires exit zero with the exact expected assertion line on stdout.",
       { deployment_id: string, claim: string, service: string, argv: { type: "array", items: string }, expected: string,
-        observation: string, verdict: { type: "string", enum: ["verified", "contradicted"] }, timeout_sec: { type: "integer" } },
+        observation: string, verdict: { type: "string", enum: ["verified", "contradicted"] }, timeout_sec: { type: "integer" },
+        level: { type: "string", enum: CHECK_LEVELS, description: "what the check exercised: sql (a statement against the database), unit (a test run), app (a request through the deployed app's own interface); stored on the receipt" } },
       ["deployment_id", "claim", "service", "argv", "expected", "observation"], (p) => store.check(p.run_id, p)],
     get_deployment_status: ["List a run's deployments or return one deployment and service readiness, including historical deployments. Optionally read recent test-service logs by name.",
       { deployment_id: string, logs_service: string }, [], (p) => p.deployment_id ? store.status(p.run_id, p.deployment_id, p.logs_service) : { deployments: store.list(p.run_id), claims: store.receipts(p.run_id) }],

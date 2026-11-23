@@ -103,7 +103,7 @@ import * as REX from "./rex.mjs";
 // Durable writes; the test runner turns fsync off (it dominates run time under parallel load). Production keeps it.
 const FSYNC = process.env.REVIEW_TRACKER_NO_FSYNC !== "1";
 const SERVER_NAME = "review-tracker";
-const SERVER_VERSION = "1.19.0";
+const SERVER_VERSION = "1.20.0";
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 // Where the run index (+ its lock/quarantine files) lives. Default: beside this file (legacy install,
 // tests). Packaged as a plugin the install dir is replaced on update, so the launcher points
@@ -614,8 +614,8 @@ function findingConsensus(f) {
   // a re-report by a lane that had the original in its ledger is not independent
   const independent = new Set(f.independent_reports.filter((r) => r.blind !== false).map((r) => r.lane));
   const confirms = new Set(others.filter((a) => a.stance === "CONFIRM").map((a) => a.lane));
-  const evidencedConfirms = new Set(others.filter((a) => a.stance === "CONFIRM" && a.evidence).map((a) => a.lane));
-  const refutes = new Set(others.filter((a) => a.stance === "REFUTE" && a.evidence).map((a) => a.lane));
+  const evidencedConfirms = new Set(others.filter((a) => a.stance === "CONFIRM" && a.evidence && a.grade !== "read").map((a) => a.lane));
+  const refutes = new Set(others.filter((a) => a.stance === "REFUTE" && a.evidence && a.grade !== "read").map((a) => a.lane));
   return {
     independent_by: [...independent],
     confirmed_by: [...confirms],
@@ -2006,9 +2006,14 @@ function applyAttestation(state, laneName, att, source, force) {
     throw new ToolError(`${f.id}: lane ${laneName} authored the proposed fix — a different lane must attest it (self-preference guard)`);
   if (isFix && d.disposition !== "ADOPTED") throw new ToolError(`${f.id}: fix attestation on a ${d.disposition ?? "unadjudicated"} finding — only ADOPTED fixes are attested`);
   if (att.stance === "REFUTE" && !att.evidence) throw new ToolError(`${f.id}: REFUTE requires evidence (a refutation without evidence is an opinion)`);
+  // 1.20.0: on a pr-stage runtime run, a CONFIRM/REFUTE that cites no receipt is a "read" attestation (the lane read the
+  // code and says so). It is stored, but it never counts as evidenced corroboration and cannot adopt or reject. A cited
+  // receipt id must still validate: a wrong or stale E- id is an error, not a downgrade.
+  const readGrade = Boolean(state.runtime) && state.skeleton_stage === "pr" && !isFix && (att.stance === "CONFIRM" || att.stance === "REFUTE") &&
+    Orb.runtimeAssertion(att.evidence) === undefined;
   if (state.runtime && att.stance !== "CANNOT-VERIFY") {
     if (att.snapshot !== undefined && att.snapshot !== gatedSnapshot(state)) throw new ToolError("attestation snapshot is stale");
-    if (!(isFix && att.stance === "FIXED" && f.runtime_obligation && planObligation(state, f.runtime_obligation))) {
+    if (!readGrade && !(isFix && att.stance === "FIXED" && f.runtime_obligation && planObligation(state, f.runtime_obligation))) {
       const outcome = ["FIXED", "REFUTE"].includes(att.stance) ? "contradicted" : "verified";
       const receipt = reviewRunEvidence(state, f.id, att.evidence, outcome);
       if (att.stance === "FIXED") {
@@ -2028,6 +2033,7 @@ function applyAttestation(state, laneName, att, source, force) {
     claim_sha256: f.claim_sha256 ?? null,
     stance: att.stance,
     evidence: att.evidence ?? null,
+    ...(readGrade ? { grade: "read" } : {}),
     snapshot: att.snapshot ?? gatedSnapshot(state),
     cycle: state.cycle,
     ts: nowIso(),
@@ -2279,7 +2285,7 @@ tools.reconcile_review = {
 
 tools.record_result = {
   description:
-    "Record a lane's outcome for the current cycle. kind=review (default): the output file is always parsed (FINAL LINE verdict contract; required under gate_rule=verdict, optional calibration under consensus) and an explicit verdict must agree with it unless force=true; dead is only possible without a verdict. kind=attest: parses ATTEST lines into attestations. kind=propose: records the proposal artifact.",
+    "Record a lane's outcome for the current cycle. kind=review (default): the output file is always parsed (FINAL LINE verdict contract; required under gate_rule=verdict, optional calibration under consensus) and an explicit verdict must agree with it unless force=true; dead is only possible without a verdict. kind=attest: parses ATTEST lines into attestations (on a pr-stage runtime run a CONFIRM/REFUTE with no receipt id is stored with grade \"read\", see attest). kind=propose: records the proposal artifact.",
   schema: {
     type: "object",
     required: ["run_id", "lane"],
@@ -3350,7 +3356,7 @@ tools.status = {
 
 tools.attest = {
   description:
-    "Record cross-examination attestations for a lane manually (the operator read the lane's output, or ran that lens in-session). Open findings: CONFIRM | REFUTE (evidence required) | CANNOT-VERIFY. ADOPTED fixes: FIXED | PARTIAL | NOT-FIXED. Guards: a lane cannot confirm/refute its own report or attest a fix it proposed; one attestation per lane per finding per cycle (force=true replaces, history kept). If the lane has an attest task in flight, it is closed once every one of its findings is attested by that lane this cycle (attest_task_closed); otherwise attest_task_open lists what is left. A merged finding resolves to the finding that carries it. A FIXED attestation counts for the fix recorded before it (adjudicate cycle_fixed first).",
+    "Record cross-examination attestations for a lane manually (the operator read the lane's output, or ran that lens in-session). Open findings: CONFIRM | REFUTE (evidence required) | CANNOT-VERIFY. On a pr-stage runtime run (1.20.0) a CONFIRM or REFUTE that cites no OrbStack receipt (E- id) is stored with grade \"read\": the lane read the code. A read attestation never counts as evidenced corroboration and cannot adopt or reject a finding; a cited receipt id must still validate. ADOPTED fixes: FIXED | PARTIAL | NOT-FIXED. Guards: a lane cannot confirm/refute its own report or attest a fix it proposed; one attestation per lane per finding per cycle (force=true replaces, history kept). If the lane has an attest task in flight, it is closed once every one of its findings is attested by that lane this cycle (attest_task_closed); otherwise attest_task_open lists what is left. A merged finding resolves to the finding that carries it. A FIXED attestation counts for the fix recorded before it (adjudicate cycle_fixed first).",
   schema: {
     type: "object",
     required: ["run_id", "lane", "attestations"],
@@ -3437,7 +3443,7 @@ tools.apply_consensus = {
       let evidencedConfirms = c.evidenced_confirms_by;
       let refuters = c.refuted_by;
       if (requireJev) {
-        const others = f.attestations.filter((a) => a.lane !== f.lane && !a.superseded && a.evidence && (a.stance === "CONFIRM" || a.stance === "REFUTE"));
+        const others = f.attestations.filter((a) => a.lane !== f.lane && !a.superseded && a.evidence && a.grade !== "read" && (a.stance === "CONFIRM" || a.stance === "REFUTE"));
         const unchecked = others.filter((a) => jev.evidenceVerdict(a, threshold) === null).map((a) => a.lane);
         if (unchecked.length) {
           left.push(`${f.id}: attestations from ${[...new Set(unchecked)].join("+")} not Jev-checked yet — run jev_check_evidence`);

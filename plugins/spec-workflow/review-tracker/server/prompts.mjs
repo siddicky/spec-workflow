@@ -152,6 +152,7 @@ const PR_REVIEW_RULES = [
   "- Every finding names `file:line` at the PR head and says `[IN-DIFF]` (the line is in a changed hunk, so it can be an inline comment) or `[OUTSIDE-DIFF]` (an unchanged line; it goes in the review body).",
   "- Every finding says `[NEW-IN-PR]` (the base branch does not have this defect) or `[PRE-EXISTING]` (the base has it too; check with `git show <base>:<file>`). Report a pre-existing defect only when the PR touches the same code path.",
   "- For each CRITICAL or MAJOR, give the cheapest way to show it on a running copy of the PR head: the request, input or command and the output that proves it. The orchestrator runs it on a local deployment before the finding reaches the author.",
+  "- For every SQL statement the PR adds or changes, check each table and column it names against the checked-in schema or migrations, and say which file you checked. A test that passes against a fake or stubbed database is not evidence that the SQL runs.",
   "- Read-only: no network calls to production or any shared environment.",
 ];
 

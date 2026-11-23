@@ -15,6 +15,13 @@ A spec-first pipeline for Claude Code. Each stage writes a file you approve befo
 
 `/spec-ralplan`, `/spec-ralph` and `/spec-pr-review` make paid lane calls, and `/spec-ralph` gives its executors a full shell. They run only when you call them or approve them in `/spec-flow`. There is no `disable-model-invocation` flag, because spec-flow has to be able to invoke them after your go-ahead.
 
+## 0.16.0 — evidence rules for PR review (tracker 1.20.0)
+
+- `run_claim_check` takes an optional `level` (`sql`, `unit` or `app`), stored on the receipt. `/spec-pr-review` limits its wording by it: "reproduced" and user-facing effects only from an `app` receipt.
+- On a pr-stage runtime run, a codex CONFIRM or REFUTE that cites no receipt is stored with grade `read`. It never counts as evidenced corroboration and cannot adopt or reject a finding. A cited receipt id must still validate.
+- The `pr` lane rules now require every SQL statement the PR adds to be checked against the checked-in schema, and say a test against a fake database is not evidence.
+- `/spec-pr-review` gains: a `pr-sql` sweep with a `Schema:` line in the brief, a prior-replies step before scoping, an `evidence.md` table, a codex draft check before queueing, and a rule that production reads use the named read-only account with the queries listed in the brief.
+
 ## 0.15.0 — lanes as live Rex sessions (tracker 1.19.0)
 
 - Inside a Rex terminal, every Claude and Codex lane (review, cross-examination, proposal, gate, PR review, build executor, attester) runs as the real interactive CLI session in a Rex block, so you can watch it work, scroll it, and ask it follow-ups after it answers. Under a clauth profile the Claude sessions start with `clauth start <profile>` (`iwc`, `personal`, …), as you would start them by hand. Each run gets one tab (`review <name>`, `build <slug> w<n>`, `gate <slug> w<n>`) with its lanes tiled. A retry or the next cycle replaces the lane's pane. `close_run` / `close_impl_run` close the tabs (`REVIEW_TRACKER_REX_KEEP=1` keeps them).
