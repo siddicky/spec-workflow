@@ -15,6 +15,11 @@ A spec-first pipeline for Claude Code. Each stage writes a file you approve befo
 
 `/spec-ralplan`, `/spec-ralph` and `/spec-pr-review` make paid lane calls, and `/spec-ralph` gives its executors a full shell. They run only when you call them or approve them in `/spec-flow`. There is no `disable-model-invocation` flag, because spec-flow has to be able to invoke them after your go-ahead.
 
+## 0.15.1 — live Claude lanes skip permissions and report usage
+
+- A live Claude lane in Rex starts with `--dangerously-skip-permissions`, as `clauth start` does by hand, so it never waits on an approval prompt. Read-only lanes keep Edit, Write and NotebookEdit denied, but plan mode is off for them (see KNOWN-ISSUES). `SPEC_LANE_CLAUDE_FLAGS=""` turns it off.
+- The lane no longer inherits the launching Claude Code session's markers (`CLAUDE_CODE_CHILD_SESSION` and the rest), so it saves its transcript, can be resumed, and reports usage (`SPEC_FLOW_TELEMETRY`).
+
 ## 0.15.0 — lanes as live Rex sessions (tracker 1.19.0)
 
 - Inside a Rex terminal, every Claude and Codex lane (review, cross-examination, proposal, gate, PR review, build executor, attester) runs as the real interactive CLI session in a Rex block, so you can watch it work, scroll it, and ask it follow-ups after it answers. Under a clauth profile the Claude sessions start with `clauth start <profile>` (`iwc`, `personal`, …), as you would start them by hand. Each run gets one tab (`review <name>`, `build <slug> w<n>`, `gate <slug> w<n>`) with its lanes tiled. A retry or the next cycle replaces the lane's pane. `close_run` / `close_impl_run` close the tabs (`REVIEW_TRACKER_REX_KEEP=1` keeps them).
