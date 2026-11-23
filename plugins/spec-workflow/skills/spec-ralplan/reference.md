@@ -4,6 +4,8 @@ Vendored from the `adversarial-iteration-review` skill (sections: Dispatch model
 
 ## Dispatch model: direct background tasks, NOT subagent lanes
 
+**Inside Rex.** When this session runs in a Rex terminal, the tracker's lane commands start each Claude or Codex lane as a live interactive session in a Rex block: one tab per run (`review <name>`, `build <slug> w<n>`, `gate <slug> w<n>`), lanes tiled, focus left where it is. The block is recorded on the lane's result as `rex` (`status`, `impl_status`). Launch, wait for and record lanes exactly as described here: the command still writes the answer file and exits when the lane's first turn ends. Do not type into a lane's block, close it, or read it while the lane runs. The session stays open after its answer for the operator. Grok and Muse lanes still run headless. `REVIEW_TRACKER_REX=0` turns this off.
+
 The invoker (main session) launches every lane itself as a background Bash
 task; ZCode notifies on completion. Never route lanes through Agent-tool
 subagents. Two reasons, each of which cost failed cycles:

@@ -32,6 +32,7 @@ import * as EXP from "./experiment.mjs";
 import { reservePort, legacyPort } from "./ports.mjs";
 import * as OR from "./orchestration.mjs";
 import * as RT from "./ready-time.mjs";
+import * as REX from "./rex.mjs";
 // Durable writes; the test runner turns fsync off (it dominates run time under parallel load). Production keeps it.
 const FSYNC = process.env.REVIEW_TRACKER_NO_FSYNC !== "1";
 // The baseline matcher lives with wave-merge; a copy of the server without bin/ (the test harness) keeps the stored
@@ -3513,6 +3514,14 @@ export function registerImplTools(tools, H) {
       // unlaunched (impl_status lanes[].launch rebuilds the command)
       lane.launch_spec = { bin: "lane-iter.mjs", args, out: path.join(outDir, "lane-iter.out"), err: path.join(outDir, "lane-iter.err") };
       delete lane.launch_command;
+      // inside Rex: lane-iter passes this to the executor companion (SPEC_LANE_META), which runs the executor as a live
+      // session in the wave's tab; outside Rex no file is written and nothing changes
+      // a lane metadata file left by an earlier assignment of this iteration's directory (the tracker's own artifact)
+      try { if (fs.statSync(path.join(outDir, "lane.meta.json")).isFile()) fs.rmSync(path.join(outDir, "lane.meta.json")); } catch {}
+      REX.writeLaneMeta({
+        metaFile: path.join(outDir, "lane.meta.json"), outputFile: path.join(outDir, "executor.out"), tabsRoot: od(s, "rex"),
+        tab: `build ${s.slug} w${lane.wave}`, label: `${lane.id} ${task.id} i${k}`, key: lane.id, run_id: s.run_id, lane: lane.id, kind: "executor",
+      });
       const command = launchCommand(s, lane.launch_spec);
       H.pushEvent(s, `lane ${lane.id} (${task.id}) iteration ${k} assigned`);
       H.saveRun(s);
@@ -3616,6 +3625,9 @@ export function registerImplTools(tools, H) {
       lane.iterations += 1;
       lane.last_head_sha = r.head_sha;
       lane.last_check_output = lane.out_dir;
+      // the executor's live session in Rex, when it ran in one
+      const execRex = REX.readRexSidecar(path.join(lane.out_dir, "executor.out"));
+      if (execRex) lane.rex = execRex;
       const attemptEvidence = {
         attempt_id: lane.attempt_id ?? null,
         result_path: path.join(lane.out_dir, "result.json"),
@@ -3905,7 +3917,11 @@ export function registerImplTools(tools, H) {
       ].join("\n");
       fs.writeFileSync(promptFile, body);
       const effort = params.attester === undefined || params.attester === s.attester ? s.attester_effort : null;
-      const command = `cd ${H.shq(lane.worktree)} && node ${H.shq(exe)} task --read-only${effort ? ` --effort ${effort}` : ""} "$(cat ${H.shq(promptFile)})" > ${H.shq(outFile)} 2> ${H.shq(errFile)}`;
+      const rexPrefix = REX.laneMetaPrefix({
+        outputFile: outFile, tabsRoot: od(s, "rex"), tab: `gate ${s.slug} w${lane.wave}`, label: `${lane.id} attest (${attester})`,
+        key: lane.id, run_id: s.run_id, lane: lane.id, kind: "attest",
+      });
+      const command = `cd ${H.shq(lane.worktree)} && ${rexPrefix}node ${H.shq(exe)} task --read-only${effort ? ` --effort ${effort}` : ""} "$(cat ${H.shq(promptFile)})" > ${H.shq(outFile)} 2> ${H.shq(errFile)}`;
       lane.attest = {
         attempt_id: crypto.randomUUID(),
         lane: attester,
@@ -3956,6 +3972,8 @@ export function registerImplTools(tools, H) {
         throw new ToolError(`attester output not found: ${lane.attest.output_file} (${err.code ?? err.message})`);
       }
       const finishedAt = fileFinishedAt(lane.attest.output_file);
+      const attestRex = REX.readRexSidecar(lane.attest.output_file);
+      if (attestRex) lane.attest.rex = attestRex;
       const task = taskOf(s, lane.task_id);
       // the verdict, FLAG and PRIOR lines are read outside the test files of REPRO blocks: a test may quote such a line
       let scan = text;
@@ -5157,7 +5175,9 @@ export function registerImplTools(tools, H) {
           // the command of the iteration assigned last, while it runs: a dispatcher launches one a decider session left unlaunched
           launch: l.status === "running" && (l.launch_spec || l.launch_command) ? { command: launchCommand(s, l.launch_spec ?? l.launch_command), assigned_at: l.assigned_at ?? null } : null,
           // output_file and assigned_at: where an attester that is still running writes, for a dispatcher that waits on it (command: to launch it)
-          attest: l.attest ? { lane: l.attest.lane, stance: l.attest.stance, output_file: l.attest.output_file ?? null, assigned_at: l.attest.assigned_at ?? null, command: l.attest.command ?? null } : null,
+          attest: l.attest ? { lane: l.attest.lane, stance: l.attest.stance, output_file: l.attest.output_file ?? null, assigned_at: l.attest.assigned_at ?? null, command: l.attest.command ?? null, ...(l.attest.rex || REX.readRexSidecar(l.attest.output_file) ? { rex: l.attest.rex || REX.readRexSidecar(l.attest.output_file) } : {}) } : null,
+          // the executor's live session in Rex: the running iteration's block, else the last recorded one
+          ...(() => { const rx = (l.status === "running" && l.out_dir && REX.readRexSidecar(path.join(l.out_dir, "executor.out"))) || l.rex; return rx ? { rex: rx } : {}; })(),
         })),
         waves: s.waves.map((w) => ({
           n: w.n,
@@ -5517,6 +5537,8 @@ export function registerImplTools(tools, H) {
       if (multi(s)) s.final_heads = Object.fromEntries(repoIds(s).map((id) => [id, integrationHeadOrNull(s, id)]));
       else s.final_head = integrationHeadOrNull(s);
       s.closed_at = H.nowIso();
+      const rexTabs = REX.closeRunTabs(od(s, "rex"));
+      if (rexTabs.length) H.pushEvent(s, `closed ${rexTabs.length} Rex tab(s) of the run's lane sessions`);
       H.pushEvent(s, `run closed: ${params.outcome}${s.close_reason ? ` (${s.close_reason})` : ""}`);
       const report = writeReport(s);
       H.saveRun(s);

@@ -4,7 +4,6 @@
 
 ```
 .claude-plugin/marketplace.json       the local marketplace (spec-workflow-local)
-.github/workflows/test.yml            CI: every test suite on macOS
 docs/                                 these pages
 plugins/spec-workflow/
   .claude-plugin/plugin.json          plugin manifest and version
@@ -84,7 +83,7 @@ No suite makes a paid model call.
 
 ### Platform
 
-The suites are written for macOS: they use `/private/tmp`, BSD tools, and macOS's `sandbox-exec`. CI runs them on `macos-15` with Node 22 and `uv`. On Linux most suites run after installing `zsh` and `jq`, but several shards fail on path differences, on `main` as well; compare against `main` rather than reading those as regressions. Two checks in `test-impl.sh` need `uv` on the login `PATH`.
+The suites are written for macOS: they use `/private/tmp`, BSD tools, and macOS's `sandbox-exec`. There is no CI: run `run-all.sh` locally before a PR (Node 22 and `uv`). On Linux most suites run after installing `zsh` and `jq`, but several shards fail on path differences, on `main` as well; compare against `main` rather than reading those as regressions. Two checks in `test-impl.sh` need `uv` on the login `PATH`.
 
 ## Conventions
 

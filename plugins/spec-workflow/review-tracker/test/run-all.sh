@@ -58,6 +58,7 @@ SHARDS=(
   "escalation|test-escalation.sh|all|"
   "companions|companions.sh|all|"
   "edit-fallback|test-test-edit-fallback.sh|all|"
+  "rex|test-rex.sh|all|"
   "v13|test-v13.sh|all|"
   "v14|test-v14.sh|all|"
   "v15|test-v15.sh|all|"

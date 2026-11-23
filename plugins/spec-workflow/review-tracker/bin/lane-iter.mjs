@@ -981,6 +981,8 @@ async function laneIter(flags, outDir, partial) {
     GIT_CONFIG_KEY_0: "core.hooksPath",
     GIT_CONFIG_VALUE_0: hooksDir,
     SPEC_RALPH_CHILD_PIDFILE: childPidfile,
+    // inside Rex the tracker wrote this iteration's lane metadata: the executor runs as a live session in a Rex block
+    ...(fs.existsSync(path.join(outDir, "lane.meta.json")) ? { SPEC_LANE_META: path.join(outDir, "lane.meta.json") } : {}),
   };
   if (override)
     Object.assign(env, {

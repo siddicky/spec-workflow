@@ -1,0 +1,39 @@
+#!/bin/zsh
+# Fake rex CLI for test-rex.sh: records every call in $FAKE_REX_DIR/calls.log, "runs" a block's command in the
+# background (its own process group, like a terminal's foreground group) and answers with canned JSON.
+# Live session: session:live. Blocks and windows are marker files; closing a block hangs up its process group.
+D=${FAKE_REX_DIR:?}
+mkdir -p $D/blocks $D/windows
+print -r -- "$*" >> $D/calls.log
+next_id() { local n=$(( $(cat $D/seq 2>/dev/null || print 0) + 1 )); print $n > $D/seq; print "${1}:fake-$n"; }
+start_block() {
+  local id=$(next_id block) cmd=() seen=0 cwd=$PWD
+  local -a a=("$@")
+  local i
+  for (( i = 1; i <= $#a; i++ )); do
+    if (( seen )); then cmd+=("${a[i]}"); elif [[ ${a[i]} == -- ]]; then seen=1; elif [[ ${a[i]} == -c ]]; then cwd=${a[i+1]}; fi
+  done
+  ( cd $cwd && exec perl -e 'setpgrp(0,0); exec @ARGV' -- "${cmd[@]}" ) > $D/blocks/${id#block:}.screen 2>&1 &!
+  print $! > $D/blocks/${id#block:}.pid
+  print -r -- $id
+}
+case "$1 $2" in
+  "session inspect") [[ $3 == session:live ]] && { print '{"session_id":"session:live"}'; exit 0 } || { print -u2 "session target \"$3\" not found"; exit 3 } ;;
+  "block inspect") [[ -f $D/flaky ]] && { rm -f $D/flaky; print -u2 "fake rex: connection reset"; exit 1 }
+    [[ -f $D/blocks/${3#block:}.pid && ! -f $D/blocks/${3#block:}.closed ]] && { print '{"block":{}}'; exit 0 } || exit 3 ;;
+  "window inspect") [[ -f $D/windows/${3#window:} ]] && { print '{}'; exit 0 } || exit 3 ;;
+  "window rename") exit 0 ;;
+  "window close") rm -f $D/windows/${3#window:}; for p in $D/blocks/*.pid(N); do kill -HUP -- -$(cat $p) 2>/dev/null; touch ${p%.pid}.closed; done; exit 0 ;;
+  "block close") [[ -f $D/blocks/${3#block:}.pid ]] && kill -HUP -- -$(cat $D/blocks/${3#block:}.pid) 2>/dev/null; touch $D/blocks/${3#block:}.closed; exit 0 ;;
+  "block call") [[ -f $D/state ]] && print -r -- "{\"records\":[{\"state\":\"$(cat $D/state)\"}]}" || print '{"records":[]}'; exit 0 ;;
+esac
+case $1 in
+  run) w=$(next_id window); touch $D/windows/${w#window:}; b=$(start_block "$@")
+    # FAKE_REX_RUN_LIE: the block starts but the reply is lost (a timeout)
+    [[ -n ${FAKE_REX_RUN_LIE:-} ]] && { print -u2 "fake rex: timeout"; exit 1 }
+    print -r -- "{\"window_id\":\"$w\",\"block_ids\":[\"$b\"]}" ;;
+  split) b=$(start_block "$@"); print -r -- "{\"block_ids\":[\"$b\"]}" ;;
+  capture) cat $D/screen 2>/dev/null; exit 0 ;;
+  send-key) print -r -- "${@[-1]}" >> $D/keys.log; exit 0 ;;
+  *) print -u2 "fake rex: unsupported: $*"; exit 2 ;;
+esac

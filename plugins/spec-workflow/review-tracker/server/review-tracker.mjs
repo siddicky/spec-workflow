@@ -98,11 +98,12 @@ import * as G from "./gate-model.mjs";
 import * as WS from "./workspace.mjs";
 import * as EXP from "./experiment.mjs";
 import * as RT from "./ready-time.mjs";
+import * as REX from "./rex.mjs";
 
 // Durable writes; the test runner turns fsync off (it dominates run time under parallel load). Production keeps it.
 const FSYNC = process.env.REVIEW_TRACKER_NO_FSYNC !== "1";
 const SERVER_NAME = "review-tracker";
-const SERVER_VERSION = "1.18.0";
+const SERVER_VERSION = "1.19.0";
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 // Where the run index (+ its lock/quarantine files) lives. Default: beside this file (legacy install,
 // tests). Packaged as a plugin the install dir is replaced on update, so the launcher points
@@ -1754,7 +1755,12 @@ function failOver(state, name) {
   return backupName;
 }
 
-function companionCommand(state, laneName, lane, promptFile, outputFile, errFile) {
+// where a review run keeps the state of the Rex tabs its lanes open (rex.mjs; unused outside Rex)
+function rexTabsRoot(state) {
+  return path.join(state.base_dir, "review-run", "rex", state.run_id);
+}
+
+function companionCommand(state, laneName, lane, promptFile, outputFile, errFile, kind = "review") {
   const companion = resolveCompanion(laneBase(laneName));
   if (!companion)
     throw new ToolError(
@@ -1767,7 +1773,14 @@ function companionCommand(state, laneName, lane, promptFile, outputFile, errFile
     ...(lane.timeout_sec ? ["--timeout-sec", String(lane.timeout_sec)] : []),
     ...(idle ? ["--idle-timeout-sec", String(idle)] : []),
   ];
-  return `node ${shq(companion)} task --read-only${tuning.length ? ` ${tuning.join(" ")}` : ""} "$(cat ${shq(promptFile)})" > ${shq(outputFile)} 2> ${shq(errFile)}`;
+  // inside Rex: the lane runs as a live session in the run's tab (a retry or the next cycle replaces the lane's pane)
+  const rex = REX.laneMetaPrefix({
+    outputFile, tabsRoot: rexTabsRoot(state), tab: `review ${state.name ?? state.run_id}`,
+    label: kind === "review" ? `${laneName} c${state.cycle}` : `${laneName} ${kind}`,
+    key: kind === "review" ? laneName : `${laneName}:${path.basename(outputFile)}`,
+    run_id: state.run_id, lane: laneName, kind,
+  });
+  return `${rex}node ${shq(companion)} task --read-only${tuning.length ? ` ${tuning.join(" ")}` : ""} "$(cat ${shq(promptFile)})" > ${shq(outputFile)} 2> ${shq(errFile)}`;
 }
 
 // Aux tasks (attest = cross-examination, propose = expert-authored fix) ride
@@ -1799,7 +1812,7 @@ function assignAuxTask(state, laneName, lane, params, kind) {
   if (params.command !== undefined && params.output_file === undefined)
     throw new ToolError("a custom command requires an explicit output_file (record_result parses that file)");
   fs.mkdirSync(path.dirname(outputFile), { recursive: true });
-  const command = params.command ?? inDir(params.cwd, companionCommand(state, laneName, lane, promptFile, outputFile, errFile));
+  const command = params.command ?? inDir(params.cwd, companionCommand(state, laneName, lane, promptFile, outputFile, errFile, kind));
   state.aux_seq += 1;
   const taskId = `A-${String(state.aux_seq).padStart(3, "0")}`;
   lane.aux_tasks.push({
@@ -2045,7 +2058,7 @@ function closeCoveredAttestTask(state, laneName) {
       continue;
     }
     const applied = t.finding_ids.map((id) => `${id}:${stanceOf(id)}`);
-    lane.aux_results.push({ ...t, exit_code: null, applied, rejected: [], closed_by: "attest", returned_at: nowIso() });
+    lane.aux_results.push({ ...t, ...REX.rexField(t.output_file), exit_code: null, applied, rejected: [], closed_by: "attest", returned_at: nowIso() });
     lane.aux_tasks = lane.aux_tasks.filter((x) => x !== t);
     pushEvent(state, `lane ${laneName} attest task ${t.id} closed: every finding attested via the attest tool (${applied.join(", ")})`);
     closed.push({ task_id: t.id, applied });
@@ -2121,7 +2134,7 @@ function recordAuxResult(state, laneName, lane, params, kind) {
       if (f && exists) applied.push(id);
     }
   }
-  lane.aux_results.push({ ...task, exit_code: exitCode, applied, rejected, returned_at: nowIso() });
+  lane.aux_results.push({ ...task, ...REX.rexField(task.output_file), exit_code: exitCode, applied, rejected, returned_at: nowIso() });
   lane.aux_tasks = lane.aux_tasks.filter((x) => x !== task);
   // attestations parsed here may finish covering another of the lane's open attest tasks
   const alsoClosed = kind === "attest" ? (closeCoveredAttestTask(state, laneName).attest_tasks_closed ?? []).map((c) => c.task_id) : [];
@@ -2389,6 +2402,7 @@ tools.record_result = {
     const reconciliation = state.review_contract_version === 1 && !dead ? reviewReceipt(rawOutput, params.review_result, lane.task?.target, parsed?.must_fix ?? mustFix) : null;
     lane.results.push({
       raw_output: rawOutput,
+      ...REX.rexField(outputFile),
       ...(reconciliation ? { review_reconciliation: reconciliation } : {}),
       cycle: state.cycle,
       exit_code: exitCode,
@@ -3224,6 +3238,8 @@ tools.status = {
             verdict: r?.verdict ?? null,
             must_fix: r?.must_fix ?? null,
             dead: r?.dead ?? false,
+            // the lane's live session in Rex: the running task's block, else the latest result's
+            ...((l.task && REX.readRexSidecar(l.task.output_file)) || r?.rex ? { rex: (l.task && REX.readRexSidecar(l.task.output_file)) || r.rex } : {}),
           },
         ];
       }),
@@ -4055,6 +4071,8 @@ tools.close_run = {
     const g = computeGate(state);
     state.status = "closed";
     state.close_reason = reason;
+    const rexTabs = REX.closeRunTabs(rexTabsRoot(state));
+    if (rexTabs.length) pushEvent(state, `closed ${rexTabs.length} Rex tab(s) of the run's lane sessions`);
     state.closed_at = nowIso();
     state.gate_at_close = {
       cycle: state.cycle,
