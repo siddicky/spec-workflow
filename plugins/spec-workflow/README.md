@@ -15,6 +15,13 @@ A spec-first pipeline for Claude Code. Each stage writes a file you approve befo
 
 `/spec-ralplan`, `/spec-ralph` and `/spec-pr-review` make paid lane calls, and `/spec-ralph` gives its executors a full shell. They run only when you call them or approve them in `/spec-flow`. There is no `disable-model-invocation` flag, because spec-flow has to be able to invoke them after your go-ahead.
 
+## 0.16.0 — evidence rules for PR review (tracker 1.20.0)
+
+- `run_claim_check` takes an optional `level` (`sql`, `unit` or `app`), stored on the receipt. `/spec-pr-review` limits its wording by it: "reproduced" and user-facing effects only from an `app` receipt.
+- On a pr-stage runtime run, a codex CONFIRM or REFUTE that cites no receipt is stored with grade `read`. It never counts as evidenced corroboration and cannot adopt or reject a finding. A cited receipt id must still validate.
+- The `pr` lane rules now require every SQL statement the PR adds to be checked against the checked-in schema, and say a test against a fake database is not evidence.
+- `/spec-pr-review` gains: a `pr-sql` sweep with a `Schema:` line in the brief, a prior-replies step before scoping, an `evidence.md` table, a codex draft check before queueing, and a rule that production reads use the named read-only account with the queries listed in the brief.
+
 ## 0.15.1 — live Claude lanes skip permissions and report usage
 
 - A live Claude lane in Rex starts with `--dangerously-skip-permissions`, as `clauth start` does by hand, so it never waits on an approval prompt. Read-only lanes keep Edit, Write and NotebookEdit denied, but plan mode is off for them (see KNOWN-ISSUES). `SPEC_LANE_CLAUDE_FLAGS=""` turns it off.

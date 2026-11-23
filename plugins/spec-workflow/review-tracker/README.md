@@ -105,6 +105,9 @@ pass `runtime: {}` to enable the contract when creating a run.
    exit with no assertion output yields a blocked receipt. For example, a test
    can check the status and body returned by the deployed API, then print
    `P-1.1 observable behavior passed`. Raw subprocess output is discarded.
+   Optional `level` (1.20.0: `sql`, `unit` or `app`) records what the check
+   exercised and is stored on the receipt; a PR review may claim a user-facing
+   effect only from an `app` receipt.
 4. Use the returned `E-…` ID in review evidence. A confirmed finding uses
    `verdict: "verified"`. A refutation or fix replay supplies a positive
    assertion for what contradicts the original claim and sets

@@ -59,6 +59,12 @@ try {
   // A literal `$$` in the recipe reaches the container as one `$`: compose config output is not escaped a second time.
   const dollar = await call("run_claim_check", { ...args, claim: "dollar-mark", argv: ["printenv", "MARK"], expected: "a$b", observation: "MARK keeps one literal dollar" });
   assert.equal(dollar.outcome, "verified");
+  assert.equal(dollar.level, undefined, "a receipt without a level states none");
+  // 1.20.0: the check level is stored on the receipt; an unknown level is refused before anything runs.
+  const leveled = await call("run_claim_check", { ...args, claim: "level-mark", argv: ["printenv", "MARK"], expected: "a$b", observation: "MARK keeps one literal dollar", level: "sql" });
+  assert.equal(leveled.level, "sql");
+  assert.equal((await call("get_deployment_status", { run_id })).claims.find((item) => item.evidence_id === leveled.evidence_id).level, "sql");
+  await assert.rejects(call("run_claim_check", { ...args, claim: "level-bad", argv: ["printenv", "MARK"], expected: "a$b", observation: "MARK keeps one literal dollar", level: "browser" }), /level must be one of/);
   await assert.rejects(call("start_deployment", { run_id, recipe: { services: { web: { ...recipe.services.web, sysctls: { "net.core.somaxconn": "1024" } } } } }), /project-scoped/);
   const probeTag = "specwf-tagprobe:latest";
   const removeProbe = () => { try { execFileSync("docker", ["image", "rm", "-f", probeTag], { stdio: "pipe" }); } catch {} };
