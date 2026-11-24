@@ -94,6 +94,7 @@ function parseArgs(argv, { allowTaskFlags }) {
     readOnly: false,
     fullAccess: false,
     disallowedTools: null,
+    allowedTools: null,
     mcpConfig: null,
     strictMcp: false,
     resumeLast: false,
@@ -150,6 +151,10 @@ function parseArgs(argv, { allowTaskFlags }) {
       case "--mcp-config":
         if (!allowTaskFlags) die(`unknown flag ${a} for this subcommand`);
         opts.mcpConfig = takeVal(a);
+        break;
+      case "--allowed-tools":
+        if (!allowTaskFlags) die(`unknown flag ${a} for this subcommand`);
+        opts.allowedTools = takeVal(a);
         break;
       case "--strict-mcp-config":
         if (!allowTaskFlags) die(`unknown flag ${a} for this subcommand`);
@@ -323,7 +328,7 @@ function writeChildPidfile(child) {
   }
 }
 
-function runClaude({ prompt, model, effort, advisorModel = "", readOnly, fullAccess, disallowedTools, mcpConfig, strictMcp, resumeSessionId, timeoutSec }) {
+function runClaude({ prompt, model, effort, advisorModel = "", readOnly, fullAccess, disallowedTools, allowedTools, mcpConfig, strictMcp, resumeSessionId, timeoutSec }) {
   return new Promise((resolve, reject) => {
     const args = ["-p", "--output-format", "json"];
     // No lane inherits the caller's advisorModel: it adds a server-side `advisor` tool that --disallowed-tools
@@ -345,6 +350,8 @@ function runClaude({ prompt, model, effort, advisorModel = "", readOnly, fullAcc
       args.push("--permission-mode", fullAccess ? "bypassPermissions" : "acceptEdits");
       if (disallowedTools) args.push("--disallowed-tools", disallowedTools);
     }
+    // MCP tools need an allow rule under plan mode (the lane's hand-in tool and its allowlisted integrations)
+    if (allowedTools) args.push("--allowed-tools", allowedTools);
     // --mcp-config is variadic in the claude CLI; the prompt travels on stdin so nothing follows it.
     if (mcpConfig) args.push("--mcp-config", mcpConfig);
     if (strictMcp) args.push("--strict-mcp-config");
@@ -512,7 +519,7 @@ export function laneSessionFlags(env = process.env) {
   return v.split(/\s+/).filter(Boolean);
 }
 
-async function runClaudeRex(ctx, { prompt, model, effort, advisorModel = "", readOnly, fullAccess, disallowedTools, mcpConfig, strictMcp, resumeSessionId, timeoutSec }) {
+async function runClaudeRex(ctx, { prompt, model, effort, advisorModel = "", readOnly, fullAccess, disallowedTools, allowedTools, mcpConfig, strictMcp, resumeSessionId, timeoutSec }) {
   const files = laneFiles(ctx.meta);
   const sessionId = resumeSessionId ? null : crypto.randomUUID();
   const hook = `${rexShq(process.execPath)} ${rexShq(REX_TURN_END)} ${rexShq(files.events)}`;
@@ -534,6 +541,7 @@ async function runClaudeRex(ctx, { prompt, model, effort, advisorModel = "", rea
     if (!skipPerms) args.push("--permission-mode", fullAccess ? "bypassPermissions" : "acceptEdits");
     args.push("--disallowed-tools", ["AskUserQuestion", ...(disallowedTools ? [disallowedTools] : [])].join(","));
   }
+  if (allowedTools) args.push("--allowed-tools", allowedTools);
   if (mcpConfig) args.push("--mcp-config", mcpConfig);
   if (strictMcp) args.push("--strict-mcp-config");
   // --disallowed-tools and --mcp-config are variadic: "--" ends the options before the prompt
@@ -651,6 +659,7 @@ async function main() {
       readOnly: opts.readOnly,
       fullAccess: opts.fullAccess,
       disallowedTools: opts.disallowedTools,
+      allowedTools: opts.allowedTools,
       mcpConfig: opts.mcpConfig,
       strictMcp: opts.strictMcp,
       resumeSessionId,

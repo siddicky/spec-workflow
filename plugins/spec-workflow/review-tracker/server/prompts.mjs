@@ -44,7 +44,7 @@ const STRUCTURED_REVIEW = [
   '- When your findings are settled, call the `submit_review` tool (MCP server spec-lane) with {"schema_version":1,"reviewed_revision":"<assigned snapshot or concrete revision>","findings":[...]}. It checks every finding against this contract: fix what it rejects and call it again (a later call replaces the earlier one). End your answer with the line it returns.',
   "- Each finding has a unique local_id, severity, realism (EXPECTED|EDGE), description (with its ref), evidence and fix. CRITICAL/MAJOR also require scope_kind (requirement|stakes|new_scope), scope_ref, trigger and consequence. An EDGE finding also has signal. An attack also has experiment. In a cycle that reviews a diff, diff_scope (IN-DIFF|OUTSIDE-DIFF). New scope is a proposal requiring an explicit decision.",
   "- Include every supported finding; an empty array is valid. FIX-FIRST N must equal the CRITICAL/MAJOR count.",
-  '- Without a submit_review tool: before any final verdict, emit the same object as one plain line (no backticks, bullet or code fence): SPEC_FLOW_REVIEW {"schema_version":1,...}',
+  '- If you have no submit_review tool, or it fails for a reason other than your findings (a permission refusal, an unreadable config, a write error): before any final verdict, emit the same object as one plain line (no backticks, bullet or code fence): SPEC_FLOW_REVIEW {"schema_version":1,...}, and end with the VERDICT line the contract below describes.',
   "- Fix attestation answers the original claim. New concerns get separate finding IDs and scope decisions; an override retains unresolved risk.",
 ];
 

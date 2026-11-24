@@ -112,7 +112,7 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 // tests). Packaged as a plugin the install dir is replaced on update, so the launcher points
 // REVIEW_TRACKER_STATE_DIR at a persistent directory instead.
 const STATE_DIR = process.env.REVIEW_TRACKER_STATE_DIR ? path.resolve(process.env.REVIEW_TRACKER_STATE_DIR) : HERE;
-if (STATE_DIR !== HERE) fs.mkdirSync(STATE_DIR, { recursive: true });
+if (STATE_DIR !== HERE && !process.argv.includes("--lane")) fs.mkdirSync(STATE_DIR, { recursive: true });
 const INDEX_PATH = path.join(STATE_DIR, "runs-index.json");
 
 const LANES = ["claude", "codex", "muse", "grok"];
@@ -1832,7 +1832,8 @@ function laneMcpFlags(state, laneName, role, submit) {
       ...allowed.flatMap(([n, d]) => (d.deny_tools ?? []).map((t) => `mcp__${n}__${t}`)),
       "mcp__plugin_spec-workflow_review-tracker", "mcp__plugin_spec-workflow_orbstack", "mcp__review-tracker", "mcp__orbstack",
     ];
-    return ["--mcp-config", submit.mcp_config, "--strict-mcp-config", "--disallowed-tools", deny.join(",")];
+    const allow = ["mcp__spec-lane__submit_review", ...allowed.map(([n]) => `mcp__${n}`)];
+    return ["--mcp-config", submit.mcp_config, "--strict-mcp-config", "--allowed-tools", allow.join(","), "--disallowed-tools", deny.join(",")];
   }
   if (cli === "codex") {
     const c = [];
@@ -2498,7 +2499,7 @@ tools.record_result = {
       mustFix = parsed.must_fix;
       verdictSource = parsed.strict ? "parsed (strict final line)" : "parsed (lenient final line — contract drift flagged)";
     }
-    if (!verdict && params.verdict === undefined && votes(lane.role)) {
+    if (!verdict && params.verdict === undefined && votes(lane.role) && !fileAbsent && exitCode === 0 && params.dead !== true) {
       const sub = params.review_result === undefined ? readLaneSubmission(lane.task) : null;
       if (sub?.verdict) {
         verdict = sub.verdict;
@@ -5063,10 +5064,15 @@ const laneTools = {
     run(review) {
       const cfgPath = process.env.SPEC_LANE_CONFIG;
       let cfg;
-      try { cfg = JSON.parse(fs.readFileSync(cfgPath, "utf8")); } catch (e) { throw new ToolError(`lane config unreadable (${cfgPath ?? "SPEC_LANE_CONFIG unset"}): ${e.message}`); }
+      const fallback = "hand in by printing the review as one SPEC_FLOW_REVIEW line instead, then your VERDICT line";
+      try { cfg = JSON.parse(fs.readFileSync(cfgPath, "utf8")); } catch (e) { throw new ToolError(`lane config unreadable (${cfgPath ?? "SPEC_LANE_CONFIG unset"}): ${e.message}; ${fallback}`); }
       const checked = checkLaneReview(cfg, review);
       if (checked.problems.length) throw new ToolError(`submission refused, fix and call again:\n- ${checked.problems.join("\n- ")}`);
-      atomicWrite(cfg.spool, JSON.stringify({ attempt_id: cfg.attempt_id, token: cfg.token, lane: cfg.lane, submitted_at: nowIso(), review: checked.review, verdict: checked.verdict, must_fix: checked.must_fix }, null, 2) + "\n");
+      try {
+        atomicWrite(cfg.spool, JSON.stringify({ attempt_id: cfg.attempt_id, token: cfg.token, lane: cfg.lane, submitted_at: nowIso(), review: checked.review, verdict: checked.verdict, must_fix: checked.must_fix }, null, 2) + "\n");
+      } catch (e) {
+        throw new ToolError(`could not store the submission (${e.message}); your findings were accepted: ${fallback}`);
+      }
       return {
         accepted: true,
         findings: checked.review.findings.length,

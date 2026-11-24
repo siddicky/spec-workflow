@@ -33,9 +33,17 @@ function describe(e) {
 }
 
 // Problems as "path: problem" strings; [] when the value conforms (or the tool has no schema).
+// A top-level null for a property whose schema does not allow null is read as absent: the handlers always treated an
+// explicit null like a missing optional value (`params.x ?? null`), and callers rely on that.
+const allowsNull = (p) => p?.type === "null" || (Array.isArray(p?.type) && p.type.includes("null")) || p?.type === undefined;
 export function validateArgs(schema, value) {
   if (!schema || typeof schema !== "object") return [];
   const v = compile(schema);
+  if (value && typeof value === "object" && !Array.isArray(value) && schema.properties) {
+    const pruned = { ...value };
+    for (const [k, x] of Object.entries(value)) if (x === null && Object.hasOwn(schema.properties, k) && !allowsNull(schema.properties[k])) delete pruned[k];
+    value = pruned;
+  }
   if (v(value)) return [];
   const seen = new Set();
   return v.errors.map(describe).filter((s) => !seen.has(s) && seen.add(s));
