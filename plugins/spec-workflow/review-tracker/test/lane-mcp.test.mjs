@@ -51,6 +51,19 @@ test("codex lanes: mcp_servers overrides, disabled tools", () => {
   assert.match(a.command, /'mcp_servers\.sentry\.command="sentry-mcp"'/);
 });
 
+test("the skeleton names the stance's integrations and keeps discover lanes blind", () => {
+  const r = run("skel", [{ lane: "claude", role: "discover" }, { lane: "codex", role: "verify" }], { lane_mcp_servers: servers });
+  const d = tools.assign_task.run({ run_id: r.run_id, lane: "claude", prompt_file: r.prompt }).prompt_skeleton;
+  const p2 = path.join(path.dirname(r.prompt), "p2.md");
+  fs.writeFileSync(p2, "x\n");
+  const v = tools.assign_task.run({ run_id: r.run_id, lane: "codex", prompt_file: p2 }).prompt_skeleton;
+  assert.match(d, /these integrations: linear\./);
+  assert.match(v, /these integrations: linear, sentry\./);
+  assert.match(d, /You are blind on purpose/);
+  assert.doesNotMatch(v, /You are blind on purpose/);
+  assert.match(v, /call the `submit_review` tool/);
+});
+
 test("a run without an allowlist still gives every lane its hand-in server", () => {
   const r = run("plain", ["claude"]);
   const a = tools.assign_task.run({ run_id: r.run_id, lane: "claude", prompt_file: r.prompt });

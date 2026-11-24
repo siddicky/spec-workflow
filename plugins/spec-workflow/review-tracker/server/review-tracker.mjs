@@ -106,7 +106,7 @@ import { validateArgs } from "./schema.mjs";
 // Durable writes; the test runner turns fsync off (it dominates run time under parallel load). Production keeps it.
 const FSYNC = process.env.REVIEW_TRACKER_NO_FSYNC !== "1";
 const SERVER_NAME = "review-tracker";
-const SERVER_VERSION = "1.21.0";
+const SERVER_VERSION = "1.22.0";
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 // Where the run index (+ its lock/quarantine files) lives. Default: beside this file (legacy install,
 // tests). Packaged as a plugin the install dir is replaced on update, so the launcher points
@@ -1050,7 +1050,7 @@ function cycleSkeletons(state) {
 // Prompt skeleton for a lane in the current cycle: a diff-scoped cycle's discover skeleton carries the diff command.
 function skeletonFor(state, role, lens, lane) {
   const stage = state.skeleton_stage ?? "ralplan";
-  return reviewSkeleton({ stage, role, lens, lane, planDiffCmd: stage === "ralplan" ? cycleDiff(state)?.cmd : undefined });
+  return reviewSkeleton({ stage, role, lens, lane, planDiffCmd: stage === "ralplan" ? cycleDiff(state)?.cmd : undefined, servers: laneServersFor(state, role).map(([n]) => n) });
 }
 
 // Snapshot copies live at <base_dir>/review-run/snapshots/<sha256>.md, shared by every run on that base_dir
