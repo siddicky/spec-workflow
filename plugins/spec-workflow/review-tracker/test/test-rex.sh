@@ -209,7 +209,7 @@ RID2=$(rt create_run '{"name":"plain","lanes":["claude"],"base_dir":"/tmp/rt-rex
 mkdir -p $T/run2 && print "review prompt" > $T/run2/p.md
 A2=$(rt assign_task "{\"run_id\":\"$RID2\",\"lane\":\"claude\",\"prompt_file\":\"/tmp/rt-rex/run2/p.md\"}")
 CMD2=$(print -r -- "$A2" | jq -r .command)
-checkeq "outside Rex the command is today's" "node '${REVIEW_TRACKER_COMPANION_ROOT:A}/claude/2.1.0/scripts/claude-companion.mjs' task --read-only" "${CMD2%% \"*}"
+checkeq "outside Rex the command is today's" "node '${REVIEW_TRACKER_COMPANION_ROOT:A}/claude/2.1.0/scripts/claude-companion.mjs' task --read-only" "${${CMD2#SPEC_LANE_CONFIG=* }%% \'--mcp-config\'*}"
 checkeq "…and no lane metadata is written" no "$([[ -e $(print -r -- "$A2" | jq -r .output_file).lane.json ]] && print yes || print no)"
 
 #### FOOTER

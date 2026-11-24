@@ -11,6 +11,7 @@ import path from "node:path";
 import { idleHeartbeat, parseIdleSeconds } from "../../../_shared/idle-heartbeat.mjs";
 import { sandboxedSpawn } from "../../../_shared/read-only-sandbox.mjs";
 import { rexLaneContext, runInRex, laneFiles, RexUnavailable, shq as rexShq, REX_TURN_END } from "../../../_shared/rex-lane.mjs";
+import { ensureMuseLaneServer } from "../../../_shared/lane-mcp.mjs";
 
 const MUSE_BIN = process.env.MUSE_BIN || "muse";
 // Reviews run on the owner's chosen model unless a caller passes --model. MUSE_COMPANION_MODEL overrides; set it to "" for the CLI's own default.
@@ -224,6 +225,7 @@ function buildReviewPrompt({ cwd, target, adversarial, focus }) {
 // Inside Rex (the tracker set SPEC_LANE_META and a live Rex session is confirmed) the lane runs as a live interactive
 // muse session in a Rex block; anything that stops that before the block starts falls back to the headless run.
 async function runMuseLane(opts) {
+  if (opts.readOnly) ensureMuseLaneServer(MUSE_BIN);
   const ctx = rexLaneContext();
   if (ctx) {
     try {

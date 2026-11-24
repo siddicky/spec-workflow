@@ -86,10 +86,12 @@
 // whose evidence Jev does not support. Tools may be async now.
 
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import readline from "node:readline";
 import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
+import { spawnSync } from "node:child_process";
 import * as jev from "./jev.mjs";
 import * as Orb from "./orbstack.mjs";
 import { registerImplTools, planRepos, planRuntimePins } from "./impl.mjs";
@@ -1251,6 +1253,21 @@ tools.create_run = {
       name: { type: "string", description: "run name" },
       experiment_manifest: EXP.experimentProperty,
       review_contract_version: { type: "integer", enum: [0, 1], description: "default 1; 0 imports legacy review contracts" },
+      lane_mcp_servers: {
+        type: "object",
+        description: "integrations review lanes may use (allowlist; a lane gets only these plus its submit_review channel). name -> {command, args, env, deny_tools: tool names refused on that server, roles: stances that get it (default all)}. Prefer read-only servers: lanes run with approvals off.",
+        additionalProperties: {
+          type: "object",
+          required: ["command"],
+          properties: {
+            command: { type: "string", minLength: 1 },
+            args: { type: "array", items: { type: "string" } },
+            env: { type: "object", additionalProperties: { type: "string" } },
+            deny_tools: { type: "array", items: { type: "string", minLength: 1 } },
+            roles: { type: "array", items: { type: "string" } },
+          },
+        },
+      },
       mode: { type: "string", enum: MODES, description: "default adversary" },
       lanes: {
         type: "array",
@@ -1341,6 +1358,10 @@ tools.create_run = {
   run(params) {
     requireMinServerVersion(params.min_server_version);
     if (params.review_contract_version !== undefined && ![0, 1].includes(params.review_contract_version)) throw new ToolError("review_contract_version must be 0 or 1");
+    for (const name of Object.keys(params.lane_mcp_servers ?? {})) {
+      if (!/^[A-Za-z0-9_-]{1,64}$/.test(name)) throw new ToolError(`lane_mcp_servers: server name ${JSON.stringify(name)} must be letters, digits, _ or -`);
+      if (RESERVED_LANE_SERVERS.has(name)) throw new ToolError(`lane_mcp_servers: ${name} is the tracker's own server; lanes never get it`);
+    }
     const experiment = EXP.enrollExperiment(params.experiment_manifest, STATE_DIR);
     const runtime = Orb.runtimeConfig(params.runtime, ToolError);
     const name = requireString(params.name, "name", { max: 200 });
@@ -1518,6 +1539,7 @@ tools.create_run = {
         status: "open",
         server_version: SERVER_VERSION,
         review_contract_version: params.review_contract_version ?? 1,
+        ...(params.lane_mcp_servers && Object.keys(params.lane_mcp_servers).length ? { lane_mcp_servers: params.lane_mcp_servers } : {}),
         ...(runtime ? { runtime, runtime_baseline: runtimeBaseline } : {}),
         ...(experiment ? { experiment } : {}),
         cycle_cap: cycleCap,
@@ -1741,6 +1763,103 @@ function rexTabsRoot(state) {
   return path.join(state.base_dir, "review-run", "rex", state.run_id);
 }
 
+// ---------- lane submissions (submit_review, served by `review-tracker.mjs --lane`) ----------
+// assign_task (kind=review) writes a per-attempt lane config under the temp dir (the read-only sandboxes allow writes
+// there, not under the repo) and prefixes the command with SPEC_LANE_CONFIG. The lane-side server never touches
+// tracker.json: submit_review checks the review and writes it to the attempt's spool file; record_result ingests it.
+// The token stops mis-wired and stale submissions; the lane process can read the config, so it does not stop a lane
+// that sets out to impersonate another.
+const LANES_TMP = path.join(os.tmpdir(), "review-tracker-lanes");
+const laneSlug = (s) => String(s).toLowerCase().replace(/[^a-z0-9._-]+/g, "-").slice(0, 80) || "x";
+const sha256 = (s) => crypto.createHash("sha256").update(String(s)).digest("hex");
+
+function writeLaneSubmitConfig(state, laneName, lane, attempt, attemptId, target, diffScoped) {
+  const dir = path.join(LANES_TMP, laneSlug(state.run_id), `${laneSlug(laneName)}-c${state.cycle}-a${attempt}`);
+  fs.mkdirSync(dir, { recursive: true });
+  const token = crypto.randomBytes(24).toString("hex");
+  const config = path.join(dir, "lane.json");
+  const spool = path.join(dir, "review.json");
+  const mcpConfig = path.join(dir, "mcp.json");
+  fs.rmSync(spool, { force: true });
+  atomicWrite(mcpConfig, JSON.stringify({ mcpServers: laneMcpServers(state, lane.role, config) }, null, 2) + "\n");
+  const allowed = laneServersFor(state, lane.role).map(([n, d]) => ({ name: n, deny_tools: d.deny_tools ?? [] }));
+  atomicWrite(config, JSON.stringify({
+    run_id: state.run_id, lane: laneName, role: lane.role, stage: state.skeleton_stage ?? "ralplan", cycle: state.cycle,
+    attempt_id: attemptId, target: target ?? null, diff_scoped: Boolean(diffScoped), token, spool, mcp_config: mcpConfig, servers: allowed,
+  }, null, 2) + "\n");
+  return { config, spool, mcp_config: mcpConfig, token_sha256: sha256(token) };
+}
+
+const RESERVED_LANE_SERVERS = new Set(["review-tracker", "orbstack", "spec-lane", "plugin_spec-workflow_review-tracker", "plugin_spec-workflow_orbstack"]);
+const SELF = fileURLToPath(import.meta.url);
+
+// The allowlisted servers this lane's stance gets.
+function laneServersFor(state, role) {
+  return Object.entries(state.lane_mcp_servers ?? {}).filter(([, d]) => !d.roles?.length || d.roles.includes(role));
+}
+
+function laneMcpServers(state, role, config) {
+  const out = {};
+  for (const [name, d] of laneServersFor(state, role)) out[name] = { command: d.command, args: d.args ?? [], ...(d.env ? { env: d.env } : {}) };
+  out["spec-lane"] = { command: process.execPath, args: [SELF, "--lane"], env: { SPEC_LANE_CONFIG: config } };
+  return out;
+}
+
+const tomlKey = (k) => (/^[A-Za-z0-9_-]+$/.test(k) ? k : JSON.stringify(k));
+const tomlVal = (v) => Array.isArray(v) ? `[${v.map(tomlVal).join(", ")}]` : v && typeof v === "object" ? `{ ${Object.entries(v).map(([k, x]) => `${tomlKey(k)} = ${tomlVal(x)}`).join(", ")} }` : JSON.stringify(v);
+
+// Codex has no strict MCP flag: the user's own servers are switched off one by one (best effort; cached per process).
+let codexServersCache = null;
+function codexUserServers() {
+  if (codexServersCache) return codexServersCache;
+  let names = [];
+  try {
+    const r = spawnSync(process.env.CODEX_BIN || "codex", ["mcp", "list", "--json"], { encoding: "utf8", timeout: 8000 });
+    const j = JSON.parse(r.stdout || "[]");
+    names = (Array.isArray(j) ? j : Object.values(j.servers ?? j)).map((s) => s?.name).filter((n) => typeof n === "string");
+  } catch {}
+  return (codexServersCache = names);
+}
+
+// Flags that give a lane its integrations, per CLI. Claude and Codex take them on the command line; Grok and Muse
+// read SPEC_LANE_CONFIG in their companions (no per-run MCP flag).
+function laneMcpFlags(state, laneName, role, submit) {
+  const cli = laneBase(laneName);
+  const allowed = laneServersFor(state, role);
+  const servers = laneMcpServers(state, role, submit.config);
+  if (cli === "claude") {
+    const deny = [
+      ...allowed.flatMap(([n, d]) => (d.deny_tools ?? []).map((t) => `mcp__${n}__${t}`)),
+      "mcp__plugin_spec-workflow_review-tracker", "mcp__plugin_spec-workflow_orbstack", "mcp__review-tracker", "mcp__orbstack",
+    ];
+    return ["--mcp-config", submit.mcp_config, "--strict-mcp-config", "--disallowed-tools", deny.join(",")];
+  }
+  if (cli === "codex") {
+    const c = [];
+    for (const [n, d] of Object.entries(servers)) {
+      const k = `mcp_servers.${tomlKey(n)}`;
+      c.push(`${k}.command=${tomlVal(d.command)}`, `${k}.args=${tomlVal(d.args)}`);
+      if (d.env) c.push(`${k}.env=${tomlVal(d.env)}`);
+      const deny = state.lane_mcp_servers?.[n]?.deny_tools;
+      if (deny?.length) c.push(`${k}.disabled_tools=${tomlVal(deny)}`);
+    }
+    // a run that declares an allowlist switches the user's other Codex servers off for its lanes
+    if (allowed.length && process.env.REVIEW_TRACKER_CODEX_MCP_LIST !== "0")
+      for (const n of codexUserServers()) if (!Object.hasOwn(servers, n)) c.push(`mcp_servers.${tomlKey(n)}.enabled=false`);
+    return c.flatMap((v) => ["--config", v]);
+  }
+  return [];
+}
+
+// The submission for this attempt, or null (none, or not this attempt's).
+function readLaneSubmission(task) {
+  if (!task?.submit) return null;
+  let sub;
+  try { sub = JSON.parse(fs.readFileSync(task.submit.spool, "utf8")); } catch { return null; }
+  if (!sub || sub.attempt_id !== task.attempt_id || sha256(sub.token ?? "") !== task.submit.token_sha256) return null;
+  return sub;
+}
+
 function companionCommand(state, laneName, lane, promptFile, outputFile, errFile, kind = "review") {
   const companion = resolveCompanion(laneBase(laneName));
   if (!companion)
@@ -1761,7 +1880,10 @@ function companionCommand(state, laneName, lane, promptFile, outputFile, errFile
     key: kind === "review" ? laneName : `${laneName}:${path.basename(outputFile)}`,
     run_id: state.run_id, lane: laneName, kind,
   });
-  return `${rex}node ${shq(companion)} task --read-only${tuning.length ? ` ${tuning.join(" ")}` : ""} "$(cat ${shq(promptFile)})" > ${shq(outputFile)} 2> ${shq(errFile)}`;
+  const pending = kind === "review" ? lane.task_submit_pending : null;
+  const submit = pending ? `SPEC_LANE_CONFIG=${shq(pending.config)} ` : "";
+  if (pending) tuning.push(...laneMcpFlags(state, laneName, lane.role, pending).map(shq));
+  return `${submit}${rex}node ${shq(companion)} task --read-only${tuning.length ? ` ${tuning.join(" ")}` : ""} "$(cat ${shq(promptFile)})" > ${shq(outputFile)} 2> ${shq(errFile)}`;
 }
 
 // Aux tasks (attest = cross-examination, propose = expert-authored fix) ride
@@ -1940,11 +2062,18 @@ tools.assign_task = {
     fs.mkdirSync(path.dirname(outputFile), { recursive: true });
     fs.mkdirSync(path.dirname(errFile), { recursive: true });
 
-    const command = params.command ?? inDir(params.cwd, companionCommand(state, params.lane, lane, promptFile, outputFile, errFile));
-
     // what this review is pointed at, and since when: a fix is confirmed only by a review whose target was declared after it
     const at = G.assignmentTarget(state, { diffScoped: Boolean(cycleDiff(state)), snapshot: gatedSnapshot(state) });
-    lane.task = { attempt_id: crypto.randomUUID(), command, prompt_file: promptFile, output_file: outputFile, err_file: errFile, assigned_at: nowIso(), assigned_at_ms: Date.now(), seq: at.assigned_seq, target: at.target };
+    const attemptId = crypto.randomUUID();
+    const submit = writeLaneSubmitConfig(state, params.lane, lane, attempt, attemptId, at.target, Boolean(cycleDiff(state)));
+    lane.task_submit_pending = submit;
+    let command;
+    try {
+      command = params.command ?? inDir(params.cwd, companionCommand(state, params.lane, lane, promptFile, outputFile, errFile));
+    } finally {
+      delete lane.task_submit_pending;
+    }
+    lane.task = { attempt_id: attemptId, command, prompt_file: promptFile, output_file: outputFile, err_file: errFile, assigned_at: nowIso(), assigned_at_ms: Date.now(), seq: at.assigned_seq, target: at.target, submit };
     lane.status = "assigned";
     pushEvent(state, `lane ${params.lane} assigned (cycle ${state.cycle}, attempt ${attempt})`);
     saveRun(state);
@@ -1968,6 +2097,7 @@ tools.assign_task = {
       prompt_file: promptFile,
       output_file: outputFile,
       err_file: errFile,
+      lane_config: submit.config,
       note: "launch as a background Bash task; completion notification -> record_result",
     };
   },
@@ -2368,6 +2498,14 @@ tools.record_result = {
       mustFix = parsed.must_fix;
       verdictSource = parsed.strict ? "parsed (strict final line)" : "parsed (lenient final line — contract drift flagged)";
     }
+    if (!verdict && params.verdict === undefined && votes(lane.role)) {
+      const sub = params.review_result === undefined ? readLaneSubmission(lane.task) : null;
+      if (sub?.verdict) {
+        verdict = sub.verdict;
+        mustFix = sub.must_fix;
+        verdictSource = "submit_review (output had no verdict line)";
+      }
+    }
     if (verdict === "SHIP") mustFix = 0;
     if (verdict === "FIX-FIRST" && !Number.isInteger(mustFix))
       throw new ToolError("FIX-FIRST needs must_fix (pass it or let it parse from the output file)");
@@ -2386,11 +2524,14 @@ tools.record_result = {
 
     let rawOutput = "";
     try { rawOutput = fs.readFileSync(outputFile, "utf8"); } catch {}
-    const reconciliation = state.review_contract_version === 1 && !dead ? reviewReceipt(rawOutput, params.review_result, lane.task?.target, parsed?.must_fix ?? mustFix) : null;
+    const submission = params.review_result === undefined ? readLaneSubmission(lane.task) : null;
+    const reviewSource = params.review_result !== undefined ? "argument" : submission ? "submit_review" : "output";
+    const reconciliation = state.review_contract_version === 1 && !dead ? reviewReceipt(rawOutput, params.review_result ?? submission?.review, lane.task?.target, parsed?.must_fix ?? mustFix) : null;
     lane.results.push({
       raw_output: rawOutput,
       ...REX.rexField(outputFile),
       ...(reconciliation ? { review_reconciliation: reconciliation } : {}),
+      review_source: reviewSource,
       cycle: state.cycle,
       exit_code: exitCode,
       verdict,
@@ -4886,8 +5027,86 @@ const deploymentToolNames = Orb.registerDeploymentTools(tools, {
     return { config: state.runtime, target: entry.kind === "implement" ? implRuntimeTarget(state, params.lane_id) : reviewDeploymentTarget(state) };
   },
 });
+// ---------- lane mode: one tool, served to a review lane's CLI session ----------
+const FINDING_SCHEMA = {
+  type: "object",
+  required: ["local_id", "severity", "description", "evidence"],
+  properties: {
+    local_id: { type: "string", pattern: "^[A-Za-z0-9._-]{1,100}$", description: "unique within this review, e.g. D1" },
+    severity: { type: "string", enum: SEVERITIES },
+    description: { type: "string", minLength: 1, description: "the problem, with its ref (plan:line or file:line)" },
+    evidence: { type: "string", minLength: 1, description: "what you read or ran that shows it" },
+    realism: { type: "string", enum: ["EXPECTED", "EDGE"] },
+    scope_kind: { type: "string", enum: ["requirement", "stakes", "new_scope"], description: "required for CRITICAL/MAJOR" },
+    scope_ref: { type: "string", description: "required for CRITICAL/MAJOR: the AC, requirement or stake" },
+    trigger: { type: "string", description: "required for CRITICAL/MAJOR: the input, state or sequence that makes it fail" },
+    consequence: { type: "string", description: "required for CRITICAL/MAJOR" },
+    fix: { type: "string", description: "one-line fix" },
+    signal: { type: "string", description: "EDGE: what would show it in production" },
+    experiment: { type: "string", description: "attack lanes: the cheapest experiment that settles it" },
+    diff_scope: { type: "string", enum: ["IN-DIFF", "OUTSIDE-DIFF"], description: "discover lanes in a diff-scoped cycle" },
+  },
+};
+const laneTools = {
+  submit_review: {
+    description:
+      "Hand in your review's findings. Call it once your findings are settled, before your final line. A rejected submission names each finding and field to fix: fix them and call again (a later call replaces the earlier one). On success it returns the exact line your answer must end with.",
+    schema: {
+      type: "object",
+      required: ["schema_version", "reviewed_revision", "findings"],
+      properties: {
+        schema_version: { const: 1 },
+        reviewed_revision: { type: "string", minLength: 1, description: "the revision you were assigned (in your prompt)" },
+        findings: { type: "array", items: FINDING_SCHEMA, description: "every supported finding; an empty array is valid" },
+      },
+    },
+    run(review) {
+      const cfgPath = process.env.SPEC_LANE_CONFIG;
+      let cfg;
+      try { cfg = JSON.parse(fs.readFileSync(cfgPath, "utf8")); } catch (e) { throw new ToolError(`lane config unreadable (${cfgPath ?? "SPEC_LANE_CONFIG unset"}): ${e.message}`); }
+      const checked = checkLaneReview(cfg, review);
+      if (checked.problems.length) throw new ToolError(`submission refused, fix and call again:\n- ${checked.problems.join("\n- ")}`);
+      atomicWrite(cfg.spool, JSON.stringify({ attempt_id: cfg.attempt_id, token: cfg.token, lane: cfg.lane, submitted_at: nowIso(), review: checked.review, verdict: checked.verdict, must_fix: checked.must_fix }, null, 2) + "\n");
+      return {
+        accepted: true,
+        findings: checked.review.findings.length,
+        final_line: checked.final_line,
+        next: checked.final_line ? `end your answer with exactly this line: ${checked.final_line}` : "end your answer without a verdict line (attack lanes have none)",
+      };
+    },
+  },
+};
+
+// The tracker's receipt rules (revision, ids, required fields) plus the lane's stance contract, which the prompt states.
+function checkLaneReview(cfg, review) {
+  const problems = [];
+  const receipt = reviewReceipt("", review, cfg.target, null);
+  if (receipt.error) problems.push(receipt.error);
+  const findings = Array.isArray(review?.findings) ? review.findings : [];
+  const attack = isAttack(cfg.role);
+  if (attack && findings.length > 5) problems.push(`attack lanes hand in at most 5 attacks (got ${findings.length}): keep the 5 with the most damage x likelihood`);
+  for (const f of findings) {
+    const id = f?.local_id ?? "?";
+    if (!["EXPECTED", "EDGE"].includes(f?.realism)) problems.push(`${id}: realism required (EXPECTED or EDGE)`);
+    if (f?.realism === "EDGE" && ["CRITICAL", "MAJOR"].includes(f?.severity) && f?.scope_kind !== "stakes")
+      problems.push(`${id}: an EDGE finding is MINOR or NOTE unless its damage is a listed stake (scope_kind stakes)`);
+    if (f?.realism === "EDGE" && !String(f?.signal ?? "").trim()) problems.push(`${id}: an EDGE finding names the production signal that would show it (signal)`);
+    if (attack && !String(f?.experiment ?? "").trim()) problems.push(`${id}: an attack names the cheapest experiment that settles it (experiment)`);
+    if (cfg.role === "discover" && cfg.diff_scoped && !["IN-DIFF", "OUTSIDE-DIFF"].includes(f?.diff_scope)) problems.push(`${id}: tag diff_scope IN-DIFF or OUTSIDE-DIFF (this cycle reviews a diff)`);
+  }
+  const mustFix = findings.filter((f) => ["CRITICAL", "MAJOR"].includes(f?.severity)).length;
+  const verdict = attack ? null : mustFix ? "FIX-FIRST" : "SHIP";
+  const value = receipt.error ? review : { schema_version: 1, reviewed_revision: receipt.reviewed_revision, findings: receipt.findings };
+  return { problems, review: value, verdict, must_fix: verdict ? mustFix : null, final_line: verdict === "SHIP" ? "VERDICT: SHIP" : verdict ? `VERDICT: FIX-FIRST (${mustFix} must-fix)` : null };
+}
+
+const laneMode = process.argv.includes("--lane");
 const deploymentOnly = process.argv.includes("--orbstack");
-const exposedTools = deploymentOnly ? Object.fromEntries(Object.entries(tools).filter(([name]) => deploymentToolNames.has(name))) : tools;
+const exposedTools = laneMode
+  ? (process.env.SPEC_LANE_CONFIG ? laneTools : {})
+  : deploymentOnly
+    ? Object.fromEntries(Object.entries(tools).filter(([name]) => deploymentToolNames.has(name)))
+    : tools;
 
 // ---------- MCP stdio plumbing ----------
 
@@ -4915,7 +5134,9 @@ function onRunQueue(runId, fn) {
   return next;
 }
 
-const INSTRUCTIONS = deploymentOnly
+const INSTRUCTIONS = laneMode
+  ? "Hand-in channel for one review lane. Review with whatever tools you have; when your findings are settled, call submit_review, fix whatever it rejects, then end your answer with the line it returns."
+  : deploymentOnly
   ? "OrbStack deployment evidence for review and implementation runs: deploy the run's target, collect runtime evidence, and tear it down. Run ids come from the review-tracker server."
   : "Task tracking and lane assignment for adversarial-iteration-review runs. create_run -> assign_task per lane (returns the command) -> launch lanes as background tasks -> record_result as each completes -> gate_status before executing. Findings via ledger_add/adjudicate.";
 
@@ -4943,7 +5164,7 @@ async function handleMessage(msg) {
     result(msg.id, {
       protocolVersion: PROTOCOL_VERSION, // this server implements (and therefore negotiates) exactly one version
       capabilities: { tools: { listChanged: false } },
-      serverInfo: { name: deploymentOnly ? "orbstack" : SERVER_NAME, version: SERVER_VERSION },
+      serverInfo: { name: laneMode ? "spec-lane" : deploymentOnly ? "orbstack" : SERVER_NAME, version: SERVER_VERSION },
       instructions: INSTRUCTIONS,
     });
   } else if (msg.method === "tools/list") {
@@ -4989,7 +5210,7 @@ async function handleMessage(msg) {
 
 // In-process contract tests (test/test-gate-model.sh) import this module and call the tool handlers directly:
 // REVIEW_TRACKER_NO_STDIO=1 keeps it off stdin/stdout. Never set by the plugin.
-export { tools, ToolError, computeGate, nextActions, lastResort };
+export { tools, laneTools, checkLaneReview, ToolError, computeGate, nextActions, lastResort };
 
 if (process.env.REVIEW_TRACKER_NO_STDIO !== "1") {
   process.stdout.on("error", (err) => {

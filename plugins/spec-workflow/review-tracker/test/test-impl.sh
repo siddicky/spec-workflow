@@ -676,7 +676,7 @@ check "the gate run refuses a prompt without the skeleton sentinel" 'missing the
 print -r -- "$G8" | jq -r '.gate_lanes[]|select(.lane=="codex")|.prompt_skeleton' > $T/g8-half.md
 sed -e 's/{{[A-Z_]*}}/filled/g' $T/g8-half.md > $T/g8-ok.md
 OUT=$(rt assign_task "{\"run_id\":\"$GR8\",\"lane\":\"codex\",\"prompt_file\":\"$T/g8-ok.md\",\"cwd\":\"$RT8\"}")
-check "a filled skeleton is accepted; cwd + the lane's effort are in the generated command" "cd '$RT8' && node" "$OUT"
+check "a filled skeleton is accepted; cwd + the lane's effort are in the generated command" "cd '$RT8' && SPEC_LANE_CONFIG=" "$OUT"
 rt record_result "{\"run_id\":\"$GR8\",\"lane\":\"codex\",\"dead\":true}" >/dev/null 2>&1
 rt ledger_add "{\"run_id\":\"$GR8\",\"severity\":\"MAJOR\",\"description\":\"docs.md is missing\",\"ref\":\"docs.md\",\"fix\":\"write docs.md\",\"lane\":\"codex\"}" >/dev/null
 rt adjudicate "{\"run_id\":\"$GR8\",\"finding_id\":\"F-001\",\"disposition\":\"ADOPTED\",\"evidence\":\"docs.md:3 contradicts add.py\"}" >/dev/null
