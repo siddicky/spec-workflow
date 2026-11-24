@@ -3,7 +3,7 @@
 #  - create_run accepts skeleton_stage=pr and hands out PR skeletons (PR inputs, PR rules, no plan or AC list)
 #  - several claude lanes with their own lenses, plus a codex verify lane
 #  - require_skeleton refuses an unfilled PR prompt and accepts a filled one
-#  - an unknown stage is refused; list_runs reports the current server version (1.21.0)
+#  - an unknown stage is refused; list_runs reports the current server version (1.22.0)
 #  - the runtime rules spec-pr-review relies on: lanes start in the PR-head worktree (cwd), new mapping needs no
 #    receipt, reject/defer/adopt do, the operator's ruling rejects, codex attests MINORs, close_run works while HELD
 # Usage: zsh test-pr-stage.sh      (runs the packaged server in place with a private run index under $T; lives OUTSIDE $T)
@@ -21,7 +21,7 @@ rt_start $RT_SERVER $T/stderr.log
 trap rt_stop EXIT
 pass=0; fail=0
 
-check "list_runs reports 1.21.0" '1.21.0' "$(rt list_runs '{}' | jq -r .server_version)"
+check "list_runs reports 1.22.0" '1.22.0' "$(rt list_runs '{}' | jq -r .server_version)"
 
 OUT=$(rt create_run '{"name":"pr-iwantclips-6650","mode":"adversary","gate_rule":"consensus","lanes":[{"lane":"codex","role":"verify","effort":"high"},{"lane":"claude-l1","role":"discover","lens":"legacy-mode equivalence","effort":"high"},{"lane":"claude-l2","role":"discover","lens":"dispatch and auth","effort":"high"}],"base_dir":"/tmp/rt-pr-stage/p1","cycle_cap":1,"convergence_check":false,"snapshot":"cbb796c5","confirmation_scope":"full","skeleton_stage":"pr","require_skeleton":true,"min_server_version":"1.18.0"}')
 RID=$(print -r -- "$OUT" | jq -r .run_id)
@@ -50,7 +50,7 @@ check "a filled PR prompt is accepted" '"command"' "$(rt assign_task "{\"run_id\
 print -r -- "x" > $T/p1/prompts/codex.md
 check "a prompt without the PR skeleton is refused" "missing the skeleton sentinel" "$(rt assign_task "{\"run_id\":\"$RID\",\"lane\":\"codex\",\"prompt_file\":\"$T/p1/prompts/codex.md\"}")"
 
-check "an unknown stage is refused" "skeleton_stage must be ralplan, gate or pr" "$(rt create_run '{"name":"bad","lanes":[{"lane":"codex","role":"verify"}],"base_dir":"/tmp/rt-pr-stage/p2","skeleton_stage":"review"}')"
+check "an unknown stage is refused" 'skeleton_stage: must be one of "ralplan", "gate", "pr"' "$(rt create_run '{"name":"bad","lanes":[{"lane":"codex","role":"verify"}],"base_dir":"/tmp/rt-pr-stage/p2","skeleton_stage":"review"}')"
 
 # The calls spec-pr-review makes on a runtime run bound to a PR-head worktree (no deployment: receipts are absent,
 # so the receipt rules show as refusals).

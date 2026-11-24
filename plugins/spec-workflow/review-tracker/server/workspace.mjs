@@ -129,31 +129,41 @@ function sleepSync(ms) {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 
-// Run fn while holding the lock file `lock`. A lock older than LOCK_STALE_MS is a crashed writer's and is taken over.
-export function withFileLock(lock, fn) {
-  const deadline = Date.now() + LOCK_WAIT_MS;
+// Run fn while holding the lock file `lock`. The lock holds a random token, so a holder only ever releases its own lock.
+// A lock older than staleMs is a crashed writer's: it is broken by rename-then-unlink, so at most one waiter wins the break
+// (a plain rm could delete a lock another waiter has just taken). opts: { waitMs, staleMs, busy: () => Error }.
+export function withFileLock(lock, fn, opts = {}) {
+  const waitMs = opts.waitMs ?? LOCK_WAIT_MS;
+  const staleMs = opts.staleMs ?? LOCK_STALE_MS;
+  const token = `${process.pid} ${Math.random().toString(36).slice(2)} ${new Date().toISOString()}\n`;
+  const deadline = Date.now() + waitMs;
   for (;;) {
     try {
-      fs.writeFileSync(lock, `${process.pid} ${new Date().toISOString()}\n`, { flag: "wx" });
+      fs.writeFileSync(lock, token, { flag: "wx" });
       break;
     } catch (err) {
       if (err.code !== "EEXIST") throw err;
       try {
-        if (Date.now() - fs.statSync(lock).mtimeMs > LOCK_STALE_MS) {
-          fs.rmSync(lock, { force: true });
+        if (Date.now() - fs.statSync(lock).mtimeMs > staleMs) {
+          const broken = `${lock}.broken-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
+          fs.renameSync(lock, broken);
+          fs.rmSync(broken, { force: true });
           continue;
         }
       } catch {
         continue;
       }
-      if (Date.now() > deadline) throw new WorkspaceError(`${lock} is held by another writer; retry, or remove it if no tracker server is running`);
+      if (Date.now() > deadline)
+        throw opts.busy ? opts.busy() : new WorkspaceError(`${lock} is held by another writer; retry, or remove it if no tracker server is running`);
       sleepSync(50);
     }
   }
   try {
     return fn();
   } finally {
-    fs.rmSync(lock, { force: true });
+    try {
+      if (fs.readFileSync(lock, "utf8") === token) fs.rmSync(lock, { force: true });
+    } catch {}
   }
 }
 

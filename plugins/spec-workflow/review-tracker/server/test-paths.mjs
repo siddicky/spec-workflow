@@ -1,7 +1,7 @@
 // The one test-path matcher for spec-ralph. bin/lane-iter.mjs (which test files a lane changed, for the attester
 // and the Jev test-integrity pass) and the server (jev-integrity's isTestPath, impl's gate scope and check-body
 // lookup) used two different heuristics; one live repo had every lane report "no test files changed". Both import
-// this module now. No dependencies: the runners load it from ../server/.
+// this module now. The runners load it from ../server/; picomatch resolves from server/node_modules.
 //
 // A plan with an unusual layout extends it with backticked globs under "## Test paths" (impl.mjs parsePlan); the
 // globs are passed to lane-iter as --test-paths.
@@ -9,24 +9,18 @@
 // By convention, across the common languages: a tests/test/__tests__/spec/specs directory (any case of the first
 // letter, e.g. Symfony's Tests/), pytest's test_*.py, *_test.<ext> (Go, Python, Elixir, ...), *.test.<ext> and
 // *.spec.<ext> (JS/TS), RSpec's *_spec.rb, and JUnit/xUnit/PHPUnit-style FooTest / FooTests / FooSpec classes.
+import picomatch from "picomatch";
+
 export const TEST_PATH_RE =
   /(^|\/)([Tt]ests?|__tests__|[Ss]pecs?)\/|(^|\/)test_[^/]+\.py$|[^/]_test\.[^/]+$|\.(test|spec)\.[^/]+$|_spec\.rb$|[^/](Test|Tests|Spec)\.(java|kt|kts|scala|groovy|cs|php|swift)$/;
 
-// `**` spans directories, `*` and `?` stay within one path segment; a glob ending in `/` covers the tree.
+// Globs are picomatch globs: `**` spans directories, `*` and `?` stay within one segment, and braces, brackets and
+// extglobs work (`src/**/*.{ts,tsx}`). Two local rules on top: a leading `./` is dropped, and a glob ending in `/`
+// covers the tree under it. Dotfiles match like any other name.
 export function globToRe(glob) {
   let g = glob.replace(/^\.\//, "");
   if (g.endsWith("/")) g += "**";
-  let re = "";
-  for (let i = 0; i < g.length; i++) {
-    const c = g[i];
-    if (c === "*" && g[i + 1] === "*") {
-      re += g[i + 2] === "/" ? "(?:.*/)?" : ".*";
-      i += g[i + 2] === "/" ? 2 : 1;
-    } else if (c === "*") re += "[^/]*";
-    else if (c === "?") re += "[^/]";
-    else re += c.replace(/[.+^${}()|[\]\\]/g, "\\$&");
-  }
-  return new RegExp(`^${re}$`);
+  return picomatch.makeRe(g, { dot: true });
 }
 
 // A matcher for one repo: the conventions plus the plan's extra globs.

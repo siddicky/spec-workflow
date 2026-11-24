@@ -214,9 +214,20 @@ export async function stopGroup(pgid) {
   if (groupAlive(pgid)) signalGroup(pgid, "SIGKILL");
 }
 
+// The recorded process, or what is left of its group after it exited: a group outlives its leader while any member
+// lives, and its id cannot be handed to a new group while it does, so a live group whose leader pid is gone is ours.
+function pidGone(pid) {
+  try {
+    process.kill(pid, 0);
+    return false;
+  } catch (e) {
+    return e.code === "ESRCH";
+  }
+}
+
 export async function stopRecorded(file) {
   const rec = readRecord(file);
-  if (isLive(rec)) await stopGroup(rec.pgid);
+  if (isLive(rec) || (rec && pidGone(rec.pid) && groupAlive(rec.pgid))) await stopGroup(rec.pgid);
 }
 
 // Runs cmd as the leader of its own process group (detached), so a timeout or a signal takes down
@@ -496,13 +507,11 @@ export function newCheckMissingTests(wt, check, row, testGlobs = []) {
 
 export function changedFiles(wt, fromSha, toSha) {
   if (!fromSha || !toSha || fromSha === toSha) return [];
-  return git(wt, ["diff", "--name-status", "--no-renames", `${fromSha}..${toSha}`]).out
-    .split("\n")
-    .filter(Boolean)
-    .map((l) => {
-      const [status, ...rest] = l.split("\t");
-      return { status: status[0], path: rest.join("\t") };
-    });
+  // -z: paths come raw (no C-quoting of non-ASCII, tabs or newlines), as NUL-separated status/path pairs
+  const parts = git(wt, ["diff", "--name-status", "--no-renames", "-z", `${fromSha}..${toSha}`]).out.split("\0");
+  const out = [];
+  for (let i = 0; i + 1 < parts.length; i += 2) if (parts[i]) out.push({ status: parts[i][0], path: parts[i + 1] });
+  return out;
 }
 
 export function diffFacts(wt, diffBase, headSha, checks, testGlobs = []) {

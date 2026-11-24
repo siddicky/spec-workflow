@@ -9,6 +9,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { idleHeartbeat, parseIdleSeconds } from "../../../_shared/idle-heartbeat.mjs";
+import { resolveReviewTarget, repoKey, sessionState, writeChildPidfile } from "../../../_shared/companion-core.mjs";
 import { rexLaneContext, runInRex, laneFiles, RexUnavailable, shq as rexShq, REX_TURN_END } from "../../../_shared/rex-lane.mjs";
 
 const CLAUDE_BIN = process.env.CLAUDE_BIN || "claude";
@@ -26,6 +27,9 @@ const KILL_GRACE_MS = 5000;
 const STATE_DIR =
   process.env.CLAUDE_PLUGIN_STATE_DIR ||
   path.join(os.homedir(), ".local", "state", "claude-zcode-plugin");
+const sessions = sessionState(STATE_DIR);
+const readLastSession = (repo) => sessions.read(repo);
+const writeSessionState = (repo, id, run) => sessions.write(repo, id, run);
 
 function usage() {
   return [
@@ -94,6 +98,7 @@ function parseArgs(argv, { allowTaskFlags }) {
     readOnly: false,
     fullAccess: false,
     disallowedTools: null,
+    allowedTools: null,
     mcpConfig: null,
     strictMcp: false,
     resumeLast: false,
@@ -151,6 +156,10 @@ function parseArgs(argv, { allowTaskFlags }) {
         if (!allowTaskFlags) die(`unknown flag ${a} for this subcommand`);
         opts.mcpConfig = takeVal(a);
         break;
+      case "--allowed-tools":
+        if (!allowTaskFlags) die(`unknown flag ${a} for this subcommand`);
+        opts.allowedTools = takeVal(a);
+        break;
       case "--strict-mcp-config":
         if (!allowTaskFlags) die(`unknown flag ${a} for this subcommand`);
         opts.strictMcp = true;
@@ -176,103 +185,14 @@ function parseArgs(argv, { allowTaskFlags }) {
 // Sessions live in one fragment file per repository, so `--resume-last` in
 // one repo never resumes a session recorded in another, and concurrent runs
 // in different repos cannot drop each other's keys.
-function stateFileFor(repo) {
-  const slug = crypto.createHash("sha256").update(repo).digest("hex").slice(0, 16);
-  return path.join(STATE_DIR, "sessions", `${slug}.json`);
-}
 
-function readLastSession(repo) {
-  try {
-    return JSON.parse(fs.readFileSync(stateFileFor(repo), "utf8")).lastSessionId ?? null;
-  } catch {
-    return null;
-  }
-}
 
-function writeSessionState(repo, sessionId, run) {
-  const file = stateFileFor(repo);
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  const tmp = `${file}.tmp-${process.pid}`;
-  fs.writeFileSync(tmp, JSON.stringify({ repo, lastSessionId: sessionId, lastRun: run }, null, 2));
-  fs.renameSync(tmp, file);
-}
 
-function git(args) {
-  const r = spawnSync("git", args, { cwd: process.cwd(), encoding: "utf8" });
-  return {
-    ok: r.status === 0,
-    stdout: (r.stdout || "").trim(),
-    stderr: [r.stderr, r.error?.message].filter(Boolean).join(" ").trim(),
-  };
-}
 
-function repoKey() {
-  const r = git(["rev-parse", "--show-toplevel"]);
-  return r.ok && r.stdout ? r.stdout : process.cwd();
-}
 
-function workingTreeStatus() {
-  const s = git(["status", "--porcelain", "--untracked-files=all"]);
-  if (!s.ok) die(`git status failed: ${s.stderr}`);
-  return s.stdout;
-}
 
-function defaultBase() {
-  for (const cand of ["origin/main", "origin/master", "main", "master"]) {
-    const v = git(["rev-parse", "--verify", "--quiet", `${cand}`]);
-    const head = git(["rev-parse", "--verify", "--quiet", "HEAD"]);
-    if (v.ok && v.stdout && !(head.ok && head.stdout === v.stdout)) return cand;
-  }
-  return null;
-}
 
-function validateBase(base) {
-  // `^{commit}` rejects non-commit objects (tag/blob shas resolve otherwise).
-  if (!git(["rev-parse", "--verify", "--quiet", `${base}^{commit}`]).ok)
-    die(`base ref not found: ${base}`);
-  const shortstat = git(["diff", "--shortstat", `${base}...HEAD`]);
-  if (!shortstat.ok) die(`git diff failed vs ${base}: ${shortstat.stderr}`);
-  if (!shortstat.stdout)
-    die(`nothing to review: HEAD has no differences vs ${base}`);
-}
 
-function resolveReviewTarget(opts) {
-  const inside = git(["rev-parse", "--is-inside-work-tree"]);
-  if (!inside.ok)
-    die(inside.stderr ? `git failed: ${inside.stderr}` : "not a git repository — review scopes require git");
-  if (inside.stdout !== "true")
-    die("not a git repository — review scopes require git");
-  const scope = opts.scope || "auto";
-  const status = workingTreeStatus();
-  const dirty = status.length > 0;
-
-  if (scope === "working-tree") {
-    if (!dirty) die("working tree is clean — nothing to review");
-    return { kind: "working-tree" };
-  }
-  if (scope === "branch") {
-    const base = opts.base || defaultBase();
-    if (!base)
-      die("no base ref for branch review — pass --base <ref>");
-    validateBase(base);
-    return { kind: "branch", base };
-  }
-  // auto: an explicit --base means the user wants the branch diff even when
-  // the working tree is dirty (1.x honored --base the same way).
-  if (opts.base) {
-    validateBase(opts.base);
-    return { kind: "branch", base: opts.base };
-  }
-  if (dirty) return { kind: "working-tree" };
-  const base = defaultBase();
-  if (!base)
-    die("nothing to review: working tree is clean and no base ref was found (pass --base <ref>)");
-  const shortstat = git(["diff", "--shortstat", `${base}...HEAD`]);
-  if (!shortstat.ok) die(`git diff failed vs ${base}: ${shortstat.stderr}`);
-  if (!shortstat.stdout)
-    die(`nothing to review: working tree is clean and HEAD has no differences vs ${base}`);
-  return { kind: "branch", base };
-}
 
 function buildReviewPrompt({ cwd, target, adversarial, focus }) {
   const lines = [];
@@ -312,18 +232,8 @@ function buildReviewPrompt({ cwd, target, adversarial, focus }) {
 
 // spec-ralph: the detached child's "<pid> <pgid> <start-time>" (start-time = `ps -o lstart=`, which
 // guards against pid reuse), written right after spawn so a supervisor can kill the whole group.
-function writeChildPidfile(child) {
-  const file = process.env.SPEC_RALPH_CHILD_PIDFILE;
-  if (!file || !child.pid) return;
-  try {
-    const ps = spawnSync("ps", ["-o", "lstart=", "-p", String(child.pid)], { encoding: "utf8", env: { ...process.env, LC_ALL: "C" } });
-    fs.writeFileSync(file, `${child.pid} ${child.pid} ${(ps.stdout || "").trim()}\n`);
-  } catch {
-    // best-effort: the supervisor falls back to the companion's own group
-  }
-}
 
-function runClaude({ prompt, model, effort, advisorModel = "", readOnly, fullAccess, disallowedTools, mcpConfig, strictMcp, resumeSessionId, timeoutSec }) {
+function runClaude({ prompt, model, effort, advisorModel = "", readOnly, fullAccess, disallowedTools, allowedTools, mcpConfig, strictMcp, resumeSessionId, timeoutSec }) {
   return new Promise((resolve, reject) => {
     const args = ["-p", "--output-format", "json"];
     // No lane inherits the caller's advisorModel: it adds a server-side `advisor` tool that --disallowed-tools
@@ -345,6 +255,8 @@ function runClaude({ prompt, model, effort, advisorModel = "", readOnly, fullAcc
       args.push("--permission-mode", fullAccess ? "bypassPermissions" : "acceptEdits");
       if (disallowedTools) args.push("--disallowed-tools", disallowedTools);
     }
+    // MCP tools need an allow rule under plan mode (the lane's hand-in tool and its allowlisted integrations)
+    if (allowedTools) args.push("--allowed-tools", allowedTools);
     // --mcp-config is variadic in the claude CLI; the prompt travels on stdin so nothing follows it.
     if (mcpConfig) args.push("--mcp-config", mcpConfig);
     if (strictMcp) args.push("--strict-mcp-config");
@@ -402,6 +314,8 @@ function runClaude({ prompt, model, effort, advisorModel = "", readOnly, fullAcc
       if (killTimer) clearTimeout(killTimer);
       for (const [sig, handler] of signalHandlers) process.removeListener(sig, handler);
     };
+    child.stdout.setEncoding("utf8");
+    child.stderr.setEncoding("utf8");
     child.stdout.on("data", (d) => {
       stdout += d;
       idle.arm();
@@ -510,7 +424,7 @@ export function laneSessionFlags(env = process.env) {
   return v.split(/\s+/).filter(Boolean);
 }
 
-async function runClaudeRex(ctx, { prompt, model, effort, advisorModel = "", readOnly, fullAccess, disallowedTools, mcpConfig, strictMcp, resumeSessionId, timeoutSec }) {
+async function runClaudeRex(ctx, { prompt, model, effort, advisorModel = "", readOnly, fullAccess, disallowedTools, allowedTools, mcpConfig, strictMcp, resumeSessionId, timeoutSec }) {
   const files = laneFiles(ctx.meta);
   const sessionId = resumeSessionId ? null : crypto.randomUUID();
   const hook = `${rexShq(process.execPath)} ${rexShq(REX_TURN_END)} ${rexShq(files.events)}`;
@@ -532,6 +446,7 @@ async function runClaudeRex(ctx, { prompt, model, effort, advisorModel = "", rea
     if (!skipPerms) args.push("--permission-mode", fullAccess ? "bypassPermissions" : "acceptEdits");
     args.push("--disallowed-tools", ["AskUserQuestion", ...(disallowedTools ? [disallowedTools] : [])].join(","));
   }
+  if (allowedTools) args.push("--allowed-tools", allowedTools);
   if (mcpConfig) args.push("--mcp-config", mcpConfig);
   if (strictMcp) args.push("--strict-mcp-config");
   // --disallowed-tools and --mcp-config are variadic: "--" ends the options before the prompt
@@ -599,7 +514,7 @@ async function main() {
       if (sub === "review")
         die("review takes no focus text — use adversarial-review for focus", true);
     }
-    const target = resolveReviewTarget(opts);
+    const target = resolveReviewTarget(opts, die);
     const focus =
       sub === "adversarial-review" && opts.positional.length > 0
         ? opts.positional.join(" ")
@@ -649,6 +564,7 @@ async function main() {
       readOnly: opts.readOnly,
       fullAccess: opts.fullAccess,
       disallowedTools: opts.disallowedTools,
+      allowedTools: opts.allowedTools,
       mcpConfig: opts.mcpConfig,
       strictMcp: opts.strictMcp,
       resumeSessionId,

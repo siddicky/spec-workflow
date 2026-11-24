@@ -14,7 +14,7 @@ const id = (v) => typeof v === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/.t
 const text = (v) => typeof v === "string" && v.trim().length > 0;
 const OBSERVATIONS = ["checkpoint", "intervention", "deviation", "evaluation", "delivery", "escaped_defect"];
 const moduleDir = path.dirname(fileURLToPath(import.meta.url));
-const sources = ["../../.claude-plugin/plugin.json", "../bin/study.mjs", "../../skills/spec-ralph/SKILL.md", "../../skills/spec-ralplan/SKILL.md", "../../skills/spec-flow/SKILL.md", "../companions/claude/2.1.0/scripts/claude-companion.mjs", "../companions/codex/2.1.0/scripts/codex-companion.mjs", "../companions/muse/0.2.0/scripts/muse-companion.mjs", "../companions/grok/0.2.0/scripts/grok-companion.mjs", "review-tracker.mjs", "impl.mjs", "prompts.mjs", "gate-model.mjs", "experiment.mjs", "../bin/lane-iter.mjs", "../bin/wave-merge.mjs", "../bin/check-delta.mjs"];
+const sources = ["../../.claude-plugin/plugin.json", "../bin/study.mjs", "../../skills/spec-ralph/SKILL.md", "../../skills/spec-ralplan/SKILL.md", "../../skills/spec-flow/SKILL.md", "../companions/claude/2.1.0/scripts/claude-companion.mjs", "../companions/codex/2.1.0/scripts/codex-companion.mjs", "../companions/muse/0.3.0/scripts/muse-companion.mjs", "../companions/grok/0.3.0/scripts/grok-companion.mjs", "review-tracker.mjs", "impl.mjs", "prompts.mjs", "gate-model.mjs", "experiment.mjs", "../bin/lane-iter.mjs", "../bin/wave-merge.mjs", "../bin/check-delta.mjs"];
 // Tests may copy only the server. Missing files are explicit rather than hashing an incomplete tree as complete.
 const sourceHashes = Object.fromEntries(sources.map((file) => [file, fs.existsSync(path.join(moduleDir, file)) ? hash(fs.readFileSync(path.join(moduleDir, file))) : null]));
 

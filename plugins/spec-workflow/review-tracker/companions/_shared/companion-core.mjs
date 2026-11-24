@@ -1,0 +1,181 @@
+// What the four companions (claude, codex, grok, muse) share: the review target (git scope, base-ref validation),
+// per-repo session state, and running the CLI as a supervised child (its own process group, killed as a group on
+// timeout, idle or an external signal; SPEC_RALPH_CHILD_PIDFILE written for the build supervisor). A timed-out run
+// exits 124 (TIMEOUT_EXIT). Each companion keeps its own argv, read-only flags and answer parsing.
+import { spawnSync } from "node:child_process";
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import { idleHeartbeat } from "./idle-heartbeat.mjs";
+
+export const TIMEOUT_EXIT = 124;
+export const KILL_GRACE_MS = 5000;
+
+export function git(args) {
+  const r = spawnSync("git", args, { cwd: process.cwd(), encoding: "utf8" });
+  return {
+    ok: r.status === 0,
+    stdout: (r.stdout || "").trim(),
+    stderr: [r.stderr, r.error?.message].filter(Boolean).join(" ").trim(),
+  };
+}
+
+export function repoKey() {
+  const r = git(["rev-parse", "--show-toplevel"]);
+  return r.ok && r.stdout ? r.stdout : process.cwd();
+}
+
+function workingTreeStatus(die) {
+  const s = git(["status", "--porcelain", "--untracked-files=all"]);
+  if (!s.ok) die(`git status failed: ${s.stderr}`);
+  return s.stdout;
+}
+
+export function defaultBase() {
+  for (const cand of ["origin/main", "origin/master", "main", "master"]) {
+    const v = git(["rev-parse", "--verify", "--quiet", `${cand}`]);
+    const head = git(["rev-parse", "--verify", "--quiet", "HEAD"]);
+    if (v.ok && v.stdout && !(head.ok && head.stdout === v.stdout)) return cand;
+  }
+  return null;
+}
+
+export function validateBase(base, die) {
+  // `^{commit}` rejects non-commit objects (tag/blob shas resolve otherwise).
+  if (!git(["rev-parse", "--verify", "--quiet", `${base}^{commit}`]).ok) die(`base ref not found: ${base}`);
+  const shortstat = git(["diff", "--shortstat", `${base}...HEAD`]);
+  if (!shortstat.ok) die(`git diff failed vs ${base}: ${shortstat.stderr}`);
+  if (!shortstat.stdout) die(`nothing to review: HEAD has no differences vs ${base}`);
+}
+
+export function resolveReviewTarget(opts, die) {
+  const inside = git(["rev-parse", "--is-inside-work-tree"]);
+  if (!inside.ok) die(inside.stderr ? `git failed: ${inside.stderr}` : "not a git repository — review scopes require git");
+  if (inside.stdout !== "true") die("not a git repository — review scopes require git");
+  const scope = opts.scope || "auto";
+  const dirty = workingTreeStatus(die).length > 0;
+  if (scope === "working-tree") {
+    if (!dirty) die("working tree is clean — nothing to review");
+    return { kind: "working-tree" };
+  }
+  if (scope === "branch") {
+    const base = opts.base || defaultBase();
+    if (!base) die("no base ref for branch review — pass --base <ref>");
+    validateBase(base, die);
+    return { kind: "branch", base };
+  }
+  // auto: an explicit --base means the branch diff even when the working tree is dirty
+  if (opts.base) {
+    validateBase(opts.base, die);
+    return { kind: "branch", base: opts.base };
+  }
+  if (dirty) return { kind: "working-tree" };
+  const base = defaultBase();
+  if (!base) die("nothing to review: working tree is clean and no base ref was found (pass --base <ref>)");
+  const shortstat = git(["diff", "--shortstat", `${base}...HEAD`]);
+  if (!shortstat.ok) die(`git diff failed vs ${base}: ${shortstat.stderr}`);
+  if (!shortstat.stdout) die(`nothing to review: working tree is clean and HEAD has no differences vs ${base}`);
+  return { kind: "branch", base };
+}
+
+// The last session per repo (--resume-last), one file per repo, written atomically.
+export function sessionState(stateDir) {
+  const fileFor = (repo) => path.join(stateDir, "sessions", `${crypto.createHash("sha256").update(repo).digest("hex").slice(0, 16)}.json`);
+  return {
+    read(repo) {
+      try {
+        return JSON.parse(fs.readFileSync(fileFor(repo), "utf8")).lastSessionId ?? null;
+      } catch {
+        return null;
+      }
+    },
+    write(repo, sessionId, run) {
+      const file = fileFor(repo);
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      const tmp = `${file}.tmp-${process.pid}-${crypto.randomBytes(3).toString("hex")}`;
+      fs.writeFileSync(tmp, JSON.stringify({ repo, lastSessionId: sessionId, lastRun: run }, null, 2));
+      fs.renameSync(tmp, file);
+    },
+  };
+}
+
+// "<pid> <pgid> <lstart>" for the build supervisor (bin/lane-iter.mjs), when it asked for one.
+export function writeChildPidfile(child) {
+  const file = process.env.SPEC_RALPH_CHILD_PIDFILE;
+  if (!file || !child.pid) return;
+  try {
+    const ps = spawnSync("ps", ["-o", "lstart=", "-p", String(child.pid)], { encoding: "utf8", env: { ...process.env, LC_ALL: "C" } });
+    fs.writeFileSync(file, `${child.pid} ${child.pid} ${(ps.stdout || "").trim()}\n`);
+  } catch {
+    // best-effort: the supervisor falls back to the companion's own group
+  }
+}
+
+// Supervise a child spawned with `detached: true` (it leads its own process group). Timeout, idle timeout and an
+// external SIGINT/SIGTERM/SIGHUP of the companion all stop the whole group: SIGTERM, then SIGKILL after the grace;
+// once the direct child is gone, surviving group members are reaped. Resolves {code, signal, stdout, stderr, timedOut}.
+export function superviseChild(child, { timeoutSec, idleSec = 0, label, onStdout, onClose, graceMs = KILL_GRACE_MS }) {
+  return new Promise((resolve, reject) => {
+    writeChildPidfile(child);
+    let stdout = "";
+    let stderr = "";
+    let timedOut = false;
+    let killTimer = null;
+    let shutdownStarted = false;
+    const killGroup = (sig) => {
+      try {
+        process.kill(-child.pid, sig);
+      } catch {
+        try { child.kill(sig); } catch {}
+      }
+    };
+    const stop = (isTimeout) => {
+      if (isTimeout) timedOut = true;
+      shutdownStarted = true;
+      killGroup("SIGTERM");
+      if (killTimer) clearTimeout(killTimer);
+      killTimer = setTimeout(() => {
+        killGroup("SIGKILL");
+        // a grandchild that inherited the pipes would otherwise hold 'close' open
+        child.stdout?.destroy();
+        child.stderr?.destroy();
+      }, graceMs);
+    };
+    const timer = setTimeout(() => stop(true), timeoutSec * 1000);
+    const idle = idleHeartbeat(idleSec, label, () => stop(true));
+    idle.arm();
+    const handlers = ["SIGINT", "SIGTERM", "SIGHUP"].map((sig) => {
+      const h = () => stop(false);
+      process.on(sig, h);
+      return [sig, h];
+    });
+    const clear = () => {
+      clearTimeout(timer);
+      idle.clear();
+      if (killTimer) clearTimeout(killTimer);
+      for (const [sig, h] of handlers) process.removeListener(sig, h);
+    };
+    child.stdout.setEncoding("utf8");
+    child.stderr.setEncoding("utf8");
+    child.stdout.on("data", (d) => {
+      stdout += d;
+      idle.arm();
+      onStdout?.(d);
+    });
+    child.stderr.on("data", (d) => {
+      stderr += d;
+      idle.arm();
+    });
+    child.on("error", (err) => {
+      clear();
+      onClose?.();
+      reject(err);
+    });
+    child.on("close", (code, signal) => {
+      clear();
+      if (shutdownStarted) killGroup("SIGKILL");
+      onClose?.();
+      resolve({ code, signal, stdout, stderr, timedOut });
+    });
+  });
+}

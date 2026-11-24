@@ -4512,10 +4512,10 @@ export function registerImplTools(tools, H) {
     const prot = [];
     let lines = 0;
     for (const id of repoIds(s)) {
-      const ns = git(repoPath(s, id), ["diff", "--numstat", waveBase(s, wave, id), mergedHead(s, wave, id)], { allowFail: true });
+      const ns = git(repoPath(s, id), ["diff", "--numstat", "--no-renames", "-z", waveBase(s, wave, id), mergedHead(s, wave, id)], { allowFail: true });
       if (ns === null) return full(`diff unavailable${multi(s) ? ` in ${id}` : ""}`);
       const res = pathsFor(s, s.protected_paths ?? [], id).map(globToRe);
-      for (const row of ns.split("\n").filter(Boolean)) {
+      for (const row of ns.split("\0").filter(Boolean)) {
         const [a, d, ...rest] = row.split("\t");
         const file = rest.join("\t");
         files.push(file);

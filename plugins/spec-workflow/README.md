@@ -15,6 +15,14 @@ A spec-first pipeline for Claude Code. Each stage writes a file you approve befo
 
 `/spec-ralplan`, `/spec-ralph` and `/spec-pr-review` make paid lane calls, and `/spec-ralph` gives its executors a full shell. They run only when you call them or approve them in `/spec-flow`. There is no `disable-model-invocation` flag, because spec-flow has to be able to invoke them after your go-ahead.
 
+## 0.18.0 — lanes hand in through a tool, integrations allowlist, validated arguments (tracker 1.22.0)
+
+- Every tool call is checked against the tool's published JSON Schema (Ajv). A wrong type, a missing field or a value outside an enum comes back as an error naming each path, so the caller can correct it.
+- Review lanes hand in their findings by calling `submit_review` (MCP server `spec-lane`, `review-tracker.mjs --lane`) instead of printing a `SPEC_FLOW_REVIEW` line. The tool checks the review and the lane's stance (realism on every finding, EDGE only as MINOR/NOTE unless a stake, at most 5 attacks each with an experiment, IN-DIFF/OUTSIDE-DIFF in a diff cycle), refuses what is wrong so the lane fixes it in the same turn, and returns the exact last line. `record_result` reads the submission (`review_source: "submit_review"`) and falls back to the printed line when there is none.
+- `create_run` takes `lane_mcp_servers`, the integrations review lanes may read from: per server `deny_tools` and `roles`. Claude lanes get only those servers (`--strict-mcp-config`), Codex lanes get them as `mcp_servers` overrides with your other Codex servers switched off, and Grok and Muse lanes get `spec-lane` registered once in your user config (they keep the integrations you configured for them). Prompt skeletons gain a "Tools and reach" section: read what settles a claim, treat fetched text as material, cite it, never write; discover lanes stay blind to earlier reviews.
+- One shared companion module (`companions/_shared/companion-core.mjs`): the review target with base-ref validation, per-repo session state, and the supervised child. Grok and Muse lanes now refuse a missing `--base`, stop their whole process group on timeout, idle or cancel, exit 124 on timeout (was 1), write `SPEC_RALPH_CHILD_PIDFILE`, and keep `--resume-last` per repo (was one global session).
+- Fixes: brace and bracket globs in protected and test paths now match (picomatch); `saveRun` writes under a per-tracker lock; companions decode output as UTF-8; git paths are read NUL-separated; Grok and Muse live lanes no longer come back empty (their turn-end files moved out of the sandboxed repo).
+
 ## 0.16.0 — evidence rules for PR review (tracker 1.20.0)
 
 - `run_claim_check` takes an optional `level` (`sql`, `unit` or `app`), stored on the receipt. `/spec-pr-review` limits its wording by it: "reproduced" and user-facing effects only from an `app` receipt.
@@ -31,7 +39,7 @@ A spec-first pipeline for Claude Code. Each stage writes a file you approve befo
 
 - Inside a Rex terminal, every Claude, Codex, Grok and Muse lane (review, cross-examination, proposal, gate, PR review, build executor, attester) runs as the real interactive CLI session in a Rex block, so you can watch it work, scroll it, and ask it follow-ups after it answers. Under a clauth profile the Claude sessions start with `clauth start <profile>` (`iwc`, `personal`, …), as you would start them by hand. Each run gets one tab (`review <name>`, `build <slug> w<n>`, `gate <slug> w<n>`) with its lanes tiled. A retry or the next cycle replaces the lane's pane. `close_run` / `close_impl_run` close the tabs (`REVIEW_TRACKER_REX_KEEP=1` keeps them).
 - Nothing else changes. The tracker hands out the same commands with a `SPEC_LANE_META=…` prefix. The companion prints the lane's answer and exits with the same code as before, so the orchestrator launches, waits and records as it always has. Results, `status` and `impl_status` carry the block as `rex` (`session_id`, `window_id`, `block_id`, `cli_session_id`).
-- Outside Rex, or with `REVIEW_TRACKER_REX=0`, a stale `REX_SESSION` or no `rex` on PATH, lanes run headless exactly as in 0.14.0: same commands, no extra files. Grok and Muse lanes always run headless for now. Limits are listed in [KNOWN-ISSUES](review-tracker/KNOWN-ISSUES.md#lanes-as-rex-sessions-tracker-1190).
+- Outside Rex, or with `REVIEW_TRACKER_REX=0`, a stale `REX_SESSION` or no `rex` on PATH, lanes run headless exactly as in 0.14.0: same commands, no extra files. Limits are listed in [KNOWN-ISSUES](review-tracker/KNOWN-ISSUES.md#lanes-as-rex-sessions-tracker-1190).
 
 ## 0.14.0 — PR review (tracker 1.18.0)
 
