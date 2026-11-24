@@ -3,7 +3,7 @@
 # Runs offline against a fake grok binary (GROK_BIN); no model calls.
 set -u
 TD=${RT_TD:-${0:A:h}}
-C=$TD/../companions/grok/0.2.0/scripts/grok-companion.mjs
+C=$TD/../companions/grok/0.3.0/scripts/grok-companion.mjs
 T=/tmp/rt-companions; rm -rf $T && mkdir -p $T/bin
 pass=0; fail=0
 check() { if [[ "$3" == *"$2"* ]]; then pass=$((pass+1)); print "PASS: $1"; else fail=$((fail+1)); print "FAIL: $1\n  want: $2\n  got: ${3:0:400}"; fi }

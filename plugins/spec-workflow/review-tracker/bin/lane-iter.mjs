@@ -214,9 +214,20 @@ export async function stopGroup(pgid) {
   if (groupAlive(pgid)) signalGroup(pgid, "SIGKILL");
 }
 
+// The recorded process, or what is left of its group after it exited: a group outlives its leader while any member
+// lives, and its id cannot be handed to a new group while it does, so a live group whose leader pid is gone is ours.
+function pidGone(pid) {
+  try {
+    process.kill(pid, 0);
+    return false;
+  } catch (e) {
+    return e.code === "ESRCH";
+  }
+}
+
 export async function stopRecorded(file) {
   const rec = readRecord(file);
-  if (isLive(rec)) await stopGroup(rec.pgid);
+  if (isLive(rec) || (rec && pidGone(rec.pid) && groupAlive(rec.pgid))) await stopGroup(rec.pgid);
 }
 
 // Runs cmd as the leader of its own process group (detached), so a timeout or a signal takes down

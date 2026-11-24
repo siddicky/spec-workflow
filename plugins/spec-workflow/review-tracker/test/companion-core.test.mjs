@@ -9,7 +9,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const TD = path.dirname(fileURLToPath(import.meta.url));
-const C = { grok: path.join(TD, "../companions/grok/0.2.0/scripts/grok-companion.mjs"), muse: path.join(TD, "../companions/muse/0.2.0/scripts/muse-companion.mjs") };
+const C = { grok: path.join(TD, "../companions/grok/0.3.0/scripts/grok-companion.mjs"), muse: path.join(TD, "../companions/muse/0.3.0/scripts/muse-companion.mjs") };
 const root = fs.mkdtempSync(path.join(os.tmpdir(), "rt-core-"));
 const sh = (cmd, cwd) => spawnSync("sh", ["-c", cmd], { cwd, encoding: "utf8" });
 

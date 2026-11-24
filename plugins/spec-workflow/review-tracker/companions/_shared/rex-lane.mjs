@@ -191,12 +191,19 @@ function readPid(file) {
   } catch { return null; }
 }
 
+// Stop the session's whole process group. Liveness is the group's, not the recorded pid's: a member that outlives
+// the CLI (or clauth) and ignores SIGTERM still gets SIGKILL after the grace period.
 async function killSession(pidFile) {
   const rec = readPid(pidFile);
   if (!rec) return;
   const sig = (s) => { try { process.kill(-rec.pgid, s); } catch { try { process.kill(rec.pid, s); } catch {} } };
+  const alive = () => {
+    for (const target of [-rec.pgid, rec.pid]) {
+      try { process.kill(target, 0); return true; } catch (e) { if (e.code === "EPERM") return true; }
+    }
+    return false;
+  };
   sig("SIGTERM");
-  const alive = () => { try { process.kill(rec.pid, 0); return true; } catch { return false; } };
   for (const end = Date.now() + KILL_GRACE_MS; alive() && Date.now() < end; ) await sleep(100);
   if (alive()) sig("SIGKILL");
 }

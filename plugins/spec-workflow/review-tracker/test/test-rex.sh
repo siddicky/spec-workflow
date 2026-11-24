@@ -13,8 +13,8 @@ T=/tmp/rt-rex
 FX=$TD/fixtures/rex
 CC=$TD/../companions/claude/2.1.0/scripts/claude-companion.mjs
 CX=$TD/../companions/codex/2.1.0/scripts/codex-companion.mjs
-GK=$TD/../companions/grok/0.2.0/scripts/grok-companion.mjs
-MU=$TD/../companions/muse/0.2.0/scripts/muse-companion.mjs
+GK=$TD/../companions/grok/0.3.0/scripts/grok-companion.mjs
+MU=$TD/../companions/muse/0.3.0/scripts/muse-companion.mjs
 rm -rf $T && mkdir -p $T/wt $T/state $T/rex
 git -C $T/wt init -q
 export CLAUDE_BIN=$FX/claude CODEX_BIN=$FX/codex GROK_BIN=$FX/grok MUSE_BIN=$FX/muse REX_BIN=$FX/rex FAKE_REX_DIR=$T/rex FAKE_CLI_LOG=$T/cli.log
