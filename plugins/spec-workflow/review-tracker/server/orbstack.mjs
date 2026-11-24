@@ -116,6 +116,16 @@ export const commandClaim = (command) => "check-" + digest(command).slice(0, 20)
 // What a receipt's check exercised (1.20.0): a SQL statement against a database (sql), a test run (unit), or a request
 // through the deployed app's own interface (app). Absent = not stated. Reviews may claim user-facing effects only from app.
 export const CHECK_LEVELS = ["sql", "unit", "app"];
+export const ONE_SIDED_WARNING = "one-sided check: the expected line is printed only behind `&& echo`, so once the condition stops holding the command prints nothing. If you adopt the finding on this receipt, a FIXED attestation can never replay it to show the fixed state: print the observed state in both outcomes (e.g. `echo \"assertions: $n; harness: $h\"`) and adopt with that receipt instead. Pass-only is fine for acceptance, pin and finding checks";
+// A shell check whose last `&&` step only echoes the expected line: true when the line can appear in one outcome only.
+export function oneSided(argv, expected) {
+  const script = (argv ?? []).join(" ");
+  const steps = script.split("&&");
+  if (steps.length < 2) return false;
+  const last = steps.at(-1).trim();
+  return /^(?:echo|printf)\b/.test(last) && last.includes(expected) && !/[|;]|\|\|/.test(last);
+}
+
 export const runtimeAssertion = (value) => /\bE-[0-9a-f]{32}\b/.exec(value ?? "")?.[0];
 
 function validateRecipe(model, root) {
@@ -316,10 +326,15 @@ export function deploymentStore(stateDir) {
       exitCode = typeof err.code === "number" ? err.code : null;
       reason = err.killed ? "check exceeded its time or output limit" : `check failed (exit ${typeof err.code === "number" ? err.code : "unknown"})`;
     }
+    // 1.23.0: a check that prints its expected line only behind `cond && echo <line>` says nothing once the condition
+    // stops holding, so a later FIXED attestation can never replay it to show the fixed state. Warn at the time it is
+    // recorded, while the command can still be rewritten to print the observed state in both outcomes.
+    // Only a finding claim (F-NNN) can become an adoption receipt; acceptance and pin checks are pass-only by design.
+    const warnings = /^F-\d+$/.test(claim ?? "") && oneSided(argv, expected) ? [ONE_SIDED_WARNING] : [];
     // Raw program output can contain secrets. Persist only the selected assertion and outcome.
     const receipt = { evidence_id: "E-" + crypto.randomBytes(16).toString("hex"), run_id: run, deployment_id: id,
       target: info.target, source: info.source, recipe_digest: info.recipe_digest, images, claim, service, argv, expected, observation,
-      outcome, exit_code: exitCode, ...(level ? { level } : {}), ...(reason ? { reason } : {}), finished_at: new Date().toISOString() };
+      outcome, exit_code: exitCode, ...(level ? { level } : {}), ...(reason ? { reason } : {}), ...(warnings.length ? { warnings } : {}), finished_at: new Date().toISOString() };
     write(path.join(runDir(run), receipt.evidence_id + ".json"), receipt);
     return receipt;
   };
@@ -371,7 +386,7 @@ export function registerDeploymentTools(tools, { store, resolveTarget, ToolError
         const { config, target } = resolveTarget(p);
         return store.start(p.run_id, target, p.compose_file === undefined && p.recipe === undefined ? config : p);
       }],
-    run_claim_check: ["Run a targeted check in a deployed service. Evidence requires exit zero with the exact expected assertion line on stdout.",
+    run_claim_check: ["Run a targeted check in a deployed service. Evidence requires exit zero with the exact expected assertion line on stdout. A command a finding is adopted on should print the observed state in both outcomes (a FIXED attestation replays it and must show a different line); a finding receipt (F-NNN) whose last `&&` step only echoes the expected line comes back with `warnings`.",
       { deployment_id: string, claim: string, service: string, argv: { type: "array", items: string }, expected: string,
         observation: string, verdict: { type: "string", enum: ["verified", "contradicted"] }, timeout_sec: { type: "integer" },
         level: { type: "string", enum: CHECK_LEVELS, description: "what the check exercised: sql (a statement against the database), unit (a test run), app (a request through the deployed app's own interface); stored on the receipt" } },

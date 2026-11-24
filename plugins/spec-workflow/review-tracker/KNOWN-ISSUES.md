@@ -1,5 +1,11 @@
 # Known issues
 
+## FIXED attestations (tracker 1.23.0)
+
+1. **Pins stay disabled on gate runs.** `planObligation` still returns false on a spec-ralph gate run: the pin route skips receipt validation entirely, so it was not opened there. A gate finding is shown fixed by a replay or by the merge's finding-check receipt.
+2. **The one-sided detector is a heuristic.** It looks at the last `&&` step only (an `echo`/`printf` of the expected line with no pipe or `;`). An `if ...; then echo ...; fi` or a script file of the same one-sided shape gets no warning; a two-sided command whose last step happens to match gets one.
+3. **The gate test fakes the finding-check merge.** `test/orbstack.mjs` writes `merge.runtime_evidence[F-id]` into the build state instead of running a second wave whose task carries the finding check.
+
 ## Lane hand-in and integrations (tracker 1.22.0)
 
 Not verified on a live session yet (each would need a paid lane run):

@@ -73,6 +73,27 @@ try {
   await call("stop_deployment", { run_id, deployment_id: tagged.deployment_id });
   assert.throws(() => execFileSync("docker", ["image", "inspect", probeTag], { stdio: "pipe" }), "build.tags must not create a shared local tag");
   removeProbe();
+  // 1.23.0: a one-sided check (`cond && echo <line>`) is recorded with a warning; it could never show a fixed state.
+  const oneSidedCheck = await call("run_claim_check", { ...args, argv: ["sh", "-c", "curl -fsS http://localhost/ | grep -q baseline && echo 'body still baseline'"],
+    expected: "body still baseline", observation: "GET / still serves the baseline body" });
+  assert.equal(oneSidedCheck.outcome, "verified");
+  assert.match(oneSidedCheck.warnings?.[0] ?? "", /one-sided check/);
+  const passOnly = await call("run_claim_check", { ...args, claim: "AC-1", argv: oneSidedCheck.argv, expected: "body still baseline",
+    observation: "pass-only acceptance check" });
+  assert.equal(passOnly.warnings, undefined, "pass-only stays the rule for acceptance checks");
+  const twoSided = await call("run_claim_check", { ...args, argv: ["sh", "-c", "b=$(curl -fsS http://localhost/); echo \"body: $b\""],
+    expected: "body: baseline-response", observation: "GET / body, printed either way" });
+  assert.equal(twoSided.outcome, "verified");
+  assert.equal(twoSided.warnings, undefined, "a two-sided check carries no warning");
+  // A re-adoption citing another receipt no longer drifts silently: the replay receipt stays, or rebaseline replaces it.
+  const readopt = { run_id, finding_id: finding.id, disposition: "ADOPTED", force: true, note: "re-adopt" };
+  assert.throws(() => call("adjudicate", { ...readopt, evidence: twoSided.evidence_id }), new RegExp(`replay receipt stays ${verified.evidence_id}`));
+  assert.throws(() => call("adjudicate", { ...readopt, disposition: "STALE", rebaseline: true, evidence: twoSided.evidence_id }), /rebaseline replaces/);
+  assert.throws(() => call("adjudicate", { ...readopt, rebaseline: true, evidence: "checked by hand" }), /rebaseline needs evidence/);
+  assert.equal((await call("adjudicate", { ...readopt, evidence: verified.evidence_id })).runtime_disposition, verified.evidence_id, "citing the kept receipt still works");
+  const rebased = await call("adjudicate", { ...readopt, rebaseline: true, evidence: twoSided.evidence_id });
+  assert.equal(rebased.runtime_disposition, twoSided.evidence_id);
+  assert.equal(rebased.adoption_evidence, twoSided.evidence_id, "adoption_evidence names the receipt FIXED must replay");
   fs.writeFileSync(path.join(repo, "index.html"), "changed\n");
   assert.throws(() => call("attest", { run_id, lane: "codex", attestations: [{ finding_id: finding.id, stance: "CONFIRM", evidence: verified.evidence_id }] }), /baseline changed/);
   await call("stop_deployment", { run_id, deployment_id: deployment.deployment_id });
@@ -186,6 +207,59 @@ try {
   const attester = await call("assign_lane_attest", laneArgs);
   fs.writeFileSync(attester.output_file, `ATTEST T-1: FIXED — replayed ${iteration.runtime_evidence["P-1.1"]}\n`);
   assert.equal((await call("record_lane_attest", laneArgs)).stance, "FIXED");
+  // 1.23.0: on a gate run, a FIXED attestation may cite the build's verified finding-check receipt for the finding on
+  // the gated head instead of replaying a (one-sided) adoption command. This is the one fixture whose wave lands a
+  // commit, so open_wave_gate creates a real gate run here.
+  const laneMerge = await call("assign_wave_merge", laneScope);
+  execFileSync("/bin/sh", ["-c", laneMerge.command], { timeout: 60_000 });
+  const laneMerged = await call("record_wave_merge", laneScope);
+  assert.equal(laneMerged.all_checks_passed, true);
+  const opened = await call("open_wave_gate", laneScope);
+  assert.ok(opened.gate_run_id && opened.gate_run_id !== laneBuildId, JSON.stringify(opened));
+  assert.equal(opened.no_review, undefined);
+  {
+    const gateId = opened.gate_run_id;
+    const buildPath = (await call("list_runs", { include_hidden: true })).runs.find((r) => r.run_id === laneBuildId).state_path;
+    const readBuild = () => JSON.parse(fs.readFileSync(buildPath, "utf8"));
+    // Stands in for the merge a task carrying the finding's check (record_wave_gate finding_checks) would record: that
+    // merge stores its verified receipt as merge.runtime_evidence[<F-id>]. A real round trip needs a second wave.
+    const recordUnderMerge = (id) => {
+      const state = readBuild();
+      if (id) state.waves.at(-1).merge.runtime_evidence[gateFinding.id] = id;
+      else delete state.waves.at(-1).merge.runtime_evidence[gateFinding.id];
+      fs.writeFileSync(buildPath, JSON.stringify(state, null, 2));
+    };
+    const gateFinding = await call("ledger_add", { run_id: gateId, severity: "MAJOR", description: "fixture finding fixed on the merged head" });
+    const gateDeployment = await call("start_deployment", { run_id: gateId });
+    const defect = await call("run_claim_check", { run_id: gateId, deployment_id: gateDeployment.deployment_id, claim: gateFinding.id, service: "web",
+      argv: ["sh", "-c", "curl -fsS http://localhost/ | grep -q changed && echo 'one-sided defect line'"], expected: "one-sided defect line",
+      observation: "one-sided adoption command" });
+    assert.ok(defect.warnings?.length, "the adoption command is flagged one-sided");
+    await call("adjudicate", { run_id: gateId, finding_id: gateFinding.id, disposition: "ADOPTED", evidence: defect.evidence_id, cycle_fixed: 1 });
+    const other = await call("run_claim_check", { run_id: gateId, deployment_id: gateDeployment.deployment_id, claim: gateFinding.id, service: "web",
+      argv: ["curl", "-fsS", "http://localhost/"], expected: "changed", observation: "another command", verdict: "contradicted" });
+    await call("stop_deployment", { run_id: gateId, deployment_id: gateDeployment.deployment_id });
+    const lane = Object.keys((await call("get_run", { run_id: gateId })).lanes)[0];
+    const fixed = (evidence) => call("attest", { run_id: gateId, lane, attestations: [{ finding_id: gateFinding.id, stance: "FIXED", evidence }] });
+    assert.throws(() => fixed(other.evidence_id), /cite the build's verified finding-check receipt/, "a gate-run receipt that is not a replay");
+    const buildDeployment = await call("start_deployment", laneScope);
+    const findingCheck = await call("run_claim_check", { ...laneScope, deployment_id: buildDeployment.deployment_id, claim: gateFinding.id, service: "web",
+      argv: ["sh", "-c", "grep -qx changed /usr/share/nginx/html/index.html && echo fixed"], expected: "fixed", observation: "finding check passes" });
+    await call("stop_deployment", { ...laneScope, deployment_id: buildDeployment.deployment_id });
+    assert.throws(() => fixed(findingCheck.evidence_id), /no wave merge recorded/, "a build receipt the merge never recorded for the finding");
+    recordUnderMerge(laneMerged.runtime_evidence?.["AC-1"] ?? readBuild().waves.at(-1).merge.runtime_evidence["AC-1"]);
+    assert.throws(() => fixed(readBuild().waves.at(-1).merge.runtime_evidence["AC-1"]), /checks AC-1, not F-/, "a receipt for another claim");
+    recordUnderMerge(findingCheck.evidence_id);
+    const lanePage = path.join(laneMerge.merge_worktree, "index.html");
+    fs.writeFileSync(lanePage, "drifted\n");
+    assert.throws(() => fixed(findingCheck.evidence_id), /another source than the gated head/, "a receipt on a stale source");
+    fs.writeFileSync(lanePage, "changed\n");
+    await fixed(findingCheck.evidence_id);
+    const claim = (await call("gate_status", { run_id: gateId })).runtime_claims.find((c) => c.claim === gateFinding.id);
+    assert.equal(claim.status, "verified");
+    assert.equal(claim.evidence_id, findingCheck.evidence_id);
+    recordUnderMerge(null);
+  }
   await call("close_impl_run", { ...laneScope, outcome: "aborted", reason: "lane fixture complete" });
 
   // pass*: a wave whose only failure is a Verification command already failing on the base still runs the automatic checks
@@ -233,7 +307,7 @@ try {
     observation: "GET exposes both workspace repos", expected: "alpha snapshot + beta snapshot" });
   assert.equal(crossRepo.outcome, "verified");
   assert.deepEqual(Object.keys(crossRepo.source.heads).sort(), ["alpha", "beta"]);
-  console.log("Passed real OrbStack review, future obligation, lane, merged build and workspace smoke");
+  console.log("Passed real OrbStack review, one-sided/rebaseline, gate finding-check FIXED, future obligation, lane, merged build and workspace smoke");
 
 } finally {
   for (const id of [run_id, buildId, laneBuildId, passBuildId, workspaceId].filter(Boolean)) {

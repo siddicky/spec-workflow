@@ -15,6 +15,12 @@ A spec-first pipeline for Claude Code. Each stage writes a file you approve befo
 
 `/spec-ralplan`, `/spec-ralph` and `/spec-pr-review` make paid lane calls, and `/spec-ralph` gives its executors a full shell. They run only when you call them or approve them in `/spec-flow`. There is no `disable-model-invocation` flag, because spec-flow has to be able to invoke them after your go-ahead.
 
+## 0.19.0 — a fixed finding can be shown fixed (tracker 1.23.0)
+
+- On a spec-ralph gate run, a FIXED attestation may cite the build's verified finding-check receipt for the finding (`runtime_evidence[F-NNN]`, recorded by the wave merge of the task that carries its `finding_checks` command) on the gated head, instead of replaying an adoption command that prints only while the defect exists. A cited id that does not qualify says why.
+- `adjudicate rebaseline: true` (runtime runs, forced re-adoption of an ADOPTED finding) replaces the receipt a FIXED attestation must replay with a new verified receipt. Without it, a re-adoption citing a different receipt is refused instead of drifting silently.
+- `run_claim_check` returns `warnings` on a finding receipt whose command only echoes its line behind `&&`. spec-ralplan, spec-ralph and spec-pr-review now write adoption checks that print the observed state in both outcomes; acceptance, pin and finding checks stay pass-only.
+
 ## 0.18.0 — lanes hand in through a tool, integrations allowlist, validated arguments (tracker 1.22.0)
 
 - Every tool call is checked against the tool's published JSON Schema (Ajv). A wrong type, a missing field or a value outside an enum comes back as an error naming each path, so the caller can correct it.
