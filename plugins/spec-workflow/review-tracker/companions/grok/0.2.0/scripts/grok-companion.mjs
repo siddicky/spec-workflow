@@ -340,6 +340,8 @@ function runGrok({ prompt, model, effort, readOnly, sessionId, resume, timeoutSe
     const timer = setTimeout(stop, timeoutSec * 1000);
     const idle = idleHeartbeat(IDLE_TIMEOUT_SEC, "grok-companion", stop);
     idle.arm();
+    child.stdout.setEncoding("utf8");
+    child.stderr.setEncoding("utf8");
     child.stdout.on("data", (d) => {
       stdout += d;
       idle.arm();

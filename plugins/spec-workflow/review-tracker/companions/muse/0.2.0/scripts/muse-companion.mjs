@@ -320,6 +320,8 @@ function runMuse({ prompt, model, effort, readOnly, sessionId, timeoutSec }) {
     const timer = setTimeout(stop, timeoutSec * 1000);
     const idle = idleHeartbeat(IDLE_TIMEOUT_SEC, "muse-companion", stop);
     idle.arm();
+    child.stdout.setEncoding("utf8");
+    child.stderr.setEncoding("utf8");
     child.stdout.on("data", (d) => {
       stdout += d;
       idle.arm();

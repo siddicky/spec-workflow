@@ -84,7 +84,7 @@ function mergeLane(wt, wave, lane, outcome, alias = null) {
   const task = lane.task_id === undefined ? "" : ` (${lane.task_id})`;
   const r = git(wt, [...AS_SPEC_RALPH, "merge", "--no-ff", "--no-verify", "-m", `spec-ralph wave ${wave}: merge ${lane.id}${task}`, lane.branch], null);
   if (r.status === 0) return outcome.merged.push({ ...entry, sha: headSha(wt) });
-  const files = git(wt, ["diff", "--name-only", "--diff-filter=U"]).out.split("\n").filter(Boolean);
+  const files = git(wt, ["diff", "--name-only", "--diff-filter=U", "-z"]).out.split("\0").filter(Boolean);
   resetWorktree(wt);
   if (files.length) outcome.conflicts.push({ ...entry, files });
   else outcome.errors.push({ ...entry, error: (r.err || r.out).slice(-2000) || `git merge exited ${r.status}` });

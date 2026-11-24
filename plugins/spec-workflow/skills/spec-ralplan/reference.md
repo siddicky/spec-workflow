@@ -128,7 +128,7 @@ versions; re-check it rather than treating it as fixed disposition.
 ## Run tracking (review-tracker MCP)
 
 A purpose-built local server (`server/review-tracker.mjs` next to this
-skill, zero-dep Node, registered as `review-tracker` in
+skill, Node, registered as `review-tracker` in
 `~/.zcode/cli/config.json` mcp.servers) tracks runs and assigns lane
 tasks. It never launches lanes itself — dispatch mechanics above are
 unchanged; it is the bookkeeper and the gate calculator.

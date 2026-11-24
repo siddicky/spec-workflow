@@ -3,7 +3,7 @@
 // skill: tracks review runs (lanes, cycles, verdicts, fix-ledger) and assigns
 // per-lane tasks as ready-to-run companion commands.
 //
-// Zero dependencies. Speaks MCP stdio (newline-delimited JSON-RPC).
+// Speaks MCP stdio (newline-delimited JSON-RPC).
 // State: one tracker.json per run, under <base_dir>/review-run/, plus a
 // run-id index next to this file. Companion scripts are resolved from the
 // companion tree vendored under ../companions (latest version dir, never hardcoded).
@@ -270,41 +270,11 @@ function writeIndex(index) {
 // lockfile so concurrent server processes — one per client session — cannot
 // clobber each other's entries. Stale locks (>10s) are broken.
 function withIndexLock(fn) {
-  const lockPath = `${INDEX_PATH}.lock`;
-  const token = crypto.randomBytes(8).toString("hex");
-  const deadline = Date.now() + 3000;
-  let fd = -1;
-  for (;;) {
-    try {
-      fd = fs.openSync(lockPath, "wx");
-      fs.writeFileSync(fd, token);
-      break;
-    } catch (err) {
-      if (err.code !== "EEXIST") throw err;
-      try {
-        const st = fs.statSync(lockPath);
-        if (Date.now() - st.mtimeMs > 10000) {
-          // break by rename-then-unlink so at most one waiter wins the break
-          const broken = `${lockPath}.broken-${crypto.randomBytes(4).toString("hex")}`;
-          fs.renameSync(lockPath, broken);
-          fs.unlinkSync(broken);
-        }
-      } catch {}
-      if (Date.now() > deadline) throw new ToolError("runs-index lock busy (concurrent session?) — retry shortly");
-      sleepSync(50);
-    }
-  }
-  try {
-    return fn();
-  } finally {
-    try {
-      fs.closeSync(fd);
-    } catch {}
-    try {
-      // release only our own lock: a successor may hold it by now
-      if (fs.readFileSync(lockPath, "utf8") === token) fs.unlinkSync(lockPath);
-    } catch {}
-  }
+  return WS.withFileLock(`${INDEX_PATH}.lock`, fn, {
+    waitMs: 3000,
+    staleMs: 10000,
+    busy: () => new ToolError("runs-index lock busy (concurrent session?) — retry shortly"),
+  });
 }
 
 // ---------- run state ----------
@@ -461,6 +431,16 @@ function spillEvents(reviewDir, runId, overflow) {
 }
 
 function saveRun(state) {
+  fs.mkdirSync(path.dirname(state.tracker_file), { recursive: true });
+  // the revision check and the write run under one per-tracker lock, so two processes cannot both pass the check
+  return WS.withFileLock(`${state.tracker_file}.lock`, () => saveRunLocked(state), {
+    waitMs: 5000,
+    staleMs: 15000,
+    busy: () => new ToolError("tracker.json is being written by another process — retry shortly"),
+  });
+}
+
+function saveRunLocked(state) {
   // optimistic concurrency: refuse to clobber a tracker another process rewrote
   try {
     const current = JSON.parse(fs.readFileSync(state.tracker_file, "utf8"));
@@ -4922,6 +4902,22 @@ function error(id, code, message) {
   send({ jsonrpc: "2.0", id, error: { code, message } });
 }
 
+// One promise chain per run_id: tools/call on the same run waits for the call before it to settle.
+const runQueues = new Map();
+function onRunQueue(runId, fn) {
+  if (typeof runId !== "string" || !runId) return fn();
+  const prev = runQueues.get(runId) ?? Promise.resolve();
+  const next = prev.then(fn, fn);
+  const tail = next.catch(() => {});
+  runQueues.set(runId, tail);
+  tail.then(() => { if (runQueues.get(runId) === tail) runQueues.delete(runId); });
+  return next;
+}
+
+const INSTRUCTIONS = deploymentOnly
+  ? "OrbStack deployment evidence for review and implementation runs: deploy the run's target, collect runtime evidence, and tear it down. Run ids come from the review-tracker server."
+  : "Task tracking and lane assignment for adversarial-iteration-review runs. create_run -> assign_task per lane (returns the command) -> launch lanes as background tasks -> record_result as each completes -> gate_status before executing. Findings via ledger_add/adjudicate.";
+
 async function handleMessage(msg) {
   if (Array.isArray(msg)) {
     error(null, -32600, "batch requests are not supported by this server");
@@ -4947,8 +4943,7 @@ async function handleMessage(msg) {
       protocolVersion: PROTOCOL_VERSION, // this server implements (and therefore negotiates) exactly one version
       capabilities: { tools: { listChanged: false } },
       serverInfo: { name: deploymentOnly ? "orbstack" : SERVER_NAME, version: SERVER_VERSION },
-      instructions:
-        "Task tracking and lane assignment for adversarial-iteration-review runs. create_run -> assign_task per lane (returns the command) -> launch lanes as background tasks -> record_result as each completes -> gate_status before executing. Findings via ledger_add/adjudicate.",
+      instructions: INSTRUCTIONS,
     });
   } else if (msg.method === "tools/list") {
     result(msg.id, {
@@ -4961,7 +4956,9 @@ async function handleMessage(msg) {
       return;
     }
     try {
-      const out = await exposedTools[name].run(msg.params?.arguments ?? {});
+      const args = msg.params?.arguments ?? {};
+      // calls on the same run are serialised, so an async tool cannot interleave its load/save with another on that run
+      const out = await onRunQueue(args?.run_id, () => exposedTools[name].run(args));
       if (name === "close_run" && Orb.runtimeRunId.test(out.run_id)) {
         const failures = await runtimeStore.cleanup(out.run_id);
         if (failures.length) out.runtime_cleanup = failures;

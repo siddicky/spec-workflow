@@ -496,13 +496,11 @@ export function newCheckMissingTests(wt, check, row, testGlobs = []) {
 
 export function changedFiles(wt, fromSha, toSha) {
   if (!fromSha || !toSha || fromSha === toSha) return [];
-  return git(wt, ["diff", "--name-status", "--no-renames", `${fromSha}..${toSha}`]).out
-    .split("\n")
-    .filter(Boolean)
-    .map((l) => {
-      const [status, ...rest] = l.split("\t");
-      return { status: status[0], path: rest.join("\t") };
-    });
+  // -z: paths come raw (no C-quoting of non-ASCII, tabs or newlines), as NUL-separated status/path pairs
+  const parts = git(wt, ["diff", "--name-status", "--no-renames", "-z", `${fromSha}..${toSha}`]).out.split("\0");
+  const out = [];
+  for (let i = 0; i + 1 < parts.length; i += 2) if (parts[i]) out.push({ status: parts[i][0], path: parts[i + 1] });
+  return out;
 }
 
 export function diffFacts(wt, diffBase, headSha, checks, testGlobs = []) {

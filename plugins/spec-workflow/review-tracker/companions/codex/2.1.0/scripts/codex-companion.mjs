@@ -419,6 +419,7 @@ function runCodex({ prompt, model, effort, readOnly, fullAccess, configs, resume
       pending = lines.pop() ?? "";
       for (const line of lines) consumeCodexEvent(line.trim(), capture);
     });
+    child.stderr.setEncoding("utf8");
     child.stderr.on("data", (d) => {
       stderr += d;
       idle.arm();

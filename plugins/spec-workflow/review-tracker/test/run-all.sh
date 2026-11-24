@@ -69,6 +69,7 @@ SHARDS=(
   "jev-integrity|test-jev-integrity.sh|all|"
   "ready-time|test-ready-time.sh|all|"
   "state-dir|state-dir.sh|all|"
+  "node-tests|node-tests.sh|all|"
   "runner-selftest|run-all-selftest.sh|all|"
 )
 

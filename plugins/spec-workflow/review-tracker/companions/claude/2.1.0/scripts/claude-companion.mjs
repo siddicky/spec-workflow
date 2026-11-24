@@ -402,6 +402,8 @@ function runClaude({ prompt, model, effort, advisorModel = "", readOnly, fullAcc
       if (killTimer) clearTimeout(killTimer);
       for (const [sig, handler] of signalHandlers) process.removeListener(sig, handler);
     };
+    child.stdout.setEncoding("utf8");
+    child.stderr.setEncoding("utf8");
     child.stdout.on("data", (d) => {
       stdout += d;
       idle.arm();
