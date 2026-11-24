@@ -99,6 +99,7 @@ import * as WS from "./workspace.mjs";
 import * as EXP from "./experiment.mjs";
 import * as RT from "./ready-time.mjs";
 import * as REX from "./rex.mjs";
+import { validateArgs } from "./schema.mjs";
 
 // Durable writes; the test runner turns fsync off (it dominates run time under parallel load). Production keeps it.
 const FSYNC = process.env.REVIEW_TRACKER_NO_FSYNC !== "1";
@@ -4957,6 +4958,9 @@ async function handleMessage(msg) {
     }
     try {
       const args = msg.params?.arguments ?? {};
+      if (args === null || typeof args !== "object" || Array.isArray(args)) throw new ToolError("arguments must be an object");
+      const problems = validateArgs(exposedTools[name].schema, args);
+      if (problems.length) throw new ToolError(`invalid arguments for ${name}:\n- ${problems.join("\n- ")}`);
       // calls on the same run are serialised, so an async tool cannot interleave its load/save with another on that run
       const out = await onRunQueue(args?.run_id, () => exposedTools[name].run(args));
       if (name === "close_run" && Orb.runtimeRunId.test(out.run_id)) {

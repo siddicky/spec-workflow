@@ -5,7 +5,9 @@
 // with SPEC_LANE_META=… . Outside Rex nothing here writes a file or changes a command. The companion writes
 // <output>.rex.json once its block starts; record_* copies it onto the result, close_run closes the run's tabs.
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
+import crypto from "node:crypto";
 import { spawnSync } from "node:child_process";
 
 const CACHE_MS = 60000;
@@ -36,7 +38,10 @@ export function sidecarPath(outputFile) {
 //   tabsRoot: the run's directory of tab state; tab: the tab label; label: the block label; key: replaced in place on reuse
 export function writeLaneMeta({ metaFile, outputFile, tabsRoot, tab, label, key, run_id, lane, kind }) {
   if (!rexLive()) return null;
-  const meta = { label, tab, tab_dir: path.join(tabsRoot, slug(tab)), lane_key: key, sidecar: sidecarPath(outputFile), run_id, lane, kind };
+  // The lane's work directory (turn-end events, pid and exit files) sits under the temp dir, not next to the output:
+  // the read-only sandboxes of Grok and Muse deny writes under the repo, so their turn-end hooks wrote nothing there.
+  const work_dir = path.join(os.tmpdir(), "review-tracker-lanes", slug(run_id ?? "run"), `${slug(lane ?? "lane")}-${crypto.createHash("sha256").update(path.resolve(outputFile)).digest("hex").slice(0, 12)}.rex.d`);
+  const meta = { label, tab, tab_dir: path.join(tabsRoot, slug(tab)), lane_key: key, sidecar: sidecarPath(outputFile), work_dir, run_id, lane, kind };
   fs.mkdirSync(path.dirname(metaFile), { recursive: true });
   fs.writeFileSync(metaFile, JSON.stringify(meta, null, 2) + "\n");
   return metaFile;

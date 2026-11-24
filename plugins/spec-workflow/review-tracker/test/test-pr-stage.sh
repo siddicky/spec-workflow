@@ -50,7 +50,7 @@ check "a filled PR prompt is accepted" '"command"' "$(rt assign_task "{\"run_id\
 print -r -- "x" > $T/p1/prompts/codex.md
 check "a prompt without the PR skeleton is refused" "missing the skeleton sentinel" "$(rt assign_task "{\"run_id\":\"$RID\",\"lane\":\"codex\",\"prompt_file\":\"$T/p1/prompts/codex.md\"}")"
 
-check "an unknown stage is refused" "skeleton_stage must be ralplan, gate or pr" "$(rt create_run '{"name":"bad","lanes":[{"lane":"codex","role":"verify"}],"base_dir":"/tmp/rt-pr-stage/p2","skeleton_stage":"review"}')"
+check "an unknown stage is refused" 'skeleton_stage: must be one of "ralplan", "gate", "pr"' "$(rt create_run '{"name":"bad","lanes":[{"lane":"codex","role":"verify"}],"base_dir":"/tmp/rt-pr-stage/p2","skeleton_stage":"review"}')"
 
 # The calls spec-pr-review makes on a runtime run bound to a PR-head worktree (no deployment: receipts are absent,
 # so the receipt rules show as refusals).

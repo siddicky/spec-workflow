@@ -56,7 +56,7 @@ check "gate state at close kept" '"gate":"HELD"' "$(jq -c '.gate_at_close' $T/re
 
 print "== close needs a reason; empty and smoke runs are hidden from list_runs =="
 RID2=$(rt create_run '{"name":"needs-reason","lanes":["claude"],"base_dir":"/tmp/rt-v121/r2"}' | jq -r '.run_id')
-check "close_run without reason refused" 'reason must be a non-empty string' "$(rt close_run "{\"run_id\":\"$RID2\"}")"
+check "close_run without reason refused" 'reason: required' "$(rt close_run "{\"run_id\":\"$RID2\"}")"
 check "never-assigned run closes as empty" '"empty": true' "$(rt close_run "{\"run_id\":\"$RID2\",\"reason\":\"smoke check\"}")"
 RID3=$(rt create_run '{"name":"tagged","lanes":["claude"],"base_dir":"/tmp/rt-v121/r3","tags":["smoke"]}' | jq -r '.run_id')
 LIST=$(rt list_runs '{}')

@@ -11,7 +11,7 @@ NODE=${NODE:-$(command -v node || ls -d $HOME/.nvm/versions/node/*/bin/node 2>/d
 SERVER=$TD/../server
 T=$(cd /tmp && pwd -P)/rt-impl   # real path: the tracker records realpaths
 rm -rf $T && mkdir -p $T/srv $T/state $T/plans
-cp $SERVER/review-tracker.mjs $SERVER/jev.mjs $SERVER/impl.mjs $SERVER/prompts.mjs $SERVER/jev-integrity.mjs $SERVER/test-paths.mjs $SERVER/gate-model.mjs $SERVER/workspace.mjs $SERVER/ports.mjs $SERVER/experiment.mjs $SERVER/ready-time.mjs $SERVER/orchestration.mjs $SERVER/orbstack.mjs $SERVER/rex.mjs $T/srv/ && ln -s $SERVER/node_modules $T/srv/node_modules
+cp $SERVER/review-tracker.mjs $SERVER/jev.mjs $SERVER/impl.mjs $SERVER/prompts.mjs $SERVER/jev-integrity.mjs $SERVER/test-paths.mjs $SERVER/gate-model.mjs $SERVER/workspace.mjs $SERVER/ports.mjs $SERVER/experiment.mjs $SERVER/ready-time.mjs $SERVER/orchestration.mjs $SERVER/orbstack.mjs $SERVER/rex.mjs $SERVER/schema.mjs $T/srv/ && ln -s $SERVER/node_modules $T/srv/node_modules
 export REVIEW_TRACKER_JEV_FAKE=1 REVIEW_TRACKER_STATE_DIR=$T/state REVIEW_TRACKER_COMPANION_ROOT=$TD/../companions SPEC_RALPH_SERVER_ROOT=$TD/..
 unset SPEC_RALPH_EXECUTOR_CMD
 PATHENV="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
@@ -702,7 +702,7 @@ rt route_wave "{\"run_id\":\"$RX\",\"candidates\":[{\"task_id\":\"T-1\"},{\"task
 XA=$(rt assign_lane_iteration "{\"run_id\":\"$RX\",\"task_id\":\"T-1\"}")
 check "lane output lives under .spec-ralph/<run8>/lanes" "$RXR/.spec-ralph/$X8/lanes/L-1/iter-1" "$(print -r -- "$XA" | jq -r .out_dir)"
 rsv() { rt resolve_task "$(jq -nc --arg r $RX --arg t $1 --arg k $2 --arg why "${3:-}" --arg by "${4:-}" '{run_id:$r,task_id:$t,resolution:$k} + (if $why=="" then {} else {reason:$why} end) + (if $by=="" then {} else {by_task:$by} end)')"; }
-check "resolve_task: reason is required" 'reason must be a non-empty string' "$(rsv T-2 waived)"
+check "resolve_task: reason is required" 'reason: required' "$(rsv T-2 waived)"
 check "…landed_by needs by_task" 'landed_by needs by_task' "$(rsv T-2 landed_by why)"
 rt reset_lane "{\"run_id\":\"$RX\",\"lane_id\":\"L-1\"}" >/dev/null   # (the in-flight refusal and the retired lane are checked in "resolve_task against each lane status")
 rsv T-1 on_base 'add.py landed on main before the run (commit abc)' >/dev/null
