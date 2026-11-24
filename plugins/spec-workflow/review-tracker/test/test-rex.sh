@@ -128,11 +128,11 @@ OUT_MR=$(SPEC_LANE_META=$T/m12.json node $MU task --read-only "review it" 2>$T/m
 checkeq "muse answers as headless" "$OUT_MH" "$OUT_MR"
 checkeq "…exit 0" 0 "$RC"
 checkeq "…session id from the hook in the sidecar" m-live "$(jq -r .cli_session_id $T/mu.md.rex.json)"
-checkeq "…and in the companion state for --resume-last" m-live "$(jq -r .lastSessionId $T/state/muse/state.json)"
+checkeq "…and in the companion state for --resume-last" m-live "$(cat $T/state/muse/sessions/*.json | jq -r .lastSessionId)"
 checkeq "…interactive, nothing waiting, folder trusted" 'false true true' "$(tail -1 $T/cli.log | jq -r '.args as $a | [($a[0] == "exec"), ($a | index("--trust-workspace") != null), ($a | index("--disable-request-user-input") != null)] | map(tostring) | join(" ")')"
 checkeq "…the hooks file is per lane, not the user's" yes "$([[ -f $T/mu.md.rex.d/muse-hooks.json ]] && print yes || print no)"
 FAKE_MODE=hang SPEC_LANE_META=$T/m12.json node $MU task --read-only --timeout-sec 3 "review it" >/dev/null 2>$T/mu2.err; RC=$?
-checkeq "a hung muse session times out with 1 like headless" 1 "$RC"
+checkeq "a hung muse session times out with 124 like headless" 124 "$RC"
 FAKE_MODE=exit SPEC_LANE_META=$T/m12.json node $MU task --read-only "review it" >/dev/null 2>&1; RC=$?
 checknot "a muse session that exits unanswered fails" 0 "$RC"
 before=$(calls run)

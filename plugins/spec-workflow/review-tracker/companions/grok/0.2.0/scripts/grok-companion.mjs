@@ -8,7 +8,8 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { idleHeartbeat, parseIdleSeconds } from "../../../_shared/idle-heartbeat.mjs";
+import { parseIdleSeconds } from "../../../_shared/idle-heartbeat.mjs";
+import { resolveReviewTarget, repoKey, sessionState, superviseChild, TIMEOUT_EXIT } from "../../../_shared/companion-core.mjs";
 import { sandboxedSpawn } from "../../../_shared/read-only-sandbox.mjs";
 import { rexLaneContext, runInRex, laneFiles, RexUnavailable, shq as rexShq, REX_TURN_END } from "../../../_shared/rex-lane.mjs";
 import { ensureGrokLaneServer } from "../../../_shared/lane-mcp.mjs";
@@ -28,7 +29,7 @@ let IDLE_TIMEOUT_SEC = 0; // --idle-timeout-sec (0 = off)
 const STATE_DIR =
   process.env.GROK_PLUGIN_STATE_DIR ||
   path.join(os.homedir(), ".local", "state", "grok-zcode-plugin");
-const STATE_FILE = path.join(STATE_DIR, "state.json");
+const sessions = sessionState(STATE_DIR);
 
 function usage() {
   return [
@@ -123,73 +124,11 @@ function parseArgs(argv, { allowTaskFlags }) {
   return opts;
 }
 
-function readState() {
-  try {
-    return JSON.parse(fs.readFileSync(STATE_FILE, "utf8"));
-  } catch {
-    return {};
-  }
-}
 
-function writeState(patch) {
-  fs.mkdirSync(STATE_DIR, { recursive: true });
-  const next = { ...readState(), ...patch };
-  fs.writeFileSync(STATE_FILE, JSON.stringify(next, null, 2));
-  return next;
-}
 
-function git(args) {
-  const r = spawnSync("git", args, { cwd: process.cwd(), encoding: "utf8" });
-  return {
-    ok: r.status === 0,
-    stdout: (r.stdout || "").trim(),
-    stderr: (r.stderr || "").trim(),
-  };
-}
 
-function workingTreeStatus() {
-  const s = git(["status", "--porcelain", "--untracked-files=all"]);
-  if (!s.ok) die(`git status failed: ${s.stderr}`);
-  return s.stdout;
-}
 
-function defaultBase() {
-  for (const cand of ["origin/main", "origin/master", "main", "master"]) {
-    const v = git(["rev-parse", "--verify", "--quiet", `${cand}`]);
-    const head = git(["rev-parse", "--verify", "--quiet", "HEAD"]);
-    if (v.ok && v.stdout && !(head.ok && head.stdout === v.stdout)) return cand;
-  }
-  return null;
-}
 
-function resolveReviewTarget(opts) {
-  const inside = git(["rev-parse", "--is-inside-work-tree"]);
-  if (!inside.ok || inside.stdout !== "true")
-    die("not a git repository — review scopes require git");
-  const scope = opts.scope || "auto";
-  const status = workingTreeStatus();
-  const dirty = status.length > 0;
-
-  if (scope === "working-tree") {
-    if (!dirty) die("working tree is clean — nothing to review");
-    return { kind: "working-tree" };
-  }
-  if (scope === "branch") {
-    const base = opts.base || defaultBase();
-    if (!base)
-      die("no base ref for branch review — pass --base <ref>");
-    return { kind: "branch", base };
-  }
-  // auto
-  if (dirty) return { kind: "working-tree" };
-  const base = opts.base || defaultBase();
-  if (!base)
-    die("nothing to review: working tree is clean and no base ref was found (pass --base <ref>)");
-  const shortstat = git(["diff", "--shortstat", `${base}...HEAD`]);
-  if (!shortstat.ok || !shortstat.stdout)
-    die(`nothing to review: working tree is clean and HEAD has no differences vs ${base}`);
-  return { kind: "branch", base };
-}
 
 function buildReviewPrompt({ cwd, target, adversarial, focus }) {
   const lines = [];
@@ -324,46 +263,12 @@ function runGrok({ prompt, model, effort, readOnly, sessionId, resume, timeoutSe
     if (sessionId) args.push(resume ? "--resume" : "--session-id", sessionId);
     // OS-level read-only: grok's deny rules let `git commit` and interpreter writes through.
     const [bin, argv] = sandboxedSpawn(GROK_BIN, args, { readOnly, cwd: process.cwd(), label: "grok-companion", stateDirs: [".grok", ".local/state/grok-zcode-plugin", ".cache"] });
-    const child = spawn(bin, argv, { cwd: process.cwd(), env: process.env });
-    let stdout = "";
-    let stderr = "";
-    let timedOut = false;
-    // SIGTERM, then SIGKILL and release the pipes: a grandchild (a tool shell) that inherited them
-    // would otherwise hold 'close' open until it exits on its own
-    const stop = () => {
-      timedOut = true;
-      child.kill("SIGTERM");
-      setTimeout(() => {
-        try { child.kill("SIGKILL"); } catch {}
-        child.stdout.destroy();
-        child.stderr.destroy();
-      }, 2000).unref();
-    };
-    const timer = setTimeout(stop, timeoutSec * 1000);
-    const idle = idleHeartbeat(IDLE_TIMEOUT_SEC, "grok-companion", stop);
-    idle.arm();
-    child.stdout.setEncoding("utf8");
-    child.stderr.setEncoding("utf8");
-    child.stdout.on("data", (d) => {
-      stdout += d;
-      idle.arm();
-    });
-    child.stderr.on("data", (d) => {
-      stderr += d;
-      idle.arm();
-    });
-    child.on("error", (err) => {
-      clearTimeout(timer);
-      idle.clear();
-      try { fs.rmSync(dir, { recursive: true, force: true }); } catch {}
-      reject(err);
-    });
-    child.on("close", (code, signal) => {
-      clearTimeout(timer);
-      idle.clear();
-      try { fs.rmSync(dir, { recursive: true, force: true }); } catch {}
-      resolve({ code, signal, stdout, stderr, timedOut });
-    });
+    // detached: the CLI leads its own process group, so a timeout or a cancel stops the whole tree (tool shells too)
+    const child = spawn(bin, argv, { cwd: process.cwd(), env: process.env, detached: true });
+    superviseChild(child, {
+      timeoutSec, idleSec: IDLE_TIMEOUT_SEC, label: "grok-companion",
+      onClose: () => { try { fs.rmSync(dir, { recursive: true, force: true }); } catch {} },
+    }).then(resolve, reject);
   });
 }
 
@@ -390,7 +295,7 @@ export function judgeRun(result, timeoutSec) {
   const parsed = parseGrokJson(result.stdout);
   const text = parsed ? parsed.text : result.stdout;
   if (parsed?.model) notes.push(`grok-companion: model=${parsed.model}`);
-  if (result.timedOut) return { code: 1, text, notes: [...notes, `grok-companion: grok run timed out after ${timeoutSec}s — partial output follows`] };
+  if (result.timedOut) return { code: TIMEOUT_EXIT, text, notes: [...notes, `grok-companion: grok run timed out after ${timeoutSec}s — partial output follows`] };
   if (result.code !== 0) {
     const tail = result.stderr.trim().split("\n").slice(-10).join("\n");
     return { code: result.code || 1, text, notes: [...notes, `grok-companion: grok exited with code ${result.code}\n${tail}`] };
@@ -428,7 +333,7 @@ async function main() {
       if (sub === "review")
         die("review takes no focus text — use adversarial-review for focus", true);
     }
-    const target = resolveReviewTarget(opts);
+    const target = resolveReviewTarget(opts, die);
     const focus =
       sub === "adversarial-review" && opts.positional.length > 0
         ? opts.positional.join(" ")
@@ -461,18 +366,15 @@ async function main() {
       die("--resume-last and --fresh are mutually exclusive");
     const text = opts.positional.join(" ").trim();
     if (!text && !opts.resumeLast) die("task needs prompt text", true);
-    const state = readState();
+    const repo = repoKey();
     let sessionId;
     if (opts.resumeLast) {
-      sessionId = state.lastSessionId;
+      sessionId = sessions.read(repo);
       if (!sessionId) die("no previous grok-companion session to resume");
     } else {
       sessionId = crypto.randomUUID();
     }
-    writeState({
-      lastSessionId: sessionId,
-      lastRun: { subcommand: "task", at: new Date().toISOString(), cwd },
-    });
+    sessions.write(repo, sessionId, { subcommand: "task", at: new Date().toISOString(), cwd });
     process.stderr.write(
       `grok-companion: task session=${sessionId}${opts.resumeLast ? " (resumed)" : ""} ${opts.readOnly ? "read-only" : "write-capable"} model=${opts.model || DEFAULT_MODEL || "default"} effort=${opts.effort || "default"} timeout=${opts.timeoutSec}s\n`
     );
