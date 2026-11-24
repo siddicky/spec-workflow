@@ -10,6 +10,7 @@ import os from "node:os";
 import path from "node:path";
 import { idleHeartbeat, parseIdleSeconds } from "../../../_shared/idle-heartbeat.mjs";
 import { sandboxedSpawn } from "../../../_shared/read-only-sandbox.mjs";
+import { rexLaneContext, runInRex, laneFiles, RexUnavailable, shq as rexShq, REX_TURN_END } from "../../../_shared/rex-lane.mjs";
 
 const MUSE_BIN = process.env.MUSE_BIN || "muse";
 // Reviews run on the owner's chosen model unless a caller passes --model. MUSE_COMPANION_MODEL overrides; set it to "" for the CLI's own default.
@@ -220,6 +221,67 @@ function buildReviewPrompt({ cwd, target, adversarial, focus }) {
   return lines.join("\n");
 }
 
+// Inside Rex (the tracker set SPEC_LANE_META and a live Rex session is confirmed) the lane runs as a live interactive
+// muse session in a Rex block; anything that stops that before the block starts falls back to the headless run.
+async function runMuseLane(opts) {
+  const ctx = rexLaneContext();
+  if (ctx) {
+    try {
+      return await runMuseRex(ctx, opts);
+    } catch (e) {
+      if (!(e instanceof RexUnavailable)) throw e;
+      process.stderr.write(`muse-companion: rex: ${e.message} — running headless\n`);
+    }
+  }
+  return runMuse(opts);
+}
+
+// A per-lane hooks file (muse -c managed_hooks_path): Stop and friends append their payload to the lane's event log.
+// Nothing under ~/.config/muse is touched.
+export function museHookConfig(events, turnEndScript = REX_TURN_END, node = process.execPath) {
+  const group = [{ hooks: [{ type: "command", command: `${rexShq(node)} ${rexShq(turnEndScript)} ${rexShq(events)}`, timeout: 10 }] }];
+  return { hooks: { Stop: group, StopFailure: group, Interrupt: group } };
+}
+
+// The answer in the hook events: the first Stop with a message, or a failed/interrupted turn.
+export function pickMuseEvents(events) {
+  const stop = events.find((p) => p?.hook_event_name === "Stop" && typeof p.last_assistant_message === "string");
+  if (stop) return { finalMessage: stop.last_assistant_message, sessionId: stop.session_id ?? null };
+  const bad = events.find((p) => p?.hook_event_name === "StopFailure" || p?.hook_event_name === "Interrupt");
+  if (bad) return { finalMessage: null, failed: bad.hook_event_name, sessionId: bad.session_id ?? null };
+  return null;
+}
+
+async function runMuseRex(ctx, { prompt, model, effort, readOnly, sessionId, resume, timeoutSec }) {
+  const files = laneFiles(ctx.meta);
+  const cwd = process.cwd();
+  fs.mkdirSync(files.work, { recursive: true });
+  const hooksFile = path.join(files.work, "muse-hooks.json");
+  fs.writeFileSync(hooksFile, JSON.stringify(museHookConfig(files.events), null, 2) + "\n");
+  // same settings as the headless run; nothing may wait on a person, and the lane's folder is trusted for this run only
+  const args = resume && sessionId ? ["resume", sessionId] : [];
+  args.push("--approval-mode", "never", "--disable-request-user-input", "--trust-workspace", "-c", `managed_hooks_path=${JSON.stringify(hooksFile)}`);
+  if (readOnly) args.push("--disable-write", ...(process.platform === "darwin" && fs.existsSync("/usr/bin/sandbox-exec") && process.env.COMPANION_NO_SANDBOX !== "1" ? ["--disable-sandbox"] : []));
+  const useModel = model || DEFAULT_MODEL;
+  if (useModel) args.push("--model", useModel);
+  if (effort) args.push("--reasoning-effort", effort);
+  args.push("--", prompt);
+  const [bin, argv] = sandboxedSpawn(MUSE_BIN, args, { readOnly, cwd, label: "muse-companion", stateDirs: [".local/share/muse", ".config/muse", ".local/state/muse-zcode-plugin", ".cache"] });
+  const r = await runInRex(ctx, {
+    cli: "muse", cmd: bin, args: argv, env: process.env, cwd, timeoutSec, idleTimeoutSec: IDLE_TIMEOUT_SEC,
+    pick: (events) => pickMuseEvents(events), fallback: null,
+    keepAlive: readOnly || Boolean(process.env.SPEC_RALPH_CHILD_PIDFILE),
+    resumeHint: `cd ${rexShq(cwd)} && muse resume ${resume && sessionId ? sessionId : "--last"}`,
+    cliSessionId: resume ? sessionId : null,
+  });
+  // the TUI names its own session: keep it so --resume-last follows this run
+  if (r.answer?.sessionId) { try { writeState({ lastSessionId: r.answer.sessionId }); } catch {} }
+  if (r.answer?.finalMessage != null) return { code: 0, signal: null, stdout: r.answer.finalMessage, stderr: "", timedOut: false };
+  if (r.timedOut) return { code: null, signal: "SIGTERM", stdout: "", stderr: "", timedOut: true };
+  const why = r.answer?.failed ? `the muse turn ended with ${r.answer.failed}` : r.failure ?? "the rex session failed";
+  return { code: r.exit?.code || 1, signal: r.exit?.signal ?? null, stdout: "", stderr: `${why}\n`, timedOut: false };
+}
+
 function runMuse({ prompt, model, effort, readOnly, sessionId, timeoutSec }) {
   return new Promise((resolve, reject) => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "muse-companion-"));
@@ -324,7 +386,7 @@ async function main() {
     process.stderr.write(
       `muse-companion: review scope=${target.kind}${target.base ? ` base=${target.base}` : ""} model=${opts.model || DEFAULT_MODEL || "default"} effort=${opts.effort || "default"} timeout=${opts.timeoutSec}s\n`
     );
-    const result = await runMuse({
+    const result = await runMuseLane({
       prompt,
       model: opts.model,
       effort: opts.effort,
@@ -357,12 +419,13 @@ async function main() {
     process.stderr.write(
       `muse-companion: task session=${sessionId}${opts.resumeLast ? " (resumed)" : ""} ${opts.readOnly ? "read-only" : "write-capable"} model=${opts.model || DEFAULT_MODEL || "default"} effort=${opts.effort || "default"} timeout=${opts.timeoutSec}s\n`
     );
-    const result = await runMuse({
+    const result = await runMuseLane({
       prompt: text || "Continue from the previous session's state.",
       model: opts.model,
       effort: opts.effort,
       readOnly: opts.readOnly,
       sessionId,
+      resume: opts.resumeLast,
       timeoutSec: opts.timeoutSec,
     });
     await finish(result, opts.timeoutSec);

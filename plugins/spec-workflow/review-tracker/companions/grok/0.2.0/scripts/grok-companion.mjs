@@ -10,6 +10,7 @@ import os from "node:os";
 import path from "node:path";
 import { idleHeartbeat, parseIdleSeconds } from "../../../_shared/idle-heartbeat.mjs";
 import { sandboxedSpawn } from "../../../_shared/read-only-sandbox.mjs";
+import { rexLaneContext, runInRex, laneFiles, RexUnavailable, shq as rexShq, REX_TURN_END } from "../../../_shared/rex-lane.mjs";
 
 const GROK_BIN = process.env.GROK_BIN || "grok";
 // Reviews run on the owner's chosen model unless a caller passes --model. GROK_COMPANION_MODEL overrides; set it to "" to use grok's default.
@@ -225,6 +226,80 @@ function buildReviewPrompt({ cwd, target, adversarial, focus }) {
   return lines.join("\n");
 }
 
+// Inside Rex (the tracker set SPEC_LANE_META and a live Rex session is confirmed) the lane runs as a live interactive
+// grok session in a Rex block; anything that stops that before the block starts falls back to the headless run.
+async function runGrokLane(opts) {
+  const ctx = rexLaneContext();
+  if (ctx) {
+    try {
+      return await runGrokRex(ctx, opts);
+    } catch (e) {
+      if (!(e instanceof RexUnavailable)) throw e;
+      process.stderr.write(`grok-companion: rex: ${e.message} — running headless\n`);
+    }
+  }
+  return runGrok(opts);
+}
+
+// grok loads hooks only from fixed places, so one file in ~/.grok/hooks reports each turn end; it acts only when
+// SPEC_LANE_TURN_END is set (the lane's env), so ordinary grok sessions are untouched.
+export function grokHookConfig(turnEndScript = REX_TURN_END, node = process.execPath) {
+  const cmd = `if [ -n "\${SPEC_LANE_TURN_END-}" ]; then ${rexShq(node)} ${rexShq(turnEndScript)} "$SPEC_LANE_TURN_END"; else { command -p cat 2>/dev/null || cat; } >/dev/null 2>&1 || :; fi`;
+  const group = [{ hooks: [{ type: "command", command: cmd, timeout: 10 }] }];
+  return { hooks: { Stop: group, StopFailure: group, StopCancelled: group } };
+}
+
+function ensureGrokHook() {
+  const dir = path.join(process.env.GROK_HOME || path.join(os.homedir(), ".grok"), "hooks");
+  const file = path.join(dir, "spec-workflow-lane.json");
+  const text = JSON.stringify(grokHookConfig(), null, 2) + "\n";
+  try {
+    if (fs.existsSync(file) && fs.readFileSync(file, "utf8") === text) return;
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(`${file}.tmp-${process.pid}`, text);
+    fs.renameSync(`${file}.tmp-${process.pid}`, file);
+  } catch (e) {
+    throw new RexUnavailable(`could not install the grok turn-end hook (${e.message})`);
+  }
+}
+
+// The answer in the hook events of one session: the first Stop with a message, or a failed turn.
+export function pickGrokEvents(events, sessionId) {
+  const mine = events.filter((p) => !sessionId || !(p?.session_id ?? p?.sessionId) || (p.session_id ?? p.sessionId) === sessionId);
+  const stop = mine.find((p) => p?.hook_event_name === "Stop" && typeof p.last_assistant_message === "string");
+  if (stop) return { finalMessage: stop.last_assistant_message, stopReason: "end_turn", sessionId: stop.session_id ?? sessionId };
+  const bad = mine.find((p) => p?.hook_event_name === "StopFailure" || p?.hook_event_name === "StopCancelled");
+  if (bad) return { finalMessage: "", stopReason: bad.hook_event_name === "StopFailure" ? "error" : "cancelled", sessionId };
+  return null;
+}
+
+async function runGrokRex(ctx, { prompt, model, effort, readOnly, sessionId, resume, timeoutSec }) {
+  ensureGrokHook();
+  const files = laneFiles(ctx.meta);
+  const cwd = process.cwd();
+  // nothing may wait on a person: tool calls are pre-approved; read-only still has the deny rules and the OS sandbox
+  const args = ["--always-approve"];
+  if (readOnly) for (const rule of READ_ONLY_DENY_RULES) args.push("--deny", rule);
+  const useModel = model || DEFAULT_MODEL;
+  if (useModel) args.push("--model", useModel);
+  if (effort) args.push("--effort", effort);
+  const sid = sessionId || crypto.randomUUID();
+  args.push(resume ? "--resume" : "--session-id", sid);
+  args.push("--", prompt);
+  const [bin, argv] = sandboxedSpawn(GROK_BIN, args, { readOnly, cwd, label: "grok-companion", stateDirs: [".grok", ".local/state/grok-zcode-plugin", ".cache"] });
+  const r = await runInRex(ctx, {
+    cli: "grok", cmd: bin, args: argv, env: { ...process.env, SPEC_LANE_TURN_END: files.events }, cwd, timeoutSec,
+    idleTimeoutSec: IDLE_TIMEOUT_SEC, pick: (events) => pickGrokEvents(events, sid), fallback: null,
+    keepAlive: readOnly || Boolean(process.env.SPEC_RALPH_CHILD_PIDFILE),
+    resumeHint: `cd ${rexShq(cwd)} && grok --resume ${sid}`,
+    cliSessionId: sid,
+  });
+  const out = (stdout, code, extra = {}) => ({ code, signal: null, stdout, stderr: "", timedOut: false, ...extra });
+  if (r.answer) return out(JSON.stringify({ text: r.answer.finalMessage, stopReason: r.answer.stopReason, sessionId: sid }), 0);
+  if (r.timedOut) return out("", null, { signal: "SIGTERM", timedOut: true });
+  return out("", r.exit?.code || 1, { signal: r.exit?.signal ?? null, stderr: `${r.failure ?? "the rex session failed"}\n` });
+}
+
 function runGrok({ prompt, model, effort, readOnly, sessionId, resume, timeoutSec }) {
   return new Promise((resolve, reject) => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "grok-companion-"));
@@ -363,7 +438,7 @@ async function main() {
     process.stderr.write(
       `grok-companion: review scope=${target.kind}${target.base ? ` base=${target.base}` : ""} model=${opts.model || DEFAULT_MODEL || "default"} effort=${opts.effort || "default"} timeout=${opts.timeoutSec}s\n`
     );
-    const result = await runGrok({
+    const result = await runGrokLane({
       prompt,
       model: opts.model,
       effort: opts.effort,
@@ -397,7 +472,7 @@ async function main() {
     process.stderr.write(
       `grok-companion: task session=${sessionId}${opts.resumeLast ? " (resumed)" : ""} ${opts.readOnly ? "read-only" : "write-capable"} model=${opts.model || DEFAULT_MODEL || "default"} effort=${opts.effort || "default"} timeout=${opts.timeoutSec}s\n`
     );
-    const result = await runGrok({
+    const result = await runGrokLane({
       prompt: text || "Continue from the previous session's state.",
       model: opts.model,
       effort: opts.effort,

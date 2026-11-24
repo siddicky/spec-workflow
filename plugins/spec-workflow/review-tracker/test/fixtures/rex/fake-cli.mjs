@@ -1,7 +1,8 @@
 #!/usr/bin/env node
-// Fake claude / codex for test-rex.sh. Headless (claude -p / codex exec) prints what the real CLI prints; interactive
+// Fake claude / codex / grok / muse for test-rex.sh. Headless (claude -p / codex exec / grok --output-format json / muse exec) prints what the real CLI prints; interactive
 // (inside a fake Rex block) reports the end of its turn the way the real TUI does — claude: the Stop hook from --settings,
-// codex: the notify program from --config (a session-title turn first, as codex's TUI does) — then stays open like a
+// codex: the notify program from --config (a session-title turn first, as codex's TUI does), grok: the Stop hook from
+// $GROK_HOME/hooks, muse: the Stop hook from -c managed_hooks_path — then stays open like a
 // live session. FAKE_MODE: answer (default) | exit (exits 3 without answering) | hang (never answers).
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
@@ -25,6 +26,10 @@ if (kind === "claude" && args.includes("-p")) {
     process.stdout.write(JSON.stringify({ type: "item.completed", item: { type: "agent_message", text: ANSWER } }) + "\n");
     process.stdout.write(JSON.stringify({ type: "turn.completed", usage: { input_tokens: 1, output_tokens: 1 } }) + "\n");
   });
+} else if (kind === "grok" && args.includes("--output-format")) {
+  process.stdout.write(JSON.stringify({ text: ANSWER, stopReason: "end_turn", sessionId: "g-headless" }));
+} else if (kind === "muse" && args[0] === "exec") {
+  process.stdout.write(ANSWER + "\n");
 } else if (process.env.FAKE_DELAY_MS && !process.env.FAKE_DELAYED) {
   // answer later: re-run this fake after the delay, as a TUI that is still busy
   process.env.FAKE_DELAYED = "1";
@@ -54,5 +59,17 @@ if (kind === "claude" && args.includes("-p")) {
     fs.writeFileSync(path.join(dir, "rollout-x-t-live.jsonl"), [ev("2020-01-01T00:00:00Z", "an earlier turn's answer"), ev(new Date().toISOString(), ANSWER)].join("\n") + "\n");
     fs.writeFileSync(path.join(dir, "rollout-y-t-other.jsonl"), ev(new Date().toISOString(), "another lane's answer") + "\n");
   } else tell({ type: "agent-turn-complete", "thread-id": "t-live", "input-messages": [prompt], "last-assistant-message": ANSWER });
+  stayOpen();} else if (kind === "grok") {
+  const hookFile = path.join(process.env.GROK_HOME, "hooks", "spec-workflow-lane.json");
+  const hook = JSON.parse(fs.readFileSync(hookFile, "utf8")).hooks.Stop[0].hooks[0].command;
+  const sid = args[args.indexOf("--session-id") + 1] ?? args[args.indexOf("--resume") + 1];
+  const payload = mode === "stopfail" ? { hook_event_name: "StopFailure", session_id: sid } : { hook_event_name: "Stop", session_id: sid, last_assistant_message: ANSWER };
+  spawnSync("/bin/sh", ["-c", hook], { input: JSON.stringify(payload), env: process.env });
+  stayOpen();
+} else if (kind === "muse") {
+  const cfg = args[args.indexOf("-c") + 1];
+  const hooks = JSON.parse(fs.readFileSync(JSON.parse(cfg.slice(cfg.indexOf("=") + 1)), "utf8"));
+  const hook = hooks.hooks.Stop[0].hooks[0].command;
+  spawnSync("/bin/sh", ["-c", hook], { input: JSON.stringify({ hook_event_name: "Stop", session_id: "m-live", last_assistant_message: ANSWER }) });
   stayOpen();
 }

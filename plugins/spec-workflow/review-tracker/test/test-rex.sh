@@ -13,10 +13,13 @@ T=/tmp/rt-rex
 FX=$TD/fixtures/rex
 CC=$TD/../companions/claude/2.1.0/scripts/claude-companion.mjs
 CX=$TD/../companions/codex/2.1.0/scripts/codex-companion.mjs
+GK=$TD/../companions/grok/0.2.0/scripts/grok-companion.mjs
+MU=$TD/../companions/muse/0.2.0/scripts/muse-companion.mjs
 rm -rf $T && mkdir -p $T/wt $T/state $T/rex
 git -C $T/wt init -q
-export CLAUDE_BIN=$FX/claude CODEX_BIN=$FX/codex REX_BIN=$FX/rex FAKE_REX_DIR=$T/rex FAKE_CLI_LOG=$T/cli.log
+export CLAUDE_BIN=$FX/claude CODEX_BIN=$FX/codex GROK_BIN=$FX/grok MUSE_BIN=$FX/muse REX_BIN=$FX/rex FAKE_REX_DIR=$T/rex FAKE_CLI_LOG=$T/cli.log
 export CLAUDE_PLUGIN_STATE_DIR=$T/state/claude CODEX_PLUGIN_STATE_DIR=$T/state/codex CODEX_HOME=$T/codex-home
+export GROK_PLUGIN_STATE_DIR=$T/state/grok MUSE_PLUGIN_STATE_DIR=$T/state/muse GROK_HOME=$T/grok-home
 export REX_SESSION=session:live REVIEW_TRACKER_REX=1
 unset SPEC_RALPH_CHILD_PIDFILE
 source $TD/rt-persist.zsh
@@ -101,6 +104,40 @@ checkeq "codex answers as headless" "$OUT_CH" "$OUT_CR"
 checkeq "…exit 0" 0 "$RC"
 checkeq "…thread id in the sidecar" t-live "$(jq -r .cli_session_id $T/x.md.rex.json)"
 check "…read-only sandbox, approvals never, folder trusted for this run" 'sandbox_mode="read-only" never' "$(tail -1 $T/cli.log | jq -r '.args | [.[1], .[3]] | join(" ")')"
+
+print "== 5b. grok and muse lanes in Rex answer as their headless runs"
+OUT_GH=$(REVIEW_TRACKER_REX=0 node $GK task --read-only "review it" 2>/dev/null); RC_GH=$?
+mkmeta $T/m11.json lane-g $T/g.md $T/tabs/grok
+OUT_GR=$(SPEC_LANE_META=$T/m11.json node $GK task --read-only "review it" 2>$T/g.err); RC=$?
+checkeq "grok headless control answers" 0 "$RC_GH"
+checkeq "grok answers as headless" "$OUT_GH" "$OUT_GR"
+checkeq "…exit 0" 0 "$RC"
+check "…stderr names the block" 'rex: live session in block block:fake-' "$(cat $T/g.err)"
+check "…the sidecar has the grok session id" '-' "$(jq -r .cli_session_id $T/g.md.rex.json)"
+checkeq "…answered" answered "$(jq -r .outcome $T/g.md.rex.json)"
+checkeq "…the TUI is interactive (no --output-format), pre-approved, writes denied" 'false true Write' "$(tail -1 $T/cli.log | jq -r '.args as $a | [($a | index("--output-format") != null), ($a | index("--always-approve") != null), $a[($a | index("--deny")) + 1]] | map(tostring) | join(" ")')"
+checkeq "…one env-gated hook file in GROK_HOME, not in the repo" yes "$([[ -f $GROK_HOME/hooks/spec-workflow-lane.json ]] && print yes || print no)"
+M1=$(stat -f %m $GROK_HOME/hooks/spec-workflow-lane.json)
+SPEC_LANE_META=$T/m11.json node $GK task --read-only "review it" >/dev/null 2>&1
+checkeq "…and it is not rewritten when unchanged" "$M1" "$(stat -f %m $GROK_HOME/hooks/spec-workflow-lane.json)"
+FAKE_MODE=stopfail SPEC_LANE_META=$T/m11.json node $GK task --read-only "review it" >$T/g2.out 2>$T/g2.err; RC=$?
+checkeq "a failed grok turn exits 3 like a headless one" 3 "$RC"
+mkmeta $T/m12.json lane-m $T/mu.md $T/tabs/muse
+OUT_MH=$(REVIEW_TRACKER_REX=0 node $MU task --read-only "review it" 2>/dev/null)
+OUT_MR=$(SPEC_LANE_META=$T/m12.json node $MU task --read-only "review it" 2>$T/mu.err); RC=$?
+checkeq "muse answers as headless" "$OUT_MH" "$OUT_MR"
+checkeq "…exit 0" 0 "$RC"
+checkeq "…session id from the hook in the sidecar" m-live "$(jq -r .cli_session_id $T/mu.md.rex.json)"
+checkeq "…and in the companion state for --resume-last" m-live "$(jq -r .lastSessionId $T/state/muse/state.json)"
+checkeq "…interactive, nothing waiting, folder trusted" 'false true true' "$(tail -1 $T/cli.log | jq -r '.args as $a | [($a[0] == "exec"), ($a | index("--trust-workspace") != null), ($a | index("--disable-request-user-input") != null)] | map(tostring) | join(" ")')"
+checkeq "…the hooks file is per lane, not the user's" yes "$([[ -f $T/mu.md.rex.d/muse-hooks.json ]] && print yes || print no)"
+FAKE_MODE=hang SPEC_LANE_META=$T/m12.json node $MU task --read-only --timeout-sec 3 "review it" >/dev/null 2>$T/mu2.err; RC=$?
+checkeq "a hung muse session times out with 1 like headless" 1 "$RC"
+FAKE_MODE=exit SPEC_LANE_META=$T/m12.json node $MU task --read-only "review it" >/dev/null 2>&1; RC=$?
+checknot "a muse session that exits unanswered fails" 0 "$RC"
+before=$(calls run)
+checkeq "grok and muse run headless when Rex is unusable" "$OUT_GH|$OUT_MH" "$(REVIEW_TRACKER_REX=0 SPEC_LANE_META=$T/m11.json node $GK task --read-only "review it" 2>/dev/null)|$(REX_SESSION=session:stale SPEC_LANE_META=$T/m12.json node $MU task --read-only "review it" 2>/dev/null)"
+checkeq "…without opening a block" "$before" "$(calls run)"
 
 print "== 6. a session under a clauth profile starts its lanes with clauth start <profile>"
 cd $T/wt

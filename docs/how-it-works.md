@@ -27,7 +27,7 @@ Lanes are deliberately from different vendors: an attester is never the same ven
 
 ### Lanes as Rex sessions
 
-Inside a Rex terminal, Claude and Codex lanes run as live interactive sessions in Rex blocks instead of headless processes. The tracker adds lane metadata to the command it hands out. The companion opens the run's tab (or splits it for the next lane), starts the CLI's TUI there with the same flags it would use headless, waits for the CLI's turn-end hook, and prints the answer as before. The orchestrator therefore launches, waits and records exactly as it does headless, and the session stays open afterwards for you to read or question. Each result records the block (`rex`), and closing the run closes its tabs. Outside Rex, or when Rex cannot be reached, lanes run headless with the same commands as before.
+Inside a Rex terminal, Claude, Codex, Grok and Muse lanes run as live interactive sessions in Rex blocks instead of headless processes. The tracker adds lane metadata to the command it hands out. The companion opens the run's tab (or splits it for the next lane), starts the CLI's TUI there with the same flags it would use headless, waits for the CLI's turn-end hook, and prints the answer as before. The orchestrator therefore launches, waits and records exactly as it does headless, and the session stays open afterwards for you to read or question. Each result records the block (`rex`), and closing the run closes its tabs. Outside Rex, or when Rex cannot be reached, lanes run headless with the same commands as before.
 
 ## Plan review
 
