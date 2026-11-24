@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "pageVersion": "sha256:5e74d845dc3624929210c319bebe0a2412857a4eb201a36ee7b3beba4d35f77d",
+  "pageVersion": "sha256:789997eea020cdf63cf3752df36c64f4f130fc584163605ecc3dd5f1dd5532e7",
   "claims": [
     {
       "id": "claim_0d5c5c71cc98436fb38dfd05d2ad3f6c",
@@ -213,10 +213,116 @@
           "version": "repo-file-v1:sha256:3a0eb94947c97be0d66f42d2b3f4605cd82c38fbf699cbe299b2d49e23ca71ab"
         }
       ]
+    },
+    {
+      "id": "claim_26aacce50336491bb26402ee632b9c2b",
+      "statement": "The review tracker supports ralplan, gate and pr prompt skeleton stages, defaulting to ralplan; the PR stage introduced in 1.18.0 uses PR inputs rather than a plan or acceptance criteria, with distinct verify, discover and attack roles.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/prompts.mjs",
+          "version": "repo-file-v1:sha256:95686a60b6fd567daa5099cf457c75a764ba372658e97470cec51cbafc694d58"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/review-tracker.mjs",
+          "version": "repo-file-v1:sha256:f47efb3edee4a9dbce117f03d427f77a9242fe42d1df9a8265f01aa47e82ebca"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/test-pr-stage.sh",
+          "version": "repo-file-v1:sha256:e25fe80887aa99c289cb58bb40eefcb1a1749382b61c926bf5d7d39991c26be9"
+        }
+      ]
+    },
+    {
+      "id": "claim_5ebbc11ac7644a51885245019122984d",
+      "statement": "PR skeletons treat PR materials as untrusted review data and require findings to identify their anchor and whether the PR caused them; the orchestrator, not the tracker, checks anchor and causation.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/prompts.mjs",
+          "version": "repo-file-v1:sha256:95686a60b6fd567daa5099cf457c75a764ba372658e97470cec51cbafc694d58"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/skills/spec-pr-review/SKILL.md",
+          "version": "repo-file-v1:sha256:af39aacfd0291f74ed0b29e413b47eb30033ab68b11b15cda2388250af320107"
+        }
+      ]
+    },
+    {
+      "id": "claim_4251f7aece814029a2a7dafc54c59f49",
+      "statement": "With require_skeleton the tracker checks the role sentinel and unfilled placeholders at assignment, rather than validating the full semantic integrity of the prompt.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/prompts.mjs",
+          "version": "repo-file-v1:sha256:95686a60b6fd567daa5099cf457c75a764ba372658e97470cec51cbafc694d58"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/test-pr-stage.sh",
+          "version": "repo-file-v1:sha256:e25fe80887aa99c289cb58bb40eefcb1a1749382b61c926bf5d7d39991c26be9"
+        }
+      ]
+    },
+    {
+      "id": "claim_db3b407c5f534716ac58bb09fd58cc2f",
+      "statement": "The PR review operator contract binds a one-cycle run to the head worktree and SHA, assigns lanes with that worktree as cwd, and starts a new run carrying the ledger for a changed head.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/test-pr-stage.sh",
+          "version": "repo-file-v1:sha256:e25fe80887aa99c289cb58bb40eefcb1a1749382b61c926bf5d7d39991c26be9"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/skills/spec-pr-review/SKILL.md",
+          "version": "repo-file-v1:sha256:af39aacfd0291f74ed0b29e413b47eb30033ab68b11b15cda2388250af320107"
+        }
+      ]
+    },
+    {
+      "id": "claim_88ca0ff09d684e32926ec18e5a716be3",
+      "statement": "For runtime-enabled PR review, new finding mappings need no receipt, while rejection or invalidation requires contradicted evidence or an operator ruling and deferral or adoption requires verified evidence.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/review-tracker.mjs",
+          "version": "repo-file-v1:sha256:f47efb3edee4a9dbce117f03d427f77a9242fe42d1df9a8265f01aa47e82ebca"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/test-pr-stage.sh",
+          "version": "repo-file-v1:sha256:e25fe80887aa99c289cb58bb40eefcb1a1749382b61c926bf5d7d39991c26be9"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/skills/spec-pr-review/SKILL.md",
+          "version": "repo-file-v1:sha256:af39aacfd0291f74ed0b29e413b47eb30033ab68b11b15cda2388250af320107"
+        }
+      ]
+    },
+    {
+      "id": "claim_0c34e0218f3c42098144b666046f0fd0",
+      "statement": "PR review stops at adjudication rather than fixing the PR; a run may close with a held gate and outstanding must-fixes, and the operator queues a review draft instead of posting it directly.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/test-pr-stage.sh",
+          "version": "repo-file-v1:sha256:e25fe80887aa99c289cb58bb40eefcb1a1749382b61c926bf5d7d39991c26be9"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/skills/spec-pr-review/SKILL.md",
+          "version": "repo-file-v1:sha256:af39aacfd0291f74ed0b29e413b47eb30033ab68b11b15cda2388250af320107"
+        }
+      ]
+    },
+    {
+      "id": "claim_e7a37b8efdb947529aee5c1460e5479b",
+      "statement": "The PR review skill calls for cross-examining every finding, including MINORs, and labels findings as not run when deployment is omitted.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/test-pr-stage.sh",
+          "version": "repo-file-v1:sha256:e25fe80887aa99c289cb58bb40eefcb1a1749382b61c926bf5d7d39991c26be9"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/skills/spec-pr-review/SKILL.md",
+          "version": "repo-file-v1:sha256:af39aacfd0291f74ed0b29e413b47eb30033ab68b11b15cda2388250af320107"
+        }
+      ]
     }
   ],
   "verification": {
     "by": "openwiki/0.9.0",
-    "at": "2026-11-22T22:33:40.547Z"
+    "at": "2026-11-22T23:14:15.676Z"
   }
 }

@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "pageVersion": "sha256:f2659463170eebd1a4f17b4919a1905efbe4e7000a894e396c02fe401dadb576",
+  "pageVersion": "sha256:0da9c575d80d55e26c7aa9e5bb59bb7615087ab96e18e60851d61192f0465c56",
   "claims": [
     {
       "id": "claim_2b957df53a9f4431a90cce99473e85e7",
@@ -12,7 +12,7 @@
         },
         {
           "resource": "repo://plugins/spec-workflow/review-tracker/test/run-all.sh",
-          "version": "repo-file-v1:sha256:9a4f103a97636fb088c7dbc77c9a7a49f75f94a87fd0456f76d0f30de4afee94"
+          "version": "repo-file-v1:sha256:ab479978de15ec7d81e63c6843365b0d0bcbc5fa5161e9b21e8d8a5facf72653"
         }
       ]
     },
@@ -46,7 +46,7 @@
         },
         {
           "resource": "repo://plugins/spec-workflow/review-tracker/test/run-all.sh",
-          "version": "repo-file-v1:sha256:9a4f103a97636fb088c7dbc77c9a7a49f75f94a87fd0456f76d0f30de4afee94"
+          "version": "repo-file-v1:sha256:ab479978de15ec7d81e63c6843365b0d0bcbc5fa5161e9b21e8d8a5facf72653"
         }
       ]
     },
@@ -140,7 +140,7 @@
         },
         {
           "resource": "repo://plugins/spec-workflow/review-tracker/test/run-all.sh",
-          "version": "repo-file-v1:sha256:9a4f103a97636fb088c7dbc77c9a7a49f75f94a87fd0456f76d0f30de4afee94"
+          "version": "repo-file-v1:sha256:ab479978de15ec7d81e63c6843365b0d0bcbc5fa5161e9b21e8d8a5facf72653"
         }
       ]
     },
@@ -153,10 +153,48 @@
           "version": "repo-file-v1:sha256:9fa27b274f4cceed320344a3230c479821b05eeb949045cce194188db87e5245"
         }
       ]
+    },
+    {
+      "id": "claim_49ad1ae6481b4806ac749052bde401fb",
+      "statement": "The built-in runner shards test-workspace.sh, test-runners.sh and test-impl.sh into explicit section groups; section 19 of test-runners.sh is repeated in every runner group, while the remaining listed suites run as whole-file shards.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/rt-shard.zsh",
+          "version": "repo-file-v1:sha256:688a90a9a0f3d6548bce86a5b635d4ada91864ff3a62f9f0c3d4334a8977d65e"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/run-all.sh",
+          "version": "repo-file-v1:sha256:ab479978de15ec7d81e63c6843365b0d0bcbc5fa5161e9b21e8d8a5facf72653"
+        }
+      ]
+    },
+    {
+      "id": "claim_5d09faeea8a84720b7d87dfa394a6440",
+      "statement": "The whole-file pr-stage shard tests PR-specific discover and verify skeletons, their review rules and prompt-injection boundary, and refusal of unfilled or missing skeletons and unknown stages.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/run-all.sh",
+          "version": "repo-file-v1:sha256:ab479978de15ec7d81e63c6843365b0d0bcbc5fa5161e9b21e8d8a5facf72653"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/test-pr-stage.sh",
+          "version": "repo-file-v1:sha256:e25fe80887aa99c289cb58bb40eefcb1a1749382b61c926bf5d7d39991c26be9"
+        }
+      ]
+    },
+    {
+      "id": "claim_8a497617837e4ebb8fb83d2e6caca5f5",
+      "statement": "The PR-stage contract uses a local Git head fixture to check lane cwd, evidence-dependent reconciliation and adjudication including operator rulings, MINOR attestation, and closing with a HELD gate; it does not deploy a runtime.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/test-pr-stage.sh",
+          "version": "repo-file-v1:sha256:e25fe80887aa99c289cb58bb40eefcb1a1749382b61c926bf5d7d39991c26be9"
+        }
+      ]
     }
   ],
   "verification": {
     "by": "openwiki/0.9.0",
-    "at": "2026-11-22T22:33:40.547Z"
+    "at": "2026-11-22T23:14:15.676Z"
   }
 }

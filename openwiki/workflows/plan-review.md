@@ -5,7 +5,7 @@ description: How the review tracker assigns independent plan reviews, reconciles
 tags: [plan-review, review-tracker, consensus, findings, confirmation]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-11-22T22:33:40.547Z
+    at: 2026-11-22T23:14:15.676Z
 sources:
   - id: openwiki-source-02f8dcdd9f8f39ae4a2ff2a8
     resource: repo://plugins/spec-workflow/review-tracker/server/gate-model.mjs
@@ -17,9 +17,11 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/test/reliability.mjs
   - id: openwiki-source-bd28943f63536f1f6ffc42cf
     resource: repo://plugins/spec-workflow/review-tracker/test/test-gate-model.sh
+  - id: openwiki-source-bd4901b49f86573fdee11240
+    resource: repo://plugins/spec-workflow/review-tracker/test/test-pr-stage.sh
   - id: openwiki-source-e45e98009bb12669bb16aece
     resource: repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md
-generated: { by: "openwiki/0.9.0", at: "2026-11-22T22:33:40.547Z" }
+generated: { by: "openwiki/0.9.0", at: "2026-11-22T23:14:15.676Z" }
 ---
 
 # Plan Review, Findings and Consensus Gate
@@ -54,6 +56,8 @@ The tracker tools below are implemented in [review-tracker.mjs](../../plugins/sp
 
 Verify sees the ledger and checks fixes and AC trace strength; discover sees the artifact without previous findings; attack challenges premises and checks without voting. The read-only skeletons require evidence, allow zero findings and demand a structured `SPEC_FLOW_REVIEW` line. Voting lanes also end with an exact `VERDICT: SHIP` or `VERDICT: FIX-FIRST (N must-fix)`; attack lanes do not. These are prompt contracts, not a substitute for ledger adjudication.
 
+**Shared tracker, different review stages.** `prompts.mjs` also defines `gate` and `pr` skeleton stages, but their inputs and meaning are not plan-review rules. A PR review reads the brief, head and base diff, asks for a head `file:line`, distinguishes changed-hunk anchors from outside-diff comments and new defects from pre-existing ones, and treats PR text as untrusted material rather than instructions. Those tags describe comment placement and causation, not the plan confirmation gate's late-finding exception. The PR operator rechecks anchoring and causation before delivery; the tracker cannot establish them from the tags. See [PR Review](pr-review.md) and `prompts.mjs`.
+
 ## Realism, scope and reconciliation
 
 `EXPECTED` means a routine workflow at the stated scale; `EDGE` requires a non-routine coincidence such as a crash window, late response or external outage. The skill directs the operator to record an EDGE issue as MINOR with trigger, production signal and eventual fix, and put it in the known-issues file. Damage in the plan's never-acceptable Stakes retains severity even at EDGE; absent stated stakes, the skeleton names wrong money movement, lost or corrupted data, security or privacy exposure, and irreversible harm. The gate uses the **recorded severity**, not an automatic interpretation of the realism label. Prompt policy is in `prompts.mjs`; the operator procedure is in `spec-ralplan/SKILL.md`.
@@ -84,6 +88,6 @@ The skill asks for a synthesis and review record containing gate status, warning
 
 ## Focused tests and operation
 
-[`test-gate-model.sh`](../../plugins/spec-workflow/review-tracker/test/test-gate-model.sh) exercises seeded report order and merge paths, post-fix review targets, carried and legacy state, real handlers and stdio, and checks that `next_action` can progress held runs. [`reliability.mjs`](../../plugins/spec-workflow/review-tracker/test/reliability.mjs) covers structured review reconciliation, count mismatches, scope approval and claim-preserving attestations, among other reliability cases. These are tests of the tracker, not proof that any particular plan or model finding is correct.
+[`test-gate-model.sh`](../../plugins/spec-workflow/review-tracker/test/test-gate-model.sh) exercises seeded report order and merge paths, post-fix review targets, carried and legacy state, real handlers and stdio, and checks that `next_action` can progress held runs. [`reliability.mjs`](../../plugins/spec-workflow/review-tracker/test/reliability.mjs) covers structured review reconciliation, count mismatches, scope approval and claim-preserving attestations, among other reliability cases. [`test-pr-stage.sh`](../../plugins/spec-workflow/review-tracker/test/test-pr-stage.sh) separately checks PR skeleton inputs, prompt enforcement, runtime receipt refusals and closing a HELD PR run; it is not a test of plan diff-confirmation semantics. These are tests of the tracker, not proof that any particular plan or model finding is correct.
 
 Runs store `tracker.json` beneath the review directory; an index locates them. `REVIEW_TRACKER_STATE_DIR` relocates the index and `REVIEW_TRACKER_COMPANION_ROOT` changes companion lookup. Writes use a lock and revision checks to avoid silently overwriting concurrent updates, and overflowing audit events are spilled before removal from the state file. See `review-tracker.mjs`.

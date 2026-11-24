@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "pageVersion": "sha256:95f408edecfdb65482a55b8336835adf50f2e7dc2be1697c284f7a2119c946dd",
+  "pageVersion": "sha256:764e3c59aa282eaf53b168db971d2b75d51889c125056be99ae7cef412b51e33",
   "claims": [
     {
       "id": "claim_4b87c91548a24e7b9b0e9488e76c724a",
@@ -16,7 +16,7 @@
         },
         {
           "resource": "repo://plugins/spec-workflow/review-tracker/server/review-tracker.mjs",
-          "version": "repo-file-v1:sha256:4bb0c5968dcaf25e02947a5f2446601ff553a6f9d7689c1e80055f60ac996584"
+          "version": "repo-file-v1:sha256:f47efb3edee4a9dbce117f03d427f77a9242fe42d1df9a8265f01aa47e82ebca"
         }
       ]
     },
@@ -247,10 +247,60 @@
           "version": "repo-file-v1:sha256:bb9d38ab3b409bd324ce6f3b6e7691ed66ed25473296f5601a3e574b98e0f130"
         }
       ]
+    },
+    {
+      "id": "claim_f3d85620a9e64bfc94e3c7392b281ce0",
+      "statement": "For a non-workspace runtime PR review, runtime_repo selects the head worktree's Git root; the tracker captures a working-content baseline at creation and rejects later deployment when that baseline has changed, while the skill starts a new run for a new PR head.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/orbstack.mjs#L22-L73",
+          "version": "repo-lines-v1:sha256:8fc941bf7c7e489dce85a31e4a39f8014f49e4b5fba24fd4820269c88e3ee9bc:eyJzZWxlY3RlZExpbmVDb3VudCI6NTIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjhiYjAzNjczNmZjNDdlMTY3YTBmOWQ0MDVmZjhlZWY4OWU2NzZjYmNhYzU5YmRkMmMxN2VjMmQ5ZDY2OTRmOTMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImU2YWM1MWM2N2JjNWEwZDgyNTIzYzM1MjI4YTEzOTY4Yjk0YjliYzk3NDlmZmE5MjNmNDQ0MjY4NDBlNzA3ZDYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImY2ZjlhNWViMTVlNzc2YmYyMzcwY2NjOTA2YmRmZTM1MDFjMDY5ZGY2YWEyMzA1MTc3ZjhkOWM3OWE2NDRjYzciLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjQ2MDAwYmRkNzc2ZTMzMzk4ZjFjYzM0YzBmZWFhYjMwZmI4MmZhYTMyNTUzZDc1ZjNlZTA1ZTE4MTA4MDJkYTYifQ"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/review-tracker.mjs#L1459-L1477",
+          "version": "repo-lines-v1:sha256:e2272a70f9f81add4afab4bc11a2d3dc640240b5bd4be0574f33a4779f782c51:eyJzZWxlY3RlZExpbmVDb3VudCI6MTksImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6Ijg1ZTJkN2YyNDcwNTkxOGU2OTM1YTVjZTdhZjM3MWFlYWFjZWJjODA5OTY3MjgyYmYyMjgzNDAzOTJmNTExMWYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjhiOGE3NTA4YjE1ZTgyZDFmNzY4N2NhYzJhNTc4YTc0NTY1ZmUwYjQ3ZDk5NjlhYjBmYmRlOGU0ODA2ZGI0MTgiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImU3OTRiZDhiNmQ4NWUwMTQ5OTBiNjhjZmQ2ZGQyMWE4NWRiZDYzMTg3ZTdkOWZiNzg3OWYzMWQ5YTUxMDU0ODIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImFlNmVjZmFmOTE0MTlkN2U4ZmZlOTY0NmE4NTM3NWJhYWIzZWYwNjU0ODhlMTU1NDNiNTQ2NDg3MTRhM2E0MGQifQ"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/skills/spec-pr-review/SKILL.md",
+          "version": "repo-file-v1:sha256:af39aacfd0291f74ed0b29e413b47eb30033ab68b11b15cda2388250af320107"
+        }
+      ]
+    },
+    {
+      "id": "claim_0be370ebdbe0433baab63ebbc2563449",
+      "statement": "The PR review workflow maps reports as new without receipts, executes runnable findings and PR tests on the head, and distinguishes verified, contradicted and blocked checks; reconciliation, adoption and rejection have separate receipt or operator-ruling requirements.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/review-tracker.mjs",
+          "version": "repo-file-v1:sha256:f47efb3edee4a9dbce117f03d427f77a9242fe42d1df9a8265f01aa47e82ebca"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/test-pr-stage.sh",
+          "version": "repo-file-v1:sha256:e25fe80887aa99c289cb58bb40eefcb1a1749382b61c926bf5d7d39991c26be9"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/skills/spec-pr-review/SKILL.md",
+          "version": "repo-file-v1:sha256:af39aacfd0291f74ed0b29e413b47eb30033ab68b11b15cda2388250af320107"
+        }
+      ]
+    },
+    {
+      "id": "claim_b54a9bf4441b41cd850b4cdd1714cca0",
+      "statement": "PR findings that cannot be executed can remain unadjudicated as labelled code reads, and the review can close with a held gate; the no-deploy workflow omits runtime configuration and labels findings not run.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/test-pr-stage.sh",
+          "version": "repo-file-v1:sha256:e25fe80887aa99c289cb58bb40eefcb1a1749382b61c926bf5d7d39991c26be9"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/skills/spec-pr-review/SKILL.md",
+          "version": "repo-file-v1:sha256:af39aacfd0291f74ed0b29e413b47eb30033ab68b11b15cda2388250af320107"
+        }
+      ]
     }
   ],
   "verification": {
     "by": "openwiki/0.9.0",
-    "at": "2026-11-22T22:33:40.547Z"
+    "at": "2026-11-22T23:14:15.676Z"
   }
 }

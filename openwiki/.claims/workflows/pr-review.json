@@ -1,0 +1,238 @@
+{
+  "schemaVersion": 1,
+  "pageVersion": "sha256:03d3fcf21d71b9065248d8e0b1d786bc397614e2195314ca30461e53e18ef38a",
+  "claims": [
+    {
+      "id": "claim_1f530b4f0d204b799af8a58b96442091",
+      "statement": "The external PR review skill uses explicit operator consent for a specified paid-lane brief, routes operator-authored PRs elsewhere, and delivers a draft rather than editing, pushing or posting the author's PR.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/skills/spec-flow/SKILL.md",
+          "version": "repo-file-v1:sha256:d0538739689b465e873b9c4a6e692a1e8a9e8d8acf091b5f392e9eec63d8705f"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/skills/spec-pr-review/SKILL.md",
+          "version": "repo-file-v1:sha256:af39aacfd0291f74ed0b29e413b47eb30033ab68b11b15cda2388250af320107"
+        }
+      ]
+    },
+    {
+      "id": "claim_2eb6a84322a14090bf60e3e8e761233c",
+      "statement": "PR review resolves and records PR metadata and base and head SHAs, creates a detached head worktree and durable review directory, and treats PR and ticket material as untrusted review data.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/prompts.mjs",
+          "version": "repo-file-v1:sha256:95686a60b6fd567daa5099cf457c75a764ba372658e97470cec51cbafc694d58"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/skills/spec-pr-review/SKILL.md",
+          "version": "repo-file-v1:sha256:af39aacfd0291f74ed0b29e413b47eb30033ab68b11b15cda2388250af320107"
+        }
+      ]
+    },
+    {
+      "id": "claim_6ceb989713b34bdda3d8b66dd90f7652",
+      "statement": "PR review requires tracker version 1.18.0, checks CLI availability and plan mode, and repeats the consent checkpoint if the approved brief materially changes.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/skills/spec-pr-review/SKILL.md",
+          "version": "repo-file-v1:sha256:af39aacfd0291f74ed0b29e413b47eb30033ab68b11b15cda2388250af320107"
+        }
+      ]
+    },
+    {
+      "id": "claim_4d9d1927c9a24113bffdae38667909d4",
+      "statement": "The tracker refuses session scratchpad base directories by default, with an explicit ephemeral escape hatch, and prevents creating a second open run in the same base directory; a restart may carry findings from a closed run.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/review-tracker.mjs",
+          "version": "repo-file-v1:sha256:f47efb3edee4a9dbce117f03d427f77a9242fe42d1df9a8265f01aa47e82ebca"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/skills/spec-pr-review/SKILL.md",
+          "version": "repo-file-v1:sha256:af39aacfd0291f74ed0b29e413b47eb30033ab68b11b15cda2388250af320107"
+        }
+      ]
+    },
+    {
+      "id": "claim_e515a5e53b8b40939945b664818c94c6",
+      "statement": "The prescribed PR tracker run uses a single full-scope consensus review cycle with PR prompt skeletons and a head snapshot; runtime runs bind their baseline to the detached head worktree.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/review-tracker.mjs",
+          "version": "repo-file-v1:sha256:f47efb3edee4a9dbce117f03d427f77a9242fe42d1df9a8265f01aa47e82ebca"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/skills/spec-pr-review/SKILL.md",
+          "version": "repo-file-v1:sha256:af39aacfd0291f74ed0b29e413b47eb30033ab68b11b15cda2388250af320107"
+        }
+      ]
+    },
+    {
+      "id": "claim_2718dac8bee64fdaae07a656fc23531a",
+      "statement": "The default PR roster combines a Codex verify lane with three independently lensed Claude discovery lanes and optionally an attack lane; model selection is applied to companion commands rather than stored per lane in the tracker.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/review-tracker.mjs",
+          "version": "repo-file-v1:sha256:f47efb3edee4a9dbce117f03d427f77a9242fe42d1df9a8265f01aa47e82ebca"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/skills/spec-pr-review/SKILL.md",
+          "version": "repo-file-v1:sha256:af39aacfd0291f74ed0b29e413b47eb30033ab68b11b15cda2388250af320107"
+        }
+      ]
+    },
+    {
+      "id": "claim_35113048c4254fa2b500cbd70d88df8d",
+      "statement": "PR prompt skeletons distinguish claim verification, blind discovery and attack, and instruct reviewers to identify diff anchors and whether a defect is new or pre-existing; those annotations require human rechecking.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/prompts.mjs",
+          "version": "repo-file-v1:sha256:95686a60b6fd567daa5099cf457c75a764ba372658e97470cec51cbafc694d58"
+        }
+      ]
+    },
+    {
+      "id": "claim_96038c14162d4a048113e18d721b10ba",
+      "statement": "Required skeleton validation checks a role sentinel and unfilled placeholders, while result validation rejects a mismatched reviewed revision but accepts a sufficiently long hexadecimal prefix of the assigned full SHA.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/prompts.mjs",
+          "version": "repo-file-v1:sha256:95686a60b6fd567daa5099cf457c75a764ba372658e97470cec51cbafc694d58"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/review-tracker.mjs",
+          "version": "repo-file-v1:sha256:f47efb3edee4a9dbce117f03d427f77a9242fe42d1df9a8265f01aa47e82ebca"
+        }
+      ]
+    },
+    {
+      "id": "claim_c21fd5c0f4f04fc1b775df3933d3dced",
+      "statement": "The skill assigns lanes in the pinned worktree, records and reconciles findings and duplicates, rates severity using realism and stakes, and discloses abandoned lanes as coverage gaps.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/prompts.mjs",
+          "version": "repo-file-v1:sha256:95686a60b6fd567daa5099cf457c75a764ba372658e97470cec51cbafc694d58"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/skills/spec-pr-review/SKILL.md",
+          "version": "repo-file-v1:sha256:af39aacfd0291f74ed0b29e413b47eb30033ab68b11b15cda2388250af320107"
+        }
+      ]
+    },
+    {
+      "id": "claim_0d04dcde253f4048b1d01d4c402e5532",
+      "statement": "For runtime-enabled reviews, mapping a report as new does not require a receipt, but rejection requires contradicted evidence or a user ruling and deferral requires verified evidence.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/test-pr-stage.sh",
+          "version": "repo-file-v1:sha256:e25fe80887aa99c289cb58bb40eefcb1a1749382b61c926bf5d7d39991c26be9"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/skills/spec-pr-review/SKILL.md",
+          "version": "repo-file-v1:sha256:af39aacfd0291f74ed0b29e413b47eb30033ab68b11b15cda2388250af320107"
+        }
+      ]
+    },
+    {
+      "id": "claim_93c54e4a231c4b649f968c7d9ef7dfa5",
+      "statement": "The operator reproduces runnable findings and tests on a local head deployment using test-only data, reports blocked checks honestly, and labels base and read-only production checks separately; without deployment findings are labeled as code reads.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/skills/spec-pr-review/SKILL.md",
+          "version": "repo-file-v1:sha256:af39aacfd0291f74ed0b29e413b47eb30033ab68b11b15cda2388250af320107"
+        }
+      ]
+    },
+    {
+      "id": "claim_322cd9db4d2c4f029456843113c81bb5",
+      "statement": "Runtime snapshots tracked and non-ignored source files and refuses a changed baseline; Compose validation constrains deployment resources and requires source from the snapshot, so receipts describe checks in that environment rather than universal correctness.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/orbstack.mjs",
+          "version": "repo-file-v1:sha256:3aa11dc20ed83781a10f88baeb1c31ef699048a8c34ac612e94069a9d02232f3"
+        }
+      ]
+    },
+    {
+      "id": "claim_f3abfdcd606c43178d0f54bfff857456",
+      "statement": "Codex cross-examines all Claude findings including MINORs, while a Claude lane cross-examines Codex findings; model agreement or refutation does not substitute for runtime evidence.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/test-pr-stage.sh",
+          "version": "repo-file-v1:sha256:e25fe80887aa99c289cb58bb40eefcb1a1749382b61c926bf5d7d39991c26be9"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/skills/spec-pr-review/SKILL.md",
+          "version": "repo-file-v1:sha256:af39aacfd0291f74ed0b29e413b47eb30033ab68b11b15cda2388250af320107"
+        }
+      ]
+    },
+    {
+      "id": "claim_a703b53a9299433a861c6aaa9dc52212",
+      "statement": "On runtime-enabled runs adoption requires a verified receipt and invalidation requires a contradicted receipt or user decision; confirmed code-only findings and out-of-scope findings can remain unadjudicated and be disclosed at closure.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/test-pr-stage.sh",
+          "version": "repo-file-v1:sha256:e25fe80887aa99c289cb58bb40eefcb1a1749382b61c926bf5d7d39991c26be9"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/skills/spec-pr-review/SKILL.md",
+          "version": "repo-file-v1:sha256:af39aacfd0291f74ed0b29e413b47eb30033ab68b11b15cda2388250af320107"
+        }
+      ]
+    },
+    {
+      "id": "claim_437b779bf8fb49edafb8cd92df642779",
+      "statement": "A PR review stops at adjudication rather than fixing the PR; close_run can close a HELD gate without force solely for that status and preserves gate-at-close residue, while normally refusing closure with a lane in flight.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/review-tracker.mjs",
+          "version": "repo-file-v1:sha256:f47efb3edee4a9dbce117f03d427f77a9242fe42d1df9a8265f01aa47e82ebca"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/test-pr-stage.sh",
+          "version": "repo-file-v1:sha256:e25fe80887aa99c289cb58bb40eefcb1a1749382b61c926bf5d7d39991c26be9"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/skills/spec-pr-review/SKILL.md",
+          "version": "repo-file-v1:sha256:af39aacfd0291f74ed0b29e413b47eb30033ab68b11b15cda2388250af320107"
+        }
+      ]
+    },
+    {
+      "id": "claim_1ed35d5615d747059cf441bd7e2cb5a3",
+      "statement": "The review draft records tested scope and limitations, restricts inline comments to validated patch anchors, defaults to a comment event, and is sent only through operator-controlled draft approval.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/skills/spec-pr-review/SKILL.md",
+          "version": "repo-file-v1:sha256:af39aacfd0291f74ed0b29e413b47eb30033ab68b11b15cda2388250af320107"
+        }
+      ]
+    },
+    {
+      "id": "claim_36af5786de24495eafbcc376f180b15f",
+      "statement": "The skill instructs cleanup on every exit, retaining review records while stopping deployments and removing the worktree; optional experiment observations do not change review policy and a new head requires a new run.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/skills/spec-pr-review/SKILL.md",
+          "version": "repo-file-v1:sha256:af39aacfd0291f74ed0b29e413b47eb30033ab68b11b15cda2388250af320107"
+        }
+      ]
+    },
+    {
+      "id": "claim_6db4a4458f614bc1ba35aaf285ec0dcf",
+      "statement": "The focused PR stage shell test covers prompt and revision workflow, runtime evidence refusals, cross-examination and HELD closure using a private run rather than proving a real PR delivery.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/test-pr-stage.sh",
+          "version": "repo-file-v1:sha256:e25fe80887aa99c289cb58bb40eefcb1a1749382b61c926bf5d7d39991c26be9"
+        }
+      ]
+    }
+  ],
+  "verification": {
+    "by": "openwiki/0.9.0",
+    "at": "2026-11-22T23:14:15.676Z"
+  }
+}

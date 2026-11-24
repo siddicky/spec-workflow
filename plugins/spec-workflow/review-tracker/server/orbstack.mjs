@@ -82,6 +82,12 @@ export function runtimeClaims(acs, rows) {
       if (row.cmd) claims.add(commandClaim(row.cmd));
       continue;
     }
+    // A reproduction's check row is labelled "repro <id>" for people; a label with a space can never be a claim id,
+    // so the receipt is recorded and required under the reproduction's own id.
+    if (row.repro) {
+      if (claimPattern.test(String(row.repro))) claims.add(String(row.repro));
+      continue;
+    }
     const pins = acs.find((a) => a.ac === row.ac)?.pins ?? [];
     claims.add(row.ac);
     for (const pin of pins) claims.add(pin.id);

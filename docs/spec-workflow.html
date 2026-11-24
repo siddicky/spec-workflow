@@ -1,0 +1,957 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Spec Workflow · A follow-up for Future Works · Sid</title>
+<meta name="description" content="Sid’s agentic coding harness: human-signed specs, cross-provider review lanes and build-backed proof, shown on an Online Safety Act compliance project.">
+<meta name="robots" content="noindex">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@100..900&family=Geist+Mono:wght@100..900&display=swap" rel="stylesheet">
+<style>
+/* Layout: one centered 1180px column; square hairline tiles; a terminal as the hero object; widgets are bordered instruments with a mono header bar. */
+:root{
+  color-scheme:light;
+  --accent:#1f4fff;--accent-bright:#1a3fd6;--accent-ink:#8aa6ff;--success:#0f7b4b;
+  --space:#f6f5f1;--base:#ffffff;--raised:#ebe9e3;--sunken:#efede7;--line:#d9d6ce;
+  --steel:#4e5561;--cloud:#15171c;--signal:#c8243b;--amber:#9a5b00;--info:#1f6fb2;
+  --gray-300:#5a606b;--gray-400:#5d636e;--gray-500:#686e79;--gray-600:#c9c5bc;
+  --ink-600:#f0eee8;--ink-200:#8f8b82;--ink-100:#837f76;--mist-200:#2a2e37;--mist-100:#3b404c;
+  --accent-a10:#1f4fff1f;--accent-a18:#1f4fff2e;--accent-a25:#1f4fff40;--accent-a30:#1f4fff4d;
+  --steel-a12:#15171c1f;--steel-a14:#15171c24;
+  --scrim-header:#f6f5f1ed;--scrim-terminal:#fffffff2;
+  --text-on-accent:#ffffff;--text-muted-on-light:#a3a9b6;
+  --shadow-terminal:0 18px 50px #15171c26;
+  --font-sans:"Geist",Arial,sans-serif;--font-mono:"Geist Mono",ui-monospace,Menlo,monospace;
+  --display-hero:clamp(46px,6.2vw,88px);--display-section:clamp(38px,5vw,68px);--display-cta:clamp(48px,7vw,96px);
+  --content:1180px;--gutter:28px;--pad-inline:max(var(--gutter),calc((100% - var(--content))/2));
+  --section-y:104px;--header-h:76px;
+  box-sizing:border-box;
+  padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px);
+}
+@media (prefers-color-scheme:dark){
+  :root:not([data-theme="light"]){
+    color-scheme:dark;
+    --accent:#ff7a1a;--accent-bright:#ff9447;--accent-ink:#b34700;--success:#3ddc97;
+    --space:#0f1115;--base:#171a20;--raised:#1f232b;--sunken:#0c0e11;--line:#2c313b;
+    --steel:#a3a9b6;--cloud:#f3f4f6;--signal:#ff5c8a;--amber:#f5c542;--info:#7ab8ff;
+    --gray-300:#838a97;--gray-400:#7d8491;--gray-500:#7a808c;--gray-600:#3f4450;
+    --ink-600:#1a1d24;--ink-200:#363b46;--ink-100:#3b404c;--mist-200:#c9cdd5;--mist-100:#d0d3da;
+    --accent-a10:#ff7a1a26;--accent-a18:#ff7a1a2e;--accent-a25:#ff7a1a40;--accent-a30:#ff7a1a4d;
+    --steel-a12:#a3a9b61f;--steel-a14:#a3a9b624;
+    --scrim-header:#0f1115ed;--scrim-terminal:#171a20f2;
+    --text-on-accent:#111111;--text-muted-on-light:#5f6570;
+    --shadow-terminal:0 28px 90px #0006;
+  }
+}
+:root[data-theme="dark"]{
+  color-scheme:dark;
+  --accent:#ff7a1a;--accent-bright:#ff9447;--accent-ink:#b34700;--success:#3ddc97;
+  --space:#0f1115;--base:#171a20;--raised:#1f232b;--sunken:#0c0e11;--line:#2c313b;
+  --steel:#a3a9b6;--cloud:#f3f4f6;--signal:#ff5c8a;--amber:#f5c542;--info:#7ab8ff;
+  --gray-300:#838a97;--gray-400:#7d8491;--gray-500:#7a808c;--gray-600:#3f4450;
+  --ink-600:#1a1d24;--ink-200:#363b46;--ink-100:#3b404c;--mist-200:#c9cdd5;--mist-100:#d0d3da;
+  --accent-a10:#ff7a1a26;--accent-a18:#ff7a1a2e;--accent-a25:#ff7a1a40;--accent-a30:#ff7a1a4d;
+  --steel-a12:#a3a9b61f;--steel-a14:#a3a9b624;
+  --scrim-header:#0f1115ed;--scrim-terminal:#171a20f2;
+  --text-on-accent:#111111;--text-muted-on-light:#5f6570;
+  --shadow-terminal:0 28px 90px #0006;
+}
+html{scroll-behavior:smooth;scroll-padding-top:calc(env(safe-area-inset-top,0px) + 84px)}
+*,*::before,*::after{box-sizing:border-box}
+body{margin:0;background:var(--space);color:var(--cloud);font-family:var(--font-sans);-webkit-font-smoothing:antialiased}
+body::before{content:"";position:fixed;inset:0 0 auto;height:env(safe-area-inset-top,0px);z-index:30;background:var(--scrim-header);backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px)}
+a{color:inherit;text-decoration:none}
+em{color:var(--accent);font-style:normal}
+h1,h2,h3,p{margin:0}
+h1,h2{font-weight:420;letter-spacing:-.045em;line-height:.99;text-wrap:balance}
+button{font-family:inherit}
+:focus-visible{outline:2px solid var(--accent-a25);outline-offset:2px;border-color:var(--accent)}
+.skip{position:absolute;left:-999px;top:8px;background:var(--accent);color:var(--text-on-accent);padding:10px 14px;font-weight:750;z-index:40}
+.skip:focus{left:12px}
+
+/* mono primitives */
+.eyebrow,.kicker,.mono-label{font-family:var(--font-mono);font-weight:700;text-transform:uppercase;line-height:1}
+.eyebrow{font-size:11px;letter-spacing:.15em;color:var(--steel);display:flex;align-items:center;gap:11px}
+.eyebrow i{width:7px;height:7px;border-radius:50%;background:var(--accent);box-shadow:0 0 9px var(--accent)}
+.kicker{font-size:11px;letter-spacing:.15em;color:var(--gray-300);display:flex;gap:11px}
+.kicker b{color:var(--accent)}
+.mono-label{font-size:10px;letter-spacing:.14em;color:var(--gray-400)}
+code,.code{font-family:var(--font-mono);font-size:12px;letter-spacing:.02em}
+
+/* header */
+.site-header{height:var(--header-h);padding:0 var(--pad-inline);display:flex;align-items:center;gap:30px;position:sticky;top:env(safe-area-inset-top,0px);z-index:20;background:var(--scrim-header);backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px);border-bottom:1px solid var(--steel-a14)}
+.brand{display:flex;align-items:center;gap:14px;color:var(--cloud)}
+.brand b{font-family:var(--font-mono);font-size:14px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;white-space:nowrap;display:inline-flex;align-items:center}
+.cursor{display:inline-block;width:2px;height:1.15em;margin-left:.36em;background:var(--accent);animation:blink 1.1s steps(2,end) infinite}
+@keyframes blink{50%{opacity:0}}
+.site-header nav{display:flex;gap:27px;margin-left:auto}
+.site-header nav a{color:var(--steel);font-size:13px;font-weight:650;transition:color .15s linear}
+.site-header nav a:hover{color:var(--accent)}
+.header-cta{margin-left:auto}
+.site-header nav + .header-cta{margin-left:0}
+
+/* buttons & links */
+.btn{display:inline-flex;align-items:center;gap:10px;height:48px;padding:0 22px;border-radius:3px;font-size:14px;font-weight:750;border:1px solid transparent;transition:background .15s linear,border-color .15s linear,color .15s linear;cursor:pointer;font-family:inherit;white-space:nowrap}
+.btn svg{width:17px;height:17px}
+.btn-primary{background:var(--accent);color:var(--text-on-accent)}
+.btn-primary:hover{background:var(--accent-bright);color:var(--text-on-accent)}
+.btn-secondary{background:var(--raised);color:var(--cloud);border-color:var(--ink-100)}
+.btn-secondary:hover{border-color:var(--accent);color:var(--cloud)}
+.btn-sm{height:39px;padding:0 16px;font-size:12px}
+.btn-sm svg{width:14px;height:14px}
+.text-link{color:var(--steel);font-size:14px;font-weight:650;transition:color .15s linear}
+.text-link:hover{color:var(--accent)}
+
+/* layout */
+section{padding:var(--section-y) var(--pad-inline);border-top:1px solid var(--steel-a12)}
+.s-page{background:var(--space)}
+.s-section{background:var(--base)}
+.s-sunken{background:var(--sunken)}
+.s-light{background:var(--cloud);color:var(--base)}
+.section-head{margin-top:42px;display:grid;grid-template-columns:1fr 1fr;gap:80px;align-items:end}
+.section-head h2{font-size:var(--display-section)}
+.section-head p{color:var(--steel);font-size:16px;line-height:1.7;max-width:56ch}
+.s-light .section-head p{color:var(--text-muted-on-light)}
+.s-light .kicker{color:var(--text-muted-on-light)}
+.s-light .kicker b,.s-light em{color:var(--accent-ink)}
+.section-head > *,.sub-head > *,.ambiguity > *,.demo > *,.ws-detail > *,.flow-detail > *,.step-body > *,.rex-cap > *{min-width:0}
+.sub-head{margin-top:88px;display:grid;grid-template-columns:.9fr 1.1fr;gap:56px;align-items:end}
+.sub-head h3{font-size:30px;font-weight:420;letter-spacing:-.03em;line-height:1.1;margin-top:18px;text-wrap:balance}
+.sub-head p{color:var(--steel);font-size:15px;line-height:1.7;max-width:58ch}
+
+/* hero */
+.hero{position:relative;overflow:hidden;padding:120px var(--pad-inline) 110px;border-top:0;min-height:640px;display:grid;grid-template-columns:1.05fr .95fr;gap:64px;align-items:center}
+.grid-backdrop{position:absolute;inset:0;opacity:.18;background-image:linear-gradient(var(--accent-a10) 1px,transparent 1px),linear-gradient(90deg,var(--accent-a10) 1px,transparent 1px);background-size:44px 44px;-webkit-mask-image:radial-gradient(circle at 82% 45%,#000,transparent 48%);mask-image:radial-gradient(circle at 82% 45%,#000,transparent 48%);transform:perspective(600px) rotateX(60deg) translateY(180px) scale(1.2);pointer-events:none}
+.diamond{position:absolute;width:430px;height:430px;right:-215px;top:50%;margin-top:-215px;border:1px solid var(--accent-a18);transform:rotate(45deg);pointer-events:none}
+.hero > *:not(.grid-backdrop):not(.diamond){position:relative;z-index:1;min-width:0}
+.hero h1{font-size:var(--display-hero);margin:26px 0 28px}
+.lede{font-size:18px;line-height:1.65;color:var(--steel);max-width:610px}
+.actions{display:flex;align-items:center;gap:31px;margin-top:38px;flex-wrap:wrap}
+
+/* terminal */
+.terminal{background:var(--scrim-terminal);border:1px solid var(--ink-200);box-shadow:var(--shadow-terminal);position:relative;min-width:0}
+.terminal::after{content:"";position:absolute;inset:13px -14px -14px 13px;border-right:1px solid var(--accent-a30);border-bottom:1px solid var(--accent-a30);z-index:-1;pointer-events:none}
+.t-chrome{height:48px;padding:0 17px;display:grid;grid-template-columns:1fr auto 1fr;align-items:center;border-bottom:1px solid var(--line);color:var(--gray-300)}
+.t-dots{display:flex;gap:7px}
+.t-dots i{width:8px;height:8px;border-radius:50%;background:var(--gray-600)}
+.t-host{font-family:var(--font-mono);font-size:10px;letter-spacing:.1em}
+.t-chrome svg{justify-self:end;width:15px;height:15px}
+.t-body{padding:24px 24px 28px;font:12px/2.25 var(--font-mono);letter-spacing:.04em;color:var(--mist-200);overflow-x:auto}
+.t-body p{display:flex;align-items:center;gap:8px;white-space:nowrap}
+.t-body .ln{color:var(--gray-500);margin-right:8px;flex:none}
+.t-body .p{color:var(--accent);font-weight:700}
+.t-body .path{color:var(--info)}
+.t-body .dim{color:var(--gray-300)}
+.t-body .ok{color:var(--success);display:inline-flex}
+.t-body .ok svg{width:15px;height:15px}
+.t-status{display:flex;justify-content:space-between;gap:12px;padding:12px 17px;border-top:1px solid var(--line);font:9px/1 var(--font-mono);letter-spacing:.08em;text-transform:uppercase;color:var(--gray-300)}
+.t-status span{display:flex;align-items:center;gap:8px}
+.t-status i{width:6px;height:6px;border-radius:50%;background:var(--accent);box-shadow:0 0 9px var(--accent)}
+
+/* tiled cards: the grid is the card */
+.tiles{display:grid;border:1px solid var(--line);margin-top:64px}
+.tiles > *{border-right:1px solid var(--line);padding:30px;min-height:250px;position:relative;min-width:0}
+.tiles > *:last-child{border-right:0}
+.tiles-3{grid-template-columns:repeat(3,1fr)}
+.tiles-3x2{grid-template-columns:repeat(3,1fr)}
+.tiles-3x2 > *{border-bottom:1px solid var(--line)}
+.tiles-3x2 > *:nth-child(3n){border-right:0}
+.tiles-3x2 > *:nth-last-child(-n+3){border-bottom:0}
+.card-icon{color:var(--accent);display:inline-flex}
+.card-icon svg{width:28px;height:28px}
+.card-index{position:absolute;right:24px;top:24px;font-family:var(--font-mono);font-size:10px;color:var(--gray-500)}
+.tiles h3{margin:46px 0 12px;font-size:19px;font-weight:420;letter-spacing:-.02em;line-height:1.2}
+.tiles p{color:var(--steel);font-size:14px;line-height:1.65}
+
+/* widgets: bordered instruments with a mono header bar */
+.widget{border:1px solid var(--line);margin-top:40px;background:var(--base)}
+.s-section .widget{background:var(--space)}
+.w-head{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:14px 22px;padding:14px 20px;border-bottom:1px solid var(--line)}
+.w-title{display:flex;align-items:center;gap:10px;font:700 10px/1 var(--font-mono);letter-spacing:.14em;text-transform:uppercase;color:var(--cloud)}
+.w-title i{width:6px;height:6px;border-radius:50%;background:var(--accent);box-shadow:0 0 9px var(--accent);animation:pulse 2.4s ease-in-out infinite}
+@keyframes pulse{50%{opacity:.35}}
+.badge{font:700 9px/1 var(--font-mono);letter-spacing:.12em;text-transform:uppercase;color:var(--gray-300);border:1px solid var(--line);padding:5px 7px;white-space:nowrap}
+.badge.real{color:var(--success);border-color:currentColor}
+.hint{font-size:12px;color:var(--gray-300)}
+.w-foot{display:flex;flex-wrap:wrap;gap:8px 26px;padding:12px 20px;border-top:1px solid var(--line);font:10px/1.6 var(--font-mono);letter-spacing:.08em;text-transform:uppercase;color:var(--gray-300)}
+.w-foot b{color:var(--cloud);font-weight:600;letter-spacing:.04em;text-transform:none}
+
+/* segmented control */
+.seg{display:flex;border:1px solid var(--line);width:max-content;max-width:100%;flex-wrap:wrap}
+.seg button{background:transparent;color:var(--steel);border:0;border-right:1px solid var(--line);padding:11px 14px;font:700 10px/1 var(--font-mono);letter-spacing:.14em;text-transform:uppercase;cursor:pointer;transition:color .15s linear,background .15s linear}
+.seg button:last-child{border-right:0}
+.seg button:hover{color:var(--accent)}
+.seg button[aria-pressed="true"]{background:var(--raised);color:var(--cloud)}
+
+/* severity + status pills */
+.pill{display:inline-flex;align-items:center;gap:6px;font:700 9px/1 var(--font-mono);letter-spacing:.12em;text-transform:uppercase;padding:5px 7px;border:1px solid currentColor;white-space:nowrap}
+.pill::before{content:"";width:5px;height:5px;border-radius:50%;background:currentColor}
+.st-active{color:var(--accent)}
+.st-done{color:var(--success)}
+.st-wait{color:var(--gray-300)}
+.sev-critical{color:var(--signal)}
+.sev-major{color:var(--amber)}
+.sev-minor{color:var(--info)}
+.sev-note{color:var(--gray-300)}
+
+/* detail lists */
+.facts{display:grid;grid-template-columns:auto 1fr;gap:12px 22px;margin:0;font-size:14px;line-height:1.55}
+.facts dt{font:700 10px/1.9 var(--font-mono);letter-spacing:.14em;text-transform:uppercase;color:var(--gray-400)}
+.facts dd{margin:0;color:var(--cloud);min-width:0}
+.facts code{color:var(--accent)}
+
+/* workstream board */
+.ws-grid{display:grid;grid-template-columns:repeat(4,1fr)}
+.ws{all:unset;box-sizing:border-box;cursor:pointer;padding:20px;border-right:1px solid var(--line);border-bottom:1px solid var(--line);display:flex;flex-direction:column;gap:14px;min-width:0;transition:background .15s linear}
+.ws:last-child{border-right:0}
+.ws:hover{background:var(--accent-a10)}
+.ws[aria-pressed="true"]{background:var(--raised);box-shadow:inset 0 -2px 0 var(--accent)}
+.ws .ws-id{font:700 10px/1 var(--font-mono);letter-spacing:.14em;color:var(--gray-400)}
+.ws .pill{align-self:flex-start}
+.ws-detail .mono-label,.ambiguity .copy .mono-label,.sub-head .mono-label{font-size:10px;line-height:1;color:var(--gray-400);max-width:none}
+.ws .ws-name{font-size:17px;letter-spacing:-.02em;line-height:1.2;color:var(--cloud)}
+.track{display:grid;grid-template-columns:repeat(5,1fr);gap:3px}
+.track i{height:4px;background:var(--line)}
+.track i.done{background:var(--success)}
+.track i.now{background:var(--accent)}
+.track-legend{display:grid;grid-template-columns:repeat(5,1fr);gap:3px;font:9px/1.3 var(--font-mono);letter-spacing:.06em;text-transform:uppercase;color:var(--gray-400)}
+.ws-detail{display:grid;grid-template-columns:1.1fr .9fr;gap:40px;padding:26px 20px}
+.ws-detail h4{margin:0 0 10px;font-size:22px;font-weight:420;letter-spacing:-.025em}
+.ws-detail p{color:var(--steel);font-size:15px;line-height:1.7;max-width:58ch}
+.ws-detail .track-wrap{display:grid;gap:8px;align-content:start}
+
+/* pipeline explorer */
+.flow{display:flex;align-items:stretch;gap:0;padding:26px 20px;overflow-x:auto}
+.flow > *{flex:none}
+.flow .node{flex:1 1 0}
+.node{all:unset;box-sizing:border-box;cursor:pointer;border:1px solid var(--line);background:var(--base);padding:16px 18px;min-width:132px;display:flex;flex-direction:column;gap:8px;transition:border-color .15s linear,background .15s linear}
+.s-section .node{background:var(--space)}
+.node:hover{border-color:var(--accent)}
+.node[aria-pressed="true"]{border-color:var(--accent);background:var(--accent-a10)}
+.node b{font:700 10px/1 var(--font-mono);letter-spacing:.14em;color:var(--accent)}
+.node span{font-size:19px;letter-spacing:-.02em}
+.node code{color:var(--gray-300);font-size:11px}
+.art{display:flex;flex-direction:column;justify-content:center;align-items:center;gap:8px;padding:0 6px;min-width:100px;font:10px/1.3 var(--font-mono);letter-spacing:.06em;color:var(--gray-300);text-align:center}
+.art .wire{width:100%;height:1px;background:var(--line);position:relative}
+.art .wire::after{content:"";position:absolute;right:-1px;top:-3px;border:3.5px solid transparent;border-left:6px solid var(--line);border-right:0}
+.art .sign{display:flex;align-items:center;gap:6px;color:var(--success);text-transform:uppercase;letter-spacing:.12em;font-size:9px;font-weight:700}
+.art .sign i{width:8px;height:8px;border:1px solid currentColor;transform:rotate(45deg)}
+.endcap{display:flex;flex-direction:column;justify-content:center;padding:0 4px;font:10px/1.5 var(--font-mono);color:var(--gray-300);min-width:0}
+.endcap strong{color:var(--cloud);font-weight:600}
+.flow-detail{display:grid;grid-template-columns:.8fr 1.2fr;gap:40px;padding:24px 20px 28px;border-top:1px solid var(--line)}
+.flow-detail h4{margin:0 0 10px;font-size:22px;font-weight:420;letter-spacing:-.025em}
+.flow-detail p{color:var(--steel);font-size:15px;line-height:1.7}
+
+/* wave loop */
+.loop{padding:28px 20px 10px;overflow-x:auto}
+.loop-row{display:flex;align-items:center;gap:0;min-width:640px}
+.loop-row .node{min-width:0;flex:1}
+.loop-row .lk{flex:none;width:26px;height:1px;background:var(--line);position:relative}
+.loop-row .lk::after{content:"";position:absolute;right:-1px;top:-3px;border:3.5px solid transparent;border-left:6px solid var(--line);border-right:0}
+.loop-back{min-width:640px;width:100%;display:block;height:46px;color:var(--gray-300)}
+.loop-back text{font:10px var(--font-mono);letter-spacing:.08em;fill:var(--gray-300)}
+
+/* ambiguity panel */
+.ambiguity{display:grid;grid-template-columns:.9fr 1.1fr;gap:56px;margin-top:88px;align-items:start}
+.ambiguity h3{font-size:30px;font-weight:420;letter-spacing:-.03em;line-height:1.1;margin:18px 0 16px}
+.ambiguity .copy p{color:var(--steel);font-size:16px;line-height:1.7;max-width:48ch}
+.ambiguity .seg{margin-top:30px}
+.meter{margin:28px 0 14px;height:6px;background:var(--raised);position:relative}
+.meter span{position:absolute;inset:0 auto 0 0;background:var(--accent);transition:width .4s linear}
+.meter .threshold{position:absolute;top:-6px;bottom:-6px;width:1px;background:var(--success);left:10%}
+.meter-cap{display:flex;justify-content:space-between;font-size:12px;color:var(--steel)}
+.meter-cap b{font-family:var(--font-mono);font-size:22px;font-weight:500;color:var(--cloud);letter-spacing:-.02em;font-variant-numeric:tabular-nums}
+
+/* lanes */
+.lane .cli{display:inline-block;margin-top:46px;font:700 10px/1 var(--font-mono);letter-spacing:.14em;text-transform:uppercase;color:var(--accent);border:1px solid var(--accent-a30);padding:7px 9px}
+.lane h3{margin-top:18px}
+.lane dl{margin:22px 0 0;display:grid;grid-template-columns:auto 1fr;gap:8px 16px;font-size:13px}
+.lane dt{font-family:var(--font-mono);font-size:10px;letter-spacing:.14em;text-transform:uppercase;color:var(--gray-400);padding-top:3px}
+.lane dd{margin:0;color:var(--cloud)}
+.gate{display:flex;align-items:center;gap:22px;border:1px solid var(--line);border-top:0;padding:22px 30px;flex-wrap:wrap}
+.gate p{color:var(--steel);font-size:14px;line-height:1.65;flex:1;min-width:240px}
+.gate strong{color:var(--cloud);font-weight:650}
+.snapshot{margin-top:64px;display:grid;grid-template-columns:repeat(4,1fr);border:1px solid var(--line)}
+.snapshot div{padding:22px 24px;border-right:1px solid var(--line);min-width:0}
+.snapshot div:last-child{border-right:0}
+.snapshot dt{font:700 10px/1 var(--font-mono);letter-spacing:.14em;text-transform:uppercase;color:var(--gray-400)}
+.snapshot dd{margin:12px 0 0;font-size:15px;line-height:1.4}
+.snapshot small{display:block;color:var(--steel);font-size:12px;margin-top:4px}
+
+/* finding stepper */
+.steps{display:grid;grid-template-columns:repeat(5,1fr);border-bottom:1px solid var(--line)}
+.step{all:unset;box-sizing:border-box;cursor:pointer;padding:16px 18px;border-right:1px solid var(--line);display:flex;flex-direction:column;gap:7px;min-width:0;transition:background .15s linear}
+.step:last-child{border-right:0}
+.step:hover{background:var(--accent-a10)}
+.step b{font:700 10px/1 var(--font-mono);letter-spacing:.14em;color:var(--gray-400)}
+.step span{font-size:15px;letter-spacing:-.01em}
+.step[aria-current="step"]{background:var(--raised);box-shadow:inset 0 -2px 0 var(--accent)}
+.step[aria-current="step"] b,.step.seen b{color:var(--accent)}
+.step-body{display:grid;grid-template-columns:1fr 1fr;gap:40px;padding:26px 20px}
+.step-body h4{margin:0 0 10px;font-size:22px;font-weight:420;letter-spacing:-.025em}
+.step-body p{color:var(--steel);font-size:15px;line-height:1.7}
+.ledger{border:1px solid var(--line);background:var(--sunken);font:12px/1.9 var(--font-mono);padding:16px 18px;color:var(--mist-200);min-width:0;overflow-x:auto}
+.ledger .k{color:var(--gray-400);display:inline-block;min-width:11ch}
+.ledger p{white-space:nowrap}
+
+/* ledger chart */
+.chart{padding:22px 20px 8px;display:grid;gap:12px}
+.bar-row{display:grid;grid-template-columns:150px 1fr 74px;gap:14px;align-items:center;font-size:13px;padding:4px 0}
+.bar-row .lbl{color:var(--steel);min-width:0}
+.bar-row .trk{height:14px;background:var(--raised);position:relative}
+.bar-row .fill{position:absolute;inset:0 auto 0 0;background:var(--accent);border-radius:0 4px 4px 0;transition:width .35s ease}
+.bar-row .val{font:500 13px/1 var(--font-mono);color:var(--cloud);text-align:right;font-variant-numeric:tabular-nums}
+.bar-row .val small{color:var(--gray-400);font-size:11px;margin-left:4px}
+.bar-row:hover .fill,.bar-row:focus-within .fill{background:var(--accent-bright)}
+.bar-row:hover .lbl{color:var(--cloud)}
+.chart-cap{padding:6px 20px 20px;color:var(--gray-300);font-size:12px;line-height:1.6}
+
+/* checkpoints on the light section */
+.checks{list-style:none;padding:0;margin:64px 0 0;border-top:1px solid var(--mist-100);counter-reset:c}
+.checks li{display:grid;grid-template-columns:70px 1fr 1.3fr;gap:30px;padding:26px 0;border-bottom:1px solid var(--mist-100);align-items:baseline}
+.checks .n{font-family:var(--font-mono);font-size:11px;color:var(--accent-ink);letter-spacing:.14em}
+.checks h3{font-size:22px;font-weight:420;letter-spacing:-.025em;line-height:1.2}
+.checks p{color:var(--text-muted-on-light);font-size:15px;line-height:1.65}
+.note{margin-top:38px;max-width:70ch;color:var(--text-muted-on-light);font-size:14px;line-height:1.65}
+.note strong{color:var(--base);font-weight:650}
+
+/* Rex window diagram */
+.rex{margin:22px 20px;border:1px solid var(--ink-200);background:var(--scrim-terminal);box-shadow:var(--shadow-terminal)}
+.rex-tabs{display:flex;gap:0;border-bottom:1px solid var(--line);overflow-x:auto}
+.rex-tabs span{flex:none;padding:11px 14px;font:10px/1 var(--font-mono);letter-spacing:.06em;color:var(--gray-300);border-right:1px solid var(--line);white-space:nowrap}
+.rex-tabs span.on{color:var(--cloud);background:var(--raised);box-shadow:inset 0 -2px 0 var(--accent)}
+.rex-panes{display:grid;grid-template-columns:1fr 1fr;gap:1px;background:var(--line)}
+.pane{all:unset;box-sizing:border-box;cursor:pointer;background:var(--scrim-terminal);padding:14px 16px 16px;min-width:0;display:flex;flex-direction:column;gap:6px;font:11px/1.8 var(--font-mono);color:var(--mist-200);transition:background .15s linear}
+.pane:hover{background:var(--accent-a10)}
+.pane[aria-pressed="true"]{background:var(--accent-a10);box-shadow:inset 0 0 0 1px var(--accent)}
+.pane .ph{display:flex;justify-content:space-between;gap:10px;color:var(--gray-300);font-size:10px;letter-spacing:.08em;text-transform:uppercase}
+.pane .ph b{color:var(--accent);font-weight:700}
+.pane .ln{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pane .dim{color:var(--gray-300)}
+.pane .ok{color:var(--success)}
+.rex-cap{display:grid;grid-template-columns:.8fr 1.2fr;gap:40px;padding:4px 20px 26px}
+.rex-cap h4{margin:0 0 8px;font-size:20px;font-weight:420;letter-spacing:-.02em}
+.rex-cap p{color:var(--steel);font-size:14px;line-height:1.7}
+
+/* demo chapters */
+.demo{display:grid;grid-template-columns:1.25fr .75fr;gap:56px;margin-top:64px;align-items:start}
+.thumb{display:block;position:relative;border:1px solid var(--ink-200);background:var(--sunken);box-shadow:var(--shadow-terminal);overflow:hidden}
+.thumb-art{position:relative;display:grid;grid-template-columns:1fr 1fr;align-items:center;gap:24px;aspect-ratio:16/9;padding:clamp(18px,4vw,40px);background:var(--sunken);overflow:hidden}
+.ta-grid{position:absolute;inset:0;opacity:.5;background-image:linear-gradient(var(--accent-a10) 1px,transparent 1px),linear-gradient(90deg,var(--accent-a10) 1px,transparent 1px);background-size:32px 32px;-webkit-mask-image:radial-gradient(circle at 70% 50%,#000,transparent 70%);mask-image:radial-gradient(circle at 70% 50%,#000,transparent 70%);transition:opacity .3s linear}
+.thumb:hover .ta-grid{opacity:.9}
+.ta-copy,.ta-term{position:relative;display:flex;flex-direction:column;gap:10px;min-width:0}
+.ta-k{font:700 10px/1 var(--font-mono);letter-spacing:.14em;text-transform:uppercase;color:var(--gray-400)}
+.ta-h{font-size:clamp(24px,3.4vw,40px);font-weight:420;letter-spacing:-.04em;line-height:1;color:var(--cloud)}
+.ta-s{font-size:12px;color:var(--steel)}
+.ta-term{justify-self:end;border:1px solid var(--ink-200);background:var(--scrim-terminal);padding:14px 16px;font:11px/2 var(--font-mono);color:var(--mist-200);white-space:nowrap}
+.ta-term .dim{color:var(--gray-300)}
+.ta-term .acc{color:var(--accent);font-weight:700}
+@media (max-width:620px){.thumb-art{grid-template-columns:1fr}.ta-term{display:none}}
+.thumb .play{position:absolute;left:50%;top:50%;z-index:2;width:76px;height:76px;margin:-38px 0 0 -38px;border-radius:50%;background:var(--accent);color:var(--text-on-accent);display:grid;place-items:center;box-shadow:0 0 0 10px var(--accent-a25);transition:transform .15s ease}
+.thumb:hover .play{transform:scale(1.06)}
+.thumb .play svg{width:28px;height:28px;margin-left:4px}
+.thumb-bar{display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:12px 16px;border-top:1px solid var(--line);background:var(--scrim-terminal);font:10px/1.4 var(--font-mono);letter-spacing:.1em;text-transform:uppercase;color:var(--gray-300)}
+.thumb-bar b{color:var(--cloud);font-weight:600}
+.demo-note{margin-top:16px;color:var(--steel);font-size:14px;line-height:1.65}
+.demo-card{border:1px solid var(--line);padding:30px;align-self:start;min-width:0}
+.demo-card h3{font-size:24px;font-weight:420;letter-spacing:-.025em;margin:28px 0 12px}
+.demo-card p{color:var(--steel);font-size:14px;line-height:1.65}
+.demo-card .btn{margin-top:26px}
+.demo-card .file{display:block;margin-top:18px;color:var(--gray-300);font-size:11px;word-break:break-all}
+.chapters{list-style:none;margin:0;padding:0;border-top:1px solid var(--line)}
+.chapters li{display:grid;grid-template-columns:44px 1fr;gap:16px;padding:15px 0;border-bottom:1px solid var(--line);font-size:15px}
+.chapters li span{font-family:var(--font-mono);font-size:11px;color:var(--gray-500);padding-top:3px}
+.chapters li small{display:block;color:var(--steel);font-size:13px;margin-top:3px;line-height:1.5}
+
+/* cta + footer */
+.cta{padding:120px var(--pad-inline)}
+.cta h2{font-size:var(--display-cta);max-width:13ch}
+.cta .lede{margin-top:28px}
+.cta .fine{margin-top:22px;color:var(--gray-300);font-size:13px;line-height:1.6;max-width:60ch}
+.creds{margin-top:72px}
+.creds .tiles{margin-top:18px}
+.cred{display:flex;flex-direction:column;gap:10px;min-height:0}
+.tiles .cred{min-height:0}
+.cred img{display:block;height:120px;width:auto;max-width:100%;margin:0 auto 18px}
+.tiles .cred h3{margin:0;font-size:18px}
+.cred .text-link{font-size:13px;margin-top:auto;padding-top:8px}
+footer{padding:34px var(--pad-inline);border-top:1px solid var(--steel-a12);display:flex;justify-content:space-between;align-items:center;gap:20px;flex-wrap:wrap;font:11px/1 var(--font-mono);color:var(--gray-400)}
+footer .brand b{font-size:11px}
+
+@media (max-width:980px){
+  :root{--gutter:20px;--section-y:78px;--header-h:68px}
+  .site-header nav{display:none}
+  .brand b{font-size:11px}
+  .hero{grid-template-columns:1fr;padding-top:80px;min-height:0}
+  .section-head,.sub-head,.ambiguity,.demo,.ws-detail,.flow-detail,.step-body,.rex-cap{grid-template-columns:1fr;gap:24px}
+  .tiles-3,.tiles-3x2{grid-template-columns:1fr}
+  .tiles > *{border-right:0;border-bottom:1px solid var(--line);min-height:0}
+  .tiles > *:last-child{border-bottom:0}
+  .tiles-3x2 > *:nth-last-child(-n+3){border-bottom:1px solid var(--line)}
+  .tiles-3x2 > *:last-child{border-bottom:0}
+  .ws-grid{grid-template-columns:1fr 1fr}
+  .ws:nth-child(2n){border-right:0}
+  .steps{grid-template-columns:repeat(5,minmax(0,1fr))}
+  .step{padding:12px 10px}
+  .step span{font-size:12px}
+  .snapshot{grid-template-columns:1fr 1fr}
+  .snapshot div:nth-child(2n){border-right:0}
+  .snapshot div:nth-child(-n+2){border-bottom:1px solid var(--line)}
+  .checks li{grid-template-columns:1fr;gap:8px}
+  .terminal::after{display:none}
+  .rex-panes{grid-template-columns:1fr}
+}
+@media (max-width:620px){
+  .flow{flex-direction:column;overflow-x:visible}
+  .node{min-width:0}
+  .art{flex-direction:row;min-width:0;padding:10px 0;justify-content:flex-start}
+  .art .wire{width:1px;height:22px}
+  .art .wire::after{display:none}
+  .endcap{padding:6px 0}
+  .bar-row{grid-template-columns:110px 1fr 64px;gap:10px}
+  .steps{grid-template-columns:1fr}
+  .step{border-right:0;border-bottom:1px solid var(--line);flex-direction:row;align-items:baseline;gap:12px}
+  .step:last-child{border-bottom:0}
+}
+@media (max-width:520px){
+  .brand b{display:none}
+  .ws-grid{grid-template-columns:1fr}
+  .ws{border-right:0}
+  .snapshot{grid-template-columns:1fr}
+  .snapshot div{border-right:0;border-bottom:1px solid var(--line)}
+  .snapshot div:last-child{border-bottom:0}
+  .w-head,.w-foot,.ws-detail,.flow,.flow-detail,.step-body,.chart,.chart-cap,.rex-cap{padding-left:16px;padding-right:16px}
+  .rex{margin:16px}
+}
+@media (prefers-reduced-motion:reduce){ html{scroll-behavior:auto} .cursor,.w-title i{animation:none} .meter span,.bar-row .fill{transition:none} }
+</style>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="site-header">
+  <a class="brand" href="#top" aria-label="Siddicky AI & Security Consulting">
+    <svg width="28" height="28" viewBox="3 3 18 18" aria-hidden="true"><path fill="currentColor" d="M3 3H21V7H7V9H12V13H3Z"/><path fill="var(--accent)" d="M14 11H21V21H3V17H17V15H14Z"/></svg>
+    <b>Siddicky AI &amp; Security Consulting<i class="cursor" aria-hidden="true"></i></b>
+  </a>
+  <nav aria-label="Sections">
+    <a href="#context">Context</a><a href="#workflow">Workflow</a><a href="#lanes">Lanes</a><a href="#guardrails">Guardrails</a><a href="#setup">Setup</a><a href="#demo">Demo</a>
+  </nav>
+  <a class="btn btn-primary btn-sm header-cta" href="https://screen.studio/share/o35rRRSn" target="_blank" rel="noopener">Watch demo
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17 17 7"/><path d="M7 7h10v10"/></svg>
+  </a>
+</header>
+
+<main id="main">
+<div id="top" class="hero s-page">
+  <div class="grid-backdrop" aria-hidden="true"></div>
+  <div class="diamond" aria-hidden="true"></div>
+  <div>
+    <p class="eyebrow"><i aria-hidden="true"></i>Spec Workflow / A follow-up for Future Works</p>
+    <h1>Plan with a human.<br><em>Ship with proof.</em></h1>
+    <p class="lede">Giulia, you asked what my day-to-day agentic setup looks like, and how I keep agents in check when they act on their own. This is the harness I use for all my coding work, shown on a regulatory project where a wrong assumption is a compliance gap as well as a bug.</p>
+    <div class="actions">
+      <a class="btn btn-primary" href="#workflow">Follow a run
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg>
+      </a>
+      <a class="text-link" href="#demo">Watch the walkthrough ↘</a>
+    </div>
+  </div>
+
+  <div class="terminal" role="img" aria-label="A Spec Flow session: the scope is split into four workstreams, the first interview opens at 86 percent ambiguity, and three review lanes are configured.">
+    <div class="t-chrome">
+      <span class="t-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+      <span class="t-host">ofcom-orchestrator</span>
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4 17 6-6-6-6"/><path d="M12 19h8"/></svg>
+    </div>
+    <div class="t-body">
+      <p><span class="ln">01</span><span><span class="p">sid@workspace</span>:<span class="path">~</span>$ /spec-flow osa-compliance</span></p>
+      <p><span class="ln">02</span><span class="dim">Scope too large for one spec. Proposing 4 slugs.</span></p>
+      <p><span class="ln">03</span><span class="ok"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg></span>4 sessions launched</p>
+      <p><span class="ln">04</span>osa-hash-matching / round 1 / ambiguity 86%</p>
+      <p><span class="ln">05</span>lanes: codex verify / claude blind / codex attack</p>
+      <p><span class="ln">06</span><span class="dim">gate: evidence-backed consensus / proof: local deploy receipts</span></p>
+      <p><span class="ln">07</span><span class="p">Awaiting sign-off.</span><i class="cursor" aria-hidden="true"></i></p>
+    </div>
+    <div class="t-status"><span><i aria-hidden="true"></i>Human in the loop</span><span>4 workstreams</span></div>
+  </div>
+</div>
+
+<section id="context" class="s-section">
+  <p class="kicker"><b>01</b>Context</p>
+  <div class="section-head">
+    <h2>One compliance ask.<br><em>Four workstreams.</em></h2>
+    <p>The project: bringing a UK platform in line with Ofcom’s requirements under the Online Safety Act. Regulatory work demands a high level of accuracy, and the scope was too big for a single spec. So the main orchestrator split it into four slugs, each running its own Spec Flow session in parallel.</p>
+  </div>
+  <div class="tiles tiles-3">
+    <article>
+      <span class="card-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83Z"/><path d="m22 17.65-9.17 4.16a2 2 0 0 1-1.66 0L2 17.65"/><path d="m22 12.65-9.17 4.16a2 2 0 0 1-1.66 0L2 12.65"/></svg></span>
+      <h3>Split before you plan</h3>
+      <p>The orchestrator judged the scope too large for one spec and proposed four workflows. Each session is named after the problem it solves, so progress is readable at a glance.</p>
+    </article>
+    <article>
+      <span class="card-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0Z"/><path d="M22 12h-4"/><path d="M6 12H2"/><path d="M12 6V2"/><path d="M12 22v-4"/></svg></span>
+      <h3>Accuracy over speed</h3>
+      <p>The trade-off is time. Every decision is settled once and correctly, because rework on regulatory scope costs more than a slower start.</p>
+    </article>
+    <article>
+      <span class="card-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="m9 12 2 2 4-4"/></svg></span>
+      <h3>A human owns the calls</h3>
+      <p>Models research, draft, critique and code. The operator who understands the project decides how the compliance service should behave.</p>
+    </article>
+  </div>
+
+  <div class="widget" id="board">
+    <div class="w-head">
+      <p class="w-title"><i aria-hidden="true"></i>Workstream board</p>
+      <span class="badge real">Recorded state, 23 Nov 2026</span>
+    </div>
+    <div class="ws-grid" role="group" aria-label="Choose a workstream"></div>
+    <div class="ws-detail" aria-live="polite">
+      <div><h4 id="wsName"></h4><p id="wsText"></p></div>
+      <div class="track-wrap">
+        <p class="mono-label">Where it stands</p>
+        <div class="track" id="wsTrack" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div>
+        <div class="track-legend" aria-hidden="true"><span>Interview</span><span>Spec signed</span><span>Plan review</span><span>Plan signed</span><span>Build</span></div>
+        <dl class="facts" id="wsFacts" style="margin-top:18px"></dl>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="workflow" class="s-page">
+  <p class="kicker"><b>02</b>Workflow</p>
+  <div class="section-head">
+    <h2>Three stages.<br><em>No skipping.</em></h2>
+    <p>I took the general ideas behind interview, Ralplan and Ralph loops and built a custom integration around them, refined over more than a year of iterations across several organizations and projects. <code>/spec-flow</code> drives all three and stops at every boundary to brief me: what came out, what is still open, the next command and its cost. A paid stage starts only after I say go.</p>
+  </div>
+
+  <div class="widget" id="pipeline">
+    <div class="w-head">
+      <p class="w-title"><i aria-hidden="true"></i>The pipeline</p>
+      <p class="hint">Select a stage to see what it reads, writes and needs before it can finish.</p>
+    </div>
+    <div class="flow" role="group" aria-label="Pipeline stages">
+      <div class="endcap"><span>input</span><strong>an idea</strong></div>
+      <div class="art"><span class="wire"></span></div>
+      <button type="button" class="node" data-stage="0" aria-pressed="true"><b>STAGE 1</b><span>Interview</span><code>/spec-interview</code></button>
+      <div class="art"><span>&lt;slug&gt;.md</span><span class="wire"></span><span class="sign"><i aria-hidden="true"></i>I approve</span></div>
+      <button type="button" class="node" data-stage="1" aria-pressed="false"><b>STAGE 2</b><span>Plan review</span><code>/spec-ralplan</code></button>
+      <div class="art"><span>&lt;slug&gt;.plan.md</span><span class="wire"></span><span class="sign"><i aria-hidden="true"></i>I approve</span></div>
+      <button type="button" class="node" data-stage="2" aria-pressed="false"><b>STAGE 3</b><span>Build</span><code>/spec-ralph</code></button>
+      <div class="art"><span class="wire"></span></div>
+      <div class="endcap"><span>output</span><strong>a local branch</strong><span>I merge it myself</span></div>
+    </div>
+    <div class="flow-detail" aria-live="polite">
+      <div><h4 id="stName"></h4><p id="stText"></p></div>
+      <dl class="facts" id="stFacts"></dl>
+    </div>
+  </div>
+
+  <div class="ambiguity">
+    <div class="copy">
+      <p class="mono-label">Ambiguity burn-down</p>
+      <h3>Every open question gets an answer.</h3>
+      <p>The interview tracks each decision the spec depends on, weighted 1 to 3, and recalculates how much is still open after every round. It asks 1 to 3 questions a round, recommended option first, and researches the code before it asks. It stops when the score is under the threshold (10% by default) and no weight-3 decision is still unknown or assumed.</p>
+      <div class="seg" role="group" aria-label="Interview rounds">
+        <button type="button" data-round="0" aria-pressed="true">Round 1</button>
+        <button type="button" data-round="1" aria-pressed="false">Round 2</button>
+        <button type="button" data-round="2" aria-pressed="false">Signed off</button>
+      </div>
+      <div class="meter" aria-hidden="true"><span id="meterFill" style="width:86%"></span><i class="threshold"></i></div>
+      <div class="meter-cap"><span>Ambiguity <b id="meterVal">86%</b></span><span>Threshold &lt;10%</span></div>
+    </div>
+    <div class="terminal" aria-live="polite">
+      <div class="t-chrome">
+        <span class="t-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+        <span class="t-host" id="roundHost">interview / round 1</span>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4 17 6-6-6-6"/><path d="M12 19h8"/></svg>
+      </div>
+      <div class="t-body" id="roundLog"></div>
+      <div class="t-status"><span><i aria-hidden="true"></i><span id="roundStatus">Awaiting answers</span></span><span>Scores from the recorded sessions</span></div>
+    </div>
+  </div>
+
+  <div class="sub-head">
+    <div><p class="mono-label">Inside stage 3</p><h3>Builds run in waves.</h3></div>
+    <p>Each plan step becomes a task in its own git worktree. A wave runs its tasks in parallel, then merges and reviews them together before the next wave starts. Nothing is pushed: the build ends at a local integration branch that I review and merge.</p>
+  </div>
+  <div class="widget" id="waves">
+    <div class="w-head">
+      <p class="w-title"><i aria-hidden="true"></i>One wave</p>
+      <p class="hint">Select a step in the loop.</p>
+    </div>
+    <div class="loop">
+      <div class="loop-row" role="group" aria-label="Wave steps"></div>
+      <svg class="loop-back" viewBox="0 0 640 46" preserveAspectRatio="none" aria-hidden="true"><path d="M576 2 V26 H64 V8" fill="none" stroke="currentColor" stroke-width="1" stroke-dasharray="3 4" vector-effect="non-scaling-stroke"/><path d="M60 12 L64 4 L68 12" fill="none" stroke="currentColor" stroke-width="1" vector-effect="non-scaling-stroke"/></svg>
+    </div>
+    <div class="flow-detail" aria-live="polite">
+      <div><h4 id="wvName"></h4><p id="wvText"></p></div>
+      <dl class="facts" id="wvFacts"></dl>
+    </div>
+    <div class="w-foot"><span>Loop ends when <b>every task is done, deferred checks have run and the last gate is open</b></span><span>or at <b>the wave cap</b></span></div>
+  </div>
+</section>
+
+<section id="lanes" class="s-section">
+  <p class="kicker"><b>03</b>Review lanes</p>
+  <div class="section-head">
+    <h2>Separate CLIs.<br><em>One plan.</em></h2>
+    <p>Plan review launches independent CLI sessions alongside the orchestrator. Each lane has one job and runs read-only, and the plan only moves forward when their findings are settled. In my runs, Codex reviews reliably catch things Claude misses, and the reverse holds too.</p>
+  </div>
+  <div class="tiles tiles-3">
+    <article class="lane">
+      <span class="card-index">LANE A</span>
+      <span class="cli">Codex CLI</span>
+      <h3>Verification</h3>
+      <p>Checks the plan against the spec’s acceptance criteria and the code, and how strong each check is.</p>
+      <dl><dt>Model</dt><dd>GPT-6.2, high effort</dd><dt>Access</dt><dd>Read-only sandbox</dd></dl>
+    </article>
+    <article class="lane">
+      <span class="card-index">LANE B</span>
+      <span class="cli">Claude Code</span>
+      <h3>Blind discovery</h3>
+      <p>Starts in a fresh session and never sees the other lanes’ findings, so what it reports is an independent second look.</p>
+      <dl><dt>Model</dt><dd>Claude Opus 5.5, high effort</dd><dt>Access</dt><dd>Plan mode, edits disabled</dd></dl>
+    </article>
+    <article class="lane">
+      <span class="card-index">LANE C</span>
+      <span class="cli">Codex CLI</span>
+      <h3>Attack</h3>
+      <p>The adversarial reviewer. Argues against the approach and spells out exactly what has to change. Opt-in; I add it for high-stakes specs.</p>
+      <dl><dt>Model</dt><dd>GPT-6.2, high effort</dd><dt>Access</dt><dd>Read-only sandbox</dd></dl>
+    </article>
+  </div>
+  <div class="gate">
+    <span class="mono-label">Gate</span>
+    <p><strong>Evidence before consensus.</strong> Findings go into a ledger held by the plugin’s review-tracker MCP server. A must-fix finding is adopted only with evidence: another lane’s confirmation, a reproduction, or a blind rediscovery. A lane other than the reporter checks each fix. The gate opens when no adopted must-fix is left; otherwise another cycle runs, up to a cap of three.</p>
+  </div>
+
+  <div class="sub-head">
+    <div><p class="mono-label">From the age-gate workstream</p><h3>Follow one finding through the gate.</h3></div>
+    <p>A real critical finding from cycle 2 of the age-gate plan review, with code and identifiers left out. The blind lane found it and backed it with a local deployment, which is why it was adopted without a second report.</p>
+  </div>
+  <div class="widget" id="finding">
+    <div class="w-head">
+      <p class="w-title"><i aria-hidden="true"></i>Finding F-019</p>
+      <span class="pill sev-critical">Critical</span>
+    </div>
+    <div class="steps" role="group" aria-label="Steps of the finding"></div>
+    <div class="step-body" aria-live="polite">
+      <div><h4 id="fdName"></h4><p id="fdText"></p></div>
+      <div class="ledger" id="fdLedger"></div>
+    </div>
+    <div class="w-foot"><span>Run <b>age-gate plan review</b></span><span>Reported by <b>claude-blind, cycle 2</b></span><span>Disposition <b>adopted</b></span></div>
+  </div>
+
+  <div class="widget" id="ledgerChart">
+    <div class="w-head">
+      <p class="w-title"><i aria-hidden="true"></i>Age-gate ledger, 37 adopted findings</p>
+      <div class="seg" role="group" aria-label="Group findings by">
+        <button type="button" data-g="lane" aria-pressed="true">By lane</button>
+        <button type="button" data-g="sev" aria-pressed="false">By severity</button>
+        <button type="button" data-g="cycle" aria-pressed="false">By cycle</button>
+      </div>
+    </div>
+    <div class="chart" id="bars" role="list"></div>
+    <p class="chart-cap" id="barsCap">Each lane found things the others did not. Counts are from the review tracker after cycle 2.</p>
+  </div>
+
+  <dl class="snapshot">
+    <div><dt>Orchestrator</dt><dd>Opus 5.5<small>High effort, main session</small></dd></div>
+    <div><dt>Research subagents</dt><dd>Sonnet 5.5<small>Read-only code checks, every claim cited to a file and line</small></dd></div>
+    <div><dt>Providers</dt><dd>Claude, Codex, Muse, Grok<small>Codex and Claude by default; the rest opt-in</small></dd></div>
+    <div><dt>Scope</dt><dd>Multi-repo<small>The hash-matching spec spans four repositories</small></dd></div>
+  </dl>
+</section>
+
+<section id="guardrails" class="s-light">
+  <p class="kicker"><b>04</b>Guardrails</p>
+  <div class="section-head">
+    <h2>Humans decide.<br><em>Models do the work between.</em></h2>
+    <p>Where agents act on their own, these checkpoints decide when they may. They run in this order on every spec.</p>
+  </div>
+  <ol class="checks">
+    <li><span class="n">01</span><h3>Sign-off at every stage</h3><p>Each interview round puts its questions to me with a recommended answer. The spec and then the plan each need my “APPROVED by user” before the next stage will start.</p></li>
+    <li><span class="n">02</span><h3>Ambiguity threshold</h3><p>The interview only ends when remaining ambiguity is under the threshold (10% by default) and no high-weight decision is still assumed. All three approved specs in this project closed at 5%.</p></li>
+    <li><span class="n">03</span><h3>Repository first, then the human</h3><p>Open questions are researched in the code before they reach me. A claim enters the spec as assumed, with its citation, and becomes locked only once the lines are read.</p></li>
+    <li><span class="n">04</span><h3>Fresh context for every stage</h3><p>A hook fast-forwards every repository in the workspace before each stage starts, and every review lane runs in a new session.</p></li>
+    <li><span class="n">05</span><h3>Evidence-backed gate</h3><p>Verification, blind and adversarial lanes report into one ledger. A must-fix is adopted only with evidence, and the plan cannot be approved while one is open.</p></li>
+    <li><span class="n">06</span><h3>Proof before done</h3><p>Checks run on a local Docker deployment and each claim gets a receipt. Changes a user can see need browser screenshots from a private Playwright instance; a missing receipt counts as not fixed.</p></li>
+    <li><span class="n">07</span><h3>No silent publishing</h3><p>Build lanes cannot push: a git hook blocks it. Editing a check’s own script or a protected file fails the iteration, and weakened test assertions are flagged for the reviewer.</p></li>
+  </ol>
+  <p class="note"><strong>What the lanes are, and aren’t.</strong> Reviewer agreement is a model judgment. It narrows what a human needs to check; it doesn’t replace the human sign-off at the start or the build evidence at the end.</p>
+</section>
+
+<section id="setup" class="s-sunken">
+  <p class="kicker"><b>05</b>Setup</p>
+  <div class="section-head">
+    <h2>Built around Claude Code.<br><em>Six skills, one tracker.</em></h2>
+    <p>The custom pieces behind the run, answering what I’ve built in skills, subagents and MCP. Runs can record experiment data (prompts, findings, model usage and outcomes), which I use to tune the lane mix, and a weekly research job summarizes new multi-agent orchestration work relevant to the design.</p>
+  </div>
+  <div class="tiles tiles-3x2">
+    <article><span class="card-index">SKILLS</span><h3>Spec Flow plugin</h3><p>Six skills: the three stages, the <code>/spec-flow</code> driver, a deep-dive for problems whose cause is unknown, and a PR review mode.</p></article>
+    <article><span class="card-index">MCP</span><h3>Review-tracker server</h3><p>Bundled with the plugin. It keeps run, lane, finding and gate state on disk and says what is allowed next, so the loop never depends on the orchestrator’s memory.</p></article>
+    <article><span class="card-index">LANES</span><h3>Cross-provider CLIs</h3><p>Small companion scripts drive each CLI. Model and effort are set per lane, a backup lane takes over after two failures, and an attester is never the same vendor as the executor it judges.</p></article>
+    <article><span class="card-index">PANE</span><h3>Review tracker pane</h3><p>A live Claude Code pane that draws each run as a graph: lane nodes with their activity, the ledger by severity and the gate. For builds it shows waves, merges and gates.</p></article>
+    <article><span class="card-index">CONTEXT</span><h3>Tool-call compaction</h3><p>A fork of an open-source compactor. A fast model scores every tool call and result; stale ones are dropped or truncated, and all conversation text stays verbatim, so decisions stay in context.</p></article>
+    <article><span class="card-index">OPS</span><h3>Multiplexed sessions</h3><p>Parallel sessions run side by side in the Rex terminal, with Claude and Codex lanes opening as live sessions of their own. Outbound Jira, Slack and GitHub messages queue for my approval.</p></article>
+  </div>
+
+  <div class="sub-head">
+    <div><p class="mono-label">On screen</p><h3>A review run, as it looks in the terminal.</h3></div>
+    <p>Inside Rex, each lane runs as a live interactive session instead of a hidden background process. The lane script opens the run’s tab, splits it for each lane, starts the CLI there and waits for its turn to end. The orchestrator records results exactly as it would headless, and I can read or question any lane afterwards.</p>
+  </div>
+  <div class="widget" id="rexWidget">
+    <div class="w-head">
+      <p class="w-title"><i aria-hidden="true"></i>Rex window diagram</p>
+      <p class="hint">Select a pane.</p>
+    </div>
+    <div class="rex">
+      <div class="rex-tabs" aria-hidden="true"><span>ofcom-orchestrator</span><span>osa-hash-matching</span><span>osa-takedown-delivery</span><span>osa-csea-ban</span><span class="on">osa-age-gate · review c2</span></div>
+      <div class="rex-panes" role="group" aria-label="Panes in the review tab"></div>
+    </div>
+    <div class="rex-cap" aria-live="polite">
+      <div><h4 id="pxName"></h4></div>
+      <p id="pxText"></p>
+    </div>
+    <div class="w-foot"><span>Diagram of the layout, drawn from the run’s tracker</span><span>Closing the run closes its tabs</span></div>
+  </div>
+</section>
+
+<section id="demo" class="s-page">
+  <p class="kicker"><b>06</b>Demo</p>
+  <div class="section-head">
+    <h2>The run,<br><em>on screen.</em></h2>
+    <p>A recorded walkthrough of the same project: the interview, a completed planning run and the CLI lanes it launched.</p>
+  </div>
+  <div class="demo">
+    <div>
+      <a class="thumb" href="https://screen.studio/share/o35rRRSn" target="_blank" rel="noopener" aria-label="Watch the recorded walkthrough on Screen Studio (13 minutes)">
+        <span class="thumb-art" aria-hidden="true">
+          <span class="ta-grid"></span>
+          <span class="ta-copy"><span class="ta-k">Recorded walkthrough</span><span class="ta-h">Spec Flow,<br><em>end to end.</em></span><span class="ta-s">Interview / plan review / lanes / proof</span></span>
+          <span class="ta-term"><span>$ /spec-flow osa-compliance</span><span class="dim">4 workstreams / 3 lanes / 1 gate</span><span class="acc">Awaiting sign-off.</span></span>
+        </span>
+        <span class="play" aria-hidden="true"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M7 4.5v15a1 1 0 0 0 1.5.86l12-7.5a1 1 0 0 0 0-1.72l-12-7.5A1 1 0 0 0 7 4.5Z"/></svg></span>
+        <span class="thumb-bar"><span><b>Recorded walkthrough</b> / Spec Flow on a live compliance project</span><span>13:23 / opens Screen Studio ↗</span></span>
+      </a>
+    </div>
+    <ol class="chapters">
+      <li><span>01</span><div>The task<small>Online Safety Act compliance, split into four workstreams</small></div></li>
+      <li><span>02</span><div>The setup<small>Parallel Claude Code sessions in the multiplexer</small></div></li>
+      <li><span>03</span><div>The interview stage<small>Batched questions, recommendations and sign-off</small></div></li>
+      <li><span>04</span><div>Draft spec and lanes<small>Providers, models and effort per lane</small></div></li>
+      <li><span>05</span><div>A completed run<small>Repository pre-checks and fresh context</small></div></li>
+      <li><span>06</span><div>The CLIs it launched<small>Review tracker, the gate and a critical finding</small></div></li>
+      <li><span>07</span><div>Execution and oversight<small>Local deployments, browser proof, human decisions</small></div></li>
+    </ol>
+  </div>
+</section>
+
+<section class="cta s-section">
+  <h2>Let’s talk through<br><em>the run.</em></h2>
+  <p class="lede">I’d welcome the chance to walk through a live session with your team and talk about where this approach fits the work at Future Works.</p>
+  <div class="actions">
+    <a class="btn btn-primary" href="https://screen.studio/share/o35rRRSn" target="_blank" rel="noopener">Watch the walkthrough
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17 17 7"/><path d="M7 7h10v10"/></svg>
+    </a>
+    <a class="text-link" href="#workflow">Back to the workflow ↘</a>
+  </div>
+  <p class="fine">The plugin’s repository is private. I’m happy to share access or walk through the code live.</p>
+  <div class="creds">
+    <p class="mono-label">Verified credentials</p>
+    <div class="tiles tiles-3">
+      <article class="cred">
+        <img src="badges/oscp-v2.png" alt="OffSec Certified Professional (OSCP) badge" width="240" height="277" loading="lazy">
+        <p class="mono-label">OffSec / 2021</p>
+        <h3>OffSec Certified Professional (OSCP)</h3>
+        <a class="text-link" href="https://www.credential.net/f2f28120-6bbe-401d-8ecf-75b2e2b44e2c" target="_blank" rel="noopener noreferrer">Verify credential ↗</a>
+      </article>
+      <article class="cred">
+        <img src="badges/osep-v2.png" alt="OffSec Experienced Penetration Tester (OSEP) badge" width="240" height="277" loading="lazy">
+        <p class="mono-label">OffSec / 2022</p>
+        <h3>OffSec Experienced Penetration Tester (OSEP)</h3>
+        <a class="text-link" href="https://www.credential.net/baf25f15-fc7e-41d3-b26e-24b53f546c2b" target="_blank" rel="noopener noreferrer">Verify credential ↗</a>
+      </article>
+      <article class="cred">
+        <img src="badges/langchain-agent-engineer-v7.png" alt="LangChain Certified Agent Engineer badge" width="240" height="240" loading="lazy">
+        <p class="mono-label">LangChain / 2026</p>
+        <h3>LangChain Certified Agent Engineer</h3>
+        <a class="text-link" href="https://www.credential.net/52b8296c-bf28-44f4-a520-6c8ebc3e622a" target="_blank" rel="noopener noreferrer">Verify credential ↗</a>
+      </article>
+    </div>
+  </div>
+</section>
+</main>
+
+<footer>
+  <a class="brand" href="#top" aria-label="Back to top">
+    <svg width="22" height="22" viewBox="3 3 18 18" aria-hidden="true"><path fill="currentColor" d="M3 3H21V7H7V9H12V13H3Z"/><path fill="var(--accent)" d="M14 11H21V21H3V17H17V15H14Z"/></svg>
+    <b>Siddicky AI &amp; Security Consulting</b>
+  </a>
+  <span>Secure AI. Built to ship.</span>
+  <span>SPEC WORKFLOW / 2026</span>
+</footer>
+
+<script>
+(function(){
+  function $(s,r){return (r||document).querySelector(s)}
+  function $$(s,r){return Array.prototype.slice.call((r||document).querySelectorAll(s))}
+  function facts(el,rows){el.innerHTML=rows.map(function(r){return '<dt>'+r[0]+'</dt><dd>'+r[1]+'</dd>'}).join('')}
+  function press(btns,i,attr){btns.forEach(function(b,n){b.setAttribute(attr||'aria-pressed',String(n===i))})}
+  var check='<span class="ok"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg></span>';
+
+  /* workstream board */
+  var ws=[
+    {id:'A',name:'Hash matching',pill:['st-done','Spec signed'],stage:1,
+     text:'Match uploaded images and videos against known-abuse hash lists, with takedown, reporting and records. The interview took five rounds and logged fifteen decisions; plan review is next.',
+     facts:[['Ambiguity','86% → 5%'],['Rounds','5'],['Repos','4']]},
+    {id:'B',name:'Takedown delivery',pill:['st-active','Interviewing'],stage:0,
+     text:'Make a takedown actually stop delivery, including download links that were already issued before the content came down. Its interview opened at 83% and is still collecting answers.',
+     facts:[['Ambiguity','83% at round 1'],['Spec','not written yet']]},
+    {id:'C',name:'CSEA ban process',pill:['st-active','Plan review'],stage:2,
+     text:'A ban process for child sexual exploitation and abuse cases: a reviewer bans the uploader in the same step, the ban reaches the same person’s other accounts, and checks at signup and checkout stop them coming back. The spec was signed at 5%; the first review cycle has returned from all three lanes.',
+     facts:[['Ambiguity','5% at sign-off'],['Review','cycle 1 of 3'],['Lanes','3 returned']]},
+    {id:'D',name:'Age-gate coverage',pill:['st-active','Plan review'],stage:2,
+     text:'Close the routes that let UK visitors reach age-restricted pages without verification. The plan is in its third and final review cycle after the gate held at the end of cycle 2.',
+     facts:[['Ambiguity','59% → 38% in round 2, 5% at sign-off'],['Review','cycle 3 of 3'],['Ledger','37 findings adopted']]}
+  ];
+  var grid=$('.ws-grid');
+  grid.innerHTML=ws.map(function(w,i){return '<button type="button" class="ws" aria-pressed="false" data-i="'+i+'"><span class="ws-id">WORKSTREAM '+w.id+'</span><span class="ws-name">'+w.name+'</span><span class="pill '+w.pill[0]+'">'+w.pill[1]+'</span></button>'}).join('');
+  var wsBtns=$$('.ws',grid);
+  function showWs(i){
+    var w=ws[i];press(wsBtns,i);
+    $('#wsName').textContent=w.name;$('#wsText').textContent=w.text;
+    $$('#wsTrack i').forEach(function(t,n){t.className=n<w.stage?'done':(n===w.stage?'now':'')});
+    facts($('#wsFacts'),w.facts);
+  }
+  wsBtns.forEach(function(b){b.addEventListener('click',function(){showWs(+b.dataset.i)})});
+  showWs(3);
+
+  /* pipeline explorer */
+  var stages=[
+    {name:'Interview',text:'Turns the idea into a spec with numbered acceptance criteria, each one observable by a test. Research subagents read the code first, so I only answer what the code cannot.',
+     facts:[['Reads','the idea, the code'],['Writes','<code>.claude/specs/&lt;slug&gt;.md</code>'],['Model calls','Claude only'],['Finishes','ambiguity under threshold, no high-weight decision assumed, then my approval']]},
+    {name:'Plan review',text:'Drafts a plan with per-step dependencies, the files each step touches and what each test must pin, then runs review cycles. Each cycle after the first reviews only what changed.',
+     facts:[['Reads','the approved spec'],['Writes','<code>&lt;slug&gt;.plan.md</code>, the review ledger'],['Model calls','review lanes (paid)'],['Finishes','gate open with no adopted must-fix left, cap of three cycles, then my approval']]},
+    {name:'Build',text:'Routes plan steps into waves, runs each task in its own git worktree, merges and gate-reviews every wave. Checks are measured in plain code that a lane cannot argue with.',
+     facts:[['Reads','the approved plan'],['Writes','worktrees, an integration branch, a report'],['Model calls','executor, attester and gate lanes (paid)'],['Finishes','every task done and the last gate open; nothing pushed']]}
+  ];
+  var nodes=$$('#pipeline .node');
+  function showSt(i){press(nodes,i);$('#stName').textContent=stages[i].name;$('#stText').textContent=stages[i].text;facts($('#stFacts'),stages[i].facts)}
+  nodes.forEach(function(b){b.addEventListener('click',function(){showSt(+b.dataset.stage)})});
+  showSt(0);
+
+  /* ambiguity rounds: real scores from the recorded sessions */
+  var rounds=[
+    {v:86,host:'osa-hash-matching / round 1',status:'Awaiting answers',lines:[
+      '<span class="p">spec-interview</span> research done, round 1 follows',
+      '<span class="dim">3 code-check agents: upload, publish, takedown paths</span>',
+      'questions: 1–3 per round, recommended option first',
+      '<span class="dim">every claim cited to a file and line</span>',
+      'ambiguity 86% (threshold 10%, default)'
+    ]},
+    {v:38,host:'osa-age-gate / round 2',status:'Three decisions locked',lines:[
+      check+'answers recorded',
+      check+'row provenance locked',
+      check+'old-row handling locked',
+      check+'geo-lookup failure behaviour locked',
+      'ambiguity 59% → 38%'
+    ]},
+    {v:5,host:'interview / signed off',status:'Ready to plan',lines:[
+      check+'no high-weight decision unknown or assumed',
+      check+'ambiguity 5%, below the 10% threshold',
+      check+'spec status: APPROVED by user',
+      '<span class="dim">3 specs closed at 5%: hash matching, CSEA ban, age gate</span>',
+      '<span class="p">next: plan review with three lanes</span>'
+    ]}
+  ];
+  var rbtns=$$('.ambiguity .seg button');
+  function showRound(i){
+    var r=rounds[i];press(rbtns,i);
+    $('#meterFill').style.width=r.v+'%';$('#meterVal').textContent=r.v+'%';
+    $('#roundHost').textContent=r.host;$('#roundStatus').textContent=r.status;
+    $('#roundLog').innerHTML=r.lines.map(function(l,n){return '<p><span class="ln">'+String(n+1).padStart(2,'0')+'</span>'+l+'</p>'}).join('');
+  }
+  rbtns.forEach(function(b){b.addEventListener('click',function(){showRound(+b.dataset.round)})});
+  showRound(0);
+
+  /* wave loop */
+  var wave=[
+    {k:'Route',text:'Plain rules pick the wave’s tasks, with no model call: repair tasks first, then plan order. A task waits until everything it depends on has merged, and two tasks that touch the same file never share a wave.',facts:[['Decided by','code, not a model'],['Caps','max lanes per wave']]},
+    {k:'Lanes',text:'Each task gets its own worktree, dev-server port and private headless browser. The executor writes code and tests; the harness runs the task’s checks after every iteration, against a baseline taken before work started.',facts:[['Access','full shell inside the worktree; push blocked'],['Fails on','edits to a check script or protected file']]},
+    {k:'Attest',text:'A lane from a different vendor reads the finished work and answers FIXED, PARTIAL or NOT-FIXED. On a rejection it can attach a failing test; the harness verifies it, and the next iteration must make it pass.',facts:[['Verdicts','FIXED / PARTIAL / NOT-FIXED'],['After two rejections','the findings are grouped by the rule they share']]},
+    {k:'Merge',text:'Finished branches merge into the integration branch, and the merged result runs the plan’s verification commands. A failure counts only if it is new against the baseline.',facts:[['Runs','verification commands, merge checks'],['Proof','receipts from a local deployment']]},
+    {k:'Gate',text:'Review lanes look at the merged diff. A small or test-only wave gets the verify lane alone; a large one, or one touching a protected file, gets every lane. Must-fix findings become tasks in the next wave.',facts:[['Outcome','OPEN or HELD'],['Held findings','routed back as new tasks']]}
+  ];
+  var row=$('.loop-row');
+  row.innerHTML=wave.map(function(w,i){return (i?'<span class="lk" aria-hidden="true"></span>':'')+'<button type="button" class="node" data-w="'+i+'" aria-pressed="false"><b>0'+(i+1)+'</b><span>'+w.k+'</span></button>'}).join('');
+  var wbtns=$$('.node',row);
+  function showWave(i){press(wbtns,i);$('#wvName').textContent=wave[i].k;$('#wvText').textContent=wave[i].text;facts($('#wvFacts'),wave[i].facts)}
+  wbtns.forEach(function(b){b.addEventListener('click',function(){showWave(+b.dataset.w)})});
+  showWave(0);
+
+  /* finding stepper: F-019 from the age-gate review */
+  var steps=[
+    {k:'Found',h:'The blind lane spots a side effect',text:'The plan treated a missing region in the visitor’s location lookup as a failed lookup. With the age gate switched on, visitors outside the UK who should pass would see the age check or be blocked.',
+     led:[['finding','F-019'],['lane','claude-blind (Opus 5.5, high)'],['cycle','2'],['severity','CRITICAL'],['scope','stakes, decision D6']]},
+    {k:'Measured',h:'It sizes the problem itself',text:'The lane checked the local location database the platform uses: 191,197 of 1,073,535 US network ranges, 17.8%, have no region at all. It ran the case on a local deployment and attached the receipt.',
+     led:[['evidence','deployment receipt E-ce6ab983…'],['measured','191,197 / 1,073,535 ranges'],['share','17.8% with no region'],['ran on','local Docker deployment']]},
+    {k:'Adopted',h:'Evidence gets it into the ledger',text:'A must-fix is adopted only with evidence: another lane’s confirmation, a reproduction or a blind rediscovery. The deployment receipt counted, so the finding was adopted without waiting for a second report.',
+     led:[['disposition','ADOPTED'],['basis','reproduction (receipt)'],['ledger','one of 37 adopted findings']]},
+    {k:'Fixed',h:'The plan changes in the same cycle',text:'Only a real lookup failure now counts as failed; a missing region keeps today’s behaviour. The plan gained a new test pin for exactly this case, and both a Codex lane and a Claude lane were assigned to check the fix.',
+     led:[['fixed in','cycle 2'],['new pin','no-region visitor is allowed'],['checked by','codex, claude-blind']]},
+    {k:'Gated',h:'The gate holds for a confirmation round',text:'At the end of cycle 2 the tracker held the gate: eleven new critical or major findings had fixes no blind lane had reviewed yet, and fixes made on an earlier revision had to be re-checked on the one being approved. Cycle 3 runs as a confirmation round.',
+     led:[['gate','HELD after cycle 2'],['reason','11 new critical/major, fixes unreviewed blind'],['next','cycle 3 of 3']]}
+  ];
+  var sw=$('#finding .steps');
+  sw.innerHTML=steps.map(function(s,i){return '<button type="button" class="step" data-s="'+i+'"><b>STEP 0'+(i+1)+'</b><span>'+s.k+'</span></button>'}).join('');
+  var sbtns=$$('.step',sw);
+  function showStep(i){
+    sbtns.forEach(function(b,n){if(n===i){b.setAttribute('aria-current','step')}else{b.removeAttribute('aria-current')}b.classList.toggle('seen',n<i)});
+    var s=steps[i];$('#fdName').textContent=s.h;$('#fdText').textContent=s.text;
+    $('#fdLedger').innerHTML=s.led.map(function(r){return '<p><span class="k">'+r[0]+'</span>'+r[1]+'</p>'}).join('');
+  }
+  sbtns.forEach(function(b){b.addEventListener('click',function(){showStep(+b.dataset.s)})});
+  showStep(0);
+
+  /* ledger chart: counts from the age-gate review tracker */
+  var groups={
+    lane:{cap:'Each lane found things the others did not. Counts are from the review tracker after cycle 2.',rows:[['Codex verify',18],['Claude blind',11],['Codex attack',8]]},
+    sev:{cap:'Two critical findings, nineteen major. Every one was adopted with evidence before it counted.',rows:[['Critical',2],['Major',19],['Minor',11],['Note',5]]},
+    cycle:{cap:'Cycle 2 reviewed only what changed in the plan and still added nineteen findings, which is why the gate asked for a third cycle.',rows:[['Cycle 1',18],['Cycle 2',19]]}
+  };
+  var total=37,gb=$$('#ledgerChart .seg button');
+  function showBars(key){
+    var g=groups[key],max=Math.max.apply(null,g.rows.map(function(r){return r[1]}));
+    press(gb,gb.findIndex(function(b){return b.dataset.g===key}));
+    $('#bars').innerHTML=g.rows.map(function(r){var pct=Math.round(r[1]/total*100);return '<div class="bar-row" role="listitem" tabindex="0" title="'+r[0]+': '+r[1]+' of '+total+' ('+pct+'%)"><span class="lbl">'+r[0]+'</span><span class="trk"><span class="fill" style="width:'+(r[1]/max*100)+'%"></span></span><span class="val">'+r[1]+'<small>'+pct+'%</small></span></div>'}).join('');
+    $('#barsCap').textContent=g.cap;
+  }
+  gb.forEach(function(b){b.addEventListener('click',function(){showBars(b.dataset.g)})});
+  showBars('lane');
+
+  /* Rex window diagram */
+  var panes=[
+    {t:'orchestrator',m:'Opus 5.5',lines:['<span class="dim">next_action →</span> record_result','codex verify returned','claude-blind returned','<span class="ok">✓ cycle 2 recorded</span>'],
+     h:'The orchestrator',text:'The main Claude Code session. It asks the tracker what to do next, hands each lane its command, records what comes back and fixes the plan. It never does a lane’s review itself.'},
+    {t:'codex · verify',m:'GPT-6.2 high',lines:['<span class="dim">read-only sandbox</span>','reviewing plan diff since cycle 1','checks vs acceptance criteria','<span class="ok">✓ returned</span>'],
+     h:'Codex, verification lane',text:'Checks the plan against the spec and the code. In this run it reported the most findings of any lane: 18 of the 37.'},
+    {t:'claude · blind',m:'Opus 5.5 high',lines:['<span class="dim">plan mode, edits off</span>','no access to the ledger','deployment receipt attached','<span class="ok">✓ returned</span>'],
+     h:'Claude, blind discovery lane',text:'A fresh session that cannot see what the other lanes reported. Its 11 findings include F-019, the critical one followed above.'},
+    {t:'codex · attack',m:'GPT-6.2 high',lines:['<span class="dim">read-only sandbox</span>','arguing against the approach','required changes listed','<span class="ok">✓ returned</span>'],
+     h:'Codex, attack lane',text:'The opt-in adversarial reviewer. It reported 8 findings and states each change the plan must make.'}
+  ];
+  var pg=$('.rex-panes');
+  pg.innerHTML=panes.map(function(p,i){return '<button type="button" class="pane" data-p="'+i+'" aria-pressed="false"><span class="ph"><b>'+p.t+'</b><span>'+p.m+'</span></span>'+p.lines.map(function(l){return '<span class="ln">'+l+'</span>'}).join('')+'</button>'}).join('');
+  var pbtns=$$('.pane',pg);
+  function showPane(i){press(pbtns,i);$('#pxName').textContent=panes[i].h;$('#pxText').textContent=panes[i].text}
+  pbtns.forEach(function(b){b.addEventListener('click',function(){showPane(+b.dataset.p)})});
+  showPane(2);
+})();
+</script>
+</body>
+</html>

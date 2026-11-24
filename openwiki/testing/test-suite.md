@@ -1,11 +1,11 @@
 ---
 type: guide
-title: Testing and Contract Shards
+title: Test Suite and Sharding
 description: Run and target review-tracker contract shards and Orca tests, interpret their results, and choose coverage for lifecycle invariants and live runtime evidence.
 tags: [testing, review-tracker, contract-tests, orca, orbstack]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-11-22T22:33:40.547Z
+    at: 2026-11-22T23:14:15.676Z
 sources:
   - id: openwiki-source-4f2678f93d3fd3835f9f2909
     resource: repo://.github/workflows/test.yml
@@ -31,10 +31,12 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/test/run-all.sh
   - id: openwiki-source-85295bb28acca81888cb0d8b
     resource: repo://plugins/spec-workflow/review-tracker/test/test-impl-seq.sh
-generated: { by: "openwiki/0.9.0", at: "2026-11-22T22:33:40.547Z" }
+  - id: openwiki-source-bd4901b49f86573fdee11240
+    resource: repo://plugins/spec-workflow/review-tracker/test/test-pr-stage.sh
+generated: { by: "openwiki/0.9.0", at: "2026-11-22T23:14:15.676Z" }
 ---
 
-# Testing and Contract Shards
+# Test Suite and Sharding
 
 The tracker suites exercise server-owned lifecycle rules without paid model calls. The parallel runner uses the packaged review-tracker server, while individual suites range from pure model checks to real Git repositories and fake executors. The Orca panel has a separate Node test suite. See [Build Waves](../workflows/build-waves.md), [Plan Review](../workflows/plan-review.md), and [Orca Panel](../integrations/orca-panel.md) for the behaviors under test.
 
@@ -58,7 +60,27 @@ zsh plugins/spec-workflow/review-tracker/test/test-workspace.sh
 | `RT_KEEP` | A nonempty value retains a shard root when its process exits nonzero; it does not retain a zero-exit shard that later fails summary validation. |
 | `RT_SHARDS` | Newline-separated `name|file|sections|arguments` records replace the built-in list; intended for the runner self-test. |
 
-Each record selects a whole file or numbered `print "== ` sections. The shard generator retains the preamble, footer from `#### FOOTER`, and helper functions from unselected sections. Sections sharing state must be grouped together when editing the list. Some runner sections are deliberately repeated across shards; consult the list rather than inferring selection from the name.
+Each record selects a whole file or numbered `print "== ` sections. The shard generator retains the preamble, footer from `#### FOOTER`, and helper functions from unselected sections. Sections sharing state must be grouped together when editing the list. The built-in rules in [`run-all.sh`](../../plugins/spec-workflow/review-tracker/test/run-all.sh) are:
+
+| Runner rule | Source test file and section selection |
+| --- | --- |
+| `workspace-*` | `test-workspace.sh`: 1–5, 6–7 plus 11, and 8–10. |
+| `runners-*` | `test-runners.sh`: 12–16, 1–2 plus 6, 3–5, 10–11 plus 17–18, and 7–9; each group also runs section 19. |
+| `impl-*` section shards | `test-impl.sh`: 5–6 plus 9–16, 7–8, 38, 39, 18–23, 35–37, 32–34, 30–31, 27–29, 24–26, 40–41, 1–4, and 17. |
+| Whole-file shards | `test-dispatch.sh`, `test-repro-handoff.sh`, `test-v19.sh`, `test-orchestration.sh`, `test-reliability.sh`, `test-gate-model.sh`, `test-integration-wiring.sh`, `test-ref-diffs.sh`, `test-audit-fixes.sh`, `test-env-dedupe.sh`, `test-experiment.sh`, `test-vacuous-checks.sh`, `test-impl-seq.sh`, `test-impl-v19.sh`, `test-executor-recovery.sh`, `test-pins-and-lanes.sh`, `test-escalation.sh`, `companions.sh`, `test-test-edit-fallback.sh`, `test-v13.sh` through `test-v16.sh`, `test-close-run.sh`, `test-pr-stage.sh`, `launcher.sh`, `test-jev-integrity.sh`, `test-ready-time.sh`, `state-dir.sh`, and `run-all-selftest.sh`. |
+
+All these source files live in `plugins/spec-workflow/review-tracker/test/`. Names do not always encode every selected section: notably, section 19 of `test-runners.sh` is repeated in every runner shard. Consult the records before changing section boundaries.
+
+```mermaid
+flowchart TD
+    A["Built-in or RT_SHARDS records"] --> B["Filter names with RT_ONLY"]
+    B --> C["Dispatch with xargs"]
+    C --> D["Generate isolated shard script"]
+    D --> E["Run in private session and collect result"]
+    E --> F["Validate run marker, exit and summary"]
+```
+
+The runner selects records, isolates each script, and validates its recorded result.
 
 `rt-shard.zsh` rewrites fixed test paths into a private temporary root, starts the generated script in its own session, clears inherited `REVIEW_TRACKER_STATE_DIR`, and sets the companion root. It disables fsync and host port probing for parallel tests, so these runs do not test durability or real port probing. Tests using `rt-persist.zsh` reuse a server with a private state index; handlers reread disk, and calls with a changed relevant environment fall back to a one-shot server. A failed script-generation pipeline or empty generated script is an error.
 
@@ -74,10 +96,17 @@ The expected platform is macOS: suites use `/private/tmp`, BSD tools, and in som
 | --- | --- |
 | Build routing, resolution, checks and completion | `test-impl.sh` for hand-built states; `test-impl-seq.sh` and `impl-invariants.mjs` for generated lifecycle sequences. |
 | Runner and workspace behavior | `test-runners.sh` uses real Git repos and a fake executor; `test-workspace.sh` covers multi-repo builds, ports and attribution. |
-| Plan review and gates | `test-gate-model.sh`, `test-v13.sh` through `test-v19.sh`, and `test-close-run.sh`. |
+| Plan review and gates | `test-gate-model.sh`, the selected versioned suites, and `test-close-run.sh`. |
+| PR review stage | `test-pr-stage.sh`, included as the whole-file `pr-stage` shard. |
 | Failures and evidence | `test-reliability.sh`, `test-repro-handoff.sh`, `test-jev-integrity.sh`, `test-test-edit-fallback.sh`, and `test-vacuous-checks.sh`. |
 | Orchestration and telemetry | `test-orchestration.sh`, `test-ready-time.sh`, `test-ref-diffs.sh`, `test-env-dedupe.sh`, and `test-integration-wiring.sh`. |
 | Runner infrastructure | `run-all-selftest.sh`, `launcher.sh`, `state-dir.sh`, and `companions.sh`. |
+
+### PR-stage contracts
+
+[`test-pr-stage.sh`](../../plugins/spec-workflow/review-tracker/test/test-pr-stage.sh) runs the packaged server with a private index. It creates a `skeleton_stage=pr` adversarial run with discover lenses and a verify lane, and checks PR inputs, review rules, and the instruction to treat PR content as data rather than instructions. PR skeletons omit plan and acceptance-criteria inputs. With `require_skeleton`, assignment rejects unfilled placeholders and missing sentinels; an unknown stage is also refused.
+
+The test then creates a real local Git PR-head fixture and checks that assignment starts in that worktree. Without deployment receipts, mapping a report as new is allowed, but rejecting or deferring it and adopting or invalidating findings require the appropriate runtime evidence, subject to an explicit operator ruling. It also checks MINOR cross-examination and closing a run while an unadjudicated must-fix keeps the gate HELD. These are contract checks without a live deployment; see [PR Review](../workflows/pr-review.md) for the workflow.
 
 The sequence test uses fixed seeds, 400 in-process sequences by default, retained regression seeds, and a sample through a real server. It checks after each call that refused calls do not change state and that the first `impl_status.next` action is accepted. Its independent tracker reader checks, among other things, acyclic dependencies, unique finding ownership, preservation or waiver of acceptance checks, and monotonic change sequences. Its merge-manifest check prevents premature AC checks and merging closed-task branches. Completion requires no open tasks or later changes, a clean latest merge with all owed checks passing, and an OPEN gate. Add new cross-operation invariants to this independent checker and add representative transitions or regression seeds to the sequence driver; use focused contract tests for specific refusal and boundary cases.
 

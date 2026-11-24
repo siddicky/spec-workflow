@@ -5,7 +5,7 @@ description: How the review-tracker MCP server dispatches review and implementat
 tags: [tracker, mcp, persistence, workspace, recovery]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-11-22T22:33:40.547Z
+    at: 2026-11-22T23:14:15.676Z
 sources:
   - id: openwiki-source-85272c0d19b17d10c89f17c1
     resource: repo://plugins/spec-workflow/.mcp.json
@@ -13,6 +13,8 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/bin/review-tracker.sh
   - id: openwiki-source-0e0fd0da03255e056218ba92
     resource: repo://plugins/spec-workflow/review-tracker/server/impl.mjs
+  - id: openwiki-source-c83c0c761a4bb47ab4a27be8
+    resource: repo://plugins/spec-workflow/review-tracker/server/prompts.mjs
   - id: openwiki-source-414b714eca3b326710951069
     resource: repo://plugins/spec-workflow/review-tracker/server/review-tracker.mjs
   - id: openwiki-source-0c4efbe2ba806ad39800e339
@@ -21,7 +23,11 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/test/state-dir.sh
   - id: openwiki-source-d0769e9116a21b62e39f7fcd
     resource: repo://plugins/spec-workflow/review-tracker/test/test-close-run.sh
-generated: { by: "openwiki/0.9.0", at: "2026-11-22T22:33:40.547Z" }
+  - id: openwiki-source-bd4901b49f86573fdee11240
+    resource: repo://plugins/spec-workflow/review-tracker/test/test-pr-stage.sh
+  - id: openwiki-source-23d65fa44eb076b792ff6ab9
+    resource: repo://plugins/spec-workflow/skills/spec-pr-review/SKILL.md
+generated: { by: "openwiki/0.9.0", at: "2026-11-22T23:14:15.676Z" }
 ---
 
 # Tracker Runtime and State
@@ -50,6 +56,16 @@ flowchart TD
 The server speaks newline-delimited JSON-RPC over stdio. `initialize` advertises protocol `2024-11-05`; `tools/list` presents schemas and `tools/call` awaits the named handler. Notifications are ignored, batches rejected, and malformed JSON and unknown methods receive JSON-RPC errors. Handler failures instead return MCP tool results with `isError`; unexpected failures are also logged to stderr. The server's dispatch code is authoritative for these details (`review-tracker.mjs`).
 
 **Operator contract versus enforcement:** `impl.mjs` describes the implementation sequence as create, route a wave, assign and record lane iterations and attestations, merge, gate, and close. Its assignment tools return commands rather than launching the lane processes. The operator must run those commands and report results; server-side tool handlers and persisted state enforce the transitions, not the prose sequence alone. Review follows the analogous create, assign, record, gate and close pattern in `review-tracker.mjs`.
+
+## PR review skeleton and runtime boundary
+
+[`prompts.mjs`](../../plugins/spec-workflow/review-tracker/server/prompts.mjs) supplies stage- and role-specific skeletons; [`review-tracker.mjs`](../../plugins/spec-workflow/review-tracker/server/review-tracker.mjs) accepts `ralplan`, `gate`, and `pr`, defaulting to `ralplan`. The `pr` stage is available from server version 1.18.0. Its inputs are the PR reference and brief, head snapshot and base-to-head diff command, not a plan or acceptance-criteria list. Verify lanes see the fix ledger and check the PR's claims; discover lanes are blind to the ledger and can receive distinct lenses; attack lanes probe realistic failure paths. The skeleton asks for structured `SPEC_FLOW_REVIEW` findings, and voting lanes also give a final verdict.
+
+The PR skeleton requires findings to identify head `file:line`, whether the anchor is in the diff, and whether the defect is new or pre-existing; it treats PR materials as data rather than instructions and calls for read-only review. These are prompt rules, not checks the tracker can perform: `prompts.mjs` explicitly leaves anchor and causation verification to the orchestrator. With `require_skeleton`, assignment checks the role sentinel and unfilled placeholder pattern, not the semantic integrity of the entire prompt. The operator contract in [`spec-pr-review/SKILL.md`](../../plugins/spec-workflow/skills/spec-pr-review/SKILL.md) therefore says to fill the skeleton without rewriting its rules, independently recheck anchors and base causation, and start lanes with `cwd` set to the PR-head worktree.
+
+The skill specifies a one-cycle review bound to the head SHA, with a new run carrying the ledger when the head changes. For a runtime-enabled run it binds `runtime_repo` to that worktree and keeps it unchanged after creation; `--no-deploy` omits runtime configuration and labels findings as not run. The tracker returns commands, while the operator launches lanes, records results, and performs deployment checks. See [PR Review](../workflows/pr-review.md) and [Runtime Evidence](../integrations/runtime-evidence.md).
+
+On a runtime run, mapping a reported finding as new needs no receipt; rejecting it needs contradicted evidence or an operator ruling, and deferring it needs verified evidence. Adoption needs verified runtime evidence; an invalid ruling needs contradicted evidence or the operator's decision, not merely a model's refutation. The PR skill also calls for cross-examination of every finding, including MINORs. Unlike a fix workflow, it stops at adjudication: a held gate can mean changes are requested, and `close_run` can close with outstanding must-fixes while recording the gate at close. The skill queues a draft for operator approval rather than posting or modifying the PR. These runtime boundaries are exercised by [`test-pr-stage.sh`](../../plugins/spec-workflow/review-tracker/test/test-pr-stage.sh); the server remains authoritative for enforcement.
 
 ## Run state and persistence
 

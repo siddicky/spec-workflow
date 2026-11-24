@@ -5,7 +5,7 @@ description: How review and build runs deploy isolated source snapshots, issue c
 tags: [orbstack, runtime-evidence, compose, review, builds]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-11-22T22:33:40.547Z
+    at: 2026-11-22T23:14:15.676Z
 sources:
   - id: openwiki-source-0e11e55bb7db61651accf866
     resource: repo://plugins/spec-workflow/review-tracker/bin/check-delta.mjs
@@ -19,9 +19,13 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/server/review-tracker.mjs
   - id: openwiki-source-bc86c7a63b5a441fea61ce62
     resource: repo://plugins/spec-workflow/review-tracker/test/orbstack.mjs
+  - id: openwiki-source-bd4901b49f86573fdee11240
+    resource: repo://plugins/spec-workflow/review-tracker/test/test-pr-stage.sh
   - id: openwiki-source-d3c36b70425fff310251f25a
     resource: repo://plugins/spec-workflow/skills/spec-deep-dive/SKILL.md
-generated: { by: "openwiki/0.9.0", at: "2026-11-22T22:33:40.547Z" }
+  - id: openwiki-source-23d65fa44eb076b792ff6ab9
+    resource: repo://plugins/spec-workflow/skills/spec-pr-review/SKILL.md
+generated: { by: "openwiki/0.9.0", at: "2026-11-22T23:14:15.676Z" }
 ---
 
 # OrbStack Deployments and Runtime Evidence
@@ -70,6 +74,12 @@ For an existing behavior, adoption needs verified evidence; rejecting as `ADJUDI
 
 Some disputes cannot be resolved by execution, such as ambiguous wording or a design objection. Ask the user and quote their ruling as `user_decision` on `ADJUDICATED-INVALID` or a `rejected` resolution in `reconcile_review`. This replaces a contradicted receipt only for that rejection, not for adoption, `STALE`, deferral or a later adjudication. The tracker exposes these exceptions as `escalated_rejections`; it does not turn the reviewer’s own judgment into a user ruling. Source citations can explain a hypothesis but do not replace execution evidence for current behavior. See `server/review-tracker.mjs` and the [tracker README](../../plugins/spec-workflow/review-tracker/README.md).
 
+## PR-head reviews
+
+The [PR review skill](../../plugins/spec-workflow/skills/spec-pr-review/SKILL.md) creates a detached worktree at the PR head and starts a `pr` review with `snapshot` set to that head SHA, `runtime: {}`, and `runtime_repo` pointing at the worktree. In `server/review-tracker.mjs`, `runtime_repo` selects the Git root for a non-workspace review baseline; the tracker fingerprints its working files at run creation, and `server/orbstack.mjs` refuses a later deployment if that baseline has changed. The SHA is the review revision, while the captured fingerprint also binds the actual working contents. The skill instructs operators not to write fixtures or `.env` files into the head worktree after creation, and to start a new run for a new head. See [PR Review](../workflows/pr-review.md).
+
+For runtime PR reviews, the skill maps reports as `new` without a receipt, then checks runnable findings on the head and runs the PR test suites under the `pr-tests` claim. A defect shown by a check is `verified`; an assertion showing the opposite is `contradicted`; a blocked check is never a pass. At reconciliation, rejection requires contradicted evidence or a quoted operator ruling, and deferral requires verified evidence. Adoption requires verified evidence. Findings that cannot be run may remain unadjudicated and be reported as code reads, with the reason recorded on close; a held gate can coexist with closing the review. With `--no-deploy`, the skill omits runtime configuration and labels findings as not run. These are workflow instructions in `spec-pr-review/SKILL.md`, backed by the receipt and decision checks in `server/review-tracker.mjs`.
+
 ## Build verification
 
 `server/impl.mjs` derives distinct runtime claims for acceptance criteria and their pins; non-AC check commands use `check-` plus a digest, and a task without such checks uses its task ID. On successful lane and merge recording, the tracker requires verified receipts for the relevant claims on that specific target and fingerprint. It selects the latest receipt per claim, so a later blocked check can make a previously verified claim missing. Gate recording rechecks freshness against the merged worktree; source changes require new evidence.
@@ -80,4 +90,4 @@ Configure `runtime.checks` as a mapping from claim IDs to `service`, `argv`, `ex
 
 The [deep-dive skill](../../plugins/spec-workflow/skills/spec-deep-dive/SKILL.md) uses a runtime-enabled review to reproduce a reported symptom and probe the strongest counter-hypothesis, records observations and receipt IDs in the trace, and marks a blocked reproduction unverified rather than guessing. It stops the deployment after gathering evidence.
 
-`plugins/spec-workflow/review-tracker/test/orbstack.mjs` is a live integration fixture, run with `node test/orbstack.mjs` from the tracker directory when OrbStack and local `nginx:latest` are available. It covers blocked and no-test checks, baseline changes, cleanup and retry, future pin obligations, receipts across review cycles, automatic and manual build claims, stale merged evidence, and multi-repository deployments. These are live Docker tests, not an offline guarantee that every project recipe is safe or suitable.
+`plugins/spec-workflow/review-tracker/test/orbstack.mjs` is a live integration fixture, run with `node test/orbstack.mjs` from the tracker directory when OrbStack and local `nginx:latest` are available. It covers blocked and no-test checks, baseline changes, cleanup and retry, future pin obligations, receipts across review cycles, automatic and manual build claims, stale merged evidence, and multi-repository deployments. These are live Docker tests, not an offline guarantee that every project recipe is safe or suitable. `test/test-pr-stage.sh` exercises the PR skeleton and runtime decision refusals without starting a deployment, including `runtime_repo`, receipt-free new mapping, operator rejection and closing with an unadjudicated must-fix.

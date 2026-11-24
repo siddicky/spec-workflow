@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "pageVersion": "sha256:ecabeb2c643936e5bf23e7166683b49d18b032461890d539c422443f48c6cd06",
+  "pageVersion": "sha256:a28431293eb3db234d76f157b0140292c0183c99cd5397da4ed14dbca5c1c8e7",
   "claims": [
     {
       "id": "claim_19575eaed77846cc91bacac3a378f9ce",
@@ -8,7 +8,7 @@
       "evidence": [
         {
           "resource": "repo://plugins/spec-workflow/review-tracker/server/review-tracker.mjs",
-          "version": "repo-file-v1:sha256:4bb0c5968dcaf25e02947a5f2446601ff553a6f9d7689c1e80055f60ac996584"
+          "version": "repo-file-v1:sha256:f47efb3edee4a9dbce117f03d427f77a9242fe42d1df9a8265f01aa47e82ebca"
         },
         {
           "resource": "repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md",
@@ -36,7 +36,7 @@
         },
         {
           "resource": "repo://plugins/spec-workflow/review-tracker/server/review-tracker.mjs",
-          "version": "repo-file-v1:sha256:4bb0c5968dcaf25e02947a5f2446601ff553a6f9d7689c1e80055f60ac996584"
+          "version": "repo-file-v1:sha256:f47efb3edee4a9dbce117f03d427f77a9242fe42d1df9a8265f01aa47e82ebca"
         }
       ]
     },
@@ -46,11 +46,11 @@
       "evidence": [
         {
           "resource": "repo://plugins/spec-workflow/review-tracker/server/prompts.mjs",
-          "version": "repo-file-v1:sha256:e159cd9e3eaebea1a61e7b3548828a1804fa12de1d381a193a370ac6c149dd17"
+          "version": "repo-file-v1:sha256:95686a60b6fd567daa5099cf457c75a764ba372658e97470cec51cbafc694d58"
         },
         {
           "resource": "repo://plugins/spec-workflow/review-tracker/server/review-tracker.mjs",
-          "version": "repo-file-v1:sha256:4bb0c5968dcaf25e02947a5f2446601ff553a6f9d7689c1e80055f60ac996584"
+          "version": "repo-file-v1:sha256:f47efb3edee4a9dbce117f03d427f77a9242fe42d1df9a8265f01aa47e82ebca"
         }
       ]
     },
@@ -60,7 +60,7 @@
       "evidence": [
         {
           "resource": "repo://plugins/spec-workflow/review-tracker/server/review-tracker.mjs",
-          "version": "repo-file-v1:sha256:4bb0c5968dcaf25e02947a5f2446601ff553a6f9d7689c1e80055f60ac996584"
+          "version": "repo-file-v1:sha256:f47efb3edee4a9dbce117f03d427f77a9242fe42d1df9a8265f01aa47e82ebca"
         }
       ]
     },
@@ -70,7 +70,7 @@
       "evidence": [
         {
           "resource": "repo://plugins/spec-workflow/review-tracker/server/prompts.mjs",
-          "version": "repo-file-v1:sha256:e159cd9e3eaebea1a61e7b3548828a1804fa12de1d381a193a370ac6c149dd17"
+          "version": "repo-file-v1:sha256:95686a60b6fd567daa5099cf457c75a764ba372658e97470cec51cbafc694d58"
         }
       ]
     },
@@ -84,7 +84,7 @@
         },
         {
           "resource": "repo://plugins/spec-workflow/review-tracker/server/prompts.mjs",
-          "version": "repo-file-v1:sha256:e159cd9e3eaebea1a61e7b3548828a1804fa12de1d381a193a370ac6c149dd17"
+          "version": "repo-file-v1:sha256:95686a60b6fd567daa5099cf457c75a764ba372658e97470cec51cbafc694d58"
         },
         {
           "resource": "repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md",
@@ -102,7 +102,7 @@
         },
         {
           "resource": "repo://plugins/spec-workflow/review-tracker/server/review-tracker.mjs",
-          "version": "repo-file-v1:sha256:4bb0c5968dcaf25e02947a5f2446601ff553a6f9d7689c1e80055f60ac996584"
+          "version": "repo-file-v1:sha256:f47efb3edee4a9dbce117f03d427f77a9242fe42d1df9a8265f01aa47e82ebca"
         },
         {
           "resource": "repo://plugins/spec-workflow/review-tracker/test/reliability.mjs",
@@ -116,7 +116,7 @@
       "evidence": [
         {
           "resource": "repo://plugins/spec-workflow/review-tracker/server/review-tracker.mjs",
-          "version": "repo-file-v1:sha256:4bb0c5968dcaf25e02947a5f2446601ff553a6f9d7689c1e80055f60ac996584"
+          "version": "repo-file-v1:sha256:f47efb3edee4a9dbce117f03d427f77a9242fe42d1df9a8265f01aa47e82ebca"
         },
         {
           "resource": "repo://plugins/spec-workflow/review-tracker/test/reliability.mjs",
@@ -134,7 +134,7 @@
         },
         {
           "resource": "repo://plugins/spec-workflow/review-tracker/server/review-tracker.mjs",
-          "version": "repo-file-v1:sha256:4bb0c5968dcaf25e02947a5f2446601ff553a6f9d7689c1e80055f60ac996584"
+          "version": "repo-file-v1:sha256:f47efb3edee4a9dbce117f03d427f77a9242fe42d1df9a8265f01aa47e82ebca"
         }
       ]
     },
@@ -144,7 +144,7 @@
       "evidence": [
         {
           "resource": "repo://plugins/spec-workflow/review-tracker/server/review-tracker.mjs",
-          "version": "repo-file-v1:sha256:4bb0c5968dcaf25e02947a5f2446601ff553a6f9d7689c1e80055f60ac996584"
+          "version": "repo-file-v1:sha256:f47efb3edee4a9dbce117f03d427f77a9242fe42d1df9a8265f01aa47e82ebca"
         },
         {
           "resource": "repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md",
@@ -162,7 +162,7 @@
         },
         {
           "resource": "repo://plugins/spec-workflow/review-tracker/server/review-tracker.mjs",
-          "version": "repo-file-v1:sha256:4bb0c5968dcaf25e02947a5f2446601ff553a6f9d7689c1e80055f60ac996584"
+          "version": "repo-file-v1:sha256:f47efb3edee4a9dbce117f03d427f77a9242fe42d1df9a8265f01aa47e82ebca"
         }
       ]
     },
@@ -186,7 +186,7 @@
         },
         {
           "resource": "repo://plugins/spec-workflow/review-tracker/server/review-tracker.mjs",
-          "version": "repo-file-v1:sha256:4bb0c5968dcaf25e02947a5f2446601ff553a6f9d7689c1e80055f60ac996584"
+          "version": "repo-file-v1:sha256:f47efb3edee4a9dbce117f03d427f77a9242fe42d1df9a8265f01aa47e82ebca"
         }
       ]
     },
@@ -200,7 +200,7 @@
         },
         {
           "resource": "repo://plugins/spec-workflow/review-tracker/server/review-tracker.mjs",
-          "version": "repo-file-v1:sha256:4bb0c5968dcaf25e02947a5f2446601ff553a6f9d7689c1e80055f60ac996584"
+          "version": "repo-file-v1:sha256:f47efb3edee4a9dbce117f03d427f77a9242fe42d1df9a8265f01aa47e82ebca"
         }
       ]
     },
@@ -228,7 +228,7 @@
         },
         {
           "resource": "repo://plugins/spec-workflow/review-tracker/server/review-tracker.mjs",
-          "version": "repo-file-v1:sha256:4bb0c5968dcaf25e02947a5f2446601ff553a6f9d7689c1e80055f60ac996584"
+          "version": "repo-file-v1:sha256:f47efb3edee4a9dbce117f03d427f77a9242fe42d1df9a8265f01aa47e82ebca"
         }
       ]
     },
@@ -238,7 +238,7 @@
       "evidence": [
         {
           "resource": "repo://plugins/spec-workflow/review-tracker/server/review-tracker.mjs",
-          "version": "repo-file-v1:sha256:4bb0c5968dcaf25e02947a5f2446601ff553a6f9d7689c1e80055f60ac996584"
+          "version": "repo-file-v1:sha256:f47efb3edee4a9dbce117f03d427f77a9242fe42d1df9a8265f01aa47e82ebca"
         },
         {
           "resource": "repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md",
@@ -276,13 +276,31 @@
       "evidence": [
         {
           "resource": "repo://plugins/spec-workflow/review-tracker/server/review-tracker.mjs",
-          "version": "repo-file-v1:sha256:4bb0c5968dcaf25e02947a5f2446601ff553a6f9d7689c1e80055f60ac996584"
+          "version": "repo-file-v1:sha256:f47efb3edee4a9dbce117f03d427f77a9242fe42d1df9a8265f01aa47e82ebca"
+        }
+      ]
+    },
+    {
+      "id": "claim_07f1ab17f8e14033accec8329e309458",
+      "statement": "The shared tracker offers separate plan, wave gate and PR prompt stages; PR review prompts distinguish comment anchoring and defect causation and treat PR content as untrusted, rather than applying plan confirmation's diff-scope meaning to those tags.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/gate-model.mjs",
+          "version": "repo-file-v1:sha256:a31addfaa63d4fcac693bfe427f1238ee6d5a43e84e3e5f639c46db8537ac2fc"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/prompts.mjs",
+          "version": "repo-file-v1:sha256:95686a60b6fd567daa5099cf457c75a764ba372658e97470cec51cbafc694d58"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/test-pr-stage.sh",
+          "version": "repo-file-v1:sha256:e25fe80887aa99c289cb58bb40eefcb1a1749382b61c926bf5d7d39991c26be9"
         }
       ]
     }
   ],
   "verification": {
     "by": "openwiki/0.9.0",
-    "at": "2026-11-22T22:33:40.547Z"
+    "at": "2026-11-22T23:14:15.676Z"
   }
 }

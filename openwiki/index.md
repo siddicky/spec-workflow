@@ -4,7 +4,7 @@ okf_version: "0.2"
 
 # Files
 
-- [Repository Quickstart](quickstart.md) - Install and orient yourself in the spec-workflow plugin, its tracker and optional Orca panel, then find the right guide for a contribution or operational task.
+- [Repository Quickstart and Task Map](quickstart.md) - Install the spec-workflow plugin, start a spec build or external pull request review, and find the relevant architecture and contribution guides.
 
 # Directories
 

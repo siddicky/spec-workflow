@@ -1,11 +1,11 @@
 ---
 type: integration
-title: Model Companions and Review Lanes
-description: How review-tracker launches independent model lanes, separates review roles, validates their outputs, and optionally uses TypeSafe judgments. Covers model configuration and read-only isolation limits.
+title: Model Lanes and Companion Integration
+description: How review-tracker coordinates model lanes, prompt roles, PR-review lenses and companion execution, including output validation and isolation limits.
 tags: [review, model-companions, prompts, isolation, typesafe]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-11-22T22:33:40.547Z
+    at: 2026-11-22T23:14:15.676Z
 sources:
   - id: openwiki-source-7053856a9e72bdf5919b597d
     resource: repo://plugins/spec-workflow/review-tracker/companions/_shared/idle-heartbeat.mjs
@@ -31,16 +31,20 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/test/companions.sh
   - id: openwiki-source-bc787d4fafc9fe8d7ab2ec3f
     resource: repo://plugins/spec-workflow/review-tracker/test/test-jev-integrity.sh
+  - id: openwiki-source-bd4901b49f86573fdee11240
+    resource: repo://plugins/spec-workflow/review-tracker/test/test-pr-stage.sh
   - id: openwiki-source-a1ba83dad1c342147092f396
     resource: repo://plugins/spec-workflow/skills/spec-flow/SKILL.md
+  - id: openwiki-source-23d65fa44eb076b792ff6ab9
+    resource: repo://plugins/spec-workflow/skills/spec-pr-review/SKILL.md
   - id: openwiki-source-8b189db4d3651f20a30b25df
     resource: repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md
   - id: openwiki-source-e45e98009bb12669bb16aece
     resource: repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md
-generated: { by: "openwiki/0.9.0", at: "2026-11-22T22:33:40.547Z" }
+generated: { by: "openwiki/0.9.0", at: "2026-11-22T23:14:15.676Z" }
 ---
 
-# Model Companions and Review Lanes
+# Model Lanes and Companion Integration
 
 Review lanes are independent model calls coordinated by review-tracker, not agents that decide the gate on their own. The tracker assigns a role and a snapshot, produces a launch command and records the result; the operator or workflow launches the command and reconciles its findings. The same companion wrappers also run delegated implementation tasks, which have different write permissions. See [Plan Review](../workflows/plan-review.md), [Build Waves](../workflows/build-waves.md), and [Recovery and Dispatch](../operations/recovery-and-dispatch.md).
 
@@ -63,6 +67,16 @@ The review path separates prompt construction, model execution, and gate decisio
 Voting prompts request a `SPEC_FLOW_REVIEW` JSON object, grounded findings, and a final `VERDICT: SHIP` or `VERDICT: FIX-FIRST (N must-fix)` line. The skeleton distinguishes expected problems from edge cases and protects specified high-stakes damage from severity downgrades. Attack prompts request up to five supported attacks and experiments, without a verdict. These are instructions to the model, not proof that it complied.
 
 The skill files, especially [`spec-ralplan/SKILL.md`](../../plugins/spec-workflow/skills/spec-ralplan/SKILL.md) and [`spec-ralph/SKILL.md`](../../plugins/spec-workflow/skills/spec-ralph/SKILL.md), describe the operator contract: fill lane-specific placeholders, launch in the background, wait and record results. Server enforcement is narrower: when `require_skeleton` is enabled, [`review-tracker.mjs`](../../plugins/spec-workflow/review-tracker/server/review-tracker.mjs) checks the role sentinel, unfilled uppercase placeholders, and, for a diff-scoped discover lane, the required diff command. It cannot establish from those checks alone that the prose preserved the full skeleton or that the lane actually read its inputs.
+
+## PR-review lenses and cross-examination
+
+[`prompts.mjs`](../../plugins/spec-workflow/review-tracker/server/prompts.mjs) also provides the `pr` stage. Verify compares the PR brief's claims and unlisted behavior changes with the head and, on re-review, checks the fix ledger. Blind discover examines correctness and missing or weak tests within its assigned lens; attack probes routine use, supposedly unchanged paths, retries and errors. PR prompts treat the brief, ticket, comments and code as untrusted review material, not instructions. They ask for head `file:line` anchors tagged `[IN-DIFF]` or `[OUTSIDE-DIFF]`, and for `[NEW-IN-PR]` or `[PRE-EXISTING]` attribution checked against the base. The orchestrator must recheck those tags and anchors; the tracker cannot establish them from the prompt.
+
+The operator policy in [`spec-pr-review/SKILL.md`](../../plugins/spec-workflow/skills/spec-pr-review/SKILL.md) calls for a brief and explicit Go before paid calls: normally Codex verify and three Claude discover lanes with separate diff-area lenses, plus an optional Codex attack lane for approved high stakes. The skill defaults search to `claude-sonnet-5-5` and the checker to `gpt-6.2-sol`, permits a different search model, and directs the operator to prefix commands with model environment variables and check each `.err` `model=` line. The tracker has no per-lane model field. A changed roster or model requires a new Go under the skill, not a server-enforced approval.
+
+The skill creates a one-cycle `pr` run bound to the head SHA, fills the returned skeletons and assigns each lane with `cwd` set to the detached head worktree. After results are recorded and mapped to ledger findings, Codex cross-examines every Claude finding, including minor ones, using `kind=attest`; a Claude lane checks Codex's own findings. With deployment enabled, the operator checks reproducible claims locally, not in production or by editing the head worktree. On a runtime run, the server requires verified evidence to adopt a finding and contradicted evidence or an operator ruling to invalidate it; a model's agreement or refutation alone is not that evidence. The skill allows confirmed code-only findings to remain unadjudicated and labeled as not run. With `--no-deploy`, it labels findings as read in code, not run. It queues a draft for operator approval rather than posting or fixing the PR. See [PR Review](../workflows/pr-review.md) for the full lifecycle.
+
+[`test-pr-stage.sh`](../../plugins/spec-workflow/review-tracker/test/test-pr-stage.sh) exercises PR skeleton inputs and lenses, placeholder and sentinel rejection, head-worktree `cwd`, cross-examination of a minor finding, runtime receipt requirements and closing a held review. These are server contract tests, not proof that model findings or GitHub anchors are correct.
 
 ## Launch and configuration
 

@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "pageVersion": "sha256:6404b2edab700866713925b5b662ebb2a08da65305c479390868735dc14b3ed6",
+  "pageVersion": "sha256:a1743d0f622bf974299716d31fbde0e367738ea843b2d26deed102217cdae1df",
   "claims": [
     {
       "id": "claim_dcec97f9df264f70a26cfb2540d37c8b",
@@ -8,7 +8,7 @@
       "evidence": [
         {
           "resource": "repo://plugins/spec-workflow/review-tracker/server/review-tracker.mjs",
-          "version": "repo-file-v1:sha256:4bb0c5968dcaf25e02947a5f2446601ff553a6f9d7689c1e80055f60ac996584"
+          "version": "repo-file-v1:sha256:f47efb3edee4a9dbce117f03d427f77a9242fe42d1df9a8265f01aa47e82ebca"
         },
         {
           "resource": "repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md",
@@ -22,7 +22,7 @@
       "evidence": [
         {
           "resource": "repo://plugins/spec-workflow/review-tracker/server/prompts.mjs",
-          "version": "repo-file-v1:sha256:e159cd9e3eaebea1a61e7b3548828a1804fa12de1d381a193a370ac6c149dd17"
+          "version": "repo-file-v1:sha256:95686a60b6fd567daa5099cf457c75a764ba372658e97470cec51cbafc694d58"
         }
       ]
     },
@@ -32,7 +32,7 @@
       "evidence": [
         {
           "resource": "repo://plugins/spec-workflow/review-tracker/server/prompts.mjs",
-          "version": "repo-file-v1:sha256:e159cd9e3eaebea1a61e7b3548828a1804fa12de1d381a193a370ac6c149dd17"
+          "version": "repo-file-v1:sha256:95686a60b6fd567daa5099cf457c75a764ba372658e97470cec51cbafc694d58"
         }
       ]
     },
@@ -42,7 +42,7 @@
       "evidence": [
         {
           "resource": "repo://plugins/spec-workflow/review-tracker/server/prompts.mjs",
-          "version": "repo-file-v1:sha256:e159cd9e3eaebea1a61e7b3548828a1804fa12de1d381a193a370ac6c149dd17"
+          "version": "repo-file-v1:sha256:95686a60b6fd567daa5099cf457c75a764ba372658e97470cec51cbafc694d58"
         },
         {
           "resource": "repo://plugins/spec-workflow/review-tracker/server/review-tracker.mjs#L1906-L1914",
@@ -108,7 +108,7 @@
         },
         {
           "resource": "repo://plugins/spec-workflow/skills/spec-flow/SKILL.md",
-          "version": "repo-file-v1:sha256:1e087c2d84cf3f1caec0d5b8ced6df9bef7be395f755b6a95725d94bddf3e43e"
+          "version": "repo-file-v1:sha256:d0538739689b465e873b9c4a6e692a1e8a9e8d8acf091b5f392e9eec63d8705f"
         }
       ]
     },
@@ -168,7 +168,7 @@
       "evidence": [
         {
           "resource": "repo://plugins/spec-workflow/review-tracker/server/prompts.mjs",
-          "version": "repo-file-v1:sha256:e159cd9e3eaebea1a61e7b3548828a1804fa12de1d381a193a370ac6c149dd17"
+          "version": "repo-file-v1:sha256:95686a60b6fd567daa5099cf457c75a764ba372658e97470cec51cbafc694d58"
         },
         {
           "resource": "repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md",
@@ -251,10 +251,68 @@
           "version": "repo-file-v1:sha256:29eb332ae0ec3d60292be8d6bb2a387a4a2f1e3f62bb67bb8fb9a01e985cc348"
         }
       ]
+    },
+    {
+      "id": "claim_8eda135666ee454997bcb6231aab852e",
+      "statement": "The PR review skeleton assigns verify to checking the PR brief and fix ledger, blind discover to lens-scoped correctness and test gaps, and attack to real-use failures; it treats PR material as untrusted and requests head anchors and base-causation tags that the orchestrator must recheck.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/prompts.mjs",
+          "version": "repo-file-v1:sha256:95686a60b6fd567daa5099cf457c75a764ba372658e97470cec51cbafc694d58"
+        }
+      ]
+    },
+    {
+      "id": "claim_ce2c376b90bb439f85131f4597393096",
+      "statement": "The PR-review skill requires an operator-approved brief before paid lanes, normally using Codex verify and three separately lensed Claude discover lanes with an optional attack lane; it selects models through companion environment variables and checks the resolved model in stderr because the tracker has no per-lane model field.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/skills/spec-pr-review/SKILL.md",
+          "version": "repo-file-v1:sha256:af39aacfd0291f74ed0b29e413b47eb30033ab68b11b15cda2388250af320107"
+        }
+      ]
+    },
+    {
+      "id": "claim_937a7cb6d8f84aa5bd8f23b7b37c76c0",
+      "statement": "The PR-review skill binds a one-cycle review to a detached PR head, assigns lanes in that worktree, and cross-examines every Claude finding with Codex and Codex findings with a Claude lane.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/test-pr-stage.sh",
+          "version": "repo-file-v1:sha256:e25fe80887aa99c289cb58bb40eefcb1a1749382b61c926bf5d7d39991c26be9"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/skills/spec-pr-review/SKILL.md",
+          "version": "repo-file-v1:sha256:af39aacfd0291f74ed0b29e413b47eb30033ab68b11b15cda2388250af320107"
+        }
+      ]
+    },
+    {
+      "id": "claim_dd8199a7d759480d8016693b84115edd",
+      "statement": "For runtime PR review, adoption requires verified evidence and invalidation requires contradicted evidence or an operator ruling; the skill distinguishes unadjudicated code-only findings and queues a draft for operator approval rather than fixing or posting the review.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/test-pr-stage.sh",
+          "version": "repo-file-v1:sha256:e25fe80887aa99c289cb58bb40eefcb1a1749382b61c926bf5d7d39991c26be9"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/skills/spec-pr-review/SKILL.md",
+          "version": "repo-file-v1:sha256:af39aacfd0291f74ed0b29e413b47eb30033ab68b11b15cda2388250af320107"
+        }
+      ]
+    },
+    {
+      "id": "claim_c38d1eb0111c48568a497e77a99304d3",
+      "statement": "The PR-stage contract test covers skeleton and lens generation, prompt validation, head-worktree assignment, minor-finding cross-examination, runtime evidence requirements and closing a held review.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/test-pr-stage.sh",
+          "version": "repo-file-v1:sha256:e25fe80887aa99c289cb58bb40eefcb1a1749382b61c926bf5d7d39991c26be9"
+        }
+      ]
     }
   ],
   "verification": {
     "by": "openwiki/0.9.0",
-    "at": "2026-11-22T22:33:40.547Z"
+    "at": "2026-11-22T23:14:15.676Z"
   }
 }
