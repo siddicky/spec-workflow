@@ -214,7 +214,10 @@ check "the run stores the server version it was created under" "$VER" "$(rt get_
 # The minimum the installed skill advertises is the guard's input: the current tracker advertises it and accepts it
 # (the refusal of an older server is checked above with 99.x).
 MIN=$($NODE --input-type=module -e 'import fs from "node:fs"; const s=fs.readFileSync(process.argv[1],"utf8"); console.log(s.match(/min_server_version: "([0-9.]+)"/)[1]);' $TD/../../skills/spec-ralph/SKILL.md)
-checkeq "current tracker advertises the version the installed skill requires" "$MIN" "$(rt list_runs '{}' | jq -r .server_version)"
+# The skill pins the minimum it was written for; a newer tracker satisfies it, so compare, don't match.
+GOT=$(rt list_runs '{}' | jq -r .server_version)
+ATLEAST=$($NODE -e 'const [a, b] = process.argv.slice(1).map((v) => v.split(".").map(Number)); const d = a.map((n, i) => n - b[i]).find((n) => n !== 0) ?? 0; console.log(d >= 0 ? "yes" : "no");' "$GOT" "$MIN")
+checkeq "current tracker ($GOT) is at least the version the installed skill requires ($MIN)" yes "$ATLEAST"
 ARGS=$(jq -nc --arg min "$MIN" '{plan_path:"/nonexistent/p.plan.md",repo:"/nonexistent",path_env:"/usr/bin",min_server_version:$min}')
 check "the tracker accepts the skill's version and proceeds to plan validation" 'plan not readable: /nonexistent/p.plan.md' "$(rt create_impl_run "$ARGS")"
 
