@@ -736,7 +736,15 @@ export function parsePlan(text, pathEnv, repo, ws = null) {
   const mergeChecks = acs.filter((a) => !a.local && a.check).map((a) => ({ ac: a.ac, ...a.check }));
   const verification = [];
   const skippedVerification = [];
+  const manualVerification = [];
   for (const b of parseBullets(sectionByPrefix(secs, (k) => k.startsWith("verification")) ?? [])) {
+    if (b.startsWith("[manual:")) {
+      const marker = /^\[(manual:[a-zA-Z0-9_-]{1,100})\]\s+\S/.exec(b);
+      if (!marker) problems.push(`invalid manual Verification bullet: ${b}`);
+      else if (manualVerification.includes(marker[1])) problems.push(`duplicate manual Verification claim: ${marker[1]}`);
+      else manualVerification.push(marker[1]);
+      continue;
+    }
     const home = homeOf("Verification", b, []);
     if (!usable(home)) continue;
     const { check: c } = pickCheck(b, pathEnv, pathOf(home), commandCache);
@@ -747,7 +755,7 @@ export function parsePlan(text, pathEnv, repo, ws = null) {
   // characterization data). Backticked globs under "## Protected paths".
   const protectedPaths = [];
   for (const line of sectionByPrefix(secs, (k) => k.startsWith("protected")) ?? []) for (const g of spansOf(line)) protectedPaths.push(tagGlob(line, g));
-  return { tasks, acs, mergeChecks, verification, skippedVerification, problems, warnings, protectedPaths, testPaths, pins, maxStep: Math.max(0, ...stepNums), repos: aliases };
+  return { tasks, acs, mergeChecks, verification, skippedVerification, manualVerification, problems, warnings, protectedPaths, testPaths, pins, maxStep: Math.max(0, ...stepNums), repos: aliases };
 }
 
 // ---------- protected paths and tamper rules ----------
@@ -2045,7 +2053,10 @@ export function registerImplTools(tools, H) {
     if (baseTable) {
       const bases = new Map(baseTable.flatMap((line) => {
         const row = /^\|\s*`?([\w.-]+)`?\s*\|[^|]+\|\s*`?([a-f0-9]{40}|[a-f0-9]{64})`?\s*\|\s*$/.exec(line.trim());
-        return row ? [[row[1], row[2]]] : [];
+        if (row) return [[row[1], row[2]]];
+        if (/^\s*\|/.test(line) && !/^\s*\|\s*Repo\s*\|\s*Ref\s*\|\s*Commit\s*\|\s*$/i.test(line) && !/^\s*\|(?:\s*:?-+:?\s*\|){3}\s*$/.test(line))
+          problems.push(`invalid Research bases row (expected Repo | Ref | full commit SHA): ${line.trim()}`);
+        return [];
       }));
       for (const [alias, repo] of Object.entries(repos)) {
         const name = alias;
@@ -2056,25 +2067,37 @@ export function registerImplTools(tools, H) {
           const changed = git(repo, ["diff", "--name-only", "--no-renames", "-z", base, head, "--"], { allowFail: true });
           const files = changed?.split("\0").filter(Boolean) ?? [];
           // An approved plan can itself be tracked. Committing it must not require editing the SHA inside it again.
-          if (files.length === 1 && files[0] === path.relative(repo, cfg.planPath)) continue;
+          const planFile = path.relative(repo, cfg.planPath);
+          const specFile = planFile.replace(/\.plan\.md$/i, ".md");
+          if (files.length && files.every((file) => file === planFile || file === specFile) && files.includes(planFile)) continue;
           problems.push(`${name}: research base ${base} differs from build HEAD ${head}. Review affected plan steps and approve the updated plan.${files.length ? "\nChanged files:\n" + files.join("\n") : ""}`);
         }
       }
     }
-    if (cfg.runtime) {
-      const checks = cfg.runtime.checks ?? {};
-      const manual = cfg.runtime.manual_checks ?? {};
+    return [...problems, ...runtimeProblems(cfg.runtime, cfg.requireRuntimeCoverage, parsed)];
+  }
+
+  function runtimeProblems(runtime, requireCoverage, parsed) {
+    const problems = [];
+    if (!runtime && parsed.manualVerification.length) problems.push("manual Verification claims require a runtime receipt procedure");
+    if (runtime) {
+      const checks = runtime.checks ?? {};
+      const manual = runtime.manual_checks ?? {};
       if (!manual || typeof manual !== "object" || Array.isArray(manual)) problems.push("runtime.manual_checks must map claims to procedures");
       for (const [claim, definition] of Object.entries(checks)) {
         const problem = Orb.claimCheckProblem({ ...definition, claim, verdict: "verified" });
         if (problem) problems.push(`runtime.checks[${claim}]: ${problem}`);
       }
+      for (const id of parsed.manualVerification) {
+        if (!Object.hasOwn(manual, id)) problems.push(`runtime.manual_checks[${id}] needs a receipt procedure`);
+        if (Object.hasOwn(checks, id)) problems.push(`${id} is declared manual and cannot have an automatic check`);
+      }
       const required = Orb.runtimeClaims(parsed.acs, [...parsed.acs, ...parsed.verification]);
-      required.push(...parsed.tasks.filter((t) => !parsed.acs.some((a) => a.steps.includes(Number(t.plan_step)))).map((t) => t.id));
+      required.push(...parsed.tasks.filter((t) => t.source === "plan" && !parsed.acs.some((a) => a.steps.includes(Number(t.plan_step)))).map((t) => t.id));
       for (const [claim, procedure] of Object.entries(manual)) {
         if (typeof procedure !== "string" || !procedure.trim()) problems.push(`runtime.manual_checks[${claim}] needs a receipt procedure`);
       }
-      if (cfg.requireRuntimeCoverage) {
+      if (requireCoverage) {
         for (const bullet of parsed.skippedVerification) {
           if (bullet.includes("`")) problems.push(`Verification command is not runnable on path_env: ${bullet}`);
         }
@@ -2188,6 +2211,23 @@ export function registerImplTools(tools, H) {
     }
   }
 
+  function validateResume(s, params, cfg) {
+    EXP.assertExperimentResume(s, cfg.experiment);
+    if (params.gate_lanes !== undefined && !isDeepStrictEqual(cfg.gateLanes, gateRoster(s)))
+      throw new ToolError("gate_lanes cannot change on resume; start a new run to change the reviewer roster");
+    if (params.executor_timeout_sec !== undefined && cfg.executorTimeout !== (s.executor_timeout_sec ?? 1800))
+      throw new ToolError("executor_timeout_sec cannot change on resume; use an audited override on assign_lane_iteration");
+    if (cfg.runtime && !s.runtime) throw new ToolError("this legacy run cannot resume as an OrbStack run; close it and start a new build");
+    if (cfg.runtime && Object.keys(cfg.runtime).length && !isDeepStrictEqual(cfg.runtime, s.runtime))
+      throw new ToolError("runtime configuration cannot change on resume; use the saved configuration and run additional checks through OrbStack");
+    for (const setting of ["review_policy", "review_boundary_interval"]) if (params[setting] !== undefined && params[setting] !== (s[setting] ?? (setting === "review_policy" ? "standard" : 2))) throw new ToolError(`${setting} cannot change on resume`);
+    const problems = runtimeProblems(s.runtime, cfg.requireRuntimeCoverage, {
+      tasks: s.tasks, acs: s.acs, verification: s.verification,
+      skippedVerification: s.skipped_verification ?? [], manualVerification: s.manual_verification ?? [],
+    });
+    if (problems.length) throw new ToolError(problems.join("\n"));
+  }
+
   function createWorkspaceRun(params, wsIn, cfg) {
     const { planPath, planText, planSha, pathEnv, qaServers } = cfg;
     const root = WS.findWorkspace(wsIn);
@@ -2219,6 +2259,7 @@ export function registerImplTools(tools, H) {
       if (ex?.status === "open") {
         if (ex.plan_sha256 !== planSha) throw new ToolError(`open run ${ex.run_id} exists for this plan with a different plan hash; close_impl_run it first`);
         for (const a of Object.keys(ex.repos)) requireDirty(ex.repos[a].path, a);
+        validateResume(ex, params, cfg);
         if (cfg.preflight) return { ready: true, resume: ex.run_id };
         if (!Object.hasOwn(H.loadIndex(), ex.run_id))
           H.withIndexLock(() => {
@@ -2227,14 +2268,6 @@ export function registerImplTools(tools, H) {
             H.writeIndex(idx);
           });
         const s = loadImpl(ex.run_id);
-        EXP.assertExperimentResume(s, cfg.experiment);
-        if (params.gate_lanes !== undefined && !isDeepStrictEqual(cfg.gateLanes, gateRoster(s)))
-          throw new ToolError("gate_lanes cannot change on resume; start a new run to change the reviewer roster");
-        if (params.executor_timeout_sec !== undefined && cfg.executorTimeout !== (s.executor_timeout_sec ?? 1800))
-          throw new ToolError("executor_timeout_sec cannot change on resume; use an audited override on assign_lane_iteration");
-        if (cfg.runtime && !s.runtime) throw new ToolError("this legacy run cannot resume as an OrbStack run; close it and start a new build");
-        if (cfg.runtime && Object.keys(cfg.runtime).length && !isDeepStrictEqual(cfg.runtime, s.runtime))
-          throw new ToolError("runtime configuration cannot change on resume; use the saved configuration and run additional checks through OrbStack");
         ensureIntegration(s);
         resumeSettings(s, params, cfg.replanAfter, cfg.unattended);
         H.pushEvent(s, "resumed by create_impl_run");
@@ -2319,6 +2352,7 @@ export function registerImplTools(tools, H) {
         merge_checks: parsed.mergeChecks,
         verification: parsed.verification,
         skipped_verification: parsed.skippedVerification,
+        manual_verification: parsed.manualVerification,
         warnings,
         tasks: parsed.tasks,
       });
@@ -2491,7 +2525,7 @@ export function registerImplTools(tools, H) {
       const cfg = { runtime, reviewPolicy: params.review_policy ?? "standard", reviewBoundary: params.review_boundary_interval ?? 2, reviewContract: params.review_contract_version ?? 1, experiment, planPath, planText, planSha, pathEnv, waveCap, laneIterCap, maxLanes, lightGateMax, executor, attester, attesterEffort, executorEffort, executorModel, executorAdvisorModel, executorTimeout, gateLanes, qaServers, replanAfter, unattended };
       cfg.reproHandoff = reproHandoff;
       cfg.preflight = preflight;
-      cfg.requireRuntimeCoverage = preflight || params.require_runtime_coverage === true;
+      cfg.requireRuntimeCoverage = params.require_runtime_coverage === true;
       if (wsIn) return createWorkspaceRun(params, wsIn, cfg);
 
       const top = git(repoIn, ["rev-parse", "--show-toplevel"], { allowFail: true });
@@ -2513,6 +2547,7 @@ export function registerImplTools(tools, H) {
         if (existing.plan_path !== planPath || existing.plan_sha256 !== planSha)
           throw new ToolError(`open run ${existing.run_id} exists for this repo with a different plan or plan hash (${existing.plan_path}); close_impl_run it first`);
         requireDirty(repo);
+        validateResume(existing, params, cfg);
         if (preflight) return { ready: true, resume: existing.run_id };
         const index = H.loadIndex();
         if (!Object.hasOwn(index, existing.run_id)) {
@@ -2523,15 +2558,6 @@ export function registerImplTools(tools, H) {
           });
         }
         const s = loadImpl(existing.run_id);
-        EXP.assertExperimentResume(s, experiment);
-        if (params.gate_lanes !== undefined && !isDeepStrictEqual(gateLanes, gateRoster(s)))
-          throw new ToolError("gate_lanes cannot change on resume; start a new run to change the reviewer roster");
-        if (params.executor_timeout_sec !== undefined && executorTimeout !== (s.executor_timeout_sec ?? 1800))
-          throw new ToolError("executor_timeout_sec cannot change on resume; use an audited override on assign_lane_iteration");
-        if (runtime && !s.runtime) throw new ToolError("this legacy run cannot resume as an OrbStack run; close it and start a new build");
-        if (runtime && Object.keys(runtime).length && !isDeepStrictEqual(runtime, s.runtime))
-          throw new ToolError("runtime configuration cannot change on resume; use the saved configuration and run additional checks through OrbStack");
-        for (const setting of ["review_policy", "review_boundary_interval"]) if (params[setting] !== undefined && params[setting] !== (s[setting] ?? (setting === "review_policy" ? "standard" : 2))) throw new ToolError(`${setting} cannot change on resume`);
         ensureIntegration(s);
         resumeSettings(s, params, replanAfter, unattended);
         H.pushEvent(s, "resumed by create_impl_run");
@@ -2637,6 +2663,7 @@ export function registerImplTools(tools, H) {
           merge_checks: parsed.mergeChecks,
           verification: parsed.verification,
           skipped_verification: parsed.skippedVerification,
+          manual_verification: parsed.manualVerification,
           setup_cmds: setupCmds,
           qa_mcp_servers: qaServers,
           gate_lanes: gateLanes,
@@ -2811,7 +2838,7 @@ export function registerImplTools(tools, H) {
     }
     if (s.runtime && w.merge.all_checks_passed && !w.merge.conflicts.length && !w.merge.errors?.length) {
       try {
-        const claims = [...new Set([...Orb.runtimeClaims(s.acs, [...s.acs, ...s.verification]), ...Object.keys(w.merge.runtime_evidence ?? {}), ...uncheckedPlanSteps(s).map((task) => task.id)])];
+        const claims = [...new Set([...Orb.runtimeClaims(s.acs, [...s.acs, ...s.verification]), ...(s.manual_verification ?? []), ...Object.keys(w.merge.runtime_evidence ?? {}), ...uncheckedPlanSteps(s).map((task) => task.id)])];
         requireRuntimeClaims(s, implRuntimeTarget(s), claims);
       } catch (err) { out.push(err.message); }
     }
@@ -4341,6 +4368,7 @@ export function registerImplTools(tools, H) {
         const rows = Object.values(manifest.checks).flat();
         const deferred = new Set(initialWave.merge_assigned.deferred_merge_checks?.map((c) => c.ac));
         claims = Orb.runtimeClaims(pre.acs, [...rows, ...pre.acs.filter((a) => !deferred.has(a.ac) && !openTasks(pre).some((t) => deliversAcs(t).includes(a.ac)))]);
+        claims.push(...(pre.manual_verification ?? []));
         claims.push(...uncheckedPlanSteps(pre).filter((task) => task.status === "done" || task.status === "skipped").map((task) => task.id));
         // The same pass rule the merge records below: a Verification failure with no line beyond the base's is
         // pre-existing (pass*), so the automatic checks still run. The first merge's baseline is not stored yet.
@@ -5241,7 +5269,7 @@ export function registerImplTools(tools, H) {
         integration_head: multi(s) ? null : integrationHeadOrNull(s),
         ...(multi(s) ? { workspace: s.workspace, repos: Object.fromEntries(repoIds(s).map((id) => [id, { path: repoPath(s, id), integration_branch: repoOf(s, id).integration_branch, integration_head: integrationHeadOrNull(s, id) }])) } : {}),
         gate_run_id: s.gate_run_id,
-        ...(s.runtime ? { runtime_claims: Orb.runtimeClaims(s.acs, [...s.acs, ...s.verification]), runtime_verification: Object.fromEntries(s.verification.map(({ cmd }) => [Orb.commandClaim(cmd), cmd])), runtime_manual_checks: s.runtime.manual_checks ?? {}, runtime_evidence: curWave(s)?.merge?.runtime_evidence ?? {} } : {}),
+        ...(s.runtime ? { runtime_claims: [...Orb.runtimeClaims(s.acs, [...s.acs, ...s.verification]), ...(s.manual_verification ?? [])], runtime_verification: Object.fromEntries(s.verification.map(({ cmd }) => [Orb.commandClaim(cmd), cmd])), runtime_manual_checks: s.runtime.manual_checks ?? {}, runtime_evidence: curWave(s)?.merge?.runtime_evidence ?? {} } : {}),
         test_edit_review: testEditReview(),
         plan_defects: s.plan_defects ?? [],
         // what changed after the latest recorded merge was assigned: `complete` is refused until a merge has run with it
