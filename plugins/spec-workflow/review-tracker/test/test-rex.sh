@@ -70,6 +70,17 @@ checknot "the retry got a new block" "$OLD" "$NEW"
 check "…and the old pane was closed" "block close $OLD" "$(cat $T/rex/calls.log)"
 checkeq "…still three blocks" 3 "$(jq '.blocks | length' $T/tabs/review-x/tab.json)"
 
+print "== 2b. a Rex pane that exports only REX_BLOCK (no REX_SESSION) still runs live"
+mkmeta $T/m2b.json lane-blk $T/blk.md $T/tabs/blk
+before=$(calls run)
+OUT_B=$(env -u REX_SESSION REX_BLOCK=block:live-pane SPEC_LANE_META=$T/m2b.json node $CC task --read-only "review it" 2>$T/blk.err); RC_B=$?
+checkeq "REX_BLOCK only: same answer, exit 0" "0 $OUT_H" "$RC_B $OUT_B"
+checkeq "…in a Rex block" $(( before + 1 )) "$(calls run)"
+checkeq "…the sidecar names the resolved session" session:live "$(jq -r .session_id $T/blk.md.rex.json)"
+mkmeta $T/m4b.json lane-gone $T/gone.md $T/tabs/gone
+checkeq "a stale REX_BLOCK with no REX_SESSION stays headless" "$OUT_H" "$(env -u REX_SESSION REX_BLOCK=block:gone SPEC_LANE_META=$T/m4b.json node $CC task --read-only "review it" 2>/dev/null)"
+checkeq "…and wrote no sidecar" no "$([[ -e $T/gone.md.rex.json ]] && print yes || print no)"
+
 print "== 3. headless whenever Rex is unusable"
 mkmeta $T/m4.json lane-d $T/d.md $T/tabs/other
 before=$(calls run)
@@ -203,6 +214,14 @@ check "status shows it on the board" 'block:fake-' "$(rt status "{\"run_id\":\"$
 rt close_run "{\"run_id\":\"$RID\",\"reason\":\"test\",\"force\":true}" > /dev/null
 check "close_run closes the run's tab" "window close $(jq -r .window_id $OUTF.rex.json)" "$(cat $T/rex/calls.log)"
 rt_stop
+# A server started from a Rex pane that exports only REX_BLOCK
+( unset REX_SESSION; export REX_BLOCK=block:live-pane; rt_start $RT_SERVER $T/srv-blk.err
+  RID3=$(rt create_run '{"name":"blkrun","lanes":["claude"],"base_dir":"/tmp/rt-rex/run3"}' | jq -r .run_id)
+  mkdir -p $T/run3 && print "review prompt" > $T/run3/p.md
+  A3=$(rt assign_task "{\"run_id\":\"$RID3\",\"lane\":\"claude\",\"prompt_file\":\"/tmp/rt-rex/run3/p.md\"}")
+  print -r -- "$A3" | jq -r .command > $T/blk-cmd.txt
+  rt_stop )
+check "REX_BLOCK only: assign_task still prefixes the lane metadata" "SPEC_LANE_META=" "$(cat $T/blk-cmd.txt)"
 export REVIEW_TRACKER_REX=0
 rt_start $RT_SERVER $T/srv.err
 RID2=$(rt create_run '{"name":"plain","lanes":["claude"],"base_dir":"/tmp/rt-rex/run2"}' | jq -r .run_id)
