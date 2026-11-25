@@ -2982,19 +2982,24 @@ tools.adjudicate = {
     if (params.note !== undefined) requireString(params.note, "note");
     const f = liveFinding(state, params.finding_id); // a merged finding resolves to the one that carries it
     const d = G.defectOf(state, f.id);
-    if (f.disposition && params.force !== true)
-      throw new ToolError(`${f.id} already adjudicated ${f.disposition}; re-adjudication requires force=true plus a reason`);
-    if (f.disposition && params.force === true && !params.note)
-      throw new ToolError("forced re-adjudication requires a note explaining why");
     if (params.evidence !== undefined) requireString(params.evidence, "evidence");
     if (params.rebaseline !== undefined && typeof params.rebaseline !== "boolean") throw new ToolError("rebaseline must be a boolean");
     if (params.rebaseline) {
       if (!state.runtime) throw new ToolError("rebaseline applies to a runtime run only");
-      if (params.disposition !== "ADOPTED" || d.disposition !== "ADOPTED" || params.force !== true)
+      // d.disposition is the defect's: ADOPTED when a merged report was adopted even if this root never was, so the
+      // forced-re-adjudication note check below may not run. Require the note here.
+      if (params.disposition !== "ADOPTED" || d.disposition !== "ADOPTED" || params.force !== true || !params.note)
         throw new ToolError("rebaseline replaces the replay receipt of an ADOPTED finding: pass disposition ADOPTED, force=true, a note and the new verified receipt as evidence");
       if (params.runtime_obligation !== undefined) throw new ToolError("rebaseline and runtime_obligation are exclusive");
+      // A finding bound to a live pin has no replay receipt: adjudication would keep the pin and skip receipt validation.
+      if (f.runtime_obligation && planObligation(state, f.runtime_obligation))
+        throw new ToolError(`rebaseline replaces a replay receipt; ${f.id} is bound to pin ${f.runtime_obligation}, which has none`);
       if (!Orb.runtimeAssertion(params.evidence)) throw new ToolError("rebaseline needs evidence citing a verified OrbStack receipt (E- id) on the current review target");
     }
+    if (f.disposition && params.force !== true)
+      throw new ToolError(`${f.id} already adjudicated ${f.disposition}; re-adjudication requires force=true plus a reason`);
+    if (f.disposition && params.force === true && !params.note)
+      throw new ToolError("forced re-adjudication requires a note explaining why");
     if (state.runtime && params.user_decision !== undefined) {
       if (params.runtime_obligation !== undefined) throw new ToolError("runtime_obligation applies only to ADOPTED");
       f.runtime_disposition = null;

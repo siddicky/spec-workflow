@@ -90,6 +90,7 @@ try {
   assert.throws(() => call("adjudicate", { ...readopt, evidence: twoSided.evidence_id }), new RegExp(`replay receipt stays ${verified.evidence_id}`));
   assert.throws(() => call("adjudicate", { ...readopt, disposition: "STALE", rebaseline: true, evidence: twoSided.evidence_id }), /rebaseline replaces/);
   assert.throws(() => call("adjudicate", { ...readopt, rebaseline: true, evidence: "checked by hand" }), /rebaseline needs evidence/);
+  assert.throws(() => call("adjudicate", { ...readopt, note: undefined, rebaseline: true, evidence: twoSided.evidence_id }), /rebaseline replaces/, "rebaseline checks the note itself");
   assert.equal((await call("adjudicate", { ...readopt, evidence: verified.evidence_id })).runtime_disposition, verified.evidence_id, "citing the kept receipt still works");
   const rebased = await call("adjudicate", { ...readopt, rebaseline: true, evidence: twoSided.evidence_id });
   assert.equal(rebased.runtime_disposition, twoSided.evidence_id);
@@ -120,6 +121,8 @@ try {
   const obligation = await call("ledger_add", { run_id, severity: "MAJOR", description: "Plan must verify the response body in the build" });
   assert.throws(() => call("adjudicate", { run_id, finding_id: obligation.id, disposition: "ADOPTED", runtime_obligation: "P-9.1" }), /must name a pin/);
   await call("adjudicate", { run_id, finding_id: obligation.id, disposition: "ADOPTED", runtime_obligation: "P-1.1", cycle_fixed: 1 });
+  assert.throws(() => call("adjudicate", { run_id, finding_id: obligation.id, disposition: "ADOPTED", force: true, note: "rebaseline a pin", rebaseline: true, evidence: `E-${"0".repeat(32)}` }),
+    /bound to pin P-1\.1/, "a pinned finding has no replay receipt to rebaseline");
   await call("attest", { run_id, lane: "codex", attestations: [{ finding_id: obligation.id, stance: "FIXED", evidence: "P-1.1 names the response" }] });
   const gate = await call("gate_status", { run_id });
   assert.equal(gate.runtime_claims[0].build_obligation, "P-1.1");
