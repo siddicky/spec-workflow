@@ -5,10 +5,8 @@ description: Install the spec-workflow plugin, start a spec build or external pu
 tags: [quickstart, spec-workflow, development, navigation]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-11-22T23:14:15.676Z
+    at: 2026-11-25T18:39:58.657Z
 sources:
-  - id: openwiki-source-4f2678f93d3fd3835f9f2909
-    resource: repo://.github/workflows/test.yml
   - id: openwiki-source-70991026f1538e8215a8789e
     resource: repo://docs/development.md
   - id: openwiki-source-1453aa758a930efe85c45f2d
@@ -31,7 +29,7 @@ sources:
     resource: repo://plugins/spec-workflow/skills/spec-pr-review/SKILL.md
   - id: openwiki-source-23775c3de52f3ab95a13cb8b
     resource: repo://README.md
-generated: { by: "openwiki/0.9.0", at: "2026-11-22T23:14:15.676Z" }
+generated: { by: "openwiki/0.9.0", at: "2026-11-25T18:39:58.657Z" }
 ---
 
 # Repository Quickstart and Task Map
@@ -74,9 +72,11 @@ The interview writes `.claude/specs/<slug>.md`; planning writes `.claude/specs/<
 
 ## Review someone else's pull request
 
-Use `/spec-pr-review <PR url | owner/repo#N | N>` directly, or ask `/spec-flow` to review an external PR. The flow routes the request to PR review after a cost and lane brief and the operator's go-ahead; it routes a request to change a PR into the spec pipeline instead. Direct PR review refuses a PR authored by the operator. The review needs `gh`, the selected lane CLIs, and tracker 1.18.0 or newer; restart the session if the running server is older.
+Use `/spec-pr-review <PR url | owner/repo#N | N>` directly, or ask `/spec-flow` to review an external PR. The flow routes the request to PR review after a cost and lane brief and the operator's go-ahead; it routes a request to change a PR into the spec pipeline instead. Direct PR review refuses a PR authored by the operator. The review needs `gh`, the selected lane CLIs, and tracker 1.20.0 or newer; restart the session if the running server is older.
 
 The skill fetches the PR into a detached worktree pinned to its head SHA, creates a tracker run with the `pr` skeleton, and launches read-only lens-based discovery and verification lanes. It treats PR text and deployment output as untrusted review material, not instructions. Codex cross-examines findings from Claude lanes, and a Claude lane cross-examines Codex findings. By default the operator runs local deployment checks against the pinned head; `--no-deploy` skips them and labels findings as read in code, not run. A changed head requires a new run, with prior findings carried forward when appropriate.
+
+For a runtime review, adopting a finding requires a verified receipt; invalidating one requires a contradicted receipt or the operator's ruling. Receipt level also limits the draft: only an `app` check supports calling an effect reproduced, while `sql` and `unit` checks have narrower wording.
 
 The operator scopes the review. The skill writes a review and queues a draft for the operator to approve, edit or reject; it neither edits the author's code nor posts the review itself. It stops deployments, closes the run and removes the head worktree on exit while retaining the brief, tracker evidence and review file. See [Pull Request Review](workflows/pr-review.md) for receipt requirements, adjudication and delivery limitations.
 
@@ -84,7 +84,7 @@ The operator scopes the review. The skill writes a review and queues a draft for
 
 - **Skills** under [`plugins/spec-workflow/skills/`](../plugins/spec-workflow/skills/) orchestrate the operator-facing stages. The server and deterministic runners own lifecycle rules, routing, gates and refusals; add a contract test when changing a rule rather than relying only on skill instructions.
 - **MCP and tracker:** [`.mcp.json`](../plugins/spec-workflow/.mcp.json) registers both `review-tracker` and `orbstack` through the packaged launcher. The Node ESM server and runners live under [`review-tracker/`](../plugins/spec-workflow/review-tracker/). The run index defaults to `${XDG_STATE_HOME:-~/.local/state}/review-tracker/`, overridable with `REVIEW_TRACKER_STATE_DIR`. Project review state lives in `review-run/`; build state, worktrees and artifacts live in `.spec-ralph/`. A workspace uses its root's `.spec-ralph/`; an individual run's tracker is authoritative over the workspace index. See [Tracker Runtime and State](architecture/tracker-runtime.md).
-- **Companions and integrations:** model-specific companion scripts launch review and execution lanes; the optional Orca plugin is a separate UI, not the source of tracker state. It reads state files without writing them or calling the tracker, and its Go action sends `spec-flow` to a Claude agent, retaining the workflow's approval checkpoints. See [Model Companions and Review Lanes](integrations/model-lanes.md) and [Orca Pipeline Panel](integrations/orca-panel.md).
+- **Companions and integrations:** model-specific companion scripts launch review and execution lanes; the optional Orca plugin is a separate UI, not the source of tracker state. It reads state files without writing them or calling the tracker, and its Go action sends `spec-flow` to a Claude agent, retaining the workflow's approval checkpoints. See [Model Companions and Review Lanes](integrations/model-lanes.md) and [Orca plugin README](../orca-plugin/README.md).
 
 ## Find the right route
 
@@ -96,7 +96,7 @@ The operator scopes the review. The skill writes a review and queues a draft for
 | Change task routing, worktrees, checks, merge or wave gates | [Implementation Waves and Verification](workflows/build-waves.md) |
 | Change tracker dispatch, persistence, locks or workspace claims | [Tracker Runtime and State](architecture/tracker-runtime.md) |
 | Configure model lanes, roles or optional TypeSafe | [Model Companions and Review Lanes](integrations/model-lanes.md) |
-| Work on the separate Orca UI | [Orca Pipeline Panel](integrations/orca-panel.md) |
+| Work on the separate Orca UI | [Orca Panel Integration](integrations/orca-panel.md) and [Orca plugin README](../orca-plugin/README.md) |
 | Investigate deployments, receipts or runtime evidence | [OrbStack Deployments and Runtime Evidence](integrations/runtime-evidence.md) |
 | Recover, pause or dispatch a run, or capture experiments | [Recovery, Dispatch and Experiment Capture](operations/recovery-and-dispatch.md) |
 | Select or extend contract coverage | [Testing and Contract Shards](testing/test-suite.md) |
@@ -112,7 +112,7 @@ zsh plugins/spec-workflow/review-tracker/test/test-pr-stage.sh
 node --test orca-plugin/test
 ```
 
-The tracker runner isolates shards in private temporary roots with separate server sessions; `RT_JOBS` controls parallelism, `RT_LOGS` selects the retained log directory, and `RT_KEEP=1` preserves a failing shard's root. The suites make no paid model calls. They target macOS, using `/private/tmp` and BSD tools; CI uses macOS, Node 22 and `uv`. Linux can run many shards with `zsh` and `jq`, but compare platform-specific failures with `main`. For lifecycle changes, generated sequence tests exercise accepted next actions; runner and workspace suites exercise real Git repositories with a fake executor.
+The tracker runner isolates shards in private temporary roots with separate server sessions; `RT_JOBS` controls parallelism, `RT_LOGS` selects the retained log directory, and `RT_KEEP=1` preserves a failing shard's root. The suites make no paid model calls. They target macOS, using `/private/tmp` and BSD tools; The development guide says there is no CI and asks contributors to run the suite locally before a PR with Node 22 and `uv`; the previously referenced CI workflow is absent. Linux can run many shards with `zsh` and `jq`, but compare platform-specific failures with `main`. For lifecycle changes, generated sequence tests exercise accepted next actions; runner and workspace suites exercise real Git repositories with a fake executor.
 
 The focused PR-stage contract test checks the PR prompt skeleton, head-worktree lane assignment, receipt-dependent dispositions, cross-examination and closing a held review.
 

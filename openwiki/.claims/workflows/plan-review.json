@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "pageVersion": "sha256:a28431293eb3db234d76f157b0140292c0183c99cd5397da4ed14dbca5c1c8e7",
+  "pageVersion": "sha256:50061690c8efa80da9702523ef7cd73e094091629b622dd82e03a917123c2ef9",
   "claims": [
     {
       "id": "claim_19575eaed77846cc91bacac3a378f9ce",
@@ -8,21 +8,21 @@
       "evidence": [
         {
           "resource": "repo://plugins/spec-workflow/review-tracker/server/review-tracker.mjs",
-          "version": "repo-file-v1:sha256:f47efb3edee4a9dbce117f03d427f77a9242fe42d1df9a8265f01aa47e82ebca"
+          "version": "repo-file-v1:sha256:db5d9ef36262a0e043a2862e1d8c86d69a2a4f803fb90eaa0c7d5a83afc34a25"
         },
         {
           "resource": "repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md",
-          "version": "repo-file-v1:sha256:9b1b6b482ee71e35378cc7fbbb486f1a9295defed06ca2db19ae1b4db181fc95"
+          "version": "repo-file-v1:sha256:4d8db78d3c98d1b8c2790a4abc96d180230348e25eec1e1a4d3a963c3221d9d5"
         }
       ]
     },
     {
       "id": "claim_1d9088eb9c29473488caaf104d8dfcbf",
-      "statement": "The skill requires a user-approved roster and paid-call estimate, checks tracker version 1.17.0, and uses runtime-enabled runs; its default gated review combines verification and blind discovery, with attack review in combo mode.",
+      "statement": "The skill requires a user-approved roster and paid-call estimate, checks tracker version 1.25.0, and uses runtime-enabled runs; its default gated review combines verification and blind discovery, with attack review in combo mode.",
       "evidence": [
         {
           "resource": "repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md",
-          "version": "repo-file-v1:sha256:9b1b6b482ee71e35378cc7fbbb486f1a9295defed06ca2db19ae1b4db181fc95"
+          "version": "repo-file-v1:sha256:4d8db78d3c98d1b8c2790a4abc96d180230348e25eec1e1a4d3a963c3221d9d5"
         }
       ]
     },
@@ -36,7 +36,7 @@
         },
         {
           "resource": "repo://plugins/spec-workflow/review-tracker/server/review-tracker.mjs",
-          "version": "repo-file-v1:sha256:f47efb3edee4a9dbce117f03d427f77a9242fe42d1df9a8265f01aa47e82ebca"
+          "version": "repo-file-v1:sha256:db5d9ef36262a0e043a2862e1d8c86d69a2a4f803fb90eaa0c7d5a83afc34a25"
         }
       ]
     },
@@ -46,11 +46,11 @@
       "evidence": [
         {
           "resource": "repo://plugins/spec-workflow/review-tracker/server/prompts.mjs",
-          "version": "repo-file-v1:sha256:95686a60b6fd567daa5099cf457c75a764ba372658e97470cec51cbafc694d58"
+          "version": "repo-file-v1:sha256:6270ec0974af85bd03227c11cb01baef18df49ca94ade070b48bb785d16498a2"
         },
         {
           "resource": "repo://plugins/spec-workflow/review-tracker/server/review-tracker.mjs",
-          "version": "repo-file-v1:sha256:f47efb3edee4a9dbce117f03d427f77a9242fe42d1df9a8265f01aa47e82ebca"
+          "version": "repo-file-v1:sha256:db5d9ef36262a0e043a2862e1d8c86d69a2a4f803fb90eaa0c7d5a83afc34a25"
         }
       ]
     },
@@ -60,7 +60,7 @@
       "evidence": [
         {
           "resource": "repo://plugins/spec-workflow/review-tracker/server/review-tracker.mjs",
-          "version": "repo-file-v1:sha256:f47efb3edee4a9dbce117f03d427f77a9242fe42d1df9a8265f01aa47e82ebca"
+          "version": "repo-file-v1:sha256:db5d9ef36262a0e043a2862e1d8c86d69a2a4f803fb90eaa0c7d5a83afc34a25"
         }
       ]
     },
@@ -70,7 +70,7 @@
       "evidence": [
         {
           "resource": "repo://plugins/spec-workflow/review-tracker/server/prompts.mjs",
-          "version": "repo-file-v1:sha256:95686a60b6fd567daa5099cf457c75a764ba372658e97470cec51cbafc694d58"
+          "version": "repo-file-v1:sha256:6270ec0974af85bd03227c11cb01baef18df49ca94ade070b48bb785d16498a2"
         }
       ]
     },
@@ -84,11 +84,11 @@
         },
         {
           "resource": "repo://plugins/spec-workflow/review-tracker/server/prompts.mjs",
-          "version": "repo-file-v1:sha256:95686a60b6fd567daa5099cf457c75a764ba372658e97470cec51cbafc694d58"
+          "version": "repo-file-v1:sha256:6270ec0974af85bd03227c11cb01baef18df49ca94ade070b48bb785d16498a2"
         },
         {
           "resource": "repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md",
-          "version": "repo-file-v1:sha256:9b1b6b482ee71e35378cc7fbbb486f1a9295defed06ca2db19ae1b4db181fc95"
+          "version": "repo-file-v1:sha256:4d8db78d3c98d1b8c2790a4abc96d180230348e25eec1e1a4d3a963c3221d9d5"
         }
       ]
     },
@@ -102,7 +102,7 @@
         },
         {
           "resource": "repo://plugins/spec-workflow/review-tracker/server/review-tracker.mjs",
-          "version": "repo-file-v1:sha256:f47efb3edee4a9dbce117f03d427f77a9242fe42d1df9a8265f01aa47e82ebca"
+          "version": "repo-file-v1:sha256:db5d9ef36262a0e043a2862e1d8c86d69a2a4f803fb90eaa0c7d5a83afc34a25"
         },
         {
           "resource": "repo://plugins/spec-workflow/review-tracker/test/reliability.mjs",
@@ -116,7 +116,7 @@
       "evidence": [
         {
           "resource": "repo://plugins/spec-workflow/review-tracker/server/review-tracker.mjs",
-          "version": "repo-file-v1:sha256:f47efb3edee4a9dbce117f03d427f77a9242fe42d1df9a8265f01aa47e82ebca"
+          "version": "repo-file-v1:sha256:db5d9ef36262a0e043a2862e1d8c86d69a2a4f803fb90eaa0c7d5a83afc34a25"
         },
         {
           "resource": "repo://plugins/spec-workflow/review-tracker/test/reliability.mjs",
@@ -134,7 +134,7 @@
         },
         {
           "resource": "repo://plugins/spec-workflow/review-tracker/server/review-tracker.mjs",
-          "version": "repo-file-v1:sha256:f47efb3edee4a9dbce117f03d427f77a9242fe42d1df9a8265f01aa47e82ebca"
+          "version": "repo-file-v1:sha256:db5d9ef36262a0e043a2862e1d8c86d69a2a4f803fb90eaa0c7d5a83afc34a25"
         }
       ]
     },
@@ -144,11 +144,11 @@
       "evidence": [
         {
           "resource": "repo://plugins/spec-workflow/review-tracker/server/review-tracker.mjs",
-          "version": "repo-file-v1:sha256:f47efb3edee4a9dbce117f03d427f77a9242fe42d1df9a8265f01aa47e82ebca"
+          "version": "repo-file-v1:sha256:db5d9ef36262a0e043a2862e1d8c86d69a2a4f803fb90eaa0c7d5a83afc34a25"
         },
         {
           "resource": "repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md",
-          "version": "repo-file-v1:sha256:9b1b6b482ee71e35378cc7fbbb486f1a9295defed06ca2db19ae1b4db181fc95"
+          "version": "repo-file-v1:sha256:4d8db78d3c98d1b8c2790a4abc96d180230348e25eec1e1a4d3a963c3221d9d5"
         }
       ]
     },
@@ -162,7 +162,7 @@
         },
         {
           "resource": "repo://plugins/spec-workflow/review-tracker/server/review-tracker.mjs",
-          "version": "repo-file-v1:sha256:f47efb3edee4a9dbce117f03d427f77a9242fe42d1df9a8265f01aa47e82ebca"
+          "version": "repo-file-v1:sha256:db5d9ef36262a0e043a2862e1d8c86d69a2a4f803fb90eaa0c7d5a83afc34a25"
         }
       ]
     },
@@ -186,7 +186,7 @@
         },
         {
           "resource": "repo://plugins/spec-workflow/review-tracker/server/review-tracker.mjs",
-          "version": "repo-file-v1:sha256:f47efb3edee4a9dbce117f03d427f77a9242fe42d1df9a8265f01aa47e82ebca"
+          "version": "repo-file-v1:sha256:db5d9ef36262a0e043a2862e1d8c86d69a2a4f803fb90eaa0c7d5a83afc34a25"
         }
       ]
     },
@@ -200,7 +200,7 @@
         },
         {
           "resource": "repo://plugins/spec-workflow/review-tracker/server/review-tracker.mjs",
-          "version": "repo-file-v1:sha256:f47efb3edee4a9dbce117f03d427f77a9242fe42d1df9a8265f01aa47e82ebca"
+          "version": "repo-file-v1:sha256:db5d9ef36262a0e043a2862e1d8c86d69a2a4f803fb90eaa0c7d5a83afc34a25"
         }
       ]
     },
@@ -214,7 +214,7 @@
         },
         {
           "resource": "repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md",
-          "version": "repo-file-v1:sha256:9b1b6b482ee71e35378cc7fbbb486f1a9295defed06ca2db19ae1b4db181fc95"
+          "version": "repo-file-v1:sha256:4d8db78d3c98d1b8c2790a4abc96d180230348e25eec1e1a4d3a963c3221d9d5"
         }
       ]
     },
@@ -228,7 +228,7 @@
         },
         {
           "resource": "repo://plugins/spec-workflow/review-tracker/server/review-tracker.mjs",
-          "version": "repo-file-v1:sha256:f47efb3edee4a9dbce117f03d427f77a9242fe42d1df9a8265f01aa47e82ebca"
+          "version": "repo-file-v1:sha256:db5d9ef36262a0e043a2862e1d8c86d69a2a4f803fb90eaa0c7d5a83afc34a25"
         }
       ]
     },
@@ -238,11 +238,11 @@
       "evidence": [
         {
           "resource": "repo://plugins/spec-workflow/review-tracker/server/review-tracker.mjs",
-          "version": "repo-file-v1:sha256:f47efb3edee4a9dbce117f03d427f77a9242fe42d1df9a8265f01aa47e82ebca"
+          "version": "repo-file-v1:sha256:db5d9ef36262a0e043a2862e1d8c86d69a2a4f803fb90eaa0c7d5a83afc34a25"
         },
         {
           "resource": "repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md",
-          "version": "repo-file-v1:sha256:9b1b6b482ee71e35378cc7fbbb486f1a9295defed06ca2db19ae1b4db181fc95"
+          "version": "repo-file-v1:sha256:4d8db78d3c98d1b8c2790a4abc96d180230348e25eec1e1a4d3a963c3221d9d5"
         }
       ]
     },
@@ -252,7 +252,7 @@
       "evidence": [
         {
           "resource": "repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md",
-          "version": "repo-file-v1:sha256:9b1b6b482ee71e35378cc7fbbb486f1a9295defed06ca2db19ae1b4db181fc95"
+          "version": "repo-file-v1:sha256:4d8db78d3c98d1b8c2790a4abc96d180230348e25eec1e1a4d3a963c3221d9d5"
         }
       ]
     },
@@ -276,7 +276,7 @@
       "evidence": [
         {
           "resource": "repo://plugins/spec-workflow/review-tracker/server/review-tracker.mjs",
-          "version": "repo-file-v1:sha256:f47efb3edee4a9dbce117f03d427f77a9242fe42d1df9a8265f01aa47e82ebca"
+          "version": "repo-file-v1:sha256:db5d9ef36262a0e043a2862e1d8c86d69a2a4f803fb90eaa0c7d5a83afc34a25"
         }
       ]
     },
@@ -290,17 +290,115 @@
         },
         {
           "resource": "repo://plugins/spec-workflow/review-tracker/server/prompts.mjs",
-          "version": "repo-file-v1:sha256:95686a60b6fd567daa5099cf457c75a764ba372658e97470cec51cbafc694d58"
+          "version": "repo-file-v1:sha256:6270ec0974af85bd03227c11cb01baef18df49ca94ade070b48bb785d16498a2"
         },
         {
           "resource": "repo://plugins/spec-workflow/review-tracker/test/test-pr-stage.sh",
-          "version": "repo-file-v1:sha256:e25fe80887aa99c289cb58bb40eefcb1a1749382b61c926bf5d7d39991c26be9"
+          "version": "repo-file-v1:sha256:e3d3fbdb15624ebc5b0ba7977113a8068cd1c660701831ffefb82d806f3fed04"
+        }
+      ]
+    },
+    {
+      "id": "claim_b338edd042ef4fdba7627f064de8a680",
+      "statement": "For runtime reviews, reconciliation requires contradicted evidence for rejection or verified evidence for deferral keyed to the lane and local finding; mapping alone requires no receipt, and a quoted user decision can substitute only for rejection.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/review-tracker.mjs#L2480-L2510",
+          "version": "repo-lines-v1:sha256:6fca6649b78530bc47b199d589f2e61e40438ba1a4e277a3c80e6725cf805ae6:eyJzZWxlY3RlZExpbmVDb3VudCI6MzEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImE2MTRiNmYxZjRlZThlNjM1ZjEwYTQ3MDJkOWFjM2IxZDQzMzQ4MjE5YzMxYTgzMWUwYmMxZjBlOGMxMjA3ODAiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjMwM2Q3ZDMwMGI5YmVjN2M5NWRkNmY1MWJiOWU2NGUyNTk3MGQ1ZDQ0NWJlZTE4MzdlYmQ0ZDA1OGFkN2Y2MTgiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjQzMjQwNjIyOGJlYTQxMWZiMDJiZDNmOWE2Yjg0OTZkMjkxYzhkZGZmYmEzNjQ2OTA0NThkZTI3YjFmZGY4YWQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjFmY2E0ZDVjY2RjN2U4MWVhZTg4NjgxMzBkMjIxNTQ4YzNkMTI5NzFiYjk2MDQ0ODQ4MGVhNTk5MDRkZjE2YmQifQ"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md",
+          "version": "repo-file-v1:sha256:4d8db78d3c98d1b8c2790a4abc96d180230348e25eec1e1a4d3a963c3221d9d5"
+        }
+      ]
+    },
+    {
+      "id": "claim_d24681f706b64314b0c22f8ccadc70f0",
+      "statement": "Runtime adjudication validates verified receipts for adoption and contradicted receipts for invalidation or staleness, with a current gated plan pin for adopted future behavior or a user decision for rejection as alternatives; receipts must match the claim, outcome, target and current source fingerprint.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/review-tracker.mjs#L1171-L1194",
+          "version": "repo-lines-v1:sha256:c1b0ae0b9ed45471ff496fd12214dd4c0350156ae4bab860f3f35781493a81fc:eyJzZWxlY3RlZExpbmVDb3VudCI6MjQsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjIxNTg5ZmRkNTZmOTFlMWIyMGMxMzc2Zjg2YTk3ZTYzZGZhZWZmZTY3ZTFlMTcyYzNkMDI3NTg5MmUxZjQwMzUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQxMmNhMzQ1Y2NmNzViZjljMDgwNmJjZTY5NWJlOGRlODA4Yjc5OTg0MjUxYTdhNTRkMjAyY2Y2MTAxZGQ0NTEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjIyYzI2MWY2NzM5MzI2ZTMzMjQ3MTE2YzhiMDZhZWZjNzZmNDcxOGJhMmI5ZDkzYzQ0Zjg4NzdmMGNjN2NjOTQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImRmOTZhYTljNmQ3ODZmMDBkYWU5ZTU1NDU0MzUxMGRiZTBmZGFkZmYwOTUzZTRjYzhhMWRhODY4MDRmNmM1YTQifQ"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/review-tracker.mjs#L3065-L3142",
+          "version": "repo-lines-v1:sha256:b90032dd602aae9cfaa09a4f9b77a577f510400ef2adab1d805e23f6e48da919:eyJzZWxlY3RlZExpbmVDb3VudCI6NzgsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjExZjQzN2JiNzljYjc0OWFmZTc1NTIzNDZlNjU0OGJiYzdmZGUzNTc0NTE5MGE1MjU2ZjAzNWJjZDlhOWNjNDciLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjBlOTM2ZTIzMDBhZTUyMDI1OTg1MTk2ZWU1ZDdiZWFkMGQwZWI3MzhhYjQ4ZDYwODE2NDZkZDM1MjY2MTlhNGQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjlkNWYzMzhiY2IwYzY5NzdiOGRhNDNkYTRlMWM1ZDI2OTg5NzZiMzA5MTk1OWU0OWNkZmZkMGM3MzEwNGRhMTAiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjdiZGJkYzM0YzA2OWY0ZDY1OGVlZDRmMDFkOGFhY2RhYjJkNjg3ODhjZmY0NTVjMTQzNzQ0ZTgyM2ViNjhlNGQifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_190dda0fa2494098bd4fd573b08f70fd",
+      "statement": "Runtime plan attestations require outcome-specific receipts except CANNOT-VERIFY and qualifying FIXED plan obligations; a FIXED replay must use the baseline assertion command and service and demonstrate a different expected observation.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/review-tracker.mjs#L2181-L2222",
+          "version": "repo-lines-v1:sha256:b7744f900dbe116bc726a413e4fb754e73c8e805f5f23fb9dfef7781fa7a6d83:eyJzZWxlY3RlZExpbmVDb3VudCI6NDIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImUyNGU2ZTU4ZWU5OTM2MGNhYjU5YzkwNDIwZjhkMDUyYzQxOGQxZTZlNTk0NjE4ZjM5YTJmMzIxNDk2NGFjYTgiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImIyMzJjMTk3N2NjN2M4MmE5NGEzZmZmZmI1YjVmZmUyNjA0OGJlMzI2Y2QzNTAzNGE1ODc0NDc2NDgwZThkZTYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjE1ZmRhM2VlNzczMDEzOGY1YjY5MGNkNTJjNmZkY2EyZmQzZmRjMDAxNGI4YjhjODU3YTdkYzljMmVkZWI2ZTkiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImY5ZDRjYTk4M2ZhOTRkZDg2MjRjM2E2NGM1YTg0NDY4NGZhNzNlMWYwNWQ1NWY1Y2VjNjBmNDNjODUyYzQ5YjUifQ"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/test-pr-stage.sh#L79-L90",
+          "version": "repo-lines-v1:sha256:ff726a897013e74f2bd9f98b4988e9c87d709b541d7596a2b6818780e9e17e04:eyJzZWxlY3RlZExpbmVDb3VudCI6MTIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjVhNTU4N2JjMjg3Yjk2N2M0YTZmMWVjMGU2YjFkMjBjNDY4YzJlMTUzYzJkNTJmNTA0OWI3ZmY1NGFmYjIxZmEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjU5NjFiOGI0NzE1OWY5ZDk3YTBlZGUwMmJkY2QxZDM1N2UxN2ZhMDFjM2Y0NjdjYjZlNzVjNjExYmI0ZmVhMDciLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjQ5ZjdmZTdhZmZhMTRhZDI4MWU2MTM2MzllOWMyODUwZmJhNjExMDcxZjI2ZDNjZTg4N2YyNzJmNDFlMWY5NzMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImI3MTdmMzdkMmE5ZmFiM2IxMDRiMmJlNTI4NDQ5MjM4M2ZlMDljZDJkN2E3MjUwODVlMDE5N2Y1YzAyZjEzMGIifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_431ac68c51814ba398466d1fd918a167",
+      "statement": "Review skeletons request structured findings through submit_review, falling back to a SPEC_FLOW_REVIEW JSON line when the tool is unavailable or fails for a reason unrelated to the findings.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/prompts.mjs#L44-L51",
+          "version": "repo-lines-v1:sha256:9b1ca3f4c28ee2000e72db89d039e84f24a665dfe015d00f7bd5b3fdbf496a6a:eyJzZWxlY3RlZExpbmVDb3VudCI6OCwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiOGI4MjRlNDY1YzE3MjkyYzkzYmMwZmYyZWEwYjI4OGZlODBlMDI4ZTYxYTE1YTY5YmM5OWE3NGU1NzJmMWNjMSIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMDFiYTQ3MTljODBiNmZlOTExYjA5MWE3YzA1MTI0YjY0ZWVlY2U5NjRlMDljMDU4ZWY4Zjk4MDVkYWNhNTQ2YiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiMDdhYTE2NjI5MjNjOTg2NDU4MjdjYWJlMzQ3MTYwZGMxMWE3YzA1MTBlM2Y4NWZmOGIwMGI5NmVhNzk4MWEwOCIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiYmNmY2E0ZjE5ZTJhMTQxMjc5Yjk4OTU3Njg5MGNmMDBhOWQzZDA1YWViMmM5MzAxZjJkZDdmNzYxNjc0NzU1YSJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_2e67d6df62934b8c9faf51f53ca94efd",
+      "statement": "The skill permits optional role-scoped lane MCP integrations on tracker version 1.22.0 or later, recommends read-only access and denying write tools, and records the review source.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/prompts.mjs",
+          "version": "repo-file-v1:sha256:6270ec0974af85bd03227c11cb01baef18df49ca94ade070b48bb785d16498a2"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/review-tracker.mjs",
+          "version": "repo-file-v1:sha256:db5d9ef36262a0e043a2862e1d8c86d69a2a4f803fb90eaa0c7d5a83afc34a25"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md",
+          "version": "repo-file-v1:sha256:4d8db78d3c98d1b8c2790a4abc96d180230348e25eec1e1a4d3a963c3221d9d5"
+        }
+      ]
+    },
+    {
+      "id": "claim_9172514fa1804139b3a58e221d809d0b",
+      "statement": "Review policy treats checks that can pass without running tests or evidence credited to the wrong revision as EXPECTED gate defects, at least MAJOR when used for an AC or gate; the tracker protects flagged structured findings from downgrade, deferral and removal in replacement results.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/prompts.mjs",
+          "version": "repo-file-v1:sha256:6270ec0974af85bd03227c11cb01baef18df49ca94ade070b48bb785d16498a2"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/review-tracker.mjs",
+          "version": "repo-file-v1:sha256:db5d9ef36262a0e043a2862e1d8c86d69a2a4f803fb90eaa0c7d5a83afc34a25"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md",
+          "version": "repo-file-v1:sha256:4d8db78d3c98d1b8c2790a4abc96d180230348e25eec1e1a4d3a963c3221d9d5"
+        }
+      ]
+    },
+    {
+      "id": "claim_2ca4ea14e0034f1191881ff46ec75cec",
+      "statement": "Runtime re-adoption can preserve the existing baseline receipt; forced re-adjudication with rebaseline replaces it with a verified receipt for subsequent fix replay.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/review-tracker.mjs",
+          "version": "repo-file-v1:sha256:db5d9ef36262a0e043a2862e1d8c86d69a2a4f803fb90eaa0c7d5a83afc34a25"
         }
       ]
     }
   ],
   "verification": {
     "by": "openwiki/0.9.0",
-    "at": "2026-11-22T23:14:15.676Z"
+    "at": "2026-11-25T18:39:58.657Z"
   }
 }

@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "pageVersion": "sha256:0da9c575d80d55e26c7aa9e5bb59bb7615087ab96e18e60851d61192f0465c56",
+  "pageVersion": "sha256:6510ec34d8086336a8c7c53cf817a7fb72b1bfd58749358073c4159ab350e9b5",
   "claims": [
     {
       "id": "claim_2b957df53a9f4431a90cce99473e85e7",
@@ -8,11 +8,11 @@
       "evidence": [
         {
           "resource": "repo://plugins/spec-workflow/review-tracker/test/rt-shard.zsh",
-          "version": "repo-file-v1:sha256:688a90a9a0f3d6548bce86a5b635d4ada91864ff3a62f9f0c3d4334a8977d65e"
+          "version": "repo-file-v1:sha256:453eda1f87ed9a017b084ba1cb492f09f04259da28c250b44f2c278fd4db09aa"
         },
         {
           "resource": "repo://plugins/spec-workflow/review-tracker/test/run-all.sh",
-          "version": "repo-file-v1:sha256:ab479978de15ec7d81e63c6843365b0d0bcbc5fa5161e9b21e8d8a5facf72653"
+          "version": "repo-file-v1:sha256:fd603d48f13d45f00d05e0ab0428ad6719dfed3f10d1e78ea70fcc8a730a0ea3"
         }
       ]
     },
@@ -22,7 +22,7 @@
       "evidence": [
         {
           "resource": "repo://plugins/spec-workflow/review-tracker/test/rt-shard.zsh",
-          "version": "repo-file-v1:sha256:688a90a9a0f3d6548bce86a5b635d4ada91864ff3a62f9f0c3d4334a8977d65e"
+          "version": "repo-file-v1:sha256:453eda1f87ed9a017b084ba1cb492f09f04259da28c250b44f2c278fd4db09aa"
         }
       ]
     },
@@ -42,25 +42,21 @@
       "evidence": [
         {
           "resource": "repo://plugins/spec-workflow/review-tracker/test/run-all-selftest.sh",
-          "version": "repo-file-v1:sha256:d0b0c036149c98158bc951437dfef72ee7f133da44dfb446e269adf0911b18e2"
+          "version": "repo-file-v1:sha256:1a0e97faf8c65cb5a71606871f4fa11a4f94008ce7ea8ffdaf4f863c62014e76"
         },
         {
           "resource": "repo://plugins/spec-workflow/review-tracker/test/run-all.sh",
-          "version": "repo-file-v1:sha256:ab479978de15ec7d81e63c6843365b0d0bcbc5fa5161e9b21e8d8a5facf72653"
+          "version": "repo-file-v1:sha256:fd603d48f13d45f00d05e0ab0428ad6719dfed3f10d1e78ea70fcc8a730a0ea3"
         }
       ]
     },
     {
       "id": "claim_f2e9ae02ca1641c29818c48c5ddf220c",
-      "statement": "Tracker suites target macOS and CI runs them on macOS 15 with Node 22, uv and eight jobs; Linux can have platform-related failures and two implementation checks require uv on the login PATH.",
+      "statement": "Tracker suites target macOS; the development guide says there is no CI and calls for local runs before a PR with Node 22 and uv. Linux can have platform-related failures and two implementation checks require uv on the login PATH.",
       "evidence": [
         {
-          "resource": "repo://.github/workflows/test.yml",
-          "version": "repo-file-v1:sha256:33fc00ad4feb2f986dff1d562b939152a9a9b9606a0f9d66dd58203ae73a23ae"
-        },
-        {
           "resource": "repo://docs/development.md",
-          "version": "repo-file-v1:sha256:9fa27b274f4cceed320344a3230c479821b05eeb949045cce194188db87e5245"
+          "version": "repo-file-v1:sha256:b7c2255adabfef49253be5b1c4b7d132d3d39b8ed807b30348451f1b3616d7b7"
         }
       ]
     },
@@ -70,7 +66,7 @@
       "evidence": [
         {
           "resource": "repo://docs/development.md",
-          "version": "repo-file-v1:sha256:9fa27b274f4cceed320344a3230c479821b05eeb949045cce194188db87e5245"
+          "version": "repo-file-v1:sha256:b7c2255adabfef49253be5b1c4b7d132d3d39b8ed807b30348451f1b3616d7b7"
         }
       ]
     },
@@ -84,7 +80,7 @@
         },
         {
           "resource": "repo://plugins/spec-workflow/review-tracker/test/test-impl-seq.sh",
-          "version": "repo-file-v1:sha256:d887d5c65b8cef9fdf49f193b91ff0a837d698711994efa594aaea1bb3e7c6ec"
+          "version": "repo-file-v1:sha256:9f6dda2833222cdd2948b9ff3d3deb10230494dcfc7aa479b202851dca7a2632"
         }
       ]
     },
@@ -104,11 +100,11 @@
       "evidence": [
         {
           "resource": "repo://docs/development.md",
-          "version": "repo-file-v1:sha256:9fa27b274f4cceed320344a3230c479821b05eeb949045cce194188db87e5245"
+          "version": "repo-file-v1:sha256:b7c2255adabfef49253be5b1c4b7d132d3d39b8ed807b30348451f1b3616d7b7"
         },
         {
           "resource": "repo://plugins/spec-workflow/review-tracker/test/test-impl-seq.sh",
-          "version": "repo-file-v1:sha256:d887d5c65b8cef9fdf49f193b91ff0a837d698711994efa594aaea1bb3e7c6ec"
+          "version": "repo-file-v1:sha256:9f6dda2833222cdd2948b9ff3d3deb10230494dcfc7aa479b202851dca7a2632"
         }
       ]
     },
@@ -136,11 +132,11 @@
       "evidence": [
         {
           "resource": "repo://plugins/spec-workflow/review-tracker/test/orbstack.mjs",
-          "version": "repo-file-v1:sha256:bb9d38ab3b409bd324ce6f3b6e7691ed66ed25473296f5601a3e574b98e0f130"
+          "version": "repo-file-v1:sha256:8c64e0bef41487c2d2a695697a1ca2f8fa77c80e4e35265f3414e1dbc721f900"
         },
         {
           "resource": "repo://plugins/spec-workflow/review-tracker/test/run-all.sh",
-          "version": "repo-file-v1:sha256:ab479978de15ec7d81e63c6843365b0d0bcbc5fa5161e9b21e8d8a5facf72653"
+          "version": "repo-file-v1:sha256:fd603d48f13d45f00d05e0ab0428ad6719dfed3f10d1e78ea70fcc8a730a0ea3"
         }
       ]
     },
@@ -150,7 +146,7 @@
       "evidence": [
         {
           "resource": "repo://docs/development.md",
-          "version": "repo-file-v1:sha256:9fa27b274f4cceed320344a3230c479821b05eeb949045cce194188db87e5245"
+          "version": "repo-file-v1:sha256:b7c2255adabfef49253be5b1c4b7d132d3d39b8ed807b30348451f1b3616d7b7"
         }
       ]
     },
@@ -160,11 +156,11 @@
       "evidence": [
         {
           "resource": "repo://plugins/spec-workflow/review-tracker/test/rt-shard.zsh",
-          "version": "repo-file-v1:sha256:688a90a9a0f3d6548bce86a5b635d4ada91864ff3a62f9f0c3d4334a8977d65e"
+          "version": "repo-file-v1:sha256:453eda1f87ed9a017b084ba1cb492f09f04259da28c250b44f2c278fd4db09aa"
         },
         {
           "resource": "repo://plugins/spec-workflow/review-tracker/test/run-all.sh",
-          "version": "repo-file-v1:sha256:ab479978de15ec7d81e63c6843365b0d0bcbc5fa5161e9b21e8d8a5facf72653"
+          "version": "repo-file-v1:sha256:fd603d48f13d45f00d05e0ab0428ad6719dfed3f10d1e78ea70fcc8a730a0ea3"
         }
       ]
     },
@@ -174,11 +170,11 @@
       "evidence": [
         {
           "resource": "repo://plugins/spec-workflow/review-tracker/test/run-all.sh",
-          "version": "repo-file-v1:sha256:ab479978de15ec7d81e63c6843365b0d0bcbc5fa5161e9b21e8d8a5facf72653"
+          "version": "repo-file-v1:sha256:fd603d48f13d45f00d05e0ab0428ad6719dfed3f10d1e78ea70fcc8a730a0ea3"
         },
         {
           "resource": "repo://plugins/spec-workflow/review-tracker/test/test-pr-stage.sh",
-          "version": "repo-file-v1:sha256:e25fe80887aa99c289cb58bb40eefcb1a1749382b61c926bf5d7d39991c26be9"
+          "version": "repo-file-v1:sha256:e3d3fbdb15624ebc5b0ba7977113a8068cd1c660701831ffefb82d806f3fed04"
         }
       ]
     },
@@ -188,13 +184,93 @@
       "evidence": [
         {
           "resource": "repo://plugins/spec-workflow/review-tracker/test/test-pr-stage.sh",
-          "version": "repo-file-v1:sha256:e25fe80887aa99c289cb58bb40eefcb1a1749382b61c926bf5d7d39991c26be9"
+          "version": "repo-file-v1:sha256:e3d3fbdb15624ebc5b0ba7977113a8068cd1c660701831ffefb82d806f3fed04"
+        }
+      ]
+    },
+    {
+      "id": "claim_5545aafc83be4b3ba27e91415580b343",
+      "statement": "Shard execution disables Rex sessions inherited from the developer environment, while the separate test-rex.sh shard covers that path.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/rt-shard.zsh",
+          "version": "repo-file-v1:sha256:453eda1f87ed9a017b084ba1cb492f09f04259da28c250b44f2c278fd4db09aa"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/run-all.sh",
+          "version": "repo-file-v1:sha256:fd603d48f13d45f00d05e0ab0428ad6719dfed3f10d1e78ea70fcc8a730a0ea3"
+        }
+      ]
+    },
+    {
+      "id": "claim_4bf20e0abd384a3fbf1997c0e5cb6bbc",
+      "statement": "The PR-stage contract checks that a receiptless PR runtime CONFIRM is recorded as read-grade rather than an evidenced confirm, while a nonexistent receipt and a receiptless non-PR runtime CONFIRM are refused.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/test-pr-stage.sh",
+          "version": "repo-file-v1:sha256:e3d3fbdb15624ebc5b0ba7977113a8068cd1c660701831ffefb82d806f3fed04"
+        }
+      ]
+    },
+    {
+      "id": "claim_bee6389de77a41efa651f847416d6d66",
+      "statement": "The built-in node-tests whole-file shard runs the tracker test directory's *.test.mjs files using Node's TAP reporter, converts its pass and fail counts to the runner's summary format, and propagates the Node exit status.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/node-tests.sh",
+          "version": "repo-file-v1:sha256:e58e383c40e9a7543b2f005a627d797f089aa05e6170331ea70c4c932199b82c"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/run-all.sh",
+          "version": "repo-file-v1:sha256:fd603d48f13d45f00d05e0ab0428ad6719dfed3f10d1e78ea70fcc8a730a0ea3"
+        }
+      ]
+    },
+    {
+      "id": "claim_74e48d4f28cb496c9f23f50b4e38152f",
+      "statement": "The standard whole-file shards also include workflow preflight, TLC-check and property-pin contracts; property-pin tests cover digest binding and lane, merge, gate and preflight integration.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/run-all.sh",
+          "version": "repo-file-v1:sha256:fd603d48f13d45f00d05e0ab0428ad6719dfed3f10d1e78ea70fcc8a730a0ea3"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/test-property-pins.sh",
+          "version": "repo-file-v1:sha256:b76557b9f8a38f620b48a04bb26d770cacccfc5a9c06cc56882a4fa1f4d6d53c"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/test-workflow-preflight.sh",
+          "version": "repo-file-v1:sha256:2d4cbb160ddf8c531c9f99f5bd68564aea5b0e35b6339d57a03f4ae6279de56d"
+        }
+      ]
+    },
+    {
+      "id": "claim_1ab5e93e70f346fcb570f1e72f400e83",
+      "statement": "The TLC-check contract replays captured TLC outcomes with fake tooling without Java, Docker or network; the separate live TLC test is not part of run-all.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/run-all.sh",
+          "version": "repo-file-v1:sha256:fd603d48f13d45f00d05e0ab0428ad6719dfed3f10d1e78ea70fcc8a730a0ea3"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/test-tlc-check.sh",
+          "version": "repo-file-v1:sha256:4a86d6a09338efeab7ec0cf6b9604cccbe3e76d2ef0f9d040f66fc9bc049ed99"
+        }
+      ]
+    },
+    {
+      "id": "claim_5cc8b66877404cf7b919488cdf40f0f9",
+      "statement": "By default the tracker runner retains a new rt-logs directory under the physical TMPDIR, or /tmp if TMPDIR is unset.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/run-all.sh#L13-L18",
+          "version": "repo-lines-v1:sha256:110ee480337ca144b46d661ad89561077ba687cd2449775bd5d406d82c69587b:eyJzZWxlY3RlZExpbmVDb3VudCI6NiwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiMDI3YmUwNzEyY2JkYTdmZWFmMTdjZTBjNjE4NDliY2EyMDhmM2MzNmVlY2JjZjZkZDdhZjA3ZWQ1MTI3Mjk1MyIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMDFiYTQ3MTljODBiNmZlOTExYjA5MWE3YzA1MTI0YjY0ZWVlY2U5NjRlMDljMDU4ZWY4Zjk4MDVkYWNhNTQ2YiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiMTA3ZWQwYTVkMmFiOTNiZjJkMTMzMThiOTUxYTg3ZTk5Mjc5Y2MwYmNkYjkzNDgxY2EyNGNmYzlmZmIzZDhhZSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiYTNjYTk1ZGI0ZTdhNzQyZDg0YTI0NjNhYTIwMDkwOGM5MzBkY2JlNDYwMTUzNzQ4MDUwNmI1ZDNjZjBjMWM2ZCJ9"
         }
       ]
     }
   ],
   "verification": {
     "by": "openwiki/0.9.0",
-    "at": "2026-11-22T23:14:15.676Z"
+    "at": "2026-11-25T18:39:58.657Z"
   }
 }

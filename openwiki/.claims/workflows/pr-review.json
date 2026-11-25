@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "pageVersion": "sha256:03d3fcf21d71b9065248d8e0b1d786bc397614e2195314ca30461e53e18ef38a",
+  "pageVersion": "sha256:afb0ea045e92cafd55ba5b47dfa710c21fe97b04e602b69ba25720374f2e139a",
   "claims": [
     {
       "id": "claim_1f530b4f0d204b799af8a58b96442091",
@@ -8,11 +8,11 @@
       "evidence": [
         {
           "resource": "repo://plugins/spec-workflow/skills/spec-flow/SKILL.md",
-          "version": "repo-file-v1:sha256:d0538739689b465e873b9c4a6e692a1e8a9e8d8acf091b5f392e9eec63d8705f"
+          "version": "repo-file-v1:sha256:3e52159e1cdf69cc371b92293a7a06b378af7f9c6dc300e26c3c289fe6e7f150"
         },
         {
           "resource": "repo://plugins/spec-workflow/skills/spec-pr-review/SKILL.md",
-          "version": "repo-file-v1:sha256:af39aacfd0291f74ed0b29e413b47eb30033ab68b11b15cda2388250af320107"
+          "version": "repo-file-v1:sha256:f40b5ecb3490a88372b4b952ad15cd2b64252e52d8e90df8fc7c171dfea3f061"
         }
       ]
     },
@@ -22,21 +22,21 @@
       "evidence": [
         {
           "resource": "repo://plugins/spec-workflow/review-tracker/server/prompts.mjs",
-          "version": "repo-file-v1:sha256:95686a60b6fd567daa5099cf457c75a764ba372658e97470cec51cbafc694d58"
+          "version": "repo-file-v1:sha256:6270ec0974af85bd03227c11cb01baef18df49ca94ade070b48bb785d16498a2"
         },
         {
           "resource": "repo://plugins/spec-workflow/skills/spec-pr-review/SKILL.md",
-          "version": "repo-file-v1:sha256:af39aacfd0291f74ed0b29e413b47eb30033ab68b11b15cda2388250af320107"
+          "version": "repo-file-v1:sha256:f40b5ecb3490a88372b4b952ad15cd2b64252e52d8e90df8fc7c171dfea3f061"
         }
       ]
     },
     {
       "id": "claim_6ceb989713b34bdda3d8b66dd90f7652",
-      "statement": "PR review requires tracker version 1.18.0, checks CLI availability and plan mode, and repeats the consent checkpoint if the approved brief materially changes.",
+      "statement": "The PR review skill requires tracker version 1.20.0 and passes a minimum version at run creation, checks CLI availability and plan mode, and repeats consent if the approved brief changes.",
       "evidence": [
         {
           "resource": "repo://plugins/spec-workflow/skills/spec-pr-review/SKILL.md",
-          "version": "repo-file-v1:sha256:af39aacfd0291f74ed0b29e413b47eb30033ab68b11b15cda2388250af320107"
+          "version": "repo-file-v1:sha256:f40b5ecb3490a88372b4b952ad15cd2b64252e52d8e90df8fc7c171dfea3f061"
         }
       ]
     },
@@ -46,11 +46,11 @@
       "evidence": [
         {
           "resource": "repo://plugins/spec-workflow/review-tracker/server/review-tracker.mjs",
-          "version": "repo-file-v1:sha256:f47efb3edee4a9dbce117f03d427f77a9242fe42d1df9a8265f01aa47e82ebca"
+          "version": "repo-file-v1:sha256:db5d9ef36262a0e043a2862e1d8c86d69a2a4f803fb90eaa0c7d5a83afc34a25"
         },
         {
           "resource": "repo://plugins/spec-workflow/skills/spec-pr-review/SKILL.md",
-          "version": "repo-file-v1:sha256:af39aacfd0291f74ed0b29e413b47eb30033ab68b11b15cda2388250af320107"
+          "version": "repo-file-v1:sha256:f40b5ecb3490a88372b4b952ad15cd2b64252e52d8e90df8fc7c171dfea3f061"
         }
       ]
     },
@@ -60,11 +60,11 @@
       "evidence": [
         {
           "resource": "repo://plugins/spec-workflow/review-tracker/server/review-tracker.mjs",
-          "version": "repo-file-v1:sha256:f47efb3edee4a9dbce117f03d427f77a9242fe42d1df9a8265f01aa47e82ebca"
+          "version": "repo-file-v1:sha256:db5d9ef36262a0e043a2862e1d8c86d69a2a4f803fb90eaa0c7d5a83afc34a25"
         },
         {
           "resource": "repo://plugins/spec-workflow/skills/spec-pr-review/SKILL.md",
-          "version": "repo-file-v1:sha256:af39aacfd0291f74ed0b29e413b47eb30033ab68b11b15cda2388250af320107"
+          "version": "repo-file-v1:sha256:f40b5ecb3490a88372b4b952ad15cd2b64252e52d8e90df8fc7c171dfea3f061"
         }
       ]
     },
@@ -74,11 +74,11 @@
       "evidence": [
         {
           "resource": "repo://plugins/spec-workflow/review-tracker/server/review-tracker.mjs",
-          "version": "repo-file-v1:sha256:f47efb3edee4a9dbce117f03d427f77a9242fe42d1df9a8265f01aa47e82ebca"
+          "version": "repo-file-v1:sha256:db5d9ef36262a0e043a2862e1d8c86d69a2a4f803fb90eaa0c7d5a83afc34a25"
         },
         {
           "resource": "repo://plugins/spec-workflow/skills/spec-pr-review/SKILL.md",
-          "version": "repo-file-v1:sha256:af39aacfd0291f74ed0b29e413b47eb30033ab68b11b15cda2388250af320107"
+          "version": "repo-file-v1:sha256:f40b5ecb3490a88372b4b952ad15cd2b64252e52d8e90df8fc7c171dfea3f061"
         }
       ]
     },
@@ -88,7 +88,7 @@
       "evidence": [
         {
           "resource": "repo://plugins/spec-workflow/review-tracker/server/prompts.mjs",
-          "version": "repo-file-v1:sha256:95686a60b6fd567daa5099cf457c75a764ba372658e97470cec51cbafc694d58"
+          "version": "repo-file-v1:sha256:6270ec0974af85bd03227c11cb01baef18df49ca94ade070b48bb785d16498a2"
         }
       ]
     },
@@ -98,11 +98,11 @@
       "evidence": [
         {
           "resource": "repo://plugins/spec-workflow/review-tracker/server/prompts.mjs",
-          "version": "repo-file-v1:sha256:95686a60b6fd567daa5099cf457c75a764ba372658e97470cec51cbafc694d58"
+          "version": "repo-file-v1:sha256:6270ec0974af85bd03227c11cb01baef18df49ca94ade070b48bb785d16498a2"
         },
         {
           "resource": "repo://plugins/spec-workflow/review-tracker/server/review-tracker.mjs",
-          "version": "repo-file-v1:sha256:f47efb3edee4a9dbce117f03d427f77a9242fe42d1df9a8265f01aa47e82ebca"
+          "version": "repo-file-v1:sha256:db5d9ef36262a0e043a2862e1d8c86d69a2a4f803fb90eaa0c7d5a83afc34a25"
         }
       ]
     },
@@ -112,11 +112,11 @@
       "evidence": [
         {
           "resource": "repo://plugins/spec-workflow/review-tracker/server/prompts.mjs",
-          "version": "repo-file-v1:sha256:95686a60b6fd567daa5099cf457c75a764ba372658e97470cec51cbafc694d58"
+          "version": "repo-file-v1:sha256:6270ec0974af85bd03227c11cb01baef18df49ca94ade070b48bb785d16498a2"
         },
         {
           "resource": "repo://plugins/spec-workflow/skills/spec-pr-review/SKILL.md",
-          "version": "repo-file-v1:sha256:af39aacfd0291f74ed0b29e413b47eb30033ab68b11b15cda2388250af320107"
+          "version": "repo-file-v1:sha256:f40b5ecb3490a88372b4b952ad15cd2b64252e52d8e90df8fc7c171dfea3f061"
         }
       ]
     },
@@ -126,11 +126,11 @@
       "evidence": [
         {
           "resource": "repo://plugins/spec-workflow/review-tracker/test/test-pr-stage.sh",
-          "version": "repo-file-v1:sha256:e25fe80887aa99c289cb58bb40eefcb1a1749382b61c926bf5d7d39991c26be9"
+          "version": "repo-file-v1:sha256:e3d3fbdb15624ebc5b0ba7977113a8068cd1c660701831ffefb82d806f3fed04"
         },
         {
           "resource": "repo://plugins/spec-workflow/skills/spec-pr-review/SKILL.md",
-          "version": "repo-file-v1:sha256:af39aacfd0291f74ed0b29e413b47eb30033ab68b11b15cda2388250af320107"
+          "version": "repo-file-v1:sha256:f40b5ecb3490a88372b4b952ad15cd2b64252e52d8e90df8fc7c171dfea3f061"
         }
       ]
     },
@@ -140,7 +140,7 @@
       "evidence": [
         {
           "resource": "repo://plugins/spec-workflow/skills/spec-pr-review/SKILL.md",
-          "version": "repo-file-v1:sha256:af39aacfd0291f74ed0b29e413b47eb30033ab68b11b15cda2388250af320107"
+          "version": "repo-file-v1:sha256:f40b5ecb3490a88372b4b952ad15cd2b64252e52d8e90df8fc7c171dfea3f061"
         }
       ]
     },
@@ -150,7 +150,7 @@
       "evidence": [
         {
           "resource": "repo://plugins/spec-workflow/review-tracker/server/orbstack.mjs",
-          "version": "repo-file-v1:sha256:3aa11dc20ed83781a10f88baeb1c31ef699048a8c34ac612e94069a9d02232f3"
+          "version": "repo-file-v1:sha256:65ed9f293ce64375f8e1e1abf9d2a707a4ce3af1cd6b2de86d9c6942e5736fe5"
         }
       ]
     },
@@ -160,11 +160,11 @@
       "evidence": [
         {
           "resource": "repo://plugins/spec-workflow/review-tracker/test/test-pr-stage.sh",
-          "version": "repo-file-v1:sha256:e25fe80887aa99c289cb58bb40eefcb1a1749382b61c926bf5d7d39991c26be9"
+          "version": "repo-file-v1:sha256:e3d3fbdb15624ebc5b0ba7977113a8068cd1c660701831ffefb82d806f3fed04"
         },
         {
           "resource": "repo://plugins/spec-workflow/skills/spec-pr-review/SKILL.md",
-          "version": "repo-file-v1:sha256:af39aacfd0291f74ed0b29e413b47eb30033ab68b11b15cda2388250af320107"
+          "version": "repo-file-v1:sha256:f40b5ecb3490a88372b4b952ad15cd2b64252e52d8e90df8fc7c171dfea3f061"
         }
       ]
     },
@@ -174,11 +174,11 @@
       "evidence": [
         {
           "resource": "repo://plugins/spec-workflow/review-tracker/test/test-pr-stage.sh",
-          "version": "repo-file-v1:sha256:e25fe80887aa99c289cb58bb40eefcb1a1749382b61c926bf5d7d39991c26be9"
+          "version": "repo-file-v1:sha256:e3d3fbdb15624ebc5b0ba7977113a8068cd1c660701831ffefb82d806f3fed04"
         },
         {
           "resource": "repo://plugins/spec-workflow/skills/spec-pr-review/SKILL.md",
-          "version": "repo-file-v1:sha256:af39aacfd0291f74ed0b29e413b47eb30033ab68b11b15cda2388250af320107"
+          "version": "repo-file-v1:sha256:f40b5ecb3490a88372b4b952ad15cd2b64252e52d8e90df8fc7c171dfea3f061"
         }
       ]
     },
@@ -188,15 +188,15 @@
       "evidence": [
         {
           "resource": "repo://plugins/spec-workflow/review-tracker/server/review-tracker.mjs",
-          "version": "repo-file-v1:sha256:f47efb3edee4a9dbce117f03d427f77a9242fe42d1df9a8265f01aa47e82ebca"
+          "version": "repo-file-v1:sha256:db5d9ef36262a0e043a2862e1d8c86d69a2a4f803fb90eaa0c7d5a83afc34a25"
         },
         {
           "resource": "repo://plugins/spec-workflow/review-tracker/test/test-pr-stage.sh",
-          "version": "repo-file-v1:sha256:e25fe80887aa99c289cb58bb40eefcb1a1749382b61c926bf5d7d39991c26be9"
+          "version": "repo-file-v1:sha256:e3d3fbdb15624ebc5b0ba7977113a8068cd1c660701831ffefb82d806f3fed04"
         },
         {
           "resource": "repo://plugins/spec-workflow/skills/spec-pr-review/SKILL.md",
-          "version": "repo-file-v1:sha256:af39aacfd0291f74ed0b29e413b47eb30033ab68b11b15cda2388250af320107"
+          "version": "repo-file-v1:sha256:f40b5ecb3490a88372b4b952ad15cd2b64252e52d8e90df8fc7c171dfea3f061"
         }
       ]
     },
@@ -206,7 +206,7 @@
       "evidence": [
         {
           "resource": "repo://plugins/spec-workflow/skills/spec-pr-review/SKILL.md",
-          "version": "repo-file-v1:sha256:af39aacfd0291f74ed0b29e413b47eb30033ab68b11b15cda2388250af320107"
+          "version": "repo-file-v1:sha256:f40b5ecb3490a88372b4b952ad15cd2b64252e52d8e90df8fc7c171dfea3f061"
         }
       ]
     },
@@ -216,7 +216,7 @@
       "evidence": [
         {
           "resource": "repo://plugins/spec-workflow/skills/spec-pr-review/SKILL.md",
-          "version": "repo-file-v1:sha256:af39aacfd0291f74ed0b29e413b47eb30033ab68b11b15cda2388250af320107"
+          "version": "repo-file-v1:sha256:f40b5ecb3490a88372b4b952ad15cd2b64252e52d8e90df8fc7c171dfea3f061"
         }
       ]
     },
@@ -226,13 +226,109 @@
       "evidence": [
         {
           "resource": "repo://plugins/spec-workflow/review-tracker/test/test-pr-stage.sh",
-          "version": "repo-file-v1:sha256:e25fe80887aa99c289cb58bb40eefcb1a1749382b61c926bf5d7d39991c26be9"
+          "version": "repo-file-v1:sha256:e3d3fbdb15624ebc5b0ba7977113a8068cd1c660701831ffefb82d806f3fed04"
+        }
+      ]
+    },
+    {
+      "id": "claim_8463507223584a1b9a5b3992052960bf",
+      "statement": "On a PR-stage runtime run, the tracker stores CONFIRM or REFUTE attestations without receipt IDs as read grade, which does not count as evidenced corroboration; a cited receipt must validate.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/review-tracker.mjs",
+          "version": "repo-file-v1:sha256:db5d9ef36262a0e043a2862e1d8c86d69a2a4f803fb90eaa0c7d5a83afc34a25"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/test-pr-stage.sh",
+          "version": "repo-file-v1:sha256:e3d3fbdb15624ebc5b0ba7977113a8068cd1c660701831ffefb82d806f3fed04"
+        }
+      ]
+    },
+    {
+      "id": "claim_2232fad15174452e8ea0395caffcf120",
+      "statement": "The PR skill requires claim-check levels sql, unit or app and limits reproduction and user-facing language to app evidence; the runtime validates and stores an optional level rather than requiring it.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/orbstack.mjs#L298-L332",
+          "version": "repo-lines-v1:sha256:cf350778de8583ee3aa69144bd7d4c33bb0c54a73174f0c44e664fc4f8a4531c:eyJzZWxlY3RlZExpbmVDb3VudCI6MzUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjM5OTE5ZWJhYzVmOWU3NmYwMDI2ZTRmYjJmNDA1ZmVlMGE3NWU4NTRlMjQzYTQ1OGExMjEzMjU5OTg0ODI5MGYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImRlMGYzMWU4ZThkM2E5OGY5NzZkODM3MjVmOTZkZjcwYTNiNDgyOWM5OTQ4YzBlNzcwMDQ5YTMzMGM3YTkxNGQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImJmNzViNjQzYTc5YThmZDU2MTc4ODg5NmIzMzVmMmUyNTllOTIxMDFiMGY4YWFjNjIyNjYwZWUzOThhYmZhYWYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjM1ZDExYmE4ZWI0MTZkZjlmZThiODYxNmI4MzU1YWU4ZTY4ZWJjY2MyYzExOWRkZDM2MzYxMmE4MDFiM2Q2OTQifQ"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/skills/spec-pr-review/SKILL.md",
+          "version": "repo-file-v1:sha256:f40b5ecb3490a88372b4b952ad15cd2b64252e52d8e90df8fc7c171dfea3f061"
+        }
+      ]
+    },
+    {
+      "id": "claim_0d2f418dadd645f6b60caec8be3c5d72",
+      "statement": "The PR skill calls for a schema-backed sweep of changed raw SQL and separate finding-specific receipts for failures; an unavailable schema blocks the sweep and query-builder calls are excluded.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/skills/spec-pr-review/SKILL.md",
+          "version": "repo-file-v1:sha256:f40b5ecb3490a88372b4b952ad15cd2b64252e52d8e90df8fc7c171dfea3f061"
+        }
+      ]
+    },
+    {
+      "id": "claim_13cba4627e1d46e397f3a61e5007ed27",
+      "statement": "The PR skill requires previously approved named read-only production queries and renewed approval for new queries or unindexed large-table scans; earlier PR and ticket replies are fetched only after blind discovery and reflected in scoping and review.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/skills/spec-pr-review/SKILL.md",
+          "version": "repo-file-v1:sha256:f40b5ecb3490a88372b4b952ad15cd2b64252e52d8e90df8fc7c171dfea3f061"
+        }
+      ]
+    },
+    {
+      "id": "claim_1d99c5f8ab514ec38045aad80adf1812",
+      "statement": "The PR skill requires quoted operator rulings for untestable claims rather than the session's judgment; the tracker checks the allowed disposition and nonempty user_decision but does not establish its provenance or substance.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/review-tracker.mjs",
+          "version": "repo-file-v1:sha256:db5d9ef36262a0e043a2862e1d8c86d69a2a4f803fb90eaa0c7d5a83afc34a25"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/skills/spec-pr-review/SKILL.md",
+          "version": "repo-file-v1:sha256:f40b5ecb3490a88372b4b952ad15cd2b64252e52d8e90df8fc7c171dfea3f061"
+        }
+      ]
+    },
+    {
+      "id": "claim_87f9194eb9654d01b3711ccd73c00d99",
+      "statement": "Before draft delivery the PR skill requires an evidence table distinguishing receipts, reads and inferences and a separate Codex check of draft sentences against evidence, correcting or cutting overclaims; these are skill requirements rather than tracker draft enforcement.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/skills/spec-pr-review/SKILL.md",
+          "version": "repo-file-v1:sha256:f40b5ecb3490a88372b4b952ad15cd2b64252e52d8e90df8fc7c171dfea3f061"
+        }
+      ]
+    },
+    {
+      "id": "claim_b2fb3f28340b4b2c839158f6d1b1c149",
+      "statement": "A runtime claim check stores its selected assertion, command, observation, environment and outcome rather than raw program output; failure, missing expected output or a runner reporting no tests results in a blocked outcome.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/orbstack.mjs#L298-L338",
+          "version": "repo-lines-v1:sha256:86b3e112cd6b7a7d6e5aeacee5349347ea90ce961480a80d4c91ec7ff2d82edf:eyJzZWxlY3RlZExpbmVDb3VudCI6NDEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjM5OTE5ZWJhYzVmOWU3NmYwMDI2ZTRmYjJmNDA1ZmVlMGE3NWU4NTRlMjQzYTQ1OGExMjEzMjU5OTg0ODI5MGYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjVmY2EwYjUxOGE3YTNlNjU5ZWIwNjE3M2ZkMzljNTMwOWU5NzQ2ZmMwMTEzYTBhZDVmYmNlZmE4NjUwMjFjYjQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImJmNzViNjQzYTc5YThmZDU2MTc4ODg5NmIzMzVmMmUyNTllOTIxMDFiMGY4YWFjNjIyNjYwZWUzOThhYmZhYWYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjhhMzc3MTBlNjViYTA5MTczNTA0OWQ4YmFjNWUwZTY5YWEyNzkyMjU0MzgyM2M2NDVkOGZmOWE4ZjA5OTQzZmEifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_3aed8bb9f4164e5284a4857e4ce61728",
+      "statement": "Runtime warns about one-sided finding checks that cannot show a changed outcome on replay; the PR skill instructs rewriting them to print observed state in both outcomes before citing them.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/orbstack.mjs",
+          "version": "repo-file-v1:sha256:65ed9f293ce64375f8e1e1abf9d2a707a4ce3af1cd6b2de86d9c6942e5736fe5"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/skills/spec-pr-review/SKILL.md",
+          "version": "repo-file-v1:sha256:f40b5ecb3490a88372b4b952ad15cd2b64252e52d8e90df8fc7c171dfea3f061"
         }
       ]
     }
   ],
   "verification": {
     "by": "openwiki/0.9.0",
-    "at": "2026-11-22T23:14:15.676Z"
+    "at": "2026-11-25T18:39:58.657Z"
   }
 }

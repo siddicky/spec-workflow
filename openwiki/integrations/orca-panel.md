@@ -5,7 +5,7 @@ description: How the separate Orca plugin projects spec pipeline files into a li
 tags: [orca, spec-workflow, pipeline, integrations]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-11-22T22:33:40.547Z
+    at: 2026-11-25T18:39:58.657Z
 sources:
   - id: openwiki-source-f200388190fe6e2eadc65f34
     resource: repo://orca-plugin/lib/read-state.mjs
@@ -27,7 +27,7 @@ sources:
     resource: repo://orca-plugin/test/worker.test.mjs
   - id: openwiki-source-a1ba83dad1c342147092f396
     resource: repo://plugins/spec-workflow/skills/spec-flow/SKILL.md
-generated: { by: "openwiki/0.9.0", at: "2026-11-22T22:33:40.547Z" }
+generated: { by: "openwiki/0.9.0", at: "2026-11-25T18:39:58.657Z" }
 ---
 
 # Orca Pipeline Panel
@@ -70,7 +70,7 @@ The panel requires a second press within six seconds for a paid row. Independent
 
 The worker sends `/spec-workflow:spec-flow <target>`, **not** the displayed stage command. The target is the spec path when present, disambiguating workspace and repo; otherwise it is the bare slug, since a trace path would be interpreted as a spec path. It selects the most recently entered `waiting` or `done` Claude agent with a terminal from `agents.list`. It sends text with Enter; if the host refuses the send, or no suitable agent exists, it launches a Claude agent in the focused workspace with that prompt.
 
-The paid confirmation authorizes sending the prompt, not launching lanes or overriding a gate. `spec-flow` re-derives state, performs preflight, shows the operator a brief and asks for an explicit stage-specific go-ahead; stage-owned approvals remain separate. In particular, the panel's projection is not a substitute for workspace claim checks, current preconditions or the workflow's approval decisions.
+The paid confirmation authorizes sending the prompt, not launching lanes or overriding a gate. `spec-flow` re-derives state, performs preflight, shows the operator a brief and asks for an explicit stage-specific go-ahead; stage-owned approvals remain separate. In particular, the panel's projection is not a substitute for workspace claim checks, current preconditions or the workflow's approval decisions. The checkpoint uses `AskUserQuestion`: if the brief has blockers, it offers no Go; if the approved brief changes, it must be shown and approved again before launching, apart from tracker-managed failover after a lane dies mid-cycle.
 
 ## Operations and tests
 

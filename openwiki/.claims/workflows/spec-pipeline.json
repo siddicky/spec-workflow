@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "pageVersion": "sha256:94be82a6f1fc5361e43c6b85c26cfad78092dd1b1b52f597a9250853d03e57d1",
+  "pageVersion": "sha256:4f916bd5af82bddeff6210407b5c0ef4de255b71b4c6c1710e61ceeef51474ea",
   "claims": [
     {
       "id": "claim_d368ed31b68a4e80a82ad68619cf6809",
@@ -8,7 +8,7 @@
       "evidence": [
         {
           "resource": "repo://plugins/spec-workflow/skills/spec-flow/SKILL.md",
-          "version": "repo-file-v1:sha256:d0538739689b465e873b9c4a6e692a1e8a9e8d8acf091b5f392e9eec63d8705f"
+          "version": "repo-file-v1:sha256:3e52159e1cdf69cc371b92293a7a06b378af7f9c6dc300e26c3c289fe6e7f150"
         }
       ]
     },
@@ -22,29 +22,25 @@
         },
         {
           "resource": "repo://plugins/spec-workflow/skills/spec-flow/SKILL.md",
-          "version": "repo-file-v1:sha256:d0538739689b465e873b9c4a6e692a1e8a9e8d8acf091b5f392e9eec63d8705f"
+          "version": "repo-file-v1:sha256:3e52159e1cdf69cc371b92293a7a06b378af7f9c6dc300e26c3c289fe6e7f150"
         }
       ]
     },
     {
       "id": "claim_9eca5ef1aed741d5bb4b3c2501dec191",
-      "statement": "Runtime-enabled plan and build stages require tracker version 1.17.0 and runtime enrollment, a stricter requirement than the coordinator's older 1.15.0 preflight text.",
+      "statement": "The stage contracts require tracker 1.25.0 for all new plan reviews and builds, including light runs, with runtime enrollment and a version guard; this exceeds the coordinator's older 1.15.0 preflight text.",
       "evidence": [
         {
-          "resource": "repo://plugins/spec-workflow/review-tracker/server/review-tracker.mjs",
-          "version": "repo-file-v1:sha256:f47efb3edee4a9dbce117f03d427f77a9242fe42d1df9a8265f01aa47e82ebca"
-        },
-        {
           "resource": "repo://plugins/spec-workflow/skills/spec-flow/SKILL.md",
-          "version": "repo-file-v1:sha256:d0538739689b465e873b9c4a6e692a1e8a9e8d8acf091b5f392e9eec63d8705f"
+          "version": "repo-file-v1:sha256:3e52159e1cdf69cc371b92293a7a06b378af7f9c6dc300e26c3c289fe6e7f150"
         },
         {
           "resource": "repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md",
-          "version": "repo-file-v1:sha256:cbebfae1fc07b695a597c2f428a13848ce20842ebc9ad82f5e003ad1ad256989"
+          "version": "repo-file-v1:sha256:95f83457cb02b19ceb948fd69196f8e2c4d45ad87fab970a2e19b710c068fa4b"
         },
         {
           "resource": "repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md",
-          "version": "repo-file-v1:sha256:9b1b6b482ee71e35378cc7fbbb486f1a9295defed06ca2db19ae1b4db181fc95"
+          "version": "repo-file-v1:sha256:4d8db78d3c98d1b8c2790a4abc96d180230348e25eec1e1a4d3a963c3221d9d5"
         }
       ]
     },
@@ -58,7 +54,7 @@
         },
         {
           "resource": "repo://plugins/spec-workflow/skills/spec-interview/SKILL.md",
-          "version": "repo-file-v1:sha256:9fc23860e8aae31a06b07a5dce98c64dc5bd14f6382ada3e16f97dad47132350"
+          "version": "repo-file-v1:sha256:7391357380d99c167153ebe4180432ab6841e14ac9aa54a1a536271aa913731a"
         }
       ]
     },
@@ -78,7 +74,7 @@
       "evidence": [
         {
           "resource": "repo://plugins/spec-workflow/skills/spec-interview/SKILL.md",
-          "version": "repo-file-v1:sha256:9fc23860e8aae31a06b07a5dce98c64dc5bd14f6382ada3e16f97dad47132350"
+          "version": "repo-file-v1:sha256:7391357380d99c167153ebe4180432ab6841e14ac9aa54a1a536271aa913731a"
         }
       ]
     },
@@ -88,7 +84,7 @@
       "evidence": [
         {
           "resource": "repo://plugins/spec-workflow/skills/spec-interview/SKILL.md",
-          "version": "repo-file-v1:sha256:9fc23860e8aae31a06b07a5dce98c64dc5bd14f6382ada3e16f97dad47132350"
+          "version": "repo-file-v1:sha256:7391357380d99c167153ebe4180432ab6841e14ac9aa54a1a536271aa913731a"
         }
       ]
     },
@@ -98,11 +94,11 @@
       "evidence": [
         {
           "resource": "repo://docs/plan-format.md",
-          "version": "repo-file-v1:sha256:557770b7ef3fde6458b3e5aa760ed2e37d25f0ce303911229a39f6c1b21dccac"
+          "version": "repo-file-v1:sha256:02838401ba7d76a74089ebf677e82a548ff2ae398f442184aeccb5b4badcafac"
         },
         {
           "resource": "repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md",
-          "version": "repo-file-v1:sha256:9b1b6b482ee71e35378cc7fbbb486f1a9295defed06ca2db19ae1b4db181fc95"
+          "version": "repo-file-v1:sha256:4d8db78d3c98d1b8c2790a4abc96d180230348e25eec1e1a4d3a963c3221d9d5"
         }
       ]
     },
@@ -112,7 +108,7 @@
       "evidence": [
         {
           "resource": "repo://docs/plan-format.md",
-          "version": "repo-file-v1:sha256:557770b7ef3fde6458b3e5aa760ed2e37d25f0ce303911229a39f6c1b21dccac"
+          "version": "repo-file-v1:sha256:02838401ba7d76a74089ebf677e82a548ff2ae398f442184aeccb5b4badcafac"
         },
         {
           "resource": "repo://plugins/spec-workflow/skills/spec-flow/scripts/preview_plan.mjs",
@@ -130,7 +126,7 @@
         },
         {
           "resource": "repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md",
-          "version": "repo-file-v1:sha256:cbebfae1fc07b695a597c2f428a13848ce20842ebc9ad82f5e003ad1ad256989"
+          "version": "repo-file-v1:sha256:95f83457cb02b19ceb948fd69196f8e2c4d45ad87fab970a2e19b710c068fa4b"
         }
       ]
     },
@@ -140,11 +136,11 @@
       "evidence": [
         {
           "resource": "repo://plugins/spec-workflow/review-tracker/server/review-tracker.mjs",
-          "version": "repo-file-v1:sha256:f47efb3edee4a9dbce117f03d427f77a9242fe42d1df9a8265f01aa47e82ebca"
+          "version": "repo-file-v1:sha256:db5d9ef36262a0e043a2862e1d8c86d69a2a4f803fb90eaa0c7d5a83afc34a25"
         },
         {
           "resource": "repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md",
-          "version": "repo-file-v1:sha256:9b1b6b482ee71e35378cc7fbbb486f1a9295defed06ca2db19ae1b4db181fc95"
+          "version": "repo-file-v1:sha256:4d8db78d3c98d1b8c2790a4abc96d180230348e25eec1e1a4d3a963c3221d9d5"
         }
       ]
     },
@@ -154,11 +150,11 @@
       "evidence": [
         {
           "resource": "repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md",
-          "version": "repo-file-v1:sha256:cbebfae1fc07b695a597c2f428a13848ce20842ebc9ad82f5e003ad1ad256989"
+          "version": "repo-file-v1:sha256:95f83457cb02b19ceb948fd69196f8e2c4d45ad87fab970a2e19b710c068fa4b"
         },
         {
           "resource": "repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md",
-          "version": "repo-file-v1:sha256:9b1b6b482ee71e35378cc7fbbb486f1a9295defed06ca2db19ae1b4db181fc95"
+          "version": "repo-file-v1:sha256:4d8db78d3c98d1b8c2790a4abc96d180230348e25eec1e1a4d3a963c3221d9d5"
         }
       ]
     },
@@ -168,11 +164,11 @@
       "evidence": [
         {
           "resource": "repo://plugins/spec-workflow/skills/spec-flow/SKILL.md",
-          "version": "repo-file-v1:sha256:d0538739689b465e873b9c4a6e692a1e8a9e8d8acf091b5f392e9eec63d8705f"
+          "version": "repo-file-v1:sha256:3e52159e1cdf69cc371b92293a7a06b378af7f9c6dc300e26c3c289fe6e7f150"
         },
         {
           "resource": "repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md",
-          "version": "repo-file-v1:sha256:cbebfae1fc07b695a597c2f428a13848ce20842ebc9ad82f5e003ad1ad256989"
+          "version": "repo-file-v1:sha256:95f83457cb02b19ceb948fd69196f8e2c4d45ad87fab970a2e19b710c068fa4b"
         }
       ]
     },
@@ -182,11 +178,11 @@
       "evidence": [
         {
           "resource": "repo://plugins/spec-workflow/review-tracker/server/impl.mjs",
-          "version": "repo-file-v1:sha256:88114bf58adf88ba3200a0fe8604701b82ce974ab3739d842112038906968464"
+          "version": "repo-file-v1:sha256:b47c137e37d6ee29d084be5206a6f9e6f677076615152b2958d9e817f9bd5289"
         },
         {
           "resource": "repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md",
-          "version": "repo-file-v1:sha256:cbebfae1fc07b695a597c2f428a13848ce20842ebc9ad82f5e003ad1ad256989"
+          "version": "repo-file-v1:sha256:95f83457cb02b19ceb948fd69196f8e2c4d45ad87fab970a2e19b710c068fa4b"
         }
       ]
     },
@@ -196,7 +192,7 @@
       "evidence": [
         {
           "resource": "repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md",
-          "version": "repo-file-v1:sha256:cbebfae1fc07b695a597c2f428a13848ce20842ebc9ad82f5e003ad1ad256989"
+          "version": "repo-file-v1:sha256:95f83457cb02b19ceb948fd69196f8e2c4d45ad87fab970a2e19b710c068fa4b"
         }
       ]
     },
@@ -206,11 +202,11 @@
       "evidence": [
         {
           "resource": "repo://plugins/spec-workflow/review-tracker/README.md",
-          "version": "repo-file-v1:sha256:920157503d53134c4e7509326f3d6730e9ea74dce4ec5470000706ba4916c365"
+          "version": "repo-file-v1:sha256:63c839739b242eada62a0f8aa8cff4288b16a42f6ff3ec4927b1b58bb9e8644f"
         },
         {
           "resource": "repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md",
-          "version": "repo-file-v1:sha256:cbebfae1fc07b695a597c2f428a13848ce20842ebc9ad82f5e003ad1ad256989"
+          "version": "repo-file-v1:sha256:95f83457cb02b19ceb948fd69196f8e2c4d45ad87fab970a2e19b710c068fa4b"
         }
       ]
     },
@@ -220,11 +216,11 @@
       "evidence": [
         {
           "resource": "repo://plugins/spec-workflow/review-tracker/README.md",
-          "version": "repo-file-v1:sha256:920157503d53134c4e7509326f3d6730e9ea74dce4ec5470000706ba4916c365"
+          "version": "repo-file-v1:sha256:63c839739b242eada62a0f8aa8cff4288b16a42f6ff3ec4927b1b58bb9e8644f"
         },
         {
           "resource": "repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md",
-          "version": "repo-file-v1:sha256:cbebfae1fc07b695a597c2f428a13848ce20842ebc9ad82f5e003ad1ad256989"
+          "version": "repo-file-v1:sha256:95f83457cb02b19ceb948fd69196f8e2c4d45ad87fab970a2e19b710c068fa4b"
         }
       ]
     },
@@ -234,11 +230,11 @@
       "evidence": [
         {
           "resource": "repo://plugins/spec-workflow/review-tracker/README.md",
-          "version": "repo-file-v1:sha256:920157503d53134c4e7509326f3d6730e9ea74dce4ec5470000706ba4916c365"
+          "version": "repo-file-v1:sha256:63c839739b242eada62a0f8aa8cff4288b16a42f6ff3ec4927b1b58bb9e8644f"
         },
         {
           "resource": "repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md",
-          "version": "repo-file-v1:sha256:cbebfae1fc07b695a597c2f428a13848ce20842ebc9ad82f5e003ad1ad256989"
+          "version": "repo-file-v1:sha256:95f83457cb02b19ceb948fd69196f8e2c4d45ad87fab970a2e19b710c068fa4b"
         }
       ]
     },
@@ -252,11 +248,11 @@
         },
         {
           "resource": "repo://plugins/spec-workflow/skills/spec-flow/SKILL.md",
-          "version": "repo-file-v1:sha256:d0538739689b465e873b9c4a6e692a1e8a9e8d8acf091b5f392e9eec63d8705f"
+          "version": "repo-file-v1:sha256:3e52159e1cdf69cc371b92293a7a06b378af7f9c6dc300e26c3c289fe6e7f150"
         },
         {
           "resource": "repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md",
-          "version": "repo-file-v1:sha256:cbebfae1fc07b695a597c2f428a13848ce20842ebc9ad82f5e003ad1ad256989"
+          "version": "repo-file-v1:sha256:95f83457cb02b19ceb948fd69196f8e2c4d45ad87fab970a2e19b710c068fa4b"
         }
       ]
     },
@@ -270,11 +266,11 @@
         },
         {
           "resource": "repo://plugins/spec-workflow/skills/spec-flow/SKILL.md",
-          "version": "repo-file-v1:sha256:d0538739689b465e873b9c4a6e692a1e8a9e8d8acf091b5f392e9eec63d8705f"
+          "version": "repo-file-v1:sha256:3e52159e1cdf69cc371b92293a7a06b378af7f9c6dc300e26c3c289fe6e7f150"
         },
         {
           "resource": "repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md",
-          "version": "repo-file-v1:sha256:cbebfae1fc07b695a597c2f428a13848ce20842ebc9ad82f5e003ad1ad256989"
+          "version": "repo-file-v1:sha256:95f83457cb02b19ceb948fd69196f8e2c4d45ad87fab970a2e19b710c068fa4b"
         }
       ]
     },
@@ -284,11 +280,11 @@
       "evidence": [
         {
           "resource": "repo://plugins/spec-workflow/skills/spec-flow/SKILL.md",
-          "version": "repo-file-v1:sha256:d0538739689b465e873b9c4a6e692a1e8a9e8d8acf091b5f392e9eec63d8705f"
+          "version": "repo-file-v1:sha256:3e52159e1cdf69cc371b92293a7a06b378af7f9c6dc300e26c3c289fe6e7f150"
         },
         {
           "resource": "repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md",
-          "version": "repo-file-v1:sha256:cbebfae1fc07b695a597c2f428a13848ce20842ebc9ad82f5e003ad1ad256989"
+          "version": "repo-file-v1:sha256:95f83457cb02b19ceb948fd69196f8e2c4d45ad87fab970a2e19b710c068fa4b"
         }
       ]
     },
@@ -298,25 +294,25 @@
       "evidence": [
         {
           "resource": "repo://plugins/spec-workflow/skills/spec-flow/SKILL.md",
-          "version": "repo-file-v1:sha256:d0538739689b465e873b9c4a6e692a1e8a9e8d8acf091b5f392e9eec63d8705f"
+          "version": "repo-file-v1:sha256:3e52159e1cdf69cc371b92293a7a06b378af7f9c6dc300e26c3c289fe6e7f150"
         },
         {
           "resource": "repo://plugins/spec-workflow/skills/spec-pr-review/SKILL.md",
-          "version": "repo-file-v1:sha256:af39aacfd0291f74ed0b29e413b47eb30033ab68b11b15cda2388250af320107"
+          "version": "repo-file-v1:sha256:f40b5ecb3490a88372b4b952ad15cd2b64252e52d8e90df8fc7c171dfea3f061"
         }
       ]
     },
     {
       "id": "claim_77ce4269cba4444c9cfdbfafc3691f25",
-      "statement": "PR review requires tracker 1.18.0 and binds its run and deployment evidence to a detached PR-head snapshot; a changed head requires a new run, while an existing same-head run can be resumed or restarted with its ledger.",
+      "statement": "The PR-review skill requires tracker 1.20.0 and binds its run and deployment evidence to a detached PR-head snapshot; a changed head requires a new run, while an existing same-head run can be resumed or restarted with its ledger.",
       "evidence": [
         {
-          "resource": "repo://plugins/spec-workflow/review-tracker/server/review-tracker.mjs",
-          "version": "repo-file-v1:sha256:f47efb3edee4a9dbce117f03d427f77a9242fe42d1df9a8265f01aa47e82ebca"
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/test-pr-stage.sh",
+          "version": "repo-file-v1:sha256:e3d3fbdb15624ebc5b0ba7977113a8068cd1c660701831ffefb82d806f3fed04"
         },
         {
           "resource": "repo://plugins/spec-workflow/skills/spec-pr-review/SKILL.md",
-          "version": "repo-file-v1:sha256:af39aacfd0291f74ed0b29e413b47eb30033ab68b11b15cda2388250af320107"
+          "version": "repo-file-v1:sha256:f40b5ecb3490a88372b4b952ad15cd2b64252e52d8e90df8fc7c171dfea3f061"
         }
       ]
     },
@@ -326,7 +322,7 @@
       "evidence": [
         {
           "resource": "repo://plugins/spec-workflow/skills/spec-pr-review/SKILL.md",
-          "version": "repo-file-v1:sha256:af39aacfd0291f74ed0b29e413b47eb30033ab68b11b15cda2388250af320107"
+          "version": "repo-file-v1:sha256:f40b5ecb3490a88372b4b952ad15cd2b64252e52d8e90df8fc7c171dfea3f061"
         }
       ]
     },
@@ -336,11 +332,11 @@
       "evidence": [
         {
           "resource": "repo://plugins/spec-workflow/skills/spec-flow/SKILL.md",
-          "version": "repo-file-v1:sha256:d0538739689b465e873b9c4a6e692a1e8a9e8d8acf091b5f392e9eec63d8705f"
+          "version": "repo-file-v1:sha256:3e52159e1cdf69cc371b92293a7a06b378af7f9c6dc300e26c3c289fe6e7f150"
         },
         {
           "resource": "repo://plugins/spec-workflow/skills/spec-pr-review/SKILL.md",
-          "version": "repo-file-v1:sha256:af39aacfd0291f74ed0b29e413b47eb30033ab68b11b15cda2388250af320107"
+          "version": "repo-file-v1:sha256:f40b5ecb3490a88372b4b952ad15cd2b64252e52d8e90df8fc7c171dfea3f061"
         }
       ]
     },
@@ -350,15 +346,15 @@
       "evidence": [
         {
           "resource": "repo://plugins/spec-workflow/skills/spec-flow/SKILL.md",
-          "version": "repo-file-v1:sha256:d0538739689b465e873b9c4a6e692a1e8a9e8d8acf091b5f392e9eec63d8705f"
+          "version": "repo-file-v1:sha256:3e52159e1cdf69cc371b92293a7a06b378af7f9c6dc300e26c3c289fe6e7f150"
         },
         {
           "resource": "repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md",
-          "version": "repo-file-v1:sha256:cbebfae1fc07b695a597c2f428a13848ce20842ebc9ad82f5e003ad1ad256989"
+          "version": "repo-file-v1:sha256:95f83457cb02b19ceb948fd69196f8e2c4d45ad87fab970a2e19b710c068fa4b"
         },
         {
           "resource": "repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md",
-          "version": "repo-file-v1:sha256:9b1b6b482ee71e35378cc7fbbb486f1a9295defed06ca2db19ae1b4db181fc95"
+          "version": "repo-file-v1:sha256:4d8db78d3c98d1b8c2790a4abc96d180230348e25eec1e1a4d3a963c3221d9d5"
         }
       ]
     },
@@ -368,17 +364,115 @@
       "evidence": [
         {
           "resource": "repo://plugins/spec-workflow/skills/spec-flow/SKILL.md",
-          "version": "repo-file-v1:sha256:d0538739689b465e873b9c4a6e692a1e8a9e8d8acf091b5f392e9eec63d8705f"
+          "version": "repo-file-v1:sha256:3e52159e1cdf69cc371b92293a7a06b378af7f9c6dc300e26c3c289fe6e7f150"
         },
         {
           "resource": "repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md",
-          "version": "repo-file-v1:sha256:cbebfae1fc07b695a597c2f428a13848ce20842ebc9ad82f5e003ad1ad256989"
+          "version": "repo-file-v1:sha256:95f83457cb02b19ceb948fd69196f8e2c4d45ad87fab970a2e19b710c068fa4b"
+        }
+      ]
+    },
+    {
+      "id": "claim_1906d51810fa429cab5c54499d756770",
+      "statement": "In runtime PR review, an attestation without a receipt is graded as a code read and cannot alone adopt or reject a finding; the skill reserves claims of reproduced user-facing effects for app-level receipts rather than SQL or unit checks.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/README.md",
+          "version": "repo-file-v1:sha256:63c839739b242eada62a0f8aa8cff4288b16a42f6ff3ec4927b1b58bb9e8644f"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/test/test-pr-stage.sh",
+          "version": "repo-file-v1:sha256:e3d3fbdb15624ebc5b0ba7977113a8068cd1c660701831ffefb82d806f3fed04"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/skills/spec-pr-review/SKILL.md",
+          "version": "repo-file-v1:sha256:f40b5ecb3490a88372b4b952ad15cd2b64252e52d8e90df8fc7c171dfea3f061"
+        }
+      ]
+    },
+    {
+      "id": "claim_d18235eecc2c41f0bc96cba6ca6fc964",
+      "statement": "Plan review can expose operator-selected external MCP integrations to lanes on tracker 1.22.0 or later; lanes run with approvals off, so the skill recommends read-only servers and denying write tools.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/README.md",
+          "version": "repo-file-v1:sha256:63c839739b242eada62a0f8aa8cff4288b16a42f6ff3ec4927b1b58bb9e8644f"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md",
+          "version": "repo-file-v1:sha256:4d8db78d3c98d1b8c2790a4abc96d180230348e25eec1e1a4d3a963c3221d9d5"
+        }
+      ]
+    },
+    {
+      "id": "claim_4a70bdf860764263891ab2cf15d3cf3a",
+      "statement": "Structured lane submissions use a token to prevent stale or miswired hand-ins, not deliberate impersonation by a lane that can read its own configuration.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/README.md",
+          "version": "repo-file-v1:sha256:63c839739b242eada62a0f8aa8cff4288b16a42f6ff3ec4927b1b58bb9e8644f"
+        }
+      ]
+    },
+    {
+      "id": "claim_d376cdfdd51c4f09b8acf4f6320d5fa8",
+      "statement": "Plan review resolves and fetches intended integration refs before source research, records their commit SHAs as research bases, and build preflight compares them with proposed build heads.",
+      "evidence": [
+        {
+          "resource": "repo://docs/plan-format.md",
+          "version": "repo-file-v1:sha256:02838401ba7d76a74089ebf677e82a548ff2ae398f442184aeccb5b4badcafac"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md",
+          "version": "repo-file-v1:sha256:4d8db78d3c98d1b8c2790a4abc96d180230348e25eec1e1a4d3a963c3221d9d5"
+        }
+      ]
+    },
+    {
+      "id": "claim_b0034fc0176f4cd6afe4d9a4a4158f50",
+      "statement": "Property pins bind a model rule, bounds and runner to the approved plan and use a seam test to connect the model to production behavior; changed or missing bound files pause the build for an operator decision.",
+      "evidence": [
+        {
+          "resource": "repo://docs/plan-format.md",
+          "version": "repo-file-v1:sha256:02838401ba7d76a74089ebf677e82a548ff2ae398f442184aeccb5b4badcafac"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md",
+          "version": "repo-file-v1:sha256:95f83457cb02b19ceb948fd69196f8e2c4d45ad87fab970a2e19b710c068fa4b"
+        }
+      ]
+    },
+    {
+      "id": "claim_61d0b53834c14c5fae3f8ae1eec8da6b",
+      "statement": "Build readiness requires runtime-coverage preflight, and new builds configure automatic checks or manual receipt procedures for acceptance criteria, pins and verification commands; blocked deployment evidence holds the affected claim.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/impl.mjs",
+          "version": "repo-file-v1:sha256:b47c137e37d6ee29d084be5206a6f9e6f677076615152b2958d9e817f9bd5289"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md",
+          "version": "repo-file-v1:sha256:95f83457cb02b19ceb948fd69196f8e2c4d45ad87fab970a2e19b710c068fa4b"
+        }
+      ]
+    },
+    {
+      "id": "claim_e4f4ef8244bb49fa92a87fb848ed1ab4",
+      "statement": "Review gate defects such as tests that pass without running or evidence attributed to the wrong revision are never downgraded as EDGE and must be at least MAJOR.",
+      "evidence": [
+        {
+          "resource": "repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md",
+          "version": "repo-file-v1:sha256:95f83457cb02b19ceb948fd69196f8e2c4d45ad87fab970a2e19b710c068fa4b"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md",
+          "version": "repo-file-v1:sha256:4d8db78d3c98d1b8c2790a4abc96d180230348e25eec1e1a4d3a963c3221d9d5"
         }
       ]
     }
   ],
   "verification": {
     "by": "openwiki/0.9.0",
-    "at": "2026-11-22T23:14:15.676Z"
+    "at": "2026-11-25T18:39:58.657Z"
   }
 }

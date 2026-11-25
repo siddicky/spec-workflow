@@ -5,7 +5,7 @@ description: Operate live and unattended implementation runs, recover safely fro
 tags: [operations, recovery, dispatch, experiments, tracker]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-11-22T22:33:40.547Z
+    at: 2026-11-25T18:39:58.657Z
 sources:
   - id: openwiki-source-0ab62a3d1e78887e3b5ee4ff
     resource: repo://docs/experiments.md
@@ -25,13 +25,15 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/server/impl.mjs
   - id: openwiki-source-3070bbb328cdc92cffc517bd
     resource: repo://plugins/spec-workflow/review-tracker/server/ready-time.mjs
+  - id: openwiki-source-0c4efbe2ba806ad39800e339
+    resource: repo://plugins/spec-workflow/review-tracker/server/workspace.mjs
   - id: openwiki-source-9f5e78eea8f3cc60012380f9
     resource: repo://plugins/spec-workflow/review-tracker/test/dispatch.mjs
   - id: openwiki-source-91e3f90267a9cca58c3c1245
     resource: repo://plugins/spec-workflow/review-tracker/test/experiment.mjs
   - id: openwiki-source-80e52fba71642617a44bcb2f
     resource: repo://plugins/spec-workflow/review-tracker/test/reliability.mjs
-generated: { by: "openwiki/0.9.0", at: "2026-11-22T22:33:40.547Z" }
+generated: { by: "openwiki/0.9.0", at: "2026-11-25T18:39:58.657Z" }
 ---
 
 # Recovery, Dispatch and Experiment Capture
@@ -68,9 +70,13 @@ flowchart TD
 
 *Dispatcher control flow follows tracker hints; the decider handles eligible judgment calls, while operator-only holds stop the dispatcher.*
 
-[`server/impl.mjs`](../../plugins/spec-workflow/review-tracker/server/impl.mjs) marks only candidate-bearing `route_wave` and lane iteration, attestation and merge assign/record steps as mechanical. A route without candidates, a task in `replan`, a cause needing repair, gates, holds, reset, retry and close require judgment; all hints are nonmechanical while paused. [`bin/dispatch.mjs`](../../plugins/spec-workflow/review-tracker/bin/dispatch.mjs) requires an open, authorized, unpaused run on every round and prioritizes a nonmechanical decision over parallel mechanical work. It launches assignment commands detached and waits for process or output evidence before recording; it can pick up workers started by a live session and avoids launching an already-running worker again.
+[`server/orchestration.mjs`](../../plugins/spec-workflow/review-tracker/server/orchestration.mjs), used by `impl_status` in [`server/impl.mjs`](../../plugins/spec-workflow/review-tracker/server/impl.mjs), marks only candidate-bearing `route_wave` and lane iteration, attestation and merge assign/record steps as mechanical. A route without candidates, a task in `replan`, a cause needing repair, gates, holds, reset, retry and close require judgment; all hints are nonmechanical while paused. [`bin/dispatch.mjs`](../../plugins/spec-workflow/review-tracker/bin/dispatch.mjs) requires an open, authorized, unpaused run on every round and prioritizes a nonmechanical decision over parallel mechanical work. It launches assignment commands detached and waits for process or output evidence before recording; it can pick up workers started by a live session and avoids launching an already-running worker again.
 
 By default a decision goes to a one-decision headless session; `--no-decider` stops instead. [`bin/decider.mjs`](../../plugins/spec-workflow/review-tracker/bin/decider.mjs) constructs the prompt and default Claude command, denies interactive questions and publishing commands, and terminates the session process group on timeout. The dispatcher makes no tracker calls while that session is the writer, then adopts newly assigned but unlaunched worker commands if authorization still holds. Gate lanes belong to the decider session and run in its foreground; ordinary lane and merge workers belong to the dispatcher. A remote hold or non-`complete` close remains an operator decision. Two consecutive sessions leaving the same decision unchanged cause the dispatcher to pause the run. The default maximum is 30 decisions and 3600 seconds per decision; `--decider-budget-usd` limits each default session, not the whole run. Unattended completion skips the user-visible QA pass: an operator must exercise those flows before merging. See [known limitations](../../plugins/spec-workflow/review-tracker/KNOWN-ISSUES.md).
+
+**Trust and operational limits:** [`KNOWN-ISSUES.md`](../../plugins/spec-workflow/review-tracker/KNOWN-ISSUES.md) says the default permission flags are guardrails, not a sandbox: Bash remains available and several restrictions depend on the skill and dispatcher. The real headless session has not been validated end to end; fake deciders exercise the contract, and workspace dispatch is not covered. Watch initial runs and inspect their logs. Reproduction handoff is on by default and can execute attester-written commands without operator approval; set `repro_handoff: false` to disable it. Sleeping the host stops the dispatcher and workers; after restart a new dispatcher can recover the dead same-host lock and discover workers from status.
+
+Reproduction checks have two further recovery caveats: a merge check can pass a reproduction command that ran no test, even though the lane checks for non-execution; and `resolve_task` does not transfer reproductions to a replacement task. The documented workaround for the latter is to name their behaviors in the replacement task's first `operator_note`. See the reproduction handoff section of [`KNOWN-ISSUES.md`](../../plugins/spec-workflow/review-tracker/KNOWN-ISSUES.md).
 
 Only one dispatcher may own a run's `dispatch.lock`: `dispatch.mjs` replaces a dead same-host holder but refuses a live holder or one on another host whose liveness it cannot verify. It writes `dispatch.log`, decision prompts and logs, and `dispatch-stop.json` in the run output directory. Exit 0 means an orderly stop, 2 an error or no progress, and 3 missing unattended authorization. A tracker refusal is not permission to repeat a mutation blindly; inspect the stop reason and current status first.
 
@@ -87,6 +93,12 @@ Ready-time accounting helps separate process time from scheduling delay. `server
 ```sh
 node bin/ready-time.mjs <tracker.json-or-run-directory> --json
 ```
+
+## Workspace claims
+
+A multi-repository build claims the aliases in the plan's `## Repos` under the workspace's `.spec-ralph/state.json` lock before creating its tracker. A competing workspace build is refused while a claim is live; creation also checks for open single-repository builds. The index is a convenience, not the authoritative run state: the individual `tracker.json` is the source of truth, and a failed index update is reported rather than making the tracker mutation fail. Closing a workspace build releases its claims.
+
+A claim whose tracker is closed is stale; a missing tracker is protected for five minutes to allow creation to finish, then becomes stale. The workspace index removes stale claims when it checks them, so inspect the tracker and creation activity before attempting manual recovery. Resume of an indexed open build requires the same plan hash and restores its live index entry if necessary. These workspace claims are distinct from the per-run dispatcher lock, and neither is a sandbox for processes outside the tracker. See [`server/workspace.mjs`](../../plugins/spec-workflow/review-tracker/server/workspace.mjs) and [`server/impl.mjs`](../../plugins/spec-workflow/review-tracker/server/impl.mjs).
 
 ## Opt-in experiment capture
 
