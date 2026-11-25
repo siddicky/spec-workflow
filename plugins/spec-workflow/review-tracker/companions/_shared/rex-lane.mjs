@@ -49,14 +49,18 @@ export function rex(env, args, { timeoutMs = 10000 } = {}) {
 }
 
 // The lane's Rex context, or null for the headless path: lane metadata from the tracker, REVIEW_TRACKER_REX not "0",
-// and a REX_SESSION the server confirms (an injected one can be stale).
+// and a Rex target the server confirms (an injected one can be stale): REX_SESSION, else the pane's REX_BLOCK (a Rex
+// terminal exports only REX_BLOCK; rex resolves a block id to the session that holds it).
 export function rexLaneContext(env = process.env) {
-  if (!env.SPEC_LANE_META || env.REVIEW_TRACKER_REX === "0" || !env.REX_SESSION) return null;
+  const target = env.REX_SESSION || env.REX_BLOCK;
+  if (!env.SPEC_LANE_META || env.REVIEW_TRACKER_REX === "0" || !target) return null;
   let meta;
   try { meta = JSON.parse(fs.readFileSync(env.SPEC_LANE_META, "utf8")); } catch { return null; }
   if (!meta || typeof meta.sidecar !== "string" || typeof meta.tab_dir !== "string") return null;
-  if (!rex(env, ["session", "inspect", env.REX_SESSION, "--json"], { timeoutMs: 5000 }).ok) return null;
-  return { meta, session: env.REX_SESSION, env };
+  const live = rex(env, ["session", "inspect", target, "--json"], { timeoutMs: 5000 });
+  if (!live.ok) return null;
+  const session = typeof live.json?.session_id === "string" && live.json.session_id ? live.json.session_id : target;
+  return { meta, session, env };
 }
 
 function writeAtomic(file, text) {

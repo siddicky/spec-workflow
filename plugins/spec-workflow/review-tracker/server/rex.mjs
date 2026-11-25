@@ -1,6 +1,6 @@
 // rex.mjs — the tracker's side of running lanes as live CLI sessions in Rex blocks (companions/_shared/rex-lane.mjs).
 //
-// Only when the server itself runs inside a live Rex (REVIEW_TRACKER_REX not "0", REX_SESSION set and confirmed by the
+// Only when the server itself runs inside a live Rex (REVIEW_TRACKER_REX not "0", REX_SESSION, or else REX_BLOCK, set and confirmed by the
 // Rex server, cached for a minute) does an assignment write lane metadata (<output>.lane.json) and prefix its command
 // with SPEC_LANE_META=… . Outside Rex nothing here writes a file or changes a command. The companion writes
 // <output>.rex.json once its block starts; record_* copies it onto the result, close_run closes the run's tabs.
@@ -18,11 +18,18 @@ function rex(args, timeout = 5000) {
   return r.status === 0 && !r.error;
 }
 
+// The Rex target: REX_SESSION, else the pane's REX_BLOCK. A Rex terminal exports only REX_BLOCK, and rex resolves a
+// block id anywhere a session id goes (to the session that holds the block).
+export function rexTarget(env = process.env) {
+  return env.REX_SESSION || env.REX_BLOCK || null;
+}
+
 export function rexLive() {
-  if (process.env.REVIEW_TRACKER_REX === "0" || !process.env.REX_SESSION) return false;
-  const key = `${process.env.REX_BIN ?? ""}|${process.env.REX_SESSION}`;
+  const target = rexTarget();
+  if (process.env.REVIEW_TRACKER_REX === "0" || !target) return false;
+  const key = `${process.env.REX_BIN ?? ""}|${target}`;
   if (cache && cache.key === key && Date.now() - cache.at < CACHE_MS) return cache.live;
-  const live = rex(["session", "inspect", process.env.REX_SESSION, "--json"]);
+  const live = rex(["session", "inspect", target, "--json"]);
   cache = { key, at: Date.now(), live };
   return live;
 }

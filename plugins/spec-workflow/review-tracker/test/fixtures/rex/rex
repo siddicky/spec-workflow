@@ -18,7 +18,8 @@ start_block() {
   print -r -- $id
 }
 case "$1 $2" in
-  "session inspect") [[ $3 == session:live ]] && { print '{"session_id":"session:live"}'; exit 0 } || { print -u2 "session target \"$3\" not found"; exit 3 } ;;
+  "session inspect") [[ $3 == block:live-pane ]] && { print '{"session_id":"session:live"}'; exit 0 }
+    [[ $3 == session:live ]] && { print '{"session_id":"session:live"}'; exit 0 } || { print -u2 "session target \"$3\" not found"; exit 3 } ;;
   "block inspect") [[ -f $D/flaky ]] && { rm -f $D/flaky; print -u2 "fake rex: connection reset"; exit 1 }
     [[ -f $D/blocks/${3#block:}.pid && ! -f $D/blocks/${3#block:}.closed ]] && { print '{"block":{}}'; exit 0 } || exit 3 ;;
   "window inspect") [[ -f $D/windows/${3#window:} ]] && { print '{}'; exit 0 } || exit 3 ;;
