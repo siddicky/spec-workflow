@@ -11,7 +11,8 @@
 set -u
 TD=${0:A:h}
 JOBS=${RT_JOBS:-50}
-LOGS=${RT_LOGS:-$(mktemp -d "${TMPDIR:-/tmp}/rt-logs.XXXXXX")}
+temp_root=$(cd -- "${TMPDIR:-/tmp}" && pwd -P) || exit 2
+LOGS=${RT_LOGS:-$(mktemp -d "$temp_root/rt-logs.XXXXXX")}
 mkdir -p $LOGS
 zmodload zsh/datetime
 

@@ -1116,6 +1116,7 @@ try {
 
   await test("preflight: a property pin's runtime claim is required; with an entry expecting its holds line the plan is ready", async () => {
     const f = await preflightFixture("pf-claim", { runtime: { checks: { "AC-1": AC1 } } });
+    f.args.require_runtime_coverage = true;
     const missing = await f.preflight();
     assert.equal(missing.ready, false);
     assert.deepEqual(missing.problems, ["runtime check missing for P-1.1"]);
@@ -1128,6 +1129,7 @@ try {
     assert.equal((await f.preflight()).ready, true);
     // no runtime configuration: no runtime claim is asked for
     delete f.args.runtime;
+    delete f.args.require_runtime_coverage;
     assert.equal((await f.preflight()).ready, true);
   });
 

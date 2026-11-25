@@ -78,7 +78,7 @@ The spec's `## Stakes` section copied word for word, or `None stated: defaults a
 
 ### Research bases
 
-Record each revision used for source research under `## Research bases` in a `Repo | Ref | Commit` table. Use `repo` for a single repository and the workspace aliases for a multi-repo plan. Use full commit SHAs. The build preflight compares these SHAs with the proposed build heads and lists changed files when it finds a mismatch. A commit that only records the approved plan itself needs no source revalidation.
+Record each revision used for source research under `## Research bases` in a `Repo | Ref | Commit` table. Use `repo` for a single repository and the workspace aliases for a multi-repo plan. Use full commit SHAs. The build preflight compares these SHAs with the proposed build heads and lists changed files when it finds a mismatch. A commit that records only the approved plan and optionally its matching spec needs no source revalidation.
 
 ### Steps
 
@@ -171,6 +171,8 @@ One bullet per file: the pin id, a backticked path relative to the repo the AC's
 Backticked globs that extend the built-in test-file matcher, for repos whose tests live somewhere unusual.
 
 ### Verification
+
+For a manual runtime check, prefix the bullet with a unique marker such as `[manual:device]`. Supply the receipt procedure in `runtime.manual_checks["manual:device"]`. The tracker requires a receipt for that claim on the merged revision. Inline code in the procedure is descriptive.
 
 Repo-wide commands (a full test suite, a type-check, a linter) that run at every merge. They are baselined before wave 1 and judged by delta, so a suite that already fails on the base only produces tasks for failures that are new.
 

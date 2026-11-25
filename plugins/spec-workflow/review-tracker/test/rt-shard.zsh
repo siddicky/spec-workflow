@@ -20,7 +20,8 @@ export REVIEW_TRACKER_REX=0             # a developer's Rex terminal must not tu
 export REVIEW_TRACKER_NO_PORT_PROBE=1   # probing binds real host ports, so parallel shards would disturb "lowest free port"
 zmodload zsh/datetime
 t0=$EPOCHREALTIME
-ROOT=$(mktemp -d "${TMPDIR:-/tmp}/rt.XXXXXX") || exit 2
+temp_root=$(cd -- "${TMPDIR:-/tmp}" && pwd -P) || exit 2
+ROOT=$(mktemp -d "$temp_root/rt.XXXXXX") || exit 2
 U=${ROOT:t}
 # sections + path substitution
 awk -v secs="$SECS" '
