@@ -23,7 +23,14 @@ const VOLATILE = [
   // failed"): adding or fixing an unrelated test changes them, which would re-charge a pre-existing
   // failure as new. Only counts next to a runner word are masked, never other numbers ("expected 3
   // got 4" stays distinct), and each failing test still shows up as its own line.
-  [/\b\d+\s+(?:failed|failures?|passed|passing|skipped|errors?|errored|deselected|xfailed|xpassed|warnings?|ignored|measured|filtered out|pending|todo|total|tests?|suites?|snapshots?)\b/gi, (m) => m.replace(/^\d+/, "<n>")],
+  // Pest adds "(40 assertions)" and risky/incomplete/deprecated/notices/todos counts to the same line.
+  [/\b\d+\s+(?:failed|failures?|passed|passing|skipped|errors?|errored|deselected|xfailed|xpassed|warnings?|ignored|measured|filtered out|pending|todos?|total|tests?|cases?|suites?|snapshots?|assertions?|risky|incomplete|deprecated|deprecations?|notices?)\b/gi, (m) => m.replace(/^\d+/, "<n>")],
+  // PHPUnit puts the label first ("Tests: 15, Assertions: 47, Failures: 1.").
+  [/\b(Tests|Assertions|Errors|Failures|Warnings|Skipped|Incomplete|Risky|Deprecations|PHPUnit Deprecations|Notices):\s*\d+/g, "$1: <n>"],
+  // A category that appears or disappears (the first skipped, risky or deprecated test) changes the line too: drop the
+  // optional ones once masked. Failed, passed and error counts stay, as do the per-test failure lines.
+  [/,?\s*<n>\s+(?:skipped|risky|incomplete|deprecated|deprecations?|notices?|todos?|warnings?|deselected|xfailed|xpassed|pending|ignored|measured|filtered out)\b/gi, ""],
+  [/,\s*(?:Skipped|Incomplete|Risky|Warnings|Deprecations|PHPUnit Deprecations|Notices): <n>/g, ""],
   // vitest's total after the counts ("Tests  22 failed | 2379 passed (2401)") grows with every added test.
   [/\b((?:passed|failed|skipped|todo)\s*)\(\d+\)/gi, "$1(<n>)"],
   // Per-run trace and span ids in structured log lines (Encore, OpenTelemetry).
