@@ -9,7 +9,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { parseIdleSeconds } from "../../../_shared/idle-heartbeat.mjs";
-import { resolveReviewTarget, repoKey, sessionState, superviseChild, TIMEOUT_EXIT } from "../../../_shared/companion-core.mjs";
+import { checkApprovedSettings, resolveReviewTarget, repoKey, sessionState, superviseChild, TIMEOUT_EXIT } from "../../../_shared/companion-core.mjs";
 import { sandboxedSpawn } from "../../../_shared/read-only-sandbox.mjs";
 import { rexLaneContext, runInRex, laneFiles, RexUnavailable, shq as rexShq, REX_TURN_END } from "../../../_shared/rex-lane.mjs";
 import { ensureGrokLaneServer } from "../../../_shared/lane-mcp.mjs";
@@ -378,6 +378,7 @@ async function main() {
     process.stderr.write(
       `grok-companion: task session=${sessionId}${opts.resumeLast ? " (resumed)" : ""} ${opts.readOnly ? "read-only" : "write-capable"} model=${opts.model || DEFAULT_MODEL || "default"} effort=${opts.effort || "default"} timeout=${opts.timeoutSec}s\n`
     );
+    checkApprovedSettings(opts.model || DEFAULT_MODEL, opts.effort, die);
     const result = await runGrokLane({
       prompt: text || "Continue from the previous session's state.",
       model: opts.model,

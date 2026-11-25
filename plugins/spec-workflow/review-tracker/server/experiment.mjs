@@ -51,7 +51,7 @@ function exclusive(file, content) {
   }
 }
 
-export function enrollExperiment(manifestPath, stateDir, { existingOnly = false } = {}) {
+export function enrollExperiment(manifestPath, stateDir, { existingOnly = false, dryRun = false } = {}) {
   if (manifestPath === undefined) return null;
   if (typeof manifestPath !== "string" || !path.isAbsolute(manifestPath)) throw new Error("experiment_manifest must be an absolute path");
   const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
@@ -62,9 +62,13 @@ export function enrollExperiment(manifestPath, stateDir, { existingOnly = false 
   // Freeze before the first run. A restart cannot silently relabel an arm or revise its protocol.
   const root = path.join(stateDir, "experiments", manifest.study_id, manifest.episode_id);
   const content = json(manifest);
-  if (existingOnly && !fs.existsSync(path.join(root, "manifest.json"))) throw new Error("experiment archive does not exist in this state directory");
-  exclusive(path.join(root, "manifest.json"), content);
-  return { manifest_path: path.join(root, "manifest.json"), original_manifest_path: manifestPath, manifest_sha256: hash(content), root, study_id: manifest.study_id, episode_id: manifest.episode_id, task_id: manifest.task_id, arm: manifest.arm };
+  const frozen = path.join(root, "manifest.json");
+  if (existingOnly && !fs.existsSync(frozen)) throw new Error("experiment archive does not exist in this state directory");
+  if (dryRun) {
+    if (fs.existsSync(frozen) && fs.readFileSync(frozen, "utf8") !== content)
+      throw new Error("experiment manifest differs from the frozen archive");
+  } else exclusive(frozen, content);
+  return { manifest_path: frozen, original_manifest_path: manifestPath, manifest_sha256: hash(content), root, study_id: manifest.study_id, episode_id: manifest.episode_id, task_id: manifest.task_id, arm: manifest.arm };
 }
 
 export function assertExperimentResume(state, experiment) {

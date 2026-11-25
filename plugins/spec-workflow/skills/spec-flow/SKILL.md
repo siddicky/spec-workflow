@@ -72,7 +72,7 @@ Never trust memory or a stage's closing message for state; read the files and th
 | Spec `DRAFT` | Interview stopped (cancel, stall, or changes pending) | Stage 1 with `--resume <spec path>`, so the draft is revised in place; without it spec-interview never overwrites and writes a second spec under a new slug |
 | Spec `APPROVED by user on …`, no plan | Ready to plan | Stage 2 |
 | Plan `DRAFT`, open review run for `<slug>-plan` | Review in progress | Resume stage 2 (see below) |
-| Plan `DRAFT`, no open run | Review ended without approval | Read `review-run/review-synthesis-c*.md`; brief; offer stage 2 again (a restart carries the closed run's ledger: `create_run carry_from=<its run_id>`) or stop |
+| Plan `DRAFT`, no open run | Review ended without approval | Read the closed run’s `status.syntheses` paths (for legacy runs, read the original flat file if present); brief; offer stage 2 again (a restart carries the closed run's ledger: `create_run carry_from=<its run_id>`) or stop |
 | Plan `APPROVED by user on … (override: …)` | Approved over a held gate | Stage 3, with residue carried (section 5) |
 | Plan `APPROVED by user on …` | Ready to build | Stage 3 |
 | `<repo>/.spec-ralph/tracker.json` with an open implement run for this plan, or (workspace) an open entry for it in `<workspace>/.spec-ralph/state.json` `builds` | Build in progress | Resume stage 3 (`create_impl_run` returns `resumed: true`) |

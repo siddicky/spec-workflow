@@ -179,3 +179,12 @@ export function superviseChild(child, { timeoutSec, idleSec = 0, label, onStdout
     });
   });
 }
+
+export function checkApprovedSettings(model, effort, die) {
+  const approvedModel = process.env.SPEC_APPROVED_MODEL;
+  const approvedEffort = process.env.SPEC_APPROVED_EFFORT;
+  if (approvedModel !== undefined && model !== approvedModel)
+    die(`model mismatch: approved ${approvedModel}, resolved ${model}`);
+  if (approvedEffort !== undefined && effort !== approvedEffort)
+    die(`effort mismatch: approved ${approvedEffort}, resolved ${effort ?? "default"}`);
+}

@@ -61,6 +61,10 @@ Written by `/spec-ralplan`. The build reads the sections below; others (Context,
 - `test/fixtures/golden/**`
 ```
 
+### Research bases
+
+Record each revision used for source research under `## Research bases` in a `Repo | Ref | Commit` table. Use `repo` for a single repository and the workspace aliases for a multi-repo plan. Use full commit SHAs. The build preflight compares these SHAs with the proposed build heads and lists changed files when it finds a mismatch. A commit that only records the approved plan itself needs no source revalidation.
+
 ### Steps
 
 Numbered top-level items. Each step becomes one build task.

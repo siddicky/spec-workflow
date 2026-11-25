@@ -9,7 +9,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { idleHeartbeat, parseIdleSeconds } from "../../../_shared/idle-heartbeat.mjs";
-import { resolveReviewTarget, repoKey, sessionState, writeChildPidfile } from "../../../_shared/companion-core.mjs";
+import { checkApprovedSettings, resolveReviewTarget, repoKey, sessionState, writeChildPidfile } from "../../../_shared/companion-core.mjs";
 import { rexLaneContext, runInRex, laneFiles, RexUnavailable, shq as rexShq, REX_TURN_END } from "../../../_shared/rex-lane.mjs";
 
 const CLAUDE_BIN = process.env.CLAUDE_BIN || "claude";
@@ -556,6 +556,7 @@ async function main() {
     process.stderr.write(
       `claude-companion: task repo=${repo} ${resumeSessionId ? `(resumed ${resumeSessionId})` : "fresh"} ${opts.readOnly ? "read-only" : opts.fullAccess ? "full-access" : "write-capable"} model=${opts.model || DEFAULT_MODEL || "default"} effort=${opts.effort || "default"} advisor=${(!opts.readOnly && opts.advisorModel) || "off"} timeout=${opts.timeoutSec}s\n`
     );
+    checkApprovedSettings(opts.model || DEFAULT_MODEL, opts.effort, die);
     const result = await runClaudeLane({
       prompt: text || "Continue from the previous session's state.",
       model: opts.model,

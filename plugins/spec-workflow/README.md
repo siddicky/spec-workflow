@@ -15,6 +15,11 @@ A spec-first pipeline for Claude Code. Each stage writes a file you approve befo
 
 `/spec-ralplan`, `/spec-ralph` and `/spec-pr-review` make paid lane calls, and `/spec-ralph` gives its executors a full shell. They run only when you call them or approve them in `/spec-flow`. There is no `disable-model-invocation` flag, because spec-flow has to be able to invoke them after your go-ahead.
 
+## 0.20.0 — review artifacts and build preflight (tracker 1.24.0)
+
+- Plan review records cycle syntheses by run ID. Review launch commands carry the confirmed lane model and effort. Verify prompts receive the tracker’s current fix ledger.
+- Build preflight reports invalid OrbStack checks, missing receipt procedures, and leftover worktrees before run creation. Plans with recorded research bases also check them against the proposed build commits.
+
 ## 0.19.0 — a fixed finding can be shown fixed (tracker 1.23.0)
 
 - On a spec-ralph gate run, a FIXED attestation may cite the build's verified finding-check receipt for the finding (`runtime_evidence[F-NNN]`, recorded by the wave merge of the task that carries its `finding_checks` command) on the gated head, instead of replaying an adoption command that prints only while the defect exists. A cited id that does not qualify says why.

@@ -88,7 +88,7 @@ check "untracked files do not count as dirt; AC without a runnable check is refu
 mkplan $T/plans/leftover.plan.md "APPROVED by user on 2026-10-31"
 git -C $R1 worktree add -q -b spec-ralph/leftover-deadbeef/T-1-l1 $R1/lw >/dev/null 2>&1
 OUT=$(rt create_impl_run "$(jq -nc --arg p $T/plans/leftover.plan.md --arg r $R1 --arg pe "$PATHENV" '{plan_path:$p,repo:$r,path_env:$pe}')")
-check "leftover worktree from a closed run refused with the remove command" 'worktree remove --force' "$OUT"
+check "leftover worktree from a closed run refused with its path" "$R1/lw" "$OUT"
 check "refusals created no run" "$BEFORE" "$(runs)"
 check "refusals created no .spec-ralph dir" "no" "$([[ -e $R1/.spec-ralph ]] && echo yes || echo no)"
 

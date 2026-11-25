@@ -296,13 +296,8 @@ export function deploymentStore(stateDir) {
     return { ...info, services: rows, logs: logs.slice(-8000) };
   };
   const check = async (run, { deployment_id: id, claim, service, argv, expected, observation, verdict = "verified", timeout_sec = 120, level }) => {
-    if (!claimPattern.test(claim ?? "") || !servicePattern.test(service ?? "") || !Array.isArray(argv) || !argv.length ||
-        argv.some((arg) => typeof arg !== "string" || arg.includes("\0")) || !argv[0] ||
-        typeof expected !== "string" || !expected.trim() || expected.includes("\n") || expected.length > 1000 ||
-        typeof observation !== "string" || !observation.trim() || observation.length > 1000 ||
-        !["verified", "contradicted"].includes(verdict) || !Number.isInteger(timeout_sec) || timeout_sec < 1 || timeout_sec > 600)
-      throw new Error("claim, service, argv, observation and one exact expected output line are required");
-    if (level !== undefined && !CHECK_LEVELS.includes(level)) throw new Error(`level must be one of ${CHECK_LEVELS.join(", ")}`);
+    const problem = claimCheckProblem({ claim, service, argv, expected, observation, verdict, timeout_sec, level });
+    if (problem) throw new Error(problem);
     const dir = location(run, id);
     const info = metadata(dir);
     if (info.status !== "ready") throw new Error("deployment is not ready");
@@ -360,10 +355,24 @@ export function deploymentStore(stateDir) {
   return { start, status, stop, check, list, evidence, receipts, cleanup };
 }
 
+export function claimCheckProblem({ claim, service, argv, expected, observation, verdict = "verified", timeout_sec = 120, level }) {
+  if (!Number.isInteger(timeout_sec) || timeout_sec < 1 || timeout_sec > 600)
+    return "timeout_sec must be an integer from 1 through 600";
+  if (typeof claim !== "string" || !claimPattern.test(claim) ||
+      typeof service !== "string" || !servicePattern.test(service) ||
+      !Array.isArray(argv) || !argv[0] || argv.some((arg) => typeof arg !== "string" || arg.includes("\0")) ||
+      typeof expected !== "string" || !expected.trim() || expected.includes("\n") || expected.length > 1000 ||
+      typeof observation !== "string" || !observation.trim() || observation.length > 1000 ||
+      !["verified", "contradicted"].includes(verdict))
+    return "claim, service, argv, observation and one exact expected output line are required";
+  if (level !== undefined && !CHECK_LEVELS.includes(level)) return `level must be one of ${CHECK_LEVELS.join(", ")}`;
+  return null;
+}
+
 export const runtimeProperty = {
   type: "object",
   description: "Require local OrbStack execution. Pass {} to discover Compose, or supply a snapshot-relative compose_file or inline Compose recipe. Optional checks maps claim IDs to {service, argv, expected, observation, timeout_sec?} for automatic build verification.",
-  properties: { compose_file: { type: "string" }, recipe: { type: "object" }, checks: { type: "object" } },
+  properties: { compose_file: { type: "string" }, recipe: { type: "object" }, checks: { type: "object" }, manual_checks: { type: "object", description: "claim ID to procedure for producing its revision-bound OrbStack receipt manually" } },
 };
 
 export function runtimeConfig(value, ToolError) {

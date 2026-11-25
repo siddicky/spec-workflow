@@ -18,7 +18,7 @@ check ".mcp.json uses the plugin-root token" 'CLAUDE_PLUGIN_ROOT' "$(jq -c . $PL
 OUT=$(list "$CMD")
 WANT=$(sed -n 's/^const SERVER_VERSION = "\(.*\)";/\1/p' $SRV/server/review-tracker.mjs)
 check "spawn via the manifest command: version" "\"$WANT\"" "$OUT"
-check "OrbStack tools registered" " 53" "$OUT"
+check "Review tracker tools registered" " 55" "$OUT"
 ORBCMD=$(jq -r '.mcpServers.orbstack | .command + " " + (.args|join(" "))' $PLUGIN/.mcp.json | sed 's#${CLAUDE_PLUGIN_ROOT}#'"$PLUGIN"'#')
 check "bundled OrbStack server exposes its four deployment tools" "\"$WANT\" 4" "$(list "$ORBCMD")"
 check "state dir defaults to \$HOME/.local/state/review-tracker" "yes" "$([[ -d $T/home/.local/state/review-tracker ]] && echo yes || echo no)"
