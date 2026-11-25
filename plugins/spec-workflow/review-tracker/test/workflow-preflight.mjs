@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-const root = fs.mkdtempSync(path.join(os.tmpdir(), "workflow-preflight-"));
+const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "workflow-preflight-")));
 process.env.REVIEW_TRACKER_STATE_DIR = path.join(root, "state");
 process.env.REVIEW_TRACKER_NO_STDIO = "1";
 process.env.REVIEW_TRACKER_REX = "0";
@@ -58,10 +58,16 @@ try {
   git("switch", "-qc", "chosen-topic");
   const trackedPlan = path.join(repo, "tracked.plan.md");
   fs.writeFileSync(trackedPlan, fs.readFileSync(planPath, "utf8").replace(base, git("rev-parse", "HEAD")));
-  git("add", "tracked.plan.md");
+  fs.writeFileSync(path.join(repo, "tracked.md"), "Approved spec");
+  git("add", "tracked.plan.md", "tracked.md");
   git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "-qm", "approve plan");
   const tracked = await tools.preflight_impl_run.run({ repo, plan_path: trackedPlan, path_env: process.env.PATH });
   assert.equal(tracked.ready, true, JSON.stringify(tracked));
+
+  fs.writeFileSync(path.join(repo, "other.md"), "Unrelated file");
+  git("add", "other.md");
+  git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "commit", "-qm", "other change");
+  assert.match((await tools.preflight_impl_run.run({ repo, plan_path: trackedPlan, path_env: process.env.PATH })).problems.join("\n"), /other\.md/);
 
   const sibling = path.join(root, "sibling");
   fs.mkdirSync(sibling);
@@ -102,6 +108,7 @@ try {
   assert.match(dependencyPreflight.warnings.join("\n"), /Only step\(s\) 2 declare it, outside delivering step 1/);
 
   const editor = fileURLToPath(new URL("../../skills/spec-ralplan/scripts/edit-plan.mjs", import.meta.url));
+  fs.appendFileSync(planPath, "\n````sh\n## Steps\n```\n## Steps\n````\n~~~text\n## Steps\n~~~\n");
   const original = fs.readFileSync(planPath, "utf8");
   const snapshot = crypto.createHash("sha256").update(original).digest("hex");
   const edit = (edits) => spawnSync(process.execPath, [editor, planPath], { input: JSON.stringify({ snapshot, edits }), encoding: "utf8" });
@@ -168,7 +175,31 @@ try {
   assert.equal(fs.readFileSync(a.path, "utf8"), "First review");
   assert.equal(fs.readFileSync(b.path, "utf8"), "Second review");
   assert.equal(fs.readFileSync(legacy, "utf8"), "Original");
-  assert.equal(tools.status.run({ run_id: first.run_id }).syntheses[1].length, 2);
+  const restored = write(first, "First review");
+  assert.equal(restored.revision, 3);
+  assert.equal(write(first, "First review").path, restored.path);
+  assert.equal(tools.status.run({ run_id: first.run_id }).syntheses[1].at(-1), restored.path);
+
+  const manualPlan = path.join(root, "manual.plan.md");
+  fs.writeFileSync(manualPlan, fs.readFileSync(dependencyPlan, "utf8") + "\n## Verification\n- [manual:device] Inspect `device status` on the deployment.\n");
+  const manualArgs = { repo, plan_path: manualPlan, path_env: process.env.PATH, runtime: {} };
+  assert.match((await tools.preflight_impl_run.run(manualArgs)).problems.join("\n"), /manual_checks\[manual:device\]/);
+  manualArgs.runtime.manual_checks = { "manual:device": "Check the physical device at this revision" };
+  assert.equal((await tools.preflight_impl_run.run(manualArgs)).ready, true);
+  const completeRuntime = { manual_checks: {
+    ...manualArgs.runtime.manual_checks, "AC-1": "Inspect the output", "T-2": "Inspect the added test",
+  } };
+  const strictManual = await tools.preflight_impl_run.run({ ...manualArgs, require_runtime_coverage: true, runtime: completeRuntime });
+  assert.equal(strictManual.ready, true, JSON.stringify(strictManual));
+  const created = await tools.create_impl_run.run(manualArgs);
+  assert.ok((await tools.impl_status.run({ run_id: created.run_id })).runtime_claims.includes("manual:device"));
+  for (const overrides of [{ require_runtime_coverage: true }, { executor_timeout_sec: 100 }, { runtime: { manual_checks: {} } }]) {
+    const resume = { ...manualArgs, ...overrides };
+    const checked = await tools.preflight_impl_run.run(resume);
+    assert.equal(checked.ready, false);
+    await assert.rejects(tools.create_impl_run.run(resume), (err) => checked.problems.includes(err.message));
+  }
+
 } finally {
   fs.rmSync(root, { recursive: true, force: true });
 }

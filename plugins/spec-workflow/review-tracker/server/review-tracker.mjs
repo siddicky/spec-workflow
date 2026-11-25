@@ -1900,9 +1900,9 @@ function readLaneSubmission(task) {
 function companionCommand(state, laneName, lane, promptFile, outputFile, errFile, kind = "review") {
   const companion = resolveCompanion(laneBase(laneName));
   if (!companion)
-    throw new ToolError(
-      `no companion script found for lane ${laneName} (plugin cache missing) — dispatch per SKILL.md raw-CLI fallback and pass command= plus output_file`,
-    );
+    throw new ToolError(`no companion script found for lane ${laneName} (plugin cache missing) — ` +
+      (lane.model ? "restore the bundled companion and retry the approved lane" :
+        "dispatch per SKILL.md raw-CLI fallback and pass command= plus output_file"));
   lane.companion = companion;
   const idle = lane.idle_timeout_sec ?? IDLE_TIMEOUT_DEFAULTS[laneBase(laneName)];
   const tuning = [
@@ -4224,7 +4224,8 @@ function synthesisPaths(state) {
     throw err;
   }
   const byCycle = {};
-  for (const file of files.sort((a, b) => a.localeCompare(b, "en", { numeric: true }))) {
+  const revision = (file) => Number(/-r(\d+)\.md$/.exec(file)?.[1] ?? 1);
+  for (const file of files.sort((a, b) => revision(a) - revision(b))) {
     const match = /^review-synthesis-c(\d+)(?:-r\d+)?\.md$/.exec(file);
     if (match) (byCycle[match[1]] ??= []).push(path.join(dir, file));
   }
@@ -4245,22 +4246,21 @@ tools.record_synthesis = {
     const text = requireString(params.text, "text", { max: 256 * 1024 });
     const dir = path.join(state.base_dir, "review-run", state.run_id);
     fs.mkdirSync(dir, { recursive: true });
-    const tmp = path.join(dir, `.synthesis-${crypto.randomUUID()}`);
-    atomicWrite(tmp, text);
-    try {
-      for (let revision = 1; ; revision++) {
+    return WS.withFileLock(path.join(dir, `.synthesis-c${cycle}.lock`), () => {
+      let revision = 1;
+      let previous;
+      for (;;) {
         const file = path.join(dir, `review-synthesis-c${cycle}${revision === 1 ? "" : `-r${revision}`}.md`);
-        try {
-          fs.linkSync(tmp, file);
-        } catch (err) {
-          if (err.code !== "EEXIST") throw err;
-          if (fs.readFileSync(file, "utf8") !== text) continue;
+        if (!fs.existsSync(file)) {
+          if (previous && fs.readFileSync(previous, "utf8") === text)
+            return { path: previous, cycle, revision: revision - 1 };
+          atomicWrite(file, text);
+          return { path: file, cycle, revision };
         }
-        return { path: file, cycle, revision };
+        previous = file;
+        revision++;
       }
-    } finally {
-      fs.unlinkSync(tmp);
-    }
+    });
   },
 };
 

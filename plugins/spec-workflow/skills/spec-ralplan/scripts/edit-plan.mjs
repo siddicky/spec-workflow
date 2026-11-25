@@ -9,7 +9,18 @@ function applyEdits(file, { snapshot, edits }) {
   if (!/^[a-f0-9]{64}$/.test(snapshot ?? "") || !Array.isArray(edits) || !edits.length)
     throw new Error("supply the inspected plan's SHA-256 snapshot and a nonempty edits array");
   const original = fs.readFileSync(file, "utf8");
-  const headings = [...original.matchAll(/^#{1,6} [^\r\n]+/gm)];
+  const headings = [];
+  let fence;
+  for (const line of original.matchAll(/^[^\r\n]+/gm)) {
+    const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line[0]);
+    if (fence) {
+      if (marker && marker[1].startsWith(fence) && !marker[2].trim()) fence = undefined;
+    } else if (marker && !(marker[1][0] === "`" && marker[2].includes("`"))) {
+      fence = marker[1];
+    } else if (/^#{1,6} .+/.test(line[0])) {
+      headings.push(line);
+    }
+  }
   if (hash(original) !== snapshot) throw new Error(`plan revision changed to ${hash(original)}; reread before editing`);
 
   const matches = edits.map(({ heading, before, after }, index) => {
