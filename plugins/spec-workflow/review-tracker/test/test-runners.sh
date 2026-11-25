@@ -405,22 +405,27 @@ print 'FAILED tests/test_old.py::test_x - assert 3 == 4\n=== 1 failed, 120 passe
 print 'FAILED tests/test_old.py::test_x - assert 3 == 4\n=== 1 failed, 121 passed, 2 skipped in 2.40s ===' > $T/sig-b.log
 print 'FAILED tests/test_old.py::test_x - assert 3 == 5\n=== 1 failed, 120 passed in 2.10s ===' > $T/sig-c.log
 print -r -- '{"error":"bad origin","level":"warn","user":"01a1be4e-3a57-7183-a228-66521ce89ad8"}' > $T/sig-e.log
-print -rl -- '   FAIL  Tests\Feature\ExportTest' '  ⨯ it exports members' '  Tests:    1 failed, 12 passed (40 assertions)' '  Duration: 1.21s' > $T/sig-p1.log
-print -rl -- '   FAIL  Tests\Feature\ExportTest' '  ⨯ it exports members' '  Tests:    1 failed, 1 risky, 14 passed (47 assertions)' '  Duration: 1.44s' > $T/sig-p2.log
+print -rl -- '   FAIL  Tests\Feature\ExportTest' '  ⨯ it exports members' '   FAILED  Tests\Feature\ExportTest > it exports members' '  Tests:    1 failed, 12 passed (40 assertions)' '  Duration: 1.21s' > $T/sig-p1.log
+print -rl -- '   FAIL  Tests\Feature\ExportTest' '  ⨯ it exports members' '   FAILED  Tests\Feature\ExportTest > it exports members' '  Tests:    1 failed, 1 risky, 14 passed (47 assertions)' '  Duration: 1.44s' > $T/sig-p2.log
 print -r -- 'Tests: 13, Assertions: 40, Failures: 1.' > $T/sig-u1.log
 print -r -- 'Tests: 15, Assertions: 47, Failures: 1, Risky: 1.' > $T/sig-u2.log
+print -r -- 'auth suite: 218 cases, 6 failed, 0 beyond the base' > $T/sig-w1.log
+print -r -- 'auth suite: 226 cases, 6 failed, 0 beyond the base' > $T/sig-w2.log
+print -rl -- '   FAILED  Tests\Feature\ExportTest > it exports members' '   FAILED  Tests\Feature\ExportTest > it exports admins' '  Tests:    2 failed, 12 passed (40 assertions)' '   FAIL  Tests\Feature\ExportTest' > $T/sig-p3.log
 print -rl -- ' Tests  22 failed | 2379 passed (2401)' '{"code":"permission_denied","level":"error","span_id":"q1gd1tq6pp0hm","trace_id":"hrtudn28ds38iaognho2kqkod"}' > $T/sig-g.log
 cat > $T/sigs.mjs <<'EOF2'
 // sigs.mjs <wave-merge.mjs> <log>...: the failure signatures of each log, one JSON line per log
 const { failureSignatures } = await import(process.argv[2]);
 for (const log of process.argv.slice(3)) console.log(JSON.stringify(failureSignatures(log)));
 EOF2
-SG=(${(f)"$("$NODE" $T/sigs.mjs $WM $T/sig-{a,b,c,e,g,p1,p2,u1,u2}.log)"})
+SG=(${(f)"$("$NODE" $T/sigs.mjs $WM $T/sig-{a,b,c,e,g,p1,p2,u1,u2,w1,w2,p3}.log)"})
 checkeq "an unrelated added test changes no signature (summary counts are masked)" "$SG[1]" "$(print -r -- "$SG[2]" | sed 's/, <n> skipped//')"
 checkeq "a different assertion value stays a different signature" "no" "$([[ "$SG[1]" == "$SG[3]" ]] && echo yes || echo no)"
 checkeq "a per-run UUID in a failure-looking log line is masked" '["{\"error\":\"bad origin\",\"level\":\"warn\",\"user\":\"<uuid>\"}"]' "$SG[4]"
-checkeq "Pest: added tests change no signature (assertion and risky counts are masked)" "$SG[6]" "$(print -r -- "$SG[7]" | sed 's/, <n> risky//')"
-checkeq "PHPUnit: label-first counts are masked" "$SG[8]" "$(print -r -- "$SG[9]" | sed 's/, Risky: <n>//')"
+checkeq "Pest: added tests, assertions and a first risky test change no signature" "$SG[6]" "$SG[7]"
+checkeq "PHPUnit: label-first counts and a new Risky category change no signature" "$SG[8]" "$SG[9]"
+checkeq "a wrapper's own case count is masked" "$SG[10]" "$SG[11]"
+checkeq "a second failing Pest test is still a new signature" "no" "$([[ "$SG[6]" == "$SG[12]" ]] && echo yes || echo no)"
 checkeq "vitest's total and per-run trace/span ids are masked" '["Tests  <n> failed | <n> passed (<n>)","{\"code\":\"permission_denied\",\"level\":\"error\",\"span_id\":\"<id>\",\"trace_id\":\"<id>\"}"]' "$SG[5]"
 print -r -- '{"wave":2,"lanes":[],"checks":{"verification":[{"cmd":"true"}]}}' > $T/m-bf2.json
 wm $T/wt-mbf intbf $T/m-bf2.json $T/out/mbf2
