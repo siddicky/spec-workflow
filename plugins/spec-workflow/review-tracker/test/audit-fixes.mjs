@@ -73,6 +73,31 @@ try {
     const risks = JSON.stringify(out.retained_risks);
     assert.match(risks, /"A"/); assert.match(risks, /"D"/); assert.doesNotMatch(risks, /"U"/);
   });
+  await test("#1b a gate defect is never downgraded or deferred", async () => {
+    const run = await reviewed(`${line([major("G", { gate_defect: true }), major("H", { gate_defect: true })])}\nVERDICT: FIX-FIRST (2 must-fix)\n`);
+    const minor = await call("ledger_add", { run_id: run.run_id, lane: "codex", severity: "MINOR", description: "empty selector", evidence: "file:1" });
+    await assert.rejects(call("reconcile_review", { run_id: run.run_id, lane: "codex", resolutions: [{ local_id: "G", disposition: "new", finding_id: minor.id, evidence: "x", downgrade_evidence: "EDGE: small fix" }] }), /gate defect/);
+    await assert.rejects(call("reconcile_review", { run_id: run.run_id, lane: "codex", resolutions: [{ local_id: "H", disposition: "deferred", evidence: "known issue", downgrade_evidence: "EDGE: small fix" }] }), /gate defect/);
+    const maj = await call("ledger_add", { run_id: run.run_id, lane: "codex", severity: "MAJOR", description: "empty selector", evidence: "file:1", scope_kind: "requirement", scope_ref: "AC-1", trigger: "t", consequence: "c" });
+    const stripped = { schema_version: 1, reviewed_revision: SNAP, findings: [major("G"), major("H")] };
+    await assert.rejects(call("reconcile_review", { run_id: run.run_id, lane: "codex", review_result: stripped, resolutions: [{ local_id: "H", disposition: "deferred", evidence: "known issue", downgrade_evidence: "EDGE: small fix" }] }), /gate defect/);
+    await call("reconcile_review", { run_id: run.run_id, lane: "codex", resolutions: [{ local_id: "G", disposition: "new", finding_id: maj.id, evidence: "same claim" }] });
+    // a FIX-FIRST count mismatch leaves the receipt errored: a repair still cannot strip the flag
+    const sibling = await reviewed(`${line([major("G", { gate_defect: true }), { local_id: "M", severity: "MINOR", description: "d" }])}\nVERDICT: FIX-FIRST (1 must-fix)\n`);
+    await assert.rejects(call("reconcile_review", { run_id: sibling.run_id, lane: "codex", review_result: { schema_version: 1, reviewed_revision: SNAP, findings: [major("G")] }, resolutions: [{ local_id: "G", disposition: "deferred", evidence: "known issue", downgrade_evidence: "EDGE" }] }), /gate defect/);
+    // a wrong schema version or a bad severity on the flagged finding still keeps it, at a MAJOR floor
+    const ver = await reviewed(`SPEC_FLOW_REVIEW ${JSON.stringify({ schema_version: 2, reviewed_revision: SNAP, findings: [major("G", { gate_defect: true, severity: "HUGE" })] })}\nVERDICT: FIX-FIRST (1 must-fix)\n`);
+    await assert.rejects(call("reconcile_review", { run_id: ver.run_id, lane: "codex", review_result: { schema_version: 1, reviewed_revision: SNAP, findings: [major("G")] }, resolutions: [{ local_id: "G", disposition: "deferred", evidence: "known issue", downgrade_evidence: "EDGE" }] }), /gate defect/);
+    await call("reconcile_review", { run_id: ver.run_id, lane: "codex", review_result: { schema_version: 1, reviewed_revision: SNAP, findings: [major("G", { gate_defect: true })] } });
+    // two different fallback objects (one flags G) are ambiguous: the repair still keeps the flag
+    const amb = await reviewed(`${line([major("G", { gate_defect: true })])}\n${line([major("G")])}\nVERDICT: FIX-FIRST (1 must-fix)\n`);
+    await assert.rejects(call("reconcile_review", { run_id: amb.run_id, lane: "codex", review_result: { schema_version: 1, reviewed_revision: SNAP, findings: [major("G")] }, resolutions: [{ local_id: "G", disposition: "deferred", evidence: "known issue", downgrade_evidence: "EDGE" }] }), /gate defect/);
+    // a flagged reserved ID cannot be repeated by any valid repair, so it is not carried
+    const proto = await reviewed(`SPEC_FLOW_REVIEW {"schema_version":1,"reviewed_revision":"${SNAP}","findings":[{"local_id":"__proto__","severity":"MAJOR","gate_defect":true,"description":"d","evidence":"e"}]}\nVERDICT: FIX-FIRST (1 must-fix)\n`);
+    await call("reconcile_review", { run_id: proto.run_id, lane: "codex", review_result: { schema_version: 1, reviewed_revision: SNAP, findings: [major("P", { gate_defect: true })] } });
+    const bad = await reviewed(`${line([major("G", { gate_defect: true })])}\nVERDICT: FIX-FIRST (2 must-fix)\n`);
+    await assert.rejects(call("reconcile_review", { run_id: bad.run_id, lane: "codex", review_result: { schema_version: 1, reviewed_revision: SNAP, findings: [major("G")] }, count_mismatch_evidence: "the structured list is complete", resolutions: [{ local_id: "G", disposition: "deferred", evidence: "known issue", downgrade_evidence: "EDGE" }] }), /gate defect/);
+  });
   await test("#3 FIX-FIRST count that differs from the structured list can be repaired with evidence", async () => {
     const run = await reviewed(`${line([major("A")])}\nVERDICT: FIX-FIRST (2 must-fix)\n`);
     assert.equal((await call("next_action", { run_id: run.run_id })).phase, "reconcile");
