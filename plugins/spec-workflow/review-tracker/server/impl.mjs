@@ -683,7 +683,7 @@ export function parsePlan(text, pathEnv, repo, ws = null) {
   // A step creates a file when its text names the path (as a Files: entry or in backticks); a plan whose steps declare no
   // path at all gives nothing to compare against, so the lint is skipped.
   if (missingNamedTests && steps.some((s) => s.files.length)) {
-    const declaredByPlan = steps.flatMap((s) => s.files);
+    const byNumber = new Map(steps.map((step) => [step.n, step]));
     const globsFor = (alias) =>
       testPaths.flatMap((g) => {
         const m = aliases && g.match(/^([A-Za-z0-9._-]+):(.+)$/);
@@ -696,7 +696,19 @@ export function parsePlan(text, pathEnv, repo, ws = null) {
       try {
         missing = missingNamedTests(where, a.check.cmd, globsFor(a.repo));
       } catch {}
-      const unplanned = missing.filter((f) => !declaredByPlan.some((d) => d === f || d.endsWith(`/${f}`) || f.endsWith(`/${d}`)));
+      const available = new Set(a.steps);
+      for (const n of available) {
+        for (const dependency of byNumber.get(n)?.depends ?? []) available.add(dependency);
+      }
+      const unplanned = [];
+      for (const file of missing) {
+        const writers = steps.filter((step) => (!aliases || step.repo === a.repo) &&
+          step.files.some((declared) => declared === file || declared.endsWith(`/${file}`) || file.endsWith(`/${declared}`)));
+        if (!writers.length) unplanned.push(file);
+        else if (a.local && !writers.some((step) => available.has(step.n))) {
+          warnings.push(`${a.ac}'s [new] check names ${file}, absent at base. Only step(s) ${writers.map((step) => step.n).join(", ")} declare it, outside delivering step ${a.steps[0]}'s dependencies`);
+        }
+      }
       if (unplanned.length) {
         const one = unplanned.length === 1;
         warnings.push(`${a.ac}'s [new] check names ${unplanned.join(", ")} which ${one ? "does" : "do"} not exist and no step creates ${one ? "it" : "them"}: the runner may skip ${one ? "it" : "them"} silently`);
@@ -1391,7 +1403,7 @@ export function registerImplTools(tools, H) {
   };
 
   const requireDirty = (repo, alias = null) => {
-    const dirty = git(repo, ["status", "--porcelain", "--untracked-files=no"]);
+    const dirty = git(repo, ["--no-optional-locks", "status", "--porcelain", "--untracked-files=no"]);
     if (dirty) throw new ToolError(`${alias ? `repo ${alias} (${repo}): ` : ""}working tree is dirty (tracked changes); commit or stash first:\n${dirty.split("\n").slice(0, 10).join("\n")}`);
   };
 
@@ -2003,18 +2015,84 @@ export function registerImplTools(tools, H) {
       .slice(0, 40) || "plan";
   // worktrees of an earlier run of the same plan still checked out in a repo
   const leftoversIn = (repo, slug) => {
-    const out = [];
-    let cur = null;
-    for (const line of (git(repo, ["worktree", "list", "--porcelain"]) || "").split("\n")) {
-      if (line.startsWith("worktree ")) cur = line.slice(9);
-      else if (line.startsWith("branch refs/heads/spec-ralph/" + slug + "-") && cur) out.push(cur);
+    return git(repo, ["worktree", "list", "--porcelain", "-z"]).split("\0\0").flatMap((record) => {
+      const fields = record.split("\0");
+      const directory = fields.find((field) => field.startsWith("worktree "))?.slice(9);
+      const branch = fields.find((field) => field.startsWith("branch "))?.slice(7);
+      const prefix = `refs/heads/spec-ralph/${slug}-`;
+      if (!directory || !branch?.startsWith(prefix)) return [];
+      const owner = branch.slice(prefix.length).match(/^([a-f0-9]{8})\//)?.[1] ?? "unknown";
+      const status = fs.existsSync(directory)
+        ? git(directory, ["--no-optional-locks", "status", "--porcelain"], { allowFail: true })
+        : null;
+      const dirty = status === null ? "unknown" : Boolean(status);
+      return [{ directory, owner, dirty }];
+    });
+  };
+
+  function buildProblems(cfg, parsed, repos) {
+    const problems = [...parsed.problems];
+    for (const [alias, repo] of Object.entries(repos)) {
+      try { requireDirty(repo, alias === "repo" && !parsed.repos ? null : alias); } catch (err) {
+        if (!(err instanceof ToolError)) throw err;
+        problems.push(err.message);
+      }
+      for (const { directory, owner, dirty } of leftoversIn(repo, slugOf(cfg.planPath))) {
+        problems.push(`leftover spec-ralph worktree ${directory} (repo ${repo}, run ${owner}, dirty: ${dirty}); inspect before removing`);
+      }
     }
-    return out;
-  };
-  const refuseLeftovers = (pairs) => {
-    const rows = pairs.flatMap(([repo, wts]) => wts.map((w) => `  git -C ${repo} worktree remove --force ${w}`));
-    if (rows.length) throw new ToolError(`leftover spec-ralph worktrees from a closed run:\n${rows.join("\n")}\nremove them (and delete their branches) before starting a new run`);
-  };
+    const baseTable = sections(cfg.planText)["research bases"];
+    if (baseTable) {
+      const bases = new Map(baseTable.flatMap((line) => {
+        const row = /^\|\s*`?([\w.-]+)`?\s*\|[^|]+\|\s*`?([a-f0-9]{40}|[a-f0-9]{64})`?\s*\|\s*$/.exec(line.trim());
+        return row ? [[row[1], row[2]]] : [];
+      }));
+      for (const [alias, repo] of Object.entries(repos)) {
+        const name = alias;
+        const base = bases.get(name);
+        const head = git(repo, ["rev-parse", "HEAD"]);
+        if (!base) problems.push(`research base SHA is missing for ${name}`);
+        else if (base !== head) {
+          const changed = git(repo, ["diff", "--name-only", "--no-renames", "-z", base, head, "--"], { allowFail: true });
+          const files = changed?.split("\0").filter(Boolean) ?? [];
+          // An approved plan can itself be tracked. Committing it must not require editing the SHA inside it again.
+          if (files.length === 1 && files[0] === path.relative(repo, cfg.planPath)) continue;
+          problems.push(`${name}: research base ${base} differs from build HEAD ${head}. Review affected plan steps and approve the updated plan.${files.length ? "\nChanged files:\n" + files.join("\n") : ""}`);
+        }
+      }
+    }
+    if (cfg.runtime) {
+      const checks = cfg.runtime.checks ?? {};
+      const manual = cfg.runtime.manual_checks ?? {};
+      if (!manual || typeof manual !== "object" || Array.isArray(manual)) problems.push("runtime.manual_checks must map claims to procedures");
+      for (const [claim, definition] of Object.entries(checks)) {
+        const problem = Orb.claimCheckProblem({ ...definition, claim, verdict: "verified" });
+        if (problem) problems.push(`runtime.checks[${claim}]: ${problem}`);
+      }
+      const required = Orb.runtimeClaims(parsed.acs, [...parsed.acs, ...parsed.verification]);
+      required.push(...parsed.tasks.filter((t) => !parsed.acs.some((a) => a.steps.includes(Number(t.plan_step)))).map((t) => t.id));
+      for (const [claim, procedure] of Object.entries(manual)) {
+        if (typeof procedure !== "string" || !procedure.trim()) problems.push(`runtime.manual_checks[${claim}] needs a receipt procedure`);
+      }
+      if (cfg.requireRuntimeCoverage) {
+        for (const bullet of parsed.skippedVerification) {
+          if (bullet.includes("`")) problems.push(`Verification command is not runnable on path_env: ${bullet}`);
+        }
+        const commands = new Map(parsed.verification.map(({ cmd }) => [Orb.commandClaim(cmd), cmd]));
+        for (const claim of required) {
+          if (!Object.hasOwn(checks, claim) && !Object.hasOwn(manual, claim))
+            problems.push(`runtime check missing for ${claim}${commands.has(claim) ? " (" + commands.get(claim) + ")" : ""}`);
+        }
+      }
+    }
+    return problems;
+  }
+
+  function checkBuild(cfg, parsed, repos) {
+    if (sha256(fs.readFileSync(cfg.planPath, "utf8")) !== cfg.planSha) throw new ToolError("plan changed during creation; rerun preflight");
+    const problems = buildProblems(cfg, parsed, repos);
+    if (problems.length) throw new ToolError(`build preflight failed:\n- ${problems.join("\n- ")}`);
+  }
   // The fields every new run starts with, whatever it changes.
   const runFields = (cfg, extra) => ({
     kind: "implement",
@@ -2141,6 +2219,7 @@ export function registerImplTools(tools, H) {
       if (ex?.status === "open") {
         if (ex.plan_sha256 !== planSha) throw new ToolError(`open run ${ex.run_id} exists for this plan with a different plan hash; close_impl_run it first`);
         for (const a of Object.keys(ex.repos)) requireDirty(ex.repos[a].path, a);
+        if (cfg.preflight) return { ready: true, resume: ex.run_id };
         if (!Object.hasOwn(H.loadIndex(), ex.run_id))
           H.withIndexLock(() => {
             const idx = H.loadIndex();
@@ -2175,10 +2254,15 @@ export function registerImplTools(tools, H) {
         if (err instanceof ToolError) throw err;
       }
     }
-    for (const [a, p] of Object.entries(repos)) requireDirty(p, a);
     const parsed = parsePlan(planText, pathEnv, null, { repos });
-    if (parsed.problems.length) throw new ToolError(`plan is not runnable:\n- ${parsed.problems.join("\n- ")}`);
-    refuseLeftovers(Object.values(repos).map((p) => [p, leftoversIn(p, slug)]));
+    if (cfg.preflight) {
+      const problems = buildProblems(cfg, parsed, repos);
+      for (const claim of WS.liveClaims(st0, Object.keys(repos))) {
+        problems.push(`repo ${claim.alias} is held by open workspace run ${claim.run_id} (${claim.slug})`);
+      }
+      return { ready: !problems.length, problems, warnings: parsed.warnings };
+    }
+    checkBuild(cfg, parsed, repos);
     const warnings = [...parsed.warnings];
     const setupFor = (a) => (Array.isArray(params.setup_cmds) ? params.setup_cmds : (params.setup_cmds?.[a] ?? detectSetup(repos[a])));
     for (const a of Object.keys(repos)) for (const c of setupFor(a)) if (!resolves(c, pathEnv, repos[a])) warnings.push(`${a}: setup command "${c}" does not resolve on path_env — lanes will have to install by hand`);
@@ -2192,6 +2276,7 @@ export function registerImplTools(tools, H) {
     const trackerFile = path.join(stateRoot, "tracker.json");
     // claim the repos first, in one locked step: a second create racing this one sees them taken
     WS.updateState(root, (st) => {
+      checkBuild(cfg, parsed, repos);
       const held = WS.liveClaims(st, Object.keys(repos)).filter((c) => c.run_id !== runId);
       if (held.length) throw new ToolError(`repo(s) held by open workspace run(s): ${held.map((c) => `${c.alias} by ${c.run_id} (${c.slug})`).join("; ")} — finish or close_impl_run those first, or plan around them`);
       for (const [a, p] of Object.entries(repos)) st.claims[a] = { run_id: runId, slug, tracker: trackerFile, path: p, at: new Date().toISOString() };
@@ -2256,6 +2341,7 @@ export function registerImplTools(tools, H) {
       required: ["plan_path", "path_env"],
       properties: {
         runtime: Orb.runtimeProperty,
+        require_runtime_coverage: { type: "boolean", description: "Require a configured automatic check or manual receipt procedure for each runtime claim" },
         review_policy: { type: "string", enum: ["standard", "reduced"], description: "opt-in reduced review; default standard" },
         review_boundary_interval: { type: "integer", minimum: 1, maximum: 50, description: "predefined broad-review boundary every N waves; default 2" },
         review_contract_version: { type: "integer", enum: [0, 1], description: "default 1; 0 imports legacy review runs" },
@@ -2309,13 +2395,13 @@ export function registerImplTools(tools, H) {
         min_server_version: { type: "string", description: "refuse (creating nothing) when this tracker server is older, e.g. \"1.10.0\": a reinstalled plugin is live only in a new session" },
       },
     },
-    async run(params) {
+    async run(params, preflight = false) {
       H.requireMinServerVersion(params.min_server_version);
       if (params.review_policy !== undefined && !["standard", "reduced"].includes(params.review_policy)) throw new ToolError("invalid review_policy");
       if (params.review_contract_version !== undefined && ![0, 1].includes(params.review_contract_version)) throw new ToolError("invalid review_contract_version");
       if (params.review_boundary_interval !== undefined && (!Number.isInteger(params.review_boundary_interval) || params.review_boundary_interval < 1 || params.review_boundary_interval > 50)) throw new ToolError("review_boundary_interval must be 1..50");
       const runtime = Orb.runtimeConfig(params.runtime, ToolError);
-      const experiment = EXP.enrollExperiment(params.experiment_manifest, H.stateDir);
+      const experiment = EXP.enrollExperiment(params.experiment_manifest, H.stateDir, { dryRun: preflight });
       const planPath = abs(params.plan_path, "plan_path");
       if ((params.repo === undefined) === (params.workspace === undefined)) throw new ToolError("give exactly one of repo (the repo a single-repo plan changes) or workspace (the workspace root, for a plan with '## Repos')");
       if (params.light !== undefined && typeof params.light !== "boolean") throw new ToolError("light must be a boolean");
@@ -2404,6 +2490,8 @@ export function registerImplTools(tools, H) {
       const planSha = sha256(planText);
       const cfg = { runtime, reviewPolicy: params.review_policy ?? "standard", reviewBoundary: params.review_boundary_interval ?? 2, reviewContract: params.review_contract_version ?? 1, experiment, planPath, planText, planSha, pathEnv, waveCap, laneIterCap, maxLanes, lightGateMax, executor, attester, attesterEffort, executorEffort, executorModel, executorAdvisorModel, executorTimeout, gateLanes, qaServers, replanAfter, unattended };
       cfg.reproHandoff = reproHandoff;
+      cfg.preflight = preflight;
+      cfg.requireRuntimeCoverage = preflight || params.require_runtime_coverage === true;
       if (wsIn) return createWorkspaceRun(params, wsIn, cfg);
 
       const top = git(repoIn, ["rev-parse", "--show-toplevel"], { allowFail: true });
@@ -2425,6 +2513,7 @@ export function registerImplTools(tools, H) {
         if (existing.plan_path !== planPath || existing.plan_sha256 !== planSha)
           throw new ToolError(`open run ${existing.run_id} exists for this repo with a different plan or plan hash (${existing.plan_path}); close_impl_run it first`);
         requireDirty(repo);
+        if (preflight) return { ready: true, resume: existing.run_id };
         const index = H.loadIndex();
         if (!Object.hasOwn(index, existing.run_id)) {
           H.withIndexLock(() => {
@@ -2458,9 +2547,13 @@ export function registerImplTools(tools, H) {
         const held = WS.liveClaims(st, Object.keys(st.claims)).filter((c) => c.path === repo);
         if (held.length) throw new ToolError(`${repo} is held by open workspace run ${held[0].run_id} (${held[0].slug}, repo ${held[0].alias}): close it before starting a run on this repo alone`);
       }
-      requireDirty(repo);
       const parsed = parsePlan(planText, pathEnv, repo);
-      if (parsed.problems.length) throw new ToolError(`plan is not runnable:\n- ${parsed.problems.join("\n- ")}`);
+      const repos = { repo };
+      if (preflight) {
+        const problems = buildProblems(cfg, parsed, repos);
+        return { ready: !problems.length, problems, warnings: parsed.warnings };
+      }
+      checkBuild(cfg, parsed, repos);
       const setupCmds = params.setup_cmds ?? detectSetup(repo);
       const warnings = [...parsed.warnings];
       for (const c of setupCmds) if (!resolves(c, pathEnv, repo)) warnings.push(`setup command "${c}" does not resolve on path_env — lanes will have to install by hand`);
@@ -2469,13 +2562,15 @@ export function registerImplTools(tools, H) {
       const acTexts = specAcTexts(planPath, planText);
       for (const a of parsed.acs) if (acTexts[a.ac]) a.text = acTexts[a.ac];
       const slug = slugOf(planPath);
-      refuseLeftovers([[repo, leftoversIn(repo, slug)]]);
-
-      const remoteSnapshot = snapRefs(trackerFile, remoteRefs(repo));
-      const baseSha = git(repo, ["rev-parse", "--verify", "HEAD"]);
-      fs.mkdirSync(path.dirname(trackerFile), { recursive: true });
-
+      const refs = remoteRefs(repo);
       return H.withIndexLock(() => {
+        const current = fs.existsSync(trackerFile) ? JSON.parse(fs.readFileSync(trackerFile, "utf8")) : null;
+        if (current?.run_id !== existing?.run_id || current?.revision !== existing?.revision)
+          throw new ToolError("implementation tracker changed during creation; rerun preflight");
+        checkBuild(cfg, parsed, repos);
+        const remoteSnapshot = snapRefs(trackerFile, refs);
+        const baseSha = git(repo, ["rev-parse", "--verify", "HEAD"]);
+        fs.mkdirSync(path.dirname(trackerFile), { recursive: true });
         const index = H.loadIndex();
         if (existing) {
           const archive = path.join(path.dirname(trackerFile), `tracker-${existing.run_id ?? "unknown"}-${crypto.randomUUID().slice(0, 8)}.json`);
@@ -2567,6 +2662,19 @@ export function registerImplTools(tools, H) {
         H.finishCapture?.(s);
         return summary(s, { resumed: false, note: "route_wave next: propose the plan's task ids as candidates" });
       });
+    },
+  };
+
+  tools.preflight_impl_run = {
+    description: "Validate a proposed implementation run without creating state, branches, worktrees or deployments. Returns independently detectable plan, worktree and runtime check problems together.",
+    schema: tools.create_impl_run.schema,
+    async run(params) {
+      try {
+        return await tools.create_impl_run.run(params, true);
+      } catch (err) {
+        if (!(err instanceof ToolError)) throw err;
+        return { ready: false, problems: [err.message] };
+      }
     },
   };
 
@@ -5133,7 +5241,7 @@ export function registerImplTools(tools, H) {
         integration_head: multi(s) ? null : integrationHeadOrNull(s),
         ...(multi(s) ? { workspace: s.workspace, repos: Object.fromEntries(repoIds(s).map((id) => [id, { path: repoPath(s, id), integration_branch: repoOf(s, id).integration_branch, integration_head: integrationHeadOrNull(s, id) }])) } : {}),
         gate_run_id: s.gate_run_id,
-        ...(s.runtime ? { runtime_claims: Orb.runtimeClaims(s.acs, [...s.acs, ...s.verification]), runtime_verification: Object.fromEntries(s.verification.map(({ cmd }) => [Orb.commandClaim(cmd), cmd])), runtime_evidence: curWave(s)?.merge?.runtime_evidence ?? {} } : {}),
+        ...(s.runtime ? { runtime_claims: Orb.runtimeClaims(s.acs, [...s.acs, ...s.verification]), runtime_verification: Object.fromEntries(s.verification.map(({ cmd }) => [Orb.commandClaim(cmd), cmd])), runtime_manual_checks: s.runtime.manual_checks ?? {}, runtime_evidence: curWave(s)?.merge?.runtime_evidence ?? {} } : {}),
         test_edit_review: testEditReview(),
         plan_defects: s.plan_defects ?? [],
         // what changed after the latest recorded merge was assigned: `complete` is refused until a merge has run with it

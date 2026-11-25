@@ -9,7 +9,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { idleHeartbeat, parseIdleSeconds } from "../../../_shared/idle-heartbeat.mjs";
-import { resolveReviewTarget, repoKey, sessionState, writeChildPidfile } from "../../../_shared/companion-core.mjs";
+import { checkApprovedSettings, resolveReviewTarget, repoKey, sessionState, writeChildPidfile } from "../../../_shared/companion-core.mjs";
 import { rexLaneContext, runInRex, laneFiles, RexUnavailable, shq as rexShq, REX_TURN_END } from "../../../_shared/rex-lane.mjs";
 
 const CODEX_BIN = process.env.CODEX_BIN || "codex";
@@ -554,6 +554,7 @@ async function main() {
     process.stderr.write(
       `codex-companion: task repo=${repo} ${resumeThreadId ? `(resumed ${resumeThreadId})` : "fresh"} ${opts.readOnly ? "read-only" : opts.fullAccess ? "full-access" : "write-capable"} model=${opts.model || DEFAULT_MODEL || "default"} effort=${opts.effort || "default"} timeout=${opts.timeoutSec}s\n`
     );
+    checkApprovedSettings(opts.model || DEFAULT_MODEL, opts.effort, die);
     const result = await runCodexLane({
       prompt: text || "Continue from the previous session's state.",
       model: opts.model,

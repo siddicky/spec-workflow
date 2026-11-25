@@ -106,7 +106,7 @@ import { validateArgs } from "./schema.mjs";
 // Durable writes; the test runner turns fsync off (it dominates run time under parallel load). Production keeps it.
 const FSYNC = process.env.REVIEW_TRACKER_NO_FSYNC !== "1";
 const SERVER_NAME = "review-tracker";
-const SERVER_VERSION = "1.23.0";
+const SERVER_VERSION = "1.24.0";
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 // Where the run index (+ its lock/quarantine files) lives. Default: beside this file (legacy install,
 // tests). Packaged as a plugin the install dir is replaced on update, so the launcher points
@@ -967,6 +967,8 @@ function ledgerText(state) {
       const carried = `${f.carried_from ? `, carried from earlier run ${f.carried_from}` : ""}${again}`;
       const scope = d.scope_recorded ? `, ${d.scope === "in_diff" ? "in the diff" : "outside the diff"}` : "";
       return `- ${f.id} ${d.severity ?? d.severity_reported} [${st}${carried}${scope}]${f.ref ? ` ${f.ref}` : ""}: ${oneLine(f.description, 400)}${f.fix ? ` Fix: ${oneLine(f.fix, 240)}` : ""}${
+        att?.evidence ? ` Evidence: ${oneLine(att.evidence, 240)}` : ""
+      }${
         f.disposition_note ? ` Note: ${oneLine(f.disposition_note, 200)}` : ""
       }`;
     })
@@ -1309,6 +1311,7 @@ tools.create_run = {
                 lane: { type: "string" },
                 role: { type: "string", enum: ROLE_INPUTS },
                 lens: { type: "string" },
+                model: { type: "string", description: "the exact companion model approved for this lane" },
                 effort: { type: "string", description: "companion --effort (per CLI: codex none..xhigh, muse none..ultra, grok low..xhigh, claude low..max)" },
                 timeout_sec: { type: "integer", minimum: 60, description: "companion --timeout-sec (default: the companion's own, 1800)" },
                 idle_timeout_sec: { type: "integer", minimum: 60, description: "companion --idle-timeout-sec: kill the CLI after this long with no output (default: codex 900; none for claude, which prints only at the end, or grok/muse, which reason silently)" },
@@ -1413,6 +1416,7 @@ tools.create_run = {
       if (lens !== undefined) requireString(lens, `lens for ${lane}`, { max: 300 });
       const tuning = laneTuning(isObj ? item : {}, lane);
       const backup = isObj && item.backup !== undefined ? parseBackup(item.backup, lane) : null;
+      if (tuning.model && backup && !backup.model) throw new ToolError(`backup for ${lane} requires an explicit model and effort`);
       lanes[lane] = {
         role,
         lens,
@@ -1677,6 +1681,7 @@ tools.create_run = {
               role: l.role,
               lens: l.lens,
               companion: l.companion,
+              ...(l.model ? { model: l.model } : {}),
               ...(l.effort ? { effort: l.effort } : {}),
               prompt_guidance: STANCE_GUIDANCE[l.role],
               prompt_skeleton: reviewSkeleton({ stage: skeletonStage, role: l.role, lens: l.lens, lane: n }),
@@ -1684,7 +1689,7 @@ tools.create_run = {
           ]),
         ),
         require_skeleton: params.require_skeleton === true,
-        note: `write each lane's prompt file from its prompt_skeleton (fill every {{PLACEHOLDER}}${carried ? "; verify lanes' {{LEDGER}} = ledger_text, the carried ledger" : ""}), then assign_task each lane${
+        note: `write each lane's prompt file from its prompt_skeleton (the tracker fills {{LEDGER}} for modeled ralplan verify lanes with required skeletons; fill all other placeholders${carried ? "; legacy verify lanes use ledger_text for {{LEDGER}}" : ""}), then assign_task each lane${
           carried ? "; after ledger_add of this cycle's findings, jev_find_duplicates pairs them with the carried ones (link_duplicate a re-report into its carried original)" : ""
         }`,
       };
@@ -1725,6 +1730,12 @@ function inDir(dir, command) {
 // Optional per-lane companion tuning: --effort (validated per CLI) and --timeout-sec.
 function laneTuning(item, lane) {
   const out = {};
+  if (item.model !== undefined) {
+    if (typeof item.model !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,99}$/.test(item.model) || item.model === "default")
+      throw new ToolError(`model for ${lane} must be an explicit model id`);
+    if (item.effort === undefined) throw new ToolError(`model for ${lane} requires explicit effort`);
+    out.model = item.model;
+  }
   if (item.effort !== undefined) {
     const err = effortError(lane, item.effort);
     if (err) throw new ToolError(err);
@@ -1895,6 +1906,7 @@ function companionCommand(state, laneName, lane, promptFile, outputFile, errFile
   lane.companion = companion;
   const idle = lane.idle_timeout_sec ?? IDLE_TIMEOUT_DEFAULTS[laneBase(laneName)];
   const tuning = [
+    ...(lane.model ? ["--model", shq(lane.model)] : []),
     ...(lane.effort ? ["--effort", lane.effort] : []),
     ...(lane.timeout_sec ? ["--timeout-sec", String(lane.timeout_sec)] : []),
     ...(idle ? ["--idle-timeout-sec", String(idle)] : []),
@@ -1909,13 +1921,35 @@ function companionCommand(state, laneName, lane, promptFile, outputFile, errFile
   const pending = kind === "review" ? lane.task_submit_pending : null;
   const submit = pending ? `SPEC_LANE_CONFIG=${shq(pending.config)} ` : "";
   if (pending) tuning.push(...laneMcpFlags(state, laneName, lane.role, pending).map(shq));
-  return `${submit}${rex}node ${shq(companion)} task --read-only${tuning.length ? ` ${tuning.join(" ")}` : ""} "$(cat ${shq(promptFile)})" > ${shq(outputFile)} 2> ${shq(errFile)}`;
+  const approved = lane.model ? `SPEC_APPROVED_MODEL=${shq(lane.model)} SPEC_APPROVED_EFFORT=${shq(lane.effort)} ` : "";
+  return `${submit}${rex}${approved}node ${shq(companion)} task --read-only${tuning.length ? ` ${tuning.join(" ")}` : ""} "$(cat ${shq(promptFile)})" > ${shq(outputFile)} 2> ${shq(errFile)}`;
 }
 
 // Aux tasks (attest = cross-examination, propose = expert-authored fix) ride
 // beside the review task: they never touch lane.status or the review budget,
 // each with its own task id (several may run on one lane), every lane stays read-only (a proposal is text the
 // operator applies).
+function launchSettings(lane, task) {
+  if (!lane.model) return {};
+  const approved = { model: lane.model, effort: lane.effort };
+  let effective = null;
+  if (task?.err_file) {
+    let fd;
+    try {
+      fd = fs.openSync(task.err_file, "r");
+      const buf = Buffer.alloc(4096);
+      const size = fs.readSync(fd, buf, 0, buf.length, 0);
+      const match = /^[a-z]+-companion: task [^\n]* model=([^ \n]+) effort=([^ \n]+)/m.exec(buf.toString("utf8", 0, size));
+      if (match) effective = { model: match[1], effort: match[2] };
+    } catch (err) {
+      if (!["ENOENT", "EACCES", "EISDIR"].includes(err.code)) throw err;
+    } finally {
+      if (fd !== undefined) fs.closeSync(fd);
+    }
+  }
+  return { launch_settings: { approved, effective } };
+}
+
 function assignAuxTask(state, laneName, lane, params, kind) {
   if (!Array.isArray(params.finding_ids) || params.finding_ids.length === 0)
     throw new ToolError(`${kind} tasks need finding_ids (non-empty array)`);
@@ -1934,10 +1968,10 @@ function assignAuxTask(state, laneName, lane, params, kind) {
   const promptFile = checkPromptFile(state, params.prompt_file);
   const attempt =
     lane.aux_results.filter((r) => r.cycle === state.cycle && r.kind === kind).length + lane.aux_tasks.filter((t) => t.kind === kind).length + 1;
-  const dir = path.join(state.base_dir, `review-run/c${state.cycle}`);
+  const dir = reviewCycleDir(state, lane);
   fs.mkdirSync(dir, { recursive: true });
-  const outputFile = resolveAgainst(state.base_dir, params.output_file ?? `review-run/c${state.cycle}/${laneName}-${kind}-a${attempt}.md`);
-  const errFile = resolveAgainst(state.base_dir, params.err_file ?? `review-run/c${state.cycle}/${laneName}-${kind}-a${attempt}.err`);
+  const outputFile = resolveAgainst(state.base_dir, params.output_file ?? path.join(dir, `${laneName}-${kind}-a${attempt}.md`));
+  const errFile = resolveAgainst(state.base_dir, params.err_file ?? path.join(dir, `${laneName}-${kind}-a${attempt}.err`));
   if (params.command !== undefined && params.output_file === undefined)
     throw new ToolError("a custom command requires an explicit output_file (record_result parses that file)");
   fs.mkdirSync(path.dirname(outputFile), { recursive: true });
@@ -2008,7 +2042,10 @@ tools.assign_task = {
     const lane = laneOrThrow(state, params.lane);
     if (params.force !== undefined && params.force !== true) throw new ToolError("force must be boolean true if provided");
     const force = params.force === true;
-    if (params.command !== undefined) requireString(params.command, "command", { max: 20000 });
+    if (params.command !== undefined) {
+      if (lane.model) throw new ToolError("use the tracker-generated command for a lane with approved settings");
+      requireString(params.command, "command", { max: 20000 });
+    }
     if (params.output_file !== undefined) requireString(params.output_file, "output_file");
     if (params.err_file !== undefined) requireString(params.err_file, "err_file");
     const kind = params.kind ?? "review";
@@ -2047,22 +2084,33 @@ tools.assign_task = {
         `lane ${params.lane} exhausted its re-run budget this cycle (${attempts} attempts) — run that lens in-session per SKILL.md (abandon_lane retires it)`,
       );
 
-    const promptFile = checkPromptFile(state, params.prompt_file);
+    let promptFile = checkPromptFile(state, params.prompt_file);
     const diff = (state.skeleton_stage ?? "ralplan") === "ralplan" ? cycleDiff(state) : null;
+    const renderLedger = state.require_skeleton && lane.model && state.skeleton_stage === "ralplan" && lane.role === "verify";
+    let prompt;
     if (state.require_skeleton) {
-      const problems = skeletonProblems(fs.readFileSync(promptFile, "utf8"), lane.role, { planDiffCmd: diff?.cmd });
+      prompt = fs.readFileSync(promptFile, "utf8");
+      if (renderLedger) {
+        if (prompt.split("{{LEDGER}}").length !== 2) throw new ToolError("verify prompt must contain one {{LEDGER}} placeholder for the tracker");
+      }
+      const template = renderLedger ? prompt.replace("{{LEDGER}}", "") : prompt;
+      const problems = skeletonProblems(template, lane.role, { planDiffCmd: diff?.cmd });
       if (problems.length) throw new ToolError(`prompt file ${promptFile} refused (this run requires skeleton prompts): ${problems.join("; ")}`);
     }
 
     const attempt = attempts + 1;
-    const dir = path.join(state.base_dir, `review-run/c${state.cycle}`);
+    const dir = reviewCycleDir(state, lane);
     fs.mkdirSync(dir, { recursive: true });
+    if (renderLedger) {
+      promptFile = path.join(dir, `verify-${params.lane}-${crypto.randomUUID()}.prompt.md`);
+      atomicWrite(promptFile, prompt.replace("{{LEDGER}}", () => ledgerText(state)));
+    }
     // per-attempt defaults: a re-run must never overwrite a prior attempt's artifacts
     const outputFile = resolveAgainst(
       state.base_dir,
-      params.output_file ?? `review-run/c${state.cycle}/${params.lane}-a${attempt}.md`,
+      params.output_file ?? path.join(dir, `${params.lane}-a${attempt}.md`),
     );
-    const errFile = resolveAgainst(state.base_dir, params.err_file ?? `review-run/c${state.cycle}/${params.lane}-a${attempt}.err`);
+    const errFile = resolveAgainst(state.base_dir, params.err_file ?? path.join(dir, `${params.lane}-a${attempt}.err`));
     if (params.command !== undefined && params.output_file === undefined)
       throw new ToolError("a custom command requires an explicit output_file (record_result parses that file)");
 
@@ -2137,7 +2185,7 @@ function applyAttestation(state, laneName, att, source, force) {
   const d = G.defectOf(state, f.id);
   if (!ATTEST_STANCES.includes(att.stance)) throw new ToolError(`stance must be one of ${ATTEST_STANCES.join(", ")}`);
   const isFix = FIX_STANCES.has(att.stance);
-  if (isFix && state.review_contract_version === 1) requireString(att.evidence, "fix attestation evidence for the original claim");
+  if (isFix && state.review_contract_version === 1) requireString(att.evidence, `${f.id}: fix attestation evidence for the original claim`);
   if (!isFix && f.lane === laneName) throw new ToolError(`${f.id}: lane ${laneName} reported this finding — it cannot CONFIRM/REFUTE its own report`);
   if (isFix && d.authors.includes(laneName))
     throw new ToolError(`${f.id}: lane ${laneName} authored the proposed fix — a different lane must attest it (self-preference guard)`);
@@ -2212,7 +2260,8 @@ function closeCoveredAttestTask(state, laneName) {
       continue;
     }
     const applied = t.finding_ids.map((id) => `${id}:${stanceOf(id)}`);
-    lane.aux_results.push({ ...t, ...REX.rexField(t.output_file), exit_code: null, applied, rejected: [], closed_by: "attest", returned_at: nowIso() });
+    lane.aux_results.push({
+      ...launchSettings(lane, t), ...t, ...REX.rexField(t.output_file), exit_code: null, applied, rejected: [], closed_by: "attest", returned_at: nowIso() });
     lane.aux_tasks = lane.aux_tasks.filter((x) => x !== t);
     pushEvent(state, `lane ${laneName} attest task ${t.id} closed: every finding attested via the attest tool (${applied.join(", ")})`);
     closed.push({ task_id: t.id, applied });
@@ -2270,7 +2319,7 @@ function recordAuxResult(state, laneName, lane, params, kind) {
           applied.push(`${att.finding_id}:${att.stance}`);
         } catch (err) {
           if (!(err instanceof ToolError)) throw err;
-          rejected.push(`${att.finding_id}: ${err.message}`);
+          rejected.push(err.message.startsWith(`${att.finding_id}:`) ? err.message : `${att.finding_id}: ${err.message}`);
         }
       }
       const missing = task.finding_ids.filter((id) => !applied.some((a) => a.startsWith(`${id}:`)) && !rejected.some((r) => r.startsWith(`${id}:`)));
@@ -2288,7 +2337,7 @@ function recordAuxResult(state, laneName, lane, params, kind) {
       if (f && exists) applied.push(id);
     }
   }
-  lane.aux_results.push({ ...task, ...REX.rexField(task.output_file), exit_code: exitCode, applied, rejected, returned_at: nowIso() });
+  lane.aux_results.push({ ...task, ...launchSettings(lane, task), ...REX.rexField(task.output_file), exit_code: exitCode, applied, rejected, returned_at: nowIso() });
   lane.aux_tasks = lane.aux_tasks.filter((x) => x !== task);
   // attestations parsed here may finish covering another of the lane's open attest tasks
   const alsoClosed = kind === "attest" ? (closeCoveredAttestTask(state, laneName).attest_tasks_closed ?? []).map((c) => c.task_id) : [];
@@ -2566,6 +2615,7 @@ tools.record_result = {
     const reconciliation = state.review_contract_version === 1 && !dead ? reviewReceipt(rawOutput, params.review_result ?? submission?.review, lane.task?.target, parsed?.must_fix ?? mustFix) : null;
     lane.results.push({
       raw_output: rawOutput,
+      ...launchSettings(lane, lane.task),
       ...REX.rexField(outputFile),
       ...(reconciliation ? { review_reconciliation: reconciliation } : {}),
       review_source: reviewSource,
@@ -2704,6 +2754,13 @@ tools.next_cycle = {
     const diffRun = state.confirmation_scope === "diff";
     if (diffRun && params.snapshot !== undefined && params.artifact_path === undefined)
       throw new ToolError("this run scopes confirmation cycles to the plan diff (confirmation_scope=diff): pass artifact_path (the plan file) with snapshot, so the tracker keeps a copy to diff");
+    if (state.skeleton_stage === "ralplan" && Object.values(state.lanes).some((lane) => lane.model)) {
+      const pending = nextActions(state).now.filter((action) => action.tool === "assign_task" && action.args.kind === "attest");
+      if (pending.length) {
+        const ids = pending.flatMap((action) => action.args.finding_ids);
+        throw new ToolError(`record pending attestations for ${ids.join(", ")} before advancing; follow next_action`);
+      }
+    }
     const cap = capInfo(state);
     if (cap.n + 1 > state.cycle_cap)
       throw new ToolError(
@@ -2813,7 +2870,7 @@ tools.next_cycle = {
       prompt_skeletons: cycleSkeletons(state),
       ledger_text: ledgerText(state),
       warnings,
-      note: `write fresh prompts from prompt_skeletons: verify lanes WITH the ledger ({{LEDGER}} = ledger_text), discover lanes BLIND${
+      note: `write fresh prompts from prompt_skeletons: leave {{LEDGER}} for the tracker on modeled ralplan verify lanes with required skeletons; legacy verify lanes fill it from ledger_text. Keep discover lanes BLIND${
         cycleDiff(state) ? " and scoped to the plan diff (their skeleton carries the diff command; each finding comes back tagged [IN-DIFF] or [OUTSIDE-DIFF] -> ledger_add scope)" : ""
       }; never resume old sessions; consider add_lane for a fresh-eyes discover lane`,
     };
@@ -3272,7 +3329,7 @@ function nextActionsCore(state) {
         args: { run_id: run, lane: n },
         why: `${l.role}${l.lens ? ` (${l.lens})` : ""} review for cycle ${cycle}${cycleDiff(state) && l.role === "discover" ? " (scoped to the plan diff)" : ""}`,
         needs: `prompt_file written from the lane's prompt_skeleton for this cycle (create_run in cycle 1, next_cycle's prompt_skeletons later, or gate_status's after a propose cycle's proposals moved the diff; add_lane / failover output), every {{PLACEHOLDER}} filled${
-          l.role === "verify" ? " ({{LEDGER}} = ledger_text)" : ""
+          l.role === "verify" ? (l.model && state.skeleton_stage === "ralplan" && state.require_skeleton ? " except {{LEDGER}}, which the tracker fills" : " ({{LEDGER}} = ledger_text)") : ""
         }${cycleDiff(state) && l.role === "discover" ? "; keep the scope section with the plan diff command" : ""}; then launch the returned command as a background task`,
       });
     else if (l.status === "assigned") waiting.push({ lane: n, kind: "review", then: { tool: "record_result", args: { run_id: run, lane: n } } });
@@ -3417,6 +3474,9 @@ tools.status = {
           name,
           {
             role: l.role,
+            model: l.model ?? null,
+            effort: l.effort ?? null,
+            ...(r?.launch_settings ? { launch_settings: r.launch_settings } : {}),
             status: l.status,
             attempts_this_cycle: l.results.filter((x) => x.cycle === state.cycle).length,
             verdict: r?.verdict ?? null,
@@ -3467,6 +3527,7 @@ tools.status = {
       run_id: state.run_id,
       name: state.name,
       status: state.status,
+      syntheses: synthesisPaths(state),
       mode: state.mode,
       gate_rule: state.gate_rule,
       cycle: `${state.cycle}/${state.cycle_cap}`,
@@ -3567,7 +3628,7 @@ tools.attest = {
     const applied = [];
     for (const att of params.attestations) {
       if (typeof att !== "object" || att === null) throw new ToolError("each attestation must be an object");
-      if (att.evidence !== undefined) requireString(att.evidence, "evidence");
+      if (att.evidence !== undefined) requireString(att.evidence, `${att.finding_id ?? "attestation"}: evidence`);
       if (att.snapshot !== undefined) requireString(att.snapshot, "snapshot", { max: 300 });
       const f = applyAttestation(state, params.lane, { finding_id: att.finding_id, stance: att.stance, evidence: att.evidence, snapshot: att.snapshot }, "manual", params.force === true);
       applied.push({ finding_id: f.id, stance: att.stance, consensus: consensusOf(state, f) });
@@ -3702,6 +3763,7 @@ tools.add_lane = {
       lane: { type: "string", description: "<cli> or <cli>-<tag>" },
       role: { type: "string", enum: ROLE_INPUTS, description: "default verify (attack in advisory mode)" },
       lens: { type: "string" },
+      model: { type: "string", description: "the exact companion model approved for this lane" },
       effort: { type: "string", description: "companion --effort for this lane's CLI" },
       timeout_sec: { type: "integer", minimum: 60, description: "companion --timeout-sec" },
     },
@@ -4147,11 +4209,67 @@ tools.jev_find_duplicates = {
   },
 };
 
+function reviewCycleDir(state, lane) {
+  const root = path.join(state.base_dir, "review-run");
+  return lane.model ? path.join(root, state.run_id, `c${state.cycle}`) : path.join(root, `c${state.cycle}`);
+}
+
+function synthesisPaths(state) {
+  const dir = path.join(state.base_dir, "review-run", state.run_id);
+  let files;
+  try {
+    files = fs.readdirSync(dir);
+  } catch (err) {
+    if (err.code === "ENOENT") return {};
+    throw err;
+  }
+  const byCycle = {};
+  for (const file of files.sort((a, b) => a.localeCompare(b, "en", { numeric: true }))) {
+    const match = /^review-synthesis-c(\d+)(?:-r\d+)?\.md$/.exec(file);
+    if (match) (byCycle[match[1]] ??= []).push(path.join(dir, file));
+  }
+  return byCycle;
+}
+
+tools.record_synthesis = {
+  description: "Record a review cycle synthesis in its run-owned directory. Identical text is idempotent; changed text creates a revision.",
+  schema: {
+    type: "object", required: ["run_id", "cycle", "text"],
+    properties: { run_id: { type: "string" }, cycle: { type: "integer" }, text: { type: "string" } },
+  },
+  run(params) {
+    const state = loadRun(params.run_id);
+    if (state.kind === "implement") throw new ToolError("synthesis requires a review run");
+    const cycle = requireInt(params.cycle, "cycle", { min: 1 });
+    if (cycle > state.cycle) throw new ToolError("synthesis cycle has not started");
+    const text = requireString(params.text, "text", { max: 256 * 1024 });
+    const dir = path.join(state.base_dir, "review-run", state.run_id);
+    fs.mkdirSync(dir, { recursive: true });
+    const tmp = path.join(dir, `.synthesis-${crypto.randomUUID()}`);
+    atomicWrite(tmp, text);
+    try {
+      for (let revision = 1; ; revision++) {
+        const file = path.join(dir, `review-synthesis-c${cycle}${revision === 1 ? "" : `-r${revision}`}.md`);
+        try {
+          fs.linkSync(tmp, file);
+        } catch (err) {
+          if (err.code !== "EEXIST") throw err;
+          if (fs.readFileSync(file, "utf8") !== text) continue;
+        }
+        return { path: file, cycle, revision };
+      }
+    } finally {
+      fs.unlinkSync(tmp);
+    }
+  },
+};
+
 tools.get_run = {
   description: "Full state dump of a run (lanes, tasks, per-cycle results, ledger with attestations, gate evaluations, convergence, events). Carried findings have carried_from and carried_cycles (their cycle numbers in the source run; here they are re-based below cycle 1); cycle_diffs holds each diff-scoped cycle's plan diff. event_seq is the ledger's one event order: findings (seq, adjudicated_seq, merged_seq, fix_log), their independent_reports and attestations (seq), review_targets (what each cycle's lanes are pointed at) and each review result (assigned_seq, target) carry their place in it; reopens[] is history only.",
   schema: { type: "object", required: ["run_id"], properties: { run_id: { type: "string" } } },
   run(params) {
-    return loadRun(params.run_id);
+    const state = loadRun(params.run_id);
+    return { ...state, syntheses: synthesisPaths(state) };
   },
 };
 

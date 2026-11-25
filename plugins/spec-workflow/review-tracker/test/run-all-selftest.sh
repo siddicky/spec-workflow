@@ -11,7 +11,7 @@
 # Usage: zsh run-all-selftest.sh      (runs in its own temp dir; touches nothing else)
 set -u
 TD=${RT_TD:-${0:A:h}}
-W=$(mktemp -d /private/tmp/rt.XXXXXX); trap 'rm -rf $W' EXIT
+W=$(mktemp -d "${TMPDIR:-/tmp}/rt.XXXXXX"); trap 'rm -rf $W' EXIT
 mkdir -p $W/test $W/server
 cp $TD/run-all.sh $TD/rt-shard.zsh $W/test/
 print 'const SERVER_VERSION = "0.0.0";' > $W/server/review-tracker.mjs

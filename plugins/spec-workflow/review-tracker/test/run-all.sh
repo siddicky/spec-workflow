@@ -11,7 +11,7 @@
 set -u
 TD=${0:A:h}
 JOBS=${RT_JOBS:-50}
-LOGS=${RT_LOGS:-$(mktemp -d /private/tmp/rt-logs.XXXXXX)}
+LOGS=${RT_LOGS:-$(mktemp -d "${TMPDIR:-/tmp}/rt-logs.XXXXXX")}
 mkdir -p $LOGS
 zmodload zsh/datetime
 
@@ -71,6 +71,7 @@ SHARDS=(
   "state-dir|state-dir.sh|all|"
   "node-tests|node-tests.sh|all|"
   "runner-selftest|run-all-selftest.sh|all|"
+  "workflow-preflight|test-workflow-preflight.sh|all|"
 )
 
 [[ -n ${RT_SHARDS:-} ]] && SHARDS=(${(f)RT_SHARDS})   # the runner's own self-test supplies its shards
