@@ -25,7 +25,7 @@ import fs from "node:fs";
 import path from "node:path";
 import {
   AS_SPEC_RALPH, InfraError, assertWorktree, branchExists, checkList, git, headSha, mergeInProgress, readJson,
-  required, runCheck, runMain, seconds,
+  required, runCheck, runCheckRow, runMain, seconds,
 } from "./lane-iter.mjs";
 import { checkResult, checkPassed, environmentReceipt, failureEvidence, signatureDelta, applyDelta, failureSignatures } from "./check-delta.mjs";
 
@@ -34,6 +34,9 @@ const SR_REPO_RE = /^SR_REPO=([A-Za-z0-9][A-Za-z0-9._-]*)\s+/;
 
 // The failure-signature matcher and the delta verdict live in check-delta.mjs (lane-iter shares them).
 export { failureSignatures };
+
+// The key a command's run is shared under: a check with bound property files is compared with them before it runs.
+const runKey = (c) => (c.property?.files?.length ? `${c.cmd}\0${JSON.stringify(c.property.files)}` : c.cmd);
 
 function readManifest(file) {
   const m = readJson(file, "manifest");
@@ -153,8 +156,10 @@ async function workspaceMerge(flags, outDir, partial, manifest) {
   const runAll = async (list, prefix) => {
     const results = [];
     for (const [k, c] of list.entries()) {
-      if (!ran.has(c.cmd)) ran.set(c.cmd, await runCheck(c.cmd, { cwd: cwdOf(c.cmd), pathEnv, extraEnv, timeoutSec, log: path.join(outDir, `${prefix}-${k + 1}.log`) }));
-      results.push({ ...applyDelta(c, checkResult(c, ran.get(c.cmd), { revision: heads, cwd: cwdOf(c.cmd), environment: environmentFor(manifest, cwdOf(c.cmd), pathEnv, String(c.cmd).match(SR_REPO_RE)?.[1] ?? null) })), repo: String(c.cmd).match(SR_REPO_RE)?.[1] ?? null });
+      // a property check (bound model files to compare first) is its own entry: the same command without them is not it
+      const key = runKey(c);
+      if (!ran.has(key)) ran.set(key, await runCheckRow(c, { cwd: cwdOf(c.cmd), pathEnv, extraEnv, timeoutSec, log: path.join(outDir, `${prefix}-${k + 1}.log`) }));
+      results.push({ ...applyDelta(c, checkResult(c, ran.get(key), { revision: heads, cwd: cwdOf(c.cmd), environment: environmentFor(manifest, cwdOf(c.cmd), pathEnv, String(c.cmd).match(SR_REPO_RE)?.[1] ?? null) })), repo: String(c.cmd).match(SR_REPO_RE)?.[1] ?? null });
     }
     return results;
   };
@@ -279,9 +284,10 @@ async function waveMerge(flags, outDir, partial) {
   const runAll = async (list, prefix) => {
     const results = [];
     for (const [k, c] of list.entries()) {
-      if (!ran.has(c.cmd))
-        ran.set(c.cmd, await runCheck(c.cmd, { cwd: wt, pathEnv, timeoutSec, log: path.join(outDir, `${prefix}-${k + 1}.log`) }));
-      results.push(applyDelta(c, checkResult(c, ran.get(c.cmd), { revision: head_sha, cwd: wt, environment: environmentFor(manifest, wt, pathEnv) })));
+      const key = runKey(c);
+      if (!ran.has(key))
+        ran.set(key, await runCheckRow(c, { cwd: wt, pathEnv, timeoutSec, log: path.join(outDir, `${prefix}-${k + 1}.log`) }));
+      results.push(applyDelta(c, checkResult(c, ran.get(key), { revision: head_sha, cwd: wt, environment: environmentFor(manifest, wt, pathEnv) })));
     }
     return results;
   };

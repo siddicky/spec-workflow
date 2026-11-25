@@ -5,7 +5,7 @@
 | Stage | Reads | Writes | Model calls |
 |---|---|---|---|
 | `/spec-interview` | your idea, the code | `.claude/specs/<slug>.md` | Claude only |
-| `/spec-ralplan` | an approved spec | `.claude/specs/<slug>.plan.md`, `review-run/` | review lanes (paid) |
+| `/spec-ralplan` | an approved spec | `.claude/specs/<slug>.plan.md`, `review-run/`, and `.claude/specs/<slug>.model/` for a plan with a property pin | review lanes (paid) |
 | `/spec-ralph` | an approved plan | worktrees, an integration branch, `.spec-ralph/` | executor, attester and gate lanes (paid) |
 | `/spec-flow` | whatever exists for a slug | nothing of its own | none beyond the stage it runs |
 
@@ -89,6 +89,19 @@ Passing checks prove only as much as the checks do. Three layers work on that:
    - An AC's merge check runs only once every task that delivers it has landed.
 2. **Test-edit flags.** With a TypeSafe key, each changed test hunk is judged for a weakened assertion or a disabled test. Without one, a deterministic heuristic reads the same hunks (assertions removed or loosened, skip markers added) and its flags say `heuristic:`; `create_impl_run` reports which applies. A flag never fails an iteration on its own; the attester must answer it, and a PROBLEM answer means not FIXED.
 3. **Model judges, given the facts.** Attester and gate prompts carry the harness facts and are built from skeletons the tracker hands out; the tracker refuses a prompt that drops the skeleton or leaves a placeholder.
+
+## Property pins
+
+The pipeline verifies by example. A pin describes one behaviour, and the wave gate's verify lane must name a test that would fail if that behaviour disappeared. For a promise such as "retrying a purchase can never charge it twice", the user cares about every allowed ordering, and no example test covers that. A **property pin** states the rule instead. A model checker (TLC) decides whether it holds within stated bounds, and the reviewer's question becomes "is this the right rule, with the right bounds, mapped to the right code?". The plan syntax is in [Plan format](plan-format.md#property-pins); the method for writing the model is [property-checks.md](../plugins/spec-workflow/skills/spec-ralplan/property-checks.md).
+
+- **Interview.** For a "Never acceptable" promise that depends on retries or event order, the AC is written as a promise over those cases, and the interview asks what must remain possible. A property pin is offered by default only for those; the operator can ask for one on any AC. The user approves it in product language, not model terms.
+- **Plan.** `/spec-ralplan` drafts the model in `.claude/specs/<slug>.model/`, runs the runner once before the review, and records the digests of the files that define success. A counterexample found there revises the plan before any paid lane runs. Review lanes judge the rule, where it is observed, the bounds, the witness and whether the broken configuration differs only in the guard.
+- **Build.** Before a check runs, the harness compares the bound files with the plan. A failing check hands the executor the counterexample path. If a bound file is missing or changed, the tracker pauses the run until the operator decides to restore it or revise the plan; a step that needs the rule weakened or a bound file changed does the same. An unattended run stays paused.
+- **Wave gate.** A pin is credited on the gated head when its check passed, the bound files matched, every task that delivers the AC has landed and the log has the line `P-3.1: holds` (on a runtime build, the receipt for claim `P-3.1`). The first gate that credits a pin always reviews it, to accept the model's mapping to the code. After that, a credited pin whose model and covered files the wave did not touch gets no review; otherwise the reviewer judges whether the model still describes the code and names the seam test. A pin that is not credited stays open as not checked.
+
+`holds` means three things at once: the rule holds in the normal configuration, the witness (a timeout, then a retry, then the late response) is reachable there, and the broken configuration, the same model with only the guard off, violates the named rule. The witness stops a model that accidentally disables retries from passing; the broken configuration stops a rule that holds whatever the guard does. Both are separate TLC runs, and the runner reads TLC's violation lines, never its exit code.
+
+This does not remove a coverage question per ordering from the gate; it settles it once. After plan review accepts the rule and its bounds, and the first gate that credits the pin accepts the model's mapping to the code, the checker decides, and review reopens only when a wave touches the model or the files the pin covers. Other pins keep their path. Limits: only the `model` kind exists, TLC needs Java (the runner uses a local `java`, else a version-pinned container through Docker or OrbStack, and a runtime build needs a Compose service with a JRE), a check times out at 600 seconds so models stay small, and the model is only as true as its seam test.
 
 ## The review-tracker server
 

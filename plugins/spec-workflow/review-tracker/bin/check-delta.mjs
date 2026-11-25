@@ -319,7 +319,81 @@ export function checkResult(check, row, { revision = null, cwd = null, environme
       : infra ? (row.timed_out ? "timed out" : [126, 127].includes(row.exit) ? `command not runnable (exit ${row.exit})` : "infrastructure failure in the output")
       : nonRun ? `exits without running a test: ${nonRun}`
       : `a behavioral test check whose output no runner adapter recognised, so the number of executed tests is unknown: emit a runner summary (pytest, jest/vitest, go test, cargo, dotnet, node --test, ...) or tag the check [static_assertion] in the plan if it does not run tests`;
+  if (check.property?.pins?.length) propertyResult(check, row, text, result);
+  else delete result.property_binding;
   return result;
+}
+
+// ---- property pins
+// A check whose AC has property pins carries `property` {pins: [ids], files: [{path, sha256}]} (the server attaches it
+// from the plan's "## Property files"). Before such a check runs, the runner hashes the bound files in the check's
+// working directory (propertyBinding): a missing or differing file means success is no longer what the plan approved,
+// so the check is not run and its row is not accepted. After it runs, each pin's outcome is read from its own whole
+// line in the log (propertyOutcomes): `P-3.1: holds`, `P-3.1: VIOLATED`, `P-3.1: NOT CHECKED (...)`. The exit code
+// alone never credits a pin.
+export function propertyBinding(cwd, property) {
+  const problems = [];
+  for (const f of property?.files ?? []) {
+    if (!f?.sha256) continue;
+    let buf;
+    try {
+      // a symlink is not the approved file even when its target has the same bytes: the check would depend on a file
+      // outside the gated revision
+      const abs = path.join(cwd, f.path);
+      if (fs.lstatSync(abs).isSymbolicLink() || fs.realpathSync(abs) !== path.join(fs.realpathSync(cwd), f.path)) {
+        problems.push(`bound property file ${f.path} is a symlink or under a symlinked directory, not the approved file`);
+        continue;
+      }
+      buf = fs.readFileSync(path.join(cwd, f.path));
+    } catch {
+      problems.push(`bound property file ${f.path} is missing`);
+      continue;
+    }
+    const d = crypto.createHash("sha256").update(buf).digest("hex");
+    if (d !== f.sha256) problems.push(`bound property file ${f.path} differs from the approved plan (sha256 ${d.slice(0, 12)}, plan ${f.sha256.slice(0, 12)})`);
+  }
+  return { ok: !problems.length, problems };
+}
+
+// The row of a property check that was not run because its bound files do not match the plan. The reason goes in the
+// log too, so the executor's failing-check tail names the file.
+export function propertyBindingRow(log, binding) {
+  try {
+    fs.mkdirSync(path.dirname(log), { recursive: true });
+    fs.writeFileSync(log, `not run: the files that define this check's success do not match the approved plan\n${binding.problems.map((p) => `- ${p}`).join("\n")}\n`);
+  } catch {}
+  return { exit: 1, timed_out: false, log, property_binding: binding };
+}
+
+const escRe = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+export function propertyOutcomes(text, pins) {
+  const out = {};
+  for (const id of pins ?? []) {
+    const re = new RegExp(`^${escRe(id)}: (holds|VIOLATED|NOT CHECKED(?: [^\\r]*)?)$`);
+    const seen = String(text ?? "").split("\n").map((l) => re.exec(l.replace(/\r$/, ""))?.[1]).filter(Boolean).map((m) => m.split(" ")[0]);
+    out[id] = seen.includes("VIOLATED") ? "VIOLATED" : seen.length && seen.every((x) => x === "holds") ? "holds" : "NOT CHECKED";
+  }
+  return out;
+}
+
+// checkResult's property part: the outcome of every pin, and the binding the runner measured. A property check that
+// exits 0 without every pin holding is not accepted (a runner that exits 0 on NOT CHECKED proves nothing).
+function propertyResult(check, row, text, result) {
+  const binding = row.property_binding ?? { ok: true, problems: [] };
+  delete result.property_binding;
+  const outcomes = binding.ok ? propertyOutcomes(text, check.property.pins) : Object.fromEntries((check.property.pins ?? []).map((id) => [id, "NOT CHECKED"]));
+  result.property = { outcomes, binding };
+  if (!result.acceptance_valid) return;
+  if (!binding.ok) {
+    result.acceptance_valid = false;
+    result.acceptance_reason = binding.problems.join("; ");
+    return;
+  }
+  const open = Object.entries(outcomes).filter(([, o]) => o !== "holds").map(([id, o]) => `${id}: ${o}`);
+  if (row.exit === 0 && open.length) {
+    result.acceptance_valid = false;
+    result.acceptance_reason = `the property check exited 0 but not every pin printed its holds line (${open.join(", ")})`;
+  }
 }
 
 export function checkPassed(row) {

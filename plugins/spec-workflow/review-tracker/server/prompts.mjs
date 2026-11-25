@@ -87,6 +87,26 @@ const CHECK_STRENGTH_TABLE = [
   "A check proving NEW behaviour is weak when it passes without that behaviour. A regression check protecting existing behaviour may pass on the base. A check is also weak when it runs a whole suite with no selector, only checks that a file exists, greps for text a comment could satisfy, or compares against a value copied from the implementation. A weak check that is the only evidence for an AC is a finding rated by the behaviour it leaves unpinned: MAJOR when that behaviour is on the routine path (Realism: EXPECTED), a known issue (MINOR, Realism: EDGE) when only an edge case is unpinned.",
 ];
 
+// Property pins ("P-3.1 [property: model] <rule>", files under "## Property files"): a model checker settles the rule
+// within bounds, so the reviewer judges the rule and its mapping, not one example per ordering.
+const PLAN_PROPERTY = [
+  "4. Property pins (a pin marked [property: model], its files under \"## Property files\"): read each bound file. For each such pin, judge in a row of its own:",
+  "   - the rule: is it the promise the spec makes, stated where the damage is observed (\"the provider records at most one charge\"), not as a count of local success responses?",
+  "   - the bounds (Normal.cfg): large enough to contain the orderings the promise is about (a timeout, a retry, a late response), small enough to finish well inside 600 seconds?",
+  "   - the witness: does the normal configuration have to reach the situation the promise is about (for example a timeout, then a retry, then the late response processed), so a model that quietly disables retries cannot pass?",
+  "   - the broken configuration (Broken.cfg): does it differ from Normal.cfg only in the guard, so its violation shows the guard is what keeps the rule?",
+  "   - the companions: an AC for what must remain possible, and a seam AC with an ordinary test that the code does what the model's guard assumes (changing only the production adapter must fail acceptance while the model stays green). A missing companion is a finding.",
+  "   A property pin needs no example test of its own; do not ask for one.",
+];
+const GATE_PROPERTY = [
+  "   PROPERTY PINS in the AC list are decided by a model checker, not by an example test. A pin marked CREDITED and not touched by this wave gets no review from you. For one marked CREDITED and TOUCHED, read the changed model and covered files and classify the change, naming the seam test that ties the model to the code:",
+  "   - no effect (the change does not reach what the model describes);",
+  "   - the model no longer describes the code (an action of the model does something the code no longer does): a finding;",
+  "   - the promise changed on purpose (the plan step asks for it): say so; the rule and bounds change only with a plan revision;",
+  "   - the promise may be broken (the code can now do what the rule forbids, outside what the model checks): a finding rated by the promise.",
+  "   A pin marked NOT CHECKED is not credited on this head: do not substitute an example test for it; report it only when the code that delivers it has landed and nothing else (a failing or deferred check) already accounts for it.",
+];
+
 const TEST_INTEGRITY = [
   "Read every changed test file in the diff. Each of these is a finding:",
   "- an assertion weakened (exact value -> 'is not None' / 'toBeDefined' / wider tolerance / wildcard) or deleted without the plan step asking for it;",
@@ -104,6 +124,7 @@ const LENSES = {
       "2. Check that every spec AC maps to a plan step and a runnable check.",
       "3. Check strength:",
       ...CHECK_STRENGTH_TABLE,
+      ...PLAN_PROPERTY,
     ],
     discover: [
       "## Your stance: discover (blind)",
@@ -119,6 +140,7 @@ const LENSES = {
       "## Your stance: verify the merged result against the plan",
       "1. For each plan AC this wave touches, show the code in the merged diff that delivers it, or report it missing.",
       "   Where the AC list marks pins as REQUIRED COVERAGE (no lane writes a pin's tests first): once the code that delivers the AC is on this head, name for each pin the test on the merged head that would fail if the pinned behaviour were missing. A pin with no such test is a finding rated by the pinned behaviour: MAJOR when it is on the routine path (Realism: EXPECTED), a known issue (MINOR, Realism: EDGE) when the pin covers an edge case.",
+      ...GATE_PROPERTY,
       "2. Check strength, restricted to the checks this wave added or changed:",
       ...CHECK_STRENGTH_TABLE,
       "3. Test integrity:",

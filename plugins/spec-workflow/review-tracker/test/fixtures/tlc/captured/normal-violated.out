@@ -1,0 +1,71 @@
+TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
+Running breadth-first search Model-Checking with fp 40 and seed -4946665433307168963 with 1 worker on 18 cores with 10923MB heap and 64MB offheap memory [pid: 70610] (Mac OS X 27.2.1 aarch64, Homebrew 27.0.1.1 x86_64, MSBDiskFPSet, DiskStateQueue).
+Parsing file /work/Rules.tla
+Parsing file /work/Checkout.tla
+Parsing file /tmp/Naturals.tla
+Semantic processing of module Naturals
+Semantic processing of module Checkout
+Semantic processing of module Rules
+Starting... (2026-11-25 04:44:13)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-11-25 04:44:13.
+Error: Invariant AtMostOneCharge is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ reqs = {}
+/\ timedOut = FALSE
+/\ lateProcessed = FALSE
+/\ resps = {}
+/\ attempts = 0
+/\ client = "idle"
+/\ charges = 0
+
+State 2: <Send line 33, col 3 to line 38, col 58 of module Checkout>
+/\ reqs = {1}
+/\ timedOut = FALSE
+/\ lateProcessed = FALSE
+/\ resps = {}
+/\ attempts = 1
+/\ client = "waiting"
+/\ charges = 0
+
+State 3: <Handle line 43, col 3 to line 47, col 60 of module Checkout>
+/\ reqs = {}
+/\ timedOut = FALSE
+/\ lateProcessed = FALSE
+/\ resps = {1}
+/\ attempts = 1
+/\ client = "waiting"
+/\ charges = 1
+
+State 4: <Timeout line 50, col 3 to line 53, col 64 of module Checkout>
+/\ reqs = {}
+/\ timedOut = TRUE
+/\ lateProcessed = FALSE
+/\ resps = {1}
+/\ attempts = 1
+/\ client = "timedout"
+/\ charges = 1
+
+State 5: <Send line 33, col 3 to line 38, col 58 of module Checkout>
+/\ reqs = {2}
+/\ timedOut = TRUE
+/\ lateProcessed = FALSE
+/\ resps = {1}
+/\ attempts = 2
+/\ client = "waiting"
+/\ charges = 1
+
+State 6: <Handle line 43, col 3 to line 47, col 60 of module Checkout>
+/\ reqs = {}
+/\ timedOut = TRUE
+/\ lateProcessed = FALSE
+/\ resps = {1, 2}
+/\ attempts = 2
+/\ client = "waiting"
+/\ charges = 2
+
+16 states generated, 13 distinct states found, 4 states left on queue.
+The depth of the complete state graph search is 6.
+The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 2 and the 95th percentile is 2).
+Finished in 00s at (2026-11-25 04:44:13)
