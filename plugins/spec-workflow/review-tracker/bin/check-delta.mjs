@@ -23,14 +23,18 @@ const VOLATILE = [
   // failed"): adding or fixing an unrelated test changes them, which would re-charge a pre-existing
   // failure as new. Only counts next to a runner word are masked, never other numbers ("expected 3
   // got 4" stays distinct), and each failing test still shows up as its own line.
-  [/\b\d+\s+(?:failed|failures?|passed|passing|skipped|errors?|errored|deselected|xfailed|xpassed|warnings?|ignored|measured|filtered out|pending|todo|total|tests?|suites?|snapshots?)\b/gi, (m) => m.replace(/^\d+/, "<n>")],
+  // Pest adds "(40 assertions)" and risky/incomplete/deprecated/notices/todos counts to the same line.
+  [/\b\d+\s+(?:failed|failures?|passed|passing|skipped|errors?|errored|deselected|xfailed|xpassed|warnings?|ignored|measured|filtered out|pending|todos?|total|tests?|suites?|snapshots?|assertions?|risky|incomplete|deprecated|deprecations?|notices?)\b/gi, (m) => m.replace(/^\d+/, "<n>")],
+  // PHPUnit puts the label first ("Tests: 15, Assertions: 47, Failures: 1.").
+  [/\b(Tests|Assertions|Errors|Failures|Warnings|Skipped|Incomplete|Risky|Deprecations|PHPUnit Deprecations|Notices):\s*\d+/g, "$1: <n>"],
   // vitest's total after the counts ("Tests  22 failed | 2379 passed (2401)") grows with every added test.
   [/\b((?:passed|failed|skipped|todo)\s*)\(\d+\)/gi, "$1(<n>)"],
   // Per-run trace and span ids in structured log lines (Encore, OpenTelemetry).
   [/"(trace_id|span_id|parent_span_id|request_id|correlation_id|traceId|spanId)":"[^"]*"/g, '"$1":"<id>"'],
   [/:\d+(?::\d+)?\b/g, ":<n>"],
 ];
-const FAILURE_LINE = /fail|error|assert|exception|traceback|panic|expected|✗|×|✕|\bE\s{2,}/i;
+// ⨯ (U+2A2F) is the mark Pest puts on each failing test in its list.
+const FAILURE_LINE = /fail|error|assert|exception|traceback|panic|expected|✗|×|⨯|✕|\bE\s{2,}/i;
 export function failureSignatures(logFile) {
   return allFailureSignatures(logFile).slice(0, 200);
 }
