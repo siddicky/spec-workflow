@@ -18,6 +18,10 @@ Written by `/spec-interview`.
 ## Acceptance criteria
 - AC-1: `export --json` writes one JSON object per record to stdout.
 - AC-2: an unknown field name exits 2 with the field named on stderr.
+## Stakes
+- Never acceptable: a record dropped from the export without an error.
+- Routine scale and workflow: up to 10,000 records, run by hand.
+- Acceptable to ship and fix later: a slow export of a very large table.
 ## Non-goals
 ## Open items
 ## Ambiguity
@@ -26,6 +30,8 @@ Written by `/spec-interview`.
 
 - **Status line.** `> Status: DRAFT — unapproved` until you approve; `> Status: APPROVED by user on <YYYY-MM-DD>` after. `/spec-ralplan` refuses anything else.
 - **Acceptance criteria.** Numbered `AC-n`. Each names an outcome a test can observe and that fails on today's code, or says why it cannot (an absence check, or a pure refactor).
+- **Stakes.** Three lines: what must never go wrong (damage that blocks shipping however unlikely; "None beyond the defaults" means money moved wrongly, data lost or corrupted, a security or privacy exposure, anything that cannot be undone), the routine scale and workflow, and what the user accepts shipping broken and fixing when production shows it. Reviews rate every finding against it.
+- **Property pin.** An AC for a promise that depends on retries or the order of events (a "Never acceptable" item) ends `Property pin: yes` when the user takes the offer. The interview writes it as a promise over all those cases and adds an AC for what must remain possible.
 - **Ambiguity.** The interview's final score, the threshold, and whether the threshold came from `--threshold` or the default (10%).
 
 ## Plan: `<slug>.plan.md`
@@ -35,6 +41,11 @@ Written by `/spec-ralplan`. The build reads the sections below; others (Context,
 ```markdown
 # Export as JSON
 > Status: APPROVED by user on 2026-11-14
+
+## Stakes
+- Never acceptable: a record dropped from the export without an error.
+- Routine scale and workflow: up to 10,000 records, run by hand.
+- Acceptable to ship and fix later: a slow export of a very large table.
 
 ## Steps
 1. **Serializer.** Add `toJson` in `src/export/json.ts`; tests in `test/json.test.ts`.
@@ -60,6 +71,10 @@ Written by `/spec-ralplan`. The build reads the sections below; others (Context,
 ## Protected paths
 - `test/fixtures/golden/**`
 ```
+
+### Stakes
+
+The spec's `## Stakes` section copied word for word, or `None stated: defaults apply` when the spec has none. The build does not parse it. It is there because gate reviewers see the plan, not the spec, and rate each finding's realism against it: damage in "Never acceptable" keeps its severity at any realism, and a finding that needs a coincidence the spec does not call routine ships as a known issue in `.claude/specs/<slug>.known-issues.md`.
 
 ### Research bases
 
@@ -113,6 +128,43 @@ The behaviours the tests must cover, one per line:
 - `- AC-<n>: no test: <refactor | absence | docs> — <reason>`: an AC no test can pin.
 
 A pin is a behaviour the wave gate checks the tests cover, not a test written first. The plan is parsed and linted for pins, the preview shows them, and the gate's verify lane gets the pins of every AC that has any as required coverage. A step that carries many pins draws the split warning described under [Splitting a large step](#splitting-a-large-step).
+
+#### Property pins
+
+A pin may state a rule that a model checker decides, instead of one behaviour an example test covers. Use it for a promise over retries or the order of events (see [Property pins in How it works](how-it-works.md#property-pins)).
+
+```markdown
+## Pins
+- P-3.1 [property: model] For one purchase, the provider records at most one successful charge across all attempts.
+  Covers: `src/pay/adapter.ts`, `src/pay/retry.ts`
+```
+
+- **The marker** `[property: <kind>]` follows the pin id. `model` is the only kind this release supports; another kind is a lint warning and the pin is an ordinary pin.
+- **`Covers:`** is an indented line below the pin: backticked repo-relative paths, globs allowed, naming the production files the model mirrors. It is stored on the pin and is not part of its text. The gate uses it to tell whether a wave touched what the model describes, so a property pin without one draws a lint warning.
+- **The AC's check** is the runner command, tagged `[static_assertion]`: `` | AC-3 | 2 | `formal/checkout/tlc-check.sh P-3.1` [static_assertion] | ``. It counts as evidence only when its log has the line `P-3.1: holds`.
+- **Three ACs per rule.** The promise (its pin carries the marker), what must remain possible (an ordinary AC: "an ordinary purchase completes") and the seam (an ordinary test that the code does what the model's guard assumes, for example "the adapter sends the same key on both attempts"). The plan adds the seam; the spec does not state it.
+- **Lint.** The warning for pins on an AC whose check runs no test is skipped when all of the AC's pins are property pins. The other AC rows keep their ordinary tests and pins.
+
+### Property files
+
+Binds the files that define what the rule means. Only a plan with a property pin has it.
+
+```markdown
+## Property files
+- P-3.1 `formal/checkout/Rules.tla` sha256:<64 hex digits>
+- P-3.1 `formal/checkout/Normal.cfg` sha256:<64 hex digits>
+- P-3.1 `formal/checkout/Broken.cfg` sha256:<64 hex digits>
+- P-3.1 `formal/checkout/tlc-check.sh` sha256:<64 hex digits>
+- P-3.1 `formal/checkout/Checkout.tla` unbound
+```
+
+One bullet per file: the pin id, a backticked path relative to the repo the AC's check runs in, then `sha256:<hex>` (bound) or `unbound`.
+
+- **Bound** files (the rule, the bounds, the broken configuration and the runner script) cannot change during the build. Before a check whose AC has property pins runs, the harness hashes each bound file in the check's working directory. A missing, differing or symlinked file makes the row not accepted and names the file, and the check does not run. The tracker also pauses the run, at a lane iteration or a merge, until the operator decides: restore the files or revise the plan.
+- **Unbound** files (the model body) are not hashed. The lane keeps the body true to the code, and listing it lets the gate see when a wave touched it.
+- A property pin with no bound file (none listed, or all `unbound`) is a plan problem, and `create_impl_run` refuses the plan. Files listed for a pin without the marker are ignored, with a lint warning.
+- The runner script is a bound file, so a check command such as `formal/checkout/tlc-check.sh P-3.1` resolves at create time even though the file is not in the repo yet.
+- **Where the files come from.** The plan's author drafts them in `.claude/specs/<slug>.model/`, beside the plan, mirroring repo-relative paths (`formal/checkout/Rules.tla` is `.claude/specs/<slug>.model/formal/checkout/Rules.tla`). A multi-repo plan may put a repo's files under `<alias>/` there. Build preflight takes a listed file from the repo only when it is committed at HEAD; otherwise it must be a regular file (not a symlink) in the model directory. It refuses a listed file (bound or unbound) with no such source, and a bound file whose digest differs from the plan. On the first iteration of each lane of the delivering task, the harness copies every listed file the lane's worktree lacks; it never overwrites, and a later iteration places nothing, so a bound file deleted later stays missing and is named. In a multi-repo plan the delivering task is the first delivering step in the repo the AC's check runs in.
 
 ### Test paths (optional)
 

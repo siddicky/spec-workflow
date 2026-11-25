@@ -21,7 +21,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 // the one test-path matcher, shared with the server (jev-integrity's isTestPath)
 import { TEST_PATH_RE, testPathMatcher } from "../server/test-paths.mjs";
-import { checkResult, checkPassed, environmentReceipt, failureEvidence, applyDelta, nonRunReason, infrastructureFailure, INSPECT_ONLY } from "./check-delta.mjs";
+import { checkResult, checkPassed, environmentReceipt, failureEvidence, applyDelta, nonRunReason, infrastructureFailure, INSPECT_ONLY, propertyBinding, propertyBindingRow } from "./check-delta.mjs";
 
 export const EXIT_BUSY = 75;
 const KILL_GRACE_MS = 5000;
@@ -47,6 +47,8 @@ const FLAGS = [
   "executor-model", "executor-effort", "executor-advisor-model", "test-paths",
   // the reproductions a reviewer proposed or the harness verified earlier (see "reproductions" below)
   "repros-file",
+  // property pins: the model files the delivering task's worktree must start with ({"files": [{"src", "dest"}]})
+  "place-file",
   // a workspace run: the merged workspace (the _merge worktrees laid out like the workspace), as $SPEC_RALPH_WS
   "workspace-root",
 ];
@@ -774,6 +776,70 @@ function reproSection({ kept, rejected }, baseSha) {
   return lines.length ? `${lines.join("\n")}\n` : "";
 }
 
+// ---- property pins: placing the approved model files
+// The plan's "## Property files" may live only in .claude/specs/<slug>.model/ (untracked, so absent from a worktree). The
+// delivering task's iteration starts with them: each listed file the worktree lacks is copied in from the model directory
+// (with its mode, so the runner stays executable), never over a file that is there. Placed after the baseline, like the
+// reproductions, so the baseline measures the code as the lane found it. A source that cannot be read, or a destination
+// that is not a plain path in the worktree, is reported in result.json (placed[]) and the binding check names the file.
+export function readPlaceFile(file) {
+  if (!file) return [];
+  const j = readJson(file, "place file");
+  const list = Array.isArray(j) ? j : j?.files;
+  if (!Array.isArray(list) || !list.every((f) => f && typeof f.src === "string" && f.src && typeof f.dest === "string" && f.dest))
+    throw new InfraError(`place file ${file}: want {"files": [{"src","dest"}]}`);
+  return list;
+}
+export function placeModelFiles(list, wt) {
+  const out = [];
+  for (const f of list) {
+    const target = reproTarget(wt, f.dest);
+    if (target.problem) {
+      out.push({ dest: f.dest, outcome: "refused", reason: target.problem });
+      continue;
+    }
+    // lstat, not existsSync: a symlink at the destination (dangling or not) is never written through
+    const there = fs.lstatSync(target.abs, { throwIfNoEntry: false });
+    if (there?.isSymbolicLink()) {
+      out.push({ dest: f.dest, outcome: "refused", reason: `${f.dest} is a symlink in the worktree; it was left alone` });
+      continue;
+    }
+    if (there) {
+      out.push({ dest: f.dest, outcome: "present" });
+      continue;
+    }
+    let buf, mode;
+    try {
+      buf = fs.readFileSync(f.src);
+      mode = fs.statSync(f.src).mode & 0o777;
+    } catch (e) {
+      out.push({ dest: f.dest, outcome: "missing", reason: `source ${f.src} unreadable (${e.code ?? e.message})` });
+      continue;
+    }
+    writeNew(wt, target.abs, buf);
+    fs.chmodSync(target.abs, mode);
+    out.push({ dest: f.dest, outcome: "placed" });
+  }
+  return out;
+}
+function placedSection(placed) {
+  const files = placed.filter((p) => p.outcome === "placed" || p.outcome === "present").map((p) => `- ${p.dest}`);
+  if (!files.length) return "";
+  return ["", "## Property model files", "",
+    "The approved plan's model files for this step's property pin are in your worktree (copied in by the harness where they were missing):", ...files, "",
+    "The bound ones define what success means and are checked against their digests in the plan before the check runs: do not change them. A changed or deleted bound file fails the check without running it. If the step cannot be done with them as approved, say so in your final message and stop.", ""].join("\n");
+}
+
+// Run one check, or refuse to when its AC's bound property files differ from the plan (propertyBinding).
+export async function runCheckRow(c, { cwd, log, ...opts }) {
+  if (c.property?.files?.length) {
+    const binding = propertyBinding(cwd, c.property);
+    if (!binding.ok) return propertyBindingRow(log, binding);
+    return { ...(await runCheck(c.cmd, { cwd, log, ...opts })), property_binding: binding };
+  }
+  return runCheck(c.cmd, { cwd, log, ...opts });
+}
+
 // After the executor and the commit: each kept reproduction runs as a check, and its file is compared with the start.
 async function finishRepros({ kept, outcomes, wt, headSha: head, pathEnv, extraEnv, timeoutSec, outDir, setup }) {
   const rows = [];
@@ -952,7 +1018,7 @@ async function laneIter(flags, outDir, partial) {
     base_checks = [];
     for (const [k, c] of checks.entries()) {
       const log = path.join(outDir, `base-check-${k + 1}.log`);
-      const r = await runCheck(c.cmd, { cwd: wt, pathEnv, extraEnv: checkEnv, timeoutSec: checkTimeout, log });
+      const r = await runCheckRow(c, { cwd: wt, pathEnv, extraEnv: checkEnv, timeoutSec: checkTimeout, log });
       const row = { ...applyDelta(c, checkResult(c, r, { revision: base_sha, cwd: wt, environment })), failure_evidence: failureEvidence(log), setup_succeeded: true };
       // a [new] test check that exits 0 while files it names are absent passed because the runner skipped them
       const missing = newCheckMissingTests(wt, c, row, testGlobs);
@@ -967,6 +1033,12 @@ async function laneIter(flags, outDir, partial) {
   }
   // Reproductions of earlier reviews: verified on this commit (proposed ones), put back (verified ones) and shown to the
   // executor, before it runs. After the baseline, so that measures the code without them.
+  // property pins: the delivering task starts with the approved model files (after the baseline, as above)
+  const placeList = readPlaceFile(abs("place-file"));
+  if (placeList.length) {
+    partial.placed = placeModelFiles(placeList, wt);
+    prompt += placedSection(partial.placed);
+  }
   const reproList = readRepros(abs("repros-file"));
   const repro = reproList.length
     ? await startRepros({ repros: reproList, wt, outDir, baseSha: base_sha, pathEnv, extraEnv: checkEnv, timeoutSec: checkTimeout, testGlobs })
@@ -976,7 +1048,7 @@ async function laneIter(flags, outDir, partial) {
   prompt += reproText;
   // the executor reads the prompt plus the harness's Baseline and Reproductions sections; without either the file is used as given
   let effectivePrompt = promptFile;
-  if (base_checks || reproText) {
+  if (base_checks || reproText || placeList.length) {
     effectivePrompt = path.join(outDir, "prompt.effective.md");
     fs.writeFileSync(effectivePrompt, prompt);
   }
@@ -1025,7 +1097,7 @@ async function laneIter(flags, outDir, partial) {
   const results = [];
   for (const [k, c] of checks.entries()) {
     const log = path.join(outDir, `check-${k + 1}.log`);
-    const row = applyDelta(c, checkResult(c, await runCheck(c.cmd, { cwd: wt, pathEnv, extraEnv: checkEnv, timeoutSec: checkTimeout, log }), { revision: head_sha, cwd: wt, environment: environmentReceipt(wt, pathEnv, setup) }));
+    const row = applyDelta(c, checkResult(c, await runCheckRow(c, { cwd: wt, pathEnv, extraEnv: checkEnv, timeoutSec: checkTimeout, log }), { revision: head_sha, cwd: wt, environment: environmentReceipt(wt, pathEnv, setup) }));
     // (a check that passes without running a test already carries non_run from checkResult: the server does not take it as a pass)
     // a [new] test check that exits 0 while a file it names is still absent ran nothing for that file
     const missing = !row.non_run ? newCheckMissingTests(wt, c, row, testGlobs) : [];
@@ -1050,6 +1122,7 @@ async function laneIter(flags, outDir, partial) {
     setup: setupResults,
     ...(base_checks && { base_checks }),
     ...(repro && { repros: repro.outcomes }),
+    ...(partial.placed && { placed: partial.placed }),
     checks: results,
     // a check generated from a baselined Verification command (delta_of + baseline_sigs) also passes when only baseline failures remain
     all_passed: results.every(checkPassed),

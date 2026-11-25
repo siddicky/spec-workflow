@@ -73,6 +73,8 @@ SHARDS=(
   "node-tests|node-tests.sh|all|"
   "runner-selftest|run-all-selftest.sh|all|"
   "workflow-preflight|test-workflow-preflight.sh|all|"
+  "tlc-check|test-tlc-check.sh|all|"
+  "property-pins|test-property-pins.sh|all|"
 )
 
 [[ -n ${RT_SHARDS:-} ]] && SHARDS=(${(f)RT_SHARDS})   # the runner's own self-test supplies its shards

@@ -412,8 +412,10 @@ const isTrivial = (span) => TRIVIAL_PROGRAMS.has(path.basename(programOf(span) ?
 
 // The first backticked span whose program resolves on the login PATH, skipping trivial programs.
 // `alsoResolving` lists the other resolving spans so the plan lint can say which one was picked.
-function pickCheck(cell, pathEnv, repo, commandCache) {
-  const resolving = spansOf(cell).filter((sp) => !isTrivial(sp) && resolves(sp, pathEnv, repo, commandCache));
+function pickCheck(cell, pathEnv, repo, commandCache, bound = null) {
+  // a program that is a bound property file resolves: the harness places it before the check runs and compares its digest
+  const isBound = (sp) => Boolean(bound?.has(String(programOf(sp) ?? "").replace(/^\.\//, "")));
+  const resolving = spansOf(cell).filter((sp) => !isTrivial(sp) && (isBound(sp) || resolves(sp, pathEnv, repo, commandCache)));
   return { check: resolving[0] ?? null, alsoResolving: resolving.slice(1) };
 }
 
@@ -473,6 +475,9 @@ function parseBullets(lines) {
 // The pin id carries its AC, so no heading is needed (### lines are ignored). An indented line continues the pin
 // above it. The plan's "Fails today because" prose was never parsed; this is the part of it code can hold a lane to.
 const NO_TEST_KINDS = ["refactor", "absence", "docs"];
+// Property pins ("P-3.1 [property: model] <rule>"): a checker decides the rule within bounds the plan approved. The
+// files that define success are bound by digest under "## Property files"; the model body is listed `unbound`.
+export const PROPERTY_KINDS = ["model"];
 const acNum = (ac) => Number(String(ac).replace(/\D/g, ""));
 function parsePins(lines) {
   const pins = [];
@@ -485,11 +490,29 @@ function parsePins(lines) {
       last = null;
       const id = pm[1].toUpperCase().replace(/\.+$/, "");
       const im = id.match(/^P-(\d+)\.(\d+)$/);
-      const text = pm[2].replace(/^[*_`\s]+/, "").trim();
+      let text = pm[2].replace(/^[*_`\s]+/, "").trim();
+      // a property pin: "P-3.1 [property: model] <the rule>" (PROPERTY_KINDS; another kind is an ordinary pin)
+      let property = null;
+      const km = text.match(/^\[\s*property\s*:\s*([\w-]*)\s*\]\s*(.*)$/i);
+      if (km && im) {
+        text = km[2].trim();
+        const kind = km[1].toLowerCase();
+        if (PROPERTY_KINDS.includes(kind)) property = { kind, covers: [] };
+        else warnings.push(`pins: ${id}: property kind "${km[1]}" is not supported (only ${PROPERTY_KINDS.join(", ")}); it is checked as an ordinary pin`);
+      }
       if (!im) warnings.push(`pins: "${line.trim().slice(0, 80)}" is not a pin (ids look like P-<AC number>.<n>, e.g. P-3.1); ignored`);
       else if (!text) warnings.push(`pins: ${id} states no behaviour; ignored`);
       else if (pins.some((p) => p.id === id)) warnings.push(`pins: duplicate pin id ${id} (the first one is kept)`);
-      else pins.push((last = { id, n: Number(im[1]), text }));
+      else pins.push((last = { id, n: Number(im[1]), text, ...(property ? { property } : {}) }));
+      continue;
+    }
+    // "Covers: `src/a.ts`, `src/b.ts`" under a pin: the production files a property pin's rule is about
+    const cm = last && line.match(/^\s+[*_]*covers[*_]*\s*:\s*(.*)$/i);
+    if (cm) {
+      const files = spansOf(cm[1]).map((f) => f.replace(/^\.\//, ""));
+      if (!last.property) warnings.push(`pins: ${last.id}: "Covers:" belongs to a property pin; ignored`);
+      else if (!files.length) warnings.push(`pins: ${last.id}: "Covers:" names no backticked path`);
+      else last.property.covers.push(...files);
       continue;
     }
     const nm = line.match(/^\s*(?:[-*+]|\d+[.)])?\s*[*_`]*\s*(AC-?\d+)[*_`]*\s*:\s*[*_`]*no\s+tests?[*_`]*\s*:?\s*(.*)$/i);
@@ -507,6 +530,53 @@ function parsePins(lines) {
     else last = null;
   }
   return { pins, noTest, warnings };
+}
+
+// "## Property files": one bullet per file, the pin id, a backticked repo-relative path, then sha256:<hex> (bound: it
+// defines success and is compared before the check runs) or `unbound` (the model body: placed, watched for change, not
+// compared). Returns {byPin: Map(id -> [{path, sha256|null}]), problems}.
+const PLAIN_REL = (p) => Boolean(p) && !p.startsWith("/") && !p.includes("\0") && !p.split("/").some((x) => !x || x === "." || x === "..");
+export function parsePropertyFiles(lines) {
+  const byPin = new Map();
+  const problems = [];
+  for (const b of parseBullets(lines ?? [])) {
+    const m = b.match(/^[*_`\s]*(P-\d+\.\d+)[*_`]*\s+`([^`]+)`\s+(?:sha256:([0-9a-fA-F]{64})|(unbound))\s*$/i);
+    if (!m) {
+      problems.push(`"## Property files": "${b.slice(0, 100)}" is not \`P-<ac>.<n> \`path\` sha256:<64 hex>\` or \`... unbound\``);
+      continue;
+    }
+    const id = m[1].toUpperCase();
+    const file = m[2].trim().replace(/^\.\//, "");
+    if (!PLAIN_REL(file)) {
+      problems.push(`"## Property files": ${id}: \`${file}\` is not a plain path relative to the repo root`);
+      continue;
+    }
+    const list = byPin.get(id) ?? [];
+    if (list.some((f) => f.path === file)) problems.push(`"## Property files": ${id}: \`${file}\` is listed twice`);
+    else list.push({ path: file, sha256: m[3] ? m[3].toLowerCase() : null });
+    byPin.set(id, list);
+  }
+  return { byPin, problems };
+}
+
+// The property pins of an AC, and what a runner needs to check them: the pins whose outcome lines it reads and the bound
+// files it compares first (every pin's, once per path).
+export const propertyPins = (s, ac) => ((s.acs ?? []).find((a) => a.ac === ac)?.pins ?? []).filter((p) => p.property);
+export function checkProperty(s, ac) {
+  const pins = propertyPins(s, ac);
+  if (!pins.length) return null;
+  const files = [];
+  for (const p of pins) for (const f of p.property.files ?? []) if (f.sha256 && !files.some((x) => x.path === f.path)) files.push({ path: f.path, sha256: f.sha256 });
+  return { pins: pins.map((p) => p.id), files };
+}
+// Where a plan's model files are drafted: .claude/specs/<slug>.model/ beside <slug>.plan.md, mirroring repo paths (a
+// workspace plan may put a repo's files under <alias>/ there). From the file name itself, not slugOf (which lowercases
+// and cuts).
+export const propertyModelDir = (planPath) => path.join(path.dirname(planPath), `${path.basename(planPath).replace(/\.plan\.md$|\.md$/i, "")}.model`);
+export function propertySource(planPath, alias, rel) {
+  const dir = propertyModelDir(planPath);
+  const tagged = alias ? path.join(dir, alias, rel) : null;
+  return tagged && fs.existsSync(tagged) ? tagged : path.join(dir, rel);
 }
 
 // Does a check command run tests? It names a test runner, or a file the test-path matcher takes for a test.
@@ -603,11 +673,20 @@ export function parsePlan(text, pathEnv, repo, ws = null) {
     return null;
   };
   const usable = (alias) => !aliases || (alias && aliases.includes(alias));
+  // property pins: the files each one binds (or lists unbound), parsed before the checks so a bound runner resolves
+  const propFiles = parsePropertyFiles(sectionByPrefix(secs, (k) => /^property files\b/.test(k)));
+  problems.push(...propFiles.problems);
+  const propertyIds = new Set(parsePins(sectionByPrefix(secs, (k) => /^pins\b/.test(k)) ?? []).pins.filter((p) => p.property).map((p) => p.id));
+  const boundPaths = new Set([...propFiles.byPin].filter(([id]) => propertyIds.has(id)).flatMap(([, fs]) => fs).filter((f) => f.sha256).map((f) => f.path));
+  for (const file of boundPaths) {
+    const digests = uniqArr([...propFiles.byPin.values()].flat().filter((f) => f.path === file).map((f) => f.sha256 ?? "unbound"));
+    if (digests.length > 1) problems.push(`"## Property files": \`${file}\` is listed with different digests (${digests.map((d) => d.slice(0, 12)).join(", ")})`);
+  }
   for (const r of rows) {
     const refs = parseStepRefs(r.delivering);
     const home = homeOf(r.ac, r.verified, refs);
     const where = usable(home) ? pathOf(home) : null;
-    const { check, alsoResolving } = where ? pickCheck(r.verified, pathEnv, where, commandCache) : { check: null, alsoResolving: [] };
+    const { check, alsoResolving } = where ? pickCheck(r.verified, pathEnv, where, commandCache, boundPaths) : { check: null, alsoResolving: [] };
     if (alsoResolving.length) warnings.push(`${r.ac}: several runnable commands in "verified by"; using \`${check}\`, ignoring ${alsoResolving.map((x) => `\`${x}\``).join(", ")}`);
     if (spansOf(r.verified).some(isTrivial)) warnings.push(`${r.ac}: a trivial command (true/echo/exit) in "verified by" was skipped`);
     if (check) warnings.push(...lintCheck(r.ac, check, pathEnv, where, commandCache));
@@ -659,8 +738,24 @@ export function parsePlan(text, pathEnv, repo, ws = null) {
       warnings.push(`pins: ${p.id} names AC-${p.n}, which is not in the AC trace table; ignored`);
       continue;
     }
-    (a.pins ??= []).push({ id: p.id, text: p.text });
-    pins.push({ id: p.id, ac: a.ac, text: p.text });
+    const files = propFiles.byPin.get(p.id) ?? [];
+    let property;
+    if (p.property) {
+      if (!files.some((f) => f.sha256)) problems.push(`pins: ${p.id} is a property pin with no bound file under "## Property files" (the rule, the bounds, the broken configuration and the runner need sha256 digests; only the model body may be unbound)`);
+      if (!p.property.covers.length) warnings.push(`pins: ${p.id}: a property pin with no "Covers:" line: the gate cannot tell when a wave changed the code its model describes`);
+      property = { kind: p.property.kind, covers: p.property.covers, files };
+    } else if (files.length) warnings.push(`"## Property files": ${p.id} is not a property pin (no [property: model] marker); its files are ignored`);
+    (a.pins ??= []).push({ id: p.id, text: p.text, ...(property ? { property } : {}) });
+    pins.push({ id: p.id, ac: a.ac, text: p.text, ...(property ? { property } : {}) });
+  }
+  for (const id of propFiles.byPin.keys())
+    if (!parsedPins.pins.some((p) => p.id === id)) warnings.push(`"## Property files": ${id} is not a pin under "## Pins"; its files are ignored`);
+  // An AC with property pins: its check is the runner, a static assertion (tagged or not), and it must run in the repo
+  // the files are bound in. Its pins are credited one by one from the runner's outcome lines (bin/check-delta.mjs).
+  for (const a of acs) {
+    if (!a.pins?.some((p) => p.property) || !a.check) continue;
+    if (!a.check.check_kind) a.check.check_kind = "static_assertion";
+    else if (a.check.check_kind !== "static_assertion") warnings.push(`${a.ac}: its check is tagged [${a.check.check_kind}], but a property pin's runner is a [static_assertion]`);
   }
   for (const n of parsedPins.noTest) {
     const a = acs.find((x) => acNum(x.ac) === n.n);
@@ -673,7 +768,7 @@ export function parsePlan(text, pathEnv, repo, ws = null) {
       if (!a.check) continue;
       const tests = runsTests(a.check.cmd, testPaths);
       if (tests && !a.pins?.length && !a.no_test) warnings.push(`${a.ac}: its check \`${a.check.cmd}\` runs tests, but the AC has no pin and no "no test:" line under "## Pins"`);
-      if (!tests && a.pins?.length) warnings.push(`${a.ac}: it has pins, but its check \`${a.check.cmd}\` runs no test, so the tests written for the pins are not what the check runs`);
+      if (!tests && a.pins?.length && !a.pins.every((p) => p.property)) warnings.push(`${a.ac}: it has pins, but its check \`${a.check.cmd}\` runs no test, so the tests written for the pins are not what the check runs`);
     }
   // A step that carries too many pins is one acceptance decision for too many behaviours (orchestration.mjs)
   warnings.push(...OR.splitWarnings(steps, acs));
@@ -1599,12 +1694,50 @@ export function registerImplTools(tools, H) {
   // Verification list). Handed to a runner (lane-iter for the lane's own checks, wave-merge for the later merges) it
   // gets `baseline_sigs`, and the runner passes it when it exits 0 OR fails with no signature beyond those: the
   // task's job is the new failures, the baseline ones stay red. Without a failing baseline the check stays ordinary.
+  // What a runner needs beside a stored check: the Verification baseline of a delta check, and the property pins of the
+  // check's AC (bound files to compare before it runs, pins whose outcome lines to read). Both are attached here, where
+  // checks.json and the merge manifest are written, so a stored check row never carries them.
   const withBaseline = (s, checks) =>
     checks.map((c) => {
       const cmd = Number.isInteger(c.delta_of) ? s.verification?.[c.delta_of]?.cmd : null;
       const b = cmd === c.cmd ? s.verification_baseline?.checks.find((x) => x.cmd === cmd && x.exit !== 0) : null;
-      return b ? { ...c, baseline_sigs: baselineSigs(s, b), baseline_complete: (b.failure_evidence?.complete ?? false) && envOf(s, b)?.dependencies?.traversal_complete !== false, baseline_environment: envOf(s, b)?.fingerprint ?? null } : c;
+      return withProperty(s, b ? { ...c, baseline_sigs: baselineSigs(s, b), baseline_complete: (b.failure_evidence?.complete ?? false) && envOf(s, b)?.dependencies?.traversal_complete !== false, baseline_environment: envOf(s, b)?.fingerprint ?? null } : c);
     });
+  // The model files a task's worktree starts with: every file listed for the property pins of an AC the task delivers
+  // first (its first delivering step, or one handed to it), from the repo the lane works in.
+  const modelFilesFor = (s, task, laneRepoId) => {
+    const out = [];
+    for (const a of s.acs ?? []) {
+      const pins = (a.pins ?? []).filter((p) => p.property);
+      if (!pins.length || (multi(s) && a.repo !== laneRepoId)) continue;
+      const delivers = (task.source === "plan" && Number(task.plan_step) === firstPropertyStep(s, a)) || (task.delivers_acs ?? []).includes(a.ac);
+      if (!delivers) continue;
+      for (const f of pins.flatMap((p) => p.property.files))
+        if (!out.some((x) => x.dest === f.path)) out.push({ src: propertySource(s.plan_path, multi(s) ? a.repo : null, f.path), dest: f.path });
+    }
+    return out;
+  };
+  // The step whose lane starts with an AC's model files: its first delivering step in the repo its check runs in.
+  const firstPropertyStep = (s, a) =>
+    multi(s) ? (a.steps.find((n) => s.tasks.find((t) => t.source === "plan" && Number(t.plan_step) === n)?.repo === a.repo) ?? a.steps[0]) : a.steps[0];
+  // The property ACs a task answers for: one whose check the task holds, or whose model files it starts with.
+  const taskPropertyAcs = (s, task) =>
+    (s.acs ?? []).filter((a) => (a.pins ?? []).some((p) => p.property) &&
+      ((task.local_checks ?? []).some((c) => c.ac === a.ac) || (task.source === "plan" && Number(task.plan_step) === firstPropertyStep(s, a)) || (task.delivers_acs ?? []).includes(a.ac)));
+  // A bound property file that no longer matches the plan means what success means changed: that is the operator's
+  // call, never the next executor's. The run pauses (attended or not) with the files named; unpause_impl_run after
+  // the operator decides (restore the files, or revise the plan).
+  const pauseOnBinding = (s, rows, where) => {
+    const bad = rows.filter((c) => c.property?.binding?.ok === false);
+    if (!bad.length || s.pause) return;
+    const reason = `bound property files differ from the approved plan (${where}): ${uniqArr(bad.flatMap((c) => c.property.binding.problems)).join("; ")}. Restore them or revise the plan, then unpause_impl_run`;
+    RT.setPause(s, reason.slice(0, 2000), "harness", H.nowIso());
+    H.pushEvent(s, `run paused: ${reason.slice(0, 300)}`);
+  };
+  const withProperty = (s, c) => {
+    const property = c.repro ? null : checkProperty(s, c.ac);
+    return property ? { ...c, property } : c;
+  };
   // exit 0, or a delta check (see withBaseline) with no failure beyond the baseline's; the runners compute delta_ok
   const checkOk = (c) => c.acceptance_valid !== false && !c.non_run && (c.exit === 0 || c.delta_ok === true);
   const SHOW_SIGS = 20;
@@ -2074,6 +2207,29 @@ export function registerImplTools(tools, H) {
         }
       }
     }
+    // property pins: every listed file must be there to place (the repo, else the model directory beside the plan) and a
+    // bound one must match its digest, so the build starts from files seen working at plan time
+    for (const a of parsed.acs) {
+      for (const pin of (a.pins ?? []).filter((p) => p.property)) {
+        const repoDir = parsed.repos ? repos[a.repo] : repos.repo;
+        if (!repoDir) continue;
+        for (const f of pin.property.files) {
+          // a lane starts from a commit: the repo copy that counts is the one at HEAD, else the model directory's
+          // (a regular blob only: a symlink entry, mode 120000, is not the file)
+          const mode = spawnSync("git", ["-C", repoDir, "ls-tree", "HEAD", "--", f.path], { encoding: "utf8" }).stdout?.split(/\s/)[0];
+          if (mode && !/^100(?:644|755)$/.test(mode)) {
+            problems.push(`${pin.id}: property file ${f.path} is committed at HEAD as mode ${mode} (a symlink or not a regular file): placement never replaces what the lane already has, so commit the approved file or remove the entry`);
+            continue;
+          }
+          const committed = mode ? spawnSync("git", ["-C", repoDir, "show", `HEAD:${f.path}`], { maxBuffer: 64 * 1024 * 1024 }) : { status: 1 };
+          const src = committed.status === 0 ? `${repoDir} HEAD:${f.path}` : propertySource(cfg.planPath, parsed.repos ? a.repo : null, f.path);
+          let buf = committed.status === 0 ? committed.stdout : null;
+          if (!buf) try { buf = fs.lstatSync(src).isSymbolicLink() ? null : fs.readFileSync(src); } catch {}
+          if (!buf) problems.push(`${pin.id}: property file ${f.path} is in neither the repo's HEAD nor ${propertyModelDir(cfg.planPath)} (as a regular file)`);
+          else if (f.sha256 && sha256(buf) !== f.sha256) problems.push(`${pin.id}: property file ${src} does not match its digest in the plan (sha256 ${sha256(buf).slice(0, 12)}, plan ${f.sha256.slice(0, 12)}): rerun the runner and record the digest, or restore the approved file`);
+        }
+      }
+    }
     return [...problems, ...runtimeProblems(cfg.runtime, cfg.requireRuntimeCoverage, parsed)];
   }
 
@@ -2082,6 +2238,10 @@ export function registerImplTools(tools, H) {
     if (!runtime && parsed.manualVerification.length) problems.push("manual Verification claims require a runtime receipt procedure");
     if (runtime) {
       const checks = runtime.checks ?? {};
+      for (const pin of parsed.acs.flatMap((ac) => ac.pins ?? []).filter((p) => p.property)) {
+        const def = checks[pin.id];
+        if (def && def.expected !== `${pin.id}: holds`) problems.push(`runtime.checks[${pin.id}]: a property pin's runtime check must expect exactly "${pin.id}: holds" (got ${JSON.stringify(def.expected ?? null)})`);
+      }
       const manual = runtime.manual_checks ?? {};
       if (!manual || typeof manual !== "object" || Array.isArray(manual)) problems.push("runtime.manual_checks must map claims to procedures");
       for (const [claim, definition] of Object.entries(checks)) {
@@ -3233,6 +3393,22 @@ export function registerImplTools(tools, H) {
           : "This task has no automated check. Add a test that fails without your change and passes with it, or say in your final message why no test is possible (docs, config, text-only change). An independent reviewer attests from the diff.",
       );
     }
+    // property pins this task answers for: the rule's files are the plan's, not the lane's
+    const props = taskPropertyAcs(s, task);
+    if (props.length) {
+      out.push("");
+      out.push("## Property pins (a model checker decides these rules within the bounds the plan approved)");
+      for (const a of props)
+        for (const p of a.pins.filter((x) => x.property)) {
+          out.push(`- ${p.id}: ${p.text}`);
+          const bound = p.property.files.filter((f) => f.sha256).map((f) => `\`${f.path}\``);
+          const body = p.property.files.filter((f) => !f.sha256).map((f) => `\`${f.path}\``);
+          out.push(`  - Bound files (they define success; compared with their digests in the plan before the check runs, and a changed or missing one fails it without running): ${bound.join(", ")}`);
+          if (body.length) out.push(`  - Model body (keep it true to the code you write: its actions must do what the code does): ${body.join(", ")}`);
+          if (p.property.covers?.length) out.push(`  - Covers: ${p.property.covers.map((f) => `\`${f}\``).join(", ")}`);
+        }
+      out.push("The bound files are not yours to change. If this step cannot be done with them as approved (the rule would have to be weakened, the bounds or the broken configuration changed), say so in your final message and stop: do not edit them.");
+    }
     out.push("");
     out.push("## Tests (the harness records every test and check file you change, and a reviewer reads them)");
     out.push("- Read the existing tests that cover this area before you change anything.");
@@ -3598,6 +3774,12 @@ export function registerImplTools(tools, H) {
       fs.mkdirSync(lane.qa_dir, { recursive: true });
       // the task's reproductions (finding-to-test handoff): lane-iter verifies, restores and runs them before the executor
       const reproPlan = writeReprosFile(s, task, lane, outDir);
+      // property pins: the first iteration of a lane of the task that delivers a property AC starts with the approved
+      // model files (lane-iter --place-file); a later iteration keeps what the lane has, so a deleted bound file stays
+      // missing and the binding check names it
+      const placeFiles = lane.iterations === 0 ? modelFilesFor(s, task, laneRepo(s, lane)) : [];
+      const placeFile = placeFiles.length ? path.join(outDir, "place.json") : null;
+      if (placeFile) fs.writeFileSync(placeFile, JSON.stringify({ files: placeFiles }, null, 2) + "\n");
       const setupFile = path.join(laneDir, "setup.json");
       const lr = laneRepo(s, lane);
       const laneBase = waveBase(s, wave, lr);
@@ -3636,6 +3818,7 @@ export function registerImplTools(tools, H) {
         ...(useMcp ? ["--qa-mcp-config", mcpFile] : []),
         "--out-dir", outDir, "--iter", String(k),
         ...(reproPlan ? ["--repros-file", reproPlan.file] : []),
+        ...(placeFile ? ["--place-file", placeFile] : []),
         "--executor-timeout-sec", String(effectiveTimeout),
         "--hooks-dir", path.join(SERVER_ROOT, "hooks", "no-push"),
         ...(multi(s) ? ["--workspace-root", mergeRoot(s)] : []),
@@ -3882,6 +4065,7 @@ export function registerImplTools(tools, H) {
         next = "assign_lane_iteration";
       }
       H.pushEvent(s, `lane ${lane.id} iteration ${r.iter} recorded: ${failing.length ? `${failing.length} failing` : "all checks passed"} -> ${lane.status}`);
+      pauseOnBinding(s, r.checks ?? [], `lane ${lane.id} iteration ${r.iter}`);
       H.saveRun(s);
       return {
         lane_id: lane.id,
@@ -4016,6 +4200,15 @@ export function registerImplTools(tools, H) {
               return `- ${c.ac ?? "check"}: \`${c.cmd}\` -> exit ${hit ? hit.exit : "?"}${hit?.delta_ok ? ` (passes by delta: it already failed on the run's base and shows no failure line beyond the ${hit.baseline_count} baseline one(s))` : ""}`;
             })
           : ["No automated check exists; judge the diff against the plan step."]),
+        ...taskPropertyAcs(s, task).flatMap((a) => {
+          const hit = result?.checks?.find((x) => x.ac === a.ac && x.property);
+          return [
+            "",
+            `## Property pins of ${a.ac} (a model checker decides the rule; judge whether the model matches this code)`,
+            ...a.pins.filter((p) => p.property).map((p) => `- ${p.id}: ${p.text}\n  - outcome on this head: ${hit ? `\`${p.id}: ${hit.property.outcomes?.[p.id] ?? "NOT CHECKED"}\`${hit.property.binding?.ok === false ? ` (bound files differ: ${hit.property.binding.problems.join("; ")})` : ""}` : "not run by this lane (a merge check: it runs once every step that delivers it has landed)"}\n  - model files: ${p.property.files.map((f) => `\`${f.path}\`${f.sha256 ? "" : " (body, unbound)"}`).join(", ")}${p.property.covers?.length ? `; covers ${p.property.covers.map((f) => `\`${f}\``).join(", ")}` : ""}`),
+            "Read the model body's actions next to the code in the diff. Does each step of the model do what the lane's code does (the same calls, keys, retries and orderings), and does the code do what the model's guard assumes? A model that no longer describes the code, or a pin this lane ran that does not hold, means the task is not FIXED; a check this lane does not run is judged at the merge, not here.",
+          ];
+        }),
         "",
         `QA receipts the implementer saved (screenshots/logs of the real run) are in ${lane.qa_dir}. Receipts are required only for a change to a UI a person sees or clicks (a web page, an app screen); for such a change, missing receipts mean NOT-FIXED. A library API, CLI output, config or docs change needs none, so do not count their absence against it.`,
         "",
@@ -4288,7 +4481,7 @@ export function registerImplTools(tools, H) {
         checks: {
           verification: s.verification,
           // the plan's merge checks, then the reproductions that passed on a lane that merges now or merged before
-          merge: [...mergeRun, ...reproMergeRows(s, new Set(lanes.map((l) => l.id)), mergeRun)],
+          merge: [...mergeRun.map((c) => withProperty(s, c)), ...reproMergeRows(s, new Set(lanes.map((l) => l.id)), mergeRun)],
           // the acceptance checks that must hold on the merged head: those a done task holds (its own and the ones
           // handed to it when a task was closed in its favour) and those the run holds (a task resolved on_base).
           // An open task's checks wait for its lane; a waived check is gone. task_id names the task the check came
@@ -4562,6 +4755,9 @@ export function registerImplTools(tools, H) {
       if (multi(s)) s.integration_heads = heads;
       else s.integration_head = r.head_sha;
       H.pushEvent(s, `wave ${wave.n} merge recorded: ${wave.merge.merged.length} merged, ${conflicts.length} conflicts, ${failing.length} failing checks${openRemoteHolds(s).length ? "; remote evidence held" : ""}`);
+      // a deferred check's files may be missing only because its delivering branch did not land: its repair must run
+      const deferredAcs = new Set((wave.merge.deferred_merge_checks ?? []).map((d) => d.ac));
+      pauseOnBinding(s, [...wave.merge.merge_checks, ...wave.merge.local_checks].filter((c) => !deferredAcs.has(c.ac)), `wave ${wave.n} merge`);
       H.saveRun(s);
       syncWorkspace(s);
       return {
@@ -4674,13 +4870,63 @@ export function registerImplTools(tools, H) {
     };
   }
 
+  // Property pins at the gate: credited on the gated head only when the AC's check row of this merge passed, the bound
+  // files matched the plan, and the log had the pin's own `P-x.y: holds` line (on a runtime build the OrbStack receipt
+  // for the claim on that revision serves for the line). A deferred check, or one this merge did not run, is not checked.
+  // touched: this wave's diff changed a file the pin lists (bound or unbound) or one its Covers: names; a diff that cannot
+  // be read counts as touched.
+  function propertyCredit(s, wave, a, pin) {
+    const m = wave?.merge;
+    if (!m) return { credited: false, why: "no merge recorded for this wave" };
+    if ((m.deferred_merge_checks ?? []).some((d) => d.ac === a.ac)) return { credited: false, why: "its check is deferred: the delivering task has not landed" };
+    const held = heldBranches(s);
+    const unlanded = s.tasks.filter((t) => deliversAcs(t).includes(a.ac) && (OPEN_TASK.has(t.status) || heldBack(s, t, held))).map((t) => t.id);
+    if (unlanded.length) return { credited: false, why: `a task that delivers it has not landed (${unlanded.join(", ")})` };
+    const rows = [...(m.merge_checks ?? []), ...(m.local_checks ?? [])].filter((r) => r.ac === a.ac && !r.repro && r.property);
+    if (!rows.length) return { credited: false, why: "its check did not run on this head" };
+    const row = rows.find((r) => !checkOk(r) || !r.property.binding?.ok) ?? rows[0];
+    if (!row.property.binding?.ok) return { credited: false, why: (row.property.binding?.problems ?? ["bound files not compared"]).join("; ") };
+    if (!checkOk(row)) return { credited: false, why: `its check failed${row.acceptance_reason ? `: ${row.acceptance_reason}` : ` (exit ${row.exit})`}` };
+    if (rows.every((r) => r.property.outcomes?.[pin.id] === "holds")) return { credited: true, why: `\`${pin.id}: holds\` in the check log` };
+    if (s.runtime && m.runtime_evidence?.[pin.id]) return { credited: true, why: `OrbStack receipt ${m.runtime_evidence[pin.id]} for ${pin.id} on this revision` };
+    return { credited: false, why: `the check log has no \`${pin.id}: holds\` line (${rows.map((r) => r.property.outcomes?.[pin.id] ?? "NOT CHECKED").join(", ")})` };
+  }
+  function propertyTouched(s, wave, a, pin) {
+    const id = multi(s) ? a.repo : repoIds(s)[0];
+    if (multi(s) && !id) return { touched: true, files: [], why: "the AC names no repo" };
+    let out = null;
+    try { out = git(repoPath(s, id), ["diff", "--name-only", "--no-renames", "-z", waveBase(s, wave, id), mergedHead(s, wave, id)], { allowFail: true }); } catch {}
+    if (out === null || out === undefined) return { touched: true, files: [], why: "the wave diff is unavailable" };
+    const changed = out.split("\0").filter(Boolean);
+    const listed = new Set(pin.property.files.map((f) => f.path));
+    const covers = (pin.property.covers ?? []).map((g) => globToRe(g));
+    const files = changed.filter((f) => listed.has(f) || covers.some((re) => re.test(f)));
+    return { touched: files.length > 0, files };
+  }
+  // The first wave that credits a pin is where the gate accepts the model's mapping to the code, whatever this wave's
+  // diff touched: credit on an earlier wave's merge is what makes a later untouched wave need no review.
+  // (a gate that ran no review, scope "none", reviewed nothing, so it accepted no mapping)
+  const creditedBefore = (s, wave, a, pin) => (s.waves ?? []).some((w) => w.n < wave.n && w.merge && w.gate && w.gate_scope?.scope !== "none" && propertyCredit(s, w, a, pin).credited);
+  const propertyLine = (s, wave, a, pin) => {
+    const c = propertyCredit(s, wave, a, pin);
+    const t = propertyTouched(s, wave, a, pin);
+    const touched = t.touched ? `TOUCHED by this wave (${t.files.length ? t.files.map((f) => `\`${f}\``).join(", ") : t.why})` : "this wave did not touch its model or covered files";
+    const head = `    - ${pin.id} [property: ${pin.property.kind}]: ${pin.text}${pin.property.covers?.length ? ` (covers ${pin.property.covers.map((f) => `\`${f}\``).join(", ")})` : ""}`;
+    if (!c.credited) return `${head}\n      NOT CHECKED on this head (${c.why}); ${touched}: not credited; it stays open. Do not count an example test as covering it.`;
+    if (!creditedBefore(s, wave, a, pin)) return `${head}\n      CREDITED on this head for the first time (${c.why}); ${touched}: accept the model's mapping to the code now (see your stance), as if touched.`;
+    if (!t.touched) return `${head}\n      CREDITED on this head (${c.why}); ${touched}: no review.`;
+    return `${head}\n      CREDITED on this head (${c.why}); ${touched}: review it (see your stance).`;
+  };
+
   // The AC list a gate lane's prompt gets ({{AC_LIST}} in the skeleton): each AC with its text, its check and the
   // steps that deliver it. Every AC's pins are listed with it as required coverage: no lane writes a pin's tests
   // first, so the gate is where they are checked: the verify lane must find a test for each on the merged head.
-  const gateAcList = (s) =>
+  // A property pin is listed apart: a model checker decides it, credited or not checked on this head, and touched or not.
+  const gateAcList = (s, wave = null) =>
     (s.acs ?? [])
       .flatMap((a) => {
-        const pins = a.pins ?? [];
+        const pins = (a.pins ?? []).filter((p) => !p.property);
+        const props = (a.pins ?? []).filter((p) => p.property);
         return [
           `- ${a.ac}: ${a.text ?? acFallback(a, s.tasks)}${a.check ? ` — check: \`${a.check.cmd}\`` : ""} (plan step${a.steps.length > 1 ? "s" : ""} ${a.steps.join(", ")})`,
           ...(pins.length
@@ -4688,9 +4934,12 @@ export function registerImplTools(tools, H) {
                 "  - REQUIRED COVERAGE (no lane writes these tests first; each pin needs a test on the merged head, and a pin without one is a finding):",
                 ...pins.map((p) => `    - ${p.id}: ${p.text}`),
               ]
-            : a.no_test
+            : a.no_test && !props.length
               ? [`  - no test planned (${a.no_test.kind}${a.no_test.reason ? `: ${a.no_test.reason}` : ""})`]
               : []),
+          ...(props.length
+            ? ["  - PROPERTY PINS (a model checker decides the rule within the bounds the plan approved; no example test is required for them):", ...props.map((p) => propertyLine(s, wave, a, p))]
+            : []),
         ];
       })
       .join("\n");
@@ -4730,7 +4979,7 @@ export function registerImplTools(tools, H) {
           gate_scope: wave.gate_scope ?? { scope: "full" },
           gate_lanes: lanes,
           carried_findings: carried,
-          ac_list: gateAcList(s), // the text for {{AC_LIST}} in each gate lane's prompt_skeleton
+          ac_list: gateAcList(s, wave), // the text for {{AC_LIST}} in each gate lane's prompt_skeleton
           ...extra,
         };
       };

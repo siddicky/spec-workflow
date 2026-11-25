@@ -1,0 +1,28 @@
+TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
+Running breadth-first search Model-Checking with fp 57 and seed 8443059273670514807 with 1 worker on 18 cores with 10923MB heap and 64MB offheap memory [pid: 70832] (Mac OS X 27.2.1 aarch64, Homebrew 27.0.1.1 x86_64, MSBDiskFPSet, DiskStateQueue).
+Parsing file /work/Rules.tla
+Parsing file /work/Checkout.tla
+***Parse Error***
+Encountered "/\" at line 28, column 3 and token "=" 
+
+Residual stack trace follows:
+ExtendableExpr starting at line 27, column 6.
+Expression starting at line 27, column 6.
+Junction Item starting at line 27, column 3.
+AND-OR Junction starting at line 23, column 3.
+ExtendableExpr starting at line 23, column 3.
+
+
+Fatal errors while parsing TLA+ spec in file Rules
+
+tla2sany.semantic.AbortException
+*** Abort messages: 1
+
+In module Checkout
+
+Could not parse module Checkout from file Checkout.tla
+
+
+Starting... (2026-11-25 04:44:16)
+Error: Parsing or semantic analysis failed.
+Finished in 00s at (2026-11-25 04:44:16)
