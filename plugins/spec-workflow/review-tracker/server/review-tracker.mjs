@@ -106,7 +106,7 @@ import { validateArgs } from "./schema.mjs";
 // Durable writes; the test runner turns fsync off (it dominates run time under parallel load). Production keeps it.
 const FSYNC = process.env.REVIEW_TRACKER_NO_FSYNC !== "1";
 const SERVER_NAME = "review-tracker";
-const SERVER_VERSION = "1.22.0";
+const SERVER_VERSION = "1.23.0";
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 // Where the run index (+ its lock/quarantine files) lives. Default: beside this file (legacy install,
 // tests). Packaged as a plugin the install dir is replaced on update, so the launcher points
@@ -1191,6 +1191,29 @@ function reviewRunEvidence(state, claim, evidence, outcome, { stored = false, cu
   return receipt;
 }
 
+// 1.23.0: on a spec-ralph gate run, the build's own finding check is fix evidence. record_wave_gate turns a finding's
+// check (finding_checks) into an acceptance check of the task that fixes it, and the wave merge records its verified
+// receipt under the build run. That receipt, taken on the very source this gate reviews, observes the fix directly,
+// so a FIXED attestation may cite it instead of replaying the adoption command, which may only print while the
+// defect exists. Returns the receipt, or null when the cited id is not such a receipt.
+// gateFindingCheck returns { receipt } or { reason } (why the cited id does not qualify; null when not a gate run).
+function gateFindingCheck(state, claim, evidence, current = () => reviewCurrentSource(state)) {
+  if (!state.gate_for) return { reason: null };
+  const id = Orb.runtimeAssertion(evidence);
+  if (!id) return { reason: "no E- id is cited" };
+  let build;
+  try { build = loadRun(state.gate_for, { kind: "implement" }); } catch { return { reason: `build run ${state.gate_for} cannot be read` }; }
+  const receipt = runtimeStore.evidence(build.run_id, id);
+  if (!receipt) return { reason: `${id} is not a receipt of build run ${build.run_id}` };
+  if (!(build.waves ?? []).some((w) => w.merge?.runtime_evidence?.[claim] === id))
+    return { reason: `no wave merge recorded ${id} as the finding check for ${claim}` };
+  if (receipt.claim !== claim) return { reason: `${id} checks ${receipt.claim}, not ${claim}` };
+  if (receipt.outcome !== "verified") return { reason: `${id} is ${receipt.outcome}, not verified` };
+  if (JSON.stringify(receipt.source) !== JSON.stringify(current().source)) return { reason: `${id} was taken on another source than the gated head` };
+  return { receipt };
+}
+const gateFindingCheckReceipt = (...args) => gateFindingCheck(...args).receipt ?? null;
+
 // Rejections that rest on the user's ruling instead of a receipt: ledger findings adjudicated INVALID with
 // user_decision (still in force), and review findings reconciled as rejected with one. Every cycle's are kept.
 function escalatedRejections(state) {
@@ -1233,6 +1256,8 @@ function reviewRuntimeStatus(state, defects) {
       if (!runtimeStore.evidence(state.run_id, f.runtime_disposition))
         return result("blocked", null, "requires deployment evidence for the adjudication");
       const evidence = d.disposition === "ADOPTED" ? d.fix_attestation?.evidence : f.runtime_disposition;
+      const gateReceipt = d.disposition === "ADOPTED" ? gateFindingCheckReceipt(state, f.id, evidence, current) : null;
+      if (gateReceipt) return result("verified", gateReceipt.evidence_id);
       const outcome = "contradicted"; // either the original claim was refuted or replay no longer observes it
       // Stored receipts were checked against the target key when accepted; cycles and plan revisions change the key.
       const receipt = reviewRunEvidence(state, f.id, evidence, outcome, { stored: true, current });
@@ -2126,12 +2151,23 @@ function applyAttestation(state, laneName, att, source, force) {
   if (state.runtime && att.stance !== "CANNOT-VERIFY") {
     if (att.snapshot !== undefined && att.snapshot !== gatedSnapshot(state)) throw new ToolError("attestation snapshot is stale");
     if (!readGrade && !(isFix && att.stance === "FIXED" && f.runtime_obligation && planObligation(state, f.runtime_obligation))) {
-      const outcome = ["FIXED", "REFUTE"].includes(att.stance) ? "contradicted" : "verified";
-      const receipt = reviewRunEvidence(state, f.id, att.evidence, outcome);
-      if (att.stance === "FIXED") {
-        const before = runtimeStore.evidence(state.run_id, f.runtime_disposition);
-        if (!before || JSON.stringify(before.argv) !== JSON.stringify(receipt.argv) || before.service !== receipt.service || before.expected === receipt.expected)
-          throw new ToolError(`${f.id}: replay the baseline assertion command and demonstrate a different candidate observation`);
+      const gateCheck = att.stance === "FIXED" ? gateFindingCheck(state, f.id, att.evidence) : {};
+      // A FIXED on a gate run citing an id the gate run never recorded can only be meant as a build finding-check
+      // receipt: say why it did not qualify instead of the generic "needs contradicted evidence".
+      if (gateCheck.reason && !runtimeStore.evidence(state.run_id, Orb.runtimeAssertion(att.evidence)))
+        throw new ToolError(`${f.id}: FIXED on a gate run cites either a replay of the baseline assertion command on this gate run or the build's verified finding-check receipt for ${f.id} recorded by a wave merge (record_wave_gate finding_checks); ${gateCheck.reason}`);
+      if (!gateCheck.receipt) {
+        const outcome = ["FIXED", "REFUTE"].includes(att.stance) ? "contradicted" : "verified";
+        const receipt = reviewRunEvidence(state, f.id, att.evidence, outcome);
+        if (att.stance === "FIXED") {
+          const before = runtimeStore.evidence(state.run_id, f.runtime_disposition);
+          if (!before || JSON.stringify(before.argv) !== JSON.stringify(receipt.argv) || before.service !== receipt.service || before.expected === receipt.expected)
+            throw new ToolError(
+              `${f.id}: replay the baseline assertion command${before ? ` (${before.evidence_id})` : ""} and demonstrate a different candidate observation` +
+              (state.gate_for ? `, or cite the build's verified finding-check receipt for ${f.id} on this merged head (record_wave_gate finding_checks)` : "") +
+              `. If the baseline command prints its line only while the defect exists, re-adjudicate with rebaseline=true and a verified receipt from a command that prints the observed state either way`,
+            );
+        }
       }
     }
   }
@@ -2930,6 +2966,7 @@ tools.adjudicate = {
       evidence: { type: "string", description: "what shows the CRITICAL/MAJOR is real (a reproduction, the exact lines, a check you ran); required to adopt one with no evidenced corroboration" },
       cycle_fixed: { type: "integer", minimum: 1 },
       force: { type: "boolean" },
+      rebaseline: { type: "boolean", description: "Runtime run, forced re-adjudication of an ADOPTED finding only: replace the receipt a FIXED attestation must replay with the verified receipt cited in `evidence` (on the current review target). Use when the adoption command prints its line only while the defect exists, so no fixed state could ever be shown; the new command should print the observed state in both outcomes." },
       user_decision: { type: "string", description: "ADJUDICATED-INVALID only: the user's ruling, quoted, for a claim no runtime check can settle (ambiguous wording, a design objection). Replaces the contradicted OrbStack receipt on a runtime run. Never your own judgment" },
     },
   },
@@ -2945,11 +2982,24 @@ tools.adjudicate = {
     if (params.note !== undefined) requireString(params.note, "note");
     const f = liveFinding(state, params.finding_id); // a merged finding resolves to the one that carries it
     const d = G.defectOf(state, f.id);
+    if (params.evidence !== undefined) requireString(params.evidence, "evidence");
+    if (params.rebaseline !== undefined && typeof params.rebaseline !== "boolean") throw new ToolError("rebaseline must be a boolean");
+    if (params.rebaseline) {
+      if (!state.runtime) throw new ToolError("rebaseline applies to a runtime run only");
+      // d.disposition is the defect's: ADOPTED when a merged report was adopted even if this root never was, so the
+      // forced-re-adjudication note check below may not run. Require the note here.
+      if (params.disposition !== "ADOPTED" || d.disposition !== "ADOPTED" || params.force !== true || !params.note)
+        throw new ToolError("rebaseline replaces the replay receipt of an ADOPTED finding: pass disposition ADOPTED, force=true, a note and the new verified receipt as evidence");
+      if (params.runtime_obligation !== undefined) throw new ToolError("rebaseline and runtime_obligation are exclusive");
+      // A finding bound to a live pin has no replay receipt: adjudication would keep the pin and skip receipt validation.
+      if (f.runtime_obligation && planObligation(state, f.runtime_obligation))
+        throw new ToolError(`rebaseline replaces a replay receipt; ${f.id} is bound to pin ${f.runtime_obligation}, which has none`);
+      if (!Orb.runtimeAssertion(params.evidence)) throw new ToolError("rebaseline needs evidence citing a verified OrbStack receipt (E- id) on the current review target");
+    }
     if (f.disposition && params.force !== true)
       throw new ToolError(`${f.id} already adjudicated ${f.disposition}; re-adjudication requires force=true plus a reason`);
     if (f.disposition && params.force === true && !params.note)
       throw new ToolError("forced re-adjudication requires a note explaining why");
-    if (params.evidence !== undefined) requireString(params.evidence, "evidence");
     if (state.runtime && params.user_decision !== undefined) {
       if (params.runtime_obligation !== undefined) throw new ToolError("runtime_obligation applies only to ADOPTED");
       f.runtime_disposition = null;
@@ -2963,7 +3013,12 @@ tools.adjudicate = {
         f.runtime_disposition = null;
       } else {
         const outcome = params.disposition === "ADOPTED" ? "verified" : "contradicted";
-        const existing = params.disposition === "ADOPTED" && d.disposition === "ADOPTED" && !d.reported_again && runtimeStore.evidence(state.run_id, f.runtime_disposition);
+        const existing = !params.rebaseline && params.disposition === "ADOPTED" && d.disposition === "ADOPTED" && !d.reported_again && runtimeStore.evidence(state.run_id, f.runtime_disposition);
+        // 1.23.0: a re-adoption keeps its replay receipt; citing another receipt would leave adoption_evidence naming a
+        // receipt the FIXED replay never uses. Say so instead of drifting silently.
+        const cited = Orb.runtimeAssertion(params.evidence);
+        if (existing && cited && cited !== existing.evidence_id)
+          throw new ToolError(`${f.id}: its replay receipt stays ${existing.evidence_id}; cite that one, or pass rebaseline=true to replace it with ${cited}`);
         const receipt = existing || reviewRunEvidence(state, f.id, params.evidence, outcome);
         f.runtime_disposition = receipt.evidence_id;
         f.runtime_obligation = null;
@@ -3479,7 +3534,7 @@ tools.status = {
 
 tools.attest = {
   description:
-    "Record cross-examination attestations for a lane manually (the operator read the lane's output, or ran that lens in-session). Open findings: CONFIRM | REFUTE (evidence required) | CANNOT-VERIFY. On a pr-stage runtime run (1.20.0) a CONFIRM or REFUTE that cites no OrbStack receipt (E- id) is stored with grade \"read\": the lane read the code. A read attestation never counts as evidenced corroboration and cannot adopt or reject a finding; a cited receipt id must still validate. ADOPTED fixes: FIXED | PARTIAL | NOT-FIXED. Guards: a lane cannot confirm/refute its own report or attest a fix it proposed; one attestation per lane per finding per cycle (force=true replaces, history kept). If the lane has an attest task in flight, it is closed once every one of its findings is attested by that lane this cycle (attest_task_closed); otherwise attest_task_open lists what is left. A merged finding resolves to the finding that carries it. A FIXED attestation counts for the fix recorded before it (adjudicate cycle_fixed first).",
+    "Record cross-examination attestations for a lane manually (the operator read the lane's output, or ran that lens in-session). Open findings: CONFIRM | REFUTE (evidence required) | CANNOT-VERIFY. On a pr-stage runtime run (1.20.0) a CONFIRM or REFUTE that cites no OrbStack receipt (E- id) is stored with grade \"read\": the lane read the code. A read attestation never counts as evidenced corroboration and cannot adopt or reject a finding; a cited receipt id must still validate. ADOPTED fixes: FIXED | PARTIAL | NOT-FIXED. Guards: a lane cannot confirm/refute its own report or attest a fix it proposed; one attestation per lane per finding per cycle (force=true replaces, history kept). If the lane has an attest task in flight, it is closed once every one of its findings is attested by that lane this cycle (attest_task_closed); otherwise attest_task_open lists what is left. A merged finding resolves to the finding that carries it. A FIXED attestation counts for the fix recorded before it (adjudicate cycle_fixed first). On a runtime run FIXED cites a replay of the adoption receipt's exact argv and service with a different expected line; on a spec-ralph gate run it may instead cite the build's verified finding-check receipt for the finding that a wave merge recorded (runtime_evidence[F-NNN]) on the gated head. An adoption receipt that can only print while the defect exists is replaced first with adjudicate rebaseline=true.",
   schema: {
     type: "object",
     required: ["run_id", "lane", "attestations"],

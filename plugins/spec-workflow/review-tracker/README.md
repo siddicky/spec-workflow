@@ -15,6 +15,12 @@ MCP server for `/spec-ralplan` review runs and `/spec-ralph` implementation runs
 - TypeSafe (optional): the test-edit pass at `record_lane_iteration` (a weakened assertion, a disabled test), plus the Jev assist review tools, use TypeSafe's Jev (`TYPESAFE_API_KEY` or `~/.config/typesafe/api_key`; `REVIEW_TRACKER_JEV_FAKE=1` is the deterministic fake used by tests). Flags are annotations, never a failed iteration. Without a key or SDK the same hunks go through a deterministic heuristic (`heuristicTestEditFlags` in `server/jev-integrity.mjs`: assertions removed or loosened, skip markers added; its flags start `heuristic:`), and `record_lane_iteration` records the iteration as skipped (`TypeSafe not configured: ...`) without a `jev` argument. `jevAvailability()` (`server/jev.mjs`, synchronous, no network call) says whether TypeSafe can run and how to configure it; `create_impl_run` and `impl_status` return it as `test_edit_review`, and `create_impl_run` adds a lint warning when it is off. Nothing else in the server calls a model, and `create_impl_run` and `route_wave` never do.
 - `min_server_version` (on `create_run`, `create_impl_run`): the skills pass the version they were written for, and the call is refused when the running server is older. A reinstalled plugin needs a new Claude Code session.
 
+## FIXED attestations (1.23.0)
+- **Gate finding-check receipts.** On a spec-ralph gate run, `attest` FIXED accepts the build's verified receipt for the finding that a wave merge recorded in `waves[].merge.runtime_evidence[<F-id>]` (a task carrying the finding's check from `record_wave_gate` `finding_checks`), when it was taken on the gated head's source. The replay of the adoption command still works. A cited id that is neither says why it did not qualify (no merge recorded it for the finding, another claim, not verified, another source).
+- **`adjudicate rebaseline`.** Runtime run, forced re-adjudication of an ADOPTED finding (`disposition: ADOPTED`, `force`, `note`): `rebaseline: true` replaces the receipt a FIXED attestation must replay with the verified receipt cited in `evidence`. Use it when the adoption command prints its line only while the defect exists.
+- **No silent drift.** Without `rebaseline`, a re-adoption citing a different `E-` id than the kept replay receipt is refused, naming the receipt that stays.
+- **One-sided check warning.** `run_claim_check` adds `warnings` to a receipt for a finding claim (`F-NNN`) whose last `&&` step only echoes the expected line: adopted on that receipt, the finding could never be shown fixed. Acceptance, pin and other checks carry no warning.
+
 ## Lane hand-in and integrations (1.22.0)
 - **Argument validation.** `tools/call` checks arguments against the tool's schema (`server/schema.mjs`, Ajv strict, no coercion or defaults; extra properties stay accepted) and returns problems as `isError` text, one `path: problem` per line. `test/schema.test.mjs` compiles every tool schema in strict mode.
 - **`submit_review`.** `assign_task` (kind=review) writes `<tmpdir>/review-tracker-lanes/<run>/<lane>-c<cycle>-a<n>/`: `lane.json` (run, lane, role, stage, attempt, target, a token), `mcp.json` and, once the lane submits, `review.json`. The command gets `SPEC_LANE_CONFIG=<lane.json>` and `assign_task` returns `lane_config`. `review-tracker.mjs --lane` serves only `submit_review` (none without `SPEC_LANE_CONFIG`) and never touches tracker state. It runs `reviewReceipt` and the stance rules, writes the spool atomically and returns `final_line`. `record_result` takes the spool when its attempt and token match (`review_source`: `submit_review`, `argument` or `output`), and the verdict from it when the answer has no verdict line. The token stops mis-wired and stale submissions, not a lane that sets out to impersonate another (it can read its config).
@@ -107,7 +113,12 @@ pass `runtime: {}` to enable the contract when creating a run.
 3. Call `run_claim_check` with the deployment ID, a claim ID, Compose service,
    argv array, the observation being tested, and the exact expected stdout line.
    Print that line only after a targeted assertion executes and passes. A green
-   exit with no assertion output yields a blocked receipt. For example, a test
+   exit with no assertion output yields a blocked receipt. The exception is the
+   command a finding is adopted on: a FIXED attestation replays it and must
+   show a different line, so it prints the observed state in both outcomes
+   (`n=$(grep -c ...); echo "assertions: $n; harness: $h"`), not
+   `cond && echo <defect line>`. A finding receipt of that one-sided shape
+   comes back with `warnings` (1.23.0): rewrite the command before adopting. For example, a test
    can check the status and body returned by the deployed API, then print
    `P-1.1 observable behavior passed`. Raw subprocess output is discarded.
    Optional `level` (1.20.0: `sql`, `unit` or `app`) records what the check
@@ -116,7 +127,11 @@ pass `runtime: {}` to enable the contract when creating a run.
 4. Use the returned `E-…` ID in review evidence. A confirmed finding uses
    `verdict: "verified"`. A refutation or fix replay supplies a positive
    assertion for what contradicts the original claim and sets
-   `verdict: "contradicted"`. Stop the deployment once checks finish.
+   `verdict: "contradicted"`. Stop the deployment once checks finish. A
+   finding already adopted on a one-sided receipt is re-adopted with
+   `adjudicate` `rebaseline: true` and a two-sided verified receipt. On a
+   spec-ralph gate run, FIXED may instead cite the merge's finding-check
+   receipt for the finding (`runtime_evidence[F-NNN]` from `record_wave_merge`).
 
 Pin IDs (`P-n.n`) and acceptance IDs (`AC-n`) get separate evidence. A scenario
 can cover several IDs when it prints a distinct expected assertion for each.
