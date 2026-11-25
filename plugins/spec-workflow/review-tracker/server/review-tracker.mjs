@@ -2387,12 +2387,30 @@ export function extractStructuredReview(raw) {
     if (end === -1) continue;
     try { const v = JSON.parse(text.slice(open, end + 1)); if (v && typeof v === "object" && !Array.isArray(v)) found.set(JSON.stringify(canonicalReview(v)), v); } catch {}
   }
-  if (found.size > 1) throw new Error("several different SPEC_FLOW_REVIEW objects in the output: supply review_result");
+  if (found.size > 1) throw Object.assign(new Error("several different SPEC_FLOW_REVIEW objects in the output: supply review_result"), { candidates: [...found.values()] });
   return found.size ? [...found.values()][0] : null;
 }
+const validLocalId = (id) => typeof id === "string" && /^[A-Za-z0-9._-]{1,100}$/.test(id) && id !== "__proto__";
+// The gate defects a review flags, at a MAJOR floor (CRITICAL kept), from every candidate object; only IDs a valid
+// replacement could repeat count, so a flag can always be carried into the repair.
+function flaggedGateDefects(reviews) {
+  const out = new Map();
+  for (const r of reviews) for (const f of Array.isArray(r?.findings) ? r.findings : []) {
+    if (f?.gate_defect !== true || !validLocalId(f.local_id)) continue;
+    const severity = f.severity === "CRITICAL" || out.get(f.local_id)?.severity === "CRITICAL" ? "CRITICAL" : "MAJOR";
+    out.set(f.local_id, { local_id: f.local_id, severity });
+  }
+  return [...out.values()];
+}
 function reviewReceipt(raw, structured, target, mustFix, countMismatchEvidence = null) {
+  // flagged gate defects survive a receipt error (a count mismatch), so a later repair cannot strip them
+  let gateDefects = [];
   try {
-    let value = structured ?? extractStructuredReview(raw);
+    let value;
+    try { value = structured ?? extractStructuredReview(raw); } catch (e) { gateDefects = flaggedGateDefects(e.candidates ?? []); throw e; }
+    // before any other check: a malformed sibling or version must not drop the flag from the errored receipt. The floor
+    // is the flagged severity when it is CRITICAL, else MAJOR; an ID the receipt rules would refuse cannot be matched.
+    gateDefects = flaggedGateDefects([value]);
     if (!value || value.schema_version !== 1 || !Array.isArray(value.findings)) throw new Error("version 1 structured review result required");
     if (typeof value.reviewed_revision !== "string" || !value.reviewed_revision.trim()) throw new Error("reviewed_revision required");
     if (target?.snapshot && value.reviewed_revision.trim() !== target.snapshot) {
@@ -2403,7 +2421,7 @@ function reviewReceipt(raw, structured, target, mustFix, countMismatchEvidence =
     }
     const ids = new Set();
     for (const f of value.findings) {
-      if (!f || typeof f.local_id !== "string" || !/^[A-Za-z0-9._-]{1,100}$/.test(f.local_id) || f.local_id === "__proto__" || ids.has(f.local_id)) throw new Error("unique local finding IDs required");
+      if (!f || !validLocalId(f.local_id) || ids.has(f.local_id)) throw new Error("unique local finding IDs required");
       ids.add(f.local_id);
       if (!SEVERITIES.includes(f.severity)) throw new Error("invalid finding severity");
       for (const field of ["description", "evidence"]) if (typeof f[field] !== "string" || !f[field].trim()) throw new Error(`${f.local_id}: ${field} required`);
@@ -2411,6 +2429,13 @@ function reviewReceipt(raw, structured, target, mustFix, countMismatchEvidence =
         if (typeof f[field] !== "string" || !f[field].trim()) throw new Error(`${f.local_id}: ${field} required`);
       }
       if (f.scope_kind && !["requirement", "stakes", "new_scope"].includes(f.scope_kind)) throw new Error("invalid scope_kind");
+      if (f.gate_defect !== undefined && typeof f.gate_defect !== "boolean") throw new Error(`${f.local_id}: gate_defect must be true or false`);
+      if (f.gate_defect === true) {
+        // a check that ran no test, or a result credited to another revision: every PASS it records proves nothing
+        if (!["CRITICAL", "MAJOR"].includes(f.severity)) throw new Error(`${f.local_id}: a gate defect is MAJOR or CRITICAL`);
+        if (f.realism !== undefined && f.realism !== "EXPECTED") throw new Error(`${f.local_id}: a gate defect is EXPECTED, never EDGE`);
+        if (!["requirement", "stakes"].includes(f.scope_kind)) throw new Error(`${f.local_id}: a gate defect has scope_kind requirement (or stakes)`);
+      }
     }
     const count = value.findings.filter((f) => ["CRITICAL", "MAJOR"].includes(f.severity)).length;
     let countMismatch = null;
@@ -2420,11 +2445,11 @@ function reviewReceipt(raw, structured, target, mustFix, countMismatchEvidence =
       countMismatch = { declared: mustFix, structured: count, evidence: countMismatchEvidence };
     }
     return { ...value, ...(countMismatch ? { count_mismatch: countMismatch } : {}), review_hash: crypto.createHash("sha256").update(JSON.stringify(canonicalReview(value))).digest("hex"), resolutions: {}, raw_sha256: crypto.createHash("sha256").update(raw).digest("hex") };
-  } catch (e) { return { error: e.message, findings: [], resolutions: {} }; }
+  } catch (e) { return { error: e.message, findings: [], resolutions: {}, ...(gateDefects.length ? { gate_defects: gateDefects } : {}) }; }
 }
 
 tools.reconcile_review = {
-  description: "Account for every returned review finding. Map to a ledger finding (new or duplicate), reject with evidence (on a runtime run: a contradicted OrbStack receipt, or user_decision when no runtime check can settle it and the user ruled it out), or defer MINOR/NOTE or explicit new scope with risk retained. The ledger finding may carry a higher severity than the lane gave; a lower one (an EDGE finding recorded as MINOR/NOTE per the realism rule) needs downgrade_evidence, and so does deferring a CRITICAL/MAJOR as a known issue; a scope_kind=stakes finding is never downgraded or deferred. Downgraded and deferred findings are listed under retained_risks. Supply review_result to repair a malformed contract; replacing it invalidates prior reconciliation. When the FIX-FIRST count differs from the structured CRITICAL/MAJOR count, count_mismatch_evidence (why the structured list is the complete one) accepts it. Never adopts model allegations automatically.",
+  description: "Account for every returned review finding. Map to a ledger finding (new or duplicate), reject with evidence (on a runtime run: a contradicted OrbStack receipt, or user_decision when no runtime check can settle it and the user ruled it out), or defer MINOR/NOTE or explicit new scope with risk retained. The ledger finding may carry a higher severity than the lane gave; a lower one (an EDGE finding recorded as MINOR/NOTE per the realism rule) needs downgrade_evidence, and so does deferring a CRITICAL/MAJOR as a known issue; a scope_kind=stakes or gate_defect finding is never downgraded or deferred. Downgraded and deferred findings are listed under retained_risks. Supply review_result to repair a malformed contract; replacing it invalidates prior reconciliation. When the FIX-FIRST count differs from the structured CRITICAL/MAJOR count, count_mismatch_evidence (why the structured list is the complete one) accepts it. Never adopts model allegations automatically.",
   schema: { type: "object", required: ["run_id", "lane"], properties: { run_id: { type: "string" }, lane: { type: "string" }, attempt_id: { type: "string" }, review_result: { type: "object" }, count_mismatch_evidence: { type: "string", description: "accept a structured result whose CRITICAL/MAJOR count differs from the lane's FIX-FIRST count (recorded)" }, resolutions: { type: "array", items: { type: "object", required: ["local_id", "disposition", "evidence"], properties: { local_id: { type: "string" }, disposition: { type: "string", enum: ["new", "duplicate", "rejected", "deferred"] }, finding_id: { type: "string" }, evidence: { type: "string" }, downgrade_evidence: { type: "string", description: "realism evidence (why the finding is EDGE) for a ledger severity below the lane's, or for deferring a CRITICAL/MAJOR; refused for scope_kind=stakes" }, override: { type: "boolean" }, user_decision: { type: "string", description: "rejected only: the user's own ruling, quoted, for a finding no runtime check can settle (ambiguous wording, a design objection). Replaces the contradicted OrbStack receipt. Never your own judgment" } } } } } },
   run(params) {
     const state = loadRun(params.run_id); requireOpen(state);
@@ -2435,6 +2460,14 @@ tools.reconcile_review = {
     if (params.review_result || (params.count_mismatch_evidence && result.review_reconciliation?.error)) {
       const replacement = reviewReceipt(result.raw_output ?? "", params.review_result ?? null, result.target, result.parsed_must_fix ?? result.must_fix, params.count_mismatch_evidence ?? null);
       if (replacement.error) throw new ToolError(replacement.error);
+      // a repair may fix a malformed contract, never strip a gate defect so it can be downgraded or deferred
+      const prior = result.review_reconciliation;
+      const flagged = !prior ? [] : prior.error ? prior.gate_defects ?? [] : prior.findings.filter((f) => f.gate_defect === true);
+      for (const old of flagged) {
+        const now = replacement.findings.find((f) => f.local_id === old.local_id);
+        if (!now || now.gate_defect !== true || SEVERITIES.indexOf(now.severity) > SEVERITIES.indexOf(old.severity))
+          throw new ToolError(`${old.local_id} is a gate defect in the returned review: a replacement review_result keeps it, flagged, at ${old.severity} or above`);
+      }
       if (replacement.review_hash !== result.review_reconciliation?.review_hash) {
         (result.review_reconciliation_history ??= []).push(result.review_reconciliation ?? null);
         result.review_reconciliation = replacement;
@@ -2455,12 +2488,14 @@ tools.reconcile_review = {
         const effective = G.defectOf(state, ledger.id)?.severity ?? ledger.severity;
         if (SEVERITIES.indexOf(effective) > SEVERITIES.indexOf(f.severity)) {
           if (f.scope_kind === "stakes") throw new ToolError(`${f.local_id} is a stakes finding: it keeps its ${f.severity} severity at any realism`);
+          if (f.gate_defect === true) throw new ToolError(`${f.local_id} is a gate defect: it keeps its ${f.severity} severity (a check that ran no test, or whose result is credited to another revision, is never EDGE)`);
           if (!downgraded) throw new ToolError(`ledger severity ${effective} is below the review's ${f.severity}: pass downgrade_evidence (realism: why it is EDGE) or map it to a ledger finding of at least that severity`);
         }
         if (resolution.disposition === "new" && ledger.lane !== params.lane) throw new ToolError("new finding must retain reporting lane");
       }
       if (resolution.disposition === "deferred" && ["CRITICAL", "MAJOR"].includes(f.severity) && !(f.scope_kind === "new_scope" && resolution.override === true)) {
         if (f.scope_kind === "stakes") throw new ToolError(`${f.local_id} is a stakes finding: it cannot be deferred`);
+        if (f.gate_defect === true) throw new ToolError(`${f.local_id} is a gate defect: it cannot be deferred as a known issue`);
         if (!downgraded) throw new ToolError("a blocking finding can be deferred only as a known issue with downgrade_evidence (realism: why it is EDGE), or as explicit new scope with override");
       }
       if (resolution.user_decision !== undefined) {
@@ -5219,6 +5254,7 @@ const FINDING_SCHEMA = {
     signal: { type: "string", description: "EDGE: what would show it in production" },
     experiment: { type: "string", description: "attack lanes: the cheapest experiment that settles it" },
     diff_scope: { type: "string", enum: ["IN-DIFF", "OUTSIDE-DIFF"], description: "discover lanes in a diff-scoped cycle" },
+    gate_defect: { type: "boolean", description: "true when a check meant to run tests can pass having run none, or its result is credited to a revision other than the one it ran against; then MAJOR or CRITICAL, EXPECTED, scope_kind requirement" },
   },
 };
 const laneTools = {

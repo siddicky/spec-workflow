@@ -101,6 +101,24 @@ test("a bad submission is refused with a usable message; a good one is ingested 
   assert.equal(res.review_reconciliation.findings[0].local_id, "D1");
 });
 
+test("a gate defect must be MAJOR, EXPECTED and requirement-scoped", async () => {
+  const r = newRun("gate-defect", [{ lane: "codex", role: "verify" }]);
+  const a = tools.assign_task.run({ run_id: r.run_id, lane: "codex", prompt_file: r.prompt });
+  const rev = JSON.parse(fs.readFileSync(a.lane_config, "utf8")).target?.snapshot ?? "rev-1";
+  const minor = { schema_version: 1, reviewed_revision: rev, findings: [{ local_id: "G1", severity: "MINOR", realism: "EXPECTED", description: "AC-1 check selector matches no test", evidence: "ran it: 0 tests, exit 0", gate_defect: true }] };
+  const [low, scope, edge, ok] = await lane(a.lane_config, [
+    submit(minor),
+    submit(good(rev, { gate_defect: true, scope_kind: "new_scope" })),
+    submit(good(rev, { gate_defect: true, realism: "EDGE", signal: "s" })),
+    submit(good(rev, { gate_defect: true })),
+  ]);
+  assert.match(low.result.content[0].text, /G1: a gate defect is MAJOR or CRITICAL/);
+  assert.match(scope.result.content[0].text, /D1: a gate defect has scope_kind requirement/);
+  assert.match(edge.result.content[0].text, /D1: a gate defect is EXPECTED, never EDGE/);
+  assert.notEqual(ok.result.isError, true, ok.result.content[0].text);
+  assert.equal(JSON.parse(ok.result.content[0].text).final_line, "VERDICT: FIX-FIRST (1 must-fix)");
+});
+
 test("attack lanes: at most 5, each with an experiment, and no verdict line", async () => {
   const r = newRun("attack", [{ lane: "codex", role: "verify" }, { lane: "claude", role: "attack" }], { mode: "combo" });
   const a = tools.assign_task.run({ run_id: r.run_id, lane: "claude", prompt_file: r.prompt });
