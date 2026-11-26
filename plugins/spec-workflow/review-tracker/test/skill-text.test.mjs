@@ -47,16 +47,34 @@ const sentencesOf = (text) => text.split("\n").flatMap((l) => l.split(/(?<=[.;])
 // A sentence that forbids or withholds: a negation before the verb it governs.
 const NEGATION = /\b(do not|don't|never|must not|cannot|can't|not|no|without)\b/i;
 
-// The Project state approval gate: every sentence that ties an empty `## Project state` to offering the spec
-// for approval must withhold approval (a negation before "offer"), and at least one such sentence exists.
+// The Project state approval gate has two places, each checked on its own. (a) The entity's own block (its
+// bullet in the entities list, up to the next bullet) says the spec is not offered for approval while
+// `## Project state` is empty. (b) The approval instruction later in the skill, outside that block, says to
+// check `## Project state` first and not to offer the spec while it is empty. Every such sentence must withhold
+// approval (a negation before "offer"), and each place needs at least one.
 function checkProjectStateGate(text) {
-  const entity = text.split("\n").find((l) => /project state/i.test(l) && /weight 3|weight-3|\bW\s*3\b/i.test(l));
-  assert.ok(entity, "a line names project state with weight 3");
-  const related = sentencesOf(text).filter((s) => /project state/i.test(s) && /empty/i.test(s) && /\b(offer|offered)\b/i.test(s) && /approv/i.test(s));
-  assert.ok(related.length > 0, "a line says the spec is not offered for approval while Project state is empty");
-  for (const s of related) {
-    assert.match(s, /\bnot offered for approval while\b[^.;]*project state`?\s+is empty\b|\bif it is empty\b[^;]*\b(do not|never) offer the spec for approval\b/i, `the sentence withholds approval: ${s}`);
-    assert.doesNotMatch(s, /\b(may|can|could|might|okay to)\b[^.;]*\boffer/i, `the sentence does not permit approval: ${s}`);
+  const lines = text.split("\n");
+  const start = lines.findIndex((l) => /^- \*\*Project state\.?\*\*/i.test(l) && /weight 3|weight-3|\bW\s*3\b/i.test(l));
+  assert.ok(start >= 0, "an entity bullet names project state with weight 3");
+  let end = start + 1;
+  while (end < lines.length && lines[end].trim() !== "" && !/^- /.test(lines[end])) end++;
+  const block = lines.slice(start, end).join("\n");
+  const outside = [...lines.slice(0, start), ...lines.slice(end)].join("\n");
+  const gateSentences = (t) => sentencesOf(t).filter((s) => /project state/i.test(s) && /empty/i.test(s) && /\b(offer|offered)\b/i.test(s) && /approv/i.test(s));
+  const noPermission = (s) => assert.doesNotMatch(s, /\b(may|can|could|might|okay to)\b[^.;]*\boffer/i, `the sentence does not permit approval: ${s}`);
+
+  const inBlock = gateSentences(block);
+  assert.ok(inBlock.length > 0, "the Project state entity block says the spec is not offered for approval while Project state is empty");
+  for (const s of inBlock) {
+    assert.match(s, /\bnot offered for approval while\b[^.;]*project state`?\s+is empty\b/i, `the entity block withholds approval: ${s}`);
+    noPermission(s);
+  }
+
+  const later = gateSentences(outside);
+  assert.ok(later.length > 0, "the later approval instruction says not to offer the spec for approval while Project state is empty");
+  for (const s of later) {
+    assert.match(s, /\bif it is empty\b[^;]*\b(do not|never) offer the spec for approval\b/i, `the approval instruction withholds approval: ${s}`);
+    noPermission(s);
   }
 }
 
