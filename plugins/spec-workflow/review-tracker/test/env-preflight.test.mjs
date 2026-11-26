@@ -140,7 +140,7 @@ test("P-7.1 a preflight of an approved recipe in order returns ready with every 
   assert.deepEqual(itemsOf(result, "tool").map((e) => [e.item, e.ok]), [["reader", true]]);
   assert.equal(itemsOf(result, "setup_cmd").length, 1);
   assert.equal(itemsOf(result, "setup_cmd")[0].ok, true);
-  assert.deepEqual(itemsOf(result, "deployment").map((e) => [e.item, e.ok]), [["start", true]]);
+  assert.deepEqual(itemsOf(result, "deployment").map((e) => [e.item, e.ok]), [["start", true], ["stop", true]]);
   // the secret file: one successful row, its path only, no content
   assert.deepEqual(itemsOf(result, "secret_file").map((e) => [e.item, e.ok]), [[".env", true]]);
   assert.equal(JSON.stringify(result).includes(SECRET), false, "no secret content in the result");

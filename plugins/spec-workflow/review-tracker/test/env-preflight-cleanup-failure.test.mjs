@@ -21,6 +21,13 @@ for (const [name, fail] of [
     installFakeDocker(root, { fail });
     const result = await runEnvironmentPreflight({ repos: { repo }, pathEnv: process.env.PATH, stateDir });
     assert.equal(result.ok, false);
+    const start = result.environment.find(({ kind, item }) => kind === "deployment" && item === "start");
+    if (fail.up) {
+      assert.equal(start?.ok, false);
+      assert.match(start.detail, /up failed/);
+    } else {
+      assert.equal(start?.ok, true);
+    }
     const stop = result.environment.find(({ kind, item }) => kind === "deployment" && item === "stop");
     assert.equal(stop?.ok, false);
     const kept = /kept in (\S+)/.exec(stop.detail)?.[1];

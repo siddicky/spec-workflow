@@ -41,6 +41,9 @@ test("preflight reports each service when Compose readiness fails", async (t) =>
 
   assert.equal(result.ok, false);
   assert.equal(docker.calls().filter(({ sub }) => sub === "down").length, 1);
+  const start = result.environment.find(({ kind, item }) => kind === "deployment" && item === "start");
+  assert.equal(start?.ok, false);
+  assert.match(start.detail, /api failed its health check/);
   assert.deepEqual(
     Object.fromEntries(result.environment
       .filter(({ kind }) => kind === "service")

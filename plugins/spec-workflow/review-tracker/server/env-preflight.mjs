@@ -193,8 +193,10 @@ export async function runEnvironmentPreflight({ repos, pathEnv, stateDir, worksp
     environment.push(item("preflight", "internal", false, tail(err.message)));
   } finally {
     if (store && deploymentId && !stopFailed) {
-      try { await store.stop(runId, deploymentId); }
-      catch (err) {
+      try {
+        await store.stop(runId, deploymentId);
+        environment.push(item("deployment", "stop", true, "stopped"));
+      } catch (err) {
         environment.push(item("deployment", "stop", false, `${tail(err.message)}; Compose state kept in ${stateDir} (run ${runId}, deployment ${deploymentId}); retry stop_deployment`));
       }
     }
