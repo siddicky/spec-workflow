@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { mergedCompose } from "../server/environment.mjs";
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { loadRecipe, mergedCompose } from "../server/environment.mjs";
 
 // Every path-bearing Compose field, in every form it takes, for four spellings of a value: a bare relative name, "./name",
 // an absolute path and a path that leaves the repo. The field and its type decide the result, not the spelling.
@@ -114,5 +118,52 @@ test("the workspace root is a valid snapshot directory", () => {
   for (const dir of [".", "./", "", "a/.."]) {
     const r = mergedCompose({ w: { dir, sha256: "a".repeat(64), recipe: { services: ["app"], compose: { services: { app: { env_file: "app.env" } } } } } });
     assert.deepEqual({ problems: r.problems, env: r.compose.services.app.env_file }, { problems: [], env: "./app.env" });
+  }
+});
+
+// A secret file may not be referred to by the Compose model, however the reference is spelled and in whichever field it
+// sits: both sides of the comparison are canonical paths.
+const secretFields = [
+  ["env_file string", (v) => ({ services: { app: { image: "x", env_file: v } } })],
+  ["env_file list", (v) => ({ services: { app: { image: "x", env_file: [v] } } })],
+  ["env_file {path}", (v) => ({ services: { app: { image: "x", env_file: [{ path: v, required: false }] } } })],
+  ["label_file string", (v) => ({ services: { app: { image: "x", label_file: v } } })],
+  ["label_file {path}", (v) => ({ services: { app: { image: "x", label_file: [{ path: v }] } } })],
+  ["volumes short", (v) => ({ services: { app: { image: "x", volumes: [`${v}:/t:ro`] } } })],
+  ["volumes long bind", (v) => ({ services: { app: { image: "x", volumes: [{ type: "bind", source: v, target: "/t" }] } } })],
+  ["build string", (v) => ({ services: { app: { build: v } } })],
+  ["build.context", (v) => ({ services: { app: { build: { context: v } } } })],
+  ["build.additional_contexts list", (v) => ({ services: { app: { image: "x", build: { context: ".", additional_contexts: [`c=${v}`] } } } })],
+  ["build.additional_contexts map", (v) => ({ services: { app: { image: "x", build: { context: ".", additional_contexts: { c: v } } } } })],
+  ["develop.watch path", (v) => ({ services: { app: { image: "x", develop: { watch: [{ action: "sync", path: v, target: "/t" }] } } } })],
+  ["secrets file", (v) => ({ services: { app: { image: "x" } }, secrets: { s: { file: v } } })],
+  ["configs file", (v) => ({ services: { app: { image: "x" } }, configs: { c: { file: v } } })],
+];
+const spellings = ["secrets/local.env", "./secrets/local.env", "secrets//local.env", ".//secrets/local.env", "secrets/./local.env", "secrets/x/../local.env", "secrets\\local.env", "./secrets//x/..//local.env"];
+
+test("a declared secret file is refused in every Compose field and every spelling of its path", (t) => {
+  const repo = fs.mkdtempSync(path.join(os.tmpdir(), "rt-env-secret-fields-"));
+  t.after(() => fs.rmSync(repo, { recursive: true, force: true }));
+  execFileSync("git", ["init", "-q", repo]);
+  fs.writeFileSync(path.join(repo, ".gitignore"), "/secrets/\n");
+  fs.mkdirSync(path.join(repo, "secrets"));
+  fs.writeFileSync(path.join(repo, "secrets", "local.env"), "A=1\n");
+  fs.mkdirSync(path.join(repo, ".spec-ralph"));
+  const problemsFor = (secret, compose) => {
+    fs.writeFileSync(path.join(repo, ".spec-ralph", "environment.json"), JSON.stringify({ version: 1, services: ["app"], secret_files: [secret], compose }));
+    return loadRecipe(repo).problems.join("\n");
+  };
+  const abs = (name) => path.join(fs.realpathSync(repo), name);
+  for (const [label, build] of secretFields) {
+    for (const spelling of [...spellings, abs("secrets/local.env"), abs("secrets//local.env")]) {
+      assert.match(problemsFor("secrets/local.env", build(spelling)), /referred to by the Compose model/, `${label}: ${spelling}`);
+    }
+    // the declared path is spelled differently too
+    for (const declared of ["./secrets//local.env", "secrets/x/../local.env", "secrets\\local.env"]) {
+      assert.match(problemsFor(declared, build("secrets/local.env")), /referred to by the Compose model/, `${label}: declared ${declared}`);
+    }
+    // an unrelated path is not a reference
+    assert.equal(problemsFor("secrets/local.env", build("secrets/other.env")), "", label);
+    assert.equal(problemsFor("secrets/local.env", build("secrets/local.env.bak")), "", label);
   }
 });

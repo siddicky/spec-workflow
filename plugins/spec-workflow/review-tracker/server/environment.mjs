@@ -88,13 +88,63 @@ function composeStrings(value, out = []) {
 
 const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
-// does a Compose string name the path (as its own path segment run, not as part of a longer name)?
+// One spelling per path: backslashes, repeated slashes, "./", "a/../b" and a trailing slash all collapse. Both sides of
+// every secret-file comparison (the declared secret path and each path the Compose model refers to) go through this.
+const canonPath = (s) => path.posix.normalize(s.replaceAll("\\", "/")).replace(/\/+$/, "") || ".";
+
+// does a Compose string name the path (as its own path segment run, not as part of a longer name)? The string is
+// canonicalised first, so "secrets//x" and "secrets/./x" name "secrets/x".
 function mentions(str, rel) {
+  const text = str.replaceAll("\\", "/").replace(/\/+/g, "/").replace(/\/\.(?=\/)/g, "");
   const re = new RegExp(`(^|[^A-Za-z0-9_.-])(\\./)?${escapeRe(rel)}($|[^A-Za-z0-9_.-])`);
-  return re.test(str);
+  return re.test(text);
 }
 
-function secretProblems(root, entry, composeText) {
+// Every host path a Compose model refers to, by field: env_file and label_file (string, list, {path}), short and long
+// bind sources, build contexts, develop.watch paths, and the top-level secrets/configs files.
+function composeRefs(compose) {
+  const refs = [];
+  const add = (v) => { if (typeof v === "string" && v.length > 0) refs.push(v); };
+  const entries = (v) => (Array.isArray(v) ? v : v === undefined ? [] : [v]).forEach((e) => add(isObject(e) ? getOwn(e, "path") : e));
+  for (const top of ["secrets", "configs"]) {
+    const section = getOwn(compose, top);
+    if (isObject(section)) for (const def of Object.values(section)) if (isObject(def)) add(getOwn(def, "file"));
+  }
+  const services = getOwn(compose, "services");
+  for (const svc of isObject(services) ? Object.values(services) : []) {
+    if (!isObject(svc)) continue;
+    entries(getOwn(svc, "env_file"));
+    entries(getOwn(svc, "label_file"));
+    const build = getOwn(svc, "build");
+    if (typeof build === "string") add(build);
+    else if (isObject(build)) {
+      add(getOwn(build, "context"));
+      const extra = getOwn(build, "additional_contexts");
+      if (Array.isArray(extra)) for (const e of extra) add(typeof e === "string" && e.includes("=") ? e.slice(e.indexOf("=") + 1) : undefined);
+      else if (isObject(extra)) for (const v of Object.values(extra)) add(v);
+    }
+    const volumes = getOwn(svc, "volumes");
+    if (Array.isArray(volumes)) {
+      for (const v of volumes) {
+        if (typeof v === "string") add(v.includes(":") ? v.slice(0, v.indexOf(":")) : v);
+        else if (isObject(v)) add(getOwn(v, "source"));
+      }
+    }
+    const develop = getOwn(svc, "develop");
+    const watch = isObject(develop) ? getOwn(develop, "watch") : undefined;
+    if (Array.isArray(watch)) for (const w of watch) if (isObject(w)) add(getOwn(w, "path"));
+  }
+  return refs;
+}
+
+// is the Compose reference the secret file (the same path once both are canonical, or its absolute spelling)?
+function sameFile(root, ref, rel) {
+  const r = canonPath(ref);
+  if (r === rel) return true;
+  return path.posix.isAbsolute(r) && r === canonPath(path.join(root, rel));
+}
+
+function secretProblems(root, entry, composeText, refs) {
   if (!nonEmptyString(entry)) return [`secret_files entry ${JSON.stringify(entry)} is not a non-empty string`];
   if (path.isAbsolute(entry) || path.win32.isAbsolute(entry)) return [`secret_files entry ${entry} is absolute; use a path relative to the repo`];
   const norm = normalizeRelPath(entry, "secret_files entry");
@@ -110,7 +160,9 @@ function secretProblems(root, entry, composeText) {
   }
   const problems = [];
   if (git(root, ["check-ignore", "-q", "--", rel]).status !== 0) problems.push(`secret_files entry ${entry} is not ignored by git`);
-  if (composeText.some((s) => mentions(s, rel))) problems.push(`secret_files entry ${entry} is referred to by the Compose model`);
+  if (refs.some((ref) => sameFile(root, ref, rel)) || composeText.some((s) => mentions(s, rel))) {
+    problems.push(`secret_files entry ${entry} is referred to by the Compose model`);
+  }
   return problems;
 }
 
@@ -164,7 +216,8 @@ function validate(root, recipe) {
     if (!Array.isArray(recipe.secret_files)) problems.push("secret_files must be a list of repo-relative paths");
     else {
       const composeText = composeStrings(recipe.compose);
-      for (const entry of recipe.secret_files) problems.push(...secretProblems(root, entry, composeText));
+      const refs = composeRefs(recipe.compose);
+      for (const entry of recipe.secret_files) problems.push(...secretProblems(root, entry, composeText, refs));
     }
   }
   return problems;
