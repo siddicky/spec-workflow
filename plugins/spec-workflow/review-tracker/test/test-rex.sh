@@ -9,23 +9,35 @@ set -u
 TD=${RT_TD:-${0:A:h}}
 export REVIEW_TRACKER_COMPANION_ROOT=${REVIEW_TRACKER_COMPANION_ROOT:-$TD/../companions}
 NODE=${NODE:-$(command -v node)}
-T=/tmp/rt-rex
+T=$(mktemp -d "${TMPDIR:-/tmp}/rt-rex.XXXXXX") || exit 1
 FX=$TD/fixtures/rex
 CC=$TD/../companions/claude/2.1.0/scripts/claude-companion.mjs
 CX=$TD/../companions/codex/2.1.0/scripts/codex-companion.mjs
 GK=$TD/../companions/grok/0.3.0/scripts/grok-companion.mjs
 MU=$TD/../companions/muse/0.3.0/scripts/muse-companion.mjs
-rm -rf $T && mkdir -p $T/wt $T/state $T/rex
+mkdir -p "$T/wt" "$T/state" "$T/rex" || exit 1
 git -C $T/wt init -q
 export CLAUDE_BIN=$FX/claude CODEX_BIN=$FX/codex GROK_BIN=$FX/grok MUSE_BIN=$FX/muse REX_BIN=$FX/rex FAKE_REX_DIR=$T/rex FAKE_CLI_LOG=$T/cli.log
 export CLAUDE_PLUGIN_STATE_DIR=$T/state/claude CODEX_PLUGIN_STATE_DIR=$T/state/codex CODEX_HOME=$T/codex-home
 export GROK_PLUGIN_STATE_DIR=$T/state/grok MUSE_PLUGIN_STATE_DIR=$T/state/muse GROK_HOME=$T/grok-home
+# A live parent lane points to real tab and sidecar files. Only the fixtures below may supply lane metadata.
+unset SPEC_LANE_META REX_BLOCK REX_SESSION SPEC_RALPH_CHILD_PIDFILE
 export REX_SESSION=session:live REVIEW_TRACKER_REX=1
-unset SPEC_RALPH_CHILD_PIDFILE
 source $TD/rt-persist.zsh
 pass=0; fail=0
-cleanup() { for p in $T/rex/blocks/*.pid(N); do kill -KILL -- -$(cat $p) 2>/dev/null; done; rt_stop 2>/dev/null; }
-trap cleanup EXIT
+cleanup() {
+  local exit_code=$1 pid_file
+  for pid_file in "$T"/rex/blocks/*.pid(N); do
+    kill -KILL -- -$(cat "$pid_file") 2>/dev/null
+  done
+  rt_stop 2>/dev/null
+  if (( exit_code == 0 )); then
+    rm -rf -- "$T"
+  else
+    print -r -- "Rex test logs retained in $T"
+  fi
+}
+trap 'cleanup "$?"' EXIT
 
 # mkmeta <meta file> <lane key> <output file> [tab dir]
 mkmeta() { jq -nc --arg k $2 --arg s $3.rex.json --arg t ${4:-$T/tabs/review-x} '{label:("lane " + $k), tab:"review x", tab_dir:$t, lane_key:$k, sidecar:$s}' > $1; }
@@ -198,9 +210,9 @@ print "== 8. the tracker: lane metadata inside a live Rex only"
 cd $T
 rt_use_server $T/srv
 rt_start $RT_SERVER $T/srv.err
-RID=$(rt create_run '{"name":"rexrun","lanes":["claude"],"base_dir":"/tmp/rt-rex/run"}' | jq -r .run_id)
+RID=$(rt create_run "$(jq -nc --arg dir "$T/run" '{name:"rexrun",lanes:["claude"],base_dir:$dir}')" | jq -r .run_id)
 print "review prompt" > $T/run/p.md
-A=$(rt assign_task "{\"run_id\":\"$RID\",\"lane\":\"claude\",\"prompt_file\":\"/tmp/rt-rex/run/p.md\"}")
+A=$(rt assign_task "$(jq -nc --arg run "$RID" --arg prompt "$T/run/p.md" '{run_id:$run,lane:"claude",prompt_file:$prompt}')")
 CMD=$(print -r -- "$A" | jq -r .command)
 OUTF=$(print -r -- "$A" | jq -r .output_file)
 check "assign_task prefixes the lane metadata" "SPEC_LANE_META=" "$CMD"
@@ -216,17 +228,17 @@ check "close_run closes the run's tab" "window close $(jq -r .window_id $OUTF.re
 rt_stop
 # A server started from a Rex pane that exports only REX_BLOCK
 ( unset REX_SESSION; export REX_BLOCK=block:live-pane; rt_start $RT_SERVER $T/srv-blk.err
-  RID3=$(rt create_run '{"name":"blkrun","lanes":["claude"],"base_dir":"/tmp/rt-rex/run3"}' | jq -r .run_id)
+  RID3=$(rt create_run "$(jq -nc --arg dir "$T/run3" '{name:"blkrun",lanes:["claude"],base_dir:$dir}')" | jq -r .run_id)
   mkdir -p $T/run3 && print "review prompt" > $T/run3/p.md
-  A3=$(rt assign_task "{\"run_id\":\"$RID3\",\"lane\":\"claude\",\"prompt_file\":\"/tmp/rt-rex/run3/p.md\"}")
+  A3=$(rt assign_task "$(jq -nc --arg run "$RID3" --arg prompt "$T/run3/p.md" '{run_id:$run,lane:"claude",prompt_file:$prompt}')")
   print -r -- "$A3" | jq -r .command > $T/blk-cmd.txt
   rt_stop )
 check "REX_BLOCK only: assign_task still prefixes the lane metadata" "SPEC_LANE_META=" "$(cat $T/blk-cmd.txt)"
 export REVIEW_TRACKER_REX=0
 rt_start $RT_SERVER $T/srv.err
-RID2=$(rt create_run '{"name":"plain","lanes":["claude"],"base_dir":"/tmp/rt-rex/run2"}' | jq -r .run_id)
+RID2=$(rt create_run "$(jq -nc --arg dir "$T/run2" '{name:"plain",lanes:["claude"],base_dir:$dir}')" | jq -r .run_id)
 mkdir -p $T/run2 && print "review prompt" > $T/run2/p.md
-A2=$(rt assign_task "{\"run_id\":\"$RID2\",\"lane\":\"claude\",\"prompt_file\":\"/tmp/rt-rex/run2/p.md\"}")
+A2=$(rt assign_task "$(jq -nc --arg run "$RID2" --arg prompt "$T/run2/p.md" '{run_id:$run,lane:"claude",prompt_file:$prompt}')")
 CMD2=$(print -r -- "$A2" | jq -r .command)
 checkeq "outside Rex the command is today's" "node '${REVIEW_TRACKER_COMPANION_ROOT:A}/claude/2.1.0/scripts/claude-companion.mjs' task --read-only" "${${CMD2#SPEC_LANE_CONFIG=* }%% \'--mcp-config\'*}"
 checkeq "…and no lane metadata is written" no "$([[ -e $(print -r -- "$A2" | jq -r .output_file).lane.json ]] && print yes || print no)"

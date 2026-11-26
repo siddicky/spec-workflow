@@ -77,7 +77,7 @@ function serviceItem(name, rows, repo) {
 // repos: {alias: path of the checkout}; for a workspace request workspaceRoot is the workspace root (each repo's worktree is
 // laid out at its path relative to it, so the merged model's directories resolve). -> {ok, environment, base, recipes}
 //   base     {alias: base commit}   recipes  {alias: recipe sha256}, both as the preflight saw them
-export async function runEnvironmentPreflight({ repos, pathEnv, stateDir, workspaceRoot = null }) {
+export async function runEnvironmentPreflight({ repos, pathEnv, stateDir, deploymentStateDir = stateDir, workspaceRoot = null }) {
   const environment = [];
   const aliases = Object.keys(repos).sort();
   const workspace = workspaceRoot !== null;
@@ -163,7 +163,7 @@ export async function runEnvironmentPreflight({ repos, pathEnv, stateDir, worksp
       }
       if (model) {
         // an ordinary tracked deployment: the tracker's own store, so a failed stop can be retried with stop_deployment
-        store = deploymentStore(stateDir);
+        store = deploymentStore(deploymentStateDir);
         const target = { key: "preflight", repos: trees.map((t) => ({ dir: t.dir, rel: t.rel, exclude: t.secrets.map((f) => path.resolve(t.dir, f)) })) };
         let rows = null;
         try {
@@ -179,7 +179,7 @@ export async function runEnvironmentPreflight({ repos, pathEnv, stateDir, worksp
           if (err.deployment_id) deploymentId = err.deployment_id;
           if (err.cleanup_failed) {
             stopFailed = true;
-            environment.push(item("deployment", "stop", false, `cleanup failed; Compose state kept in ${stateDir} (run ${runId}, deployment ${err.deployment_id}); retry stop_deployment`));
+            environment.push(item("deployment", "stop", false, `cleanup failed; Compose state kept in ${deploymentStateDir} (run ${runId}, deployment ${err.deployment_id}); retry stop_deployment`));
           }
         }
         for (const { name, alias } of listed) {
@@ -197,7 +197,7 @@ export async function runEnvironmentPreflight({ repos, pathEnv, stateDir, worksp
         await store.stop(runId, deploymentId);
         environment.push(item("deployment", "stop", true, "stopped"));
       } catch (err) {
-        environment.push(item("deployment", "stop", false, `${tail(err.message)}; Compose state kept in ${stateDir} (run ${runId}, deployment ${deploymentId}); retry stop_deployment`));
+        environment.push(item("deployment", "stop", false, `${tail(err.message)}; Compose state kept in ${deploymentStateDir} (run ${runId}, deployment ${deploymentId}); retry stop_deployment`));
       }
     }
     for (const t of trees) git(t.repo, ["worktree", "remove", "--force", t.dir]);

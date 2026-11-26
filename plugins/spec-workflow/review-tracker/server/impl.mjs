@@ -2373,7 +2373,10 @@ export function registerImplTools(tools, H) {
   // the pass record of every repo, for this recipe hash, base commit, path_env and set of repos.
   async function environmentChecks(cfg, repos, workspaceRoot) {
     const stateDir = stateDirFor(process.env);
-    const result = await runEnvironmentPreflight({ repos, pathEnv: cfg.pathEnv, stateDir, workspaceRoot });
+    // Direct launches keep deployment state with the run index and recipe approvals in the CLI state directory.
+    const result = await runEnvironmentPreflight({
+      repos, pathEnv: cfg.pathEnv, stateDir, deploymentStateDir: H.stateDir, workspaceRoot,
+    });
     const environment = [...result.environment];
     if (result.ok) {
       // a recipe re-approved or a branch moved while the checks ran: what passed is not what a build would start from
