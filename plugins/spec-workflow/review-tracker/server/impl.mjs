@@ -164,9 +164,32 @@ const LIGHT_GATE_MAX_LINES = 150;
 const DOC_PATH_RE = /(^|\/)(docs?)\/|\.(md|mdx|rst|txt|adoc)$/i;
 // File paths a plan step declares (backticked, e.g. on its "Files:" line): route_wave keeps two lanes off the same file.
 const PATH_EXT_RE = /\.(py|pyi|js|mjs|cjs|jsx|ts|tsx|go|rs|java|kt|rb|php|cs|swift|c|h|cc|cpp|hpp|md|mdx|rst|txt|json|ya?ml|toml|ini|cfg|sql|sh|zsh|css|scss|html|vue|svelte|lock)$/i;
+// A "Builds on:" line (and the bullet lines of backticked spans that continue it) names files a step reads, not files it
+// declares: declaredPaths leaves them out, so they never keep two steps out of one wave.
+const BUILDS_RE = /^builds\s+on\s*:\s*([^\n]*)$/i;
+// the only value of "Builds on:" that is not a backticked path
+const NOTHING_NEW_RE = /^nothing \(new\)\.?$/i;
+// a "Files:" value that says the step declares no files (an empty value is the same)
+const NO_FILES_RE = /^(?:|none|n\/a|nothing \(new\))\.?$/i;
+// a line terminator is CRLF or LF only (a lone CR is content, reported where it sits): plan text is split into lines once, here.
+// Line regexes below run on already-split lines and use [^\n], never ".", which would stop at a lone CR.
+const LINE_END_RE = /\r?\n/;
+const SPANS_ONLY_RE = /^\s*(?:[-*+]\s+)?(?:`[^`]+`[\s,;]*)+$/;
+function withoutBuildsOn(text) {
+  const kept = [];
+  let inBuilds = false;
+  for (const line of String(text ?? "").split(LINE_END_RE)) {
+    if (BUILDS_RE.test(bareLine(line))) inBuilds = true;
+    else if (!(inBuilds && SPANS_ONLY_RE.test(line))) {
+      inBuilds = false;
+      kept.push(line);
+    }
+  }
+  return kept.join("\n");
+}
 export function declaredPaths(text) {
   const out = new Set();
-  for (const m of String(text ?? "").matchAll(/`([^`\s]+)`/g)) {
+  for (const m of withoutBuildsOn(text).matchAll(/`([^`\s]+)`/g)) {
     const p = m[1].replace(/^\.\//, "").replace(/[:#].*$/, "");
     if (p.includes("://")) continue;
     if (PATH_EXT_RE.test(p) && (p.includes("/") || /^[\w.-]+$/.test(p))) out.add(p);
@@ -208,8 +231,8 @@ const tail = (text, lines = 60, chars = 4000) => {
 function sections(text) {
   const out = {};
   let cur = null;
-  for (const line of text.split("\n")) {
-    const m = line.match(/^##\s+(.+?)\s*$/);
+  for (const line of String(text ?? "").split(LINE_END_RE)) {
+    const m = line.match(/^##\s+([^\n]+?)\s*$/);
     if (m) {
       cur = m[1].toLowerCase();
       out[cur] = [];
@@ -242,14 +265,14 @@ function splitRow(line) {
 
 // Two layouts occur in /spec-ralplan output: a numbered list ("1. **Title.** ...") and headings
 // ("### Step 1: Title"). Headings win when present so numbered lists inside a step stay content.
-const STEP_HEADING = /^#{3,4}\s+(?:Step\s+)?(\d+)\s*[.:)—–-]?\s*(.*)$/i;
+const STEP_HEADING = /^#{3,4}\s+(?:Step\s+)?(\d+)\s*[.:)—–-]?\s*([^\n]*)$/i;
 
 function parseSteps(lines) {
   const steps = [];
   let cur = null;
   const headings = lines.some((l) => STEP_HEADING.test(l));
   for (const line of lines) {
-    const m = headings ? line.match(STEP_HEADING) : line.match(/^(\d+)\.\s+(.*)$/);
+    const m = headings ? line.match(STEP_HEADING) : line.match(/^(\d+)\.\s+([^\n]*)$/);
     if (m) {
       cur = { n: Number(m[1]), first: m[2], body: [m[2]] };
       steps.push(cur);
@@ -271,8 +294,14 @@ function parseSteps(lines) {
       depends: meta.depends,
       depends_unparsed: meta.unparsed,
       repo: meta.repo,
+      builds_on: meta.buildsOn,
+      builds_unparsed: meta.buildsUnparsed,
       declares_files: declaredPaths(full).length > 0,
       files: declaredPaths(full),
+      // the paths of the "Files:" lines alone: what this step declares for another step's "Builds on:"
+      files_line: filesLinePaths(meta.filesLines),
+      // the text of "Files:" lines that have no backticked token and are not a "no files" marker
+      files_unparsed: meta.filesUnparsed,
     };
   });
 }
@@ -281,20 +310,77 @@ function parseSteps(lines) {
 // bold/italic markers and a leading list dash) and "Files: `a.py`, `b/c.ts`" (paths may continue on the
 // following bullet lines that hold only backticked spans). Labels are matched with the markers stripped;
 // paths are taken from the original line, since underscores live in file names.
-const DEPENDS_RE = /^depends\s+on\s*:\s*(.*)$/i;
+const DEPENDS_RE = /^depends\s+on\s*:\s*([^\n]*)$/i;
 const FILES_RE = /^files(?:\s+[a-z]+)?\s*:/i;
 // "Repo: api" — the repo (an alias from the plan's "## Repos") a step of a multi-repo plan changes
-const REPO_LINE_RE = /^repo\s*:\s*(.*)$/i;
+const REPO_LINE_RE = /^repo\s*:\s*([^\n]*)$/i;
 const bareLine = (l) => l.replace(/[*_]+/g, "").trim().replace(/^[-+]\s+/, "").trim();
+// the backticked tokens of a "Builds on:" value or a "Files:" line, each one path exactly as written: only surrounding
+// whitespace and one leading "./" are removed (the same on both sides, so a cited and a declared path compare as strings).
+// Nothing is split, truncated at "#", ":" or a space, filtered by extension or shape, or dropped; a token that cannot be a
+// repo-relative path is reported by buildsOnFindings, never skipped.
+function buildsPaths(text) {
+  const out = [];
+  for (const m of String(text).matchAll(/`([^`]*)`/g)) {
+    const p = m[1].replace(/^ +| +$/g, "").replace(/^\.\//, "");
+    if (!out.includes(p)) out.push(p);
+  }
+  return out;
+}
+// The value of a "Files:" or "Builds on:" line, as written: the text after the label's colon, minus the closing bold/italic
+// marker of a label that opened with one (`**Files:** x`) and plain spaces at both ends. Nothing inside the value changes, so
+// `__none` stays `__none`.
+function labelValue(line) {
+  const i = line.indexOf(":");
+  const v = line.slice(i + 1);
+  const closer = /[*_]/.test(line.slice(0, i)) ? v.replace(/^(?:\*{1,3}|_{1,3})(?=[ \t]|$)/, "") : v;
+  return closer.replace(/^ +| +$/g, "");
+}
+// The one validity rule for a normalised token of a "Files:" or "Builds on:" line: a token that is not an exact repo-relative
+// path (empty, absolute, a leading "./" left after the one removed, an empty, "." or ".." segment, a trailing "/") is a plan
+// problem, never cleaned up further: every comparison and the commit-tree lookup use the token byte for byte.
+// (a control character, a code point below 0x20, 0x7f to 0x9f, or whitespace other than U+0020, makes it invalid too: it never
+// reaches Git; only plain spaces at the ends were removed, so a tab at either end is caught here)
+const CTRL_OR_SPACE_RE = /[\x00-\x1f\x7f-\x9f]|[^\S ]/;
+const badRepoPath = (p) => p === "" || CTRL_OR_SPACE_RE.test(p) || p.startsWith("/") || p.endsWith("/") || p.startsWith("./") || p.split("/").some((seg) => seg === "" || seg === "." || seg === "..");
+// the backticked paths of a step's "Files:" lines
+const filesLinePaths = (filesLines) => [...new Set(filesLines.flatMap((l) => buildsPaths(l)))];
 function stepMeta(body) {
   const depends = new Set();
   const unparsed = [];
   const lines = [];
+  const filesLines = [];
+  const filesUnparsed = [];
   let inFiles = false;
   let sawDepends = false;
   let repo = null;
+  // "Builds on:": null without the line, else the repo-relative paths it cites ([] for "nothing (new)")
+  let buildsOn = null;
+  const buildsUnparsed = [];
+  let sawNothing = false;
+  let inBuilds = false;
   for (const line of body) {
     const bare = bareLine(line);
+    const bm = bare.match(BUILDS_RE);
+    if (bm) {
+      inBuilds = true;
+      inFiles = false;
+      lines.push(line);
+      buildsOn ??= [];
+      const cited = buildsPaths(line.replace(/^[^:]*:/, ""));
+      buildsOn.push(...cited.filter((p) => !buildsOn.includes(p)));
+      const bv = labelValue(line);
+      if (!cited.length && NOTHING_NEW_RE.test(bv)) sawNothing = true;
+      else if (!cited.length && bv) buildsUnparsed.push(bv);
+      continue;
+    }
+    if (inBuilds && SPANS_ONLY_RE.test(line)) {
+      lines.push(line);
+      const cited = buildsPaths(line);
+      buildsOn.push(...cited.filter((p) => !buildsOn.includes(p)));
+      continue;
+    }
+    inBuilds = false;
     const rm = bare.match(REPO_LINE_RE);
     if (rm && repo === null) {
       inFiles = false;
@@ -317,12 +403,18 @@ function stepMeta(body) {
     if (FILES_RE.test(bare)) {
       inFiles = true;
       lines.push(line);
+      filesLines.push(line);
+      const fv = labelValue(line);
+      if (!buildsPaths(fv).length && !NO_FILES_RE.test(fv)) filesUnparsed.push(fv);
       continue;
     }
-    if (inFiles && /^\s*(?:[-*+]\s+)?(?:`[^`]+`[\s,;]*)+$/.test(line)) lines.push(line);
-    else inFiles = false;
+    if (inFiles && /^\s*(?:[-*+]\s+)?(?:`[^`]+`[\s,;]*)+$/.test(line)) {
+      lines.push(line);
+      filesLines.push(line);
+    } else inFiles = false;
   }
-  return { depends: sawDepends ? [...depends].sort((a, b) => a - b) : null, unparsed, lines, repo };
+  if (buildsOn !== null && !buildsOn.length && !sawNothing && !buildsUnparsed.length) buildsUnparsed.push("");
+  return { depends: sawDepends ? [...depends].sort((a, b) => a - b) : null, unparsed, lines, filesLines, filesUnparsed, repo, buildsOn, buildsUnparsed };
 }
 
 // Dependency cycles among plan steps, each named as "step a -> step b -> step a".
@@ -460,7 +552,7 @@ function parseBullets(lines) {
   const out = [];
   let cur = null;
   for (const line of lines) {
-    const m = line.match(/^\s*(?:[-*]|\d+\.)\s+(.*)$/);
+    const m = line.match(/^\s*(?:[-*]|\d+\.)\s+([^\n]*)$/);
     if (m) {
       cur = m[1];
       out.push(cur);
@@ -488,7 +580,7 @@ function parsePins(lines) {
   const warnings = [];
   let last = null;
   for (const line of lines) {
-    const pm = line.match(/^\s*(?:[-*+]|\d+[.)])?\s*[*_`]*\s*(P-[\w.]+)[*_`]*\s*[:—–-]?\s*(.*)$/i);
+    const pm = line.match(/^\s*(?:[-*+]|\d+[.)])?\s*[*_`]*\s*(P-[\w.]+)[*_`]*\s*[:—–-]?\s*([^\n]*)$/i);
     if (pm) {
       last = null;
       const id = pm[1].toUpperCase().replace(/\.+$/, "");
@@ -496,7 +588,7 @@ function parsePins(lines) {
       let text = pm[2].replace(/^[*_`\s]+/, "").trim();
       // a property pin: "P-3.1 [property: model] <the rule>" (PROPERTY_KINDS; another kind is an ordinary pin)
       let property = null;
-      const km = text.match(/^\[\s*property\s*:\s*([\w-]*)\s*\]\s*(.*)$/i);
+      const km = text.match(/^\[\s*property\s*:\s*([\w-]*)\s*\]\s*([^\n]*)$/i);
       if (km && im) {
         text = km[2].trim();
         const kind = km[1].toLowerCase();
@@ -510,7 +602,7 @@ function parsePins(lines) {
       continue;
     }
     // "Covers: `src/a.ts`, `src/b.ts`" under a pin: the production files a property pin's rule is about
-    const cm = last && line.match(/^\s+[*_]*covers[*_]*\s*:\s*(.*)$/i);
+    const cm = last && line.match(/^\s+[*_]*covers[*_]*\s*:\s*([^\n]*)$/i);
     if (cm) {
       const files = spansOf(cm[1]).map((f) => f.replace(/^\.\//, ""));
       if (!last.property) warnings.push(`pins: ${last.id}: "Covers:" belongs to a property pin; ignored`);
@@ -518,7 +610,7 @@ function parsePins(lines) {
       else last.property.covers.push(...files);
       continue;
     }
-    const nm = line.match(/^\s*(?:[-*+]|\d+[.)])?\s*[*_`]*\s*(AC-?\d+)[*_`]*\s*:\s*[*_`]*no\s+tests?[*_`]*\s*:?\s*(.*)$/i);
+    const nm = line.match(/^\s*(?:[-*+]|\d+[.)])?\s*[*_`]*\s*(AC-?\d+)[*_`]*\s*:\s*[*_`]*no\s+tests?[*_`]*\s*:?\s*([^\n]*)$/i);
     if (nm) {
       last = null;
       const km = nm[2].match(/^[*_`]*([a-z]+)[*_`]*\s*(?:[—–:-]+\s*(.*))?$/i);
@@ -634,10 +726,75 @@ export const SR_REPO_RE = /^SR_REPO=([A-Za-z0-9][A-Za-z0-9._-]*)\s+/;
 export const checkRepo = (cmd) => String(cmd ?? "").match(SR_REPO_RE)?.[1] ?? null;
 const withRepo = (alias, cmd) => (alias ? `SR_REPO=${alias} ${cmd}` : cmd);
 
+// "Builds on:" (PD-12): a path a step cites must be in the tree of the base commit of its repo, or declared by a step it
+// depends on (directly or through others) in the same repo; the working directory and the files of steps it does not
+// depend on do not count. A step with no "Builds on:" line is a warning. `where(alias)` -> [repo directory, base commit].
+function buildsOnFindings(steps, where, multi, problems, warnings) {
+  const byNumber = new Map(steps.map((s) => [s.n, s]));
+  // exact lookup: Git is asked for literally this path (no pathspec magic) and the entry it returns must have this very path
+  const inTree = (dir, commit, p) => {
+    const r = spawnSync("git", ["-C", dir, "ls-tree", "-z", "--full-tree", commit, "--", p], { encoding: "utf8", env: { ...process.env, GIT_LITERAL_PATHSPECS: "1" } });
+    return r.status === 0 && r.stdout.split("\0").some((e) => e.slice(e.indexOf("\t") + 1) === p && e.includes("\t"));
+  };
+  // control characters printed escaped, so a plan problem is always plain text
+  const esc = (t) => String(t).replace(/[\x00-\x1f\x7f-\x9f]|[^\S ]/g, (c) => (c.charCodeAt(0) < 256 ? `\\x${c.charCodeAt(0).toString(16).padStart(2, "0")}` : `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`));
+  const invalid = (n, label, p) => `step ${n}: "${label}" cites \`${esc(p)}\`, which is not a repo-relative path (empty, absolute, or with a "..", "." or empty segment, a leading "./" or a trailing "/")`;
+  for (const s of steps) {
+    for (const p of s.files_line) if (badRepoPath(p)) problems.push(invalid(s.n, "Files", p));
+    for (const u of s.files_unparsed) problems.push(`step ${s.n}: "Files: ${esc(u.slice(0, 80))}" names no backticked path and is not "none" or "nothing (new)"`);
+    if (s.builds_on === null) {
+      warnings.push(`step ${s.n}: no "Builds on:" line (backticked repo-relative paths, or "nothing (new)"), so what the step needs from the base is not checked`);
+      continue;
+    }
+    for (const u of s.builds_unparsed) problems.push(`step ${s.n}: "Builds on: ${esc(u.slice(0, 80))}" names no backticked path and is not "nothing (new)"`);
+    const valid = [];
+    for (const p of s.builds_on) {
+      if (badRepoPath(p)) problems.push(invalid(s.n, "Builds on", p));
+      else valid.push(p);
+    }
+    const [dir, commit] = where(multi ? s.repo : null);
+    if (!dir || !commit || !valid.length) continue;
+    const declaredBefore = new Set();
+    const seen = new Set([s.n]);
+    const queue = [...(s.depends ?? [])];
+    while (queue.length) {
+      const n = queue.shift();
+      if (seen.has(n)) continue;
+      seen.add(n);
+      const dep = byNumber.get(n);
+      if (!dep) continue;
+      if (!multi || dep.repo === s.repo) for (const f of dep.files_line) declaredBefore.add(f);
+      queue.push(...(dep.depends ?? []));
+    }
+    for (const p of valid)
+      if (!declaredBefore.has(p) && !inTree(dir, commit, p))
+        problems.push(`step ${s.n}: "Builds on" cites ${p}, which is not in ${multi ? `repo ${s.repo}'s ` : "the "}base commit ${commit} and is not declared in the Files of a step it depends on`);
+  }
+}
+
+// PD-12, the plan preview's base commit of a repo: the tip of the recipe's base_branch when the repo has a readable recipe,
+// else the checked-out commit. -> {commit, source}; commit is null when it cannot be found (source says why).
+export function previewBase(repo) {
+  const rev = (ref) => {
+    const r = spawnSync("git", ["-C", repo, "rev-parse", "--verify", "--quiet", ref], { encoding: "utf8" });
+    return r.status === 0 ? r.stdout.trim() : null;
+  };
+  let branch = null;
+  try {
+    const loaded = loadRecipe(repo);
+    if (loaded.exists && loaded.recipe && typeof loaded.recipe.base_branch === "string" && loaded.recipe.base_branch.trim()) branch = loaded.recipe.base_branch;
+  } catch { /* no readable recipe */ }
+  if (branch === null) return { commit: rev("HEAD^{commit}"), source: "checked-out commit (the repo has no readable environment recipe)" };
+  const tip = rev(`refs/heads/${branch}^{commit}`);
+  return tip ? { commit: tip, source: `tip of the recipe's base_branch ${branch}` } : { commit: null, source: `the recipe's base_branch ${branch} is not a branch of the repo` };
+}
+
 // P7/P13: tasks are top-level steps; an AC delivered by exactly one step is that task's local check,
 // every other AC check is a merge check. `ws` ({repos: {alias: absolute path}}) parses a multi-repo plan ("## Repos"):
 // each step is bound to its repo, each check resolved, linted and run in its repo; `repo` is then unused.
-export function parsePlan(text, pathEnv, repo, ws = null) {
+// `base` is the commit "Builds on:" paths are checked in (PD-12): a commit for a single-repo plan, {alias: commit} for a
+// multi-repo plan. Without it the rule is not applied (a caller with no repo to look in).
+export function parsePlan(text, pathEnv, repo, ws = null, base = null) {
   // The login PATH is fixed for this parse. Explicit paths still resolve against each check's repo.
   const commandCache = new Map();
   const secs = sections(text);
@@ -711,6 +868,7 @@ export function parsePlan(text, pathEnv, repo, ws = null) {
     for (const u of s.depends_unparsed) warnings.push(`step ${s.n}: "Depends on: ${u.slice(0, 80)}" names no step number; ignored`);
   }
   for (const c of dependencyCycles(steps)) problems.push(`dependency cycle: ${c}`);
+  if (base) buildsOnFindings(steps, aliases ? (a) => [ws.repos[a], base?.[a]] : () => [repo, base], aliases !== null, problems, warnings);
   if (steps.length && !steps.some((s) => s.depends !== null))
     warnings.push('the plan has no "Depends on" line at all: routing will use plan order and file overlap only');
   for (const s of steps)
@@ -822,6 +980,7 @@ export function parsePlan(text, pathEnv, repo, ws = null) {
       plan_step: String(s.n),
       step_text: s.text,
       depends_on: (s.depends ?? []).filter((n) => stepNums.has(n) && n !== s.n).map((n) => `T-${n}`),
+      ...(s.builds_on ? { builds_on: s.builds_on } : {}),
       ac_refs: mine.map((a) => a.ac),
       local_checks: local.map((a) => ({ ac: a.ac, ...a.check })),
       attest_only: local.length === 0,
@@ -2681,7 +2840,7 @@ export function registerImplTools(tools, H) {
         if (err instanceof ToolError) throw err;
       }
     }
-    const parsed = parsePlan(planText, pathEnv, null, { repos });
+    const parsed = parsePlan(planText, pathEnv, null, { repos }, Object.fromEntries(Object.entries(repos).map(([a, p]) => [a, git(p, ["rev-parse", "--verify", "HEAD"], { allowFail: true })])));
     if (cfg.preflight) {
       const problems = buildProblems(cfg, parsed, repos);
       for (const claim of WS.liveClaims(st0, Object.keys(repos))) {
@@ -2981,7 +3140,7 @@ export function registerImplTools(tools, H) {
         const held = WS.liveClaims(st, Object.keys(st.claims)).filter((c) => c.path === repo);
         if (held.length) throw new ToolError(`${repo} is held by open workspace run ${held[0].run_id} (${held[0].slug}, repo ${held[0].alias}): close it before starting a run on this repo alone`);
       }
-      const parsed = parsePlan(planText, pathEnv, repo);
+      const parsed = parsePlan(planText, pathEnv, repo, null, git(repo, ["rev-parse", "--verify", "HEAD"], { allowFail: true }));
       const repos = { repo };
       if (preflight) {
         const problems = buildProblems(cfg, parsed, repos);

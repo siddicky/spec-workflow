@@ -5,7 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { execSync } from "node:child_process";
 // spec-ralph's own parser, from the review-tracker bundled with this plugin (skills/spec-flow/scripts -> plugin root).
-import { parsePlan, planRepos, STEP_CLIP } from "../../../review-tracker/server/impl.mjs";
+import { parsePlan, planRepos, previewBase, STEP_CLIP } from "../../../review-tracker/server/impl.mjs";
 import { findWorkspace, workspaceRepos } from "../../../review-tracker/server/workspace.mjs";
 import { jevAvailability } from "../../../review-tracker/server/jev.mjs";
 
@@ -24,7 +24,12 @@ if (multi) {
   ws = { root, repos: workspaceRepos(root) };
 } else repo = path.resolve(rootArg ?? execSync("git rev-parse --show-toplevel", { cwd: path.dirname(path.resolve(plan)) }).toString().trim());
 {
-  const r = parsePlan(text, pathEnv, repo, ws);
+  // PD-12: "Builds on:" paths are checked in the base commit of each repo: the tip of the recipe's base_branch when the repo
+  // has a readable recipe, else the checked-out commit. Which commit was checked is printed.
+  const checked = ws ? Object.fromEntries((planRepos(text)?.aliases ?? []).filter((a) => Object.hasOwn(ws.repos, a)).map((a) => [a, previewBase(ws.repos[a])])) : { repo: previewBase(repo) };
+  const base = ws ? Object.fromEntries(Object.entries(checked).map(([a, b]) => [a, b.commit])) : checked.repo.commit;
+  const r = parsePlan(text, pathEnv, repo, ws, base);
+  for (const [a, b] of Object.entries(checked)) if (!b.commit) r.problems.push(`${ws ? `repo ${a}` : "the repo"}: no base commit to check "Builds on:" paths in (${b.source})`);
   console.log(JSON.stringify({
     ...(ws ? { workspace: ws.root, repos: Object.fromEntries((r.repos ?? []).map((a) => [a, ws.repos[a]])) } : {}),
     every_wave_merge: [...r.verification.map((v) => v.cmd), ...r.mergeChecks.map((m) => `${m.ac}: ${m.cmd}`)],
@@ -37,6 +42,8 @@ if (multi) {
     gate_pins: r.acs.filter((a) => a.pins?.length).map((a) => ({ ac: a.ac, pins: a.pins.map((p) => `${p.id}: ${p.text}`) })),
     // ACs without a pin: a "no test:" line gives the reason; null means the plan says nothing about testing the AC
     unpinned_acs: r.acs.filter((a) => !a.pins?.length).map((a) => ({ ac: a.ac, no_test: a.no_test ? `${a.no_test.kind}${a.no_test.reason ? ` — ${a.no_test.reason}` : ""}` : null })),
+    // the commit each repo's "Builds on:" paths were checked in, and why that one
+    builds_on_checked_in: checked,
     protected_paths: r.protectedPaths,
     warnings: r.warnings,
     // how a build would review test edits from this shell (create_impl_run reports the server's own view): TypeSafe, or only the heuristic
