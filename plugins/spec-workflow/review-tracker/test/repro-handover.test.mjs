@@ -392,3 +392,16 @@ test("a real TAP test passes the merge check when the command attaches a redirec
   assert.equal(row.acceptance_valid, true, row.acceptance_reason);
   assert.equal(row.executed_count, 1);
 });
+
+// ---- a quoted file name with literal parentheses is one word: its parentheses are part of the basename node reports
+test("a TAP file-only result fails the merge check for a quoted test file whose name contains parentheses", () => {
+  const row = nodeRow(`node --test --test-reporter=tap --test-name-pattern=^none$ "tests/a (1).test.mjs"`, tap("tests/a (1).test.mjs"));
+  assert.equal(row.acceptance_valid, false);
+  assert.equal(row.executed_count, 0);
+});
+
+test("a real TAP test passes the merge check when the quoted test file name contains parentheses", () => {
+  const row = nodeRow(`node --test --test-reporter=tap "tests/a (1).test.mjs"`, tap("a real test"));
+  assert.equal(row.acceptance_valid, true, row.acceptance_reason);
+  assert.equal(row.executed_count, 1);
+});

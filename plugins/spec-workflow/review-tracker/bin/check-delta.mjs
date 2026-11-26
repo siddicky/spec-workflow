@@ -356,7 +356,10 @@ function nodeTestFileNames(cmd, cwd) {
   // Every candidate word, split also on each shell operator or redirection character (`<`, `>`, `|`, `;`, `&`, `(`, `)`): the
   // shell hands node the file name without an attached redirection ("file.test.mjs</dev/null", "file.test.mjs>out.txt"),
   // but the word as the command spells it still carries it. Matching more words than needed can only refuse a run.
-  return new Set([...files, ...extra].filter((w) => typeof w === "string").flatMap((w) => w.split(/[<>|;&()]/)).filter(Boolean).map(lastSegment));
+  // The union of two spellings: the words as the shell passes them (a quoted "a (1).test.mjs" keeps its parentheses), and those
+  // words split on the operator characters. A title is a file entry when its basename matches either; a larger set can only refuse.
+  const words = [...files, ...extra].filter((w) => typeof w === "string");
+  return new Set([...words, ...words.flatMap((w) => w.split(/[<>|;&()]/))].filter(Boolean).map(lastSegment));
 }
 const lastSegment = (p) => p.slice(p.lastIndexOf("/") + 1);
 const FILE_SHAPE = /^(?:\S*[\\/])?[^\s\\/]+\.[cm]?[jt]sx?$/;
