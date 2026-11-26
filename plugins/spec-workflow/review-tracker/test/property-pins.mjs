@@ -26,7 +26,8 @@ delete process.env.SPEC_RALPH_EXECUTOR_CMD;
 process.env.REVIEW_TRACKER_NO_STDIO = "1";
 process.env.REVIEW_TRACKER_STATE_DIR = path.join(root, "state");
 process.env.REVIEW_TRACKER_COMPANION_ROOT = path.join(rt, "companions");
-const { tools } = await import("../server/review-tracker.mjs");
+const { tools, setLegacyRules } = await import("../server/review-tracker.mjs");
+setLegacyRules(true); // these builds have no runtime and no recipe: old rules (PD-1)
 const impl = await import("../server/impl.mjs");
 const laneIter = await import("../bin/lane-iter.mjs");
 const delta = await import("../bin/check-delta.mjs");

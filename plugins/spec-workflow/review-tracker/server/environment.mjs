@@ -4,6 +4,7 @@
 // record in the tracker's state dir (outside every repo, so no lane worktree holds it) pins that hash. Only the
 // approval command (bin/approve-environment.mjs) calls recordApproval: no tracker tool may record an approval.
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
 import { spawnSync } from "node:child_process";
@@ -12,6 +13,14 @@ export const RECIPE_DIR = ".spec-ralph";
 export const RECIPE_FILE = "environment.json";
 export const RECIPE_VERSION = 1;
 const TOP_KEYS = ["version", "base_branch", "setup_cmds", "compose", "services", "tools", "secret_files"];
+
+// The state directory: the launcher's rule (bin/review-tracker.sh). The server and the approval command both read it
+// here, so a server run directly and the command look in the same place.
+export function stateDirFor(env = process.env) {
+  if (env.REVIEW_TRACKER_STATE_DIR) return env.REVIEW_TRACKER_STATE_DIR;
+  const base = env.XDG_STATE_HOME || path.join(env.HOME || os.homedir(), ".local", "state");
+  return path.join(base, "review-tracker");
+}
 
 const sha256 = (data) => crypto.createHash("sha256").update(data).digest("hex");
 const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);

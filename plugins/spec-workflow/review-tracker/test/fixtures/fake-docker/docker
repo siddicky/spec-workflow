@@ -1,0 +1,74 @@
+#!/usr/bin/env node
+// A fake `docker` for the Compose subcommands the deployment store issues (server/orbstack.mjs): `compose ... config`,
+// `up`, `ps`, `exec`, `logs`, `down`, and `inspect` (the store reads each container's image). It runs nothing: every answer
+// comes from `control.json` and every call is appended to `calls.jsonl`, both beside this file (the store hands a docker
+// call only PATH, HOME, TMPDIR and DOCKER_CONFIG, so the script finds its files from its own location).
+//
+// control.json (all keys optional):
+//   model    the Compose model `config` prints (default: one service `web` that builds from the project directory)
+//   ps       the rows `ps` prints, as [{ID, Service, State, Health}] (default: every service of the model, running and healthy)
+//   exec     [{when, stdout, stderr, status}]: the first rule whose `when` is contained in "<service> <argv...>" answers;
+//            no rule: exit 1
+//   logs     the text `logs` prints
+//   fail     {<subcommand>: {status, stderr}}: the subcommand exits with that status instead of answering
+//
+// calls.jsonl: one line per call: {args, sub, cwd, service?, argv?}
+"use strict";
+const fs = require("node:fs");
+const path = require("node:path");
+
+const here = path.dirname(fs.realpathSync(process.argv[1]));
+let control = {};
+try { control = JSON.parse(fs.readFileSync(path.join(here, "control.json"), "utf8")); } catch {}
+const args = process.argv.slice(2);
+const record = (entry) => fs.appendFileSync(path.join(here, "calls.jsonl"), JSON.stringify({ args, cwd: process.cwd(), ...entry }) + "\n");
+const done = (status, out = "", err = "") => {
+  if (out) process.stdout.write(out);
+  if (err) process.stderr.write(err);
+  process.exit(status);
+};
+const failing = (sub) => {
+  const f = control.fail?.[sub];
+  if (f) done(f.status ?? 1, "", f.stderr ?? `fake docker: ${sub} failed\n`);
+};
+
+let rest = args[0] === "--context" ? args.slice(2) : args;
+if (rest[0] === "inspect") {
+  record({ sub: "inspect" });
+  failing("inspect");
+  done(0, `sha256:image-of-${rest[rest.length - 1]}\n`);
+}
+if (rest[0] !== "compose") {
+  record({ sub: rest[0] ?? "" });
+  done(1, "", `fake docker: unsupported command ${rest[0]}\n`);
+}
+rest = rest.slice(1);
+const withValue = new Set(["--project-directory", "--env-file", "-p", "-f"]);
+let i = 0;
+while (i < rest.length && rest[i].startsWith("-")) i += withValue.has(rest[i]) ? 2 : 1;
+const sub = rest[i];
+const after = rest.slice(i + 1);
+const model = control.model ?? { services: { web: { build: { context: "." } } } };
+
+if (sub === "exec") {
+  let k = 0;
+  while (after[k]?.startsWith("-")) k++;
+  const service = after[k];
+  const argv = after.slice(k + 1);
+  record({ sub, service, argv });
+  failing(sub);
+  const line = `${service} ${argv.join(" ")}`;
+  const rule = (control.exec ?? []).find((r) => line.includes(r.when));
+  if (!rule) done(1, "", `fake docker: no exec rule for ${line}\n`);
+  done(rule.status ?? 0, rule.stdout ?? "", rule.stderr ?? "");
+}
+record({ sub });
+failing(sub);
+if (sub === "config") done(0, JSON.stringify(model));
+if (sub === "up" || sub === "down") done(0);
+if (sub === "ps") {
+  const rows = control.ps ?? Object.keys(model.services ?? {}).map((s) => ({ ID: `c-${s}`, Service: s, State: "running", Health: "healthy" }));
+  done(0, JSON.stringify(rows));
+}
+if (sub === "logs") done(0, control.logs ?? "");
+done(1, "", `fake docker: unsupported compose subcommand ${sub}\n`);
