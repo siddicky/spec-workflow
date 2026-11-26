@@ -373,3 +373,22 @@ test("a TAP file-only result printed relative fails the merge check when the com
   assert.equal(row.acceptance_valid, false);
   assert.equal(row.executed_count, 0);
 });
+
+// ---- a redirection attached to the file name is not part of the name: the entry is still the file's
+test("a TAP file-only result fails the merge check when the command attaches an input redirection to the file name", () => {
+  const row = nodeRow(`node --test --test-reporter=tap --test-name-pattern=^none$ tests/a.test.mjs</dev/null`, tap("tests/a.test.mjs"));
+  assert.equal(row.acceptance_valid, false);
+  assert.equal(row.executed_count, 0);
+});
+
+test("a TAP file-only result fails the merge check when the command attaches an output redirection to the file name", () => {
+  const row = nodeRow(`node --test --test-reporter=tap --test-name-pattern=^none$ file.test.mjs>out.txt`, tap("file.test.mjs"));
+  assert.equal(row.acceptance_valid, false);
+  assert.equal(row.executed_count, 0);
+});
+
+test("a real TAP test passes the merge check when the command attaches a redirection to its file name", () => {
+  const row = nodeRow(`node --test --test-reporter=tap tests/a.test.mjs</dev/null`, tap("a real test"));
+  assert.equal(row.acceptance_valid, true, row.acceptance_reason);
+  assert.equal(row.executed_count, 1);
+});

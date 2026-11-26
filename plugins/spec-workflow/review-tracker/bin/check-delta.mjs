@@ -330,7 +330,7 @@ function shellWords(segment) {
 function nodeTestFileNames(cmd, cwd) {
   const base = cwd ?? process.cwd();
   // the union of the file arguments of every `node --test` simple command in the row (a chain runs several)
-  const files = [];
+  const files = [], extra = [];
   for (const segment of splitSimpleCommands(cmd)) {
     const words = shellWords(segment);
     const at = words.findIndex((w, i) => /(?:^|\/)node$/.test(w) && words.slice(i + 1).includes("--test"));
@@ -339,7 +339,11 @@ function nodeTestFileNames(cmd, cwd) {
     for (let i = at + 1; i < words.length; i++) {
       const w = words[i];
       if (!flagsDone && w === "--") { flagsDone = true; continue; }
-      if (/^(?:\d*|&)[<>]/.test(w)) { if (/^(?:\d*|&)>{1,2}&?$|^<$/.test(w)) i++; continue; } // a redirection is not a file argument
+      if (/^(?:\d*|&)[<>]/.test(w)) { // a redirection is not a file argument, but its words are still candidates
+        if (/^(?:\d*|&)>{1,2}&?$|^<$/.test(w)) i++;
+        extra.push(w, words[i]);
+        continue;
+      }
       if (!flagsDone && w.startsWith("-")) { if (NODE_VALUE_FLAGS.has(w)) i++; continue; }
       let isDir = false; try { isDir = fs.statSync(path.resolve(base, w)).isDirectory(); } catch {}
       if (isDir || /[*?[\]{}]/.test(w)) return null;
@@ -349,7 +353,10 @@ function nodeTestFileNames(cmd, cwd) {
     files.push(...found);
   }
   if (!files.length) return null;
-  return new Set(files.map(lastSegment));
+  // Every candidate word, split also on each shell operator or redirection character (`<`, `>`, `|`, `;`, `&`, `(`, `)`): the
+  // shell hands node the file name without an attached redirection ("file.test.mjs</dev/null", "file.test.mjs>out.txt"),
+  // but the word as the command spells it still carries it. Matching more words than needed can only refuse a run.
+  return new Set([...files, ...extra].filter((w) => typeof w === "string").flatMap((w) => w.split(/[<>|;&()]/)).filter(Boolean).map(lastSegment));
 }
 const lastSegment = (p) => p.slice(p.lastIndexOf("/") + 1);
 const FILE_SHAPE = /^(?:\S*[\\/])?[^\s\\/]+\.[cm]?[jt]sx?$/;
