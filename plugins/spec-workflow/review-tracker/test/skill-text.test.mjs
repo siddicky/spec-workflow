@@ -68,10 +68,13 @@ test("P-12.2 the plan-stage skill has no instruction to write a model directory,
 
 test("P-12.3 the plan-stage skill tells the author to write a `Builds on:` line per step and not to offer the plan for approval while the preview reports a Builds on warning or problem", () => {
   const text = read("spec-ralplan");
-  assert.match(text, /`Builds on:`/, "names the Builds on: line");
-  assert.match(text, /every step|each step|per step/i);
-  const gate = text.split("\n").filter((l) => /(do not|never|not)[^.]*offer[^.]*approv/i.test(l) && /Builds on:/.test(l) && /warning/i.test(l) && /problem/i.test(l));
-  assert.ok(gate.length > 0, "a line forbids offering the plan for approval while a Builds on: warning or problem stands");
+  const sentences = text.split("\n").flatMap((l) => l.split(/(?<=[.:;])\s+/));
+  const perStep = sentences.filter((s) => /`Builds on:`/.test(s) && /\b(every|each) step\b/i.test(s));
+  assert.ok(perStep.length > 0, "one sentence names `Builds on:` and says every/each step gets one");
+  const gate = sentences.filter(
+    (s) => /\b(do not|never)\b[^.]*\boffer\b[^.]*\bplan\b[^.]*\bapproval\b/i.test(s) && /`Builds on:`\s+warning/i.test(s) && /`Builds on:`\s+problem/i.test(s),
+  );
+  assert.ok(gate.length > 0, "one sentence forbids offering the plan for approval while the preview reports a `Builds on:` warning or problem");
 });
 
 test("P-17.1 the flow skill's stage table has a spec-guard row after stage 3 with its input and output", () => {
@@ -91,10 +94,13 @@ test("P-17.1 the flow skill's stage table has a spec-guard row after stage 3 wit
 
 test("P-17.2 the flow skill's final brief lists the open known issues as deferred edge cases, offers the guard stage and says it starts only on Go", () => {
   const text = read("spec-flow");
-  const brief = text.slice(text.indexOf("show the final brief"));
-  assert.ok(brief.length > 0 && text.includes("show the final brief"), "final brief text found");
-  assert.match(brief, /deferred edge cases/i);
-  assert.match(brief, /spec-guard/);
-  assert.match(brief, /only on (the operator's )?Go/);
+  const start = text.indexOf("then show the final brief");
+  assert.ok(start >= 0, "final brief text found");
+  const end = text.indexOf("**After the ship", start);
+  assert.ok(end > start, "final brief section ends before the fix loop");
+  const brief = text.slice(start, end);
+  assert.match(brief, /add to the final brief the open known issues of [\s\S]*?as \*\*deferred edge cases\*\*/i, "lists the open known issues as deferred edge cases");
+  assert.match(brief, /\boffer stage 4\b[^\n]*`\/spec-guard/i, "offers the guard stage");
+  assert.match(brief, /guard stage starts only on the operator's Go/i, "the guard stage starts only on Go");
   assert.doesNotMatch(text, /property[\s-]+pin/i, "no property-pin brief lines");
 });
