@@ -6,7 +6,7 @@ for (const [token, escaped] of [
   ["\tplugins", "\\x09plugins"],
   ["plugins\t", "plugins\\x09"],
 ]) {
-  test(`reports a tab in both metadata tokens: ${escaped}`, () => {
+  test(`a tab in a metadata token: a problem on Builds on, a warning on Files: ${escaped}`, () => {
     const plan = [
       "## Steps",
       "",
@@ -22,12 +22,14 @@ for (const [token, escaped] of [
       "| AC-1 | 1 | `node --version` |",
     ].join("\n");
 
-    const { problems } = parsePlan(plan, process.env.PATH, process.cwd(), null, "HEAD");
-    const labels = problems
-      .filter((problem) => problem.startsWith("step 1:") && problem.includes(escaped))
-      .map((problem) => problem.match(/"(Files|Builds on)"/)?.[1])
-      .filter(Boolean)
-      .sort();
-    assert.deepEqual(labels, ["Builds on", "Files"], JSON.stringify(problems));
+    const { problems, warnings } = parsePlan(plan, process.env.PATH, process.cwd(), null, "HEAD");
+    const labelsOf = (list) =>
+      list
+        .filter((line) => line.startsWith("step 1:") && line.includes(escaped))
+        .map((line) => line.match(/"(Files|Builds on)"/)?.[1])
+        .filter(Boolean)
+        .sort();
+    assert.deepEqual(labelsOf(problems), ["Builds on"], JSON.stringify(problems));
+    assert.deepEqual(labelsOf(warnings), ["Files"], JSON.stringify(warnings));
   });
 }

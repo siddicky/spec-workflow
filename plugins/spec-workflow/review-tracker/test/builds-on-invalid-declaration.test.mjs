@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { parsePlan } from "../server/impl.mjs";
 
-test("an invalid Files token is reported with its step", () => {
+test("an invalid Files token is a warning with its step, not a plan problem", () => {
   const token = "src/../bad.mjs";
   const plan = [
     "## Steps",
@@ -18,9 +18,10 @@ test("an invalid Files token is reported with its step", () => {
     "| AC-1 | 1 | `node --version` |",
   ].join("\n");
 
-  const { problems } = parsePlan(plan, process.env.PATH, process.cwd(), null, "HEAD");
+  const { problems, warnings } = parsePlan(plan, process.env.PATH, process.cwd(), null, "HEAD");
   assert.ok(
-    problems.some((problem) => problem.startsWith("step 1:") && problem.includes(token)),
-    JSON.stringify(problems),
+    warnings.some((warning) => warning.startsWith("step 1:") && warning.includes(token)),
+    JSON.stringify(warnings),
   );
+  assert.ok(!problems.some((problem) => problem.includes(token)), JSON.stringify(problems));
 });

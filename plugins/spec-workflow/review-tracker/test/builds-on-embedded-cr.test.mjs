@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { parsePlan } from "../server/impl.mjs";
 
-test("reports an embedded carriage return in a Files token", () => {
+test("warns about an embedded carriage return in a Files token", () => {
   const plan = [
     "## Steps",
     "",
@@ -18,11 +18,12 @@ test("reports an embedded carriage return in a Files token", () => {
     "| AC-1 | 1 | `node --version` |",
   ].join("\n");
 
-  const { problems } = parsePlan(plan, process.env.PATH, process.cwd(), null, "HEAD");
+  const { problems, warnings } = parsePlan(plan, process.env.PATH, process.cwd(), null, "HEAD");
   assert.ok(
-    problems.some((problem) =>
-      problem.startsWith('step 1: "Files"') && problem.includes("bad\\x0dpath")
+    warnings.some((warning) =>
+      warning.startsWith('step 1: "Files"') && warning.includes("bad\\x0dpath")
     ),
-    JSON.stringify(problems),
+    JSON.stringify(warnings),
   );
+  assert.ok(!problems.some((problem) => problem.includes("bad\\x0dpath")), JSON.stringify(problems));
 });
