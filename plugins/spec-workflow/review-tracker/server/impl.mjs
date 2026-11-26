@@ -740,8 +740,9 @@ function buildsOnFindings(steps, where, multi, problems, warnings) {
   const esc = (t) => String(t).replace(/[\x00-\x1f\x7f-\x9f]|[^\S ]/g, (c) => (c.charCodeAt(0) < 256 ? `\\x${c.charCodeAt(0).toString(16).padStart(2, "0")}` : `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`));
   const invalid = (n, label, p) => `step ${n}: "${label}" cites \`${esc(p)}\`, which is not a repo-relative path (empty, absolute, or with a "..", "." or empty segment, a leading "./" or a trailing "/")`;
   for (const s of steps) {
-    for (const p of s.files_line) if (badRepoPath(p)) problems.push(invalid(s.n, "Files", p));
-    // a warning, not a problem: plans written before this rule name files without backticks and must still build
+    // warnings, not problems: plans written before this rule name files without backticks or with a directory and must still
+    // build; such a token declares nothing and satisfies no citation
+    for (const p of s.files_line) if (badRepoPath(p)) warnings.push(invalid(s.n, "Files", p));
     for (const u of s.files_unparsed) warnings.push(`step ${s.n}: "Files: ${esc(u.slice(0, 80))}" names no backticked path and is not "none" or "nothing (new)", so the step declares no file`);
     if (s.builds_on === null) {
       warnings.push(`step ${s.n}: no "Builds on:" line (backticked repo-relative paths, or "nothing (new)"), so what the step needs from the base is not checked`);
@@ -1021,9 +1022,10 @@ export function parsePlan(text, pathEnv, repo, ws = null, base = null) {
 // globToRe lives with the test-path matcher (server/test-paths.mjs), which the runners load too.
 export { globToRe };
 
-// A step "names" a file when its text contains the path or the file's basename.
+// A step "names" a file when its text contains the path or the file's basename. Its "Builds on:" lines are not searched: they
+// cite files the step reads, not files it declares (the same recogniser declaredPaths uses, so the two cannot drift).
 export const stepNames = (stepText, file) => {
-  const t = String(stepText ?? "");
+  const t = withoutBuildsOn(stepText);
   return t.includes(file) || t.includes(path.basename(file));
 };
 

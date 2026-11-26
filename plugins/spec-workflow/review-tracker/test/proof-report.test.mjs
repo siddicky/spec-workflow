@@ -44,26 +44,48 @@ async function buildToComplete(build, steps, { repoOfStep = () => null } = {}) {
   return merged;
 }
 
-test("P-3.1 a new-rules run closed complete opens with ## Proof, one row per criterion in plan order with the receipt id and the integration revision", async () => {
+test("P-3.1 a new-rules run closed complete opens with ## Proof, one row per criterion in plan order with the receipt id and the integration revision, taken from the last merge of a build over two waves", async () => {
   dock.setControl({ exec: execRules(claimsOf({ steps: 3 })) });
   const repo = makeRepo(root, "p31", { stateDir });
   const build = await createNewRulesBuild(tools, root, { name: "p31", repo });
-  await buildToComplete(build, 3);
+  // two waves: T-1 alone, then T-2 and T-3 together, each wave merged and gate-reviewed
+  const wave = async (tasks) => {
+    await D.call("route_wave", { run_id: build.run_id, candidates: tasks.map((task_id) => ({ task_id })) });
+    for (const task of tasks) {
+      const n = Number(task.slice(2));
+      const { lane } = await D.iterate(build, task, `mkdir -p src && echo ${n} > src/f${n}.txt`);
+      await D.attest(build, lane.lane_id, task);
+    }
+    const merged = await D.merge(build);
+    assert.equal(merged.all_checks_passed, true);
+    await D.gateReview(build);
+  };
+  await wave(["T-1"]);
+  await wave(["T-2", "T-3"]);
+  await D.call("close_impl_run", { run_id: build.run_id, outcome: "complete", reason: "fixture" });
   const state = read(build.state_file);
-  const evidence = state.waves.at(-1).merge.runtime_evidence;
+  const merges = state.waves.filter((w) => w.merge).map((w) => w.merge);
+  assert.equal(merges.length, 2, "two merged waves");
+  const [first, last] = merges;
+  assert.notEqual(first.head_sha, last.head_sha, "the two merged heads differ");
+  const evidence = last.runtime_evidence;
   assert.deepEqual(Object.keys(evidence).sort(), ["AC-1", "AC-2", "AC-3"]);
+  assert.ok(first.runtime_evidence["AC-1"], "AC-1 has a receipt on the first merge");
+  assert.notEqual(first.runtime_evidence["AC-1"], evidence["AC-1"], "AC-1: the receipt ids differ between the waves");
   const text = reportOf(build);
   assert.match(text.split("\n")[0], /^# spec-ralph report:/);
   assert.match(sectionAfterTitle(text), /^## Proof\n/);
   const proof = text.split("\n## ")[1];
   assert.match(proof, /\| Criterion \| Proof \| Revision \|/);
-  const head = state.waves.at(-1).merge.head_sha;
+  const head = last.head_sha;
   assert.match(head, /^[0-9a-f]{40}$/);
   const rows = proofTable(text);
   assert.deepEqual(rows.map((r) => r[0]), ["AC-1", "AC-2", "AC-3"]);
   for (const [ac, proofCell, revision] of rows) {
-    assert.ok(proofCell.includes(evidence[ac]), `${ac}: receipt ${evidence[ac]}`);
-    assert.ok(revision.includes(head), `${ac}: revision ${head}`);
+    assert.ok(proofCell.includes(evidence[ac]), `${ac}: the last merge's receipt ${evidence[ac]}`);
+    if (first.runtime_evidence[ac]) assert.ok(!proofCell.includes(first.runtime_evidence[ac]), `${ac}: not the first merge's receipt`);
+    assert.ok(revision.includes(head), `${ac}: the last merge's revision ${head}`);
+    assert.ok(!revision.includes(first.head_sha), `${ac}: not the first merge's revision`);
   }
   assert.ok(text.includes("## QA receipts"), "the QA receipts section stays");
   assert.ok(text.indexOf("## Proof") < text.indexOf("## QA receipts"));

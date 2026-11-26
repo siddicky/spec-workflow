@@ -161,23 +161,30 @@ test("P-10.5 with a branch checked out that has the cited path and a recipe whos
   assert.match(out.builds_on_checked_in.repo.source, /base_branch main/);
 });
 
-test("P-10.6 create_impl_run with a checkout that is not the base branch's tip is refused naming the repo and branch, even when the checkout has the path; with the path on the base branch it is created", async () => {
-  const bad = makeRepo(root, "p106-topic", { stateDir });
-  git(bad, "checkout", "-q", "-b", "topic");
-  write(path.join(bad, "src", "topic-only.txt"), "only on topic\n");
-  git(bad, "add", ".");
-  git(bad, "commit", "-qm", "topic");
-  const planBad = plan([{ builds: "nothing" }, { builds: ["src/topic-only.txt"] }]);
-  const msg = await refused(tools.create_impl_run.run(callFor(planBad, { repo: bad }, 2)));
-  assert.ok(msg.includes(bad), msg);
+test("P-10.6 create_impl_run with a checkout that is not the base branch's tip is refused naming the repo and branch, even when the checkout has the path; the same plan, with the path committed on the base branch and that branch checked out, is created", async () => {
+  const repo = makeRepo(root, "p106", { stateDir });
+  git(repo, "checkout", "-q", "-b", "topic");
+  write(path.join(repo, "src", "topic-only.txt"), "only on topic\n");
+  git(repo, "add", ".");
+  git(repo, "commit", "-qm", "topic");
+  const planFile = plan([{ builds: "nothing" }, { builds: ["src/topic-only.txt"] }]);
+  const call = callFor(planFile, { repo }, 2);
+  const msg = await refused(tools.create_impl_run.run(call));
+  assert.ok(msg.includes(repo), msg);
   assert.match(msg, /not the tip of main/);
-  assert.equal(hasRunDir(bad), false);
+  assert.equal(hasRunDir(repo), false);
 
-  const good = makeRepo(root, "p106-main", { stateDir, files: { "src/on-main.txt": "on main\n" } });
-  const planGood = plan([{ builds: "nothing" }, { builds: ["src/on-main.txt"] }]);
-  const build = await createNewRulesBuild(tools, root, { name: "p106", repo: good, plan: planGood, plan_opts: { steps: 2 } });
+  // the operator corrects the base: the cited file is committed on main and main is checked out; same repo, same plan, same call
+  git(repo, "checkout", "-q", "main");
+  write(path.join(repo, "src", "topic-only.txt"), "now on main\n");
+  git(repo, "add", ".");
+  git(repo, "commit", "-qm", "the cited file, on main");
+  assert.equal(git(repo, "rev-parse", "--abbrev-ref", "HEAD"), "main");
+  await passingPreflight(tools, root, call);
+  const build = await tools.create_impl_run.run(call);
   assert.equal(build.resumed, false);
-  assert.equal(git(good, "rev-parse", "--abbrev-ref", "HEAD"), "main");
+  assert.ok(hasRunDir(repo), "the run is created");
+  assert.equal(git(repo, "rev-parse", "--abbrev-ref", "HEAD"), "main");
 });
 
 test("P-10.7 in a two-repo plan a Builds on path is checked in the step's own repo: one only in the other repo's base commit is a problem, one in its own is not", async () => {
