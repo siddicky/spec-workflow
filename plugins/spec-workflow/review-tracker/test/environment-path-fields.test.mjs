@@ -139,7 +139,7 @@ const secretFields = [
   ["secrets file", (v) => ({ services: { app: { image: "x" } }, secrets: { s: { file: v } } })],
   ["configs file", (v) => ({ services: { app: { image: "x" } }, configs: { c: { file: v } } })],
 ];
-const spellings = ["secrets/local.env", "./secrets/local.env", "secrets//local.env", ".//secrets/local.env", "secrets/./local.env", "secrets/x/../local.env", "secrets\\local.env", "./secrets//x/..//local.env"];
+const spellings = ["secrets/local.env", "secrets/local.env/", "./secrets/local.env", "secrets//local.env", ".//secrets/local.env", "secrets/./local.env", "secrets/x/../local.env", "secrets\\local.env", "./secrets//x/..//local.env"];
 
 test("a declared secret file is refused in every Compose field and every spelling of its path", (t) => {
   const repo = fs.mkdtempSync(path.join(os.tmpdir(), "rt-env-secret-fields-"));
@@ -159,7 +159,7 @@ test("a declared secret file is refused in every Compose field and every spellin
       assert.match(problemsFor("secrets/local.env", build(spelling)), /referred to by the Compose model/, `${label}: ${spelling}`);
     }
     // the declared path is spelled differently too
-    for (const declared of ["./secrets//local.env", "secrets/x/../local.env", "secrets\\local.env"]) {
+    for (const declared of ["./secrets//local.env", "secrets/local.env/", "secrets/x/../local.env", "secrets\\local.env"]) {
       assert.match(problemsFor(declared, build("secrets/local.env")), /referred to by the Compose model/, `${label}: declared ${declared}`);
     }
     // an unrelated path is not a reference

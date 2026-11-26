@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { loadRecipe } from "../server/environment.mjs";
 
 test("a required service must be explicitly defined in the Compose model", (t) => {
-  const repo = fs.mkdtempSync(path.resolve(".environment-service-test-"));
+  const repo = fs.mkdtempSync(path.join(os.tmpdir(), "environment-service-test-"));
   t.after(() => fs.rmSync(repo, { recursive: true, force: true }));
   execFileSync("git", ["init", "-q", repo]);
   const recipeDir = path.join(repo, ".spec-ralph");

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
 import { test } from "node:test";
@@ -9,7 +10,7 @@ import { approveEnvironment } from "../bin/approve-environment.mjs";
 import { approvedRecipe } from "../server/environment.mjs";
 
 test("a response to the displayed hash cannot approve revised recipe bytes", async (t) => {
-  const repo = fs.mkdtempSync(path.resolve(".environment-approval-test-"));
+  const repo = fs.mkdtempSync(path.join(os.tmpdir(), "environment-approval-test-"));
   t.after(() => fs.rmSync(repo, { recursive: true, force: true }));
   execFileSync("git", ["init", "-q", repo]);
   fs.writeFileSync(path.join(repo, ".gitignore"), "/.spec-ralph/\n");
