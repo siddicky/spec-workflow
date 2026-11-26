@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   createNewRulesBuild,
   makeRepo,
@@ -21,9 +22,7 @@ test("a criterion check may mention the property runner in a shell comment", asy
     HOME: home,
     REVIEW_TRACKER_NO_STDIO: "1",
     REVIEW_TRACKER_STATE_DIR: stateDir,
-    REVIEW_TRACKER_COMPANION_ROOT: path.resolve(
-      "plugins/spec-workflow/review-tracker/companions",
-    ),
+    REVIEW_TRACKER_COMPANION_ROOT: fileURLToPath(new URL("../companions", import.meta.url)),
   });
   delete process.env.TYPESAFE_API_KEY;
   delete process.env.REVIEW_TRACKER_JEV_FAKE;

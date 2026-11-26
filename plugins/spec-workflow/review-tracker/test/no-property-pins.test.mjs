@@ -6,8 +6,9 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
+import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
-import { tmpRoot, read, write, makeRepo, planText, claimsOf, execRules, runtimeFor, createNewRulesBuild, installFakeDocker, drivers, refused } from "./helpers/realign.mjs";
+import { tmpRoot, read, write, makeRepo, planText, writePlan, claimsOf, execRules, runtimeFor, createNewRulesBuild, passingPreflight, installFakeDocker, drivers, refused } from "./helpers/realign.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const root = tmpRoot("rt-no-property-pins-");
@@ -22,7 +23,7 @@ Object.assign(process.env, {
 delete process.env.TYPESAFE_API_KEY;
 delete process.env.REVIEW_TRACKER_JEV_FAKE;
 delete process.env.SPEC_RALPH_EXECUTOR_CMD;
-const { tools } = await import("../server/review-tracker.mjs");
+const { tools, setLegacyRules } = await import("../server/review-tracker.mjs");
 const dock = installFakeDocker(root, { exec: execRules(claimsOf({ steps: 1 })) });
 const D = drivers(tools);
 
@@ -32,7 +33,24 @@ const planWith = (name, edit, opts = {}) => {
   write(file, edit(planText({ steps: 1, ...opts })));
   return file;
 };
-const refusal = (name, plan) => refused(createNewRulesBuild(tools, root, { name, repo: makeRepo(root, name, { stateDir }), plan, plan_opts: { steps: 1 } }));
+// create_impl_run's own refusal. The helper createNewRulesBuild cannot show it: its preflight requires ready: true and throws
+// first. Here a passing preflight is recorded for the same repo, path_env and recipe with a plain plan (the pass record is
+// not keyed on the plan), then create_impl_run is called directly with the property plan. The refusal therefore cannot come
+// from a missing preflight pass; a control call afterwards creates a build from the plain plan on the same record, which
+// shows the record was valid. If create_impl_run stopped refusing property data, the call would create a run and the
+// "was not refused" check would fail.
+const refusal = async (name, plan, { runtime } = {}) => {
+  const repo = makeRepo(root, name, { stateDir });
+  const base = { repo, path_env: process.env.PATH, qa_mcp_servers: { playwright: null } };
+  const plainCall = { ...base, plan_path: writePlan(root, `${name}-plain`, { steps: 1 }), runtime: runtimeFor(claimsOf({ steps: 1 })) };
+  const pre = await passingPreflight(tools, root, plainCall);
+  assert.equal(pre.ready, true);
+  const msg = await refused(tools.create_impl_run.run({ ...base, plan_path: plan, runtime: runtime ?? runtimeFor(claimsOf({ steps: 1 })) }));
+  assert.doesNotMatch(msg, /no preflight pass/, "the refusal is not a missing preflight pass");
+  const control = await tools.create_impl_run.run(plainCall);
+  assert.equal(control.resumed, false, "the recorded preflight pass was valid: the plain plan creates a build");
+  return msg;
+};
 const PIN = "\n## Pins\n\n- P-1.1 [property: model] At most one charge is recorded.\n  - Covers: `src/f1.txt`\n";
 
 test("P-13.1 a plan with a [property: model] pin is refused with a message that names spec-guard", async () => {
@@ -63,7 +81,7 @@ test("a pin whose supplied runtime check runs tlc-check.sh is refused with a mes
   const plan = planWith(name, (t) => t + "\n## Pins\n\n- P-1.1 The receipt records one charge.\n");
   const runtime = runtimeFor(["AC-1"]);
   runtime.checks["P-1.1"] = { service: "web", argv: ["sh", "formal/p/tlc-check.sh", "P-1.1"], expected: "P-1.1: holds", observation: "P-1.1 holds" };
-  const msg = await refused(createNewRulesBuild(tools, root, { name, repo: makeRepo(root, name, { stateDir }), plan, plan_opts: { steps: 1 }, runtime }));
+  const msg = await refusal(name, plan, { runtime });
   assert.match(msg, /spec-guard/);
   assert.match(msg, /tlc-check\.sh/);
 });
@@ -74,13 +92,21 @@ test("P-13.1 a plan with none of these is not refused for property pins", async 
 });
 
 test("P-13.2 an open run created before this release, whose state has property pins and no rules stamp, is returned as resumed", async () => {
-  const args = { name: "p132", repo: makeRepo(root, "p132", { stateDir }), plan_opts: { steps: 1 } };
-  const first = await createNewRulesBuild(tools, root, args);
+  // the first run is created under the old rules from a plan WITH a property pin and a bound file; no stamp is left on it
+  const model = "---- MODULE Rules ----\n====\n";
+  const repo = makeRepo(root, "p132", { stateDir, files: { "formal/Rules.tla": model } });
+  const digest = crypto.createHash("sha256").update(model).digest("hex");
+  const plan = planWith("p132", (t) => `${t}${PIN}\n## Property files\n\n- P-1.1 \`formal/Rules.tla\` sha256:${digest}\n`);
+  const args = { plan_path: plan, repo, path_env: process.env.PATH, qa_mcp_servers: { playwright: null }, setup_cmds: [] };
+  setLegacyRules(true);
+  let first;
+  try { first = await tools.create_impl_run.run(args); } finally { setLegacyRules(false); }
   const state = read(first.state_file);
+  assert.ok(state.acs.some((a) => (a.pins ?? []).some((p) => p.property)), "the run starts with a property pin in its state");
   delete state.rules;
-  state.acs[0].pins = [{ id: "P-1.1", text: "At most one charge is recorded.", property: { kind: "model", covers: ["src/f1.txt"], files: [{ path: "formal/Rules.tla", sha256: "0".repeat(64) }] } }];
   write(first.state_file, state);
-  const second = await createNewRulesBuild(tools, root, args);
+  // under the new rules the open run is returned as it is, plan and all
+  const second = await tools.create_impl_run.run(args);
   assert.equal(second.resumed, true);
   assert.equal(second.run_id, first.run_id);
 });
