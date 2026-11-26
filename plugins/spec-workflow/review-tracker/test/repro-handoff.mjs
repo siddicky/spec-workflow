@@ -650,7 +650,7 @@ try {
     const m1 = await merge(run);
     const rows = m1.manifest.checks.merge;
     assert.deepEqual(rows.map((c) => [c.ac, c.cmd, c.repro, c.lane]), [[null, REPRO_CMD, "T-1/R-1", laneId]], "the repro is a merge check of this wave");
-    assert.equal(rows[0].check_kind, "static_assertion", "judged as lane-iter judged it");
+    assert.equal(rows[0].check_kind, "behavioral_test", "the merge needs evidence that a test ran");
     assert.equal(m1.rec.all_checks_passed, true);
     const [r] = repo1(run);
     assert.equal(r.merge.passed, true); assert.equal(r.merge.wave, 1); assert.equal(r.merge_passed_wave, 1);

@@ -258,18 +258,26 @@ const RUNNER_CMD = { test: (cmd) => String(cmd).split(/&&|\|\||[;|\n]/).some((se
   return !INSPECT_ONLY.has(words[0]) && RUNNER_WORD.test(seg);
 }) };
 // `go test` without -json: "--- PASS/FAIL" lines with -v, else one "ok <pkg> <time>" / "FAIL <pkg>" line per package.
-function goPlainCounts(text, cmd = "") {
+function goPlainCounts(text, cmd = "", strict = false) {
   // -list, -run '^$' and friends print an ok footer without running a test
   if (/\s-(?:test\.)?list\b|\s-(?:test\.)?run[= ]['"]?\^\$/.test(cmd)) return null;
+  const pkgs = [...text.matchAll(/^(ok|FAIL)\s+\S+\s+(?:\d+(?:\.\d+)?s|\(cached\))(.*)$/gm)];
+  // a package reported as (cached) replays an earlier result: no test ran on this invocation
+  const cached = strict ? pkgs.filter((m) => /\(cached\)/.test(m[0])).length : 0;
   const verbose = [...text.matchAll(/^\s*--- (PASS|FAIL|SKIP): /gm)];
   if (verbose.length) {
-    const ran = verbose.filter((m) => m[1] !== "SKIP").length;
+    const ran = strict && pkgs.length && cached === pkgs.length ? 0 : verbose.filter((m) => m[1] !== "SKIP").length;
     return { executed: ran, selected: verbose.length };
   }
-  const pkgs = [...text.matchAll(/^(ok|FAIL)\s+\S+\s+(?:\d+(?:\.\d+)?s|\(cached\))(.*)$/gm)];
   if (!pkgs.length) return null;
-  const ran = pkgs.filter((m) => !/no tests to run/.test(m[2])).length;
+  const ran = pkgs.filter((m) => !(strict && /\(cached\)/.test(m[0])) && !/no tests to run/.test(m[2])).length;
   return { executed: ran, selected: null };
+}
+
+// node --test reports a file in which --test-name-pattern matched no test as one passing entry named after the file
+// ("✔ a.test.mjs (3ms)", TAP "ok 1 - a.test.mjs"): it counts in "tests"/"pass" but no test body ran.
+function nodeFileEntries(text) {
+  return [...text.matchAll(/^(?:✔|ok \d+ -) (?:\S*[\\/])?[^\s\\/]+\.[cm]?[jt]sx?(?: \([\d.]+m?s\))?\s*$/gm)].length;
 }
 
 export function checkResult(check, row, { revision = null, cwd = null, environment = null } = {}) {
@@ -277,6 +285,10 @@ export function checkResult(check, row, { revision = null, cwd = null, environme
   const kind = check.check_kind ?? (RUNNER_CMD.test(check.cmd ?? "") || nonRunReason(text) !== null ? "behavioral_test" : "static_assertion");
   const kindValid = ["behavioral_test", "regression_check", "static_assertion", "manual_evidence"].includes(kind);
   const testKind = ["behavioral_test", "regression_check"].includes(kind);
+  // a row marked require_ran (a merge reproduction) counts only tests whose body ran on this invocation: not a skipped unittest,
+  // a pending RSpec example, a skipped dotnet test, a cached Go package, or the entry node --test reports for a file whose
+  // name pattern matched no test
+  const strict = check.require_ran === true;
   let selected = null, executed = null, adapter = null;
   // JSON runner reports are preferable to prose when a command emits them.
   try {
@@ -286,11 +298,13 @@ export function checkResult(check, row, { revision = null, cwd = null, environme
   } catch {}
   if (executed === null) {
     const events = text.trim().split("\n").flatMap((line) => { try { const event = JSON.parse(line); return event && typeof event === "object" && !Array.isArray(event) ? [event] : []; } catch { return []; } });
-    const goTests = events.filter((e) => e.Test && ["pass", "fail"].includes(e.Action));
+    // go test -json replays a cached package's events: its output says "(cached)"
+    const cachedPkgs = new Set(!strict ? [] : events.filter((e) => e.Action === "output" && /\(cached\)/.test(e.Output ?? "")).map((e) => e.Package));
+    const goTests = events.filter((e) => e.Test && ["pass", "fail"].includes(e.Action) && !cachedPkgs.has(e.Package));
     if (goTests.length) { adapter = "go-json"; executed = new Set(goTests.map((e) => `${e.Package}:${e.Test}`)).size; }
     const pytest = events.find((e) => e.summary && Number.isInteger(e.summary.collected));
     if (pytest) { adapter = "pytest-json"; selected = pytest.summary.collected; executed = (pytest.summary.passed ?? 0) + (pytest.summary.failed ?? 0); }
-    const goPlain = goPlainCounts(text, check.cmd ?? "");
+    const goPlain = goPlainCounts(text, check.cmd ?? "", strict);
     if (goPlain) { adapter = "go"; executed = goPlain.executed; selected = goPlain.selected; }
     const dotnet = [...text.matchAll(/(?:Passed|Failed)!\s+-\s+Failed:\s*(\d+),\s*Passed:\s*(\d+),\s*Skipped:\s*(\d+),\s*Total:\s*(\d+)/g)];
     if (dotnet.length) { adapter = "dotnet"; executed = dotnet.reduce((n, m) => n + Number(m[1]) + Number(m[2]), 0); selected = dotnet.reduce((n, m) => n + Number(m[4]), 0); }
@@ -298,9 +312,21 @@ export function checkResult(check, row, { revision = null, cwd = null, environme
     const mtp = [...text.matchAll(/Test run summary:[^\n]*\n\s*total:\s*(\d+)\s*\n\s*failed:\s*(\d+)\s*\n\s*succeeded:\s*(\d+)\s*\n\s*skipped:\s*(\d+)/g)];
     if (mtp.length && !dotnet.length) { adapter = "dotnet-mtp"; executed = mtp.reduce((n, m) => n + Number(m[2]) + Number(m[3]), 0); selected = mtp.reduce((n, m) => n + Number(m[1]), 0); }
     const tapPass = text.match(/^(?:#|ℹ) pass (\d+)\s*$/m), tapFail = text.match(/^(?:#|ℹ) fail (\d+)\s*$/m);
-    if (tapPass && tapFail) { adapter = "node-tap"; executed = Number(tapPass[1]) + Number(tapFail[1]); selected = Number(text.match(/^(?:#|ℹ) tests (\d+)\s*$/m)?.[1] ?? executed); }
+    if (tapPass && tapFail) {
+      // a file in which the name pattern matched no test is reported as one passing entry named after the file: no test ran
+      const files = strict ? nodeFileEntries(text) : 0;
+      adapter = "node-tap"; executed = Math.max(0, Number(tapPass[1]) + Number(tapFail[1]) - files); selected = Math.max(0, Number(text.match(/^(?:#|ℹ) tests (\d+)\s*$/m)?.[1] ?? executed + files) - files);
+    }
   }
   if (executed === null) {
+    const sum = (re) => [...text.matchAll(re)].reduce((n, m) => n + Number(m[1]), 0);
+    // what a runner counts but did not run on this invocation: a skipped unittest, a pending RSpec example, a skipped dotnet test
+    const notRun = !strict ? {} : {
+      "node-tap": () => nodeFileEntries(text),
+      unittest: () => sum(/^(?:OK|FAILED) \([^)]*\bskipped=(\d+)/gm),
+      rspec: () => sum(/\d+ examples?, \d+ failures?(?:, \d+ errors? occurred outside of examples)?, (\d+) pending/g),
+      dotnet: () => sum(/^\s*Skipped:\s*(\d+)/gm),
+    };
     const patterns = [
       ["node-tap", /^(?:#|ℹ) tests (\d+)\s*$/gm], ["unittest", /Ran (\d+) tests?/g],
       ["cargo", /test result:.*?(\d+) passed; (\d+) failed/g], ["pytest", /(?:^|[=, ])(\d+) passed(?:[, ]|$)/gm],
@@ -309,7 +335,7 @@ export function checkResult(check, row, { revision = null, cwd = null, environme
     ];
     for (const [name, pattern] of patterns) {
       const matches = [...text.matchAll(pattern)];
-      if (matches.length) { adapter = name; executed = matches.reduce((sum, m) => sum + Number(m[1] ?? 0) + (["cargo", "vitest-jest", "vitest"].includes(name) ? Number(m[2] ?? 0) : 0), 0); break; }
+      if (matches.length) { adapter = name; executed = Math.max(0, matches.reduce((sum, m) => sum + Number(m[1] ?? 0) + (["cargo", "vitest-jest", "vitest"].includes(name) ? Number(m[2] ?? 0) : 0), 0) - (notRun[name]?.() ?? 0)); break; }
     }
   }
   if (selected !== null && (!Number.isInteger(selected) || selected < 0)) selected = null;
