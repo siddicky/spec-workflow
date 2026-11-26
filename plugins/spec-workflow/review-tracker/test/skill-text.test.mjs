@@ -90,7 +90,7 @@ test("P-17.1 the flow skill's stage table has a spec-guard row after stage 3 wit
   assert.match(cells[2], /complete/, "input: a build closed complete");
   assert.match(cells[2], /known issue/i, "input: chosen known issues");
   assert.match(cells[2], /chose|chosen|choose/i, "input: the operator's choice");
-  assert.match(cells[3], /\.guards\.md/, "output: the guards file");
+  assert.match(cells[3], /\.claude\/specs\/<slug>\.guards\.md/, "output: the guards file beside the spec, at .claude/specs/<slug>.guards.md");
 });
 
 test("P-17.2 the flow skill's final brief lists the open known issues as deferred edge cases, offers the guard stage and says it starts only on Go", () => {
