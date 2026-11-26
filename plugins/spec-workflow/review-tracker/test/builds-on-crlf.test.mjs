@@ -23,4 +23,13 @@ test("CRLF line separators are not part of Files and Builds on markers", () => {
   const { tasks, problems } = parsePlan(plan, process.env.PATH, process.cwd(), null, "HEAD");
   assert.deepEqual(tasks.map((task) => task.builds_on), [[]]);
   assert.deepEqual(problems, []);
+
+  // The same plan parses the same whatever its final line ending is.
+  const lf = plan.replace(/\r\n/g, "\n");
+  const variants = [plan, plan.replace(/\r\n$/, ""), plan.replace(/\r\n$/, "\r\n\r\n"), lf, lf.replace(/\n$/, "")];
+  for (const v of variants) {
+    const r = parsePlan(v, process.env.PATH, process.cwd(), null, "HEAD");
+    assert.deepEqual(r.tasks.map((t) => t.builds_on), [[]]);
+    assert.deepEqual(r.problems, []);
+  }
 });

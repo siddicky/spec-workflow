@@ -172,7 +172,7 @@ const NOTHING_NEW_RE = /^nothing \(new\)\.?$/i;
 // a "Files:" value that says the step declares no files (an empty value is the same)
 const NO_FILES_RE = /^(?:|none|n\/a|nothing \(new\))\.?$/i;
 // a line terminator is not content: plan text is split into lines on CRLF, LF or a lone CR, once, here
-const LINE_END_RE = /\r\n|\r|\n/;
+const LINE_END_RE = /\r?\n/;
 const SPANS_ONLY_RE = /^\s*(?:[-*+]\s+)?(?:`[^`]+`[\s,;]*)+$/;
 function withoutBuildsOn(text) {
   const kept = [];
