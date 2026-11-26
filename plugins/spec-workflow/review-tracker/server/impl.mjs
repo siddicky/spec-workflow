@@ -985,6 +985,8 @@ export function parsePlan(text, pathEnv, repo, ws = null, base = null) {
       plan_step: String(s.n),
       step_text: s.text,
       names_text: s.names_text,
+      // the paths the step declares, decided at parse time from the FULL step body (step_text is clipped)
+      files: s.files,
       depends_on: (s.depends ?? []).filter((n) => stepNums.has(n) && n !== s.n).map((n) => `T-${n}`),
       ...(s.builds_on ? { builds_on: s.builds_on } : {}),
       ac_refs: mine.map((a) => a.ac),
@@ -1038,6 +1040,9 @@ export const stepNames = (stepText, file) => {
 const taskNames = (task, file) => typeof task.names_text === "string"
   ? task.names_text.includes(file) || task.names_text.includes(path.basename(file))
   : stepNames(task.step_text, file);
+// The routing form: the paths a task declares are stored on it at parse time (task.files), for the same reason as names_text. A
+// task without the field (an open run's saved state, or a task made by the harness, whose step_text is whole) falls back to step_text.
+const taskPaths = (task) => Array.isArray(task.files) ? task.files : declaredPaths(task.step_text);
 
 // Edits that fail the iteration: a check's own program script modified or deleted, or a file under a
 // protected path changed, unless the step names it (the literal stepNames match: no model judges intent).
@@ -3683,7 +3688,7 @@ export function registerImplTools(tools, H) {
       const waveN = s.wave + 1;
       const rows = cands
         // a workspace run keeps lanes off the same file of the same repo: api:src/x.ts and web:src/x.ts do not clash
-        .map((t) => ({ task: t, paths: declaredPaths(t.step_text).map((p) => (multi(s) ? `${taskRepo(s, t)}:${p}` : p)), outcome: null, reason: "" }))
+        .map((t) => ({ task: t, paths: taskPaths(t).map((p) => (multi(s) ? `${taskRepo(s, t)}:${p}` : p)), outcome: null, reason: "" }))
         .sort((a, b) => (REPAIR_SOURCES.has(b.task.source) ? 1 : 0) - (REPAIR_SOURCES.has(a.task.source) ? 1 : 0) || taskNum(a.task) - taskNum(b.task));
       const picked = [];
       const clashes = [];
