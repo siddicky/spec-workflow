@@ -88,17 +88,12 @@ const CHECK_STRENGTH_TABLE = [
   "A check proving NEW behaviour is weak when it passes without that behaviour. A regression check protecting existing behaviour may pass on the base. A check is also weak when it runs a whole suite with no selector, uses a selector that matches no test while the runner still exits 0 (fix: make an empty run fail, for example --fail-on-empty-test-suite), has its result credited to a revision other than the one it ran against, only checks that a file exists, greps for text a comment could satisfy, or compares against a value copied from the implementation. A check meant to run tests that can pass having run none, or whose result is credited to a revision other than the one it ran against, is a gate defect: at least MAJOR (Realism: EXPECTED, gate_defect: true) whenever it is the evidence for an AC. Any other weak check that is the only evidence for an AC is a finding rated by the behaviour it leaves unpinned: MAJOR when that behaviour is on the routine path (Realism: EXPECTED), a known issue (MINOR, Realism: EDGE) when only an edge case is unpinned.",
 ];
 
-// Property pins ("P-3.1 [property: model] <rule>", files under "## Property files"): a model checker settles the rule
-// within bounds, so the reviewer judges the rule and its mapping, not one example per ordering.
-const PLAN_PROPERTY = [
-  "4. Property pins (a pin marked [property: model], its files under \"## Property files\"): read each bound file. For each such pin, judge in a row of its own:",
-  "   - the rule: is it the promise the spec makes, stated where the damage is observed (\"the provider records at most one charge\"), not as a count of local success responses?",
-  "   - the bounds (Normal.cfg): large enough to contain the orderings the promise is about (a timeout, a retry, a late response), small enough to finish well inside 600 seconds?",
-  "   - the witness: does the normal configuration have to reach the situation the promise is about (for example a timeout, then a retry, then the late response processed), so a model that quietly disables retries cannot pass?",
-  "   - the broken configuration (Broken.cfg): does it differ from Normal.cfg only in the guard, so its violation shows the guard is what keeps the rule?",
-  "   - the companions: an AC for what must remain possible, and a seam AC with an ordinary test that the code does what the model's guard assumes (changing only the production adapter must fail acceptance while the model stays green). A missing companion is a finding.",
-  "   A property pin needs no example test of its own; do not ask for one.",
+// Grounding: a plan step is checked against the spec's "## Project state" and its own "Builds on:" line, so a step
+// that ignores a stated limit or cites code that is not there is caught at plan review, not at build time.
+const PLAN_GROUNDING = [
+  "4. Grounding: read the spec's `## Project state`. For each plan step, read its `Builds on:` line and check that every cited path exists (in the repo the step belongs to) and that the step respects each limit the Project state states. Report a step that ignores a stated limit, or cites code that does not exist, as a must-fix with `Realism: EXPECTED`, naming the step, the path or limit, and what you checked.",
 ];
+// Property pins ("P-3.1 [property: model] <rule>", files under "## Property files"): kept for gates of runs under the old rules.
 const GATE_PROPERTY = [
   "   PROPERTY PINS in the AC list are decided by a model checker, not by an example test. A pin marked CREDITED and not touched by this wave gets no review from you. For one marked CREDITED and TOUCHED, read the changed model and covered files and classify the change, naming the seam test that ties the model to the code:",
   "   - no effect (the change does not reach what the model describes);",
@@ -125,7 +120,7 @@ const LENSES = {
       "2. Check that every spec AC maps to a plan step and a runnable check.",
       "3. Check strength:",
       ...CHECK_STRENGTH_TABLE,
-      ...PLAN_PROPERTY,
+      ...PLAN_GROUNDING,
     ],
     discover: [
       "## Your stance: discover (blind)",
