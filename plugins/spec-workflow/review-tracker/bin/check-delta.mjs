@@ -354,7 +354,12 @@ const FILE_SHAPE = /^(?:\S*[\\/])?[^\s\\/]+\.[cm]?[jt]sx?$/;
 function nodeFileEntries(text, cmd = "", cwd = null) {
   const names = nodeTestFileNames(cmd, cwd);
   let count = 0;
-  for (const m of text.matchAll(/^(?:✔|ok \d+ -) (.+?)(?: \([\d.]+m?s\))?\s*$/gm)) count += names ? names.has(m[1]) : FILE_SHAPE.test(m[1]);
+  // the TAP reporter escapes "\" and "#" in a title ("\\", "\#"); the spec reporter prints it as is. Unescape in one
+  // left-to-right pass before any comparison with a file name.
+  for (const m of text.matchAll(/^(?:✔|(ok \d+ -)) (.+?)(?: \([\d.]+m?s\))?\s*$/gm)) {
+    const title = m[1] ? m[2].replace(/\\([\\#])/g, "$1") : m[2];
+    count += names ? names.has(title) : FILE_SHAPE.test(title);
+  }
   return count;
 }
 

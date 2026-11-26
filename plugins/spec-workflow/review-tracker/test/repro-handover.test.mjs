@@ -337,3 +337,26 @@ test("a verbose go test that ran one passing test in an uncached package passes"
   assert.equal(row.acceptance_valid, true, row.acceptance_reason);
   assert.equal(row.executed_count, 1);
 });
+
+// ---- node's TAP reporter escapes "\" and "#" in a title; a file named with either is still a file entry
+test("a TAP file-only result for a test file whose name contains # fails the merge check", () => {
+  const row = nodeRow(`node --test --test-reporter=tap tests/repro#case.test.mjs`, tap("tests/repro\\#case.test.mjs"));
+  assert.equal(row.acceptance_valid, false);
+  assert.match(row.acceptance_reason, /exits without running a test/);
+});
+
+test("a TAP file-only result for a test file whose name contains a backslash fails the merge check", () => {
+  const row = nodeRow(`node --test --test-reporter=tap 'tests/a\\b.test.mjs'`, tap("tests/a\\\\b.test.mjs"));
+  assert.equal(row.acceptance_valid, false);
+});
+
+test("a real TAP test in a file whose name contains # passes the merge check", () => {
+  const row = nodeRow(`node --test --test-reporter=tap tests/repro#case.test.mjs`, tap("a real test"));
+  assert.equal(row.acceptance_valid, true, row.acceptance_reason);
+  assert.equal(row.executed_count, 1);
+});
+
+test("a real TAP test titled like the escaped file entry, not the file itself, still counts", () => {
+  const row = nodeRow(`node --test --test-reporter=tap tests/other.test.mjs`, tap("tests/repro\\#case.test.mjs"));
+  assert.equal(row.acceptance_valid, true, row.acceptance_reason);
+});
