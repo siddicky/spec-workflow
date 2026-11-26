@@ -367,9 +367,13 @@ const lastSegment = (p) => p.slice(p.lastIndexOf("/") + 1);
 // When the command names no file, node discovers them: a top-level entry that ends in a test-file extension is a file entry,
 // whatever characters precede it (a discovered path may contain spaces). A real test titled so is refused, which fails safe.
 const FILE_SHAPE = /\.[cm]?[jt]sx?$/;
-// A strict row (a merge reproduction) applies the rule to any command; an ordinary row only to a `node --test` run.
+// Node's own report: the TAP header with the top-level "# tests"/"# pass" summary, or the spec reporter's "ℹ tests"/"ℹ pass"
+// summary. It tells a Node test run whatever command produced it (`npm test`, `npm run x`, `npx ...` wrap `node --test`).
+const isNodeReport = (text) => /^(?:#|ℹ) tests \d+\s*$/m.test(text) && /^(?:#|ℹ) pass \d+\s*$/m.test(text) && (/^TAP version \d+/m.test(text) || /^ℹ tests \d+\s*$/m.test(text));
+// A strict row (a merge reproduction) applies the rule to any command; an ordinary row to a `node --test` run and to any
+// command whose output is Node's report.
 function nodeFileEntries(text, cmd = "", strict = false) {
-  if (!strict && !isNodeTestRun(cmd)) return 0;
+  if (!strict && !isNodeTestRun(cmd) && !isNodeReport(text)) return 0;
   const names = nodeTestFileNames(cmd);
   let count = 0;
   // the TAP reporter escapes "\" and "#" in a title ("\\", "\#"); the spec reporter prints it as is. Unescape in one

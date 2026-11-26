@@ -61,6 +61,42 @@ test("a real passing node --test run still passes, as an ordinary row and as a s
   }
 });
 
+// F-014: the rule follows the output, not the command: an npm script runs node --test too
+const SPEC_FILE_ONLY = (file) => `✔ ${file} (1.2ms)\nℹ tests 1\nℹ suites 0\nℹ pass 1\nℹ fail 0\nℹ cancelled 0\nℹ skipped 0\nℹ todo 0\nℹ duration_ms 20\n`;
+
+test("an ordinary npm-wrapped node test row whose only entry is the file fails as a non-run", () => {
+  for (const cmd of ["npm test", "npm run test", "npm t", "npx some-wrapper"]) {
+    for (const output of [FILE_ONLY("tests/a.test.mjs"), SPEC_FILE_ONLY("tests/a.test.mjs")]) {
+      const row = classify({ cmd, check_kind: "behavioral_test" }, output);
+      assert.equal(row.acceptance_valid, false, `${cmd}: ${JSON.stringify(row)}`);
+      assert.match(row.acceptance_reason, /exits without running a test/);
+    }
+  }
+});
+
+test("an ordinary npm-wrapped node test row with a real passing test passes", () => {
+  const file = path.join(root, "npm-real.test.mjs");
+  write(file, 'import test from "node:test";\ntest("one", () => {});\n');
+  for (const reporter of ["tap", "spec"]) {
+    const run = spawnSync(process.execPath, ["--test", `--test-reporter=${reporter}`, file], { encoding: "utf8", env: process.env });
+    assert.equal(run.status, 0, run.stderr);
+    const row = classify({ cmd: "npm test", check_kind: "behavioral_test" }, run.stdout);
+    assert.equal(row.acceptance_valid, true, `${reporter}: ${row.acceptance_reason}`);
+    assert.equal(row.executed_count, 1);
+  }
+});
+
+test("guard: a non-node command whose output is not Node's report keeps the ordinary result", () => {
+  // no TAP header and no Node summary: a file-named entry is not recognised as a file entry on an ordinary row
+  const output = "ok 1 - tests/a.test.mjs\n# tests 1\n# pass 1\n# fail 0\n";
+  const row = classify({ cmd: "./run-suite.sh", check_kind: "behavioral_test" }, output);
+  assert.equal(row.acceptance_valid, true, JSON.stringify(row));
+  assert.equal(row.executed_count, 1);
+  // the same output on a strict row is still refused
+  const strict = classify({ cmd: "./run-suite.sh", check_kind: "behavioral_test", require_ran: true }, output);
+  assert.equal(strict.acceptance_valid, false);
+});
+
 // ---- end to end: one real reproduction through the lane, attest and merge machinery; its command is then made an AC's check
 const BUGGY = "export const add = (a, b) => Math.abs(a) + Math.abs(b);\n";
 const FIXED = "export const add = (a, b) => a + b;\n";
@@ -108,7 +144,7 @@ const scenario = async (name, { reproCmds, acCmd }) => {
   assert.ok(orig.passed, "the reproduction passed on the lane");
   st.tasks[0].repros = reproCmds.map((cmd, i) => ({ ...orig, id: `R-${i + 1}`, cmd }));
   // the plan's merge check for AC-1, as a plan with a new behavioral check for it would hold it once the task is done
-  st.merge_checks = [{ ac: "AC-1", cmd: acCmd, check_kind: "behavioral_test" }];
+  st.merge_checks = [].concat(acCmd).map((cmd, i) => ({ ac: `AC-${i + 1}`, cmd, check_kind: "behavioral_test" }));
   write(run.state_file, st);
   const a = await call("assign_wave_merge", { run_id: run.run_id });
   runShell(a.command);
@@ -156,4 +192,20 @@ test("two reproductions with the same command as an AC check make one strict row
   assert.deepEqual(rows[0].repros.map((r) => r.id), ["T-1/R-1", "T-1/R-2"]);
   assert.equal(rowsOf(REPRO_CMD, merged).length, 1);
   assert.deepEqual(task.repros.map((r) => r.merge?.passed), [true, true]);
+});
+
+// F-015: every row that shares the reproduction's command is strict, not only the first
+test("two AC checks sharing a reproduction's command are both strict and both name it; a file-only result fails both", async () => {
+  const cmd = sh(FILE_ONLY(REPRO_FILE));
+  const { manifest, rec, merged } = await scenario("strict-shared", { reproCmds: [cmd], acCmd: [cmd, cmd] });
+  const rows = rowsOf(cmd, manifest.checks.merge);
+  assert.deepEqual(rows.map((r) => r.ac), ["AC-1", "AC-2"]);
+  for (const r of rows) {
+    assert.equal(r.require_ran, true, JSON.stringify(r));
+    assert.deepEqual(r.repros.map((x) => x.id), ["T-1/R-1"]);
+  }
+  const results = rowsOf(cmd, merged);
+  assert.equal(results.length, 2);
+  for (const r of results) assert.notEqual(r.acceptance_valid, true, JSON.stringify(r));
+  assert.equal(rec.all_checks_passed, false);
 });
