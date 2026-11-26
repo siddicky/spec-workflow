@@ -6015,9 +6015,32 @@ export function registerImplTools(tools, H) {
     },
   };
 
+  // The report's "## Proof" section (new-rules runs): the claims shown not to run locally, then one row per acceptance
+  // criterion in plan order with the receipt recorded for it on the last merge and the revision it ran on.
+  function proofSection(s) {
+    const reasons = Object.entries(s.proof_reasons ?? {});
+    const last = s.waves.findLast((w) => w.merge);
+    const evidence = last?.merge?.runtime_evidence ?? {};
+    const revision = !last ? "-" : multi(s) ? repoIds(s).map((id) => `${id}@${mergedHead(s, last, id) ?? "-"}`).join(", ") : mergedHead(s, last) ?? "-";
+    const cell = (v) => String(v).replace(/\|/g, "\\|").replace(/\s*\n\s*/g, " ");
+    const rows = s.acs.map(({ ac }) => {
+      if (Object.hasOwn(s.proof_reasons ?? {}, ac)) return `| ${ac} | not shown locally: ${cell(s.proof_reasons[ac])} | - |`;
+      return evidence[ac] ? `| ${ac} | \`${evidence[ac]}\` | ${cell(revision)} |` : `| ${ac} | no proof recorded | - |`;
+    });
+    return [
+      "## Proof", "",
+      "Not shown locally:", "",
+      ...(reasons.length ? reasons.map(([claim, why]) => `- ${claim}: ${cell(why)}`) : ["none"]),
+      "", "| Criterion | Proof | Revision |", "|---|---|---|", ...rows, "",
+    ];
+  }
+
   function writeReport(s) {
     const md = [];
     md.push(`# spec-ralph report: ${s.slug}`, "");
+    // PD-1: a run created under the legacy test rules says so on the first line after the title; it has no proof section
+    if (s.rules_note) md.push(s.rules_note, "");
+    if (s.rules === 2) md.push(...proofSection(s));
     md.push(`- run: ${s.run_id}`, `- plan: ${s.plan_path}`, `- outcome: **${s.outcome}**${s.close_reason ? ` (${s.close_reason})` : ""}`);
     if (multi(s)) {
       md.push(`- workspace: ${s.workspace}`, `- waves: ${s.wave} of cap ${s.wave_cap}`, "", "| repo | path | integration branch | head | base |", "|---|---|---|---|---|");
