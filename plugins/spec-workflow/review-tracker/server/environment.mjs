@@ -16,6 +16,14 @@ const TOP_KEYS = ["version", "base_branch", "setup_cmds", "compose", "services",
 const sha256 = (data) => crypto.createHash("sha256").update(data).digest("hex");
 const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 const nonEmptyString = (v) => typeof v === "string" && v.length > 0;
+// Names in a recipe or Compose model (service, network, volume, secret, config, alias) are own data keys and nothing
+// else: never read, test or write one through the prototype chain.
+const hasOwn = (o, k) => o !== null && typeof o === "object" && Object.hasOwn(o, k);
+const getOwn = (o, k) => (hasOwn(o, k) ? o[k] : undefined);
+function setOwn(o, k, v) {
+  Object.defineProperty(o, k, { value: v, enumerable: true, writable: true, configurable: true });
+  return o;
+}
 
 const git = (dir, args) =>
   spawnSync("git", ["-C", dir, ...args], { encoding: "utf8", env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
@@ -82,10 +90,10 @@ function secretProblems(root, entry, composeText) {
 function composeProblems(compose, services) {
   const problems = [];
   if (!isObject(compose)) return ["no compose model: `compose` must be an inline Compose model (an object)"];
-  if ("include" in compose) problems.push("the Compose model has a top-level `include`; the model may not pull in another Compose file");
-  const defined = isObject(compose.services) ? compose.services : {};
+  if (hasOwn(compose, "include")) problems.push("the Compose model has a top-level `include`; the model may not pull in another Compose file");
+  const defined = isObject(getOwn(compose, "services")) ? compose.services : {};
   for (const [name, svc] of Object.entries(defined)) {
-    if (isObject(svc) && isObject(svc.extends) && "file" in svc.extends) {
+    if (isObject(svc) && isObject(getOwn(svc, "extends")) && hasOwn(svc.extends, "file")) {
       problems.push(`service ${name} has \`extends\` with a \`file\`; the model may not pull in another Compose file`);
     }
   }
@@ -100,7 +108,7 @@ function validate(root, recipe) {
   if (!isObject(recipe)) return ["the recipe must be a JSON object"];
   const problems = [];
   if (recipe.version !== RECIPE_VERSION) problems.push(`unknown version ${JSON.stringify(recipe.version)}; only ${RECIPE_VERSION} is supported`);
-  if ("compose_file" in recipe) problems.push("`compose_file` is not accepted; put the Compose model inline under `compose`");
+  if (hasOwn(recipe, "compose_file")) problems.push("`compose_file` is not accepted; put the Compose model inline under `compose`");
   for (const key of Object.keys(recipe)) {
     if (!TOP_KEYS.includes(key) && key !== "compose_file") problems.push(`unknown top-level key ${key}`);
   }
@@ -112,7 +120,7 @@ function validate(root, recipe) {
   if (!Array.isArray(recipe.services) || recipe.services.length === 0) problems.push("no `services` entry: list at least one service that must be running and healthy");
   else if (!recipe.services.every(nonEmptyString)) problems.push("services must be a list of service names");
   else services = recipe.services;
-  if (!("compose" in recipe)) problems.push("no `compose` model: the recipe needs an inline Compose model");
+  if (!hasOwn(recipe, "compose")) problems.push("no `compose` model: the recipe needs an inline Compose model");
   else problems.push(...composeProblems(recipe.compose, services));
   if (recipe.tools !== undefined) {
     if (!Array.isArray(recipe.tools)) problems.push("tools must be a list of {name, argv}");
@@ -233,6 +241,8 @@ const isRelativeContext = (s) =>
   typeof s === "string" && s.length > 0 && !path.isAbsolute(s) && !path.win32.isAbsolute(s) && !s.startsWith("~") &&
   !/^[A-Za-z][A-Za-z0-9+.-]*:/.test(s) && !/^git@/.test(s) && !/^github\.com\//.test(s);
 
+const isAbsoluteLike = (s) => path.isAbsolute(s) || path.win32.isAbsolute(s) || s.startsWith("~");
+
 // resolve a repo-relative path against the repo's directory in the workspace; null when it leaves that directory
 function inRepo(dir, rel) {
   const base = path.posix.normalize(dir.replaceAll("\\", "/"));
@@ -242,19 +252,44 @@ function inRepo(dir, rel) {
   return joined === "." ? "." : `./${joined}`;
 }
 
-// Rewrite the relative host paths of one service so they resolve against the repo's directory in the workspace.
+// Rewrite every relative host path of one service so it resolves against the repo's directory in the workspace.
 function rebaseService(alias, dir, svc, problems) {
+  if (!isObject(svc)) return structuredClone(svc);
   const out = structuredClone(svc);
   const fix = (rel, what) => {
     const r = inRepo(dir, rel);
     if (r === null) problems.push(`${alias}: ${what} ${rel} leaves the repo's directory`);
     return r ?? rel;
   };
-  if (typeof out.build === "string") out.build = isRelativeContext(out.build) ? fix(out.build, "build context") : out.build;
-  else if (isObject(out.build) && typeof out.build.context === "string" && isRelativeContext(out.build.context)) {
-    out.build.context = fix(out.build.context, "build context");
+  // a path that is relative to the repo (not absolute, not a URL or reference) is rebased; anything else is kept
+  const fixPath = (p, what) => (typeof p === "string" && isRelativeContext(p) ? fix(p, what) : p);
+  if (hasOwn(out, "build")) {
+    const b = out.build;
+    if (typeof b === "string") out.build = fixPath(b, "build context");
+    else if (isObject(b)) {
+      const ctx = hasOwn(b, "context") ? b.context : ".";
+      if (typeof ctx === "string") {
+        if (isRelativeContext(ctx)) {
+          b.context = fix(ctx, "build context");
+          // the dockerfile is relative to the context; it must stay inside the repo
+          if (typeof b.dockerfile === "string" && isRelativeContext(b.dockerfile)) fix(path.posix.join(ctx, b.dockerfile), "dockerfile");
+        } else if (!hasOwn(b, "context")) b.context = fix(".", "build context");
+      }
+      const extra = getOwn(b, "additional_contexts");
+      if (Array.isArray(extra)) {
+        b.additional_contexts = extra.map((e) => {
+          if (typeof e !== "string" || !e.includes("=")) return e;
+          const i = e.indexOf("=");
+          return `${e.slice(0, i + 1)}${fixPath(e.slice(i + 1), "additional build context")}`;
+        });
+      } else if (isObject(extra)) {
+        const next = {};
+        for (const [name, value] of Object.entries(extra)) setOwn(next, name, fixPath(value, "additional build context"));
+        b.additional_contexts = next;
+      }
+    }
   }
-  if (Array.isArray(out.volumes)) {
+  if (Array.isArray(getOwn(out, "volumes"))) {
     out.volumes = out.volumes.map((v) => {
       if (typeof v === "string") {
         const i = v.indexOf(":");
@@ -265,50 +300,56 @@ function rebaseService(alias, dir, svc, problems) {
       return v;
     });
   }
-  if (out.env_file !== undefined) {
-    const one = (e) => (typeof e === "string" ? fix(e, "env_file") : isObject(e) && typeof e.path === "string" ? { ...e, path: fix(e.path, "env_file") } : e);
-    out.env_file = Array.isArray(out.env_file) ? out.env_file.map(one) : one(out.env_file);
+  const envPath = (e, what) => (typeof e === "string" ? (isAbsoluteLike(e) ? e : fix(e, what)) : isObject(e) && typeof e.path === "string" && !isAbsoluteLike(e.path) ? { ...e, path: fix(e.path, what) } : e);
+  for (const key of ["env_file", "label_file"]) {
+    if (hasOwn(out, key)) out[key] = Array.isArray(out[key]) ? out[key].map((e) => envPath(e, key)) : envPath(out[key], key);
+  }
+  const watch = isObject(getOwn(out, "develop")) ? getOwn(out.develop, "watch") : undefined;
+  if (Array.isArray(watch)) {
+    out.develop.watch = watch.map((w) => (isObject(w) && typeof w.path === "string" && !isAbsoluteLike(w.path) ? { ...w, path: fix(w.path, "develop watch path") } : w));
   }
   return out;
 }
 
-// recipesByAlias: { alias: { dir, recipe, sha256 } } where dir is the repo's path relative to the workspace root (it
-// need not be the alias) and recipe/sha256 are an approved recipe and its hash.
+// recipesByAlias: { alias: { dir, recipe, sha256 } } (or a Map of the same) where dir is the repo's path relative to the
+// workspace root (it need not be the alias) and recipe/sha256 are an approved recipe and its hash.
 // -> { compose, services, sha256, problems }; the Compose model is for a project directory at the workspace root.
 export function mergedCompose(recipesByAlias) {
   const problems = [];
   const compose = { services: {} };
   const services = [];
-  const owners = { services: {}, networks: {}, volumes: {}, secrets: {}, configs: {} };
-  const aliases = Object.keys(recipesByAlias).sort();
-  for (const alias of aliases) {
-    const { dir, recipe } = recipesByAlias[alias];
+  const kinds = ["services", "networks", "volumes", "secrets", "configs"];
+  const owners = new Map(kinds.map((k) => [k, new Map()]));
+  const entries = recipesByAlias instanceof Map ? [...recipesByAlias] : Object.keys(recipesByAlias).map((a) => [a, recipesByAlias[a]]);
+  entries.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  for (const [alias, { dir, recipe }] of entries) {
     const model = recipe.compose;
-    for (const kind of Object.keys(owners)) {
-      for (const [name, def] of Object.entries(isObject(model[kind]) ? model[kind] : {})) {
-        if (Object.hasOwn(owners[kind], name)) {
-          problems.push(`${kind === "services" ? "service" : kind.slice(0, -1)} name ${name} is defined by both ${owners[kind][name]} and ${alias}`);
+    for (const kind of kinds) {
+      const section = getOwn(model, kind);
+      for (const [name, def] of Object.entries(isObject(section) ? section : {})) {
+        if (owners.get(kind).has(name)) {
+          problems.push(`${kind === "services" ? "service" : kind.slice(0, -1)} name ${name} is defined by both ${owners.get(kind).get(name)} and ${alias}`);
           continue;
         }
-        owners[kind][name] = alias;
-        if (kind === "services") compose.services[name] = rebaseService(alias, dir, def, problems);
+        owners.get(kind).set(name, alias);
+        if (kind === "services") setOwn(compose.services, name, rebaseService(alias, dir, def, problems));
         else {
-          compose[kind] ??= {};
+          if (!hasOwn(compose, kind)) compose[kind] = {};
           const copy = structuredClone(def ?? {});
-          if ((kind === "secrets" || kind === "configs") && isObject(copy) && typeof copy.file === "string" && !path.isAbsolute(copy.file)) {
+          if ((kind === "secrets" || kind === "configs") && isObject(copy) && typeof copy.file === "string" && !isAbsoluteLike(copy.file)) {
             const r = inRepo(dir, copy.file);
             if (r === null) problems.push(`${alias}: ${kind.slice(0, -1)} file ${copy.file} leaves the repo's directory`);
             else copy.file = r;
           }
-          compose[kind][name] = copy;
+          setOwn(compose[kind], name, copy);
         }
       }
     }
     for (const [key, value] of Object.entries(model)) {
-      if (!Object.hasOwn(owners, key) && key !== "name" && key !== "version" && !Object.hasOwn(compose, key)) compose[key] = structuredClone(value);
+      if (!kinds.includes(key) && key !== "name" && key !== "version" && !hasOwn(compose, key)) setOwn(compose, key, structuredClone(value));
     }
     for (const s of recipe.services) services.push(s);
   }
-  const hash = sha256(aliases.map((a) => `${a}:${recipesByAlias[a].sha256}`).join("\n"));
+  const hash = sha256(entries.map(([a, r]) => `${a}:${r.sha256}`).join("\n"));
   return { compose, services, sha256: hash, problems };
 }
