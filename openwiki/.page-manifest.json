@@ -23,11 +23,11 @@
       "completedRunId": "9277a7e5-c9eb-4e91-8046-f2a1a437d27a"
     },
     "/openwiki/integrations/runtime-evidence.md": {
-      "gitHead": "7d43f3199f5e6e9a53e1031b088b16ed46926969",
-      "sourceFingerprint": "sha256:be35d3202421051ce79415b2e769baf19efa2f8987302fba5e1c135e0e2a43d5",
       "pageVersion": "sha256:84d837ed62940a7b0d67bd3c089ef395fd80eb92af9b93d57f2fd87431e713be",
       "completedBy": "openwiki/0.9.0",
-      "completedRunId": "1d79b0b7-53fc-47e9-85ab-3e6bff6c6888"
+      "completedRunId": "1d79b0b7-53fc-47e9-85ab-3e6bff6c6888",
+      "gitHead": "7d43f3199f5e6e9a53e1031b088b16ed46926969",
+      "sourceFingerprint": "sha256:be35d3202421051ce79415b2e769baf19efa2f8987302fba5e1c135e0e2a43d5"
     },
     "/openwiki/operations/recovery-and-dispatch.md": {
       "gitHead": "f768dd25e964cc15565e0936d7c9117bfd0d3fdd",
@@ -51,11 +51,11 @@
       "completedRunId": "9277a7e5-c9eb-4e91-8046-f2a1a437d27a"
     },
     "/openwiki/workflows/build-waves.md": {
-      "gitHead": "7d43f3199f5e6e9a53e1031b088b16ed46926969",
-      "sourceFingerprint": "sha256:be35d3202421051ce79415b2e769baf19efa2f8987302fba5e1c135e0e2a43d5",
       "pageVersion": "sha256:cc0574752fc3ea8019d7060ead04060ed06127e864670a766735e4fdfa81e8e9",
       "completedBy": "openwiki/0.9.0",
-      "completedRunId": "1d79b0b7-53fc-47e9-85ab-3e6bff6c6888"
+      "completedRunId": "1d79b0b7-53fc-47e9-85ab-3e6bff6c6888",
+      "gitHead": "7d43f3199f5e6e9a53e1031b088b16ed46926969",
+      "sourceFingerprint": "sha256:be35d3202421051ce79415b2e769baf19efa2f8987302fba5e1c135e0e2a43d5"
     },
     "/openwiki/workflows/plan-review.md": {
       "gitHead": "f768dd25e964cc15565e0936d7c9117bfd0d3fdd",
