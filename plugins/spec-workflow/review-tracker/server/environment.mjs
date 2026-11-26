@@ -144,9 +144,18 @@ function composeRefs(compose) {
 // is the Compose string the secret file? Only when it is the same whole path once both are canonical (or its absolute
 // spelling); never by substring, suffix, prefix or basename, so config/.env is not the secret .env.
 function sameFile(root, ref, rel) {
-  const r = canonPath(ref);
-  if (r === rel) return true;
-  return path.posix.isAbsolute(r) && r === canonPath(path.join(root, rel));
+  return resolvedForm(root, ref) === resolvedForm(root, rel);
+}
+
+// Two paths refer to the same file when the files they name are the same file: the real path when the file exists
+// (so a repo-local symlink and its target compare equal), else the whole canonical path against the repo root.
+function resolvedForm(root, p) {
+  const abs = path.resolve(root, canonPath(p));
+  try {
+    return fs.realpathSync(abs);
+  } catch {
+    return abs;
+  }
 }
 
 function secretProblems(root, entry, composeText, refs) {

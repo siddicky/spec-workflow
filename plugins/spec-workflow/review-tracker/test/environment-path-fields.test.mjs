@@ -167,3 +167,30 @@ test("a declared secret file is refused in every Compose field and every spellin
     assert.equal(problemsFor("secrets/local.env", build("secrets/local.env.bak")), "", label);
   }
 });
+
+// A repo-local symlink to a declared secret is the same file as the secret, in every field that takes a host path and
+// whichever way the symlink is spelled; a symlink to an unrelated file is not.
+test("a repo-local symlink to a declared secret file is refused in every Compose field; a symlink to another file is not", (t) => {
+  const repo = fs.mkdtempSync(path.join(os.tmpdir(), "rt-env-secret-symlink-fields-"));
+  t.after(() => fs.rmSync(repo, { recursive: true, force: true }));
+  execFileSync("git", ["init", "-q", repo]);
+  fs.writeFileSync(path.join(repo, ".gitignore"), "/secrets/\n");
+  for (const dir of ["secrets", "config", ".spec-ralph"]) fs.mkdirSync(path.join(repo, dir));
+  fs.writeFileSync(path.join(repo, "secrets", "local.env"), "A=1\n");
+  fs.writeFileSync(path.join(repo, "config", "plain.env"), "B=2\n");
+  fs.symlinkSync("../secrets/local.env", path.join(repo, "config", "link.env"));
+  fs.symlinkSync("local.env", path.join(repo, "secrets", "alias.env"));
+  fs.symlinkSync("link.env", path.join(repo, "config", "chain.env"));
+  fs.symlinkSync("plain.env", path.join(repo, "config", "other-link.env"));
+  const problemsFor = (compose) => {
+    fs.writeFileSync(path.join(repo, ".spec-ralph", "environment.json"), JSON.stringify({ version: 1, services: ["app"], secret_files: ["secrets/local.env"], compose }));
+    return loadRecipe(repo).problems.join("\n");
+  };
+  for (const [label, build] of secretFields) {
+    for (const link of ["config/link.env", "./config//link.env", "secrets/alias.env", "config/chain.env"]) {
+      assert.match(problemsFor(build(link)), /referred to by the Compose model/, `${label}: ${link}`);
+    }
+    assert.equal(problemsFor(build("config/other-link.env")), "", label);
+    assert.equal(problemsFor(build("config/plain.env")), "", label);
+  }
+});
