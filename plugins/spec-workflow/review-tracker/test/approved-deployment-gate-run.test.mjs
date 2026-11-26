@@ -8,7 +8,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
-  tmpRoot, makeRepo, writePlan, claimsOf, execRules, createNewRulesBuild, refused, installFakeDocker, receiptsOf, drivers, runtimeFor,
+  tmpRoot, makeRepo, makeWorkspace, checkFor, writePlan, claimsOf, execRules, createNewRulesBuild, refused, installFakeDocker, receiptsOf, drivers, runtimeFor,
 } from "./helpers/realign.mjs";
 import { loadRecipe, recordApproval, RECIPE_DIR, RECIPE_FILE } from "../server/environment.mjs";
 
@@ -107,4 +107,30 @@ test("F-006 an old-rules build's gate run is unchanged: an edited recipe does no
   } finally {
     setLegacyRules(false);
   }
+});
+
+test("F-006 a new-rules WORKSPACE build's gate run, after a recipe edit approved again, is refused with the build's message and no Docker command runs", async () => {
+  const claims = claimsOf({ steps: 2 });
+  dock.setControl({ exec: execRules([...claims, "P-1.1"]), model: { services: { "web-alpha": { build: { context: "." } }, "web-beta": { build: { context: "." } } } } });
+  const { ws, repos } = makeWorkspace(root, "gate-ws", ["alpha", "beta"], { stateDir });
+  const run = await createNewRulesBuild(tools, root, {
+    name: "gate-ws", workspace: ws, plan_opts: { steps: 2, repos: ["alpha", "beta"] },
+    runtime: { checks: Object.fromEntries(claims.map((c, i) => [c, { ...checkFor(c), service: i ? "web-beta" : "web-alpha" }])) },
+  });
+  await D.call("route_wave", { run_id: run.run_id, candidates: [{ task_id: "T-1" }, { task_id: "T-2" }] });
+  for (const t of ["T-1", "T-2"]) {
+    const { lane } = await D.iterate(run, t, `mkdir -p src && echo ${t} > src/f${t.slice(2)}.txt`);
+    await D.attest(run, lane.lane_id, t);
+  }
+  await D.merge(run);
+  const gate = await D.call("open_wave_gate", { run_id: run.run_id });
+  assert.ok(gate.gate_run_id, "the wave gate has a review run");
+  fs.writeFileSync(recipeFile(repos.alpha), fs.readFileSync(recipeFile(repos.alpha), "utf8") + " ");
+  recordApproval(stateDir, repos.alpha);
+  const before = dock.calls().length;
+  const viaBuild = await refused(tools.start_deployment.run({ run_id: run.run_id }));
+  const viaGate = await refused(tools.start_deployment.run({ run_id: gate.gate_run_id }));
+  assert.match(viaGate, NEW_BUILD);
+  assert.equal(viaGate, viaBuild, "the gate run's message is the build's");
+  assert.equal(dock.calls().length, before, "no Docker command ran");
 });

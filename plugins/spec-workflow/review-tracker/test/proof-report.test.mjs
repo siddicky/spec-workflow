@@ -113,6 +113,48 @@ test("P-3.4 a workspace run of two repos closed complete names both repos' alias
   assert.ok(repos.alpha && repos.beta);
 });
 
+test("F-007 a build over two waves: every proof row carries the receipts and the revision of the LAST merge, none of the first wave's", async () => {
+  dock.setControl({ exec: execRules(claimsOf({ steps: 2 })) });
+  const build = await createNewRulesBuild(tools, root, { name: "f007", repo: makeRepo(root, "f007", { stateDir }), plan_opts: { steps: 2 } });
+  const wave = async (task, n) => {
+    await D.call("route_wave", { run_id: build.run_id, candidates: [{ task_id: task }] });
+    const { lane } = await D.iterate(build, task, `mkdir -p src && echo ${n} > src/f${n}.txt`);
+    await D.attest(build, lane.lane_id, task);
+    const merged = await D.merge(build);
+    assert.equal(merged.all_checks_passed, true);
+    await D.gateReview(build);
+  };
+  await wave("T-1", 1);
+  await wave("T-2", 2);
+  await D.call("close_impl_run", { run_id: build.run_id, outcome: "complete", reason: "fixture" });
+  const state = read(build.state_file);
+  const merges = state.waves.filter((w) => w.merge).map((w) => w.merge);
+  assert.equal(merges.length, 2, "two merged waves");
+  const [first, last] = merges;
+  assert.notEqual(first.head_sha, last.head_sha, "the two merged heads differ");
+  // wave 1 checked AC-1 only; wave 2 checked both again, with receipts of its own
+  assert.deepEqual(Object.keys(last.runtime_evidence).sort(), ["AC-1", "AC-2"]);
+  assert.ok(first.runtime_evidence["AC-1"], "AC-1 has a receipt on the first merge");
+  assert.notEqual(first.runtime_evidence["AC-1"], last.runtime_evidence["AC-1"], "AC-1: the receipt ids differ between the waves");
+  const text = reportOf(build);
+  const rows = proofTable(text);
+  assert.deepEqual(rows.map((r) => r[0]), ["AC-1", "AC-2"]);
+  for (const [ac, proofCell, revision] of rows) {
+    assert.ok(proofCell.includes(last.runtime_evidence[ac]), `${ac}: the last merge's receipt`);
+    if (first.runtime_evidence[ac]) assert.ok(!proofCell.includes(first.runtime_evidence[ac]), `${ac}: not the first merge's receipt`);
+    assert.ok(revision.includes(last.head_sha), `${ac}: the last merge's revision`);
+    assert.ok(!revision.includes(first.head_sha), `${ac}: not the first merge's revision`);
+  }
+});
+
+test("P-3.5 a criterion with no receipt on the last merge reads no proof recorded with revision - (an aborted run)", async () => {
+  const build = await createNewRulesBuild(tools, root, { name: "p35", repo: makeRepo(root, "p35", { stateDir }), plan_opts: { steps: 2 } });
+  await D.call("close_impl_run", { run_id: build.run_id, outcome: "aborted", reason: "fixture" });
+  const text = reportOf(build);
+  assert.match(sectionAfterTitle(text), /^## Proof\n/);
+  assert.deepEqual(proofTable(text), [["AC-1", "no proof recorded", "-"], ["AC-2", "no proof recorded", "-"]]);
+});
+
 // last: it turns old-rules creation on for the rest of this process
 test("P-3.3 an old-rules run's report has no ## Proof section, keeps QA receipts and its first line after the title is the legacy-rules note", async () => {
   setLegacyRules(true);
