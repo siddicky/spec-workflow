@@ -188,6 +188,40 @@ test("P-6.4 the command refuses each invalid recipe and prints each problem", as
     assert.ok(pattern.test(r.err), `${label}: printed ${JSON.stringify(r.err)}`);
     assert.deepEqual(records(stateDir), [], label);
   }
+  // a Compose reference counts as the declared secret only when it is the same whole path; each referring field is tried
+  const fields = {
+    "env_file string": (v) => ({ env_file: v }),
+    "env_file list": (v) => ({ env_file: [v] }),
+    "env_file {path}": (v) => ({ env_file: [{ path: v }] }),
+    "label_file": (v) => ({ label_file: v }),
+    "short bind": (v) => ({ volumes: [`${v}:/x:ro`] }),
+    "long bind": (v) => ({ volumes: [{ type: "bind", source: v, target: "/x" }] }),
+    "build context": (v) => ({ build: { context: v } }),
+    "build string": (v) => ({ build: v }),
+    "watch path": (v) => ({ develop: { watch: [{ action: "sync", path: v, target: "/x" }] } }),
+    "environment value": (v) => ({ environment: { F: v } }),
+  };
+  const pathSet = (secret, same, other) => ({ secret, same, other });
+  const sets = [
+    pathSet(".env", [".env", "./.env", ".//.env", "sub/../.env", ".\\.env"], ["config/.env", ".env.example", "x.env", "sub/.env", "./config/.env", "sub/../config/.env"]),
+    pathSet("a/key", ["a/key", "./a/key", "a//key", "a/./key", "a/key/", "b/../a/key", "a\\key"], ["ba/key", "a/key2", "x/a/key", "a/key.bak"]),
+  ];
+  for (const { secret, same, other } of sets) {
+    for (const [field, wrap] of Object.entries(fields)) {
+      for (const [spellings, refused] of [[same, true], [other, false]]) {
+        for (const spelling of spellings) {
+          if (field === "short bind" && spelling.includes("\\")) continue;
+          const recipe = validRecipe();
+          recipe.secret_files = [secret];
+          Object.assign(recipe.compose.services.web, wrap(spelling));
+          const repo = makeRepo({ ignore: ".spec-ralph/\n.env\na/key\n" });
+          writeRecipe(repo, recipe);
+          const got = loadRecipe(repo).problems.some((p) => /referred to by the Compose model/.test(p));
+          assert.equal(got, refused, `${field} ${JSON.stringify(spelling)} vs secret ${secret}`);
+        }
+      }
+    }
+  }
   // each problem is printed, not only the first
   const repo = makeRepo();
   writeRecipe(repo, bad((r) => { r.services = []; r.extra = 1; r.version = 3; }));

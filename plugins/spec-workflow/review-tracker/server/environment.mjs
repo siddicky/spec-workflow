@@ -86,19 +86,9 @@ function composeStrings(value, out = []) {
   return out;
 }
 
-const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-
 // One spelling per path: backslashes, repeated slashes, "./", "a/../b" and a trailing slash all collapse. Both sides of
 // every secret-file comparison (the declared secret path and each path the Compose model refers to) go through this.
 const canonPath = (s) => path.posix.normalize(s.replaceAll("\\", "/")).replace(/\/+$/, "") || ".";
-
-// does a Compose string name the path (as its own path segment run, not as part of a longer name)? The string is
-// canonicalised first, so "secrets//x" and "secrets/./x" name "secrets/x".
-function mentions(str, rel) {
-  const text = str.replaceAll("\\", "/").replace(/\/+/g, "/").replace(/\/\.(?=\/)/g, "");
-  const re = new RegExp(`(^|[^A-Za-z0-9_.-])(\\./)?${escapeRe(rel)}($|[^A-Za-z0-9_.-])`);
-  return re.test(text);
-}
 
 // Every host path a Compose model refers to, by field: env_file and label_file (string, list, {path}), short and long
 // bind sources, build contexts, develop.watch paths, and the top-level secrets/configs files.
@@ -137,7 +127,8 @@ function composeRefs(compose) {
   return refs;
 }
 
-// is the Compose reference the secret file (the same path once both are canonical, or its absolute spelling)?
+// is the Compose string the secret file? Only when it is the same whole path once both are canonical (or its absolute
+// spelling); never by substring, suffix, prefix or basename, so config/.env is not the secret .env.
 function sameFile(root, ref, rel) {
   const r = canonPath(ref);
   if (r === rel) return true;
@@ -160,7 +151,7 @@ function secretProblems(root, entry, composeText, refs) {
   }
   const problems = [];
   if (git(root, ["check-ignore", "-q", "--", rel]).status !== 0) problems.push(`secret_files entry ${entry} is not ignored by git`);
-  if (refs.some((ref) => sameFile(root, ref, rel)) || composeText.some((s) => mentions(s, rel))) {
+  if (refs.some((ref) => sameFile(root, ref, rel)) || composeText.some((s) => sameFile(root, s, rel))) {
     problems.push(`secret_files entry ${entry} is referred to by the Compose model`);
   }
   return problems;
