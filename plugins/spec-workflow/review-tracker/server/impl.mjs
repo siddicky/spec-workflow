@@ -166,12 +166,13 @@ const DOC_PATH_RE = /(^|\/)(docs?)\/|\.(md|mdx|rst|txt|adoc)$/i;
 const PATH_EXT_RE = /\.(py|pyi|js|mjs|cjs|jsx|ts|tsx|go|rs|java|kt|rb|php|cs|swift|c|h|cc|cpp|hpp|md|mdx|rst|txt|json|ya?ml|toml|ini|cfg|sql|sh|zsh|css|scss|html|vue|svelte|lock)$/i;
 // A "Builds on:" line (and the bullet lines of backticked spans that continue it) names files a step reads, not files it
 // declares: declaredPaths leaves them out, so they never keep two steps out of one wave.
-const BUILDS_RE = /^builds\s+on\s*:\s*(.*)$/i;
+const BUILDS_RE = /^builds\s+on\s*:\s*([^\n]*)$/i;
 // the only value of "Builds on:" that is not a backticked path
 const NOTHING_NEW_RE = /^nothing \(new\)\.?$/i;
 // a "Files:" value that says the step declares no files (an empty value is the same)
 const NO_FILES_RE = /^(?:|none|n\/a|nothing \(new\))\.?$/i;
-// a line terminator is not content: plan text is split into lines on CRLF, LF or a lone CR, once, here
+// a line terminator is CRLF or LF only (a lone CR is content, reported where it sits): plan text is split into lines once, here.
+// Line regexes below run on already-split lines and use [^\n], never ".", which would stop at a lone CR.
 const LINE_END_RE = /\r?\n/;
 const SPANS_ONLY_RE = /^\s*(?:[-*+]\s+)?(?:`[^`]+`[\s,;]*)+$/;
 function withoutBuildsOn(text) {
@@ -231,7 +232,7 @@ function sections(text) {
   const out = {};
   let cur = null;
   for (const line of String(text ?? "").split(LINE_END_RE)) {
-    const m = line.match(/^##\s+(.+?)\s*$/);
+    const m = line.match(/^##\s+([^\n]+?)\s*$/);
     if (m) {
       cur = m[1].toLowerCase();
       out[cur] = [];
@@ -264,14 +265,14 @@ function splitRow(line) {
 
 // Two layouts occur in /spec-ralplan output: a numbered list ("1. **Title.** ...") and headings
 // ("### Step 1: Title"). Headings win when present so numbered lists inside a step stay content.
-const STEP_HEADING = /^#{3,4}\s+(?:Step\s+)?(\d+)\s*[.:)—–-]?\s*(.*)$/i;
+const STEP_HEADING = /^#{3,4}\s+(?:Step\s+)?(\d+)\s*[.:)—–-]?\s*([^\n]*)$/i;
 
 function parseSteps(lines) {
   const steps = [];
   let cur = null;
   const headings = lines.some((l) => STEP_HEADING.test(l));
   for (const line of lines) {
-    const m = headings ? line.match(STEP_HEADING) : line.match(/^(\d+)\.\s+(.*)$/);
+    const m = headings ? line.match(STEP_HEADING) : line.match(/^(\d+)\.\s+([^\n]*)$/);
     if (m) {
       cur = { n: Number(m[1]), first: m[2], body: [m[2]] };
       steps.push(cur);
@@ -309,10 +310,10 @@ function parseSteps(lines) {
 // bold/italic markers and a leading list dash) and "Files: `a.py`, `b/c.ts`" (paths may continue on the
 // following bullet lines that hold only backticked spans). Labels are matched with the markers stripped;
 // paths are taken from the original line, since underscores live in file names.
-const DEPENDS_RE = /^depends\s+on\s*:\s*(.*)$/i;
+const DEPENDS_RE = /^depends\s+on\s*:\s*([^\n]*)$/i;
 const FILES_RE = /^files(?:\s+[a-z]+)?\s*:/i;
 // "Repo: api" — the repo (an alias from the plan's "## Repos") a step of a multi-repo plan changes
-const REPO_LINE_RE = /^repo\s*:\s*(.*)$/i;
+const REPO_LINE_RE = /^repo\s*:\s*([^\n]*)$/i;
 const bareLine = (l) => l.replace(/[*_]+/g, "").trim().replace(/^[-+]\s+/, "").trim();
 // the backticked tokens of a "Builds on:" value or a "Files:" line, each one path exactly as written: only surrounding
 // whitespace and one leading "./" are removed (the same on both sides, so a cited and a declared path compare as strings).
@@ -551,7 +552,7 @@ function parseBullets(lines) {
   const out = [];
   let cur = null;
   for (const line of lines) {
-    const m = line.match(/^\s*(?:[-*]|\d+\.)\s+(.*)$/);
+    const m = line.match(/^\s*(?:[-*]|\d+\.)\s+([^\n]*)$/);
     if (m) {
       cur = m[1];
       out.push(cur);
@@ -579,7 +580,7 @@ function parsePins(lines) {
   const warnings = [];
   let last = null;
   for (const line of lines) {
-    const pm = line.match(/^\s*(?:[-*+]|\d+[.)])?\s*[*_`]*\s*(P-[\w.]+)[*_`]*\s*[:—–-]?\s*(.*)$/i);
+    const pm = line.match(/^\s*(?:[-*+]|\d+[.)])?\s*[*_`]*\s*(P-[\w.]+)[*_`]*\s*[:—–-]?\s*([^\n]*)$/i);
     if (pm) {
       last = null;
       const id = pm[1].toUpperCase().replace(/\.+$/, "");
@@ -587,7 +588,7 @@ function parsePins(lines) {
       let text = pm[2].replace(/^[*_`\s]+/, "").trim();
       // a property pin: "P-3.1 [property: model] <the rule>" (PROPERTY_KINDS; another kind is an ordinary pin)
       let property = null;
-      const km = text.match(/^\[\s*property\s*:\s*([\w-]*)\s*\]\s*(.*)$/i);
+      const km = text.match(/^\[\s*property\s*:\s*([\w-]*)\s*\]\s*([^\n]*)$/i);
       if (km && im) {
         text = km[2].trim();
         const kind = km[1].toLowerCase();
@@ -601,7 +602,7 @@ function parsePins(lines) {
       continue;
     }
     // "Covers: `src/a.ts`, `src/b.ts`" under a pin: the production files a property pin's rule is about
-    const cm = last && line.match(/^\s+[*_]*covers[*_]*\s*:\s*(.*)$/i);
+    const cm = last && line.match(/^\s+[*_]*covers[*_]*\s*:\s*([^\n]*)$/i);
     if (cm) {
       const files = spansOf(cm[1]).map((f) => f.replace(/^\.\//, ""));
       if (!last.property) warnings.push(`pins: ${last.id}: "Covers:" belongs to a property pin; ignored`);
@@ -609,7 +610,7 @@ function parsePins(lines) {
       else last.property.covers.push(...files);
       continue;
     }
-    const nm = line.match(/^\s*(?:[-*+]|\d+[.)])?\s*[*_`]*\s*(AC-?\d+)[*_`]*\s*:\s*[*_`]*no\s+tests?[*_`]*\s*:?\s*(.*)$/i);
+    const nm = line.match(/^\s*(?:[-*+]|\d+[.)])?\s*[*_`]*\s*(AC-?\d+)[*_`]*\s*:\s*[*_`]*no\s+tests?[*_`]*\s*:?\s*([^\n]*)$/i);
     if (nm) {
       last = null;
       const km = nm[2].match(/^[*_`]*([a-z]+)[*_`]*\s*(?:[—–:-]+\s*(.*))?$/i);

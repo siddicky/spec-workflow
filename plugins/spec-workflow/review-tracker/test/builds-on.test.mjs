@@ -282,7 +282,10 @@ test("Builds on CRLF a P-10 fixture plan with CRLF or lone-CR line endings gives
     const lf = fs.readFileSync(file, "utf8").replace(/\r\n?/g, "\n");
     const expected = parse(lf);
     assert.deepEqual(parse(lf.replace(/\n/g, "\r\n")), expected, `${path.basename(file)}: CRLF`);
-    assert.deepEqual(parse(lf.replace(/\n/g, "\r")), expected, `${path.basename(file)}: lone CR`);
+    // a lone CR is content, not a line terminator: a plan whose only separators are lone CRs is one line, which is a plan problem
+    const lone = parse(lf.replace(/\n/g, "\r"));
+    assert.notDeepEqual(lone, expected, `${path.basename(file)}: lone CR is not LF`);
+    assert.ok(lone.problems.some((p) => p.startsWith("plan has no numbered top-level steps")), `${path.basename(file)}: lone CR: ${JSON.stringify(lone.problems)}`);
   }
   // a CR or tab inside a backticked token stays a problem (the terminator is removed, the token is not trimmed)
   const tokenProblems = parsePlan(["## Steps", "", "1. One.", "   Depends on: none", "   Builds on: `src/a.mjs\t`", "   Files: `src/a.mjs`", "", "## AC trace table", "", "| AC | Delivering step | Verified by |", "|---|---|---|", "| AC-1 | 1 | `node --version` |", ""].join("\r\n"), process.env.PATH, repo, null, "HEAD").problems.filter((p) => /Builds on/.test(p));
