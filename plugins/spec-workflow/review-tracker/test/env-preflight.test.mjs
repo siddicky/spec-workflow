@@ -247,6 +247,12 @@ test("P-7.4 a secret file is copied with the same bytes into the preflight workt
     files: { ...IGNORED_ENV, ".env": SECRET },
     recipeOverrides: { secret_files: ["./.env"], tools: [{ name: "reads-secret", argv: ["/bin/sh", "-c", `cat .env > ${q(rec)}/tool-env`] }] },
   });
+  // the checkout ignores .env (its .gitignore stays on disk, untracked) but the base commit has no .gitignore, so the
+  // preflight worktree holds .env as an untracked file and only the snapshot's explicit exclusion keeps it out of the deployment
+  git(repo, "rm", "-q", "--cached", ".gitignore");
+  git(repo, "commit", "-qm", "base stops tracking .gitignore");
+  assert.equal(git(repo, "ls-tree", "-r", "--name-only", "HEAD").split("\n").includes(".gitignore"), false);
+  assert.equal(git(repo, "check-ignore", ".env"), ".env", "the checkout ignores the file");
   assert.deepEqual(loadRecipe(repo).secret_files, [".env"], "one canonical form for the path as written");
   const plan = writePlan(root, "p74");
   const upsBefore = ups().length;
