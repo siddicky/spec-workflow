@@ -168,9 +168,9 @@ const PATH_EXT_RE = /\.(py|pyi|js|mjs|cjs|jsx|ts|tsx|go|rs|java|kt|rb|php|cs|swi
 // declares: declaredPaths leaves them out, so they never keep two steps out of one wave.
 const BUILDS_RE = /^builds\s+on\s*:\s*(.*)$/i;
 // the only value of "Builds on:" that is not a backticked path
-const NOTHING_NEW_RE = /^nothing\s*\(new\)\.?$/i;
+const NOTHING_NEW_RE = /^nothing \(new\)\.?$/i;
 // a "Files:" value that says the step declares no files (an empty value is the same)
-const NO_FILES_RE = /^(?:|none|n\/a|nothing\s*\(new\))\.?$/i;
+const NO_FILES_RE = /^(?:|none|n\/a|nothing \(new\))\.?$/i;
 const SPANS_ONLY_RE = /^\s*(?:[-*+]\s+)?(?:`[^`]+`[\s,;]*)+$/;
 function withoutBuildsOn(text) {
   const kept = [];
@@ -319,18 +319,29 @@ const bareLine = (l) => l.replace(/[*_]+/g, "").trim().replace(/^[-+]\s+/, "").t
 function buildsPaths(text) {
   const out = [];
   for (const m of String(text).matchAll(/`([^`]*)`/g)) {
-    const p = m[1].trim().replace(/^\.\//, "");
+    const p = m[1].replace(/^ +| +$/g, "").replace(/^\.\//, "");
     if (!out.includes(p)) out.push(p);
   }
   return out;
 }
+// The value of a "Files:" or "Builds on:" line, as written: the text after the label's colon, minus the closing bold/italic
+// marker of a label that opened with one (`**Files:** x`) and plain spaces at both ends. Nothing inside the value changes, so
+// `__none` stays `__none`.
+function labelValue(line) {
+  const i = line.indexOf(":");
+  const v = line.slice(i + 1);
+  const closer = /[*_]/.test(line.slice(0, i)) ? v.replace(/^(?:\*{1,3}|_{1,3})(?=[ \t]|$)/, "") : v;
+  return closer.replace(/^ +| +$/g, "");
+}
 // The one validity rule for a normalised token of a "Files:" or "Builds on:" line: a token that is not an exact repo-relative
 // path (empty, absolute, a leading "./" left after the one removed, an empty, "." or ".." segment, a trailing "/") is a plan
 // problem, never cleaned up further: every comparison and the commit-tree lookup use the token byte for byte.
-// (a control character, code point below 0x20 or 0x7f, makes it invalid too: it never reaches Git)
-const badRepoPath = (p) => p === "" || /[\x00-\x1f\x7f]/.test(p) || p.startsWith("/") || p.endsWith("/") || p.startsWith("./") || p.split("/").some((seg) => seg === "" || seg === "." || seg === "..");
+// (a control character, a code point below 0x20, 0x7f to 0x9f, or whitespace other than U+0020, makes it invalid too: it never
+// reaches Git; only plain spaces at the ends were removed, so a tab at either end is caught here)
+const CTRL_OR_SPACE_RE = /[\x00-\x1f\x7f-\x9f]|[^\S ]/;
+const badRepoPath = (p) => p === "" || CTRL_OR_SPACE_RE.test(p) || p.startsWith("/") || p.endsWith("/") || p.startsWith("./") || p.split("/").some((seg) => seg === "" || seg === "." || seg === "..");
 // the backticked paths of a step's "Files:" lines
-const filesLinePaths = (filesLines) => buildsPaths(filesLines.join("\n"));
+const filesLinePaths = (filesLines) => [...new Set(filesLines.flatMap((l) => buildsPaths(l)))];
 function stepMeta(body) {
   const depends = new Set();
   const unparsed = [];
@@ -355,8 +366,9 @@ function stepMeta(body) {
       buildsOn ??= [];
       const cited = buildsPaths(line.replace(/^[^:]*:/, ""));
       buildsOn.push(...cited.filter((p) => !buildsOn.includes(p)));
-      if (!cited.length && NOTHING_NEW_RE.test(bm[1].trim())) sawNothing = true;
-      else if (!cited.length && bm[1].trim()) buildsUnparsed.push(bm[1].trim());
+      const bv = labelValue(line);
+      if (!cited.length && NOTHING_NEW_RE.test(bv)) sawNothing = true;
+      else if (!cited.length && bv) buildsUnparsed.push(bv);
       continue;
     }
     if (inBuilds && SPANS_ONLY_RE.test(line)) {
@@ -389,7 +401,7 @@ function stepMeta(body) {
       inFiles = true;
       lines.push(line);
       filesLines.push(line);
-      const fv = line.replace(/^[^:]*:/, "").replace(/^[\s*_]+/, "").trim();
+      const fv = labelValue(line);
       if (!buildsPaths(fv).length && !NO_FILES_RE.test(fv)) filesUnparsed.push(fv);
       continue;
     }
@@ -722,7 +734,7 @@ function buildsOnFindings(steps, where, multi, problems, warnings) {
     return r.status === 0 && r.stdout.split("\0").some((e) => e.slice(e.indexOf("\t") + 1) === p && e.includes("\t"));
   };
   // control characters printed escaped, so a plan problem is always plain text
-  const esc = (t) => String(t).replace(/[\x00-\x1f\x7f]/g, (c) => `\\x${c.charCodeAt(0).toString(16).padStart(2, "0")}`);
+  const esc = (t) => String(t).replace(/[\x00-\x1f\x7f-\x9f]|[^\S ]/g, (c) => (c.charCodeAt(0) < 256 ? `\\x${c.charCodeAt(0).toString(16).padStart(2, "0")}` : `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`));
   const invalid = (n, label, p) => `step ${n}: "${label}" cites \`${esc(p)}\`, which is not a repo-relative path (empty, absolute, or with a "..", "." or empty segment, a leading "./" or a trailing "/")`;
   for (const s of steps) {
     for (const p of s.files_line) if (badRepoPath(p)) problems.push(invalid(s.n, "Files", p));
