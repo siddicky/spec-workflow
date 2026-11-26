@@ -326,9 +326,10 @@ function shellWords(segment) {
 }
 // The basenames of the files a `node --test` command runs, or null when the command names no file
 // (a bare `node --test`, a directory or a glob, or a command that is not a node --test run at all): the caller then falls
-// back to the shape of the title.
-function nodeTestFileNames(cmd, cwd) {
-  const base = cwd ?? process.cwd();
+// back to the shape of the title. This classifier never consults the disk or the working directory: the command may have
+// changed directory before the runner (`cd sub && node --test tests/`), so no path can be resolved or looked up reliably.
+// A word is a file argument only when it ends in a test-file extension; any other word (a directory, a glob) is discovery.
+function nodeTestFileNames(cmd) {
   // the union of the file arguments of every `node --test` simple command in the row (a chain runs several)
   const files = [], extra = [];
   for (const segment of splitSimpleCommands(cmd)) {
@@ -345,8 +346,7 @@ function nodeTestFileNames(cmd, cwd) {
         continue;
       }
       if (!flagsDone && w.startsWith("-")) { if (NODE_VALUE_FLAGS.has(w)) i++; continue; }
-      let isDir = false; try { isDir = fs.statSync(path.resolve(base, w)).isDirectory(); } catch {}
-      if (isDir || /[*?[\]{}]/.test(w)) return null;
+      if (!FILE_SHAPE.test(w) || /[*?[\]{}]/.test(w)) return null;
       found.push(w);
     }
     if (!found.length) return null;
@@ -365,8 +365,8 @@ const lastSegment = (p) => p.slice(p.lastIndexOf("/") + 1);
 // When the command names no file, node discovers them: a top-level entry that ends in a test-file extension is a file entry,
 // whatever characters precede it (a discovered path may contain spaces). A real test titled so is refused, which fails safe.
 const FILE_SHAPE = /\.[cm]?[jt]sx?$/;
-function nodeFileEntries(text, cmd = "", cwd = null) {
-  const names = nodeTestFileNames(cmd, cwd);
+function nodeFileEntries(text, cmd = "") {
+  const names = nodeTestFileNames(cmd);
   let count = 0;
   // the TAP reporter escapes "\" and "#" in a title ("\\", "\#"); the spec reporter prints it as is. Unescape in one
   // left-to-right pass before any comparison with a file name.
@@ -411,7 +411,7 @@ export function checkResult(check, row, { revision = null, cwd = null, environme
     const tapPass = text.match(/^(?:#|ℹ) pass (\d+)\s*$/m), tapFail = text.match(/^(?:#|ℹ) fail (\d+)\s*$/m);
     if (tapPass && tapFail) {
       // a file in which the name pattern matched no test is reported as one passing entry named after the file: no test ran
-      const files = strict ? nodeFileEntries(text, check.cmd, cwd) : 0;
+      const files = strict ? nodeFileEntries(text, check.cmd) : 0;
       adapter = "node-tap"; executed = Math.max(0, Number(tapPass[1]) + Number(tapFail[1]) - files); selected = Math.max(0, Number(text.match(/^(?:#|ℹ) tests (\d+)\s*$/m)?.[1] ?? executed + files) - files);
     }
   }
@@ -419,7 +419,7 @@ export function checkResult(check, row, { revision = null, cwd = null, environme
     const sum = (re) => [...text.matchAll(re)].reduce((n, m) => n + Number(m[1]), 0);
     // what a runner counts but did not run on this invocation: a skipped unittest, a pending RSpec example, a skipped dotnet test
     const notRun = !strict ? {} : {
-      "node-tap": () => nodeFileEntries(text, check.cmd, cwd),
+      "node-tap": () => nodeFileEntries(text, check.cmd),
       unittest: () => sum(/^(?:OK|FAILED) \([^)]*\bskipped=(\d+)/gm),
       rspec: () => sum(/\d+ examples?, \d+ failures?(?:, \d+ errors? occurred outside of examples)?, (\d+) pending/g),
       dotnet: () => sum(/^\s*Skipped:\s*(\d+)/gm),

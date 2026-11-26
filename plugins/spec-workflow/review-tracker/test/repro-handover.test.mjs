@@ -424,3 +424,13 @@ test("a real test passes the merge check when the command names no file and its 
   assert.equal(row.acceptance_valid, true, row.acceptance_reason);
   assert.equal(row.executed_count, 1);
 });
+
+test("a file-only result fails the merge check when directory discovery follows a cd, and a real test there passes", () => {
+  const cmd = `cd sub && node --test --test-reporter=tap --test-name-pattern=^none$ tests/`;
+  const fileOnly = nodeRow(cmd, tap("tests/a.test.mjs"));
+  assert.equal(fileOnly.acceptance_valid, false);
+  assert.equal(fileOnly.executed_count, 0);
+  const real = nodeRow(cmd, tap("adds a case"));
+  assert.equal(real.acceptance_valid, true, real.acceptance_reason);
+  assert.equal(real.executed_count, 1);
+});
