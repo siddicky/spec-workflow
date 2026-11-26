@@ -263,11 +263,16 @@ function goPlainCounts(text, cmd = "", strict = false) {
   if (/\s-(?:test\.)?list\b|\s-(?:test\.)?run[= ]['"]?\^\$/.test(cmd)) return null;
   const pkgs = [...text.matchAll(/^(ok|FAIL)\s+\S+\s+(?:\d+(?:\.\d+)?s|\(cached\))(.*)$/gm)];
   // a package reported as (cached) replays an earlier result: no test ran on this invocation
-  const cached = strict ? pkgs.filter((m) => /\(cached\)/.test(m[0])).length : 0;
   const verbose = [...text.matchAll(/^\s*--- (PASS|FAIL|SKIP): /gm)];
   if (verbose.length) {
-    const ran = strict && pkgs.length && cached === pkgs.length ? 0 : verbose.filter((m) => m[1] !== "SKIP").length;
-    return { executed: ran, selected: verbose.length };
+    // the "--- PASS" lines of a package come before its "ok"/"FAIL" line: a cached package's results are replayed, not run
+    let executed = 0, pending = 0;
+    for (const m of text.matchAll(/^(?:\s*--- (PASS|FAIL|SKIP): |(?:ok|FAIL)\s+\S+\s+(?:\d+(?:\.\d+)?s|\(cached\))(.*)$)/gm)) {
+      if (m[1]) { if (m[1] !== "SKIP") pending++; continue; }
+      if (!(strict && /\(cached\)/.test(m[0]))) executed += pending;
+      pending = 0;
+    }
+    return { executed: executed + pending, selected: verbose.length };
   }
   if (!pkgs.length) return null;
   const ran = pkgs.filter((m) => !(strict && /\(cached\)/.test(m[0])) && !/no tests to run/.test(m[2])).length;

@@ -249,3 +249,23 @@ test("P-23.5 node --test with a name pattern that matches no test, the file repo
   const g = await good();
   passedRow(g.rows.get("R-3"));
 });
+
+// ---- verbose go test across packages: a cached package's --- PASS lines are replayed, so they do not count as run
+const { checkResult } = await import("../bin/check-delta.mjs");
+const goRow = (output) => {
+  const log = path.join(root, `go-${Math.random().toString(36).slice(2)}.log`);
+  fs.writeFileSync(log, output);
+  return checkResult({ cmd: "go test -v ./...", check_kind: "behavioral_test", require_ran: true }, { exit: 0, log });
+};
+
+test("a verbose go test whose only passing test is in a cached package, next to a package with no tests to run, fails the merge check", () => {
+  const row = goRow("=== RUN   TestCached\n--- PASS: TestCached (0.00s)\nPASS\nok  \texample.com/cached\t(cached)\ntesting: warning: no tests to run\nPASS\nok  \texample.com/fresh\t0.004s [no tests to run]\n");
+  assert.equal(row.acceptance_valid, false);
+  assert.match(row.acceptance_reason, /exits without running a test/);
+});
+
+test("a verbose go test with a cached package and a fresh package that ran a passing test passes, counting only the fresh test", () => {
+  const row = goRow("=== RUN   TestCached\n--- PASS: TestCached (0.00s)\nPASS\nok  \texample.com/cached\t(cached)\n=== RUN   TestFresh\n--- PASS: TestFresh (0.00s)\nPASS\nok  \texample.com/fresh\t0.004s\n");
+  assert.equal(row.acceptance_valid, true, row.acceptance_reason);
+  assert.equal(row.executed_count, 1);
+});
