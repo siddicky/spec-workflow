@@ -126,6 +126,7 @@ test("P-25.1 creation is refused while the recipe is unapproved and names the co
   assert.equal(s.build.rules, 2);
   assert.equal(s.state.rules, 2);
   assert.equal(s.state.rules_note, undefined);
+  assert.deepEqual((s.state.warnings ?? []).filter((w) => /Builds on|step \d/.test(w)), [], "no step has a Builds on: warning or problem");
   assert.ok(JSON.stringify(s.state.environment).includes(s.approvedHash), "the recipe's hash is stored at creation");
   assert.deepEqual(s.state.tasks.map((t) => t.builds_on), [["README.md"], ["README.md", "src/f1.txt"]], "each step's Builds on: paths are stored");
   assert.deepEqual(s.state.tasks.map((t) => t.depends_on), [[], ["T-1"]]);
@@ -135,27 +136,43 @@ test("P-25.1 creation is refused while the recipe is unapproved and names the co
 test("P-25.2 complete is refused while one of the two criteria has no receipt from the recipe's deployment, and accepted once both have one", async () => {
   const s = await scenario();
   assert.match(s.refusedComplete, NOT_FROM_RECIPE);
-  assert.match(s.refusedComplete, /AC-2/);
-  assert.doesNotMatch(s.refusedComplete, /AC-1\b[^\n]*not started/, "AC-1's receipts are fine");
+  assert.match(s.refusedComplete, /receipt for AC-2 on [^.]*not started from the approved recipe/, "the refusal names AC-2 as the criterion with the foreign receipt");
+  assert.doesNotMatch(s.refusedComplete, /AC-1\b/, "AC-1's receipts are fine, so it is not named");
   assert.notEqual(s.outcomeAfterRefusal, "complete", "the refused close changed nothing");
   assert.equal(s.final.outcome, "complete");
   const last = s.final.waves.filter((w) => w.merge).at(-1).merge;
   assert.deepEqual(Object.keys(last.runtime_evidence).sort(), ["AC-1", "AC-2"], "a receipt for every criterion on the last merge");
+  for (const [ac, id] of Object.entries(last.runtime_evidence)) {
+    const receipt = read(path.join(stateDir, "orbstack", s.build.run_id, `${id}.json`));
+    assert.equal(receipt.claim, ac);
+    assert.equal(receipt.environment_sha256, s.approvedHash, `${ac}'s receipt is from the recipe's deployment`);
+  }
 });
 
 test("P-25.3 the report opens with the proof table naming, for each of the two criteria, its receipt id and revision", async () => {
   const s = await scenario();
   const lines = s.report.split("\n");
   assert.match(lines[0], /^# spec-ralph report:/);
-  assert.match(lines.slice(1).join("\n").trimStart(), /^## Proof\n/);
+  // position: the first section heading after the title is "## Proof", with nothing but blank lines between them
+  const headings = lines.map((l, i) => [l, i]).filter(([l]) => /^## /.test(l));
+  assert.equal(headings[0]?.[0], "## Proof", `the first section is the proof section, not ${headings[0]?.[0]}`);
+  const start = headings[0][1];
+  assert.ok(lines.slice(1, start).every((l) => l.trim() === ""), "nothing but blank lines sits between the title and the proof section");
+  const end = headings[1]?.[1] ?? lines.length;
+  assert.equal(headings[1]?.[0], "## Waves", "the next section follows the proof section");
+  const criterionRows = (from, to) => lines.slice(from, to).filter((l) => /^\| AC-\d/.test(l));
+  assert.deepEqual(criterionRows(0, start), [], "no criterion row before the proof section");
+  assert.deepEqual(criterionRows(end, lines.length), [], "no criterion row after the proof section");
+  // content: one row per criterion of the plan, in plan order, each with its receipt id and the integration revision
+  const planOrder = [...PLAN.matchAll(/^\| (AC-\d+) \|/gm)].map((m) => m[1]);
+  assert.deepEqual(planOrder, ["AC-1", "AC-2"]);
   const last = s.final.waves.filter((w) => w.merge).at(-1).merge;
   assert.match(last.head_sha, /^[0-9a-f]{40}$/);
-  const rows = lines.filter((l) => /^\| AC-\d/.test(l)).map((l) => l.split("|").slice(1, -1).map((c) => c.trim()));
-  assert.deepEqual(rows.map((r) => r[0]), ["AC-1", "AC-2"]);
+  const rows = criterionRows(start, end).map((l) => l.split("|").slice(1, -1).map((c) => c.trim()));
+  assert.deepEqual(rows.map((r) => r[0]), planOrder);
   for (const [ac, proof, revision] of rows) {
     assert.match(last.runtime_evidence[ac], /^E-[0-9a-f]{32}$/);
-    assert.ok(proof.includes(last.runtime_evidence[ac]), `${ac}: receipt id ${last.runtime_evidence[ac]} in ${proof}`);
-    assert.ok(revision.includes(last.head_sha), `${ac}: revision ${last.head_sha} in ${revision}`);
+    assert.equal(proof, `\`${last.runtime_evidence[ac]}\``, `${ac}: the proof cell is its receipt id`);
+    assert.equal(revision, last.head_sha, `${ac}: the revision cell is the integration head`);
   }
-  assert.ok(s.report.indexOf("## Proof") < s.report.indexOf("## QA receipts"));
 });
