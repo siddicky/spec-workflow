@@ -324,6 +324,7 @@ const SEQUENCES = PICKED.length;
 const ALL_LANES = [{ lane: "claude", role: "verify" }, { lane: "muse", role: "discover" }, { lane: "grok", role: "discover" }, { lane: "codex", role: "discover" }];
 const RANK = { CRITICAL: 3, MAJOR: 2, MINOR: 1, NOTE: 0 };
 const DISMISS = new Set(["ADJUDICATED-INVALID", "STALE"]);
+const CYCLE_CAP = 5; // the cycle_cap every generated run is created with
 const sha = (file) => crypto.createHash("sha256").update(fs.readFileSync(file)).digest("hex");
 const failures = [];
 const stat = { steps: 0, ops: {}, refused: 0, open_seen: 0, oracle_holds: 0, closed_open: 0, closed_held: 0, last_resort: 0, last_resort_asked: 0, add_lane: 0, carries: 0, propose_cycles: 0, driver_steps: 0 };
@@ -478,6 +479,12 @@ class Oracle {
       }
       const outside = d.live.every((r) => r.scope === "outside_diff" && !r.carried && r.t > this.target[r.cycle].t);
       if (this.diff && d.sev === RANK.MAJOR && outside) continue;
+      // a diff-scoped review on the last cycle its cap allows (cycle 2 or later) cannot run another blind review: a defect
+      // new in this cycle (found in it, or reported again in it after a first fix; a carried one never) and resolved
+      // (checked above) is released from the unconfirmed hold and listed as not blind-reviewed
+      const firstFix = accepted.flatMap((m) => m.fixes).filter((e) => e.cycle !== null).sort((a, b) => a.t - b.t)[0];
+      const newHere = d.live.reduce((lo, r) => Math.min(lo, r.carried ? -Infinity : r.cycle), Infinity) === this.cycle || (firstFix !== undefined && d.live.some((r) => !r.carried && r.cycle === this.cycle && r.t > firstFix.t));
+      if (this.diff && this.cycle >= 2 && this.cycle >= CYCLE_CAP && newHere) continue;
       if (!this.reviews.some((rv) => rv.target > fix.t)) out.push({ id: d.id, why: "unconfirmed: no review pointed at a revision declared after the fix" });
     }
     return out;
@@ -510,7 +517,7 @@ class Seq {
     failures.push(`seq ${this.n} (${this.diff ? "diff" : "full"}): ${msg} :: last steps ${this.trace.slice(-8).join(" > ")}`);
   }
   async create(carryFrom) {
-    const res = await call("create_run", { name: `seq${this.n}`, lanes: LANES, base_dir: this.dir, cycle_cap: 5, confirmation_scope: this.diff ? "diff" : "full", ...this.snap(), ...(carryFrom ? { carry_from: carryFrom } : {}) });
+    const res = await call("create_run", { name: `seq${this.n}`, lanes: LANES, base_dir: this.dir, cycle_cap: CYCLE_CAP, confirmation_scope: this.diff ? "diff" : "full", ...this.snap(), ...(carryFrom ? { carry_from: carryFrom } : {}) });
     if (!res.ok) throw new Error(`create_run: ${res.err}`);
     this.run = res.res.run_id;
   }
