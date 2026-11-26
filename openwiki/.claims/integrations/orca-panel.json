@@ -1,304 +1,588 @@
 {
   "schemaVersion": 1,
-  "pageVersion": "sha256:797915ace68ee3b4840c32d4913877b0902323147dec81beb023089fb21a0033",
+  "pageVersion": "sha256:7b424a78f8e7e268254b33e72ff0c443dc96edf0cc95f437f91bedf94cd56eba",
   "claims": [
     {
-      "id": "claim_3b73c637210a4f0980454069bde528ca",
-      "statement": "The separate Orca plugin provides a read-only projection of spec pipeline files; its worker does not write state or call the review-tracker MCP server, while workflow skills and the server remain in the Claude Code plugin.",
+      "id": "claim_b2f9e29676ac4c369346644f5cceb186",
+      "statement": "The Spec pipeline sidebar is installed separately as an Orca development plugin, requires Orca 1.4.248 or later, and leaves skill and review-tracker MCP provisioning to the Claude Code plugin.",
       "evidence": [
         {
-          "resource": "repo://orca-plugin/README.md",
-          "version": "repo-file-v1:sha256:db7e1131cfe16803c2a761291b4c0997f861d50b09d376011b228eee509d3217"
+          "resource": "repo://orca-plugin/README.md#L3-L17",
+          "version": "repo-lines-v1:sha256:740356b01d650f6e7a1f687da8f59cc6ffae16db48f46a394b51b4ccd5afd43d:eyJzZWxlY3RlZExpbmVDb3VudCI6MTUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjFiNmVjZDAyZDZmZjQ1ZDU2YWY5ODBmMjdhMzQ4MDkzODg2ZDYxYTgyMTUyY2UwY2I4M2NlYTRmYzc0MWZhMzEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQyMmE2MzgzZDkwZjRjZDNhOTc5ZDhjNzVlYjYwZTlhYTAyYjU4ZTIzOTE1YmNlOWYyNDE0OTZmZTU1NmM1ZDciLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjoyLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImJiNzlhNDBkZWM2ZmViZGQ4ZGFhNTRhM2E4OWY0Y2MwZDZmNDQ1YTNiNTI0ZGJhYzZhMzMxZTRjMzhjNzkxZTgiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImU0ZjM3ZjQ0ZTAyYjY2ZjYxM2U4MjRiZDg2ZmNmOWZjZWJlMTViYjZjZGRiYjBiY2RjZmYxZDFkMzkxYWE2NTUifQ"
         },
         {
-          "resource": "repo://orca-plugin/main.mjs",
-          "version": "repo-file-v1:sha256:8a8d5f521f0fe556226bab6c953bcb5fa6834fead18805e0a93be75ee620946b"
+          "resource": "repo://orca-plugin/orca-plugin.json#L5-L21",
+          "version": "repo-lines-v1:sha256:41c6c3315c81efa753f69993d438cc28d52ad522c424348d0395a7fbab1651e1:eyJzZWxlY3RlZExpbmVDb3VudCI6MTcsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImZlNDdiZDI3ZGIzYWYxYTdmMmEzMjIyMjg3OWJjZDBjOTg5MTk2YjcyOWM4OTBiOWViZGQyYWZhNzJjOTY3MjgiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImM2M2Q1MzVjZTM4MDYzZDZiNGM1MWQ4YzM4NmE3ZjliM2U1ODBhMTRhMTBjMDdiMTk4ZGZhZjE5YzkzYTNiZmUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImM3N2JhYmUyYWRiMGE3Y2JlNzgxNDBjODVmM2MxNDNkOTc0ZDY3YWY0YmI1ZjBlODgyNTg1NGNlM2M0MmI4M2YiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImZjYjM1NjAzZDZiNzExMzBhMmY1NTYxZDY3OTFjMTgzODljY2YwYmI0OWY1YjIxNDBlMGZkYWFlZWVmNTRiYzgifQ"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/.mcp.json#L1-L12",
+          "version": "repo-lines-v1:sha256:f31f0ab76a61a37d933d1f105a2695dce46c80b254f646e7e49e376a06f5710d:eyJzZWxlY3RlZExpbmVDb3VudCI6MTIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImE2ZmIwOGZkYTFhY2I5NTdiNjExNmJkMzc4MTFhMWZlNDFhMDE2MTFjMDYzMWVkYmY3ODZkNjg4OWEyN2E1NWMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQxMmNhMzQ1Y2NmNzViZjljMDgwNmJjZTY5NWJlOGRlODA4Yjc5OTg0MjUxYTdhNTRkMjAyY2Y2MTAxZGQ0NTEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjowLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjowLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUifQ"
         }
       ]
     },
     {
-      "id": "claim_2c3c79e379c04fc6915a9e367854e2fc",
-      "statement": "The worker resolves focused Orca context against workspace listings, preferring local entries and name/branch matches, and reports unresolved focus when it cannot find a path.",
+      "id": "claim_cb7e0a65dd7f47acbe1cfa7b327758e2",
+      "statement": "The Orca worker is the filesystem and host API boundary for the panel: it reads workflow files without writing them or calling the tracker MCP, and displays recorded gate results rather than computing or granting gates or stage approvals.",
       "evidence": [
         {
-          "resource": "repo://orca-plugin/main.mjs#L25-L41",
-          "version": "repo-lines-v1:sha256:b9ae22125e2af269433f57958ff73110c5d12a55066ba4ceed71ed69de270ff4:eyJzZWxlY3RlZExpbmVDb3VudCI6MTcsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImU2NTE1MjJiMDAyOGUzNGRhMGEzMTUwOTI4MWQ3Mjc2NDMxMGRlZjc0OTU1NTFiOGMzYmMxZmVlODNjZGFlN2QiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6Ijg1NDEzOGYxNTNhYTgzZTQ4N2NjMjgyZDk0N2E3NWNkNmYzYzg4MDRmNzljZTE0OTE2ZDI2YjFlYTc4NDBiYTEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImEwYWQ3Yjg4NjExMzM1ZDg5MjI0NGVhMDQ1NGNlNzczMTBmOTY5OTlhNmJiMmU0OTM3NGVjNzllZDg1NjZhM2QiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImY4OGEzYWI0ODk5YzU1YTFkYmNlMDM3ODg5ZGM0YWJhMzg0ZDk3MDllOWM5NmY4YjYyYmZlY2VlNGQ5ODQyM2EifQ"
+          "resource": "repo://orca-plugin/lib/stage.mjs#L37-L100",
+          "version": "repo-lines-v1:sha256:2aeacaada0e2f9cf7ab7d64c7c03115684bbdee7558482fb5197f1af2f153ed1:eyJzZWxlY3RlZExpbmVDb3VudCI6NjQsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImUyYzExZjRlODliOWMzM2JhZjUwZDZjNDI2YTlmNjEyNWQzNDBlNzk4ODI2YjgwOTY1OWQ5M2Y0MDBhNmM0MDIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjA5NWZhMGYxMTE3YjVlYTQwNDM0MTQwZGRlMWEzNDBjNzIwZGRiZjMyNjIxMmUxOTE4MzhkNGIxNTZkMzE2YmMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImRmODg2OGFjMzc0OWZlMDg1ODkwNjEzMDA5MjI2N2Q1ZGM0N2RmNmU0Njg1NWZjMzY5NGExZDUzY2Q4NzQ1MmEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImMxYjMzOTlmMTg1MGU5NGUyMGYxZmU2NTFmNWQxZjY0M2VmYzZhZTgwMjYwZGMxZGU5YjIwZGMwMDNhMGZhNTcifQ"
         },
         {
-          "resource": "repo://orca-plugin/main.mjs#L73-L81",
-          "version": "repo-lines-v1:sha256:b5940eee6935f7b4f6e5ace4133abd55dda9500a1f7841b6535409a3a81b2fd4:eyJzZWxlY3RlZExpbmVDb3VudCI6OSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiMmU2MjE5MjEzYWVhZTQyMWMwNzYyOGJkOTU5Y2FkZTFjNmEzOGUwNTJlOWFhYzUxMmY0NjJmOWYzYWQ4ZGNkOCIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMDVkZDBjYzBkZTgxMGExYWVhMjk2ZjU3NDM4NzVlNDJkMzkxYjg0ZTdjN2RiZWQ3NmNhYjIyNWUyODI2YTM0ZSIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiMDVjNzZkOTdmMzI4NjMzN2VjMmJlMGIwNWI2YjhlM2UxYzY2NTg2NzQ4YzM3ZmJhMTIxYjYyNzU4MWZhODlhMSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiYWQzZmVmNzlkNmU3N2I4YWI4ZjZlMjVkMmM5NGUxOGFhZjY2ZWUxMGVhYmRiMzgwMGRhYTBhZmE2YjFkNmRjMSJ9"
+          "resource": "repo://orca-plugin/main.mjs#L1-L8",
+          "version": "repo-lines-v1:sha256:2ef78c11664ad5da39d9e9aadb6ba3a219dd6c26cce6a526a5f73a9a41bd610e:eyJzZWxlY3RlZExpbmVDb3VudCI6OCwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiNGQ4NjE2Yzg1ZTU2YTQ5MjdmZTAzZWUyZTY1YmQyZGQ3ZDRjYTVmZmNjOWY2MWY4MmNhMTI3ZjkyNmRlOWFkNSIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMGFiZWJlYTM2ZjM4NDcyZjQwZjFhYmRiNzFhMDkzYjU5MzJhMTM0YmNhYzk1YjNjNTliNWQ3M2Y1YTIzYTdmMCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjAsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiZTNiMGM0NDI5OGZjMWMxNDlhZmJmNGM4OTk2ZmI5MjQyN2FlNDFlNDY0OWI5MzRjYTQ5NTk5MWI3ODUyYjg1NSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiNGRkNmNhMTExZTU5Nzg3NjFkZTVmMmIxODAxOTcwZGNiNjZiN2MxNzExZTBhZjNkOWQ3OTFlYjE1NjVlNDJlZSJ9"
+        },
+        {
+          "resource": "repo://orca-plugin/orca-plugin.json#L10-L64",
+          "version": "repo-lines-v1:sha256:af25d04573741aa18368d71bf44ceb43aad17436c8bb4554b1d93d85e687bb44:eyJzZWxlY3RlZExpbmVDb3VudCI6NTUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjVjMTFlMTIyYzgxYjNhOTgyOGRlYzU3ZDYwOTA5ZjlmYmM2ODc1YjlkYzNjMGQ5Yzk0YmU5MDEwMjU0YmRkODQiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQxMmNhMzQ1Y2NmNzViZjljMDgwNmJjZTY5NWJlOGRlODA4Yjc5OTg0MjUxYTdhNTRkMjAyY2Y2MTAxZGQ0NTEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjkxZjAzNGFlMTdkNGQ3MTY3Nzk0YjFlNzEwMWUxZGY1M2M5ZjlkZTQ0NjIyY2VkNzgzOTZmMGZiMDI5ZTk3ZmUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjowLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUifQ"
+        },
+        {
+          "resource": "repo://orca-plugin/panel/panel.js#L310-L330",
+          "version": "repo-lines-v1:sha256:4c106b368efe2200362acd34ac50b2156d6cafca7b6bd9c21d27339e83a1c06d:eyJzZWxlY3RlZExpbmVDb3VudCI6MjEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjI3ZTU3ODhkNWQ5ZDczZDI0YTgxZGJjMGE1YTc0YmZhODJjOWMzYjNhZjk5ZTUyYWY3OTZlOTBiNDY4YThhM2QiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQ5ZmFjNWEzMDM5YmJhZDI4N2FjODE1ZDUzM2NmM2FiZDRiNDIxNzkyMGNiZTJjOTNiYjM0YTZlMzAwMDMxNDIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjI0YjUyNzZiODk0N2Q4M2RjZGMxY2QyYmFhYjI3YmUyZDIwNTFkZjYwZWMyZDEyN2Q1ODU5ODJmN2QyZjZlOTIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjowLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUifQ"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/impl.mjs#L5858-L5869",
+          "version": "repo-lines-v1:sha256:5f859a25a6c2ea28b6f6ca07a22cca40b46603462845527818c050cb3f022c92:eyJzZWxlY3RlZExpbmVDb3VudCI6MTIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjEwNmY1MGUxNzMyNDgzZmE0ZmJhMDU0ZmEyN2ZkYjNhN2YyOGE1YjhjMWQzZTIyMzg4MzQ0ODJmMTEyM2JiZGYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImE2Y2Y3MTM3YjE2NDM4NjViYThlOTllN2FlOGI3NTBmYzFhY2Q5ZThiYzUwZDc4MWFhOGFhYzNhNDhmNTVjMDkiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjhlNWY1YTIzNWJlYzU5Zjc4NDNlNjZiYzRhM2ZlYmQ3YTc5Y2NiNzRlNjRlN2YzMjQwOGJlZDM2NzJkODY1YmYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjcxNzU4OWVhMDYzOWU0ZjYxZmIxZWRmMmEyODBiNjIwMzJmMGFlMjA0NWE2NjhlY2M5OWI1NmU2NDUzOTFkMjIifQ"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/review-tracker.mjs#L3200-L3225",
+          "version": "repo-lines-v1:sha256:1d2108dd7f59ff373633b42997d2442464af1f5910d749b6515adb2916d7afc6:eyJzZWxlY3RlZExpbmVDb3VudCI6MjYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjYxOTAwYTA0NzhhYTg3YmFmZGQ2NTA0YmIzYzgxZGNhOTRlMWZjZTYwYWYxNTYzZTllY2RjMDBhYjNjYTU1MjEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImUwMDE2ODQxNmVlZWE1ZTMzYWJjMzcyN2VjMGZmMWQzMzAwMTE0YWE3ZjA3MjE0ZmI4ODQxNmNkYjM4ODg0NjAiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6Ijg0ZDA5YzAwMThjZjYyN2M4MDc0ZTFhYTI4MjFiNmUzNDk0N2ZmMWVmZDgwZWNjNWVhYzQ1NWQ0OTgwNWU2YTQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImY0MDUyMDVhZjc3MDYxMDY2NGU3N2FmYjkwY2NiMjU3ZDE3ZWEzODRhZWQ3ZWE5M2YzMzQxZjhlNWI3OGM3YmEifQ"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/skills/spec-flow/SKILL.md#L186-L191",
+          "version": "repo-lines-v1:sha256:70bddd4f5c5252ebe384d13cdc345db58ea8642d16c988848cd39a5468822110:eyJzZWxlY3RlZExpbmVDb3VudCI6NiwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiYTUxYjhhMTE3ZWE1Y2IxYjhiMzA0Njk0MGFiOGFhMTYwMDA5OTBkM2Q5YjZmY2FlNGYzMGM5MjBkNjA4NTRmNiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMDFiYTQ3MTljODBiNmZlOTExYjA5MWE3YzA1MTI0YjY0ZWVlY2U5NjRlMDljMDU4ZWY4Zjk4MDVkYWNhNTQ2YiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiZDM5MDFmZDk5MzRiYTNiN2FjNTRlZGViOWE0MjNiNjJlMDA4YjM1MDkyYTkyMDQzMmI1YTlkYWUyOTIzNzU4NiIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiMjU2M2EzYjE2YTQyNDFkNTM1MDM2ODVlMzU5YzgzZjkyYjM3YjZmY2IxMTAzNWFlNjNiYzUwZTNmNGE0ZDc0OCJ9"
         }
       ]
     },
     {
-      "id": "claim_f70225db7c674e72811a891f4510ff13",
-      "statement": "The board finds the nearest workspace marker above the focused worktree and includes workspace and focused repo specs without duplicating a shared root; Markdown artifact names define its slugs.",
+      "id": "claim_264bae0e66fc45aab952f2257641546f",
+      "statement": "Activation and workspace changes resolve the focused worktree from Orca context and workspace list, preferring local entries and matching name and branch, then unique name, then unique branch; requests await focus and retry absent paths, and an absent or unresolved focus yields a board reason.",
       "evidence": [
         {
-          "resource": "repo://orca-plugin/lib/read-state.mjs#L117-L122",
-          "version": "repo-lines-v1:sha256:b2a3a55fbd2e63e0551bbde7ca72b5eb4fdeec62a06c3f52158556b6ccce239d:eyJzZWxlY3RlZExpbmVDb3VudCI6NiwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiYTE1OGM4NjI3ZjY5MGU3NzFjMTMzZjcxMTZjYmYzZDU3MGMwNjJkNjM3NGYyOTE5ZmJkNzVmZTFhZmEwZGJjMiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMDFiYTQ3MTljODBiNmZlOTExYjA5MWE3YzA1MTI0YjY0ZWVlY2U5NjRlMDljMDU4ZWY4Zjk4MDVkYWNhNTQ2YiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiNTVmZDU4Mjk1NDgwZjdiNGQwZmY3YWFlYjVlY2I5NWFkMDBjNmIxZDM5NGY2YzVhOGUwMmZlMzVkNTFiMDkyMCIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiYWNjM2EwMTFhOWY5NzI3NTU4OGY4MDI2MzJmYWVjMTBjYmVkMzEwNTA5ZGM3MTBiMzNjNzdjZDI0ZGM5NDk3ZiJ9"
-        },
-        {
-          "resource": "repo://orca-plugin/lib/read-state.mjs#L166-L176",
-          "version": "repo-lines-v1:sha256:47ef18b3ac1c17c82c780ac66d549453f9ade8e166237310c5b31bc56bcbdd43:eyJzZWxlY3RlZExpbmVDb3VudCI6MTEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjhjMmIyYjY5NzY4ZmIyM2QwMGZjZjM2YTVlZDU4NTE3ZWJmZTA3MjYyY2E5ZDVhNjZiNWYyOWM3ZTNhOTE5MzgiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQxMmNhMzQ1Y2NmNzViZjljMDgwNmJjZTY5NWJlOGRlODA4Yjc5OTg0MjUxYTdhNTRkMjAyY2Y2MTAxZGQ0NTEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjIwYTE2ZThhOWNiMDc5MTlmZWU5N2Y3OGNjZmU0M2RiMGFhZGM5OGRmNGFkYmQ0OGQ4ZGU2YmJiN2MxOWUwYzIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjM2YmNmMWI4MDM2MGVhYzc4Yzg4YTU5MTQ5ODYzZjY5NDI5NDIxOTIwMGVkYjFlNTcxMjFiOGUzNDgzMjhkOTkifQ"
-        },
-        {
-          "resource": "repo://orca-plugin/lib/read-state.mjs#L34-L66",
-          "version": "repo-lines-v1:sha256:cc889230cef4b8ca00d272994f11f6b9e0942e4324fbbdb080aed91f71d421da:eyJzZWxlY3RlZExpbmVDb3VudCI6MzMsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImM0YjkwZjRmNzdlMzg2ZGRhY2M5YTFiZjgyZmI2YzcxM2RlM2FjNDM0YTU3ZDUwOGRiNWZjNjkwMThlM2VjZjkiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjRjMmZmMWEwYzFkNWViYzIyNDM3NDgxYTUxZjYyNTNiNWY4ODY1MGI0OWYxNDM1NTU5ZmNhYjI4NmYxOWVkMmMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjViZmM3YzVjZTQzNTM4NzkwNDdlOWZiODg0ZGIyMTU1ODI5MGNmMWMwMDE0OWFmZDgwYTQwMjY5MTEyZGE4OTIifQ"
-        }
-      ]
-    },
-    {
-      "id": "claim_116c907a348c4ef9b9bea5fbbe2ff5fc",
-      "statement": "Review trackers are matched to a plan by name or artifact path, while repo builds require an implement tracker for the slug and workspace builds use the newest matching index entry to locate the tracker.",
-      "evidence": [
-        {
-          "resource": "repo://orca-plugin/lib/read-state.mjs#L68-L95",
-          "version": "repo-lines-v1:sha256:78dd01bb849499a7451fc56f53ef890b4ac130f57916d512ee0c0b3cfffc5bac:eyJzZWxlY3RlZExpbmVDb3VudCI6MjgsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjJkYWJkNmM2ODU5YjhjNzI5N2EwZDQ1YzA3ZjMzNzhlYjBhYTM3NzZjNDhiNzU3Yjg3ZmM2MmViYjVlNWMwOGMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjhkNTJkZjVjNjlkYmE3NjRhYjExYmNmN2NkZWEwZTA3NzAyZjAyMTQ0ODdmYTQ3MWY1MjA0ODgxNGQ3ZTcwMTgiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImUwOTg5ZjVlZmQ2ZTBhZjU2YmZjZjIxOTQ2ZDVhMDQ5MTczZWE0MGU0NzZjM2FmNjExY2VlMzc0YzE2ODIzZTQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjZmNDE5MzFhOWY2M2U2OWRhMjJlZTRlZjAzMWY4YjYyMjkyZWU2ZWNlMTQ1ZjQxYjRlMjY2ZjFiMDI2YTIxYmYifQ"
-        }
-      ]
-    },
-    {
-      "id": "claim_a66fa98af63c47bcb3f332c65f5f8d1b",
-      "statement": "The panel derives stages from artifact status lines and run summaries, displaying recorded tracker gates instead of recomputing them; absent or malformed files are treated as missing.",
-      "evidence": [
-        {
-          "resource": "repo://orca-plugin/lib/read-state.mjs#L9-L25",
-          "version": "repo-lines-v1:sha256:8c79c1ca677462e87bde8003355f131d93e5dd4f0b686c4b133bdc9afbd15fb2:eyJzZWxlY3RlZExpbmVDb3VudCI6MTcsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImM2ZDUyMWIyMDYyNDJkNmM5NzJiN2I3ZjQ5YjYxOGE4MWRjOGQ4OGEwNWRjYjY1NWQ2NDVmMzhjM2NkYWMzOTciLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImIyYmUzMDUwNTI4N2Y1YTExY2Y0ODExNzBmNTVjMzFmZGE4M2QzMzg3NmVmZmMxMTFhYzA5OWRlODhiMTM5NjciLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6Ijk5NjZhZjgwMDZmZTFkYTI0NWRhMzVhNmZlODBjZjE3YmI3ZGFiNTFhYzgxZDEyMDJkNDZiZTkzZTkwNzljMWYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImE0MjBkNDhkZmJkNjZjNDQ1YTQzNGM1MTAyMjZhNmRhMDFiNzUyYThjYmE0NGI0MWQ3Nzg0MDc0OWU1OWU5YWUifQ"
-        },
-        {
-          "resource": "repo://orca-plugin/lib/stage.mjs#L1-L15",
-          "version": "repo-lines-v1:sha256:72950b3432da3de28c8ffa25509accf1660cfcd6a3a4d00ae1e90725b432e227:eyJzZWxlY3RlZExpbmVDb3VudCI6MTUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjI3ZTk1NTAxMDAyMWIzOGFlMWYzNTZlN2UxYTYwNGE3MWZmYWYwMjFiNDJiNWNlZDZiOGNkYzI5NzYzYzI3MTYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImUxOTk1MGU5NTY0OGQ1OWY5NmJmMWI1ZTYzNWYwZTgwZDMyMmIxNzM4ZjNiMTgyMzZlY2ZhYjM2NDgyZTFmOGUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjowLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjE4ODQzOTcyMjljNWJmZTE1NWE4NGIzMTJmYTg2NzMxNjU4NWRiOGMyNDU0ZGI4MDIxNzMzZDA0NzE2MTcyNjUifQ"
-        },
-        {
-          "resource": "repo://orca-plugin/lib/stage.mjs#L133-L224",
-          "version": "repo-lines-v1:sha256:9fb2f396dc7b579b0e893dd24ce631ea3bf0ec851625766a694dfcdf572ae1cc:eyJzZWxlY3RlZExpbmVDb3VudCI6OTIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImI3NjYyMzVmNzFiOWM4MWQ3MzA3ZjFkMDhiODA5YjY0YjU1MGY5NmVhMmM1NWI3Y2MxMGI3ZjU4NWUxMjhhMDEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQxMmNhMzQ1Y2NmNzViZjljMDgwNmJjZTY5NWJlOGRlODA4Yjc5OTg0MjUxYTdhNTRkMjAyY2Y2MTAxZGQ0NTEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjYwYjk2ODI3Njc4NzUxYjQ2NTIyYTYxNmExNGVkYjg3MzNlYjc3Y2IwZGIyZGNjM2VlZjY4ODY4ZWU2NWJmZWIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjowLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUifQ"
-        },
-        {
-          "resource": "repo://orca-plugin/lib/stage.mjs#L45-L84",
-          "version": "repo-lines-v1:sha256:8b1dc926e82842d59597b14f196c723956da59ca57335cff93892c91228fe2c4:eyJzZWxlY3RlZExpbmVDb3VudCI6NDAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjRhNWY0ZDA0MGYyMzk0NDRjZjJiNzhiY2E0NzlhYjk2ZDI0OTdlMmNhNzA1ZTgyYTY5YjViMWMxODUzN2I1NWUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6Ijk4N2ExYjk1MWRlYWE2NGM1MzQ0ZDM0MDFkZjA1YzgzYTI0YTc5ZGY0MTI5OTI3NGY5YmVjNzk0NDIxYTRlMDciLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImRjMmNhN2Y1ODBjMmIyYjUxZTkxNzBmZWJiM2JhNGViODU2NmRhZjIwZGY3NmRkNmZiM2VlNTQ5OWY0ZGY4YWUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjhmNzk5MTMwMWQ0ZTZmOTUyZmUwMzY4Mjk2NzJmMDVkZGJlM2M4MGQxNTgxYzE3YmJlYzBmOGFjZjk1MzgzNDcifQ"
-        }
-      ]
-    },
-    {
-      "id": "claim_d93df010cfa14cf89a80595905101294",
-      "statement": "Stage projection prioritizes fired known issues, resumes paused work, offers planning or building according to artifacts and run status, and provides no Go for a closed build.",
-      "evidence": [
-        {
-          "resource": "repo://orca-plugin/lib/stage.mjs#L133-L224",
-          "version": "repo-lines-v1:sha256:9fb2f396dc7b579b0e893dd24ce631ea3bf0ec851625766a694dfcdf572ae1cc:eyJzZWxlY3RlZExpbmVDb3VudCI6OTIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImI3NjYyMzVmNzFiOWM4MWQ3MzA3ZjFkMDhiODA5YjY0YjU1MGY5NmVhMmM1NWI3Y2MxMGI3ZjU4NWUxMjhhMDEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQxMmNhMzQ1Y2NmNzViZjljMDgwNmJjZTY5NWJlOGRlODA4Yjc5OTg0MjUxYTdhNTRkMjAyY2Y2MTAxZGQ0NTEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjYwYjk2ODI3Njc4NzUxYjQ2NTIyYTYxNmExNGVkYjg3MzNlYjc3Y2IwZGIyZGNjM2VlZjY4ODY4ZWU2NWJmZWIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjowLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUifQ"
-        },
-        {
-          "resource": "repo://orca-plugin/test/read-state.test.mjs",
-          "version": "repo-file-v1:sha256:42d44068259ff163b649da3d4d7d1bbda725a8143d315daa17c3d9428144b1e4"
-        }
-      ]
-    },
-    {
-      "id": "claim_80478a11428b478696b1209c25139b71",
-      "statement": "The board highlights approval overrides, partial or not-fixed review findings and unresolved known issues, and displays workspace and light-mode flags in applicable proposed build commands.",
-      "evidence": [
-        {
-          "resource": "repo://orca-plugin/lib/stage.mjs#L149-L207",
-          "version": "repo-lines-v1:sha256:22fdcc84381e8d4b9e9bdf8cc0b3c206da36304a0ee27fc98d883e862b32e728:eyJzZWxlY3RlZExpbmVDb3VudCI6NTksImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImM1YzViNzNhYzM4Zjg4NTU1YjIwNThkYWM4MjYwNDg2YjhhODY5OGI5YmVmMDcwMTRhZjA5ZWZjNjA1NmIxNjAiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjNhZjVmZjgxNGYwYTc0Y2JjZDBhMTMyYjkxNzliM2ZhODA2NjFkYWEyZmQ0ODcxYTRhNTcyNmY0ODJkMGM1NzMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImYxYjE1NDg3N2E3YWFhMmM2MGU3MTU2M2I5NTk2ZWNhNjdlNDg5NDg3MjAwYmMzNjhmMWRmMWJiMTQ1NmE4YTAiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjNjNjg4ZjE4Zjg2YTA0YmNlYzA3NDAyYzU3YTM1MDQ2ZmVkNmM5YWU2ZDYxM2E0MTQzZTQ5YjViY2E2ZDhlMjIifQ"
-        }
-      ]
-    },
-    {
-      "id": "claim_a4c702527c884df68b846976fe10ed49",
-      "statement": "The panel requests detailed review, build and known-issue projections, including recorded gates and review findings or build waves and checks; board data arrives through explicit reads and worker change events.",
-      "evidence": [
-        {
-          "resource": "repo://orca-plugin/lib/stage.mjs#L45-L131",
-          "version": "repo-lines-v1:sha256:96d1c7f7a7c18f0252a6acfccd46b1ace319b4e814be8ab59e0baa3079dde082:eyJzZWxlY3RlZExpbmVDb3VudCI6ODcsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjRhNWY0ZDA0MGYyMzk0NDRjZjJiNzhiY2E0NzlhYjk2ZDI0OTdlMmNhNzA1ZTgyYTY5YjViMWMxODUzN2I1NWUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6Ijc5ZDM0N2FlNjQ4YWE3YTA2NDA4NDI0ZWZhYjU2MzhlYjdiYzk4Y2E1YmRiNDY2NTU2NjFmYjg1NWQ5ZGE0YTMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImRjMmNhN2Y1ODBjMmIyYjUxZTkxNzBmZWJiM2JhNGViODU2NmRhZjIwZGY3NmRkNmZiM2VlNTQ5OWY0ZGY4YWUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjI1ZmUzNzZmN2I5ZTFjZWUyMjRiYjA5OWI0OGQ3YTMwNzJjZjJmYzIzZDRjOWI2OGNhZjkxZTYwMWEyMDYxNjQifQ"
-        },
-        {
-          "resource": "repo://orca-plugin/main.mjs#L155-L172",
-          "version": "repo-lines-v1:sha256:79ccb12530c498f3dc00b8b2976ef8eef3ea25a83c6929ccd96bb1b56579a786:eyJzZWxlY3RlZExpbmVDb3VudCI6MTgsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAwZTc3OThkMTkxMTBiMGFmNGQzNWExY2QyYzBhNDg1M2JmNmY0OTE3MDkwOWM4NTZhMjcwNzNiZDM4MGQ5ODIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImQxZjhiZjE0OTZjMDVhMzYzZWRhMmY4ZGI1NmEyYTIyMmQ2MDc3NTY2OTQzYmVmYzhlNzc3NWZiMDAzOTZmNmUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjMwY2U5NTU1ZWZlNjI1MzY3YjZiMDBiM2I4MzBlOTYxN2E5ZWVkMzMxOTQ2OTNhYWMyM2MzZjdlMGRkMGFhOGIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjZkM2IyMzEwYzFhODNkNzgwYTU5OTQ5MmFjMDdlMDQxMTYxOTQ5ZjdmNWRiNmQ0Njk2NTllZjhjOWVkZjI2MDEifQ"
-        },
-        {
-          "resource": "repo://orca-plugin/panel/panel.js#L117-L330",
-          "version": "repo-lines-v1:sha256:4be4b05d5c668d83986b2e0c2aeeb1062f43941836594dadcae0c34ece526485:eyJzZWxlY3RlZExpbmVDb3VudCI6MjE0LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiJmZTRkNjdiN2Y2OGMxYzA3OGM0YzVhNjMzNTE3NjBlODNlODQwMjhlMzUyNGU2NmQyNGU5YmYyZGIyYTczMzUxIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI0OWZhYzVhMzAzOWJiYWQyODdhYzgxNWQ1MzNjZjNhYmQ0YjQyMTc5MjBjYmUyYzkzYmIzNGE2ZTMwMDAzMTQyIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiI1MDZlMWEwMWIyZGU4MGZmNzY3YjIzYTNkMjBjMDA0ODk5OTk5MmE3MjRhMDA1N2VkNDczYzUyZDk0ZDRjYWYwIiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MCwiZm9sbG93aW5nQ29udGV4dEhhc2giOiJlM2IwYzQ0Mjk4ZmMxYzE0OWFmYmY0Yzg5OTZmYjkyNDI3YWU0MWU0NjQ5YjkzNGNhNDk1OTkxYjc4NTJiODU1In0"
-        }
-      ]
-    },
-    {
-      "id": "claim_17f0334499cc4edeb602f891c49afe76",
-      "statement": "The worker combines debounced directory watches with a two-second mtime and size signature poll, rebuilds watchers on target-set changes, and cleans up timers and watchers on deactivation.",
-      "evidence": [
-        {
-          "resource": "repo://orca-plugin/lib/read-state.mjs#L97-L145",
-          "version": "repo-lines-v1:sha256:38fca4c4483bf16df832af9ba2433440427e03b44a91c95fb018dfb0c40a5b34:eyJzZWxlY3RlZExpbmVDb3VudCI6NDksImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjNlMmIxYjdkYjQ1MTRlZTcwOTMwNjg5OTJkOTJjNDczZTkwMzdiNzQ4OTcwZTk3ZGIxY2RmYzhkYmQ0MzViMTciLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQxMmNhMzQ1Y2NmNzViZjljMDgwNmJjZTY5NWJlOGRlODA4Yjc5OTg0MjUxYTdhNTRkMjAyY2Y2MTAxZGQ0NTEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjcwYTFhZGM2NWQxM2ZhNWY5ZmVhYTAzZmVkYWYwMTQxZjZiN2Q5ODRkNTdjMmI0NjI1MzUzODQxNTBjYmZmYjEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjY2MDg0ZTcwMDUzMmExNWIwZTM0NjM1MjVmNDEwMDQ5Njc5MmM5ZTMwNTY4YTJiOTRlYTlmYzczMzRkZjBjMDgifQ"
-        },
-        {
-          "resource": "repo://orca-plugin/main.mjs#L10-L11",
-          "version": "repo-lines-v1:sha256:a0c1c7572e34a49ea9bba4f82ddc0e7c9a6c1351f1a1fe14d66f167bed18ecfa:eyJzZWxlY3RlZExpbmVDb3VudCI6MiwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiMzE1NTM3Yjg2NDA2NzgzYWRiYjBhNjM2YzA1Y2Q3MDkzMjRmMjc2MDIzMjk5ZGJlM2RlNThkZDVjMWNhMGI0OCIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiODhjZjcyMTg1YzFlZDM4ODcyODliZjlkNmJmNTQwYzRlYmNhYWEzNzUwODIyYTBkNjQ1YmViNGQxNTJiZWE2NSIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiYzcxNjZlZmNhZjFjZDA3NGFhOGUxNzg2MjkzMzEyNDA3MzA3ZGIyNGYyNzNiOWZkMGYxZjYyM2I4ZDFiZThiNCIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiODAxZTczYzA1ODgzYjgxNWYwMjkzMWM1MzY3NzMyYmRiMGYwYmNhMjlkMTQzNmFmOGQwOWIxNWQxZTYyMTRjMCJ9"
-        },
-        {
-          "resource": "repo://orca-plugin/main.mjs#L100-L119",
-          "version": "repo-lines-v1:sha256:4b1108e7dcd812b5fbc06052bb91fbc0c0e3c0d2618357cb63e87698ef6ed8b4:eyJzZWxlY3RlZExpbmVDb3VudCI6MjAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImYwMDQ0ODJlYWZiM2I1ZDI3NTlkZmU2ZGYyNzQzYTU4OGQyYzU1Nzg2MDY0OTQ2MWJhNTY1YjU5NTJhN2UyNWEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjFjMDhjYjdiODU0OTI2NGYxNWIyNGMyM2EzOTJiOTQ2YjM0ODM1ZTMyMDg1NGUwYWM1YTA1MzNjNTZjOWMzNmQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjIzMmFkZDQzZjBkNmIzYWU0YzY3MDM4MDU0OGE5ZGJiMjk5YWM5NWRkMGExZTZjNWZkYzBlZDgyZWRjNjY0YzkifQ"
-        },
-        {
-          "resource": "repo://orca-plugin/main.mjs#L145-L151",
-          "version": "repo-lines-v1:sha256:e104f2bf6d57fd6a416efb37e27761d476f8c2cab204a763e40fc428d959a535:eyJzZWxlY3RlZExpbmVDb3VudCI6NywiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiODY1ODdlMTZmNDRhYjkwNDkxMmZkYjA0OTE1NTkwMDY2ZDFkZmU3MjAxMWMxNTIxYzQ2YzM4YmY1ZDgwNGI1NyIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiNzZiYzg2NWQyNmQ3Mzc3N2UzN2Q0OTViOGIzYzk0YmRlNDUxZjdhZDU4MmViMTU5MmZiNjQ0OTViMWZhMTMzZCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiZDZhNDBhN2NhYzk3NTQwYWU4YjIxN2RhNThkM2VjYzA0YmQ0YmMwYzg5N2Y1YmM1MmE4ZmUxNzE0YTgwZWYyYyIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiMzBjZTk1NTVlZmU2MjUzNjdiNmIwMGIzYjgzMGU5NjE3YTllZWQzMzE5NDY5M2FhYzIzYzNmN2UwZGQwYWE4YiJ9"
+          "resource": "repo://orca-plugin/main.mjs#L119-L164",
+          "version": "repo-lines-v1:sha256:2860185bbab253e6317e5ff95ec77fc665f1ac05bba0008a4c02ee003dc432eb:eyJzZWxlY3RlZExpbmVDb3VudCI6NDYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImYwMDQ0ODJlYWZiM2I1ZDI3NTlkZmU2ZGYyNzQzYTU4OGQyYzU1Nzg2MDY0OTQ2MWJhNTY1YjU5NTJhN2UyNWEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjZiMzM1M2Q3MzY5YTQwMDc5NmQ5OTExYWFlMDZiYmJjMjM3ZjFhN2YyMWFkYmY5ZGE1ZmNiNjkyOTU3N2Q2NmYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImJlODBhMzNlZTk0YWZmOTQ1Y2QxM2NjODdhNTdhYTM4YzhlNTNlYTQwZDVjYzZmZTExNGNjMjg5ODhkYzcwNzgiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjcwZDRjY2Y1ZDRiODVkZTlmNGQ4ZmI1M2Q1NjU0YzE5NTJlMGY1MWFlOTBlOTgyYjZjN2YyODkwOWMzOWQ2MzkifQ"
         },
         {
           "resource": "repo://orca-plugin/main.mjs#L200-L212",
           "version": "repo-lines-v1:sha256:77a8f631b17d54886a85bbcb5bff519c507205739fa1dc52264dd5a06ba9f06e:eyJzZWxlY3RlZExpbmVDb3VudCI6MTMsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImRjZGQwNGE0OGNiNzY2ZDA5YzJkMGE5MzZkY2Y3ODA2MTdlYmJhMTM3ZGZmODQyNzIyYWQ1ZDU0NDE5NjA1NzAiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQxMmNhMzQ1Y2NmNzViZjljMDgwNmJjZTY5NWJlOGRlODA4Yjc5OTg0MjUxYTdhNTRkMjAyY2Y2MTAxZGQ0NTEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjYwMGUwNGE2NTE4YzY3NTFjMTI2YzIzNWYyMDIwOGFhOTcxMmExOWZiM2E4YWE2YTg4ZDdhYWE1MGFlMTVmMzgiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjowLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUifQ"
         },
         {
-          "resource": "repo://orca-plugin/main.mjs#L43-L70",
-          "version": "repo-lines-v1:sha256:f3692e23171c6ce17f4f8ae341bbb08669cd1d267a43dcd0881fc09898e0f416:eyJzZWxlY3RlZExpbmVDb3VudCI6MjgsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImMwZTZkMjQ3ZmJjNmE4ZGMxNWIwYTMwNDI1ZWVkY2M1ZDJmYzg0YjQxNzRiODJlYjdkZTMzZmVlYjYwYWQ0NmUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjljZGRhMDljMThiODM5Mzc1MTk5MzI5MTg5MzU5NTZiM2I2OTI5NmY2MWQ1ZTVmMDFjOTViMTlmNWI4YzQwNzUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjE1MzAyOTQ0OTlkZGZkOTUwZGU1YzZlZTdlZDYyZjA0NWQwM2I0NzE1MzczYzA3YWZhYzY0MGM5ZjdjZGM1MzgifQ"
+          "resource": "repo://orca-plugin/main.mjs#L24-L40",
+          "version": "repo-lines-v1:sha256:aa94cd6d11dcff3f00006aa57636c9afe5d99de76d1f95eb789834f4e205eeb3:eyJzZWxlY3RlZExpbmVDb3VudCI6MTcsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjUyZTY1YjA4YWQ1NmQ4YWJkMjU1ZDVkY2FjMzg0MGFiZjQ1YjM1YzZlNWNjMTIzNzc4N2VmOGEyZDk2ZjVmY2YiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImQ3MThhNDk2YjE1ZmI3MDBlZDNjNWZjMDNjNzQ2ZjcwYjQwNjA5N2E3ZWY0YTczNDliOTJkM2NkMTBjNDZiOTUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjU4ZWY1YTIzNWEyNTQ2N2Y4ZGEzM2ZmMzNiY2EyNzkwZTllMjlkNjkzYzNiNGU1ZmJmMzI0NjA0Zjg1ZDZmODEifQ"
+        },
+        {
+          "resource": "repo://orca-plugin/main.mjs#L68-L78",
+          "version": "repo-lines-v1:sha256:d7bb72d7e81ecd9752006c6d843683249a029aa02e9fe47ddce23d38aa58a0b5:eyJzZWxlY3RlZExpbmVDb3VudCI6MTEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjM2NjM3MGY1NmRjMjY1Y2QyYjZjZmFhMzBjNzNhYzcwZTkwZGI1ZGYwNzdlMWI2YWE5M2M5NmQ1Y2UwZTdlNGIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQ4OTNmNDBlMzc4MWViODk2YzgyZDA0NmEwODA2N2ExMWUzNWNkZjJmMWRmYWYyNmZlYTkwYjhkYjY2NzY0MTMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjQ4NmUwZDBmZmU4NWI5YzAwZDFhZjY1Yjk2ZGI4MWU5NDdhM2RhMTY2NDJhOGE3N2ViMTJiMTI5Y2EyMWNjNzQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjNjNzU5ODRlNzMzZDAxMzEzZjBmNmNiY2NhNGE1NmZiNDNjMzgwMmY1ZDU5NTk3NmQ1NzZkOTIwZjJkNTVkYTgifQ"
         }
       ]
     },
     {
-      "id": "claim_05625f0df9504db5b53e587558ffc0dc",
-      "statement": "Focus changes reset the notification baseline; panel board.get reads freshly without changing that baseline, whereas the refresh command refocuses and returns row labels.",
+      "id": "claim_6526bbaa6eb94ac8a00d80c011b576a8",
+      "statement": "The board discovers the nearest ancestor with .spec-workspace.json, otherwise uses the worktree itself, and projects the workspace and focused repo only, deduplicating coincident roots and identifying rows by scope and slug.",
       "evidence": [
         {
-          "resource": "repo://orca-plugin/main.mjs#L121-L165",
-          "version": "repo-lines-v1:sha256:9ad75fdb47926cbe1f460ab48c49fc6c1dcdec06efd431c05f8f205b4320022a:eyJzZWxlY3RlZExpbmVDb3VudCI6NDUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjNhM2U0NmY5NDI3NmI2ZjZmNGVkMWYwMmFmNzhiZWY2YTJlZTFjNDM5ZGQ1NTg0Yjk3Mzk0ODMxMzIxNGQyYjciLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImU5MDA5NTZmNmMyOTZlNzVkMWQwNGRjMGQ2ZmU1Y2YxM2VlNmY5ZjcxODNmNGQwMzU3NTFiMTkyZTVlODIxMjEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImJiYTg0YTJkOWQ2NDQxNmQ4ODc1ODNkNGMzODNkYmY1Y2Q3MTk1MDU0ZWFmYzViNzQ4ZjlmOTFkYmZlYTUxZTUifQ"
+          "resource": "repo://orca-plugin/lib/read-state.mjs#L110-L115",
+          "version": "repo-lines-v1:sha256:68a0ce19945b5492e94efba9525155da407f9fecf2313732a2b034c06f9ccdfc:eyJzZWxlY3RlZExpbmVDb3VudCI6NiwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiNGNhMmI4YzE4YWQ3M2ViODdmM2JmZWQ3ZDhjMzhjMTZhOGQyMGI4NDBiMTc1NDI1OGNhM2FiOGEwZjE1MTI2OSIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMDFiYTQ3MTljODBiNmZlOTExYjA5MWE3YzA1MTI0YjY0ZWVlY2U5NjRlMDljMDU4ZWY4Zjk4MDVkYWNhNTQ2YiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiNWExYWI2MzE1OTZmOGJhODhjZjhmZDhkZmIwMjJjZWU0NjJjNDcwMDQwNGY0MjQ3NWFkMDdmYWRmNDIzODg3MCIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiODNhNjFmMjNlMGE2YzlhNTdhMzMwNjQ0OWNjMTk2Y2EwYWMyMjg3ODAzZmJjMDgxNTFkZWE5ODZkZTU4MzM1MCJ9"
+        },
+        {
+          "resource": "repo://orca-plugin/lib/read-state.mjs#L150-L177",
+          "version": "repo-lines-v1:sha256:6474d6542bd6cd819f3890b8d08c733fa43e7a44419493625cd0476e63c4eaa6:eyJzZWxlY3RlZExpbmVDb3VudCI6MjgsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjcwZGM2ZjczZjQ0MjE3YThjODE5NjBkMTg2YTQzM2QwODdiNDBjZTE4MDFjODRkMTQyMzNiOWE2MzkxYzY4MGMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjJkOWE1ZjgxZjdiMTY1YWM1OTA1N2RiZGZlYzk4NmE2NjBhM2IxYWRhMGE4M2UzZGIzNTQ1NzljYTBlYzk3YTIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjMzMTg1MWQ0MDM5OTJhY2ZmMTQzZDQ1MzkzNTM4ZDdlYzAyY2I2M2RhY2VkMjUxMjIwYTRhZWZmMTRhMTY0Y2UifQ"
+        },
+        {
+          "resource": "repo://orca-plugin/lib/read-state.mjs#L29-L45",
+          "version": "repo-lines-v1:sha256:d8be2ae766d543384dc5b8777fd41ba28dd01f51da94ad37884f17a15da0a816:eyJzZWxlY3RlZExpbmVDb3VudCI6MTcsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjE1OWM1MjcwODAyZjdiYTY2Mjg2YzM3NDA3YThiYTA2ZmIzZGE0YTlmNjE1MzA5MmJjOWQ4N2JlM2JmYjAzNzAiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImI2NzFhNThhNjJiNGQ3YWI2ZTAxYmMwNDA5ODE3MGIzMDllOTVmMjUxNWU1YmE3NTIzNmMwYTM2MjhkNGFiM2YiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImE0MjBkNDhkZmJkNjZjNDQ1YTQzNGM1MTAyMjZhNmRhMDFiNzUyYThjYmE0NGI0MWQ3Nzg0MDc0OWU1OWU5YWUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjU3NGEyZDU2NWNjYTcxNzZiZDMwZDU3MDdhZTdjNDAyMTczOWU0ZWVhOTI4ZTJkYWFiMTc4ZThhYWM0MzVhYjEifQ"
+        },
+        {
+          "resource": "repo://orca-plugin/panel/panel.js#L26-L27",
+          "version": "repo-lines-v1:sha256:85273c6639ea1ebfbf2ea4b2a1ab5bb3646c3f2fd6a380ce324b9d3641788e1f:eyJzZWxlY3RlZExpbmVDb3VudCI6MiwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiNmUxZWI0Y2JkZmQ4MjYxY2M5MGQwMmFmZDRhNzc4Mjg5MGE5MWY0ZDk3NGVmYTFlYzIwNDIxNjFhMTI1NDZiYyIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiYTJlYzQ1ODliM2RlZWU2ZDc2Yjg5NDdiMzEwMmZlMzk0ZDYxNjgyYTYwYmUwOTVkNWUxMDY5ZWFiZDhiYjY3OCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiZDNmMGY2OTRkM2Q5ZDU2MzkyZTdmZjI3NDNhMDU3OTAzYmJmY2UyMDhkZDdkNjFjMWU4MGQ3N2I0NzkyMGMxMCIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiYzA4ZDlmOTA4NjU2OGQ3YzVkZjY2YThjNDNjY2FhODYwMjBiM2I4ZjZiYWI3NTdmMDA5YTY2Mjk1NGIxMzI1MyJ9"
+        },
+        {
+          "resource": "repo://orca-plugin/test/read-state.test.mjs#L65-L77",
+          "version": "repo-lines-v1:sha256:4a38040ec242ac30303feeedaae1e75c680ba64227e318d16f3ffca6905ea633:eyJzZWxlY3RlZExpbmVDb3VudCI6MTMsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImFkYzU0MmU1OWY0MmYwZTM5Y2ZjMzcxYjQ5MTQwMWJlYzgwZjExMDU1MDE0ODE3M2NiYjcxZDQ3NzU1YmI5ZmYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImY4ZTU3ODFiYTNlOGU1NzljYjQwM2U2ZWQzN2ZiMDkwMWQyZWYxODIzMzRlYzZhZTg4NmUxNTNkZTQ0MjMwNDIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImZkOTVmMDM5MTk1NjRjNjQyNDdlYTdhYzA1MDRhYTAwMzdjZjhlZTA3YWQzMTZlMDk5NjRmYmFjZTMzNDRmM2UiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjU1ZDE1ZWMwMzBjZWEwYjAwZDhlNDMzMjkxZmM5MTI0ZGZjZTc1Yjg0NWRiZjA0ZDZlZmFlOTM3ZGFlMjRlMmMifQ"
         }
       ]
     },
     {
-      "id": "claim_3dbe7313f6ec477bbe7d122f41b5f85a",
-      "statement": "Board diffs notify for recorded review or wave gates, build closure and selected actionable transitions, excluding new rows and baseline changes, with at most three notifications per tick.",
+      "id": "claim_dd589df629cb41a996f0352e6805f3ba",
+      "statement": "Rows are discovered from Markdown filenames under each scope's .claude/specs directory, with trace, plan and known-issues suffixes folded into the same slug; stage status is parsed from line two, and known issue detail is projected from Markdown table entries.",
       "evidence": [
         {
-          "resource": "repo://orca-plugin/lib/worker-logic.mjs#L4-L35",
-          "version": "repo-lines-v1:sha256:bb3fbf3bb41213bb7f5d53fd4190df5c433f91a0d2369eb93ca12b441df00042:eyJzZWxlY3RlZExpbmVDb3VudCI6MzIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImZjODg4Y2QwMTdlZDM1NmNhYzQ0ZmVlNmUxZDk0ZWJjMTZlMzhkOGYxYTM1ZGUwNWNlODFkOGYyMjgwYWRhYzgiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImEwY2RjYTY3NTAzNDkyZDk5Y2NmMDI0NDYyZDg3NmRiNGEyYjUzMjQ5N2U2MmEzMTE1YmZmNTM0OWJhMzYwM2MiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImJkYmFkOTk3YmU0YzU0NGU5MjVhY2RkMTBmYTA1NjhiODQ2MThjOWI3NTk5Zjg3OTIyOGQyNWYyYzY0NzVmOGMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjU3YzYyMWRlODg0ZDUzNWUxNDI3ZWQzYjI0Njk3YTY0MWNlODgzZDZmMGMxODI5OGU1MWVkN2ZhMTVjN2ViYTYifQ"
+          "resource": "repo://orca-plugin/lib/read-state.mjs#L150-L188",
+          "version": "repo-lines-v1:sha256:95b8096cc19bcb90bcb7acd6e3c1d8c5fb12ed52022d070f9b08fce18f1a1113:eyJzZWxlY3RlZExpbmVDb3VudCI6MzksImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjcwZGM2ZjczZjQ0MjE3YThjODE5NjBkMTg2YTQzM2QwODdiNDBjZTE4MDFjODRkMTQyMzNiOWE2MzkxYzY4MGMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQxMmNhMzQ1Y2NmNzViZjljMDgwNmJjZTY5NWJlOGRlODA4Yjc5OTg0MjUxYTdhNTRkMjAyY2Y2MTAxZGQ0NTEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjJkOWE1ZjgxZjdiMTY1YWM1OTA1N2RiZGZlYzk4NmE2NjBhM2IxYWRhMGE4M2UzZGIzNTQ1NzljYTBlYzk3YTIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjowLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUifQ"
         },
         {
-          "resource": "repo://orca-plugin/main.mjs#L121-L136",
-          "version": "repo-lines-v1:sha256:44d0a914338b6827398e08d284febe028c0c34ceb8d6078991dca9a5b6010c67:eyJzZWxlY3RlZExpbmVDb3VudCI6MTYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjEyZmQwMWMzOTg3OTNhYjAxMjZhZTNiNGUwMjQ0NzZhNTc2NjUwNjA1ODZhMWQ5NjkzNjNlOTRmNmU1YzZlNTMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImU5MDA5NTZmNmMyOTZlNzVkMWQwNGRjMGQ2ZmU1Y2YxM2VlNmY5ZjcxODNmNGQwMzU3NTFiMTkyZTVlODIxMjEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6Ijk3ZDg2MzJlNTRlOTI5OGFiYjk1ODcyN2UyZDUxNDA4YWJhZjEzNjYwMzUzNzkxMDE0MGFiZjY1YjMwYWI2MTMifQ"
+          "resource": "repo://orca-plugin/lib/read-state.mjs#L47-L61",
+          "version": "repo-lines-v1:sha256:d2e065e7075267acfa08a49bc6840ade5522b33332f86bdfba01c664e6596f69:eyJzZWxlY3RlZExpbmVDb3VudCI6MTUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjgwNmU1YmJlYzQ2YTcyZjRiODU5NTNmZjExYjgwYmJmZGMxMWY0ZjI3ZGNmYzVjODhjOGE0MWMyOThhYjE2MzAiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjVhM2VmNDRhZWJmOWU3MGE1NTVhMDFmZmE0ZGRiYTU2ZjAwZDQ4OWRjZTgxNDU4MDE3NTg1NzkxNDYwZWY1MzYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImU2ZDVkOWM5ODFjN2Q4NzAzMTY4Nzc0M2EzYTQ0ZDZkOGZlZTljNDkzNzcwNzIyYjM1YzQ0YWRkNGI0OGE4MTkiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImI2MTBjYTg5Y2RiMWExYzQ0YjJhNGMwOThlNmQ5ODdiOWViNzZjY2QxMGY5YzY2ZTNiNDFkMmMzMTg4YzdmNmYifQ"
         },
         {
-          "resource": "repo://orca-plugin/main.mjs#L91-L118",
-          "version": "repo-lines-v1:sha256:7807aff36d02ebfbe61cf758d58dc41348e1239ef62e73f0b492e46f016a37de:eyJzZWxlY3RlZExpbmVDb3VudCI6MjgsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjFhMGEzNGRiYTMzOGRlMGM3N2YxNWNhNmVhN2MwYjQ0ZWQwMGMwY2VmMTFiYTg1NGE4Yjg3M2EyMzFjZjhiMjIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImU0MmU4ODlhM2Y5NGU5YjAxYmI1ODE5YmQyMzY1NWM1MWYxNTFkMDg1NWUzNjgzNzQ4MTVjZGFmODk5Yjk2YmIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6Ijk3ZDg2MzJlNTRlOTI5OGFiYjk1ODcyN2UyZDUxNDA4YWJhZjEzNjYwMzUzNzkxMDE0MGFiZjY1YjMwYWI2MTMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImRhYTNhNTI5ODUxMzliMzc5NzM5ZDNlNjUzNTJmZTQ3NGRiYzc1MTMyYTE5MzJkMzBjODE3OTYwZDAyNTNjZDEifQ"
+          "resource": "repo://orca-plugin/lib/stage.mjs#L7-L34",
+          "version": "repo-lines-v1:sha256:2533620ef89ddb51685f65ee56362513144fb07f144476d2ba974a88d1e3f9ae:eyJzZWxlY3RlZExpbmVDb3VudCI6MjgsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImE2ZmVkNDEwM2QwNDAwNTBmYmM0ZGI5M2JjZTQ2YmI5ZjU4MGVhYWVmODI0MWE5Y2YxOThmYjA1NGNkNDM2MDAiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImQyYjBhMjQ5ZmRlZjhhMjEwY2E5ODNmNTI1NTQzNDA2ZjQxZDQxYWJmNTY4OWI1NDIwNzViMzI5OGFhN2YzYWQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjVkOTY1NTUwZGFhNThkODcwODc5MTAxMzRlNmQxZmFiMWZjOWJlZTYwYWQ1M2EwZTAyZjc3MDU0NDY3ZWFkMzgiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjM3OGM1YzY2ODA3YmYzOWE4YTg0ZjEwZjMzZTIwYWJiNDhiYWQxMTE0NTU4NTg1ZjQ1YzE0NjA2Y2FkMTkxMTcifQ"
+        },
+        {
+          "resource": "repo://orca-plugin/panel/panel.js#L289-L308",
+          "version": "repo-lines-v1:sha256:d679e22d0488c605fc72b185227e81e7835ec9fee2557f2cc28c09f07fcb6784:eyJzZWxlY3RlZExpbmVDb3VudCI6MjAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6Ijk0MzNkMGVhOWVjZjJmMzljOWE1MDQwNzM5NWVlNDExNzJmZTY4MmM5Yzg4NWEzNTA4Zjc1YmRlZTE1MWVmZmYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjE3ZTkzYTBkNmMzNzE1NGM2OGExMjJiYjkyM2I1NGY2NmVlNWNiODM0NDliOWViNGIyZDQxMjg4MGJiY2NjMjAiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjM2ODY5NDg5MzFkYWY3ZjBkMjViZmQ4OTUyNDhhOThmOWJhMmI0YzU5ZWQ4ODY3NDkzZTU4Y2M4YWE2MTNmOWYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjFkYjNlN2NkMGMzYTYyMzA0NzY2ODE2MWQxMDRlOTlkODYyMDljYTNlNzc1NGEyNWIxMTlhNDkwNzg3ODA0MjYifQ"
         }
       ]
     },
     {
-      "id": "claim_8987f465162440448c61306dd44e0e4a",
-      "statement": "The status bar prioritizes an open build, then an open review, then spec and actionable counts; host notification and status update failures are logged.",
+      "id": "claim_d4b2594c714345f4b01d4f6def8c2669",
+      "statement": "A workspace plan review is read from the per-slug review tracker before the legacy root tracker, while repo scope only checks its root review tracker; a candidate must not be an implementation run and must identify the plan by name or artifact path.",
       "evidence": [
         {
-          "resource": "repo://orca-plugin/lib/worker-logic.mjs#L37-L71",
-          "version": "repo-lines-v1:sha256:5e2f34d88205596524ddbf88123155bab7b18694a03a38578c7276c0bc97483d:eyJzZWxlY3RlZExpbmVDb3VudCI6MzUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImU0ODNmODUwNGQwNTRkYWI0YjZiNjU2MGFmOGY4ZmNlMmQ4NzY4MDZhOTQ3MThiOTk2NjlmODc2NGMzZDEzMTciLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjMxODAxNWQ0MTc3NzZlMGI1Mjc4YWVlMmM2NGRjNjc4NjM1YTFhMTU3M2JhZGMzNzk1YWExYzIzNDg3ZjE3YTIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6Ijg3YzA3NDVlN2VmOWRiNjIxNDZiYmNmZmFlMjA2YWE5M2FmNTA4OGIwNTMzMWI4MDA0YmM4NGIxOTkxODAzZmUifQ"
-        },
-        {
-          "resource": "repo://orca-plugin/main.mjs#L83-L98",
-          "version": "repo-lines-v1:sha256:f7a1e216ba733dfd85a13f46bf6f45ec53fc277349f0077fd40885f54e7695e6:eyJzZWxlY3RlZExpbmVDb3VudCI6MTYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImE0ZTIyOTViNmE1Mzc5NmIzZjE5ZDFlN2JmMDZiODMyNjllNGFkOWZmMjNiNDQxYWZkZTUxYjU2ZWE0OWE0YWYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQ4OTNmNDBlMzc4MWViODk2YzgyZDA0NmEwODA2N2ExMWUzNWNkZjJmMWRmYWYyNmZlYTkwYjhkYjY2NzY0MTMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6Ijc2YjdlMTM5ZjA5NWE1ZGJkMzM0MGFlYzI1ZTJhNTg0NTMzYjE1MmUxOTJhYzlhNzQ3NzVlZTRlN2I4N2M0ZDkiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6Ijc3ZWQ5N2JjODYxMjlmMWIwMzRkZjZlMTRiZmQ3YTU3ZDAwOTIwZTRmYWQxY2M2Mzk2MTQ5NGM1MDFhMjNmNWQifQ"
+          "resource": "repo://orca-plugin/lib/read-state.mjs#L63-L77",
+          "version": "repo-lines-v1:sha256:029bd4f95898887c3d94a6b0d9853abebcb7bace43adf0335933f800bfc665a3:eyJzZWxlY3RlZExpbmVDb3VudCI6MTUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjI3ZTU3ODhkNWQ5ZDczZDI0YTgxZGJjMGE1YTc0YmZhODJjOWMzYjNhZjk5ZTUyYWY3OTZlOTBiNDY4YThhM2QiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6Ijk4YTg5OWEwNmRkZTMyYmQwYTk1NDAzZTYyNThkNDhjZWQ1MDFhMmE0ZmI0NDgxNTg0M2JhMzZhZjYyYmQ0ZjUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImEzYzNiYmUxZGU3MGI1ZmRjMjE5Y2M5ZGM5NWNkMTBkN2JkZjViODAxNWRlMDczNmU5MDJjMzU1NTY1YWFjZjIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjBkZWJlYWNiMjdkNDMxN2M0NGEwNzI5OGUwMjc0ZGJjYWYzNmRlYzhjY2M1MGM0OTEyN2Y2NzVkMDA3OGJkYmEifQ"
         }
       ]
     },
     {
-      "id": "claim_59be4f50aa1b45b1955e22a72d8c4d38",
-      "statement": "Paid Go requires a second panel press within six seconds, and the worker independently rereads the board and rejects unknown, non-actionable or unconfirmed paid rows.",
+      "id": "claim_9522b444c1f34a96acd470d3c80dcc89",
+      "statement": "A repo build must have an implementation tracker matching the slug; for a workspace build the worker selects the newest matching indexed tracker by created_at, then takes run status and outcome from that tracker rather than the index, without falling back to older builds.",
       "evidence": [
         {
-          "resource": "repo://orca-plugin/main.mjs#L175-L185",
-          "version": "repo-lines-v1:sha256:e42154d111852445ce39b8a5f5aa3024e77322686f0648db4fb98a0b5e305e4b:eyJzZWxlY3RlZExpbmVDb3VudCI6MTEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjNhM2U0NmY5NDI3NmI2ZjZmNGVkMWYwMmFmNzhiZWY2YTJlZTFjNDM5ZGQ1NTg0Yjk3Mzk0ODMxMzIxNGQyYjciLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6Ijk5NDc1ZjdjYmNkYjEzMGMyZTc0ODUyOTJmNTFiNTFjNDNlMDQzOTU2YjY1MTc3ZDllMmJjZjg4YmI0ZjcwMGMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImE2MjEyODk1MTdkODg4NzllNmE3NGRkZTJmMDRmNjA4MzkxZDk5YjQ0Njc0NjlhMmM5N2Y3YmQyY2RhYTZlMDQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjEzM2Q0M2JmMzgwODVjMGNmMjhlNWRmZjZkMDkzYzVlNzYyMzBlNjYzZWY1ODE0NDcyNjE1YTNhMTMyMDlmMWEifQ"
+          "resource": "repo://orca-plugin/lib/read-state.mjs#L159-L166",
+          "version": "repo-lines-v1:sha256:a3b85d3b992883d2c52c1b02eda02eeab6754af6a93a9e529000ed01592abd75:eyJzZWxlY3RlZExpbmVDb3VudCI6OCwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiMDU2NDJjY2Y1NjFhYjJhYTJmZTBiNTM3ZGZmZjBjNWIyZmMwYTYwNWI1YWMxMTExMjc5NGM0N2ZmM2Q4NWM1ZSIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiOGMyYjJiNjk3NjhmYjIzZDAwZmNmMzZhNWVkNTg1MTdlYmZlMDcyNjJjYTlkNWE2NmI1ZjI5YzdlM2E5MTkzOCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiOWEzYjQ3ZTI4ZWU1MGFhNTU0NDE1ZTUwOTc1ODJjNzgxOWI4YTUzMzMwY2ZjZDIxNDA1OWJhOTFlOTkxYThiYSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiMDYyNDQxNjVkYTdiM2I5ZWI4ZDBmYWRjMTA0NzRhYjBmZDM2NDFlYjEyM2MzZWU2NTJhYjJkZmVkZmZlNDBhYyJ9"
         },
         {
-          "resource": "repo://orca-plugin/panel/panel.js#L88-L114",
-          "version": "repo-lines-v1:sha256:76006220665dce4a56ed7bcd1ed82f0123bfe47c9772740fa2b7ab5b2abefe0e:eyJzZWxlY3RlZExpbmVDb3VudCI6MjcsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjhiYWJkMTExYzU2YWYzNTY1ZDM0OTZiNjIyZDRjZjk5MDMxODcwMzM5NDdmNjIzYTY3YTY4NjA2MDRhODc1ZjUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjI3ZTU3ODhkNWQ5ZDczZDI0YTgxZGJjMGE1YTc0YmZhODJjOWMzYjNhZjk5ZTUyYWY3OTZlOTBiNDY4YThhM2QiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImRhNDJkNjRlNDYzNjZiMjRjZDg3OTI1YjY0ZmU0ZTg0OTZiNjAzMjlmM2I1ZjMzZjA1NmNmYzExYTU0ZjEyYTUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImFkNTI2NzdlNDE2Nzc4YWUyMGI1MTY4MjkyOTE2YThjMzVkOWMxOTYzZWY0OTg3NDQ1NzNiNTEzYjgzYmU3MjkifQ"
+          "resource": "repo://orca-plugin/lib/read-state.mjs#L79-L90",
+          "version": "repo-lines-v1:sha256:3b57627e7715a774048ec683385065f8975debfe88c39025adcbbc5693b65aba:eyJzZWxlY3RlZExpbmVDb3VudCI6MTIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQzZDg4NjljYmEyMjJlMDAwM2IwZjI1YmExODMxM2I1Nzc3YTU1MDkxZDdmZjE4NjA5OTZkODg3NzY1OTI0ODgiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjY5MTk1ZWVlYThjODUxODI1MTA0MGY4MGNhMDNhNTE0M2QwZjY3YmI5ZjYzMDM5MzFhZjIxYWJiZmZhNjFiZDYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImE4ZDNiYTg3MTFhZjcwNjdlYjdiZDhkODc0NTVhM2I0YTE5OWU3MzkxNDNjNGJlYWY2NTlkMDI0Zjc1YjRjYTciLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjY2YWEwZjEyMzRlOTMyYzgzMDM2NjAwMjRmYjE1ZTAyMDg5M2M4OGEzZGQyN2E3OGJiZWQ0OTdkNjE1MTA2MjYifQ"
+        },
+        {
+          "resource": "repo://orca-plugin/lib/stage.mjs#L103-L114",
+          "version": "repo-lines-v1:sha256:4005eeb5404a024c404a4214e402ebce7a15be402694f96088770cfe8ac91b96:eyJzZWxlY3RlZExpbmVDb3VudCI6MTIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjhkZmQxZTExN2I2NzU1ZmQyMTI4YzAwN2U1NGI5MmU1Nzk4YjRhMGFjNjg4MTlhMDNjNGQwYWY5MmMzM2ZkMTMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImIzMDY5OGM3MzAyODZiYzI4NDUxZDQ0YjMxYTEzZmRlNWQ5MzcyYzE2MjM5ZGZmMzNkMDE3MThkZTdkOTM5YTciLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjBlNTdjNzAyZjM0Nzk3MGI5Nzg0YzY0MGRjNzMwN2FiYTg5OGVlZjE5MTJmM2E0ODdiNmFmYmY0M2ZlZDliOTgiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImU4Mjc4NjMzMmQxOGU1ZWIwZGVhY2NhZTI1MjVjMmQxMDM1YzY3OWI2YzE5MTJiZDhmNmJhZjJjNTAxODBlMjkifQ"
+        },
+        {
+          "resource": "repo://orca-plugin/test/read-state.test.mjs#L60-L77",
+          "version": "repo-lines-v1:sha256:3bf3be8fe09393887181dbbd58f5e6f324f06c6322f0e8716814db54306d91ea:eyJzZWxlY3RlZExpbmVDb3VudCI6MTgsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQxMTczMjYxNGY0MGEwMDVjNGMyMmUzOTU5M2ZlZmFkN2FlODNjNzU3YWYyNzMyMmJjOTJkMGZjYmQ0NTc5ZDYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImY4ZTU3ODFiYTNlOGU1NzljYjQwM2U2ZWQzN2ZiMDkwMWQyZWYxODIzMzRlYzZhZTg4NmUxNTNkZTQ0MjMwNDIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjFmNDYzNzczMTE5MDBmMTk5N2E1Mjc1ZmJiYTYyZDEwMjRiN2U4YmQ3MGFkYmMyZTBiZGQ4MGQyZDg1ODZiN2YiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjU1ZDE1ZWMwMzBjZWEwYjAwZDhlNDMzMjkxZmM5MTI0ZGZjZTc1Yjg0NWRiZjA0ZDZlZmFlOTM3ZGFlMjRlMmMifQ"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/impl.mjs#L2833-L2866",
+          "version": "repo-lines-v1:sha256:9cebb0968368fa0e787c1367f2fc04b7e50c03a16c3979b96091a649e6616009:eyJzZWxlY3RlZExpbmVDb3VudCI6MzQsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImNlZjNjZjJmNjE0NDI5NjFjNTc3MzIyOTU1MTFlOWIwZmZkOTk0MGQ5NDg5ZTYwYWZjZDY1MjFiZmViYmU4M2UiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQ4OTNmNDBlMzc4MWViODk2YzgyZDA0NmEwODA2N2ExMWUzNWNkZjJmMWRmYWYyNmZlYTkwYjhkYjY2NzY0MTMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjUxZTM3MjVkYTAwMmI0NmVkOGI0ZGU4ODAwM2FkOTcxMGRjYWYxOGQ1N2M0NzAxZGMzYmVmZjBiMmM1Y2IxM2YiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImMyYmI1YzY3MTQ4M2Q2NDBhYzQyZDUzNGZjNWYzOTgzMDlkNDQxYWI2ZTliMDlhMDYxNzNkNThjMmMxMjUyYjUifQ"
         }
       ]
     },
     {
-      "id": "claim_40f5494e4d9443a790b90dbe24b58ce0",
-      "statement": "Go sends spec-flow with the spec path if present or otherwise the bare slug, rather than directly executing the displayed stage command.",
+      "id": "claim_1a6e5af92e9e42d4afc1cde928b24c6c",
+      "statement": "The workspace board carries repo claims from state.json, but Orca's action validation does not enforce claims; the Claude workflow checks claimed repos as blockers before the build checkpoint.",
       "evidence": [
         {
-          "resource": "repo://orca-plugin/lib/worker-logic.mjs#L79-L85",
-          "version": "repo-lines-v1:sha256:2eef63a46d908127d26a8f81fe4be84df921e3522c32006682f1f285c4a4149d:eyJzZWxlY3RlZExpbmVDb3VudCI6NywiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiZDVlZGFhMDMxYmRiMDJiOTU5M2E4ODIzMGJmNGRlYTk4YTQ5MTUxOTZmNjEzZTI5NTNhYjY5ZTZkNGEyOTZiOSIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiNDEyY2EzNDVjY2Y3NWJmOWMwODA2YmNlNjk1YmU4ZGU4MDhiNzk5ODQyNTFhN2E1NGQyMDJjZjYxMDFkZDQ1MSIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiNTBkYzI4ZTk1MjgwNTU0Y2ZlYjQ1NTg1ZmNiMWJjZDE1MjkxMTFlZGY0ODVlMmRlY2Y2MDkxZTA4NmM5MTRmOCIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjAsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiZTNiMGM0NDI5OGZjMWMxNDlhZmJmNGM4OTk2ZmI5MjQyN2FlNDFlNDY0OWI5MzRjYTQ5NTk5MWI3ODUyYjg1NSJ9"
+          "resource": "repo://orca-plugin/lib/read-state.mjs#L169-L177",
+          "version": "repo-lines-v1:sha256:86f8884b1b6b9abaea01ff9b02fd26b4b88bffe67329c1699fc83dc7f25f8240:eyJzZWxlY3RlZExpbmVDb3VudCI6OSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiY2EyMDc2MDgxMjlkNWZiNzAxMmY3ODFhYzAzNWQyOWM3N2FmYjVkYTMwODVlZDAxZDNmMDY4NTM5NmMxMjZjYSIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMDFiYTQ3MTljODBiNmZlOTExYjA5MWE3YzA1MTI0YjY0ZWVlY2U5NjRlMDljMDU4ZWY4Zjk4MDVkYWNhNTQ2YiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiNWIxNTczOTdmNzg0YzQzZTM0M2QxZTkxYzg2ZTJjYTU2NGFlMTAwNmYyMThmMWIyNWFhYjUxMjliZmMxNTA4YyIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiMzMxODUxZDQwMzk5MmFjZmYxNDNkNDUzOTM1MzhkN2VjMDJjYjYzZGFjZWQyNTEyMjBhNGFlZmYxNGExNjRjZSJ9"
         },
         {
-          "resource": "repo://orca-plugin/main.mjs#L185-L196",
-          "version": "repo-lines-v1:sha256:7f810b173e2068fcdb9a0c458116170fc502e07f14e6f078f7411e6ee3dd7619:eyJzZWxlY3RlZExpbmVDb3VudCI6MTIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6Ijk5NDc1ZjdjYmNkYjEzMGMyZTc0ODUyOTJmNTFiNTFjNDNlMDQzOTU2YjY1MTc3ZDllMmJjZjg4YmI0ZjcwMGMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjkxOWM3ZGFjYWRhYTQwMjI2ZmRmODhmYzQ1MGQ3ZTI2Zjk1NzQzM2QwYzk0OTg5YTFkM2EwZmVkMmU2MmE5NTIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImRhMjBkNjUzNTE4N2I1MjFmYzI3NjdhZWU1YjY5NzEwZmMzYTY1ZWVkMGQxNzM3YjdkYTg1Zjk3Y2RhZjY2NTciLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjYwMGUwNGE2NTE4YzY3NTFjMTI2YzIzNWYyMDIwOGFhOTcxMmExOWZiM2E4YWE2YTg4ZDdhYWE1MGFlMTVmMzgifQ"
+          "resource": "repo://orca-plugin/main.mjs#L177-L198",
+          "version": "repo-lines-v1:sha256:abfadcd5d4e4083c11f85385123830d6e52879b4728181886e14f6ef290985d8:eyJzZWxlY3RlZExpbmVDb3VudCI6MjIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjFjYmNlN2IzMWM5NmNhNmFhNzMzZWJlMGEwOTY3ODY5ZThkMzIzMWJlZGY0MTMxZWI0MjJhNWUwZDA0ODQ2YmMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6Ijc4MWMyYmEzN2Q0OTIxYTUyYmI3MDkyY2NiNTE1MmU5NTgxOTFhNGI0YTU2MDdmMWY5YmJmYTAzY2MzZmNhYjciLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjgwMzYzM2QwZTA0OTY3OWI0YTBlMDllODk3ZWU5OWE2MWM4MzFmYmFmNzkyMDBlM2M0MDU0MGZjMTNkYWUwMDkifQ"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/skills/spec-flow/SKILL.md#L114-L126",
+          "version": "repo-lines-v1:sha256:ee5cf06c9b6b35329b91cc42ecc2d5fb2af691af9c14297abc9c6d255a250d10:eyJzZWxlY3RlZExpbmVDb3VudCI6MTMsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImY2MjQ4ZTkyYmUxMTlkZjE1YTJlOThkYjgyNDlhMmNkNmJmZjYyMjc2OWUxYzQ2ZWE0OTVhYmY1Mzg2ZTIxYTAiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjNjY2QxZGFjYTUyMTliOTU2NjQzMjNhZTJkMDAzOWEyYjgyOTI2OTYxNzc5Y2RkMTc1ZjYyNjU5YTg2Y2RiM2MiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImM2ZmIzNjM2MDJlOThlYzgxOTA5NTBlMDJlYzZmNjE4NWRkMTIyNjlmYzVjNzQ0ZGYzMTMwNTk5ODA3YTdhMjEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImI4NTRlYWZmNjYzNDRlMTg5YWYxNDMyZDIwYmJmZDYwM2U3MTkxZDA4NjhkYTZiYzdiNzdiZjA1MDk3ZmZjNTQifQ"
         }
       ]
     },
     {
-      "id": "claim_2895f57262dc404380364aae0ade566d",
-      "statement": "The worker selects the most recently entered waiting or done Claude agent with a terminal, sends the command with Enter, and launches a new Claude agent in the focused workspace if no suitable terminal exists or the send is refused.",
+      "id": "claim_8daf7e4e598b494398b7711f5a97ff14",
+      "statement": "Unreadable files and invalid JSON are treated as missing by the artifact readers; unexpected board-read failures surface as a reason instead of a board.",
       "evidence": [
         {
-          "resource": "repo://orca-plugin/lib/worker-logic.mjs#L73-L77",
-          "version": "repo-lines-v1:sha256:472254bb704fc42ec5c02df8e589314105adc1e8ce1cfc30e3f8e621e3e935cb:eyJzZWxlY3RlZExpbmVDb3VudCI6NSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiOTY0Y2FiNzFkY2Q4MmVjY2UzNTA4NzY5MTVkNmZmN2EzYmM4NTFiNzgxMmZmYWUyMGJjNWZjNzE1ODg3YTBmZiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiNDEyY2EzNDVjY2Y3NWJmOWMwODA2YmNlNjk1YmU4ZGU4MDhiNzk5ODQyNTFhN2E1NGQyMDJjZjYxMDFkZDQ1MSIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiNGRiOTE4MWEwMDEyYzViMjExOTFkYTE5ZTljZGNhZGIzNmE4MmQ5MGI2N2ExNmE5NDJjNjUwOTFhNDM2ODg1YyIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiNmQ4ODM4MGFhZTdkMWQ0MzA3YTc5MTM2Y2Q3ODE3ZGJmYjgwMDRkZmVmYjAzY2FlMGIxNWU5YWRiY2I0ZThlNiJ9"
+          "resource": "repo://orca-plugin/lib/read-state.mjs#L47-L61",
+          "version": "repo-lines-v1:sha256:d2e065e7075267acfa08a49bc6840ade5522b33332f86bdfba01c664e6596f69:eyJzZWxlY3RlZExpbmVDb3VudCI6MTUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjgwNmU1YmJlYzQ2YTcyZjRiODU5NTNmZjExYjgwYmJmZGMxMWY0ZjI3ZGNmYzVjODhjOGE0MWMyOThhYjE2MzAiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjVhM2VmNDRhZWJmOWU3MGE1NTVhMDFmZmE0ZGRiYTU2ZjAwZDQ4OWRjZTgxNDU4MDE3NTg1NzkxNDYwZWY1MzYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImU2ZDVkOWM5ODFjN2Q4NzAzMTY4Nzc0M2EzYTQ0ZDZkOGZlZTljNDkzNzcwNzIyYjM1YzQ0YWRkNGI0OGE4MTkiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImI2MTBjYTg5Y2RiMWExYzQ0YjJhNGMwOThlNmQ5ODdiOWViNzZjY2QxMGY5YzY2ZTNiNDFkMmMzMTg4YzdmNmYifQ"
         },
         {
-          "resource": "repo://orca-plugin/main.mjs#L185-L196",
-          "version": "repo-lines-v1:sha256:7f810b173e2068fcdb9a0c458116170fc502e07f14e6f078f7411e6ee3dd7619:eyJzZWxlY3RlZExpbmVDb3VudCI6MTIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6Ijk5NDc1ZjdjYmNkYjEzMGMyZTc0ODUyOTJmNTFiNTFjNDNlMDQzOTU2YjY1MTc3ZDllMmJjZjg4YmI0ZjcwMGMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjkxOWM3ZGFjYWRhYTQwMjI2ZmRmODhmYzQ1MGQ3ZTI2Zjk1NzQzM2QwYzk0OTg5YTFkM2EwZmVkMmU2MmE5NTIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImRhMjBkNjUzNTE4N2I1MjFmYzI3NjdhZWU1YjY5NzEwZmMzYTY1ZWVkMGQxNzM3YjdkYTg1Zjk3Y2RhZjY2NTciLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjYwMGUwNGE2NTE4YzY3NTFjMTI2YzIzNWYyMDIwOGFhOTcxMmExOWZiM2E4YWE2YTg4ZDdhYWE1MGFlMTVmMzgifQ"
+          "resource": "repo://orca-plugin/lib/read-state.mjs#L8-L21",
+          "version": "repo-lines-v1:sha256:b646f54018316649928ce6476bed81c00b2a81e136ce73d12b092e9d1ab53565:eyJzZWxlY3RlZExpbmVDb3VudCI6MTQsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImMzODIxZDRhM2Q0ODc0YzE1MTY3MzI4MTlhNjJhMjk4YjRjOTU1N2JiNjQzNTQxYjQxNzNjODUxNTVkZWY5YmUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjhiODMxNTk4NzI2MjUyZWQ5ODM5ODIyOTUzNDJlYTI4M2E5MjYzN2M3MTM3ODkyNmVkMjY0MmE4NGZhMGM0YzEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjZhODcwZDAwNzgwMTVlYjVhYmQ1OTY3MzY4ZTVjNjYyZDYwMmU0OWY5NjgyNjY1ZjkxZjU1MDA0M2E2OGVjMzUifQ"
+        },
+        {
+          "resource": "repo://orca-plugin/main.mjs#L68-L78",
+          "version": "repo-lines-v1:sha256:d7bb72d7e81ecd9752006c6d843683249a029aa02e9fe47ddce23d38aa58a0b5:eyJzZWxlY3RlZExpbmVDb3VudCI6MTEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjM2NjM3MGY1NmRjMjY1Y2QyYjZjZmFhMzBjNzNhYzcwZTkwZGI1ZGYwNzdlMWI2YWE5M2M5NmQ1Y2UwZTdlNGIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQ4OTNmNDBlMzc4MWViODk2YzgyZDA0NmEwODA2N2ExMWUzNWNkZjJmMWRmYWYyNmZlYTkwYjhkYjY2NzY0MTMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjQ4NmUwZDBmZmU4NWI5YzAwZDFhZjY1Yjk2ZGI4MWU5NDdhM2RhMTY2NDJhOGE3N2ViMTJiMTI5Y2EyMWNjNzQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjNjNzU5ODRlNzMzZDAxMzEzZjBmNmNiY2NhNGE1NmZiNDNjMzgwMmY1ZDU5NTk3NmQ1NzZkOTIwZjJkNTVkYTgifQ"
+        },
+        {
+          "resource": "repo://orca-plugin/panel/panel.js#L39-L46",
+          "version": "repo-lines-v1:sha256:86572062c9b03355b1ac104fa94b6d3c25a32b1631363a6a989c362210212325:eyJzZWxlY3RlZExpbmVDb3VudCI6OCwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiMTFmNTFkYTk2MzUyMzAzMjU0ZDNlMjUzYjk4MDYxYzU0NWYxYmNjYmVhM2ZlM2MzMzE0OTFlZDJhM2Y0YWM3MyIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMTI1MzAwYjY0OTM0YjNiM2QxYjU3OTMwNzlmZDlmNTMyNmQ1MDBlZmI4MzY5YWUxYzFkN2I0OWJlYTA2MDJjOSIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiOTFiZmYzZjU1NjY1ZDNmMDNjNWUwZGMxZWY3NTM4Yjk0MzhiOTFiNWYwZDlmNjBmYWU4YzY2MWFkNTU5MzA2YyIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiZjAwYzJmOTY0Yjc2NjJhMjgwZTE3MjNkZjgxYWZkYjM0MzlkNjY2OGU2ZGI1N2MzOTIwYmEwN2MxMGQxNzJhYiJ9"
         }
       ]
     },
     {
-      "id": "claim_40e169f0b0a94f069a9276fb8a5fc664",
-      "statement": "Panel confirmation authorizes sending the prompt, not stage execution: spec-flow re-derives state, performs preflight, and requires a stage-specific operator checkpoint while stages retain their own approvals.",
+      "id": "claim_8c8c712c55124e63862dcb30c191afa5",
+      "statement": "The five panel indicators describe artifact state rather than skill stages: trace presence is done, spec and plan require recorded approval to be done, open runs are active, a non-open review with a last HELD gate is held, and a non-open build is done only for complete.",
       "evidence": [
         {
-          "resource": "repo://orca-plugin/lib/worker-logic.mjs#L79-L85",
-          "version": "repo-lines-v1:sha256:2eef63a46d908127d26a8f81fe4be84df921e3522c32006682f1f285c4a4149d:eyJzZWxlY3RlZExpbmVDb3VudCI6NywiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiZDVlZGFhMDMxYmRiMDJiOTU5M2E4ODIzMGJmNGRlYTk4YTQ5MTUxOTZmNjEzZTI5NTNhYjY5ZTZkNGEyOTZiOSIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiNDEyY2EzNDVjY2Y3NWJmOWMwODA2YmNlNjk1YmU4ZGU4MDhiNzk5ODQyNTFhN2E1NGQyMDJjZjYxMDFkZDQ1MSIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiNTBkYzI4ZTk1MjgwNTU0Y2ZlYjQ1NTg1ZmNiMWJjZDE1MjkxMTFlZGY0ODVlMmRlY2Y2MDkxZTA4NmM5MTRmOCIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjAsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiZTNiMGM0NDI5OGZjMWMxNDlhZmJmNGM4OTk2ZmI5MjQyN2FlNDFlNDY0OWI5MzRjYTQ5NTk5MWI3ODUyYjg1NSJ9"
+          "resource": "repo://orca-plugin/lib/stage.mjs#L137-L154",
+          "version": "repo-lines-v1:sha256:a6019f5c43efdccf2ac6cc1f5e61ee26aef9f2fac54939823a3df9f88377092a:eyJzZWxlY3RlZExpbmVDb3VudCI6MTgsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImYxMDg3NmEyYzc3OTczODdiNjIzZGM1ZmQ0NzFiODBhMjFlNzZkYzViZjU5YjY3NDRiMDVjYjIxNTA4YThmMmMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjA1ODkxM2RhYjNlZDBkM2I0YzJhZmVhODE2NDc4ZGIxMjJmZDJkZDIzYTMzYWRlZjM3ZTQ3MTkwYjI1MGQ5ZDMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImZlYTBiMGRkYTEyMDdhNGMxZWRmN2E4NWM1Y2YzMWU4MGM4OGM0MGZlNDQ3MDllMGY2ZmYxOTQ3ZThiZjkyY2UiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImM1ZWVhYjM3OTY2ZmFhZTE0YzAwYmJlMjIyNzNmZDI0NWI2ODNmZDg0NmU2ZWNhOTNjYzk3NDM4YzhjMTA5ZDEifQ"
         },
         {
-          "resource": "repo://plugins/spec-workflow/skills/spec-flow/SKILL.md#L9-L19",
-          "version": "repo-lines-v1:sha256:54f4bc5c6fbedcbe845b126b2727aa57b584bba9f40bba4973c45b308efa912d:eyJzZWxlY3RlZExpbmVDb3VudCI6MTEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjcyMjIxMzM1MmFmNGZhMDZjNjUxN2NiMjdmY2UzMmJhNmY3ODAwZDFlYmI1MzdkZTJmNjAyMTY5OTQ5ZTk5ZmUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjNiYWMxYWIzZTI5ZGNhNGU0ODc0ZTg3NWVkZGZkNjBjMmVhYzhiZTgwMWFlNjQzMTMyMmQyNTVmZTIwNmVjNzAiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjdhNTUxMDA2OTJjN2FhYzg1YjY1YjhjMmVmMzNlYjM2YjVjNWQwZTA0M2E1NGE4MjJiNzBhMjM3YzBhYzIzNjUifQ"
+          "resource": "repo://orca-plugin/lib/stage.mjs#L5-L16",
+          "version": "repo-lines-v1:sha256:6082eeb54232159e09dddd8a1c803a3110edf562f78c8a2bad508a8d018696e3:eyJzZWxlY3RlZExpbmVDb3VudCI6MTIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImJjNDkwZGJjYTlmMTRhMDFhMjYzZGEzYjMzNjY4YjgyNWU2N2E0NGQ3NGViNTAzY2Y5MzA5Y2NhMGJjMTk0NzMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQxMmNhMzQ1Y2NmNzViZjljMDgwNmJjZTY5NWJlOGRlODA4Yjc5OTg0MjUxYTdhNTRkMjAyY2Y2MTAxZGQ0NTEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImY2MDAxNDA2ZWRlZjVhNWQxNGQzZGJlNWZiYTM0Mjc4Yjc2MWU5NDU2YWZiYmY2YjhhMzY0YTRkOTliNzg0YzkiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImI2NzYyMjk1MzBmZDRhY2Y4Yjk1MDJiYmIzMDU5NGJkZDc4ODMyZGMzNmQ2NTQ4OTBhM2U5Mjg3OWYzMDNmYzAifQ"
         },
         {
-          "resource": "repo://plugins/spec-workflow/skills/spec-flow/SKILL.md#L96-L144",
-          "version": "repo-lines-v1:sha256:a8891dd34e91e09ea2a11125337340444742659eb02779767476f5a39b2ae92f:eyJzZWxlY3RlZExpbmVDb3VudCI6NDksImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjM2YWNhZGQ4MWZlNzFiZGMyM2NjNjEwYWUzODUzOTdmNzNlOTM4OGJlMzUyYmRiMmZmMzI2M2U5YjkyN2RjMTEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjU2YWJhMmJiNTE0YjE0NmRjMTI0ZmU3OTI3ZTc0MmMwZWY0ZjA2MDllYTZkNmNjYTFkMzgxZTgwN2UyZWVjODEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImNiZWE5NTczMjQ5ZWQzZjk2M2EzZWM1ZmYwOGY0M2MyYmJmYTE5ZjBkOTM3ZWYyNDI0YzJmMjVlMzc1ZGM0NTYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImQxYTNlZjYzMTU4MDQ4MTAyNTUzMzg0NGM3MWIzMmM1NGIwMmEzOWJiYmJmYWZkMjI0OWNlNzMwZGI2OTZlNzIifQ"
+          "resource": "repo://orca-plugin/panel/panel.js#L61-L74",
+          "version": "repo-lines-v1:sha256:bd816e813d72c37f5f16345d0251dcc1dc78cce685f83b3540d437b44cc0f0a6:eyJzZWxlY3RlZExpbmVDb3VudCI6MTQsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6Ijc2YWRjNmEyNzdkNzVkMjZmNWZiNTdjMWU1MDc0ZGZjNGMyZjU3NTI1OTE4MDY5ZGRjM2YyMjZjNWVkODQwZTUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjE3ZTkzYTBkNmMzNzE1NGM2OGExMjJiYjkyM2I1NGY2NmVlNWNiODM0NDliOWViNGIyZDQxMjg4MGJiY2NjMjAiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjU4ODk4MmIyMzMwMDAwNjZmYTQ2YTVhY2YxMDkyN2I0OTFkMjY3MWViZjZlYzFhMmU2YjU4MTJjMGNlMzY2ZDQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjkzZTIxZTc0NTA5ZGQxZTc3ZGNmNzNmYjE2YjYzYWJiYjY0NzFjMDg1NmY4YTRmYjFjYWI3NWQxNTFkYzYwYmMifQ"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/skills/spec-flow/SKILL.md#L11-L18",
+          "version": "repo-lines-v1:sha256:83df876725981526bb9406b954b50f6d716a2c6277d727f9f9d558bbe03f69fe:eyJzZWxlY3RlZExpbmVDb3VudCI6OCwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiYzFmYmE3ZTllZDc1NWM4OTE0YjA3NmI1NWFkNTgyOGVjZTQ1ZjRkNjI5NzZhOTZiZWUwYzhhOGVmMzU4YmRkNyIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMDFiYTQ3MTljODBiNmZlOTExYjA5MWE3YzA1MTI0YjY0ZWVlY2U5NjRlMDljMDU4ZWY4Zjk4MDVkYWNhNTQ2YiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiMTViMTk0NTQ2MjljZmY5ODQ2N2ZkOWE0MTc5MWYwZDcxMWY5ZTZjMjUyODc4ZTEzZjcwOTI5N2E1NGJhMDBhMyIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiOWFkMDA2NWQ4ZjAwYzJjZDkxZGU2MmUwYTA1NWE3YThiOTAxMzBjZTI1OWNlM2E2N2U0ZDZmOWU4ZjlmZDUxMSJ9"
         }
       ]
     },
     {
-      "id": "claim_1672c7ec90ac400ab0b506b7c64e23fa",
-      "statement": "The Orca manifest declares a trusted worker, panel, refresh command, status item, events and host capabilities, and requires Orca 1.4.248 or later; the documented installation uses a development folder.",
+      "id": "claim_6ca7f65e63254d829fccfd7721a3e7fa",
+      "statement": "The panel's next-command projection prioritizes a hit known issue, then a trace without a spec and an unapproved spec, and uses approved-spec plan and run state to propose planning, review resume, build or build resume; a fixing entry adds residue rather than routing to the fix spec as spec-flow does.",
       "evidence": [
         {
-          "resource": "repo://orca-plugin/README.md#L9-L19",
-          "version": "repo-lines-v1:sha256:c3fb453656f41f0b04efbfabda0163cdb5ba3ba1c9a886f886d4206fa69f3397:eyJzZWxlY3RlZExpbmVDb3VudCI6MTEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjFlZWFlOTJkYTViYWYxMTY1YjdkODA3ODRmYWVhZTJjZjljNzA5OTc3YzlmNzUxNDNhNjUwNGZhYWMxNGM3NTMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjFhNDhiNGNhNGYyN2NmZmU2ZjVhODFlNzI3OTAwMzZhYTYzNmRlMzE3MGYyMWFlMGE1ZTAyZjI5NjYyNzhkYjkiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjM3N2Q3MDJiMGE5ZWI2ZjBmNmY0Mjc0MjFkMmY1ZGRmYzNlM2Q1NWQzMWUxZmJiN2U1MzI2YWQxZWQwOTE3ZGYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImMwNTcxNmU5MWUxM2YzYjY3MWU3ZGRlMDhjZWQ3MTJiYTgzZGYzMzU0MDdkZmU1Y2FmM2JkZWQ4MWVjOGIyZjQifQ"
+          "resource": "repo://orca-plugin/lib/stage.mjs#L163-L202",
+          "version": "repo-lines-v1:sha256:c5dda1960ec247f5df713c724a789ebb279eeaa2842358361bc41e3571f3ca53:eyJzZWxlY3RlZExpbmVDb3VudCI6NDAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImI2YTI5NTNlNTNiNTg3NzI0MjY3ZDhhNmZhNTBlYzBlZDU2NDMyYTAyMzMxYmZkY2QxMzNkZmUyM2NkMmU2YjYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjY3ODBhNTczYWE5ZmRmODg0OWE0ODZhNmY3YjllZGY2NDU1ZTk5YmYzZDc3MDc3NDM1NWE2NTljOGZiZWM0MjMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjEwNWNiYTI2OTVhOWY1NDdiOGYyODFlN2YxNWY4ZjEyMWFhYmE4NmJjZmFmY2M3MzlkMjE0YmI1OGFhYzRmNWEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImYwYzM2MDY0M2QwNmNhYWY3YWExYWUxOTU5YWQ2NGZhMjk4ZGVlZjA0YTQ1NjJiNjgxZDk5NjEzNjliYmU5OWIifQ"
         },
         {
-          "resource": "repo://orca-plugin/orca-plugin.json",
-          "version": "repo-file-v1:sha256:1b6e4c2dde78972ba00ef95433a71c56aaa3966c313c35cbcba97637ee8b112c"
+          "resource": "repo://orca-plugin/test/read-state.test.mjs#L100-L119",
+          "version": "repo-lines-v1:sha256:58876013c62a5666ae7872f8dc24ed43a526684786e0c920500a3c480a270d56:eyJzZWxlY3RlZExpbmVDb3VudCI6MjAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjA3MThkODBjZmM3YjQ3MmU5NmVhNjQ3Nzg2NzFkNzc0Zjg0ZWM2NTQxYWM5ODhhZmQ5MTJkYzQ3N2Q2MzhiNzYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjI1NWVmNjAzM2I0ZTMzMWM1Y2FkNDc3Zjg3ODgwYWZjMGJiOGZlOTgxZTM2MDM3ZmQ2ZWI4NWYzYmYzYjI2NGEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjI5Y2JjZTE0Y2QyZGMwNzMzMGMyZTU1ZjdjODkxNzU3Y2ZjYjhjYjY2NmJjYjRmODFjMTFkMjgyYjMwNjkwYTYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjMyOTViN2YwNmM2NDRjNzdiNDE1M2RkMTFkNzZjZmZjZTU5ZTk2MWQ4ZThiMjY1OGM1NDA2Zjk4YmY5MTgzNjAifQ"
+        },
+        {
+          "resource": "repo://orca-plugin/test/read-state.test.mjs#L16-L34",
+          "version": "repo-lines-v1:sha256:906c12bbd5be7867646a138f0fadec01e495a0770a75570eb69fc3666078a0de:eyJzZWxlY3RlZExpbmVDb3VudCI6MTksImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImIzZjY2NDI0OTQ3NjA0N2RhOTIyMWViYTQ1ODc3YjYyOGMxZjkwMzYzZmRjNGI1MmRhMmI1YzlmNmYxYWY4ZDMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjIzNzk0ZjkxZTY2OWNkZmIxYjY3MTNhOWRkZTRkMzEzNzdiMjM2MmUyNDQ2NGM4M2EzOTc2ZDI5MzE4NjMxNjAiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjU1YmY5OWY2M2MxZWNhMmRmOGNjNTM5ZTEyZTU5NjU5MjVmNmY3ODU1Y2YzN2ZjNDE5NjZmNGUzZDk5ZGU0NjMifQ"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/skills/spec-flow/SKILL.md#L62-L77",
+          "version": "repo-lines-v1:sha256:3c149cc2b29d6c743a1703b793be66dd4182a6d5958c23fd69177bfacf6e7188:eyJzZWxlY3RlZExpbmVDb3VudCI6MTYsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImZiZDQ5ODJhYWFiZmMwNGVjNzgwYjAyMmNjOWMwYzkzYzQ3YjYxZWY5ZGRlMjcxM2FlNzhjYmFmN2M0Y2U5MzYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjVlZjE2MTFkNTBhM2YwY2JlZWQwY2U1Yjc1NDBkMzIxYjRhMDI0MTc4ZjQ2MDFmZTBlZTBkM2I3NWYyY2JmYjkiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjMzMzkwNWUyZjgyZTk3YjdiNTNhM2MxODk5MzNhYmZkYmFhYTE5ZWM3MDIxZTc5NzJiMDJlMGNhZDliYjAyYjMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjI2YjRkZWQwNzhmNjYxZTBlMmQ4ODJiYmUxMTYxNzY4YWU3YTcwZmRiYmNjMmI3MzA5ZTcwMTBlYTY1YzY5NGYifQ"
         }
       ]
     },
     {
-      "id": "claim_50f207670e3147e6b4f6cbc41774854f",
-      "statement": "The focused Node tests use temporary fixtures and a mock Orca host to exercise state projection, workspace builds, paid confirmation, agent routing, refresh signatures and gate notifications.",
+      "id": "claim_db4fe313ee4941a5af28253b4bef085c",
+      "statement": "A plan's Repos heading drives the panel's multi-repo badge and adds --workspace to its build preview in workspace scope, not a determination of whether Claude's preflight will pass.",
       "evidence": [
         {
-          "resource": "repo://orca-plugin/README.md#L56-L58",
-          "version": "repo-lines-v1:sha256:09b4c7fc6b6fc00a20d05d7de8259720f3ccf5ca1b14ea6964fa81bc399bfa0f:eyJzZWxlY3RlZExpbmVDb3VudCI6MywiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiNDdjMDZjNTYxZDVjMzI3MzQzNjg1MjY4YTQ2YjMzOTFmMzk5OGVlZTg5MGQyYmU1MWYwZDIxY2M0YTUzYWU2ZCIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiZWNiMWE3ZjQ1ODI2ODkxNjU4ZTdmMTk0OGQzNmQ3YjQ4NTc1MDRlOTA5YTU0NjkxM2RmYzk5YmNlYjIxYTkwYSIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiYTQwOGY3ODllMGYyYjE1MTgyOWVmNmZmNDE1NmYzZGE0OTQ3ODVjNjgzY2ZmZDI5ZDlmM2M4MGMzZGM5YmZlYSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjAsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiZTNiMGM0NDI5OGZjMWMxNDlhZmJmNGM4OTk2ZmI5MjQyN2FlNDFlNDY0OWI5MzRjYTQ5NTk5MWI3ODUyYjg1NSJ9"
+          "resource": "repo://orca-plugin/lib/stage.mjs#L137-L146",
+          "version": "repo-lines-v1:sha256:eebd964757dc9bd995a29bd5a955e2f9ffb913f7374937f735a9dfe5b1ebbb3c:eyJzZWxlY3RlZExpbmVDb3VudCI6MTAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImYxMDg3NmEyYzc3OTczODdiNjIzZGM1ZmQ0NzFiODBhMjFlNzZkYzViZjU5YjY3NDRiMDVjYjIxNTA4YThmMmMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjdjZDVhY2M2NDA4NjAwMGQ1NTQzNTQ3Y2RhNzUxMzQ2Nzg0ZTMxZGY5MmNjM2MxNGMzZTQ3M2UwYzY4ZGM4ZjYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImZlYTBiMGRkYTEyMDdhNGMxZWRmN2E4NWM1Y2YzMWU4MGM4OGM0MGZlNDQ3MDllMGY2ZmYxOTQ3ZThiZjkyY2UiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6Ijg1N2U5MTVkMmI0YTMzN2YwOWE0NmQyYjNlNWFhM2I2M2Y3MzFhNDc2MGQ5OTIyZGNkOGMwNjMyMDc1YTdmZWQifQ"
         },
         {
-          "resource": "repo://orca-plugin/test/read-state.test.mjs",
-          "version": "repo-file-v1:sha256:42d44068259ff163b649da3d4d7d1bbda725a8143d315daa17c3d9428144b1e4"
+          "resource": "repo://orca-plugin/lib/stage.mjs#L177-L211",
+          "version": "repo-lines-v1:sha256:998d4f11ecfa4dd5c26932a2bd0156f4e7a75cc5089b743424b8350d15704b37:eyJzZWxlY3RlZExpbmVDb3VudCI6MzUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjE3NmM3MTYyYTcwZjMzOTk4Mjk3NDQyYmM0Nzc1MGE0YjgxYjU3OTM0YjFjODc1NTAyMzRkOTI1ZjFlMjQwMGUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQ3NjhhYjdjZTg3YmI2YWFiYzgwODBmNjJhMTFiZWM1ZWI1ZGIwNjdiMzBkZTE4NGZkYmUxMDFlNTY0ZWUyNTMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImE3OTFhZWQwZWZmYTY5MzI4ODNiOWJiZjgzZmViMzg5YjMwYmFiMjU3NTYxZjQ1OTBjMGYxMzZlMzFjYzk1ZGMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImUyODU4MmIxMjgyNjc3ZDFlYTJjMzE1MWYwM2Q0MjZjMjBlNjI1ZGRiZjg2ZTkyNzk2YTVjOWZkZDI1YmNjZTcifQ"
         },
         {
-          "resource": "repo://orca-plugin/test/worker.test.mjs",
-          "version": "repo-file-v1:sha256:072db0215aff9bcb25d880ccd6fa4dfb017675c182ce9b244f2ea8764815d53b"
+          "resource": "repo://orca-plugin/panel/panel.js#L61-L71",
+          "version": "repo-lines-v1:sha256:6b61affec0f744773c2edb81eacd5369f8a3d87d9f0e58a9303f87cd176cf1d2:eyJzZWxlY3RlZExpbmVDb3VudCI6MTEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6Ijc2YWRjNmEyNzdkNzVkMjZmNWZiNTdjMWU1MDc0ZGZjNGMyZjU3NTI1OTE4MDY5ZGRjM2YyMjZjNWVkODQwZTUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImNjMTY0MjM1OTQxMTYzZTA2ZGQwOTU0ZDlmNTI4YzUwNGMzZTliM2E1MWI3Zjg4NDZkYWM5ZGViZDgzMDc0MTEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjU4ODk4MmIyMzMwMDAwNjZmYTQ2YTVhY2YxMDkyN2I0OTFkMjY3MWViZjZlYzFhMmU2YjU4MTJjMGNlMzY2ZDQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjI1M2VmYWZmNzhkMDczNDhkYWQzMjE0NjYwZDlkMjc5OTBkYTM2ODY2MTNjMmJiNGFlYzFmZmI0ZGYxMGUxODAifQ"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/skills/spec-flow/SKILL.md#L114-L126",
+          "version": "repo-lines-v1:sha256:ee5cf06c9b6b35329b91cc42ecc2d5fb2af691af9c14297abc9c6d255a250d10:eyJzZWxlY3RlZExpbmVDb3VudCI6MTMsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImY2MjQ4ZTkyYmUxMTlkZjE1YTJlOThkYjgyNDlhMmNkNmJmZjYyMjc2OWUxYzQ2ZWE0OTVhYmY1Mzg2ZTIxYTAiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjNjY2QxZGFjYTUyMTliOTU2NjQzMjNhZTJkMDAzOWEyYjgyOTI2OTYxNzc5Y2RkMTc1ZjYyNjU5YTg2Y2RiM2MiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImM2ZmIzNjM2MDJlOThlYzgxOTA5NTBlMDJlYzZmNjE4NWRkMTIyNjlmYzVjNzQ0ZGYzMTMwNTk5ODA3YTdhMjEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImI4NTRlYWZmNjYzNDRlMTg5YWYxNDMyZDIwYmJmZDYwM2U3MTkxZDA4NjhkYTZiYzdiNzdiZjA1MDk3ZmZjNTQifQ"
         }
       ]
     },
     {
-      "id": "claim_fbdc2d45e5004195a02013bb0a280895",
-      "statement": "The spec-flow checkpoint uses AskUserQuestion, omits Go when the brief has blockers, and requires renewed approval if the approved brief changes before launching, except for tracker-managed failover after a lane dies mid-cycle.",
+      "id": "claim_9b4f4528aa4c4744958a179bc7b51e7e",
+      "statement": "Cards show residue from plan approval overrides, review findings with last stance PARTIAL or NOT-FIXED, and unresolved known issues.",
       "evidence": [
         {
-          "resource": "repo://plugins/spec-workflow/skills/spec-flow/SKILL.md#L102-L143",
-          "version": "repo-lines-v1:sha256:02eb26878dd63166ba7c5acffae31f68f3f29e50cc212996bef76b8025d9166a:eyJzZWxlY3RlZExpbmVDb3VudCI6NDIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjE4ZTdkOGIxOTM4NzAzNjlkZThkMGJlZDNjYmU1NGRiZTkwOWEzNzdmYjIwZDlhZjhhZWMyZDg1YzFkMTA5M2YiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImQzMjRmYzNhMDM2ZGM4MjQ1OTU4OTdiNjRkNTMwNDYyYmE3ZmI1NWM1YzY0MzFlOTg1YjQ1YmUyMTZmNWZjMWMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjgwN2ZhMTkzMDBiY2VlODgzZDdkYmVjMDdkNDM1NmRlNzYzMTNlODU2NGQ0NjIwNzZhZDRmMDM2MjBlOGMxZDUifQ"
+          "resource": "repo://orca-plugin/lib/stage.mjs#L155-L161",
+          "version": "repo-lines-v1:sha256:cfc9ee75e2fc34fe1ee5acdc1b9ab8959469052a0a0c103d6813bd81902c3933:eyJzZWxlY3RlZExpbmVDb3VudCI6NywiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiNTYyM2MwZDA3OThiMjYyN2FjNWUyZTBiZDNkZGQyZDAxNzBjZjBiODgwNzFkN2YzMGViY2QwYmZlYWRhMGQ1MCIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiNDUwMDc0NzQyNjE2ZjI5N2UwNzQ2Nzc1Y2VmYWFmYmE3N2E4YjYzM2EyMjMwOTlhMjRkM2Y2NjUwZWY4MTVkOSIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiNWVmMjY2ZjVjNDYxMmFhYzEyNmZiNDI1OGVmOGVmZDM0ODkxYTYzMjhhYTM2ZGQwYWM5ZmE1MGE2YjQyMjc1YSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiZTlmY2Y0MTlmOTc4OTk3OGQ2NmExZGNjYmZiOTQ3YjhmY2NiM2ZhZDlmNDcwYWI2NDc1NzEzNWI2YTNkMzM3NSJ9"
+        },
+        {
+          "resource": "repo://orca-plugin/lib/stage.mjs#L45-L57",
+          "version": "repo-lines-v1:sha256:5de79451a2ee13a22164f2fbccc244cfa22b6a55ee65fd25dfa4c143f8178e23:eyJzZWxlY3RlZExpbmVDb3VudCI6MTMsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjRhNWY0ZDA0MGYyMzk0NDRjZjJiNzhiY2E0NzlhYjk2ZDI0OTdlMmNhNzA1ZTgyYTY5YjViMWMxODUzN2I1NWUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6Ijc0NGVkMDQyZDNiMTZiZGI5OGNiZmE4ODcwZjFkYzIzNzFiNzNiNDNkODhlZTU3NTc5YzUxOTJmYzc1YzJlNTIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImRjMmNhN2Y1ODBjMmIyYjUxZTkxNzBmZWJiM2JhNGViODU2NmRhZjIwZGY3NmRkNmZiM2VlNTQ5OWY0ZGY4YWUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjUxMWJmODE1Y2M1MzJiOWM0NjEzYzRjMWYzMzRjMDE4Mjg5ZGUzZjRjNjBjOWZjZjJmY2M2YWQ3OTllNzliNjcifQ"
+        },
+        {
+          "resource": "repo://orca-plugin/panel/panel.js#L71-L74",
+          "version": "repo-lines-v1:sha256:3d9b5b712bc784c5a77866af8c772471f703c6ec6ad7e4d3fcaf98e39639a9a9:eyJzZWxlY3RlZExpbmVDb3VudCI6NCwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiY2MxNjQyMzU5NDExNjNlMDZkZDA5NTRkOWY1MjhjNTA0YzNlOWIzYTUxYjdmODg0NmRhYzlkZWJkODMwNzQxMSIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMTdlOTNhMGQ2YzM3MTU0YzY4YTEyMmJiOTIzYjU0ZjY2ZWU1Y2I4MzQ0OWI5ZWI0YjJkNDEyODgwYmJjY2MyMCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiZmVhNGIxOTE4NGIzMWEwODYzMjc0NjMxZTMxNDdjMjAxM2MwNGU4YTgzMzQ1NjU1MmMxOTI3MWRhNTdlNGRkNCIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiOTNlMjFlNzQ1MDlkZDFlNzdkY2Y3M2ZiMTZiNjNhYmJiNjQ3MWMwODU2ZjhhNGZiMWNhYjc1ZDE1MWRjNjBiYyJ9"
+        },
+        {
+          "resource": "repo://orca-plugin/test/read-state.test.mjs#L25-L34",
+          "version": "repo-lines-v1:sha256:22992ab0b13a408ad09b1136c933d4d38248be5599ca735f9598987612fd6a13:eyJzZWxlY3RlZExpbmVDb3VudCI6MTAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImIzZjY2NDI0OTQ3NjA0N2RhOTIyMWViYTQ1ODc3YjYyOGMxZjkwMzYzZmRjNGI1MmRhMmI1YzlmNmYxYWY4ZDMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImRjYWNkYjU0ZjFiYWMzMzU0MjFlOGJmMWU3ZGRmOWQ3MTViM2E4N2MyNGY5YWVhOTBiNDIxYzdiYjdiZWRkZTMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjU1YmY5OWY2M2MxZWNhMmRmOGNjNTM5ZTEyZTU5NjU5MjVmNmY3ODU1Y2YzN2ZjNDE5NjZmNGUzZDk5ZGU0NjMifQ"
+        },
+        {
+          "resource": "repo://orca-plugin/test/read-state.test.mjs#L47-L58",
+          "version": "repo-lines-v1:sha256:a96444c46b003863e9a367d3d985b96e83823f7006e55cae3f1746b1602f6437:eyJzZWxlY3RlZExpbmVDb3VudCI6MTIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjM0ZjRkZDU1OTQ1Mzg2YWYzOWEwNDkwYmE0YzY2ODZlN2UxZWZhOTgwMTI0ODYyM2Y4MzVhOTM2ZGE0Y2Q0MDIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjljMWQyMTdlOGVlMjA1ZjM3NmFhMjhmNWFlZWNkOGQ0NmJlNjVmZTQ2ZGE3NDgyY2VhZDg5YWQzMmU1YTJlNTciLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImM5ZDFkMjQ4NzljYjI2MzFkN2YzOGJhODc1ZDg0YjYzMzY2NWM2ZTI4YTAyZGFkMzgxMTczZDRkYWY0NWRjODAiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImQxNTdiMTc1ZmI2M2M1MDY0Zjc4YzNiNzA5ZTgyOTczZGYwYzczMjljN2MyM2ZjZWI0ZWQ4ZWVlNWVmYmYwMDkifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_dc000e14e6f749819774368606daca31",
+      "statement": "The canonical Claude workflow can offer optional spec-guard after a complete build for operator-selected known issues, but the current panel has no guard stage or guard-artifact reader and its finished-build branch has no Go action.",
+      "evidence": [
+        {
+          "resource": "repo://orca-plugin/lib/read-state.mjs#L150-L166",
+          "version": "repo-lines-v1:sha256:ad5386738af9138fc96f3d1f9e07ed181bcfef72b528dcfc9b017bfc8dc7ef56:eyJzZWxlY3RlZExpbmVDb3VudCI6MTcsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjcwZGM2ZjczZjQ0MjE3YThjODE5NjBkMTg2YTQzM2QwODdiNDBjZTE4MDFjODRkMTQyMzNiOWE2MzkxYzY4MGMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjhjMmIyYjY5NzY4ZmIyM2QwMGZjZjM2YTVlZDU4NTE3ZWJmZTA3MjYyY2E5ZDVhNjZiNWYyOWM3ZTNhOTE5MzgiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjJkOWE1ZjgxZjdiMTY1YWM1OTA1N2RiZGZlYzk4NmE2NjBhM2IxYWRhMGE4M2UzZGIzNTQ1NzljYTBlYzk3YTIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjA2MjQ0MTY1ZGE3YjNiOWViOGQwZmFkYzEwNDc0YWIwZmQzNjQxZWIxMjNjM2VlNjUyYWIyZGZlZGZmZTQwYWMifQ"
+        },
+        {
+          "resource": "repo://orca-plugin/lib/stage.mjs#L163-L201",
+          "version": "repo-lines-v1:sha256:962a1a8fde99f8ae91a55853658edeafaf329d87182be0f0f22f120693d55dd4:eyJzZWxlY3RlZExpbmVDb3VudCI6MzksImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImI2YTI5NTNlNTNiNTg3NzI0MjY3ZDhhNmZhNTBlYzBlZDU2NDMyYTAyMzMxYmZkY2QxMzNkZmUyM2NkMmU2YjYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjdkNTBkMTEzY2NlYTYxMTJkMDU2NzM3MWJkZmJjMDA3YWE2ZDI2MTA3N2QzZTllNTE0ZmE3ODgxMzBkYzEyYmUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjEwNWNiYTI2OTVhOWY1NDdiOGYyODFlN2YxNWY4ZjEyMWFhYmE4NmJjZmFmY2M3MzlkMjE0YmI1OGFhYzRmNWEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjA0ZjZiOGExNmU4ODBjZmM0MGUwYzRlMWU5ODI1MmMwMTdkY2E2N2RmMzQ2NTMxNjU2NThkMzhlOWRhNzRhYTAifQ"
+        },
+        {
+          "resource": "repo://orca-plugin/lib/stage.mjs#L5-L5",
+          "version": "repo-lines-v1:sha256:bc490dbca9f14a01a263da3b33668b825e67a44d74eb503cf9309cca0bc19473:eyJzZWxlY3RlZExpbmVDb3VudCI6MSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiYmM0OTBkYmNhOWYxNGEwMWEyNjNkYTNiMzM2NjhiODI1ZTY3YTQ0ZDc0ZWI1MDNjZjkzMDljY2EwYmMxOTQ3MyIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiYmM0OTBkYmNhOWYxNGEwMWEyNjNkYTNiMzM2NjhiODI1ZTY3YTQ0ZDc0ZWI1MDNjZjkzMDljY2EwYmMxOTQ3MyIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiZjYwMDE0MDZlZGVmNWE1ZDE0ZDNkYmU1ZmJhMzQyNzhiNzYxZTk0NTZhZmJiZjZiOGEzNjRhNGQ5OWI3ODRjOSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiMTE5YTdkZGQzNjI5ZDhhYmYyNGY0MDM3YzU2MmE0MGY0MDc3NWRlN2NjODY5YWE4NzQ2YmYwMDZjN2M1Zjg2OSJ9"
+        },
+        {
+          "resource": "repo://orca-plugin/test/read-state.test.mjs#L121-L132",
+          "version": "repo-lines-v1:sha256:6e77816c390b7deccedea8f3e23205348a5c79cbd28ad70b461a289fc2fbeda9:eyJzZWxlY3RlZExpbmVDb3VudCI6MTIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImY2ZjViNDBiMTU4NDU3ZDE3ODY0ZjIxNzkwNzg2ZGQ1YTJlY2RiNjRiNjZhNjUxZjc4OGQ0ZTI1Y2QzMzAzZDIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjMyMjJmZGYzMzcxM2ViM2Q5Zjc0M2NmMjA0ZmIwOGQ0OTJmMGIyOGRmZTBlYmVkOGZmOGFlMzZlYjcxZWEwOGEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjowLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUifQ"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/skills/spec-flow/SKILL.md#L11-L18",
+          "version": "repo-lines-v1:sha256:83df876725981526bb9406b954b50f6d716a2c6277d727f9f9d558bbe03f69fe:eyJzZWxlY3RlZExpbmVDb3VudCI6OCwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiYzFmYmE3ZTllZDc1NWM4OTE0YjA3NmI1NWFkNTgyOGVjZTQ1ZjRkNjI5NzZhOTZiZWUwYzhhOGVmMzU4YmRkNyIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMDFiYTQ3MTljODBiNmZlOTExYjA5MWE3YzA1MTI0YjY0ZWVlY2U5NjRlMDljMDU4ZWY4Zjk4MDVkYWNhNTQ2YiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiMTViMTk0NTQ2MjljZmY5ODQ2N2ZkOWE0MTc5MWYwZDcxMWY5ZTZjMjUyODc4ZTEzZjcwOTI5N2E1NGJhMDBhMyIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiOWFkMDA2NWQ4ZjAwYzJjZDkxZGU2MmUwYTA1NWE3YThiOTAxMzBjZTI1OWNlM2E2N2U0ZDZmOWU4ZjlmZDUxMSJ9"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/skills/spec-flow/SKILL.md#L195-L201",
+          "version": "repo-lines-v1:sha256:c330ad59979649ece5a593e1264e25183fddaade10d7ddc944d9f56250f58c47:eyJzZWxlY3RlZExpbmVDb3VudCI6NywiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiYjllNzZjYjNlNjczMjNkNjRhZDA5MTQ5YzIzNmM5M2JkMDRkNTA3NmY4NzM1Y2ZhMmQ4M2ZhZTE1NjBiNjM3NyIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMDFiYTQ3MTljODBiNmZlOTExYjA5MWE3YzA1MTI0YjY0ZWVlY2U5NjRlMDljMDU4ZWY4Zjk4MDVkYWNhNTQ2YiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiMjU2M2EzYjE2YTQyNDFkNTM1MDM2ODVlMzU5YzgzZjkyYjM3YjZmY2IxMTAzNWFlNjNiYzUwZTNmNGE0ZDc0OCIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiZmEwMDhkMTYwYjU0MWRhMDg5OWE2YjRmNWFmZWRlMTJhZjk1ZmU1YmMzMzQwNjk0NWIyMjA1OTM5YjdhOTNkOSJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_da214d1591c04460b9f2a27401831cbc",
+      "statement": "Selecting a slug loads detail by scope, slug and tab through run.get: review detail groups unmerged findings by severity, shows lane status, last attestation and stored gate reasons and warnings; build detail renders waves newest first with lanes, merge checks and recorded gates; known issues show the trigger, signal and status.",
+      "evidence": [
+        {
+          "resource": "repo://orca-plugin/lib/read-state.mjs#L179-L188",
+          "version": "repo-lines-v1:sha256:3379957cc09ddd99fa7ef585618493a37d40ecf9ddd52c2d15ac1dfe062a5a7c:eyJzZWxlY3RlZExpbmVDb3VudCI6MTAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjZmZjc0NGYwMjZhZDgxNjRhNWU5YzQ4NDZiODA2YTNhNDVjZTBhMDRjNzMyOTM1MjVlYzYwNjljZmI1MDI2NjUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQxMmNhMzQ1Y2NmNzViZjljMDgwNmJjZTY5NWJlOGRlODA4Yjc5OTg0MjUxYTdhNTRkMjAyY2Y2MTAxZGQ0NTEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjIwNTc3NTU0ZmRjNTZkMTExZGI5YWI0NDJlMDhhMTMzMDZlOWY4MmZmM2VlMDZmZjFkZWYwMWExMDU3OGFmZDkiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjowLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUifQ"
+        },
+        {
+          "resource": "repo://orca-plugin/lib/stage.mjs#L39-L130",
+          "version": "repo-lines-v1:sha256:22948dae05a5f6ab76daf1f94457194b20f13db3bf09d6db32c9a30c46df44f1:eyJzZWxlY3RlZExpbmVDb3VudCI6OTIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjhiMWQ3MGRmZmU3OTlmYjRjMTg1M2M3MzBiZjZlZTM0N2ViYTc2MWNjMzIwYmM3Y2I1MGRjY2YxMzQ1ODE2NWUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjUyNzgxNGYyOWQ3Nzg3MjA1ODYyYmUzZGM4M2UwOThiZDE5M2RhYTg4OGVkYTgyOTljYzkwNDc0NDQ4YTdjYjAiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImVmOTY1OGNlZWU5NDMwMGQyOWQzYmYyZGExOGQ4ZjYzNTQ5NTVkYjA3NzU5YWY3OGRmNjlhYjhjMjZiZTViYjUifQ"
+        },
+        {
+          "resource": "repo://orca-plugin/main.mjs#L165-L174",
+          "version": "repo-lines-v1:sha256:faf0049befbde6cddb109869c7fa0ef1ff358890e10dc372b60d0768f22f354c:eyJzZWxlY3RlZExpbmVDb3VudCI6MTAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjNhM2U0NmY5NDI3NmI2ZjZmNGVkMWYwMmFmNzhiZWY2YTJlZTFjNDM5ZGQ1NTg0Yjk3Mzk0ODMxMzIxNGQyYjciLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjZiNTlmNGMyMWE4NzcwMWYyNDQwYjYxOGRjOWY1YWZlY2ZlYzdlZWQ5MDMyYTNjNmZjYTE1ODc3MTZiYmRhZjUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImRjMWM2ZTAzNWM2YWQwYWJiMDkzYmM3ZmY3Njk1N2MwZTQ1M2NmNWVlMzdiNWUxNzRlZmU2MzEzMWI1M2JlNjQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6Ijk4NjgwMGE5MzM5ZjI4ZGZlMjY4YTFiZjMzMjU0OTdkYjBkMWM3ODdkY2E1MjFjZmJlZjYzY2UwMjhlNmJmZmUifQ"
+        },
+        {
+          "resource": "repo://orca-plugin/panel/panel.js#L108-L308",
+          "version": "repo-lines-v1:sha256:860a39b38c6bbb774790f8f16a3416c9e1beabd8cd75c320eb000f20e417a584:eyJzZWxlY3RlZExpbmVDb3VudCI6MjAxLCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiIwMWJhNDcxOWM4MGI2ZmU5MTFiMDkxYTdjMDUxMjRiNjRlZWVjZTk2NGUwOWMwNThlZjhmOTgwNWRhY2E1NDZiIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiIxN2U5M2EwZDZjMzcxNTRjNjhhMTIyYmI5MjNiNTRmNjZlZTVjYjgzNDQ5YjllYjRiMmQ0MTI4ODBiYmNjYzIwIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiI3OTFiNGI2ZGNkM2QwYzUxMmY1ODhlNzBiM2MxNTkwOWQzZjJmMGIxZWU0OTJhMDc1YmE4YjI2ZjkwM2IzZWQ4IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiIxZGIzZTdjZDBjM2E2MjMwNDc2NjgxNjFkMTA0ZTk5ZDg2MjA5Y2EzZTc3NTRhMjViMTE5YTQ5MDc4NzgwNDI2In0"
+        },
+        {
+          "resource": "repo://orca-plugin/test/read-state.test.mjs#L37-L58",
+          "version": "repo-lines-v1:sha256:de9cffcfd9c52b70adee932f3fe6d2c65005910baf81f138d6c928f574165eb1:eyJzZWxlY3RlZExpbmVDb3VudCI6MjIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjcwZTlmNzE3NDI3NGNhZGE2YmM1ZjlmOWZkODEwZDEwNzI4YjgwM2ZlZDQ3NDUzOGIwZjI5MGM2ZGIzY2QwZjciLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjljMWQyMTdlOGVlMjA1ZjM3NmFhMjhmNWFlZWNkOGQ0NmJlNjVmZTQ2ZGE3NDgyY2VhZDg5YWQzMmU1YTJlNTciLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImFmMmZiM2Y4ZDhhZGE0NTY2MGQyNTVhY2VhZDM1N2EwZTI2NmI2MzZkMzZmNjBiODU3ODE3OWUyZjBhNDA1MzgiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImQxNTdiMTc1ZmI2M2M1MDY0Zjc4YzNiNzA5ZTgyOTczZGYwYzczMjljN2MyM2ZjZWI0ZWQ4ZWVlNWVmYmYwMDkifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_381fd743ed0247a4934c24a1a41b190c",
+      "statement": "Build row and status projections use the last wave's gate, not the last earlier wave that has a gate, so a newly pending wave can omit a gate while older waves still display one in detail.",
+      "evidence": [
+        {
+          "resource": "repo://orca-plugin/lib/stage.mjs#L177-L184",
+          "version": "repo-lines-v1:sha256:24c0f7bfac8787baacb6922eb08d09adbd9c7124a85aca042cf3189d32cacc35:eyJzZWxlY3RlZExpbmVDb3VudCI6OCwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiMTc2YzcxNjJhNzBmMzM5OTgyOTc0NDJiYzQ3NzUwYTRiODFiNTc5MzRiMWM4NzU1MDIzNGQ5MjVmMWUyNDAwZSIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiZTFkMTYxMTI2NWM4ZWRlYjk1YTAwN2YxNjZkNjU4NjZhMzAyYTQ1Y2MyOTcxYWVhOTYxNTk5MzVmNzYxNDIyZiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiYTc5MWFlZDBlZmZhNjkzMjg4M2I5YmJmODNmZWIzODliMzBiYWIyNTc1NjFmNDU5MGMwZjEzNmUzMWNjOTVkYyIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiMDc3NThhZGQxM2YyZmQ0NzZlMzA3MzlmOTFlYjIzZWE5ODIzNzE4MzdlYTI5ZjIxNzY4MzE2ZDY5MjY2MDE2NiJ9"
+        },
+        {
+          "resource": "repo://orca-plugin/lib/stage.mjs#L214-L221",
+          "version": "repo-lines-v1:sha256:eaa61295a11dd78062ea8c646fa653c3f1846cefb8b2d5a0dbb9950ecf191bd6:eyJzZWxlY3RlZExpbmVDb3VudCI6OCwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiYThiODRiYTI3MGQwMmE3ZGFkY2M4Njg3NTVjZDIwZDM3MThmMTlmNzk5OTM2Y2FmMWVmZmU0NjYxMzYwOGE2MSIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiZTZiMDQ0OTE0Njk3MjJlODM2M2E5NGU0MDQ0NTM4ZTAxM2EyYTIxN2UzNmIxZTU2OGJhNjBhY2I3YjRjOGYyZSIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiYjZiOTQyYzFhMGU1YzAzNTQ0MGJjMjFmZmY3ZWU5ZmMwNTI1ZWQ4YWM1ZTk4Zjk3MzUwODJhOGQ4ZDQxMzI0ZiIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiOWRlZTI4NzAwMDA4NWE2NDJhMzlhNmUwNzBlMmYxZGQxZGYzZTljNmY0ODc3NjAxNzM1N2UzZjg3YThjYTQyZiJ9"
+        },
+        {
+          "resource": "repo://orca-plugin/lib/worker-logic.mjs#L34-L46",
+          "version": "repo-lines-v1:sha256:79465d9249dc6e13d220d2264bd1e16d4d49c155ea026483fbb2df5213721b89:eyJzZWxlY3RlZExpbmVDb3VudCI6MTMsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjE2NmVkNGU4Y2Q4ZDMwMzUzNDg1ZWZlNTNmMmFkMjlkZDEwOTJhMmE4ZTNmYTgzMjJkOTE2YzEzZmY0MmYwYmUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImEwNTM5NjBkMTAwZjIxMjdkOTE5OWMxYzQ2YjM5MGI2NTNlNDQyMzZlZjVmYmUzNzg1YTlmYmI2ZmIwMDM4ODIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjQzZTVlYmEwMjJmMTVlZTQ2YTg3ZGFiZGY5ZTY0NDFmMGM4MTVlNTljY2U1MzQ2ZGZiOTU2MjEyNDU4NzkyNTciLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImZkZDkxNjBhODAxNTMwMTA1MjYyN2NlMzBkYTBmMjY5MjY4YTliNDM4YTczZjNlZTA4NGRiYjFiNmIyYTI1NjgifQ"
+        },
+        {
+          "resource": "repo://orca-plugin/panel/panel.js#L245-L284",
+          "version": "repo-lines-v1:sha256:dbb3d51c0d79520849f911d5df824b6adf42f884324270b45bcc2af4bb8072a6:eyJzZWxlY3RlZExpbmVDb3VudCI6NDAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImQwYjQyYjFlMGYyZDIzNGJmMGQxMjZlY2JiOGE5ZjViNGQ5MTViNjE2MzgyZmJjNjQ0OGIzNjVmZWRjMmNmYTEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjI1MDgxZTIxNWVhZjFiNDMxMzc1Y2E4NDdhMGM1ODAxNjQ0NmQwMmJkZTZkMTZkOWU0NWU1Zjc5MjhkODU2ZTUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImI3MjdlOGQzZjBlYzJjZjAyMzgzMGZlNDU3NmVkNzY0MGQ1MTFlYjdhMDFiMTkxOWE0NjcwYjcwYmE4ZjkyMjEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjNmNTdjMzllMjRhYWYzNzMyOGVlMmJlZWE4YTU2ZjI1NmQ2MTVlZTdiM2E2Y2UyOWI5OTMyOTFmOGM2MTY1NzcifQ"
+        },
+        {
+          "resource": "repo://orca-plugin/test/read-state.test.mjs#L47-L58",
+          "version": "repo-lines-v1:sha256:a96444c46b003863e9a367d3d985b96e83823f7006e55cae3f1746b1602f6437:eyJzZWxlY3RlZExpbmVDb3VudCI6MTIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjM0ZjRkZDU1OTQ1Mzg2YWYzOWEwNDkwYmE0YzY2ODZlN2UxZWZhOTgwMTI0ODYyM2Y4MzVhOTM2ZGE0Y2Q0MDIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjljMWQyMTdlOGVlMjA1ZjM3NmFhMjhmNWFlZWNkOGQ0NmJlNjVmZTQ2ZGE3NDgyY2VhZDg5YWQzMmU1YTJlNTciLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImM5ZDFkMjQ4NzljYjI2MzFkN2YzOGJhODc1ZDg0YjYzMzY2NWM2ZTI4YTAyZGFkMzgxMTczZDRkYWY0NWRjODAiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImQxNTdiMTc1ZmI2M2M1MDY0Zjc4YzNiNzA5ZTgyOTczZGYwYzczMjljN2MyM2ZjZWI0ZWQ4ZWVlNWVmYmYwMDkifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_cdf7ebdbe0ae4f9f9af9315e28b1f262",
+      "statement": "The worker watches state directories and tracker parents to handle rename-based replacement, debounces watch events by 250 ms, and polls a path, mtime and size signature every two seconds to cover missing watches or events; it rebuilds watches on refocus and signature entry-count change and cleans up timers and watches on deactivation.",
+      "evidence": [
+        {
+          "resource": "repo://orca-plugin/lib/read-state.mjs#L92-L138",
+          "version": "repo-lines-v1:sha256:dcb5bafd64196d0b54658c964c5fa24a246b10f43525d1b06d7d92f8c1e318a3:eyJzZWxlY3RlZExpbmVDb3VudCI6NDcsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjE0OWQwYzdiMzA2OGRkYjhkZmFlZGEyZTFlOTc3NTM3YjMxNDAwMmRhNDY5NTY4M2FkZjAwMDdiMThiMDA2MGQiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjExZGY4N2E0NzMxNmM3MDhjNTUwMjA5OGU5YWY2YzQ0NTM0ZWI4MGJlYWRjZjYwNjMwMjhlZmNhODU5MzdhYmUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjRmMjk2NzAxZTQ4YTA5MmU4NTliMDAyZDBkYTdhNjdiNWJkNzhlOTVmMjQxOGNmY2FmNWE2MDE5YzQ1NjhjYzkiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImFhMThhYmI0ZGJiY2U0MTVkOTEyOWNmNjY0YTEyYWEzZWFlNGM5OTE5YzkwZmFiMTllOTJmMDhhNzI2OTIwODIifQ"
+        },
+        {
+          "resource": "repo://orca-plugin/main.mjs#L10-L12",
+          "version": "repo-lines-v1:sha256:4339a612f55901e01ea90a01fff6a53de2f73fcf6c2c23d32c0a13d5d6e91b6e:eyJzZWxlY3RlZExpbmVDb3VudCI6MywiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiMzE1NTM3Yjg2NDA2NzgzYWRiYjBhNjM2YzA1Y2Q3MDkzMjRmMjc2MDIzMjk5ZGJlM2RlNThkZDVjMWNhMGI0OCIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMjNlYTE1ZWI2ZWNhOGIwNmNjNTVjNzhkOWJlZDhiMGQxM2UwYzA5NzgwOGU3NGExZmJjNWFlYzY2M2VlYWQ1MSIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiYzcxNjZlZmNhZjFjZDA3NGFhOGUxNzg2MjkzMzEyNDA3MzA3ZGIyNGYyNzNiOWZkMGYxZjYyM2I4ZDFiZThiNCIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiNzNhNzU2MzdhMWYwMjdlZTcxOWIwZjhkNGE1MDk5Y2Q5ZWZjNDVhM2RiNjM4ZTllODhlM2IyNjc0N2I3NDViOSJ9"
+        },
+        {
+          "resource": "repo://orca-plugin/main.mjs#L100-L150",
+          "version": "repo-lines-v1:sha256:e6ae3fead3946c6fb891187132950ac0bc33ea4cb3781d6d769e31b54ad2ecb6:eyJzZWxlY3RlZExpbmVDb3VudCI6NTEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6Ijk5MTA5YTk4NjY2YTAyN2IwYjEyZGM0Yjk3ZmI3YWMxMjZhNzljOWViOWM4ZWYwMDE3NTYyMjk0ZjEzYjgyZTYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjFjMDhjYjdiODU0OTI2NGYxNWIyNGMyM2EzOTJiOTQ2YjM0ODM1ZTMyMDg1NGUwYWM1YTA1MzNjNTZjOWMzNmQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjUxMDZjNDY3MjNkZDYwNzAxM2EzNGZjY2U3NDYwMmVhM2EwOGIwNTRkMzEzMmI1OWE2MmQwMDBkNWMxNWU0MjYifQ"
+        },
+        {
+          "resource": "repo://orca-plugin/main.mjs#L200-L212",
+          "version": "repo-lines-v1:sha256:77a8f631b17d54886a85bbcb5bff519c507205739fa1dc52264dd5a06ba9f06e:eyJzZWxlY3RlZExpbmVDb3VudCI6MTMsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImRjZGQwNGE0OGNiNzY2ZDA5YzJkMGE5MzZkY2Y3ODA2MTdlYmJhMTM3ZGZmODQyNzIyYWQ1ZDU0NDE5NjA1NzAiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQxMmNhMzQ1Y2NmNzViZjljMDgwNmJjZTY5NWJlOGRlODA4Yjc5OTg0MjUxYTdhNTRkMjAyY2Y2MTAxZGQ0NTEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjYwMGUwNGE2NTE4YzY3NTFjMTI2YzIzNWYyMDIwOGFhOTcxMmExOWZiM2E4YWE2YTg4ZDdhYWE1MGFlMTVmMzgiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjowLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUifQ"
+        },
+        {
+          "resource": "repo://orca-plugin/main.mjs#L42-L66",
+          "version": "repo-lines-v1:sha256:afc668847e79a9d3db5883c98a8592439debb13389bf72503495f64bb6437505:eyJzZWxlY3RlZExpbmVDb3VudCI6MjUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImY5YTdlNjUwNDc0YWVmNGU5Zjg1MDI0MGY5MzgzMzkwNzNiMWRjOTQxNTg2OTI0NmM5YWM5NmQ3ODdkZDY0ZDEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAyNmI0OWI3NjdjZDJhMWUyNTFjN2RjZjRhYWNkMGMyMzUzNGZkMjZiNThiNDExZTBmM2IzMWU0NjQ0OGVkMDUiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImMxNzI2NGQxNjgzZDRmMjZlMzVkMjdhMGU2OGUwZWFmZmJlN2JhNGVlZGMwODZlOTRlMmY1MzczZjRkZTRiMjUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjY5NTdlYTlkYWE2Y2U3MjgxOWQ3MTk4MjdhM2E3OWNlMTE2ODBiY2E1YWNmOTZhYjgzMjk5MzEwMWNkZjA4NGMifQ"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/review-tracker.mjs#L176-L194",
+          "version": "repo-lines-v1:sha256:d3cc98d298d8ec545077526ac427ae2e2884b4583889ffc89f12095309648ca4:eyJzZWxlY3RlZExpbmVDb3VudCI6MTksImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjEzMGJkMDdhODZjOTVjMWExZGY0ZmIyMGU4YzFmZWRhOTc1NWQ1Y2RjMmQzMDJkMGUwYmY3Y2MwN2YwYjkyNjAiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQxMmNhMzQ1Y2NmNzViZjljMDgwNmJjZTY5NWJlOGRlODA4Yjc5OTg0MjUxYTdhNTRkMjAyY2Y2MTAxZGQ0NTEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6Ijg4ODZkNmRhMjgzY2NkMTgyNGJmODU0NDFmZDkzM2Q5Zjk4YTM3MTFjNjllOTNmNGNjYTU2ZGJkMDVkNmU2YzgiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjBmZjU2MDY1NjRjOTVhNjFhZjJmNWIzN2ViNDQ2MDNjNjA4N2EwNDAxYTU4Nzk3ZWQ0MWU5ZDhjZmVlMzRhY2QifQ"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/review-tracker/server/workspace.mjs#L176-L187",
+          "version": "repo-lines-v1:sha256:8bcd5e7ab468dcaa0f3416b57d9490f9c3deb66a25e8c09ffc76f2b69ce80ce8:eyJzZWxlY3RlZExpbmVDb3VudCI6MTIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjdhYzkwMDkwMDA3MDZiMWFlOGI5Nzg3MmM1YjFmY2UxYzA3ZWUyY2NhNGEzY2Y5YTNhZDY1ODcxYTZkNjBmZjUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjNhM2U0NmY5NDI3NmI2ZjZmNGVkMWYwMmFmNzhiZWY2YTJlZTFjNDM5ZGQ1NTg0Yjk3Mzk0ODMxMzIxNGQyYjciLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImUwOWFkM2QyNGYzNjI3Y2FkNTAxN2M5NzU5ZTc5ZjY5MTFkYjE0MzgwYWI4NjA0NmMwY2NmZjQ5Yzk3ZDFmZWIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjRkYWIxZGI3ZWZmNDRjN2YyOTc2Yjg1ZDMyYjI2MDgyZjRkMzNlODZjNjY4NDU5NGY4ZWFmNTg0N2NjNzZlMTUifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_82b5d4bae667468bad48601990461eff",
+      "statement": "Opening or refreshing the panel requests a fresh board without advancing the notification baseline; worker ticks push board.changed, and the separate specWorkflow.refresh command refocuses and resets the baseline.",
+      "evidence": [
+        {
+          "resource": "repo://orca-plugin/main.mjs#L100-L136",
+          "version": "repo-lines-v1:sha256:0eab6a58e68b8c3e904494ecc3043aeab84d1572989ea89b99b6f9712a12033d:eyJzZWxlY3RlZExpbmVDb3VudCI6MzcsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjEyZmQwMWMzOTg3OTNhYjAxMjZhZTNiNGUwMjQ0NzZhNTc2NjUwNjA1ODZhMWQ5NjkzNjNlOTRmNmU1YzZlNTMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjFjMDhjYjdiODU0OTI2NGYxNWIyNGMyM2EzOTJiOTQ2YjM0ODM1ZTMyMDg1NGUwYWM1YTA1MzNjNTZjOWMzNmQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6Ijk3ZDg2MzJlNTRlOTI5OGFiYjk1ODcyN2UyZDUxNDA4YWJhZjEzNjYwMzUzNzkxMDE0MGFiZjY1YjMwYWI2MTMifQ"
+        },
+        {
+          "resource": "repo://orca-plugin/main.mjs#L152-L163",
+          "version": "repo-lines-v1:sha256:367ce9b7afdbb510b342f2ae53657d1e211317f42e2d7304885b636070b2aa7c:eyJzZWxlY3RlZExpbmVDb3VudCI6MTIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjNhM2U0NmY5NDI3NmI2ZjZmNGVkMWYwMmFmNzhiZWY2YTJlZTFjNDM5ZGQ1NTg0Yjk3Mzk0ODMxMzIxNGQyYjciLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImM3ZTA0YjBhMTkzYTQyZTE0OTk1ZTBlNzU3YWU0YzI1Mzc4OGIwYzg5ZDc2MmVhYTZiZjRmYTAyMWJjZTI0OWYiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImQwZDc0ZDFmYTI4MDFkYWU4MjhlYjc4ZDc2ZWIyNmYxNGQxODJkMDg0MzM0OTNjZDQ4YWEzMTJhYzM4MGU0YjAiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjdhNjdiNzk5Mzk3ZGM2YzIyNjM3ODJhZTVmY2EwOGY5MjA1YzRmOThjN2ZkOGRmYjIyZWNkYzY3YTg2YTVhMmMifQ"
+        },
+        {
+          "resource": "repo://orca-plugin/panel/panel.js#L310-L330",
+          "version": "repo-lines-v1:sha256:4c106b368efe2200362acd34ac50b2156d6cafca7b6bd9c21d27339e83a1c06d:eyJzZWxlY3RlZExpbmVDb3VudCI6MjEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjI3ZTU3ODhkNWQ5ZDczZDI0YTgxZGJjMGE1YTc0YmZhODJjOWMzYjNhZjk5ZTUyYWY3OTZlOTBiNDY4YThhM2QiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQ5ZmFjNWEzMDM5YmJhZDI4N2FjODE1ZDUzM2NmM2FiZDRiNDIxNzkyMGNiZTJjOTNiYjM0YTZlMzAwMDMxNDIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjI0YjUyNzZiODk0N2Q4M2RjZGMxY2QyYmFhYjI3YmUyZDIwNTFkZjYwZWMyZDEyN2Q1ODU5ODJmN2QyZjZlOTIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjowLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_64bb643f01b746149ee347d498521b8d",
+      "statement": "When statusBar.update is supported, the single pipeline status item prioritizes an open build, then an open review, then specs and Go-enabled counts.",
+      "evidence": [
+        {
+          "resource": "repo://orca-plugin/lib/worker-logic.mjs#L34-L68",
+          "version": "repo-lines-v1:sha256:e14ddca64f9b33f5a42cd62cb12c02921f6454dca697d6bbf35517c1ff6a9f35:eyJzZWxlY3RlZExpbmVDb3VudCI6MzUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjE2NmVkNGU4Y2Q4ZDMwMzUzNDg1ZWZlNTNmMmFkMjlkZDEwOTJhMmE4ZTNmYTgzMjJkOTE2YzEzZmY0MmYwYmUiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImVlNjc0NzcyOTZkYWViZTU4OTI1Y2NhZGQ4MTg1Yjg3YjlkNDM4YTZmMWQ5M2YwMGZmOTI2ZDA2NjNhMTI2NDQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjQzZTVlYmEwMjJmMTVlZTQ2YTg3ZGFiZGY5ZTY0NDFmMGM4MTVlNTljY2U1MzQ2ZGZiOTU2MjEyNDU4NzkyNTciLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjkyMDQwZTA5NWE5NGUyYWRhNzRlNDIxZjM3MTg3NTFhOTFhODEwYmZkNjZmNDhmNGU5MzljN2I3NDgwZWI2NzAifQ"
+        },
+        {
+          "resource": "repo://orca-plugin/main.mjs#L80-L89",
+          "version": "repo-lines-v1:sha256:9ffee81a03ce7a76713eea479be0adebdf76e73185f431c2e58f04f086df237e:eyJzZWxlY3RlZExpbmVDb3VudCI6MTAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjI3ZTU3ODhkNWQ5ZDczZDI0YTgxZGJjMGE1YTc0YmZhODJjOWMzYjNhZjk5ZTUyYWY3OTZlOTBiNDY4YThhM2QiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6Ijc3NTViMjM4OTc4OWNlOTM2ZjczMjc0ZmNhYmYyNTYwOTExOWQwNTVhNDQwNGE1M2NjM2Y3NjBiM2RkYjM2NzUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjVhZWMwZDg1MzhhZmFiZjgwODJhOTUwYzFlZWRhZjczZDNiMWFlMjAxMjUyOTIzOTliNWE0YmE1ZmJmZGU0ZWMifQ"
+        },
+        {
+          "resource": "repo://orca-plugin/test/worker.test.mjs#L55-L69",
+          "version": "repo-lines-v1:sha256:ae22673049eb657cf09a278901bbe3dc6da82d733e535dcd7185c69f5cc7d9e7:eyJzZWxlY3RlZExpbmVDb3VudCI6MTUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjI3ZTU3ODhkNWQ5ZDczZDI0YTgxZGJjMGE1YTc0YmZhODJjOWMzYjNhZjk5ZTUyYWY3OTZlOTBiNDY4YThhM2QiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImQ2OGFmYzJkODkyZDcyNTM4NjY3Mzc4N2MyMTNlOWFkMDY4ZDA0MWVmMzgyY2NjM2NjMGFkMDI4ZTIwMDQ1NzkiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjU0NWVmMjBkYTk4OGE2MTZkNzJlZTI4ZDhkMjhjOTQ5ZjkwMGUzYTYxZTg4MDYyZWJhYmM1MGY0NGI2MjFiMjQifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_bda674fd340a4b70a84ad0f0e11b7c38",
+      "statement": "Notifications are a bounded same-root diff for existing scope/slug rows: a review gate count increase with no observed run switch, a changed build gate timestamp, an open build closing, or a qualifying Go label transition if no gate or close notice was emitted for that row; refocus does not replay existing events and each tick sends at most three notices.",
+      "evidence": [
+        {
+          "resource": "repo://orca-plugin/lib/worker-logic.mjs#L4-L31",
+          "version": "repo-lines-v1:sha256:22ab417fda810a921f206b931d64ff5f40d7191a8478f7414de72b091966cf3a:eyJzZWxlY3RlZExpbmVDb3VudCI6MjgsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImZjODg4Y2QwMTdlZDM1NmNhYzQ0ZmVlNmUxZDk0ZWJjMTZlMzhkOGYxYTM1ZGUwNWNlODFkOGYyMjgwYWRhYzgiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjJjNjFkYWE0MjUxZDY2Yzc1NDkyZmJiZGM0M2MyOGU4NjdlOWNmNGJiYTY0MWM1ZjcyZTk0ODI2YmM5ZGE3NTIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImJkYmFkOTk3YmU0YzU0NGU5MjVhY2RkMTBmYTA1NjhiODQ2MThjOWI3NTk5Zjg3OTIyOGQyNWYyYzY0NzVmOGMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImE3ZWE0NjA0YTM4ZmI4MjBiODM4OWMyNTljNTdiNDg5ZWY1Y2I1M2QzODQwNjljMmJlOGNhZjg1OGE1MDJhZDkifQ"
+        },
+        {
+          "resource": "repo://orca-plugin/main.mjs#L90-L136",
+          "version": "repo-lines-v1:sha256:f8ab6d42492f6f364a405ad6bf50bee2ddbad9961d2f3d3df3dbbf9498348bc6:eyJzZWxlY3RlZExpbmVDb3VudCI6NDcsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjEyZmQwMWMzOTg3OTNhYjAxMjZhZTNiNGUwMjQ0NzZhNTc2NjUwNjA1ODZhMWQ5NjkzNjNlOTRmNmU1YzZlNTMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjQxYThlYjA2MjYwMzI4YWM1NzU4MzM4NDI2MjhlNGEzN2VhYjBlODBiNTIxNWJjM2VhNjU3YjcwODMxNDg4NzIiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6Ijk3ZDg2MzJlNTRlOTI5OGFiYjk1ODcyN2UyZDUxNDA4YWJhZjEzNjYwMzUzNzkxMDE0MGFiZjY1YjMwYWI2MTMifQ"
+        },
+        {
+          "resource": "repo://orca-plugin/test/worker.test.mjs#L106-L139",
+          "version": "repo-lines-v1:sha256:16dcd6939f8d7dd4c23dbac69ffa5e1f142e7460f41330e2ddf47b0fff3efc43:eyJzZWxlY3RlZExpbmVDb3VudCI6MzQsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImY2ZjViNDBiMTU4NDU3ZDE3ODY0ZjIxNzkwNzg2ZGQ1YTJlY2RiNjRiNjZhNjUxZjc4OGQ0ZTI1Y2QzMzAzZDIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjBhNWEzZjc3MjUxZjg3Mjg4ZTA0Y2VmMWM2YTNiNmJmZDNmMGVhM2E4ZTgzYWJkODgyZGZkNDFiMWQxM2U1YmEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjowLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_798f297cf8b14541800d28a2c9599d4d",
+      "statement": "Go does not send the previewed stage command: the worker sends /spec-workflow:spec-flow with the spec path to distinguish scope, or a bare slug when no spec is present.",
+      "evidence": [
+        {
+          "resource": "repo://orca-plugin/lib/worker-logic.mjs#L78-L85",
+          "version": "repo-lines-v1:sha256:40592fe6981d825af3f7f59a117206f02133f6419d34324e777d6aaf686791dd:eyJzZWxlY3RlZExpbmVDb3VudCI6OCwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiMDFiYTQ3MTljODBiNmZlOTExYjA5MWE3YzA1MTI0YjY0ZWVlY2U5NjRlMDljMDU4ZWY4Zjk4MDVkYWNhNTQ2YiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiNDEyY2EzNDVjY2Y3NWJmOWMwODA2YmNlNjk1YmU4ZGU4MDhiNzk5ODQyNTFhN2E1NGQyMDJjZjYxMDFkZDQ1MSIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiZmFkNzhhNWRjMmRmN2Y2MjVmZjZiZTk5ZTY1N2ZhMmFmYzQ0NTFjZGE3YjNmOGJjZTdlMWZlMWJlMWZmYWEwMCIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjAsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiZTNiMGM0NDI5OGZjMWMxNDlhZmJmNGM4OTk2ZmI5MjQyN2FlNDFlNDY0OWI5MzRjYTQ5NTk5MWI3ODUyYjg1NSJ9"
+        },
+        {
+          "resource": "repo://orca-plugin/main.mjs#L177-L198",
+          "version": "repo-lines-v1:sha256:abfadcd5d4e4083c11f85385123830d6e52879b4728181886e14f6ef290985d8:eyJzZWxlY3RlZExpbmVDb3VudCI6MjIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjFjYmNlN2IzMWM5NmNhNmFhNzMzZWJlMGEwOTY3ODY5ZThkMzIzMWJlZGY0MTMxZWI0MjJhNWUwZDA0ODQ2YmMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6Ijc4MWMyYmEzN2Q0OTIxYTUyYmI3MDkyY2NiNTE1MmU5NTgxOTFhNGI0YTU2MDdmMWY5YmJmYTAzY2MzZmNhYjciLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjgwMzYzM2QwZTA0OTY3OWI0YTBlMDllODk3ZWU5OWE2MWM4MzFmYmFmNzkyMDBlM2M0MDU0MGZjMTNkYWUwMDkifQ"
+        },
+        {
+          "resource": "repo://orca-plugin/panel/panel.js#L72-L103",
+          "version": "repo-lines-v1:sha256:875bccfa505589f0fe0decd6763acde28fc16b16d6d9e86ed9905fea41645e17:eyJzZWxlY3RlZExpbmVDb3VudCI6MzIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImE3ZWY0OTc5YTFkNDNiNDkyZjA3MWU0OTg5ZDk5NmFlNWQ2ZTk3MWRmMmIwMGNiNzdlYjBkY2ZmMTg0OWZjZjIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImIxYjUxYTE2NDhjMzY0NzI3M2UzNzFkZGRiYzY2MDY0MTc0YzIxYzNhNDMzNThjYWEwNjI0NWY2MDc1NjliOTIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjcwMjY1ZWI2OTU5Y2UyYjJjODFhMTNkNDE3YjQxYTM0NWZhYmFkMTMyYWJkMDYwMGY0N2ZmMzk5NTdiZDQzNDciLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjRlY2U2MDhhNTUxODAyYTVjYjk4YzkwOWRmNjliNzMyMjY3YTBjMjVlYTdhN2VmNzc3YWYxNDAxZGFmZGZhMmIifQ"
+        },
+        {
+          "resource": "repo://orca-plugin/test/worker.test.mjs#L127-L132",
+          "version": "repo-lines-v1:sha256:018c4c5a787ad434ac638eb3c5644ca0f4b84669c35271185b49c3ac4bccecf3:eyJzZWxlY3RlZExpbmVDb3VudCI6NiwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiMDFiYTQ3MTljODBiNmZlOTExYjA5MWE3YzA1MTI0YjY0ZWVlY2U5NjRlMDljMDU4ZWY4Zjk4MDVkYWNhNTQ2YiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiOTUyMDhkZjdkZjM4NDZjNzM5YWM0NDgxZDFiNzJlYmMwZjNkMTg5MzEyYTAyZWRlOGNjYmZjMWUxZWZlZDE4YiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiMGE1YTNmNzcyNTFmODcyODhlMDRjZWYxYzZhM2I2YmZkM2YwZWEzYThlODNhYmQ4ODJkZmQ0MWIxZDEzZTViYSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiNjBlYzhiZGI0OWUzMTNmZDIwZWEzNjhmMmI1YTcxOTRlN2VhYjA5NmY3ZmRlNmRlODY0NWM4OTE4NDEzZGYzZCJ9"
+        },
+        {
+          "resource": "repo://orca-plugin/test/worker.test.mjs#L71-L81",
+          "version": "repo-lines-v1:sha256:48ed9a2c61f0cd9b907ecc07d274fefb86e8ce8345468f865937a65ff4544934:eyJzZWxlY3RlZExpbmVDb3VudCI6MTEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQ1NmU4MjM3Y2Q4MjUxMWQwYTkyOTk5MjE1YTc4N2IwNjhjZWYxNWNkZjVlYzkwZDZjNjM4ZTJjNGRlNTQwYTAiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjBhNWEzZjc3MjUxZjg3Mjg4ZTA0Y2VmMWM2YTNiNmJmZDNmMGVhM2E4ZTgzYWJkODgyZGZkNDFiMWQxM2U1YmEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImViMWVhMTVhMGY3YjFkNzc0MWMwOTJkZTgwMmQzOWZkYTQ0MzRlY2YwNWY5NDM1OGM2ZjM2OWNhOTExNmUyMmYifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_fe558d8a77814fb4ae602a074221dd10",
+      "statement": "Paid planning, review and build handoffs need a second panel press within six seconds, and action.run rereads the board to reject an unknown row, a row without Go, or a currently paid row without confirmed: true.",
+      "evidence": [
+        {
+          "resource": "repo://orca-plugin/lib/stage.mjs#L173-L200",
+          "version": "repo-lines-v1:sha256:7d4b5666e02d69161aa6c14609b6a7d63a8f387d0fa90d11b5364581fe3bbbbd:eyJzZWxlY3RlZExpbmVDb3VudCI6MjgsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImJkY2RkNjI5YTVlZjcyYjlmZThlZGI4ZjczOWNhODQwZmVjMWZkMzJmMWJmNzFlZDQ5Yjg3YzliN2U3NTU2NGIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImI5ODgzYjM2OWQ3MjA3NTM0MjIwYzNlMDY4N2RkZDNlZDcyNDgwNjZiZTNhMWM1ZjdiZDdhOWU2OWI5NjRhNGEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjQ5ODA5Nzg5ZmE5NDA5ZDE0YzYyZWYyMGFlZTI1MTQwMDYxNmNmOTI5NTc2MTcyNzMxNGY1NjM2Mjc1NDY4NDYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjdkZWZjODk4MWE4ZWQ5MWY5MWJjZWM4YThmMTY5ZTZhMDI4ZjYyYWU3OTgwM2I0Y2IxMWQ0MzJlYmFjM2YyNmQifQ"
+        },
+        {
+          "resource": "repo://orca-plugin/main.mjs#L177-L186",
+          "version": "repo-lines-v1:sha256:64e44c206b2e740e038e510e50a7bb47946648ea81d9c986dbe7eb8b7f565f30:eyJzZWxlY3RlZExpbmVDb3VudCI6MTAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjFjYmNlN2IzMWM5NmNhNmFhNzMzZWJlMGEwOTY3ODY5ZThkMzIzMWJlZGY0MTMxZWI0MjJhNWUwZDA0ODQ2YmMiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImZmNjcwNzU3MjlmNzNjNTZkMGQwODUyZThkZjMyMjliZjg2ZjExZDAxMzQ2NGI5Nzg5NTQ0ODIyZWZjNzZjNDEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6Ijc4MWMyYmEzN2Q0OTIxYTUyYmI3MDkyY2NiNTE1MmU5NTgxOTFhNGI0YTU2MDdmMWY5YmJmYTAzY2MzZmNhYjciLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6Ijc2M2MwODdmZjEzNjdmM2U1NDgwNzVlOWJjMmQ4ZTA4Nzk4Mjk5YTU3Yzg0MzMzMzE1Y2QzOTBkYzVmZGEwZWQifQ"
+        },
+        {
+          "resource": "repo://orca-plugin/panel/panel.js#L78-L102",
+          "version": "repo-lines-v1:sha256:a718794baa92295607ee75f49e20d9c1d5c41df552a2f072a8c6ffb8d4446026:eyJzZWxlY3RlZExpbmVDb3VudCI6MjUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImU1MDEzY2U5ZDJmMjRmNDQ3MWY0YjhiMjE3MDE1MzYwY2JhNzg1OTJlMmFlZTk4ZmI4ZmMzMTg3MmM4YmU5NTQiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImM0ODk2YjU1Y2IxNDI2ZDU1NTdiY2U1ZGRiMTY2YmZhNWI3MWYxNzRlZDM2NGFjODhmOTM5MjM3MjE4ZDYwMDkiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjkzZTIxZTc0NTA5ZGQxZTc3ZGNmNzNmYjE2YjYzYWJiYjY0NzFjMDg1NmY4YTRmYjFjYWI3NWQxNTFkYzYwYmMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImQwN2FlOTJjNDgxODI0OTc4ZDc5MmRhNDBlZDQ5NzlhZDIyNDQ4MTRiY2RiMDhiZDBjZTI2Yjk4ZDg0MTQyODYifQ"
+        },
+        {
+          "resource": "repo://orca-plugin/test/worker.test.mjs#L71-L104",
+          "version": "repo-lines-v1:sha256:589a5406032f19117a86e0f0229def34d54b77b01aa39549c977073aed9278f2:eyJzZWxlY3RlZExpbmVDb3VudCI6MzQsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjI3ZTU3ODhkNWQ5ZDczZDI0YTgxZGJjMGE1YTc0YmZhODJjOWMzYjNhZjk5ZTUyYWY3OTZlOTBiNDY4YThhM2QiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjBhNWEzZjc3MjUxZjg3Mjg4ZTA0Y2VmMWM2YTNiNmJmZDNmMGVhM2E4ZTgzYWJkODgyZGZkNDFiMWQxM2U1YmEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjU1ZDc4ZjI4Y2M5ODlkNWFhMDcwNTQ5ZGJhYmNhOTZmOWZhZDRiMDU5ZmE2MDE3YmMzNTYwZGRhYTBhZGFiYTMifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_97f77754ded84f21b2db3cc3c56203a7",
+      "statement": "The handoff reuses the most recently entered waiting or done Claude agent with a terminal returned by agents.list, submitting with Enter; no eligible terminal or a refused send triggers a Claude launch scoped to the focused workspace, while a thrown host error surfaces in the panel.",
+      "evidence": [
+        {
+          "resource": "repo://orca-plugin/lib/worker-logic.mjs#L70-L76",
+          "version": "repo-lines-v1:sha256:e02a0b8acc9c9effce61e5fc8baf5d933cd7df5df037f5781562ae5c8aea7792:eyJzZWxlY3RlZExpbmVDb3VudCI6NywiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiNDEyY2EzNDVjY2Y3NWJmOWMwODA2YmNlNjk1YmU4ZGU4MDhiNzk5ODQyNTFhN2E1NGQyMDJjZjYxMDFkZDQ1MSIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiYTExMWE0OTcxMjU5NzZlN2VkMDdjZmMyZjQ4ZWUxMTY0YzMzYjliNWFmM2NjOTQwYTcwYjQ4MjE1OGQ4NWJkZiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiYTM5YWNiN2MyNzc0MGJjZTg2NjRiNjZlMmVhNDI2ODdiZWM2NTY2Zjc5ODQ3YzRlM2MyOWM3OGM0ZGVjNzRjYyIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiYjg5MGMzMGIwOGJhYjIzZDJhMWUxYTBkZDY1MTA1ZjVmYzU4MmJhNjZjZDEwY2M5ODU3N2RmYjY3ZmNmZjA3YyJ9"
+        },
+        {
+          "resource": "repo://orca-plugin/main.mjs#L187-L198",
+          "version": "repo-lines-v1:sha256:a4feba572feaba78d2abb4be9c81b49c20404ebdfd24d034d6eb0a8cc25c1d64:eyJzZWxlY3RlZExpbmVDb3VudCI6MTIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImRiOTdkMDgwZjRlNzA4ODdmMzMyMjUxZjY3ZGNjNzA0MDhlMThkZDgzYTk3MzYzODQyYzY5NjhmYWZiOTExM2UiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImUyZDk4MWE5YjQyZTg3NjEwMmVlMTNjOGRjNGExMTA0NTIxOGFhNzdmNzhmMTdjNzcwNjk2YjU4ZGFhMGU5ZmMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjgwMzYzM2QwZTA0OTY3OWI0YTBlMDllODk3ZWU5OWE2MWM4MzFmYmFmNzkyMDBlM2M0MDU0MGZjMTNkYWUwMDkifQ"
+        },
+        {
+          "resource": "repo://orca-plugin/panel/panel.js#L95-L103",
+          "version": "repo-lines-v1:sha256:5f6772d89cce330c1c4080b741fe6a69faae353bd4706065167435c0627a6c81:eyJzZWxlY3RlZExpbmVDb3VudCI6OSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiNDg5M2Y0MGUzNzgxZWI4OTZjODJkMDQ2YTA4MDY3YTExZTM1Y2RmMmYxZGZhZjI2ZmVhOTBiOGRiNjY3NjQxMyIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiYjFiNTFhMTY0OGMzNjQ3MjczZTM3MWRkZGJjNjYwNjQxNzRjMjFjM2E0MzM1OGNhYTA2MjQ1ZjYwNzU2OWI5MiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiYmViMzU0NzY0ODEwNDE2NjA1ZDMyNjA5OGJlNGU3MGRmYjc3ZTdmN2Q5MjM3MDU1YjZjNzkzMWRmN2U4NmMzOCIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiNGVjZTYwOGE1NTE4MDJhNWNiOThjOTA5ZGY2OWI3MzIyNjdhMGMyNWVhN2E3ZWY3NzdhZjE0MDFkYWZkZmEyYiJ9"
+        },
+        {
+          "resource": "repo://orca-plugin/test/worker.test.mjs#L71-L94",
+          "version": "repo-lines-v1:sha256:b756362d15555989c2c4242aaa466a5d800d7ff4c43d50061a25026d94b37451:eyJzZWxlY3RlZExpbmVDb3VudCI6MjQsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjI3ZTU3ODhkNWQ5ZDczZDI0YTgxZGJjMGE1YTc0YmZhODJjOWMzYjNhZjk5ZTUyYWY3OTZlOTBiNDY4YThhM2QiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjBhNWEzZjc3MjUxZjg3Mjg4ZTA0Y2VmMWM2YTNiNmJmZDNmMGVhM2E4ZTgzYWJkODgyZGZkNDFiMWQxM2U1YmEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImJhZGRiMzE1ZWQ1Y2RkZWVhMmU5NzdkYjg2NWM2YjFjNjUzMWQ4OWNiNzQzN2NjNmQ5ZTg2NThkZjE1Yjk0OTgifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_7b78220a5e15438287d354c4c1ead743",
+      "statement": "A successful panel handoff only submits the prompt; Claude Code's spec-flow re-derives workflow state, checks scope and blockers, briefs the operator and still requires explicit authorization before running a stage.",
+      "evidence": [
+        {
+          "resource": "repo://orca-plugin/lib/worker-logic.mjs#L78-L85",
+          "version": "repo-lines-v1:sha256:40592fe6981d825af3f7f59a117206f02133f6419d34324e777d6aaf686791dd:eyJzZWxlY3RlZExpbmVDb3VudCI6OCwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiMDFiYTQ3MTljODBiNmZlOTExYjA5MWE3YzA1MTI0YjY0ZWVlY2U5NjRlMDljMDU4ZWY4Zjk4MDVkYWNhNTQ2YiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiNDEyY2EzNDVjY2Y3NWJmOWMwODA2YmNlNjk1YmU4ZGU4MDhiNzk5ODQyNTFhN2E1NGQyMDJjZjYxMDFkZDQ1MSIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiZmFkNzhhNWRjMmRmN2Y2MjVmZjZiZTk5ZTY1N2ZhMmFmYzQ0NTFjZGE3YjNmOGJjZTdlMWZlMWJlMWZmYWEwMCIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjAsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiZTNiMGM0NDI5OGZjMWMxNDlhZmJmNGM4OTk2ZmI5MjQyN2FlNDFlNDY0OWI5MzRjYTQ5NTk5MWI3ODUyYjg1NSJ9"
+        },
+        {
+          "resource": "repo://orca-plugin/main.mjs#L187-L198",
+          "version": "repo-lines-v1:sha256:a4feba572feaba78d2abb4be9c81b49c20404ebdfd24d034d6eb0a8cc25c1d64:eyJzZWxlY3RlZExpbmVDb3VudCI6MTIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImRiOTdkMDgwZjRlNzA4ODdmMzMyMjUxZjY3ZGNjNzA0MDhlMThkZDgzYTk3MzYzODQyYzY5NjhmYWZiOTExM2UiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImUyZDk4MWE5YjQyZTg3NjEwMmVlMTNjOGRjNGExMTA0NTIxOGFhNzdmNzhmMTdjNzcwNjk2YjU4ZGFhMGU5ZmMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjgwMzYzM2QwZTA0OTY3OWI0YTBlMDllODk3ZWU5OWE2MWM4MzFmYmFmNzkyMDBlM2M0MDU0MGZjMTNkYWUwMDkifQ"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/skills/spec-flow/SKILL.md#L112-L126",
+          "version": "repo-lines-v1:sha256:8eb699be1cf544b0280a1e10e082e9e26378fd6c26353cdbd01631783d630db0:eyJzZWxlY3RlZExpbmVDb3VudCI6MTUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImM4Njk3MTdmYjU0ZmMzOTI5YWQyMzQ5YzJlZDRmZjhjMjJkOGIzZWEwZjVhYWQwMzhiZTkxYmIzOTgwNjBmZWYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjNjY2QxZGFjYTUyMTliOTU2NjQzMjNhZTJkMDAzOWEyYjgyOTI2OTYxNzc5Y2RkMTc1ZjYyNjU5YTg2Y2RiM2MiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImY0M2QxMDQwMjhjYzI1NDM1MjI5Y2E4ODA3YTBmYWYyYzJkMDRjYjg2YWI0MWM4YTRiMjMyZDAzYjkwYmZlN2EiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImI4NTRlYWZmNjYzNDRlMTg5YWYxNDMyZDIwYmJmZDYwM2U3MTkxZDA4NjhkYTZiYzdiNzdiZjA1MDk3ZmZjNTQifQ"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/skills/spec-flow/SKILL.md#L40-L57",
+          "version": "repo-lines-v1:sha256:cb3025746f8ed9acfabb67a2d459abb69a3a0ac8a208ad05a582d593593f4a60:eyJzZWxlY3RlZExpbmVDb3VudCI6MTgsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjE1OTYwODhhNjU1ZDcxM2YwOWQ3NTdkMmFjZWIwZWRjNTJlYTAwZDJiYmQ4Mzg2OTc3OTNkZDg0YjMyYmE5MGMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImQ1OGM1YmQzZmUxYmRkOGRmNGU2OTA1NzY2NzNmZDNkYWM1NmI4YTk0OWRhOGM5ZjAwZmY5ZTkwNDg5ZWZiMGMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjAzOTVjOGZiZWU3ZjYyZWFjMmI4M2E2YzY3OTUxZmFhMWFiZDU4MTc1NWIyYTI2MzEyNDc0M2M3ZTRiZmFmNzYifQ"
+        },
+        {
+          "resource": "repo://plugins/spec-workflow/skills/spec-flow/SKILL.md#L62-L90",
+          "version": "repo-lines-v1:sha256:edced8bf78cc0ccf104de589c5c0ed04921435a969569592c67d37df0915e2e7:eyJzZWxlY3RlZExpbmVDb3VudCI6MjksImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImZiZDQ5ODJhYWFiZmMwNGVjNzgwYjAyMmNjOWMwYzkzYzQ3YjYxZWY5ZGRlMjcxM2FlNzhjYmFmN2M0Y2U5MzYiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjMzMzkwNWUyZjgyZTk3YjdiNTNhM2MxODk5MzNhYmZkYmFhYTE5ZWM3MDIxZTc5NzJiMDJlMGNhZDliYjAyYjMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImRmMTNhOGU4Mzc4YjY2M2Y4YzFmY2EwNzFkODIzMjc4Yjg1MTc1NTA1MjZiNmQ2YzUyMDIzMzI5MmNjN2MxZTAifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_8d325a70c07f40fe8bb22c94a0a68d59",
+      "statement": "The focused Node suite uses filesystem fixtures and a mock Orca host to test artifact projection, status and notifications, and the paid-confirmation and send-or-launch boundary, without running a live Claude stage.",
+      "evidence": [
+        {
+          "resource": "repo://orca-plugin/README.md#L48-L58",
+          "version": "repo-lines-v1:sha256:878ca14d7f41999fd3c4c18c9d867b2de1a8747b409ee6e1cb5b68ae4aed229c:eyJzZWxlY3RlZExpbmVDb3VudCI6MTEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQ3YzA2YzU2MWQ1YzMyNzM0MzY4NTI2OGE0NmIzMzkxZjM5OThlZWU4OTBkMmJlNTFmMGQyMWNjNGE1M2FlNmQiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImVjYjFhN2Y0NTgyNjg5MTY1OGU3ZjE5NDhkMzZkN2I0ODU3NTA0ZTkwOWE1NDY5MTNkZmM5OWJjZWIyMWE5MGEiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjRlYzkwNjg1NjgxYjQxYzI2ZjQ3Yzg1M2RmYzljM2EzMjFhMGI0NDg2MWRmNTE3ZjZkMzQwNDdkZjcyNjVlNTQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjowLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUifQ"
+        },
+        {
+          "resource": "repo://orca-plugin/test/read-state.test.mjs#L1-L87",
+          "version": "repo-lines-v1:sha256:b4029dd3394086646be8d1dae41a353900b8d9a98dd2ae2f12081c63f260cb27:eyJzZWxlY3RlZExpbmVDb3VudCI6ODcsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImIzNzFkNzhlNjNkYmJiZWFiMDNhZmNlYzllM2YyNGM2MDk0MjI2MmQ4ODg0Njk4ZmJjMzQyMjQ0NmE0NzQyZGQiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjZkZDA2ODM1ZDdkZmQ5YWQ2MDg2MjkzOGJhNTVlZDIxNDllODg0OTdhYjM5YmZjMGM1YTIxNDdlNjMyYzZmN2IiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjowLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjBjOTYzMDZkZDQ3MTkzZDVhODc3NDUxZmE2OWI0NDkzMmQ0ZjI3NWRjOGRiYmM3NTQ0OTFiODk1NzdkNTVkZTAifQ"
+        },
+        {
+          "resource": "repo://orca-plugin/test/read-state.test.mjs#L121-L132",
+          "version": "repo-lines-v1:sha256:6e77816c390b7deccedea8f3e23205348a5c79cbd28ad70b461a289fc2fbeda9:eyJzZWxlY3RlZExpbmVDb3VudCI6MTIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImY2ZjViNDBiMTU4NDU3ZDE3ODY0ZjIxNzkwNzg2ZGQ1YTJlY2RiNjRiNjZhNjUxZjc4OGQ0ZTI1Y2QzMzAzZDIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjMyMjJmZGYzMzcxM2ViM2Q5Zjc0M2NmMjA0ZmIwOGQ0OTJmMGIyOGRmZTBlYmVkOGZmOGFlMzZlYjcxZWEwOGEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjowLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUifQ"
+        },
+        {
+          "resource": "repo://orca-plugin/test/worker.test.mjs#L11-L124",
+          "version": "repo-lines-v1:sha256:ecc87a7eba992f81562b4df5318290734e9132d02685c5fc34ac9dc595e7778a:eyJzZWxlY3RlZExpbmVDb3VudCI6MTE0LCJmaXJzdFNlbGVjdGVkTGluZUhhc2giOiJiZTc5N2I5MzgzZDJmMTFlZDRhNTZkMTliYzNhNmYzYmNiYmU1NDU4YTZmNzI1MmExMDY1YTNjMWU5NmRmN2NiIiwibGFzdFNlbGVjdGVkTGluZUhhc2giOiI0NTZlODIzN2NkODI1MTFkMGE5Mjk5OTIxNWE3ODdiMDY4Y2VmMTVjZGY1ZWM5MGQ2YzYzOGUyYzRkZTU0MGEwIiwicHJlY2VkaW5nQ29udGV4dExpbmVDb3VudCI6MywicHJlY2VkaW5nQ29udGV4dEhhc2giOiI4Y2UxY2U0YWRkZjljNDA1OWU3MTNmYzE1ZmUzZjRlNzg4MjhjOTNiZmE5ZmQxOGQxZGM2NzUzYWE3ZTMyN2Y5IiwiZm9sbG93aW5nQ29udGV4dExpbmVDb3VudCI6MywiZm9sbG93aW5nQ29udGV4dEhhc2giOiJlYjFlYTE1YTBmN2IxZDc3NDFjMDkyZGU4MDJkMzlmZGE0NDM0ZWNmMDVmOTQzNThjNmYzNjljYTkxMTZlMjJmIn0"
         }
       ]
     }
   ],
   "verification": {
     "by": "openwiki/0.9.0",
-    "at": "2026-11-25T18:39:58.657Z"
+    "at": "2026-11-26T19:28:40.996Z"
   }
 }

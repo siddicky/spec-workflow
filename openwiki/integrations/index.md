@@ -1,5 +1,4 @@
 # Files
 
-- [Model Lanes and Companion Integration](model-lanes.md) - How review-tracker coordinates model lanes, prompt roles, PR-review lenses and companion execution, including output validation and isolation limits.
-- [Orca Pipeline Panel](orca-panel.md) - How the separate Orca plugin projects spec pipeline files into a live panel and sends operator-approved requests to Claude. Covers refresh, notifications, agent selection, and approval boundaries.
-- [OrbStack Deployments and Runtime Evidence](runtime-evidence.md) - How review and build runs deploy isolated source snapshots, issue claim receipts, and use runtime evidence or user rulings to settle findings.
+- [Model Companions, Lane Isolation and Rex](model-lanes.md) - Follow a tracker assignment through vendor CLI launch, scoped review hand-in, and result recording. Distinguish review permissions, executor worktrees, optional Rex terminals, and TypeSafe test-edit checks.
+- [Orca Panel and State Projection](orca-panel.md) - How Orca projects the focused workspace’s workflow artifacts into a live board, status item, and notifications, and how Go hands control back to Claude Code through spec-flow.
