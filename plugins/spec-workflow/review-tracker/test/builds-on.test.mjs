@@ -253,3 +253,38 @@ test("Builds on table (invalid tokens) an empty, absolute or `..` token and pros
   }
   assert.deepEqual(problemsFor("nothing (new)"), []);
 });
+
+test("Builds on CRLF a P-10 fixture plan with CRLF or lone-CR line endings gives the same problems, warnings, tasks and declared files as its LF copy", () => {
+  const repo = makeRepo(root, "table-crlf", { stateDir, files: { "lib/base.txt": "base\n" } });
+  const fixtures = [
+    // P-10.1: absent, and declared only by a step this one does not depend on
+    plan([{ builds: "nothing" }, { builds: ["docs/nowhere.md"] }]),
+    plan([{ builds: "nothing" }, { builds: ["src/f1.txt"], depends: [] }]),
+    // P-10.2: direct and transitive declarations, `nothing (new)`, a path only in the commit tree
+    plan([{ builds: "nothing" }, { builds: ["src/f1.txt", "lib/base.txt"], depends: [1] }, { builds: ["src/f1.txt", "src/f2.txt"], depends: [2] }]),
+    // P-10.3: no Builds on line (a warning)
+    plan([{}, { builds: "nothing" }]),
+    // P-10.4: a shared path only on Builds on lines
+    plan([{ builds: ["lib/shared.txt"] }, { builds: ["lib/shared.txt"] }]),
+    // a no-files step and invalid tokens
+    write(path.join(root, "crlf-extra.plan.md"), [
+      "## Steps", "",
+      "1. One.", "   Depends on: none", "   Builds on: nothing (new)", "   Files: none", "",
+      "2. Two.", "   Depends on: step 1", "   Builds on: `../x/y`, see the base", "   Files: `src/a.mjs`", "",
+      "## AC trace table", "", "| AC | Delivering step | Verified by |", "|---|---|---|", "| AC-1 | 2 | `node --version` |", "",
+    ].join("\n")) ?? path.join(root, "crlf-extra.plan.md"),
+  ];
+  const parse = (text) => {
+    const r = parsePlan(text, process.env.PATH, repo, null, "HEAD");
+    return { problems: r.problems, warnings: r.warnings, tasks: r.tasks, files: r.tasks.map((t) => declaredPaths(t.step_text)) };
+  };
+  for (const file of fixtures) {
+    const lf = fs.readFileSync(file, "utf8").replace(/\r\n?/g, "\n");
+    const expected = parse(lf);
+    assert.deepEqual(parse(lf.replace(/\n/g, "\r\n")), expected, `${path.basename(file)}: CRLF`);
+    assert.deepEqual(parse(lf.replace(/\n/g, "\r")), expected, `${path.basename(file)}: lone CR`);
+  }
+  // a CR or tab inside a backticked token stays a problem (the terminator is removed, the token is not trimmed)
+  const tokenProblems = parsePlan(["## Steps", "", "1. One.", "   Depends on: none", "   Builds on: `src/a.mjs\t`", "   Files: `src/a.mjs`", "", "## AC trace table", "", "| AC | Delivering step | Verified by |", "|---|---|---|", "| AC-1 | 1 | `node --version` |", ""].join("\r\n"), process.env.PATH, repo, null, "HEAD").problems.filter((p) => /Builds on/.test(p));
+  assert.equal(tokenProblems.length, 1);
+});

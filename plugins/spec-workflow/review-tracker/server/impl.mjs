@@ -171,11 +171,13 @@ const BUILDS_RE = /^builds\s+on\s*:\s*(.*)$/i;
 const NOTHING_NEW_RE = /^nothing \(new\)\.?$/i;
 // a "Files:" value that says the step declares no files (an empty value is the same)
 const NO_FILES_RE = /^(?:|none|n\/a|nothing \(new\))\.?$/i;
+// a line terminator is not content: plan text is split into lines on CRLF, LF or a lone CR, once, here
+const LINE_END_RE = /\r\n|\r|\n/;
 const SPANS_ONLY_RE = /^\s*(?:[-*+]\s+)?(?:`[^`]+`[\s,;]*)+$/;
 function withoutBuildsOn(text) {
   const kept = [];
   let inBuilds = false;
-  for (const line of String(text ?? "").split("\n")) {
+  for (const line of String(text ?? "").split(LINE_END_RE)) {
     if (BUILDS_RE.test(bareLine(line))) inBuilds = true;
     else if (!(inBuilds && SPANS_ONLY_RE.test(line))) {
       inBuilds = false;
@@ -228,7 +230,7 @@ const tail = (text, lines = 60, chars = 4000) => {
 function sections(text) {
   const out = {};
   let cur = null;
-  for (const line of text.split("\n")) {
+  for (const line of String(text ?? "").split(LINE_END_RE)) {
     const m = line.match(/^##\s+(.+?)\s*$/);
     if (m) {
       cur = m[1].toLowerCase();
