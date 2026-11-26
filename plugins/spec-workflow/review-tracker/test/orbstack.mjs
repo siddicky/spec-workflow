@@ -274,8 +274,10 @@ try {
       argv: ["sh", "-c", "grep -qx changed /usr/share/nginx/html/index.html && echo fixed"], expected: "fixed", observation: "finding check passes" });
     await assert.rejects(call("record_lane_iteration", { ...secondArgs, jev: false, jev_skip_reason: "local fixture" }), new RegExp(`OrbStack evidence required for ${gateFinding.id}`));
     const laneDeployment = await call("start_deployment", { ...laneScope, lane_id: second.lane_id });
-    assert.equal((await findingRun(laneScope, laneDeployment)).outcome, "verified");
+    const laneReceipt = await findingRun(laneScope, laneDeployment);
+    assert.equal(laneReceipt.outcome, "verified");
     await call("stop_deployment", { ...laneScope, deployment_id: laneDeployment.deployment_id });
+    assert.throws(() => fixed(laneReceipt.evidence_id), /no wave merge recorded/, "a build receipt the merge never recorded for the finding");
     const secondIteration = await call("record_lane_iteration", { ...secondArgs, jev: false, jev_skip_reason: "local fixture" });
     assert.ok(secondIteration.runtime_evidence[gateFinding.id], "the lane head carries a receipt for the finding");
     const secondAttest = await call("assign_lane_attest", secondArgs);
@@ -305,6 +307,9 @@ try {
     assert.equal(reopened.gate_run_id, gateId);
     assert.ok(reopened.carried_findings.some((c) => c.finding_id === gateFinding.id), "the fix task's finding awaits attestation");
     await call("adjudicate", { run_id: gateId, finding_id: gateFinding.id, disposition: "ADOPTED", cycle_fixed: reopened.cycle, force: true, note: `${fixTask} landed it` });
+    // a receipt the merge recorded for another claim is not the finding's check (the merge records it under AC-1, not the finding)
+    assert.ok(secondMerged.runtime_evidence["AC-1"], "the merge carries a receipt for AC-1");
+    assert.throws(() => fixed(secondMerged.runtime_evidence["AC-1"]), /no wave merge recorded/, "a receipt for another claim");
     const lanePage = path.join(secondMerge.merge_worktree, "index.html");
     fs.writeFileSync(lanePage, "drifted\n");
     assert.throws(() => fixed(findingCheck.evidence_id), /another source than the gated head/, "a receipt on a stale source");
