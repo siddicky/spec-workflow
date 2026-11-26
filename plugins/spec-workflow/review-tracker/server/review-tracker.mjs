@@ -1504,7 +1504,7 @@ tools.create_run = {
           const aliases = (plan && planRepos(plan)?.aliases) || Object.keys(all);
           repos = aliases.map((alias) => {
             if (!Object.hasOwn(all, alias)) throw new Error(`unknown workspace repo: ${alias}`);
-            return { dir: all[alias], rel: path.relative(wsRoot, all[alias]), exclude: excluded };
+            return { alias, dir: all[alias], rel: path.relative(wsRoot, all[alias]), exclude: excluded };
           });
         } else {
           repos = [{ dir: Orb.gitRepo(params.runtime_repo ?? baseDir), rel: ".", exclude: excluded }];
@@ -5185,7 +5185,7 @@ export function setLegacyRules(on) {
   legacyRulesAllowed = on === true;
 }
 
-const { implRuntimeTarget } = registerImplTools(tools, {
+const { implRuntimeTarget, startDeployment } = registerImplTools(tools, {
   ToolError,
   loadRun,
   saveRun,
@@ -5242,13 +5242,14 @@ tools.record_experiment_observation = {
 
 const deploymentToolNames = Orb.registerDeploymentTools(tools, {
   store: runtimeStore, ToolError,
-  resolveTarget(params) {
+  startDeployment(params) {
     const entry = loadIndex()[params.run_id];
     if (!entry) throw new ToolError("unknown run_id");
     const state = loadRun(params.run_id, { kind: entry.kind === "implement" ? "implement" : "review" });
     requireOpen(state);
     if (!state.runtime) throw new ToolError("this run has no OrbStack evidence contract");
-    return { config: state.runtime, target: entry.kind === "implement" ? implRuntimeTarget(state, params.lane_id) : reviewDeploymentTarget(state) };
+    const target = entry.kind === "implement" ? implRuntimeTarget(state, params.lane_id) : reviewDeploymentTarget(state);
+    return startDeployment(state, target, params);
   },
 });
 // ---------- lane mode: one tool, served to a review lane's CLI session ----------

@@ -128,8 +128,10 @@ export function runtimeFor(claims, { manual = [], skip = [] } = {}) {
 // `path_env` is the PATH the test had). A request the preflight refuses with build problems is left to the creation call,
 // which refuses it with the same problems; a recipe whose checks fail here is a mistake in the test and is reported.
 export async function passingPreflight(tools, root, call) {
+  // a workspace's repos: its immediate children that are git repos, and the paths its marker names (a repo deeper down)
+  const named = (ws) => Object.values(read(path.join(ws, ".spec-workspace.json")).repos ?? {}).map((rel) => path.join(ws, rel));
   const repos = call.workspace
-    ? fs.readdirSync(call.workspace).map((n) => path.join(call.workspace, n)).filter((d) => fs.existsSync(path.join(d, ".git")))
+    ? [...new Set([...fs.readdirSync(call.workspace).map((n) => path.join(call.workspace, n)), ...named(call.workspace)])].filter((d) => fs.existsSync(path.join(d, ".git")))
     : [call.repo];
   const services = {};
   for (const repo of repos) for (const name of loadRecipe(repo).recipe?.services ?? []) services[name] = { build: { context: "." } };
