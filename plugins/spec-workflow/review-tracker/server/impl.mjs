@@ -33,6 +33,7 @@ import { reservePort, legacyPort } from "./ports.mjs";
 import * as OR from "./orchestration.mjs";
 import * as RT from "./ready-time.mjs";
 import * as REX from "./rex.mjs";
+import { approvedRecipe, stateDirFor } from "./environment.mjs";
 // Durable writes; the test runner turns fsync off (it dominates run time under parallel load). Production keeps it.
 const FSYNC = process.env.REVIEW_TRACKER_NO_FSYNC !== "1";
 // The baseline matcher lives with wave-merge; a copy of the server without bin/ (the test harness) keeps the stored
@@ -66,6 +67,7 @@ export const STEP_CLIP = 12000;
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 // <server>/ holds bin/ (runners) and hooks/ (push guard); override for isolated test copies.
+const LEGACY_NOTE = "legacy rules (test harness)";
 const SERVER_ROOT = process.env.SPEC_RALPH_SERVER_ROOT ? path.resolve(process.env.SPEC_RALPH_SERVER_ROOT) : path.join(HERE, "..");
 
 const DEFAULTS = { wave_cap: 8, lane_iter_cap: 5, max_lanes: 3, executor: "claude", attester: "codex" };
@@ -1274,7 +1276,11 @@ export function registerImplTools(tools, H) {
     return { source, missing, evidence: Object.fromEntries(claims.filter((claim) => !missing.includes(claim)).map((claim) => [claim, latest.get(claim).evidence_id])) };
   };
 
+  // PD-5: a claim with a reason stored at creation needs no receipt, wherever a new-rules run requires receipts
+  const needsReceipt = (s, claims) => claims.filter((claim) => !Object.hasOwn(s.proof_reasons ?? {}, claim));
+
   const requireRuntimeClaims = (s, target, claims) => {
+    claims = needsReceipt(s, claims);
     if (!s.runtime || !claims.length) return {};
     const current = runtimeReceiptSet(s, target, claims);
     if (current.missing.length) throw new ToolError(`OrbStack evidence required for ${current.missing.join(", ")} on ${target.key}. Start the deployment for this run/target and run_claim_check for each pending claim, then retry recording.`);
@@ -1282,6 +1288,7 @@ export function registerImplTools(tools, H) {
   };
 
   const autoRuntimeClaims = async (s, target, claims) => {
+    claims = needsReceipt(s, claims);
     if (!s.runtime || !claims.length) return;
     const { missing } = runtimeReceiptSet(s, target, claims);
     const configured = missing.filter((claim) => Object.hasOwn(s.runtime.checks ?? {}, claim));
@@ -2113,8 +2120,16 @@ export function registerImplTools(tools, H) {
     return ts.available ? [] : [`TypeSafe not configured: test edits get only the heuristic check (removed/loosened assertions, skips). To enable: ${ts.configure}`];
   };
 
+  // which rules a run was created under: the stamp, or the legacy note; the claims that need no receipt
+  const rulesView = (s) => ({
+    ...(s.rules ? { rules: s.rules } : {}),
+    ...(s.rules_note ? { rules_note: s.rules_note } : {}),
+    ...(s.proof_reasons && Object.keys(s.proof_reasons).length ? { proof_reasons: s.proof_reasons } : {}),
+  });
+
   const summary = (s, extra) => ({
     run_id: s.run_id,
+    ...rulesView(s),
     ...(s.experiment ? { experiment: s.experiment, capture: s.capture_status ?? null } : {}),
     repo: multi(s) ? null : s.repo,
     slug: s.slug,
@@ -2243,10 +2258,75 @@ export function registerImplTools(tools, H) {
         }
       }
     }
-    return [...problems, ...runtimeProblems(cfg.runtime, cfg.requireRuntimeCoverage, parsed)];
+    const rules2 = !H.legacyRules?.();
+    return [
+      ...problems,
+      ...runtimeProblems(cfg.runtime, cfg.requireRuntimeCoverage || rules2, parsed, rules2 && isObject(cfg.unprovable) ? cfg.unprovable : null),
+      ...(rules2 ? newRulesProblems(cfg, parsed, repos) : []),
+    ];
   }
 
-  function runtimeProblems(runtime, requireCoverage, parsed) {
+  const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+  const approveCommand = (repo) => `node ${H.shq(path.join(SERVER_ROOT, "bin", "approve-environment.mjs"))} ${H.shq(repo)}`;
+  // the approved recipe of a repo, read where the approval command writes it (the launcher's state directory rule)
+  const recipeOf = (repo) => approvedRecipe(stateDirFor(process.env), repo);
+
+  // The creation gate of a new-rules build. Each refusal is a problem, so a dry run lists them together. Never called for a
+  // resume (an open run is returned as it is, whatever its rules) or for a legacy-rules build (test code only).
+  function newRulesProblems(cfg, parsed, repos) {
+    const problems = [];
+    if (!cfg.runtime) problems.push("`runtime` is missing: a new build needs runtime.checks or runtime.manual_checks for every acceptance criterion, pin, Verification command and plan step with no criterion, or an `unprovable` reason for it");
+    else {
+      if (cfg.runtime.recipe !== undefined) problems.push("runtime.recipe is not accepted: the approved environment recipe is the only source of the deployment");
+      if (cfg.runtime.compose_file !== undefined) problems.push("runtime.compose_file is not accepted: the approved environment recipe is the only source of the deployment");
+    }
+    if (cfg.setupCmdsGiven) problems.push("setup_cmds is not accepted: setup commands come from the approved environment recipe");
+    if (cfg.unprovable !== undefined) {
+      if (!isObject(cfg.unprovable)) problems.push("unprovable must map claim ids to reasons");
+      else {
+        const required = new Set(requiredClaims(parsed));
+        for (const [claim, reason] of Object.entries(cfg.unprovable)) {
+          if (!required.has(claim)) problems.push(`unprovable[${claim}] is not a claim of this plan (claims: ${[...required].join(", ") || "none"})`);
+          if (typeof reason !== "string" || !reason.trim()) problems.push(`unprovable[${claim}] needs a reason`);
+          if (cfg.runtime && (Object.hasOwn(cfg.runtime.checks ?? {}, claim) || Object.hasOwn(cfg.runtime.manual_checks ?? {}, claim)))
+            problems.push(`${claim} has both a runtime check and an unprovable reason; keep one`);
+        }
+      }
+    }
+    for (const [alias, repo] of Object.entries(repos)) {
+      const label = alias === "repo" && !parsed.repos ? repo : `repo ${alias} (${repo})`;
+      const approved = recipeOf(repo);
+      if (!approved.approved) {
+        problems.push(`${label}: the environment recipe is not approved (${approved.detail}). The operator approves it with: ${approveCommand(repo)}`);
+        continue;
+      }
+      const branch = approved.recipe.base_branch;
+      const tip = git(repo, ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}^{commit}`], { allowFail: true });
+      const head = git(repo, ["rev-parse", "--verify", "HEAD"], { allowFail: true });
+      if (!tip) problems.push(`${label}: the recipe's base_branch ${branch} is not a branch of the repo`);
+      else if (tip !== head) problems.push(`${label}: the checked-out commit ${head} is not the tip of ${branch} (${tip}); check out ${branch} at its tip, then start the build`);
+    }
+    return problems;
+  }
+
+  // what a new build stores about its rules: the stamp, the stated reasons, and each repo's recipe hash; setup commands come from the recipe
+  const rulesFields = (cfg, repos) => {
+    if (H.legacyRules?.()) return { rules_note: LEGACY_NOTE };
+    return {
+      rules: 2,
+      proof_reasons: isObject(cfg.unprovable) ? { ...cfg.unprovable } : {},
+      environment: Object.fromEntries(Object.entries(repos).map(([alias, repo]) => [alias, recipeOf(repo).sha256])),
+    };
+  };
+  const setupFromRecipe = (repo) => recipeOf(repo).recipe?.setup_cmds ?? [];
+
+  // every claim a build must prove (PD-6): each acceptance criterion, pin and Verification command, and each plan step with no criterion
+  const requiredClaims = (parsed) => [
+    ...Orb.runtimeClaims(parsed.acs, [...parsed.acs, ...parsed.verification]),
+    ...parsed.tasks.filter((t) => t.source === "plan" && !parsed.acs.some((a) => a.steps.includes(Number(t.plan_step)))).map((t) => t.id),
+  ];
+
+  function runtimeProblems(runtime, requireCoverage, parsed, reasons = null) {
     const problems = [];
     if (!runtime && parsed.manualVerification.length) problems.push("manual Verification claims require a runtime receipt procedure");
     if (runtime) {
@@ -2265,8 +2345,7 @@ export function registerImplTools(tools, H) {
         if (!Object.hasOwn(manual, id)) problems.push(`runtime.manual_checks[${id}] needs a receipt procedure`);
         if (Object.hasOwn(checks, id)) problems.push(`${id} is declared manual and cannot have an automatic check`);
       }
-      const required = Orb.runtimeClaims(parsed.acs, [...parsed.acs, ...parsed.verification]);
-      required.push(...parsed.tasks.filter((t) => t.source === "plan" && !parsed.acs.some((a) => a.steps.includes(Number(t.plan_step)))).map((t) => t.id));
+      const required = requiredClaims(parsed);
       for (const [claim, procedure] of Object.entries(manual)) {
         if (typeof procedure !== "string" || !procedure.trim()) problems.push(`runtime.manual_checks[${claim}] needs a receipt procedure`);
       }
@@ -2276,7 +2355,7 @@ export function registerImplTools(tools, H) {
         }
         const commands = new Map(parsed.verification.map(({ cmd }) => [Orb.commandClaim(cmd), cmd]));
         for (const claim of required) {
-          if (!Object.hasOwn(checks, claim) && !Object.hasOwn(manual, claim))
+          if (!Object.hasOwn(checks, claim) && !Object.hasOwn(manual, claim) && !(reasons && Object.hasOwn(reasons, claim)))
             problems.push(`runtime check missing for ${claim}${commands.has(claim) ? " (" + commands.get(claim) + ")" : ""}`);
         }
       }
@@ -2470,7 +2549,7 @@ export function registerImplTools(tools, H) {
     }
     checkBuild(cfg, parsed, repos);
     const warnings = [...parsed.warnings];
-    const setupFor = (a) => (Array.isArray(params.setup_cmds) ? params.setup_cmds : (params.setup_cmds?.[a] ?? detectSetup(repos[a])));
+    const setupFor = (a) => (!H.legacyRules?.() ? setupFromRecipe(repos[a]) : Array.isArray(params.setup_cmds) ? params.setup_cmds : (params.setup_cmds?.[a] ?? detectSetup(repos[a])));
     for (const a of Object.keys(repos)) for (const c of setupFor(a)) if (!resolves(c, pathEnv, repos[a])) warnings.push(`${a}: setup command "${c}" does not resolve on path_env — lanes will have to install by hand`);
     for (const [name, def] of Object.entries(qaServers)) if (!resolves(def.command, pathEnv, root)) warnings.push(`QA MCP server "${name}": command "${def.command}" does not resolve on path_env — lanes will not have it`);
     const acTexts = specAcTexts(planPath, planText);
@@ -2516,6 +2595,7 @@ export function registerImplTools(tools, H) {
         workspace_id: WS.readMarker(root).id,
         state_root: stateRoot,
         repos: repoState,
+        ...rulesFields(cfg, repos),
         slug,
         run8,
         protected_paths: parsed.protectedPaths,
@@ -2542,13 +2622,14 @@ export function registerImplTools(tools, H) {
 
   tools.create_impl_run = {
     description:
-      "Start (or resume) a spec-ralph implementation run from an APPROVED /spec-ralplan plan. Makes no model call (the plan's checks are linted by code only). Refuses — creating nothing — when the plan status is not 'APPROVED by user', tracked files in the repo are dirty, an AC has no runnable check, or a closed run left worktrees behind. Parses top-level Steps into tasks (local checks = ACs delivered by one step; others are merge checks). Optional plan sections: '## Pins' (bullets `P-<AC number>.<n> <one observable behaviour>`, or `AC-n: no test: refactor|absence|docs — reason`): the pins of every AC stay on the AC and are shown to the wave gate as REQUIRED COVERAGE (no lane writes a pin's tests first); lint warnings for an AC whose check runs tests and has neither, a pin naming no AC, a duplicate id; a plan without the section builds as before. '## Test runner' is accepted and ignored, with one warning. '## Test paths', '## Protected paths': backticked globs. The answer carries test_edit_review {typesafe: {available, source, reason, configure}, fallback: 'heuristic'}: whether test edits will be reviewed by TypeSafe or only by the deterministic heuristic (a lint warning says how to enable TypeSafe when it is not configured); another lint warns when a [new] check names a test file that does not exist at base and that no step's Files names. Snapshots remote refs, creates the integration branch spec-ralph/<slug>-<run8>/integration. An open run for the same repo+plan+sha256 returns resumed:true; a different plan hash is refused. State lives in <repo>/.spec-ralph/ (tracker.json, report.md, worktrees/); the run's lane, wave and gate output lives in <repo>/.spec-ralph/<run8>/ (output_dir), so runs on one repo never share it. WORKSPACE RUNS (several repos): pass workspace (the root holding .spec-workspace.json) instead of repo, for a plan with '## Repos' (the aliases of the repos it changes; each step has 'Repo: <alias>', a check or glob that runs elsewhere than its step's repo carries an [alias] tag). Each repo gets its own integration branch spec-ralph/<slug>-<run8>/integration, clean check, leftover-worktree check and remote-ref snapshot; every stored check command starts SR_REPO=<alias> (the repo it runs in). State lives in <workspace>/.spec-ralph/runs/<run8>/ and the run is indexed in <workspace>/.spec-ralph/state.json, which also records the repos it holds: a second open run that declares any of them is refused (disjoint plans run side by side), and so is a repo with an open single-repo run. Refused for a workspace run: light, nested repos, an alias the workspace does not have.",
+      "Start (or resume) a spec-ralph implementation run from an APPROVED /spec-ralplan plan. Makes no model call (the plan's checks are linted by code only). Refuses — creating nothing — when the plan status is not 'APPROVED by user', tracked files in the repo are dirty, an AC has no runnable check, or a closed run left worktrees behind. Parses top-level Steps into tasks (local checks = ACs delivered by one step; others are merge checks). Optional plan sections: '## Pins' (bullets `P-<AC number>.<n> <one observable behaviour>`, or `AC-n: no test: refactor|absence|docs — reason`): the pins of every AC stay on the AC and are shown to the wave gate as REQUIRED COVERAGE (no lane writes a pin's tests first); lint warnings for an AC whose check runs tests and has neither, a pin naming no AC, a duplicate id; a plan without the section builds as before. '## Test runner' is accepted and ignored, with one warning. '## Test paths', '## Protected paths': backticked globs. The answer carries test_edit_review {typesafe: {available, source, reason, configure}, fallback: 'heuristic'}: whether test edits will be reviewed by TypeSafe or only by the deterministic heuristic (a lint warning says how to enable TypeSafe when it is not configured); another lint warns when a [new] check names a test file that does not exist at base and that no step's Files names. Snapshots remote refs, creates the integration branch spec-ralph/<slug>-<run8>/integration. An open run for the same repo+plan+sha256 returns resumed:true; a different plan hash is refused. State lives in <repo>/.spec-ralph/ (tracker.json, report.md, worktrees/); the run's lane, wave and gate output lives in <repo>/.spec-ralph/<run8>/ (output_dir), so runs on one repo never share it. WORKSPACE RUNS (several repos): pass workspace (the root holding .spec-workspace.json) instead of repo, for a plan with '## Repos' (the aliases of the repos it changes; each step has 'Repo: <alias>', a check or glob that runs elsewhere than its step's repo carries an [alias] tag). Each repo gets its own integration branch spec-ralph/<slug>-<run8>/integration, clean check, leftover-worktree check and remote-ref snapshot; every stored check command starts SR_REPO=<alias> (the repo it runs in). State lives in <workspace>/.spec-ralph/runs/<run8>/ and the run is indexed in <workspace>/.spec-ralph/state.json, which also records the repos it holds: a second open run that declares any of them is refused (disjoint plans run side by side), and so is a repo with an open single-repo run. Refused for a workspace run: light, nested repos, an alias the workspace does not have. NEW BUILDS (rules 2): `runtime` is required, with a check (runtime.checks), a manual procedure (runtime.manual_checks) or an `unprovable` reason (claim id -> reason, accepted only here) for every acceptance criterion, pin, Verification command and plan step with no criterion, whether or not require_runtime_coverage is passed; every repo needs an approved environment recipe (the refusal gives the approval command), its checked-out commit must be the tip of the recipe's base_branch, and runtime.recipe, runtime.compose_file and setup_cmds are refused (the recipe is the only source). A refused dry run lists every problem together. An open run is resumed under the rules it was created with.",
     schema: {
       type: "object",
       required: ["plan_path", "path_env"],
       properties: {
         runtime: Orb.runtimeProperty,
-        require_runtime_coverage: { type: "boolean", description: "Require a configured automatic check or manual receipt procedure for each runtime claim" },
+        require_runtime_coverage: { type: "boolean", description: "Require a configured automatic check or manual receipt procedure for each runtime claim (a new build always requires it)" },
+        unprovable: { type: "object", description: "claim id -> reason: a claim (acceptance criterion, pin, Verification command or plan step with no criterion) that cannot be proven on the local deployment. It needs no receipt and is listed as not shown locally. Accepted only here, at creation. A claim with a reason has no runtime check" },
         review_policy: { type: "string", enum: ["standard", "reduced"], description: "opt-in reduced review; default standard" },
         review_boundary_interval: { type: "integer", minimum: 1, maximum: 50, description: "predefined broad-review boundary every N waves; default 2" },
         review_contract_version: { type: "integer", enum: [0, 1], description: "default 1; 0 imports legacy review runs" },
@@ -2699,6 +2780,8 @@ export function registerImplTools(tools, H) {
       cfg.reproHandoff = reproHandoff;
       cfg.preflight = preflight;
       cfg.requireRuntimeCoverage = params.require_runtime_coverage === true;
+      cfg.unprovable = params.unprovable;
+      cfg.setupCmdsGiven = params.setup_cmds !== undefined;
       if (wsIn) return createWorkspaceRun(params, wsIn, cfg);
 
       const top = git(repoIn, ["rev-parse", "--show-toplevel"], { allowFail: true });
@@ -2753,7 +2836,7 @@ export function registerImplTools(tools, H) {
         return { ready: !problems.length, problems, warnings: parsed.warnings };
       }
       checkBuild(cfg, parsed, repos);
-      const setupCmds = params.setup_cmds ?? detectSetup(repo);
+      const setupCmds = !H.legacyRules?.() ? setupFromRecipe(repo) : (params.setup_cmds ?? detectSetup(repo));
       const warnings = [...parsed.warnings];
       for (const c of setupCmds) if (!resolves(c, pathEnv, repo)) warnings.push(`setup command "${c}" does not resolve on path_env — lanes will have to install by hand`);
       for (const [name, def] of Object.entries(qaServers)) if (!resolves(def.command, pathEnv, repo)) warnings.push(`QA MCP server "${name}": command "${def.command}" does not resolve on path_env — lanes will not have it`);
@@ -2837,6 +2920,7 @@ export function registerImplTools(tools, H) {
           verification: parsed.verification,
           skipped_verification: parsed.skippedVerification,
           manual_verification: parsed.manualVerification,
+          ...rulesFields(cfg, repos),
           setup_cmds: setupCmds,
           qa_mcp_servers: qaServers,
           gate_lanes: gateLanes,
@@ -5531,7 +5615,8 @@ export function registerImplTools(tools, H) {
         integration_head: multi(s) ? null : integrationHeadOrNull(s),
         ...(multi(s) ? { workspace: s.workspace, repos: Object.fromEntries(repoIds(s).map((id) => [id, { path: repoPath(s, id), integration_branch: repoOf(s, id).integration_branch, integration_head: integrationHeadOrNull(s, id) }])) } : {}),
         gate_run_id: s.gate_run_id,
-        ...(s.runtime ? { runtime_claims: [...Orb.runtimeClaims(s.acs, [...s.acs, ...s.verification]), ...(s.manual_verification ?? [])], runtime_verification: Object.fromEntries(s.verification.map(({ cmd }) => [Orb.commandClaim(cmd), cmd])), runtime_manual_checks: s.runtime.manual_checks ?? {}, runtime_evidence: curWave(s)?.merge?.runtime_evidence ?? {} } : {}),
+        ...rulesView(s),
+        ...(s.runtime ? { runtime_claims: needsReceipt(s, [...Orb.runtimeClaims(s.acs, [...s.acs, ...s.verification]), ...(s.manual_verification ?? [])]), runtime_verification: Object.fromEntries(s.verification.map(({ cmd }) => [Orb.commandClaim(cmd), cmd])), runtime_manual_checks: s.runtime.manual_checks ?? {}, runtime_evidence: curWave(s)?.merge?.runtime_evidence ?? {} } : {}),
         test_edit_review: testEditReview(),
         plan_defects: s.plan_defects ?? [],
         // what changed after the latest recorded merge was assigned: `complete` is refused until a merge has run with it

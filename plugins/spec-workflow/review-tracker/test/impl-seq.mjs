@@ -23,7 +23,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { spawn, spawnSync } from "node:child_process";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { checkInvariants, checkManifest, record } from "./impl-invariants.mjs";
 
 const arg = (name, def) => {
@@ -198,6 +198,7 @@ class InProc {
     const save = (st) => this.runs.set(st.run_id, JSON.stringify(st));
     const H = {
       ToolError,
+      legacyRules: () => true, // old rules (PD-1): these builds have no runtime and no recipe
       loadRun: (id, { kind = "review" } = {}) => {
         const st = load(id);
         if ((st.kind ?? "review") !== kind) throw new ToolError(`run ${id} is not a ${kind} run`);
@@ -374,7 +375,8 @@ class InProc {
 // A review-tracker server process, spoken to over MCP stdio: the real gate run, tracker files and git.
 class Real {
   async init() {
-    this.child = spawn(process.execPath, [path.join(SERVER, "review-tracker.mjs")], { stdio: ["pipe", "pipe", "pipe"], env: process.env });
+    // through the wrapper that switches old-rules creation on (PD-1): these builds have no runtime and no recipe
+    this.child = spawn(process.execPath, [path.join(path.dirname(fileURLToPath(import.meta.url)), "legacy-server.mjs"), path.join(SERVER, "review-tracker.mjs")], { stdio: ["pipe", "pipe", "pipe"], env: process.env });
     this.stderr = "";
     this.child.stderr.on("data", (d) => (this.stderr += d));
     this.pending = new Map();

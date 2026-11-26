@@ -9,18 +9,12 @@
 //
 // Exit: 0 approved, 1 refused (invalid recipe, not a terminal, wrong text), 2 usage error.
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { loadRecipe, recordApproval, RECIPE_DIR } from "../server/environment.mjs";
+import { loadRecipe, recordApproval, stateDirFor, RECIPE_DIR } from "../server/environment.mjs";
 
-// the launcher's rule (bin/review-tracker.sh)
-export function stateDirFor(env) {
-  if (env.REVIEW_TRACKER_STATE_DIR) return env.REVIEW_TRACKER_STATE_DIR;
-  const base = env.XDG_STATE_HOME || path.join(env.HOME || os.homedir(), ".local", "state");
-  return path.join(base, "review-tracker");
-}
+export { stateDirFor };
 
 function parseArgs(argv) {
   const problems = [];

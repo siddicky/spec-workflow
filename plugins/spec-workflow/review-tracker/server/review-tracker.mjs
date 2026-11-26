@@ -5177,6 +5177,14 @@ function campaignMatrices(state) {
 
 // ---------- implementation runs (spec-ralph) ----------
 
+// Old-rules creation (PD-1). Off unless test code turns it on: nothing reads an environment variable, a tool parameter
+// or a file for it, and the launcher and a direct run never call this. A build created while it is on carries
+// `rules_note` instead of the `rules: 2` stamp and skips the creation gate.
+let legacyRulesAllowed = false;
+export function setLegacyRules(on) {
+  legacyRulesAllowed = on === true;
+}
+
 const { implRuntimeTarget } = registerImplTools(tools, {
   ToolError,
   loadRun,
@@ -5198,6 +5206,7 @@ const { implRuntimeTarget } = registerImplTools(tools, {
   requireInt,
   requireOpen,
   requireMinServerVersion,
+  legacyRules: () => legacyRulesAllowed,
   SERVER_VERSION,
   stateDir: STATE_DIR,
   runtimeStore,

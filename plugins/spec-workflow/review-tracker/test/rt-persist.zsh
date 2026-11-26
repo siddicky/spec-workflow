@@ -7,6 +7,9 @@
 # `rt_start $RT_SERVER <stderr log>` and (at top level, not in a
 # function: zsh runs a function-scoped EXIT trap when the function returns) `trap rt_stop EXIT`; `rt` as before.
 RT_SRV=""; RT_ERR=""; RT_PID=""; RT_ENVSIG=""
+# Every server these tests start goes through this wrapper, which switches old-rules creation on first (PD-1): the suites create
+# builds with no `runtime` and no recipe. The path is fixed when this file is sourced, whatever TD holds then.
+RT_LEGACY=${${(%):-%x}:A:h}/legacy-server.mjs
 _rt_envsig() { print -r -- "${REVIEW_TRACKER_JEV_FAKE:-}|${REVIEW_TRACKER_STATE_DIR:-}|${REVIEW_TRACKER_NO_STDIO:-}|${REVIEW_TRACKER_COMPANION_ROOT:-}|${HOME:-}|${TYPESAFE_API_KEY:-}|${SPEC_RALPH_SERVER_ROOT:-}"; }
 _rt_init='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"t","version":"0"}}}'
 
@@ -33,7 +36,7 @@ rt_start() {
   RT_SRV=$1; RT_ERR=$2; RT_ENVSIG=$(_rt_envsig)
   RT_DIR=$(mktemp -d /tmp/rt-persist.XXXXXX)
   mkfifo $RT_DIR/in $RT_DIR/out $RT_DIR/jin $RT_DIR/jout
-  "$NODE" $RT_SRV < $RT_DIR/in > $RT_DIR/out 2>>$RT_ERR &
+  "$NODE" $RT_LEGACY $RT_SRV < $RT_DIR/in > $RT_DIR/out 2>>$RT_ERR &
   RT_PID=$!
   # one long-lived jq turns each response into the tool's text; NUL ends a reply (a fork per call is the slow part here)
   jq -j --unbuffered 'select(.id==2) | (if .error then "JSONRPC-ERROR: \(.error.message)" elif .result.isError then "TOOL-ERROR: \(.result.content[0].text)" else .result.content[0].text end), "\u0001"' < $RT_DIR/jin > $RT_DIR/jout &
@@ -50,7 +53,7 @@ rt() {
   req="{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"$tool\",\"arguments\":$args}}"
   if [[ "${REVIEW_TRACKER_JEV_FAKE:-}|${REVIEW_TRACKER_STATE_DIR:-}|${REVIEW_TRACKER_NO_STDIO:-}|${REVIEW_TRACKER_COMPANION_ROOT:-}|${HOME:-}|${TYPESAFE_API_KEY:-}|${SPEC_RALPH_SERVER_ROOT:-}" != $RT_ENVSIG ]]; then
     # a one-shot process: the server answers every line it was sent before it exits on end of input, so no pause is needed
-    { print -r -- "$_rt_init"; print -r -- "$req" } | "$NODE" $RT_SRV 2>>$RT_ERR | _rt_fmt
+    { print -r -- "$_rt_init"; print -r -- "$req" } | "$NODE" $RT_LEGACY $RT_SRV 2>>$RT_ERR | _rt_fmt
     return
   fi
   print -r -u8 -- "$req"

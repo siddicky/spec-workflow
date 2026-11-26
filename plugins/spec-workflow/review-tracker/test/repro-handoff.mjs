@@ -20,7 +20,8 @@ delete process.env.SPEC_RALPH_EXECUTOR_CMD;
 process.env.REVIEW_TRACKER_NO_STDIO = "1";
 process.env.REVIEW_TRACKER_STATE_DIR = path.join(root, "state");
 process.env.REVIEW_TRACKER_COMPANION_ROOT = path.join(rt, "companions");
-const { tools } = await import("../server/review-tracker.mjs");
+const { tools, setLegacyRules } = await import("../server/review-tracker.mjs");
+setLegacyRules(true); // these builds have no runtime and no recipe: old rules (PD-1)
 const impl = await import("../server/impl.mjs");
 const laneIter = await import("../bin/lane-iter.mjs");
 const write = (p, v) => { fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, typeof v === "string" ? v : JSON.stringify(v)); };
