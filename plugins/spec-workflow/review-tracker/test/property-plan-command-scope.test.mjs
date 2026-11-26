@@ -2,6 +2,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
+import os from "node:os";
 import {
   createNewRulesBuild,
   makeRepo,
@@ -10,16 +12,14 @@ import {
 } from "./helpers/realign.mjs";
 
 test("criterion prose can mention tlc-check.sh alongside an ordinary check", async (t) => {
-  const root = fs.mkdtempSync(path.join(fs.realpathSync(process.cwd()), ".rt-property-scope-"));
+  const root = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), ".rt-property-scope-"));
   const stateDir = path.join(root, "state");
   const overrides = {
     HOME: path.join(root, "home"),
     TMPDIR: root,
     REVIEW_TRACKER_NO_STDIO: "1",
     REVIEW_TRACKER_STATE_DIR: stateDir,
-    REVIEW_TRACKER_COMPANION_ROOT: path.resolve(
-      "plugins/spec-workflow/review-tracker/companions",
-    ),
+    REVIEW_TRACKER_COMPANION_ROOT: fileURLToPath(new URL("../companions", import.meta.url)),
     TYPESAFE_API_KEY: undefined,
     REVIEW_TRACKER_JEV_FAKE: undefined,
     SPEC_RALPH_EXECUTOR_CMD: undefined,
