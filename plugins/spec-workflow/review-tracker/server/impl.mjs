@@ -584,6 +584,7 @@ function parsePins(lines) {
   const pins = [];
   const noTest = [];
   const warnings = [];
+  const marked = []; // ids of pins with the property marker directly after the id, of any kind (an unsupported kind too)
   let last = null;
   for (const line of lines) {
     const pm = line.match(/^\s*(?:[-*+]|\d+[.)])?\s*[*_`]*\s*(P-[\w.]+)[*_`]*\s*[:—–-]?\s*([^\n]*)$/i);
@@ -596,6 +597,7 @@ function parsePins(lines) {
       let property = null;
       const km = text.match(/^\[\s*property\s*:\s*([\w-]*)\s*\]\s*([^\n]*)$/i);
       if (km && im) {
+        marked.push(id);
         text = km[2].trim();
         const kind = km[1].toLowerCase();
         if (PROPERTY_KINDS.includes(kind)) property = { kind, covers: [] };
@@ -630,7 +632,7 @@ function parsePins(lines) {
     if (last && line.trim() && /^\s+\S/.test(line) && !/^\s*(?:[-*+]|\d+[.)])\s/.test(line)) last.text += ` ${line.trim()}`;
     else last = null;
   }
-  return { pins, noTest, warnings };
+  return { pins, noTest, warnings, marked };
 }
 
 // "## Property files": one bullet per file, the pin id, a backticked repo-relative path, then sha256:<hex> (bound: it
@@ -2552,7 +2554,9 @@ export function registerImplTools(tools, H) {
     const secs = sections(planText);
     const found = [];
     const pinLines = sectionByPrefix(secs, (k) => /^pins\b/.test(k)) ?? [];
-    if (pinLines.some((l) => /\[\s*property\s*:/i.test(l)) || (parsed.pins ?? []).some((p) => p.property)) found.push("a pin marked [property: ...]");
+    // a property pin is one the pin parser marks: the marker directly after the pin id, of any kind. A marker inside a pin's
+    // description is prose and never counts.
+    if (parsePins(pinLines).marked.length || (parsed.pins ?? []).some((p) => p.property)) found.push("a pin marked [property: ...]");
     if (Object.keys(secs).some((k) => /^property files\b/.test(k))) found.push('a "## Property files" section');
     // only the commands the build would run are read, never plan text: the check picked for each criterion (parsed.acs[].check.cmd),
     // the commands picked from the Verification section (parsed.verification[].cmd; a manual bullet supplies none), and the
@@ -2564,7 +2568,8 @@ export function registerImplTools(tools, H) {
       ...Object.values(isObject(runtime?.checks) ? runtime.checks : {}).flatMap((d) => (Array.isArray(d?.argv) ? [d.argv.join(" "), ...d.argv] : [])),
     ];
     // Drops the top-level shell comments of a command: a `#` outside single quotes, double quotes and backslash escapes that
-    // starts a word (at the start, or after whitespace, `;`, `&`, `|` or `(`) runs to the end of its line. It does not handle
+    // starts a word (at the start, or after a space, tab, newline, `;`, `&`, `|` or `(`: the shell splits words on those only,
+    // never on a nonbreaking or other Unicode space, which JavaScript's \s would count) runs to the end of its line. It does not handle
     // anything else (here-documents, `$(...)`, backticks, `${#x}`-style expansions are not parsed). Text inside quotes is never
     // scanned for comments, so `sh -c '... tlc-check.sh ...'` is still refused, also with the name after a `#` inside the quoted
     // script: that over-refusal is by design, the message tells the author what to remove.
@@ -2585,12 +2590,12 @@ export function registerImplTools(tools, H) {
           continue;
         }
         out += ch;
-        boundary = !quote && /[\s;&|(]/.test(ch);
+        boundary = !quote && /[ \t\n;&|(]/.test(ch);
       }
       return out;
     };
     // the script is a word of the command (`sh dir/tlc-check.sh x`, `./tlc-check.sh`, `sh -c '... tlc-check.sh ...'`)
-    const runsRunner = (c) => /(^|[\s'"`;&|()<>=/])tlc-check\.sh(?=$|[\s'"`;&|()<>])/.test(stripShellComments(String(c ?? "")));
+    const runsRunner = (c) => /(^|[ \t\n'"`;&|()<>=/])tlc-check\.sh(?=$|[ \t\n'"`;&|()<>])/.test(stripShellComments(String(c ?? "")));
     if (cmds.some(runsRunner)) found.push("a check command that runs the checker runner tlc-check.sh");
     return found.length ? [`the plan has ${found.join(", ")}: a new build has no property pins (the spec-guard stage checks properties, not this build); remove it from the plan or move it to spec-guard`] : [];
   }
