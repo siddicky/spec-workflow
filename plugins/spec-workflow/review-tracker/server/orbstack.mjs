@@ -97,15 +97,16 @@ function notApproved(first, results, workspace) {
 }
 
 // The alias of each repo of a workspace target whose state did not store one (a review saved before aliases were stored):
-// the workspace's declared alias, from its marker, by the same function creation and preflight use. null where it has none.
+// the workspace's declared aliases, from its marker, by the same function creation and preflight use: Map(dir -> [every alias
+// that names that checkout]). Aliases are never collapsed to one per checkout; a dir with none is absent.
 function declaredAliases(dirs) {
   const out = new Map();
-  for (const dir of dirs) {
+  for (const dir of new Set(dirs)) {
     try {
       const root = WS.findWorkspace(dir);
       if (!root) continue;
       const real = fs.realpathSync(dir);
-      for (const [alias, repoDir] of Object.entries(WS.workspaceRepos(root))) if (fs.realpathSync(repoDir) === real) out.set(dir, alias);
+      for (const [alias, repoDir] of Object.entries(WS.workspaceRepos(root))) if (fs.realpathSync(repoDir) === real) out.set(dir, [...(out.get(dir) ?? []), alias]);
     } catch { /* no usable marker: no alias */ }
   }
   return out;
@@ -123,8 +124,16 @@ export function targetEnvironment(stateDir, target) {
     const missing = results.find((r) => !r.a.approved);
     if (missing) return notApproved(missing, results, true);
     const declared = declaredAliases(entries.filter((e) => !e.alias).map((e) => e.repo));
+    // one checkout with several declared aliases cannot be recovered: which one the review used is unknown, and picking one
+    // would hide their collision. Refuse like any other approved-source failure, with the union's own problem alongside.
+    const ambiguous = [...declared].find(([, aliases]) => aliases.length > 1);
+    if (ambiguous) {
+      const [dir, aliases] = ambiguous;
+      const union = approvedEnvironment(stateDir, aliases.map((alias) => ({ alias, repo: dir, rel: entries.find((e) => e.repo === dir).rel })), { workspace: true });
+      return { approved: false, reason: "alias", detail: `the workspace aliases ${aliases.join(" and ")} both name the checkout ${dir}, so the saved review cannot tell which one it used${union.approved ? "" : `: ${union.detail}`}`, anyApproved: true };
+    }
     for (const e of entries) {
-      e.alias ??= declared.get(e.repo);
+      e.alias ??= declared.get(e.repo)?.[0];
       if (!e.alias) throw new Error(`the deployment target does not name the workspace alias of ${e.rel} and the workspace marker does not declare one; start a new review run`);
     }
   }

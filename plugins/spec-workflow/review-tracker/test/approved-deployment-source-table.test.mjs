@@ -80,6 +80,16 @@ const APPROVED_FAILURES = {
     setup: (root, stateDir) => ({ alpha: makeRepo(root, "alpha", { stateDir }), beta: makeRepo(root, "beta", { stateDir }) }),
     message: /service name web is defined by both alpha and beta/,
   },
+  "one checkout under two aliases": {
+    setup: (root, stateDir) => {
+      const app = makeRepo(root, "app", { stateDir });
+      write(path.join(root, ".spec-workspace.json"), { id: "table", repos: { alternate: "app" } });
+      return { alternate: app, app };
+    },
+    message: /service name web is defined by both alternate and app/,
+    // saved without aliases: recovery refuses, naming both aliases and the checkout, and keeps the collision
+    savedMessage: /aliases app and alternate both name the checkout \S*app\b.*service name web is defined by both alternate and app/,
+  },
   "one repo approved, the other not": {
     setup: (root, stateDir) => ({ alpha: makeRepo(root, "alpha", { stateDir }), beta: makeRepo(root, "beta", { stateDir, recipe: "unapproved" }) }),
     message: /beta: .*no approval record/,
@@ -105,7 +115,7 @@ for (const [name, row] of Object.entries(APPROVED_FAILURES)) {
         assert.throws(() => deploymentSource(environment, { ...options, given }), row.message);
         // the aliases a review saved without them gets from the workspace marker take the same path
         const saved = targetEnvironment(stateDir, { repos: target.repos.map(({ dir, rel }) => ({ dir, rel })) });
-        assert.throws(() => deploymentSource(saved, { ...options, given }), row.message);
+        assert.throws(() => deploymentSource(saved, { ...options, given }), row.savedMessage ?? row.message);
       });
     }
   }
