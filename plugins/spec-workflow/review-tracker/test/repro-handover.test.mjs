@@ -289,3 +289,22 @@ test("a real node --test test whose title looks like a filename counts as one ex
   assert.equal(row.acceptance_valid, true, row.acceptance_reason);
   assert.equal(row.executed_count, 1);
 });
+
+// ---- the row's command is split into simple commands outside quotes: a `|` in a quoted name pattern is not a pipe
+test("a node --test command with a quoted alternation in its name pattern keeps its file argument, so a real test titled like that file counts", () => {
+  for (const q of ["'", '"']) {
+    const cmd = `node --test --test-name-pattern=${q}^fixture\\.test\\.mjs$|^no-such-test$${q} tests/other.test.mjs`;
+    const row = nodeRow(cmd, tap("fixture.test.mjs"));
+    assert.equal(row.acceptance_valid, true, row.acceptance_reason);
+    assert.equal(row.executed_count, 1);
+  }
+  // the file entry of that same command, with the pattern as a separate word, is still refused
+  const zero = nodeRow(`node --test --test-name-pattern '^a$|^b$' tests/other.test.mjs`, tap("tests/other.test.mjs"));
+  assert.equal(zero.acceptance_valid, false);
+  assert.match(zero.acceptance_reason, /exits without running a test/);
+});
+
+test("an unquoted pipe still ends the node --test command", () => {
+  const row = nodeRow("node --test tests/other.test.mjs | cat", tap("tests/other.test.mjs"));
+  assert.equal(row.acceptance_valid, false);
+});

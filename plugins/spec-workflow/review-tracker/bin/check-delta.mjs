@@ -253,7 +253,28 @@ export function environmentReceipt(cwd, pathEnv = process.env.PATH, setupCommand
 // command segment whose program only inspects files or text (test -f vitest.config.ts, grep -q 'go test' README.md).
 const RUNNER_WORD = /(?:^|[\s(\/])(?:pytest|vitest|jest|mocha|playwright|phpunit|rspec)(?=\s|$|[;&|)])|\bpython3?\s+-m\s+(?:pytest|unittest)\b|\b(?:cargo|go|dotnet|bun|deno|npm|pnpm|yarn)\s+(?:run\s+)?test\b|\bnode\s+--test\b/;
 export const INSPECT_ONLY = new Set(["test", "[", "[[", "grep", "egrep", "fgrep", "rg", "cat", "ls", "find", "echo", "printf", "head", "tail", "wc", "sed", "awk", "jq", "stat", "diff", "cmp", "file", "cd", "true", "false", "!"]);
-const RUNNER_CMD = { test: (cmd) => String(cmd).split(/&&|\|\||[;|\n]/).some((seg) => {
+// Splits a shell command line into its simple commands at `|`, `||`, `&&`, `;` and newlines that are not quoted or
+// backslash-escaped: a `|` inside a quoted --test-name-pattern alternation is part of a word, not a pipe.
+function splitSimpleCommands(cmd) {
+  const out = []; let cur = "", quote = null;
+  const s = String(cmd ?? "");
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (quote) {
+      cur += c;
+      if (c === quote) quote = null;
+      else if (c === "\\" && quote === '"' && i + 1 < s.length) cur += s[++i];
+    } else if (c === "'" || c === '"') { quote = c; cur += c; }
+    else if (c === "\\" && i + 1 < s.length) { cur += c + s[++i]; }
+    else if (c === "|" || c === ";" || c === "\n" || (c === "&" && s[i + 1] === "&")) {
+      if (c === "&" || (c === "|" && s[i + 1] === "|")) i++;
+      out.push(cur); cur = "";
+    } else cur += c;
+  }
+  out.push(cur);
+  return out;
+}
+const RUNNER_CMD = { test: (cmd) => splitSimpleCommands(cmd).some((seg) => {
   const words = seg.trim().replace(/^(?:SR_REPO=\S+\s+)?(?:\w+=\S*\s+)*/, "").split(/\s+/);
   return !INSPECT_ONLY.has(words[0]) && RUNNER_WORD.test(seg);
 }) };
@@ -303,7 +324,7 @@ function shellWords(segment) {
 // back to the shape of the title.
 function nodeTestFileNames(cmd, cwd) {
   const base = cwd ?? process.cwd();
-  for (const segment of String(cmd ?? "").split(/&&|\|\||[;|\n]/)) {
+  for (const segment of splitSimpleCommands(cmd)) {
     const words = shellWords(segment);
     const at = words.findIndex((w, i) => /(?:^|\/)node$/.test(w) && words.slice(i + 1).includes("--test"));
     if (at < 0) continue;
