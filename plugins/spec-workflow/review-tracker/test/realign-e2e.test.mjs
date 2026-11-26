@@ -163,41 +163,53 @@ test("P-25.3 the report opens with the proof table naming, for each of the two c
   const s = await scenario();
   const lines = s.report.split("\n");
   assert.match(lines[0], /^# spec-ralph report:/);
-  // position: the first section heading after the title is "## Proof", with nothing but blank lines between them
-  const headings = lines.map((l, i) => [l, i]).filter(([l]) => /^## /.test(l));
-  assert.equal(headings[0]?.[0], "## Proof", `the first section is the proof section, not ${headings[0]?.[0]}`);
-  const start = headings[0][1];
-  assert.ok(lines.slice(1, start).every((l) => l.trim() === ""), "nothing but blank lines sits between the title and the proof section");
-  const end = headings[1]?.[1] ?? lines.length;
-  assert.equal(headings[1]?.[0], "## Waves", "the next section follows the proof section");
-  const criterionRows = (from, to) => lines.slice(from, to).filter((l) => /^\| AC-\d/.test(l));
   const last = s.final.waves.filter((w) => w.merge).at(-1).merge;
   assert.match(last.head_sha, /^[0-9a-f]{40}$/);
   const planOrder = [...PLAN.matchAll(/^\| (AC-\d+) \|/gm)].map((m) => m[1]);
   assert.deepEqual(planOrder, ["AC-1", "AC-2"]);
-  // the proof section's table, parsed: header row, separator row, then exactly one row per criterion
-  const section = lines.slice(start + 1, end);
-  const isRow = (l) => /^\|.*\|\s*$/.test(l);
-  const cells = (l) => l.trim().slice(1, -1).split("|").map((c) => c.trim());
-  const first = section.findIndex(isRow);
-  assert.ok(first >= 0, "the proof section holds a table");
-  const table = [];
-  for (let i = first; i < section.length && isRow(section[i]); i++) table.push(section[i]);
-  assert.equal(table.length, 2 + planOrder.length, "header, separator and one row per criterion");
-  assert.deepEqual(cells(table[0]), ["Criterion", "Proof", "Revision"]);
-  const separator = cells(table[1]);
-  assert.equal(separator.length, 3);
-  assert.ok(separator.every((c) => /^:?-{3,}:?$/.test(c)), `the second row is a separator row: ${table[1]}`);
-  const rows = table.slice(2).map(cells);
-  assert.ok(rows.every((r) => r.length === 3), "each criterion row has three cells");
-  assert.deepEqual(rows.map((r) => r[0]), planOrder, "one row per criterion, in plan order");
   assert.deepEqual(Object.keys(last.runtime_evidence).sort(), planOrder, "the last merge recorded a receipt per criterion");
-  for (const [ac, proof, revision] of rows) {
-    assert.match(last.runtime_evidence[ac], /^E-[0-9a-f]{32}$/);
-    assert.equal(proof, `\`${last.runtime_evidence[ac]}\``, `${ac}: the proof cell is its receipt id`);
-    assert.equal(revision, last.head_sha, `${ac}: the revision cell is the integration head`);
-  }
-  assert.equal(new Set(rows.map((r) => r[1])).size, rows.length, "each criterion has its own receipt");
-  assert.deepEqual(criterionRows(0, start), [], "no criterion row before the proof section");
-  assert.deepEqual(criterionRows(end, lines.length), [], "no criterion row after the proof section");
+  const [r1, r2] = planOrder.map((ac) => last.runtime_evidence[ac]);
+  assert.match(r1, /^E-[0-9a-f]{32}$/);
+  assert.match(r2, /^E-[0-9a-f]{32}$/);
+  assert.notEqual(r1, r2, "each criterion has its own receipt");
+
+  // The expected opening, written out literally from what the scenario knows: the proof heading, the "not shown locally" list
+  // in its none form, the table header and separator, and one row per criterion in plan order (receipt id, merged head).
+  const expected = [
+    "## Proof",
+    "",
+    "Not shown locally:",
+    "",
+    "none",
+    "",
+    "| Criterion | Proof | Revision |",
+    "|---|---|---|",
+    `| AC-1 | \`${r1}\` | ${last.head_sha} |`,
+    `| AC-2 | \`${r2}\` | ${last.head_sha} |`,
+  ].join("\n");
+
+  // position: the first "## " heading is "## Proof", with only blank lines between the title and it
+  const headings = lines.map((l, i) => [l, i]).filter(([l]) => /^## /.test(l));
+  assert.equal(headings[0]?.[0], "## Proof", `the first section is the proof section, not ${headings[0]?.[0]}`);
+  const start = headings[0][1];
+  assert.ok(lines.slice(1, start).every((l) => l.trim() === ""), "nothing but blank lines sits between the title and the proof section");
+  assert.equal(headings[1]?.[0], "## Waves", "the next section follows the proof section");
+  const end = headings[1][1];
+
+  // the block from the proof heading through the last table row EQUALS the expected text (a fence, a duplicate, a missing cell,
+  // a reordered row or a wrong id or revision all differ)
+  const block = lines.slice(start, start + expected.split("\n").length).join("\n");
+  assert.equal(block, expected);
+  // the table ends there: a blank line follows, then the run's header bullets, and nothing else before "## Waves"
+  const after = lines.slice(start + expected.split("\n").length, end);
+  assert.equal(after[0], "");
+  assert.match(after[1], /^- run: /);
+  assert.ok(after.slice(1).every((l) => l === "" || l.startsWith("- ")), "only the run's header bullets follow the proof table");
+
+  // outside the proof block no row names a criterion or either receipt, except the deployment evidence table's own rows
+  const evidence = lines.findIndex((l) => l === "## OrbStack deployment evidence");
+  const evidenceEnd = evidence < 0 ? -1 : lines.findIndex((l, i) => i > evidence && /^## /.test(l));
+  const outside = lines.filter((l, i) => !(i >= start && i < start + expected.split("\n").length) && !(evidence >= 0 && i >= evidence && i < evidenceEnd));
+  assert.deepEqual(outside.filter((l) => /^\| AC-/.test(l)), [], "no criterion row outside the proof block");
+  assert.deepEqual(outside.filter((l) => l.startsWith("|") && (l.includes(r1) || l.includes(r2))), [], "no receipt row outside the proof block and the deployment evidence table");
 });
