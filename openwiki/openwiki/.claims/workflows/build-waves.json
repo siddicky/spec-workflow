@@ -1,0 +1,458 @@
+{
+  "schemaVersion": 1,
+  "pageVersion": "sha256:6418ac93792822f88913761e52ca1f885132296fa6f752148342401b4b54cf48",
+  "claims": [
+    {
+      "id": "claim_de654c2a9ee4494098dc3eac74a7d47e",
+      "statement": "The implementation tracker persists and enforces build transitions; spec-ralph drives returned runner commands and separate executor, attester, and gate calls. The output is local integration branches and a report rather than publication.",
+      "evidence": [
+        {
+          "resource": "repo://workflows/build-waves.md#L49-L51",
+          "version": "repo-lines-v1:sha256:f2929ed8ddaae04b08be71a6c5b255a24e8dfb6fcda3386cb98a0fd4eec266f9:eyJzZWxlY3RlZExpbmVDb3VudCI6MywiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiZGFiZWI4OTIzOTZhZThmNDYyM2MwOTc0MmQ4MzgyYWY0YjQ4M2FkNWJiOGJiODE1ODU5OTViZGJmOGY4MjMyOSIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMjZkNGIxMzk2NjJkYTJlN2EwMjg1OGEyMjIwYmMzM2M0YTg2NzA4ZjFjMzAwOTkxMjJiZWIzNDUzNGM2Yzc3YyIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiYzJiOGUxNDk3MmU3ZmEyNTFmYjRiMzQ3NzMxMDZjOGQ0MzMxMjVhODI0ODNmNWIyYTRiYTY2Zjg3YzU5YzhiZSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiZmViYjI2Yzg3OWU0ZjZjMmIxOGE5YTQyN2YzYzE3Y2ZkN2VjMTdkMzM1MTY5YTcxNGRjMTBkMTViM2EwZmYyMiJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_e648f2ea6a3d4dadb590edd1bfdde4b9",
+      "statement": "A new rules: 2 build requires a repository environment recipe approved by approve-environment.mjs and a passing preflight before create_impl_run. newRulesProblems and runtime coverage enforce the new-run requirements; preflight creates no build state, branches, worktrees, or deployments.",
+      "evidence": [
+        {
+          "resource": "repo://INSTRUCTIONS.md#L9-L9",
+          "version": "repo-lines-v1:sha256:e24e3b13c3a86a1db045122d1d9ca41ae59b3944203dae7c2203ad7e830fbcc8:eyJzZWxlY3RlZExpbmVDb3VudCI6MSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiZTI0ZTNiMTNjM2E4NmExZGIwNDUxMjJkMWQ5Y2E0MWFlNTliMzk0NDIwM2RhZTdjMjIwM2FkN2U4MzBmYmNjOCIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiZTI0ZTNiMTNjM2E4NmExZGIwNDUxMjJkMWQ5Y2E0MWFlNTliMzk0NDIwM2RhZTdjMjIwM2FkN2U4MzBmYmNjOCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiZGU4MmY1MGIzYTk5YmJhNDJiMDQ3OGIzZGUyZDNlOTE4MTM4YzkwZWYyYTliMTVmZGFkYjNiNjNiODE0MjYwNiIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiMjJlMTJkMWE1NjJjMWNkNThjZjNmNTIxZTI3NTYwNDYyYmI2NmM2ZWEzMzE4ZGIwMTMyZmMyMzZlYmRlZWI1YSJ9"
+        },
+        {
+          "resource": "repo://workflows/build-waves.md#L69-L71",
+          "version": "repo-lines-v1:sha256:0705d15c39ac29575e0035ca7892285aeab30f9c2f6b49b5589394fa5a26155d:eyJzZWxlY3RlZExpbmVDb3VudCI6MywiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiNDBkOWIwNzE0MDdiOWNhYzQ3ZmI3NzBmYjU3ZTNkYjVjODZjYTM5ZWYyN2Y0MDc4Y2YwOGU1YTY3MzkwNmJiZSIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiNDRlZDkxNmM4ZTcwNDI1YzI3NWIzMDRhYTAyNmI3MGQ2M2QzNDhiOWI4YTFmNGFiMjY1YTAxYjc0ZjhmOTU3MyIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiYjkzMDkzNDM1Yjc5OTNlMmYyM2Y1MDFhY2I4YjJhMzQ0YjZkMmQ5N2VjNzgyZTM1NWNjOGEwNDhmMjA2MDY1MCIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiYTNlYmQyNjRkOWMyN2I5ZDUxOGU3ZmQ4YjVmNTliODhkZTU0YjVmNTAyNjM1YzZjNTc4ZGI0ODhmOTRiMzIwOCJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_2ee63a3c70a047d59f1f5faee8a44c55",
+      "statement": "Runs opened before tracker 1.26.0 resume under their saved rules rather than acquiring the new proof contract on upgrade.",
+      "evidence": [
+        {
+          "resource": "repo://INSTRUCTIONS.md#L9-L9",
+          "version": "repo-lines-v1:sha256:e24e3b13c3a86a1db045122d1d9ca41ae59b3944203dae7c2203ad7e830fbcc8:eyJzZWxlY3RlZExpbmVDb3VudCI6MSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiZTI0ZTNiMTNjM2E4NmExZGIwNDUxMjJkMWQ5Y2E0MWFlNTliMzk0NDIwM2RhZTdjMjIwM2FkN2U4MzBmYmNjOCIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiZTI0ZTNiMTNjM2E4NmExZGIwNDUxMjJkMWQ5Y2E0MWFlNTliMzk0NDIwM2RhZTdjMjIwM2FkN2U4MzBmYmNjOCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiZGU4MmY1MGIzYTk5YmJhNDJiMDQ3OGIzZGUyZDNlOTE4MTM4YzkwZWYyYTliMTVmZGFkYjNiNjNiODE0MjYwNiIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiMjJlMTJkMWE1NjJjMWNkNThjZjNmNTIxZTI3NTYwNDYyYmI2NmM2ZWEzMzE4ZGIwMTMyZmMyMzZlYmRlZWI1YSJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_957e94588bad4295b563ac28b9dd3a2b",
+      "statement": "Runtime coverage accounts for every acceptance criterion, pin, approved Verification command, and step with no criterion. A claim needs an automatic runtime.checks mapping, a runtime.manual_checks procedure, or an operator-given unprovable reason; an unprovable claim takes no check and a manual Verification item takes no automatic check.",
+      "evidence": [
+        {
+          "resource": "repo://INSTRUCTIONS.md#L9-L9",
+          "version": "repo-lines-v1:sha256:e24e3b13c3a86a1db045122d1d9ca41ae59b3944203dae7c2203ad7e830fbcc8:eyJzZWxlY3RlZExpbmVDb3VudCI6MSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiZTI0ZTNiMTNjM2E4NmExZGIwNDUxMjJkMWQ5Y2E0MWFlNTliMzk0NDIwM2RhZTdjMjIwM2FkN2U4MzBmYmNjOCIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiZTI0ZTNiMTNjM2E4NmExZGIwNDUxMjJkMWQ5Y2E0MWFlNTliMzk0NDIwM2RhZTdjMjIwM2FkN2U4MzBmYmNjOCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiZGU4MmY1MGIzYTk5YmJhNDJiMDQ3OGIzZGUyZDNlOTE4MTM4YzkwZWYyYTliMTVmZGFkYjNiNjNiODE0MjYwNiIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiMjJlMTJkMWE1NjJjMWNkNThjZjNmNTIxZTI3NTYwNDYyYmI2NmM2ZWEzMzE4ZGIwMTMyZmMyMzZlYmRlZWI1YSJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_0b906cd8c1884b6c853247e61d7bfcc3",
+      "statement": "Automatic runtime mappings specify service, argv, expected output, and observation for execution in a deployment; a manual procedure must be executed to obtain a receipt and is not itself proof.",
+      "evidence": [
+        {
+          "resource": "repo://INSTRUCTIONS.md#L9-L9",
+          "version": "repo-lines-v1:sha256:e24e3b13c3a86a1db045122d1d9ca41ae59b3944203dae7c2203ad7e830fbcc8:eyJzZWxlY3RlZExpbmVDb3VudCI6MSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiZTI0ZTNiMTNjM2E4NmExZGIwNDUxMjJkMWQ5Y2E0MWFlNTliMzk0NDIwM2RhZTdjMjIwM2FkN2U4MzBmYmNjOCIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiZTI0ZTNiMTNjM2E4NmExZGIwNDUxMjJkMWQ5Y2E0MWFlNTliMzk0NDIwM2RhZTdjMjIwM2FkN2U4MzBmYmNjOCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiZGU4MmY1MGIzYTk5YmJhNDJiMDQ3OGIzZGUyZDNlOTE4MTM4YzkwZWYyYTliMTVmZGFkYjNiNjNiODE0MjYwNiIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiMjJlMTJkMWE1NjJjMWNkNThjZjNmNTIxZTI3NTYwNDYyYmI2NmM2ZWEzMzE4ZGIwMTMyZmMyMzZlYmRlZWI1YSJ9"
+        },
+        {
+          "resource": "repo://integrations/runtime-evidence.md#L95-L101",
+          "version": "repo-lines-v1:sha256:a573269b217f6278b950dede047becc282547b66e160c5768fc113e5ac424e2e:eyJzZWxlY3RlZExpbmVDb3VudCI6NywiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiNjVlZDc4NDFjMjNlYmI3NDFiZTlhNjAyZGQyMTdiOTk5MGMyMjVkYzMyODdmYjIzNjg2MmU0MzUyMDc1ODdhNyIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMzk1OTgzZTE0M2IzNTRmNzAwNTBkMGJiZGIyNWIzMmUxOGEyZGY3N2Q4MWVlNTAxYThlODE3ODZjNTkxZWYwZCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiZWZiYjg3ZDFiYTM4OGExYjA1ZGI4MTc2ODRmNGQzZmIzNmJlMmViOTY0OGJkMjMwYjFmNWZlNTJiNmU3MDA2YSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiMzA1ZjVhNGQ1YmM3NzVkYzZlMjQzYjMxMGRlMjFjNDQ1MTFjOGRiNDgyMjE3YTc0ZDkxYmMxOGVjNGY3OWRmZCJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_6e55da6f89744d99a6fa948687e58445",
+      "statement": "Runtime evidence is additional to host verification. When proof applies, passing lane and merge records require verified receipts for their snapshots, lane attestation uses lane evidence, and gate recording checks merged-source freshness.",
+      "evidence": [
+        {
+          "resource": "repo://INSTRUCTIONS.md#L16-L16",
+          "version": "repo-lines-v1:sha256:fa5a669dd90dce46be1db39d52415045f1c350fa0fdcf4eb3b09894012bc19b4:eyJzZWxlY3RlZExpbmVDb3VudCI6MSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiZmE1YTY2OWRkOTBkY2U0NmJlMWRiMzlkNTI0MTUwNDVmMWMzNTBmYTBmZGNmNGViM2IwOTg5NDAxMmJjMTliNCIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiZmE1YTY2OWRkOTBkY2U0NmJlMWRiMzlkNTI0MTUwNDVmMWMzNTBmYTBmZGNmNGViM2IwOTg5NDAxMmJjMTliNCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiOTFiZmExMTEzODJiYzc2ZDljZjVjMDk0YTFkNzA5ZGFmMTliZDViZWFhNjQwYzU2ZWYwMDViNWFhNmM2YmQxMSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjAsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiZTNiMGM0NDI5OGZjMWMxNDlhZmJmNGM4OTk2ZmI5MjQyN2FlNDFlNDY0OWI5MzRjYTQ5NTk5MWI3ODUyYjg1NSJ9"
+        },
+        {
+          "resource": "repo://integrations/runtime-evidence.md#L95-L105",
+          "version": "repo-lines-v1:sha256:67ea8f95589c11b8899c9432dc872dc74c39a3651cc5c7d0c837918747003a84:eyJzZWxlY3RlZExpbmVDb3VudCI6MTEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjY1ZWQ3ODQxYzIzZWJiNzQxYmU5YTYwMmRkMjE3Yjk5OTBjMjI1ZGMzMjg3ZmIyMzY4NjJlNDM1MjA3NTg3YTciLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjI0OTFiYTVhNjIxNTA2ZDQ2ZWVjYzFmOWYxZjA2MWJmODUwNmNkN2E4M2UyMDczM2M5NjM0ZTFkZjE4YmVkZjMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImVmYmI4N2QxYmEzODhhMWIwNWRiODE3Njg0ZjRkM2ZiMzZiZTJlYjk2NDhiZDIzMGIxZjVmZTUyYjZlNzAwNmEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjowLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUifQ"
+        },
+        {
+          "resource": "repo://workflows/build-waves.md#L142-L144",
+          "version": "repo-lines-v1:sha256:40e36677e41fa59aba88d717b32e37853e55379a2d9d4ca863c29fa5bccdb890:eyJzZWxlY3RlZExpbmVDb3VudCI6MywiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiMGU2MTEzY2JhMjliYjVkMjlmMWMyYWM3Mzg3NjEzYmQ3Njc2ODI2YzJmNjMyNTYzZDkwZGE3NThjMzY1ZGZiZCIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiYTZhYjJkNWZiNzk0NWFjMTA2MjExZGVmY2U4YTFmYThkNjA4ZmM3MjczZmYxNDExOTQ5ZmE0OTU3ZDM2ZjQyYiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiZjM3ZGViYzRjMmM0ODA4YzFkMDhjNjIyZDhhMzlkZGVmMzIyODJmMjk0MDRhY2RkZGJkZDk3ZGNjMzZjMTYwMiIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiYWViZGM3NTVlMTZiMDNiYzM1MTY0M2FlNGRiNTVlNjMyY2RjYmJjYWIwMTAyYmMyNWJhODdjMGMzNmJkY2Y2YSJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_ec72867a62e04296b8c9b501a3fab22c",
+      "statement": "Plan parsing creates tasks from numbered steps, resolves runnable checks from the AC trace, rejects unknown dependencies and cycles, and assigns suitable single-step checks to lanes while leaving shared and cross-repo checks for merge; tasks lacking local checks are attest-only.",
+      "evidence": [
+        {
+          "resource": "repo://workflows/build-waves.md#L69-L71",
+          "version": "repo-lines-v1:sha256:0705d15c39ac29575e0035ca7892285aeab30f9c2f6b49b5589394fa5a26155d:eyJzZWxlY3RlZExpbmVDb3VudCI6MywiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiNDBkOWIwNzE0MDdiOWNhYzQ3ZmI3NzBmYjU3ZTNkYjVjODZjYTM5ZWYyN2Y0MDc4Y2YwOGU1YTY3MzkwNmJiZSIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiNDRlZDkxNmM4ZTcwNDI1YzI3NWIzMDRhYTAyNmI3MGQ2M2QzNDhiOWI4YTFmNGFiMjY1YTAxYjc0ZjhmOTU3MyIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiYjkzMDkzNDM1Yjc5OTNlMmYyM2Y1MDFhY2I4YjJhMzQ0YjZkMmQ5N2VjNzgyZTM1NWNjOGEwNDhmMjA2MDY1MCIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiYTNlYmQyNjRkOWMyN2I5ZDUxOGU3ZmQ4YjVmNTliODhkZTU0YjVmNTAyNjM1YzZjNTc4ZGI0ODhmOTRiMzIwOCJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_8069dd81bc5e4e7b88b8c0351a3eb581",
+      "statement": "Builds on describes existing code rather than task dependencies. The parser stores names_text and declared files from the full step body for routing and the tamper guard.",
+      "evidence": [
+        {
+          "resource": "repo://INSTRUCTIONS.md#L11-L11",
+          "version": "repo-lines-v1:sha256:72258355fdd9c62a2860b440c1e916c1034373119f331aec34abbcc53fea7893:eyJzZWxlY3RlZExpbmVDb3VudCI6MSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiNzIyNTgzNTVmZGQ5YzYyYTI4NjBiNDQwYzFlOTE2YzEwMzQzNzMxMTlmMzMxYWVjMzRhYmJjYzUzZmVhNzg5MyIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiNzIyNTgzNTVmZGQ5YzYyYTI4NjBiNDQwYzFlOTE2YzEwMzQzNzMxMTlmMzMxYWVjMzRhYmJjYzUzZmVhNzg5MyIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiMTdjMjdkOTczNzQwNWViZTg5ZTJmMTcxYTY5MzQ5YWJmMDAwZDY5NDY0ZWJmMDNlZDE4MDk3MTIxOTcxNTVjZiIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiYTYyZmRhZjMxYmUyODE4NGMwNjAxNzllMGZmNTM5OWY4YjcxMzBhODUzODRiMDk4ZDRkNjU3MzIzNWNjYmZkMiJ9"
+        },
+        {
+          "resource": "repo://workflows/spec-pipeline.md#L95-L95",
+          "version": "repo-lines-v1:sha256:851345eb86d87adc92fcd2869275bd49ffc8a00a7b05e58146b6f3a309a26e33:eyJzZWxlY3RlZExpbmVDb3VudCI6MSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiODUxMzQ1ZWI4NmQ4N2FkYzkyZmNkMjg2OTI3NWJkNDlmZmM4YTAwYTdiMDVlNTgxNDZiNmYzYTMwOWEyNmUzMyIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiODUxMzQ1ZWI4NmQ4N2FkYzkyZmNkMjg2OTI3NWJkNDlmZmM4YTAwYTdiMDVlNTgxNDZiNmYzYTMwOWEyNmUzMyIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiYjY5NjYxYTE2ZjI4ZGQ5NWRmOGM5MTllMzFjMjFiZTZhOTE0ZTJlZTliNWViYzI1MmQ2ZTAwY2FiMGZlZDVmMyIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiMDZlNGQ5ZThmZGU2Mjg4YTRhNTFmZTdiMDk0NGI1ZWJmY2JlYTI3Nzc3ODIyMGI0OTA4MDY1ODdmYjYwZGRlNiJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_1a0e030991404075b85ac7cd23b0556f",
+      "statement": "Wave routing prioritizes repairs and requires dependencies to be done and landed or resolved. It defers candidates at the lane cap or with declared file overlap; merge-only waves require outstanding merge or verification work.",
+      "evidence": [
+        {
+          "resource": "repo://workflows/build-waves.md#L73-L73",
+          "version": "repo-lines-v1:sha256:6561edc5b5d9650e398d34d567be135335df9f116b4d5b9c3722c1ee7959335e:eyJzZWxlY3RlZExpbmVDb3VudCI6MSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiNjU2MWVkYzViNWQ5NjUwZTM5OGQzNGQ1NjdiZTEzNTMzNWRmOWYxMTZiNGQ1YjljMzcyMmMxZWU3OTU5MzM1ZSIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiNjU2MWVkYzViNWQ5NjUwZTM5OGQzNGQ1NjdiZTEzNTMzNWRmOWYxMTZiNGQ1YjljMzcyMmMxZWU3OTU5MzM1ZSIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiNTk4YWU2NTRiZjNlMTc2MzA3YTkyMDdmYzgxZDc4MTQ3ZjU2ODNmM2NkYTU1ZjkyNmQ2OWVkMWUwZTNjYTllMiIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiY2EwNmZmM2E4YmQxN2U5ZDYxM2QwMWM2NTc5OGRkZTliYWVhNzIwOGI0MjZiNzYwZTllN2VlYzdmZWMwNjJiZSJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_9b4a73a0fb5a4057a05cc3363e316c81",
+      "statement": "Build state persists under .spec-ralph and status derives next actions from it; pause blocks new work while permitting in-flight results to be recorded, and resets are recovery actions rather than parallel copies of live work.",
+      "evidence": [
+        {
+          "resource": "repo://workflows/build-waves.md#L75-L75",
+          "version": "repo-lines-v1:sha256:79cc5d7083fa2a81de2be10fdb89f44404bb0fd1765c78c83c1a0e484de9b296:eyJzZWxlY3RlZExpbmVDb3VudCI6MSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiNzljYzVkNzA4M2ZhMmE4MWRlMmJlMTBmZGI4OWY0NDQwNGJiMGZkMTc2NWM3OGM4M2MxYTBlNDg0ZGU5YjI5NiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiNzljYzVkNzA4M2ZhMmE4MWRlMmJlMTBmZGI4OWY0NDQwNGJiMGZkMTc2NWM3OGM4M2MxYTBlNDg0ZGU5YjI5NiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiYTNlYmQyNjRkOWMyN2I5ZDUxOGU3ZmQ4YjVmNTliODhkZTU0YjVmNTAyNjM1YzZjNTc4ZGI0ODhmOTRiMzIwOCIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiMzBkOTg3YzEwYjQ2NzUyODMxOTg5ZmRjY2NhZjI1MGE4MDMwZWNjNmQyODVkYWIzYzNiZDAwNzllZmI3NGFhZSJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_376cf84b8ff2425dbe808025c0d7b9c4",
+      "statement": "The lane runner prepares an isolated worktree, runs the executor, commits edits, and writes checks to result.json. Exit zero indicates runner completion rather than verification, and pidfile contention exits 75.",
+      "evidence": [
+        {
+          "resource": "repo://workflows/build-waves.md#L93-L93",
+          "version": "repo-lines-v1:sha256:63a02b4b956d29c096f2dbbc05569cc8f0125d81b1e420ac6995fc19b1f444e6:eyJzZWxlY3RlZExpbmVDb3VudCI6MSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiNjNhMDJiNGI5NTZkMjljMDk2ZjJkYmJjMDU1NjljYzhmMDEyNWQ4MWIxZTQyMGFjNjk5NWZjMTliMWY0NDRlNiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiNjNhMDJiNGI5NTZkMjljMDk2ZjJkYmJjMDU1NjljYzhmMDEyNWQ4MWIxZTQyMGFjNjk5NWZjMTliMWY0NDRlNiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiNmU3Y2E5NDgwZGFmYjM1OTFlZGVkZDk0ODZmOTlkYzFmNWMwNzAyNTZmMzBjNjQwNWViMmQ3YjI1MzZiMWY4NSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiYWU2YmZhMjI0ZWYwZDBhMDIxZDU5YTc3OGVkMDliYWI4MThkMTBlZGQzNGUyMDVhNzRlOGZkYmEyNTQxNDlmZiJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_f5790c310877428ca0105a989c1f2c3f",
+      "statement": "A fresh lane measures first-iteration checks against the wave base; continuation and conflict work may lack that baseline.",
+      "evidence": [
+        {
+          "resource": "repo://workflows/build-waves.md#L93-L93",
+          "version": "repo-lines-v1:sha256:63a02b4b956d29c096f2dbbc05569cc8f0125d81b1e420ac6995fc19b1f444e6:eyJzZWxlY3RlZExpbmVDb3VudCI6MSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiNjNhMDJiNGI5NTZkMjljMDk2ZjJkYmJjMDU1NjljYzhmMDEyNWQ4MWIxZTQyMGFjNjk5NWZjMTliMWY0NDRlNiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiNjNhMDJiNGI5NTZkMjljMDk2ZjJkYmJjMDU1NjljYzhmMDEyNWQ4MWIxZTQyMGFjNjk5NWZjMTliMWY0NDRlNiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiNmU3Y2E5NDgwZGFmYjM1OTFlZGVkZDk0ODZmOTlkYzFmNWMwNzAyNTZmMzBjNjQwNWViMmQ3YjI1MzZiMWY4NSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiYWU2YmZhMjI0ZWYwZDBhMDIxZDU5YTc3OGVkMDliYWI4MThkMTBlZGQzNGUyMDVhNzRlOGZkYmEyNTQxNDlmZiJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_8616eea20e7a42c6a9a4a5fae604ac34",
+      "statement": "A new check passing on base can signal a plan defect. Missing named tests can make it vacuous, and detected non-runs do not pass lane verification.",
+      "evidence": [
+        {
+          "resource": "repo://INSTRUCTIONS.md#L13-L16",
+          "version": "repo-lines-v1:sha256:569e014012cb2d7844e53eefc2746b9cc0af5a6979349bc8a0af047de8a0c406:eyJzZWxlY3RlZExpbmVDb3VudCI6NCwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiZmFlOWE1OTlmZjlhMmQyNGUxMjRjMTExOTg4N2YwYWFhOThmMjlkNmVjZGIyYTg4ZmMyOTE1NDhjZWMzYTQyYiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiZmE1YTY2OWRkOTBkY2U0NmJlMWRiMzlkNTI0MTUwNDVmMWMzNTBmYTBmZGNmNGViM2IwOTg5NDAxMmJjMTliNCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiMjJlMTJkMWE1NjJjMWNkNThjZjNmNTIxZTI3NTYwNDYyYmI2NmM2ZWEzMzE4ZGIwMTMyZmMyMzZlYmRlZWI1YSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjAsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiZTNiMGM0NDI5OGZjMWMxNDlhZmJmNGM4OTk2ZmI5MjQyN2FlNDFlNDY0OWI5MzRjYTQ5NTk5MWI3ODUyYjg1NSJ9"
+        },
+        {
+          "resource": "repo://workflows/build-waves.md#L95-L98",
+          "version": "repo-lines-v1:sha256:f0740fbcdb9ae2679fb308ca194452dd7fefebd66dfc69159bc1b2e3e1e70d7d:eyJzZWxlY3RlZExpbmVDb3VudCI6NCwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiOWJlZmMzNmUzODE2ZWNhNjY4NmMyMTM3ODExYTc4M2I0YTAyMjAxZDRiNGQ3MzRiNThjYTFiZWU3MGYyOGU2MiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiZjA3M2MzOGY2OTEyZWI3NjU2YTllYzYxMmM2ZjU2MTIwNzE3NTMzNTVlMzliMWE3YTc3MDAxNjk2MGI2ZDA1NSIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiOWQ2ZDAyMjAyYTdhMmNjNmI1ZDVkMzMyM2YzZTczOTdkNzMzMTZhOThlZTYyNDNkMzYzYjA5Mzg1NGU0NGI3NyIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiZjAxMzc4OGYzODBmMmRmZjg3ZDc5ZTlkNTRkNGI1YzVkYjI4NzM0MTk2Yzk3Yzc5NDRjYWUzNTc1ZmE5ZmIyYiJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_f8f105dcb2054adc82bab90bb7b4be3b",
+      "statement": "Repository-wide Verification uses run-base failure-signature deltas shared by the lane runner, merge runner, and tracker, while ordinary AC checks get no baseline exemption.",
+      "evidence": [
+        {
+          "resource": "repo://workflows/build-waves.md#L98-L102",
+          "version": "repo-lines-v1:sha256:2448a4421bdf1416415dfd262ace7f9dd0efbb5b6cb75852be0de2d259b32692:eyJzZWxlY3RlZExpbmVDb3VudCI6NSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiZjA3M2MzOGY2OTEyZWI3NjU2YTllYzYxMmM2ZjU2MTIwNzE3NTMzNTVlMzliMWE3YTc3MDAxNjk2MGI2ZDA1NSIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiZjhjZDBmOGY4ZTJjZjY0ODlkM2EyZTgwYTFlOTg5NjJmNzczZTM1ZmQ0MDEyNjVkNDUwMjE1ODY2MDg0YTg2ZCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiYTA0OTUzNDJiNzBjZjU3MGVmODc2MmVlOTM1MTI2ODI3NTRhY2Q2NTBmOTkwZDJmNjQzMWNkOTViY2RjM2M2MiIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiMmJmY2RlZTg3NGY3ZjQzYTQ3MWE2ZDQ2ZDBlNjhiZGNiYmU4NDQxOTFkNTM2MGJkNTJjNDg0YjE0NWNmMTE5NSJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_2a8b9445ca874a4aa8a36ac285c0418f",
+      "statement": "Delta normalization masks volatile values and summary counts but retains distinct failures and assertion differences. The baseline is consumed as a multiset, so an extra identical failure occurrence counts as new.",
+      "evidence": [
+        {
+          "resource": "repo://workflows/build-waves.md#L100-L100",
+          "version": "repo-lines-v1:sha256:b158e99094b13081825777c0a13fc45f81349716fe2d34a3b2f33d598caecbee:eyJzZWxlY3RlZExpbmVDb3VudCI6MSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiYjE1OGU5OTA5NGIxMzA4MTgyNTc3N2MwYTEzZmM0NWY4MTM0OTcxNmZlMmQzNGEzYjJmMzNkNTk4Y2FlY2JlZSIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiYjE1OGU5OTA5NGIxMzA4MTgyNTc3N2MwYTEzZmM0NWY4MTM0OTcxNmZlMmQzNGEzYjJmMzNkNTk4Y2FlY2JlZSIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiZDYyNzIwMzFmZjU5NGQ0YWI4YTI3MDc4ODgwMTc0N2JjMDI0MzYxZmI4ZDdhYTQ2YzMxY2IzYjdhMjM5OTllOSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiNTBlOTUzZTNhYzVhOWI5ODQzNDdkYTYxOTVjOTNmMThkZTBiODM0NTVkOGUwMWZjYmJlYmM1NGNjYmUyYWUyNSJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_0f7b70df2fb14737a3e5f1e0e419e408",
+      "statement": "Timeouts, infrastructure failures, insufficient output or dependency traversal, and recorded environment drift prevent baseline-only acceptance; the comparison refusal does not itself prove a newly introduced code defect.",
+      "evidence": [
+        {
+          "resource": "repo://workflows/build-waves.md#L102-L102",
+          "version": "repo-lines-v1:sha256:f8cd0f8f8e2cf6489d3a2e80a1e98962f773e35fd401265d450215866084a86d:eyJzZWxlY3RlZExpbmVDb3VudCI6MSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiZjhjZDBmOGY4ZTJjZjY0ODlkM2EyZTgwYTFlOTg5NjJmNzczZTM1ZmQ0MDEyNjVkNDUwMjE1ODY2MDg0YTg2ZCIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiZjhjZDBmOGY4ZTJjZjY0ODlkM2EyZTgwYTFlOTg5NjJmNzczZTM1ZmQ0MDEyNjVkNDUwMjE1ODY2MDg0YTg2ZCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiZjAxMzc4OGYzODBmMmRmZjg3ZDc5ZTlkNTRkNGI1YzVkYjI4NzM0MTk2Yzk3Yzc5NDRjYWUzNTc1ZmE5ZmIyYiIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiMmJmY2RlZTg3NGY3ZjQzYTQ3MWE2ZDQ2ZDBlNjhiZGNiYmU4NDQxOTFkNTM2MGJkNTJjNDg0YjE0NWNmMTE5NSJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_0c6d4bd6e0d44253b7b8d169ff89926d",
+      "statement": "The tracker refuses changes to a check program or protected file unless the step names its path or basename. TypeSafe or the deterministic test-edit heuristic supplies attestation flags, and skipping a configured TypeSafe failure requires an explicit reason.",
+      "evidence": [
+        {
+          "resource": "repo://workflows/build-waves.md#L103-L105",
+          "version": "repo-lines-v1:sha256:2bfcdee874f7f43a471a6d46d0e68bdcbbe844191d5360bd52c484b145cf1195:eyJzZWxlY3RlZExpbmVDb3VudCI6MywiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiNDA3Y2ZiZmIxZWQyNTI1MjU4OTBhNDhhNGY3NDU4ZTZjZGEzNzI1N2MyMzNkMGQ4MjI0ZDhhMTA1YzBmOGY5OSIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiZDNlMmM3MDExYjgzOGZlMDJlYjViOTMwZGZjYjNkY2YwMmQ1YjY4MmM2NmEwZDdlNmRkMGMyNjZkZTE3ZGM2YSIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiYzBjZThlOWVlYWU5MjUyMjlhYWMxM2NiMTRkMTg2MjZkM2QzMjk3ZDYyMGM1Y2IwMThhZDhkYWQwYjY5N2U5YSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiMDIwYzliMjcwNzI4ZjIyMzI0ZGM5MjA5MzgzOTQxZmY4YWNjNWYyYzU4MjVhNTc3MDhmNmY5ZjY3OTExYTlmNCJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_3e339f734ab349d992eeba22a0b74c12",
+      "statement": "Passing lane iterations go to independent cross-vendor attestation; missing flag answers can require reattestation, a PROBLEM blocks FIXED closure, and non-fixed work iterates or returns to routing. Repeated defect verdicts across lanes trigger a configurable replan signal with the earlier findings.",
+      "evidence": [
+        {
+          "resource": "repo://workflows/build-waves.md#L105-L105",
+          "version": "repo-lines-v1:sha256:d3e2c7011b838fe02eb5b930dfcb3dcf02d5b682c66a0d7e6dd0c266de17dc6a:eyJzZWxlY3RlZExpbmVDb3VudCI6MSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiZDNlMmM3MDExYjgzOGZlMDJlYjViOTMwZGZjYjNkY2YwMmQ1YjY4MmM2NmEwZDdlNmRkMGMyNjZkZTE3ZGM2YSIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiZDNlMmM3MDExYjgzOGZlMDJlYjViOTMwZGZjYjNkY2YwMmQ1YjY4MmM2NmEwZDdlNmRkMGMyNjZkZTE3ZGM2YSIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiNzQyNDI3ZGIyYmU3YWY1OTY0OTAzZDhhNjA0OGE2YzQ5NjhkOTZhZTE5NGM0MWU5YTc1OThlYjRlMmMyNDI5OSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiMDIwYzliMjcwNzI4ZjIyMzI0ZGM5MjA5MzgzOTQxZmY4YWNjNWYyYzU4MjVhNTc3MDhmNmY5ZjY3OTExYTlmNCJ9"
+        },
+        {
+          "resource": "repo://workflows/build-waves.md#L146-L146",
+          "version": "repo-lines-v1:sha256:caf89538da993f8a1ed5f44fe1ae1207e8eb59150a125b5efa5810f107365a6a:eyJzZWxlY3RlZExpbmVDb3VudCI6MSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiY2FmODk1MzhkYTk5M2Y4YTFlZDVmNDRmZTFhZTEyMDdlOGViNTkxNTBhMTI1YjVlZmE1ODEwZjEwNzM2NWE2YSIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiY2FmODk1MzhkYTk5M2Y4YTFlZDVmNDRmZTFhZTEyMDdlOGViNTkxNTBhMTI1YjVlZmE1ODEwZjEwNzM2NWE2YSIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiY2VmZGY3OGJkOTJlYTg1NDc2MjE2ZjIxMWMxYzZhNjQ0ZmVhMjRlMTU5YjBkNzFhZjYyNjcwMjI2MzA0N2VhZSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiY2NjMDFiZWJjZTkxN2ViNzczZDZlODExZTM1ZDc0OWUxZjNhYjRiNDViNDY0OWZkNGE0MGJjNmZjZTg0ZWI0ZSJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_906376694b934deeb0d221a453131572",
+      "statement": "Reproduction handoff defaults on. Non-fixed attesters can submit up to five validated new-file reproductions; commands run without separate approval, and only a demonstrated failing test is retained as a mandatory lane check with deletion protection.",
+      "evidence": [
+        {
+          "resource": "repo://workflows/build-waves.md#L109-L109",
+          "version": "repo-lines-v1:sha256:bfb8c33c326d39282e865155234de344680946476c5cf3f75064da84993c6e3f:eyJzZWxlY3RlZExpbmVDb3VudCI6MSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiYmZiOGMzM2MzMjZkMzkyODJlODY1MTU1MjM0ZGUzNDQ2ODA5NDY0NzZjNWNmM2Y3NTA2NGRhODQ5OTNjNmUzZiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiYmZiOGMzM2MzMjZkMzkyODJlODY1MTU1MjM0ZGUzNDQ2ODA5NDY0NzZjNWNmM2Y3NTA2NGRhODQ5OTNjNmUzZiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiMDIwYzliMjcwNzI4ZjIyMzI0ZGM5MjA5MzgzOTQxZmY4YWNjNWYyYzU4MjVhNTc3MDhmNmY5ZjY3OTExYTlmNCIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiOWIyMmEzYjE1YmJmZGMxNDkzYzc4YzA1OGZhYjA3MDFjNDMxN2U5YTM0MzI1ZmM3MjI3NDdjYjQyZDJkZWZmNiJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_1bcfa24c38d84fa2b680737c6ff9b0c7",
+      "statement": "closeTask carries accepted reproductions forward when the owning task is closed or superseded rather than dropping them when work changes hands.",
+      "evidence": [
+        {
+          "resource": "repo://INSTRUCTIONS.md#L13-L13",
+          "version": "repo-lines-v1:sha256:fae9a599ff9a2d24e124c1119887f0aaa98f29d6ecdb2a88fc291548cec3a42b:eyJzZWxlY3RlZExpbmVDb3VudCI6MSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiZmFlOWE1OTlmZjlhMmQyNGUxMjRjMTExOTg4N2YwYWFhOThmMjlkNmVjZGIyYTg4ZmMyOTE1NDhjZWMzYTQyYiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiZmFlOWE1OTlmZjlhMmQyNGUxMjRjMTExOTg4N2YwYWFhOThmMjlkNmVjZGIyYTg4ZmMyOTE1NDhjZWMzYTQyYiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiMjJlMTJkMWE1NjJjMWNkNThjZjNmNTIxZTI3NTYwNDYyYmI2NmM2ZWEzMzE4ZGIwMTMyZmMyMzZlYmRlZWI1YSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiNmYxYWRiZjcyOTcyYmZlYThkYzUxODQwZDQ1N2VkNTMyZWU0NGU3ZTc5NjI5ZjJkOTBiZmRkNjljMzhkNzAxMyJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_fb5d7db6555d4272bfd3f3333587633b",
+      "statement": "reproMergeRows emits carried reproductions as strict checks at every merge, rather than permissive static assertions.",
+      "evidence": [
+        {
+          "resource": "repo://INSTRUCTIONS.md#L13-L13",
+          "version": "repo-lines-v1:sha256:fae9a599ff9a2d24e124c1119887f0aaa98f29d6ecdb2a88fc291548cec3a42b:eyJzZWxlY3RlZExpbmVDb3VudCI6MSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiZmFlOWE1OTlmZjlhMmQyNGUxMjRjMTExOTg4N2YwYWFhOThmMjlkNmVjZGIyYTg4ZmMyOTE1NDhjZWMzYTQyYiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiZmFlOWE1OTlmZjlhMmQyNGUxMjRjMTExOTg4N2YwYWFhOThmMjlkNmVjZGIyYTg4ZmMyOTE1NDhjZWMzYTQyYiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiMjJlMTJkMWE1NjJjMWNkNThjZjNmNTIxZTI3NTYwNDYyYmI2NmM2ZWEzMzE4ZGIwMTMyZmMyMzZlYmRlZWI1YSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiNmYxYWRiZjcyOTcyYmZlYThkYzUxODQwZDQ1N2VkNTMyZWU0NGU3ZTc5NjI5ZjJkOTBiZmRkNjljMzhkNzAxMyJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_27beeb7213974b33b43169aca219886a",
+      "statement": "The shared check-delta non-run detector refuses Node file-only output after an unindented 1..0, cached or count-less Go output, and all-skipped runs even if the command exits successfully.",
+      "evidence": [
+        {
+          "resource": "repo://INSTRUCTIONS.md#L13-L16",
+          "version": "repo-lines-v1:sha256:569e014012cb2d7844e53eefc2746b9cc0af5a6979349bc8a0af047de8a0c406:eyJzZWxlY3RlZExpbmVDb3VudCI6NCwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiZmFlOWE1OTlmZjlhMmQyNGUxMjRjMTExOTg4N2YwYWFhOThmMjlkNmVjZGIyYTg4ZmMyOTE1NDhjZWMzYTQyYiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiZmE1YTY2OWRkOTBkY2U0NmJlMWRiMzlkNTI0MTUwNDVmMWMzNTBmYTBmZGNmNGViM2IwOTg5NDAxMmJjMTliNCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiMjJlMTJkMWE1NjJjMWNkNThjZjNmNTIxZTI3NTYwNDYyYmI2NmM2ZWEzMzE4ZGIwMTMyZmMyMzZlYmRlZWI1YSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjAsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiZTNiMGM0NDI5OGZjMWMxNDlhZmJmNGM4OTk2ZmI5MjQyN2FlNDFlNDY0OWI5MzRjYTQ5NTk5MWI3ODUyYjg1NSJ9"
+        },
+        {
+          "resource": "repo://workflows/build-waves.md#L97-L98",
+          "version": "repo-lines-v1:sha256:63e990146b711da56baf42341efe1554e7cc41c17d38798e35853dd1632e61bc:eyJzZWxlY3RlZExpbmVDb3VudCI6MiwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiZjY5OTRiYTJjNGM5YzIxMjEwZTg3NDU3NGRhNDJhOTljNzc0ODM5NDVhMjBlZmJjY2YzN2JiYzA5MzIyNTY1YyIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiZjA3M2MzOGY2OTEyZWI3NjU2YTllYzYxMmM2ZjU2MTIwNzE3NTMzNTVlMzliMWE3YTc3MDAxNjk2MGI2ZDA1NSIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiYWU2YmZhMjI0ZWYwZDBhMDIxZDU5YTc3OGVkMDliYWI4MThkMTBlZGQzNGUyMDVhNzRlOGZkYmEyNTQxNDlmZiIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiZjAxMzc4OGYzODBmMmRmZjg3ZDc5ZTlkNTRkNGI1YzVkYjI4NzM0MTk2Yzk3Yzc5NDRjYWUzNTc1ZmE5ZmIyYiJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_5aa5f49b3acb4a6da952b13af2b89157",
+      "statement": "Known proof limits include zero-test credit for static_assertion-tagged Node checks or extensionless test files and a recording refusal when a host-passing lane fails in the approved environment.",
+      "evidence": [
+        {
+          "resource": "repo://INSTRUCTIONS.md#L16-L16",
+          "version": "repo-lines-v1:sha256:fa5a669dd90dce46be1db39d52415045f1c350fa0fdcf4eb3b09894012bc19b4:eyJzZWxlY3RlZExpbmVDb3VudCI6MSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiZmE1YTY2OWRkOTBkY2U0NmJlMWRiMzlkNTI0MTUwNDVmMWMzNTBmYTBmZGNmNGViM2IwOTg5NDAxMmJjMTliNCIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiZmE1YTY2OWRkOTBkY2U0NmJlMWRiMzlkNTI0MTUwNDVmMWMzNTBmYTBmZGNmNGViM2IwOTg5NDAxMmJjMTliNCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiOTFiZmExMTEzODJiYzc2ZDljZjVjMDk0YTFkNzA5ZGFmMTliZDViZWFhNjQwYzU2ZWYwMDViNWFhNmM2YmQxMSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjAsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiZTNiMGM0NDI5OGZjMWMxNDlhZmJmNGM4OTk2ZmI5MjQyN2FlNDFlNDY0OWI5MzRjYTQ5NTk5MWI3ODUyYjg1NSJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_bb1a665f68b4419098edf78eaf2404c2",
+      "statement": "Wave merge applies done branches in integration order and continues after individual conflicts; setup failure restores pre-merge heads, and the tracker creates repairs and defers checks for unlanded work. Eligible verification retries do not consume a new implementation wave.",
+      "evidence": [
+        {
+          "resource": "repo://workflows/build-waves.md#L130-L130",
+          "version": "repo-lines-v1:sha256:e5d73a34acf6b76de1b75822067727146dd3c88688de54c2323ed6185d1acb1c:eyJzZWxlY3RlZExpbmVDb3VudCI6MSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiZTVkNzNhMzRhY2Y2Yjc2ZGUxYjc1ODIyMDY3NzI3MTQ2ZGQzYzg4Njg4ZGU1NGMyMzIzZWQ2MTg1ZDFhY2IxYyIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiZTVkNzNhMzRhY2Y2Yjc2ZGUxYjc1ODIyMDY3NzI3MTQ2ZGQzYzg4Njg4ZGU1NGMyMzIzZWQ2MTg1ZDFhY2IxYyIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiZGFmYzBjY2YwMmMzYmMxNGQwMWY3NWZlZTYwMTA5MDgxNWZhYmZhMDc0OGU1MDI5NGNjY2JlMzllODU5ZDBjOCIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiN2JkYzA1OGYzZmRmYTYzYTYzOTY3YmIyZGZhMjFmMzZjMTRiMWEyZjhkMzA1ZTM0NDIwOWViM2Y3Y2FiNjlkOCJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_0e42f7b8005647c7966123d5e5a56423",
+      "statement": "Standard wave gates derive light or full scope from the merged diff and risk, require independent attestation for carried findings, and turn adopted critical or major findings into repair work with single finding ownership. A wave without landed work or carried findings can require no review.",
+      "evidence": [
+        {
+          "resource": "repo://workflows/build-waves.md#L132-L132",
+          "version": "repo-lines-v1:sha256:eb50fb03cffeaadac1b7c8f52b0850cdc42af5706356c11a5b502dadc2c2ce4f:eyJzZWxlY3RlZExpbmVDb3VudCI6MSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiZWI1MGZiMDNjZmZlYWFkYWMxYjdjOGY1MmIwODUwY2RjNDJhZjU3MDYzNTZjMTFhNWI1MDJkYWRjMmMyY2U0ZiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiZWI1MGZiMDNjZmZlYWFkYWMxYjdjOGY1MmIwODUwY2RjNDJhZjU3MDYzNTZjMTFhNWI1MDJkYWRjMmMyY2U0ZiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiZDJmZWRjZDgzNDY0ZWE1YjIxMzZkM2JkZGRkZTI0Zjk5Yzk5NDRkYmM0ZjgzZTdmN2I5NzU4NzM1NzQ1MzZiNSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiZDkyYjVkZWQ3YmYxOGU3OGY0MDRmZmUyM2FkMjEwN2VjNmY4ODY5NzdhNTM1MDgxYjNjZjJiNjhlNWEzNDk1MiJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_0ba4e52f3cae4f24bd7f74890a88fb2e",
+      "statement": "Opt-in reduced review uses focused verification between full cumulative review boundaries, escalates on conflicts or missing verify coverage, and requires full review at completion. The policy and interval are fixed on resume; the interval defaults to two waves.",
+      "evidence": [
+        {
+          "resource": "repo://workflows/build-waves.md#L132-L132",
+          "version": "repo-lines-v1:sha256:eb50fb03cffeaadac1b7c8f52b0850cdc42af5706356c11a5b502dadc2c2ce4f:eyJzZWxlY3RlZExpbmVDb3VudCI6MSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiZWI1MGZiMDNjZmZlYWFkYWMxYjdjOGY1MmIwODUwY2RjNDJhZjU3MDYzNTZjMTFhNWI1MDJkYWRjMmMyY2U0ZiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiZWI1MGZiMDNjZmZlYWFkYWMxYjdjOGY1MmIwODUwY2RjNDJhZjU3MDYzNTZjMTFhNWI1MDJkYWRjMmMyY2U0ZiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiZDJmZWRjZDgzNDY0ZWE1YjIxMzZkM2JkZGRkZTI0Zjk5Yzk5NDRkYmM0ZjgzZTdmN2I5NzU4NzM1NzQ1MzZiNSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiZDkyYjVkZWQ3YmYxOGU3OGY0MDRmZmUyM2FkMjEwN2VjNmY4ODY5NzdhNTM1MDgxYjNjZjJiNjhlNWEzNDk1MiJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_4f99237d10ec413e9967508aa4d71208",
+      "statement": "startDeployment binds new-rules wave gate deployments to the parent build's approved environment recipe even though the gate is a separate review run.",
+      "evidence": [
+        {
+          "resource": "repo://INSTRUCTIONS.md#L9-L9",
+          "version": "repo-lines-v1:sha256:e24e3b13c3a86a1db045122d1d9ca41ae59b3944203dae7c2203ad7e830fbcc8:eyJzZWxlY3RlZExpbmVDb3VudCI6MSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiZTI0ZTNiMTNjM2E4NmExZGIwNDUxMjJkMWQ5Y2E0MWFlNTliMzk0NDIwM2RhZTdjMjIwM2FkN2U4MzBmYmNjOCIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiZTI0ZTNiMTNjM2E4NmExZGIwNDUxMjJkMWQ5Y2E0MWFlNTliMzk0NDIwM2RhZTdjMjIwM2FkN2U4MzBmYmNjOCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiZGU4MmY1MGIzYTk5YmJhNDJiMDQ3OGIzZGUyZDNlOTE4MTM4YzkwZWYyYTliMTVmZGFkYjNiNjNiODE0MjYwNiIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiMjJlMTJkMWE1NjJjMWNkNThjZjNmNTIxZTI3NTYwNDYyYmI2NmM2ZWEzMzE4ZGIwMTMyZmMyMzZlYmRlZWI1YSJ9"
+        },
+        {
+          "resource": "repo://workflows/build-waves.md#L132-L132",
+          "version": "repo-lines-v1:sha256:eb50fb03cffeaadac1b7c8f52b0850cdc42af5706356c11a5b502dadc2c2ce4f:eyJzZWxlY3RlZExpbmVDb3VudCI6MSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiZWI1MGZiMDNjZmZlYWFkYWMxYjdjOGY1MmIwODUwY2RjNDJhZjU3MDYzNTZjMTFhNWI1MDJkYWRjMmMyY2U0ZiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiZWI1MGZiMDNjZmZlYWFkYWMxYjdjOGY1MmIwODUwY2RjNDJhZjU3MDYzNTZjMTFhNWI1MDJkYWRjMmMyY2U0ZiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiZDJmZWRjZDgzNDY0ZWE1YjIxMzZkM2JkZGRkZTI0Zjk5Yzk5NDRkYmM0ZjgzZTdmN2I5NzU4NzM1NzQ1MzZiNSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiZDkyYjVkZWQ3YmYxOGU3OGY0MDRmZmUyM2FkMjEwN2VjNmY4ODY5NzdhNTM1MDgxYjNjZjJiNjhlNWEzNDk1MiJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_a0f0322eeadb478ba074586d4d8cd736",
+      "statement": "A merge-backed FIXED gate attestation cites the merge's verified receipt for the finding; gateFindingCheck ties the receipt to the gated finding and source.",
+      "evidence": [
+        {
+          "resource": "repo://INSTRUCTIONS.md#L14-L14",
+          "version": "repo-lines-v1:sha256:5b8d82c6d07bfe243cb61852e159e9ba3a9c88fa0d4bec9c64092665e25e156a:eyJzZWxlY3RlZExpbmVDb3VudCI6MSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiNWI4ZDgyYzZkMDdiZmUyNDNjYjYxODUyZTE1OWU5YmEzYTljODhmYTBkNGJlYzljNjQwOTI2NjVlMjVlMTU2YSIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiNWI4ZDgyYzZkMDdiZmUyNDNjYjYxODUyZTE1OWU5YmEzYTljODhmYTBkNGJlYzljNjQwOTI2NjVlMjVlMTU2YSIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiYWYwYzcxOWI4OTY2N2YwOGJjYzg5MGM5YmU3YTk4YzhlOTE1OGM2MTI3ZDMxYmQyM2E1ZjAzMDkyMTNiODg3YiIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjIsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiNzFlNDA0ZjY5NmUwODA4NDBkZjdhYWQyMTU2MDZhMzI2Y2JiNjc5YzFlNjAwOGQ1YWExMGViOWQ2OTJhNjBlNCJ9"
+        },
+        {
+          "resource": "repo://integrations/runtime-evidence.md#L52-L58",
+          "version": "repo-lines-v1:sha256:c35806b57ba5204c24341bc8b37f54888ff215ef588a6c2ef21878457c3f559f:eyJzZWxlY3RlZExpbmVDb3VudCI6NywiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiMDFiYTQ3MTljODBiNmZlOTExYjA5MWE3YzA1MTI0YjY0ZWVlY2U5NjRlMDljMDU4ZWY4Zjk4MDVkYWNhNTQ2YiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMDFiYTQ3MTljODBiNmZlOTExYjA5MWE3YzA1MTI0YjY0ZWVlY2U5NjRlMDljMDU4ZWY4Zjk4MDVkYWNhNTQ2YiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiY2YzMTU0N2U0ZmM2YzIzY2ExYWQwOWUwYmQzMzRlNThlYjkyMWU0ZjM0YmVmZjNjNjI1MTkwMjQ5NjVlMGJlOSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiYTg5ZjRlYzA0NDFhZDNkMTIyMzFkZGM3NzJjMzMwMzgwNTExMzdlYjRiODBhZTM0YzYwYjgyMGU4MjM5MTczOSJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_7f56102f85d24c3aac19a5732b6fec16",
+      "statement": "Task resolution transfers checks, AC delivery and findings to a replacement, moves responsibilities onto the base and gate, or records a waiver as appropriate. Unsafe active-lane, dependency, and cross-repo handoffs are refused, and resolution requires another merge to restore verification.",
+      "evidence": [
+        {
+          "resource": "repo://workflows/build-waves.md#L134-L134",
+          "version": "repo-lines-v1:sha256:65d2e6b5d26f84beca237cc1c25e4d7e120820b0c51055b8fa0a4989cd14a100:eyJzZWxlY3RlZExpbmVDb3VudCI6MSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiNjVkMmU2YjVkMjZmODRiZWNhMjM3Y2MxYzI1ZTRkN2UxMjA4MjBiMGM1MTA1NWI4ZmEwYTQ5ODljZDE0YTEwMCIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiNjVkMmU2YjVkMjZmODRiZWNhMjM3Y2MxYzI1ZTRkN2UxMjA4MjBiMGM1MTA1NWI4ZmEwYTQ5ODljZDE0YTEwMCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiN2JkYzA1OGYzZmRmYTYzYTYzOTY3YmIyZGZhMjFmMzZjMTRiMWEyZjhkMzA1ZTM0NDIwOWViM2Y3Y2FiNjlkOCIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiMjQ4Yzk1MWRmYjI2YTRjY2JmMjJkMWRmOGE3ODk0ZmRlY2U1OTM4MTJhY2FmYWMyMjY5MDk0NTQ0MjcxMmFkYiJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_569f02de46914bf3a091dd9de9017ccc",
+      "statement": "Complete closure refuses open work, deferred checks, merge errors, post-assignment changes, and unsatisfied verification or gate state; other exits retain residue in the report. The skill calls for merged-worktree QA for user-visible flows and disclosure when unattended execution omits it.",
+      "evidence": [
+        {
+          "resource": "repo://workflows/build-waves.md#L134-L134",
+          "version": "repo-lines-v1:sha256:65d2e6b5d26f84beca237cc1c25e4d7e120820b0c51055b8fa0a4989cd14a100:eyJzZWxlY3RlZExpbmVDb3VudCI6MSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiNjVkMmU2YjVkMjZmODRiZWNhMjM3Y2MxYzI1ZTRkN2UxMjA4MjBiMGM1MTA1NWI4ZmEwYTQ5ODljZDE0YTEwMCIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiNjVkMmU2YjVkMjZmODRiZWNhMjM3Y2MxYzI1ZTRkN2UxMjA4MjBiMGM1MTA1NWI4ZmEwYTQ5ODljZDE0YTEwMCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiN2JkYzA1OGYzZmRmYTYzYTYzOTY3YmIyZGZhMjFmMzZjMTRiMWEyZjhkMzA1ZTM0NDIwOWViM2Y3Y2FiNjlkOCIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiMjQ4Yzk1MWRmYjI2YTRjY2JmMjJkMWRmOGE3ODk0ZmRlY2U1OTM4MTJhY2FmYWMyMjY5MDk0NTQ0MjcxMmFkYiJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_f6dacbec11a44a3f91af3e7b3e0d93a4",
+      "statement": "For rules: 2, complete revalidates the latest wave's merge evidence and requires the latest receipt for each required claim to be verified against the applicable target and source; an earlier verified receipt does not rescue a later blocked one.",
+      "evidence": [
+        {
+          "resource": "repo://INSTRUCTIONS.md#L9-L9",
+          "version": "repo-lines-v1:sha256:e24e3b13c3a86a1db045122d1d9ca41ae59b3944203dae7c2203ad7e830fbcc8:eyJzZWxlY3RlZExpbmVDb3VudCI6MSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiZTI0ZTNiMTNjM2E4NmExZGIwNDUxMjJkMWQ5Y2E0MWFlNTliMzk0NDIwM2RhZTdjMjIwM2FkN2U4MzBmYmNjOCIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiZTI0ZTNiMTNjM2E4NmExZGIwNDUxMjJkMWQ5Y2E0MWFlNTliMzk0NDIwM2RhZTdjMjIwM2FkN2U4MzBmYmNjOCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiZGU4MmY1MGIzYTk5YmJhNDJiMDQ3OGIzZGUyZDNlOTE4MTM4YzkwZWYyYTliMTVmZGFkYjNiNjNiODE0MjYwNiIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiMjJlMTJkMWE1NjJjMWNkNThjZjNmNTIxZTI3NTYwNDYyYmI2NmM2ZWEzMzE4ZGIwMTMyZmMyMzZlYmRlZWI1YSJ9"
+        },
+        {
+          "resource": "repo://integrations/runtime-evidence.md#L95-L105",
+          "version": "repo-lines-v1:sha256:67ea8f95589c11b8899c9432dc872dc74c39a3651cc5c7d0c837918747003a84:eyJzZWxlY3RlZExpbmVDb3VudCI6MTEsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjY1ZWQ3ODQxYzIzZWJiNzQxYmU5YTYwMmRkMjE3Yjk5OTBjMjI1ZGMzMjg3ZmIyMzY4NjJlNDM1MjA3NTg3YTciLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjI0OTFiYTVhNjIxNTA2ZDQ2ZWVjYzFmOWYxZjA2MWJmODUwNmNkN2E4M2UyMDczM2M5NjM0ZTFkZjE4YmVkZjMiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6ImVmYmI4N2QxYmEzODhhMWIwNWRiODE3Njg0ZjRkM2ZiMzZiZTJlYjk2NDhiZDIzMGIxZjVmZTUyYjZlNzAwNmEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjowLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImUzYjBjNDQyOThmYzFjMTQ5YWZiZjRjODk5NmZiOTI0MjdhZTQxZTQ2NDliOTM0Y2E0OTU5OTFiNzg1MmI4NTUifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_fa8dd1c1f43c4966a8485961d9a8c404",
+      "statement": "proofSection reads the last merge into the opening proof table in report.md; the table presents recorded proof rather than performing an independent check.",
+      "evidence": [
+        {
+          "resource": "repo://INSTRUCTIONS.md#L10-L10",
+          "version": "repo-lines-v1:sha256:8a4945bc4f19897a75b3b5d1b2392c5eb437d54daa2240721c39942be082a093:eyJzZWxlY3RlZExpbmVDb3VudCI6MSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiOGE0OTQ1YmM0ZjE5ODk3YTc1YjNiNWQxYjIzOTJjNWViNDM3ZDU0ZGFhMjI0MDcyMWMzOTk0MmJlMDgyYTA5MyIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiOGE0OTQ1YmM0ZjE5ODk3YTc1YjNiNWQxYjIzOTJjNWViNDM3ZDU0ZGFhMjI0MDcyMWMzOTk0MmJlMDgyYTA5MyIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiN2RhNjE3MzM1MGJhYjE1ZWU3ZGJhYWU5YWEyMzBmNmZhZjlkNDY5M2NmOGVmNjk1ZjAwMzE4NzZhN2Q2YjQ4OCIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiYWYwYzcxOWI4OTY2N2YwOGJjYzg5MGM5YmU3YTk4YzhlOTE1OGM2MTI3ZDMxYmQyM2E1ZjAzMDkyMTNiODg3YiJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_3fe8150da1df48dd8e3ea2ee7cab1256",
+      "statement": "New builds refuse property pins, a Property files section, and runnable checks invoking tlc-check.sh but not prose mentions. Optional spec-guard runs formal checks after a complete build on operator-selected known issues and produces a guards document.",
+      "evidence": [
+        {
+          "resource": "repo://INSTRUCTIONS.md#L3-L12",
+          "version": "repo-lines-v1:sha256:b20ebd9a915cf9f06f5e4826df243ca6155f511ff18adfef0b71a98d69cd0685:eyJzZWxlY3RlZExpbmVDb3VudCI6MTAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjIzNDg4N2RiYWY4YWQ2OTQyNjBlOWYzNTEwNjM1NGQzMWM1MjdmMzE0NzA1MzlmZTNiMTdhMmVlNWUwOTExNTgiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImNmZmE4M2RkYmFlYmZmMTdmYzMyYjU2Y2JlYWViZDM0MGM3ODIyMjQyMjNkM2VlMDg1MDZmODEzZDk5YzA5MDQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjoyLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjhiODUyYWM2N2ZkZjM5MDFmOTIwZGNlNzEyYzUyYTYxOTVjMWIyMjIwMDk3NGJlMjUyNmU0YjlmZDY4MGFlYWYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjkxYmZhMTExMzgyYmM3NmQ5Y2Y1YzA5NGExZDcwOWRhZjE5YmQ1YmVhYTY0MGM1NmVmMDA1YjVhYTZjNmJkMTEifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_9fdf060d66a748eaa1b52e82d8616a06",
+      "statement": "Build defaults are three concurrent lanes, five iterations per lane, and eight waves; login PATH, setup, executor, attester, review roster, and QA MCP servers are configurable.",
+      "evidence": [
+        {
+          "resource": "repo://workflows/build-waves.md#L146-L146",
+          "version": "repo-lines-v1:sha256:caf89538da993f8a1ed5f44fe1ae1207e8eb59150a125b5efa5810f107365a6a:eyJzZWxlY3RlZExpbmVDb3VudCI6MSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiY2FmODk1MzhkYTk5M2Y4YTFlZDVmNDRmZTFhZTEyMDdlOGViNTkxNTBhMTI1YjVlZmE1ODEwZjEwNzM2NWE2YSIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiY2FmODk1MzhkYTk5M2Y4YTFlZDVmNDRmZTFhZTEyMDdlOGViNTkxNTBhMTI1YjVlZmE1ODEwZjEwNzM2NWE2YSIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiY2VmZGY3OGJkOTJlYTg1NDc2MjE2ZjIxMWMxYzZhNjQ0ZmVhMjRlMTU5YjBkNzFhZjYyNjcwMjI2MzA0N2VhZSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiY2NjMDFiZWJjZTkxN2ViNzczZDZlODExZTM1ZDc0OWUxZjNhYjRiNDViNDY0OWZkNGE0MGJjNmZjZTg0ZWI0ZSJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_292ed375de614706a7cf7cc0c85258e0",
+      "statement": "Unattended defaults off and authorizes dispatch of mechanical actions; the tracker does not launch worker processes itself, and gate and close remain decision points.",
+      "evidence": [
+        {
+          "resource": "repo://workflows/build-waves.md#L146-L146",
+          "version": "repo-lines-v1:sha256:caf89538da993f8a1ed5f44fe1ae1207e8eb59150a125b5efa5810f107365a6a:eyJzZWxlY3RlZExpbmVDb3VudCI6MSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiY2FmODk1MzhkYTk5M2Y4YTFlZDVmNDRmZTFhZTEyMDdlOGViNTkxNTBhMTI1YjVlZmE1ODEwZjEwNzM2NWE2YSIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiY2FmODk1MzhkYTk5M2Y4YTFlZDVmNDRmZTFhZTEyMDdlOGViNTkxNTBhMTI1YjVlZmE1ODEwZjEwNzM2NWE2YSIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiY2VmZGY3OGJkOTJlYTg1NDc2MjE2ZjIxMWMxYzZhNjQ0ZmVhMjRlMTU5YjBkNzFhZjYyNjcwMjI2MzA0N2VhZSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiY2NjMDFiZWJjZTkxN2ViNzczZDZlODExZTM1ZDc0OWUxZjNhYjRiNDViNDY0OWZkNGE0MGJjNmZjZTg0ZWI0ZSJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_53e65fa5ac74489f87d2ae05758402f0",
+      "statement": "Workspace builds bind each step to one repository and hold exclusive claims on listed repositories until close, refusing overlapping builds and unsuitable layouts, dirty repos, ambiguous check locations, and light workspace mode.",
+      "evidence": [
+        {
+          "resource": "repo://workflows/build-waves.md#L150-L150",
+          "version": "repo-lines-v1:sha256:8cf84221a50fb90b94a25cb994d4505d35981e148f63caab6602e77b3491a23b:eyJzZWxlY3RlZExpbmVDb3VudCI6MSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiOGNmODQyMjFhNTBmYjkwYjk0YTI1Y2I5OTRkNDUwNWQzNTk4MWUxNDhmNjNjYWFiNjYwMmU3N2IzNDkxYTIzYiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiOGNmODQyMjFhNTBmYjkwYjk0YTI1Y2I5OTRkNDUwNWQzNTk4MWUxNDhmNjNjYWFiNjYwMmU3N2IzNDkxYTIzYiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiY2NjMDFiZWJjZTkxN2ViNzczZDZlODExZTM1ZDc0OWUxZjNhYjRiNDViNDY0OWZkNGE0MGJjNmZjZTg0ZWI0ZSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiZjcyNmZhNGIxNTk0NGU5MzExOGQ4MjU4NTliOGYyZGIyODM0Mjg5OWY4MWJlMjlhOTg1NGQ2MjczNDk0Njg5NCJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_12bf49ec4820461bb2a38cdd8ed8c570",
+      "statement": "Workspace checks identify their repository with SR_REPO and cross-repository checks use the merged SPEC_RALPH_WS. Merge verification can attempt failure attribution by rerunning with individual repos at wave base, but partial or inconclusive results do not establish attribution.",
+      "evidence": [
+        {
+          "resource": "repo://workflows/build-waves.md#L150-L150",
+          "version": "repo-lines-v1:sha256:8cf84221a50fb90b94a25cb994d4505d35981e148f63caab6602e77b3491a23b:eyJzZWxlY3RlZExpbmVDb3VudCI6MSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiOGNmODQyMjFhNTBmYjkwYjk0YTI1Y2I5OTRkNDUwNWQzNTk4MWUxNDhmNjNjYWFiNjYwMmU3N2IzNDkxYTIzYiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiOGNmODQyMjFhNTBmYjkwYjk0YTI1Y2I5OTRkNDUwNWQzNTk4MWUxNDhmNjNjYWFiNjYwMmU3N2IzNDkxYTIzYiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiY2NjMDFiZWJjZTkxN2ViNzczZDZlODExZTM1ZDc0OWUxZjNhYjRiNDViNDY0OWZkNGE0MGJjNmZjZTg0ZWI0ZSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiZjcyNmZhNGIxNTk0NGU5MzExOGQ4MjU4NTliOGYyZGIyODM0Mjg5OWY4MWJlMjlhOTg1NGQ2MjczNDk0Njg5NCJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_080faa944a8544069209beb9e0ab628a",
+      "statement": "Push prevention and post-merge remote observation are backstops, not a shell sandbox or attribution proof. Unresolved observation holds the run until handled with attribution evidence.",
+      "evidence": [
+        {
+          "resource": "repo://workflows/build-waves.md#L152-L152",
+          "version": "repo-lines-v1:sha256:b3d7cd545a72e3f21dfa5180a1b8e84dff07fe7d1f9207733fcb7d64b157eafd:eyJzZWxlY3RlZExpbmVDb3VudCI6MSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiYjNkN2NkNTQ1YTcyZTNmMjFkZmE1MTgwYTFiOGU4NGRmZjA3ZmU3ZDFmOTIwNzczM2ZjYjdkNjRiMTU3ZWFmZCIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiYjNkN2NkNTQ1YTcyZTNmMjFkZmE1MTgwYTFiOGU4NGRmZjA3ZmU3ZDFmOTIwNzczM2ZjYjdkNjRiMTU3ZWFmZCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiMjE1YWUzMGYyY2ZjMjBhOWYzZDQ4MTNjOGZiNTMyNDI4MGI4ZThlYTBlNjIzMjdmZDQ5NjY4M2Q0ZjAxOTRjNyIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiODFjN2U4ZjhlYmRiZDY5MzBiNWFjYjY5MmJlODI1YmI1NjQ3ZDZiZTk4M2ZjODdjMTQ1Yzk1NmNiMDgzYmM2NyJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_88b49ab7440745fd8c7240c0b074441c",
+      "statement": "Implementation contract tests record synthetic runner results; fixed-seed sequences run in process and against a real server and check state invariants, unchanged state on refusals, and acceptance of suggested next actions.",
+      "evidence": [
+        {
+          "resource": "repo://workflows/build-waves.md#L156-L156",
+          "version": "repo-lines-v1:sha256:7d5dcc6756b981f6d453a3420a4ddec37b42a408db153bb436c14af7898f57d7:eyJzZWxlY3RlZExpbmVDb3VudCI6MSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiN2Q1ZGNjNjc1NmI5ODFmNmQ0NTNhMzQyMGE0ZGRlYzM3YjQyYTQwOGRiMTUzYmI0MzZjMTRhZjc4OThmNTdkNyIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiN2Q1ZGNjNjc1NmI5ODFmNmQ0NTNhMzQyMGE0ZGRlYzM3YjQyYTQwOGRiMTUzYmI0MzZjMTRhZjc4OThmNTdkNyIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiODFjN2U4ZjhlYmRiZDY5MzBiNWFjYjY5MmJlODI1YmI1NjQ3ZDZiZTk4M2ZjODdjMTQ1Yzk1NmNiMDgzYmM2NyIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjAsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiZTNiMGM0NDI5OGZjMWMxNDlhZmJmNGM4OTk2ZmI5MjQyN2FlNDFlNDY0OWI5MzRjYTQ5NTk5MWI3ODUyYjg1NSJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_dd28cf27306841e7928e91da65893cad",
+      "statement": "The realignment suite has an end-to-end regression, a proof report test, and distinct transfer and strict merge reproduction tests. The earlier handoff fixture covers runner acceptance and rejection with fake executors, while runner and reliability tests exercise delta behavior.",
+      "evidence": [
+        {
+          "resource": "repo://INSTRUCTIONS.md#L10-L15",
+          "version": "repo-lines-v1:sha256:7b2604d87a31e0198ae3b78d402ccb07eb7e89bccea1987bdb0cb9f03f96bd4f:eyJzZWxlY3RlZExpbmVDb3VudCI6NiwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiOGE0OTQ1YmM0ZjE5ODk3YTc1YjNiNWQxYjIzOTJjNWViNDM3ZDU0ZGFhMjI0MDcyMWMzOTk0MmJlMDgyYTA5MyIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiZjMxOWQxMDEzYWY1ZmFmNmNhYzk5ZjgwOGQ5ODA5MzFhMmEyMGJhZGYwNGE5NGM0MjU5ZmIwYzAzMTZhMGIxYiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiN2RhNjE3MzM1MGJhYjE1ZWU3ZGJhYWU5YWEyMzBmNmZhZjlkNDY5M2NmOGVmNjk1ZjAwMzE4NzZhN2Q2YjQ4OCIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjEsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiZmE1YTY2OWRkOTBkY2U0NmJlMWRiMzlkNTI0MTUwNDVmMWMzNTBmYTBmZGNmNGViM2IwOTg5NDAxMmJjMTliNCJ9"
+        },
+        {
+          "resource": "repo://workflows/build-waves.md#L156-L156",
+          "version": "repo-lines-v1:sha256:7d5dcc6756b981f6d453a3420a4ddec37b42a408db153bb436c14af7898f57d7:eyJzZWxlY3RlZExpbmVDb3VudCI6MSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiN2Q1ZGNjNjc1NmI5ODFmNmQ0NTNhMzQyMGE0ZGRlYzM3YjQyYTQwOGRiMTUzYmI0MzZjMTRhZjc4OThmNTdkNyIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiN2Q1ZGNjNjc1NmI5ODFmNmQ0NTNhMzQyMGE0ZGRlYzM3YjQyYTQwOGRiMTUzYmI0MzZjMTRhZjc4OThmNTdkNyIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiODFjN2U4ZjhlYmRiZDY5MzBiNWFjYjY5MmJlODI1YmI1NjQ3ZDZiZTk4M2ZjODdjMTQ1Yzk1NmNiMDgzYmM2NyIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjAsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiZTNiMGM0NDI5OGZjMWMxNDlhZmJmNGM4OTk2ZmI5MjQyN2FlNDFlNDY0OWI5MzRjYTQ5NTk5MWI3ODUyYjg1NSJ9"
+        }
+      ]
+    }
+  ],
+  "verification": {
+    "by": "openwiki/0.9.0",
+    "at": "2026-11-26T19:01:26.509Z"
+  }
+}

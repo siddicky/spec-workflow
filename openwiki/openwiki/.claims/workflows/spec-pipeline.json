@@ -1,0 +1,462 @@
+{
+  "schemaVersion": 1,
+  "pageVersion": "sha256:85b7fd531f0f733c9c214e87820cebebc23202d32d6a18f980ca20c682313e1d",
+  "claims": [
+    {
+      "id": "claim_24a2ccb99e5543b387f2fd97ce26d9ce",
+      "statement": "spec-flow derives the next stage from persisted spec artifacts and matching tracker state, rereads them after each stage, and leaves work and stage-owned approval gates to the stage skills; tracker handlers enforce tool operations.",
+      "evidence": [
+        {
+          "resource": "repo://INSTRUCTIONS.md#L1-L6",
+          "version": "repo-lines-v1:sha256:7244fa0a4779952c8980525ea6f7b1893f47522bee01a9090b8cd2d1fae9cbe9:eyJzZWxlY3RlZExpbmVDb3VudCI6NiwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiYmFmNjA5MjZkMjhjN2VmMWRlOTc1NzlkOTllODY1ZGU3MDc2ZTQyZWIxMGNhZGNjNDI5ZTFiNTFlYTMxMjFhYiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMjM0ODg3ZGJhZjhhZDY5NDI2MGU5ZjM1MTA2MzU0ZDMxYzUyN2YzMTQ3MDUzOWZlM2IxN2EyZWU1ZTA5MTE1OCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjAsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiZTNiMGM0NDI5OGZjMWMxNDlhZmJmNGM4OTk2ZmI5MjQyN2FlNDFlNDY0OWI5MzRjYTQ5NTk5MWI3ODUyYjg1NSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiN2RhNjE3MzM1MGJhYjE1ZWU3ZGJhYWU5YWEyMzBmNmZhZjlkNDY5M2NmOGVmNjk1ZjAwMzE4NzZhN2Q2YjQ4OCJ9"
+        },
+        {
+          "resource": "repo://architecture/tracker-runtime.md",
+          "version": "repo-file-v1:sha256:6b8383e20cca6eca8560bc11038a0bbfe2f5e38aa1bae4523a513998b6543f38"
+        },
+        {
+          "resource": "repo://workflows/spec-pipeline.md",
+          "version": "repo-file-v1:sha256:4f916bd5af82bddeff6210407b5c0ef4de255b71b4c6c1710e61ceeef51474ea"
+        }
+      ]
+    },
+    {
+      "id": "claim_0e941f4a1b3d4e02bf0ac887e95e9655",
+      "statement": "A plan path, spec path or matching slug selects an artifact, an unclassified idea starts interview, and an unexplained problem or matching production report starts deep dive unless the operator changes the classification. With no target, spec-flow lists specs and their derived stages.",
+      "evidence": [
+        {
+          "resource": "repo://workflows/spec-pipeline.md",
+          "version": "repo-file-v1:sha256:4f916bd5af82bddeff6210407b5c0ef4de255b71b4c6c1710e61ceeef51474ea"
+        }
+      ]
+    },
+    {
+      "id": "claim_d7490420a7dc40dabd54e95d51762528",
+      "statement": "A trace without a spec resumes deep dive, a draft spec resumes interview, and an approved spec without a plan starts planning. Draft plans use an open review when available, or can restart closed unapproved reviews carrying the ledger.",
+      "evidence": [
+        {
+          "resource": "repo://workflows/plan-review.md",
+          "version": "repo-file-v1:sha256:50061690c8efa80da9702523ef7cd73e094091629b622dd82e03a917123c2ef9"
+        },
+        {
+          "resource": "repo://workflows/spec-pipeline.md",
+          "version": "repo-file-v1:sha256:4f916bd5af82bddeff6210407b5c0ef4de255b71b4c6c1710e61ceeef51474ea"
+        }
+      ]
+    },
+    {
+      "id": "claim_45b8b1377e314a01844d91a470bb4878",
+      "statement": "spec-flow briefs Done, Open, the exact Next invocation, Repos, paid lanes and cost, and Blocks before a stage, with build-specific settings as applicable; AskUserQuestion omits Go if blocked. Go authorizes only the briefed stage and configuration, not later stages, changed arguments or a stage's own approval.",
+      "evidence": [
+        {
+          "resource": "repo://workflows/spec-pipeline.md",
+          "version": "repo-file-v1:sha256:4f916bd5af82bddeff6210407b5c0ef4de255b71b4c6c1710e61ceeef51474ea"
+        }
+      ]
+    },
+    {
+      "id": "claim_192fa3ea709949b59352db01021a5ea8",
+      "statement": "New plan reviews, including light reviews, check list_runs for tracker 1.25.0 or later and supply the minimum version and runtime opt-in at creation; knowing the running version matters because older servers may ignore unknown arguments.",
+      "evidence": [
+        {
+          "resource": "repo://workflows/plan-review.md",
+          "version": "repo-file-v1:sha256:50061690c8efa80da9702523ef7cd73e094091629b622dd82e03a917123c2ef9"
+        },
+        {
+          "resource": "repo://workflows/spec-pipeline.md",
+          "version": "repo-file-v1:sha256:4f916bd5af82bddeff6210407b5c0ef4de255b71b4c6c1710e61ceeef51474ea"
+        }
+      ]
+    },
+    {
+      "id": "claim_6145a49850fd4cb0ae11461ba4321b0b",
+      "statement": "Orca's Go sends a spec-flow request rather than approving a stage. Its closed-build path does not surface a guard Go, so post-build guards are handed off in Claude Code.",
+      "evidence": [
+        {
+          "resource": "repo://INSTRUCTIONS.md#L1-L6",
+          "version": "repo-lines-v1:sha256:7244fa0a4779952c8980525ea6f7b1893f47522bee01a9090b8cd2d1fae9cbe9:eyJzZWxlY3RlZExpbmVDb3VudCI6NiwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiYmFmNjA5MjZkMjhjN2VmMWRlOTc1NzlkOTllODY1ZGU3MDc2ZTQyZWIxMGNhZGNjNDI5ZTFiNTFlYTMxMjFhYiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMjM0ODg3ZGJhZjhhZDY5NDI2MGU5ZjM1MTA2MzU0ZDMxYzUyN2YzMTQ3MDUzOWZlM2IxN2EyZWU1ZTA5MTE1OCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjAsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiZTNiMGM0NDI5OGZjMWMxNDlhZmJmNGM4OTk2ZmI5MjQyN2FlNDFlNDY0OWI5MzRjYTQ5NTk5MWI3ODUyYjg1NSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiN2RhNjE3MzM1MGJhYjE1ZWU3ZGJhYWU5YWEyMzBmNmZhZjlkNDY5M2NmOGVmNjk1ZjAwMzE4NzZhN2Q2YjQ4OCJ9"
+        },
+        {
+          "resource": "repo://integrations/orca-panel.md",
+          "version": "repo-file-v1:sha256:797915ace68ee3b4840c32d4913877b0902323147dec81beb023089fb21a0033"
+        }
+      ]
+    },
+    {
+      "id": "claim_34677d14f6ca488e83f890d795500759",
+      "statement": "Deep dive checks competing hypotheses and records uncertainty. A confirmed known-issue match can skip ordinary parallel exploration but does not prove the cause without local replay and receipts; blocked replay or a skipped trace leaves the cause unverified.",
+      "evidence": [
+        {
+          "resource": "repo://workflows/spec-pipeline.md",
+          "version": "repo-file-v1:sha256:4f916bd5af82bddeff6210407b5c0ef4de255b71b4c6c1710e61ceeef51474ea"
+        }
+      ]
+    },
+    {
+      "id": "claim_b1ddcbe8f6844cfebc25d8d8cda4ce53",
+      "statement": "Interview researches repository facts before asking operator-only questions, locks assumptions only with verified citations or user confirmation, and uses a weighted uncertainty threshold with no unresolved highest-weight items and a partial-spec exit on stalls.",
+      "evidence": [
+        {
+          "resource": "repo://workflows/spec-pipeline.md",
+          "version": "repo-file-v1:sha256:4f916bd5af82bddeff6210407b5c0ef4de255b71b4c6c1710e61ceeef51474ea"
+        }
+      ]
+    },
+    {
+      "id": "claim_3ee92847cc9f46268f08482bd913a248",
+      "statement": "The interview writes a draft spec with observable acceptance criteria, Stakes, and alternatives; the current template also includes Project state. Only explicit user approval changes the spec to approved, and --resume is for in-place revision of a draft, not an approved spec.",
+      "evidence": [
+        {
+          "resource": "repo://INSTRUCTIONS.md#L11-L11",
+          "version": "repo-lines-v1:sha256:72258355fdd9c62a2860b440c1e916c1034373119f331aec34abbcc53fea7893:eyJzZWxlY3RlZExpbmVDb3VudCI6MSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiNzIyNTgzNTVmZGQ5YzYyYTI4NjBiNDQwYzFlOTE2YzEwMzQzNzMxMTlmMzMxYWVjMzRhYmJjYzUzZmVhNzg5MyIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiNzIyNTgzNTVmZGQ5YzYyYTI4NjBiNDQwYzFlOTE2YzEwMzQzNzMxMTlmMzMxYWVjMzRhYmJjYzUzZmVhNzg5MyIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiMTdjMjdkOTczNzQwNWViZTg5ZTJmMTcxYTY5MzQ5YWJmMDAwZDY5NDY0ZWJmMDNlZDE4MDk3MTIxOTcxNTVjZiIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiYTYyZmRhZjMxYmUyODE4NGMwNjAxNzllMGZmNTM5OWY4YjcxMzBhODUzODRiMDk4ZDRkNjU3MzIzNWNjYmZkMiJ9"
+        },
+        {
+          "resource": "repo://workflows/spec-pipeline.md",
+          "version": "repo-file-v1:sha256:4f916bd5af82bddeff6210407b5c0ef4de255b71b4c6c1710e61ceeef51474ea"
+        }
+      ]
+    },
+    {
+      "id": "claim_9c91b1eb94284596aada7ea06f3e0196",
+      "statement": "Plan review requires an approved spec, copies Stakes, reviews a hash-identified plan and records the fetched integration refs and resolved commits as Research bases for build preflight.",
+      "evidence": [
+        {
+          "resource": "repo://workflows/plan-review.md",
+          "version": "repo-file-v1:sha256:50061690c8efa80da9702523ef7cd73e094091629b622dd82e03a917123c2ef9"
+        },
+        {
+          "resource": "repo://workflows/spec-pipeline.md",
+          "version": "repo-file-v1:sha256:4f916bd5af82bddeff6210407b5c0ef4de255b71b4c6c1710e61ceeef51474ea"
+        }
+      ]
+    },
+    {
+      "id": "claim_5af28ee369e74a31bed65d77f3aaa6f6",
+      "statement": "Every plan step has a Builds on line. The tracker stores names_text and declared files from the full step body for routing and tamper protection; Depends on remains the merged prerequisite declaration.",
+      "evidence": [
+        {
+          "resource": "repo://INSTRUCTIONS.md#L11-L11",
+          "version": "repo-lines-v1:sha256:72258355fdd9c62a2860b440c1e916c1034373119f331aec34abbcc53fea7893:eyJzZWxlY3RlZExpbmVDb3VudCI6MSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiNzIyNTgzNTVmZGQ5YzYyYTI4NjBiNDQwYzFlOTE2YzEwMzQzNzMxMTlmMzMxYWVjMzRhYmJjYzUzZmVhNzg5MyIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiNzIyNTgzNTVmZGQ5YzYyYTI4NjBiNDQwYzFlOTE2YzEwMzQzNzMxMTlmMzMxYWVjMzRhYmJjYzUzZmVhNzg5MyIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiMTdjMjdkOTczNzQwNWViZTg5ZTJmMTcxYTY5MzQ5YWJmMDAwZDY5NDY0ZWJmMDNlZDE4MDk3MTIxOTcxNTVjZiIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiYTYyZmRhZjMxYmUyODE4NGMwNjAxNzllMGZmNTM5OWY4YjcxMzBhODUzODRiMDk4ZDRkNjU3MzIzNWNjYmZkMiJ9"
+        },
+        {
+          "resource": "repo://workflows/spec-pipeline.md",
+          "version": "repo-file-v1:sha256:4f916bd5af82bddeff6210407b5c0ef4de255b71b4c6c1710e61ceeef51474ea"
+        }
+      ]
+    },
+    {
+      "id": "claim_4f7e81f532e84d99ae3349994ee95b25",
+      "statement": "The tracker rejects new builds with a property pin, a Property files section or a tracker-executed check invoking tlc-check.sh, but not prose mentioning that command. New formal checks belong to optional post-build guards instead.",
+      "evidence": [
+        {
+          "resource": "repo://INSTRUCTIONS.md#L3-L12",
+          "version": "repo-lines-v1:sha256:b20ebd9a915cf9f06f5e4826df243ca6155f511ff18adfef0b71a98d69cd0685:eyJzZWxlY3RlZExpbmVDb3VudCI6MTAsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjIzNDg4N2RiYWY4YWQ2OTQyNjBlOWYzNTEwNjM1NGQzMWM1MjdmMzE0NzA1MzlmZTNiMTdhMmVlNWUwOTExNTgiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6ImNmZmE4M2RkYmFlYmZmMTdmYzMyYjU2Y2JlYWViZDM0MGM3ODIyMjQyMjNkM2VlMDg1MDZmODEzZDk5YzA5MDQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjoyLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjhiODUyYWM2N2ZkZjM5MDFmOTIwZGNlNzEyYzUyYTYxOTVjMWIyMjIwMDk3NGJlMjUyNmU0YjlmZDY4MGFlYWYiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjkxYmZhMTExMzgyYmM3NmQ5Y2Y1YzA5NGExZDcwOWRhZjE5YmQ1YmVhYTY0MGM1NmVmMDA1YjVhYTZjNmJkMTEifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_a591d58fae3348ec86d297eac0c8141c",
+      "statement": "The plan review tracker persists the ledger, attestations and next action. Review modes differ in coverage and gating, and the operator's approval of a HELD plan must be recorded as an override, not as an OPEN gate.",
+      "evidence": [
+        {
+          "resource": "repo://workflows/plan-review.md",
+          "version": "repo-file-v1:sha256:50061690c8efa80da9702523ef7cd73e094091629b622dd82e03a917123c2ef9"
+        },
+        {
+          "resource": "repo://workflows/spec-pipeline.md",
+          "version": "repo-file-v1:sha256:4f916bd5af82bddeff6210407b5c0ef4de255b71b4c6c1710e61ceeef51474ea"
+        }
+      ]
+    },
+    {
+      "id": "claim_2d0cfc1cc03e4ed89880e098a15ec397",
+      "statement": "Runtime plan review escalates unsupported rejections to the operator. EDGE findings normally become known issues, but approved Stakes retain severity and gate defects are not EDGE and are at least MAJOR.",
+      "evidence": [
+        {
+          "resource": "repo://workflows/plan-review.md",
+          "version": "repo-file-v1:sha256:50061690c8efa80da9702523ef7cd73e094091629b622dd82e03a917123c2ef9"
+        },
+        {
+          "resource": "repo://workflows/spec-pipeline.md",
+          "version": "repo-file-v1:sha256:4f916bd5af82bddeff6210407b5c0ef4de255b71b4c6c1710e61ceeef51474ea"
+        }
+      ]
+    },
+    {
+      "id": "claim_faa3fe274db64344b99ef2de4cef3ec8",
+      "statement": "On supported trackers, operator-selected lane_mcp_servers can provide external plan-review context; read-only integrations and denied write tools are recommended because review lanes run without approvals.",
+      "evidence": [
+        {
+          "resource": "repo://workflows/plan-review.md",
+          "version": "repo-file-v1:sha256:50061690c8efa80da9702523ef7cd73e094091629b622dd82e03a917123c2ef9"
+        },
+        {
+          "resource": "repo://workflows/spec-pipeline.md",
+          "version": "repo-file-v1:sha256:4f916bd5af82bddeff6210407b5c0ef4de255b71b4c6c1710e61ceeef51474ea"
+        }
+      ]
+    },
+    {
+      "id": "claim_7b7a99ed43b147f684323c634221f417",
+      "statement": "The build preview uses the build parser. Single-step AC checks can be lane-local, shared AC checks wait for the delivering work to land, and repository-wide Verification repeats at merges against a baseline; a new test with an absent named file is not credited as a pass.",
+      "evidence": [
+        {
+          "resource": "repo://workflows/build-waves.md",
+          "version": "repo-file-v1:sha256:cc0574752fc3ea8019d7060ead04060ed06127e864670a766735e4fdfa81e8e9"
+        },
+        {
+          "resource": "repo://workflows/spec-pipeline.md",
+          "version": "repo-file-v1:sha256:4f916bd5af82bddeff6210407b5c0ef4de255b71b4c6c1710e61ceeef51474ea"
+        }
+      ]
+    },
+    {
+      "id": "claim_9c6e5e7c79c04b198f39e1852692f223",
+      "statement": "Build Go surfaces unresolved spec and review evidence. The run locks the plan hash and lanes receive step text and pins rather than the Review record, so operator-approved first-wave context must be incorporated into the step before run creation.",
+      "evidence": [
+        {
+          "resource": "repo://workflows/spec-pipeline.md",
+          "version": "repo-file-v1:sha256:4f916bd5af82bddeff6210407b5c0ef4de255b71b4c6c1710e61ceeef51474ea"
+        }
+      ]
+    },
+    {
+      "id": "claim_ac803b4ea06e435db98427fe60b63105",
+      "statement": "A new rules: 2 build on tracker 1.26.0 needs a clean tracked tree, an approved plan, an operator-approved repository environment recipe and passing preflight_impl_run with the intended proof configuration before create_impl_run. Creation enforces the runtime requirements; an open pre-1.26.0 run resumes under its saved rules.",
+      "evidence": [
+        {
+          "resource": "repo://INSTRUCTIONS.md#L1-L9",
+          "version": "repo-lines-v1:sha256:0f87bdf03268eb86a63613175a7e90aa701d1106c7fa17a8ce004576ebc39c73:eyJzZWxlY3RlZExpbmVDb3VudCI6OSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiYmFmNjA5MjZkMjhjN2VmMWRlOTc1NzlkOTllODY1ZGU3MDc2ZTQyZWIxMGNhZGNjNDI5ZTFiNTFlYTMxMjFhYiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiZTI0ZTNiMTNjM2E4NmExZGIwNDUxMjJkMWQ5Y2E0MWFlNTliMzk0NDIwM2RhZTdjMjIwM2FkN2U4MzBmYmNjOCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjAsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiZTNiMGM0NDI5OGZjMWMxNDlhZmJmNGM4OTk2ZmI5MjQyN2FlNDFlNDY0OWI5MzRjYTQ5NTk5MWI3ODUyYjg1NSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiMjJlMTJkMWE1NjJjMWNkNThjZjNmNTIxZTI3NTYwNDYyYmI2NmM2ZWEzMzE4ZGIwMTMyZmMyMzZlYmRlZWI1YSJ9"
+        },
+        {
+          "resource": "repo://workflows/build-waves.md",
+          "version": "repo-file-v1:sha256:cc0574752fc3ea8019d7060ead04060ed06127e864670a766735e4fdfa81e8e9"
+        }
+      ]
+    },
+    {
+      "id": "claim_d5f05e93242e4e9b914a3cf6b4842dd2",
+      "statement": "The new build contract accounts for every AC, pin, approved Verification command and step without a criterion using an automatic check, manual procedure, or operator-given unprovable reason. An unprovable claim takes no check and manual Verification takes no automatic check.",
+      "evidence": [
+        {
+          "resource": "repo://INSTRUCTIONS.md#L9-L9",
+          "version": "repo-lines-v1:sha256:e24e3b13c3a86a1db045122d1d9ca41ae59b3944203dae7c2203ad7e830fbcc8:eyJzZWxlY3RlZExpbmVDb3VudCI6MSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiZTI0ZTNiMTNjM2E4NmExZGIwNDUxMjJkMWQ5Y2E0MWFlNTliMzk0NDIwM2RhZTdjMjIwM2FkN2U4MzBmYmNjOCIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiZTI0ZTNiMTNjM2E4NmExZGIwNDUxMjJkMWQ5Y2E0MWFlNTliMzk0NDIwM2RhZTdjMjIwM2FkN2U4MzBmYmNjOCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiZGU4MmY1MGIzYTk5YmJhNDJiMDQ3OGIzZGUyZDNlOTE4MTM4YzkwZWYyYTliMTVmZGFkYjNiNjNiODE0MjYwNiIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiMjJlMTJkMWE1NjJjMWNkNThjZjNmNTIxZTI3NTYwNDYyYmI2NmM2ZWEzMzE4ZGIwMTMyZmMyMzZlYmRlZWI1YSJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_046a33ddea254ad89a98e3df83254c29",
+      "statement": "Wave gate deployments use the parent build's approved environment recipe; a host pass does not substitute for approved-environment evidence.",
+      "evidence": [
+        {
+          "resource": "repo://INSTRUCTIONS.md#L16-L16",
+          "version": "repo-lines-v1:sha256:fa5a669dd90dce46be1db39d52415045f1c350fa0fdcf4eb3b09894012bc19b4:eyJzZWxlY3RlZExpbmVDb3VudCI6MSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiZmE1YTY2OWRkOTBkY2U0NmJlMWRiMzlkNTI0MTUwNDVmMWMzNTBmYTBmZGNmNGViM2IwOTg5NDAxMmJjMTliNCIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiZmE1YTY2OWRkOTBkY2U0NmJlMWRiMzlkNTI0MTUwNDVmMWMzNTBmYTBmZGNmNGViM2IwOTg5NDAxMmJjMTliNCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiOTFiZmExMTEzODJiYzc2ZDljZjVjMDk0YTFkNzA5ZGFmMTliZDViZWFhNjQwYzU2ZWYwMDViNWFhNmM2YmQxMSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjAsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiZTNiMGM0NDI5OGZjMWMxNDlhZmJmNGM4OTk2ZmI5MjQyN2FlNDFlNDY0OWI5MzRjYTQ5NTk5MWI3ODUyYjg1NSJ9"
+        },
+        {
+          "resource": "repo://INSTRUCTIONS.md#L9-L9",
+          "version": "repo-lines-v1:sha256:e24e3b13c3a86a1db045122d1d9ca41ae59b3944203dae7c2203ad7e830fbcc8:eyJzZWxlY3RlZExpbmVDb3VudCI6MSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiZTI0ZTNiMTNjM2E4NmExZGIwNDUxMjJkMWQ5Y2E0MWFlNTliMzk0NDIwM2RhZTdjMjIwM2FkN2U4MzBmYmNjOCIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiZTI0ZTNiMTNjM2E4NmExZGIwNDUxMjJkMWQ5Y2E0MWFlNTliMzk0NDIwM2RhZTdjMjIwM2FkN2U4MzBmYmNjOCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiZGU4MmY1MGIzYTk5YmJhNDJiMDQ3OGIzZGUyZDNlOTE4MTM4YzkwZWYyYTliMTVmZGFkYjNiNjNiODE0MjYwNiIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiMjJlMTJkMWE1NjJjMWNkNThjZjNmNTIxZTI3NTYwNDYyYmI2NmM2ZWEzMzE4ZGIwMTMyZmMyMzZlYmRlZWI1YSJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_cf8e988a0be64f82b61cbf08dbc07b87",
+      "statement": "The build routes ready work by landed dependencies, declared file overlap and lane cap, and then checks and independently attests changes before merge review. An open run resumes from impl_status, without duplicating live workers, and a paused run needs authorized unpause.",
+      "evidence": [
+        {
+          "resource": "repo://operations/recovery-and-dispatch.md",
+          "version": "repo-file-v1:sha256:31412da5668347f5fb307679af6862aa74224930dd8b4be9d1d16cc4f4845e05"
+        },
+        {
+          "resource": "repo://workflows/build-waves.md",
+          "version": "repo-file-v1:sha256:cc0574752fc3ea8019d7060ead04060ed06127e864670a766735e4fdfa81e8e9"
+        },
+        {
+          "resource": "repo://workflows/spec-pipeline.md",
+          "version": "repo-file-v1:sha256:4f916bd5af82bddeff6210407b5c0ef4de255b71b4c6c1710e61ceeef51474ea"
+        }
+      ]
+    },
+    {
+      "id": "claim_653fb1a74af14954953fcd76300c7791",
+      "statement": "Default-on reproduction handoff can run an attester's command without further approval. Accepted reproductions carry forward when tasks close or are superseded and run as strict checks at every merge.",
+      "evidence": [
+        {
+          "resource": "repo://INSTRUCTIONS.md#L13-L13",
+          "version": "repo-lines-v1:sha256:fae9a599ff9a2d24e124c1119887f0aaa98f29d6ecdb2a88fc291548cec3a42b:eyJzZWxlY3RlZExpbmVDb3VudCI6MSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiZmFlOWE1OTlmZjlhMmQyNGUxMjRjMTExOTg4N2YwYWFhOThmMjlkNmVjZGIyYTg4ZmMyOTE1NDhjZWMzYTQyYiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiZmFlOWE1OTlmZjlhMmQyNGUxMjRjMTExOTg4N2YwYWFhOThmMjlkNmVjZGIyYTg4ZmMyOTE1NDhjZWMzYTQyYiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiMjJlMTJkMWE1NjJjMWNkNThjZjNmNTIxZTI3NTYwNDYyYmI2NmM2ZWEzMzE4ZGIwMTMyZmMyMzZlYmRlZWI1YSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiNmYxYWRiZjcyOTcyYmZlYThkYzUxODQwZDQ1N2VkNTMyZWU0NGU3ZTc5NjI5ZjJkOTBiZmRkNjljMzhkNzAxMyJ9"
+        },
+        {
+          "resource": "repo://workflows/spec-pipeline.md",
+          "version": "repo-file-v1:sha256:4f916bd5af82bddeff6210407b5c0ef4de255b71b4c6c1710e61ceeef51474ea"
+        }
+      ]
+    },
+    {
+      "id": "claim_a6183042f12a43b7adc0f59db890ee15",
+      "statement": "Repeated rejected attestations trigger a replan prompt, by default at two, while test-edit review falls back to heuristic flags without TypeSafe. Unattended dispatch needs separate authorization and respects operator pauses and remote holds.",
+      "evidence": [
+        {
+          "resource": "repo://operations/recovery-and-dispatch.md",
+          "version": "repo-file-v1:sha256:31412da5668347f5fb307679af6862aa74224930dd8b4be9d1d16cc4f4845e05"
+        },
+        {
+          "resource": "repo://workflows/spec-pipeline.md",
+          "version": "repo-file-v1:sha256:4f916bd5af82bddeff6210407b5c0ef4de255b71b4c6c1710e61ceeef51474ea"
+        }
+      ]
+    },
+    {
+      "id": "claim_f8a474c663e2493392d82b30e1c837e2",
+      "statement": "The new-rule tracker will not close complete unless the latest required claim receipts verify and the latest merge evidence passes revalidation. report.md begins with a proof table derived from the last merge.",
+      "evidence": [
+        {
+          "resource": "repo://INSTRUCTIONS.md#L9-L10",
+          "version": "repo-lines-v1:sha256:a99d0c84134e9075edb8aca4be58b9b59a38ed01d1b246c13b44c0d939e47833:eyJzZWxlY3RlZExpbmVDb3VudCI6MiwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiZTI0ZTNiMTNjM2E4NmExZGIwNDUxMjJkMWQ5Y2E0MWFlNTliMzk0NDIwM2RhZTdjMjIwM2FkN2U4MzBmYmNjOCIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiOGE0OTQ1YmM0ZjE5ODk3YTc1YjNiNWQxYjIzOTJjNWViNDM3ZDU0ZGFhMjI0MDcyMWMzOTk0MmJlMDgyYTA5MyIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiZGU4MmY1MGIzYTk5YmJhNDJiMDQ3OGIzZGUyZDNlOTE4MTM4YzkwZWYyYTliMTVmZGFkYjNiNjNiODE0MjYwNiIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiYWYwYzcxOWI4OTY2N2YwOGJjYzg5MGM5YmU3YTk4YzhlOTE1OGM2MTI3ZDMxYmQyM2E1ZjAzMDkyMTNiODg3YiJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_21fbb401d1ca4c4f8649b33020089da5",
+      "statement": "The build leaves local integration branches and a report rather than publishing or merging them for the operator. User-visible QA is normally run on the merged worktree and is disclosed as omitted on unattended close; the full-shell push backstop is not a security boundary.",
+      "evidence": [
+        {
+          "resource": "repo://operations/recovery-and-dispatch.md",
+          "version": "repo-file-v1:sha256:31412da5668347f5fb307679af6862aa74224930dd8b4be9d1d16cc4f4845e05"
+        },
+        {
+          "resource": "repo://workflows/spec-pipeline.md",
+          "version": "repo-file-v1:sha256:4f916bd5af82bddeff6210407b5c0ef4de255b71b4c6c1710e61ceeef51474ea"
+        }
+      ]
+    },
+    {
+      "id": "claim_8606c58786a9485ca3e9d47032e002c8",
+      "statement": "The nearest workspace marker determines the project root, otherwise Git top level applies. Multi-repo builds bind steps and checks to repos, claim against overlapping open builds, use one integration branch per repo and a shared wave and gate, and do not allow --light.",
+      "evidence": [
+        {
+          "resource": "repo://architecture/tracker-runtime.md",
+          "version": "repo-file-v1:sha256:6b8383e20cca6eca8560bc11038a0bbfe2f5e38aa1bae4523a513998b6543f38"
+        },
+        {
+          "resource": "repo://operations/recovery-and-dispatch.md",
+          "version": "repo-file-v1:sha256:31412da5668347f5fb307679af6862aa74224930dd8b4be9d1d16cc4f4845e05"
+        },
+        {
+          "resource": "repo://workflows/spec-pipeline.md",
+          "version": "repo-file-v1:sha256:4f916bd5af82bddeff6210407b5c0ef4de255b71b4c6c1710e61ceeef51474ea"
+        }
+      ]
+    },
+    {
+      "id": "claim_461859566bf74acbab4522b29ed347f6",
+      "statement": "Plan review and wave gates record known issues outside the hash-locked plan with trigger, production signal, proposed fix and status.",
+      "evidence": [
+        {
+          "resource": "repo://workflows/plan-review.md",
+          "version": "repo-file-v1:sha256:50061690c8efa80da9702523ef7cd73e094091629b622dd82e03a917123c2ef9"
+        },
+        {
+          "resource": "repo://workflows/spec-pipeline.md",
+          "version": "repo-file-v1:sha256:4f916bd5af82bddeff6210407b5c0ef4de255b71b4c6c1710e61ceeef51474ea"
+        }
+      ]
+    },
+    {
+      "id": "claim_8432cbd23d414721bc442a2799f36175",
+      "statement": "Only after a build closes complete can the operator opt into spec-guard, choose the known issues it works on, and receive <slug>.guards.md. That artifact is not build completion evidence and skipping guard work does not undo completion.",
+      "evidence": [
+        {
+          "resource": "repo://INSTRUCTIONS.md#L1-L6",
+          "version": "repo-lines-v1:sha256:7244fa0a4779952c8980525ea6f7b1893f47522bee01a9090b8cd2d1fae9cbe9:eyJzZWxlY3RlZExpbmVDb3VudCI6NiwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiYmFmNjA5MjZkMjhjN2VmMWRlOTc1NzlkOTllODY1ZGU3MDc2ZTQyZWIxMGNhZGNjNDI5ZTFiNTFlYTMxMjFhYiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMjM0ODg3ZGJhZjhhZDY5NDI2MGU5ZjM1MTA2MzU0ZDMxYzUyN2YzMTQ3MDUzOWZlM2IxN2EyZWU1ZTA5MTE1OCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjAsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiZTNiMGM0NDI5OGZjMWMxNDlhZmJmNGM4OTk2ZmI5MjQyN2FlNDFlNDY0OWI5MzRjYTQ5NTk5MWI3ODUyYjg1NSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiN2RhNjE3MzM1MGJhYjE1ZWU3ZGJhYWU5YWEyMzBmNmZhZjlkNDY5M2NmOGVmNjk1ZjAwMzE4NzZhN2Q2YjQ4OCJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_65195237cefa4be898bac3bd2d311f93",
+      "statement": "A production hit follows the fix loop rather than guard work: confirm in deep dive, use a separate <slug>-ki-<n> spec, and mark the source issue fixed by that slug only when the fix build closes complete.",
+      "evidence": [
+        {
+          "resource": "repo://INSTRUCTIONS.md#L1-L6",
+          "version": "repo-lines-v1:sha256:7244fa0a4779952c8980525ea6f7b1893f47522bee01a9090b8cd2d1fae9cbe9:eyJzZWxlY3RlZExpbmVDb3VudCI6NiwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiYmFmNjA5MjZkMjhjN2VmMWRlOTc1NzlkOTllODY1ZGU3MDc2ZTQyZWIxMGNhZGNjNDI5ZTFiNTFlYTMxMjFhYiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMjM0ODg3ZGJhZjhhZDY5NDI2MGU5ZjM1MTA2MzU0ZDMxYzUyN2YzMTQ3MDUzOWZlM2IxN2EyZWU1ZTA5MTE1OCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjAsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiZTNiMGM0NDI5OGZjMWMxNDlhZmJmNGM4OTk2ZmI5MjQyN2FlNDFlNDY0OWI5MzRjYTQ5NTk5MWI3ODUyYjg1NSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiN2RhNjE3MzM1MGJhYjE1ZWU3ZGJhYWU5YWEyMzBmNmZhZjlkNDY5M2NmOGVmNjk1ZjAwMzE4NzZhN2Q2YjQ4OCJ9"
+        },
+        {
+          "resource": "repo://workflows/spec-pipeline.md",
+          "version": "repo-file-v1:sha256:4f916bd5af82bddeff6210407b5c0ef4de255b71b4c6c1710e61ceeef51474ea"
+        }
+      ]
+    },
+    {
+      "id": "claim_5a46e276220640ec84c1521d15a8b63d",
+      "statement": "External PR review is separately briefed, binds the run to a PR head and requires a new run when the head changes. Requests to change a PR instead route as idea or problem work.",
+      "evidence": [
+        {
+          "resource": "repo://INSTRUCTIONS.md#L1-L6",
+          "version": "repo-lines-v1:sha256:7244fa0a4779952c8980525ea6f7b1893f47522bee01a9090b8cd2d1fae9cbe9:eyJzZWxlY3RlZExpbmVDb3VudCI6NiwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiYmFmNjA5MjZkMjhjN2VmMWRlOTc1NzlkOTllODY1ZGU3MDc2ZTQyZWIxMGNhZGNjNDI5ZTFiNTFlYTMxMjFhYiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMjM0ODg3ZGJhZjhhZDY5NDI2MGU5ZjM1MTA2MzU0ZDMxYzUyN2YzMTQ3MDUzOWZlM2IxN2EyZWU1ZTA5MTE1OCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjAsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiZTNiMGM0NDI5OGZjMWMxNDlhZmJmNGM4OTk2ZmI5MjQyN2FlNDFlNDY0OWI5MzRjYTQ5NTk5MWI3ODUyYjg1NSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiN2RhNjE3MzM1MGJhYjE1ZWU3ZGJhYWU5YWEyMzBmNmZhZjlkNDY5M2NmOGVmNjk1ZjAwMzE4NzZhN2Q2YjQ4OCJ9"
+        },
+        {
+          "resource": "repo://workflows/pr-review.md",
+          "version": "repo-file-v1:sha256:afb0ea045e92cafd55ba5b47dfa710c21fe97b04e602b69ba25720374f2e139a"
+        },
+        {
+          "resource": "repo://workflows/spec-pipeline.md",
+          "version": "repo-file-v1:sha256:4f916bd5af82bddeff6210407b5c0ef4de255b71b4c6c1710e61ceeef51474ea"
+        }
+      ]
+    },
+    {
+      "id": "claim_6121e7ea5cf84f0283b92494f2b0462b",
+      "statement": "PR review distinguishes read-grade assertions from deployed evidence; a reproduced user-facing effect requires an app receipt. It queues a draft for operator action and retains review artifacts without posting or changing the PR.",
+      "evidence": [
+        {
+          "resource": "repo://workflows/pr-review.md",
+          "version": "repo-file-v1:sha256:afb0ea045e92cafd55ba5b47dfa710c21fe97b04e602b69ba25720374f2e139a"
+        },
+        {
+          "resource": "repo://workflows/spec-pipeline.md",
+          "version": "repo-file-v1:sha256:4f916bd5af82bddeff6210407b5c0ef4de255b71b4c6c1710e61ceeef51474ea"
+        }
+      ]
+    },
+    {
+      "id": "claim_2bdf6d07a5bf4ac8bd2cceded7576991",
+      "statement": "Experiment enrollment carries the same manifest through plan review and build, cannot be added retroactively, and does not change approvals or review policy. Degraded capture after a successful mutation is repaired via retry_experiment_capture, not by repeating the mutation.",
+      "evidence": [
+        {
+          "resource": "repo://operations/recovery-and-dispatch.md",
+          "version": "repo-file-v1:sha256:31412da5668347f5fb307679af6862aa74224930dd8b4be9d1d16cc4f4845e05"
+        },
+        {
+          "resource": "repo://workflows/spec-pipeline.md",
+          "version": "repo-file-v1:sha256:4f916bd5af82bddeff6210407b5c0ef4de255b71b4c6c1710e61ceeef51474ea"
+        }
+      ]
+    },
+    {
+      "id": "claim_cfccefc935d745bf837eab2d735ba1b4",
+      "statement": "Reduced build review is separately opt-in, freezes the policy and boundary interval on resume, and retains deterministic checks and cross-vendor task attestation with focused review between full boundaries.",
+      "evidence": [
+        {
+          "resource": "repo://workflows/build-waves.md",
+          "version": "repo-file-v1:sha256:cc0574752fc3ea8019d7060ead04060ed06127e864670a766735e4fdfa81e8e9"
+        },
+        {
+          "resource": "repo://workflows/spec-pipeline.md",
+          "version": "repo-file-v1:sha256:4f916bd5af82bddeff6210407b5c0ef4de255b71b4c6c1710e61ceeef51474ea"
+        }
+      ]
+    },
+    {
+      "id": "claim_ada57297fee94b66ae370bb119fcb521",
+      "statement": "The release's focused tests distinguish end-to-end build proof, Builds on routing and tamper checks, last-merge report proof and skill-text contract checks; the written-contract fixtures do not establish live model or guard execution.",
+      "evidence": [
+        {
+          "resource": "repo://INSTRUCTIONS.md#L10-L15",
+          "version": "repo-lines-v1:sha256:7b2604d87a31e0198ae3b78d402ccb07eb7e89bccea1987bdb0cb9f03f96bd4f:eyJzZWxlY3RlZExpbmVDb3VudCI6NiwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiOGE0OTQ1YmM0ZjE5ODk3YTc1YjNiNWQxYjIzOTJjNWViNDM3ZDU0ZGFhMjI0MDcyMWMzOTk0MmJlMDgyYTA5MyIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiZjMxOWQxMDEzYWY1ZmFmNmNhYzk5ZjgwOGQ5ODA5MzFhMmEyMGJhZGYwNGE5NGM0MjU5ZmIwYzAzMTZhMGIxYiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiN2RhNjE3MzM1MGJhYjE1ZWU3ZGJhYWU5YWEyMzBmNmZhZjlkNDY5M2NmOGVmNjk1ZjAwMzE4NzZhN2Q2YjQ4OCIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjEsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiZmE1YTY2OWRkOTBkY2U0NmJlMWRiMzlkNTI0MTUwNDVmMWMzNTBmYTBmZGNmNGViM2IwOTg5NDAxMmJjMTliNCJ9"
+        }
+      ]
+    }
+  ],
+  "verification": {
+    "by": "openwiki/0.9.0",
+    "at": "2026-11-26T19:01:26.509Z"
+  }
+}
