@@ -360,3 +360,16 @@ test("a real TAP test titled like the escaped file entry, not the file itself, s
   const row = nodeRow(`node --test --test-reporter=tap tests/other.test.mjs`, tap("tests/repro\\#case.test.mjs"));
   assert.equal(row.acceptance_valid, true, row.acceptance_reason);
 });
+
+// the file entry is matched by basename, so a ./ relative, an absolute or a symlinked spelling of the same file all match
+test("a TAP file-only result printed with an absolute path fails the merge check when the command spells the file ./relative", () => {
+  const row = nodeRow(`node --test --test-reporter=tap --test-name-pattern=^none$ ./tests/a.test.mjs`, tap(`${path.resolve("tests/a.test.mjs")}`));
+  assert.equal(row.acceptance_valid, false);
+  assert.equal(row.executed_count, 0);
+});
+
+test("a TAP file-only result printed relative fails the merge check when the command spells the file with an absolute path", () => {
+  const row = nodeRow(`node --test --test-reporter=tap --test-name-pattern=^none$ ${path.resolve("tests/a.test.mjs")}`, tap("tests/a.test.mjs"));
+  assert.equal(row.acceptance_valid, false);
+  assert.equal(row.executed_count, 0);
+});

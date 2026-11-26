@@ -304,9 +304,12 @@ function goPlainCounts(text, cmd = "", strict = false) {
 
 // node --test reports a file in which --test-name-pattern matched no test as one passing entry named after the file
 // ("✔ a.test.mjs (3ms)", TAP "ok 1 - a.test.mjs"): it counts in "tests"/"pass" but no test body ran.
-// A top-level entry is a file entry exactly when its name is one of the test files the row's command runs: a title that
-// merely looks like a path is a test, and a path with a space is still a file. The command's file arguments are the non-flag
-// arguments of its `node --test` segment, taken as written and resolved against the row's working directory.
+// A top-level entry is a file entry when its basename (the part after the last "/") equals the basename of a file argument of
+// a `node --test` command in the row: a title that merely looks like a path is a test, and a path with a space is still a file.
+// Basenames are compared, not paths, because the path node prints and the one the command spells can differ in ways that
+// cannot all be enumerated: the shell expands "~/x" before node sees it, "./x" versus an absolute path, symlinks. Matching
+// on the basename errs toward treating an entry as a file entry, which can only refuse a run, never accept one that ran
+// nothing. The command's file arguments are the non-flag arguments of its `node --test` segment.
 const NODE_VALUE_FLAGS = new Set(["--test-name-pattern", "--test-skip-pattern", "--test-reporter", "--test-reporter-destination", "--test-concurrency", "--test-timeout", "--test-shard", "--test-isolation", "--import", "--require", "-r", "--env-file", "--experimental-test-coverage-include", "--test-coverage-include", "--test-coverage-exclude"]);
 function shellWords(segment) {
   const words = []; let cur = null, quote = null;
@@ -321,7 +324,7 @@ function shellWords(segment) {
   if (cur !== null) words.push(cur);
   return words;
 }
-// The spellings under which node may print the files a `node --test` command runs, or null when the command names no file
+// The basenames of the files a `node --test` command runs, or null when the command names no file
 // (a bare `node --test`, a directory or a glob, or a command that is not a node --test run at all): the caller then falls
 // back to the shape of the title.
 function nodeTestFileNames(cmd, cwd) {
@@ -346,10 +349,9 @@ function nodeTestFileNames(cmd, cwd) {
     files.push(...found);
   }
   if (!files.length) return null;
-  const names = new Set();
-  for (const f of files) { const abs = path.resolve(base, f); for (const n of [f, path.normalize(f), abs, path.relative(base, abs)]) names.add(n); }
-  return names;
+  return new Set(files.map(lastSegment));
 }
+const lastSegment = (p) => p.slice(p.lastIndexOf("/") + 1);
 const FILE_SHAPE = /^(?:\S*[\\/])?[^\s\\/]+\.[cm]?[jt]sx?$/;
 function nodeFileEntries(text, cmd = "", cwd = null) {
   const names = nodeTestFileNames(cmd, cwd);
@@ -358,7 +360,7 @@ function nodeFileEntries(text, cmd = "", cwd = null) {
   // left-to-right pass before any comparison with a file name.
   for (const m of text.matchAll(/^(?:✔|(ok \d+ -)) (.+?)(?: \([\d.]+m?s\))?\s*$/gm)) {
     const title = m[1] ? m[2].replace(/\\([\\#])/g, "$1") : m[2];
-    count += names ? names.has(title) : FILE_SHAPE.test(title);
+    count += names ? names.has(lastSegment(title)) : FILE_SHAPE.test(title);
   }
   return count;
 }
