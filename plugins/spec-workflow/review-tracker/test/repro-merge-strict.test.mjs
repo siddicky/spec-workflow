@@ -74,6 +74,16 @@ test("an ordinary npm-wrapped node test row whose only entry is the file fails a
   }
 });
 
+test("an untagged npm alias or named script rejects a file-only Node report", () => {
+  for (const cmd of ["npm t", "npm run unit"]) {
+    for (const output of [FILE_ONLY("tests/a.test.mjs"), SPEC_FILE_ONLY("tests/a.test.mjs")]) {
+      const row = classify({ cmd }, output);
+      assert.equal(row.executed_count, 0, `${cmd}: ${JSON.stringify(row)}`);
+      assert.equal(row.acceptance_valid, false, `${cmd}: ${JSON.stringify(row)}`);
+    }
+  }
+});
+
 test("an ordinary npm-wrapped node test row with a real passing test passes", () => {
   const file = path.join(root, "npm-real.test.mjs");
   write(file, 'import test from "node:test";\ntest("one", () => {});\n');

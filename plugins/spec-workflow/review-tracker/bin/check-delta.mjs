@@ -387,7 +387,7 @@ function nodeFileEntries(text, cmd = "", strict = false) {
 
 export function checkResult(check, row, { revision = null, cwd = null, environment = null } = {}) {
   let text = ""; try { text = fs.readFileSync(row.log, "utf8").replace(ANSI, ""); } catch {}
-  const kind = check.check_kind ?? (RUNNER_CMD.test(check.cmd ?? "") || nonRunReason(text) !== null ? "behavioral_test" : "static_assertion");
+  const kind = check.check_kind ?? (RUNNER_CMD.test(check.cmd ?? "") || isNodeReport(text) || nonRunReason(text) !== null ?"behavioral_test" : "static_assertion");
   const kindValid = ["behavioral_test", "regression_check", "static_assertion", "manual_evidence"].includes(kind);
   const testKind = ["behavioral_test", "regression_check"].includes(kind);
   // a row marked require_ran (a merge reproduction) counts only tests whose body ran on this invocation: not a skipped unittest,
