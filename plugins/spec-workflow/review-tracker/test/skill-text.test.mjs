@@ -41,12 +41,27 @@ test("P-9.1 the interview's spec template has a Project state section: new or ex
   assert.match(body, /limits/i, "asks for the limits");
 });
 
-test("P-9.2 the interview names project state as a weight-3 entity and does not offer the spec for approval while the section is empty", () => {
-  const text = read("spec-interview");
+// Sentences of a skill text, one per line break or after `.` / `;` (a `:` does not end one, so a rule that
+// introduces itself with "Check ...:" stays whole).
+const sentencesOf = (text) => text.split("\n").flatMap((l) => l.split(/(?<=[.;])\s+/));
+// A sentence that forbids or withholds: a negation before the verb it governs.
+const NEGATION = /\b(do not|don't|never|must not|cannot|can't|not|no|without)\b/i;
+
+// The Project state approval gate: every sentence that ties an empty `## Project state` to offering the spec
+// for approval must withhold approval (a negation before "offer"), and at least one such sentence exists.
+function checkProjectStateGate(text) {
   const entity = text.split("\n").find((l) => /project state/i.test(l) && /weight 3|weight-3|\bW\s*3\b/i.test(l));
   assert.ok(entity, "a line names project state with weight 3");
-  const gate = text.split("\n").filter((l) => /project state/i.test(l) && /empty/i.test(l) && /(not|never)[^.]*offer/i.test(l) && /approv/i.test(l));
-  assert.ok(gate.length > 0, "a line says the spec is not offered for approval while Project state is empty");
+  const related = sentencesOf(text).filter((s) => /project state/i.test(s) && /empty/i.test(s) && /\b(offer|offered)\b/i.test(s) && /approv/i.test(s));
+  assert.ok(related.length > 0, "a line says the spec is not offered for approval while Project state is empty");
+  for (const s of related) {
+    assert.match(s, /\bnot offered for approval while\b[^.;]*project state`?\s+is empty\b|\bif it is empty\b[^;]*\b(do not|never) offer the spec for approval\b/i, `the sentence withholds approval: ${s}`);
+    assert.doesNotMatch(s, /\b(may|can|could|might|okay to)\b[^.;]*\boffer/i, `the sentence does not permit approval: ${s}`);
+  }
+}
+
+test("P-9.2 the interview names project state as a weight-3 entity and does not offer the spec for approval while the section is empty", () => {
+  checkProjectStateGate(read("spec-interview"));
 });
 
 test("P-12.1 the interview skill has no property-pin offer and no `Property pin: yes` marker", () => {
@@ -77,31 +92,86 @@ test("P-12.3 the plan-stage skill tells the author to write a `Builds on:` line 
   assert.ok(gate.length > 0, "one sentence forbids offering the plan for approval while the preview reports a `Builds on:` warning or problem");
 });
 
-test("P-17.1 the flow skill's stage table has a spec-guard row after stage 3 with its input and output", () => {
-  const text = read("spec-flow");
+// The stage-4 row of the flow skill's stage table, as its cells (number, stage, input, output, ...).
+function stageFourCells(text) {
   const rows = text.split("\n").filter((l) => /^\|\s*\d+\s*\|/.test(l));
   const nums = rows.map((l) => Number(l.match(/^\|\s*(\d+)\s*\|/)[1]));
   const i3 = nums.indexOf(3);
   const i4 = nums.indexOf(4);
   assert.ok(i3 >= 0 && i4 === i3 + 1, "row 4 directly follows row 3");
-  const row = rows[i4];
-  const cells = row.split("|").map((c) => c.trim()).filter((c, i, a) => i > 0 && i < a.length);
+  return rows[i4].split("|").map((c) => c.trim()).filter((c, i, a) => i > 0 && i < a.length);
+}
+
+function checkStageFourRow(text) {
+  const cells = stageFourCells(text);
   assert.match(cells[1], /spec-guard/, "stage cell names spec-guard");
-  assert.match(cells[2], /complete/, "input: a build closed complete");
+  assert.match(cells[2], /\ba build closed `complete`/, "input: a build closed complete");
+  assert.doesNotMatch(cells[2], /\b(not|never|no|before|without|unless|until|yet)\b/i, "input: the build must have closed complete; nothing lets a build run before it");
   assert.match(cells[2], /known issue/i, "input: chosen known issues");
   assert.match(cells[2], /chose|chosen|choose/i, "input: the operator's choice");
   assert.match(cells[3], /(^|[`\s])\.claude\/specs\/<slug>\.guards\.md/, "output: the guards file beside the spec, at .claude/specs/<slug>.guards.md, rooted at .claude/specs/");
+}
+
+test("P-17.1 the flow skill's stage table has a spec-guard row after stage 3 with its input and output", () => {
+  checkStageFourRow(read("spec-flow"));
 });
 
-test("P-17.2 the flow skill's final brief lists the open known issues as deferred edge cases, offers the guard stage and says it starts only on Go", () => {
-  const text = read("spec-flow");
+function checkFinalBrief(text) {
   const start = text.indexOf("then show the final brief");
   assert.ok(start >= 0, "final brief text found");
   const end = text.indexOf("**After the ship", start);
   assert.ok(end > start, "final brief section ends before the fix loop");
   const brief = text.slice(start, end);
   assert.match(brief, /add to the final brief the open known issues of [\s\S]*?as \*\*deferred edge cases\*\*/i, "lists the open known issues as deferred edge cases");
-  assert.match(brief, /\boffer stage 4\b[^\n]*`\/spec-guard/i, "offers the guard stage");
+  const offer = sentencesOf(brief).find((s) => /\boffer stage 4\b[^\n]*`\/spec-guard/i.test(s));
+  assert.ok(offer, "offers the guard stage");
+  assert.doesNotMatch(offer.slice(0, offer.search(/\boffer stage 4\b/i)), NEGATION, "the guard stage is offered, not withheld");
   assert.match(brief, /guard stage starts only on the operator's Go/i, "the guard stage starts only on Go");
   assert.doesNotMatch(text, /property[\s-]+pin/i, "no property-pin brief lines");
+}
+
+test("P-17.2 the flow skill's final brief lists the open known issues as deferred edge cases, offers the guard stage and says it starts only on Go", () => {
+  checkFinalBrief(read("spec-flow"));
+});
+
+// The three pins above must reject a sentence that reverses the rule they pin (applied to the real text in memory).
+function reversed(text, edits) {
+  let out = text;
+  for (const [original, replacement] of edits) {
+    assert.ok(out.includes(original), `the rule text exists: ${original}`);
+    out = out.replace(original, replacement);
+  }
+  return out;
+}
+
+test("the project state, stage-4 row and final brief pins reject the reversed rule", () => {
+  const interview = read("spec-interview");
+  const flow = read("spec-flow");
+  checkProjectStateGate(interview);
+  checkStageFourRow(flow);
+  checkFinalBrief(flow);
+
+  const gateReversals = [
+    [["The spec is not offered for approval while", "The spec may be offered for approval while"]],
+    [["do not offer the spec for approval", "you may offer the spec for approval"]],
+    [
+      ["The spec is not offered for approval while", "The spec may be offered for approval while"],
+      ["do not offer the spec for approval", "you may offer the spec for approval"],
+    ],
+  ];
+  for (const edits of gateReversals) assert.throws(() => checkProjectStateGate(reversed(interview, edits)), assert.AssertionError, JSON.stringify(edits));
+
+  const rowReversals = [
+    [["a build closed `complete` and", "a build that has not closed `complete` and"]],
+    [["a build closed `complete` and", "a build run before it closed `complete` and"]],
+    [["a build closed `complete` and", "a build, with or without closing `complete`, and"]],
+  ];
+  for (const edits of rowReversals) assert.throws(() => checkStageFourRow(reversed(flow, edits)), assert.AssertionError, JSON.stringify(edits));
+
+  const briefReversals = [
+    [["and offer stage 4:", "and do not offer stage 4:"]],
+    [["and offer stage 4:", "and never offer stage 4:"]],
+    [["and offer stage 4:", "and don't offer stage 4:"]],
+  ];
+  for (const edits of briefReversals) assert.throws(() => checkFinalBrief(reversed(flow, edits)), assert.AssertionError, JSON.stringify(edits));
 });
