@@ -362,7 +362,9 @@ function nodeTestFileNames(cmd, cwd) {
   return new Set([...words, ...words.flatMap((w) => w.split(/[<>|;&()]/))].filter(Boolean).map(lastSegment));
 }
 const lastSegment = (p) => p.slice(p.lastIndexOf("/") + 1);
-const FILE_SHAPE = /^(?:\S*[\\/])?[^\s\\/]+\.[cm]?[jt]sx?$/;
+// When the command names no file, node discovers them: a top-level entry that ends in a test-file extension is a file entry,
+// whatever characters precede it (a discovered path may contain spaces). A real test titled so is refused, which fails safe.
+const FILE_SHAPE = /\.[cm]?[jt]sx?$/;
 function nodeFileEntries(text, cmd = "", cwd = null) {
   const names = nodeTestFileNames(cmd, cwd);
   let count = 0;

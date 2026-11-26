@@ -405,3 +405,22 @@ test("a real TAP test passes the merge check when the quoted test file name cont
   assert.equal(row.acceptance_valid, true, row.acceptance_reason);
   assert.equal(row.executed_count, 1);
 });
+
+// ---- a command that names no file: node discovers the files, so a top-level entry ending in a test-file extension is a file entry
+test("a discovered file with a space in its name, reported as one passing entry, fails the merge check", () => {
+  const row = nodeRow(`node --test --test-reporter=tap --test-name-pattern=^none$`, tap("fixtures/a case.test.mjs"));
+  assert.equal(row.acceptance_valid, false);
+  assert.equal(row.executed_count, 0);
+});
+
+test("a discovered file entry with no directory and a space in its name fails the merge check", () => {
+  const row = nodeRow(`node --test --test-name-pattern=^none$`, tap("a case.test.mjs"));
+  assert.equal(row.acceptance_valid, false);
+  assert.equal(row.executed_count, 0);
+});
+
+test("a real test passes the merge check when the command names no file and its title is not a file name", () => {
+  const row = nodeRow(`node --test --test-reporter=tap`, tap("adds a case"));
+  assert.equal(row.acceptance_valid, true, row.acceptance_reason);
+  assert.equal(row.executed_count, 1);
+});
