@@ -52,7 +52,8 @@ Rules:
 - **Exit** when `score < threshold` AND no weight-3 entity is Unknown or Assumed.
 - **Stall**: no entity changed state in 2 consecutive rounds. Stop and hand over a partial spec with the stuck items under Open items. New entities that raise the score are not a stall.
 - **Stakes** is always an entity (weight 2): what must never go wrong when this ships (the damage that blocks a release at any likelihood), the scale it runs at, and what the user accepts shipping broken and fixing when production shows it. Reviews rate every finding against this, so a vague answer costs review cycles later. Ask it as a choice, with "ship and fix when it happens" first for anything that moves no money, loses no data and exposes nothing.
-- **Promises over retries and order.** When a "Never acceptable" item depends on retries, duplicate delivery or the order of events (a retry that charges twice, a late response that overwrites a newer state), a test per example cannot cover it. Write its AC as a promise over those cases: "For one <unit of work>, <the damage> never happens across all the retries and orderings the system allows". Then ask what must remain possible, as its own AC ("an ordinary purchase completes"), so the promise cannot hold by forbidding everything. Offer a **property pin** (a rule the plan states and a model checker decides) for such an AC by default; for any other AC only when the operator asks. The user approves the promise and what must remain possible in product language; never ask about the model, its bounds or the tool. Record a yes on the AC as `Property pin: yes`.
+- **Promises over retries and order.** When a "Never acceptable" item depends on retries, duplicate delivery or the order of events (a retry that charges twice, a late response that overwrites a newer state), a test per example cannot cover it. Write its AC as a promise over those cases: "For one <unit of work>, <the damage> never happens across all the retries and orderings the system allows". Then ask what must remain possible, as its own AC ("an ordinary purchase completes"), so the promise cannot hold by forbidding everything. The build ships with the examples it can test; the rest of the cases are checked after the build by `/spec-guard`, so do not ask the operator about models, bounds or tools here.
+- **Project state.** Always an entity, weight 3: whether the work is new or changes something that exists, what exists that the change must fit (modules, interfaces, data, conventions), and the limits it must respect (what it must not touch or break). Look first: read the code the change touches and cite `path:lines`, and ask only what the repo cannot show (a limit that lives in someone's head). It stays Assumed until you Read the cited lines or the operator confirms. The spec is not offered for approval while `## Project state` is empty, "None", or still Unknown; a new project with nothing in place says so in one line ("New work: nothing exists yet") rather than leaving the section blank.
 - **First slice.** When one AC would take more work than the rest together, or needs guarantees the platform does not give (exactly-once delivery over an API with no idempotency key, recovery from every crash point), offer to move it to a follow-up spec and ship the rest first. Record the answer as a Locked decision either way.
 - **Alternatives.** "Approach" is always an entity, weight 3. It stays Assumed until a round has weighed at least two materially different approaches, one of them the smallest version that meets the goal or leaving things as they are. Each rejected option records a concrete trade-off (cost, risk, or what it fails to deliver), never a bare preference, and is never attributed to a person without a round or a link. When only one path is feasible, give the reason in one line instead of inventing a second option, and lock Approach on that reason.
 - **Challenge round**: at most one, when the ontology looks too comfortable. Contrarian ("what would make this the wrong approach?") or Simplifier ("what is the smallest version that still meets the goal?"). Record which ran.
@@ -70,6 +71,10 @@ Write `.claude/specs/<slug>.md` under the project root (create the directory; if
 > Status: DRAFT — unapproved
 
 ## Goal
+## Project state
+- Work: new or existing (new: nothing exists yet; existing: a change to something that ships today)
+- What exists that the change must fit: ... (the modules, interfaces, data and conventions it touches; `path:lines`)
+- Limits: ... (what the change must not touch or break: contracts, versions, data, deadlines, budget)
 ## Fact base
 - Codebase: ... (a multi-repo spec: one line per repo it changes, `- Codebase (<alias>): ...`, with the contract between them: who calls whom, what crosses the boundary)
 - Research (verified): ... (verified: path:lines)
@@ -81,7 +86,7 @@ Write `.claude/specs/<slug>.md` under the project root (create the directory; if
 | Option | Trade-offs | Verdict | Round |
 ## Unconfirmed assumptions
 ## Acceptance criteria
-AC-1 ... (numbered; each one names an outcome a test can observe AND that fails on today's code, or says why it cannot: an absence check or a pure refactor; an AC that takes a property pin ends `Property pin: yes`)
+AC-1 ... (numbered; each one names an outcome a test can observe AND that fails on today's code, or says why it cannot: an absence check or a pure refactor)
 ## Stakes
 - Never acceptable: ... (damage that blocks shipping however unlikely; "None beyond the defaults" means money moved wrongly, data lost or corrupted, a security or privacy exposure, anything that cannot be undone)
 - Routine scale and workflow: ... (what a normal day looks like: volumes, who does what, the cases that are common)
@@ -99,7 +104,7 @@ Write "None" for an empty section; never invent content to fill one. Every Locke
 
 ## 5. Approval gate
 
-Show the spec, then `AskUserQuestion`: Approve / Request changes / Cancel. Silence, a topic change, or your own confidence is not approval.
+Check `## Project state` first: if it is empty, "None" or has an Unknown entity behind it, do not offer the spec for approval; ask the round that settles it. Then show the spec and `AskUserQuestion`: Approve / Request changes / Cancel. Silence, a topic change, or your own confidence is not approval.
 
 - **Approve**: set the status line to `> Status: APPROVED by user on <YYYY-MM-DD>`.
 - **Request changes**: revise the same file, ask again.
