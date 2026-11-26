@@ -14,10 +14,13 @@ plugins/spec-workflow/
     spec-ralplan/SKILL.md             + reference.md (review-loop mechanics)
     spec-ralph/SKILL.md
     spec-flow/SKILL.md                + scripts/preview_plan.mjs, workspace_info.mjs
+    spec-guard/SKILL.md               + property-checks.md, scripts/tlc-check.sh, scripts/guard-record.mjs
   review-tracker/
     server/                           the MCP server (Node ESM, no build step)
       review-tracker.mjs              entry point, plan-review tools, gate
       impl.mjs                        build tools: plan parsing, routing, lanes, merges, gates
+      environment.mjs                 the environment recipe: load, validate, hash, approval record, union of Compose models
+      env-preflight.mjs               the preflight's end-to-end check of an approved recipe
       workspace.mjs                   workspace discovery, state.json, file locks
       ports.mjs                       lane port registry
       gate-model.mjs                  plan-review gate decisions
@@ -27,6 +30,7 @@ plugins/spec-workflow/
       test-paths.mjs                  the one test-file matcher
       calibration/                    test-edit flag calibration data and reports
     bin/                              deterministic runners
+      approve-environment.mjs         the operator's command that approves a recipe
       lane-iter.mjs                   one execute-then-check iteration in a lane worktree
       wave-merge.mjs                  merge a wave and run its checks
       check-delta.mjs                 failure signatures, baseline delta
@@ -81,6 +85,34 @@ Any suite also runs on its own, for example `zsh plugins/spec-workflow/review-tr
 
 No suite makes a paid model call.
 
+### Test files for the 1.26.0 rules
+
+The new rules are tested by `node:test` files in `test/`, one top-level `test()` per pin, named with the pin id and a space (`P-6.1 ...`). Run one directly with a name pattern, not through `node --test`: on the installed Node a pattern that matches nothing makes `node --test` report the file as one passing test, while the direct run reports `tests 0`, which the check runner fails as a non-run.
+
+```
+node --test-name-pattern="^P-6\." plugins/spec-workflow/review-tracker/test/environment.test.mjs
+```
+
+| File | Covers |
+|---|---|
+| `environment*.test.mjs` | the recipe's validation, hash and approval record, the approval command, secret files and the workspace union |
+| `creation-gate*.test.mjs` | `create_impl_run` refusals under the new rules: no `runtime`, unproven claims, no approved recipe, base branch, `unprovable` reasons |
+| `env-preflight*.test.mjs` | the preflight's items, the pass record and cleanup, with a fake `docker` |
+| `approved-deployment*.test.mjs` | deployments from the approved recipe only, receipts bound to its hash |
+| `proof-report.test.mjs` | the `## Proof` table at the top of the report |
+| `builds-on*.test.mjs`, `tamper-builds-on*.test.mjs` | the `Builds on:` rule: parsing, the base commit's tree, warnings and problems |
+| `remote-ref-*.test.mjs`, `cap-rule.test.mjs` | the remote-ref hold scope and the plan review that can end open |
+| `verify-grounding.test.mjs`, `no-property-pins.test.mjs` | the plan-review verify skeleton, and no property check in a new build |
+| `spec-guard*.test.mjs` | the guard stage's recording script, with a fake checker |
+| `skill-text.test.mjs` | the interview, plan-stage and flow skill text (`## Project state`, `Builds on:`, the guard stage row and brief) |
+| `realign-e2e.test.mjs` | one scenario over the new rules, start to close |
+
+New-rules tests import `test/helpers/realign.mjs` (a temp repo, an approved recipe, a plan writer, one function that creates a build, and a fake `docker` from `test/fixtures/fake-docker/`) and never call the old-rules setter.
+
+### PD-1: old-rules runs and the existing suites
+
+About 55 suites create builds with no `runtime` and no recipe, so they cannot produce deployment receipts. They keep running as the regression suite for runs created under the old rules. Old-rules creation has no environment variable and no tool parameter: it is switched on only by `setLegacyRules(true)`, exported by `server/review-tracker.mjs`, and only test code calls it. The shell suites start every server through `test/legacy-server.mjs`, which imports the server file, calls the setter and serves; each in-process suite that creates a build calls the setter after it imports the server. The installed server, started by its launcher or run directly, never calls it. A run created that way gets no `rules: 2` stamp and carries `rules_note: "legacy rules (test harness)"` in state, in `impl_status` and on the first line of its report. A suite that runs the server from a copy must copy every module of the server directory.
+
 ### Platform
 
 The suites are written for macOS: they use `/private/tmp`, BSD tools, and macOS's `sandbox-exec`. There is no CI: run `run-all.sh` locally before a PR (Node 22 and `uv`). On Linux most suites run after installing `zsh` and `jq`, but several shards fail on path differences, on `main` as well; compare against `main` rather than reading those as regressions. Two checks in `test-impl.sh` need `uv` on the login `PATH`.
@@ -92,7 +124,7 @@ The suites are written for macOS: they use `/private/tmp`, BSD tools, and macOS'
 - **No pushes, ever.** Never put `git push` or `gh` in `impl.mjs`, `lane-iter.mjs` or `wave-merge.mjs`; a test greps for it.
 - **Skills and server move together.** A skill passes `min_server_version`, and the server refuses when it is older. Bump `SERVER_VERSION` in `server/review-tracker.mjs` when a skill starts depending on new server behaviour.
 - **Release notes** go in `plugins/spec-workflow/README.md`, newest first. Known gaps go in `review-tracker/KNOWN-ISSUES.md`, each with the fix it needs.
-- **New server module:** test suites copy the server files they need into a temp directory, so add the new file to the `cp` lines of the suites that start a server.
+- **New server module:** the suites that run the server from a copy (`test-impl.sh`, `test-impl-v19.sh`, `test-impl-seq.sh`, `state-dir.sh`) copy every module of the server directory, so a new module reaches the copy without an edit.
 
 ## Test-edit flag calibration
 

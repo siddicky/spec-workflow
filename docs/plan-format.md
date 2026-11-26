@@ -11,6 +11,10 @@ Written by `/spec-interview`.
 > Status: APPROVED by user on 2026-11-14
 
 ## Goal
+## Project state
+- Work: existing (a change to the export command)
+- What exists that the change must fit: `src/cli.ts` parses flags; records come from `src/store.ts`.
+- Limits: the text export keeps its output byte for byte.
 ## Fact base
 ## Locked decisions
 ## Alternatives considered
@@ -31,7 +35,8 @@ Written by `/spec-interview`.
 - **Status line.** `> Status: DRAFT — unapproved` until you approve; `> Status: APPROVED by user on <YYYY-MM-DD>` after. `/spec-ralplan` refuses anything else.
 - **Acceptance criteria.** Numbered `AC-n`. Each names an outcome a test can observe and that fails on today's code, or says why it cannot (an absence check, or a pure refactor).
 - **Stakes.** Three lines: what must never go wrong (damage that blocks shipping however unlikely; "None beyond the defaults" means money moved wrongly, data lost or corrupted, a security or privacy exposure, anything that cannot be undone), the routine scale and workflow, and what the user accepts shipping broken and fixing when production shows it. Reviews rate every finding against it.
-- **Property pin.** An AC for a promise that depends on retries or the order of events (a "Never acceptable" item) ends `Property pin: yes` when the user takes the offer. The interview writes it as a promise over all those cases and adds an AC for what must remain possible.
+- **Project state.** Three lines directly after the Goal: whether the work is new or existing, what exists that the change must fit (modules, interfaces, data, conventions, with `path:lines`), and the limits the change must respect. The interview counts it as a weight-3 entity, and the spec is not offered for approval while the section is empty. `/spec-ralplan` checks every step against it, and the plan review reports a step that ignores a stated limit.
+- **Promises over retries and order.** An AC for a promise that depends on retries or the order of events (a "Never acceptable" item) is written over all those cases, with an AC for what must remain possible. The build ships with the examples it can test; the rest is checked after the build by the [guard stage](#the-guard-stage-spec-guard).
 - **Ambiguity.** The interview's final score, the threshold, and whether the threshold came from `--threshold` or the default (10%).
 
 ## Plan: `<slug>.plan.md`
@@ -50,9 +55,11 @@ Written by `/spec-ralplan`. The build reads the sections below; others (Context,
 ## Steps
 1. **Serializer.** Add `toJson` in `src/export/json.ts`; tests in `test/json.test.ts`.
    Depends on: none
+   Builds on: `src/store.ts` (the record type)
    Files: `src/export/json.ts`, `test/json.test.ts`
 2. **CLI flag.** Wire `--json` in `src/cli.ts`.
    Depends on: step 1
+   Builds on: `src/cli.ts` (flag parsing), `src/export/json.ts` (step 1)
    Files: `src/cli.ts`
 
 ## AC trace table
@@ -87,6 +94,7 @@ Numbered top-level items. Each step becomes one build task.
 | Line | Meaning |
 |---|---|
 | `Depends on: step 2, step 4` | The task starts only once those steps have merged. `none`, `n/a` and ranges (`steps 3-5`) parse. An unknown step or a cycle makes the build refuse the plan. |
+| `Builds on: ...` | Every step has one: the backticked repo-relative paths of the existing code the step relies on (line ranges or symbols may follow in parentheses), or `Builds on: nothing (new)`. A cited path must be in the base commit's tree, or be in the `Files:` of a step this one depends on (directly or through others); a file that exists only in your working directory, or only in the `Files:` of an unrelated step, does not count, and the build refuses the plan naming the step and the path. A step with no `Builds on:` line is a warning. The paths are not files the step edits, so they never keep two steps out of one wave. In a multi-repo plan the path is checked in the step's own repo. The base commit is the tip of the recipe's `base_branch` (the checked-out commit when the repo has no recipe file); the preview prints which commit it checked. `/spec-ralplan` does not offer a plan for approval while the preview shows a `Builds on:` warning or problem. |
 | `Files: ...` | Backticked paths the step creates or edits (bullet lines of paths below it count too). Two tasks that declare the same file never run in the same wave. |
 | `Repo: <alias>` | Multi-repo plans only: the one repo this step changes. See [Multi-repo builds](multi-repo.md). |
 
@@ -129,9 +137,15 @@ The behaviours the tests must cover, one per line:
 
 A pin is a behaviour the wave gate checks the tests cover, not a test written first. The plan is parsed and linted for pins, the preview shows them, and the gate's verify lane gets the pins of every AC that has any as required coverage. A step that carries many pins draws the split warning described under [Splitting a large step](#splitting-a-large-step).
 
-#### Property pins
+### The guard stage (`spec-guard`)
 
-A pin may state a rule that a model checker decides, instead of one behaviour an example test covers. Use it for a promise over retries or the order of events (see [Property pins in How it works](how-it-works.md#property-pins)).
+A plan no longer carries rules for a model checker. A build created by 1.26.0 or later refuses a plan with a `[property: model]` pin, a `## Property files` section, or a check that runs `tlc-check.sh`, and names `spec-guard`. Edge cases the build ships with are recorded in `<slug>.known-issues.md`; after a build closes `complete`, `/spec-guard <slug>` takes the entries the operator picks, states each as a rule with bounds and a broken configuration (a small TLA+ model under `<slug>.guards/<KI id>/`), and runs the checker through a recording script. The result goes to the guards file `<slug>.guards.md` beside the spec (the rule, the bounds, `pass` or `failed` with the counterexample trace) and to the entry's Status: `guarded <date>` or `guard failed <date>: <fix slug>`. The checker needs Java 11 or later, or Docker. A failure is offered as a fix spec `<slug>-ki-<n>`; the stage never gates a build and never changes code.
+
+#### Property pins in runs created before 1.26.0
+
+An open run created before 1.26.0 resumes under its old rules, including its property pins. The format below applies only to such plans.
+
+A pin may state a rule that a model checker decides, instead of one behaviour an example test covers (see [Property pins in How it works](how-it-works.md#the-guard-stage)).
 
 ```markdown
 ## Pins
@@ -139,32 +153,10 @@ A pin may state a rule that a model checker decides, instead of one behaviour an
   Covers: `src/pay/adapter.ts`, `src/pay/retry.ts`
 ```
 
-- **The marker** `[property: <kind>]` follows the pin id. `model` is the only kind this release supports; another kind is a lint warning and the pin is an ordinary pin.
-- **`Covers:`** is an indented line below the pin: backticked repo-relative paths, globs allowed, naming the production files the model mirrors. It is stored on the pin and is not part of its text. The gate uses it to tell whether a wave touched what the model describes, so a property pin without one draws a lint warning.
-- **The AC's check** is the runner command, tagged `[static_assertion]`: `` | AC-3 | 2 | `formal/checkout/tlc-check.sh P-3.1` [static_assertion] | ``. It counts as evidence only when its log has the line `P-3.1: holds`.
-- **Three ACs per rule.** The promise (its pin carries the marker), what must remain possible (an ordinary AC: "an ordinary purchase completes") and the seam (an ordinary test that the code does what the model's guard assumes, for example "the adapter sends the same key on both attempts"). The plan adds the seam; the spec does not state it.
-- **Lint.** The warning for pins on an AC whose check runs no test is skipped when all of the AC's pins are property pins. The other AC rows keep their ordinary tests and pins.
-
-### Property files
-
-Binds the files that define what the rule means. Only a plan with a property pin has it.
-
-```markdown
-## Property files
-- P-3.1 `formal/checkout/Rules.tla` sha256:<64 hex digits>
-- P-3.1 `formal/checkout/Normal.cfg` sha256:<64 hex digits>
-- P-3.1 `formal/checkout/Broken.cfg` sha256:<64 hex digits>
-- P-3.1 `formal/checkout/tlc-check.sh` sha256:<64 hex digits>
-- P-3.1 `formal/checkout/Checkout.tla` unbound
-```
-
-One bullet per file: the pin id, a backticked path relative to the repo the AC's check runs in, then `sha256:<hex>` (bound) or `unbound`.
-
-- **Bound** files (the rule, the bounds, the broken configuration and the runner script) cannot change during the build. Before a check whose AC has property pins runs, the harness hashes each bound file in the check's working directory. A missing, differing or symlinked file makes the row not accepted and names the file, and the check does not run. The tracker also pauses the run, at a lane iteration or a merge, until the operator decides: restore the files or revise the plan.
-- **Unbound** files (the model body) are not hashed. The lane keeps the body true to the code, and listing it lets the gate see when a wave touched it.
-- A property pin with no bound file (none listed, or all `unbound`) is a plan problem, and `create_impl_run` refuses the plan. Files listed for a pin without the marker are ignored, with a lint warning.
-- The runner script is a bound file, so a check command such as `formal/checkout/tlc-check.sh P-3.1` resolves at create time even though the file is not in the repo yet.
-- **Where the files come from.** The plan's author drafts them in `.claude/specs/<slug>.model/`, beside the plan, mirroring repo-relative paths (`formal/checkout/Rules.tla` is `.claude/specs/<slug>.model/formal/checkout/Rules.tla`). A multi-repo plan may put a repo's files under `<alias>/` there. Build preflight takes a listed file from the repo only when it is committed at HEAD; otherwise it must be a regular file (not a symlink) in the model directory. It refuses a listed file (bound or unbound) with no such source, and a bound file whose digest differs from the plan. On the first iteration of each lane of the delivering task, the harness copies every listed file the lane's worktree lacks; it never overwrites, and a later iteration places nothing, so a bound file deleted later stays missing and is named. In a multi-repo plan the delivering task is the first delivering step in the repo the AC's check runs in.
+- **The marker** `[property: <kind>]` follows the pin id. `model` is the only kind; another kind is a lint warning and the pin is an ordinary pin.
+- **`Covers:`** is an indented line below the pin: backticked repo-relative paths, globs allowed, naming the production files the model mirrors.
+- **The AC's check** is the runner command, tagged `[static_assertion]`, and counts as evidence only when its log has the line `P-3.1: holds`.
+- **`## Property files`** binds the files that define the rule, one bullet per file: the pin id, a backticked path, then `sha256:<hex>` (bound) or `unbound`. Bound files cannot change during the build; a missing, differing or symlinked one makes the row not accepted and pauses the run. Their source was `.claude/specs/<slug>.model/`.
 
 ### Test paths (optional)
 
@@ -190,10 +182,56 @@ Backticked globs for files no lane may change unless its step names the path lit
 
 The aliases of the repos this plan changes. Its presence makes the plan a multi-repo plan; see [Multi-repo builds](multi-repo.md).
 
+## The environment recipe
+
+A build is proven locally, from one file per repo: `<repo>/.spec-ralph/environment.json`. You write it; the tracker never does. It is the only source of a build's deployment: `runtime.recipe`, `runtime.compose_file` and `setup_cmds` in `create_impl_run` are refused.
+
+```json
+{
+  "version": 1,
+  "base_branch": "main",
+  "setup_cmds": ["npm ci"],
+  "compose": { "services": { "app": { "image": "node:22", "command": ["npm", "start"] } } },
+  "services": ["app"],
+  "tools": [{ "name": "typecheck", "argv": ["npx", "tsc", "--noEmit"] }],
+  "secret_files": [".env.test"]
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `version` | `1`. |
+| `base_branch` | The branch whose tip the checkout must be when a build is created. |
+| `setup_cmds` | Commands run in each worktree before anything else. |
+| `compose` | An inline Compose model. A path to a Compose file is not accepted, and the model may not use `include` or an `extends` that names a file, so the approved hash covers the whole definition. |
+| `services` | Names (at least one, all defined in `compose`) that must be running and healthy. |
+| `tools` | `{name, argv}` commands run in a worktree after setup; each must exit 0. |
+| `secret_files` | Repo-relative, git-ignored paths the harness copies from your checkout into every worktree it creates, before setup runs. Never into a snapshot, state, log or receipt. |
+
+**Approval.** The recipe's SHA-256 is what you approve. A build is refused until you run `node plugins/spec-workflow/review-tracker/bin/approve-environment.mjs <repo>` in a terminal: it prints what the recipe will run, and records the approval only when you type the first 8 characters of the hash. The refusal message gives the exact command; the orchestrator prints it as `! <command>` and never runs it. An edit makes the recipe unapproved again, and a build created under one hash cannot start deployments under another. The approval record lives in the tracker's state directory, outside the repo.
+
+**Before every build**, `preflight_impl_run` checks the approved recipe in a temporary worktree of the base commit (secret files, setup commands, tools, then a deployment with every listed service healthy) and records a pass. `create_impl_run` needs that pass; one pass allows one build.
+
+**Claims that cannot be shown locally.** Every acceptance criterion, pin and Verification command needs a `runtime.checks` entry, a `runtime.manual_checks` entry, or an `unprovable` reason the operator gave at creation. `complete` is refused while a claim has none of them.
+
+**The proof table.** A build's report opens with `## Proof`: the claims "not shown locally" with each reason (or `none`), then one row per acceptance criterion in plan order.
+
+```markdown
+## Proof
+Not shown locally: none
+
+| Criterion | Proof | Revision |
+|---|---|---|
+| AC-1 | E-0007 | 3f9c2ab |
+| AC-2 | not shown locally: needs the real payment provider | n/a |
+```
+
+The Proof column is the receipt recorded on the last merge, `not shown locally: <reason>`, or `no proof recorded` for a run that closed without one. The Revision column is the integration head the receipt ran on (a workspace build names each repo's alias and head).
+
 ## Previewing a plan
 
 ```
 node plugins/spec-workflow/skills/spec-flow/scripts/preview_plan.mjs .claude/specs/<slug>.plan.md
 ```
 
-It prints what the build will see, without starting one: tasks with their dependencies and pins, the wave-1 tasks, the pins the wave gate will check, unpinned ACs, and every warning. `/spec-flow` shows the same preview in its brief before a build.
+It prints what the build will see, without starting one: tasks with their dependencies, `Builds on:` paths and pins (and which commit it checked them against), the wave-1 tasks, the pins the wave gate will check, unpinned ACs, and every warning. `/spec-flow` shows the same preview in its brief before a build.
