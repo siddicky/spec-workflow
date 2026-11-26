@@ -1,0 +1,161 @@
+// The integrated scenario (P-25.1 to P-25.3): one two-criterion plan walked through the new rules in a temp repo, with the
+// fake docker standing in for Docker and the real lane / merge / gate runners under scripted executors. One shared driver
+// runs the walk once; each test reads its own pin's part of the result. New-rules only: never calls the old-rules setter.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import {
+  tmpRoot, write, read, makeRepo, installRecipe, recipeFor, claimsOf, execRules, createNewRulesBuild, refused, installFakeDocker, drivers,
+} from "./helpers/realign.mjs";
+import { loadRecipe, RECIPE_DIR, RECIPE_FILE } from "../server/environment.mjs";
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const TRACKER = path.join(HERE, "..");
+const root = tmpRoot("rt-realign-e2e-");
+const stateDir = path.join(root, "state");
+fs.mkdirSync(path.join(root, "home"));
+process.env.HOME = path.join(root, "home");
+delete process.env.TYPESAFE_API_KEY;
+delete process.env.REVIEW_TRACKER_JEV_FAKE;
+delete process.env.SPEC_RALPH_EXECUTOR_CMD;
+Object.assign(process.env, {
+  REVIEW_TRACKER_NO_STDIO: "1",
+  REVIEW_TRACKER_STATE_DIR: stateDir,
+  REVIEW_TRACKER_COMPANION_ROOT: path.join(TRACKER, "companions"),
+});
+const { tools } = await import("../server/review-tracker.mjs");
+const CLAIMS = claimsOf({ steps: 2 });
+const dock = installFakeDocker(root, { exec: execRules(CLAIMS) });
+const D = drivers(tools);
+const APPROVE = path.join(TRACKER, "bin", "approve-environment.mjs");
+const NOT_FROM_RECIPE = /not started from the approved recipe/;
+
+// a two-step plan, one criterion each; step 2 depends on step 1 and builds on step 1's file and on the base's README.md
+const PLAN = `# e2e fixture plan
+> Status: APPROVED by user on 2026-11-20
+
+## Steps
+
+1. **Add file 1.**
+   Depends on: none
+   Builds on: \`README.md\`
+   Files: \`src/f1.txt\`
+
+2. **Add file 2.**
+   Depends on: step 1
+   Builds on: \`README.md\`, \`src/f1.txt\`
+   Files: \`src/f2.txt\`
+
+## AC trace table
+
+| AC | Delivering step | Verified by |
+|---|---|---|
+| AC-1 | 1 | [static_assertion] [new] \`test -f src/f1.txt\` |
+| AC-2 | 2 | [static_assertion] [new] \`test -f src/f2.txt\` |
+`;
+
+const completeClose = (run) => D.call("close_impl_run", { run_id: run.run_id, outcome: "complete", reason: "fixture" });
+
+// rewrite the receipts of one claim in the run's state directory; returns the undo
+function rewriteReceipts(run, claim, change) {
+  const dir = path.join(stateDir, "orbstack", run.run_id);
+  const originals = new Map();
+  for (const file of fs.readdirSync(dir).filter((f) => /^E-[0-9a-f]{32}\.json$/.test(f))) {
+    const receipt = read(path.join(dir, file));
+    if (receipt.claim !== claim) continue;
+    originals.set(file, fs.readFileSync(path.join(dir, file), "utf8"));
+    change(receipt);
+    write(path.join(dir, file), receipt);
+  }
+  assert.ok(originals.size > 0, `receipts of ${claim} exist`);
+  return () => { for (const [file, text] of originals) fs.writeFileSync(path.join(dir, file), text); };
+}
+
+// The scenario, run once. Every step records what a pin needs; nothing is asserted about a pin here beyond what the walk needs.
+let walked;
+const scenario = () => (walked ??= (async () => {
+  const out = {};
+  const repo = makeRepo(root, "e2e", { stateDir, recipe: "unapproved" });
+  const planFile = path.join(root, "e2e.plan.md");
+  write(planFile, PLAN);
+  out.repo = repo;
+
+  // 1. creation while the recipe is unapproved: refused, and the message names the approval command
+  out.unapprovedMessage = await refused(createNewRulesBuild(tools, root, { name: "e2e", repo, plan: planFile, plan_opts: { steps: 2 } }));
+  out.runDirAfterRefusal = fs.existsSync(path.join(repo, ".spec-ralph", "tracker.json"));
+
+  // 2. the operator approves (through the module the approval command uses), the preflight passes, the build is created
+  installRecipe(repo, stateDir, { recipe: recipeFor(), approve: true });
+  out.approvedHash = loadRecipe(repo).sha256;
+  const build = await createNewRulesBuild(tools, root, { name: "e2e", repo, plan: planFile, plan_opts: { steps: 2 } });
+  out.build = build;
+  out.state = read(build.state_file);
+
+  // 3. two waves of scripted lanes (step 2 depends on step 1), each merged and gated
+  const wave = async (task, n) => {
+    await D.call("route_wave", { run_id: build.run_id, candidates: [{ task_id: task }] });
+    const { lane } = await D.iterate(build, task, `mkdir -p src && echo ${n} > src/f${n}.txt`);
+    await D.attest(build, lane.lane_id, task);
+    const merged = await D.merge(build);
+    assert.equal(merged.all_checks_passed, true);
+    await D.gateReview(build);
+  };
+  await wave("T-1", 1);
+  await wave("T-2", 2);
+
+  // 4. complete while AC-2's receipts are not from the recipe's deployment: refused; once every criterion has one: accepted
+  const restore = rewriteReceipts(build, "AC-2", (r) => { r.environment_sha256 = "0".repeat(64); });
+  out.refusedComplete = await refused(completeClose(build));
+  out.outcomeAfterRefusal = read(build.state_file).outcome;
+  restore();
+  await completeClose(build);
+  out.final = read(build.state_file);
+  out.report = fs.readFileSync(path.join(path.dirname(build.state_file), "report.md"), "utf8");
+  return out;
+})());
+
+test("P-25.1 creation is refused while the recipe is unapproved and names the command; after approval and a passing preflight the build is created with rules: 2 and every step's Builds on: line has no problem", async () => {
+  const s = await scenario();
+  assert.ok(s.unapprovedMessage.includes(APPROVE), `the message names the approval command: ${s.unapprovedMessage}`);
+  assert.ok(s.unapprovedMessage.includes(s.repo), "the message names the repo");
+  assert.match(s.unapprovedMessage, /no approval record/);
+  assert.equal(s.runDirAfterRefusal, false, "nothing was created by the refusal");
+
+  assert.equal(s.build.rules, 2);
+  assert.equal(s.state.rules, 2);
+  assert.equal(s.state.rules_note, undefined);
+  assert.ok(JSON.stringify(s.state.environment).includes(s.approvedHash), "the recipe's hash is stored at creation");
+  assert.deepEqual(s.state.tasks.map((t) => t.builds_on), [["README.md"], ["README.md", "src/f1.txt"]], "each step's Builds on: paths are stored");
+  assert.deepEqual(s.state.tasks.map((t) => t.depends_on), [[], ["T-1"]]);
+  assert.ok(fs.existsSync(path.join(s.repo, RECIPE_DIR, RECIPE_FILE)));
+});
+
+test("P-25.2 complete is refused while one of the two criteria has no receipt from the recipe's deployment, and accepted once both have one", async () => {
+  const s = await scenario();
+  assert.match(s.refusedComplete, NOT_FROM_RECIPE);
+  assert.match(s.refusedComplete, /AC-2/);
+  assert.doesNotMatch(s.refusedComplete, /AC-1\b[^\n]*not started/, "AC-1's receipts are fine");
+  assert.notEqual(s.outcomeAfterRefusal, "complete", "the refused close changed nothing");
+  assert.equal(s.final.outcome, "complete");
+  const last = s.final.waves.filter((w) => w.merge).at(-1).merge;
+  assert.deepEqual(Object.keys(last.runtime_evidence).sort(), ["AC-1", "AC-2"], "a receipt for every criterion on the last merge");
+});
+
+test("P-25.3 the report opens with the proof table naming, for each of the two criteria, its receipt id and revision", async () => {
+  const s = await scenario();
+  const lines = s.report.split("\n");
+  assert.match(lines[0], /^# spec-ralph report:/);
+  assert.match(lines.slice(1).join("\n").trimStart(), /^## Proof\n/);
+  const last = s.final.waves.filter((w) => w.merge).at(-1).merge;
+  assert.match(last.head_sha, /^[0-9a-f]{40}$/);
+  const rows = lines.filter((l) => /^\| AC-\d/.test(l)).map((l) => l.split("|").slice(1, -1).map((c) => c.trim()));
+  assert.deepEqual(rows.map((r) => r[0]), ["AC-1", "AC-2"]);
+  for (const [ac, proof, revision] of rows) {
+    assert.match(last.runtime_evidence[ac], /^E-[0-9a-f]{32}$/);
+    assert.ok(proof.includes(last.runtime_evidence[ac]), `${ac}: receipt id ${last.runtime_evidence[ac]} in ${proof}`);
+    assert.ok(revision.includes(last.head_sha), `${ac}: revision ${last.head_sha} in ${revision}`);
+  }
+  assert.ok(s.report.indexOf("## Proof") < s.report.indexOf("## QA receipts"));
+});
