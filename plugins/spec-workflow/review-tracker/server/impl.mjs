@@ -2381,7 +2381,7 @@ export function registerImplTools(tools, H) {
       if (moved.length) environment.push({ kind: "recipe", item: moved.map(([alias]) => alias).join(", "), ok: false, detail: "the recipe or the base commit changed while the preflight ran; run it again" });
       else for (const [alias, repo] of Object.entries(repos)) writePassRecord(stateDir, repo, { recipe_sha256: result.recipes[alias], base_commit: result.base[alias], path_env: cfg.pathEnv, repos: Object.values(repos) });
     }
-    return { ready: environment.every((e) => e.ok), environment };
+    return { ready: environment.every((e) => e.ok), environment, ...(result.deployment ? { deployment: result.deployment } : {}) };
   }
 
   // the secret files of a repo of a new-rules run: what the run was created with and what the recipe names now, both

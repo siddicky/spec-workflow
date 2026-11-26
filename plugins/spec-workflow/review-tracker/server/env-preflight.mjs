@@ -105,7 +105,7 @@ export async function runEnvironmentPreflight({ repos, pathEnv, stateDir, worksp
   const trees = []; // {alias, repo, dir, rel, secrets}
   let store = null;
   let deploymentId = null;
-  let keepState = false; // a stop that failed leaves the Compose state for a retry
+  let stopFailed = false; // reported already
   const runId = `i-${crypto.randomUUID()}`;
   let counter = 0;
   const logFile = () => path.join(logs, `${String(++counter).padStart(3, "0")}.log`);
@@ -162,7 +162,8 @@ export async function runEnvironmentPreflight({ repos, pathEnv, stateDir, worksp
         listed = approved[aliases[0]].recipe.services.map((name) => ({ name, alias: undefined }));
       }
       if (model) {
-        store = deploymentStore(path.join(tmp, "state"));
+        // an ordinary tracked deployment: the tracker's own store, so a failed stop can be retried with stop_deployment
+        store = deploymentStore(stateDir);
         const target = { key: "preflight", repos: trees.map((t) => ({ dir: t.dir, rel: t.rel, exclude: t.secrets.map((f) => path.resolve(t.dir, f)) })) };
         let rows = null;
         try {
@@ -175,9 +176,10 @@ export async function runEnvironmentPreflight({ repos, pathEnv, stateDir, worksp
           // carries each service's own state, so a healthy sibling stays ok
           environment.push(item("deployment", "start", false, tail(err.message)));
           if (Array.isArray(err.services)) rows = err.services;
+          if (err.deployment_id) deploymentId = err.deployment_id;
           if (err.cleanup_failed) {
-            keepState = true;
-            environment.push(item("deployment", "stop", false, `cleanup failed; Compose state kept in ${path.join(tmp, "state")} (project specwf-${err.deployment_id})`));
+            stopFailed = true;
+            environment.push(item("deployment", "stop", false, `cleanup failed; Compose state kept in ${stateDir} (run ${runId}, deployment ${err.deployment_id}); retry stop_deployment`));
           }
         }
         for (const { name, alias } of listed) {
@@ -190,21 +192,17 @@ export async function runEnvironmentPreflight({ repos, pathEnv, stateDir, worksp
   } catch (err) {
     environment.push(item("preflight", "internal", false, tail(err.message)));
   } finally {
-    if (store && deploymentId) {
+    if (store && deploymentId && !stopFailed) {
       try { await store.stop(runId, deploymentId); }
       catch (err) {
-        keepState = true;
-        environment.push(item("deployment", "stop", false, `${tail(err.message)}; Compose state kept in ${path.join(tmp, "state")} (project specwf-${deploymentId})`));
+        environment.push(item("deployment", "stop", false, `${tail(err.message)}; Compose state kept in ${stateDir} (run ${runId}, deployment ${deploymentId}); retry stop_deployment`));
       }
     }
     for (const t of trees) git(t.repo, ["worktree", "remove", "--force", t.dir]);
     for (const alias of aliases) git(repos[alias], ["worktree", "prune"]);
-    if (keepState) {
-      // only the Compose state stays: the worktrees are gone
-      for (const entry of fs.readdirSync(tmp)) if (entry !== "state") fs.rmSync(path.join(tmp, entry), { recursive: true, force: true });
-    } else fs.rmSync(tmp, { recursive: true, force: true });
+    fs.rmSync(tmp, { recursive: true, force: true });
     const failed = environment.some((e) => !e.ok);
     if (!failed) fs.rmSync(logs, { recursive: true, force: true });
   }
-  return { ok: environment.every((e) => e.ok), environment, base, recipes };
+  return { ok: environment.every((e) => e.ok), environment, base, recipes, ...(deploymentId ? { deployment: { run_id: runId, deployment_id: deploymentId } } : {}) };
 }

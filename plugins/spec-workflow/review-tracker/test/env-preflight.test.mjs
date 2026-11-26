@@ -120,7 +120,9 @@ test("P-7.1 a preflight of an approved recipe in order returns ready with every 
   const rec = recDir("p71");
   const repo = makeRepo(root, "p71", {
     stateDir,
+    files: { ...IGNORED_ENV, ".env": SECRET },
     recipeOverrides: {
+      secret_files: [".env"],
       setup_cmds: [`pwd -P > ${q(rec)}/setup-cwd && git rev-parse HEAD > ${q(rec)}/setup-head && echo built > setup-output.txt`],
       tools: [{ name: "reader", argv: ["/bin/sh", "-c", `pwd -P > ${q(rec)}/tool-cwd && cat setup-output.txt > ${q(rec)}/tool-read`] }],
     },
@@ -133,9 +135,19 @@ test("P-7.1 a preflight of an approved recipe in order returns ready with every 
   assert.equal(result.ready, true, JSON.stringify(result));
   assert.ok(result.environment.length >= 4, JSON.stringify(result.environment));
   assert.ok(result.environment.every((e) => e.ok === true && typeof e.kind === "string" && typeof e.item === "string" && typeof e.detail === "string"), JSON.stringify(result.environment));
-  for (const kind of ["setup_cmd", "tool", "deployment", "service"]) assert.ok(itemsOf(result, kind).length, `an item of kind ${kind}`);
-  assert.deepEqual(itemsOf(result, "service").map((e) => e.item), ["web"]);
-  assert.equal(itemsOf(result, "tool")[0].item, "reader");
+  for (const kind of ["secret_file", "setup_cmd", "tool", "deployment", "service"]) assert.ok(itemsOf(result, kind).length, `an item of kind ${kind}`);
+  assert.deepEqual(itemsOf(result, "service").map((e) => [e.item, e.ok]), [["web", true]]);
+  assert.deepEqual(itemsOf(result, "tool").map((e) => [e.item, e.ok]), [["reader", true]]);
+  assert.equal(itemsOf(result, "setup_cmd").length, 1);
+  assert.equal(itemsOf(result, "setup_cmd")[0].ok, true);
+  assert.deepEqual(itemsOf(result, "deployment").map((e) => [e.item, e.ok]), [["start", true]]);
+  // the secret file: one successful row, its path only, no content
+  assert.deepEqual(itemsOf(result, "secret_file").map((e) => [e.item, e.ok]), [[".env", true]]);
+  assert.equal(JSON.stringify(result).includes(SECRET), false, "no secret content in the result");
+  // the deployment is an ordinary tracked one, stopped
+  assert.ok(result.deployment?.run_id && result.deployment?.deployment_id, JSON.stringify(result));
+  const tracked = await tools.get_deployment_status.run({ run_id: result.deployment.run_id, deployment_id: result.deployment.deployment_id });
+  assert.equal(tracked.status, "stopped");
 
   // the pass record: this recipe, this base commit, this path_env, this set of repos
   const pass = passOf(repo);
