@@ -291,6 +291,9 @@ function parseSteps(lines) {
       n: s.n,
       title: (bold ? bold[1] : s.first).replace(/[.:\s]+$/, "").slice(0, 160),
       text,
+      // what the step names files with, decided here from the FULL body (before the clip and the lost-lines re-append, which can
+      // split a "Builds on:" value): the body minus every "Builds on:" line and its bullet continuation lines
+      names_text: withoutBuildsOn(full),
       depends: meta.depends,
       depends_unparsed: meta.unparsed,
       repo: meta.repo,
@@ -981,6 +984,7 @@ export function parsePlan(text, pathEnv, repo, ws = null, base = null) {
       title: s.title,
       plan_step: String(s.n),
       step_text: s.text,
+      names_text: s.names_text,
       depends_on: (s.depends ?? []).filter((n) => stepNums.has(n) && n !== s.n).map((n) => `T-${n}`),
       ...(s.builds_on ? { builds_on: s.builds_on } : {}),
       ac_refs: mine.map((a) => a.ac),
@@ -1028,6 +1032,12 @@ export const stepNames = (stepText, file) => {
   const t = withoutBuildsOn(stepText);
   return t.includes(file) || t.includes(path.basename(file));
 };
+// The tamper guard's form: a task stores names_text, computed at parse time from the full step body, because task.step_text is
+// clipped and re-assembled and a clip can leave a part of a "Builds on:" value that no longer reads as that line. A task created
+// before names_text existed (an open run's tracker.json) has no such field: it falls back to searching its step_text, as before.
+const taskNames = (task, file) => typeof task.names_text === "string"
+  ? task.names_text.includes(file) || task.names_text.includes(path.basename(file))
+  : stepNames(task.step_text, file);
 
 // Edits that fail the iteration: a check's own program script modified or deleted, or a file under a
 // protected path changed, unless the step names it (the literal stepNames match: no model judges intent).
@@ -1035,14 +1045,14 @@ export function tamperFailures(result, task, protectedPaths) {
   const out = [];
   const seen = new Set();
   for (const m of result.check_inputs_modified ?? []) {
-    if (!m.is_program || seen.has(m.path) || stepNames(task.step_text, m.path)) continue;
+    if (!m.is_program || seen.has(m.path) || taskNames(task, m.path)) continue;
     seen.add(m.path);
     out.push({ ac: m.ac, cmd: m.cmd, exit: "script-modified", path: m.path, reason: `check script ${m.path} was ${m.status === "D" ? "deleted" : "modified"}` });
   }
   const res = (protectedPaths ?? []).map((g) => [g, globToRe(g)]);
   for (const f of result.changed_files ?? []) {
     const hit = res.find(([, re]) => re.test(f.path));
-    if (!hit || seen.has(f.path) || stepNames(task.step_text, f.path)) continue;
+    if (!hit || seen.has(f.path) || taskNames(task, f.path)) continue;
     seen.add(f.path);
     out.push({ ac: null, cmd: `protected path ${hit[0]}`, exit: "protected-path", path: f.path, reason: `protected file ${f.path} was ${f.status === "A" ? "added" : f.status === "D" ? "deleted" : "modified"}` });
   }

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { parsePlan, tamperFailures } from "../server/impl.mjs";
+import { parsePlan, STEP_CLIP, tamperFailures } from "../server/impl.mjs";
 
 // A one-step plan whose step text is `lines`; the task's step_text is what the tamper guard searches.
 const stepTextOf = (lines) => {
@@ -57,4 +57,34 @@ test("a basename that appears only on the Builds on line does not exempt a file"
   assert.deepEqual(scriptEdit(text, "other/golden.json"), ["other/golden.json"]);
   // naming the basename outside the Builds on line exempts it, as before
   assert.deepEqual(protectedEdit(stepTextOf(["Builds on: `lib/golden.json`", "Files: `src/golden.json`"])), []);
+});
+
+test("a Builds on value that lies entirely past the step clip does not name a protected path either", () => {
+  const plan = [
+    "## Steps",
+    "",
+    "1. Change the loader.",
+    `   ${"x".repeat(STEP_CLIP + 50)}`,
+    "   Builds on:",
+    "   - `fixtures/golden.json`",
+    "   Files: `src/loader.mjs`",
+    "",
+    "## AC trace table",
+    "",
+    "| AC | Delivering step | Verified by |",
+    "|---|---|---|",
+    "| AC-1 | 1 | `node --version` |",
+    "",
+    "## Protected paths",
+    "",
+    "- `fixtures/**` golden outputs",
+  ].join("\n");
+  const { tasks, protectedPaths } = parsePlan(plan, process.env.PATH, process.cwd(), null, "HEAD");
+  assert.deepEqual(tasks[0].builds_on, ["fixtures/golden.json"]);
+  const hits = (task) => tamperFailures({ changed_files: [{ path: "fixtures/golden.json", status: "M" }] }, task, protectedPaths).map((f) => f.path);
+  assert.deepEqual(hits(tasks[0]), ["fixtures/golden.json"]);
+  // a task stored before names_text existed keeps the old behaviour (step_text is searched); it must not crash
+  const { names_text, ...old } = tasks[0];
+  assert.equal(typeof names_text, "string");
+  assert.deepEqual(hits(old), ["fixtures/golden.json"]);
 });
