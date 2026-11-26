@@ -269,3 +269,23 @@ test("a verbose go test with a cached package and a fresh package that ran a pas
   assert.equal(row.acceptance_valid, true, row.acceptance_reason);
   assert.equal(row.executed_count, 1);
 });
+
+// ---- node --test: a top-level entry is a file entry only when its name is one of the files the command runs
+const nodeRow = (cmd, output) => {
+  const log = path.join(root, `node-${Math.random().toString(36).slice(2)}.log`);
+  fs.writeFileSync(log, output);
+  return checkResult({ cmd, check_kind: "behavioral_test", require_ran: true }, { exit: 0, log });
+};
+const tap = (title) => `TAP version 13\nok 1 - ${title}\n  ---\n  duration_ms: 1.2\n  type: 'test'\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 1\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 20\n`;
+
+test("a node --test file with a space in its path, reported as one passing entry named after the file, fails the merge check", () => {
+  const row = nodeRow(`node --test "tests/repro cases/merge.test.mjs"`, tap("tests/repro cases/merge.test.mjs"));
+  assert.equal(row.acceptance_valid, false);
+  assert.match(row.acceptance_reason, /exits without running a test/);
+});
+
+test("a real node --test test whose title looks like a filename counts as one executed test", () => {
+  const row = nodeRow("node --test tests/other.test.mjs", tap("fixture.test.mjs"));
+  assert.equal(row.acceptance_valid, true, row.acceptance_reason);
+  assert.equal(row.executed_count, 1);
+});

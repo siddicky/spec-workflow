@@ -281,8 +281,54 @@ function goPlainCounts(text, cmd = "", strict = false) {
 
 // node --test reports a file in which --test-name-pattern matched no test as one passing entry named after the file
 // ("✔ a.test.mjs (3ms)", TAP "ok 1 - a.test.mjs"): it counts in "tests"/"pass" but no test body ran.
-function nodeFileEntries(text) {
-  return [...text.matchAll(/^(?:✔|ok \d+ -) (?:\S*[\\/])?[^\s\\/]+\.[cm]?[jt]sx?(?: \([\d.]+m?s\))?\s*$/gm)].length;
+// A top-level entry is a file entry exactly when its name is one of the test files the row's command runs: a title that
+// merely looks like a path is a test, and a path with a space is still a file. The command's file arguments are the non-flag
+// arguments of its `node --test` segment, taken as written and resolved against the row's working directory.
+const NODE_VALUE_FLAGS = new Set(["--test-name-pattern", "--test-skip-pattern", "--test-reporter", "--test-reporter-destination", "--test-concurrency", "--test-timeout", "--test-shard", "--test-isolation", "--import", "--require", "-r", "--env-file", "--experimental-test-coverage-include", "--test-coverage-include", "--test-coverage-exclude"]);
+function shellWords(segment) {
+  const words = []; let cur = null, quote = null;
+  for (let i = 0; i < segment.length; i++) {
+    const c = segment[i];
+    if (quote) { if (c === quote) quote = null; else if (c === "\\" && quote === '"' && i + 1 < segment.length) cur += segment[++i]; else cur += c; }
+    else if (c === "'" || c === '"') { quote = c; cur ??= ""; }
+    else if (c === "\\" && i + 1 < segment.length) cur = (cur ?? "") + segment[++i];
+    else if (/\s/.test(c)) { if (cur !== null) words.push(cur); cur = null; }
+    else cur = (cur ?? "") + c;
+  }
+  if (cur !== null) words.push(cur);
+  return words;
+}
+// The spellings under which node may print the files a `node --test` command runs, or null when the command names no file
+// (a bare `node --test`, a directory or a glob, or a command that is not a node --test run at all): the caller then falls
+// back to the shape of the title.
+function nodeTestFileNames(cmd, cwd) {
+  const base = cwd ?? process.cwd();
+  for (const segment of String(cmd ?? "").split(/&&|\|\||[;|\n]/)) {
+    const words = shellWords(segment);
+    const at = words.findIndex((w, i) => /(?:^|\/)node$/.test(w) && words.slice(i + 1).includes("--test"));
+    if (at < 0) continue;
+    const files = []; let flagsDone = false, ok = true;
+    for (let i = at + 1; i < words.length; i++) {
+      const w = words[i];
+      if (!flagsDone && w === "--") { flagsDone = true; continue; }
+      if (!flagsDone && w.startsWith("-")) { if (NODE_VALUE_FLAGS.has(w)) i++; continue; }
+      let isDir = false; try { isDir = fs.statSync(path.resolve(base, w)).isDirectory(); } catch {}
+      if (isDir || /[*?[\]{}]/.test(w)) { ok = false; break; }
+      files.push(w);
+    }
+    if (!ok || !files.length) return null;
+    const names = new Set();
+    for (const f of files) { const abs = path.resolve(base, f); for (const n of [f, path.normalize(f), abs, path.relative(base, abs)]) names.add(n); }
+    return names;
+  }
+  return null;
+}
+const FILE_SHAPE = /^(?:\S*[\\/])?[^\s\\/]+\.[cm]?[jt]sx?$/;
+function nodeFileEntries(text, cmd = "", cwd = null) {
+  const names = nodeTestFileNames(cmd, cwd);
+  let count = 0;
+  for (const m of text.matchAll(/^(?:✔|ok \d+ -) (.+?)(?: \([\d.]+m?s\))?\s*$/gm)) count += names ? names.has(m[1]) : FILE_SHAPE.test(m[1]);
+  return count;
 }
 
 export function checkResult(check, row, { revision = null, cwd = null, environment = null } = {}) {
@@ -319,7 +365,7 @@ export function checkResult(check, row, { revision = null, cwd = null, environme
     const tapPass = text.match(/^(?:#|ℹ) pass (\d+)\s*$/m), tapFail = text.match(/^(?:#|ℹ) fail (\d+)\s*$/m);
     if (tapPass && tapFail) {
       // a file in which the name pattern matched no test is reported as one passing entry named after the file: no test ran
-      const files = strict ? nodeFileEntries(text) : 0;
+      const files = strict ? nodeFileEntries(text, check.cmd, cwd) : 0;
       adapter = "node-tap"; executed = Math.max(0, Number(tapPass[1]) + Number(tapFail[1]) - files); selected = Math.max(0, Number(text.match(/^(?:#|ℹ) tests (\d+)\s*$/m)?.[1] ?? executed + files) - files);
     }
   }
@@ -327,7 +373,7 @@ export function checkResult(check, row, { revision = null, cwd = null, environme
     const sum = (re) => [...text.matchAll(re)].reduce((n, m) => n + Number(m[1]), 0);
     // what a runner counts but did not run on this invocation: a skipped unittest, a pending RSpec example, a skipped dotnet test
     const notRun = !strict ? {} : {
-      "node-tap": () => nodeFileEntries(text),
+      "node-tap": () => nodeFileEntries(text, check.cmd, cwd),
       unittest: () => sum(/^(?:OK|FAILED) \([^)]*\bskipped=(\d+)/gm),
       rspec: () => sum(/\d+ examples?, \d+ failures?(?:, \d+ errors? occurred outside of examples)?, (\d+) pending/g),
       dotnet: () => sum(/^\s*Skipped:\s*(\d+)/gm),
