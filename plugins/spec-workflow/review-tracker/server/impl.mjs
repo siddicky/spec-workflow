@@ -291,6 +291,8 @@ function parseSteps(lines) {
       builds_unparsed: meta.buildsUnparsed,
       declares_files: declaredPaths(full).length > 0,
       files: declaredPaths(full),
+      // the paths of the "Files:" lines alone: what this step declares for another step's "Builds on:"
+      files_line: declaredPaths(meta.filesLines.join("\n")),
     };
   });
 }
@@ -317,6 +319,7 @@ function stepMeta(body) {
   const depends = new Set();
   const unparsed = [];
   const lines = [];
+  const filesLines = [];
   let inFiles = false;
   let sawDepends = false;
   let repo = null;
@@ -366,12 +369,15 @@ function stepMeta(body) {
     if (FILES_RE.test(bare)) {
       inFiles = true;
       lines.push(line);
+      filesLines.push(line);
       continue;
     }
-    if (inFiles && /^\s*(?:[-*+]\s+)?(?:`[^`]+`[\s,;]*)+$/.test(line)) lines.push(line);
-    else inFiles = false;
+    if (inFiles && /^\s*(?:[-*+]\s+)?(?:`[^`]+`[\s,;]*)+$/.test(line)) {
+      lines.push(line);
+      filesLines.push(line);
+    } else inFiles = false;
   }
-  return { depends: sawDepends ? [...depends].sort((a, b) => a - b) : null, unparsed, lines, repo, buildsOn, buildsUnparsed };
+  return { depends: sawDepends ? [...depends].sort((a, b) => a - b) : null, unparsed, lines, filesLines, repo, buildsOn, buildsUnparsed };
 }
 
 // Dependency cycles among plan steps, each named as "step a -> step b -> step a".
@@ -706,7 +712,7 @@ function buildsOnFindings(steps, where, multi, problems, warnings) {
       seen.add(n);
       const dep = byNumber.get(n);
       if (!dep) continue;
-      if (!multi || dep.repo === s.repo) for (const f of dep.files) declaredBefore.add(f);
+      if (!multi || dep.repo === s.repo) for (const f of dep.files_line) declaredBefore.add(f);
       queue.push(...(dep.depends ?? []));
     }
     for (const p of s.builds_on)
