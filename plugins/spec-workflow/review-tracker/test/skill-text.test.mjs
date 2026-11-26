@@ -72,7 +72,7 @@ test("P-12.3 the plan-stage skill tells the author to write a `Builds on:` line 
   const perStep = sentences.filter((s) => /`Builds on:`/.test(s) && /\b(every|each) step\b/i.test(s));
   assert.ok(perStep.length > 0, "one sentence names `Builds on:` and says every/each step gets one");
   const gate = sentences.filter(
-    (s) => /\b(do not|never)\b[^.]*\boffer\b[^.]*\bplan\b[^.]*\bapproval\b/i.test(s) && /`Builds on:`\s+warning/i.test(s) && /`Builds on:`\s+problem/i.test(s),
+    (s) => /\b(do not|never)\b[^.]*\boffer\b[^.]*\bplan\b[^.]*\bapproval\b[^.]*\b(while|as long as)\b[^.]*\bpreview\b[^.]*\breports?\b/i.test(s) && /`Builds on:`\s+warning/i.test(s) && /`Builds on:`\s+problem/i.test(s),
   );
   assert.ok(gate.length > 0, "one sentence forbids offering the plan for approval while the preview reports a `Builds on:` warning or problem");
 });
