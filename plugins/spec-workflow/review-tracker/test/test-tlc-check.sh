@@ -1,5 +1,5 @@
 #!/bin/zsh
-# Contract test: skills/spec-ralplan/scripts/tlc-check.sh, the runner behind a property pin. No Java, no docker, no network:
+# Contract test: skills/spec-guard/scripts/tlc-check.sh, the runner behind a property pin. No Java, no docker, no network:
 # TLC_CMD points at fixtures/tlc/fake-tlc.sh (section 8 puts fake java, docker and curl on PATH instead), which replays REAL
 # TLC 2.19 output captured in fixtures/tlc/captured/ (its README says which model variant produced each file).
 # test/tlc-live.sh runs the same runner against real TLC; it is not part of run-all.
@@ -16,7 +16,7 @@
 # Usage: zsh test-tlc-check.sh      (scratch under /tmp/rt-tlc-check; the shard runner rewrites that path)
 set -u
 TD=${RT_TD:-${0:A:h}}
-RUNNER=${RT_RUNNER:-$TD/../../skills/spec-ralplan/scripts/tlc-check.sh}   # RT_RUNNER: a mutated copy, to see the test fail
+RUNNER=${RT_RUNNER:-$TD/../../skills/spec-guard/scripts/tlc-check.sh}   # RT_RUNNER: a mutated copy, to see the test fail
 FX=$TD/fixtures/tlc
 T=/tmp/rt-tlc-check
 rm -rf $T && mkdir -p $T/tmp $T/models $T/elsewhere $T/synth
