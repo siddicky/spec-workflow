@@ -18,9 +18,10 @@ test("an unquoted Files value that is not a no-files marker is reported as writt
     "| AC-1 | 1 | `node --version` |",
   ].join("\n");
 
-  const { problems } = parsePlan(plan, process.env.PATH, process.cwd(), null, "HEAD");
+  // reported as a warning (see builds-on-unquoted-files.test.mjs): written as it is, never taken for the `none` marker
+  const { warnings } = parsePlan(plan, process.env.PATH, process.cwd(), null, "HEAD");
   assert.ok(
-    problems.some((problem) => /^step 1:.*Files: __none/.test(problem)),
-    JSON.stringify(problems),
+    warnings.some((warning) => /^step 1:.*Files: __none/.test(warning)),
+    JSON.stringify(warnings),
   );
 });

@@ -741,7 +741,8 @@ function buildsOnFindings(steps, where, multi, problems, warnings) {
   const invalid = (n, label, p) => `step ${n}: "${label}" cites \`${esc(p)}\`, which is not a repo-relative path (empty, absolute, or with a "..", "." or empty segment, a leading "./" or a trailing "/")`;
   for (const s of steps) {
     for (const p of s.files_line) if (badRepoPath(p)) problems.push(invalid(s.n, "Files", p));
-    for (const u of s.files_unparsed) problems.push(`step ${s.n}: "Files: ${esc(u.slice(0, 80))}" names no backticked path and is not "none" or "nothing (new)"`);
+    // a warning, not a problem: plans written before this rule name files without backticks and must still build
+    for (const u of s.files_unparsed) warnings.push(`step ${s.n}: "Files: ${esc(u.slice(0, 80))}" names no backticked path and is not "none" or "nothing (new)", so the step declares no file`);
     if (s.builds_on === null) {
       warnings.push(`step ${s.n}: no "Builds on:" line (backticked repo-relative paths, or "nothing (new)"), so what the step needs from the base is not checked`);
       continue;
