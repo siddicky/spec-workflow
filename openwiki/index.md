@@ -4,7 +4,7 @@ okf_version: "0.2"
 
 # Files
 
-- [Repository Quickstart and Task Map](quickstart.md) - Install the spec-workflow plugin, start a spec build or external pull request review, and find the relevant architecture and contribution guides.
+- [Spec Workflow Quickstart](quickstart.md) - Install Spec Workflow in Claude Code, verify the live review tracker, and take an idea through operator-approved stages to a local handoff. Find the workflow, runtime, recovery, integration, or test guide for your task.
 
 # Directories
 

@@ -1,3 +1,3 @@
 # Files
 
-- [Test Suite and Sharding](test-suite.md) - Run and target review-tracker contract shards and Orca tests, interpret their results, and choose coverage for lifecycle invariants and live runtime evidence.
+- [Test Suite and Release Contracts](test-suite.md) - Choose the smallest review-tracker or Orca test that exercises a change. Understand what the 0.22.0 plugin and 1.26.0 tracker release fixtures prove, and when to run live checks.

@@ -1,11 +1,11 @@
 ---
 type: integration
-title: Orca Pipeline Panel
-description: How the separate Orca plugin projects spec pipeline files into a live panel and sends operator-approved requests to Claude. Covers refresh, notifications, agent selection, and approval boundaries.
-tags: [orca, spec-workflow, pipeline, integrations]
+title: Orca Panel and State Projection
+description: How Orca projects the focused workspace’s workflow artifacts into a live board, status item, and notifications, and how Go hands control back to Claude Code through spec-flow.
+tags: [orca, claude-code, workflow-state, integrations]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-11-25T18:39:58.657Z
+    at: 2026-11-26T19:28:40.996Z
 sources:
   - id: openwiki-source-f200388190fe6e2eadc65f34
     resource: repo://orca-plugin/lib/read-state.mjs
@@ -25,63 +25,99 @@ sources:
     resource: repo://orca-plugin/test/read-state.test.mjs
   - id: openwiki-source-f8f7485c982d16fb1dbda63a
     resource: repo://orca-plugin/test/worker.test.mjs
+  - id: openwiki-source-85272c0d19b17d10c89f17c1
+    resource: repo://plugins/spec-workflow/.mcp.json
+  - id: openwiki-source-0e0fd0da03255e056218ba92
+    resource: repo://plugins/spec-workflow/review-tracker/server/impl.mjs
+  - id: openwiki-source-414b714eca3b326710951069
+    resource: repo://plugins/spec-workflow/review-tracker/server/review-tracker.mjs
+  - id: openwiki-source-0c4efbe2ba806ad39800e339
+    resource: repo://plugins/spec-workflow/review-tracker/server/workspace.mjs
   - id: openwiki-source-a1ba83dad1c342147092f396
     resource: repo://plugins/spec-workflow/skills/spec-flow/SKILL.md
-generated: { by: "openwiki/0.9.0", at: "2026-11-25T18:39:58.657Z" }
+generated: { by: "openwiki/0.9.0", at: "2026-11-26T19:28:40.996Z" }
 ---
 
-# Orca Pipeline Panel
+# Orca Panel and State Projection
 
-The [Orca plugin](../../orca-plugin/README.md) adds a right-sidebar view of the focused workspace's spec pipeline. It is a **read-only projection of pipeline state**, not the tracker or the workflow orchestrator: its worker reads local files without calling the review-tracker MCP server or writing state files. Its one action is to send a `spec-flow` prompt to Claude when the operator presses Go. The skills and MCP server remain in the separate Claude Code plugin under `plugins/spec-workflow/`. See [Spec Pipeline](../workflows/spec-pipeline.md) and [Tracker Runtime](../architecture/tracker-runtime.md) for the systems that own the workflow and its state.
+Orca’s **Spec pipeline** sidebar is a read-only view of workflow state, not a second workflow engine. The separately installed Orca plugin reads local Markdown and JSON files. It does not write workflow artifacts, call the `review-tracker` MCP server, compute gates, or approve stages. The Claude Code plugin still supplies the skills and MCP server; the tracker owns run state and records gate results, and the operator answers the workflow’s checkpoints in Claude Code. See [Tracker Runtime](../architecture/tracker-runtime.md) and [Spec Lifecycle](../workflows/spec-lifecycle.md).
+
+## From focused workspace to board
+
+The [worker](../../orca-plugin/main.mjs) resolves `workspace.readContext` against `workspace.list` to get a workspace ID and worktree path. It prefers the local entries when there are any, matching display name and branch first, then a unique name, then a unique branch. Activation and `workspace.changed` resolve focus and establish a new baseline. Panel requests wait for initial focus and retry resolution if there is no path. If focus is absent or unresolved, the board shows a reason rather than reading an arbitrary directory.
+
+The [artifact reader](../../orca-plugin/lib/read-state.mjs) starts at the resolved worktree path and walks up to the nearest `.spec-workspace.json`; without one, the worktree is the project root. The board lists the workspace’s specs and the focused repo’s own specs, without duplicating the root if they coincide. It does **not** scan every member repo. Rows are keyed by scope plus slug, so workspace and repo rows can share a name. See [Multi-Repo Builds](../workflows/multi-repo-builds.md) for the workspace layout and repo claims.
+
+| Input | What Orca reads |
+|---|---|
+| Stage files and known issues | In each scope’s `.claude/specs/`, Markdown filenames enumerate slugs after stripping `.trace`, `.plan`, or `.known-issues` suffixes. The trace, spec, and plan use line 2 (`> Status: ...`); known-issue entries come from `<slug>.known-issues.md`. |
+| Plan review | Workspace: `.spec-ralph/reviews/<slug>/review-run/tracker.json` first, then the legacy root `review-run/tracker.json`. Repo: `review-run/tracker.json`. The reader skips implementation trackers and requires the `<slug>-plan` name or a matching plan artifact path. |
+| Build | Repo: `.spec-ralph/tracker.json` only if it is an implementation tracker for that slug. Workspace: `.spec-ralph/state.json` locates the tracker for the newest matching build by `created_at`; the tracker, not the index row, supplies run status and outcome. The board carries repo claims from the index, but does not use them to authorize Go. |
+
+Missing or unreadable files and invalid JSON are treated as absent. In particular, Orca does not infer a workspace build’s status from the index if its selected tracker cannot be read, nor does it search older builds in that case. Unexpected board-read failures surface as a message in place of the board.
+
+## What the panel projects
+
+The board draws five **artifact indicators**: **Trace, Spec, Plan, Review, Build**. These are not five skill stages. A trace file marks Trace done; a spec or plan marks its indicator done only if its status starts with `APPROVED by user`. An open review or build is active even if its recorded gate is `HELD`. A non-open review with a last gate of `HELD` is shown as held; a non-open build is done only with outcome `complete`, and otherwise held. Cards show residue such as an approval override, `PARTIAL` or `NOT-FIXED` findings, and still-open known issues.
+
+The projected label and next-command preview are separate from those indicators. A `hit` known issue takes priority and suggests `spec-deep-dive`; a trace without a spec suggests resuming the deep dive; an unapproved spec suggests resuming `spec-interview`. For approved specs, the panel can suggest planning or resuming an open review, or building or resuming an open build, based on plan approval and tracker status. A `fixing in` issue adds a note rather than following the fix spec’s row. `## Repos` in a plan drives the multi-repo badge and, in workspace scope, the `--workspace` build preview. None of these hints is a preflight result.
+
+The [canonical `spec-flow` stage table](../../plugins/spec-workflow/skills/spec-flow/SKILL.md) is the routing contract in Claude Code. It treats plan creation and review as one stage (`spec-ralplan`), follows a `fixing in` entry to the fix spec, and can offer optional stage 4 (`spec-guard`) for operator-selected known issues after a build closes `complete`. The current panel has no Guard indicator, does not read guard artifacts as stage progress, and does not offer a Guard action: its finished-build projection has no Go unless an earlier rule, such as a `hit` issue, takes priority.
+
+Select a slug to open details. The panel requests `run.get` for the row’s scope and selected tab. Review detail shows lanes, findings grouped by severity (excluding merged findings), last attestation stances, and the last stored gate with reasons and warnings. Build detail shows waves newest first, with their lanes, merge-check results, and recorded gates. The build card uses the **last wave’s** gate, so a new wave can show no gate while older waves still have one in detail. Known issues shows the trigger, production signal, and status from the Markdown table.
+
+## Refresh, status, and notifications
 
 ```mermaid
-flowchart TD
-    Files["Spec artifacts and run trackers"] --> Reader["Worker reads and derives board"]
-    Reader --> Panel["Pipeline panel and run details"]
-    Reader --> Status["Status bar and change notifications"]
-    Panel -->|"Go and paid confirmation"| Action["Worker re-reads and validates row"]
-    Action --> Agent["Idle Claude terminal or new Claude agent"]
-    Agent --> Flow["spec-flow preflight and operator checkpoint"]
-    Flow --> Stages["Workflow stages and tracker"]
-    Stages --> Files
+sequenceDiagram
+    participant Host as Orca host
+    participant Worker as Orca worker
+    participant Disk as Workflow artifacts
+    participant Panel as Spec pipeline panel
+    participant Claude as Claude Code
+    Worker->>Host: Resolve focused workspace context and path
+    Panel->>Worker: board.get on open or Refresh
+    Worker->>Disk: Read focused scopes
+    Worker-->>Panel: Return board or reason
+    Note over Worker,Disk: Directory watch and periodic signature poll
+    Worker->>Disk: Read changed artifacts
+    Worker-->>Panel: board.changed
+    Worker->>Host: Update status and show qualifying notifications
+    Panel->>Worker: action.run on Go or paid confirmation
+    Worker->>Disk: Reread board and validate the row
+    Worker->>Host: List agents
+    alt Idle Claude accepts the send
+        Worker->>Host: terminal.sendText with spec-flow
+        Host->>Claude: Submit command in existing terminal
+    else No idle Claude or send refused
+        Worker->>Host: agent.launch with spec-flow prompt
+        Host->>Claude: Start Claude in focused workspace
+    end
+    Claude->>Claude: Re-derive stage and run preflight
+    Note over Claude: Brief and ask the operator before starting a stage
 ```
+*The worker turns file changes into UI updates; Go hands off to Claude Code without approving a stage.*
 
-*The panel projects persisted state; Go sends a request through spec-flow rather than directly changing the tracker or approving a stage.*
+The worker watches existing state directories and tracker parents, because tracker writers replace JSON by rename. Watch events are debounced for 250 ms. A two-second poll covers missing watches or missed events by comparing a signature of paths, modification times, and sizes. A focus change rebuilds the watch set; a change in signature entry count triggers another rebuild. Deactivation clears the poll, debounce timer, and watchers. The panel’s **Refresh** requests a fresh `board.get` without changing the notification baseline; the separate `specWorkflow.refresh` command re-resolves focus and resets it.
 
-## Finding and projecting state
+On a refresh tick, the worker posts `board.changed` and updates the status item if supported by the host. The item shows the first open build (wave and gate if present), otherwise the first open review (cycle and gate if present), otherwise a spec count with the number of Go-enabled rows. Notifications compare successive boards for the same root and existing scope/slug rows. They report a review gate-count increase without a run switch, a changed build gate timestamp, an open build closing, or a qualifying label change (ready to plan or build, review ended without approval, or an issue fired) when there was no gate or close notice for that row. Refocusing does not replay existing state. At most three notices are sent per refresh tick; this is a change summary, not a durable event log.
 
-The worker resolves Orca's focused context against `workspace.list`, preferring local workspaces and matching name and branch, then unique name or unique branch. If it cannot resolve a path, it reports that instead of inventing a board. From the focused worktree, it searches upward for the nearest `.spec-workspace.json`; absent a marker, the worktree is the root. A workspace board includes both workspace-level specs and the focused repo's specs, unless those roots are the same. Rows are keyed by scope and slug.
+## What Go actually sends
 
-Slugs come from Markdown files in each `.claude/specs/` directory. The worker reads trace, spec, plan and known-issues files; the second line's `> Status:` determines artifact approval. It matches a review tracker by plan name or artifact path, using the per-slug workspace review location first and the root `review-run/tracker.json` as fallback. A repo build must be an implement tracker for that slug; for a workspace build, the newest matching entry in `.spec-ralph/state.json` identifies the tracker. The index also supplies workspace claims, but the run's own tracker supplies run state and recorded gates. The panel does not recalculate gates. Missing or malformed files are treated as absent, so an incomplete projection is not proof that no state exists.
+The card previews a stage command, but Go sends **`/spec-workflow:spec-flow <spec path>`**, or **`/spec-workflow:spec-flow <slug>`** if the spec file does not exist. The path distinguishes repo and workspace specs with the same slug. The panel requires a second press within six seconds for paid planning, review, and build actions. The worker rereads the focused board on `action.run` and rejects a missing row, a row with no action, or a paid row without `confirmed: true`.
 
-The pure stage projection mirrors the artifact-based stage table in [spec-flow](../../plugins/spec-workflow/skills/spec-flow/SKILL.md). A fired known issue takes precedence; a trace without a spec offers a deep-dive resume, a draft spec an interview resume, and an approved spec planning. Open reviews and builds offer resumes; an unapproved plan offers planning again, an approved plan offers build, and a closed build has no Go action. The displayed next-stage command is informational: workspace multi-repo plans include `--workspace`, and a light review carries `--light` into the displayed build command. The board also exposes approval overrides, `PARTIAL` or `NOT-FIXED` findings, and open, hit or fixing known issues as residue.
+The worker asks Orca for agents and selects the most recently entered `waiting` or `done` Claude agent with a terminal from the returned list. It submits the command with `terminal.sendText` and Enter. If no agent qualifies or the host returns `accepted: false`, it uses `agent.launch` with the focused workspace ID and the command as the Claude prompt. A thrown host error is shown in the panel rather than treated as a refusal. Success here means the command was sent or an agent was launched—not that a review, build, or approval occurred. Inside Claude Code, `spec-flow` reads state again, resolves scope and blockers, and gives its own brief and explicit checkpoint before starting a stage. The panel’s paid confirmation authorizes only the handoff.
 
-Selecting a slug requests review, build or known-issues detail with `run.get`. Review detail includes lanes, unmerged findings and last attestation stance, plus the last recorded gate and reasons. Build detail shows waves newest first, lanes, merge checks and recorded gates. The panel fetches a fresh board using `board.get`, receives `board.changed` pushes, and displays read or request errors rather than editing source data.
+## Install and verify
 
-## Refresh and notifications
-
-The worker watches existing state directories and parents of tracker files because trackers can be replaced by rename. Watch events are debounced for 250 ms; a two-second poll of file and directory mtime/size signatures catches missed events or unavailable watches. When the target set changes, watchers are rebuilt. Workspace changes re-resolve focus and reset the notification baseline; agent-status events also trigger a signature check. Panel Refresh calls `board.get` for a fresh read without changing the notification baseline, while the `specWorkflow.refresh` command refocuses and returns row labels. Deactivation clears the timer and watchers.
-
-Board diffs notify on newly recorded review gates, changed wave gate timestamps, build closure, or certain transitions to a go-ahead state. Existing rows on the same root are compared; a new focus establishes a baseline, and newly appearing rows do not themselves notify. At most three events per tick are sent. The status bar prioritizes an open build, then an open review, then a count of specs and actionable rows. Notification and status-bar host failures are logged rather than changing pipeline state.
-
-## Go is not stage approval
-
-The panel requires a second press within six seconds for a paid row. Independently, `action.run` re-reads the board, verifies the scope and slug still identify an actionable row, and rejects a paid row unless `confirmed` is exactly `true`. Thus an old panel view is not sufficient authorization for an action. Missing focus, invalid rows and non-actionable or unconfirmed rows produce errors.
-
-The worker sends `/spec-workflow:spec-flow <target>`, **not** the displayed stage command. The target is the spec path when present, disambiguating workspace and repo; otherwise it is the bare slug, since a trace path would be interpreted as a spec path. It selects the most recently entered `waiting` or `done` Claude agent with a terminal from `agents.list`. It sends text with Enter; if the host refuses the send, or no suitable agent exists, it launches a Claude agent in the focused workspace with that prompt.
-
-The paid confirmation authorizes sending the prompt, not launching lanes or overriding a gate. `spec-flow` re-derives state, performs preflight, shows the operator a brief and asks for an explicit stage-specific go-ahead; stage-owned approvals remain separate. In particular, the panel's projection is not a substitute for workspace claim checks, current preconditions or the workflow's approval decisions. The checkpoint uses `AskUserQuestion`: if the brief has blockers, it offers no Go; if the approved brief changes, it must be shown and approved again before launching, apart from tracker-managed failover after a lane dies mid-cycle.
-
-## Operations and tests
-
-The manifest declares a `trusted-worker`, the pipeline panel, refresh command, status bar item, workspace and agent events, and capabilities for workspace/agent reads, agent launch, terminal send, notifications and plugin storage. Orca 1.4.248 or later is required. Install as a development folder:
+Use Orca **1.4.248 or later** and install the Claude Code `spec-workflow` plugin separately. From the repository root, load the Orca UI as a development folder:
 
 ```sh
 orca plugin validate orca-plugin
-orca plugin dev watch orca-plugin
+orca plugin dev watch orca-plugin   # prints the access it asks for and the --approve fingerprint
 orca plugin open local.spec-workflow --panel pipeline
 ```
 
-The development watch prints the requested access and approval fingerprint. The plugin is not a catalog listing; the README describes the separate-repository or catalog-entry requirement.
+The [manifest](../../orca-plugin/orca-plugin.json) declares a trusted worker with host capabilities including workspace and agent reads, terminal send, agent launch, and notifications. The browser panel renders the worker’s payloads; the worker is where filesystem reads and host calls happen. When changing an artifact format or lifecycle rule, check the reader and stage projection separately from the Claude skill: the panel preview and notification rules do not update merely because the skill changes.
 
-Run `node --test orca-plugin/test` for focused temporary-directory fixtures and mock-host tests. They exercise stage derivation, tracker matching, workspace selection and newest build, residue and recorded gates, signature changes, paid confirmation, terminal versus launch, and a tracker change pushed with a notification. For broader testing context see [Test Suite](../testing/test-suite.md). When changing stage rules or file layout, update the projection alongside the owning workflow contract and these tests; the panel deliberately duplicates a view of that contract, not its authority.
+Run `node --test orca-plugin/test` for the focused suite. Temp-directory fixtures check workspace and repo discovery, tracker selection, recorded gates and residue, and finished-build behavior. Mock Orca tests check focus-to-status, paid confirmation, terminal reuse versus launch, and board push plus notification after a tracker update. These tests exercise the projection and handoff, not a live Claude stage. See [Test Suite](../testing/test-suite.md).

@@ -1,0 +1,122 @@
+---
+type: operations guide
+title: Experiment Capture and Run Measurements
+description: Follow an opt-in workflow episode from frozen enrollment through durable archive capture, repair, export, and independent evaluation. Distinguishes measured evidence from workflow authority and missing data from zero.
+tags: [experiments, measurement, review tracker, recovery, evaluation]
+verified:
+  - by: openwiki/0.9.0
+    at: 2026-11-26T19:28:40.996Z
+sources:
+  - id: openwiki-source-0ab62a3d1e78887e3b5ee4ff
+    resource: repo://docs/experiments.md
+  - id: openwiki-source-093af4193a5c936fdda0e261
+    resource: repo://plugins/spec-workflow/review-tracker/bin/experiment.mjs
+  - id: openwiki-source-42f793cd665ef55d39602bce
+    resource: repo://plugins/spec-workflow/review-tracker/bin/lane-iter.mjs
+  - id: openwiki-source-fca918fe3996ebc9dd969a7e
+    resource: repo://plugins/spec-workflow/review-tracker/bin/review-tracker.sh
+  - id: openwiki-source-a52ddef1f895d4d12ea7b35f
+    resource: repo://plugins/spec-workflow/review-tracker/bin/study.mjs
+  - id: openwiki-source-36cf7440324caadefe07e0b1
+    resource: repo://plugins/spec-workflow/review-tracker/companions/claude/2.1.0/scripts/claude-companion.mjs
+  - id: openwiki-source-67fb25748a60ada2b7b753a3
+    resource: repo://plugins/spec-workflow/review-tracker/companions/codex/2.1.0/scripts/codex-companion.mjs
+  - id: openwiki-source-e187f8ea46873133b4b7ee55
+    resource: repo://plugins/spec-workflow/review-tracker/server/experiment.mjs
+  - id: openwiki-source-0e0fd0da03255e056218ba92
+    resource: repo://plugins/spec-workflow/review-tracker/server/impl.mjs
+  - id: openwiki-source-414b714eca3b326710951069
+    resource: repo://plugins/spec-workflow/review-tracker/server/review-tracker.mjs
+  - id: openwiki-source-91e3f90267a9cca58c3c1245
+    resource: repo://plugins/spec-workflow/review-tracker/test/experiment.mjs
+  - id: openwiki-source-80e52fba71642617a44bcb2f
+    resource: repo://plugins/spec-workflow/review-tracker/test/reliability.mjs
+  - id: openwiki-source-a1ba83dad1c342147092f396
+    resource: repo://plugins/spec-workflow/skills/spec-flow/SKILL.md
+  - id: openwiki-source-8b189db4d3651f20a30b25df
+    resource: repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md
+  - id: openwiki-source-e45e98009bb12669bb16aece
+    resource: repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md
+generated: { by: "openwiki/0.9.0", at: "2026-11-26T19:28:40.996Z" }
+---
+
+# Experiment Capture and Run Measurements
+
+`--experiment <manifest.json>` measures a workflow without authorizing or changing it. The live tracker still owns routing, gates and run outcomes; normal stage approvals and paid-call limits still apply. The archive records what happened. An `arm` labels the assigned workflow and `workflow` describes the intended settings; neither configures the run. Use the normal, approved stage options to execute the assignment. If the assigned settings are unsupported, report the blocker rather than silently substituting another workflow. See [Spec Lifecycle](../workflows/spec-lifecycle.md) and [Tracker Runtime](../architecture/tracker-runtime.md).
+
+```mermaid
+flowchart TD
+    Protocol["Task assignment and protocol"] --> Manifest["Frozen episode manifest"]
+    Manifest --> Review["Plan review run"]
+    Manifest --> Build["Implementation run"]
+    Build --> Gate["Wave gate review run"]
+    Review --> Queue["Live tracker commit with pending snapshot"]
+    Build --> Queue
+    Gate --> Queue
+    Queue --> Drain["Drain capture queue"]
+    Drain --> Archive["Episode archive: snapshots, blobs, observations"]
+    Drain --> Fail["Degraded capture"]
+    Fail --> Retry["Retry capture by run ID"]
+    Retry --> Drain
+    Manifest --> Archive
+    Checkpoints["Stage and operator observations"] --> Archive
+    Archive --> Export["Read-only dataset export"]
+    Archive --> Packet["Blinded evaluation packet"]
+    Packet --> Scorer["Independent evaluator"]
+    Scorer -->|Append evaluation| Archive
+```
+*Figure: One manifest ties review, build, and gate evidence to an episode. Capture retry drains the saved queue without replaying the workflow action, and independent scores return as observations rather than gate decisions.*
+
+## Enroll before starting
+
+1. Write a protocol JSON outside the task's tracked source. Include `study_id`, `task_id`, `arm`, `hypothesis`, `primary_metric`, `evaluation_protocol`, `assignment_method`, and a `workflow` object. Run the helper from the checkout, or substitute the installed plugin's review-tracker directory:
+
+   ```sh
+   node plugins/spec-workflow/review-tracker/bin/experiment.mjs init /absolute/path/protocol.json
+   ```
+
+   The helper sets `schema_version: 1`, supplies an `episode_id` if omitted, freezes the manifest, and prints the absolute path of `<episode_id>.experiment.json`. Helpers and tracker must use the same state directory: `${REVIEW_TRACKER_STATE_DIR:-${XDG_STATE_HOME:-~/.local/state}/review-tracker}`.
+2. Start `/spec-flow <target> --experiment /absolute/path/<episode_id>.experiment.json`, or pass the flag directly to `/spec-ralplan` or `/spec-ralph`. The current skills require tracker **1.26.0** or later for stages 2 and 3; check `list_runs.server_version` before going ahead, because older servers can silently ignore unknown arguments. After updating the plugin, start a new Claude Code session to pick up the new tracker.
+3. Carry that same manifest through review and build, including light invocations and restarts. The skills pass `experiment_manifest` to `create_run` or `create_impl_run`; the build opens gate reviews from the **archived** manifest. An enrolled build keeps its enrollment if the flag is omitted on resume. Verify a resumed review's enrollment against its tracker. Do not attach capture to an already-open unenrolled run, switch its episode on resume, or edit the frozen protocol under the same study and episode IDs. Use the same episode for recovery of the assigned task and arm; use a new episode for a different arm or independent repeat. Unenrolled runs do not write episode data.
+
+For the policy pilot, select `--review-policy standard|reduced` explicitly, with `--review-boundary-interval N` if the protocol specifies it. `standard` is the default. Both settings are fixed at build creation (the interval defaults to 2). Reduced policy keeps deterministic checks and cross-vendor task attestation; between boundaries it focuses gate review on the verify lane, escalating for conflicts or a missing verify lane. Boundary and final broad reviews under this policy are cumulative from the build base. This is a pilot, not evidence that the default should change.
+
+## What goes into the archive
+
+Under the state directory, `experiments/<study_id>/<episode_id>/` contains the frozen `manifest.json`, immutable run snapshots in `runs/<run_id>/`, SHA-256 evidence blobs in `blobs/`, and append-only records in `observations/`. Each enrolled tracker save queues a full state snapshot, including actual settings, base revisions, and the checks, findings, gate decisions and outcomes recorded so far. Snapshots include runtime and source identities and capture overhead (`evidence_capture_ms`, excluding the snapshot write).
+
+Capture copies referenced files, not the whole repository or QA tree. It follows known tracker and runner fields, resolves nested relative references against the containing artifact, and bounds traversal and copying (512 referenced files, 25 MiB per file, 100 MiB total for the snapshot's referenced files). Missing or limited evidence is marked, not treated as captured. Closed builds also try to save binary-capable diffs from the original base to each integration head, with the commit IDs. Preserve those base commits for reconstruction. Capture adds disk use and I/O; keep raw archives private unless inspected, since prompts, patches and CLI output can contain sensitive material.
+
+### Record what the tracker cannot infer
+
+Spec-flow calls `experiment.mjs observe` before and after stages, including the pre-tracker interview path. Direct stage calls capture tracker activity, but pre-tracker checkpoints must be attached separately. The CLI takes a manifest or archive directory and an observation JSON file; it needs no run ID. Once a run exists, use `record_experiment_observation` with `run_id`, even after closure. Supply `kind` (`checkpoint`, `intervention`, `deviation`, `evaluation`, `delivery`, or `escaped_defect`), `source` (`operator`, `external`, or `harness`), a nonempty `data` object and optional absolute `evidence_files`. Each append gets its own ID and recording time; put the actual event time in `data` if different. A follow-up adds a record rather than replacing one.
+
+Record approved arguments and decisions as checkpoints, changed settings or skipped checks as deviations, and actual measured operator time as interventions. Approval is not labor time; leave time unknown if it was not measured. Observations do not change a gate or run outcome. Keep study labels, hypotheses, held-out cases and evaluation results out of executor and reviewer prompts. Keep secret cases outside the manifest too: use a protocol ID or hash and retain the cases with the independent evaluator.
+
+## Repair capture without repeating the action
+
+If a successful mutation reports `capture.status: degraded`, **the mutation is already committed**. Keep the returned result, fix the archive storage issue, and call `retry_experiment_capture {"run_id":"<run_id>"}`. It works for closed runs as long as the live index and tracker are still available. Do not reassign a lane or re-record a result merely to regenerate its archive.
+
+The pending queue is written with the live mutation, before archive I/O, so it survives a restart. Retry drains the saved snapshots and records capture failures as harness observations, without making a new workflow revision. Archive writes normally flush temporary files before publishing without replacement; an already published receipt can be reused. If a legacy content-addressed blob is corrupt, the writer can preserve the bad bytes and publish verified replacement content. Keep referenced outputs and integration refs available until capture succeeds: retry cannot recover uncopied files that have since disappeared. See [Recovery](recovery.md).
+
+## Export and interpret the measurements
+
+```sh
+node plugins/spec-workflow/review-tracker/bin/experiment.mjs export /absolute/archive/experiments/study/episode > episode.dataset.json
+```
+
+Export also accepts a manifest pointing to an existing archive, but directory form needs neither the original manifest nor `runs-index.json`. The read-only schema-2 export includes the frozen manifest, latest archived state per run, revision histories (including older snapshots), observations, normalized calls and diagnostics. Save the dataset outside the archive. Check diagnostics before interpreting a gap: an archive can be readable yet have missing or corrupt evidence.
+
+- **Calls are dispatch records, not a billing ledger.** Attempt IDs keep redispatches distinct even when they reuse a prompt. Undispatched lanes are not calls; an interrupted executor can appear with no result. Export uses archived evidence and retains completed call metadata even when later captures lack the original logs.
+- **Elapsed time has different boundaries.** For reviewers and attesters it spans assignment to recorded return, including orchestration delay; for executors with process timestamps it measures the runner's child process. Do not sum overlapping calls or nested build and gate durations as episode wall time.
+- **Missing usage or cost is not zero.** The companion header supplies the resolved model when available. Claude and Codex emit provider telemetry on `SPEC_FLOW_TELEMETRY`; Codex usage is an array of completed-turn records, not cumulative totals. Do not add Claude's aggregate and per-model counters together. Unreported usage or cost is unknown, including when a provider omits it or a call is killed before telemetry arrives. Orchestrator tokens and human labor are not automatically measured.
+
+## Score separately from the workflow
+
+The [study helper](../../plugins/spec-workflow/review-tracker/bin/study.mjs) supports a descriptive matched-pair pilot. `assign <protocol.json> <matched-tasks.json> <directory>` randomizes one `standard` and one `reduced` episode per two-task pair and writes the assignment roster before enrolling the archives, so even setups that fail to start count. Preregister the evaluation window, missing-measurement policy, harness version, starting bases and actual workflow settings. Use the same independent scoring protocol for both arms.
+
+Run `blind <archive>` and share only that packet with the evaluator, not the roster, raw archive or dataset. The packet contains revision and patch evidence and the protocol, but omits arm labels, prompts, reviews and workflow history. Blinding still depends on what the operator shares. `evaluate <blind.json> <evaluation.json> <archive>` validates evaluator identity, protocol and exact revisions, and appends an external observation. The evaluation needs schema version 1, a boolean `verified_delivery`, a nonnegative integer `important_defects`, and concrete evidence; it cannot verify a delivery the packet marks absent.
+
+`analyze <study.json>` checks evaluations against the archived packet and the window measured from assignment. It reports settings departures, usage gaps, measured elapsed and human time, observed recoveries and capture failures. All assignments stay in the verified-delivery denominator, including aborted, missing and unevaluated episodes. Missing verification adds no confirmed delivery; unmeasured defects stay unknown and are reported separately from observed defects. Neither `complete`, adopted findings, passing checks nor the absence of escaped-defect reports substitutes for independent scoring. The report is descriptive, not an efficacy claim, a power estimate or a default-policy recommendation.
+
+For protocol and command examples, see the [experiment guide](../../docs/experiments.md). The [capture fixtures](../../plugins/spec-workflow/review-tracker/test/experiment.mjs) cover enrollment continuity, interrupted dispatches, export after source cleanup and telemetry via fake CLIs. The [reliability fixtures](../../plugins/spec-workflow/review-tracker/test/reliability.mjs) inject an archive write failure and verify that repair leaves the attempt and revision unchanged; they also cover missing/corrupt evidence and missing or stale evaluations. See [Test Suite](../testing/test-suite.md) for broader coverage.
