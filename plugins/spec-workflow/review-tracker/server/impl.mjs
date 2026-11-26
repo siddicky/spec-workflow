@@ -292,7 +292,7 @@ function parseSteps(lines) {
       declares_files: declaredPaths(full).length > 0,
       files: declaredPaths(full),
       // the paths of the "Files:" lines alone: what this step declares for another step's "Builds on:"
-      files_line: declaredPaths(meta.filesLines.join("\n")),
+      files_line: filesLinePaths(meta.filesLines),
     };
   });
 }
@@ -307,14 +307,18 @@ const FILES_RE = /^files(?:\s+[a-z]+)?\s*:/i;
 const REPO_LINE_RE = /^repo\s*:\s*(.*)$/i;
 const bareLine = (l) => l.replace(/[*_]+/g, "").trim().replace(/^[-+]\s+/, "").trim();
 // the backticked repo-relative paths of a "Builds on:" value (a span with a space or a URL is no path)
+// The same reading serves a "Files:" line (filesLinePaths), so a cited path and a declared path are compared as written:
+// any extension, none, a dotfile or a directory; only a trailing slash is dropped.
 function buildsPaths(text) {
   const out = [];
   for (const m of String(text).matchAll(/`([^`\s]+)`/g)) {
-    const p = m[1].replace(/^\.\//, "").replace(/[:#].*$/, "");
+    const p = m[1].replace(/^\.\//, "").replace(/[:#].*$/, "").replace(/\/+$/, "");
     if (p && !p.includes("://") && !out.includes(p)) out.push(p);
   }
   return out;
 }
+// the backticked paths of a step's "Files:" lines exactly as written (no extension filter, no guessing from prose)
+const filesLinePaths = (filesLines) => buildsPaths(filesLines.join("\n"));
 function stepMeta(body) {
   const depends = new Set();
   const unparsed = [];

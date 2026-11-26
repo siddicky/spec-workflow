@@ -208,3 +208,33 @@ test("P-10.7 in a two-repo plan a Builds on path is checked in the step's own re
   const build = await createNewRulesBuild(tools, root, { name: "p107", workspace: ws, plan: planGood, plan_opts: { steps: 2 } });
   assert.equal(build.resumed, false);
 });
+
+// P-10.8: a cited path and a declared path are compared as written, whatever the path looks like.
+const SHAPES = [
+  ["extensionless", "bin/t10-tool", "tools/t10-tool"],
+  ["dotfile", ".t10-gitignore", "cfg/.t10-env.example"],
+  ["nested directory", "gen/t10/out/", "gen/t10/out2"],
+];
+for (const [kind, declared, inTreeOnly] of SHAPES) {
+  test(`P-10.8 (${kind}) a path on a dependency's Files line, direct or transitive, or present only in the commit tree, satisfies Builds on; one in neither is a problem`, () => {
+    const repo = makeRepo(root, `p108-${kind.replace(/\W+/g, "")}`, { stateDir, files: { [inTreeOnly]: "x\n" } });
+    const text = (cited) => [
+      "## Steps", "",
+      "1. Generate.", "   Depends on: none", "   Builds on: nothing (new)", `   Files: \`${declared}\``, "",
+      "2. Direct.", "   Depends on: step 1", `   Builds on: \`${cited}\``, "   Files: `src/a.mjs`", "",
+      "3. Transitive.", "   Depends on: step 2", `   Builds on: \`${cited}\``, "   Files: `src/b.mjs`", "",
+      "4. Unrelated to step 1.", "   Depends on: none", `   Builds on: \`${inTreeOnly}\``, "   Files: `src/c.mjs`", "",
+      "## AC trace table", "", "| AC | Delivering step | Verified by |", "|---|---|---|",
+      "| AC-1 | 4 | `node --version` |",
+    ].join("\n");
+    const found = (cited) => parsePlan(text(cited), process.env.PATH, repo, null, "HEAD").problems.filter((p) => /Builds on/.test(p));
+    assert.deepEqual(found(declared), [], "declared on the Files line of a dependency (steps 2 and 3)");
+    assert.deepEqual(found(inTreeOnly), [], "present only in the commit tree");
+    const missing = found(`${declared}-missing`);
+    assert.equal(missing.length, 2, "absent everywhere: steps 2 and 3");
+    assert.ok(missing.every((p) => /^step [23]:/.test(p)));
+    // step 4 does not depend on step 1: its declaration does not count for it
+    const fourth = parsePlan(text(inTreeOnly).replace(`Builds on: \`${inTreeOnly}\`\n   Files: \`src/c.mjs\``, `Builds on: \`${declared}\`\n   Files: \`src/c.mjs\``), process.env.PATH, repo, null, "HEAD").problems.filter((p) => /^step 4:/.test(p) && /Builds on/.test(p));
+    assert.equal(fourth.length, 1);
+  });
+}
