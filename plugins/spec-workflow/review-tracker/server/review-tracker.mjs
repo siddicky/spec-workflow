@@ -1504,7 +1504,7 @@ tools.create_run = {
           const aliases = (plan && planRepos(plan)?.aliases) || Object.keys(all);
           repos = aliases.map((alias) => {
             if (!Object.hasOwn(all, alias)) throw new Error(`unknown workspace repo: ${alias}`);
-            return { dir: all[alias], rel: path.relative(wsRoot, all[alias]), exclude: excluded };
+            return { alias, dir: all[alias], rel: path.relative(wsRoot, all[alias]), exclude: excluded };
           });
         } else {
           repos = [{ dir: Orb.gitRepo(params.runtime_repo ?? baseDir), rel: ".", exclude: excluded }];

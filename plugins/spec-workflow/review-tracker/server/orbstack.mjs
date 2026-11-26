@@ -88,6 +88,19 @@ export function approvedEnvironment(stateDir, entries, { workspace = false } = {
   return { approved: true, environment_sha256: merged.sha256, compose: merged.compose, services: merged.services, hashes };
 }
 
+// The approved environment of a deployment target (its repos: {alias, dir, rel}). The alias is the repo's name in the build or
+// the workspace's declared one, the key PD-7's hash uses at creation and preflight; a path never stands in for it. A single repo
+// (rel ".") has the alias "repo".
+export function targetEnvironment(stateDir, target) {
+  const workspace = target.repos.some((r) => r.rel !== ".");
+  const entries = target.repos.map((r) => {
+    const alias = r.alias ?? (workspace ? null : "repo");
+    if (!alias) throw new Error(`the deployment target does not name the workspace alias of ${r.rel}; start a new review run`);
+    return { alias, repo: r.dir, rel: r.rel };
+  });
+  return approvedEnvironment(stateDir, entries, { workspace });
+}
+
 const recipeNames = ["compose.yaml", "compose.yml", "docker-compose.yml", "docker-compose.yaml"];
 const claimPattern = /^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,127}$/;
 export const runtimeRunId = /^[ri]-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;

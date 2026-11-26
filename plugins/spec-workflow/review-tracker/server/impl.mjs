@@ -1252,7 +1252,7 @@ export function registerImplTools(tools, H) {
       const dir = own ? lane.worktree : lane && !fs.existsSync(mergeWt(s, id)) ? repoPath(s, id) : mergeWt(s, id);
       const head = own ? expected ?? lane.last_head_sha : lane ? waveBase(s, wave, id) : multi(s) ? expected?.[id] ?? wave.merge?.heads?.[id] : expected ?? wave.merge?.head_sha;
       // PD-10: a snapshot of a new-rules run leaves the recipe's secret files out by name, whatever the worktree's ignore rules say
-      return { rel, dir, head, exclude: secretFilesOf(s, id).map((f) => path.resolve(dir, f)) };
+      return { alias: aliasOf(s, id), rel, dir, head, exclude: secretFilesOf(s, id).map((f) => path.resolve(dir, f)) };
     });
     return {
       key: lane ? `lane:${lane.id}:${lane.attempt_id ?? lane.current_iter}` : `merge:${wave.n}:${wave.merge_assigned?.attempt_id ?? "-"}`,
@@ -1269,8 +1269,9 @@ export function registerImplTools(tools, H) {
 
   // ---------- the environment a deployment starts from (PD-3, PD-7, P-4, P-8) ----------
   // The approved environment of a new-rules build's repos, read now.
+  const aliasOf = (s, id) => (multi(s) ? id : "repo");
   const buildEnvironmentNow = (s) => Orb.approvedEnvironment(stateDirFor(process.env),
-    repoIds(s).map((id) => ({ alias: multi(s) ? id : "repo", repo: repoPath(s, id), rel: multi(s) ? repoOf(s, id).rel : "." })), { workspace: multi(s) });
+    repoIds(s).map((id) => ({ alias: aliasOf(s, id), repo: repoPath(s, id), rel: multi(s) ? repoOf(s, id).rel : "." })), { workspace: multi(s) });
   const REAPPROVED = "the recipe was approved again with content other than the content this build was created under; start a new build under the new recipe";
   // What a new-rules build may start from, or why it may not: { hash, environment } or { problem, kind: "unapproved" | "reapproved" }.
   // The hash is the one approved now, and it must be the one stored at the build's creation.
@@ -1359,8 +1360,9 @@ export function registerImplTools(tools, H) {
       if (required.problem) throw new ToolError(required.problem);
       environment = required.environment;
     } else {
-      const workspace = target.repos.some((r) => r.rel !== ".");
-      const found = Orb.approvedEnvironment(stateDirFor(process.env), target.repos.map((r) => ({ alias: r.rel, repo: r.dir, rel: r.rel })), { workspace });
+      let found;
+      try { found = Orb.targetEnvironment(stateDirFor(process.env), target); }
+      catch (err) { throw new ToolError(err.message); }
       if (!found.approved) return legacy();
       if (given) throw new ToolError(Orb.ONLY_SOURCE);
       environment = found;
