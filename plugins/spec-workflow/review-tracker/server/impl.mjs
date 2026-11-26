@@ -1425,14 +1425,22 @@ export function registerImplTools(tools, H) {
           changes = [...new Set([...old.keys(), ...next.keys()])].filter((ref) => old.get(ref) !== next.get(ref)).map((ref) => ({ ref, before: old.get(ref) ?? null, after: next.get(ref) ?? null }));
         }
         let evidence = { run_ref_match: nowSha === null ? false : null, matched_run_commits: [] }; // null: no diff to match
+        let unrelated = false; // a per-ref diff that no ref, run commit or local commit ties to this run
         if (changes) {
           const runHeads = [repoOf(s, id).integration_branch, ...s.lanes.filter((l) => laneRepo(s, l) === id).map((l) => l.branch)];
           const runCommits = new Set(runHeads.flatMap((branch) => (git(repoPath(s, id), ["rev-list", `${repoOf(s, id).base_sha}..${branch}`], { allowFail: true }) ?? "").split("\n").filter(Boolean)));
-          const possible = changes.some((c) => c.after && (runCommits.has(c.after) || c.ref.includes(`spec-ralph/${s.slug}-${s.run8}`)));
-          evidence = { run_ref_match: possible, matched_run_commits: changes.filter((c) => runCommits.has(c.after)).map((c) => c.after) };
+          // A change holds only when it touches this run: the run's ref namespace, a commit of the run (old or new side),
+          // or a new commit already in this clone that is not part of the base (made here on no run branch). The remote
+          // check lists refs and fetches nothing, so a teammate's push from another clone is not in this repository.
+          const repo = repoPath(s, id), baseSha = repoOf(s, id).base_sha;
+          const madeHere = (sha) => !!sha && git(repo, ["cat-file", "-e", `${sha}^{commit}`], { allowFail: true }) !== null && git(repo, ["merge-base", "--is-ancestor", sha, baseSha], { allowFail: true }) === null;
+          const ofRun = (c) => c.ref.includes(`spec-ralph/${s.slug}-${s.run8}`) || runCommits.has(c.after) || runCommits.has(c.before);
+          evidence = { run_ref_match: changes.some(ofRun), matched_run_commits: changes.filter((c) => runCommits.has(c.after)).map((c) => c.after) };
+          unrelated = !changes.some((c) => ofRun(c) || madeHere(c.after));
         }
         // Absence from run branches cannot prove external authorship: a writer may publish another branch.
-        const classification = unavailable ? "verification_unavailable" : "possible_publication";
+        // A change that touches nothing of this run is recorded without a hold; no diff, or an unreadable remote, still holds.
+        const classification = unavailable ? "verification_unavailable" : unrelated ? "external_movement" : "possible_publication";
         const key = crypto.createHash("sha256").update(JSON.stringify([id, remote, wasSha ?? null, nowSha ?? null])).digest("hex");
         if (!s.remote_incidents.some((r) => r.id === key)) {
           const capped = changes && changes.length > MAX_STORED_CHANGES;
@@ -5835,6 +5843,9 @@ export function registerImplTools(tools, H) {
           ...defectsOf("vacuous_on_base").map((d) => `- ${d.ac ?? "check"}: \`${d.cmd}\` — missing on base: ${(d.missing_tests ?? []).map((f) => `\`${f}\``).join(", ") || "(none listed)"} (seen by ${d.lane}, ${d.task_id})`),
         );
     }
+    const notFromRun = (s.remote_incidents ?? []).filter((r) => r.classification === "external_movement" && !r.resolution && Array.isArray(r.changes));
+    if (notFromRun.length)
+      md.push("", "## Remote ref changes not from this run", "", ...notFromRun.flatMap((r) => (r.changes ?? []).map((c) => `- ${r.repo ? `${r.repo} ` : ""}${r.remote}: \`${c.ref}\` ${c.before ?? "(new)"} -> ${c.after ?? "(deleted)"}`)));
     const testEdits = s.lanes.flatMap((l) => {
       const t = l.facts?.test_files_changed;
       return t && (t.modified.length || t.deleted.length) ? [`- ${l.id} (${l.task_id}): modified ${t.modified.join(", ") || "-"}; deleted ${t.deleted.join(", ") || "-"}`] : [];
