@@ -147,7 +147,7 @@ test("F-007 a build over two waves: every proof row carries the receipts and the
   }
 });
 
-test("P-3.5 a criterion with no receipt on the last merge reads no proof recorded with revision - (an aborted run)", async () => {
+test("Proof table: a criterion with no receipt on the last merge reads no proof recorded with revision - (an aborted run)", async () => {
   const build = await createNewRulesBuild(tools, root, { name: "p35", repo: makeRepo(root, "p35", { stateDir }), plan_opts: { steps: 2 } });
   await D.call("close_impl_run", { run_id: build.run_id, outcome: "aborted", reason: "fixture" });
   const text = reportOf(build);
