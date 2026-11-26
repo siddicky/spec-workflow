@@ -320,8 +320,10 @@ function buildsPaths(text) {
   }
   return out;
 }
-// empty, absolute, or with a ".." segment: no repo-relative path
-const badRepoPath = (p) => p === "" || p.startsWith("/") || p.split("/").includes("..");
+// The one validity rule for a normalised token of a "Files:" or "Builds on:" line: a token that is not an exact repo-relative
+// path (empty, absolute, a leading "./" left after the one removed, an empty, "." or ".." segment, a trailing "/") is a plan
+// problem, never cleaned up further: every comparison and the commit-tree lookup use the token byte for byte.
+const badRepoPath = (p) => p === "" || p.startsWith("/") || p.endsWith("/") || p.startsWith("./") || p.split("/").some((seg) => seg === "" || seg === "." || seg === "..");
 // the backticked paths of a step's "Files:" lines
 const filesLinePaths = (filesLines) => buildsPaths(filesLines.join("\n"));
 function stepMeta(body) {
@@ -706,8 +708,14 @@ const withRepo = (alias, cmd) => (alias ? `SR_REPO=${alias} ${cmd}` : cmd);
 // depend on do not count. A step with no "Builds on:" line is a warning. `where(alias)` -> [repo directory, base commit].
 function buildsOnFindings(steps, where, multi, problems, warnings) {
   const byNumber = new Map(steps.map((s) => [s.n, s]));
-  const inTree = (dir, commit, p) => spawnSync("git", ["-C", dir, "cat-file", "-e", `${commit}:${p}`], { stdio: "ignore" }).status === 0;
+  // exact lookup: Git is asked for literally this path (no pathspec magic) and the entry it returns must have this very path
+  const inTree = (dir, commit, p) => {
+    const r = spawnSync("git", ["-C", dir, "ls-tree", "-z", "--full-tree", commit, "--", p], { encoding: "utf8", env: { ...process.env, GIT_LITERAL_PATHSPECS: "1" } });
+    return r.status === 0 && r.stdout.split("\0").some((e) => e.slice(e.indexOf("\t") + 1) === p && e.includes("\t"));
+  };
+  const invalid = (n, label, p) => `step ${n}: "${label}" cites \`${p}\`, which is not a repo-relative path (empty, absolute, or with a "..", "." or empty segment, a leading "./" or a trailing "/")`;
   for (const s of steps) {
+    for (const p of s.files_line) if (badRepoPath(p)) problems.push(invalid(s.n, "Files", p));
     if (s.builds_on === null) {
       warnings.push(`step ${s.n}: no "Builds on:" line (backticked repo-relative paths, or "nothing (new)"), so what the step needs from the base is not checked`);
       continue;
@@ -715,7 +723,7 @@ function buildsOnFindings(steps, where, multi, problems, warnings) {
     for (const u of s.builds_unparsed) problems.push(`step ${s.n}: "Builds on: ${u.slice(0, 80)}" names no backticked path and is not "nothing (new)"`);
     const valid = [];
     for (const p of s.builds_on) {
-      if (badRepoPath(p)) problems.push(`step ${s.n}: "Builds on" cites \`${p}\`, which is not a repo-relative path (empty, absolute, or with a ".." segment)`);
+      if (badRepoPath(p)) problems.push(invalid(s.n, "Builds on", p));
       else valid.push(p);
     }
     const [dir, commit] = where(multi ? s.repo : null);

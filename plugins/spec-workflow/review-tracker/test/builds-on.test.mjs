@@ -214,7 +214,7 @@ const SHAPES = [
   ["extensionless", "bin/t10-tool", "tools/t10-tool"],
   ["dotfile", ".t10-gitignore", "cfg/.t10-env.example"],
   // the cited path is a directory: a tree entry of the commit (it holds gen/t10/dir/x.txt), not a regular file
-  ["nested directory", "gen/t10/out/", "gen/t10/dir", "gen/t10/dir/x.txt"],
+  ["nested directory", "gen/t10/out","gen/t10/dir", "gen/t10/dir/x.txt"],
 ];
 for (const [kind, declared, inTreeOnly, fileToWrite = inTreeOnly] of SHAPES) {
   test(`Builds on table (${kind}) a path on a dependency's Files line, direct or transitive, or present only in the commit tree, satisfies Builds on; one in neither is a problem`, () => {
