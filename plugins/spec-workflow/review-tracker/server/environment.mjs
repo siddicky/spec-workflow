@@ -25,6 +25,32 @@ function setOwn(o, k, v) {
   return o;
 }
 
+// ---- boundary normalisers: one per kind of outside value, called where the value enters; later code uses the result.
+
+// A directory inside the workspace (a repo's snapshot directory) or a repo-relative path: "a/b", "a//b", "./a/b/",
+// "a\\b" and "a/./b" are one directory. -> { value } ("." for the root itself) or { problem }.
+function normalizeRelPath(raw, what) {
+  if (typeof raw !== "string") return { problem: `${what} must be a string` };
+  const text = raw.trim() === "" ? "." : raw;
+  if (/^[A-Za-z]:/.test(text) || text.startsWith("\\") || text.startsWith("/") || text.startsWith("~")) {
+    return { problem: `${what} ${JSON.stringify(raw)} is absolute; use a path relative to the workspace root` };
+  }
+  const value = path.posix.normalize(text.replaceAll("\\", "/")).replace(/\/+$/, "") || ".";
+  if (value === ".." || value.startsWith("../")) return { problem: `${what} ${JSON.stringify(raw)} leaves the workspace` };
+  return { value };
+}
+const normalizeDir = (raw) => normalizeRelPath(raw, "directory");
+
+// An alias names a repo in messages, ordering and the workspace hash: a non-empty string with no control characters
+// (a newline or colon-free guarantee the hash lines need).
+function normalizeAlias(raw) {
+  if (typeof raw !== "string" || raw.length === 0 || /[\u0000-\u001f\u007f]/.test(raw)) return null;
+  return raw;
+}
+
+// the state directory, resolved once
+const stateRoot = (stateDir) => path.resolve(String(stateDir));
+
 const git = (dir, args) =>
   spawnSync("git", ["-C", dir, ...args], { encoding: "utf8", env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
 
@@ -71,8 +97,9 @@ function mentions(str, rel) {
 function secretProblems(root, entry, composeText) {
   if (!nonEmptyString(entry)) return [`secret_files entry ${JSON.stringify(entry)} is not a non-empty string`];
   if (path.isAbsolute(entry) || path.win32.isAbsolute(entry)) return [`secret_files entry ${entry} is absolute; use a path relative to the repo`];
-  const rel = path.posix.normalize(entry.replaceAll("\\", "/"));
-  if (rel === ".." || rel.startsWith("../") || rel === ".") return [`secret_files entry ${entry} leaves the repo`];
+  const norm = normalizeRelPath(entry, "secret_files entry");
+  const rel = norm.value;
+  if (norm.problem || rel === "." || rel === ".." || rel.startsWith("../")) return [`secret_files entry ${entry} leaves the repo`];
   const abs = path.join(root, rel);
   try {
     const target = fs.realpathSync(abs);
@@ -165,7 +192,7 @@ export function loadRecipe(repo) {
 
 // ---- approval record (PD-3)
 
-const approvalFile = (stateDir, repo) => path.join(stateDir, "environments", `${keyOf(repo)}.json`);
+const approvalFile = (stateDir, repo) => path.join(stateRoot(stateDir), "environments", `${keyOf(repo)}.json`);
 
 function readJson(file) {
   try {
@@ -213,7 +240,7 @@ export function recordApproval(stateDir, repo, expectedSha256) {
 
 // ---- preflight pass record (PD-4)
 
-const passFile = (stateDir, repo) => path.join(stateDir, "preflight", `${keyOf(repo)}.json`);
+const passFile = (stateDir, repo) => path.join(stateRoot(stateDir), "preflight", `${keyOf(repo)}.json`);
 
 export const readPassRecord = (stateDir, repo) => {
   const r = readJson(passFile(stateDir, repo));
@@ -222,7 +249,7 @@ export const readPassRecord = (stateDir, repo) => {
 
 // record: { recipe_sha256, base_commit, path_env, repos }; repos is the set of repos the preflight checked together
 export function writePassRecord(stateDir, repo, record) {
-  const stored = { ...record, repos: [...(record.repos ?? [])].sort(), passed_at: new Date().toISOString() };
+  const stored = { ...record, repos: [...new Set((record.repos ?? []).map(String))].sort(), passed_at: new Date().toISOString() };
   writeJson(passFile(stateDir, repo), stored);
   return stored;
 }
@@ -247,10 +274,9 @@ const isContextPath = (s) =>
   typeof s === "string" && s.length > 0 && !isAbsoluteLike(s) &&
   !/^[A-Za-z][A-Za-z0-9+.-]*:/.test(s) && !/^git@/.test(s) && !/^github\.com\//.test(s);
 
-// resolve a repo-relative path against the repo's directory in the workspace; null when it leaves that directory
-function inRepo(dir, rel) {
-  const base = path.posix.normalize(dir.replaceAll("\\", "/"));
-  const joined = path.posix.normalize(path.posix.join(base, rel));
+// resolve a repo-relative path against the repo's (already normalised) directory in the workspace; null when it leaves that directory
+function inRepo(base, rel) {
+  const joined = path.posix.normalize(path.posix.join(base, rel.replaceAll("\\", "/")));
   const within = base === "." ? !(joined === ".." || joined.startsWith("../")) : joined === base || joined.startsWith(base + "/");
   if (!within) return null;
   return joined === "." ? "." : `./${joined}`;
@@ -337,7 +363,18 @@ export function mergedCompose(recipesByAlias) {
   const owners = new Map(kinds.map((k) => [k, new Map()]));
   const entries = recipesByAlias instanceof Map ? [...recipesByAlias] : Object.keys(recipesByAlias).map((a) => [a, recipesByAlias[a]]);
   entries.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
-  for (const [alias, { dir, recipe }] of entries) {
+  for (const [alias, entry] of entries) {
+    if (normalizeAlias(alias) === null) {
+      problems.push(`alias ${JSON.stringify(alias)} must be a non-empty string without control characters`);
+      continue;
+    }
+    const { recipe } = entry;
+    const where = normalizeDir(entry.dir);
+    if (where.problem) {
+      problems.push(`${alias}: ${where.problem}`);
+      continue;
+    }
+    const dir = where.value;
     const model = recipe.compose;
     if (hasOwn(model, "include")) problems.push(`${alias}: the Compose model has a top-level \`include\`; the model may not pull in another Compose file`);
     for (const kind of kinds) {
@@ -364,6 +401,6 @@ export function mergedCompose(recipesByAlias) {
     }
     for (const s of recipe.services) services.push(s);
   }
-  const hash = sha256(entries.map(([a, r]) => `${a}:${r.sha256}`).join("\n"));
+  const hash = sha256(entries.filter(([a]) => normalizeAlias(a) !== null).map(([a, r]) => `${a}:${r.sha256}`).join("\n"));
   return { compose, services, sha256: hash, problems };
 }

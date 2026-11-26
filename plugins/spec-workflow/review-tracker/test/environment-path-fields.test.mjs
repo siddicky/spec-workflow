@@ -88,3 +88,31 @@ test("a Compose file pulled in by include or extends.file is a problem", () => {
     assert.equal(Object.hasOwn(r.compose, "include"), false);
   }
 });
+
+// A repo's snapshot directory is the same directory however it is spelled; an absolute one or one that leaves the
+// workspace is a problem (not a throw).
+for (const dir of ["services/backend", "services/backend/", "services//backend", "./services/backend", "./services/backend/", "services\\backend", "services\\backend\\", "services/./backend", "services/x/../backend"]) {
+  test(`snapshot directory ${JSON.stringify(dir)} is the directory services/backend`, () => {
+    const r = mergedCompose({
+      backend: { dir, sha256: "a".repeat(64), recipe: { services: ["app"], compose: { services: { app: { env_file: "app.env", volumes: [".:/t"] } } } } },
+    });
+    assert.deepEqual(r.problems, []);
+    assert.equal(r.compose.services.app.env_file, "./services/backend/app.env");
+    assert.equal(r.compose.services.app.volumes[0], "./services/backend:/t");
+  });
+}
+
+for (const dir of ["/abs/backend", "C:\\backend", "\\\\host\\share", "../backend", "a/../../b", "..\\b", undefined, 5]) {
+  test(`snapshot directory ${JSON.stringify(dir)} is a problem, not a throw`, () => {
+    const r = mergedCompose({ backend: { dir, sha256: "a".repeat(64), recipe: { services: ["app"], compose: { services: { app: { image: "x" } } } } } });
+    assert.equal(r.problems.length, 1);
+    assert.match(r.problems[0], /^backend: directory/);
+  });
+}
+
+test("the workspace root is a valid snapshot directory", () => {
+  for (const dir of [".", "./", "", "a/.."]) {
+    const r = mergedCompose({ w: { dir, sha256: "a".repeat(64), recipe: { services: ["app"], compose: { services: { app: { env_file: "app.env" } } } } } });
+    assert.deepEqual({ problems: r.problems, env: r.compose.services.app.env_file }, { problems: [], env: "./app.env" });
+  }
+});
