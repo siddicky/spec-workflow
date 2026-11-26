@@ -172,22 +172,30 @@ try {
   const checkDefinition = { service: "web", argv: args.argv, expected: "changed", observation: "GET / serves the candidate body" };
   approveRecipe(repo, recipe.services.web);
   const build = await newBuild({ plan_path: planPath, repo, path_env: process.env.PATH,
-    qa_mcp_servers: { playwright: null }, runtime: { checks: { "AC-1": checkDefinition, "P-1.1": checkDefinition } } });
+    qa_mcp_servers: { playwright: null }, runtime: { checks: { "AC-1": checkDefinition, "P-1.1": { ...checkDefinition, expected: "not the candidate body" } } } });
   buildId = build.run_id;
   const scope = { run_id: buildId };
   await call("resolve_task", { ...scope, task_id: "T-1", resolution: "on_base", reason: "candidate already on base" });
   await call("route_wave", { ...scope, candidates: [] });
   const merge = await call("assign_wave_merge", scope);
   execFileSync("/bin/sh", ["-c", merge.command], { timeout: 60_000 });
-  const c = await call("record_wave_merge", scope);
-  assert.equal(c.all_checks_passed, true);
-  // the merge started its own deployment from the approved recipe and checked every claim of the plan on it
+  // the merge starts its own deployment from the approved recipe and runs every declared check; P-1.1's declared check does
+  // not observe the candidate, so the merge cannot be recorded until a receipt for P-1.1 is verified
+  await assert.rejects(call("record_wave_merge", scope), /OrbStack evidence required for P-1.1/);
   const auto = await call("get_deployment_status", scope);
   assert.equal(auto.claims.find((item) => item.claim === "AC-1")?.outcome, "verified");
-  assert.equal(auto.claims.find((item) => item.claim === "P-1.1")?.outcome, "verified");
+  assert.notEqual(auto.claims.find((item) => item.claim === "P-1.1")?.outcome, "verified");
+  const candidate = await call("start_deployment", scope);
+  const observed = { ...scope, deployment_id: candidate.deployment_id, ...checkDefinition };
+  const pin = await call("run_claim_check", { ...observed, claim: "P-1.1" });
+  assert.equal(pin.outcome, "verified");
+  await call("stop_deployment", { ...scope, deployment_id: candidate.deployment_id });
+  const c = await call("record_wave_merge", scope);
+  assert.equal(c.all_checks_passed, true);
   assert.deepEqual(Object.keys(c.runtime_evidence).sort(), ["AC-1", "P-1.1"]);
-  assert.ok(auto.deployments.every((item) => item.status === "stopped"));
-  for (const item of auto.deployments) assertCleaned(buildId, item.deployment_id);
+  const stopped = await call("get_deployment_status", scope);
+  assert.ok(stopped.deployments.every((item) => item.status === "stopped"));
+  for (const item of stopped.deployments) assertCleaned(buildId, item.deployment_id);
   await call("open_wave_gate", scope);
   const page = path.join(merge.merge_worktree, "index.html");
   fs.writeFileSync(page, "stale\n");
