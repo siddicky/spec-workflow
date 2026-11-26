@@ -61,6 +61,119 @@ test("a real passing node --test run still passes, as an ordinary row and as a s
   }
 });
 
+// F-014: the rule follows the output, not the command: an npm script runs node --test too
+const SPEC_FILE_ONLY = (file) => `✔ ${file} (1.2ms)\nℹ tests 1\nℹ suites 0\nℹ pass 1\nℹ fail 0\nℹ cancelled 0\nℹ skipped 0\nℹ todo 0\nℹ duration_ms 20\n`;
+
+test("an ordinary npm-wrapped node test row whose only entry is the file fails as a non-run", () => {
+  for (const cmd of ["npm test", "npm run test", "npm t", "npx some-wrapper"]) {
+    for (const output of [FILE_ONLY("tests/a.test.mjs"), SPEC_FILE_ONLY("tests/a.test.mjs")]) {
+      const row = classify({ cmd, check_kind: "behavioral_test" }, output);
+      assert.equal(row.acceptance_valid, false, `${cmd}: ${JSON.stringify(row)}`);
+      assert.match(row.acceptance_reason, /exits without running a test/);
+    }
+  }
+});
+
+test("an untagged npm alias or named script rejects a file-only Node report", () => {
+  for (const cmd of ["npm t", "npm run unit"]) {
+    for (const output of [FILE_ONLY("tests/a.test.mjs"), SPEC_FILE_ONLY("tests/a.test.mjs")]) {
+      const row = classify({ cmd }, output);
+      assert.equal(row.executed_count, 0, `${cmd}: ${JSON.stringify(row)}`);
+      assert.equal(row.acceptance_valid, false, `${cmd}: ${JSON.stringify(row)}`);
+    }
+  }
+});
+
+// What Node prints for a test file in which no test ran (observed with --test-name-pattern matching nothing): the file's own
+// "1..0" plan, its "# Subtest:" line, then the file entry. The marker is structural: the entry's name and the command are not.
+const NO_TEST_RAN = (title) => `TAP version 13\n1..0\n# Subtest: ${title}\nok 1 - ${title}\n  ---\n  duration_ms: 30.29\n  type: 'test'\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 1\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 40\n`;
+const REAL_TEST = "TAP version 13\n# Subtest: real one\nok 1 - real one\n  ---\n  duration_ms: 0.3\n  type: 'test'\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 1\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 20\n";
+
+test("a file entry after an unindented 1..0 counts zero tests whatever the command, check kind or file name", () => {
+  for (const title of ["unit", "tests/a.test.mjs", "run tests", "spec/Suite.js", "dir with space/check"]) {
+    for (const check of [{ cmd: "npm run unit" }, { cmd: "npm t" }, { cmd: "make check" }, { cmd: "node --test tests/", check_kind: "behavioral_test" }, { cmd: "npm test", check_kind: "regression_check" }]) {
+      for (const require_ran of [false, true]) {
+        const row = classify({ ...check, require_ran }, NO_TEST_RAN(title));
+        assert.equal(row.executed_count, 0, `${title} / ${JSON.stringify(check)}: ${JSON.stringify(row)}`);
+        assert.equal(row.acceptance_valid, false, `${title} / ${JSON.stringify(check)}`);
+      }
+    }
+  }
+});
+
+// a failed (not ok) file entry after an unindented 1..0 is a file entry too: no test body ran
+const NO_TEST_RAN_FAILED = (title) => `TAP version 13\n1..0\n# Subtest: ${title}\nnot ok 1 - ${title}\n1..1\n# tests 1\n# pass 0\n# fail 1\n`;
+test("a not ok file entry after an unindented 1..0 counts zero tests whatever the command", () => {
+  for (const check of [{ cmd: "npm run unit" }, { cmd: "make check" }, { cmd: "node --test tests/", check_kind: "behavioral_test" }]) {
+    for (const require_ran of [false, true]) {
+      const row = classify({ ...check, require_ran }, NO_TEST_RAN_FAILED("unit"));
+      assert.equal(row.executed_count, 0, `${JSON.stringify(check)} require_ran=${require_ran}: ${JSON.stringify(row)}`);
+      assert.equal(row.acceptance_valid, false, JSON.stringify(check));
+    }
+  }
+});
+
+test("an extensionless file in a plain node --test row, with no npm, counts zero tests", () => {
+  const file = path.join(root, "extensionless-unit");
+  write(file, "// registers no test\n");
+  const cmd = `node --test --test-reporter=tap ${file}`;
+  const run = spawnSync(process.execPath, ["--test", "--test-reporter=tap", file], { encoding: "utf8", env: process.env });
+  assert.equal(run.status, 0, run.stderr);
+  for (const c of [{ cmd }, { cmd, check_kind: "behavioral_test" }, { cmd: "node --test --test-reporter=tap", check_kind: "behavioral_test" }]) {
+    const row = classify(c, run.stdout);
+    assert.deepEqual({ executed: row.executed_count, accepted: row.acceptance_valid }, { executed: 0, accepted: false }, JSON.stringify(c));
+  }
+});
+
+test("an npm-script row rejects a file-only Node TAP report for an extensionless file", () => {
+  const file = path.join(root, "npm-extensionless-unit");
+  write(file, "// registers no test\n");
+  const run = spawnSync(process.execPath, ["--test", "--test-reporter=tap", file], { encoding: "utf8", env: process.env });
+  assert.equal(run.status, 0, run.stderr);
+  const row = classify({ cmd: "npm run unit" }, run.stdout);
+  assert.deepEqual({ executed: row.executed_count, accepted: row.acceptance_valid }, { executed: 0, accepted: false });
+});
+
+test("guard: a real test whose title looks like a file, with no 1..0 before it, still counts", () => {
+  const output = REAL_TEST.replaceAll("real one", "unit");
+  for (const cmd of ["npm run unit", "npm test"]) {
+    const row = classify({ cmd }, output);
+    assert.equal(row.executed_count, 1, cmd);
+    assert.equal(row.acceptance_valid, true, cmd);
+  }
+  assert.equal(classify({ cmd: "npm test" }, REAL_TEST).executed_count, 1);
+});
+
+test("a 1..0 file entry next to a real test discounts only the file entry", () => {
+  const mixed = "TAP version 13\n# Subtest: real one\nok 1 - real one\n  ---\n  type: 'test'\n  ...\n1..0\n# Subtest: other\nok 2 - other\n  ---\n  type: 'test'\n  ...\n1..2\n# tests 2\n# suites 0\n# pass 2\n# fail 0\n";
+  const row = classify({ cmd: "npm test" }, mixed);
+  assert.equal(row.executed_count, 1);
+  assert.equal(row.acceptance_valid, true);
+});
+
+test("an ordinary npm-wrapped node test row with a real passing test passes", () => {
+  const file = path.join(root, "npm-real.test.mjs");
+  write(file, 'import test from "node:test";\ntest("one", () => {});\n');
+  for (const reporter of ["tap", "spec"]) {
+    const run = spawnSync(process.execPath, ["--test", `--test-reporter=${reporter}`, file], { encoding: "utf8", env: process.env });
+    assert.equal(run.status, 0, run.stderr);
+    const row = classify({ cmd: "npm test", check_kind: "behavioral_test" }, run.stdout);
+    assert.equal(row.acceptance_valid, true, `${reporter}: ${row.acceptance_reason}`);
+    assert.equal(row.executed_count, 1);
+  }
+});
+
+test("guard: a non-node command whose output is not Node's report keeps the ordinary result", () => {
+  // no TAP header and no Node summary: a file-named entry is not recognised as a file entry on an ordinary row
+  const output = "ok 1 - tests/a.test.mjs\n# tests 1\n# pass 1\n# fail 0\n";
+  const row = classify({ cmd: "./run-suite.sh", check_kind: "behavioral_test" }, output);
+  assert.equal(row.acceptance_valid, true, JSON.stringify(row));
+  assert.equal(row.executed_count, 1);
+  // the same output on a strict row is still refused
+  const strict = classify({ cmd: "./run-suite.sh", check_kind: "behavioral_test", require_ran: true }, output);
+  assert.equal(strict.acceptance_valid, false);
+});
+
 // ---- end to end: one real reproduction through the lane, attest and merge machinery; its command is then made an AC's check
 const BUGGY = "export const add = (a, b) => Math.abs(a) + Math.abs(b);\n";
 const FIXED = "export const add = (a, b) => a + b;\n";
@@ -108,7 +221,7 @@ const scenario = async (name, { reproCmds, acCmd }) => {
   assert.ok(orig.passed, "the reproduction passed on the lane");
   st.tasks[0].repros = reproCmds.map((cmd, i) => ({ ...orig, id: `R-${i + 1}`, cmd }));
   // the plan's merge check for AC-1, as a plan with a new behavioral check for it would hold it once the task is done
-  st.merge_checks = [{ ac: "AC-1", cmd: acCmd, check_kind: "behavioral_test" }];
+  st.merge_checks = [].concat(acCmd).map((cmd, i) => ({ ac: `AC-${i + 1}`, cmd, check_kind: "behavioral_test" }));
   write(run.state_file, st);
   const a = await call("assign_wave_merge", { run_id: run.run_id });
   runShell(a.command);
@@ -156,4 +269,20 @@ test("two reproductions with the same command as an AC check make one strict row
   assert.deepEqual(rows[0].repros.map((r) => r.id), ["T-1/R-1", "T-1/R-2"]);
   assert.equal(rowsOf(REPRO_CMD, merged).length, 1);
   assert.deepEqual(task.repros.map((r) => r.merge?.passed), [true, true]);
+});
+
+// F-015: every row that shares the reproduction's command is strict, not only the first
+test("two AC checks sharing a reproduction's command are both strict and both name it; a file-only result fails both", async () => {
+  const cmd = sh(FILE_ONLY(REPRO_FILE));
+  const { manifest, rec, merged } = await scenario("strict-shared", { reproCmds: [cmd], acCmd: [cmd, cmd] });
+  const rows = rowsOf(cmd, manifest.checks.merge);
+  assert.deepEqual(rows.map((r) => r.ac), ["AC-1", "AC-2"]);
+  for (const r of rows) {
+    assert.equal(r.require_ran, true, JSON.stringify(r));
+    assert.deepEqual(r.repros.map((x) => x.id), ["T-1/R-1"]);
+  }
+  const results = rowsOf(cmd, merged);
+  assert.equal(results.length, 2);
+  for (const r of results) assert.notEqual(r.acceptance_valid, true, JSON.stringify(r));
+  assert.equal(rec.all_checks_passed, false);
 });

@@ -4159,13 +4159,15 @@ export function registerImplTools(tools, H) {
         const lane = s.lanes.find((l) => l.id === rep.passed.lane);
         if (!lane || !(mergingIds.has(lane.id) || lane.merged === true || lane.status === "superseded")) continue;
         const cmd = withRepo(multi(s) ? (rep.repo ?? laneRepo(s, lane)) : null, rep.cmd);
-        const have = [...existing, ...rows].find((m) => m.cmd === cmd);
-        if (have) {
-          // the command is already a merge check: that row decides the reproduction too, so it becomes strict (a run that
-          // executed no test fails it) and names the reproduction; its `ac` and its other fields stay as they are
-          have.require_ran = true;
-          if (!TEST_KINDS.has(have.check_kind)) have.check_kind = "behavioral_test";
-          if (!(have.repros ??= []).some((x) => x.id === `${t.id}/${rep.id}`)) have.repros.push({ id: `${t.id}/${rep.id}`, lane: lane.id });
+        const have = [...existing, ...rows].filter((m) => m.cmd === cmd);
+        if (have.length) {
+          // the command is already a merge check: every row that runs it decides the reproduction too, so each becomes strict
+          // (a run that executed no test fails it) and names the reproduction; its `ac` and its other fields stay as they are
+          for (const h of have) {
+            h.require_ran = true;
+            if (!TEST_KINDS.has(h.check_kind)) h.check_kind = "behavioral_test";
+            if (!(h.repros ??= []).some((x) => x.id === `${t.id}/${rep.id}`)) h.repros.push({ id: `${t.id}/${rep.id}`, lane: lane.id });
+          }
           continue;
         }
         // a behavioral test: the row passes only when the command exits 0 and the check runner read a count of at least
