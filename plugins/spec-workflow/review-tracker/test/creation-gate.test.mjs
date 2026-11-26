@@ -10,7 +10,7 @@ import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import {
   tmpRoot, write, read, git, makeRepo, makeWorkspace, writePlan, claimsOf, runtimeFor, execRules, createNewRulesBuild,
-  refused, installFakeDocker, receiptsOf, drivers,
+  refused, installFakeDocker, receiptsOf, drivers, passingPreflight,
 } from "./helpers/realign.mjs";
 import { loadRecipe, stateDirFor } from "../server/environment.mjs";
 
@@ -102,14 +102,18 @@ test("P-1.3 a server started through its launcher or run directly refuses a buil
       ["create_impl_run", base],
       // no parameter turns old rules on, whatever its name
       ["create_impl_run", { ...base, legacy_rules: true, rules: 1, old_rules: true, legacy: true }],
-      ["create_impl_run", { ...base, runtime: runtimeFor(claims) }],
     ]);
+    // the server answers the lines of one batch concurrently: the preflight finishes before the creation starts
+    const pre = serve(command, args, env, [["preflight_impl_run", { ...base, runtime: runtimeFor(claims) }]]);
+    const created = serve(command, args, env, [["create_impl_run", { ...base, runtime: runtimeFor(claims) }]]);
     assert.equal(out[0].error, true, label);
     assert.match(out[0].text, /`runtime` is missing/, label);
     assert.equal(out[1].error, true, label);
     assert.match(out[1].text, /`runtime` is missing/, label);
-    assert.equal(out[2].error, false, `${label}: ${out[2].text}`);
-    const built = JSON.parse(out[2].text);
+    assert.equal(pre[0].error, false, `${label}: ${pre[0].text}`);
+    assert.equal(JSON.parse(pre[0].text).ready, true, `${label}: ${pre[0].text}`);
+    assert.equal(created[0].error, false, `${label}: ${created[0].text}`);
+    const built = JSON.parse(created[0].text);
     assert.equal(built.rules, 2, label);
     const state = read(built.state_file);
     assert.equal(state.rules, 2);
@@ -158,7 +162,9 @@ test("P-2.2 an unprovable reason for AC-3 with checks for the rest creates the b
   // a claim with both a check and a reason
   assert.match(await refused(tools.create_impl_run.run({ ...base, runtime: runtimeFor(claims), unprovable: { "AC-3": "needs the vendor sandbox" } })), /AC-3 has both a runtime check and an unprovable reason/);
   assert.equal(hasRunDir(repo), false);
-  const build = await tools.create_impl_run.run({ ...base, runtime: rest, unprovable: { "AC-3": "needs the vendor sandbox" } });
+  const accepted = { ...base, runtime: rest, unprovable: { "AC-3": "needs the vendor sandbox" } };
+  await passingPreflight(tools, root, accepted);
+  const build = await tools.create_impl_run.run(accepted);
   const state = read(build.state_file);
   assert.equal(state.proof_reasons["AC-3"], "needs the vendor sandbox");
   assert.deepEqual(Object.keys(state.proof_reasons), ["AC-3"]);

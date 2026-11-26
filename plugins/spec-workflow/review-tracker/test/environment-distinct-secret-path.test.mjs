@@ -17,6 +17,7 @@ test("Compose may reference a different file with the same basename as a secret"
   fs.mkdirSync(path.join(repo, ".spec-ralph"));
   fs.writeFileSync(path.join(repo, ".spec-ralph", "environment.json"), JSON.stringify({
     version: 1,
+    base_branch: "main",
     services: ["app"],
     secret_files: [".env"],
     compose: { services: { app: { image: "example:1", env_file: "config/.env" } } },

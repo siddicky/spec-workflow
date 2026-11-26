@@ -10,7 +10,7 @@ import path from "node:path";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { recordApproval, RECIPE_DIR, RECIPE_FILE } from "../../server/environment.mjs";
+import { recordApproval, loadRecipe, RECIPE_DIR, RECIPE_FILE } from "../../server/environment.mjs";
 import { commandClaim } from "../../server/orbstack.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -69,7 +69,9 @@ export function makeWorkspace(root, name, aliases, opts = {}) {
   const ws = path.join(root, name);
   fs.mkdirSync(ws, { recursive: true });
   write(path.join(ws, ".spec-workspace.json"), { id: name });
-  const repos = Object.fromEntries(aliases.map((a) => [a, makeRepo(ws, a, { ...opts, ...(opts.perRepo?.[a] ?? {}) })]));
+  // each repo's service is its own (PD-7: two repos of one deployment may not define the same service name)
+  const own = (a) => ({ recipeOverrides: { compose: { services: { [`web-${a}`]: { build: { context: "." } } } }, services: [`web-${a}`] } });
+  const repos = Object.fromEntries(aliases.map((a) => [a, makeRepo(ws, a, { ...own(a), ...opts, ...(opts.perRepo?.[a] ?? {}) })]));
   return { ws, repos };
 }
 
@@ -121,9 +123,37 @@ export function runtimeFor(claims, { manual = [], skip = [] } = {}) {
 
 // ---- creating a build
 
+// The preflight a new-rules build needs before it is created (PD-4), run here with a fake `docker` of the helper's own, made
+// for this call from the services the recipes list, first on the server's PATH only while the preflight runs (the call's
+// `path_env` is the PATH the test had). A request the preflight refuses with build problems is left to the creation call,
+// which refuses it with the same problems; a recipe whose checks fail here is a mistake in the test and is reported.
+export async function passingPreflight(tools, root, call) {
+  const repos = call.workspace
+    ? fs.readdirSync(call.workspace).map((n) => path.join(call.workspace, n)).filter((d) => fs.existsSync(path.join(d, ".git")))
+    : [call.repo];
+  const services = {};
+  for (const repo of repos) for (const name of loadRecipe(repo).recipe?.services ?? []) services[name] = { build: { context: "." } };
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "rt-preflight-docker-"));
+  const bin = path.join(dir, "docker");
+  fs.copyFileSync(FAKE_DOCKER, bin);
+  fs.chmodSync(bin, 0o755);
+  write(path.join(dir, "control.json"), { model: { services: Object.keys(services).length ? services : { web: { build: { context: "." } } } } });
+  const saved = process.env.PATH;
+  process.env.PATH = `${dir}${path.delimiter}${saved}`;
+  try {
+    const pre = await tools.preflight_impl_run.run(call);
+    const failed = (pre.environment ?? []).filter((e) => !e.ok);
+    if (failed.length) throw new Error(`the helper's preflight did not pass: ${JSON.stringify(failed)}`);
+  } finally {
+    process.env.PATH = saved;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 // The one function that creates a new-rules build. A test that expects a build to be created calls it; a test that expects a
 // refusal calls the tool itself. `plan` is the plan file (default: a new three-step plan); `plan_opts` shapes it. Everything
-// the call carries can be overridden through `params` (a key set to undefined is dropped).
+// the call carries can be overridden through `params` (a key set to undefined is dropped). It runs a passing preflight
+// first (PD-4), so a build is created whichever side of the preflight step the test was written on.
 export async function createNewRulesBuild(tools, root, { name = "build", repo, workspace, plan, plan_opts = {}, runtime, unprovable, params = {} } = {}) {
   const planFile = plan ?? writePlan(root, name, plan_opts);
   const claims = claimsOf(plan_opts);
@@ -137,6 +167,7 @@ export async function createNewRulesBuild(tools, root, { name = "build", repo, w
     ...params,
   };
   for (const [k, v] of Object.entries(call)) if (v === undefined) delete call[k];
+  await passingPreflight(tools, root, call);
   return tools.create_impl_run.run(call);
 }
 
