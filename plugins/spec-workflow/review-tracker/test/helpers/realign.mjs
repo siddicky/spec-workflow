@@ -215,6 +215,24 @@ export const drivers = (tools) => {
       w.gate = { cycle: w.n, status: "OPEN", no_review: "test fixture" };
       write(run.state_file, st);
     },
+    // the build's real gate: open_wave_gate, then each gate lane assigned with a command override that writes a canned
+    // review (empty findings, VERDICT: SHIP), the command run, record_result, and record_wave_gate
+    gateReview: async (run) => {
+      const gate = await call("open_wave_gate", { run_id: run.run_id });
+      for (const lane of gate.gate_lanes ?? []) {
+        const dir = path.dirname(run.state_file);
+        const prompt = path.join(dir, `gate-${gate.cycle}-${lane.lane}.md`);
+        write(prompt, lane.prompt_skeleton.replace(/\{\{[A-Z_]+\}\}/g, "fixture"));
+        const out = path.join(dir, `gate-${gate.cycle}-${lane.lane}.out`);
+        const review = `SPEC_FLOW_REVIEW ${JSON.stringify({ schema_version: 1, reviewed_revision: gate.snapshot, findings: [] })}\n${lane.role === "attack" ? "" : "VERDICT: SHIP\n"}`;
+        const reviewFile = path.join(dir, `gate-${gate.cycle}-${lane.lane}.canned`);
+        write(reviewFile, review);
+        const a = await call("assign_task", { run_id: gate.gate_run_id, lane: lane.lane, prompt_file: prompt, command: `cat ${JSON.stringify(reviewFile)} > ${JSON.stringify(out)}`, output_file: out });
+        runShell(a.command);
+        await call("record_result", { run_id: gate.gate_run_id, lane: lane.lane, exit_code: 0 });
+      }
+      return call("record_wave_gate", { run_id: run.run_id });
+    },
     // the real gate of a wave that landed nothing (no review is run)
     gate: async (run) => { await call("open_wave_gate", { run_id: run.run_id }); return call("record_wave_gate", { run_id: run.run_id }); },
   };

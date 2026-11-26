@@ -199,7 +199,9 @@ test("P-2.3 a build whose AC-3 has only a stated reason records its lanes, merge
   const merged = await D.merge(run);
   assert.equal(merged.all_checks_passed, true);
   assert.deepEqual(Object.keys(merged.runtime_evidence ?? {}).sort(), ["AC-1", "AC-2"]);
-  D.gateOpen(run);
+  const gate = await D.gateReview(run);
+  assert.equal(gate.gate, "OPEN");
+  assert.equal(read(run.state_file).waves.at(-1).gate.status, "OPEN");
   await D.call("close_impl_run", { run_id: run.run_id, outcome: "complete", reason: "fixture" });
   const state = read(run.state_file);
   assert.equal(state.outcome, "complete");

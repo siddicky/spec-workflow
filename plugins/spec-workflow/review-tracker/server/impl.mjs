@@ -2261,7 +2261,7 @@ export function registerImplTools(tools, H) {
     const rules2 = !H.legacyRules?.();
     return [
       ...problems,
-      ...runtimeProblems(cfg.runtime, cfg.requireRuntimeCoverage || rules2, parsed, rules2 && isObject(cfg.unprovable) ? cfg.unprovable : null),
+      ...runtimeProblems(cfg.runtime, cfg.requireRuntimeCoverage || rules2, parsed, rules2 && isObject(cfg.unprovable) ? cfg.unprovable : null, rules2),
       ...(rules2 ? newRulesProblems(cfg, parsed, repos) : []),
     ];
   }
@@ -2326,7 +2326,7 @@ export function registerImplTools(tools, H) {
     ...parsed.tasks.filter((t) => t.source === "plan" && !parsed.acs.some((a) => a.steps.includes(Number(t.plan_step)))).map((t) => t.id),
   ];
 
-  function runtimeProblems(runtime, requireCoverage, parsed, reasons = null) {
+  function runtimeProblems(runtime, requireCoverage, parsed, reasons = null, strict = false) {
     const problems = [];
     if (!runtime && parsed.manualVerification.length) problems.push("manual Verification claims require a runtime receipt procedure");
     if (runtime) {
@@ -2345,19 +2345,21 @@ export function registerImplTools(tools, H) {
         if (!Object.hasOwn(manual, id)) problems.push(`runtime.manual_checks[${id}] needs a receipt procedure`);
         if (Object.hasOwn(checks, id)) problems.push(`${id} is declared manual and cannot have an automatic check`);
       }
-      const required = requiredClaims(parsed);
       for (const [claim, procedure] of Object.entries(manual)) {
         if (typeof procedure !== "string" || !procedure.trim()) problems.push(`runtime.manual_checks[${claim}] needs a receipt procedure`);
       }
-      if (requireCoverage) {
-        for (const bullet of parsed.skippedVerification) {
-          if (bullet.includes("`")) problems.push(`Verification command is not runnable on path_env: ${bullet}`);
-        }
-        const commands = new Map(parsed.verification.map(({ cmd }) => [Orb.commandClaim(cmd), cmd]));
-        for (const claim of required) {
-          if (!Object.hasOwn(checks, claim) && !Object.hasOwn(manual, claim) && !(reasons && Object.hasOwn(reasons, claim)))
-            problems.push(`runtime check missing for ${claim}${commands.has(claim) ? " (" + commands.get(claim) + ")" : ""}`);
-        }
+    }
+    // a new-rules build names every uncovered claim even when `runtime` is missing (strict), so the list is complete
+    if (requireCoverage && (runtime || strict)) {
+      const checks = runtime?.checks ?? {};
+      const manual = runtime?.manual_checks ?? {};
+      for (const bullet of parsed.skippedVerification) {
+        if (bullet.includes("`")) problems.push(`Verification command is not runnable on path_env: ${bullet}`);
+      }
+      const commands = new Map(parsed.verification.map(({ cmd }) => [Orb.commandClaim(cmd), cmd]));
+      for (const claim of requiredClaims(parsed)) {
+        if (!Object.hasOwn(checks, claim) && !Object.hasOwn(manual, claim) && !(reasons && Object.hasOwn(reasons, claim)))
+          problems.push(`runtime check missing for ${claim}${commands.has(claim) ? " (" + commands.get(claim) + ")" : ""}`);
       }
     }
     return problems;
@@ -2688,7 +2690,12 @@ export function registerImplTools(tools, H) {
       if (params.review_policy !== undefined && !["standard", "reduced"].includes(params.review_policy)) throw new ToolError("invalid review_policy");
       if (params.review_contract_version !== undefined && ![0, 1].includes(params.review_contract_version)) throw new ToolError("invalid review_contract_version");
       if (params.review_boundary_interval !== undefined && (!Number.isInteger(params.review_boundary_interval) || params.review_boundary_interval < 1 || params.review_boundary_interval > 50)) throw new ToolError("review_boundary_interval must be 1..50");
-      const runtime = Orb.runtimeConfig(params.runtime, ToolError);
+      // a new-rules build refuses runtime.recipe and runtime.compose_file as build problems (so a dry run lists them
+      // together), so the shape check leaves them out and the refusal names each
+      const rules2 = !H.legacyRules?.() && isObject(params.runtime);
+      const runtime = rules2
+        ? (Orb.runtimeConfig({ ...params.runtime, recipe: undefined, compose_file: undefined }, ToolError), params.runtime)
+        : Orb.runtimeConfig(params.runtime, ToolError);
       const experiment = EXP.enrollExperiment(params.experiment_manifest, H.stateDir, { dryRun: preflight });
       const planPath = abs(params.plan_path, "plan_path");
       if ((params.repo === undefined) === (params.workspace === undefined)) throw new ToolError("give exactly one of repo (the repo a single-repo plan changes) or workspace (the workspace root, for a plan with '## Repos')");
