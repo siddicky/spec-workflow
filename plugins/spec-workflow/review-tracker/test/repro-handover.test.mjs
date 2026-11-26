@@ -193,7 +193,7 @@ const bad = () => (badSet ??= clones("p23-bad", {
   "R-2": "true",
   "R-3": "echo all good",
   "R-4": sh("Ran 1 test in 0.000s\n\nOK (skipped=1)\n"),
-  "R-5": sh("ok  \texample.com/x\t(cached)\n"),
+  "R-5": sh("=== RUN   TestX\n--- PASS: TestX (0.00s)\nPASS\nok  \texample.com/x\t(cached)\n"),
   "R-6": sh("Finished in 0.01 seconds (files took 0.1 seconds to load)\n1 example, 0 failures, 1 pending\n"),
   // node --test with a name pattern that matches nothing, as the two Node lines print it (canned, so the result does not depend on the installed node)
   "R-7": sh(`TAP version 13\nok 1 - ${REPRO_FILE}\n  ---\n  duration_ms: 1.2\n  type: 'test'\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 1\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 20\n`),
@@ -206,7 +206,7 @@ const good = () => (goodSet ??= clones("p23-good", {
   "R-1": REPRO_CMD,
   "R-2": sh("Ran 2 tests in 0.001s\n\nOK (skipped=1)\n"),
   "R-3": `node --test --test-name-pattern='keeps the sign' ${REPRO_FILE}`,
-  "R-4": sh("ok  \texample.com/x\t0.004s\n"),
+  "R-4": sh("=== RUN   TestX\n--- PASS: TestX (0.00s)\nPASS\nok  \texample.com/x\t0.004s\n"),
   "R-5": sh("2 examples, 0 failures, 1 pending\n"),
 }));
 
@@ -307,4 +307,33 @@ test("a node --test command with a quoted alternation in its name pattern keeps 
 test("an unquoted pipe still ends the node --test command", () => {
   const row = nodeRow("node --test tests/other.test.mjs | cat", tap("tests/other.test.mjs"));
   assert.equal(row.acceptance_valid, false);
+});
+
+// ---- a chain of node --test invocations: the file arguments of every one are file entries
+test("a chained node --test whose second file reports only its file entry fails the merge check", () => {
+  const cmd = "node --test tests/a.test.mjs >/dev/null && node --test --test-reporter=spec tests/b.test.mjs";
+  const row = nodeRow(cmd, tap("tests/b.test.mjs"));
+  assert.equal(row.acceptance_valid, false);
+  assert.match(row.acceptance_reason, /exits without running a test/);
+});
+
+test("a chained node --test whose last invocation ran a real test passes", () => {
+  const row = nodeRow("node --test tests/a.test.mjs >/dev/null && node --test tests/b.test.mjs", tap("a real test"));
+  assert.equal(row.acceptance_valid, true, row.acceptance_reason);
+  assert.equal(row.executed_count, 1);
+});
+
+// ---- a plain go test footer carries no test count
+test("a plain go test package footer, with no --- PASS line, fails the merge check for lack of a count", () => {
+  const log = path.join(root, `go-plain-${Math.random().toString(36).slice(2)}.log`);
+  fs.writeFileSync(log, "ok  \texample.com/pkg\t0.012s\n");
+  const row = checkResult({ cmd: "go test ./...", check_kind: "behavioral_test", require_ran: true }, { exit: 0, log });
+  assert.equal(row.acceptance_valid, false);
+  assert.match(row.acceptance_reason, /no runner adapter recognised|unknown/);
+});
+
+test("a verbose go test that ran one passing test in an uncached package passes", () => {
+  const row = goRow("=== RUN   TestOne\n--- PASS: TestOne (0.00s)\nPASS\nok  \texample.com/pkg\t0.012s\n");
+  assert.equal(row.acceptance_valid, true, row.acceptance_reason);
+  assert.equal(row.executed_count, 1);
 });

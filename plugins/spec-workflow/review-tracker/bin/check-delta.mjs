@@ -296,6 +296,8 @@ function goPlainCounts(text, cmd = "", strict = false) {
     return { executed: executed + pending, selected: verbose.length };
   }
   if (!pkgs.length) return null;
+  // a merge row needs a test count the runner printed: a package footer alone says a package passed, not that a test ran
+  if (strict) return null;
   const ran = pkgs.filter((m) => !(strict && /\(cached\)/.test(m[0])) && !/no tests to run/.test(m[2])).length;
   return { executed: ran, selected: null };
 }
@@ -324,25 +326,29 @@ function shellWords(segment) {
 // back to the shape of the title.
 function nodeTestFileNames(cmd, cwd) {
   const base = cwd ?? process.cwd();
+  // the union of the file arguments of every `node --test` simple command in the row (a chain runs several)
+  const files = [];
   for (const segment of splitSimpleCommands(cmd)) {
     const words = shellWords(segment);
     const at = words.findIndex((w, i) => /(?:^|\/)node$/.test(w) && words.slice(i + 1).includes("--test"));
     if (at < 0) continue;
-    const files = []; let flagsDone = false, ok = true;
+    const found = []; let flagsDone = false;
     for (let i = at + 1; i < words.length; i++) {
       const w = words[i];
       if (!flagsDone && w === "--") { flagsDone = true; continue; }
+      if (/^(?:\d*|&)[<>]/.test(w)) { if (/^(?:\d*|&)>{1,2}&?$|^<$/.test(w)) i++; continue; } // a redirection is not a file argument
       if (!flagsDone && w.startsWith("-")) { if (NODE_VALUE_FLAGS.has(w)) i++; continue; }
       let isDir = false; try { isDir = fs.statSync(path.resolve(base, w)).isDirectory(); } catch {}
-      if (isDir || /[*?[\]{}]/.test(w)) { ok = false; break; }
-      files.push(w);
+      if (isDir || /[*?[\]{}]/.test(w)) return null;
+      found.push(w);
     }
-    if (!ok || !files.length) return null;
-    const names = new Set();
-    for (const f of files) { const abs = path.resolve(base, f); for (const n of [f, path.normalize(f), abs, path.relative(base, abs)]) names.add(n); }
-    return names;
+    if (!found.length) return null;
+    files.push(...found);
   }
-  return null;
+  if (!files.length) return null;
+  const names = new Set();
+  for (const f of files) { const abs = path.resolve(base, f); for (const n of [f, path.normalize(f), abs, path.relative(base, abs)]) names.add(n); }
+  return names;
 }
 const FILE_SHAPE = /^(?:\S*[\\/])?[^\s\\/]+\.[cm]?[jt]sx?$/;
 function nodeFileEntries(text, cmd = "", cwd = null) {
