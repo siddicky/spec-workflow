@@ -20,7 +20,8 @@ delete process.env.SPEC_RALPH_EXECUTOR_CMD;
 process.env.REVIEW_TRACKER_NO_STDIO = "1";
 process.env.REVIEW_TRACKER_STATE_DIR = path.join(root, "state");
 process.env.REVIEW_TRACKER_COMPANION_ROOT = path.join(rt, "companions");
-const { tools } = await import("../server/review-tracker.mjs");
+const { tools, setLegacyRules } = await import("../server/review-tracker.mjs");
+setLegacyRules(true); // these builds have no runtime and no recipe: old rules (PD-1)
 const impl = await import("../server/impl.mjs");
 const laneIter = await import("../bin/lane-iter.mjs");
 const write = (p, v) => { fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, typeof v === "string" ? v : JSON.stringify(v)); };
@@ -649,7 +650,7 @@ try {
     const m1 = await merge(run);
     const rows = m1.manifest.checks.merge;
     assert.deepEqual(rows.map((c) => [c.ac, c.cmd, c.repro, c.lane]), [[null, REPRO_CMD, "T-1/R-1", laneId]], "the repro is a merge check of this wave");
-    assert.equal(rows[0].check_kind, "static_assertion", "judged as lane-iter judged it");
+    assert.equal(rows[0].check_kind, "behavioral_test", "the merge needs evidence that a test ran");
     assert.equal(m1.rec.all_checks_passed, true);
     const [r] = repo1(run);
     assert.equal(r.merge.passed, true); assert.equal(r.merge.wave, 1); assert.equal(r.merge_passed_wave, 1);

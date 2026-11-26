@@ -3,9 +3,9 @@
 // merge and each task will execute, and which pins the wave gate is shown as required coverage. Usage: node preview_plan.mjs <plan.md> [repo]
 import fs from "node:fs";
 import path from "node:path";
-import { execSync } from "node:child_process";
+import { execSync, spawnSync } from "node:child_process";
 // spec-ralph's own parser, from the review-tracker bundled with this plugin (skills/spec-flow/scripts -> plugin root).
-import { parsePlan, planRepos, STEP_CLIP } from "../../../review-tracker/server/impl.mjs";
+import { parsePlan, planRepos, previewBase, STEP_CLIP } from "../../../review-tracker/server/impl.mjs";
 import { findWorkspace, workspaceRepos } from "../../../review-tracker/server/workspace.mjs";
 import { jevAvailability } from "../../../review-tracker/server/jev.mjs";
 
@@ -15,16 +15,28 @@ const [plan, rootArg] = process.argv.slice(2);
 if (!plan) { console.error("usage: preview_plan.mjs <plan.md> [repo | workspace]"); process.exit(2); }
 const text = fs.readFileSync(plan, "utf8");
 const multi = planRepos(text) !== null;
-const pathEnv = execSync(`zsh -lc 'printf %s "$PATH"'`).toString();
 let repo = null;
 let ws = null;
 if (multi) {
   const root = rootArg ? path.resolve(rootArg) : findWorkspace(path.resolve(plan));
   if (!root) { console.error(`the plan declares "## Repos" but no ${".spec-workspace.json"} was found above ${plan}; pass the workspace root`); process.exit(2); }
   ws = { root, repos: workspaceRepos(root) };
-} else repo = path.resolve(rootArg ?? execSync("git rev-parse --show-toplevel", { cwd: path.dirname(path.resolve(plan)) }).toString().trim());
+} else if (rootArg) repo = path.resolve(rootArg);
+else {
+  // the plan's git toplevel; a plan outside any git repository is one line on standard error, not a stack trace
+  const top = spawnSync("git", ["rev-parse", "--show-toplevel"], { cwd: path.dirname(path.resolve(plan)), encoding: "utf8" });
+  if (top.status !== 0 || !top.stdout.trim()) { console.error(`${plan} is not inside a git repository; pass the repo as the second argument`); process.exit(2); }
+  repo = path.resolve(top.stdout.trim());
+}
+// the login shell's PATH, which the plan's commands are resolved against; read once the plan's repo is known
+const pathEnv = execSync(`zsh -lc 'printf %s "$PATH"'`).toString();
 {
-  const r = parsePlan(text, pathEnv, repo, ws);
+  // PD-12: "Builds on:" paths are checked in the base commit of each repo: the tip of the recipe's base_branch when the repo
+  // has a readable recipe, else the checked-out commit. Which commit was checked is printed.
+  const checked = ws ? Object.fromEntries((planRepos(text)?.aliases ?? []).filter((a) => Object.hasOwn(ws.repos, a)).map((a) => [a, previewBase(ws.repos[a])])) : { repo: previewBase(repo) };
+  const base = ws ? Object.fromEntries(Object.entries(checked).map(([a, b]) => [a, b.commit])) : checked.repo.commit;
+  const r = parsePlan(text, pathEnv, repo, ws, base);
+  for (const [a, b] of Object.entries(checked)) if (!b.commit) r.problems.push(`${ws ? `repo ${a}` : "the repo"}: no base commit to check "Builds on:" paths in (${b.source})`);
   console.log(JSON.stringify({
     ...(ws ? { workspace: ws.root, repos: Object.fromEntries((r.repos ?? []).map((a) => [a, ws.repos[a]])) } : {}),
     every_wave_merge: [...r.verification.map((v) => v.cmd), ...r.mergeChecks.map((m) => `${m.ac}: ${m.cmd}`)],
@@ -37,6 +49,8 @@ if (multi) {
     gate_pins: r.acs.filter((a) => a.pins?.length).map((a) => ({ ac: a.ac, pins: a.pins.map((p) => `${p.id}: ${p.text}`) })),
     // ACs without a pin: a "no test:" line gives the reason; null means the plan says nothing about testing the AC
     unpinned_acs: r.acs.filter((a) => !a.pins?.length).map((a) => ({ ac: a.ac, no_test: a.no_test ? `${a.no_test.kind}${a.no_test.reason ? ` — ${a.no_test.reason}` : ""}` : null })),
+    // the commit each repo's "Builds on:" paths were checked in, and why that one
+    builds_on_checked_in: checked,
     protected_paths: r.protectedPaths,
     warnings: r.warnings,
     // how a build would review test edits from this shell (create_impl_run reports the server's own view): TypeSafe, or only the heuristic

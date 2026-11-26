@@ -33,6 +33,8 @@ import { reservePort, legacyPort } from "./ports.mjs";
 import * as OR from "./orchestration.mjs";
 import * as RT from "./ready-time.mjs";
 import * as REX from "./rex.mjs";
+import { approvedRecipe, loadRecipe, stateDirFor, readPassRecord, writePassRecord, deletePassRecord } from "./environment.mjs";
+import { runEnvironmentPreflight } from "./env-preflight.mjs";
 // Durable writes; the test runner turns fsync off (it dominates run time under parallel load). Production keeps it.
 const FSYNC = process.env.REVIEW_TRACKER_NO_FSYNC !== "1";
 // The baseline matcher lives with wave-merge; a copy of the server without bin/ (the test harness) keeps the stored
@@ -66,6 +68,7 @@ export const STEP_CLIP = 12000;
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 // <server>/ holds bin/ (runners) and hooks/ (push guard); override for isolated test copies.
+const LEGACY_NOTE = "legacy rules (test harness)";
 const SERVER_ROOT = process.env.SPEC_RALPH_SERVER_ROOT ? path.resolve(process.env.SPEC_RALPH_SERVER_ROOT) : path.join(HERE, "..");
 
 const DEFAULTS = { wave_cap: 8, lane_iter_cap: 5, max_lanes: 3, executor: "claude", attester: "codex" };
@@ -161,9 +164,32 @@ const LIGHT_GATE_MAX_LINES = 150;
 const DOC_PATH_RE = /(^|\/)(docs?)\/|\.(md|mdx|rst|txt|adoc)$/i;
 // File paths a plan step declares (backticked, e.g. on its "Files:" line): route_wave keeps two lanes off the same file.
 const PATH_EXT_RE = /\.(py|pyi|js|mjs|cjs|jsx|ts|tsx|go|rs|java|kt|rb|php|cs|swift|c|h|cc|cpp|hpp|md|mdx|rst|txt|json|ya?ml|toml|ini|cfg|sql|sh|zsh|css|scss|html|vue|svelte|lock)$/i;
+// A "Builds on:" line (and the bullet lines of backticked spans that continue it) names files a step reads, not files it
+// declares: declaredPaths leaves them out, so they never keep two steps out of one wave.
+const BUILDS_RE = /^builds\s+on\s*:\s*([^\n]*)$/i;
+// the only value of "Builds on:" that is not a backticked path
+const NOTHING_NEW_RE = /^nothing \(new\)\.?$/i;
+// a "Files:" value that says the step declares no files (an empty value is the same)
+const NO_FILES_RE = /^(?:|none|n\/a|nothing \(new\))\.?$/i;
+// a line terminator is CRLF or LF only (a lone CR is content, reported where it sits): plan text is split into lines once, here.
+// Line regexes below run on already-split lines and use [^\n], never ".", which would stop at a lone CR.
+const LINE_END_RE = /\r?\n/;
+const SPANS_ONLY_RE = /^\s*(?:[-*+]\s+)?(?:`[^`]+`[\s,;]*)+$/;
+function withoutBuildsOn(text) {
+  const kept = [];
+  let inBuilds = false;
+  for (const line of String(text ?? "").split(LINE_END_RE)) {
+    if (BUILDS_RE.test(bareLine(line))) inBuilds = true;
+    else if (!(inBuilds && SPANS_ONLY_RE.test(line))) {
+      inBuilds = false;
+      kept.push(line);
+    }
+  }
+  return kept.join("\n");
+}
 export function declaredPaths(text) {
   const out = new Set();
-  for (const m of String(text ?? "").matchAll(/`([^`\s]+)`/g)) {
+  for (const m of withoutBuildsOn(text).matchAll(/`([^`\s]+)`/g)) {
     const p = m[1].replace(/^\.\//, "").replace(/[:#].*$/, "");
     if (p.includes("://")) continue;
     if (PATH_EXT_RE.test(p) && (p.includes("/") || /^[\w.-]+$/.test(p))) out.add(p);
@@ -205,8 +231,8 @@ const tail = (text, lines = 60, chars = 4000) => {
 function sections(text) {
   const out = {};
   let cur = null;
-  for (const line of text.split("\n")) {
-    const m = line.match(/^##\s+(.+?)\s*$/);
+  for (const line of String(text ?? "").split(LINE_END_RE)) {
+    const m = line.match(/^##\s+([^\n]+?)\s*$/);
     if (m) {
       cur = m[1].toLowerCase();
       out[cur] = [];
@@ -239,14 +265,14 @@ function splitRow(line) {
 
 // Two layouts occur in /spec-ralplan output: a numbered list ("1. **Title.** ...") and headings
 // ("### Step 1: Title"). Headings win when present so numbered lists inside a step stay content.
-const STEP_HEADING = /^#{3,4}\s+(?:Step\s+)?(\d+)\s*[.:)—–-]?\s*(.*)$/i;
+const STEP_HEADING = /^#{3,4}\s+(?:Step\s+)?(\d+)\s*[.:)—–-]?\s*([^\n]*)$/i;
 
 function parseSteps(lines) {
   const steps = [];
   let cur = null;
   const headings = lines.some((l) => STEP_HEADING.test(l));
   for (const line of lines) {
-    const m = headings ? line.match(STEP_HEADING) : line.match(/^(\d+)\.\s+(.*)$/);
+    const m = headings ? line.match(STEP_HEADING) : line.match(/^(\d+)\.\s+([^\n]*)$/);
     if (m) {
       cur = { n: Number(m[1]), first: m[2], body: [m[2]] };
       steps.push(cur);
@@ -257,6 +283,9 @@ function parseSteps(lines) {
     const full = s.body.join("\n").trim();
     const meta = stepMeta(s.body);
     let text = full.slice(0, STEP_CLIP);
+    // a clip that lands inside a line leaves a fragment of it (a "Builds on:" bullet cut to "- `lib/in"): drop the fragment so the
+    // text only ever holds whole lines; a routing line it held comes back whole through the re-append below
+    if (full.length > STEP_CLIP && full[STEP_CLIP] !== "\n" && text.includes("\n")) text = text.slice(0, text.lastIndexOf("\n"));
     // the routing lines are read from the full body; one past the clip is appended so lanes, attesters and
     // declaredPaths still see the files the step declares
     const lost = meta.lines.filter((l) => !text.includes(l.trim()));
@@ -265,11 +294,20 @@ function parseSteps(lines) {
       n: s.n,
       title: (bold ? bold[1] : s.first).replace(/[.:\s]+$/, "").slice(0, 160),
       text,
+      // what the step names files with, decided here from the FULL body (before the clip and the lost-lines re-append, which can
+      // split a "Builds on:" value): the body minus every "Builds on:" line and its bullet continuation lines
+      names_text: withoutBuildsOn(full),
       depends: meta.depends,
       depends_unparsed: meta.unparsed,
       repo: meta.repo,
+      builds_on: meta.buildsOn,
+      builds_unparsed: meta.buildsUnparsed,
       declares_files: declaredPaths(full).length > 0,
       files: declaredPaths(full),
+      // the paths of the "Files:" lines alone: what this step declares for another step's "Builds on:"
+      files_line: filesLinePaths(meta.filesLines),
+      // the text of "Files:" lines that have no backticked token and are not a "no files" marker
+      files_unparsed: meta.filesUnparsed,
     };
   });
 }
@@ -278,25 +316,82 @@ function parseSteps(lines) {
 // bold/italic markers and a leading list dash) and "Files: `a.py`, `b/c.ts`" (paths may continue on the
 // following bullet lines that hold only backticked spans). Labels are matched with the markers stripped;
 // paths are taken from the original line, since underscores live in file names.
-const DEPENDS_RE = /^depends\s+on\s*:\s*(.*)$/i;
+const DEPENDS_RE = /^depends\s+on\s*:\s*([^\n]*)$/i;
 const FILES_RE = /^files(?:\s+[a-z]+)?\s*:/i;
 // "Repo: api" — the repo (an alias from the plan's "## Repos") a step of a multi-repo plan changes
-const REPO_LINE_RE = /^repo\s*:\s*(.*)$/i;
+const REPO_LINE_RE = /^repo\s*:\s*([^\n]*)$/i;
 const bareLine = (l) => l.replace(/[*_]+/g, "").trim().replace(/^[-+]\s+/, "").trim();
+// the backticked tokens of a "Builds on:" value or a "Files:" line, each one path exactly as written: only surrounding
+// whitespace and one leading "./" are removed (the same on both sides, so a cited and a declared path compare as strings).
+// Nothing is split, truncated at "#", ":" or a space, filtered by extension or shape, or dropped; a token that cannot be a
+// repo-relative path is reported by buildsOnFindings, never skipped.
+function buildsPaths(text) {
+  const out = [];
+  for (const m of String(text).matchAll(/`([^`]*)`/g)) {
+    const p = m[1].replace(/^ +| +$/g, "").replace(/^\.\//, "");
+    if (!out.includes(p)) out.push(p);
+  }
+  return out;
+}
+// The value of a "Files:" or "Builds on:" line, as written: the text after the label's colon, minus the closing bold/italic
+// marker of a label that opened with one (`**Files:** x`) and plain spaces at both ends. Nothing inside the value changes, so
+// `__none` stays `__none`.
+function labelValue(line) {
+  const i = line.indexOf(":");
+  const v = line.slice(i + 1);
+  const closer = /[*_]/.test(line.slice(0, i)) ? v.replace(/^(?:\*{1,3}|_{1,3})(?=[ \t]|$)/, "") : v;
+  return closer.replace(/^ +| +$/g, "");
+}
+// The one validity rule for a normalised token of a "Files:" or "Builds on:" line: a token that is not an exact repo-relative
+// path (empty, absolute, a leading "./" left after the one removed, an empty, "." or ".." segment, a trailing "/") is a plan
+// problem, never cleaned up further: every comparison and the commit-tree lookup use the token byte for byte.
+// (a control character, a code point below 0x20, 0x7f to 0x9f, or whitespace other than U+0020, makes it invalid too: it never
+// reaches Git; only plain spaces at the ends were removed, so a tab at either end is caught here)
+const CTRL_OR_SPACE_RE = /[\x00-\x1f\x7f-\x9f]|[^\S ]/;
+const badRepoPath = (p) => p === "" || CTRL_OR_SPACE_RE.test(p) || p.startsWith("/") || p.endsWith("/") || p.startsWith("./") || p.split("/").some((seg) => seg === "" || seg === "." || seg === "..");
+// the backticked paths of a step's "Files:" lines
+const filesLinePaths = (filesLines) => [...new Set(filesLines.flatMap((l) => buildsPaths(l)))];
 function stepMeta(body) {
   const depends = new Set();
   const unparsed = [];
   const lines = [];
+  const filesLines = [];
+  const filesUnparsed = [];
   let inFiles = false;
   let sawDepends = false;
   let repo = null;
+  // "Builds on:": null without the line, else the repo-relative paths it cites ([] for "nothing (new)")
+  let buildsOn = null;
+  const buildsUnparsed = [];
+  let sawNothing = false;
+  let inBuilds = false;
   for (const line of body) {
     const bare = bareLine(line);
+    const bm = bare.match(BUILDS_RE);
+    if (bm) {
+      inBuilds = true;
+      inFiles = false;
+      lines.push(line);
+      buildsOn ??= [];
+      const cited = buildsPaths(line.replace(/^[^:]*:/, ""));
+      buildsOn.push(...cited.filter((p) => !buildsOn.includes(p)));
+      const bv = labelValue(line);
+      if (!cited.length && NOTHING_NEW_RE.test(bv)) sawNothing = true;
+      else if (!cited.length && bv) buildsUnparsed.push(bv);
+      continue;
+    }
+    if (inBuilds && SPANS_ONLY_RE.test(line)) {
+      lines.push(line);
+      const cited = buildsPaths(line);
+      buildsOn.push(...cited.filter((p) => !buildsOn.includes(p)));
+      continue;
+    }
+    inBuilds = false;
     const rm = bare.match(REPO_LINE_RE);
     if (rm && repo === null) {
       inFiles = false;
       lines.push(line);
-      repo = line.replace(/^[^:]*:/, "").replace(/[`*_]/g, "").trim().split(/[\s,;]+/)[0] ?? "";
+      repo = line.replace(/^[^:]*:/, "").replace(/[`*]/g, "").trim().split(/[\s,;]+/)[0] ?? "";
       continue;
     }
     const dm = bare.match(DEPENDS_RE);
@@ -314,12 +409,18 @@ function stepMeta(body) {
     if (FILES_RE.test(bare)) {
       inFiles = true;
       lines.push(line);
+      filesLines.push(line);
+      const fv = labelValue(line);
+      if (!buildsPaths(fv).length && !NO_FILES_RE.test(fv)) filesUnparsed.push(fv);
       continue;
     }
-    if (inFiles && /^\s*(?:[-*+]\s+)?(?:`[^`]+`[\s,;]*)+$/.test(line)) lines.push(line);
-    else inFiles = false;
+    if (inFiles && /^\s*(?:[-*+]\s+)?(?:`[^`]+`[\s,;]*)+$/.test(line)) {
+      lines.push(line);
+      filesLines.push(line);
+    } else inFiles = false;
   }
-  return { depends: sawDepends ? [...depends].sort((a, b) => a - b) : null, unparsed, lines, repo };
+  if (buildsOn !== null && !buildsOn.length && !sawNothing && !buildsUnparsed.length) buildsUnparsed.push("");
+  return { depends: sawDepends ? [...depends].sort((a, b) => a - b) : null, unparsed, lines, filesLines, filesUnparsed, repo, buildsOn, buildsUnparsed };
 }
 
 // Dependency cycles among plan steps, each named as "step a -> step b -> step a".
@@ -457,7 +558,7 @@ function parseBullets(lines) {
   const out = [];
   let cur = null;
   for (const line of lines) {
-    const m = line.match(/^\s*(?:[-*]|\d+\.)\s+(.*)$/);
+    const m = line.match(/^\s*(?:[-*]|\d+\.)\s+([^\n]*)$/);
     if (m) {
       cur = m[1];
       out.push(cur);
@@ -483,9 +584,10 @@ function parsePins(lines) {
   const pins = [];
   const noTest = [];
   const warnings = [];
+  const marked = []; // ids of pins with the property marker directly after the id, of any kind (an unsupported kind too)
   let last = null;
   for (const line of lines) {
-    const pm = line.match(/^\s*(?:[-*+]|\d+[.)])?\s*[*_`]*\s*(P-[\w.]+)[*_`]*\s*[:—–-]?\s*(.*)$/i);
+    const pm = line.match(/^\s*(?:[-*+]|\d+[.)])?\s*[*_`]*\s*(P-[\w.]+)[*_`]*\s*[:—–-]?\s*([^\n]*)$/i);
     if (pm) {
       last = null;
       const id = pm[1].toUpperCase().replace(/\.+$/, "");
@@ -493,8 +595,9 @@ function parsePins(lines) {
       let text = pm[2].replace(/^[*_`\s]+/, "").trim();
       // a property pin: "P-3.1 [property: model] <the rule>" (PROPERTY_KINDS; another kind is an ordinary pin)
       let property = null;
-      const km = text.match(/^\[\s*property\s*:\s*([\w-]*)\s*\]\s*(.*)$/i);
+      const km = text.match(/^\[\s*property\s*:\s*([\w-]*)\s*\]\s*([^\n]*)$/i);
       if (km && im) {
+        marked.push(id);
         text = km[2].trim();
         const kind = km[1].toLowerCase();
         if (PROPERTY_KINDS.includes(kind)) property = { kind, covers: [] };
@@ -507,7 +610,7 @@ function parsePins(lines) {
       continue;
     }
     // "Covers: `src/a.ts`, `src/b.ts`" under a pin: the production files a property pin's rule is about
-    const cm = last && line.match(/^\s+[*_]*covers[*_]*\s*:\s*(.*)$/i);
+    const cm = last && line.match(/^\s+[*_]*covers[*_]*\s*:\s*([^\n]*)$/i);
     if (cm) {
       const files = spansOf(cm[1]).map((f) => f.replace(/^\.\//, ""));
       if (!last.property) warnings.push(`pins: ${last.id}: "Covers:" belongs to a property pin; ignored`);
@@ -515,7 +618,7 @@ function parsePins(lines) {
       else last.property.covers.push(...files);
       continue;
     }
-    const nm = line.match(/^\s*(?:[-*+]|\d+[.)])?\s*[*_`]*\s*(AC-?\d+)[*_`]*\s*:\s*[*_`]*no\s+tests?[*_`]*\s*:?\s*(.*)$/i);
+    const nm = line.match(/^\s*(?:[-*+]|\d+[.)])?\s*[*_`]*\s*(AC-?\d+)[*_`]*\s*:\s*[*_`]*no\s+tests?[*_`]*\s*:?\s*([^\n]*)$/i);
     if (nm) {
       last = null;
       const km = nm[2].match(/^[*_`]*([a-z]+)[*_`]*\s*(?:[—–:-]+\s*(.*))?$/i);
@@ -529,7 +632,7 @@ function parsePins(lines) {
     if (last && line.trim() && /^\s+\S/.test(line) && !/^\s*(?:[-*+]|\d+[.)])\s/.test(line)) last.text += ` ${line.trim()}`;
     else last = null;
   }
-  return { pins, noTest, warnings };
+  return { pins, noTest, warnings, marked };
 }
 
 // "## Property files": one bullet per file, the pin id, a backticked repo-relative path, then sha256:<hex> (bound: it
@@ -611,7 +714,7 @@ export function planRepos(text) {
   const aliases = [];
   const problems = [];
   for (const b of parseBullets(lines)) {
-    const a = b.replace(/[*_]/g, "").trim().replace(/^`([^`]+)`.*$/, "$1").split(/[\s:—–,]+/)[0];
+    const a = b.replace(/\*/g, "").trim().replace(/^`([^`]+)`.*$/, "$1").split(/[\s:—–,]+/)[0];
     if (!ALIAS_RE.test(a)) problems.push(`"## Repos": "${b.slice(0, 60)}" does not start with a repo alias (letters, digits, . _ -)`);
     else if (aliases.includes(a)) problems.push(`"## Repos": ${a} is listed twice`);
     else aliases.push(a);
@@ -631,10 +734,77 @@ export const SR_REPO_RE = /^SR_REPO=([A-Za-z0-9][A-Za-z0-9._-]*)\s+/;
 export const checkRepo = (cmd) => String(cmd ?? "").match(SR_REPO_RE)?.[1] ?? null;
 const withRepo = (alias, cmd) => (alias ? `SR_REPO=${alias} ${cmd}` : cmd);
 
+// "Builds on:" (PD-12): a path a step cites must be in the tree of the base commit of its repo, or declared by a step it
+// depends on (directly or through others) in the same repo; the working directory and the files of steps it does not
+// depend on do not count. A step with no "Builds on:" line is a warning. `where(alias)` -> [repo directory, base commit].
+function buildsOnFindings(steps, where, multi, problems, warnings) {
+  const byNumber = new Map(steps.map((s) => [s.n, s]));
+  // exact lookup: Git is asked for literally this path (no pathspec magic) and the entry it returns must have this very path
+  const inTree = (dir, commit, p) => {
+    const r = spawnSync("git", ["-C", dir, "ls-tree", "-z", "--full-tree", commit, "--", p], { encoding: "utf8", env: { ...process.env, GIT_LITERAL_PATHSPECS: "1" } });
+    return r.status === 0 && r.stdout.split("\0").some((e) => e.slice(e.indexOf("\t") + 1) === p && e.includes("\t"));
+  };
+  // control characters printed escaped, so a plan problem is always plain text
+  const esc = (t) => String(t).replace(/[\x00-\x1f\x7f-\x9f]|[^\S ]/g, (c) => (c.charCodeAt(0) < 256 ? `\\x${c.charCodeAt(0).toString(16).padStart(2, "0")}` : `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`));
+  const invalid = (n, label, p) => `step ${n}: "${label}" cites \`${esc(p)}\`, which is not a repo-relative path (empty, absolute, or with a "..", "." or empty segment, a leading "./" or a trailing "/")`;
+  for (const s of steps) {
+    // warnings, not problems: plans written before this rule name files without backticks or with a directory and must still
+    // build; such a token declares nothing and satisfies no citation
+    for (const p of s.files_line) if (badRepoPath(p)) warnings.push(invalid(s.n, "Files", p));
+    for (const u of s.files_unparsed) warnings.push(`step ${s.n}: "Files: ${esc(u.slice(0, 80))}" names no backticked path and is not "none" or "nothing (new)", so the step declares no file`);
+    if (s.builds_on === null) {
+      warnings.push(`step ${s.n}: no "Builds on:" line (backticked repo-relative paths, or "nothing (new)"), so what the step needs from the base is not checked`);
+      continue;
+    }
+    for (const u of s.builds_unparsed) problems.push(`step ${s.n}: "Builds on: ${esc(u.slice(0, 80))}" names no backticked path and is not "nothing (new)"`);
+    const valid = [];
+    for (const p of s.builds_on) {
+      if (badRepoPath(p)) problems.push(invalid(s.n, "Builds on", p));
+      else valid.push(p);
+    }
+    const [dir, commit] = where(multi ? s.repo : null);
+    if (!dir || !commit || !valid.length) continue;
+    const declaredBefore = new Set();
+    const seen = new Set([s.n]);
+    const queue = [...(s.depends ?? [])];
+    while (queue.length) {
+      const n = queue.shift();
+      if (seen.has(n)) continue;
+      seen.add(n);
+      const dep = byNumber.get(n);
+      if (!dep) continue;
+      if (!multi || dep.repo === s.repo) for (const f of dep.files_line) declaredBefore.add(f);
+      queue.push(...(dep.depends ?? []));
+    }
+    for (const p of valid)
+      if (!declaredBefore.has(p) && !inTree(dir, commit, p))
+        problems.push(`step ${s.n}: "Builds on" cites ${p}, which is not in ${multi ? `repo ${s.repo}'s ` : "the "}base commit ${commit} and is not declared in the Files of a step it depends on`);
+  }
+}
+
+// PD-12, the plan preview's base commit of a repo: the tip of the recipe's base_branch when the repo has a readable recipe,
+// else the checked-out commit. -> {commit, source}; commit is null when it cannot be found (source says why).
+export function previewBase(repo) {
+  const rev = (ref) => {
+    const r = spawnSync("git", ["-C", repo, "rev-parse", "--verify", "--quiet", ref], { encoding: "utf8" });
+    return r.status === 0 ? r.stdout.trim() : null;
+  };
+  let branch = null;
+  try {
+    const loaded = loadRecipe(repo);
+    if (loaded.exists && loaded.recipe && typeof loaded.recipe.base_branch === "string" && loaded.recipe.base_branch.trim()) branch = loaded.recipe.base_branch;
+  } catch { /* no readable recipe */ }
+  if (branch === null) return { commit: rev("HEAD^{commit}"), source: "checked-out commit (the repo has no readable environment recipe)" };
+  const tip = rev(`refs/heads/${branch}^{commit}`);
+  return tip ? { commit: tip, source: `tip of the recipe's base_branch ${branch}` } : { commit: null, source: `the recipe's base_branch ${branch} is not a branch of the repo` };
+}
+
 // P7/P13: tasks are top-level steps; an AC delivered by exactly one step is that task's local check,
 // every other AC check is a merge check. `ws` ({repos: {alias: absolute path}}) parses a multi-repo plan ("## Repos"):
 // each step is bound to its repo, each check resolved, linted and run in its repo; `repo` is then unused.
-export function parsePlan(text, pathEnv, repo, ws = null) {
+// `base` is the commit "Builds on:" paths are checked in (PD-12): a commit for a single-repo plan, {alias: commit} for a
+// multi-repo plan. Without it the rule is not applied (a caller with no repo to look in).
+export function parsePlan(text, pathEnv, repo, ws = null, base = null) {
   // The login PATH is fixed for this parse. Explicit paths still resolve against each check's repo.
   const commandCache = new Map();
   const secs = sections(text);
@@ -708,6 +878,7 @@ export function parsePlan(text, pathEnv, repo, ws = null) {
     for (const u of s.depends_unparsed) warnings.push(`step ${s.n}: "Depends on: ${u.slice(0, 80)}" names no step number; ignored`);
   }
   for (const c of dependencyCycles(steps)) problems.push(`dependency cycle: ${c}`);
+  if (base) buildsOnFindings(steps, aliases ? (a) => [ws.repos[a], base?.[a]] : () => [repo, base], aliases !== null, problems, warnings);
   if (steps.length && !steps.some((s) => s.depends !== null))
     warnings.push('the plan has no "Depends on" line at all: routing will use plan order and file overlap only');
   for (const s of steps)
@@ -818,7 +989,11 @@ export function parsePlan(text, pathEnv, repo, ws = null) {
       title: s.title,
       plan_step: String(s.n),
       step_text: s.text,
+      names_text: s.names_text,
+      // the paths the step declares, decided at parse time from the FULL step body (step_text is clipped)
+      files: s.files,
       depends_on: (s.depends ?? []).filter((n) => stepNums.has(n) && n !== s.n).map((n) => `T-${n}`),
+      ...(s.builds_on ? { builds_on: s.builds_on } : {}),
       ac_refs: mine.map((a) => a.ac),
       local_checks: local.map((a) => ({ ac: a.ac, ...a.check })),
       attest_only: local.length === 0,
@@ -858,11 +1033,21 @@ export function parsePlan(text, pathEnv, repo, ws = null) {
 // globToRe lives with the test-path matcher (server/test-paths.mjs), which the runners load too.
 export { globToRe };
 
-// A step "names" a file when its text contains the path or the file's basename.
+// A step "names" a file when its text contains the path or the file's basename. Its "Builds on:" lines are not searched: they
+// cite files the step reads, not files it declares (the same recogniser declaredPaths uses, so the two cannot drift).
 export const stepNames = (stepText, file) => {
-  const t = String(stepText ?? "");
+  const t = withoutBuildsOn(stepText);
   return t.includes(file) || t.includes(path.basename(file));
 };
+// The tamper guard's form: a task stores names_text, computed at parse time from the full step body, because task.step_text is
+// clipped and re-assembled and a clip can leave a part of a "Builds on:" value that no longer reads as that line. A task created
+// before names_text existed (an open run's tracker.json) has no such field: it falls back to searching its step_text, as before.
+const taskNames = (task, file) => typeof task.names_text === "string"
+  ? task.names_text.includes(file) || task.names_text.includes(path.basename(file))
+  : stepNames(task.step_text, file);
+// The routing form: the paths a task declares are stored on it at parse time (task.files), for the same reason as names_text. A
+// task without the field (an open run's saved state, or a task made by the harness, whose step_text is whole) falls back to step_text.
+const taskPaths = (task) => Array.isArray(task.files) ? task.files : declaredPaths(task.step_text);
 
 // Edits that fail the iteration: a check's own program script modified or deleted, or a file under a
 // protected path changed, unless the step names it (the literal stepNames match: no model judges intent).
@@ -870,14 +1055,14 @@ export function tamperFailures(result, task, protectedPaths) {
   const out = [];
   const seen = new Set();
   for (const m of result.check_inputs_modified ?? []) {
-    if (!m.is_program || seen.has(m.path) || stepNames(task.step_text, m.path)) continue;
+    if (!m.is_program || seen.has(m.path) || taskNames(task, m.path)) continue;
     seen.add(m.path);
     out.push({ ac: m.ac, cmd: m.cmd, exit: "script-modified", path: m.path, reason: `check script ${m.path} was ${m.status === "D" ? "deleted" : "modified"}` });
   }
   const res = (protectedPaths ?? []).map((g) => [g, globToRe(g)]);
   for (const f of result.changed_files ?? []) {
     const hit = res.find(([, re]) => re.test(f.path));
-    if (!hit || seen.has(f.path) || stepNames(task.step_text, f.path)) continue;
+    if (!hit || seen.has(f.path) || taskNames(task, f.path)) continue;
     seen.add(f.path);
     out.push({ ac: null, cmd: `protected path ${hit[0]}`, exit: "protected-path", path: f.path, reason: `protected file ${f.path} was ${f.status === "A" ? "added" : f.status === "D" ? "deleted" : "modified"}` });
   }
@@ -1061,7 +1246,7 @@ export function reproReportLines(s) {
   const lines = ["", "## Reproductions (failing tests an attester attached to a PARTIAL or NOT-FIXED verdict)", ""];
   for (const t of tasks)
     for (const r of t.repros)
-      lines.push(`- ${t.id} ${r.id}${r.repo ? ` [${r.repo}]` : ""}: ${r.behaviour || "(no description)"} — from ${r.from_lane} iteration ${r.from_iter} (${r.by}, reviewed ${String(r.reviewed_sha).slice(0, 10)}), \`${r.file}\`; ${r.status}${r.verified_on ? ` on ${String(r.verified_on.sha).slice(0, 10)}${r.verified_on.same_commit === false ? " (the lane's own base, not the reviewed commit)" : ""}` : ""}; ${reproEnd(r)}`);
+      lines.push(`- ${t.id} ${r.id}${r.repo ? ` [${r.repo}]` : ""}: ${r.behaviour || "(no description)"} — from ${r.from_lane} iteration ${r.from_iter} (${r.by}, reviewed ${String(r.reviewed_sha).slice(0, 10)}), \`${r.file}\`; ${r.status}${r.verified_on ? ` on ${String(r.verified_on.sha).slice(0, 10)}${r.verified_on.same_commit === false ? " (the lane's own base, not the reviewed commit)" : ""}` : ""}; ${reproEnd(r)}${r.moved_from ? `; handed over from ${r.moved_from}` : ""}${t.resolution?.handed?.repros_not_handed?.includes(r.id) ? `; not handed over (${t.id} was resolved ${t.resolution.kind}${t.resolution.kind === "waived" ? ": it no longer runs" : ""})` : ""}`);
   if (notes.length) lines.push("", "Not kept:", ...notes);
   return lines;
 }
@@ -1248,7 +1433,8 @@ export function registerImplTools(tools, H) {
       const own = lane && laneRepo(s, lane) === id;
       const dir = own ? lane.worktree : lane && !fs.existsSync(mergeWt(s, id)) ? repoPath(s, id) : mergeWt(s, id);
       const head = own ? expected ?? lane.last_head_sha : lane ? waveBase(s, wave, id) : multi(s) ? expected?.[id] ?? wave.merge?.heads?.[id] : expected ?? wave.merge?.head_sha;
-      return { rel, dir, head };
+      // PD-10: a snapshot of a new-rules run leaves the recipe's secret files out by name, whatever the worktree's ignore rules say
+      return { alias: aliasOf(s, id), rel, dir, head, exclude: secretFilesOf(s, id).map((f) => path.resolve(dir, f)) };
     });
     return {
       key: lane ? `lane:${lane.id}:${lane.attempt_id ?? lane.current_iter}` : `merge:${wave.n}:${wave.merge_assigned?.attempt_id ?? "-"}`,
@@ -1263,37 +1449,106 @@ export function registerImplTools(tools, H) {
   };
   const uncheckedPlanSteps = (s) => s.tasks.filter((t) => t.source === "plan" && !s.acs.some((a) => a.steps.includes(Number(t.plan_step))));
 
+  // ---------- the environment a deployment starts from (PD-3, PD-7, P-4, P-8) ----------
+  // The approved environment of a new-rules build's repos, read now.
+  const aliasOf = (s, id) => (multi(s) ? id : "repo");
+  const buildEnvironmentNow = (s) => Orb.approvedEnvironment(stateDirFor(process.env),
+    repoIds(s).map((id) => ({ alias: aliasOf(s, id), repo: repoPath(s, id), rel: multi(s) ? repoOf(s, id).rel : "." })), { workspace: multi(s) });
+  const REAPPROVED = "the recipe was approved again with content other than the content this build was created under; start a new build under the new recipe";
+  // What a new-rules build may start from, or why it may not: { hash, environment } or { problem, kind: "unapproved" | "reapproved" }.
+  // The hash is the one approved now, and it must be the one stored at the build's creation.
+  const unapprovedProblem = (now) => {
+    const where = now.repo && now.alias !== "repo" ? ` in repo ${now.alias}` : "";
+    return `the environment recipe is not approved${where} (${now.detail})${now.repo ? `. The operator approves it with: ${approveCommand(now.repo)}` : ""}`;
+  };
+  const requiredEnvironment = (s) => {
+    const now = buildEnvironmentNow(s);
+    if (!now.approved) return { kind: "unapproved", problem: unapprovedProblem(now) };
+    if (now.environment_sha256 !== Orb.environmentHash(s.environment, multi(s))) return { kind: "reapproved", problem: REAPPROVED };
+    return { hash: now.environment_sha256, environment: now };
+  };
+
   const runtimeReceiptSet = (s, target, claims) => {
     let source;
     try { source = Orb.fingerprint(target); }
     catch (err) { throw new ToolError(`OrbStack evidence: ${err.message}`); }
     const all = H.runtimeStore.receipts(s.run_id, target, source);
+    // a new-rules build counts only a receipt from a deployment started from the recipe that is approved now and was
+    // approved when the build was created
+    let qualifying = all;
+    let environmentProblem = null;
+    if (s.rules === 2) {
+      const required = requiredEnvironment(s);
+      if (required.problem) { qualifying = []; environmentProblem = required.problem; }
+      else qualifying = all.filter((item) => item.environment_sha256 === required.hash);
+    }
     const latest = new Map();
-    for (const item of all.sort((a, b) => a.finished_at.localeCompare(b.finished_at))) latest.set(item.claim, item);
+    for (const item of qualifying.sort((a, b) => a.finished_at.localeCompare(b.finished_at))) latest.set(item.claim, item);
     const missing = claims.filter((claim) => latest.get(claim)?.outcome !== "verified");
-    return { source, missing, evidence: Object.fromEntries(claims.filter((claim) => !missing.includes(claim)).map((claim) => [claim, latest.get(claim).evidence_id])) };
+    const foreign = s.rules === 2 ? missing.filter((claim) => all.some((item) => item.claim === claim) && !qualifying.some((item) => item.claim === claim)) : [];
+    return { source, missing, foreign, environmentProblem, evidence: Object.fromEntries(claims.filter((claim) => !missing.includes(claim)).map((claim) => [claim, latest.get(claim).evidence_id])) };
   };
 
+  // PD-5: a claim with a reason stored at creation needs no receipt, wherever a new-rules run requires receipts
+  const needsReceipt = (s, claims) => claims.filter((claim) => !Object.hasOwn(s.proof_reasons ?? {}, claim));
+
   const requireRuntimeClaims = (s, target, claims) => {
+    claims = needsReceipt(s, claims);
     if (!s.runtime || !claims.length) return {};
     const current = runtimeReceiptSet(s, target, claims);
-    if (current.missing.length) throw new ToolError(`OrbStack evidence required for ${current.missing.join(", ")} on ${target.key}. Start the deployment for this run/target and run_claim_check for each pending claim, then retry recording.`);
+    if (current.missing.length) {
+      const rest = current.missing.filter((claim) => !current.foreign.includes(claim));
+      const parts = [];
+      if (current.foreign.length) parts.push(`The receipt for ${current.foreign.join(", ")} on ${target.key} comes from a deployment that was not started from the approved recipe${current.environmentProblem ? ` (${current.environmentProblem})` : ""}. Start a deployment from the approved recipe and run_claim_check again.`);
+      if (rest.length) parts.push(`OrbStack evidence required for ${rest.join(", ")} on ${target.key}. Start the deployment for this run/target and run_claim_check for each pending claim, then retry recording.`);
+      throw new ToolError(parts.join(" "));
+    }
     return current.evidence;
   };
 
   const autoRuntimeClaims = async (s, target, claims) => {
+    claims = needsReceipt(s, claims);
     if (!s.runtime || !claims.length) return;
     const { missing } = runtimeReceiptSet(s, target, claims);
     const configured = missing.filter((claim) => Object.hasOwn(s.runtime.checks ?? {}, claim));
     if (!configured.length) return;
     let deployment;
     try {
-      deployment = await H.runtimeStore.start(s.run_id, target, s.runtime);
+      deployment = await startDeployment(s, target, {});
       for (const claim of configured) {
         await H.runtimeStore.check(s.run_id, { ...s.runtime.checks[claim], claim, verdict: "verified", deployment_id: deployment.deployment_id });
       }
     } catch (err) { throw new ToolError(`OrbStack verification blocked: ${err.message}`); }
     finally { if (deployment) await H.runtimeStore.stop(s.run_id, deployment.deployment_id).catch((err) => { throw new ToolError(err.message); }); }
+  };
+
+  // The one path that starts a deployment, for `start_deployment` and the build's own automatic checks: it looks up the
+  // approved recipe of the run's repo (a workspace: PD-7's union) and starts from it and from nothing else. A new-rules
+  // build with no usable approved recipe cannot start one. A review run uses the approved recipe when its repo has one and
+  // otherwise starts as it always did. params: the call's own compose_file / recipe, when it carried any.
+  const startDeployment = async (s, target, params = {}) => {
+    const callSource = { compose_file: params.compose_file, recipe: params.recipe };
+    const given = callSource.compose_file !== undefined || callSource.recipe !== undefined ||
+      (s.runtime && (s.runtime.compose_file !== undefined || s.runtime.recipe !== undefined));
+    // only the two source fields reach the store: any other field of the run's runtime (`approved` among them) is not a source
+    const legacy = () => {
+      const from = callSource.compose_file === undefined && callSource.recipe === undefined ? (s.runtime ?? {}) : callSource;
+      return H.runtimeStore.start(s.run_id, target, { compose_file: from.compose_file, recipe: from.recipe });
+    };
+    // a wave-gate review run starts its deployments under its new-rules parent build's rules (its recipe location and pinned hash)
+    const parent = s.gate_for ? H.loadRun(s.gate_for, { kind: "implement" }) : null;
+    const owner = parent?.rules === 2 ? parent : s;
+    const build = owner.mode === "implement";
+    const strict = build && owner.rules === 2;
+    let decision;
+    try {
+      // a build reads its recipes where the build was created (never a lane's worktree); a review reads its target's repos
+      const environment = build ? buildEnvironmentNow(owner) : Orb.targetEnvironment(stateDirFor(process.env), target);
+      decision = Orb.deploymentSource(environment, { given, strict, expectedHash: strict ? Orb.environmentHash(owner.environment, multi(owner)) : null, unapprovedMessage: unapprovedProblem, reapprovedMessage: REAPPROVED });
+    } catch (err) { throw new ToolError(err.message); }
+    if (decision.source === "discover") return legacy();
+    const environment = decision.environment;
+    return H.runtimeStore.start(s.run_id, target, { approved: { compose: environment.compose, services: environment.services, environment_sha256: environment.environment_sha256 } });
   };
 
   const abs = (p, what) => {
@@ -1425,16 +1680,29 @@ export function registerImplTools(tools, H) {
           changes = [...new Set([...old.keys(), ...next.keys()])].filter((ref) => old.get(ref) !== next.get(ref)).map((ref) => ({ ref, before: old.get(ref) ?? null, after: next.get(ref) ?? null }));
         }
         let evidence = { run_ref_match: nowSha === null ? false : null, matched_run_commits: [] }; // null: no diff to match
+        let unrelated = false; // a per-ref diff that no ref, run commit or local commit ties to this run
         if (changes) {
           const runHeads = [repoOf(s, id).integration_branch, ...s.lanes.filter((l) => laneRepo(s, l) === id).map((l) => l.branch)];
           const runCommits = new Set(runHeads.flatMap((branch) => (git(repoPath(s, id), ["rev-list", `${repoOf(s, id).base_sha}..${branch}`], { allowFail: true }) ?? "").split("\n").filter(Boolean)));
-          const possible = changes.some((c) => c.after && (runCommits.has(c.after) || c.ref.includes(`spec-ralph/${s.slug}-${s.run8}`)));
-          evidence = { run_ref_match: possible, matched_run_commits: changes.filter((c) => runCommits.has(c.after)).map((c) => c.after) };
+          // A change holds only when it touches this run: the run's ref namespace, a commit of the run (old or new side),
+          // or a new commit already in this clone that is not part of the base (made here on no run branch). The remote
+          // check lists refs and fetches nothing, so a teammate's push from another clone is not in this repository.
+          const repo = repoPath(s, id), baseSha = repoOf(s, id).base_sha;
+          const madeHere = (sha) => !!sha && git(repo, ["cat-file", "-e", `${sha}^{commit}`], { allowFail: true }) !== null && git(repo, ["merge-base", "--is-ancestor", sha, baseSha], { allowFail: true }) === null;
+          const ofRun = (c) => c.ref.includes(`spec-ralph/${s.slug}-${s.run8}`) || runCommits.has(c.after) || runCommits.has(c.before);
+          evidence = { run_ref_match: changes.some(ofRun), matched_run_commits: changes.filter((c) => runCommits.has(c.after)).map((c) => c.after) };
+          unrelated = !changes.some((c) => ofRun(c) || madeHere(c.after));
         }
         // Absence from run branches cannot prove external authorship: a writer may publish another branch.
-        const classification = unavailable ? "verification_unavailable" : "possible_publication";
+        // A change that touches nothing of this run is recorded without a hold; no diff, or an unreadable remote, still holds.
+        const classification = unavailable ? "verification_unavailable" : unrelated ? "external_movement" : "possible_publication";
         const key = crypto.createHash("sha256").update(JSON.stringify([id, remote, wasSha ?? null, nowSha ?? null])).digest("hex");
-        if (!s.remote_incidents.some((r) => r.id === key)) {
+        // The same snapshot pair can recur (a ref published, deleted, published again). An earlier external_movement record
+        // must not hide a hold that now applies (the commit has since become local), so it is replaced by the hold.
+        const prior = s.remote_incidents.findIndex((r) => r.id === key);
+        const supersede = prior >= 0 && s.remote_incidents[prior].classification === "external_movement" && !s.remote_incidents[prior].resolution && classification !== "external_movement";
+        if (supersede) s.remote_incidents.splice(prior, 1);
+        if (prior < 0 || supersede) {
           const capped = changes && changes.length > MAX_STORED_CHANGES;
           s.remote_incidents.push({
             id: key, repo: id, remote, before: asSnapRef(tf, was) ?? null, after: now ?? null,
@@ -1613,8 +1881,15 @@ export function registerImplTools(tools, H) {
     const t = fileFinishedAt(file);
     return t ? { finished_at: t } : {};
   };
-  const addTask = (s, t) => {
-    const task = { attest_only: false, local_checks: [], ac_refs: [], status: "pending", history: [], ...t, id: `T-${++s.task_seq}` };
+  // The one place a task is made after parsing. Its parse-time fields (names_text, files) are never read from a clipped step_text:
+  // a task made from another task (`from`) inherits that task's fields, and the text new to it (`own`, by default the whole
+  // step_text: text an operator or reviewer wrote) is run through the same functions the parser uses.
+  const taskFields = (own, from) => ({
+    names_text: [withoutBuildsOn(own), from ? (typeof from.names_text === "string" ? from.names_text : withoutBuildsOn(from.step_text)) : ""].filter(Boolean).join("\n"),
+    files: [...new Set([...declaredPaths(own), ...(from ? taskPaths(from) : [])])],
+  });
+  const addTask = (s, t, { from = null, own = t.step_text ?? "" } = {}) => {
+    const task = { attest_only: false, local_checks: [], ac_refs: [], status: "pending", history: [], ...taskFields(own, from), ...t, id: `T-${++s.task_seq}` };
     s.tasks.push(task);
     return task;
   };
@@ -1707,6 +1982,7 @@ export function registerImplTools(tools, H) {
   // first (its first delivering step, or one handed to it), from the repo the lane works in.
   const modelFilesFor = (s, task, laneRepoId) => {
     const out = [];
+    if (s.rules === 2) return out; // a new-rules run has no property pins, whatever its state holds
     for (const a of s.acs ?? []) {
       const pins = (a.pins ?? []).filter((p) => p.property);
       if (!pins.length || (multi(s) && a.repo !== laneRepoId)) continue;
@@ -1722,20 +1998,21 @@ export function registerImplTools(tools, H) {
     multi(s) ? (a.steps.find((n) => s.tasks.find((t) => t.source === "plan" && Number(t.plan_step) === n)?.repo === a.repo) ?? a.steps[0]) : a.steps[0];
   // The property ACs a task answers for: one whose check the task holds, or whose model files it starts with.
   const taskPropertyAcs = (s, task) =>
-    (s.acs ?? []).filter((a) => (a.pins ?? []).some((p) => p.property) &&
+    s.rules === 2 ? [] : (s.acs ?? []).filter((a) => (a.pins ?? []).some((p) => p.property) &&
       ((task.local_checks ?? []).some((c) => c.ac === a.ac) || (task.source === "plan" && Number(task.plan_step) === firstPropertyStep(s, a)) || (task.delivers_acs ?? []).includes(a.ac)));
   // A bound property file that no longer matches the plan means what success means changed: that is the operator's
   // call, never the next executor's. The run pauses (attended or not) with the files named; unpause_impl_run after
   // the operator decides (restore the files, or revise the plan).
   const pauseOnBinding = (s, rows, where) => {
-    const bad = rows.filter((c) => c.property?.binding?.ok === false);
+    const bad = s.rules === 2 ? [] : rows.filter((c) => c.property?.binding?.ok === false);
     if (!bad.length || s.pause) return;
     const reason = `bound property files differ from the approved plan (${where}): ${uniqArr(bad.flatMap((c) => c.property.binding.problems)).join("; ")}. Restore them or revise the plan, then unpause_impl_run`;
     RT.setPause(s, reason.slice(0, 2000), "harness", H.nowIso());
     H.pushEvent(s, `run paused: ${reason.slice(0, 300)}`);
   };
   const withProperty = (s, c) => {
-    const property = c.repro ? null : checkProperty(s, c.ac);
+    // a run stamped rules 2 applies no property rule: its check rows are ordinary rows
+    const property = c.repro || s.rules === 2 ? null : checkProperty(s, c.ac);
     return property ? { ...c, property } : c;
   };
   // exit 0, or a delta check (see withBaseline) with no failure beyond the baseline's; the runners compute delta_ok
@@ -2004,6 +2281,21 @@ export function registerImplTools(tools, H) {
         if (add.length) by.delivers_acs = [...(by.delivers_acs ?? []), ...add];
       }
       for (const id of handed.findings) giveFinding(s, id, by, { from: g.id, kind });
+      // reproductions follow the task: landed_by / superseded_by move them to the receiving task (its next executor
+      // prompt lists them as its own); on_base / waived leave them on the closed task, named as not handed over
+      if (by && (g.repros ?? []).length) {
+        by.repros ??= [];
+        const used = new Set(by.repros.map((r) => r.id));
+        handed.repros = [];
+        for (const rep of g.repros) {
+          let id = rep.id;
+          if (used.has(id)) { let n = 1; while (used.has(`R-${n}`)) n++; id = `R-${n}`; }
+          used.add(id);
+          by.repros.push({ ...rep, id, moved_from: `${g.id}/${rep.id}` });
+          handed.repros.push(id);
+        }
+        delete g.repros;
+      } else if (!by && (g.repros ?? []).length) handed.repros_not_handed = g.repros.map((r) => r.id);
       g.local_checks = [];
       g.ac_refs = [];
       for (const k of ["regression_check", "regression_checks", "delivers_acs", "inherited_findings", "conflict_branch", "depends_via"]) delete g[k];
@@ -2100,8 +2392,16 @@ export function registerImplTools(tools, H) {
     return ts.available ? [] : [`TypeSafe not configured: test edits get only the heuristic check (removed/loosened assertions, skips). To enable: ${ts.configure}`];
   };
 
+  // which rules a run was created under: the stamp, or the legacy note; the claims that need no receipt
+  const rulesView = (s) => ({
+    ...(s.rules ? { rules: s.rules } : {}),
+    ...(s.rules_note ? { rules_note: s.rules_note } : {}),
+    ...(s.proof_reasons && Object.keys(s.proof_reasons).length ? { proof_reasons: s.proof_reasons } : {}),
+  });
+
   const summary = (s, extra) => ({
     run_id: s.run_id,
+    ...rulesView(s),
     ...(s.experiment ? { experiment: s.experiment, capture: s.capture_status ?? null } : {}),
     repo: multi(s) ? null : s.repo,
     slug: s.slug,
@@ -2230,10 +2530,204 @@ export function registerImplTools(tools, H) {
         }
       }
     }
-    return [...problems, ...runtimeProblems(cfg.runtime, cfg.requireRuntimeCoverage, parsed)];
+    const rules2 = !H.legacyRules?.();
+    const all = [
+      ...problems,
+      ...runtimeProblems(cfg.runtime, cfg.requireRuntimeCoverage || rules2, parsed, rules2 && isObject(cfg.unprovable) ? cfg.unprovable : null, rules2),
+      ...(rules2 ? newRulesProblems(cfg, parsed, repos) : []),
+    ];
+    // PD-4: with nothing else wrong, a build starts only after a preflight that passed for this recipe, base commit, path_env
+    // and set of repos (the dry run itself does not count a missing pass record as a problem)
+    if (rules2 && !cfg.preflight && !all.length) all.push(...passProblems(cfg, parsed, repos));
+    return all;
   }
 
-  function runtimeProblems(runtime, requireCoverage, parsed) {
+  function passProblems(cfg, parsed, repos) {
+    const stateDir = stateDirFor(process.env);
+    const set = [...new Set(Object.values(repos).map(String))].sort();
+    const problems = [];
+    for (const [alias, repo] of Object.entries(repos)) {
+      const label = alias === "repo" && !parsed.repos ? repo : `repo ${alias} (${repo})`;
+      const pass = readPassRecord(stateDir, repo);
+      const head = git(repo, ["rev-parse", "--verify", "HEAD"], { allowFail: true });
+      if (!(pass && pass.recipe_sha256 === recipeOf(repo).sha256 && pass.base_commit === head && pass.path_env === cfg.pathEnv && isDeepStrictEqual(pass.repos, set)))
+        problems.push(`${label}: no preflight pass matches the current recipe, base commit, path_env and set of repos; run preflight_impl_run with the same arguments first`);
+    }
+    return problems;
+  }
+
+  const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+  const approveCommand = (repo) => `node ${H.shq(path.join(SERVER_ROOT, "bin", "approve-environment.mjs"))} ${H.shq(repo)}`;
+  // the approved recipe of a repo, read where the approval command writes it (the launcher's state directory rule)
+  const recipeOf = (repo) => approvedRecipe(stateDirFor(process.env), repo);
+
+  // A new-rules build has no property pins: a pin marked [property: ...], a "## Property files" section, or a check
+  // command (criterion, pin or Verification) that names the checker runner tlc-check.sh is refused, and the message names
+  // the spec-guard stage. The decision reads the commands the build would run, never prose; what a project's own commands run
+  // inside the project is the project's business (a command's body is not inspected).
+  function propertyPlanProblems(planText, parsed, runtime = null) {
+    const secs = sections(planText);
+    const found = [];
+    const pinLines = sectionByPrefix(secs, (k) => /^pins\b/.test(k)) ?? [];
+    // a property pin is one the pin parser marks: the marker directly after the pin id, of any kind. A marker inside a pin's
+    // description is prose and never counts.
+    if (parsePins(pinLines).marked.length || (parsed.pins ?? []).some((p) => p.property)) found.push("a pin marked [property: ...]");
+    if (Object.keys(secs).some((k) => /^property files\b/.test(k))) found.push('a "## Property files" section');
+    // only the commands the build would run are read, never plan text: the check picked for each criterion (parsed.acs[].check.cmd),
+    // the commands picked from the Verification section (parsed.verification[].cmd; a manual bullet supplies none), and the
+    // commands the request supplies in runtime.checks (the argv of the check of a criterion, pin, Verification entry or step).
+    // A criterion's prose, a pin line, a manual bullet, a description and a comment are never read.
+    const cmds = [
+      ...(parsed.acs ?? []).map((a) => a.check?.cmd),
+      ...(parsed.verification ?? []).map((v) => v.cmd),
+      ...Object.values(isObject(runtime?.checks) ? runtime.checks : {}).flatMap((d) => (Array.isArray(d?.argv) ? [d.argv.join(" "), ...d.argv] : [])),
+    ];
+    // Drops the top-level shell comments of a command: a `#` outside single quotes, double quotes and backslash escapes that
+    // starts a word (at the start, or after a space, tab, newline, `;`, `&`, `|` or `(`: the shell splits words on those only,
+    // never on a nonbreaking or other Unicode space, which JavaScript's \s would count) runs to the end of its line. It does not handle
+    // anything else (here-documents, `$(...)`, backticks, `${#x}`-style expansions are not parsed). Text inside quotes is never
+    // scanned for comments, so `sh -c '... tlc-check.sh ...'` is still refused, also with the name after a `#` inside the quoted
+    // script: that over-refusal is by design, the message tells the author what to remove.
+    const stripShellComments = (c) => {
+      let out = "";
+      let quote = null;
+      let boundary = true; // the previous character ended a word (or none yet): a `#` here starts a comment
+      for (let i = 0; i < c.length; i++) {
+        const ch = c[i];
+        if (quote === "'") { if (ch === "'") quote = null; }
+        else if (ch === "\\") { out += ch + (c[i + 1] ?? ""); i++; boundary = false; continue; } // the escaped character is part of the word
+        else if (quote === '"') { if (ch === '"') quote = null; }
+        else if (ch === "'" || ch === '"') quote = ch;
+        else if (ch === "#" && boundary) {
+          while (i < c.length && c[i] !== "\n") i++;
+          if (i < c.length) out += "\n";
+          boundary = true;
+          continue;
+        }
+        out += ch;
+        boundary = !quote && /[ \t\n;&|(]/.test(ch);
+      }
+      return out;
+    };
+    // the script is a word of the command (`sh dir/tlc-check.sh x`, `./tlc-check.sh`, `sh -c '... tlc-check.sh ...'`)
+    const runsRunner = (c) => /(^|[ \t\n'"`;&|()<>=/])tlc-check\.sh(?=$|[ \t\n'"`;&|()<>])/.test(stripShellComments(String(c ?? "")));
+    if (cmds.some(runsRunner)) found.push("a check command that runs the checker runner tlc-check.sh");
+    return found.length ? [`the plan has ${found.join(", ")}: a new build has no property pins (the spec-guard stage checks properties, not this build); remove it from the plan or move it to spec-guard`] : [];
+  }
+
+  // The creation gate of a new-rules build. Each refusal is a problem, so a dry run lists them together. Never called for a
+  // resume (an open run is returned as it is, whatever its rules) or for a legacy-rules build (test code only).
+  function newRulesProblems(cfg, parsed, repos) {
+    const problems = [];
+    if (!cfg.runtime) problems.push("`runtime` is missing: a new build needs runtime.checks or runtime.manual_checks for every acceptance criterion, pin, Verification command and plan step with no criterion, or an `unprovable` reason for it");
+    else {
+      if (cfg.runtime.recipe !== undefined) problems.push("runtime.recipe is not accepted: the approved environment recipe is the only source of the deployment");
+      if (cfg.runtime.compose_file !== undefined) problems.push("runtime.compose_file is not accepted: the approved environment recipe is the only source of the deployment");
+    }
+    if (cfg.setupCmdsGiven) problems.push("setup_cmds is not accepted: setup commands come from the approved environment recipe");
+    problems.push(...propertyPlanProblems(cfg.planText, parsed, cfg.runtime));
+    if (cfg.unprovable !== undefined) {
+      if (!isObject(cfg.unprovable)) problems.push("unprovable must map claim ids to reasons");
+      else {
+        const required = new Set(requiredClaims(parsed));
+        for (const [claim, reason] of Object.entries(cfg.unprovable)) {
+          if (!required.has(claim)) problems.push(`unprovable[${claim}] is not a claim of this plan (claims: ${[...required].join(", ") || "none"})`);
+          if (typeof reason !== "string" || !reason.trim()) problems.push(`unprovable[${claim}] needs a reason`);
+          if (cfg.runtime && (Object.hasOwn(cfg.runtime.checks ?? {}, claim) || Object.hasOwn(cfg.runtime.manual_checks ?? {}, claim)))
+            problems.push(`${claim} has both a runtime check and an unprovable reason; keep one`);
+        }
+      }
+    }
+    for (const [alias, repo] of Object.entries(repos)) {
+      const label = alias === "repo" && !parsed.repos ? repo : `repo ${alias} (${repo})`;
+      const approved = recipeOf(repo);
+      if (!approved.approved) {
+        problems.push(`${label}: the environment recipe is not approved (${approved.detail}). The operator approves it with: ${approveCommand(repo)}`);
+        continue;
+      }
+      const branch = approved.recipe.base_branch;
+      const tip = git(repo, ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}^{commit}`], { allowFail: true });
+      const head = git(repo, ["rev-parse", "--verify", "HEAD"], { allowFail: true });
+      if (!tip) problems.push(`${label}: the recipe's base_branch ${branch} is not a branch of the repo`);
+      else if (tip !== head) problems.push(`${label}: the checked-out commit ${head} is not the tip of ${branch} (${tip}); check out ${branch} at its tip, then start the build`);
+    }
+    return problems;
+  }
+
+  // what a new build stores about its rules: the stamp, the stated reasons, and each repo's recipe hash; setup commands come from the recipe
+  const rulesFields = (cfg, repos) => {
+    if (H.legacyRules?.()) return { rules_note: LEGACY_NOTE };
+    return {
+      rules: 2,
+      proof_reasons: isObject(cfg.unprovable) ? { ...cfg.unprovable } : {},
+      environment: Object.fromEntries(Object.entries(repos).map(([alias, repo]) => [alias, recipeOf(repo).sha256])),
+    };
+  };
+  const setupFromRecipe = (repo) => recipeOf(repo).recipe?.setup_cmds ?? [];
+  // the recipe's secret files of a repo, as the canonical list environment.mjs makes (a legacy-rules build has none)
+  const secretFromRecipe = (repo) => (H.legacyRules?.() ? [] : loadRecipe(repo).secret_files);
+
+  // PD-4: the pass records of the repos of a request. Deleted by every new-rules preflight before it does anything else,
+  // and by a successful creation (one pass, one build).
+  const requestRepos = (params) => {
+    try {
+      if (typeof params.repo === "string") {
+        const top = git(abs(params.repo, "repo"), ["rev-parse", "--show-toplevel"], { allowFail: true });
+        return [fs.realpathSync(top ?? abs(params.repo, "repo"))];
+      }
+      if (typeof params.workspace === "string") {
+        const root = WS.findWorkspace(abs(params.workspace, "workspace"));
+        const all = WS.workspaceRepos(root);
+        let wanted = Object.keys(all);
+        try {
+          const declared = planRepos(fs.readFileSync(abs(params.plan_path, "plan_path"), "utf8"));
+          if (declared && !declared.problems.length) wanted = declared.aliases.filter((a) => Object.hasOwn(all, a));
+        } catch { /* an unreadable plan: every repo of the workspace */ }
+        return wanted.map((a) => all[a]);
+      }
+    } catch { /* a request that names no repo has no record to delete */ }
+    return [];
+  };
+  const dropPassRecords = (repos) => {
+    for (const repo of repos) {
+      try { deletePassRecord(stateDirFor(process.env), repo); } catch { /* nothing to delete */ }
+    }
+  };
+
+  // The preflight's environment checks (PD-4, PD-10), run when a new-rules request has no build problem. A full pass writes
+  // the pass record of every repo, for this recipe hash, base commit, path_env and set of repos.
+  async function environmentChecks(cfg, repos, workspaceRoot) {
+    const stateDir = stateDirFor(process.env);
+    // Direct launches keep deployment state with the run index and recipe approvals in the CLI state directory.
+    const result = await runEnvironmentPreflight({
+      repos, pathEnv: cfg.pathEnv, stateDir, deploymentStateDir: H.stateDir, workspaceRoot,
+    });
+    const environment = [...result.environment];
+    if (result.ok) {
+      // a recipe re-approved or a branch moved while the checks ran: what passed is not what a build would start from
+      const moved = Object.entries(repos).filter(([alias, repo]) => approvedRecipe(stateDir, repo).sha256 !== result.recipes[alias] || git(repo, ["rev-parse", "--verify", "HEAD"], { allowFail: true }) !== result.base[alias]);
+      if (moved.length) environment.push({ kind: "recipe", item: moved.map(([alias]) => alias).join(", "), ok: false, detail: "the recipe or the base commit changed while the preflight ran; run it again" });
+      else for (const [alias, repo] of Object.entries(repos)) writePassRecord(stateDir, repo, { recipe_sha256: result.recipes[alias], base_commit: result.base[alias], path_env: cfg.pathEnv, repos: Object.values(repos) });
+    }
+    return { ready: environment.every((e) => e.ok), environment, ...(result.deployment ? { deployment: result.deployment } : {}) };
+  }
+
+  // the secret files of a repo of a new-rules run: what the run was created with and what the recipe names now, both
+  // canonical (a recipe edited later cannot bring a name out of an exclusion)
+  const secretFilesOf = (s, id = SOLO) => {
+    if (s.rules !== 2) return [];
+    let current = [];
+    try { current = loadRecipe(repoPath(s, id)).secret_files; } catch { /* a recipe that cannot be read names none */ }
+    return [...new Set([...(repoOf(s, id).secret_files ?? []), ...current])];
+  };
+
+  // every claim a build must prove (PD-6): each acceptance criterion, pin and Verification command, and each plan step with no criterion
+  const requiredClaims = (parsed) => [
+    ...Orb.runtimeClaims(parsed.acs, [...parsed.acs, ...parsed.verification]),
+    ...parsed.tasks.filter((t) => t.source === "plan" && !parsed.acs.some((a) => a.steps.includes(Number(t.plan_step)))).map((t) => t.id),
+  ];
+
+  function runtimeProblems(runtime, requireCoverage, parsed, reasons = null, strict = false) {
     const problems = [];
     if (!runtime && parsed.manualVerification.length) problems.push("manual Verification claims require a runtime receipt procedure");
     if (runtime) {
@@ -2252,20 +2746,21 @@ export function registerImplTools(tools, H) {
         if (!Object.hasOwn(manual, id)) problems.push(`runtime.manual_checks[${id}] needs a receipt procedure`);
         if (Object.hasOwn(checks, id)) problems.push(`${id} is declared manual and cannot have an automatic check`);
       }
-      const required = Orb.runtimeClaims(parsed.acs, [...parsed.acs, ...parsed.verification]);
-      required.push(...parsed.tasks.filter((t) => t.source === "plan" && !parsed.acs.some((a) => a.steps.includes(Number(t.plan_step)))).map((t) => t.id));
       for (const [claim, procedure] of Object.entries(manual)) {
         if (typeof procedure !== "string" || !procedure.trim()) problems.push(`runtime.manual_checks[${claim}] needs a receipt procedure`);
       }
-      if (requireCoverage) {
-        for (const bullet of parsed.skippedVerification) {
-          if (bullet.includes("`")) problems.push(`Verification command is not runnable on path_env: ${bullet}`);
-        }
-        const commands = new Map(parsed.verification.map(({ cmd }) => [Orb.commandClaim(cmd), cmd]));
-        for (const claim of required) {
-          if (!Object.hasOwn(checks, claim) && !Object.hasOwn(manual, claim))
-            problems.push(`runtime check missing for ${claim}${commands.has(claim) ? " (" + commands.get(claim) + ")" : ""}`);
-        }
+    }
+    // a new-rules build names every uncovered claim even when `runtime` is missing (strict), so the list is complete
+    if (requireCoverage && (runtime || strict)) {
+      const checks = runtime?.checks ?? {};
+      const manual = runtime?.manual_checks ?? {};
+      for (const bullet of parsed.skippedVerification) {
+        if (bullet.includes("`")) problems.push(`Verification command is not runnable on path_env: ${bullet}`);
+      }
+      const commands = new Map(parsed.verification.map(({ cmd }) => [Orb.commandClaim(cmd), cmd]));
+      for (const claim of requiredClaims(parsed)) {
+        if (!Object.hasOwn(checks, claim) && !Object.hasOwn(manual, claim) && !(reasons && Object.hasOwn(reasons, claim)))
+          problems.push(`runtime check missing for ${claim}${commands.has(claim) ? " (" + commands.get(claim) + ")" : ""}`);
       }
     }
     return problems;
@@ -2384,11 +2879,11 @@ export function registerImplTools(tools, H) {
     const problems = runtimeProblems(s.runtime, cfg.requireRuntimeCoverage, {
       tasks: s.tasks, acs: s.acs, verification: s.verification,
       skippedVerification: s.skipped_verification ?? [], manualVerification: s.manual_verification ?? [],
-    });
+    }, isObject(s.proof_reasons) ? s.proof_reasons : null);
     if (problems.length) throw new ToolError(problems.join("\n"));
   }
 
-  function createWorkspaceRun(params, wsIn, cfg) {
+  async function createWorkspaceRun(params, wsIn, cfg) {
     const { planPath, planText, planSha, pathEnv, qaServers } = cfg;
     const root = WS.findWorkspace(wsIn);
     if (!root || root !== fs.realpathSync(wsIn)) throw new ToolError(`${wsIn} is not a workspace root: it has no ${WS.MARKER} (create one: {"id": "<name>"}; every child directory that is a git repo becomes a repo of the workspace)`);
@@ -2447,17 +2942,20 @@ export function registerImplTools(tools, H) {
         if (err instanceof ToolError) throw err;
       }
     }
-    const parsed = parsePlan(planText, pathEnv, null, { repos });
+    const parsed = parsePlan(planText, pathEnv, null, { repos }, Object.fromEntries(Object.entries(repos).map(([a, p]) => [a, git(p, ["rev-parse", "--verify", "HEAD"], { allowFail: true })])));
     if (cfg.preflight) {
       const problems = buildProblems(cfg, parsed, repos);
       for (const claim of WS.liveClaims(st0, Object.keys(repos))) {
         problems.push(`repo ${claim.alias} is held by open workspace run ${claim.run_id} (${claim.slug})`);
       }
-      return { ready: !problems.length, problems, warnings: parsed.warnings };
+      const out = { ready: !problems.length, problems, warnings: parsed.warnings };
+      // a new-rules request with no build problem has its environment checked end to end: one deployment for the request
+      if (!problems.length && !H.legacyRules?.()) Object.assign(out, await environmentChecks(cfg, repos, root));
+      return out;
     }
     checkBuild(cfg, parsed, repos);
     const warnings = [...parsed.warnings];
-    const setupFor = (a) => (Array.isArray(params.setup_cmds) ? params.setup_cmds : (params.setup_cmds?.[a] ?? detectSetup(repos[a])));
+    const setupFor = (a) => (!H.legacyRules?.() ? setupFromRecipe(repos[a]) : Array.isArray(params.setup_cmds) ? params.setup_cmds : (params.setup_cmds?.[a] ?? detectSetup(repos[a])));
     for (const a of Object.keys(repos)) for (const c of setupFor(a)) if (!resolves(c, pathEnv, repos[a])) warnings.push(`${a}: setup command "${c}" does not resolve on path_env — lanes will have to install by hand`);
     for (const [name, def] of Object.entries(qaServers)) if (!resolves(def.command, pathEnv, root)) warnings.push(`QA MCP server "${name}": command "${def.command}" does not resolve on path_env — lanes will not have it`);
     const acTexts = specAcTexts(planPath, planText);
@@ -2484,6 +2982,7 @@ export function registerImplTools(tools, H) {
           integration_branch: `spec-ralph/${slug}-${run8}/integration`,
           remote_refs: snapRefs(trackerFile, remoteRefs(p)),
           setup_cmds: setupFor(a),
+          ...(H.legacyRules?.() ? {} : { secret_files: secretFromRecipe(p) }),
         };
     } catch (err) {
       // nothing was created: give the repos back (a claim whose tracker never appears would also lapse by itself)
@@ -2503,6 +3002,7 @@ export function registerImplTools(tools, H) {
         workspace_id: WS.readMarker(root).id,
         state_root: stateRoot,
         repos: repoState,
+        ...rulesFields(cfg, repos),
         slug,
         run8,
         protected_paths: parsed.protectedPaths,
@@ -2523,19 +3023,21 @@ export function registerImplTools(tools, H) {
       ensureIntegration(s);
       H.finishCapture?.(s);
       syncWorkspace(s);
+      if (!H.legacyRules?.()) dropPassRecords(Object.values(repos));
       return summary(s, { resumed: false, note: "route_wave next: propose the plan's task ids as candidates" });
     });
   }
 
   tools.create_impl_run = {
     description:
-      "Start (or resume) a spec-ralph implementation run from an APPROVED /spec-ralplan plan. Makes no model call (the plan's checks are linted by code only). Refuses — creating nothing — when the plan status is not 'APPROVED by user', tracked files in the repo are dirty, an AC has no runnable check, or a closed run left worktrees behind. Parses top-level Steps into tasks (local checks = ACs delivered by one step; others are merge checks). Optional plan sections: '## Pins' (bullets `P-<AC number>.<n> <one observable behaviour>`, or `AC-n: no test: refactor|absence|docs — reason`): the pins of every AC stay on the AC and are shown to the wave gate as REQUIRED COVERAGE (no lane writes a pin's tests first); lint warnings for an AC whose check runs tests and has neither, a pin naming no AC, a duplicate id; a plan without the section builds as before. '## Test runner' is accepted and ignored, with one warning. '## Test paths', '## Protected paths': backticked globs. The answer carries test_edit_review {typesafe: {available, source, reason, configure}, fallback: 'heuristic'}: whether test edits will be reviewed by TypeSafe or only by the deterministic heuristic (a lint warning says how to enable TypeSafe when it is not configured); another lint warns when a [new] check names a test file that does not exist at base and that no step's Files names. Snapshots remote refs, creates the integration branch spec-ralph/<slug>-<run8>/integration. An open run for the same repo+plan+sha256 returns resumed:true; a different plan hash is refused. State lives in <repo>/.spec-ralph/ (tracker.json, report.md, worktrees/); the run's lane, wave and gate output lives in <repo>/.spec-ralph/<run8>/ (output_dir), so runs on one repo never share it. WORKSPACE RUNS (several repos): pass workspace (the root holding .spec-workspace.json) instead of repo, for a plan with '## Repos' (the aliases of the repos it changes; each step has 'Repo: <alias>', a check or glob that runs elsewhere than its step's repo carries an [alias] tag). Each repo gets its own integration branch spec-ralph/<slug>-<run8>/integration, clean check, leftover-worktree check and remote-ref snapshot; every stored check command starts SR_REPO=<alias> (the repo it runs in). State lives in <workspace>/.spec-ralph/runs/<run8>/ and the run is indexed in <workspace>/.spec-ralph/state.json, which also records the repos it holds: a second open run that declares any of them is refused (disjoint plans run side by side), and so is a repo with an open single-repo run. Refused for a workspace run: light, nested repos, an alias the workspace does not have.",
+      "Start (or resume) a spec-ralph implementation run from an APPROVED /spec-ralplan plan. Makes no model call (the plan's checks are linted by code only). Refuses — creating nothing — when the plan status is not 'APPROVED by user', tracked files in the repo are dirty, an AC has no runnable check, or a closed run left worktrees behind. Parses top-level Steps into tasks (local checks = ACs delivered by one step; others are merge checks). Optional plan sections: '## Pins' (bullets `P-<AC number>.<n> <one observable behaviour>`, or `AC-n: no test: refactor|absence|docs — reason`): the pins of every AC stay on the AC and are shown to the wave gate as REQUIRED COVERAGE (no lane writes a pin's tests first); lint warnings for an AC whose check runs tests and has neither, a pin naming no AC, a duplicate id; a plan without the section builds as before. '## Test runner' is accepted and ignored, with one warning. '## Test paths', '## Protected paths': backticked globs. The answer carries test_edit_review {typesafe: {available, source, reason, configure}, fallback: 'heuristic'}: whether test edits will be reviewed by TypeSafe or only by the deterministic heuristic (a lint warning says how to enable TypeSafe when it is not configured); another lint warns when a [new] check names a test file that does not exist at base and that no step's Files names. Snapshots remote refs, creates the integration branch spec-ralph/<slug>-<run8>/integration. An open run for the same repo+plan+sha256 returns resumed:true; a different plan hash is refused. State lives in <repo>/.spec-ralph/ (tracker.json, report.md, worktrees/); the run's lane, wave and gate output lives in <repo>/.spec-ralph/<run8>/ (output_dir), so runs on one repo never share it. WORKSPACE RUNS (several repos): pass workspace (the root holding .spec-workspace.json) instead of repo, for a plan with '## Repos' (the aliases of the repos it changes; each step has 'Repo: <alias>', a check or glob that runs elsewhere than its step's repo carries an [alias] tag). Each repo gets its own integration branch spec-ralph/<slug>-<run8>/integration, clean check, leftover-worktree check and remote-ref snapshot; every stored check command starts SR_REPO=<alias> (the repo it runs in). State lives in <workspace>/.spec-ralph/runs/<run8>/ and the run is indexed in <workspace>/.spec-ralph/state.json, which also records the repos it holds: a second open run that declares any of them is refused (disjoint plans run side by side), and so is a repo with an open single-repo run. Refused for a workspace run: light, nested repos, an alias the workspace does not have. NEW BUILDS (rules 2): `runtime` is required, with a check (runtime.checks), a manual procedure (runtime.manual_checks) or an `unprovable` reason (claim id -> reason, accepted only here) for every acceptance criterion, pin, Verification command and plan step with no criterion, whether or not require_runtime_coverage is passed; every repo needs an approved environment recipe (the refusal gives the approval command), its checked-out commit must be the tip of the recipe's base_branch, and runtime.recipe, runtime.compose_file and setup_cmds are refused (the recipe is the only source). A refused dry run lists every problem together. An open run is resumed under the rules it was created with.",
     schema: {
       type: "object",
       required: ["plan_path", "path_env"],
       properties: {
         runtime: Orb.runtimeProperty,
-        require_runtime_coverage: { type: "boolean", description: "Require a configured automatic check or manual receipt procedure for each runtime claim" },
+        require_runtime_coverage: { type: "boolean", description: "Require a configured automatic check or manual receipt procedure for each runtime claim (a new build always requires it)" },
+        unprovable: { type: "object", description: "claim id -> reason: a claim (acceptance criterion, pin, Verification command or plan step with no criterion) that cannot be proven on the local deployment. It needs no receipt and is listed as not shown locally. Accepted only here, at creation. A claim with a reason has no runtime check" },
         review_policy: { type: "string", enum: ["standard", "reduced"], description: "opt-in reduced review; default standard" },
         review_boundary_interval: { type: "integer", minimum: 1, maximum: 50, description: "predefined broad-review boundary every N waves; default 2" },
         review_contract_version: { type: "integer", enum: [0, 1], description: "default 1; 0 imports legacy review runs" },
@@ -2594,7 +3096,12 @@ export function registerImplTools(tools, H) {
       if (params.review_policy !== undefined && !["standard", "reduced"].includes(params.review_policy)) throw new ToolError("invalid review_policy");
       if (params.review_contract_version !== undefined && ![0, 1].includes(params.review_contract_version)) throw new ToolError("invalid review_contract_version");
       if (params.review_boundary_interval !== undefined && (!Number.isInteger(params.review_boundary_interval) || params.review_boundary_interval < 1 || params.review_boundary_interval > 50)) throw new ToolError("review_boundary_interval must be 1..50");
-      const runtime = Orb.runtimeConfig(params.runtime, ToolError);
+      // a new-rules build refuses runtime.recipe and runtime.compose_file as build problems (so a dry run lists them
+      // together), so the shape check leaves them out and the refusal names each
+      const rules2 = !H.legacyRules?.() && isObject(params.runtime);
+      const runtime = rules2
+        ? (Orb.runtimeConfig({ ...params.runtime, recipe: undefined, compose_file: undefined }, ToolError), params.runtime)
+        : Orb.runtimeConfig(params.runtime, ToolError);
       const experiment = EXP.enrollExperiment(params.experiment_manifest, H.stateDir, { dryRun: preflight });
       const planPath = abs(params.plan_path, "plan_path");
       if ((params.repo === undefined) === (params.workspace === undefined)) throw new ToolError("give exactly one of repo (the repo a single-repo plan changes) or workspace (the workspace root, for a plan with '## Repos')");
@@ -2686,6 +3193,8 @@ export function registerImplTools(tools, H) {
       cfg.reproHandoff = reproHandoff;
       cfg.preflight = preflight;
       cfg.requireRuntimeCoverage = params.require_runtime_coverage === true;
+      cfg.unprovable = params.unprovable;
+      cfg.setupCmdsGiven = params.setup_cmds !== undefined;
       if (wsIn) return createWorkspaceRun(params, wsIn, cfg);
 
       const top = git(repoIn, ["rev-parse", "--show-toplevel"], { allowFail: true });
@@ -2733,14 +3242,17 @@ export function registerImplTools(tools, H) {
         const held = WS.liveClaims(st, Object.keys(st.claims)).filter((c) => c.path === repo);
         if (held.length) throw new ToolError(`${repo} is held by open workspace run ${held[0].run_id} (${held[0].slug}, repo ${held[0].alias}): close it before starting a run on this repo alone`);
       }
-      const parsed = parsePlan(planText, pathEnv, repo);
+      const parsed = parsePlan(planText, pathEnv, repo, null, git(repo, ["rev-parse", "--verify", "HEAD"], { allowFail: true }));
       const repos = { repo };
       if (preflight) {
         const problems = buildProblems(cfg, parsed, repos);
-        return { ready: !problems.length, problems, warnings: parsed.warnings };
+        const out = { ready: !problems.length, problems, warnings: parsed.warnings };
+        // a new-rules request with no build problem has its environment checked end to end
+        if (!problems.length && !H.legacyRules?.()) Object.assign(out, await environmentChecks(cfg, repos, null));
+        return out;
       }
       checkBuild(cfg, parsed, repos);
-      const setupCmds = params.setup_cmds ?? detectSetup(repo);
+      const setupCmds = !H.legacyRules?.() ? setupFromRecipe(repo) : (params.setup_cmds ?? detectSetup(repo));
       const warnings = [...parsed.warnings];
       for (const c of setupCmds) if (!resolves(c, pathEnv, repo)) warnings.push(`setup command "${c}" does not resolve on path_env — lanes will have to install by hand`);
       for (const [name, def] of Object.entries(qaServers)) if (!resolves(def.command, pathEnv, repo)) warnings.push(`QA MCP server "${name}": command "${def.command}" does not resolve on path_env — lanes will not have it`);
@@ -2824,7 +3336,9 @@ export function registerImplTools(tools, H) {
           verification: parsed.verification,
           skipped_verification: parsed.skippedVerification,
           manual_verification: parsed.manualVerification,
+          ...rulesFields(cfg, repos),
           setup_cmds: setupCmds,
+          ...(H.legacyRules?.() ? {} : { secret_files: secretFromRecipe(repo) }),
           qa_mcp_servers: qaServers,
           gate_lanes: gateLanes,
           warnings,
@@ -2847,15 +3361,17 @@ export function registerImplTools(tools, H) {
         }
         ensureIntegration(s);
         H.finishCapture?.(s);
+        if (!H.legacyRules?.()) dropPassRecords([repo]);
         return summary(s, { resumed: false, note: "route_wave next: propose the plan's task ids as candidates" });
       });
     },
   };
 
   tools.preflight_impl_run = {
-    description: "Validate a proposed implementation run without creating state, branches, worktrees or deployments. Returns independently detectable plan, worktree and runtime check problems together.",
+    description: "Validate a proposed implementation run without creating state, branches or lanes. Returns independently detectable plan, worktree and runtime check problems together. For a new-rules request with no such problem it then checks the approved environment recipe of every repo end to end and returns `environment: [{kind, item, ok, detail}]` (ready is false when any item fails; it stops at no failure): in a temporary detached worktree of each repo's base commit, the secret files copied from the checkout, each setup command (with the request's path_env), each tool's argv (exit 0 required), and ONE deployment of the approved recipe on the base commit (a workspace: one deployment of the union of its repos' models, not one per repo) with each listed service reported running and healthy or not. The dry run starts and stops that deployment and removes the temporary worktrees; the operator's checkout is not touched. A full pass writes the pass record create_impl_run needs for this recipe, base commit, path_env and set of repos; every new-rules preflight first deletes the pass records of the request's repos, so one refused early leaves none.",
     schema: tools.create_impl_run.schema,
     async run(params) {
+      if (!H.legacyRules?.()) dropPassRecords(requestRepos(params));
       try {
         return await tools.create_impl_run.run(params, true);
       } catch (err) {
@@ -3256,7 +3772,7 @@ export function registerImplTools(tools, H) {
       const waveN = s.wave + 1;
       const rows = cands
         // a workspace run keeps lanes off the same file of the same repo: api:src/x.ts and web:src/x.ts do not clash
-        .map((t) => ({ task: t, paths: declaredPaths(t.step_text).map((p) => (multi(s) ? `${taskRepo(s, t)}:${p}` : p)), outcome: null, reason: "" }))
+        .map((t) => ({ task: t, paths: taskPaths(t).map((p) => (multi(s) ? `${taskRepo(s, t)}:${p}` : p)), outcome: null, reason: "" }))
         .sort((a, b) => (REPAIR_SOURCES.has(b.task.source) ? 1 : 0) - (REPAIR_SOURCES.has(a.task.source) ? 1 : 0) || taskNum(a.task) - taskNum(b.task));
       const picked = [];
       const clashes = [];
@@ -3633,6 +4149,7 @@ export function registerImplTools(tools, H) {
 
   // assign_wave_merge: the reproductions that passed on a lane that merges now or merged before are merge checks of this wave
   // (and so regression checks of every later one). A lane that did not merge adds none; a command the plan already lists adds none.
+  const TEST_KINDS = new Set(["behavioral_test", "regression_check"]);
   const reproMergeRows = (s, mergingIds, existing) => {
     const rows = [];
     for (const t of s.tasks) {
@@ -3642,9 +4159,20 @@ export function registerImplTools(tools, H) {
         const lane = s.lanes.find((l) => l.id === rep.passed.lane);
         if (!lane || !(mergingIds.has(lane.id) || lane.merged === true || lane.status === "superseded")) continue;
         const cmd = withRepo(multi(s) ? (rep.repo ?? laneRepo(s, lane)) : null, rep.cmd);
-        if ([...existing, ...rows].some((m) => m.cmd === cmd)) continue;
-        // check_kind as lane-iter ran it: a runner whose passing summary no adapter reads is no reason to refuse the pass at merge
-        rows.push({ ac: null, cmd, repro: `${t.id}/${rep.id}`, lane: lane.id, check_kind: "static_assertion" });
+        const have = [...existing, ...rows].filter((m) => m.cmd === cmd);
+        if (have.length) {
+          // the command is already a merge check: every row that runs it decides the reproduction too, so each becomes strict
+          // (a run that executed no test fails it) and names the reproduction; its `ac` and its other fields stay as they are
+          for (const h of have) {
+            h.require_ran = true;
+            if (!TEST_KINDS.has(h.check_kind)) h.check_kind = "behavioral_test";
+            if (!(h.repros ??= []).some((x) => x.id === `${t.id}/${rep.id}`)) h.repros.push({ id: `${t.id}/${rep.id}`, lane: lane.id });
+          }
+          continue;
+        }
+        // a behavioral test: the row passes only when the command exits 0 and the check runner read a count of at least
+        // one test that ran from its output (check-delta's checkResult)
+        rows.push({ ac: null, cmd, repro: `${t.id}/${rep.id}`, lane: lane.id, repros: [{ id: `${t.id}/${rep.id}`, lane: lane.id }], check_kind: "behavioral_test", require_ran: true });
       }
     }
     return rows;
@@ -3652,28 +4180,32 @@ export function registerImplTools(tools, H) {
   // record_wave_merge: a reproduction row whose lane did not land in this merge (it conflicted or failed to merge: its file is
   // not on the merged head) is not a result, and how each of the others ended goes on the reproduction.
   const reproMergeResults = (s, wave, rows) => {
-    const kept = (rows ?? []).filter((c) => {
-      if (!c.repro) return true;
-      const l = s.lanes.find((x) => x.id === c.lane);
+    const landed = (laneId) => {
+      const l = s.lanes.find((x) => x.id === laneId);
       return Boolean(l && (l.merged === true || l.status === "superseded"));
-    });
-    for (const c of kept.filter((x) => x.repro)) {
-      const [tid, rid] = c.repro.split("/");
-      const rep = (s.tasks.find((t) => t.id === tid)?.repros ?? []).find((q) => q.id === rid);
-      if (!rep) continue;
-      const passed = checkOk(c);
-      rep.merge = { wave: wave.n, passed, at: H.nowIso() };
-      if (passed && !rep.merge_passed_wave) {
-        rep.merge_passed_wave = wave.n;
-        H.pushEvent(s, `repro ${c.repro} passed on the merged head (wave ${wave.n})`);
-      } else if (!passed) H.pushEvent(s, `repro ${c.repro} FAILED on the merged head (wave ${wave.n})`);
+    };
+    // a row names its reproductions in `repros` ({id, lane}); a plain reproduction row from an older manifest names one in `repro`
+    const named = (c) => c.repros ?? (c.repro ? [{ id: c.repro, lane: c.lane }] : []);
+    const kept = (rows ?? []).filter((c) => !c.repro || named(c).some((x) => landed(x.lane)));
+    for (const c of kept) {
+      for (const x of named(c).filter((y) => landed(y.lane))) {
+        const [tid, rid] = x.id.split("/");
+        const rep = (s.tasks.find((t) => t.id === tid)?.repros ?? []).find((q) => q.id === rid);
+        if (!rep) continue;
+        const passed = checkOk(c);
+        rep.merge = { wave: wave.n, passed, at: H.nowIso() };
+        if (passed && !rep.merge_passed_wave) {
+          rep.merge_passed_wave = wave.n;
+          H.pushEvent(s, `repro ${x.id} passed on the merged head (wave ${wave.n})`);
+        } else if (!passed) H.pushEvent(s, `repro ${x.id} FAILED on the merged head (wave ${wave.n})`);
+      }
     }
     return kept;
   };
 
   tools.assign_lane_iteration = {
     description:
-      "Optional executor_timeout_sec overrides this assignment only and requires executor_timeout_reason. Optional operator_note is guidance for this assignment only, persisted in lane.operator_notes and shown to every reviewer and the final report; it exempts no checks. Assign the next execute->check iteration of a picked task. A pending/returned task with no active lane gets a NEW lane (iterations 0, branch spec-ralph/<slug>-<run8>/<task>-l<n>, starting from the task's last_branch when it has one). `iteration` is the lane's run number (the iter-<n> directory). Refuses while an iteration is in flight, while the lane awaits attestation, or when the lane is at lane_iter_cap, and on a run created with red_first before 1.15.0 (close_impl_run it). A merge-conflict task's lane starts from the integration head and merges the conflicting branch --no-commit. Writes the prompt/checks files and returns the lane-iter command to launch as a background Bash task. When the task holds reproductions (repro_handoff, default true) they go to lane-iter in repros.json (the answer's repros {to_verify, carried, not_kept}): a proposed one is written into the worktree and run on the lane's commit before the executor runs, and is kept (status 'verified') only when it exits non-zero because a test failed (not a timeout, exit 126/127, a runner that found no test, an infrastructure failure, a command naming a missing test file, or no failure output), else removed and 'rejected' with the reason; a verified one is put back when the worktree lacks it and run; the executor's prompt gets a Reproductions section (verified ones as checks it must make pass, rejected ones as findings in prose) and each verified one is a check of the iteration that must pass.",
+      "Optional executor_timeout_sec overrides this assignment only and requires executor_timeout_reason. Optional operator_note is guidance for this assignment only, persisted in lane.operator_notes and shown to every reviewer and the final report; it exempts no checks. Assign the next execute->check iteration of a picked task. A pending/returned task with no active lane gets a NEW lane (iterations 0, branch spec-ralph/<slug>-<run8>/<task>-l<n>, starting from the task's last_branch when it has one). `iteration` is the lane's run number (the iter-<n> directory). Refuses while an iteration is in flight, while the lane awaits attestation, or when the lane is at lane_iter_cap. A merge-conflict task's lane starts from the integration head and merges the conflicting branch --no-commit. Writes the prompt/checks files and returns the lane-iter command to launch as a background Bash task. When the task holds reproductions (repro_handoff, default true) they go to lane-iter in repros.json (the answer's repros {to_verify, carried, not_kept}): a proposed one is written into the worktree and run on the lane's commit before the executor runs, and is kept (status 'verified') only when it exits non-zero because a test failed (not a timeout, exit 126/127, a runner that found no test, an infrastructure failure, a command naming a missing test file, or no failure output), else removed and 'rejected' with the reason; a verified one is put back when the worktree lacks it and run; the executor's prompt gets a Reproductions section (verified ones as checks it must make pass, rejected ones as findings in prose) and each verified one is a check of the iteration that must pass.",
     schema: { type: "object", required: ["run_id", "task_id"], properties: { run_id: { type: "string" }, task_id: { type: "string" }, executor_timeout_sec: { type: "integer", minimum: 1, maximum: 86400 }, executor_timeout_reason: { type: "string", maxLength: 2000, description: "required with executor_timeout_sec" }, operator_note: { type: "string", maxLength: 8000, description: "guidance for this assignment only; persisted and shown to reviewers, never exempts checks" } } },
     run(params) {
       if (params.operator_note !== undefined) H.requireString(params.operator_note, "operator_note", { max: 8000 });
@@ -3784,6 +4316,10 @@ export function registerImplTools(tools, H) {
       const lr = laneRepo(s, lane);
       const laneBase = waveBase(s, wave, lr);
       fs.writeFileSync(setupFile, JSON.stringify(repoOf(s, lr).setup_cmds ?? [], null, 2) + "\n");
+      // PD-10: the recipe's secret files go into the lane worktree before its setup commands run (the place file is applied after setup)
+      const laneSecrets = secretFilesOf(s, lr);
+      const secretsFile = laneSecrets.length ? path.join(laneDir, "secret-files.json") : null;
+      if (secretsFile) fs.writeFileSync(secretsFile, JSON.stringify({ files: laneSecrets }, null, 2) + "\n");
       const qaServers = s.qa_mcp_servers ?? {};
       const mcpFile = path.join(laneDir, "qa-mcp.json");
       const useMcp = Object.keys(qaServers).length > 0;
@@ -3819,6 +4355,7 @@ export function registerImplTools(tools, H) {
         "--out-dir", outDir, "--iter", String(k),
         ...(reproPlan ? ["--repros-file", reproPlan.file] : []),
         ...(placeFile ? ["--place-file", placeFile] : []),
+        ...(secretsFile ? ["--secret-files-file", secretsFile] : []),
         "--executor-timeout-sec", String(effectiveTimeout),
         "--hooks-dir", path.join(SERVER_ROOT, "hooks", "no-push"),
         ...(multi(s) ? ["--workspace-root", mergeRoot(s)] : []),
@@ -4476,12 +5013,12 @@ export function registerImplTools(tools, H) {
         lanes,
         // a workspace run: every repo of the run (so the merged workspace is complete), each with its own lanes
         ...(multi(s)
-          ? { repos: repoIds(s).map((id) => ({ alias: id, repo: repoPath(s, id), worktree: mergeWt(s, id), branch: repoOf(s, id).integration_branch, lanes: lanes.filter((l) => l.repo === id) })) }
-          : {}),
+          ? { repos: repoIds(s).map((id) => ({ alias: id, repo: repoPath(s, id), worktree: mergeWt(s, id), branch: repoOf(s, id).integration_branch, lanes: lanes.filter((l) => l.repo === id), ...(secretFilesOf(s, id).length ? { secret_files: secretFilesOf(s, id) } : {}) })) }
+          : secretFilesOf(s).length ? { secret_files: secretFilesOf(s) } : {}),
         checks: {
           verification: s.verification,
           // the plan's merge checks, then the reproductions that passed on a lane that merges now or merged before
-          merge: [...mergeRun.map((c) => withProperty(s, c)), ...reproMergeRows(s, new Set(lanes.map((l) => l.id)), mergeRun)],
+          merge: (() => { const rows = mergeRun.map((c) => ({ ...withProperty(s, c) })); return [...rows, ...reproMergeRows(s, new Set(lanes.map((l) => l.id)), rows)]; })(),
           // the acceptance checks that must hold on the merged head: those a done task holds (its own and the ones
           // handed to it when a task was closed in its favour) and those the run holds (a task resolved on_base).
           // An open task's checks wait for its lane; a waived check is gone. task_id names the task the check came
@@ -4602,10 +5139,11 @@ export function registerImplTools(tools, H) {
         // a done repair for this branch that did not land in this merge (it conflicted or failed first) still
         // carries it: its own repair or retry lands both, so a second repair task would redo the same work
         if (s.tasks.some((t) => t.source === "merge-conflict" && t.conflict_branch === c.branch && t.status === "done" && unlanded(s, t))) continue;
+        const conflictIntro = `Merging branch ${c.branch} (${orig?.id ?? "?"}) into the integration branch conflicted in: ${(c.files ?? []).join(", ") || "(unknown files)"}.\n\nOriginal task:\n`;
         const t = addTask(s, {
           title: `Resolve merge conflict from ${orig?.id ?? c.lane}: ${orig?.title ?? c.branch}`,
           plan_step: orig?.plan_step ?? null,
-          step_text: `Merging branch ${c.branch} (${orig?.id ?? "?"}) into the integration branch conflicted in: ${(c.files ?? []).join(", ") || "(unknown files)"}.\n\nOriginal task:\n${orig?.step_text ?? ""}`,
+          step_text: `${conflictIntro}${orig?.step_text ?? ""}`,
           ac_refs: orig?.ac_refs ?? [],
           local_checks: orig?.local_checks ?? [],
           attest_only: orig?.attest_only ?? true,
@@ -4613,7 +5151,7 @@ export function registerImplTools(tools, H) {
           conflict_branch: c.branch,
           // its lane resolves the conflict in the repo the branch belongs to
           ...(multi(s) ? { repo: (l && laneRepo(s, l)) ?? c.repo ?? null } : {}),
-        });
+        }, { from: orig, own: conflictIntro });
         note(t, wave.n, `merge conflict in wave ${wave.n}`);
         newTasks.push(t.id);
       }
@@ -4926,7 +5464,7 @@ export function registerImplTools(tools, H) {
     (s.acs ?? [])
       .flatMap((a) => {
         const pins = (a.pins ?? []).filter((p) => !p.property);
-        const props = (a.pins ?? []).filter((p) => p.property);
+        const props = s.rules === 2 ? [] : (a.pins ?? []).filter((p) => p.property);
         return [
           `- ${a.ac}: ${a.text ?? acFallback(a, s.tasks)}${a.check ? ` — check: \`${a.check.cmd}\`` : ""} (plan step${a.steps.length > 1 ? "s" : ""} ${a.steps.join(", ")})`,
           ...(pins.length
@@ -5306,8 +5844,12 @@ export function registerImplTools(tools, H) {
           // an owner that took the finding over was not written for it: its step must name it, or the lane that
           // picks the reopened task up would not know what is still wrong
           const from = existing.inherited_findings?.[id];
-          if (from && !new RegExp(`finding ${id}\\b`).test(existing.step_text ?? ""))
-            existing.step_text = `${existing.step_text || existing.title}\n\n---\n\nAlso fix this gate finding, which ${existing.id} took over from ${from}:\n${findingText(f)}`;
+          if (from && !new RegExp(`finding ${id}\\b`).test(existing.step_text ?? "")) {
+            const added = `\n\n---\n\nAlso fix this gate finding, which ${existing.id} took over from ${from}:\n${findingText(f)}`;
+            // the appended text is new: its fields join the task's own (a task from an older state file has none yet)
+            Object.assign(existing, taskFields(added, existing));
+            existing.step_text = `${existing.step_text || existing.title}${added}`;
+          }
           if (existing.status !== "done") continue; // reopened by another of its findings in this call
           existing.status = "returned";
           delete existing.resolution; // an auto-close the gate now contradicts
@@ -5485,7 +6027,7 @@ export function registerImplTools(tools, H) {
 
   tools.impl_status = {
     description:
-      "Read-only board of an implementation run: tasks (with depends_on, finding_ids, any resolution: {kind, by_task, reason, handed: what the task held when it was closed and where that went, held_by: the task, run or waived holding it now} and, for a task closed in favour of another, resolved_to {task_id, status, state}: that holder), unverified (what changed after the latest recorded merge was assigned: tasks resolved, regression checks added; `complete` is refused until a merge has run with it), run_checks (acceptance checks of tasks resolved on_base: every merge runs them), waived_checks, lanes (with process liveness), waves (merge_only marks a wave without lanes, verify says why it verifies; gate.no_review marks a gate recorded without a review), and next[] hints. While the run is open next[] always names a call the server accepts as written; `record_lane_attest L-n (after the attester finishes)` only while a review assigned on the lane's current head is unrecorded; a run created with red_first before 1.15.0 gets only the close_impl_run call. Also: routing hints start with the exact call (route_wave {run_id, candidates: [the tasks that can start now]}); while a done branch waits to merge after failing without a conflict, or no task is open and the run is unverified, next[0] is the exact route_wave call with candidates []; close_impl_run outcome=complete is offered exactly when it would be accepted; when nothing can be routed or verified and the run is not complete it names what holds it (a HELD gate to settle and record again, a merge that needs a proposal). A lane in 'running' is reported 'interrupted' only when both its lane-iter group and its executor's detached group are gone (start-time checked against pid reuse) and no result.json exists; 'starting' covers the first two minutes after assignment. Orchestration fields: replan [{task, streak, findings: [{lane, iter, verdict, reviewed_sha, summary, output_file}], instruction}] lists the open tasks whose reviews in a row that found defects (PARTIAL or NOT-FIXED since the last FIXED, across lanes) reached replan_after (default 2; 0 = off); tasks[].review {streak, max_streak, replan?, findings: [{id: '<lane>#<iter>', verdict, status: fixed|still_broken|not_checked|no_answer|latest}], standing: [ids not fixed]} says which earlier findings still stand (the attester's PRIOR lines decide); ready_time {source, total_wall_minutes, worker_minutes, ready_minutes: {orchestrator, paused, decision}, other_minutes, open, longest[3]}; pause {since, reason, by} | null (pause_impl_run / unpause_impl_run; while paused next[] leads with the unpause call and the assign_* tools refuse); unattended (set_unattended); next_actions [{tool, args, mechanical, why}], one per next[] hint that names a call (a bare wait has none): mechanical true = no judgement needed, false = a decision or model work (a gate, a replan, a proposal, a remote hold, a pause, the close). Facts for a dispatcher (bin/dispatch.mjs): output_dir, plan_path, repo (null for a workspace run), lanes[].attest {output_file, assigned_at, command}, lanes[].launch {command, assigned_at} (the iteration assigned last while the lane runs), waves[].merge_assigned {out_dir, result_path, assigned_at, command}: a command is there so a dispatcher can launch a worker that a headless decider session assigned and did not start.",
+      "Read-only board of an implementation run: tasks (with depends_on, finding_ids, any resolution: {kind, by_task, reason, handed: what the task held when it was closed and where that went, held_by: the task, run or waived holding it now} and, for a task closed in favour of another, resolved_to {task_id, status, state}: that holder), unverified (what changed after the latest recorded merge was assigned: tasks resolved, regression checks added; `complete` is refused until a merge has run with it), run_checks (acceptance checks of tasks resolved on_base: every merge runs them), waived_checks, lanes (with process liveness), waves (merge_only marks a wave without lanes, verify says why it verifies; gate.no_review marks a gate recorded without a review), and next[] hints. While the run is open next[] always names a call the server accepts as written; `record_lane_attest L-n (after the attester finishes)` only while a review assigned on the lane's current head is unrecorded. Also: routing hints start with the exact call (route_wave {run_id, candidates: [the tasks that can start now]}); while a done branch waits to merge after failing without a conflict, or no task is open and the run is unverified, next[0] is the exact route_wave call with candidates []; close_impl_run outcome=complete is offered exactly when it would be accepted; when nothing can be routed or verified and the run is not complete it names what holds it (a HELD gate to settle and record again, a merge that needs a proposal). A lane in 'running' is reported 'interrupted' only when both its lane-iter group and its executor's detached group are gone (start-time checked against pid reuse) and no result.json exists; 'starting' covers the first two minutes after assignment. Orchestration fields: replan [{task, streak, findings: [{lane, iter, verdict, reviewed_sha, summary, output_file}], instruction}] lists the open tasks whose reviews in a row that found defects (PARTIAL or NOT-FIXED since the last FIXED, across lanes) reached replan_after (default 2; 0 = off); tasks[].review {streak, max_streak, replan?, findings: [{id: '<lane>#<iter>', verdict, status: fixed|still_broken|not_checked|no_answer|latest}], standing: [ids not fixed]} says which earlier findings still stand (the attester's PRIOR lines decide); ready_time {source, total_wall_minutes, worker_minutes, ready_minutes: {orchestrator, paused, decision}, other_minutes, open, longest[3]}; pause {since, reason, by} | null (pause_impl_run / unpause_impl_run; while paused next[] leads with the unpause call and the assign_* tools refuse); unattended (set_unattended); next_actions [{tool, args, mechanical, why}], one per next[] hint that names a call (a bare wait has none): mechanical true = no judgement needed, false = a decision or model work (a gate, a replan, a proposal, a remote hold, a pause, the close). Facts for a dispatcher (bin/dispatch.mjs): output_dir, plan_path, repo (null for a workspace run), lanes[].attest {output_file, assigned_at, command}, lanes[].launch {command, assigned_at} (the iteration assigned last while the lane runs), waves[].merge_assigned {out_dir, result_path, assigned_at, command}: a command is there so a dispatcher can launch a worker that a headless decider session assigned and did not start.",
     schema: { type: "object", required: ["run_id"], properties: { run_id: { type: "string" } } },
     run(params) {
       const s = loadImpl(params.run_id);
@@ -5518,7 +6060,8 @@ export function registerImplTools(tools, H) {
         integration_head: multi(s) ? null : integrationHeadOrNull(s),
         ...(multi(s) ? { workspace: s.workspace, repos: Object.fromEntries(repoIds(s).map((id) => [id, { path: repoPath(s, id), integration_branch: repoOf(s, id).integration_branch, integration_head: integrationHeadOrNull(s, id) }])) } : {}),
         gate_run_id: s.gate_run_id,
-        ...(s.runtime ? { runtime_claims: [...Orb.runtimeClaims(s.acs, [...s.acs, ...s.verification]), ...(s.manual_verification ?? [])], runtime_verification: Object.fromEntries(s.verification.map(({ cmd }) => [Orb.commandClaim(cmd), cmd])), runtime_manual_checks: s.runtime.manual_checks ?? {}, runtime_evidence: curWave(s)?.merge?.runtime_evidence ?? {} } : {}),
+        ...rulesView(s),
+        ...(s.runtime ? { runtime_claims: needsReceipt(s, [...Orb.runtimeClaims(s.acs, [...s.acs, ...s.verification]), ...(s.manual_verification ?? [])]), runtime_verification: Object.fromEntries(s.verification.map(({ cmd }) => [Orb.commandClaim(cmd), cmd])), runtime_manual_checks: s.runtime.manual_checks ?? {}, runtime_evidence: curWave(s)?.merge?.runtime_evidence ?? {} } : {}),
         test_edit_review: testEditReview(),
         plan_defects: s.plan_defects ?? [],
         // what changed after the latest recorded merge was assigned: `complete` is refused until a merge has run with it
@@ -5746,6 +6289,9 @@ export function registerImplTools(tools, H) {
           checks: done.group.flatMap((g) => g.resolution.handed.checks),
           findings: done.group.flatMap((g) => g.resolution.handed.findings),
           acs: uniq(done.group.flatMap((g) => g.resolution.handed.acs)),
+          repros: done.group.flatMap((g) => g.resolution.handed.repros ?? []),
+          ...(done.group.some((g) => g.resolution.handed.repros_not_handed?.length)
+            ? { repros_not_handed: done.group.flatMap((g) => (g.resolution.handed.repros_not_handed ?? []).map((id) => `${g.id}/${id}`)) } : {}),
           dependents: done.dependents,
           ...(done.dropped.length ? { dropped_dependencies: done.dropped } : {}),
           ...(done.group.length > 1 ? { closed_with_it: done.group.slice(1).map((g) => g.id) } : {}),
@@ -5757,9 +6303,32 @@ export function registerImplTools(tools, H) {
     },
   };
 
+  // The report's "## Proof" section (new-rules runs): the claims shown not to run locally, then one row per acceptance
+  // criterion in plan order with the receipt recorded for it on the last merge and the revision it ran on.
+  function proofSection(s) {
+    const reasons = Object.entries(s.proof_reasons ?? {});
+    const last = s.waves.findLast((w) => w.merge);
+    const evidence = last?.merge?.runtime_evidence ?? {};
+    const revision = !last ? "-" : multi(s) ? repoIds(s).map((id) => `${id}@${mergedHead(s, last, id) ?? "-"}`).join(", ") : mergedHead(s, last) ?? "-";
+    const cell = (v) => String(v).replace(/\|/g, "\\|").replace(/\s*\n\s*/g, " ");
+    const rows = s.acs.map(({ ac }) => {
+      if (Object.hasOwn(s.proof_reasons ?? {}, ac)) return `| ${ac} | not shown locally: ${cell(s.proof_reasons[ac])} | - |`;
+      return evidence[ac] ? `| ${ac} | \`${evidence[ac]}\` | ${cell(revision)} |` : `| ${ac} | no proof recorded | - |`;
+    });
+    return [
+      "## Proof", "",
+      "Not shown locally:", "",
+      ...(reasons.length ? reasons.map(([claim, why]) => `- ${claim}: ${cell(why)}`) : ["none"]),
+      "", "| Criterion | Proof | Revision |", "|---|---|---|", ...rows, "",
+    ];
+  }
+
   function writeReport(s) {
     const md = [];
     md.push(`# spec-ralph report: ${s.slug}`, "");
+    // PD-1: a run created under the legacy test rules says so on the first line after the title; it has no proof section
+    if (s.rules_note) md.push(s.rules_note, "");
+    if (s.rules === 2) md.push(...proofSection(s));
     md.push(`- run: ${s.run_id}`, `- plan: ${s.plan_path}`, `- outcome: **${s.outcome}**${s.close_reason ? ` (${s.close_reason})` : ""}`);
     if (multi(s)) {
       md.push(`- workspace: ${s.workspace}`, `- waves: ${s.wave} of cap ${s.wave_cap}`, "", "| repo | path | integration branch | head | base |", "|---|---|---|---|---|");
@@ -5835,6 +6404,9 @@ export function registerImplTools(tools, H) {
           ...defectsOf("vacuous_on_base").map((d) => `- ${d.ac ?? "check"}: \`${d.cmd}\` — missing on base: ${(d.missing_tests ?? []).map((f) => `\`${f}\``).join(", ") || "(none listed)"} (seen by ${d.lane}, ${d.task_id})`),
         );
     }
+    const notFromRun = (s.remote_incidents ?? []).filter((r) => r.classification === "external_movement" && !r.resolution && Array.isArray(r.changes));
+    if (notFromRun.length)
+      md.push("", "## Remote ref changes not from this run", "", ...notFromRun.flatMap((r) => (r.changes ?? []).map((c) => `- ${r.repo ? `${r.repo} ` : ""}${r.remote}: \`${c.ref}\` ${c.before ?? "(new)"} -> ${c.after ?? "(deleted)"}`)));
     const testEdits = s.lanes.flatMap((l) => {
       const t = l.facts?.test_files_changed;
       return t && (t.modified.length || t.deleted.length) ? [`- ${l.id} (${l.task_id}): modified ${t.modified.join(", ") || "-"}; deleted ${t.deleted.join(", ") || "-"}`] : [];
@@ -5951,5 +6523,5 @@ export function registerImplTools(tools, H) {
       };
     },
   };
-  return { implRuntimeTarget };
+  return { implRuntimeTarget, startDeployment };
 }

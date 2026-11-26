@@ -15,6 +15,23 @@ A spec-first pipeline for Claude Code. Each stage writes a file you approve befo
 
 `/spec-ralplan`, `/spec-ralph` and `/spec-pr-review` make paid lane calls, and `/spec-ralph` gives its executors a full shell. They run only when you call them or approve them in `/spec-flow`. There is no `disable-model-invocation` flag, because spec-flow has to be able to invoke them after your go-ahead.
 
+## 0.22.0 — a build proves its work locally (tracker 1.26.0)
+
+The release has six parts. Builds created by 1.26.0 follow them; a run opened before 1.26.0 resumes under its old rules, with no recipe, no proof gate and the property-pin rules, so an upgrade never changes a build in flight.
+
+- **Local proof gate.** A build needs `runtime` and every acceptance criterion, pin, Verification command and plan step with no criterion needs a deployment receipt from the approved environment, a manual procedure, or an `unprovable` reason the operator gave at creation. `complete` is refused while a claim has no receipt, and the report opens with a `## Proof` table naming each receipt and the revision it ran on.
+- **Environment recipe and its approval command.** One file per repo, `.spec-ralph/environment.json` (an inline Compose model, setup commands, services, tools, secret files). The operator approves its hash with `node review-tracker/bin/approve-environment.mjs <repo>` in a terminal; the tracker has no tool that records an approval, and creation is refused until the recipe is approved and a preflight passed. Secret files are copied into the worktrees and never into a snapshot.
+- **`Builds on:`.** A plan step names the paths it relies on; each must be in the base commit's tree or declared by a step it depends on. A step with no line gets a warning.
+- **`spec-guard`.** A fourth stage after a build closed `complete`: it states a chosen known issue as a rule with bounds and a broken configuration, runs the model checker through a recording script, and writes the result to the guards file and the entry's status. Property pins move there; a new build refuses a plan with one.
+- **Plan-review cap rule.** In a diff-scoped review's last allowed cycle, a must-fix that is new in that cycle and was fixed and attested by another lane no longer holds the gate; it is listed as `not_blind_reviewed` for the approval record. A run whose cap is 1 stays held.
+- **Remote-ref scope.** A changed remote holds a wave only when the change touches the run (see KNOWN-ISSUES); a teammate's push from another clone is reported and holds nothing.
+
+Also: a reproduction handed to a task follows it when `resolve_task` closes the task, and its merge row passes only when a test ran. When a reproduction's command is already a merge check, that row becomes the strict one, and a `node --test` run whose only TAP entries are files counts zero tests whatever the row's kind. Repo aliases keep underscores, the plan preview exits with one line outside a git repository, and tool descriptions no longer mention `red_first`.
+
+**Legacy test rules (PD-1).** About 55 suites build runs with no recipe. They run under old rules through a setter only test code calls (`setLegacyRules`); the installed server never calls it, and such a run says `legacy rules (test harness)` in its state, `impl_status` and report.
+
+**Migration rule.** A run opened before 1.26.0 resumes under the rules it was created with; only new builds need a recipe and a proof. Every skill now requires tracker 1.26.0.
+
 ## 0.21.0 — property pins (tracker 1.25.0)
 
 - A pin may state a rule that a model checker decides: `- P-3.1 [property: model] <rule>` with a `Covers:` line, and a `## Property files` section that binds the files defining success (the rule, the bounds, the broken configuration and the runner) by sha256. `skills/spec-ralplan/scripts/tlc-check.sh` runs TLC and prints `P-3.1: holds` only when the rule holds, the witness (for example a timeout, a retry, then the late response) is reached, and the broken configuration, which differs only in the guard, violates the named rule. Otherwise it prints `VIOLATED` with the path or `NOT CHECKED` with the reason. It needs Java, locally or in a pinned container. Only the `model` kind exists. Method and a worked example: `skills/spec-ralplan/property-checks.md`.

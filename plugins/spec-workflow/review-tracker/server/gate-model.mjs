@@ -400,6 +400,13 @@ export function reviewIssues(state) {
     }));
 }
 
+// The counter that cycle_cap bounds: whole-run cycles, or review rounds within the current variant.
+export function capCounter(state) {
+  return state.cycle_scope === "variant" && state.current_variant
+    ? { n: state.variant_round, label: `round ${state.variant_round} of variant ${state.current_variant}` }
+    : { n: state.cycle, label: `cycle ${state.cycle}` };
+}
+
 export function gateHolds(state) {
   const cycle = state.cycle;
   const unreconciled = reviewIssues(state);
@@ -417,9 +424,17 @@ export function gateHolds(state) {
   const staleMajor = staleAtt.filter((d) => d.severity !== "CRITICAL");
   const fresh = adopted.filter((d) => d.new_in(cycle));
   const late = adopted.filter((d) => d.late);
-  const holding = fresh.filter((d) => !d.late);
-  const uncovered = adopted.filter((d) => !d.late && d.fix_landed && !d.confirmed_by);
   const confirmation = state.convergence_check !== false;
+  // A diff-scoped review that reaches the last cycle its cap allows (cycle 2 or later) cannot run another blind
+  // review: a defect new in that cycle, fixed and attested FIXED by a non-author lane, is released from the
+  // unreviewed-fix holds and listed for the approval record instead.
+  const endsOpen = state.confirmation_scope === "diff" && confirmation && cycle >= 2 && capCounter(state).n >= state.cycle_cap;
+  const releasable = (d) => endsOpen && d.new_in(cycle) && d.resolved;
+  const holdingAll = fresh.filter((d) => !d.late);
+  const uncoveredAll = adopted.filter((d) => !d.late && d.fix_landed && !d.confirmed_by);
+  const holding = holdingAll.filter((d) => !releasable(d));
+  const uncovered = uncoveredAll.filter((d) => !releasable(d));
+  const notBlindReviewed = [...new Set([...holdingAll, ...uncoveredAll])].filter(releasable);
   const resolvedOk = !notFixed.length && !notAttested.length && !fixRejected.length && !staleCritical.length;
   return {
     cycle,
@@ -439,6 +454,7 @@ export function gateHolds(state) {
     late,
     holding,
     uncovered,
+    not_blind_reviewed: notBlindReviewed,
     // the consensus rule's finding-level verdict (lane quorum and mode rules are the server's)
     open: !unreconciled.length && !unadjudicated.length && resolvedOk && (!confirmation || (!holding.length && !uncovered.length)),
   };

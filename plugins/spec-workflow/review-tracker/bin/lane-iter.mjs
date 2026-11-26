@@ -49,6 +49,8 @@ const FLAGS = [
   "repros-file",
   // property pins: the model files the delivering task's worktree must start with ({"files": [{"src", "dest"}]})
   "place-file",
+  // the recipe's secret files of the lane's repo ({"files": [repo-relative path]}): copied from --repo into a fresh worktree before setup
+  "secret-files-file",
   // a workspace run: the merged workspace (the _merge worktrees laid out like the workspace), as $SPEC_RALPH_WS
   "workspace-root",
 ];
@@ -103,6 +105,55 @@ export function writeJsonAtomic(file, data) {
   const tmp = `${file}.${process.pid}.tmp`;
   fs.writeFileSync(tmp, `${JSON.stringify(data, null, 2)}\n`);
   fs.renameSync(tmp, file);
+}
+
+// ---- secret files (PD-10)
+
+// Copy each secret file (repo-relative, canonical) from the operator's checkout `from` into the worktree `to`, where the
+// setup commands and tools of a build read it. -> {missing: [path]}: a file the checkout lacks (or one that is no regular
+// file inside the checkout) is named by path only; its content is never read into a message. A file the worktree already
+// tracks is left as it is, and a link at the destination is replaced, never written through.
+export function copySecretFiles(from, to, files) {
+  const missing = [];
+  const fromReal = fs.realpathSync(from);
+  const toReal = fs.realpathSync(to);
+  const inside = (root, p) => p === root || p.startsWith(root + path.sep);
+  for (const rel of files ?? []) {
+    let real;
+    try {
+      real = fs.realpathSync(path.join(from, rel));
+      if (!inside(fromReal, real) || !fs.statSync(real).isFile()) throw new Error("not a regular file of the checkout");
+    } catch {
+      missing.push(rel);
+      continue;
+    }
+    const dest = path.join(to, rel);
+    try {
+      fs.mkdirSync(path.dirname(dest), { recursive: true });
+      if (!inside(toReal, fs.realpathSync(path.dirname(dest)))) throw new Error("leaves the worktree");
+      if (git(to, ["ls-files", "--error-unmatch", "--", rel], null).status === 0) continue;
+      fs.rmSync(dest, { force: true });
+      fs.copyFileSync(real, dest);
+      fs.chmodSync(dest, fs.statSync(real).mode & 0o777);
+    } catch {
+      missing.push(rel);
+    }
+  }
+  return { missing };
+}
+
+function readSecretFiles(file) {
+  if (!file) return [];
+  const list = readJson(path.resolve(file), "secret files file").files;
+  if (!Array.isArray(list) || !list.every((f) => typeof f === "string" && f))
+    throw new InfraError(`secret files file ${file}: want {"files": [repo-relative paths]}`);
+  return list;
+}
+
+// The setup commands of a worktree read the secret files, so they are there before the first one runs.
+export function placeSecretFiles(repo, wt, files) {
+  const { missing } = copySecretFiles(repo, wt, files);
+  if (missing.length) throw new InfraError(`secret file ${missing.join(", ")} could not be copied from the checkout ${repo} (missing there); environment setup was not run`);
 }
 
 // ---- git
@@ -942,9 +993,12 @@ function prepareWorktree({ repo, wt, branch, base, conflictBranch }) {
 }
 
 // Step 5. A merge in progress is always concluded, even when its tree equals HEAD.
-function commitWork(wt, branch, iter) {
+function commitWork(wt, branch, iter, secrets = []) {
   if (git(wt, ["status", "--porcelain"]).out === "" && !mergeInProgress(wt)) return false;
-  git(wt, ["add", "-A", "--", ".", ...ADD_EXCLUDES]);
+  // a secret file is never staged by the harness, even when a lane's change stopped git ignoring it (one git still ignores
+  // is never staged anyway, and naming it in an exclusion makes `git add` refuse)
+  const unignored = secrets.filter((f) => !gitOk(wt, ["check-ignore", "-q", "--", f]));
+  git(wt, ["add", "-A", "--", ".", ...ADD_EXCLUDES, ...unignored.map((f) => `:(exclude,literal)${f}`)]);
   if (!mergeInProgress(wt) && gitOk(wt, ["diff", "--cached", "--quiet"])) return false; // only excluded caches changed
   git(wt, [...AS_SPEC_RALPH, "commit", "--no-verify", "-m", `spec-ralph ${branch} iter ${iter}`]);
   return true;
@@ -977,6 +1031,7 @@ async function laneIter(flags, outDir, partial) {
     if (!Array.isArray(testGlobs) || !testGlobs.every((g) => typeof g === "string" && g)) throw new InfraError("--test-paths needs a JSON array of glob strings");
   }
   const setup = readSetup(flags["setup-file"]);
+  const secretFiles = readSecretFiles(flags["secret-files-file"]);
   if (!override && !fs.existsSync(executor)) throw new InfraError(`executor ${executor} does not exist`);
   let prompt;
   try {
@@ -1003,6 +1058,7 @@ async function laneIter(flags, outDir, partial) {
 
   const setupResults = (partial.setup = []);
   if (fresh || iter === 1) {
+    placeSecretFiles(repo, wt, secretFiles);
     for (const [k, cmd] of setup.entries()) {
       const log = path.join(outDir, `setup-${k + 1}.log`);
       setupResults.push({ cmd, ...(await runCheck(cmd, { cwd: wt, pathEnv, extraEnv: checkEnv, timeoutSec: setupTimeout, log })) });
@@ -1090,7 +1146,7 @@ async function laneIter(flags, outDir, partial) {
   await stopRecorded(childPidfile);
   await haltIfStopping();
 
-  const committed = commitWork(wt, branch, iter);
+  const committed = commitWork(wt, branch, iter, secretFiles);
   const head_sha = headSha(wt);
   const diffBase = flags["diff-base"] || base_sha;
   const facts = diffFacts(wt, diffBase, head_sha, checks, testGlobs);

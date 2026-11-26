@@ -1,0 +1,504 @@
+// Environment recipe (PD-2), approval record (PD-3), preflight pass record (PD-4) and workspace merge (PD-7).
+//
+// A repo's recipe is one file, <repo>/.spec-ralph/environment.json. Its bytes are hashed with SHA-256; an approval
+// record in the tracker's state dir (outside every repo, so no lane worktree holds it) pins that hash. Only the
+// approval command (bin/approve-environment.mjs) calls recordApproval: no tracker tool may record an approval.
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import crypto from "node:crypto";
+import { spawnSync } from "node:child_process";
+
+export const RECIPE_DIR = ".spec-ralph";
+export const RECIPE_FILE = "environment.json";
+export const RECIPE_VERSION = 1;
+const TOP_KEYS = ["version", "base_branch", "setup_cmds", "compose", "services", "tools", "secret_files"];
+
+// The state directory: the launcher's rule (bin/review-tracker.sh). The server and the approval command both read it
+// here, so a server run directly and the command look in the same place.
+export function stateDirFor(env = process.env) {
+  if (env.REVIEW_TRACKER_STATE_DIR) return env.REVIEW_TRACKER_STATE_DIR;
+  const base = env.XDG_STATE_HOME || path.join(env.HOME || os.homedir(), ".local", "state");
+  return path.join(base, "review-tracker");
+}
+
+const sha256 = (data) => crypto.createHash("sha256").update(data).digest("hex");
+const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+const nonEmptyString = (v) => typeof v === "string" && v.length > 0;
+// Names in a recipe or Compose model (service, network, volume, secret, config, alias) are own data keys and nothing
+// else: never read, test or write one through the prototype chain.
+const hasOwn = (o, k) => o !== null && typeof o === "object" && Object.hasOwn(o, k);
+const getOwn = (o, k) => (hasOwn(o, k) ? o[k] : undefined);
+function setOwn(o, k, v) {
+  Object.defineProperty(o, k, { value: v, enumerable: true, writable: true, configurable: true });
+  return o;
+}
+
+// ---- boundary normalisers: one per kind of outside value, called where the value enters; later code uses the result.
+
+// A directory inside the workspace (a repo's snapshot directory) or a repo-relative path: "a/b", "a//b", "./a/b/",
+// "a\\b" and "a/./b" are one directory. -> { value } ("." for the root itself) or { problem }.
+function normalizeRelPath(raw, what) {
+  if (typeof raw !== "string") return { problem: `${what} must be a string` };
+  const text = raw.trim() === "" ? "." : raw;
+  if (/^[A-Za-z]:/.test(text) || text.startsWith("\\") || text.startsWith("/") || text.startsWith("~")) {
+    return { problem: `${what} ${JSON.stringify(raw)} is absolute; use a path relative to the workspace root` };
+  }
+  const value = path.posix.normalize(text.replaceAll("\\", "/")).replace(/\/+$/, "") || ".";
+  if (value === ".." || value.startsWith("../")) return { problem: `${what} ${JSON.stringify(raw)} leaves the workspace` };
+  return { value };
+}
+const normalizeDir = (raw) => normalizeRelPath(raw, "directory");
+
+// An alias names a repo in messages, ordering and the workspace hash: a non-empty string with no control characters
+// (a newline or colon-free guarantee the hash lines need).
+function normalizeAlias(raw) {
+  if (typeof raw !== "string" || raw.length === 0 || /[\u0000-\u001f\u007f]/.test(raw)) return null;
+  return raw;
+}
+
+// the state directory, resolved once
+const stateRoot = (stateDir) => path.resolve(String(stateDir));
+
+const git = (dir, args) =>
+  spawnSync("git", ["-C", dir, ...args], { encoding: "utf8", env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
+
+const real = (p) => {
+  try {
+    return fs.realpathSync(p);
+  } catch {
+    return path.resolve(p);
+  }
+};
+
+// The directory whose recipe and records a repo uses: itself, or, for a linked git worktree (a PR review's detached
+// head, a lane worktree), the main checkout the worktree belongs to.
+export function recipeRoot(repo) {
+  const top = real(repo);
+  const r = git(top, ["rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"]);
+  if (r.status !== 0) return top;
+  const [gitDir, common] = r.stdout.trim().split("\n");
+  if (!gitDir || !common || real(gitDir) === real(common)) return top;
+  return path.basename(common) === ".git" ? real(path.dirname(common)) : top;
+}
+
+export const recipePath = (repo) => path.join(recipeRoot(repo), RECIPE_DIR, RECIPE_FILE);
+
+const keyOf = (repo) => sha256(recipeRoot(repo));
+
+// ---- validation
+
+function composeStrings(value, out = []) {
+  if (typeof value === "string") out.push(value);
+  else if (Array.isArray(value)) for (const v of value) composeStrings(v, out);
+  else if (isObject(value)) for (const [k, v] of Object.entries(value)) { out.push(k); composeStrings(v, out); }
+  return out;
+}
+
+// One spelling per path: backslashes, repeated slashes, "./", "a/../b" and a trailing slash all collapse. Both sides of
+// every secret-file comparison (the declared secret path and each path the Compose model refers to) go through this.
+const canonPath = (s) => path.posix.normalize(s.replaceAll("\\", "/")).replace(/\/+$/, "") || ".";
+
+// Every host path a Compose model refers to, by field: env_file and label_file (string, list, {path}), short and long
+// bind sources, build contexts, develop.watch paths, and the top-level secrets/configs files.
+function composeRefs(compose) {
+  const refs = [];
+  const add = (v) => { if (typeof v === "string" && v.length > 0) refs.push(v); };
+  const entries = (v) => (Array.isArray(v) ? v : v === undefined ? [] : [v]).forEach((e) => add(isObject(e) ? getOwn(e, "path") : e));
+  for (const top of ["secrets", "configs"]) {
+    const section = getOwn(compose, top);
+    if (isObject(section)) for (const def of Object.values(section)) if (isObject(def)) add(getOwn(def, "file"));
+  }
+  const services = getOwn(compose, "services");
+  for (const svc of isObject(services) ? Object.values(services) : []) {
+    if (!isObject(svc)) continue;
+    entries(getOwn(svc, "env_file"));
+    entries(getOwn(svc, "label_file"));
+    // build.context (and the string form of build) is relative to the repo root (Compose's project directory)
+    // build.dockerfile is relative to the build context, not the repo root: resolve it before comparing
+    const dockerfileRef = (context, dockerfile) => {
+      if (!isContextPath(context)) return; // a URL or git reference: Compose reads no local Dockerfile through it
+      if (typeof dockerfile !== "string" || dockerfile.length === 0) dockerfile = "Dockerfile";
+      add(isAbsoluteLike(dockerfile) ? dockerfile : path.posix.join(context.replaceAll("\\", "/"), dockerfile.replaceAll("\\", "/")));
+    };
+    const build = getOwn(svc, "build");
+    if (typeof build === "string") {
+      add(build);
+      dockerfileRef(build, undefined);
+    } else if (isObject(build)) {
+      const context = hasOwn(build, "context") ? getOwn(build, "context") : ".";
+      add(getOwn(build, "context"));
+      dockerfileRef(context, getOwn(build, "dockerfile"));
+      // additional_contexts values are relative to the repo root (the project directory), like build.context
+      const extra = getOwn(build, "additional_contexts");
+      if (Array.isArray(extra)) for (const e of extra) add(typeof e === "string" && e.includes("=") ? e.slice(e.indexOf("=") + 1) : undefined);
+      else if (isObject(extra)) for (const v of Object.values(extra)) add(v);
+    }
+    const volumes = getOwn(svc, "volumes");
+    if (Array.isArray(volumes)) {
+      for (const v of volumes) {
+        if (typeof v === "string") add(v.includes(":") ? v.slice(0, v.indexOf(":")) : v);
+        else if (isObject(v)) add(getOwn(v, "source"));
+      }
+    }
+    // develop.watch paths are relative to the repo root (the project directory), not the build context
+    // extends.file is not read anywhere: composeProblems rejects it, so no reference is collected through it
+    const develop = getOwn(svc, "develop");
+    const watch = isObject(develop) ? getOwn(develop, "watch") : undefined;
+    if (Array.isArray(watch)) for (const w of watch) if (isObject(w)) add(getOwn(w, "path"));
+  }
+  return refs;
+}
+
+// is the Compose string the secret file? Only when it is the same whole path once both are canonical (or its absolute
+// spelling); never by substring, suffix, prefix or basename, so config/.env is not the secret .env.
+function sameFile(root, ref, rel) {
+  return resolvedForm(root, ref) === resolvedForm(root, rel);
+}
+
+// Two paths refer to the same file when the files they name are the same file: the real path when the file exists
+// (so a repo-local symlink and its target compare equal), else the whole canonical path against the repo root.
+function resolvedForm(root, p) {
+  const abs = path.resolve(root, canonPath(p));
+  try {
+    return fs.realpathSync(abs);
+  } catch {
+    return abs;
+  }
+}
+
+function secretProblems(root, entry, composeText, refs) {
+  if (!nonEmptyString(entry)) return [`secret_files entry ${JSON.stringify(entry)} is not a non-empty string`];
+  if (path.isAbsolute(entry) || path.win32.isAbsolute(entry)) return [`secret_files entry ${entry} is absolute; use a path relative to the repo`];
+  const norm = normalizeRelPath(entry, "secret_files entry");
+  const rel = norm.value;
+  if (norm.problem || rel === "." || rel === ".." || rel.startsWith("../")) return [`secret_files entry ${entry} leaves the repo`];
+  const abs = path.join(root, rel);
+  try {
+    const target = fs.realpathSync(abs);
+    const top = fs.realpathSync(root);
+    if (target !== top && !target.startsWith(top + path.sep)) return [`secret_files entry ${entry} leaves the repo (it resolves outside it)`];
+  } catch {
+    // a missing file is checked by the preflight, not here
+  }
+  const problems = [];
+  if (git(root, ["check-ignore", "-q", "--", rel]).status !== 0) problems.push(`secret_files entry ${entry} is not ignored by git`);
+  if (refs.some((ref) => sameFile(root, ref, rel)) || composeText.some((s) => sameFile(root, s, rel))) {
+    problems.push(`secret_files entry ${entry} is referred to by the Compose model`);
+  }
+  return problems;
+}
+
+function composeProblems(compose, services) {
+  const problems = [];
+  if (!isObject(compose)) return ["no compose model: `compose` must be an inline Compose model (an object)"];
+  if (hasOwn(compose, "include")) problems.push("the Compose model has a top-level `include`; the model may not pull in another Compose file");
+  const defined = isObject(getOwn(compose, "services")) ? compose.services : {};
+  for (const [name, svc] of Object.entries(defined)) {
+    if (isObject(svc) && isObject(getOwn(svc, "extends")) && hasOwn(svc.extends, "file")) {
+      problems.push(`service ${name} has \`extends\` with a \`file\`; the model may not pull in another Compose file`);
+    }
+  }
+  for (const name of services) {
+    if (typeof name === "string" && !Object.hasOwn(defined, name)) problems.push(`services names ${name}, which the Compose model does not define`);
+  }
+  return problems;
+}
+
+// The secret file paths of a recipe, one canonical repo-relative form per path ("./.env", "a/../.env" and ".env/" are one
+// file; each file once, in the order written). Entries that are not strings or leave the repo are left out: validation
+// names them. Every consumer (the copies into worktrees, the snapshot exclusions, the pass checks) reads this list and
+// never the entries as written.
+export function secretFilesOf(recipe) {
+  const list = isObject(recipe) && Array.isArray(recipe.secret_files) ? recipe.secret_files : [];
+  const out = [];
+  for (const entry of list) {
+    if (!nonEmptyString(entry) || path.isAbsolute(entry) || path.win32.isAbsolute(entry)) continue;
+    const norm = normalizeRelPath(entry, "secret_files entry");
+    if (norm.problem || norm.value === "." || norm.value === ".." || norm.value.startsWith("../")) continue;
+    if (!out.includes(norm.value)) out.push(norm.value);
+  }
+  return out;
+}
+
+// the recipe's problems, for already-parsed JSON; root is the repo checkout (secret files are checked against it)
+function validate(root, recipe) {
+  if (!isObject(recipe)) return ["the recipe must be a JSON object"];
+  const problems = [];
+  if (recipe.version !== RECIPE_VERSION) problems.push(`unknown version ${JSON.stringify(recipe.version)}; only ${RECIPE_VERSION} is supported`);
+  if (hasOwn(recipe, "compose_file")) problems.push("`compose_file` is not accepted; put the Compose model inline under `compose`");
+  for (const key of Object.keys(recipe)) {
+    if (!TOP_KEYS.includes(key) && key !== "compose_file") problems.push(`unknown top-level key ${key}`);
+  }
+  if (!nonEmptyString(recipe.base_branch)) problems.push("base_branch is required and must be a non-empty string: the branch a build starts from");
+  if (recipe.setup_cmds !== undefined && !(Array.isArray(recipe.setup_cmds) && recipe.setup_cmds.every(nonEmptyString))) {
+    problems.push("setup_cmds must be a list of non-empty strings");
+  }
+  let services = [];
+  if (!Array.isArray(recipe.services) || recipe.services.length === 0) problems.push("no `services` entry: list at least one service that must be running and healthy");
+  else if (!recipe.services.every(nonEmptyString)) problems.push("services must be a list of service names");
+  else services = recipe.services;
+  if (!hasOwn(recipe, "compose")) problems.push("no `compose` model: the recipe needs an inline Compose model");
+  else problems.push(...composeProblems(recipe.compose, services));
+  if (recipe.tools !== undefined) {
+    if (!Array.isArray(recipe.tools)) problems.push("tools must be a list of {name, argv}");
+    else {
+      recipe.tools.forEach((t, i) => {
+        if (!isObject(t) || !nonEmptyString(t.name)) problems.push(`tools entry ${i} has no name`);
+        if (!isObject(t) || !Array.isArray(t.argv) || t.argv.length === 0 || !t.argv.every((a) => typeof a === "string")) {
+          problems.push(`tools entry ${i}${isObject(t) && nonEmptyString(t.name) ? ` (${t.name})` : ""} has no argv`);
+        }
+      });
+    }
+  }
+  if (recipe.secret_files !== undefined) {
+    if (!Array.isArray(recipe.secret_files)) problems.push("secret_files must be a list of repo-relative paths");
+    else {
+      const composeText = composeStrings(recipe.compose);
+      const refs = composeRefs(recipe.compose);
+      for (const entry of recipe.secret_files) problems.push(...secretProblems(root, entry, composeText, refs));
+    }
+  }
+  return problems;
+}
+
+// -> { path, root, exists, recipe, sha256, problems, secret_files }; sha256 is of the file's bytes, null when there is no
+// file; secret_files is the canonical list (secretFilesOf), also when the recipe is invalid (a snapshot leaves them out
+// whatever the recipe's state)
+export function loadRecipe(repo) {
+  const root = recipeRoot(repo);
+  const file = path.join(root, RECIPE_DIR, RECIPE_FILE);
+  let bytes;
+  try {
+    bytes = fs.readFileSync(file);
+  } catch {
+    return { path: file, root, exists: false, recipe: null, sha256: null, problems: [`no recipe at ${file}`], secret_files: [] };
+  }
+  const hash = sha256(bytes);
+  let recipe;
+  try {
+    recipe = JSON.parse(bytes.toString("utf8"));
+  } catch (e) {
+    return { path: file, root, exists: true, recipe: null, sha256: hash, problems: [`the recipe is not valid JSON: ${e.message}`], secret_files: [] };
+  }
+  const problems = validate(root, recipe);
+  const secret_files = secretFilesOf(recipe);
+  // a valid recipe is handed on with its secret_files already canonical, so no consumer sees the spelling as written
+  if (!problems.length && isObject(recipe) && Array.isArray(recipe.secret_files)) recipe.secret_files = secret_files;
+  return { path: file, root, exists: true, recipe, sha256: hash, problems, secret_files };
+}
+
+// ---- approval record (PD-3)
+
+const approvalFile = (stateDir, repo) => path.join(stateRoot(stateDir), "environments", `${keyOf(repo)}.json`);
+
+function readJson(file) {
+  try {
+    return JSON.parse(fs.readFileSync(file, "utf8"));
+  } catch {
+    return null;
+  }
+}
+
+function writeJson(file, data) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const tmp = `${file}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(data, null, 2) + "\n");
+  fs.renameSync(tmp, file);
+}
+
+// -> { approved: true, recipe, sha256, path } or { approved: false, reason, detail, problems? }
+// reason: "no-file" | "invalid" | "no-record" | "hash-differs"
+export function approvedRecipe(stateDir, repo) {
+  const loaded = loadRecipe(repo);
+  if (!loaded.exists) return { approved: false, reason: "no-file", detail: loaded.problems[0], problems: loaded.problems };
+  if (loaded.problems.length) return { approved: false, reason: "invalid", detail: `the recipe is invalid: ${loaded.problems.join("; ")}`, problems: loaded.problems };
+  const record = readJson(approvalFile(stateDir, repo));
+  if (!isObject(record) || typeof record.sha256 !== "string") {
+    return { approved: false, reason: "no-record", detail: "the recipe has no approval record; the operator runs bin/approve-environment.mjs" };
+  }
+  if (record.sha256 !== loaded.sha256) {
+    return { approved: false, reason: "hash-differs", detail: "the recipe changed since it was approved; the operator runs bin/approve-environment.mjs again" };
+  }
+  return { approved: true, recipe: loaded.recipe, sha256: loaded.sha256, path: loaded.path, secret_files: loaded.secret_files };
+}
+
+// Called only by bin/approve-environment.mjs (an operator at a terminal); never by a tracker tool.
+// expectedSha256, when given, is the hash the operator confirmed; the recipe bytes must still hash to it.
+export function recordApproval(stateDir, repo, expectedSha256) {
+  const loaded = loadRecipe(repo);
+  if (expectedSha256 !== undefined && loaded.sha256 !== expectedSha256) {
+    throw new Error("the recipe changed while it was being approved; nothing was approved");
+  }
+  if (loaded.problems.length) throw new Error(`cannot approve an invalid recipe: ${loaded.problems.join("; ")}`);
+  const record = { repo: loaded.root, sha256: loaded.sha256, approved_at: new Date().toISOString() };
+  writeJson(approvalFile(stateDir, repo), record);
+  return record;
+}
+
+// ---- preflight pass record (PD-4)
+
+const passFile = (stateDir, repo) => path.join(stateRoot(stateDir), "preflight", `${keyOf(repo)}.json`);
+
+export const readPassRecord = (stateDir, repo) => {
+  const r = readJson(passFile(stateDir, repo));
+  return isObject(r) ? r : null;
+};
+
+// record: { recipe_sha256, base_commit, path_env, repos }; repos is the set of repos the preflight checked together
+export function writePassRecord(stateDir, repo, record) {
+  const stored = { ...record, repos: [...new Set((record.repos ?? []).map(String))].sort(), passed_at: new Date().toISOString() };
+  writeJson(passFile(stateDir, repo), stored);
+  return stored;
+}
+
+export function deletePassRecord(stateDir, repo) {
+  fs.rmSync(passFile(stateDir, repo), { force: true });
+}
+
+// ---- workspace merge (PD-7)
+
+// The recipe is untrusted data: whether a Compose value is a host path is decided by its field and the field's type,
+// never by how the value is spelled. The helpers below name the three kinds of field:
+//   hostPath     the field always holds a host path (long-form bind source, env_file, label_file, develop.watch path,
+//                top-level secrets/configs file): a bare name, "./x" and "../x" are all repo-relative
+//   contextPath  a build context, which is a host path unless it is a URL, a git reference or another reference
+//   short volume the "source:target" string, where only a source that starts with "." is a path (a bare name is a
+//                named volume)
+// Absolute paths (and ~) are kept as written; a relative path that leaves the repo's directory is a problem.
+const isAbsoluteLike = (s) => path.isAbsolute(s) || path.win32.isAbsolute(s) || s.startsWith("~");
+
+const isContextPath = (s) =>
+  typeof s === "string" && s.length > 0 && !isAbsoluteLike(s) &&
+  !/^[A-Za-z][A-Za-z0-9+.-]*:/.test(s) && !/^git@/.test(s) && !/^github\.com\//.test(s);
+
+// resolve a repo-relative path against the repo's (already normalised) directory in the workspace; null when it leaves that directory
+function inRepo(base, rel) {
+  const joined = path.posix.normalize(path.posix.join(base, rel.replaceAll("\\", "/")));
+  const within = base === "." ? !(joined === ".." || joined.startsWith("../")) : joined === base || joined.startsWith(base + "/");
+  if (!within) return null;
+  return joined === "." ? "." : `./${joined}`;
+}
+
+function rebaser(alias, dir, problems) {
+  const fix = (rel, what) => {
+    const r = inRepo(dir, rel);
+    if (r === null) problems.push(`${alias}: ${what} ${rel} leaves the repo's directory`);
+    return r ?? rel;
+  };
+  const hostPath = (p, what) => (typeof p === "string" && p.length > 0 && !isAbsoluteLike(p) ? fix(p, what) : p);
+  const contextPath = (p, what) => (isContextPath(p) ? fix(p, what) : p);
+  // a path-or-{path} entry, as env_file and label_file take it
+  const pathEntry = (e, what) => (isObject(e) ? (typeof e.path === "string" ? { ...e, path: hostPath(e.path, what) } : e) : hostPath(e, what));
+  return { fix, hostPath, contextPath, pathEntry };
+}
+
+// Rewrite every relative host path of one service so it resolves against the repo's directory in the workspace.
+function rebaseService(alias, dir, svc, problems) {
+  if (!isObject(svc)) return structuredClone(svc);
+  const out = structuredClone(svc);
+  const { fix, hostPath, contextPath, pathEntry } = rebaser(alias, dir, problems);
+  if (isObject(getOwn(out, "extends")) && hasOwn(out.extends, "file")) {
+    problems.push(`${alias}: a service has \`extends\` with a \`file\`; the model may not pull in another Compose file`);
+  }
+  if (hasOwn(out, "build")) {
+    const b = out.build;
+    if (typeof b === "string") out.build = contextPath(b, "build context");
+    else if (isObject(b)) {
+      const ctx = hasOwn(b, "context") ? b.context : ".";
+      if (typeof ctx === "string") {
+        if (isContextPath(ctx)) {
+          b.context = fix(ctx, "build context");
+          // the dockerfile is relative to the context; it must stay inside the repo
+          if (typeof b.dockerfile === "string" && isContextPath(b.dockerfile)) fix(path.posix.join(ctx, b.dockerfile), "dockerfile");
+        } else if (!hasOwn(b, "context")) b.context = fix(".", "build context");
+      }
+      const extra = getOwn(b, "additional_contexts");
+      if (Array.isArray(extra)) {
+        b.additional_contexts = extra.map((e) => {
+          if (typeof e !== "string" || !e.includes("=")) return e;
+          const i = e.indexOf("=");
+          return `${e.slice(0, i + 1)}${contextPath(e.slice(i + 1), "additional build context")}`;
+        });
+      } else if (isObject(extra)) {
+        const next = {};
+        for (const [name, value] of Object.entries(extra)) setOwn(next, name, contextPath(value, "additional build context"));
+        b.additional_contexts = next;
+      }
+    }
+  }
+  if (Array.isArray(getOwn(out, "volumes"))) {
+    out.volumes = out.volumes.map((v) => {
+      if (typeof v === "string") {
+        // short form: a bare source is a named volume; a source starting with "." is a host path
+        const i = v.indexOf(":");
+        const src = i < 0 ? v : v.slice(0, i);
+        return i >= 0 && src.startsWith(".") ? `${fix(src, "volume source")}${v.slice(i)}` : v;
+      }
+      // long form: a bind mount's source is always a host path, however it is spelled
+      if (isObject(v) && v.type === "bind") return { ...v, source: hostPath(v.source, "volume source") };
+      return v;
+    });
+  }
+  for (const key of ["env_file", "label_file"]) {
+    if (hasOwn(out, key)) out[key] = Array.isArray(out[key]) ? out[key].map((e) => pathEntry(e, key)) : pathEntry(out[key], key);
+  }
+  const watch = isObject(getOwn(out, "develop")) ? getOwn(out.develop, "watch") : undefined;
+  if (Array.isArray(watch)) {
+    out.develop.watch = watch.map((w) => (isObject(w) && typeof w.path === "string" ? { ...w, path: hostPath(w.path, "develop watch path") } : w));
+  }
+  return out;
+}
+
+// recipesByAlias: { alias: { dir, recipe, sha256 } } (or a Map of the same) where dir is the repo's path relative to the
+// workspace root (it need not be the alias) and recipe/sha256 are an approved recipe and its hash.
+// -> { compose, services, sha256, problems }; the Compose model is for a project directory at the workspace root.
+export function mergedCompose(recipesByAlias) {
+  const problems = [];
+  const compose = { services: {} };
+  const services = [];
+  const kinds = ["services", "networks", "volumes", "secrets", "configs"];
+  const owners = new Map(kinds.map((k) => [k, new Map()]));
+  const entries = recipesByAlias instanceof Map ? [...recipesByAlias] : Object.keys(recipesByAlias).map((a) => [a, recipesByAlias[a]]);
+  entries.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  for (const [alias, entry] of entries) {
+    if (normalizeAlias(alias) === null) {
+      problems.push(`alias ${JSON.stringify(alias)} must be a non-empty string without control characters`);
+      continue;
+    }
+    const { recipe } = entry;
+    const where = normalizeDir(entry.dir);
+    if (where.problem) {
+      problems.push(`${alias}: ${where.problem}`);
+      continue;
+    }
+    const dir = where.value;
+    const model = recipe.compose;
+    if (hasOwn(model, "include")) problems.push(`${alias}: the Compose model has a top-level \`include\`; the model may not pull in another Compose file`);
+    for (const kind of kinds) {
+      const section = getOwn(model, kind);
+      for (const [name, def] of Object.entries(isObject(section) ? section : {})) {
+        if (owners.get(kind).has(name)) {
+          problems.push(`${kind === "services" ? "service" : kind.slice(0, -1)} name ${name} is defined by both ${owners.get(kind).get(name)} and ${alias}`);
+          continue;
+        }
+        owners.get(kind).set(name, alias);
+        if (kind === "services") setOwn(compose.services, name, rebaseService(alias, dir, def, problems));
+        else {
+          if (!hasOwn(compose, kind)) compose[kind] = {};
+          const copy = structuredClone(def ?? {});
+          if ((kind === "secrets" || kind === "configs") && isObject(copy) && typeof copy.file === "string") {
+            copy.file = rebaser(alias, dir, problems).hostPath(copy.file, `${kind.slice(0, -1)} file`);
+          }
+          setOwn(compose[kind], name, copy);
+        }
+      }
+    }
+    for (const [key, value] of Object.entries(model)) {
+      if (!kinds.includes(key) && key !== "include" && key !== "name" && key !== "version" && !hasOwn(compose, key)) setOwn(compose, key, structuredClone(value));
+    }
+    for (const s of recipe.services) services.push(s);
+  }
+  const hash = sha256(entries.filter(([a]) => normalizeAlias(a) !== null).map(([a, r]) => `${a}:${r.sha256}`).join("\n"));
+  return { compose, services, sha256: hash, problems };
+}

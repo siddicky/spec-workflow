@@ -253,30 +253,173 @@ export function environmentReceipt(cwd, pathEnv = process.env.PATH, setupCommand
 // command segment whose program only inspects files or text (test -f vitest.config.ts, grep -q 'go test' README.md).
 const RUNNER_WORD = /(?:^|[\s(\/])(?:pytest|vitest|jest|mocha|playwright|phpunit|rspec)(?=\s|$|[;&|)])|\bpython3?\s+-m\s+(?:pytest|unittest)\b|\b(?:cargo|go|dotnet|bun|deno|npm|pnpm|yarn)\s+(?:run\s+)?test\b|\bnode\s+--test\b/;
 export const INSPECT_ONLY = new Set(["test", "[", "[[", "grep", "egrep", "fgrep", "rg", "cat", "ls", "find", "echo", "printf", "head", "tail", "wc", "sed", "awk", "jq", "stat", "diff", "cmp", "file", "cd", "true", "false", "!"]);
-const RUNNER_CMD = { test: (cmd) => String(cmd).split(/&&|\|\||[;|\n]/).some((seg) => {
+// Splits a shell command line into its simple commands at `|`, `||`, `&&`, `;` and newlines that are not quoted or
+// backslash-escaped: a `|` inside a quoted --test-name-pattern alternation is part of a word, not a pipe.
+function splitSimpleCommands(cmd) {
+  const out = []; let cur = "", quote = null;
+  const s = String(cmd ?? "");
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (quote) {
+      cur += c;
+      if (c === quote) quote = null;
+      else if (c === "\\" && quote === '"' && i + 1 < s.length) cur += s[++i];
+    } else if (c === "'" || c === '"') { quote = c; cur += c; }
+    else if (c === "\\" && i + 1 < s.length) { cur += c + s[++i]; }
+    else if (c === "|" || c === ";" || c === "\n" || (c === "&" && s[i + 1] === "&")) {
+      if (c === "&" || (c === "|" && s[i + 1] === "|")) i++;
+      out.push(cur); cur = "";
+    } else cur += c;
+  }
+  out.push(cur);
+  return out;
+}
+const RUNNER_CMD = { test: (cmd) => splitSimpleCommands(cmd).some((seg) => {
   const words = seg.trim().replace(/^(?:SR_REPO=\S+\s+)?(?:\w+=\S*\s+)*/, "").split(/\s+/);
   return !INSPECT_ONLY.has(words[0]) && RUNNER_WORD.test(seg);
 }) };
 // `go test` without -json: "--- PASS/FAIL" lines with -v, else one "ok <pkg> <time>" / "FAIL <pkg>" line per package.
-function goPlainCounts(text, cmd = "") {
+function goPlainCounts(text, cmd = "", strict = false) {
   // -list, -run '^$' and friends print an ok footer without running a test
   if (/\s-(?:test\.)?list\b|\s-(?:test\.)?run[= ]['"]?\^\$/.test(cmd)) return null;
+  const pkgs = [...text.matchAll(/^(ok|FAIL)\s+\S+\s+(?:\d+(?:\.\d+)?s|\(cached\))(.*)$/gm)];
+  // a package reported as (cached) replays an earlier result: no test ran on this invocation
   const verbose = [...text.matchAll(/^\s*--- (PASS|FAIL|SKIP): /gm)];
   if (verbose.length) {
-    const ran = verbose.filter((m) => m[1] !== "SKIP").length;
-    return { executed: ran, selected: verbose.length };
+    // the "--- PASS" lines of a package come before its "ok"/"FAIL" line: a cached package's results are replayed, not run
+    let executed = 0, pending = 0;
+    for (const m of text.matchAll(/^(?:\s*--- (PASS|FAIL|SKIP): |(?:ok|FAIL)\s+\S+\s+(?:\d+(?:\.\d+)?s|\(cached\))(.*)$)/gm)) {
+      if (m[1]) { if (m[1] !== "SKIP") pending++; continue; }
+      if (!(strict && /\(cached\)/.test(m[0]))) executed += pending;
+      pending = 0;
+    }
+    return { executed: executed + pending, selected: verbose.length };
   }
-  const pkgs = [...text.matchAll(/^(ok|FAIL)\s+\S+\s+(?:\d+(?:\.\d+)?s|\(cached\))(.*)$/gm)];
   if (!pkgs.length) return null;
-  const ran = pkgs.filter((m) => !/no tests to run/.test(m[2])).length;
+  // a merge row needs a test count the runner printed: a package footer alone says a package passed, not that a test ran
+  if (strict) return null;
+  const ran = pkgs.filter((m) => !(strict && /\(cached\)/.test(m[0])) && !/no tests to run/.test(m[2])).length;
   return { executed: ran, selected: null };
+}
+
+// node --test reports a file in which --test-name-pattern matched no test as one passing entry named after the file
+// ("✔ a.test.mjs (3ms)", TAP "ok 1 - a.test.mjs"): it counts in "tests"/"pass" but no test body ran.
+// A top-level entry is a file entry when its basename (the part after the last "/") equals the basename of a file argument of
+// a `node --test` command in the row: a title that merely looks like a path is a test, and a path with a space is still a file.
+// Basenames are compared, not paths, because the path node prints and the one the command spells can differ in ways that
+// cannot all be enumerated: the shell expands "~/x" before node sees it, "./x" versus an absolute path, symlinks. Matching
+// on the basename errs toward treating an entry as a file entry, which can only refuse a run, never accept one that ran
+// nothing. The command's file arguments are the non-flag arguments of its `node --test` segment.
+const NODE_VALUE_FLAGS = new Set(["--test-name-pattern", "--test-skip-pattern", "--test-reporter", "--test-reporter-destination", "--test-concurrency", "--test-timeout", "--test-shard", "--test-isolation", "--import", "--require", "-r", "--env-file", "--experimental-test-coverage-include", "--test-coverage-include", "--test-coverage-exclude"]);
+function shellWords(segment) {
+  const words = []; let cur = null, quote = null;
+  for (let i = 0; i < segment.length; i++) {
+    const c = segment[i];
+    if (quote) { if (c === quote) quote = null; else if (c === "\\" && quote === '"' && i + 1 < segment.length) cur += segment[++i]; else cur += c; }
+    else if (c === "'" || c === '"') { quote = c; cur ??= ""; }
+    else if (c === "\\" && i + 1 < segment.length) cur = (cur ?? "") + segment[++i];
+    else if (/\s/.test(c)) { if (cur !== null) words.push(cur); cur = null; }
+    else cur = (cur ?? "") + c;
+  }
+  if (cur !== null) words.push(cur);
+  return words;
+}
+// The basenames of the files a `node --test` command runs, or null when the command names no file
+// (a bare `node --test`, a directory or a glob, or a command that is not a node --test run at all): the caller then falls
+// back to the shape of the title. This classifier never consults the disk or the working directory: the command may have
+// changed directory before the runner (`cd sub && node --test tests/`), so no path can be resolved or looked up reliably.
+// A word is a file argument only when it ends in a test-file extension; any other word (a directory, a glob) is discovery.
+function nodeTestFileNames(cmd) {
+  // the union of the file arguments of every `node --test` simple command in the row (a chain runs several)
+  const files = [], extra = [];
+  for (const segment of splitSimpleCommands(cmd)) {
+    const words = shellWords(segment);
+    const at = words.findIndex((w, i) => /(?:^|\/)node$/.test(w) && words.slice(i + 1).includes("--test"));
+    if (at < 0) continue;
+    const found = []; let flagsDone = false;
+    for (let i = at + 1; i < words.length; i++) {
+      const w = words[i];
+      if (!flagsDone && w === "--") { flagsDone = true; continue; }
+      if (/^(?:\d*|&)[<>]/.test(w)) { // a redirection is not a file argument, but its words are still candidates
+        if (/^(?:\d*|&)>{1,2}&?$|^<$/.test(w)) i++;
+        extra.push(w, words[i]);
+        continue;
+      }
+      if (!flagsDone && w.startsWith("-")) { if (NODE_VALUE_FLAGS.has(w)) i++; continue; }
+      if (!FILE_SHAPE.test(w) || /[*?[\]{}]/.test(w)) return null;
+      found.push(w);
+    }
+    if (!found.length) return null;
+    files.push(...found);
+  }
+  if (!files.length) return null;
+  // Every candidate word, split also on each shell operator or redirection character (`<`, `>`, `|`, `;`, `&`, `(`, `)`): the
+  // shell hands node the file name without an attached redirection ("file.test.mjs</dev/null", "file.test.mjs>out.txt"),
+  // but the word as the command spells it still carries it. Matching more words than needed can only refuse a run.
+  // The union of two spellings: the words as the shell passes them (a quoted "a (1).test.mjs" keeps its parentheses), and those
+  // words split on the operator characters. A title is a file entry when its basename matches either; a larger set can only refuse.
+  const words = [...files, ...extra].filter((w) => typeof w === "string");
+  return new Set([...words, ...words.flatMap((w) => w.split(/[<>|;&()]/))].filter(Boolean).map(lastSegment));
+}
+// Whether any simple command of the row is a `node --test` run: only then is a file-named TAP entry a file entry.
+const isNodeTestRun = (cmd) => splitSimpleCommands(cmd ?? "").some((seg) => { const w = shellWords(seg); return w.findIndex((x, i) => /(?:^|\/)node$/.test(x) && w.slice(i + 1).includes("--test")) >= 0; });
+const lastSegment = (p) => p.slice(p.lastIndexOf("/") + 1);
+// When the command names no file, node discovers them: a top-level entry that ends in a test-file extension is a file entry,
+// whatever characters precede it (a discovered path may contain spaces). A real test titled so is refused, which fails safe.
+const FILE_SHAPE = /\.[cm]?[jt]sx?$/;
+// Node's own report: the TAP header with the top-level "# tests"/"# pass" summary, or the spec reporter's "ℹ tests"/"ℹ pass"
+// summary. It tells a Node test run whatever command produced it (`npm test`, `npm run x`, `npx ...` wrap `node --test`).
+const isNodeReport = (text) => /^(?:#|ℹ) tests \d+\s*$/m.test(text) && /^(?:#|ℹ) pass \d+\s*$/m.test(text) && (/^TAP version \d+/m.test(text) || /^ℹ tests \d+\s*$/m.test(text));
+// Node TAP prints no plan line before a real top-level test. For a file in which no test ran it prints the file's own plan
+// first: an unindented "1..0", then (optionally) the "# Subtest: <file>" line, then the unindented "ok N - <file>" entry.
+// That structure, not the entry's name or the command that ran it, marks a file entry. A file that registers no test at all
+// (no name pattern involved) is reported without the "1..0" line and is indistinguishable from a test titled like the file, so
+// the name-based signals below remain an additional check: a title that is an absolute path, or (for a `node --test` row) one
+// that matches a file argument or has a test-file extension.
+const TAP_ENTRY = /^(?:not )?ok \d+ - /;
+const isAbsolutePath = (p) => /^(?:\/|[A-Za-z]:[\\/])/.test(p);
+function structuralFileEntryLines(lines) {
+  const marked = new Set();
+  lines.forEach((line, i) => {
+    if (!TAP_ENTRY.test(line)) return;
+    let j = i - 1;
+    if (j >= 0 && /^# Subtest:/.test(lines[j])) j--;
+    if (j >= 0 && /^1\.\.0\s*$/.test(lines[j])) marked.add(i);
+  });
+  return marked;
+}
+// A strict row (a merge reproduction) applies the rule to any command; an ordinary row to any row whose output is Node's
+// report, whatever command (`npm test`, `npx`, a wrapper script) produced it, and to a `node --test` command.
+function nodeFileEntries(text, cmd = "", strict = false) {
+  const report = isNodeReport(text);
+  if (!strict && !report && !isNodeTestRun(cmd)) return 0;
+  const names = nodeTestFileNames(cmd);
+  const lines = text.split("\n");
+  const structural = report ? structuralFileEntryLines(lines) : new Set();
+  let count = 0;
+  // the TAP reporter escapes "\" and "#" in a title ("\\", "\#"); the spec reporter prints it as is. Unescape in one
+  // left-to-right pass before any comparison with a file name.
+  lines.forEach((line, i) => {
+    // the structural mark (an entry right after an unindented "1..0") decides first, for "ok" and "not ok" alike
+    if (structural.has(i)) { count++; return; }
+    const m = line.match(/^(?:✔|(ok \d+ -)) (.+?)(?: \([\d.]+m?s\))?\s*$/);
+    if (!m) return;
+    const title = m[1] ? m[2].replace(/\\([\\#])/g, "$1") : m[2];
+    const byName = names ? names.has(lastSegment(title)) : FILE_SHAPE.test(title);
+    count += byName || (report && m[1] && isAbsolutePath(title)) ? 1 : 0;
+  });
+  return count;
 }
 
 export function checkResult(check, row, { revision = null, cwd = null, environment = null } = {}) {
   let text = ""; try { text = fs.readFileSync(row.log, "utf8").replace(ANSI, ""); } catch {}
-  const kind = check.check_kind ?? (RUNNER_CMD.test(check.cmd ?? "") || nonRunReason(text) !== null ? "behavioral_test" : "static_assertion");
+  const kind = check.check_kind ?? (RUNNER_CMD.test(check.cmd ?? "") || isNodeReport(text) || nonRunReason(text) !== null ?"behavioral_test" : "static_assertion");
   const kindValid = ["behavioral_test", "regression_check", "static_assertion", "manual_evidence"].includes(kind);
   const testKind = ["behavioral_test", "regression_check"].includes(kind);
+  // a row marked require_ran (a merge reproduction) counts only tests whose body ran on this invocation: not a skipped unittest,
+  // a pending RSpec example, a skipped dotnet test, a cached Go package, or the entry node --test reports for a file whose
+  // name pattern matched no test
+  const strict = check.require_ran === true;
   let selected = null, executed = null, adapter = null;
   // JSON runner reports are preferable to prose when a command emits them.
   try {
@@ -286,11 +429,13 @@ export function checkResult(check, row, { revision = null, cwd = null, environme
   } catch {}
   if (executed === null) {
     const events = text.trim().split("\n").flatMap((line) => { try { const event = JSON.parse(line); return event && typeof event === "object" && !Array.isArray(event) ? [event] : []; } catch { return []; } });
-    const goTests = events.filter((e) => e.Test && ["pass", "fail"].includes(e.Action));
+    // go test -json replays a cached package's events: its output says "(cached)"
+    const cachedPkgs = new Set(!strict ? [] : events.filter((e) => e.Action === "output" && /\(cached\)/.test(e.Output ?? "")).map((e) => e.Package));
+    const goTests = events.filter((e) => e.Test && ["pass", "fail"].includes(e.Action) && !cachedPkgs.has(e.Package));
     if (goTests.length) { adapter = "go-json"; executed = new Set(goTests.map((e) => `${e.Package}:${e.Test}`)).size; }
     const pytest = events.find((e) => e.summary && Number.isInteger(e.summary.collected));
     if (pytest) { adapter = "pytest-json"; selected = pytest.summary.collected; executed = (pytest.summary.passed ?? 0) + (pytest.summary.failed ?? 0); }
-    const goPlain = goPlainCounts(text, check.cmd ?? "");
+    const goPlain = goPlainCounts(text, check.cmd ?? "", strict);
     if (goPlain) { adapter = "go"; executed = goPlain.executed; selected = goPlain.selected; }
     const dotnet = [...text.matchAll(/(?:Passed|Failed)!\s+-\s+Failed:\s*(\d+),\s*Passed:\s*(\d+),\s*Skipped:\s*(\d+),\s*Total:\s*(\d+)/g)];
     if (dotnet.length) { adapter = "dotnet"; executed = dotnet.reduce((n, m) => n + Number(m[1]) + Number(m[2]), 0); selected = dotnet.reduce((n, m) => n + Number(m[4]), 0); }
@@ -298,9 +443,23 @@ export function checkResult(check, row, { revision = null, cwd = null, environme
     const mtp = [...text.matchAll(/Test run summary:[^\n]*\n\s*total:\s*(\d+)\s*\n\s*failed:\s*(\d+)\s*\n\s*succeeded:\s*(\d+)\s*\n\s*skipped:\s*(\d+)/g)];
     if (mtp.length && !dotnet.length) { adapter = "dotnet-mtp"; executed = mtp.reduce((n, m) => n + Number(m[2]) + Number(m[3]), 0); selected = mtp.reduce((n, m) => n + Number(m[1]), 0); }
     const tapPass = text.match(/^(?:#|ℹ) pass (\d+)\s*$/m), tapFail = text.match(/^(?:#|ℹ) fail (\d+)\s*$/m);
-    if (tapPass && tapFail) { adapter = "node-tap"; executed = Number(tapPass[1]) + Number(tapFail[1]); selected = Number(text.match(/^(?:#|ℹ) tests (\d+)\s*$/m)?.[1] ?? executed); }
+    if (tapPass && tapFail) {
+      // a file in which the name pattern matched no test is reported as one passing entry named after the file: no test ran
+      const files = nodeFileEntries(text, check.cmd, strict);
+      adapter = "node-tap"; executed = Math.max(0, Number(tapPass[1]) + Number(tapFail[1]) - files); selected = Math.max(0, Number(text.match(/^(?:#|ℹ) tests (\d+)\s*$/m)?.[1] ?? executed + files) - files);
+    }
   }
   if (executed === null) {
+    const sum = (re) => [...text.matchAll(re)].reduce((n, m) => n + Number(m[1]), 0);
+    // what a runner counts but did not run on this invocation: a skipped unittest, a pending RSpec example, a skipped dotnet test
+    const notRun = {
+      "node-tap": () => nodeFileEntries(text, check.cmd, strict),
+      ...(!strict ? {} : {
+      unittest: () => sum(/^(?:OK|FAILED) \([^)]*\bskipped=(\d+)/gm),
+      rspec: () => sum(/\d+ examples?, \d+ failures?(?:, \d+ errors? occurred outside of examples)?, (\d+) pending/g),
+      dotnet: () => sum(/^\s*Skipped:\s*(\d+)/gm),
+      }),
+    };
     const patterns = [
       ["node-tap", /^(?:#|ℹ) tests (\d+)\s*$/gm], ["unittest", /Ran (\d+) tests?/g],
       ["cargo", /test result:.*?(\d+) passed; (\d+) failed/g], ["pytest", /(?:^|[=, ])(\d+) passed(?:[, ]|$)/gm],
@@ -309,7 +468,7 @@ export function checkResult(check, row, { revision = null, cwd = null, environme
     ];
     for (const [name, pattern] of patterns) {
       const matches = [...text.matchAll(pattern)];
-      if (matches.length) { adapter = name; executed = matches.reduce((sum, m) => sum + Number(m[1] ?? 0) + (["cargo", "vitest-jest", "vitest"].includes(name) ? Number(m[2] ?? 0) : 0), 0); break; }
+      if (matches.length) { adapter = name; executed = Math.max(0, matches.reduce((sum, m) => sum + Number(m[1] ?? 0) + (["cargo", "vitest-jest", "vitest"].includes(name) ? Number(m[2] ?? 0) : 0), 0) - (notRun[name]?.() ?? 0)); break; }
     }
   }
   if (selected !== null && (!Number.isInteger(selected) || selected < 0)) selected = null;

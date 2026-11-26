@@ -106,7 +106,7 @@ import { validateArgs } from "./schema.mjs";
 // Durable writes; the test runner turns fsync off (it dominates run time under parallel load). Production keeps it.
 const FSYNC = process.env.REVIEW_TRACKER_NO_FSYNC !== "1";
 const SERVER_NAME = "review-tracker";
-const SERVER_VERSION = "1.25.0";
+const SERVER_VERSION = "1.26.0";
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 // Where the run index (+ its lock/quarantine files) lives. Default: beside this file (legacy install,
 // tests). Packaged as a plugin the install dir is replaced on update, so the launcher points
@@ -645,6 +645,7 @@ function computeGate(state) {
     uncorroborated_must_fix: [],
     combo_insufficient: [],
     late_findings: [],
+    not_blind_reviewed: [],
     gate: "HELD",
     reasons: [],
     warnings: [],
@@ -801,6 +802,12 @@ function computeGate(state) {
     // after the fix in the event order. Decided here, from the events, so no ordering of gate_status, propose,
     // attest and assign calls gets a fix past the gate unreviewed. Late findings are exempt (the owner's rule).
     out.unconfirmed_must_fix = h.confirmation ? ids(h.uncovered) : [];
+    // the last cycle the cap allows, diff-scoped: resolved new fixes ended without a blind review (see gateHolds)
+    out.not_blind_reviewed = h.not_blind_reviewed.map((d) => ({ id: d.id, severity: d.severity, title: findingTitle(d.root) }));
+    if (h.not_blind_reviewed.length)
+      out.warnings.push(
+        `not blind-reviewed (the cap leaves no cycle for a review of these fixes; fixed and attested FIXED by a non-author lane): ${ids(h.not_blind_reviewed).join(", ")} — name them in the approval record`,
+      );
     const uncovered = h.uncovered.filter((d) => !h.holding.includes(d));
     if (uncovered.length && h.confirmation)
       out.reasons.push(
@@ -1106,9 +1113,7 @@ function carryFindings(src) {
 
 // the counter that cycle_cap bounds: whole-run cycles, or review rounds within the current variant
 function capInfo(state) {
-  return state.cycle_scope === "variant" && state.current_variant
-    ? { n: state.variant_round, label: `round ${state.variant_round} of variant ${state.current_variant}` }
-    : { n: state.cycle, label: `cycle ${state.cycle}` };
+  return G.capCounter(state);
 }
 
 // Shared by next_cycle and register_variant: in-flight guards, convergence entry, lane reset.
@@ -1499,7 +1504,7 @@ tools.create_run = {
           const aliases = (plan && planRepos(plan)?.aliases) || Object.keys(all);
           repos = aliases.map((alias) => {
             if (!Object.hasOwn(all, alias)) throw new Error(`unknown workspace repo: ${alias}`);
-            return { dir: all[alias], rel: path.relative(wsRoot, all[alias]), exclude: excluded };
+            return { alias, dir: all[alias], rel: path.relative(wsRoot, all[alias]), exclude: excluded };
           });
         } else {
           repos = [{ dir: Orb.gitRepo(params.runtime_repo ?? baseDir), rel: ".", exclude: excluded }];
@@ -4419,6 +4424,7 @@ tools.close_run = {
       new_must_fix_this_cycle: g.new_must_fix_this_cycle ?? [],
       unconfirmed_must_fix: g.unconfirmed_must_fix ?? [],
       late_findings: g.late_findings,
+      not_blind_reviewed: g.not_blind_reviewed ?? [],
       escalated_rejections: g.escalated_rejections ?? [],
     };
     pushEvent(state, `run closed (gate ${g.gate}): ${reason}`);
@@ -5171,7 +5177,15 @@ function campaignMatrices(state) {
 
 // ---------- implementation runs (spec-ralph) ----------
 
-const { implRuntimeTarget } = registerImplTools(tools, {
+// Old-rules creation (PD-1). Off unless test code turns it on: nothing reads an environment variable, a tool parameter
+// or a file for it, and the launcher and a direct run never call this. A build created while it is on carries
+// `rules_note` instead of the `rules: 2` stamp and skips the creation gate.
+let legacyRulesAllowed = false;
+export function setLegacyRules(on) {
+  legacyRulesAllowed = on === true;
+}
+
+const { implRuntimeTarget, startDeployment } = registerImplTools(tools, {
   ToolError,
   loadRun,
   saveRun,
@@ -5192,6 +5206,7 @@ const { implRuntimeTarget } = registerImplTools(tools, {
   requireInt,
   requireOpen,
   requireMinServerVersion,
+  legacyRules: () => legacyRulesAllowed,
   SERVER_VERSION,
   stateDir: STATE_DIR,
   runtimeStore,
@@ -5227,13 +5242,14 @@ tools.record_experiment_observation = {
 
 const deploymentToolNames = Orb.registerDeploymentTools(tools, {
   store: runtimeStore, ToolError,
-  resolveTarget(params) {
+  startDeployment(params) {
     const entry = loadIndex()[params.run_id];
     if (!entry) throw new ToolError("unknown run_id");
     const state = loadRun(params.run_id, { kind: entry.kind === "implement" ? "implement" : "review" });
     requireOpen(state);
     if (!state.runtime) throw new ToolError("this run has no OrbStack evidence contract");
-    return { config: state.runtime, target: entry.kind === "implement" ? implRuntimeTarget(state, params.lane_id) : reviewDeploymentTarget(state) };
+    const target = entry.kind === "implement" ? implRuntimeTarget(state, params.lane_id) : reviewDeploymentTarget(state);
+    return startDeployment(state, target, params);
   },
 });
 // ---------- lane mode: one tool, served to a review lane's CLI session ----------

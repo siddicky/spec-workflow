@@ -26,7 +26,8 @@ delete process.env.SPEC_RALPH_EXECUTOR_CMD;
 process.env.REVIEW_TRACKER_NO_STDIO = "1";
 process.env.REVIEW_TRACKER_STATE_DIR = path.join(root, "state");
 process.env.REVIEW_TRACKER_COMPANION_ROOT = path.join(rt, "companions");
-const { tools } = await import("../server/review-tracker.mjs");
+const { tools, setLegacyRules } = await import("../server/review-tracker.mjs");
+setLegacyRules(true); // these builds have no runtime and no recipe: old rules (PD-1)
 const impl = await import("../server/impl.mjs");
 const laneIter = await import("../bin/lane-iter.mjs");
 const delta = await import("../bin/check-delta.mjs");
@@ -1331,16 +1332,17 @@ try {
     await close(f.run);
   });
 
-  await test("review lenses: the plan reviewer is asked to judge a property row's rule, bounds, witness and broken configuration; the gate lens is told what credited means", async () => {
+  await test("review lenses: the plan reviewer checks grounding and gets no property-pin checklist (step 4); the blind discover lane gets neither", async () => {
     const lane = { lane: "codex", role: "verify", effort: "low", model: "gpt-6.2-sol" };
     const discover = { lane: "claude-blind", role: "discover", effort: "high", model: "claude-opus-5-5" };
     const repo = makeRepo(path.join(root, "lens"));
     const run = tools.create_run.run({ name: "lens", base_dir: repo, lanes: [lane, discover], require_skeleton: true });
     const verify = run.lanes.codex.prompt_skeleton;
-    assert.match(verify, /4\. Property pins \(a pin marked \[property: model\], its files under "## Property files"\): read each bound file\./);
-    for (const s of ["the rule: is it the promise the spec makes", "the bounds (Normal.cfg)", "the witness: does the normal configuration have to reach", "the broken configuration (Broken.cfg): does it differ from Normal.cfg only in the guard", "A property pin needs no example test of its own; do not ask for one."])
-      assert.ok(verify.includes(s), s);
-    assert.equal(run.lanes["claude-blind"].prompt_skeleton.includes("Property pins (a pin marked"), false, "the blind discover lane is not given the checklist");
+    assert.match(verify, /4\. Grounding: read the spec's `## Project state`\./);
+    for (const s of ["Property pins (a pin marked", "the bounds (Normal.cfg)", "the broken configuration (Broken.cfg)", "A property pin needs no example test of its own"])
+      assert.equal(verify.includes(s), false, s);
+    assert.equal(run.lanes["claude-blind"].prompt_skeleton.includes("Property pins (a pin marked"), false, "the blind discover lane is not given the property checklist");
+    assert.equal(run.lanes["claude-blind"].prompt_skeleton.includes("4. Grounding:"), false, "the blind discover lane is not given the grounding item");
     tools.close_run.run({ run_id: run.run_id, reason: "fixture complete", force: true });
   });
 } finally { fs.rmSync(root, { recursive: true, force: true }); }

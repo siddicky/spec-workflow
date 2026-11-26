@@ -70,7 +70,8 @@ process.env.REVIEW_TRACKER_COMPANION_ROOT = FAKE_ROOT;
 // most two minutes) until the test creates that file
 process.env.SPEC_RALPH_EXECUTOR_CMD = `d=$(basename "$PWD"); echo "$d start $(node -e 'console.log(Date.now())')" >> "$FAKE_LOG"; n=0; while [ -n "$FAKE_HOLD_EXEC" ] && [ ! -e "$FAKE_HOLD_EXEC" ] && [ $n -lt 1200 ]; do sleep 0.1; n=$((n+1)); done; echo "iter $SPEC_RALPH_ITER" >> "work-$d.txt"; echo "$d end $(node -e 'console.log(Date.now())')" >> "$FAKE_LOG"`;
 
-const { tools } = await import("../server/review-tracker.mjs");
+const { tools, setLegacyRules } = await import("../server/review-tracker.mjs");
+setLegacyRules(true); // these builds have no runtime and no recipe: old rules (PD-1)
 const write = (p, v) => { fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, typeof v === "string" ? v : JSON.stringify(v)); };
 const read = (p) => JSON.parse(fs.readFileSync(p, "utf8"));
 const readIf = (p) => { try { return read(p); } catch { return null; } };

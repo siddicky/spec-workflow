@@ -1,14 +1,15 @@
 #!/bin/zsh
 # Live test, kept OUT of run-all (like orbstack.mjs): the real example model (fixtures/tlc/checkout) through the real runner
-# (skills/spec-ralplan/scripts/tlc-check.sh) with real TLC. It needs Java 11+ (or docker) and the pinned tla2tools jar
+# (skills/spec-guard/scripts/tlc-check.sh) with real TLC. It needs Java 11+ (or docker) and the pinned tla2tools jar
 # ($TLA2TOOLS_JAR, or ~/.cache/tlc/tla2tools-1.7.4.jar, downloaded and sha256-verified when absent).
 #   zsh test/tlc-live.sh                     a local java
 #   FORCE_CONTAINER=1 zsh test/tlc-live.sh   the version-pinned JRE container, through docker (the first run pulls the image)
 # Expects P-3.1: holds with exit 0 for the example, the model directory byte-for-byte as it was (nothing written to the repo),
-# the one-argument form from a copy of the directory, and two broken variants deciding the other way.
+# the one-argument form from a copy of the directory, two broken variants deciding the other way, and the guard stage's
+# recording script (skills/spec-guard/scripts/guard-record.mjs) on the example with and without its broken configuration.
 set -u
 TD=${RT_TD:-${0:A:h}}
-RUNNER=$TD/../../skills/spec-ralplan/scripts/tlc-check.sh
+RUNNER=$TD/../../skills/spec-guard/scripts/tlc-check.sh
 MODEL=${TD:A}/fixtures/tlc/checkout
 unset TLC_CMD TLC_FORCE_CONTAINER
 [[ ${FORCE_CONTAINER:-} == 1 ]] && export TLC_FORCE_CONTAINER=1
@@ -55,6 +56,25 @@ mkdir -p $W/noretry; cp $MODEL/* $W/noretry/; sed 's/MaxAttempts = 2/MaxAttempts
 OUT=$(sh $RUNNER P-3.1 $W/noretry 2>&1); RC=$?
 check "the witness is never reached: not checked" "P-3.1: NOT CHECKED (witness never reached" "${OUT##*$'\n'}"
 is "...exit 2" 2 $RC
+
+print "== the recording script, with the real checker =="
+RECORD=$TD/../../skills/spec-guard/scripts/guard-record.mjs
+G=$W/guard; mkdir -p $G/specs $G/broken $G/asis
+cp $MODEL/* $G/asis/; cp $MODEL/* $G/broken/; cp $MODEL/Broken.cfg $G/broken/Normal.cfg   # the rule is false in the normal bounds
+print '{"kind":"implement","slug":"live","status":"closed","outcome":"complete"}' > $G/tracker.json
+printf '%s\n' '# Known issues: live' '' '| KI | From | Trigger | Signal in production | Fix if it happens | Status |' '|---|---|---|---|---|---|' \
+  '| KI-1 | plan F-1 | a retry after a timeout | two charges | send the key | open |' \
+  '| KI-2 | plan F-2 | a retry after a timeout | two charges | send the key | open |' > $G/specs/live.known-issues.md
+section() { awk -v h="## $1" '$0 == h { on = 1; print; next } /^## / { on = 0 } on' $G/specs/live.guards.md; }
+OUT=$(node $RECORD $G/specs live KI-1 $G/broken $G/tracker.json 2>&1); RC=$?
+is "guard-record on the model with the broken configuration: exit 1" 1 $RC
+check "...the section for KI-1 has result failed" "- Result: failed" "$(section KI-1)"
+check "...and the counterexample trace" "State 1:" "$(section KI-1)"
+check "...and the Status cell says guard failed" "guard failed" "$(grep '^| KI-1 ' $G/specs/live.known-issues.md)"
+OUT=$(node $RECORD $G/specs live KI-2 $G/asis $G/tracker.json 2>&1); RC=$?
+is "guard-record on the same model as it is: exit 0" 0 $RC
+check "...the section for KI-2 has result pass" "- Result: pass" "$(section KI-2)"
+check "...and the Status cell says guarded" "guarded" "$(grep '^| KI-2 ' $G/specs/live.known-issues.md)"
 
 print "\n$pass passed, $fail failed"
 [[ $fail -eq 0 ]]
