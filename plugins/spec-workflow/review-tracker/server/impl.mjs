@@ -164,9 +164,25 @@ const LIGHT_GATE_MAX_LINES = 150;
 const DOC_PATH_RE = /(^|\/)(docs?)\/|\.(md|mdx|rst|txt|adoc)$/i;
 // File paths a plan step declares (backticked, e.g. on its "Files:" line): route_wave keeps two lanes off the same file.
 const PATH_EXT_RE = /\.(py|pyi|js|mjs|cjs|jsx|ts|tsx|go|rs|java|kt|rb|php|cs|swift|c|h|cc|cpp|hpp|md|mdx|rst|txt|json|ya?ml|toml|ini|cfg|sql|sh|zsh|css|scss|html|vue|svelte|lock)$/i;
+// A "Builds on:" line (and the bullet lines of backticked spans that continue it) names files a step reads, not files it
+// declares: declaredPaths leaves them out, so they never keep two steps out of one wave.
+const BUILDS_RE = /^builds\s+on\s*:\s*(.*)$/i;
+const SPANS_ONLY_RE = /^\s*(?:[-*+]\s+)?(?:`[^`]+`[\s,;]*)+$/;
+function withoutBuildsOn(text) {
+  const kept = [];
+  let inBuilds = false;
+  for (const line of String(text ?? "").split("\n")) {
+    if (BUILDS_RE.test(bareLine(line))) inBuilds = true;
+    else if (!(inBuilds && SPANS_ONLY_RE.test(line))) {
+      inBuilds = false;
+      kept.push(line);
+    }
+  }
+  return kept.join("\n");
+}
 export function declaredPaths(text) {
   const out = new Set();
-  for (const m of String(text ?? "").matchAll(/`([^`\s]+)`/g)) {
+  for (const m of withoutBuildsOn(text).matchAll(/`([^`\s]+)`/g)) {
     const p = m[1].replace(/^\.\//, "").replace(/[:#].*$/, "");
     if (p.includes("://")) continue;
     if (PATH_EXT_RE.test(p) && (p.includes("/") || /^[\w.-]+$/.test(p))) out.add(p);
@@ -271,6 +287,8 @@ function parseSteps(lines) {
       depends: meta.depends,
       depends_unparsed: meta.unparsed,
       repo: meta.repo,
+      builds_on: meta.buildsOn,
+      builds_unparsed: meta.buildsUnparsed,
       declares_files: declaredPaths(full).length > 0,
       files: declaredPaths(full),
     };
@@ -286,6 +304,15 @@ const FILES_RE = /^files(?:\s+[a-z]+)?\s*:/i;
 // "Repo: api" — the repo (an alias from the plan's "## Repos") a step of a multi-repo plan changes
 const REPO_LINE_RE = /^repo\s*:\s*(.*)$/i;
 const bareLine = (l) => l.replace(/[*_]+/g, "").trim().replace(/^[-+]\s+/, "").trim();
+// the backticked repo-relative paths of a "Builds on:" value (a span with a space or a URL is no path)
+function buildsPaths(text) {
+  const out = [];
+  for (const m of String(text).matchAll(/`([^`\s]+)`/g)) {
+    const p = m[1].replace(/^\.\//, "").replace(/[:#].*$/, "");
+    if (p && !p.includes("://") && !out.includes(p)) out.push(p);
+  }
+  return out;
+}
 function stepMeta(body) {
   const depends = new Set();
   const unparsed = [];
@@ -293,8 +320,30 @@ function stepMeta(body) {
   let inFiles = false;
   let sawDepends = false;
   let repo = null;
+  // "Builds on:": null without the line, else the repo-relative paths it cites ([] for "nothing (new)")
+  let buildsOn = null;
+  const buildsUnparsed = [];
+  let inBuilds = false;
   for (const line of body) {
     const bare = bareLine(line);
+    const bm = bare.match(BUILDS_RE);
+    if (bm) {
+      inBuilds = true;
+      inFiles = false;
+      lines.push(line);
+      buildsOn ??= [];
+      const cited = buildsPaths(line.replace(/^[^:]*:/, ""));
+      buildsOn.push(...cited.filter((p) => !buildsOn.includes(p)));
+      if (!cited.length && !/^\W*(nothing|none|n\/a)\b/i.test(bm[1].trim())) buildsUnparsed.push(bm[1].trim());
+      continue;
+    }
+    if (inBuilds && SPANS_ONLY_RE.test(line)) {
+      lines.push(line);
+      const cited = buildsPaths(line);
+      buildsOn.push(...cited.filter((p) => !buildsOn.includes(p)));
+      continue;
+    }
+    inBuilds = false;
     const rm = bare.match(REPO_LINE_RE);
     if (rm && repo === null) {
       inFiles = false;
@@ -322,7 +371,7 @@ function stepMeta(body) {
     if (inFiles && /^\s*(?:[-*+]\s+)?(?:`[^`]+`[\s,;]*)+$/.test(line)) lines.push(line);
     else inFiles = false;
   }
-  return { depends: sawDepends ? [...depends].sort((a, b) => a - b) : null, unparsed, lines, repo };
+  return { depends: sawDepends ? [...depends].sort((a, b) => a - b) : null, unparsed, lines, repo, buildsOn, buildsUnparsed };
 }
 
 // Dependency cycles among plan steps, each named as "step a -> step b -> step a".
@@ -634,10 +683,61 @@ export const SR_REPO_RE = /^SR_REPO=([A-Za-z0-9][A-Za-z0-9._-]*)\s+/;
 export const checkRepo = (cmd) => String(cmd ?? "").match(SR_REPO_RE)?.[1] ?? null;
 const withRepo = (alias, cmd) => (alias ? `SR_REPO=${alias} ${cmd}` : cmd);
 
+// "Builds on:" (PD-12): a path a step cites must be in the tree of the base commit of its repo, or declared by a step it
+// depends on (directly or through others) in the same repo; the working directory and the files of steps it does not
+// depend on do not count. A step with no "Builds on:" line is a warning. `where(alias)` -> [repo directory, base commit].
+function buildsOnFindings(steps, where, multi, problems, warnings) {
+  const byNumber = new Map(steps.map((s) => [s.n, s]));
+  const inTree = (dir, commit, p) => spawnSync("git", ["-C", dir, "cat-file", "-e", `${commit}:${p}`], { stdio: "ignore" }).status === 0;
+  for (const s of steps) {
+    if (s.builds_on === null) {
+      warnings.push(`step ${s.n}: no "Builds on:" line (backticked repo-relative paths, or "nothing (new)"), so what the step needs from the base is not checked`);
+      continue;
+    }
+    for (const u of s.builds_unparsed) warnings.push(`step ${s.n}: "Builds on: ${u.slice(0, 80)}" names no backticked path and is not "nothing (new)"; ignored`);
+    const [dir, commit] = where(multi ? s.repo : null);
+    if (!dir || !commit || !s.builds_on.length) continue;
+    const declaredBefore = new Set();
+    const seen = new Set([s.n]);
+    const queue = [...(s.depends ?? [])];
+    while (queue.length) {
+      const n = queue.shift();
+      if (seen.has(n)) continue;
+      seen.add(n);
+      const dep = byNumber.get(n);
+      if (!dep) continue;
+      if (!multi || dep.repo === s.repo) for (const f of dep.files) declaredBefore.add(f);
+      queue.push(...(dep.depends ?? []));
+    }
+    for (const p of s.builds_on)
+      if (!declaredBefore.has(p) && !inTree(dir, commit, p))
+        problems.push(`step ${s.n}: "Builds on" cites ${p}, which is not in ${multi ? `repo ${s.repo}'s ` : "the "}base commit ${commit} and is not declared in the Files of a step it depends on`);
+  }
+}
+
+// PD-12, the plan preview's base commit of a repo: the tip of the recipe's base_branch when the repo has a readable recipe,
+// else the checked-out commit. -> {commit, source}; commit is null when it cannot be found (source says why).
+export function previewBase(repo) {
+  const rev = (ref) => {
+    const r = spawnSync("git", ["-C", repo, "rev-parse", "--verify", "--quiet", ref], { encoding: "utf8" });
+    return r.status === 0 ? r.stdout.trim() : null;
+  };
+  let branch = null;
+  try {
+    const loaded = loadRecipe(repo);
+    if (loaded.exists && loaded.recipe && typeof loaded.recipe.base_branch === "string" && loaded.recipe.base_branch.trim()) branch = loaded.recipe.base_branch;
+  } catch { /* no readable recipe */ }
+  if (branch === null) return { commit: rev("HEAD^{commit}"), source: "checked-out commit (the repo has no readable environment recipe)" };
+  const tip = rev(`refs/heads/${branch}^{commit}`);
+  return tip ? { commit: tip, source: `tip of the recipe's base_branch ${branch}` } : { commit: null, source: `the recipe's base_branch ${branch} is not a branch of the repo` };
+}
+
 // P7/P13: tasks are top-level steps; an AC delivered by exactly one step is that task's local check,
 // every other AC check is a merge check. `ws` ({repos: {alias: absolute path}}) parses a multi-repo plan ("## Repos"):
 // each step is bound to its repo, each check resolved, linted and run in its repo; `repo` is then unused.
-export function parsePlan(text, pathEnv, repo, ws = null) {
+// `base` is the commit "Builds on:" paths are checked in (PD-12): a commit for a single-repo plan, {alias: commit} for a
+// multi-repo plan. Without it the rule is not applied (a caller with no repo to look in).
+export function parsePlan(text, pathEnv, repo, ws = null, base = null) {
   // The login PATH is fixed for this parse. Explicit paths still resolve against each check's repo.
   const commandCache = new Map();
   const secs = sections(text);
@@ -711,6 +811,7 @@ export function parsePlan(text, pathEnv, repo, ws = null) {
     for (const u of s.depends_unparsed) warnings.push(`step ${s.n}: "Depends on: ${u.slice(0, 80)}" names no step number; ignored`);
   }
   for (const c of dependencyCycles(steps)) problems.push(`dependency cycle: ${c}`);
+  if (base) buildsOnFindings(steps, aliases ? (a) => [ws.repos[a], base?.[a]] : () => [repo, base], aliases !== null, problems, warnings);
   if (steps.length && !steps.some((s) => s.depends !== null))
     warnings.push('the plan has no "Depends on" line at all: routing will use plan order and file overlap only');
   for (const s of steps)
@@ -822,6 +923,7 @@ export function parsePlan(text, pathEnv, repo, ws = null) {
       plan_step: String(s.n),
       step_text: s.text,
       depends_on: (s.depends ?? []).filter((n) => stepNums.has(n) && n !== s.n).map((n) => `T-${n}`),
+      ...(s.builds_on ? { builds_on: s.builds_on } : {}),
       ac_refs: mine.map((a) => a.ac),
       local_checks: local.map((a) => ({ ac: a.ac, ...a.check })),
       attest_only: local.length === 0,
@@ -2681,7 +2783,7 @@ export function registerImplTools(tools, H) {
         if (err instanceof ToolError) throw err;
       }
     }
-    const parsed = parsePlan(planText, pathEnv, null, { repos });
+    const parsed = parsePlan(planText, pathEnv, null, { repos }, Object.fromEntries(Object.entries(repos).map(([a, p]) => [a, git(p, ["rev-parse", "--verify", "HEAD"], { allowFail: true })])));
     if (cfg.preflight) {
       const problems = buildProblems(cfg, parsed, repos);
       for (const claim of WS.liveClaims(st0, Object.keys(repos))) {
@@ -2981,7 +3083,7 @@ export function registerImplTools(tools, H) {
         const held = WS.liveClaims(st, Object.keys(st.claims)).filter((c) => c.path === repo);
         if (held.length) throw new ToolError(`${repo} is held by open workspace run ${held[0].run_id} (${held[0].slug}, repo ${held[0].alias}): close it before starting a run on this repo alone`);
       }
-      const parsed = parsePlan(planText, pathEnv, repo);
+      const parsed = parsePlan(planText, pathEnv, repo, null, git(repo, ["rev-parse", "--verify", "HEAD"], { allowFail: true }));
       const repos = { repo };
       if (preflight) {
         const problems = buildProblems(cfg, parsed, repos);
