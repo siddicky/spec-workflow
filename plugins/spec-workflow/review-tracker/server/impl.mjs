@@ -1353,13 +1353,16 @@ export function registerImplTools(tools, H) {
       const from = callSource.compose_file === undefined && callSource.recipe === undefined ? (s.runtime ?? {}) : callSource;
       return H.runtimeStore.start(s.run_id, target, { compose_file: from.compose_file, recipe: from.recipe });
     };
-    const build = s.mode === "implement";
-    const strict = build && s.rules === 2;
+    // a wave-gate review run starts its deployments under its new-rules parent build's rules (its recipe location and pinned hash)
+    const parent = s.gate_for ? H.loadRun(s.gate_for, { kind: "implement" }) : null;
+    const owner = parent?.rules === 2 ? parent : s;
+    const build = owner.mode === "implement";
+    const strict = build && owner.rules === 2;
     let decision;
     try {
       // a build reads its recipes where the build was created (never a lane's worktree); a review reads its target's repos
-      const environment = build ? buildEnvironmentNow(s) : Orb.targetEnvironment(stateDirFor(process.env), target);
-      decision = Orb.deploymentSource(environment, { given, strict, expectedHash: strict ? Orb.environmentHash(s.environment, multi(s)) : null, unapprovedMessage: unapprovedProblem, reapprovedMessage: REAPPROVED });
+      const environment = build ? buildEnvironmentNow(owner) : Orb.targetEnvironment(stateDirFor(process.env), target);
+      decision = Orb.deploymentSource(environment, { given, strict, expectedHash: strict ? Orb.environmentHash(owner.environment, multi(owner)) : null, unapprovedMessage: unapprovedProblem, reapprovedMessage: REAPPROVED });
     } catch (err) { throw new ToolError(err.message); }
     if (decision.source === "discover") return legacy();
     const environment = decision.environment;
