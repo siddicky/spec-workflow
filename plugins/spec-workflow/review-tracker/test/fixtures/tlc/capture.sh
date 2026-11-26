@@ -1,13 +1,13 @@
 #!/bin/sh
 # Re-records captured/*.out and captured/*.rc: real TLC 2.19 (tla2tools 1.7.4) output for variants of checkout/, taken
-# through the real runner (skills/spec-ralplan/scripts/tlc-check.sh) so the arguments and the redirection are exactly
+# through the real runner (skills/spec-guard/scripts/tlc-check.sh) so the arguments and the redirection are exactly
 # the ones the runner uses. Needs java 11+ and the pinned jar ($TLA2TOOLS_JAR or the runner's cache path).
 # Each fixture is the output of one TLC run (<name>.out) and its exit code (<name>.rc). Which variant and which of the
 # runner's three runs produced it is listed in captured/README.md. Re-running rewrites the files: only the times, pids,
 # seeds and fingerprint numbers inside them change.
 set -eu
 HERE=$(cd "$(dirname "$0")" && pwd)
-RUNNER=$HERE/../../../../skills/spec-ralplan/scripts/tlc-check.sh
+RUNNER=$HERE/../../../../skills/spec-guard/scripts/tlc-check.sh
 MODEL=$HERE/checkout
 OUT=$HERE/captured
 JAR=${TLA2TOOLS_JAR:-${XDG_CACHE_HOME:-$HOME/.cache}/tlc/tla2tools-1.7.4.jar}

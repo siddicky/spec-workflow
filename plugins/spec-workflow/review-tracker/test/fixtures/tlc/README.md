@@ -1,6 +1,6 @@
 # TLC fixtures
 
-- `checkout/`: a tiny real model for the property-pin runner (`skills/spec-ralplan/scripts/tlc-check.sh`). One purchase with
+- `checkout/`: a tiny real model for the property-pin runner (`skills/spec-guard/scripts/tlc-check.sh`). One purchase with
   retries and an idempotency key; the rule is "at most one recorded charge" (`Rules.tla`), the witness is a timeout, then a
   retry, then the late response processed. `Normal.cfg` has the key on, `Broken.cfg` only switches it off (`UseKey = FALSE`).
   30 distinct states in the normal bounds. `Checkout.tla` is the body (unbound in a plan).
