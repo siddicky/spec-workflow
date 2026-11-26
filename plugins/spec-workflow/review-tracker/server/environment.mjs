@@ -205,6 +205,22 @@ function composeProblems(compose, services) {
   return problems;
 }
 
+// The secret file paths of a recipe, one canonical repo-relative form per path ("./.env", "a/../.env" and ".env/" are one
+// file; each file once, in the order written). Entries that are not strings or leave the repo are left out: validation
+// names them. Every consumer (the copies into worktrees, the snapshot exclusions, the pass checks) reads this list and
+// never the entries as written.
+export function secretFilesOf(recipe) {
+  const list = isObject(recipe) && Array.isArray(recipe.secret_files) ? recipe.secret_files : [];
+  const out = [];
+  for (const entry of list) {
+    if (!nonEmptyString(entry) || path.isAbsolute(entry) || path.win32.isAbsolute(entry)) continue;
+    const norm = normalizeRelPath(entry, "secret_files entry");
+    if (norm.problem || norm.value === "." || norm.value === ".." || norm.value.startsWith("../")) continue;
+    if (!out.includes(norm.value)) out.push(norm.value);
+  }
+  return out;
+}
+
 // the recipe's problems, for already-parsed JSON; root is the repo checkout (secret files are checked against it)
 function validate(root, recipe) {
   if (!isObject(recipe)) return ["the recipe must be a JSON object"];
@@ -214,7 +230,7 @@ function validate(root, recipe) {
   for (const key of Object.keys(recipe)) {
     if (!TOP_KEYS.includes(key) && key !== "compose_file") problems.push(`unknown top-level key ${key}`);
   }
-  if (recipe.base_branch !== undefined && !nonEmptyString(recipe.base_branch)) problems.push("base_branch must be a non-empty string");
+  if (!nonEmptyString(recipe.base_branch)) problems.push("base_branch is required and must be a non-empty string: the branch a build starts from");
   if (recipe.setup_cmds !== undefined && !(Array.isArray(recipe.setup_cmds) && recipe.setup_cmds.every(nonEmptyString))) {
     problems.push("setup_cmds must be a list of non-empty strings");
   }
@@ -246,7 +262,9 @@ function validate(root, recipe) {
   return problems;
 }
 
-// -> { path, root, exists, recipe, sha256, problems }; sha256 is of the file's bytes, null when there is no file
+// -> { path, root, exists, recipe, sha256, problems, secret_files }; sha256 is of the file's bytes, null when there is no
+// file; secret_files is the canonical list (secretFilesOf), also when the recipe is invalid (a snapshot leaves them out
+// whatever the recipe's state)
 export function loadRecipe(repo) {
   const root = recipeRoot(repo);
   const file = path.join(root, RECIPE_DIR, RECIPE_FILE);
@@ -254,16 +272,20 @@ export function loadRecipe(repo) {
   try {
     bytes = fs.readFileSync(file);
   } catch {
-    return { path: file, root, exists: false, recipe: null, sha256: null, problems: [`no recipe at ${file}`] };
+    return { path: file, root, exists: false, recipe: null, sha256: null, problems: [`no recipe at ${file}`], secret_files: [] };
   }
   const hash = sha256(bytes);
   let recipe;
   try {
     recipe = JSON.parse(bytes.toString("utf8"));
   } catch (e) {
-    return { path: file, root, exists: true, recipe: null, sha256: hash, problems: [`the recipe is not valid JSON: ${e.message}`] };
+    return { path: file, root, exists: true, recipe: null, sha256: hash, problems: [`the recipe is not valid JSON: ${e.message}`], secret_files: [] };
   }
-  return { path: file, root, exists: true, recipe, sha256: hash, problems: validate(root, recipe) };
+  const problems = validate(root, recipe);
+  const secret_files = secretFilesOf(recipe);
+  // a valid recipe is handed on with its secret_files already canonical, so no consumer sees the spelling as written
+  if (!problems.length && isObject(recipe) && Array.isArray(recipe.secret_files)) recipe.secret_files = secret_files;
+  return { path: file, root, exists: true, recipe, sha256: hash, problems, secret_files };
 }
 
 // ---- approval record (PD-3)
@@ -298,7 +320,7 @@ export function approvedRecipe(stateDir, repo) {
   if (record.sha256 !== loaded.sha256) {
     return { approved: false, reason: "hash-differs", detail: "the recipe changed since it was approved; the operator runs bin/approve-environment.mjs again" };
   }
-  return { approved: true, recipe: loaded.recipe, sha256: loaded.sha256, path: loaded.path };
+  return { approved: true, recipe: loaded.recipe, sha256: loaded.sha256, path: loaded.path, secret_files: loaded.secret_files };
 }
 
 // Called only by bin/approve-environment.mjs (an operator at a terminal); never by a tracker tool.

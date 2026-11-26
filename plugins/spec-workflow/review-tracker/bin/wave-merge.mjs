@@ -24,7 +24,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import {
-  AS_SPEC_RALPH, InfraError, assertWorktree, branchExists, checkList, git, headSha, mergeInProgress, readJson,
+  AS_SPEC_RALPH, InfraError, assertWorktree, branchExists, checkList, git, headSha, mergeInProgress, placeSecretFiles, readJson,
   required, runCheck, runCheckRow, runMain, seconds,
 } from "./lane-iter.mjs";
 import { checkResult, checkPassed, environmentReceipt, failureEvidence, signatureDelta, applyDelta, failureSignatures } from "./check-delta.mjs";
@@ -38,6 +38,12 @@ export { failureSignatures };
 // The key a command's run is shared under: a check with bound property files is compared with them before it runs.
 const runKey = (c) => (c.property?.files?.length ? `${c.cmd}\0${JSON.stringify(c.property.files)}` : c.cmd);
 
+function secretList(value, what) {
+  if (value === undefined) return [];
+  if (!Array.isArray(value) || !value.every((f) => typeof f === "string" && f)) throw new InfraError(`${what}: want a list of repo-relative paths`);
+  return value;
+}
+
 function readManifest(file) {
   const m = readJson(file, "manifest");
   if (!m || !Array.isArray(m.lanes) || !m.lanes.every((l) => l && typeof l.id === "string" && typeof l.branch === "string" && l.branch))
@@ -47,6 +53,7 @@ function readManifest(file) {
   if (m.repos !== undefined) {
     if (!Array.isArray(m.repos) || !m.repos.length || !m.repos.every((r) => r && typeof r.alias === "string" && r.alias && [r.repo, r.worktree, r.branch].every((x) => typeof x === "string" && x) && Array.isArray(r.lanes)))
       throw new InfraError(`manifest ${file}: want "repos": [{"alias","repo","worktree","branch","lanes":[...]}]`);
+    for (const r of m.repos) secretList(r.secret_files, `manifest ${file} repos.${r.alias}.secret_files`);
     for (const r of m.repos)
       if (!r.lanes.every((l) => l && typeof l.id === "string" && typeof l.branch === "string" && l.branch)) throw new InfraError(`manifest ${file}: repos.${r.alias}.lanes: want [{"id","task_id","branch"}]`);
   }
@@ -61,6 +68,8 @@ function readManifest(file) {
     local: checkList(checks.local, `manifest ${file} checks.local`),
     baseline: m.baseline === true,
     setup: m.setup ?? [],
+    // the recipe's secret files (PD-10), repo-relative: top level for one repo, per entry of repos[] for a workspace
+    secretFiles: secretList(m.secret_files, `manifest ${file} secret_files`),
   };
 }
 
@@ -124,6 +133,8 @@ async function workspaceMerge(flags, outDir, partial, manifest) {
   // Setup runs before the baseline (on the bases) and again after the merge (see waveMerge).
   const runSetup = async (prefix) => {
     const results = [];
+    // the secret files are in every worktree before a setup command runs there (a merge may have dropped one that git stopped ignoring)
+    for (const r of repos) placeSecretFiles(r.repo, r.worktree, r.secret_files ?? []);
     for (const entry of manifest.setup) {
       const r = await runCheck(entry.cmd, { cwd: cwdOf(entry.cmd), pathEnv, extraEnv, timeoutSec: 900, log: path.join(outDir, `${prefix}-${results.length + 1}.log`) });
       results.push({ ...entry, ...r });
@@ -249,6 +260,7 @@ async function waveMerge(flags, outDir, partial) {
   // (untracked files) is back.
   const runSetup = async (prefix) => {
     const results = [];
+    placeSecretFiles(repo, wt, manifest.secretFiles);
     for (const entry of manifest.setup) {
       const r = await runCheck(entry.cmd, { cwd: wt, pathEnv, timeoutSec: 900, log: path.join(outDir, `${prefix}-${results.length + 1}.log`) });
       results.push({ ...entry, ...r });

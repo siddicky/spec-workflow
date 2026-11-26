@@ -33,7 +33,8 @@ import { reservePort, legacyPort } from "./ports.mjs";
 import * as OR from "./orchestration.mjs";
 import * as RT from "./ready-time.mjs";
 import * as REX from "./rex.mjs";
-import { approvedRecipe, stateDirFor } from "./environment.mjs";
+import { approvedRecipe, loadRecipe, stateDirFor, readPassRecord, writePassRecord, deletePassRecord } from "./environment.mjs";
+import { runEnvironmentPreflight } from "./env-preflight.mjs";
 // Durable writes; the test runner turns fsync off (it dominates run time under parallel load). Production keeps it.
 const FSYNC = process.env.REVIEW_TRACKER_NO_FSYNC !== "1";
 // The baseline matcher lives with wave-merge; a copy of the server without bin/ (the test harness) keeps the stored
@@ -1250,7 +1251,8 @@ export function registerImplTools(tools, H) {
       const own = lane && laneRepo(s, lane) === id;
       const dir = own ? lane.worktree : lane && !fs.existsSync(mergeWt(s, id)) ? repoPath(s, id) : mergeWt(s, id);
       const head = own ? expected ?? lane.last_head_sha : lane ? waveBase(s, wave, id) : multi(s) ? expected?.[id] ?? wave.merge?.heads?.[id] : expected ?? wave.merge?.head_sha;
-      return { rel, dir, head };
+      // PD-10: a snapshot of a new-rules run leaves the recipe's secret files out by name, whatever the worktree's ignore rules say
+      return { rel, dir, head, exclude: secretFilesOf(s, id).map((f) => path.resolve(dir, f)) };
     });
     return {
       key: lane ? `lane:${lane.id}:${lane.attempt_id ?? lane.current_iter}` : `merge:${wave.n}:${wave.merge_assigned?.attempt_id ?? "-"}`,
@@ -2259,11 +2261,29 @@ export function registerImplTools(tools, H) {
       }
     }
     const rules2 = !H.legacyRules?.();
-    return [
+    const all = [
       ...problems,
       ...runtimeProblems(cfg.runtime, cfg.requireRuntimeCoverage || rules2, parsed, rules2 && isObject(cfg.unprovable) ? cfg.unprovable : null, rules2),
       ...(rules2 ? newRulesProblems(cfg, parsed, repos) : []),
     ];
+    // PD-4: with nothing else wrong, a build starts only after a preflight that passed for this recipe, base commit, path_env
+    // and set of repos (the dry run itself does not count a missing pass record as a problem)
+    if (rules2 && !cfg.preflight && !all.length) all.push(...passProblems(cfg, parsed, repos));
+    return all;
+  }
+
+  function passProblems(cfg, parsed, repos) {
+    const stateDir = stateDirFor(process.env);
+    const set = [...new Set(Object.values(repos).map(String))].sort();
+    const problems = [];
+    for (const [alias, repo] of Object.entries(repos)) {
+      const label = alias === "repo" && !parsed.repos ? repo : `repo ${alias} (${repo})`;
+      const pass = readPassRecord(stateDir, repo);
+      const head = git(repo, ["rev-parse", "--verify", "HEAD"], { allowFail: true });
+      if (!(pass && pass.recipe_sha256 === recipeOf(repo).sha256 && pass.base_commit === head && pass.path_env === cfg.pathEnv && isDeepStrictEqual(pass.repos, set)))
+        problems.push(`${label}: no preflight pass matches the current recipe, base commit, path_env and set of repos; run preflight_impl_run with the same arguments first`);
+    }
+    return problems;
   }
 
   const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
@@ -2319,6 +2339,59 @@ export function registerImplTools(tools, H) {
     };
   };
   const setupFromRecipe = (repo) => recipeOf(repo).recipe?.setup_cmds ?? [];
+  // the recipe's secret files of a repo, as the canonical list environment.mjs makes (a legacy-rules build has none)
+  const secretFromRecipe = (repo) => (H.legacyRules?.() ? [] : loadRecipe(repo).secret_files);
+
+  // PD-4: the pass records of the repos of a request. Deleted by every new-rules preflight before it does anything else,
+  // and by a successful creation (one pass, one build).
+  const requestRepos = (params) => {
+    try {
+      if (typeof params.repo === "string") {
+        const top = git(abs(params.repo, "repo"), ["rev-parse", "--show-toplevel"], { allowFail: true });
+        return [fs.realpathSync(top ?? abs(params.repo, "repo"))];
+      }
+      if (typeof params.workspace === "string") {
+        const root = WS.findWorkspace(abs(params.workspace, "workspace"));
+        const all = WS.workspaceRepos(root);
+        let wanted = Object.keys(all);
+        try {
+          const declared = planRepos(fs.readFileSync(abs(params.plan_path, "plan_path"), "utf8"));
+          if (declared && !declared.problems.length) wanted = declared.aliases.filter((a) => Object.hasOwn(all, a));
+        } catch { /* an unreadable plan: every repo of the workspace */ }
+        return wanted.map((a) => all[a]);
+      }
+    } catch { /* a request that names no repo has no record to delete */ }
+    return [];
+  };
+  const dropPassRecords = (repos) => {
+    for (const repo of repos) {
+      try { deletePassRecord(stateDirFor(process.env), repo); } catch { /* nothing to delete */ }
+    }
+  };
+
+  // The preflight's environment checks (PD-4, PD-10), run when a new-rules request has no build problem. A full pass writes
+  // the pass record of every repo, for this recipe hash, base commit, path_env and set of repos.
+  async function environmentChecks(cfg, repos, workspaceRoot) {
+    const stateDir = stateDirFor(process.env);
+    const result = await runEnvironmentPreflight({ repos, pathEnv: cfg.pathEnv, stateDir, workspaceRoot });
+    const environment = [...result.environment];
+    if (result.ok) {
+      // a recipe re-approved or a branch moved while the checks ran: what passed is not what a build would start from
+      const moved = Object.entries(repos).filter(([alias, repo]) => approvedRecipe(stateDir, repo).sha256 !== result.recipes[alias] || git(repo, ["rev-parse", "--verify", "HEAD"], { allowFail: true }) !== result.base[alias]);
+      if (moved.length) environment.push({ kind: "recipe", item: moved.map(([alias]) => alias).join(", "), ok: false, detail: "the recipe or the base commit changed while the preflight ran; run it again" });
+      else for (const [alias, repo] of Object.entries(repos)) writePassRecord(stateDir, repo, { recipe_sha256: result.recipes[alias], base_commit: result.base[alias], path_env: cfg.pathEnv, repos: Object.values(repos) });
+    }
+    return { ready: environment.every((e) => e.ok), environment };
+  }
+
+  // the secret files of a repo of a new-rules run: what the run was created with and what the recipe names now, both
+  // canonical (a recipe edited later cannot bring a name out of an exclusion)
+  const secretFilesOf = (s, id = SOLO) => {
+    if (s.rules !== 2) return [];
+    let current = [];
+    try { current = loadRecipe(repoPath(s, id)).secret_files; } catch { /* a recipe that cannot be read names none */ }
+    return [...new Set([...(repoOf(s, id).secret_files ?? []), ...current])];
+  };
 
   // every claim a build must prove (PD-6): each acceptance criterion, pin and Verification command, and each plan step with no criterion
   const requiredClaims = (parsed) => [
@@ -2482,7 +2555,7 @@ export function registerImplTools(tools, H) {
     if (problems.length) throw new ToolError(problems.join("\n"));
   }
 
-  function createWorkspaceRun(params, wsIn, cfg) {
+  async function createWorkspaceRun(params, wsIn, cfg) {
     const { planPath, planText, planSha, pathEnv, qaServers } = cfg;
     const root = WS.findWorkspace(wsIn);
     if (!root || root !== fs.realpathSync(wsIn)) throw new ToolError(`${wsIn} is not a workspace root: it has no ${WS.MARKER} (create one: {"id": "<name>"}; every child directory that is a git repo becomes a repo of the workspace)`);
@@ -2547,7 +2620,10 @@ export function registerImplTools(tools, H) {
       for (const claim of WS.liveClaims(st0, Object.keys(repos))) {
         problems.push(`repo ${claim.alias} is held by open workspace run ${claim.run_id} (${claim.slug})`);
       }
-      return { ready: !problems.length, problems, warnings: parsed.warnings };
+      const out = { ready: !problems.length, problems, warnings: parsed.warnings };
+      // a new-rules request with no build problem has its environment checked end to end: one deployment for the request
+      if (!problems.length && !H.legacyRules?.()) Object.assign(out, await environmentChecks(cfg, repos, root));
+      return out;
     }
     checkBuild(cfg, parsed, repos);
     const warnings = [...parsed.warnings];
@@ -2578,6 +2654,7 @@ export function registerImplTools(tools, H) {
           integration_branch: `spec-ralph/${slug}-${run8}/integration`,
           remote_refs: snapRefs(trackerFile, remoteRefs(p)),
           setup_cmds: setupFor(a),
+          ...(H.legacyRules?.() ? {} : { secret_files: secretFromRecipe(p) }),
         };
     } catch (err) {
       // nothing was created: give the repos back (a claim whose tracker never appears would also lapse by itself)
@@ -2618,6 +2695,7 @@ export function registerImplTools(tools, H) {
       ensureIntegration(s);
       H.finishCapture?.(s);
       syncWorkspace(s);
+      if (!H.legacyRules?.()) dropPassRecords(Object.values(repos));
       return summary(s, { resumed: false, note: "route_wave next: propose the plan's task ids as candidates" });
     });
   }
@@ -2840,7 +2918,10 @@ export function registerImplTools(tools, H) {
       const repos = { repo };
       if (preflight) {
         const problems = buildProblems(cfg, parsed, repos);
-        return { ready: !problems.length, problems, warnings: parsed.warnings };
+        const out = { ready: !problems.length, problems, warnings: parsed.warnings };
+        // a new-rules request with no build problem has its environment checked end to end
+        if (!problems.length && !H.legacyRules?.()) Object.assign(out, await environmentChecks(cfg, repos, null));
+        return out;
       }
       checkBuild(cfg, parsed, repos);
       const setupCmds = !H.legacyRules?.() ? setupFromRecipe(repo) : (params.setup_cmds ?? detectSetup(repo));
@@ -2929,6 +3010,7 @@ export function registerImplTools(tools, H) {
           manual_verification: parsed.manualVerification,
           ...rulesFields(cfg, repos),
           setup_cmds: setupCmds,
+          ...(H.legacyRules?.() ? {} : { secret_files: secretFromRecipe(repo) }),
           qa_mcp_servers: qaServers,
           gate_lanes: gateLanes,
           warnings,
@@ -2951,15 +3033,17 @@ export function registerImplTools(tools, H) {
         }
         ensureIntegration(s);
         H.finishCapture?.(s);
+        if (!H.legacyRules?.()) dropPassRecords([repo]);
         return summary(s, { resumed: false, note: "route_wave next: propose the plan's task ids as candidates" });
       });
     },
   };
 
   tools.preflight_impl_run = {
-    description: "Validate a proposed implementation run without creating state, branches, worktrees or deployments. Returns independently detectable plan, worktree and runtime check problems together.",
+    description: "Validate a proposed implementation run without creating state, branches or lanes. Returns independently detectable plan, worktree and runtime check problems together. For a new-rules request with no such problem it then checks the approved environment recipe of every repo end to end and returns `environment: [{kind, item, ok, detail}]` (ready is false when any item fails; it stops at no failure): in a temporary detached worktree of each repo's base commit, the secret files copied from the checkout, each setup command (with the request's path_env), each tool's argv (exit 0 required), and ONE deployment of the approved recipe on the base commit (a workspace: one deployment of the union of its repos' models, not one per repo) with each listed service reported running and healthy or not. The dry run starts and stops that deployment and removes the temporary worktrees; the operator's checkout is not touched. A full pass writes the pass record create_impl_run needs for this recipe, base commit, path_env and set of repos; every new-rules preflight first deletes the pass records of the request's repos, so one refused early leaves none.",
     schema: tools.create_impl_run.schema,
     async run(params) {
+      if (!H.legacyRules?.()) dropPassRecords(requestRepos(params));
       try {
         return await tools.create_impl_run.run(params, true);
       } catch (err) {
@@ -3888,6 +3972,10 @@ export function registerImplTools(tools, H) {
       const lr = laneRepo(s, lane);
       const laneBase = waveBase(s, wave, lr);
       fs.writeFileSync(setupFile, JSON.stringify(repoOf(s, lr).setup_cmds ?? [], null, 2) + "\n");
+      // PD-10: the recipe's secret files go into the lane worktree before its setup commands run (the place file is applied after setup)
+      const laneSecrets = secretFilesOf(s, lr);
+      const secretsFile = laneSecrets.length ? path.join(laneDir, "secret-files.json") : null;
+      if (secretsFile) fs.writeFileSync(secretsFile, JSON.stringify({ files: laneSecrets }, null, 2) + "\n");
       const qaServers = s.qa_mcp_servers ?? {};
       const mcpFile = path.join(laneDir, "qa-mcp.json");
       const useMcp = Object.keys(qaServers).length > 0;
@@ -3923,6 +4011,7 @@ export function registerImplTools(tools, H) {
         "--out-dir", outDir, "--iter", String(k),
         ...(reproPlan ? ["--repros-file", reproPlan.file] : []),
         ...(placeFile ? ["--place-file", placeFile] : []),
+        ...(secretsFile ? ["--secret-files-file", secretsFile] : []),
         "--executor-timeout-sec", String(effectiveTimeout),
         "--hooks-dir", path.join(SERVER_ROOT, "hooks", "no-push"),
         ...(multi(s) ? ["--workspace-root", mergeRoot(s)] : []),
@@ -4580,8 +4669,8 @@ export function registerImplTools(tools, H) {
         lanes,
         // a workspace run: every repo of the run (so the merged workspace is complete), each with its own lanes
         ...(multi(s)
-          ? { repos: repoIds(s).map((id) => ({ alias: id, repo: repoPath(s, id), worktree: mergeWt(s, id), branch: repoOf(s, id).integration_branch, lanes: lanes.filter((l) => l.repo === id) })) }
-          : {}),
+          ? { repos: repoIds(s).map((id) => ({ alias: id, repo: repoPath(s, id), worktree: mergeWt(s, id), branch: repoOf(s, id).integration_branch, lanes: lanes.filter((l) => l.repo === id), ...(secretFilesOf(s, id).length ? { secret_files: secretFilesOf(s, id) } : {}) })) }
+          : secretFilesOf(s).length ? { secret_files: secretFilesOf(s) } : {}),
         checks: {
           verification: s.verification,
           // the plan's merge checks, then the reproductions that passed on a lane that merges now or merged before
