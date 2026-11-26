@@ -283,6 +283,9 @@ function parseSteps(lines) {
     const full = s.body.join("\n").trim();
     const meta = stepMeta(s.body);
     let text = full.slice(0, STEP_CLIP);
+    // a clip that lands inside a line leaves a fragment of it (a "Builds on:" bullet cut to "- `lib/in"): drop the fragment so the
+    // text only ever holds whole lines; a routing line it held comes back whole through the re-append below
+    if (full.length > STEP_CLIP && full[STEP_CLIP] !== "\n" && text.includes("\n")) text = text.slice(0, text.lastIndexOf("\n"));
     // the routing lines are read from the full body; one past the clip is appended so lanes, attesters and
     // declaredPaths still see the files the step declares
     const lost = meta.lines.filter((l) => !text.includes(l.trim()));
@@ -1876,8 +1879,15 @@ export function registerImplTools(tools, H) {
     const t = fileFinishedAt(file);
     return t ? { finished_at: t } : {};
   };
-  const addTask = (s, t) => {
-    const task = { attest_only: false, local_checks: [], ac_refs: [], status: "pending", history: [], ...t, id: `T-${++s.task_seq}` };
+  // The one place a task is made after parsing. Its parse-time fields (names_text, files) are never read from a clipped step_text:
+  // a task made from another task (`from`) inherits that task's fields, and the text new to it (`own`, by default the whole
+  // step_text: text an operator or reviewer wrote) is run through the same functions the parser uses.
+  const taskFields = (own, from) => ({
+    names_text: [withoutBuildsOn(own), from ? (typeof from.names_text === "string" ? from.names_text : withoutBuildsOn(from.step_text)) : ""].filter(Boolean).join("\n"),
+    files: [...new Set([...declaredPaths(own), ...(from ? taskPaths(from) : [])])],
+  });
+  const addTask = (s, t, { from = null, own = t.step_text ?? "" } = {}) => {
+    const task = { attest_only: false, local_checks: [], ac_refs: [], status: "pending", history: [], ...taskFields(own, from), ...t, id: `T-${++s.task_seq}` };
     s.tasks.push(task);
     return task;
   };
@@ -5039,10 +5049,11 @@ export function registerImplTools(tools, H) {
         // a done repair for this branch that did not land in this merge (it conflicted or failed first) still
         // carries it: its own repair or retry lands both, so a second repair task would redo the same work
         if (s.tasks.some((t) => t.source === "merge-conflict" && t.conflict_branch === c.branch && t.status === "done" && unlanded(s, t))) continue;
+        const conflictIntro = `Merging branch ${c.branch} (${orig?.id ?? "?"}) into the integration branch conflicted in: ${(c.files ?? []).join(", ") || "(unknown files)"}.\n\nOriginal task:\n`;
         const t = addTask(s, {
           title: `Resolve merge conflict from ${orig?.id ?? c.lane}: ${orig?.title ?? c.branch}`,
           plan_step: orig?.plan_step ?? null,
-          step_text: `Merging branch ${c.branch} (${orig?.id ?? "?"}) into the integration branch conflicted in: ${(c.files ?? []).join(", ") || "(unknown files)"}.\n\nOriginal task:\n${orig?.step_text ?? ""}`,
+          step_text: `${conflictIntro}${orig?.step_text ?? ""}`,
           ac_refs: orig?.ac_refs ?? [],
           local_checks: orig?.local_checks ?? [],
           attest_only: orig?.attest_only ?? true,
@@ -5050,7 +5061,7 @@ export function registerImplTools(tools, H) {
           conflict_branch: c.branch,
           // its lane resolves the conflict in the repo the branch belongs to
           ...(multi(s) ? { repo: (l && laneRepo(s, l)) ?? c.repo ?? null } : {}),
-        });
+        }, { from: orig, own: conflictIntro });
         note(t, wave.n, `merge conflict in wave ${wave.n}`);
         newTasks.push(t.id);
       }
@@ -5743,8 +5754,12 @@ export function registerImplTools(tools, H) {
           // an owner that took the finding over was not written for it: its step must name it, or the lane that
           // picks the reopened task up would not know what is still wrong
           const from = existing.inherited_findings?.[id];
-          if (from && !new RegExp(`finding ${id}\\b`).test(existing.step_text ?? ""))
-            existing.step_text = `${existing.step_text || existing.title}\n\n---\n\nAlso fix this gate finding, which ${existing.id} took over from ${from}:\n${findingText(f)}`;
+          if (from && !new RegExp(`finding ${id}\\b`).test(existing.step_text ?? "")) {
+            const added = `\n\n---\n\nAlso fix this gate finding, which ${existing.id} took over from ${from}:\n${findingText(f)}`;
+            // the appended text is new: its fields join the task's own (a task from an older state file has none yet)
+            Object.assign(existing, taskFields(added, existing));
+            existing.step_text = `${existing.step_text || existing.title}${added}`;
+          }
           if (existing.status !== "done") continue; // reopened by another of its findings in this call
           existing.status = "returned";
           delete existing.resolution; // an auto-close the gate now contradicts
