@@ -1275,12 +1275,13 @@ export function registerImplTools(tools, H) {
   const REAPPROVED = "the recipe was approved again with content other than the content this build was created under; start a new build under the new recipe";
   // What a new-rules build may start from, or why it may not: { hash, environment } or { problem, kind: "unapproved" | "reapproved" }.
   // The hash is the one approved now, and it must be the one stored at the build's creation.
+  const unapprovedProblem = (now) => {
+    const where = now.repo && now.alias !== "repo" ? ` in repo ${now.alias}` : "";
+    return `the environment recipe is not approved${where} (${now.detail})${now.repo ? `. The operator approves it with: ${approveCommand(now.repo)}` : ""}`;
+  };
   const requiredEnvironment = (s) => {
     const now = buildEnvironmentNow(s);
-    if (!now.approved) {
-      const where = now.repo && now.alias !== "repo" ? ` in repo ${now.alias}` : "";
-      return { kind: "unapproved", problem: `the environment recipe is not approved${where} (${now.detail})${now.repo ? `. The operator approves it with: ${approveCommand(now.repo)}` : ""}` };
-    }
+    if (!now.approved) return { kind: "unapproved", problem: unapprovedProblem(now) };
     if (now.environment_sha256 !== Orb.environmentHash(s.environment, multi(s))) return { kind: "reapproved", problem: REAPPROVED };
     return { hash: now.environment_sha256, environment: now };
   };
@@ -1352,21 +1353,16 @@ export function registerImplTools(tools, H) {
       const from = callSource.compose_file === undefined && callSource.recipe === undefined ? (s.runtime ?? {}) : callSource;
       return H.runtimeStore.start(s.run_id, target, { compose_file: from.compose_file, recipe: from.recipe });
     };
-    let environment;
-    if (s.mode === "implement") {
-      if (s.rules !== 2) return legacy();
-      if (given) throw new ToolError(Orb.ONLY_SOURCE);
-      const required = requiredEnvironment(s);
-      if (required.problem) throw new ToolError(required.problem);
-      environment = required.environment;
-    } else {
-      let found;
-      try { found = Orb.targetEnvironment(stateDirFor(process.env), target); }
-      catch (err) { throw new ToolError(err.message); }
-      if (!found.approved) return legacy();
-      if (given) throw new ToolError(Orb.ONLY_SOURCE);
-      environment = found;
-    }
+    const build = s.mode === "implement";
+    const strict = build && s.rules === 2;
+    let decision;
+    try {
+      // a build reads its recipes where the build was created (never a lane's worktree); a review reads its target's repos
+      const environment = build ? buildEnvironmentNow(s) : Orb.targetEnvironment(stateDirFor(process.env), target);
+      decision = Orb.deploymentSource(environment, { given, strict, expectedHash: strict ? Orb.environmentHash(s.environment, multi(s)) : null, unapprovedMessage: unapprovedProblem, reapprovedMessage: REAPPROVED });
+    } catch (err) { throw new ToolError(err.message); }
+    if (decision.source === "discover") return legacy();
+    const environment = decision.environment;
     return H.runtimeStore.start(s.run_id, target, { approved: { compose: environment.compose, services: environment.services, environment_sha256: environment.environment_sha256 } });
   };
 

@@ -4,6 +4,7 @@ import crypto from "node:crypto";
 import { execFile, execFileSync } from "node:child_process";
 import { promisify } from "node:util";
 import { approvedRecipe, mergedCompose } from "./environment.mjs";
+import * as WS from "./workspace.mjs";
 
 const exec = promisify(execFile);
 const digest = (value) => crypto.createHash("sha256").update(value).digest("hex");
@@ -88,17 +89,58 @@ export function approvedEnvironment(stateDir, entries, { workspace = false } = {
   return { approved: true, environment_sha256: merged.sha256, compose: merged.compose, services: merged.services, hashes };
 }
 
+// The alias of each repo of a workspace target whose state did not store one (a review saved before aliases were stored):
+// the workspace's declared alias, from its marker, by the same function creation and preflight use. null where it has none.
+function declaredAliases(dirs) {
+  const out = new Map();
+  for (const dir of dirs) {
+    try {
+      const root = WS.findWorkspace(dir);
+      if (!root) continue;
+      const real = fs.realpathSync(dir);
+      for (const [alias, repoDir] of Object.entries(WS.workspaceRepos(root))) if (fs.realpathSync(repoDir) === real) out.set(dir, alias);
+    } catch { /* no usable marker: no alias */ }
+  }
+  return out;
+}
+
 // The approved environment of a deployment target (its repos: {alias, dir, rel}). The alias is the repo's name in the build or
 // the workspace's declared one, the key PD-7's hash uses at creation and preflight; a path never stands in for it. A single repo
-// (rel ".") has the alias "repo".
+// (rel ".") has the alias "repo". A stored target without aliases gets them from the workspace marker, and only when every
+// repo is approved (an alias is needed for the hash and for nothing else); when they cannot be derived then, it throws.
 export function targetEnvironment(stateDir, target) {
   const workspace = target.repos.some((r) => r.rel !== ".");
-  const entries = target.repos.map((r) => {
-    const alias = r.alias ?? (workspace ? null : "repo");
-    if (!alias) throw new Error(`the deployment target does not name the workspace alias of ${r.rel}; start a new review run`);
-    return { alias, repo: r.dir, rel: r.rel };
-  });
+  const entries = target.repos.map((r) => ({ alias: r.alias ?? (workspace ? null : "repo"), repo: r.dir, rel: r.rel }));
+  if (entries.some((e) => !e.alias)) {
+    for (const e of entries) {
+      const a = approvedRecipe(stateDir, e.repo);
+      if (!a.approved) return { approved: false, reason: a.reason, detail: `${e.alias ?? e.rel}: ${a.detail}`, repo: e.repo, alias: e.alias ?? e.rel };
+    }
+    const declared = declaredAliases(entries.filter((e) => !e.alias).map((e) => e.repo));
+    for (const e of entries) {
+      e.alias ??= declared.get(e.repo);
+      if (!e.alias) throw new Error(`the deployment target does not name the workspace alias of ${e.rel} and the workspace marker does not declare one; start a new review run`);
+    }
+  }
   return approvedEnvironment(stateDir, entries, { workspace });
+}
+
+// THE decision of where a deployment comes from, for every start path (a lane, a merged wave, a review, the build's automatic
+// checks). The one fact that decides it is whether the repo (a workspace: its repos) has an approved recipe, as
+// `environment` (approvedEnvironment's answer) says:
+//   approved  -> { source: "recipe", environment }: started from the recipe's Compose model and nothing else; an inline recipe
+//                or a compose_file (`given`) is refused. When `expectedHash` is set (a new-rules build) the approved hash must
+//                be the one stored at creation, else the message says to start a new build.
+//   otherwise -> { source: "discover" }: the run's own recipe or Compose discovery, as before, with no hash and no refusal;
+//                except when `strict` (a new-rules build), which has no other source and throws unapprovedMessage(environment).
+export function deploymentSource(environment, { given = false, strict = false, expectedHash = null, unapprovedMessage, reapprovedMessage } = {}) {
+  if (!environment.approved) {
+    if (strict) throw new Error(unapprovedMessage ? unapprovedMessage(environment) : `the environment recipe is not approved (${environment.detail})`);
+    return { source: "discover" };
+  }
+  if (given) throw new Error(ONLY_SOURCE);
+  if (expectedHash && environment.environment_sha256 !== expectedHash) throw new Error(reapprovedMessage ?? "the recipe was approved again with other content; start a new build under the new recipe");
+  return { source: "recipe", environment };
 }
 
 const recipeNames = ["compose.yaml", "compose.yml", "docker-compose.yml", "docker-compose.yaml"];
