@@ -1246,7 +1246,7 @@ export function reproReportLines(s) {
   const lines = ["", "## Reproductions (failing tests an attester attached to a PARTIAL or NOT-FIXED verdict)", ""];
   for (const t of tasks)
     for (const r of t.repros)
-      lines.push(`- ${t.id} ${r.id}${r.repo ? ` [${r.repo}]` : ""}: ${r.behaviour || "(no description)"} — from ${r.from_lane} iteration ${r.from_iter} (${r.by}, reviewed ${String(r.reviewed_sha).slice(0, 10)}), \`${r.file}\`; ${r.status}${r.verified_on ? ` on ${String(r.verified_on.sha).slice(0, 10)}${r.verified_on.same_commit === false ? " (the lane's own base, not the reviewed commit)" : ""}` : ""}; ${reproEnd(r)}`);
+      lines.push(`- ${t.id} ${r.id}${r.repo ? ` [${r.repo}]` : ""}: ${r.behaviour || "(no description)"} — from ${r.from_lane} iteration ${r.from_iter} (${r.by}, reviewed ${String(r.reviewed_sha).slice(0, 10)}), \`${r.file}\`; ${r.status}${r.verified_on ? ` on ${String(r.verified_on.sha).slice(0, 10)}${r.verified_on.same_commit === false ? " (the lane's own base, not the reviewed commit)" : ""}` : ""}; ${reproEnd(r)}${r.moved_from ? `; handed over from ${r.moved_from}` : ""}${t.resolution?.handed?.repros_not_handed?.includes(r.id) ? `; not handed over (${t.id} was resolved ${t.resolution.kind}${t.resolution.kind === "waived" ? ": it no longer runs" : ""})` : ""}`);
   if (notes.length) lines.push("", "Not kept:", ...notes);
   return lines;
 }
@@ -2281,6 +2281,21 @@ export function registerImplTools(tools, H) {
         if (add.length) by.delivers_acs = [...(by.delivers_acs ?? []), ...add];
       }
       for (const id of handed.findings) giveFinding(s, id, by, { from: g.id, kind });
+      // reproductions follow the task: landed_by / superseded_by move them to the receiving task (its next executor
+      // prompt lists them as its own); on_base / waived leave them on the closed task, named as not handed over
+      if (by && (g.repros ?? []).length) {
+        by.repros ??= [];
+        const used = new Set(by.repros.map((r) => r.id));
+        handed.repros = [];
+        for (const rep of g.repros) {
+          let id = rep.id;
+          if (used.has(id)) { let n = 1; while (used.has(`R-${n}`)) n++; id = `R-${n}`; }
+          used.add(id);
+          by.repros.push({ ...rep, id, moved_from: `${g.id}/${rep.id}` });
+          handed.repros.push(id);
+        }
+        delete g.repros;
+      } else if (!by && (g.repros ?? []).length) handed.repros_not_handed = g.repros.map((r) => r.id);
       g.local_checks = [];
       g.ac_refs = [];
       for (const k of ["regression_check", "regression_checks", "delivers_acs", "inherited_findings", "conflict_branch", "depends_via"]) delete g[k];
@@ -4144,8 +4159,9 @@ export function registerImplTools(tools, H) {
         if (!lane || !(mergingIds.has(lane.id) || lane.merged === true || lane.status === "superseded")) continue;
         const cmd = withRepo(multi(s) ? (rep.repo ?? laneRepo(s, lane)) : null, rep.cmd);
         if ([...existing, ...rows].some((m) => m.cmd === cmd)) continue;
-        // check_kind as lane-iter ran it: a runner whose passing summary no adapter reads is no reason to refuse the pass at merge
-        rows.push({ ac: null, cmd, repro: `${t.id}/${rep.id}`, lane: lane.id, check_kind: "static_assertion" });
+        // a behavioral test: the row passes only when the command exits 0 and the check runner read a count of at least
+        // one test that ran from its output (check-delta's checkResult)
+        rows.push({ ac: null, cmd, repro: `${t.id}/${rep.id}`, lane: lane.id, check_kind: "behavioral_test", require_ran: true });
       }
     }
     return rows;
@@ -6258,6 +6274,9 @@ export function registerImplTools(tools, H) {
           checks: done.group.flatMap((g) => g.resolution.handed.checks),
           findings: done.group.flatMap((g) => g.resolution.handed.findings),
           acs: uniq(done.group.flatMap((g) => g.resolution.handed.acs)),
+          repros: done.group.flatMap((g) => g.resolution.handed.repros ?? []),
+          ...(done.group.some((g) => g.resolution.handed.repros_not_handed?.length)
+            ? { repros_not_handed: done.group.flatMap((g) => (g.resolution.handed.repros_not_handed ?? []).map((id) => `${g.id}/${id}`)) } : {}),
           dependents: done.dependents,
           ...(done.dropped.length ? { dropped_dependencies: done.dropped } : {}),
           ...(done.group.length > 1 ? { closed_with_it: done.group.slice(1).map((g) => g.id) } : {}),
