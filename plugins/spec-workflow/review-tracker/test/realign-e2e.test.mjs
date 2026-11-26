@@ -7,7 +7,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
-  tmpRoot, write, read, makeRepo, installRecipe, recipeFor, runtimeFor, claimsOf, execRules, createNewRulesBuild, refused, installFakeDocker, drivers,
+  tmpRoot, write, read, makeRepo, installRecipe, recipeFor, runtimeFor, claimsOf, execRules, createNewRulesBuild, passingPreflight, refused, installFakeDocker, drivers,
 } from "./helpers/realign.mjs";
 import { loadRecipe, RECIPE_DIR, RECIPE_FILE } from "../server/environment.mjs";
 
@@ -96,6 +96,7 @@ const scenario = () => (walked ??= (async () => {
   out.runDirAfterNoPreflight = fs.existsSync(path.join(repo, ".spec-ralph", "tracker.json"));
   const build = await createNewRulesBuild(tools, root, { name: "e2e", repo, plan: planFile, plan_opts: { steps: 2 } });
   out.build = build;
+  out.preflight = build.preflight;
   out.state = read(build.state_file);
 
   // 3. two waves of scripted lanes (step 2 depends on step 1), each merged and gated
@@ -133,6 +134,7 @@ test("P-25.1 creation is refused while the recipe is unapproved and names the co
   assert.doesNotMatch(s.noPreflightMessage, /no approval record/, "the refusal is about the preflight, not the approval");
   assert.equal(s.runDirAfterNoPreflight, false, "nothing was created without a preflight");
 
+  assert.equal(s.preflight?.ready, true, `the preflight the build relied on returned ready: true: ${JSON.stringify(s.preflight)}`);
   assert.equal(s.build.rules, 2);
   assert.equal(s.state.rules, 2);
   assert.equal(s.state.rules_note, undefined);
@@ -141,6 +143,15 @@ test("P-25.1 creation is refused while the recipe is unapproved and names the co
   assert.deepEqual(s.state.tasks.map((t) => t.builds_on), [["README.md"], ["README.md", "src/f1.txt"]], "each step's Builds on: paths are stored");
   assert.deepEqual(s.state.tasks.map((t) => t.depends_on), [[], ["T-1"]]);
   assert.ok(fs.existsSync(path.join(s.repo, RECIPE_DIR, RECIPE_FILE)));
+});
+
+test("the helper's passing preflight is refused when the response is not ready: true, whatever its environment rows say", async () => {
+  const s = await scenario();
+  const stub = (response) => ({ preflight_impl_run: { run: async () => response } });
+  const call = { repo: s.repo };
+  await assert.rejects(passingPreflight(stub({ ready: false, problems: ["recipe has no approval"] }), root, call), /not ready: true/);
+  await assert.rejects(passingPreflight(stub({ ready: false, environment: [] }), root, call), /not ready: true/);
+  assert.deepEqual(await passingPreflight(stub({ ready: true, environment: [] }), root, call), { ready: true, environment: [] });
 });
 
 test("P-25.2 complete is refused while one of the two criteria has no receipt from the recipe's deployment, and accepted once both have one", async () => {
