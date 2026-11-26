@@ -7,7 +7,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
-  tmpRoot, write, read, makeRepo, installRecipe, recipeFor, claimsOf, execRules, createNewRulesBuild, refused, installFakeDocker, drivers,
+  tmpRoot, write, read, makeRepo, installRecipe, recipeFor, runtimeFor, claimsOf, execRules, createNewRulesBuild, refused, installFakeDocker, drivers,
 } from "./helpers/realign.mjs";
 import { loadRecipe, RECIPE_DIR, RECIPE_FILE } from "../server/environment.mjs";
 
@@ -89,6 +89,11 @@ const scenario = () => (walked ??= (async () => {
   // 2. the operator approves (through the module the approval command uses), the preflight passes, the build is created
   installRecipe(repo, stateDir, { recipe: recipeFor(), approve: true });
   out.approvedHash = loadRecipe(repo).sha256;
+  // approval alone is not enough: the same creation call without a preflight pass is refused, and creates nothing
+  out.noPreflightMessage = await refused(tools.create_impl_run.run({
+    plan_path: planFile, repo, path_env: process.env.PATH, qa_mcp_servers: { playwright: null }, runtime: runtimeFor(CLAIMS),
+  }));
+  out.runDirAfterNoPreflight = fs.existsSync(path.join(repo, ".spec-ralph", "tracker.json"));
   const build = await createNewRulesBuild(tools, root, { name: "e2e", repo, plan: planFile, plan_opts: { steps: 2 } });
   out.build = build;
   out.state = read(build.state_file);
@@ -118,10 +123,15 @@ const scenario = () => (walked ??= (async () => {
 
 test("P-25.1 creation is refused while the recipe is unapproved and names the command; after approval and a passing preflight the build is created with rules: 2 and every step's Builds on: line has no problem", async () => {
   const s = await scenario();
-  assert.ok(s.unapprovedMessage.includes(APPROVE), `the message names the approval command: ${s.unapprovedMessage}`);
-  assert.ok(s.unapprovedMessage.includes(s.repo), "the message names the repo");
+  // the whole command, with this scenario's repo (the one the driver created) as its argument
+  const command = `node '${APPROVE}' '${s.repo}'`;
+  assert.ok(s.unapprovedMessage.includes(command), `the message names the whole approval command ${command}: ${s.unapprovedMessage}`);
+  assert.equal(path.basename(s.repo), "e2e");
   assert.match(s.unapprovedMessage, /no approval record/);
   assert.equal(s.runDirAfterRefusal, false, "nothing was created by the refusal");
+  assert.match(s.noPreflightMessage, /no preflight pass matches/, "an approved recipe without a preflight pass is still refused");
+  assert.doesNotMatch(s.noPreflightMessage, /no approval record/, "the refusal is about the preflight, not the approval");
+  assert.equal(s.runDirAfterNoPreflight, false, "nothing was created without a preflight");
 
   assert.equal(s.build.rules, 2);
   assert.equal(s.state.rules, 2);
@@ -161,18 +171,33 @@ test("P-25.3 the report opens with the proof table naming, for each of the two c
   const end = headings[1]?.[1] ?? lines.length;
   assert.equal(headings[1]?.[0], "## Waves", "the next section follows the proof section");
   const criterionRows = (from, to) => lines.slice(from, to).filter((l) => /^\| AC-\d/.test(l));
-  assert.deepEqual(criterionRows(0, start), [], "no criterion row before the proof section");
-  assert.deepEqual(criterionRows(end, lines.length), [], "no criterion row after the proof section");
-  // content: one row per criterion of the plan, in plan order, each with its receipt id and the integration revision
-  const planOrder = [...PLAN.matchAll(/^\| (AC-\d+) \|/gm)].map((m) => m[1]);
-  assert.deepEqual(planOrder, ["AC-1", "AC-2"]);
   const last = s.final.waves.filter((w) => w.merge).at(-1).merge;
   assert.match(last.head_sha, /^[0-9a-f]{40}$/);
-  const rows = criterionRows(start, end).map((l) => l.split("|").slice(1, -1).map((c) => c.trim()));
-  assert.deepEqual(rows.map((r) => r[0]), planOrder);
+  const planOrder = [...PLAN.matchAll(/^\| (AC-\d+) \|/gm)].map((m) => m[1]);
+  assert.deepEqual(planOrder, ["AC-1", "AC-2"]);
+  // the proof section's table, parsed: header row, separator row, then exactly one row per criterion
+  const section = lines.slice(start + 1, end);
+  const isRow = (l) => /^\|.*\|\s*$/.test(l);
+  const cells = (l) => l.trim().slice(1, -1).split("|").map((c) => c.trim());
+  const first = section.findIndex(isRow);
+  assert.ok(first >= 0, "the proof section holds a table");
+  const table = [];
+  for (let i = first; i < section.length && isRow(section[i]); i++) table.push(section[i]);
+  assert.equal(table.length, 2 + planOrder.length, "header, separator and one row per criterion");
+  assert.deepEqual(cells(table[0]), ["Criterion", "Proof", "Revision"]);
+  const separator = cells(table[1]);
+  assert.equal(separator.length, 3);
+  assert.ok(separator.every((c) => /^:?-{3,}:?$/.test(c)), `the second row is a separator row: ${table[1]}`);
+  const rows = table.slice(2).map(cells);
+  assert.ok(rows.every((r) => r.length === 3), "each criterion row has three cells");
+  assert.deepEqual(rows.map((r) => r[0]), planOrder, "one row per criterion, in plan order");
+  assert.deepEqual(Object.keys(last.runtime_evidence).sort(), planOrder, "the last merge recorded a receipt per criterion");
   for (const [ac, proof, revision] of rows) {
     assert.match(last.runtime_evidence[ac], /^E-[0-9a-f]{32}$/);
     assert.equal(proof, `\`${last.runtime_evidence[ac]}\``, `${ac}: the proof cell is its receipt id`);
     assert.equal(revision, last.head_sha, `${ac}: the revision cell is the integration head`);
   }
+  assert.equal(new Set(rows.map((r) => r[1])).size, rows.length, "each criterion has its own receipt");
+  assert.deepEqual(criterionRows(0, start), [], "no criterion row before the proof section");
+  assert.deepEqual(criterionRows(end, lines.length), [], "no criterion row after the proof section");
 });
