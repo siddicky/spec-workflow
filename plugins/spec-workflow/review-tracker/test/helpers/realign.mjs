@@ -146,6 +146,9 @@ export async function passingPreflight(tools, root, call) {
     const pre = await tools.preflight_impl_run.run(call);
     const failed = (pre.environment ?? []).filter((e) => !e.ok);
     if (failed.length) throw new Error(`the helper's preflight did not pass: ${JSON.stringify(failed)}`);
+    // the response itself must say ready: a refusal with problems and no environment rows is not a pass either
+    if (pre.ready !== true) throw new Error(`the helper's preflight response is not ready: true: ${JSON.stringify(pre)}`);
+    return pre;
   } finally {
     process.env.PATH = saved;
     fs.rmSync(dir, { recursive: true, force: true });
@@ -169,8 +172,11 @@ export async function createNewRulesBuild(tools, root, { name = "build", repo, w
     ...params,
   };
   for (const [k, v] of Object.entries(call)) if (v === undefined) delete call[k];
-  await passingPreflight(tools, root, call);
-  return tools.create_impl_run.run(call);
+  const preflight = await passingPreflight(tools, root, call);
+  const build = await tools.create_impl_run.run(call);
+  // the preflight response the build relied on, visible to a test but not part of the build's own keys
+  Object.defineProperty(build, "preflight", { value: preflight, enumerable: false });
+  return build;
 }
 
 export const refused = async (promise) => {
