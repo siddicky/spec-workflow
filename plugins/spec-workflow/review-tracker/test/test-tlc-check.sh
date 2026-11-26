@@ -377,7 +377,7 @@ check "...the URL" "https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/
 is "...nothing is left in the cache" "" "$(ls -A $T/cache/tlc)"
 mkdir -p $T/cache/tlc; cp $T/junk.jar $T/cache/tlc/tla2tools-1.7.4.jar
 lrun TLA2TOOLS_JAR=
-matches "a cached jar with the wrong checksum: not checked" '^P-3\.1: NOT CHECKED \(.*tla2tools-1\.7\.4\.jar does not match sha256 '$PINNED_SHA'; delete it' "$(last_line)"
+matches "a cached jar with the wrong checksum: not checked" '^P-3\.1: NOT CHECKED \(.*tla2tools-1\.7\.4\.jar does not match sha256 '$PINNED_SHA'' "$(last_line)"
 lacks "...and it is not downloaded over" "curl" "$CALLS"
 is "...and not deleted" "junk" "$(<$T/cache/tlc/tla2tools-1.7.4.jar)"
 if [[ -f $REAL_JAR && "$(shasum -a 256 $REAL_JAR | awk '{print $1}')" == $PINNED_SHA ]]; then

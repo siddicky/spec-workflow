@@ -10,7 +10,9 @@ process.env.REVIEW_TRACKER_NO_STDIO = "1";
 process.env.REVIEW_TRACKER_STATE_DIR = path.join(root, "state");
 const { tools } = await import("../server/review-tracker.mjs");
 const { redact, commandClaim } = await import("../server/orbstack.mjs");
+const { installRecipe, recipeFor } = await import("./helpers/realign.mjs");
 const call = (name, params) => tools[name].run(params);
+const stateDir = path.join(root, "state");
 const deploymentDir = (run, id) => path.join(root, "state", "orbstack", run, id);
 // stop keeps the deployment record and drops its source copy
 const assertCleaned = (run, id) => {
@@ -23,6 +25,17 @@ assert.equal(redact("line\npassword=x"), "line\n[redacted line]");
 const repo = path.join(root, "repo");
 fs.mkdirSync(repo);
 const git = (...argv) => execFileSync("git", ["-C", repo, ...argv], {stdio: "pipe"});
+// A build runs under the new rules: its repo holds an approved environment recipe (written and approved through the recipe
+// module, as the operator's command does), a preflight passes against the real OrbStack, and the build is then created.
+const approveRecipe = (dir, web) => {
+  fs.appendFileSync(path.join(dir, ".git", "info", "exclude"), "/.spec-ralph/\n");
+  installRecipe(dir, stateDir, { recipe: recipeFor({ compose: { services: { web } }, services: ["web"] }) });
+};
+const newBuild = async (params) => {
+  const pre = await call("preflight_impl_run", params);
+  assert.equal(pre.ready, true, JSON.stringify(pre));
+  return call("create_impl_run", params);
+};
 let run_id, buildId, laneBuildId, passBuildId, workspaceId;
 try {
   git("init", "-q", "-b", "main");
@@ -157,25 +170,24 @@ try {
   await call("close_run", { run_id, reason: "receipt across cycles fixture complete" });
 
   const checkDefinition = { service: "web", argv: args.argv, expected: "changed", observation: "GET / serves the candidate body" };
-  const build = await call("create_impl_run", { plan_path: planPath, repo, path_env: process.env.PATH,
-    setup_cmds: [], qa_mcp_servers: { playwright: null }, runtime: { recipe, checks: { "AC-1": checkDefinition } }, review_contract_version: 0 });
+  approveRecipe(repo, recipe.services.web);
+  const build = await newBuild({ plan_path: planPath, repo, path_env: process.env.PATH,
+    qa_mcp_servers: { playwright: null }, runtime: { checks: { "AC-1": checkDefinition, "P-1.1": checkDefinition } } });
   buildId = build.run_id;
   const scope = { run_id: buildId };
   await call("resolve_task", { ...scope, task_id: "T-1", resolution: "on_base", reason: "candidate already on base" });
   await call("route_wave", { ...scope, candidates: [] });
   const merge = await call("assign_wave_merge", scope);
   execFileSync("/bin/sh", ["-c", merge.command], { timeout: 60_000 });
-  await assert.rejects(call("record_wave_merge", scope), /OrbStack evidence required for P-1.1/);
-  const auto = await call("get_deployment_status", scope);
-  assert.equal(auto.claims.find((item) => item.claim === "AC-1")?.outcome, "verified");
-  assert.ok(auto.deployments.every((item) => item.status === "stopped"));
-  for (const item of auto.deployments) assertCleaned(buildId, item.deployment_id);
-  const candidate = await call("start_deployment", scope);
-  const observed = { ...scope, deployment_id: candidate.deployment_id, ...checkDefinition };
-  const pin = await call("run_claim_check", { ...observed, claim: "P-1.1" });
-  assert.equal(pin.outcome, "verified");
   const c = await call("record_wave_merge", scope);
   assert.equal(c.all_checks_passed, true);
+  // the merge started its own deployment from the approved recipe and checked every claim of the plan on it
+  const auto = await call("get_deployment_status", scope);
+  assert.equal(auto.claims.find((item) => item.claim === "AC-1")?.outcome, "verified");
+  assert.equal(auto.claims.find((item) => item.claim === "P-1.1")?.outcome, "verified");
+  assert.deepEqual(Object.keys(c.runtime_evidence).sort(), ["AC-1", "P-1.1"]);
+  assert.ok(auto.deployments.every((item) => item.status === "stopped"));
+  for (const item of auto.deployments) assertCleaned(buildId, item.deployment_id);
   await call("open_wave_gate", scope);
   const page = path.join(merge.merge_worktree, "index.html");
   fs.writeFileSync(page, "stale\n");
@@ -189,8 +201,9 @@ try {
   const laneGit = (cwd, ...argv) => execFileSync("git", ["-C", cwd, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "-c", "commit.gpgsign=false", ...argv], { stdio: "pipe" });
   fs.writeFileSync(path.join(laneRepo, "index.html"), "baseline-response\n");
   laneGit(laneRepo, "commit", "-qam", "reset response before lane");
-  const laneBuild = await call("create_impl_run", { plan_path: planPath, repo: laneRepo, path_env: process.env.PATH, setup_cmds: [],
-    qa_mcp_servers: { playwright: null }, runtime: { recipe, checks: { "AC-1": checkDefinition, "P-1.1": checkDefinition } }, review_contract_version: 0 });
+  approveRecipe(laneRepo, recipe.services.web);
+  const laneBuild = await newBuild({ plan_path: planPath, repo: laneRepo, path_env: process.env.PATH,
+    qa_mcp_servers: { playwright: null }, runtime: { checks: { "AC-1": checkDefinition, "P-1.1": checkDefinition } } });
   laneBuildId = laneBuild.run_id;
   const laneScope = { run_id: laneBuildId };
   await call("route_wave", { ...laneScope, candidates: [{ task_id: "T-1" }] });
@@ -222,38 +235,77 @@ try {
   assert.equal(opened.no_review, undefined);
   {
     const gateId = opened.gate_run_id;
-    const buildPath = (await call("list_runs", { include_hidden: true })).runs.find((r) => r.run_id === laneBuildId).state_path;
-    const readBuild = () => JSON.parse(fs.readFileSync(buildPath, "utf8"));
-    // Stands in for the merge a task carrying the finding's check (record_wave_gate finding_checks) would record: that
-    // merge stores its verified receipt as merge.runtime_evidence[<F-id>]. A real round trip needs a second wave.
-    const recordUnderMerge = (id) => {
-      const state = readBuild();
-      if (id) state.waves.at(-1).merge.runtime_evidence[gateFinding.id] = id;
-      else delete state.waves.at(-1).merge.runtime_evidence[gateFinding.id];
-      fs.writeFileSync(buildPath, JSON.stringify(state, null, 2));
-    };
-    const gateFinding = await call("ledger_add", { run_id: gateId, severity: "MAJOR", description: "fixture finding fixed on the merged head" });
+    const gateFinding = await call("ledger_add", { run_id: gateId, severity: "MAJOR", description: "fixture finding fixed on the merged head",
+      scope_kind: "requirement", scope_ref: "AC-1", trigger: "GET / on the merged head", consequence: "the page is not the candidate body", evidence: "fixture" });
     const gateDeployment = await call("start_deployment", { run_id: gateId });
     const defect = await call("run_claim_check", { run_id: gateId, deployment_id: gateDeployment.deployment_id, claim: gateFinding.id, service: "web",
       argv: ["sh", "-c", "curl -fsS http://localhost/ | grep -q changed && echo 'one-sided defect line'"], expected: "one-sided defect line",
       observation: "one-sided adoption command" });
     assert.ok(defect.warnings?.length, "the adoption command is flagged one-sided");
-    await call("adjudicate", { run_id: gateId, finding_id: gateFinding.id, disposition: "ADOPTED", evidence: defect.evidence_id, cycle_fixed: 1 });
+    await call("adjudicate", { run_id: gateId, finding_id: gateFinding.id, disposition: "ADOPTED", evidence: defect.evidence_id });
     const other = await call("run_claim_check", { run_id: gateId, deployment_id: gateDeployment.deployment_id, claim: gateFinding.id, service: "web",
       argv: ["curl", "-fsS", "http://localhost/"], expected: "changed", observation: "another command", verdict: "contradicted" });
     await call("stop_deployment", { run_id: gateId, deployment_id: gateDeployment.deployment_id });
     const lane = Object.keys((await call("get_run", { run_id: gateId })).lanes)[0];
     const fixed = (evidence) => call("attest", { run_id: gateId, lane, attestations: [{ finding_id: gateFinding.id, stance: "FIXED", evidence }] });
     assert.throws(() => fixed(other.evidence_id), /cite the build's verified finding-check receipt/, "a gate-run receipt that is not a replay");
-    const buildDeployment = await call("start_deployment", laneScope);
-    const findingCheck = await call("run_claim_check", { ...laneScope, deployment_id: buildDeployment.deployment_id, claim: gateFinding.id, service: "web",
+
+    // The build reaches the finding's receipt the way a real build does. The gate records the finding with its check, which
+    // becomes a task of the next wave; that wave's merge records the receipt. Nothing here writes to the build's state.
+    const findingCmd = "grep -qx changed index.html";
+    const gated = await call("record_wave_gate", { ...laneScope, finding_checks: { [gateFinding.id]: findingCmd } });
+    assert.equal(gated.new_tasks.length, 1, JSON.stringify(gated));
+    const fixTask = gated.new_tasks[0];
+    await call("route_wave", { ...laneScope, candidates: [{ task_id: fixTask }] });
+    const second = await call("assign_lane_iteration", { ...laneScope, task_id: fixTask });
+    laneGit(laneRepo, "worktree", "add", "-b", second.branch, second.worktree, second.start_from);
+    fs.writeFileSync(path.join(second.worktree, "FIXED.md"), `${gateFinding.id} fixed\n`);
+    laneGit(second.worktree, "add", "FIXED.md");
+    laneGit(second.worktree, "commit", "-qm", `fix ${gateFinding.id}`);
+    const secondHead = laneGit(second.worktree, "rev-parse", "HEAD").toString().trim();
+    execFileSync("/bin/sh", ["-c", findingCmd], { cwd: second.worktree });
+    fs.writeFileSync(path.join(second.out_dir, "result.json"), JSON.stringify({
+      iter: second.iteration, head_sha: secondHead, committed: true, changed_files: ["FIXED.md"],
+      checks: [{ ac: gateFinding.id, cmd: findingCmd, exit: 0 }], all_passed: true,
+    }));
+    const secondArgs = { ...laneScope, lane_id: second.lane_id };
+    // the finding's own check is not in runtime.checks: its receipt comes from running it on the lane head, then on the merge
+    const findingRun = (scope, deployment) => call("run_claim_check", { ...scope, deployment_id: deployment.deployment_id, claim: gateFinding.id, service: "web",
       argv: ["sh", "-c", "grep -qx changed /usr/share/nginx/html/index.html && echo fixed"], expected: "fixed", observation: "finding check passes" });
-    await call("stop_deployment", { ...laneScope, deployment_id: buildDeployment.deployment_id });
-    assert.throws(() => fixed(findingCheck.evidence_id), /no wave merge recorded/, "a build receipt the merge never recorded for the finding");
-    recordUnderMerge(laneMerged.runtime_evidence?.["AC-1"] ?? readBuild().waves.at(-1).merge.runtime_evidence["AC-1"]);
-    assert.throws(() => fixed(readBuild().waves.at(-1).merge.runtime_evidence["AC-1"]), /checks AC-1, not F-/, "a receipt for another claim");
-    recordUnderMerge(findingCheck.evidence_id);
-    const lanePage = path.join(laneMerge.merge_worktree, "index.html");
+    await assert.rejects(call("record_lane_iteration", { ...secondArgs, jev: false, jev_skip_reason: "local fixture" }), new RegExp(`OrbStack evidence required for ${gateFinding.id}`));
+    const laneDeployment = await call("start_deployment", { ...laneScope, lane_id: second.lane_id });
+    assert.equal((await findingRun(laneScope, laneDeployment)).outcome, "verified");
+    await call("stop_deployment", { ...laneScope, deployment_id: laneDeployment.deployment_id });
+    const secondIteration = await call("record_lane_iteration", { ...secondArgs, jev: false, jev_skip_reason: "local fixture" });
+    assert.ok(secondIteration.runtime_evidence[gateFinding.id], "the lane head carries a receipt for the finding");
+    const secondAttest = await call("assign_lane_attest", secondArgs);
+    fs.writeFileSync(secondAttest.output_file, `ATTEST ${fixTask}: FIXED — replayed ${secondIteration.runtime_evidence[gateFinding.id]}\n`);
+    assert.equal((await call("record_lane_attest", secondArgs)).stance, "FIXED");
+
+    // the second wave's merge records the receipt for the finding on its own head
+    const secondMerge = await call("assign_wave_merge", laneScope);
+    execFileSync("/bin/sh", ["-c", secondMerge.command], { timeout: 60_000 });
+    await assert.rejects(call("record_wave_merge", laneScope), new RegExp(`OrbStack evidence required for ${gateFinding.id}`));
+    const mergeDeployment = await call("start_deployment", laneScope);
+    const findingCheck = await findingRun(laneScope, mergeDeployment);
+    assert.equal(findingCheck.outcome, "verified");
+    await call("stop_deployment", { ...laneScope, deployment_id: mergeDeployment.deployment_id });
+    const secondMerged = await call("record_wave_merge", laneScope);
+    assert.equal(secondMerged.all_checks_passed, true);
+    assert.equal(secondMerged.runtime_evidence[gateFinding.id], findingCheck.evidence_id, "the merge result carries the finding's receipt");
+    const mergeHead = laneGit(secondMerge.merge_worktree, "rev-parse", "HEAD").toString().trim();
+    const receipt = (await call("get_deployment_status", laneScope)).claims.find((item) => item.evidence_id === findingCheck.evidence_id);
+    assert.equal(receipt.outcome, "verified");
+    assert.equal(receipt.target.split(":")[0], "merge");
+    assert.equal(receipt.source.heads["."], mergeHead, "the receipt is for the head of the second wave's merge");
+    console.log(`finding receipt ${findingCheck.evidence_id} for ${gateFinding.id} on merge head ${mergeHead}`);
+
+    // the next gate cycle reviews that head; a FIXED attestation may cite the receipt
+    const reopened = await call("open_wave_gate", laneScope);
+    assert.equal(reopened.gate_run_id, gateId);
+    assert.ok(reopened.carried_findings.some((c) => c.finding_id === gateFinding.id), "the fix task's finding awaits attestation");
+    await call("adjudicate", { run_id: gateId, finding_id: gateFinding.id, disposition: "ADOPTED", cycle_fixed: reopened.cycle, force: true, note: `${fixTask} landed it` });
+    const lanePage = path.join(secondMerge.merge_worktree, "index.html");
     fs.writeFileSync(lanePage, "drifted\n");
     assert.throws(() => fixed(findingCheck.evidence_id), /another source than the gated head/, "a receipt on a stale source");
     fs.writeFileSync(lanePage, "changed\n");
@@ -261,7 +313,6 @@ try {
     const claim = (await call("gate_status", { run_id: gateId })).runtime_claims.find((c) => c.claim === gateFinding.id);
     assert.equal(claim.status, "verified");
     assert.equal(claim.evidence_id, findingCheck.evidence_id);
-    recordUnderMerge(null);
   }
   await call("close_impl_run", { ...laneScope, outcome: "aborted", reason: "lane fixture complete" });
 
@@ -271,9 +322,10 @@ try {
   const known = "sh -c 'echo FAIL known issue; exit 1'";
   const passPlan = path.join(root, "pass.plan.md");
   fs.writeFileSync(passPlan, plan + `\n## Verification\n\n- \`${known}\`\n`);
-  const passBuild = await call("create_impl_run", { plan_path: passPlan, repo: passRepo, path_env: process.env.PATH, setup_cmds: [],
-    qa_mcp_servers: { playwright: null }, review_contract_version: 0,
-    runtime: { recipe, checks: { "AC-1": checkDefinition, "P-1.1": checkDefinition, [commandClaim(known)]: checkDefinition } } });
+  approveRecipe(passRepo, recipe.services.web);
+  const passBuild = await newBuild({ plan_path: passPlan, repo: passRepo, path_env: process.env.PATH,
+    qa_mcp_servers: { playwright: null },
+    runtime: { checks: { "AC-1": checkDefinition, "P-1.1": checkDefinition, [commandClaim(known)]: checkDefinition } } });
   passBuildId = passBuild.run_id;
   const passScope = { run_id: passBuildId };
   await call("resolve_task", { ...passScope, task_id: "T-1", resolution: "on_base", reason: "candidate already on base" });
