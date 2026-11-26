@@ -2478,7 +2478,7 @@ export function registerImplTools(tools, H) {
     const problems = runtimeProblems(s.runtime, cfg.requireRuntimeCoverage, {
       tasks: s.tasks, acs: s.acs, verification: s.verification,
       skippedVerification: s.skipped_verification ?? [], manualVerification: s.manual_verification ?? [],
-    });
+    }, isObject(s.proof_reasons) ? s.proof_reasons : null);
     if (problems.length) throw new ToolError(problems.join("\n"));
   }
 
