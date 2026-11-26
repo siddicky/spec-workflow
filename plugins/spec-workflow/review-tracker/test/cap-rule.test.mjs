@@ -72,6 +72,14 @@ class Review {
     this.edit();
     return run("gate_status", { run_id: this.id, snapshot: sha(this.plan), artifact_path: this.plan });
   }
+  // a lane proposes the fix for an ADOPTED finding: the proposal is recorded and the lane becomes its author
+  propose(id, lane = "claude") {
+    const prompt = path.join(this.base, `prompt-${++this.files}.md`);
+    fs.writeFileSync(prompt, "propose a fix\n");
+    const a = run("assign_task", { run_id: this.id, lane, kind: "propose", prompt_file: prompt, finding_ids: [id] });
+    fs.writeFileSync(a.output_file, "the fix\n");
+    run("record_result", { run_id: this.id, lane, kind: "propose" });
+  }
   attest(id, lane = "claude", stance = "FIXED") {
     run("attest", { run_id: this.id, lane, attestations: [{ finding_id: id, stance, evidence: "checked the fix" }] });
   }
@@ -147,6 +155,19 @@ test("P-19.2 the same review with a fix no other lane attested FIXED is HELD", (
   partial.gated();
   partial.attest(id, "claude", "PARTIAL");
   assert.equal(partial.gate().gate, "HELD");
+  // a fix a lane proposed, attested FIXED only by that proposer: the proposer cannot attest its own fix, so nothing counts
+  const authored = new Review("p192c", { cap: 3 });
+  authored.toCycle(3);
+  const mine = authored.find("MAJOR", "in_diff");
+  authored.adopt(mine);
+  authored.propose(mine, "claude");
+  authored.fix(mine);
+  authored.gated();
+  assert.throws(() => authored.attest(mine, "claude"), /authored the proposed fix/);
+  const held = authored.gate();
+  assert.equal(held.gate, "HELD", JSON.stringify(held.reasons));
+  assert.ok(held.unresolved_must_fix.some((u) => u.startsWith(`${mine}(`)), JSON.stringify(held.unresolved_must_fix));
+  assert.ok(!held.not_blind_reviewed.some((d) => d.id === mine));
 });
 
 test("P-19.3 at cycle 2 of cap 3 a new attested fix still holds for a confirmation cycle", () => {
@@ -176,4 +197,32 @@ test("P-19.4 a cap-1 run in cycle 1 holds its attested fix for want of a blind r
   assert.equal(g.gate, "HELD");
   assert.deepEqual(g.not_blind_reviewed, []);
   assert.ok(g.reasons.some((x) => x.includes("their fixes have had no blind review")), JSON.stringify(g.reasons));
+});
+
+test("a must-fix found in cycle 2 and fixed and attested in cycle 3 of cap 3 stays HELD", () => {
+  const r = new Review("early", { cap: 3 });
+  r.toCycle(2);
+  const id = r.find("MAJOR", "in_diff");
+  r.adopt(id);
+  r.edit();
+  run("next_cycle", { run_id: r.id, snapshot: sha(r.plan), artifact_path: r.plan });
+  r.reviewAll();
+  r.fix(id);
+  r.gated();
+  r.attest(id);
+  const g = r.gate();
+  assert.equal(g.gate, "HELD", JSON.stringify(g.reasons));
+  assert.ok(!g.not_blind_reviewed.some((d) => d.id === id), JSON.stringify(g.not_blind_reviewed));
+});
+
+test("a full-scope run at its last cycle stays HELD", () => {
+  const r = new Review("full", { cap: 3, scope: "full" });
+  r.toCycle(3);
+  const id = r.find("MAJOR");
+  r.adopt(id);
+  r.fix(id);
+  r.attest(id);
+  const g = r.gate();
+  assert.equal(g.gate, "HELD", JSON.stringify(g.reasons));
+  assert.deepEqual(g.not_blind_reviewed, []);
 });
