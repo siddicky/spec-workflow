@@ -72,3 +72,41 @@ test("source table: an approved workspace whose aliases cannot be derived fails,
   const repo = makeRepo(path.join(root, "loose"), "app", { stateDir });
   assert.throws(() => targetEnvironment(stateDir, { repos: [{ dir: repo, rel: "app" }] }), /alias of app/);
 });
+
+// Once any repo of the target has an approved recipe the decision is "approved": every failure to build that source is a
+// refusal that names the problem, never Compose discovery (and never an inline recipe or a compose_file).
+const APPROVED_FAILURES = {
+  "two approved recipes define the same service": {
+    setup: (root, stateDir) => ({ alpha: makeRepo(root, "alpha", { stateDir }), beta: makeRepo(root, "beta", { stateDir }) }),
+    message: /service name web is defined by both alpha and beta/,
+  },
+  "one repo approved, the other not": {
+    setup: (root, stateDir) => ({ alpha: makeRepo(root, "alpha", { stateDir }), beta: makeRepo(root, "beta", { stateDir, recipe: "unapproved" }) }),
+    message: /beta: .*no approval record/,
+  },
+  "one repo approved, the other has no recipe": {
+    setup: (root, stateDir) => ({ alpha: makeRepo(root, "alpha", { stateDir }), beta: makeRepo(root, "beta", { stateDir, recipe: "none" }) }),
+    message: /beta: /,
+  },
+};
+
+for (const [name, row] of Object.entries(APPROVED_FAILURES)) {
+  for (const [context, options] of Object.entries({ review: {}, "old-rules build": {}, "new-rules build": { strict: true, expectedHash: "0".repeat(64) } })) {
+    for (const given of [false, true]) {
+      test(`source table: ${context}, ${name}${given ? ", with a compose_file" : ""}`, () => {
+        const root = tmpRoot("rt-source-table-");
+        const stateDir = path.join(root, "state");
+        const ws = path.join(root, "ws");
+        write(path.join(ws, ".spec-workspace.json"), { id: "table" });
+        const repos = row.setup(ws, stateDir);
+        const target = { repos: Object.entries(repos).map(([alias, dir]) => ({ alias, dir, rel: alias })) };
+        const environment = targetEnvironment(stateDir, target);
+        assert.equal(environment.approved, false);
+        assert.throws(() => deploymentSource(environment, { ...options, given }), row.message);
+        // the aliases a review saved without them gets from the workspace marker take the same path
+        const saved = targetEnvironment(stateDir, { repos: target.repos.map(({ dir, rel }) => ({ dir, rel })) });
+        assert.throws(() => deploymentSource(saved, { ...options, given }), row.message);
+      });
+    }
+  }
+}

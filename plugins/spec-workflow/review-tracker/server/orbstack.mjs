@@ -75,18 +75,25 @@ export function environmentHash(hashes, workspace) {
 // { approved: false, reason, detail } where reason is approvedRecipe's ("no-file", "invalid", "no-record", "hash-differs")
 // or "union" for a workspace whose recipes do not merge.
 export function approvedEnvironment(stateDir, entries, { workspace = false } = {}) {
-  const found = [];
-  for (const entry of entries) {
-    const a = approvedRecipe(stateDir, entry.repo);
-    if (!a.approved) return { approved: false, reason: a.reason, detail: workspace ? `${entry.alias}: ${a.detail}` : a.detail, repo: entry.repo, alias: entry.alias };
-    found.push({ ...entry, ...a });
-  }
-  if (!found.length) return { approved: false, reason: "no-file", detail: "the run has no repo" };
+  const results = entries.map((entry) => ({ entry, a: approvedRecipe(stateDir, entry.repo) }));
+  const missing = results.find((r) => !r.a.approved);
+  if (missing) return notApproved(missing, results, workspace);
+  const found = results.map(({ entry, a }) => ({ ...entry, ...a }));
+  if (!found.length) return { approved: false, reason: "no-file", detail: "the run has no repo", anyApproved: false };
   const hashes = Object.fromEntries(found.map((e) => [e.alias, e.sha256]));
   if (!workspace) return { approved: true, environment_sha256: found[0].sha256, compose: found[0].recipe.compose, services: [...found[0].recipe.services], hashes };
   const merged = mergedCompose(new Map(found.map((e) => [e.alias, { dir: e.rel, recipe: e.recipe, sha256: e.sha256 }])));
-  if (merged.problems.length) return { approved: false, reason: "union", detail: `the recipes of the repos do not merge: ${merged.problems.join("; ")}` };
+  // the same problems preflight reports; at least one repo is approved, so this is a refusal, never a fallback
+  if (merged.problems.length) return { approved: false, reason: "union", detail: `the approved recipes of the workspace repos do not merge: ${merged.problems.join("; ")}`, anyApproved: true };
   return { approved: true, environment_sha256: merged.sha256, compose: merged.compose, services: merged.services, hashes };
+}
+
+// The answer for a target where some repo's recipe is not approved. anyApproved says whether any repo of the target has an
+// approved recipe: that, and nothing else, decides whether the target is "approved" (deploymentSource then refuses and never
+// falls back to Compose discovery) or has no approved recipe at all.
+function notApproved(first, results, workspace) {
+  const { entry, a } = first;
+  return { approved: false, reason: a.reason, detail: workspace ? `${entry.alias ?? entry.rel}: ${a.detail}` : a.detail, repo: entry.repo, alias: entry.alias ?? entry.rel, anyApproved: results.some((r) => r.a.approved) };
 }
 
 // The alias of each repo of a workspace target whose state did not store one (a review saved before aliases were stored):
@@ -112,10 +119,9 @@ export function targetEnvironment(stateDir, target) {
   const workspace = target.repos.some((r) => r.rel !== ".");
   const entries = target.repos.map((r) => ({ alias: r.alias ?? (workspace ? null : "repo"), repo: r.dir, rel: r.rel }));
   if (entries.some((e) => !e.alias)) {
-    for (const e of entries) {
-      const a = approvedRecipe(stateDir, e.repo);
-      if (!a.approved) return { approved: false, reason: a.reason, detail: `${e.alias ?? e.rel}: ${a.detail}`, repo: e.repo, alias: e.alias ?? e.rel };
-    }
+    const results = entries.map((entry) => ({ entry, a: approvedRecipe(stateDir, entry.repo) }));
+    const missing = results.find((r) => !r.a.approved);
+    if (missing) return notApproved(missing, results, true);
     const declared = declaredAliases(entries.filter((e) => !e.alias).map((e) => e.repo));
     for (const e of entries) {
       e.alias ??= declared.get(e.repo);
@@ -131,10 +137,15 @@ export function targetEnvironment(stateDir, target) {
 //   approved  -> { source: "recipe", environment }: started from the recipe's Compose model and nothing else; an inline recipe
 //                or a compose_file (`given`) is refused. When `expectedHash` is set (a new-rules build) the approved hash must
 //                be the one stored at creation, else the message says to start a new build.
-//   otherwise -> { source: "discover" }: the run's own recipe or Compose discovery, as before, with no hash and no refusal;
-//                except when `strict` (a new-rules build), which has no other source and throws unapprovedMessage(environment).
+//   no repo has an approved recipe -> { source: "discover" }: the run's own recipe or Compose discovery, as before, with no
+//                hash and no refusal; except when `strict` (a new-rules build), which has no other source and throws
+//                unapprovedMessage(environment).
+// Once any repo has an approved recipe the answer is "approved" and every failure to build that source (a repo of the
+// workspace not approved, the PD-7 union failing, ...) is a refusal that names the problem: never discovery, an inline recipe
+// or a compose_file.
 export function deploymentSource(environment, { given = false, strict = false, expectedHash = null, unapprovedMessage, reapprovedMessage } = {}) {
   if (!environment.approved) {
+    if (environment.anyApproved) throw new Error(`${environment.detail}${environment.repo ? ` (repo ${environment.alias})` : ""}; the approved environment recipe is the only source of the deployment, so no deployment was started`);
     if (strict) throw new Error(unapprovedMessage ? unapprovedMessage(environment) : `the environment recipe is not approved (${environment.detail})`);
     return { source: "discover" };
   }
