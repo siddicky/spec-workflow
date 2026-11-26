@@ -105,7 +105,8 @@ test("P-20.3 an existing unrelated branch advanced from another clone opens no h
   assert.deepEqual(incident.changes, [{ ref: "refs/heads/feature", before: one, after: two }]);
   const report = await complete(b);
   const section = report.split("## Remote ref changes not from this run")[1].split(/\n## /)[0];
-  for (const needle of ["refs/heads/feature", one, two]) assert.ok(section.includes(needle), `${needle} in ${section}`);
+  const row = section.split("\n").find((line) => line.includes(`${one} -> ${two}`));
+  assert.ok(row && row.includes("origin") && row.includes("refs/heads/feature"), `old -> new commit row in ${section}`);
 });
 
 test("P-21.1 a changed ref in the run's namespace opens a possible_publication hold", async () => {

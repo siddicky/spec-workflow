@@ -1442,7 +1442,12 @@ export function registerImplTools(tools, H) {
         // A change that touches nothing of this run is recorded without a hold; no diff, or an unreadable remote, still holds.
         const classification = unavailable ? "verification_unavailable" : unrelated ? "external_movement" : "possible_publication";
         const key = crypto.createHash("sha256").update(JSON.stringify([id, remote, wasSha ?? null, nowSha ?? null])).digest("hex");
-        if (!s.remote_incidents.some((r) => r.id === key)) {
+        // The same snapshot pair can recur (a ref published, deleted, published again). An earlier external_movement record
+        // must not hide a hold that now applies (the commit has since become local), so it is replaced by the hold.
+        const prior = s.remote_incidents.findIndex((r) => r.id === key);
+        const supersede = prior >= 0 && s.remote_incidents[prior].classification === "external_movement" && !s.remote_incidents[prior].resolution && classification !== "external_movement";
+        if (supersede) s.remote_incidents.splice(prior, 1);
+        if (prior < 0 || supersede) {
           const capped = changes && changes.length > MAX_STORED_CHANGES;
           s.remote_incidents.push({
             id: key, repo: id, remote, before: asSnapRef(tf, was) ?? null, after: now ?? null,
