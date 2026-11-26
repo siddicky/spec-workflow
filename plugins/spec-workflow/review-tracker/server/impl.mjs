@@ -391,7 +391,7 @@ function stepMeta(body) {
     if (rm && repo === null) {
       inFiles = false;
       lines.push(line);
-      repo = line.replace(/^[^:]*:/, "").replace(/[`*_]/g, "").trim().split(/[\s,;]+/)[0] ?? "";
+      repo = line.replace(/^[^:]*:/, "").replace(/[`*]/g, "").trim().split(/[\s,;]+/)[0] ?? "";
       continue;
     }
     const dm = bare.match(DEPENDS_RE);
@@ -714,7 +714,7 @@ export function planRepos(text) {
   const aliases = [];
   const problems = [];
   for (const b of parseBullets(lines)) {
-    const a = b.replace(/[*_]/g, "").trim().replace(/^`([^`]+)`.*$/, "$1").split(/[\s:—–,]+/)[0];
+    const a = b.replace(/\*/g, "").trim().replace(/^`([^`]+)`.*$/, "$1").split(/[\s:—–,]+/)[0];
     if (!ALIAS_RE.test(a)) problems.push(`"## Repos": "${b.slice(0, 60)}" does not start with a repo alias (letters, digits, . _ -)`);
     else if (aliases.includes(a)) problems.push(`"## Repos": ${a} is listed twice`);
     else aliases.push(a);
@@ -4149,6 +4149,7 @@ export function registerImplTools(tools, H) {
 
   // assign_wave_merge: the reproductions that passed on a lane that merges now or merged before are merge checks of this wave
   // (and so regression checks of every later one). A lane that did not merge adds none; a command the plan already lists adds none.
+  const TEST_KINDS = new Set(["behavioral_test", "regression_check"]);
   const reproMergeRows = (s, mergingIds, existing) => {
     const rows = [];
     for (const t of s.tasks) {
@@ -4158,10 +4159,18 @@ export function registerImplTools(tools, H) {
         const lane = s.lanes.find((l) => l.id === rep.passed.lane);
         if (!lane || !(mergingIds.has(lane.id) || lane.merged === true || lane.status === "superseded")) continue;
         const cmd = withRepo(multi(s) ? (rep.repo ?? laneRepo(s, lane)) : null, rep.cmd);
-        if ([...existing, ...rows].some((m) => m.cmd === cmd)) continue;
+        const have = [...existing, ...rows].find((m) => m.cmd === cmd);
+        if (have) {
+          // the command is already a merge check: that row decides the reproduction too, so it becomes strict (a run that
+          // executed no test fails it) and names the reproduction; its `ac` and its other fields stay as they are
+          have.require_ran = true;
+          if (!TEST_KINDS.has(have.check_kind)) have.check_kind = "behavioral_test";
+          if (!(have.repros ??= []).some((x) => x.id === `${t.id}/${rep.id}`)) have.repros.push({ id: `${t.id}/${rep.id}`, lane: lane.id });
+          continue;
+        }
         // a behavioral test: the row passes only when the command exits 0 and the check runner read a count of at least
         // one test that ran from its output (check-delta's checkResult)
-        rows.push({ ac: null, cmd, repro: `${t.id}/${rep.id}`, lane: lane.id, check_kind: "behavioral_test", require_ran: true });
+        rows.push({ ac: null, cmd, repro: `${t.id}/${rep.id}`, lane: lane.id, repros: [{ id: `${t.id}/${rep.id}`, lane: lane.id }], check_kind: "behavioral_test", require_ran: true });
       }
     }
     return rows;
@@ -4169,28 +4178,32 @@ export function registerImplTools(tools, H) {
   // record_wave_merge: a reproduction row whose lane did not land in this merge (it conflicted or failed to merge: its file is
   // not on the merged head) is not a result, and how each of the others ended goes on the reproduction.
   const reproMergeResults = (s, wave, rows) => {
-    const kept = (rows ?? []).filter((c) => {
-      if (!c.repro) return true;
-      const l = s.lanes.find((x) => x.id === c.lane);
+    const landed = (laneId) => {
+      const l = s.lanes.find((x) => x.id === laneId);
       return Boolean(l && (l.merged === true || l.status === "superseded"));
-    });
-    for (const c of kept.filter((x) => x.repro)) {
-      const [tid, rid] = c.repro.split("/");
-      const rep = (s.tasks.find((t) => t.id === tid)?.repros ?? []).find((q) => q.id === rid);
-      if (!rep) continue;
-      const passed = checkOk(c);
-      rep.merge = { wave: wave.n, passed, at: H.nowIso() };
-      if (passed && !rep.merge_passed_wave) {
-        rep.merge_passed_wave = wave.n;
-        H.pushEvent(s, `repro ${c.repro} passed on the merged head (wave ${wave.n})`);
-      } else if (!passed) H.pushEvent(s, `repro ${c.repro} FAILED on the merged head (wave ${wave.n})`);
+    };
+    // a row names its reproductions in `repros` ({id, lane}); a plain reproduction row from an older manifest names one in `repro`
+    const named = (c) => c.repros ?? (c.repro ? [{ id: c.repro, lane: c.lane }] : []);
+    const kept = (rows ?? []).filter((c) => !c.repro || named(c).some((x) => landed(x.lane)));
+    for (const c of kept) {
+      for (const x of named(c).filter((y) => landed(y.lane))) {
+        const [tid, rid] = x.id.split("/");
+        const rep = (s.tasks.find((t) => t.id === tid)?.repros ?? []).find((q) => q.id === rid);
+        if (!rep) continue;
+        const passed = checkOk(c);
+        rep.merge = { wave: wave.n, passed, at: H.nowIso() };
+        if (passed && !rep.merge_passed_wave) {
+          rep.merge_passed_wave = wave.n;
+          H.pushEvent(s, `repro ${x.id} passed on the merged head (wave ${wave.n})`);
+        } else if (!passed) H.pushEvent(s, `repro ${x.id} FAILED on the merged head (wave ${wave.n})`);
+      }
     }
     return kept;
   };
 
   tools.assign_lane_iteration = {
     description:
-      "Optional executor_timeout_sec overrides this assignment only and requires executor_timeout_reason. Optional operator_note is guidance for this assignment only, persisted in lane.operator_notes and shown to every reviewer and the final report; it exempts no checks. Assign the next execute->check iteration of a picked task. A pending/returned task with no active lane gets a NEW lane (iterations 0, branch spec-ralph/<slug>-<run8>/<task>-l<n>, starting from the task's last_branch when it has one). `iteration` is the lane's run number (the iter-<n> directory). Refuses while an iteration is in flight, while the lane awaits attestation, or when the lane is at lane_iter_cap, and on a run created with red_first before 1.15.0 (close_impl_run it). A merge-conflict task's lane starts from the integration head and merges the conflicting branch --no-commit. Writes the prompt/checks files and returns the lane-iter command to launch as a background Bash task. When the task holds reproductions (repro_handoff, default true) they go to lane-iter in repros.json (the answer's repros {to_verify, carried, not_kept}): a proposed one is written into the worktree and run on the lane's commit before the executor runs, and is kept (status 'verified') only when it exits non-zero because a test failed (not a timeout, exit 126/127, a runner that found no test, an infrastructure failure, a command naming a missing test file, or no failure output), else removed and 'rejected' with the reason; a verified one is put back when the worktree lacks it and run; the executor's prompt gets a Reproductions section (verified ones as checks it must make pass, rejected ones as findings in prose) and each verified one is a check of the iteration that must pass.",
+      "Optional executor_timeout_sec overrides this assignment only and requires executor_timeout_reason. Optional operator_note is guidance for this assignment only, persisted in lane.operator_notes and shown to every reviewer and the final report; it exempts no checks. Assign the next execute->check iteration of a picked task. A pending/returned task with no active lane gets a NEW lane (iterations 0, branch spec-ralph/<slug>-<run8>/<task>-l<n>, starting from the task's last_branch when it has one). `iteration` is the lane's run number (the iter-<n> directory). Refuses while an iteration is in flight, while the lane awaits attestation, or when the lane is at lane_iter_cap. A merge-conflict task's lane starts from the integration head and merges the conflicting branch --no-commit. Writes the prompt/checks files and returns the lane-iter command to launch as a background Bash task. When the task holds reproductions (repro_handoff, default true) they go to lane-iter in repros.json (the answer's repros {to_verify, carried, not_kept}): a proposed one is written into the worktree and run on the lane's commit before the executor runs, and is kept (status 'verified') only when it exits non-zero because a test failed (not a timeout, exit 126/127, a runner that found no test, an infrastructure failure, a command naming a missing test file, or no failure output), else removed and 'rejected' with the reason; a verified one is put back when the worktree lacks it and run; the executor's prompt gets a Reproductions section (verified ones as checks it must make pass, rejected ones as findings in prose) and each verified one is a check of the iteration that must pass.",
     schema: { type: "object", required: ["run_id", "task_id"], properties: { run_id: { type: "string" }, task_id: { type: "string" }, executor_timeout_sec: { type: "integer", minimum: 1, maximum: 86400 }, executor_timeout_reason: { type: "string", maxLength: 2000, description: "required with executor_timeout_sec" }, operator_note: { type: "string", maxLength: 8000, description: "guidance for this assignment only; persisted and shown to reviewers, never exempts checks" } } },
     run(params) {
       if (params.operator_note !== undefined) H.requireString(params.operator_note, "operator_note", { max: 8000 });
@@ -5003,7 +5016,7 @@ export function registerImplTools(tools, H) {
         checks: {
           verification: s.verification,
           // the plan's merge checks, then the reproductions that passed on a lane that merges now or merged before
-          merge: [...mergeRun.map((c) => withProperty(s, c)), ...reproMergeRows(s, new Set(lanes.map((l) => l.id)), mergeRun)],
+          merge: (() => { const rows = mergeRun.map((c) => ({ ...withProperty(s, c) })); return [...rows, ...reproMergeRows(s, new Set(lanes.map((l) => l.id)), rows)]; })(),
           // the acceptance checks that must hold on the merged head: those a done task holds (its own and the ones
           // handed to it when a task was closed in its favour) and those the run holds (a task resolved on_base).
           // An open task's checks wait for its lane; a waived check is gone. task_id names the task the check came
@@ -6012,7 +6025,7 @@ export function registerImplTools(tools, H) {
 
   tools.impl_status = {
     description:
-      "Read-only board of an implementation run: tasks (with depends_on, finding_ids, any resolution: {kind, by_task, reason, handed: what the task held when it was closed and where that went, held_by: the task, run or waived holding it now} and, for a task closed in favour of another, resolved_to {task_id, status, state}: that holder), unverified (what changed after the latest recorded merge was assigned: tasks resolved, regression checks added; `complete` is refused until a merge has run with it), run_checks (acceptance checks of tasks resolved on_base: every merge runs them), waived_checks, lanes (with process liveness), waves (merge_only marks a wave without lanes, verify says why it verifies; gate.no_review marks a gate recorded without a review), and next[] hints. While the run is open next[] always names a call the server accepts as written; `record_lane_attest L-n (after the attester finishes)` only while a review assigned on the lane's current head is unrecorded; a run created with red_first before 1.15.0 gets only the close_impl_run call. Also: routing hints start with the exact call (route_wave {run_id, candidates: [the tasks that can start now]}); while a done branch waits to merge after failing without a conflict, or no task is open and the run is unverified, next[0] is the exact route_wave call with candidates []; close_impl_run outcome=complete is offered exactly when it would be accepted; when nothing can be routed or verified and the run is not complete it names what holds it (a HELD gate to settle and record again, a merge that needs a proposal). A lane in 'running' is reported 'interrupted' only when both its lane-iter group and its executor's detached group are gone (start-time checked against pid reuse) and no result.json exists; 'starting' covers the first two minutes after assignment. Orchestration fields: replan [{task, streak, findings: [{lane, iter, verdict, reviewed_sha, summary, output_file}], instruction}] lists the open tasks whose reviews in a row that found defects (PARTIAL or NOT-FIXED since the last FIXED, across lanes) reached replan_after (default 2; 0 = off); tasks[].review {streak, max_streak, replan?, findings: [{id: '<lane>#<iter>', verdict, status: fixed|still_broken|not_checked|no_answer|latest}], standing: [ids not fixed]} says which earlier findings still stand (the attester's PRIOR lines decide); ready_time {source, total_wall_minutes, worker_minutes, ready_minutes: {orchestrator, paused, decision}, other_minutes, open, longest[3]}; pause {since, reason, by} | null (pause_impl_run / unpause_impl_run; while paused next[] leads with the unpause call and the assign_* tools refuse); unattended (set_unattended); next_actions [{tool, args, mechanical, why}], one per next[] hint that names a call (a bare wait has none): mechanical true = no judgement needed, false = a decision or model work (a gate, a replan, a proposal, a remote hold, a pause, the close). Facts for a dispatcher (bin/dispatch.mjs): output_dir, plan_path, repo (null for a workspace run), lanes[].attest {output_file, assigned_at, command}, lanes[].launch {command, assigned_at} (the iteration assigned last while the lane runs), waves[].merge_assigned {out_dir, result_path, assigned_at, command}: a command is there so a dispatcher can launch a worker that a headless decider session assigned and did not start.",
+      "Read-only board of an implementation run: tasks (with depends_on, finding_ids, any resolution: {kind, by_task, reason, handed: what the task held when it was closed and where that went, held_by: the task, run or waived holding it now} and, for a task closed in favour of another, resolved_to {task_id, status, state}: that holder), unverified (what changed after the latest recorded merge was assigned: tasks resolved, regression checks added; `complete` is refused until a merge has run with it), run_checks (acceptance checks of tasks resolved on_base: every merge runs them), waived_checks, lanes (with process liveness), waves (merge_only marks a wave without lanes, verify says why it verifies; gate.no_review marks a gate recorded without a review), and next[] hints. While the run is open next[] always names a call the server accepts as written; `record_lane_attest L-n (after the attester finishes)` only while a review assigned on the lane's current head is unrecorded. Also: routing hints start with the exact call (route_wave {run_id, candidates: [the tasks that can start now]}); while a done branch waits to merge after failing without a conflict, or no task is open and the run is unverified, next[0] is the exact route_wave call with candidates []; close_impl_run outcome=complete is offered exactly when it would be accepted; when nothing can be routed or verified and the run is not complete it names what holds it (a HELD gate to settle and record again, a merge that needs a proposal). A lane in 'running' is reported 'interrupted' only when both its lane-iter group and its executor's detached group are gone (start-time checked against pid reuse) and no result.json exists; 'starting' covers the first two minutes after assignment. Orchestration fields: replan [{task, streak, findings: [{lane, iter, verdict, reviewed_sha, summary, output_file}], instruction}] lists the open tasks whose reviews in a row that found defects (PARTIAL or NOT-FIXED since the last FIXED, across lanes) reached replan_after (default 2; 0 = off); tasks[].review {streak, max_streak, replan?, findings: [{id: '<lane>#<iter>', verdict, status: fixed|still_broken|not_checked|no_answer|latest}], standing: [ids not fixed]} says which earlier findings still stand (the attester's PRIOR lines decide); ready_time {source, total_wall_minutes, worker_minutes, ready_minutes: {orchestrator, paused, decision}, other_minutes, open, longest[3]}; pause {since, reason, by} | null (pause_impl_run / unpause_impl_run; while paused next[] leads with the unpause call and the assign_* tools refuse); unattended (set_unattended); next_actions [{tool, args, mechanical, why}], one per next[] hint that names a call (a bare wait has none): mechanical true = no judgement needed, false = a decision or model work (a gate, a replan, a proposal, a remote hold, a pause, the close). Facts for a dispatcher (bin/dispatch.mjs): output_dir, plan_path, repo (null for a workspace run), lanes[].attest {output_file, assigned_at, command}, lanes[].launch {command, assigned_at} (the iteration assigned last while the lane runs), waves[].merge_assigned {out_dir, result_path, assigned_at, command}: a command is there so a dispatcher can launch a worker that a headless decider session assigned and did not start.",
     schema: { type: "object", required: ["run_id"], properties: { run_id: { type: "string" } } },
     run(params) {
       const s = loadImpl(params.run_id);

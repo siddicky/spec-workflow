@@ -361,11 +361,15 @@ function nodeTestFileNames(cmd) {
   const words = [...files, ...extra].filter((w) => typeof w === "string");
   return new Set([...words, ...words.flatMap((w) => w.split(/[<>|;&()]/))].filter(Boolean).map(lastSegment));
 }
+// Whether any simple command of the row is a `node --test` run: only then is a file-named TAP entry a file entry.
+const isNodeTestRun = (cmd) => splitSimpleCommands(cmd ?? "").some((seg) => { const w = shellWords(seg); return w.findIndex((x, i) => /(?:^|\/)node$/.test(x) && w.slice(i + 1).includes("--test")) >= 0; });
 const lastSegment = (p) => p.slice(p.lastIndexOf("/") + 1);
 // When the command names no file, node discovers them: a top-level entry that ends in a test-file extension is a file entry,
 // whatever characters precede it (a discovered path may contain spaces). A real test titled so is refused, which fails safe.
 const FILE_SHAPE = /\.[cm]?[jt]sx?$/;
-function nodeFileEntries(text, cmd = "") {
+// A strict row (a merge reproduction) applies the rule to any command; an ordinary row only to a `node --test` run.
+function nodeFileEntries(text, cmd = "", strict = false) {
+  if (!strict && !isNodeTestRun(cmd)) return 0;
   const names = nodeTestFileNames(cmd);
   let count = 0;
   // the TAP reporter escapes "\" and "#" in a title ("\\", "\#"); the spec reporter prints it as is. Unescape in one
@@ -411,18 +415,20 @@ export function checkResult(check, row, { revision = null, cwd = null, environme
     const tapPass = text.match(/^(?:#|ℹ) pass (\d+)\s*$/m), tapFail = text.match(/^(?:#|ℹ) fail (\d+)\s*$/m);
     if (tapPass && tapFail) {
       // a file in which the name pattern matched no test is reported as one passing entry named after the file: no test ran
-      const files = strict ? nodeFileEntries(text, check.cmd) : 0;
+      const files = nodeFileEntries(text, check.cmd, strict);
       adapter = "node-tap"; executed = Math.max(0, Number(tapPass[1]) + Number(tapFail[1]) - files); selected = Math.max(0, Number(text.match(/^(?:#|ℹ) tests (\d+)\s*$/m)?.[1] ?? executed + files) - files);
     }
   }
   if (executed === null) {
     const sum = (re) => [...text.matchAll(re)].reduce((n, m) => n + Number(m[1]), 0);
     // what a runner counts but did not run on this invocation: a skipped unittest, a pending RSpec example, a skipped dotnet test
-    const notRun = !strict ? {} : {
-      "node-tap": () => nodeFileEntries(text, check.cmd),
+    const notRun = {
+      "node-tap": () => nodeFileEntries(text, check.cmd, strict),
+      ...(!strict ? {} : {
       unittest: () => sum(/^(?:OK|FAILED) \([^)]*\bskipped=(\d+)/gm),
       rspec: () => sum(/\d+ examples?, \d+ failures?(?:, \d+ errors? occurred outside of examples)?, (\d+) pending/g),
       dotnet: () => sum(/^\s*Skipped:\s*(\d+)/gm),
+      }),
     };
     const patterns = [
       ["node-tap", /^(?:#|ℹ) tests (\d+)\s*$/gm], ["unittest", /Ran (\d+) tests?/g],

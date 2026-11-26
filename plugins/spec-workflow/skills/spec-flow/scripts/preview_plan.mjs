@@ -3,7 +3,7 @@
 // merge and each task will execute, and which pins the wave gate is shown as required coverage. Usage: node preview_plan.mjs <plan.md> [repo]
 import fs from "node:fs";
 import path from "node:path";
-import { execSync } from "node:child_process";
+import { execSync, spawnSync } from "node:child_process";
 // spec-ralph's own parser, from the review-tracker bundled with this plugin (skills/spec-flow/scripts -> plugin root).
 import { parsePlan, planRepos, previewBase, STEP_CLIP } from "../../../review-tracker/server/impl.mjs";
 import { findWorkspace, workspaceRepos } from "../../../review-tracker/server/workspace.mjs";
@@ -15,14 +15,21 @@ const [plan, rootArg] = process.argv.slice(2);
 if (!plan) { console.error("usage: preview_plan.mjs <plan.md> [repo | workspace]"); process.exit(2); }
 const text = fs.readFileSync(plan, "utf8");
 const multi = planRepos(text) !== null;
-const pathEnv = execSync(`zsh -lc 'printf %s "$PATH"'`).toString();
 let repo = null;
 let ws = null;
 if (multi) {
   const root = rootArg ? path.resolve(rootArg) : findWorkspace(path.resolve(plan));
   if (!root) { console.error(`the plan declares "## Repos" but no ${".spec-workspace.json"} was found above ${plan}; pass the workspace root`); process.exit(2); }
   ws = { root, repos: workspaceRepos(root) };
-} else repo = path.resolve(rootArg ?? execSync("git rev-parse --show-toplevel", { cwd: path.dirname(path.resolve(plan)) }).toString().trim());
+} else if (rootArg) repo = path.resolve(rootArg);
+else {
+  // the plan's git toplevel; a plan outside any git repository is one line on standard error, not a stack trace
+  const top = spawnSync("git", ["rev-parse", "--show-toplevel"], { cwd: path.dirname(path.resolve(plan)), encoding: "utf8" });
+  if (top.status !== 0 || !top.stdout.trim()) { console.error(`${plan} is not inside a git repository; pass the repo as the second argument`); process.exit(2); }
+  repo = path.resolve(top.stdout.trim());
+}
+// the login shell's PATH, which the plan's commands are resolved against; read once the plan's repo is known
+const pathEnv = execSync(`zsh -lc 'printf %s "$PATH"'`).toString();
 {
   // PD-12: "Builds on:" paths are checked in the base commit of each repo: the tip of the recipe's base_branch when the repo
   // has a readable recipe, else the checked-out commit. Which commit was checked is printed.
