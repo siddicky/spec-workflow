@@ -105,10 +105,22 @@ function composeRefs(compose) {
     if (!isObject(svc)) continue;
     entries(getOwn(svc, "env_file"));
     entries(getOwn(svc, "label_file"));
+    // build.context (and the string form of build) is relative to the repo root (Compose's project directory)
+    // build.dockerfile is relative to the build context, not the repo root: resolve it before comparing
+    const dockerfileRef = (context, dockerfile) => {
+      if (!isContextPath(context)) return; // a URL or git reference: Compose reads no local Dockerfile through it
+      if (typeof dockerfile !== "string" || dockerfile.length === 0) dockerfile = "Dockerfile";
+      add(isAbsoluteLike(dockerfile) ? dockerfile : path.posix.join(context.replaceAll("\\", "/"), dockerfile.replaceAll("\\", "/")));
+    };
     const build = getOwn(svc, "build");
-    if (typeof build === "string") add(build);
-    else if (isObject(build)) {
+    if (typeof build === "string") {
+      add(build);
+      dockerfileRef(build, undefined);
+    } else if (isObject(build)) {
+      const context = hasOwn(build, "context") ? getOwn(build, "context") : ".";
       add(getOwn(build, "context"));
+      dockerfileRef(context, getOwn(build, "dockerfile"));
+      // additional_contexts values are relative to the repo root (the project directory), like build.context
       const extra = getOwn(build, "additional_contexts");
       if (Array.isArray(extra)) for (const e of extra) add(typeof e === "string" && e.includes("=") ? e.slice(e.indexOf("=") + 1) : undefined);
       else if (isObject(extra)) for (const v of Object.values(extra)) add(v);
@@ -120,6 +132,8 @@ function composeRefs(compose) {
         else if (isObject(v)) add(getOwn(v, "source"));
       }
     }
+    // develop.watch paths are relative to the repo root (the project directory), not the build context
+    // extends.file is not read anywhere: composeProblems rejects it, so no reference is collected through it
     const develop = getOwn(svc, "develop");
     const watch = isObject(develop) ? getOwn(develop, "watch") : undefined;
     if (Array.isArray(watch)) for (const w of watch) if (isObject(w)) add(getOwn(w, "path"));

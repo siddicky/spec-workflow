@@ -222,6 +222,27 @@ test("P-6.4 the command refuses each invalid recipe and prints each problem", as
       }
     }
   }
+  // a Dockerfile is relative to its build context: the secret is refused when context + dockerfile is its whole path
+  const dockerfileSets = [
+    ["object, context and dockerfile", { build: { context: "docker", dockerfile: "Dockerfile.local" } }, "docker/Dockerfile.local", true],
+    ["object, ./context and ../dockerfile", { build: { context: "./docker/sub", dockerfile: "../Dockerfile.local" } }, "docker/Dockerfile.local", true],
+    ["object, default context", { build: { dockerfile: "docker/Dockerfile.local" } }, "docker/Dockerfile.local", true],
+    ["object, default dockerfile name", { build: { context: "docker" } }, "docker/Dockerfile", true],
+    ["string form, default dockerfile name", { build: "docker" }, "docker/Dockerfile", true],
+    ["same file name in another directory", { build: { context: "other", dockerfile: "Dockerfile.local" } }, "docker/Dockerfile.local", false],
+    ["URL context", { build: { context: "https://example.com/x.git", dockerfile: "Dockerfile.local" } }, "docker/Dockerfile.local", false],
+    ["additional context is the secret path", { build: { context: ".", additional_contexts: { a: "docker/Dockerfile.local" } } }, "docker/Dockerfile.local", true],
+    ["additional context in another directory", { build: { context: ".", additional_contexts: { a: "other/Dockerfile.local" } } }, "docker/Dockerfile.local", false],
+  ];
+  for (const [label, build, secret, refused] of dockerfileSets) {
+    const recipe = validRecipe();
+    recipe.secret_files = [secret];
+    Object.assign(recipe.compose.services.web, build);
+    const repo = makeRepo({ ignore: ".spec-ralph/\ndocker/Dockerfile.local\ndocker/Dockerfile\nDockerfile.local\n" });
+    writeRecipe(repo, recipe);
+    const got = loadRecipe(repo).problems.some((p) => /referred to by the Compose model/.test(p));
+    assert.equal(got, refused, label);
+  }
   // each problem is printed, not only the first
   const repo = makeRepo();
   writeRecipe(repo, bad((r) => { r.services = []; r.extra = 1; r.version = 3; }));
