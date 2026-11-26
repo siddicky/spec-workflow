@@ -169,6 +169,8 @@ const PATH_EXT_RE = /\.(py|pyi|js|mjs|cjs|jsx|ts|tsx|go|rs|java|kt|rb|php|cs|swi
 const BUILDS_RE = /^builds\s+on\s*:\s*(.*)$/i;
 // the only value of "Builds on:" that is not a backticked path
 const NOTHING_NEW_RE = /^nothing\s*\(new\)\.?$/i;
+// a "Files:" value that says the step declares no files (an empty value is the same)
+const NO_FILES_RE = /^(?:|none|n\/a|nothing\s*\(new\))\.?$/i;
 const SPANS_ONLY_RE = /^\s*(?:[-*+]\s+)?(?:`[^`]+`[\s,;]*)+$/;
 function withoutBuildsOn(text) {
   const kept = [];
@@ -295,6 +297,8 @@ function parseSteps(lines) {
       files: declaredPaths(full),
       // the paths of the "Files:" lines alone: what this step declares for another step's "Builds on:"
       files_line: filesLinePaths(meta.filesLines),
+      // the text of "Files:" lines that have no backticked token and are not a "no files" marker
+      files_unparsed: meta.filesUnparsed,
     };
   });
 }
@@ -323,7 +327,8 @@ function buildsPaths(text) {
 // The one validity rule for a normalised token of a "Files:" or "Builds on:" line: a token that is not an exact repo-relative
 // path (empty, absolute, a leading "./" left after the one removed, an empty, "." or ".." segment, a trailing "/") is a plan
 // problem, never cleaned up further: every comparison and the commit-tree lookup use the token byte for byte.
-const badRepoPath = (p) => p === "" || p.startsWith("/") || p.endsWith("/") || p.startsWith("./") || p.split("/").some((seg) => seg === "" || seg === "." || seg === "..");
+// (a control character, code point below 0x20 or 0x7f, makes it invalid too: it never reaches Git)
+const badRepoPath = (p) => p === "" || /[\x00-\x1f\x7f]/.test(p) || p.startsWith("/") || p.endsWith("/") || p.startsWith("./") || p.split("/").some((seg) => seg === "" || seg === "." || seg === "..");
 // the backticked paths of a step's "Files:" lines
 const filesLinePaths = (filesLines) => buildsPaths(filesLines.join("\n"));
 function stepMeta(body) {
@@ -331,6 +336,7 @@ function stepMeta(body) {
   const unparsed = [];
   const lines = [];
   const filesLines = [];
+  const filesUnparsed = [];
   let inFiles = false;
   let sawDepends = false;
   let repo = null;
@@ -383,6 +389,8 @@ function stepMeta(body) {
       inFiles = true;
       lines.push(line);
       filesLines.push(line);
+      const fv = line.replace(/^[^:]*:/, "").replace(/^[\s*_]+/, "").trim();
+      if (!buildsPaths(fv).length && !NO_FILES_RE.test(fv)) filesUnparsed.push(fv);
       continue;
     }
     if (inFiles && /^\s*(?:[-*+]\s+)?(?:`[^`]+`[\s,;]*)+$/.test(line)) {
@@ -391,7 +399,7 @@ function stepMeta(body) {
     } else inFiles = false;
   }
   if (buildsOn !== null && !buildsOn.length && !sawNothing && !buildsUnparsed.length) buildsUnparsed.push("");
-  return { depends: sawDepends ? [...depends].sort((a, b) => a - b) : null, unparsed, lines, filesLines, repo, buildsOn, buildsUnparsed };
+  return { depends: sawDepends ? [...depends].sort((a, b) => a - b) : null, unparsed, lines, filesLines, filesUnparsed, repo, buildsOn, buildsUnparsed };
 }
 
 // Dependency cycles among plan steps, each named as "step a -> step b -> step a".
@@ -713,14 +721,17 @@ function buildsOnFindings(steps, where, multi, problems, warnings) {
     const r = spawnSync("git", ["-C", dir, "ls-tree", "-z", "--full-tree", commit, "--", p], { encoding: "utf8", env: { ...process.env, GIT_LITERAL_PATHSPECS: "1" } });
     return r.status === 0 && r.stdout.split("\0").some((e) => e.slice(e.indexOf("\t") + 1) === p && e.includes("\t"));
   };
-  const invalid = (n, label, p) => `step ${n}: "${label}" cites \`${p}\`, which is not a repo-relative path (empty, absolute, or with a "..", "." or empty segment, a leading "./" or a trailing "/")`;
+  // control characters printed escaped, so a plan problem is always plain text
+  const esc = (t) => String(t).replace(/[\x00-\x1f\x7f]/g, (c) => `\\x${c.charCodeAt(0).toString(16).padStart(2, "0")}`);
+  const invalid = (n, label, p) => `step ${n}: "${label}" cites \`${esc(p)}\`, which is not a repo-relative path (empty, absolute, or with a "..", "." or empty segment, a leading "./" or a trailing "/")`;
   for (const s of steps) {
     for (const p of s.files_line) if (badRepoPath(p)) problems.push(invalid(s.n, "Files", p));
+    for (const u of s.files_unparsed) problems.push(`step ${s.n}: "Files: ${esc(u.slice(0, 80))}" names no backticked path and is not "none" or "nothing (new)"`);
     if (s.builds_on === null) {
       warnings.push(`step ${s.n}: no "Builds on:" line (backticked repo-relative paths, or "nothing (new)"), so what the step needs from the base is not checked`);
       continue;
     }
-    for (const u of s.builds_unparsed) problems.push(`step ${s.n}: "Builds on: ${u.slice(0, 80)}" names no backticked path and is not "nothing (new)"`);
+    for (const u of s.builds_unparsed) problems.push(`step ${s.n}: "Builds on: ${esc(u.slice(0, 80))}" names no backticked path and is not "nothing (new)"`);
     const valid = [];
     for (const p of s.builds_on) {
       if (badRepoPath(p)) problems.push(invalid(s.n, "Builds on", p));
