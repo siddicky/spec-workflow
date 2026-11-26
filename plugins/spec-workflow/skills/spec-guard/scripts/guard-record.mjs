@@ -75,13 +75,40 @@ function withStatus(line, status) {
 // ---- the model's own words: the rule and the bounds ----
 const KEYWORDS = new Set("INIT NEXT SPECIFICATION INVARIANT INVARIANTS PROPERTY PROPERTIES CONSTANT CONSTANTS CONSTRAINT CONSTRAINTS ACTION_CONSTRAINT ACTION_CONSTRAINTS SYMMETRY VIEW ALIAS POSTCONDITION CHECK_DEADLOCK TERMINAL".split(" "));
 
+// the line without its comments, read the way the checker runner (tlc-check.sh cfg_tool) reads it:
+// a block comment opens at "(*" and runs, across lines, to the first "*)" (no nesting: the first "*)" closes it);
+// "\*" outside a block comment drops the rest of the line. state.inCom carries an open block comment to the next line.
+function stripComments(line, state) {
+  let out = "";
+  while (line.length > 0) {
+    if (state.inCom) {
+      const p = line.indexOf("*)");
+      if (p < 0) return out;
+      line = line.slice(p + 2);
+      state.inCom = false;
+      continue;
+    }
+    const p1 = line.indexOf("(*");
+    const p2 = line.indexOf("\\*");
+    if (p2 >= 0 && (p1 < 0 || p2 < p1)) return out + line.slice(0, p2);
+    if (p1 >= 0) {
+      out += `${line.slice(0, p1)} `;
+      line = line.slice(p1 + 2);
+      state.inCom = true;
+      continue;
+    }
+    return out + line;
+  }
+  return out;
+}
+
 // Normal.cfg split into directives: [{ kw, lines: [raw lines], names: [tokens after the keyword] }]
 function cfgDirectives(text) {
   const out = [];
+  const state = { inCom: false };
   let cur = null;
   for (const raw of text.split(/\r?\n/)) {
-    const code = raw.replace(/\(\*.*?\*\)/g, " ").replace(/\\\*.*$/, "");
-    const toks = code.split(/\s+/).filter(Boolean);
+    const toks = stripComments(raw, state).split(/[ \t\r]+/).filter(Boolean);
     if (!toks.length) continue;
     if (KEYWORDS.has(toks[0])) { cur = { kw: toks[0], lines: [], names: toks.slice(1) }; out.push(cur); }
     else if (cur) cur.names.push(...toks);

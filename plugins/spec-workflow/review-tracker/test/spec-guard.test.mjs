@@ -227,3 +227,30 @@ test("P-16.2 after a failure the Status reads guard failed <date>: <slug>-ki-<n>
     assert.match(row(ki, "KI-1"), /\| open \|$/, "an entry not chosen keeps its status");
   } finally { s.done(); }
 });
+
+test("the recorded rule skips block comments the way the checker runner does: same line, across lines, and \\* line comments", () => {
+  const s = sandbox();
+  try {
+    const dir = s.model("KI-2", PASS);
+    const cfg = path.join(dir, "Normal.cfg");
+    fs.appendFileSync(cfg, [
+      "",
+      "(* one-line comment *) INVARIANT SameLineGhost (* trailing *)",
+      "(* a candidate rule for a later check",
+      "INVARIANT MultiLineGhost",
+      "*)",
+      "\\* INVARIANT LineGhost",
+      "INVARIANT (* nested open (* still the first close *) NestedTail",
+      "",
+    ].join("\n"));
+    const r = s.record("KI-2", dir);
+    assert.equal(r.rc, 0, r.err);
+    const sec = section(s.read("demo.guards.md"), "KI-2");
+    const rule = sec.match(/^- Rule: .*$/m)[0];
+    assert.match(rule, /AtMostOneCharge/);
+    assert.match(rule, /SameLineGhost/, "an active invariant beside a closed comment is recorded");
+    assert.match(rule, /NestedTail/, "the first *) closes a comment, as in the runner");
+    assert.doesNotMatch(rule, /MultiLineGhost|LineGhost: |nested|candidate/);
+    assert.doesNotMatch(rule, /\bLineGhost\b/);
+  } finally { s.done(); }
+});
