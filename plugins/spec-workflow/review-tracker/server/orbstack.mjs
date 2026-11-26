@@ -3,6 +3,7 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { execFile, execFileSync } from "node:child_process";
 import { promisify } from "node:util";
+import { approvedRecipe, mergedCompose } from "./environment.mjs";
 
 const exec = promisify(execFile);
 const digest = (value) => crypto.createHash("sha256").update(value).digest("hex");
@@ -56,6 +57,35 @@ export function snapshot(repos, destination) {
     contents[rel] = hash.digest("hex");
   }
   return { heads, digest: digest(JSON.stringify(contents)) };
+}
+
+export const ONLY_SOURCE = "an inline recipe and a compose_file are not accepted here: the approved environment recipe is the only source of the deployment";
+
+// The hash of the environment a deployment was started from: a repo's own recipe hash, or, for a workspace, the SHA-256 of the
+// sorted `alias:hash` lines of its repos (PD-7; the same value mergedCompose returns). hashes: {alias: recipe sha256}.
+export function environmentHash(hashes, workspace) {
+  const entries = Object.entries(hashes ?? {}).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  if (!workspace) return entries.length === 1 ? entries[0][1] : null;
+  return digest(entries.map(([alias, hash]) => `${alias}:${hash}`).join("\n"));
+}
+
+// The approved environment of a set of repos, read now. entries: [{alias, repo, rel}] (rel: the repo's directory in the
+// snapshot; "." for a single repo). -> { approved: true, environment_sha256, compose, services, hashes } or
+// { approved: false, reason, detail } where reason is approvedRecipe's ("no-file", "invalid", "no-record", "hash-differs")
+// or "union" for a workspace whose recipes do not merge.
+export function approvedEnvironment(stateDir, entries, { workspace = false } = {}) {
+  const found = [];
+  for (const entry of entries) {
+    const a = approvedRecipe(stateDir, entry.repo);
+    if (!a.approved) return { approved: false, reason: a.reason, detail: workspace ? `${entry.alias}: ${a.detail}` : a.detail, repo: entry.repo, alias: entry.alias };
+    found.push({ ...entry, ...a });
+  }
+  if (!found.length) return { approved: false, reason: "no-file", detail: "the run has no repo" };
+  const hashes = Object.fromEntries(found.map((e) => [e.alias, e.sha256]));
+  if (!workspace) return { approved: true, environment_sha256: found[0].sha256, compose: found[0].recipe.compose, services: [...found[0].recipe.services], hashes };
+  const merged = mergedCompose(new Map(found.map((e) => [e.alias, { dir: e.rel, recipe: e.recipe, sha256: e.sha256 }])));
+  if (merged.problems.length) return { approved: false, reason: "union", detail: `the recipes of the repos do not merge: ${merged.problems.join("; ")}` };
+  return { approved: true, environment_sha256: merged.sha256, compose: merged.compose, services: merged.services, hashes };
 }
 
 const recipeNames = ["compose.yaml", "compose.yml", "docker-compose.yml", "docker-compose.yaml"];
@@ -236,13 +266,23 @@ export function deploymentStore(stateDir) {
     if (!fs.existsSync(dir)) return [];
     return fs.readdirSync(dir).filter((id) => idPattern.test(id) && fs.existsSync(path.join(dir, id, "deployment.json"))).map((id) => metadata(location(run, id)));
   };
-  const start = async (run, target, { compose_file, recipe } = {}) => {
+  // approved: {compose, services, environment_sha256}, the approved recipe of the run's repos. It is the only source: a
+  // Compose file in the snapshot is not read and the call may not carry its own recipe or file.
+  const start = async (run, target, { compose_file, recipe, approved } = {}) => {
+    if (approved) {
+      if (compose_file !== undefined || recipe !== undefined) throw new Error(ONLY_SOURCE);
+      const model = approved.compose;
+      const missing = approved.services.filter((name) => !Object.hasOwn(model?.services ?? {}, name));
+      if (missing.length) throw new Error(`the approved recipe lists service(s) ${missing.join(", ")} that its Compose model does not define`);
+      recipe = model;
+    }
     if (compose_file !== undefined && recipe !== undefined) throw new Error("choose a Compose file or an inline recipe");
     const id = crypto.randomBytes(16).toString("hex");
     const dir = location(run, id);
     const root = path.join(dir, "source");
     fs.mkdirSync(root, { recursive: true, mode: 0o700 });
-    const info = { deployment_id: id, owner_pid: process.pid, project: "specwf-" + id, target: target.key, status: "preparing", created_at: new Date().toISOString() };
+    const info = { deployment_id: id, owner_pid: process.pid, project: "specwf-" + id, target: target.key, status: "preparing", created_at: new Date().toISOString(),
+      ...(approved ? { environment_sha256: approved.environment_sha256 } : {}) };
     save(dir, info);
     let phase = "snapshot";
     try {
@@ -266,6 +306,7 @@ export function deploymentStore(stateDir) {
       const model = JSON.parse(stdout);
       validateRecipe(model, root);
       if (!Object.keys(model.services ?? {}).length) throw new Error("Compose recipe has no services");
+      for (const name of approved?.services ?? []) if (!Object.hasOwn(model.services, name)) throw new Error(`the approved recipe lists service ${name}, which the Compose model does not define`);
       delete model.name;
       // `compose config` already emits literal dollar signs as `$$`, so the output survives the second parse as is.
       const normalized = JSON.stringify(model);
@@ -276,6 +317,15 @@ export function deploymentStore(stateDir) {
       phase = "start and wait for services";
       await compose(dir, info, ["up", "--build", "--wait", "--wait-timeout", "120"], deploymentTimeout)
         .catch((err) => { throw dockerError("Compose up failed or readiness timed out", err, model); });
+      if (approved) {
+        // every listed service must be running and healthy now, not only at the moment `up` returned
+        const rows = await services(dir, info);
+        for (const name of approved.services) {
+          const mine = rows.filter((row) => row.service === name);
+          const bad = !mine.length ? "no container" : mine.find((row) => !healthy(row));
+          if (bad) throw new Error(`service ${name} is not running and healthy (${typeof bad === "string" ? bad : `${bad.state}${bad.health ? `, ${bad.health}` : ""}`})`);
+        }
+      }
       info.status = "ready";
       save(dir, info);
       return info;
@@ -334,7 +384,7 @@ export function deploymentStore(stateDir) {
     const warnings = /^F-\d+$/.test(claim ?? "") && oneSided(argv, expected) ? [ONE_SIDED_WARNING] : [];
     // Raw program output can contain secrets. Persist only the selected assertion and outcome.
     const receipt = { evidence_id: "E-" + crypto.randomBytes(16).toString("hex"), run_id: run, deployment_id: id,
-      target: info.target, source: info.source, recipe_digest: info.recipe_digest, images, claim, service, argv, expected, observation,
+      target: info.target, source: info.source, recipe_digest: info.recipe_digest, ...(info.environment_sha256 ? { environment_sha256: info.environment_sha256 } : {}), images, claim, service, argv, expected, observation,
       outcome, exit_code: exitCode, ...(level ? { level } : {}), ...(reason ? { reason } : {}), ...(warnings.length ? { warnings } : {}), finished_at: new Date().toISOString() };
     write(path.join(runDir(run), receipt.evidence_id + ".json"), receipt);
     return receipt;
@@ -392,15 +442,13 @@ export function runtimeConfig(value, ToolError) {
   return value;
 }
 
-export function registerDeploymentTools(tools, { store, resolveTarget, ToolError }) {
+// startDeployment(params): the one start path (the caller resolves the run and its target and looks up the approved recipe)
+export function registerDeploymentTools(tools, { store, startDeployment, ToolError }) {
   const string = { type: "string" };
   const definitions = {
-    start_deployment: ["Snapshot a review baseline, build lane or merged wave and start a local OrbStack deployment. Omit recipe to use the run recipe or discover Compose.",
+    start_deployment: ["Snapshot a review baseline, build lane or merged wave and start a local OrbStack deployment. A run whose repo has an approved environment recipe starts from that recipe only (an inline recipe or a compose_file is refused); otherwise omit recipe to use the run recipe or discover Compose.",
       { lane_id: string, compose_file: string, recipe: { type: "object" } }, [],
-      (p) => {
-        const { config, target } = resolveTarget(p);
-        return store.start(p.run_id, target, p.compose_file === undefined && p.recipe === undefined ? config : p);
-      }],
+      (p) => startDeployment(p)],
     run_claim_check: ["Run a targeted check in a deployed service. Evidence requires exit zero with the exact expected assertion line on stdout. A command a finding is adopted on should print the observed state in both outcomes (a FIXED attestation replays it and must show a different line); a finding receipt (F-NNN) whose last `&&` step only echoes the expected line comes back with `warnings`.",
       { deployment_id: string, claim: string, service: string, argv: { type: "array", items: string }, expected: string,
         observation: string, verdict: { type: "string", enum: ["verified", "contradicted"] }, timeout_sec: { type: "integer" },

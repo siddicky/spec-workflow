@@ -1267,15 +1267,42 @@ export function registerImplTools(tools, H) {
   };
   const uncheckedPlanSteps = (s) => s.tasks.filter((t) => t.source === "plan" && !s.acs.some((a) => a.steps.includes(Number(t.plan_step))));
 
+  // ---------- the environment a deployment starts from (PD-3, PD-7, P-4, P-8) ----------
+  // The approved environment of a new-rules build's repos, read now.
+  const buildEnvironmentNow = (s) => Orb.approvedEnvironment(stateDirFor(process.env),
+    repoIds(s).map((id) => ({ alias: multi(s) ? id : "repo", repo: repoPath(s, id), rel: multi(s) ? repoOf(s, id).rel : "." })), { workspace: multi(s) });
+  const REAPPROVED = "the recipe was approved again with content other than the content this build was created under; start a new build under the new recipe";
+  // What a new-rules build may start from, or why it may not: { hash, environment } or { problem, kind: "unapproved" | "reapproved" }.
+  // The hash is the one approved now, and it must be the one stored at the build's creation.
+  const requiredEnvironment = (s) => {
+    const now = buildEnvironmentNow(s);
+    if (!now.approved) {
+      const where = now.repo && now.alias !== "repo" ? ` in repo ${now.alias}` : "";
+      return { kind: "unapproved", problem: `the environment recipe is not approved${where} (${now.detail})${now.repo ? `. The operator approves it with: ${approveCommand(now.repo)}` : ""}` };
+    }
+    if (now.environment_sha256 !== Orb.environmentHash(s.environment, multi(s))) return { kind: "reapproved", problem: REAPPROVED };
+    return { hash: now.environment_sha256, environment: now };
+  };
+
   const runtimeReceiptSet = (s, target, claims) => {
     let source;
     try { source = Orb.fingerprint(target); }
     catch (err) { throw new ToolError(`OrbStack evidence: ${err.message}`); }
     const all = H.runtimeStore.receipts(s.run_id, target, source);
+    // a new-rules build counts only a receipt from a deployment started from the recipe that is approved now and was
+    // approved when the build was created
+    let qualifying = all;
+    let environmentProblem = null;
+    if (s.rules === 2) {
+      const required = requiredEnvironment(s);
+      if (required.problem) { qualifying = []; environmentProblem = required.problem; }
+      else qualifying = all.filter((item) => item.environment_sha256 === required.hash);
+    }
     const latest = new Map();
-    for (const item of all.sort((a, b) => a.finished_at.localeCompare(b.finished_at))) latest.set(item.claim, item);
+    for (const item of qualifying.sort((a, b) => a.finished_at.localeCompare(b.finished_at))) latest.set(item.claim, item);
     const missing = claims.filter((claim) => latest.get(claim)?.outcome !== "verified");
-    return { source, missing, evidence: Object.fromEntries(claims.filter((claim) => !missing.includes(claim)).map((claim) => [claim, latest.get(claim).evidence_id])) };
+    const foreign = s.rules === 2 ? missing.filter((claim) => all.some((item) => item.claim === claim && item.outcome === "verified")) : [];
+    return { source, missing, foreign, environmentProblem, evidence: Object.fromEntries(claims.filter((claim) => !missing.includes(claim)).map((claim) => [claim, latest.get(claim).evidence_id])) };
   };
 
   // PD-5: a claim with a reason stored at creation needs no receipt, wherever a new-rules run requires receipts
@@ -1285,7 +1312,13 @@ export function registerImplTools(tools, H) {
     claims = needsReceipt(s, claims);
     if (!s.runtime || !claims.length) return {};
     const current = runtimeReceiptSet(s, target, claims);
-    if (current.missing.length) throw new ToolError(`OrbStack evidence required for ${current.missing.join(", ")} on ${target.key}. Start the deployment for this run/target and run_claim_check for each pending claim, then retry recording.`);
+    if (current.missing.length) {
+      const rest = current.missing.filter((claim) => !current.foreign.includes(claim));
+      const parts = [];
+      if (current.foreign.length) parts.push(`The receipt for ${current.foreign.join(", ")} on ${target.key} comes from a deployment that was not started from the approved recipe${current.environmentProblem ? ` (${current.environmentProblem})` : ""}. Start a deployment from the approved recipe and run_claim_check again.`);
+      if (rest.length) parts.push(`OrbStack evidence required for ${rest.join(", ")} on ${target.key}. Start the deployment for this run/target and run_claim_check for each pending claim, then retry recording.`);
+      throw new ToolError(parts.join(" "));
+    }
     return current.evidence;
   };
 
@@ -1297,12 +1330,38 @@ export function registerImplTools(tools, H) {
     if (!configured.length) return;
     let deployment;
     try {
-      deployment = await H.runtimeStore.start(s.run_id, target, s.runtime);
+      deployment = await startDeployment(s, target, {});
       for (const claim of configured) {
         await H.runtimeStore.check(s.run_id, { ...s.runtime.checks[claim], claim, verdict: "verified", deployment_id: deployment.deployment_id });
       }
     } catch (err) { throw new ToolError(`OrbStack verification blocked: ${err.message}`); }
     finally { if (deployment) await H.runtimeStore.stop(s.run_id, deployment.deployment_id).catch((err) => { throw new ToolError(err.message); }); }
+  };
+
+  // The one path that starts a deployment, for `start_deployment` and the build's own automatic checks: it looks up the
+  // approved recipe of the run's repo (a workspace: PD-7's union) and starts from it and from nothing else. A new-rules
+  // build with no usable approved recipe cannot start one. A review run uses the approved recipe when its repo has one and
+  // otherwise starts as it always did. params: the call's own compose_file / recipe, when it carried any.
+  const startDeployment = async (s, target, params = {}) => {
+    const callSource = { compose_file: params.compose_file, recipe: params.recipe };
+    const given = callSource.compose_file !== undefined || callSource.recipe !== undefined ||
+      (s.runtime && (s.runtime.compose_file !== undefined || s.runtime.recipe !== undefined));
+    const legacy = () => H.runtimeStore.start(s.run_id, target, callSource.compose_file === undefined && callSource.recipe === undefined ? (s.runtime ?? {}) : callSource);
+    let environment;
+    if (s.mode === "implement") {
+      if (s.rules !== 2) return legacy();
+      if (given) throw new ToolError(Orb.ONLY_SOURCE);
+      const required = requiredEnvironment(s);
+      if (required.problem) throw new ToolError(required.problem);
+      environment = required.environment;
+    } else {
+      const workspace = target.repos.some((r) => r.rel !== ".");
+      const found = Orb.approvedEnvironment(stateDirFor(process.env), target.repos.map((r) => ({ alias: r.rel, repo: r.dir, rel: r.rel })), { workspace });
+      if (!found.approved) return legacy();
+      if (given) throw new ToolError(Orb.ONLY_SOURCE);
+      environment = found;
+    }
+    return H.runtimeStore.start(s.run_id, target, { approved: { compose: environment.compose, services: environment.services, environment_sha256: environment.environment_sha256 } });
   };
 
   const abs = (p, what) => {
@@ -6151,5 +6210,5 @@ export function registerImplTools(tools, H) {
       };
     },
   };
-  return { implRuntimeTarget };
+  return { implRuntimeTarget, startDeployment };
 }
