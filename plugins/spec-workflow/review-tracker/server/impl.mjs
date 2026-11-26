@@ -1301,7 +1301,7 @@ export function registerImplTools(tools, H) {
     const latest = new Map();
     for (const item of qualifying.sort((a, b) => a.finished_at.localeCompare(b.finished_at))) latest.set(item.claim, item);
     const missing = claims.filter((claim) => latest.get(claim)?.outcome !== "verified");
-    const foreign = s.rules === 2 ? missing.filter((claim) => all.some((item) => item.claim === claim && item.outcome === "verified")) : [];
+    const foreign = s.rules === 2 ? missing.filter((claim) => all.some((item) => item.claim === claim) && !qualifying.some((item) => item.claim === claim)) : [];
     return { source, missing, foreign, environmentProblem, evidence: Object.fromEntries(claims.filter((claim) => !missing.includes(claim)).map((claim) => [claim, latest.get(claim).evidence_id])) };
   };
 
@@ -1346,7 +1346,11 @@ export function registerImplTools(tools, H) {
     const callSource = { compose_file: params.compose_file, recipe: params.recipe };
     const given = callSource.compose_file !== undefined || callSource.recipe !== undefined ||
       (s.runtime && (s.runtime.compose_file !== undefined || s.runtime.recipe !== undefined));
-    const legacy = () => H.runtimeStore.start(s.run_id, target, callSource.compose_file === undefined && callSource.recipe === undefined ? (s.runtime ?? {}) : callSource);
+    // only the two source fields reach the store: any other field of the run's runtime (`approved` among them) is not a source
+    const legacy = () => {
+      const from = callSource.compose_file === undefined && callSource.recipe === undefined ? (s.runtime ?? {}) : callSource;
+      return H.runtimeStore.start(s.run_id, target, { compose_file: from.compose_file, recipe: from.recipe });
+    };
     let environment;
     if (s.mode === "implement") {
       if (s.rules !== 2) return legacy();
