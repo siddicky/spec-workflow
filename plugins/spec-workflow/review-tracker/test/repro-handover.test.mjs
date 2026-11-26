@@ -195,7 +195,10 @@ const bad = () => (badSet ??= clones("p23-bad", {
   "R-4": sh("Ran 1 test in 0.000s\n\nOK (skipped=1)\n"),
   "R-5": sh("ok  \texample.com/x\t(cached)\n"),
   "R-6": sh("Finished in 0.01 seconds (files took 0.1 seconds to load)\n1 example, 0 failures, 1 pending\n"),
-  "R-7": `node --test --test-name-pattern='^nothing matches this$' ${REPRO_FILE}`,
+  // node --test with a name pattern that matches nothing, as the two Node lines print it (canned, so the result does not depend on the installed node)
+  "R-7": sh(`TAP version 13\nok 1 - ${REPRO_FILE}\n  ---\n  duration_ms: 1.2\n  type: 'test'\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 1\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 20\n`),
+  "R-9": sh("TAP version 13\n1..0\n# tests 0\n# suites 0\n# pass 0\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 20\n"),
+  "R-10": sh("TAP version 13\n1..0\n"),
   "R-8": sh("Passed!  - Failed:     0, Passed:     0, Skipped:     1, Total:     1, Duration: 1 ms\n"),
 }));
 let goodSet;
@@ -240,7 +243,9 @@ test("P-23.4 an all-skipped unittest summary, an all-cached go test and a pendin
 
 test("P-23.5 node --test with a name pattern that matches no test, the file reported as one passing test, fails; a matching pattern passes", async () => {
   const b = await bad();
-  failedFor(b.rows.get("R-7"), /exits without running a test: zero executed tests/);
+  failedFor(b.rows.get("R-7"), /exits without running a test: zero executed tests/); // the newer Node shape: the file as one passing entry
+  failedFor(b.rows.get("R-9"), /exits without running a test: zero tests ran/); // the older Node shape: an empty plan, "1..0"
+  failedFor(b.rows.get("R-10"), /exits without running a test: zero tests ran/); // the same with no summary lines
   const g = await good();
   passedRow(g.rows.get("R-3"));
 });
