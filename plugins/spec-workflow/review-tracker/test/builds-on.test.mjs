@@ -209,15 +209,16 @@ test("P-10.7 in a two-repo plan a Builds on path is checked in the step's own re
   assert.equal(build.resumed, false);
 });
 
-// P-10.8: a cited path and a declared path are compared as written, whatever the path looks like.
+// Not a plan pin (the plan has P-10.1 to P-10.7): a cited path and a declared path are compared as written, whatever the path looks like.
 const SHAPES = [
   ["extensionless", "bin/t10-tool", "tools/t10-tool"],
   ["dotfile", ".t10-gitignore", "cfg/.t10-env.example"],
-  ["nested directory", "gen/t10/out/", "gen/t10/out2"],
+  // the cited path is a directory: a tree entry of the commit (it holds gen/t10/dir/x.txt), not a regular file
+  ["nested directory", "gen/t10/out/", "gen/t10/dir", "gen/t10/dir/x.txt"],
 ];
-for (const [kind, declared, inTreeOnly] of SHAPES) {
-  test(`P-10.8 (${kind}) a path on a dependency's Files line, direct or transitive, or present only in the commit tree, satisfies Builds on; one in neither is a problem`, () => {
-    const repo = makeRepo(root, `p108-${kind.replace(/\W+/g, "")}`, { stateDir, files: { [inTreeOnly]: "x\n" } });
+for (const [kind, declared, inTreeOnly, fileToWrite = inTreeOnly] of SHAPES) {
+  test(`Builds on table (${kind}) a path on a dependency's Files line, direct or transitive, or present only in the commit tree, satisfies Builds on; one in neither is a problem`, () => {
+    const repo = makeRepo(root, `table-${kind.replace(/\W+/g, "")}`, { stateDir, files: { [fileToWrite]: "x\n" } });
     const text = (cited) => [
       "## Steps", "",
       "1. Generate.", "   Depends on: none", "   Builds on: nothing (new)", `   Files: \`${declared}\``, "",
@@ -238,3 +239,17 @@ for (const [kind, declared, inTreeOnly] of SHAPES) {
     assert.equal(fourth.length, 1);
   });
 }
+
+test("Builds on table (invalid tokens) an empty, absolute or `..` token and prose with no backticked path are problems naming the step and token", () => {
+  const repo = makeRepo(root, "table-invalid", { stateDir });
+  const problemsFor = (value) => parsePlan([
+    "## Steps", "", "1. One.", "   Depends on: none", `   Builds on: ${value}`, "   Files: `src/a.mjs`", "",
+    "## AC trace table", "", "| AC | Delivering step | Verified by |", "|---|---|---|", "| AC-1 | 1 | `node --version` |",
+  ].join("\n"), process.env.PATH, repo, null, "HEAD").problems.filter((p) => /Builds on/.test(p));
+  for (const [value, token] of [["`/etc/passwd`", "/etc/passwd"], ["`../x/y`", "../x/y"], ["`src/../y`", "src/../y"], ["`  `", ""], ["see the base", "see the base"]]) {
+    const found = problemsFor(value);
+    assert.equal(found.length, 1, `${value}: ${JSON.stringify(found)}`);
+    assert.ok(found[0].startsWith("step 1:") && found[0].includes(token), found[0]);
+  }
+  assert.deepEqual(problemsFor("nothing (new)"), []);
+});

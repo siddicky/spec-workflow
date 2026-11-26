@@ -167,6 +167,8 @@ const PATH_EXT_RE = /\.(py|pyi|js|mjs|cjs|jsx|ts|tsx|go|rs|java|kt|rb|php|cs|swi
 // A "Builds on:" line (and the bullet lines of backticked spans that continue it) names files a step reads, not files it
 // declares: declaredPaths leaves them out, so they never keep two steps out of one wave.
 const BUILDS_RE = /^builds\s+on\s*:\s*(.*)$/i;
+// the only value of "Builds on:" that is not a backticked path
+const NOTHING_NEW_RE = /^nothing\s*\(new\)\.?$/i;
 const SPANS_ONLY_RE = /^\s*(?:[-*+]\s+)?(?:`[^`]+`[\s,;]*)+$/;
 function withoutBuildsOn(text) {
   const kept = [];
@@ -306,18 +308,21 @@ const FILES_RE = /^files(?:\s+[a-z]+)?\s*:/i;
 // "Repo: api" — the repo (an alias from the plan's "## Repos") a step of a multi-repo plan changes
 const REPO_LINE_RE = /^repo\s*:\s*(.*)$/i;
 const bareLine = (l) => l.replace(/[*_]+/g, "").trim().replace(/^[-+]\s+/, "").trim();
-// the backticked repo-relative paths of a "Builds on:" value (a span with a space or a URL is no path)
-// The same reading serves a "Files:" line (filesLinePaths), so a cited path and a declared path are compared as written:
-// any extension, none, a dotfile or a directory; only a trailing slash is dropped.
+// the backticked tokens of a "Builds on:" value or a "Files:" line, each one path exactly as written: only surrounding
+// whitespace and one leading "./" are removed (the same on both sides, so a cited and a declared path compare as strings).
+// Nothing is split, truncated at "#", ":" or a space, filtered by extension or shape, or dropped; a token that cannot be a
+// repo-relative path is reported by buildsOnFindings, never skipped.
 function buildsPaths(text) {
   const out = [];
-  for (const m of String(text).matchAll(/`([^`\s]+)`/g)) {
-    const p = m[1].replace(/^\.\//, "").replace(/[:#].*$/, "").replace(/\/+$/, "");
-    if (p && !p.includes("://") && !out.includes(p)) out.push(p);
+  for (const m of String(text).matchAll(/`([^`]*)`/g)) {
+    const p = m[1].trim().replace(/^\.\//, "");
+    if (!out.includes(p)) out.push(p);
   }
   return out;
 }
-// the backticked paths of a step's "Files:" lines exactly as written (no extension filter, no guessing from prose)
+// empty, absolute, or with a ".." segment: no repo-relative path
+const badRepoPath = (p) => p === "" || p.startsWith("/") || p.split("/").includes("..");
+// the backticked paths of a step's "Files:" lines
 const filesLinePaths = (filesLines) => buildsPaths(filesLines.join("\n"));
 function stepMeta(body) {
   const depends = new Set();
@@ -330,6 +335,7 @@ function stepMeta(body) {
   // "Builds on:": null without the line, else the repo-relative paths it cites ([] for "nothing (new)")
   let buildsOn = null;
   const buildsUnparsed = [];
+  let sawNothing = false;
   let inBuilds = false;
   for (const line of body) {
     const bare = bareLine(line);
@@ -341,7 +347,8 @@ function stepMeta(body) {
       buildsOn ??= [];
       const cited = buildsPaths(line.replace(/^[^:]*:/, ""));
       buildsOn.push(...cited.filter((p) => !buildsOn.includes(p)));
-      if (!cited.length && !/^\W*(nothing|none|n\/a)\b/i.test(bm[1].trim())) buildsUnparsed.push(bm[1].trim());
+      if (!cited.length && NOTHING_NEW_RE.test(bm[1].trim())) sawNothing = true;
+      else if (!cited.length && bm[1].trim()) buildsUnparsed.push(bm[1].trim());
       continue;
     }
     if (inBuilds && SPANS_ONLY_RE.test(line)) {
@@ -381,6 +388,7 @@ function stepMeta(body) {
       filesLines.push(line);
     } else inFiles = false;
   }
+  if (buildsOn !== null && !buildsOn.length && !sawNothing && !buildsUnparsed.length) buildsUnparsed.push("");
   return { depends: sawDepends ? [...depends].sort((a, b) => a - b) : null, unparsed, lines, filesLines, repo, buildsOn, buildsUnparsed };
 }
 
@@ -704,9 +712,14 @@ function buildsOnFindings(steps, where, multi, problems, warnings) {
       warnings.push(`step ${s.n}: no "Builds on:" line (backticked repo-relative paths, or "nothing (new)"), so what the step needs from the base is not checked`);
       continue;
     }
-    for (const u of s.builds_unparsed) warnings.push(`step ${s.n}: "Builds on: ${u.slice(0, 80)}" names no backticked path and is not "nothing (new)"; ignored`);
+    for (const u of s.builds_unparsed) problems.push(`step ${s.n}: "Builds on: ${u.slice(0, 80)}" names no backticked path and is not "nothing (new)"`);
+    const valid = [];
+    for (const p of s.builds_on) {
+      if (badRepoPath(p)) problems.push(`step ${s.n}: "Builds on" cites \`${p}\`, which is not a repo-relative path (empty, absolute, or with a ".." segment)`);
+      else valid.push(p);
+    }
     const [dir, commit] = where(multi ? s.repo : null);
-    if (!dir || !commit || !s.builds_on.length) continue;
+    if (!dir || !commit || !valid.length) continue;
     const declaredBefore = new Set();
     const seen = new Set([s.n]);
     const queue = [...(s.depends ?? [])];
@@ -719,7 +732,7 @@ function buildsOnFindings(steps, where, multi, problems, warnings) {
       if (!multi || dep.repo === s.repo) for (const f of dep.files_line) declaredBefore.add(f);
       queue.push(...(dep.depends ?? []));
     }
-    for (const p of s.builds_on)
+    for (const p of valid)
       if (!declaredBefore.has(p) && !inTree(dir, commit, p))
         problems.push(`step ${s.n}: "Builds on" cites ${p}, which is not in ${multi ? `repo ${s.repo}'s ` : "the "}base commit ${commit} and is not declared in the Files of a step it depends on`);
   }
