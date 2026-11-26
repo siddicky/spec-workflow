@@ -89,6 +89,7 @@ test("P-17.1 the flow skill's stage table has a spec-guard row after stage 3 wit
   assert.match(cells[1], /spec-guard/, "stage cell names spec-guard");
   assert.match(cells[2], /complete/, "input: a build closed complete");
   assert.match(cells[2], /known issue/i, "input: chosen known issues");
+  assert.match(cells[2], /chose|chosen|choose/i, "input: the operator's choice");
   assert.match(cells[3], /\.guards\.md/, "output: the guards file");
 });
 
