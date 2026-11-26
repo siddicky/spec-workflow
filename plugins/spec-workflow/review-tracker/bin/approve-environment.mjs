@@ -115,7 +115,7 @@ export async function approveEnvironment({ argv, stdin, stdout, stderr, env }) {
   }
   stdout.write(`Type the first 8 characters of the hash (${sha256.slice(0, 8)}) to approve: `);
   const typed = await readLine(stdin);
-  if (typed === null || typed.trim() !== sha256.slice(0, 8)) {
+  if (typed === null || typed !== sha256.slice(0, 8)) {
     err("\napprove-environment: the typed text does not match; nothing was approved");
     return 1;
   }

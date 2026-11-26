@@ -233,15 +233,19 @@ export function deletePassRecord(stateDir, repo) {
 
 // ---- workspace merge (PD-7)
 
-// source path of a bind-like Compose value is relative when it starts with "." (or has no leading / and no drive)
-const isRelativeHostPath = (s) => typeof s === "string" && (s === "." || s === ".." || s.startsWith("./") || s.startsWith("../"));
-
-// a build context is a path unless it is a URL, a git reference or an absolute path
-const isRelativeContext = (s) =>
-  typeof s === "string" && s.length > 0 && !path.isAbsolute(s) && !path.win32.isAbsolute(s) && !s.startsWith("~") &&
-  !/^[A-Za-z][A-Za-z0-9+.-]*:/.test(s) && !/^git@/.test(s) && !/^github\.com\//.test(s);
-
+// The recipe is untrusted data: whether a Compose value is a host path is decided by its field and the field's type,
+// never by how the value is spelled. The helpers below name the three kinds of field:
+//   hostPath     the field always holds a host path (long-form bind source, env_file, label_file, develop.watch path,
+//                top-level secrets/configs file): a bare name, "./x" and "../x" are all repo-relative
+//   contextPath  a build context, which is a host path unless it is a URL, a git reference or another reference
+//   short volume the "source:target" string, where only a source that starts with "." is a path (a bare name is a
+//                named volume)
+// Absolute paths (and ~) are kept as written; a relative path that leaves the repo's directory is a problem.
 const isAbsoluteLike = (s) => path.isAbsolute(s) || path.win32.isAbsolute(s) || s.startsWith("~");
+
+const isContextPath = (s) =>
+  typeof s === "string" && s.length > 0 && !isAbsoluteLike(s) &&
+  !/^[A-Za-z][A-Za-z0-9+.-]*:/.test(s) && !/^git@/.test(s) && !/^github\.com\//.test(s);
 
 // resolve a repo-relative path against the repo's directory in the workspace; null when it leaves that directory
 function inRepo(dir, rel) {
@@ -252,27 +256,37 @@ function inRepo(dir, rel) {
   return joined === "." ? "." : `./${joined}`;
 }
 
-// Rewrite every relative host path of one service so it resolves against the repo's directory in the workspace.
-function rebaseService(alias, dir, svc, problems) {
-  if (!isObject(svc)) return structuredClone(svc);
-  const out = structuredClone(svc);
+function rebaser(alias, dir, problems) {
   const fix = (rel, what) => {
     const r = inRepo(dir, rel);
     if (r === null) problems.push(`${alias}: ${what} ${rel} leaves the repo's directory`);
     return r ?? rel;
   };
-  // a path that is relative to the repo (not absolute, not a URL or reference) is rebased; anything else is kept
-  const fixPath = (p, what) => (typeof p === "string" && isRelativeContext(p) ? fix(p, what) : p);
+  const hostPath = (p, what) => (typeof p === "string" && p.length > 0 && !isAbsoluteLike(p) ? fix(p, what) : p);
+  const contextPath = (p, what) => (isContextPath(p) ? fix(p, what) : p);
+  // a path-or-{path} entry, as env_file and label_file take it
+  const pathEntry = (e, what) => (isObject(e) ? (typeof e.path === "string" ? { ...e, path: hostPath(e.path, what) } : e) : hostPath(e, what));
+  return { fix, hostPath, contextPath, pathEntry };
+}
+
+// Rewrite every relative host path of one service so it resolves against the repo's directory in the workspace.
+function rebaseService(alias, dir, svc, problems) {
+  if (!isObject(svc)) return structuredClone(svc);
+  const out = structuredClone(svc);
+  const { fix, hostPath, contextPath, pathEntry } = rebaser(alias, dir, problems);
+  if (isObject(getOwn(out, "extends")) && hasOwn(out.extends, "file")) {
+    problems.push(`${alias}: a service has \`extends\` with a \`file\`; the model may not pull in another Compose file`);
+  }
   if (hasOwn(out, "build")) {
     const b = out.build;
-    if (typeof b === "string") out.build = fixPath(b, "build context");
+    if (typeof b === "string") out.build = contextPath(b, "build context");
     else if (isObject(b)) {
       const ctx = hasOwn(b, "context") ? b.context : ".";
       if (typeof ctx === "string") {
-        if (isRelativeContext(ctx)) {
+        if (isContextPath(ctx)) {
           b.context = fix(ctx, "build context");
           // the dockerfile is relative to the context; it must stay inside the repo
-          if (typeof b.dockerfile === "string" && isRelativeContext(b.dockerfile)) fix(path.posix.join(ctx, b.dockerfile), "dockerfile");
+          if (typeof b.dockerfile === "string" && isContextPath(b.dockerfile)) fix(path.posix.join(ctx, b.dockerfile), "dockerfile");
         } else if (!hasOwn(b, "context")) b.context = fix(".", "build context");
       }
       const extra = getOwn(b, "additional_contexts");
@@ -280,11 +294,11 @@ function rebaseService(alias, dir, svc, problems) {
         b.additional_contexts = extra.map((e) => {
           if (typeof e !== "string" || !e.includes("=")) return e;
           const i = e.indexOf("=");
-          return `${e.slice(0, i + 1)}${fixPath(e.slice(i + 1), "additional build context")}`;
+          return `${e.slice(0, i + 1)}${contextPath(e.slice(i + 1), "additional build context")}`;
         });
       } else if (isObject(extra)) {
         const next = {};
-        for (const [name, value] of Object.entries(extra)) setOwn(next, name, fixPath(value, "additional build context"));
+        for (const [name, value] of Object.entries(extra)) setOwn(next, name, contextPath(value, "additional build context"));
         b.additional_contexts = next;
       }
     }
@@ -292,21 +306,22 @@ function rebaseService(alias, dir, svc, problems) {
   if (Array.isArray(getOwn(out, "volumes"))) {
     out.volumes = out.volumes.map((v) => {
       if (typeof v === "string") {
+        // short form: a bare source is a named volume; a source starting with "." is a host path
         const i = v.indexOf(":");
         const src = i < 0 ? v : v.slice(0, i);
-        return i >= 0 && isRelativeHostPath(src) ? `${fix(src, "volume source")}${v.slice(i)}` : v;
+        return i >= 0 && src.startsWith(".") ? `${fix(src, "volume source")}${v.slice(i)}` : v;
       }
-      if (isObject(v) && v.type === "bind" && isRelativeHostPath(v.source)) return { ...v, source: fix(v.source, "volume source") };
+      // long form: a bind mount's source is always a host path, however it is spelled
+      if (isObject(v) && v.type === "bind") return { ...v, source: hostPath(v.source, "volume source") };
       return v;
     });
   }
-  const envPath = (e, what) => (typeof e === "string" ? (isAbsoluteLike(e) ? e : fix(e, what)) : isObject(e) && typeof e.path === "string" && !isAbsoluteLike(e.path) ? { ...e, path: fix(e.path, what) } : e);
   for (const key of ["env_file", "label_file"]) {
-    if (hasOwn(out, key)) out[key] = Array.isArray(out[key]) ? out[key].map((e) => envPath(e, key)) : envPath(out[key], key);
+    if (hasOwn(out, key)) out[key] = Array.isArray(out[key]) ? out[key].map((e) => pathEntry(e, key)) : pathEntry(out[key], key);
   }
   const watch = isObject(getOwn(out, "develop")) ? getOwn(out.develop, "watch") : undefined;
   if (Array.isArray(watch)) {
-    out.develop.watch = watch.map((w) => (isObject(w) && typeof w.path === "string" && !isAbsoluteLike(w.path) ? { ...w, path: fix(w.path, "develop watch path") } : w));
+    out.develop.watch = watch.map((w) => (isObject(w) && typeof w.path === "string" ? { ...w, path: hostPath(w.path, "develop watch path") } : w));
   }
   return out;
 }
@@ -324,6 +339,7 @@ export function mergedCompose(recipesByAlias) {
   entries.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
   for (const [alias, { dir, recipe }] of entries) {
     const model = recipe.compose;
+    if (hasOwn(model, "include")) problems.push(`${alias}: the Compose model has a top-level \`include\`; the model may not pull in another Compose file`);
     for (const kind of kinds) {
       const section = getOwn(model, kind);
       for (const [name, def] of Object.entries(isObject(section) ? section : {})) {
@@ -336,17 +352,15 @@ export function mergedCompose(recipesByAlias) {
         else {
           if (!hasOwn(compose, kind)) compose[kind] = {};
           const copy = structuredClone(def ?? {});
-          if ((kind === "secrets" || kind === "configs") && isObject(copy) && typeof copy.file === "string" && !isAbsoluteLike(copy.file)) {
-            const r = inRepo(dir, copy.file);
-            if (r === null) problems.push(`${alias}: ${kind.slice(0, -1)} file ${copy.file} leaves the repo's directory`);
-            else copy.file = r;
+          if ((kind === "secrets" || kind === "configs") && isObject(copy) && typeof copy.file === "string") {
+            copy.file = rebaser(alias, dir, problems).hostPath(copy.file, `${kind.slice(0, -1)} file`);
           }
           setOwn(compose[kind], name, copy);
         }
       }
     }
     for (const [key, value] of Object.entries(model)) {
-      if (!kinds.includes(key) && key !== "name" && key !== "version" && !hasOwn(compose, key)) setOwn(compose, key, structuredClone(value));
+      if (!kinds.includes(key) && key !== "include" && key !== "name" && key !== "version" && !hasOwn(compose, key)) setOwn(compose, key, structuredClone(value));
     }
     for (const s of recipe.services) services.push(s);
   }
