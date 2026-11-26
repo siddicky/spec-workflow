@@ -212,7 +212,7 @@ A build is proven locally, from one file per repo: `<repo>/.spec-ralph/environme
 
 **Before every build**, `preflight_impl_run` checks the approved recipe in a temporary worktree of the base commit (secret files, setup commands, tools, then a deployment with every listed service healthy) and records a pass. `create_impl_run` needs that pass; one pass allows one build.
 
-**Claims that cannot be shown locally.** Every acceptance criterion, pin and Verification command needs a `runtime.checks` entry, a `runtime.manual_checks` entry, or an `unprovable` reason the operator gave at creation. `complete` is refused while a claim has none of them.
+**Claims that cannot be shown locally.** Every acceptance criterion, pin and Verification command needs exactly one of a `runtime.checks` entry, a `runtime.manual_checks` entry, or an `unprovable` reason the operator gave at creation; never two. `complete` is refused while a claim has none of them.
 
 **The proof table.** A build's report opens with `## Proof`: the claims "not shown locally" with each reason (or `none`), then one row per acceptance criterion in plan order.
 
