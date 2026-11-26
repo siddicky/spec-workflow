@@ -584,6 +584,7 @@ function parsePins(lines) {
   const pins = [];
   const noTest = [];
   const warnings = [];
+  const marked = []; // ids of pins with the property marker directly after the id, of any kind (an unsupported kind too)
   let last = null;
   for (const line of lines) {
     const pm = line.match(/^\s*(?:[-*+]|\d+[.)])?\s*[*_`]*\s*(P-[\w.]+)[*_`]*\s*[:—–-]?\s*([^\n]*)$/i);
@@ -596,6 +597,7 @@ function parsePins(lines) {
       let property = null;
       const km = text.match(/^\[\s*property\s*:\s*([\w-]*)\s*\]\s*([^\n]*)$/i);
       if (km && im) {
+        marked.push(id);
         text = km[2].trim();
         const kind = km[1].toLowerCase();
         if (PROPERTY_KINDS.includes(kind)) property = { kind, covers: [] };
@@ -630,7 +632,7 @@ function parsePins(lines) {
     if (last && line.trim() && /^\s+\S/.test(line) && !/^\s*(?:[-*+]|\d+[.)])\s/.test(line)) last.text += ` ${line.trim()}`;
     else last = null;
   }
-  return { pins, noTest, warnings };
+  return { pins, noTest, warnings, marked };
 }
 
 // "## Property files": one bullet per file, the pin id, a backticked repo-relative path, then sha256:<hex> (bound: it
@@ -1980,6 +1982,7 @@ export function registerImplTools(tools, H) {
   // first (its first delivering step, or one handed to it), from the repo the lane works in.
   const modelFilesFor = (s, task, laneRepoId) => {
     const out = [];
+    if (s.rules === 2) return out; // a new-rules run has no property pins, whatever its state holds
     for (const a of s.acs ?? []) {
       const pins = (a.pins ?? []).filter((p) => p.property);
       if (!pins.length || (multi(s) && a.repo !== laneRepoId)) continue;
@@ -1995,20 +1998,21 @@ export function registerImplTools(tools, H) {
     multi(s) ? (a.steps.find((n) => s.tasks.find((t) => t.source === "plan" && Number(t.plan_step) === n)?.repo === a.repo) ?? a.steps[0]) : a.steps[0];
   // The property ACs a task answers for: one whose check the task holds, or whose model files it starts with.
   const taskPropertyAcs = (s, task) =>
-    (s.acs ?? []).filter((a) => (a.pins ?? []).some((p) => p.property) &&
+    s.rules === 2 ? [] : (s.acs ?? []).filter((a) => (a.pins ?? []).some((p) => p.property) &&
       ((task.local_checks ?? []).some((c) => c.ac === a.ac) || (task.source === "plan" && Number(task.plan_step) === firstPropertyStep(s, a)) || (task.delivers_acs ?? []).includes(a.ac)));
   // A bound property file that no longer matches the plan means what success means changed: that is the operator's
   // call, never the next executor's. The run pauses (attended or not) with the files named; unpause_impl_run after
   // the operator decides (restore the files, or revise the plan).
   const pauseOnBinding = (s, rows, where) => {
-    const bad = rows.filter((c) => c.property?.binding?.ok === false);
+    const bad = s.rules === 2 ? [] : rows.filter((c) => c.property?.binding?.ok === false);
     if (!bad.length || s.pause) return;
     const reason = `bound property files differ from the approved plan (${where}): ${uniqArr(bad.flatMap((c) => c.property.binding.problems)).join("; ")}. Restore them or revise the plan, then unpause_impl_run`;
     RT.setPause(s, reason.slice(0, 2000), "harness", H.nowIso());
     H.pushEvent(s, `run paused: ${reason.slice(0, 300)}`);
   };
   const withProperty = (s, c) => {
-    const property = c.repro ? null : checkProperty(s, c.ac);
+    // a run stamped rules 2 applies no property rule: its check rows are ordinary rows
+    const property = c.repro || s.rules === 2 ? null : checkProperty(s, c.ac);
     return property ? { ...c, property } : c;
   };
   // exit 0, or a delta check (see withBaseline) with no failure beyond the baseline's; the runners compute delta_ok
@@ -2542,6 +2546,60 @@ export function registerImplTools(tools, H) {
   // the approved recipe of a repo, read where the approval command writes it (the launcher's state directory rule)
   const recipeOf = (repo) => approvedRecipe(stateDirFor(process.env), repo);
 
+  // A new-rules build has no property pins: a pin marked [property: ...], a "## Property files" section, or a check
+  // command (criterion, pin or Verification) that names the checker runner tlc-check.sh is refused, and the message names
+  // the spec-guard stage. The decision reads the commands the build would run, never prose; what a project's own commands run
+  // inside the project is the project's business (a command's body is not inspected).
+  function propertyPlanProblems(planText, parsed, runtime = null) {
+    const secs = sections(planText);
+    const found = [];
+    const pinLines = sectionByPrefix(secs, (k) => /^pins\b/.test(k)) ?? [];
+    // a property pin is one the pin parser marks: the marker directly after the pin id, of any kind. A marker inside a pin's
+    // description is prose and never counts.
+    if (parsePins(pinLines).marked.length || (parsed.pins ?? []).some((p) => p.property)) found.push("a pin marked [property: ...]");
+    if (Object.keys(secs).some((k) => /^property files\b/.test(k))) found.push('a "## Property files" section');
+    // only the commands the build would run are read, never plan text: the check picked for each criterion (parsed.acs[].check.cmd),
+    // the commands picked from the Verification section (parsed.verification[].cmd; a manual bullet supplies none), and the
+    // commands the request supplies in runtime.checks (the argv of the check of a criterion, pin, Verification entry or step).
+    // A criterion's prose, a pin line, a manual bullet, a description and a comment are never read.
+    const cmds = [
+      ...(parsed.acs ?? []).map((a) => a.check?.cmd),
+      ...(parsed.verification ?? []).map((v) => v.cmd),
+      ...Object.values(isObject(runtime?.checks) ? runtime.checks : {}).flatMap((d) => (Array.isArray(d?.argv) ? [d.argv.join(" "), ...d.argv] : [])),
+    ];
+    // Drops the top-level shell comments of a command: a `#` outside single quotes, double quotes and backslash escapes that
+    // starts a word (at the start, or after a space, tab, newline, `;`, `&`, `|` or `(`: the shell splits words on those only,
+    // never on a nonbreaking or other Unicode space, which JavaScript's \s would count) runs to the end of its line. It does not handle
+    // anything else (here-documents, `$(...)`, backticks, `${#x}`-style expansions are not parsed). Text inside quotes is never
+    // scanned for comments, so `sh -c '... tlc-check.sh ...'` is still refused, also with the name after a `#` inside the quoted
+    // script: that over-refusal is by design, the message tells the author what to remove.
+    const stripShellComments = (c) => {
+      let out = "";
+      let quote = null;
+      let boundary = true; // the previous character ended a word (or none yet): a `#` here starts a comment
+      for (let i = 0; i < c.length; i++) {
+        const ch = c[i];
+        if (quote === "'") { if (ch === "'") quote = null; }
+        else if (ch === "\\") { out += ch + (c[i + 1] ?? ""); i++; boundary = false; continue; } // the escaped character is part of the word
+        else if (quote === '"') { if (ch === '"') quote = null; }
+        else if (ch === "'" || ch === '"') quote = ch;
+        else if (ch === "#" && boundary) {
+          while (i < c.length && c[i] !== "\n") i++;
+          if (i < c.length) out += "\n";
+          boundary = true;
+          continue;
+        }
+        out += ch;
+        boundary = !quote && /[ \t\n;&|(]/.test(ch);
+      }
+      return out;
+    };
+    // the script is a word of the command (`sh dir/tlc-check.sh x`, `./tlc-check.sh`, `sh -c '... tlc-check.sh ...'`)
+    const runsRunner = (c) => /(^|[ \t\n'"`;&|()<>=/])tlc-check\.sh(?=$|[ \t\n'"`;&|()<>])/.test(stripShellComments(String(c ?? "")));
+    if (cmds.some(runsRunner)) found.push("a check command that runs the checker runner tlc-check.sh");
+    return found.length ? [`the plan has ${found.join(", ")}: a new build has no property pins (the spec-guard stage checks properties, not this build); remove it from the plan or move it to spec-guard`] : [];
+  }
+
   // The creation gate of a new-rules build. Each refusal is a problem, so a dry run lists them together. Never called for a
   // resume (an open run is returned as it is, whatever its rules) or for a legacy-rules build (test code only).
   function newRulesProblems(cfg, parsed, repos) {
@@ -2552,6 +2610,7 @@ export function registerImplTools(tools, H) {
       if (cfg.runtime.compose_file !== undefined) problems.push("runtime.compose_file is not accepted: the approved environment recipe is the only source of the deployment");
     }
     if (cfg.setupCmdsGiven) problems.push("setup_cmds is not accepted: setup commands come from the approved environment recipe");
+    problems.push(...propertyPlanProblems(cfg.planText, parsed, cfg.runtime));
     if (cfg.unprovable !== undefined) {
       if (!isObject(cfg.unprovable)) problems.push("unprovable must map claim ids to reasons");
       else {
@@ -5374,7 +5433,7 @@ export function registerImplTools(tools, H) {
     (s.acs ?? [])
       .flatMap((a) => {
         const pins = (a.pins ?? []).filter((p) => !p.property);
-        const props = (a.pins ?? []).filter((p) => p.property);
+        const props = s.rules === 2 ? [] : (a.pins ?? []).filter((p) => p.property);
         return [
           `- ${a.ac}: ${a.text ?? acFallback(a, s.tasks)}${a.check ? ` — check: \`${a.check.cmd}\`` : ""} (plan step${a.steps.length > 1 ? "s" : ""} ${a.steps.join(", ")})`,
           ...(pins.length
