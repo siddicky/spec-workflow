@@ -84,6 +84,61 @@ test("an untagged npm alias or named script rejects a file-only Node report", ()
   }
 });
 
+// What Node prints for a test file in which no test ran (observed with --test-name-pattern matching nothing): the file's own
+// "1..0" plan, its "# Subtest:" line, then the file entry. The marker is structural: the entry's name and the command are not.
+const NO_TEST_RAN = (title) => `TAP version 13\n1..0\n# Subtest: ${title}\nok 1 - ${title}\n  ---\n  duration_ms: 30.29\n  type: 'test'\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 1\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 40\n`;
+const REAL_TEST = "TAP version 13\n# Subtest: real one\nok 1 - real one\n  ---\n  duration_ms: 0.3\n  type: 'test'\n  ...\n1..1\n# tests 1\n# suites 0\n# pass 1\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 20\n";
+
+test("a file entry after an unindented 1..0 counts zero tests whatever the command, check kind or file name", () => {
+  for (const title of ["unit", "tests/a.test.mjs", "run tests", "spec/Suite.js", "dir with space/check"]) {
+    for (const check of [{ cmd: "npm run unit" }, { cmd: "npm t" }, { cmd: "make check" }, { cmd: "node --test tests/", check_kind: "behavioral_test" }, { cmd: "npm test", check_kind: "regression_check" }]) {
+      for (const require_ran of [false, true]) {
+        const row = classify({ ...check, require_ran }, NO_TEST_RAN(title));
+        assert.equal(row.executed_count, 0, `${title} / ${JSON.stringify(check)}: ${JSON.stringify(row)}`);
+        assert.equal(row.acceptance_valid, false, `${title} / ${JSON.stringify(check)}`);
+      }
+    }
+  }
+});
+
+test("an extensionless file in a plain node --test row, with no npm, counts zero tests", () => {
+  const file = path.join(root, "extensionless-unit");
+  write(file, "// registers no test\n");
+  const cmd = `node --test --test-reporter=tap ${file}`;
+  const run = spawnSync(process.execPath, ["--test", "--test-reporter=tap", file], { encoding: "utf8", env: process.env });
+  assert.equal(run.status, 0, run.stderr);
+  for (const c of [{ cmd }, { cmd, check_kind: "behavioral_test" }, { cmd: "node --test --test-reporter=tap", check_kind: "behavioral_test" }]) {
+    const row = classify(c, run.stdout);
+    assert.deepEqual({ executed: row.executed_count, accepted: row.acceptance_valid }, { executed: 0, accepted: false }, JSON.stringify(c));
+  }
+});
+
+test("an npm-script row rejects a file-only Node TAP report for an extensionless file", () => {
+  const file = path.join(root, "npm-extensionless-unit");
+  write(file, "// registers no test\n");
+  const run = spawnSync(process.execPath, ["--test", "--test-reporter=tap", file], { encoding: "utf8", env: process.env });
+  assert.equal(run.status, 0, run.stderr);
+  const row = classify({ cmd: "npm run unit" }, run.stdout);
+  assert.deepEqual({ executed: row.executed_count, accepted: row.acceptance_valid }, { executed: 0, accepted: false });
+});
+
+test("guard: a real test whose title looks like a file, with no 1..0 before it, still counts", () => {
+  const output = REAL_TEST.replaceAll("real one", "unit");
+  for (const cmd of ["npm run unit", "npm test"]) {
+    const row = classify({ cmd }, output);
+    assert.equal(row.executed_count, 1, cmd);
+    assert.equal(row.acceptance_valid, true, cmd);
+  }
+  assert.equal(classify({ cmd: "npm test" }, REAL_TEST).executed_count, 1);
+});
+
+test("a 1..0 file entry next to a real test discounts only the file entry", () => {
+  const mixed = "TAP version 13\n# Subtest: real one\nok 1 - real one\n  ---\n  type: 'test'\n  ...\n1..0\n# Subtest: other\nok 2 - other\n  ---\n  type: 'test'\n  ...\n1..2\n# tests 2\n# suites 0\n# pass 2\n# fail 0\n";
+  const row = classify({ cmd: "npm test" }, mixed);
+  assert.equal(row.executed_count, 1);
+  assert.equal(row.acceptance_valid, true);
+});
+
 test("an ordinary npm-wrapped node test row with a real passing test passes", () => {
   const file = path.join(root, "npm-real.test.mjs");
   write(file, 'import test from "node:test";\ntest("one", () => {});\n');

@@ -370,18 +370,42 @@ const FILE_SHAPE = /\.[cm]?[jt]sx?$/;
 // Node's own report: the TAP header with the top-level "# tests"/"# pass" summary, or the spec reporter's "ℹ tests"/"ℹ pass"
 // summary. It tells a Node test run whatever command produced it (`npm test`, `npm run x`, `npx ...` wrap `node --test`).
 const isNodeReport = (text) => /^(?:#|ℹ) tests \d+\s*$/m.test(text) && /^(?:#|ℹ) pass \d+\s*$/m.test(text) && (/^TAP version \d+/m.test(text) || /^ℹ tests \d+\s*$/m.test(text));
-// A strict row (a merge reproduction) applies the rule to any command; an ordinary row to a `node --test` run and to any
-// command whose output is Node's report.
+// Node TAP prints no plan line before a real top-level test. For a file in which no test ran it prints the file's own plan
+// first: an unindented "1..0", then (optionally) the "# Subtest: <file>" line, then the unindented "ok N - <file>" entry.
+// That structure, not the entry's name or the command that ran it, marks a file entry. A file that registers no test at all
+// (no name pattern involved) is reported without the "1..0" line and is indistinguishable from a test titled like the file, so
+// the name-based signals below remain an additional check: a title that is an absolute path, or (for a `node --test` row) one
+// that matches a file argument or has a test-file extension.
+const TAP_ENTRY = /^(?:not )?ok \d+ - /;
+const isAbsolutePath = (p) => /^(?:\/|[A-Za-z]:[\\/])/.test(p);
+function structuralFileEntryLines(lines) {
+  const marked = new Set();
+  lines.forEach((line, i) => {
+    if (!TAP_ENTRY.test(line)) return;
+    let j = i - 1;
+    if (j >= 0 && /^# Subtest:/.test(lines[j])) j--;
+    if (j >= 0 && /^1\.\.0\s*$/.test(lines[j])) marked.add(i);
+  });
+  return marked;
+}
+// A strict row (a merge reproduction) applies the rule to any command; an ordinary row to any row whose output is Node's
+// report, whatever command (`npm test`, `npx`, a wrapper script) produced it, and to a `node --test` command.
 function nodeFileEntries(text, cmd = "", strict = false) {
-  if (!strict && !isNodeTestRun(cmd) && !isNodeReport(text)) return 0;
+  const report = isNodeReport(text);
+  if (!strict && !report && !isNodeTestRun(cmd)) return 0;
   const names = nodeTestFileNames(cmd);
+  const lines = text.split("\n");
+  const structural = report ? structuralFileEntryLines(lines) : new Set();
   let count = 0;
   // the TAP reporter escapes "\" and "#" in a title ("\\", "\#"); the spec reporter prints it as is. Unescape in one
   // left-to-right pass before any comparison with a file name.
-  for (const m of text.matchAll(/^(?:✔|(ok \d+ -)) (.+?)(?: \([\d.]+m?s\))?\s*$/gm)) {
+  lines.forEach((line, i) => {
+    const m = line.match(/^(?:✔|(ok \d+ -)) (.+?)(?: \([\d.]+m?s\))?\s*$/);
+    if (!m) return;
     const title = m[1] ? m[2].replace(/\\([\\#])/g, "$1") : m[2];
-    count += names ? names.has(lastSegment(title)) : FILE_SHAPE.test(title);
-  }
+    const byName = names ? names.has(lastSegment(title)) : FILE_SHAPE.test(title);
+    count += structural.has(i) || byName || (report && m[1] && isAbsolutePath(title)) ? 1 : 0;
+  });
   return count;
 }
 
