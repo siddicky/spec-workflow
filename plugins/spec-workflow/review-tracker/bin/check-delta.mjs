@@ -400,11 +400,13 @@ function nodeFileEntries(text, cmd = "", strict = false) {
   // the TAP reporter escapes "\" and "#" in a title ("\\", "\#"); the spec reporter prints it as is. Unescape in one
   // left-to-right pass before any comparison with a file name.
   lines.forEach((line, i) => {
+    // the structural mark (an entry right after an unindented "1..0") decides first, for "ok" and "not ok" alike
+    if (structural.has(i)) { count++; return; }
     const m = line.match(/^(?:✔|(ok \d+ -)) (.+?)(?: \([\d.]+m?s\))?\s*$/);
     if (!m) return;
     const title = m[1] ? m[2].replace(/\\([\\#])/g, "$1") : m[2];
     const byName = names ? names.has(lastSegment(title)) : FILE_SHAPE.test(title);
-    count += structural.has(i) || byName || (report && m[1] && isAbsolutePath(title)) ? 1 : 0;
+    count += byName || (report && m[1] && isAbsolutePath(title)) ? 1 : 0;
   });
   return count;
 }

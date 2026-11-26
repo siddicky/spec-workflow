@@ -101,6 +101,18 @@ test("a file entry after an unindented 1..0 counts zero tests whatever the comma
   }
 });
 
+// a failed (not ok) file entry after an unindented 1..0 is a file entry too: no test body ran
+const NO_TEST_RAN_FAILED = (title) => `TAP version 13\n1..0\n# Subtest: ${title}\nnot ok 1 - ${title}\n1..1\n# tests 1\n# pass 0\n# fail 1\n`;
+test("a not ok file entry after an unindented 1..0 counts zero tests whatever the command", () => {
+  for (const check of [{ cmd: "npm run unit" }, { cmd: "make check" }, { cmd: "node --test tests/", check_kind: "behavioral_test" }]) {
+    for (const require_ran of [false, true]) {
+      const row = classify({ ...check, require_ran }, NO_TEST_RAN_FAILED("unit"));
+      assert.equal(row.executed_count, 0, `${JSON.stringify(check)} require_ran=${require_ran}: ${JSON.stringify(row)}`);
+      assert.equal(row.acceptance_valid, false, JSON.stringify(check));
+    }
+  }
+});
+
 test("an extensionless file in a plain node --test row, with no npm, counts zero tests", () => {
   const file = path.join(root, "extensionless-unit");
   write(file, "// registers no test\n");
