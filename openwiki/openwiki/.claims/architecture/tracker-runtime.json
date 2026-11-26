@@ -1,0 +1,474 @@
+{
+  "schemaVersion": 1,
+  "pageVersion": "sha256:1efd30a5dfba6f1d09230cdbb19a6baa566ef5e96f1084bc61e452eae885e11c",
+  "claims": [
+    {
+      "id": "claim_05c78809f74f422d961c3102055904d9",
+      "statement": "The plugin registers the full review-tracker endpoint and a deployment-only OrbStack endpoint through the same launcher; the server filters the latter's tool registry when passed --orbstack.",
+      "evidence": [
+        {
+          "resource": "repo://architecture/tracker-runtime.md#L55-L62",
+          "version": "repo-lines-v1:sha256:f2418b73748e3106c9bfc9fef10e4f9b26298cbe56193b824aaf35fa09d38736:eyJzZWxlY3RlZExpbmVDb3VudCI6OCwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiMDFiYTQ3MTljODBiNmZlOTExYjA5MWE3YzA1MTI0YjY0ZWVlY2U5NjRlMDljMDU4ZWY4Zjk4MDVkYWNhNTQ2YiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiNDkzMGM0ZGRkMmQ3MzExODIxMzQxZDhjN2M4Yjg5OTkxZWI4ZmNkYjYwZWViNWVmYzEwNjkyNWZhODBhZjcyMCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiMzQ1NGQzY2NlYTQ1ZDgxZDcwMTIwNTEyMTIxZTk3MTk3MmFjZjM5NGQzMjRmYTUzZTk1MTg5MDIzNGY5MzE5OSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiMGYyYzcwZWY2Yjc5NjM5ZWJjZTc5MTkzYzBjZTkzYzVhYjJjNTk1NjAxZTExYjY0OGRiZjM2MWFhMzIwN2E3NyJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_fe9150bbeb874cca9b09d2358b5d17c1",
+      "statement": "The tracker speaks newline-delimited JSON-RPC on stdio, advertises protocol 2024-11-05, exposes tool schemas and awaits named handlers; protocol failures are JSON-RPC errors, while handler failures are MCP tool errors and unexpected failures are logged to stderr.",
+      "evidence": [
+        {
+          "resource": "repo://architecture/tracker-runtime.md#L55-L62",
+          "version": "repo-lines-v1:sha256:f2418b73748e3106c9bfc9fef10e4f9b26298cbe56193b824aaf35fa09d38736:eyJzZWxlY3RlZExpbmVDb3VudCI6OCwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiMDFiYTQ3MTljODBiNmZlOTExYjA5MWE3YzA1MTI0YjY0ZWVlY2U5NjRlMDljMDU4ZWY4Zjk4MDVkYWNhNTQ2YiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiNDkzMGM0ZGRkMmQ3MzExODIxMzQxZDhjN2M4Yjg5OTkxZWI4ZmNkYjYwZWViNWVmYzEwNjkyNWZhODBhZjcyMCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiMzQ1NGQzY2NlYTQ1ZDgxZDcwMTIwNTEyMTIxZTk3MTk3MmFjZjM5NGQzMjRmYTUzZTk1MTg5MDIzNGY5MzE5OSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiMGYyYzcwZWY2Yjc5NjM5ZWJjZTc5MTkzYzBjZTkzYzVhYjJjNTk1NjAxZTExYjY0OGRiZjM2MWFhMzIwN2E3NyJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_bcc167bdd88d4edfaf58c24513f0d924",
+      "statement": "The MCP call boundary validates published schemas with strict Ajv before handler execution, without coercion or defaults; extra properties are accepted and a top-level null for a declared non-nullable property is treated as absent for validation.",
+      "evidence": [
+        {
+          "resource": "repo://architecture/tracker-runtime.md#L59-L77",
+          "version": "repo-lines-v1:sha256:b77702c44e2ef20962176bce7d1dadef275285423a9bd70c3a1f0c076a878bdb:eyJzZWxlY3RlZExpbmVDb3VudCI6MTksImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjA4ZWMzZTc0YTNiMjM2Njk2NjMxNjU2OGJkNDZmODNiZjAzMTY0NjY0NGNhYzJlODBkZjg0MDJmNzkyYTU4NjQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjBhZjE3MDM3NjNiMDFhYjVkOWZjNjRjNjA2Mjg2YWVmMTU3YjIzOWZhOTM2ZTkxNzY4OTczNzY0NjM0YWUwYzMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImQ0ZmFmZjYzYmI4MjQyNDkzZmMzNjg3ZWQxMmZlNzg2ODMxMzBkM2FhY2JkOTk1NTRlMjNkY2UwZTkyMWNlYTAifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_7bb5dbb20f82492089b15095563df7eb",
+      "statement": "Calls with the same run ID serialize in an in-process promise queue, including asynchronous handlers; that queue does not serialize calls across server processes.",
+      "evidence": [
+        {
+          "resource": "repo://architecture/tracker-runtime.md#L59-L77",
+          "version": "repo-lines-v1:sha256:b77702c44e2ef20962176bce7d1dadef275285423a9bd70c3a1f0c076a878bdb:eyJzZWxlY3RlZExpbmVDb3VudCI6MTksImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjA4ZWMzZTc0YTNiMjM2Njk2NjMxNjU2OGJkNDZmODNiZjAzMTY0NjY0NGNhYzJlODBkZjg0MDJmNzkyYTU4NjQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjBhZjE3MDM3NjNiMDFhYjVkOWZjNjRjNjA2Mjg2YWVmMTU3YjIzOWZhOTM2ZTkxNzY4OTczNzY0NjM0YWUwYzMiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6ImQ0ZmFmZjYzYmI4MjQyNDkzZmMzNjg3ZWQxMmZlNzg2ODMxMzBkM2FhY2JkOTk1NTRlMjNkY2UwZTkyMWNlYTAifQ"
+        }
+      ]
+    },
+    {
+      "id": "claim_f852e9764b7c417192eab4449659cfa2",
+      "statement": "Lane mode exposes the separate hand-in tool registry only when SPEC_LANE_CONFIG is present.",
+      "evidence": [
+        {
+          "resource": "repo://architecture/tracker-runtime.md#L59-L64",
+          "version": "repo-lines-v1:sha256:472e5074a500e386a1e488eec09aaf8ff5e7926a08368b1d2b79015ab29e11e1:eyJzZWxlY3RlZExpbmVDb3VudCI6NiwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiMDFiYTQ3MTljODBiNmZlOTExYjA5MWE3YzA1MTI0YjY0ZWVlY2U5NjRlMDljMDU4ZWY4Zjk4MDVkYWNhNTQ2YiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMmMzN2QyNWUzYWIwMTMwM2EwOGM5MTE3MmNiNDViNzEyMDQ5YTJmZGFkNzE2NzJkMzMxYjI4NTI5MjAxMTk4ZCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiMGFmMTcwMzc2M2IwMWFiNWQ5ZmM2NGM2MDYyODZhZWYxNTdiMjM5ZmE5MzZlOTE3Njg5NzM3NjQ2MzRhZTBjMyIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiZTZiNTc0OGQ2NDQ2NWEzY2ZiZDU0ODdmNGYyOTYyN2UwNDE4OTQ1M2JlZWMwOTk2ZjY3YTRlYjUyMDhjYWI2MSJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_836e0600ad5247b1bbd23b7c3d0fd70e",
+      "statement": "Review and implementation assignments return commands for the operator to launch and report; the tracker validates and persists results rather than launching those lane or merge processes.",
+      "evidence": [
+        {
+          "resource": "repo://architecture/tracker-runtime.md#L39-L53",
+          "version": "repo-lines-v1:sha256:1cbb24db244ecf2ea838ab4d17d730dc183796128594bb0a033ad3499afaef9d:eyJzZWxlY3RlZExpbmVDb3VudCI6MTUsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6ImU4MzFlYTdkNWE5M2JiZTg4NGJkNjBlMTczNGM4MGQ4N2JjYjg1YzVjNjgzMzliODY4MTA0MGRjNTEzMTZmYjEiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjQ3YzA2YzU2MWQ1YzMyNzM0MzY4NTI2OGE0NmIzMzkxZjM5OThlZWU4OTBkMmJlNTFmMGQyMWNjNGE1M2FlNmQiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6Ijk4M2M2MzUzYmMwYzNhYjBmNWQ2NjZjOTZmMGRmZjA5N2ZmNDJmMWNiNjdkZmExMzFiZmQ1ZjU1OTg5ZDY2NDQiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6IjQ4ZTFhZjA5YjRkOWRkYzkxNWMxOWYzOGRlYTc1MDkzNzM2NjZkMTY4NDg1ZGM4MjMzMGU4YWRjYWE0NTEwYWUifQ"
+        },
+        {
+          "resource": "repo://architecture/tracker-runtime.md#L75-L79",
+          "version": "repo-lines-v1:sha256:b2fe72f3d8170d0bf6cc7aad5cdb439bad3e12f2c9a142221808a8e0f8a5b251:eyJzZWxlY3RlZExpbmVDb3VudCI6NSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiZTFmY2M5YzAxNGI5NDNmYWY2OGQ2YWI0N2QyOWFkMDA1NjgyZjlhZTY2NmMyNmJmNDdlYzA5ZmUzMGFhZDFiZiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiYTJiYzhjMDMwMmNmMTFjOGY0ZWFlZjQ2ZTYyMzQ1NjUzN2U4NDBmMDY4YmE3ZmU4ZTU5YmM2MDJjNzRiOTQ5NiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiNWM3ZTRjNDkzYjg4MWExMTE3MDIzYmU1ZTIxYTQwNjc0MWU4ZTc2ZGRmNTcwNzlkYjUxNzNlNWJmOWRlOGYyOSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiODk0MzdiNTNiMDAwZTgyYmI2ODM2NjNiMzI3ZjJkMmI4NzhiZmUzYTFmYjZmMWIxYTRiOGQwNWFmNTMwOGMyNiJ9"
+        },
+        {
+          "resource": "repo://workflows/build-waves.md",
+          "version": "repo-file-v1:sha256:cc0574752fc3ea8019d7060ead04060ed06127e864670a766735e4fdfa81e8e9"
+        }
+      ]
+    },
+    {
+      "id": "claim_c6f2a3150b2448c3ab76245955cdfe4c",
+      "statement": "New implementation trackers created under tracker 1.26.0 save rules: 2 and runtime configuration in the per-run tracker; resuming a pre-1.26.0 build preserves its old proof contract rather than applying new-run requirements on upgrade.",
+      "evidence": [
+        {
+          "resource": "repo://INSTRUCTIONS.md#L1-L9",
+          "version": "repo-lines-v1:sha256:0f87bdf03268eb86a63613175a7e90aa701d1106c7fa17a8ce004576ebc39c73:eyJzZWxlY3RlZExpbmVDb3VudCI6OSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiYmFmNjA5MjZkMjhjN2VmMWRlOTc1NzlkOTllODY1ZGU3MDc2ZTQyZWIxMGNhZGNjNDI5ZTFiNTFlYTMxMjFhYiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiZTI0ZTNiMTNjM2E4NmExZGIwNDUxMjJkMWQ5Y2E0MWFlNTliMzk0NDIwM2RhZTdjMjIwM2FkN2U4MzBmYmNjOCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjAsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiZTNiMGM0NDI5OGZjMWMxNDlhZmJmNGM4OTk2ZmI5MjQyN2FlNDFlNDY0OWI5MzRjYTQ5NTk5MWI3ODUyYjg1NSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiMjJlMTJkMWE1NjJjMWNkNThjZjNmNTIxZTI3NTYwNDYyYmI2NmM2ZWEzMzE4ZGIwMTMyZmMyMzZlYmRlZWI1YSJ9"
+        },
+        {
+          "resource": "repo://architecture/tracker-runtime.md#L95-L101",
+          "version": "repo-lines-v1:sha256:a9803dddec8d18ae7b3e51d3218223698e055797cf440a631ccd4a240388cc91:eyJzZWxlY3RlZExpbmVDb3VudCI6NywiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiNjk4YTk2NjE2ZTk3MTYwMzk1MDllNWNmODIxMTQzY2ZlZGQyNDA3NmVjOWViYjBkYWZkYjY2NzcyMjIzMTMzMiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMmJlMjJmMTBhZTQzNTY3MDNiNDI3ZThkMGE1MjI2NDAwYTUwY2MyNzEzZDA5OGEyMGU5NmE1ZWJhZGZjYzYzOSIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiOTU3NzNmYzY3YjYzZDgxNDJlMDUyMWNmZWZlYjE5MzkxMTM4Y2ZiYmM3YTIzNzk2YjNjZmM4NzljNjVmZjVlMyIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiZmViYjI2Yzg3OWU0ZjZjMmIxOGE5YTQyN2YzYzE3Y2ZkN2VjMTdkMzM1MTY5YTcxNGRjMTBkMTViM2EwZmYyMiJ9"
+        },
+        {
+          "resource": "repo://integrations/runtime-evidence.md",
+          "version": "repo-file-v1:sha256:84d837ed62940a7b0d67bd3c089ef395fd80eb92af9b93d57f2fd87431e713be"
+        }
+      ]
+    },
+    {
+      "id": "claim_3a699d14e0124a239c6c1f5f60a65e14",
+      "statement": "A rules: 2 build requires a repository environment recipe explicitly approved via the operator's approve-environment.mjs command; an ordinary standalone review does not inherit the implementation requirement.",
+      "evidence": [
+        {
+          "resource": "repo://INSTRUCTIONS.md#L8-L9",
+          "version": "repo-lines-v1:sha256:0902f984d5059f275921160a79b2b2e18afe0c8848f91f96975bb6de4ffd2052:eyJzZWxlY3RlZExpbmVDb3VudCI6MiwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiODY1ZmQ4MTk5NmZiYjgyN2JkZDI3YzZhYzM1MmU3MzdkNjQ0Yjk2ZDRhNGMzNDRjMWVmZWRhNWZmYTQ5MmQ2NSIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiZTI0ZTNiMTNjM2E4NmExZGIwNDUxMjJkMWQ5Y2E0MWFlNTliMzk0NDIwM2RhZTdjMjIwM2FkN2U4MzBmYmNjOCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiZGExOTIzMTBiNWI1YzllY2M5Zjk2MGRhYjJmYWUzODkyOTIzYzQzOWZlMDU0YTUwNjNmNGZlZWUxYjczZTk1OSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiMjJlMTJkMWE1NjJjMWNkNThjZjNmNTIxZTI3NTYwNDYyYmI2NmM2ZWEzMzE4ZGIwMTMyZmMyMzZlYmRlZWI1YSJ9"
+        },
+        {
+          "resource": "repo://integrations/runtime-evidence.md",
+          "version": "repo-file-v1:sha256:84d837ed62940a7b0d67bd3c089ef395fd80eb92af9b93d57f2fd87431e713be"
+        }
+      ]
+    },
+    {
+      "id": "claim_a125b68c9696438994170bbe05780347",
+      "statement": "A rules: 2 build must pass preflight_impl_run before create_impl_run. The preflight does not create a run; newRulesProblems and runtime coverage in impl.mjs govern the new-run checks enforced before the tracker is saved.",
+      "evidence": [
+        {
+          "resource": "repo://INSTRUCTIONS.md#L8-L9",
+          "version": "repo-lines-v1:sha256:0902f984d5059f275921160a79b2b2e18afe0c8848f91f96975bb6de4ffd2052:eyJzZWxlY3RlZExpbmVDb3VudCI6MiwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiODY1ZmQ4MTk5NmZiYjgyN2JkZDI3YzZhYzM1MmU3MzdkNjQ0Yjk2ZDRhNGMzNDRjMWVmZWRhNWZmYTQ5MmQ2NSIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiZTI0ZTNiMTNjM2E4NmExZGIwNDUxMjJkMWQ5Y2E0MWFlNTliMzk0NDIwM2RhZTdjMjIwM2FkN2U4MzBmYmNjOCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiZGExOTIzMTBiNWI1YzllY2M5Zjk2MGRhYjJmYWUzODkyOTIzYzQzOWZlMDU0YTUwNjNmNGZlZWUxYjczZTk1OSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiMjJlMTJkMWE1NjJjMWNkNThjZjNmNTIxZTI3NTYwNDYyYmI2NmM2ZWEzMzE4ZGIwMTMyZmMyMzZlYmRlZWI1YSJ9"
+        },
+        {
+          "resource": "repo://workflows/build-waves.md#L69-L71",
+          "version": "repo-lines-v1:sha256:0705d15c39ac29575e0035ca7892285aeab30f9c2f6b49b5589394fa5a26155d:eyJzZWxlY3RlZExpbmVDb3VudCI6MywiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiNDBkOWIwNzE0MDdiOWNhYzQ3ZmI3NzBmYjU3ZTNkYjVjODZjYTM5ZWYyN2Y0MDc4Y2YwOGU1YTY3MzkwNmJiZSIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiNDRlZDkxNmM4ZTcwNDI1YzI3NWIzMDRhYTAyNmI3MGQ2M2QzNDhiOWI4YTFmNGFiMjY1YTAxYjc0ZjhmOTU3MyIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiYjkzMDkzNDM1Yjc5OTNlMmYyM2Y1MDFhY2I4YjJhMzQ0YjZkMmQ5N2VjNzgyZTM1NWNjOGEwNDhmMjA2MDY1MCIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiYTNlYmQyNjRkOWMyN2I5ZDUxOGU3ZmQ4YjVmNTliODhkZTU0YjVmNTAyNjM1YzZjNTc4ZGI0ODhmOTRiMzIwOCJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_09b33534a8a3473189d2ad0fb45eee19",
+      "statement": "Build runtime coverage requires an automatic runtime.checks entry, a runtime.manual_checks procedure, or an operator-given unprovable reason for each acceptance criterion, pin, approved Verification command and plan step with no criterion.",
+      "evidence": [
+        {
+          "resource": "repo://INSTRUCTIONS.md#L8-L9",
+          "version": "repo-lines-v1:sha256:0902f984d5059f275921160a79b2b2e18afe0c8848f91f96975bb6de4ffd2052:eyJzZWxlY3RlZExpbmVDb3VudCI6MiwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiODY1ZmQ4MTk5NmZiYjgyN2JkZDI3YzZhYzM1MmU3MzdkNjQ0Yjk2ZDRhNGMzNDRjMWVmZWRhNWZmYTQ5MmQ2NSIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiZTI0ZTNiMTNjM2E4NmExZGIwNDUxMjJkMWQ5Y2E0MWFlNTliMzk0NDIwM2RhZTdjMjIwM2FkN2U4MzBmYmNjOCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiZGExOTIzMTBiNWI1YzllY2M5Zjk2MGRhYjJmYWUzODkyOTIzYzQzOWZlMDU0YTUwNjNmNGZlZWUxYjczZTk1OSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiMjJlMTJkMWE1NjJjMWNkNThjZjNmNTIxZTI3NTYwNDYyYmI2NmM2ZWEzMzE4ZGIwMTMyZmMyMzZlYmRlZWI1YSJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_8159b3bae6254e4181b5257afbb54e63",
+      "statement": "An unprovable claim takes no check and a manual Verification item takes no automatic check; a manual procedure is a way to collect runtime evidence, not itself a verified receipt or a waiver.",
+      "evidence": [
+        {
+          "resource": "repo://INSTRUCTIONS.md#L8-L9",
+          "version": "repo-lines-v1:sha256:0902f984d5059f275921160a79b2b2e18afe0c8848f91f96975bb6de4ffd2052:eyJzZWxlY3RlZExpbmVDb3VudCI6MiwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiODY1ZmQ4MTk5NmZiYjgyN2JkZDI3YzZhYzM1MmU3MzdkNjQ0Yjk2ZDRhNGMzNDRjMWVmZWRhNWZmYTQ5MmQ2NSIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiZTI0ZTNiMTNjM2E4NmExZGIwNDUxMjJkMWQ5Y2E0MWFlNTliMzk0NDIwM2RhZTdjMjIwM2FkN2U4MzBmYmNjOCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiZGExOTIzMTBiNWI1YzllY2M5Zjk2MGRhYjJmYWUzODkyOTIzYzQzOWZlMDU0YTUwNjNmNGZlZWUxYjczZTk1OSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiMjJlMTJkMWE1NjJjMWNkNThjZjNmNTIxZTI3NTYwNDYyYmI2NmM2ZWEzMzE4ZGIwMTMyZmMyMzZlYmRlZWI1YSJ9"
+        },
+        {
+          "resource": "repo://integrations/runtime-evidence.md",
+          "version": "repo-file-v1:sha256:84d837ed62940a7b0d67bd3c089ef395fd80eb92af9b93d57f2fd87431e713be"
+        }
+      ]
+    },
+    {
+      "id": "claim_0b440e09021740c9be2d6ebb098e33d4",
+      "statement": "A host test pass does not satisfy the approved-environment proof requirement.",
+      "evidence": [
+        {
+          "resource": "repo://INSTRUCTIONS.md#L16-L16",
+          "version": "repo-lines-v1:sha256:fa5a669dd90dce46be1db39d52415045f1c350fa0fdcf4eb3b09894012bc19b4:eyJzZWxlY3RlZExpbmVDb3VudCI6MSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiZmE1YTY2OWRkOTBkY2U0NmJlMWRiMzlkNTI0MTUwNDVmMWMzNTBmYTBmZGNmNGViM2IwOTg5NDAxMmJjMTliNCIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiZmE1YTY2OWRkOTBkY2U0NmJlMWRiMzlkNTI0MTUwNDVmMWMzNTBmYTBmZGNmNGViM2IwOTg5NDAxMmJjMTliNCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiOTFiZmExMTEzODJiYzc2ZDljZjVjMDk0YTFkNzA5ZGFmMTliZDViZWFhNjQwYzU2ZWYwMDViNWFhNmM2YmQxMSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjAsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiZTNiMGM0NDI5OGZjMWMxNDlhZmJmNGM4OTk2ZmI5MjQyN2FlNDFlNDY0OWI5MzRjYTQ5NTk5MWI3ODUyYjg1NSJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_ce2747f8aeba42a9a9555eb0e98071b6",
+      "statement": "startDeployment in impl.mjs holds a wave gate deployment to the parent build's approved recipe rather than allowing a separate gate recipe.",
+      "evidence": [
+        {
+          "resource": "repo://INSTRUCTIONS.md#L8-L9",
+          "version": "repo-lines-v1:sha256:0902f984d5059f275921160a79b2b2e18afe0c8848f91f96975bb6de4ffd2052:eyJzZWxlY3RlZExpbmVDb3VudCI6MiwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiODY1ZmQ4MTk5NmZiYjgyN2JkZDI3YzZhYzM1MmU3MzdkNjQ0Yjk2ZDRhNGMzNDRjMWVmZWRhNWZmYTQ5MmQ2NSIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiZTI0ZTNiMTNjM2E4NmExZGIwNDUxMjJkMWQ5Y2E0MWFlNTliMzk0NDIwM2RhZTdjMjIwM2FkN2U4MzBmYmNjOCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiZGExOTIzMTBiNWI1YzllY2M5Zjk2MGRhYjJmYWUzODkyOTIzYzQzOWZlMDU0YTUwNjNmNGZlZWUxYjczZTk1OSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiMjJlMTJkMWE1NjJjMWNkNThjZjNmNTIxZTI3NTYwNDYyYmI2NmM2ZWEzMzE4ZGIwMTMyZmMyMzZlYmRlZWI1YSJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_da70aaddd7a9458fbf285794cf8ec2cd",
+      "statement": "For a gate FIXED attestation based on a build finding check, gateFindingCheck validates the merge receipt against the gated finding and source.",
+      "evidence": [
+        {
+          "resource": "repo://INSTRUCTIONS.md#L14-L14",
+          "version": "repo-lines-v1:sha256:5b8d82c6d07bfe243cb61852e159e9ba3a9c88fa0d4bec9c64092665e25e156a:eyJzZWxlY3RlZExpbmVDb3VudCI6MSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiNWI4ZDgyYzZkMDdiZmUyNDNjYjYxODUyZTE1OWU5YmEzYTljODhmYTBkNGJlYzljNjQwOTI2NjVlMjVlMTU2YSIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiNWI4ZDgyYzZkMDdiZmUyNDNjYjYxODUyZTE1OWU5YmEzYTljODhmYTBkNGJlYzljNjQwOTI2NjVlMjVlMTU2YSIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiYWYwYzcxOWI4OTY2N2YwOGJjYzg5MGM5YmU3YTk4YzhlOTE1OGM2MTI3ZDMxYmQyM2E1ZjAzMDkyMTNiODg3YiIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjIsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiNzFlNDA0ZjY5NmUwODA4NDBkZjdhYWQyMTU2MDZhMzI2Y2JiNjc5YzFlNjAwOGQ1YWExMGViOWQ2OTJhNjBlNCJ9"
+        },
+        {
+          "resource": "repo://integrations/runtime-evidence.md",
+          "version": "repo-file-v1:sha256:84d837ed62940a7b0d67bd3c089ef395fd80eb92af9b93d57f2fd87431e713be"
+        }
+      ]
+    },
+    {
+      "id": "claim_f81d0be35dab4fa481854392f5624bed",
+      "statement": "Closing a rules: 2 implementation run as complete rechecks the latest wave's merge evidence and requires the latest receipt for each claim that requires proof to be verified; an older pass cannot replace a later blocked receipt.",
+      "evidence": [
+        {
+          "resource": "repo://INSTRUCTIONS.md#L8-L9",
+          "version": "repo-lines-v1:sha256:0902f984d5059f275921160a79b2b2e18afe0c8848f91f96975bb6de4ffd2052:eyJzZWxlY3RlZExpbmVDb3VudCI6MiwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiODY1ZmQ4MTk5NmZiYjgyN2JkZDI3YzZhYzM1MmU3MzdkNjQ0Yjk2ZDRhNGMzNDRjMWVmZWRhNWZmYTQ5MmQ2NSIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiZTI0ZTNiMTNjM2E4NmExZGIwNDUxMjJkMWQ5Y2E0MWFlNTliMzk0NDIwM2RhZTdjMjIwM2FkN2U4MzBmYmNjOCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiZGExOTIzMTBiNWI1YzllY2M5Zjk2MGRhYjJmYWUzODkyOTIzYzQzOWZlMDU0YTUwNjNmNGZlZWUxYjczZTk1OSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiMjJlMTJkMWE1NjJjMWNkNThjZjNmNTIxZTI3NTYwNDYyYmI2NmM2ZWEzMzE4ZGIwMTMyZmMyMzZlYmRlZWI1YSJ9"
+        },
+        {
+          "resource": "repo://integrations/runtime-evidence.md",
+          "version": "repo-file-v1:sha256:84d837ed62940a7b0d67bd3c089ef395fd80eb92af9b93d57f2fd87431e713be"
+        }
+      ]
+    },
+    {
+      "id": "claim_446292e09847476bbdb1c1ab583cc818",
+      "statement": "proofSection derives the opening proof table in report.md from the last merge rather than treating the report as an independent proof store.",
+      "evidence": [
+        {
+          "resource": "repo://INSTRUCTIONS.md#L10-L10",
+          "version": "repo-lines-v1:sha256:8a4945bc4f19897a75b3b5d1b2392c5eb437d54daa2240721c39942be082a093:eyJzZWxlY3RlZExpbmVDb3VudCI6MSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiOGE0OTQ1YmM0ZjE5ODk3YTc1YjNiNWQxYjIzOTJjNWViNDM3ZDU0ZGFhMjI0MDcyMWMzOTk0MmJlMDgyYTA5MyIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiOGE0OTQ1YmM0ZjE5ODk3YTc1YjNiNWQxYjIzOTJjNWViNDM3ZDU0ZGFhMjI0MDcyMWMzOTk0MmJlMDgyYTA5MyIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiN2RhNjE3MzM1MGJhYjE1ZWU3ZGJhYWU5YWEyMzBmNmZhZjlkNDY5M2NmOGVmNjk1ZjAwMzE4NzZhN2Q2YjQ4OCIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiYWYwYzcxOWI4OTY2N2YwOGJjYzg5MGM5YmU3YTk4YzhlOTE1OGM2MTI3ZDMxYmQyM2E1ZjAzMDkyMTNiODg3YiJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_fce12a559b904384913c342580704497",
+      "statement": "The review tracker supports ralplan, gate and pr skeleton stages, defaulting to ralplan; PR review introduced in 1.18.0 uses a PR reference, brief, head snapshot and diff command instead of plan and AC inputs, with distinct verify, discover and attack roles.",
+      "evidence": [
+        {
+          "resource": "repo://architecture/tracker-runtime.md#L81-L85",
+          "version": "repo-lines-v1:sha256:e04e1b44d2799b8701b8ad1b3afd6fbfb74328ac19618631af8ee86fe5c16ae0:eyJzZWxlY3RlZExpbmVDb3VudCI6NSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiYTVkYjZlZDA2MjIwMWI2YjQ5MjIwMjQyMjBiMGQ0YTU0NzAwNjMyZGI3NDI4MTgxZjk2YWY0ODFiNDY1NjZmNCIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiODY1N2YxYmNjNjAyMzhkMDY2MTVhMTY5MTRhYmE1NzNjYTJjYzgxOTc0YjIzZGE3MTA3OTBjZDUxZGU4Yjc5YiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiZDRmYWZmNjNiYjgyNDI0OTNmYzM2ODdlZDEyZmU3ODY4MzEzMGQzYWFjYmQ5OTU1NGUyM2RjZTBlOTIxY2VhMCIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiZmQ0ZGQ4ZDI1MDQyMjJkMTRhMjA5Y2QzMTMzM2RlYTg2NzkzM2I1OTg1ZjIwYzdlMjIwMzA1MGZjOTE5ZjAwNiJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_b8c8b9abcda54bbbb7709ab68f37ebf9",
+      "statement": "PR skeletons treat PR material as data and ask for read-only findings anchored to head file and line, with diff membership and causation; the orchestrator, not the tracker, verifies anchors and causation.",
+      "evidence": [
+        {
+          "resource": "repo://architecture/tracker-runtime.md#L83-L86",
+          "version": "repo-lines-v1:sha256:7d78e8a99af3951657364558238998aac6ffc308a3583f5c52f4e22192ff3cd7:eyJzZWxlY3RlZExpbmVDb3VudCI6NCwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiNDc4M2YyY2VhNTQzNzlkZGFhMDM4ZGQ1YWZjN2U2OWE4ZDJhM2YwMWIzY2NlNTc2MDU1YWQ3NGI2NzEzNGFiYiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMDFiYTQ3MTljODBiNmZlOTExYjA5MWE3YzA1MTI0YjY0ZWVlY2U5NjRlMDljMDU4ZWY4Zjk4MDVkYWNhNTQ2YiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiODk0MzdiNTNiMDAwZTgyYmI2ODM2NjNiMzI3ZjJkMmI4NzhiZmUzYTFmYjZmMWIxYTRiOGQwNWFmNTMwOGMyNiIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiZWNhYjE3YzJjM2RlYzkxYzZmZGI5NTlkYmZkMjRjNDYwODQ1MzgxOGQ1YWI5ODAyZTEzYzZiMDlkNjQ2MWYzYiJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_afa27aee1bae4095b64ccf720f2c3293",
+      "statement": "require_skeleton checks role sentinels and unfilled placeholders rather than the prompt's full semantic integrity; diff-scoped plan confirmation requires that cycle's diff command in the discover prompt.",
+      "evidence": [
+        {
+          "resource": "repo://architecture/tracker-runtime.md#L83-L86",
+          "version": "repo-lines-v1:sha256:7d78e8a99af3951657364558238998aac6ffc308a3583f5c52f4e22192ff3cd7:eyJzZWxlY3RlZExpbmVDb3VudCI6NCwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiNDc4M2YyY2VhNTQzNzlkZGFhMDM4ZGQ1YWZjN2U2OWE4ZDJhM2YwMWIzY2NlNTc2MDU1YWQ3NGI2NzEzNGFiYiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMDFiYTQ3MTljODBiNmZlOTExYjA5MWE3YzA1MTI0YjY0ZWVlY2U5NjRlMDljMDU4ZWY4Zjk4MDVkYWNhNTQ2YiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiODk0MzdiNTNiMDAwZTgyYmI2ODM2NjNiMzI3ZjJkMmI4NzhiZmUzYTFmYjZmMWIxYTRiOGQwNWFmNTMwOGMyNiIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiZWNhYjE3YzJjM2RlYzkxYzZmZGI5NTlkYmZkMjRjNDYwODQ1MzgxOGQ1YWI5ODAyZTEzYzZiMDlkNjQ2MWYzYiJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_97d727b14c2a4f8a8658edfff1d5bd63",
+      "statement": "The PR review skill starts a one-cycle run bound to the head SHA and worktree, uses the worktree as lane cwd and runtime_repo when enabled, and starts a new run carrying the ledger when the head changes. With --no-deploy it omits runtime configuration and labels findings as not run.",
+      "evidence": [
+        {
+          "resource": "repo://architecture/tracker-runtime.md#L85-L89",
+          "version": "repo-lines-v1:sha256:bd047061f0ee22dcfd9f3a6d66b9fd945dc33caee611ac2a69d92e0ac0bc6edf:eyJzZWxlY3RlZExpbmVDb3VudCI6NSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiODY1N2YxYmNjNjAyMzhkMDY2MTVhMTY5MTRhYmE1NzNjYTJjYzgxOTc0YjIzZGE3MTA3OTBjZDUxZGU4Yjc5YiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMzE5MjE4Zjg1NmViZWRlZDQyZjczYTRiZWFkNDgyMTQ3OTBkMjY1MDg2NjIxYjM2NjUxMDExZjQyYmNjN2M4ZCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiODRkMjljZDMxOTk2NjcwMTUyODlmN2IwNDZjNDNiZTQ3Njc3NWJkN2ZhMjFjODJjOTgzNzFhZTc3ZTFmODE5MCIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiODM2NzIwODg1ZDkwYzA4MTM3NzlmN2EwMmFlNWYxYWM1NDNjZmQ5OTM3MDViNmZhMzEzYWQ0NTE0ZDIwMDk4ZiJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_e84b321685644414a0cc94feca07f5b2",
+      "statement": "On runtime PR review, mapping a finding as new needs no receipt; rejecting or invalidating it needs contradicted evidence or an operator ruling, and deferring or adopting it needs verified evidence.",
+      "evidence": [
+        {
+          "resource": "repo://architecture/tracker-runtime.md#L87-L93",
+          "version": "repo-lines-v1:sha256:15736b01f3f80a37a16ede895f6ff309212f4b9929afa635ac1d30b0cd2f7299:eyJzZWxlY3RlZExpbmVDb3VudCI6NywiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiZDZiZmE4MThhY2ViZTMyZGU0ZjJmOWE2NWI1ZGZiNzRmMGJmNzA2ZTQzYzQxYWUyNTdhOTRhYzE3MGIxOWI1NSIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiZDQxODVmZmY2YjU5MGQ1NmZjN2QzYjc2MDk0NTYwYTVmZGQ0ODFiOTU1MzcyNDliOGI3MWRiNjJhYmRhZWNkMSIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiZmRiNGI5ODM4NGY2NzcxMDA2ZDIzYWY1MTg5OWZmMTFjNTJiZWQ2ZWM0Mzc3Y2QzOTViZWI2ZGRjMTA5NDMwMCIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiN2ZjNmRjNzg1NjNiMDJlOTBmNjQ3ODlhNjJmNjliZmMxMzBkZGQzNjMxOWQ0YWVlMGU3NDU1N2U4YjUwYmY2MCJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_b87668ff617d446995c7b9f0cce33155",
+      "statement": "The PR review skill requires cross-examination including MINOR findings, stops at adjudication, and queues a draft for approval rather than posting or changing the PR.",
+      "evidence": [
+        {
+          "resource": "repo://architecture/tracker-runtime.md#L87-L93",
+          "version": "repo-lines-v1:sha256:15736b01f3f80a37a16ede895f6ff309212f4b9929afa635ac1d30b0cd2f7299:eyJzZWxlY3RlZExpbmVDb3VudCI6NywiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiZDZiZmE4MThhY2ViZTMyZGU0ZjJmOWE2NWI1ZGZiNzRmMGJmNzA2ZTQzYzQxYWUyNTdhOTRhYzE3MGIxOWI1NSIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiZDQxODVmZmY2YjU5MGQ1NmZjN2QzYjc2MDk0NTYwYTVmZGQ0ODFiOTU1MzcyNDliOGI3MWRiNjJhYmRhZWNkMSIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiZmRiNGI5ODM4NGY2NzcxMDA2ZDIzYWY1MTg5OWZmMTFjNTJiZWQ2ZWM0Mzc3Y2QzOTViZWI2ZGRjMTA5NDMwMCIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiN2ZjNmRjNzg1NjNiMDJlOTBmNjQ3ODlhNjJmNjliZmMxMzBkZGQzNjMxOWQ0YWVlMGU3NDU1N2U4YjUwYmY2MCJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_d6e5c3119cdb4d959335d8e48511c91c",
+      "statement": "close_run records the gate at review close even when held and may close with outstanding must-fixes.",
+      "evidence": [
+        {
+          "resource": "repo://architecture/tracker-runtime.md#L103-L114",
+          "version": "repo-lines-v1:sha256:6116ec565cc4af6a727d07d1ced7e858842728d635f82bbc9a6daf6da9e76deb:eyJzZWxlY3RlZExpbmVDb3VudCI6MTIsImZpcnN0U2VsZWN0ZWRMaW5lSGFzaCI6IjJjMzdkMjVlM2FiMDEzMDNhMDhjOTExNzJjYjQ1YjcxMjA0OWEyZmRhZDcxNjcyZDMzMWIyODUyOTIwMTE5OGQiLCJsYXN0U2VsZWN0ZWRMaW5lSGFzaCI6IjAxYmE0NzE5YzgwYjZmZTkxMWIwOTFhN2MwNTEyNGI2NGVlZWNlOTY0ZTA5YzA1OGVmOGY5ODA1ZGFjYTU0NmIiLCJwcmVjZWRpbmdDb250ZXh0TGluZUNvdW50IjozLCJwcmVjZWRpbmdDb250ZXh0SGFzaCI6IjMyZGM4ODFlOGQ5ZWNjOTdjZGZmZjE3OTRmMmZkYTlmYmIwMjg1NDUzZTVjMzNjNmQ5NWJjZDMwZGU5YmUzZjEiLCJmb2xsb3dpbmdDb250ZXh0TGluZUNvdW50IjozLCJmb2xsb3dpbmdDb250ZXh0SGFzaCI6Ijk2ZjA1YmNlZmRiYjI2ZDBkMmU5Y2E1NzRiMjM3YmEyNTMwZGIxZTEwZjliMzBkNGI1NGYxM2U3YTZmOTExZGYifQ"
+        },
+        {
+          "resource": "repo://architecture/tracker-runtime.md#L87-L93",
+          "version": "repo-lines-v1:sha256:15736b01f3f80a37a16ede895f6ff309212f4b9929afa635ac1d30b0cd2f7299:eyJzZWxlY3RlZExpbmVDb3VudCI6NywiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiZDZiZmE4MThhY2ViZTMyZGU0ZjJmOWE2NWI1ZGZiNzRmMGJmNzA2ZTQzYzQxYWUyNTdhOTRhYzE3MGIxOWI1NSIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiZDQxODVmZmY2YjU5MGQ1NmZjN2QzYjc2MDk0NTYwYTVmZGQ0ODFiOTU1MzcyNDliOGI3MWRiNjJhYmRhZWNkMSIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiZmRiNGI5ODM4NGY2NzcxMDA2ZDIzYWY1MTg5OWZmMTFjNTJiZWQ2ZWM0Mzc3Y2QzOTViZWI2ZGRjMTA5NDMwMCIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiN2ZjNmRjNzg1NjNiMDJlOTBmNjQ3ODlhNjJmNjliZmMxMzBkZGQzNjMxOWQ0YWVlMGU3NDU1N2U4YjUwYmY2MCJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_7fa1a7691611434d99ded40e4c1e2874",
+      "statement": "On PR runtime runs, a receipt-free CONFIRM or REFUTE is stored as grade read, not evidence for adoption or rejection; an invalid cited receipt is refused and the PR exception does not extend to non-PR runs.",
+      "evidence": [
+        {
+          "resource": "repo://architecture/tracker-runtime.md#L87-L93",
+          "version": "repo-lines-v1:sha256:15736b01f3f80a37a16ede895f6ff309212f4b9929afa635ac1d30b0cd2f7299:eyJzZWxlY3RlZExpbmVDb3VudCI6NywiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiZDZiZmE4MThhY2ViZTMyZGU0ZjJmOWE2NWI1ZGZiNzRmMGJmNzA2ZTQzYzQxYWUyNTdhOTRhYzE3MGIxOWI1NSIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiZDQxODVmZmY2YjU5MGQ1NmZjN2QzYjc2MDk0NTYwYTVmZGQ0ODFiOTU1MzcyNDliOGI3MWRiNjJhYmRhZWNkMSIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiZmRiNGI5ODM4NGY2NzcxMDA2ZDIzYWY1MTg5OWZmMTFjNTJiZWQ2ZWM0Mzc3Y2QzOTViZWI2ZGRjMTA5NDMwMCIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiN2ZjNmRjNzg1NjNiMDJlOTBmNjQ3ODlhNjJmNjliZmMxMzBkZGQzNjMxOWQ0YWVlMGU3NDU1N2U4YjUwYmY2MCJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_5bad1dac883048de8ef79efb902cbb29",
+      "statement": "The PR skeleton asks lanes to check changed SQL against checked-in schema or migrations instead of crediting a fake-database test as proof the SQL runs.",
+      "evidence": [
+        {
+          "resource": "repo://architecture/tracker-runtime.md#L87-L93",
+          "version": "repo-lines-v1:sha256:15736b01f3f80a37a16ede895f6ff309212f4b9929afa635ac1d30b0cd2f7299:eyJzZWxlY3RlZExpbmVDb3VudCI6NywiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiZDZiZmE4MThhY2ViZTMyZGU0ZjJmOWE2NWI1ZGZiNzRmMGJmNzA2ZTQzYzQxYWUyNTdhOTRhYzE3MGIxOWI1NSIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiZDQxODVmZmY2YjU5MGQ1NmZjN2QzYjc2MDk0NTYwYTVmZGQ0ODFiOTU1MzcyNDliOGI3MWRiNjJhYmRhZWNkMSIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiZmRiNGI5ODM4NGY2NzcxMDA2ZDIzYWY1MTg5OWZmMTFjNTJiZWQ2ZWM0Mzc3Y2QzOTViZWI2ZGRjMTA5NDMwMCIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiN2ZjNmRjNzg1NjNiMDJlOTBmNjQ3ODlhNjJmNjliZmMxMzBkZGQzNjMxOWQ0YWVlMGU3NDU1N2U4YjUwYmY2MCJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_46d5983b55244a5aba7edb5d6170e108",
+      "statement": "A run load resolves the tracker through the global index and verifies its run ID and kind; missing kind defaults to legacy review, and review migrations preserve the legacy verdict gate instead of applying the new-run consensus default.",
+      "evidence": [
+        {
+          "resource": "repo://architecture/tracker-runtime.md#L95-L99",
+          "version": "repo-lines-v1:sha256:95d8f3bd8910c4712280b5043aa790a1377f06d3d28d837dda87810e2ece4610:eyJzZWxlY3RlZExpbmVDb3VudCI6NSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiNjk4YTk2NjE2ZTk3MTYwMzk1MDllNWNmODIxMTQzY2ZlZGQyNDA3NmVjOWViYjBkYWZkYjY2NzcyMjIzMTMzMiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiZDIxODNjOTNlMDYyYWU2MzNjMmZmYmQ3ZTFmMzQ3ZTcxZTJjNDVhODFmNzY5MmI2ZDcwMGFjMjI5ZjMxNjZkOSIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiOTU3NzNmYzY3YjYzZDgxNDJlMDUyMWNmZWZlYjE5MzkxMTM4Y2ZiYmM3YTIzNzk2YjNjZmM4NzljNjVmZjVlMyIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiMzJkYzg4MWU4ZDllY2M5N2NkZmZmMTc5NGYyZmRhOWZiYjAyODU0NTNlNWMzM2M2ZDk1YmNkMzBkZTliZTNmMSJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_12129ea205bb4bb8bead7711d5482879",
+      "statement": "Per-run tracker files are authoritative for implementation tasks, lanes, waves and gates or review lanes, cycles, findings and gates; the global index is a lookup and the workspace index coordinates builds, reviews and claims, not full run state.",
+      "evidence": [
+        {
+          "resource": "repo://architecture/tracker-runtime.md#L95-L99",
+          "version": "repo-lines-v1:sha256:95d8f3bd8910c4712280b5043aa790a1377f06d3d28d837dda87810e2ece4610:eyJzZWxlY3RlZExpbmVDb3VudCI6NSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiNjk4YTk2NjE2ZTk3MTYwMzk1MDllNWNmODIxMTQzY2ZlZGQyNDA3NmVjOWViYjBkYWZkYjY2NzcyMjIzMTMzMiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiZDIxODNjOTNlMDYyYWU2MzNjMmZmYmQ3ZTFmMzQ3ZTcxZTJjNDVhODFmNzY5MmI2ZDcwMGFjMjI5ZjMxNjZkOSIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiOTU3NzNmYzY3YjYzZDgxNDJlMDUyMWNmZWZlYjE5MzkxMTM4Y2ZiYmM3YTIzNzk2YjNjZmM4NzljNjVmZjVlMyIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiMzJkYzg4MWU4ZDllY2M5N2NkZmZmMTc5NGYyZmRhOWZiYjAyODU0NTNlNWMzM2M2ZDk1YmNkMzBkZTliZTNmMSJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_ff295920bb734a5fa9a3698bd934fffd",
+      "statement": "Review tracker files normally live in the base directory's review-run directory; single-repository implementation state lives under the repo's .spec-ralph directory and a workspace build uses a run-specific tracker under the workspace's .spec-ralph/runs directory.",
+      "evidence": [
+        {
+          "resource": "repo://architecture/tracker-runtime.md#L95-L99",
+          "version": "repo-lines-v1:sha256:95d8f3bd8910c4712280b5043aa790a1377f06d3d28d837dda87810e2ece4610:eyJzZWxlY3RlZExpbmVDb3VudCI6NSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiNjk4YTk2NjE2ZTk3MTYwMzk1MDllNWNmODIxMTQzY2ZlZGQyNDA3NmVjOWViYjBkYWZkYjY2NzcyMjIzMTMzMiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiZDIxODNjOTNlMDYyYWU2MzNjMmZmYmQ3ZTFmMzQ3ZTcxZTJjNDVhODFmNzY5MmI2ZDcwMGFjMjI5ZjMxNjZkOSIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiOTU3NzNmYzY3YjYzZDgxNDJlMDUyMWNmZWZlYjE5MzkxMTM4Y2ZiYmM3YTIzNzk2YjNjZmM4NzljNjVmZjVlMyIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiMzJkYzg4MWU4ZDllY2M5N2NkZmZmMTc5NGYyZmRhOWZiYjAyODU0NTNlNWMzM2M2ZDk1YmNkMzBkZTliZTNmMSJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_6b1a56149ba04696857f4c7e19901056",
+      "statement": "A per-tracker file lock covers revision checking and atomic replacement; saves reject conflicting rewrites, increment the revision and update the locked index before replacing the tracker. Default file fsync does not make the index and tracker a single transaction.",
+      "evidence": [
+        {
+          "resource": "repo://architecture/tracker-runtime.md#L100-L102",
+          "version": "repo-lines-v1:sha256:32dc881e8d9ecc97cdfff1794f2fda9fbb0285453e5c33c6d95bcd30de9be3f1:eyJzZWxlY3RlZExpbmVDb3VudCI6MywiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiMDFiYTQ3MTljODBiNmZlOTExYjA5MWE3YzA1MTI0YjY0ZWVlY2U5NjRlMDljMDU4ZWY4Zjk4MDVkYWNhNTQ2YiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMDFiYTQ3MTljODBiNmZlOTExYjA5MWE3YzA1MTI0YjY0ZWVlY2U5NjRlMDljMDU4ZWY4Zjk4MDVkYWNhNTQ2YiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiNGE4NDY2YTQxMDA1ZTY2ODMyMjJmMmY2OTg0OGI2MGQ5ZDZjOTA2MTg4YjM3M2NkZmNhZDhmYTEzMmYxZThlMyIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiMDdlYzc5YzdmNjQzMjBjYmNhYTY1Zjg3NmRkMzYzYjdiNjk3MzFkOWUyMzZkZDQ2M2Q1ZjAwMWZmZjZhM2NkNCJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_c70a5fcaa5e14b78a378aab5b18f0308",
+      "statement": "Events beyond 500 spill to tracker-events-spill.jsonl before removal from the tracker; a spill failure leaves the events in the tracker.",
+      "evidence": [
+        {
+          "resource": "repo://architecture/tracker-runtime.md#L100-L102",
+          "version": "repo-lines-v1:sha256:32dc881e8d9ecc97cdfff1794f2fda9fbb0285453e5c33c6d95bcd30de9be3f1:eyJzZWxlY3RlZExpbmVDb3VudCI6MywiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiMDFiYTQ3MTljODBiNmZlOTExYjA5MWE3YzA1MTI0YjY0ZWVlY2U5NjRlMDljMDU4ZWY4Zjk4MDVkYWNhNTQ2YiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMDFiYTQ3MTljODBiNmZlOTExYjA5MWE3YzA1MTI0YjY0ZWVlY2U5NjRlMDljMDU4ZWY4Zjk4MDVkYWNhNTQ2YiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiNGE4NDY2YTQxMDA1ZTY2ODMyMjJmMmY2OTg0OGI2MGQ5ZDZjOTA2MTg4YjM3M2NkZmNhZDhmYTEzMmYxZThlMyIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiMDdlYzc5YzdmNjQzMjBjYmNhYTY1Zjg3NmRkMzYzYjdiNjk3MzFkOWUyMzZkZDQ2M2Q1ZjAwMWZmZjZhM2NkNCJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_a462dcb11e7f40d79a532e7aa7bb8cef",
+      "statement": "Global index updates use a token-owned lock with a three-second wait and ten-second stale threshold. Invalid JSON or a non-object index is quarantined and replaced, while other read errors fail.",
+      "evidence": [
+        {
+          "resource": "repo://architecture/tracker-runtime.md#L112-L115",
+          "version": "repo-lines-v1:sha256:57ae6fabe2cd6d5c231214331277ce63bf1b5e105d2cc1993e09d20774b59d98:eyJzZWxlY3RlZExpbmVDb3VudCI6NCwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiNDdjMDZjNTYxZDVjMzI3MzQzNjg1MjY4YTQ2YjMzOTFmMzk5OGVlZTg5MGQyYmU1MWYwZDIxY2M0YTUzYWU2ZCIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMDg4MjAyZDNmYTA4ODY4NmI4ZjlhNDNjZjEwMjEzMjZiZmQxOTNkOGFjMzZjNmNiZDUxZjg5NjkyNTdiODU5ZSIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiODZiYzBjMTlhMTViNGFlZGRkYTg0MmM3ODY1NjhkYjgzMWIyM2EzYzk3MzgyYTgxMGQ5ZWZhOTVjZDZkZjIxNyIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiYjIzYjlhYzU3ODJlZjliNDY0M2Q3ZDdmMjI5OWM4NGY5ZDc3NzY4NzNiNWI3YjNjMjAxMjlhM2UzZjcwZGFiZSJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_70be8fa8ee4842bf9006f8db47f22049",
+      "statement": "Review creation adopts an unindexed open tracker and refuses to replace it; it archives a prior closed tracker and repoints that index path before replacement.",
+      "evidence": [
+        {
+          "resource": "repo://architecture/tracker-runtime.md#L112-L115",
+          "version": "repo-lines-v1:sha256:57ae6fabe2cd6d5c231214331277ce63bf1b5e105d2cc1993e09d20774b59d98:eyJzZWxlY3RlZExpbmVDb3VudCI6NCwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiNDdjMDZjNTYxZDVjMzI3MzQzNjg1MjY4YTQ2YjMzOTFmMzk5OGVlZTg5MGQyYmU1MWYwZDIxY2M0YTUzYWU2ZCIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMDg4MjAyZDNmYTA4ODY4NmI4ZjlhNDNjZjEwMjEzMjZiZmQxOTNkOGFjMzZjNmNiZDUxZjg5NjkyNTdiODU5ZSIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiODZiYzBjMTlhMTViNGFlZGRkYTg0MmM3ODY1NjhkYjgzMWIyM2EzYzk3MzgyYTgxMGQ5ZWZhOTVjZDZkZjIxNyIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiYjIzYjlhYzU3ODJlZjliNDY0M2Q3ZDdmMjI5OWM4NGY5ZDc3NzY4NzNiNWI3YjNjMjAxMjlhM2UzZjcwZGFiZSJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_a9e475a28b9e4c8d9aafdc61baf21919",
+      "statement": "Workspace discovery uses the nearest .spec-workspace.json and immediate child Git roots; marker aliases must resolve to Git roots inside the workspace. Plans bind steps to aliases and workspace builds reject nested repositories.",
+      "evidence": [
+        {
+          "resource": "repo://architecture/tracker-runtime.md#L116-L120",
+          "version": "repo-lines-v1:sha256:a6d2a8b8082a4886785da608ddaa98292abac7fd531a79bdc8b81ac74b4a502c:eyJzZWxlY3RlZExpbmVDb3VudCI6NSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiMDFiYTQ3MTljODBiNmZlOTExYjA5MWE3YzA1MTI0YjY0ZWVlY2U5NjRlMDljMDU4ZWY4Zjk4MDVkYWNhNTQ2YiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMDFiYTQ3MTljODBiNmZlOTExYjA5MWE3YzA1MTI0YjY0ZWVlY2U5NjRlMDljMDU4ZWY4Zjk4MDVkYWNhNTQ2YiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiNDk3NTMxNGZiOWM1ZWY2M2Y3ZGYzODRiZmI2OTdhZTI5YjMzNWI0ZmY3NDE4MDhjY2YwMzI3YjFmZjQzMWJlYiIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiNmFiNzE2YzhiZDA4MGRiZjJjZWM5NmY5MDhmNjNlNDE0NTA2MTQ4NDcwYWQwM2ZkODYwNGNjM2VhNTViYTM4NyJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_0c4d3edc126e4c6fa0c07f4430d866aa",
+      "statement": "Workspace creation claims its repositories together under the workspace-state lock, rejecting live overlap but allowing disjoint sets. Workspace and single-repository creation check each other's state without a single atomic cross-mode reservation.",
+      "evidence": [
+        {
+          "resource": "repo://architecture/tracker-runtime.md#L118-L120",
+          "version": "repo-lines-v1:sha256:9381d3da1510ff174f57a9926414801d5a7bb62e804d99798785c12f3951683c:eyJzZWxlY3RlZExpbmVDb3VudCI6MywiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiMDFiYTQ3MTljODBiNmZlOTExYjA5MWE3YzA1MTI0YjY0ZWVlY2U5NjRlMDljMDU4ZWY4Zjk4MDVkYWNhNTQ2YiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMDFiYTQ3MTljODBiNmZlOTExYjA5MWE3YzA1MTI0YjY0ZWVlY2U5NjRlMDljMDU4ZWY4Zjk4MDVkYWNhNTQ2YiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiOTZmMDViY2VmZGJiMjZkMGQyZTljYTU3NGIyMzdiYTI1MzBkYjFlMTBmOWIzMGQ0YjU0ZjEzZTdhNmY5MTFkZiIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiNmFiNzE2YzhiZDA4MGRiZjJjZWM5NmY5MDhmNjNlNDE0NTA2MTQ4NDcwYWQwM2ZkODYwNGNjM2VhNTViYTM4NyJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_53bd573e891f46638b38f43c05111a87",
+      "statement": "Workspace claims remain live while the tracker is open or during a five-minute grace period when a newly claimed tracker is absent. An existing unreadable tracker does not get that grace, and early setup failure releases the new build's claims.",
+      "evidence": [
+        {
+          "resource": "repo://architecture/tracker-runtime.md#L118-L120",
+          "version": "repo-lines-v1:sha256:9381d3da1510ff174f57a9926414801d5a7bb62e804d99798785c12f3951683c:eyJzZWxlY3RlZExpbmVDb3VudCI6MywiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiMDFiYTQ3MTljODBiNmZlOTExYjA5MWE3YzA1MTI0YjY0ZWVlY2U5NjRlMDljMDU4ZWY4Zjk4MDVkYWNhNTQ2YiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMDFiYTQ3MTljODBiNmZlOTExYjA5MWE3YzA1MTI0YjY0ZWVlY2U5NjRlMDljMDU4ZWY4Zjk4MDVkYWNhNTQ2YiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiOTZmMDViY2VmZGJiMjZkMGQyZTljYTU3NGIyMzdiYTI1MzBkYjFlMTBmOWIzMGQ0YjU0ZjEzZTdhNmY5MTFkZiIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiNmFiNzE2YzhiZDA4MGRiZjJjZWM5NmY5MDhmNjNlNDE0NTA2MTQ4NDcwYWQwM2ZkODYwNGNjM2VhNTViYTM4NyJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_90c5ef418f1b4673ab964666ccf94d2f",
+      "statement": "Shared file locking uses exclusive creation, token-checked release and rename-then-unlink stale breaking; workspace locks wait ten seconds with a 30-second stale threshold, while tracker locks use five and 15 seconds respectively.",
+      "evidence": [
+        {
+          "resource": "repo://architecture/tracker-runtime.md#L100-L102",
+          "version": "repo-lines-v1:sha256:32dc881e8d9ecc97cdfff1794f2fda9fbb0285453e5c33c6d95bcd30de9be3f1:eyJzZWxlY3RlZExpbmVDb3VudCI6MywiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiMDFiYTQ3MTljODBiNmZlOTExYjA5MWE3YzA1MTI0YjY0ZWVlY2U5NjRlMDljMDU4ZWY4Zjk4MDVkYWNhNTQ2YiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMDFiYTQ3MTljODBiNmZlOTExYjA5MWE3YzA1MTI0YjY0ZWVlY2U5NjRlMDljMDU4ZWY4Zjk4MDVkYWNhNTQ2YiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiNGE4NDY2YTQxMDA1ZTY2ODMyMjJmMmY2OTg0OGI2MGQ5ZDZjOTA2MTg4YjM3M2NkZmNhZDhmYTEzMmYxZThlMyIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiMDdlYzc5YzdmNjQzMjBjYmNhYTY1Zjg3NmRkMzYzYjdiNjk3MzFkOWUyMzZkZDQ2M2Q1ZjAwMWZmZjZhM2NkNCJ9"
+        },
+        {
+          "resource": "repo://architecture/tracker-runtime.md#L118-L120",
+          "version": "repo-lines-v1:sha256:9381d3da1510ff174f57a9926414801d5a7bb62e804d99798785c12f3951683c:eyJzZWxlY3RlZExpbmVDb3VudCI6MywiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiMDFiYTQ3MTljODBiNmZlOTExYjA5MWE3YzA1MTI0YjY0ZWVlY2U5NjRlMDljMDU4ZWY4Zjk4MDVkYWNhNTQ2YiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMDFiYTQ3MTljODBiNmZlOTExYjA5MWE3YzA1MTI0YjY0ZWVlY2U5NjRlMDljMDU4ZWY4Zjk4MDVkYWNhNTQ2YiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiOTZmMDViY2VmZGJiMjZkMGQyZTljYTU3NGIyMzdiYTI1MzBkYjFlMTBmOWIzMGQ0YjU0ZjEzZTdhNmY5MTFkZiIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiNmFiNzE2YzhiZDA4MGRiZjJjZWM5NmY5MDhmNjNlNDE0NTA2MTQ4NDcwYWQwM2ZkODYwNGNjM2VhNTViYTM4NyJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_d128bcca2aff4e549b04d47e1049707a",
+      "statement": "Workspace state is updated by temporary-file rename; an unreadable workspace index raises an error, and rebuilding proceeds as trackers are touched rather than by a comprehensive scan.",
+      "evidence": [
+        {
+          "resource": "repo://architecture/tracker-runtime.md#L118-L120",
+          "version": "repo-lines-v1:sha256:9381d3da1510ff174f57a9926414801d5a7bb62e804d99798785c12f3951683c:eyJzZWxlY3RlZExpbmVDb3VudCI6MywiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiMDFiYTQ3MTljODBiNmZlOTExYjA5MWE3YzA1MTI0YjY0ZWVlY2U5NjRlMDljMDU4ZWY4Zjk4MDVkYWNhNTQ2YiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMDFiYTQ3MTljODBiNmZlOTExYjA5MWE3YzA1MTI0YjY0ZWVlY2U5NjRlMDljMDU4ZWY4Zjk4MDVkYWNhNTQ2YiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiOTZmMDViY2VmZGJiMjZkMGQyZTljYTU3NGIyMzdiYTI1MzBkYjFlMTBmOWIzMGQ0YjU0ZjEzZTdhNmY5MTFkZiIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiNmFiNzE2YzhiZDA4MGRiZjJjZWM5NmY5MDhmNjNlNDE0NTA2MTQ4NDcwYWQwM2ZkODYwNGNjM2VhNTViYTM4NyJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_00fc1709cc0d4d1db63ead9dacabbd7a",
+      "statement": "The launcher selects an explicit REVIEW_TRACKER_NODE before PATH and common locations and requires Node 22 or later. It exports a configurable state directory outside the plugin by default, while direct invocation without the variable defaults to the server directory.",
+      "evidence": [
+        {
+          "resource": "repo://architecture/tracker-runtime.md#L122-L126",
+          "version": "repo-lines-v1:sha256:286c160f567d8b267036a11ae533280846051fa967acfa4213eb9594d0e30774:eyJzZWxlY3RlZExpbmVDb3VudCI6NSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiMDFiYTQ3MTljODBiNmZlOTExYjA5MWE3YzA1MTI0YjY0ZWVlY2U5NjRlMDljMDU4ZWY4Zjk4MDVkYWNhNTQ2YiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMjRhNjg3YTgzMTRjMzYyYzQzMDI5MjBiZDgwMTU3NDA0MTRlODJkMGUwM2U3YThiMmQyZWIzMzQxMTAxZWJmMyIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiYjg3M2M5ZGZiODRjNjM2YmRlZjQxNmFlNmFmYzFkNWIzMWU0M2FlZjg4ZDI3N2JiYjRhZmQxZmIzMDNjNzQxMSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiNjJlOTI5ZTA4ODY2MjY2MmRmODdmZTYzY2I4ODEwN2MyOTY4OTE2NTZjYmYzY2Q4YTgyNDY2YjFmZTg5YmMzOSJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_401e8ae2d77b47b5b57cbe306ecc7c27",
+      "statement": "Companion lookup supports REVIEW_TRACKER_COMPANION_ROOT and resolves the version at assignment; min_server_version can refuse a stale process because installing a plugin update does not replace an already-running server.",
+      "evidence": [
+        {
+          "resource": "repo://architecture/tracker-runtime.md#L122-L126",
+          "version": "repo-lines-v1:sha256:286c160f567d8b267036a11ae533280846051fa967acfa4213eb9594d0e30774:eyJzZWxlY3RlZExpbmVDb3VudCI6NSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiMDFiYTQ3MTljODBiNmZlOTExYjA5MWE3YzA1MTI0YjY0ZWVlY2U5NjRlMDljMDU4ZWY4Zjk4MDVkYWNhNTQ2YiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMjRhNjg3YTgzMTRjMzYyYzQzMDI5MjBiZDgwMTU3NDA0MTRlODJkMGUwM2U3YThiMmQyZWIzMzQxMTAxZWJmMyIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiYjg3M2M5ZGZiODRjNjM2YmRlZjQxNmFlNmFmYzFkNWIzMWU0M2FlZjg4ZDI3N2JiYjRhZmQxZmIzMDNjNzQxMSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiNjJlOTI5ZTA4ODY2MjY2MmRmODdmZTYzY2I4ODEwN2MyOTY4OTE2NTZjYmYzY2Q4YTgyNDY2YjFmZTg5YmMzOSJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_2425370a34a74beb8989259d42d77325",
+      "statement": "Review close can clean up a missing tracker by closing the index entry only; other tracker read failures remain errors.",
+      "evidence": [
+        {
+          "resource": "repo://architecture/tracker-runtime.md#L124-L128",
+          "version": "repo-lines-v1:sha256:e9bb6cb9729c9eab619e988c57ac794ef9d6fbfc55d785cdeeac3156064601d8:eyJzZWxlY3RlZExpbmVDb3VudCI6NSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiMDFiYTQ3MTljODBiNmZlOTExYjA5MWE3YzA1MTI0YjY0ZWVlY2U5NjRlMDljMDU4ZWY4Zjk4MDVkYWNhNTQ2YiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMWMxMmNjMGVkNzgzNWQ3Y2JjYTRhNGFhMzljYWM1ZDk4YmYzMGJjMWYzOTRiMzA3MTA4MmI5ZGQ2MTEyODg1NiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiNmFiNzE2YzhiZDA4MGRiZjJjZWM5NmY5MDhmNjNlNDE0NTA2MTQ4NDcwYWQwM2ZkODYwNGNjM2VhNTViYTM4NyIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiMjkyMDA3MGM3ZjI2ZWNkOWI0YTJiM2U1ZDhlOWZlMzU1MzNjMmQ1NjdlYWNhMDQxZTA5YzFmYTY2ZjhlYTk3MyJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_ad050f9b017d4abcbf04bc0b2c44a025",
+      "statement": "realign-e2e.test.mjs is the P-25 end-to-end regression for the revised pipeline; proof-report.test.mjs targets the last-merge proof table.",
+      "evidence": [
+        {
+          "resource": "repo://INSTRUCTIONS.md#L10-L15",
+          "version": "repo-lines-v1:sha256:7b2604d87a31e0198ae3b78d402ccb07eb7e89bccea1987bdb0cb9f03f96bd4f:eyJzZWxlY3RlZExpbmVDb3VudCI6NiwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiOGE0OTQ1YmM0ZjE5ODk3YTc1YjNiNWQxYjIzOTJjNWViNDM3ZDU0ZGFhMjI0MDcyMWMzOTk0MmJlMDgyYTA5MyIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiZjMxOWQxMDEzYWY1ZmFmNmNhYzk5ZjgwOGQ5ODA5MzFhMmEyMGJhZGYwNGE5NGM0MjU5ZmIwYzAzMTZhMGIxYiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiN2RhNjE3MzM1MGJhYjE1ZWU3ZGJhYWU5YWEyMzBmNmZhZjlkNDY5M2NmOGVmNjk1ZjAwMzE4NzZhN2Q2YjQ4OCIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjEsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiZmE1YTY2OWRkOTBkY2U0NmJlMWRiMzlkNTI0MTUwNDVmMWMzNTBmYTBmZGNmNGViM2IwOTg5NDAxMmJjMTliNCJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_568afbab6e814c4988fec635c425302f",
+      "statement": "Focused persistence tests cover state-directory selection and creation, workspace behavior, and review-close recovery; they do not certify success of external lane processes.",
+      "evidence": [
+        {
+          "resource": "repo://architecture/tracker-runtime.md#L129-L132",
+          "version": "repo-lines-v1:sha256:1391054ae9bec76ea8f0190a63550f63e76f4f6e1cc1af77c2b0da94bb60d2da:eyJzZWxlY3RlZExpbmVDb3VudCI6NCwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiMDFiYTQ3MTljODBiNmZlOTExYjA5MWE3YzA1MTI0YjY0ZWVlY2U5NjRlMDljMDU4ZWY4Zjk4MDVkYWNhNTQ2YiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiOTViYTNlZTZmNDE1YmIxOTg2MGU4Y2Q5MmE5NTkwY2RjNjMwMzIyZjQ4ZTlkYjA4ODVjZDQ4MzUzY2EwZjdmMCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiNDllNDM5ZTFlNzlmZDVkYjJiYWQ4NjJjN2E0NWNiNzdmMGYzOTFmOWUzM2Q4YWJlMDRlYmFkNDk2NDVmZDgyZSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjAsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiZTNiMGM0NDI5OGZjMWMxNDlhZmJmNGM4OTk2ZmI5MjQyN2FlNDFlNDY0OWI5MzRjYTQ5NTk5MWI3ODUyYjg1NSJ9"
+        }
+      ]
+    }
+  ],
+  "verification": {
+    "by": "openwiki/0.9.0",
+    "at": "2026-11-26T19:01:26.509Z"
+  }
+}

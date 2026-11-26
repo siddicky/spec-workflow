@@ -1,0 +1,410 @@
+{
+  "schemaVersion": 1,
+  "pageVersion": "sha256:9b702afef8a00d0bbc417a5fcd54acb410ac424ac0b8989fbf65645a48a617fa",
+  "claims": [
+    {
+      "id": "claim_c492ab878fd94eb8a80a4b52cd9b3cbc",
+      "statement": "The tracker owns durable implementation-run state, and the dispatcher drives it by rereading next_actions after each action rather than maintaining a separate run state machine.",
+      "evidence": [
+        {
+          "resource": "repo://operations/recovery-and-dispatch.md#L36-L38",
+          "version": "repo-lines-v1:sha256:1f34545ff240988d5cbf26f3026e1b29cea513ccda734c42d9437d8ee23e4590:eyJzZWxlY3RlZExpbmVDb3VudCI6MywiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiNDk5MGMyZjg4YjkyMmI2MmVjN2U2ZGNlZGQ4ZWYwYzU0N2RmYjAxOTAxMzU4OGU3ODg0ZWRmMmY0MDI5MGQ2MCIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMDFiYTQ3MTljODBiNmZlOTExYjA5MWE3YzA1MTI0YjY0ZWVlY2U5NjRlMDljMDU4ZWY4Zjk4MDVkYWNhNTQ2YiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiMTA4MGUyMDhlZGExNTAzNjEyOThlZWVhYjY4OTVhMjliZjBiMTBkNmQyMGFlMTNlYjRlNjdlZGY1YTQ3YTIxNSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiNzcyM2NhNzYyYzg0YmY1ZmVlZTlkYmI4ZWIyMDY4YjJkYmY0MWFkM2Q0NWNjOWVmMjAyMTEyOTJhZGUwZjM1OSJ9"
+        },
+        {
+          "resource": "repo://operations/recovery-and-dispatch.md#L73-L73",
+          "version": "repo-lines-v1:sha256:84158d792cc42633c556600474f297995f085964883d40a457d7009364883225:eyJzZWxlY3RlZExpbmVDb3VudCI6MSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiODQxNThkNzkyY2M0MjYzM2M1NTY2MDA0NzRmMjk3OTk1ZjA4NTk2NDg4M2Q0MGE0NTdkNzAwOTM2NDg4MzIyNSIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiODQxNThkNzkyY2M0MjYzM2M1NTY2MDA0NzRmMjk3OTk1ZjA4NTk2NDg4M2Q0MGE0NTdkNzAwOTM2NDg4MzIyNSIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiMzRlMTY0ZWIyMDdjMGRhY2MxZjk0ZDZkMTM0OTM3MzMxOWNmODk2MDQ0ZTcwYjYyMWYwMzNhODZmMWE4ZjA3NiIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiZjNjNGNiN2NmZDA2ZDE0N2EwYTI2ZTcwNDliZTllYWE1NTljZjI5OGQ5OTA1MzJlOWNiYTE4MmI4YjRjZjQ0OCJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_732cf6a0fee040539217aa9678f1127a",
+      "statement": "Unattended authorization is distinct from starting a process; dispatch requires an open, authorized, unpaused run and uses the tracker's state directory.",
+      "evidence": [
+        {
+          "resource": "repo://operations/recovery-and-dispatch.md#L42-L50",
+          "version": "repo-lines-v1:sha256:6274c588cc581db9b27f2bc729b2b2e748ba94fad896ab14dffcfd47b53c86c3:eyJzZWxlY3RlZExpbmVDb3VudCI6OSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiMDFiYTQ3MTljODBiNmZlOTExYjA5MWE3YzA1MTI0YjY0ZWVlY2U5NjRlMDljMDU4ZWY4Zjk4MDVkYWNhNTQ2YiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiNDdjMDZjNTYxZDVjMzI3MzQzNjg1MjY4YTQ2YjMzOTFmMzk5OGVlZTg5MGQyYmU1MWYwZDIxY2M0YTUzYWU2ZCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiNzcyM2NhNzYyYzg0YmY1ZmVlZTlkYmI4ZWIyMDY4YjJkYmY0MWFkM2Q0NWNjOWVmMjAyMTEyOTJhZGUwZjM1OSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiZjU5Y2ZmM2VjNDVhMWJlOTBjM2QyNDNmMmVlZjQ3YWEzNTI2Y2U3MGIzOTVhYmNhODhhOGY4ZTNmN2EyNGQ5NyJ9"
+        },
+        {
+          "resource": "repo://operations/recovery-and-dispatch.md#L73-L73",
+          "version": "repo-lines-v1:sha256:84158d792cc42633c556600474f297995f085964883d40a457d7009364883225:eyJzZWxlY3RlZExpbmVDb3VudCI6MSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiODQxNThkNzkyY2M0MjYzM2M1NTY2MDA0NzRmMjk3OTk1ZjA4NTk2NDg4M2Q0MGE0NTdkNzAwOTM2NDg4MzIyNSIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiODQxNThkNzkyY2M0MjYzM2M1NTY2MDA0NzRmMjk3OTk1ZjA4NTk2NDg4M2Q0MGE0NTdkNzAwOTM2NDg4MzIyNSIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiMzRlMTY0ZWIyMDdjMGRhY2MxZjk0ZDZkMTM0OTM3MzMxOWNmODk2MDQ0ZTcwYjYyMWYwMzNhODZmMWE4ZjA3NiIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiZjNjNGNiN2NmZDA2ZDE0N2EwYTI2ZTcwNDliZTllYWE1NTljZjI5OGQ5OTA1MzJlOWNiYTE4MmI4YjRjZjQ0OCJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_4cd270fab43447e79c16a9394a46ce66",
+      "statement": "Dispatcher dry-run reports without mutation, once mode acts at most once per initially ready task or run without a decider, and action and polling options bound dispatch.",
+      "evidence": [
+        {
+          "resource": "repo://operations/recovery-and-dispatch.md#L50-L50",
+          "version": "repo-lines-v1:sha256:47c06c561d5c327343685268a46b3391f3998eee890d2be51f0d21cc4a53ae6d:eyJzZWxlY3RlZExpbmVDb3VudCI6MSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiNDdjMDZjNTYxZDVjMzI3MzQzNjg1MjY4YTQ2YjMzOTFmMzk5OGVlZTg5MGQyYmU1MWYwZDIxY2M0YTUzYWU2ZCIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiNDdjMDZjNTYxZDVjMzI3MzQzNjg1MjY4YTQ2YjMzOTFmMzk5OGVlZTg5MGQyYmU1MWYwZDIxY2M0YTUzYWU2ZCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiZGM0ZGFiNDk2OTRhMTBmNzUyNGFhMjZjM2ExYjFmOTBhMzQ4ODMxZmU1M2E1M2M1N2Y5MTNmZmU0OTRmOWZlMCIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiZjU5Y2ZmM2VjNDVhMWJlOTBjM2QyNDNmMmVlZjQ3YWEzNTI2Y2U3MGIzOTVhYmNhODhhOGY4ZTNmN2EyNGQ5NyJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_6db9175621b04f9fab85403cbb83c2f6",
+      "statement": "Status marks only routing with candidates and lane iteration, attestation and merge assign/record steps as mechanical; pause makes hints nonmechanical and the dispatcher prioritizes decisions over parallel mechanical work.",
+      "evidence": [
+        {
+          "resource": "repo://operations/recovery-and-dispatch.md#L73-L73",
+          "version": "repo-lines-v1:sha256:84158d792cc42633c556600474f297995f085964883d40a457d7009364883225:eyJzZWxlY3RlZExpbmVDb3VudCI6MSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiODQxNThkNzkyY2M0MjYzM2M1NTY2MDA0NzRmMjk3OTk1ZjA4NTk2NDg4M2Q0MGE0NTdkNzAwOTM2NDg4MzIyNSIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiODQxNThkNzkyY2M0MjYzM2M1NTY2MDA0NzRmMjk3OTk1ZjA4NTk2NDg4M2Q0MGE0NTdkNzAwOTM2NDg4MzIyNSIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiMzRlMTY0ZWIyMDdjMGRhY2MxZjk0ZDZkMTM0OTM3MzMxOWNmODk2MDQ0ZTcwYjYyMWYwMzNhODZmMWE4ZjA3NiIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiZjNjNGNiN2NmZDA2ZDE0N2EwYTI2ZTcwNDliZTllYWE1NTljZjI5OGQ5OTA1MzJlOWNiYTE4MmI4YjRjZjQ0OCJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_03990f2ee09644b5b1c352cf3595214e",
+      "statement": "The dispatcher launches assigned workers detached, checks process or output evidence before recording, and can adopt workers started by live sessions without duplicating them.",
+      "evidence": [
+        {
+          "resource": "repo://operations/recovery-and-dispatch.md#L73-L73",
+          "version": "repo-lines-v1:sha256:84158d792cc42633c556600474f297995f085964883d40a457d7009364883225:eyJzZWxlY3RlZExpbmVDb3VudCI6MSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiODQxNThkNzkyY2M0MjYzM2M1NTY2MDA0NzRmMjk3OTk1ZjA4NTk2NDg4M2Q0MGE0NTdkNzAwOTM2NDg4MzIyNSIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiODQxNThkNzkyY2M0MjYzM2M1NTY2MDA0NzRmMjk3OTk1ZjA4NTk2NDg4M2Q0MGE0NTdkNzAwOTM2NDg4MzIyNSIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiMzRlMTY0ZWIyMDdjMGRhY2MxZjk0ZDZkMTM0OTM3MzMxOWNmODk2MDQ0ZTcwYjYyMWYwMzNhODZmMWE4ZjA3NiIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiZjNjNGNiN2NmZDA2ZDE0N2EwYTI2ZTcwNDliZTllYWE1NTljZjI5OGQ5OTA1MzJlOWNiYTE4MmI4YjRjZjQ0OCJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_a7b2de956cba46ac8921110f19fd6047",
+      "statement": "The dispatcher can delegate eligible decisions to a headless session, makes no tracker calls while that session writes, and adopts unstarted assignments afterward only when authorized; remote holds and non-complete closure remain operator decisions.",
+      "evidence": [
+        {
+          "resource": "repo://operations/recovery-and-dispatch.md#L75-L75",
+          "version": "repo-lines-v1:sha256:3f2e6f13f539d8bbb053085cce348118b5f7a993e67c096b6a471899fb52af6d:eyJzZWxlY3RlZExpbmVDb3VudCI6MSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiM2YyZTZmMTNmNTM5ZDhiYmIwNTMwODVjY2UzNDgxMThiNWY3YTk5M2U2N2MwOTZiNmE0NzE4OTlmYjUyYWY2ZCIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiM2YyZTZmMTNmNTM5ZDhiYmIwNTMwODVjY2UzNDgxMThiNWY3YTk5M2U2N2MwOTZiNmE0NzE4OTlmYjUyYWY2ZCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiZDBiY2E2NDA0NmI0OWQwZDA1NGM0OWY4MDliMWFjZDE1NDFlYzc5ZTRjZTYyZjM5MDgzYmE0NTMwNDRhZjQ2OSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiMmUxMjZhMGUyZTE0ZDA3YmY3NGMxOTdmMDUyZWFhZDZmNWU1MTFjY2VjZWRmMzdlNjQwMmM1ZTZkMTQxNWM0MSJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_56b056ff9156474089f7025f6050093a",
+      "statement": "The default decider restricts interactive questions and publishing, runs gate lanes in the foreground rather than delegating them to the dispatcher, and terminates the session process group on timeout.",
+      "evidence": [
+        {
+          "resource": "repo://operations/recovery-and-dispatch.md#L75-L75",
+          "version": "repo-lines-v1:sha256:3f2e6f13f539d8bbb053085cce348118b5f7a993e67c096b6a471899fb52af6d:eyJzZWxlY3RlZExpbmVDb3VudCI6MSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiM2YyZTZmMTNmNTM5ZDhiYmIwNTMwODVjY2UzNDgxMThiNWY3YTk5M2U2N2MwOTZiNmE0NzE4OTlmYjUyYWY2ZCIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiM2YyZTZmMTNmNTM5ZDhiYmIwNTMwODVjY2UzNDgxMThiNWY3YTk5M2U2N2MwOTZiNmE0NzE4OTlmYjUyYWY2ZCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiZDBiY2E2NDA0NmI0OWQwZDA1NGM0OWY4MDliMWFjZDE1NDFlYzc5ZTRjZTYyZjM5MDgzYmE0NTMwNDRhZjQ2OSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiMmUxMjZhMGUyZTE0ZDA3YmY3NGMxOTdmMDUyZWFhZDZmNWU1MTFjY2VjZWRmMzdlNjQwMmM1ZTZkMTQxNWM0MSJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_4d302d3a5c7648e4ae824a75247446a2",
+      "statement": "Two consecutive sessions leaving the same decision unchanged pause the run; limits default to 30 decisions and 3600 seconds per decision, with the optional dollar budget applying per session, not run-wide.",
+      "evidence": [
+        {
+          "resource": "repo://operations/recovery-and-dispatch.md#L75-L75",
+          "version": "repo-lines-v1:sha256:3f2e6f13f539d8bbb053085cce348118b5f7a993e67c096b6a471899fb52af6d:eyJzZWxlY3RlZExpbmVDb3VudCI6MSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiM2YyZTZmMTNmNTM5ZDhiYmIwNTMwODVjY2UzNDgxMThiNWY3YTk5M2U2N2MwOTZiNmE0NzE4OTlmYjUyYWY2ZCIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiM2YyZTZmMTNmNTM5ZDhiYmIwNTMwODVjY2UzNDgxMThiNWY3YTk5M2U2N2MwOTZiNmE0NzE4OTlmYjUyYWY2ZCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiZDBiY2E2NDA0NmI0OWQwZDA1NGM0OWY4MDliMWFjZDE1NDFlYzc5ZTRjZTYyZjM5MDgzYmE0NTMwNDRhZjQ2OSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiMmUxMjZhMGUyZTE0ZDA3YmY3NGMxOTdmMDUyZWFhZDZmNWU1MTFjY2VjZWRmMzdlNjQwMmM1ZTZkMTQxNWM0MSJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_bd053f92e98f4a81b62d431672ed2c8e",
+      "statement": "Unattended completion skips user-visible QA, leaving the operator responsible for exercising those flows before merging.",
+      "evidence": [
+        {
+          "resource": "repo://operations/recovery-and-dispatch.md#L75-L75",
+          "version": "repo-lines-v1:sha256:3f2e6f13f539d8bbb053085cce348118b5f7a993e67c096b6a471899fb52af6d:eyJzZWxlY3RlZExpbmVDb3VudCI6MSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiM2YyZTZmMTNmNTM5ZDhiYmIwNTMwODVjY2UzNDgxMThiNWY3YTk5M2U2N2MwOTZiNmE0NzE4OTlmYjUyYWY2ZCIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiM2YyZTZmMTNmNTM5ZDhiYmIwNTMwODVjY2UzNDgxMThiNWY3YTk5M2U2N2MwOTZiNmE0NzE4OTlmYjUyYWY2ZCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiZDBiY2E2NDA0NmI0OWQwZDA1NGM0OWY4MDliMWFjZDE1NDFlYzc5ZTRjZTYyZjM5MDgzYmE0NTMwNDRhZjQ2OSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiMmUxMjZhMGUyZTE0ZDA3YmY3NGMxOTdmMDUyZWFhZDZmNWU1MTFjY2VjZWRmMzdlNjQwMmM1ZTZkMTQxNWM0MSJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_09bd4117fd72412f901a841aa5d8c56c",
+      "statement": "The default headless permissions are guardrails, not a sandbox, and fake decider tests do not establish end-to-end behavior of real headless sessions or workspace dispatch.",
+      "evidence": [
+        {
+          "resource": "repo://operations/recovery-and-dispatch.md#L77-L77",
+          "version": "repo-lines-v1:sha256:98352c9d61652c2d45ba412cf2a6959de20b424d68c1b0e8423c20861726b9d9:eyJzZWxlY3RlZExpbmVDb3VudCI6MSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiOTgzNTJjOWQ2MTY1MmMyZDQ1YmE0MTJjZjJhNjk1OWRlMjBiNDI0ZDY4YzFiMGU4NDIzYzIwODYxNzI2YjlkOSIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiOTgzNTJjOWQ2MTY1MmMyZDQ1YmE0MTJjZjJhNjk1OWRlMjBiNDI0ZDY4YzFiMGU4NDIzYzIwODYxNzI2YjlkOSIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiZjNjNGNiN2NmZDA2ZDE0N2EwYTI2ZTcwNDliZTllYWE1NTljZjI5OGQ5OTA1MzJlOWNiYTE4MmI4YjRjZjQ0OCIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiZTg5YTcxNThmYzk1M2ExNTc1ZmVmZTg2NmQxN2NhMGZkMTM2MmE4MjgyNjUzNzZhNWEzMWI2ZTA2MGQ3NjhlNiJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_f10ed77a3b534ab7b017229fc3a9dd97",
+      "statement": "Reproduction handoff defaults on and can execute attester-written commands without separate operator approval; repro_handoff: false disables it.",
+      "evidence": [
+        {
+          "resource": "repo://operations/recovery-and-dispatch.md#L77-L77",
+          "version": "repo-lines-v1:sha256:98352c9d61652c2d45ba412cf2a6959de20b424d68c1b0e8423c20861726b9d9:eyJzZWxlY3RlZExpbmVDb3VudCI6MSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiOTgzNTJjOWQ2MTY1MmMyZDQ1YmE0MTJjZjJhNjk1OWRlMjBiNDI0ZDY4YzFiMGU4NDIzYzIwODYxNzI2YjlkOSIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiOTgzNTJjOWQ2MTY1MmMyZDQ1YmE0MTJjZjJhNjk1OWRlMjBiNDI0ZDY4YzFiMGU4NDIzYzIwODYxNzI2YjlkOSIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiZjNjNGNiN2NmZDA2ZDE0N2EwYTI2ZTcwNDliZTllYWE1NTljZjI5OGQ5OTA1MzJlOWNiYTE4MmI4YjRjZjQ0OCIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiZTg5YTcxNThmYzk1M2ExNTc1ZmVmZTg2NmQxN2NhMGZkMTM2MmE4MjgyNjUzNzZhNWEzMWI2ZTA2MGQ3NjhlNiJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_f9c91bfec5e24f4a9ed8a03acf478ef9",
+      "statement": "The dispatcher recovers a dead same-host per-run lock but refuses a live holder or unverifiable other-host holder; a subsequent dispatcher can rediscover workers from status.",
+      "evidence": [
+        {
+          "resource": "repo://operations/recovery-and-dispatch.md#L77-L81",
+          "version": "repo-lines-v1:sha256:a44a8d56d194cff67c7876dc7f5ded4c710af4d7eef35eb9b1cfb781255d22dd:eyJzZWxlY3RlZExpbmVDb3VudCI6NSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiOTgzNTJjOWQ2MTY1MmMyZDQ1YmE0MTJjZjJhNjk1OWRlMjBiNDI0ZDY4YzFiMGU4NDIzYzIwODYxNzI2YjlkOSIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiY2MzZDNjMDI0OTQ1ZTI5YTEzN2E0NmUwMjcyYjc0ZmI1YTU5MzE4YjI5M2VjNTJmNTJlMjBmZDM4MGFjYThiMSIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiZjNjNGNiN2NmZDA2ZDE0N2EwYTI2ZTcwNDliZTllYWE1NTljZjI5OGQ5OTA1MzJlOWNiYTE4MmI4YjRjZjQ0OCIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiNDdjN2ExOGQ5OGRiMDUxMDg5N2Y1MGEzYjg4Zjc1MGU1YzI0MDZiNTdjNGI3NDVhMjEyNGQ1Mjc0MGExMDM5YSJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_cf40e7bb7e2c43baaf85d2214462f7bf",
+      "statement": "Dispatch produces logs, decision prompts and logs, and dispatch-stop.json in the run output directory, and uses exit codes 0 for orderly stop, 2 for error or no progress, and 3 for missing unattended authorization.",
+      "evidence": [
+        {
+          "resource": "repo://operations/recovery-and-dispatch.md#L81-L81",
+          "version": "repo-lines-v1:sha256:cc3d3c024945e29a137a46e0272b74fb5a59318b293ec52f52e20fd380aca8b1:eyJzZWxlY3RlZExpbmVDb3VudCI6MSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiY2MzZDNjMDI0OTQ1ZTI5YTEzN2E0NmUwMjcyYjc0ZmI1YTU5MzE4YjI5M2VjNTJmNTJlMjBmZDM4MGFjYThiMSIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiY2MzZDNjMDI0OTQ1ZTI5YTEzN2E0NmUwMjcyYjc0ZmI1YTU5MzE4YjI5M2VjNTJmNTJlMjBmZDM4MGFjYThiMSIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiZTg5YTcxNThmYzk1M2ExNTc1ZmVmZTg2NmQxN2NhMGZkMTM2MmE4MjgyNjUzNzZhNWEzMWI2ZTA2MGQ3NjhlNiIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiNDdjN2ExOGQ5OGRiMDUxMDg5N2Y1MGEzYjg4Zjc1MGU1YzI0MDZiNTdjNGI3NDVhMjEyNGQ1Mjc0MGExMDM5YSJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_d49165e34d924ab9814fd0424c0f29a9",
+      "statement": "Pause is idempotent and blocks new routing, lane and merge assignments, verification retry and opening a wave gate, but does not kill workers, prevent recording or recovery, or block the gate run's own assignments.",
+      "evidence": [
+        {
+          "resource": "repo://operations/recovery-and-dispatch.md#L85-L85",
+          "version": "repo-lines-v1:sha256:981d093d95c8677992675d24a9fbfde62cd219417f9069fd680241213b8a709c:eyJzZWxlY3RlZExpbmVDb3VudCI6MSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiOTgxZDA5M2Q5NWM4Njc3OTkyNjc1ZDI0YTlmYmZkZTYyY2QyMTk0MTdmOTA2OWZkNjgwMjQxMjEzYjhhNzA5YyIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiOTgxZDA5M2Q5NWM4Njc3OTkyNjc1ZDI0YTlmYmZkZTYyY2QyMTk0MTdmOTA2OWZkNjgwMjQxMjEzYjhhNzA5YyIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiNDdjN2ExOGQ5OGRiMDUxMDg5N2Y1MGEzYjg4Zjc1MGU1YzI0MDZiNTdjNGI3NDVhMjEyNGQ1Mjc0MGExMDM5YSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiOTdiMDMyNGIyOTUyMmY2YjljNGYzMjJlZjVhNzc5M2Q3MTdjMjQ3NDRmNzM5ZDhhMWMyMWQ3MmIwZWZkYTcxZSJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_8c31a0ddea1d4951a442bbfc5fd02beb",
+      "statement": "Lane continuation requires a matching recorded result for the previous attempt; a retry can override executor timeout with a reason while resume rejects budget changes.",
+      "evidence": [
+        {
+          "resource": "repo://operations/recovery-and-dispatch.md#L86-L86",
+          "version": "repo-lines-v1:sha256:a86ea66b34fedec4a42f721e9c1f44ae443ca92c8d14676e0a180a978a866a8c:eyJzZWxlY3RlZExpbmVDb3VudCI6MSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiYTg2ZWE2NmIzNGZlZGVjNGE0MmY3MjFlOWMxZjQ0YWU0NDNjYTkyYzhkMTQ2NzZlMGExODBhOTc4YTg2NmE4YyIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiYTg2ZWE2NmIzNGZlZGVjNGE0MmY3MjFlOWMxZjQ0YWU0NDNjYTkyYzhkMTQ2NzZlMGExODBhOTc4YTg2NmE4YyIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiYmE3ZWIyN2U5NzhhMWM1M2NiY2ViMjlkNjg1OGUyNTdkODNkMTQyNmE5MThkMjc5MTU1ZDgzNGQ2NDI2ZWQ4OCIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiOGRiMDAwZmE2NmIzYTE0ZjZhYmI3ZGNkMDA4NWFiZDg4ZDIzMGRkMzIzMGMyMWU2YmYyZjk0ZjBlYjEwM2E0MyJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_9fbf60ada4b34704be511fe16d5e8797",
+      "statement": "The decider investigates vanished lane workers before reassigning or resetting and pauses on repeated disappearance.",
+      "evidence": [
+        {
+          "resource": "repo://operations/recovery-and-dispatch.md#L86-L86",
+          "version": "repo-lines-v1:sha256:a86ea66b34fedec4a42f721e9c1f44ae443ca92c8d14676e0a180a978a866a8c:eyJzZWxlY3RlZExpbmVDb3VudCI6MSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiYTg2ZWE2NmIzNGZlZGVjNGE0MmY3MjFlOWMxZjQ0YWU0NDNjYTkyYzhkMTQ2NzZlMGExODBhOTc4YTg2NmE4YyIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiYTg2ZWE2NmIzNGZlZGVjNGE0MmY3MjFlOWMxZjQ0YWU0NDNjYTkyYzhkMTQ2NzZlMGExODBhOTc4YTg2NmE4YyIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiYmE3ZWIyN2U5NzhhMWM1M2NiY2ViMjlkNjg1OGUyNTdkODNkMTQyNmE5MThkMjc5MTU1ZDgzNGQ2NDI2ZWQ4OCIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiOGRiMDAwZmE2NmIzYTE0ZjZhYmI3ZGNkMDA4NWFiZDg4ZDIzMGRkMzIzMGMyMWU2YmYyZjk0ZjBlYjEwM2E0MyJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_b1c924edbf2642358163670d43ecb135",
+      "statement": "Replan counts consecutive PARTIAL or NOT-FIXED attestations across lanes since the last FIXED; replan_after defaults to two, accepts 1–20 or zero to disable, and can change on resume. The decider uses prior findings to formulate a behavior-level operator note.",
+      "evidence": [
+        {
+          "resource": "repo://operations/recovery-and-dispatch.md#L87-L87",
+          "version": "repo-lines-v1:sha256:453a0fccd0728329743e8638fb288675e8eb176ec25cb0e389c43cdb4edcb63e:eyJzZWxlY3RlZExpbmVDb3VudCI6MSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiNDUzYTBmY2NkMDcyODMyOTc0M2U4NjM4ZmIyODg2NzVlOGViMTc2ZWMyNWNiMGUzODljNDNjZGI0ZWRjYjYzZSIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiNDUzYTBmY2NkMDcyODMyOTc0M2U4NjM4ZmIyODg2NzVlOGViMTc2ZWMyNWNiMGUzODljNDNjZGI0ZWRjYjYzZSIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiNDllYzg1YjA0YzMzNDZmYjM4MDhmMmI1Mjg2NWQxMzY2OTMxZGY4ODRhMDVlMTRjMzI2NDIyNzZlYjY5ZjNhNCIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiZmQxMWNkYjY5YTExNDY0MTBkNWNhYmJlYWVmY2IxMzA0MzdjOTQ1MjI4MTlhYTI1MjQzNmU4MWJmZGRhM2U1NiJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_fdc952f66a584f7285549aa5c7b1aa9e",
+      "statement": "Verification retry preserves prior merge and gate evidence and reruns required checks at the current integration revision with two retries per wave, independent of the wave cap; revision or detected environment changes invalidate completion receipts.",
+      "evidence": [
+        {
+          "resource": "repo://operations/recovery-and-dispatch.md#L88-L88",
+          "version": "repo-lines-v1:sha256:7584b4002b028c20209e44e76b084a370a2d6b9b4df677ec5dee33f2df7d7b9b:eyJzZWxlY3RlZExpbmVDb3VudCI6MSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiNzU4NGI0MDAyYjAyOGMyMDIwOWU0NGU3NmIwODRhMzcwYTJkNmI5YjRkZjY3N2VjNWRlZTMzZjJkZjdkN2I5YiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiNzU4NGI0MDAyYjAyOGMyMDIwOWU0NGU3NmIwODRhMzcwYTJkNmI5YjRkZjY3N2VjNWRlZTMzZjJkZjdkN2I5YiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiN2YyMTY5YmNjNzM5YzY3ZWIyMDM1NGFhYzFhODQzN2Q2YmM5ZTc0MmZmNGQxZGE2ZGQxNDI2MDBlYjUwM2ZkOSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiNGExOTY5MGQxOGNjYmE2ZjkwY2E2NmQyNDEyNjcwNWFiODgxOTFhNDczMDg5MDQ4YjA0MTllMDRiODg1Mjc5MCJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_b5a1eb3e0a0a4588bdf4464ddce77bf6",
+      "statement": "Remote observations check fetch and distinct push URLs and persist changed or unavailable refs as incidents without automatic attribution; explicit hold resolution requires evidence, restoration requires an available snapshot, and acknowledging publication retains its risk.",
+      "evidence": [
+        {
+          "resource": "repo://operations/recovery-and-dispatch.md#L89-L89",
+          "version": "repo-lines-v1:sha256:0cd9071070336ab94a26dfa0b618a411150b5ac6ca25d9416001c9022a289125:eyJzZWxlY3RlZExpbmVDb3VudCI6MSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiMGNkOTA3MTA3MDMzNmFiOTRhMjZkZmEwYjYxOGE0MTExNTBiNWFjNmNhMjVkOTQxNjAwMWM5MDIyYTI4OTEyNSIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMGNkOTA3MTA3MDMzNmFiOTRhMjZkZmEwYjYxOGE0MTExNTBiNWFjNmNhMjVkOTQxNjAwMWM5MDIyYTI4OTEyNSIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiOTdiMDMyNGIyOTUyMmY2YjljNGYzMjJlZjVhNzc5M2Q3MTdjMjQ3NDRmNzM5ZDhhMWMyMWQ3MmIwZWZkYTcxZSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiOGE1OGFiYzg0NWM5MTNlNmU0ZDYyOTM3YmU5YzI4ZDBjZGNhZjk3MDc3YzFjZTBiODEyOGU0MGI1ZDliMGFlYSJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_3dc67ea0b1fc41228d95ee36f4080c75",
+      "statement": "Legacy remote-held reopening is limited to runs closed solely for remote movement, preserves prior work and closure history, and refuses a conflicting open implementation run.",
+      "evidence": [
+        {
+          "resource": "repo://operations/recovery-and-dispatch.md#L89-L89",
+          "version": "repo-lines-v1:sha256:0cd9071070336ab94a26dfa0b618a411150b5ac6ca25d9416001c9022a289125:eyJzZWxlY3RlZExpbmVDb3VudCI6MSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiMGNkOTA3MTA3MDMzNmFiOTRhMjZkZmEwYjYxOGE0MTExNTBiNWFjNmNhMjVkOTQxNjAwMWM5MDIyYTI4OTEyNSIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMGNkOTA3MTA3MDMzNmFiOTRhMjZkZmEwYjYxOGE0MTExNTBiNWFjNmNhMjVkOTQxNjAwMWM5MDIyYTI4OTEyNSIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiOTdiMDMyNGIyOTUyMmY2YjljNGYzMjJlZjVhNzc5M2Q3MTdjMjQ3NDRmNzM5ZDhhMWMyMWQ3MmIwZWZkYTcxZSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiOGE1OGFiYzg0NWM5MTNlNmU0ZDYyOTM3YmU5YzI4ZDBjZGNhZjk3MDc3YzFjZTBiODEyOGU0MGI1ZDliMGFlYSJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_b54124450ca64a4f89c857c27e9c6c72",
+      "statement": "The current tracker carries reproductions forward when closeTask closes or supersedes their owner, rather than relying on the earlier operator_note guidance for replacement tasks that did not receive reproductions.",
+      "evidence": [
+        {
+          "resource": "repo://INSTRUCTIONS.md#L13-L13",
+          "version": "repo-lines-v1:sha256:fae9a599ff9a2d24e124c1119887f0aaa98f29d6ecdb2a88fc291548cec3a42b:eyJzZWxlY3RlZExpbmVDb3VudCI6MSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiZmFlOWE1OTlmZjlhMmQyNGUxMjRjMTExOTg4N2YwYWFhOThmMjlkNmVjZGIyYTg4ZmMyOTE1NDhjZWMzYTQyYiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiZmFlOWE1OTlmZjlhMmQyNGUxMjRjMTExOTg4N2YwYWFhOThmMjlkNmVjZGIyYTg4ZmMyOTE1NDhjZWMzYTQyYiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiMjJlMTJkMWE1NjJjMWNkNThjZjNmNTIxZTI3NTYwNDYyYmI2NmM2ZWEzMzE4ZGIwMTMyZmMyMzZlYmRlZWI1YSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiNmYxYWRiZjcyOTcyYmZlYThkYzUxODQwZDQ1N2VkNTMyZWU0NGU3ZTc5NjI5ZjJkOTBiZmRkNjljMzhkNzAxMyJ9"
+        },
+        {
+          "resource": "repo://operations/recovery-and-dispatch.md#L79-L79",
+          "version": "repo-lines-v1:sha256:b40b37ba101cc45984210ac106f680fc71c45f33d22d18c88c4e9f1dc0d21d4d:eyJzZWxlY3RlZExpbmVDb3VudCI6MSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiYjQwYjM3YmExMDFjYzQ1OTg0MjEwYWMxMDZmNjgwZmM3MWM0NWYzM2QyMmQxOGM4OGM0ZTlmMWRjMGQyMWQ0ZCIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiYjQwYjM3YmExMDFjYzQ1OTg0MjEwYWMxMDZmNjgwZmM3MWM0NWYzM2QyMmQxOGM4OGM0ZTlmMWRjMGQyMWQ0ZCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiMmUxMjZhMGUyZTE0ZDA3YmY3NGMxOTdmMDUyZWFhZDZmNWU1MTFjY2VjZWRmMzdlNjQwMmM1ZTZkMTQxNWM0MSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiYWI5YzNhOTg1ZDMwNjA5MjdiZTcxNDc2ZmM0ZGM2ZjRiNDRlMDMxYTgzNjFiNmIzZWE5ZjJmZTlhYTA1MmIwMCJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_a70bce6c90ae48c68382dcabf82ccc4f",
+      "statement": "reproMergeRows runs carried reproductions at every merge as strict rows rather than the older permissive merge checks that could pass without test execution.",
+      "evidence": [
+        {
+          "resource": "repo://INSTRUCTIONS.md#L13-L13",
+          "version": "repo-lines-v1:sha256:fae9a599ff9a2d24e124c1119887f0aaa98f29d6ecdb2a88fc291548cec3a42b:eyJzZWxlY3RlZExpbmVDb3VudCI6MSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiZmFlOWE1OTlmZjlhMmQyNGUxMjRjMTExOTg4N2YwYWFhOThmMjlkNmVjZGIyYTg4ZmMyOTE1NDhjZWMzYTQyYiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiZmFlOWE1OTlmZjlhMmQyNGUxMjRjMTExOTg4N2YwYWFhOThmMjlkNmVjZGIyYTg4ZmMyOTE1NDhjZWMzYTQyYiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiMjJlMTJkMWE1NjJjMWNkNThjZjNmNTIxZTI3NTYwNDYyYmI2NmM2ZWEzMzE4ZGIwMTMyZmMyMzZlYmRlZWI1YSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiNmYxYWRiZjcyOTcyYmZlYThkYzUxODQwZDQ1N2VkNTMyZWU0NGU3ZTc5NjI5ZjJkOTBiZmRkNjljMzhkNzAxMyJ9"
+        },
+        {
+          "resource": "repo://operations/recovery-and-dispatch.md#L79-L79",
+          "version": "repo-lines-v1:sha256:b40b37ba101cc45984210ac106f680fc71c45f33d22d18c88c4e9f1dc0d21d4d:eyJzZWxlY3RlZExpbmVDb3VudCI6MSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiYjQwYjM3YmExMDFjYzQ1OTg0MjEwYWMxMDZmNjgwZmM3MWM0NWYzM2QyMmQxOGM4OGM0ZTlmMWRjMGQyMWQ0ZCIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiYjQwYjM3YmExMDFjYzQ1OTg0MjEwYWMxMDZmNjgwZmM3MWM0NWYzM2QyMmQxOGM4OGM0ZTlmMWRjMGQyMWQ0ZCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiMmUxMjZhMGUyZTE0ZDA3YmY3NGMxOTdmMDUyZWFhZDZmNWU1MTFjY2VjZWRmMzdlNjQwMmM1ZTZkMTQxNWM0MSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiYWI5YzNhOTg1ZDMwNjA5MjdiZTcxNDc2ZmM0ZGM2ZjRiNDRlMDMxYTgzNjFiNmIzZWE5ZjJmZTlhYTA1MmIwMCJ9"
+        },
+        {
+          "resource": "repo://workflows/build-waves.md#L109-L109",
+          "version": "repo-lines-v1:sha256:bfb8c33c326d39282e865155234de344680946476c5cf3f75064da84993c6e3f:eyJzZWxlY3RlZExpbmVDb3VudCI6MSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiYmZiOGMzM2MzMjZkMzkyODJlODY1MTU1MjM0ZGUzNDQ2ODA5NDY0NzZjNWNmM2Y3NTA2NGRhODQ5OTNjNmUzZiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiYmZiOGMzM2MzMjZkMzkyODJlODY1MTU1MjM0ZGUzNDQ2ODA5NDY0NzZjNWNmM2Y3NTA2NGRhODQ5OTNjNmUzZiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiMDIwYzliMjcwNzI4ZjIyMzI0ZGM5MjA5MzgzOTQxZmY4YWNjNWYyYzU4MjVhNTc3MDhmNmY5ZjY3OTExYTlmNCIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiOWIyMmEzYjE1YmJmZGMxNDkzYzc4YzA1OGZhYjA3MDFjNDMxN2U5YTM0MzI1ZmM3MjI3NDdjYjQyZDJkZWZmNiJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_539a3d3f4054433b8edef77e603e0900",
+      "statement": "Strict reproduction checks do not credit Node file-only results following an unindented 1..0, cached or count-less Go results, or all-skipped runs.",
+      "evidence": [
+        {
+          "resource": "repo://INSTRUCTIONS.md#L13-L13",
+          "version": "repo-lines-v1:sha256:fae9a599ff9a2d24e124c1119887f0aaa98f29d6ecdb2a88fc291548cec3a42b:eyJzZWxlY3RlZExpbmVDb3VudCI6MSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiZmFlOWE1OTlmZjlhMmQyNGUxMjRjMTExOTg4N2YwYWFhOThmMjlkNmVjZGIyYTg4ZmMyOTE1NDhjZWMzYTQyYiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiZmFlOWE1OTlmZjlhMmQyNGUxMjRjMTExOTg4N2YwYWFhOThmMjlkNmVjZGIyYTg4ZmMyOTE1NDhjZWMzYTQyYiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiMjJlMTJkMWE1NjJjMWNkNThjZjNmNTIxZTI3NTYwNDYyYmI2NmM2ZWEzMzE4ZGIwMTMyZmMyMzZlYmRlZWI1YSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiNmYxYWRiZjcyOTcyYmZlYThkYzUxODQwZDQ1N2VkNTMyZWU0NGU3ZTc5NjI5ZjJkOTBiZmRkNjljMzhkNzAxMyJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_04f44ae5d70a4f17be2c078d150d1096",
+      "statement": "Rules-2 builds require an approved repository environment recipe and a successful preflight before creation; builds opened before tracker 1.26.0 resume under their saved rules.",
+      "evidence": [
+        {
+          "resource": "repo://INSTRUCTIONS.md#L9-L9",
+          "version": "repo-lines-v1:sha256:e24e3b13c3a86a1db045122d1d9ca41ae59b3944203dae7c2203ad7e830fbcc8:eyJzZWxlY3RlZExpbmVDb3VudCI6MSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiZTI0ZTNiMTNjM2E4NmExZGIwNDUxMjJkMWQ5Y2E0MWFlNTliMzk0NDIwM2RhZTdjMjIwM2FkN2U4MzBmYmNjOCIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiZTI0ZTNiMTNjM2E4NmExZGIwNDUxMjJkMWQ5Y2E0MWFlNTliMzk0NDIwM2RhZTdjMjIwM2FkN2U4MzBmYmNjOCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiZGU4MmY1MGIzYTk5YmJhNDJiMDQ3OGIzZGUyZDNlOTE4MTM4YzkwZWYyYTliMTVmZGFkYjNiNjNiODE0MjYwNiIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiMjJlMTJkMWE1NjJjMWNkNThjZjNmNTIxZTI3NTYwNDYyYmI2NmM2ZWEzMzE4ZGIwMTMyZmMyMzZlYmRlZWI1YSJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_49588c537c4c47aea503bb557ab73f15",
+      "statement": "Closing a rules-2 build as complete requires the latest receipt for each claim to be verified and revalidates the latest wave's merge evidence.",
+      "evidence": [
+        {
+          "resource": "repo://INSTRUCTIONS.md#L9-L9",
+          "version": "repo-lines-v1:sha256:e24e3b13c3a86a1db045122d1d9ca41ae59b3944203dae7c2203ad7e830fbcc8:eyJzZWxlY3RlZExpbmVDb3VudCI6MSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiZTI0ZTNiMTNjM2E4NmExZGIwNDUxMjJkMWQ5Y2E0MWFlNTliMzk0NDIwM2RhZTdjMjIwM2FkN2U4MzBmYmNjOCIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiZTI0ZTNiMTNjM2E4NmExZGIwNDUxMjJkMWQ5Y2E0MWFlNTliMzk0NDIwM2RhZTdjMjIwM2FkN2U4MzBmYmNjOCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiZGU4MmY1MGIzYTk5YmJhNDJiMDQ3OGIzZGUyZDNlOTE4MTM4YzkwZWYyYTliMTVmZGFkYjNiNjNiODE0MjYwNiIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiMjJlMTJkMWE1NjJjMWNkNThjZjNmNTIxZTI3NTYwNDYyYmI2NmM2ZWEzMzE4ZGIwMTMyZmMyMzZlYmRlZWI1YSJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_77a4570782434f2abab930e7a63f74e1",
+      "statement": "KI-42: an approved-environment failure prevents recording an iteration even if it passed on the host; relaunching and resetting in flight recovers the lane but does not satisfy proof.",
+      "evidence": [
+        {
+          "resource": "repo://INSTRUCTIONS.md#L16-L16",
+          "version": "repo-lines-v1:sha256:fa5a669dd90dce46be1db39d52415045f1c350fa0fdcf4eb3b09894012bc19b4:eyJzZWxlY3RlZExpbmVDb3VudCI6MSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiZmE1YTY2OWRkOTBkY2U0NmJlMWRiMzlkNTI0MTUwNDVmMWMzNTBmYTBmZGNmNGViM2IwOTg5NDAxMmJjMTliNCIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiZmE1YTY2OWRkOTBkY2U0NmJlMWRiMzlkNTI0MTUwNDVmMWMzNTBmYTBmZGNmNGViM2IwOTg5NDAxMmJjMTliNCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiOTFiZmExMTEzODJiYzc2ZDljZjVjMDk0YTFkNzA5ZGFmMTliZDViZWFhNjQwYzU2ZWYwMDViNWFhNmM2YmQxMSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjAsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiZTNiMGM0NDI5OGZjMWMxNDlhZmJmNGM4OTk2ZmI5MjQyN2FlNDFlNDY0OWI5MzRjYTQ5NTk5MWI3ODUyYjg1NSJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_500138f8fdba4badb7ef16dc2fe6639d",
+      "statement": "KI-53: Node checks tagged static_assertion or checks using extensionless test files can still receive credit without actual test execution.",
+      "evidence": [
+        {
+          "resource": "repo://INSTRUCTIONS.md#L16-L16",
+          "version": "repo-lines-v1:sha256:fa5a669dd90dce46be1db39d52415045f1c350fa0fdcf4eb3b09894012bc19b4:eyJzZWxlY3RlZExpbmVDb3VudCI6MSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiZmE1YTY2OWRkOTBkY2U0NmJlMWRiMzlkNTI0MTUwNDVmMWMzNTBmYTBmZGNmNGViM2IwOTg5NDAxMmJjMTliNCIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiZmE1YTY2OWRkOTBkY2U0NmJlMWRiMzlkNTI0MTUwNDVmMWMzNTBmYTBmZGNmNGViM2IwOTg5NDAxMmJjMTliNCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiOTFiZmExMTEzODJiYzc2ZDljZjVjMDk0YTFkNzA5ZGFmMTliZDViZWFhNjQwYzU2ZWYwMDViNWFhNmM2YmQxMSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjAsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiZTNiMGM0NDI5OGZjMWMxNDlhZmJmNGM4OTk2ZmI5MjQyN2FlNDFlNDY0OWI5MzRjYTQ5NTk5MWI3ODUyYjg1NSJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_57bb4fb828044ed2bce2b4906af73e4f",
+      "statement": "Ready-time accounting uses ready_log rows, legacy events or both, and counts completed-but-unrecorded worker intervals as ready time using output modification times.",
+      "evidence": [
+        {
+          "resource": "repo://operations/recovery-and-dispatch.md#L91-L95",
+          "version": "repo-lines-v1:sha256:e1a9ea162b62d97a3952c783e25b984e824cb662a222912a2826e117fba739ad:eyJzZWxlY3RlZExpbmVDb3VudCI6NSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiNDg3ZmM3MTIxODNjNmE1MTM4ZWJmY2Q0NmU0ZTYyY2FjMWUzNTllOTA3OTJhYmJkMTRlYTA1ZWU1ZWE3MmMyYyIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiNDdjMDZjNTYxZDVjMzI3MzQzNjg1MjY4YTQ2YjMzOTFmMzk5OGVlZTg5MGQyYmU1MWYwZDIxY2M0YTUzYWU2ZCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiZmQxMWNkYjY5YTExNDY0MTBkNWNhYmJlYWVmY2IxMzA0MzdjOTQ1MjI4MTlhYTI1MjQzNmU4MWJmZGRhM2U1NiIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiOGJlYzYyMjlmMjBlZGE2MjFjYjE3YjUzNTI3MzgxMTgzMDBkOGFlMjE1YjMxYmVlNjhmZjZiYzUxNGFmMDIwOCJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_949a3cae75d8467ab8c9191d7389a70f",
+      "statement": "Workspace build creation claims plan repository aliases under the workspace index lock, refuses conflicting live claims or open single-repository builds, and releases claims on close; individual tracker.json is authoritative and index synchronization failure is nonfatal.",
+      "evidence": [
+        {
+          "resource": "repo://operations/recovery-and-dispatch.md#L99-L99",
+          "version": "repo-lines-v1:sha256:1c4a5a3a90175a1a5d00196e9ecb72a952bd1a9e5353724e6d713707dd42a82c:eyJzZWxlY3RlZExpbmVDb3VudCI6MSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiMWM0YTVhM2E5MDE3NWExYTVkMDAxOTZlOWVjYjcyYTk1MmJkMWE5ZTUzNTM3MjRlNmQ3MTM3MDdkZDQyYTgyYyIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMWM0YTVhM2E5MDE3NWExYTVkMDAxOTZlOWVjYjcyYTk1MmJkMWE5ZTUzNTM3MjRlNmQ3MTM3MDdkZDQyYTgyYyIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiOGJlYzYyMjlmMjBlZGE2MjFjYjE3YjUzNTI3MzgxMTgzMDBkOGFlMjE1YjMxYmVlNjhmZjZiYzUxNGFmMDIwOCIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiZGI2ZWY3MWUwMGFkYTE1YTE1YzZmOTM0MDIyODUxYWNmOWQ1YWI0OTQ0ODgyN2QwNjYxZGIxMjE1MDA2MTFkNyJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_dc6d5a8f3b804bc8bd300a327866970e",
+      "statement": "Workspace claims become stale for closed trackers and for missing trackers after a five-minute creation grace period; indexed resume requires the same plan hash and can restore its live index entry.",
+      "evidence": [
+        {
+          "resource": "repo://operations/recovery-and-dispatch.md#L101-L101",
+          "version": "repo-lines-v1:sha256:39a04e0035d47fb70bc53dab6280d1f74c8560af2f74f322c3b53a409fa1da88:eyJzZWxlY3RlZExpbmVDb3VudCI6MSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiMzlhMDRlMDAzNWQ0N2ZiNzBiYzUzZGFiNjI4MGQxZjc0Yzg1NjBhZjJmNzRmMzIyYzNiNTNhNDA5ZmExZGE4OCIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMzlhMDRlMDAzNWQ0N2ZiNzBiYzUzZGFiNjI4MGQxZjc0Yzg1NjBhZjJmNzRmMzIyYzNiNTNhNDA5ZmExZGE4OCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiYzYyYzllNWVjNTc1ZDIzYmRmNThhNmEyYTI2OTgxMWEzNzNkYjM2YWU3ZTdlMTA3ZThlNGRiZjc4OTJiOTExNSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiYjY1ZjA3NTI0ZGQwY2EyNGMzYjdjMWVmY2Y2NmIxODA5MTAyYjliYmU2YWI5OTM4ODlmNjZkMDEzMDQyZjdhNyJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_5dc1cbd86f874033a4694c0d53522b42",
+      "statement": "Experiment enrollment only enables capture; it validates and freezes an absolute manifest without changing review policy, and resume cannot acquire, switch or relabel enrollment.",
+      "evidence": [
+        {
+          "resource": "repo://operations/recovery-and-dispatch.md#L105-L105",
+          "version": "repo-lines-v1:sha256:3c239e32096599e1891405ae370331dfca6d151cc1384588c3d42e411585b18e:eyJzZWxlY3RlZExpbmVDb3VudCI6MSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiM2MyMzllMzIwOTY1OTllMTg5MTQwNWFlMzcwMzMxZGZjYTZkMTUxY2MxMzg0NTg4YzNkNDJlNDExNTg1YjE4ZSIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiM2MyMzllMzIwOTY1OTllMTg5MTQwNWFlMzcwMzMxZGZjYTZkMTUxY2MxMzg0NTg4YzNkNDJlNDExNTg1YjE4ZSIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiYjY1ZjA3NTI0ZGQwY2EyNGMzYjdjMWVmY2Y2NmIxODA5MTAyYjliYmU2YWI5OTM4ODlmNjZkMDEzMDQyZjdhNyIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiZmFjNzFjODZjYzg3NjVhYjU0ZTA0YzQwYmY2NzZkYTk4ZDRjN2I1OTk0ZGFmYTk1NTNlYTI2YjlmYTViNDUzOSJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_b181246a10c34f42b2bb54ceb76ebd11",
+      "statement": "Experiment capture queues snapshots in the same tracker write as the mutation, publishes immutable snapshots and content-addressed artifact evidence, and includes binary-capable base-to-integration diffs of closed builds when available.",
+      "evidence": [
+        {
+          "resource": "repo://operations/recovery-and-dispatch.md#L107-L107",
+          "version": "repo-lines-v1:sha256:5b331bc287b87a2c1eb0993cdd55ffc26d78e92ac97349a6620596c0709c3020:eyJzZWxlY3RlZExpbmVDb3VudCI6MSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiNWIzMzFiYzI4N2I4N2EyYzFlYjA5OTNjZGQ1NWZmYzI2ZDc4ZTkyYWM5NzM0OWE2NjIwNTk2YzA3MDljMzAyMCIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiNWIzMzFiYzI4N2I4N2EyYzFlYjA5OTNjZGQ1NWZmYzI2ZDc4ZTkyYWM5NzM0OWE2NjIwNTk2YzA3MDljMzAyMCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiMWYyYjlmMTNiNTcxZDBjZTc5OWQ1NWFjZTAzMjA5YTA0MDlmMDdhZWMzNTI3ZDAyN2U3NzNjMzUzYzc2Y2RmMSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiMTM5Yjk0Y2VmM2YwZDY3ZTA5ODU0OThkMzc1MzhiYjI2MjdkOGU1N2M0NjRkYTZjODg0YmJhYzZjYWQ0ZWMwYSJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_cb8307556ff441d6a2242a010268ecbd",
+      "statement": "Artifact capture follows explicit references and bounds each snapshot to 512 files, 25 MiB per file and 100 MiB total, diagnosing unavailable, oversized and corrupt evidence.",
+      "evidence": [
+        {
+          "resource": "repo://operations/recovery-and-dispatch.md#L107-L107",
+          "version": "repo-lines-v1:sha256:5b331bc287b87a2c1eb0993cdd55ffc26d78e92ac97349a6620596c0709c3020:eyJzZWxlY3RlZExpbmVDb3VudCI6MSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiNWIzMzFiYzI4N2I4N2EyYzFlYjA5OTNjZGQ1NWZmYzI2ZDc4ZTkyYWM5NzM0OWE2NjIwNTk2YzA3MDljMzAyMCIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiNWIzMzFiYzI4N2I4N2EyYzFlYjA5OTNjZGQ1NWZmYzI2ZDc4ZTkyYWM5NzM0OWE2NjIwNTk2YzA3MDljMzAyMCIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiMWYyYjlmMTNiNTcxZDBjZTc5OWQ1NWFjZTAzMjA5YTA0MDlmMDdhZWMzNTI3ZDAyN2U3NzNjMzUzYzc2Y2RmMSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiMTM5Yjk0Y2VmM2YwZDY3ZTA5ODU0OThkMzc1MzhiYjI2MjdkOGU1N2M0NjRkYTZjODg0YmJhYzZjYWQ0ZWMwYSJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_b82837c85fb245b8b328a2d96eeddc7f",
+      "statement": "A degraded experiment capture can follow a successful mutation; pending work survives restart and retry_experiment_capture repairs the archive without replaying the mutation or erasing capture-failure history.",
+      "evidence": [
+        {
+          "resource": "repo://operations/recovery-and-dispatch.md#L109-L109",
+          "version": "repo-lines-v1:sha256:a25133dceaa4117369a3485eb2b8da588c31f2f6f3a14ea47ed5b0c2cf68344f:eyJzZWxlY3RlZExpbmVDb3VudCI6MSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiYTI1MTMzZGNlYWE0MTE3MzY5YTM0ODVlYjJiOGRhNTg4YzMxZjJmNmYzYTE0ZWE0N2VkNWIwYzJjZjY4MzQ0ZiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiYTI1MTMzZGNlYWE0MTE3MzY5YTM0ODVlYjJiOGRhNTg4YzMxZjJmNmYzYTE0ZWE0N2VkNWIwYzJjZjY4MzQ0ZiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiZmFjNzFjODZjYzg3NjVhYjU0ZTA0YzQwYmY2NzZkYTk4ZDRjN2I1OTk0ZGFmYTk1NTNlYTI2YjlmYTViNDUzOSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiNmQzODdmYTUzMGYyZmE4MTRkZDVhZTI5MDJhYzIyZjdiOTRiZmYwN2YxNTJhZTAxMjM4MmM2ZmFlZTA3NDFmNyJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_88aa96e17cfa4b8983e991554d8e504b",
+      "statement": "Experiment observations append labeled data rather than changing gates or grading outcomes; observations can be added after close, and the CLI supports observations before a tracker run exists.",
+      "evidence": [
+        {
+          "resource": "repo://operations/recovery-and-dispatch.md#L111-L111",
+          "version": "repo-lines-v1:sha256:e7bb2af21b1ca2967615d4a74fc2bccac17226103d6f40663d2d7d2fa4b35303:eyJzZWxlY3RlZExpbmVDb3VudCI6MSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiZTdiYjJhZjIxYjFjYTI5Njc2MTVkNGE3NGZjMmJjY2FjMTcyMjYxMDNkNmY0MDY2M2QyZDdkMmZhNGIzNTMwMyIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiZTdiYjJhZjIxYjFjYTI5Njc2MTVkNGE3NGZjMmJjY2FjMTcyMjYxMDNkNmY0MDY2M2QyZDdkMmZhNGIzNTMwMyIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiMTM5Yjk0Y2VmM2YwZDY3ZTA5ODU0OThkMzc1MzhiYjI2MjdkOGU1N2M0NjRkYTZjODg0YmJhYzZjYWQ0ZWMwYSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiZTg1ZjQzYjdjNTliYWMwZTk4MjYwNGMwMTc5YjhjYzdlZThiNDc2MmQ0MTNlYjJhNWVlNzkzMjAyOTQ1NzY3YSJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_ac87684a44684ac28873134bf536b509",
+      "statement": "Experiment export reads the archive independently of the live index, retains interrupted dispatch attempts and evidence diagnostics, and treats missing usage or cost as unknown rather than zero.",
+      "evidence": [
+        {
+          "resource": "repo://operations/recovery-and-dispatch.md#L111-L111",
+          "version": "repo-lines-v1:sha256:e7bb2af21b1ca2967615d4a74fc2bccac17226103d6f40663d2d7d2fa4b35303:eyJzZWxlY3RlZExpbmVDb3VudCI6MSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiZTdiYjJhZjIxYjFjYTI5Njc2MTVkNGE3NGZjMmJjY2FjMTcyMjYxMDNkNmY0MDY2M2QyZDdkMmZhNGIzNTMwMyIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiZTdiYjJhZjIxYjFjYTI5Njc2MTVkNGE3NGZjMmJjY2FjMTcyMjYxMDNkNmY0MDY2M2QyZDdkMmZhNGIzNTMwMyIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiMTM5Yjk0Y2VmM2YwZDY3ZTA5ODU0OThkMzc1MzhiYjI2MjdkOGU1N2M0NjRkYTZjODg0YmJhYzZjYWQ0ZWMwYSIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiZTg1ZjQzYjdjNTliYWMwZTk4MjYwNGMwMTc5YjhjYzdlZThiNDc2MmQ0MTNlYjJhNWVlNzkzMjAyOTQ1NzY3YSJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_5f696485a1504a7cb0864bb24f8a12fd",
+      "statement": "Study tooling freezes matched assignments, blinds evaluator packets, validates protocol and final revision identity, and analyzes all assigned episodes including missing measurements and failed starts; it does not replace independent scoring or operational blinding.",
+      "evidence": [
+        {
+          "resource": "repo://operations/recovery-and-dispatch.md#L113-L113",
+          "version": "repo-lines-v1:sha256:24e183339f3ee9385330ddbf9cb4209bb2181db508a2c5c0b11ba1da43e3deb6:eyJzZWxlY3RlZExpbmVDb3VudCI6MSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiMjRlMTgzMzM5ZjNlZTkzODUzMzBkZGJmOWNiNDIwOWJiMjE4MWRiNTA4YTJjNWMwYjExYmExZGE0M2UzZGViNiIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiMjRlMTgzMzM5ZjNlZTkzODUzMzBkZGJmOWNiNDIwOWJiMjE4MWRiNTA4YTJjNWMwYjExYmExZGE0M2UzZGViNiIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiNmQzODdmYTUzMGYyZmE4MTRkZDVhZTI5MDJhYzIyZjdiOTRiZmYwN2YxNTJhZTAxMjM4MmM2ZmFlZTA3NDFmNyIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjMsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiODRkNTRjNTk2NmViOGVmYTY5NDRmMTRmNDg3OWMyOTA2MDgwMGRlOWVmZjVlYTE3MjA1M2ZlZjRkMjUyNGUzMyJ9"
+        }
+      ]
+    },
+    {
+      "id": "claim_3b8b5d7f5ba542b58c226593f65b7e16",
+      "statement": "Dispatcher, experiment and reliability tests cover tracker contracts with fake workers or fixtures, including authorization and lock recovery, capture repair and export, and remote and verification recovery; they do not measure paid-model efficacy.",
+      "evidence": [
+        {
+          "resource": "repo://operations/recovery-and-dispatch.md#L117-L117",
+          "version": "repo-lines-v1:sha256:53251270e28c626b635bd359e145015167c8fe9d179eb24d3a1fa63e91db7617:eyJzZWxlY3RlZExpbmVDb3VudCI6MSwiZmlyc3RTZWxlY3RlZExpbmVIYXNoIjoiNTMyNTEyNzBlMjhjNjI2YjYzNWJkMzU5ZTE0NTAxNTE2N2M4ZmU5ZDE3OWViMjRkM2ExZmE2M2U5MWRiNzYxNyIsImxhc3RTZWxlY3RlZExpbmVIYXNoIjoiNTMyNTEyNzBlMjhjNjI2YjYzNWJkMzU5ZTE0NTAxNTE2N2M4ZmU5ZDE3OWViMjRkM2ExZmE2M2U5MWRiNzYxNyIsInByZWNlZGluZ0NvbnRleHRMaW5lQ291bnQiOjMsInByZWNlZGluZ0NvbnRleHRIYXNoIjoiODRkNTRjNTk2NmViOGVmYTY5NDRmMTRmNDg3OWMyOTA2MDgwMGRlOWVmZjVlYTE3MjA1M2ZlZjRkMjUyNGUzMyIsImZvbGxvd2luZ0NvbnRleHRMaW5lQ291bnQiOjAsImZvbGxvd2luZ0NvbnRleHRIYXNoIjoiZTNiMGM0NDI5OGZjMWMxNDlhZmJmNGM4OTk2ZmI5MjQyN2FlNDFlNDY0OWI5MzRjYTQ5NTk5MWI3ODUyYjg1NSJ9"
+        }
+      ]
+    }
+  ],
+  "verification": {
+    "by": "openwiki/0.9.0",
+    "at": "2026-11-26T19:01:26.509Z"
+  }
+}
