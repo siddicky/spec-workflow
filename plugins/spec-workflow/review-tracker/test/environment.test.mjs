@@ -95,7 +95,7 @@ test("P-6.1 typing the first 8 characters of the hash writes a record with the f
   for (const want of ["db, web", "unit: npm test", "npm ci", ".env", hash]) assert.ok(r.out.includes(want), `output shows ${want}`);
 });
 
-test("P-6.1 the state directory follows the launcher's rule", () => {
+test("the state directory follows the launcher's rule", () => {
   assert.equal(stateDirFor({ REVIEW_TRACKER_STATE_DIR: "/a/b", XDG_STATE_HOME: "/x" }), "/a/b");
   assert.equal(stateDirFor({ XDG_STATE_HOME: "/x", HOME: "/h" }), "/x/review-tracker");
   assert.equal(stateDirFor({ HOME: "/h" }), "/h/.local/state/review-tracker");
@@ -146,7 +146,7 @@ test("P-6.3 a changed byte, in the Compose model too, makes the recipe unapprove
   assert.equal(approvedRecipe(stateDir, repo).reason, "invalid");
 });
 
-test("P-6.3 a linked worktree uses the recipe and approval of its main checkout", async () => {
+test("a linked worktree uses the recipe and approval of its main checkout", async () => {
   const repo = makeRepo();
   const stateDir = tmp("state");
   const file = writeRecipe(repo, validRecipe());

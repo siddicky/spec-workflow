@@ -119,7 +119,13 @@ export async function approveEnvironment({ argv, stdin, stdout, stderr, env }) {
     err("\napprove-environment: the typed text does not match; nothing was approved");
     return 1;
   }
-  const record = recordApproval(stateDirFor(env), repo);
+  let record;
+  try {
+    record = recordApproval(stateDirFor(env), repo, sha256);
+  } catch (e) {
+    err(`approve-environment: ${e.message}`);
+    return 1;
+  }
   if (excludeRecipeDir(loaded.root)) say(`Added /${RECIPE_DIR}/ to the git exclude file of ${loaded.root}`);
   say(`Approved ${record.sha256} for ${record.repo}`);
   return 0;

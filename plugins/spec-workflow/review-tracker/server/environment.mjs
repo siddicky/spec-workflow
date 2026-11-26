@@ -90,7 +90,7 @@ function composeProblems(compose, services) {
     }
   }
   for (const name of services) {
-    if (typeof name === "string" && !(name in defined)) problems.push(`services names ${name}, which the Compose model does not define`);
+    if (typeof name === "string" && !Object.hasOwn(defined, name)) problems.push(`services names ${name}, which the Compose model does not define`);
   }
   return problems;
 }
@@ -191,8 +191,12 @@ export function approvedRecipe(stateDir, repo) {
 }
 
 // Called only by bin/approve-environment.mjs (an operator at a terminal); never by a tracker tool.
-export function recordApproval(stateDir, repo) {
+// expectedSha256, when given, is the hash the operator confirmed; the recipe bytes must still hash to it.
+export function recordApproval(stateDir, repo, expectedSha256) {
   const loaded = loadRecipe(repo);
+  if (expectedSha256 !== undefined && loaded.sha256 !== expectedSha256) {
+    throw new Error("the recipe changed while it was being approved; nothing was approved");
+  }
   if (loaded.problems.length) throw new Error(`cannot approve an invalid recipe: ${loaded.problems.join("; ")}`);
   const record = { repo: loaded.root, sha256: loaded.sha256, approved_at: new Date().toISOString() };
   writeJson(approvalFile(stateDir, repo), record);
@@ -224,6 +228,11 @@ export function deletePassRecord(stateDir, repo) {
 // source path of a bind-like Compose value is relative when it starts with "." (or has no leading / and no drive)
 const isRelativeHostPath = (s) => typeof s === "string" && (s === "." || s === ".." || s.startsWith("./") || s.startsWith("../"));
 
+// a build context is a path unless it is a URL, a git reference or an absolute path
+const isRelativeContext = (s) =>
+  typeof s === "string" && s.length > 0 && !path.isAbsolute(s) && !path.win32.isAbsolute(s) && !s.startsWith("~") &&
+  !/^[A-Za-z][A-Za-z0-9+.-]*:/.test(s) && !/^git@/.test(s) && !/^github\.com\//.test(s);
+
 // resolve a repo-relative path against the repo's directory in the workspace; null when it leaves that directory
 function inRepo(dir, rel) {
   const base = path.posix.normalize(dir.replaceAll("\\", "/"));
@@ -241,8 +250,8 @@ function rebaseService(alias, dir, svc, problems) {
     if (r === null) problems.push(`${alias}: ${what} ${rel} leaves the repo's directory`);
     return r ?? rel;
   };
-  if (typeof out.build === "string") out.build = isRelativeHostPath(out.build) ? fix(out.build, "build context") : out.build;
-  else if (isObject(out.build) && typeof out.build.context === "string" && isRelativeHostPath(out.build.context)) {
+  if (typeof out.build === "string") out.build = isRelativeContext(out.build) ? fix(out.build, "build context") : out.build;
+  else if (isObject(out.build) && typeof out.build.context === "string" && isRelativeContext(out.build.context)) {
     out.build.context = fix(out.build.context, "build context");
   }
   if (Array.isArray(out.volumes)) {
@@ -277,7 +286,7 @@ export function mergedCompose(recipesByAlias) {
     const model = recipe.compose;
     for (const kind of Object.keys(owners)) {
       for (const [name, def] of Object.entries(isObject(model[kind]) ? model[kind] : {})) {
-        if (name in owners[kind]) {
+        if (Object.hasOwn(owners[kind], name)) {
           problems.push(`${kind === "services" ? "service" : kind.slice(0, -1)} name ${name} is defined by both ${owners[kind][name]} and ${alias}`);
           continue;
         }
@@ -296,7 +305,7 @@ export function mergedCompose(recipesByAlias) {
       }
     }
     for (const [key, value] of Object.entries(model)) {
-      if (!(key in owners) && key !== "name" && key !== "version" && !(key in compose)) compose[key] = structuredClone(value);
+      if (!Object.hasOwn(owners, key) && key !== "name" && key !== "version" && !Object.hasOwn(compose, key)) compose[key] = structuredClone(value);
     }
     for (const s of recipe.services) services.push(s);
   }
