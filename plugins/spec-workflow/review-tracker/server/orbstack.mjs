@@ -281,8 +281,14 @@ export function deploymentStore(stateDir) {
       return info;
     } catch (error) {
       save(dir, { ...info, status: "blocked", error: `${phase}: ${error.message}` });
+      // each service's own state before the cleanup removes the containers (a readiness failure leaves healthy siblings)
+      const rows = fs.existsSync(path.join(dir, "compose.json")) ? await services(dir, info).catch(() => null) : null;
       const cleanup = await stop(run, id, true).catch((err) => err.message);
-      throw new Error(`${phase}: ${error.message} (deployment ${id})${typeof cleanup === "string" ? "; " + cleanup : ""}`);
+      const failure = new Error(`${phase}: ${error.message} (deployment ${id})${typeof cleanup === "string" ? "; " + cleanup : ""}`);
+      failure.deployment_id = id;
+      failure.cleanup_failed = typeof cleanup === "string";
+      if (rows) failure.services = rows;
+      throw failure;
     }
   };
   const status = async (run, id, logService) => {

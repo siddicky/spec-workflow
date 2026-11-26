@@ -176,6 +176,7 @@ test("P-7.2 a failing setup command, a tool that exits non-zero and a secret fil
   const failed = failedOf(result);
   assert.deepEqual(failed.map((e) => [e.kind, e.item]).sort(), [["secret_file", ".env"], ["setup_cmd", "exit 3"], ["tool", "lint"]]);
   // it did not stop at the first failure: the deployment was still checked
+  assert.ok(itemsOf(result, "service").length > 0, `the deployment's services were listed: ${JSON.stringify(result.environment)}`);
   assert.ok(itemsOf(result, "service").every((e) => e.ok), JSON.stringify(result.environment));
   assert.equal(passOf(repo), null);
   assert.match(await refused(tools.create_impl_run.run(call)), /run preflight_impl_run/);

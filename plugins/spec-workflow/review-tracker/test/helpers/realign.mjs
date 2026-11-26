@@ -127,7 +127,7 @@ export function runtimeFor(claims, { manual = [], skip = [] } = {}) {
 // for this call from the services the recipes list, first on the server's PATH only while the preflight runs (the call's
 // `path_env` is the PATH the test had). A request the preflight refuses with build problems is left to the creation call,
 // which refuses it with the same problems; a recipe whose checks fail here is a mistake in the test and is reported.
-async function passingPreflight(tools, root, call) {
+export async function passingPreflight(tools, root, call) {
   const repos = call.workspace
     ? fs.readdirSync(call.workspace).map((n) => path.join(call.workspace, n)).filter((d) => fs.existsSync(path.join(d, ".git")))
     : [call.repo];

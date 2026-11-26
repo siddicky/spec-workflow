@@ -150,7 +150,7 @@ test("a declared secret file is refused in every Compose field and every spellin
   fs.writeFileSync(path.join(repo, "secrets", "local.env"), "A=1\n");
   fs.mkdirSync(path.join(repo, ".spec-ralph"));
   const problemsFor = (secret, compose) => {
-    fs.writeFileSync(path.join(repo, ".spec-ralph", "environment.json"), JSON.stringify({ version: 1, services: ["app"], secret_files: [secret], compose }));
+    fs.writeFileSync(path.join(repo, ".spec-ralph", "environment.json"), JSON.stringify({ version: 1, base_branch: "main", services: ["app"], secret_files: [secret], compose }));
     return loadRecipe(repo).problems.join("\n");
   };
   const abs = (name) => path.join(fs.realpathSync(repo), name);
@@ -183,7 +183,7 @@ test("a repo-local symlink to a declared secret file is refused in every Compose
   fs.symlinkSync("link.env", path.join(repo, "config", "chain.env"));
   fs.symlinkSync("plain.env", path.join(repo, "config", "other-link.env"));
   const problemsFor = (compose) => {
-    fs.writeFileSync(path.join(repo, ".spec-ralph", "environment.json"), JSON.stringify({ version: 1, services: ["app"], secret_files: ["secrets/local.env"], compose }));
+    fs.writeFileSync(path.join(repo, ".spec-ralph", "environment.json"), JSON.stringify({ version: 1, base_branch: "main", services: ["app"], secret_files: ["secrets/local.env"], compose }));
     return loadRecipe(repo).problems.join("\n");
   };
   for (const [label, build] of secretFields) {
