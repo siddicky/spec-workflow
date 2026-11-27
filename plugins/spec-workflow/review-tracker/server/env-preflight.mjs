@@ -17,7 +17,7 @@ import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
 import { spawn, spawnSync } from "node:child_process";
-import { approvedRecipe, mergedCompose } from "./environment.mjs";
+import { approvedRecipe, trialRecipe, mergedCompose } from "./environment.mjs";
 import { deploymentStore } from "./orbstack.mjs";
 
 const SETUP_TIMEOUT_SEC = 900;
@@ -77,7 +77,8 @@ function serviceItem(name, rows, repo) {
 // repos: {alias: path of the checkout}; for a workspace request workspaceRoot is the workspace root (each repo's worktree is
 // laid out at its path relative to it, so the merged model's directories resolve). -> {ok, environment, base, recipes}
 //   base     {alias: base commit}   recipes  {alias: recipe sha256}, both as the preflight saw them
-export async function runEnvironmentPreflight({ repos, pathEnv, stateDir, deploymentStateDir = stateDir, workspaceRoot = null }) {
+export async function runEnvironmentPreflight({ repos, pathEnv, stateDir, deploymentStateDir = stateDir, workspaceRoot = null, mode = "approved" }) {
+  const trial = mode === "trial"; // bin/check-environment.mjs --trial: runs a valid recipe that has no approval yet; only that script passes it
   const environment = [];
   const aliases = Object.keys(repos).sort();
   const workspace = workspaceRoot !== null;
@@ -86,7 +87,7 @@ export async function runEnvironmentPreflight({ repos, pathEnv, stateDir, deploy
   // an unapproved recipe is refused before any command runs: nothing below starts
   const approved = {};
   for (const alias of aliases) {
-    const a = approvedRecipe(stateDir, repos[alias]);
+    const a = trial ? trialRecipe(stateDir, repos[alias]) : approvedRecipe(stateDir, repos[alias]);
     if (!a.approved) environment.push(item("recipe", alias, false, a.detail ?? `the recipe is not approved (${a.reason})`, label(alias)));
     else approved[alias] = a;
   }
@@ -169,7 +170,7 @@ export async function runEnvironmentPreflight({ repos, pathEnv, stateDir, deploy
         try {
           const started = await store.start(runId, target, { recipe: model });
           deploymentId = started.deployment_id;
-          environment.push(item("deployment", "start", true, `started from the approved recipe on ${aliases.map((a) => base[a].slice(0, 12)).join(", ")}`));
+          environment.push(item("deployment", "start", true, `started from the ${trial ? "trial" : "approved"} recipe on ${aliases.map((a) => base[a].slice(0, 12)).join(", ")}`));
           rows = (await store.status(runId, deploymentId)).services ?? [];
         } catch (err) {
           // a start that fails has already tried to stop its own deployment (the store does); a failed readiness wait

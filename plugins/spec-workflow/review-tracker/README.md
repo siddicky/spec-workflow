@@ -102,8 +102,9 @@ pass `runtime: {}` to enable the contract when creating a run.
    pass its `lane_id` after the iteration runner has written its result. A build
    deployment without `lane_id` uses the current wave's merged worktree.
 2. The runner discovers a root Compose file, uses a snapshot-relative
-   `compose_file`, or accepts an inline Compose `recipe` object. If the project
-   has no suitable recipe, derive one from the runtime and lockfiles. Use a
+   `compose_file`, or accepts an inline Compose `recipe` object. When the repo has an
+   approved environment recipe (`.spec-ralph/environment.json`), the deployment starts from it and takes no inline recipe or `compose_file`;
+   `/spec-environment` creates one. Otherwise, if the project has no suitable recipe, derive one from the runtime and lockfiles. Use a
    snapshot-local build context or mount the source read-only. An app can start
    its usual dev service with test dependencies and a health check. A library
    or CLI can run a long-lived harness service with the runtime and dependencies

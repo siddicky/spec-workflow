@@ -2,7 +2,8 @@
 //
 // A repo's recipe is one file, <repo>/.spec-ralph/environment.json. Its bytes are hashed with SHA-256; an approval
 // record in the tracker's state dir (outside every repo, so no lane worktree holds it) pins that hash. Only the
-// approval command (bin/approve-environment.mjs) calls recordApproval: no tracker tool may record an approval.
+// approval command (bin/approve-environment.mjs) and the trial script (bin/check-environment.mjs --trial --approve) call
+// recordApproval: no tracker tool may record an approval.
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -323,7 +324,8 @@ export function approvedRecipe(stateDir, repo) {
   return { approved: true, recipe: loaded.recipe, sha256: loaded.sha256, path: loaded.path, secret_files: loaded.secret_files };
 }
 
-// Called only by bin/approve-environment.mjs (an operator at a terminal); never by a tracker tool.
+// Called only by bin/approve-environment.mjs (an operator at a terminal) and bin/check-environment.mjs --trial --approve (after a
+// trial in which every item passed); never by a tracker tool.
 // expectedSha256, when given, is the hash the operator confirmed; the recipe bytes must still hash to it.
 export function recordApproval(stateDir, repo, expectedSha256) {
   const loaded = loadRecipe(repo);
@@ -334,6 +336,40 @@ export function recordApproval(stateDir, repo, expectedSha256) {
   const record = { repo: loaded.root, sha256: loaded.sha256, approved_at: new Date().toISOString() };
   writeJson(approvalFile(stateDir, repo), record);
   return record;
+}
+
+// ---- git hygiene of the recipe file
+
+// true when git tracks the recipe file (an approval of a tracked file would let a commit change what was approved)
+export function recipeTracked(repo) {
+  const root = recipeRoot(repo);
+  return git(root, ["ls-files", "--error-unmatch", "--", `${RECIPE_DIR}/${RECIPE_FILE}`]).status === 0;
+}
+
+// Add the recipe's directory to the repo's git exclude file when no rule ignores the recipe. -> true when it did
+export function excludeRecipeDir(root) {
+  const rel = `${RECIPE_DIR}/${RECIPE_FILE}`;
+  if (git(root, ["check-ignore", "-q", "--", rel]).status === 0) return false;
+  const r = git(root, ["rev-parse", "--git-path", "info/exclude"]);
+  if (r.status !== 0) return false;
+  const file = path.resolve(root, r.stdout.trim());
+  let current = "";
+  try {
+    current = fs.readFileSync(file, "utf8");
+  } catch {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+  }
+  fs.writeFileSync(file, `${current}${current && !current.endsWith("\n") ? "\n" : ""}/${RECIPE_DIR}/\n`);
+  return true;
+}
+
+// A valid recipe that has no approval yet, in the shape approvedRecipe returns, for the preflight's trial mode (a trial runs
+// what the operator has not approved). It records nothing. -> { approved: true, trial: true, ... } or approvedRecipe's refusal
+export function trialRecipe(stateDir, repo) {
+  const loaded = loadRecipe(repo);
+  if (!loaded.exists) return { approved: false, reason: "no-file", detail: loaded.problems[0], problems: loaded.problems };
+  if (loaded.problems.length) return { approved: false, reason: "invalid", detail: `the recipe is invalid: ${loaded.problems.join("; ")}`, problems: loaded.problems };
+  return { approved: true, trial: true, recipe: loaded.recipe, sha256: loaded.sha256, path: loaded.path, secret_files: loaded.secret_files };
 }
 
 // ---- preflight pass record (PD-4)

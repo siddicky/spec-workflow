@@ -1,0 +1,43 @@
+---
+name: spec-environment
+description: "Create or revise a repo's environment recipe (`<repo>/.spec-ralph/environment.json`): survey the repo, draft an inline Compose recipe, show it to the operator, write it on their answer, check it, run it once on the host and in containers, and approve it after a full pass. It writes a file in the repo, runs the recipe's setup commands and tools on the host and starts containers: run only on /spec-environment or when spec-flow starts it after the operator's go-ahead, never on your own judgment, and never from inside a build. Not for editing a recipe to make a build pass."
+argument-hint: "<repo> | --workspace <root> [--plan <plan.md>] [--revise]"
+---
+
+# spec-environment
+
+A spec-ralph build runs only from an approved `<repo>/.spec-ralph/environment.json` and from nothing else. This skill is the one place that file gets authored: once, outside any build, shown to the operator in full before it is written, run once before it is approved. Inside a build the recipe stays untouchable (spec-ralph: never derive, write, trim or edit a recipe to make a build pass).
+
+Run only on the operator's ask (`/spec-environment ...`) or when spec-flow starts it after the operator's Go. Never start it from a build or a review.
+
+## Input
+
+`<repo>` (one repo) or `--workspace <root>` (the repos of a workspace; list them with `${CLAUDE_SKILL_DIR}/../spec-flow/scripts/workspace_info.mjs`). With `--plan <plan.md>` only the repos its `## Repos` changes. `--revise` drafts a new version of a recipe that is already approved; without it, an approved and valid recipe is reported and the skill stops.
+
+The scripts: `node ${CLAUDE_SKILL_DIR}/../../review-tracker/bin/check-environment.mjs` (below, `check`). It prints JSON.
+
+## Flow
+
+1. **Preconditions.** Plan mode off; `docker --context orbstack info` works (the checks need it even when they start nothing). Run `check <repo>...` (a workspace: `--workspace <root>`) for the current state: the file's problems, its hash and whether it is approved.
+   - **Stop when a build is open on the repo:** a claim in `<workspace>/.spec-ralph/state.json` `claims`, or an open `<repo>/.spec-ralph/tracker.json` (a single-repo build has no claim; read its status the way spec-flow does). Editing a recipe under a build breaks that build.
+   - **List open review runs** (`state.json` `reviews`, `<repo>/review-run/tracker.json`) and warn: approving the first recipe of a repo makes it the only source of that repo's later deployments, and a deployment is refused while any of its repos has no approved recipe. With `--revise`, editing an approved recipe takes it away from those reviews until the new one is approved. With `--plan`, also name the workspace repos the plan does not change: approving the plan's repos makes the recipe the only source for the whole workspace.
+2. **Survey, read-only.** Compose files and overlays, Dockerfiles, manifests and lockfiles, runtime pins, package scripts, CI config, README and INSTALL, `.env.example` and, with `--plan`, the plan's Verification commands and pins. List git-ignored env files by name only; never open one.
+3. **Draft**, by these rules:
+   - **Inline `compose` only.** Flatten overlays into one model. No `include`, no `extends` that names a file, no `compose_file`. None of the service keys a deployment refuses: `container_name`, `privileged`, `devices`, `network_mode`, `pid`, `ipc`, `cap_add`, `security_opt`, `develop`, `runtime` and the like. No external networks, volumes, secrets or configs. No fixed host port (published ports are rebound to loopback). No `build.additional_contexts`, `build.ssh` or `build.network: host`.
+   - **No host environment.** Deployments run with no host environment, so every `${VAR}` becomes a throwaway literal test value. Real secrets never reach containers: `secret_files` are copied only for host commands, are left out of the snapshot and may not be named in the Compose model. A git-ignored `env_file` is not in the snapshot either.
+   - **What the snapshot holds:** the tracked files of HEAD plus the non-ignored files `setup_cmds` create. Never ignored files (`node_modules`, build output) and never uncommitted edits. Binds are forced read-only; anything a container writes goes on a named volume or tmpfs.
+   - **Every service that runs the repo's code builds from the snapshot or binds it**, never a host-built image tag. Dependencies install in the image build: `build: {context: ".", dockerfile_inline: "FROM ...\nCOPY . /app\nRUN ..."}` is accepted and covers a repo with no Dockerfile. `up --build --wait` shares one 600 s cap, 120 s of it for readiness.
+   - `check` warns on each listed service with neither `build` nor a snapshot bind. Ask the operator to class each one (third-party, such as postgres, or the repo's own code) before the first trial. The answer is not stored.
+   - `tools` run on the host before the deployment starts, so a command that needs a running service is a build `runtime.checks` entry, not a tool.
+   - A repo with no services of its own gets one container that runs its commands. In a workspace, service, network and volume names are unique across the repos, and no setup command may need another repo's worktree. Health checks are recommended, not required.
+   - `base_branch` from the plan or the checked-out branch, confirmed with the operator.
+4. **Show, then write.** Present the whole recipe and a short table: every host command (`setup_cmds`, `tools`), each service and image, the secret files, and what was left out of the repo's own Compose setup and why. Ask with `AskUserQuestion`: **Write it** · **Change** · **Stop**. Write `<repo>/.spec-ralph/environment.json` (the main checkout, never a linked worktree) only on **Write it**. Never `git add` it. If the path is tracked by git, say so and stop.
+5. **Check, trial, repair: automatic.** **Write it** covers this whole step; there is no further Go. Run `check` (static), then `check --trial --expect <sha8>` with the hash it printed (a workspace: `--expect alias:sha8,alias:sha8`). On a failure, read only the tail of the one log the result names, fix the recipe, write it, and run both again; report each change in one line as it goes. Never copy log output into chat or a file: a setup command can print a secret. Stop and ask the operator only when: five rounds have failed; a fix would drop a service, tool or setup command, or add a secret file; or the repo's code cannot be built from the snapshot.
+6. **Approve.** The last round runs as `check --trial --expect <sha8> --approve`. When every item of the trial passed, the script records the approval for exactly the hash it trialled (every repo of a workspace, or none). This is the only way this skill approves, and it never runs `approve-environment.mjs`. Then show the final recipe, what changed since **Write it**, the approved hash per repo and the open-review warning from step 1. Any later edit unapproves the recipe. A build still runs its own preflight (`preflight_impl_run`) before it starts.
+
+## Rules
+
+- A recipe is approved here only by a full trial pass of that exact hash. A failed trial approves nothing.
+- Never edit a recipe that a build is using, and never approve one from inside a build.
+- Never run the operator's terminal command `approve-environment.mjs` yourself; it stays the way to approve a hand-written recipe.
+- Never read a git-ignored env file or a secret file. Name them in `secret_files` only when a host command needs them.
