@@ -244,7 +244,7 @@ test("P-23.4 an all-skipped unittest summary, an all-cached go test and a pendin
 test("P-23.5 node --test with a name pattern that matches no test, the file reported as one passing test, fails; a matching pattern passes", async () => {
   const b = await bad();
   failedFor(b.rows.get("R-7"), /exits without running a test: zero executed tests/); // the newer Node shape: the file as one passing entry
-  failedFor(b.rows.get("R-9"), /exits without running a test: zero tests ran/); // the older Node shape: an empty plan, "1..0"
+  failedFor(b.rows.get("R-9"), /exits without running a test: zero executed tests/); // the older Node shape: an empty plan, "1..0", with Node's summary: a Node report with no executed test
   failedFor(b.rows.get("R-10"), /exits without running a test: zero tests ran/); // the same with no summary lines
   const g = await good();
   passedRow(g.rows.get("R-3"));

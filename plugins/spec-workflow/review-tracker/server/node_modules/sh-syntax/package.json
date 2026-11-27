@@ -1,0 +1,89 @@
+{
+  "name": "sh-syntax",
+  "version": "0.8.7",
+  "type": "module",
+  "description": "A WASM shell parser and formatter with bash support, based on mvdan/sh",
+  "repository": "git+https://github.com/un-ts/sh-syntax.git",
+  "author": "JounQin <admin@1stg.me> (https://www.1stG.me)",
+  "funding": "https://opencollective.com/sh-syntax",
+  "license": "MIT",
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "main": "./lib/index.cjs",
+  "types": "./lib/index.d.cts",
+  "module": "./lib/index.js",
+  "exports": {
+    ".": {
+      "workerd": {
+        "types": "./lib/workerd.d.ts",
+        "default": "./lib/workerd.js"
+      },
+      "browser": {
+        "types": "./lib/browser.d.ts",
+        "default": "./lib/browser.js"
+      },
+      "import": {
+        "types": "./lib/index.d.ts",
+        "default": "./lib/index.js"
+      },
+      "require": {
+        "types": "./lib/index.d.cts",
+        "default": "./lib/index.cjs"
+      },
+      "default": {
+        "types": "./lib/index.d.ts",
+        "default": "./lib/index.js"
+      }
+    },
+    "./main.wasm": "./main.wasm",
+    "./package.json": "./package.json",
+    "./vendors/wasm_exec": "./vendors/wasm_exec.cjs",
+    "./vendors/wasm_exec.cjs": "./vendors/wasm_exec.cjs",
+    "./sync": {
+      "workerd": {
+        "types": "./lib/sync/workerd.d.ts",
+        "default": "./lib/sync/workerd.js"
+      },
+      "browser": {
+        "types": "./lib/sync/browser.d.ts",
+        "default": "./lib/sync/browser.js"
+      },
+      "import": {
+        "types": "./lib/sync/index.d.ts",
+        "default": "./lib/sync/index.js"
+      },
+      "require": {
+        "types": "./lib/sync/index.d.cts",
+        "default": "./lib/sync/index.cjs"
+      },
+      "default": {
+        "types": "./lib/sync/index.d.ts",
+        "default": "./lib/sync/index.js"
+      }
+    }
+  },
+  "files": [
+    "lib",
+    "main.wasm",
+    "vendors",
+    "!**/*.tsbuildinfo"
+  ],
+  "publishConfig": {
+    "provenance": true
+  },
+  "sideEffects": [
+    "lib/api.js",
+    "lib/browser.js",
+    "lib/index.cjs",
+    "lib/index.js",
+    "lib/shim.js",
+    "lib/sync/api.js",
+    "lib/sync/browser.js",
+    "lib/sync/index.cjs",
+    "lib/sync/index.js",
+    "lib/sync/workerd.js",
+    "lib/workerd.js",
+    "vendors/wasm_exec.cjs"
+  ]
+}

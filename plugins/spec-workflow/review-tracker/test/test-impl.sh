@@ -373,7 +373,7 @@ RP=$(print -r -- "$M" | jq -r .result_path)
 BR2=$(jq -r '.lanes[]|select(.id=="L-2")|.branch' $R/.spec-ralph/tracker.json)
 BR3=$(jq -r '.lanes[]|select(.id=="L-3")|.branch' $R/.spec-ralph/tracker.json)
 jq -n --arg b3 $BR3 '{wave:1,base_sha:"b",head_sha:"head1",merged:[{lane:"L-2",branch:"x",sha:"m"}],already:[],conflicts:[{lane:"L-3",branch:$b3,files:["docs.md"]},{lane:"L-3",branch:$b3,files:["docs.md"]}],errors:[],verification:[{cmd:"test -f README.md",exit:0,timed_out:false,log:"/dev/null"}],merge_checks:[{ac:"AC-3",cmd:"test -f cli.py",exit:1,timed_out:false,log:"/dev/null"}],local_checks:[],all_checks_passed:false}' > $RP
-sed -i '' "s#\"branch\": \"x\"#\"branch\": \"$BR2\"#" $RP 2>/dev/null; jq --arg b $BR2 '.merged[0].branch=$b' $RP > $RP.t && mv $RP.t $RP
+sed -i.bak "s#\"branch\": \"x\"#\"branch\": \"$BR2\"#" $RP 2>/dev/null; rm -f $RP.bak; jq --arg b $BR2 '.merged[0].branch=$b' $RP > $RP.t && mv $RP.t $RP
 OUT=$(rt record_wave_merge "{\"run_id\":\"$RID\"}")
 check "conflicting branch becomes ONE merge-conflict task (deduped by branch)" '"new_tasks": [' "$OUT"
 check "…source merge-conflict with the conflict_branch" "merge-conflict $BR3" "$(TJ '.tasks[]|select(.source=="merge-conflict")|"\(.source) \(.conflict_branch)"')"
@@ -913,7 +913,7 @@ print "== v1.10.1 baseline delta follows the fix task: the lane's own check and 
 RDL=$T/rdl; mkrepo $RDL
 print 'echo "FAIL old"\n[ -f new_failure ] && echo "FAIL new"\nexit 1' > $RDL/verify.sh; git -C $RDL add -A; git -C $RDL commit -qm verify
 mkplan $T/plans/dl.plan.md "APPROVED by user on 2026-11-09"
-sed -i '' 's/`test -f README.md` exists/`sh verify.sh` exits 0/' $T/plans/dl.plan.md
+sed -i.bak 's/`test -f README.md` exists/`sh verify.sh` exits 0/' $T/plans/dl.plan.md && rm -f $T/plans/dl.plan.md.bak
 OUT=$(rt create_impl_run "$(jq -nc --arg p $T/plans/dl.plan.md --arg r $RDL --arg pe "$PATHENV" '{plan_path:$p,repo:$r,path_env:$pe}')")
 RDLID=$(print -r -- "$OUT" | jq -r .run_id); TDL() { jq -r "$1" $RDL/.spec-ralph/tracker.json; }
 runcmd() { # runcmd <executor shell snippet> <assigned json> : run the real lane-iter / wave-merge command

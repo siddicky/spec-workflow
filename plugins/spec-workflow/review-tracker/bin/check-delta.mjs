@@ -5,6 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
 import { spawnSync } from "node:child_process";
+import { createRequire } from "node:module";
 
 // Failure signature of a check log (after OMC's feedback baseline): the lines that look like a failure,
 // with colour codes, durations, timestamps, hex ids, tmp paths and line:col numbers masked, deduplicated
@@ -253,31 +254,68 @@ export function environmentReceipt(cwd, pathEnv = process.env.PATH, setupCommand
 // command segment whose program only inspects files or text (test -f vitest.config.ts, grep -q 'go test' README.md).
 const RUNNER_WORD = /(?:^|[\s(\/])(?:pytest|vitest|jest|mocha|playwright|phpunit|rspec)(?=\s|$|[;&|)])|\bpython3?\s+-m\s+(?:pytest|unittest)\b|\b(?:cargo|go|dotnet|bun|deno|npm|pnpm|yarn)\s+(?:run\s+)?test\b|\bnode\s+--test\b/;
 export const INSPECT_ONLY = new Set(["test", "[", "[[", "grep", "egrep", "fgrep", "rg", "cat", "ls", "find", "echo", "printf", "head", "tail", "wc", "sed", "awk", "jq", "stat", "diff", "cmp", "file", "cd", "true", "false", "!"]);
-// Splits a shell command line into its simple commands at `|`, `||`, `&&`, `;` and newlines that are not quoted or
-// backslash-escaped: a `|` inside a quoted --test-name-pattern alternation is part of a word, not a pipe.
-function splitSimpleCommands(cmd) {
-  const out = []; let cur = "", quote = null;
-  const s = String(cmd ?? "");
-  for (let i = 0; i < s.length; i++) {
-    const c = s[i];
-    if (quote) {
-      cur += c;
-      if (c === quote) quote = null;
-      else if (c === "\\" && quote === '"' && i + 1 < s.length) cur += s[++i];
-    } else if (c === "'" || c === '"') { quote = c; cur += c; }
-    else if (c === "\\" && i + 1 < s.length) { cur += c + s[++i]; }
-    else if (c === "|" || c === ";" || c === "\n" || (c === "&" && s[i + 1] === "&")) {
-      if (c === "&" || (c === "|" && s[i + 1] === "|")) i++;
-      out.push(cur); cur = "";
-    } else cur += c;
+
+// ---- the shell parser
+// The one place a command line is read. Everything that asks what a command passes to its program (which simple commands it
+// holds, what each program is, which words are operands) reads the result of `shellCommands`, which is the syntax tree of a
+// real shell parser (the vendored `sh-syntax`, a WebAssembly build of the mvdan/sh parser behind shfmt), not a hand-written
+// lexer. In the tree a redirection and its target, an assignment, another simple command of the row (after `&&`, `||`, `;`,
+// `|`, a newline, in a subshell or a control structure) and the content of a substitution are nodes of their own, so none of
+// them can be mistaken for an operand of a `node --test` command, however the command spells them.
+// The package's synchronous entry is loaded once, here, when this module loads: `checkResult` stays synchronous and reads no
+// file to parse. It is looked up beside this file first (server/node_modules, where the tracker keeps its dependencies).
+const shellSyntax = (() => {
+  for (const from of [new URL("../server/package.json", import.meta.url), import.meta.url]) {
+    try { return createRequire(from)("sh-syntax/sync"); } catch {}
   }
-  out.push(cur);
-  return out;
+  return null; // not installed: every command is then unparsed (see shellCommands)
+})();
+// The text of a word after quote removal, and whether it holds an unquoted expansion (`$x`, `$(..)`, backticks, `$((..))`,
+// `<(..)`, an extended glob): the shell may split such a word into several or expand it to anything, so what it names is unknown.
+function shellWord(word, raw) {
+  // `tail`: the literal text after the word's last expansion. When it holds a "/", the word's basename is spelled in the command
+  // (`"$ROOT/test/a.test.mjs"`) although the directory is only known when the command runs.
+  let value = "", split = false, expanded = false, tail = "";
+  const literal = (text) => { value += text; tail += text; };
+  const opaque = (text) => { value += text; tail = ""; expanded = true; };
+  for (const part of word.parts) {
+    if (part.type === "Lit") literal(part.value.replace(/\\(\n|[\s\S])/g, (m, c) => (c === "\n" ? "" : c)));
+    else if (part.type === "SglQuoted") literal(part.value);
+    else if (part.type === "DblQuoted") {
+      for (const inner of part.parts) {
+        if (inner.type === "Lit") literal(inner.value.replace(/\\([$`"\\\n])/g, (m, c) => (c === "\n" ? "" : c)));
+        else opaque(raw(inner)); // one word, but this part of its text is only known when the command runs
+      }
+    } else { opaque(raw(part)); split = true; }
+  }
+  return { value, split, expanded, basename: !expanded ? null : !split && tail.includes("/") ? tail.slice(tail.lastIndexOf("/") + 1) : "" };
 }
-const RUNNER_CMD = { test: (cmd) => splitSimpleCommands(cmd).some((seg) => {
-  const words = seg.trim().replace(/^(?:SR_REPO=\S+\s+)?(?:\w+=\S*\s+)*/, "").split(/\s+/);
-  return !INSPECT_ONLY.has(words[0]) && RUNNER_WORD.test(seg);
-}) };
+// The simple commands of a command line, in the order the parser meets them (those inside a substitution, a subshell or a
+// control structure included), as [{ raw, operands }]. `raw` is the command's own text; `operands` are its argument words after
+// quote removal, as { value, split }: no redirection, no redirection target, no assignment, no comment, no here-document body.
+// A command line the parser cannot read (a syntax error, a construct of another shell, a nesting too deep, or the package
+// missing) comes back as one command holding the whole text, with `unparsed` set on the list: what it passes to its program is
+// then unknown, and a caller that decides whether a test ran must take the answer that can only refuse (see nodeTestFileNames).
+function shellCommands(cmd) {
+  const src = String(cmd ?? "");
+  try {
+    if (!shellSyntax) throw new Error("no shell parser");
+    const bytes = Buffer.from(src, "utf8"); // the parser's offsets count bytes
+    const raw = (node) => bytes.subarray(node.start, node.end).toString("utf8");
+    const commands = [];
+    shellSyntax.walk(shellSyntax.parse(src), (node) => {
+      if (node?.type === "CallExpr" && node.args?.length) commands.push({ raw: raw(node), operands: node.args.map((word) => shellWord(word, raw)) });
+      return true;
+    });
+    return commands;
+  } catch {
+    return Object.assign([{ raw: src, operands: src.split(/\s+/).filter(Boolean).map((value) => ({ value, split: true })) }], { unparsed: true });
+  }
+}
+// The program a simple command runs: its first operand that is no VAR=value assignment.
+const programWord = (command) => command.operands.find((w) => !/^\w+=/.test(w.value))?.value ?? "";
+// The kinds of test runner command RUNNER_WORD names, minus the segments whose program only inspects (INSPECT_ONLY).
+const RUNNER_CMD = { test: (cmd) => shellCommands(cmd).some((command) => !INSPECT_ONLY.has(programWord(command)) && RUNNER_WORD.test(command.raw)) };
 // `go test` without -json: "--- PASS/FAIL" lines with -v, else one "ok <pkg> <time>" / "FAIL <pkg>" line per package.
 function goPlainCounts(text, cmd = "", strict = false) {
   // -list, -run '^$' and friends print an ok footer without running a test
@@ -311,58 +349,67 @@ function goPlainCounts(text, cmd = "", strict = false) {
 // on the basename errs toward treating an entry as a file entry, which can only refuse a run, never accept one that ran
 // nothing. The command's file arguments are the non-flag arguments of its `node --test` segment.
 const NODE_VALUE_FLAGS = new Set(["--test-name-pattern", "--test-skip-pattern", "--test-reporter", "--test-reporter-destination", "--test-concurrency", "--test-timeout", "--test-shard", "--test-isolation", "--import", "--require", "-r", "--env-file", "--experimental-test-coverage-include", "--test-coverage-include", "--test-coverage-exclude"]);
-function shellWords(segment) {
-  const words = []; let cur = null, quote = null;
-  for (let i = 0; i < segment.length; i++) {
-    const c = segment[i];
-    if (quote) { if (c === quote) quote = null; else if (c === "\\" && quote === '"' && i + 1 < segment.length) cur += segment[++i]; else cur += c; }
-    else if (c === "'" || c === '"') { quote = c; cur ??= ""; }
-    else if (c === "\\" && i + 1 < segment.length) cur = (cur ?? "") + segment[++i];
-    else if (/\s/.test(c)) { if (cur !== null) words.push(cur); cur = null; }
-    else cur = (cur ?? "") + c;
+// The operands (after the program word) of every simple command of the row that is a `node --test` run (a chain runs several),
+// as the lexer gives them: no redirection, no redirection target, no comment, each word whole.
+function nodeTestInvocations(cmd) {
+  const runs = [], commands = shellCommands(cmd);
+  // an unparsed command line: what it passes to node is unknown, so the one "run" is marked and names nothing
+  if (commands.unparsed) return /(?:^|[\s\/;&|(])node\s[^\n]*--test\b/.test(String(cmd ?? "")) ? Object.assign([[]], { unparsed: true }) : runs;
+  for (const { operands } of commands) {
+    // `node` followed by `--test` among a command's words is a run, whatever program stands before it (`env A=1 node --test`,
+    // `c8 node --test`, any wrapper): an unknown wrapper must not hide a run, since that could credit a file that ran no
+    // test. The one exception is a program that only prints or inspects its arguments (`echo node --test x`): it runs nothing.
+    if (INSPECT_ONLY.has(operands[0]?.value)) continue;
+    const at = operands.findIndex((w, i) => /(?:^|\/)node$/.test(w.value) && operands.slice(i + 1).some((x) => x.value === "--test"));
+    if (at >= 0) runs.push(operands.slice(at + 1));
   }
-  if (cur !== null) words.push(cur);
-  return words;
+  return runs;
 }
-// The basenames of the files a `node --test` command runs, or null when the command names no file
-// (a bare `node --test`, a directory or a glob, or a command that is not a node --test run at all): the caller then falls
-// back to the shape of the title. This classifier never consults the disk or the working directory: the command may have
-// changed directory before the runner (`cd sub && node --test tests/`), so no path can be resolved or looked up reliably.
-// A word is a file argument only when it ends in a test-file extension; any other word (a directory, a glob) is discovery.
+// What a `node --test` command names, as { names, discovery }, or null when the command is no `node --test` run at all (the
+// caller then falls back to the shape of the title). `names` holds the basenames of every operand that is not a flag, a flag's
+// value or a glob (PD-6): with or without a test-file extension, a file, or a directory spelled with or without a trailing
+// slash. Only an operand is a name: the lexer has already removed every redirection with its whole target word (`> result`,
+// `0< result`, `0<$(printf a b)`, `2>err.log`), so a test whose title equals a word of one keeps its count. `discovery` says node finds files itself: an operand without a test-file extension
+// (it may be a directory), a glob, or no operand at all (a bare `node --test`); a top-level entry with a test-file extension
+// is then a file entry too. This classifier never consults the disk or the working directory: the command may have changed
+// directory before the runner (`cd sub && node --test tests/`), so no path can be resolved or looked up reliably.
 function nodeTestFileNames(cmd) {
-  // the union of the file arguments of every `node --test` simple command in the row (a chain runs several)
-  const files = [], extra = [];
-  for (const segment of splitSimpleCommands(cmd)) {
-    const words = shellWords(segment);
-    const at = words.findIndex((w, i) => /(?:^|\/)node$/.test(w) && words.slice(i + 1).includes("--test"));
-    if (at < 0) continue;
-    const found = []; let flagsDone = false;
-    for (let i = at + 1; i < words.length; i++) {
-      const w = words[i];
+  const runs = nodeTestInvocations(cmd);
+  if (!runs.length) return null;
+  const names = new Set();
+  // An unparsed `node --test` command (a syntax error, another shell's syntax): its operands are unknown, so no entry can be
+  // told from a file entry. `refuse` makes every top-level entry a file entry: the run is refused, never credited for a test
+  // that may not have run. Discovery alone would not do: an extensionless file that registered no test would still count.
+  if (runs.unparsed) return { names, discovery: true, refuse: true };
+  let discovery = false;
+  for (const args of runs) {
+    let named = false, flagsDone = false;
+    for (let i = 0; i < args.length; i++) {
+      const w = args[i].value;
       if (!flagsDone && w === "--") { flagsDone = true; continue; }
-      if (/^(?:\d*|&)[<>]/.test(w)) { // a redirection is not a file argument, but its words are still candidates
-        if (/^(?:\d*|&)>{1,2}&?$|^<$/.test(w)) i++;
-        extra.push(w, words[i]);
+      if (!flagsDone && w.startsWith("-")) { if (NODE_VALUE_FLAGS.has(w)) i++; continue; } // a flag and its value name nothing, substituted or not
+      named = true;
+      // an operand with an expansion (`$F`, `"$F"`, `$(..)`) names something only the running shell knows, so no entry can be
+      // told from a file entry: refuse, as for an unparsed command. Discovery would still count an extensionless file.
+      // The exception: a quoted word whose expansion ends before its last "/" spells its basename, and a basename is all a name is.
+      if (args[i].expanded) {
+        const base = args[i].basename;
+        if (!base || /[*?[\]{}]/.test(base)) return { names, discovery: true, refuse: true };
+        if (!FILE_SHAPE.test(base)) discovery = true;
+        names.add(base);
         continue;
       }
-      if (!flagsDone && w.startsWith("-")) { if (NODE_VALUE_FLAGS.has(w)) i++; continue; }
-      if (!FILE_SHAPE.test(w) || /[*?[\]{}]/.test(w)) return null;
-      found.push(w);
+      if (/[*?[\]{}]/.test(w)) { discovery = true; continue; } // a glob node expands itself: not a name
+      if (!FILE_SHAPE.test(w)) discovery = true;
+      const name = lastSegment(w.replace(/\/+$/, "") || w);
+      if (name) names.add(name);
     }
-    if (!found.length) return null;
-    files.push(...found);
+    if (!named) discovery = true;
   }
-  if (!files.length) return null;
-  // Every candidate word, split also on each shell operator or redirection character (`<`, `>`, `|`, `;`, `&`, `(`, `)`): the
-  // shell hands node the file name without an attached redirection ("file.test.mjs</dev/null", "file.test.mjs>out.txt"),
-  // but the word as the command spells it still carries it. Matching more words than needed can only refuse a run.
-  // The union of two spellings: the words as the shell passes them (a quoted "a (1).test.mjs" keeps its parentheses), and those
-  // words split on the operator characters. A title is a file entry when its basename matches either; a larger set can only refuse.
-  const words = [...files, ...extra].filter((w) => typeof w === "string");
-  return new Set([...words, ...words.flatMap((w) => w.split(/[<>|;&()]/))].filter(Boolean).map(lastSegment));
+  return { names, discovery };
 }
 // Whether any simple command of the row is a `node --test` run: only then is a file-named TAP entry a file entry.
-const isNodeTestRun = (cmd) => splitSimpleCommands(cmd ?? "").some((seg) => { const w = shellWords(seg); return w.findIndex((x, i) => /(?:^|\/)node$/.test(x) && w.slice(i + 1).includes("--test")) >= 0; });
+const isNodeTestRun = (cmd) => nodeTestInvocations(cmd).length > 0;
 const lastSegment = (p) => p.slice(p.lastIndexOf("/") + 1);
 // When the command names no file, node discovers them: a top-level entry that ends in a test-file extension is a file entry,
 // whatever characters precede it (a discovered path may contain spaces). A real test titled so is refused, which fails safe.
@@ -393,7 +440,7 @@ function structuralFileEntryLines(lines) {
 function nodeFileEntries(text, cmd = "", strict = false) {
   const report = isNodeReport(text);
   if (!strict && !report && !isNodeTestRun(cmd)) return 0;
-  const names = nodeTestFileNames(cmd);
+  const target = nodeTestFileNames(cmd);
   const lines = text.split("\n");
   const structural = report ? structuralFileEntryLines(lines) : new Set();
   let count = 0;
@@ -405,7 +452,7 @@ function nodeFileEntries(text, cmd = "", strict = false) {
     const m = line.match(/^(?:✔|(ok \d+ -)) (.+?)(?: \([\d.]+m?s\))?\s*$/);
     if (!m) return;
     const title = m[1] ? m[2].replace(/\\([\\#])/g, "$1") : m[2];
-    const byName = names ? names.has(lastSegment(title)) : FILE_SHAPE.test(title);
+    const byName = target ? target.refuse || target.names.has(lastSegment(title)) || (target.discovery && FILE_SHAPE.test(title)) : FILE_SHAPE.test(title);
     count += byName || (report && m[1] && isAbsolutePath(title)) ? 1 : 0;
   });
   return count;
@@ -473,7 +520,13 @@ export function checkResult(check, row, { revision = null, cwd = null, environme
   }
   if (selected !== null && (!Number.isInteger(selected) || selected < 0)) selected = null;
   if (executed !== null && (!Number.isInteger(executed) || executed < 0)) executed = null;
-  const nonRun = testKind ? executed > 0 ? null : passedWithoutRunning(row, text) ?? (executed === 0 ? "zero executed tests" : null) : null;
+  // Node's own report with no executed test, once file entries are subtracted, is a non-run (PD-7). The report text alone decides
+  // it, once, before any branch on the row's kind: a static_assertion or manual_evidence tag, an `npm test` or other wrapper
+  // around `node --test`, a relayed or printed report (`cat node.tap`, `printf`, `| cat`) or a direct run all give the one
+  // reason below, and nothing read from the command can change it.
+  const nodeZero = executed === 0 && isNodeReport(text);
+  const nonRun = nodeZero ? "zero executed tests"
+    : testKind ? executed > 0 ? null : passedWithoutRunning(row, text) ?? (executed === 0 ? "zero executed tests" : null) : null;
   const infra = row.timed_out || [126, 127].includes(row.exit) || (row.exit !== 0 && infrastructureFailure(text));
   const execution = infra ? "infrastructure_failure" : nonRun ? "did_not_run" : executed > 0 || !testKind ? "ran" : "unknown";
   const result = { ...row, check_contract_version: 1, check_kind: kind, execution_status: execution, selected_count: selected, executed_count: executed, runner_adapter: adapter, expected_ids: check.expected_ids ?? (check.ac ? [check.ac] : []), evidence_revision: revision, cwd, environment, behavior: check.behavior ?? "unspecified", ...(nonRun ? { non_run: nonRun } : {}) };
@@ -481,7 +534,7 @@ export function checkResult(check, row, { revision = null, cwd = null, environme
   result.acceptance_valid = Boolean(kindValid && manualValid && !infra && !nonRun && (!testKind || executed > 0));
   if (!result.acceptance_valid)
     result.acceptance_reason = !kindValid ? `unknown check_kind ${kind}`
-      : !manualValid ? "manual_evidence missing or recorded for another revision"
+      : !manualValid && !nonRun ? "manual_evidence missing or recorded for another revision"
       : infra ? (row.timed_out ? "timed out" : [126, 127].includes(row.exit) ? `command not runnable (exit ${row.exit})` : "infrastructure failure in the output")
       : nonRun ? `exits without running a test: ${nonRun}`
       : `a behavioral test check whose output no runner adapter recognised, so the number of executed tests is unknown: emit a runner summary (pytest, jest/vitest, go test, cargo, dotnet, node --test, ...) or tag the check [static_assertion] in the plan if it does not run tests`;

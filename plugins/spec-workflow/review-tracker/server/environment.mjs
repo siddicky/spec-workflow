@@ -9,6 +9,7 @@ import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
 import { spawnSync } from "node:child_process";
+import { withFileLock } from "./workspace.mjs";
 
 export const RECIPE_DIR = ".spec-ralph";
 export const RECIPE_FILE = "environment.json";
@@ -381,15 +382,58 @@ export const readPassRecord = (stateDir, repo) => {
   return isObject(r) ? r : null;
 };
 
-// record: { recipe_sha256, base_commit, path_env, repos }; repos is the set of repos the preflight checked together
-export function writePassRecord(stateDir, repo, record) {
-  const stored = { ...record, repos: [...new Set((record.repos ?? []).map(String))].sort(), passed_at: new Date().toISOString() };
-  writeJson(passFile(stateDir, repo), stored);
-  return stored;
+// The generation (PD-1): one file per repo beside the pass record holding a random token. A preflight reserves a token before
+// it checks anything; a creation reserves a new one when it consumes a pass. A pass record is written only while the token
+// its preflight reserved is still the file's token, so a preflight that was replaced while it ran writes nothing.
+const genFile = (stateDir, repo) => path.join(stateRoot(stateDir), "preflight", `${keyOf(repo)}.gen`);
+const withGenLock = (stateDir, repo, fn) => {
+  const file = genFile(stateDir, repo);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  return withFileLock(`${file}.lock`, fn);
+};
+
+// -> the repo's current token, or null when none was ever reserved
+export function currentPassGeneration(stateDir, repo) {
+  try {
+    const token = fs.readFileSync(genFile(stateDir, repo), "utf8").trim();
+    return token || null;
+  } catch {
+    return null;
+  }
 }
 
-export function deletePassRecord(stateDir, repo) {
-  fs.rmSync(passFile(stateDir, repo), { force: true });
+// A new token for the repo, and no pass record: whatever the earlier token held is no longer current. -> the token
+export function reservePassGeneration(stateDir, repo) {
+  return withGenLock(stateDir, repo, () => {
+    const token = crypto.randomBytes(16).toString("hex");
+    const file = genFile(stateDir, repo);
+    const tmp = `${file}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`;
+    fs.writeFileSync(tmp, `${token}\n`);
+    fs.renameSync(tmp, file);
+    fs.rmSync(passFile(stateDir, repo), { force: true });
+    return token;
+  });
+}
+
+// record: { recipe_sha256, base_commit, path_env, repos }; repos is the set of repos the preflight checked together.
+// generation: the token reservePassGeneration returned to this preflight. The record is written, with the token, only while that
+// token is the repo's current one (checked under the lock that reserving takes); otherwise nothing is written and the answer is null.
+export function writePassRecord(stateDir, repo, record, generation) {
+  if (typeof generation !== "string" || !generation) return null;
+  return withGenLock(stateDir, repo, () => {
+    if (currentPassGeneration(stateDir, repo) !== generation) return null;
+    const stored = { ...record, generation, repos: [...new Set((record.repos ?? []).map(String))].sort(), passed_at: new Date().toISOString() };
+    writeJson(passFile(stateDir, repo), stored);
+    return stored;
+  });
+}
+
+// With a generation, only a record that holds that token is deleted (a newer preflight's record stays).
+export function deletePassRecord(stateDir, repo, generation) {
+  if (generation === undefined) return fs.rmSync(passFile(stateDir, repo), { force: true });
+  withGenLock(stateDir, repo, () => {
+    if (readPassRecord(stateDir, repo)?.generation === generation) fs.rmSync(passFile(stateDir, repo), { force: true });
+  });
 }
 
 // ---- workspace merge (PD-7)
