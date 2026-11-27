@@ -193,3 +193,28 @@ test("the project state, stage-4 row and final brief pins reject the reversed ru
   ];
   for (const edits of briefReversals) assert.throws(() => checkFinalBrief(reversed(flow, edits)), assert.AssertionError, JSON.stringify(edits));
 });
+
+// ---- spec-environment (plugin 0.23.0)
+
+test("P-25.1 spec-environment writes only after the operator's answer and approves only through the trial", () => {
+  const text = read("spec-environment");
+  assert.match(text, /^name: spec-environment$/m);
+  assert.match(text, /Write it/);
+  assert.match(text, /only on \*\*Write it\*\*/, "the file is written only on the operator's answer");
+  assert.match(text, /check --trial --expect <sha8> --approve/, "the approving round is the trial");
+  assert.match(text, /never runs `approve-environment\.mjs`/i, "it never runs the operator's terminal command");
+  assert.match(text, /Never `git add` it/);
+  assert.match(text, /A failed trial approves nothing/);
+  assert.match(text, /never read a git-ignored env file/i);
+});
+
+test("P-25.2 spec-flow lists spec-environment and only offers it; spec-ralph keeps its never-write rule and says a build never approves", () => {
+  const flow = read("spec-flow");
+  assert.match(flow, /"spec-guard" \| "spec-environment"/, "the Skill list includes it");
+  assert.match(flow, /spec-flow itself never writes or approves a recipe/);
+  const ralph = read("spec-ralph");
+  assert.match(ralph, /Never derive, write, trim or edit a recipe to make a build pass/);
+  assert.match(ralph, /A build never approves a recipe/);
+  assert.match(ralph, /never runs `check-environment\.mjs --approve`/);
+  assert.match(ralph, /\/spec-environment/);
+});

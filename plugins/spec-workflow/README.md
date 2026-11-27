@@ -15,12 +15,19 @@ A spec-first pipeline for Claude Code. Each stage writes a file you approve befo
 
 `/spec-ralplan`, `/spec-ralph` and `/spec-pr-review` make paid lane calls, and `/spec-ralph` gives its executors a full shell. They run only when you call them or approve them in `/spec-flow`. There is no `disable-model-invocation` flag, because spec-flow has to be able to invoke them after your go-ahead.
 
+## 0.23.0 — `/spec-environment` creates environment recipes (tracker 1.26.0)
+
+- **New command `/spec-environment <repo> | --workspace <root> [--plan <plan>] [--revise]`.** It surveys the repo, drafts an inline Compose recipe, shows it in full, writes `.spec-ralph/environment.json` on the operator's answer, then checks it, runs it once (setup commands and tools on the host, one deployment) and approves it after a full pass of that exact hash. A failed round is repaired and repeated; it stops and asks only after five failed rounds, when a fix would drop a service, tool or setup command or add a secret file, or when the repo's code cannot be built from the snapshot.
+- **`review-tracker/bin/check-environment.mjs`.** The static check runs the file rules and the deploy-time rules (`docker compose config` on a snapshot of HEAD) and starts nothing; `--trial` runs the preflight on a recipe that has no approval yet; `--trial --approve` records the approval after a full pass. It adds no MCP tool and no tracker version.
+- **Approval change.** An approval is recorded by the operator's terminal command or by `check-environment.mjs --trial --approve`. A build never approves a recipe, and spec-ralph still refuses to derive, write or edit one to make a build pass.
+- spec-flow offers `/spec-environment` at the stage-3 precondition when a repo has no approved recipe.
+
 ## 0.22.0 — a build proves its work locally (tracker 1.26.0)
 
 The release has six parts. Builds created by 1.26.0 follow them; a run opened before 1.26.0 resumes under its old rules, with no recipe, no proof gate and the property-pin rules, so an upgrade never changes a build in flight.
 
 - **Local proof gate.** A build needs `runtime` and every acceptance criterion, pin, Verification command and plan step with no criterion needs a deployment receipt from the approved environment, a manual procedure, or an `unprovable` reason the operator gave at creation. `complete` is refused while a claim has no receipt, and the report opens with a `## Proof` table naming each receipt and the revision it ran on.
-- **Environment recipe and its approval command.** One file per repo, `.spec-ralph/environment.json` (an inline Compose model, setup commands, services, tools, secret files). The operator approves its hash with `node review-tracker/bin/approve-environment.mjs <repo>` in a terminal; the tracker has no tool that records an approval, and creation is refused until the recipe is approved and a preflight passed. Secret files are copied into the worktrees and never into a snapshot.
+- **Environment recipe and its approval command.** One file per repo, `.spec-ralph/environment.json` (an inline Compose model, setup commands, services, tools, secret files). `/spec-environment` writes it, runs it once and approves it after a full pass; a hand-written recipe is approved by the operator with `node review-tracker/bin/approve-environment.mjs <repo>` in a terminal. The tracker has no tool that records an approval, and creation is refused until the recipe is approved and a preflight passed. Secret files are copied into the worktrees and never into a snapshot.
 - **`Builds on:`.** A plan step names the paths it relies on; each must be in the base commit's tree or declared by a step it depends on. A step with no line gets a warning.
 - **`spec-guard`.** A fourth stage after a build closed `complete`: it states a chosen known issue as a rule with bounds and a broken configuration, runs the model checker through a recording script, and writes the result to the guards file and the entry's status. Property pins move there; a new build refuses a plan with one.
 - **Plan-review cap rule.** In a diff-scoped review's last allowed cycle, a must-fix that is new in that cycle and was fixed and attested by another lane no longer holds the gate; it is listed as `not_blind_reviewed` for the approval record. A run whose cap is 1 stays held.
@@ -202,6 +209,7 @@ skills/spec-ralph/
 skills/spec-flow/              + scripts/preview_plan.mjs (build preview via spec-ralph's parser)
 skills/spec-deep-dive/         trace, then interview; the fix loop for known issues
 skills/spec-pr-review/         review someone else's PR: tracker lanes, codex cross-exam, local repro, draft queue
+skills/spec-environment/       author, trial and approve an environment recipe (bin/check-environment.mjs)
 review-tracker/                server/, bin/ runners, companions/, hooks/no-push, test/
 ```
 

@@ -10,9 +10,8 @@
 // Exit: 0 approved, 1 refused (invalid recipe, not a terminal, wrong text), 2 usage error.
 import fs from "node:fs";
 import path from "node:path";
-import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { loadRecipe, recordApproval, stateDirFor, RECIPE_DIR } from "../server/environment.mjs";
+import { loadRecipe, recordApproval, stateDirFor, excludeRecipeDir, RECIPE_DIR } from "../server/environment.mjs";
 
 export { stateDirFor };
 
@@ -53,25 +52,6 @@ function readLine(stream) {
     stream.on("error", onEnd);
     if (typeof stream.resume === "function") stream.resume();
   });
-}
-
-const gitOut = (dir, args) => spawnSync("git", ["-C", dir, ...args], { encoding: "utf8", env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
-
-// Add the recipe's directory to the repo's git exclude file when no rule ignores the recipe. -> true when it did
-function excludeRecipeDir(root) {
-  const rel = `${RECIPE_DIR}/environment.json`;
-  if (gitOut(root, ["check-ignore", "-q", "--", rel]).status === 0) return false;
-  const r = gitOut(root, ["rev-parse", "--git-path", "info/exclude"]);
-  if (r.status !== 0) return false;
-  const file = path.resolve(root, r.stdout.trim());
-  let current = "";
-  try {
-    current = fs.readFileSync(file, "utf8");
-  } catch {
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-  }
-  fs.writeFileSync(file, `${current}${current && !current.endsWith("\n") ? "\n" : ""}/${RECIPE_DIR}/\n`);
-  return true;
 }
 
 // The command's logic; the streams and environment are arguments so a test can drive it. -> the exit code

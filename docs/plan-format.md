@@ -184,14 +184,14 @@ The aliases of the repos this plan changes. Its presence makes the plan a multi-
 
 ## The environment recipe
 
-A build is proven locally, from one file per repo: `<repo>/.spec-ralph/environment.json`. You write it; the tracker never does. It is the only source of a build's deployment: `runtime.recipe`, `runtime.compose_file` and `setup_cmds` in `create_impl_run` are refused.
+A build is proven locally, from one file per repo: `<repo>/.spec-ralph/environment.json`. `/spec-environment` creates it: it surveys the repo, shows you the recipe, writes it on your answer, runs it once and approves it after a full pass. You can also write it by hand. The tracker never writes it. It is the only source of a build's deployment: `runtime.recipe`, `runtime.compose_file` and `setup_cmds` in `create_impl_run` are refused.
 
 ```json
 {
   "version": 1,
   "base_branch": "main",
   "setup_cmds": ["npm ci"],
-  "compose": { "services": { "app": { "image": "node:22", "command": ["npm", "start"] } } },
+  "compose": { "services": { "app": { "build": { "context": ".", "dockerfile_inline": "FROM node:22\nWORKDIR /app\nCOPY . .\nRUN npm ci" }, "command": ["npm", "start"] } } },
   "services": ["app"],
   "tools": [{ "name": "typecheck", "argv": ["npx", "tsc", "--noEmit"] }],
   "secret_files": [".env.test"]
@@ -208,7 +208,7 @@ A build is proven locally, from one file per repo: `<repo>/.spec-ralph/environme
 | `tools` | `{name, argv}` commands run in a worktree after setup; each must exit 0. |
 | `secret_files` | Repo-relative, git-ignored paths the harness copies from your checkout into every worktree it creates, before setup runs. Never into a snapshot, state, log or receipt. |
 
-**Approval.** The recipe's SHA-256 is what you approve. A build is refused until you run `node plugins/spec-workflow/review-tracker/bin/approve-environment.mjs <repo>` in a terminal: it prints what the recipe will run, and records the approval only when you type the first 8 characters of the hash. The refusal message gives the exact command; the orchestrator prints it as `! <command>` and never runs it. An edit makes the recipe unapproved again, and a build created under one hash cannot start deployments under another. The approval record lives in the tracker's state directory, outside the repo.
+**Approval.** The recipe's SHA-256 is what is approved. A build is refused until the recipe is approved, in one of two ways. `/spec-environment` approves it after a full trial of that exact hash (`bin/check-environment.mjs --trial --approve`: setup commands and tools run on the host, one deployment starts and stops, and nothing is approved if any item fails). Or, for a recipe you wrote by hand, you run `node plugins/spec-workflow/review-tracker/bin/approve-environment.mjs <repo>` in a terminal: it prints what the recipe will run, and records the approval only when you type the first 8 characters of the hash. `bin/check-environment.mjs <repo>` alone runs the same file and deployment rules on a draft without running anything, so a mistake shows before the first approval. The refusal message gives the exact command; a build never approves a recipe, and the orchestrator prints the terminal command as `! <command>` and never runs it. An edit makes the recipe unapproved again, and a build created under one hash cannot start deployments under another. The approval record lives in the tracker's state directory, outside the repo.
 
 **Before every build**, `preflight_impl_run` checks the approved recipe in a temporary worktree of the base commit (secret files, setup commands, tools, then a deployment with every listed service healthy) and records a pass. `create_impl_run` needs that pass; one pass allows one build.
 
