@@ -1,11 +1,11 @@
 ---
 type: operations guide
-title: Run Recovery and Operator Limits
-description: Diagnose blocked reviews and builds from tracker state and worker artifacts, recover without losing evidence, and know when unattended dispatch needs an operator.
+title: Run Recovery and Environment Troubleshooting
+description: Diagnose blocked reviews, builds and environment preflights from tracker state and worker evidence. Recover without changing approvals or racing an unattended dispatcher.
 tags: [recovery, operations, tracker, unattended builds]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-11-26T19:28:40.996Z
+    at: 2026-11-27T04:18:25.655Z
 sources:
   - id: openwiki-source-09160a15c85836458c6d2077
     resource: repo://.claude-plugin/marketplace.json
@@ -21,6 +21,8 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/bin/approve-environment.mjs
   - id: openwiki-source-0e11e55bb7db61651accf866
     resource: repo://plugins/spec-workflow/review-tracker/bin/check-delta.mjs
+  - id: openwiki-source-552a575d1cf79b9b27935e6c
+    resource: repo://plugins/spec-workflow/review-tracker/bin/check-environment.mjs
   - id: openwiki-source-9028d8f7b5a1959c522e724c
     resource: repo://plugins/spec-workflow/review-tracker/bin/decider.mjs
   - id: openwiki-source-064d3bba44cc671e44ea92f2
@@ -59,8 +61,16 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/test/cap-rule.test.mjs
   - id: openwiki-source-9f5e78eea8f3cc60012380f9
     resource: repo://plugins/spec-workflow/review-tracker/test/dispatch.mjs
+  - id: openwiki-source-9f1851ba66a05bb4dbd928d4
+    resource: repo://plugins/spec-workflow/review-tracker/test/env-preflight-cleanup-failure.test.mjs
+  - id: openwiki-source-039c240340145cf189e8d6ee
+    resource: repo://plugins/spec-workflow/review-tracker/test/env-preflight-direct-stop-retry.test.mjs
   - id: openwiki-source-e36eca066bfa699c6ef6f886
     resource: repo://plugins/spec-workflow/review-tracker/test/env-preflight-stop-retry.test.mjs
+  - id: openwiki-source-8d53f459267d98c4950a03cd
+    resource: repo://plugins/spec-workflow/review-tracker/test/env-preflight.test.mjs
+  - id: openwiki-source-cbb86eef78984002a0315209
+    resource: repo://plugins/spec-workflow/review-tracker/test/environment-check.test.mjs
   - id: openwiki-source-1f104322a1aaf33199c6e7f7
     resource: repo://plugins/spec-workflow/review-tracker/test/environment-secret-dockerfile.test.mjs
   - id: openwiki-source-1e4dfe3a9f6e77e8bed6e91d
@@ -77,6 +87,8 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/test/npm-untagged-zero-test.test.mjs
   - id: openwiki-source-bc86c7a63b5a441fea61ce62
     resource: repo://plugins/spec-workflow/review-tracker/test/orbstack.mjs
+  - id: openwiki-source-33c2a324a45c2423a3bfbf28
+    resource: repo://plugins/spec-workflow/review-tracker/test/orchestration.mjs
   - id: openwiki-source-a013ab626b658be44cc0c0a2
     resource: repo://plugins/spec-workflow/review-tracker/test/proof-report.test.mjs
   - id: openwiki-source-80e52fba71642617a44bcb2f
@@ -95,6 +107,8 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/test/step-clip-whole-lines.test.mjs
   - id: openwiki-source-183506df03d580fe097703fa
     resource: repo://plugins/spec-workflow/review-tracker/test/tlc-live.sh
+  - id: openwiki-source-efc3861f05f5a4bcda1147e1
+    resource: repo://plugins/spec-workflow/skills/spec-environment/SKILL.md
   - id: openwiki-source-a1ba83dad1c342147092f396
     resource: repo://plugins/spec-workflow/skills/spec-flow/SKILL.md
   - id: openwiki-source-26c0a8a17e67aec4c8b9a443
@@ -103,7 +117,7 @@ sources:
     resource: repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md
   - id: openwiki-source-e45e98009bb12669bb16aece
     resource: repo://plugins/spec-workflow/skills/spec-ralplan/SKILL.md
-generated: { by: "openwiki/0.9.0", at: "2026-11-26T19:28:40.996Z" }
+generated: { by: "openwiki/0.9.0", at: "2026-11-27T04:18:25.655Z" }
 ---
 
 Start with the run ID and the tracker that owns it. **A worker finishing is not the same as the tracker recording its result.** Conversely, an open run is not evidence that a worker is still alive. Read both before relaunching anything; use the tracker tools to change state, not edits to `tracker.json` or its indexes.
@@ -117,11 +131,39 @@ Start with the run ID and the tracker that owns it. **A worker finishing is not 
 
 For a build gate, use the **gate run ID** with `next_action` and the **build run ID** with `open_wave_gate`/`record_wave_gate`. If an earlier attempt left a gate cycle partly done, pick up the existing cycle rather than creating another review. See [Plan Review](../workflows/plan-review.md), [Build Waves](../workflows/build-waves.md), and [Tracker Runtime](../architecture/tracker-runtime.md).
 
-Use `list_runs` to check the ID and `server_version`. The current skills require tracker **1.26.0** (plugin **0.22.0**); if an installed plugin was updated but the active session reports an older or absent version, start a fresh session before creating a run. New builds use rules 2 and approved-environment proof; existing builds resume under their saved rules. In a [workspace](../workflows/multi-repo-builds.md), `.spec-ralph/state.json` locates runs and shows repo claims, but the run's own `tracker.json` wins if the two disagree.
+Use `list_runs` to check the ID and the active `server_version`. The current plugin is **0.23.0** and the stage 2 and 3 skills require tracker **1.26.0 or later**, including light and workspace runs. If the version is missing or too low, `spec-flow` reports a blocker and withholds Go. Reinstall or update the plugin if needed, then start a fresh Claude Code session and check again: a running server keeps its startup version. Pass `min_server_version: "1.26.0"` on creation as a second guard, not a substitute for `list_runs`: old servers can silently ignore it. New builds use rules 2 and approved-environment proof; existing builds resume under their saved rules. In a [workspace](../workflows/multi-repo-builds.md), `.spec-ralph/state.json` locates runs and shows repo claims, but the run's own `tracker.json` wins if the two disagree.
 
 **Check worker evidence in the paths returned by the tracker.** A lane with saved `status: running` may report `starting` (up to two minutes before a process record appears), `running`, `finished_unrecorded`, or `interrupted`. Check `procs`, the assigned attempt's `lane.pid` and executor process record, `result.json`, `executor.out`, and setup/check logs. Wait while the worker is live. Record a usable result with `record_lane_iteration`; a stale or malformed result or one reporting a runner-level error is not a completed iteration. For an attester, inspect `lanes[].attest.output_file` for its `ATTEST` verdict (and flag answers); for a merge, inspect `waves[].merge_assigned` for `merge.pid`, `result.json` and `wave-merge.err`. An assigned merge with a runner error is reassigned after fixing the cause, not recorded as failed verification. Attempt IDs, result hashes and timeout reasons preserve which result was used; a missing or mismatched previous recorded result stops the next assignment rather than silently dropping context.
 
 For a timeline rather than live liveness, run the read-only `node plugins/spec-workflow/review-tracker/bin/ready-time.mjs <tracker.json | run-dir> [--json] [--now <iso>]`. It separates worker time from ready time waiting on orchestration, a decision, or a pause; the gap from output completion to recording can be ready time. It reads explicit intervals, derives them from legacy events, or combines both. A lane waiting while a sibling works is not added to wall-clock idle time. If a successful tool response says capture is degraded, use `retry_experiment_capture`, even after close; do not replay the committed mutation. See [Experiment Capture](experiment-capture.md).
+
+## Diagnose an environment blocker before starting a build
+
+A rules-2 build needs an approved `<repo>/.spec-ralph/environment.json` for **every repo the plan changes**. It takes setup and deployment from those recipes, not from `setup_cmds`, `runtime.recipe`, `runtime.compose_file`, or a discovered Compose fallback. A build **does not create, modify, or approve recipes**. At the [stage 3 checkpoint](../workflows/spec-lifecycle.md), `spec-flow` offers **Create the recipe** or **Stop** when an approved recipe is missing; only on the operator's answer does it start `/spec-environment`. If `/spec-ralph` was invoked directly, report the blocker, point to `/spec-environment` and stop. The approval command printed in a tracker refusal cannot create a missing file or cure an invalid one.
+
+### Choose the approval path outside the build
+
+| Path | What it actually does |
+| --- | --- |
+| **Hand-written recipe** | The operator runs `node plugins/spec-workflow/review-tracker/bin/approve-environment.mjs <repo>` in a terminal. The command validates the file, lists services, host commands, secret **paths** and the SHA-256, then requires TTY stdin and exactly the first eight hex characters as printed, with no surrounding spaces. It rechecks the bytes before recording the full hash. It does not run setup, tools, or a deployment. Check that the recipe is untracked and ignored (KI-12). |
+| **`/spec-environment`** | Run only on the operator's request or checkpoint answer, never from a build or review. Stop if a build owns any target repo; warn about affected open reviews. With OrbStack available, survey and show the entire draft and what it will execute. Write only on **Write it**, in the main checkout, never stage it, and stop if Git tracks it. Use `--revise` to change an already approved recipe. |
+
+After **Write it**, the skill runs [the static checker](../../plugins/spec-workflow/review-tracker/bin/check-environment.mjs), which reports existence, approval and hash, validates `base_branch`/HEAD and the resolved Compose model against a temporary HEAD snapshot, and reports workspace collisions and image-only service warnings. It runs no recipe command and starts no container. Then it uses `--trial --expect <sha8>` (workspace: `--expect alias:sha8,alias:sha8`). The checker compares the supplied prefixes to the static result before running host setup/tools and a temporary deployment. Keep the files stable throughout; the trial loads them separately. **Write it** covers repairs and retry without another Go: read only the tail of the named failure log, summarize changes without copying output, and repeat validation and trial. Stop and ask after five failed rounds, if a repair would drop a service, setup command or tool or add a secret file, or if the repo's code cannot be built from the snapshot.
+
+The approving round uses `--trial --expect <sha8> --approve`, never the hand-written approval command. This requires a full pass, including cleanup, and records the full hash actually trialled only if the file still matches. If any workspace item fails or any recipe changed during the trial, no new approval is written. The writes themselves are per repo; if recording fails, inspect the returned `approved` list before retrying. Later edits invalidate the approval for the changed bytes. Neither approval path, nor a trial by itself, grants a **build preflight pass**. The [checker fixtures](../../plugins/spec-workflow/review-tracker/test/environment-check.test.mjs) cover a wrong expected hash, a tracked recipe on the approving path, failed workspace trials, edits during a trial, and a successful approval without a build pass.
+
+### Run and interpret build preflight
+
+Run `preflight_impl_run` with the same plan, repo/workspace target, runtime and login `path_env` intended for `create_impl_run`. For a new build it checks the proposed run first; only if those checks clear does it run the approved recipes end to end. No implementation run, integration branch or lane is created. Inspect `ready`, any build `problems`, and each `environment` item by `kind`, `item`, `ok`, `detail` and workspace repo alias where present. The environment checks use detached worktrees at the base commits: copy declared secret files from the checkouts for host commands, run setup and tools with the supplied PATH, then start one deployment (the union for a workspace) and report each listed service's running and health status. An item failing does not hide the other results.
+
+| Signal | Safe response |
+| --- | --- |
+| Recipe absent, invalid, no approval record, or hash differs | Inspect the specific reason and the file in the main checkout. Use the checkpoint/approval path above, not an inline replacement. For a missing record, also check that the tracker and CLI are using the intended `REVIEW_TRACKER_STATE_DIR`. For an **open** rules-2 build, keep its pinned recipe; a different re-approved hash needs a new build, not a resume. |
+| Wrong base, or no matching pass after approval | Check that `HEAD` is at the tip of the recipe's `base_branch`. A pass is bound to the recipe hash, base commit, exact `path_env` string and set of repos; a changed input needs another preflight for the intended request. A PATH mismatch is not an approval problem. Each new-build preflight clears prior pass records for its request before checking, and successful creation consumes them. Do not overlap preflights for intersecting repos (KI-22). |
+| `secret_file`, `setup_cmd`, `tool`, deployment start or `service` failed | Inspect the named item. Provide missing declared files in the checkout without exposing their contents; for a command that cannot start, check its executable on the supplied PATH. For a failed or timed-out command, inspect the retained log path in `detail` locally. Both output streams can contain secrets (KI-6); the command result reports status, not the log text. Success removes the temporary logs. |
+| Deployment `stop` failed, including cleanup after a failed start | Keep the managed Compose state. After Docker recovers, call `stop_deployment` with the **preflight deployment's** `{run_id, deployment_id}` from `deployment` or the stop detail, against the tracker/store that owns it. These are not IDs for a build or its gate. Worktree cleanup still runs; do not delete the retained deployment state or tear down unrelated projects. Re-run preflight for a pass after cleanup. |
+
+The [preflight fixtures](../../plugins/spec-workflow/review-tracker/test/env-preflight.test.mjs) exercise combined failures, workspace service health and stale pass inputs. The [cleanup fixture](../../plugins/spec-workflow/review-tracker/test/env-preflight-cleanup-failure.test.mjs) covers retained Compose state after both a successful and a failed start; the [stop retry fixture](../../plugins/spec-workflow/review-tracker/test/env-preflight-stop-retry.test.mjs) drives the managed retry after Docker recovers.
 
 ## Choose the smallest recovery
 
@@ -142,7 +184,7 @@ Inspect `remote_incidents`, the before/after evidence in `remote-refs/<sha256>.t
 
 ## Unattended dispatch: who takes the decision?
 
-`node plugins/spec-workflow/review-tracker/bin/dispatch.mjs --run <run_id>` is an MCP stdio client, not a second tracker or a model. It uses `--state-dir`, then `REVIEW_TRACKER_STATE_DIR`, then the launcher default (`${XDG_STATE_HOME:-~/.local/state}/review-tracker`). Authorization is saved on the run (`create_impl_run` with `unattended: true`, or `set_unattended`); the CLI command itself gives no authorization. The dispatcher rechecks open/unpaused/authorized state on each round. It takes an exclusive `dispatch.lock` in `output_dir`, replaces a stale local holder, and refuses a live holder or a lock from another host. The lock coordinates dispatchers, not every possible operator session. Start only on the operator's Go. While dispatch is driving, inspect status or pause it rather than competing for mutations. Keep the host awake for unattended work (on macOS, the skill suggests `caffeinate -i`).
+`node plugins/spec-workflow/review-tracker/bin/dispatch.mjs --run <run_id>` is an MCP stdio client, not a second tracker or a model. It uses `--state-dir`, then `REVIEW_TRACKER_STATE_DIR`, then the launcher default (`${XDG_STATE_HOME:-~/.local/state}/review-tracker`). Authorization is saved on the run (`create_impl_run` with `unattended: true`, or `set_unattended`); the CLI command itself gives no authorization. The dispatcher rechecks open/unpaused/authorized state on each round. It takes an exclusive `dispatch.lock` in `output_dir`, replaces a stale local holder, and refuses a live holder or a lock from another host. The lock coordinates dispatchers, not every possible operator session. Start only on the operator's Go. While dispatch is driving, inspect status or request a pause rather than competing for mutations. Before manual recovery, wait for dispatch and any active decider session to exit; then re-read status and check detached workers. A pause does not cancel work already started. Keep the host awake for unattended work (on macOS, the skill suggests `caffeinate -i`).
 
 ```mermaid
 flowchart TD
@@ -150,24 +192,29 @@ flowchart TD
     Allowed -->|No| Stop["Stop and report why"]
     Allowed -->|Yes| Human{"Remote hold or non-complete close?"}
     Human -->|Yes| Stop
-    Human -->|No| Judge{"Decision pending?"}
+    Human -->|No| Judge{"Other decision pending?"}
+    Judge -->|Yes| Enabled
     Judge -->|No| Ready{"Mechanical action ready?"}
-    Ready -->|Yes| Act["Call tracker and launch assigned worker"]
+    Ready -->|Yes| Act["Call tracker and launch worker if assigned"]
     Act -->|State advanced| Read
     Act -->|Refusal or unchanged actions| Stop
-    Ready -->|No| Worker{"Worker live or starting?"}
+    Act -->|Route picked nothing| Enabled
+    Ready -->|No| Gone{"Worker vanished?"}
+    Gone -->|Yes| Enabled
+    Gone -->|No| Worker{"Worker still in flight?"}
     Worker -->|Yes| Read
-    Worker -->|No| Enabled{"Decider enabled and within cap?"}
-    Judge -->|Yes| Enabled
+    Worker -->|No| Enabled{"Decider enabled?"}
     Enabled -->|No| Stop
-    Enabled -->|Yes| Session["Run one headless decision session"]
-    Session --> Same{"Same decision left twice?"}
-    Same -->|Yes| Pause["Pause run and exit with code 2"]
-    Same -->|No| Read
+    Enabled -->|Yes| Same{"Same decision left twice?"}
+    Same -->|Yes| Pause["Request pause and exit with code 2"]
+    Same -->|No| Cap{"Session cap reached?"}
+    Cap -->|Yes| Stop
+    Cap -->|No| Session["Hand off to one headless decision session"]
+    Session --> Read
 ```
 *Dispatcher decision flow: tracker state controls each round; the dispatcher takes routine actions, the decider handles eligible judgment, and operator-only stops stay outside both.*
 
-The mechanical calls are `route_wave` with explicit candidates and the assign/record pairs for lane iterations, attestations and wave merges. Assignments return commands; the dispatcher launches detached workers, waits on their process/output evidence, and records against the same assignment. Restarting dispatch can pick up an assignment that a previous dispatcher or interactive session already launched. `--dry-run` previews without writes, `--once` takes a bounded mechanical tick without a decider, and `--no-decider` hands decisions back to a session. `--max-actions` bounds mechanical calls, not how long an already detached worker can run.
+The mechanical calls are `route_wave` with explicit candidates and the assign/record pairs for lane iterations, attestations and wave merges. A routing proposal, an affected replan action, or a hint to fix the cause first is not mechanical. A paused run leads with `unpause_impl_run` and offers no mechanical actions, even though operators can still record. Dispatch handles decisions before routine work, with operator-only decisions taking precedence. Otherwise it takes one ready action and re-reads status; without a ready action, a vanished worker goes to decision handling rather than an endless wait. Assignments return commands; the dispatcher launches detached workers, waits on their process/output evidence, and records against the same assignment. Restarting dispatch can wait for or record an assignment that a previous dispatcher or interactive session already launched. `--dry-run` previews without writes, `--once` takes a bounded mechanical tick without a decider, and `--no-decider` hands decisions back to a session. `--max-actions` bounds mechanical calls, not how long an already detached worker can run.
 
 By default a decision starts a **paid** `claude -p` session in the repo or workspace. It loads this checkout's plugin and uses the same state directory. It can drive a gate (including foreground gate reviewers, reconciliation and recording), replan, recover a vanished worker or transient merge, make a routing proposal, or close as `complete`. The dispatcher makes no tracker calls while the session runs; after it exits, it can launch newly assigned build workers the session left unstarted, provided dispatch is still authorized and unpaused. A remote hold, a non-`complete` close, an existing pause, revoked authorization, or the session cap stops dispatch rather than going to the decider. The skill also tells the decider to pause instead of waiving checks, forcing a held gate or changing caps. Those instructions and CLI denials are guardrails, **not a shell sandbox**.
 
@@ -189,7 +236,7 @@ The [harness issue ledger](../../.claude/specs/harness-realign.known-issues.md) 
 | KI-8 | Publishing, deleting, then recreating a run ref at the same commit can reuse a previously resolved snapshot-pair incident. An empty `remote_holds` list is not proof the ref wasn't recreated. Check actual remote history before proceeding. The repeat-ref test covers a different case: an earlier external change can become a hold once its commit is local. |
 | KI-10 | At an OPEN cap-exception gate, the `next_action` close reason can omit `not_blind_reviewed` findings. Read `gate_status` and explicitly name them in the approval record; `gate_at_close` preserves the list. |
 | KI-11 | A relative Dockerfile under an **absolute** local build context can escape the declared-secret reference check during approval. Inspect the resolved Dockerfile path before approving; use a repo-relative context and keep the Dockerfile separate from secret files. The relative-context regression does not cover the absolute case. |
-| KI-12 | `approve-environment` can report success even for a tracked recipe: an exclude rule does not untrack it. Check `git ls-files` and `git check-ignore`; have the operator remove it from the index while retaining the local file, verify it is ignored, and preflight again. |
+| KI-12 | The terminal `approve-environment` command can report success for a tracked recipe: an exclude rule does not untrack it. The `check-environment --trial --approve` path **does** refuse a tracked recipe. Check `git ls-files` and `git check-ignore`; have the operator remove it from the index while retaining the local file, verify it is ignored, and preflight again. |
 | KI-15, KI-19 | `guard-record` uses the last exact-slug match in the provided tracker file. It can judge the wrong build or say “has no build” on a non-normalized slug or a later tracker. Use the archived tracker of the intended complete build and its saved slug; confirm the matching spec and issue first. |
 | KI-16, KI-17 | Guard recording is not a general Markdown-table or TLA parser. It rewrites the last pipe-delimited cell and can misread escaped pipes there; a blank/unindented continuation can truncate the printed invariant. Check the selected row, recorded status and full `Rules.tla` before relying on the guard summary. |
 | KI-21 | Workspace preflight sets up each repo as its temporary worktree is made; early setup/tool commands can fail reading a later repo through `$SPEC_RALPH_WS` even though the merge works. Make preflight setup self-contained and keep the cross-repo check at merge; rerun preflight. |
@@ -197,11 +244,11 @@ The [harness issue ledger](../../.claude/specs/harness-realign.known-issues.md) 
 | KI-32 | Exact `Builds on:` matching can refuse a directory only implied by a dependency's `Files:`, a `path:line` citation or bold `nothing (new)`. Cite the actual backticked file or use plain `nothing (new)`; preview and get the corrected plan approved. |
 | KI-35, KI-37 | Malformed `Files:` text can still influence stored routing or tamper declarations despite a warning. A long single step line can be dropped by whole-line clipping, leaving little prose in a prompt. Use valid repo-relative paths, wrap long prose, and preview before approving. |
 | KI-38 | A comment immediately after `)` can trigger the `tlc-check.sh` refusal despite being a comment. Put it on its own line or remove it; move real property checks to `spec-guard`. |
-| **KI-42** | Host checks pass in `result.json` but fail in the approved environment (the recorded example was Node 26 on host vs Node 22). `record_lane_iteration` refuses without verified receipts, yet `reset_lane` refuses the finished iteration. With dispatch stopped, **relaunch the same assigned iteration and call `reset_lane` while it is in flight**, then reassign through the tracker and fix the environment-sensitive check. Don't fabricate a receipt or change the approved recipe just to get a pass. |
+| **KI-42** | Host checks pass in `result.json` but fail in the approved environment (the recorded example was Node 26 on host vs Node 22). `record_lane_iteration` refuses without verified receipts, yet `reset_lane` refuses the finished iteration. First stop dispatch and preserve the host result, command logs and blocked receipt: the relaunch clears the old `result.json`. **Relaunch the same assigned iteration** using `lanes[].launch.command`; once its process record appears, **call `reset_lane` while it is still in flight**. Then reassign through the tracker and fix the environment-sensitive check. Don't fabricate a receipt or change the approved recipe just to get a pass. |
 | KI-47 | The plan-format proof example can differ from the generated `## Proof` section. Read the actual report's revision, receipt and “Not shown locally” entries; don't infer failure from the layout. |
 | KI-49 | Handover moves reproductions to a replacement task but can keep duplicate files; handing one to a task already done does not guarantee it ran. Check the Reproductions section and make sure the intended regression is a verified merge check before relying on it. |
 | KI-52 | Manifest/marketplace text still advertises property pins; the live OrbStack case label for another claim does not isolate that refusal. Use current rules-2 workflow docs and the focused claim-mismatch test, not those labels. |
-| **KI-53** | Two distinct false greens remain possible: a Node test explicitly tagged `static_assertion` can be credited even with executed count zero, and an extensionless reproduction can be credited if its file-only output is a bare relative entry such as `ok 1 - unit` with no preceding `1..0`. Use a behavioral/regression tag for tests, conventional test-file extensions, and confirm a real test body ran. Current tests **do** reject untagged npm-wrapped file-only Node TAP with the structural marker, the absolute-path extensionless TAP shape, and ordinary zero-test merge reproductions the parser recognizes. Those are not the two KI-53 shapes. |
+| **KI-53** | Two distinct false greens remain possible: a Node test explicitly tagged `static_assertion` can be credited even with executed count zero, and an extensionless reproduction can be credited if its file-only output is a bare relative entry such as `ok 1 - unit` with no preceding `1..0`. Use `[behavioral_test]` or `[regression_check]` for commands meant to run tests, keep conventional test-file extensions, and inspect runner output for a real test body rather than relying on exit 0 or a single TAP `ok` entry. Current tests **do** reject untagged npm-wrapped file-only Node TAP with the structural marker, the absolute-path extensionless TAP shape, and ordinary zero-test merge reproductions the parser recognizes. Those are not the two KI-53 shapes. |
 | KI-54 | A genuine top-level Node TAP test titled like an absolute path (e.g. `/api/users`) can be treated as a file entry and wrongly refused. Rename the test title so it isn't a bare path. |
 
 **Historical entries now covered or narrowed.** KI-3's substring refusal is replaced by a checker-name boundary match (KI-38 remains). KI-13 canonicalizes secret paths; KI-18 requires `base_branch`; KI-23 places secrets again after each lane worktree preparation. For KI-14, build approval/preflight and the approval CLI now share the approval-directory resolver even on direct launch; the direct server's default **run index** directory still differs from the launcher, so explicitly align `REVIEW_TRACKER_STATE_DIR` when switching entrypoints. KI-50's untagged npm wrapper is inferred from recognized Node report output and the tested file-only TAP shape is refused. The ledger marks KI-29 (workspace gate environment hash), KI-30 (missing-proof report), KI-31 (invalid `Files:` warning rather than refusal), KI-40 (legacy resume test), KI-41 (test paths) and KI-51 (all rows sharing a reproduction command become strict) fixed. The old tracker reliability notes about *no* reproduction handover or *no* merge executed-count check are superseded; KI-2, KI-49 and KI-53 describe narrower limits.

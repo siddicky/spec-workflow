@@ -5,7 +5,7 @@ description: Install Spec Workflow in Claude Code, verify the live review tracke
 tags: [Claude Code, spec workflow, review tracker, quickstart]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-11-26T19:28:40.996Z
+    at: 2026-11-27T04:18:25.655Z
 sources:
   - id: openwiki-source-09160a15c85836458c6d2077
     resource: repo://.claude-plugin/marketplace.json
@@ -23,6 +23,10 @@ sources:
     resource: repo://plugins/spec-workflow/.claude-plugin/plugin.json
   - id: openwiki-source-85272c0d19b17d10c89f17c1
     resource: repo://plugins/spec-workflow/.mcp.json
+  - id: openwiki-source-98d71025b77487724cd7b4f3
+    resource: repo://plugins/spec-workflow/README.md
+  - id: openwiki-source-552a575d1cf79b9b27935e6c
+    resource: repo://plugins/spec-workflow/review-tracker/bin/check-environment.mjs
   - id: openwiki-source-fca918fe3996ebc9dd969a7e
     resource: repo://plugins/spec-workflow/review-tracker/bin/review-tracker.sh
   - id: openwiki-source-0e0fd0da03255e056218ba92
@@ -31,24 +35,30 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/server/orbstack.mjs
   - id: openwiki-source-414b714eca3b326710951069
     resource: repo://plugins/spec-workflow/review-tracker/server/review-tracker.mjs
+  - id: openwiki-source-cbb86eef78984002a0315209
+    resource: repo://plugins/spec-workflow/review-tracker/test/environment-check.test.mjs
   - id: openwiki-source-e896d4d70e023a124f48bf08
     resource: repo://plugins/spec-workflow/review-tracker/test/launcher.sh
   - id: openwiki-source-7ba7409729c2f116d763a29c
     resource: repo://plugins/spec-workflow/review-tracker/test/realign-e2e.test.mjs
   - id: openwiki-source-7ed42e1d9ce646b6b1be4455
     resource: repo://plugins/spec-workflow/review-tracker/test/release.test.mjs
+  - id: openwiki-source-efc3861f05f5a4bcda1147e1
+    resource: repo://plugins/spec-workflow/skills/spec-environment/SKILL.md
   - id: openwiki-source-a1ba83dad1c342147092f396
     resource: repo://plugins/spec-workflow/skills/spec-flow/SKILL.md
   - id: openwiki-source-23d65fa44eb076b792ff6ab9
     resource: repo://plugins/spec-workflow/skills/spec-pr-review/SKILL.md
   - id: openwiki-source-8b189db4d3651f20a30b25df
     resource: repo://plugins/spec-workflow/skills/spec-ralph/SKILL.md
-generated: { by: "openwiki/0.9.0", at: "2026-11-26T19:28:40.996Z" }
+generated: { by: "openwiki/0.9.0", at: "2026-11-27T04:18:25.655Z" }
 ---
 
 # Spec Workflow Quickstart
 
-This guide covers **Spec Workflow 0.22.0 / review-tracker 1.26.0** (PR #28, `83f3679`). The Claude Code plugin ships the workflow skills, the local `review-tracker` MCP server, and an `orbstack` MCP entry point that exposes only the deployment tools from the same server code. The separately installed Orca panel is a UI, not another tracker.
+This guide covers **Spec Workflow 0.23.0 / review-tracker 1.26.0**. The Claude Code plugin ships the workflow skills, the local `review-tracker` MCP server, and an `orbstack` MCP entry point that exposes only the deployment tools from the same server code. The separately installed Orca panel is a UI, not another tracker.
+
+**What changed:** [0.22.0](../plugins/spec-workflow/README.md#0220--a-build-proves-its-work-locally-tracker-1260) introduced approved environment recipes and the local proof gate for new builds; it moved model checking of known issues out of build pins and into optional `spec-guard`. Runs opened before tracker 1.26.0 resume under their original rules. **0.23.0** adds `/spec-environment` to set up or revise recipes outside a build, without changing the tracker version or adding an MCP tool. Use the skill instructions for current behavior, not the manifest descriptions.
 
 ## Install and verify the running tracker
 
@@ -62,7 +72,7 @@ This guide covers **Spec Workflow 0.22.0 / review-tracker 1.26.0** (PR #28, `83f
 2. If you previously registered a user-scoped standalone tracker, remove it from a terminal with `claude mcp remove review-tracker -s user`. **Start a new Claude Code session** after installing or updating; a live session keeps the server it started with.
 3. Check that `claude mcp list` shows `plugin:spec-workflow:review-tracker` connected. In the new session, ask Claude to call `mcp__plugin_spec-workflow_review-tracker__list_runs` with `{}` and report `server_version`. Expect `1.26.0` for this release; plan review, builds (including light mode), and PR review require at least that version. An absent version also blocks: old servers can ignore `min_server_version`. If the tool is missing, check for `--strict-mcp-config` or a project override as well as plugin installation and launcher errors.
 
-**Prerequisites.** The [launcher](../plugins/spec-workflow/review-tracker/bin/review-tracker.sh) needs Node 22 or newer. It uses `REVIEW_TRACKER_NODE` if set; otherwise it tries `node` on `PATH`, then conventional nvm and Homebrew locations. If the `PATH` binary is too old, set an explicit newer binary; version validation happens after selection. For the default paid lanes, have `claude` and `codex` installed and signed in on the login `PATH`; add `muse` or `grok` only if selected. For builds, also have Git, the repo's check tools on that `PATH`, and Docker with a working `orbstack` context for local deployments. Browser QA uses `npx` for a private Playwright MCP. PR review uses `gh` with access to the target PR.
+**Prerequisites.** The [launcher](../plugins/spec-workflow/review-tracker/bin/review-tracker.sh) needs Node 22 or newer. It uses `REVIEW_TRACKER_NODE` if set; otherwise it tries `node` on `PATH`, then conventional nvm and Homebrew locations. If the `PATH` binary is too old, set an explicit newer binary; version validation happens after selection. For the default paid lanes, have `claude` and `codex` installed and signed in on the login `PATH`; add `muse` or `grok` only if selected. For builds, also have Git, the repo's check tools on that `PATH`, and Docker with a working `orbstack` context for local deployments. Browser QA uses `npx` for a private Playwright MCP. PR review uses `gh` with access to the target PR and a local checkout of its repo.
 
 ## Start with an idea, or resume by slug
 
@@ -70,17 +80,29 @@ From the target project, try `/spec-flow add a --json flag to the export command
 
 ```mermaid
 flowchart LR
-    Trace["Optional: spec-deep-dive"] --> Interview["1. spec-interview"]
+    Trace["0. Optional: spec-deep-dive"] -->|Trace| Interview["1. spec-interview"]
     Interview -->|Approved spec| Plan["2. spec-ralplan"]
-    Plan -->|Approved plan| Build["3. spec-ralph"]
+    Plan -->|Approved plan| Ready{"Approved recipes for all affected repos?"}
+    Ready -->|Yes| Build["3. spec-ralph"]
+    Ready -->|No| Setup["Unnumbered: offer spec-environment"]
+    Setup -->|Recheck| Ready
     Build -->|Build closed complete| Guard["4. Optional: spec-guard"]
 ```
 
-The arrows show what each next stage needs, not automatic transitions. An idea starts at the interview; an unexplained failure can start with a deep dive and its trace.
+The arrows show prerequisites, not automatic transitions: an idea starts at the interview; an unexplained failure can start with a deep dive and its trace.
 
-The interview produces `.claude/specs/<slug>.md`; planning produces the reviewed `.claude/specs/<slug>.plan.md`. The build routes worktree tasks in waves, checks and reviews their merges, and hands back a **local** `spec-ralph/<slug>-<run8>/integration` branch and `.spec-ralph/report.md`. Guard checks only the known issues the operator selects after a `complete` build and records results in `<slug>.guards.md` beside the spec. It is not required for delivery. To review someone else's PR, use the separate `/spec-pr-review` route: it uses the shared tracker and local evidence to prepare a draft for operator review, not to edit the PR or post on the operator's behalf.
+**Approval checkpoints.** Spec Flow briefs the exact next action, lanes, cost, and blockers, then waits for an explicit **Go**. That Go does not approve the spec or plan on your behalf, cover a changed brief, or opt you into unattended paid decisions.
 
-**Approval and handoff.** Spec Flow briefs the exact next action, lanes, cost, and blockers, then waits for an explicit **Go**. That Go does not approve the spec or plan on your behalf, cover a changed brief, or opt you into unattended paid decisions. A new build needs an operator-approved `.spec-ralph/environment.json` in each affected repo and a matching passing preflight. Run the approval command the tracker prints yourself. `complete` requires current verified deployment receipts for claims with checks; operator-supplied reasons for claims that cannot be shown locally are recorded separately. Inspect the report and branch before you merge, push, or open a PR yourself; the workflow does none of those delivery steps.
+**Before stage 3.** Each affected repo needs an approved `.spec-ralph/environment.json`. If one is missing, invalid, or unapproved, Spec Flow offers [spec-environment](../plugins/spec-workflow/skills/spec-environment/SKILL.md) rather than starting the build. You can also request it directly: `/spec-environment <repo> | --workspace <root> [--plan <plan>] [--revise]`. It shows the draft inline Compose recipe before writing, then checks it, trials host setup and tools plus a local deployment, and records approval only for the exact hash that passed. An edit invalidates that approval. For a hand-written recipe, the operator runs the approval command the tracker prints. The build never writes or approves a recipe, and approval does not replace its own passing preflight against the same recipe, base commit, login `PATH`, and repo set.
+
+**PR review is separate.** To review someone else's PR, use `/spec-pr-review` or give its reference to `/spec-flow`, which uses the PR review brief and waits for Go. This route uses the shared tracker and local evidence to prepare a draft for the operator, not to edit the PR or post the review.
+
+## Find your artifacts and inspect the handoff
+
+- **Spec and plan:** `.claude/specs/<slug>.md` and `.claude/specs/<slug>.plan.md` are the operator-approved contracts. Look beside them for `<slug>.trace.md` if there was an investigation and `<slug>.known-issues.md` for deferred issues. Single-repo plan review state lives in `review-run/tracker.json`; workspace plan review state lives under `<workspace>/.spec-ralph/reviews/<slug>/review-run/`.
+- **Build:** `spec-ralph` routes worktree tasks in waves, checks their merges, and runs gate review. In one repo, look for `<repo>/.spec-ralph/tracker.json`, `.spec-ralph/report.md`, and lane, wave, and gate output under `.spec-ralph/<run8>/`. For a workspace build, use `<workspace>/.spec-ralph/runs/<run8>/` and the `state.json` index under the workspace's `.spec-ralph/`.
+- **Proof and delivery:** `complete` requires the latest qualifying receipt for each checked claim on the merged revision to be verified and come from a deployment of the approved recipe. If a claim cannot be shown locally, the operator must supply the reason at creation; the report lists it as **not shown locally**. The final brief gives the outcome, integration branch logs, report, receipts, and open work. Inspect the **local** `spec-ralph/<slug>-<run8>/integration` branch and report; in a workspace, the branches belong together and should be merged in dependency order. Delivery merges, pushes, and opening a PR are the operator's steps.
+- **Optional guard:** After a build closes `complete`, the final brief can offer `spec-guard` for the known issues the operator picks. It writes `<slug>.guards.md` beside the spec and updates the chosen entries' statuses. It is not required for delivery.
 
 ## Go straight to the guide for your task
 
@@ -92,7 +114,8 @@ The interview produces `.claude/specs/<slug>.md`; planning produces the reviewed
 | Change multiple repos | [Multi-repo builds](workflows/multi-repo-builds.md): use a `.spec-workspace.json` root, one repo per step, and one local integration branch per repo. Do not use `--light`. |
 | Review someone else's PR and hand off a draft | [PR review](workflows/pr-review.md) |
 | Trace MCP dispatch, persistence, or deployment evidence | [Tracker runtime](architecture/tracker-runtime.md) and the [server entry point](../plugins/spec-workflow/review-tracker/server/review-tracker.mjs) |
+| Fix a recipe, approval, or preflight failure | [Environment troubleshooting](operations/recovery.md#diagnose-an-environment-blocker-before-starting-a-build) |
 | Resume an interrupted run, clear a hold, or understand unattended limits | [Recovery](operations/recovery.md). Use the run's own tracker and `next_action` for reviews or `impl_status` for builds; an index can lag. |
 | Inspect model CLI boundaries or add a visual status panel | [Model lanes](integrations/model-lanes.md) or [Orca panel](integrations/orca-panel.md). The panel reads artifacts; its Go sends control back to Claude Code, where the stage checkpoint still applies. |
 | Measure a run | [Experiment capture](operations/experiment-capture.md): initialize a manifest before work and pass `--experiment <manifest.json>`. Capture does not change gates or approvals. |
-| Check a change without paying for model lanes | [Test suite](testing/test-suite.md). Start with the [launcher fixture](../plugins/spec-workflow/review-tracker/test/launcher.sh) for MCP startup, [release tests](../plugins/spec-workflow/review-tracker/test/release.test.mjs) for version alignment, or the [scripted end-to-end test](../plugins/spec-workflow/review-tracker/test/realign-e2e.test.mjs) for recipe approval, preflight, and proof at close. |
+| Check a change without paying for model lanes | [Test suite](testing/test-suite.md). Use the [launcher fixture](../plugins/spec-workflow/review-tracker/test/launcher.sh) for MCP startup, [P-24 release tests](../plugins/spec-workflow/review-tracker/test/release.test.mjs) for version alignment, [environment-check tests](../plugins/spec-workflow/review-tracker/test/environment-check.test.mjs) for trial and approval, or the [scripted end-to-end test](../plugins/spec-workflow/review-tracker/test/realign-e2e.test.mjs) for build preflight and receipt enforcement at close. |

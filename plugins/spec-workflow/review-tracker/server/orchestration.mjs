@@ -4,7 +4,6 @@
 //   Replan signal    The tracker cannot judge whether two findings are "the same behaviour". It counts the reviews in a
 //                    row that found defects on a task (across lanes: a fresh lane does not reset the count) and hands
 //                    the history to the orchestrator and the executor, who do the grouping.
-//   Task-split lint  A plan step that carries too many pins gets a warning from parsePlan.
 //   next_actions     impl_status.next as {tool, args, mechanical, why}, for a dispatcher that reads no prose.
 //   Report sections  "Review streaks" and "Time waiting".
 import fs from "node:fs";
@@ -267,41 +266,6 @@ export function timeWaitingSection(sum) {
     out.push("", "Longest waits:", "", "| minutes | waiting on | what was ready | what claimed it | lane | wave | ready at |", "|---|---|---|---|---|---|---|");
     for (const w of sum.longest.slice(0, 5))
       out.push(`| ${w.minutes.toFixed(1)} | ${w.waiting_on} | ${w.ready_kind}${w.stale ? " (assignment never recorded)" : ""} | ${w.claim_kind ?? "(open)"} | ${w.lane ?? "-"} | ${w.wave ?? "-"} | ${w.ready_at} |`);
-  }
-  return out;
-}
-
-// ---------------------------------------------------------------------------------------------------------------
-// Task-split lint
-// ---------------------------------------------------------------------------------------------------------------
-export const SPLIT_PINS_MAX = 8; // a step that carries more pins than this is one acceptance decision for too many behaviours
-export const SPLIT_AREAS_MIN = 3; // a step whose files span this many top-level areas ...
-export const SPLIT_AREAS_PINS_MIN = 5; // ... and carries at least this many pins gets the warning too
-
-// A monorepo keeps its areas one level down: apps/web and apps/api are two areas.
-const AREA_CONTAINERS = new Set(["apps", "packages", "services", "libs", "modules", "projects", "crates", "plugins"]);
-export function areasOf(files) {
-  const areas = new Set();
-  for (const f of files ?? []) {
-    const parts = String(f).replace(/^\.\//, "").split("/").filter(Boolean);
-    if (parts.length < 2) continue; // a file at the root belongs to no area
-    areas.add(AREA_CONTAINERS.has(parts[0]) && parts.length > 2 ? `${parts[0]}/${parts[1]}` : parts[0]);
-  }
-  return [...areas].sort();
-}
-
-const SPLIT_TAIL = "one acceptance decision covers all of them, so no part can finish while another is repaired. Split the step by behaviour that can be verified independently (see the plan-format doc)";
-// steps: [{n, files}], acs: [{ac, steps: [n], pins?: [..]}]. A step carries the pins of every AC it delivers.
-export function splitWarnings(steps, acs) {
-  const out = [];
-  for (const s of steps ?? []) {
-    const mine = (acs ?? []).filter((a) => a.steps?.includes(s.n) && a.pins?.length);
-    const pins = mine.reduce((n, a) => n + a.pins.length, 0);
-    const across = mine.map((a) => a.ac).join(", ");
-    const areas = areasOf(s.files);
-    if (pins > SPLIT_PINS_MAX) out.push(`T-${s.n} carries ${pins} pins across ${across}: ${SPLIT_TAIL}`);
-    else if (pins >= SPLIT_AREAS_PINS_MIN && areas.length >= SPLIT_AREAS_MIN)
-      out.push(`T-${s.n} carries ${pins} pins across ${across} and its files span ${areas.length} areas (${areas.join(", ")}): ${SPLIT_TAIL}`);
   }
   return out;
 }

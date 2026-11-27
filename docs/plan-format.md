@@ -115,8 +115,6 @@ A step becomes one task, and a task has one acceptance decision. The attester ju
 4. **Integrated scenario.** One browser run.      Depends on: step 2, step 3
 ```
 
-**The lint.** `create_impl_run` and the plan preview warn `T-n carries N pins across AC-x ...` for a step that carries more than 8 pins, or 5 or more pins while its `Files:` span 3 or more areas. A step carries the pins of every AC it delivers. An area is the first path segment (`src`, `tests`, `docs`); under `apps`, `packages`, `services`, `libs`, `modules`, `projects`, `crates` and `plugins` it is the first two (`apps/web` and `apps/api` are two areas), and a file at the repo root belongs to no area. It is a warning: a plan that keeps the step still builds.
-
 ### AC trace table
 
 Three columns: `| AC | Delivering step | Verified by |`. The check is the first backticked command in the last column whose program resolves on your login `PATH`.
@@ -135,7 +133,7 @@ The behaviours the tests must cover, one per line:
 - `- P-<ac>.<n> <behaviour>`: for example `P-3.1`, `P-3.2` for AC-3. An indented line continues the pin above it.
 - `- AC-<n>: no test: <refactor | absence | docs> — <reason>`: an AC no test can pin.
 
-A pin is a behaviour the wave gate checks the tests cover, not a test written first. The plan is parsed and linted for pins, the preview shows them, and the gate's verify lane gets the pins of every AC that has any as required coverage. A step that carries many pins draws the split warning described under [Splitting a large step](#splitting-a-large-step).
+A pin is a behaviour the wave gate checks the tests cover, not a test written first. The plan is parsed and linted for pins, the preview shows them, and the gate's verify lane gets the pins of every AC that has any as required coverage.
 
 ### The guard stage (`spec-guard`)
 

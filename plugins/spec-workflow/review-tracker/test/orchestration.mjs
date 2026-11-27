@@ -2,7 +2,6 @@
 //   A. the replan signal: reviews in a row that found defects on a task, counted across lanes, with the findings handed to
 //      the orchestrator (record_lane_attest and impl_status: replan), the next executor prompt, the next attester prompt
 //      (PRIOR lines, parsed and stored, never required), impl_status per-task review, and the final report;
-//   B. the task-split lint in parsePlan (and so in preview_plan.mjs);
 //   C. ready-work timing and pause: ready_log written by ordinary tool calls, finished_at on the records that read a
 //      worker's file, pause_impl_run / unpause_impl_run, the unattended flag, impl_status.next_actions, the final
 //      report's "Time waiting";
@@ -432,53 +431,6 @@ try {
     assert.deepEqual(st.replan[0].findings.map((f) => [f.lane, f.iter, f.summary]), [["L-1", 1, "the first defect in words"], ["L-1", 2, "the second defect in words"]]);
     assert.match(st.replan[0].findings[0].output_file, /lanes\/L-1\/attest-1\.out\.md$/);
     await call("close_impl_run", { run_id: x.id, outcome: "aborted" });
-  });
-
-  // ------------------------------------------------------------------------------------------------------------------
-  // B. the task-split lint
-  // ------------------------------------------------------------------------------------------------------------------
-  const TAIL = "one acceptance decision covers all of them, so no part can finish while another is repaired. Split the step by behaviour that can be verified independently (see the plan-format doc)";
-  const splitPlan = ({ pins = { 1: 9 }, files = "`src/a.ts`" } = {}) => {
-    const pinLines = Object.entries(pins).flatMap(([ac, k]) => Array.from({ length: k }, (_, i) => `- P-${ac}.${i + 1} behaviour ${ac}.${i + 1} of the step`));
-    return `# split\n> Status: APPROVED by user\n\n## Steps\n\n1. **Big step.** Do the things.\n   Files: ${files}\n   Depends on: none\n2. **Small step.** One thing.\n   Files: \`docs/x.md\`\n   Depends on: none\n\n## AC trace table\n\n| AC | Delivering step | Verified by |\n|---|---|---|\n| AC-1 | 1 | [static_assertion] [existing] \`test -f README.md\` |\n| AC-2 | 1 | [static_assertion] [existing] \`test -s README.md\` |\n| AC-3 | 2 | [static_assertion] [existing] \`test -e README.md\` |\n\n## Verification\n\n- \`test -f README.md\`\n\n## Pins\n\n${pinLines.join("\n")}\n`;
-  };
-  const lint = (plan, repo) => parsePlan(plan, process.env.PATH, repo).warnings.filter((w) => /^T-\d+ carries /.test(w));
-  const lintRepo = makeRepo("lint");
-  await test("split lint: a step that carries more than 8 pins gets one warning naming the ACs; 8 or fewer stay quiet", async () => {
-    assert.equal(OR.SPLIT_PINS_MAX, 8);
-    assert.deepEqual(lint(splitPlan({ pins: { 1: 9 } }), lintRepo), [`T-1 carries 9 pins across AC-1: ${TAIL}`]);
-    assert.deepEqual(lint(splitPlan({ pins: { 1: 8 } }), lintRepo), []);
-    // the pins of every AC the step delivers add up
-    assert.deepEqual(lint(splitPlan({ pins: { 1: 5, 2: 4 } }), lintRepo), [`T-1 carries 9 pins across AC-1, AC-2: ${TAIL}`]);
-    assert.deepEqual(lint(splitPlan({ pins: { 1: 4, 2: 4 } }), lintRepo), []);
-    // a pin on the other step's AC is that step's, not this one's
-    assert.deepEqual(lint(splitPlan({ pins: { 1: 4, 2: 4, 3: 6 } }), lintRepo), []);
-    assert.deepEqual(lint(splitPlan({ pins: { 3: 9 } }), lintRepo), [`T-2 carries 9 pins across AC-3: ${TAIL}`]);
-  });
-
-  await test("split lint: files in 3 or more top-level areas and 5 or more pins is warned about too, as one warning per step", async () => {
-    const three = "`src/a.ts`, `tests/a.test.ts`, `docs/a.md`";
-    const msg = (areas) => `T-1 carries 5 pins across AC-1 and its files span 3 areas (${areas}): ${TAIL}`;
-    assert.deepEqual(lint(splitPlan({ pins: { 1: 5 }, files: three }), lintRepo), [msg("docs, src, tests")]);
-    assert.deepEqual(lint(splitPlan({ pins: { 1: 4 }, files: three }), lintRepo), [], "4 pins");
-    assert.deepEqual(lint(splitPlan({ pins: { 1: 5 }, files: "`src/a.ts`, `src/b.ts`, `tests/a.test.ts`" }), lintRepo), [], "2 areas");
-    assert.deepEqual(lint(splitPlan({ pins: { 1: 5 }, files: "`package.json`, `src/a.ts`, `tests/a.test.ts`" }), lintRepo), [], "a root file is no area");
-    assert.deepEqual(lint(splitPlan({ pins: { 1: 5 }, files: "`apps/web/a.ts`, `apps/api/b.ts`, `packages/ui/c.ts`" }), lintRepo), [msg("apps/api, apps/web, packages/ui")], "a monorepo container counts one level down");
-    assert.equal(lint(splitPlan({ pins: { 1: 9 }, files: three }), lintRepo).length, 1, "over 8 pins: the first warning only");
-    assert.deepEqual(OR.areasOf(["a.ts", "src/x/y.ts", "src/z.ts", "apps/web/q.ts", "./tests/t.ts"]), ["apps/web", "src", "tests"]);
-    assert.equal(OR.SPLIT_AREAS_MIN, 3);
-    assert.equal(OR.SPLIT_AREAS_PINS_MIN, 5);
-  });
-
-  await test("split lint: create_impl_run's warnings and preview_plan.mjs carry it", async () => {
-    const repo = makeRepo("lint-run");
-    const plan = path.join(root, "lint-run.plan.md"); write(plan, splitPlan({ pins: { 1: 9 } }));
-    const out = await call("create_impl_run", { plan_path: plan, repo, path_env: process.env.PATH, setup_cmds: [], qa_mcp_servers: { playwright: null } });
-    assert.ok(out.warnings.includes(`T-1 carries 9 pins across AC-1: ${TAIL}`), JSON.stringify(out.warnings));
-    await call("close_impl_run", { run_id: out.run_id, outcome: "aborted" });
-    const r = spawnSync("node", [path.resolve(rt, "..", "skills", "spec-flow", "scripts", "preview_plan.mjs"), plan, repo], { encoding: "utf8", cwd: repo, timeout: 60000 });
-    assert.equal(r.status, 0, r.stderr);
-    assert.ok(JSON.parse(r.stdout).warnings.includes(`T-1 carries 9 pins across AC-1: ${TAIL}`));
   });
 
   // ------------------------------------------------------------------------------------------------------------------

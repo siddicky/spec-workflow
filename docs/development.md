@@ -24,7 +24,7 @@ plugins/spec-workflow/
       workspace.mjs                   workspace discovery, state.json, file locks
       ports.mjs                       lane port registry
       gate-model.mjs                  plan-review gate decisions
-      orchestration.mjs               replan signal, task-split lint, next_actions, report sections (pure)
+      orchestration.mjs               replan signal, next_actions, report sections (pure)
       ready-time.mjs                  ready-work timing arithmetic (pure)
       jev-integrity.mjs               optional TypeSafe test-edit flags
       test-paths.mjs                  the one test-file matcher
@@ -76,7 +76,7 @@ Any suite also runs on its own, for example `zsh plugins/spec-workflow/review-tr
 | `test-test-edit-fallback.sh` | TypeSafe availability and the heuristic test-edit check used without it |
 | `test-vacuous-checks.sh` | a `[new]` test check that passes at base because its test files are missing |
 | `test-repro-handoff.sh` | the finding-to-test handoff: parsing, storage, verification in the lane runner, merge checks, flags, the report |
-| `test-orchestration.sh` | the replan signal, the task-split lint, pause, the unattended flag, `next_actions` and legacy trackers |
+| `test-orchestration.sh` | the replan signal, pause, the unattended flag, `next_actions` and legacy trackers |
 | `test-ready-time.sh` | ready-work timing from explicit logs and from events |
 | `test-ref-diffs.sh`, `test-env-dedupe.sh` | compact remote-ref sidecars, interned environment receipts |
 | `test-integration-wiring.sh` | how those reach `create_impl_run`, `record_lane_iteration`, plan defects and the report |

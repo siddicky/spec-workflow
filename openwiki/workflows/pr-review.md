@@ -1,12 +1,14 @@
 ---
 type: workflow
-title: Pull Request Review and Draft Handoff
-description: Explains how spec-pr-review reviews someone else's pull request at a pinned head, uses the shared tracker and local evidence to qualify findings, and hands a draft back to the operator without fixing or publishing anything.
+title: PR Review and Draft Delivery
+description: Traces an external pull request review from a pinned head through optional local evidence and independent cross-examination to a draft the operator controls.
 tags: [pull request review, review tracker, local evidence, draft handoff]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-11-26T19:28:40.996Z
+    at: 2026-11-27T04:18:25.655Z
 sources:
+  - id: openwiki-source-2aa3f04b18c443c70a627a36
+    resource: repo://plugins/spec-workflow/review-tracker/server/environment.mjs
   - id: openwiki-source-0e0fd0da03255e056218ba92
     resource: repo://plugins/spec-workflow/review-tracker/server/impl.mjs
   - id: openwiki-source-0386384cb3674e9177261ef6
@@ -15,6 +17,8 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/server/prompts.mjs
   - id: openwiki-source-414b714eca3b326710951069
     resource: repo://plugins/spec-workflow/review-tracker/server/review-tracker.mjs
+  - id: openwiki-source-b001524c430d1dcdd95ffc31
+    resource: repo://plugins/spec-workflow/review-tracker/test/approved-deployment-source-table.test.mjs
   - id: openwiki-source-605e254ad7fab76e8d564446
     resource: repo://plugins/spec-workflow/review-tracker/test/approved-deployments.test.mjs
   - id: openwiki-source-bc86c7a63b5a441fea61ce62
@@ -25,7 +29,7 @@ sources:
     resource: repo://plugins/spec-workflow/skills/spec-flow/SKILL.md
   - id: openwiki-source-23d65fa44eb076b792ff6ab9
     resource: repo://plugins/spec-workflow/skills/spec-pr-review/SKILL.md
-generated: { by: "openwiki/0.9.0", at: "2026-11-26T19:28:40.996Z" }
+generated: { by: "openwiki/0.9.0", at: "2026-11-27T04:18:25.655Z" }
 ---
 
 `/spec-pr-review` reviews **someone else's PR**. Invoke it directly or let `spec-flow` route an explicit review request after the operator's go-ahead. Use `/code-review` for an operator-authored PR; a request to change a PR belongs in the [spec lifecycle](spec-lifecycle.md), not in this review. The skill orchestrates the review and writes local artifacts. The [shared tracker](../architecture/tracker-runtime.md) records assignments, findings, attestations, receipts and gate state. Neither the lanes nor the skill edits the author's code, pushes, or posts a review.
@@ -37,7 +41,7 @@ sequenceDiagram
     participant G as GitHub and optional ticket
     participant T as Review tracker
     participant L as Review lanes
-    participant D as Local OrbStack
+    participant D as OrbStack Compose
     participant Q as Draft queue
     S->>G: Read PR metadata and optional ticket
     S->>S: Prepare brief and detached head worktree
@@ -48,22 +52,33 @@ sequenceDiagram
     S->>L: Launch read-only review in the head worktree
     L-->>S: Return findings bound to the head
     S->>T: Record results and reconcile finding IDs
-    opt Local deployment enabled
-        S->>T: Start deployment and run claim checks
-        T->>D: Run checks against the PR head snapshot
-        D-->>T: Return observed results
-        T-->>S: Return claim receipts
+    alt Runtime review
+        S->>T: start_deployment for the pinned worktree
+        T->>D: Start Compose from the copied source
+        T-->>S: Return readiness or report startup failure
+        opt Deployment ready
+            S->>T: run_claim_check under each runnable claim ID
+            T->>D: Execute checks in the deployed service
+            D-->>T: Return exit status and output
+            T-->>S: Return claim receipts with outcome and level
+        end
+    else Explicit no-deploy review
+        Note over S,T: No runtime contract or claim checks
     end
-    S->>L: Ask independent lanes to cross-examine findings
+    S->>L: Cross-examine findings with receipts where available
     L-->>S: Return attestations
     S->>T: Record cross-examination
     S->>G: Read earlier replies
     S->>O: Ask which findings belong in the review
-    S->>T: Adjudicate with receipts or operator rulings
-    S->>S: Write evidence and check the draft against it
+    O-->>S: Choose the groups to include
+    S->>T: Adjudicate where supported
+    S->>S: Write evidence and draft
+    S->>L: Request final read-only draft check
+    L-->>S: Flag wording that exceeds the evidence
     alt Draft queue available
-        S->>Q: Queue review with its head SHA
-        Q-->>O: Offer draft for approval, editing or rejection
+        S->>Q: Submit revised draft with its head SHA
+        Q-->>O: Present draft for approval, editing or rejection
+        Note over O,Q: Queueing does not send the review
     else No draft queue
         S-->>O: Hand off the local review file
     end
@@ -82,9 +97,14 @@ The operator sees the author and revision, scope and stakes, models and lenses, 
 
 ## Pin the head and run the review lanes
 
-Find the checkout via the project workspace or current repo; ask for the path if it is missing. The durable `base_dir` is `<root>/.spec-ralph/reviews/pr-<repo>-<N>/`, not a session scratchpad. Fetch the PR head and create `<base_dir>/head` as a detached worktree at `headRefOid`. Write `pr-brief.md` beside it and review `git -C <base_dir>/head diff <baseRefOid>...<headRefOid>`. The runtime baseline fingerprints the worktree, not just its commit, so keep harnesses, fixture preparation and environment changes out of `head` after run creation. If the source drifts, restore it before using the baseline or restart.
+Find the checkout via the project workspace or current repo; ask for the path if it is missing. The durable `base_dir` is `<root>/.spec-ralph/reviews/pr-<repo>-<N>/`, not a session scratchpad. Fetch the PR head and create `<base_dir>/head` as a detached worktree at `headRefOid`. Write `pr-brief.md` beside it and review `git -C <base_dir>/head diff <baseRefOid>...<headRefOid>`.
 
-The skill creates a single-cycle review with `skeleton_stage: "pr"`, `require_skeleton: true`, `snapshot` set to the head SHA, consensus gating, full scope and convergence checking off. It uses `adversary` mode or `combo` with an approved attack lane. Unlike [plan review](plan-review.md), there is no `artifact_path` or plan acceptance-criteria input. With local evidence enabled, `runtime_repo` points to `head`. An existing open run can be resumed on the **same** head with `--resume RUN_ID` and `next_action`. A new head SHA always needs a new run: close the old one, detach at the new SHA, and use `carry_from` to bring forward the ledger, not to reuse old receipts as proof. The verify lane rechecks carried findings against the new head.
+The skill calls `create_run` with `name: "pr-<repo>-<N>"`, the absolute `base_dir`, the approved lanes, and the full `headRefOid` as `snapshot`. Set `skeleton_stage: "pr"`, `require_skeleton: true`, `gate_rule: "consensus"`, `cycle_cap: 1`, `confirmation_scope: "full"`, and `convergence_check: false`. Use `mode: "adversary"`, or `"combo"` with an approved attack lane. Unlike [plan review](plan-review.md), there is no `artifact_path` or plan acceptance-criteria input.
+
+- **Local evidence:** Set `runtime_repo` to `<base_dir>/head`, not the main checkout. Use `runtime: {}` for the approved recipe or Compose discovery. If no approved recipe applies and the brief calls for a derived disposable recipe, set `runtime: {recipe: ...}` with test-only values and fixture data. Keep harnesses and environment files out of `head`.
+- **Read-only review (`--no-deploy`):** Keep the same pinned head and lane `cwd`, but omit both `runtime` and `runtime_repo`. The tracker refuses `start_deployment` because the run has no OrbStack evidence contract.
+
+An existing open run can be resumed on the **same** head with `--resume RUN_ID` and `next_action`. A new head SHA always needs a new run: close the old one, detach at the new SHA, and use `carry_from` to bring forward the ledger, not to reuse old receipts as proof. The verify lane rechecks carried findings against the new head.
 
 The usual [model lanes](../integrations/model-lanes.md) are three separate Claude discover lenses and one Codex verify lane. Discover works blind within each lens; verify checks the PR's stated behavior, unchanged behavior and test claims, and reports unlisted behavior changes. The brief can propose a separate attack lane for high-stakes changes such as money movement, auth or irreversible operations. The skill sets the model through the companion environment (`CLAUDE_COMPANION_MODEL` or `CODEX_COMPANION_MODEL`), checks the lane's `.err` header, and stops a lane if it launched with a different model.
 
@@ -94,9 +114,16 @@ Use `ledger_add` and `reconcile_review` to map lane-local reports to `F-…` IDs
 
 ## Check locally, then cross-examine
 
-`start_deployment` starts local OrbStack Compose from a copy of the pinned source. If the linked checkout has an approved environment recipe, it supplies the Compose model even though the **source** comes from the PR worktree. Inline or file overrides are refused in that case. Otherwise a review can use its configured recipe or discover Compose in the snapshot. Use fixture data and test-only environment values, not production credentials. A failed startup or missing or unhealthy required service is a block, not evidence of a pass.
+`create_run` captures the runtime baseline with OrbStack's `snapshot`: the worktree HEAD and a digest of tracked and non-ignored working files, subject to snapshot exclusions. `start_deployment` copies those files and checks the copy against `fingerprint`; the tracker also rechecks the current source when validating a cited receipt. A new harness or environment file can invalidate the baseline without a commit change. Restore the original worktree or restart the review if it drifts.
 
-Use `run_claim_check` under each runnable finding's `F-…` ID, including must-fixes and runnable minors. Check each relevant mode named in the finding; base comparisons for pre-existing behavior are **reads on base**, not a second deployment. The tracker issues a `verified` receipt for an observed defect or a `contradicted` receipt for an observed opposite: either requires a successful check command with the exact expected assertion line on stdout. Failure to run or to observe the line is `blocked`, not a contradiction. The receipt binds the assertion to the run, target, source and claim; raw output is not part of it. Make the command print the observed state in both outcomes so later reviewers can replay it. The tracker warns on a one-sided finding command that only echoes its assertion after a successful condition.
+`start_deployment` resolves the review target and chooses the Compose model separately from the source copy:
+
+- **Approved recipe:** The linked worktree uses the main checkout's approved environment recipe, but Compose builds or mounts the copied PR source. Leave `recipe` and `compose_file` out of both `runtime` and the `start_deployment` call. The approved model is the only source, not a default that falls back to discovery if it fails. For a workspace review target, even one approved repo rules out fallback: if the recipe set is incomplete or cannot be merged, startup is refused.
+- **No approved recipe:** Use the disposable test-only recipe from the brief, a snapshot-relative `compose_file`, or discovery in the copied source. Without an approved recipe, an explicit source on the call takes precedence over the run's configured source. Use fixtures and dummy values for anything the app needs to boot, never production credentials. Compose bind sources must resolve inside the deployment copy and are mounted read-only; an external fixtures directory cannot be bound directly.
+
+OrbStack's `deploymentStore.start` validates the normalized Compose model and runs `up --build --wait`. With an approved recipe it also checks that every listed service has a running container and that any reported health status is healthy. Startup failure records the phase and error, attempts `stop`, and yields no check receipt. `run_claim_check` requires a ready deployment and exactly one healthy container for its selected service. Use `get_deployment_status` to inspect deployments and readiness.
+
+Use `run_claim_check` under each runnable finding's `F-…` ID, including must-fixes and runnable minors. Check each relevant mode named in the finding; base comparisons for pre-existing behavior are **reads on base**, not a second deployment. The caller selects `verified` for an assertion that shows the defect or `contradicted` for one that shows the opposite. The tracker records that verdict only if the check exits zero and prints the exact expected assertion line on stdout. A command failure, skipped test run or missing assertion line is `blocked`, not a contradiction. The receipt binds the assertion to the run, target, source and claim; raw output is not part of it. Make the command print the observed state in both outcomes so later reviewers can replay it. The tracker warns on a one-sided finding command that only echoes its assertion after a successful condition.
 
 | `level` | What the check exercised | What the draft can say |
 | --- | --- | --- |
@@ -108,15 +135,15 @@ Record the raw-SQL sweep separately as `pr-sql`: check added and changed raw str
 
 **Production reads are a separate boundary.** Only the orchestrating session may make a needed read, using the project's named read-only account. Exact queries go in the brief; an unlisted query or a scan of a large unindexed table needs fresh operator approval. No root or `sudo`, no production writes, and no raw production output in lane prompts or the draft-check prompt. Label each production fact as a read-only check and name the command that produced it. It is not local reproduction evidence.
 
-Codex cross-examines every Claude finding, including minors, and a Claude lane independently checks Codex's findings. Pass each finding with its receipt and assertion if it has one; the checker reads the head itself and returns `CONFIRM`, `REFUTE`, or `CANNOT-VERIFY`. Record the `kind: attest` task results in the tracker. A receipt-free `CONFIRM` or `REFUTE` on a PR **runtime** run is stored as grade `read`: it records a code read but does not count as evidenced corroboration. A cited receipt must still match the current target, finding and required outcome; an invalid citation is refused, not downgraded to a read.
+Codex cross-examines every Claude finding, including minors, and a Claude lane independently checks Codex's findings. Pass each finding with its receipt and assertion if it has one; the checker reads the head itself and returns `CONFIRM`, `REFUTE`, or `CANNOT-VERIFY`. Record the `kind: attest` task results in the tracker. A receipt's `level` says what was exercised; the attestation says whether an independent lane agrees. A receipt-free `CONFIRM` or `REFUTE` on a PR **runtime** run is stored as grade `read`: it records a code read but does not count as evidenced corroboration. A cited receipt must still match the current target, finding and required outcome; an invalid citation is refused, not downgraded to a read.
 
-With `--no-deploy` the skill omits `runtime` and `runtime_repo` and still runs review and cross-examination. The tracker has no OrbStack evidence contract for that run. The workflow labels findings **“read in code, not run”** and does not claim runtime reproduction or receipt-backed adoption. A lane's own unreceipted probe is “reported by a lane, not checked.”
+With `--no-deploy`, review and cross-examination still happen, but there are no runtime claim checks, including `pr-sql` and `pr-tests`. Label findings **“read in code, not run”** rather than claiming runtime reproduction or receipt-backed adoption. In either path, a lane's own unreceipted probe is “reported by a lane, not checked.”
 
 ## Scope and adjudicate before drafting
 
 After discovery and cross-examination, read prior GitHub conversation and reviews, inline comments and ticket replies. Match surviving findings against those answers and retain the relevant quote, author and date in the scope question and draft rather than repeating the finding as if nobody answered it. Ask the operator once which groups to include, leading with `EXPECTED` findings and release risks rather than pre-existing or minor issues.
 
-- **Adopted:** cite a verified receipt for that finding and note the independent confirmation. Agreement alone is not proof. A finding marked as new scope under the structured tracker contract also needs scope approval before adoption.
+- **Adopted:** on a runtime review, cite a verified receipt for that finding and note the independent confirmation. Agreement alone is not proof. A finding marked as new scope under the structured tracker contract also needs scope approval before adoption.
 - **Invalid:** cite a contradicted receipt or record the operator's quoted `user_decision` for a matter a runtime check cannot settle. A refutation by itself is not an invalidation.
 - **Unadjudicated:** a confirmed code read with no runnable proof can be included with its read-only label. Leave out-of-scope findings unadjudicated too and explain them in the close reason, rather than marking them deferred without receipts.
 
@@ -126,12 +153,13 @@ Stop at adjudication. The shared tracker's `next_action` can suggest editing, pr
 
 Write `<base_dir>/evidence.md` first: per finding, record the receipt ID, level and exact assertion, the source line read, and what is inferred. Claims about scale need their own check. Then write `<base_dir>/review.md` with the head, checks and modes actually run, findings in the operator's scope, and limitations. Trace each sentence to a receipt-backed finding, a confirmed and labelled code read, or another labelled read. Validate inline anchors against GitHub's patch hunks using `gh api repos/<repo>/pulls/<N>/files --paginate`; move anything outside the diff into the body, since a bad anchor can reject the entire review. Before handoff, a final read-only Codex call compares every sentence to the evidence; narrow or cut overclaims and include the check result in the draft's `why`.
 
-When `queue_draft` is available, queue `kind=github-review` with `target {repo, number, event, headSha, comments}`. The default event is `comment`; `approve` requires explicit operator direction. The operator approves, edits or rejects the draft in the pane. If sending fails, correct the draft and queue a replacement, never post directly. Without the queue integration, hand the operator the local `review.md` instead.
+When `queue_draft` is available, queue `kind=github-review` with `target {repo, number, event, headSha, comments}`. The default event is `comment`; `approve` requires explicit operator direction. Queue submission only hands off the draft; it neither sends the review nor approves the PR. The operator can approve sending, edit, or reject the draft in the pane, regardless of its proposed GitHub event. If sending fails, correct the draft and queue a replacement, never post directly. Without the queue integration, hand the operator the local `review.md` instead.
 
-On exit, stop every deployment, close the tracker with the gate result, disposition counts, unadjudicated findings and reasons, and draft ID if available; remove the detached worktree and retain the brief, tracker artifacts and review files. An optional `--experiment` manifest records checkpoints, deviations and delivery outcomes. Follow-up fixes are a separate, operator-selected `spec-flow` handoff to `/spec-interview` with the review and evidence as context. Re-review after an author's push starts again at the new head.
+On every exit, call `stop_deployment` for each deployment, then close the tracker with the gate result, disposition counts, unadjudicated findings and reasons, and draft ID if available. Remove the detached worktree and retain the brief, tracker artifacts and review files. In `deploymentStore.stop`, Compose teardown removes project volumes, orphans and local images before the tracker marks the deployment stopped and drops the copied source. Deployment metadata and receipts remain. The server also attempts cleanup on `close_run` and reports any failures in `runtime_cleanup`; use `stop_deployment` again if teardown failed (see [Recovery](../operations/recovery.md)). An optional `--experiment` [manifest](../operations/experiment-capture.md) records checkpoints, deviations and delivery outcomes. Follow-up fixes are a separate, operator-selected `spec-flow` handoff to `/spec-interview` with the review and evidence as context. Re-review after an author's push starts again at the new head.
 
 ## Regression coverage
 
 - [PR-stage contract test](../../plugins/spec-workflow/review-tracker/test/test-pr-stage.sh): checks PR-specific skeleton inputs and prompt refusals, the worktree `cwd`, receipt requirements for reconciliation and adjudication, minor cross-examination, read-grade attestations, and closure while `HELD`.
+- [Deployment source decision table](../../plugins/spec-workflow/review-tracker/test/approved-deployment-source-table.test.mjs): covers approved-only selection, override refusal, and fallback when no recipe is approved. An unusable approved workspace recipe set does not fall back.
 - [Approved deployment tests](../../plugins/spec-workflow/review-tracker/test/approved-deployments.test.mjs): distinguish approved recipe selection from worktree source selection, exercise Compose discovery without a recipe, and check that failed readiness yields no receipt.
-- [OrbStack smoke tests](../../plugins/spec-workflow/review-tracker/test/orbstack.mjs): cover missing assertions and skipped tests, level validation and persistence, replay warnings, and rejection of evidence after baseline drift.
+- [OrbStack smoke tests](../../plugins/spec-workflow/review-tracker/test/orbstack.mjs): cover missing assertions and skipped tests, level validation and persistence, replay warnings, rejection of evidence after baseline drift, and retention of deployment records after removing the source copy.

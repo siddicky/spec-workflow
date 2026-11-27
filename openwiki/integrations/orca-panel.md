@@ -1,11 +1,11 @@
 ---
 type: integration
-title: Orca Panel and State Projection
+title: Orca Pipeline Panel
 description: How Orca projects the focused workspace’s workflow artifacts into a live board, status item, and notifications, and how Go hands control back to Claude Code through spec-flow.
 tags: [orca, claude-code, workflow-state, integrations]
 verified:
   - by: openwiki/0.9.0
-    at: 2026-11-26T19:28:40.996Z
+    at: 2026-11-27T04:18:25.655Z
 sources:
   - id: openwiki-source-f200388190fe6e2eadc65f34
     resource: repo://orca-plugin/lib/read-state.mjs
@@ -35,10 +35,10 @@ sources:
     resource: repo://plugins/spec-workflow/review-tracker/server/workspace.mjs
   - id: openwiki-source-a1ba83dad1c342147092f396
     resource: repo://plugins/spec-workflow/skills/spec-flow/SKILL.md
-generated: { by: "openwiki/0.9.0", at: "2026-11-26T19:28:40.996Z" }
+generated: { by: "openwiki/0.9.0", at: "2026-11-27T04:18:25.655Z" }
 ---
 
-# Orca Panel and State Projection
+# Orca Pipeline Panel
 
 Orca’s **Spec pipeline** sidebar is a read-only view of workflow state, not a second workflow engine. The separately installed Orca plugin reads local Markdown and JSON files. It does not write workflow artifacts, call the `review-tracker` MCP server, compute gates, or approve stages. The Claude Code plugin still supplies the skills and MCP server; the tracker owns run state and records gate results, and the operator answers the workflow’s checkpoints in Claude Code. See [Tracker Runtime](../architecture/tracker-runtime.md) and [Spec Lifecycle](../workflows/spec-lifecycle.md).
 
@@ -62,7 +62,7 @@ The board draws five **artifact indicators**: **Trace, Spec, Plan, Review, Build
 
 The projected label and next-command preview are separate from those indicators. A `hit` known issue takes priority and suggests `spec-deep-dive`; a trace without a spec suggests resuming the deep dive; an unapproved spec suggests resuming `spec-interview`. For approved specs, the panel can suggest planning or resuming an open review, or building or resuming an open build, based on plan approval and tracker status. A `fixing in` issue adds a note rather than following the fix spec’s row. `## Repos` in a plan drives the multi-repo badge and, in workspace scope, the `--workspace` build preview. None of these hints is a preflight result.
 
-The [canonical `spec-flow` stage table](../../plugins/spec-workflow/skills/spec-flow/SKILL.md) is the routing contract in Claude Code. It treats plan creation and review as one stage (`spec-ralplan`), follows a `fixing in` entry to the fix spec, and can offer optional stage 4 (`spec-guard`) for operator-selected known issues after a build closes `complete`. The current panel has no Guard indicator, does not read guard artifacts as stage progress, and does not offer a Guard action: its finished-build projection has no Go unless an earlier rule, such as a `hit` issue, takes priority.
+The [canonical `spec-flow` stage table](../../plugins/spec-workflow/skills/spec-flow/SKILL.md) governs routing in Claude Code. It treats plan creation and review as one stage (`spec-ralplan`) and follows a `fixing in` entry to the fix spec. The panel does not project every step the skill can offer: for example, it neither checks for an approved environment recipe nor offers setup. If any repo in the plan lacks an approved `<repo>/.spec-ralph/environment.json`, `spec-flow` offers **Create the recipe** or **Stop** at the stage-3 checkpoint. On the operator’s choice to create it, `spec-flow` invokes `spec-environment`. The approved recipe is the prerequisite; setting it up is neither a numbered stage nor a panel action.
 
 Select a slug to open details. The panel requests `run.get` for the row’s scope and selected tab. Review detail shows lanes, findings grouped by severity (excluding merged findings), last attestation stances, and the last stored gate with reasons and warnings. Build detail shows waves newest first, with their lanes, merge-check results, and recorded gates. The build card uses the **last wave’s** gate, so a new wave can show no gate while older waves still have one in detail. Known issues shows the trigger, production signal, and status from the Markdown table.
 
@@ -106,7 +106,17 @@ On a refresh tick, the worker posts `board.changed` and updates the status item 
 
 The card previews a stage command, but Go sends **`/spec-workflow:spec-flow <spec path>`**, or **`/spec-workflow:spec-flow <slug>`** if the spec file does not exist. The path distinguishes repo and workspace specs with the same slug. The panel requires a second press within six seconds for paid planning, review, and build actions. The worker rereads the focused board on `action.run` and rejects a missing row, a row with no action, or a paid row without `confirmed: true`.
 
-The worker asks Orca for agents and selects the most recently entered `waiting` or `done` Claude agent with a terminal from the returned list. It submits the command with `terminal.sendText` and Enter. If no agent qualifies or the host returns `accepted: false`, it uses `agent.launch` with the focused workspace ID and the command as the Claude prompt. A thrown host error is shown in the panel rather than treated as a refusal. Success here means the command was sent or an agent was launched—not that a review, build, or approval occurred. Inside Claude Code, `spec-flow` reads state again, resolves scope and blockers, and gives its own brief and explicit checkpoint before starting a stage. The panel’s paid confirmation authorizes only the handoff.
+The worker asks Orca for agents and selects the most recently entered `waiting` or `done` Claude agent with a terminal from the returned list. It submits the command with `terminal.sendText` and Enter. If no agent qualifies or the host returns `accepted: false`, it uses `agent.launch` with the focused workspace ID and the command as the Claude prompt. A thrown host error is shown in the panel rather than treated as a refusal. Success here means the command was sent or an agent was launched—not that a review, build, or approval occurred. The panel’s paid confirmation authorizes only the handoff.
+
+Inside Claude Code, `spec-flow` reads the artifacts again, resolves scope, checks blockers such as a repo claimed by another open build, and briefs the operator on the exact next command, inherited residue, cost, and preconditions. It then asks with `AskUserQuestion`: **Go** is omitted when there are blockers, and a go-ahead applies only to the stage and arguments in that brief. If the brief changes, the skill must ask again before launching with the changed settings. A **Ready to build** card or an **OPEN** gate in Orca is not that authorization.
+
+## After the build closes
+
+When the panel projects a finished build, it shows `Build finished: <outcome>` with no next command or Go. An earlier routing rule, such as a `hit` known issue, can still take priority. The build details and close notification are not the workflow’s final brief.
+
+In Claude Code, `spec-flow` rechecks that the build’s repo claims are gone and reports the outcome, integration branch and recent log for each affected repo, report path, QA receipts, and remaining issues such as plan defects or waived acceptance checks. It includes review streaks and time waiting when the report has them. For a multi-repo build, it explains that the branches belong together and should be merged in dependency order. Merging, pushing, and opening a PR are the operator’s steps.
+
+After a build closes `complete`, the skill lists open known issues as deferred edge cases and offers optional stage 4 (`spec-guard`) for issues the operator chooses. Guard has its own Go checkpoint and is not a condition of shipping. Orca has no Guard indicator, does not project progress from guard artifacts, and offers no Guard action.
 
 ## Install and verify
 

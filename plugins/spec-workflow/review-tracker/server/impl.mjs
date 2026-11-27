@@ -942,7 +942,6 @@ export function parsePlan(text, pathEnv, repo, ws = null, base = null) {
       if (!tests && a.pins?.length && !a.pins.every((p) => p.property)) warnings.push(`${a.ac}: it has pins, but its check \`${a.check.cmd}\` runs no test, so the tests written for the pins are not what the check runs`);
     }
   // A step that carries too many pins is one acceptance decision for too many behaviours (orchestration.mjs)
-  warnings.push(...OR.splitWarnings(steps, acs));
   // A [new] check that names a test file which is absent at base and that no step creates: the runner may skip the
   // file silently (vitest and `encore test` run the files that exist and exit 0), so the check would pass without the
   // change. lane-iter fails such a check at run time (vacuous / missing_tests); this tells the author up front.
