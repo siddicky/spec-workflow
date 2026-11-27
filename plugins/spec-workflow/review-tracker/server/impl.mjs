@@ -33,7 +33,7 @@ import { reservePort, legacyPort } from "./ports.mjs";
 import * as OR from "./orchestration.mjs";
 import * as RT from "./ready-time.mjs";
 import * as REX from "./rex.mjs";
-import { approvedRecipe, loadRecipe, stateDirFor, readPassRecord, writePassRecord, deletePassRecord } from "./environment.mjs";
+import { approvedRecipe, loadRecipe, stateDirFor, recipeRoot, readPassRecord, writePassRecord, deletePassRecord, reservePassGeneration, currentPassGeneration } from "./environment.mjs";
 import { runEnvironmentPreflight } from "./env-preflight.mjs";
 // Durable writes; the test runner turns fsync off (it dominates run time under parallel load). Production keeps it.
 const FSYNC = process.env.REVIEW_TRACKER_NO_FSYNC !== "1";
@@ -1485,7 +1485,7 @@ export function registerImplTools(tools, H) {
     for (const item of qualifying.sort((a, b) => a.finished_at.localeCompare(b.finished_at))) latest.set(item.claim, item);
     const missing = claims.filter((claim) => latest.get(claim)?.outcome !== "verified");
     const foreign = s.rules === 2 ? missing.filter((claim) => all.some((item) => item.claim === claim) && !qualifying.some((item) => item.claim === claim)) : [];
-    return { source, missing, foreign, environmentProblem, evidence: Object.fromEntries(claims.filter((claim) => !missing.includes(claim)).map((claim) => [claim, latest.get(claim).evidence_id])) };
+    return { source, missing, foreign, environmentProblem, latest, evidence: Object.fromEntries(claims.filter((claim) => !missing.includes(claim)).map((claim) => [claim, latest.get(claim).evidence_id])) };
   };
 
   // PD-5: a claim with a reason stored at creation needs no receipt, wherever a new-rules run requires receipts
@@ -1503,6 +1503,25 @@ export function registerImplTools(tools, H) {
       throw new ToolError(parts.join(" "));
     }
     return current.evidence;
+  };
+
+  // What a lane's container checks say about an iteration whose host checks all passed (PD-3). For each claim the newest
+  // receipt for this target from a deployment of the approved recipe decides: `verified` proves it and nothing else does;
+  // `blocked` (the check ran and failed: a non-zero exit, the expected line absent, a runner that ran no test, a timeout) is
+  // a container failure; no such receipt, a receipt of another recipe, or any other outcome is refused as before. A refusal
+  // wins over a failure, so a claim that still needs a manual check never turns into a failed iteration.
+  // -> { evidence } when every claim is proven, or { failures: [{ claim, service, argv, exit_code, reason, image, evidence_id }] }
+  const laneRuntimeVerdict = (s, target, claims) => {
+    claims = needsReceipt(s, claims);
+    if (!s.runtime || !claims.length) return { evidence: {} };
+    const current = runtimeReceiptSet(s, target, claims);
+    const blocked = current.missing.filter((claim) => current.latest.get(claim)?.outcome === "blocked");
+    if (!blocked.length || blocked.length !== current.missing.length) return { evidence: requireRuntimeClaims(s, target, claims) };
+    return { failures: blocked.map((claim) => {
+      const receipt = current.latest.get(claim);
+      const image = Object.values(receipt.images ?? {}).find((item) => item?.service === receipt.service)?.image ?? null;
+      return { claim, service: receipt.service ?? null, argv: Array.isArray(receipt.argv) ? receipt.argv : [], exit_code: Number.isInteger(receipt.exit_code) ? receipt.exit_code : null, reason: receipt.reason ?? "check failed", image, evidence_id: receipt.evidence_id ?? null };
+    }) };
   };
 
   const autoRuntimeClaims = async (s, target, claims) => {
@@ -2549,7 +2568,9 @@ export function registerImplTools(tools, H) {
       const label = alias === "repo" && !parsed.repos ? repo : `repo ${alias} (${repo})`;
       const pass = readPassRecord(stateDir, repo);
       const head = git(repo, ["rev-parse", "--verify", "HEAD"], { allowFail: true });
-      if (!(pass && pass.recipe_sha256 === recipeOf(repo).sha256 && pass.base_commit === head && pass.path_env === cfg.pathEnv && isDeepStrictEqual(pass.repos, set)))
+      // the record's token must still be the repo's current one: a newer preflight or a creation replaced it otherwise (PD-1)
+      const current = currentPassGeneration(stateDir, repo);
+      if (!(pass && current && pass.generation === current && pass.recipe_sha256 === recipeOf(repo).sha256 && pass.base_commit === head && pass.path_env === cfg.pathEnv && isDeepStrictEqual(pass.repos, set)))
         problems.push(`${label}: no preflight pass matches the current recipe, base commit, path_env and set of repos; run preflight_impl_run with the same arguments first`);
     }
     return problems;
@@ -2666,8 +2687,9 @@ export function registerImplTools(tools, H) {
   // the recipe's secret files of a repo, as the canonical list environment.mjs makes (a legacy-rules build has none)
   const secretFromRecipe = (repo) => (H.legacyRules?.() ? [] : loadRecipe(repo).secret_files);
 
-  // PD-4: the pass records of the repos of a request. Deleted by every new-rules preflight before it does anything else,
-  // and by a successful creation (one pass, one build).
+  // PD-4, PD-1: the pass records of the repos of a request. Every new-rules preflight reserves a new generation of each repo
+  // before it does anything else (that deletes the record), and a successful creation reserves another (one pass, one build;
+  // a preflight still running on the repo can no longer write a record).
   const requestRepos = (params) => {
     try {
       if (typeof params.repo === "string") {
@@ -2687,9 +2709,23 @@ export function registerImplTools(tools, H) {
     } catch { /* a request that names no repo has no record to delete */ }
     return [];
   };
-  const dropPassRecords = (repos) => {
+  // -> { [recipe root of the repo]: the token reserved for it }; a repo whose reservation failed has no token, and a preflight
+  // with no token writes no record
+  const reserveGenerations = (repos) => {
+    const tokens = {};
     for (const repo of repos) {
-      try { deletePassRecord(stateDirFor(process.env), repo); } catch { /* nothing to delete */ }
+      try { tokens[recipeRoot(repo)] = reservePassGeneration(stateDirFor(process.env), repo); } catch { /* no token: nothing authorizes a build from this repo */ }
+    }
+    return tokens;
+  };
+  // after a successful creation: a new generation replaces the consumed pass; when reserving fails the record is deleted instead
+  const supersedePassRecords = (repos) => {
+    for (const repo of repos) {
+      try {
+        reservePassGeneration(stateDirFor(process.env), repo);
+      } catch {
+        try { deletePassRecord(stateDirFor(process.env), repo); } catch { /* nothing to delete */ }
+      }
     }
   };
 
@@ -2706,7 +2742,25 @@ export function registerImplTools(tools, H) {
       // a recipe re-approved or a branch moved while the checks ran: what passed is not what a build would start from
       const moved = Object.entries(repos).filter(([alias, repo]) => approvedRecipe(stateDir, repo).sha256 !== result.recipes[alias] || git(repo, ["rev-parse", "--verify", "HEAD"], { allowFail: true }) !== result.base[alias]);
       if (moved.length) environment.push({ kind: "recipe", item: moved.map(([alias]) => alias).join(", "), ok: false, detail: "the recipe or the base commit changed while the preflight ran; run it again" });
-      else for (const [alias, repo] of Object.entries(repos)) writePassRecord(stateDir, repo, { recipe_sha256: result.recipes[alias], base_commit: result.base[alias], path_env: cfg.pathEnv, repos: Object.values(repos) });
+      else {
+        // each record is written only while the generation this preflight reserved is still current; one superseded repo
+        // leaves no record of this call, for any repo
+        const written = [];
+        const replaced = [];
+        for (const [alias, repo] of Object.entries(repos)) {
+          const generation = cfg.generations?.[recipeRoot(repo)];
+          let record = null;
+          try {
+            record = writePassRecord(stateDir, repo, { recipe_sha256: result.recipes[alias], base_commit: result.base[alias], path_env: cfg.pathEnv, repos: Object.values(repos) }, generation);
+          } catch { /* a record that cannot be written is no pass */ }
+          if (record) written.push({ repo, generation });
+          else replaced.push(alias);
+        }
+        if (replaced.length) {
+          for (const w of written) try { deletePassRecord(stateDir, w.repo, w.generation); } catch { /* nothing to delete */ }
+          environment.push({ kind: "preflight", item: replaced.join(", "), ok: false, detail: "a newer preflight or a build creation replaced this one; run it again" });
+        }
+      }
     }
     return { ready: environment.every((e) => e.ok), environment, ...(result.deployment ? { deployment: result.deployment } : {}) };
   }
@@ -3022,7 +3076,7 @@ export function registerImplTools(tools, H) {
       ensureIntegration(s);
       H.finishCapture?.(s);
       syncWorkspace(s);
-      if (!H.legacyRules?.()) dropPassRecords(Object.values(repos));
+      if (!H.legacyRules?.()) supersedePassRecords(Object.values(repos));
       return summary(s, { resumed: false, note: "route_wave next: propose the plan's task ids as candidates" });
     });
   }
@@ -3090,7 +3144,8 @@ export function registerImplTools(tools, H) {
         min_server_version: { type: "string", description: "refuse (creating nothing) when this tracker server is older, e.g. \"1.10.0\": a reinstalled plugin is live only in a new session" },
       },
     },
-    async run(params, preflight = false) {
+    // generations: the tokens a preflight reserved for the request's repos (preflight_impl_run hands them in)
+    async run(params, preflight = false, generations = null) {
       H.requireMinServerVersion(params.min_server_version);
       if (params.review_policy !== undefined && !["standard", "reduced"].includes(params.review_policy)) throw new ToolError("invalid review_policy");
       if (params.review_contract_version !== undefined && ![0, 1].includes(params.review_contract_version)) throw new ToolError("invalid review_contract_version");
@@ -3191,6 +3246,7 @@ export function registerImplTools(tools, H) {
       const cfg = { runtime, reviewPolicy: params.review_policy ?? "standard", reviewBoundary: params.review_boundary_interval ?? 2, reviewContract: params.review_contract_version ?? 1, experiment, planPath, planText, planSha, pathEnv, waveCap, laneIterCap, maxLanes, lightGateMax, executor, attester, attesterEffort, executorEffort, executorModel, executorAdvisorModel, executorTimeout, gateLanes, qaServers, replanAfter, unattended };
       cfg.reproHandoff = reproHandoff;
       cfg.preflight = preflight;
+      cfg.generations = generations ?? {};
       cfg.requireRuntimeCoverage = params.require_runtime_coverage === true;
       cfg.unprovable = params.unprovable;
       cfg.setupCmdsGiven = params.setup_cmds !== undefined;
@@ -3360,19 +3416,19 @@ export function registerImplTools(tools, H) {
         }
         ensureIntegration(s);
         H.finishCapture?.(s);
-        if (!H.legacyRules?.()) dropPassRecords([repo]);
+        if (!H.legacyRules?.()) supersedePassRecords([repo]);
         return summary(s, { resumed: false, note: "route_wave next: propose the plan's task ids as candidates" });
       });
     },
   };
 
   tools.preflight_impl_run = {
-    description: "Validate a proposed implementation run without creating state, branches or lanes. Returns independently detectable plan, worktree and runtime check problems together. For a new-rules request with no such problem it then checks the approved environment recipe of every repo end to end and returns `environment: [{kind, item, ok, detail}]` (ready is false when any item fails; it stops at no failure): in a temporary detached worktree of each repo's base commit, the secret files copied from the checkout, each setup command (with the request's path_env), each tool's argv (exit 0 required), and ONE deployment of the approved recipe on the base commit (a workspace: one deployment of the union of its repos' models, not one per repo) with each listed service reported running and healthy or not. The dry run starts and stops that deployment and removes the temporary worktrees; the operator's checkout is not touched. A full pass writes the pass record create_impl_run needs for this recipe, base commit, path_env and set of repos; every new-rules preflight first deletes the pass records of the request's repos, so one refused early leaves none.",
+    description: "Validate a proposed implementation run without creating state, branches or lanes. Returns independently detectable plan, worktree and runtime check problems together. For a new-rules request with no such problem it then checks the approved environment recipe of every repo end to end and returns `environment: [{kind, item, ok, detail}]` (ready is false when any item fails; it stops at no failure): in a temporary detached worktree of each repo's base commit, the secret files copied from the checkout, each setup command (with the request's path_env), each tool's argv (exit 0 required), and ONE deployment of the approved recipe on the base commit (a workspace: one deployment of the union of its repos' models, not one per repo) with each listed service reported running and healthy or not. The dry run starts and stops that deployment and removes the temporary worktrees; the operator's checkout is not touched. A full pass writes the pass record create_impl_run needs for this recipe, base commit, path_env and set of repos; every new-rules preflight first reserves a new generation of each of the request's repos, which deletes their pass records (so one refused early leaves none) and supersedes any preflight still running on them: a preflight writes its record only while its generation is current, and a build creation replaces the generation too.",
     schema: tools.create_impl_run.schema,
     async run(params) {
-      if (!H.legacyRules?.()) dropPassRecords(requestRepos(params));
+      const generations = !H.legacyRules?.() ? reserveGenerations(requestRepos(params)) : {};
       try {
-        return await tools.create_impl_run.run(params, true);
+        return await tools.create_impl_run.run(params, true, generations);
       } catch (err) {
         if (!(err instanceof ToolError)) throw err;
         return { ready: false, problems: [err.message] };
@@ -3951,6 +4007,15 @@ export function registerImplTools(tools, H) {
             out.push(`### ${c.ac ?? "check"} \`${c.cmd}\` (exit ${c.exit}: ${c.new_sigs.length} new failure line(s); the ${c.baseline_count ?? 0} baseline failure line(s) are ignored)`, ...(c.acceptance_reason ? [`Not accepted: ${c.acceptance_reason}.`] : []), "```", sigList(c.new_sigs), "```");
           else out.push(`### ${c.ac ?? "check"} \`${c.cmd}\` (exit ${c.exit}${c.timed_out ? ", timed out" : ""})`, ...(c.acceptance_reason ? [`Not accepted: ${c.acceptance_reason}.`] : []), "```", logTail(c.log), "```");
       }
+      // the container checks run after result.json is written, so their failures are on the lane's history row, not in lastResult
+      const inContainer = lane.history.find((h) => h.iter === lastResult.iter)?.container_failures ?? [];
+      if (inContainer.length) {
+        out.push("");
+        out.push(`## Previous attempt (iteration ${lastResult.iter}) passed on the host and failed in the approved environment`);
+        for (const c of inContainer)
+          out.push(`- ${c.claim}: service \`${c.service}\`, command \`${JSON.stringify(c.argv)}\`, exit ${c.exit_code ?? "none"}, reason: ${c.reason}, image ${c.image ?? "unknown"}, recipe ${c.recipe_path}`);
+        out.push("The host and the approved environment differ (versions, installed tools, paths). Each command above is the argv that ran in the named service of the environment the recipe file describes; the container's output is not kept. Read the recipe to see what that service has, find what your change relies on that it lacks or does differently, and make the command pass there as well as on the host.");
+      }
       const tamper = lane.facts?.iter === lastResult.iter ? lane.facts.tamper ?? [] : [];
       if (tamper.length) {
         out.push("");
@@ -4475,7 +4540,11 @@ export function registerImplTools(tools, H) {
       const lane = laneOf(s, params.lane_id);
       if (lane.status !== preLane.status || lane.current_iter !== preLane.current_iter || lane.attempt_id !== preLane.attempt_id) throw new ToolError(`lane ${lane.id} changed while recording — call record_lane_iteration again`);
       const task = taskOf(s, lane.task_id);
-      const runtimeEvidence = s.runtime && claims.length ? requireRuntimeClaims(s, implRuntimeTarget(s, lane.id, r.head_sha), claims) : null;
+      // a container check that ran and failed is a failed iteration, not a refused record (KI-42); anything else unproven refuses
+      const runtimeVerdict = s.runtime && claims.length ? laneRuntimeVerdict(s, implRuntimeTarget(s, lane.id, r.head_sha), claims) : null;
+      const runtimeEvidence = runtimeVerdict?.evidence ?? null;
+      const recipePath = path.join(repoPath(s, laneRepo(s, lane) ?? undefined), ".spec-ralph", "environment.json");
+      const containerFailures = (runtimeVerdict?.failures ?? []).map((failure) => ({ ...failure, recipe_path: recipePath }));
       lane.iterations += 1;
       lane.last_head_sha = r.head_sha;
       lane.last_check_output = lane.out_dir;
@@ -4548,6 +4617,8 @@ export function registerImplTools(tools, H) {
         // the iteration and says why, so the answer and the next prompt name the missing test
         ...r.checks.filter((c) => !checkOk(c)).map((c) => ({ ac: c.ac, cmd: c.cmd, exit: c.exit, ...(c.acceptance_reason || c.non_run ? { reason: c.acceptance_reason ?? c.non_run, execution_status: c.execution_status } : {}), ...(c.missing_tests?.length ? { missing_tests: c.missing_tests } : {}), ...(Array.isArray(c.new_sigs) ? { new_sigs: c.new_sigs } : {}) })),
         ...tamper.map((t) => ({ ac: t.ac, cmd: t.cmd, exit: t.exit, path: t.path, reason: t.reason })),
+        // one entry per claim whose check failed in the approved environment: the command is the argv as a JSON array
+        ...containerFailures.map((c) => ({ ac: c.claim, cmd: JSON.stringify(c.argv), exit: c.exit_code, reason: c.reason })),
       ];
       // Nothing committed and nothing in the lane's diff against the wave base: an attester cannot pass an empty
       // change, and the usual cause is a step that is already on the base. A conflict lane whose branch was already
@@ -4566,6 +4637,7 @@ export function registerImplTools(tools, H) {
         all_passed: r.all_passed === true && !failing.length,
         head_sha: r.head_sha,
         failing,
+        ...(containerFailures.length ? { container_failures: containerFailures } : {}),
         ...(jevPass.flags ? { integrity_flags: jevPass.flags } : {}),
         ...(jevPass.skipped ? { jev_skipped: jevPass.skipped } : {}),
         ...(jevPass.heuristic ? { heuristic_review: true } : {}),

@@ -8,7 +8,7 @@ import os from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
 import { fileURLToPath } from "node:url";
-import { approvedRecipe, loadRecipe, mergedCompose, recipePath, readPassRecord, writePassRecord, deletePassRecord } from "../server/environment.mjs";
+import { approvedRecipe, loadRecipe, mergedCompose, recipePath, readPassRecord, writePassRecord, deletePassRecord, reservePassGeneration } from "../server/environment.mjs";
 import { approveEnvironment, stateDirFor } from "../bin/approve-environment.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -317,8 +317,10 @@ test("the pass record is written, read and deleted per repo", () => {
   const repo = makeRepo();
   const stateDir = tmp("state");
   assert.equal(readPassRecord(stateDir, repo), null);
-  writePassRecord(stateDir, repo, { recipe_sha256: "a".repeat(64), base_commit: "abc", path_env: "/bin", repos: ["web", "api"] });
+  const generation = reservePassGeneration(stateDir, repo);
+  writePassRecord(stateDir, repo, { recipe_sha256: "a".repeat(64), base_commit: "abc", path_env: "/bin", repos: ["web", "api"] }, generation);
   const got = readPassRecord(stateDir, repo);
+  assert.equal(got.generation, generation);
   assert.equal(got.recipe_sha256, "a".repeat(64));
   assert.deepEqual(got.repos, ["api", "web"]);
   deletePassRecord(stateDir, repo);

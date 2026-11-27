@@ -103,6 +103,9 @@ import * as RT from "./ready-time.mjs";
 import * as REX from "./rex.mjs";
 import { validateArgs } from "./schema.mjs";
 
+// how far a fresh file's timestamp may trail the clock that stamped its assignment (see the freshness check in record_result)
+const STALE_SLACK_MS = 50;
+
 // Durable writes; the test runner turns fsync off (it dominates run time under parallel load). Production keeps it.
 const FSYNC = process.env.REVIEW_TRACKER_NO_FSYNC !== "1";
 const SERVER_NAME = "review-tracker";
@@ -2576,10 +2579,12 @@ tools.record_result = {
       if (owned.includes(outputFile))
         throw new ToolError(`output_file ${outputFile} belongs to lane ${other} this cycle — recording another lane's artifact is refused even with force`);
     }
-    // freshness: an artifact predating this assignment is stale (prior attempt or never launched)
+    // freshness: an artifact predating this assignment is stale (prior attempt or never launched). A file's timestamp comes
+    // from the kernel's coarse clock, which on Linux can trail Date.now() by a timer tick (up to about 10 ms), so a file
+    // written right after the assignment may carry an earlier time: STALE_SLACK_MS keeps that from reading as stale.
     if (lane.task) {
       try {
-        if (fs.statSync(outputFile).mtimeMs < lane.task.assigned_at_ms && !force)
+        if (fs.statSync(outputFile).mtimeMs < lane.task.assigned_at_ms - STALE_SLACK_MS && !force)
           throw new ToolError("output file predates this assignment (stale artifact) — pass force=true to record anyway (flagged)");
       } catch (err) {
         if (err instanceof ToolError) throw err;
