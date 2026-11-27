@@ -283,6 +283,22 @@ function validateRecipe(model, root) {
   }
 }
 
+// `docker compose config` on a recipe file in a snapshot, then the deploy-time rules (validateRecipe). Shared by a deployment's
+// start and by bin/check-environment.mjs, so a draft is judged by the rules a deployment applies. Starts nothing.
+// -> { model, normalized } (the model as the deployment runs it, and its JSON text); throws on any problem
+export async function resolveComposeModel({ root, file, projectDir, project, listed = [] }) {
+  const { stdout } = await exec("docker", ["--context", "orbstack", "compose", "--project-directory", projectDir, "--env-file", "/dev/null", "-p", project, "-f", file, "config", "--no-env-resolution", "--format", "json"], {
+    cwd: root, env: env(), timeout: 30 * 1000, maxBuffer: maxOutput, killSignal: "SIGKILL",
+  }).catch((err) => { throw dockerError("Compose config failed; check the recipe, local Docker context and test-only environment", err); });
+  const model = JSON.parse(stdout);
+  validateRecipe(model, root);
+  if (!Object.keys(model.services ?? {}).length) throw new Error("Compose recipe has no services");
+  for (const name of listed) if (!Object.hasOwn(model.services, name)) throw new Error(`the approved recipe lists service ${name}, which the Compose model does not define`);
+  delete model.name;
+  // `compose config` already emits literal dollar signs as `$$`, so the output survives the second parse as is.
+  return { model, normalized: JSON.stringify(model) };
+}
+
 // The upstream OrbStack MCP supplied the Compose lifecycle and container exec operations.
 // This implementation uses structured argv, run-owned projects and tracker-issued receipts.
 export function deploymentStore(stateDir) {
@@ -376,15 +392,7 @@ export function deploymentStore(stateDir) {
         if (!inside(root, file) || !inside(fs.realpathSync(root), fs.realpathSync(file))) throw new Error("Compose file leaves the snapshot");
       }
       const projectDir = recipe !== undefined ? root : path.dirname(file);
-      const { stdout } = await docker(["compose", "--project-directory", projectDir, "--env-file", "/dev/null", "-p", info.project, "-f", file, "config", "--no-env-resolution", "--format", "json"], root, 30)
-        .catch((err) => { throw dockerError("Compose config failed; check the recipe, local Docker context and test-only environment", err); });
-      const model = JSON.parse(stdout);
-      validateRecipe(model, root);
-      if (!Object.keys(model.services ?? {}).length) throw new Error("Compose recipe has no services");
-      for (const name of approved?.services ?? []) if (!Object.hasOwn(model.services, name)) throw new Error(`the approved recipe lists service ${name}, which the Compose model does not define`);
-      delete model.name;
-      // `compose config` already emits literal dollar signs as `$$`, so the output survives the second parse as is.
-      const normalized = JSON.stringify(model);
+      const { model, normalized } = await resolveComposeModel({ root, file, projectDir, project: info.project, listed: approved?.services ?? [] });
       fs.writeFileSync(path.join(dir, "compose.json"), normalized + "\n", { mode: 0o600 });
       info.recipe_digest = digest(normalized);
       info.status = "starting";
