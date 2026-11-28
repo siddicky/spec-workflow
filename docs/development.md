@@ -14,13 +14,14 @@ plugins/spec-workflow/
     spec-ralplan/SKILL.md             + reference.md (review-loop mechanics)
     spec-ralph/SKILL.md
     spec-flow/SKILL.md                + scripts/preview_plan.mjs, workspace_info.mjs
-    spec-guard/SKILL.md               + property-checks.md, scripts/tlc-check.sh, scripts/guard-record.mjs
+    spec-guard/SKILL.md               + property-checks.md, scripts/tlc-check.sh, scripts/guard-record.mjs, scripts/guard-maintain.mjs, scripts/guard-manifest.mjs (they share review-tracker/server/guards.mjs)
   review-tracker/
     server/                           the MCP server (Node ESM, no build step)
       review-tracker.mjs              entry point, plan-review tools, gate
       impl.mjs                        build tools: plan parsing, routing, lanes, merges, gates
       environment.mjs                 the environment recipe: load, validate, hash, approval record, union of Compose models
       env-preflight.mjs               the preflight's end-to-end check of an approved recipe
+      guards.mjs                      the guard manifest (<slug>.guards.json): read, write, affected-by-files; shared with the spec-guard scripts
       workspace.mjs                   workspace discovery, state.json, file locks
       ports.mjs                       lane port registry
       gate-model.mjs                  plan-review gate decisions
@@ -104,6 +105,9 @@ node --test-name-pattern="^P-6\." plugins/spec-workflow/review-tracker/test/envi
 | `remote-ref-*.test.mjs`, `cap-rule.test.mjs` | the remote-ref hold scope and the plan review that can end open |
 | `verify-grounding.test.mjs`, `no-property-pins.test.mjs` | the plan-review verify skeleton, and no property check in a new build |
 | `spec-guard*.test.mjs` | the guard stage's recording script, with a fake checker |
+| `spec-guard-maintain.test.mjs` | `--check` and `--maintain`: drift, stale marking, re-checks of guards that did not move |
+| `spec-guard-manifest.test.mjs` | `guard-manifest.mjs`: `list`, `show` and `affected` by a plan's files or a commit range |
+| `guards-report.test.mjs` | `close_impl_run`'s `affected_guards` and the report's "Guards affected by this build" section |
 | `skill-text.test.mjs` | the interview, plan-stage and flow skill text (`## Project state`, `Builds on:`, the guard stage row and brief) |
 | `realign-e2e.test.mjs` | one scenario over the new rules, start to close |
 

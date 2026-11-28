@@ -218,3 +218,56 @@ test("P-25.2 spec-flow lists spec-environment and only offers it; spec-ralph kee
   assert.match(ralph, /never runs `check-environment\.mjs --approve`/);
   assert.match(ralph, /\/spec-environment/);
 });
+
+// ---- the guard lifecycle: check, maintain, stale guards and affected guards
+
+const lineWith = (text, needle) => {
+  const line = text.split("\n").find((l) => l.includes(needle));
+  assert.ok(line, `a line contains: ${needle}`);
+  return line;
+};
+
+test("P-31.1 spec-guard documents create, --check and --maintain, and `guard stale` as a Status it writes", () => {
+  const text = read("spec-guard");
+  assert.match(text, /`\/spec-guard <slug>`/, "create");
+  assert.match(text, /`\/spec-guard <slug> --check`/, "check mode");
+  assert.match(text, /`\/spec-guard <slug> --maintain`/, "maintain mode");
+  assert.match(text, /guard-maintain\.mjs check <specs dir> <slug> <tracker file>/, "the check command");
+  assert.match(text, /guard-maintain\.mjs drift <specs dir> <slug> <tracker file>/, "the drift command");
+  assert.match(text, /`guard stale <date>`/, "the Status it writes");
+});
+
+test("P-31.2 spec-deep-dive lists `guard stale <date>` among the known-issues Status values and names the next step", () => {
+  const line = lineWith(read("spec-deep-dive"), "Status values:");
+  assert.match(line, /`guard stale <date>`/);
+  assert.match(line, /\/spec-guard <slug> --maintain/);
+});
+
+test("P-31.3 spec-ralph's close-out prints the close result's affected_guards and leaves the check to spec-flow's brief", () => {
+  const line = lineWith(read("spec-ralph"), "Then print the report path");
+  assert.match(line, /`affected_guards`/);
+  assert.match(line, /one line each with slug, known issue, property and files, or "none"/);
+  assert.match(line, /`\/spec-guard <slug> --check`/);
+  assert.match(line, /the build never runs it/);
+});
+
+test("P-31.4 spec-ralplan runs guard-manifest.mjs affected on the plan and puts each guard's property into the review context", () => {
+  const text = read("spec-ralplan");
+  assert.match(text, /node \$\{CLAUDE_SKILL_DIR\}\/\.\.\/spec-guard\/scripts\/guard-manifest\.mjs affected <specs dir> --plan <plan file>/);
+  const bullet = lineWith(text, "guard-manifest.mjs affected");
+  assert.match(bullet, /before the review/, "before the review");
+  assert.match(bullet, /each one's property/, "the property goes to the reviewers");
+  assert.match(bullet, /every review prompt's run-specific context/, "into the review prompts");
+});
+
+test("P-31.5 spec-flow offers --maintain for a `guard stale` entry and lists affected_guards in the final brief", () => {
+  const flow = read("spec-flow");
+  const row = lineWith(flow, "with an entry `guard stale <date>`");
+  assert.match(row, /\/spec-guard <slug> --maintain/);
+  assert.match(lineWith(flow, "with an entry `guard failed <date>: <fix slug>`"), /fix spec through stage 0/);
+  assert.match(lineWith(flow, "the code each guard covers is committed"), /uncommitted changes/);
+  const brief = flow.slice(flow.indexOf("then show the final brief"), flow.indexOf("**After the ship"));
+  assert.match(brief, /the close result's `affected_guards`/);
+  assert.match(brief, /open entry whose Status is `guard stale <date>`/);
+  assert.match(brief, /offer `\/spec-guard <slug> --check`/);
+});

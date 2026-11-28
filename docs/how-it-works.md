@@ -7,7 +7,7 @@
 | `/spec-interview` | your idea, the code | `.claude/specs/<slug>.md` | Claude only |
 | `/spec-ralplan` | an approved spec | `.claude/specs/<slug>.plan.md`, `review-run/`, `.claude/specs/<slug>.known-issues.md` | review lanes (paid) |
 | `/spec-ralph` | an approved plan | worktrees, an integration branch, `.spec-ralph/` | executor, attester and gate lanes (paid) |
-| `/spec-guard` | a build closed `complete`, and the known issues you pick | `.claude/specs/<slug>.guards.md` and the chosen entries' Status | Claude, plus the model checker (Java or Docker) |
+| `/spec-guard` | a build closed `complete`, and the known issues you pick (`--check` and `--maintain`: the guards already recorded) | `.claude/specs/<slug>.guards.md`, `<slug>.guards.json` and the chosen entries' Status | Claude, plus the model checker (Java or Docker) |
 | `/spec-flow` | whatever exists for a slug | nothing of its own | none beyond the stage it runs |
 
 Each stage refuses to start without the previous stage's file marked `APPROVED by user`. Approval is always yours. The guard stage is the fourth: it is optional, starts only when you say Go, and is never a condition of a build.
@@ -99,11 +99,16 @@ The pipeline verifies by example. A pin describes one behaviour, and the wave ga
 
 - **Pass.** The entry's section in `<slug>.guards.md` has the rule, the bounds and result `pass`, and its Status reads `guarded <date>`.
 - **Failure.** The section has result `failed` and the counterexample, and the Status reads `guard failed <date>: <slug>-ki-<n>`. The stage offers that fix spec through `/spec-flow`.
-- **Not checked.** If the checker cannot run, nothing is written and the Status is unchanged.
+- **Not checked.** If the checker cannot run and the entry never passed, nothing is written and the Status is unchanged.
+- **Stale.** The covered code or the model changed since the result was recorded, or a re-check could not run. The last result is kept but no longer applies, and the Status reads `guard stale <date>`. The entry is still open.
+
+Each result is bound to the code it was checked against. The manifest `<slug>.guards.json` beside the spec is the authoritative record (the guards file is rendered from it): the property, the covered files with their sha256 and each repo's commit, the model's digest and the checker that ran. The raw checker output is kept under `<slug>.guards.evidence/<KI id>/<time>/`. The recording refuses a covered file with uncommitted changes, so commit the code first.
+
+`/spec-guard <slug> --check` compares each recorded guard with the code now: a guard whose covered files, symbols or model changed is marked stale and not re-run, and every other guard is run again. `/spec-guard <slug> --maintain` reads what moved (the diff, and other files that name a covered symbol), updates the model to the code as it is, and records again; if the updated model fails, that is offered as a fix spec. A stale guard becomes current only through a new recording that ends in `pass` or `failed`. Two read-only reports feed the other stages: spec-ralplan shows reviewers the guards whose covered files a plan's steps declare, and the tracker lists the guards whose covered files a build changed (`affected_guards` in the close result, and the report's "Guards affected by this build" section), each with `/spec-guard <slug> --check` as the next step. They only report; a build never runs the guard stage.
 
 `holds` means three things at once: the rule holds in the normal configuration, the witness (a timeout, then a retry, then the late response) is reachable there, and the broken configuration, the same model with only the guard off, violates the named rule. The witness stops a model that accidentally disables retries from passing; the broken configuration stops a rule that holds whatever the guard does. Both are separate TLC runs, and the runner reads TLC's violation lines, never its exit code.
 
-A pass means the rule holds in the model within its bounds, not that the code cannot fail. The stage never pushes, merges or edits code, and shipping stays your call. Builds created before 1.26.0 keep the old rules, including the property pins in their plans ([Plan format](plan-format.md#property-pins-in-runs-created-before-1260)).
+A pass means the rule holds in the model within its bounds, not that the code cannot fail. Its manifest status is `model_checked`: the rule holds in the model, for the covered code at the recorded commit, within the bounds and assumptions, and says nothing about progress. It does not establish the rule for the code itself. The model is known to match the code only when its implementation negative control was reproduced (the safeguard switched off in a scratch worktree and a reproduction failed there); otherwise the guards file says the correspondence is unverified. The stage never pushes, merges or edits code, and shipping stays your call. Builds created before 1.26.0 keep the old rules, including the property pins in their plans ([Plan format](plan-format.md#property-pins-in-runs-created-before-1260)).
 
 ## The review-tracker server
 
