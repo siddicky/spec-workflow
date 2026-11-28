@@ -1,14 +1,14 @@
 TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
-Running breadth-first search Model-Checking with fp 56 and seed 4053146443140001618 with 1 worker on 18 cores with 10923MB heap and 64MB offheap memory [pid: 71146] (Mac OS X 27.2.1 aarch64, Homebrew 27.0.1.1 x86_64, MSBDiskFPSet, DiskStateQueue).
+Running breadth-first search Model-Checking with fp 22 and seed 2129133065101417760 with 1 worker on 18 cores with 10923MB heap and 64MB offheap memory [pid: 53477] (Mac OS X 27.2.1 aarch64, Homebrew 27.0.1.1 x86_64, MSBDiskFPSet, DiskStateQueue).
 Parsing file /work/Rules.tla
 Parsing file /work/Checkout.tla
 Parsing file /tmp/Naturals.tla
 Semantic processing of module Naturals
 Semantic processing of module Checkout
 Semantic processing of module Rules
-Starting... (2026-11-25 04:44:24)
+Starting... (2026-11-28 16:24:22)
 Computing initial states...
-Finished computing initial states: 1 distinct state generated at 2026-11-25 04:44:24.
+Finished computing initial states: 1 distinct state generated at 2026-11-28 16:24:22.
 Error: Invariant AttemptsBounded is violated.
 Error: The behavior up to this point is:
 State 1: <Initial predicate>
@@ -29,6 +29,43 @@ State 2: <Send line 33, col 3 to line 38, col 58 of module Checkout>
 /\ client = "waiting"
 /\ charges = 0
 
-2 states generated, 2 distinct states found, 0 states left on queue.
-The depth of the complete state graph search is 2.
-Finished in 00s at (2026-11-25 04:44:24)
+State 3: <Timeout line 50, col 3 to line 53, col 64 of module Checkout>
+/\ reqs = {1}
+/\ timedOut = TRUE
+/\ lateProcessed = FALSE
+/\ resps = {}
+/\ attempts = 1
+/\ client = "timedout"
+/\ charges = 0
+
+State 4: <Send line 33, col 3 to line 38, col 58 of module Checkout>
+/\ reqs = {1, 2}
+/\ timedOut = TRUE
+/\ lateProcessed = FALSE
+/\ resps = {}
+/\ attempts = 2
+/\ client = "waiting"
+/\ charges = 0
+
+State 5: <Timeout line 50, col 3 to line 53, col 64 of module Checkout>
+/\ reqs = {1, 2}
+/\ timedOut = TRUE
+/\ lateProcessed = FALSE
+/\ resps = {}
+/\ attempts = 2
+/\ client = "timedout"
+/\ charges = 0
+
+State 6: <Send line 33, col 3 to line 38, col 58 of module Checkout>
+/\ reqs = {1, 2, 3}
+/\ timedOut = TRUE
+/\ lateProcessed = FALSE
+/\ resps = {}
+/\ attempts = 3
+/\ client = "waiting"
+/\ charges = 0
+
+22 states generated, 17 distinct states found, 5 states left on queue.
+The depth of the complete state graph search is 6.
+The average outdegree of the complete state graph is 2 (minimum is 0, the maximum 3 and the 95th percentile is 3).
+Finished in 00s at (2026-11-28 16:24:22)

@@ -57,6 +57,21 @@ OUT=$(sh $RUNNER P-3.1 $W/noretry 2>&1); RC=$?
 check "the witness is never reached: not checked" "P-3.1: NOT CHECKED (witness never reached" "${OUT##*$'\n'}"
 is "...exit 2" 2 $RC
 
+print "== two rules, a negative control for each =="
+mkdir -p $W/tworules; cp $MODEL/* $W/tworules/
+awk '{ print } /^AtMostOneCharge ==/ { print "AttemptsBounded == attempts <= 2" }' $MODEL/Rules.tla > $W/tworules/Rules.tla
+sed 's/^INVARIANT AtMostOneCharge$/INVARIANT AtMostOneCharge AttemptsBounded/' $MODEL/Normal.cfg > $W/tworules/Normal.cfg
+sed 's/UseKey = TRUE/UseKey = FALSE/' $W/tworules/Normal.cfg > $W/tworules/Broken.cfg
+OUT=$(sh $RUNNER P-3.1 $W/tworules 2>&1); RC=$?
+check "without Broken.AttemptsBounded.cfg: not checked, naming the rule" "P-3.1: NOT CHECKED (no broken config violates AttemptsBounded" "${OUT##*$'\n'}"
+sed 's/MaxAttempts = 2/MaxAttempts = 3/' $W/tworules/Normal.cfg > $W/tworules/Broken.AttemptsBounded.cfg
+OUT=$(sh $RUNNER P-3.1 $W/tworules 2>&1); RC=$?
+print -r -- "$OUT" | grep 'negative control' | sed 's/^/    /'
+is "with both negative controls: holds" "P-3.1: holds" "${OUT##*$'\n'}"
+is "...exit 0" 0 $RC
+check "...AtMostOneCharge credited to Broken.cfg" "negative control: AtMostOneCharge <- Broken.cfg (constant UseKey)" "$OUT"
+check "...AttemptsBounded credited to Broken.AttemptsBounded.cfg" "negative control: AttemptsBounded <- Broken.AttemptsBounded.cfg (constant MaxAttempts)" "$OUT"
+
 print "== the recording script, with the real checker =="
 RECORD=$TD/../../skills/spec-guard/scripts/guard-record.mjs
 G=$W/guard; mkdir -p $G/specs $G/broken $G/asis

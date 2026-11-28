@@ -5,7 +5,7 @@
 //   <specs>/<slug>.guards.json                  the manifest entry (authoritative): property, coverage with sha256 per file,
 //                                               each covered repo's HEAD, model digest, checker identity, negative controls,
 //                                               correspondence, status, the evidence directory
-//   <specs>/<slug>.guards.evidence/<KI>/<UTC>/  the raw evidence: every TLC run's complete output and exit code, and the
+//   <specs>/<slug>.guards.evidence/<KI>/<UTC ms>-<pid>/  the raw evidence: every TLC run's complete output and exit code, and the
 //                                               runner's own output
 //   <specs>/<slug>.guards.md                    the entry's section, rendered from the manifest entry
 //   <specs>/<slug>.known-issues.md              the entry's Status cell, and nothing else in the file
@@ -230,7 +230,10 @@ function main(argv) {
   const coverage = spec.coverage.map((c) => {
     const now = G.coverageNow(c, roots);
     const at = `${now.repo === G.SOLO ? "" : `${now.repo}:`}${c.path}`;
-    if (now.no_repo) refuse(`covered repo ${now.repo} is not one the build knows (${Object.keys(roots).join(", ") || "none found"})`);
+    if (now.no_repo)
+      refuse(now.repo === G.SOLO
+        ? `covered file ${c.path} names no repo, and this build has several: add "repo" (${Object.keys(roots).join(", ")})`
+        : `covered repo ${now.repo} is not one the build knows (${Object.keys(roots).join(", ") || "none found"})`);
     if (now.missing) refuse(`covered file ${at} is not in ${roots[now.repo]}`);
     if (now.dirty) refuse(`covered file ${at} has uncommitted changes (or is not committed): the guard binds to committed code`);
     if (now.missing_symbols.length) refuse(`covered file ${at} does not name ${now.missing_symbols.join(", ")}`);

@@ -23,13 +23,16 @@ edit() { awk "$2" "$1" > "$1.new" && mv "$1.new" "$1"; }
 v_example() { :; }
 v_normal_is_broken() { cp Broken.cfg Normal.cfg; }                         # the rule fails in the normal configuration
 v_no_retries() { edit Normal.cfg '{ sub(/MaxAttempts = 2/, "MaxAttempts = 1"); print }'; }   # the witness cannot happen
-v_broken_is_normal() { cp Normal.cfg Broken.cfg; }                         # the guard is switched off in name only
+# the guard is switched off in name only: the body ignores UseKey, so Broken.cfg (one constant changed) still holds
+v_broken_is_normal() { edit Checkout.tla '{ sub(/IF UseKey \/\\ charges >= 1/, "IF charges >= 1"); print }'; }
 v_broken_deadlocks() { edit Checkout.tla '{ print } /^Finished ==/ { getline; print; print "  /\\ UseKey" }'; }
 v_syntax_error() { edit Checkout.tla '/^  \/\\ client = "idle"/ { print "  /\\ client = "; next } { print }'; }
 v_broken_cfg_error() { edit Broken.cfg '{ sub(/UseKey = FALSE/, "UseKey = ") ; print }'; }
+# a second rule, AttemptsBounded; Broken.cfg changes only MaxAttempts, which breaks that rule and not AtMostOneCharge
 v_broken_other_rule() {
-  edit Rules.tla '{ print } /^AtMostOneCharge ==/ { print "AttemptsBounded == attempts < 1" }'
-  edit Broken.cfg '{ sub(/INVARIANT AtMostOneCharge/, "INVARIANT AttemptsBounded"); print }'
+  edit Rules.tla '{ print } /^AtMostOneCharge ==/ { print "AttemptsBounded == attempts <= 2" }'
+  edit Normal.cfg '{ sub(/INVARIANT AtMostOneCharge/, "INVARIANT AtMostOneCharge AttemptsBounded"); print }'
+  sed -e 's/MaxAttempts = 2/MaxAttempts = 3/' Normal.cfg > Broken.cfg
 }
 v_init_false() { edit Checkout.tla '{ print } /^  \/\\ attempts = 0$/ { print "  /\\ FALSE" }'; }
 v_no_finished() { edit Checkout.tla '/^  \\\/ Finished$/ { next } { print }'; }

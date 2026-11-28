@@ -1,5 +1,12 @@
 # Known issues
 
+## Guard lifecycle (spec-guard manifest, unreleased)
+
+1. **The broken-config delta is strict about layout beyond comments.** `tlc-check.sh` compares directives in order and by keyword, so `INVARIANTS` against `INVARIANT`, or reordered directives, is refused as a difference outside the CONSTANTS. Whitespace inside a constant value (`{1, 2}` against `{1,2}`) counts as a change. Both fail safe (NOT CHECKED); copy `Normal.cfg` and change one value.
+2. **`TLC_EVIDENCE_DIR` is trusted.** The runner does not refuse an evidence directory inside the model directory, and a directory it cannot write is ignored. The recording script always puts it beside the guards file.
+3. **Repo aliases do not carry across layouts.** A guard recorded against a single-repo build (alias `.`) is never matched by a later workspace build of the same repo, and the other way round.
+4. **Guards recorded before the manifest are not registered.** A slug guarded before `<slug>.guards.json` existed has `guards.md` and `guarded <date>` only: `--check` says no guards are recorded. Re-record the entry (with a `guard.json`) to register it.
+
 ## FIXED attestations (tracker 1.23.0)
 
 1. **Pins stay disabled on gate runs.** `planObligation` still returns false on a spec-ralph gate run: the pin route skips receipt validation entirely, so it was not opened there. A gate finding is shown fixed by a replay or by the merge's finding-check receipt.

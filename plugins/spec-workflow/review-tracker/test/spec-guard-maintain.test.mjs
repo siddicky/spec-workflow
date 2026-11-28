@@ -78,8 +78,9 @@ function sandbox() {
     fs.writeFileSync(path.join(dir, "guard.json"), JSON.stringify(GUARD, null, 2));
     return dir;
   };
-  const record = (id, dir) => {
-    const r = spawnSync("node", [RECORD, specs, "demo", id, dir, tracker], { encoding: "utf8", env });
+  // extraEnv: variables that replace the checker's environment for this one recording (TLC_CMD pointing nowhere, say)
+  const record = (id, dir, extraEnv = {}) => {
+    const r = spawnSync("node", [RECORD, specs, "demo", id, dir, tracker], { encoding: "utf8", env: { ...env, ...extraEnv } });
     return { rc: r.status, out: r.stdout, err: r.stderr };
   };
   // guard-maintain.mjs <args...> with the sandbox's specs directory, slug and tracker file
@@ -356,5 +357,59 @@ test("P-31.13 usage errors and an empty manifest exit 2", () => {
     const spawned = spawnSync("node", [MAINTAIN, "drift", s.specs, "demo", path.join(s.root, "nope.json")], { encoding: "utf8" });
     assert.equal(spawned.status, 2);
     assert.match(spawned.stderr, /cannot read the tracker file/);
+  } finally { s.done(); }
+});
+
+test("P-31.14 a guard left stale by a blocked re-record: drift says so and exits 2, and check re-runs it and puts it back to model_checked", () => {
+  const s = sandbox();
+  try {
+    const dir = s.recorded();
+    const before = s.entry();
+    assert.equal(before.status, "model_checked");
+
+    // the checker cannot start (TLC_CMD names a file that is not there), so the runner reports NOT CHECKED
+    const ran = s.markers().length;
+    const blocked = s.record("KI-2", dir, { TLC_CMD: path.join(s.root, "no-such-checker.sh") });
+    assert.equal(blocked.rc, 2, blocked.out + blocked.err);
+    assert.match(blocked.err, /guard-record: KI-2 NOT CHECKED: /);
+    assert.equal(s.markers().length, ran, "the working checker did not run");
+    let g = s.entry();
+    assert.equal(g.status, "stale");
+    assert.match(g.stale_reason, /^check blocked: /);
+    assert.equal(g.last_verified.status, "model_checked", "the earlier pass is kept");
+    assert.deepEqual(g.synchronized_revisions, before.synchronized_revisions);
+    assert.deepEqual(g.coverage, before.coverage, "the code and the model are as recorded");
+    assert.match(row(s.read("demo.known-issues.md"), "KI-2"), /\| guard stale \d{4}-\d{2}-\d{2} \|$/);
+
+    // drift: the code and the model are unchanged, but the guard is not current. It says why and what to run; it writes nothing
+    const manifest = fs.readFileSync(path.join(s.specs, "demo.guards.json"), "utf8");
+    const ki = s.read("demo.known-issues.md");
+    const d = s.maintain("drift");
+    assert.equal(d.rc, 2, d.out + d.err);
+    assert.match(d.out, /^KI-2 stale \(check blocked: .+\); the code and the model are unchanged, check re-runs it$/m);
+    assert.doesNotMatch(d.out, /current/, "not reported as current");
+    assert.doesNotMatch(d.out, /read: git/, "there is no change to read: it is not a drift");
+    assert.equal(fs.readFileSync(path.join(s.specs, "demo.guards.json"), "utf8"), manifest, "drift wrote nothing");
+    assert.equal(s.read("demo.known-issues.md"), ki);
+    // --write has nothing to mark either: the guard is already stale for the same reason
+    const w = s.maintain("drift", "--write");
+    assert.equal(w.rc, 2, w.out + w.err);
+    assert.equal(fs.readFileSync(path.join(s.specs, "demo.guards.json"), "utf8"), manifest, "drift --write does not rewrite a guard that is already stale");
+
+    // check: the working checker runs it again, it holds, exit 0, and the guard is model_checked with no stale mark
+    const c = s.maintain("check");
+    assert.equal(c.rc, 0, c.out + c.err);
+    assert.match(c.out, /^KI-2: holds: guard-record: KI-2 pass; Status: guarded \d{4}-\d{2}-\d{2}/m);
+    assert.ok(s.markers().length > ran, "the checker ran again");
+    g = s.entry();
+    assert.equal(g.status, "model_checked");
+    assert.equal(g.stale_reason, undefined, "no stale reason carried over");
+    assert.equal(g.blocked, undefined, "no blocked mark carried over");
+    assert.deepEqual(g.synchronized_revisions, before.synchronized_revisions);
+    assert.match(row(s.read("demo.known-issues.md"), "KI-2"), /\| guarded \d{4}-\d{2}-\d{2} \|$/);
+    assert.match(section(s.read("demo.guards.md"), "KI-2"), /^- Result: pass$/m);
+    const after = s.maintain("drift");
+    assert.equal(after.rc, 0, after.out + after.err);
+    assert.match(after.out, /^KI-2 current \(model_checked /m);
   } finally { s.done(); }
 });

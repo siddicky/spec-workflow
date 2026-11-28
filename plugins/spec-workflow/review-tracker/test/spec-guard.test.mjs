@@ -600,3 +600,118 @@ test("P-30.12 --recheck passes (0) when nothing changed, runs the checker again 
     assert.match(row(s.read("demo.known-issues.md"), "KI-2"), /\| guarded \d{4}-\d{2}-\d{2} \|$/);
   } finally { s.done(); }
 });
+
+// ---- evidence directories are never shared, and a workspace build ----
+
+// what each evidence directory of one entry holds: { directory name: { file: sha256 of its bytes } }
+const evidenceOf = (s, id = "KI-2") => {
+  const base = path.join(s.specs, "demo.guards.evidence", id);
+  if (!fs.existsSync(base)) return {};
+  const walk = (dir, rel = "") =>
+    fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(path.join(dir, e.name), `${rel}${e.name}/`) : [[`${rel}${e.name}`, sha256(fs.readFileSync(path.join(dir, e.name)))]]));
+  return Object.fromEntries(fs.readdirSync(base).sort().map((name) => [name, Object.fromEntries(walk(path.join(base, name)).sort(([a], [b]) => (a < b ? -1 : 1)))]));
+};
+
+test("P-30.13 two records of one entry never share an evidence directory: the receipt is the latest one's, and a NOT CHECKED re-record leaves the earlier ones as they were", () => {
+  const s = sandbox();
+  try {
+    const dir = s.model("KI-2", PASS);
+    assert.equal(s.record("KI-2", dir).rc, 0);
+    const firstReceipt = s.manifest().guards[0].evidence.receipt;
+    const firstName = path.posix.basename(firstReceipt);
+    const afterFirst = evidenceOf(s);
+    assert.deepEqual(Object.keys(afterFirst), [firstName]);
+    const firstOut = fs.readFileSync(path.join(s.specs, firstReceipt, "runner.out"));
+    assert.match(firstOut.toString("utf8"), /^P-2\.1: holds$/m);
+
+    // the same entry again, straight away, with a violated replay
+    s.model("KI-2", VIOLATED);
+    const second = s.record("KI-2", dir);
+    assert.equal(second.rc, 1, second.err);
+    const afterSecond = evidenceOf(s);
+    const names = Object.keys(afterSecond);
+    assert.equal(names.length, 2, `two evidence directories: ${names}`);
+    for (const n of names) assert.match(n, /^\d{8}T\d{9}Z-\d+(-\d+)?$/, "named by UTC time to the millisecond, the pid and, when needed, a counter");
+    const secondName = names.find((n) => n !== firstName);
+    assert.ok(secondName, "a directory other than the first one's");
+    const g = s.manifest().guards[0];
+    assert.equal(g.status, "violated");
+    assert.equal(g.evidence.receipt, `demo.guards.evidence/KI-2/${secondName}`, "the receipt points at the second recording");
+    assert.notEqual(g.evidence.receipt, firstReceipt);
+    assert.ok(fs.statSync(path.join(s.specs, g.evidence.receipt)).isDirectory(), "the second receipt exists");
+    const secondOut = fs.readFileSync(path.join(s.specs, g.evidence.receipt, "runner.out"));
+    assert.match(secondOut.toString("utf8"), /^P-2\.1: VIOLATED$/m, "the second receipt holds the second run's runner.out");
+    assert.ok(second.out.includes(path.join(s.specs, g.evidence.receipt)), `the script names the second directory: ${second.out}`);
+    assert.deepEqual(afterSecond[firstName], afterFirst[firstName], "the first receipt is as it was");
+    assert.deepEqual(fs.readFileSync(path.join(s.specs, firstReceipt, "runner.out")), firstOut);
+    assert.match(section(s.read("demo.guards.md"), "KI-2"), new RegExp(`^- Evidence: \`demo\\.guards\\.evidence/KI-2/${secondName}\`$`, "m"));
+
+    // then a NOT CHECKED re-record: no earlier pass is current, so it writes nothing and takes nothing away
+    const manifest = fs.readFileSync(path.join(s.specs, "demo.guards.json"), "utf8");
+    s.model("KI-2", UNCHECKED);
+    const third = s.record("KI-2", dir);
+    assert.equal(third.rc, 2, third.err);
+    assert.match(third.err, /KI-2 NOT CHECKED: witness never reached/);
+    assert.deepEqual(evidenceOf(s), afterSecond, "both earlier receipt directories are untouched, byte for byte, and no other is left");
+    assert.deepEqual(fs.readFileSync(path.join(s.specs, firstReceipt, "runner.out")), firstOut);
+    assert.deepEqual(fs.readFileSync(path.join(s.specs, g.evidence.receipt, "runner.out")), secondOut);
+    assert.equal(fs.readFileSync(path.join(s.specs, "demo.guards.json"), "utf8"), manifest, "the violated entry is as it was");
+  } finally { s.done(); }
+});
+
+test("P-30.14 a workspace build: coverage names its repo, each repo's HEAD is recorded under its alias, and a coverage item with no repo is refused", () => {
+  const s = sandbox();
+  try {
+    // the workspace is not the tracker file's directory: a relative repo path resolves against `workspace`
+    const ws = path.join(s.root, "workspace");
+    const repoAt = (name, file, text) => {
+      const dir = path.join(ws, name);
+      fs.mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
+      fs.writeFileSync(path.join(dir, file), text);
+      gitIn(dir, "init", "-q");
+      gitIn(dir, "add", "-A");
+      gitIn(dir, "commit", "-qm", "base");
+      return dir;
+    };
+    const WEB_FILE = "src/cart.ts";
+    const WEB_SOURCE = "export function showTotal(cart) {\n  return cart.items.reduce((n, i) => n + i.price, 0);\n}\n";
+    const api = repoAt("repo-api", COVERED, SOURCE);
+    const web = repoAt("repo-web", WEB_FILE, WEB_SOURCE);
+    const apiHead = gitIn(api, "rev-parse", "HEAD");
+    const webHead = gitIn(web, "rev-parse", "HEAD");
+    assert.notEqual(apiHead, webHead, "two repos, two different HEADs, so a swapped alias would show");
+    const tracker = path.join(s.root, "tracker-workspace.json");
+    fs.writeFileSync(tracker, JSON.stringify({ ...COMPLETE, layout: 3, workspace: ws, repos: { api: { path: "repo-api" }, web: { path: "repo-web" } } }));
+
+    // an item with no repo means the single-repo alias, which this build does not have: refused, nothing written, no checker run
+    const bare = s.model("KI-3", PASS, { guard: { ...GUARD, coverage: [{ path: COVERED, symbols: ["retryCharge"] }] } });
+    const kiBefore = s.read("demo.known-issues.md");
+    const refused = s.record("KI-3", bare, { tracker });
+    assert.equal(refused.rc, 3, refused.err);
+    assert.match(refused.err, /guard-record: refused: covered file src\/checkout\.ts names no repo, and this build has several: add "repo" \(api, web\)/, "the repos the build does know are listed");
+    assert.equal(s.exists("demo.guards.md"), false, "no guards file");
+    assert.equal(s.exists("demo.guards.json"), false, "no manifest");
+    assert.equal(s.exists("demo.guards.evidence"), false, "no evidence directory");
+    assert.equal(s.read("demo.known-issues.md"), kiBefore, "known-issues file untouched");
+    assert.deepEqual(s.markers(), [], "the checker never ran");
+
+    // each item names its repo: recorded, with every repo's HEAD under its alias
+    const coverage = [{ repo: "api", path: COVERED, symbols: ["retryCharge"] }, { repo: "web", path: WEB_FILE, symbols: ["showTotal"] }];
+    const dir = s.model("KI-2", PASS, { guard: { ...GUARD, coverage } });
+    const r = s.record("KI-2", dir, { tracker });
+    assert.equal(r.rc, 0, r.err);
+    const g = s.manifest().guards[0];
+    assert.equal(g.status, "model_checked");
+    assert.deepEqual(g.synchronized_revisions, { api: apiHead, web: webHead }, "keyed by alias, each repo's own HEAD, no `.`");
+    assert.deepEqual(g.coverage.map((c) => ({ repo: c.repo, path: c.path, symbols: c.symbols })), coverage, "the items keep their repo");
+    assert.equal(g.coverage[0].sha256, sha256(SOURCE), "api's file, hashed in api");
+    assert.equal(g.coverage[1].sha256, sha256(WEB_SOURCE), "web's file, hashed in web");
+    const sec = section(s.read("demo.guards.md"), "KI-2");
+    assert.match(sec, /^ {2}- `api:src\/checkout\.ts` \(retryCharge\) sha256 [0-9a-f]{12}$/m);
+    assert.match(sec, /^ {2}- `web:src\/cart\.ts` \(showTotal\) sha256 [0-9a-f]{12}$/m);
+    assert.doesNotMatch(sec, /^ {2}- `src\//m, "no covered file is shown without its repo");
+    assert.match(sec, new RegExp(`^- Synced at: api ${apiHead.slice(0, 12)}, web ${webHead.slice(0, 12)}$`, "m"));
+    assert.match(row(s.read("demo.known-issues.md"), "KI-2"), /\| guarded \d{4}-\d{2}-\d{2} \|$/);
+    assert.deepEqual(s.markers().filter((m) => m !== "KI-2"), [], "only the recorded entry's checker ran");
+  } finally { s.done(); }
+});

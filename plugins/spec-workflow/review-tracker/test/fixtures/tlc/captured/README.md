@@ -17,10 +17,10 @@ written as `/work`, the home directory as `~`. `../fake-tlc.sh` replays them for
 | `zero-states` | `/\ FALSE` added to `Init` | Normal.cfg: "No error has been found" with 0 distinct states | 0 |
 | `parse-error` | a syntax error in `Checkout.tla` (`/\ client = `) | Normal.cfg: `***Parse Error***`, `Error: Parsing or semantic analysis failed.` | 150 |
 | `witness-unreached` | `MaxAttempts = 1` in Normal.cfg (no retry is possible) | the witness run: clean, 10 distinct states | 0 |
-| `broken-clean` | Broken.cfg replaced by Normal.cfg (the guard is still on) | Broken.cfg: clean pass, 30 distinct states | 0 |
+| `broken-clean` | the body ignores `UseKey` (the guard is switched off in name only) | Broken.cfg: clean pass, 30 distinct states | 0 |
 | `broken-deadlock` | `Finished` also requires `UseKey`, so Broken.cfg (`UseKey = FALSE`) deadlocks | Broken.cfg: `Error: Deadlock reached.` | 11 |
 | `broken-cfg-error` | `UseKey = ` in Broken.cfg (a configuration file syntax error) | Broken.cfg: `Error: TLC threw an unexpected exception.` (ConfigFileException) | 255 |
-| `broken-other-rule` | `AttemptsBounded == attempts < 1` in Rules.tla, and Broken.cfg checks it instead of the rule | Broken.cfg: `Error: Invariant AttemptsBounded is violated.` | 12 |
+| `broken-other-rule` | a second rule `AttemptsBounded == attempts <= 2` in Normal.cfg, and Broken.cfg changes only `MaxAttempts = 3` | Broken.cfg: `Error: Invariant AttemptsBounded is violated.` | 12 |
 
 `parse-error` is a Normal.cfg output; the tests also replay it as the Broken.cfg output, where a syntax error in the model body
 would show up the same way. The exit codes are TLC's own (11 deadlock, 12 invariant violation, 150 and 255 setup errors).

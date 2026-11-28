@@ -57,7 +57,7 @@ On `NOT CHECKED` the model proves nothing yet: read the reason, fix the model wi
 node ${CLAUDE_SKILL_DIR}/scripts/guard-maintain.mjs check <specs dir> <slug> <tracker file>
 ```
 
-It compares every recorded guard with the code now (sha256 of each covered file, its symbols, the model digest). A guard that moved is marked `stale` in the manifest, the guards file and its Status cell (`guard stale <date>`), with its last result kept; it is not re-run. Every other guard is recorded again with `--recheck`, which refuses anything that drifted. Exit 0: all current and holding; 1: one is violated; 2: one is stale or not checked. Show the operator one line per guard. A stale guard is offered `--maintain`; a violated one is offered as a fix spec (below).
+An entry guarded before the manifest existed (a `guarded <date>` Status and a guards-file section, but no `<slug>.guards.json` entry) is not registered: write its `guard.json` and record it with the create command first. It compares every recorded guard with the code now (sha256 of each covered file, its symbols, the model digest). A guard that moved is marked `stale` in the manifest, the guards file and its Status cell (`guard stale <date>`), with its last result kept; it is not re-run. Every other guard is recorded again with `--recheck`, which refuses anything that drifted. Exit 0: all current and holding; 1: one is violated; 2: one is stale or not checked. Show the operator one line per guard. A stale guard is offered `--maintain`; a violated one is offered as a fix spec (below).
 
 ## Maintain: `--maintain`
 
