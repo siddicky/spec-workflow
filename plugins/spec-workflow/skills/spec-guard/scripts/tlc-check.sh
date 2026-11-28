@@ -9,7 +9,10 @@
 #   Rules.tla    module Rules, EXTENDS the model body. Defines the rule invariant(s) and `Witness`, a state predicate
 #                that is TRUE in the state the witness describes (e.g. a timeout, then a retry, then the late response).
 #   Normal.cfg   the bounds. Its INVARIANT(S) names are the rules. Also SPECIFICATION (or INIT/NEXT) and CONSTANTS.
-#   Broken.cfg   Normal.cfg with the guard switched off and nothing else changed.
+#   Broken.cfg   Normal.cfg with the guard switched off and nothing else changed: the same directives, exactly one CONSTANT
+#                value different. The runner compares the two (after comments) and refuses any other difference.
+#   Broken.<R>.cfg  optional, one per rule R: needed for every rule of Normal.cfg that Broken.cfg does not violate (TLC stops
+#                at the first violation, so one broken config credits one rule). Same one-constant rule as Broken.cfg.
 #   <body>.tla   the model body (the actions), whatever Rules EXTENDS.
 # The directory may hold regular files only: a symlink (or fifo, socket) anywhere in it makes the pin NOT CHECKED, because
 # the runner writes its own files next to the copy of the model and a link could aim one of those writes elsewhere.
@@ -21,9 +24,11 @@
 #   2. witness  Normal.cfg with its INVARIANT lines dropped and `NotWitness == ~Witness` as the only invariant. Reached
 #               only if TLC reports NotWitness violated. Otherwise the model proves nothing (it may have no retries at all).
 #   3. broken   Rules + Broken.cfg. Must violate a rule named in Normal.cfg. Deadlock, parse error, another invariant or a
-#               clean pass do not count.
+#               clean pass do not count. Then, for each rule Broken.cfg did not violate, Rules + Broken.<rule>.cfg, which
+#               must violate that rule. Every rule needs its own negative control, or the pin is NOT CHECKED.
 # The runner reads TLC's "Error: Invariant <name> is violated." lines. It never trusts TLC's exit code or its summary line:
 # with -continue TLC prints its violations, then "No error has been found", and exits 0. It never passes -continue.
+# A clean run also needs TLC's exit code to be 0: "No error has been found" from a process that exited otherwise is an error.
 #
 # Output: detail lines, then per pin the counterexample path (one line per state, changed variables only) printed last
 # before the outcome, then exactly one outcome line, anchored and alone on its line:
@@ -42,6 +47,11 @@
 #   TLC_CMD               test hook: replaces the whole TLC invocation; run as `$TLC_CMD <tlc args>` with the current
 #                         directory set to the run's temp copy. No java, jar or docker is needed then.
 #   TMPDIR                where the temp copies go (removed on exit)
+#   TLC_EVIDENCE_DIR      when set, the complete output and exit code of every TLC run are kept there, as
+#                         <pin>.<run>.out and <pin>.<run>.rc (run: normal, witness, broken, broken.<rule>). It must not be
+#                         inside the model directory (the recording script puts it beside the guards file).
+# Detail lines the recording script reads: "tlc-check: checker ..." (which TLC ran, and how), "<pin>: witness reached ...",
+# "<pin>: negative control: <rule> <- <config> (constant <name>)".
 set -u
 
 TLA_VERSION=1.7.4
@@ -146,6 +156,7 @@ prepare_runner() { # decides how TLC runs; once
   if [ -n "${TLC_CMD:-}" ]; then
     MODE=custom
     say "tlc-check: TLC through TLC_CMD"
+    say "tlc-check: checker custom (TLC_CMD) mode custom"
     RUNNER_READY=ok; return 0
   fi
   if [ "${TLC_FORCE_CONTAINER:-}" != 1 ] && java_usable; then
@@ -166,6 +177,10 @@ prepare_runner() { # decides how TLC runs; once
   else
     say "tlc-check: TLC 2.19 (tla2tools $TLA_VERSION) with local java"
   fi
+  jsha=$(sha256_of "$JAR")
+  pinned=""; [ "$jsha" = "$TLA_SHA256" ] && pinned=" (tla2tools $TLA_VERSION)"
+  image=""; [ "$MODE" = container ] && image=" $TLC_IMAGE"
+  say "tlc-check: checker jar sha256 $jsha$pinned mode $MODE$image"
   RUNNER_READY=ok
   return 0
 }
@@ -185,6 +200,14 @@ run_tlc() {
   TLC_RC=$?
 }
 
+# keep_evidence <pin> <run name>: the last run's complete output and exit code, into $TLC_EVIDENCE_DIR when it is set
+keep_evidence() {
+  [ -n "${TLC_EVIDENCE_DIR:-}" ] || return 0
+  mkdir -p "$TLC_EVIDENCE_DIR" 2>/dev/null && cp "$OUTF" "$TLC_EVIDENCE_DIR/$1.$2.out" 2>/dev/null &&
+    printf '%s\n' "$TLC_RC" > "$TLC_EVIDENCE_DIR/$1.$2.rc"
+  return 0
+}
+
 # private_copy <model dir>: sets W to a new temp directory holding a copy of it, and OUTF to where TLC's output goes. The
 # output is kept outside the copy, and check_pin has already refused a model directory with symlinks, so nothing the model
 # directory holds can redirect a write the runner makes (its output file, Witness.cfg, TlcWitnessCheck.tla).
@@ -200,7 +223,8 @@ first_irregular() {
   ( cd "$1" && find . ! -type f ! -type d -print 2>/dev/null | LC_ALL=C sort | sed -n '1s#^\./##p' )
 }
 
-# cfg_tool <names|strip> <cfg>: names -> the INVARIANT names, one per line; strip -> the cfg without its INVARIANT lines
+# cfg_tool <names|strip|norm> <cfg>: names -> the INVARIANT names, one per line; strip -> the cfg without its INVARIANT lines;
+# norm -> the cfg without comments, one line per directive ("D <keyword> <tokens>") and one per constant ("C <name> <op value>")
 cfg_tool() {
   awk -v mode="$1" '
     BEGIN {
@@ -220,6 +244,8 @@ cfg_tool() {
       nt = split(out, tok, /[ \t\r]+/)
       first = ""; fi = 0
       for (i = 1; i <= nt; i++) if (tok[i] != "") { first = tok[i]; fi = i; break }
+      if (first != "" && (first in iskw)) { cur = first; nd++; dk[nd] = first; dt[nd] = ""; st = fi + 1 } else st = fi
+      if (cur != "" && first != "") for (i = st; i <= nt; i++) if (tok[i] != "") dt[nd] = dt[nd] " " tok[i]
       drop = 0
       if (first != "" && (first in iskw)) {
         inv = (first == "INVARIANT" || first == "INVARIANTS")
@@ -230,14 +256,55 @@ cfg_tool() {
       }
       if (mode == "strip" && !drop) print $0
     }
-    END { if (mode == "names") for (i = 1; i <= nn; i++) print names[i] }
+    END {
+      if (mode == "names") for (i = 1; i <= nn; i++) print names[i]
+      if (mode != "norm") exit
+      for (d = 1; d <= nd; d++) {
+        if (dk[d] != "CONSTANT" && dk[d] != "CONSTANTS") { print "D " dk[d] dt[d]; continue }
+        t = dt[d]; gsub(/<-/, " <- ", t); gsub(/=/, " = ", t)
+        m = split(t, ct, /[ \t]+/); k = 0
+        for (i = 1; i <= m; i++) if (ct[i] != "") c[++k] = ct[i]
+        name = ""; val = ""
+        for (i = 1; i <= k; i++) {
+          if (c[i] ~ /^[A-Za-z_][A-Za-z0-9_]*$/ && i < k && (c[i + 1] == "=" || c[i + 1] == "<-")) {
+            if (name != "") print "C " name val
+            name = c[i]; val = " " c[i + 1]; i++; continue
+          }
+          if (name == "") { print "C ? " c[i]; continue }
+          val = val " " c[i]
+        }
+        if (name != "") print "C " name val
+      }
+    }
   ' "$2"
 }
 
-# classify <tlc output>: one line "kind|invariant|distinct states|reason"
-#   kind: violated | deadlock | clean | zero | error | empty
-classify() {
+# cfg_delta <Normal.cfg> <broken cfg>: "ok <constant>" when the broken config has the same directives as Normal.cfg and
+# differs from it in exactly one CONSTANT value (comments and layout aside); otherwise "bad <what differs>"
+cfg_delta() {
+  { cfg_tool norm "$1" > "$TMP/delta.normal" && cfg_tool norm "$2" > "$TMP/delta.broken"; } || { echo "bad cannot be read"; return; }
   awk '
+    function rest(line) { return substr(line, length($1) + length($2) + 3) }
+    FNR == NR { if ($1 == "D") nd[++a] = $0; else if ($1 == "C") nc[$2] = rest($0); next }
+    { if ($1 == "D") bd[++b] = $0; else if ($1 == "C") bc[$2] = rest($0) }
+    END {
+      top = (a > b ? a : b)
+      for (i = 1; i <= top; i++)
+        if (nd[i] != bd[i]) { print "bad differs from Normal.cfg outside its CONSTANTS (" (bd[i] != "" ? substr(bd[i], 3) : "a directive is missing") ")"; exit }
+      for (k in nc) if (!(k in bc)) { print "bad drops the constant " k; exit }
+      for (k in bc) if (!(k in nc)) { print "bad adds the constant " k; exit }
+      n = 0; for (k in nc) if (nc[k] != bc[k]) { n++; which = k }
+      if (n == 0) { print "bad is the same as Normal.cfg: it switches no guard off"; exit }
+      if (n > 1) { print "bad changes " n " constants; change exactly one (the guard)"; exit }
+      print "ok " which
+    }
+  ' "$TMP/delta.normal" "$TMP/delta.broken"
+}
+
+# classify <tlc output> [<tlc exit code>]: one line "kind|invariant|distinct states|reason"
+#   kind: violated | deadlock | clean | zero | error | empty. clean also needs the exit code to be 0.
+classify() {
+  awk -v rc="${2:-0}" '
     function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t\r]+$/, "", s); return s }
     { sub(/\r$/, "") }
     /^Error: Invariant [^ ]+ is violated(\.| by the initial state:?)[ \t]*$/ { if (viol == "") { v = $0; sub(/^Error: Invariant /, "", v); sub(/ is violated.*$/, "", v); viol = v } next }
@@ -254,6 +321,7 @@ classify() {
       if (viol != "") { print "violated|" viol "|" distinct "|"; exit }
       if (dead) { print "deadlock||" distinct "|deadlock reached"; exit }
       if (err != "") { r = err; if (hint != "" && index(r, hint) == 0) r = r " - " hint; print "error||" distinct "|" r; exit }
+      if (ok && rc != 0) { print "error||" distinct "|TLC reported no error but exited " rc; exit }
       if (ok) { if (sawd && distinct >= 1) print "clean||" distinct "|"; else print "zero||0|TLC explored 0 states"; exit }
       print "error||0|TLC did not complete: " (exc != "" ? exc : last)
     }
@@ -316,6 +384,51 @@ rule_named() { # rule_named <name> <newline-separated rules>
   printf '%s\n' "$2" | grep -Fx -- "$1" >/dev/null 2>&1
 }
 
+# broken_run <pin> <dir> <config> <rules it may violate>: returns 0 with BR_RULE set when TLC reports one of those rules
+# violated with the config, which must differ from Normal.cfg in one constant; otherwise reports the pin NOT CHECKED, 1
+broken_run() {
+  bpin=$1 bdir=$2 bcfg=$3 ballowed=$4
+  if [ "$bcfg" = Broken.cfg ]; then bl="broken config"; brun=broken
+  else bl=$bcfg; brun=${bcfg%.cfg}; brun=broken.${brun#Broken.}; fi
+  delta=$(cfg_delta "$bdir/Normal.cfg" "$bdir/$bcfg")
+  case $delta in
+    "ok "*) bconst=${delta#ok } ;;
+    *) not_checked "$bpin" "$bl: $bcfg ${delta#bad }"; return 1 ;;
+  esac
+  private_copy "$bdir" || { not_checked "$bpin" "cannot copy the model to a temp directory"; return 1; }
+  run_tlc "$W" Rules "$bcfg" "$OUTF"; keep_evidence "$bpin" "$brun"
+  IFS='|' read -r kind name distinct reason <<EOF
+$(classify "$OUTF" "$TLC_RC")
+EOF
+  case $kind in
+    violated)
+      if rule_named "$name" "$ballowed"; then
+        say "$bpin: $bl violates rule $name: $(path_tool actions "$OUTF")"
+        say "$bpin: negative control: $name <- $bcfg (constant $bconst)"
+        BR_RULE=$name; return 0
+      fi
+      if [ "$bcfg" = Broken.cfg ]; then
+        say "$bpin: broken config: TLC reported $name, which Normal.cfg does not name; path:"
+        path_tool path "$OUTF"
+        not_checked "$bpin" "broken config violates $name, not a rule named in Normal.cfg"
+      else
+        say "$bpin: $bcfg: TLC reported $name, not $ballowed; path:"
+        path_tool path "$OUTF"
+        not_checked "$bpin" "$bcfg violates $name, not $ballowed"
+      fi
+      return 1 ;;
+    clean)
+      if [ "$bcfg" = Broken.cfg ]; then not_checked "$bpin" "broken config does not violate the rule ($distinct distinct states, no error)"
+      else not_checked "$bpin" "$bcfg does not violate $ballowed ($distinct distinct states, no error)"; fi
+      return 1 ;;
+    deadlock)
+      say "$bpin: $bl: deadlock; path to it:"
+      path_tool path "$OUTF"
+      not_checked "$bpin" "$bl: deadlock reached, no rule violation"; return 1 ;;
+    *) not_checked "$bpin" "$bl: $reason"; return 1 ;;
+  esac
+}
+
 check_pin() {
   pin=$1 dir=$2 label=$3
   for f in Rules.tla Normal.cfg Broken.cfg; do
@@ -330,9 +443,9 @@ check_pin() {
 
   # 1. normal configuration
   private_copy "$dir" || { not_checked "$pin" "cannot copy $label to a temp directory"; return; }; w=$W
-  run_tlc "$w" Rules Normal.cfg "$OUTF"
+  run_tlc "$w" Rules Normal.cfg "$OUTF"; keep_evidence "$pin" normal
   IFS='|' read -r kind name distinct reason <<EOF
-$(classify "$OUTF")
+$(classify "$OUTF" "$TLC_RC")
 EOF
   case $kind in
     clean) say "$pin: normal config: no rule violated ($distinct distinct states)" ;;
@@ -351,9 +464,9 @@ EOF
   private_copy "$dir" || { not_checked "$pin" "cannot copy $label to a temp directory"; return; }; w=$W
   printf -- '---- MODULE TlcWitnessCheck ----\nEXTENDS Rules\nNotWitness == ~Witness\n====\n' > "$w/TlcWitnessCheck.tla"
   { cfg_tool strip "$dir/Normal.cfg"; printf 'INVARIANT NotWitness\n'; } > "$w/Witness.cfg"
-  run_tlc "$w" TlcWitnessCheck Witness.cfg "$OUTF"
+  run_tlc "$w" TlcWitnessCheck Witness.cfg "$OUTF"; keep_evidence "$pin" witness
   IFS='|' read -r kind name distinct reason <<EOF
-$(classify "$OUTF")
+$(classify "$OUTF" "$TLC_RC")
 EOF
   if [ "$kind" = violated ] && [ "$name" = NotWitness ]; then
     say "$pin: witness reached in the normal bounds: $(path_tool actions "$OUTF")"
@@ -366,28 +479,15 @@ EOF
     not_checked "$pin" "witness never reached: $why"; return
   fi
 
-  # 3. the broken configuration must violate a named rule
-  private_copy "$dir" || { not_checked "$pin" "cannot copy $label to a temp directory"; return; }; w=$W
-  run_tlc "$w" Rules Broken.cfg "$OUTF"
-  IFS='|' read -r kind name distinct reason <<EOF
-$(classify "$OUTF")
-EOF
-  case $kind in
-    violated)
-      if rule_named "$name" "$rules"; then
-        say "$pin: broken config violates rule $name: $(path_tool actions "$OUTF")"
-      else
-        say "$pin: broken config: TLC reported $name, which Normal.cfg does not name; path:"
-        path_tool path "$OUTF"
-        not_checked "$pin" "broken config violates $name, not a rule named in Normal.cfg"; return
-      fi ;;
-    clean) not_checked "$pin" "broken config does not violate the rule ($distinct distinct states, no error)"; return ;;
-    deadlock)
-      say "$pin: broken config: deadlock; path to it:"
-      path_tool path "$OUTF"
-      not_checked "$pin" "broken config: deadlock reached, no rule violation"; return ;;
-    *) not_checked "$pin" "broken config: $reason"; return ;;
-  esac
+  # 3. the negative controls: Broken.cfg must violate a named rule; each rule it does not violate needs Broken.<rule>.cfg
+  broken_run "$pin" "$dir" Broken.cfg "$rules" || return
+  credited=$BR_RULE
+  for r in $rules; do
+    rule_named "$r" "$credited" && continue
+    [ -f "$dir/Broken.$r.cfg" ] || { not_checked "$pin" "no broken config violates $r: add Broken.$r.cfg (Normal.cfg with the guard of $r switched off)"; return; }
+    broken_run "$pin" "$dir" "Broken.$r.cfg" "$r" || return
+    credited=$(printf '%s\n%s' "$credited" "$BR_RULE")
+  done
 
   holds "$pin"
 }

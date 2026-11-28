@@ -11,4 +11,6 @@
 
 Limits of the runner's cfg reading (`tlc-check.sh`): `Normal.cfg` and `Broken.cfg` take one directive per line. A line that
 puts an INVARIANT next to another keyword (`INVARIANT X CONSTANTS ...`) is not understood. The model directory may hold regular
-files only: a symlink or fifo anywhere in it makes the pin NOT CHECKED, naming the file.
+files only: a symlink or fifo anywhere in it makes the pin NOT CHECKED, naming the file. A broken config must match `Normal.cfg`
+in every directive but one CONSTANT value, and every rule needs a broken config that violates it (`Broken.cfg`, or
+`Broken.<Rule>.cfg`); the fake replays any config name `replay.map` lists, so the tests reuse the captured outputs for those.

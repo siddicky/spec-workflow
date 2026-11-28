@@ -13,6 +13,8 @@
 #   7. the output stays inside the executor's window (last 60 lines and 4,000 characters of a failing check)
 #   8. choosing Java or the container, and the pinned jar (download, sha256), with fake java, docker and curl on PATH
 #   9. a symlink (or fifo) in the model directory is refused, so it cannot redirect a write the runner makes
+#  10. negative controls (one broken config per rule), the one-constant delta between Normal.cfg and a broken config, a clean
+#      run that exits non-zero, the evidence kept in TLC_EVIDENCE_DIR, the checker line
 # Usage: zsh test-tlc-check.sh      (scratch under /tmp/rt-tlc-check; the shard runner rewrites that path)
 set -u
 TD=${RT_TD:-${0:A:h}}
@@ -22,7 +24,7 @@ T=/tmp/rt-tlc-check
 rm -rf $T && mkdir -p $T/tmp $T/models $T/elsewhere $T/synth
 export TMPDIR=$T/tmp   # the runner's temp copies land here, so anything left behind is visible
 export TLC_CMD=$FX/fake-tlc.sh FAKE_FIXTURES=$FX/captured FAKE_LOG=$T/fake.log
-unset TLA2TOOLS_JAR TLC_FORCE_CONTAINER TLC_IMAGE
+unset TLA2TOOLS_JAR TLC_FORCE_CONTAINER TLC_IMAGE TLC_EVIDENCE_DIR
 SH=${RT_SH:-sh}
 
 pass=0; fail=0
@@ -179,8 +181,11 @@ is "...and VIOLATED there: exit 1" 1 $RC
 is "...with the outcome last" "P-3.1: VIOLATED" "$(last_line)"
 
 print "== 5. shapes of Normal.cfg =="
-# INVARIANTS over several lines, comments, a second rule that Broken.cfg violates, a keyword after the list
-mkmodel m pass-normal witness-reached broken-other-rule
+# INVARIANTS over several lines, comments, a second rule, a keyword after the list. A second rule needs its own negative
+# control: Broken.cfg (violates AtMostOneCharge) and Broken.AttemptsBounded.cfg (violates AttemptsBounded) are each Normal.cfg
+# with UseKey = FALSE, because the runner refuses any other difference.
+mkmodel m pass-normal witness-reached broken-violated
+print "Broken.AttemptsBounded.cfg broken-other-rule" >> $T/models/m/replay.map
 cat > $T/models/m/Normal.cfg <<'EOF'
 \* the bounds
 SPECIFICATION Spec
@@ -192,9 +197,12 @@ INVARIANTS
   AttemptsBounded
 CHECK_DEADLOCK TRUE
 EOF
+sed 's/UseKey = TRUE/UseKey = FALSE/' $T/models/m/Normal.cfg > $T/models/m/Broken.cfg
+cp $T/models/m/Broken.cfg $T/models/m/Broken.AttemptsBounded.cfg
 run P-3.1 models/m
-is "two rules over several lines, Broken violates the second: holds" "P-3.1: holds" "$(last_line)"
+is "two rules over several lines, a negative control for each (Broken.cfg and Broken.AttemptsBounded.cfg): holds" "P-3.1: holds" "$(last_line)"
 is "...exit 0" 0 $RC
+is "...four TLC runs: normal, witness and one per negative control" 4 "$(calls)"
 WCFG=$(<$T/fake.log.witness.cfg)
 lacks "the witness config drops the first rule" "AtMostOneCharge" "$WCFG"
 lacks "...and the second" "AttemptsBounded" "$WCFG"
@@ -203,8 +211,10 @@ check "...keeps the keyword after the list" "CHECK_DEADLOCK TRUE" "$WCFG"
 is "...and has exactly one INVARIANT line" 1 "$(print -r -- "$WCFG" | grep -c 'INVARIANT')"
 check "the rules are listed in the detail line" "rule: AtMostOneCharge AttemptsBounded" "$OUT"
 printf '%s\n' 'SPECIFICATION Spec' 'CONSTANTS UseKey = TRUE MaxAttempts = 2' 'INVARIANT AtMostOneCharge AttemptsBounded \* both' > $T/models/m/Normal.cfg
+sed 's/UseKey = TRUE/UseKey = FALSE/' $T/models/m/Normal.cfg > $T/models/m/Broken.cfg
+cp $T/models/m/Broken.cfg $T/models/m/Broken.AttemptsBounded.cfg
 run P-3.1 models/m
-is "both rules on one INVARIANT line: holds" "P-3.1: holds" "$(last_line)"
+is "both rules on one INVARIANT line, a negative control for each: holds" "P-3.1: holds" "$(last_line)"
 is "...the witness config keeps one INVARIANT line" 1 "$(grep -c 'INVARIANT' $T/fake.log.witness.cfg)"
 printf '%s\n' 'SPECIFICATION Spec' 'CONSTANTS UseKey = TRUE MaxAttempts = 2' '\* INVARIANT AtMostOneCharge' > $T/models/m/Normal.cfg
 run P-3.1 models/m
@@ -328,15 +338,19 @@ lrun() {
   OUT=$(cd $T && env -u TLC_CMD -u TLA2TOOLS_JAR -u TLC_FORCE_CONTAINER PATH=$T/bin:$PATH TLA2TOOLS_JAR=$T/fake.jar XDG_CACHE_HOME=$T/cache FAKE_CALLS=$T/calls.log FAKE_TLC=$FX/fake-tlc.sh FAKE_CURL_BODY=$T/junk.jar "$@" $SH $RUNNER P-3.1 models/c 2>&1); RC=$?
   CALLS=$(<$T/calls.log)
 }
+FAKE_SHA=$(shasum -a 256 $T/fake.jar | awk '{print $1}')
 lrun
 is "a local java 21: holds" "P-3.1: holds" "$(last_line)"
 check "...the header says local java" "with local java" "$OUT"
+is "...the checker line names the jar's sha256 and the mode (the fake jar is not the pinned one: no version tag)" 1 "$(print -r -- "$OUT" | grep -cFx "tlc-check: checker jar sha256 $FAKE_SHA mode local")"
+lacks "...and says nothing of TLC_CMD" "TLC_CMD" "$OUT"
 check "...TLC is started as java -XX:+UseParallelGC -cp <jar> tlc2.TLC -workers 1 -metadir states -config ..." "java -XX:+UseParallelGC -cp ${T:A}/fake.jar tlc2.TLC -workers 1 -metadir states -config Normal.cfg Rules" "$CALLS"
 lacks "...docker is not used" "docker run" "$CALLS"
 lrun FAKE_JAVA_VERSION=1.8.0_292
 is "java 1.8 is too old for tla2tools 1.7.4: the container is used" "P-3.1: holds" "$(last_line)"
 check "...docker run was called" "docker run" "$CALLS"
 check "...the header says container" "in container eclipse-temurin:21.0.13_9-jre-noble" "$OUT"
+is "...and the checker line says container, with the image" 1 "$(print -r -- "$OUT" | grep -cFx "tlc-check: checker jar sha256 $FAKE_SHA mode container eclipse-temurin:21.0.13_9-jre-noble")"
 lrun FAKE_JAVA_VERSION=11.0.2
 lacks "java 11 is enough: docker is not used" "docker run" "$CALLS"
 lrun FAKE_JAVA_RC=1
@@ -360,6 +374,7 @@ check "TLC_IMAGE replaces the image" "-w /work example/jre:1 java" "$CALLS"
 lrun FAKE_JAVA_RC=1 FAKE_DOCKER_RC=1
 is "no usable java and no docker: not checked" "P-3.1: NOT CHECKED (no local java (11 or newer) and no docker to run one in)" "$(last_line)"
 is "...exit 2" 2 $RC
+lacks "...and no checker line, since no checker ran" "tlc-check: checker" "$OUT"
 lrun TLC_FORCE_CONTAINER=1 FAKE_DOCKER_RC=1
 is "forced container without docker: not checked" "P-3.1: NOT CHECKED (TLC_FORCE_CONTAINER=1 but docker is not available)" "$(last_line)"
 lrun TLC_FORCE_CONTAINER=1 FAKE_IMAGE_RC=1 FAKE_PULL_RC=1
@@ -384,6 +399,7 @@ if [[ -f $REAL_JAR && "$(shasum -a 256 $REAL_JAR | awk '{print $1}')" == $PINNED
   rm -rf $T/cache; mkdir -p $T/cache
   lrun TLA2TOOLS_JAR= FAKE_CURL_BODY=$REAL_JAR
   is "no jar in the cache and a download of the pinned jar: holds" "P-3.1: holds" "$(last_line)"
+  is "...the checker line carries the sha256 and the tla2tools version tag" 1 "$(print -r -- "$OUT" | grep -cFx "tlc-check: checker jar sha256 $PINNED_SHA (tla2tools 1.7.4) mode local")"
   is "...it is now cached under the version-named path" "$PINNED_SHA" "$(shasum -a 256 $T/cache/tlc/tla2tools-1.7.4.jar | awk '{print $1}')"
   lrun TLA2TOOLS_JAR=
   is "a verified cached jar: holds" "P-3.1: holds" "$(last_line)"
@@ -434,6 +450,197 @@ is "...the model directory is unchanged" "$before" "$(cd $T/models/s && find . |
 mkmodel s pass-normal witness-reached broken-violated; ln -s $T/models/s $T/models/via-link
 run P-3.1 models/via-link
 is "a model directory reached through a symlink: holds" "P-3.1: holds" "$(last_line)"
+
+print "== 10. negative controls, config deltas, exit codes, evidence =="
+# The two-rule model: Normal.cfg checks AtMostOneCharge and AttemptsBounded. cfg2 <UseKey> <MaxAttempts> prints such a config;
+# a broken config is Normal.cfg (cfg2 TRUE 2) with one constant changed. Only the files in the model directory are edited,
+# after mkmodel; Broken.cfg is mapped to the third fixture, other configs by a line appended to replay.map.
+cfg2() { printf '%s\n' 'SPECIFICATION Spec' 'CONSTANTS' "  UseKey = $1" "  MaxAttempts = $2" 'INVARIANTS' '  AtMostOneCharge' '  AttemptsBounded'; }
+mk2() { # mk2 <normal> <witness> <Broken.cfg fixture>: model c with the two-rule Normal.cfg and a Broken.cfg that switches UseKey off
+  mkmodel c $1 $2 $3
+  cfg2 TRUE 2 > $T/models/c/Normal.cfg; cfg2 FALSE 2 > $T/models/c/Broken.cfg
+}
+negctl() { # negctl <rule> <config> <fixture> <UseKey> <MaxAttempts>: a Broken.<rule>.cfg in model c, mapped to a fixture
+  cfg2 $4 $5 > $T/models/c/$2; print "$2 $3" >> $T/models/c/replay.map
+}
+occurs() { print -r -- "$OUT" | grep -cFx "$1"; }   # how often an output line appears
+
+# -- a second rule needs a broken config of its own
+mk2 pass-normal witness-reached broken-violated
+run P-3.1 models/c
+is "two rules, Broken.cfg violates AtMostOneCharge, no Broken.AttemptsBounded.cfg: exit 2" 2 $RC
+is "...not checked, naming the rule and the file to add" "P-3.1: NOT CHECKED (no broken config violates AttemptsBounded: add Broken.AttemptsBounded.cfg (Normal.cfg with the guard of AttemptsBounded switched off))" "$(last_line)"
+is "...TLC ran 3 times (normal, witness, Broken.cfg)" 3 "$(calls)"
+is "...exactly one outcome line" 1 "$(count_outcomes)"
+lacks "...and no line says holds" ": holds" "$OUT"
+mk2 pass-normal witness-reached broken-violated; negctl AttemptsBounded Broken.AttemptsBounded.cfg broken-violated FALSE 2
+run P-3.1 models/c
+is "Broken.AttemptsBounded.cfg reports AtMostOneCharge: exit 2" 2 $RC
+is "...not checked, naming both rules" "P-3.1: NOT CHECKED (Broken.AttemptsBounded.cfg violates AtMostOneCharge, not AttemptsBounded)" "$(last_line)"
+matches "...its counterexample path comes last before the outcome" '^State [0-9]+: ' "$(line_before_last)"
+is "...TLC ran 4 times" 4 "$(calls)"
+is "...exactly one outcome line" 1 "$(count_outcomes)"
+mk2 pass-normal witness-reached broken-violated; negctl AttemptsBounded Broken.AttemptsBounded.cfg broken-clean FALSE 2
+run P-3.1 models/c
+is "Broken.AttemptsBounded.cfg that passes clean: exit 2" 2 $RC
+matches "...not checked: it does not violate AttemptsBounded" '^P-3\.1: NOT CHECKED \(Broken\.AttemptsBounded\.cfg does not violate AttemptsBounded \(30 distinct states, no error\)\)$' "$(last_line)"
+mk2 pass-normal witness-reached broken-violated; negctl AttemptsBounded Broken.AttemptsBounded.cfg broken-deadlock FALSE 2
+run P-3.1 models/c
+is "Broken.AttemptsBounded.cfg that deadlocks: exit 2" 2 $RC
+check "...not checked: a deadlock is no violation of AttemptsBounded" "NOT CHECKED (Broken.AttemptsBounded.cfg: deadlock reached, no rule violation)" "$(last_line)"
+mk2 pass-normal witness-reached broken-violated; negctl AttemptsBounded Broken.AttemptsBounded.cfg broken-other-rule TRUE 2
+run P-3.1 models/c
+is "Broken.AttemptsBounded.cfg that is Normal.cfg: exit 2" 2 $RC
+check "...not checked: it switches no guard off" "is the same as Normal.cfg" "$(last_line)"
+check "...and names the file" "Broken.AttemptsBounded.cfg" "$(last_line)"
+is "...TLC ran 3 times: the broken config of the second rule never ran" 3 "$(calls)"
+mk2 pass-normal witness-reached broken-violated; negctl AttemptsBounded Broken.AttemptsBounded.cfg broken-other-rule FALSE 3
+run P-3.1 models/c
+check "Broken.AttemptsBounded.cfg that changes UseKey and MaxAttempts: not checked, 2 constants" "changes 2 constants" "$(last_line)"
+check "...and names the file" "Broken.AttemptsBounded.cfg" "$(last_line)"
+
+# -- both rules have a broken config of their own
+mk2 pass-normal witness-reached broken-violated; negctl AttemptsBounded Broken.AttemptsBounded.cfg broken-other-rule TRUE 3
+run P-3.1 models/c
+is "two rules, a negative control for each: holds" "P-3.1: holds" "$(last_line)"
+is "...exit 0" 0 $RC
+is "...TLC ran 4 times" 4 "$(calls)"
+is "...the run for the second rule is on its own config" 1 "$(print -r -- "$(<$T/fake.log)" | sed -n 4p | grep -c 'args=-workers 1 -metadir states -config Broken.AttemptsBounded.cfg Rules ')"
+is "...the first negative control is reported, with its config and the constant that differs" 1 "$(occurs 'P-3.1: negative control: AtMostOneCharge <- Broken.cfg (constant UseKey)')"
+is "...and the second" 1 "$(occurs 'P-3.1: negative control: AttemptsBounded <- Broken.AttemptsBounded.cfg (constant MaxAttempts)')"
+is "...two negative control lines in all" 2 "$(print -r -- "$OUT" | grep -c 'negative control:')"
+is "...exactly one outcome line" 1 "$(count_outcomes)"
+# the other way round: Broken.cfg violates the second rule, the first one gets the file
+mk2 pass-normal witness-reached broken-other-rule; negctl AtMostOneCharge Broken.AtMostOneCharge.cfg broken-violated FALSE 2
+run P-3.1 models/c
+is "Broken.cfg violates AttemptsBounded, Broken.AtMostOneCharge.cfg violates AtMostOneCharge: holds" "P-3.1: holds" "$(last_line)"
+is "...credit to AttemptsBounded from Broken.cfg" 1 "$(occurs 'P-3.1: negative control: AttemptsBounded <- Broken.cfg (constant UseKey)')"
+is "...credit to AtMostOneCharge from its own file" 1 "$(occurs 'P-3.1: negative control: AtMostOneCharge <- Broken.AtMostOneCharge.cfg (constant UseKey)')"
+is "...TLC ran 4 times" 4 "$(calls)"
+mk2 pass-normal witness-reached broken-other-rule
+run P-3.1 models/c
+is "...and without Broken.AtMostOneCharge.cfg it names the first rule" "P-3.1: NOT CHECKED (no broken config violates AtMostOneCharge: add Broken.AtMostOneCharge.cfg (Normal.cfg with the guard of AtMostOneCharge switched off))" "$(last_line)"
+# a rule Broken.cfg already credits needs no file, and a Broken.<rule>.cfg for it is never run
+mk2 pass-normal witness-reached broken-violated; negctl AttemptsBounded Broken.AttemptsBounded.cfg broken-other-rule FALSE 2; negctl AtMostOneCharge Broken.AtMostOneCharge.cfg broken-clean FALSE 2
+run P-3.1 models/c
+is "an extra Broken.AtMostOneCharge.cfg for a rule Broken.cfg already violates: holds" "P-3.1: holds" "$(last_line)"
+is "...and it is not run (4 TLC runs)" 4 "$(calls)"
+# one rule only: Broken.cfg is the only negative control, no further run
+mkmodel c pass-normal witness-reached broken-violated
+run P-3.1 models/c
+is "one rule: 3 TLC runs and one negative control line" "3 1" "$(calls) $(print -r -- "$OUT" | grep -c 'negative control:')"
+check "...it names Broken.cfg and the constant that differs" "P-3.1: negative control: AtMostOneCharge <- Broken.cfg (constant UseKey)" "$OUT"
+
+# -- a broken config differs from Normal.cfg in exactly one CONSTANT value and in nothing else
+bad_delta() { # bad_delta <label> <Broken.cfg text> <reason after "broken config: "> [TLC runs, 2 by default]
+  mkmodel c pass-normal witness-reached broken-violated
+  print -r -- "$2" > $T/models/c/Broken.cfg
+  run P-3.1 models/c
+  is "$1: not checked, saying why" "P-3.1: NOT CHECKED (broken config: $3)" "$(last_line)"
+  is "...exit 2" 2 $RC
+  is "...the normal and the witness run only (TLC never ran on Broken.cfg)" "${4:-2} 0" "$(calls) $(grep -c -- '-config Broken.cfg' $T/fake.log)"
+  is "...one outcome line" 1 "$(count_outcomes)"
+}
+NORMAL_CFG=$(<$FX/checkout/Normal.cfg)
+bad_delta "a Broken.cfg identical to Normal.cfg" "$NORMAL_CFG" "Broken.cfg is the same as Normal.cfg: it switches no guard off"
+bad_delta "...the same with other comments and layout" $'\\* nothing changed\nSPECIFICATION   Spec\n(* the bounds *) CONSTANTS UseKey = TRUE\n    MaxAttempts = 2\n\nINVARIANT AtMostOneCharge   \\* the rule' "Broken.cfg is the same as Normal.cfg: it switches no guard off"
+bad_delta "a Broken.cfg that changes two constants (UseKey and MaxAttempts)" $'SPECIFICATION Spec\nCONSTANTS\n  UseKey = FALSE\n  MaxAttempts = 3\nINVARIANT AtMostOneCharge' "Broken.cfg changes 2 constants; change exactly one (the guard)"
+bad_delta "a Broken.cfg that also adds a directive (CHECK_DEADLOCK FALSE)" $'SPECIFICATION Spec\nCONSTANTS\n  UseKey = FALSE\n  MaxAttempts = 2\nINVARIANT AtMostOneCharge\nCHECK_DEADLOCK FALSE' "Broken.cfg differs from Normal.cfg outside its CONSTANTS (CHECK_DEADLOCK FALSE)"
+bad_delta "a Broken.cfg that checks another rule instead of changing a constant" $'SPECIFICATION Spec\nCONSTANTS\n  UseKey = FALSE\n  MaxAttempts = 2\nINVARIANT AttemptsBounded' "Broken.cfg differs from Normal.cfg outside its CONSTANTS (INVARIANT AttemptsBounded)"
+bad_delta "a Broken.cfg without the INVARIANT line" $'SPECIFICATION Spec\nCONSTANTS\n  UseKey = FALSE\n  MaxAttempts = 2' "Broken.cfg differs from Normal.cfg outside its CONSTANTS (a directive is missing)"
+bad_delta "a Broken.cfg that drops a constant" $'SPECIFICATION Spec\nCONSTANTS\n  UseKey = FALSE\nINVARIANT AtMostOneCharge' "Broken.cfg drops the constant MaxAttempts"
+bad_delta "a Broken.cfg that adds a constant" $'SPECIFICATION Spec\nCONSTANTS\n  UseKey = FALSE\n  MaxAttempts = 2\n  Extra = 1\nINVARIANT AtMostOneCharge' "Broken.cfg adds the constant Extra"
+# the same one-constant change in another layout, with comments, is accepted
+mkmodel c pass-normal witness-reached broken-violated
+cat > $T/models/c/Broken.cfg <<'EOF'
+\* Normal.cfg with the guard switched off
+SPECIFICATION   Spec
+(* all the bounds on one line *)
+CONSTANTS UseKey = FALSE MaxAttempts = 2   \* the guard is off
+
+INVARIANT AtMostOneCharge   \* the rule
+EOF
+run P-3.1 models/c
+is "a Broken.cfg with comments, other layout and the one constant changed: holds" "P-3.1: holds" "$(last_line)"
+is "...exit 0 and 3 TLC runs" "0 3" "$RC $(calls)"
+check "...the constant is named" "P-3.1: negative control: AtMostOneCharge <- Broken.cfg (constant UseKey)" "$OUT"
+mkmodel c pass-normal witness-reached broken-violated
+printf '%s\n' 'SPECIFICATION Spec' 'CONSTANT MaxAttempts=2' 'CONSTANT UseKey=FALSE' 'INVARIANT' '  AtMostOneCharge' > $T/models/c/Broken.cfg
+run P-3.1 models/c
+is "...constants in another order, one per CONSTANT line, no spaces around =: holds" "P-3.1: holds" "$(last_line)"
+# the check comes right before the broken run: a model violated in its normal run is VIOLATED even when Broken.cfg equals Normal.cfg
+mkmodel c normal-violated witness-reached broken-violated
+cp $FX/checkout/Broken.cfg $T/models/c/Normal.cfg
+cmp -s $T/models/c/Normal.cfg $T/models/c/Broken.cfg
+is "(Normal.cfg and Broken.cfg are the same file here)" 0 $?
+run P-3.1 models/c
+is "Normal.cfg = Broken.cfg and the normal run violates the rule: VIOLATED" "P-3.1: VIOLATED" "$(last_line)"
+is "...exit 1" 1 $RC
+is "...one TLC run, no complaint about the broken config" "1 0" "$(calls) $(print -r -- "$OUT" | grep -c 'same as Normal.cfg')"
+matches "...with the counterexample path before the outcome" '^State [0-9]+: ' "$(line_before_last)"
+
+# -- "No error has been found" counts only when TLC exited 0
+synth() { cp $FX/captured/$2.out $T/synth/$1.out; print $3 > $T/synth/$1.rc; }   # synth <name> <captured fixture> <exit code>: the same output, another exit code
+synth pass-rc1 pass-normal 1
+synth pass-rc143 pass-normal 143
+synth witness-clean-rc1 witness-unreached 1
+synth broken-clean-rc1 broken-clean 1
+expect "a clean normal run that exits 1" $T/synth/pass-rc1 witness-reached broken-violated 2 1 '^P-3\.1: NOT CHECKED \(normal config: TLC reported no error but exited 1\)$'
+expect "a clean normal run that exits 143 (killed)" $T/synth/pass-rc143 witness-reached broken-violated 2 1 '^P-3\.1: NOT CHECKED \(normal config: TLC reported no error but exited 143\)$'
+expect "a clean witness run that exits 1" pass-normal $T/synth/witness-clean-rc1 broken-violated 2 2 '^P-3\.1: NOT CHECKED \(witness never reached: TLC reported no error but exited 1\)$'
+expect "a clean broken run that exits 1" pass-normal witness-reached $T/synth/broken-clean-rc1 2 3 '^P-3\.1: NOT CHECKED \(broken config: TLC reported no error but exited 1\)$'
+check "the same output with exit 0 is a clean run (the synthetic fixtures differ only in the exit code)" "No error has been found" "$(<$T/synth/pass-rc1.out)"
+is "...the real fixture exits 0" 0 "$(<$FX/captured/pass-normal.rc)"
+
+# -- TLC_EVIDENCE_DIR: every TLC run's complete output and exit code
+EV=$T/evidence
+mkmodel c pass-normal witness-reached broken-violated
+before=$(cd $T/models/c && find . | LC_ALL=C sort | xargs cksum 2>&1)
+rm -rf $EV; export TLC_EVIDENCE_DIR=$EV
+run P-3.1 models/c
+unset TLC_EVIDENCE_DIR
+is "TLC_EVIDENCE_DIR on a passing run: holds" "P-3.1: holds" "$(last_line)"
+is "...it holds exactly the three runs' output and exit code files" "P-3.1.broken.out P-3.1.broken.rc P-3.1.normal.out P-3.1.normal.rc P-3.1.witness.out P-3.1.witness.rc" "$(ls $EV | LC_ALL=C sort | tr '\n' ' ' | sed 's/ $//')"
+cmp -s $FX/captured/pass-normal.out $EV/P-3.1.normal.out; is "...normal.out is the captured pass-normal.out, byte for byte" 0 $?
+cmp -s $FX/captured/witness-reached.out $EV/P-3.1.witness.out; is "...witness.out is witness-reached.out" 0 $?
+cmp -s $FX/captured/broken-violated.out $EV/P-3.1.broken.out; is "...broken.out is broken-violated.out" 0 $?
+is "...the exit codes are 0, 12, 12" "0 12 12" "$(<$EV/P-3.1.normal.rc) $(<$EV/P-3.1.witness.rc) $(<$EV/P-3.1.broken.rc)"
+is "...the model directory is unchanged" "$before" "$(cd $T/models/c && find . | LC_ALL=C sort | xargs cksum 2>&1)"
+is "...nothing is left in TMPDIR" "" "$(ls -A $T/tmp)"
+rm -rf $EV; run P-3.1 models/c
+is "no TLC_EVIDENCE_DIR: nothing is kept" "no" "$([[ -e $EV ]] && print yes || print no)"
+# two rules: the second negative control is kept under its own name
+mk2 pass-normal witness-reached broken-violated; negctl AttemptsBounded Broken.AttemptsBounded.cfg broken-other-rule FALSE 2
+rm -rf $EV; export TLC_EVIDENCE_DIR=$EV
+run P-3.1 models/c
+unset TLC_EVIDENCE_DIR
+is "two rules with evidence: holds" "P-3.1: holds" "$(last_line)"
+is "...four runs, four pairs of files" "P-3.1.broken.AttemptsBounded.out P-3.1.broken.AttemptsBounded.rc P-3.1.broken.out P-3.1.broken.rc P-3.1.normal.out P-3.1.normal.rc P-3.1.witness.out P-3.1.witness.rc" "$(ls $EV | LC_ALL=C sort | tr '\n' ' ' | sed 's/ $//')"
+cmp -s $FX/captured/broken-other-rule.out $EV/P-3.1.broken.AttemptsBounded.out; is "...broken.AttemptsBounded.out is broken-other-rule.out" 0 $?
+is "...with its exit code" "12" "$(<$EV/P-3.1.broken.AttemptsBounded.rc)"
+cmp -s $FX/captured/broken-violated.out $EV/P-3.1.broken.out; is "...and broken.out is still Broken.cfg's" 0 $?
+# a run that stops early keeps what ran; the exit code is the one TLC gave; two pins share the directory
+mkmodel v normal-violated witness-reached broken-violated
+mkmodel a $T/synth/pass-rc1 witness-reached broken-violated
+mkmodel b pass-normal witness-reached broken-violated
+rm -rf $EV; export TLC_EVIDENCE_DIR=$EV
+run P-3.1 models/v P-3.2 models/a P-3.10 models/b
+unset TLC_EVIDENCE_DIR
+is "three pins in one directory: exit 1 (one VIOLATED)" 1 $RC
+is "...the violated pin kept its one run, the exit-1 pin one run, the passing pin three" "P-3.1.normal.out P-3.1.normal.rc P-3.10.broken.out P-3.10.broken.rc P-3.10.normal.out P-3.10.normal.rc P-3.10.witness.out P-3.10.witness.rc P-3.2.normal.out P-3.2.normal.rc" "$(ls $EV | LC_ALL=C sort | tr '\n' ' ' | sed 's/ $//')"
+is "...the clean run that exited 1 is kept with that exit code" "1" "$(<$EV/P-3.2.normal.rc)"
+cmp -s $FX/captured/pass-normal.out $EV/P-3.2.normal.out; is "...and with its complete output" 0 $?
+is "...the violated run is kept with TLC's exit code 12" "12" "$(<$EV/P-3.1.normal.rc)"
+rm -rf $EV
+
+# -- the checker line under TLC_CMD
+mkmodel c pass-normal witness-reached broken-violated
+run P-3.1 models/c
+is "TLC_CMD: the checker line says custom, once" 1 "$(occurs 'tlc-check: checker custom (TLC_CMD) mode custom')"
+lacks "...and there is no jar sha256 line" "jar sha256" "$OUT"
+mkmodel b pass-normal witness-reached broken-violated
+run P-3.1 models/c P-3.10 models/b
+is "two pins: the checker line is still printed once" 1 "$(occurs 'tlc-check: checker custom (TLC_CMD) mode custom')"
 
 print "\n$pass passed, $fail failed"
 [[ $fail -eq 0 ]]
