@@ -6518,6 +6518,15 @@ export function registerImplTools(tools, H) {
     // the tasks that kept failing review, and where the run's wall clock went (ready-time.mjs, orchestration.mjs)
     md.push("", ...OR.reviewStreaksSection(s, laneDirOf(s)));
     md.push("", ...OR.timeWaitingSection(RT.readySummary(s, { now: H.nowIso() })));
+    // the registered guards (spec-guard) whose covered files this build changed; set by close_impl_run
+    if (s.affected_guards) {
+      const ag = s.affected_guards;
+      md.push("", "## Guards affected by this build", "");
+      if ((ag.problems ?? []).length) md.push(`incomplete, these could not be read: ${ag.problems.join("; ")}`, "");
+      if (ag.error) md.push(`not computed: ${ag.error}`);
+      else if (!ag.list.length) md.push(ag.registered ? `none: no registered guard covers a file this build changed (${ag.registered} registered)` : "none registered beside the plan");
+      else md.push("| guard | known issue | property | changed files | next |", "|---|---|---|---|---|", ...ag.list.map((g) => `| ${g.slug} ${g.guard_id ?? "-"} | ${g.known_issue} | ${g.property} | ${g.files.map((f) => `\`${f}\``).join(", ")} | \`/spec-guard ${g.slug} --check\` |`));
+    }
     if (s.abort_reason) md.push("", "## Abort reason", "", s.abort_reason);
     const file = sr(s, "report.md");
     fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -6565,6 +6574,26 @@ export function registerImplTools(tools, H) {
       if (multi(s)) s.final_heads = Object.fromEntries(repoIds(s).map((id) => [id, integrationHeadOrNull(s, id)]));
       else s.final_head = integrationHeadOrNull(s);
       s.closed_at = H.nowIso();
+      // the guards beside the plan whose covered files changed between the base and the final head(s): read only, and an
+      // error is reported in the report and an event, never a refusal of the close
+      try {
+        const GD = await import("./guards.mjs");
+        const planFile = path.isAbsolute(s.plan_path ?? "") ? s.plan_path : path.resolve(multi(s) ? s.workspace : s.repo, s.plan_path ?? "");
+        const { manifests, errors } = GD.manifestsIn(path.dirname(planFile));
+        const changed = {};
+        for (const id of repoIds(s)) {
+          const head = multi(s) ? s.final_heads[id] : s.final_head;
+          const base = repoOf(s, id).base_sha ?? s.base_sha;
+          const files = head && base ? GD.changedFiles(repoPath(s, id), base, head) : [];
+          if (files === null) errors.push(`git cannot diff ${base}..${head} in ${repoPath(s, id)}`);
+          changed[multi(s) ? id : GD.SOLO] = files ?? [];
+        }
+        s.affected_guards = { list: GD.affectedBy(manifests, changed), registered: manifests.reduce((n, m) => n + m.doc.guards.length, 0), problems: errors };
+        for (const e of errors) H.pushEvent(s, `guards: ${e}`);
+      } catch (err) {
+        s.affected_guards = { list: [], registered: 0, error: err.message };
+        H.pushEvent(s, `guards: not computed: ${err.message}`);
+      }
       const rexTabs = REX.closeRunTabs(od(s, "rex"));
       if (rexTabs.length) H.pushEvent(s, `closed ${rexTabs.length} Rex tab(s) of the run's lane sessions`);
       H.pushEvent(s, `run closed: ${params.outcome}${s.close_reason ? ` (${s.close_reason})` : ""}`);
@@ -6584,6 +6613,7 @@ export function registerImplTools(tools, H) {
         unresolved: s.tasks.filter((t) => t.status !== "done" && t.status !== "skipped").map((t) => `${t.id} [${t.status}] ${t.title}`),
         resolved: s.tasks.filter((t) => t.resolution).map((t) => `${t.id} [${t.status}] ${t.resolution.kind}${t.resolution.by_task ? ` ${t.resolution.by_task}` : ""}${t.resolution.auto ? " (auto)" : ""}: ${t.title}`),
         plan_defects: s.plan_defects ?? [],
+        affected_guards: (s.affected_guards?.list ?? []).map(({ slug, known_issue, property, files }) => ({ slug, known_issue, property, files })),
         ready_time: RT.readyBrief(s, { now: H.nowIso() }),
         review_streaks: s.tasks.flatMap((t) => {
           const st = OR.reviewStatus(s, t, laneDirOf(s));
