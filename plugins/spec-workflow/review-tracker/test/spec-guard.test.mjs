@@ -4,6 +4,7 @@
 // records the marker it finds where it was started. Temp directories are under os.tmpdir().
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -11,7 +12,9 @@ import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 const TD = path.dirname(fileURLToPath(import.meta.url));
-const RECORD = path.join(TD, "../../skills/spec-guard/scripts/guard-record.mjs");
+const PLUGIN = path.join(TD, "../..");
+const SCRIPTS = path.join(PLUGIN, "skills/spec-guard/scripts");
+const RECORD = path.join(SCRIPTS, "guard-record.mjs");
 const FX = path.join(TD, "fixtures/tlc");
 const LIVE = path.join(TD, "tlc-live.sh");
 const DATE = /\d{4}-\d{2}-\d{2}/;
@@ -28,6 +31,22 @@ const KI_FILE = [
   "",
 ].join("\n");
 const COMPLETE = { kind: "implement", slug: "demo", status: "closed", outcome: "complete" };
+// the code a guard covers: a committed file in a git repo the tracker file names
+const COVERED = "src/checkout.ts";
+const SOURCE = "export function retryCharge(key) {\n  return provider.charge({ key });\n}\n";
+const GUARD = {
+  property: "A retry never charges twice",
+  kind: "safety",
+  coverage: [{ path: COVERED, symbols: ["retryCharge"] }],
+  assumptions: ["The provider honours a key it has seen"],
+  negative_control: { correspondence: "unverified" },
+};
+const gitIn = (cwd, ...args) => {
+  const r = spawnSync("git", ["-C", cwd, "-c", "user.email=t@example.com", "-c", "user.name=t", "-c", "commit.gpgsign=false", ...args], { encoding: "utf8" });
+  if (r.status !== 0) throw new Error(`git ${args.join(" ")}: ${r.stderr}`);
+  return r.stdout.trim();
+};
+const sha256 = (buf) => crypto.createHash("sha256").update(buf).digest("hex");
 
 // replay maps: config -> captured fixture, for the runner's three TLC runs
 const PASS = ["Normal.cfg pass-normal", "Witness.cfg witness-reached", "Broken.cfg broken-violated"];
@@ -39,8 +58,14 @@ function sandbox() {
   const specs = path.join(root, "specs");
   fs.mkdirSync(specs);
   fs.writeFileSync(path.join(specs, "demo.known-issues.md"), KI_FILE);
+  const repo = path.join(root, "repo");
+  fs.mkdirSync(path.join(repo, "src"), { recursive: true });
+  fs.writeFileSync(path.join(repo, COVERED), SOURCE);
+  gitIn(repo, "init", "-q");
+  gitIn(repo, "add", "-A");
+  gitIn(repo, "commit", "-qm", "base");
   const tracker = path.join(root, "tracker.json");
-  fs.writeFileSync(tracker, JSON.stringify(COMPLETE));
+  fs.writeFileSync(tracker, JSON.stringify({ ...COMPLETE, repo }));
   // the wrapper around the fake checker: records the marker file found where the checker was started
   const log = path.join(root, "markers.log");
   const wrapper = path.join(root, "checker.sh");
@@ -49,26 +74,56 @@ function sandbox() {
     `#!/bin/sh\nprintf '%s\\n' "$(cat entry.marker 2>/dev/null || echo NO-MARKER)" >> ${JSON.stringify(log)}\nexec ${JSON.stringify(path.join(FX, "fake-tlc.sh"))} "$@"\n`,
     { mode: 0o755 },
   );
-  const model = (id, replay) => {
+  // guard: the guard.json the model directory holds (an object, a raw string, or null for none)
+  const model = (id, replay, { guard = GUARD } = {}) => {
     const dir = path.join(specs, "demo.guards", id);
     fs.mkdirSync(dir, { recursive: true });
     for (const f of fs.readdirSync(path.join(FX, "checkout"))) fs.copyFileSync(path.join(FX, "checkout", f), path.join(dir, f));
     fs.writeFileSync(path.join(dir, "replay.map"), replay.join("\n") + "\n");
     fs.writeFileSync(path.join(dir, "entry.marker"), `${id}\n`);
+    if (guard !== null) fs.writeFileSync(path.join(dir, "guard.json"), typeof guard === "string" ? guard : JSON.stringify(guard, null, 2));
     return dir;
   };
-  const record = (id, dir, { tracker: t = tracker, fix } = {}) => {
-    const args = [RECORD, specs, "demo", id, dir, t, ...(fix ? [fix] : [])];
+  // script: the recording script to run (a copy of the plugin's, for the cases that replace the runner)
+  const record = (id, dir, { tracker: t = tracker, fix, recheck = false, script = RECORD } = {}) => {
+    const args = [script, ...(recheck ? ["--recheck"] : []), specs, "demo", id, dir, t, ...(fix ? [fix] : [])];
     const r = spawnSync("node", args, {
       encoding: "utf8",
       env: { ...process.env, TLC_CMD: wrapper, FAKE_FIXTURES: path.join(FX, "captured"), TMPDIR: root },
     });
     return { rc: r.status, out: r.stdout, err: r.stderr };
   };
+  // commit a change to the covered repo: files is { relative path: text, or null to delete it }
+  const commit = (files, msg = "change") => {
+    for (const [f, text] of Object.entries(files)) {
+      if (text === null) fs.rmSync(path.join(repo, f));
+      else {
+        fs.mkdirSync(path.dirname(path.join(repo, f)), { recursive: true });
+        fs.writeFileSync(path.join(repo, f), text);
+      }
+    }
+    gitIn(repo, "add", "-A");
+    gitIn(repo, "commit", "-qm", msg);
+    return gitIn(repo, "rev-parse", "HEAD");
+  };
+  const head = () => gitIn(repo, "rev-parse", "HEAD");
+  const manifest = () => JSON.parse(fs.readFileSync(path.join(specs, "demo.guards.json"), "utf8"));
+  // the plugin's recording script and what it imports, copied into the sandbox with the layout it expects
+  // (scripts/../../../review-tracker/server/guards.mjs), so a test can replace the runner beside it
+  const copyPlugin = () => {
+    const at = path.join(root, "plugin");
+    const scripts = path.join(at, "skills/spec-guard/scripts");
+    const server = path.join(at, "review-tracker/server");
+    fs.mkdirSync(scripts, { recursive: true });
+    fs.mkdirSync(server, { recursive: true });
+    for (const f of ["guards.mjs", "workspace.mjs"]) fs.copyFileSync(path.join(PLUGIN, "review-tracker/server", f), path.join(server, f));
+    for (const f of ["guard-record.mjs", "tlc-check.sh"]) fs.copyFileSync(path.join(SCRIPTS, f), path.join(scripts, f));
+    return { record: path.join(scripts, "guard-record.mjs"), runner: path.join(scripts, "tlc-check.sh") };
+  };
   const read = (f) => fs.readFileSync(path.join(specs, f), "utf8");
   const exists = (f) => fs.existsSync(path.join(specs, f));
   const markers = () => (fs.existsSync(log) ? fs.readFileSync(log, "utf8").trim().split("\n") : []);
-  return { root, specs, tracker, model, record, read, exists, markers, done: () => fs.rmSync(root, { recursive: true, force: true }) };
+  return { root, specs, repo, tracker, model, record, commit, head, manifest, copyPlugin, read, exists, markers, done: () => fs.rmSync(root, { recursive: true, force: true }) };
 }
 
 const section = (text, id) => {
@@ -232,8 +287,8 @@ test("the recorded rule skips block comments the way the checker runner does: sa
   const s = sandbox();
   try {
     const dir = s.model("KI-2", PASS);
-    const cfg = path.join(dir, "Normal.cfg");
-    fs.appendFileSync(cfg, [
+    // the same text goes to Broken.cfg: the runner refuses a Broken.cfg that differs from Normal.cfg in anything but one constant
+    const extra = [
       "",
       "(* one-line comment *) INVARIANT SameLineGhost (* trailing *)",
       "(* a candidate rule for a later check",
@@ -242,7 +297,22 @@ test("the recorded rule skips block comments the way the checker runner does: sa
       "\\* INVARIANT LineGhost",
       "INVARIANT (* nested open (* still the first close *) NestedTail",
       "",
-    ].join("\n"));
+    ].join("\n");
+    fs.appendFileSync(path.join(dir, "Normal.cfg"), extra);
+    fs.appendFileSync(path.join(dir, "Broken.cfg"), extra);
+    // The two extra rules are active, so each needs a negative control of its own: Broken.<Rule>.cfg, a copy of the new
+    // Broken.cfg, that violates that rule. The captured TLC output only ever violates AtMostOneCharge, so the output for
+    // these two is SYNTHETIC: broken-violated.out with the rule name replaced, exit code 12, written in the sandbox root and
+    // mapped by absolute path (fake-tlc.sh takes an absolute path without the extension as the fixture).
+    const synthetic = ["SameLineGhost", "NestedTail"];
+    const broken = fs.readFileSync(path.join(FX, "captured/broken-violated.out"), "utf8");
+    for (const rule of synthetic) {
+      fs.copyFileSync(path.join(dir, "Broken.cfg"), path.join(dir, `Broken.${rule}.cfg`));
+      const fixture = path.join(s.root, `synthetic-${rule}`);
+      fs.writeFileSync(`${fixture}.out`, broken.replaceAll("AtMostOneCharge", rule));
+      fs.writeFileSync(`${fixture}.rc`, "12\n");
+      fs.appendFileSync(path.join(dir, "replay.map"), `Broken.${rule}.cfg ${fixture}\n`);
+    }
     const r = s.record("KI-2", dir);
     assert.equal(r.rc, 0, r.err);
     const sec = section(s.read("demo.guards.md"), "KI-2");
@@ -252,5 +322,281 @@ test("the recorded rule skips block comments the way the checker runner does: sa
     assert.match(rule, /NestedTail/, "the first *) closes a comment, as in the runner");
     assert.doesNotMatch(rule, /MultiLineGhost|LineGhost: |nested|candidate/);
     assert.doesNotMatch(rule, /\bLineGhost\b/);
+  } finally { s.done(); }
+});
+
+// ---- the manifest entry, the refusals, the runner's exit code, a blocked re-check and --recheck ----
+
+const HEX64 = /^[0-9a-f]{64}$/;
+const REPRODUCED = { correspondence: "reproduced", command: "npm test", mutation: "drops the idempotency key", date: "2026-11-01", detected: true };
+
+test("P-30.1 after a pass the manifest holds one entry bound to the committed file, the repo HEAD, the model digest, the negative control and a receipt directory", () => {
+  const s = sandbox();
+  try {
+    const dir = s.model("KI-2", PASS);
+    const r = s.record("KI-2", dir);
+    assert.equal(r.rc, 0, r.err);
+    const doc = s.manifest();
+    assert.equal(doc.schema_version, 1);
+    assert.equal(doc.slug, "demo");
+    assert.equal(doc.guards.length, 1, "one entry for the KI");
+    const g = doc.guards[0];
+    assert.equal(g.known_issue, "KI-2");
+    assert.equal(g.status, "model_checked");
+    assert.equal(g.property, GUARD.property);
+    assert.equal(g.kind, "safety");
+    // the covered file, as committed
+    const committed = spawnSync("git", ["-C", s.repo, "show", `HEAD:${COVERED}`], { encoding: null }).stdout;
+    assert.equal(g.coverage.length, 1);
+    assert.equal(g.coverage[0].path, COVERED);
+    assert.deepEqual(g.coverage[0].symbols, ["retryCharge"]);
+    assert.equal(g.coverage[0].sha256, sha256(committed), "the sha256 of the committed file");
+    assert.equal(g.synchronized_revisions["."], s.head(), "the repo HEAD the guard was recorded at");
+    // what the checker ran
+    assert.match(g.evidence.model_sha256, HEX64);
+    assert.match(g.evidence.negative_controls.AtMostOneCharge, /^Broken\.cfg /, "the rule's negative control names the config that violated it");
+    assert.equal(g.evidence.correspondence.correspondence, "unverified");
+    assert.equal(g.evidence.witness_reached, true);
+    // the receipt: a directory under the specs directory with the checker's complete output per run, and the runner's own
+    const receipt = path.join(s.specs, g.evidence.receipt);
+    assert.ok(fs.statSync(receipt).isDirectory(), `${g.evidence.receipt} is a directory`);
+    for (const f of ["P-2.1.normal.out", "P-2.1.witness.out", "P-2.1.broken.out", "runner.out"]) assert.ok(fs.existsSync(path.join(receipt, f)), `${f} is in the receipt`);
+    assert.match(fs.readFileSync(path.join(receipt, "runner.out"), "utf8"), /^P-2\.1: holds$/m);
+    // the guards file, rendered from the entry
+    const sec = section(s.read("demo.guards.md"), "KI-2");
+    assert.match(sec, /^- Property: A retry never charges twice$/m);
+    assert.match(sec, /^- Covers:$/m);
+    assert.match(sec, /^ {2}- `src\/checkout\.ts` \(retryCharge\) sha256 [0-9a-f]{12}$/m);
+    assert.match(sec, /^- Synced at: [0-9a-f]{12}$/m);
+    assert.match(sec, /^- Negative controls: AtMostOneCharge <- Broken\.cfg /m);
+    assert.match(sec, /^- Correspondence: unverified/m);
+  } finally { s.done(); }
+});
+
+test("P-30.2 after a violation the entry is violated and carries the counterexample trace and the fix slug", () => {
+  const s = sandbox();
+  try {
+    const dir = s.model("KI-2", VIOLATED);
+    assert.equal(s.record("KI-2", dir).rc, 1);
+    let g = s.manifest().guards[0];
+    assert.equal(g.status, "violated");
+    assert.match(g.evidence.trace, /^State 1: /m);
+    assert.match(g.evidence.trace, /^State \d+: \[\w+\] .*charges = 2/m);
+    assert.equal(g.fix_slug, "demo-ki-2");
+    assert.deepEqual(g.evidence.negative_controls, {}, "a violation has no negative control");
+    assert.ok(fs.existsSync(path.join(s.specs, g.evidence.receipt, "P-2.1.normal.out")), "the checker's output is kept");
+    // the fix slug passed on the command line is the one recorded
+    const dir3 = s.model("KI-3", VIOLATED);
+    assert.equal(s.record("KI-3", dir3, { fix: "demo-late-response" }).rc, 1);
+    g = s.manifest().guards.find((x) => x.known_issue === "KI-3");
+    assert.equal(g.fix_slug, "demo-late-response");
+    assert.equal(s.manifest().guards.length, 2);
+    assert.match(section(s.read("demo.guards.md"), "KI-2"), /^- Trace:$/m);
+  } finally { s.done(); }
+});
+
+// each case changes what the recording needs; every one is refused (exit 3) with nothing written and the checker never run
+const REFUSALS = [
+  ["guard.json is missing", { guard: null }, null, /no guard\.json in the model directory/],
+  ["guard.json has no property", { guard: { ...GUARD, property: undefined } }, null, /property: the rule in product words is required/],
+  ["guard.json has an empty property", { guard: { ...GUARD, property: "  " } }, null, /property: the rule in product words is required/],
+  ["guard.json is not JSON", { guard: "{ not json" }, null, /guard\.json is not JSON/],
+  ["guard.json has kind liveness", { guard: { ...GUARD, kind: "liveness" } }, null, /kind must be safety/],
+  ["guard.json lists no covered file", { guard: { ...GUARD, coverage: [] } }, null, /coverage: at least one/],
+  ["a covered path climbs out of its repo", { guard: { ...GUARD, coverage: [{ path: "../outside.ts", symbols: ["retryCharge"] }] } }, null, /coverage\[0\]\.path must be relative to its repo/],
+  ["a covered path is absolute", { guard: { ...GUARD, coverage: [{ path: "/etc/hosts", symbols: ["retryCharge"] }] } }, null, /coverage\[0\]\.path must be relative to its repo/],
+  ["a covered file has uncommitted edits", {}, (s) => fs.appendFileSync(path.join(s.repo, COVERED), "// edited\n"), /has uncommitted changes/],
+  ["a covered file is untracked", { guard: { ...GUARD, coverage: [{ path: "src/new.ts", symbols: ["fresh"] }] } }, (s) => fs.writeFileSync(path.join(s.repo, "src/new.ts"), "export const fresh = 1;\n"), /src\/new\.ts has uncommitted changes \(or is not committed\)/],
+  ["a covered file does not exist", { guard: { ...GUARD, coverage: [{ path: "src/nope.ts", symbols: ["retryCharge"] }] } }, null, /covered file src\/nope\.ts is not in /],
+  ["a covered symbol is not in the file", { guard: { ...GUARD, coverage: [{ path: COVERED, symbols: ["retryCharge", "refundCharge"] }] } }, null, /does not name refundCharge/],
+  ["a covered repo the build does not know", { guard: { ...GUARD, coverage: [{ repo: "web", path: COVERED, symbols: ["retryCharge"] }] } }, null, /covered repo web is not one the build knows/],
+  ["the negative control was reproduced but did not detect the broken code", { guard: { ...GUARD, negative_control: { ...REPRODUCED, detected: false } } }, null, /negative_control\.detected must be true/],
+];
+
+test("P-30.3 a guard.json that is missing or invalid, or covered code that is missing, uncommitted or without its symbol: exit 3, nothing written, the checker never ran", () => {
+  for (const [name, modelOpts, prepare, reason] of REFUSALS) {
+    const s = sandbox(); // one sandbox per case: a change to the repo never reaches the next case
+    try {
+      const dir = s.model("KI-2", PASS, modelOpts);
+      prepare?.(s);
+      const kiBefore = s.read("demo.known-issues.md");
+      const r = s.record("KI-2", dir);
+      assert.equal(r.rc, 3, `${name}: exit ${r.rc}: ${r.err}`);
+      assert.match(r.err, /guard-record: refused: /, `${name}: refused, not crashed: ${r.err}`);
+      assert.match(r.err, reason, `${name}: ${r.err}`);
+      assert.equal(s.exists("demo.guards.md"), false, `${name}: no guards file`);
+      assert.equal(s.exists("demo.guards.json"), false, `${name}: no manifest`);
+      assert.equal(s.exists("demo.guards.evidence"), false, `${name}: no evidence directory`);
+      assert.equal(s.read("demo.known-issues.md"), kiBefore, `${name}: known-issues file untouched`);
+      assert.deepEqual(s.markers(), [], `${name}: the checker never ran`);
+    } finally { s.done(); }
+  }
+});
+
+test("P-30.4 a reproduced negative control that detected the broken code is recorded as the correspondence", () => {
+  const s = sandbox();
+  try {
+    const dir = s.model("KI-2", PASS, { guard: { ...GUARD, negative_control: REPRODUCED } });
+    const r = s.record("KI-2", dir);
+    assert.equal(r.rc, 0, r.err);
+    assert.deepEqual(s.manifest().guards[0].evidence.correspondence, REPRODUCED);
+    assert.match(section(s.read("demo.guards.md"), "KI-2"), /^- Correspondence: reproduced on 2026-11-01: `npm test` detected drops the idempotency key$/m);
+  } finally { s.done(); }
+});
+
+// The runner's own exit code must agree with its outcome line. The runner beside a copy of the recording script is replaced
+// by a stub; the copy has the layout the script imports from (plugin/skills/spec-guard/scripts, plugin/review-tracker/server).
+test("P-30.5 a runner that printed holds but exited 1, or was killed after printing it, is NOT CHECKED: exit 2, nothing written", () => {
+  const cases = [
+    ["exits 1 after the holds line", "#!/bin/sh\necho 'P-2.1: holds'\nexit 1\n", /printed holds but exited 1, not 0/],
+    ["is killed after the holds line", "#!/bin/sh\necho 'P-2.1: holds'\nkill -TERM $$\n", /stopped by SIGTERM/],
+    ["prints VIOLATED but exits 0", "#!/bin/sh\necho 'P-2.1: VIOLATED'\nexit 0\n", /printed VIOLATED but exited 0, not 1/],
+    ["prints no outcome line", "#!/bin/sh\necho 'something else'\nexit 0\n", /printed no outcome line for P-2\.1/],
+  ];
+  for (const [name, stub, reason] of cases) {
+    const s = sandbox();
+    try {
+      const plugin = s.copyPlugin();
+      fs.writeFileSync(plugin.runner, stub, { mode: 0o755 });
+      const dir = s.model("KI-2", PASS);
+      const kiBefore = s.read("demo.known-issues.md");
+      const r = s.record("KI-2", dir, { script: plugin.record });
+      assert.equal(r.rc, 2, `${name}: exit ${r.rc}: ${r.err}`);
+      assert.match(r.err, /guard-record: KI-2 NOT CHECKED: /, name);
+      assert.match(r.err, reason, `${name}: ${r.err}`);
+      assert.equal(s.exists("demo.guards.md"), false, `${name}: no guards file`);
+      assert.equal(s.exists("demo.guards.json"), false, `${name}: no manifest`);
+      assert.equal(s.exists("demo.guards.evidence"), false, `${name}: the evidence directory is removed`);
+      assert.equal(s.read("demo.known-issues.md"), kiBefore, `${name}: known-issues file untouched`);
+    } finally { s.done(); }
+  }
+});
+
+test("P-30.6 a stub runner that agrees with its outcome line is recorded: the copy of the plugin the stub tests use is a faithful harness", () => {
+  const s = sandbox();
+  try {
+    const plugin = s.copyPlugin();
+    fs.writeFileSync(plugin.runner, "#!/bin/sh\necho 'P-2.1: holds'\nexit 0\n", { mode: 0o755 });
+    const r = s.record("KI-2", s.model("KI-2", PASS), { script: plugin.record });
+    assert.equal(r.rc, 0, r.err);
+    assert.equal(s.manifest().guards[0].status, "model_checked");
+    assert.equal(s.manifest().guards[0].evidence.witness_reached, false, "the stub printed no witness line");
+  } finally { s.done(); }
+});
+
+test("P-30.7 NOT CHECKED after an earlier pass: the entry goes stale, the earlier result is kept and the synced revision does not move", () => {
+  const s = sandbox();
+  try {
+    const dir = s.model("KI-2", PASS);
+    assert.equal(s.record("KI-2", dir).rc, 0);
+    const before = s.manifest().guards[0];
+    assert.equal(before.status, "model_checked");
+    // the repo moves on without touching the covered file, so a recording that advanced the revision would show it
+    const moved = s.commit({ "README.md": "# demo\n" });
+    assert.notEqual(moved, before.synchronized_revisions["."]);
+    s.model("KI-2", UNCHECKED); // the same model directory, now a checker whose witness is never reached
+    const r = s.record("KI-2", dir);
+    assert.equal(r.rc, 2, r.err);
+    assert.match(r.err, /KI-2 NOT CHECKED: witness never reached/);
+    const g = s.manifest().guards[0];
+    assert.equal(g.status, "stale");
+    assert.match(g.stale_reason, /^check blocked: /);
+    assert.match(g.stale_reason, /witness never reached/);
+    assert.equal(g.last_verified.status, "model_checked", "the earlier pass is kept");
+    assert.equal(g.last_verified.date, before.last_verified.date);
+    assert.deepEqual(g.synchronized_revisions, before.synchronized_revisions, "the synced revisions are not advanced");
+    assert.notEqual(g.synchronized_revisions["."], moved);
+    assert.deepEqual(g.coverage, before.coverage);
+    assert.match(g.blocked.reason, /witness never reached/);
+    assert.match(row(s.read("demo.known-issues.md"), "KI-2"), /\| guard stale \d{4}-\d{2}-\d{2} \|$/);
+    const sec = section(s.read("demo.guards.md"), "KI-2");
+    assert.match(sec, /^- Result: stale$/m);
+    assert.match(sec, /^- Stale: check blocked: /m);
+    assert.match(sec, /^- Last result: pass on \d{4}-\d{2}-\d{2}$/m);
+  } finally { s.done(); }
+});
+
+test("P-30.8 NOT CHECKED with no earlier pass writes nothing, also when the earlier result was a violation", () => {
+  const s = sandbox();
+  try {
+    const dir = s.model("KI-2", VIOLATED);
+    assert.equal(s.record("KI-2", dir).rc, 1);
+    const manifest = fs.readFileSync(path.join(s.specs, "demo.guards.json"), "utf8");
+    const guards = s.read("demo.guards.md");
+    const ki = s.read("demo.known-issues.md");
+    s.model("KI-2", UNCHECKED);
+    const r = s.record("KI-2", dir);
+    assert.equal(r.rc, 2, r.err);
+    assert.equal(fs.readFileSync(path.join(s.specs, "demo.guards.json"), "utf8"), manifest, "the violated entry is as it was");
+    assert.equal(s.read("demo.guards.md"), guards);
+    assert.equal(s.read("demo.known-issues.md"), ki);
+  } finally { s.done(); }
+});
+
+test("P-30.9 --recheck is refused (3) when nothing was recorded, and the checker does not run", () => {
+  const s = sandbox();
+  try {
+    const dir = s.model("KI-2", PASS);
+    const r = s.record("KI-2", dir, { recheck: true });
+    assert.equal(r.rc, 3, r.err);
+    assert.match(r.err, /KI-2 has no recorded guard to check/);
+    assert.equal(s.exists("demo.guards.json"), false);
+    assert.equal(s.exists("demo.guards.md"), false);
+    assert.deepEqual(s.markers(), []);
+  } finally { s.done(); }
+});
+
+test("P-30.10 --recheck is refused (3) after the covered file was changed and committed; the entry stays as it was", () => {
+  const s = sandbox();
+  try {
+    const dir = s.model("KI-2", PASS);
+    assert.equal(s.record("KI-2", dir).rc, 0);
+    const manifest = fs.readFileSync(path.join(s.specs, "demo.guards.json"), "utf8");
+    const guards = s.read("demo.guards.md");
+    const ki = s.read("demo.known-issues.md");
+    const ran = s.markers().length;
+    // still names retryCharge and committed: the drift check is what refuses, not the coverage check
+    s.commit({ [COVERED]: `${SOURCE}// retries are capped at 3\n` });
+    const r = s.record("KI-2", dir, { recheck: true });
+    assert.equal(r.rc, 3, r.err);
+    assert.match(r.err, /KI-2 drifted since it was recorded \(src\/checkout\.ts changed\)/);
+    assert.equal(s.markers().length, ran, "the checker did not run again");
+    assert.equal(fs.readFileSync(path.join(s.specs, "demo.guards.json"), "utf8"), manifest);
+    assert.equal(s.read("demo.guards.md"), guards);
+    assert.equal(s.read("demo.known-issues.md"), ki);
+  } finally { s.done(); }
+});
+
+test("P-30.11 --recheck is refused (3) after the model directory changed", () => {
+  const s = sandbox();
+  try {
+    const dir = s.model("KI-2", PASS);
+    assert.equal(s.record("KI-2", dir).rc, 0);
+    fs.appendFileSync(path.join(dir, "Rules.tla"), "\\* a comment\n");
+    const ran = s.markers().length;
+    const r = s.record("KI-2", dir, { recheck: true });
+    assert.equal(r.rc, 3, r.err);
+    assert.match(r.err, /the model in demo\.guards\/KI-2 changed since it was checked/);
+    assert.equal(s.markers().length, ran);
+  } finally { s.done(); }
+});
+
+test("P-30.12 --recheck passes (0) when nothing changed, runs the checker again and keeps one entry", () => {
+  const s = sandbox();
+  try {
+    const dir = s.model("KI-2", PASS);
+    assert.equal(s.record("KI-2", dir).rc, 0);
+    const first = s.manifest().guards[0];
+    const ran = s.markers().length;
+    const r = s.record("KI-2", dir, { recheck: true });
+    assert.equal(r.rc, 0, r.err);
+    assert.ok(s.markers().length > ran, "the checker ran again");
+    const doc = s.manifest();
+    assert.equal(doc.guards.length, 1);
+    assert.equal(doc.guards[0].status, "model_checked");
+    assert.deepEqual(doc.guards[0].synchronized_revisions, first.synchronized_revisions);
+    assert.deepEqual(doc.guards[0].coverage, first.coverage);
+    assert.equal(doc.guards[0].evidence.model_sha256, first.evidence.model_sha256);
+    assert.match(row(s.read("demo.known-issues.md"), "KI-2"), /\| guarded \d{4}-\d{2}-\d{2} \|$/);
   } finally { s.done(); }
 });

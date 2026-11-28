@@ -1,76 +1,73 @@
 #!/usr/bin/env node
-// guard-record.mjs: the guard stage's recording step. It checks that the build closed `complete`, runs the checker runner
-// (tlc-check.sh, beside this script) on one entry's model directory, and records the result in two places:
-//   <specs>/<slug>.guards.md            the entry's section: entry id, the rule, the bounds, result, date (+ the trace)
-//   <specs>/<slug>.known-issues.md      the entry's Status cell, and nothing else in the file
+// guard-record.mjs: the guard stage's recording step. It checks that the build closed `complete`, binds the check to the
+// code it covers, runs the checker runner (tlc-check.sh, beside this script) on one entry's model directory, and records
+// the result:
+//   <specs>/<slug>.guards.json                  the manifest entry (authoritative): property, coverage with sha256 per file,
+//                                               each covered repo's HEAD, model digest, checker identity, negative controls,
+//                                               correspondence, status, the evidence directory
+//   <specs>/<slug>.guards.evidence/<KI>/<UTC>/  the raw evidence: every TLC run's complete output and exit code, and the
+//                                               runner's own output
+//   <specs>/<slug>.guards.md                    the entry's section, rendered from the manifest entry
+//   <specs>/<slug>.known-issues.md              the entry's Status cell, and nothing else in the file
 //
 // Usage:
-//   node guard-record.mjs <specs-dir> <slug> <KI-n> <model-dir> <tracker-file> [<fix-slug>]
+//   node guard-record.mjs [--recheck] <specs-dir> <slug> <KI-n> <model-dir> <tracker-file> [<fix-slug>]
 //     <fix-slug> defaults to <slug>-ki-<n>. The checker runs with pin id P-<n>.1 on <model-dir> as given.
+//     --recheck (what guard-maintain.mjs check uses): run the recorded guard again; refused when the model directory or a
+//     covered file differs from what the manifest recorded (that is drift: re-record it without --recheck instead).
 //
-// Result of the runner's one outcome line:
-//   holds        section result `pass`; Status `guarded <date>`                                   exit 0
-//   VIOLATED     section result `failed` with the counterexample trace; Status
-//                `guard failed <date>: <fix-slug>`                                                 exit 1
-//   NOT CHECKED  nothing is written; the runner's reason goes to stderr                            exit 2
-// Refused with nothing written (exit 3): a usage error, a tracker file that does not show the slug's build closed with outcome
-// `complete`, a missing known-issues file or entry, a missing model directory.
-// Only the chosen entry's row and section change. Re-running replaces that entry's section and leaves the others as they were.
+// The model directory holds guard.json (see property-checks.md): the property, its kind, the code it covers (repo alias,
+// path, symbols) and the implementation negative control. Covered repos are found from the tracker file (`repo`, or
+// `repos[alias].path` for a workspace run), else the git repo of the specs directory.
+//
+// Result of the runner's one outcome line, when the runner's exit code agrees with it (holds 0, VIOLATED 1, NOT CHECKED 2):
+//   holds        status model_checked; section result `pass`; Status `guarded <date>`                            exit 0
+//   VIOLATED     status violated; section result `failed` with the counterexample trace; Status
+//                `guard failed <date>: <fix-slug>`                                                                exit 1
+//   NOT CHECKED  with no earlier result: nothing is written; the runner's reason goes to stderr                    exit 2
+//                after an earlier pass: status stale (`check blocked: <reason>`), the earlier result kept as
+//                last_verified and the synced revisions not advanced; section result `stale`; Status
+//                `guard stale <date>`                                                                             exit 2
+// A runner that was killed, could not start, printed no outcome line or exited with a code that does not match its
+// outcome line is NOT CHECKED.
+// Refused with nothing written (exit 3): a usage error, a tracker file that does not show the slug's build closed with
+// outcome `complete`, a missing known-issues file or entry, a missing model directory or guard.json, a covered file that
+// is missing, has uncommitted changes or lacks a listed symbol, and (with --recheck) drift or no earlier record.
+// Only the chosen entry's manifest entry, section and row change.
 // Environment (the runner's): TLC_CMD, TLA2TOOLS_JAR, TLC_FORCE_CONTAINER, TLC_IMAGE, TMPDIR.
 import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import * as G from "../../../review-tracker/server/guards.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const RUNNER = path.join(HERE, "tlc-check.sh");
 
 class Refusal extends Error {}
-const refuse = (msg) => { throw new Refusal(msg); };
+const refuse = (msg) => {
+  throw new Refusal(msg);
+};
 
-function today() {
-  const d = new Date();
-  const p = (n) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
-}
-
-function writeAtomic(file, text) {
-  const tmp = `${file}.tmp.${process.pid}`;
-  fs.writeFileSync(tmp, text);
-  fs.renameSync(tmp, file);
-}
-
-// The build: the last run in the tracker file for this slug must be closed with outcome `complete`.
+// The build: the last run in the tracker file for this slug must be closed with outcome `complete`. Returns that run.
 function checkBuild(trackerFile, slug) {
-  let raw;
-  try { raw = fs.readFileSync(trackerFile, "utf8"); } catch { refuse(`cannot read the tracker file ${trackerFile}`); }
-  let doc;
-  try { doc = JSON.parse(raw); } catch { refuse(`the tracker file ${trackerFile} is not JSON`); }
-  const runs = Array.isArray(doc) ? doc : Array.isArray(doc?.runs) ? doc.runs : [doc];
-  const mine = runs.filter((r) => r && typeof r === "object" && r.slug === slug);
-  if (!mine.length) refuse(`the tracker file ${trackerFile} has no build of ${slug}`);
-  const run = mine[mine.length - 1];
+  let run;
+  try {
+    run = G.trackerRun(trackerFile, slug);
+  } catch (err) {
+    if (err instanceof G.GuardError) refuse(err.message);
+    throw err;
+  }
   if (run.status !== "closed" || run.outcome !== "complete") {
     refuse(`the build of ${slug} is ${run.status === "closed" ? `closed with outcome ${run.outcome}` : run.status ?? "not closed"}, not closed complete`);
   }
+  return run;
 }
 
-// the known-issues row of the entry: the line index, or a refusal
-function findRow(lines, id) {
-  const idx = lines.findIndex((l) => {
-    const cells = l.split("|");
-    return cells.length >= 3 && cells[0].trim() === "" && cells[1].trim() === id;
-  });
-  if (idx < 0) refuse(`${id} is not in the known-issues file`);
-  return idx;
-}
-
-// the line with its last cell (before the closing pipe) replaced
-function withStatus(line, status) {
-  const m = /^(.*\|)([^|]*)\|(\s*)$/.exec(line);
-  if (!m) refuse(`the ${line.split("|")[1]?.trim()} row has no Status cell`);
-  return `${m[1]} ${status} |${m[3]}`;
-}
+const buildHeads = (run) =>
+  run.repos && typeof run.repos === "object"
+    ? Object.fromEntries(Object.keys(run.repos).map((a) => [a, run.final_heads?.[a] ?? run.integration_heads?.[a] ?? run.repos[a].base_sha ?? null]))
+    : { [G.SOLO]: run.final_head ?? run.integration_head ?? run.base_sha ?? null };
 
 // ---- the model's own words: the rule and the bounds ----
 const KEYWORDS = new Set("INIT NEXT SPECIFICATION INVARIANT INVARIANTS PROPERTY PROPERTIES CONSTANT CONSTANTS CONSTRAINT CONSTRAINTS ACTION_CONSTRAINT ACTION_CONSTRAINTS SYMMETRY VIEW ALIAS POSTCONDITION CHECK_DEADLOCK TERMINAL".split(" "));
@@ -110,8 +107,10 @@ function cfgDirectives(text) {
   for (const raw of text.split(/\r?\n/)) {
     const toks = stripComments(raw, state).split(/[ \t\r]+/).filter(Boolean);
     if (!toks.length) continue;
-    if (KEYWORDS.has(toks[0])) { cur = { kw: toks[0], lines: [], names: toks.slice(1) }; out.push(cur); }
-    else if (cur) cur.names.push(...toks);
+    if (KEYWORDS.has(toks[0])) {
+      cur = { kw: toks[0], lines: [], names: toks.slice(1) };
+      out.push(cur);
+    } else if (cur) cur.names.push(...toks);
     if (cur) cur.lines.push(raw.trim());
   }
   return out;
@@ -134,89 +133,198 @@ function modelWords(modelDir) {
   return { rules, bounds };
 }
 
-// ---- the guards file ----
-const header = (slug) =>
-  `# Guards: ${slug}\nRules checked after the build closed complete, one section per known issue. Written by the guard stage; each re-run replaces its own section.\n\n`;
-
-function fence(text) {
-  const longest = Math.max(2, ...(text.match(/`+/g) ?? []).map((s) => s.length));
-  const f = "`".repeat(longest + 1);
-  return `${f}\n${text}\n${f}`;
-}
-
-function sectionText(id, { rules, bounds, result, date, trace }) {
-  const out = [`## ${id}`, `- Entry: ${id}`, `- Rule: ${rules.join("; ") || "(none named)"}`, "- Bounds:"];
-  out.push(...(bounds.length ? bounds.map((b) => `  - \`${b}\``) : ["  - (none)"]));
-  out.push(`- Result: ${result}`, `- Date: ${date}`);
-  if (trace !== undefined) out.push("- Trace:", "", fence(trace));
-  return `${out.join("\n")}\n\n`;
-}
-
-// replace this entry's section, or add it at the end; every other byte stays as it was
-function putSection(existing, slug, id, section) {
-  if (existing === null) return header(slug) + section;
-  const starts = [...existing.matchAll(/^## .*$/gm)].map((m) => ({ at: m.index, title: m[0] }));
-  const mine = starts.findIndex((s) => s.title === `## ${id}`);
-  if (mine < 0) return (existing.endsWith("\n\n") ? existing : existing.replace(/\n*$/, "\n\n")) + section;
-  const from = starts[mine].at;
-  const to = mine + 1 < starts.length ? starts[mine + 1].at : existing.length;
-  return existing.slice(0, from) + section + existing.slice(to);
-}
-
 // ---- the runner ----
-function runChecker(pin, modelDir) {
-  const r = spawnSync("sh", [RUNNER, pin, modelDir], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
-  const lines = (r.stdout ?? "").split(/\r?\n/);
+const EXPECTED_RC = { holds: 0, VIOLATED: 1, "NOT CHECKED": 2 };
+
+function runChecker(pin, modelDir, evidenceDir) {
+  const r = spawnSync("sh", [RUNNER, pin, modelDir], {
+    encoding: "utf8",
+    maxBuffer: 64 * 1024 * 1024,
+    env: { ...process.env, TLC_EVIDENCE_DIR: evidenceDir },
+  });
+  const stdout = r.stdout ?? "";
+  const stderr = r.stderr ?? "";
+  const base = { stdout, stderr, rc: r.status, signal: r.signal };
+  if (r.error) return { ...base, outcome: "NOT CHECKED", reason: `the checker could not start: ${r.error.message}` };
+  if (r.signal) return { ...base, outcome: "NOT CHECKED", reason: `the checker was stopped by ${r.signal}` };
+  const lines = stdout.split(/\r?\n/);
   while (lines.length && lines[lines.length - 1] === "") lines.pop();
-  const outcomeRe = new RegExp(`^${pin.replace(/\./g, "\\.")}: (holds|VIOLATED|NOT CHECKED(?: \\((.*)\\))?)$`);
+  const q = pin.replace(/\./g, "\\.");
+  const outcomeRe = new RegExp(`^${q}: (holds|VIOLATED|NOT CHECKED(?: \\((.*)\\))?)$`);
   let at = -1;
-  for (let i = lines.length - 1; i >= 0; i--) if (outcomeRe.test(lines[i])) { at = i; break; }
-  if (at < 0) return { outcome: "NOT CHECKED", reason: `the checker printed no outcome line for ${pin}${r.stderr ? `: ${r.stderr.trim().split("\n")[0]}` : ""}` };
+  for (let i = lines.length - 1; i >= 0; i--)
+    if (outcomeRe.test(lines[i])) {
+      at = i;
+      break;
+    }
+  if (at < 0) return { ...base, outcome: "NOT CHECKED", reason: `the checker printed no outcome line for ${pin}${stderr ? `: ${stderr.trim().split("\n")[0]}` : ""}` };
   const m = outcomeRe.exec(lines[at]);
   const outcome = m[1].startsWith("NOT CHECKED") ? "NOT CHECKED" : m[1];
+  if (r.status !== EXPECTED_RC[outcome]) return { ...base, outcome: "NOT CHECKED", reason: `the checker printed ${outcome} but exited ${r.status}, not ${EXPECTED_RC[outcome]}` };
   // the counterexample trace: the State lines printed right before the outcome
   let from = at;
   while (from > 0 && /^(State \d+: |\.\.\. \(\d+ states omitted\))/.test(lines[from - 1])) from--;
-  return { outcome, reason: m[2] ?? "", trace: lines.slice(from, at).join("\n") };
+  const detail = (re) => lines.map((l) => re.exec(l)).filter(Boolean);
+  const checker = detail(/^tlc-check: checker (.*)$/)[0]?.[1] ?? null;
+  const witness = detail(new RegExp(`^${q}: witness reached in the normal bounds: (.*)$`))[0]?.[1] ?? null;
+  const controls = Object.fromEntries(detail(new RegExp(`^${q}: negative control: (\\S+) <- (\\S+) \\(constant (\\S+)\\)$`)).map((x) => [x[1], `${x[2]} (${x[3]})`]));
+  return { ...base, outcome, reason: m[2] ?? "", trace: lines.slice(from, at).join("\n"), checker, witness, controls };
 }
 
+function parseArgs(argv) {
+  const recheck = argv.includes("--recheck");
+  const pos = argv.filter((a) => a !== "--recheck");
+  if (pos.length < 5 || pos.length > 6 || pos.some((a) => a.startsWith("--")))
+    refuse("usage: guard-record.mjs [--recheck] <specs-dir> <slug> <KI-n> <model-dir> <tracker-file> [<fix-slug>]");
+  const [specsDir, slug, id, modelDir, trackerFile, fixArg] = pos;
+  return { recheck, specsDir, slug, id, modelDir, trackerFile, fixArg };
+}
+
+// a new evidence directory name: UTC time to the millisecond, then the pid and a counter until the name is unused
+function newEvidenceDir(specsDir, slug, id) {
+  const t = new Date().toISOString().replace(/[-:]/g, "").replace(/\.(\d+)Z$/, "$1Z");
+  fs.mkdirSync(path.join(specsDir, `${slug}.guards.evidence`, id), { recursive: true });
+  for (let n = 0; ; n++) {
+    const rel = posix(path.join(`${slug}.guards.evidence`, id, `${t}-${process.pid}${n ? `-${n}` : ""}`));
+    try {
+      fs.mkdirSync(path.join(specsDir, rel));
+      return rel;
+    } catch (err) {
+      if (err.code !== "EEXIST") throw err;
+    }
+  }
+}
+
+const posix = (p) => p.split(path.sep).join("/");
+
 function main(argv) {
-  if (argv.length < 5 || argv.length > 6) refuse("usage: guard-record.mjs <specs-dir> <slug> <KI-n> <model-dir> <tracker-file> [<fix-slug>]");
-  const [specsDir, slug, id, modelDir, trackerFile, fixArg] = argv;
+  const { recheck, specsDir, slug, id, modelDir, trackerFile, fixArg } = parseArgs(argv);
   const km = /^KI-(\d+)$/.exec(id);
   if (!km) refuse(`not a known-issue id: ${id}`);
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(slug)) refuse(`not a slug: ${slug}`);
   const fixSlug = fixArg ?? `${slug}-ki-${km[1]}`;
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(fixSlug)) refuse(`not a slug: ${fixSlug}`);
 
-  checkBuild(trackerFile, slug);
-  const kiFile = path.join(specsDir, `${slug}.known-issues.md`);
+  const run = checkBuild(trackerFile, slug);
+  const kiFile = G.knownIssuesPath(specsDir, slug);
   let kiText;
-  try { kiText = fs.readFileSync(kiFile, "utf8"); } catch { refuse(`cannot read ${kiFile}`); }
-  const kiLines = kiText.split("\n");
-  const row = findRow(kiLines, id);
+  try {
+    kiText = fs.readFileSync(kiFile, "utf8");
+  } catch {
+    refuse(`cannot read ${kiFile}`);
+  }
+  if (G.findRow(kiText.split("\n"), id) < 0) refuse(`${id} is not in the known-issues file`);
   for (const f of ["Rules.tla", "Normal.cfg", "Broken.cfg"]) {
     if (!fs.existsSync(path.join(modelDir, f))) refuse(`${f} not found in the model directory ${modelDir}`);
   }
+  let spec;
+  try {
+    spec = G.readGuardSpec(modelDir);
+  } catch (err) {
+    if (err instanceof G.GuardError) refuse(err.message);
+    throw err;
+  }
 
+  // the covered code, now: every file present, committed as it is, naming its symbols
+  const roots = G.repoRoots(run, trackerFile, specsDir);
+  const coverage = spec.coverage.map((c) => {
+    const now = G.coverageNow(c, roots);
+    const at = `${now.repo === G.SOLO ? "" : `${now.repo}:`}${c.path}`;
+    if (now.no_repo) refuse(`covered repo ${now.repo} is not one the build knows (${Object.keys(roots).join(", ") || "none found"})`);
+    if (now.missing) refuse(`covered file ${at} is not in ${roots[now.repo]}`);
+    if (now.dirty) refuse(`covered file ${at} has uncommitted changes (or is not committed): the guard binds to committed code`);
+    if (now.missing_symbols.length) refuse(`covered file ${at} does not name ${now.missing_symbols.join(", ")}`);
+    return { ...c, sha256: now.sha256 };
+  });
+  const revisions = {};
+  for (const alias of new Set(coverage.map((c) => c.repo ?? G.SOLO))) {
+    const head = G.gitHead(roots[alias]);
+    if (!head) refuse(`cannot read HEAD of ${roots[alias]}`);
+    revisions[alias] = head;
+  }
+  const modelSha = G.modelDigest(modelDir);
+  const modelRel = posix(path.relative(specsDir, path.resolve(modelDir)));
+
+  let prior;
+  try {
+    prior = G.findGuard(G.readManifest(specsDir, slug), id);
+  } catch (err) {
+    if (err instanceof G.GuardError) refuse(err.message);
+    throw err;
+  }
+  if (recheck) {
+    if (!prior) refuse(`${id} has no recorded guard to check; record it first (without --recheck)`);
+    const d = G.drift(prior, { roots, specsDir });
+    if (d.stale) refuse(`${id} drifted since it was recorded (${d.reasons.join("; ")}): run guard-maintain.mjs, update the model, and re-record it without --recheck`);
+  }
+
+  const evidenceRel = newEvidenceDir(specsDir, slug, id);
+  const evidenceDir = path.join(specsDir, evidenceRel);
   const pin = `P-${km[1]}.1`;
-  const res = runChecker(pin, modelDir);
+  const res = runChecker(pin, modelDir, evidenceDir);
+  fs.writeFileSync(path.join(evidenceDir, "runner.out"), res.stdout);
+  fs.writeFileSync(path.join(evidenceDir, "runner.err"), res.stderr);
+  fs.writeFileSync(path.join(evidenceDir, "runner.rc"), `${res.signal ?? res.rc}\n`);
+
+  const date = G.today();
+  const now = new Date().toISOString();
   if (res.outcome === "NOT CHECKED") {
     console.error(`guard-record: ${id} NOT CHECKED: ${res.reason}`);
+    if (prior?.status !== "model_checked") {
+      fs.rmSync(evidenceDir, { recursive: true, force: true });
+      for (const d of [path.dirname(evidenceDir), path.dirname(path.dirname(evidenceDir))]) {
+        try {
+          fs.rmdirSync(d); // only when empty
+        } catch {}
+      }
+      return 2;
+    }
+    // an earlier pass can no longer be re-established: keep it as last_verified, do not advance the synced revisions
+    const stale = { ...prior, status: "stale", date, checked_at: now, stale_reason: `check blocked: ${res.reason}`, blocked: { date, reason: res.reason, receipt: evidenceRel } };
+    G.updateManifest(specsDir, slug, (doc) => G.putGuard(doc, stale));
+    G.writeSection(specsDir, slug, stale);
+    G.setStatus(specsDir, slug, id, G.statusCell(stale));
+    console.log(`guard-record: ${id} stale (check blocked); Status: ${G.statusCell(stale)}; manifest ${G.manifestPath(specsDir, slug)}`);
     return 2;
   }
 
-  const date = today();
-  const words = modelWords(modelDir);
-  const guardsFile = path.join(specsDir, `${slug}.guards.md`);
-  const existing = fs.existsSync(guardsFile) ? fs.readFileSync(guardsFile, "utf8") : null;
   const pass = res.outcome === "holds";
-  const section = sectionText(id, { ...words, result: pass ? "pass" : "failed", date, trace: pass ? undefined : res.trace || "(the checker printed no trace)" });
-  const status = pass ? `guarded ${date}` : `guard failed ${date}: ${fixSlug}`;
-  kiLines[row] = withStatus(kiLines[row], status);
-  writeAtomic(guardsFile, putSection(existing, slug, id, section));
-  writeAtomic(kiFile, kiLines.join("\n"));
-  console.log(`guard-record: ${id} ${pass ? "pass" : "failed"}; Status: ${status}; section in ${guardsFile}`);
+  const words = modelWords(modelDir);
+  const status = pass ? "model_checked" : "violated";
+  const entry = {
+    guard_id: `G-${km[1]}`,
+    known_issue: id,
+    backend: "tlc",
+    property: spec.property,
+    kind: spec.kind,
+    rules: words.rules,
+    bounds: words.bounds,
+    assumptions: spec.assumptions,
+    coverage,
+    synchronized_revisions: revisions,
+    build: { run_id: run.run_id ?? null, heads: buildHeads(run) },
+    model_dir: modelRel,
+    fix_slug: fixSlug,
+    evidence: {
+      model_sha256: modelSha,
+      checker_version: res.checker,
+      witness_reached: pass ? res.witness !== null : null,
+      witness_path: res.witness,
+      negative_controls: pass ? res.controls : {},
+      correspondence: spec.negative_control,
+      receipt: evidenceRel,
+      ...(pass ? {} : { trace: res.trace || "(the checker printed no trace)" }),
+    },
+    status,
+    date,
+    checked_at: now,
+    last_verified: { status, date, checked_at: now, synchronized_revisions: revisions },
+  };
+  G.updateManifest(specsDir, slug, (doc) => G.putGuard(doc, entry));
+  const guardsFile = G.writeSection(specsDir, slug, entry);
+  const cell = G.statusCell(entry);
+  G.setStatus(specsDir, slug, id, cell);
+  console.log(`guard-record: ${id} ${pass ? "pass" : "failed"}; Status: ${cell}; section in ${guardsFile}; evidence in ${evidenceDir}`);
   return pass ? 0 : 1;
 }
 

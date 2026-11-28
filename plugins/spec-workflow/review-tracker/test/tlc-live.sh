@@ -61,7 +61,18 @@ print "== the recording script, with the real checker =="
 RECORD=$TD/../../skills/spec-guard/scripts/guard-record.mjs
 G=$W/guard; mkdir -p $G/specs $G/broken $G/asis
 cp $MODEL/* $G/asis/; cp $MODEL/* $G/broken/; cp $MODEL/Broken.cfg $G/broken/Normal.cfg   # the rule is false in the normal bounds
-print '{"kind":"implement","slug":"live","status":"closed","outcome":"complete"}' > $G/tracker.json
+# What the recorder binds a guard to: the code it covers (a committed file in a git repo the tracker names as `repo`) and, in
+# each model directory, guard.json (the property, its kind, the covered file and symbol, the implementation negative control).
+# guard.json is written into the copies, never into $MODEL, which the cases above compare byte for byte.
+mkdir -p $G/repo/src
+print 'export function retryCharge(key) {\n  return provider.charge({ key });\n}' > $G/repo/src/checkout.ts
+git -C $G/repo init -q
+git -C $G/repo add -A
+git -C $G/repo -c user.email=t@example.com -c user.name=t -c commit.gpgsign=false commit -qm base
+for d in $G/broken $G/asis; do
+  print '{"property":"A retry never charges twice","kind":"safety","coverage":[{"path":"src/checkout.ts","symbols":["retryCharge"]}],"negative_control":{"correspondence":"unverified"}}' > $d/guard.json
+done
+print '{"kind":"implement","slug":"live","status":"closed","outcome":"complete","repo":"repo"}' > $G/tracker.json   # repo: relative to this file
 printf '%s\n' '# Known issues: live' '' '| KI | From | Trigger | Signal in production | Fix if it happens | Status |' '|---|---|---|---|---|---|' \
   '| KI-1 | plan F-1 | a retry after a timeout | two charges | send the key | open |' \
   '| KI-2 | plan F-2 | a retry after a timeout | two charges | send the key | open |' > $G/specs/live.known-issues.md
@@ -75,6 +86,9 @@ OUT=$(node $RECORD $G/specs live KI-2 $G/asis $G/tracker.json 2>&1); RC=$?
 is "guard-record on the same model as it is: exit 0" 0 $RC
 check "...the section for KI-2 has result pass" "- Result: pass" "$(section KI-2)"
 check "...and the Status cell says guarded" "guarded" "$(grep '^| KI-2 ' $G/specs/live.known-issues.md)"
+check "...the section names the negative control the real checker credited" "- Negative controls: AtMostOneCharge <- Broken.cfg" "$(section KI-2)"
+check "...the manifest has the passing entry bound to the covered file" '"status": "model_checked"' "$(cat $G/specs/live.guards.json)"
+check "...and the failed one with its trace" '"status": "violated"' "$(cat $G/specs/live.guards.json)"
 
 print "\n$pass passed, $fail failed"
 [[ $fail -eq 0 ]]

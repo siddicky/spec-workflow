@@ -6,6 +6,10 @@ import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
+const git = (cwd, ...args) => {
+  const r = spawnSync("git", ["-C", cwd, "-c", "user.email=t@example.com", "-c", "user.name=t", "-c", "commit.gpgsign=false", ...args], { encoding: "utf8" });
+  assert.equal(r.status, 0, `git ${args.join(" ")}: ${r.stderr}`);
+};
 const fixtures = fileURLToPath(new URL("./fixtures/tlc/", import.meta.url));
 const record = fileURLToPath(
   new URL("../../skills/spec-guard/scripts/guard-record.mjs", import.meta.url),
@@ -25,12 +29,26 @@ test("a passing guard records only the active invariant in Normal.cfg", (t) => {
     path.join(model, "replay.map"),
     "Normal.cfg pass-normal\nWitness.cfg witness-reached\nBroken.cfg broken-violated\n",
   );
+  // the code the guard covers: a committed file in a git repo the tracker file names
+  const repo = path.join(specs, "repo");
+  fs.mkdirSync(path.join(repo, "src"), { recursive: true });
+  fs.writeFileSync(path.join(repo, "src/checkout.ts"), "export function retryCharge(key) {\n  return provider.charge({ key });\n}\n");
+  git(repo, "init", "-q");
+  git(repo, "add", "-A");
+  git(repo, "commit", "-qm", "base");
+  fs.writeFileSync(path.join(model, "guard.json"), JSON.stringify({
+    property: "A retry never charges twice",
+    kind: "safety",
+    coverage: [{ path: "src/checkout.ts", symbols: ["retryCharge"] }],
+    negative_control: { correspondence: "unverified" },
+  }));
   const tracker = path.join(specs, "tracker.json");
   fs.writeFileSync(tracker, JSON.stringify({
     kind: "implement",
     slug: "demo",
     status: "closed",
     outcome: "complete",
+    repo,
   }));
   fs.writeFileSync(path.join(specs, "demo.known-issues.md"), [
     "| KI | From | Trigger | Signal in production | Fix if it happens | Status |",
