@@ -397,6 +397,7 @@ function parseRun(stdout, pin) {
     trace = lines.slice(from, at).join("\n");
   }
   return {
+    outcome_lines: lines.filter((l) => outcomeRe.test(l)).length,
     outcome: m ? (m[1].startsWith("NOT CHECKED") ? "NOT CHECKED" : m[1]) : null,
     outcome_line: m ? lines[at] : null,
     reason: m?.[2] ?? "",
@@ -414,6 +415,7 @@ export function checkRunner({ stdout, status, signal }, pin, evidenceDir, rules)
   if (signal) return fail(`runner killed by ${signal}`);
   const p = parseRun(stdout, pin);
   if (!p.outcome) return fail("the checker printed no outcome line");
+  if (p.outcome_lines > 1) return fail(`the checker printed ${p.outcome_lines} outcome lines`);
   const want = { holds: 0, VIOLATED: 1, "NOT CHECKED": 2 }[p.outcome];
   if (status !== want) return fail(`runner exit ${status} disagrees with outcome ${p.outcome}`);
   // the evidence run of a negative control: Broken.cfg -> broken, Broken.<R>.cfg -> broken.<R> (the runner's naming)
@@ -421,10 +423,13 @@ export function checkRunner({ stdout, status, signal }, pin, evidenceDir, rules)
   const required = [];
   if (p.outcome === "holds") {
     required.push("normal", "witness", "broken");
+    // the whole set of control lines must map the pin's rules one to one, before any evidence is looked at
+    for (const c of p.controls) if (!rules.includes(c.rule)) return fail(`negative control recorded for ${c.rule}, which is not a rule of the pin`);
     for (const rule of rules) {
-      const c = p.controls.find((x) => x.rule === rule);
-      if (c) required.push(controlRun(c));
+      const lines = p.controls.filter((x) => x.rule === rule);
+      if (lines.length > 1) return fail(`conflicting negative control lines for ${rule}: ${lines.map((x) => `${x.rule} <- ${x.config}`).join("; ")}`);
     }
+    for (const c of p.controls) required.push(controlRun(c));
   } else if (p.outcome === "VIOLATED") required.push("normal");
   for (const run of new Set([...required, ...p.evidence])) {
     if (!isFile(path.join(evidenceDir, `${pin}.${run}.out`))) return fail(`raw output missing for ${run}`);
@@ -441,7 +446,6 @@ export function checkRunner({ stdout, status, signal }, pin, evidenceDir, rules)
       if (owner.has(run)) return fail(`negative control for ${rule} shares the ${run} run with ${owner.get(run)}`);
       owner.set(run, rule);
     }
-    for (const c of p.controls) if (!rules.includes(c.rule)) return fail(`negative control recorded for ${c.rule}, which is not a rule of the pin`);
   }
   return { ok: true, reason: "" };
 }

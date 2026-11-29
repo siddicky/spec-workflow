@@ -458,6 +458,24 @@ test("P-5.4 (per-rule evidence) a pin with several rules is credited only with a
   } finally { fs.rmSync(ev, { recursive: true, force: true }); }
 });
 
+test("P-5.4 (whole control set) duplicate, reused or conflicting control lines and a second outcome line block holds", () => {
+  const ev = fs.mkdtempSync(path.join(os.tmpdir(), "check-runner-"));
+  try {
+    for (const run of ["normal", "witness", "broken", "broken.Second"]) for (const x of ["out", "rc"]) fs.writeFileSync(path.join(ev, `${PIN}.${run}.${x}`), "x");
+    const ctl = (rule, cfg) => `${PIN}: negative control: ${rule} <- ${cfg} (constant UseGuard)`;
+    const run = (lines, out = [`${PIN}: holds`]) => checkRunner({ stdout: [...lines, ...out].join("\n"), status: 0, signal: null }, PIN, ev, ["First", "Second"]);
+    // the same line twice for one rule
+    assert.equal(run([ctl("First", "Broken.cfg"), ctl("First", "Broken.cfg"), ctl("Second", "Broken.Second.cfg")]).ok, false);
+    // a second line for a known rule that reuses the other rule's pair
+    assert.match(run([ctl("First", "Broken.cfg"), ctl("Second", "Broken.Second.cfg"), ctl("Second", "Broken.cfg")]).reason, /^conflicting negative control lines for Second: /);
+    // a late extra line for a rule that is not the pin's
+    assert.match(run([ctl("First", "Broken.cfg"), ctl("Second", "Broken.Second.cfg"), ctl("Extra", "Broken.cfg")]).reason, /Extra, which is not a rule of the pin/);
+    // two outcome lines
+    assert.equal(run([ctl("First", "Broken.cfg"), ctl("Second", "Broken.Second.cfg")], [`${PIN}: holds`, `${PIN}: holds`]).reason, "the checker printed 2 outcome lines");
+    assert.deepEqual(run([ctl("First", "Broken.cfg"), ctl("Second", "Broken.Second.cfg")]), { ok: true, reason: "" });
+  } finally { fs.rmSync(ev, { recursive: true, force: true }); }
+});
+
 test("P-5.5 raw output or an exit code deleted during the run is a consistency block, ahead of the checker", () => {
   const s = sandbox();
   try {
