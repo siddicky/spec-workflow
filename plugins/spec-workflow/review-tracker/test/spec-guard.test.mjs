@@ -236,18 +236,25 @@ test("P-12.2 (P-15.5) two entries, two model directories: each recording gives t
   } finally { s.done(); }
 });
 
-test("P-15.6 the live checker test has a case that runs the recording script with the real checker: failed with a trace on the broken configuration, pass on the model as it is", () => {
+test("P-15.6 the live checker test runs the recording script with the real checker in eight scenarios on one git repo, prints `LIVE <id> ok` for each, and fails unless all eight print", () => {
   const text = fs.readFileSync(LIVE, "utf8");
-  const at = text.indexOf("guard-record.mjs");
-  assert.ok(at >= 0, "tlc-live.sh runs guard-record.mjs");
+  assert.ok(text.includes("guard-record.mjs"), "tlc-live.sh runs guard-record.mjs");
   const live = text.slice(text.indexOf("== the recording script"));
-  assert.match(live, /node \$RECORD /, "the case runs the recording script");
-  assert.doesNotMatch(live, /TLC_CMD=/, "with the real checker: no TLC_CMD in the case");
-  assert.match(live, /cp \$MODEL\/Broken\.cfg \$G\/broken\/Normal\.cfg/, "one model has the broken configuration as its bounds");
-  assert.match(live, /cp \$MODEL\/\* \$G\/asis\//, "one model is the example as it is");
-  assert.match(live, /- Result: failed/);
-  assert.match(live, /State 1:/, "the failed case asserts a trace");
-  assert.match(live, /- Result: pass/);
+  assert.match(live, /node \$RECORD /, "the scenarios run the recording script");
+  assert.doesNotMatch(live, /TLC_CMD=/, "with the real checker: no TLC_CMD in the scenarios");
+  assert.match(live, /git -C \$REPO init/, "the live recording uses a git repo");
+  assert.match(live, /\$W\/outside/, "the tracker lives outside the repo");
+  assert.match(live, /live\.guards\/KI-/, "each entry has its own model directory under live.guards");
+  assert.match(live, /fixtures\/tlc\/two-rule/, "scenario (f) uses the two-rule model");
+  assert.match(live, /cp \$d\/Broken\.cfg \$d\/Normal\.cfg/, "the broken scenarios give Normal.cfg the broken configuration's content");
+  assert.match(live, /- Current result: failed/);
+  assert.match(live, /State 1:/, "a failed scenario asserts a trace");
+  assert.match(live, /- Current result: pass/);
+  assert.match(live, /- Current result: blocked/);
+  for (const id of "abcdefgh") assert.ok(new RegExp(`scn_end ${id}\\b`).test(live), `scenario ${id} prints its LIVE line`);
+  assert.match(live, /print "LIVE \$1 ok"/, "a scenario prints `LIVE <id> ok` when its assertions pass");
+  assert.match(live, /P-9\.9: .*"a b c d e f g h" "\$\{LIVE_OK\[\*\]\}"/, "the script fails unless all eight lines printed");
+  assert.match(text, /test-tlc-check\.sh --only pinned-jar/, "the pinned-jar group runs from tlc-live.sh");
 });
 
 test("P-16.1 (P-16.2) a recording through a custom checker leaves every row of the known-issues file byte-identical, with or without a fix slug", () => {
