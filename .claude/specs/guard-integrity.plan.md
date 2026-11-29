@@ -1,5 +1,5 @@
 # Plan: Spec Guard verification integrity
-> Status: APPROVED by user on 2026-11-28 (re-approved after revision: pin P-9.10 moved to the by-hand Docker receipt; step 5 prints the Docker identity on `LIVE a docker:` lines, not attested; AC-1 real-Docker binding rests on that host receipt). Earlier approval: APPROVED by user on 2026-11-28, review gate overridden (runs r-a74e9aae and r-69445478 closed HELD at their cycle caps). Residue carried into the build: F-029 (exact per-AC pin ids, known issue by operator ruling); F-081, F-083, F-084 and the five last-pass concerns, completed after a PARTIAL attestation with no further review; the cycle-2 fixes had no blind confirmation review; known issues F-078, F-079.
+> Status: APPROVED by user on 2026-11-29 (follow-up revision; codex plan attestation returned FIX, its four must-fixes were written in without re-attestation, operator approved). Revision for the follow-up build (operator ruling 2026-11-29): adds step 6 (KI-35, KI-2) and step 7 (KI-27) and a labelled P-7.6 test; steps 1-5 landed in build i-0e96a5bf (closed wave_cap at d0020b7) and are resolved on base. Previous status: APPROVED by user on 2026-11-28 (re-approved after revision: pin P-9.10 moved to the by-hand Docker receipt; step 5 prints the Docker identity on `LIVE a docker:` lines, not attested; AC-1 real-Docker binding rests on that host receipt). Earlier approval: APPROVED by user on 2026-11-28, review gate overridden (runs r-a74e9aae and r-69445478 closed HELD at their cycle caps). Residue carried into the build: F-029 (exact per-AC pin ids, known issue by operator ruling); F-081, F-083, F-084 and the five last-pass concerns, completed after a PARTIAL attestation with no further review; the cycle-2 fixes had no blind confirmation review; known issues F-078, F-079.
 
 Spec: `.claude/specs/guard-integrity.md` (APPROVED by user on 2026-11-28).
 
@@ -344,6 +344,68 @@ P-15.6 in spec-guard.test.mjs is updated to match the new tlc-live.sh layout and
 - `Broken.NoRetryWithoutTimeout.cfg` switches off only the second guard.
 - `Property.md` lists both rules.
 
+### Step 6. Recorder: write-ahead publication, so no failed or interrupted recording leaves an earlier `guarded` on show
+Depends on: step 3
+Files:
+- `plugins/spec-workflow/skills/spec-guard/scripts/guard-record.mjs`
+- `plugins/spec-workflow/review-tracker/test/guard-record-history.test.mjs`
+- `plugins/spec-workflow/review-tracker/test/guard-record-evidence.test.mjs`
+- `plugins/spec-workflow/review-tracker/test/guard-record-lock-entry-failure.test.mjs`
+- `plugins/spec-workflow/review-tracker/test/guard-record-unreadable-lock.test.mjs`
+- `plugins/spec-workflow/review-tracker/test/guard-record-abandoned-lock.test.mjs`
+- `plugins/spec-workflow/review-tracker/test/guard-record-guards-read-recovery.test.mjs`
+- `plugins/spec-workflow/review-tracker/test/guard-record-expired-writer.test.mjs`
+- `plugins/spec-workflow/review-tracker/test/guard-record-overlapping-markers.test.mjs`
+
+Builds on: `plugins/spec-workflow/skills/spec-guard/scripts/guard-record.mjs` as merged at d0020b7 (acquireLock :368-405, the publication block :745-840, publishAttempts :849-864).
+
+Closes KI-35 and KI-2. Rule: the displayed Status and section never claim more than the entry's latest attempt. A recording that has created an attempt can fail or be interrupted at any point and still leave the entry showing a non-pass.
+
+**Order of one recording**, after every refusal check (D11 refusals are unchanged: exit 3, nothing written):
+1. Take the publication lock (step 7 adds the stale-lock rule).
+2. Write ahead. First derive the Status from the entry's existing history plus the pending attempt and write it, so a `guarded` Status is demoted before anything else can fail. This also repairs a stale `guarded` inherited from d0020b7, where a newer incomplete or blocked attempt sits behind an old pass. Then read and validate the guards file, and publish the entry as if its latest attempt were a blocked attempt with the planned attempt id and the reason `recheck <attempt> in progress since <ISO time>; if this stays, the recorder was interrupted`. The Status goes first, so a `guarded` Status becomes `guard blocked <today> (last pass <date>)`. Any other Status stays (D2). Then the section shows `- Current result: blocked` with that reason.
+3. Create the attempt dir and run the runner. Before result.json is finalized, do every read the final publication needs (the known-issues file and the guards file). If any of those reads fails, result.json is saved as blocked with the error as its reason. Then write result.json and publish from the full history as today.
+4. Release the lock.
+
+**Not recorded.** If step 1 or step 2 fails, nothing is recorded: no attempt dir is created and the lock is released if this process holds it. The recorder exits 2 and prints `guard-record: not recorded: <reason>; no attempt was recorded`. This covers a live or unreadable lock, a guards-file read or validation fault, and a known-issues read or write error. The entry's latest attempt is then still the earlier one. If the Status write of step 2 succeeded, the Status is already demoted. When the lock cannot be taken, nothing is written: a live holder publishes itself, and an unreadable lock is the operator's to delete (step 7). An inherited stale display is repaired by the next recording that gets the lock.
+- If only the Status write of step 2 succeeded, the demoted Status stays. That is a non-pass display over a pass, which is allowed.
+
+**After the attempt dir exists**, an error in the publication reads (step 3) records the attempt as blocked with the error as its reason. KI-35's "saved as failed without the error" is gone. Errors that KI-16 and KI-25 describe (the model dir vanishing mid-run, an unreadable symlink target) are out of scope and keep their current handling, except that the write-ahead display already shows a non-pass. A failed final publication leaves the write-ahead display (blocked) or a demoted Status, never `guarded` over a non-pass. A final publication of a credited pass that fails after the Status write may show `guarded <today>` with a blocked section, which is allowed.
+
+**Tests to change**, each keeping its scenario, with the new expectation:
+- `guard-record-lock-entry-failure.test.mjs`: each lock-entry failure now saves no attempt (`results.length` 0), exits 2, prints the `not recorded` line, and leaves both files byte-identical.
+- `guard-record-unreadable-lock.test.mjs`: the unreadable lock saves no attempt, and the Status stays `guarded 2026-11-01` while the lock is there. Once the lock is deleted, the retry records and demotes as today.
+- `guard-record-abandoned-lock.test.mjs`: a recorder that dies while taking the lock leaves no attempt; the remaining assertions stand.
+- `guard-record-guards-read-recovery.test.mjs`: a transient guards read error during write-ahead saves no attempt, and the next recheck records one blocked attempt and publishes (`["blocked"]`).
+- `guard-record-abandoned-lock.test.mjs` (also): the retry against the empty lock saves no attempt either. The manual-removal recovery check stays.
+- `guard-record-guards-read-recovery.test.mjs` (also): assert the first run's read error and that no new attempt exists before the retry.
+- `guard-record-expired-writer.test.mjs`: unchanged (its holder is released within the wait).
+- `guard-record-overlapping-markers.test.mjs`: a marker-validation error at write-ahead saves no attempt and still demotes the Status (the step 2 Status write comes first). The neighbouring section's byte check stays.
+- `guard-record-history.test.mjs`: the write-failure hook case (around :648) fires at write-ahead now, and the malformed-marker cases (around :744) expect no saved attempt plus a demoted Status. Each keeps its scenario.
+- Every change above is named in the commit message.
+
+**CLI test seam.** P-8.7 and P-8.8 run the recorder's `main` through a test-only Node preload (`--import`) that stubs the runner subprocess result and injects one filesystem fault after the checker has run. The preload is honoured only when `TLC_CMD` is set (custom mode, never credited). Each test asserts that the fault fired, and plants the old pass section explicitly.
+
+**P-7.6.** A test titled `P-7.6 …` in `guard-record-evidence.test.mjs` proves pin P-7.6 as written: no `TLC_CMD`, a fake `java` on PATH, `TLA2TOOLS_JAR` at a file whose sha256 is not the pinned one, and the fake java replaying a pass. The result is blocked with reason exactly `unpinned checker`, and result.json's `checker.pinned` is false.
+
+### Step 7. Recorder: a lock whose holder process is gone is removed
+Depends on: step 6
+Files:
+- `plugins/spec-workflow/skills/spec-guard/scripts/guard-record.mjs`
+- `plugins/spec-workflow/review-tracker/test/guard-record-history.test.mjs`
+- `plugins/spec-workflow/review-tracker/test/guard-record-abandoned-lock.test.mjs`
+
+Builds on: acquireLock as changed by step 6.
+
+Closes KI-27 (it reverses the earlier "a crashed recorder's lock is deleted by hand" ruling only for a lock whose holder is known to be gone).
+
+**The rule.** When the lock exists and its holder record parses, and the recorded pid is neither this process nor a running process (`process.kill(pid, 0)` fails with ESRCH), the recorder removes that lock and takes it.
+- **Never a live holder:** it never removes a lock whose pid is running, whatever the recorded start time. A live holder past `LOCK_WAIT_MS` is `not recorded` (step 6).
+- **Never by age.**
+- **Unparseable records:** a holder record that cannot be parsed (for example, empty after a crash during creation) is left for the operator, as today. Because step 6 takes the lock before any attempt exists, such a crash leaves no attempt and a true display.
+- **Removal is serialized.** Removal happens only while holding a second exclusive lock, `<lock>.reclaim`, created with O_EXCL and holding this process's holder record. Under it, the recorder re-reads the canonical lock and unlinks it only if its bytes still equal the dead holder's record; then it releases the reclaim lock and retries the acquisition. While the stale canonical lock exists, no creator can replace it (O_EXCL), and every remover holds the reclaim lock, so the re-read and the unlink see the same file. A reclaim lock that already exists means `not recorded`; a reclaim lock left by a crash is the operator's to delete, and the message names it. No rename is used.
+- **Logging:** the removal is logged on stderr: `guard-record: removed stale publication lock of pid <pid> (not running)`.
+
 ## Critical files
 - `plugins/spec-workflow/skills/spec-guard/scripts/tlc-check.sh` (step 1 only)
 - `plugins/spec-workflow/skills/spec-guard/scripts/guard-record.mjs` (step 2 then step 3, serialized by Depends on)
@@ -364,13 +426,13 @@ P-15.6 in spec-guard.test.mjs is updated to match the new tlc-live.sh layout and
 | AC-4 | 1 | [regression_check][existing] `env -u RT_TD -u RT_RUNNER -u TLC_CMD -u TLA2TOOLS_JAR zsh plugins/spec-workflow/review-tracker/test/test-tlc-check.sh --only all` |
 | AC-5 | 2 | [behavioral_test][new] `env -u RT_TD -u RT_RUNNER -u TLC_CMD -u TLA2TOOLS_JAR -u TLC_FORCE_CONTAINER node --test plugins/spec-workflow/review-tracker/test/guard-record-evidence.test.mjs` |
 | AC-6 | 2, 3 | [behavioral_test][new] `env -u RT_TD -u RT_RUNNER -u TLC_CMD -u TLA2TOOLS_JAR -u TLC_FORCE_CONTAINER node --test plugins/spec-workflow/review-tracker/test/guard-record-evidence.test.mjs plugins/spec-workflow/review-tracker/test/guard-record-history.test.mjs` |
-| AC-7 | 3, 5 | [behavioral_test][new] `env -u RT_TD -u RT_RUNNER -u TLC_CMD -u TLA2TOOLS_JAR -u TLC_FORCE_CONTAINER node --test plugins/spec-workflow/review-tracker/test/guard-record-history.test.mjs && env -u RT_TD -u RT_RUNNER -u TLC_CMD zsh plugins/spec-workflow/review-tracker/test/tlc-live.sh` |
-| AC-8 | 3, 5 | [behavioral_test][new] `env -u RT_TD -u RT_RUNNER -u TLC_CMD -u TLA2TOOLS_JAR -u TLC_FORCE_CONTAINER node --test plugins/spec-workflow/review-tracker/test/guard-record-history.test.mjs && env -u RT_TD -u RT_RUNNER -u TLC_CMD zsh plugins/spec-workflow/review-tracker/test/tlc-live.sh` |
+| AC-7 | 3, 5, 6 | [behavioral_test][new] `env -u RT_TD -u RT_RUNNER -u TLC_CMD -u TLA2TOOLS_JAR -u TLC_FORCE_CONTAINER node --test plugins/spec-workflow/review-tracker/test/guard-record-history.test.mjs && env -u RT_TD -u RT_RUNNER -u TLC_CMD zsh plugins/spec-workflow/review-tracker/test/tlc-live.sh` |
+| AC-8 | 3, 5, 6, 7 | [behavioral_test][new] `env -u RT_TD -u RT_RUNNER -u TLC_CMD -u TLA2TOOLS_JAR -u TLC_FORCE_CONTAINER node --test plugins/spec-workflow/review-tracker/test/guard-record-history.test.mjs && env -u RT_TD -u RT_RUNNER -u TLC_CMD zsh plugins/spec-workflow/review-tracker/test/tlc-live.sh` |
 | AC-9 | 5 | [behavioral_test][new] `env -u RT_TD -u RT_RUNNER -u TLC_CMD zsh plugins/spec-workflow/review-tracker/test/tlc-live.sh` |
 | AC-10 | 2, 3, 5 | [behavioral_test][new] `env -u RT_TD -u RT_RUNNER -u TLC_CMD -u TLA2TOOLS_JAR -u TLC_FORCE_CONTAINER node --test plugins/spec-workflow/review-tracker/test/guard-record-evidence.test.mjs plugins/spec-workflow/review-tracker/test/guard-record-history.test.mjs && env -u RT_TD -u RT_RUNNER -u TLC_CMD zsh plugins/spec-workflow/review-tracker/test/tlc-live.sh` |
 | AC-11 | 4 | [behavioral_test][new] `env -u RT_TD -u RT_RUNNER -u TLC_CMD -u TLA2TOOLS_JAR -u TLC_FORCE_CONTAINER node --test plugins/spec-workflow/review-tracker/test/spec-guard-docs.test.mjs` |
 | AC-12 | 3, 5 | [regression_check][existing] `env -u RT_TD -u RT_RUNNER -u TLC_CMD -u TLA2TOOLS_JAR -u TLC_FORCE_CONTAINER node --test plugins/spec-workflow/review-tracker/test/spec-guard.test.mjs plugins/spec-workflow/review-tracker/test/spec-guard-comment.test.mjs plugins/spec-workflow/review-tracker/test/guard-record-history.test.mjs && env -u RT_TD -u RT_RUNNER -u TLC_CMD zsh plugins/spec-workflow/review-tracker/test/tlc-live.sh` |
-| AC-13 | 1, 2, 3, 4, 5 | [regression_check][existing] `zsh plugins/spec-workflow/review-tracker/test/ac13-tlc.sh && env -u RT_TD -u RT_RUNNER -u TLC_CMD -u TLA2TOOLS_JAR -u TLC_FORCE_CONTAINER node --test plugins/spec-workflow/review-tracker/test/*.test.mjs` |
+| AC-13 | 1, 2, 3, 4, 5, 6, 7 | [regression_check][existing] `zsh plugins/spec-workflow/review-tracker/test/ac13-tlc.sh && env -u RT_TD -u RT_RUNNER -u TLC_CMD -u TLA2TOOLS_JAR -u TLC_FORCE_CONTAINER node --test plugins/spec-workflow/review-tracker/test/*.test.mjs` |
 
 ## Pins
 Where a pin asserts both an attempt's evidence (result.json, attempt dir, reason) and its publication (Status, section), the evidence half is a step 2 test in guard-record-evidence.test.mjs and the publication half is a step 3 CLI test in guard-record-history.test.mjs. This applies to P-10.4, P-10.6, P-10.8, P-7.11 and P-6.5. ACs whose spec text requires live proof (AC-1, AC-7, AC-8, AC-10, AC-12) run tlc-live.sh in their check, after step 5.
@@ -424,6 +486,15 @@ Where a pin asserts both an attempt's evidence (result.json, attempt dir, reason
 - P-8.2 In each such sequence, every earlier pass is labelled `stale` when a later element is a non-pass or a pass under another binding, else `superseded`. The latest attempt carries no label.
 - P-8.3 pass → pass with the same binding → the first labelled `superseded`. pass → pass with exactly one binding component changed, once each for build head, HEAD, model digest, a config sha, checker runtime and property sha → the first labelled `stale` in all six cases. All have current result pass.
 - P-8.5 CLI: after a recorded attempt, the section's `- Evidence:` names the newest attempt dir (with eleven attempts, the `-011` one).
+- P-8.6 CLI: an entry `guarded 2026-11-01` with a credited pass; a recheck whose recorder process is sent SIGKILL while its fake runner is still running (after the write-ahead). Without any rerun, the Status is exactly `guard blocked <today> (last pass 2026-11-01)`, and the section shows `- Current result: blocked` with a `- Reason: recheck <attempt> in progress since` line naming that attempt. (Step 6, guard-record-history.test.mjs)
+- P-8.7 CLI: the same entry; a recheck replaying a violation with the pinned identity in the test seam, where the final publication's read of the known-issues file fails once. Exit 2, stderr names the error, the Status is not `guarded …` and the section does not show `- Current result: pass`. The saved result.json has `outcome` blocked, and its `reason` contains the injected error. (Step 6)
+- P-8.8 CLI: the same entry; a recheck replaying a violation where the final guards-section write fails. The Status is not `guarded …` and the section does not show `- Current result: pass`. (Step 6)
+- P-8.9 CLI: the same entry; the known-issues file cannot be written at write-ahead. Exit 2 with `guard-record: not recorded:`, no new attempt dir, and both files byte-identical. (Step 6)
+- P-8.10 CLI: the same entry; the lock is held by a live process other than the recorder past `LOCK_WAIT_MS`. Exit 2 with `guard-record: not recorded:`, no new attempt dir, both files byte-identical, and the lock bytes unchanged. (Step 6)
+- P-8.11 CLI: the same entry; a lock whose holder record names the pid of a child process that has exited and been reaped. The recheck removes it (stderr `removed stale publication lock of pid <pid>`), records one attempt, publishes from the history, and leaves no lock behind. (Step 7)
+- P-8.12 CLI: a lock naming a live pid other than the recorder, with a recorded start time of 0 (1970). Exit 2 not recorded, lock bytes unchanged. (Step 7)
+- P-8.14 CLI: two recorders race to remove one stale lock. A test hook (honoured only when `TLC_CMD` is set) pauses the first remover after it re-reads under the reclaim lock. The second exits `not recorded` naming `<lock>.reclaim`. After the first resumes, exactly one holder record is ever in the canonical lock at a time, and the second never removes the first's new lock. (Step 7)
+- P-8.13 CLI: an empty lock file. Exit 2 with `publication lock unreadable: <lock>; delete it if no recorder is running`, no attempt, lock and files unchanged. (Step 7)
 - P-8.4 CLI recheck sequences on one entry (planted credited pass, Status `guarded 2026-11-01`): runner NOT CHECKED (witness-unreached) → `guard blocked …`, History lists the planted pass as `stale`; runner killed (P-5.3's fake) → `guard blocked …`, `- Current result: blocked`, History lists the planted pass as `stale`; a replay that would be VIOLATED → blocked (unpinned), `guard blocked …`
 - P-9.1 Live (a): exit 0, Status `guarded <today>`, section `- Current result: pass`; `- Property: For one purchase, the provider records at most one charge across all attempts.`, compared with the sentence the script reads from Property.md; `- Checks: safety invariant(s) within the stated bounds; a pass does not establish liveness`; result.json: `checker.pinned` true, `checker.jar_sha256` = `936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88`, `checker.tla2tools` = `1.7.4`, `checker.runtime` = the first line of the script's own `java -version` (local mode), `repos[0].build_head` and `repos[0].head` = the script's own `git rev-parse` values, `outcome` pass, `date` = today; the section's `- Binding:` lines equal the values in that result.json; the attempt dir holds exactly `result.json`, `runner.stdout`, `runner.stderr`, `runner.json` and `tlc/P-1.1.{normal,witness,broken}.{out,rc}` (rc 0, 12 and 12), and `- Evidence:` names that dir
 - P-9.2 Live (b): exit 1, Status `guard failed <today>: live-custom`, section `- Current result: failed`, its Trace contains `charges = 2`, and `- Evidence:` names the new attempt dir; that dir's result.json has `outcome` failed, `reason` equal to the runner's outcome line (`P-1.1: VIOLATED`), `date` today, `checker.pinned` true with the pinned jar sha256, `repos[0].build_head` and `head` equal to the script's own `git rev-parse` values, and `model_digest` equal to the script's own canonical digest of the model dir.
