@@ -18,7 +18,8 @@
 // R-child (count rules). A property counts the cases its predicate evaluated, with one rule per run mode:
 //   a passing full run evaluates exactly its run count;
 //   a failing run evaluates at least one case and reports a counterexample (fast-check stops early and shrinks);
-//   a saved-path replay with shrinking off (RT_PBT_PATH with RT_PBT_NO_SHRINK=1) that fails evaluates exactly one case.
+//   a saved-path replay (RT_PBT_PATH) evaluates the saved case once, whether it still fails or has healed; with shrinking off a
+//   failing replay evaluates exactly that one case.
 // A run that breaks its rule throws, so a property that evaluated nothing cannot pass.
 import fs from "node:fs";
 import os from "node:os";
@@ -121,21 +122,31 @@ export function classPreserving(property, classOf) {
 function check(name, arb, predicate, { classOf, seed, numRuns = 100 } = {}, cfg = CONFIG) {
   const eff = {
     seed: cfg.seed ?? seed ?? seedOf(name),
-    numRuns: cfg.runs ?? numRuns,
+    // a saved-path replay runs the one saved case: fast-check starts at the path's run and, without a limit, goes on to later runs
+    numRuns: cfg.path ? 1 : (cfg.runs ?? numRuns),
     path: cfg.path,
     noShrink: cfg.noShrink,
   };
   let evaluated = 0;
   const judged = classOf ? classPreserving(predicate, classOf) : predicate;
-  const property = fc.property(arb, (value) => { evaluated++; return judged(value); });
+  // A replay path with ":" in it makes fast-check go on through the saved case's later sibling candidates when the saved case passes
+  // (numRuns does not limit them). The saved case is the first one evaluated: if it passes, the case has healed and nothing else is run.
+  const replay = eff.path !== undefined;
+  let healed = false;
+  const property = fc.property(arb, (value) => {
+    if (healed) return true;
+    evaluated++;
+    const ok = judged(value);
+    if (replay && evaluated === 1 && ok !== false) healed = true;
+    return ok;
+  });
   const run = fc.check(property, { seed: eff.seed, numRuns: eff.numRuns, endOnFailure: eff.noShrink, ...(eff.path ? { path: eff.path } : {}) });
   const replayNoShrink = eff.path !== undefined && eff.noShrink;
   if (run.failed) {
     if (evaluated < 1 || !run.counterexample) throw new Error(`property ${name}: a failing run must evaluate a case and report a counterexample (evaluated ${evaluated})`);
     if (replayNoShrink && evaluated !== 1) throw new Error(`property ${name}: a saved-path replay with shrinking off must evaluate exactly one case (evaluated ${evaluated})`);
   } else if (eff.path) {
-    // a replay whose case no longer fails runs fast-check's earlier cases too: only that it evaluated something is a rule
-    if (evaluated < 1) throw new Error(`property ${name}: evaluated no case`);
+    if (evaluated !== 1) throw new Error(`property ${name}: a saved-path replay must evaluate exactly one case (evaluated ${evaluated})`);
   } else if (evaluated !== eff.numRuns) {
     throw new Error(`property ${name}: a passing run must evaluate exactly its run count ${eff.numRuns} (evaluated ${evaluated})`);
   }
