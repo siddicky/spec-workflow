@@ -525,7 +525,7 @@ bad_delta() { # bad_delta <pin> <label> <Broken.cfg text> <reason after "broken 
   run P-3.1 models/c
   is "$2: not checked, saying why" "P-3.1: NOT CHECKED (broken config: $4)" "$(last_line)"
   is "...exit 2" 2 $RC
-  is "...TLC ran for the normal and the witness config only" "2 0" "$(calls) $(grep -c -- '-config Broken.cfg' $T/fake.log)"
+  is "...refused before any TLC run" 0 "$(calls)"
   is "...one outcome line" 1 "$(count_outcomes)"
 }
 NORMAL_CFG=$(<$FX/checkout/Normal.cfg)
@@ -548,7 +548,7 @@ lit() { # lit <pin> <label> <Normal.cfg text> <Broken.cfg text>
 LN=$'SPECIFICATION Spec\nCONSTANTS\n  UseKey = TRUE\n  MaxAttempts = 2\n  Label = "a b"\nINVARIANT AtMostOneCharge'
 lit P-2.5 "Label \"a b\" against \"a  b\" and UseKey changed" "$LN" $'SPECIFICATION Spec\nCONSTANTS\n  UseKey = FALSE\n  MaxAttempts = 2\n  Label = "a  b"\nINVARIANT AtMostOneCharge'
 is "a string that differs only inside its quotes is a changed constant: not checked" "P-3.1: NOT CHECKED (broken config: Broken.cfg changes 2 constants; change exactly one (the guard))" "$(last_line)"
-is "...exit 2, TLC ran for the normal and the witness config only" "2 2" "$RC $(calls)"
+is "...exit 2, refused before any TLC run" "2 0" "$RC $(calls)"
 lit P-2.5 "only UseKey changed, Label identical" "$LN" $'SPECIFICATION Spec\nCONSTANTS\n  UseKey = FALSE\n  MaxAttempts = 2\n  Label = "a b"\nINVARIANT AtMostOneCharge'
 is "the same string and one changed constant: holds" "P-3.1: holds" "$(last_line)"
 is "...with the negative control naming UseKey" 1 "$(occurs 'P-3.1: negative control: AtMostOneCharge <- Broken.cfg (constant UseKey)')"
@@ -558,20 +558,20 @@ lit P-2.5 "a string with a tab against the same with a space" $'SPECIFICATION Sp
 check "a tab is not a space inside a string: two constants changed" "changes 2 constants" "$(last_line)"
 lit P-2.5 "an unterminated string in Broken.cfg" "$LN" $'SPECIFICATION Spec\nCONSTANTS\n  UseKey = FALSE\n  MaxAttempts = 2\n  Label = "a b\nINVARIANT AtMostOneCharge'
 is "Broken.cfg whose CONSTANTS cannot be read: not checked" "P-3.1: NOT CHECKED (Broken.cfg: cannot read its CONSTANTS)" "$(last_line)"
-is "...exit 2, and no broken run" "2 2" "$RC $(calls)"
+is "...exit 2, and TLC never ran" "2 0" "$RC $(calls)"
 lit P-2.5 "an unterminated string in Normal.cfg" $'SPECIFICATION Spec\nCONSTANTS\n  UseKey = TRUE\n  MaxAttempts = 2\n  Label = "a b\nINVARIANT AtMostOneCharge' $'SPECIFICATION Spec\nCONSTANTS\n  UseKey = FALSE\n  MaxAttempts = 2\n  Label = "a b"\nINVARIANT AtMostOneCharge'
 is "Normal.cfg whose CONSTANTS cannot be read: not checked, naming it" "P-3.1: NOT CHECKED (Normal.cfg: cannot read its CONSTANTS)" "$(last_line)"
 # The allowlist: inside CONSTANT(S) only blank lines, full-line \* comments and one plain "Name = value" per line are read; any other
-# form is refused before the broken run it governs, naming the line (the guard cannot tell what a <- or [Module] override does).
+# form is refused before any TLC run, naming the line (the guard cannot tell what a <- or [Module] override does).
 GTAIL='models needing <- or [Module] overrides are refused by design'
-grammar() { # grammar <pin> <label> <Broken.cfg text> <expected "line N (shown): what">: refused after the normal and witness runs, no broken run
+grammar() { # grammar <pin> <label> <Broken.cfg text> <expected "line N (shown): what">: refused in the preflight, before any TLC run
   kase delta $1 "$2"
   mkmodel c pass-normal witness-reached broken-violated
   print -r -- "$3" > $T/models/c/Broken.cfg
   run P-3.1 models/c
   is "$2: not checked, naming the line and what is refused" "P-3.1: NOT CHECKED (broken config: Broken.cfg $4; $GTAIL)" "$(last_line)"
   is "...exit 2" 2 $RC
-  is "...TLC ran for the normal and the witness config only" "2 0" "$(calls) $(grep -c -- '-config Broken.cfg' $T/fake.log)"
+  is "...refused before any TLC run" 0 "$(calls)"
 }
 kase delta P-2.4 "the one-constant change in an old layout: two bindings and a trailing comment on the CONSTANTS line"
 mkmodel c pass-normal witness-reached broken-violated
@@ -585,7 +585,7 @@ INVARIANT AtMostOneCharge   \* the rule
 EOF2
 run P-3.1 models/c
 is "two bindings and a trailing comment on one CONSTANTS line: not checked, naming the line" "P-3.1: NOT CHECKED (broken config: Broken.cfg line 4 (CONSTANTS UseKey = FALSE MaxAttempts ...): a trailing comment; $GTAIL)" "$(last_line)"
-is "...exit 2 and 2 TLC runs (no broken run)" "2 2" "$RC $(calls)"
+is "...exit 2 and TLC never ran" "2 0" "$RC $(calls)"
 kase delta P-2.4 "the one-constant change in other layouts built from the accepted forms"
 mkmodel c pass-normal witness-reached broken-violated
 cat > $T/models/c/Broken.cfg <<'EOF2'
@@ -640,11 +640,10 @@ dsecond() { # dsecond <label> <extra text after the config> <UseTimeout> <MaxAtt
 }
 dsecond "a Broken.NoRetryWithoutTimeout.cfg that changes UseTimeout and MaxAttempts" "" FALSE 3
 is "two constants in the second rule's config: not checked, with the file named" "P-3.1: NOT CHECKED (Broken.NoRetryWithoutTimeout.cfg: Broken.NoRetryWithoutTimeout.cfg changes 2 constants; change exactly one (the guard))" "$(last_line)"
-is "...exit 2, and the run for that config never happened" "2 0" "$RC $(grep -c -- '-config Broken.NoRetryWithoutTimeout.cfg' $T/fake.log)"
-is "...TLC ran 3 times (normal, witness, Broken.cfg)" 3 "$(calls)"
+is "...exit 2, refused in the preflight: TLC never ran" "2 0" "$RC $(calls)"
 dsecond "a Broken.NoRetryWithoutTimeout.cfg with an extra CONSTRAINT line" "CONSTRAINT Bounded" FALSE 2
 check "an extra directive in the second rule's config: not checked" "Broken.NoRetryWithoutTimeout.cfg differs from Normal.cfg outside its CONSTANTS" "$(last_line)"
-is "...exit 2, no run for that config" "2 0" "$RC $(grep -c -- '-config Broken.NoRetryWithoutTimeout.cfg' $T/fake.log)"
+is "...exit 2, refused in the preflight: TLC never ran" "2 0" "$RC $(calls)"
 
 kase delta P-2.6 "--only is strict"
 SELF=${0:A}
@@ -707,7 +706,7 @@ run P-3.1 models/c
 is "Broken.NoRetryWithoutTimeout.cfg that is Normal.cfg: exit 2" 2 $RC
 check "...not checked: it switches no guard off" "is the same as Normal.cfg" "$(last_line)"
 check "...and names the file" "Broken.NoRetryWithoutTimeout.cfg" "$(last_line)"
-is "...TLC ran 3 times: the second rule's broken config never ran" 3 "$(calls)"
+is "...refused in the preflight: TLC never ran" 0 "$(calls)"
 
 kase per-rule P-3.2 "Broken.cfg violates the second rule, the first one gets the file"
 mk2 broken-second-rule-violated; second Broken.AtMostOneCharge.cfg broken-violated FALSE TRUE 2

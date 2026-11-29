@@ -220,7 +220,7 @@ tlc_exec() {
 # that has `set -C` and nothing else does: the run fails to start rather than overwrite a file, and the runner's other
 # temp writes are never affected.
 run_tlc() {
-  if [ -n "${5:-}" ]; then ( set -C; exec >"$4" 2>&1; tlc_exec "$1" "$2" "$3" ) </dev/null
+  if [ -n "${5:-}" ]; then ( set -C; exec >"$4" 2>&1; tlc_exec "$1" "$2" "$3" ) </dev/null 2>/dev/null
   else tlc_exec "$1" "$2" "$3" >"$4" 2>&1 </dev/null
   fi
   TLC_RC=$?
@@ -260,7 +260,9 @@ tlc_run() {
     OUTF=$evo
     if ( set -C; printf '%s\n' "$TLC_RC" > "$evr" ) 2>/dev/null; then say "$tpin: evidence $trun"; else say "$tpin: evidence $trun not written"; fi
   else
-    : > "$OUTF"
+    # the output file could not be opened, so TLC never started: run it now with the temp output; the evidence is missing,
+    # TLC's output still decides the pin
+    run_tlc "$3" "$4" "$5" "$OUTF"
     say "$tpin: evidence $trun not written"
   fi
   return 0
@@ -634,18 +636,28 @@ rule_named() { # rule_named <name> <newline-separated rules>
   printf '%s\n' "$2" | grep -Fx -- "$1" >/dev/null 2>&1
 }
 
+# broken_plan <dir> <config>: from the model files alone, sets BP_LABEL and BP_RUN (how the run is named), BP_CONST (the one
+# constant the config changes) and BP_REFUSE (empty when the config may run, else why the pin is NOT CHECKED)
+broken_plan() {
+  if [ "$2" = Broken.cfg ]; then BP_LABEL="broken config"; BP_RUN=broken
+  else BP_LABEL=$2; BP_RUN=${2%.cfg}; BP_RUN=broken.${BP_RUN#Broken.}; fi
+  BP_CONST="" BP_REFUSE=""
+  delta=$(cfg_delta "$1/Normal.cfg" "$1/$2")
+  case $delta in
+    "ok "*) BP_CONST=${delta#ok } ;;
+    "unreadable "*) BP_REFUSE="${delta#unreadable }: cannot read its CONSTANTS" ;;
+    *) BP_REFUSE="$BP_LABEL: $2 ${delta#bad }" ;;
+  esac
+}
+
 # broken_run <pin> <dir> <config> <rules it may violate>: returns 0 with BR_RULE set when TLC reports one of those rules
 # violated with the config, which must differ from Normal.cfg in one constant; otherwise reports the pin NOT CHECKED, 1
 broken_run() {
   bpin=$1 bdir=$2 bcfg=$3 ballowed=$4
-  if [ "$bcfg" = Broken.cfg ]; then bl="broken config"; brun=broken
-  else bl=$bcfg; brun=${bcfg%.cfg}; brun=broken.${brun#Broken.}; fi
-  delta=$(cfg_delta "$bdir/Normal.cfg" "$bdir/$bcfg")
-  case $delta in
-    "ok "*) bconst=${delta#ok } ;;
-    "unreadable "*) not_checked "$bpin" "${delta#unreadable }: cannot read its CONSTANTS"; return 1 ;;
-    *) not_checked "$bpin" "$bl: $bcfg ${delta#bad }"; return 1 ;;
-  esac
+  # the config was validated in pin_refusal, before any TLC run; this only reads the plan again
+  broken_plan "$bdir" "$bcfg"
+  [ -z "$BP_REFUSE" ] || { not_checked "$bpin" "$BP_REFUSE"; return 1; }
+  bl=$BP_LABEL brun=$BP_RUN bconst=$BP_CONST
   private_copy "$bdir" || { not_checked "$bpin" "cannot copy the model to a temp directory"; return 1; }
   tlc_run "$bpin" "$brun" "$W" Rules "$bcfg" || return 1
   IFS='|' read -r kind name distinct reason <<EOF
@@ -695,9 +707,14 @@ pin_refusal() {
     evp=$(phys_path "$TLC_EVIDENCE_DIR"); mdp=$(cd "$1" && pwd -P)
     case "$evp/" in "$mdp/"*) PREFUSE="TLC_EVIDENCE_DIR is inside the model directory"; return ;; esac
   fi
-  # Normal.cfg's CONSTANTS must be plain bindings before any TLC run (a Broken config is held to the same grammar in cfg_delta,
-  # before the run it governs)
+  # Normal.cfg's CONSTANTS must be plain bindings before any TLC run (every Broken config follows below)
   nl=$(cfg_lint "$1/Normal.cfg") || { PREFUSE="Normal.cfg $nl"; return; }
+  # every Broken config the pin can use is validated here too, whichever rule Broken.cfg turns out to violate: a refusal that
+  # the model files decide is never made after a TLC run
+  for bc in Broken.cfg $(for r in $RULES; do [ -f "$1/Broken.$r.cfg" ] && printf 'Broken.%s.cfg\n' "$r"; done); do
+    broken_plan "$1" "$bc"
+    [ -z "$BP_REFUSE" ] || { PREFUSE=$BP_REFUSE; return; }
+  done
 }
 
 check_pin() {

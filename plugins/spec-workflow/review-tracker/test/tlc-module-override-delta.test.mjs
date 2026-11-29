@@ -51,7 +51,8 @@ test("P-2.1 a second constant's module override invalidates the negative control
     assert.ifError(result.error);
     assert.equal(result.status, 2, result.stdout + result.stderr);
     assert.match(result.stdout, /^P-3\.1: NOT CHECKED \(/m);
-    assert.doesNotMatch(fs.readFileSync(log, "utf8"), /-config Broken\.cfg\b/);
+    // the refusal is made before any TLC run, so the log may not exist at all
+    assert.doesNotMatch(fs.existsSync(log) ? fs.readFileSync(log, "utf8") : "", /-config Broken\.cfg\b/);
   } finally {
     fs.rmSync(scratch, { recursive: true, force: true });
   }
