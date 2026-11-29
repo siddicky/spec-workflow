@@ -855,11 +855,16 @@ async function runSequence(B, seed, replay = null, { quiet = false } = {}) {
         // The contract: a call impl_status.next[] advertises is accepted as written, so a refused advertised call is a failure.
         // The one exception is known issue KI-6 (.claude/specs/s01-property-reliability.known-issues.md; server/ is unchanged):
         // on a paused run nextWithPause filters hints by their first word, so it still offers this compound hint, and its
-        // assign_lane_iteration half is refused with "is paused" until unpause_impl_run. Exactly that path is reported as KI-6;
-        // an acceptance (a paused run must refuse assign) or a refusal for any other reason fails.
+        // assign_lane_iteration half is refused until unpause_impl_run. The exception credits only that exact case: the run is
+        // paused, the hint is the compound `reset_lane L-n then assign_lane_iteration T-n`, the refused call is that hint's own
+        // assign_lane_iteration for that T-n, and the refusal is the documented pause refusal for this run
+        // (`run <run_id> is paused[ (<reason>)] since <since>: call unpause_impl_run first`). Anything else fails, same text or not.
+        const pause = st().pause;
+        const compound = /^reset_lane L-\d+ then assign_lane_iteration T-\d+(?: \(the iteration failed in the runner: .*\))?$/.test(hint);
+        const pauseRefusal = `run ${rid} is paused${pause.reason ? ` (${pause.reason})` : ""} since ${pause.since}: call unpause_impl_run first`;
         const tried = await call("assign_lane_iteration", { task_id: m[2] }, { mayRefuse: true });
         if (!tried.refused) fail("a paused run accepted assign_lane_iteration");
-        else if (!/is paused/.test(tried.refused)) fail(`an advertised call was refused: reset_lane then assign_lane_iteration (assign half) on a paused run, for another reason than KI-6: ${tried.refused.slice(0, 160)}`);
+        else if (!compound || tried.refused !== pauseRefusal) fail(`an advertised call was refused: reset_lane then assign_lane_iteration (assign half) on a paused run, other than the KI-6 pause refusal: ${tried.refused.slice(0, 160)}`);
         else if (!probing) {
           hit("known issue KI-6: a paused run's reset_lane then assign_lane_iteration hint is refused (see .claude/specs/s01-property-reliability.known-issues.md)");
           stats.ki6 = true;

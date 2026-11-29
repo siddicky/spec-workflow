@@ -585,19 +585,23 @@ t("P-1.8 the inventory comparison refuses a missing name, a name that only faile
 });
 
 // ---------- P-1.9 ----------
-// A second, working, marked checkout copy that gives a different, detectable result than this checkout: its check-delta has the nodeZero
-// rule off (the receipt property P1 fails there) and its server has the fault of seed 1199 (test-impl-seq.sh fails there). It holds the
-// files the script reads through RT_TD (test/impl-seq.mjs, impl-invariants.mjs, the corpus) and its companions.
+// A second, complete, marked checkout copy that gives a different, detectable result than this checkout: its check-delta has the nodeZero
+// rule off (the receipt property P1 fails there) and its server has the fault of seed 1199 (test-impl-seq.sh fails there, on the 1199
+// checks and nothing else). It is a full copy of the tracker (bin, server, companions, hooks, docs and the whole test directory with
+// its helpers, fixtures and corpus; only node_modules directories are linked), so it runs: a child that used it would report the fault.
 function otherCheckout() {
   const other = trackerCopy({ nodeZeroOff: true });
   const file = path.join(other, "server", FAULT.file);
   const text = fs.readFileSync(file, "utf8");
   assert.equal(text.split(FAULT.find).length - 1, 1, "the fault's source text is found exactly once");
   fs.writeFileSync(file, text.replace(FAULT.find, () => FAULT.replace));
-  fs.mkdirSync(path.join(other, "test"));
-  for (const f of ["impl-seq.mjs", "impl-invariants.mjs"]) fs.copyFileSync(path.join(HERE, f), path.join(other, "test", f));
-  fs.symlinkSync(CORPUS, path.join(other, "test", "corpus"));
-  fs.symlinkSync(path.join(RT, "companions"), path.join(other, "companions"));
+  for (const name of fs.readdirSync(RT)) {
+    if (name === "bin" || name === "server") continue; // trackerCopy made these (with the mutations)
+    const from = path.join(RT, name);
+    const nested = path.join(from, "node_modules");
+    fs.cpSync(from, path.join(other, name), { recursive: true, filter: (s) => s !== nested });
+    if (fs.existsSync(nested)) fs.symlinkSync(nested, path.join(other, name, "node_modules"));
+  }
   return other;
 }
 
@@ -642,9 +646,16 @@ t("P-1.9 a child started with an inherited RT_TD or RT_TRACKER_ROOT pointing at 
   const sent = script(polluted());
   assert.notEqual(sent.status, 0, "the control: RT_TD at the other checkout runs that checkout's server");
   assert.match(sent.stdout, /^\d+ passed, [1-9]\d* failed$/m, sent.stdout.slice(-2000));
+  // the other checkout ran, and failed for its fault: the 1199 signature (a merge taking the branch of a closed task) is in its output,
+  // seed 12684 still replays there and seed 1199 does not, and nothing failed to load. The scrubbed child below shows none of it.
+  const FAULT_SIGNATURE = /the merge takes branch \S+ of closed task T-\d+/;
+  assert.match(sent.stdout, FAULT_SIGNATURE, "the control: the other checkout's server fault shows in its run");
+  assert.match(sent.stdout, /^FAIL: the corpus replay names exactly the entries of the directory: seed-1199 seed-12684 $\n  want: seed-1199 seed-12684 $\n  got: seed-12684 $/m, "the control: the other checkout replays seed-12684 and fails seed-1199");
+  assert.doesNotMatch(sent.stdout, /Cannot find module|ERR_MODULE_NOT_FOUND|ENOENT|SyntaxError|command not found/, "the other checkout loaded and ran: its failure is its fault, not a broken copy");
   const mine = script(scrubbed());
   keep(ctx, "p19-script-scrubbed.txt", mine.stdout);
   assert.match(mine.stdout, /^\d+ passed, 0 failed$/m, mine.stdout.slice(-2000));
+  assert.doesNotMatch(mine.stdout, FAULT_SIGNATURE, "the scrubbed child shows none of the other checkout's fault: it ran this checkout");
   assert.equal(mine.status, 0);
   end();
 });
