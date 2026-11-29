@@ -13,9 +13,13 @@ Under the specs directory, in `<slug>.guards/<KI id>/` (for example `.claude/spe
 | `Rules.tla` | The rule, and `Witness`. Module `Rules`, `EXTENDS` the body. |
 | `Normal.cfg` | The bounds. Its `INVARIANT` lines are the rules. |
 | `Broken.cfg` | `Normal.cfg` with the guard off and nothing else changed. |
+| `Broken.<R>.cfg` | Only when the model has more than one rule: the broken configuration for rule `<R>`. Every rule needs one that violates it. |
+| `Property.md` | The rule sentence the operator agreed, a `Bounds:` line, an `Assumptions:` line and a `Rules:` line naming the same rules as `Normal.cfg`'s `INVARIANT` lines. |
 | `<Body>.tla` | The body: the actions, mirroring the shipped code. |
 
-Nothing is bound by digest and no copy of the runner goes in the directory: the recording script runs the skill's own runner on this directory, in a private copy, and writes nothing into it. The directory holds regular files only (a symlink makes the entry `NOT CHECKED`).
+Each broken configuration differs from `Normal.cfg` in exactly one constant (the guard), and the runner enforces it: a config that changes more than one constant, changes something outside `CONSTANTS`, or is the same as `Normal.cfg` is refused as `NOT CHECKED`. Every rule needs its own broken configuration that violates that rule.
+
+A result is bound to what it was checked against: the revision of each repo (the build head and the checkout's HEAD, with no uncommitted change outside `.claude/specs/`), the digest of every file in the model directory, the digest of each config, the checker (the pinned TLC jar or its pinned container) and `Property.md`. Change any of them and the earlier result no longer describes the model. Each recording is an attempt kept under `<slug>.guards.evidence/<KI id>/<attempt>/`: its `result.json`, the runner's output and TLC's raw output and exit code for every run. Attempts are only added, never replaced; the guards section's History lists them. No copy of the runner goes in the model directory: the recording script runs the skill's own runner on it, in a private copy, and writes nothing into it. The directory holds regular files only (a symlink makes the entry `NOT CHECKED`).
 
 Draft the files with the operator, in product language first: what the known issue is, what must never happen, how many attempts or users count. Then write the model from that. The rule and the bounds go into the guards file in the model's own words, so the operator reads them back there.
 
@@ -27,7 +31,8 @@ Write the rule where the damage is observed, not where the code reports success.
 
 - One action per thing that can happen between two lines of code: send, timeout, retry, late response. Do not copy the code's structure.
 - Put the guard in a `CONSTANT` (`SameKey`). Then `Broken.cfg` differs from `Normal.cfg` in one value.
-- A run that ends needs a step that is always enabled (`Idle == UNCHANGED vars` in `Next`). TLC reports a deadlock otherwise, and a deadlock is `NOT CHECKED`.
+- A run that ends needs a stutter step so TLC does not report the end as a deadlock. Gate the stutter on a terminal state: use a `Done` step. In the example it is `Done == /\ done /\ UNCHANGED vars`, a disjunct of `Next`. An unconditional `UNCHANGED vars` step hides deadlocks: TLC can no longer report a state where nothing useful can happen. A deadlock before the terminal state is `NOT CHECKED`, and it is a real finding about the model.
+- A pass establishes the safety invariants within the bounds. It does not establish liveness, and PROPERTY directives are refused: a `Normal.cfg` with a `PROPERTY` or `PROPERTIES` line is `NOT CHECKED`.
 
 ## The witness
 
@@ -39,9 +44,11 @@ Same module, same bounds, only the guard off. Every other difference makes a vio
 
 ## Which result means what
 
-- `holds`: the rule holds in the normal bounds, `Witness` is reached there, and the broken configuration violates the rule. The entry is `guarded`.
-- `VIOLATED`: the rule fails in the normal bounds, with the shipped behaviour modelled. The model is a reproduction of the known issue: the guards file keeps the counterexample trace, and the entry is offered as a fix spec.
-- `NOT CHECKED (<reason>)`: the model proves nothing yet (no witness, a broken configuration that does not break, a deadlock, a parse error, Java missing). Nothing is recorded. Fix the model with the operator and run again.
+Every recording is an attempt with one of three results. The guards section shows the latest; the History lists the earlier ones.
+
+- **pass**: the rule holds in the normal bounds, `Witness` is reached there, every rule has a broken configuration that violates it with one constant changed, TLC finished each run with an exit code that agrees with its output, and the checker is the pinned one. The entry is `guarded`. A pass establishes the safety invariants within the bounds and nothing about liveness.
+- **failed**: the rule fails in the normal bounds, with the shipped behaviour modelled. The model is a reproduction of the known issue: the guards file keeps the counterexample trace, and the entry is offered as a fix spec.
+- **blocked**: the attempt proves nothing, and the section says why. The reason is the first that applies: the model content (a missing file, `Property.md` and `Normal.cfg` naming different rules, a rule not defined in `Rules.tla`, a `Property.md` without its sentence, `Bounds:` or `Assumptions:`); the revision (no build head, uncommitted changes outside `.claude/specs/`, a HEAD that does not descend from the build head); consistency (the model changed during the check, a missing raw output or exit code, no negative control for a rule); the checker (not the pinned one, or a custom `TLC_CMD`); or the runner's own `NOT CHECKED` reason (no witness, a broken configuration that does not break, a deadlock, a parse error, an unfinished run, Java missing). A blocked attempt is kept as evidence. If the entry was `guarded`, its Status becomes `guard blocked <date> (last pass <date>)`, so an old pass never looks current. Fix the model with the operator and record again.
 
 ## Bounds and assumptions
 
@@ -99,8 +106,9 @@ Respond(n) == /\ n \in pending
               /\ lateAfterRetry' = (lateAfterRetry \/ (n \in timedOut /\ sent > n))
               /\ UNCHANGED <<sent, recorded, timedOut>>
 
-Idle == UNCHANGED vars
-Next == Send \/ (\E n \in 1..MaxAttempts : Timeout(n) \/ Respond(n)) \/ Idle
+\* A finished purchase stays finished. The stutter is gated on the terminal state.
+Done == /\ done /\ UNCHANGED vars
+Next == Send \/ (\E n \in 1..MaxAttempts : Timeout(n) \/ Respond(n)) \/ Done
 Spec == Init /\ [][Next]_vars
 ====
 ```
