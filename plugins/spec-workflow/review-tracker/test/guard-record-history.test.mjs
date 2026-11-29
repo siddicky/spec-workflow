@@ -791,7 +791,8 @@ const PLANTED_SECTION = (id = "KI-1") => `# Guards: demo\n\n${begin(id)}\n## ${i
 // the test-only Node preload of the CLI test seam: honoured only when TLC_CMD is set (custom mode, never credited). It stubs the
 // runner subprocess with a replayed, pinned-identity violation (writing the evidence files the runner would have left) and then
 // injects one filesystem fault, once, after the checker has run: a failing read of the known-issues file (`read-ki`), a failing
-// rename onto the guards file (`write-guards`), or a failing rename onto the known-issues file from the very start (`write-ki`).
+// rename onto the guards file (`write-guards`), a failing rename onto the known-issues file from the very start (`write-ki`), or a
+// failing read of the known-issues file made after the newest attempt's result.json exists (`read-ki-late`).
 // A fault that fires leaves a line in the marker file.
 function seamPreload(s, fault, marker) {
   const file = path.join(s.outside, `seam-${fault}.mjs`);
@@ -824,7 +825,14 @@ if (process.env.TLC_CMD) {
     return spawnSync(cmd, args, opts, ...rest);
   };
   const read = fs.readFileSync;
+  const exists = fs.existsSync;
+  const entry = ${JSON.stringify(path.join(s.specs, "demo.guards.evidence", "KI-1"))};
+  const resultSaved = () => {
+    const names = fs.readdirSync(entry).sort();
+    return names.length > 0 && exists(entry + "/" + names.at(-1) + "/result.json");
+  };
   fs.readFileSync = (f, ...args) => {
+    if (fault === "read-ki-late" && armed && !fired && String(f) === ki && resultSaved()) { fire("late read " + f); throw Object.assign(new Error("injected late known-issues read error"), { code: "EIO" }); }
     if (fault === "read-ki" && armed && !fired && String(f) === ki) { fire("read " + f); throw Object.assign(new Error("injected known-issues read error"), { code: "EIO" }); }
     return read(f, ...args);
   };
@@ -896,6 +904,20 @@ test("P-8.7 a final publication whose known-issues read fails is saved as blocke
     const res = s.result("KI-1");
     assert.equal(res.outcome, "blocked");
     assert.match(res.reason, /injected known-issues read error/);
+  } finally { s.done(); }
+});
+
+test("P-8.7 no known-issues read happens after result.json is saved, so the attempt never lands as failed without its error", () => {
+  const s = sandbox();
+  try {
+    plantGuarded(s);
+    const dir = s.model("KI-1");
+    const marker = path.join(s.outside, "fault.marker");
+    const r = s.record("KI-1", dir, { node: ["--import", pathToFileURL(seamPreload(s, "read-ki-late", marker)).href] });
+    assert.ok(!fs.existsSync(marker), `a known-issues read was made after result.json was saved: ${fs.existsSync(marker) ? fs.readFileSync(marker, "utf8") : ""}`);
+    assert.equal(r.rc, 1, r.err);   // the replayed violation is recorded as failed, published whole
+    assert.equal(s.result("KI-1").outcome, "failed");
+    assert.match(s.status("KI-1"), /^guard failed /);
   } finally { s.done(); }
 });
 

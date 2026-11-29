@@ -796,9 +796,11 @@ function main(argv) {
       guardsFault = true;
       readFault(err instanceof GuardsFileProblem ? err.message : `guards.md cannot be read: ${errText(err)}`);
     }
+    let kiLines = null;   // the known-issues file's current lines; the final publication builds the Status from these, never re-reading
     try {
       const lines = fs.readFileSync(kiFile, "utf8").split("\n");
       statusOf(lines[findRow(lines, id)]);
+      kiLines = lines;
     } catch (err) {
       readFault(err instanceof Refusal ? err.message : `known-issues file cannot be read: ${errText(err)}`);
     }
@@ -841,7 +843,7 @@ function main(argv) {
       const recorded = attempts.at(-1)?.fix_slug;
       const fix = typeof recorded === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(recorded) ? recorded : fixSlug;
       // a faulty guards file publishes nothing (the Status still goes); otherwise the text proved above is the one written into
-      const { status: next, published } = publishAttempts({ specsDir, slug, id, fix, attempts, guardsText, guardsFault });
+      const { status: next, published } = publishAttempts({ specsDir, slug, id, fix, attempts, guardsText, guardsFault, kiLines });
       console.log(`guard-record: ${id} ${outcome}; Status: ${next}; ${published ? `section in ${guardsFile}` : "no section published"}; attempt ${attemptDir}`);
       return outcome === "pass" ? 0 : outcome === "failed" ? 1 : 2;
     } catch (err) {
@@ -904,8 +906,14 @@ function writeAhead({ specsDir, slug, id, fixSlug, entryDir, planned, guardsFile
   } catch (err) {
     return { problem: err instanceof GuardsFileProblem ? err.message : `guards.md cannot be read: ${errText(err)}` };
   }
+  let kiLines;
   try {
-    publishAttempts({ specsDir, slug, id, fix: fixSlug, attempts: [...history, pending], guardsText, guardsFault: false });
+    kiLines = fs.readFileSync(kiFile, "utf8").split("\n");   // fresh, after the Status write above
+  } catch (err) {
+    return { problem: `${path.basename(kiFile)} cannot be updated: ${errText(err)}` };
+  }
+  try {
+    publishAttempts({ specsDir, slug, id, fix: fixSlug, attempts: [...history, pending], guardsText, guardsFault: false, kiLines });
   } catch (err) {
     return { problem: errText(err) };
   }
@@ -913,13 +921,16 @@ function writeAhead({ specsDir, slug, id, fixSlug, entryDir, planned, guardsFile
 }
 
 // Builds the section and the Status from the entry's attempts (oldest first), then writes them: the Status first, so a failure
-// between the two writes leaves a demoted Status, never a stale `guarded`. Both are built before either is written. The known-issues
-// file is read fresh here. guardsText is the guards file's text as the caller read and proved it (null when it does not exist).
+// between the two writes leaves a demoted Status, never a stale `guarded`. Both are built before either is written. It reads no file
+// itself: kiLines is the known-issues file's lines and guardsText the guards file's text (null when it does not exist), both as the
+// caller read and proved them before anything was finalized. A caller whose known-issues read failed has no lines to pass: that
+// attempt was already saved as blocked with the error, and main falls back to demoting a `guarded` Status.
 // Returns {status, published}; published is false when guardsFault forbids writing the guards file.
-function publishAttempts({ specsDir, slug, id, fix, attempts, guardsText, guardsFault }) {
+function publishAttempts({ specsDir, slug, id, fix, attempts, guardsText, guardsFault, kiLines }) {
   const kiFile = path.join(specsDir, `${slug}.known-issues.md`);
   const guardsFile = path.join(specsDir, `${slug}.guards.md`);
-  const nowLines = fs.readFileSync(kiFile, "utf8").split("\n");
+  if (kiLines == null) throw new Error(`${path.basename(kiFile)} was not read before publishing`);
+  const nowLines = [...kiLines];
   const nowRow = findRow(nowLines, id);
   const was = statusOf(nowLines[nowRow]);
   const next = nextStatus(was, attempts, fix);
@@ -941,7 +952,8 @@ export function publishResult({ specsDir, slug, id, fixSlug, result, words }) {
     const guardsFile = path.join(specsDir, `${slug}.guards.md`);
     const guardsText = fs.existsSync(guardsFile) ? fs.readFileSync(guardsFile, "utf8") : null;
     const attempt = { ...result, entry: id, slug, attempt: result.attempt ?? "seam", rule_text: result.rule_text ?? words.rules, bounds: result.bounds ?? words.bounds };
-    return publishAttempts({ specsDir, slug, id, fix: fixSlug, attempts: [attempt], guardsText, guardsFault: false }).status;
+    const kiLines = fs.readFileSync(path.join(specsDir, `${slug}.known-issues.md`), "utf8").split("\n");
+    return publishAttempts({ specsDir, slug, id, fix: fixSlug, attempts: [attempt], guardsText, guardsFault: false, kiLines }).status;
   } catch (err) {
     if (err instanceof Refusal) throw err;
     err.message += "; the Status and section may still show the previous result; rerun to republish";
