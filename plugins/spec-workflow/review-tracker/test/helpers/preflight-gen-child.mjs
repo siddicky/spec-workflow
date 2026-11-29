@@ -33,7 +33,7 @@ async function serve(ctl) {
     const req = path.join(ctl, `${next}.req`);
     if (fs.existsSync(req)) {
       let answer;
-      try { answer = { value: perform(env, JSON.parse(fs.readFileSync(req, "utf8"))) }; } catch (e) { answer = { error: String(e?.stack ?? e) }; }
+      try { answer = { pid: process.pid, value: perform(env, JSON.parse(fs.readFileSync(req, "utf8"))) }; } catch (e) { answer = { pid: process.pid, error: String(e?.stack ?? e) }; }
       const res = path.join(ctl, `${next}.res`);
       fs.writeFileSync(`${res}.tmp`, JSON.stringify(answer));
       fs.renameSync(`${res}.tmp`, res);
