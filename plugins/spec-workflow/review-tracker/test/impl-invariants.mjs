@@ -1,10 +1,10 @@
 // State invariants of a spec-ralph build run, checked from outside the server (test-impl-seq.sh calls this after
-// every tool call of every generated sequence; test-impl.sh on a few hand-made states). It reads the tracker as a
+// every tool call of every generated sequence). It reads the tracker as a
 // plain object and shares no code with impl.mjs, so a reader the server forgot cannot hide here too.
 //
 //   s       the run's tracker.json
 //   ledger  Map(task id -> [{ac, cmd}]): the acceptance checks each plan or proposed task was created with
-//           (record() keeps it up to date; call it with every state you see)
+//           (record() keeps it up to date; call it with every state you see, see record() for the order)
 //   opts.completeOffered  true when impl_status.next offers `close_impl_run outcome=complete`, or the close was
 //           just accepted on this state: the completion invariant is then checked as well
 // Returns the list of violations (empty: the state is sound).
@@ -14,8 +14,23 @@ const closed = (t) => t.status === "skipped";
 const findingsOf = (t) => (Array.isArray(t.finding_ids) && t.finding_ids.length ? t.finding_ids : t.finding_id ? [t.finding_id] : []);
 const passed = (c) => c.exit === 0 || c.delta_ok === true;
 
-export function record(ledger, s) {
+// The ledger also keeps, as properties of the Map (its entries stay the checks), what invariants 7-9 compare against
+// the state before: every finding seen with an owner, and each lane's last status, iteration and attempt ids. Those
+// invariants read the ledger as it was before this state: call record(ledger, s, { checksOnly: true }), then
+// checkInvariants, then record(ledger, s).
+export function record(ledger, s, { checksOnly = false } = {}) {
   for (const t of s.tasks) if ((t.source === "plan" || t.source === "proposed") && !ledger.has(t.id) && !closed(t)) ledger.set(t.id, (t.local_checks ?? []).map((c) => ({ ac: c.ac ?? null, cmd: c.cmd })));
+  if (checksOnly) return ledger;
+  ledger.findings ??= new Set();
+  for (const t of s.tasks) for (const f of findingsOf(t)) ledger.findings.add(f);
+  for (const f of Object.keys(s.unowned_findings ?? {})) ledger.findings.add(f);
+  ledger.lanes ??= new Map();
+  for (const l of s.lanes ?? []) {
+    const was = ledger.lanes.get(l.id);
+    const attempts = new Set(was?.attempts ?? []);
+    if (l.attempt_id) attempts.add(l.attempt_id);
+    ledger.lanes.set(l.id, { status: l.status, iter: l.current_iter, attempt: l.attempt_id ?? null, attempts });
+  }
   return ledger;
 }
 
@@ -27,7 +42,8 @@ export function lateChanges(s) {
 
 // What a wave merge is about to run (the manifest assign_wave_merge wrote), against the state it was built from:
 // an AC's merge check never runs while an open task delivers the AC (its own, or handed to it), every check a
-// done task or the run holds is run, none of an open or closed task is, and no branch of a closed task is merged.
+// done task or the run holds is run, none of an open or closed task is, no branch of a closed task is merged, and
+// no branch an open repair task holds is merged.
 export function checkManifest(s, manifest) {
   const bad = [];
   const byId = new Map(s.tasks.map((t) => [t.id, t]));
@@ -44,6 +60,8 @@ export function checkManifest(s, manifest) {
   for (const t of s.tasks.filter((x) => x.status === "done")) for (const c of t.local_checks ?? []) if (!ran.has(c.cmd)) bad.push(`the merge does not run \`${c.cmd}\`, held by done task ${t.id}`);
   for (const c of s.run_checks ?? []) if (!ran.has(c.cmd)) bad.push(`the merge does not run \`${c.cmd}\`, held by the run`);
   for (const l of manifest.lanes) if (byId.get(l.task_id) && closed(byId.get(l.task_id))) bad.push(`the merge takes branch ${l.branch} of closed task ${l.task_id}`);
+  // a branch an open repair task holds (its conflict is being repaired) is held back until the repair lands
+  for (const l of manifest.lanes) for (const t of s.tasks) if (OPEN.has(t.status) && t.conflict_branch === l.branch) bad.push(`the merge takes branch ${l.branch}, which open repair task ${t.id} holds`);
   return bad;
 }
 
@@ -112,6 +130,35 @@ export function checkInvariants(s, ledger = new Map(), opts = {}) {
   if (seqs.some((x, i) => i && x < seqs[i - 1])) bad.push("changes are not in sequence order");
   if (seqs.length && Math.max(...seqs) > (s.seq ?? 0)) bad.push("a change carries a number beyond the run's sequence");
   for (const w of s.waves ?? []) if (w.merge && (w.merge.seq ?? 0) > (s.seq ?? 0)) bad.push(`wave ${w.n} merge carries a number beyond the run's sequence`);
+
+  // Review of invariants 7-9 and the manifest's held-branch rule (S01 step 2): none reads impl.mjs. 7 is stated in docs/how-it-works.md
+  // (Route: "two tasks that declare the same file never share a wave"). 8 and 9 rest on the tool contract as clients see it: a lane
+  // whose iteration was returned to routing or superseded takes no further record_lane_iteration, and the result of one attempt is
+  // never taken for another's (hence a new attempt id per dispatch); a gate finding is carried by a task or recorded unowned (the
+  // unowned_findings record), never dropped. The held-branch rule follows from resolve_task / record_wave_merge: a branch an open
+  // repair task holds is merged only through that repair. None of 1-6 was removed or loosened by this import.
+  // 7. no two tasks of one routed wave declare a common file (they would edit it side by side)
+  for (const w of s.waves ?? []) {
+    const by = new Map();
+    for (const id of w.task_ids ?? []) for (const f of byId.get(id)?.files ?? []) {
+      if (by.has(f) && by.get(f) !== id) bad.push(`wave ${w.n} routed ${by.get(f)} and ${id}, which both declare ${f}`);
+      by.set(f, id);
+    }
+  }
+
+  // 8. a lane retired as returned or superseded stays retired, with its iteration; every dispatch of a lane (a new
+  //    iteration, or an interrupted one run again) gets a new attempt id, never one the lane had before (a result
+  //    written for an earlier attempt can never be taken for the current one)
+  for (const l of s.lanes ?? []) {
+    const was = ledger.lanes?.get(l.id);
+    if (!was) continue;
+    if (["returned", "superseded"].includes(was.status) && (!["returned", "superseded"].includes(l.status) || l.current_iter !== was.iter)) bad.push(`lane ${l.id} was ${was.status} and is now ${l.status} at iteration ${l.current_iter} (was ${was.iter})`);
+    const dispatched = l.current_iter !== was.iter || (was.status === "interrupted" && l.status === "running");
+    if (dispatched && (!l.attempt_id || was.attempts.has(l.attempt_id))) bad.push(`lane ${l.id} was dispatched again (iteration ${l.current_iter}) on attempt id ${l.attempt_id ?? "none"}, which is not new`);
+  }
+
+  // 9. a finding once owned never vanishes: it stays with a task (open, done or closed by the gate) or is recorded unowned
+  for (const f of ledger.findings ?? []) if (!owners.has(f) && !s.unowned_findings?.[f]) bad.push(`${f} vanished: no task owns it and it is not recorded as unowned`);
 
   // 6. complete is offered or accepted only when nothing changed after the latest recorded merge and no obligation
   //    is unmet: no open task, a clean latest merge with nothing deferred and an OPEN gate, and every acceptance
