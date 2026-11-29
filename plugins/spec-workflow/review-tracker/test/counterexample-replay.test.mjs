@@ -67,11 +67,48 @@ function seqEnv() {
 // script: the driver to start (the default is impl-seq.mjs; a control passes a stub that only prints a summary).
 function runSeq(server, args, { ids = [], unchecked = false, script = IMPL_SEQ } = {}) {
   const work = fresh("work");
-  const r = spawnSync(process.execPath, [script, "--server", server, "--work", work, "--mode", "inproc", ...args], { env: seqEnv(), encoding: "utf8", timeout: 300000, maxBuffer: 1 << 26 });
+  // a run that names its sequences (--seeds, --from/--count, --tape) is credited only when the child's own output lists exactly those
+  // sequences as completed (F-012); --verbose makes a passing sequence print its `ok: seed N` line
+  const wanted = unchecked ? null : requestedSeeds(args);
+  const r = spawnSync(process.execPath, [script, "--server", server, "--work", work, "--mode", "inproc", ...(wanted ? ["--verbose"] : []), ...args], { env: seqEnv(), encoding: "utf8", timeout: 300000, maxBuffer: 1 << 26 });
   assert.ifError(r.error);
   const out = `${r.stdout}${r.stderr}`;
   if (!unchecked) requireSequences(out, ids);
+  if (wanted) requireCompleted(out, wanted);
   return { status: r.status, out, work };
+}
+// The sequences a driver command line asks for: --seeds a,b / --from F --count C -> the seeds; --tape file -> the seed of each sequence the
+// file holds; a corpus run (its entries are checked by id) or an unreadable selection -> null (nothing to compare).
+function requestedSeeds(args) {
+  const arg = (k) => { const i = args.indexOf(`--${k}`); return i < 0 ? undefined : args[i + 1]; };
+  if (arg("corpus") !== undefined) return null;
+  if (arg("tape") !== undefined) {
+    try {
+      const saved = JSON.parse(fs.readFileSync(arg("tape"), "utf8"));
+      return (Array.isArray(saved.sequences) && saved.sequences.length ? saved.sequences : [saved]).map((q) => q.seed);
+    } catch { return null; }
+  }
+  if (arg("seeds") !== undefined) return arg("seeds").split(",").map(Number);
+  const from = Number(arg("from") ?? "1");
+  const count = Number(arg("count") ?? "10");
+  return count > 0 ? Array.from({ length: count }, (_, i) => from + i) : null;
+}
+// the seeds of the sequences a child completed, in the order it ran them: a passing one prints `ok: seed N`, a failing one its FAIL line
+// (the late server-level failure repeats the last sequence's FAIL line, which is not another sequence)
+function completedSeeds(out) {
+  const seeds = [];
+  for (const m of out.matchAll(/^(?:ok: seed (\d+) |FAIL: inproc sequence seed (\d+))/gm)) {
+    const seed = Number(m[1] ?? m[2]);
+    if (m[2] !== undefined && seeds.at(-1) === seed) continue;
+    seeds.push(seed);
+  }
+  return seeds;
+}
+// F-012: the count in the summary is not enough; the sequences the child completed must be exactly the ones it was asked to run
+function requireCompleted(out, wanted) {
+  const got = completedSeeds(out);
+  if (JSON.stringify(got) !== JSON.stringify(wanted)) throw new Error(`refused: the child completed sequences [${got}], not the requested [${wanted}]`);
+  return got;
 }
 const summaryOf = (out) => JSON.parse(out.match(/^SUMMARY (\{.*\})$/m)?.[1] ?? "null");
 // the first failure of a run: the sequence's seed and the first line under its FAIL line
@@ -253,6 +290,25 @@ t("P-1.2 a failure decided inside an operator-call probe, by a refusal or an exc
   assert.notEqual(hollowReplay.status, 0, hollowReplay.out);
   assert.match(hollowReplay.out, /^  driver error: Error: mutant: create_impl_run crashed/m);
   assert.equal(runSeq(clean, ["--tape", hollowFail.cePath]).status, 0, "the clean server passes the same tape");
+  // F-008 residue: create_impl_run throwing null or undefined is formatted, not a crash of the formatter; the draws made before it stay
+  // on the saved tape (not the empty-tape fallback [0]), and the tape replays to the same failure
+  for (const value of ["null", "undefined"]) {
+    const nullish = mutantServer(`probe-hollow-${value}`, { find: CREATE_RUN_AT, replace: `${CREATE_RUN_AT}      throw ${value};\n` });
+    const run = runSeq(nullish, ["--seeds", "1", "--no-shrink"]);
+    keep(ctx, `probe-hollow-${value}-run.txt`, run.out);
+    assert.notEqual(run.status, 0, run.out);
+    assert.match(run.out, new RegExp(`^  driver error: ${value}$`, "m"), `throw ${value}: the thrown value is formatted`);
+    assert.doesNotMatch(run.out, /TypeError|Cannot read properties/, `throw ${value}: the formatter did not throw`);
+    const [fail] = failuresOf(run);
+    assert.ok(fail?.ce, run.out);
+    assert.ok(fail.ce.tape.length > 1, `throw ${value}: the draws made before the throw are kept (tape ${JSON.stringify(fail.ce.tape)})`);
+    assert.deepEqual(fail.ce.tape, hollowFail.ce.tape, `throw ${value}: the same draws as an Error thrown at the same place`);
+    const again = runSeq(nullish, ["--tape", fail.cePath]);
+    keep(ctx, `probe-hollow-${value}-replay.txt`, again.out);
+    assert.notEqual(again.status, 0, again.out);
+    assert.match(again.out, new RegExp(`^  driver error: ${value}$`, "m"), `throw ${value}: the tape replays to the same failure`);
+    assert.equal(runSeq(clean, ["--tape", fail.cePath]).status, 0, `throw ${value}: the clean server passes the same tape`);
+  }
   end();
 });
 
@@ -328,6 +384,15 @@ t("P-1.7 a counterexample whose seed is replaced by a passing seed still fails f
   assert.ok(again, replay.out);
   assert.equal(again.seed, seed, "the replay ran the copy (its seed is only a label)");
   assert.equal(classOf(again.message), classOf(m.first.message));
+  // F-012: runSeq already held this replay to the seed in the copy (the only sequence it completed); the control is a child that ran a
+  // different passing seed, one sequence like this one, which is refused for the copy's seed
+  assert.deepEqual(completedSeeds(replay.out), [seed]);
+  const other = passingSeed(m.mutant, seed);
+  assert.notEqual(other, seed);
+  const otherRun = runSeq(m.mutant, ["--seeds", String(other)]);
+  assert.equal(summaryOf(otherRun.out).sequences, summaryOf(replay.out).sequences, "the same sequence count");
+  assert.throws(() => requireCompleted(otherRun.out, requestedSeeds(["--tape", copy])), new RegExp(`completed sequences \\[${other}\\], not the requested \\[${seed}\\]`));
+  assert.throws(() => requireCompleted(otherRun.out, [m.ce.seed]), /refused/, "nor is it the original counterexample's seed");
   end();
 });
 
@@ -482,12 +547,18 @@ function scriptRun(ctx) {
 const passedLines = (out) => [...out.matchAll(/^PASS: (.*)$/gm)].map((m) => m[1]);
 // The script's drivers write their own output beside its run directory (seq-out/): each file goes through requireSequences, the corpus
 // driver with its two expected ids, and every kind of driver the script starts must have written one. -> the files checked
+const SCRIPT_SEEDS = [12684, 1199];
 const SCRIPT_DRIVERS = ["inproc-", "seeds.txt", "real-", "gen2-", "corpus.txt"];
 function requireScriptSequences(runDir) {
   const outDir = path.join(fs.realpathSync(runDir), "seq-out");
   const names = fs.readdirSync(outDir).sort();
   for (const kind of SCRIPT_DRIVERS) if (!names.some((n) => n.startsWith(kind))) throw new Error(`refused: no ${kind} driver output in ${outDir}`);
-  for (const n of names) requireSequences(fs.readFileSync(path.join(outDir, n), "utf8"), n === "corpus.txt" ? ["seed-1199", "seed-12684"] : []);
+  for (const n of names) {
+    const text = fs.readFileSync(path.join(outDir, n), "utf8");
+    requireSequences(text, n === "corpus.txt" ? ["seed-1199", "seed-12684"] : []);
+    // F-012: the pinned-seed child is credited for the seeds it printed as completed, exactly the two it was asked for, not for a count
+    if (n === "seeds.txt") requireCompleted(text, SCRIPT_SEEDS);
+  }
   return names;
 }
 
@@ -823,14 +894,29 @@ t("P-1.9 the harness refuses a child that inherits NODE_TEST_CONTEXT, selects ze
   assert.throws(() => runSeq(clean, ["--seeds", "1"], { script: hollow }), /ran no sequence/, "a clean zero-sequence child is refused");
   assert.throws(() => runSeq(clean, ["--corpus", CORPUS], { script: hollow, ids: ["seed-12684"] }), /ran no sequence/);
   const countOnly = stubDriver("count-only.mjs", [SUMMARY(2)]);
-  assert.equal(runSeq(clean, ["--seeds", "1,2"], { script: countOnly }).status, 0, "the same child with a positive count is accepted");
+  assert.throws(() => runSeq(clean, ["--seeds", "1,2"], { script: countOnly }), /completed sequences \[\], not the requested \[1,2\]/, "F-012: a child that prints only a positive count is refused");
+  const named = stubDriver("named.mjs", ["ok: seed 1 {}", "ok: seed 2 {}", SUMMARY(2)]);
+  assert.equal(runSeq(clean, ["--seeds", "1,2"], { script: named }).status, 0, "the same child naming the requested seeds is accepted");
+  // F-012 control: the same count, other (passing) seeds
+  const wrongSeeds = stubDriver("wrong-seeds.mjs", ["ok: seed 3 {}", "ok: seed 4 {}", SUMMARY(2)]);
+  assert.throws(() => runSeq(clean, ["--seeds", "1,2"], { script: wrongSeeds }), /completed sequences \[3,4\], not the requested \[1,2\]/, "a child that ran two other passing seeds is refused");
+  assert.throws(() => runSeq(clean, ["--from", "5", "--count", "2"], { script: wrongSeeds }), /not the requested \[5,6\]/, "the --from/--count selection is held to its seeds too");
+  assert.equal(runSeq(clean, ["--from", "3", "--count", "2"], { script: wrongSeeds }).status, 0, "the control: the same child on the seeds it did run");
+  const realClean = runSeq(clean, ["--seeds", "3,4"]);
+  assert.deepEqual(completedSeeds(realClean.out), [3, 4], "the real driver names the seeds it completed");
   assert.throws(() => runSeq(clean, ["--corpus", CORPUS], { script: countOnly, ids: ["seed-12684"] }), /no passing result for entry seed-12684/, "a count without the expected corpus entry is refused");
   // the same for the script's seq-out files: a directory whose corpus driver wrote a clean zero-sequence summary is refused
   const fakeRun = fresh("fake-script-run");
   fs.mkdirSync(path.join(fakeRun, "seq-out"));
   const passing = `${SUMMARY(2)}\nCORPUS seed-1199 pass\nCORPUS seed-12684 pass\n`;
-  for (const n of ["inproc-0.txt", "seeds.txt", "real-1.txt", "gen2-0.txt", "corpus.txt"]) fs.writeFileSync(path.join(fakeRun, "seq-out", n), passing);
+  for (const n of ["inproc-0.txt", "seeds.txt", "real-1.txt", "gen2-0.txt", "corpus.txt"]) fs.writeFileSync(path.join(fakeRun, "seq-out", n), n === "seeds.txt" ? `${passing}ok: seed 12684 {}\nok: seed 1199 {}\n` : passing);
   assert.equal(requireScriptSequences(fakeRun).length, 5, "the control: every driver wrote a positive count");
+  // F-012: the pinned-seed file with the same count but other seeds, or with no seed identities at all, is refused
+  fs.writeFileSync(path.join(fakeRun, "seq-out", "seeds.txt"), `${passing}ok: seed 3 {}\nok: seed 4 {}\n`);
+  assert.throws(() => requireScriptSequences(fakeRun), /completed sequences \[3,4\], not the requested \[12684,1199\]/, "the shell's seeds child with two other passing seeds is refused");
+  fs.writeFileSync(path.join(fakeRun, "seq-out", "seeds.txt"), passing);
+  assert.throws(() => requireScriptSequences(fakeRun), /completed sequences \[\], not the requested \[12684,1199\]/, "a count alone is refused on the shell path");
+  fs.writeFileSync(path.join(fakeRun, "seq-out", "seeds.txt"), `${passing}ok: seed 12684 {}\nok: seed 1199 {}\n`);
   fs.writeFileSync(path.join(fakeRun, "seq-out", "gen2-0.txt"), `${SUMMARY(0)}\n`);
   assert.throws(() => requireScriptSequences(fakeRun), /ran no sequence/);
   fs.rmSync(path.join(fakeRun, "seq-out", "gen2-0.txt"));

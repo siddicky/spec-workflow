@@ -199,6 +199,31 @@ t("P-10.6 a fixture file with one todo counts as executed (pass+fail+todo) under
   end();
 });
 
+// F-013: the shard count is the LAST `# pass N` / `# fail N` / `# todo N` line, as the base node-tests.sh read it (`tail -1`). A shard whose
+// module prints a `# pass 7` line of its own before Node's real summary must be counted by the real summary.
+t("P-10.6 the shard count reads the last summary line", (ctx, end) => {
+  const dir = realTmp(ctx, "s01-out-summary-");
+  const header = 'import { test } from "node:test";\n';
+  const run = (name, body) => {
+    fs.writeFileSync(path.join(dir, name), body);
+    const r = spawnSync(process.execPath, [...TODO_BODY_ARGS, "--test", "--test-reporter=tap", name], { cwd: dir, env: childEnv(), encoding: "utf8" });
+    return { status: r.status, out: r.stdout, counts: tapCounts(r.stdout) };
+  };
+  // the shard: summary-shaped lines printed at module level (Node's TAP reporter turns a bare `pass 7` into the report line `# pass 7`),
+  // then one real passing test
+  const shard = run("shard.test.mjs", `console.log("pass 7");\nconsole.log("fail 5");\nconsole.log("todo 4");\n${header}test("the one real test", () => {});\n`);
+  assert.equal(shard.status, 0, shard.out);
+  for (const line of ["# pass 7", "# fail 5", "# todo 4"]) assert.equal(shard.out.split("\n").filter((l) => l === line).length, 1, `the module-level line ${line} reaches the report:\n${shard.out}`);
+  assert.deepEqual(shard.counts, { tests: 1, pass: 1, fail: 0, skipped: 0, todo: 0, todoBody: 0 }, "the count equals the real summary, not the module's lines");
+  assert.equal(executedCount(shard.counts), 1);
+  // the control: the same fixture without the module-level lines reports the same counts
+  const plain = run("plain.test.mjs", `${header}test("the one real test", () => {});\n`);
+  assert.deepEqual(plain.counts, shard.counts);
+  // the base shell's rule on a hand-written report: the last of several lines wins, for every counter
+  assert.deepEqual(tapCounts("# tests 9\n# pass 7\n# tests 2\n# pass 1\n# fail 1\n# skipped 0\n# todo 0\n"), { tests: 2, pass: 1, fail: 1, skipped: 0, todo: 0, todoBody: 0 });
+  end();
+});
+
 // ---- P-10.8 R-env: every AC check command starts with the `env -u` scrub, and AC-6 run that way ignores the overrides it is given
 const REPO_ROOT = path.resolve(HERE, "..", "..", "..", "..");
 const PLAN = path.join(REPO_ROOT, ".claude", "specs", "s01-property-reliability.plan.md");
@@ -301,6 +326,7 @@ test("guard: executed-count", async () => {
   // the exact tests this file declares, written out by hand (not read from the registrations): one removed or renamed fails here
   assert.deepEqual(guard.declared.map((d) => d.name).sort(), [
     "P-10.6 a fixture file with one todo counts as executed (pass+fail+todo) under R-exec",
+    "P-10.6 the shard count reads the last summary line",
     "P-10.7 inside a test the line is a TAP diagnostic naming a fresh directory",
     "P-10.7 the line names the checkout's HEAD, and reports dirty when a tracked file differs from HEAD",
     "P-10.7 two consecutive calls create different, empty directories under RT_S01_OUT, and a directory is never reused",

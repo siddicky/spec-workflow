@@ -36,6 +36,8 @@ for k in 0 1 2 3; do
   (( count > 0 )) && "$NODE" $TD/impl-seq.mjs --server $T/srv --work $T/work --mode inproc --from $from --count $count > $SEQOUT/inproc-$k.txt 2>&1 &
 done
 "$NODE" $TD/impl-seq.mjs --server $T/srv --work $T/work --mode inproc --seeds 12684,1199 > $SEQOUT/seeds.txt 2>&1 &
+# the same two seeds once more with --verbose: a passing sequence then prints its `ok: seed N` line, the driver naming the seeds it completed
+"$NODE" $TD/impl-seq.mjs --server $T/srv --work $T/work-ids --mode inproc --verbose --seeds 12684,1199 > $SEQOUT/seed-ids.txt 2>&1 &
 for sd in $REAL; do
   mkdir -p $T/state-$sd
   REVIEW_TRACKER_STATE_DIR=$T/state-$sd "$NODE" $TD/impl-seq.mjs --server $T/srv --work $T/work --mode real --seeds $sd > $SEQOUT/real-$sd.txt 2>&1 &
@@ -94,6 +96,8 @@ print "in-process: $(num "$SUM" '"\(.sequences) sequences, \(.steps) steps, \(.c
 # the next merge took the branch of the closed task; seen with that rule switched off)
 OUT=$(cat $SEQOUT/seeds.txt)
 check "the seeds that found a defect pass" '"sequences":2,"failed":0,' "$(print -r -- "$OUT" | sumof) $(print -r -- "$OUT" | grep -v '^COVER\|^SUMMARY' | head -20)"
+# the seeds those sequences completed, as the driver printed them (not the arguments it was given), kept beside the summary in seeds.txt
+grep '^ok: seed [0-9]' $SEQOUT/seed-ids.txt >> $SEQOUT/seeds.txt
 
 print "== ${#REAL} generated sequences through a real server process =="
 OUT=$(cat $SEQOUT/real-*.txt)

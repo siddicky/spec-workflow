@@ -275,12 +275,28 @@ t("P-2.5 for a receipt P1 failure raised through the ordinary zero-test-property
   // sizes: files plus tests, counted here from the counterexamples themselves
   assert.ok(sizeOf(shrunk.counterexample) <= sizeOf(first.counterexample), `${sizeOf(shrunk.counterexample)} against ${sizeOf(first.counterexample)}`);
   assert.ok(first.path !== shrunk.path && Number(r.shrunk.out.match(FAILED_AFTER)?.[2]) > 0, "the second run shrank");
-  keep(ctx, "receipt-classes.json", { seed: RECEIPT_SEED, first: { class: first.class, size: sizeOf(first.counterexample) }, shrunk: { class: shrunk.class, size: sizeOf(shrunk.counterexample) } });
+  // F-015: the seed discriminates. The unrestricted control (the same entry point, same seed and property, no class enforcement) fails on the
+  // same first case but shrinks to a failure of another class; the production path above kept the first class.
+  assert.notEqual(r.unrestricted.status, 0);
+  assert.equal(propertyResult(r.unrestricted.out), "not ok", "P1 ran its body and failed in the control too");
+  const unrestricted = JSON.parse(r.unrestricted.out.match(/^\s*# UNRESTRICTED-CLASSES (\{.*\})$/m)?.[1] ?? "null");
+  assert.ok(unrestricted, r.unrestricted.out.slice(-2000));
+  assert.equal(unrestricted.first, first.class, "the control's first failure is the production run's first class");
+  assert.notEqual(unrestricted.last, first.class, `without class enforcement the shrink changes class (${unrestricted.first} -> ${unrestricted.last})`);
+  assert.equal(shrunk.class, first.class, "with class enforcement the shrink keeps it");
+  assert.equal(r.unrestricted.lines.length, 1);
+  assert.equal(r.unrestricted.lines[0].seed, RECEIPT_SEED);
+  assert.equal(r.unrestricted.lines[0].class, undefined, "the control enforced no class");
+  keep(ctx, "receipt-classes.json", { seed: RECEIPT_SEED, first: { class: first.class, size: sizeOf(first.counterexample) }, shrunk: { class: shrunk.class, size: sizeOf(shrunk.counterexample) }, unrestricted });
   end();
 });
 
 // ---------- the receipt run: P1 on the nodeZero-off copy ----------
-const RECEIPT_SEED = 4242; // fixed: P1 fails on the nodeZero-off copy at this seed, and the failure shrinks to a smaller run of the same class
+// F-015: fixed at a seed where class enforcement matters. P1 fails on the nodeZero-off copy at this seed, and the ordinary shrink of that
+// failure (the production path, with classPreserving) keeps its class, while the same shrink with no class enforcement ends in another one
+// (node/filtered/manual_evidence kept; node/filtered/static_assertion unrestricted). At 4242 both shrink to the same class, so that seed
+// could not tell the enforcement from its absence.
+const RECEIPT_SEED = 7;
 const NODE_ZERO = { find: "const nodeZero = executed === 0 && isNodeReport(text);", replace: "const nodeZero = false;" };
 function trackerCopy({ nodeZeroOff }) {
   const copy = makeTrackerCopy("rt-shrink-copy-");
@@ -298,8 +314,8 @@ function trackerCopy({ nodeZeroOff }) {
   return copy;
 }
 // the ordinary receipt entry point, as a child with a private copy handed over (and the todo-body marker, so executed tests are countable)
-function runSuite(copy, pbt) {
-  const r = spawnSync(process.execPath, [...TODO_BODY_ARGS, "--test", "--test-reporter=tap", SUITE], {
+function runSuite(copy, pbt, suite = SUITE) {
+  const r = spawnSync(process.execPath, [...TODO_BODY_ARGS, "--test", "--test-reporter=tap", suite], {
     env: childEnv({ RT_TRACKER_ROOT: copy, RT_ALLOW_TRACKER_ROOT: "1", RT_TRACKER_COPY_HANDOFF: handoffEnv(copy), ...pbt }),
     encoding: "utf8", timeout: 300000, maxBuffer: 1 << 26,
   });
@@ -318,6 +334,21 @@ function propertyResult(out) {
 }
 const sizeOf = (run) => run.files.length + run.files.reduce((n, f) => n + (f.tests?.length ?? 0), 0);
 
+// The unrestricted control: the same ordinary entry point with one change, in a copy of the suite that lives under os.tmpdir() (every other
+// file of test/ is linked in beside it): its properties run without classOf, so the shrinker may move to a failure of another class. The
+// copy reports the class of the first failing case and of the last one (the shrunk counterexample), both from the suite's own run model.
+const PROPERTY_CALL = "    try { runProperty(name, arb, predicate, { classOf, ...options }); if (todo) knownIssueOutcome.set(title, \"held\"); }\n    catch (error) { if (todo) knownIssueOutcome.set(title, error?.pbtFailed === true ? \"failed\" : \"broken\"); throw error; }\n";
+const UNRESTRICTED_CALL = "    const seen = [];\n    const watched = (run) => { let ok; try { ok = predicate(run); } catch (e) { seen.push(classOf(run)); throw e; } if (ok === false) seen.push(classOf(run)); return ok; };\n    try { runProperty(name, arb, watched, { ...options }); if (todo) knownIssueOutcome.set(title, \"held\"); }\n    catch (error) { console.log(`UNRESTRICTED-CLASSES ${JSON.stringify({ first: seen[0], last: seen.at(-1) })}`); if (todo) knownIssueOutcome.set(title, error?.pbtFailed === true ? \"failed\" : \"broken\"); throw error; }\n";
+function unrestrictedSuite() {
+  const source = fs.readFileSync(SUITE, "utf8");
+  assert.equal(source.split(PROPERTY_CALL).length - 1, 1, "the suite's property call is found exactly once");
+  const dir = fresh("unrestricted-suite");
+  for (const name of fs.readdirSync(HERE)) if (name !== path.basename(SUITE)) fs.symlinkSync(path.join(HERE, name), path.join(dir, name));
+  const file = path.join(dir, path.basename(SUITE));
+  fs.writeFileSync(file, source.replace(PROPERTY_CALL, () => UNRESTRICTED_CALL));
+  return file;
+}
+
 let receiptState;
 function receiptRun(ctx) {
   if (receiptState) return receiptState;
@@ -329,7 +360,9 @@ function receiptRun(ctx) {
   keep(ctx, "receipt-first.tap", first.out);
   const shrunk = runSuite(copy, pbt);
   keep(ctx, "receipt-shrunk.tap", shrunk.out);
-  receiptState = { control, first, shrunk };
+  const unrestricted = runSuite(copy, pbt, unrestrictedSuite());
+  keep(ctx, "receipt-unrestricted.tap", unrestricted.out);
+  receiptState = { control, first, shrunk, unrestricted };
   return receiptState;
 }
 
