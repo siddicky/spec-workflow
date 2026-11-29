@@ -40,6 +40,8 @@
 //                  its class and whether the shrinker accepted it, and the accepted result. The predicate it tests is shrinkAccepts.
 //   --trans        also print the TRANS lines (the phase-to-phase transitions seen); off by default so a run's output holds the
 //                  FAIL, COVER and SUMMARY lines alone
+//   COMPLETED      the last line before SUMMARY: {"seeds": [...], "entries": [...]} (entries only for --corpus), the seeds (corpus entry
+//                  ids) of the sequences this process ran in order, from its own jobs and not from its arguments
 //   --corpus       prints one `CORPUS <entry id> pass|fail` line per file of the directory (the id is the file name without
 //                  .json), so a reader can tell which entries ran; a directory with no entry, or a tape file that is not
 //                  one, is an error (exit 2), never a silent pass of zero sequences
@@ -1333,6 +1335,9 @@ async function reportFailure(job, res, { corpus = false, history = [] } = {}) {
 
 let lastRun = null;
 const history = []; // every sequence run on this server, for a failure that depends on all of them
+// the sequences this process completed (passed or failed), in run order: the COMPLETED line below is what a harness credits a run for
+const completedSeeds = [];
+const completedEntries = [];
 for (const job of JOBS) {
   const seed = job.seed;
   GEN = job.gen ?? GEN_ARG;
@@ -1348,6 +1353,8 @@ for (const job of JOBS) {
   }
   lastRun = { job, res };
   history.push({ gen: GEN, seed, tape: res.tape, ...(arg("corpus") ? { corpus: entryId(job) } : {}) });
+  completedSeeds.push(seed);
+  if (arg("corpus")) completedEntries.push(entryId(job));
   total.sequences += 1;
   for (const k of ["steps", "calls", "refused", "ops", "followed", "probed"]) total[k] += res.stats[k] ?? 0;
   total.resolved += res.stats.resolved ?? 0;
@@ -1369,5 +1376,7 @@ if (lateFails.length && lastRun) await reportFailure(lastRun.job, { ...lastRun.r
 for (const k of Object.keys(total.cover).sort()) console.log(`COVER ${String(total.cover[k]).padStart(6)}  ${k}`);
 // TRANS <count>  <phase before> | <tool> accepted|refused | <phase after>: the map a generator-improvement pass reads
 if (process.argv.includes("--trans")) for (const k of Object.keys(total.trans).sort()) console.log(`TRANS ${String(total.trans[k]).padStart(6)}  ${k}`);
+// F-018: the ids of the sequences the driver itself ran, printed whether or not --verbose is on (a corpus run also names its entries)
+console.log(`COMPLETED ${JSON.stringify({ seeds: completedSeeds, ...(arg("corpus") ? { entries: completedEntries } : {}) })}`);
 console.log(`SUMMARY ${JSON.stringify({ mode: MODE, ...total, kinds: undefined, cover: undefined, trans: undefined, transitions: Object.keys(total.trans).length, seconds: Math.round((Date.now() - t0) / 100) / 10 })}`);
 process.exit(total.failed ? 1 : 0);
