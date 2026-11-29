@@ -10,8 +10,8 @@ export const REPORTERS = ["spec", "tap"];
 
 // R-child: the environment of every child process a test starts. A child never inherits an override that could point it at another
 // checkout (RT_TRACKER_ROOT, RT_ALLOW_TRACKER_ROOT, RT_TD, RT_IMPL_SEQ_DIR), the property runner's pins (RT_PBT_*), git's own location
-// variables (GIT_*), nor the test runner's context (NODE_TEST_CONTEXT). `extra` is added after the scrub.
-export const CHILD_ENV_SCRUBBED = /^(?:NODE_TEST_CONTEXT|RT_TD|RT_TRACKER_ROOT|RT_ALLOW_TRACKER_ROOT|RT_TRACKER_COPY_HANDOFF|RT_IMPL_SEQ_DIR|RT_PBT_[A-Z_]+|RT_S01_OUT|GIT_[A-Z_]+)$/;
+// variables (GIT_*), nor the test runner's context (NODE_TEST_CONTEXT). Nor does it inherit the ordinary-suite driver's and run-all.sh's own variables (RT_ORDINARY_DRIVER, RT_LOGS, RT_ONLY, RT_JOBS, RT_KEEP, RT_RUN_ID, RT_NODE_TAP): the driver sets them for its runs, a test child has no use for them. `extra` is added after the scrub.
+export const CHILD_ENV_SCRUBBED = /^(?:NODE_TEST_CONTEXT|RT_TD|RT_TRACKER_ROOT|RT_ALLOW_TRACKER_ROOT|RT_TRACKER_COPY_HANDOFF|RT_IMPL_SEQ_DIR|RT_PBT_[A-Z_]+|RT_S01_OUT|RT_ORDINARY_DRIVER|RT_LOGS|RT_ONLY|RT_JOBS|RT_KEEP|RT_RUN_ID|RT_NODE_TAP|GIT_[A-Z_]+)$/;
 export function childEnv(extra = {}, source = process.env) {
   const env = {};
   for (const [k, v] of Object.entries(source)) if (!CHILD_ENV_SCRUBBED.test(k)) env[k] = v;
