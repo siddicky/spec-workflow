@@ -3,8 +3,8 @@
 // (tlc-check.sh, beside this script) on one entry's model directory, and records every run as an append-only evidence attempt:
 //   <specs>/<slug>.guards.evidence/<KI-n>/<attempt>/   result.json, runner.stdout, runner.stderr, runner.json, tlc/<pin>.<run>.{out,rc}
 // An attempt is never rewritten or removed; a later run adds a new attempt dir that sorts after every existing one.
-// A credited pass or failed attempt also writes the entry's section and Status (step 3 of guard-integrity replaces that):
-//   <specs>/<slug>.guards.md            the entry's section: entry id, the rule, the bounds, result, date (+ the trace)
+// After every attempt, blocked included, the entry's section and Status are derived from all of its attempts' result.json:
+//   <specs>/<slug>.guards.md            the entry's section: the latest attempt's result, binding and evidence, and the history
 //   <specs>/<slug>.known-issues.md      the entry's Status cell, and nothing else in the file
 //
 // Usage:
@@ -25,6 +25,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { isDeepStrictEqual } from "node:util";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const RUNNER = path.join(HERE, "tlc-check.sh");
@@ -68,6 +69,13 @@ function findRow(lines, id) {
   });
   if (idx < 0) refuse(`${id} is not in the known-issues file`);
   return idx;
+}
+
+// the text of the row's last cell (before the closing pipe)
+function statusOf(line) {
+  const m = /^(.*\|)([^|]*)\|(\s*)$/.exec(line);
+  if (!m) refuse(`the ${line.split("|")[1]?.trim()} row has no Status cell`);
+  return m[2].trim();
 }
 
 // the line with its last cell (before the closing pipe) replaced
@@ -150,33 +158,256 @@ function modelWords(modelDir) {
 
 // ---- the guards file ----
 const header = (slug) =>
-  `# Guards: ${slug}\nRules checked after the build closed complete, one section per known issue. Written by the guard stage; each re-run replaces its own section.\n\n`;
+  `# Guards: ${slug}\nRules checked after the build closed complete, one section per known issue. Written by the guard stage; each re-run replaces its own section, found by the guard markers around it.\n\n`;
 
 function fence(text) {
+  text = String(text);
   const longest = Math.max(2, ...(text.match(/`+/g) ?? []).map((s) => s.length));
   const f = "`".repeat(longest + 1);
   return `${f}\n${text}\n${f}`;
 }
 
-function sectionText(id, { rules, bounds, result, date, trace }) {
-  const out = [`## ${id}`, `- Entry: ${id}`, `- Rule: ${rules.join("; ") || "(none named)"}`, "- Bounds:"];
-  out.push(...(bounds.length ? bounds.map((b) => `  - \`${b}\``) : ["  - (none)"]));
-  out.push(`- Result: ${result}`, `- Date: ${date}`);
-  if (trace !== undefined) out.push("- Trace:", "", fence(trace));
+// ---- the entry's history: one result.json per attempt ----
+const UNREADABLE = "attempt record unreadable";
+// the date an attempt id carries (`20261102T000000Z-001` is 2026-11-02), or null when the name is not an attempt id; an attempt
+// whose record cannot be read is dated by this, never by the clock, so the same history always yields the same Status
+const attemptDate = (name) => {
+  const m = /^(\d{4})(\d{2})(\d{2})T\d{6}Z-\d{3,}$/.exec(String(name));
+  return m ? `${m[1]}-${m[2]}-${m[3]}` : null;
+};
+
+// every attempt of the entry in order, as its result.json object; an attempt whose result.json cannot be read for any reason
+// (missing, not JSON, no outcome, an I/O error) stands in as a blocked attempt, so one broken attempt cannot stop a publication
+function readAttempts(entryDir, slug, id) {
+  let names = [];
+  try { names = fs.readdirSync(entryDir); } catch (err) { if (err.code !== "ENOENT") throw err; }
+  return orderAttempts(names).map((attempt) => {
+    try {
+      const doc = JSON.parse(fs.readFileSync(path.join(entryDir, attempt, "result.json"), "utf8"));
+      if (doc && typeof doc === "object" && ["pass", "failed", "blocked"].includes(doc.outcome)) return { ...doc, attempt };
+    } catch { /* unreadable, below */ }
+    return { entry: id, slug, attempt, outcome: "blocked", reason: UNREADABLE, date: attemptDate(attempt), unreadable: true };
+  });
+}
+
+// result.json is untrusted text: read every field defensively, and never let a value change the shape of the section
+const list = (v) => (Array.isArray(v) ? v : []);
+const obj = (v) => (v && typeof v === "object" && !Array.isArray(v) ? v : {});
+// one line, whatever the value holds: every kind of line break becomes a space
+const inline = (v) => String(v).replace(/[\r\n\v\f\u0085\u2028\u2029]+/g, " ");
+const validDate = (d) => (typeof d === "string" && /^\d{4}-\d{2}-\d{2}$/.test(d) ? d : null);
+
+// the parts of an attempt that bind its result to what was checked; the repos are keyed by alias, never by position
+const bindingOf = (a) => ({
+  repos: new Map(list(a.repos).map((r) => [obj(r).alias ?? null, [obj(r).build_head ?? null, obj(r).head ?? null]])),
+  model_digest: a.model_digest ?? null,
+  configs: a.configs ?? null,
+  checker: a.checker ?? null,
+  property: obj(a.property).sha256 ?? null,
+});
+const sameBinding = (a, b) => isDeepStrictEqual(bindingOf(a), bindingOf(b));
+
+// the label of the earlier attempt at index i: only a pass is labelled. stale: a later attempt is not a pass, or is a pass under
+// another binding; superseded: every later attempt is a pass under the same binding
+function historyLabel(attempts, i) {
+  const a = attempts[i];
+  if (a.outcome !== "pass") return "";
+  const later = attempts.slice(i + 1);
+  return later.every((b) => b.outcome === "pass" && sameBinding(a, b)) ? " superseded" : " stale";
+}
+
+// An entry's section sits between two marker lines the recorder writes; the markers are the only way a section is found. Every
+// value in a section is one line behind a "- " or "  - " prefix except the trace, whose lines are indented when they could pass
+// for a marker or a heading, so no recorded text can be taken for either.
+const markerLine = (id, edge) => `<!-- guard:${id}:${edge} -->`;
+const defuse = (text) => String(text).split("\n").map((l) => (/^(<!-- guard:|## )/.test(l) ? ` ${l}` : l)).join("\n");
+
+const shown = (v, none = "none") => (v === null || v === undefined || v === "" ? none : inline(v));
+
+// the entry's section from its attempts (oldest first); the latest attempt is the current result
+export function renderSection(id, attempts) {
+  const last = attempts[attempts.length - 1];
+  const out = [markerLine(id, "begin"), `## ${id}`, `- Entry: ${id}`, `- Property: ${shown(obj(last.property).sentence, "(none recorded)")}`];
+  const rules = list(last.rule_text).map(inline);
+  const bounds = list(last.bounds);
+  out.push(`- Rule: ${rules.join("; ") || "(none named)"}`, "- Bounds:");
+  out.push(...(bounds.length ? bounds.map((b) => `  - \`${inline(b)}\``) : ["  - (none)"]));
+  out.push("- Checks: safety invariant(s) within the stated bounds; a pass does not establish liveness");
+  out.push(`- Current result: ${last.outcome}`);
+  if (last.outcome === "blocked") out.push(`- Reason: ${shown(last.reason, "(none recorded)")}`);
+  out.push(`- Date: ${shown(last.date, "unknown")}`);
+  out.push("- Binding:");
+  const repos = list(last.repos).map(obj);
+  for (const r of repos) {
+    const at = r.alias ? `${inline(r.alias)} ` : "";
+    out.push(`  - ${at}build head ${shown(r.build_head)}`, `  - ${at}HEAD ${shown(r.head)}`);
+  }
+  if (!repos.length) out.push("  - build head none", "  - HEAD none");
+  const c = obj(last.checker);
+  out.push(
+    `  - model ${shown(last.model_digest)}`,
+    `  - Normal.cfg ${shown(obj(last.configs)["Normal.cfg"])}`,
+    `  - checker ${shown(c.jar_sha256)} pinned ${c.pinned ? "yes" : "no"} tla2tools ${shown(c.tla2tools, "unknown")}`,
+    `  - property ${shown(obj(last.property).sha256)}`,
+  );
+  out.push("- Negative controls:");
+  const controls = list(last.negative_controls).map(obj);
+  out.push(...(controls.length ? controls.map((n) => `  - ${shown(n.rule)} <- ${shown(n.config)} (constant ${shown(n.constant)})`) : ["  - (none)"]));
+  out.push(`- Evidence: ${shown(last.slug)}.guards.evidence/${id}/${last.attempt}`);
+  if (last.outcome === "failed") out.push("- Trace:", "", fence(defuse(last.trace ?? "(the checker printed no trace)")));
+  const earlier = attempts.slice(0, -1);
+  if (!earlier.length) out.push("- History: none");
+  else {
+    out.push("- History:");
+    earlier.forEach((a, i) => {
+      out.push(a.unreadable ? `  - ${a.attempt}: blocked (${UNREADABLE})` : `  - ${a.attempt} ${a.outcome}${historyLabel(attempts, i)}`);
+    });
+  }
+  out.push(markerLine(id, "end"));
   return `${out.join("\n")}\n\n`;
 }
 
-// replace this entry's section, or add it at the end; every other byte stays as it was
-function putSection(existing, slug, id, section) {
-  if (existing === null) return header(slug) + section;
-  const starts = [...existing.matchAll(/^## .*$/gm)].map((m) => ({ at: m.index, title: m[0] }));
-  const mine = starts.findIndex((s) => s.title === `## ${id}`);
-  if (mine < 0) return (existing.endsWith("\n\n") ? existing : existing.replace(/\n*$/, "\n\n")) + section;
-  const from = starts[mine].at;
-  const to = mine + 1 < starts.length ? starts[mine + 1].at : existing.length;
-  return existing.slice(0, from) + section + existing.slice(to);
+// the Status the entry's attempts leave: a pass or a failure is the latest attempt's own; a blocked attempt demotes a `guarded`
+// Status and leaves any other Status as it was
+export function nextStatus(currentStatus, attempts, fixSlug) {
+  const last = attempts[attempts.length - 1];
+  if (!last) return currentStatus;
+  const date = validDate(last.date) ?? attemptDate(last.attempt) ?? "unknown";
+  if (last.outcome === "pass") return `guarded ${date}`;
+  if (last.outcome === "failed") return `guard failed ${date}: ${fixSlug}`;
+  if (!currentStatus.startsWith("guarded ")) return currentStatus;
+  const pass = attempts.filter((a) => a.outcome === "pass" && validDate(a.date)).at(-1);
+  const lastPass = pass ? pass.date : currentStatus.slice("guarded ".length).trim();
+  return `guard blocked ${date} (last pass ${lastPass})`;
 }
 
+// the file's own line ending: CRLF when it has any, else LF
+const eolOf = (text) => (text.includes("\r\n") ? "\r\n" : "\n");
+
+// a guards file whose state for this entry cannot be published into; the reason is recorded in the blocked attempt
+class GuardsFileProblem extends Error {}
+
+// Find the entry's section by its marker lines alone: the lines `<!-- guard:KI-n:begin -->` and `<!-- guard:KI-n:end -->`, compared
+// whole after dropping a trailing "\r". Returns {from, to} (the character range from the start of the begin line to the end of the
+// end line, without its line break), or null when the entry has no section. Anything else (more or fewer than one begin and one
+// end, an end before the begin, or an unmarked `## KI-n` line left by an older recorder) throws GuardsFileProblem.
+function locateSection(text, id) {
+  const begin = markerLine(id, "begin");
+  const end = markerLine(id, "end");
+  const heading = `## ${id}`;
+  const begins = [];
+  const ends = [];
+  let heads = 0;
+  let at = 0;
+  for (const raw of text.split("\n")) {
+    const line = raw.endsWith("\r") ? raw.slice(0, -1) : raw;
+    if (line === begin) begins.push(at);
+    else if (line === end) ends.push(at + line.length);
+    else if (line === heading) heads++;
+    at += raw.length + 1;
+  }
+  if (begins.length === 1 && ends.length === 1 && begins[0] < ends[0]) return { from: begins[0], to: ends[0] };
+  if (begins.length || ends.length) throw new GuardsFileProblem(`guards.md has ${begins.length} begin and ${ends.length} end guard markers for ${id}, not one pair; fix or delete them`);
+  if (heads) throw new GuardsFileProblem(`guards.md has an unmarked section for ${id}; wrap it in guard markers or delete it`);
+  return null;
+}
+
+// Prove the whole file's marker structure, not only the target entry's: every `<!-- guard:KI-n:begin -->` has exactly one
+// `<!-- guard:KI-n:end -->` for the same id after it with no other begin or end marker in between. Pairs may not overlap, nest or
+// interleave, and no marker may be orphaned. Throws GuardsFileProblem naming the first faulty line (1-based).
+function validateMarkers(text) {
+  const marker = /^<!-- guard:([^\s:]+):(begin|end) -->$/;
+  let open = null;   // {id, line}
+  const lines = text.split("\n");
+  for (let i = 0; i < lines.length; i++) {
+    const raw = lines[i];
+    const m = marker.exec(raw.endsWith("\r") ? raw.slice(0, -1) : raw);
+    if (!m) continue;
+    const [, id, edge] = m;
+    const broken = (why) => new GuardsFileProblem(`guards.md marker structure is broken at line ${i + 1}: ${why}; fix or delete the markers`);
+    if (edge === "begin") {
+      if (open) throw broken(`${id} begins inside the ${open.id} section opened at line ${open.line}`);
+      open = { id, line: i + 1 };
+    } else {
+      if (!open) throw broken(`${id} end marker has no begin before it`);
+      if (open.id !== id) throw broken(`${id} end marker closes the ${open.id} section opened at line ${open.line}`);
+      open = null;
+    }
+  }
+  if (open) throw new GuardsFileProblem(`guards.md marker structure is broken at line ${open.line}: ${open.id} begin marker has no end after it; fix or delete the markers`);
+}
+
+// replace this entry's marked section, or add one at the end; every other byte stays as it was. The section takes the file's line
+// ending. Throws GuardsFileProblem when the entry cannot be located (see locateSection).
+function putSection(existing, slug, id, section) {
+  if (existing === null) return header(slug) + section;
+  const eol = eolOf(existing);
+  const at = locateSection(existing, id);
+  const text = section.replace(/\r?\n/g, eol);
+  if (!at) return (/(\r?\n){2}$/.test(existing) ? existing : existing.replace(/(\r?\n)*$/, eol + eol)) + text;
+  return existing.slice(0, at.from) + text.replace(/(\r?\n)+$/, "") + existing.slice(at.to);
+}
+
+// ---- the publication lock: one exclusive lock file next to the two files, created with O_EXCL by the recorder that publishes and
+// held across the read-modify-write of both. The file records its holder: `<pid> <start ms> <token>`. A recorder publishes only
+// while it holds the lock it created itself. It never takes a lock over, breaks one, or ignores one, and it never retries after
+// an error: on any error other than EEXIST creating the lock, on a failure writing the holder record, on a lock whose holder
+// record cannot be read or parsed, and on a lock whose holder is gone or is this very process (it cannot release the lock while
+// this call waits), nothing is published and the reason names the lock file; a crashed recorder's lock is deleted by hand.
+// The one wait is for another live recorder that is publishing right now (a publication takes milliseconds): at most
+// LOCK_WAIT_MS on the monotonic clock, polling that holder's lock, never past it.
+const LOCK_WAIT_MS = 5000;
+const sleepMs = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+const mono = () => Number(process.hrtime.bigint() / 1000000n);
+const alive = (pid) => {
+  try { process.kill(pid, 0); return true; } catch (err) { return err.code === "EPERM"; }
+};
+class LockBlocked extends Error {}
+
+// take the lock; returns the holder record, which releaseLock needs, or throws LockBlocked with the reason to record
+function acquireLock(lockFile) {
+  const unreadable = (why) => new LockBlocked(`publication lock unreadable: ${lockFile}; delete it if no recorder is running${why ? ` (${why})` : ""}`);
+  const begin = mono();
+  let waiting = false;   // a live recorder other than this one held the lock when it was last read
+  for (;;) {
+    let fd;
+    try { fd = fs.openSync(lockFile, "wx"); } catch (err) {
+      if (err?.code !== "EEXIST") throw unreadable(err?.code ?? err?.message);
+      let held;
+      try { held = fs.readFileSync(lockFile, "utf8"); } catch (rerr) {
+        if (waiting && rerr?.code === "ENOENT") continue;   // that recorder released it
+        throw unreadable();
+      }
+      const m = /^(\d+) (\d+)\b/.exec(held);
+      if (!m) throw unreadable();
+      const pid = Number(m[1]);
+      if (pid === process.pid || !alive(pid) || mono() - begin > LOCK_WAIT_MS) {
+        const since = new Date(Number(m[2]));
+        const when = Number.isNaN(since.getTime()) ? m[2] : since.toISOString();
+        throw new LockBlocked(`publication lock held by ${m[1]} since ${when}; delete ${lockFile} if that recorder is gone`);
+      }
+      waiting = true;
+      sleepMs(20);
+      continue;
+    }
+    const holder = `${process.pid} ${Date.now()} ${crypto.randomBytes(6).toString("hex")}\n`;
+    try {
+      fs.writeSync(fd, holder);
+    } catch (err) {
+      // the lock file is the one this call just created: remove it, and only it
+      try { fs.closeSync(fd); } catch { /* the write failure is the reason */ }
+      try { fs.unlinkSync(lockFile); } catch { /* gone already */ }
+      throw unreadable(err?.code ?? err?.message);
+    }
+    try { fs.closeSync(fd); } catch { /* the holder record is written */ }
+    return holder;
+  }
+}
+
+// remove the lock, but only while it is still the one this process created
+function releaseLock(lockFile, holder) {
+  try { if (fs.readFileSync(lockFile, "utf8") === holder) fs.unlinkSync(lockFile); } catch { /* gone already */ }
+}
 
 // ---- the attempt directory ----
 const sha256 = (data) => crypto.createHash("sha256").update(data).digest("hex");
@@ -512,65 +743,135 @@ function main(argv) {
   let reason = model.reason ?? revision.reason ?? consistency;
   if (!reason && parsed.outcome !== "NOT CHECKED" && !(parsed.identity.once && parsed.identity.pinned && parsed.identity.mode !== "custom")) reason = "unpinned checker";
   if (!reason && parsed.outcome === "NOT CHECKED") reason = parsed.reason || "NOT CHECKED";
-  const outcome = reason ? "blocked" : parsed.outcome === "holds" ? "pass" : "failed";
+  let outcome = reason ? "blocked" : parsed.outcome === "holds" ? "pass" : "failed";
 
-  const date = today();
-  const { once, ...checker } = parsed ? parsed.identity : emptyIdentity;
-  const result = {
-    schema_version: 1,
-    entry: id,
-    slug,
-    attempt,
-    date,
-    outcome,
-    reason: reason ?? (outcome === "failed" ? parsed.outcome_line : ""),
-    repos: revision.repos,
-    model: modelBefore,
-    model_digest: sha256(JSON.stringify(modelBefore)),
-    configs: configHashes(modelDir),
-    checker,
-    property: model.property ?? null,
-    rule_text: words.rules,
-    bounds: words.bounds,
-    negative_controls: parsed?.controls ?? [],
-    witness: parsed?.witness ?? null,
-    trace: outcome === "failed" ? parsed.trace || "(the checker printed no trace)" : null,
-    runner,
-    evidence_runs: parsed?.evidence ?? [],
-  };
-  writeNew(path.join(attemptDir, "result.json"), `${JSON.stringify(result, null, 2)}\n`);
+  // the publication lock is taken before the result is written and held through the publication. When it cannot be taken, the
+  // attempt is recorded as blocked with that reason and nothing is published: the next run re-derives the Status from the history
+  const guardsFile = path.join(specsDir, `${slug}.guards.md`);
+  const lockFile = path.join(specsDir, `${slug}.guards.lock`);
+  let holder = null;
+  try {
+    try { holder = acquireLock(lockFile); } catch (err) {
+      if (!(err instanceof LockBlocked)) throw err;
+      reason = err.message;
+      outcome = "blocked";
+    }
 
-  if (outcome === "blocked") {
-    console.error(`guard-record: ${id} blocked: ${reason}`);
-    console.log(`guard-record: ${id} blocked; attempt ${attemptDir}`);
-    return 2;
+    // The guards file is read once, here, under the lock, and proved whole (every marker, not only this entry's). Any fault, a
+    // marker structure that cannot be published into or an error reading the file, is a blocked attempt recorded with its reason,
+    // so the history shows why and the Status is still derived (a `guarded` entry is demoted). The publication below uses this
+    // text, never a second read.
+    let guardsText = null;   // the file's current text, or null when it does not exist
+    let guardsFault = false;
+    if (holder !== null) {
+      try {
+        guardsText = fs.existsSync(guardsFile) ? fs.readFileSync(guardsFile, "utf8") : null;
+        if (guardsText !== null) { locateSection(guardsText, id); validateMarkers(guardsText); }
+      } catch (err) {
+        guardsFault = true;
+        const why = err instanceof GuardsFileProblem ? err.message : `guards.md cannot be read: ${err?.code ?? err?.message ?? err}`;
+        reason = reason ? `${why}; ${reason}` : why;
+        outcome = "blocked";
+      }
+    }
+
+    const date = today();
+    const { once, ...checker } = parsed ? parsed.identity : emptyIdentity;
+    const result = {
+      schema_version: 1,
+      entry: id,
+      slug,
+      attempt,
+      date,
+      outcome,
+      reason: reason ?? (outcome === "failed" ? parsed.outcome_line : ""),
+      fix_slug: fixSlug,
+      repos: revision.repos,
+      model: modelBefore,
+      model_digest: sha256(JSON.stringify(modelBefore)),
+      configs: configHashes(modelDir),
+      checker,
+      property: model.property ?? null,
+      rule_text: words.rules,
+      bounds: words.bounds,
+      negative_controls: parsed?.controls ?? [],
+      witness: parsed?.witness ?? null,
+      trace: outcome === "failed" ? parsed.trace || "(the checker printed no trace)" : null,
+      runner,
+      evidence_runs: parsed?.evidence ?? [],
+    };
+    writeNew(path.join(attemptDir, "result.json"), `${JSON.stringify(result, null, 2)}\n`);
+
+    if (outcome === "blocked") console.error(`guard-record: ${id} blocked: ${reason}`);
+    if (holder === null) {
+      console.error("guard-record: the Status and section may still show the previous result; rerun to republish");
+      return 2;
+    }
+
+    // the section, the Status and the fix slug come from every attempt of the entry (the latest one decides), never from this
+    // recorder's own attempt, so a recorder that finishes late cannot overwrite a newer attempt's result. Both files are built
+    // before either is written; the Status goes first, so a failure between the two writes leaves a demoted Status, never a stale
+    // `guarded`. Every read is fresh, under the lock.
+    try {
+      const attempts = readAttempts(path.join(specsDir, `${slug}.guards.evidence`, id), slug, id);
+      const recorded = attempts.at(-1)?.fix_slug;
+      const fix = typeof recorded === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(recorded) ? recorded : fixSlug;
+      // a faulty guards file publishes nothing (the Status still goes); otherwise the text proved above is the one written into
+      const { status: next, published } = publishAttempts({ specsDir, slug, id, fix, attempts, guardsText, guardsFault });
+      console.log(`guard-record: ${id} ${outcome}; Status: ${next}; ${published ? `section in ${guardsFile}` : "no section published"}; attempt ${attemptDir}`);
+      return outcome === "pass" ? 0 : outcome === "failed" ? 1 : 2;
+    } catch (err) {
+      if (err instanceof Refusal) throw err;
+      // a blocked attempt must still demote a `guarded` Status when the known-issues file can be written, whatever failed above
+      if (outcome === "blocked") {
+        try {
+          const lines = fs.readFileSync(kiFile, "utf8").split("\n");
+          const at = findRow(lines, id);
+          const was = statusOf(lines[at]);
+          if (was.startsWith("guarded ")) {
+            lines[at] = withStatus(lines[at], `guard blocked ${date} (last pass ${was.slice("guarded ".length).trim()})`);
+            writeAtomic(kiFile, lines.join("\n"));
+          }
+        } catch { /* the original error is the one to report */ }
+      }
+      err.message += "; the Status and section may still show the previous result; rerun to republish";
+      throw err;
+    }
+  } finally {
+    if (holder !== null) releaseLock(lockFile, holder);
   }
-
-  // a credited pass or failed: the section and the Status, as before (guard-integrity step 3 derives them from the attempts)
-  const status = publishResult({ specsDir, slug, id, fixSlug, result, words });
-  console.log(`guard-record: ${id} ${outcome}; Status: ${status}; section in ${path.join(specsDir, `${slug}.guards.md`)}; attempt ${attemptDir}`);
-  return outcome === "pass" ? 0 : 1;
 }
 
-// The publication seam: writes the entry's section and Status from an already-decided pass or failed result. It decides
-// nothing and credits nothing; main alone reaches it, and only for an outcome it has already checked.
+// Builds the section and the Status from the entry's attempts (oldest first), then writes them: the Status first, so a failure
+// between the two writes leaves a demoted Status, never a stale `guarded`. Both are built before either is written. The known-issues
+// file is read fresh here. guardsText is the guards file's text as the caller read and proved it (null when it does not exist).
+// Returns {status, published}; published is false when guardsFault forbids writing the guards file.
+function publishAttempts({ specsDir, slug, id, fix, attempts, guardsText, guardsFault }) {
+  const kiFile = path.join(specsDir, `${slug}.known-issues.md`);
+  const guardsFile = path.join(specsDir, `${slug}.guards.md`);
+  const nowLines = fs.readFileSync(kiFile, "utf8").split("\n");
+  const nowRow = findRow(nowLines, id);
+  const was = statusOf(nowLines[nowRow]);
+  const next = nextStatus(was, attempts, fix);
+  const section = renderSection(id, attempts);
+  const published = guardsFault ? null : putSection(guardsText, slug, id, section);
+  if (next !== was) {
+    nowLines[nowRow] = withStatus(nowLines[nowRow], next);
+    writeAtomic(kiFile, nowLines.join("\n"));
+  }
+  if (published !== null) writeAtomic(guardsFile, published);
+  return { status: next, published: published !== null };
+}
+
+// The publication seam: writes the entry's section and Status from an already-decided pass or failed result, as a one-attempt
+// history. It decides nothing and credits nothing; it takes no lock and reads no history (main does both before it publishes).
 export function publishResult({ specsDir, slug, id, fixSlug, result, words }) {
   if (result.outcome !== "pass" && result.outcome !== "failed") refuse(`nothing to publish for outcome ${result.outcome}`);
   try {
-    const pass = result.outcome === "pass";
-    const kiFile = path.join(specsDir, `${slug}.known-issues.md`);
-    let kiText;
-    try { kiText = fs.readFileSync(kiFile, "utf8"); } catch { refuse(`cannot read ${kiFile}`); }
-    const kiLines = kiText.split("\n");
-    const row = findRow(kiLines, id);
     const guardsFile = path.join(specsDir, `${slug}.guards.md`);
-    const existing = fs.existsSync(guardsFile) ? fs.readFileSync(guardsFile, "utf8") : null;
-    const section = sectionText(id, { ...words, result: pass ? "pass" : "failed", date: result.date, trace: pass ? undefined : result.trace });
-    const status = pass ? `guarded ${result.date}` : `guard failed ${result.date}: ${fixSlug}`;
-    kiLines[row] = withStatus(kiLines[row], status);
-    writeAtomic(guardsFile, putSection(existing, slug, id, section));
-    writeAtomic(kiFile, kiLines.join("\n"));
-    return status;
+    const guardsText = fs.existsSync(guardsFile) ? fs.readFileSync(guardsFile, "utf8") : null;
+    const attempt = { ...result, entry: id, slug, attempt: result.attempt ?? "seam", rule_text: result.rule_text ?? words.rules, bounds: result.bounds ?? words.bounds };
+    return publishAttempts({ specsDir, slug, id, fix: fixSlug, attempts: [attempt], guardsText, guardsFault: false }).status;
   } catch (err) {
     if (err instanceof Refusal) throw err;
     err.message += "; the Status and section may still show the previous result; rerun to republish";

@@ -95,7 +95,11 @@ test("a guard through a custom checker records only the active invariant in Norm
   const result = JSON.parse(fs.readFileSync(path.join(evidence, attempt, "result.json"), "utf8"));
   assert.equal(result.outcome, "blocked");
   assert.equal(result.reason, "unpinned checker");
-  assert.equal(fs.existsSync(path.join(specs, "demo.guards.md")), false);
+  // the blocked attempt's section carries the recorded rule, comments skipped, and the Status stays `open`
+  const guards = fs.readFileSync(path.join(specs, "demo.guards.md"), "utf8");
+  assert.match(guards, /^- Current result: blocked$/m);
+  assert.match(guards, /^- Rule: AtMostOneCharge: AtMostOneCharge == charges <= 1$/m);
+  assert.doesNotMatch(guards, /FutureRule/);
   assert.equal(fs.readFileSync(path.join(specs, "demo.known-issues.md"), "utf8"), kiBefore);
   // the recorded rule is the active invariant only
   assert.equal(result.rule_text.length, 1);

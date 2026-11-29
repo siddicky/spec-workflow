@@ -891,13 +891,13 @@ test("P-6.2 (publication seam) publishResult writes a decided pass or failed res
     assert.match(ki(), /\| KI-2 \|.*\| guarded 2026-11-29 \|\n/);
     const guards = () => fs.readFileSync(path.join(s.specs, "demo.guards.md"), "utf8");
     assert.match(guards(), /^## KI-2$/m);
-    assert.match(guards(), /^- Result: pass$/m);
+    assert.match(guards(), /^- Current result: pass$/m);
     assert.match(guards(), /charges <= 1/);
     const trace = "State 1: [Init]\ncharges = 0\nState 2: [Pay]\ncharges = 2";
     const fail = publishResult({ specsDir: s.specs, slug: "demo", id: "KI-1", fixSlug: "demo-ki-1", result: { outcome: "failed", date: "2026-11-29", trace }, words });
     assert.equal(fail, "guard failed 2026-11-29: demo-ki-1");
     assert.match(ki(), /\| KI-1 \|.*\| guard failed 2026-11-29: demo-ki-1 \|\n/);
-    assert.match(guards(), /^- Result: failed$/m);
+    assert.match(guards(), /^- Current result: failed$/m);
     assert.match(guards(), /^State 1: \[Init\]$/m);
     assert.match(guards(), /charges = 2/);
     // the KI-2 section is still there, and the known-issues file differs from the original only in the two Status cells
@@ -918,14 +918,17 @@ test("P-6.2 (publication seam) publishResult refuses a blocked result and writes
   } finally { s.done(); }
 });
 
-test("P-6.2 (no credit in this suite) a recording on the fake checker is never credited: it writes no section and leaves the Status alone", () => {
+test("P-6.2 (no credit in this suite) a recording on the fake checker is never credited: its section reads blocked and the Status is left alone", () => {
   const s = sandbox();
   try {
     const dir = s.model("KI-1");
     assert.equal(s.record("KI-1", dir).rc, 2);
     assert.equal(s.result("KI-1").outcome, "blocked");
     assert.equal(s.result("KI-1").reason, "unpinned checker");
-    assert.equal(fs.existsSync(path.join(s.specs, "demo.guards.md")), false);
+    // a blocked attempt is published as a blocked section (never a pass), and the Status is not credited
+    const blockedSection = fs.readFileSync(path.join(s.specs, "demo.guards.md"), "utf8");
+    assert.match(blockedSection, /^- Current result: blocked$/m);
+    assert.doesNotMatch(blockedSection, /^- Current result: pass$/m);
     assert.equal(fs.readFileSync(path.join(s.specs, "demo.known-issues.md"), "utf8"), KI_FILE);
   } finally { s.done(); }
 });
@@ -945,7 +948,10 @@ test("P-1.3 (empty workspace) a workspace run with an empty repos map is blocked
       assert.equal(s.result("KI-1").outcome, "blocked");
       assert.deepEqual(s.result("KI-1").repos, []);
     }
-    assert.equal(fs.existsSync(path.join(s.specs, "demo.guards.md")), false);
+    // a blocked attempt is published as a blocked section (never a pass), and the Status is not credited
+    const blockedSection = fs.readFileSync(path.join(s.specs, "demo.guards.md"), "utf8");
+    assert.match(blockedSection, /^- Current result: blocked$/m);
+    assert.doesNotMatch(blockedSection, /^- Current result: pass$/m);
   } finally { s.done(); }
 });
 
