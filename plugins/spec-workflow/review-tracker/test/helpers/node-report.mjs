@@ -61,3 +61,14 @@ export function execGuard() {
     },
   };
 }
+
+// R-exec counting rule: a test counts as executed when it passed, failed or was a todo (Node prints a todo under `# todo`, never under
+// `# pass`); a skipped, cancelled or never-registered test is not executed. Every suite and guard that counts executed tests in what a
+// `node --test --test-reporter=tap` child printed goes through these two functions.
+// tapCounts reads the summary lines (`# tests 3`, `# pass 2`, ...) of a TAP report; a counter the report does not print is NaN, so a
+// report with no summary can never be counted as executed.
+export function tapCounts(text) {
+  const n = (k) => Number(String(text).match(new RegExp(`^# ${k} (\\d+)\\s*$`, "m"))?.[1] ?? NaN);
+  return { tests: n("tests"), pass: n("pass"), fail: n("fail"), skipped: n("skipped"), todo: n("todo") };
+}
+export const executedCount = (counts) => counts.pass + counts.fail + counts.todo;

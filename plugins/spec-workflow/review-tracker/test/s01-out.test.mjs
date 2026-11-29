@@ -1,7 +1,8 @@
 // AC-10 (lane side): test/helpers/s01-out.mjs gives an artifact-producing AC test a fresh directory and prints an S01-OUT line naming
 // it, the checkout's HEAD and clean|dirty. Every case runs the helper in a child process in a scratch directory it made, so it
 // proves the HEAD, dirty and no-git cases in a deployment snapshot (no .git) as well as in a checkout.
-// P-10.6 pins R-exec's counting rule with a fixture file that holds one todo.
+// P-10.6 pins R-exec's counting rule with a fixture file that holds one todo, counted by the same helper the suites use (helpers/node-report.mjs).
+// P-10.8 pins R-env's scrub: every AC check command in the plan's trace table starts with it, and AC-6 run through it ignores the overrides.
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
@@ -9,7 +10,8 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { childEnv, execGuard } from "./helpers/node-report.mjs";
+import { childEnv, execGuard, executedCount, tapCounts } from "./helpers/node-report.mjs";
+import { handoffEnv, makeTrackerCopy } from "./helpers/pbt.mjs";
 import { s01Out } from "./helpers/s01-out.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -161,41 +163,150 @@ t("P-10.7 inside a test the line is a TAP diagnostic naming a fresh directory", 
   end();
 });
 
-// R-exec counts a test as executed when it passed, failed or was a todo; Node prints a todo under `# todo`, not under `# pass`.
-function tapCounts(text) {
-  const n = (k) => Number(text.match(new RegExp(`^# ${k} (\\d+)\\s*$`, "m"))?.[1] ?? NaN);
-  return { tests: n("tests"), pass: n("pass"), fail: n("fail"), skipped: n("skipped"), todo: n("todo") };
-}
-const executedCount = (c) => c.pass + c.fail + c.todo;
-
+// P-10.6 R-exec counts a test as executed when it passed, failed or was a todo; Node prints a todo under `# todo`, not under `# pass`.
+// The count is the shared helper's (tapCounts and executedCount in helpers/node-report.mjs), applied to what a real `node --test` child printed.
 t("P-10.6 a fixture file with one todo counts as executed (pass+fail+todo) under R-exec", (ctx, end) => {
   const dir = realTmp(ctx, "s01-out-todo-");
   const run = (name, body) => {
     fs.writeFileSync(path.join(dir, name), body);
     const r = spawnSync(process.execPath, ["--test", "--test-reporter=tap", name], { cwd: dir, env: childEnv(), encoding: "utf8" });
-    return { status: r.status, counts: tapCounts(r.stdout), out: r.stdout };
+    return { status: r.status, counts: tapCounts(r.stdout), executed: executedCount(tapCounts(r.stdout)), out: r.stdout };
   };
   const header = 'import { test } from "node:test";\n';
   const todo = run("todo.test.mjs", `${header}test.todo("one todo", () => {});\n`);
   assert.equal(todo.status, 0);
   assert.deepEqual(todo.counts, { tests: 1, pass: 0, fail: 0, skipped: 0, todo: 1 });
-  assert.equal(executedCount(todo.counts), 1, "a file with one todo has executed 1 test");
+  assert.equal(todo.executed, 1, "a file with one todo has executed 1 test");
   assert.equal(todo.counts.pass + todo.counts.fail, 0, "pass+fail alone would call it empty");
+  // a bodyless todo is still a todo: R-exec counts the declared todo as executed
+  const bodyless = run("bodyless.test.mjs", `${header}test.todo("bodyless todo");\n`);
+  assert.equal(bodyless.status, 0);
+  assert.deepEqual(bodyless.counts, { tests: 1, pass: 0, fail: 0, skipped: 0, todo: 1 });
+  assert.equal(bodyless.executed, 1, "a bodyless todo counts as one executed test");
   // a negative control: a skipped test is not executed
   const skip = run("skip.test.mjs", `${header}test.skip("skipped", () => {});\n`);
   assert.deepEqual(skip.counts, { tests: 1, pass: 0, fail: 0, skipped: 1, todo: 0 });
-  assert.equal(executedCount(skip.counts), 0, "a skipped test is not executed");
+  assert.equal(skip.executed, 0, "a skipped test is not executed");
+  // a report with no summary is never counted
+  assert.ok(Number.isNaN(executedCount(tapCounts("not a report\n"))), "text without a summary has no count");
   // a todo whose body throws is still a todo: it does not fail the file
   const failing = run("failing.test.mjs", `${header}test.todo("known issue", () => { throw new Error("known"); });\n`);
   assert.equal(failing.status, 0);
-  assert.equal(executedCount(failing.counts), 1);
+  assert.equal(failing.executed, 1);
+  // the count adds the three kinds, from the counters alone
+  assert.equal(executedCount({ pass: 2, fail: 1, todo: 3, skipped: 9 }), 6);
+  end();
+});
+
+// ---- P-10.8 R-env: every AC check command starts with the `env -u` scrub, and AC-6 run that way ignores the overrides it is given
+const REPO_ROOT = path.resolve(HERE, "..", "..", "..", "..");
+const PLAN = path.join(REPO_ROOT, ".claude", "specs", "s01-property-reliability.plan.md");
+const TRACKER = fs.realpathSync(path.resolve(HERE, ".."));
+// the variables R-env names, written out here (not read from the plan or the code)
+const SCRUBBED = ["RT_TRACKER_ROOT", "RT_ALLOW_TRACKER_ROOT", "RT_TD", "RT_PBT_SEED", "RT_PBT_RUNS", "RT_PBT_PATH", "RT_PBT_PROPERTY", "RT_PBT_NO_SHRINK", "NODE_TEST_CONTEXT"];
+const AC_IDS = Array.from({ length: 10 }, (_, i) => `AC-${i + 1}`);
+
+// the trace table's rows: { ac, cmd } with cmd the first backticked command of the row's "Verified by" cell
+function traceTable(text) {
+  return text.split("\n").flatMap((line) => {
+    const m = line.match(/^\|\s*(AC-\d+)\s*\|[^|]*\|\s*`([^`]+)`/);
+    return m ? [{ ac: m[1], cmd: m[2] }] : [];
+  });
+}
+// what is wrong with the front of an AC command: it must begin with `env`, then `-u NAME` for every scrubbed variable, then (optionally) NAME=value
+// words, then `node`. Problems are short sentences; none means the command starts with the scrub.
+function scrubProblems(cmd) {
+  const words = cmd.trim().split(/\s+/);
+  if (words[0] !== "env") return [`does not start with env: ${cmd}`];
+  const unset = [];
+  let i = 1;
+  while (words[i] === "-u" && words[i + 1] !== undefined) { unset.push(words[i + 1]); i += 2; }
+  const problems = SCRUBBED.filter((name) => !unset.includes(name)).map((name) => `the scrub does not unset ${name}`);
+  while (/^[A-Za-z_][A-Za-z0-9_]*=/.test(words[i] ?? "")) i++;
+  if (words[i] !== "node") problems.push(`the scrub is not followed by node: ${cmd}`);
+  return problems;
+}
+
+t("P-10.8 every AC check command in the plan's trace table starts with the R-env env -u scrub, and a command missing one variable fails", (ctx, end) => {
+  const rows = traceTable(fs.readFileSync(PLAN, "utf8"));
+  assert.deepEqual(rows.map((r) => r.ac), AC_IDS, "the trace table holds AC-1 to AC-10, once each");
+  for (const { ac, cmd } of rows) assert.deepEqual(scrubProblems(cmd), [], ac);
+  // controls: a command missing any one of the variables, one that does not begin with env, and one with the scrub after something else
+  const ac6 = rows.find((r) => r.ac === "AC-6").cmd;
+  for (const name of SCRUBBED) {
+    const missing = ac6.replace(` -u ${name}`, "");
+    assert.notEqual(missing, ac6, `${name} is in AC-6's scrub`);
+    assert.deepEqual(scrubProblems(missing), [`the scrub does not unset ${name}`], name);
+  }
+  assert.notDeepEqual(scrubProblems(ac6.replace(/^env( -u \S+)+ /, "")), [], "a command with no scrub");
+  assert.notDeepEqual(scrubProblems(`RT_S01_HEAVY=1 ${ac6}`), [], "a scrub that is not first");
+  assert.notDeepEqual(scrubProblems(ac6.replace(" node ", " bash ")), [], "a scrub that does not lead to node");
+  assert.notDeepEqual(scrubProblems(ac6.replace(/ -u RT_TD /, " -x RT_TD ")), [], "a malformed unset");
+  // the table parser reads rows only: prose and a row without a backticked command are not commands
+  assert.deepEqual(traceTable("| AC-1 | 2 | no command |\ntext `env -u X node`\n"), []);
+  end();
+});
+
+// What the AC-6 run printed, against what an AC check that tests its own checkout at the default seeds prints: `PBT-RUN {root, seeds}`
+// (the guard test of zero-test-property.test.mjs prints it from the receipts runProperty recorded), a summary with no failure and some
+// pass, and none of the alternate copy's code loaded. The default seed of P1 is the one the suite pins (0x5eed01), written out here.
+const DEFAULT_P1_SEED = 0x5eed01;
+const OVERRIDE_SEED = 424242;
+function ownCheckoutProblems(out, copy) {
+  const problems = [];
+  const line = out.split("\n").find((l) => l.startsWith("PBT-RUN "));
+  if (!line) return ["no PBT-RUN line: the run did not reach the suite's guard"];
+  const run = JSON.parse(line.slice("PBT-RUN ".length));
+  if (fs.realpathSync(run.root) !== TRACKER) problems.push(`tested ${run.root}, not this checkout ${TRACKER}`);
+  if (run.root === copy) problems.push("tested the alternate copy");
+  if (run.seeds?.P1 !== DEFAULT_P1_SEED) problems.push(`P1 ran with seed ${run.seeds?.P1}, not the default ${DEFAULT_P1_SEED}`);
+  if (Object.values(run.seeds ?? {}).includes(OVERRIDE_SEED)) problems.push(`a property ran with the exported seed ${OVERRIDE_SEED}`);
+  if (Object.keys(run.seeds ?? {}).length === 0) problems.push("no property ran");
+  if (!/^ℹ fail 0$/m.test(out) || !(Number(out.match(/^ℹ pass (\d+)$/m)?.[1]) > 0)) problems.push("the summary does not show a pass and no failure");
+  return problems;
+}
+
+t("P-10.8 AC-6 run through its scrub with RT_TRACKER_ROOT, RT_ALLOW_TRACKER_ROOT=1 and RT_PBT_SEED exported still tests its own checkout at the default seed", (ctx, end) => {
+  const ac6 = traceTable(fs.readFileSync(PLAN, "utf8")).find((r) => r.ac === "AC-6").cmd;
+  assert.deepEqual(scrubProblems(ac6), []);
+  // a marked alternate copy: a private tracker copy whose checker module records that it was loaded and refuses to judge
+  const copy = makeTrackerCopy("s01-out-alt-copy-");
+  ctx.after(() => fs.rmSync(copy, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(copy, "bin"));
+  fs.writeFileSync(path.join(copy, "bin", "check-delta.mjs"),
+    'import fs from "node:fs";\nimport path from "node:path";\nfs.writeFileSync(path.join(import.meta.dirname, "..", "ALTERNATE-COPY-LOADED"), "");\nexport const checkResult = () => { throw new Error("the alternate copy was used"); };\n');
+  const exported = {
+    RT_TRACKER_ROOT: copy, RT_ALLOW_TRACKER_ROOT: "1", RT_TRACKER_COPY_HANDOFF: handoffEnv(copy), RT_PBT_SEED: String(OVERRIDE_SEED),
+    RT_TD: path.join(copy, "no-such-td"), RT_PBT_RUNS: "3", RT_PBT_PATH: "0", RT_PBT_PROPERTY: "P1", RT_PBT_NO_SHRINK: "1", NODE_TEST_CONTEXT: "child-v8",
+  };
+  const runAc = (cmd) => {
+    const r = spawnSync("bash", ["-c", cmd], { cwd: REPO_ROOT, env: childEnv(exported), encoding: "utf8", timeout: 120_000 });
+    return { status: r.status, out: `${r.stdout}${r.stderr}` };
+  };
+  // the real AC-6 command, scrub included
+  const scrubbed = runAc(ac6);
+  assert.equal(scrubbed.status, 0, scrubbed.out);
+  assert.deepEqual(ownCheckoutProblems(scrubbed.out, copy), [], scrubbed.out);
+  assert.ok(!fs.existsSync(path.join(copy, "ALTERNATE-COPY-LOADED")), "the alternate copy's code was never loaded");
+  // control: the same command without the scrub does not test its own checkout at the default seed, so the observation above is not vacuous
+  const bare = runAc(ac6.replace(/^env( -u \S+)+ /, ""));
+  assert.notDeepEqual(ownCheckoutProblems(bare.out, copy), [], "without the scrub the exported overrides take effect");
   end();
 });
 
 // R-exec: every declared test reached its last statement
 test("guard: executed-count", async () => {
   assert.deepEqual(guard.problems(), [], "declared tests that did not run to their last assertion");
-  assert.equal(guard.declared.length, 5);
+  // the exact tests this file declares, written out by hand (not read from the registrations): one removed or renamed fails here
+  assert.deepEqual(guard.declared.map((d) => d.name).sort(), [
+    "P-10.6 a fixture file with one todo counts as executed (pass+fail+todo) under R-exec",
+    "P-10.7 inside a test the line is a TAP diagnostic naming a fresh directory",
+    "P-10.7 the line names the checkout's HEAD, and reports dirty when a tracked file differs from HEAD",
+    "P-10.7 two consecutive calls create different, empty directories under RT_S01_OUT, and a directory is never reused",
+    "P-10.8 AC-6 run through its scrub with RT_TRACKER_ROOT, RT_ALLOW_TRACKER_ROOT=1 and RT_PBT_SEED exported still tests its own checkout at the default seed",
+    "P-10.8 every AC check command in the plan's trace table starts with the R-env env -u scrub, and a command missing one variable fails",
+    "P-10.9 outside a git checkout it prints no-git in both fields instead of failing",
+  ].sort());
   // calibration: a body that returns early is listed, and its test fails
   const early = execGuard();
   const body = early.wrap("early", (ctx, end) => { if (ctx) return; end(); });
