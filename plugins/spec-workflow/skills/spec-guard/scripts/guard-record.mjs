@@ -676,7 +676,7 @@ function parseRun(stdout, pin) {
 }
 
 // The runner's own record against what it left behind. Returns {ok, reason}.
-export function checkRunner({ stdout, status, signal }, pin, evidenceDir, rules) {
+export function checkRunner({ stdout, status, signal }, pin, evidenceDir, rules, strict = false) {
   const fail = (reason) => ({ ok: false, reason });
   if (signal) return fail(`runner killed by ${signal}`);
   const p = parseRun(stdout, pin);
@@ -698,8 +698,8 @@ export function checkRunner({ stdout, status, signal }, pin, evidenceDir, rules)
     for (const c of p.controls) required.push(controlRun(c));
   } else if (p.outcome === "VIOLATED") required.push("normal");
   for (const run of new Set([...required, ...p.evidence])) {
-    if (!isFile(path.join(evidenceDir, `${pin}.${run}.out`), true)) return fail(`raw output missing for ${run}`);
-    if (!isFile(path.join(evidenceDir, `${pin}.${run}.rc`), true)) return fail(`exit code missing for ${run}`);
+    if (!isFile(path.join(evidenceDir, `${pin}.${run}.out`), strict)) return fail(`raw output missing for ${run}`);
+    if (!isFile(path.join(evidenceDir, `${pin}.${run}.rc`), strict)) return fail(`exit code missing for ${run}`);
   }
   if (p.outcome === "holds") {
     // one distinct, complete evidence run per rule: a run (one Broken config) never covers two rules
@@ -894,7 +894,7 @@ function main(argv) {
         writeNew(path.join(attemptDir, "runner.json"), `${JSON.stringify(runner)}\n`);
         parsed = parseRun(stdout, pin);
         // 3. consistency
-        const chk = checkRunner({ stdout, status: r.status, signal: r.signal }, pin, evDir, model.names);
+        const chk = checkRunner({ stdout, status: r.status, signal: r.signal }, pin, evDir, model.names, true);   // strict: inside the guarded region no stat error reads as "missing"
         if (!chk.ok) consistency = chk.reason;
         else if (JSON.stringify(digestDir(modelDir, true)) !== JSON.stringify(modelBefore)) consistency = "the model changed during the check";
       }
