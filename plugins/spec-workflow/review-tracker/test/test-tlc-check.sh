@@ -663,10 +663,10 @@ mk2 broken-violated
 run P-3.1 models/c
 is "two rules, Broken.cfg violates AtMostOneCharge, no Broken.NoRetryWithoutTimeout.cfg: exit 2" 2 $RC
 is "...not checked, naming the rule and the file to add" "P-3.1: NOT CHECKED (no broken config violates NoRetryWithoutTimeout: add Broken.NoRetryWithoutTimeout.cfg (Normal.cfg with the guard of NoRetryWithoutTimeout switched off))" "$(last_line)"
-is "...TLC ran 3 times (normal, witness, Broken.cfg)" 3 "$(calls)"
+is "...refused from the files alone: TLC never ran (two rules lack a file, Broken.cfg covers at most one)" 0 "$(calls)"
 is "...exactly one outcome line" 1 "$(count_outcomes)"
 lacks "...and no line says holds" ": holds" "$OUT"
-is "...one negative control, the first rule's" "P-3.1: negative control: AtMostOneCharge <- Broken.cfg (constant UseKey)" "$(print -r -- "$OUT" | grep 'negative control:')"
+is "...and no negative control is credited" 0 "$(print -r -- "$OUT" | grep -c 'negative control:')"
 
 kase per-rule P-3.2 "both rules have a negative control"
 mk2 broken-violated; second Broken.NoRetryWithoutTimeout.cfg broken-second-rule-violated TRUE FALSE 2
@@ -716,10 +716,11 @@ is "...credit to NoRetryWithoutTimeout from Broken.cfg" 1 "$(occurs 'P-3.1: nega
 is "...credit to AtMostOneCharge from its own file" 1 "$(occurs 'P-3.1: negative control: AtMostOneCharge <- Broken.AtMostOneCharge.cfg (constant UseKey)')"
 is "...TLC ran 4 times" 4 "$(calls)"
 
-kase per-rule P-3.1 "...and without that file the first rule is named"
+kase per-rule P-3.1 "...and with no file for either rule the second rule is named, before any TLC run"
 mk2 broken-second-rule-violated
 run P-3.1 models/c
-is "Broken.cfg violates NoRetryWithoutTimeout and there is no Broken.AtMostOneCharge.cfg: names the first rule" "P-3.1: NOT CHECKED (no broken config violates AtMostOneCharge: add Broken.AtMostOneCharge.cfg (Normal.cfg with the guard of AtMostOneCharge switched off))" "$(last_line)"
+is "no Broken.<rule>.cfg for either rule: names the second rule (Broken.cfg is left the first)" "P-3.1: NOT CHECKED (no broken config violates NoRetryWithoutTimeout: add Broken.NoRetryWithoutTimeout.cfg (Normal.cfg with the guard of NoRetryWithoutTimeout switched off))" "$(last_line)"
+is "...TLC never ran" 0 "$(calls)"
 
 kase per-rule P-3.2 "a file for a rule Broken.cfg already violates is never run"
 mk2 broken-violated; second Broken.NoRetryWithoutTimeout.cfg broken-second-rule-violated TRUE FALSE 2; second Broken.AtMostOneCharge.cfg broken-clean FALSE TRUE 2

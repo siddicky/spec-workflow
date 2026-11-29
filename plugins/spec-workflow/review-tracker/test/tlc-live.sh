@@ -45,7 +45,7 @@ is "...exit 0" 0 $RC
 is "...and the copy holds only the files it started with" "" "$(cd $W/self && ls -A | grep -v '^\(Broken.cfg\|Checkout.tla\|Normal.cfg\|Property.md\|Rules.tla\|tlc-check.sh\)$')"
 
 print "== a rule that is false in the normal configuration =="
-mkdir -p $W/violated; cp $MODEL/* $W/violated/; cp $MODEL/Broken.cfg $W/violated/Normal.cfg
+mkdir -p $W/violated; cp $MODEL/* $W/violated/; cp $MODEL/Normal.cfg $W/violated/Broken.cfg; cp $MODEL/Broken.cfg $W/violated/Normal.cfg   # the two configs trade places: one constant apart
 OUT=$(sh $RUNNER P-3.1 $W/violated 2>&1); RC=$?
 is "P-3.1: VIOLATED" "P-3.1: VIOLATED" "${OUT##*$'\n'}"
 is "...exit 1" 1 $RC
@@ -53,6 +53,7 @@ check "...with the double charge on the path" "charges = 2" "$OUT"
 
 print "== a model whose witness cannot happen (no retry) =="
 mkdir -p $W/noretry; cp $MODEL/* $W/noretry/; sed 's/MaxAttempts = 2/MaxAttempts = 1/' $MODEL/Normal.cfg > $W/noretry/Normal.cfg
+sed 's/MaxAttempts = 2/MaxAttempts = 1/' $MODEL/Broken.cfg > $W/noretry/Broken.cfg   # still one constant (UseKey) from Normal.cfg
 OUT=$(sh $RUNNER P-3.1 $W/noretry 2>&1); RC=$?
 check "the witness is never reached: not checked" "P-3.1: NOT CHECKED (witness never reached" "${OUT##*$'\n'}"
 is "...exit 2" 2 $RC
@@ -60,7 +61,7 @@ is "...exit 2" 2 $RC
 print "== the recording script, with the real checker =="
 RECORD=$TD/../../skills/spec-guard/scripts/guard-record.mjs
 G=$W/guard; mkdir -p $G/specs $G/broken $G/asis
-cp $MODEL/* $G/asis/; cp $MODEL/* $G/broken/; cp $MODEL/Broken.cfg $G/broken/Normal.cfg   # the rule is false in the normal bounds
+cp $MODEL/* $G/asis/; cp $MODEL/* $G/broken/; cp $MODEL/Broken.cfg $G/broken/Normal.cfg; cp $MODEL/Normal.cfg $G/broken/Broken.cfg   # the rule is false in the normal bounds; the configs trade places
 print '{"kind":"implement","slug":"live","status":"closed","outcome":"complete"}' > $G/tracker.json
 printf '%s\n' '# Known issues: live' '' '| KI | From | Trigger | Signal in production | Fix if it happens | Status |' '|---|---|---|---|---|---|' \
   '| KI-1 | plan F-1 | a retry after a timeout | two charges | send the key | open |' \

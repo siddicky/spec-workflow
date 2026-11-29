@@ -715,6 +715,17 @@ pin_refusal() {
     broken_plan "$1" "$bc"
     [ -z "$BP_REFUSE" ] || { PREFUSE=$BP_REFUSE; return; }
   done
+  # the rule-to-control mapping, also decided from the files: Broken.cfg can violate at most one rule, so every other rule
+  # needs a Broken.<rule>.cfg of its own; two rules without one can never both be covered. Which rule Broken.cfg violates is
+  # known only after a TLC run, so the refusal names the second rule without a file (the first is left to Broken.cfg)
+  lacking=""; nlack=0
+  for r in $RULES; do
+    [ -f "$1/Broken.$r.cfg" ] && continue
+    nlack=$((nlack + 1)); [ "$nlack" -ne 2 ] || lacking=$r
+  done
+  if [ "$nlack" -gt 1 ]; then
+    PREFUSE="no broken config violates $lacking: add Broken.$lacking.cfg (Normal.cfg with the guard of $lacking switched off)"; return
+  fi
 }
 
 check_pin() {

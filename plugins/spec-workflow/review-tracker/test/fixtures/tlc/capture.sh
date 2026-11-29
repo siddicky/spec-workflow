@@ -50,8 +50,13 @@ MATCHED=0
 edit() { awk "$2" "$1" > "$1.new" && mv "$1.new" "$1"; }
 
 v_example() { :; }
-v_normal_is_broken() { cp Broken.cfg Normal.cfg; }                         # the rule fails in the normal configuration
-v_no_retries() { edit Normal.cfg '{ sub(/MaxAttempts = 2/, "MaxAttempts = 1"); print }'; }   # the witness cannot happen
+# the rule fails in the normal configuration: the two configs trade places, so Broken.cfg is still one constant (UseKey) away
+v_normal_is_broken() { cp Normal.cfg Swap.cfg; cp Broken.cfg Normal.cfg; mv Swap.cfg Broken.cfg; }
+# the witness cannot happen: both configs lower MaxAttempts, so Broken.cfg still differs from Normal.cfg in UseKey alone
+v_no_retries() {
+  edit Normal.cfg '{ sub(/MaxAttempts = 2/, "MaxAttempts = 1"); print }'
+  edit Broken.cfg '{ sub(/MaxAttempts = 2/, "MaxAttempts = 1"); print }'
+}
 v_broken_is_normal() { cp Normal.cfg Broken.cfg; }                         # the guard is switched off in name only
 v_broken_deadlocks() { edit Checkout.tla '{ print } /^Finished ==/ { getline; print; print "  /\\ UseKey" }'; }
 v_syntax_error() { edit Checkout.tla '/^  \/\\ client = "idle"/ { print "  /\\ client = "; next } { print }'; }
