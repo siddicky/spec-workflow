@@ -9,17 +9,15 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { childEnv, execGuard } from "./helpers/node-report.mjs";
 import { s01Out } from "./helpers/s01-out.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const HELPER = pathToFileURL(path.join(HERE, "helpers", "s01-out.mjs")).href;
 
-const declared = [];
-const finished = new Set();
-function t(name, fn) {
-  declared.push(name);
-  test(name, async (ctx) => { await fn(ctx); finished.add(name); });
-}
+// R-exec: a test counts as run only when its body reaches its last statement, which calls end()
+const guard = execGuard();
+function t(name, fn) { test(name, guard.wrap(name, fn)); }
 
 const QUIET = { diagnostic() {} };
 const realTmp = (ctx, prefix) => {
@@ -28,13 +26,7 @@ const realTmp = (ctx, prefix) => {
   return dir;
 };
 
-// R-child: a child never inherits an override that could point it at another checkout, nor the test runner's context.
-const SCRUBBED = /^(?:NODE_TEST_CONTEXT|RT_TD|RT_TRACKER_ROOT|RT_ALLOW_TRACKER_ROOT|RT_IMPL_SEQ_DIR|RT_PBT_[A-Z_]+|RT_S01_OUT|GIT_[A-Z_]+)$/;
-function childEnv(extra = {}) {
-  const env = {};
-  for (const [k, v] of Object.entries(process.env)) if (!SCRUBBED.test(k)) env[k] = v;
-  return { ...env, ...extra };
-}
+// R-child: every child starts from childEnv() (helpers/node-report.mjs), which drops the overrides that could point it at another checkout.
 function git(cwd, ...args) {
   const r = spawnSync("git", ["-c", "user.name=s01", "-c", "user.email=s01@example.invalid", "-c", "commit.gpgsign=false", ...args], { cwd, env: childEnv(), encoding: "utf8" });
   assert.equal(r.status, 0, `git ${args.join(" ")}: ${r.stderr}`);
@@ -66,7 +58,7 @@ function scratchRepo(ctx) {
   return repo;
 }
 
-t("P-10.7 two consecutive calls create different, empty directories under RT_S01_OUT, and a directory is never reused", (ctx) => {
+t("P-10.7 two consecutive calls create different, empty directories under RT_S01_OUT, and a directory is never reused", (ctx, end) => {
   const base = realTmp(ctx, "s01-out-base-");
   const cwd = realTmp(ctx, "s01-out-cwd-");
   const a = runHelper("AC-7", { cwd, base, ceiling: path.dirname(cwd) });
@@ -99,9 +91,10 @@ t("P-10.7 two consecutive calls create different, empty directories under RT_S01
   // a name that could escape the base is refused
   assert.throws(() => s01Out("../x", { base, cwd, t: QUIET }), /AC name/);
   assert.throws(() => s01Out("", { base, cwd, t: QUIET }), /AC name/);
+  end();
 });
 
-t("P-10.7 the line names the checkout's HEAD, and reports dirty when a tracked file differs from HEAD", (ctx) => {
+t("P-10.7 the line names the checkout's HEAD, and reports dirty when a tracked file differs from HEAD", (ctx, end) => {
   const repo = scratchRepo(ctx);
   const base = realTmp(ctx, "s01-out-base-");
   const head = git(repo, "rev-parse", "HEAD");
@@ -133,9 +126,10 @@ t("P-10.7 the line names the checkout's HEAD, and reports dirty when a tracked f
   // asked from a subdirectory, it is the same checkout
   fs.mkdirSync(path.join(repo, "sub"));
   assert.equal(runHelper("AC-10", { cwd: path.join(repo, "sub"), base }).head, next);
+  end();
 });
 
-t("P-10.9 outside a git checkout it prints no-git in both fields instead of failing", (ctx) => {
+t("P-10.9 outside a git checkout it prints no-git in both fields instead of failing", (ctx, end) => {
   const base = realTmp(ctx, "s01-out-base-");
   const plain = realTmp(ctx, "s01-out-plain-"); // a deployment snapshot: no .git
   const none = runHelper("AC-10", { cwd: plain, base, ceiling: path.dirname(plain) });
@@ -149,9 +143,10 @@ t("P-10.9 outside a git checkout it prints no-git in both fields instead of fail
   git(empty, "init", "-q");
   const unborn = runHelper("AC-10", { cwd: empty, base });
   assert.deepEqual([unborn.head, unborn.state], ["no-git", "no-git"]);
+  end();
 });
 
-t("P-10.7 inside a test the line is a TAP diagnostic naming a fresh directory", (ctx) => {
+t("P-10.7 inside a test the line is a TAP diagnostic naming a fresh directory", (ctx, end) => {
   const base = realTmp(ctx, "s01-out-base-");
   const lines = [];
   const dir = s01Out("AC-10", { t: { diagnostic: (l) => lines.push(l) }, base });
@@ -163,6 +158,7 @@ t("P-10.7 inside a test the line is a TAP diagnostic naming a fresh directory", 
   const real = s01Out("AC-10", { t: ctx });
   assert.ok(fs.statSync(real).isDirectory());
   fs.writeFileSync(path.join(real, "bundle.json"), `${JSON.stringify({ files: ["bundle.json"] })}\n`);
+  end();
 });
 
 // R-exec counts a test as executed when it passed, failed or was a todo; Node prints a todo under `# todo`, not under `# pass`.
@@ -172,7 +168,7 @@ function tapCounts(text) {
 }
 const executedCount = (c) => c.pass + c.fail + c.todo;
 
-t("P-10.6 a fixture file with one todo counts as executed (pass+fail+todo) under R-exec", (ctx) => {
+t("P-10.6 a fixture file with one todo counts as executed (pass+fail+todo) under R-exec", (ctx, end) => {
   const dir = realTmp(ctx, "s01-out-todo-");
   const run = (name, body) => {
     fs.writeFileSync(path.join(dir, name), body);
@@ -193,11 +189,16 @@ t("P-10.6 a fixture file with one todo counts as executed (pass+fail+todo) under
   const failing = run("failing.test.mjs", `${header}test.todo("known issue", () => { throw new Error("known"); });\n`);
   assert.equal(failing.status, 0);
   assert.equal(executedCount(failing.counts), 1);
+  end();
 });
 
-// R-exec: every declared test ran to its last assertion
-test("guard: executed-count", () => {
-  const missing = declared.filter((name) => !finished.has(name));
-  assert.deepEqual(missing, [], "declared tests that did not run to their last assertion");
-  assert.equal(declared.length, 5);
+// R-exec: every declared test reached its last statement
+test("guard: executed-count", async () => {
+  assert.deepEqual(guard.problems(), [], "declared tests that did not run to their last assertion");
+  assert.equal(guard.declared.length, 5);
+  // calibration: a body that returns early is listed, and its test fails
+  const early = execGuard();
+  const body = early.wrap("early", (ctx, end) => { if (ctx) return; end(); });
+  await assert.rejects(body(true), /returned before its last statement/);
+  assert.deepEqual(early.problems(), ["early"]);
 });

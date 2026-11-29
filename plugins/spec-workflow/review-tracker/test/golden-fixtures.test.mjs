@@ -13,6 +13,7 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { childEnv, execGuard } from "./helpers/node-report.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const FIXTURES_DIR = path.join(HERE, "fixtures");
@@ -44,11 +45,7 @@ const SOURCE = { base: BASE, fixes: FIXES, words: MENTION_WORDS, scan: SCAN, spe
 
 // ---- generators (the only code that reads git history)
 // generators:begin
-const GIT_ENV = () => {
-  const env = { ...process.env };
-  for (const k of Object.keys(env)) if (/^GIT_/.test(k)) delete env[k];
-  return env;
-};
+const GIT_ENV = () => childEnv();
 function git(cwd, args, { input, raw = false } = {}) {
   const r = spawnSync("git", ["-c", "core.quotepath=off", ...args], { cwd, env: GIT_ENV(), input: input === undefined ? undefined : Buffer.from(input), encoding: raw ? "buffer" : "utf8", maxBuffer: 256 * 1024 * 1024 });
   if (r.status !== 0) throw new Error(`git ${args.join(" ")}: ${r.error?.message ?? String(r.stderr)}`);
@@ -172,15 +169,14 @@ function provenanceProblems(src, planText) {
   return problems;
 }
 
-const declared = [];
-const finished = new Set();
+// R-exec: a test counts as run only when its body reaches its last statement, which calls end()
+const guard = execGuard();
 function t(name, options, fn) {
   if (typeof options === "function") [options, fn] = [{}, options];
-  declared.push({ name, skip: Boolean(options.skip) });
-  test(name, options, async (ctx) => { await fn(ctx); finished.add(name); });
+  test(name, options, guard.wrap(name, fn, { skip: options.skip }));
 }
 
-t("P-9.4 fixture digests", () => {
+t("P-9.4 fixture digests", (ctx, end) => {
   for (const s of SPECS) {
     const bytes = fixtureBytes(s.file);
     assert.ok(bytes.length > 0, `${s.file} is empty`);
@@ -192,9 +188,10 @@ t("P-9.4 fixture digests", () => {
     assert.notEqual(sha256(changed), s.sha256, `${s.file}: a one-byte change kept the digest`);
   }
   assert.deepEqual(fs.readdirSync(FIXTURES_DIR).filter((f) => SPECS.some((s) => s.file === f)).sort(), SPECS.map((s) => s.file).sort());
+  end();
 });
 
-t("P-9.4 provenance", () => {
+t("P-9.4 provenance", (ctx, end) => {
   const planText = fs.readFileSync(PLAN, "utf8");
   assert.deepEqual(provenanceProblems(SOURCE, planText), []);
   // controls: pointing the regeneration at another commit, file or command contradicts the plan
@@ -206,12 +203,13 @@ t("P-9.4 provenance", () => {
   assert.notDeepEqual(provenanceProblems(other({ fixes: FIXES.map((f, i) => (i === 2 ? { ...f, files: f.files.slice(1) } : f)) }), planText), []);
   assert.notDeepEqual(provenanceProblems(other({ specs: SPECS.map((s, i) => (i === 0 ? { ...s, command: s.command.replace(BASE.short, "8de97be") } : s)) }), planText), []);
   assert.notDeepEqual(provenanceProblems(other({ words: ["cargo", "rustc"] }), planText), []);
+  end();
 });
 
 const probe = spawnSync("git", ["rev-parse", "--is-inside-work-tree"], { cwd: HERE, env: GIT_ENV(), encoding: "utf8" });
 const IN_GIT = probe.status === 0 && probe.stdout.trim() === "true";
 // skipped only outside a git checkout (a deployment snapshot has no .git); a linked worktree counts as a checkout
-t("P-9.4 regeneration", { skip: IN_GIT ? false : "not inside a git checkout" }, () => {
+t("P-9.4 regeneration", { skip: IN_GIT ? false : "not inside a git checkout" }, (ctx, end) => {
   const top = git(HERE, ["rev-parse", "--show-toplevel"]).trim();
   for (const s of SPECS) {
     const bytes = GENERATORS[s.file](top, s, SOURCE);
@@ -223,13 +221,15 @@ t("P-9.4 regeneration", { skip: IN_GIT ? false : "not inside a git checkout" }, 
   assert.throws(() => generateBase(top, SPECS[0], ghost), /missing/);
   assert.throws(() => generateMentions(top, SPECS[2], ghost), /missing/);
   assert.throws(() => generateHunks(top, SPECS[1], { ...SOURCE, fixes: [{ ...FIXES[0], full: ghost.base.full }] }), /missing/);
+  end();
 });
 
-// R-exec: every declared test ran its body, apart from the one regeneration skip outside a git checkout
+// R-exec: every declared test reached its last statement, apart from the one regeneration skip outside a git checkout
 test("guard: executed-count", () => {
-  const unexpectedSkips = declared.filter((d) => d.skip && !(d.name === "P-9.4 regeneration" && !IN_GIT));
-  assert.deepEqual(unexpectedSkips, []);
-  const missing = declared.filter((d) => !d.skip && !finished.has(d.name)).map((d) => d.name);
-  assert.deepEqual(missing, [], "declared tests that did not run to their last assertion");
-  assert.equal(declared.length, 3);
+  assert.deepEqual(guard.problems((name) => name === "P-9.4 regeneration" && !IN_GIT), [], "declared tests that did not run to their last assertion");
+  assert.equal(guard.declared.length, 3);
+  // calibration: a body that returns early is listed
+  const early = execGuard();
+  const body = early.wrap("early", (ctx, end) => { if (ctx) return; end(); });
+  return assert.rejects(body(true), /returned before its last statement/).then(() => assert.deepEqual(early.problems(), ["early"]));
 });

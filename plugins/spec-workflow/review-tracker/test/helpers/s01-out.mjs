@@ -9,14 +9,13 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
+import { childEnv } from "./node-report.mjs";
 
 const NO_GIT = "no-git";
 
 // git's answer in `cwd`, or null when it has none (not a checkout, no commit yet, git missing)
 function git(cwd, args) {
-  const env = { ...process.env };
-  for (const k of Object.keys(env)) if (/^GIT_(?:DIR|WORK_TREE|INDEX_FILE|COMMON_DIR|PREFIX|OBJECT_DIRECTORY)$/.test(k)) delete env[k];
-  const r = spawnSync("git", args, { cwd, env, encoding: "utf8" });
+  const r = spawnSync("git", args, { cwd, env: childEnv(), encoding: "utf8" });
   return r.status === 0 ? r.stdout : null;
 }
 

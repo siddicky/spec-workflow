@@ -173,7 +173,8 @@ export function runProperty(name, arb, predicate, options = {}) {
   if (!result.failed) return result;
   console.log(`PBT-REPLAY ${JSON.stringify({ property: name, seed: result.seed, path: result.path, counterexample: result.counterexample })}`);
   const reason = result.error ? String(result.error.message ?? result.error).split("\n")[0] : "the predicate returned false";
-  throw new Error(`property ${name} failed after ${result.evaluated} cases (seed ${result.seed}, ${result.shrunk} shrinks): ${reason}`, { cause: result.error ?? undefined });
+  // pbtFailed tells a property that failed (its counterexample is printed) from one that broke a count rule or could not run
+  throw Object.assign(new Error(`property ${name} failed after ${result.evaluated} cases (seed ${result.seed}, ${result.shrunk} shrinks): ${reason}`, { cause: result.error ?? undefined }), { pbtFailed: true });
 }
 
 // For the tests of this module: the same run against an explicit configuration, without printing.

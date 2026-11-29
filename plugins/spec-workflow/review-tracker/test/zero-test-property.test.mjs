@@ -13,6 +13,10 @@
 //   P3  a Node run with at least one executed passing test and no failure is accepted (Node reporters only: the only builders
 //       calibrated against what the installed node prints, see the calibration test).
 //   P4  a log with no runner summary and no non-run phrase is never accepted for a test kind.
+// A property may pass only because the behaviour it names held: every row is built by one valid-row builder (checkOf: a valid check for
+// every kind, a manual-evidence row carries its evidence and revision), and each property has a control, the same row with executed
+// tests, which must be accepted. So a refusal of a zero-test row can only come from the zero-test rule. The model counts what the runner
+// executes: with --test-name-pattern a test counts only when its title matches one of the patterns (any match, as a regular expression).
 // Shapes the rule refuses on purpose are kept out of P3: a test titled like a file (a test-file extension, an operand's basename,
 // an absolute path) and an operand with an expansion (verification-integrity KI-1, KI-3, KI-8; harness-realign KI-54).
 //
@@ -26,7 +30,7 @@ import { spawnSync } from "node:child_process";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { checkWith, classPreserving, COPY_MARKER, fc, importRT, readPbtEnv, runProperty, selected } from "./helpers/pbt.mjs";
-import { nodeReportLog } from "./helpers/node-report.mjs";
+import { childEnv, execGuard, nodeReportLog } from "./helpers/node-report.mjs";
 
 const { checkResult } = await importRT("bin/check-delta.mjs");
 
@@ -34,17 +38,19 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 const SELF = fileURLToPath(import.meta.url);
 
 // ---- the run model
-// A run: { reporter, kind, wrap, strict, exit, shape, pattern, verbose, files }.
+// A run: { reporter, kind, wrap, strict, exit, shape, patterns, verbose, files }.
 //   reporter  who printed the log (REPORTERS below)
 //   kind      the check's kind tag: a test kind, another kind, or "untagged"
 //   wrap      which way of wrapping or relaying the command (WRAPS)
 //   strict    whether the check is run with require_ran
 //   shape     "log": the runner ran and printed its report; "no-summary": it died before printing any result (only a banner)
-//   pattern   a name filter was given (Node: --test-name-pattern); a "filtered" file then has tests the filter dropped
+//   patterns  name filters on the command line (Node: one --test-name-pattern each; a regular expression, or /re/flags): a test runs
+//             only when its title matches at least one of them (no filter: every test runs)
 //   verbose   go test -v
-//   files     [{ name, kind: "tests"|"filtered"|"none", cached, tests: [{ title, outcome }] }]: a "tests" file's tests ran (or were
-//             skipped, pending, todo, or replayed from the cache); a "filtered" file has tests, but the filter matched none of
-//             them; a "none" file registers no test. Node reports both as one passing entry named after the file.
+//   files     [{ name, kind: "tests"|"none", cached, tests: [{ title, outcome }] }]: a "tests" file registers its tests, which run (or are
+//             skipped, pending, todo, or replayed from the cache) when their title passes the filters; a file whose tests all fail the
+//             filters is reported as one passing entry named after the file (viewOf calls it "filtered"); a "none" file registers no
+//             test, and Node reports it the same way.
 //   outcome   pass | fail | skip | todo (Node) | pending (rspec, mocha)
 const NODE = ["node-tap", "node-spec"];
 const REPORTER_NAMES = ["node-tap", "node-spec", "pytest", "jest", "vitest", "go", "cargo", "unittest", "rspec", "mocha"];
@@ -53,7 +59,19 @@ const extraOf = (reporter) => EXTRA[reporter] ?? ["skip"];
 const KINDS = ["behavioral_test", "regression_check", "static_assertion", "manual_evidence", "untagged"];
 const TEST_KINDS = ["behavioral_test", "regression_check"];
 
-const liveFiles = (run) => run.files.filter((f) => f.kind === "tests");
+// The name filters the generator uses: plain words, an anchor, a wildcard, an alternation and a /re/i literal
+const PATTERNS = ["keep", "^keep", "k.*p", "ke+p|drop", "/KEEP/i"];
+// the regular expression Node builds from one --test-name-pattern value
+const patternRe = (p) => { const m = /^\/(.*)\/([a-z]*)$/.exec(p); return m ? new RegExp(m[1], m[2]) : new RegExp(p); };
+const runsTitle = (run, title) => run.patterns.length === 0 || run.patterns.some((p) => patternRe(p).test(title));
+// the run as the runner saw it: tests the filters drop are never reported, and a file left with none is the "filtered" entry
+const viewOf = (run) => ({ ...run, files: run.files.map((f) => {
+  if (f.kind !== "tests") return f;
+  const kept = f.tests.filter((x) => runsTitle(run, x.title));
+  return kept.length ? { ...f, tests: kept } : { ...f, kind: "filtered" };
+}) });
+
+const liveFiles = (run) => viewOf(run).files.filter((f) => f.kind === "tests");
 const liveTests = (run) => liveFiles(run).flatMap((f) => f.tests);
 const countOf = (tests, outcome) => tests.filter((x) => x.outcome === outcome).length;
 const failedOf = (run) => countOf(liveTests(run), "fail");
@@ -62,8 +80,9 @@ const failedOf = (run) => countOf(liveTests(run), "fail");
 const KNOWN_ISSUE_CASES = ["all-skipped", "all-pending", "cached"];
 
 // modelOf(run): what the run model says about a generated run, from the run alone.
-//   qualifying   test bodies that actually executed on this invocation: a passed or failed test of a file the runner ran, not
-//                skipped, pending, todo or replayed from a cache; none when the runner died before printing its result
+//   qualifying   test bodies that actually executed on this invocation: a passed or failed test, whose title the name filters let
+//                through, of a file the runner ran, not skipped, pending, todo or replayed from a cache; none when the runner died
+//                before printing its result
 //   zeroCase     why nothing qualifies (null when something does)
 //   nodeReport   the log is Node's own report
 //   eligible     for P1 in require_ran mode: nothing qualifies, and either the log is Node's report (every kind) or the kind is a
@@ -72,12 +91,13 @@ const KNOWN_ISSUE_CASES = ["all-skipped", "all-pending", "cached"];
 //   cls          the failure class a shrink must keep
 export function modelOf(run) {
   const died = run.shape === "no-summary";
-  const qualifying = died ? 0 : liveFiles(run).filter((f) => !f.cached).reduce((n, f) => n + countOf(f.tests, "pass") + countOf(f.tests, "fail"), 0);
+  const view = viewOf(run);
+  const qualifying = died ? 0 : view.files.filter((f) => f.kind === "tests" && !f.cached).reduce((n, f) => n + countOf(f.tests, "pass") + countOf(f.tests, "fail"), 0);
   let zeroCase = null;
   if (qualifying === 0) {
     const total = liveTests(run).length;
     if (died) zeroCase = "missing-summary";
-    else if (total === 0) zeroCase = run.files.some((f) => f.kind === "filtered") ? "filtered" : "zero";
+    else if (total === 0) zeroCase = view.files.some((f) => f.kind === "filtered") ? "filtered" : "zero";
     else if (liveFiles(run).some((f) => f.cached)) zeroCase = "cached";
     else zeroCase = EXTRA[run.reporter]?.includes("pending") ? "all-pending" : "all-skipped";
   }
@@ -138,6 +158,9 @@ function nodeSpec(run) {
   return out.join("\n") + "\n";
 }
 
+// go test prints a count only with -v (a package footer alone says a package passed, not that a test ran), so a require_ran row of go is
+// a -v run: the valid row for that mode, whatever the generator drew for `verbose`
+const verboseOf = (run) => run.verbose || (run.strict && run.reporter === "go");
 const stem = (name) => name.slice(name.lastIndexOf("/") + 1).replace(/\.[^.]+(?:\.[^.]+)?$/, "");
 const testId = (x) => x.title.replace(/ /g, "_");
 
@@ -171,11 +194,11 @@ function go(run) {
   for (const f of run.files) {
     const pkg = `example.com/pkg/${stem(f.name)}`;
     if (f.kind === "none") { lines.push(`?   \t${pkg}\t[no test files]`); continue; }
-    if (f.kind === "filtered") { if (run.verbose) lines.push("testing: warning: no tests to run", "PASS"); lines.push(`ok  \t${pkg}\t0.002s [no tests to run]`); continue; }
+    if (f.kind === "filtered") { if (verboseOf(run)) lines.push("testing: warning: no tests to run", "PASS"); lines.push(`ok  \t${pkg}\t0.002s [no tests to run]`); continue; }
     const failed = f.tests.some((x) => x.outcome === "fail");
-    if (run.verbose) for (const x of f.tests) lines.push(`=== RUN   Test_${testId(x)}`, `--- ${{ pass: "PASS", fail: "FAIL", skip: "SKIP" }[x.outcome]}: Test_${testId(x)} (0.00s)`);
+    if (verboseOf(run)) for (const x of f.tests) lines.push(`=== RUN   Test_${testId(x)}`, `--- ${{ pass: "PASS", fail: "FAIL", skip: "SKIP" }[x.outcome]}: Test_${testId(x)} (0.00s)`);
     if (failed) { anyFail = true; lines.push("FAIL", `FAIL\t${pkg}\t0.003s`); }
-    else { if (run.verbose) lines.push("PASS"); lines.push(`ok  \t${pkg}\t${f.cached ? "(cached)" : "0.003s"}`); }
+    else { if (verboseOf(run)) lines.push("PASS"); lines.push(`ok  \t${pkg}\t${f.cached ? "(cached)" : "0.003s"}`); }
   }
   if (anyFail) lines.push("FAIL");
   return `${lines.join("\n")}\n`;
@@ -206,14 +229,14 @@ function mocha(run) {
   return `\n  ${countOf(t, "pass")} passing (5ms)\n${pending ? `  ${pending} pending\n` : ""}${failed ? `  ${failed} failing\n` : ""}`;
 }
 
-const nodeCmd = (run, reporter) => ["node", "--test", ...(reporter === "tap" ? ["--test-reporter=tap"] : []), ...(run.pattern ? ["--test-name-pattern=keep"] : []), ...run.files.map((f) => f.name)].join(" ");
+const nodeCmd = (run, reporter) => ["node", "--test", ...(reporter === "tap" ? ["--test-reporter=tap"] : []), ...run.patterns.map((p) => `--test-name-pattern="${p}"`), ...run.files.map((f) => f.name)].join(" ");
 const REPORTERS = {
   "node-tap": { build: nodeTap, base: (run) => nodeCmd(run, "tap"), banner: "TAP version 13\n" },
   "node-spec": { build: nodeSpec, base: (run) => nodeCmd(run, "spec"), banner: "" },
   pytest: { build: pytest, base: (run) => `pytest ${run.files.map((f) => f.name).join(" ")}`, banner: "============================= test session starts ==============================\nplatform linux -- Python 3.12.3, pytest-8.1.1\n" },
   jest: { build: jest, base: () => "npx jest", banner: "Determining test suites to run...\n" },
   vitest: { build: vitest, base: () => "npx vitest run", banner: " RUN  v1.6.0 /work\n" },
-  go: { build: go, base: (run) => `go test ${run.verbose ? "-v " : ""}./...`, banner: "go: downloading example.com/dep v1.0.0\n" },
+  go: { build: go, base: (run) => `go test ${verboseOf(run) ? "-v " : ""}./...`, banner: "go: downloading example.com/dep v1.0.0\n" },
   cargo: { build: cargo, base: () => "cargo test", banner: "   Compiling pkg v0.1.0 (/work)\n    Finished test profile [unoptimized + debuginfo] target(s) in 1.20s\n" },
   unittest: { build: unittest, base: () => "python3 -m unittest", banner: "" },
   rspec: { build: rspec, base: () => "bundle exec rspec", banner: "Run options: include {:focus=>true}\n" },
@@ -229,82 +252,114 @@ const WRAPS = [
 ];
 const baseCmd = (run) => REPORTERS[run.reporter].base(run);
 const wrappedCmd = (run) => WRAPS[run.wrap % WRAPS.length](baseCmd(run));
-const logOf = (run) => (run.shape === "no-summary" ? REPORTERS[run.reporter].banner : REPORTERS[run.reporter].build(run));
+const logOf = (run) => (run.shape === "no-summary" ? REPORTERS[run.reporter].banner : REPORTERS[run.reporter].build(viewOf(run)));
 const kindTag = (run) => (run.kind === "untagged" ? undefined : run.kind);
 
 // ---- arbitraries
 const word = fc.stringMatching(/^[a-z]{3,8}$/);
-const title = fc.array(word, { minLength: 1, maxLength: 3 }).map((w) => w.join(" ")); // no dot, no slash: never a file's shape
+// a title has no dot and no slash: never a file's shape. Some words are the ones the name filters look for, so a generated title
+// matches a filter or not; plainTitle never carries one of them (a filter such as k.*p can still match a plain word: the model decides).
+const FLAVOR = ["keep", "keeper", "kept", "drop", "dropped", "keepsake"];
+const titleOf = (words) => fc.array(words, { minLength: 1, maxLength: 3 }).map((w) => w.join(" "));
+const title = titleOf(fc.oneof({ weight: 3, arbitrary: word }, { weight: 2, arbitrary: fc.constantFrom(...FLAVOR) }));
+const plainTitle = titleOf(word);
 const fileName = fc.tuple(fc.constantFrom("", "test/", "tests/unit/"), fc.stringMatching(/^[a-z]{1,6}$/), fc.constantFrom(".test.mjs", ".test.js", ".spec.ts", ".test.cjs"))
   .map(([dir, base, ext]) => `${dir}${base}${ext}`);
 const outcomesOf = (reporter) => ["pass", "pass", "pass", "pass", "fail", ...extraOf(reporter)]; // mostly passing
+const patternsArb = fc.oneof({ weight: 2, arbitrary: fc.constant([]) }, { weight: 3, arbitrary: fc.uniqueArray(fc.constantFrom(...PATTERNS), { minLength: 1, maxLength: 2 }) });
+const somePatterns = fc.uniqueArray(fc.constantFrom(...PATTERNS), { minLength: 1, maxLength: 2 });
 
 // a file; `cached` only for go, and a cached package replays results that passed
-const fileArb = (reporter, kinds, outcomes) => fc.record({
+const fileArb = (reporter, kinds, outcomes, titles = title) => fc.record({
   name: fileName,
   kind: fc.constantFrom(...kinds),
   cached: reporter === "go" ? fc.boolean() : fc.constant(false),
-  tests: fc.array(fc.record({ title, outcome: fc.constantFrom(...outcomes) }), { minLength: 1, maxLength: 4 }),
+  tests: fc.array(fc.record({ title: titles, outcome: fc.constantFrom(...outcomes) }), { minLength: 1, maxLength: 4 }),
 }).map((f) => (f.cached && f.kind === "tests" ? { ...f, tests: f.tests.map((x) => (x.outcome === "fail" ? { ...x, outcome: "pass" } : x)) } : { ...f, cached: f.cached && f.kind === "tests" }));
 const uniqueFiles = (arb, min, max = 4) => fc.uniqueArray(arb, { minLength: min, maxLength: max, selector: (f) => f.name.slice(f.name.lastIndexOf("/") + 1) });
 
 const common = { kind: fc.constantFrom(...KINDS), wrap: fc.integer({ min: 0, max: WRAPS.length - 1 }), strict: fc.boolean(), exit: fc.constantFrom(0, 1), verbose: fc.boolean() };
 const withCommon = (reporter, kindArb, parts) => fc.record({ ...common, kind: kindArb, reporter: fc.constant(reporter), ...parts });
 
-// an arbitrary run: with a name pattern some files may be filtered out; a run that died before its summary has only a banner
-const anyRun = fc.constantFrom(...REPORTER_NAMES).chain((reporter) => fc.boolean().chain((pattern) =>
+// an arbitrary run: a name filter may drop some or all of the titles; a run that died before its summary has only a banner
+const anyRun = fc.constantFrom(...REPORTER_NAMES).chain((reporter) => patternsArb.chain((patterns) =>
   withCommon(reporter, common.kind, {
-    pattern: fc.constant(pattern),
+    patterns: fc.constant(patterns),
     shape: fc.oneof({ weight: 9, arbitrary: fc.constant("log") }, { weight: 1, arbitrary: fc.constant("no-summary") }),
-    files: uniqueFiles(fileArb(reporter, pattern ? ["tests", "filtered", "none"] : ["tests", "none"], outcomesOf(reporter)), 1),
+    files: uniqueFiles(fileArb(reporter, ["tests", "none"], outcomesOf(reporter)), 1),
   })));
 
-// A run that executed nothing, built in one of the ways a run can execute nothing. What qualifies is still decided by modelOf.
+// A run that executed nothing, built in one of the ways a run can execute nothing. What qualifies is still decided by modelOf; `keep`
+// drops the rare generated run that does not belong to its case (a plain word that a filter happens to match).
 const ZERO_CASES = {
-  zero: { reporters: REPORTER_NAMES, files: (r) => uniqueFiles(fileArb(r, ["none"], ["pass"]), 0, 3), pattern: false, shape: "log" },
-  filtered: { reporters: REPORTER_NAMES, files: (r) => uniqueFiles(fileArb(r, ["filtered", "none"], ["pass"]), 1, 3), pattern: true, shape: "log" },
-  "no-summary": { reporters: REPORTER_NAMES, files: (r) => uniqueFiles(fileArb(r, ["tests", "none"], outcomesOf(r)), 0, 3), pattern: false, shape: "no-summary" },
-  "all-skipped": { reporters: REPORTER_NAMES.filter((r) => !EXTRA[r]?.includes("pending")), files: (r) => uniqueFiles(fileArb(r, ["tests"], extraOf(r)), 1, 3), pattern: false, shape: "log" },
-  "all-pending": { reporters: ["rspec", "mocha"], files: (r) => uniqueFiles(fileArb(r, ["tests"], ["pending"]), 1, 3), pattern: false, shape: "log" },
-  cached: { reporters: ["go"], files: (r) => uniqueFiles(fileArb(r, ["tests"], ["pass", "skip"]).map((f) => ({ ...f, cached: true })), 1, 3), pattern: false, shape: "log" },
+  zero: { reporters: REPORTER_NAMES, files: (r) => uniqueFiles(fileArb(r, ["none"], ["pass"]), 0, 3), patterns: fc.constant([]), shape: "log" },
+  // titles no filter lets through: the runner drops every test, whatever the other files hold
+  filtered: { reporters: REPORTER_NAMES, files: (r) => uniqueFiles(fileArb(r, ["tests", "none"], ["pass", "fail"], plainTitle), 1, 3), patterns: somePatterns, shape: "log", keep: (run) => modelOf(run).zeroCase === "filtered" },
+  "no-summary": { reporters: REPORTER_NAMES, files: (r) => uniqueFiles(fileArb(r, ["tests", "none"], outcomesOf(r)), 0, 3), patterns: fc.constant([]), shape: "no-summary" },
+  "all-skipped": { reporters: REPORTER_NAMES.filter((r) => !EXTRA[r]?.includes("pending")), files: (r) => uniqueFiles(fileArb(r, ["tests"], extraOf(r)), 1, 3), patterns: fc.constant([]), shape: "log" },
+  "all-pending": { reporters: ["rspec", "mocha"], files: (r) => uniqueFiles(fileArb(r, ["tests"], ["pending"]), 1, 3), patterns: fc.constant([]), shape: "log" },
+  cached: { reporters: ["go"], files: (r) => uniqueFiles(fileArb(r, ["tests"], ["pass", "skip"]).map((f) => ({ ...f, cached: true })), 1, 3), patterns: fc.constant([]), shape: "log" },
 };
-const zeroRunOf = (cases, kinds = KINDS) => fc.constantFrom(...cases).chain((c) => fc.constantFrom(...ZERO_CASES[c].reporters).chain((reporter) =>
-  withCommon(reporter, fc.constantFrom(...kinds), { pattern: fc.constant(ZERO_CASES[c].pattern), shape: fc.constant(ZERO_CASES[c].shape), files: ZERO_CASES[c].files(reporter) })));
+const zeroRunIn = (c, reporter, kindArb) => withCommon(reporter, kindArb, { patterns: ZERO_CASES[c].patterns, shape: fc.constant(ZERO_CASES[c].shape), files: ZERO_CASES[c].files(reporter) }).filter(ZERO_CASES[c].keep ?? (() => true));
+const zeroRunOf = (cases, kinds = KINDS) => fc.constantFrom(...cases).chain((c) => fc.constantFrom(...ZERO_CASES[c].reporters).chain((reporter) => zeroRunIn(c, reporter, fc.constantFrom(...kinds))));
 const zeroRun = zeroRunOf(Object.keys(ZERO_CASES));
 const ordinaryZeroRun = zeroRunOf(Object.keys(ZERO_CASES).filter((c) => !KNOWN_ISSUE_CASES.includes(c)));
 const knownIssueRun = zeroRunOf(KNOWN_ISSUE_CASES, TEST_KINDS);
 const nodeZeroRun = fc.constantFrom(...Object.keys(ZERO_CASES).filter((c) => ZERO_CASES[c].reporters.some((r) => NODE.includes(r)))).chain((c) => fc.constantFrom(...NODE.filter((r) => ZERO_CASES[c].reporters.includes(r))).chain((reporter) =>
-  withCommon(reporter, common.kind, { pattern: fc.constant(ZERO_CASES[c].pattern), shape: fc.constant(ZERO_CASES[c].shape), files: ZERO_CASES[c].files(reporter) })));
+  zeroRunIn(c, reporter, common.kind)));
 // a Node run with at least one executed test and no failure
-const passingNodeRun = fc.constantFrom(...NODE).chain((reporter) => fc.boolean().chain((pattern) =>
+const passingNodeRun = fc.constantFrom(...NODE).chain((reporter) => patternsArb.chain((patterns) =>
   withCommon(reporter, fc.constantFrom("behavioral_test", "regression_check", "static_assertion", "untagged"), {
-    pattern: fc.constant(pattern), shape: fc.constant("log"),
-    files: uniqueFiles(fileArb(reporter, pattern ? ["tests", "filtered", "none"] : ["tests", "none"], ["pass", "pass", "pass", "skip", "todo"]), 1),
+    patterns: fc.constant(patterns), shape: fc.constant("log"),
+    files: uniqueFiles(fileArb(reporter, ["tests", "none"], ["pass", "pass", "pass", "skip", "todo"]), 1),
   }))).filter((run) => modelOf(run).qualifying > 0);
+
+// The control row of any run: the same reporter, kind, wrapping, mode and filters, and one test that passed and that the filters let
+// through. Whatever else is wrong with a row, this one has executed tests, so a refusal of it names a row that is invalid for another reason.
+const TWIN_FILE = { name: "z-twin.test.mjs", kind: "tests", cached: false, tests: [{ title: "keep twin", outcome: "pass" }] };
+const twinOf = (run) => ({ ...run, shape: "log", exit: 0, files: [TWIN_FILE] });
 
 // ---- running checkResult on a generated log (a real file: nothing is mocked)
 const SCRATCH = fs.mkdtempSync(path.join(os.tmpdir(), "zero-test-property-"));
 after(() => fs.rmSync(SCRATCH, { recursive: true, force: true }));
 const LOG = path.join(SCRATCH, "check.log");
 
+// The one builder of a check row, for every kind: the check as the plan would carry it and what the run produced. A manual_evidence
+// check carries its evidence and the revision it was recorded for (checkResult is told that revision), so it is valid in every respect
+// apart from the one a property varies; an untagged check carries no kind.
+const REVISION = "rev-1";
+const MANUAL = { revision: REVISION, evidence: "ran by hand on rev-1; the output matched" };
+const checkOf = ({ cmd, kind, strict }) => ({ cmd, ...(kind ? { check_kind: kind } : {}), ...(strict ? { require_ran: true } : {}), ...(kind === "manual_evidence" ? { manual_evidence: MANUAL } : {}) });
+
 // A judge runs the check the way a lane or merge check would and returns checkResult's verdict, nothing else is read from its result
 // (the reason is kept for messages only). `checkFn` is checkResult, or a stub in the controls.
-const judgeWith = (checkFn) => ({ cmd, kind, log, exit, strict }) => {
-  fs.writeFileSync(LOG, log);
-  const result = checkFn({ cmd, ...(kind ? { check_kind: kind } : {}), ...(strict ? { require_ran: true } : {}) }, { exit, log: LOG });
+const judgeWith = (checkFn) => (row) => {
+  fs.writeFileSync(LOG, row.log);
+  const result = checkFn(checkOf(row), { exit: row.exit, log: LOG }, { revision: REVISION });
   return { accepted: result.acceptance_valid === true, reason: result.acceptance_reason };
 };
 const judge = judgeWith(checkResult);
 const caseOf = (run, cmd = wrappedCmd(run)) => ({ cmd, kind: kindTag(run), log: logOf(run), exit: exitOf(run), strict: run.strict });
 const describeCase = (run, cmd = wrappedCmd(run)) => `cmd ${JSON.stringify(cmd)}, kind ${run.kind}${run.strict ? ", require_ran" : ""}, exit ${exitOf(run)}\n${logOf(run)}`;
 
+// The control of every property: the same row with executed tests must be accepted, for every reporter and kind. Returns the verdict
+// message, null when the control holds. A control that fails is a row invalid for some reason other than the one under test.
+const controlProblem = (judgeFn, run, cmdOf = wrappedCmd) => {
+  const twin = twinOf(run);
+  const verdict = judgeFn(caseOf(twin, cmdOf(twin)));
+  return verdict.accepted ? null : `the control row (the same row with an executed test) was refused (${verdict.reason}): the row is invalid for another reason\n${describeCase(twin, cmdOf(twin))}`;
+};
+
 // The property bodies, over an injected judge so a control can swap in a stub parser. `pick` says which cases a property asserts;
-// it reads the model only.
+// it reads the model only. Both rows are judged before either is asserted, so which rows are judged never depends on a verdict.
 const neverAccepts = (judgeFn, pick, strict) => (run) => {
   const model = modelOf(run);
   if (!pick(model)) return true;
-  const verdict = judgeFn(caseOf({ ...run, strict }));
-  assert.equal(verdict.accepted, false, `qualifying ${model.qualifying} (${model.zeroCase}) accepted: ${verdict.reason}\n${describeCase({ ...run, strict })}`);
+  const row = { ...run, strict };
+  const control = controlProblem(judgeFn, row);
+  const verdict = judgeFn(caseOf(row));
+  assert.equal(control, null, control ?? "");
+  assert.equal(verdict.accepted, false, `qualifying ${model.qualifying} (${model.zeroCase}) accepted: ${verdict.reason}\n${describeCase(row)}`);
   return true;
 };
 const P1 = (judgeFn = judge) => neverAccepts(judgeFn, (m) => m.eligible, true);
@@ -313,21 +368,23 @@ const P1_KNOWN_ISSUE = (judgeFn = judge) => neverAccepts(judgeFn, (m) => m.known
 const P1_NODE_KINDS = (judgeFn = judge) => (run) => {
   const model = modelOf(run);
   if (!model.nodeReport || model.qualifying !== 0) return true;
+  const control = controlProblem(judgeFn, run);
   const verdict = judgeFn(caseOf(run));
+  assert.equal(control, null, control ?? "");
   assert.equal(verdict.accepted, false, `Node's own report with ${model.zeroCase} accepted for kind ${run.kind}: ${verdict.reason}\n${describeCase(run)}`);
   return true;
 };
 const classOf = (run) => modelOf(run).cls;
 
-// ---- R-exec: every declared test runs its body to the last assertion; the guard test (last) compares
-const declared = [];
-const finished = new Set();
+// ---- R-exec: a declared test counts only when its body reached its last statement (execGuard); the guard test (last) compares
+const guard = execGuard();
 const declaredProperties = [];
 const startedProperties = new Set();
 const ranProperties = new Set();
+const knownIssueOutcome = new Map(); // a known-issue property: "failed" (counterexample printed), "held" (fixed) or "broken" (a count rule threw)
+const todoTitles = [];
 function t(name, fn, options = {}) {
-  declared.push(name);
-  test(name, options, async (ctx) => { await fn(ctx); finished.add(name); });
+  test(name, options, guard.wrap(name, fn));
 }
 // A property test: registered only when RT_PBT_PROPERTY allows it, and run through runProperty. `todo` marks a known issue: the
 // property is expected to fail (it prints its counterexample), which a todo test does not count as a failure.
@@ -335,27 +392,34 @@ function property(pin, name, arb, predicate, { todo = false, ...options } = {}) 
   if (!selected(name)) return;
   declaredProperties.push(name);
   const title = `${pin} ${name}`;
-  declared.push(title);
-  // a todo property that fails never reaches its last line: its body ran, which is what the guard counts
-  test(title, { todo }, () => {
+  if (todo) todoTitles.push(title);
+  test(title, { todo }, guard.wrap(title, (ctx, end) => {
     startedProperties.add(name);
-    try { runProperty(name, arb, predicate, { classOf, ...options }); }
+    try { runProperty(name, arb, predicate, { classOf, ...options }); if (todo) knownIssueOutcome.set(title, "held"); }
+    catch (error) { if (todo) knownIssueOutcome.set(title, error?.pbtFailed === true ? "failed" : "broken"); throw error; }
     finally { ranProperties.add(name); }
-    finished.add(title);
-  });
+    end();
+  }));
 }
-const guardProblems = (declaredNames, finishedNames, todoNames = []) => declaredNames.filter((n) => !finishedNames.has(n) && !todoNames.includes(n));
+// declared tests that did not finish, apart from a known-issue property that ran and either failed with a counterexample or held
+const guardProblems = (g, outcomes = new Map(), todos = []) => g.problems().filter((name) => !(todos.includes(name) && ["failed", "held"].includes(outcomes.get(name))));
 
 // ---- calibration: the Node builders print what the installed node prints, apart from timings and failure detail
 const normalize = (text) => text.split("✖ failing tests:")[0].replace(/\((?:[\d.]+)m?s\)/g, "(T)").replace(/duration_ms:? [\d.]+/g, "duration_ms T")
   .split("\n").filter((l) => !/^\s/.test(l) || /^\s+(?:---|\.\.\.|type:|duration_ms)/.test(l)).join("\n").trimEnd(); // failure detail (YAML error fields, stacks) dropped
-const run1 = (files, pattern = false) => ({ reporter: "node-tap", kind: "behavioral_test", wrap: 0, strict: false, exit: 0, shape: "log", pattern, verbose: false, files });
+const run1 = (files, patterns = []) => ({ reporter: "node-tap", kind: "behavioral_test", wrap: 0, strict: false, exit: 0, shape: "log", patterns, verbose: false, files });
 const tf = (name, tests, kind = "tests") => ({ name, kind, cached: false, tests: tests.map(([title, outcome]) => ({ title, outcome })) });
 const CALIBRATION = [
   { name: "two passing tests", run: run1([tf("a.test.mjs", [["alpha", "pass"], ["beta", "pass"]])]) },
   { name: "a failing test beside a passing one", run: run1([tf("a.test.mjs", [["alpha", "pass"]]), tf("b.test.mjs", [["broken", "fail"]])]) },
-  { name: "a filtered file beside a running one", run: run1([tf("a.test.mjs", [["keep one", "pass"]]), tf("b.test.mjs", [["drop", "pass"]], "filtered")], true) },
-  { name: "only filtered files", run: run1([tf("a.test.mjs", [["drop", "pass"]], "filtered"), tf("c.test.mjs", [["drop too", "pass"]], "filtered")], true) },
+  { name: "a file the filter drops beside a running one", run: run1([tf("a.test.mjs", [["keep one", "pass"]]), tf("b.test.mjs", [["drop", "pass"]])], ["keep"]) },
+  { name: "only files the filter drops", run: run1([tf("a.test.mjs", [["drop", "pass"]]), tf("c.test.mjs", [["drop too", "pass"]])], ["keep"]) },
+  { name: "a filter that matches some titles of one file", run: run1([tf("a.test.mjs", [["keep one", "pass"], ["drop one", "pass"], ["keep broken", "fail"], ["alpha", "pass"]])], ["^keep"]) },
+  { name: "a filter that matches no title at all", run: run1([tf("a.test.mjs", [["alpha", "pass"], ["beta", "fail"]]), tf("b.test.mjs", [["gamma", "skip"]])], ["^keep"]) },
+  { name: "two filters, any of them", run: run1([tf("a.test.mjs", [["keep one", "pass"], ["drop one", "pass"], ["alpha", "pass"]])], ["^keep", "alp"]) },
+  { name: "a regular-expression literal with a flag", run: run1([tf("a.test.mjs", [["KEEP one", "pass"], ["keep two", "pass"], ["drop", "pass"]])], ["/KEEP/i"]) },
+  { name: "a wildcard and an alternation", run: run1([tf("a.test.mjs", [["kelp", "pass"], ["ke", "pass"], ["dropped", "pass"], ["other", "pass"]])], ["k.*p", "ke+p|drop"]) },
+  { name: "a filtered skipped test beside a matching one", run: run1([tf("a.test.mjs", [["keep a", "pass"], ["keep later", "skip"], ["drop later", "skip"]])], ["keep"]) },
   { name: "a file that registers no test", run: run1([tf("a.test.mjs", [["alpha", "pass"]]), tf("n.test.mjs", [], "none")]) },
   { name: "only a file that registers no test", run: run1([tf("n.test.mjs", [], "none")]) },
   { name: "a skipped and a todo test beside a passing one", run: run1([tf("a.test.mjs", [["alpha", "pass"], ["later", "skip"], ["someday", "todo"]])]) },
@@ -366,12 +430,13 @@ const fixtureOf = (f) => (f.kind === "none" ? "// registers no test\n"
     : x.outcome === "todo" ? `test.todo(${JSON.stringify(x.title)}, () => {});`
     : `test(${JSON.stringify(x.title)}, () => {${x.outcome === "pass" ? "" : " throw new Error(\"boom\");"} });`)).join("\n")}\n`);
 
-t("P-6.4 calibration: the Node log builders match what the installed node prints, and get the same verdict", (ctx) => {
+t("P-6.4 calibration: the Node log builders match what the installed node prints, and get the same verdict", (ctx, end) => {
   let rows = 0;
   for (const { name, run } of CALIBRATION) {
     for (const [reporter, build] of [["tap", nodeTap], ["spec", nodeSpec]]) {
-      const real = nodeReportLog(ctx, { fixtures: Object.fromEntries(run.files.map((f) => [f.name, fixtureOf(f)])), args: [...(run.pattern ? ["--test-name-pattern=keep"] : []), ...run.files.map((f) => f.name)], reporter, allowFail: true });
-      const realText = fs.readFileSync(real.log, "utf8"), built = build(run);
+      // the fixture registers every test; the real node is given the filters, so the titles they drop are the model's to predict
+      const real = nodeReportLog(ctx, { fixtures: Object.fromEntries(run.files.map((f) => [f.name, fixtureOf(f)])), args: [...run.patterns.map((p) => `--test-name-pattern=${p}`), ...run.files.map((f) => f.name)], reporter, allowFail: true });
+      const realText = fs.readFileSync(real.log, "utf8"), built = build(viewOf(run));
       const at = `${name}, ${reporter}`;
       assert.equal(normalize(built), normalize(realText), at);
       assert.equal(real.exit, exitOf(run), at);
@@ -381,22 +446,33 @@ t("P-6.4 calibration: the Node log builders match what the installed node prints
         assert.equal(judge({ ...one, log: built }).accepted, judge({ ...one, log: realText }).accepted, `${at}, ${kind}${strict ? ", require_ran" : ""}`);
         rows++;
       }
+      // the model's count is what the real report shows: the executed (pass or fail) entries, less the entries for files
+      const count = (word) => Number(realText.match(new RegExp(`^(?:#|ℹ) ${word} (\\d+)`, "m"))[1]);
+      const fileEntries = [...realText.matchAll(/^(?:(?:not )?ok \d+ - |[✔✖] )\S+\.test\.mjs(?: \([\d.]+m?s\))?\s*$/gm)].length;
+      const passed = count("pass") + count("fail");
+      assert.equal(modelOf(run).qualifying, passed - fileEntries, `${at}: the model counts what node executed`);
     }
   }
   assert.equal(rows, CALIBRATION.length * 2 * KINDS.length * 2);
+  end();
 });
 
-t("P-6.10 modelOf is a pure function of the generated run, and counts what executed", () => {
+t("P-6.10 modelOf is a pure function of the generated run, and counts what executed", (ctx, end) => {
   const sample = fc.sample(anyRun, { seed: 6010, numRuns: 300 });
   const frozen = sample.map((run) => JSON.stringify(run));
+  const titlesSeen = { matched: 0, dropped: 0 };
   for (const [i, run] of sample.entries()) {
     const a = modelOf(run), b = modelOf(JSON.parse(JSON.stringify(run)));
     assert.deepEqual(a, b, "the model reads the run only");
     assert.equal(JSON.stringify(run), frozen[i], "the model does not change the run");
-    const expected = run.shape === "no-summary" ? 0 : run.files.filter((f) => f.kind === "tests" && !f.cached).flatMap((f) => f.tests).filter((x) => x.outcome === "pass" || x.outcome === "fail").length;
+    // counted again here from the run: a title counts only when one of the name filters matches it
+    const keeps = (title) => run.patterns.length === 0 || run.patterns.some((p) => (p.startsWith("/") ? new RegExp(p.slice(1, p.lastIndexOf("/")), p.slice(p.lastIndexOf("/") + 1)) : new RegExp(p)).test(title));
+    for (const x of run.files.flatMap((f) => (f.kind === "tests" ? f.tests : []))) titlesSeen[keeps(x.title) ? "matched" : "dropped"]++;
+    const expected = run.shape === "no-summary" ? 0 : run.files.filter((f) => f.kind === "tests" && !f.cached).flatMap((f) => f.tests).filter((x) => keeps(x.title) && (x.outcome === "pass" || x.outcome === "fail")).length;
     assert.equal(a.qualifying, expected);
     assert.equal(a.zeroCase === null, a.qualifying > 0);
   }
+  assert.ok(titlesSeen.matched > 50 && titlesSeen.dropped > 50, `the generator emits titles that match and titles that do not: ${JSON.stringify(titlesSeen)}`);
   // spelled-out cases: skipped, pending, todo and cached results never qualify
   const base = run1([]);
   const count = (run) => modelOf(run).qualifying;
@@ -406,8 +482,17 @@ t("P-6.10 modelOf is a pure function of the generated run, and counts what execu
   assert.equal(modelOf({ ...base, reporter: "rspec", files: [tf("a_spec.rb", [["a", "pending"]])] }).zeroCase, "all-pending");
   const cached = { ...tf("a.go", [["a", "pass"]]), cached: true };
   assert.deepEqual([count({ ...base, reporter: "go", files: [cached] }), modelOf({ ...base, reporter: "go", files: [cached] }).zeroCase], [0, "cached"]);
-  assert.equal(count({ ...base, files: [tf("a.test.mjs", [["a", "pass"]], "filtered")], pattern: true }), 0);
   assert.equal(modelOf({ ...base, files: [tf("a.test.mjs", [["a", "pass"]])], shape: "no-summary" }).zeroCase, "missing-summary");
+  // name filters, as node applies them: any filter that matches, as a regular expression; a title nothing matches does not run
+  const filtered = (patterns, ...tests) => ({ ...base, patterns, files: [tf("a.test.mjs", tests)] });
+  assert.equal(count(filtered(["^keep"], ["keep a", "pass"], ["drop b", "pass"], ["keep c", "fail"])), 2, "only the matching titles count");
+  assert.equal(count(filtered(["^keep"], ["a keep", "pass"], ["drop b", "pass"])), 0, "an anchored filter does not match in the middle");
+  assert.equal(modelOf(filtered(["^keep"], ["a keep", "pass"], ["drop b", "pass"])).zeroCase, "filtered", "no title matches: nothing executed");
+  assert.equal(count(filtered(["^keep", "drop"], ["keep a", "pass"], ["a drop", "pass"], ["other", "pass"])), 2, "any one of several filters is enough");
+  assert.equal(count(filtered(["/KEEP/i"], ["a keep", "pass"], ["other", "pass"])), 1, "a /re/flags value is a regular expression with flags");
+  assert.equal(count(filtered(["k.*p"], ["kelp", "pass"], ["kp", "pass"], ["pk", "pass"])), 2, "a filter is a regular expression, not a word");
+  assert.equal(count(filtered(["keep"], ["keep a", "skip"], ["drop", "pass"])), 0, "a matching skipped test does not run, and a dropped one is not reported");
+  assert.equal(count({ ...filtered(["keep"], ["keep a", "pass"]), files: [tf("a.test.mjs", [["keep a", "pass"]]), tf("b.test.mjs", [["drop", "pass"]])] }), 1, "a dropped file does not hide a running one");
   // every generator of zero runs yields only runs the model counts as zero, and each case it names is reached
   for (const [name, arb] of [["zero", zeroRun], ["ordinary", ordinaryZeroRun], ["known issue", knownIssueRun], ["node", nodeZeroRun]]) {
     const cases = new Set();
@@ -416,37 +501,76 @@ t("P-6.10 modelOf is a pure function of the generated run, and counts what execu
     if (name === "known issue") assert.deepEqual([...cases].sort(), KNOWN_ISSUE_CASES.slice().sort());
     if (name === "ordinary") assert.deepEqual([...cases].sort(), ["filtered", "missing-summary", "zero"]);
   }
+  // the "filtered" case is built from titles no filter lets through, with tests in the files: no match is a zero, not an empty run
+  for (const run of fc.sample(zeroRunOf(["filtered"]), { seed: 6013, numRuns: 100 })) {
+    assert.ok(run.patterns.length > 0 && run.files.some((f) => f.kind === "tests"), "a filter and tests that it drops");
+    assert.equal(modelOf(run).zeroCase, "filtered");
+  }
   // case eligibility from the model alone: the run says which cases P1 asserts, and every kind with Node's report is in
   const nodeStatic = { ...run1([tf("n.test.mjs", [], "none")]), kind: "static_assertion" };
   assert.equal(modelOf(nodeStatic).eligible, true);
   assert.equal(modelOf({ ...nodeStatic, reporter: "pytest" }).eligible, false);
   assert.equal(modelOf({ ...nodeStatic, reporter: "pytest", kind: "behavioral_test" }).eligible, true);
+  end();
 });
 
-// The stub parser: reports a positive count and accepts every row. P1 must fail on it, whichever cases it selects; and the cases a
-// property selects do not depend on what checkResult says, only on the run.
-t("P-6.10 a parser stub that reports a positive count and accepts every row makes P1 fail", () => {
+// The valid-row builder and the controls: every kind has a valid row, and the same row with an executed test is accepted
+t("P-6.10 every row is built valid: the control row (the same row with an executed test) is accepted for every reporter, kind and wrapping", (ctx, end) => {
+  // a manual-evidence row that is NOT valid is refused for that reason: the builder is what makes the others valid
+  const twin = twinOf({ ...run1([]), kind: "manual_evidence" });
+  const log = logOf(twin);
+  assert.equal(judge({ cmd: wrappedCmd(twin), kind: "manual_evidence", log, exit: 0, strict: false }).accepted, true, "manual evidence with its evidence and revision, and an executed test");
+  fs.writeFileSync(LOG, log);
+  assert.equal(checkResult({ cmd: wrappedCmd(twin), check_kind: "manual_evidence" }, { exit: 0, log: LOG }, { revision: REVISION }).acceptance_valid, false, "without its evidence the same row is refused for another reason");
+  let rows = 0;
+  for (const run of fc.sample(anyRun, { seed: 6014, numRuns: 400 })) {
+    for (const strict of [false, true]) {
+      const row = { ...run, strict };
+      assert.equal(controlProblem(judge, row), null);
+      rows++;
+    }
+  }
+  for (const reporter of REPORTER_NAMES) for (const kind of KINDS) for (let wrap = 0; wrap < WRAPS.length; wrap++) {
+    const run = { ...run1([]), reporter, kind, wrap, verbose: wrap % 2 === 0 };
+    for (const strict of [false, true]) { assert.equal(controlProblem(judge, { ...run, strict }), null, `${reporter}, ${kind}, wrap ${wrap}`); rows++; }
+  }
+  assert.ok(rows > 800);
+  end();
+});
+
+// The stub parsers: one reports a positive count and accepts every row, the other refuses every row. P1 must fail on each (the first
+// by accepting a run that executed nothing, the second because its control row is refused); and the cases a property selects do not
+// depend on what checkResult says, only on the run.
+t("P-6.10 a parser stub that reports a positive count and accepts every row makes P1 fail, and one that refuses every row fails the control", (ctx, end) => {
   const stub = () => ({ executed_count: 7, selected_count: 7, execution_status: "ran", acceptance_valid: true });
   const stubJudge = judgeWith(stub);
   for (const [name, predicate, arb] of [["P1", P1(stubJudge), zeroRun], ["P1-ordinary", P1_ORDINARY(stubJudge), ordinaryZeroRun], ["P1-node-kinds", P1_NODE_KINDS(stubJudge), nodeZeroRun], ["P1-known-issue", P1_KNOWN_ISSUE(stubJudge), knownIssueRun]]) {
     const result = runProperty(`${name}-stub-control`, arb, predicate, { classOf, numRuns: 50, expectFailure: true });
     assert.equal(result.failed, true, name);
     assert.ok(modelOf(result.counterexample).qualifying === 0, `${name}: the counterexample is a run that executed nothing`);
+    assert.match(String(result.error?.message), /qualifying 0|Node's own report/, `${name}: it failed because a run that executed nothing was accepted`);
+  }
+  const refuser = judgeWith(() => ({ acceptance_valid: false, acceptance_reason: "refused", executed_count: 0 }));
+  for (const [name, predicate, arb] of [["P1", P1(refuser), zeroRun], ["P1-ordinary", P1_ORDINARY(refuser), ordinaryZeroRun], ["P1-node-kinds", P1_NODE_KINDS(refuser), nodeZeroRun]]) {
+    const result = runProperty(`${name}-refuser-control`, arb, predicate, { classOf, numRuns: 50, expectFailure: true });
+    assert.match(String(result.error?.message), /control row/, `${name}: a parser that refuses everything fails on the control row, not on the zero row`);
   }
   // the cases asserted are the same whatever checkResult returns: one stub reports 0, the other 99, a third refuses everything
   const sample = fc.sample(anyRun, { seed: 6012, numRuns: 200 });
   const reached = (stubResult) => {
     const seen = [];
     const spy = (check, row) => { seen.push(check.cmd); return stubResult(check, row); };
-    for (const run of sample) P1(judgeWith(spy))(run);
+    for (const run of sample) { try { P1(judgeWith(spy))(run); } catch { /* the verdict is not the point here */ } }
     return seen;
   };
   const refuse = { acceptance_valid: false, executed_count: 0 };
   const a = reached(() => refuse), b = reached(() => ({ ...refuse, executed_count: 99, selected_count: 99, execution_status: "ran" })), c = reached(() => ({ acceptance_valid: false }));
   assert.deepEqual(a, b);
   assert.deepEqual(a, c);
-  assert.deepEqual(a, sample.filter((run) => modelOf(run).eligible).map((run) => wrappedCmd({ ...run, strict: true })));
-  assert.ok(a.length > 20, `${a.length} eligible cases in the sample`);
+  const eligible = sample.filter((run) => modelOf(run).eligible).map((run) => ({ ...run, strict: true }));
+  assert.deepEqual(a, eligible.flatMap((run) => [wrappedCmd(twinOf(run)), wrappedCmd(run)]));
+  assert.ok(eligible.length > 20, `${eligible.length} eligible cases in the sample`);
+  end();
 });
 
 // ---- the properties
@@ -460,7 +584,11 @@ property("P-6.9", "P1-node-kinds", nodeZeroRun, P1_NODE_KINDS(), { seed: 0x5eed1
 property("P-6.3", "P2", anyRun, (run) => {
   const model = modelOf(run);
   if (run.kind === "untagged" && !model.nodeReport) return true; // an untagged non-Node row's kind is inferred from the command itself
+  // the control: the same row with an executed test is accepted, wrapped and not, so a verdict that agrees is not two refusals for another reason
+  const control = controlProblem(judge, run), plainControl = controlProblem(judge, run, baseCmd);
   const wrapped = judge(caseOf(run)), plain = judge(caseOf(run, baseCmd(run)));
+  assert.equal(control, null, control ?? "");
+  assert.equal(plainControl, null, plainControl ?? "");
   assert.equal(wrapped.accepted, plain.accepted, `${describeCase(run)}\nwithout the wrap: ${plain.accepted} (${plain.reason}); with it: ${wrapped.accepted} (${wrapped.reason})`);
   return true;
 }, { seed: 0x5eed02, numRuns: 400 });
@@ -474,8 +602,12 @@ property("P-6.4", "P3", passingNodeRun, (run) => {
 // a negative control for P3's generator: if no generated title ever reached the title rule, P3 would prove less than it says
 property("P-6.4", "P3-control", passingNodeRun, (run) => {
   // every test passes and is titled like a file: from a command that names no file, each entry is then taken for a file
-  const shaped = { ...run, kind: "behavioral_test", files: run.files.map((f) => ({ ...f, tests: f.tests.map((x) => ({ outcome: "pass", title: `${x.title.replace(/ /g, "")}.test.mjs` })) })) };
+  const shaped = { ...run, kind: "behavioral_test", patterns: [], files: run.files.map((f) => ({ ...f, tests: f.tests.map((x) => ({ outcome: "pass", title: `${x.title.replace(/ /g, "")}.test.mjs` })) })) };
   if (modelOf(shaped).qualifying === 0) return true;
+  // the control: the same row with titles that are not file-shaped is accepted, so the refusal below is the title rule's
+  const plain = { ...shaped, files: shaped.files.map((f) => ({ ...f, tests: f.tests.map((x) => ({ ...x, title: x.title.replace(/\.test\.mjs$/, "") })) })) };
+  const ok = judge({ cmd: "npm test", kind: plain.kind, log: logOf(plain), exit: 0, strict: run.strict });
+  assert.equal(ok.accepted, true, `the same row with plain titles was refused (${ok.reason})\n${logOf(plain)}`);
   const verdict = judge({ cmd: "npm test", kind: shaped.kind, log: logOf(shaped), exit: 0, strict: run.strict });
   assert.equal(verdict.accepted, false, `file-shaped titles were accepted\n${logOf(shaped)}`);
   return true;
@@ -491,6 +623,9 @@ const freeLog = fc.record({
 property("P-6.5", "P4", freeLog, (c) => {
   const log = `${c.lines.join("\n")}\n`;
   if (SUMMARY_WORDS.test(log)) return true; // the text happens to hold a summary word: not this property's case
+  // the control: the same command, kind and mode with a log that holds a runner summary and an executed test is accepted
+  const summary = judge({ cmd: c.cmd, kind: c.kind, log: nodeTap({ ...run1([tf("a.test.mjs", [["alpha", "pass"]])]) }), exit: 0, strict: c.strict });
+  assert.equal(summary.accepted, true, `the same row with a runner summary was refused (${summary.reason}): cmd ${JSON.stringify(c.cmd)}, kind ${c.kind}, require_ran ${c.strict}`);
   const verdict = judge({ cmd: c.cmd, kind: c.kind, log, exit: c.exit, strict: c.strict });
   assert.equal(verdict.accepted, false, `cmd ${JSON.stringify(c.cmd)}, kind ${c.kind}\n${log}`);
   return true;
@@ -565,7 +700,7 @@ function independenceProblems(src) {
   return problems;
 }
 
-t("P-6.6 this file uses nothing from the checker's module but checkResult, and calls no fast-check runner", () => {
+t("P-6.6 this file uses nothing from the checker's module but checkResult, and calls no fast-check runner", (ctx, end) => {
   const src = fs.readFileSync(SELF, "utf8");
   assert.deepEqual(independenceProblems(src), []);
   assert.ok(codeOf(src).includes(`importRT("bin/${CD}.mjs")`), "the approved import is the one this file makes");
@@ -588,6 +723,7 @@ t("P-6.6 this file uses nothing from the checker's module but checkResult, and c
   assert.deepEqual(independenceProblems(`// import { nonRunReason } from "../bin/${CD}.mjs"\n/* ${F}.${"assert"}(x) */\n`), []);
   assert.notDeepEqual(independenceProblems(`const s = "//"; import { nonRunReason } from "../bin/${CD}.mjs";\n`), []);
   assert.notDeepEqual(independenceProblems(`const re = /["']/; import { nonRunReason } from "../bin/${CD}.mjs";\n`), []);
+  end();
 });
 
 // ---- P-6.7 R-env: the environment pins the suite, and a value outside the rules throws, naming the variable
@@ -597,11 +733,9 @@ const copyDir = (ctx, { marker = true } = {}) => {
   if (marker) fs.writeFileSync(path.join(dir, COPY_MARKER), "");
   return dir;
 };
-// R-child: a child never inherits an override that could point it at another checkout
-const SCRUBBED = /^(?:NODE_TEST_CONTEXT|RT_TD|RT_TRACKER_ROOT|RT_ALLOW_TRACKER_ROOT|RT_IMPL_SEQ_DIR|RT_PBT_[A-Z_]+|GIT_[A-Z_]+)$/;
-const childEnv = (extra = {}) => ({ ...Object.fromEntries(Object.entries(process.env).filter(([k]) => !SCRUBBED.test(k))), ...extra });
+// R-child: every child starts from childEnv() (helpers/node-report.mjs), which never passes on an override that could point it at another checkout
 
-t("P-6.7 a bad RT_PBT_RUNS, RT_PBT_SEED, RT_PBT_PATH or RT_TRACKER_ROOT throws, naming the variable", (ctx) => {
+t("P-6.7 a bad RT_PBT_RUNS, RT_PBT_SEED, RT_PBT_PATH or RT_TRACKER_ROOT throws, naming the variable", (ctx, end) => {
   const throwsNaming = (env, name) => assert.throws(() => readPbtEnv(env), (e) => e.message.includes(name), JSON.stringify(env));
   for (const v of ["0", "-1", "abc", "1.5", "", "1e3", "0x10", " 3"]) throwsNaming({ RT_PBT_RUNS: v }, "RT_PBT_RUNS");
   for (const v of ["x", "", "1.5", "NaN", "0x1", "99999999999999999999"]) throwsNaming({ RT_PBT_SEED: v }, "RT_PBT_SEED");
@@ -633,9 +767,10 @@ t("P-6.7 a bad RT_PBT_RUNS, RT_PBT_SEED, RT_PBT_PATH or RT_TRACKER_ROOT throws, 
   const link = path.join(copy, "link");
   fs.symlinkSync(path.resolve(HERE, ".."), link);
   throwsNaming({ RT_TRACKER_ROOT: link, RT_ALLOW_TRACKER_ROOT: "1" }, "RT_TRACKER_ROOT");
+  end();
 });
 
-t("P-6.7 the suite itself throws on a bad value, in a fresh process", (ctx) => {
+t("P-6.7 the suite itself throws on a bad value, in a fresh process", (ctx, end) => {
   const cases = [
     [{ RT_PBT_RUNS: "0" }, "RT_PBT_RUNS"], [{ RT_PBT_RUNS: "-1" }, "RT_PBT_RUNS"], [{ RT_PBT_RUNS: "abc" }, "RT_PBT_RUNS"], [{ RT_PBT_SEED: "x" }, "RT_PBT_SEED"],
     [{ RT_PBT_PATH: "1:2" }, "RT_PBT_PATH"], [{ RT_TRACKER_ROOT: copyDir(ctx) }, "RT_TRACKER_ROOT"],
@@ -653,13 +788,59 @@ t("P-6.7 the suite itself throws on a bad value, in a fresh process", (ctx) => {
     { cwd: HERE, env: childEnv({ RT_TRACKER_ROOT: copy, RT_ALLOW_TRACKER_ROOT: "1" }), encoding: "utf8" });
   assert.equal(r.status, 0, r.stderr);
   assert.equal(r.stdout.trim(), copy);
+  end();
+});
+
+const REMOVED_FROM_CHILDREN = ["RT_TRACKER_ROOT", "RT_ALLOW_TRACKER_ROOT", "RT_TD", "RT_IMPL_SEQ_DIR", "NODE_TEST_CONTEXT"];
+t("P-6.7 every child runner helper removes RT_TRACKER_ROOT, RT_ALLOW_TRACKER_ROOT, RT_TD, RT_IMPL_SEQ_DIR and NODE_TEST_CONTEXT from the child's environment", (ctx, end) => {
+  // the helper itself, on a made-up environment
+  const dirty = { PATH: "/usr/bin", KEEP_ME: "1", RT_PBT_SEED: "3", GIT_DIR: "/x", ...Object.fromEntries(REMOVED_FROM_CHILDREN.map((k) => [k, "x"])) };
+  const clean = childEnv({ ADDED: "2" }, dirty);
+  for (const k of REMOVED_FROM_CHILDREN) assert.equal(k in clean, false, `${k} reached the child`);
+  assert.deepEqual([clean.PATH, clean.KEEP_ME, clean.ADDED, "RT_PBT_SEED" in clean, "GIT_DIR" in clean], ["/usr/bin", "1", "2", false, false]);
+  // nodeReportLog, which spawns `node --test`, under a polluted environment: the fixture reports what it inherited (NODE_TEST_CONTEXT is
+  // the runner's own, set for a test file by `node --test`, so the file is checked through the run: a child that inherited it would
+  // not print a TAP summary at all)
+  const saved = Object.fromEntries(REMOVED_FROM_CHILDREN.map((k) => [k, process.env[k]]));
+  try {
+    for (const k of REMOVED_FROM_CHILDREN) process.env[k] = k === "NODE_TEST_CONTEXT" ? "child-v8" : "/polluted";
+    const title = "inherited:${JSON.stringify(Object.keys(process.env).filter((k) => /^RT_/.test(k)))}";
+    const fixture = `import { test } from "node:test";\ntest(\`${title}\`, () => {});\n`;
+    for (const reporter of ["tap", "spec"]) {
+      const run = nodeReportLog(ctx, { fixtures: { "env.test.mjs": fixture }, args: ["env.test.mjs"], reporter });
+      const text = fs.readFileSync(run.log, "utf8");
+      assert.match(text, /inherited:\[\]/, `${reporter}: an RT_ variable reached the test file`);
+      assert.match(text, /(?:^|\n)(?:# tests 1|ℹ tests 1)\b/, `${reporter}: the child printed the runner's own summary`);
+    }
+  } finally {
+    for (const [k, v] of Object.entries(saved)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+  }
+  // every process this step's tests and helpers start gets its environment from childEnv
+  const spawners = ["zero-test-property.test.mjs", "s01-out.test.mjs", "golden-fixtures.test.mjs", "helpers/s01-out.mjs", "helpers/node-report.mjs"];
+  const call = new RegExp(`\\b(?:${["spawn", "Sync"].join("")}|${["exec", "FileSync"].join("")}|${["spa", "wn"].join("")})\\(`, "g");
+  let calls = 0;
+  for (const file of spawners) {
+    const code = codeOf(fs.readFileSync(path.join(HERE, file), "utf8"));
+    for (const m of code.matchAll(call)) {
+      let depth = 0, i = m.index + m[0].length - 1;
+      const start = i;
+      for (; i < code.length; i++) { if (code[i] === "(") depth++; else if (code[i] === ")" && --depth === 0) break; }
+      const text = code.slice(start, i + 1);
+      if (/^\(\s*(?:"git"|process\.execPath|"node")/.test(text) === false && !/env/.test(text)) continue; // not a child process of ours
+      calls++;
+      const viaShorthand = /\benv\b(?!:)/.test(text) && /\b(?:const|let)\s+env\s*=\s*childEnv\(/.test(code);
+      assert.ok(/\benv:\s*(?:childEnv\(|GIT_ENV\(\))/.test(text) || viaShorthand, `${file}: a child process whose environment does not come from childEnv: ${text.slice(0, 100)}`);
+    }
+  }
+  assert.ok(calls >= 8, `${calls} child process calls checked`);
+  end();
 });
 
 // ---- P-6.8 R-child's count rules, applied by runProperty
 const SUM = fc.array(fc.nat(100));
 const sumBelow = (limit) => (xs) => xs.reduce((a, b) => a + b, 0) < limit;
 
-t("P-6.8 a passing full run evaluates exactly its run count, a failing run reports a counterexample, a saved-path replay evaluates one case", () => {
+t("P-6.8 a passing full run evaluates exactly its run count, a failing run reports a counterexample, a saved-path replay evaluates one case", (ctx, end) => {
   const pass = checkWith({}, "count-pass", SUM, sumBelow(1e9), { seed: 7, numRuns: 37 });
   assert.deepEqual([pass.failed, pass.evaluated], [false, 37]);
   assert.equal(checkWith({ runs: 5 }, "count-env", SUM, sumBelow(1e9), { seed: 7, numRuns: 37 }).evaluated, 5, "RT_PBT_RUNS overrides the run count");
@@ -688,10 +869,15 @@ t("P-6.8 a passing full run evaluates exactly its run count, a failing run repor
   // a replay whose case no longer fails is a pass that evaluated something
   const healed = checkWith({ seed: 42, path: fail.path, noShrink: true }, "count-healed", SUM, sumBelow(1e9), { numRuns: 100 });
   assert.equal(healed.failed, false);
-  assert.ok(healed.evaluated >= 1);
+  assert.equal(healed.evaluated, 1, "a healed saved case is evaluated once");
+  // and the predicate really is called once for it, whatever the runner counts
+  let calls = 0;
+  const probe = checkWith({ seed: 42, path: fail.path, noShrink: true }, "count-probe", SUM, () => { calls++; return true; }, { numRuns: 100 });
+  assert.deepEqual([probe.failed, probe.evaluated, calls], [false, 1, 1]);
+  end();
 });
 
-t("P-6.8 with RT_PBT_PROPERTY set only that property is registered, and the first class of a failure is kept", () => {
+t("P-6.8 with RT_PBT_PROPERTY set only that property is registered, and the first class of a failure is kept", (ctx, end) => {
   const cfg = readPbtEnv({ RT_PBT_SEED: "1", RT_PBT_PROPERTY: "P1" });
   assert.equal(selected("P1", cfg), true);
   assert.equal(selected("P2", cfg), false);
@@ -707,18 +893,40 @@ t("P-6.8 with RT_PBT_PROPERTY set only that property is registered, and the firs
   assert.equal(kept(13), false);
   assert.equal(kept(5), true, "a passing value passes");
   assert.equal(kept.firstClass, "odd");
+  // the error of a failing property says so, which is what tells a known issue that still fails from one that is broken
+  const failing = (() => { try { runProperty("count-marked", SUM, sumBelow(150), { numRuns: 100, seed: 42 }); } catch (e) { return e; } return null; })();
+  assert.equal(failing?.pbtFailed, true);
+  end();
 });
 
-t("P-6.8 the guard test passes only when every declared test ran", () => {
-  assert.deepEqual(guardProblems(["a", "b"], new Set(["a", "b"])), []);
-  assert.deepEqual(guardProblems(["a", "b"], new Set(["a"])), ["b"], "a declared test that never ran fails the guard");
-  assert.deepEqual(guardProblems(["a", "b"], new Set()), ["a", "b"], "a file whose tests all returned early fails the guard");
-  assert.deepEqual(guardProblems(["a", "k"], new Set(["a"]), ["k"]), [], "a known-issue todo counts as declared");
-  assert.deepEqual(guardProblems([], new Set()), []);
+t("P-6.8 the guard credits a body only when it reached its last statement, so an early return fails it", async (ctx, end) => {
+  const g = execGuard();
+  const reached = g.wrap("reached", (c, done) => { assert.ok(true); done(); });
+  const early = g.wrap("early", (c, done) => { if (c.early) return; assert.ok(true); done(); });
+  const never = g.wrap("never", () => {});
+  g.wrap("not run", () => {});
+  await reached({});
+  await assert.rejects(early({ early: true }), /returned before its last statement/, "an early return fails its own test");
+  await assert.rejects(never({}), /never called end/);
+  assert.deepEqual(g.problems(), ["early", "never", "not run"], "and the guard lists it, with the test that never ran");
+  await early({}); // the same body run to its end
+  assert.deepEqual(g.problems(), ["never", "not run"]);
+  // a skipped test is a problem unless the skip is expected
+  const skipped = execGuard();
+  skipped.wrap("skipped", () => {}, { skip: true });
+  assert.deepEqual(skipped.problems(), ["skipped"]);
+  assert.deepEqual(skipped.problems((name) => name === "skipped"), []);
+  // a known-issue property counts only when it ran and either failed with a counterexample or held; a broken one does not
+  const k = execGuard();
+  for (const name of ["k-failed", "k-held", "k-broken", "k-missing"]) k.wrap(name, () => {});
+  const outcomes = new Map([["k-failed", "failed"], ["k-held", "held"], ["k-broken", "broken"]]);
+  assert.deepEqual(guardProblems(k, outcomes, ["k-failed", "k-held", "k-broken", "k-missing"]), ["k-broken", "k-missing"]);
+  assert.deepEqual(guardProblems(k, outcomes, []), ["k-failed", "k-held", "k-broken", "k-missing"], "an ordinary declared test that did not finish is a problem");
+  end();
 });
 
 // ---- P-6.11 every property in this file went through runProperty
-t("P-6.11 every property in this file runs through runProperty, and no fast-check runner is called outside pbt.mjs", () => {
+t("P-6.11 every property in this file runs through runProperty, and no fast-check runner is called outside pbt.mjs", (ctx, end) => {
   assert.deepEqual([...startedProperties].filter((name) => !ranProperties.has(name)), [], "a property whose body ran but never went through runProperty");
   const src = fs.readFileSync(SELF, "utf8");
   // every property call site registers one property, and each is registered unless RT_PBT_PROPERTY narrows the file to one
@@ -731,12 +939,12 @@ t("P-6.11 every property in this file runs through runProperty, and no fast-chec
   const run = new RegExp(`\\bfc\\.${["check"].join("")}\\(`);
   assert.ok(run.test(pbt), "pbt.mjs holds the one place that runs a property");
   assert.ok(!new RegExp(`\\bfc\\.${["assert"].join("")}\\(`).test(codeOf(pbt)), "and it calls no assert-style runner either");
+  end();
 });
 
-// R-exec: every declared test ran its body. A known-issue todo counts as declared and as run when it was reached.
+// R-exec: every declared test reached its last statement. A known-issue todo is excused when it ran and failed with a counterexample or held.
 test("guard: executed-count", () => {
-  const todos = declared.filter((name) => /\(known issue\)$/.test(name));
-  assert.deepEqual(guardProblems(declared.filter((name) => !todos.includes(name)), finished), [], "declared tests that did not run to their last assertion");
-  for (const name of todos) assert.ok(ranProperties.has(name.replace(/^P-6\.\d+ /, "")), `${name}: the known-issue property did not run`);
-  assert.ok(declared.length >= 8, `${declared.length} declared tests`);
+  assert.deepEqual(guardProblems(guard, knownIssueOutcome, todoTitles), [], "declared tests that did not run to their last assertion");
+  for (const title of todoTitles) assert.ok(ranProperties.has(title.replace(/^P-6\.\d+ /, "")), `${title}: the known-issue property did not run`);
+  assert.ok(guard.declared.length >= 8, `${guard.declared.length} declared tests`);
 });

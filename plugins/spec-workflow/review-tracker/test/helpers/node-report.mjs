@@ -8,11 +8,21 @@ import path from "node:path";
 
 export const REPORTERS = ["spec", "tap"];
 
+// R-child: the environment of every child process a test starts. A child never inherits an override that could point it at another
+// checkout (RT_TRACKER_ROOT, RT_ALLOW_TRACKER_ROOT, RT_TD, RT_IMPL_SEQ_DIR), the property runner's pins (RT_PBT_*), git's own location
+// variables (GIT_*), nor the test runner's context (NODE_TEST_CONTEXT). `extra` is added after the scrub.
+export const CHILD_ENV_SCRUBBED = /^(?:NODE_TEST_CONTEXT|RT_TD|RT_TRACKER_ROOT|RT_ALLOW_TRACKER_ROOT|RT_IMPL_SEQ_DIR|RT_PBT_[A-Z_]+|RT_S01_OUT|GIT_[A-Z_]+)$/;
+export function childEnv(extra = {}, source = process.env) {
+  const env = {};
+  for (const [k, v] of Object.entries(source)) if (!CHILD_ENV_SCRUBBED.test(k)) env[k] = v;
+  return { ...env, ...extra };
+}
+
 export const esmTest = (title) => `import { test } from "node:test";\ntest(${JSON.stringify(title)}, () => {});\n`;
 export const NO_TEST = "// This file registers no tests.\n";
 
 // Writes `fixtures` ({relative path: text}) into a fresh temp directory (removed after the test), runs
-// `node --test --test-reporter=<reporter> <args>` there with NODE_TEST_CONTEXT removed, and returns { log, exit }: the log file
+// `node --test --test-reporter=<reporter> <args>` there with the child environment scrubbed (childEnv), and returns { log, exit }: the log file
 // holding what it printed, and the exit status (which must be 0 unless allowFail is set).
 export function nodeReportLog(t, { fixtures, args, reporter, allowFail = false }) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "node-report-"));
@@ -21,11 +31,33 @@ export function nodeReportLog(t, { fixtures, args, reporter, allowFail = false }
     fs.mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
     fs.writeFileSync(path.join(dir, file), text);
   }
-  const env = { ...process.env };
-  delete env.NODE_TEST_CONTEXT;
-  const run = spawnSync(process.execPath, ["--test", `--test-reporter=${reporter}`, ...args], { cwd: dir, encoding: "utf8", env });
+  const run = spawnSync(process.execPath, ["--test", `--test-reporter=${reporter}`, ...args], { cwd: dir, encoding: "utf8", env: childEnv() });
   if (!allowFail) assert.equal(run.status, 0, `${reporter}: ${run.stdout}${run.stderr}`);
   const log = path.join(dir, "check.log");
   fs.writeFileSync(log, run.stdout);
   return { log, exit: run.status };
+}
+
+// R-exec: a declared test counts as having run only when its body reached its last assertion. A body gets `end` and calls it as its last
+// statement; one that returns early never calls it, so its test fails and the guard test lists it. `wrap(name, body, { skip })` returns
+// the callback to hand to node:test; `problems(skipAllowed)` names every declared test that did not finish (a skipped one is a problem
+// unless `skipAllowed(name)` says that skip is expected). Nothing here counts a test that merely started.
+export function execGuard() {
+  const declared = [];
+  const finished = new Set();
+  return {
+    declared, finished,
+    wrap(name, body, { skip = false } = {}) {
+      declared.push({ name, skip: Boolean(skip) });
+      return async (ctx) => {
+        let ended = false;
+        await body(ctx, () => { ended = true; });
+        if (!ended) throw new Error(`${name}: the body returned before its last statement (it never called end())`);
+        finished.add(name);
+      };
+    },
+    problems(skipAllowed = () => false) {
+      return declared.filter((d) => (d.skip ? !skipAllowed(d.name) : !finished.has(d.name))).map((d) => d.name);
+    },
+  };
 }
