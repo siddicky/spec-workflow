@@ -135,23 +135,52 @@ function loadMutants() {
 }
 
 // ------------------------------------------------------------------------------------------------------------------ tracker copies
+// The copy boundary. Every write the runner makes lands inside a private copy (the directory makeTrackerCopy returned, a real path): the
+// directory a file is written into must resolve (realpath) to itself, lexically, inside that copy, so no link on the way leads out of it, and
+// a file that already exists must not be a link. The only links in a copy are server/node_modules and test/node_modules, read-only
+// dependencies that nothing the runner writes passes through. The one write outside a copy is the operator-chosen --artifacts directory.
+function guardWrite(dir, target, { dirItself = false } = {}) {
+  const root = fs.realpathSync(dir);
+  const abs = path.resolve(target);
+  const within = (p) => p === root || p.startsWith(`${root}${path.sep}`);
+  if (!within(abs)) throw new Error(`refused: ${abs} is not inside the private copy ${root}`);
+  const parent = dirItself ? abs : path.dirname(abs);
+  let real;
+  try { real = fs.realpathSync(parent); } catch (e) { throw new Error(`refused: ${parent} does not resolve: ${e.message}`); }
+  if (!within(real)) throw new Error(`refused: ${abs} resolves outside the private copy (through a link to ${real})`);
+  if (real !== parent) throw new Error(`refused: ${abs} goes through a link (${parent} resolves to ${real})`);
+  if (!dirItself) {
+    let st = null;
+    try { st = fs.lstatSync(abs); } catch { /* a new file */ }
+    if (st?.isSymbolicLink()) throw new Error(`refused: ${abs} is a link, not a file of the private copy`);
+  }
+  return abs;
+}
+
 function copyTracker(label) {
   const dir = makeTrackerCopy(`rt-mutants-${label.replace(/[^\w.-]/g, "_").slice(0, 40)}-`);
   COPIES.push(dir);
   const notModules = (src) => path.basename(src) !== "node_modules";
+  // dereference: a link in the checkout becomes a real file copy, so no mutation can reach the checkout through one
+  const copyInto = (src, dest) => { guardWrite(dir, dest); fs.cpSync(src, dest, { recursive: true, filter: notModules, dereference: true }); guardWrite(dir, dest, { dirItself: true }); };
   for (const d of ["bin", "server", "test", "companions"]) {
     if (!fs.existsSync(path.join(RT, d))) continue;
-    fs.cpSync(path.join(RT, d), path.join(dir, d), { recursive: true, filter: notModules });
-    if (fs.existsSync(path.join(RT, d, "node_modules"))) fs.symlinkSync(path.join(RT, d, "node_modules"), path.join(dir, d, "node_modules"));
+    copyInto(path.join(RT, d), path.join(dir, d));
+    if (fs.existsSync(path.join(RT, d, "node_modules"))) { guardWrite(dir, path.join(dir, d, "node_modules")); fs.symlinkSync(fs.realpathSync(path.join(RT, d, "node_modules")), path.join(dir, d, "node_modules")); }
   }
-  if (OVERLAY) fs.cpSync(OVERLAY, path.join(dir, "test"), { recursive: true });
+  if (OVERLAY) {
+    for (const f of fs.readdirSync(OVERLAY)) if (f !== "node_modules") { const dest = path.join(dir, "test", f); guardWrite(dir, dest); fs.cpSync(path.join(OVERLAY, f), dest, { recursive: true, dereference: true }); guardWrite(dir, dest); }
+  }
   return dir;
 }
 
 // the text of `file` with `find` replaced once, or the reason it cannot be
 function applyMutant(dir, m) {
   const file = path.join(dir, m.file);
-  if (!fs.existsSync(file)) return `${m.file} does not exist in the tracker copy`;
+  let st;
+  try { st = fs.lstatSync(file); } catch { return `${m.file} does not exist in the tracker copy`; }
+  try { guardWrite(dir, file); } catch (e) { return `${m.file}: ${e.message}`; }
+  if (!st.isFile()) return `${m.file} is not a regular file of the tracker copy`;
   const text = fs.readFileSync(file, "utf8");
   const n = text.split(m.find).length - 1;
   if (n !== 1) return `find matches ${n} times in ${m.file}, not exactly once`;
@@ -236,7 +265,7 @@ let seqN = 0;
 const seqRun = (dir, spec, extra) => {
   const n = ++seqN;
   const state = path.join(dir, `state-${n}`);
-  fs.mkdirSync(state, { recursive: true });
+  guardWrite(dir, state); fs.mkdirSync(state, { recursive: true }); guardWrite(dir, state, { dirItself: true });
   const env = suiteEnv({ REVIEW_TRACKER_JEV_FAKE: "1", REVIEW_TRACKER_STATE_DIR: state, REVIEW_TRACKER_COMPANION_ROOT: path.join(dir, "companions"), SPEC_RALPH_SERVER_ROOT: dir });
   delete env.SPEC_RALPH_EXECUTOR_CMD;
   return run(process.execPath, [path.join(HERE, "impl-seq.mjs"), "--server", path.join(dir, "server"), "--work", path.join(dir, `work-${n}`), "--mode", spec.mode, ...extra], { cwd: RT, env });
@@ -295,8 +324,8 @@ async function cleanProblem(s) {
 // a marker written into the copy's server/ and bin/ must be read back through a test's relative import; the probe fails when the token is wrong
 async function probe() {
   const tokens = { server: crypto.randomBytes(16).toString("hex"), bin: crypto.randomBytes(16).toString("hex") };
-  for (const d of ["server", "bin"]) fs.writeFileSync(path.join(clean, d, "rt-mutants-probe-marker.mjs"), `export default ${JSON.stringify(tokens[d])};\n`);
-  fs.writeFileSync(path.join(clean, "test", "rt-mutants-probe.test.mjs"), [
+  for (const d of ["server", "bin"]) fs.writeFileSync(guardWrite(clean, path.join(clean, d, "rt-mutants-probe-marker.mjs")), `export default ${JSON.stringify(tokens[d])};\n`);
+  fs.writeFileSync(guardWrite(clean, path.join(clean, "test", "rt-mutants-probe.test.mjs")), [
     `import assert from "node:assert/strict";`, `import { test } from "node:test";`,
     `test("rt-mutants probe: the relative imports reach the copy", async () => {`,
     `  assert.equal((await import("../server/rt-mutants-probe-marker.mjs")).default, process.env.RT_PROBE_SERVER);`,
@@ -426,6 +455,12 @@ if (valid.some((x) => (x.mutant.expect.by ?? x.mutant.expect.under).kind === "no
 }
 console.log(`CLEAN ${JSON.stringify({ suites: suites.length, failed: failedSuites.size })}`);
 if (CLEAN_ONLY) {
+  // a malformed, unreadable or invalid selected file is an error in every mode
+  const malformed = entries.filter((x) => !x.mutant);
+  for (const x of malformed) {
+    console.log(`MUTANT ${x.id} [${x.set}] error: malformed mutant file: ${oneLine(x.problems.join("; "), 400)}`);
+    check(false, `${x.id} [${x.set}] error`, `malformed mutant file: ${x.problems.join("; ")}`);
+  }
   check(suites.length > 0, "--clean-only ran at least one suite", `${suites.length} suites`);
   console.log(`\n${pass} passed, ${failN} failed`);
   process.exit(failN ? 1 : 0);
