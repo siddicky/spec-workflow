@@ -64,7 +64,7 @@ if (!HEAVY) {
     outDir ??= s01Out("AC-5", { t: ctx });
     running ??= new Promise((resolve) => {
       freshDirEmpty = fs.readdirSync(outDir).length === 0;
-      const child = spawn("zsh", [DRIVER, outDir], { cwd: path.resolve(R, "..", "..", ".."), env: childEnv(), stdio: ["ignore", "pipe", "pipe"] });
+      const child = spawn("bash", ["-c", 'exec zsh "$@"', "ordinary-suite", DRIVER, outDir], { cwd: path.resolve(R, "..", "..", ".."), env: childEnv(), stdio: ["ignore", "pipe", "pipe"] });
       let output = "";
       child.stdout.on("data", (d) => { output += d; });
       child.stderr.on("data", (d) => { output += d; });
@@ -79,17 +79,22 @@ if (!HEAVY) {
   const summaryOf = async (ctx) => { await driver(ctx); return readJson("summary.json"); };
   const byId = (summary, id) => summary.runs.find((r) => r.id === id);
 
+  // the test file named by a stack frame (relative to the test directory when it is inside it)
+  const testFileOfFrame = (line) => { const m = /(\/[^\s:'"()]*?\.test\.mjs):\d+:\d+/.exec(line); return m ? m[1].split("review-tracker/test/")[1] ?? path.basename(m[1]) : null; };
   // the failing tests of a TAP report: each top-level `not ok` with the file of its `location:`
   function failuresOf(tap) {
     const lines = tap.split("\n"), out = [];
     lines.forEach((line, i) => {
       const m = /^not ok \d+ - (.*)$/.exec(line);
       if (!m || / # (?:TODO|SKIP)\b/.test(m[1])) return; // a known-issue todo prints `not ok` but is not a failure
-      let file = null;
+      let file = null, stackFile = null;
       for (let j = i + 1; j < lines.length && /^\s/.test(lines[j]); j++) {
         const l = /^  location: '(.*?)(?::\d+:\d+)?'$/.exec(lines[j]);
-        if (l) { file = l[1].split("review-tracker/test/")[1] ?? path.basename(l[1]); break; }
+        if (l) file = l[1].split("review-tracker/test/")[1] ?? path.basename(l[1]);
+        else stackFile ??= testFileOfFrame(lines[j]);
       }
+      // a test registered through the todo-body preload reports that helper as its location: its test file is the first one in its stack
+      if (file?.startsWith("helpers/") && stackFile) file = stackFile;
       out.push({ file: file ?? m[1], name: m[1].replace(/ # (?:SKIP|TODO)\b.*$/, "") });
     });
     return out.sort((a, b) => `${a.file}\t${a.name}`.localeCompare(`${b.file}\t${b.name}`, "en"));
@@ -221,7 +226,7 @@ if (!HEAVY) {
       fs.writeFileSync(path.join(dir, "a.test.mjs"), 'import { test } from "node:test";\ntest("a passes", () => {});\n');
       fs.writeFileSync(path.join(dir, "b.test.mjs"), 'import { test } from "node:test";\nimport assert from "node:assert/strict";\ntest("b fails", () => { assert.equal(1, 2); });\n');
       const tap = path.join(dir, "full.tap");
-      const run = (extra) => spawnSync("zsh", [path.join(HERE, "node-tests.sh")], { cwd: dir, env: childEnv({ RT_TD: dir, ...extra }), encoding: "utf8" });
+      const run = (extra) => spawnSync("bash", ["-c", 'exec zsh "$@"', "node-tests", path.join(HERE, "node-tests.sh")], { cwd: dir, env: childEnv({ RT_TD: dir, ...extra }), encoding: "utf8" });
       const plain = run({}), tapped = run({ RT_NODE_TAP: tap });
       assert.equal(plain.status, 1);
       assert.equal(tapped.status, plain.status, "the exit code is unchanged");

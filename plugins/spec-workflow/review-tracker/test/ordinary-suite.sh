@@ -24,6 +24,8 @@
 # and summary.json, bundle.json (every file the directory must hold), probe.log, inventory.ndjson and pbt-observe.mjs.
 # Exit code: 0 only when every run is judged ok (see summary.json) and every file listed in bundle.json exists and is non-empty.
 set -u
+zmodload zsh/datetime
+DRIVER_T0=$EPOCHREALTIME
 (( $# == 1 )) || { print -u2 "usage: zsh ordinary-suite.sh <out-dir>"; exit 2 }
 mkdir -p -- "$1" || exit 2
 OUT=${1:A}
@@ -74,32 +76,64 @@ cp $R/server/*.mjs $WORK/srv/ && ln -s $R/server/node_modules $WORK/srv/node_mod
 INV=$OUT/inventory.ndjson
 : > $INV
 LENV=()   # extra environment of the next run, not part of its displayed command
-# launch <id> <kind> <cwd, relative to the repository root> <displayed command> <extra json> -- <argv...>
+# The runs start in the order below, each when the load already running leaves room: a run has a weight (about the number of
+# processes it keeps busy), and the weights of the runs in flight never add up to more than the CPU count. A run heavier than the
+# whole capacity still starts, alone. This keeps the timing-sensitive node:test runs from being starved by the other shards.
+CPUS=$(sysctl -n hw.ncpu 2> /dev/null || getconf _NPROCESSORS_ONLN 2> /dev/null || print 4)
+(( CPUS >= 1 )) || CPUS=4
+mkdir -p $WORK/gate/running
+typeset -i NEXT=0
+# wait_for_room <sequence number> <weight>: returns once every earlier run has started and the runs in flight leave room for this one
+wait_for_room() {
+  local n=$1 w=$2 f cur
+  while (( n > 0 )) && [[ ! -e $WORK/gate/started.$((n - 1)) ]]; do sleep 0.2; done
+  while true; do
+    cur=0
+    for f in $WORK/gate/running/*(N); do cur=$(( cur + $(< $f) )); done
+    (( cur == 0 || cur + w <= CPUS )) && break
+    sleep 0.5
+  done
+  print -r -- $w > $WORK/gate/running/$n
+  : > $WORK/gate/started.$n
+}
+# launch <id> <kind> <cwd, relative to the repository root> <displayed command> <extra json> <weight> -- <argv...>
 launch() {
-  local id=$1 kind=$2 cwd=$3 display=$4 extra=$5; shift 6
+  local id=$1 kind=$2 cwd=$3 display=$4 extra=$5 weight=$6; shift 7
+  local n=$NEXT; NEXT+=1
   display=${display//$OUT/<out>}; display=${display//$WORK/<work>}
   mkdir -p -- $OUT/logs/$id
   jq -cn --arg id $id --arg kind $kind --arg cwd $cwd --arg command $display --argjson extra $extra '{id:$id,kind:$kind,cwd:$cwd,command:$command,extra:$extra}' >> $INV
-  ( cd -- $REPO/$cwd && renv RT_LOGS=$OUT/logs/$id ${LENV[@]} "$@" > $OUT/$id.log 2>&1; print -r -- $? > $OUT/$id.rc ) &
+  ( wait_for_room $n $weight
+    local t0=$EPOCHREALTIME
+    cd -- $REPO/$cwd && renv RT_LOGS=$OUT/logs/$id ${LENV[@]} "$@" > $OUT/$id.log 2>&1; print -r -- $? > $OUT/$id.rc
+    printf '{"start":%.1f,"seconds":%.1f}\n' $((t0 - DRIVER_T0)) $((EPOCHREALTIME - t0)) > $OUT/$id.sec
+    rm -f $WORK/gate/running/$n ) &
   LENV=()
 }
-for shard in impl-seq mutants reliability orchestration state-dir experiment; do
-  launch shard-$shard shard . "RT_ONLY=$shard zsh $RT/test/run-all.sh" "{\"shard\":\"$shard\"}" -- RT_ONLY=$shard zsh $RT/test/run-all.sh
+# the node:test runs are the heaviest and the most sensitive to a starved machine: they start first
+launch node-tests-root node-tests . "RT_ONLY=node-tests RT_NODE_TAP=$OUT/node-tests-root.tap zsh $RT/test/run-all.sh" '{"shard":"node-tests"}' 7 -- RT_ONLY=node-tests RT_NODE_TAP=$OUT/node-tests-root.tap zsh $RT/test/run-all.sh
+launch node-tests-testdir node-tests $RT/test "RT_ONLY=node-tests RT_NODE_TAP=$OUT/node-tests-testdir.tap zsh ./run-all.sh" '{"shard":"node-tests"}' 7 -- RT_ONLY=node-tests RT_NODE_TAP=$OUT/node-tests-testdir.tap zsh ./run-all.sh
+launch node-test-glob-root node . "node --test --test-reporter=tap $RT/test/*.test.mjs" '{}' 7 -- zsh -c "node --test --test-reporter=tap $RT/test/*.test.mjs"
+for shard in mutants impl-seq reliability orchestration state-dir experiment; do
+  launch shard-$shard shard . "RT_ONLY=$shard zsh $RT/test/run-all.sh" "{\"shard\":\"$shard\"}" 3 -- RT_ONLY=$shard zsh $RT/test/run-all.sh
 done
-launch node-tests-root node-tests . "RT_ONLY=node-tests RT_NODE_TAP=$OUT/node-tests-root.tap zsh $RT/test/run-all.sh" '{"shard":"node-tests"}' -- RT_ONLY=node-tests RT_NODE_TAP=$OUT/node-tests-root.tap zsh $RT/test/run-all.sh
-launch node-tests-testdir node-tests $RT/test "RT_ONLY=node-tests RT_NODE_TAP=$OUT/node-tests-testdir.tap zsh ./run-all.sh" '{"shard":"node-tests"}' -- RT_ONLY=node-tests RT_NODE_TAP=$OUT/node-tests-testdir.tap zsh ./run-all.sh
-launch node-test-glob-root node . "node --test --test-reporter=tap $RT/test/*.test.mjs" '{}' -- zsh -c "node --test --test-reporter=tap $RT/test/*.test.mjs"
 for suite in $SUITES; do
   for seed in $PBT_SEEDS; do
-    launch property-$suite-seed-$seed property . "RT_PBT_SEED=$seed node --import $RT/test/helpers/todo-body-marker.mjs --import <out>/pbt-observe.mjs --test --test-reporter=tap $RT/test/$suite.test.mjs" "{\"suite\":\"$suite.test.mjs\",\"seed\":$seed}" -- RT_PBT_SEED=$seed node --import $REPO/$RT/test/helpers/todo-body-marker.mjs --import $OUT/pbt-observe.mjs --test --test-reporter=tap $RT/test/$suite.test.mjs
+    launch property-$suite-seed-$seed property . "RT_PBT_SEED=$seed node --import $RT/test/helpers/todo-body-marker.mjs --import <out>/pbt-observe.mjs --test --test-reporter=tap $RT/test/$suite.test.mjs" "{\"suite\":\"$suite.test.mjs\",\"seed\":$seed}" 1 -- RT_PBT_SEED=$seed node --import $REPO/$RT/test/helpers/todo-body-marker.mjs --import $OUT/pbt-observe.mjs --test --test-reporter=tap $RT/test/$suite.test.mjs
   done
 done
 for gen in 1 2; do
   mkdir -p $WORK/work-gen$gen $WORK/state-gen$gen
   LENV=(REVIEW_TRACKER_STATE_DIR=$WORK/state-gen$gen REVIEW_TRACKER_COMPANION_ROOT=$R/companions SPEC_RALPH_SERVER_ROOT=$R)
-  launch impl-seq-gen$gen impl-seq . "node $RT/test/impl-seq.mjs --server $WORK/srv --work $WORK/work-gen$gen --mode inproc --from 5001 --count 40 --gen $gen" "{\"gen\":$gen,\"from\":5001,\"count\":40}" -- node $RT/test/impl-seq.mjs --server $WORK/srv --work $WORK/work-gen$gen --mode inproc --from 5001 --count 40 --gen $gen
+  launch impl-seq-gen$gen impl-seq . "node $RT/test/impl-seq.mjs --server $WORK/srv --work $WORK/work-gen$gen --mode inproc --from 5001 --count 40 --gen $gen" "{\"gen\":$gen,\"from\":5001,\"count\":40}" 1 -- node $RT/test/impl-seq.mjs --server $WORK/srv --work $WORK/work-gen$gen --mode inproc --from 5001 --count 40 --gen $gen
 done
 wait
+# the inventory lists the runs in the order the plan states them, not in the order they were started
+CANON=(shard-impl-seq shard-mutants shard-reliability shard-orchestration shard-state-dir shard-experiment node-tests-root node-tests-testdir node-test-glob-root)
+for suite in $SUITES; do for seed in $PBT_SEEDS; do CANON+=(property-$suite-seed-$seed); done; done
+CANON+=(impl-seq-gen1 impl-seq-gen2)
+for id in $CANON; do jq -c --arg id $id 'select(.id == $id)' $INV; done > $INV.ordered
+mv -f -- $INV.ordered $INV
 
 # ---- judge every run from its own output, write the receipts, summary.json and bundle.json
 in_git=false
@@ -109,7 +143,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
-const [OUT, TD, REPO, IN_GIT, HERE_UNRESOLVED] = process.argv.slice(1);
+const [OUT, TD, REPO, IN_GIT, WALL, HERE_UNRESOLVED] = process.argv.slice(1);
 const { tapCounts } = await import(pathToFileURL(`${TD}/helpers/node-report.mjs`).href);
 const inGit = IN_GIT === "true";
 const HEAVY_SKIP = "P-5.6 clean-controls is skipped without RT_S01_HEAVY=1";
@@ -127,9 +161,15 @@ function parseTap(text) {
     const bad = /^not ok \d+ - (.*)$/.exec(lines[i]);
     if (bad && !/ # (?:TODO|SKIP)\b/.test(bad[1])) { // a known-issue todo prints `not ok` but is not a failure
       const name = bad[1].replace(/ # (?:SKIP|TODO)\b.*$/, "");
-      let loc = null;
-      for (let j = i + 1; j < lines.length && /^\s/.test(lines[j]); j++) { const l = /^  location: '(.*)'$/.exec(lines[j]); if (l) { loc = l[1]; break; } }
-      const file = relFile(loc) ?? (/\.test\.mjs$/.test(name) ? relFile(name) ?? name : null);
+      let loc = null, stackFile = null;
+      for (let j = i + 1; j < lines.length && /^\s/.test(lines[j]); j++) {
+        const l = /^  location: '(.*)'$/.exec(lines[j]);
+        if (l) loc = l[1];
+        else { const f = /(\/[^\s:'"()]*?\.test\.mjs):\d+:\d+/.exec(lines[j]); if (f) stackFile ??= relFile(f[1]) ?? path.basename(f[1]); }
+      }
+      // a test registered through the todo-body preload reports that helper as its location: the test file is the first one in its stack
+      const located = relFile(loc);
+      const file = (located && !located.startsWith("helpers/") ? located : stackFile ?? located) ?? (/\.test\.mjs$/.test(name) ? relFile(name) ?? name : null);
       failing.push({ file: file ?? "(unknown file)", name });
     }
     const skip = /^\s*ok \d+ - (.*?) # SKIP\b.*$/.exec(lines[i]);
@@ -148,6 +188,7 @@ for (const run of runs) {
   const r = { id: run.id, kind: run.kind, command: run.command, cwd: run.cwd, exit: null, pass: 0, fail: 0, skip: 0, failing: [], skipped: [], problems: [] };
   const bad = (msg) => r.problems.push(msg);
   const rc = read(`${run.id}.rc`);
+  try { Object.assign(r, JSON.parse(read(`${run.id}.sec`) ?? "{}")); } catch { /* no timing recorded */ }
   r.exit = rc === null || !/^\d+$/.test(rc.trim()) ? null : Number(rc.trim());
   if (r.exit === null) bad("no exit code was recorded");
   const log = read(`${run.id}.log`);
@@ -253,7 +294,7 @@ if (unresolvedHere.length) probe.problems.push(`resolved in the driver: ${unreso
 const files = ["summary.json", "bundle.json", "probe.log", "inventory.ndjson", "pbt-observe.mjs"];
 const perRun = {};
 for (const r of receipts) {
-  perRun[r.id] = [`${r.id}.log`, `${r.id}.rc`, `${r.id}.receipt.json`];
+  perRun[r.id] = [`${r.id}.log`, `${r.id}.rc`, `${r.id}.sec`, `${r.id}.receipt.json`];
   const run = runs.find((x) => x.id === r.id);
   if (run.kind === "shard" || run.kind === "node-tests") perRun[r.id].push(`logs/${r.id}/${run.extra.shard}.log`);
   if (run.kind === "node-tests") perRun[r.id].push(`${r.id}.tap`);
@@ -262,8 +303,9 @@ for (const r of receipts) {
 const summary = {
   out_dir: OUT, in_git: inGit,
   head: spawnSync("git", ["rev-parse", "HEAD"], { cwd: REPO, encoding: "utf8" }).stdout.trim() || "no-git",
+  wall_seconds: Number(WALL),
   tools_checked: probe.checked, probe,
-  runs: receipts.map(({ id, kind, command, cwd, exit, pass, fail, skip, failing, skipped, sequences, seed, cases, seeds, generator, observed, ok, problems }) => ({ id, kind, command, cwd, exit, pass, fail, skip, failing, skipped, ...(sequences === undefined ? {} : { sequences }), ...(seed === undefined ? {} : { seed, cases, observed }), ...(generator === undefined ? {} : { generator, seeds }), ok, problems })),
+  runs: receipts.map(({ id, kind, command, cwd, start, seconds, exit, pass, fail, skip, failing, skipped, sequences, seed, cases, seeds, generator, observed, ok, problems }) => ({ id, kind, command, cwd, start, seconds, exit, pass, fail, skip, failing, skipped, ...(sequences === undefined ? {} : { sequences }), ...(seed === undefined ? {} : { seed, cases, observed }), ...(generator === undefined ? {} : { generator, seeds }), ok, problems })),
   ok: false, problems: [],
 };
 const write = () => {
@@ -283,5 +325,5 @@ for (const p of [...probe.problems, ...summary.problems]) console.log(`FAIL ${p}
 console.log(`${summary.ok ? "PASS" : "FAIL"} ordinary suite: ${receipts.filter((r) => r.ok).length} of ${receipts.length} runs ok`);
 process.exit(summary.ok ? 0 : 1);
 JS
-renv node --input-type=module -e "$summary_js" -- $OUT $TD $REPO $in_git "${(j:,:)unresolved_here}"
+renv node --input-type=module -e "$summary_js" -- $OUT $TD $REPO $in_git $(printf %.1f $((EPOCHREALTIME - DRIVER_T0))) "${(j:,:)unresolved_here}"
 exit $?
