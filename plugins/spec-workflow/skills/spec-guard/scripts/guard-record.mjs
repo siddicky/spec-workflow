@@ -308,42 +308,44 @@ function putSection(existing, slug, id, section) {
   return out + existing.slice(from);
 }
 
-// ---- the publication lock: one exclusive lock file next to the two files, held across the result write and the
-// read-modify-write of both. The file records its holder: `<pid> <start ms> <token>`. A lock is taken over when its holder is gone,
-// or when it is older than LOCK_STALE_MS (a live holder never keeps it that long; this also covers a reused pid), or when it is
-// empty or unreadable and its file is that old (a holder that died between creating it and writing it).
-const LOCK_WAIT_MS = 60000;
-const LOCK_STALE_MS = 30000;
+// ---- the publication lock: one exclusive lock file next to the two files, created with O_EXCL by the recorder that publishes and
+// held across the read-modify-write of both. The file records its holder: `<pid> <start ms> <token>`. A recorder publishes only
+// while it holds the lock it created itself: it never takes a lock over, breaks one, or ignores one. A lock held by a live
+// recorder is waited for, for at most LOCK_WAIT_MS on the monotonic clock (a publication takes milliseconds); a lock whose
+// holder is gone, or that cannot be read, is not waited for. Either way nothing is published and the reason names the lock file:
+// a crashed recorder's lock is deleted by hand.
+const LOCK_WAIT_MS = 5000;
+const LOCK_GRACE_MS = 1000;   // a lock just created may not have its holder record written yet
 const sleepMs = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+const mono = () => Number(process.hrtime.bigint() / 1000000n);
 const alive = (pid) => {
   try { process.kill(pid, 0); return true; } catch (err) { return err.code === "EPERM"; }
 };
+class LockBlocked extends Error {}
 
-// remove the lock when it is stale (only if it is still the same lock); true when it is gone
-function breakStaleLock(lockFile) {
-  let held;
-  let mtime;
-  try { held = fs.readFileSync(lockFile, "utf8"); mtime = fs.statSync(lockFile).mtimeMs; } catch { return true; }
-  const m = /^(\d+) (\d+)\b/.exec(held);
-  const now = Date.now();
-  const stale = m ? !alive(Number(m[1])) || now - Number(m[2]) > LOCK_STALE_MS : now - mtime > LOCK_STALE_MS;
-  if (!stale) return false;
-  try {
-    if (fs.readFileSync(lockFile, "utf8") === held && fs.statSync(lockFile).mtimeMs === mtime) fs.unlinkSync(lockFile);
-    else return false;
-  } catch { /* gone already */ }
-  return true;
-}
-
-// take the lock, waiting up to LOCK_WAIT_MS; returns the holder record, which releaseLock needs
+// take the lock; returns the holder record, which releaseLock needs, or throws LockBlocked with the reason to record
 function acquireLock(lockFile) {
-  const deadline = Date.now() + LOCK_WAIT_MS;
+  const unreadable = () => new LockBlocked(`publication lock unreadable: ${lockFile}; delete it if no recorder is running`);
+  const begin = mono();
   for (;;) {
     let fd;
     try { fd = fs.openSync(lockFile, "wx"); } catch (err) {
-      if (err.code !== "EEXIST") throw err;
-      if (breakStaleLock(lockFile)) continue;
-      if (Date.now() > deadline) throw new Error(`timed out waiting for the publication lock ${lockFile}`);
+      if (err.code !== "EEXIST") throw new LockBlocked(`publication lock unreadable: ${lockFile}; delete it if no recorder is running (${err.code ?? err.message})`);
+      let held;
+      try { held = fs.readFileSync(lockFile, "utf8"); } catch (rerr) {
+        if (rerr.code === "ENOENT") continue;   // released between the two calls
+        throw unreadable();
+      }
+      const m = /^(\d+) (\d+)\b/.exec(held);
+      if (!m) {
+        if (mono() - begin > LOCK_GRACE_MS) throw unreadable();
+      } else {
+        const since = new Date(Number(m[2]));
+        const when = Number.isNaN(since.getTime()) ? m[2] : since.toISOString();
+        if (!alive(Number(m[1])) || mono() - begin > LOCK_WAIT_MS) {
+          throw new LockBlocked(`publication lock held by ${m[1]} since ${when}; delete ${lockFile} if that recorder is gone`);
+        }
+      }
       sleepMs(20);
       continue;
     }
@@ -354,11 +356,10 @@ function acquireLock(lockFile) {
   }
 }
 
-// remove the lock, but only while it is still ours: a lock taken over from us is not removed
+// remove the lock, but only while it is still the one this process created
 function releaseLock(lockFile, holder) {
   try { if (fs.readFileSync(lockFile, "utf8") === holder) fs.unlinkSync(lockFile); } catch { /* gone already */ }
 }
-
 
 // ---- the attempt directory ----
 const sha256 = (data) => crypto.createHash("sha256").update(data).digest("hex");
@@ -693,7 +694,8 @@ function main(argv) {
   const lockFile = path.join(specsDir, `${slug}.guards.lock`);
   let holder = null;
   try { holder = acquireLock(lockFile); } catch (err) {
-    reason = `publication lock unavailable: ${err?.message ?? err}`;
+    if (!(err instanceof LockBlocked)) throw err;
+    reason = err.message;
     outcome = "blocked";
   }
 

@@ -912,7 +912,7 @@ exit $rc
     assert.match(ki(), /\| KI-2 \|.*\| guarded \d{4}-\d{2}-\d{2} \|\n/);
     const guards = fs.readFileSync(path.join(s.specs, "demo.guards.md"), "utf8");
     assert.match(guards, /^## KI-2$/m);
-    assert.match(guards, /^- Result: pass$/m);
+    assert.match(guards, /^- Current result: pass$/m);
     assert.match(guards, /charges <= 1/);
     const fail = s.model("KI-1", withNormal("normal-violated"));
     r = rec("KI-1", fail);
@@ -923,7 +923,7 @@ exit $rc
     assert.match(res.trace, /^State 1: \[Init\]/);
     assert.match(res.trace, /charges = 2/);
     assert.match(ki(), /\| KI-1 \|.*\| guard failed \d{4}-\d{2}-\d{2}: demo-ki-1 \|\n/);
-    assert.match(fs.readFileSync(path.join(s.specs, "demo.guards.md"), "utf8"), /^- Result: failed$/m);
+    assert.match(fs.readFileSync(path.join(s.specs, "demo.guards.md"), "utf8"), /^- Current result: failed$/m);
     // the pass/failed attempt dirs hold their evidence
     assert.ok(fs.existsSync(path.join(s.attemptDir("KI-2"), "tlc", "P-2.1.normal.out")));
   } finally { s.done(); }
