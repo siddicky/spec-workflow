@@ -283,6 +283,9 @@ first_irregular() {
 
 # cfg_tool <names|strip|norm|temporal> <cfg>: names -> the INVARIANT names, one per line; strip -> the cfg without its INVARIANT
 # lines; temporal -> "PROPERTY" when the cfg has a PROPERTY or PROPERTIES directive;
+# lint -> nothing when every line of its CONSTANT(S) section is blank, a full-line \* comment or one plain "Name = value" binding
+# (the CONSTANTS header may carry that binding), else "line <n> (<the line>): <what>" and exit 4 (an allowlist, so any other form,
+# a <- or [Module] override above all, is refused);
 # norm -> the cfg without comments, one line per directive ("D <keyword> <tokens>") and one per constant ("C <name> <op value>").
 # A "double-quoted string" is one token with its internal whitespace kept, so two values are equal only when their token lists
 # are byte-identical. norm exits 3 when a CONSTANTS value cannot be tokenized (an unterminated string).
@@ -331,13 +334,71 @@ cfg_tool() {
       return (j == 1 || index("<>=/\\#", pv) == 0) && nx != "=" && nx != ">"
     }
     function is_arrow(s, j) { return substr(s, j, 2) == "<-" && substr(s, j - 1, 1) != "<" }
+    function nonspace(s,   t) { t = s; gsub(/[ \t\r]/, "", t); return length(t) }
+    function refuse(msg,   shown) {
+      if (lintmsg != "") return
+      shown = $0; sub(/^[ \t]+/, "", shown); sub(/[ \t\r]+$/, "", shown)
+      if (length(shown) > 40) shown = substr(shown, 1, 37) "..."
+      lintmsg = "line " NR " (" shown "): " msg
+    }
+    # the tokens tok[s..nt] must be Name = value: one name, one "=", a value of plain tokens (no override, scope, keyword)
+    function binding(s,   nm, i, t, c1) {
+      nm = tok[s]
+      if (nm in iskw) return refuse("an inline directive keyword (" nm ")")
+      if (nm !~ /^[A-Za-z_][A-Za-z0-9_]*$/) { if (index(nm, "[") || index(nm, "]")) return refuse("a [Module] scope"); return refuse("not a plain Name = value binding") }
+      if (s == nt) return refuse("not a plain Name = value binding")
+      t = tok[s + 1]
+      if (t == "<-") return refuse("a <- substitution")
+      if (index(t, "[") || index(t, "]")) return refuse("a [Module] scope")
+      if (t != "=") return refuse("not a plain Name = value binding")
+      if (s + 1 == nt) return refuse("an empty value")
+      for (i = s + 2; i <= nt; i++) {
+        t = tok[i]; c1 = substr(t, 1, 1)
+        if (c1 == "\"") continue
+        if (t == "=") return refuse("two bindings on one line")
+        if (t == "<-") return refuse("a <- substitution")
+        if (t in iskw) return refuse("an inline directive keyword (" t ")")
+        if (index(t, "[") || index(t, "]")) return refuse("a [Module] scope")
+        if (t !~ /^[A-Za-z0-9_.,{}<>-]+$/) return refuse("a token the grammar does not model (" t ")")
+      }
+      if (nm in seen) return refuse(nm " is bound twice")
+      seen[nm] = 1
+    }
+    function lint_line(   f, i, first, inconst) {
+      if (lastbad) return                       # an unterminated string: norm reports it as unreadable
+      f = 0
+      for (i = 1; i <= nt; i++) if (tok[i] != "") { f = i; break }
+      inconst = (sec == "CONSTANT" || sec == "CONSTANTS")
+      if (f == 0) {                              # nothing but whitespace and comments
+        if (inconst) {
+          if (startcom) return refuse("a block comment still open")
+          for (i = 1; i <= ncm; i++) if (cmk[i] == "(*") return refuse("a (* block comment")
+        }
+        return
+      }
+      first = tok[f]
+      if (first in iskw) {
+        sec = first
+        if (first != "CONSTANT" && first != "CONSTANTS") {
+          for (i = f + 1; i <= nt; i++) if (tok[i] == "CONSTANT" || tok[i] == "CONSTANTS") return refuse("an inline " tok[i] " directive")
+          return
+        }
+        for (i = 1; i <= ncm; i++) if (cmpos[i] > 0) return refuse(cmk[i] == "(*" ? "a (* block comment" : "a trailing comment")
+        if (f < nt) binding(f + 1)
+        return
+      }
+      if (!inconst) return
+      if (startcom) return refuse("a block comment still open")
+      for (i = 1; i <= ncm; i++) return refuse(cmk[i] == "(*" ? "a (* block comment" : "a trailing comment")
+      binding(f)
+    }
     BEGIN {
       n = split("INIT NEXT SPECIFICATION INVARIANT INVARIANTS PROPERTY PROPERTIES CONSTANT CONSTANTS CONSTRAINT CONSTRAINTS ACTION_CONSTRAINT ACTION_CONSTRAINTS SYMMETRY VIEW ALIAS POSTCONDITION CHECK_DEADLOCK TERMINAL", kw, " ")
       for (i = 1; i <= n; i++) iskw[kw[i]] = 1
-      inv = 0; incom = 0; bad = 0
+      inv = 0; incom = 0; bad = 0; sec = ""; lintmsg = ""
     }
     {
-      line = $0; out = ""
+      line = $0; out = ""; startcom = incom; ncm = 0
       while (length(line) > 0) {
         if (incom) { p = index(line, "*)"); if (p == 0) { line = ""; break } line = substr(line, p + 2); incom = 0; continue }
         m = first_special(line)
@@ -347,10 +408,11 @@ cfg_tool() {
           if (e == 0) { out = out line; line = ""; break }
           out = out substr(line, 1, e); line = substr(line, e + 1); continue
         }
-        if (substr(line, m, 2) == "\\*") { out = out substr(line, 1, m - 1); line = ""; break }
-        out = out substr(line, 1, m - 1) " "; line = substr(line, m + 2); incom = 1
+        if (substr(line, m, 2) == "\\*") { out = out substr(line, 1, m - 1); ncm++; cmk[ncm] = "\\*"; cmpos[ncm] = nonspace(out); line = ""; break }
+        out = out substr(line, 1, m - 1) " "; ncm++; cmk[ncm] = "(*"; cmpos[ncm] = nonspace(out); line = substr(line, m + 2); incom = 1
       }
       tokenize(out)
+      if (mode == "lint") lint_line()
       # every token belongs to a directive: a keyword anywhere on the line (not only first) starts a new one, so an inline
       # CHECK_DEADLOCK, INVARIANT, CONSTRAINT... after a constant is its own directive and never part of that constant value
       first = ""; startinv = inv
@@ -377,6 +439,7 @@ cfg_tool() {
     END {
       if (mode == "names") for (i = 1; i <= nn; i++) print names[i]
       if (mode == "temporal" && temporal) print "PROPERTY"
+      if (mode == "lint" && lintmsg != "") { print lintmsg; exit 4 }
       if (mode != "norm") exit
       if (bad) exit 3
       for (d = 1; d <= nd; d++) {
@@ -400,12 +463,20 @@ cfg_tool() {
   ' "$2"
 }
 
+# cfg_lint <cfg>: prints the refusal (nothing when the CONSTANTS section is plain Name = value lines) and returns 1 when it has one
+cfg_lint() {
+  lm=$(cfg_tool lint "$1") && return 0
+  printf '%s; models needing <- or [Module] overrides are refused by design\n' "$lm"
+  return 1
+}
+
 # cfg_delta <Normal.cfg> <broken cfg>: "ok <constant>" when the broken config has the same directives as Normal.cfg and
 # differs from it in exactly one CONSTANT value (comments and layout aside); otherwise "bad <what differs>", or
 # "unreadable <file>" when a CONSTANTS value of either file cannot be tokenized
 cfg_delta() {
   cfg_tool norm "$1" > "$TMP/delta.normal" || { echo "unreadable ${1##*/}"; return; }
   cfg_tool norm "$2" > "$TMP/delta.broken" || { echo "unreadable ${2##*/}"; return; }
+  dl=$(cfg_lint "$2") || { printf 'bad %s\n' "$dl"; return; }
   awk '
     function rest(line) { return substr(line, length($1) + length($2) + 3) }
     FNR == NR { if ($1 == "D") nd[++a] = $0; else if ($1 == "C") nc[$2] = rest($0); next }
@@ -587,6 +658,9 @@ pin_refusal() {
     evp=$(phys_path "$TLC_EVIDENCE_DIR"); mdp=$(cd "$1" && pwd -P)
     case "$evp/" in "$mdp/"*) PREFUSE="TLC_EVIDENCE_DIR is inside the model directory"; return ;; esac
   fi
+  # Normal.cfg's CONSTANTS must be plain bindings before any TLC run (a Broken config is held to the same grammar in cfg_delta,
+  # before the run it governs)
+  nl=$(cfg_lint "$1/Normal.cfg") || { PREFUSE="Normal.cfg $nl"; return; }
 }
 
 check_pin() {

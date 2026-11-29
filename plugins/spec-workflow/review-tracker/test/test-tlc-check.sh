@@ -35,7 +35,7 @@ FX=$TD/fixtures/tlc
 
 # the groups, and how many cases each declares (the sum of the cases the script calls with `kase`)
 typeset -A DECLARED CASES
-DECLARED=(delta 18 per-rule 12 finished 22 evidence 11 identity 9 safety 6 pinned-jar 1 all 102)
+DECLARED=(delta 27 per-rule 12 finished 22 evidence 11 identity 9 safety 6 pinned-jar 1 all 111)
 ONLY=""
 case ${1:-} in
   "") ;;
@@ -285,8 +285,8 @@ cat > $T/models/m/Normal.cfg <<'EOF'
 SPECIFICATION Spec
 CONSTANTS UseKey = TRUE
           MaxAttempts = 2
-(* the rules *)
 INVARIANTS
+  (* the rules *)
   AtMostOneCharge   \* the promise
   AttemptsBounded
 CHECK_DEADLOCK TRUE
@@ -304,13 +304,13 @@ check "...keeps what is not an invariant" $'SPECIFICATION Spec\nCONSTANTS UseKey
 check "...keeps the keyword after the list" "CHECK_DEADLOCK TRUE" "$WCFG"
 is "...and has exactly one INVARIANT line" 1 "$(print -r -- "$WCFG" | grep -c 'INVARIANT')"
 check "the rules are listed in the detail line" "rule: AtMostOneCharge AttemptsBounded" "$OUT"
-printf '%s\n' 'SPECIFICATION Spec' 'CONSTANTS UseKey = TRUE MaxAttempts = 2' 'INVARIANT AtMostOneCharge AttemptsBounded \* both' > $T/models/m/Normal.cfg
+printf '%s\n' 'SPECIFICATION Spec' 'CONSTANTS UseKey = TRUE' '          MaxAttempts = 2' 'INVARIANT AtMostOneCharge AttemptsBounded \* both' > $T/models/m/Normal.cfg
 sed 's/UseKey = TRUE/UseKey = FALSE/' $T/models/m/Normal.cfg > $T/models/m/Broken.cfg
 cp $T/models/m/Broken.cfg $T/models/m/Broken.AttemptsBounded.cfg
 run P-3.1 models/m
 is "both rules on one INVARIANT line, a negative control for each: holds" "P-3.1: holds" "$(last_line)"
 is "...the witness config keeps one INVARIANT line" 1 "$(grep -c 'INVARIANT' $T/fake.log.witness.cfg)"
-printf '%s\n' 'SPECIFICATION Spec' 'CONSTANTS UseKey = TRUE MaxAttempts = 2' '\* INVARIANT AtMostOneCharge' > $T/models/m/Normal.cfg
+printf '%s\n' 'SPECIFICATION Spec' 'CONSTANTS UseKey = TRUE' '          MaxAttempts = 2' '\* INVARIANT AtMostOneCharge' > $T/models/m/Normal.cfg
 run P-3.1 models/m
 is "an INVARIANT inside a comment is no rule: not checked" "P-3.1: NOT CHECKED (Normal.cfg names no INVARIANT)" "$(last_line)"
 is "...exit 2" 2 $RC
@@ -561,8 +561,19 @@ is "Broken.cfg whose CONSTANTS cannot be read: not checked" "P-3.1: NOT CHECKED 
 is "...exit 2, and no broken run" "2 2" "$RC $(calls)"
 lit P-2.5 "an unterminated string in Normal.cfg" $'SPECIFICATION Spec\nCONSTANTS\n  UseKey = TRUE\n  MaxAttempts = 2\n  Label = "a b\nINVARIANT AtMostOneCharge' $'SPECIFICATION Spec\nCONSTANTS\n  UseKey = FALSE\n  MaxAttempts = 2\n  Label = "a b"\nINVARIANT AtMostOneCharge'
 is "Normal.cfg whose CONSTANTS cannot be read: not checked, naming it" "P-3.1: NOT CHECKED (Normal.cfg: cannot read its CONSTANTS)" "$(last_line)"
-# the same one-constant change in another layout, with comments, and constants in another order, are accepted
-kase delta P-2.4 "the one-constant change in other layouts"
+# The allowlist: inside CONSTANT(S) only blank lines, full-line \* comments and one plain "Name = value" per line are read; any other
+# form is refused before the broken run it governs, naming the line (the guard cannot tell what a <- or [Module] override does).
+GTAIL='models needing <- or [Module] overrides are refused by design'
+grammar() { # grammar <pin> <label> <Broken.cfg text> <expected "line N (shown): what">: refused after the normal and witness runs, no broken run
+  kase delta $1 "$2"
+  mkmodel c pass-normal witness-reached broken-violated
+  print -r -- "$3" > $T/models/c/Broken.cfg
+  run P-3.1 models/c
+  is "$2: not checked, naming the line and what is refused" "P-3.1: NOT CHECKED (broken config: Broken.cfg $4; $GTAIL)" "$(last_line)"
+  is "...exit 2" 2 $RC
+  is "...TLC ran for the normal and the witness config only" "2 0" "$(calls) $(grep -c -- '-config Broken.cfg' $T/fake.log)"
+}
+kase delta P-2.4 "the one-constant change in an old layout: two bindings and a trailing comment on the CONSTANTS line"
 mkmodel c pass-normal witness-reached broken-violated
 cat > $T/models/c/Broken.cfg <<'EOF2'
 \* Normal.cfg with the guard switched off
@@ -573,8 +584,40 @@ CONSTANTS UseKey = FALSE MaxAttempts = 2   \* the guard is off
 INVARIANT AtMostOneCharge   \* the rule
 EOF2
 run P-3.1 models/c
-is "a Broken.cfg with comments, other layout and the one constant changed: holds" "P-3.1: holds" "$(last_line)"
+is "two bindings and a trailing comment on one CONSTANTS line: not checked, naming the line" "P-3.1: NOT CHECKED (broken config: Broken.cfg line 4 (CONSTANTS UseKey = FALSE MaxAttempts ...): a trailing comment; $GTAIL)" "$(last_line)"
+is "...exit 2 and 2 TLC runs (no broken run)" "2 2" "$RC $(calls)"
+kase delta P-2.4 "the one-constant change in other layouts built from the accepted forms"
+mkmodel c pass-normal witness-reached broken-violated
+cat > $T/models/c/Broken.cfg <<'EOF2'
+\* Normal.cfg with the guard switched off
+SPECIFICATION   Spec
+(* the bounds, outside the constants *)
+
+CONSTANTS
+   \* the guard is off
+  MaxAttempts   =   2
+
+        UseKey=FALSE
+INVARIANT AtMostOneCharge   \* the rule
+EOF2
+run P-3.1 models/c
+is "full-line comments, blank lines, spacing and another order, one constant changed: holds" "P-3.1: holds" "$(last_line)"
 is "...exit 0 and 3 TLC runs" "0 3" "$RC $(calls)"
+is "...with the negative control naming UseKey" 1 "$(occurs 'P-3.1: negative control: AtMostOneCharge <- Broken.cfg (constant UseKey)')"
+grammar P-2.4 "a Broken.cfg that overrides a constant with <- in a module" $'SPECIFICATION Spec\nCONSTANTS\n  UseKey = FALSE\n  MaxAttempts <- [Checkout] OtherAttempts\n  MaxAttempts = 2\nINVARIANT AtMostOneCharge' "line 4 (MaxAttempts <- [Checkout] OtherAttempts): a <- substitution"
+grammar P-2.4 "a Broken.cfg that scopes a value to a module with [Module] and no <-" $'SPECIFICATION Spec\nCONSTANTS\n  UseKey = FALSE\n  MaxAttempts = [Checkout] 2\nINVARIANT AtMostOneCharge' "line 4 (MaxAttempts = [Checkout] 2): a [Module] scope"
+grammar P-2.5 "a Broken.cfg with two bindings on one line" $'SPECIFICATION Spec\nCONSTANTS UseKey = FALSE MaxAttempts = 2\nINVARIANT AtMostOneCharge' "line 2 (CONSTANTS UseKey = FALSE MaxAttempts = 2): two bindings on one line"
+grammar P-2.5 "a Broken.cfg that binds a constant twice" $'SPECIFICATION Spec\nCONSTANTS\n  UseKey = FALSE\n  MaxAttempts = 2\n  MaxAttempts = 3\nINVARIANT AtMostOneCharge' "line 5 (MaxAttempts = 3): MaxAttempts is bound twice"
+grammar P-2.5 "a Broken.cfg with an inline directive after a constant" $'SPECIFICATION Spec\nCONSTANTS\n  UseKey = FALSE CHECK_DEADLOCK FALSE\n  MaxAttempts = 2\nINVARIANT AtMostOneCharge' "line 3 (UseKey = FALSE CHECK_DEADLOCK FALSE): an inline directive keyword (CHECK_DEADLOCK)"
+grammar P-2.5 "a Broken.cfg with a (* block comment inside CONSTANTS" $'SPECIFICATION Spec\nCONSTANTS\n  UseKey = FALSE\n  (* the bounds *)\n  MaxAttempts = 2\nINVARIANT AtMostOneCharge' "line 4 ((* the bounds *)): a (* block comment"
+kase delta P-2.5 "a Normal.cfg that overrides a constant is refused before any TLC run"
+mkmodel c pass-normal witness-reached broken-violated
+printf '%s\n' 'SPECIFICATION Spec' 'CONSTANTS' '  UseKey = TRUE' '  MaxAttempts <- [Checkout] OtherAttempts' 'INVARIANT AtMostOneCharge' > $T/models/c/Normal.cfg
+run P-3.1 models/c
+is "a <- in Normal.cfg: not checked, naming the line" "P-3.1: NOT CHECKED (Normal.cfg line 4 (MaxAttempts <- [Checkout] OtherAttempts): a <- substitution; $GTAIL)" "$(last_line)"
+is "...exit 2 and TLC never ran" "2 0" "$RC $(calls)"
+kase delta P-2.4 "constants in another order, one per CONSTANT line, no spaces around ="
+mkmodel c pass-normal witness-reached broken-violated
 printf '%s\n' 'SPECIFICATION Spec' 'CONSTANT MaxAttempts=2' 'CONSTANT UseKey=FALSE' 'INVARIANT' '  AtMostOneCharge' > $T/models/c/Broken.cfg
 run P-3.1 models/c
 is "...constants in another order, one per CONSTANT line, no spaces around =: holds" "P-3.1: holds" "$(last_line)"
