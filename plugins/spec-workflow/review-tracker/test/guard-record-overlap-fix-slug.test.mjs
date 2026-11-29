@@ -5,11 +5,11 @@ import path from "node:path";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import { publishResult } from "../../skills/spec-guard/scripts/guard-record.mjs";
 
 const recorder = fileURLToPath(
   new URL("../../skills/spec-guard/scripts/guard-record.mjs", import.meta.url),
 );
-const model = fileURLToPath(new URL("./fixtures/tlc/checkout/", import.meta.url));
 const preload = (source) => `data:text/javascript;base64,${Buffer.from(source).toString("base64")}`;
 
 test("P-12.5 an older blocked recorder preserves the newer failed attempt's fix slug", async () => {
@@ -34,37 +34,6 @@ test("P-12.5 an older blocked recorder preserves the newer failed attempt's fix 
       }
     };
   `);
-  const replayFailure = preload(`
-    import childProcess from "node:child_process";
-    import fs from "node:fs";
-    import path from "node:path";
-    import { syncBuiltinESMExports } from "node:module";
-    const run = childProcess.spawnSync;
-    childProcess.spawnSync = (cmd, args, options) => {
-      if (cmd === "git") return {
-        status: 0,
-        stdout: args[0] === "rev-parse" ? ${JSON.stringify(head + "\n")} : "",
-      };
-      if (cmd !== "sh" || !args[0].endsWith("/tlc-check.sh")) return run(cmd, args, options);
-      const evidence = options.env.TLC_EVIDENCE_DIR;
-      fs.writeFileSync(path.join(evidence, "P-1.1.normal.out"), "State 1: violation\\n");
-      fs.writeFileSync(path.join(evidence, "P-1.1.normal.rc"), "12\\n");
-      return {
-        status: 1,
-        signal: null,
-        stdout: Buffer.from([
-          "tlc-check: checker mode local",
-          "tlc-check: checker jar sha256 ${"a".repeat(64)} pinned yes tla2tools 1.7.4",
-          "tlc-check: checker runtime openjdk 21",
-          "State 1: violation",
-          "P-1.1: VIOLATED",
-        ].join("\\n")),
-        stderr: Buffer.alloc(0),
-      };
-    };
-    syncBuiltinESMExports();
-  `);
-
   function start(hook, modelDir, fixSlug) {
     return new Promise((resolve, reject) => {
       const child = spawn(process.execPath, [
@@ -78,7 +47,6 @@ test("P-12.5 an older blocked recorder preserves the newer failed attempt's fix 
   }
 
   let older;
-  let newer;
   try {
     fs.writeFileSync(tracker, JSON.stringify({
       slug: "demo", status: "closed", outcome: "complete", repo: root, final_head: head,
@@ -90,20 +58,32 @@ test("P-12.5 an older blocked recorder preserves the newer failed attempt's fix 
     while (!fs.existsSync(ready) && Date.now() < deadline) await delay(10);
     assert.ok(fs.existsSync(ready), "the older recorder wrote its attempt");
 
-    newer = start(replayFailure, model, "new-fix");
-    await Promise.race([newer, delay(2000, undefined, { ref: false })]);
+    // The newer recording finishes while the older one is paused. No test credits an attempt (only the pinned live run does), so
+    // the newer attempt is planted as an already-written failed result.json and published through the publication seam.
+    const failed = {
+      schema_version: 1, entry: "KI-1", slug: "demo", attempt: "20991231T000000Z-001", date: "2026-11-29",
+      outcome: "failed", reason: "P-1.1: VIOLATED", fix_slug: "new-fix",
+      repos: [{ alias: null, path: root, build_head: head, head, specs_changes: [], dirty_outside_specs: false }],
+      model_digest: "m".repeat(64), configs: { "Normal.cfg": "n".repeat(64) },
+      checker: { mode: "local", jar_sha256: "a".repeat(64), pinned: true, tla2tools: "1.7.4", runtime: "openjdk 21" },
+      property: { sha256: "p".repeat(64), sentence: "One charge at most." },
+      rule_text: ["P-1.1"], bounds: ["MaxAttempts = 2"], negative_controls: [], trace: "State 1: violation",
+    };
+    const attemptDir = path.join(root, "demo.guards.evidence", "KI-1", failed.attempt);
+    fs.mkdirSync(attemptDir, { recursive: true });
+    fs.writeFileSync(path.join(attemptDir, "result.json"), `${JSON.stringify(failed, null, 2)}\n`);
+    publishResult({ specsDir: root, slug: "demo", id: "KI-1", fixSlug: "new-fix", result: failed, words: { rules: ["P-1.1"], bounds: ["MaxAttempts = 2"] } });
     fs.writeFileSync(resume, "");
 
-    const [blocked, failed] = await Promise.all([older, newer]);
+    const blocked = await older;
     assert.equal(blocked.status, 2, blocked.stderr);
-    assert.equal(failed.status, 1, failed.stderr);
     assert.match(fs.readFileSync(path.join(root, "demo.guards.md"), "utf8"),
       /^- Current result: failed$/m);
     assert.match(fs.readFileSync(knownIssues, "utf8"),
       /\| guard failed \d{4}-\d{2}-\d{2}: new-fix \|/);
   } finally {
     if (older && !fs.existsSync(resume)) fs.writeFileSync(resume, "");
-    await Promise.allSettled([older, newer]);
+    await Promise.allSettled([older]);
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
