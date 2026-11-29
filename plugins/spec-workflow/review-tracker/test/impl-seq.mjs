@@ -611,7 +611,16 @@ const thrown = (err) => {
     if (err !== null && typeof err === "object") return String(err.stack ?? err.message ?? err);
     return String(err);
   } catch {
-    return Object.prototype.toString.call(err);
+    return "<unformattable thrown value>"; // a fixed string: nothing here touches the value again, so this cannot throw
+  }
+};
+// Secondary steps of a failure (a log line, the stderr read, the trace print) must never replace the draws of the sequence that failed:
+// each is guarded the same way, and a step that throws gives its fixed fallback.
+const guarded = (fn, fallback) => {
+  try {
+    return fn();
+  } catch {
+    return fallback;
   }
 };
 const STDERR_FAIL = "server wrote to stderr:";
@@ -620,7 +629,7 @@ const SERVER_EXIT = "server exited";
 const serverLevel = (fails) => fails.some((f) => f.startsWith(STDERR_FAIL) || f.includes(SERVER_EXIT));
 async function runSequence(B, seed, replay = null, opts = {}) {
   const r = rng(seed, replay);
-  B.takeStderr(); // anything older belongs to an earlier sequence, which has already taken it
+  guarded(() => B.takeStderr(), ""); // anything older belongs to an earlier sequence, which has already taken it
   let res;
   try {
     res = await runSequenceWith(r, B, seed, opts);
@@ -628,7 +637,7 @@ async function runSequence(B, seed, replay = null, opts = {}) {
     res = { fails: [`driver error: ${thrown(err)}`], stats: { calls: 0, refused: 0, steps: 0, ops: 0, followed: 0, kinds: {}, cover: {}, trans: {} }, tape: r.tape(), log: [], spans: [] };
   }
   // a server that wrote to stderr during this sequence has failed it, whatever else happened
-  const text = B.takeStderr();
+  const text = guarded(() => B.takeStderr(), "");
   if (text) res.fails.push(`${STDERR_FAIL}\n${text.slice(0, 600)}`);
   return res;
 }
@@ -734,7 +743,7 @@ async function runSequenceWith(r, B, seed, { quiet = false } = {}) {
       refused = err.message;
       if (!probing) stats.refused += 1;
     }
-    log.push(`${probing ? "(probe) " : ""}${tool} ${JSON.stringify(args).slice(0, 160)}${refused ? ` -> REFUSED: ${refused.slice(0, 200)}` : ""}`);
+    log.push(`${probing ? "(probe) " : ""}${tool} ${guarded(() => JSON.stringify(args).slice(0, 160), "<unprintable args>")}${refused ? ` -> REFUSED: ${refused.slice(0, 200)}` : ""}`);
     if (process.env.SEQ_TRACE) console.log(`  [${seed}] ${log.at(-1)}`);
     coverage(tool, args, out, refused, was, openBefore);
     if (!probing && tool !== "impl_status") {
@@ -1130,14 +1139,16 @@ async function runSequenceWith(r, B, seed, { quiet = false } = {}) {
   } catch (err) {
     fails.push(`driver error: ${thrown(err)}`);
   }
-  const end = st();
+  // reading the final state is secondary once the sequence has already failed: the failure and its draws stay as recorded
+  const end = fails.length ? guarded(() => st(), null) : st();
+  if (!end) return { fails, stats, tape: r.tape(), log, spans };
   if (!fails.length && end.status === "open") fail(`the run is still open after ${stats.steps} steps (wave ${end.wave} of cap ${end.wave_cap}; next[0]: ${status?.next[0]?.slice(0, 160)})`);
   if (!fails.length && !["complete", "wave_cap"].includes(end.outcome)) fail(`the run closed ${end.outcome}`);
   stats.outcome = end.outcome ?? stats.outcome;
   stats.waves = end.wave;
   stats.resolved = end.tasks.filter((t) => t.status === "skipped").length;
   stats.tasks = end.tasks.length;
-  if (!quiet && (fails.length || VERBOSE)) for (const l of log.slice(fails.length ? -25 : 0)) console.log(`    ${l}`);
+  if (!quiet && (fails.length || VERBOSE)) guarded(() => { for (const l of log.slice(fails.length ? -25 : 0)) console.log(`    ${l}`); }, null);
   if (!fails.length) fs.rmSync(dir, { recursive: true, force: true });
   return { fails, stats, tape: r.tape(), log, spans };
 }
