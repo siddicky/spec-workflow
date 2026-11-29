@@ -53,6 +53,7 @@ SHARDS=(
   "experiment|test-experiment.sh|all|"
   "vacuous-checks|test-vacuous-checks.sh|all|"
   "impl-seq|test-impl-seq.sh|all|"
+  "mutants|test-mutants.sh|all|"
   "impl-v19|test-impl-v19.sh|all|"
   "executor-recovery|test-executor-recovery.sh|all|"
   "pins-and-lanes|test-pins-and-lanes.sh|all|"

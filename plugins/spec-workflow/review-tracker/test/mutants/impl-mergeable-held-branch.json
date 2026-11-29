@@ -1,0 +1,19 @@
+{
+  "id": "impl-mergeable-held-branch",
+  "file": "server/impl.mjs",
+  "find": "return s.lanes.filter((l) => l.status === \"done\" && !l.merged && !held.has(l.branch));",
+  "replace": "return s.lanes.filter((l) => l.status === \"done\" && !l.merged && true);",
+  "set": "tuning",
+  "note": "The wave merge takes done lane branches that are held back, so a held branch is merged.",
+  "expect": {
+    "outcome": "killed",
+    "by": {
+      "kind": "impl-seq",
+      "mode": "inproc",
+      "gen": 1,
+      "from": 1,
+      "count": 100,
+      "match": "the merge takes branch \\S+, which open repair task \\S+ holds"
+    }
+  }
+}
