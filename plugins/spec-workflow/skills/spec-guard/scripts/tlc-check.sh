@@ -351,22 +351,27 @@ cfg_tool() {
         out = out substr(line, 1, m - 1) " "; line = substr(line, m + 2); incom = 1
       }
       tokenize(out)
-      first = ""; fi = 0
-      for (i = 1; i <= nt; i++) if (tok[i] != "") { first = tok[i]; fi = i; break }
-      if (first != "" && (first in iskw)) { cur = first; nd++; dk[nd] = first; dn[nd] = 0; st = fi + 1 } else st = fi
-      if (cur != "" && first != "") {
-        for (i = st; i <= nt; i++) dtk[nd, ++dn[nd]] = tok[i]
-        if (lastbad && (cur == "CONSTANT" || cur == "CONSTANTS")) bad = 1
+      # every token belongs to a directive: a keyword anywhere on the line (not only first) starts a new one, so an inline
+      # CHECK_DEADLOCK, INVARIANT, CONSTRAINT... after a constant is its own directive and never part of that constant value
+      first = ""; startinv = inv
+      for (i = 1; i <= nt; i++) {
+        if (tok[i] == "") continue
+        if (first == "") first = tok[i]
+        if (tok[i] in iskw) {
+          cur = tok[i]; nd++; dk[nd] = cur; dn[nd] = 0
+          inv = (cur == "INVARIANT" || cur == "INVARIANTS")
+          if (cur == "PROPERTY" || cur == "PROPERTIES") temporal = 1
+          continue
+        }
+        if (cur == "") { cur = "?"; nd++; dk[nd] = cur; dn[nd] = 0 }
+        dtk[nd, ++dn[nd]] = tok[i]
+        if (inv) names[++nn] = tok[i]
       }
+      if (lastbad && (cur == "CONSTANT" || cur == "CONSTANTS")) bad = 1
+      # strip: a line is dropped only when it holds nothing but INVARIANT directives and their names
       drop = 0
-      if (first != "" && (first in iskw)) {
-        inv = (first == "INVARIANT" || first == "INVARIANTS")
-        if (first == "PROPERTY" || first == "PROPERTIES") temporal = 1
-        if (inv) { drop = 1; for (i = fi + 1; i <= nt; i++) names[++nn] = tok[i] }
-      } else if (inv && first != "") {
-        drop = 1
-        for (i = fi; i <= nt; i++) names[++nn] = tok[i]
-      }
+      if (first != "") { drop = (startinv || first == "INVARIANT" || first == "INVARIANTS") }
+      for (i = 1; i <= nt; i++) if ((tok[i] in iskw) && tok[i] != "INVARIANT" && tok[i] != "INVARIANTS") drop = 0
       if (mode == "strip" && !drop) print $0
     }
     END {
