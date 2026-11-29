@@ -670,10 +670,14 @@ EOF
         say "$bpin: negative control: $name <- $bcfg (constant $bconst)"
         BR_RULE=$name; return 0
       fi
-      if [ "$bcfg" = Broken.cfg ]; then
+      if [ "$bcfg" = Broken.cfg ] && ! rule_named "$name" "$RULES"; then
         say "$bpin: broken config: TLC reported $name, which Normal.cfg does not name; path:"
         path_tool path "$OUTF"
         not_checked "$bpin" "broken config violates $name, not a rule named in Normal.cfg"
+      elif [ "$bcfg" = Broken.cfg ]; then
+        say "$bpin: broken config: TLC reported $name, not $ballowed; path:"
+        path_tool path "$OUTF"
+        not_checked "$bpin" "broken config violates $name, not $ballowed"
       else
         say "$bpin: $bcfg: TLC reported $name, not $ballowed; path:"
         path_tool path "$OUTF"
@@ -715,17 +719,18 @@ pin_refusal() {
     broken_plan "$1" "$bc"
     [ -z "$BP_REFUSE" ] || { PREFUSE=$BP_REFUSE; return; }
   done
-  # the rule-to-control mapping, also decided from the files: one generic Broken.cfg covers a single-rule pin only; a pin with
-  # several rules needs a Broken.<rule>.cfg for every one of them, so a missing one is refused here, before any TLC run. The
-  # refusal names the second rule without a file when two lack one, else the one that does
-  nr=0; nlack=0; lacking=""
+  # the rule-to-control mapping, also decided from the files: every rule needs a negative control, a Broken.<rule>.cfg of its
+  # own or the generic Broken.cfg, which can stand for one rule only. So at most one rule may lack a named file (LACK; the
+  # generic Broken.cfg must then violate exactly that rule, checked when it runs); two or more lacking is refused here, before
+  # any TLC run, naming the second one
+  nlack=0; LACK=""
   for r in $RULES; do
-    nr=$((nr + 1))
     [ -f "$1/Broken.$r.cfg" ] && continue
-    nlack=$((nlack + 1)); if [ "$nlack" -le 2 ]; then lacking=$r; fi
+    nlack=$((nlack + 1)); LACK=$r
+    [ "$nlack" -ge 2 ] && break
   done
-  if [ "$nr" -gt 1 ] && [ "$nlack" -gt 0 ]; then
-    PREFUSE="no broken config violates $lacking: add Broken.$lacking.cfg (Normal.cfg with the guard of $lacking switched off)"; return
+  if [ "$nlack" -ge 2 ]; then
+    PREFUSE="no broken config violates $LACK: add Broken.$LACK.cfg (Normal.cfg with the guard of $LACK switched off)"; return
   fi
 }
 
@@ -783,8 +788,9 @@ EOF
     not_checked "$pin" "witness never reached: $why"; return
   fi
 
-  # 3. the negative controls: Broken.cfg must violate a named rule; each rule it does not violate needs Broken.<rule>.cfg
-  broken_run "$pin" "$dir" Broken.cfg "$rules" || return
+  # 3. the negative controls: Broken.cfg must violate the one rule that has no Broken.<rule>.cfg (any named rule when every
+  # rule has one); each rule it does not violate needs Broken.<rule>.cfg
+  broken_run "$pin" "$dir" Broken.cfg "${LACK:-$rules}" || return
   credited=$BR_RULE
   for r in $rules; do
     rule_named "$r" "$credited" && continue

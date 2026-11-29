@@ -35,7 +35,7 @@ FX=$TD/fixtures/tlc
 
 # the groups, and how many cases each declares (the sum of the cases the script calls with `kase`)
 typeset -A DECLARED CASES
-DECLARED=(delta 27 per-rule 12 finished 22 evidence 11 identity 9 safety 6 pinned-jar 1 all 111)
+DECLARED=(delta 34 per-rule 13 finished 22 evidence 11 identity 9 safety 6 pinned-jar 1 all 119)
 ONLY=""
 case ${1:-} in
   "") ;;
@@ -504,11 +504,6 @@ mk2() { # mk2 <what Broken.cfg replays>: model c with the two-rule Normal.cfg; B
 }
 second() { # second <config name> <what it replays> <UseKey> <UseTimeout> <MaxAttempts>: another broken config in model c
   cfg3 $3 $4 $5 > $T/models/c/$1; print "$1 $2" >> $T/models/c/replay.map
-  # a pin with two rules needs a named control for each: when this adds the second rule's, the first rule gets a copy of
-  # Broken.cfg (credited by Broken.cfg itself, so the copy is validated in the preflight and never run)
-  if [[ $1 == Broken.NoRetryWithoutTimeout.cfg && ! -e $T/models/c/Broken.AtMostOneCharge.cfg ]]; then
-    cp $T/models/c/Broken.cfg $T/models/c/Broken.AtMostOneCharge.cfg; print "Broken.AtMostOneCharge.cfg broken-violated" >> $T/models/c/replay.map
-  fi
 }
 synth() { cp $FX/captured/$2.out $T/synth/$1.out; print $3 > $T/synth/$1.rc; }   # synth <name> <captured fixture> <exit code>
 synth_empty() { : > $T/synth/$1.out; print $2 > $T/synth/$1.rc; }               # synth_empty <name> <exit code>: TLC printed nothing
@@ -661,6 +656,16 @@ out=$(zsh $SELF --only 2>&1); rc=$?
 is "--only without a group exits 1" 1 $rc
 out=$(RT_RUNNER=/some/runner.sh zsh $SELF --only nosuch 2>&1)
 is "an RT_RUNNER override is announced as the first line" "test-tlc-check: overrides in effect: RT_TD=${RT_TD:-} RT_RUNNER=/some/runner.sh" "${out%%$'\n'*}"
+
+kase delta P-2.6 "--only delta prints how many cases it ran"
+if [[ -z ${TLCT_NESTED:-} ]]; then
+  # a second, private run of this group (its own scratch root); the nested run skips this case's assertions
+  NOUT=$(env -u RT_RUNNER RT_TD=$TD TLCT_NESTED=1 TLC_CHECK_ROOT=$T/nested-delta zsh $SELF --only delta 2>&1); NRC=$?
+  is "--only delta exits 0" 0 $NRC
+  matches "...and prints 'delta: <n> cases run' with n at least 9" '(^|'$'\n'')delta: ([9]|[1-9][0-9]+) cases run('$'\n'')' "$NOUT"
+  is "...it ran every case the group declares" "delta: ${DECLARED[delta]} cases run" "$(print -r -- "$NOUT" | grep -E '^delta: [0-9]+ cases run')"
+  rm -rf $T/nested-delta
+fi
 fi
 
 if sel per-rule; then
@@ -715,12 +720,21 @@ check "...not checked: it switches no guard off" "is the same as Normal.cfg" "$(
 check "...and names the file" "Broken.NoRetryWithoutTimeout.cfg" "$(last_line)"
 is "...refused in the preflight: TLC never ran" 0 "$(calls)"
 
-kase per-rule P-3.2 "Broken.cfg violates the second rule, only the first rule has a file: refused before TLC"
+kase per-rule P-3.2 "Broken.cfg violates the second rule, the first rule has its own file: the one rule without a file is covered by Broken.cfg"
 mk2 broken-second-rule-violated; second Broken.AtMostOneCharge.cfg broken-violated FALSE TRUE 2
 run P-3.1 models/c
-is "two rules, one generic Broken.cfg and a file for AtMostOneCharge only: exit 2" 2 $RC
-is "...not checked, naming the rule without a file" "P-3.1: NOT CHECKED (no broken config violates NoRetryWithoutTimeout: add Broken.NoRetryWithoutTimeout.cfg (Normal.cfg with the guard of NoRetryWithoutTimeout switched off))" "$(last_line)"
-is "...refused in the preflight: TLC never ran" 0 "$(calls)"
+is "two rules, a file for AtMostOneCharge only, Broken.cfg violates NoRetryWithoutTimeout: holds" "P-3.1: holds" "$(last_line)"
+is "...exit 0, TLC ran 4 times" "0 4" "$RC $(calls)"
+is "...Broken.cfg is credited with the rule that has no file" 1 "$(occurs 'P-3.1: negative control: NoRetryWithoutTimeout <- Broken.cfg (constant UseKey)')"
+is "...and the file with its own rule" 1 "$(occurs 'P-3.1: negative control: AtMostOneCharge <- Broken.AtMostOneCharge.cfg (constant UseKey)')"
+
+kase per-rule P-3.3 "the rule without a file is NoRetryWithoutTimeout but Broken.cfg violates AtMostOneCharge: refused when it runs"
+mk2 broken-violated; second Broken.AtMostOneCharge.cfg broken-violated FALSE TRUE 2
+run P-3.1 models/c
+is "Broken.cfg reports the rule that has its own file, not the one without: exit 2" 2 $RC
+is "...not checked, naming both rules" "P-3.1: NOT CHECKED (broken config violates AtMostOneCharge, not NoRetryWithoutTimeout)" "$(last_line)"
+is "...TLC ran 3 times (normal, witness, broken), one outcome line" "3 1" "$(calls) $(count_outcomes)"
+is "...and no negative control is credited" 0 "$(print -r -- "$OUT" | grep -c 'negative control:')"
 
 kase per-rule P-3.1 "...and with no file for either rule the second rule is named, before any TLC run"
 mk2 broken-second-rule-violated
