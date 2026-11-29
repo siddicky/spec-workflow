@@ -6,7 +6,8 @@
 // The runner starts the checker in a private copy of the model directory, so each model holds a marker file naming its entry
 // and the wrapper around the fake checker records the marker it finds where it was started.
 // The fake checker runs under TLC_CMD, a custom checker that can never be credited: a recording through it is blocked with the
-// reason "unpinned checker" and writes no section and no Status. The assertions that such a run wrote `guarded` or
+// reason "unpinned checker": its section says `- Current result: blocked`, and its Status is `open` where the entry was open (a
+// blocked attempt only demotes a `guarded` Status; guard-record-history.test.mjs). The assertions that such a run wrote `guarded` or
 // `guard failed` therefore moved to the pinned live checks (tlc-live.sh) and to guard-record-history.test.mjs; each keeps its
 // P-id in a comment naming its destination.
 import { test } from "node:test";
@@ -103,21 +104,23 @@ function sandbox() {
 
 const row = (text, id) => text.split("\n").find((l) => l.startsWith(`| ${id} |`));
 
-// a recording through the fake checker is blocked as an unpinned checker; nothing is published
-function assertBlockedUnpinned(s, id, r, { guards = null, ki = null } = {}) {
+// a recording through the fake checker is blocked as an unpinned checker: the section says so, and the Status stays as it was
+function assertBlockedUnpinned(s, id, r, { ki = null } = {}) {
   assert.equal(r.rc, 2, r.err);
   assert.match(r.err, /unpinned checker/);
   const res = s.result(id);
   assert.equal(res.outcome, "blocked");
   assert.equal(res.reason, "unpinned checker");
   assert.equal(s.exists(`demo.guards.evidence/${id}/${res.attempt}/result.json`), true);
-  assert.equal(s.exists("demo.guards.md"), guards !== null, "no guards file is written");
-  if (guards !== null) assert.equal(s.read("demo.guards.md"), guards);
+  const section = s.read("demo.guards.md").split(/^## /m).find((t) => t.startsWith(`${id}\n`));
+  assert.ok(section, `the guards file has a ${id} section`);
+  assert.match(section, /^- Current result: blocked$/m);
+  assert.match(section, /^- Reason: unpinned checker$/m);
   if (ki !== null) assert.equal(s.read("demo.known-issues.md"), ki);
   return res;
 }
 
-test("P-15.1 a violated rule through a custom checker is blocked as unpinned: no section, no Status, the evidence kept", () => {
+test("P-15.1 a violated rule through a custom checker is blocked as unpinned: a blocked section, the Status unchanged, the evidence kept", () => {
   // P-15.1's failed section with its trace: a pinned checker only, now P-9.2 and P-9.7 (tlc-live.sh)
   const s = sandbox();
   try {
@@ -196,13 +199,14 @@ test("P-15.4 the checker reports NOT CHECKED: blocked with its reason, no result
     assert.equal(r.rc, 2, r.err);
     assert.match(r.err, /witness never reached/, "the runner's reason is reported");
     assert.match(s.result("KI-1").reason, /witness never reached/);
-    assert.equal(s.exists("demo.guards.md"), false);
+    assert.match(s.read("demo.guards.md"), /^- Reason: .*witness never reached/m, "the section carries the runner's reason");
     assert.equal(s.read("demo.known-issues.md"), kiBefore);
-    // with a guards file already there, a blocked run leaves it as it was
-    fs.writeFileSync(path.join(s.specs, "demo.guards.md"), "# Guards: demo\n\n## KI-3\n- Result: pass\n\n");
-    const guards = s.read("demo.guards.md");
+    // with another entry's section already there, a blocked run leaves that section as it was
+    const other = "## KI-3\n- Result: pass\n\n";
+    fs.writeFileSync(path.join(s.specs, "demo.guards.md"), `# Guards: demo\n\n${other}`);
     assert.equal(s.record("KI-1", dir).rc, 2);
-    assert.equal(s.read("demo.guards.md"), guards);
+    assert.ok(s.read("demo.guards.md").includes(other), "the KI-3 section is byte-identical");
+    assert.equal(s.read("demo.guards.md").match(/^## KI-1$/gm).length, 1, "one KI-1 section");
     assert.equal(s.read("demo.known-issues.md"), kiBefore);
     assert.equal(s.attempts("KI-1").length, 2, "each recording adds its own attempt");
   } finally { s.done(); }
@@ -262,7 +266,7 @@ test("P-16.1 (P-16.2) a recording through a custom checker leaves every row of t
     const after = s.read("demo.known-issues.md");
     assert.equal(after, before);
     assert.match(row(after, "KI-1"), /\| open \|$/, "an entry not chosen keeps its status");
-    assert.equal(s.exists("demo.guards.md"), false);
+    assert.equal((s.read("demo.guards.md").match(/^- Current result: blocked$/gm) ?? []).length, 3, "each entry has its blocked section");
   } finally { s.done(); }
 });
 
