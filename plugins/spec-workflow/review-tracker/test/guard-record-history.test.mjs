@@ -953,8 +953,12 @@ test("P-8.8 a final guards-section write that fails leaves the write-ahead displ
     assert.ok(fs.existsSync(marker), `the injected write fault fired: ${r.err}`);
     assert.ok(!s.status("KI-1").startsWith("guarded "), s.status("KI-1"));
     assert.doesNotMatch(s.section("KI-1"), /^- Current result: pass$/m);
-    assert.match(s.section("KI-1"), /^- Current result: blocked$/m, "the write-ahead section stays");
-    assert.equal(s.result("KI-1").outcome, "failed", "the replayed violation was recorded");
+    assert.match(s.section("KI-1"), /^- Current result: blocked$/m, "the section shows a non-pass");
+    // the operator's guarded-region rule (iteration 4): an error in the publication, after result.json is saved, rewrites it as blocked
+    // with the error, so a replayed violation whose publication failed is never left as failed without that error
+    const res = s.result("KI-1");
+    assert.equal(res.outcome, "blocked");
+    assert.match(res.reason, /injected write failure/);
   } finally { s.done(); }
 });
 
@@ -1016,4 +1020,138 @@ test("a recheck repairs a stale guarded left behind a newer blocked attempt, at 
     assert.equal(r.rc, 2, r.err);
     assert.equal(s.status("KI-1"), BLOCKED_GUARDED());
   } finally { s.done(); }
+});
+
+// ---- P-8.7, the guarded region: every fs call between the attempt dir and the end of the publication ----
+// The test-only preload of the CLI test seam for the guarded region (honoured only when TLC_CMD is set). It stubs the runner as seamPreload
+// does. Once the attempt dir exists it records every read and write of the files the recorder uses (the lock file is outside the region),
+// as an ordered list of normalised descriptors; in inject mode it throws EIO from exactly the call at one index, once.
+function regionPreload(s, { mode, file, index = -1, expect = "" }) {
+  const out = path.join(s.outside, `region-${mode}-${index}.mjs`);
+  fs.writeFileSync(out, `import cp from "node:child_process";
+import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+if (process.env.TLC_CMD) {
+  const mode = ${JSON.stringify(mode)};
+  const file = ${JSON.stringify(file)};
+  const INDEX = ${JSON.stringify(index)};
+  const EXPECT = ${JSON.stringify(expect)};
+  const specs = ${JSON.stringify(s.specs)};
+  const entry = ${JSON.stringify(path.join(s.specs, "demo.guards.evidence", "KI-1"))};
+  const orig = { read: fs.readFileSync, readdir: fs.readdirSync, write: fs.writeFileSync, rename: fs.renameSync, mkdir: fs.mkdirSync, readlink: fs.readlinkSync, unlink: fs.unlinkSync, append: fs.appendFileSync };
+  let inRegion = false;
+  let busy = false;   // appendFileSync calls writeFileSync inside Node
+  let calls = 0;
+  const norm = (p) => String(p).replace(specs, "$SPECS").replace(/\\d{8}T\\d{6}Z-\\d{3,}/g, (m, off, str) => (m === "20261101T000000Z-001" ? m : "<attempt>")).replace(/\\.tmp\\.\\d+$/, ".tmp.PID");
+  const hit = (op, ...paths) => {
+    if (busy || !inRegion || paths.some((p) => /\\.guards\\.lock$/.test(String(p)))) return;
+    const desc = op + " " + paths.map(norm).join(" -> ");
+    const n = calls++;
+    busy = true;
+    try {
+      if (mode === "trace") { orig.append(file, desc + "\\n"); return; }
+      if (n !== INDEX) return;
+      orig.append(file, (desc === EXPECT ? "fired " : "mismatch ") + desc + "\\n");
+    } finally { busy = false; }
+    if (desc === EXPECT) throw Object.assign(new Error("EIO: injected i/o error at call " + n + " (" + desc + ")"), { code: "EIO" });
+  };
+  const wrap = (name, op) => { const f = orig[op]; fs[name] = (p, ...rest) => { hit(op, p); return f(p, ...rest); }; };
+  wrap("readFileSync", "read"); wrap("readdirSync", "readdir"); wrap("writeFileSync", "write"); wrap("readlinkSync", "readlink"); wrap("unlinkSync", "unlink");
+  fs.renameSync = (from, to) => { hit("rename", from, to); return orig.rename(from, to); };
+  fs.mkdirSync = (p, ...rest) => {
+    const r = orig.mkdir(p, ...rest);
+    if (!inRegion && !rest[0]?.recursive && String(p).startsWith(entry + "/")) inRegion = true;   // the attempt dir was just created
+    else hit("mkdir", p);
+    return r;
+  };
+  const spawnSync = cp.spawnSync;
+  cp.spawnSync = (cmd, args, opts, ...more) => {
+    if (cmd === "sh" && String(args?.[0]).endsWith("tlc-check.sh")) {
+      const pin = args[1];
+      const dir = opts.env.TLC_EVIDENCE_DIR;
+      orig.write(dir + "/" + pin + ".normal.out", "Error: Invariant AtMostOneCharge is violated.\\n");
+      orig.write(dir + "/" + pin + ".normal.rc", "12\\n");
+      const lines = [
+        "tlc-check: checker mode local",
+        "tlc-check: checker jar sha256 " + "a".repeat(64) + " pinned yes tla2tools 1.7.4",
+        "tlc-check: checker runtime openjdk version \\"21.0.1\\"",
+        pin + ": VIOLATED",
+      ];
+      return { status: 1, signal: null, stdout: Buffer.from(lines.join("\\n") + "\\n"), stderr: Buffer.alloc(0), pid: 0, output: [], error: undefined };
+    }
+    return spawnSync(cmd, args, opts, ...more);
+  };
+  syncBuiltinESMExports();
+}
+`);
+  return out;
+}
+
+// every file under dir: relative path -> bytes
+const snapshot = (dir) => {
+  const out = new Map();
+  const walk = (rel) => {
+    for (const e of fs.readdirSync(path.join(dir, rel), { withFileTypes: true })) {
+      const r = rel ? `${rel}/${e.name}` : e.name;
+      if (e.isDirectory()) walk(r); else out.set(r, fs.readFileSync(path.join(dir, r)));
+    }
+  };
+  walk("");
+  return out;
+};
+
+test("P-8.7 every fs call in the guarded region, failed with EIO one at a time, saves this attempt's result.json as blocked with the error and shows no pass", () => {
+  // the clean run: a replayed violation over an earlier credited pass, recording the ordered fs calls made once the attempt dir exists
+  const clean = sandbox();
+  let trace;
+  try {
+    plantGuarded(clean);
+    const file = path.join(clean.outside, "region.trace");
+    const r = clean.record("KI-1", clean.model("KI-1"), { node: ["--import", pathToFileURL(regionPreload(clean, { mode: "trace", file })).href] });
+    assert.equal(r.rc, 1, r.err);
+    assert.equal(clean.result("KI-1").outcome, "failed", "the clean run publishes the replayed violation whole");
+    assert.match(clean.status("KI-1"), /^guard failed /);
+    trace = fs.readFileSync(file, "utf8").split("\n").filter(Boolean);
+  } finally { clean.done(); }
+
+  // the region covers at least these calls
+  const must = {
+    "the known-issues read": /^read \$SPECS\/demo\.known-issues\.md$/,
+    "the guards read": /^read \$SPECS\/demo\.guards\.md$/,
+    "the history enumeration": /^readdir \$SPECS\/demo\.guards\.evidence\/KI-1$/,
+    "the history read of the earlier attempt": /^read \$SPECS\/demo\.guards\.evidence\/KI-1\/20261101T000000Z-001\/result\.json$/,
+    "the history read of this attempt": /^read \$SPECS\/demo\.guards\.evidence\/KI-1\/<attempt>\/result\.json$/,
+    "the result.json write": /^write \$SPECS\/demo\.guards\.evidence\/KI-1\/<attempt>\/result\.json$/,
+    "the Status write": /^rename \$SPECS\/demo\.known-issues\.md\.tmp\.PID -> \$SPECS\/demo\.known-issues\.md$/,
+    "the guards section write": /^rename \$SPECS\/demo\.guards\.md\.tmp\.PID -> \$SPECS\/demo\.guards\.md$/,
+  };
+  for (const [what, re] of Object.entries(must)) assert.ok(trace.some((l) => re.test(l)), `${what} is among the region's fs calls:\n${trace.join("\n")}`);
+  const at = (re) => trace.findIndex((l) => re.test(l));
+  assert.ok(at(must["the known-issues read"]) < at(must["the result.json write"]), "the known-issues read is before result.json is saved");
+  assert.ok(at(must["the result.json write"]) < at(must["the history enumeration"]), "the history is read after result.json is saved");
+  assert.ok(at(must["the history enumeration"]) < at(must["the Status write"]) && at(must["the Status write"]) < at(must["the guards section write"]), "the Status goes before the section");
+
+  // one run per call, EIO into exactly that call
+  trace.forEach((desc, i) => {
+    const s = sandbox();
+    try {
+      plantGuarded(s);
+      const planted = path.join(s.evidenceRoot("KI-1"), "20261101T000000Z-001");
+      const plantedBefore = snapshot(planted);
+      const marker = path.join(s.outside, "region.marker");
+      const r = s.record("KI-1", s.model("KI-1"), { node: ["--import", pathToFileURL(regionPreload(s, { mode: "inject", file: marker, index: i, expect: desc })).href] });
+      const why = `call ${i} (${desc}); stderr: ${r.err}`;
+      assert.equal(fs.existsSync(marker) ? fs.readFileSync(marker, "utf8") : "", `fired ${desc}\n`, `the fault fired at ${why}`);
+      const names = s.attempts("KI-1");
+      assert.equal(names.length, 2, `one new attempt at ${why}`);
+      const res = s.result("KI-1");
+      assert.equal(res.outcome, "blocked", `this attempt's result.json is blocked at ${why}`);
+      assert.match(res.reason, new RegExp(`injected i/o error at call ${i} `), `its reason names the injected error at ${why}`);
+      assert.ok(!s.status("KI-1").startsWith("guarded "), `Status ${s.status("KI-1")} at ${why}`);
+      assert.doesNotMatch(s.section("KI-1"), /^- Current result: pass$/m, `the guards section shows no pass at ${why}`);
+      assert.deepEqual(snapshot(planted), plantedBefore, `the earlier attempt's files are byte-identical at ${why}`);
+      assert.equal(r.rc, 2, `exit code at ${why}`);
+      assert.equal(fs.existsSync(path.join(s.specs, "demo.guards.lock")), false, `the lock was released at ${why}`);
+    } finally { s.done(); }
+  });
 });

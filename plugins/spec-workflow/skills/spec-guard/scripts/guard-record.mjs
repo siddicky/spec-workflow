@@ -187,12 +187,17 @@ const attemptDate = (name) => {
 
 // every attempt of the entry in order, as its result.json object; an attempt whose result.json cannot be read for any reason
 // (missing, not JSON, no outcome, an I/O error) stands in as a blocked attempt, so one broken attempt cannot stop a publication
-function readAttempts(entryDir, slug, id) {
+// A read error (not bad content) is pushed on faults when the caller passes one, so a caller that must not hide an I/O error can raise it.
+function readAttempts(entryDir, slug, id, faults = null) {
   let names = [];
   try { names = fs.readdirSync(entryDir); } catch (err) { if (err.code !== "ENOENT") throw err; }
   return orderAttempts(names).map((attempt) => {
+    let text;
+    try { text = fs.readFileSync(path.join(entryDir, attempt, "result.json"), "utf8"); } catch (err) {
+      if (faults && err?.code !== "ENOENT") faults.push({ attempt, err });
+    }
     try {
-      const doc = JSON.parse(fs.readFileSync(path.join(entryDir, attempt, "result.json"), "utf8"));
+      const doc = JSON.parse(text);
       if (doc && typeof doc === "object" && ["pass", "failed", "blocked"].includes(doc.outcome)) return { ...doc, attempt };
     } catch { /* unreadable, below */ }
     return { entry: id, slug, attempt, outcome: "blocked", reason: UNREADABLE, date: attemptDate(attempt), unreadable: true };
@@ -754,94 +759,150 @@ function main(argv) {
 
     const { attempt, dir: attemptDir } = createAttemptDir(entryDir, now);
 
+    // ---- the guarded region: from here, where the attempt dir exists, to the end of the publication. Any error raised inside it,
+    // a read or a write, before or after result.json is saved, is caught in the one place below (settleBlocked), which saves this
+    // attempt's result.json as blocked with the error's text as its reason and demotes the Status. An attempt is never left as
+    // failed or pass without the error that stopped its publication. ----
+    const resultFile = path.join(attemptDir, "result.json");
+    const history = wrote.history;   // the entry's attempts before this one, read at write-ahead under the lock
+    const date = today();
     let runner = null;
     let parsed = null;
     let consistency = null;
-    if (!model.reason) {
-      const evDir = path.resolve(attemptDir, "tlc");
-      fs.mkdirSync(evDir);
-      const r = spawnSync("sh", [RUNNER, pin, modelDir], { encoding: "buffer", maxBuffer: 256 * 1024 * 1024, env: { ...process.env, TLC_EVIDENCE_DIR: evDir } });
-      if (r.error) throw r.error;
-      const stdout = r.stdout ?? Buffer.alloc(0);
-      writeNew(path.join(attemptDir, "runner.stdout"), stdout);
-      writeNew(path.join(attemptDir, "runner.stderr"), r.stderr ?? Buffer.alloc(0));
-      runner = { status: r.status, signal: r.signal };
-      writeNew(path.join(attemptDir, "runner.json"), `${JSON.stringify(runner)}\n`);
-      parsed = parseRun(stdout, pin);
-      // 3. consistency
-      const chk = checkRunner({ stdout, status: r.status, signal: r.signal }, pin, evDir, model.names);
-      if (!chk.ok) consistency = chk.reason;
-      else if (JSON.stringify(digestDir(modelDir)) !== JSON.stringify(modelBefore)) consistency = "the model changed during the check";
-    }
-
-    // 4. checker (a holds or VIOLATED result only), 5. the runner's own NOT CHECKED reason
-    let reason = model.reason ?? revision.reason ?? consistency;
-    if (!reason && parsed.outcome !== "NOT CHECKED" && !(parsed.identity.once && parsed.identity.pinned && parsed.identity.mode !== "custom")) reason = "unpinned checker";
-    if (!reason && parsed.outcome === "NOT CHECKED") reason = parsed.reason || "NOT CHECKED";
-    let outcome = reason ? "blocked" : parsed.outcome === "holds" ? "pass" : "failed";
-
-    // Every read the final publication needs is done here, before result.json is finalized, under the lock: the guards file (read
-    // once, proved whole, and written back from this very text) and the known-issues file. An error in either is recorded as a
-    // blocked attempt with the error as its reason, so the history shows why.
+    let configs = null;
+    let outcome = "blocked";
+    let reason = null;
     let guardsText = null;   // the file's current text, or null when it does not exist
     let guardsFault = false;
+    let kiLines = null;   // the known-issues file's current lines; the final publication builds the Status from these
+    let inputsRead = false;
+
+    // Every read the final publication needs: the guards file (read once, proved whole, and written back from this very text) and the
+    // known-issues file. An error in either is recorded as a blocked attempt with the error as its reason, so the history shows why.
+    // It runs once, before result.json is finalized (and so before it is saved).
     const readFault = (why) => {
       reason = reason ? `${why}; ${reason}` : why;
       outcome = "blocked";
     };
-    try {
-      guardsText = fs.existsSync(guardsFile) ? fs.readFileSync(guardsFile, "utf8") : null;
-      if (guardsText !== null) { locateSection(guardsText, id); validateMarkers(guardsText); }
-    } catch (err) {
-      guardsFault = true;
-      readFault(err instanceof GuardsFileProblem ? err.message : `guards.md cannot be read: ${errText(err)}`);
-    }
-    let kiLines = null;   // the known-issues file's current lines; the final publication builds the Status from these, never re-reading
-    try {
-      const lines = fs.readFileSync(kiFile, "utf8").split("\n");
-      statusOf(lines[findRow(lines, id)]);
-      kiLines = lines;
-    } catch (err) {
-      readFault(err instanceof Refusal ? err.message : `known-issues file cannot be read: ${errText(err)}`);
-    }
-
-    const date = today();
-    const { once, ...checker } = parsed ? parsed.identity : emptyIdentity;
-    const result = {
-      schema_version: 1,
-      entry: id,
-      slug,
-      attempt,
-      date,
-      outcome,
-      reason: reason ?? (outcome === "failed" ? parsed.outcome_line : ""),
-      fix_slug: fixSlug,
-      repos: revision.repos,
-      model: modelBefore,
-      model_digest: sha256(JSON.stringify(modelBefore)),
-      configs: configHashes(modelDir),
-      checker,
-      property: model.property ?? null,
-      rule_text: words.rules,
-      bounds: words.bounds,
-      negative_controls: parsed?.controls ?? [],
-      witness: parsed?.witness ?? null,
-      trace: outcome === "failed" ? parsed.trace || "(the checker printed no trace)" : null,
-      runner,
-      evidence_runs: parsed?.evidence ?? [],
+    const readInputs = () => {
+      inputsRead = true;
+      try {
+        guardsText = fs.existsSync(guardsFile) ? fs.readFileSync(guardsFile, "utf8") : null;
+        if (guardsText !== null) { locateSection(guardsText, id); validateMarkers(guardsText); }
+      } catch (err) {
+        guardsFault = true;
+        readFault(err instanceof GuardsFileProblem ? err.message : `guards.md cannot be read: ${errText(err)}`);
+      }
+      try {
+        const lines = fs.readFileSync(kiFile, "utf8").split("\n");
+        statusOf(lines[findRow(lines, id)]);
+        kiLines = lines;
+      } catch (err) {
+        readFault(err instanceof Refusal ? err.message : `known-issues file cannot be read: ${errText(err)}`);
+      }
     };
-    writeNew(path.join(attemptDir, "result.json"), `${JSON.stringify(result, null, 2)}\n`);
+    const buildResult = () => {
+      const { once, ...checker } = parsed ? parsed.identity : emptyIdentity;
+      return {
+        schema_version: 1,
+        entry: id,
+        slug,
+        attempt,
+        date,
+        outcome,
+        reason: reason ?? (outcome === "failed" ? parsed.outcome_line : ""),
+        fix_slug: fixSlug,
+        repos: revision.repos,
+        model: modelBefore,
+        model_digest: sha256(JSON.stringify(modelBefore)),
+        configs: configs ?? {},
+        checker,
+        property: model.property ?? null,
+        rule_text: words.rules,
+        bounds: words.bounds,
+        negative_controls: parsed?.controls ?? [],
+        witness: parsed?.witness ?? null,
+        trace: outcome === "failed" ? parsed.trace || "(the checker printed no trace)" : null,
+        runner,
+        evidence_runs: parsed?.evidence ?? [],
+      };
+    };
+    const resultText = () => `${JSON.stringify(buildResult(), null, 2)}\n`;
 
-    if (outcome === "blocked") console.error(`guard-record: ${id} blocked: ${reason}`);
+    // The one place an error of the guarded region lands. result.json is rewritten (temp file and rename; this attempt's own file, no
+    // other attempt's) as blocked with the error in its reason, then the display follows from memory alone: the history read at
+    // write-ahead plus this attempt, so no file is read after result.json is saved. A `guarded` Status is demoted. Where even that
+    // fails, the error is printed, and the write-ahead already left a non-pass display.
+    const settleBlocked = (err) => {
+      if (!inputsRead) readInputs();   // still before result.json is saved
+      const why = errText(err);
+      const was = outcome === "blocked" ? reason : null;
+      reason = was ? `${why}; ${was}` : parsed?.outcome_line ? `${why}; the checker's own line was: ${parsed.outcome_line}` : why;
+      outcome = "blocked";
+      console.error(`guard-record: ${id} blocked: ${reason}`);
+      if (configs === null) { try { configs = configHashes(modelDir); } catch { /* recorded empty */ } }
+      try { writeAtomic(resultFile, resultText()); } catch (werr) {
+        console.error(`guard-record: ${resultFile} cannot be written: ${errText(werr)}`);
+      }
+      if (kiLines === null) return 2;   // the known-issues file could not be read: the write-ahead's demotion stands
+      const attempts = [...history, { ...buildResult(), attempt }];
+      try {
+        publishAttempts({ specsDir, slug, id, fix: fixSlug, attempts, guardsText, guardsFault, kiLines });
+      } catch (perr) {
+        console.error(`guard-record: publication failed: ${errText(perr)}; the Status and section may still show the previous result; rerun to republish`);
+        try {
+          const lines = [...kiLines];
+          const at = findRow(lines, id);
+          const was2 = statusOf(lines[at]);
+          const next = nextStatus(was2, attempts, fixSlug);
+          if (next !== was2) {
+            lines[at] = withStatus(lines[at], next);
+            writeAtomic(kiFile, lines.join("\n"));
+          }
+        } catch (derr) {
+          console.error(`guard-record: the Status cannot be demoted: ${errText(derr)}`);
+        }
+      }
+      return 2;
+    };
 
-    // the section, the Status and the fix slug come from every attempt of the entry (the latest one decides), never from this
-    // recorder's own attempt, so a recorder that finishes late cannot overwrite a newer attempt's result. Both files are built
-    // before either is written; the Status goes first, so a failure between the two writes leaves a demoted Status, never a stale
-    // `guarded`. A failed publication leaves the write-ahead display (blocked) or a demoted Status.
     try {
-      // the one read after result.json: the entry's attempts, so a newer attempt saved meanwhile decides the section and the Status
-      // (P-12.5). The inputs the publication needs from files (the known-issues lines, the guards text) were read before.
-      const attempts = readAttempts(entryDir, slug, id);
+      if (!model.reason) {
+        const evDir = path.resolve(attemptDir, "tlc");
+        fs.mkdirSync(evDir);
+        const r = spawnSync("sh", [RUNNER, pin, modelDir], { encoding: "buffer", maxBuffer: 256 * 1024 * 1024, env: { ...process.env, TLC_EVIDENCE_DIR: evDir } });
+        if (r.error) throw r.error;
+        const stdout = r.stdout ?? Buffer.alloc(0);
+        writeNew(path.join(attemptDir, "runner.stdout"), stdout);
+        writeNew(path.join(attemptDir, "runner.stderr"), r.stderr ?? Buffer.alloc(0));
+        runner = { status: r.status, signal: r.signal };
+        writeNew(path.join(attemptDir, "runner.json"), `${JSON.stringify(runner)}\n`);
+        parsed = parseRun(stdout, pin);
+        // 3. consistency
+        const chk = checkRunner({ stdout, status: r.status, signal: r.signal }, pin, evDir, model.names);
+        if (!chk.ok) consistency = chk.reason;
+        else if (JSON.stringify(digestDir(modelDir)) !== JSON.stringify(modelBefore)) consistency = "the model changed during the check";
+      }
+
+      // 4. checker (a holds or VIOLATED result only), 5. the runner's own NOT CHECKED reason
+      reason = model.reason ?? revision.reason ?? consistency;
+      if (!reason && parsed.outcome !== "NOT CHECKED" && !(parsed.identity.once && parsed.identity.pinned && parsed.identity.mode !== "custom")) reason = "unpinned checker";
+      if (!reason && parsed.outcome === "NOT CHECKED") reason = parsed.reason || "NOT CHECKED";
+      outcome = reason ? "blocked" : parsed.outcome === "holds" ? "pass" : "failed";
+
+      readInputs();
+      configs = configHashes(modelDir);
+      writeNew(resultFile, resultText());   // a new file in a new attempt dir
+      if (outcome === "blocked") console.error(`guard-record: ${id} blocked: ${reason}`);
+      if (kiLines === null) return 2;   // the attempt is saved as blocked with the read error; the write-ahead's demotion stands
+
+      // the section, the Status and the fix slug come from every attempt of the entry (the latest one decides), never from this
+      // recorder's own attempt, so a recorder that finishes late cannot overwrite a newer attempt's result. Both files are built
+      // before either is written; the Status goes first, so a failure between the two writes leaves a demoted Status, never a stale
+      // `guarded`.
+      const faults = [];
+      const attempts = readAttempts(entryDir, slug, id, faults);
+      if (faults.length) throw new Error(`attempt record cannot be read: ${faults.map((f) => `${f.attempt}: ${errText(f.err)}`).join("; ")}`);
       const recorded = attempts.at(-1)?.fix_slug;
       const fix = typeof recorded === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(recorded) ? recorded : fixSlug;
       // a faulty guards file publishes nothing (the Status still goes); otherwise the text proved above is the one written into
@@ -849,23 +910,7 @@ function main(argv) {
       console.log(`guard-record: ${id} ${outcome}; Status: ${next}; ${published ? `section in ${guardsFile}` : "no section published"}; attempt ${attemptDir}`);
       return outcome === "pass" ? 0 : outcome === "failed" ? 1 : 2;
     } catch (err) {
-      if (err instanceof Refusal) throw err;
-      // a blocked attempt must still demote a `guarded` Status when the known-issues file can be written, whatever failed above. It
-      // works from the lines read before result.json was saved (no file is read after that); with none (that read failed, and the
-      // attempt was saved as blocked with the error) the write-ahead's demotion stands.
-      if (outcome === "blocked" && kiLines !== null) {
-        try {
-          const lines = [...kiLines];
-          const at = findRow(lines, id);
-          const was = statusOf(lines[at]);
-          if (was.startsWith("guarded ")) {
-            lines[at] = withStatus(lines[at], `guard blocked ${date} (last pass ${was.slice("guarded ".length).trim()})`);
-            writeAtomic(kiFile, lines.join("\n"));
-          }
-        } catch { /* the original error is the one to report */ }
-      }
-      err.message += "; the Status and section may still show the previous result; rerun to republish";
-      throw err;
+      return settleBlocked(err);
     }
   } finally {
     if (holder !== null) releaseLock(lockFile, holder);
@@ -921,14 +966,15 @@ function writeAhead({ specsDir, slug, id, fixSlug, entryDir, planned, guardsFile
   } catch (err) {
     return { problem: errText(err) };
   }
-  return { problem: null };
+  return { problem: null, history };
 }
 
 // Builds the section and the Status from the entry's attempts (oldest first), then writes them: the Status first, so a failure
 // between the two writes leaves a demoted Status, never a stale `guarded`. Both are built before either is written. It reads no file
 // itself: kiLines is the known-issues file's lines and guardsText the guards file's text (null when it does not exist), both as the
 // caller read and proved them before anything was finalized. A caller whose known-issues read failed has no lines to pass: that
-// attempt was already saved as blocked with the error, and main falls back to demoting a `guarded` Status.
+// attempt was already saved as blocked with the error, and the write-ahead's demotion stands. It updates kiLines in place after the Status write, so
+// the caller's settleBlocked demotes from what the file holds now.
 // Returns {status, published}; published is false when guardsFault forbids writing the guards file.
 function publishAttempts({ specsDir, slug, id, fix, attempts, guardsText, guardsFault, kiLines }) {
   const kiFile = path.join(specsDir, `${slug}.known-issues.md`);
@@ -943,6 +989,7 @@ function publishAttempts({ specsDir, slug, id, fix, attempts, guardsText, guards
   if (next !== was) {
     nowLines[nowRow] = withStatus(nowLines[nowRow], next);
     writeAtomic(kiFile, nowLines.join("\n"));
+    kiLines.splice(0, kiLines.length, ...nowLines);   // the caller holds what the file holds now
   }
   if (published !== null) writeAtomic(guardsFile, published);
   return { status: next, published: published !== null };
