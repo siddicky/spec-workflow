@@ -113,6 +113,18 @@ New-rules tests import `test/helpers/realign.mjs` (a temp repo, an approved reci
 
 About 55 suites create builds with no `runtime` and no recipe, so they cannot produce deployment receipts. They keep running as the regression suite for runs created under the old rules. Old-rules creation has no environment variable and no tool parameter: it is switched on only by `setLegacyRules(true)`, exported by `server/review-tracker.mjs`, and only test code calls it. The shell suites start every server through `test/legacy-server.mjs`, which imports the server file, calls the setter and serves; each in-process suite that creates a build calls the setter after it imports the server. The installed server, started by its launcher or run directly, never calls it. A run created that way gets no `rules: 2` stamp and carries `rules_note: "legacy rules (test harness)"` in state, in `impl_status` and on the first line of its report. A suite that runs the server from a copy must copy every module of the server directory.
 
+### Refused calls and the diagnostic allowlist
+
+A refused tool call must leave a run's authoritative state byte-equal. Authoritative state is the tracker JSON minus the diagnostic fields, the top-level fields a refused call may still change (an error path can record an event and save before it throws). `test/diagnostic-fields.mjs` exports them as `DIAGNOSTIC_FIELDS`, and both `impl-seq.mjs` backends' `raw()` remove exactly those. Each field, with the line of `plugins/spec-workflow/review-tracker` that writes it:
+
+- `events`: `server/review-tracker.mjs:494-505`, `pushEvent` appends the event.
+- `revision`: `server/review-tracker.mjs:463`, `saveRunLocked` bumps it on every save.
+- `ready_log`: `server/ready-time.mjs:799`, `recordEvent` (called from `pushEvent` for implement runs) appends a row.
+- `ready_ctx`: `server/ready-time.mjs:860`, `recordEvent` stores its machine state between events.
+- `ready_log_dropped`: `server/ready-time.mjs:778`, `capLog` counts the rows it trims.
+
+The `route_wave` proposal save (`server/impl.mjs:3825`) is not on the list. Every `route_wave` refusal before that save throws before it. After it the call can still be refused by a later Git lookup or the second save (`:3869`, `:3889-3918`), a post-save refusal window: proposals saved there are authoritative, not diagnostic. That window is known issue KI-1 and has no mechanism of its own. `test/refused-state.test.mjs` checks the list against the source, and runs the mutants `refusal-writes-authoritative` (killed) and `refusal-writes-diagnostic-only` (survives, "allowlisted diagnostic effect") in both backends.
+
 ### Platform
 
 The suites are written for macOS: they use `/private/tmp`, BSD tools, and macOS's `sandbox-exec`. There is no CI: run `run-all.sh` locally before a PR (Node 22 and `uv`). On Linux most suites run after installing `zsh` and `jq`, but several shards fail on path differences, on `main` as well; compare against `main` rather than reading those as regressions. Two checks in `test-impl.sh` need `uv` on the login `PATH`.
