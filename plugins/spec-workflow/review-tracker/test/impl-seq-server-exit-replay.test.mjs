@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -48,7 +49,7 @@ function run(root, label, args) {
 
 for (const behaviour of ["atClose", "midCall"]) {
   test(`a server exit (${behaviour}) is reported with every sequence and replays in a fresh process`, () => {
-    const root = fs.mkdtempSync(path.join(here, ".server-exit-"));
+    const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "rt-server-exit-")));
     try {
       fixture(root, behaviour);
       const original = run(root, "original", ["--seeds", "5081,5084"]);

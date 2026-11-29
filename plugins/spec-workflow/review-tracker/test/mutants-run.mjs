@@ -160,7 +160,10 @@ function guardWrite(dir, target, { dirItself = false } = {}) {
 function copyTracker(label) {
   const dir = makeTrackerCopy(`rt-mutants-${label.replace(/[^\w.-]/g, "_").slice(0, 40)}-`);
   COPIES.push(dir);
-  const notModules = (src) => path.basename(src) !== "node_modules";
+  // node_modules is linked, never copied. A dot-prefixed entry of test/ is another process's scratch (the runner is run while test files
+  // make and remove theirs), never part of the suite: skipping them keeps the copy independent of concurrent test files.
+  const testDir = path.join(RT, "test");
+  const notModules = (src) => path.basename(src) !== "node_modules" && !(path.dirname(src) === testDir && path.basename(src).startsWith("."));
   // dereference: a link in the checkout becomes a real file copy, so no mutation can reach the checkout through one
   const copyInto = (src, dest) => { guardWrite(dir, dest); fs.cpSync(src, dest, { recursive: true, filter: notModules, dereference: true }); guardWrite(dir, dest, { dirItself: true }); };
   for (const d of ["bin", "server", "test", "companions"]) {
@@ -286,16 +289,42 @@ function seqFailures(out) {
   }
   return blocks;
 }
+// The SUMMARY line of an impl-seq output as an object, or null when there is none (or it is not JSON).
+function seqSummary(out) {
+  const line = out.match(/^SUMMARY (.*)$/m)?.[1];
+  if (line === undefined) return null;
+  try { const s = JSON.parse(line); return isObj(s) ? s : null; } catch { return null; }
+}
+// A run is credited from its SUMMARY only: at least one sequence, a failure count within the sequence count, no more sequences than were
+// asked for (`max`; exactly `max` when `exact`), and failures (`failing`) or none. Returns the reason it is not credited, or null.
+function summaryProblem(out, { max, exact = false, failing }) {
+  const s = seqSummary(out);
+  if (!s) return "it printed no SUMMARY";
+  if (!Number.isInteger(s.sequences) || s.sequences < 1) return `its SUMMARY reports ${JSON.stringify(s.sequences)} sequences, not at least 1`;
+  if (!Number.isInteger(s.failed) || s.failed < 0 || s.failed > s.sequences) return `its SUMMARY reports ${JSON.stringify(s.failed)} failed of ${s.sequences} sequences`;
+  if (s.sequences > max || (exact && s.sequences !== max)) return `its SUMMARY reports ${s.sequences} sequences, expected ${exact ? "" : "at most "}${max}`;
+  if (failing ? s.failed < 1 : s.failed !== 0) return `its SUMMARY reports ${s.failed} failed sequences, expected ${failing ? "at least 1" : "0"}`;
+  return null;
+}
+// the seeds a saved counterexample tape runs, in order
+function tapeSeeds(file) {
+  const saved = JSON.parse(fs.readFileSync(file, "utf8"));
+  return Array.isArray(saved.sequences) ? saved.sequences.map((q) => q.seed) : [saved.seed];
+}
+const seedOf = (block) => { const m = /\bseed (-?\d+)\b/.exec(block.head); return m ? Number(m[1]) : null; };
 const seqLabel = (s) => `impl-seq ${s.mode} gen ${s.gen} seeds ${s.from}..${s.from + s.count - 1}`;
 
 // Runs the sequences of `spec` on the copy: {state: "error", detail} or {state: "pass"|"fail", ...}
 async function runSeqSuite(dir, spec) {
   const r = await seqRun(dir, spec, ["--gen", String(spec.gen), "--from", String(spec.from), "--count", String(spec.count), "--shrink-seconds", "30"]);
   if (r.timedOut) return { state: "error", detail: `timed out after ${TIMEOUT_MS} ms` };
-  const summary = JSON.parse(r.out.match(/^SUMMARY (.*)$/m)?.[1] ?? "null");
+  const summary = seqSummary(r.out);
   if (!summary) return { state: "error", detail: `the driver printed no SUMMARY (exit ${r.status}): ${oneLine(r.out.slice(-400))}` };
   if (r.status !== 0 && r.status !== 1) return { state: "error", detail: `the driver exited ${r.status}: ${oneLine(r.out.slice(-300))}` };
   const blocks = seqFailures(r.out);
+  const bad = summaryProblem(r.out, { max: spec.count, exact: !summary.failed, failing: summary.failed > 0 });
+  if (bad) return { state: "error", detail: `${bad} (exit ${r.status}): ${oneLine(r.out.slice(-300))}` };
+  if ((r.status === 1) !== (summary.failed > 0)) return { state: "error", detail: `exit ${r.status} does not agree with ${summary.failed} failed sequences: ${oneLine(r.out.slice(-300))}` };
   if (!summary.failed) {
     if (r.status !== 0 || summary.sequences !== spec.count) return { state: "error", detail: `${summary.sequences} of ${spec.count} sequences ran (exit ${r.status})` };
     return { state: "pass", detail: `${summary.sequences} sequences passed`, summary };
@@ -356,10 +385,16 @@ async function replayNode(dir, m, by) {
 async function replaySeq(dir, by, tape, re) {
   const again = await seqRun(dir, by, ["--tape", tape, "--no-shrink"]);
   const onClean = await seqRun(clean, by, ["--tape", tape, "--no-shrink"]);
+  // the tape's own sequences are the expected ones: the mutant-side replay must have run (some of) them and failed on one of them, and the
+  // clean replay must have run all of them and passed
+  const seeds = tapeSeeds(tape);
   const failed = seqFailures(again.out);
-  if (again.status !== 1 || !failed.some((b) => b.messages.some((l) => re.test(l)))) return `the tape does not fail again on the mutant with a message matching ${re} (exit ${again.status}): ${oneLine(again.out.slice(-200))}`;
-  const sum = JSON.parse(onClean.out.match(/^SUMMARY (.*)$/m)?.[1] ?? "null");
-  if (onClean.status !== 0 || !sum || sum.sequences < 1 || sum.failed !== 0) return `the tape does not pass on the clean copy (exit ${onClean.status}): ${oneLine(onClean.out.slice(-200))}`;
+  const hit = again.status === 1 ? failed.find((b) => seeds.includes(seedOf(b)) && b.messages.some((l) => re.test(l))) : null;
+  if (!hit) return `the tape does not fail again on the mutant with a message matching ${re} (exit ${again.status}): ${oneLine(again.out.slice(-200))}`;
+  const badMutant = summaryProblem(again.out, { max: seeds.length, failing: true });
+  if (badMutant) return `the replay on the mutant is not credited, ${badMutant} (exit ${again.status}): ${oneLine(again.out.slice(-200))}`;
+  const badClean = onClean.status === 0 ? summaryProblem(onClean.out, { max: seeds.length, exact: true, failing: false }) : `it exited ${onClean.status}`;
+  if (badClean) return `the tape does not pass on the clean copy, ${badClean}: ${oneLine(onClean.out.slice(-200))}`;
   return null;
 }
 

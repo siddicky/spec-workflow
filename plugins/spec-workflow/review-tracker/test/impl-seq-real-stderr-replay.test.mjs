@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -11,7 +12,7 @@ const tracker = path.resolve(here, "..");
 const realServer = new URL("../server/review-tracker.mjs", import.meta.url).href;
 
 test("a real sequence reported failed for server stderr leaves a replayable tape", () => {
-  const root = fs.mkdtempSync(path.join(here, ".real-stderr-"));
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "rt-real-stderr-")));
   try {
     fs.writeFileSync(path.join(root, "review-tracker.mjs"), `
 let pending = "";

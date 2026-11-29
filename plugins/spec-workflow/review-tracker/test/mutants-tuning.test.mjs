@@ -241,6 +241,27 @@ t("P-3.3 a kill that does not replay is an error (control: the same kind of muta
   assert.match(res["pc-kill-node"].out, /^REPLAY pc-kill-node ok/m);
   assertError(res["n-replay-alone"], "n-replay-alone", /does not replay/);
   assert.match(res["n-replay-alone"].out, /^REPLAY n-replay-alone FAIL/m);
+  // F-014: a mutant-side tape replay is credited from a SUMMARY with sequences >= 1 and failed >= 1, never from exit 1 and a matching FAIL
+  // block alone. Each fixture is the real impl-attempt-id-kept mutant plus a hook that, only when the driver replays a tape (--tape), prints
+  // the FAIL block the kill matches and exits 1 with the SUMMARY line `tail` says. The mutant run itself (no --tape) is the real kill.
+  const hook = (tail) => `void dispatchId; if (process.argv.includes("--tape")) { const q = JSON.parse(fs.readFileSync(process.argv[process.argv.indexOf("--tape") + 1], "utf8")); console.log("FAIL: inproc sequence seed " + q.seed + " (1 steps, 1 calls)"); console.log("  lane L was dispatched again (iteration 2) on attempt id a1, which is not new"); ${tail} process.exit(1); }`;
+  const by = real.expect.by;
+  const fixture = (id, tail) => realMut(id, kill({ ...by }), { replace: hook(tail) });
+  const fx2 = fixtures({
+    "pc-replay-summary": fixture("pc-replay-summary", `console.log('SUMMARY {"sequences":1,"failed":1}');`),
+    "n-replay-no-summary": fixture("n-replay-no-summary", ""),
+    "n-replay-zero-sequences": fixture("n-replay-zero-sequences", `console.log('SUMMARY {"sequences":0,"failed":1}');`),
+    "n-replay-no-failure": fixture("n-replay-no-failure", `console.log('SUMMARY {"sequences":1,"failed":0}');`),
+  });
+  const res2 = await runAll(fx2, ["pc-replay-summary", "n-replay-no-summary", "n-replay-zero-sequences", "n-replay-no-failure"], 4);
+  assertOutcome(res2["pc-replay-summary"], "pc-replay-summary", "killed");
+  assert.match(res2["pc-replay-summary"].out, /^REPLAY pc-replay-summary ok/m);
+  for (const id of ["n-replay-no-summary", "n-replay-zero-sequences", "n-replay-no-failure"]) {
+    assertError(res2[id], id, /does not replay/);
+    assert.match(res2[id].out, new RegExp(`^REPLAY ${id} FAIL`, "m"));
+  }
+  assert.match(outcomeOf(res2["n-replay-no-summary"], "n-replay-no-summary").detail, /no SUMMARY/);
+  assert.match(outcomeOf(res2["n-replay-zero-sequences"], "n-replay-zero-sequences").detail, /0 sequences/);
   end();
 });
 
