@@ -100,6 +100,11 @@ test("P-11.3 the Status lists in spec-deep-dive, spec-flow and how-it-works.md n
   // the deep-dive Status list sits on the line that lists the other guard values
   const line = DEEP_DIVE.split("\n").find((l) => l.includes("`guard failed <date>: <slug>`"));
   assert.ok(line?.includes(BLOCKED_STATUS), "in the Status values line");
+  // a blocked recheck changes only a `guarded` Status; the spec-flow sentence says so
+  const sentence = FLOW.split("\n").flatMap((l) => l.split(/(?<=\.)\s/)).find((s) => s.includes(BLOCKED_STATUS));
+  assert.ok(sentence, "spec-flow has a sentence naming the blocked Status");
+  assert.match(sentence, /changes only a `guarded <date>` Status/, "guarded is the only Status a blocked recheck changes");
+  assert.doesNotMatch(sentence, /cannot be checked leaves/, "no unconditional wording");
 });
 
 test("P-11.4 renderSection for a pass has the Checks line", () => {
