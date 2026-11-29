@@ -248,10 +248,17 @@ test("P-16.1 (P-16.2) a recording through a custom checker leaves every row of t
   const s = sandbox();
   try {
     const before = s.read("demo.known-issues.md");
-    assert.equal(s.record("KI-1", s.model("KI-1", PASS)).rc, 2);
-    assert.equal(s.read("demo.known-issues.md"), before);
-    assert.equal(s.record("KI-2", s.model("KI-2", VIOLATED)).rc, 2);
-    assert.equal(s.record("KI-3", s.model("KI-3", VIOLATED), { fix: "demo-late-response" }).rc, 2);
+    const idRe = /^\d{8}T\d{6}Z-001$/;
+    const blocked = (id, r) => {
+      const res = assertBlockedUnpinned(s, id, r, { ki: before });
+      assert.match(res.attempt, idRe, "the attempt id is UTC timestamp plus counter");
+      assert.deepEqual(s.attempts(id), [res.attempt], "exactly one attempt dir");
+      assert.equal(res.entry, id);
+      assert.equal(res.reason, "unpinned checker", "the exact block reason");
+    };
+    blocked("KI-1", s.record("KI-1", s.model("KI-1", PASS)));
+    blocked("KI-2", s.record("KI-2", s.model("KI-2", VIOLATED)));
+    blocked("KI-3", s.record("KI-3", s.model("KI-3", VIOLATED), { fix: "demo-late-response" }));
     const after = s.read("demo.known-issues.md");
     assert.equal(after, before);
     assert.match(row(after, "KI-1"), /\| open \|$/, "an entry not chosen keeps its status");

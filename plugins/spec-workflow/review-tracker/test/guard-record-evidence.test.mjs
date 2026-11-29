@@ -434,6 +434,30 @@ test("P-5.4 checkRunner compares the runner's exit, outcome line and evidence fi
   } finally { fs.rmSync(ev, { recursive: true, force: true }); }
 });
 
+test("P-5.4 (per-rule evidence) a pin with several rules is credited only with a distinct complete broken run for each rule", () => {
+  const ev = fs.mkdtempSync(path.join(os.tmpdir(), "check-runner-"));
+  try {
+    for (const run of ["normal", "witness", "broken", "broken.Second"]) for (const x of ["out", "rc"]) fs.writeFileSync(path.join(ev, `${PIN}.${run}.${x}`), "x");
+    const head = [`${PIN}: evidence normal`, `${PIN}: evidence witness`];
+    const ctl = (rule, cfg) => `${PIN}: negative control: ${rule} <- ${cfg} (constant UseGuard)`;
+    const run = (lines) => checkRunner({ stdout: [...head, ...lines, `${PIN}: holds`].join("\n"), status: 0, signal: null }, PIN, ev, ["First", "Second"]);
+    // one Broken.cfg pair never covers two rules
+    assert.deepEqual(run([ctl("First", "Broken.cfg"), ctl("Second", "Broken.cfg")]), { ok: false, reason: "negative control for Second shares the broken run with First" });
+    // a rule's control from another rule's config
+    assert.deepEqual(run([ctl("First", "Broken.cfg"), ctl("Second", "Broken.Third.cfg")]), { ok: false, reason: "raw output missing for broken.Third" });
+    fs.writeFileSync(path.join(ev, `${PIN}.broken.Third.out`), "x");
+    fs.writeFileSync(path.join(ev, `${PIN}.broken.Third.rc`), "0\n");
+    assert.deepEqual(run([ctl("First", "Broken.cfg"), ctl("Second", "Broken.Third.cfg")]), { ok: false, reason: "negative control for Second comes from Broken.Third.cfg, not Broken.cfg or Broken.Second.cfg" });
+    // a control for something that is not a rule of the pin
+    assert.deepEqual(run([ctl("First", "Broken.cfg"), ctl("Second", "Broken.Second.cfg"), ctl("Extra", "Broken.Extra.cfg")]), { ok: false, reason: "negative control recorded for Extra, which is not a rule of the pin" });
+    // one distinct pair per rule
+    assert.deepEqual(run([ctl("First", "Broken.cfg"), ctl("Second", "Broken.Second.cfg")]), { ok: true, reason: "" });
+    // the second rule's own pair deleted: blocked
+    fs.rmSync(path.join(ev, `${PIN}.broken.Second.rc`));
+    assert.deepEqual(run([ctl("First", "Broken.cfg"), ctl("Second", "Broken.Second.cfg")]), { ok: false, reason: "exit code missing for broken.Second" });
+  } finally { fs.rmSync(ev, { recursive: true, force: true }); }
+});
+
 test("P-5.5 raw output or an exit code deleted during the run is a consistency block, ahead of the checker", () => {
   const s = sandbox();
   try {

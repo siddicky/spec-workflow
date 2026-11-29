@@ -416,12 +416,14 @@ export function checkRunner({ stdout, status, signal }, pin, evidenceDir, rules)
   if (!p.outcome) return fail("the checker printed no outcome line");
   const want = { holds: 0, VIOLATED: 1, "NOT CHECKED": 2 }[p.outcome];
   if (status !== want) return fail(`runner exit ${status} disagrees with outcome ${p.outcome}`);
+  // the evidence run of a negative control: Broken.cfg -> broken, Broken.<R>.cfg -> broken.<R> (the runner's naming)
+  const controlRun = (c) => (c.config === "Broken.cfg" ? "broken" : `broken.${c.config.replace(/^Broken\./, "").replace(/\.cfg$/, "")}`);
   const required = [];
   if (p.outcome === "holds") {
     required.push("normal", "witness", "broken");
     for (const rule of rules) {
       const c = p.controls.find((x) => x.rule === rule);
-      if (c && c.config !== "Broken.cfg") required.push(`broken.${rule}`);
+      if (c) required.push(controlRun(c));
     }
   } else if (p.outcome === "VIOLATED") required.push("normal");
   for (const run of new Set([...required, ...p.evidence])) {
@@ -429,7 +431,17 @@ export function checkRunner({ stdout, status, signal }, pin, evidenceDir, rules)
     if (!isFile(path.join(evidenceDir, `${pin}.${run}.rc`))) return fail(`exit code missing for ${run}`);
   }
   if (p.outcome === "holds") {
-    for (const rule of rules) if (!p.controls.some((x) => x.rule === rule)) return fail(`no negative control recorded for ${rule}`);
+    // one distinct, complete evidence run per rule: a run (one Broken config) never covers two rules
+    const owner = new Map();
+    for (const rule of rules) {
+      const c = p.controls.find((x) => x.rule === rule);
+      if (!c) return fail(`no negative control recorded for ${rule}`);
+      if (c.config !== "Broken.cfg" && c.config !== `Broken.${rule}.cfg`) return fail(`negative control for ${rule} comes from ${c.config}, not Broken.cfg or Broken.${rule}.cfg`);
+      const run = controlRun(c);
+      if (owner.has(run)) return fail(`negative control for ${rule} shares the ${run} run with ${owner.get(run)}`);
+      owner.set(run, rule);
+    }
+    for (const c of p.controls) if (!rules.includes(c.rule)) return fail(`negative control recorded for ${c.rule}, which is not a rule of the pin`);
   }
   return { ok: true, reason: "" };
 }
