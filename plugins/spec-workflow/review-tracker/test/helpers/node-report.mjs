@@ -70,10 +70,12 @@ export function execGuard() {
 // printed starts the child with these args and goes through the two functions below.
 export const TODO_BODY_MARKER = "S01-TODO-BODY-RAN";
 export const TODO_BODY_ARGS = ["--import", new URL("./todo-body-marker.mjs", import.meta.url).href];
-// tapCounts reads the summary lines (`# tests 3`, `# pass 2`, ...) of a TAP report and counts the todo-body markers (`todoBody`, never
+// tapCounts reads the (last) summary lines (`# tests 3`, `# pass 2`, ...) of a TAP report and counts the todo-body markers (`todoBody`, never
 // more than `todo`); a summary counter the report does not print is NaN, so a report with no summary can never be counted as executed.
 export function tapCounts(text) {
-  const n = (k) => Number(String(text).match(new RegExp(`^# ${k} (\\d+)\\s*$`, "m"))?.[1] ?? NaN);
+  // the LAST matching line, as the base node-tests.sh read it (`tail -1`): a fixture that prints `# pass 7` at module level, before the
+  // real summary, must not be counted
+  const n = (k) => Number([...String(text).matchAll(new RegExp(`^# ${k} (\\d+)\\s*$`, "gm"))].at(-1)?.[1] ?? NaN);
   const marks = String(text).match(new RegExp(`^\\s*# ${TODO_BODY_MARKER}\\s*$`, "gm"))?.length ?? 0;
   const todo = n("todo");
   return { tests: n("tests"), pass: n("pass"), fail: n("fail"), skipped: n("skipped"), todo, todoBody: Math.min(marks, todo) };

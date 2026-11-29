@@ -604,6 +604,16 @@ const phaseOf = (s) => {
 
 // A reported failure always leaves the draws that led to it: an exception from anywhere in the sequence (run creation included)
 // is a failure of it, returned with the tape made up to the throw, so the saved tape replays the same exception.
+// Any thrown value, formatted without throwing: `throw null` and `throw undefined` have no .stack or .message to read, and a formatter
+// that itself throws would end the sequence's own handler and lose the draws (the tape would fall back to [0], which replays clean).
+const thrown = (err) => {
+  try {
+    if (err !== null && typeof err === "object") return String(err.stack ?? err.message ?? err);
+    return String(err);
+  } catch {
+    return Object.prototype.toString.call(err);
+  }
+};
 const STDERR_FAIL = "server wrote to stderr:";
 const SERVER_EXIT = "server exited";
 // failures of the server process, not of one sequence: what they depend on is every sequence it served, so they carry them all
@@ -615,7 +625,7 @@ async function runSequence(B, seed, replay = null, opts = {}) {
   try {
     res = await runSequenceWith(r, B, seed, opts);
   } catch (err) {
-    res = { fails: [`driver error: ${err.stack ?? err.message}`], stats: { calls: 0, refused: 0, steps: 0, ops: 0, followed: 0, kinds: {}, cover: {}, trans: {} }, tape: r.tape(), log: [], spans: [] };
+    res = { fails: [`driver error: ${thrown(err)}`], stats: { calls: 0, refused: 0, steps: 0, ops: 0, followed: 0, kinds: {}, cover: {}, trans: {} }, tape: r.tape(), log: [], spans: [] };
   }
   // a server that wrote to stderr during this sequence has failed it, whatever else happened
   const text = B.takeStderr();
@@ -1118,7 +1128,7 @@ async function runSequenceWith(r, B, seed, { quiet = false } = {}) {
       if (fails.length) break;
     }
   } catch (err) {
-    fails.push(`driver error: ${err.stack ?? err.message}`);
+    fails.push(`driver error: ${thrown(err)}`);
   }
   const end = st();
   if (!fails.length && end.status === "open") fail(`the run is still open after ${stats.steps} steps (wave ${end.wave} of cap ${end.wave_cap}; next[0]: ${status?.next[0]?.slice(0, 160)})`);
@@ -1319,7 +1329,7 @@ for (const job of JOBS) {
   try {
     res = await runSequence(B, seed, job.tape);
   } catch (err) {
-    res = { fails: [`driver error: ${err.stack ?? err.message}`], stats: { calls: 0, refused: 0, steps: 0, ops: 0, followed: 0, kinds: {}, cover: {}, trans: {} }, tape: job.tape?.length ? job.tape : [0], log: [] };
+    res = { fails: [`driver error: ${thrown(err)}`], stats: { calls: 0, refused: 0, steps: 0, ops: 0, followed: 0, kinds: {}, cover: {}, trans: {} }, tape: job.tape?.length ? job.tape : [0], log: [] };
   }
   if (!res.fails.length && RECORD_TAPES) {
     fs.mkdirSync(RECORD_TAPES, { recursive: true });
