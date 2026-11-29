@@ -6,7 +6,7 @@ Spec: `.claude/specs/guard-integrity.md` (APPROVED by user on 2026-11-28).
 ## Research bases
 | Repo | Ref | Commit |
 |---|---|---|
-| repo | origin/main (= main, the session's fixed base; 0 ahead / 0 behind the checkout) | 4c6a4fb02c5a804b6c793c3cd09aaa67c4112637 |
+| repo | program/s02-guard-integrity after the first build merged (c6eecd1; the original research base was 4c6a4fb, origin/main) | c6eecd1824efb2bd644e6722e543f7d16b349a9f |
 
 Prior art read as evidence, not as a base: `origin/feat/spec-guard-lifecycle` commit `ec28eb1`. It is used as starting material for step 1 only (spec D1).
 
@@ -395,7 +395,7 @@ Files:
 - `plugins/spec-workflow/review-tracker/test/guard-record-history.test.mjs`
 - `plugins/spec-workflow/review-tracker/test/guard-record-abandoned-lock.test.mjs`
 
-Builds on: acquireLock as changed by step 6.
+Builds on: `plugins/spec-workflow/skills/spec-guard/scripts/guard-record.mjs` (acquireLock, as changed by step 6).
 
 Closes KI-27 (it reverses the earlier "a crashed recorder's lock is deleted by hand" ruling only for a lock whose holder is known to be gone).
 
