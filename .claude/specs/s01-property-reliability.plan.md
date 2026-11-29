@@ -1,5 +1,14 @@
 # S01: Property-based reliability test infrastructure for the review-tracker — plan
-> Status: APPROVED by user on 2026-11-28 (revision R1 approved by the operator, relayed by the program orchestrator, at 9157af4; the R1 re-attestation fixes were not re-checked by codex)
+> Status: DRAFT — revision R2 pending approval (R1 was APPROVED by user on 2026-11-28 at 9157af4)
+
+## Revision R2 (2026-11-29, for the follow-up build)
+
+Chosen by the program orchestrator under the operator's delegation (not an operator statement). Build i-69c54f11 closed at its wave cap (8) with steps 1 to 5 delivered and merged locally into program/s01-property-reliability at 1f5788f; its final gate left findings F-018 to F-022 open. This revision changes no step, AC, pin or check command. Changes:
+- The Research bases row now names 1f5788f, the merged result of build i-69c54f11. Every "at base" and "4c6a4fb" reference below still means 4c6a4fb.
+- Follow-up build scope: steps 1 to 5 are already on the base and are resolved on_base, so their acceptance checks run at every merge. Steps 6, 7 and 8 are built. Three gate findings of build i-69c54f11 are carried as tasks proposed at route time on existing steps, each with the spec's ACs it protects: F-018 (step 2, AC-1: a seeded receipt must prove its exact completed sequence list), F-019 (step 4, AC-3: a mutant-side corpus replay is credited only with a SUMMARY showing the expected sequence and failure counts) and F-020 (step 2, AC-1/AC-10: the AC-1 bundle keeps the saved tapes of the null and undefined throw cases).
+- Proof setup (F-022): the per-pin container check of R1 ("exit 0, at least one pass and no failure") credited Node's synthetic file entry when the filter matched no test. Every container check now passes only on exit 0, `# fail 0`, and at least one TAP `ok` line whose test name matches the check's filter, is not a `# SKIP` or `# TODO`, and is not a file entry. A filter that matches no test, and a test file with no tests, both fail.
+- Manual claims (F-021): AC-10 and P-10.3 stay `runtime.manual_checks`. A receipt at an interim merge states that the copy is pending and never claims it; only the post-acceptance receipt, which reads receipt.md, completes them.
+- The build runs with repro_handoff off: under the operator's standing rule, a must-fix gets one fix and one re-review, and what remains goes to the known-issues file unless it is in the spec's Stakes.
 
 ## Revision R1 (2026-11-28, after approval, before any build)
 
@@ -27,9 +36,9 @@ Spec: `.claude/specs/s01-property-reliability.md` (APPROVED by user on 2026-11-2
 
 | Repo | Ref | Commit |
 |---|---|---|
-| repo | program/s01-property-reliability | 8de97be5e870ff8b1595b2af69ea1f4ca32f0d7c |
+| repo | program/s01-property-reliability | 1f5788f88bcd19e936a4564ab1cbc254dff42044 |
 
-8de97be is 4c6a4fb (origin/main) plus one commit that adds three spec documents (the spec, this plan and the known-issues file); the build HEAD is 8de97be plus plan-only revision and approval commits, so the research done at 4c6a4fb holds unchanged; every "at base" and "4c6a4fb" reference below still means 4c6a4fb. Not fetched: origin is the operator's live checkout, which the session brief says not to touch. At research time the checkout was 0 ahead and 0 behind origin/main at 4c6a4fb; the build HEAD is one plan-only commit ahead. The prior art comes from commit a5adfa5075d37644eee1b7803a50f36354457d57 (`origin/test/property-phase-a`), which is reachable in this clone.
+1f5788f is 4c6a4fb plus the spec documents and the merged result of build i-69c54f11 (steps 1 to 5, test files only; see Revision R2). Earlier: 8de97be was 4c6a4fb (origin/main) plus one commit that adds three spec documents (the spec, this plan and the known-issues file); the build HEAD is 8de97be plus plan-only revision and approval commits, so the research done at 4c6a4fb holds unchanged; every "at base" and "4c6a4fb" reference below still means 4c6a4fb. Not fetched: origin is the operator's live checkout, which the session brief says not to touch. At research time the checkout was 0 ahead and 0 behind origin/main at 4c6a4fb; the build HEAD is one plan-only commit ahead. The prior art comes from commit a5adfa5075d37644eee1b7803a50f36354457d57 (`origin/test/property-phase-a`), which is reachable in this clone.
 
 ## Context
 
