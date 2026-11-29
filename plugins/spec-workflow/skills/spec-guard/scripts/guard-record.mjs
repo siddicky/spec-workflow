@@ -237,14 +237,20 @@ const writeNew = (file, data) => fs.writeFileSync(file, data, { flag: "wx" });
 const isFile = (f) => { try { return fs.statSync(f).isFile(); } catch { return false; } };
 const isDir = (f) => { try { return fs.statSync(f).isDirectory(); } catch { return false; } };
 
-// [{path, sha256}] of every regular file under the model dir, sorted by path
+// [{path, sha256}] of every regular file under the model dir, sorted by path. A symlink to a regular file is hashed by
+// its target's bytes and carries its link text ({path, sha256, link}); any other symlink (a dir, a broken link) is listed
+// with sha256 null, which checkModel blocks.
 function digestDir(dir) {
   const out = [];
   const walk = (rel) => {
     for (const e of fs.readdirSync(path.join(dir, rel), { withFileTypes: true })) {
       const r = rel ? `${rel}/${e.name}` : e.name;
-      if (e.isDirectory()) walk(r);
-      else if (e.isFile()) out.push({ path: r, sha256: sha256(fs.readFileSync(path.join(dir, r))) });
+      const full = path.join(dir, r);
+      if (e.isSymbolicLink()) {
+        const link = fs.readlinkSync(full);
+        out.push({ path: r, sha256: isFile(full) ? sha256(fs.readFileSync(full)) : null, link });
+      } else if (e.isDirectory()) walk(r);
+      else if (e.isFile()) out.push({ path: r, sha256: sha256(fs.readFileSync(full)) });
     }
   };
   walk("");
@@ -272,6 +278,8 @@ function checkModel(modelDir) {
   for (const f of ["Rules.tla", "Normal.cfg", "Broken.cfg", "Property.md"]) {
     if (!isFile(path.join(modelDir, f))) return { reason: `${f} not found in the model directory` };
   }
+  const unresolved = digestDir(modelDir).find((e) => e.sha256 === null);
+  if (unresolved) return { reason: `model entry ${unresolved.path} is a symlink that does not resolve to a regular file` };
   const names = invariantNames(fs.readFileSync(path.join(modelDir, "Normal.cfg"), "utf8"));
   const propText = fs.readFileSync(path.join(modelDir, "Property.md"));
   const prop = parseProperty(propText.toString("utf8"));
@@ -340,7 +348,8 @@ function inspectRepo(r) {
 function checkRevision(run) {
   const members = runRepos(run).map(inspectRepo);
   const solo = members.length === 1 && members[0].alias === null;
-  let reason = null;
+  // a workspace run that lists no member binds the attempt to no revision at all
+  let reason = members.length === 0 ? "the build recorded no final head (the workspace run lists no repos)" : null;
   for (const m of members) {
     const in_ = solo ? "" : ` in ${m.alias}`;
     if (!m.build_head) reason = `the build recorded no final head${in_}`;
@@ -538,17 +547,30 @@ function main(argv) {
   }
 
   // a credited pass or failed: the section and the Status, as before (guard-integrity step 3 derives them from the attempts)
+  const status = publishResult({ specsDir, slug, id, fixSlug, result, words });
+  console.log(`guard-record: ${id} ${outcome}; Status: ${status}; section in ${path.join(specsDir, `${slug}.guards.md`)}; attempt ${attemptDir}`);
+  return outcome === "pass" ? 0 : 1;
+}
+
+// The publication seam: writes the entry's section and Status from an already-decided pass or failed result. It decides
+// nothing and credits nothing; main alone reaches it, and only for an outcome it has already checked.
+export function publishResult({ specsDir, slug, id, fixSlug, result, words }) {
+  if (result.outcome !== "pass" && result.outcome !== "failed") refuse(`nothing to publish for outcome ${result.outcome}`);
   try {
-    const pass = outcome === "pass";
+    const pass = result.outcome === "pass";
+    const kiFile = path.join(specsDir, `${slug}.known-issues.md`);
+    let kiText;
+    try { kiText = fs.readFileSync(kiFile, "utf8"); } catch { refuse(`cannot read ${kiFile}`); }
+    const kiLines = kiText.split("\n");
+    const row = findRow(kiLines, id);
     const guardsFile = path.join(specsDir, `${slug}.guards.md`);
     const existing = fs.existsSync(guardsFile) ? fs.readFileSync(guardsFile, "utf8") : null;
-    const section = sectionText(id, { ...words, result: pass ? "pass" : "failed", date, trace: pass ? undefined : result.trace });
-    const status = pass ? `guarded ${date}` : `guard failed ${date}: ${fixSlug}`;
+    const section = sectionText(id, { ...words, result: pass ? "pass" : "failed", date: result.date, trace: pass ? undefined : result.trace });
+    const status = pass ? `guarded ${result.date}` : `guard failed ${result.date}: ${fixSlug}`;
     kiLines[row] = withStatus(kiLines[row], status);
     writeAtomic(guardsFile, putSection(existing, slug, id, section));
     writeAtomic(kiFile, kiLines.join("\n"));
-    console.log(`guard-record: ${id} ${outcome}; Status: ${status}; section in ${guardsFile}; attempt ${attemptDir}`);
-    return pass ? 0 : 1;
+    return status;
   } catch (err) {
     if (err instanceof Refusal) throw err;
     err.message += "; the Status and section may still show the previous result; rerun to republish";
