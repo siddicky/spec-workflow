@@ -10,7 +10,7 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { childEnv, execGuard, executedCount, tapCounts } from "./helpers/node-report.mjs";
+import { childEnv, execGuard, executedCount, tapCounts, TODO_BODY_ARGS } from "./helpers/node-report.mjs";
 import { handoffEnv, makeTrackerCopy } from "./helpers/pbt.mjs";
 import { s01Out } from "./helpers/s01-out.mjs";
 
@@ -163,38 +163,39 @@ t("P-10.7 inside a test the line is a TAP diagnostic naming a fresh directory", 
   end();
 });
 
-// P-10.6 R-exec counts a test as executed when it passed, failed or was a todo; Node prints a todo under `# todo`, not under `# pass`.
+// P-10.6 R-exec counts a test as executed only when its body ran: a pass, a fail, or a todo that has a body that ran. A skip and a bodyless
+// todo count zero. Node prints a todo under `# todo` (body or not), so the child starts with the shared preload that marks a todo whose body ran.
 // The count is the shared helper's (tapCounts and executedCount in helpers/node-report.mjs), applied to what a real `node --test` child printed.
 t("P-10.6 a fixture file with one todo counts as executed (pass+fail+todo) under R-exec", (ctx, end) => {
   const dir = realTmp(ctx, "s01-out-todo-");
   const run = (name, body) => {
     fs.writeFileSync(path.join(dir, name), body);
-    const r = spawnSync(process.execPath, ["--test", "--test-reporter=tap", name], { cwd: dir, env: childEnv(), encoding: "utf8" });
+    const r = spawnSync(process.execPath, [...TODO_BODY_ARGS, "--test", "--test-reporter=tap", name], { cwd: dir, env: childEnv(), encoding: "utf8" });
     return { status: r.status, counts: tapCounts(r.stdout), executed: executedCount(tapCounts(r.stdout)), out: r.stdout };
   };
   const header = 'import { test } from "node:test";\n';
   const todo = run("todo.test.mjs", `${header}test.todo("one todo", () => {});\n`);
   assert.equal(todo.status, 0);
-  assert.deepEqual(todo.counts, { tests: 1, pass: 0, fail: 0, skipped: 0, todo: 1 });
-  assert.equal(todo.executed, 1, "a file with one todo has executed 1 test");
+  assert.deepEqual(todo.counts, { tests: 1, pass: 0, fail: 0, skipped: 0, todo: 1, todoBody: 1 });
+  assert.equal(todo.executed, 1, "a file with one todo that has a body has executed 1 test");
   assert.equal(todo.counts.pass + todo.counts.fail, 0, "pass+fail alone would call it empty");
-  // a bodyless todo is still a todo: R-exec counts the declared todo as executed
+  // a bodyless todo has no body to run: R-exec counts it zero, though Node reports the same `# todo 1` as for the todo above
   const bodyless = run("bodyless.test.mjs", `${header}test.todo("bodyless todo");\n`);
   assert.equal(bodyless.status, 0);
-  assert.deepEqual(bodyless.counts, { tests: 1, pass: 0, fail: 0, skipped: 0, todo: 1 });
-  assert.equal(bodyless.executed, 1, "a bodyless todo counts as one executed test");
+  assert.deepEqual(bodyless.counts, { tests: 1, pass: 0, fail: 0, skipped: 0, todo: 1, todoBody: 0 });
+  assert.equal(bodyless.executed, 0, "a bodyless todo counts as zero executed tests");
   // a negative control: a skipped test is not executed
   const skip = run("skip.test.mjs", `${header}test.skip("skipped", () => {});\n`);
-  assert.deepEqual(skip.counts, { tests: 1, pass: 0, fail: 0, skipped: 1, todo: 0 });
+  assert.deepEqual(skip.counts, { tests: 1, pass: 0, fail: 0, skipped: 1, todo: 0, todoBody: 0 });
   assert.equal(skip.executed, 0, "a skipped test is not executed");
   // a report with no summary is never counted
   assert.ok(Number.isNaN(executedCount(tapCounts("not a report\n"))), "text without a summary has no count");
-  // a todo whose body throws is still a todo: it does not fail the file
+  // a todo whose body throws is still a todo that ran: it does not fail the file
   const failing = run("failing.test.mjs", `${header}test.todo("known issue", () => { throw new Error("known"); });\n`);
   assert.equal(failing.status, 0);
   assert.equal(failing.executed, 1);
-  // the count adds the three kinds, from the counters alone
-  assert.equal(executedCount({ pass: 2, fail: 1, todo: 3, skipped: 9 }), 6);
+  // the count adds pass, fail and the todos whose body ran, from the counters alone
+  assert.equal(executedCount({ pass: 2, fail: 1, todo: 3, todoBody: 1, skipped: 9 }), 4);
   end();
 });
 

@@ -62,13 +62,20 @@ export function execGuard() {
   };
 }
 
-// R-exec counting rule: a test counts as executed when it passed, failed or was a todo (Node prints a todo under `# todo`, never under
-// `# pass`); a skipped, cancelled or never-registered test is not executed. Every suite and guard that counts executed tests in what a
-// `node --test --test-reporter=tap` child printed goes through these two functions.
-// tapCounts reads the summary lines (`# tests 3`, `# pass 2`, ...) of a TAP report; a counter the report does not print is NaN, so a
-// report with no summary can never be counted as executed.
+// R-exec counting rule: a test counts as executed only when its body ran. A pass and a fail count; a todo counts only when it has a body
+// that ran; a skipped, cancelled or never-registered test, and a todo with no body (`test.todo("x")`), count zero. Node's own report
+// prints a todo with a body and a bodyless one identically (`ok N - x # TODO`, one `# todo` count), so a run to be counted starts with
+// TODO_BODY_ARGS (`--import helpers/todo-body-marker.mjs`): that preload marks a todo at the test level, by printing `# S01-TODO-BODY-RAN`
+// when the todo's body is entered. Every suite and guard that counts executed tests in what a `node --test --test-reporter=tap` child
+// printed starts the child with these args and goes through the two functions below.
+export const TODO_BODY_MARKER = "S01-TODO-BODY-RAN";
+export const TODO_BODY_ARGS = ["--import", new URL("./todo-body-marker.mjs", import.meta.url).href];
+// tapCounts reads the summary lines (`# tests 3`, `# pass 2`, ...) of a TAP report and counts the todo-body markers (`todoBody`, never
+// more than `todo`); a summary counter the report does not print is NaN, so a report with no summary can never be counted as executed.
 export function tapCounts(text) {
   const n = (k) => Number(String(text).match(new RegExp(`^# ${k} (\\d+)\\s*$`, "m"))?.[1] ?? NaN);
-  return { tests: n("tests"), pass: n("pass"), fail: n("fail"), skipped: n("skipped"), todo: n("todo") };
+  const marks = String(text).match(new RegExp(`^\\s*# ${TODO_BODY_MARKER}\\s*$`, "gm"))?.length ?? 0;
+  const todo = n("todo");
+  return { tests: n("tests"), pass: n("pass"), fail: n("fail"), skipped: n("skipped"), todo, todoBody: Math.min(marks, todo) };
 }
-export const executedCount = (counts) => counts.pass + counts.fail + counts.todo;
+export const executedCount = (counts) => counts.pass + counts.fail + (counts.todoBody ?? 0);
