@@ -1144,6 +1144,7 @@ test("P-8.7 every fs call in the guarded region, failed with EIO one at a time, 
       assert.equal(fs.existsSync(marker) ? fs.readFileSync(marker, "utf8") : "", `fired ${desc}\n`, `the fault fired at ${why}`);
       const names = s.attempts("KI-1");
       assert.equal(names.length, 2, `one new attempt at ${why}`);
+      assert.ok(fs.existsSync(path.join(s.evidenceRoot("KI-1"), names.at(-1), "result.json")), `this attempt's result.json exists at ${why}`);
       const res = s.result("KI-1");
       assert.equal(res.outcome, "blocked", `this attempt's result.json is blocked at ${why}`);
       assert.match(res.reason, new RegExp(`injected i/o error at call ${i} `), `its reason names the injected error at ${why}`);
