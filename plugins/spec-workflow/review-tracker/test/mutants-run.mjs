@@ -14,7 +14,9 @@
 //     {outcome: "survived", under: <one of the two forms above, without match>, reason}
 //         the named suite runs on the mutant and passes
 //   corpus   optional: tapes of test/corpus/impl-seq that must still fail on the mutant (a tape that replays on the clean tracker
-//            proves nothing unless it still reaches the scenario it was kept for)
+//            proves nothing unless it still reaches the scenario it was kept for). For an impl-seq kill the tape must fail with a message
+//            matching the kill's `match` too (the same failure class; the literal message carries seed-specific numbers and ids)
+//   fix      optional, a history mutant's {commit, ref, defect}: the fix it reverses (checked against R-golden's fix-hunks fixture by mutants-history.test.mjs)
 //
 // Each tracker copy is a directory under os.tmpdir() (made with makeTrackerCopy, so it holds the .rt-tracker-copy marker of R-env) with
 // bin/, server/ (server/node_modules linked), test/ (copied, test/node_modules linked) and companions/. A node-test kill or survivor
@@ -400,8 +402,10 @@ async function replaySeq(dir, by, tape, re) {
 
 // A declared corpus tape is one sequence of one seed (the seed its file names). Each leg is credited from its own output only: the mutant leg
 // must exit 1, fail on that seed and print a SUMMARY of exactly one sequence and one failure; the clean leg must exit 0 with a SUMMARY of
-// exactly one sequence and no failure. A different seed, no SUMMARY, zero sequences or an early exit is not credited. Returns the reason, or null.
-async function replayCorpus(dir, tape) {
+// exactly one sequence and no failure. A different seed, no SUMMARY, zero sequences or an early exit is not credited. When the mutant's kill is an
+// impl-seq one (`re`: its `match`), the tape's failure must be of the same class: a failure message of the expected seed matches `re`.
+// Returns the reason, or null.
+async function replayCorpus(dir, tape, re = null) {
   const file = path.join(HERE, "corpus", "impl-seq", tape);
   let seeds;
   try { seeds = tapeSeeds(file); } catch (e) { return `the tape cannot be read: ${oneLine(e.message, 120)}`; }
@@ -411,6 +415,7 @@ async function replayCorpus(dir, tape) {
   const tail = (r) => oneLine(r.out.slice(-200));
   if (onMutant.status !== 1) return `the replay on the mutant exited ${onMutant.status}, not 1: ${tail(onMutant)}`;
   if (!seqFailures(onMutant.out).some((b) => seedOf(b) === seeds[0])) return `the replay on the mutant names no failing sequence of the expected seed ${seeds[0]}: ${tail(onMutant)}`;
+  if (re && !seqFailures(onMutant.out).some((b) => seedOf(b) === seeds[0] && b.messages.some((l) => re.test(l)))) return `the replay on the mutant fails on seed ${seeds[0]}, but with no message matching ${re}: ${oneLine(seqFailures(onMutant.out).flatMap((b) => b.messages).join(" | "), 200)}`;
   const badMutant = summaryProblem(onMutant.out, { max: 1, exact: true, failing: true });
   if (badMutant) return `the replay on the mutant ${badMutant}: ${tail(onMutant)}`;
   const onClean = await seqRun(clean, { mode: "inproc" }, args);
@@ -460,7 +465,7 @@ async function doMutant(entry, lines) {
     if (ARTIFACTS) fs.copyFileSync(hit.tape, path.join(ARTIFACTS, `${m.id}.tape.json`));
   }
   for (const tape of m.corpus ?? []) {
-    const bad = await replayCorpus(dir, tape);
+    const bad = await replayCorpus(dir, tape, spec.kind === "impl-seq" ? new RegExp(spec.match) : null);
     lines.push(`CORPUS ${m.id} ${tape} ${bad ? `FAIL: ${oneLine(bad)}` : "ok: still fails on the mutant (and passes on the clean copy)"}`);
     if (bad) return fail(`corpus tape ${tape} is not credited: ${bad}`);
   }

@@ -1,0 +1,27 @@
+{
+  "id": "history-1199-closed-branch-merged",
+  "file": "server/impl.mjs",
+  "find": "    // a branch of a closed task that never merged is not merged later either (a retry would land work the operator\n    // replaced, claimed on the base, or dropped)\n    for (const g of group) for (const l of s.lanes.filter((x) => x.task_id === g.id && x.status === \"done\" && !x.merged)) if (!retire.includes(l)) retire.push(l);\n",
+  "replace": "",
+  "set": "history",
+  "note": "Reverses 3a668af: closeTask no longer retires the done, unmerged branches of the tasks it closes.",
+  "fix": {
+    "commit": "3a668af",
+    "ref": "3a668afcdfed965bcf4447a8f5a4b78609adc8dd",
+    "defect": "A done branch of a closed task that never merged (it failed to merge, then the task was reopened) was not retired, so a later wave merge took the branch of a task the operator had already closed."
+  },
+  "expect": {
+    "outcome": "killed",
+    "by": {
+      "kind": "impl-seq",
+      "mode": "inproc",
+      "gen": 1,
+      "from": 1199,
+      "count": 1,
+      "match": "the merge takes branch \\S+ of closed task \\S+"
+    }
+  },
+  "corpus": [
+    "seed-1199.json"
+  ]
+}
