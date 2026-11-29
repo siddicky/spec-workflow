@@ -209,7 +209,7 @@ t("P-4.3 seed-1199.json fails on history-1199-closed-branch-merged and seed-1268
   end();
 });
 
-t("P-4.4 history-ki22-pass-record-generation is killed by a named test in preflight-generation.test.mjs and history-ki42-container-failure-refused by a named test in container-failed-iteration.test.mjs", async (ctx, end) => {
+t("P-4.4 history-ki22-pass-record-generation is killed by a named test in preflight-generation.test.mjs and history-ki42-container-failure-refused by a named test in container-failed-iteration.test.mjs (both kills named)", async (ctx, end) => {
   const r = await fullRun(ctx);
   for (const id of ["history-ki22-pass-record-generation", "history-ki42-container-failure-refused"]) {
     const m = byId(id);
@@ -283,7 +283,7 @@ const EXPECTED = [
   "P-4.1 the history set contains the five ids of step 7, each a history file with its fix citation, and a history run reports exactly the set",
   "P-4.2 each history mutant is reported killed, never survived, error or GAP, and each kill replays (tape for impl-seq, test name for node-test)",
   "P-4.3 seed-1199.json fails on history-1199-closed-branch-merged and seed-12684.json on history-12684-gate-close-unverified, with the kill's failure class",
-  "P-4.4 history-ki22-pass-record-generation is killed by a named test in preflight-generation.test.mjs and history-ki42-container-failure-refused by a named test in container-failed-iteration.test.mjs",
+  "P-4.4 history-ki22-pass-record-generation is killed by a named test in preflight-generation.test.mjs and history-ki42-container-failure-refused by a named test in container-failed-iteration.test.mjs (both kills named)",
   "P-4.5 each history mutant cites a fix commit with an entry in R-golden's fix-hunks fixture and is the inverse of its hunk, and its kill fails on the defect-specific assertion for its kind",
 ];
 test("guard: executed-count", () => {
