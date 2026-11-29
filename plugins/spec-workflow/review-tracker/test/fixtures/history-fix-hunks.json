@@ -1,0 +1,597 @@
+{
+  "entries": [
+    {
+      "commit": "3a668afcdfed965bcf4447a8f5a4b78609adc8dd",
+      "short": "3a668af",
+      "file": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+      "hunks": [
+        {
+          "header": "@@ -904,7 +904,8 @@ export function registerImplTools(tools, H) {",
+          "added": [
+            "  // in the same way, so what the branch was to deliver goes where the repair's obligations went. A done branch",
+            "  // of the closed task itself that never merged (it failed to merge, then the task was reopened) is retired too."
+          ],
+          "removed": [
+            "  // in the same way, so what the branch was to deliver goes where the repair's obligations went."
+          ]
+        },
+        {
+          "header": "@@ -950,6 +951,9 @@ export function registerImplTools(tools, H) {",
+          "added": [
+            "    // a branch of a closed task that never merged is not merged later either (a retry would land work the operator",
+            "    // replaced, claimed on the base, or dropped)",
+            "    for (const g of group) for (const l of s.lanes.filter((x) => x.task_id === g.id && x.status === \"done\" && !x.merged)) if (!retire.includes(l)) retire.push(l);"
+          ],
+          "removed": []
+        }
+      ]
+    },
+    {
+      "commit": "41257a8ce17ad0d7271236dd91b111b827ed4303",
+      "short": "41257a8",
+      "file": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+      "hunks": [
+        {
+          "header": "@@ -891,7 +891,7 @@ export function registerImplTools(tools, H) {",
+          "added": [
+            "  //     regression checks are added. Its checks have not run at a merge with the task done, so this is a change."
+          ],
+          "removed": [
+            "  //     regression checks are added."
+          ]
+        },
+        {
+          "header": "@@ -913,6 +913,9 @@ export function registerImplTools(tools, H) {",
+          "added": [
+            "      // a done task's acceptance checks run at every merge, and no merge has run these with the task done (its",
+            "      // lane never did, or the task was reopened since): the run is unverified until the next one",
+            "      if ((task.local_checks ?? []).length) stamp(s, { kind: \"resolved\", task: task.id, what: `${task.id} was closed by the gate with ${task.local_checks.length} acceptance check(s) no merge has run for it` });"
+          ],
+          "removed": []
+        },
+        {
+          "header": "@@ -2934,7 +2937,7 @@ export function registerImplTools(tools, H) {",
+          "added": [
+            "      \"Evaluate the gate run's current cycle and record it on the wave. For a wave open_wave_gate found nothing to review in (gate_scope none) no cycle ran: the result has no_review, and the gate is OPEN when no gate run exists, else the gate run's standing verdict (its last cycle judged this same head; the task bookkeeping below still runs). A finding has at most one owner: the one task that lists it (resolve_task hands a closed task's findings to the task it was closed in favour of; on_base and waived leave them unowned). Every ADOPTED CRITICAL/MAJOR still unresolved and unowned becomes a gate-finding task, one per finding unless `bundles` groups findings into one task (replaced_skipped lists those whose last owner was resolved on_base or waived). One whose owner is open gets no second task (followed_by_task lists each finding its owner took over: {finding_id, skipped_task: the task it came from, by_task: the owner}). An owner that is done and whose finding was attested PARTIAL/NOT-FIXED is reopened as 'returned' with the evidence (a bundle reopens as a whole; an owner that took the finding over gets the finding's text added to its step). A pending/returned gate-finding task whose every finding is ADOPTED and attested FIXED on this cycle's merged head is closed 'done' with resolution landed_by (auto; by_task = a T-n named in the finding's adjudication note, else null) and no lane runs for it; its checks have not run at a merge yet, so when it holds any the run is unverified until the next merge. Returns the gate status (OPEN/HELD), new_tasks, reopened and auto_closed.\","
+          ],
+          "removed": [
+            "      \"Evaluate the gate run's current cycle and record it on the wave. For a wave open_wave_gate found nothing to review in (gate_scope none) no cycle ran: the result has no_review, and the gate is OPEN when no gate run exists, else the gate run's standing verdict (its last cycle judged this same head; the task bookkeeping below still runs). A finding has at most one owner: the one task that lists it (resolve_task hands a closed task's findings to the task it was closed in favour of; on_base and waived leave them unowned). Every ADOPTED CRITICAL/MAJOR still unresolved and unowned becomes a gate-finding task, one per finding unless `bundles` groups findings into one task (replaced_skipped lists those whose last owner was resolved on_base or waived). One whose owner is open gets no second task (followed_by_task lists each finding its owner took over: {finding_id, skipped_task: the task it came from, by_task: the owner}). An owner that is done and whose finding was attested PARTIAL/NOT-FIXED is reopened as 'returned' with the evidence (a bundle reopens as a whole; an owner that took the finding over gets the finding's text added to its step). A pending/returned gate-finding task whose every finding is ADOPTED and attested FIXED on this cycle's merged head is closed 'done' with resolution landed_by (auto; by_task = a T-n named in the finding's adjudication note, else null) and no lane runs for it; a regression check this adds has not run yet, so the run is unverified until the next merge. Returns the gate status (OPEN/HELD), new_tasks, reopened and auto_closed.\","
+          ]
+        }
+      ]
+    },
+    {
+      "commit": "617f0057f1a22b80fa0ec7af5f3d3b86e46a3255",
+      "short": "617f005",
+      "file": "plugins/spec-workflow/review-tracker/server/environment.mjs",
+      "hunks": [
+        {
+          "header": "@@ -9,6 +9,7 @@ import os from \"node:os\";",
+          "added": [
+            "import { withFileLock } from \"./workspace.mjs\";"
+          ],
+          "removed": []
+        },
+        {
+          "header": "@@ -381,15 +382,58 @@ export const readPassRecord = (stateDir, repo) => {",
+          "added": [
+            "// The generation (PD-1): one file per repo beside the pass record holding a random token. A preflight reserves a token before",
+            "// it checks anything; a creation reserves a new one when it consumes a pass. A pass record is written only while the token",
+            "// its preflight reserved is still the file's token, so a preflight that was replaced while it ran writes nothing.",
+            "const genFile = (stateDir, repo) => path.join(stateRoot(stateDir), \"preflight\", `${keyOf(repo)}.gen`);",
+            "const withGenLock = (stateDir, repo, fn) => {",
+            "  const file = genFile(stateDir, repo);",
+            "  fs.mkdirSync(path.dirname(file), { recursive: true });",
+            "  return withFileLock(`${file}.lock`, fn);",
+            "};",
+            "",
+            "// -> the repo's current token, or null when none was ever reserved",
+            "export function currentPassGeneration(stateDir, repo) {",
+            "  try {",
+            "    const token = fs.readFileSync(genFile(stateDir, repo), \"utf8\").trim();",
+            "    return token || null;",
+            "  } catch {",
+            "    return null;",
+            "  }",
+            "}",
+            "",
+            "// A new token for the repo, and no pass record: whatever the earlier token held is no longer current. -> the token",
+            "export function reservePassGeneration(stateDir, repo) {",
+            "  return withGenLock(stateDir, repo, () => {",
+            "    const token = crypto.randomBytes(16).toString(\"hex\");",
+            "    const file = genFile(stateDir, repo);",
+            "    const tmp = `${file}.${process.pid}.${crypto.randomBytes(4).toString(\"hex\")}.tmp`;",
+            "    fs.writeFileSync(tmp, `${token}\\n`);",
+            "    fs.renameSync(tmp, file);",
+            "    fs.rmSync(passFile(stateDir, repo), { force: true });",
+            "    return token;",
+            "  });",
+            "}",
+            "",
+            "// record: { recipe_sha256, base_commit, path_env, repos }; repos is the set of repos the preflight checked together.",
+            "// generation: the token reservePassGeneration returned to this preflight. The record is written, with the token, only while that",
+            "// token is the repo's current one (checked under the lock that reserving takes); otherwise nothing is written and the answer is null.",
+            "export function writePassRecord(stateDir, repo, record, generation) {",
+            "  if (typeof generation !== \"string\" || !generation) return null;",
+            "  return withGenLock(stateDir, repo, () => {",
+            "    if (currentPassGeneration(stateDir, repo) !== generation) return null;",
+            "    const stored = { ...record, generation, repos: [...new Set((record.repos ?? []).map(String))].sort(), passed_at: new Date().toISOString() };",
+            "    writeJson(passFile(stateDir, repo), stored);",
+            "    return stored;",
+            "  });",
+            "// With a generation, only a record that holds that token is deleted (a newer preflight's record stays).",
+            "export function deletePassRecord(stateDir, repo, generation) {",
+            "  if (generation === undefined) return fs.rmSync(passFile(stateDir, repo), { force: true });",
+            "  withGenLock(stateDir, repo, () => {",
+            "    if (readPassRecord(stateDir, repo)?.generation === generation) fs.rmSync(passFile(stateDir, repo), { force: true });",
+            "  });"
+          ],
+          "removed": [
+            "// record: { recipe_sha256, base_commit, path_env, repos }; repos is the set of repos the preflight checked together",
+            "export function writePassRecord(stateDir, repo, record) {",
+            "  const stored = { ...record, repos: [...new Set((record.repos ?? []).map(String))].sort(), passed_at: new Date().toISOString() };",
+            "  writeJson(passFile(stateDir, repo), stored);",
+            "  return stored;",
+            "export function deletePassRecord(stateDir, repo) {",
+            "  fs.rmSync(passFile(stateDir, repo), { force: true });"
+          ]
+        }
+      ]
+    },
+    {
+      "commit": "617f0057f1a22b80fa0ec7af5f3d3b86e46a3255",
+      "short": "617f005",
+      "file": "plugins/spec-workflow/review-tracker/server/impl.mjs",
+      "hunks": [
+        {
+          "header": "@@ -33,7 +33,7 @@ import { reservePort, legacyPort } from \"./ports.mjs\";",
+          "added": [
+            "import { approvedRecipe, loadRecipe, stateDirFor, recipeRoot, readPassRecord, writePassRecord, deletePassRecord, reservePassGeneration, currentPassGeneration } from \"./environment.mjs\";"
+          ],
+          "removed": [
+            "import { approvedRecipe, loadRecipe, stateDirFor, readPassRecord, writePassRecord, deletePassRecord } from \"./environment.mjs\";"
+          ]
+        },
+        {
+          "header": "@@ -1485,7 +1485,7 @@ export function registerImplTools(tools, H) {",
+          "added": [
+            "    return { source, missing, foreign, environmentProblem, latest, evidence: Object.fromEntries(claims.filter((claim) => !missing.includes(claim)).map((claim) => [claim, latest.get(claim).evidence_id])) };"
+          ],
+          "removed": [
+            "    return { source, missing, foreign, environmentProblem, evidence: Object.fromEntries(claims.filter((claim) => !missing.includes(claim)).map((claim) => [claim, latest.get(claim).evidence_id])) };"
+          ]
+        },
+        {
+          "header": "@@ -1505,6 +1505,25 @@ export function registerImplTools(tools, H) {",
+          "added": [
+            "  // What a lane's container checks say about an iteration whose host checks all passed (PD-3). For each claim the newest",
+            "  // receipt for this target from a deployment of the approved recipe decides: `verified` proves it and nothing else does;",
+            "  // `blocked` (the check ran and failed: a non-zero exit, the expected line absent, a runner that ran no test, a timeout) is",
+            "  // a container failure; no such receipt, a receipt of another recipe, or any other outcome is refused as before. A refusal",
+            "  // wins over a failure, so a claim that still needs a manual check never turns into a failed iteration.",
+            "  // -> { evidence } when every claim is proven, or { failures: [{ claim, service, argv, exit_code, reason, image, evidence_id }] }",
+            "  const laneRuntimeVerdict = (s, target, claims) => {",
+            "    claims = needsReceipt(s, claims);",
+            "    if (!s.runtime || !claims.length) return { evidence: {} };",
+            "    const current = runtimeReceiptSet(s, target, claims);",
+            "    const blocked = current.missing.filter((claim) => current.latest.get(claim)?.outcome === \"blocked\");",
+            "    if (!blocked.length || blocked.length !== current.missing.length) return { evidence: requireRuntimeClaims(s, target, claims) };",
+            "    return { failures: blocked.map((claim) => {",
+            "      const receipt = current.latest.get(claim);",
+            "      const image = Object.values(receipt.images ?? {}).find((item) => item?.service === receipt.service)?.image ?? null;",
+            "      return { claim, service: receipt.service ?? null, argv: Array.isArray(receipt.argv) ? receipt.argv : [], exit_code: Number.isInteger(receipt.exit_code) ? receipt.exit_code : null, reason: receipt.reason ?? \"check failed\", image, evidence_id: receipt.evidence_id ?? null };",
+            "    }) };",
+            "  };",
+            ""
+          ],
+          "removed": []
+        },
+        {
+          "header": "@@ -2549,7 +2568,9 @@ export function registerImplTools(tools, H) {",
+          "added": [
+            "      // the record's token must still be the repo's current one: a newer preflight or a creation replaced it otherwise (PD-1)",
+            "      const current = currentPassGeneration(stateDir, repo);",
+            "      if (!(pass && current && pass.generation === current && pass.recipe_sha256 === recipeOf(repo).sha256 && pass.base_commit === head && pass.path_env === cfg.pathEnv && isDeepStrictEqual(pass.repos, set)))"
+          ],
+          "removed": [
+            "      if (!(pass && pass.recipe_sha256 === recipeOf(repo).sha256 && pass.base_commit === head && pass.path_env === cfg.pathEnv && isDeepStrictEqual(pass.repos, set)))"
+          ]
+        },
+        {
+          "header": "@@ -2666,8 +2687,9 @@ export function registerImplTools(tools, H) {",
+          "added": [
+            "  // PD-4, PD-1: the pass records of the repos of a request. Every new-rules preflight reserves a new generation of each repo",
+            "  // before it does anything else (that deletes the record), and a successful creation reserves another (one pass, one build;",
+            "  // a preflight still running on the repo can no longer write a record)."
+          ],
+          "removed": [
+            "  // PD-4: the pass records of the repos of a request. Deleted by every new-rules preflight before it does anything else,",
+            "  // and by a successful creation (one pass, one build)."
+          ]
+        },
+        {
+          "header": "@@ -2687,9 +2709,23 @@ export function registerImplTools(tools, H) {",
+          "added": [
+            "  // -> { [recipe root of the repo]: the token reserved for it }; a repo whose reservation failed has no token, and a preflight",
+            "  // with no token writes no record",
+            "  const reserveGenerations = (repos) => {",
+            "    const tokens = {};",
+            "      try { tokens[recipeRoot(repo)] = reservePassGeneration(stateDirFor(process.env), repo); } catch { /* no token: nothing authorizes a build from this repo */ }",
+            "    }",
+            "    return tokens;",
+            "  };",
+            "  // after a successful creation: a new generation replaces the consumed pass; when reserving fails the record is deleted instead",
+            "  const supersedePassRecords = (repos) => {",
+            "    for (const repo of repos) {",
+            "      try {",
+            "        reservePassGeneration(stateDirFor(process.env), repo);",
+            "      } catch {",
+            "        try { deletePassRecord(stateDirFor(process.env), repo); } catch { /* nothing to delete */ }",
+            "      }"
+          ],
+          "removed": [
+            "  const dropPassRecords = (repos) => {",
+            "      try { deletePassRecord(stateDirFor(process.env), repo); } catch { /* nothing to delete */ }"
+          ]
+        },
+        {
+          "header": "@@ -2706,7 +2742,25 @@ export function registerImplTools(tools, H) {",
+          "added": [
+            "      else {",
+            "        // each record is written only while the generation this preflight reserved is still current; one superseded repo",
+            "        // leaves no record of this call, for any repo",
+            "        const written = [];",
+            "        const replaced = [];",
+            "        for (const [alias, repo] of Object.entries(repos)) {",
+            "          const generation = cfg.generations?.[recipeRoot(repo)];",
+            "          let record = null;",
+            "          try {",
+            "            record = writePassRecord(stateDir, repo, { recipe_sha256: result.recipes[alias], base_commit: result.base[alias], path_env: cfg.pathEnv, repos: Object.values(repos) }, generation);",
+            "          } catch { /* a record that cannot be written is no pass */ }",
+            "          if (record) written.push({ repo, generation });",
+            "          else replaced.push(alias);",
+            "        }",
+            "        if (replaced.length) {",
+            "          for (const w of written) try { deletePassRecord(stateDir, w.repo, w.generation); } catch { /* nothing to delete */ }",
+            "          environment.push({ kind: \"preflight\", item: replaced.join(\", \"), ok: false, detail: \"a newer preflight or a build creation replaced this one; run it again\" });",
+            "        }",
+            "      }"
+          ],
+          "removed": [
+            "      else for (const [alias, repo] of Object.entries(repos)) writePassRecord(stateDir, repo, { recipe_sha256: result.recipes[alias], base_commit: result.base[alias], path_env: cfg.pathEnv, repos: Object.values(repos) });"
+          ]
+        },
+        {
+          "header": "@@ -3022,7 +3076,7 @@ export function registerImplTools(tools, H) {",
+          "added": [
+            "      if (!H.legacyRules?.()) supersedePassRecords(Object.values(repos));"
+          ],
+          "removed": [
+            "      if (!H.legacyRules?.()) dropPassRecords(Object.values(repos));"
+          ]
+        },
+        {
+          "header": "@@ -3090,7 +3144,8 @@ export function registerImplTools(tools, H) {",
+          "added": [
+            "    // generations: the tokens a preflight reserved for the request's repos (preflight_impl_run hands them in)",
+            "    async run(params, preflight = false, generations = null) {"
+          ],
+          "removed": [
+            "    async run(params, preflight = false) {"
+          ]
+        },
+        {
+          "header": "@@ -3191,6 +3246,7 @@ export function registerImplTools(tools, H) {",
+          "added": [
+            "      cfg.generations = generations ?? {};"
+          ],
+          "removed": []
+        },
+        {
+          "header": "@@ -3360,19 +3416,19 @@ export function registerImplTools(tools, H) {",
+          "added": [
+            "        if (!H.legacyRules?.()) supersedePassRecords([repo]);",
+            "    description: \"Validate a proposed implementation run without creating state, branches or lanes. Returns independently detectable plan, worktree and runtime check problems together. For a new-rules request with no such problem it then checks the approved environment recipe of every repo end to end and returns `environment: [{kind, item, ok, detail}]` (ready is false when any item fails; it stops at no failure): in a temporary detached worktree of each repo's base commit, the secret files copied from the checkout, each setup command (with the request's path_env), each tool's argv (exit 0 required), and ONE deployment of the approved recipe on the base commit (a workspace: one deployment of the union of its repos' models, not one per repo) with each listed service reported running and healthy or not. The dry run starts and stops that deployment and removes the temporary worktrees; the operator's checkout is not touched. A full pass writes the pass record create_impl_run needs for this recipe, base commit, path_env and set of repos; every new-rules preflight first reserves a new generation of each of the request's repos, which deletes their pass records (so one refused early leaves none) and supersedes any preflight still running on them: a preflight writes its record only while its generation is current, and a build creation replaces the generation too.\",",
+            "      const generations = !H.legacyRules?.() ? reserveGenerations(requestRepos(params)) : {};",
+            "        return await tools.create_impl_run.run(params, true, generations);"
+          ],
+          "removed": [
+            "        if (!H.legacyRules?.()) dropPassRecords([repo]);",
+            "    description: \"Validate a proposed implementation run without creating state, branches or lanes. Returns independently detectable plan, worktree and runtime check problems together. For a new-rules request with no such problem it then checks the approved environment recipe of every repo end to end and returns `environment: [{kind, item, ok, detail}]` (ready is false when any item fails; it stops at no failure): in a temporary detached worktree of each repo's base commit, the secret files copied from the checkout, each setup command (with the request's path_env), each tool's argv (exit 0 required), and ONE deployment of the approved recipe on the base commit (a workspace: one deployment of the union of its repos' models, not one per repo) with each listed service reported running and healthy or not. The dry run starts and stops that deployment and removes the temporary worktrees; the operator's checkout is not touched. A full pass writes the pass record create_impl_run needs for this recipe, base commit, path_env and set of repos; every new-rules preflight first deletes the pass records of the request's repos, so one refused early leaves none.\",",
+            "      if (!H.legacyRules?.()) dropPassRecords(requestRepos(params));",
+            "        return await tools.create_impl_run.run(params, true);"
+          ]
+        },
+        {
+          "header": "@@ -3951,6 +4007,15 @@ export function registerImplTools(tools, H) {",
+          "added": [
+            "      // the container checks run after result.json is written, so their failures are on the lane's history row, not in lastResult",
+            "      const inContainer = lane.history.find((h) => h.iter === lastResult.iter)?.container_failures ?? [];",
+            "      if (inContainer.length) {",
+            "        out.push(\"\");",
+            "        out.push(`## Previous attempt (iteration ${lastResult.iter}) passed on the host and failed in the approved environment`);",
+            "        for (const c of inContainer)",
+            "          out.push(`- ${c.claim}: service \\`${c.service}\\`, command \\`${JSON.stringify(c.argv)}\\`, exit ${c.exit_code ?? \"none\"}, reason: ${c.reason}, image ${c.image ?? \"unknown\"}, recipe ${c.recipe_path}`);",
+            "        out.push(\"The host and the approved environment differ (versions, installed tools, paths). Each command above is the argv that ran in the named service of the environment the recipe file describes; the container's output is not kept. Read the recipe to see what that service has, find what your change relies on that it lacks or does differently, and make the command pass there as well as on the host.\");",
+            "      }"
+          ],
+          "removed": []
+        },
+        {
+          "header": "@@ -4475,7 +4540,11 @@ export function registerImplTools(tools, H) {",
+          "added": [
+            "      // a container check that ran and failed is a failed iteration, not a refused record (KI-42); anything else unproven refuses",
+            "      const runtimeVerdict = s.runtime && claims.length ? laneRuntimeVerdict(s, implRuntimeTarget(s, lane.id, r.head_sha), claims) : null;",
+            "      const runtimeEvidence = runtimeVerdict?.evidence ?? null;",
+            "      const recipePath = path.join(repoPath(s, laneRepo(s, lane) ?? undefined), \".spec-ralph\", \"environment.json\");",
+            "      const containerFailures = (runtimeVerdict?.failures ?? []).map((failure) => ({ ...failure, recipe_path: recipePath }));"
+          ],
+          "removed": [
+            "      const runtimeEvidence = s.runtime && claims.length ? requireRuntimeClaims(s, implRuntimeTarget(s, lane.id, r.head_sha), claims) : null;"
+          ]
+        },
+        {
+          "header": "@@ -4548,6 +4617,8 @@ export function registerImplTools(tools, H) {",
+          "added": [
+            "        // one entry per claim whose check failed in the approved environment: the command is the argv as a JSON array",
+            "        ...containerFailures.map((c) => ({ ac: c.claim, cmd: JSON.stringify(c.argv), exit: c.exit_code, reason: c.reason })),"
+          ],
+          "removed": []
+        },
+        {
+          "header": "@@ -4566,6 +4637,7 @@ export function registerImplTools(tools, H) {",
+          "added": [
+            "        ...(containerFailures.length ? { container_failures: containerFailures } : {}),"
+          ],
+          "removed": []
+        }
+      ]
+    },
+    {
+      "commit": "617f0057f1a22b80fa0ec7af5f3d3b86e46a3255",
+      "short": "617f005",
+      "file": "plugins/spec-workflow/review-tracker/bin/check-delta.mjs",
+      "hunks": [
+        {
+          "header": "@@ -5,6 +5,7 @@ import fs from \"node:fs\";",
+          "added": [
+            "import { createRequire } from \"node:module\";"
+          ],
+          "removed": []
+        },
+        {
+          "header": "@@ -253,31 +254,68 @@ export function environmentReceipt(cwd, pathEnv = process.env.PATH, setupCommand",
+          "added": [
+            "",
+            "// ---- the shell parser",
+            "// The one place a command line is read. Everything that asks what a command passes to its program (which simple commands it",
+            "// holds, what each program is, which words are operands) reads the result of `shellCommands`, which is the syntax tree of a",
+            "// real shell parser (the vendored `sh-syntax`, a WebAssembly build of the mvdan/sh parser behind shfmt), not a hand-written",
+            "// lexer. In the tree a redirection and its target, an assignment, another simple command of the row (after `&&`, `||`, `;`,",
+            "// `|`, a newline, in a subshell or a control structure) and the content of a substitution are nodes of their own, so none of",
+            "// them can be mistaken for an operand of a `node --test` command, however the command spells them.",
+            "// The package's synchronous entry is loaded once, here, when this module loads: `checkResult` stays synchronous and reads no",
+            "// file to parse. It is looked up beside this file first (server/node_modules, where the tracker keeps its dependencies).",
+            "const shellSyntax = (() => {",
+            "  for (const from of [new URL(\"../server/package.json\", import.meta.url), import.meta.url]) {",
+            "    try { return createRequire(from)(\"sh-syntax/sync\"); } catch {}",
+            "  }",
+            "  return null; // not installed: every command is then unparsed (see shellCommands)",
+            "})();",
+            "// The text of a word after quote removal, and whether it holds an unquoted expansion (`$x`, `$(..)`, backticks, `$((..))`,",
+            "// `<(..)`, an extended glob): the shell may split such a word into several or expand it to anything, so what it names is unknown.",
+            "function shellWord(word, raw) {",
+            "  // `tail`: the literal text after the word's last expansion. When it holds a \"/\", the word's basename is spelled in the command",
+            "  // (`\"$ROOT/test/a.test.mjs\"`) although the directory is only known when the command runs.",
+            "  let value = \"\", split = false, expanded = false, tail = \"\";",
+            "  const literal = (text) => { value += text; tail += text; };",
+            "  const opaque = (text) => { value += text; tail = \"\"; expanded = true; };",
+            "  for (const part of word.parts) {",
+            "    if (part.type === \"Lit\") literal(part.value.replace(/\\\\(\\n|[\\s\\S])/g, (m, c) => (c === \"\\n\" ? \"\" : c)));",
+            "    else if (part.type === \"SglQuoted\") literal(part.value);",
+            "    else if (part.type === \"DblQuoted\") {",
+            "      for (const inner of part.parts) {",
+            "        if (inner.type === \"Lit\") literal(inner.value.replace(/\\\\([$`\"\\\\\\n])/g, (m, c) => (c === \"\\n\" ? \"\" : c)));",
+            "        else opaque(raw(inner)); // one word, but this part of its text is only known when the command runs",
+            "      }",
+            "    } else { opaque(raw(part)); split = true; }",
+            "  }",
+            "  return { value, split, expanded, basename: !expanded ? null : !split && tail.includes(\"/\") ? tail.slice(tail.lastIndexOf(\"/\") + 1) : \"\" };",
+            "}",
+            "// The simple commands of a command line, in the order the parser meets them (those inside a substitution, a subshell or a",
+            "// control structure included), as [{ raw, operands }]. `raw` is the command's own text; `operands` are its argument words after",
+            "// quote removal, as { value, split }: no redirection, no redirection target, no assignment, no comment, no here-document body.",
+            "// A command line the parser cannot read (a syntax error, a construct of another shell, a nesting too deep, or the package",
+            "// missing) comes back as one command holding the whole text, with `unparsed` set on the list: what it passes to its program is",
+            "// then unknown, and a caller that decides whether a test ran must take the answer that can only refuse (see nodeTestFileNames).",
+            "function shellCommands(cmd) {",
+            "  const src = String(cmd ?? \"\");",
+            "  try {",
+            "    if (!shellSyntax) throw new Error(\"no shell parser\");",
+            "    const bytes = Buffer.from(src, \"utf8\"); // the parser's offsets count bytes",
+            "    const raw = (node) => bytes.subarray(node.start, node.end).toString(\"utf8\");",
+            "    const commands = [];",
+            "    shellSyntax.walk(shellSyntax.parse(src), (node) => {",
+            "      if (node?.type === \"CallExpr\" && node.args?.length) commands.push({ raw: raw(node), operands: node.args.map((word) => shellWord(word, raw)) });",
+            "      return true;",
+            "    });",
+            "    return commands;",
+            "  } catch {",
+            "    return Object.assign([{ raw: src, operands: src.split(/\\s+/).filter(Boolean).map((value) => ({ value, split: true })) }], { unparsed: true });",
+            "// The program a simple command runs: its first operand that is no VAR=value assignment.",
+            "const programWord = (command) => command.operands.find((w) => !/^\\w+=/.test(w.value))?.value ?? \"\";",
+            "// The kinds of test runner command RUNNER_WORD names, minus the segments whose program only inspects (INSPECT_ONLY).",
+            "const RUNNER_CMD = { test: (cmd) => shellCommands(cmd).some((command) => !INSPECT_ONLY.has(programWord(command)) && RUNNER_WORD.test(command.raw)) };"
+          ],
+          "removed": [
+            "// Splits a shell command line into its simple commands at `|`, `||`, `&&`, `;` and newlines that are not quoted or",
+            "// backslash-escaped: a `|` inside a quoted --test-name-pattern alternation is part of a word, not a pipe.",
+            "function splitSimpleCommands(cmd) {",
+            "  const out = []; let cur = \"\", quote = null;",
+            "  const s = String(cmd ?? \"\");",
+            "  for (let i = 0; i < s.length; i++) {",
+            "    const c = s[i];",
+            "    if (quote) {",
+            "      cur += c;",
+            "      if (c === quote) quote = null;",
+            "      else if (c === \"\\\\\" && quote === '\"' && i + 1 < s.length) cur += s[++i];",
+            "    } else if (c === \"'\" || c === '\"') { quote = c; cur += c; }",
+            "    else if (c === \"\\\\\" && i + 1 < s.length) { cur += c + s[++i]; }",
+            "    else if (c === \"|\" || c === \";\" || c === \"\\n\" || (c === \"&\" && s[i + 1] === \"&\")) {",
+            "      if (c === \"&\" || (c === \"|\" && s[i + 1] === \"|\")) i++;",
+            "      out.push(cur); cur = \"\";",
+            "    } else cur += c;",
+            "  out.push(cur);",
+            "  return out;",
+            "const RUNNER_CMD = { test: (cmd) => splitSimpleCommands(cmd).some((seg) => {",
+            "  const words = seg.trim().replace(/^(?:SR_REPO=\\S+\\s+)?(?:\\w+=\\S*\\s+)*/, \"\").split(/\\s+/);",
+            "  return !INSPECT_ONLY.has(words[0]) && RUNNER_WORD.test(seg);",
+            "}) };"
+          ]
+        },
+        {
+          "header": "@@ -311,58 +349,67 @@ function goPlainCounts(text, cmd = \"\", strict = false) {",
+          "added": [
+            "// The operands (after the program word) of every simple command of the row that is a `node --test` run (a chain runs several),",
+            "// as the lexer gives them: no redirection, no redirection target, no comment, each word whole.",
+            "function nodeTestInvocations(cmd) {",
+            "  const runs = [], commands = shellCommands(cmd);",
+            "  // an unparsed command line: what it passes to node is unknown, so the one \"run\" is marked and names nothing",
+            "  if (commands.unparsed) return /(?:^|[\\s\\/;&|(])node\\s[^\\n]*--test\\b/.test(String(cmd ?? \"\")) ? Object.assign([[]], { unparsed: true }) : runs;",
+            "  for (const { operands } of commands) {",
+            "    // `node` followed by `--test` among a command's words is a run, whatever program stands before it (`env A=1 node --test`,",
+            "    // `c8 node --test`, any wrapper): an unknown wrapper must not hide a run, since that could credit a file that ran no",
+            "    // test. The one exception is a program that only prints or inspects its arguments (`echo node --test x`): it runs nothing.",
+            "    if (INSPECT_ONLY.has(operands[0]?.value)) continue;",
+            "    const at = operands.findIndex((w, i) => /(?:^|\\/)node$/.test(w.value) && operands.slice(i + 1).some((x) => x.value === \"--test\"));",
+            "    if (at >= 0) runs.push(operands.slice(at + 1));",
+            "  return runs;",
+            "// What a `node --test` command names, as { names, discovery }, or null when the command is no `node --test` run at all (the",
+            "// caller then falls back to the shape of the title). `names` holds the basenames of every operand that is not a flag, a flag's",
+            "// value or a glob (PD-6): with or without a test-file extension, a file, or a directory spelled with or without a trailing",
+            "// slash. Only an operand is a name: the lexer has already removed every redirection with its whole target word (`> result`,",
+            "// `0< result`, `0<$(printf a b)`, `2>err.log`), so a test whose title equals a word of one keeps its count. `discovery` says node finds files itself: an operand without a test-file extension",
+            "// (it may be a directory), a glob, or no operand at all (a bare `node --test`); a top-level entry with a test-file extension",
+            "// is then a file entry too. This classifier never consults the disk or the working directory: the command may have changed",
+            "// directory before the runner (`cd sub && node --test tests/`), so no path can be resolved or looked up reliably.",
+            "  const runs = nodeTestInvocations(cmd);",
+            "  if (!runs.length) return null;",
+            "  const names = new Set();",
+            "  // An unparsed `node --test` command (a syntax error, another shell's syntax): its operands are unknown, so no entry can be",
+            "  // told from a file entry. `refuse` makes every top-level entry a file entry: the run is refused, never credited for a test",
+            "  // that may not have run. Discovery alone would not do: an extensionless file that registered no test would still count.",
+            "  if (runs.unparsed) return { names, discovery: true, refuse: true };",
+            "  let discovery = false;",
+            "  for (const args of runs) {",
+            "    let named = false, flagsDone = false;",
+            "    for (let i = 0; i < args.length; i++) {",
+            "      const w = args[i].value;",
+            "      if (!flagsDone && w.startsWith(\"-\")) { if (NODE_VALUE_FLAGS.has(w)) i++; continue; } // a flag and its value name nothing, substituted or not",
+            "      named = true;",
+            "      // an operand with an expansion (`$F`, `\"$F\"`, `$(..)`) names something only the running shell knows, so no entry can be",
+            "      // told from a file entry: refuse, as for an unparsed command. Discovery would still count an extensionless file.",
+            "      // The exception: a quoted word whose expansion ends before its last \"/\" spells its basename, and a basename is all a name is.",
+            "      if (args[i].expanded) {",
+            "        const base = args[i].basename;",
+            "        if (!base || /[*?[\\]{}]/.test(base)) return { names, discovery: true, refuse: true };",
+            "        if (!FILE_SHAPE.test(base)) discovery = true;",
+            "        names.add(base);",
+            "      if (/[*?[\\]{}]/.test(w)) { discovery = true; continue; } // a glob node expands itself: not a name",
+            "      if (!FILE_SHAPE.test(w)) discovery = true;",
+            "      const name = lastSegment(w.replace(/\\/+$/, \"\") || w);",
+            "      if (name) names.add(name);",
+            "    if (!named) discovery = true;",
+            "  return { names, discovery };",
+            "const isNodeTestRun = (cmd) => nodeTestInvocations(cmd).length > 0;"
+          ],
+          "removed": [
+            "function shellWords(segment) {",
+            "  const words = []; let cur = null, quote = null;",
+            "  for (let i = 0; i < segment.length; i++) {",
+            "    const c = segment[i];",
+            "    if (quote) { if (c === quote) quote = null; else if (c === \"\\\\\" && quote === '\"' && i + 1 < segment.length) cur += segment[++i]; else cur += c; }",
+            "    else if (c === \"'\" || c === '\"') { quote = c; cur ??= \"\"; }",
+            "    else if (c === \"\\\\\" && i + 1 < segment.length) cur = (cur ?? \"\") + segment[++i];",
+            "    else if (/\\s/.test(c)) { if (cur !== null) words.push(cur); cur = null; }",
+            "    else cur = (cur ?? \"\") + c;",
+            "  if (cur !== null) words.push(cur);",
+            "  return words;",
+            "// The basenames of the files a `node --test` command runs, or null when the command names no file",
+            "// (a bare `node --test`, a directory or a glob, or a command that is not a node --test run at all): the caller then falls",
+            "// back to the shape of the title. This classifier never consults the disk or the working directory: the command may have",
+            "// changed directory before the runner (`cd sub && node --test tests/`), so no path can be resolved or looked up reliably.",
+            "// A word is a file argument only when it ends in a test-file extension; any other word (a directory, a glob) is discovery.",
+            "  // the union of the file arguments of every `node --test` simple command in the row (a chain runs several)",
+            "  const files = [], extra = [];",
+            "  for (const segment of splitSimpleCommands(cmd)) {",
+            "    const words = shellWords(segment);",
+            "    const at = words.findIndex((w, i) => /(?:^|\\/)node$/.test(w) && words.slice(i + 1).includes(\"--test\"));",
+            "    if (at < 0) continue;",
+            "    const found = []; let flagsDone = false;",
+            "    for (let i = at + 1; i < words.length; i++) {",
+            "      const w = words[i];",
+            "      if (/^(?:\\d*|&)[<>]/.test(w)) { // a redirection is not a file argument, but its words are still candidates",
+            "        if (/^(?:\\d*|&)>{1,2}&?$|^<$/.test(w)) i++;",
+            "        extra.push(w, words[i]);",
+            "      if (!flagsDone && w.startsWith(\"-\")) { if (NODE_VALUE_FLAGS.has(w)) i++; continue; }",
+            "      if (!FILE_SHAPE.test(w) || /[*?[\\]{}]/.test(w)) return null;",
+            "      found.push(w);",
+            "    if (!found.length) return null;",
+            "    files.push(...found);",
+            "  if (!files.length) return null;",
+            "  // Every candidate word, split also on each shell operator or redirection character (`<`, `>`, `|`, `;`, `&`, `(`, `)`): the",
+            "  // shell hands node the file name without an attached redirection (\"file.test.mjs</dev/null\", \"file.test.mjs>out.txt\"),",
+            "  // but the word as the command spells it still carries it. Matching more words than needed can only refuse a run.",
+            "  // The union of two spellings: the words as the shell passes them (a quoted \"a (1).test.mjs\" keeps its parentheses), and those",
+            "  // words split on the operator characters. A title is a file entry when its basename matches either; a larger set can only refuse.",
+            "  const words = [...files, ...extra].filter((w) => typeof w === \"string\");",
+            "  return new Set([...words, ...words.flatMap((w) => w.split(/[<>|;&()]/))].filter(Boolean).map(lastSegment));",
+            "const isNodeTestRun = (cmd) => splitSimpleCommands(cmd ?? \"\").some((seg) => { const w = shellWords(seg); return w.findIndex((x, i) => /(?:^|\\/)node$/.test(x) && w.slice(i + 1).includes(\"--test\")) >= 0; });"
+          ]
+        },
+        {
+          "header": "@@ -393,7 +440,7 @@ function structuralFileEntryLines(lines) {",
+          "added": [
+            "  const target = nodeTestFileNames(cmd);"
+          ],
+          "removed": [
+            "  const names = nodeTestFileNames(cmd);"
+          ]
+        },
+        {
+          "header": "@@ -405,7 +452,7 @@ function nodeFileEntries(text, cmd = \"\", strict = false) {",
+          "added": [
+            "    const byName = target ? target.refuse || target.names.has(lastSegment(title)) || (target.discovery && FILE_SHAPE.test(title)) : FILE_SHAPE.test(title);"
+          ],
+          "removed": [
+            "    const byName = names ? names.has(lastSegment(title)) : FILE_SHAPE.test(title);"
+          ]
+        },
+        {
+          "header": "@@ -473,7 +520,13 @@ export function checkResult(check, row, { revision = null, cwd = null, environme",
+          "added": [
+            "  // Node's own report with no executed test, once file entries are subtracted, is a non-run (PD-7). The report text alone decides",
+            "  // it, once, before any branch on the row's kind: a static_assertion or manual_evidence tag, an `npm test` or other wrapper",
+            "  // around `node --test`, a relayed or printed report (`cat node.tap`, `printf`, `| cat`) or a direct run all give the one",
+            "  // reason below, and nothing read from the command can change it.",
+            "  const nodeZero = executed === 0 && isNodeReport(text);",
+            "  const nonRun = nodeZero ? \"zero executed tests\"",
+            "    : testKind ? executed > 0 ? null : passedWithoutRunning(row, text) ?? (executed === 0 ? \"zero executed tests\" : null) : null;"
+          ],
+          "removed": [
+            "  const nonRun = testKind ? executed > 0 ? null : passedWithoutRunning(row, text) ?? (executed === 0 ? \"zero executed tests\" : null) : null;"
+          ]
+        },
+        {
+          "header": "@@ -481,7 +534,7 @@ export function checkResult(check, row, { revision = null, cwd = null, environme",
+          "added": [
+            "      : !manualValid && !nonRun ? \"manual_evidence missing or recorded for another revision\""
+          ],
+          "removed": [
+            "      : !manualValid ? \"manual_evidence missing or recorded for another revision\""
+          ]
+        }
+      ]
+    }
+  ]
+}

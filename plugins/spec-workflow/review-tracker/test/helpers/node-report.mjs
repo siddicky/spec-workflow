@@ -13,8 +13,8 @@ export const NO_TEST = "// This file registers no tests.\n";
 
 // Writes `fixtures` ({relative path: text}) into a fresh temp directory (removed after the test), runs
 // `node --test --test-reporter=<reporter> <args>` there with NODE_TEST_CONTEXT removed, and returns { log, exit }: the log file
-// holding what it printed, and the exit status.
-export function nodeReportLog(t, { fixtures, args, reporter }) {
+// holding what it printed, and the exit status (which must be 0 unless allowFail is set).
+export function nodeReportLog(t, { fixtures, args, reporter, allowFail = false }) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "node-report-"));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   for (const [file, text] of Object.entries(fixtures)) {
@@ -24,7 +24,7 @@ export function nodeReportLog(t, { fixtures, args, reporter }) {
   const env = { ...process.env };
   delete env.NODE_TEST_CONTEXT;
   const run = spawnSync(process.execPath, ["--test", `--test-reporter=${reporter}`, ...args], { cwd: dir, encoding: "utf8", env });
-  assert.equal(run.status, 0, `${reporter}: ${run.stdout}${run.stderr}`);
+  if (!allowFail) assert.equal(run.status, 0, `${reporter}: ${run.stdout}${run.stderr}`);
   const log = path.join(dir, "check.log");
   fs.writeFileSync(log, run.stdout);
   return { log, exit: run.status };

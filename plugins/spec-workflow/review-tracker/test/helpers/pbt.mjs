@@ -1,0 +1,169 @@
+// Shared support for the property-based suites (fast-check). Every property in every suite runs through `runProperty`; no test
+// calls fc.assert or fc.check itself (zero-test-property.test.mjs checks that).
+//
+// R-env (pinned environment). Every suite runs on a pinned seed and run count, so run-all.sh is deterministic. The environment
+// can change that only in the ways below, and anything else throws, naming the variable:
+//   RT_PBT_RUNS       a positive integer: the run count of every property (exploration: RT_PBT_SEED=$RANDOM RT_PBT_RUNS=5000)
+//   RT_PBT_SEED       an integer: the seed of every property
+//   RT_PBT_PATH       a fast-check replay path ("12:0:3"): replay one counterexample; only with RT_PBT_SEED
+//   RT_PBT_NO_SHRINK  1: stop at the first failure (endOnFailure); only with RT_PBT_SEED
+//   RT_PBT_PROPERTY   a property name: register only that property; only with RT_PBT_SEED
+//   RT_TRACKER_ROOT   another copy of the tracker (bin/ and server/), honoured only together with RT_ALLOW_TRACKER_ROOT=1 and
+//                     only for a private copy: a directory under os.tmpdir() holding the file `.rt-tracker-copy`
+//                     (test/mutants-run.mjs and the replay tests write it when they make a copy). Any other value, such as a
+//                     developer's other git checkout, throws.
+// A failing property prints one line, `PBT-REPLAY {"property":…,"seed":…,"path":…,"counterexample":…}`, which holds what a fresh
+// process needs to replay it (RT_PBT_SEED, RT_PBT_PATH, RT_PBT_PROPERTY).
+//
+// R-child (count rules). A property counts the cases its predicate evaluated, with one rule per run mode:
+//   a passing full run evaluates exactly its run count;
+//   a failing run evaluates at least one case and reports a counterexample (fast-check stops early and shrinks);
+//   a saved-path replay with shrinking off (RT_PBT_PATH with RT_PBT_NO_SHRINK=1) that fails evaluates exactly one case.
+// A run that breaks its rule throws, so a property that evaluated nothing cannot pass.
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import fc from "fast-check";
+
+export { fc };
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+export const DEFAULT_TRACKER_ROOT = path.resolve(HERE, "..", "..");
+export const COPY_MARKER = ".rt-tracker-copy";
+
+const bad = (name, value, why) => new Error(`${name}=${JSON.stringify(value)}: ${why}`);
+
+// Reads and validates the RT_PBT_* and RT_TRACKER_ROOT variables of `env`. Pure apart from reading the file system for the marker.
+export function readPbtEnv(env = process.env) {
+  const has = (name) => env[name] !== undefined;
+  const cfg = { seed: undefined, runs: undefined, path: undefined, noShrink: false, property: undefined, trackerRoot: DEFAULT_TRACKER_ROOT };
+  if (has("RT_PBT_RUNS")) {
+    const v = env.RT_PBT_RUNS;
+    if (!/^\d+$/.test(v) || !Number.isSafeInteger(Number(v)) || Number(v) < 1) throw bad("RT_PBT_RUNS", v, "must be a positive integer");
+    cfg.runs = Number(v);
+  }
+  if (has("RT_PBT_SEED")) {
+    const v = env.RT_PBT_SEED;
+    if (!/^-?\d+$/.test(v) || !Number.isSafeInteger(Number(v))) throw bad("RT_PBT_SEED", v, "must be an integer");
+    cfg.seed = Number(v);
+  }
+  const needSeed = (name) => { if (cfg.seed === undefined) throw bad(name, env[name], "is accepted only together with RT_PBT_SEED"); };
+  if (has("RT_PBT_PATH")) {
+    const v = env.RT_PBT_PATH;
+    if (!/^\d+(?::\d+)*$/.test(v)) throw bad("RT_PBT_PATH", v, "must be a fast-check replay path such as 12:0:3");
+    needSeed("RT_PBT_PATH");
+    cfg.path = v;
+  }
+  if (has("RT_PBT_NO_SHRINK")) {
+    const v = env.RT_PBT_NO_SHRINK;
+    if (v !== "0" && v !== "1") throw bad("RT_PBT_NO_SHRINK", v, "must be 1 (or 0)");
+    if (v === "1") { needSeed("RT_PBT_NO_SHRINK"); cfg.noShrink = true; }
+  }
+  if (has("RT_PBT_PROPERTY")) {
+    const v = env.RT_PBT_PROPERTY;
+    if (v === "") throw bad("RT_PBT_PROPERTY", v, "must name a property");
+    needSeed("RT_PBT_PROPERTY");
+    cfg.property = v;
+  }
+  if (has("RT_TRACKER_ROOT")) {
+    const v = env.RT_TRACKER_ROOT;
+    if (env.RT_ALLOW_TRACKER_ROOT !== "1") throw bad("RT_TRACKER_ROOT", v, "is honoured only together with RT_ALLOW_TRACKER_ROOT=1");
+    cfg.trackerRoot = privateCopy("RT_TRACKER_ROOT", v);
+  }
+  return cfg;
+}
+
+// the real path of a private tracker copy: a directory under os.tmpdir() that holds the marker file
+function privateCopy(name, value) {
+  let root, tmp;
+  try { root = fs.realpathSync(path.resolve(value)); tmp = fs.realpathSync(os.tmpdir()); } catch { throw bad(name, value, "is not a directory"); }
+  const inside = root !== tmp && root.startsWith(tmp + path.sep);
+  let marked = false;
+  try { marked = fs.statSync(path.join(root, COPY_MARKER)).isFile() && fs.statSync(root).isDirectory(); } catch {}
+  if (!inside || !marked) throw bad(name, value, `must be a private tracker copy: a directory under ${tmp} holding ${COPY_MARKER}`);
+  return root;
+}
+
+const CONFIG = readPbtEnv(process.env);
+const PINNED = readPbtEnv({});
+export const RT_TRACKER_ROOT = CONFIG.trackerRoot;
+
+// import a module of the tracker under test by its path relative to the tracker root ("bin/check-delta.mjs")
+export const importRT = (rel) => import(pathToFileURL(path.join(RT_TRACKER_ROOT, rel)).href);
+
+// Whether `name` is registered in this process: all of them, or only RT_PBT_PROPERTY's.
+export const selected = (name, cfg = CONFIG) => cfg.property === undefined || cfg.property === name;
+
+// The seed a property without an explicit one uses: a fixed hash of its name.
+const seedOf = (name) => [...name].reduce((h, c) => Math.imul(h ^ c.charCodeAt(0), 16777619) >>> 0, 2166136261) & 0x7fffffff;
+
+// Wraps a predicate so that fast-check's shrinker cannot move to a different failure: it records the class of the first failure
+// and treats any later candidate whose class differs as a pass. `classOf` takes the predicate's arguments and returns a string.
+// The predicate fails by returning false or throwing; the wrapper fails the same way.
+export function classPreserving(property, classOf) {
+  let first;
+  const wrapped = (...args) => {
+    let failure = null;
+    try { if (property(...args) === false) failure = { error: null }; } catch (error) { failure = { error }; }
+    if (!failure) return true;
+    const cls = classOf(...args);
+    if (first === undefined) first = cls;
+    else if (cls !== first) return true;
+    if (failure.error) throw failure.error;
+    return false;
+  };
+  Object.defineProperty(wrapped, "firstClass", { get: () => first });
+  return wrapped;
+}
+
+// Runs one property and returns what happened, without printing or throwing for a failing property. It throws for a broken count rule.
+function check(name, arb, predicate, { classOf, seed, numRuns = 100 } = {}, cfg = CONFIG) {
+  const eff = {
+    seed: cfg.seed ?? seed ?? seedOf(name),
+    numRuns: cfg.runs ?? numRuns,
+    path: cfg.path,
+    noShrink: cfg.noShrink,
+  };
+  let evaluated = 0;
+  const judged = classOf ? classPreserving(predicate, classOf) : predicate;
+  const property = fc.property(arb, (value) => { evaluated++; return judged(value); });
+  const run = fc.check(property, { seed: eff.seed, numRuns: eff.numRuns, endOnFailure: eff.noShrink, ...(eff.path ? { path: eff.path } : {}) });
+  const replayNoShrink = eff.path !== undefined && eff.noShrink;
+  if (run.failed) {
+    if (evaluated < 1 || !run.counterexample) throw new Error(`property ${name}: a failing run must evaluate a case and report a counterexample (evaluated ${evaluated})`);
+    if (replayNoShrink && evaluated !== 1) throw new Error(`property ${name}: a saved-path replay with shrinking off must evaluate exactly one case (evaluated ${evaluated})`);
+  } else if (eff.path) {
+    // a replay whose case no longer fails runs fast-check's earlier cases too: only that it evaluated something is a rule
+    if (evaluated < 1) throw new Error(`property ${name}: evaluated no case`);
+  } else if (evaluated !== eff.numRuns) {
+    throw new Error(`property ${name}: a passing run must evaluate exactly its run count ${eff.numRuns} (evaluated ${evaluated})`);
+  }
+  return {
+    name, failed: run.failed, evaluated, seed: eff.seed, numRuns: eff.numRuns, shrunk: run.numShrinks ?? 0,
+    path: run.counterexamplePath ?? null, counterexample: run.counterexample ? run.counterexample[0] : undefined,
+    error: run.errorInstance ?? null, firstClass: judged.firstClass,
+  };
+}
+
+// The one runner every property goes through. `arb` is one fast-check arbitrary; `predicate(value)` fails by returning false or
+// throwing; `classOf(value)` is the failure class (see classPreserving). On a failure it prints the PBT-REPLAY line and throws.
+// Options: seed and numRuns (the property's pinned defaults, overridden by the environment), and `expectFailure` for a negative
+// control: the property must fail, nothing is printed for it, and the RT_PBT_* variables do not apply to it.
+export function runProperty(name, arb, predicate, options = {}) {
+  // a negative control is a fixture, not a property under test: it runs on its own pinned seed whatever the environment says
+  const control = options.expectFailure === true;
+  if (!control && !selected(name)) throw new Error(`property ${name} is not selected: RT_PBT_PROPERTY=${CONFIG.property}`);
+  const result = check(name, arb, predicate, options, control ? PINNED : CONFIG);
+  if (control) {
+    if (!result.failed) throw new Error(`control ${name} was expected to fail and held for all ${result.evaluated} cases`);
+    return result;
+  }
+  if (!result.failed) return result;
+  console.log(`PBT-REPLAY ${JSON.stringify({ property: name, seed: result.seed, path: result.path, counterexample: result.counterexample })}`);
+  const reason = result.error ? String(result.error.message ?? result.error).split("\n")[0] : "the predicate returned false";
+  throw new Error(`property ${name} failed after ${result.evaluated} cases (seed ${result.seed}, ${result.shrunk} shrinks): ${reason}`, { cause: result.error ?? undefined });
+}
+
+// For the tests of this module: the same run against an explicit configuration, without printing.
+export const checkWith = (cfg, name, arb, predicate, options) => check(name, arb, predicate, options, { ...readPbtEnv({}), ...cfg });
