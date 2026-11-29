@@ -1119,6 +1119,32 @@ t(TITLE_REAL_MODE, (ctx, end) => {
   end();
 });
 
+// F-001: the shell's own per-file check. The real-server children's summaries are added up by the checks above, which cannot show a child
+// with none: one file with two summaries and another with none adds up like two files with one each. The test runs the script's own lines
+// (the check() definition, realeach and the check that uses it) over a seq-out directory it writes.
+const TITLE_REAL_EACH = "P-1.9 the shell credits each real-<seed>.txt only for exactly one SUMMARY that reports mode real: two summaries in one file and none in another are refused";
+t(TITLE_REAL_EACH, (ctx, end) => {
+  const src = fs.readFileSync(SCRIPT, "utf8").split("\n");
+  const pick = (re) => { const l = src.filter((x) => re.test(x)); assert.equal(l.length, 1, `exactly one script line matches ${re}`); return l[0]; };
+  const code = [pick(/^check\(\) \{/), pick(/^realeach\(\) \{/), pick(/^check ".*real-<seed>\.txt.*realeach /)].join("\n");
+  const verdict = (files) => {
+    const dir = fresh("real-each");
+    for (const [name, body] of Object.entries(files)) fs.writeFileSync(path.join(dir, name), body.join("\n") + "\n");
+    const r = spawnSync("zsh", ["-c", `pass=0; fail=0; SEQOUT=${JSON.stringify(dir)}\n${code}`], { env: childEnv(), encoding: "utf8" });
+    assert.equal(r.status, 0, r.stderr);
+    return r.stdout;
+  };
+  const real = SUMMARY_LINE(1, 0, "real");
+  assert.match(verdict({ "real-5081.txt": [COMPLETED_LINE([5081]), real], "real-5084.txt": [COMPLETED_LINE([5084]), real] }), /^PASS: /, "the control: one real summary in each file passes");
+  const refused = (files, what) => assert.match(verdict(files), /^FAIL: /, what);
+  refused({ "real-5081.txt": [real, real], "real-5084.txt": [COMPLETED_LINE([5084])] }, "two summaries in one file and none in the other is refused");
+  refused({ "real-5081.txt": [real], "real-5084.txt": [SUMMARY_LINE(1, 0, "inproc")] }, "an in-process summary in one file is refused");
+  refused({ "real-5081.txt": [real, SUMMARY_LINE(1, 0, "inproc")], "real-5084.txt": [real] }, "a real and an in-process summary in one file is refused");
+  refused({ "real-5081.txt": [real], "real-5084.txt": [`SUMMARY ${JSON.stringify({ sequences: 1, failed: 0 })}`] }, "a summary naming no mode is refused");
+  refused({ "other.txt": [real] }, "no real-<seed>.txt file is refused");
+  end();
+});
+
 // ---------- R-exec ----------
 const EXPECTED_TITLES = [
   "P-1.1 a counterexample file written for a failing in-process sequence holds seed, gen and a non-empty tape",
@@ -1138,6 +1164,7 @@ const EXPECTED_TITLES = [
   "P-1.9 the harness refuses a child that inherits NODE_TEST_CONTEXT, selects zero tests or sequences, or reports the name only as skipped or a bodyless todo",
   "P-1.9 a seeded receipt is credited only for the sequences its child's own completion record names: a repeated failed seed and a same-count different seed are refused on the in-process, shell and real-backend paths",
   "P-1.9 a real-backend receipt is credited only when its child's own summary reports mode real: a same-seed, same-count mode inproc receipt under a real- name is refused",
+  "P-1.9 the shell credits each real-<seed>.txt only for exactly one SUMMARY that reports mode real: two summaries in one file and none in another are refused",
 ];
 // the declared titles against the hand-written list: exact equality, in both directions
 function titleProblems(expected, declared) {

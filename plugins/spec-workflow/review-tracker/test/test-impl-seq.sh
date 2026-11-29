@@ -108,6 +108,9 @@ $FAILS}"
 check "…and runs reach complete through the real gate run" 'yes' "$( (( $(num "$SUM" .complete) > 0 )) && print yes || print no)"
 # F-001: every real-server child's own SUMMARY reports mode real (the seeds and the count alone do not show where it ran)
 check "…and each of those children reports mode real in its own summary" "{\"real\":${#REAL},\"total\":${#REAL}}" "$(print -r -- "$OUT" | sed -n 's/^SUMMARY //p' | jq -sc '{real:(map(select(.mode=="real"))|length),total:length}')"
+# F-001: each real-<seed>.txt on its own holds exactly one SUMMARY line and it reports mode real (the added summaries above cannot show a child with none)
+realeach() { local f s bad=""; (( $# )) || bad=" no-real-output"; for f in "$@"; do s=$(sed -n 's/^SUMMARY //p' $f); [[ $(print -r -- "$s" | grep -c .) == 1 && $(print -r -- "$s" | jq -r .mode 2>/dev/null) == real ]] || bad="$bad ${f:t}"; done; if [[ -n $bad ]]; then print -r -- "refused:$bad"; else print "all ok"; fi; }
+check "…and each real-<seed>.txt holds exactly one SUMMARY, and it reports mode real" "all ok" "$(realeach $SEQOUT/real-*.txt)"
 print "real server: $(num "$SUM" '"\(.sequences) sequences, \(.steps) steps, \(.calls) tool calls (\(.refused) refused), \(.complete) complete, \(.wave_cap) wave_cap, \(.seconds) s"')"
 
 # ---- on top of the checks above: generator 2, the corpus replay and the scratch directory ----
