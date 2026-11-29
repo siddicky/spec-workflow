@@ -398,6 +398,28 @@ async function replaySeq(dir, by, tape, re) {
   return null;
 }
 
+// A declared corpus tape is one sequence of one seed (the seed its file names). Each leg is credited from its own output only: the mutant leg
+// must exit 1, fail on that seed and print a SUMMARY of exactly one sequence and one failure; the clean leg must exit 0 with a SUMMARY of
+// exactly one sequence and no failure. A different seed, no SUMMARY, zero sequences or an early exit is not credited. Returns the reason, or null.
+async function replayCorpus(dir, tape) {
+  const file = path.join(HERE, "corpus", "impl-seq", tape);
+  let seeds;
+  try { seeds = tapeSeeds(file); } catch (e) { return `the tape cannot be read: ${oneLine(e.message, 120)}`; }
+  if (seeds.length !== 1 || !Number.isInteger(seeds[0])) return `the tape does not name exactly one seed (${JSON.stringify(seeds)})`;
+  const args = ["--tape", file, "--no-shrink"];
+  const onMutant = await seqRun(dir, { mode: "inproc" }, args);
+  const tail = (r) => oneLine(r.out.slice(-200));
+  if (onMutant.status !== 1) return `the replay on the mutant exited ${onMutant.status}, not 1: ${tail(onMutant)}`;
+  if (!seqFailures(onMutant.out).some((b) => seedOf(b) === seeds[0])) return `the replay on the mutant names no failing sequence of the expected seed ${seeds[0]}: ${tail(onMutant)}`;
+  const badMutant = summaryProblem(onMutant.out, { max: 1, exact: true, failing: true });
+  if (badMutant) return `the replay on the mutant ${badMutant}: ${tail(onMutant)}`;
+  const onClean = await seqRun(clean, { mode: "inproc" }, args);
+  if (onClean.status !== 0) return `the replay on the clean copy exited ${onClean.status}, not 0: ${tail(onClean)}`;
+  const badClean = summaryProblem(onClean.out, { max: 1, exact: true, failing: false });
+  if (badClean) return `the replay on the clean copy ${badClean}: ${tail(onClean)}`;
+  return null;
+}
+
 async function doMutant(entry, lines) {
   const m = entry.mutant, e = m.expect;
   const row = { id: m.id, set: m.set, expected: e.outcome, outcome: "error", detail: "", suite: e.by ?? e.under };
@@ -438,10 +460,9 @@ async function doMutant(entry, lines) {
     if (ARTIFACTS) fs.copyFileSync(hit.tape, path.join(ARTIFACTS, `${m.id}.tape.json`));
   }
   for (const tape of m.corpus ?? []) {
-    const c = await seqRun(dir, { mode: "inproc" }, ["--tape", path.join(HERE, "corpus", "impl-seq", tape), "--no-shrink"]);
-    const reached = c.status === 1 && /^FAIL: /m.test(c.out);
-    lines.push(`CORPUS ${m.id} ${tape} ${reached ? "ok: still fails on the mutant" : `FAIL: does not fail on the mutant (exit ${c.status})`}`);
-    if (!reached) return fail(`corpus tape ${tape} no longer reaches its scenario (it does not fail on the mutant)`);
+    const bad = await replayCorpus(dir, tape);
+    lines.push(`CORPUS ${m.id} ${tape} ${bad ? `FAIL: ${oneLine(bad)}` : "ok: still fails on the mutant (and passes on the clean copy)"}`);
+    if (bad) return fail(`corpus tape ${tape} is not credited: ${bad}`);
   }
   return { ...row, outcome: "killed", detail: oneLine(detail) };
 }
