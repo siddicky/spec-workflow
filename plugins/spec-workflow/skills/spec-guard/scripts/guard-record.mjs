@@ -312,6 +312,31 @@ function locateSection(text, id) {
   return null;
 }
 
+// Prove the whole file's marker structure, not only the target entry's: every `<!-- guard:KI-n:begin -->` has exactly one
+// `<!-- guard:KI-n:end -->` for the same id after it with no other begin or end marker in between. Pairs may not overlap, nest or
+// interleave, and no marker may be orphaned. Throws GuardsFileProblem naming the first faulty line (1-based).
+function validateMarkers(text) {
+  const marker = /^<!-- guard:([^\s:]+):(begin|end) -->$/;
+  let open = null;   // {id, line}
+  const lines = text.split("\n");
+  for (let i = 0; i < lines.length; i++) {
+    const raw = lines[i];
+    const m = marker.exec(raw.endsWith("\r") ? raw.slice(0, -1) : raw);
+    if (!m) continue;
+    const [, id, edge] = m;
+    const broken = (why) => new GuardsFileProblem(`guards.md marker structure is broken at line ${i + 1}: ${why}; fix or delete the markers`);
+    if (edge === "begin") {
+      if (open) throw broken(`${id} begins inside the ${open.id} section opened at line ${open.line}`);
+      open = { id, line: i + 1 };
+    } else {
+      if (!open) throw broken(`${id} end marker has no begin before it`);
+      if (open.id !== id) throw broken(`${id} end marker closes the ${open.id} section opened at line ${open.line}`);
+      open = null;
+    }
+  }
+  if (open) throw new GuardsFileProblem(`guards.md marker structure is broken at line ${open.line}: ${open.id} begin marker has no end after it; fix or delete the markers`);
+}
+
 // replace this entry's marked section, or add one at the end; every other byte stays as it was. The section takes the file's line
 // ending. Throws GuardsFileProblem when the entry cannot be located (see locateSection).
 function putSection(existing, slug, id, section) {
@@ -716,26 +741,31 @@ function main(argv) {
   const guardsFile = path.join(specsDir, `${slug}.guards.md`);
   const lockFile = path.join(specsDir, `${slug}.guards.lock`);
   let holder = null;
-  try { holder = acquireLock(lockFile); } catch (err) {
-    if (!(err instanceof LockBlocked)) throw err;
-    reason = err.message;
-    outcome = "blocked";
-  }
-
-  // an entry the guards file cannot be published into (unmarked legacy section, broken marker pair) is a blocked attempt, recorded
-  // here so the history shows why; the Status is still derived, so a `guarded` entry is demoted
-  if (holder !== null) {
-    try {
-      const now = fs.existsSync(guardsFile) ? fs.readFileSync(guardsFile, "utf8") : null;
-      if (now !== null) locateSection(now, id);
-    } catch (err) {
-      if (!(err instanceof GuardsFileProblem)) throw err;
-      reason = reason ? `${err.message}; ${reason}` : err.message;
+  try {
+    try { holder = acquireLock(lockFile); } catch (err) {
+      if (!(err instanceof LockBlocked)) throw err;
+      reason = err.message;
       outcome = "blocked";
     }
-  }
 
-  try {
+    // The guards file is read once, here, under the lock, and proved whole (every marker, not only this entry's). Any fault, a
+    // marker structure that cannot be published into or an error reading the file, is a blocked attempt recorded with its reason,
+    // so the history shows why and the Status is still derived (a `guarded` entry is demoted). The publication below uses this
+    // text, never a second read.
+    let guardsText = null;   // the file's current text, or null when it does not exist
+    let guardsFault = false;
+    if (holder !== null) {
+      try {
+        guardsText = fs.existsSync(guardsFile) ? fs.readFileSync(guardsFile, "utf8") : null;
+        if (guardsText !== null) { locateSection(guardsText, id); validateMarkers(guardsText); }
+      } catch (err) {
+        guardsFault = true;
+        const why = err instanceof GuardsFileProblem ? err.message : `guards.md cannot be read: ${err?.code ?? err?.message ?? err}`;
+        reason = reason ? `${why}; ${reason}` : why;
+        outcome = "blocked";
+      }
+    }
+
     const date = today();
     const { once, ...checker } = parsed ? parsed.identity : emptyIdentity;
     const result = {
@@ -783,18 +813,29 @@ function main(argv) {
       const fix = typeof recorded === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(recorded) ? recorded : fixSlug;
       const next = nextStatus(was, attempts, fix);
       const section = renderSection(id, attempts);
-      const existing = fs.existsSync(guardsFile) ? fs.readFileSync(guardsFile, "utf8") : null;
-      let guardsText = null;
-      try { guardsText = putSection(existing, slug, id, section); } catch (err) { if (!(err instanceof GuardsFileProblem)) throw err; }
+      // a faulty guards file publishes nothing (the Status still goes); otherwise the text proved above is the one written into
+      const published = guardsFault ? null : putSection(guardsText, slug, id, section);
       if (next !== was) {
         nowLines[nowRow] = withStatus(nowLines[nowRow], next);
         writeAtomic(kiFile, nowLines.join("\n"));
       }
-      if (guardsText !== null) writeAtomic(guardsFile, guardsText);
-      console.log(`guard-record: ${id} ${outcome}; Status: ${next}; ${guardsText === null ? "no section published" : `section in ${guardsFile}`}; attempt ${attemptDir}`);
+      if (published !== null) writeAtomic(guardsFile, published);
+      console.log(`guard-record: ${id} ${outcome}; Status: ${next}; ${published === null ? "no section published" : `section in ${guardsFile}`}; attempt ${attemptDir}`);
       return outcome === "pass" ? 0 : outcome === "failed" ? 1 : 2;
     } catch (err) {
       if (err instanceof Refusal) throw err;
+      // a blocked attempt must still demote a `guarded` Status when the known-issues file can be written, whatever failed above
+      if (outcome === "blocked") {
+        try {
+          const lines = fs.readFileSync(kiFile, "utf8").split("\n");
+          const at = findRow(lines, id);
+          const was = statusOf(lines[at]);
+          if (was.startsWith("guarded ")) {
+            lines[at] = withStatus(lines[at], `guard blocked ${date} (last pass ${was.slice("guarded ".length).trim()})`);
+            writeAtomic(kiFile, lines.join("\n"));
+          }
+        } catch { /* the original error is the one to report */ }
+      }
       err.message += "; the Status and section may still show the previous result; rerun to republish";
       throw err;
     }
