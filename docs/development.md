@@ -119,7 +119,7 @@ A refused tool call must leave a run's authoritative state byte-equal. Authorita
 
 - `events`: `server/review-tracker.mjs:494-505`, `pushEvent` appends the event.
 - `revision`: `server/review-tracker.mjs:463`, `saveRunLocked` bumps it on every save.
-- `ready_log`: `server/ready-time.mjs:799`, `recordEvent` (called from `pushEvent` for implement runs) appends a row.
+- `ready_log`: `server/ready-time.mjs:253`, `recordEvent` (called from `pushEvent` for implement runs) steps through `explicitStore`, whose `open()` appends the row.
 - `ready_ctx`: `server/ready-time.mjs:860`, `recordEvent` stores its machine state between events.
 - `ready_log_dropped`: `server/ready-time.mjs:778`, `capLog` counts the rows it trims.
 

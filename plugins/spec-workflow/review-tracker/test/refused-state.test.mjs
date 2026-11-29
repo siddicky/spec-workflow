@@ -46,6 +46,32 @@ const lineRange = (cite) => {
 };
 const sorted = (xs) => [...xs].sort();
 
+// What a citation must show (P-7.1): the cited lines hold a statement that writes the named field, inside the function that does so
+// on a refused call's path. Written here from the server source, not taken from the constant under test.
+const WRITES = {
+  events: { re: /state\.events\.push\(/, fn: "pushEvent" },
+  revision: { re: /state\.revision \+= 1/, fn: "saveRunLocked" },
+  ready_log: { re: /state\.ready_log\.push\(/, fn: "explicitStore" },
+  ready_ctx: { re: /state\.ready_ctx = /, fn: "recordEvent" },
+  ready_log_dropped: { re: /state\.ready_log_dropped = /, fn: "capLog" },
+};
+// null when `cite` resolves to a line (range) in the pinned server source that writes `field`, else the reason it does not
+function citationProblem(field, cite) {
+  const w = WRITES[field];
+  if (!w) return `no write rule for ${field}`;
+  const m = /^(server\/[\w.-]+\.mjs):(\d+)(?:-(\d+))?$/.exec(cite);
+  if (!m) return `${cite} is not a server file and line`;
+  const lines = readSource(m[1]).split("\n");
+  const [from, to] = [Number(m[2]), Number(m[3] ?? m[2])];
+  if (!(from >= 1 && to >= from && to <= lines.length)) return `${cite} is outside the file`;
+  const text = lines.slice(from - 1, to).join("\n");
+  if (!w.re.test(text)) return `${cite} does not write ${field}: ${text.slice(0, 120)}`;
+  let fn = null;
+  for (let i = from - 1; i >= 0 && !fn; i--) fn = /^(?:export )?(?:async )?function (\w+)/.exec(lines[i])?.[1] ?? null;
+  if (fn !== w.fn) return `${cite} writes ${field} in ${fn}, not in ${w.fn}, the function a refused call reaches`;
+  return null;
+}
+
 // ---------- children ----------
 function seqEnv(state) {
   return childEnv({ REVIEW_TRACKER_JEV_FAKE: "1", REVIEW_TRACKER_STATE_DIR: state, REVIEW_TRACKER_COMPANION_ROOT: path.join(RT, "companions"), SPEC_RALPH_SERVER_ROOT: RT });
@@ -201,18 +227,22 @@ t("P-7.1 DIAGNOSTIC_FIELDS is exactly events, revision, ready_log, ready_ctx and
   assert.deepEqual(sorted(Object.keys(DIAGNOSTIC_FIELDS)), EXPECTED_FIELDS);
   for (const [field, cite] of Object.entries(DIAGNOSTIC_FIELDS)) {
     assert.equal(typeof cite, "string", `${field} carries a citation`);
-    const { file, from, to, text } = lineRange(cite);
-    assert.ok(from >= 1 && to >= from, `${field}: ${cite} is a line range`);
-    assert.ok(text.includes(field), `${field}: ${cite} (${file}) does not hold the name "${field}": ${text.slice(0, 200)}`);
+    assert.equal(citationProblem(field, cite), null, `${field}: ${cite}`);
   }
   // the citations the plan names for the two review-tracker.mjs fields, and ready-time.mjs for the three others
   assert.equal(DIAGNOSTIC_FIELDS.events, "server/review-tracker.mjs:494-505");
   assert.equal(DIAGNOSTIC_FIELDS.revision, "server/review-tracker.mjs:463");
   for (const f of ["ready_log", "ready_ctx", "ready_log_dropped"]) assert.match(DIAGNOSTIC_FIELDS[f], /^server\/ready-time\.mjs:\d+$/, f);
-  // the writes are what the citations say: pushEvent, the revision bump, and a log trim that counts what it dropped
+  // pushEvent's range holds the event push and the call that reaches ready-time
   assert.match(lineRange("server/review-tracker.mjs:494-505").text, /function pushEvent[\s\S]*state\.events\.push\(ev\)[\s\S]*RT\.recordEvent\(state, what, ev\.ts\)/);
-  assert.match(lineRange(DIAGNOSTIC_FIELDS.revision).text, /state\.revision \+= 1/);
-  assert.match(lineRange(DIAGNOSTIC_FIELDS.ready_log_dropped).text, /state\.ready_log_dropped = /);
+  // control: a citation of a line that does not write its field is refused. markReady's ready_log push (:799) is a write, but not
+  // the one a refused call reaches; a comment line and a wrong file name no write at all
+  const markReadyLine = readSource("server/ready-time.mjs").split("\n").findIndex((l, i, a) => /state\.ready_log\.push\(row\)/.test(l) && /markReady/.test(a.slice(0, i).reverse().find((x) => /^(?:export )?function /.test(x)) ?? "")) + 1;
+  assert.ok(markReadyLine > 0, "markReady's ready_log push was found");
+  assert.match(citationProblem("ready_log", `server/ready-time.mjs:${markReadyLine}`) ?? "", /markReady/, "the markReady write is refused for ready_log");
+  assert.notEqual(citationProblem("ready_log", "server/ready-time.mjs:21"), null, "a comment line is refused");
+  assert.notEqual(citationProblem("ready_ctx", DIAGNOSTIC_FIELDS.ready_log), null, "another field's write line is refused");
+  assert.notEqual(citationProblem("revision", "server/review-tracker.mjs:464"), null, "the line after the revision bump is refused");
   // authoritative() removes these and nothing else
   const probe = { a: 1, b: { c: 2 }, ...Object.fromEntries(EXPECTED_FIELDS.map((f) => [f, f])) };
   assert.deepEqual(JSON.parse(authoritative(probe)), { a: 1, b: { c: 2 } });
@@ -225,6 +255,10 @@ t("P-7.1 docs/development.md lists every field of DIAGNOSTIC_FIELDS, one line ea
     const lines = docs.filter((l) => l.startsWith(`- \`${field}\`:`));
     assert.equal(lines.length, 1, `docs/development.md has exactly one line for ${field}`);
     assert.ok(lines[0].includes(`\`${DIAGNOSTIC_FIELDS[field]}\``), `the ${field} line names its source ${DIAGNOSTIC_FIELDS[field]}: ${lines[0]}`);
+    // the line the docs cite is resolved in the server source and must write the field
+    const cited = /`(server\/[\w.-]+\.mjs:\d+(?:-\d+)?)`/.exec(lines[0])?.[1];
+    assert.ok(cited, `the ${field} line cites a server line: ${lines[0]}`);
+    assert.equal(citationProblem(field, cited), null, `docs ${field}: ${cited}`);
   }
   const text = docs.join("\n");
   assert.match(text, /KI-1/, "the docs name known issue KI-1");

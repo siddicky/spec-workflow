@@ -8,7 +8,8 @@
 //
 //   events             server/review-tracker.mjs:494-505   pushEvent appends {ts, cycle, what}
 //   revision           server/review-tracker.mjs:463       saveRunLocked bumps it on every save
-//   ready_log          server/ready-time.mjs:799           recordEvent (called from pushEvent for implement runs) appends rows
+//   ready_log          server/ready-time.mjs:253           recordEvent steps through explicitStore, whose open() appends the row
+//                                                          (markReady's own push at :799 is not on a refused call's path)
 //   ready_ctx          server/ready-time.mjs:860           recordEvent keeps its machine state between events
 //   ready_log_dropped  server/ready-time.mjs:778           capLog counts the rows it trims
 //
@@ -21,7 +22,7 @@
 export const DIAGNOSTIC_FIELDS = Object.freeze({
   events: "server/review-tracker.mjs:494-505",
   revision: "server/review-tracker.mjs:463",
-  ready_log: "server/ready-time.mjs:799",
+  ready_log: "server/ready-time.mjs:253",
   ready_ctx: "server/ready-time.mjs:860",
   ready_log_dropped: "server/ready-time.mjs:778",
 });
