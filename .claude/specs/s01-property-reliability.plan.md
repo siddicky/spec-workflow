@@ -36,9 +36,9 @@ Spec: `.claude/specs/s01-property-reliability.md` (APPROVED by user on 2026-11-2
 
 | Repo | Ref | Commit |
 |---|---|---|
-| repo | program/s01-property-reliability | 1f5788f88bcd19e936a4564ab1cbc254dff42044 |
+| repo | program/s01-property-reliability | 477945bff34c857f004581d249795077145ab1a1 |
 
-1f5788f is 4c6a4fb plus the spec documents and the merged result of build i-69c54f11 (steps 1 to 5, test files only; see Revision R2). Earlier: 8de97be was 4c6a4fb (origin/main) plus one commit that adds three spec documents (the spec, this plan and the known-issues file); the build HEAD is 8de97be plus plan-only revision and approval commits, so the research done at 4c6a4fb holds unchanged; every "at base" and "4c6a4fb" reference below still means 4c6a4fb. Not fetched: origin is the operator's live checkout, which the session brief says not to touch. At research time the checkout was 0 ahead and 0 behind origin/main at 4c6a4fb; the build HEAD is one plan-only commit ahead. The prior art comes from commit a5adfa5075d37644eee1b7803a50f36354457d57 (`origin/test/property-phase-a`), which is reachable in this clone.
+477945b is 1f5788f plus the R2 fixes and KI-23 (docs only). 1f5788f is 4c6a4fb plus the spec documents and the merged result of build i-69c54f11 (steps 1 to 5, test files only; see Revision R2). Earlier: 8de97be was 4c6a4fb (origin/main) plus one commit that adds three spec documents (the spec, this plan and the known-issues file); the build HEAD is 8de97be plus plan-only revision and approval commits, so the research done at 4c6a4fb holds unchanged; every "at base" and "4c6a4fb" reference below still means 4c6a4fb. Not fetched: origin is the operator's live checkout, which the session brief says not to touch. At research time the checkout was 0 ahead and 0 behind origin/main at 4c6a4fb; the build HEAD is one plan-only commit ahead. The prior art comes from commit a5adfa5075d37644eee1b7803a50f36354457d57 (`origin/test/property-phase-a`), which is reachable in this clone.
 
 ## Context
 
