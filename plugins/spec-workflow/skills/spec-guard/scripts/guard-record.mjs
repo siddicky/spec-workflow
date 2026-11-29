@@ -3,8 +3,8 @@
 // (tlc-check.sh, beside this script) on one entry's model directory, and records every run as an append-only evidence attempt:
 //   <specs>/<slug>.guards.evidence/<KI-n>/<attempt>/   result.json, runner.stdout, runner.stderr, runner.json, tlc/<pin>.<run>.{out,rc}
 // An attempt is never rewritten or removed; a later run adds a new attempt dir that sorts after every existing one.
-// A credited pass or failed attempt also writes the entry's section and Status (step 3 of guard-integrity replaces that):
-//   <specs>/<slug>.guards.md            the entry's section: entry id, the rule, the bounds, result, date (+ the trace)
+// After every attempt, blocked included, the entry's section and Status are derived from all of its attempts' result.json:
+//   <specs>/<slug>.guards.md            the entry's section: the latest attempt's result, binding and evidence, and the history
 //   <specs>/<slug>.known-issues.md      the entry's Status cell, and nothing else in the file
 //
 // Usage:
@@ -25,6 +25,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { isDeepStrictEqual } from "node:util";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const RUNNER = path.join(HERE, "tlc-check.sh");
@@ -68,6 +69,13 @@ function findRow(lines, id) {
   });
   if (idx < 0) refuse(`${id} is not in the known-issues file`);
   return idx;
+}
+
+// the text of the row's last cell (before the closing pipe)
+function statusOf(line) {
+  const m = /^(.*\|)([^|]*)\|(\s*)$/.exec(line);
+  if (!m) refuse(`the ${line.split("|")[1]?.trim()} row has no Status cell`);
+  return m[2].trim();
 }
 
 // the line with its last cell (before the closing pipe) replaced
@@ -158,12 +166,98 @@ function fence(text) {
   return `${f}\n${text}\n${f}`;
 }
 
-function sectionText(id, { rules, bounds, result, date, trace }) {
-  const out = [`## ${id}`, `- Entry: ${id}`, `- Rule: ${rules.join("; ") || "(none named)"}`, "- Bounds:"];
+// ---- the entry's history: one result.json per attempt ----
+const UNREADABLE = "attempt record unreadable";
+
+// every attempt of the entry in order, as its result.json object; an attempt whose result.json cannot be read for any reason
+// (missing, not JSON, no outcome, an I/O error) stands in as a blocked attempt, so one broken attempt cannot stop a publication
+function readAttempts(entryDir, slug, id) {
+  let names = [];
+  try { names = fs.readdirSync(entryDir); } catch (err) { if (err.code !== "ENOENT") throw err; }
+  return orderAttempts(names).map((attempt) => {
+    try {
+      const doc = JSON.parse(fs.readFileSync(path.join(entryDir, attempt, "result.json"), "utf8"));
+      if (doc && typeof doc === "object" && ["pass", "failed", "blocked"].includes(doc.outcome)) return { ...doc, attempt };
+    } catch { /* unreadable, below */ }
+    return { entry: id, slug, attempt, outcome: "blocked", reason: UNREADABLE, date: null, unreadable: true };
+  });
+}
+
+// the parts of an attempt that bind its result to what was checked
+const bindingOf = (a) => ({
+  repos: (a.repos ?? []).map((r) => [r.build_head ?? null, r.head ?? null]),
+  model_digest: a.model_digest ?? null,
+  configs: a.configs ?? null,
+  checker: a.checker ?? null,
+  property: a.property?.sha256 ?? null,
+});
+const sameBinding = (a, b) => isDeepStrictEqual(bindingOf(a), bindingOf(b));
+
+// the label of the earlier attempt at index i: only a pass is labelled. stale: a later attempt is not a pass, or is a pass under
+// another binding; superseded: every later attempt is a pass under the same binding
+function historyLabel(attempts, i) {
+  const a = attempts[i];
+  if (a.outcome !== "pass") return "";
+  const later = attempts.slice(i + 1);
+  return later.every((b) => b.outcome === "pass" && sameBinding(a, b)) ? " superseded" : " stale";
+}
+
+const shown = (v, none = "none") => (v === null || v === undefined || v === "" ? none : String(v));
+
+// the entry's section from its attempts (oldest first); the latest attempt is the current result
+export function renderSection(id, attempts) {
+  const last = attempts[attempts.length - 1];
+  const out = [`## ${id}`, `- Entry: ${id}`, `- Property: ${shown(last.property?.sentence, "(none recorded)")}`];
+  const rules = last.rule_text ?? [];
+  const bounds = last.bounds ?? [];
+  out.push(`- Rule: ${rules.join("; ") || "(none named)"}`, "- Bounds:");
   out.push(...(bounds.length ? bounds.map((b) => `  - \`${b}\``) : ["  - (none)"]));
-  out.push(`- Result: ${result}`, `- Date: ${date}`);
-  if (trace !== undefined) out.push("- Trace:", "", fence(trace));
+  out.push("- Checks: safety invariant(s) within the stated bounds; a pass does not establish liveness");
+  out.push(`- Current result: ${last.outcome}`);
+  if (last.outcome === "blocked") out.push(`- Reason: ${last.reason}`);
+  out.push(`- Date: ${shown(last.date, "unknown")}`);
+  out.push("- Binding:");
+  const repos = last.repos ?? [];
+  for (const r of repos) {
+    const at = r.alias ? `${r.alias} ` : "";
+    out.push(`  - ${at}build head ${shown(r.build_head)}`, `  - ${at}HEAD ${shown(r.head)}`);
+  }
+  if (!repos.length) out.push("  - build head none", "  - HEAD none");
+  const c = last.checker ?? {};
+  out.push(
+    `  - model ${shown(last.model_digest)}`,
+    `  - Normal.cfg ${shown(last.configs?.["Normal.cfg"])}`,
+    `  - checker ${shown(c.jar_sha256)} pinned ${c.pinned ? "yes" : "no"} tla2tools ${shown(c.tla2tools, "unknown")}`,
+    `  - property ${shown(last.property?.sha256)}`,
+  );
+  out.push("- Negative controls:");
+  const controls = last.negative_controls ?? [];
+  out.push(...(controls.length ? controls.map((n) => `  - ${n.rule} <- ${n.config} (constant ${n.constant})`) : ["  - (none)"]));
+  out.push(`- Evidence: ${last.slug}.guards.evidence/${id}/${last.attempt}`);
+  if (last.outcome === "failed") out.push("- Trace:", "", fence(last.trace ?? "(the checker printed no trace)"));
+  const earlier = attempts.slice(0, -1);
+  if (!earlier.length) out.push("- History: none");
+  else {
+    out.push("- History:");
+    earlier.forEach((a, i) => {
+      out.push(a.unreadable ? `  - ${a.attempt}: blocked (${UNREADABLE})` : `  - ${a.attempt} ${a.outcome}${historyLabel(attempts, i)}`);
+    });
+  }
   return `${out.join("\n")}\n\n`;
+}
+
+// the Status the entry's attempts leave: a pass or a failure is the latest attempt's own; a blocked attempt demotes a `guarded`
+// Status and leaves any other Status as it was
+export function nextStatus(currentStatus, attempts, fixSlug) {
+  const last = attempts[attempts.length - 1];
+  if (!last) return currentStatus;
+  const date = last.date ?? today();
+  if (last.outcome === "pass") return `guarded ${date}`;
+  if (last.outcome === "failed") return `guard failed ${date}: ${fixSlug}`;
+  if (!currentStatus.startsWith("guarded ")) return currentStatus;
+  const pass = attempts.filter((a) => a.outcome === "pass" && a.date).at(-1);
+  const lastPass = pass ? pass.date : currentStatus.slice("guarded ".length).trim();
+  return `guard blocked ${date} (last pass ${lastPass})`;
 }
 
 // replace this entry's section, or add it at the end; every other byte stays as it was
@@ -531,24 +625,27 @@ function main(argv) {
   };
   writeNew(path.join(attemptDir, "result.json"), `${JSON.stringify(result, null, 2)}\n`);
 
-  if (outcome === "blocked") {
-    console.error(`guard-record: ${id} blocked: ${reason}`);
-    console.log(`guard-record: ${id} blocked; attempt ${attemptDir}`);
-    return 2;
-  }
+  if (outcome === "blocked") console.error(`guard-record: ${id} blocked: ${reason}`);
 
-  // a credited pass or failed: the section and the Status, as before (guard-integrity step 3 derives them from the attempts)
+  // the section and the Status come from every attempt of the entry, this one included. Both are built before either is written;
+  // the Status goes first, so a failure between the two writes leaves a demoted Status, never a stale `guarded`
   try {
-    const pass = outcome === "pass";
+    const attempts = readAttempts(path.join(specsDir, `${slug}.guards.evidence`, id), slug, id);
     const guardsFile = path.join(specsDir, `${slug}.guards.md`);
     const existing = fs.existsSync(guardsFile) ? fs.readFileSync(guardsFile, "utf8") : null;
-    const section = sectionText(id, { ...words, result: pass ? "pass" : "failed", date, trace: pass ? undefined : result.trace });
-    const status = pass ? `guarded ${date}` : `guard failed ${date}: ${fixSlug}`;
-    kiLines[row] = withStatus(kiLines[row], status);
-    writeAtomic(guardsFile, putSection(existing, slug, id, section));
-    writeAtomic(kiFile, kiLines.join("\n"));
+    const nowLines = fs.readFileSync(kiFile, "utf8").split("\n");
+    const nowRow = findRow(nowLines, id);
+    const was = statusOf(nowLines[nowRow]);
+    const status = nextStatus(was, attempts, fixSlug);
+    const section = renderSection(id, attempts);
+    const guardsText = putSection(existing, slug, id, section);
+    if (status !== was) {
+      nowLines[nowRow] = withStatus(nowLines[nowRow], status);
+      writeAtomic(kiFile, nowLines.join("\n"));
+    }
+    writeAtomic(guardsFile, guardsText);
     console.log(`guard-record: ${id} ${outcome}; Status: ${status}; section in ${guardsFile}; attempt ${attemptDir}`);
-    return pass ? 0 : 1;
+    return outcome === "pass" ? 0 : outcome === "failed" ? 1 : 2;
   } catch (err) {
     if (err instanceof Refusal) throw err;
     err.message += "; the Status and section may still show the previous result; rerun to republish";
