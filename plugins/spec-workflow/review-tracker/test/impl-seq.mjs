@@ -852,14 +852,18 @@ async function runSequence(B, seed, replay = null, { quiet = false } = {}) {
     } else if ((m = hint.match(/^reset_lane (L-\d+) then assign_lane_iteration (T-\d+)/))) {
       await call("reset_lane", { lane_id: m[1] });
       if (st().pause) {
-        // FINDING (reported, server unchanged): nextWithPause filters hints by their first word, so a paused run still
-        // offers this compound hint although its assign_lane_iteration half refuses until unpause_impl_run. What the
-        // docs say of a paused run is asserted in full: the assign half is refused, next[0] is the unpause call, and
-        // once unpaused the same assignment is accepted.
-        hit("finding: a paused run offers reset_lane then assign_lane_iteration");
+        // The contract: a call impl_status.next[] advertises is accepted as written, so a refused advertised call is a failure.
+        // The one exception is known issue KI-6 (.claude/specs/s01-property-reliability.known-issues.md; server/ is unchanged):
+        // on a paused run nextWithPause filters hints by their first word, so it still offers this compound hint, and its
+        // assign_lane_iteration half is refused with "is paused" until unpause_impl_run. Exactly that path is reported as KI-6;
+        // an acceptance (a paused run must refuse assign) or a refusal for any other reason fails.
         const tried = await call("assign_lane_iteration", { task_id: m[2] }, { mayRefuse: true });
         if (!tried.refused) fail("a paused run accepted assign_lane_iteration");
-        else if (!/is paused/.test(tried.refused)) fail(`a paused run refused assign_lane_iteration for another reason: ${tried.refused.slice(0, 160)}`);
+        else if (!/is paused/.test(tried.refused)) fail(`an advertised call was refused: reset_lane then assign_lane_iteration (assign half) on a paused run, for another reason than KI-6: ${tried.refused.slice(0, 160)}`);
+        else if (!probing) {
+          hit("known issue KI-6: a paused run's reset_lane then assign_lane_iteration hint is refused (see .claude/specs/s01-property-reliability.known-issues.md)");
+          stats.ki6 = true;
+        }
         if (!status.next[0].startsWith("unpause_impl_run ")) fail(`a paused run's next[0] after reset_lane is not the unpause call: ${status.next[0].slice(0, 160)}`);
         await call("unpause_impl_run", {});
         pausedFrom = null;
@@ -1150,6 +1154,7 @@ for (const job of JOBS) {
   for (const [k, v] of Object.entries(res.stats.trans ?? {})) total.trans[k] = (total.trans[k] ?? 0) + v;
   if (res.stats.outcome === "complete") total.complete += 1;
   if (res.stats.outcome === "wave_cap") total.wave_cap += 1;
+  if (res.stats.ki6) console.log(`KNOWN ISSUE KI-6 (.claude/specs/s01-property-reliability.known-issues.md): seed ${seed} tape ${JSON.stringify(res.tape)}`);
   if (res.fails.length) {
     total.failed += 1;
     console.log(`FAIL: ${MODE} sequence seed ${seed}${job.file ? ` (tape ${path.basename(job.file)})` : ""} (${res.stats.steps} steps, ${res.stats.calls} calls)`);

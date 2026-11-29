@@ -687,6 +687,28 @@ t("P-1.9 the harness refuses a child that inherits NODE_TEST_CONTEXT, selects ze
   assert.equal(requireSequences(corpus.out, ["seed-1199", "seed-12684"]).sequences, 2);
   assert.throws(() => requireSequences(corpus.out, ["seed-1199", "seed-99999"]), /no passing result for entry seed-99999/);
   assert.throws(() => requireSequences("", []), /ran no sequence/);
+  // the contract of impl_status.next[]: an advertised call that is refused is a failure. The one tolerated path is known issue KI-6
+  // (a paused run, the compound reset_lane-then-assign_lane_iteration hint, the assign half refused with "is paused"): seed 45 of
+  // generator 2 takes it on the clean server; it passes, and the run reports KI-6 with its seed and tape.
+  const ki6 = runSeq(clean, ["--gen", "2", "--seeds", "45"]);
+  keep(ctx, "p19-ki6-clean.txt", ki6.out);
+  assert.equal(ki6.status, 0, ki6.out);
+  assert.match(ki6.out, /^KNOWN ISSUE KI-6 \(\.claude\/specs\/s01-property-reliability\.known-issues\.md\): seed 45 tape \[\d+(?:,\d+)*\]$/m);
+  assert.match(ki6.out, /^COVER +\d+ +known issue KI-6: /m);
+  // the control: a stub in which a paused run still advertises another call it refuses (open_wave_gate is dropped from the server's
+  // list of calls a paused run leaves out of next[]) makes the driver fail, naming the refused call; the same seeds pass on the clean copy
+  const stub = serverCopy("p19-stub");
+  const stubFile = path.join(stub, "impl.mjs");
+  const stubText = fs.readFileSync(stubFile, "utf8");
+  const LIST = "|assign_wave_merge|retry_wave_verification|open_wave_gate|route_wave)";
+  assert.equal(stubText.split(LIST).length - 1, 1, "the paused-refuses list is found exactly once");
+  fs.writeFileSync(stubFile, stubText.replace(LIST, () => "|assign_wave_merge|retry_wave_verification|route_wave)"));
+  const stubbed = runSeq(stub, ["--gen", "2", "--from", "1", "--count", "40", "--no-shrink"]);
+  keep(ctx, "p19-ki6-stub.txt", stubbed.out);
+  assert.notEqual(stubbed.status, 0, stubbed.out);
+  assert.match(stubbed.out, /^ {2}open_wave_gate was refused: .* is paused/m);
+  const unstubbed = runSeq(clean, ["--gen", "2", "--from", "1", "--count", "40", "--no-shrink"]);
+  assert.equal(unstubbed.status, 0, unstubbed.out.slice(-2000));
   end();
 });
 
