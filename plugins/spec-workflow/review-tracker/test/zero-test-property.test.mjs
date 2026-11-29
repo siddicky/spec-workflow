@@ -547,17 +547,24 @@ const startedProperties = new Set();
 const ranProperties = new Set();
 const knownIssueOutcome = new Map(); // a known-issue property: "failed" (counterexample printed), "held" (fixed) or "broken" (a count rule threw)
 const todoTitles = [];
+// The known issues this file may mark as a todo, exactly these (the list is closed; the operator approved each, and the plan review
+// writes them to .claude/specs/s01-property-reliability.known-issues.md): KI-2 is the all-skipped / all-pending / cached ordinary-mode
+// credit, KI-5 is the pipe without pipefail that hides a failed test. A todo naming any other issue is refused, so it fails the run.
+const KNOWN_ISSUES = Object.freeze(["KI-2", "KI-5"]);
+const todoProblem = (ki) => (KNOWN_ISSUES.includes(ki) ? null : `a todo property names ${JSON.stringify(ki)}, which is not an approved known issue (${KNOWN_ISSUES.join(", ")}; .claude/specs/s01-property-reliability.known-issues.md)`);
 function t(name, fn, options = {}) {
   test(name, options, guard.wrap(name, fn));
 }
 // A property test: registered only when RT_PBT_PROPERTY allows it, and run through runProperty. `todo` marks a known issue: the
-// property is expected to fail (it prints its counterexample), which a todo test does not count as a failure.
+// property is expected to fail (it prints its counterexample), which a todo test does not count as a failure. `todo` is the id of an
+// approved known issue (KNOWN_ISSUES); any other value, or `true`, throws here, so the whole file fails to run.
 function property(pin, name, arb, predicate, { todo = false, ...options } = {}) {
+  if (todo) { const problem = todoProblem(todo); if (problem) throw new Error(`${pin} ${name}: ${problem}`); }
   if (!selected(name)) return;
   declaredProperties.push(name);
   const title = `${pin} ${name}`;
   if (todo) todoTitles.push(title);
-  test(title, { todo }, guard.wrap(title, (ctx, end) => {
+  test(title, { todo: Boolean(todo) }, guard.wrap(title, (ctx, end) => {
     startedProperties.add(name);
     try { runProperty(name, arb, predicate, { classOf, ...options }); if (todo) knownIssueOutcome.set(title, "held"); }
     catch (error) { if (todo) knownIssueOutcome.set(title, error?.pbtFailed === true ? "failed" : "broken"); throw error; }
@@ -897,9 +904,9 @@ t("P-6.10 a parser stub that reports a positive count and accepts every row make
 // ---- the properties
 property("P-6.1", "P1", zeroRun, P1(), { seed: 0x5eed01, numRuns: 400 });
 property("P-6.2", "P1-ordinary", ordinaryZeroRun, P1_ORDINARY(), { seed: 0x5eed11, numRuns: 400 });
-// the cases ordinary mode accepts (all-skipped unittest, all-pending rspec, cached go): a known issue (KI-2), shipped on purpose.
-// Expected to fail until a separate spec fixes it; it prints its counterexample.
-property("P-6.2", "P1-ordinary-skipped (known issue)", knownIssueRun, P1_KNOWN_ISSUE(), { seed: 0x5eed12, numRuns: 200, todo: true });
+// the cases ordinary mode accepts (all-skipped unittest, all-pending rspec, cached go): known issue KI-2, shipped on purpose (see
+// .claude/specs/s01-property-reliability.known-issues.md). Expected to fail until a separate spec fixes it; it prints its counterexample.
+property("P-6.2", "P1-ordinary-skipped (known issue)", knownIssueRun, P1_KNOWN_ISSUE(), { seed: 0x5eed12, numRuns: 200, todo: "KI-2" });
 property("P-6.9", "P1-node-kinds", nodeZeroRun, P1_NODE_KINDS(), { seed: 0x5eed19, numRuns: 400 });
 
 // What the plain command would be judged as: the same kind, mode, output and exit. A wrapper that ran its inner command is compared with
@@ -922,14 +929,14 @@ const P2 = (judgeFn = judge) => (run) => {
   if (run.strict ? model.eligible : model.eligibleOrdinary) assert.equal(wrapped.accepted, false, `${model.zeroCase} credited through ${wrapOf(run).name}${exitKept(run) ? "" : " (exit masked)"} (${wrapped.reason})\n${describeCase(run)}`);
   return true;
 };
-// The masked-failure cases are a known-issue candidate (not yet in .claude/specs/s01-property-reliability.known-issues.md): bin/check-delta.mjs
-// credits a row whose exit a pipe masked, because acceptance_valid reads no exit for a run that executed tests. The todo property below
-// asserts the refusal and prints the counterexample; the property above covers every other case.
+// The masked-failure cases are known issue KI-5 (operator-approved, .claude/specs/s01-property-reliability.known-issues.md): bin/check-delta.mjs
+// credits a row whose exit a pipe masked, because acceptance_valid reads no exit for a run that executed tests, and bin/ stays unchanged.
+// The todo property below still asserts the refusal and prints its seed, path and counterexample; the property above covers every other case.
 const PIPE_WRAPS = WRAPS.map((w, i) => (w.kind === "pipe" ? i : -1)).filter((i) => i >= 0);
 const maskedFailureRun = anyRun.chain((run) => fc.constantFrom(...PIPE_WRAPS).map((wrap) => ({ ...run, wrap, pipefail: false, shape: "log" }))).filter((run) => modelOf(run).maskedFailure);
 const notMaskedRun = anyRun.filter((run) => !modelOf(run).maskedFailure);
 property("P-6.3", "P2", notMaskedRun, P2(), { seed: 0x5eed02, numRuns: 400 });
-property("P-6.3", "P2-masked-pipe (known issue)", maskedFailureRun, P2(), { seed: 0x5eed13, numRuns: 200, todo: true });
+property("P-6.3", "P2-masked-pipe (known issue KI-5)", maskedFailureRun, P2(), { seed: 0x5eed13, numRuns: 200, todo: "KI-5" });
 
 // P2's controls: a receipt that credits a pipe because it hides the exit (it takes a pipe without pipefail for a run that passed) fails P2,
 // and so does one that treats a wrapper unlike the plain command
@@ -1494,6 +1501,25 @@ t("P-6.11 every property in this file runs through runProperty, and no fast-chec
   const run = new RegExp(`\\bfc\\.${["check"].join("")}\\(`);
   assert.ok(run.test(pbt), "pbt.mjs holds the one place that runs a property");
   assert.ok(!new RegExp(`\\bfc\\.${["assert"].join("")}\\(`).test(codeOf(pbt)), "and it calls no assert-style runner either");
+  end();
+});
+
+// The known-issue list is closed: exactly KI-2 and KI-5 may be a todo. A todo naming anything else fails the run.
+t("P-6.11 a todo property must name an approved known issue: exactly KI-2 and KI-5, and KI-99 (or a bare todo) fails the run", (ctx, end) => {
+  assert.deepEqual([...KNOWN_ISSUES], ["KI-2", "KI-5"]);
+  for (const ki of ["KI-2", "KI-5"]) assert.equal(todoProblem(ki), null, `${ki} is approved`);
+  for (const ki of ["KI-99", "KI-1", "KI-3", "KI-4", "ki-2", "KI-22", "", "true", true, undefined, null]) assert.match(todoProblem(ki) ?? "", /not an approved known issue/, `${String(ki)} is refused`);
+  // the registration itself throws before it declares anything, so a file with such a todo does not load: AC-6 fails
+  const before = [declaredProperties.length, todoTitles.length];
+  for (const todo of ["KI-99", true]) assert.throws(() => property("P-6.99", "P-unlisted-todo", fc.constant(0), () => true, { todo }), /not an approved known issue/);
+  assert.deepEqual([declaredProperties.length, todoTitles.length], before, "a refused todo registers nothing");
+  // in this file: every property todo names a listed issue, the set is exactly KI-2 and KI-5, and no other todo form is used
+  const code = codeOf(fs.readFileSync(SELF, "utf8"));
+  const named = [...code.matchAll(/^property\(.*\btodo:\s*([^,}\s]+)/gm)].map((m) => m[1]);
+  assert.deepEqual(named.sort(), ["\"KI-2\"", "\"KI-5\""], "the property call sites that are todo");
+  assert.deepEqual([...code.matchAll(/^\s*(?:test|it|t)\.todo\(|\btodo:\s*true\b/gm)].length, 0, "no other todo form");
+  assert.ok(/^property\("P-6\.3", "P2-masked-pipe \(known issue KI-5\)"/m.test(code) && /^property\("P-6\.2", "P1-ordinary-skipped \(known issue\)"/m.test(code));
+  if (!process.env.RT_PBT_PROPERTY) assert.deepEqual(todoTitles.slice().sort(), ["P-6.2 P1-ordinary-skipped (known issue)", "P-6.3 P2-masked-pipe (known issue KI-5)"]);
   end();
 });
 
