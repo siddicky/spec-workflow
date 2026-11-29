@@ -53,15 +53,24 @@ test("P4 keeps exit status fixed when comparing logs", () => {
     const command = P4_COMMANDS.find(({ runner, cmd }) =>
       runner === "pytest" && cmd.startsWith("pytest "));
     assert.ok(command);
+    assert.equal(command.controlExit, 0, "pytest's passing report ends with exit 0");
     const observed = [];
     P4((row) => {
       observed.push(row);
       return { accepted: row.log === command.control };
-    })({ command, kind: "behavioral_test", strict: true, lines: ["built"], exit: 1 });
-    assert.ok(observed.some(({ log, exit }) => log.trim() === "built" && exit === 1));
+    })({ command, kind: "behavioral_test", strict: true, lines: ["built"], exit: command.controlExit });
+    assert.ok(observed.some(({ log, exit }) => log.trim() === "built" && exit === command.controlExit));
+    assert.ok(observed.some(({ log }) => log === command.control));
     assert.ok(
-      observed.every(({ exit }) => exit === 1),
+      observed.every(({ exit }) => exit === command.controlExit),
       "the comparison changed exit status in addition to the log",
     );
+    // a command with no test runner has no control; its failing exit is kept as given
+    const none = P4_COMMANDS.find(({ runner }) => runner === null);
+    assert.ok(none);
+    const seen = [];
+    P4((row) => { seen.push(row); return { accepted: false }; })(
+      { command: none, kind: "behavioral_test", strict: true, lines: ["built"], exit: 1 });
+    assert.ok(seen.length > 0 && seen.every(({ exit }) => exit === 1));
   `);
 });
