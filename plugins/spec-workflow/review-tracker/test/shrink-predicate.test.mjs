@@ -80,7 +80,7 @@ function firstFailure(out) {
 function classOf(message) {
   const check = message.match(/^([^:\n]{1,60}):/)?.[1].trim();
   assert.ok(check, `a failure names its check: ${message}`);
-  const rest = message.slice(check.length + 1).replace(/[0-9a-f]{8,}/g, "X").replace(/\b(?:[TLFW]-)?\d+\b/g, "N").replace(/\s+/g, " ").trim().slice(0, 80);
+  const rest = message.slice(check.length + 1).replace(/[0-9a-f]{8,}/g, "X").replace(/\b(?:[TLFW]-)?\d+\b/g, "N").replace(/\s+/g, " ").trim();
   return `${check} | ${rest}`;
 }
 
@@ -231,6 +231,18 @@ t("P-2.4 the impl-seq shrinker rejects a candidate whose class differs from the 
   const onlySame = selfTest(ctx, "same-only", { ...original, offers: [same] });
   assert.equal(evaluatedOf(onlySame, same.tape)[0].accepted, true);
   assert.deepEqual(onlySame.result?.tape, same.tape);
+  // two messages that share their first 80 characters (after the check name) and differ only after that: a different class, rejected
+  const sharedPrefix = "the same long description of the broken rule, repeated so that it runs past the eightieth character and then ";
+  const longOriginal = { ...original, message: `after record_wave_gate: ${sharedPrefix}reports a missing result` };
+  const longDifferent = { tape: m.ce.shrunk.tape.slice(0, 20), calls: 3, message: `after record_wave_gate: ${sharedPrefix}reports a failed result` };
+  const longSame = { tape: m.ce.shrunk.tape.slice(0, 30), calls: 4, message: longOriginal.message };
+  assert.ok(sharedPrefix.length > 80);
+  assert.notEqual(classOf(longDifferent.message), classOf(longOriginal.message));
+  assert.equal(classOf(longSame.message), classOf(longOriginal.message));
+  const longRun = selfTest(ctx, "long-prefix", { ...longOriginal, offers: [longDifferent, longSame] });
+  assert.equal(evaluatedOf(longRun, longDifferent.tape)[0].accepted, false, "a difference after character 80 is a different class");
+  assert.equal(evaluatedOf(longRun, longSame.tape)[0].accepted, true);
+  assert.deepEqual(longRun.result?.tape, longSame.tape);
   // the control for the controls: with no candidate offered, nothing is accepted (every candidate the shrinker makes itself passes in the stub)
   const passing = selfTest(ctx, "no-offer", { ...original, offers: [] });
   assert.equal(passing.result, null);

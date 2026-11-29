@@ -1139,7 +1139,7 @@ async function runSequenceWith(r, B, seed, { quiet = false } = {}) {
 const failCheck = (m) => String(m).match(/^([^:\n]{1,60}):/)?.[1].trim() || "(unnamed)";
 // a failure's class: the check or invariant it names plus its message with the numbers and ids taken out, so a shrunk tape must
 // fail the same way, not just fail
-const failClass = (m) => `${failCheck(m)} | ${String(m).replace(/^[^:\n]{1,60}:/, "").replace(/[0-9a-f]{8,}/g, "X").replace(/\b(?:[TLFW]-)?\d+\b/g, "N").replace(/\s+/g, " ").trim().slice(0, 80)}`;
+const failClass = (m) => `${failCheck(m)} | ${String(m).replace(/^[^:\n]{1,60}:/, "").replace(/[0-9a-f]{8,}/g, "X").replace(/\b(?:[TLFW]-)?\d+\b/g, "N").replace(/\s+/g, " ").trim()}`;
 // The shrinker's predicate: a candidate run `res` ({fails, tape, log}) is accepted only when it fails with the class `cls` of the original
 // failure, has a tape the driver can replay (never empty) and makes no more calls than the best so far (`calls`).
 const shrinkAccepts = (cls, res, calls) => res.fails.length > 0 && failClass(res.fails[0]) === cls && Array.isArray(res.tape) && res.tape.length > 0 && res.log.length <= calls;
