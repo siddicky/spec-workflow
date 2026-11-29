@@ -1,5 +1,5 @@
 # S01: Property-based reliability test infrastructure for the review-tracker — plan
-> Status: DRAFT — revision R2 pending approval (R1 was APPROVED by user on 2026-11-28 at 9157af4)
+> Status: APPROVED by user on 2026-11-29 (revision R2 approved by the operator, relayed by the program orchestrator, at 477945b; R1 was approved on 2026-11-28 at 9157af4; codex's R2 fixes were not re-checked)
 
 ## Revision R2 (2026-11-29, for the follow-up build)
 
