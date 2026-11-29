@@ -106,6 +106,8 @@ FAILS=$(print -r -- "$OUT" | grep -v '^COVER\|^SUMMARY' | head -60)
 check "the same driver against the real tools: invariants, next[0] and the close hold there too" "\"sequences\":${#REAL},\"failed\":0," "$SUM ${FAILS:+
 $FAILS}"
 check "…and runs reach complete through the real gate run" 'yes' "$( (( $(num "$SUM" .complete) > 0 )) && print yes || print no)"
+# F-001: every real-server child's own SUMMARY reports mode real (the seeds and the count alone do not show where it ran)
+check "…and each of those children reports mode real in its own summary" "{\"real\":${#REAL},\"total\":${#REAL}}" "$(print -r -- "$OUT" | sed -n 's/^SUMMARY //p' | jq -sc '{real:(map(select(.mode=="real"))|length),total:length}')"
 print "real server: $(num "$SUM" '"\(.sequences) sequences, \(.steps) steps, \(.calls) tool calls (\(.refused) refused), \(.complete) complete, \(.wave_cap) wave_cap, \(.seconds) s"')"
 
 # ---- on top of the checks above: generator 2, the corpus replay and the scratch directory ----
