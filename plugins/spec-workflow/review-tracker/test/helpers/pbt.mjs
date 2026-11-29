@@ -229,6 +229,12 @@ function check(name, arb, predicate, { classOf, seed, numRuns = 100 } = {}, cfg 
 // replay selection such as RT_PBT_PROPERTY/RT_PBT_PATH cannot select, fail or reshape them), print no PBT-REPLAY line, and are never
 // subject to `selected`.
 export const UNSELECTED = Object.freeze({ unselected: true });
+// Receipts: runProperty itself records every run it completes (before it prints or throws for a failing property), under the name it was
+// called with. kind is "property" (a property under test), "control" (expectFailure) or "calibration" (UNSELECTED). A suite that must
+// prove its properties went through the runner reads these, never its own bookkeeping: a property that evaluates its predicate any
+// other way leaves no receipt. A run that breaks a count rule throws before it is recorded.
+export const RECEIPTS = [];
+export const receiptsOf = (name) => RECEIPTS.filter((r) => r.name === name);
 export function runProperty(name, arb, predicate, options = {}) {
   const { context, expectFailure, ...rest } = options;
   const control = expectFailure === true;
@@ -236,6 +242,7 @@ export function runProperty(name, arb, predicate, options = {}) {
   if (context !== undefined && !calibration) throw new Error(`property ${name}: unknown context (use UNSELECTED)`);
   if (!control && !calibration && !selected(name)) throw new Error(`property ${name} is not selected: RT_PBT_PROPERTY=${CONFIG.property}`);
   const result = check(name, arb, predicate, rest, control || calibration ? PINNED : CONFIG);
+  RECEIPTS.push({ name, kind: control ? "control" : calibration ? "calibration" : "property", seed: result.seed, numRuns: result.numRuns, evaluated: result.evaluated, failed: result.failed, root: CONFIG.trackerRoot });
   if (control) {
     if (!result.failed) throw new Error(`control ${name} was expected to fail and held for all ${result.evaluated} cases`);
     return result;

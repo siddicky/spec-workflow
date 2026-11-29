@@ -29,7 +29,7 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { checkWith, classPreserving, COPY_MARKER, fc, importRT, makeTrackerCopy, readPbtEnv, runProperty, selected, UNSELECTED } from "./helpers/pbt.mjs";
+import { checkWith, classPreserving, COPY_MARKER, fc, importRT, makeTrackerCopy, readPbtEnv, RECEIPTS, runProperty, selected, trackerRoot, UNSELECTED } from "./helpers/pbt.mjs";
 import { childEnv, execGuard, nodeReportLog } from "./helpers/node-report.mjs";
 
 const { checkResult } = await importRT("bin/check-delta.mjs");
@@ -744,18 +744,19 @@ t("P-6.4 calibration: the wrapper resolver names the command a real shell runs, 
 });
 
 t("P-6.10 modelOf is a pure function of the generated run, and counts what executed", (ctx, end) => {
-  const sample = fc.sample(anyRun, { seed: 6010, numRuns: 300 });
-  const frozen = sample.map((run) => JSON.stringify(run));
   const titlesSeen = { matched: 0, dropped: 0 };
-  for (const [i, run] of sample.entries()) {
+  // the generated cases go through runProperty (a calibration run), which leaves the receipt P-6.11 asks for
+  runProperty("P-6.10-model-pure", anyRun, (run) => {
+    const frozen = JSON.stringify(run);
     const a = modelOf(run), b = modelOf(JSON.parse(JSON.stringify(run)));
     assert.deepEqual(a, b, "the model reads the run only");
-    assert.equal(JSON.stringify(run), frozen[i], "the model does not change the run");
+    assert.equal(JSON.stringify(run), frozen, "the model does not change the run");
     // counted again here from what the case emitted (see commandCount): a test counts only when the command it ran under lets it through
     if (patternsOf(run).length) for (const x of run.files.flatMap((f) => (f.kind === "tests" ? f.tests : []))) titlesSeen[runsTest(run, x) ? "matched" : "dropped"]++;
     assert.equal(a.qualifying, commandCount(run), `${wrappedCmd(run)}`);
     assert.equal(a.zeroCase === null, a.qualifying > 0);
-  }
+    return true;
+  }, { classOf, numRuns: 300, seed: 6010, context: UNSELECTED });
   assert.ok(titlesSeen.matched > 50 && titlesSeen.dropped > 50, `the generator emits titles that match and titles that do not: ${JSON.stringify(titlesSeen)}`);
   // spelled-out cases: skipped, pending, todo and cached results never qualify
   const base = run1([]);
@@ -799,9 +800,11 @@ t("P-6.10 modelOf is a pure function of the generated run, and counts what execu
 });
 
 t("P-6.10 the count modelOf gives is the count the emitted command and the reporter's own log show, for every kind of row", (ctx, end) => {
-  const sample = [...fc.sample(anyRun, { seed: 6015, numRuns: 800 }), ...fc.sample(zeroRun, { seed: 6016, numRuns: 300 })];
+  const sample = [];
   const seen = { logs: 0, filterFlags: {}, scripts: { backed: 0, missing: 0 }, pipes: { kept: 0, masked: 0 } };
-  for (const run of sample) {
+  // the generated cases go through runProperty (a calibration run per generator), which leaves the receipts P-6.11 asks for
+  const crossCheck = (run) => {
+    sample.push(run);
     const model = modelOf(run), cmd = wrappedCmd(run);
     // the runner the resolved command is, is the one the generator drew for it, and none when the script runs no test runner or is missing
     assert.equal(resolutionOf(run).runner, run.notRunner || !innerRuns(run) ? null : run.reporter, `${cmd}: ${JSON.stringify(supportOf(run))}`);
@@ -825,7 +828,10 @@ t("P-6.10 the count modelOf gives is the count the emitted command and the repor
       if (run.shape === "log") assert.equal(exitOf(run), run.pipefail ? (failedOf(run) ? 1 : 0) : 0, `a pipe reports the command's exit only with pipefail: ${cmd}`);
       seen.pipes[run.pipefail ? "kept" : "masked"]++;
     }
-  }
+    return true;
+  };
+  runProperty("P-6.10-count-crosscheck", anyRun, crossCheck, { classOf, numRuns: 800, seed: 6015, context: UNSELECTED });
+  runProperty("P-6.10-count-crosscheck-zero", zeroRun, crossCheck, { classOf, numRuns: 300, seed: 6016, context: UNSELECTED });
   assert.ok(seen.logs > 500, JSON.stringify(seen));
   assert.deepEqual(Object.keys(seen.filterFlags).sort(), Object.keys(FILTERS).sort(), `every reporter that takes a filter has rows whose command carries it: ${JSON.stringify(seen)}`);
   for (const n of [seen.scripts.backed, seen.scripts.missing, seen.pipes.kept, seen.pipes.masked]) assert.ok(n > 10, JSON.stringify(seen));
@@ -858,13 +864,14 @@ t("P-6.10 every row is built valid: the control row (the same row with an execut
   fs.writeFileSync(LOG, log);
   assert.equal(checkResult({ cmd: wrappedCmd(twin), check_kind: "manual_evidence" }, { exit: 0, log: LOG }, { revision: REVISION }).acceptance_valid, false, "without its evidence the same row is refused for another reason");
   let rows = 0;
-  for (const run of fc.sample(anyRun, { seed: 6014, numRuns: 400 })) {
+  runProperty("P-6.10-control-rows", anyRun, (run) => {
     for (const strict of [false, true]) {
       const row = { ...run, strict };
       assert.equal(controlProblem(judge, row), null);
       rows++;
     }
-  }
+    return true;
+  }, { classOf, numRuns: 400, seed: 6014, context: UNSELECTED });
   for (const reporter of REPORTER_NAMES) for (const kind of KINDS) for (let wrap = 0; wrap < WRAPS.length; wrap++) {
     const run = { ...run1([]), reporter, kind, wrap, verbose: wrap % 2 === 0 };
     for (const strict of [false, true]) { assert.equal(controlProblem(judge, { ...run, strict }), null, `${reporter}, ${kind}, wrap ${wrap}`); rows++; }
@@ -1494,20 +1501,176 @@ t("P-6.8 the guard credits a body only when it reached its last statement, so an
   end();
 });
 
+// ---- Independent expectations. These lists are written by hand from the plan's pins (P-6.1 to P-6.11) and are never computed from what this
+// file registers: a registration that is removed, renamed or added must be removed, renamed or added here too, or the guard fails.
+// The property tests (registered with property(); each is a todo when it names a known issue):
+const EXPECTED_PROPERTIES = Object.freeze([
+  "P-6.1 P1",
+  "P-6.2 P1-ordinary",
+  "P-6.2 P1-ordinary-skipped (known issue)",
+  "P-6.9 P1-node-kinds",
+  "P-6.3 P2",
+  "P-6.3 P2-masked-pipe (known issue KI-5)",
+  "P-6.4 P3",
+  "P-6.4 P3-control",
+  "P-6.5 P4",
+]);
+// The other tests (registered with t()):
+const EXPECTED_TESTS = Object.freeze([
+  "P-6.4 calibration: the Node log builders match what the installed node prints, and get the same verdict",
+  "P-6.4 calibration: the wrapper resolver names the command a real shell runs, and a missing script prints what the model says",
+  "P-6.10 modelOf is a pure function of the generated run, and counts what executed",
+  "P-6.10 the count modelOf gives is the count the emitted command and the reporter's own log show, for every kind of row",
+  "P-6.10 every row is built valid: the control row (the same row with an executed test) is accepted for every reporter, kind and wrapping",
+  "P-6.10 a parser stub that reports a positive count and accepts every row makes P1 fail, and one that refuses every row fails the control",
+  "P-6.3 P2 fails on a receipt that credits a masked pipe or treats a wrapper unlike the plain command",
+  "P-6.5 P4's controls are each runner's own output, a script with no test runner has none, and a receipt that accepts free text fails P4",
+  "P-6.6 this file uses nothing from the checker's module but checkResult, and calls no fast-check runner",
+  "P-6.7 a bad RT_PBT_RUNS, RT_PBT_SEED, RT_PBT_PATH or RT_TRACKER_ROOT throws, naming the variable",
+  "P-6.7 the suite itself throws on a bad value, in a fresh process",
+  "P-6.7 a directory that replaced a private copy at its registered path is refused, whatever it holds",
+  "P-6.7 every child runner helper removes RT_TRACKER_ROOT, RT_ALLOW_TRACKER_ROOT, RT_TD, RT_IMPL_SEQ_DIR and NODE_TEST_CONTEXT from the child's environment",
+  "P-6.8 a passing full run evaluates exactly its run count, a failing run reports a counterexample, a saved-path replay evaluates one case",
+  "P-6.8 with RT_PBT_PROPERTY set only that property is registered, and the first class of a failure is kept",
+  "P-6.8 the guard credits a body only when it reached its last statement, so an early return fails it",
+  "P-6.11 every property in this file runs through runProperty, and no fast-check runner is called outside pbt.mjs",
+  "P-6.11 a todo property must name an approved known issue: exactly KI-2 and KI-5, and KI-99 (or a bare todo) fails the run",
+]);
+// The tests above that call runProperty themselves (controls and calibrations), and the receipt names each must leave.
+const EXPECTED_RUNNER_USERS = Object.freeze({
+  // the generated-case tests registered through t(): each draws its cases through runProperty
+  "P-6.10 modelOf is a pure function of the generated run, and counts what executed": ["P-6.10-model-pure"],
+  "P-6.10 the count modelOf gives is the count the emitted command and the reporter's own log show, for every kind of row": ["P-6.10-count-crosscheck", "P-6.10-count-crosscheck-zero"],
+  "P-6.10 every row is built valid: the control row (the same row with an executed test) is accepted for every reporter, kind and wrapping": ["P-6.10-control-rows"],
+  "P-6.10 a parser stub that reports a positive count and accepts every row makes P1 fail, and one that refuses every row fails the control": [
+    "P1-stub-control", "P1-ordinary-stub-control", "P1-node-kinds-stub-control", "P1-known-issue-stub-control",
+    "P1-refuser-control", "P1-ordinary-refuser-control", "P1-node-kinds-refuser-control",
+  ],
+  "P-6.3 P2 fails on a receipt that credits a masked pipe or treats a wrapper unlike the plain command": ["P2-masked-pipe-control", "P2-wrapper-control", "P2-masked-failure-refused", "P2-masked-failure-credited"],
+  "P-6.5 P4's controls are each runner's own output, a script with no test runner has none, and a receipt that accepts free text fails P4": ["P4-lenient-control", "P4-script-control"],
+  "P-6.8 with RT_PBT_PROPERTY set only that property is registered, and the first class of a failure is kept": ["count-control", "count-marked", "count-unselected"],
+});
+const propertyName = (title) => title.replace(/^P-6\.\d+ /, "");
+// a run is narrowed to some tests (--test-name-pattern) when node passes the pattern on to this file's process
+const NARROWED = process.execArgv.some((a) => a === "--test-name-pattern" || a.startsWith("--test-name-pattern="));
+
+// What the declared tests must be, compared with exact equality against the hand-written lists. A full run declares every expected test
+// and property; a replay (`replay` is RT_PBT_PROPERTY) declares every expected test and exactly the one property it names, and a selector
+// that names no expected property is itself a problem. Problems are short sentences; none means the inventory is exactly right.
+function inventoryProblems(declared, { replay, properties = EXPECTED_PROPERTIES, tests = EXPECTED_TESTS } = {}) {
+  const problems = [];
+  let target = properties;
+  if (replay !== undefined) {
+    target = properties.filter((title) => propertyName(title) === replay);
+    if (target.length !== 1) problems.push(`RT_PBT_PROPERTY=${JSON.stringify(replay)} matches no property of this file`);
+  }
+  const want = [...tests, ...target];
+  for (const title of want) if (!declared.includes(title)) problems.push(`not registered: ${title}`);
+  for (const title of new Set(declared)) if (!want.includes(title)) problems.push(`registered but not expected: ${title}`);
+  for (const title of new Set(declared)) if (declared.filter((x) => x === title).length > 1) problems.push(`registered ${declared.filter((x) => x === title).length} times: ${title}`);
+  return problems;
+}
+
+// The runProperty receipts every wanted name must have: [{name, kind?}] against RECEIPTS-like records. A receipt counts only when
+// runProperty wrote it (RECEIPTS is filled by helpers/pbt.mjs and nowhere else), it evaluated at least one case and, when a kind is
+// asked for, has that kind. Entering a test body, or ending its callback, leaves no receipt.
+function receiptProblems(wanted, receipts) {
+  return wanted.filter(({ name, kind }) => !receipts.some((r) => r.name === name && r.evaluated >= 1 && (kind === undefined || r.kind === kind)))
+    .map(({ name, kind }) => `no runProperty receipt for ${name}${kind ? ` (kind ${kind})` : ""}`);
+}
+
+// Every generated-case test registered through t() must be a registered test and have receipt names to answer for.
+const unlistedGeneratedTests = (generated, users, tests) => generated.filter((title) => !tests.includes(title) || !(users[title]?.length > 0))
+  .map((title) => `not tied to a runProperty receipt: ${title}`);
+
+// Every JS source under the test directory except vendored node_modules: [relative path, absolute path].
+function testSources(dir, rel = "") {
+  const out = [];
+  for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (e.name === "node_modules") continue;
+    const r = rel ? `${rel}/${e.name}` : e.name, full = path.join(dir, e.name);
+    if (e.isDirectory()) out.push(...testSources(full, r));
+    else if (/\.(?:mjs|cjs|js|mts|cts|ts)$/.test(e.name)) out.push([r, full]);
+  }
+  return out;
+}
+// a direct use of fast-check's runners or property builders, or an import of the library, in the code (not the comments) of `src`
+function directRunnerProblems(src) {
+  const code = codeOf(src);
+  const problems = [];
+  if (new RegExp(`\\b${F}\\s*\\.\\s*(?:${["assert", "check", "(?:async)?[Pp]roperty", "asyncAssert"].join("|")})\\b|\\b${F}\\s*\\[|\\}\\s*=\\s*${F}\\b`).test(code)) problems.push("runs or builds a property without runProperty");
+  if (new RegExp(`(?:from|import\\s*\\(|require\\s*\\()\\s*["'\`]${escapeRe(FC)}["'\`]`).test(code)) problems.push("imports the property library directly instead of through pbt.mjs");
+  return problems;
+}
+// every test file and helper under `dir` (not vendored code) except the runner's own module `except`: "file: problem"
+const directRunnerFindings = (dir, except) => testSources(dir).filter(([rel]) => rel !== except)
+  .flatMap(([rel, full]) => directRunnerProblems(fs.readFileSync(full, "utf8")).map((p) => `${rel}: ${p}`));
+
 // ---- P-6.11 every property in this file went through runProperty
-t("P-6.11 every property in this file runs through runProperty, and no fast-check runner is called outside pbt.mjs", (ctx, end) => {
+t("P-6.11 every property in this file runs through runProperty, and no fast-check runner is called outside pbt.mjs", async (ctx, end) => {
+  // 1. receipts: runProperty itself records each run; a property counts only with its own receipt, whatever its body did
   assert.deepEqual([...startedProperties].filter((name) => !ranProperties.has(name)), [], "a property whose body ran but never went through runProperty");
+  const wantedProperties = (NARROWED ? EXPECTED_PROPERTIES.filter((title) => startedProperties.has(propertyName(title))) : EXPECTED_PROPERTIES.filter((title) => selected(propertyName(title))))
+    .map((title) => ({ name: propertyName(title), kind: "property" }));
+  const wantedUsers = Object.entries(EXPECTED_RUNNER_USERS).filter(([title]) => !NARROWED || guard.finished.has(title)).flatMap(([, names]) => names.map((name) => ({ name })));
+  assert.deepEqual(receiptProblems([...wantedProperties, ...wantedUsers], RECEIPTS), [], "a declared property or control that left no receipt from runProperty");
+  // every generated-case test registered through t() (the hand-written list below) is one of the runner users above, so it needs a receipt too
+  const GENERATED_T_TESTS = [
+    "P-6.10 modelOf is a pure function of the generated run, and counts what executed",
+    "P-6.10 the count modelOf gives is the count the emitted command and the reporter's own log show, for every kind of row",
+    "P-6.10 every row is built valid: the control row (the same row with an executed test) is accepted for every reporter, kind and wrapping",
+  ];
+  assert.deepEqual(unlistedGeneratedTests(GENERATED_T_TESTS, EXPECTED_RUNNER_USERS, EXPECTED_TESTS), [], "a generated-case t() test that is not tied to a runProperty receipt");
+  assert.deepEqual(unlistedGeneratedTests(GENERATED_T_TESTS, { [GENERATED_T_TESTS[0]]: ["x"] }, EXPECTED_TESTS), GENERATED_T_TESTS.slice(1).map((title) => `not tied to a runProperty receipt: ${title}`), "a generated-case test dropped from the runner users is found");
+  // the registrations in the source are the expected ones (the count of the hand-written list, not of what this run registered)
   const src = fs.readFileSync(SELF, "utf8");
-  // every property call site registers one property, and each is registered unless RT_PBT_PROPERTY narrows the file to one
-  const sites = [...codeOf(src).matchAll(/^property\(\s*"P-6\.\d+"/gm)].length;
-  assert.ok(sites >= 8, `${sites} property call sites`);
-  if (!process.env.RT_PBT_PROPERTY) assert.equal(declaredProperties.length, sites);
-  else assert.ok(declaredProperties.length <= 1);
+  assert.equal([...codeOf(src).matchAll(/^property\(\s*"P-6\.\d+"/gm)].length, EXPECTED_PROPERTIES.length, "property call sites in this file");
+  // 2. no direct runner in this file, in any other test file or in any helper (vendored node_modules aside), and pbt.mjs holds the one
   assert.deepEqual(independenceProblems(src), []);
+  assert.deepEqual(directRunnerFindings(HERE, "helpers/pbt.mjs"), []);
   const pbt = fs.readFileSync(path.join(HERE, "helpers", "pbt.mjs"), "utf8");
-  const run = new RegExp(`\\bfc\\.${["check"].join("")}\\(`);
+  const run = new RegExp(`\\b${F}\\.${["check"].join("")}\\(`);
   assert.ok(run.test(pbt), "pbt.mjs holds the one place that runs a property");
-  assert.ok(!new RegExp(`\\bfc\\.${["assert"].join("")}\\(`).test(codeOf(pbt)), "and it calls no assert-style runner either");
+  assert.ok(!new RegExp(`\\b${F}\\.${["assert"].join("")}\\(`).test(codeOf(pbt)), "and it calls no assert-style runner either");
+
+  // controls. A fixture property registered the way property() registers one, which evaluates its predicate itself instead of calling
+  // runProperty, leaves no receipt and is refused; the same fixture through runProperty is accepted.
+  const fixture = (name, bypass) => {
+    const predicate = (n) => n >= 0;
+    if (bypass) for (const value of fc.sample(fc.nat(), { seed: 7, numRuns: 10 })) assert.ok(predicate(value));
+    else runProperty(name, fc.nat(), predicate, { numRuns: 10, context: UNSELECTED });
+    return { name, kind: "calibration" };
+  };
+  assert.deepEqual(receiptProblems([fixture("fixture-routed", false)], RECEIPTS), [], "a fixture through runProperty is accepted");
+  const bypassed = fixture("fixture-bypass", true);
+  assert.deepEqual(receiptProblems([bypassed], RECEIPTS), ["no runProperty receipt for fixture-bypass (kind calibration)"], "a fixture that bypasses runProperty is refused");
+  assert.deepEqual(RECEIPTS.filter((r) => r.name === "fixture-bypass"), []);
+  // a t()-registered generated-case test whose cases come from fc.sample, never through runProperty, leaves no receipt: its title is refused
+  // even though its body ran to its last statement; the same test through runProperty is accepted
+  const tGuard = execGuard();
+  const tBypass = tGuard.wrap("fixture-t-bypass", (_ctx, done) => { for (const v of fc.sample(fc.nat(), { seed: 8, numRuns: 5 })) assert.ok(v >= 0); done(); });
+  const tRouted = tGuard.wrap("fixture-t-routed", (_ctx, done) => { runProperty("fixture-t-routed-receipt", fc.nat(), (v) => v >= 0, { numRuns: 5, context: UNSELECTED }); done(); });
+  await tBypass({}); await tRouted({});
+  assert.deepEqual(tGuard.problems(), [], "both fixture bodies ran to their last statement");
+  const tUsers = { "fixture-t-bypass": ["fixture-t-bypass-receipt"], "fixture-t-routed": ["fixture-t-routed-receipt"] };
+  assert.deepEqual(receiptProblems(Object.values(tUsers).flat().map((name) => ({ name })), RECEIPTS), ["no runProperty receipt for fixture-t-bypass-receipt"], "a t() property with no runProperty record fails");
+  // a receipt of another kind, or one that evaluated nothing, or a forged record handed in, does not stand in for a property's receipt
+  assert.equal(receiptProblems([{ name: "fixture-routed", kind: "property" }], RECEIPTS).length, 1, "a calibration receipt is not a property receipt");
+  assert.equal(receiptProblems([{ name: "x", kind: "property" }], [{ name: "x", kind: "property", evaluated: 0 }]).length, 1, "a receipt that evaluated no case does not count");
+  assert.deepEqual(receiptProblems([{ name: "x", kind: "property" }], [{ name: "x", kind: "property", evaluated: 3 }]), []);
+  // the source scan refuses each direct use, in test files and in helpers, and ignores comments and vendored code
+  const callOf = (fn) => `${F}.${fn}(arb, () => true);\n`;
+  for (const bad of [callOf("assert"), callOf("check"), callOf("property"), callOf("asyncProperty"), callOf("asyncAssert"), `${F}["${"assert"}"](p);\n`, `const { ${"check"} } = ${F};\n`, `import ${F} from "${FC}";\n`]) {
+    assert.notDeepEqual(directRunnerProblems(bad), [], bad);
+  }
+  for (const good of [`const v = ${F}.sample(${F}.nat(), 3);\n`, `// ${F}.${"assert"}(p)\n`, `const s = "${F} is a word";\n`]) assert.deepEqual(directRunnerProblems(good), [], good);
+  const tree = fs.mkdtempSync(path.join(os.tmpdir(), "p611-tree-"));
+  ctx.after(() => fs.rmSync(tree, { recursive: true, force: true }));
+  for (const [rel, text] of Object.entries({
+    "helpers/pbt.mjs": callOf("check"), "helpers/other.mjs": callOf("property"), "some.test.mjs": callOf("assert"), "sub/dir/deep.test.mjs": callOf("check"),
+    "ok.test.mjs": `const v = ${F}.sample(${F}.nat(), 3);\n`, "node_modules/vendored/index.js": callOf("assert"), "notes.txt": callOf("assert"),
+  })) { fs.mkdirSync(path.dirname(path.join(tree, rel)), { recursive: true }); fs.writeFileSync(path.join(tree, rel), text); }
+  assert.deepEqual(directRunnerFindings(tree, "helpers/pbt.mjs").map((x) => x.split(":")[0]).sort(), ["helpers/other.mjs", "some.test.mjs", "sub/dir/deep.test.mjs"], "every unvendored file but the runner's module is scanned");
   end();
 });
 
@@ -1531,8 +1694,30 @@ t("P-6.11 a todo property must name an approved known issue: exactly KI-2 and KI
 });
 
 // R-exec: every declared test reached its last statement. A known-issue todo is excused when it ran and failed with a counterexample or held.
+// The inventory of declared tests is the hand-written one above, compared by exact equality (a full run, or a replay of one property).
 test("guard: executed-count", () => {
+  const replay = readPbtEnv(process.env).property;
+  assert.deepEqual(inventoryProblems(guard.declared.map((d) => d.name), { replay }), [], "the declared tests are not the expected ones");
   assert.deepEqual(guardProblems(guard, knownIssueOutcome, todoTitles), [], "declared tests that did not run to their last assertion");
-  for (const title of todoTitles) assert.ok(ranProperties.has(title.replace(/^P-6\.\d+ /, "")), `${title}: the known-issue property did not run`);
-  assert.ok(guard.declared.length >= 8, `${guard.declared.length} declared tests`);
+  for (const title of todoTitles) assert.ok(ranProperties.has(propertyName(title)), `${title}: the known-issue property did not run`);
+  // every expected property ran through runProperty and every control left its receipt (the P-6.11 rule, whatever the run was narrowed to)
+  const target = EXPECTED_PROPERTIES.filter((title) => replay === undefined || propertyName(title) === replay).map((title) => ({ name: propertyName(title), kind: "property" }));
+  assert.deepEqual(receiptProblems([...target, ...Object.values(EXPECTED_RUNNER_USERS).flat().map((name) => ({ name }))], RECEIPTS), []);
+  // controls: an omitted registration, an unexpected one, a duplicate and a replay selector that matches no property are each refused
+  const full = [...EXPECTED_TESTS, ...EXPECTED_PROPERTIES];
+  assert.deepEqual(inventoryProblems(full), [], "the exact inventory of a full run is accepted");
+  assert.deepEqual(inventoryProblems(full.filter((title) => title !== EXPECTED_PROPERTIES[0])), [`not registered: ${EXPECTED_PROPERTIES[0]}`], "an omitted property registration");
+  assert.deepEqual(inventoryProblems(full.filter((title) => title !== EXPECTED_TESTS[5])), [`not registered: ${EXPECTED_TESTS[5]}`], "an omitted t() registration");
+  assert.deepEqual(inventoryProblems([...full, "P-6.99 extra"]), ["registered but not expected: P-6.99 extra"], "an added registration");
+  assert.equal(inventoryProblems([...full, EXPECTED_TESTS[0]]).length, 1, "a registration made twice");
+  assert.equal(inventoryProblems(full, { replay: "P1" }).length, EXPECTED_PROPERTIES.length - 1, "a replay of P1 that registered every property");
+  const one = [...EXPECTED_TESTS, "P-6.1 P1"];
+  assert.deepEqual(inventoryProblems(one, { replay: "P1" }), [], "a replay registers every test and exactly the selected property");
+  assert.equal(inventoryProblems(EXPECTED_TESTS, { replay: "P1" }).length, 1, "a replay that registered nothing for its selector");
+  assert.match(inventoryProblems(EXPECTED_TESTS, { replay: "no-such-property" }).join("\n"), /matches no property/, "a replay selector that matches no property");
+  assert.match(inventoryProblems(one, { replay: "P" }).join("\n"), /matches no property/, "a selector is the whole property name, not a prefix");
+  assert.ok(inventoryProblems(EXPECTED_TESTS.slice(1), { replay: "P1" }).length >= 2);
+  // what a run of this file tells its reader (P-10.8 reads it): the checkout it tested and the seeds its properties ran with
+  const seeds = Object.fromEntries(RECEIPTS.filter((r) => r.kind === "property").map((r) => [r.name, r.seed]));
+  console.log(`PBT-RUN ${JSON.stringify({ root: trackerRoot(), seeds })}`);
 });
