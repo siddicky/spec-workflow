@@ -11,7 +11,7 @@ export const REPORTERS = ["spec", "tap"];
 // R-child: the environment of every child process a test starts. A child never inherits an override that could point it at another
 // checkout (RT_TRACKER_ROOT, RT_ALLOW_TRACKER_ROOT, RT_TD, RT_IMPL_SEQ_DIR), the property runner's pins (RT_PBT_*), git's own location
 // variables (GIT_*), nor the test runner's context (NODE_TEST_CONTEXT). `extra` is added after the scrub.
-export const CHILD_ENV_SCRUBBED = /^(?:NODE_TEST_CONTEXT|RT_TD|RT_TRACKER_ROOT|RT_ALLOW_TRACKER_ROOT|RT_IMPL_SEQ_DIR|RT_PBT_[A-Z_]+|RT_S01_OUT|GIT_[A-Z_]+)$/;
+export const CHILD_ENV_SCRUBBED = /^(?:NODE_TEST_CONTEXT|RT_TD|RT_TRACKER_ROOT|RT_ALLOW_TRACKER_ROOT|RT_TRACKER_COPY_HANDOFF|RT_IMPL_SEQ_DIR|RT_PBT_[A-Z_]+|RT_S01_OUT|GIT_[A-Z_]+)$/;
 export function childEnv(extra = {}, source = process.env) {
   const env = {};
   for (const [k, v] of Object.entries(source)) if (!CHILD_ENV_SCRUBBED.test(k)) env[k] = v;

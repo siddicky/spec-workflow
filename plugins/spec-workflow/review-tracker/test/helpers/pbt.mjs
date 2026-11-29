@@ -13,6 +13,10 @@
 //                     file `.rt-tracker-copy`, registered by its real path, device and inode and by a random token kept in memory
 //                     and written into the marker, so a directory that replaced it at the same path is refused, marked or not. Any other value, such as a
 //                     developer's other git checkout, throws.
+//   RT_TRACKER_COPY_HANDOFF  how a fresh child process (which has no memory of its parent's registration) is given a copy: the parent
+//                     passes handoffEnv(copy), JSON of the copy's real path, device, inode and token. The child accepts RT_TRACKER_ROOT only
+//                     when its real path, device, inode and the token in the copy's `.s01-private-copy` file all match the variable.
+//                     Without the variable, a directory this process did not make itself is refused.
 // A failing property prints one line, `PBT-REPLAY {"property":…,"seed":…,"path":…,"counterexample":…}`, which holds what a fresh
 // process needs to replay it (RT_PBT_SEED, RT_PBT_PATH, RT_PBT_PROPERTY).
 //
@@ -34,6 +38,10 @@ export { fc };
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const DEFAULT_TRACKER_ROOT = path.resolve(HERE, "..", "..");
 export const COPY_MARKER = ".rt-tracker-copy";
+// The parent-to-child handoff of a private copy: the file the parent writes into the copy ({token, dev, ino}) and the one environment
+// variable that carries the same values to a fresh child process ({root, dev, ino, token}, JSON).
+export const HANDOFF_FILE = ".s01-private-copy";
+export const HANDOFF_ENV = "RT_TRACKER_COPY_HANDOFF";
 
 const bad = (name, value, why) => new Error(`${name}=${JSON.stringify(value)}: ${why}`);
 
@@ -78,7 +86,7 @@ function trackerRootOf(env) {
   if (env.RT_TRACKER_ROOT === undefined) return DEFAULT_TRACKER_ROOT;
   const v = env.RT_TRACKER_ROOT;
   if (env.RT_ALLOW_TRACKER_ROOT !== "1") throw bad("RT_TRACKER_ROOT", v, "is honoured only together with RT_ALLOW_TRACKER_ROOT=1");
-  return privateCopy("RT_TRACKER_ROOT", v);
+  return privateCopy("RT_TRACKER_ROOT", v, env);
 }
 
 // Every private tracker copy this process made, by real path. The registration is bound to the directory itself, not to its path: it
@@ -94,13 +102,34 @@ export function makeTrackerCopy(prefix = "rt-tracker-copy-") {
   const token = crypto.randomBytes(32).toString("hex");
   fs.writeFileSync(path.join(dir, COPY_MARKER), token);
   const { dev, ino } = fs.statSync(dir);
+  fs.writeFileSync(path.join(dir, HANDOFF_FILE), JSON.stringify({ token, dev, ino }));
   MADE_HERE.set(dir, { dev, ino, token });
   return dir;
 }
 
+// The value of HANDOFF_ENV that hands the private copy `dir` (one this process made, still genuine) to a child process. Throws for any other directory.
+export function handoffEnv(dir) {
+  const root = privateCopy("handoffEnv", dir, {});
+  const { dev, ino, token } = MADE_HERE.get(root);
+  return JSON.stringify({ root, dev, ino, token });
+}
+
+// whether `root` is the copy that the handoff in `env` names: same real path, device and inode, and a regular handoff file holding the same token
+function handedOver(root, env) {
+  let h;
+  try { h = JSON.parse(env[HANDOFF_ENV]); } catch { return false; }
+  if (!h || typeof h.token !== "string" || h.token.length < 32 || h.root !== root || !Number.isSafeInteger(h.dev) || !Number.isSafeInteger(h.ino)) return false;
+  try {
+    const dir = fs.statSync(root), file = fs.lstatSync(path.join(root, HANDOFF_FILE));
+    if (!dir.isDirectory() || dir.dev !== h.dev || dir.ino !== h.ino || !file.isFile()) return false;
+    const saved = JSON.parse(fs.readFileSync(path.join(root, HANDOFF_FILE), "utf8"));
+    return saved.token === h.token && saved.dev === h.dev && saved.ino === h.ino;
+  } catch { return false; }
+}
+
 // the real path of a private tracker copy: the very directory this process made with makeTrackerCopy (same real path, device and inode),
 // still under os.tmpdir() and still holding the marker file with the token it was made with
-function privateCopy(name, value) {
+function privateCopy(name, value, env = process.env) {
   let root, tmp;
   try { root = fs.realpathSync(path.resolve(value)); tmp = fs.realpathSync(os.tmpdir()); } catch { throw bad(name, value, "is not a directory"); }
   const inside = root !== tmp && root.startsWith(tmp + path.sep);
@@ -111,6 +140,7 @@ function privateCopy(name, value) {
     genuine = Boolean(made) && dir.isDirectory() && dir.dev === made.dev && dir.ino === made.ino
       && marker.isFile() && fs.readFileSync(path.join(root, COPY_MARKER), "utf8") === made.token;
   } catch {}
+  if (inside && !genuine && !made) genuine = handedOver(root, env);
   if (!inside || !genuine) throw bad(name, value, `must be a private tracker copy made by this process (makeTrackerCopy): the directory it made under ${tmp} holding ${COPY_MARKER}`);
   return root;
 }

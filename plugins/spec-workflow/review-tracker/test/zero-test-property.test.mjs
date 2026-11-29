@@ -1034,6 +1034,9 @@ const freeLog = fc.record({
 const P4 = (judgeFn = judge) => (c) => {
   const log = freeLogOf(c);
   const { cmd, runner } = c.command;
+  // every row, generated or written by hand, is checked first: a control that pairs a report with an exit its run would not end with
+  // (a passing report with a non-zero exit, a failing report with exit 0) is refused before either row reaches the judge
+  assert.equal(controlExitProblem(c), null, controlExitProblem(c) ?? "");
   // the command, the runner and the control it is judged with are one pairing: a control that is not what the command's own script prints is no control
   assert.equal(pairingProblem(c.command), null, pairingProblem(c.command) ?? "");
   // the control and the mutant are the same row but for the log: command, kind, mode and exit status are byte-equal, asserted here
@@ -1060,7 +1063,7 @@ const controlExitProblem = (c) => {
   if (failedOf(run) !== 0) return `${runner}'s control report shows a failure`;
   return c.exit === exitOf(run) ? null : `the control row pairs ${runner}'s passing report with exit ${c.exit}`;
 };
-const P4Generated = (judgeFn) => (c) => { assert.equal(controlExitProblem(c), null, controlExitProblem(c) ?? ""); return P4(judgeFn)(c); };
+const P4Generated = P4;
 property("P-6.5", "P4", freeLog, P4Generated(), { seed: 0x5eed05, numRuns: 300, classOf: (c) => `${c.kind}/${c.strict}/${c.command.cmd}` });
 
 t("P-6.5 P4's controls are each runner's own output, a script with no test runner has none, and a receipt that accepts free text fails P4", (ctx, end) => {
