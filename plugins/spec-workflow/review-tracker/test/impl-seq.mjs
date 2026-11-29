@@ -31,6 +31,7 @@
 //                          [--gen 1|2] [--no-shrink] [--shrink-candidates <n>] [--shrink-seconds <s>]
 //                          [--record-tapes <dir>] [--trans] [--verbose]
 //                          | --self-test <spec.json>   (--server and --work are still required, and unused)
+//                          | --raw-probe               (prints one RAW line: what raw() removes from a tracker on this backend; no sequence runs)
 //   --gen          the generator version: 1 is the draw order the pinned seeds were found with, 2 adds pause,
 //                  unpause, set_unattended and retry_wave_verification (a tape or corpus file names its own)
 //   --record-tapes write the tape of every sequence that passes to <dir>/<mode>-<seed>.json (to make a corpus entry)
@@ -51,6 +52,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { checkInvariants, checkManifest, record } from "./impl-invariants.mjs";
+import { authoritative } from "./diagnostic-fields.mjs";
 
 const arg = (name, def) => {
   const i = process.argv.indexOf(`--${name}`);
@@ -370,11 +372,16 @@ class InProc {
   state() {
     return this.load(this.rid);
   }
+  // the run's authoritative state: the stored tracker JSON minus DIAGNOSTIC_FIELDS (diagnostic-fields.mjs)
   raw() {
-    const s = JSON.parse(this.runs.get(this.rid));
-    delete s.events;
-    delete s.revision;
-    return JSON.stringify(s);
+    return authoritative(JSON.parse(this.runs.get(this.rid)));
+  }
+  // --raw-probe: the stored tracker JSON, and a way to replace it
+  stored() {
+    return JSON.parse(this.runs.get(this.rid));
+  }
+  plant(s) {
+    this.runs.set(this.rid, JSON.stringify(s));
   }
   gate() {
     const id = this.state().gate_run_id;
@@ -504,11 +511,16 @@ class Real {
   state() {
     return JSON.parse(fs.readFileSync(this.tracker, "utf8"));
   }
+  // the run's authoritative state: the tracker file minus DIAGNOSTIC_FIELDS (diagnostic-fields.mjs)
   raw() {
-    const s = this.state();
-    delete s.events;
-    delete s.revision;
-    return JSON.stringify(s);
+    return authoritative(this.state());
+  }
+  // --raw-probe: the tracker file as stored, and a way to replace it
+  stored() {
+    return this.state();
+  }
+  plant(s) {
+    fs.writeFileSync(this.tracker, `${JSON.stringify(s, null, 2)}\n`);
   }
   gate() {
     const s = this.state();
@@ -1280,6 +1292,31 @@ if (startupStderr) {
   console.log(`  startup error: no sequence ran, so there is no counterexample to replay; it reproduces by starting the server (--server ${SERVER})`);
   await B.close();
   process.exit(1);
+}
+// --raw-probe: what raw() removes from a tracker, measured on this backend (no sequence runs). A run is created, its stored tracker is
+// given every DIAGNOSTIC_FIELDS field a value (and one field that is not diagnostic, "zz_probe"), and raw() is read back against it.
+// One line: RAW {mode, server_pid, removed: [fields the stored JSON has and raw() lacks], changed: [fields raw() holds with another
+// value], added: [fields raw() holds that the stored JSON lacks], kept: [zz_probe held unchanged]}. server_pid is the pid of the
+// server process (real mode) the stored tracker was written by and read through, null in-process.
+if (process.argv.includes("--raw-probe")) {
+  GEN = GEN_ARG;
+  const rid = await B.newRun(path.join(WORK, `${MODE}-raw-probe`), makePlan(rng(1)), { wave_cap: 40, lane_iter_cap: 2, max_lanes: 1 });
+  const planted = { ...B.stored(), events: [{ ts: "2026-01-01T00:00:00.000Z", cycle: 0, what: "probe" }], revision: 7, ready_log: [{ action: "probe" }], ready_ctx: { wave: null }, ready_log_dropped: 3, zz_probe: "kept" };
+  B.plant(planted);
+  const raw = JSON.parse(B.raw());
+  const has = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
+  const line = {
+    mode: MODE,
+    run_id: rid,
+    server_pid: B.child?.pid ?? null,
+    removed: Object.keys(planted).filter((k) => !has(raw, k)).sort(),
+    changed: Object.keys(raw).filter((k) => has(planted, k) && JSON.stringify(raw[k]) !== JSON.stringify(planted[k])).sort(),
+    added: Object.keys(raw).filter((k) => !has(planted, k)).sort(),
+    kept: raw.zz_probe === "kept",
+  };
+  await B.close();
+  console.log(`RAW ${JSON.stringify(line)}`);
+  process.exit(0);
 }
 const total = { sequences: 0, failed: 0, steps: 0, calls: 0, refused: 0, complete: 0, wave_cap: 0, ops: 0, followed: 0, probed: 0, resolved: 0, kinds: {}, cover: {}, trans: {} };
 const self = path.relative(process.cwd(), fileURLToPath(import.meta.url)) || fileURLToPath(import.meta.url);
