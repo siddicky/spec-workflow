@@ -991,10 +991,14 @@ const freeLine = fc.array(fc.oneof(word, fc.nat(999).map(String), fc.constantFro
 // pytest, and so on: one runner's output never stands in for another's). A command whose script runs no test runner (`node build.mjs`, a
 // build step, `node --version`) has no control, because no test output is what it produces: the receipt must refuse it, and there is no
 // executed test to accept. `expect` is the runner the case's author means the command to run; pairingProblem holds the two together.
-const controlLog = (runner) => logOf(twinOf({ ...run1([]), reporter: runner, verbose: true }));
+// The control's exit status is the one that run really ends with, read from the same run the log is built from: 0 when its report shows
+// only passes, non-zero when it shows a failure. Nothing pairs a passing report with an exit the runner would not give.
+const controlRunOf = (runner) => twinOf({ ...run1([]), reporter: runner, verbose: true });
+const controlLog = (runner) => logOf(controlRunOf(runner));
+const controlExit = (runner) => exitOf(controlRunOf(runner));
 const commandOf = (cmd, files, expect) => {
   const inner = resolveCommand(cmd, files), runner = inner === null ? null : runnerOf(inner);
-  return { cmd, files, inner, runner, expect, ...(runner === null ? {} : { control: controlLog(runner) }) };
+  return { cmd, files, inner, runner, expect, ...(runner === null ? {} : { control: controlLog(runner), controlExit: controlExit(runner) }) };
 };
 // What is wrong with a command's pairing of command, runner and control, null when it holds. It re-reads the command, so a case built by
 // hand (a control for another runner, a wrapper pointing at a script that runs no test runner) is found out.
@@ -1022,7 +1026,11 @@ const freeLogOf = (c) => `${c.lines.join("\n")}\n`;
 const freeLog = fc.record({
   lines: fc.array(freeLine, { maxLength: 8 }), kind: fc.constantFrom(...TEST_KINDS), exit: fc.constantFrom(0, 1), strict: fc.boolean(),
   command: fc.constantFrom(...P4_COMMANDS),
-}).filter((c) => !SUMMARY_WORDS.test(freeLogOf(c)));
+})
+  // a command with a control is judged on rows whose exit is the control's own (what its runner's passing report ends with); a command
+  // with no test runner has no report to agree with, so it keeps both exits
+  .map((c) => (c.command.runner === null ? c : { ...c, exit: c.command.controlExit }))
+  .filter((c) => !SUMMARY_WORDS.test(freeLogOf(c)));
 const P4 = (judgeFn = judge) => (c) => {
   const log = freeLogOf(c);
   const { cmd, runner } = c.command;
@@ -1042,7 +1050,18 @@ const P4 = (judgeFn = judge) => (c) => {
   assert.equal(verdict.accepted, false, `cmd ${JSON.stringify(cmd)}, files ${JSON.stringify(c.command.files)}, kind ${c.kind}\n${log}`);
   return true;
 };
-property("P-6.5", "P4", freeLog, P4(), { seed: 0x5eed05, numRuns: 300, classOf: (c) => `${c.kind}/${c.strict}/${c.command.cmd}` });
+// A generated case whose control pairs a report with an exit the runner would not give is no case: the control's report is a passing one,
+// so its exit is the one a passing run ends with, read from the very run that built the report. (P4 itself only holds the exit fixed
+// between control and mutant; the generator and this check are what make that exit the real one.)
+const controlExitProblem = (c) => {
+  const { runner } = c.command;
+  if (runner === null) return null;
+  const run = controlRunOf(runner);
+  if (failedOf(run) !== 0) return `${runner}'s control report shows a failure`;
+  return c.exit === exitOf(run) ? null : `the control row pairs ${runner}'s passing report with exit ${c.exit}`;
+};
+const P4Generated = (judgeFn) => (c) => { assert.equal(controlExitProblem(c), null, controlExitProblem(c) ?? ""); return P4(judgeFn)(c); };
+property("P-6.5", "P4", freeLog, P4Generated(), { seed: 0x5eed05, numRuns: 300, classOf: (c) => `${c.kind}/${c.strict}/${c.command.cmd}` });
 
 t("P-6.5 P4's controls are each runner's own output, a script with no test runner has none, and a receipt that accepts free text fails P4", (ctx, end) => {
   // every control log is what its runner's builder prints, and none is another runner's
@@ -1068,6 +1087,9 @@ t("P-6.5 P4's controls are each runner's own output, a script with no test runne
     { ...commandOf("env CI=1 echo built", {}, "unittest"), runner: "unittest", control: controlLog("unittest") },
     { ...commandOf("npm test", { "package.json": JSON.stringify({ scripts: { test: "node build.mjs" } }) }, null), control: controlLog("pytest") }, // a control on a command that has none
   ];
+  // a control row that pairs a passing report with a failing exit is no control: P4 refuses to judge it
+  assert.throws(() => P4Generated()({ command: controlOf("node-tap"), kind: "behavioral_test", strict: false, lines: ["built"], exit: 1 }), /passing report with exit 1/, "node-tap control with exit 1");
+  assert.deepEqual([...new Set(P4_COMMANDS.filter((x) => x.runner !== null).map((x) => x.controlExit))], [0], "every control's report is a passing one and exits 0");
   for (const c of forged) {
     assert.notEqual(pairingProblem(c), null, `${c.cmd}: ${JSON.stringify(c.files)} paired with ${c.runner} was accepted`);
     assert.throws(() => P4()({ command: c, kind: "behavioral_test", strict: false, lines: ["built"], exit: 0 }), /runs|control/, c.cmd);
@@ -1078,11 +1100,11 @@ t("P-6.5 P4's controls are each runner's own output, a script with no test runne
   assert.ok(none.some((x) => x.cmd === "npm test" && /node build\.mjs/.test(x.files["package.json"])), "the `node build.mjs` script is a case the receipt must not credit");
   // control: a receipt that accepts a log with no summary fails P4, on a row the model says executed nothing
   const lenient = (row) => (SUMMARY_WORDS.test(row.log) ? judge(row) : { accepted: true, reason: "no summary needed" });
-  const result = runProperty("P4-lenient-control", freeLog, P4(lenient), { classOf: (c) => `${c.kind}/${c.strict}/${c.command.cmd}`, numRuns: 100, expectFailure: true });
+  const result = runProperty("P4-lenient-control", freeLog, P4Generated(lenient), { classOf: (c) => `${c.kind}/${c.strict}/${c.command.cmd}`, numRuns: 100, expectFailure: true });
   assert.ok(!SUMMARY_WORDS.test(freeLogOf(result.counterexample)));
   // control: a receipt that credits npm test for a script that runs no test runner fails P4 on that row
   const crediting = (row) => (row.cmd === "npm test" && !SUMMARY_WORDS.test(row.log) ? { accepted: true, reason: "npm test credited" } : judge(row));
-  runProperty("P4-script-control", freeLog, P4(crediting), { classOf: (c) => `${c.kind}/${c.strict}/${c.command.cmd}`, numRuns: 200, expectFailure: true });
+  runProperty("P4-script-control", freeLog, P4Generated(crediting), { classOf: (c) => `${c.kind}/${c.strict}/${c.command.cmd}`, numRuns: 200, expectFailure: true });
   end();
 });
 

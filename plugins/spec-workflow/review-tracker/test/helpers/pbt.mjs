@@ -69,12 +69,16 @@ export function readPbtEnv(env = process.env) {
     needSeed("RT_PBT_PROPERTY");
     cfg.property = v;
   }
-  if (has("RT_TRACKER_ROOT")) {
-    const v = env.RT_TRACKER_ROOT;
-    if (env.RT_ALLOW_TRACKER_ROOT !== "1") throw bad("RT_TRACKER_ROOT", v, "is honoured only together with RT_ALLOW_TRACKER_ROOT=1");
-    cfg.trackerRoot = privateCopy("RT_TRACKER_ROOT", v);
-  }
+  cfg.trackerRoot = trackerRootOf(env);
   return cfg;
+}
+
+// The tracker root `env` selects: this checkout's, or (only with RT_ALLOW_TRACKER_ROOT=1) a private copy this process registered.
+function trackerRootOf(env) {
+  if (env.RT_TRACKER_ROOT === undefined) return DEFAULT_TRACKER_ROOT;
+  const v = env.RT_TRACKER_ROOT;
+  if (env.RT_ALLOW_TRACKER_ROOT !== "1") throw bad("RT_TRACKER_ROOT", v, "is honoured only together with RT_ALLOW_TRACKER_ROOT=1");
+  return privateCopy("RT_TRACKER_ROOT", v);
 }
 
 // Every private tracker copy this process made, by real path. The registration is bound to the directory itself, not to its path: it
@@ -113,10 +117,14 @@ function privateCopy(name, value) {
 
 const CONFIG = readPbtEnv(process.env);
 const PINNED = readPbtEnv({});
-export const RT_TRACKER_ROOT = CONFIG.trackerRoot;
+
+// The tracker root at the time of the call. The environment and the registry of private copies can change after this module loads (a
+// copy is registered with makeTrackerCopy, then RT_TRACKER_ROOT and RT_ALLOW_TRACKER_ROOT are set), so it is read here every time and
+// never kept; only a registered private copy is accepted, anything else throws.
+export const trackerRoot = (env = process.env) => trackerRootOf(env);
 
 // import a module of the tracker under test by its path relative to the tracker root ("bin/check-delta.mjs")
-export const importRT = (rel) => import(pathToFileURL(path.join(RT_TRACKER_ROOT, rel)).href);
+export const importRT = (rel) => import(pathToFileURL(path.join(trackerRoot(), rel)).href);
 
 // Whether `name` is registered in this process: all of them, or only RT_PBT_PROPERTY's.
 export const selected = (name, cfg = CONFIG) => cfg.property === undefined || cfg.property === name;
