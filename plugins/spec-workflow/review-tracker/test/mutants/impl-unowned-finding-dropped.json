@@ -1,0 +1,19 @@
+{
+  "id": "impl-unowned-finding-dropped",
+  "file": "server/impl.mjs",
+  "find": "} else if (from ?? origin) (s.unowned_findings ??= {})[id] = {",
+  "replace": "} else if (false) (s.unowned_findings ??= {})[id] = {",
+  "set": "tuning",
+  "note": "a finding whose owner is closed with nowhere to go is not recorded as unowned: it vanishes (invariant 9)",
+  "expect": {
+    "outcome": "killed",
+    "by": {
+      "kind": "impl-seq",
+      "mode": "inproc",
+      "gen": 1,
+      "from": 1,
+      "count": 100,
+      "match": "neither owned by a task nor recorded as unowned"
+    }
+  }
+}

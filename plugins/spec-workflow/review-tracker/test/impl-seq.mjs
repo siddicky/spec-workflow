@@ -18,11 +18,35 @@
 // stand-in gate run and git: fast, the bulk), "real" talks MCP to a review-tracker server process (the real gate
 // run, tracker files and git: a sample).
 //
+// Every draw of the random stream is recorded on a tape. A failing sequence prints the command that replays its tape and,
+// in-process, is shrunk first: chunks of the tape are set to the calm value and the tape is cut short while the sequence
+// still fails the same way (shrinkFailure), so the trace printed is the smallest one found within the budget. A tape is stored
+// inverted (0xffffffff - draw), so 0 is the calm draw (no chance() succeeds) and a tape that runs out continues calm.
+// A confirmed counterexample is kept in test/corpus/impl-seq/ as {gen, seed, tape, trace, note}; --corpus replays them. The file a
+// failing run writes also holds `class` (the failure class of `tape`), `original` ({tape, class, calls, message}: the unshrunk
+// failure) and `shrunk` ({tape, class, calls, message}, or null when nothing smaller failed the same way).
+//
 // usage: node impl-seq.mjs --server <dir holding the server copies> --work <scratch dir> --mode inproc|real
-//                          (--from <seed> --count <n> | --seeds <a,b,c>) [--verbose]
+//                          (--from <seed> --count <n> | --seeds <a,b,c> | --tape <file> | --corpus <dir>)
+//                          [--gen 1|2] [--no-shrink] [--shrink-candidates <n>] [--shrink-seconds <s>]
+//                          [--record-tapes <dir>] [--trans] [--verbose]
+//                          | --self-test <spec.json>   (--server and --work are still required, and unused)
+//   --gen          the generator version: 1 is the draw order the pinned seeds were found with, 2 adds pause,
+//                  unpause, set_unattended and retry_wave_verification (a tape or corpus file names its own)
+//   --record-tapes write the tape of every sequence that passes to <dir>/<mode>-<seed>.json (to make a corpus entry)
+//   --self-test    runs the shrinker (not the server) against a stub: <spec.json> is {tape, calls, message, offers: [{tape, calls, message}]},
+//                  the original failure and the candidates a stub run reports as failing (every other candidate passes). The offers are
+//                  evaluated first, in order. It prints one `SELFTEST {...}` line: the original's class, every candidate evaluated with
+//                  its class and whether the shrinker accepted it, and the accepted result. The predicate it tests is shrinkAccepts.
+//   --trans        also print the TRANS lines (the phase-to-phase transitions seen); off by default so a run's output holds the
+//                  FAIL, COVER and SUMMARY lines alone
+//   --corpus       prints one `CORPUS <entry id> pass|fail` line per file of the directory (the id is the file name without
+//                  .json), so a reader can tell which entries ran; a directory with no entry, or a tape file that is not
+//                  one, is an error (exit 2), never a silent pass of zero sequences
 import fs from "node:fs";
 import path from "node:path";
 import { spawn, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { checkInvariants, checkManifest, record } from "./impl-invariants.mjs";
 
@@ -37,22 +61,51 @@ const FROM = Number(arg("from", "1"));
 const COUNT = Number(arg("count", "10"));
 const SEEDS = arg("seeds") ? arg("seeds").split(",").map(Number) : Array.from({ length: COUNT }, (_, i) => FROM + i);
 const VERBOSE = process.argv.includes("--verbose");
+const GEN_ARG = Number(arg("gen", "1"));
+let GEN = GEN_ARG; // the generator version of the sequence being run (a tape names its own)
+const SHRINK = !process.argv.includes("--no-shrink");
+const SHRINK_CANDIDATES = Number(arg("shrink-candidates", "300"));
+const SHRINK_SECONDS = Number(arg("shrink-seconds", "60"));
+const RECORD_TAPES = arg("record-tapes") ? path.resolve(arg("record-tapes")) : null;
 const PATHENV = process.env.SEQ_PATHENV ?? "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin";
 
-const rng = (seed) => {
+// mulberry32 from the seed, every draw recorded on the tape; or, given a tape, its draws and then calm ones
+const MAX = 0xffffffff;
+const rng = (seed, replay = null) => {
   let a = seed >>> 0;
-  const f = () => {
+  let i = 0;
+  const tape = replay ? null : [];
+  const draw = () => {
+    if (replay) return (MAX - (i < replay.length ? replay[i++] >>> 0 : (i++, 0))) >>> 0;
     a = (a + 0x6d2b79f5) >>> 0;
     let t = a;
     t = Math.imul(t ^ (t >>> 15), t | 1);
     t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    const v = (t ^ (t >>> 14)) >>> 0;
+    tape.push(MAX - v);
+    i++;
+    return v;
   };
+  const f = () => draw() / 4294967296;
   f.int = (n) => Math.floor(f() * n);
   f.pick = (arr) => arr[f.int(arr.length)];
   f.chance = (p) => f() < p;
-  f.state = () => a;
-  f.set = (x) => (a = x >>> 0);
+  // the stream's position: probe() takes back the draws it made
+  f.pos = () => i;
+  f.state = () => ({ a, i });
+  f.set = (x) => {
+    a = x.a;
+    i = x.i;
+    if (tape) tape.length = i;
+  };
+  // the draws made, trailing calm ones dropped (they are what a tape that ran out gives). Never empty: a saved tape the driver
+  // reads back must have a draw, and one calm draw replays exactly what no draws do (a sequence that made none, or only calm
+  // ones, as a calm-shrunk failure does), so every reported failure and every recorded pass keeps a tape readTape accepts.
+  f.tape = () => {
+    const t = (tape ?? replay.slice(0, i)).slice();
+    while (t.length && t.at(-1) === 0) t.pop();
+    return t.length ? t : [0];
+  };
   return f;
 };
 
@@ -369,7 +422,8 @@ class InProc {
     gs.voted[gs.cycle] = true;
     this.save(gs);
   }
-  async close() {}
+  async close() { return []; }
+  takeStderr() { return ""; }
 }
 
 // A review-tracker server process, spoken to over MCP stdio: the real gate run, tracker files and git.
@@ -380,6 +434,15 @@ class Real {
     this.stderr = "";
     this.child.stderr.on("data", (d) => (this.stderr += d));
     this.pending = new Map();
+    this.exit = null; // {code, signal} once the process is gone
+    this.exitSeen = false; // a call has already failed because of it
+    this.child.stdin.on("error", () => {});
+    this.child.on("close", (code, signal) => {
+      this.exit = { code, signal };
+      // a server that dies mid-call must fail that call, not leave the driver waiting for an answer that never comes
+      for (const [id, resolve] of this.pending) resolve({ id, error: { message: this.exitMessage() } });
+      this.pending.clear();
+    });
     this.id = 0;
     let buf = "";
     this.child.stdout.on("data", (d) => {
@@ -395,9 +458,14 @@ class Real {
     });
     await this.rpc("initialize", { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "impl-seq", version: "0" } });
   }
+  exitMessage() {
+    this.exitSeen = true;
+    return `${SERVER_EXIT} (code ${this.exit.code}, signal ${this.exit.signal})`;
+  }
   rpc(method, params) {
     const id = ++this.id;
     return new Promise((resolve) => {
+      if (this.exit) return resolve({ id, error: { message: this.exitMessage() } });
       this.pending.set(id, resolve);
       this.child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n");
     });
@@ -479,10 +547,26 @@ class Real {
       }
     }
   }
+  // what the server has written to stderr since the last call: read by the sequence that was running, so a stderr failure
+  // is a failure of that sequence and reaches the same counterexample writer as every other
+  takeStderr() {
+    const text = this.stderr.trim();
+    this.stderr = "";
+    return text;
+  }
+  // Everything the server did that no single sequence saw: stderr written while it shuts down, and an exit that was not a clean
+  // one (nonzero code or a signal), or that happened with no call in flight. Each is a failure of the process, not of a sequence.
   async close() {
-    this.child.stdin.end();
-    await new Promise((r) => this.child.on("close", r));
-    return this.stderr.trim();
+    const early = this.exit && !this.exitSeen;
+    if (!this.exit) {
+      this.child.stdin.end();
+      await new Promise((r) => this.child.on("close", r));
+    }
+    const fails = [];
+    const text = this.takeStderr();
+    if (text) fails.push(`${STDERR_FAIL}\n${text.slice(0, 600)}`);
+    if ((early || this.exit.code !== 0 || this.exit.signal) && !this.exitSeen) fails.push(`${SERVER_EXIT} (code ${this.exit.code}, signal ${this.exit.signal})`);
+    return fails;
   }
 }
 
@@ -504,13 +588,64 @@ const KNOWN = [
   /^record_wave_gate \{/,
   /^close_impl_run outcome=(complete|wave_cap|aborted)/,
   /^route_wave with a \{new:/,
+  /^unpause_impl_run /,
 ];
 
-async function runSequence(B, seed) {
-  const r = rng(seed);
+// ---- transition coverage: a coarse phase of the run, read off the state in test code (not the server's own words)
+const phaseOf = (s) => {
+  if (s.status !== "open") return `closed:${s.outcome ?? "?"}`;
+  const w = s.waves.at(-1);
+  const p = s.pause ? "paused " : "";
+  if (!w || (w.merge && w.gate)) return `${p}between-waves`;
+  if (w.merge) return `${p}gate`;
+  if (w.merge_assigned) return `${p}merging`;
+  return `${p}${s.lanes.some((l) => ["running", "checking", "attesting"].includes(l.status)) ? "lanes" : "lanes-done"}`;
+};
+
+// A reported failure always leaves the draws that led to it: an exception from anywhere in the sequence (run creation included)
+// is a failure of it, returned with the tape made up to the throw, so the saved tape replays the same exception.
+// Any thrown value, formatted without throwing: `throw null` and `throw undefined` have no .stack or .message to read, and a formatter
+// that itself throws would end the sequence's own handler and lose the draws (the tape would fall back to [0], which replays clean).
+const thrown = (err) => {
+  try {
+    if (err !== null && typeof err === "object") return String(err.stack ?? err.message ?? err);
+    return String(err);
+  } catch {
+    return "<unformattable thrown value>"; // a fixed string: nothing here touches the value again, so this cannot throw
+  }
+};
+// Secondary steps of a failure (a log line, the stderr read, the trace print) must never replace the draws of the sequence that failed:
+// each is guarded the same way, and a step that throws gives its fixed fallback.
+const guarded = (fn, fallback) => {
+  try {
+    return fn();
+  } catch {
+    return fallback;
+  }
+};
+const STDERR_FAIL = "server wrote to stderr:";
+const SERVER_EXIT = "server exited";
+// failures of the server process, not of one sequence: what they depend on is every sequence it served, so they carry them all
+const serverLevel = (fails) => fails.some((f) => f.startsWith(STDERR_FAIL) || f.includes(SERVER_EXIT));
+async function runSequence(B, seed, replay = null, opts = {}) {
+  const r = rng(seed, replay);
+  guarded(() => B.takeStderr(), ""); // anything older belongs to an earlier sequence, which has already taken it
+  let res;
+  try {
+    res = await runSequenceWith(r, B, seed, opts);
+  } catch (err) {
+    res = { fails: [`driver error: ${thrown(err)}`], stats: { calls: 0, refused: 0, steps: 0, ops: 0, followed: 0, kinds: {}, cover: {}, trans: {} }, tape: r.tape(), log: [], spans: [] };
+  }
+  // a server that wrote to stderr during this sequence has failed it, whatever else happened
+  const text = guarded(() => B.takeStderr(), "");
+  if (text) res.fails.push(`${STDERR_FAIL}\n${text.slice(0, 600)}`);
+  return res;
+}
+
+async function runSequenceWith(r, B, seed, { quiet = false } = {}) {
   const fails = [];
   const log = [];
-  const stats = { calls: 0, refused: 0, steps: 0, followed: 0, ops: 0, outcome: null, kinds: {}, cover: {} };
+  const stats = { calls: 0, refused: 0, steps: 0, followed: 0, ops: 0, outcome: null, kinds: {}, cover: {}, trans: {} };
   let probing = false; // inside probe(): calls are tried and taken back, and do not count
   const hit = (k, n = 1) => !probing && n && (stats.cover[k] = (stats.cover[k] ?? 0) + (n === true ? 1 : n));
   // what the sequence exercised, read off the results and refusals (the summary adds these up; the test file
@@ -572,6 +707,10 @@ async function runSequence(B, seed) {
       hit("gate: unowned finding (on_base / waived) gets work again", Boolean(out.replaced_skipped));
       hit("gate: finding followed to the task that took it over", Boolean(out.followed_by_task));
     } else if (tool === "close_impl_run") hit(`closed ${args.outcome}`);
+    else if (tool === "pause_impl_run") hit(out.already ? "pause: already paused" : "pause: paused");
+    else if (tool === "unpause_impl_run") hit(out.already ? "unpause: not paused" : "unpause: unpaused");
+    else if (tool === "set_unattended") hit(`set_unattended ${args.unattended}`);
+    else if (tool === "retry_wave_verification") hit("retry_wave_verification accepted");
   };
   const fail = (m) => fails.push(m);
   const dir = path.join(WORK, `${MODE}-${seed}`);
@@ -580,6 +719,9 @@ async function runSequence(B, seed) {
   const caps = { wave_cap: r.chance(0.12) ? 2 + r.int(3) : 40, lane_iter_cap: 2 + r.int(3), max_lanes: 1 + r.int(3) };
   const rid = await B.newRun(dir, makePlan(r), caps);
   const ledger = new Map();
+  // probe() takes its calls back, and the ledger with them
+  const copyLedger = (l) => ({ entries: [...l], lanes: new Map([...(l.lanes ?? [])].map(([k, v]) => [k, { ...v, attempts: new Set(v.attempts) }])) });
+  const restoreLedger = (l, c) => { l.clear(); for (const [k, v] of c.entries) l.set(k, v); l.lanes = c.lanes; };
   let headN = 0;
   let status = null; // the latest impl_status
 
@@ -601,16 +743,22 @@ async function runSequence(B, seed) {
       refused = err.message;
       if (!probing) stats.refused += 1;
     }
-    log.push(`${probing ? "(probe) " : ""}${tool} ${JSON.stringify(args).slice(0, 160)}${refused ? ` -> REFUSED: ${refused.slice(0, 200)}` : ""}`);
+    log.push(`${probing ? "(probe) " : ""}${tool} ${guarded(() => JSON.stringify(args).slice(0, 160), "<unprintable args>")}${refused ? ` -> REFUSED: ${refused.slice(0, 200)}` : ""}`);
     if (process.env.SEQ_TRACE) console.log(`  [${seed}] ${log.at(-1)}`);
     coverage(tool, args, out, refused, was, openBefore);
+    if (!probing && tool !== "impl_status") {
+      const key = `${phaseOf(JSON.parse(before))} | ${tool} ${refused ? "refused" : "accepted"} | ${phaseOf(B.state())}`;
+      stats.trans[key] = (stats.trans[key] ?? 0) + 1;
+    }
+    if (!probing && !refused && pausedFrom && !["impl_status", "unpause_impl_run", "pause_impl_run"].includes(tool)) pausedQuiet = false;
     if (refused && !mayRefuse) fail(`${tool} was refused: ${refused.slice(0, 300)}`);
     if (refused && B.raw() !== before) fail(`refused ${tool} changed the state`);
     const s = B.state();
-    record(ledger, s);
+    record(ledger, s, { checksOnly: true });
     status = s.status === "open" ? await B.call("impl_status", { run_id: rid }) : null;
     const offered = Boolean(status?.next.some((h) => h.startsWith("close_impl_run outcome=complete")));
     for (const v of checkInvariants(s, ledger, { completeOffered: offered || (tool === "close_impl_run" && args.outcome === "complete" && !refused) })) fail(`after ${tool}: ${v}`);
+    record(ledger, s);
     if (tool === "assign_wave_merge" && out) for (const v of checkManifest(s, JSON.parse(fs.readFileSync(out.manifest_file, "utf8")))) fail(`after ${tool}: ${v}`);
     if (status) {
       if (!status.next.length) fail(`after ${tool}: impl_status.next is empty on an open run`);
@@ -626,6 +774,9 @@ async function runSequence(B, seed) {
   };
   // how often things go wrong: often early on, rarely once the sequence only follows next[0]
   let trouble = 0.3;
+  // the state just before an accepted pause, and whether anything was accepted since (for the pause invariant)
+  let pausedFrom = null;
+  let pausedQuiet = false;
 
   // ---- the work around a call: what a lane, a merge, an attester and the gate lanes leave behind ----
   const laneResult = (s, laneId) => {
@@ -744,8 +895,7 @@ async function runSequence(B, seed) {
   };
 
   // ---- issue next[0] ----
-  const follow = async () => {
-    const hint = status.next[0];
+  const follow = async (hint = status.next[0]) => {
     const s = st();
     if (!probing) stats.followed += 1;
     let m;
@@ -781,6 +931,28 @@ async function runSequence(B, seed) {
       await call("record_lane_attest", { lane_id: m[1] });
     } else if ((m = hint.match(/^reset_lane (L-\d+) then assign_lane_iteration (T-\d+)/))) {
       await call("reset_lane", { lane_id: m[1] });
+      if (st().pause) {
+        // The contract: a call impl_status.next[] advertises is accepted as written, so a refused advertised call is a failure.
+        // The one exception is known issue KI-6 (.claude/specs/s01-property-reliability.known-issues.md; server/ is unchanged):
+        // on a paused run nextWithPause filters hints by their first word, so it still offers this compound hint, and its
+        // assign_lane_iteration half is refused until unpause_impl_run. The exception credits only that exact case: the run is
+        // paused, the hint is the compound `reset_lane L-n then assign_lane_iteration T-n`, the refused call is that hint's own
+        // assign_lane_iteration for that T-n, and the refusal is the documented pause refusal for this run
+        // (`run <run_id> is paused[ (<reason>)] since <since>: call unpause_impl_run first`). Anything else fails, same text or not.
+        const pause = st().pause;
+        const compound = /^reset_lane L-\d+ then assign_lane_iteration T-\d+(?: \(the iteration failed in the runner: .*\))?$/.test(hint);
+        const pauseRefusal = `run ${rid} is paused${pause.reason ? ` (${pause.reason})` : ""} since ${pause.since}: call unpause_impl_run first`;
+        const tried = await call("assign_lane_iteration", { task_id: m[2] }, { mayRefuse: true });
+        if (!tried.refused) fail("a paused run accepted assign_lane_iteration");
+        else if (!compound || tried.refused !== pauseRefusal) fail(`an advertised call was refused: reset_lane then assign_lane_iteration (assign half) on a paused run, other than the KI-6 pause refusal: ${tried.refused.slice(0, 160)}`);
+        else if (!probing) {
+          hit("known issue KI-6: a paused run's reset_lane then assign_lane_iteration hint is refused (see .claude/specs/s01-property-reliability.known-issues.md)");
+          stats.ki6 = true;
+        }
+        if (!status.next[0].startsWith("unpause_impl_run ")) fail(`a paused run's next[0] after reset_lane is not the unpause call: ${status.next[0].slice(0, 160)}`);
+        await call("unpause_impl_run", {});
+        pausedFrom = null;
+      }
       await call("assign_lane_iteration", { task_id: m[2] });
     } else if (hint.startsWith("assign_wave_merge")) await call("assign_wave_merge", {});
     else if (hint.startsWith("run the wave-merge command")) {
@@ -788,6 +960,13 @@ async function runSequence(B, seed) {
       if (mergeResult(s)) await call("record_wave_merge", {});
       else {
         await call("impl_status", {});
+        if (st().pause) {
+          // README: while paused next[] leads with the unpause call and leaves the assign_* calls out until then
+          if (!status.next[0].startsWith("unpause_impl_run ")) fail(`a paused run's next[0] after a failed wave-merge run is not the unpause call: ${status.next[0].slice(0, 160)}`);
+          if (status.next.some((h) => /^assign_wave_merge/.test(h))) fail("a paused run names assign_wave_merge, which it refuses");
+          await call("unpause_impl_run", {});
+          pausedFrom = null;
+        }
         if (!status.next[0].startsWith("assign_wave_merge again")) fail(`after a failed wave-merge run next[0] is not the re-assignment: ${status.next[0].slice(0, 160)}`);
       }
     } else if (hint === "open_wave_gate") await call("open_wave_gate", {});
@@ -798,26 +977,54 @@ async function runSequence(B, seed) {
       await call("close_impl_run", { outcome: m[1] });
       if (!probing) stats.outcome = m[1];
     } else if (hint.startsWith("route_wave with a {new:")) await call("route_wave", { candidates: [{ new: { title: "generated fix", ac_refs: [], rationale: "fix what the last merge left: `src/fix.py`" } }] });
+    else if (hint.startsWith("unpause_impl_run ")) {
+      // a paused run still takes what next[1..] names (a record, a wait, the close): now and then do that first
+      // (not the gate work: gateWork reads the carried findings by calling open_wave_gate again, which a paused run refuses;
+      // an orchestrator holds them from its first open_wave_gate call)
+      const rest = status.next.slice(1).filter((h) => KNOWN.some((re) => re.test(h)) && !/^(?:unpause_impl_run |land carried_findings|record_wave_gate \{)/.test(h));
+      if (rest.length && r.chance(0.5)) {
+        hit("paused: followed a later hint first");
+        await follow(rest[0]);
+      } else {
+        const before = pausedFrom;
+        await call("unpause_impl_run", {});
+        // pausing and unpausing with nothing between changes nothing but the pause record (and the events)
+        if (before && pausedQuiet) {
+          hit("pause then unpause with nothing between");
+          const strip = (x) => { const o = JSON.parse(x); delete o.pause; delete o.pauses; delete o.pauses_dropped; return JSON.stringify(o); };
+          if (strip(B.raw()) !== strip(before)) fail("pause then unpause changed the state beyond the pause record");
+        }
+        pausedFrom = null;
+      }
+    }
     else fail(`next[0] names no call this driver can issue: ${hint.slice(0, 200)}`);
   };
 
   // Before an operator call is injected, the state it would replace still has to show that its next[0] is
   // accepted: issue it on a copy of everything (run state, files, the random stream) and take it back. Only the
   // in-process backend can do that; through a real server such a state has its next[0] parsed, not issued.
+  // A probe that fails or throws keeps the random draws that decided it: the saved tape must hold them for the failure to
+  // reproduce from it (the sequence ends there, so nothing later needs the stream taken back).
   const probe = async () => {
     if (!B.snapshot) return;
-    const keep = { b: B.snapshot(), rng: r.state(), headN, status, logLen: log.length };
+    const keep = { b: B.snapshot(), rng: r.state(), headN, status, logLen: log.length, pausedFrom, pausedQuiet, ledger: copyLedger(ledger) };
     probing = true;
+    let clean = false;
     try {
       await follow();
       stats.probed = (stats.probed ?? 0) + 1;
+      clean = !fails.length;
     } finally {
       probing = false;
       B.restore(keep.b);
-      r.set(keep.rng);
+      if (clean) r.set(keep.rng);
+      else stats.probeFailed = r.pos() - keep.rng.i; // the draws the failed probe made, which the tape keeps
       headN = keep.headN;
       status = keep.status;
-      if (!fails.length) log.length = keep.logLen;
+      restoreLedger(ledger, keep.ledger);
+      pausedFrom = keep.pausedFrom;
+      pausedQuiet = keep.pausedQuiet;
+      if (clean) log.length = keep.logLen;
     }
   };
 
@@ -826,6 +1033,42 @@ async function runSequence(B, seed) {
     const s = st();
     stats.ops += 1;
     const tasks = s.tasks;
+    // generator 2: pause, unpause, set_unattended and retry_wave_verification, chosen by a draw generator 1 does not make
+    if (GEN >= 2 && r.chance(0.2)) {
+      const y = r();
+      if (y < 0.45) {
+        const was = B.raw();
+        const held = status?.next[0] ?? "";
+        const { out, refused } = await call("pause_impl_run", { reason: "generated pause" }, { mayRefuse: true });
+        if (!refused && !out.already) {
+          // the call next[0] named before the pause, when it is one a paused run must refuse, is refused now
+          let m;
+          const blocked = (m = held.match(/^assign_lane_iteration (T-\d+)$/)) ? ["assign_lane_iteration", { task_id: m[1] }]
+            : (m = held.match(/^assign_lane_attest (L-\d+)/)) ? ["assign_lane_attest", { lane_id: m[1] }]
+            : held.startsWith("assign_wave_merge") ? ["assign_wave_merge", {}]
+            : held === "open_wave_gate" ? ["open_wave_gate", {}] : null;
+          if (blocked) {
+            const tried = await call(blocked[0], blocked[1], { mayRefuse: true });
+            if (!tried.refused) fail(`a paused run accepted ${blocked[0]}`);
+            else if (/is paused/.test(tried.refused)) hit("pause: refused the call next[0] named");
+          }
+          pausedFrom = was;
+          pausedQuiet = true;
+        }
+      } else if (y < 0.6) {
+        await call("unpause_impl_run", {}, { mayRefuse: true });
+        pausedFrom = null;
+      } else if (y < 0.75) await call("set_unattended", { unattended: r.chance(0.5), reason: "generated" }, { mayRefuse: true });
+      else if (y < 0.87) await call("retry_wave_verification", {}, { mayRefuse: true });
+      else {
+        // a late record for a lane already retired (returned to routing, or superseded): the server must refuse it
+        const retired = s.lanes.filter((l) => ["returned", "superseded"].includes(l.status));
+        if (!retired.length) return;
+        const { refused } = await call("record_lane_iteration", { lane_id: r.pick(retired).id }, { mayRefuse: true });
+        if (refused) hit("refused: a record for a retired lane");
+      }
+      return;
+    }
     const x = r();
     const resolvable = tasks.filter((t) => t.status === "pending" || t.status === "returned");
     if (x < 0.45 && resolvable.length) {
@@ -871,63 +1114,260 @@ async function runSequence(B, seed) {
     }
   };
 
-  await call("impl_status", {});
-  const chaos = r.chance(0.15) ? 0 : 5 + r.int(60); // steps during which the operator interferes
-  for (let step = 0; step < 900 && st().status === "open"; step++) {
-    stats.steps += 1;
-    if (step >= chaos) trouble = Math.max(0.02, trouble * 0.85);
-    else if (r.chance(0.3)) {
-      await probe();
+  // An exception anywhere in the sequence is a failure of it, reported with the draws made up to the throw: the tape saved for it
+  // then replays the same exception, and is never an empty one the driver would refuse.
+  const spans = [];
+  try {
+    await call("impl_status", {});
+    const chaos = r.chance(0.15) ? 0 : 5 + r.int(60); // steps during which the operator interferes
+    // where each operator call sits on the tape, from the draw that chose to make it to its last draw: the shrinker replaces
+    // a span with one calm draw, which drops the call and keeps every later draw on the decision it was made for
+    for (let step = 0; step < 900 && st().status === "open"; step++) {
+      stats.steps += 1;
+      if (step >= chaos) trouble = Math.max(0.02, trouble * 0.85);
+      else if (r.chance(0.3)) {
+        const at = r.pos() - 1;
+        await probe();
+        if (fails.length) break;
+        await operator();
+        spans.push([at, r.pos()]);
+      }
+      if (st().status !== "open") break;
+      await follow();
       if (fails.length) break;
-      await operator();
     }
-    if (st().status !== "open") break;
-    await follow();
-    if (fails.length) break;
+  } catch (err) {
+    fails.push(`driver error: ${thrown(err)}`);
   }
-  const end = st();
+  // reading the final state is secondary once the sequence has already failed: the failure and its draws stay as recorded
+  const end = fails.length ? guarded(() => st(), null) : st();
+  if (!end) return { fails, stats, tape: r.tape(), log, spans };
   if (!fails.length && end.status === "open") fail(`the run is still open after ${stats.steps} steps (wave ${end.wave} of cap ${end.wave_cap}; next[0]: ${status?.next[0]?.slice(0, 160)})`);
   if (!fails.length && !["complete", "wave_cap"].includes(end.outcome)) fail(`the run closed ${end.outcome}`);
   stats.outcome = end.outcome ?? stats.outcome;
   stats.waves = end.wave;
   stats.resolved = end.tasks.filter((t) => t.status === "skipped").length;
   stats.tasks = end.tasks.length;
-  if (fails.length || VERBOSE) for (const l of log.slice(fails.length ? -25 : 0)) console.log(`    ${l}`);
+  if (!quiet && (fails.length || VERBOSE)) guarded(() => { for (const l of log.slice(fails.length ? -25 : 0)) console.log(`    ${l}`); }, null);
   if (!fails.length) fs.rmSync(dir, { recursive: true, force: true });
-  return { fails, stats };
+  return { fails, stats, tape: r.tape(), log, spans };
+}
+
+// ---------- shrinking ----------
+
+// The check or invariant a failure names: what comes before its first colon on the first line (`after assign_wave_merge`,
+// `driver error`, ...), and `(unnamed)` for a failure that names none.
+const failCheck = (m) => String(m).match(/^([^:\n]{1,60}):/)?.[1].trim() || "(unnamed)";
+// a failure's class: the check or invariant it names plus its message with the numbers and ids taken out, so a shrunk tape must
+// fail the same way, not just fail
+const failClass = (m) => `${failCheck(m)} | ${String(m).replace(/^[^:\n]{1,60}:/, "").replace(/[0-9a-f]{8,}/g, "X").replace(/\b(?:[TLFW]-)?\d+\b/g, "N").replace(/\s+/g, " ").trim()}`;
+// The shrinker's predicate: a candidate run `res` ({fails, tape, log}) is accepted only when it fails with the class `cls` of the original
+// failure, has a tape the driver can replay (never empty) and makes no more calls than the best so far (`calls`).
+const shrinkAccepts = (cls, res, calls) => res.fails.length > 0 && failClass(res.fails[0]) === cls && Array.isArray(res.tape) && res.tape.length > 0 && res.log.length <= calls;
+// Shrinking works on the tape, under a budget of candidates and seconds; every candidate is one in-process sequence and
+// counts only if it fails the same way with no more calls than the best so far. Draws are set to 0 (the calm value) rather
+// than removed: removing one shifts every later draw onto another decision, so almost no candidate would fail the same way.
+//   1. drop operator calls: each span (see runSequence) becomes one calm draw, the latest first
+//   2. calm chunks of the tape: halves, then quarters, ... down to single draws (delta debugging)
+//   3. cut the tape short: the shortest prefix that still fails (the rest runs calm)
+// `run(candidate tape)` evaluates one candidate (default: one in-process sequence on B); `offers` are candidate tapes evaluated first, in
+// order (the self-test's way to put a chosen candidate in front of the shrinker; a real run has none). `evaluated` lists every
+// candidate with its class (null when it passed) and whether it was accepted.
+async function shrinkFailure(B, seed, tape, log, spans, cls, { run = (cand) => runSequence(B, seed, cand, { quiet: true }), offers = [] } = {}) {
+  const t0 = Date.now();
+  let tried = 0;
+  let best = null;
+  let cur = { tape, log, spans };
+  const evaluated = [];
+  const over = () => tried >= SHRINK_CANDIDATES || Date.now() - t0 > SHRINK_SECONDS * 1000;
+  const attempt = async (cand) => {
+    tried += 1;
+    let res;
+    try {
+      res = await run(cand);
+    } catch (err) {
+      return false;
+    }
+    if (process.env.SEQ_SHRINK_DEBUG) console.log(`  [shrink] ${cand.length} draws: ${res.fails.length ? failClass(res.fails[0]) : "passes"} (${res.log.length} calls)`);
+    const accepted = shrinkAccepts(cls, res, cur.log.length);
+    evaluated.push({ tape: cand, class: res.fails.length ? failClass(res.fails[0]) : null, calls: res.log.length, accepted });
+    if (!accepted) return false;
+    best = cur = { tape: res.tape, log: res.log, fails: res.fails, spans: res.spans };
+    return true;
+  };
+  for (const cand of offers) await attempt(cand);
+  for (let k = cur.spans.length - 1; k >= 0 && !over(); k--) {
+    const [at, end] = cur.spans[k];
+    await attempt([...cur.tape.slice(0, at), 0, ...cur.tape.slice(end)]);
+    k = Math.min(k, cur.spans.length);
+  }
+  for (let size = Math.max(1, Math.ceil(cur.tape.length / 2)); !over(); size = Math.floor(size / 2)) {
+    for (let at = 0; at < cur.tape.length && !over(); at += size) {
+      if (cur.tape.slice(at, at + size).every((d) => d === 0)) continue;
+      const cand = cur.tape.slice();
+      cand.fill(0, at, at + size);
+      await attempt(cand);
+    }
+    if (size === 1) break;
+  }
+  let lo = 0, hi = cur.tape.length;
+  while (lo < hi && !over()) {
+    const mid = Math.floor((lo + hi) / 2);
+    if (await attempt(cur.tape.slice(0, mid))) hi = Math.min(mid, cur.tape.length);
+    else lo = mid + 1;
+  }
+  return { best, tried, evaluated, seconds: Math.round((Date.now() - t0) / 100) / 10 };
 }
 
 // ---------- main ----------
 
 const t0 = Date.now();
+// --self-test: the shrinker against a stub (see the usage above); no server runs
+if (process.argv.includes("--self-test")) {
+  const spec = JSON.parse(fs.readFileSync(path.resolve(arg("self-test")), "utf8"));
+  const offered = new Map(spec.offers.map((o) => [JSON.stringify(o.tape), o]));
+  const stub = async (cand) => {
+    const o = offered.get(JSON.stringify(cand));
+    return { fails: o ? [o.message] : [], tape: cand, log: Array.from({ length: o ? o.calls : 0 }, () => "call"), spans: [] };
+  };
+  const cls = failClass(spec.message);
+  const { best, evaluated } = await shrinkFailure(null, 0, spec.tape, Array.from({ length: spec.calls }, () => "call"), [], cls, { run: stub, offers: spec.offers.map((o) => o.tape) });
+  // written to completion before exiting: the line is long, and a pipe would cut it short at process.exit
+  await new Promise((done) => process.stdout.write(`SELFTEST ${JSON.stringify({ class: cls, evaluated, result: best ? { tape: best.tape, calls: best.log.length, class: failClass(best.fails[0]) } : null })}\n`, done));
+  process.exit(0);
+}
+// read before the backend starts: the in-process backend keeps every file under WORK in memory from then on
+// the entry id is the filename: set after the spread so a tape's own `file` field cannot rename it
+// A saved counterexample is one {gen, seed, tape} (a failure of one sequence) or {sequences: [{gen, seed, tape}, ...]} (with the last sequence also at the top level; a failure of
+// the server process, which depends on every sequence it served: replayed in order against one fresh server). readTape returns the
+// sequences to run, each carrying the file it came from.
+const readTape = (file) => {
+  const saved = JSON.parse(fs.readFileSync(file, "utf8"));
+  if (saved.sequences === undefined) return [{ ...saved, file }];
+  if (!Array.isArray(saved.sequences) || !saved.sequences.length) return [{ ...saved, file, tape: null }];
+  return saved.sequences.map((q) => ({ ...q, file, multi: saved.sequences.length }));
+};
+const JOBS = arg("tape") ? readTape(path.resolve(arg("tape")))
+  : arg("corpus") ? fs.readdirSync(path.resolve(arg("corpus"))).filter((f) => f.endsWith(".json")).sort().flatMap((f) => readTape(path.join(path.resolve(arg("corpus")), f)))
+  : SEEDS.map((seed) => ({ seed, gen: GEN_ARG, tape: null }));
+if (arg("corpus") && JOBS.some((j) => j.multi)) {
+  console.log("FAIL: a corpus entry is one sequence; a multi-sequence counterexample is replayed with --tape");
+  process.exit(2);
+}
+// a saved tape is a file of {gen, seed, tape} (or of such sequences): one without a tape would run as a fresh random sequence and pass for the wrong reason
+const replayable = (j) => Array.isArray(j.tape) && j.tape.length > 0 && Number.isInteger(j.seed) && [1, 2].includes(j.gen);
+for (const j of JOBS) if (j.file && !replayable(j)) {
+  console.log(`FAIL: ${j.file} is not a saved counterexample: it needs a numeric seed, a generator version (1 or 2) and a non-empty tape (or a non-empty list of such sequences)`);
+  process.exit(2);
+}
+if (!JOBS.length) {
+  console.log(`FAIL: nothing to run: ${arg("corpus") ? `no .json entry in ${arg("corpus")}` : "no seed"}`);
+  process.exit(2);
+}
+const entryId = (job) => path.basename(job.file, ".json");
+// counterexamples go beside WORK, not under it, so they are real files
+const CE_DIR = `${WORK}.counterexamples`;
 const B = MODE === "real" ? new Real() : new InProc();
 await B.init();
-const total = { sequences: 0, failed: 0, steps: 0, calls: 0, refused: 0, complete: 0, wave_cap: 0, ops: 0, followed: 0, probed: 0, resolved: 0, kinds: {}, cover: {} };
-for (const seed of SEEDS) {
+// What the server wrote while starting belongs to no sequence, and runSequence clears anything older than itself. It fails the run
+// here, before any sequence: starting the server again reproduces it with no tape, so there is nothing to replay and none is offered.
+const startupStderr = B.takeStderr();
+if (startupStderr) {
+  console.log(`FAIL: ${MODE} server wrote to stderr during startup, before any sequence:`);
+  console.log(startupStderr.slice(0, 600));
+  console.log(`  startup error: no sequence ran, so there is no counterexample to replay; it reproduces by starting the server (--server ${SERVER})`);
+  await B.close();
+  process.exit(1);
+}
+const total = { sequences: 0, failed: 0, steps: 0, calls: 0, refused: 0, complete: 0, wave_cap: 0, ops: 0, followed: 0, probed: 0, resolved: 0, kinds: {}, cover: {}, trans: {} };
+const self = path.relative(process.cwd(), fileURLToPath(import.meta.url)) || fileURLToPath(import.meta.url);
+let shrunk = false; // only the first failing sequence of a run is shrunk (a mutant can fail hundreds)
+// The one place a failure is reported: it counts the failure, prints FAIL and saves (or names) a non-empty tape that readTape
+// accepts. Every failure of a sequence, whatever its cause, comes through here.
+// `history` is every sequence this server served, in run order, the failing one last when it failed during a sequence. A failure of
+// the server process (serverLevel) after more than one sequence is saved as all of them; any other failure keeps the single format.
+async function reportFailure(job, res, { corpus = false, history = [] } = {}) {
+  const seed = job.seed;
+  const whole = history.length > 1 && serverLevel(res.fails);
+  total.failed += 1;
+  console.log(`FAIL: ${MODE} sequence seed ${seed}${job.file ? ` (tape ${path.basename(job.file)})` : ""} (${res.stats.steps} steps, ${res.stats.calls} calls)`);
+  for (const f of res.fails.slice(0, 6)) console.log(f.startsWith(STDERR_FAIL) ? `FAIL: ${MODE} ${f}` : `  ${f}`);
+  let tape = res.tape, trace = res.log;
+  const original = { tape: res.tape, class: failClass(res.fails[0]), calls: res.log.length, message: res.fails[0] };
+  let shrunkTo = null;
+  if (MODE === "inproc" && SHRINK && !shrunk && !job.file && !res.fails[0].startsWith("driver error")) {
+    shrunk = true;
+    const { best, tried, seconds } = await shrinkFailure(B, seed, res.tape, res.log, res.spans ?? [], failClass(res.fails[0]));
+    if (best) {
+      ({ tape, log: trace } = best);
+      shrunkTo = { tape, class: failClass(best.fails[0]), calls: trace.length, message: best.fails[0] };
+      console.log(`  shrunk: ${res.tape.length} draws -> ${tape.length}, ${res.log.length} calls -> ${trace.length} (${tried} candidates, ${seconds} s); first failure: ${best.fails[0].slice(0, 200)}`);
+      for (const l of trace.slice(-40)) console.log(`    ${l}`);
+    } else console.log(`  shrink: no smaller tape failed the same way (${tried} candidates, ${seconds} s)`);
+  }
+  // The counterexample is the file the job came from only when that file alone reproduces the failure: a --tape file always (it is the
+  // whole input of its run); a corpus entry only for a failure of that one sequence. A server-level failure after several corpus
+  // entries depends on all of them, so it gets its own multi-sequence file carrying the entries (with their corpus ids) in run order.
+  const own = job.file && !(whole && arg("corpus"));
+  const name = whole ? `${MODE}-multi-${history.length}seq-${createHash("sha1").update(JSON.stringify(history)).digest("hex").slice(0, 8)}` : `${MODE}-${seed}`;
+  const ce = own ? job.file : path.join(CE_DIR, `${name}.json`); // a replayed tape is its own counterexample
+  // a replay command is printed only for a tape the driver itself would accept back (readTape + the check above); every tape
+  // the driver produces is non-empty (see rng.tape), so this holds for every failure, shrunk or not
+  const traceText = trace.map((l) => l.replace(/\/[^\s"']*\//g, "…/"));
+  const saved = whole
+    ? { gen: GEN, seed, tape, sequences: history.map((q) => ({ gen: q.gen, seed: q.seed, tape: q.tape, ...(q.corpus ? { corpus: q.corpus } : {}) })), trace: traceText, note: res.fails[0], class: (shrunkTo ?? original).class, original, shrunk: shrunkTo }
+    : { gen: GEN, seed, tape, trace: traceText, note: res.fails[0], class: (shrunkTo ?? original).class, original, shrunk: shrunkTo };
+  if (whole) console.log(`  the failure belongs to the server process: the counterexample keeps all ${history.length} sequences in run order (${arg("corpus") ? `corpus entries ${history.map((q) => q.corpus).join(", ")}` : `seeds ${history.map((q) => q.seed).join(", ")}`})`);
+  if (res.stats.probeFailed !== undefined) console.log(`  the failing call was made inside an operator-call probe: the tape keeps the draws it made (${res.stats.probeFailed})`);
+  if (own) {
+    console.log(`  counterexample: ${ce}`);
+    console.log(`  replay: node ${self} --server ${SERVER} --work ${WORK} --mode ${MODE} --tape ${ce}`);
+  } else if (whole ? saved.sequences.every(replayable) : replayable(saved)) {
+    fs.mkdirSync(CE_DIR, { recursive: true });
+    fs.writeFileSync(ce, JSON.stringify(saved, null, 1));
+    console.log(`  counterexample: ${ce}`);
+    console.log(`  replay: node ${self} --server ${SERVER} --work ${WORK} --mode ${MODE} --tape ${ce}`);
+  } else console.log(`  no counterexample saved: the tape is not replayable (it needs a non-empty tape, a numeric seed and generator 1 or 2); this is a driver defect`);
+  if (corpus && arg("corpus")) console.log(`CORPUS ${entryId(job)} fail`);
+}
+
+let lastRun = null;
+const history = []; // every sequence run on this server, for a failure that depends on all of them
+for (const job of JOBS) {
+  const seed = job.seed;
+  GEN = job.gen ?? GEN_ARG;
   let res;
   try {
-    res = await runSequence(B, seed);
+    res = await runSequence(B, seed, job.tape);
   } catch (err) {
-    res = { fails: [`driver error: ${err.stack ?? err.message}`], stats: { calls: 0, refused: 0, steps: 0, ops: 0, followed: 0, kinds: {}, cover: {} } };
+    res = { fails: [`driver error: ${thrown(err)}`], stats: { calls: 0, refused: 0, steps: 0, ops: 0, followed: 0, kinds: {}, cover: {}, trans: {} }, tape: job.tape?.length ? job.tape : [0], log: [] };
   }
+  if (!res.fails.length && RECORD_TAPES) {
+    fs.mkdirSync(RECORD_TAPES, { recursive: true });
+    fs.writeFileSync(path.join(RECORD_TAPES, `${MODE}-${seed}.json`), JSON.stringify({ gen: GEN, seed, tape: res.tape }));
+  }
+  lastRun = { job, res };
+  history.push({ gen: GEN, seed, tape: res.tape, ...(arg("corpus") ? { corpus: entryId(job) } : {}) });
   total.sequences += 1;
   for (const k of ["steps", "calls", "refused", "ops", "followed", "probed"]) total[k] += res.stats[k] ?? 0;
   total.resolved += res.stats.resolved ?? 0;
   for (const [k, v] of Object.entries(res.stats.kinds)) total.kinds[k] = (total.kinds[k] ?? 0) + v;
   for (const [k, v] of Object.entries(res.stats.cover)) total.cover[k] = (total.cover[k] ?? 0) + v;
+  for (const [k, v] of Object.entries(res.stats.trans ?? {})) total.trans[k] = (total.trans[k] ?? 0) + v;
   if (res.stats.outcome === "complete") total.complete += 1;
   if (res.stats.outcome === "wave_cap") total.wave_cap += 1;
-  if (res.fails.length) {
-    total.failed += 1;
-    console.log(`FAIL: ${MODE} sequence seed ${seed} (${res.stats.steps} steps, ${res.stats.calls} calls)`);
-    for (const f of res.fails.slice(0, 6)) console.log(`  ${f}`);
-  } else if (VERBOSE) console.log(`ok: seed ${seed} ${JSON.stringify({ ...res.stats, kinds: undefined })}`);
+  if (res.stats.ki6) console.log(`KNOWN ISSUE KI-6 (.claude/specs/s01-property-reliability.known-issues.md): seed ${seed} tape ${JSON.stringify(res.tape)}`);
+  if (res.fails.length) await reportFailure(job, res, { corpus: true, history });
+  else if (arg("corpus")) console.log(`CORPUS ${entryId(job)} pass`);
+  else if (VERBOSE) console.log(`ok: seed ${seed} ${JSON.stringify({ ...res.stats, kinds: undefined })}`);
+  if (B.exitSeen) break; // the server is gone: every later sequence would only fail on that
 }
-const stderr = await B.close();
-if (stderr) {
-  total.failed += 1;
-  console.log(`FAIL: ${MODE} server wrote to stderr:\n${stderr.slice(0, 600)}`);
-}
+// What the server did outside any sequence (stderr while shutting down, an exit that was not clean) fails the process: it is
+// reported through the same reporter with every sequence it served, so a fresh server replaying them reaches the same failure.
+const lateFails = await B.close();
+if (lateFails.length && lastRun) await reportFailure(lastRun.job, { ...lastRun.res, fails: lateFails }, { history });
 for (const k of Object.keys(total.cover).sort()) console.log(`COVER ${String(total.cover[k]).padStart(6)}  ${k}`);
-console.log(`SUMMARY ${JSON.stringify({ mode: MODE, ...total, kinds: undefined, cover: undefined, seconds: Math.round((Date.now() - t0) / 100) / 10 })}`);
+// TRANS <count>  <phase before> | <tool> accepted|refused | <phase after>: the map a generator-improvement pass reads
+if (process.argv.includes("--trans")) for (const k of Object.keys(total.trans).sort()) console.log(`TRANS ${String(total.trans[k]).padStart(6)}  ${k}`);
+console.log(`SUMMARY ${JSON.stringify({ mode: MODE, ...total, kinds: undefined, cover: undefined, trans: undefined, transitions: Object.keys(total.trans).length, seconds: Math.round((Date.now() - t0) / 100) / 10 })}`);
 process.exit(total.failed ? 1 : 0);

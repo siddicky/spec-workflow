@@ -1,0 +1,19 @@
+{
+  "id": "impl-record-retired-lane",
+  "file": "server/impl.mjs",
+  "find": "if (preLane.status !== \"running\" && preLane.status !== \"interrupted\") throw new ToolError(`lane ${preLane.id} is ${preLane.status}, not awaiting an iteration result`);",
+  "replace": "if (preLane.status !== \"running\" && preLane.status !== \"interrupted\" && preLane.status !== \"returned\") throw new ToolError(`lane ${preLane.id} is ${preLane.status}, not awaiting an iteration result`);",
+  "set": "tuning",
+  "note": "record_lane_iteration takes a result for a lane already returned to routing (invariant 8, retired lanes)",
+  "expect": {
+    "outcome": "killed",
+    "by": {
+      "kind": "impl-seq",
+      "mode": "inproc",
+      "gen": 2,
+      "from": 1,
+      "count": 100,
+      "match": "was returned and is now attesting"
+    }
+  }
+}
