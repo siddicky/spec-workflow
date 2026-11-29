@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -12,7 +13,7 @@ const server = new URL("../server/review-tracker.mjs", import.meta.url).href;
 const diagnostic = /^fixture shutdown diagnostic after two corpus entries$/m;
 
 test("the advertised corpus shutdown counterexample replays on a fresh server", () => {
-  const root = fs.mkdtempSync(path.join(here, ".corpus-shutdown-"));
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "rt-corpus-shutdown-")));
   try {
     fs.writeFileSync(path.join(root, "review-tracker.mjs"), `
 import readline from "node:readline";

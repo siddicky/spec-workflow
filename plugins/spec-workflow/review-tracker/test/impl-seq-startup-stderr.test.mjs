@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -13,7 +14,7 @@ const server = new URL("../server/review-tracker.mjs", import.meta.url).href;
 // stderr written while the server starts belongs to no sequence: the run fails with a startup error, offers no replay (none is
 // needed: starting the server reproduces it), and does not pass by clearing the text before the first sequence
 test("stderr written during server startup fails the run with a startup error and no replay", () => {
-  const root = fs.mkdtempSync(path.join(here, ".startup-stderr-"));
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "rt-startup-stderr-")));
   try {
     fs.writeFileSync(path.join(root, "review-tracker.mjs"), `
 process.stderr.write("fixture startup diagnostic\\n");

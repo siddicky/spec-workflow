@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -9,7 +10,7 @@ import { childEnv } from "./helpers/node-report.mjs";
 const here = path.dirname(fileURLToPath(import.meta.url));
 
 test("a create_impl_run exception preserves the generated input for replay", () => {
-  const root = fs.mkdtempSync(path.join(here, ".create-exception-"));
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "rt-create-exception-")));
   try {
     fs.writeFileSync(path.join(root, "impl.mjs"), `
 import fs from "node:fs";
