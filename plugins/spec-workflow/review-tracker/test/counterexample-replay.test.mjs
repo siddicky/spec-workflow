@@ -547,12 +547,18 @@ function scriptRun(ctx) {
 const passedLines = (out) => [...out.matchAll(/^PASS: (.*)$/gm)].map((m) => m[1]);
 // The script's drivers write their own output beside its run directory (seq-out/): each file goes through requireSequences, the corpus
 // driver with its two expected ids, and every kind of driver the script starts must have written one. -> the files checked
+const SCRIPT_SEEDS = [12684, 1199];
 const SCRIPT_DRIVERS = ["inproc-", "seeds.txt", "real-", "gen2-", "corpus.txt"];
 function requireScriptSequences(runDir) {
   const outDir = path.join(fs.realpathSync(runDir), "seq-out");
   const names = fs.readdirSync(outDir).sort();
   for (const kind of SCRIPT_DRIVERS) if (!names.some((n) => n.startsWith(kind))) throw new Error(`refused: no ${kind} driver output in ${outDir}`);
-  for (const n of names) requireSequences(fs.readFileSync(path.join(outDir, n), "utf8"), n === "corpus.txt" ? ["seed-1199", "seed-12684"] : []);
+  for (const n of names) {
+    const text = fs.readFileSync(path.join(outDir, n), "utf8");
+    requireSequences(text, n === "corpus.txt" ? ["seed-1199", "seed-12684"] : []);
+    // F-012: the pinned-seed child is credited for the seeds it printed as completed, exactly the two it was asked for, not for a count
+    if (n === "seeds.txt") requireCompleted(text, SCRIPT_SEEDS);
+  }
   return names;
 }
 
@@ -903,8 +909,14 @@ t("P-1.9 the harness refuses a child that inherits NODE_TEST_CONTEXT, selects ze
   const fakeRun = fresh("fake-script-run");
   fs.mkdirSync(path.join(fakeRun, "seq-out"));
   const passing = `${SUMMARY(2)}\nCORPUS seed-1199 pass\nCORPUS seed-12684 pass\n`;
-  for (const n of ["inproc-0.txt", "seeds.txt", "real-1.txt", "gen2-0.txt", "corpus.txt"]) fs.writeFileSync(path.join(fakeRun, "seq-out", n), passing);
+  for (const n of ["inproc-0.txt", "seeds.txt", "real-1.txt", "gen2-0.txt", "corpus.txt"]) fs.writeFileSync(path.join(fakeRun, "seq-out", n), n === "seeds.txt" ? `${passing}ok: seed 12684 {}\nok: seed 1199 {}\n` : passing);
   assert.equal(requireScriptSequences(fakeRun).length, 5, "the control: every driver wrote a positive count");
+  // F-012: the pinned-seed file with the same count but other seeds, or with no seed identities at all, is refused
+  fs.writeFileSync(path.join(fakeRun, "seq-out", "seeds.txt"), `${passing}ok: seed 3 {}\nok: seed 4 {}\n`);
+  assert.throws(() => requireScriptSequences(fakeRun), /completed sequences \[3,4\], not the requested \[12684,1199\]/, "the shell's seeds child with two other passing seeds is refused");
+  fs.writeFileSync(path.join(fakeRun, "seq-out", "seeds.txt"), passing);
+  assert.throws(() => requireScriptSequences(fakeRun), /completed sequences \[\], not the requested \[12684,1199\]/, "a count alone is refused on the shell path");
+  fs.writeFileSync(path.join(fakeRun, "seq-out", "seeds.txt"), `${passing}ok: seed 12684 {}\nok: seed 1199 {}\n`);
   fs.writeFileSync(path.join(fakeRun, "seq-out", "gen2-0.txt"), `${SUMMARY(0)}\n`);
   assert.throws(() => requireScriptSequences(fakeRun), /ran no sequence/);
   fs.rmSync(path.join(fakeRun, "seq-out", "gen2-0.txt"));
