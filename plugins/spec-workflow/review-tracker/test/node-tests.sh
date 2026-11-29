@@ -3,7 +3,13 @@
 TD=${RT_TD:-${0:A:h}}
 out=$(node --test --test-reporter=tap $TD/*.test.mjs 2>&1); rc=$?
 print -r -- "$out" | grep -v '^#' | grep -E '^(not )?ok|^ *not ok|Error|assert' | tail -40
-pass=$(print -r -- "$out" | sed -n 's/^# pass //p' | tail -1)
-fail=$(print -r -- "$out" | sed -n 's/^# fail //p' | tail -1)
+# R-exec: the count is the shared executed counter (pass + fail + todo, helpers/node-report.mjs); a todo is executed, a skip is not.
+read -r pass fail <<< "$(print -r -- "$out" | node --input-type=module -e '
+import { tapCounts, executedCount } from "'${0:A:h}'/helpers/node-report.mjs";
+let s = ""; process.stdin.setEncoding("utf8");
+for await (const c of process.stdin) s += c;
+const k = tapCounts(s), e = executedCount(k);
+console.log(Number.isNaN(e) ? "0 1" : `${e - k.fail} ${k.fail}`);
+')"
 print -r -- "${pass:-0} passed, ${fail:-1} failed"
 exit $rc

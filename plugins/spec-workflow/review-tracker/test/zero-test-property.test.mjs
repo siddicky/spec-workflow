@@ -744,18 +744,19 @@ t("P-6.4 calibration: the wrapper resolver names the command a real shell runs, 
 });
 
 t("P-6.10 modelOf is a pure function of the generated run, and counts what executed", (ctx, end) => {
-  const sample = fc.sample(anyRun, { seed: 6010, numRuns: 300 });
-  const frozen = sample.map((run) => JSON.stringify(run));
   const titlesSeen = { matched: 0, dropped: 0 };
-  for (const [i, run] of sample.entries()) {
+  // the generated cases go through runProperty (a calibration run), which leaves the receipt P-6.11 asks for
+  runProperty("P-6.10-model-pure", anyRun, (run) => {
+    const frozen = JSON.stringify(run);
     const a = modelOf(run), b = modelOf(JSON.parse(JSON.stringify(run)));
     assert.deepEqual(a, b, "the model reads the run only");
-    assert.equal(JSON.stringify(run), frozen[i], "the model does not change the run");
+    assert.equal(JSON.stringify(run), frozen, "the model does not change the run");
     // counted again here from what the case emitted (see commandCount): a test counts only when the command it ran under lets it through
     if (patternsOf(run).length) for (const x of run.files.flatMap((f) => (f.kind === "tests" ? f.tests : []))) titlesSeen[runsTest(run, x) ? "matched" : "dropped"]++;
     assert.equal(a.qualifying, commandCount(run), `${wrappedCmd(run)}`);
     assert.equal(a.zeroCase === null, a.qualifying > 0);
-  }
+    return true;
+  }, { classOf, numRuns: 300, seed: 6010, context: UNSELECTED });
   assert.ok(titlesSeen.matched > 50 && titlesSeen.dropped > 50, `the generator emits titles that match and titles that do not: ${JSON.stringify(titlesSeen)}`);
   // spelled-out cases: skipped, pending, todo and cached results never qualify
   const base = run1([]);
@@ -799,9 +800,11 @@ t("P-6.10 modelOf is a pure function of the generated run, and counts what execu
 });
 
 t("P-6.10 the count modelOf gives is the count the emitted command and the reporter's own log show, for every kind of row", (ctx, end) => {
-  const sample = [...fc.sample(anyRun, { seed: 6015, numRuns: 800 }), ...fc.sample(zeroRun, { seed: 6016, numRuns: 300 })];
+  const sample = [];
   const seen = { logs: 0, filterFlags: {}, scripts: { backed: 0, missing: 0 }, pipes: { kept: 0, masked: 0 } };
-  for (const run of sample) {
+  // the generated cases go through runProperty (a calibration run per generator), which leaves the receipts P-6.11 asks for
+  const crossCheck = (run) => {
+    sample.push(run);
     const model = modelOf(run), cmd = wrappedCmd(run);
     // the runner the resolved command is, is the one the generator drew for it, and none when the script runs no test runner or is missing
     assert.equal(resolutionOf(run).runner, run.notRunner || !innerRuns(run) ? null : run.reporter, `${cmd}: ${JSON.stringify(supportOf(run))}`);
@@ -825,7 +828,10 @@ t("P-6.10 the count modelOf gives is the count the emitted command and the repor
       if (run.shape === "log") assert.equal(exitOf(run), run.pipefail ? (failedOf(run) ? 1 : 0) : 0, `a pipe reports the command's exit only with pipefail: ${cmd}`);
       seen.pipes[run.pipefail ? "kept" : "masked"]++;
     }
-  }
+    return true;
+  };
+  runProperty("P-6.10-count-crosscheck", anyRun, crossCheck, { classOf, numRuns: 800, seed: 6015, context: UNSELECTED });
+  runProperty("P-6.10-count-crosscheck-zero", zeroRun, crossCheck, { classOf, numRuns: 300, seed: 6016, context: UNSELECTED });
   assert.ok(seen.logs > 500, JSON.stringify(seen));
   assert.deepEqual(Object.keys(seen.filterFlags).sort(), Object.keys(FILTERS).sort(), `every reporter that takes a filter has rows whose command carries it: ${JSON.stringify(seen)}`);
   for (const n of [seen.scripts.backed, seen.scripts.missing, seen.pipes.kept, seen.pipes.masked]) assert.ok(n > 10, JSON.stringify(seen));
@@ -858,13 +864,14 @@ t("P-6.10 every row is built valid: the control row (the same row with an execut
   fs.writeFileSync(LOG, log);
   assert.equal(checkResult({ cmd: wrappedCmd(twin), check_kind: "manual_evidence" }, { exit: 0, log: LOG }, { revision: REVISION }).acceptance_valid, false, "without its evidence the same row is refused for another reason");
   let rows = 0;
-  for (const run of fc.sample(anyRun, { seed: 6014, numRuns: 400 })) {
+  runProperty("P-6.10-control-rows", anyRun, (run) => {
     for (const strict of [false, true]) {
       const row = { ...run, strict };
       assert.equal(controlProblem(judge, row), null);
       rows++;
     }
-  }
+    return true;
+  }, { classOf, numRuns: 400, seed: 6014, context: UNSELECTED });
   for (const reporter of REPORTER_NAMES) for (const kind of KINDS) for (let wrap = 0; wrap < WRAPS.length; wrap++) {
     const run = { ...run1([]), reporter, kind, wrap, verbose: wrap % 2 === 0 };
     for (const strict of [false, true]) { assert.equal(controlProblem(judge, { ...run, strict }), null, `${reporter}, ${kind}, wrap ${wrap}`); rows++; }
@@ -1531,6 +1538,10 @@ const EXPECTED_TESTS = Object.freeze([
 ]);
 // The tests above that call runProperty themselves (controls and calibrations), and the receipt names each must leave.
 const EXPECTED_RUNNER_USERS = Object.freeze({
+  // the generated-case tests registered through t(): each draws its cases through runProperty
+  "P-6.10 modelOf is a pure function of the generated run, and counts what executed": ["P-6.10-model-pure"],
+  "P-6.10 the count modelOf gives is the count the emitted command and the reporter's own log show, for every kind of row": ["P-6.10-count-crosscheck", "P-6.10-count-crosscheck-zero"],
+  "P-6.10 every row is built valid: the control row (the same row with an executed test) is accepted for every reporter, kind and wrapping": ["P-6.10-control-rows"],
   "P-6.10 a parser stub that reports a positive count and accepts every row makes P1 fail, and one that refuses every row fails the control": [
     "P1-stub-control", "P1-ordinary-stub-control", "P1-node-kinds-stub-control", "P1-known-issue-stub-control",
     "P1-refuser-control", "P1-ordinary-refuser-control", "P1-node-kinds-refuser-control",
@@ -1568,6 +1579,10 @@ function receiptProblems(wanted, receipts) {
     .map(({ name, kind }) => `no runProperty receipt for ${name}${kind ? ` (kind ${kind})` : ""}`);
 }
 
+// Every generated-case test registered through t() must be a registered test and have receipt names to answer for.
+const unlistedGeneratedTests = (generated, users, tests) => generated.filter((title) => !tests.includes(title) || !(users[title]?.length > 0))
+  .map((title) => `not tied to a runProperty receipt: ${title}`);
+
 // Every JS source under the test directory except vendored node_modules: [relative path, absolute path].
 function testSources(dir, rel = "") {
   const out = [];
@@ -1592,13 +1607,21 @@ const directRunnerFindings = (dir, except) => testSources(dir).filter(([rel]) =>
   .flatMap(([rel, full]) => directRunnerProblems(fs.readFileSync(full, "utf8")).map((p) => `${rel}: ${p}`));
 
 // ---- P-6.11 every property in this file went through runProperty
-t("P-6.11 every property in this file runs through runProperty, and no fast-check runner is called outside pbt.mjs", (ctx, end) => {
+t("P-6.11 every property in this file runs through runProperty, and no fast-check runner is called outside pbt.mjs", async (ctx, end) => {
   // 1. receipts: runProperty itself records each run; a property counts only with its own receipt, whatever its body did
   assert.deepEqual([...startedProperties].filter((name) => !ranProperties.has(name)), [], "a property whose body ran but never went through runProperty");
   const wantedProperties = (NARROWED ? EXPECTED_PROPERTIES.filter((title) => startedProperties.has(propertyName(title))) : EXPECTED_PROPERTIES.filter((title) => selected(propertyName(title))))
     .map((title) => ({ name: propertyName(title), kind: "property" }));
   const wantedUsers = Object.entries(EXPECTED_RUNNER_USERS).filter(([title]) => !NARROWED || guard.finished.has(title)).flatMap(([, names]) => names.map((name) => ({ name })));
   assert.deepEqual(receiptProblems([...wantedProperties, ...wantedUsers], RECEIPTS), [], "a declared property or control that left no receipt from runProperty");
+  // every generated-case test registered through t() (the hand-written list below) is one of the runner users above, so it needs a receipt too
+  const GENERATED_T_TESTS = [
+    "P-6.10 modelOf is a pure function of the generated run, and counts what executed",
+    "P-6.10 the count modelOf gives is the count the emitted command and the reporter's own log show, for every kind of row",
+    "P-6.10 every row is built valid: the control row (the same row with an executed test) is accepted for every reporter, kind and wrapping",
+  ];
+  assert.deepEqual(unlistedGeneratedTests(GENERATED_T_TESTS, EXPECTED_RUNNER_USERS, EXPECTED_TESTS), [], "a generated-case t() test that is not tied to a runProperty receipt");
+  assert.deepEqual(unlistedGeneratedTests(GENERATED_T_TESTS, { [GENERATED_T_TESTS[0]]: ["x"] }, EXPECTED_TESTS), GENERATED_T_TESTS.slice(1).map((title) => `not tied to a runProperty receipt: ${title}`), "a generated-case test dropped from the runner users is found");
   // the registrations in the source are the expected ones (the count of the hand-written list, not of what this run registered)
   const src = fs.readFileSync(SELF, "utf8");
   assert.equal([...codeOf(src).matchAll(/^property\(\s*"P-6\.\d+"/gm)].length, EXPECTED_PROPERTIES.length, "property call sites in this file");
@@ -1622,6 +1645,15 @@ t("P-6.11 every property in this file runs through runProperty, and no fast-chec
   const bypassed = fixture("fixture-bypass", true);
   assert.deepEqual(receiptProblems([bypassed], RECEIPTS), ["no runProperty receipt for fixture-bypass (kind calibration)"], "a fixture that bypasses runProperty is refused");
   assert.deepEqual(RECEIPTS.filter((r) => r.name === "fixture-bypass"), []);
+  // a t()-registered generated-case test whose cases come from fc.sample, never through runProperty, leaves no receipt: its title is refused
+  // even though its body ran to its last statement; the same test through runProperty is accepted
+  const tGuard = execGuard();
+  const tBypass = tGuard.wrap("fixture-t-bypass", (_ctx, done) => { for (const v of fc.sample(fc.nat(), { seed: 8, numRuns: 5 })) assert.ok(v >= 0); done(); });
+  const tRouted = tGuard.wrap("fixture-t-routed", (_ctx, done) => { runProperty("fixture-t-routed-receipt", fc.nat(), (v) => v >= 0, { numRuns: 5, context: UNSELECTED }); done(); });
+  await tBypass({}); await tRouted({});
+  assert.deepEqual(tGuard.problems(), [], "both fixture bodies ran to their last statement");
+  const tUsers = { "fixture-t-bypass": ["fixture-t-bypass-receipt"], "fixture-t-routed": ["fixture-t-routed-receipt"] };
+  assert.deepEqual(receiptProblems(Object.values(tUsers).flat().map((name) => ({ name })), RECEIPTS), ["no runProperty receipt for fixture-t-bypass-receipt"], "a t() property with no runProperty record fails");
   // a receipt of another kind, or one that evaluated nothing, or a forged record handed in, does not stand in for a property's receipt
   assert.equal(receiptProblems([{ name: "fixture-routed", kind: "property" }], RECEIPTS).length, 1, "a calibration receipt is not a property receipt");
   assert.equal(receiptProblems([{ name: "x", kind: "property" }], [{ name: "x", kind: "property", evaluated: 0 }]).length, 1, "a receipt that evaluated no case does not count");
