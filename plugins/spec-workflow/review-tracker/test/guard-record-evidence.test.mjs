@@ -13,7 +13,7 @@ import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { orderAttempts, checkRunner } from "../../skills/spec-guard/scripts/guard-record.mjs";
+import { orderAttempts, checkRunner, publishResult } from "../../skills/spec-guard/scripts/guard-record.mjs";
 
 const TD = path.dirname(fileURLToPath(import.meta.url));
 const RECORD = path.join(TD, "../../skills/spec-guard/scripts/guard-record.mjs");
@@ -530,7 +530,7 @@ function direct(s, id, dir) {
   return { stdout: r.stdout, stderr: r.stderr, status: r.status };
 }
 
-function assertEvidence(s, id, dir, { normal, rc: normalRc, status, witness, broken }) {
+function assertEvidence(s, id, dir, { normal, rc: normalRc, status, witness, witnessRc = 12, broken, brokenRc = 12 }) {
   const a = s.attemptDir(id);
   const PIN = pinOf(id);
   const d = direct(s, id, dir);
@@ -540,7 +540,7 @@ function assertEvidence(s, id, dir, { normal, rc: normalRc, status, witness, bro
   assert.equal(d.status, status);
   assert.deepEqual(fs.readFileSync(path.join(a, "tlc", `${PIN}.normal.out`)), fs.readFileSync(path.join(CAPTURED, `${normal}.out`)));
   assert.equal(fs.readFileSync(path.join(a, "tlc", `${PIN}.normal.rc`), "utf8").trim(), String(normalRc));
-  for (const [run, fx, rc] of [["witness", witness, 12], ["broken", broken, 12]]) {
+  for (const [run, fx, rc] of [["witness", witness, witnessRc], ["broken", broken, brokenRc]]) {
     if (!fx) continue;
     assert.deepEqual(fs.readFileSync(path.join(a, "tlc", `${PIN}.${run}.out`)), fs.readFileSync(path.join(CAPTURED, `${fx}.out`)));
     assert.equal(fs.readFileSync(path.join(a, "tlc", `${PIN}.${run}.rc`), "utf8").trim(), String(rc));
@@ -573,7 +573,7 @@ test("P-6.7 a VIOLATED attempt and a witness-unreached attempt keep their eviden
     assertEvidence(s, "KI-1", v, { normal: "normal-violated", rc: 12, status: 1 });
     const u = s.model("KI-2", withWitness("witness-unreached"));
     assert.equal(s.record("KI-2", u).rc, 2);
-    assertEvidence(s, "KI-2", u, { normal: "pass-normal", rc: 0, status: 2 });
+    assertEvidence(s, "KI-2", u, { normal: "pass-normal", rc: 0, status: 2, witness: "witness-unreached", witnessRc: 0 });
     assert.match(s.result("KI-2").reason, /witness never reached/);
     assert.deepEqual(fs.readdirSync(path.join(s.attemptDir("KI-2"), "tlc")).sort(), ["normal", "witness"].flatMap((r) => [`${pinOf("KI-2")}.${r}.out`, `${pinOf("KI-2")}.${r}.rc`]));
   } finally { s.done(); }
@@ -877,54 +877,104 @@ test("an unexpected error exits 2 with an internal error message, never 1", () =
 });
 
 // ===================================================================================================================
-// a credited attempt: the runner is stubbed to vouch for a pinned checker (no test can run the pinned jar)
+// the publication seam: fed an already-decided result, it writes the section and Status. No test here can credit a run:
+// real crediting needs the pinned jar and is asserted by the pinned live TLC test (tlc-live.sh).
 // ===================================================================================================================
 
-test("a credited pass or failure writes the section and Status as before, and its attempt is credited", () => {
+test("P-6.2 (publication seam) publishResult writes a decided pass or failed result's section and Status, and nothing else in the known-issues file", () => {
   const s = sandbox();
   try {
-    // a copy of the recorder next to a stub runner: the real runner on the fake checker, its identity lines rewritten to a
-    // pinned local checker
-    const bin = path.join(s.outside, "copy");
-    fs.mkdirSync(bin);
-    fs.copyFileSync(RECORD, path.join(bin, "guard-record.mjs"));
-    fs.writeFileSync(path.join(bin, "tlc-check.sh"), `#!/bin/sh
-out=$(mktemp)
-sh ${JSON.stringify(RUNNER)} "$@" > "$out"; rc=$?
-sed -e 's/^tlc-check: checker mode custom$/tlc-check: checker mode local/' \\
-    -e 's/^tlc-check: checker jar sha256 none pinned no tla2tools unknown$/tlc-check: checker jar sha256 ${"a".repeat(64)} pinned yes tla2tools 1.7.4/' \\
-    -e 's/^tlc-check: checker runtime custom$/tlc-check: checker runtime openjdk version "21"/' "$out"
-rm -f "$out"
-exit $rc
-`);
-    const rec = (id, dir) => {
-      const r = spawnSync("node", [path.join(bin, "guard-record.mjs"), s.specs, "demo", id, dir, s.tracker], { encoding: "utf8", env: s.env(dir) });
-      return { rc: r.status, out: r.stdout, err: r.stderr };
-    };
     const ki = () => fs.readFileSync(path.join(s.specs, "demo.known-issues.md"), "utf8");
-    const pass = s.model("KI-2");
-    let r = rec("KI-2", pass);
-    assert.equal(r.rc, 0, r.err);
-    let res = s.result("KI-2");
-    assert.equal(res.outcome, "pass");
-    assert.equal(res.reason, "");
-    assert.deepEqual(res.checker, { mode: "local", jar_sha256: "a".repeat(64), pinned: true, tla2tools: "1.7.4", runtime: 'openjdk version "21"' });
-    assert.match(ki(), /\| KI-2 \|.*\| guarded \d{4}-\d{2}-\d{2} \|\n/);
-    const guards = fs.readFileSync(path.join(s.specs, "demo.guards.md"), "utf8");
-    assert.match(guards, /^## KI-2$/m);
-    assert.match(guards, /^- Result: pass$/m);
-    assert.match(guards, /charges <= 1/);
-    const fail = s.model("KI-1", withNormal("normal-violated"));
-    r = rec("KI-1", fail);
-    assert.equal(r.rc, 1, r.err);
-    res = s.result("KI-1");
-    assert.equal(res.outcome, "failed");
-    assert.equal(res.reason, "P-1.1: VIOLATED");
-    assert.match(res.trace, /^State 1: \[Init\]/);
-    assert.match(res.trace, /charges = 2/);
-    assert.match(ki(), /\| KI-1 \|.*\| guard failed \d{4}-\d{2}-\d{2}: demo-ki-1 \|\n/);
-    assert.match(fs.readFileSync(path.join(s.specs, "demo.guards.md"), "utf8"), /^- Result: failed$/m);
-    // the pass/failed attempt dirs hold their evidence
-    assert.ok(fs.existsSync(path.join(s.attemptDir("KI-2"), "tlc", "P-2.1.normal.out")));
+    const words = { rules: ["AtMostOneCharge: AtMostOneCharge == charges <= 1"], bounds: ["UseKey = TRUE", "MaxAttempts = 2"] };
+    const pass = publishResult({ specsDir: s.specs, slug: "demo", id: "KI-2", fixSlug: "demo-ki-2", result: { outcome: "pass", date: "2026-11-29", trace: null }, words });
+    assert.equal(pass, "guarded 2026-11-29");
+    assert.match(ki(), /\| KI-2 \|.*\| guarded 2026-11-29 \|\n/);
+    const guards = () => fs.readFileSync(path.join(s.specs, "demo.guards.md"), "utf8");
+    assert.match(guards(), /^## KI-2$/m);
+    assert.match(guards(), /^- Result: pass$/m);
+    assert.match(guards(), /charges <= 1/);
+    const trace = "State 1: [Init]\ncharges = 0\nState 2: [Pay]\ncharges = 2";
+    const fail = publishResult({ specsDir: s.specs, slug: "demo", id: "KI-1", fixSlug: "demo-ki-1", result: { outcome: "failed", date: "2026-11-29", trace }, words });
+    assert.equal(fail, "guard failed 2026-11-29: demo-ki-1");
+    assert.match(ki(), /\| KI-1 \|.*\| guard failed 2026-11-29: demo-ki-1 \|\n/);
+    assert.match(guards(), /^- Result: failed$/m);
+    assert.match(guards(), /^State 1: \[Init\]$/m);
+    assert.match(guards(), /charges = 2/);
+    // the KI-2 section is still there, and the known-issues file differs from the original only in the two Status cells
+    assert.match(guards(), /^## KI-2$/m);
+    const was = KI_FILE.split("\n");
+    const now = ki().split("\n");
+    assert.equal(now.length, was.length);
+    assert.deepEqual(now.filter((l, i) => l !== was[i]).length, 2);
+  } finally { s.done(); }
+});
+
+test("P-6.2 (publication seam) publishResult refuses a blocked result and writes nothing", () => {
+  const s = sandbox();
+  try {
+    assert.throws(() => publishResult({ specsDir: s.specs, slug: "demo", id: "KI-1", fixSlug: "demo-ki-1", result: { outcome: "blocked", date: "2026-11-29" }, words: { rules: [], bounds: [] } }), /nothing to publish/);
+    assert.equal(fs.existsSync(path.join(s.specs, "demo.guards.md")), false);
+    assert.equal(fs.readFileSync(path.join(s.specs, "demo.known-issues.md"), "utf8"), KI_FILE);
+  } finally { s.done(); }
+});
+
+test("P-6.2 (no credit in this suite) a recording on the fake checker is never credited: it writes no section and leaves the Status alone", () => {
+  const s = sandbox();
+  try {
+    const dir = s.model("KI-1");
+    assert.equal(s.record("KI-1", dir).rc, 2);
+    assert.equal(s.result("KI-1").outcome, "blocked");
+    assert.equal(s.result("KI-1").reason, "unpinned checker");
+    assert.equal(fs.existsSync(path.join(s.specs, "demo.guards.md")), false);
+    assert.equal(fs.readFileSync(path.join(s.specs, "demo.known-issues.md"), "utf8"), KI_FILE);
+  } finally { s.done(); }
+});
+
+// ===================================================================================================================
+// the revision and the model are bound whole: no member, no credit; a symlinked model file is hashed or blocks
+// ===================================================================================================================
+
+test("P-1.3 (empty workspace) a workspace run with an empty repos map is blocked with the missing-final-head reason", () => {
+  const s = sandbox();
+  try {
+    const dir = s.model("KI-1");
+    for (const doc of [{ ...s.trackerDoc, repo: undefined, final_head: undefined, repos: {}, final_heads: {} }, { ...s.trackerDoc, repo: undefined, final_head: undefined, repos: {} }]) {
+      const r = s.record("KI-1", dir, { t: s.writeTracker(doc) });
+      assert.equal(r.rc, 2, r.err);
+      assert.match(s.result("KI-1").reason, /no final head/);
+      assert.equal(s.result("KI-1").outcome, "blocked");
+      assert.deepEqual(s.result("KI-1").repos, []);
+    }
+    assert.equal(fs.existsSync(path.join(s.specs, "demo.guards.md")), false);
+  } finally { s.done(); }
+});
+
+test("P-1.1 (symlinked model file) a symlinked model file is hashed by its target's bytes and its link is recorded", () => {
+  const s = sandbox();
+  try {
+    const dir = s.model("KI-1");
+    const target = path.join(s.outside, "extra.txt");
+    fs.writeFileSync(target, "extra bytes\n");
+    fs.symlinkSync(target, path.join(dir, "Extra.txt"));
+    s.record("KI-1", dir);
+    const entry = s.result("KI-1").model.find((e) => e.path === "Extra.txt");
+    assert.deepEqual(entry, { path: "Extra.txt", sha256: sha("extra bytes\n"), link: target });
+    // regular files keep their two-field entries
+    assert.deepEqual(Object.keys(s.result("KI-1").model.find((e) => e.path === "Rules.tla")), ["path", "sha256"]);
+  } finally { s.done(); }
+});
+
+test("P-1.1 (symlinked model file) a symlink in the model dir that does not resolve to a regular file blocks the attempt", () => {
+  const s = sandbox();
+  try {
+    const dir = s.model("KI-1");
+    fs.symlinkSync(path.join(s.outside, "missing.txt"), path.join(dir, "Dangling.txt"));
+    assert.equal(s.record("KI-1", dir).rc, 2);
+    assert.match(s.result("KI-1").reason, /Dangling\.txt is a symlink that does not resolve to a regular file/);
+    assert.deepEqual(s.calls(), []);
+    const dir2 = s.model("KI-2");
+    fs.symlinkSync(s.outside, path.join(dir2, "Outside"));
+    assert.equal(s.record("KI-2", dir2).rc, 2);
+    assert.match(s.result("KI-2").reason, /Outside is a symlink/);
   } finally { s.done(); }
 });
