@@ -35,7 +35,7 @@ FX=$TD/fixtures/tlc
 
 # the groups, and how many cases each declares (the sum of the cases the script calls with `kase`)
 typeset -A DECLARED CASES
-DECLARED=(delta 27 per-rule 12 finished 22 evidence 11 identity 9 safety 6 pinned-jar 1 all 111)
+DECLARED=(delta 34 per-rule 12 finished 22 evidence 11 identity 9 safety 6 pinned-jar 1 all 118)
 ONLY=""
 case ${1:-} in
   "") ;;
@@ -661,6 +661,16 @@ out=$(zsh $SELF --only 2>&1); rc=$?
 is "--only without a group exits 1" 1 $rc
 out=$(RT_RUNNER=/some/runner.sh zsh $SELF --only nosuch 2>&1)
 is "an RT_RUNNER override is announced as the first line" "test-tlc-check: overrides in effect: RT_TD=${RT_TD:-} RT_RUNNER=/some/runner.sh" "${out%%$'\n'*}"
+
+kase delta P-2.6 "--only delta prints how many cases it ran"
+if [[ -z ${TLCT_NESTED:-} ]]; then
+  # a second, private run of this group (its own scratch root); the nested run skips this case's assertions
+  NOUT=$(env -u RT_RUNNER RT_TD=$TD TLCT_NESTED=1 TLC_CHECK_ROOT=$T/nested-delta zsh $SELF --only delta 2>&1); NRC=$?
+  is "--only delta exits 0" 0 $NRC
+  matches "...and prints 'delta: <n> cases run' with n at least 9" '(^|'$'\n'')delta: ([9]|[1-9][0-9]+) cases run('$'\n'')' "$NOUT"
+  is "...it ran every case the group declares" "delta: ${DECLARED[delta]} cases run" "$(print -r -- "$NOUT" | grep -E '^delta: [0-9]+ cases run')"
+  rm -rf $T/nested-delta
+fi
 fi
 
 if sel per-rule; then
