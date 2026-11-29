@@ -39,6 +39,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { spawn, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { checkInvariants, checkManifest, record } from "./impl-invariants.mjs";
 
@@ -90,11 +91,13 @@ const rng = (seed, replay = null) => {
     i = x.i;
     if (tape) tape.length = i;
   };
-  // the draws made, trailing calm ones dropped (they are what a tape that ran out gives)
+  // the draws made, trailing calm ones dropped (they are what a tape that ran out gives). Never empty: a saved tape the driver
+  // reads back must have a draw, and one calm draw replays exactly what no draws do (a sequence that made none, or only calm
+  // ones, as a calm-shrunk failure does), so every reported failure and every recorded pass keeps a tape readTape accepts.
   f.tape = () => {
     const t = (tape ?? replay.slice(0, i)).slice();
     while (t.length && t.at(-1) === 0) t.pop();
-    return t;
+    return t.length ? t : [0];
   };
   return f;
 };
@@ -412,7 +415,8 @@ class InProc {
     gs.voted[gs.cycle] = true;
     this.save(gs);
   }
-  async close() {}
+  async close() { return []; }
+  takeStderr() { return ""; }
 }
 
 // A review-tracker server process, spoken to over MCP stdio: the real gate run, tracker files and git.
@@ -423,6 +427,15 @@ class Real {
     this.stderr = "";
     this.child.stderr.on("data", (d) => (this.stderr += d));
     this.pending = new Map();
+    this.exit = null; // {code, signal} once the process is gone
+    this.exitSeen = false; // a call has already failed because of it
+    this.child.stdin.on("error", () => {});
+    this.child.on("close", (code, signal) => {
+      this.exit = { code, signal };
+      // a server that dies mid-call must fail that call, not leave the driver waiting for an answer that never comes
+      for (const [id, resolve] of this.pending) resolve({ id, error: { message: this.exitMessage() } });
+      this.pending.clear();
+    });
     this.id = 0;
     let buf = "";
     this.child.stdout.on("data", (d) => {
@@ -438,9 +451,14 @@ class Real {
     });
     await this.rpc("initialize", { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "impl-seq", version: "0" } });
   }
+  exitMessage() {
+    this.exitSeen = true;
+    return `${SERVER_EXIT} (code ${this.exit.code}, signal ${this.exit.signal})`;
+  }
   rpc(method, params) {
     const id = ++this.id;
     return new Promise((resolve) => {
+      if (this.exit) return resolve({ id, error: { message: this.exitMessage() } });
       this.pending.set(id, resolve);
       this.child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n");
     });
@@ -522,10 +540,26 @@ class Real {
       }
     }
   }
+  // what the server has written to stderr since the last call: read by the sequence that was running, so a stderr failure
+  // is a failure of that sequence and reaches the same counterexample writer as every other
+  takeStderr() {
+    const text = this.stderr.trim();
+    this.stderr = "";
+    return text;
+  }
+  // Everything the server did that no single sequence saw: stderr written while it shuts down, and an exit that was not a clean
+  // one (nonzero code or a signal), or that happened with no call in flight. Each is a failure of the process, not of a sequence.
   async close() {
-    this.child.stdin.end();
-    await new Promise((r) => this.child.on("close", r));
-    return this.stderr.trim();
+    const early = this.exit && !this.exitSeen;
+    if (!this.exit) {
+      this.child.stdin.end();
+      await new Promise((r) => this.child.on("close", r));
+    }
+    const fails = [];
+    const text = this.takeStderr();
+    if (text) fails.push(`${STDERR_FAIL}\n${text.slice(0, 600)}`);
+    if ((early || this.exit.code !== 0 || this.exit.signal) && !this.exitSeen) fails.push(`${SERVER_EXIT} (code ${this.exit.code}, signal ${this.exit.signal})`);
+    return fails;
   }
 }
 
@@ -561,8 +595,28 @@ const phaseOf = (s) => {
   return `${p}${s.lanes.some((l) => ["running", "checking", "attesting"].includes(l.status)) ? "lanes" : "lanes-done"}`;
 };
 
-async function runSequence(B, seed, replay = null, { quiet = false } = {}) {
+// A reported failure always leaves the draws that led to it: an exception from anywhere in the sequence (run creation included)
+// is a failure of it, returned with the tape made up to the throw, so the saved tape replays the same exception.
+const STDERR_FAIL = "server wrote to stderr:";
+const SERVER_EXIT = "server exited";
+// failures of the server process, not of one sequence: what they depend on is every sequence it served, so they carry them all
+const serverLevel = (fails) => fails.some((f) => f.startsWith(STDERR_FAIL) || f.includes(SERVER_EXIT));
+async function runSequence(B, seed, replay = null, opts = {}) {
   const r = rng(seed, replay);
+  B.takeStderr(); // anything older belongs to an earlier sequence, which has already taken it
+  let res;
+  try {
+    res = await runSequenceWith(r, B, seed, opts);
+  } catch (err) {
+    res = { fails: [`driver error: ${err.stack ?? err.message}`], stats: { calls: 0, refused: 0, steps: 0, ops: 0, followed: 0, kinds: {}, cover: {}, trans: {} }, tape: r.tape(), log: [], spans: [] };
+  }
+  // a server that wrote to stderr during this sequence has failed it, whatever else happened
+  const text = B.takeStderr();
+  if (text) res.fails.push(`${STDERR_FAIL}\n${text.slice(0, 600)}`);
+  return res;
+}
+
+async function runSequenceWith(r, B, seed, { quiet = false } = {}) {
   const fails = [];
   const log = [];
   const stats = { calls: 0, refused: 0, steps: 0, followed: 0, ops: 0, outcome: null, kinds: {}, cover: {}, trans: {} };
@@ -923,23 +977,28 @@ async function runSequence(B, seed, replay = null, { quiet = false } = {}) {
   // Before an operator call is injected, the state it would replace still has to show that its next[0] is
   // accepted: issue it on a copy of everything (run state, files, the random stream) and take it back. Only the
   // in-process backend can do that; through a real server such a state has its next[0] parsed, not issued.
+  // A probe that fails or throws keeps the random draws that decided it: the saved tape must hold them for the failure to
+  // reproduce from it (the sequence ends there, so nothing later needs the stream taken back).
   const probe = async () => {
     if (!B.snapshot) return;
     const keep = { b: B.snapshot(), rng: r.state(), headN, status, logLen: log.length, pausedFrom, pausedQuiet, ledger: copyLedger(ledger) };
     probing = true;
+    let clean = false;
     try {
       await follow();
       stats.probed = (stats.probed ?? 0) + 1;
+      clean = !fails.length;
     } finally {
       probing = false;
       B.restore(keep.b);
-      r.set(keep.rng);
+      if (clean) r.set(keep.rng);
+      else stats.probeFailed = r.pos() - keep.rng.i; // the draws the failed probe made, which the tape keeps
       headN = keep.headN;
       status = keep.status;
       restoreLedger(ledger, keep.ledger);
       pausedFrom = keep.pausedFrom;
       pausedQuiet = keep.pausedQuiet;
-      if (!fails.length) log.length = keep.logLen;
+      if (clean) log.length = keep.logLen;
     }
   };
 
@@ -1029,24 +1088,30 @@ async function runSequence(B, seed, replay = null, { quiet = false } = {}) {
     }
   };
 
-  await call("impl_status", {});
-  const chaos = r.chance(0.15) ? 0 : 5 + r.int(60); // steps during which the operator interferes
-  // where each operator call sits on the tape, from the draw that chose to make it to its last draw: the shrinker replaces
-  // a span with one calm draw, which drops the call and keeps every later draw on the decision it was made for
+  // An exception anywhere in the sequence is a failure of it, reported with the draws made up to the throw: the tape saved for it
+  // then replays the same exception, and is never an empty one the driver would refuse.
   const spans = [];
-  for (let step = 0; step < 900 && st().status === "open"; step++) {
-    stats.steps += 1;
-    if (step >= chaos) trouble = Math.max(0.02, trouble * 0.85);
-    else if (r.chance(0.3)) {
-      const at = r.pos() - 1;
-      await probe();
+  try {
+    await call("impl_status", {});
+    const chaos = r.chance(0.15) ? 0 : 5 + r.int(60); // steps during which the operator interferes
+    // where each operator call sits on the tape, from the draw that chose to make it to its last draw: the shrinker replaces
+    // a span with one calm draw, which drops the call and keeps every later draw on the decision it was made for
+    for (let step = 0; step < 900 && st().status === "open"; step++) {
+      stats.steps += 1;
+      if (step >= chaos) trouble = Math.max(0.02, trouble * 0.85);
+      else if (r.chance(0.3)) {
+        const at = r.pos() - 1;
+        await probe();
+        if (fails.length) break;
+        await operator();
+        spans.push([at, r.pos()]);
+      }
+      if (st().status !== "open") break;
+      await follow();
       if (fails.length) break;
-      await operator();
-      spans.push([at, r.pos()]);
     }
-    if (st().status !== "open") break;
-    await follow();
-    if (fails.length) break;
+  } catch (err) {
+    fails.push(`driver error: ${err.stack ?? err.message}`);
   }
   const end = st();
   if (!fails.length && end.status === "open") fail(`the run is still open after ${stats.steps} steps (wave ${end.wave} of cap ${end.wave_cap}; next[0]: ${status?.next[0]?.slice(0, 160)})`);
@@ -1117,13 +1182,26 @@ async function shrinkFailure(B, seed, tape, log, spans, cls) {
 const t0 = Date.now();
 // read before the backend starts: the in-process backend keeps every file under WORK in memory from then on
 // the entry id is the filename: set after the spread so a tape's own `file` field cannot rename it
-const readTape = (file) => ({ ...JSON.parse(fs.readFileSync(file, "utf8")), file });
-const JOBS = arg("tape") ? [readTape(path.resolve(arg("tape")))]
-  : arg("corpus") ? fs.readdirSync(path.resolve(arg("corpus"))).filter((f) => f.endsWith(".json")).sort().map((f) => readTape(path.join(path.resolve(arg("corpus")), f)))
+// A saved counterexample is one {gen, seed, tape} (a failure of one sequence) or {sequences: [{gen, seed, tape}, ...]} (with the last sequence also at the top level; a failure of
+// the server process, which depends on every sequence it served: replayed in order against one fresh server). readTape returns the
+// sequences to run, each carrying the file it came from.
+const readTape = (file) => {
+  const saved = JSON.parse(fs.readFileSync(file, "utf8"));
+  if (saved.sequences === undefined) return [{ ...saved, file }];
+  if (!Array.isArray(saved.sequences) || !saved.sequences.length) return [{ ...saved, file, tape: null }];
+  return saved.sequences.map((q) => ({ ...q, file, multi: saved.sequences.length }));
+};
+const JOBS = arg("tape") ? readTape(path.resolve(arg("tape")))
+  : arg("corpus") ? fs.readdirSync(path.resolve(arg("corpus"))).filter((f) => f.endsWith(".json")).sort().flatMap((f) => readTape(path.join(path.resolve(arg("corpus")), f)))
   : SEEDS.map((seed) => ({ seed, gen: GEN_ARG, tape: null }));
-// a saved tape is a file of {gen, seed, tape}: one without a tape would run as a fresh random sequence and pass for the wrong reason
-for (const j of JOBS) if (j.file && (!Array.isArray(j.tape) || !j.tape.length || !Number.isInteger(j.seed) || ![1, 2].includes(j.gen))) {
-  console.log(`FAIL: ${j.file} is not a saved counterexample: it needs a numeric seed, a generator version (1 or 2) and a non-empty tape`);
+if (arg("corpus") && JOBS.some((j) => j.multi)) {
+  console.log("FAIL: a corpus entry is one sequence; a multi-sequence counterexample is replayed with --tape");
+  process.exit(2);
+}
+// a saved tape is a file of {gen, seed, tape} (or of such sequences): one without a tape would run as a fresh random sequence and pass for the wrong reason
+const replayable = (j) => Array.isArray(j.tape) && j.tape.length > 0 && Number.isInteger(j.seed) && [1, 2].includes(j.gen);
+for (const j of JOBS) if (j.file && !replayable(j)) {
+  console.log(`FAIL: ${j.file} is not a saved counterexample: it needs a numeric seed, a generator version (1 or 2) and a non-empty tape (or a non-empty list of such sequences)`);
   process.exit(2);
 }
 if (!JOBS.length) {
@@ -1135,9 +1213,67 @@ const entryId = (job) => path.basename(job.file, ".json");
 const CE_DIR = `${WORK}.counterexamples`;
 const B = MODE === "real" ? new Real() : new InProc();
 await B.init();
+// What the server wrote while starting belongs to no sequence, and runSequence clears anything older than itself. It fails the run
+// here, before any sequence: starting the server again reproduces it with no tape, so there is nothing to replay and none is offered.
+const startupStderr = B.takeStderr();
+if (startupStderr) {
+  console.log(`FAIL: ${MODE} server wrote to stderr during startup, before any sequence:`);
+  console.log(startupStderr.slice(0, 600));
+  console.log(`  startup error: no sequence ran, so there is no counterexample to replay; it reproduces by starting the server (--server ${SERVER})`);
+  await B.close();
+  process.exit(1);
+}
 const total = { sequences: 0, failed: 0, steps: 0, calls: 0, refused: 0, complete: 0, wave_cap: 0, ops: 0, followed: 0, probed: 0, resolved: 0, kinds: {}, cover: {}, trans: {} };
 const self = path.relative(process.cwd(), fileURLToPath(import.meta.url)) || fileURLToPath(import.meta.url);
 let shrunk = false; // only the first failing sequence of a run is shrunk (a mutant can fail hundreds)
+// The one place a failure is reported: it counts the failure, prints FAIL and saves (or names) a non-empty tape that readTape
+// accepts. Every failure of a sequence, whatever its cause, comes through here.
+// `history` is every sequence this server served, in run order, the failing one last when it failed during a sequence. A failure of
+// the server process (serverLevel) after more than one sequence is saved as all of them; any other failure keeps the single format.
+async function reportFailure(job, res, { corpus = false, history = [] } = {}) {
+  const seed = job.seed;
+  const whole = history.length > 1 && serverLevel(res.fails);
+  total.failed += 1;
+  console.log(`FAIL: ${MODE} sequence seed ${seed}${job.file ? ` (tape ${path.basename(job.file)})` : ""} (${res.stats.steps} steps, ${res.stats.calls} calls)`);
+  for (const f of res.fails.slice(0, 6)) console.log(f.startsWith(STDERR_FAIL) ? `FAIL: ${MODE} ${f}` : `  ${f}`);
+  let tape = res.tape, trace = res.log;
+  if (MODE === "inproc" && SHRINK && !shrunk && !job.file && !res.fails[0].startsWith("driver error")) {
+    shrunk = true;
+    const { best, tried, seconds } = await shrinkFailure(B, seed, res.tape, res.log, res.spans ?? [], failClass(res.fails[0]));
+    if (best) {
+      ({ tape, log: trace } = best);
+      console.log(`  shrunk: ${res.tape.length} draws -> ${tape.length}, ${res.log.length} calls -> ${trace.length} (${tried} candidates, ${seconds} s); first failure: ${best.fails[0].slice(0, 200)}`);
+      for (const l of trace.slice(-40)) console.log(`    ${l}`);
+    } else console.log(`  shrink: no smaller tape failed the same way (${tried} candidates, ${seconds} s)`);
+  }
+  // The counterexample is the file the job came from only when that file alone reproduces the failure: a --tape file always (it is the
+  // whole input of its run); a corpus entry only for a failure of that one sequence. A server-level failure after several corpus
+  // entries depends on all of them, so it gets its own multi-sequence file carrying the entries (with their corpus ids) in run order.
+  const own = job.file && !(whole && arg("corpus"));
+  const name = whole ? `${MODE}-multi-${history.length}seq-${createHash("sha1").update(JSON.stringify(history)).digest("hex").slice(0, 8)}` : `${MODE}-${seed}`;
+  const ce = own ? job.file : path.join(CE_DIR, `${name}.json`); // a replayed tape is its own counterexample
+  // a replay command is printed only for a tape the driver itself would accept back (readTape + the check above); every tape
+  // the driver produces is non-empty (see rng.tape), so this holds for every failure, shrunk or not
+  const traceText = trace.map((l) => l.replace(/\/[^\s"']*\//g, "…/"));
+  const saved = whole
+    ? { gen: GEN, seed, tape, sequences: history.map((q) => ({ gen: q.gen, seed: q.seed, tape: q.tape, ...(q.corpus ? { corpus: q.corpus } : {}) })), trace: traceText, note: res.fails[0] }
+    : { gen: GEN, seed, tape, trace: traceText, note: res.fails[0] };
+  if (whole) console.log(`  the failure belongs to the server process: the counterexample keeps all ${history.length} sequences in run order (${arg("corpus") ? `corpus entries ${history.map((q) => q.corpus).join(", ")}` : `seeds ${history.map((q) => q.seed).join(", ")}`})`);
+  if (res.stats.probeFailed !== undefined) console.log(`  the failing call was made inside an operator-call probe: the tape keeps the draws it made (${res.stats.probeFailed})`);
+  if (own) {
+    console.log(`  counterexample: ${ce}`);
+    console.log(`  replay: node ${self} --server ${SERVER} --work ${WORK} --mode ${MODE} --tape ${ce}`);
+  } else if (whole ? saved.sequences.every(replayable) : replayable(saved)) {
+    fs.mkdirSync(CE_DIR, { recursive: true });
+    fs.writeFileSync(ce, JSON.stringify(saved, null, 1));
+    console.log(`  counterexample: ${ce}`);
+    console.log(`  replay: node ${self} --server ${SERVER} --work ${WORK} --mode ${MODE} --tape ${ce}`);
+  } else console.log(`  no counterexample saved: the tape is not replayable (it needs a non-empty tape, a numeric seed and generator 1 or 2); this is a driver defect`);
+  if (corpus && arg("corpus")) console.log(`CORPUS ${entryId(job)} fail`);
+}
+
+let lastRun = null;
+const history = []; // every sequence run on this server, for a failure that depends on all of them
 for (const job of JOBS) {
   const seed = job.seed;
   GEN = job.gen ?? GEN_ARG;
@@ -1145,12 +1281,14 @@ for (const job of JOBS) {
   try {
     res = await runSequence(B, seed, job.tape);
   } catch (err) {
-    res = { fails: [`driver error: ${err.stack ?? err.message}`], stats: { calls: 0, refused: 0, steps: 0, ops: 0, followed: 0, kinds: {}, cover: {}, trans: {} }, tape: [], log: [] };
+    res = { fails: [`driver error: ${err.stack ?? err.message}`], stats: { calls: 0, refused: 0, steps: 0, ops: 0, followed: 0, kinds: {}, cover: {}, trans: {} }, tape: job.tape?.length ? job.tape : [0], log: [] };
   }
   if (!res.fails.length && RECORD_TAPES) {
     fs.mkdirSync(RECORD_TAPES, { recursive: true });
     fs.writeFileSync(path.join(RECORD_TAPES, `${MODE}-${seed}.json`), JSON.stringify({ gen: GEN, seed, tape: res.tape }));
   }
+  lastRun = { job, res };
+  history.push({ gen: GEN, seed, tape: res.tape, ...(arg("corpus") ? { corpus: entryId(job) } : {}) });
   total.sequences += 1;
   for (const k of ["steps", "calls", "refused", "ops", "followed", "probed"]) total[k] += res.stats[k] ?? 0;
   total.resolved += res.stats.resolved ?? 0;
@@ -1160,36 +1298,15 @@ for (const job of JOBS) {
   if (res.stats.outcome === "complete") total.complete += 1;
   if (res.stats.outcome === "wave_cap") total.wave_cap += 1;
   if (res.stats.ki6) console.log(`KNOWN ISSUE KI-6 (.claude/specs/s01-property-reliability.known-issues.md): seed ${seed} tape ${JSON.stringify(res.tape)}`);
-  if (res.fails.length) {
-    total.failed += 1;
-    console.log(`FAIL: ${MODE} sequence seed ${seed}${job.file ? ` (tape ${path.basename(job.file)})` : ""} (${res.stats.steps} steps, ${res.stats.calls} calls)`);
-    for (const f of res.fails.slice(0, 6)) console.log(`  ${f}`);
-    let tape = res.tape, trace = res.log;
-    if (MODE === "inproc" && SHRINK && !shrunk && !job.file && !res.fails[0].startsWith("driver error")) {
-      shrunk = true;
-      const { best, tried, seconds } = await shrinkFailure(B, seed, res.tape, res.log, res.spans ?? [], failClass(res.fails[0]));
-      if (best) {
-        ({ tape, log: trace } = best);
-        console.log(`  shrunk: ${res.tape.length} draws -> ${tape.length}, ${res.log.length} calls -> ${trace.length} (${tried} candidates, ${seconds} s); first failure: ${best.fails[0].slice(0, 200)}`);
-        for (const l of trace.slice(-40)) console.log(`    ${l}`);
-      } else console.log(`  shrink: no smaller tape failed the same way (${tried} candidates, ${seconds} s)`);
-    }
-    const ce = job.file ?? path.join(CE_DIR, `${MODE}-${seed}.json`); // a replayed tape is its own counterexample
-    if (!job.file) {
-      fs.mkdirSync(CE_DIR, { recursive: true });
-      fs.writeFileSync(ce, JSON.stringify({ gen: GEN, seed, tape, trace: trace.map((l) => l.replace(/\/[^\s"']*\//g, "…/")), note: res.fails[0] }, null, 1));
-    }
-    console.log(`  counterexample: ${ce}`);
-    console.log(`  replay: node ${self} --server ${SERVER} --work ${WORK} --mode ${MODE} --tape ${ce}`);
-    if (arg("corpus")) console.log(`CORPUS ${entryId(job)} fail`);
-  } else if (arg("corpus")) console.log(`CORPUS ${entryId(job)} pass`);
+  if (res.fails.length) await reportFailure(job, res, { corpus: true, history });
+  else if (arg("corpus")) console.log(`CORPUS ${entryId(job)} pass`);
   else if (VERBOSE) console.log(`ok: seed ${seed} ${JSON.stringify({ ...res.stats, kinds: undefined })}`);
+  if (B.exitSeen) break; // the server is gone: every later sequence would only fail on that
 }
-const stderr = await B.close();
-if (stderr) {
-  total.failed += 1;
-  console.log(`FAIL: ${MODE} server wrote to stderr:\n${stderr.slice(0, 600)}`);
-}
+// What the server did outside any sequence (stderr while shutting down, an exit that was not clean) fails the process: it is
+// reported through the same reporter with every sequence it served, so a fresh server replaying them reaches the same failure.
+const lateFails = await B.close();
+if (lateFails.length && lastRun) await reportFailure(lastRun.job, { ...lastRun.res, fails: lateFails }, { history });
 for (const k of Object.keys(total.cover).sort()) console.log(`COVER ${String(total.cover[k]).padStart(6)}  ${k}`);
 // TRANS <count>  <phase before> | <tool> accepted|refused | <phase after>: the map a generator-improvement pass reads
 if (process.argv.includes("--trans")) for (const k of Object.keys(total.trans).sort()) console.log(`TRANS ${String(total.trans[k]).padStart(6)}  ${k}`);

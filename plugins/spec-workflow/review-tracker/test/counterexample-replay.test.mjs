@@ -62,11 +62,16 @@ function seqEnv() {
     REVIEW_TRACKER_COMPANION_ROOT: path.join(RT, "companions"), SPEC_RALPH_SERVER_ROOT: RT,
   }, source);
 }
-function runSeq(server, args) {
+// Every run is credited only through requireSequences, on the child's own output: a positive count of sequences and, when ids is given,
+// each of those corpus entries passing. A run that is expected to be refused before it runs anything says so with `unchecked`.
+// script: the driver to start (the default is impl-seq.mjs; a control passes a stub that only prints a summary).
+function runSeq(server, args, { ids = [], unchecked = false, script = IMPL_SEQ } = {}) {
   const work = fresh("work");
-  const r = spawnSync(process.execPath, [IMPL_SEQ, "--server", server, "--work", work, "--mode", "inproc", ...args], { env: seqEnv(), encoding: "utf8", timeout: 300000, maxBuffer: 1 << 26 });
+  const r = spawnSync(process.execPath, [script, "--server", server, "--work", work, "--mode", "inproc", ...args], { env: seqEnv(), encoding: "utf8", timeout: 300000, maxBuffer: 1 << 26 });
   assert.ifError(r.error);
-  return { status: r.status, out: `${r.stdout}${r.stderr}`, work };
+  const out = `${r.stdout}${r.stderr}`;
+  if (!unchecked) requireSequences(out, ids);
+  return { status: r.status, out, work };
 }
 const summaryOf = (out) => JSON.parse(out.match(/^SUMMARY (\{.*\})$/m)?.[1] ?? "null");
 // the first failure of a run: the sequence's seed and the first line under its FAIL line
@@ -160,6 +165,97 @@ t("P-1.2 --tape in a fresh process against the same mutated server exits non-zer
   end();
 });
 
+// ---------- a failure decided inside an operator-call probe ----------
+// probe() issues next[0] on a copy of everything and takes it back, the random stream included. When that call is what fails, the draws
+// that decided it have to stay on the saved tape, or the tape replays a calm probe and passes. Three servers, each a copy of server/ with
+// one source replacement in reset_lane (called only when a draw sends a "wait for" step to it) or in create_impl_run:
+//   refusing  reset_lane of a running lane is refused: the driver's advertised-call check fails ("reset_lane was refused")
+//   crashing  reset_lane of a running lane throws a plain Error: the driver's own exception path
+//   hollow    create_impl_run throws after the sequence drew its caps and plan: the tape keeps those draws and is replayable
+const RESET_LANE_AT = '      const l0 = laneOf(s0, params.lane_id);\n      if (l0.status === "checking" || l0.status === "attesting") {';
+const resetLaneWith = (line) => ({ find: RESET_LANE_AT, replace: `      const l0 = laneOf(s0, params.lane_id);\n      if (l0.status === "running") ${line}\n      if (l0.status === "checking" || l0.status === "attesting") {` });
+const CREATE_RUN_AT = "    async run(params, preflight = false, generations = null) {\n";
+function mutantServer(name, { find, replace }) {
+  const dir = serverCopy(name);
+  const file = path.join(dir, "impl.mjs");
+  const text = fs.readFileSync(file, "utf8");
+  assert.equal(text.split(find).length - 1, 1, `${name}: the source text is found exactly once`);
+  fs.writeFileSync(file, text.replace(find, () => replace));
+  return dir;
+}
+// the failures of one run, each with the counterexample file the driver wrote for it
+function failuresOf(run) {
+  return run.out.split(/^(?=FAIL: inproc sequence seed )/m).filter((b) => b.startsWith("FAIL: ")).map((block) => {
+    const cePath = block.match(/^  counterexample: (.*)$/m)?.[1];
+    return { block, seed: Number(block.match(/^FAIL: inproc sequence seed (\d+)/)[1]), message: block.match(/\n  ([^\n]*)/)?.[1] ?? "", cePath, ce: cePath && fs.existsSync(cePath) ? JSON.parse(fs.readFileSync(cePath, "utf8")) : null };
+  });
+}
+// the first failure of seeds 1..200 that `decidedInProbe` accepts: the raw (unshrunk) counterexample, so the tape is the one the run made
+function probeFailure(server, decidedInProbe) {
+  for (const from of [1, 26, 51, 76, 101, 126, 151, 176]) {
+    const run = runSeq(server, ["--from", String(from), "--count", "25", "--no-shrink"]);
+    const found = failuresOf(run).find((f) => f.ce && decidedInProbe(f));
+    if (found) return { ...found, run };
+  }
+  throw new Error("no seed of 1..200 fails inside an operator-call probe on this server");
+}
+
+t("P-1.2 a failure decided inside an operator-call probe, by a refusal or an exception, is saved with the draws that decided it and replays with --tape in a fresh process; a create_impl_run exception keeps the draws made before it and prints a replay command for that non-empty tape", (ctx, end) => {
+  const clean = serverCopy("probe-clean");
+  const kinds = {
+    refusing: { server: mutantServer("probe-refusing", resetLaneWith('throw new ToolError("mutant: a running lane cannot be reset");')), probe: (f) => /^\(probe\) reset_lane /.test(f.ce.trace.at(-1)) && /REFUSED/.test(f.ce.trace.at(-1)), message: /^reset_lane was refused/ },
+    crashing: { server: mutantServer("probe-crashing", resetLaneWith('throw new Error("mutant: reset_lane crashed");')), probe: (f) => /^driver error: Error: mutant: reset_lane crashed/.test(f.message) && /^    at probe \(/m.test(f.block), message: /^driver error: Error: mutant: reset_lane crashed/ },
+  };
+  for (const [kind, k] of Object.entries(kinds)) {
+    const found = probeFailure(k.server, k.probe);
+    keep(ctx, `probe-${kind}-run.txt`, found.run.out);
+    assert.match(found.message, k.message);
+    // the counterexample is a file the driver accepts back, and its replay line names it
+    assert.ok(Array.isArray(found.ce.tape) && found.ce.tape.length > 0 && found.ce.tape.every((d) => Number.isInteger(d) && d >= 0), `${kind}: a non-empty tape`);
+    assert.equal(found.ce.seed, found.seed);
+    const replayLine = found.block.match(/^  replay: node \S+ --server \S+ --work \S+ --mode inproc --tape (\S+)$/m);
+    assert.ok(replayLine, `${kind}: the replay command is printed for a non-empty tape\n${found.block}`);
+    assert.equal(replayLine[1], found.cePath);
+    // a fresh process on the same mutated server fails the same way from the saved tape alone
+    const replay = runSeq(k.server, ["--tape", found.cePath]);
+    keep(ctx, `probe-${kind}-replay.txt`, replay.out);
+    assert.notEqual(replay.status, 0, `${kind}: the saved tape does not reproduce the failure\n${replay.out}`);
+    const again = firstFailure(replay.out);
+    assert.ok(again, replay.out);
+    assert.equal(classOf(again.message), classOf(found.message), `${kind}: the replay fails the same way`);
+    assert.equal(again.seed, found.seed);
+    // the control: the clean server passes the same tape, so the failure came from the mutation and not from the tape
+    const healed = runSeq(clean, ["--tape", found.cePath]);
+    assert.equal(healed.status, 0, healed.out);
+    assert.deepEqual([summaryOf(healed.out).sequences, summaryOf(healed.out).failed], [1, 0]);
+    assert.match(found.block, /^  the failing call was made inside an operator-call probe: the tape keeps the draws it made \(\d+\)$/m, `${kind}: the run says the failure came from a probe`);
+  }
+  // the same seed with shrinking on: the shrunk tape still reproduces
+  const seed = probeFailure(kinds.refusing.server, kinds.refusing.probe).seed;
+  const shrunk = runSeq(kinds.refusing.server, ["--seeds", String(seed)]);
+  const [one] = failuresOf(shrunk);
+  assert.ok(one?.ce, shrunk.out);
+  assert.notEqual(runSeq(kinds.refusing.server, ["--tape", one.cePath]).status, 0, "the shrunk tape reproduces the failure");
+  // a create_impl_run exception after the sequence drew its caps and plan keeps those draws: a non-empty tape, with a replay
+  // command, that raises the same exception in a fresh process (and passes on the clean server)
+  const hollow = mutantServer("probe-hollow", { find: CREATE_RUN_AT, replace: `${CREATE_RUN_AT}      throw new Error("mutant: create_impl_run crashed");\n` });
+  const made = runSeq(hollow, ["--seeds", "1", "--no-shrink"]);
+  keep(ctx, "probe-hollow-run.txt", made.out);
+  assert.notEqual(made.status, 0, made.out);
+  assert.match(made.out, /^  driver error: Error: mutant: create_impl_run crashed/m);
+  assert.doesNotMatch(made.out, /^  no counterexample saved: /m);
+  const [hollowFail] = failuresOf(made);
+  assert.ok(hollowFail?.ce, made.out);
+  assert.ok(Array.isArray(hollowFail.ce.tape) && hollowFail.ce.tape.length > 0, "a non-empty tape");
+  assert.match(made.out, new RegExp(`^  replay: node \\S+ --server \\S+ --work \\S+ --mode inproc --tape ${hollowFail.cePath.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`, "m"));
+  const hollowReplay = runSeq(hollow, ["--tape", hollowFail.cePath]);
+  keep(ctx, "probe-hollow-replay.txt", hollowReplay.out);
+  assert.notEqual(hollowReplay.status, 0, hollowReplay.out);
+  assert.match(hollowReplay.out, /^  driver error: Error: mutant: create_impl_run crashed/m);
+  assert.equal(runSeq(clean, ["--tape", hollowFail.cePath]).status, 0, "the clean server passes the same tape");
+  end();
+});
+
 t("P-1.3 the same tape against the clean server exits 0", (ctx, end) => {
   const m = mutantRun(ctx);
   const replay = runSeq(m.clean, ["--tape", m.cePath]);
@@ -176,14 +272,14 @@ t("P-1.4 --corpus on the clean server reports exactly the corpus entries, each p
   const m = mutantRun(ctx);
   const listed = fs.readdirSync(CORPUS).filter((f) => f.endsWith(".json")).map((f) => f.slice(0, -5)).sort();
   assert.deepEqual(listed, ["seed-1199", "seed-12684"], "the corpus directory holds the two entries the plan names");
-  const clean = runSeq(m.clean, ["--corpus", CORPUS]);
+  const clean = runSeq(m.clean, ["--corpus", CORPUS], { ids: listed });
   keep(ctx, "corpus-clean.txt", clean.out);
   assert.equal(clean.status, 0, clean.out);
   assert.deepEqual(corpusIds(clean.out).map((e) => e.id), listed);
   assert.ok(corpusIds(clean.out).every((e) => e.result === "pass"));
   assert.deepEqual([summaryOf(clean.out).sequences, summaryOf(clean.out).failed], [listed.length, 0]);
   // seed 1199 was found with this fault: its tape fails on the mutant, and only it does
-  const onMutant = runSeq(m.mutant, ["--corpus", CORPUS]);
+  const onMutant = runSeq(m.mutant, ["--corpus", CORPUS], { ids: ["seed-12684"] });
   keep(ctx, "corpus-mutant.txt", onMutant.out);
   assert.notEqual(onMutant.status, 0);
   assert.deepEqual(corpusIds(onMutant.out), [{ id: "seed-1199", result: "fail" }, { id: "seed-12684", result: "pass" }]);
@@ -191,23 +287,23 @@ t("P-1.4 --corpus on the clean server reports exactly the corpus entries, each p
   const fixture = fresh("fixture-corpus");
   fs.copyFileSync(path.join(CORPUS, "seed-12684.json"), path.join(fixture, "seed-12684.json"));
   fs.copyFileSync(m.cePath, path.join(fixture, "known-failing.json"));
-  const failing = runSeq(m.mutant, ["--corpus", fixture]);
+  const failing = runSeq(m.mutant, ["--corpus", fixture], { ids: ["seed-12684"] });
   keep(ctx, "corpus-fixture-mutant.txt", failing.out);
   assert.notEqual(failing.status, 0, failing.out);
   assert.deepEqual(corpusIds(failing.out), [{ id: "known-failing", result: "fail" }, { id: "seed-12684", result: "pass" }]);
   assert.match(failing.out, /^FAIL: inproc sequence seed \d+ \(tape known-failing\.json\)/m);
   // the control: the same fixture on the clean server passes entirely, so the failure came from the tape
-  const control = runSeq(m.clean, ["--corpus", fixture]);
+  const control = runSeq(m.clean, ["--corpus", fixture], { ids: ["known-failing", "seed-12684"] });
   assert.equal(control.status, 0, control.out);
   assert.ok(corpusIds(control.out).every((e) => e.result === "pass") && corpusIds(control.out).length === 2);
   // an empty corpus is an error, never zero sequences passing
-  const empty = runSeq(m.clean, ["--corpus", fresh("empty-corpus")]);
+  const empty = runSeq(m.clean, ["--corpus", fresh("empty-corpus")], { unchecked: true });
   assert.equal(empty.status, 2, empty.out);
   assert.deepEqual(corpusIds(empty.out), []);
   // and a tape file that is not a counterexample (no tape) is refused, not run as a fresh random sequence
   const bad = fresh("bad-corpus");
   fs.writeFileSync(path.join(bad, "no-tape.json"), JSON.stringify({ gen: 1, seed: 5 }));
-  const refused = runSeq(m.clean, ["--corpus", bad]);
+  const refused = runSeq(m.clean, ["--corpus", bad], { unchecked: true });
   assert.equal(refused.status, 2, refused.out);
   assert.deepEqual(corpusIds(refused.out), []);
   end();
@@ -380,9 +476,20 @@ function scriptRun(ctx) {
   assert.ifError(r.error);
   keep(ctx, "test-impl-seq.txt", `${r.stdout}${r.stderr}`);
   scriptState = { status: r.status, out: `${r.stdout}${r.stderr}`, dir };
+  scriptState.drivers = requireScriptSequences(dir);
   return scriptState;
 }
 const passedLines = (out) => [...out.matchAll(/^PASS: (.*)$/gm)].map((m) => m[1]);
+// The script's drivers write their own output beside its run directory (seq-out/): each file goes through requireSequences, the corpus
+// driver with its two expected ids, and every kind of driver the script starts must have written one. -> the files checked
+const SCRIPT_DRIVERS = ["inproc-", "seeds.txt", "real-", "gen2-", "corpus.txt"];
+function requireScriptSequences(runDir) {
+  const outDir = path.join(fs.realpathSync(runDir), "seq-out");
+  const names = fs.readdirSync(outDir).sort();
+  for (const kind of SCRIPT_DRIVERS) if (!names.some((n) => n.startsWith(kind))) throw new Error(`refused: no ${kind} driver output in ${outDir}`);
+  for (const n of names) requireSequences(fs.readFileSync(path.join(outDir, n), "utf8"), n === "corpus.txt" ? ["seed-1199", "seed-12684"] : []);
+  return names;
+}
 
 t("P-1.6 test-impl-seq.sh run with a private RT_IMPL_SEQ_DIR reports 0 failed", (ctx, end) => {
   const s = scriptRun(ctx);
@@ -642,7 +749,11 @@ t("P-1.9 a child started with an inherited RT_TD or RT_TRACKER_ROOT pointing at 
   keep(ctx, "p19-suite-scrubbed.tap", suiteOwn.out);
   assert.equal(requireRan(suiteOwn.out, PROPERTY_TITLE).ok, true, suiteOwn.out.slice(-2000));
   // the script: RT_TD at the other checkout runs its (faulted) server and fails; the scrubbed child runs this checkout and passes
-  const script = (env) => spawnSync("zsh", [SCRIPT], { env: { ...env, RT_IMPL_SEQ_DIR: path.join(fresh("p19"), "run") }, encoding: "utf8", timeout: 600000, maxBuffer: 1 << 26 });
+  const script = (env) => {
+    const runDir = path.join(fresh("p19"), "run");
+    const r = spawnSync("zsh", [SCRIPT], { env: { ...env, RT_IMPL_SEQ_DIR: runDir }, encoding: "utf8", timeout: 600000, maxBuffer: 1 << 26 });
+    return Object.assign(r, { runDir });
+  };
   const sent = script(polluted());
   assert.notEqual(sent.status, 0, "the control: RT_TD at the other checkout runs that checkout's server");
   assert.match(sent.stdout, /^\d+ passed, [1-9]\d* failed$/m, sent.stdout.slice(-2000));
@@ -654,6 +765,7 @@ t("P-1.9 a child started with an inherited RT_TD or RT_TRACKER_ROOT pointing at 
   assert.doesNotMatch(sent.stdout, /Cannot find module|ERR_MODULE_NOT_FOUND|ENOENT|SyntaxError|command not found/, "the other checkout loaded and ran: its failure is its fault, not a broken copy");
   const mine = script(scrubbed());
   keep(ctx, "p19-script-scrubbed.txt", mine.stdout);
+  assert.ok(requireScriptSequences(mine.runDir).length >= 5, "the scrubbed child's drivers each ran sequences");
   assert.match(mine.stdout, /^\d+ passed, 0 failed$/m, mine.stdout.slice(-2000));
   assert.doesNotMatch(mine.stdout, FAULT_SIGNATURE, "the scrubbed child shows none of the other checkout's fault: it ran this checkout");
   assert.equal(mine.status, 0);
@@ -692,12 +804,37 @@ t("P-1.9 the harness refuses a child that inherits NODE_TEST_CONTEXT, selects ze
   const clean = serverCopy("p19-clean");
   const good = runSeq(clean, ["--seeds", "1,2"]);
   assert.equal(requireSequences(good.out).sequences, 2);
-  const zero = runSeq(clean, ["--from", "1", "--count", "0"]);
+  assert.throws(() => runSeq(clean, ["--from", "1", "--count", "0"]), /ran no sequence/, "the real child-result path refuses a driver that ran nothing");
+  const zero = runSeq(clean, ["--from", "1", "--count", "0"], { unchecked: true });
   assert.throws(() => requireSequences(zero.out), /ran no sequence/);
-  const corpus = runSeq(clean, ["--corpus", CORPUS]);
+  const corpus = runSeq(clean, ["--corpus", CORPUS], { ids: ["seed-1199", "seed-12684"] });
   assert.equal(requireSequences(corpus.out, ["seed-1199", "seed-12684"]).sequences, 2);
   assert.throws(() => requireSequences(corpus.out, ["seed-1199", "seed-99999"]), /no passing result for entry seed-99999/);
   assert.throws(() => requireSequences("", []), /ran no sequence/);
+  // the controls on the real child-result path: a child that exits 0 with a clean summary that counts zero sequences (or lists none of the
+  // expected entries) is refused by runSeq itself, and the same child with a positive count is accepted
+  const stubDriver = (name, lines) => {
+    const file = path.join(fresh("stub-driver"), name);
+    fs.writeFileSync(file, `${lines.map((l) => `console.log(${JSON.stringify(l)});`).join("\n")}\n`);
+    return file;
+  };
+  const SUMMARY = (sequences) => `SUMMARY ${JSON.stringify({ mode: "inproc", sequences, failed: 0, steps: 0, calls: 0 })}`;
+  const hollow = stubDriver("hollow.mjs", [SUMMARY(0)]);
+  assert.throws(() => runSeq(clean, ["--seeds", "1"], { script: hollow }), /ran no sequence/, "a clean zero-sequence child is refused");
+  assert.throws(() => runSeq(clean, ["--corpus", CORPUS], { script: hollow, ids: ["seed-12684"] }), /ran no sequence/);
+  const countOnly = stubDriver("count-only.mjs", [SUMMARY(2)]);
+  assert.equal(runSeq(clean, ["--seeds", "1,2"], { script: countOnly }).status, 0, "the same child with a positive count is accepted");
+  assert.throws(() => runSeq(clean, ["--corpus", CORPUS], { script: countOnly, ids: ["seed-12684"] }), /no passing result for entry seed-12684/, "a count without the expected corpus entry is refused");
+  // the same for the script's seq-out files: a directory whose corpus driver wrote a clean zero-sequence summary is refused
+  const fakeRun = fresh("fake-script-run");
+  fs.mkdirSync(path.join(fakeRun, "seq-out"));
+  const passing = `${SUMMARY(2)}\nCORPUS seed-1199 pass\nCORPUS seed-12684 pass\n`;
+  for (const n of ["inproc-0.txt", "seeds.txt", "real-1.txt", "gen2-0.txt", "corpus.txt"]) fs.writeFileSync(path.join(fakeRun, "seq-out", n), passing);
+  assert.equal(requireScriptSequences(fakeRun).length, 5, "the control: every driver wrote a positive count");
+  fs.writeFileSync(path.join(fakeRun, "seq-out", "gen2-0.txt"), `${SUMMARY(0)}\n`);
+  assert.throws(() => requireScriptSequences(fakeRun), /ran no sequence/);
+  fs.rmSync(path.join(fakeRun, "seq-out", "gen2-0.txt"));
+  assert.throws(() => requireScriptSequences(fakeRun), /no gen2- driver output/);
   // the contract of impl_status.next[]: an advertised call that is refused is a failure. The one tolerated path is known issue KI-6
   // (a paused run, the compound reset_lane-then-assign_lane_iteration hint, the assign half refused with "is paused"): seed 45 of
   // generator 2 takes it on the clean server; it passes, and the run reports KI-6 with its seed and tape.
@@ -727,6 +864,7 @@ t("P-1.9 the harness refuses a child that inherits NODE_TEST_CONTEXT, selects ze
 const EXPECTED_TITLES = [
   "P-1.1 a counterexample file written for a failing in-process sequence holds seed, gen and a non-empty tape",
   "P-1.2 --tape in a fresh process against the same mutated server exits non-zero with the same failure class",
+  "P-1.2 a failure decided inside an operator-call probe, by a refusal or an exception, is saved with the draws that decided it and replays with --tape in a fresh process; a create_impl_run exception keeps the draws made before it and prints a replay command for that non-empty tape",
   "P-1.3 the same tape against the clean server exits 0",
   "P-1.4 --corpus on the clean server reports exactly the corpus entries, each passing, and a corpus with one failing tape exits non-zero naming it",
   "P-1.7 a counterexample whose seed is replaced by a passing seed still fails from its tape with the same class",

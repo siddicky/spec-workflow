@@ -64,7 +64,10 @@ function startPool(n) {
     const child = spawn(process.execPath, [CHILD, ctl], { env: childEnv(childExtra()), stdio: ["ignore", "ignore", "inherit"] });
     return { ctl, child, next: 0 };
   });
+  const served = []; // one { proc, pid, op } per call, in order: the process that answered it (the pid its answer carries)
   return {
+    kids,
+    served,
     call(proc, msg) {
       const kid = kids[proc % n];
       const id = kid.next++;
@@ -75,7 +78,9 @@ function startPool(n) {
       for (const deadline = Date.now() + 30_000; !fs.existsSync(res); sleep(1)) {
         if (Date.now() > deadline) throw new Error(`child ${proc % n} gave no answer to call ${id} (${msg.op}) within 30 s`);
       }
-      const { value, error } = JSON.parse(fs.readFileSync(res, "utf8"));
+      const { pid, value, error } = JSON.parse(fs.readFileSync(res, "utf8"));
+      served.push({ proc: proc % n, pid, op: msg.op });
+      assert.equal(pid, kid.child.pid, `call ${id} to child ${proc % n} was served by process ${pid}, not the child that was asked (${kid.child.pid})`);
       if (error) throw new Error(`child ${proc % n}: ${error}`);
       return value;
     },
@@ -128,20 +133,25 @@ function observe(stateDir) {
   return seen;
 }
 const withoutTime = ({ passed_at, ...rest }) => rest;
+// The full record (passed_at included) a repo held on disk right after the last successful write: what every later observation must
+// still see, byte for byte, until a reservation or a delete takes the record away. The clock is never predicted: the value is captured.
+const exactly = (rec) => JSON.parse(JSON.stringify(rec));
 
 // every repo's token and record on disk agree with that repo's entry in the model (after each step: a call on one repo must not touch
 // another, and nothing may sit in the file of a repo it does not belong to). keys: the file key of each repo, null until it reserved.
-function agree(m, seen, keys, at) {
+function agree(m, seen, keys, at, captured) {
   for (const key of seen.keys()) assert.ok(keys.includes(key), `${at}: a file under key ${key}, which no repo that reserved owns`);
   for (let r = 0; r < REPOS; r++) {
     const held = keys[r] === null ? null : seen.get(keys[r]) ?? null;
     assert.equal(held?.token ?? null, m.current[r], `${at}: repo ${r} holds its current token`);
     const rec = held?.record ?? null;
-    if (m.record[r] === null) { assert.equal(rec, null, `${at}: repo ${r} holds no record`); continue; }
+    if (m.record[r] === null) { assert.equal(rec, null, `${at}: repo ${r} holds no record`); assert.equal(captured[r], null, `${at}: no record is captured for repo ${r}`); continue; }
     assert.ok(rec, `${at}: repo ${r} holds its record`);
     assert.equal(typeof rec.passed_at, "string", `${at}: passed_at`);
     assert.equal(new Date(rec.passed_at).toISOString(), rec.passed_at, `${at}: passed_at is an ISO time`);
     assert.deepEqual(withoutTime(rec), m.record[r], `${at}: the record repo ${r} holds`);
+    assert.ok(captured[r], `${at}: a record was captured for repo ${r} when it was written`);
+    assert.deepEqual(rec, captured[r], `${at}: the record repo ${r} holds is exactly the one captured after its last successful write (passed_at included)`);
   }
 }
 
@@ -154,14 +164,15 @@ function runCase(steps, sys, { wrong = null } = {}) {
   const root = tmp("rt-pgm-");
   const stateDir = path.join(root, "state");
   const repos = Array.from({ length: REPOS }, (_, r) => { const d = path.join(root, `repo-${r}`); fs.mkdirSync(d); return d; });
-  const m = newModel(), trace = [], keys = Array(REPOS).fill(null);
+  const m = newModel(), trace = [], keys = Array(REPOS).fill(null), captured = Array(REPOS).fill(null);
   const next = (r) => (r + 1) % REPOS;
+  let lastGot = null;
   try {
     steps.forEach((s, k) => {
       const at = `step ${k} ${describe(s)}`;
       const base = { stateDir, repo: repos[s.r] };
       const hadRecord = m.record[s.r] !== null;
-      let reserved = null;
+      let reserved = null, writtenTo = null; // writtenTo: the repo the model says this step stored a record for
       if (s.op === "reserve") {
         const token = sys.call(s.p, { op: "reserve", ...base });
         assert.equal(typeof token, "string", at);
@@ -177,11 +188,13 @@ function runCase(steps, sys, { wrong = null } = {}) {
         const input = recordFor(s.r, s.rec);
         const call = { op: "write", ...base, record: input, ...(g.present ? { generation: g.value } : {}) };
         const got = sys.call(s.p, call);
+        lastGot = got;
         const wrote = g.present && typeof g.value === "string" && g.value !== "" && g.value === m.current[s.r];
         if (wrote) {
           assert.ok(got, `${at}: a write with the current token writes`);
           assert.equal(got.generation, g.value, at);
-          m.record[wrong === "record-to-wrong-repo" ? next(s.r) : s.r] = { ...input, repos: canonical(input.repos), generation: g.value };
+          writtenTo = wrong === "record-to-wrong-repo" ? next(s.r) : s.r;
+          m.record[writtenTo] = { ...input, repos: canonical(input.repos), generation: g.value };
           assert.deepEqual(withoutTime(got), { ...input, repos: canonical(input.repos), generation: g.value }, `${at}: the stored record`);
         } else assert.equal(got, null, `${at}: a write with a stale, foreign, made-up or missing token writes nothing`);
         trace.push({ op: "write", wrote, hadRecord, p: s.p, call, stored: wrote ? withoutTime(got) : null });
@@ -204,7 +217,15 @@ function runCase(steps, sys, { wrong = null } = {}) {
           keys[s.r] = owners[0];
         } else assert.equal(owners[0], keys[s.r], `${at}: a repo keeps one token file`);
       }
-      agree(m, seen, keys, at);
+      // the record on disk after a successful write is captured whole (passed_at too) and compared exactly at every later observation
+      if (writtenTo !== null) {
+        const onDisk = seen.get(keys[s.r])?.record ?? null;
+        assert.ok(onDisk, `${at}: a successful write leaves its record on disk`);
+        assert.deepEqual(onDisk, lastGot, `${at}: the record the write answered is the record on disk`);
+        captured[writtenTo] = exactly(onDisk);
+      }
+      for (let r = 0; r < REPOS; r++) if (m.record[r] === null) captured[r] = null;
+      agree(m, seen, keys, at, captured);
     });
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
   return trace;
@@ -251,6 +272,8 @@ const T = {
   reach: "preflight generations: the generated steps reach every branch (negative control for the generator)",
   wrong: "preflight generations: a model that disagrees with the contract is caught (negative control for the model)",
   wrongRepo: "preflight generations: a model that assigns a token or record to the wrong repo is caught (negative control for the per-repo observer)",
+  crossed: "preflight generations: reserve in one child, reserve in the other, a stale write in the first is refused and the current write in the second is accepted, on one state directory",
+  passedAt: "preflight generations: a refused write that changes only the held record's passed_at is caught (negative control for the exact record comparison)",
 };
 
 property(T.one, steps(60), (cmds) => { runCase(cmds, local); return true; }, { seed: 0x9e4e01, numRuns: 150 });
@@ -259,6 +282,13 @@ if (selected(T.two)) plain(T.two, (ctx, end) => {
   const pool = startPool(2);
   try {
     runProperty(T.two, steps(24), (cmds) => { runCase(cmds, pool); return true; }, { seed: 0x9e4e02, numRuns: 30 });
+    // judged on what really ran: every call was answered by the child it was sent to (the pool checks that call by call), and both
+    // children answered some of them, so the property did cross a process boundary
+    assert.ok(pool.served.length > 0, "the children served calls");
+    const pids = pool.kids.map((kid) => kid.child.pid);
+    assert.equal(new Set(pids).size, 2, "two distinct child processes");
+    for (const [i, pid] of pids.entries()) assert.ok(pool.served.some((s) => s.proc === i && s.pid === pid), `child ${i} (pid ${pid}) served at least one call`);
+    assert.deepEqual([...new Set(pool.served.map((s) => s.pid))].sort(), [...pids].sort(), "no other process answered");
   } finally { pool.close(); }
   end();
 });
@@ -358,6 +388,89 @@ plain(T.wrongRepo, (ctx, end) => {
   end();
 });
 
+// A fixed cross-process sequence on one state directory: A reserves, B reserves (A's token is now stale), A writes with its stale token
+// (refused), B writes with its current one (accepted). Each step is checked against the model by runCase; the serving pid of every call
+// is checked here, so the sequence cannot pass with one child serving all of it. Run in both orders of the two children.
+plain(T.crossed, (ctx, end) => {
+  const pool = startPool(2);
+  try {
+    const [pidA, pidB] = pool.kids.map((kid) => kid.child.pid);
+    assert.notEqual(pidA, pidB);
+    const one = { n: 3, repos: ["repo-b", "repo-a", "repo-b"] };
+    for (const [a, b] of [[0, 1], [1, 0]]) {
+      const first = pool.served.length;
+      const trace = runCase([
+        { op: "reserve", r: 0, p: a },
+        { op: "reserve", r: 0, p: b },
+        { op: "write", r: 0, p: a, pick: { kind: "first", i: 0 }, rec: one },
+        { op: "write", r: 0, p: b, pick: newest, rec: one },
+      ], pool);
+      assert.deepEqual(trace.map((x) => x.op), ["reserve", "reserve", "write", "write"]);
+      assert.equal(trace[2].wrote, false, "the stale write in the first child is refused");
+      assert.equal(trace[3].wrote, true, "the current write in the second child is accepted");
+      assert.notEqual(trace[2].call.generation, trace[3].call.generation, "the stale token is not the current one");
+      assert.deepEqual(trace[3].stored.generation, trace[3].call.generation);
+      const calls = pool.served.slice(first);
+      assert.deepEqual(calls.map((c) => c.op), ["reserve", "reserve", "write", "write"], "four calls reached the children");
+      assert.deepEqual(calls.map((c) => c.pid), [a, b, a, b].map((i) => [pidA, pidB][i]), "the calls were served by A, B, A, B");
+    }
+  } finally { pool.close(); }
+  end();
+});
+
+// the exact record comparison: a refused write that moves only passed_at on the record the repo holds must fail the run. The control is
+// the same steps against the unaltered code, which pass.
+plain(T.passedAt, (ctx, end) => {
+  const records = (stateDir) => {
+    const found = [];
+    const walk = (dir) => {
+      for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+        const p = path.join(dir, e.name);
+        if (e.isDirectory()) walk(p);
+        else if (e.name.endsWith(".json") && path.basename(dir) === "preflight") found.push(p);
+      }
+    };
+    if (fs.existsSync(stateDir)) walk(stateDir);
+    return found;
+  };
+  // a system whose refused writes also move the held record's passed_at (and nothing else) when `alter` is set
+  const system = (alter) => {
+    const moved = [];
+    return {
+      moved,
+      call(proc, msg) {
+        const answer = local.call(proc, msg);
+        if (alter && msg.op === "write" && answer === null) {
+          for (const file of records(msg.stateDir)) {
+            const before = JSON.parse(fs.readFileSync(file, "utf8"));
+            const after = { ...before, passed_at: new Date(Date.parse(before.passed_at) + 1000).toISOString() };
+            assert.deepEqual(withoutTime(after), withoutTime(before), "only passed_at differs");
+            assert.notEqual(after.passed_at, before.passed_at);
+            fs.writeFileSync(file, JSON.stringify(after));
+            moved.push(file);
+          }
+        }
+        return answer;
+      },
+    };
+  };
+  const one = { n: 4, repos: ["repo-a"] };
+  const held = [
+    { op: "reserve", r: 0, p: 0 },
+    { op: "write", r: 0, p: 0, pick: newest, rec: one },
+  ];
+  const refused = { op: "write", r: 0, p: 0, pick: { kind: "bogus" }, rec: one };
+  // the control: with nothing altered the refused write leaves the held record as it was
+  const calm = system(false);
+  assert.equal(runCase([...held, refused, { op: "delete", r: 0, p: 0, pick: { kind: "missing" } }], calm).at(-2).wrote, false);
+  assert.deepEqual(calm.moved, []);
+  // the altered system: the refused write changed only passed_at, and the observer says so
+  const altered = system(true);
+  assert.throws(() => runCase([...held, refused], altered), /exactly the one captured after its last successful write \(passed_at included\)/);
+  assert.equal(altered.moved.length, 1, "the refused write really did move the record's passed_at");
+  end();
+});
+
 // ---- R-exec: the declared titles are exactly this list (written by hand, in file order), and every declared test finished
 const EXPECTED = [
   "preflight generations: one process agrees with the Map model on every step",
@@ -369,6 +482,8 @@ const EXPECTED = [
   "preflight generations: the generated steps reach every branch (negative control for the generator)",
   "preflight generations: a model that disagrees with the contract is caught (negative control for the model)",
   "preflight generations: a model that assigns a token or record to the wrong repo is caught (negative control for the per-repo observer)",
+  "preflight generations: reserve in one child, reserve in the other, a stale write in the first is refused and the current write in the second is accepted, on one state directory",
+  "preflight generations: a refused write that changes only the held record's passed_at is caught (negative control for the exact record comparison)",
 ];
 // a property test is registered only when RT_PBT_PROPERTY selects it (a replay of one property), so the list is cut the same way
 const PROPERTY_TITLES = new Set(EXPECTED.slice(0, 6));
