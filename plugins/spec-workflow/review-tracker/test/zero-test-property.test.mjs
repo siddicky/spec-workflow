@@ -295,6 +295,9 @@ const REPORTERS = {
 // What the run printed and the command that ran it. An inline wrapper leaves what the command runs and prints unchanged. A pipe keeps
 // the command's exit only with `set -o pipefail`. A script wrapper (npm test, make test, a script) runs the inner command only when the
 // case gives it a script that names it (supportOf); without one it prints its own error.
+// The shell the model assumes, and the only one any test here starts: bash, resolved on PATH. `set -o pipefail` (the pipe wrappers) is not
+// POSIX: dash, which is /bin/sh in the deployment container, refuses it. Nothing here depends on what /bin/sh is.
+const MODEL_SHELL = "bash";
 const inline = (name, apply) => ({ name, kind: "inline", apply });
 const pipe = (name, tail) => ({ name, kind: "pipe", apply: (c, run) => `${run.pipefail ? "set -o pipefail; " : ""}${c} ${tail}` });
 const script = (name, which, cmd) => ({ name, kind: "script", script: which, apply: () => cmd });
@@ -317,7 +320,7 @@ const supportOf = (run) => {
   if (w.kind !== "script") return {};
   if (w.script === "package") return { "package.json": JSON.stringify({ name: "pkg", scripts: run.scripted ? { test: scriptBody(run) } : { lint: "eslint ." } }) };
   if (w.script === "make") return { Makefile: run.scripted ? `test:\n\t${scriptBody(run)}\n` : "build:\n\tcc main.c\n" };
-  return run.scripted ? { "scripts/run-tests.sh": `#!/bin/sh\n${scriptBody(run)}\n` } : {};
+  return run.scripted ? { "scripts/run-tests.sh": `#!/usr/bin/env ${MODEL_SHELL}\n${scriptBody(run)}\n` } : {};
 };
 
 // ---- the wrapper resolver: the one place that takes a wrapped command to the command it really runs, from the command text and the
@@ -671,13 +674,13 @@ function logCount(run, log = logOf(run)) {
   }
 }
 
-// The resolver against a real shell: for every wrapper, the command resolveCommand names is the one the shell runs (a marker the inner
+// The resolver against a real shell (MODEL_SHELL, started by name, never /bin/sh): for every wrapper, the command resolveCommand names is the one the shell runs (a marker the inner
 // command prints comes back through the wrapper), and a script wrapper without its script prints what WRAP_ERRORS holds and exits with
 // the code it holds. A wrapper whose program is not installed here (c8, npx of a command no package has) is checked by the resolver alone.
 t("P-6.4 calibration: the wrapper resolver names the command a real shell runs, and a missing script prints what the model says", (ctx, end) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "resolver-calibration-"));
   ctx.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  const sh = (cmd) => spawnSync("sh", ["-c", cmd], { cwd: dir, env: childEnv(), encoding: "utf8", timeout: 60000 });
+  const sh = (cmd) => spawnSync(MODEL_SHELL, ["-c", cmd], { cwd: dir, env: childEnv(), encoding: "utf8", timeout: 60000 });
   const has = (program) => sh(`command -v ${program}`).status === 0;
   const put = (files) => {
     fs.rmSync(dir, { recursive: true, force: true });
@@ -1335,6 +1338,27 @@ t("P-6.7 every child runner helper removes RT_TRACKER_ROOT, RT_ALLOW_TRACKER_ROO
     }
   }
   assert.ok(calls >= 8, `${calls} child process calls checked`);
+  // no test starts a shell the host picks: the shell a child runs is MODEL_SHELL by name, never sh (dash in the deployment container, bash
+  // in POSIX mode on macOS), never `shell: true`, never execSync (which runs /bin/sh)
+  const shellNames = ["s", "h"].join(""), shellCall = new RegExp(`\\b(?:${["exec", "Sync"].join("")}|${["spawn", "Sync"].join("")}|${["exec", "FileSync"].join("")}|${["spa", "wn"].join("")})\\(\\s*([^,)]*)`, "g");
+  const hostShell = new RegExp(`^["'\`](?:/bin/|/usr/bin/)?(?:${shellNames}|dash|ash)["'\`]$`);
+  const shellOpt = new RegExp(`\\bshell\\s*:\\s*(?!false\\b)`);
+  let shellCalls = 0;
+  for (const file of spawners) {
+    const code = codeOf(fs.readFileSync(path.join(HERE, file), "utf8"));
+    for (const m of code.matchAll(shellCall)) {
+      if (code[m.index - 1] === ".") continue;
+      shellCalls++;
+      const first = m[1].trim();
+      assert.ok(!hostShell.test(first) && !m[0].startsWith(["exec", "Sync"].join("")), `${file}: a child process started through the host's sh: ${m[0]}`);
+      let depth = 0, i = m.index + m[0].indexOf("(");
+      for (; i < code.length; i++) { if (code[i] === "(") depth++; else if (code[i] === ")" && --depth === 0) break; }
+      assert.ok(!shellOpt.test(code.slice(m.index, i + 1)), `${file}: a child process option shell: ${code.slice(m.index, m.index + 80)}`);
+    }
+    // a shell this file asks for by name is bash, and only through MODEL_SHELL
+    assert.ok(!new RegExp(`(?:spawn|spawnSync|execFileSync)\\(\\s*["'](?:${shellNames}|dash|zsh)["']`).test(code), `${file}: a shell other than MODEL_SHELL`);
+  }
+  assert.ok(shellCalls >= 8, `${shellCalls} spawn calls checked for the host shell`);
   end();
 });
 
