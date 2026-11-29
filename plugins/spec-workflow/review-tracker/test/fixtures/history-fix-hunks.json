@@ -1,4 +1,35 @@
 {
+  "generated": {
+    "command": "git show <commit> -- <file>",
+    "commits": [
+      {
+        "short": "3a668af",
+        "commit": "3a668afcdfed965bcf4447a8f5a4b78609adc8dd",
+        "listing": "plan",
+        "files": [
+          "plugins/spec-workflow/review-tracker/server/impl.mjs"
+        ]
+      },
+      {
+        "short": "41257a8",
+        "commit": "41257a8ce17ad0d7271236dd91b111b827ed4303",
+        "listing": "header",
+        "files": [
+          "plugins/spec-workflow/review-tracker/server/impl.mjs"
+        ]
+      },
+      {
+        "short": "617f005",
+        "commit": "617f0057f1a22b80fa0ec7af5f3d3b86e46a3255",
+        "listing": "plan",
+        "files": [
+          "plugins/spec-workflow/review-tracker/server/environment.mjs",
+          "plugins/spec-workflow/review-tracker/server/impl.mjs",
+          "plugins/spec-workflow/review-tracker/bin/check-delta.mjs"
+        ]
+      }
+    ]
+  },
   "entries": [
     {
       "commit": "3a668afcdfed965bcf4447a8f5a4b78609adc8dd",

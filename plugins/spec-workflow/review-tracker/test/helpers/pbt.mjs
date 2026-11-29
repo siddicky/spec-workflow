@@ -159,19 +159,26 @@ function check(name, arb, predicate, { classOf, seed, numRuns = 100 } = {}, cfg 
 
 // The one runner every property goes through. `arb` is one fast-check arbitrary; `predicate(value)` fails by returning false or
 // throwing; `classOf(value)` is the failure class (see classPreserving). On a failure it prints the PBT-REPLAY line and throws.
-// Options: seed and numRuns (the property's pinned defaults, overridden by the environment), and `expectFailure` for a negative
-// control: the property must fail, nothing is printed for it, and the RT_PBT_* variables do not apply to it.
+// Options: seed and numRuns (the property's pinned defaults, overridden by the environment), and
+//   expectFailure  a negative control: the property must fail, nothing is printed for it
+//   context        UNSELECTED for a calibration of the runner itself (a run that is not a property under test)
+// A control and a calibration never inherit the environment: they run on the pinned configuration (no RT_PBT_* variable applies, so a
+// replay selection such as RT_PBT_PROPERTY/RT_PBT_PATH cannot select, fail or reshape them), print no PBT-REPLAY line, and are never
+// subject to `selected`.
+export const UNSELECTED = Object.freeze({ unselected: true });
 export function runProperty(name, arb, predicate, options = {}) {
-  // a negative control is a fixture, not a property under test: it runs on its own pinned seed whatever the environment says
-  const control = options.expectFailure === true;
-  if (!control && !selected(name)) throw new Error(`property ${name} is not selected: RT_PBT_PROPERTY=${CONFIG.property}`);
-  const result = check(name, arb, predicate, options, control ? PINNED : CONFIG);
+  const { context, expectFailure, ...rest } = options;
+  const control = expectFailure === true;
+  const calibration = context === UNSELECTED;
+  if (context !== undefined && !calibration) throw new Error(`property ${name}: unknown context (use UNSELECTED)`);
+  if (!control && !calibration && !selected(name)) throw new Error(`property ${name} is not selected: RT_PBT_PROPERTY=${CONFIG.property}`);
+  const result = check(name, arb, predicate, rest, control || calibration ? PINNED : CONFIG);
   if (control) {
     if (!result.failed) throw new Error(`control ${name} was expected to fail and held for all ${result.evaluated} cases`);
     return result;
   }
   if (!result.failed) return result;
-  console.log(`PBT-REPLAY ${JSON.stringify({ property: name, seed: result.seed, path: result.path, counterexample: result.counterexample })}`);
+  if (!calibration) console.log(`PBT-REPLAY ${JSON.stringify({ property: name, seed: result.seed, path: result.path, counterexample: result.counterexample })}`);
   const reason = result.error ? String(result.error.message ?? result.error).split("\n")[0] : "the predicate returned false";
   // pbtFailed tells a property that failed (its counterexample is printed) from one that broke a count rule or could not run
   throw Object.assign(new Error(`property ${name} failed after ${result.evaluated} cases (seed ${result.seed}, ${result.shrunk} shrinks): ${reason}`, { cause: result.error ?? undefined }), { pbtFailed: true });

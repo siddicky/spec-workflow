@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { childEnv } from "./helpers/node-report.mjs";
 
 test("P-6.9 detects a manual-evidence exemption from the zero-test rule", () => {
   const suite = fileURLToPath(new URL("./zero-test-property.test.mjs", import.meta.url));
@@ -20,10 +21,7 @@ test("P-6.9 detects a manual-evidence exemption from the zero-test rule", () => 
       }
     });
   `;
-  const scrubbed = /^(?:NODE_TEST_CONTEXT|RT_PBT_.*|RT_TRACKER_ROOT|RT_ALLOW_TRACKER_ROOT|RT_TD|RT_IMPL_SEQ_DIR)$/;
-  const env = Object.fromEntries(
-    Object.entries(process.env).filter(([name]) => !scrubbed.test(name)),
-  );
+  const env = childEnv();
   const args = [
     "--test", "--test-reporter=tap",
     "--test-name-pattern", "^P-6\\.9([^0-9]|$)", suite,
