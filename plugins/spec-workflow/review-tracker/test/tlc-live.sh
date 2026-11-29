@@ -42,7 +42,7 @@ mkdir -p $W/self $W/elsewhere; cp $MODEL/* $W/self/; cp $RUNNER $W/self/tlc-chec
 OUT=$(cd $W/elsewhere && sh $W/self/tlc-check.sh P-3.1 2>&1); RC=$?
 is "tlc-check.sh P-3.1 checks the script's own directory: holds" "P-3.1: holds" "${OUT##*$'\n'}"
 is "...exit 0" 0 $RC
-is "...and the copy holds only the files it started with" "" "$(cd $W/self && ls -A | grep -v '^\(Broken.cfg\|Checkout.tla\|Normal.cfg\|Rules.tla\|tlc-check.sh\)$')"
+is "...and the copy holds only the files it started with" "" "$(cd $W/self && ls -A | grep -v '^\(Broken.cfg\|Checkout.tla\|Normal.cfg\|Property.md\|Rules.tla\|tlc-check.sh\)$')"
 
 print "== a rule that is false in the normal configuration =="
 mkdir -p $W/violated; cp $MODEL/* $W/violated/; cp $MODEL/Broken.cfg $W/violated/Normal.cfg
