@@ -229,11 +229,16 @@ test("P-16.2 after a failure the Status reads guard failed <date>: <slug>-ki-<n>
 });
 
 test("the recorded rule skips block comments the way the checker runner does: same line, across lines, and \\* line comments", () => {
+  // Interim shape (guard-integrity step 1): every active rule of Normal.cfg now needs a broken config that violates it, and the
+  // added invariants SameLineGhost and NestedTail have none, so the runner says NOT CHECKED at the first uncovered rule and
+  // nothing is recorded. Broken.cfg carries the same added lines, so the one-constant delta check still passes and the test
+  // reaches the per-rule check. That the first active ghost is named shows the runner reads an invariant beside a closed
+  // comment; it does not show the commented ones are skipped (only the first uncovered rule is named). Step 2 restores that
+  // with the recorder's own rule_text check.
   const s = sandbox();
   try {
     const dir = s.model("KI-2", PASS);
-    const cfg = path.join(dir, "Normal.cfg");
-    fs.appendFileSync(cfg, [
+    const extra = [
       "",
       "(* one-line comment *) INVARIANT SameLineGhost (* trailing *)",
       "(* a candidate rule for a later check",
@@ -242,15 +247,12 @@ test("the recorded rule skips block comments the way the checker runner does: sa
       "\\* INVARIANT LineGhost",
       "INVARIANT (* nested open (* still the first close *) NestedTail",
       "",
-    ].join("\n"));
+    ].join("\n");
+    fs.appendFileSync(path.join(dir, "Normal.cfg"), extra);
+    fs.appendFileSync(path.join(dir, "Broken.cfg"), extra);
     const r = s.record("KI-2", dir);
-    assert.equal(r.rc, 0, r.err);
-    const sec = section(s.read("demo.guards.md"), "KI-2");
-    const rule = sec.match(/^- Rule: .*$/m)[0];
-    assert.match(rule, /AtMostOneCharge/);
-    assert.match(rule, /SameLineGhost/, "an active invariant beside a closed comment is recorded");
-    assert.match(rule, /NestedTail/, "the first *) closes a comment, as in the runner");
-    assert.doesNotMatch(rule, /MultiLineGhost|LineGhost: |nested|candidate/);
-    assert.doesNotMatch(rule, /\bLineGhost\b/);
+    assert.equal(r.rc, 2, r.err);
+    assert.match(r.err, /no broken config violates SameLineGhost/, "the first active ghost is the first uncovered rule");
+    assert.doesNotMatch(r.err, /MultiLineGhost|\bLineGhost\b|candidate/);
   } finally { s.done(); }
 });
