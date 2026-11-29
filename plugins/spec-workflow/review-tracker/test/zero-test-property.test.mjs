@@ -109,8 +109,9 @@ const WRAP_ERRORS = {
   file: { exit: 127, log: "sh: ./scripts/run-tests.sh: No such file or directory\n" },
 };
 const wrapOf = (run) => WRAPS[run.wrap % WRAPS.length];
-// the wrapper's inner command runs: always, but for a script wrapper whose script the case does not give
-const innerRuns = (run) => wrapOf(run).kind !== "script" || run.scripted === true;
+// The wrapper's inner command, as resolveCommand reads it from the generated command and the files it points to (null: a script wrapper
+// whose script is not there). Nothing else in this file decides what a wrapped command runs or what it prints.
+const innerRuns = (run) => resolutionOf(run).inner !== null;
 // the exit the wrapped command reports for the inner command's exit
 const wrappedExit = (run, inner) => (!innerRuns(run) ? WRAP_ERRORS[wrapOf(run).script].exit : wrapOf(run).kind === "pipe" && !run.pipefail ? 0 : inner);
 const exitKept = (run) => wrapOf(run).kind !== "pipe" || run.pipefail === true;
@@ -127,33 +128,38 @@ const exitKept = (run) => wrapOf(run).kind !== "pipe" || run.pipefail === true;
 //   maskedFailure  a pipe without pipefail hides the failure of a test that ran (exit 0 although a test failed)
 //   cls          the failure class a shrink must keep
 export function modelOf(run) {
+  // the runner is the one the resolved command is (a script wrapper: the one its script runs), never the one the generator drew
+  const { inner, runner } = resolutionOf(run), eff = effOf(run);
   const died = run.shape === "no-summary";
-  const view = viewOf(run);
-  const ran = innerRuns(run);
+  const view = viewOf(eff);
+  const ran = runner !== null;
   const qualifying = died || !ran ? 0 : view.files.filter((f) => f.kind === "tests" && !f.cached).reduce((n, f) => n + countOf(f.tests, "pass") + countOf(f.tests, "fail"), 0);
   let zeroCase = null;
   if (qualifying === 0) {
-    const total = liveTests(run).length;
-    if (!ran) zeroCase = "wrapper-missing";
+    const total = liveTests(eff).length;
+    if (inner === null) zeroCase = "wrapper-missing";
+    else if (!ran) zeroCase = "no-runner";
     else if (died) zeroCase = "missing-summary";
     else if (total === 0) zeroCase = view.files.some((f) => f.kind === "filtered") ? "filtered" : "zero";
-    else if (liveFiles(run).some((f) => f.cached)) zeroCase = "cached";
-    else zeroCase = EXTRA[run.reporter]?.includes("pending") ? "all-pending" : "all-skipped";
+    else if (liveFiles(eff).some((f) => f.cached)) zeroCase = "cached";
+    else zeroCase = EXTRA[runner]?.includes("pending") ? "all-pending" : "all-skipped";
   }
-  const nodeReport = NODE.includes(run.reporter) && !died && ran;
+  const nodeReport = ran && NODE.includes(runner) && !died;
   const eligible = qualifying === 0 && (nodeReport || TEST_KINDS.includes(run.kind));
   const known = zeroCase !== null && KNOWN_ISSUE_CASES.includes(zeroCase);
   // a pipe without pipefail reports the last program's exit (0) although a test that ran failed: its receipt must not be credited
-  const maskedFailure = ran && qualifying > 0 && wrapOf(run).kind === "pipe" && run.pipefail !== true && failedOf(run) > 0;
+  const maskedFailure = ran && qualifying > 0 && wrapOf(run).kind === "pipe" && run.pipefail !== true && failedOf(eff) > 0;
   return {
-    qualifying, zeroCase, nodeReport, eligible, maskedFailure,
+    ran, qualifying, zeroCase, nodeReport, eligible, maskedFailure,
     eligibleOrdinary: eligible && !known,
     knownIssue: eligible && known,
-    cls: `${nodeReport ? "node" : run.reporter}/${zeroCase ?? "ran"}/${run.kind}`,
+    cls: `${nodeReport ? "node" : runner ?? "none"}/${zeroCase ?? "ran"}/${run.kind}`,
   };
 }
 
-const exitOf = (run) => wrappedExit(run, run.shape === "no-summary" ? run.exit : failedOf(run) ? 1 : 0);
+// the exit of the command the wrapper runs (a command that is no test runner exits 0), and what the wrapped command reports for it
+const innerExitOf = (run) => (resolutionOf(run).runner === null ? 0 : run.shape === "no-summary" ? run.exit : failedOf(effOf(run)) ? 1 : 0);
+const exitOf = (run) => wrappedExit(run, innerExitOf(run));
 
 // ---- the log builders. Node's are calibrated against what the installed node prints (the calibration test); the others come from
 // the runners' documented formats and are used for P1, P2 and P4 only.
@@ -271,7 +277,7 @@ function mocha(run) {
 
 // The filter flags of a run's emitted command: only a reporter in FILTERS carries any
 const filterFlags = (run) => patternsOf(run).map(FILTERS[run.reporter]?.flag);
-const nodeCmd = (run, reporter) => ["node", "--test", ...(reporter === "tap" ? ["--test-reporter=tap"] : []), ...filterFlags(run), ...run.files.map((f) => f.name)].join(" ");
+const nodeCmd = (run, reporter) => ["node", "--test", `--test-reporter=${reporter}`, ...filterFlags(run), ...run.files.map((f) => f.name)].join(" ");
 const withFlags = (run, head, tail = "") => [head, ...filterFlags(run), tail].filter(Boolean).join(" ");
 const REPORTERS = {
   "node-tap": { build: nodeTap, base: (run) => nodeCmd(run, "tap"), banner: "TAP version 13\n" },
@@ -303,15 +309,92 @@ const WRAPS = [
 const SCRIPT_WRAPS = WRAPS.map((w, i) => (w.kind === "script" ? i : -1)).filter((i) => i >= 0);
 const baseCmd = (run) => REPORTERS[run.reporter].base(run);
 const wrappedCmd = (run) => wrapOf(run).apply(baseCmd(run), run);
-// The files a script wrapper reads, as { path: text }: its script names the inner command, or (not scripted) names something else.
+// The command a script wrapper's script holds: the inner command, or (a case that runs no test runner) a command that is none.
+const scriptBody = (run) => run.notRunner ?? baseCmd(run);
+// The files a script wrapper reads, as { path: text }: its script holds the command (scriptBody), or (not scripted) holds something else.
 const supportOf = (run) => {
   const w = wrapOf(run);
   if (w.kind !== "script") return {};
-  if (w.script === "package") return { "package.json": JSON.stringify({ name: "pkg", scripts: run.scripted ? { test: baseCmd(run) } : { lint: "eslint ." } }) };
-  if (w.script === "make") return { Makefile: run.scripted ? `test:\n\t${baseCmd(run)}\n` : "build:\n\tcc main.c\n" };
-  return run.scripted ? { "scripts/run-tests.sh": `#!/bin/sh\n${baseCmd(run)}\n` } : {};
+  if (w.script === "package") return { "package.json": JSON.stringify({ name: "pkg", scripts: run.scripted ? { test: scriptBody(run) } : { lint: "eslint ." } }) };
+  if (w.script === "make") return { Makefile: run.scripted ? `test:\n\t${scriptBody(run)}\n` : "build:\n\tcc main.c\n" };
+  return run.scripted ? { "scripts/run-tests.sh": `#!/bin/sh\n${scriptBody(run)}\n` } : {};
 };
-const logOf = (run) => (!innerRuns(run) ? WRAP_ERRORS[wrapOf(run).script].log : run.shape === "no-summary" ? REPORTERS[run.reporter].banner : REPORTERS[run.reporter].build(viewOf(run)));
+
+// ---- the wrapper resolver: the one place that takes a wrapped command to the command it really runs, from the command text and the
+// files it points to (a package.json scripts entry, a Makefile target, a script file). The runner kind of a case and the log it
+// produces come from the resolved command alone, through that runner's own builder (runnerOf, logOf). A command that is no test runner
+// has no test output; one whose script is missing has none either (resolveCommand gives null).
+// Splits at a separator outside quotes (a lone "|" is a pipe, "||" is not one).
+function splitTop(text, sep) {
+  const parts = [];
+  let cur = "", quote = "";
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (quote) { cur += c; if (c === quote) quote = ""; continue; }
+    if (c === "'" || c === "\"") { quote = c; cur += c; continue; }
+    if (text.startsWith(sep, i) && !(sep === "|" && (text[i + 1] === "|" || text[i - 1] === "|"))) { parts.push(cur); cur = ""; i += sep.length - 1; continue; }
+    cur += c;
+  }
+  parts.push(cur);
+  return parts.map((p) => p.trim());
+}
+const SHELL_NOISE = /^(?:set\s+[-+]\w+(?:\s+\w+)?|rc=\$\?|echo done|exit \$rc)$/;
+// the last real line of a script's text: not blank, a comment or the shebang
+const lastLine = (text) => text.split("\n").map((l) => l.trim()).filter((l) => l && !l.startsWith("#")).at(-1) ?? "";
+function resolveCommand(cmd, files = {}, depth = 0) {
+  if (depth > 12) return null;
+  const text = cmd.trim();
+  const again = (next) => resolveCommand(next, files, depth + 1);
+  const seq = splitTop(text, ";");
+  if (seq.length > 1) { const rest = seq.filter((p) => p && !SHELL_NOISE.test(p)); return rest.length ? again(rest.at(-1)) : ""; }
+  const chain = splitTop(text, "&&");
+  if (chain.length > 1) { const rest = chain.filter((p) => !/^cd\s/.test(p)); return rest.length ? again(rest.at(-1)) : ""; }
+  const pipe = splitTop(text, "|");
+  if (pipe.length > 1) return again(pipe[0].replace(/\s*2>&1$/, ""));
+  let m;
+  if ((m = /^env\s+(?:\w+=\S*\s+)*(?!\w+=)(.+)$/s.exec(text)) || (m = /^\w+=\S*\s+(.+)$/s.exec(text)) || (m = /^npx\s+--no-install\s+(.+)$/s.exec(text))
+    || (m = /^c8\s+(.+)$/s.exec(text)) || (m = /^timeout\s+\d+\s+(.+)$/s.exec(text)) || (m = /^(?:sh|zsh|bash)\s+-c\s+'(.*)'$/s.exec(text))) return again(m[1]);
+  const scriptNamed = (name) => { try { return JSON.parse(files["package.json"] ?? "{}").scripts?.[name] ?? null; } catch { return null; } };
+  if ((m = /^npm\s+(?:test|t)$/.exec(text)) || (m = /^npm\s+run\s+([\w:-]+)$/.exec(text))) { const body = scriptNamed(m[1] ?? "test"); return body === null ? null : again(body); }
+  if ((m = /^make\s+([\w-]+)$/.exec(text))) {
+    const recipe = new RegExp(`^${m[1]}:[^\\n]*\\n((?:\\t.*(?:\\n|$))+)`, "m").exec(files.Makefile ?? "");
+    return recipe === null ? null : again(lastLine(recipe[1]).replace(/^[@-]+/, ""));
+  }
+  if ((m = /^(?:sh\s+)?\.\/(\S+)$/.exec(text))) return files[m[1]] === undefined ? null : again(lastLine(files[m[1]]));
+  return text;
+}
+// the runner (a REPORTERS name) a resolved command runs, null when it is not a test runner (`node --version`, `node build.mjs`, `echo`). A
+// Node run names its reporter: without one the output depends on the terminal, so no output is known for it.
+function runnerOf(cmd) {
+  if (/^node\s+--test\b/.test(cmd)) return /--test-reporter=tap\b/.test(cmd) ? "node-tap" : /--test-reporter=spec\b/.test(cmd) ? "node-spec" : null;
+  if (/^pytest\b/.test(cmd)) return "pytest";
+  if (/^(?:npx\s+)?jest\b/.test(cmd)) return "jest";
+  if (/^(?:npx\s+)?vitest\s+run\b/.test(cmd)) return "vitest";
+  if (/^go\s+test\b/.test(cmd)) return "go";
+  if (/^cargo\s+test\b/.test(cmd)) return "cargo";
+  if (/^python3?\s+-m\s+unittest\b/.test(cmd)) return "unittest";
+  if (/^bundle\s+exec\s+rspec\b/.test(cmd)) return "rspec";
+  if (/^(?:npx\s+)?mocha\b/.test(cmd)) return "mocha";
+  return null;
+}
+const resolutions = new Map();
+function resolutionOf(run) {
+  const cmd = wrappedCmd(run), files = supportOf(run), key = `${cmd}\0${JSON.stringify(files)}`;
+  if (!resolutions.has(key)) { const inner = resolveCommand(cmd, files); resolutions.set(key, { inner, runner: inner === null ? null : runnerOf(inner) }); }
+  return resolutions.get(key);
+}
+// the run as its resolved command runs it: the runner the model and the log builders see
+const effOf = (run) => { const { runner } = resolutionOf(run); return runner !== null && runner !== run.reporter ? { ...run, reporter: runner } : run; };
+// What a command that is no test runner prints, for the few the generator uses (a real shell prints exactly this: see the resolver calibration)
+const NON_RUNNERS = { "echo built": "built\n", "echo compiled": "compiled\n", true: "" };
+// What the run printed: a script wrapper without its script prints its own error; a command that is no test runner prints its own
+// output; a test runner prints what its reporter builder makes of the run. Always decided by the resolved command.
+function logOf(run) {
+  const { inner, runner } = resolutionOf(run);
+  if (inner === null) return WRAP_ERRORS[wrapOf(run).script]?.log ?? "";
+  if (runner === null) { if (!(inner in NON_RUNNERS)) throw new Error(`no known output for the command ${JSON.stringify(inner)}`); return NON_RUNNERS[inner]; }
+  return run.shape === "no-summary" ? REPORTERS[runner].banner : REPORTERS[runner].build(viewOf(effOf(run)));
+}
 const kindTag = (run) => (run.kind === "untagged" ? undefined : run.kind);
 
 // ---- arbitraries
@@ -360,6 +443,9 @@ const anyRun = fc.constantFrom(...REPORTER_NAMES).chain((reporter) => patternsFo
 const FILTERED_REPORTERS = REPORTER_NAMES.filter((r) => FILTERS[r]);
 const noPatterns = () => fc.constant([]);
 const ZERO_CASES = {
+  // a script wrapper whose script runs something that is no test runner (a build, an echo): no test output, whatever the files hold
+  "no-runner": { reporters: REPORTER_NAMES, files: (r) => uniqueFiles(fileArb(r, ["tests", "none"], outcomesOf(r)), 0, 3), patterns: noPatterns, shape: "log",
+    extra: { wrap: fc.constantFrom(...SCRIPT_WRAPS), scripted: fc.constant(true), notRunner: fc.constantFrom(...Object.keys(NON_RUNNERS)) } },
   zero: { reporters: REPORTER_NAMES, files: (r) => uniqueFiles(fileArb(r, ["none"], ["pass"]), 0, 3), patterns: noPatterns, shape: "log" },
   // titles no filter in the emitted command lets through: the runner drops every test, whatever the other files hold
   filtered: { reporters: FILTERED_REPORTERS, files: (r) => uniqueFiles(fileArb(r, ["tests", "none"], ["pass", "fail"], plainTitle), 1, 3), patterns: somePatterns, shape: "log", keep: (run) => modelOf(run).zeroCase === "filtered" },
@@ -391,7 +477,7 @@ const passingNodeRun = fc.constantFrom(...NODE).chain((reporter) => patternsFor(
 // has executed tests, so a refusal of it names a row that is invalid for another reason.
 const TWIN_TEST = { title: "keep twin", outcome: "pass" };
 const TWIN_FILE = { name: "z-twin.test.mjs", kind: "tests", cached: false, tests: [TWIN_TEST] };
-const twinOf = (run) => ({ ...run, shape: "log", exit: 0, scripted: true, pipefail: true, files: [TWIN_FILE],
+const twinOf = (run) => ({ ...run, shape: "log", exit: 0, scripted: true, notRunner: undefined, pipefail: true, files: [TWIN_FILE],
   patterns: run.patterns.filter((p) => !FILTERS[run.reporter] || patternRe(p).test(FILTERS[run.reporter].nameOf(TWIN_TEST))) });
 
 // ---- running checkResult on a generated log (a real file: nothing is mocked)
@@ -532,19 +618,15 @@ t("P-6.4 calibration: the Node log builders match what the installed node prints
   end();
 });
 
-// ---- the cross-check: what the case itself emitted says how many tests ran. It reads the emitted command (a script wrapper: the script
-// the case gave it) and the reporter's own log, with code of its own: it shares no function with modelOf, viewOf, FILTERS or patternRe,
-// so a model that applies a filter the command does not carry (or drops one it does) disagrees with it.
+// ---- the cross-check: what the case itself emitted says how many tests ran. It reads the command the case really runs (resolveCommand:
+// for a script wrapper the script the case gave it) and the reporter's own log, with counting code of its own: it shares no function
+// with modelOf, viewOf, FILTERS or patternRe, so a model that applies a filter the command does not carry (or drops one it does)
+// disagrees with it. The resolver itself is calibrated against a real shell (the resolver calibration test).
 // the command the runner was really given, or null when a script wrapper had no script naming it
-function emittedCommand(run, cmd = wrappedCmd(run), files = supportOf(run)) {
-  if (!/^(?:npm (?:run )?test|make test|\.\/scripts\/run-tests\.sh)$/.test(cmd)) return cmd;
-  if (cmd.startsWith("npm")) { try { return JSON.parse(files["package.json"] ?? "{}").scripts?.test ?? null; } catch { return null; } }
-  if (cmd === "make test") return /^test:\n\t(.*)$/m.exec(files.Makefile ?? "")?.[1] ?? null;
-  return /^#!\/bin\/sh\n(.*)$/m.exec(files["scripts/run-tests.sh"] ?? "")?.[1] ?? null;
-}
+const emittedCommand = (run, cmd = wrappedCmd(run), files = supportOf(run)) => resolveCommand(cmd, files);
 // the test bodies that ran, counted from the emitted command's own filters: a plain command runs every test
 function commandCount(run, cmd = emittedCommand(run)) {
-  if (cmd === null || run.shape === "no-summary") return 0;
+  if (cmd === null || runnerOf(cmd) === null || run.shape === "no-summary") return 0;
   const values = [...cmd.matchAll(/(?:--test-name-pattern=|\s-run |\s-t |--grep )"([^"]*)"/g)].map((m) => m[1]);
   const goRun = /\s-run "/.test(cmd);
   let n = 0;
@@ -562,9 +644,11 @@ function commandCount(run, cmd = emittedCommand(run)) {
 // the test bodies that ran, counted from the reporter's own log (null when the log cannot say: go prints no test without -v)
 function logCount(run, log = logOf(run)) {
   const lines = log.split("\n"), files = run.files.map((f) => f.name);
+  const runner = resolutionOf(run).runner;
+  if (runner === null) return 0;
   const num = (re) => Number(re.exec(log)?.[1] ?? 0);
   const word = (line, w) => Number(new RegExp(`(\\d+) ${w}`).exec(line ?? "")?.[1] ?? 0);
-  switch (run.reporter) {
+  switch (runner) {
     case "node-tap": return lines.filter((l) => /^(?:not )?ok \d+ - /.test(l) && !/ # (?:SKIP|TODO)$/.test(l) && !files.includes(l.replace(/^(?:not )?ok \d+ - /, ""))).length;
     case "node-spec": return log.split("✖ failing tests:")[0].split("\n").filter((l) => /^[✔✖] .* \([\d.]+ms\)$/.test(l) && !files.includes(l.slice(2).replace(/ \([\d.]+ms\)$/, ""))).length;
     case "pytest": return (lines.find((l) => /^[.Fs]+$/.test(l)) ?? "").replace(/s/g, "").length;
@@ -583,9 +667,64 @@ function logCount(run, log = logOf(run)) {
     case "unittest": return Math.max(0, num(/^Ran (\d+) tests?/m) - num(/skipped=(\d+)/));
     case "rspec": return Math.max(0, num(/(\d+) examples?/) - num(/(\d+) pending/));
     case "mocha": return num(/(\d+) passing/) + num(/(\d+) failing/);
-    default: throw new Error(run.reporter);
+    default: throw new Error(runner);
   }
 }
+
+// The resolver against a real shell: for every wrapper, the command resolveCommand names is the one the shell runs (a marker the inner
+// command prints comes back through the wrapper), and a script wrapper without its script prints what WRAP_ERRORS holds and exits with
+// the code it holds. A wrapper whose program is not installed here (c8, npx of a command no package has) is checked by the resolver alone.
+t("P-6.4 calibration: the wrapper resolver names the command a real shell runs, and a missing script prints what the model says", (ctx, end) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "resolver-calibration-"));
+  ctx.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const sh = (cmd) => spawnSync("sh", ["-c", cmd], { cwd: dir, env: childEnv(), encoding: "utf8", timeout: 60000 });
+  const has = (program) => sh(`command -v ${program}`).status === 0;
+  const put = (files) => {
+    fs.rmSync(dir, { recursive: true, force: true });
+    fs.mkdirSync(path.join(dir, "pkg"), { recursive: true });
+    for (const [file, text] of Object.entries(files)) { fs.mkdirSync(path.dirname(path.join(dir, file)), { recursive: true }); fs.writeFileSync(path.join(dir, file), text, { mode: 0o755 }); }
+  };
+  const INNER = "printf MARKER", seen = { real: 0, resolved: 0 };
+  for (const [i, w] of WRAPS.entries()) {
+    const run = { ...run1([]), wrap: i, pipefail: true };
+    const files = supportOf({ ...run, notRunner: INNER });
+    const cmd = w.apply(w.kind === "script" ? w.apply() : INNER, run);
+    assert.equal(resolveCommand(cmd, files), INNER, `${w.name}: ${cmd}`);
+    seen.resolved++;
+    // npx and c8 wrap a program that is no package here: the resolver alone speaks for them; the others need their program installed
+    const program = { npx: null, c8: null, timeout: "timeout", "zsh -c": "zsh", "bash -c": "bash", "npm test": "npm", "npm run test": "npm", "make test": "make" }[w.name];
+    if (program === null || (program !== undefined && !has(program))) continue;
+    put(files);
+    const real = sh(cmd);
+    assert.equal(real.status, 0, `${w.name}: ${cmd}\n${real.stdout}${real.stderr}`);
+    assert.ok(real.stdout.includes("MARKER"), `${w.name}: the shell did not run the command the resolver named\n${real.stdout}${real.stderr}`);
+    seen.real++;
+    // a script wrapper without its script: the resolver finds none, and the shell prints the model's error and exits with its code
+    if (w.kind === "script") {
+      const missing = supportOf({ ...run, scripted: false });
+      assert.equal(resolveCommand(cmd, missing), null, `${w.name}: no script`);
+      put(missing);
+      const gone = sh(cmd), phrase = { package: /Missing script: "test"/, make: /No rule to make target/, file: /No such file or directory/ }[w.script];
+      assert.equal(gone.status, WRAP_ERRORS[w.script].exit, `${w.name}: the exit of a missing script\n${gone.stdout}${gone.stderr}`);
+      assert.match(`${gone.stdout}${gone.stderr}`, phrase);
+      assert.match(WRAP_ERRORS[w.script].log, phrase);
+    }
+  }
+  assert.ok(seen.resolved === WRAPS.length && seen.real >= WRAPS.length - 4, JSON.stringify(seen));
+  // what a command that is no test runner prints is what the table says
+  for (const [command, out] of Object.entries(NON_RUNNERS)) { put({}); assert.equal(sh(command).stdout, out, command); assert.equal(runnerOf(command), null); }
+  // spelled-out resolutions: a runner is found through every layer, and a command that runs none is none
+  const pkg = (scripts) => ({ "package.json": JSON.stringify({ scripts }) });
+  assert.equal(runnerOf(resolveCommand("env CI=1 sh -c 'timeout 60 pytest a.py' | tee out", {})), "pytest");
+  assert.equal(runnerOf(resolveCommand("npm run build && npm test", pkg({ build: "tsc", test: "npx jest" }))), "jest");
+  assert.equal(runnerOf(resolveCommand("npm test", pkg({ test: "node --version" }))), null);
+  assert.equal(runnerOf(resolveCommand("npm test", pkg({ test: "node --test" }))), null, "a Node run that names no reporter has no known output");
+  assert.equal(resolveCommand("make test", { Makefile: "build:\n\tcc main.c\n" }), null);
+  assert.equal(resolveCommand("make test", { Makefile: "test:\n\t@go test ./...\n" }), "go test ./...");
+  assert.equal(resolveCommand("npm run test", pkg({ lint: "eslint ." })), null);
+  assert.equal(resolveCommand("./scripts/run-tests.sh", {}), null);
+  end();
+});
 
 t("P-6.10 modelOf is a pure function of the generated run, and counts what executed", (ctx, end) => {
   const sample = fc.sample(anyRun, { seed: 6010, numRuns: 300 });
@@ -625,9 +764,9 @@ t("P-6.10 modelOf is a pure function of the generated run, and counts what execu
   for (const [name, arb] of [["zero", zeroRun], ["ordinary", ordinaryZeroRun], ["known issue", knownIssueRun], ["node", nodeZeroRun]]) {
     const cases = new Set();
     for (const run of fc.sample(arb, { seed: 6011, numRuns: 400 })) { assert.equal(modelOf(run).qualifying, 0, name); cases.add(modelOf(run).zeroCase); }
-    if (name === "zero") assert.deepEqual([...cases].sort(), ["all-pending", "all-skipped", "cached", "filtered", "missing-summary", "wrapper-missing", "zero"]);
+    if (name === "zero") assert.deepEqual([...cases].sort(), ["all-pending", "all-skipped", "cached", "filtered", "missing-summary", "no-runner", "wrapper-missing", "zero"]);
     if (name === "known issue") assert.deepEqual([...cases].sort(), KNOWN_ISSUE_CASES.slice().sort());
-    if (name === "ordinary") assert.deepEqual([...cases].sort(), ["filtered", "missing-summary", "wrapper-missing", "zero"]);
+    if (name === "ordinary") assert.deepEqual([...cases].sort(), ["filtered", "missing-summary", "no-runner", "wrapper-missing", "zero"]);
   }
   // the "filtered" case is built from titles no filter lets through, with tests in the files: no match is a zero, not an empty run
   for (const run of fc.sample(zeroRunOf(["filtered"]), { seed: 6013, numRuns: 100 })) {
@@ -647,6 +786,8 @@ t("P-6.10 the count modelOf gives is the count the emitted command and the repor
   const seen = { logs: 0, filterFlags: {}, scripts: { backed: 0, missing: 0 }, pipes: { kept: 0, masked: 0 } };
   for (const run of sample) {
     const model = modelOf(run), cmd = wrappedCmd(run);
+    // the runner the resolved command is, is the one the generator drew for it, and none when the script runs no test runner or is missing
+    assert.equal(resolutionOf(run).runner, run.notRunner || !innerRuns(run) ? null : run.reporter, `${cmd}: ${JSON.stringify(supportOf(run))}`);
     assert.equal(commandCount(run), model.qualifying, `the emitted command ${cmd} runs ${commandCount(run)} tests, the model says ${model.qualifying}\n${describeCase(run)}`);
     const logged = logCount(run);
     if (logged !== null) { assert.equal(logged, model.qualifying, `the log shows ${logged} executed tests, the model says ${model.qualifying}\n${describeCase(run)}`); seen.logs++; }
@@ -659,7 +800,7 @@ t("P-6.10 the count modelOf gives is the count the emitted command and the repor
     const w = wrapOf(run);
     if (w.kind === "script") {
       assert.equal(emittedCommand(run) === null, !run.scripted, `${cmd}: its script ${run.scripted ? "names" : "does not name"} the inner command`);
-      if (run.scripted) assert.equal(emittedCommand(run), baseCmd(run));
+      if (run.scripted) assert.equal(emittedCommand(run), scriptBody(run));
       seen.scripts[run.scripted ? "backed" : "missing"]++;
     }
     if (w.kind === "pipe") {
@@ -758,25 +899,23 @@ property("P-6.2", "P1-ordinary", ordinaryZeroRun, P1_ORDINARY(), { seed: 0x5eed1
 property("P-6.2", "P1-ordinary-skipped (known issue)", knownIssueRun, P1_KNOWN_ISSUE(), { seed: 0x5eed12, numRuns: 200, todo: true });
 property("P-6.9", "P1-node-kinds", nodeZeroRun, P1_NODE_KINDS(), { seed: 0x5eed19, numRuns: 400 });
 
-// the plain run: the same run with its command unwrapped
-const plainOf = (run) => ({ ...run, wrap: 0 });
 // What the plain command would be judged as: the same kind, mode, output and exit. A wrapper that ran its inner command is compared with
-// that command unwrapped; a script wrapper whose script is missing ran nothing, so it is compared with the inner command printing what the
-// wrapper printed. A pipe without pipefail reports the last program's exit, not the command's: it is judged like every other row, except
+// that command (as resolved) unwrapped; a script wrapper whose script is missing ran no command, so no command printed what it printed:
+// it has no plain row, and is only held to the refusal below. A pipe without pipefail reports the last program's exit, not the command's: it is judged like every other row, except
 // when it hides the failure of a test that ran: that row must be refused.
-const plainRowOf = (run) => (innerRuns(run) ? caseOf(plainOf(run)) : { ...caseOf(run), cmd: baseCmd(run) });
+const plainRowOf = (run) => (innerRuns(run) ? { ...caseOf(run, resolutionOf(run).inner), exit: innerExitOf(run), support: {} } : null);
 const P2 = (judgeFn = judge) => (run) => {
   const model = modelOf(run);
   // the control: the same row with an executed test is accepted, wrapped, so a refusal below is not a row invalid for another reason
   const control = controlProblem(judgeFn, run);
   assert.equal(control, null, control ?? "");
-  const wrapped = judgeFn(caseOf(run)), unwrapped = judgeFn(plainRowOf(run));
+  const wrapped = judgeFn(caseOf(run)), plain = plainRowOf(run), unwrapped = plain === null ? null : judgeFn(plain);
   // a pipe that hides the failure of a test that ran is refused: no credit and no early return. Every other wrapped row has the plain
   // row's verdict.
   if (model.maskedFailure) assert.equal(wrapped.accepted, false, `a pipe without pipefail hid the failure of an executed test (exit ${exitOf(run)}) and was credited: ${wrapped.reason}\n${describeCase(run)}`);
-  else assert.equal(wrapped.accepted, unwrapped.accepted, `${describeCase(run)}\nwithout the wrap: ${unwrapped.accepted} (${unwrapped.reason}); with it: ${wrapped.accepted} (${wrapped.reason})`);
+  else if (unwrapped !== null) assert.equal(wrapped.accepted, unwrapped.accepted, `${describeCase(run)}\nwithout the wrap: ${unwrapped.accepted} (${unwrapped.reason}); with it: ${wrapped.accepted} (${wrapped.reason})`);
   // and a wrapper that ran no test, or a pipe that hides the exit of a run that executed none, is never credited with one
-  if (!innerRuns(run)) assert.equal(model.qualifying, 0);
+  if (!model.ran) assert.equal(model.qualifying, 0);
   if (run.strict ? model.eligible : model.eligibleOrdinary) assert.equal(wrapped.accepted, false, `${model.zeroCase} credited through ${wrapOf(run).name}${exitKept(run) ? "" : " (exit masked)"} (${wrapped.reason})\n${describeCase(run)}`);
   return true;
 };
@@ -814,7 +953,16 @@ property("P-6.4", "P3", passingNodeRun, (run) => {
   return true;
 }, { seed: 0x5eed03, numRuns: 400 });
 
-const NPM_TEST_SCRIPT = { "package.json": JSON.stringify({ name: "pkg", scripts: { test: "node --test" } }) };
+// The output a command prints, for a command and the files it points to: the log of the runner the resolver says it runs, built by that
+// runner's own builder from the run's tests. A command that runs no test runner, or whose script is missing, prints no test output: it
+// has none to give, and asking for it throws, so no case can pair such a command with a runner's report.
+function outputOf(cmd, files, run) {
+  const inner = resolveCommand(cmd, files), runner = inner === null ? null : runnerOf(inner);
+  if (runner === null) throw new Error(`${JSON.stringify(cmd)} resolves to ${inner === null ? "no command (its script is missing)" : JSON.stringify(inner)}, which is no test runner and has no test output`);
+  return REPORTERS[runner].build(viewOf({ ...run, reporter: runner }));
+}
+// `npm test` runs what scripts.test says: a Node run that names no file, in the reporter the run has
+const npmNodeScript = (run) => ({ "package.json": JSON.stringify({ name: "pkg", scripts: { test: `node --test --test-reporter=${run.reporter === "node-tap" ? "tap" : "spec"}` } }) });
 // a negative control for P3's generator: if no generated title ever reached the title rule, P3 would prove less than it says
 property("P-6.4", "P3-control", passingNodeRun, (run) => {
   // every test passes and is titled like a file: from a command that names no file, each entry is then taken for a file
@@ -822,33 +970,49 @@ property("P-6.4", "P3-control", passingNodeRun, (run) => {
   if (modelOf(shaped).qualifying === 0) return true;
   // the control: the same row with titles that are not file-shaped is accepted, so the refusal below is the title rule's
   const plain = { ...shaped, files: shaped.files.map((f) => ({ ...f, tests: f.tests.map((x) => ({ ...x, title: x.title.replace(/\.test\.mjs$/, "") })) })) };
-  // `npm test` runs what scripts.test says: here a `node --test` that names no file, so each entry is taken for a file when it is shaped like one
-  assert.equal(JSON.parse(NPM_TEST_SCRIPT["package.json"]).scripts.test, "node --test");
-  const ok = judge({ cmd: "npm test", kind: plain.kind, log: logOf(plain), exit: 0, strict: run.strict });
-  assert.equal(ok.accepted, true, `the same row with plain titles was refused (${ok.reason})\n${logOf(plain)}`);
-  const verdict = judge({ cmd: "npm test", kind: shaped.kind, log: logOf(shaped), exit: 0, strict: run.strict });
-  assert.equal(verdict.accepted, false, `file-shaped titles were accepted\n${logOf(shaped)}`);
+  // both logs are what the script's own command prints (outputOf resolves `npm test` to it), never a report chosen apart from it
+  const files = npmNodeScript(run);
+  const ok = judge({ cmd: "npm test", kind: plain.kind, log: outputOf("npm test", files, plain), exit: 0, strict: run.strict });
+  assert.equal(ok.accepted, true, `the same row with plain titles was refused (${ok.reason})\n${outputOf("npm test", files, plain)}`);
+  const verdict = judge({ cmd: "npm test", kind: shaped.kind, log: outputOf("npm test", files, shaped), exit: 0, strict: run.strict });
+  assert.equal(verdict.accepted, false, `file-shaped titles were accepted\n${outputOf("npm test", files, shaped)}`);
   return true;
 }, { seed: 0x5eed04, numRuns: 100 });
 
 // P4: free text no runner adapter reads. The vocabulary has no summary word; the model checks that again before a case counts.
 const SUMMARY_WORDS = /\b(?:pass(?:ed|ing)?|fail(?:ed|ing|ures?)?|tests?|ran|examples?|skipped|pending|collected|items|total|running|ok|found)\b/i;
 const freeLine = fc.array(fc.oneof(word, fc.nat(999).map(String), fc.constantFrom("built", "done", "->", "[info]", "compiled", "warning:")), { minLength: 1, maxLength: 6 }).map((w) => w.join(" "));
-// Each command comes with what it really runs and the output that program produces. A command that runs a test runner has `control`: the
-// log that runner's own reporter builder prints for one executed test (Node's TAP for node, pytest's for pytest, and so on: one runner's
-// output never stands in for another's). A command whose script or Makefile runs no test runner (`node build.mjs`, a build step) has no
-// control, because no test output is what it produces: the receipt must refuse it, and there is no executed test to accept.
-const controlOf = (reporter) => { const twin = twinOf({ ...run1([]), reporter, verbose: true }); return { cmd: baseCmd(twin), control: logOf(twin), runner: reporter, files: {} }; };
-const viaScript = (reporter, cmd, files) => { const inner = controlOf(reporter).cmd; return { ...controlOf(reporter), cmd, inner, files: files(inner) }; };
+// Each command comes with what it really runs and the output that program produces, both read from the command itself: `inner` is the
+// command resolveCommand makes of it (a script wrapper: what its package.json, Makefile or script file runs), `runner` the test runner that
+// is (runnerOf), and `control` the log that runner's own reporter builder prints for one executed test (Node's TAP for node, pytest's for
+// pytest, and so on: one runner's output never stands in for another's). A command whose script runs no test runner (`node build.mjs`, a
+// build step, `node --version`) has no control, because no test output is what it produces: the receipt must refuse it, and there is no
+// executed test to accept. `expect` is the runner the case's author means the command to run; pairingProblem holds the two together.
+const controlLog = (runner) => logOf(twinOf({ ...run1([]), reporter: runner, verbose: true }));
+const commandOf = (cmd, files, expect) => {
+  const inner = resolveCommand(cmd, files), runner = inner === null ? null : runnerOf(inner);
+  return { cmd, files, inner, runner, expect, ...(runner === null ? {} : { control: controlLog(runner) }) };
+};
+// What is wrong with a command's pairing of command, runner and control, null when it holds. It re-reads the command, so a case built by
+// hand (a control for another runner, a wrapper pointing at a script that runs no test runner) is found out.
+const pairingProblem = (c) => {
+  const inner = resolveCommand(c.cmd, c.files ?? {}), runner = inner === null ? null : runnerOf(inner);
+  if (runner !== c.runner || runner !== c.expect) return `${JSON.stringify(c.cmd)} runs ${inner === null ? "no command (its script is missing)" : JSON.stringify(inner)}, a ${runner ?? "non-runner"}; the case says ${c.runner ?? "no runner"} (expected ${c.expect ?? "no runner"})`;
+  if (runner === null) return c.control === undefined ? null : `${JSON.stringify(c.cmd)} runs no test runner, yet the case has a control log`;
+  return c.control === controlLog(runner) ? null : `${JSON.stringify(c.cmd)} runs ${runner}, but its control is not ${runner}'s output`;
+};
+const controlOf = (reporter) => commandOf(baseCmd(twinOf({ ...run1([]), reporter, verbose: true })), {}, reporter);
+const viaScript = (reporter, cmd, files) => { const inner = controlOf(reporter).cmd; return commandOf(cmd, files(inner), reporter); };
 const P4_COMMANDS = [
   ...REPORTER_NAMES.map(controlOf),
   viaScript("pytest", "npm test", (inner) => ({ "package.json": JSON.stringify({ scripts: { test: inner } }) })),
   viaScript("cargo", "make check", (inner) => ({ Makefile: `check:\n\t${inner}\n` })),
   viaScript("node-tap", "./run.sh", (inner) => ({ "run.sh": `#!/bin/sh\n${inner}\n` })),
-  { cmd: "make check", files: { Makefile: "check:\n\t./run.sh\n", "run.sh": "#!/bin/sh\nbuild-it\n" }, runner: null },
-  { cmd: "./run.sh", files: { "run.sh": "#!/bin/sh\nbuild-it\n" }, runner: null },
-  { cmd: "npm test", files: { "package.json": JSON.stringify({ scripts: { test: "node build.mjs" } }) }, runner: null },
-  { cmd: "npm run build && npm test", files: { "package.json": JSON.stringify({ scripts: { build: "tsc", test: "node build.mjs" } }) }, runner: null },
+  commandOf("make check", { Makefile: "check:\n\t./run.sh\n", "run.sh": "#!/bin/sh\nbuild-it\n" }, null),
+  commandOf("./run.sh", { "run.sh": "#!/bin/sh\nbuild-it\n" }, null),
+  commandOf("npm test", { "package.json": JSON.stringify({ scripts: { test: "node build.mjs" } }) }, null),
+  commandOf("npm test", { "package.json": JSON.stringify({ scripts: { test: "node --version" } }) }, null),
+  commandOf("npm run build && npm test", { "package.json": JSON.stringify({ scripts: { build: "tsc", test: "node build.mjs" } }) }, null),
 ];
 const freeLogOf = (c) => `${c.lines.join("\n")}\n`;
 // the vocabulary has no summary word; a draw that happens to hold one is not a case of this property, so it is never generated
@@ -859,6 +1023,8 @@ const freeLog = fc.record({
 const P4 = (judgeFn = judge) => (c) => {
   const log = freeLogOf(c);
   const { cmd, runner } = c.command;
+  // the command, the runner and the control it is judged with are one pairing: a control that is not what the command's own script prints is no control
+  assert.equal(pairingProblem(c.command), null, pairingProblem(c.command) ?? "");
   // the control and the mutant are the same row but for the log: command, kind, mode and exit status are byte-equal, asserted here
   const mutant = { cmd, kind: c.kind, log, exit: c.exit, strict: c.strict };
   if (runner !== null) {
@@ -884,8 +1050,25 @@ t("P-6.5 P4's controls are each runner's own output, a script with no test runne
   }
   assert.deepEqual(new Set(P4_COMMANDS.filter((x) => x.runner !== null).map((x) => x.runner)), new Set(REPORTER_NAMES), "every runner has a command");
   assert.equal(new Set(REPORTER_NAMES.map((r) => controlOf(r).control)).size, REPORTER_NAMES.length, "each runner prints its own output");
-  // the wrapped commands name the runner their script runs
-  for (const c of P4_COMMANDS.filter((x) => x.inner !== undefined)) assert.ok(Object.values(c.files).some((text) => text.includes(c.inner)), `${c.cmd}: its script does not run ${c.inner}`);
+  // every command's pairing holds when its command is read again: the runner and the control are the ones its own script gives
+  for (const c of P4_COMMANDS) assert.equal(pairingProblem(c), null, c.cmd);
+  assert.deepEqual(P4_COMMANDS.filter((x) => x.runner !== null && Object.keys(x.files).length > 0).map((x) => [x.cmd, x.inner === controlOf(x.runner).cmd]),
+    [["npm test", true], ["make check", true], ["./run.sh", true]], "a wrapped command runs the very command whose output it is given");
+  // a wrapper paired with a reporter its script cannot produce fails the pairing check, and so does P4 on it
+  const forged = [
+    { ...commandOf("npm test", { "package.json": JSON.stringify({ scripts: { test: "node --version" } }) }, "pytest"), runner: "pytest", control: controlLog("pytest") }, // pytest output for `node --version`
+    { ...commandOf("npm test", { "package.json": JSON.stringify({ scripts: { test: controlOf("jest").cmd } }) }, "jest"), control: controlLog("pytest") }, // jest script, pytest output
+    { ...commandOf("make check", { Makefile: "check:\n\tnode build.mjs\n" }, "cargo"), runner: "cargo", control: controlLog("cargo") },
+    { ...commandOf("./run.sh", { "run.sh": `#!/bin/sh\n${controlOf("go").cmd}\n` }, "node-tap"), runner: "node-tap", control: controlLog("node-tap") }, // go script, node output
+    { ...commandOf("npm run test", { "package.json": JSON.stringify({ scripts: { lint: "eslint ." } }) }, "mocha"), runner: "mocha", control: controlLog("mocha") }, // no test script at all
+    { ...commandOf("sh -c 'node --version'", {}, "rspec"), runner: "rspec", control: controlLog("rspec") }, // an inline relay of a non-runner
+    { ...commandOf("env CI=1 echo built", {}, "unittest"), runner: "unittest", control: controlLog("unittest") },
+    { ...commandOf("npm test", { "package.json": JSON.stringify({ scripts: { test: "node build.mjs" } }) }, null), control: controlLog("pytest") }, // a control on a command that has none
+  ];
+  for (const c of forged) {
+    assert.notEqual(pairingProblem(c), null, `${c.cmd}: ${JSON.stringify(c.files)} paired with ${c.runner} was accepted`);
+    assert.throws(() => P4()({ command: c, kind: "behavioral_test", strict: false, lines: ["built"], exit: 0 }), /runs|control/, c.cmd);
+  }
   // a command whose script runs no test runner has no control; its output is not a runner's
   const none = P4_COMMANDS.filter((x) => x.runner === null);
   assert.ok(none.length >= 3 && none.every((x) => x.control === undefined), "no control for a script that runs no test runner");
