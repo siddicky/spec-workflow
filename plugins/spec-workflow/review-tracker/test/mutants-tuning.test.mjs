@@ -265,6 +265,32 @@ t("P-3.3 a kill that does not replay is an error (control: the same kind of muta
   end();
 });
 
+t("P-3.3 a declared corpus replay is credited only when it names the expected seed and its SUMMARY shows one completed sequence and one failure (wrong seed, no SUMMARY and an early exit are errors)", async (ctx, end) => {
+  // F-019: a declared mutant-side corpus replay (seed-1199.json) counts toward the kill only from its own output. Each fixture is the real
+  // impl-attempt-id-kept mutant (a real kill, and a kill replay the hook answers correctly) plus a hook that, only when the driver replays
+  // the corpus tape, prints what `corpusTail` says. The clean-side replay of the same tape is the real driver and passes.
+  const corpus = "seed-1199.json";
+  const by = real.expect.by;
+  const hook = (corpusTail) => `void dispatchId; if (process.argv.includes("--tape")) { const f = process.argv[process.argv.indexOf("--tape") + 1]; const q = JSON.parse(fs.readFileSync(f, "utf8")); const corpus = f.split("/").slice(-3).join("/") === "corpus/impl-seq/" + ${JSON.stringify(corpus)}; const hit = (s) => console.log("FAIL: inproc sequence seed " + s + " (1 steps, 1 calls)\\n  lane L was dispatched again (iteration 2) on attempt id a1, which is not new"); if (corpus) { ${corpusTail} } else { hit(q.seed); console.log('SUMMARY {"sequences":1,"failed":1}'); } process.exit(1); }`;
+  const fixture = (id, corpusTail) => realMut(id, kill({ ...by }), { replace: hook(corpusTail), corpus: [corpus] });
+  const ids = ["pc-corpus-credited", "n-corpus-wrong-seed", "n-corpus-no-summary", "n-corpus-early-exit"];
+  const fx = fixtures({
+    "pc-corpus-credited": fixture("pc-corpus-credited", `hit(q.seed); console.log('SUMMARY {"sequences":1,"failed":1}');`),
+    "n-corpus-wrong-seed": fixture("n-corpus-wrong-seed", `hit(q.seed + 1); console.log('SUMMARY {"sequences":1,"failed":1}');`),
+    "n-corpus-no-summary": fixture("n-corpus-no-summary", `hit(q.seed);`),
+    "n-corpus-early-exit": fixture("n-corpus-early-exit", `hit(q.seed); console.log('SUMMARY {"sequences":0,"failed":1}');`),
+  });
+  const res = await runAll(fx, ids, 4);
+  assertOutcome(res["pc-corpus-credited"], "pc-corpus-credited", "killed");
+  assert.match(res["pc-corpus-credited"].out, new RegExp(`^CORPUS pc-corpus-credited ${corpus} ok`, "m"));
+  const why = { "n-corpus-wrong-seed": /expected seed 1199/, "n-corpus-no-summary": /no SUMMARY/, "n-corpus-early-exit": /0 sequences/ };
+  for (const id of ids.slice(1)) {
+    assertError(res[id], id, new RegExp(`corpus tape ${corpus} is not credited.*${why[id].source}`));
+    assert.match(res[id].out, new RegExp(`^CORPUS ${id} ${corpus} FAIL`, "m"));
+  }
+  end();
+});
+
 t("P-3.4 impl-rollback-ignores-generation is reported survived after its under suite ran and passed on the mutant, never not run or GAP", async (ctx, end) => {
   const r = await fullRun(ctx);
   const file = JSON.parse(fs.readFileSync(path.join(MUTANTS, "impl-rollback-ignores-generation.json"), "utf8"));
@@ -446,6 +472,7 @@ const EXPECTED = [
   "P-3.2 every tuning mutant's reported outcome equals its expect.outcome, and every kill names the expected test or matches the expected message",
   "P-3.3 every impl-seq kill replays from its tape and every node-test kill replays by its test name: each fails on the mutant and passes clean",
   "P-3.3 a kill that does not replay is an error (control: the same kind of mutant, whose named test fails alone, is killed)",
+  "P-3.3 a declared corpus replay is credited only when it names the expected seed and its SUMMARY shows one completed sequence and one failure (wrong seed, no SUMMARY and an early exit are errors)",
   "P-3.4 impl-rollback-ignores-generation is reported survived after its under suite ran and passed on the mutant, never not run or GAP",
   "P-3.5 a mutant whose find matches zero or two times, a malformed mutant file, and a failure that matches no expectation are each reported error, and the runner exits non-zero",
   "P-3.5 a suite that did not start, ran no test, or whose named test is skipped, todo or absent is an error, and an empty selection is refused",
