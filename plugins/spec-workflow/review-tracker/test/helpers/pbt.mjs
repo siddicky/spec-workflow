@@ -9,8 +9,8 @@
 //   RT_PBT_NO_SHRINK  1: stop at the first failure (endOnFailure); only with RT_PBT_SEED
 //   RT_PBT_PROPERTY   a property name: register only that property; only with RT_PBT_SEED
 //   RT_TRACKER_ROOT   another copy of the tracker (bin/ and server/), honoured only together with RT_ALLOW_TRACKER_ROOT=1 and
-//                     only for a private copy: a directory under os.tmpdir() holding the file `.rt-tracker-copy`
-//                     (test/mutants-run.mjs and the replay tests write it when they make a copy). Any other value, such as a
+//                     only for a private copy this process made with makeTrackerCopy: a directory under os.tmpdir() holding the
+//                     file `.rt-tracker-copy`, whose real path was recorded when it was made. Any other value, such as a
 //                     developer's other git checkout, throws.
 // A failing property prints one line, `PBT-REPLAY {"property":…,"seed":…,"path":…,"counterexample":…}`, which holds what a fresh
 // process needs to replay it (RT_PBT_SEED, RT_PBT_PATH, RT_PBT_PROPERTY).
@@ -75,14 +75,27 @@ export function readPbtEnv(env = process.env) {
   return cfg;
 }
 
-// the real path of a private tracker copy: a directory under os.tmpdir() that holds the marker file
+// Every private tracker copy this process made, by real path. makeTrackerCopy is the only way to add one; a directory made any other
+// way (a marked checkout under the temp dir, another process's copy, a marker written by hand) is not in the set and is refused.
+const MADE_HERE = new Set();
+
+// Makes a private tracker copy directory under os.tmpdir() (empty apart from the marker), records its real path and returns it.
+export function makeTrackerCopy(prefix = "rt-tracker-copy-") {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), prefix)));
+  fs.writeFileSync(path.join(dir, COPY_MARKER), "");
+  MADE_HERE.add(dir);
+  return dir;
+}
+
+// the real path of a private tracker copy: a directory this process made with makeTrackerCopy, still under os.tmpdir() and still
+// holding the marker file
 function privateCopy(name, value) {
   let root, tmp;
   try { root = fs.realpathSync(path.resolve(value)); tmp = fs.realpathSync(os.tmpdir()); } catch { throw bad(name, value, "is not a directory"); }
   const inside = root !== tmp && root.startsWith(tmp + path.sep);
   let marked = false;
   try { marked = fs.statSync(path.join(root, COPY_MARKER)).isFile() && fs.statSync(root).isDirectory(); } catch {}
-  if (!inside || !marked) throw bad(name, value, `must be a private tracker copy: a directory under ${tmp} holding ${COPY_MARKER}`);
+  if (!inside || !marked || !MADE_HERE.has(root)) throw bad(name, value, `must be a private tracker copy made by this process (makeTrackerCopy): a directory under ${tmp} holding ${COPY_MARKER}`);
   return root;
 }
 

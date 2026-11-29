@@ -44,24 +44,33 @@ const SCAN = {
   excludedRoot: `${RT}/companions/`,
 };
 // `command` is how the plan and this file's readers name the generating command; `argv` is what the generators run (git arguments,
-// `<commit>` and `<file>` filled in per fix). P-9.4 provenance requires the two to agree.
+// `<commit>` and `<file>` filled in per fix); `plumbing` lists, per step, the flags that only shape the output for the parser (NUL
+// separators, no colour, no rename detection, the context width) and are not part of the recorded command. P-9.4 provenance runs the
+// generators against a recording git and requires every argument list they really spawn, less the plumbing, to equal the recorded
+// command token by token, so a flag dropped or changed in the generator (`-r`, say) contradicts the recorded command.
 const SPECS = [
-  { file: "base-test-impl-seq.sh.txt", command: `git show ${BASE.short}:${RT}/test/test-impl-seq.sh`, argv: [["show", `${BASE.full}:${RT}/test/test-impl-seq.sh`]], sha256: "bf3cb8310e73a3c9d83199d45023a4944f59227d9155eacd73aa5415eca65165" },
-  { file: "history-fix-hunks.json", command: "git show <commit> -- <file>", argv: [["show", "--no-color", "--no-ext-diff", "--no-renames", "--format=", "--unified=3", "<commit>", "--", "<file>"]], sha256: "007c8a1598b3a6197b9113be476284794a323e19a351a71c805dc8dc668de67c" },
-  { file: "rust-mentions-base.txt", command: `git ls-tree -r ${BASE.short}, then git cat-file --batch`, argv: [["ls-tree", "-r", "-z", BASE.full], ["cat-file", "--batch"]], sha256: "d1862be591259c679572546945661a942181485264100e481dc622d9970f674b" },
+  { file: "base-test-impl-seq.sh.txt", command: `git show ${BASE.short}:${RT}/test/test-impl-seq.sh`, argv: [["show", `${BASE.full}:${RT}/test/test-impl-seq.sh`]], plumbing: [[]], sha256: "bf3cb8310e73a3c9d83199d45023a4944f59227d9155eacd73aa5415eca65165" },
+  { file: "history-fix-hunks.json", command: "git show <commit> -- <file>", argv: [["show", "--no-color", "--no-ext-diff", "--no-renames", "--format=", "--unified=3", "<commit>", "--", "<file>"]], plumbing: [["--no-color", "--no-ext-diff", "--no-renames", "--format=", "--unified=3"]], sha256: "007c8a1598b3a6197b9113be476284794a323e19a351a71c805dc8dc668de67c" },
+  { file: "rust-mentions-base.txt", command: `git ls-tree -r ${BASE.short}, then git cat-file --batch`, argv: [["ls-tree", "-r", "-z", BASE.full], ["cat-file", "--batch"]], plumbing: [["-z"], []], sha256: "d1862be591259c679572546945661a942181485264100e481dc622d9970f674b" },
 ];
 const SOURCE = { base: BASE, fixes: FIXES, words: MENTION_WORDS, scan: SCAN, specs: SPECS };
 
 // ---- generators (the only code that reads git history)
 // generators:begin
 const GIT_ENV = () => childEnv();
+// the global options every git call starts with (not part of a recorded command)
+const GIT_GLOBAL = ["-c", "core.quotepath=off"];
+const realExec = (cwd, args, { input, raw = false } = {}) =>
+  spawnSync("git", args, { cwd, env: GIT_ENV(), input: input === undefined ? undefined : Buffer.from(input), encoding: raw ? "buffer" : "utf8", maxBuffer: 256 * 1024 * 1024 });
+// the one place git is run: P-9.4 provenance swaps in a recorder to see the argument lists the generators really spawn
+let exec = realExec;
 function git(cwd, args, { input, raw = false } = {}) {
-  const r = spawnSync("git", ["-c", "core.quotepath=off", ...args], { cwd, env: GIT_ENV(), input: input === undefined ? undefined : Buffer.from(input), encoding: raw ? "buffer" : "utf8", maxBuffer: 256 * 1024 * 1024 });
+  const r = exec(cwd, [...GIT_GLOBAL, ...args], { input, raw });
   if (r.status !== 0) throw new Error(`git ${args.join(" ")}: ${r.error?.message ?? String(r.stderr)}`);
   return r.stdout;
 }
 function requireCommit(cwd, full) {
-  const r = spawnSync("git", ["cat-file", "-e", `${full}^{commit}`], { cwd, env: GIT_ENV() });
+  const r = exec(cwd, ["cat-file", "-e", `${full}^{commit}`], {});
   if (r.status !== 0) throw new Error(`commit object ${full} is missing from this checkout`);
 }
 // the hunks of `git show <commit> -- <file>`: each with its header and its added and removed lines (context dropped)
@@ -145,6 +154,40 @@ const commandProblems = (spec, src, planShorts) => {
   for (const a of spec.argv.flat()) if (a.includes(":") && !spec.command.includes(a.slice(a.indexOf(":") + 1))) problems.push(`${spec.file}: the recorded command does not name the path ${a.slice(a.indexOf(":") + 1)} the generator reads`);
   return problems;
 };
+// The argument lists a generator really spawns, recorded by running it against a git that runs nothing (it answers "ok, empty"); the
+// commit-existence probes (`cat-file -e`) are left out. A generator that throws against it is itself a problem.
+function spawnedArgv(spec, src) {
+  const calls = [], saved = exec;
+  exec = (cwd, args, opts) => { calls.push(args); return { status: 0, stdout: opts.raw ? Buffer.alloc(0) : "", stderr: "" }; };
+  try { GENERATORS[spec.file](HERE, spec, src); } finally { exec = saved; }
+  return calls.filter((a) => !(a[0] === "cat-file" && a[1] === "-e"));
+}
+// The recorded command, token by token: one list per `git ...` step, a short commit widened to the full one this file knows it by.
+const recordedSteps = (spec, src, fix) => {
+  const known = [src.base.full, ...src.fixes.map((f) => f.full)];
+  const widen = (t) => t.replace(/(?<![0-9a-f])[0-9a-f]{7}(?![0-9a-f])/g, (m) => known.find((f) => f.startsWith(m)) ?? m);
+  return spec.command.split(/,\s*then\s+/).map((step) => step.trim().replace(/^git\s+/, "").split(/\s+/).map((t) => (fix ? t.replace("<commit>", fix.full).replace("<file>", fix.file) : t)).map(widen));
+};
+// Every argument list the generator spawns, less its global options and its declared plumbing flags, equals the recorded step's tokens.
+function argvProblems(spec, src) {
+  let calls;
+  try { calls = spawnedArgv(spec, src); } catch (e) { return [`${spec.file}: the generator does not run against the recorded sources: ${e.message}`]; }
+  const problems = [];
+  const jobs = spec.file === "history-fix-hunks.json" ? src.fixes.flatMap((fix) => fix.files.map((file) => ({ fix: { full: fix.full, file } }))) : [{}];
+  const expected = jobs.flatMap((job) => recordedSteps(spec, src, job.fix));
+  if (calls.length !== expected.length) return [`${spec.file}: the generator runs ${calls.length} git commands, the recorded command has ${expected.length}`];
+  calls.forEach((call, i) => {
+    const step = i % spec.argv.length;
+    if (call.slice(0, GIT_GLOBAL.length).join(" ") !== GIT_GLOBAL.join(" ")) return problems.push(`${spec.file}: git run ${i + 1} does not start with ${GIT_GLOBAL.join(" ")}`);
+    const rest = call.slice(GIT_GLOBAL.length);
+    for (const flag of spec.plumbing?.[step] ?? []) {
+      const at = rest.indexOf(flag);
+      if (at < 0) problems.push(`${spec.file}: git run ${i + 1} lacks its declared plumbing flag ${flag}`); else rest.splice(at, 1);
+    }
+    if (rest.join("\0") !== expected[i].join("\0")) problems.push(`${spec.file}: git run ${i + 1} is git ${rest.join(" ")}, the recorded command is git ${expected[i].join(" ")}`);
+  });
+  return problems;
+}
 function provenanceProblems(src, planText, header) {
   const problems = [];
   const para = planText.split("\n").find((l) => l.startsWith("- **R-golden"));
@@ -161,7 +204,7 @@ function provenanceProblems(src, planText, header) {
   const [base, hunks, mentions] = src.specs;
   if (!ticks.has(base.command)) problems.push(`the plan does not name the command ${base.command}`);
   if (!ticks.has(hunks.command)) problems.push(`the plan does not name the command ${hunks.command}`);
-  for (const spec of src.specs) problems.push(...commandProblems(spec, src, shorts));
+  for (const spec of src.specs) problems.push(...commandProblems(spec, src, shorts), ...argvProblems(spec, src));
   if (mentions.command !== `git ls-tree -r ${src.base.short}, then git cat-file --batch`) problems.push(`the mentions command ${mentions.command} is not a listing of the ${src.base.short} tree read with git cat-file`);
   // the fix commits' files: the plan names them after the commit ("3a668af `server/impl.mjs`, 41257a8, and 617f005 ...")
   const named = (short) => {
@@ -259,6 +302,20 @@ t("P-9.4 provenance", (ctx, end) => {
   assert.notDeepEqual(withSpec(2, { argv: [["ls-tree", "-r", "-z", BASE.full]] }), [], "the generator runs no cat-file step");
   assert.notDeepEqual(withSpec(0, { argv: [["show", `${FIXES[1].full}:${RT}/test/test-impl-seq.sh`]] }), [], "the base fixture is read from another commit");
   assert.notDeepEqual(withSpec(1, { argv: [["log", "<commit>", "--", "<file>"]] }), [], "the hunks come from another git command");
+  // the effective argv, token by token: any flag the generator spawns or drops that the recorded command does not say is refused
+  const mentionsArgv = (...step0) => withSpec(2, { argv: [step0, ["cat-file", "--batch"]] });
+  assert.deepEqual(mentionsArgv("ls-tree", "-r", "-z", BASE.full), [], "calibration: the real argv is accepted");
+  assert.notDeepEqual(mentionsArgv("ls-tree", "-z", BASE.full), [], "the recursive flag is dropped");
+  assert.notDeepEqual(mentionsArgv("ls-tree", "-r", "-z", "--full-tree", BASE.full), [], "an unrecorded flag is added");
+  assert.notDeepEqual(mentionsArgv("ls-tree", "-r", BASE.full), [], "a declared plumbing flag is not run");
+  assert.notDeepEqual(withSpec(2, { argv: [["ls-tree", "-r", "-z", BASE.full], ["cat-file", "--batch-check"]] }), [], "the cat-file mode changes");
+  const hunksArgv = (...step0) => withSpec(1, { argv: [step0] });
+  const real = SPECS[1].argv[0];
+  assert.deepEqual(hunksArgv(...real), [], "calibration: the real hunks argv is accepted");
+  assert.notDeepEqual(hunksArgv(...real.map((a) => (a === "--unified=3" ? "--unified=0" : a))), [], "the context width changes");
+  assert.notDeepEqual(hunksArgv(...real.filter((a) => a !== "--")), [], "the path separator is dropped");
+  assert.notDeepEqual(hunksArgv(...real, "--stat"), [], "an unrecorded flag is added");
+  assert.notDeepEqual(withSpec(0, { argv: [["show", "--textconv", `${BASE.full}:${RT}/test/test-impl-seq.sh`]] }), [], "the base read gains a flag");
   end();
 });
 

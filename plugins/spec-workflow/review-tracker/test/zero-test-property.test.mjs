@@ -29,7 +29,7 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { checkWith, classPreserving, COPY_MARKER, fc, importRT, readPbtEnv, runProperty, selected, UNSELECTED } from "./helpers/pbt.mjs";
+import { checkWith, classPreserving, COPY_MARKER, fc, importRT, makeTrackerCopy, readPbtEnv, runProperty, selected, UNSELECTED } from "./helpers/pbt.mjs";
 import { childEnv, execGuard, nodeReportLog } from "./helpers/node-report.mjs";
 
 const { checkResult } = await importRT("bin/check-delta.mjs");
@@ -757,26 +757,38 @@ property("P-6.9", "P1-node-kinds", nodeZeroRun, P1_NODE_KINDS(), { seed: 0x5eed1
 
 // the plain run: the same run with its command unwrapped
 const plainOf = (run) => ({ ...run, wrap: 0 });
-property("P-6.3", "P2", anyRun, (run) => {
+// What the plain command would be judged as: the same kind, mode, output and exit. A wrapper that ran its inner command is compared with
+// that command unwrapped; a script wrapper whose script is missing ran nothing, so it is compared with the inner command printing what the
+// wrapper printed. A pipe without pipefail reports the last program's exit, not the command's: it is judged like every other row (what the
+// receipt reads is the log and the kind, and the receipt takes no more from an exit it cannot trust).
+const plainRowOf = (run) => (innerRuns(run) ? caseOf(plainOf(run)) : { ...caseOf(run), cmd: baseCmd(run) });
+const P2 = (judgeFn = judge) => (run) => {
   const model = modelOf(run);
-  if (run.kind === "untagged" && !model.nodeReport) return true; // an untagged non-Node row's kind is inferred from the command itself
   // the control: the same row with an executed test is accepted, wrapped, so a refusal below is not a row invalid for another reason
-  const control = controlProblem(judge, run);
+  const control = controlProblem(judgeFn, run);
   assert.equal(control, null, control ?? "");
-  if (!innerRuns(run)) {
-    // a script wrapper whose script the case does not give is not the plain command wrapped: it runs nothing, and the receipt must not credit it
-    assert.equal(model.qualifying, 0);
-    if (TEST_KINDS.includes(run.kind)) { const v = judge(caseOf(run)); assert.equal(v.accepted, false, `a wrapper that ran no test was credited (${v.reason})\n${describeCase(run)}`); }
-    return true;
-  }
-  if (!exitKept(run)) return true; // a pipe without pipefail reports the last program's exit: it does not keep the run, so P2 claims nothing
-  const plain = plainOf(run);
-  const plainControl = controlProblem(judge, plain);
-  assert.equal(plainControl, null, plainControl ?? "");
-  const wrapped = judge(caseOf(run)), unwrapped = judge(caseOf(plain));
+  const wrapped = judgeFn(caseOf(run)), unwrapped = judgeFn(plainRowOf(run));
+  // every branch ends here: the wrapped row's verdict is the plain row's
   assert.equal(wrapped.accepted, unwrapped.accepted, `${describeCase(run)}\nwithout the wrap: ${unwrapped.accepted} (${unwrapped.reason}); with it: ${wrapped.accepted} (${wrapped.reason})`);
+  // and a wrapper that ran no test, or a pipe that hides the exit of a run that executed none, is never credited with one
+  if (!innerRuns(run)) assert.equal(model.qualifying, 0);
+  if (run.strict ? model.eligible : model.eligibleOrdinary) assert.equal(wrapped.accepted, false, `${model.zeroCase} credited through ${wrapOf(run).name}${exitKept(run) ? "" : " (exit masked)"} (${wrapped.reason})\n${describeCase(run)}`);
   return true;
-}, { seed: 0x5eed02, numRuns: 400 });
+};
+property("P-6.3", "P2", anyRun, P2(), { seed: 0x5eed02, numRuns: 400 });
+
+// P2's controls: a receipt that credits a pipe because it hides the exit (it takes a pipe without pipefail for a run that passed) fails P2,
+// and so does one that treats a wrapper unlike the plain command
+t("P-6.3 P2 fails on a receipt that credits a masked pipe or treats a wrapper unlike the plain command", (ctx, end) => {
+  const masked = (row) => /\|\s*(?:cat|tee\b)/.test(row.cmd) && !row.cmd.startsWith("set -o pipefail");
+  const creditsMaskedPipe = (row) => (masked(row) ? { accepted: true, reason: "exit 0" } : judge(row));
+  const result = runProperty("P2-masked-pipe-control", anyRun, P2(creditsMaskedPipe), { classOf, numRuns: 400, expectFailure: true });
+  assert.ok(masked({ cmd: wrappedCmd(result.counterexample) }), `the counterexample is a masked pipe: ${wrappedCmd(result.counterexample)}`);
+  assert.match(String(result.error?.message), /credited through|without the wrap/);
+  const wrapperDiffers = (row) => (/^npm (?:run )?test$|^make test$/.test(row.cmd) ? { accepted: !judge(row).accepted, reason: "inverted" } : judge(row));
+  runProperty("P2-wrapper-control", anyRun, P2(wrapperDiffers), { classOf, numRuns: 400, expectFailure: true });
+  end();
+});
 
 property("P-6.4", "P3", passingNodeRun, (run) => {
   const verdict = judge(caseOf(run));
@@ -804,28 +816,66 @@ property("P-6.4", "P3-control", passingNodeRun, (run) => {
 // P4: free text no runner adapter reads. The vocabulary has no summary word; the model checks that again before a case counts.
 const SUMMARY_WORDS = /\b(?:pass(?:ed|ing)?|fail(?:ed|ing|ures?)?|tests?|ran|examples?|skipped|pending|collected|items|total|running|ok|found)\b/i;
 const freeLine = fc.array(fc.oneof(word, fc.nat(999).map(String), fc.constantFrom("built", "done", "->", "[info]", "compiled", "warning:")), { minLength: 1, maxLength: 6 }).map((w) => w.join(" "));
-// a wrapper command comes with the file that makes it run the program whose output the case is about
+// Each command comes with what it really runs and the output that program produces. A command that runs a test runner has `control`: the
+// log that runner's own reporter builder prints for one executed test (Node's TAP for node, pytest's for pytest, and so on: one runner's
+// output never stands in for another's). A command whose script or Makefile runs no test runner (`node build.mjs`, a build step) has no
+// control, because no test output is what it produces: the receipt must refuse it, and there is no executed test to accept.
+const controlOf = (reporter) => { const twin = twinOf({ ...run1([]), reporter, verbose: true }); return { cmd: baseCmd(twin), control: logOf(twin), runner: reporter, files: {} }; };
+const viaScript = (reporter, cmd, files) => { const inner = controlOf(reporter).cmd; return { ...controlOf(reporter), cmd, inner, files: files(inner) }; };
 const P4_COMMANDS = [
-  { cmd: "make check", files: { Makefile: "check:\n\t./run.sh\n" } }, { cmd: "./run.sh", files: { "run.sh": "#!/bin/sh\nbuild-it\n" } },
-  { cmd: "node --test a.test.mjs", files: {} }, { cmd: "pytest", files: {} },
-  { cmd: "npm test", files: { "package.json": JSON.stringify({ scripts: { test: "node build.mjs" } }) } },
+  ...REPORTER_NAMES.map(controlOf),
+  viaScript("pytest", "npm test", (inner) => ({ "package.json": JSON.stringify({ scripts: { test: inner } }) })),
+  viaScript("cargo", "make check", (inner) => ({ Makefile: `check:\n\t${inner}\n` })),
+  viaScript("node-tap", "./run.sh", (inner) => ({ "run.sh": `#!/bin/sh\n${inner}\n` })),
+  { cmd: "make check", files: { Makefile: "check:\n\t./run.sh\n", "run.sh": "#!/bin/sh\nbuild-it\n" }, runner: null },
+  { cmd: "./run.sh", files: { "run.sh": "#!/bin/sh\nbuild-it\n" }, runner: null },
+  { cmd: "npm test", files: { "package.json": JSON.stringify({ scripts: { test: "node build.mjs" } }) }, runner: null },
+  { cmd: "npm run build && npm test", files: { "package.json": JSON.stringify({ scripts: { build: "tsc", test: "node build.mjs" } }) }, runner: null },
 ];
+const freeLogOf = (c) => `${c.lines.join("\n")}\n`;
+// the vocabulary has no summary word; a draw that happens to hold one is not a case of this property, so it is never generated
 const freeLog = fc.record({
   lines: fc.array(freeLine, { maxLength: 8 }), kind: fc.constantFrom(...TEST_KINDS), exit: fc.constantFrom(0, 1), strict: fc.boolean(),
   command: fc.constantFrom(...P4_COMMANDS),
-});
-property("P-6.5", "P4", freeLog, (c) => {
-  const log = `${c.lines.join("\n")}\n`;
-  if (SUMMARY_WORDS.test(log)) return true; // the text happens to hold a summary word: not this property's case
-  // the control: the same command, kind and mode with a log that holds a runner summary and an executed test is accepted
-  // (only the log differs: the control keeps the row's exit)
-  const { cmd } = c.command;
-  const summary = judge({ cmd, kind: c.kind, log: nodeTap({ ...run1([tf("a.test.mjs", [["alpha", "pass"]])]) }), exit: c.exit, strict: c.strict });
-  assert.equal(summary.accepted, true, `the same row with a runner summary was refused (${summary.reason}): cmd ${JSON.stringify(cmd)}, kind ${c.kind}, exit ${c.exit}, require_ran ${c.strict}`);
-  const verdict = judge({ cmd, kind: c.kind, log, exit: c.exit, strict: c.strict });
+}).filter((c) => !SUMMARY_WORDS.test(freeLogOf(c)));
+const P4 = (judgeFn = judge) => (c) => {
+  const log = freeLogOf(c);
+  const { cmd, runner } = c.command;
+  // the control: the same command, kind and mode with the log its runner prints for an executed test is accepted (only the log differs)
+  if (runner !== null) {
+    const summary = judgeFn({ cmd, kind: c.kind, log: c.command.control, exit: 0, strict: c.strict });
+    assert.equal(summary.accepted, true, `the same row with ${runner}'s own summary was refused (${summary.reason}): cmd ${JSON.stringify(cmd)}, kind ${c.kind}, require_ran ${c.strict}\n${c.command.control}`);
+  }
+  const verdict = judgeFn({ cmd, kind: c.kind, log, exit: c.exit, strict: c.strict });
   assert.equal(verdict.accepted, false, `cmd ${JSON.stringify(cmd)}, files ${JSON.stringify(c.command.files)}, kind ${c.kind}\n${log}`);
   return true;
-}, { seed: 0x5eed05, numRuns: 300, classOf: (c) => `${c.kind}/${c.strict}/${c.command.cmd}` });
+};
+property("P-6.5", "P4", freeLog, P4(), { seed: 0x5eed05, numRuns: 300, classOf: (c) => `${c.kind}/${c.strict}/${c.command.cmd}` });
+
+t("P-6.5 P4's controls are each runner's own output, a script with no test runner has none, and a receipt that accepts free text fails P4", (ctx, end) => {
+  // every control log is what its runner's builder prints, and none is another runner's
+  const markers = { "node-tap": /^TAP version 13$/m, "node-spec": /^[✔✖] .*\(\d/m, pytest: /^collected 1 items$/m, jest: /^Tests:/m, vitest: /^\s+Tests\s/m, go: /^--- PASS/m, cargo: /^test \S+ \.\.\. ok$/m, unittest: /^Ran 1 test/m, rspec: /1 example/, mocha: /1 passing/ };
+  for (const c of P4_COMMANDS.filter((x) => x.runner !== null)) {
+    assert.match(c.control, markers[c.runner], `${c.cmd}: the control is not ${c.runner}'s output`);
+    if (!c.runner.startsWith("node")) assert.doesNotMatch(c.control, /^TAP version|^[✔✖] /m, `${c.cmd}: a Node report stands in for ${c.runner}`);
+  }
+  assert.deepEqual(new Set(P4_COMMANDS.filter((x) => x.runner !== null).map((x) => x.runner)), new Set(REPORTER_NAMES), "every runner has a command");
+  assert.equal(new Set(REPORTER_NAMES.map((r) => controlOf(r).control)).size, REPORTER_NAMES.length, "each runner prints its own output");
+  // the wrapped commands name the runner their script runs
+  for (const c of P4_COMMANDS.filter((x) => x.inner !== undefined)) assert.ok(Object.values(c.files).some((text) => text.includes(c.inner)), `${c.cmd}: its script does not run ${c.inner}`);
+  // a command whose script runs no test runner has no control; its output is not a runner's
+  const none = P4_COMMANDS.filter((x) => x.runner === null);
+  assert.ok(none.length >= 3 && none.every((x) => x.control === undefined), "no control for a script that runs no test runner");
+  assert.ok(none.some((x) => x.cmd === "npm test" && /node build\.mjs/.test(x.files["package.json"])), "the `node build.mjs` script is a case the receipt must not credit");
+  // control: a receipt that accepts a log with no summary fails P4, on a row the model says executed nothing
+  const lenient = (row) => (SUMMARY_WORDS.test(row.log) ? judge(row) : { accepted: true, reason: "no summary needed" });
+  const result = runProperty("P4-lenient-control", freeLog, P4(lenient), { classOf: (c) => `${c.kind}/${c.strict}/${c.command.cmd}`, numRuns: 100, expectFailure: true });
+  assert.ok(!SUMMARY_WORDS.test(freeLogOf(result.counterexample)));
+  // control: a receipt that credits npm test for a script that runs no test runner fails P4 on that row
+  const crediting = (row) => (row.cmd === "npm test" && !SUMMARY_WORDS.test(row.log) ? { accepted: true, reason: "npm test credited" } : judge(row));
+  runProperty("P4-script-control", freeLog, P4(crediting), { classOf: (c) => `${c.kind}/${c.strict}/${c.command.cmd}`, numRuns: 200, expectFailure: true });
+  end();
+});
 
 // ---- P-6.6 the oracle shares no code with the code under test: this file uses nothing from the checker's module but checkResult
 const CD = ["check", "delta"].join("-"), FC = ["fast", "check"].join("-"), F = ["f", "c"].join("");
@@ -923,10 +973,12 @@ t("P-6.6 this file uses nothing from the checker's module but checkResult, and c
 });
 
 // ---- P-6.7 R-env: the environment pins the suite, and a value outside the rules throws, naming the variable
-const copyDir = (ctx, { marker = true } = {}) => {
-  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "zero-test-copy-")));
+// a directory under the temp dir: a private copy made by this process (makeTrackerCopy), a marked directory made by hand, or an unmarked one
+const copyDir = (ctx, { marker = true, made = marker } = {}) => {
+  const dir = made ? makeTrackerCopy("zero-test-copy-")
+    : fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "zero-test-copy-")));
   ctx.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  if (marker) fs.writeFileSync(path.join(dir, COPY_MARKER), "");
+  if (marker && !made) fs.writeFileSync(path.join(dir, COPY_MARKER), "");
   return dir;
 };
 // R-child: every child starts from childEnv() (helpers/node-report.mjs), which never passes on an override that could point it at another checkout
@@ -951,12 +1003,26 @@ t("P-6.7 a bad RT_PBT_RUNS, RT_PBT_SEED, RT_PBT_PATH or RT_TRACKER_ROOT throws, 
   throwsNaming({ RT_TRACKER_ROOT: copy, RT_ALLOW_TRACKER_ROOT: "true" }, "RT_TRACKER_ROOT");
   assert.equal(readPbtEnv({ RT_TRACKER_ROOT: copy, RT_ALLOW_TRACKER_ROOT: "1" }).trackerRoot, copy);
   throwsNaming({ RT_TRACKER_ROOT: copyDir(ctx, { marker: false }), RT_ALLOW_TRACKER_ROOT: "1" }, "RT_TRACKER_ROOT"); // a directory without the marker
+  // a marked directory under the temp dir that this process did not make as a copy is refused: the marker alone proves nothing
+  throwsNaming({ RT_TRACKER_ROOT: copyDir(ctx, { marker: true, made: false }), RT_ALLOW_TRACKER_ROOT: "1" }, "RT_TRACKER_ROOT");
   throwsNaming({ RT_TRACKER_ROOT: path.join(copy, "missing"), RT_ALLOW_TRACKER_ROOT: "1" }, "RT_TRACKER_ROOT");
   throwsNaming({ RT_TRACKER_ROOT: os.tmpdir(), RT_ALLOW_TRACKER_ROOT: "1" }, "RT_TRACKER_ROOT"); // the temp dir itself is not a copy
   // another git checkout, as a developer shell would leave in the environment: refused even with the marker outside the temp dir
   const checkout = copyDir(ctx, { marker: false });
   assert.equal(spawnSync("git", ["init", "-q"], { cwd: checkout, env: childEnv() }).status, 0);
   throwsNaming({ RT_TRACKER_ROOT: checkout, RT_ALLOW_TRACKER_ROOT: "1" }, "RT_TRACKER_ROOT");
+  // the same checkout with the marker written into it, under the temp dir: still not a copy this process made
+  fs.writeFileSync(path.join(checkout, COPY_MARKER), "");
+  throwsNaming({ RT_TRACKER_ROOT: checkout, RT_ALLOW_TRACKER_ROOT: "1" }, "RT_TRACKER_ROOT");
+  // a copy made by this process, then replaced by a marked directory of the same name, is refused only if its real path was not recorded
+  // (a copy that is removed is refused too: it is no longer a directory)
+  const gone = copyDir(ctx);
+  fs.rmSync(gone, { recursive: true, force: true });
+  throwsNaming({ RT_TRACKER_ROOT: gone, RT_ALLOW_TRACKER_ROOT: "1" }, "RT_TRACKER_ROOT");
+  // a symlink to a made copy resolves to its real path and is accepted; a symlink to a hand-marked directory is not
+  const linkTo = (target) => { const l = path.join(os.tmpdir(), `zero-test-link-${process.pid}-${Math.random().toString(36).slice(2)}`); fs.symlinkSync(target, l); ctx.after(() => fs.rmSync(l, { force: true })); return l; };
+  assert.equal(readPbtEnv({ RT_TRACKER_ROOT: linkTo(copy), RT_ALLOW_TRACKER_ROOT: "1" }).trackerRoot, copy);
+  throwsNaming({ RT_TRACKER_ROOT: linkTo(checkout), RT_ALLOW_TRACKER_ROOT: "1" }, "RT_TRACKER_ROOT");
   throwsNaming({ RT_TRACKER_ROOT: path.resolve(HERE, ".."), RT_ALLOW_TRACKER_ROOT: "1" }, "RT_TRACKER_ROOT"); // this checkout's tracker is not under os.tmpdir()
   throwsNaming({ RT_TRACKER_ROOT: path.resolve(HERE, "..", "bin"), RT_ALLOW_TRACKER_ROOT: "1" }, "RT_TRACKER_ROOT");
   // a symlink in the temp dir to a checkout is refused: the real path decides
@@ -978,12 +1044,22 @@ t("P-6.7 the suite itself throws on a bad value, in a fresh process", (ctx, end)
     assert.ok(`${r.stdout}${r.stderr}`.includes(name), `${JSON.stringify(env)}: the output does not name ${name}\n${r.stderr}`);
     assert.ok(!`${r.stdout}`.includes("✔ P-6"), "no test ran");
   }
-  // a private copy is honoured, and the runner follows it
-  const copy = copyDir(ctx);
-  const r = spawnSync(process.execPath, ["--input-type=module", "-e", `import { RT_TRACKER_ROOT } from ${JSON.stringify(new URL("./helpers/pbt.mjs", import.meta.url).href)}; console.log(RT_TRACKER_ROOT);`],
-    { cwd: HERE, env: childEnv({ RT_TRACKER_ROOT: copy, RT_ALLOW_TRACKER_ROOT: "1" }), encoding: "utf8" });
-  assert.equal(r.status, 0, r.stderr);
-  assert.equal(r.stdout.trim(), copy);
+  // a copy another process made is refused (the marker is on disk, but this process did not make the directory); a copy the process
+  // makes itself is honoured, and the runner follows it
+  const pbtUrl = JSON.stringify(new URL("./helpers/pbt.mjs", import.meta.url).href);
+  const foreign = copyDir(ctx);
+  const refused = spawnSync(process.execPath, ["--input-type=module", "-e", `import ${pbtUrl};`],
+    { cwd: HERE, env: childEnv({ RT_TRACKER_ROOT: foreign, RT_ALLOW_TRACKER_ROOT: "1" }), encoding: "utf8" });
+  assert.notEqual(refused.status, 0, "a marked copy made by another process was honoured");
+  assert.ok(refused.stderr.includes("RT_TRACKER_ROOT"), refused.stderr);
+  const own = spawnSync(process.execPath, ["--input-type=module", "-e", `
+    import { makeTrackerCopy, readPbtEnv } from ${pbtUrl};
+    import fs from "node:fs";
+    const copy = makeTrackerCopy();
+    try { console.log(readPbtEnv({ RT_TRACKER_ROOT: copy, RT_ALLOW_TRACKER_ROOT: "1" }).trackerRoot === copy); } finally { fs.rmSync(copy, { recursive: true, force: true }); }`],
+    { cwd: HERE, env: childEnv(), encoding: "utf8" });
+  assert.equal(own.status, 0, own.stderr);
+  assert.equal(own.stdout.trim(), "true");
   end();
 });
 
