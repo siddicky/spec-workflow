@@ -37,7 +37,7 @@ test("P-12.3 a heading inside a blocked reason cannot intercept another entry's 
 
   blocked("KI-1", path.join(root, "missing\n## KI-2\nmodel"));
   const firstSection = fs.readFileSync(guards, "utf8");
-  fs.appendFileSync(guards, "## KI-2\n- Current result: pass\n\n");
+  fs.appendFileSync(guards, "<!-- guard:KI-2:begin -->\n## KI-2\n- Current result: pass\n<!-- guard:KI-2:end -->\n\n");
 
   blocked("KI-2", path.join(root, "other-missing-model"));
   const after = fs.readFileSync(guards, "utf8");

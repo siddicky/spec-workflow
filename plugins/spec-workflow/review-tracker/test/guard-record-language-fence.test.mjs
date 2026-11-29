@@ -15,7 +15,7 @@ test("a blocked recheck replaces an earlier pass after a language-tagged fence",
   const files = new Map([
     [tracker, JSON.stringify({ slug: "demo", status: "closed", outcome: "complete" })],
     [issues, "| KI-2 | plan | trigger | signal | fix | guarded 2026-11-01 |\n"],
-    [guards, neighbor + "## KI-2\n- Current result: pass\n\n"],
+    [guards, neighbor + "<!-- guard:KI-2:begin -->\n## KI-2\n- Current result: pass\n<!-- guard:KI-2:end -->\n\n"],
   ]);
   const dirs = new Set();
   const error = (code) => Object.assign(new Error(code), { code });

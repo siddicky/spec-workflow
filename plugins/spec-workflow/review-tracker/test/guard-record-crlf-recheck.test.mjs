@@ -21,7 +21,7 @@ test("P-12.7 a blocked recheck replaces the old section in a CRLF guards file", 
     slug: "demo", status: "closed", outcome: "complete",
   }));
   fs.writeFileSync(knownIssues, "| KI-2 | plan | a | a | a | guarded 2026-11-01 |\n");
-  fs.writeFileSync(guards, untouched + "## KI-2\r\n- Result: pass\r\n\r\n");
+  fs.writeFileSync(guards, untouched + "<!-- guard:KI-2:begin -->\r\n## KI-2\r\n- Result: pass\r\n<!-- guard:KI-2:end -->\r\n\r\n");
 
   const run = spawnSync(process.execPath, [
     recorder, root, "demo", "KI-2", path.join(root, "missing-model"), tracker,
