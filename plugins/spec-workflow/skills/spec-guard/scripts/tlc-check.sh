@@ -9,11 +9,17 @@
 #   Rules.tla    module Rules, EXTENDS the model body. Defines the rule invariant(s) and `Witness`, a state predicate
 #                that is TRUE in the state the witness describes (e.g. a timeout, then a retry, then the late response).
 #   Normal.cfg   the bounds. Its INVARIANT(S) names are the rules. Also SPECIFICATION (or INIT/NEXT) and CONSTANTS.
-#   Broken.cfg   Normal.cfg with the guard switched off and nothing else changed.
+#   Broken.cfg   Normal.cfg with the guard switched off and nothing else changed: the same directives, exactly one CONSTANT
+#                value different. The runner compares the two (after comments) and refuses any other difference.
+#   Broken.<R>.cfg  optional, one per rule R: needed for every rule of Normal.cfg that Broken.cfg does not violate (TLC stops
+#                at the first violation, so one broken config credits one rule). Same one-constant rule as Broken.cfg.
 #   <body>.tla   the model body (the actions), whatever Rules EXTENDS.
 # The directory may hold regular files only: a symlink (or fifo, socket) anywhere in it makes the pin NOT CHECKED, because
 # the runner writes its own files next to the copy of the model and a link could aim one of those writes elsewhere.
 # Normal.cfg and Broken.cfg: one directive per line (an INVARIANT on the same line as another keyword is not understood).
+# A CONSTANTS value that is a "double-quoted string" is one token, internal whitespace included ("a b" and "a  b" differ); a
+# string that never closes makes the pin NOT CHECKED ("<cfg>: cannot read its CONSTANTS"). A Normal.cfg with a PROPERTY or
+# PROPERTIES directive is NOT CHECKED: the guard checks safety invariants only.
 #
 # Per pin, three TLC runs, each in its own private temp copy of the directory (nothing is written to the repo):
 #   1. normal   Rules + Normal.cfg. Holds only if TLC completed with no error and explored at least one state.
@@ -21,9 +27,14 @@
 #   2. witness  Normal.cfg with its INVARIANT lines dropped and `NotWitness == ~Witness` as the only invariant. Reached
 #               only if TLC reports NotWitness violated. Otherwise the model proves nothing (it may have no retries at all).
 #   3. broken   Rules + Broken.cfg. Must violate a rule named in Normal.cfg. Deadlock, parse error, another invariant or a
-#               clean pass do not count.
-# The runner reads TLC's "Error: Invariant <name> is violated." lines. It never trusts TLC's exit code or its summary line:
-# with -continue TLC prints its violations, then "No error has been found", and exits 0. It never passes -continue.
+#               clean pass do not count. Then, for each rule Broken.cfg did not violate, Rules + Broken.<rule>.cfg, which
+#               must violate that rule. Every rule needs its own negative control, or the pin is NOT CHECKED.
+# The runner reads TLC's "Error: Invariant <name> is violated." lines and decides a run only when TLC finished (a "Finished in"
+# line) and its exit code agrees with what it printed: violated needs exit 12, deadlock 11, clean 0 (with "No error has been
+# found" and at least one distinct state). A run TLC could not start (126, 127), one a signal ended (above 128, except TLC's own
+# 150 to 153 and 255 setup errors, which keep their diagnostic), an unfinished one, or any other pairing is NOT CHECKED with
+# the reason. With -continue TLC prints its violations, then "No error has been found", and exits 0: never a pass. It never
+# passes -continue.
 #
 # Output: detail lines, then per pin the counterexample path (one line per state, changed variables only) printed last
 # before the outcome, then exactly one outcome line, anchored and alone on its line:
@@ -42,6 +53,17 @@
 #   TLC_CMD               test hook: replaces the whole TLC invocation; run as `$TLC_CMD <tlc args>` with the current
 #                         directory set to the run's temp copy. No java, jar or docker is needed then.
 #   TMPDIR                where the temp copies go (removed on exit)
+#   TLC_EVIDENCE_DIR      when set, every TLC run writes its combined output straight to <pin>.<run>.out there (opened
+#                         with noclobber in a subshell around that one redirect, so a run killed mid-way leaves its partial
+#                         output) and the runner writes the exit code to <pin>.<run>.rc once TLC returns (run: normal,
+#                         witness, broken, broken.<rule>). A file of either name that exists makes the pin NOT CHECKED. It
+#                         must not be inside the model directory (the recording script puts it beside the guards file).
+# Detail lines the recording script reads, printed before the first "<pin>:" line, once: "tlc-check: checker mode
+# <custom|local|container>", "tlc-check: checker jar sha256 <hex|none> pinned <yes|no> tla2tools <1.7.4|unknown>",
+# "tlc-check: checker runtime <first line of java -version | image <name> id <id> | custom>"; per pin "<pin>: witness
+# reached ...", "<pin>: negative control: <rule> <- <config> (constant <name>)" and "<pin>: evidence <run>" (or
+# "<pin>: evidence <run> not written" when either evidence file could not be written; the run goes on). With TLC_CMD set,
+# stderr also gets "tlc-check: warning: TLC_CMD replaces TLC; its results are never credited".
 set -u
 
 TLA_VERSION=1.7.4
@@ -56,6 +78,7 @@ NOTC=0
 RUNNER_READY=""       # "", "ok" or "failed" (java/docker/jar are resolved once, on the first pin that needs them)
 RUNNER_WHY=""
 MODE=""               # custom | local | container
+EVDIR=""              # TLC_EVIDENCE_DIR as an absolute path, once check_pin has accepted it
 JAR=""
 RUN_N=0
 
@@ -146,6 +169,10 @@ prepare_runner() { # decides how TLC runs; once
   if [ -n "${TLC_CMD:-}" ]; then
     MODE=custom
     say "tlc-check: TLC through TLC_CMD"
+    say "tlc-check: checker mode custom"
+    say "tlc-check: checker jar sha256 none pinned no tla2tools unknown"
+    say "tlc-check: checker runtime custom"
+    echo "tlc-check: warning: TLC_CMD replaces TLC; its results are never credited" >&2
     RUNNER_READY=ok; return 0
   fi
   if [ "${TLC_FORCE_CONTAINER:-}" != 1 ] && java_usable; then
@@ -163,26 +190,82 @@ prepare_runner() { # decides how TLC runs; once
       RUNNER_WHY="cannot pull the container image $TLC_IMAGE"; return 1
     fi
     say "tlc-check: TLC 2.19 (tla2tools $TLA_VERSION) in container $TLC_IMAGE"
+    imgid=$(docker image inspect --format '{{.Id}}' "$TLC_IMAGE" 2>/dev/null | sed -n 1p)
+    runtime="image $TLC_IMAGE id ${imgid:-unknown}"
   else
     say "tlc-check: TLC 2.19 (tla2tools $TLA_VERSION) with local java"
+    runtime=$(java -version 2>&1 | sed -n 1p)
   fi
+  jsha=$(sha256_of "$JAR")
+  if [ "$jsha" = "$TLA_SHA256" ]; then jpin="pinned yes tla2tools $TLA_VERSION"; else jpin="pinned no tla2tools unknown"; fi
+  say "tlc-check: checker mode $MODE"
+  say "tlc-check: checker jar sha256 $jsha $jpin"
+  say "tlc-check: checker runtime $runtime"
   RUNNER_READY=ok
   return 0
 }
 
-# run_tlc <workdir> <module> <config> <outfile>: TLC with the workdir as its current directory and metadir
-run_tlc() {
-  wd=$1 mod=$2 cfg=$3 out=$4
+# tlc_exec <workdir> <module> <config>: TLC with the workdir as its current directory and metadir; its output is the caller's
+tlc_exec() {
+  wd=$1 mod=$2 cfg=$3
   case $MODE in
-    custom)
-      ( cd "$wd" && $TLC_CMD -workers 1 -metadir states -config "$cfg" "$mod" ) >"$out" 2>&1 </dev/null ;;
-    local)
-      ( cd "$wd" && java -XX:+UseParallelGC -cp "$JAR" tlc2.TLC -workers 1 -metadir states -config "$cfg" "$mod" ) >"$out" 2>&1 </dev/null ;;
+    custom) ( cd "$wd" && $TLC_CMD -workers 1 -metadir states -config "$cfg" "$mod" ) ;;
+    local) ( cd "$wd" && java -XX:+UseParallelGC -cp "$JAR" tlc2.TLC -workers 1 -metadir states -config "$cfg" "$mod" ) ;;
     container)
-      docker run --rm --network none --user "$(id -u):$(id -g)" -v "$wd:/work" -v "$JAR:/opt/tla2tools.jar:ro" -w /work \
-        "$TLC_IMAGE" java -XX:+UseParallelGC -cp /opt/tla2tools.jar tlc2.TLC -workers 1 -metadir states -config "$cfg" "$mod" >"$out" 2>&1 </dev/null ;;
+      docker run --rm --network none --user "$(id -u):$(id -g)" -v "$wd:/work" -v "$JAR:/opt/tla2tools.jar:ro" -w /work         "$TLC_IMAGE" java -XX:+UseParallelGC -cp /opt/tla2tools.jar tlc2.TLC -workers 1 -metadir states -config "$cfg" "$mod" ;;
   esac
+}
+
+# run_tlc <workdir> <module> <config> <outfile> [noclobber]: sets TLC_RC. With noclobber the output file is opened in a subshell
+# that has `set -C` and nothing else does: the run fails to start rather than overwrite a file, and the runner's other
+# temp writes are never affected.
+run_tlc() {
+  if [ -n "${5:-}" ]; then ( set -C; exec >"$4" 2>&1; tlc_exec "$1" "$2" "$3" ) </dev/null 2>/dev/null
+  else tlc_exec "$1" "$2" "$3" >"$4" 2>&1 </dev/null
+  fi
   TLC_RC=$?
+}
+
+# phys_path <path>: the absolute physical path, for a path that need not exist yet (its nearest existing ancestor is resolved)
+phys_path() {
+  pp=$1
+  while [ "${pp%/}" != "$pp" ] && [ "$pp" != / ]; do pp=${pp%/}; done
+  case $pp in /*) ;; *) pp=$PWD/$pp ;; esac
+  rest=""
+  while [ ! -d "$pp" ]; do
+    rest=/${pp##*/}$rest; pp=${pp%/*}
+    [ -n "$pp" ] || pp=/
+  done
+  ( cd "$pp" 2>/dev/null && printf '%s%s\n' "$(pwd -P)" "$rest" )
+}
+
+# tlc_run <pin> <run> <workdir> <module> <config>: one TLC run, sets TLC_RC and OUTF (the file the output is in). With
+# $TLC_EVIDENCE_DIR (EVDIR) the combined output is written straight to <pin>.<run>.out there, so a run killed mid-way leaves
+# its partial output, and the exit code to <pin>.<run>.rc once TLC returns. Prints "<pin>: evidence <run>" when both files are
+# written, "<pin>: evidence <run> not written" when either is not (the run goes on in the temp dir). Returns 1, after reporting
+# the pin NOT CHECKED, when a file of either name already exists.
+tlc_run() {
+  tpin=$1 trun=$2
+  if [ -z "$EVDIR" ]; then run_tlc "$3" "$4" "$5" "$OUTF"; return 0; fi
+  evo=$EVDIR/$tpin.$trun.out evr=$EVDIR/$tpin.$trun.rc
+  for evf in "$evo" "$evr"; do
+    if [ -e "$evf" ] || [ -L "$evf" ]; then not_checked "$tpin" "evidence file ${evf##*/} already exists"; return 1; fi
+  done
+  if [ ! -d "$EVDIR" ] || [ ! -w "$EVDIR" ]; then
+    run_tlc "$3" "$4" "$5" "$OUTF"
+    say "$tpin: evidence $trun not written"; return 0
+  fi
+  run_tlc "$3" "$4" "$5" "$evo" noclobber
+  if [ -f "$evo" ] && [ ! -L "$evo" ]; then
+    OUTF=$evo
+    if ( set -C; printf '%s\n' "$TLC_RC" > "$evr" ) 2>/dev/null; then say "$tpin: evidence $trun"; else say "$tpin: evidence $trun not written"; fi
+  else
+    # the output file could not be opened, so TLC never started: run it now with the temp output; the evidence is missing,
+    # TLC's output still decides the pin
+    run_tlc "$3" "$4" "$5" "$OUTF"
+    say "$tpin: evidence $trun not written"
+  fi
+  return 0
 }
 
 # private_copy <model dir>: sets W to a new temp directory holding a copy of it, and OUTF to where TLC's output goes. The
@@ -200,61 +283,298 @@ first_irregular() {
   ( cd "$1" && find . ! -type f ! -type d -print 2>/dev/null | LC_ALL=C sort | sed -n '1s#^\./##p' )
 }
 
-# cfg_tool <names|strip> <cfg>: names -> the INVARIANT names, one per line; strip -> the cfg without its INVARIANT lines
+# cfg_tool <names|strip|norm|temporal> <cfg>: names -> the INVARIANT names, one per line; strip -> the cfg without its INVARIANT
+# lines; temporal -> "PROPERTY" when the cfg has a PROPERTY or PROPERTIES directive;
+# lint -> nothing when every line of its CONSTANT(S) section is blank, a full-line \* comment or one plain "Name = value" binding
+# (the CONSTANTS header may carry that binding), else "line <n> (<the line>): <what>" and exit 4 (an allowlist, so any other form,
+# a <- or [Module] override above all, is refused);
+# norm -> the cfg without comments, one line per directive ("D <keyword> <tokens>") and one per constant ("C <name> <op value>").
+# A "double-quoted string" is one token with its internal whitespace kept, so two values are equal only when their token lists
+# are byte-identical. norm exits 3 when a CONSTANTS value cannot be tokenized (an unterminated string).
 cfg_tool() {
   awk -v mode="$1" '
+    # the position of the first double quote, (* or \* in s (0: none)
+    function first_special(s,   q, a, b, m) {
+      q = index(s, "\""); a = index(s, "(*"); b = index(s, "\\*"); m = 0
+      if (q > 0) m = q
+      if (a > 0 && (m == 0 || a < m)) m = a
+      if (b > 0 && (m == 0 || b < m)) m = b
+      return m
+    }
+    # the end of the string literal that opens at s[q] (0 when it is never closed)
+    function string_end(s, q,   j, n, ch) {
+      n = length(s)
+      for (j = q + 1; j <= n; j++) { ch = substr(s, j, 1); if (ch == "\\") { j++; continue } if (ch == "\"") return j }
+      return 0
+    }
+    # tok[1..nt] = the tokens of s: a "double-quoted string" is one token, internal whitespace included; = and <- stand alone
+    function tokenize(s,   i, n, c, j, e, ch, nx, pv) {
+      nt = 0; lastbad = 0; n = length(s); i = 1
+      while (i <= n) {
+        c = substr(s, i, 1)
+        if (c == " " || c == "\t" || c == "\r") { i++; continue }
+        if (c == "\"") {
+          e = string_end(s, i)
+          if (e == 0) { lastbad = 1; tok[++nt] = substr(s, i); break }
+          tok[++nt] = substr(s, i, e - i + 1); i = e + 1; continue
+        }
+        if (is_eq(s, i)) { tok[++nt] = "="; i++; continue }
+        if (is_arrow(s, i)) { tok[++nt] = "<-"; i += 2; continue }
+        j = i
+        while (j <= n) {
+          ch = substr(s, j, 1)
+          if (ch == " " || ch == "\t" || ch == "\r" || ch == "\"") break
+          if (j > i && (is_eq(s, j) || is_arrow(s, j))) break
+          j++
+        }
+        tok[++nt] = substr(s, i, j - i); i = j
+      }
+    }
+    function is_eq(s, j,   pv, nx) {
+      if (substr(s, j, 1) != "=") return 0
+      pv = substr(s, j - 1, 1); nx = substr(s, j + 1, 1)
+      return (j == 1 || index("<>=/\\#", pv) == 0) && nx != "=" && nx != ">"
+    }
+    function is_arrow(s, j) { return substr(s, j, 2) == "<-" && substr(s, j - 1, 1) != "<" }
+    function nonspace(s,   t) { t = s; gsub(/[ \t\r]/, "", t); return length(t) }
+    function refuse(msg,   shown) {
+      if (lintmsg != "") return
+      shown = $0; sub(/^[ \t]+/, "", shown); sub(/[ \t\r]+$/, "", shown)
+      if (length(shown) > 40) shown = substr(shown, 1, 37) "..."
+      lintmsg = "line " NR " (" shown "): " msg
+    }
+    # the tokens tok[s..nt] must be Name = value: one name, one "=", a value of plain tokens (no override, scope, keyword)
+    function binding(s,   nm, i, t, c1) {
+      nm = tok[s]
+      if (nm in iskw) return refuse("an inline directive keyword (" nm ")")
+      if (nm !~ /^[A-Za-z_][A-Za-z0-9_]*$/) { if (index(nm, "[") || index(nm, "]")) return refuse("a [Module] scope"); return refuse("not a plain Name = value binding") }
+      if (s == nt) return refuse("not a plain Name = value binding")
+      t = tok[s + 1]
+      if (t == "<-") return refuse("a <- substitution")
+      if (index(t, "[") || index(t, "]")) return refuse("a [Module] scope")
+      if (t != "=") return refuse("not a plain Name = value binding")
+      if (s + 1 == nt) return refuse("an empty value")
+      for (i = s + 2; i <= nt; i++) {
+        t = tok[i]; c1 = substr(t, 1, 1)
+        if (c1 == "\"") continue
+        if (t == "=") return refuse("two bindings on one line")
+        if (t == "<-") return refuse("a <- substitution")
+        if (t in iskw) return refuse("an inline directive keyword (" t ")")
+        if (index(t, "[") || index(t, "]")) return refuse("a [Module] scope")
+        if (t !~ /^[A-Za-z0-9_.,{}<>-]+$/) return refuse("a token the grammar does not model (" t ")")
+      }
+      if (!binding_ok(btext)) return refuse("a value outside the allowed forms")
+      if (nm in seen) return refuse(nm " is bound twice")
+      seen[nm] = 1
+    }
+    # the length of the scalar value at the start of s (0: none): an integer, a bare name that is not a cfg keyword, or a
+    # "string" with no quote, backslash or brace inside. A caller checks what follows it.
+    function scalar_len(s,   w) {
+      if (match(s, /^"[^"\\{}]*"/)) return RLENGTH
+      if (match(s, /^-?[0-9]+/)) return RLENGTH
+      if (match(s, /^[A-Za-z_][A-Za-z0-9_]*/)) { w = substr(s, 1, RLENGTH); return (w in iskw) ? 0 : RLENGTH }
+      return 0
+    }
+    # v is one scalar, or one flat set of scalars ({} included), and nothing else: the only text whose tokens cannot differ
+    # between this reader and the TLC lexer
+    function value_ok(v,   p, l, c, n) {
+      n = length(v)
+      if (substr(v, 1, 1) != "{") { l = scalar_len(v); return (l > 0 && l == n) }
+      p = 2
+      while (substr(v, p, 1) == " " || substr(v, p, 1) == "\t") p++
+      if (substr(v, p, 1) == "}") return (p == n)
+      while (1) {
+        l = scalar_len(substr(v, p)); if (l == 0) return 0
+        p += l
+        while (substr(v, p, 1) == " " || substr(v, p, 1) == "\t") p++
+        c = substr(v, p, 1)
+        if (c == "}") return (p == n)
+        if (c != ",") return 0
+        p++
+        while (substr(v, p, 1) == " " || substr(v, p, 1) == "\t") p++
+      }
+    }
+    # t is the whole text of one binding line: optional spaces, Name, =, one value, optional spaces, end of line
+    function binding_ok(t,   v) {
+      sub(/[ \t\r]+$/, "", t)
+      if (!match(t, /^[ \t]*[A-Za-z_][A-Za-z0-9_]*[ \t]*=[ \t]*/)) return 0
+      v = substr(t, RLENGTH + 1)
+      return value_ok(v)
+    }
+    function lint_line(   f, i, first, inconst) {
+      if (lastbad) return                       # an unterminated string: norm reports it as unreadable
+      f = 0
+      for (i = 1; i <= nt; i++) if (tok[i] != "") { f = i; break }
+      inconst = (sec == "CONSTANT" || sec == "CONSTANTS")
+      if (f == 0) {                              # nothing but whitespace and comments
+        if (inconst) {
+          if (startcom) return refuse("a block comment still open")
+          for (i = 1; i <= ncm; i++) if (cmk[i] == "(*") return refuse("a (* block comment")
+        }
+        return
+      }
+      first = tok[f]
+      if (first in iskw) {
+        sec = first
+        if (first != "CONSTANT" && first != "CONSTANTS") {
+          for (i = f + 1; i <= nt; i++) if (tok[i] == "CONSTANT" || tok[i] == "CONSTANTS") return refuse("an inline " tok[i] " directive")
+          return
+        }
+        for (i = 1; i <= ncm; i++) if (cmpos[i] > 0) return refuse(cmk[i] == "(*" ? "a (* block comment" : "a trailing comment")
+        btext = substr(out, index(out, first) + length(first))
+        if (f < nt) binding(f + 1)
+        return
+      }
+      if (!inconst) return
+      if (startcom) return refuse("a block comment still open")
+      for (i = 1; i <= ncm; i++) return refuse(cmk[i] == "(*" ? "a (* block comment" : "a trailing comment")
+      btext = out
+      binding(f)
+    }
     BEGIN {
       n = split("INIT NEXT SPECIFICATION INVARIANT INVARIANTS PROPERTY PROPERTIES CONSTANT CONSTANTS CONSTRAINT CONSTRAINTS ACTION_CONSTRAINT ACTION_CONSTRAINTS SYMMETRY VIEW ALIAS POSTCONDITION CHECK_DEADLOCK TERMINAL", kw, " ")
       for (i = 1; i <= n; i++) iskw[kw[i]] = 1
-      inv = 0; incom = 0
+      inv = 0; incom = 0; bad = 0; sec = ""; lintmsg = ""
     }
     {
-      line = $0; out = ""
+      line = $0; out = ""; startcom = incom; ncm = 0
       while (length(line) > 0) {
         if (incom) { p = index(line, "*)"); if (p == 0) { line = ""; break } line = substr(line, p + 2); incom = 0; continue }
-        p1 = index(line, "(*"); p2 = index(line, "\\*")
-        if (p2 > 0 && (p1 == 0 || p2 < p1)) { out = out substr(line, 1, p2 - 1); line = ""; break }
-        if (p1 > 0) { out = out substr(line, 1, p1 - 1) " "; line = substr(line, p1 + 2); incom = 1; continue }
-        out = out line; line = ""
+        m = first_special(line)
+        if (m == 0) { out = out line; line = ""; break }
+        if (substr(line, m, 1) == "\"") {
+          e = string_end(line, m)
+          if (e == 0) { out = out line; line = ""; break }
+          out = out substr(line, 1, e); line = substr(line, e + 1); continue
+        }
+        if (substr(line, m, 2) == "\\*") { out = out substr(line, 1, m - 1); ncm++; cmk[ncm] = "\\*"; cmpos[ncm] = nonspace(out); line = ""; break }
+        out = out substr(line, 1, m - 1) " "; ncm++; cmk[ncm] = "(*"; cmpos[ncm] = nonspace(out); line = substr(line, m + 2); incom = 1
       }
-      nt = split(out, tok, /[ \t\r]+/)
-      first = ""; fi = 0
-      for (i = 1; i <= nt; i++) if (tok[i] != "") { first = tok[i]; fi = i; break }
+      tokenize(out)
+      if (mode == "lint") lint_line()
+      # every token belongs to a directive: a keyword anywhere on the line (not only first) starts a new one, so an inline
+      # CHECK_DEADLOCK, INVARIANT, CONSTRAINT... after a constant is its own directive and never part of that constant value
+      first = ""; startinv = inv
+      for (i = 1; i <= nt; i++) {
+        if (tok[i] == "") continue
+        if (first == "") first = tok[i]
+        if (tok[i] in iskw) {
+          cur = tok[i]; nd++; dk[nd] = cur; dn[nd] = 0
+          inv = (cur == "INVARIANT" || cur == "INVARIANTS")
+          if (cur == "PROPERTY" || cur == "PROPERTIES") temporal = 1
+          continue
+        }
+        if (cur == "") { cur = "?"; nd++; dk[nd] = cur; dn[nd] = 0 }
+        dtk[nd, ++dn[nd]] = tok[i]
+        if (inv) names[++nn] = tok[i]
+      }
+      if (lastbad && (cur == "CONSTANT" || cur == "CONSTANTS")) bad = 1
+      # strip: a line is dropped only when it holds nothing but INVARIANT directives and their names
       drop = 0
-      if (first != "" && (first in iskw)) {
-        inv = (first == "INVARIANT" || first == "INVARIANTS")
-        if (inv) { drop = 1; for (i = fi + 1; i <= nt; i++) if (tok[i] != "") names[++nn] = tok[i] }
-      } else if (inv && first != "") {
-        drop = 1
-        for (i = fi; i <= nt; i++) if (tok[i] != "") names[++nn] = tok[i]
-      }
+      if (first != "") { drop = (startinv || first == "INVARIANT" || first == "INVARIANTS") }
+      for (i = 1; i <= nt; i++) if ((tok[i] in iskw) && tok[i] != "INVARIANT" && tok[i] != "INVARIANTS") drop = 0
       if (mode == "strip" && !drop) print $0
     }
-    END { if (mode == "names") for (i = 1; i <= nn; i++) print names[i] }
+    END {
+      if (mode == "names") for (i = 1; i <= nn; i++) print names[i]
+      if (mode == "temporal" && temporal) print "PROPERTY"
+      if (mode == "lint" && lintmsg != "") { print lintmsg; exit 4 }
+      if (mode != "norm") exit
+      if (bad) exit 3
+      for (d = 1; d <= nd; d++) {
+        k = dn[d]
+        if (dk[d] != "CONSTANT" && dk[d] != "CONSTANTS") {
+          s = ""; for (i = 1; i <= k; i++) s = s " " dtk[d, i]
+          print "D " dk[d] s; continue
+        }
+        name = ""; val = ""
+        for (i = 1; i <= k; i++) {
+          if (dtk[d, i] ~ /^[A-Za-z_][A-Za-z0-9_]*$/ && i < k && (dtk[d, i + 1] == "=" || dtk[d, i + 1] == "<-")) {
+            if (name != "") print "C " name val
+            name = dtk[d, i]; val = " " dtk[d, i + 1]; i++; continue
+          }
+          if (name == "") { print "C ? " dtk[d, i]; continue }
+          val = val " " dtk[d, i]
+        }
+        if (name != "") print "C " name val
+      }
+    }
   ' "$2"
 }
 
-# classify <tlc output>: one line "kind|invariant|distinct states|reason"
-#   kind: violated | deadlock | clean | zero | error | empty
-classify() {
+# cfg_lint <cfg>: prints the refusal (nothing when the CONSTANTS section is plain Name = value lines) and returns 1 when it has one
+cfg_lint() {
+  lm=$(cfg_tool lint "$1") && return 0
+  printf '%s; models needing <- or [Module] overrides are refused by design\n' "$lm"
+  return 1
+}
+
+# cfg_delta <Normal.cfg> <broken cfg>: "ok <constant>" when the broken config has the same directives as Normal.cfg and
+# differs from it in exactly one CONSTANT value (comments and layout aside); otherwise "bad <what differs>", or
+# "unreadable <file>" when a CONSTANTS value of either file cannot be tokenized
+cfg_delta() {
+  cfg_tool norm "$1" > "$TMP/delta.normal" || { echo "unreadable ${1##*/}"; return; }
+  cfg_tool norm "$2" > "$TMP/delta.broken" || { echo "unreadable ${2##*/}"; return; }
+  dl=$(cfg_lint "$2") || { printf 'bad %s\n' "$dl"; return; }
   awk '
+    function rest(line) { return substr(line, length($1) + length($2) + 3) }
+    FNR == NR { if ($1 == "D") nd[++a] = $0; else if ($1 == "C") nc[$2] = rest($0); next }
+    { if ($1 == "D") bd[++b] = $0; else if ($1 == "C") bc[$2] = rest($0) }
+    END {
+      top = (a > b ? a : b)
+      for (i = 1; i <= top; i++)
+        if (nd[i] != bd[i]) { print "bad differs from Normal.cfg outside its CONSTANTS (" (bd[i] != "" ? substr(bd[i], 3) : "a directive is missing") ")"; exit }
+      for (k in nc) if (!(k in bc)) { print "bad drops the constant " k; exit }
+      for (k in bc) if (!(k in nc)) { print "bad adds the constant " k; exit }
+      n = 0; for (k in nc) if (nc[k] != bc[k]) { n++; which = k }
+      if (n == 0) { print "bad is the same as Normal.cfg: it switches no guard off"; exit }
+      if (n > 1) { print "bad changes " n " constants; change exactly one (the guard)"; exit }
+      print "ok " which
+    }
+  ' "$TMP/delta.normal" "$TMP/delta.broken"
+}
+
+# classify <tlc output> <tlc exit code>: one line "kind|invariant|distinct states|reason"
+#   kind: violated | deadlock | clean | zero | error | empty
+# A run is decided only when TLC finished and its exit code agrees with what it printed. In this order:
+#   126 or 127                                 error: TLC could not be started
+#   above 128 (not 150 to 153, not 255)        error: TLC was interrupted (a signal), whatever it printed
+#   no output                                  empty
+#   150 to 153 or 255 (TLC's own parse, semantic and configuration errors)   error, with TLC's diagnostic
+#   exit 0, "No error has been found", 0 states   zero
+#   no "Finished in" line                      error: TLC did not finish
+#   violated needs exit 12, deadlock exit 11, clean exit 0 and at least 1 distinct state; any other pairing is an error
+classify() {
+  awk -v rc="${2:-0}" '
     function trim(s) { sub(/^[ \t]+/, "", s); sub(/[ \t\r]+$/, "", s); return s }
+    function disagree(kind) { print "error||" distinct "|TLC output (" kind ") and exit " rc " disagree" }
     { sub(/\r$/, "") }
     /^Error: Invariant [^ ]+ is violated(\.| by the initial state:?)[ \t]*$/ { if (viol == "") { v = $0; sub(/^Error: Invariant /, "", v); sub(/ is violated.*$/, "", v); viol = v } next }
     /^Error: Deadlock reached\./ { dead = 1; next }
     /^Error: The behavior up to this point is:/ { next }
     /^Error:/ { if (err == "") { err = $0; sub(/^Error: */, "", err) } next }
     /Model checking completed\. No error has been found\./ { ok = 1 }
+    /^Finished in [0-9]/ { fin = 1 }
     { if (match($0, /[0-9]+ distinct states? found/)) { s = substr($0, RSTART, RLENGTH); sub(/ .*/, "", s); distinct = s + 0; sawd = 1 } }
     { if (hint == "" && $0 ~ /Encountered |configuration file|Cannot find source file|Could not parse module|is not defined|not assigned a value|File not found|Unknown operator/) hint = trim($0) }
     { if (exc == "" && $0 ~ /Exception/) exc = trim($0) }
     { if ($0 !~ /^[ \t]*$/) { last = trim($0); nb++ } }
     END {
+      rc += 0
+      setup = ((rc >= 150 && rc <= 153) || rc == 255)
+      if (rc == 126 || rc == 127) { print "error||0|TLC could not be started (exit " rc ")"; exit }
+      if (rc > 128 && !setup) { print "error||0|TLC was interrupted (exit " rc ")"; exit }
       if (nb == 0) { print "empty|||TLC produced no output"; exit }
-      if (viol != "") { print "violated|" viol "|" distinct "|"; exit }
-      if (dead) { print "deadlock||" distinct "|deadlock reached"; exit }
-      if (err != "") { r = err; if (hint != "" && index(r, hint) == 0) r = r " - " hint; print "error||" distinct "|" r; exit }
-      if (ok) { if (sawd && distinct >= 1) print "clean||" distinct "|"; else print "zero||0|TLC explored 0 states"; exit }
+      if (setup && err != "") {
+        r = err; if (hint != "" && index(r, hint) == 0) r = r " - " hint; print "error||" distinct "|" r; exit
+      }
+      if (setup && viol == "" && !dead) { print "error||0|TLC did not complete: " (exc != "" ? exc : last); exit }
+      if (rc == 0 && ok && !(sawd && distinct >= 1)) { print "zero||0|TLC explored 0 states"; exit }
+      if (!fin) { print "error||" distinct "|TLC did not finish (no \"Finished in\" line)"; exit }
+      if (viol != "") { if (rc == 12) print "violated|" viol "|" distinct "|"; else disagree("violated"); exit }
+      if (dead) { if (rc == 11) print "deadlock||" distinct "|deadlock reached"; else disagree("deadlock"); exit }
+      if (err != "") { disagree("error"); exit }
+      if (ok) { if (rc == 0 && sawd && distinct >= 1) print "clean||" distinct "|"; else disagree("clean"); exit }
       print "error||0|TLC did not complete: " (exc != "" ? exc : last)
     }
   ' "$1"
@@ -316,23 +636,120 @@ rule_named() { # rule_named <name> <newline-separated rules>
   printf '%s\n' "$2" | grep -Fx -- "$1" >/dev/null 2>&1
 }
 
+# broken_plan <dir> <config>: from the model files alone, sets BP_LABEL and BP_RUN (how the run is named), BP_CONST (the one
+# constant the config changes) and BP_REFUSE (empty when the config may run, else why the pin is NOT CHECKED)
+broken_plan() {
+  if [ "$2" = Broken.cfg ]; then BP_LABEL="broken config"; BP_RUN=broken
+  else BP_LABEL=$2; BP_RUN=${2%.cfg}; BP_RUN=broken.${BP_RUN#Broken.}; fi
+  BP_CONST="" BP_REFUSE=""
+  delta=$(cfg_delta "$1/Normal.cfg" "$1/$2")
+  case $delta in
+    "ok "*) BP_CONST=${delta#ok } ;;
+    "unreadable "*) BP_REFUSE="${delta#unreadable }: cannot read its CONSTANTS" ;;
+    *) BP_REFUSE="$BP_LABEL: $2 ${delta#bad }" ;;
+  esac
+}
+
+# broken_run <pin> <dir> <config> <rules it may violate>: returns 0 with BR_RULE set when TLC reports one of those rules
+# violated with the config, which must differ from Normal.cfg in one constant; otherwise reports the pin NOT CHECKED, 1
+broken_run() {
+  bpin=$1 bdir=$2 bcfg=$3 ballowed=$4
+  # the config was validated in pin_refusal, before any TLC run; this only reads the plan again
+  broken_plan "$bdir" "$bcfg"
+  [ -z "$BP_REFUSE" ] || { not_checked "$bpin" "$BP_REFUSE"; return 1; }
+  bl=$BP_LABEL brun=$BP_RUN bconst=$BP_CONST
+  private_copy "$bdir" || { not_checked "$bpin" "cannot copy the model to a temp directory"; return 1; }
+  tlc_run "$bpin" "$brun" "$W" Rules "$bcfg" || return 1
+  IFS='|' read -r kind name distinct reason <<EOF
+$(classify "$OUTF" "$TLC_RC")
+EOF
+  case $kind in
+    violated)
+      if rule_named "$name" "$ballowed"; then
+        say "$bpin: $bl violates rule $name: $(path_tool actions "$OUTF")"
+        say "$bpin: negative control: $name <- $bcfg (constant $bconst)"
+        BR_RULE=$name; return 0
+      fi
+      if [ "$bcfg" = Broken.cfg ]; then
+        say "$bpin: broken config: TLC reported $name, which Normal.cfg does not name; path:"
+        path_tool path "$OUTF"
+        not_checked "$bpin" "broken config violates $name, not a rule named in Normal.cfg"
+      else
+        say "$bpin: $bcfg: TLC reported $name, not $ballowed; path:"
+        path_tool path "$OUTF"
+        not_checked "$bpin" "$bcfg violates $name, not $ballowed"
+      fi
+      return 1 ;;
+    clean)
+      if [ "$bcfg" = Broken.cfg ]; then not_checked "$bpin" "broken config does not violate the rule ($distinct distinct states, no error)"
+      else not_checked "$bpin" "$bcfg does not violate $ballowed ($distinct distinct states, no error)"; fi
+      return 1 ;;
+    deadlock)
+      say "$bpin: $bl: deadlock; path to it:"
+      path_tool path "$OUTF"
+      not_checked "$bpin" "$bl: deadlock reached, no rule violation"; return 1 ;;
+    *) not_checked "$bpin" "$bl: $reason"; return 1 ;;
+  esac
+}
+
+# pin_refusal <dir> <label>: sets PREFUSE (empty when TLC may run) and RULES, for every refusal that comes before any TLC run
+pin_refusal() {
+  PREFUSE="" RULES=""
+  for f in Rules.tla Normal.cfg Broken.cfg Property.md; do
+    [ -f "$1/$f" ] || { PREFUSE="$f not found in $2"; return; }
+  done
+  bad=$(first_irregular "$1")
+  [ -z "$bad" ] || { PREFUSE="$bad in $2 is a symlink or not a regular file; the model directory may hold regular files only"; return; }
+  [ -z "$(cfg_tool temporal "$1/Normal.cfg")" ] || { PREFUSE="Normal.cfg names a temporal PROPERTY: the guard checks safety invariants only"; return; }
+  RULES=$(cfg_tool names "$1/Normal.cfg")
+  [ -n "$RULES" ] || { PREFUSE="Normal.cfg names no INVARIANT"; return; }
+  if [ -n "${TLC_EVIDENCE_DIR:-}" ]; then
+    evp=$(phys_path "$TLC_EVIDENCE_DIR"); mdp=$(cd "$1" && pwd -P)
+    case "$evp/" in "$mdp/"*) PREFUSE="TLC_EVIDENCE_DIR is inside the model directory"; return ;; esac
+  fi
+  # Normal.cfg's CONSTANTS must be plain bindings before any TLC run (every Broken config follows below)
+  nl=$(cfg_lint "$1/Normal.cfg") || { PREFUSE="Normal.cfg $nl"; return; }
+  # every Broken config the pin can use is validated here too, whichever rule Broken.cfg turns out to violate: a refusal that
+  # the model files decide is never made after a TLC run
+  for bc in Broken.cfg $(for r in $RULES; do [ -f "$1/Broken.$r.cfg" ] && printf 'Broken.%s.cfg\n' "$r"; done); do
+    broken_plan "$1" "$bc"
+    [ -z "$BP_REFUSE" ] || { PREFUSE=$BP_REFUSE; return; }
+  done
+  # the rule-to-control mapping, also decided from the files: one generic Broken.cfg covers a single-rule pin only; a pin with
+  # several rules needs a Broken.<rule>.cfg for every one of them, so a missing one is refused here, before any TLC run. The
+  # refusal names the second rule without a file when two lack one, else the one that does
+  nr=0; nlack=0; lacking=""
+  for r in $RULES; do
+    nr=$((nr + 1))
+    [ -f "$1/Broken.$r.cfg" ] && continue
+    nlack=$((nlack + 1)); if [ "$nlack" -le 2 ]; then lacking=$r; fi
+  done
+  if [ "$nr" -gt 1 ] && [ "$nlack" -gt 0 ]; then
+    PREFUSE="no broken config violates $lacking: add Broken.$lacking.cfg (Normal.cfg with the guard of $lacking switched off)"; return
+  fi
+}
+
 check_pin() {
   pin=$1 dir=$2 label=$3
-  for f in Rules.tla Normal.cfg Broken.cfg; do
-    [ -f "$dir/$f" ] || { not_checked "$pin" "$f not found in $label"; return; }
-  done
-  bad=$(first_irregular "$dir")
-  [ -z "$bad" ] || { not_checked "$pin" "$bad in $label is a symlink or not a regular file; the model directory may hold regular files only"; return; }
-  rules=$(cfg_tool names "$dir/Normal.cfg")
-  [ -n "$rules" ] || { not_checked "$pin" "Normal.cfg names no INVARIANT"; return; }
-  say "$pin: model in $label, rule: $(printf '%s' "$rules" | tr '\n' ' ' | sed 's/ $//')"
-  if ! prepare_runner; then not_checked "$pin" "$RUNNER_WHY"; return; fi
+  pin_refusal "$dir" "$label"
+  [ -z "$PREFUSE" ] || { not_checked "$pin" "$PREFUSE"; return; }
+  rules=$RULES
+  EVDIR=""
+  if [ -n "${TLC_EVIDENCE_DIR:-}" ]; then
+    EVDIR=${evp:-$TLC_EVIDENCE_DIR}
+    mkdir -p "$EVDIR" 2>/dev/null
+  fi
+  # the checker is prepared before the pin's first line (main prepares it before the first pin's), so its identity lines come
+  # before every "<pin>:" line
+  modelline="$pin: model in $label, rule: $(printf '%s' "$rules" | tr '\n' ' ' | sed 's/ $//')"
+  if ! prepare_runner; then say "$modelline"; not_checked "$pin" "$RUNNER_WHY"; return; fi
+  say "$modelline"
 
   # 1. normal configuration
   private_copy "$dir" || { not_checked "$pin" "cannot copy $label to a temp directory"; return; }; w=$W
-  run_tlc "$w" Rules Normal.cfg "$OUTF"
+  tlc_run "$pin" normal "$w" Rules Normal.cfg || return
   IFS='|' read -r kind name distinct reason <<EOF
-$(classify "$OUTF")
+$(classify "$OUTF" "$TLC_RC")
 EOF
   case $kind in
     clean) say "$pin: normal config: no rule violated ($distinct distinct states)" ;;
@@ -351,9 +768,9 @@ EOF
   private_copy "$dir" || { not_checked "$pin" "cannot copy $label to a temp directory"; return; }; w=$W
   printf -- '---- MODULE TlcWitnessCheck ----\nEXTENDS Rules\nNotWitness == ~Witness\n====\n' > "$w/TlcWitnessCheck.tla"
   { cfg_tool strip "$dir/Normal.cfg"; printf 'INVARIANT NotWitness\n'; } > "$w/Witness.cfg"
-  run_tlc "$w" TlcWitnessCheck Witness.cfg "$OUTF"
+  tlc_run "$pin" witness "$w" TlcWitnessCheck Witness.cfg || return
   IFS='|' read -r kind name distinct reason <<EOF
-$(classify "$OUTF")
+$(classify "$OUTF" "$TLC_RC")
 EOF
   if [ "$kind" = violated ] && [ "$name" = NotWitness ]; then
     say "$pin: witness reached in the normal bounds: $(path_tool actions "$OUTF")"
@@ -366,31 +783,34 @@ EOF
     not_checked "$pin" "witness never reached: $why"; return
   fi
 
-  # 3. the broken configuration must violate a named rule
-  private_copy "$dir" || { not_checked "$pin" "cannot copy $label to a temp directory"; return; }; w=$W
-  run_tlc "$w" Rules Broken.cfg "$OUTF"
-  IFS='|' read -r kind name distinct reason <<EOF
-$(classify "$OUTF")
-EOF
-  case $kind in
-    violated)
-      if rule_named "$name" "$rules"; then
-        say "$pin: broken config violates rule $name: $(path_tool actions "$OUTF")"
-      else
-        say "$pin: broken config: TLC reported $name, which Normal.cfg does not name; path:"
-        path_tool path "$OUTF"
-        not_checked "$pin" "broken config violates $name, not a rule named in Normal.cfg"; return
-      fi ;;
-    clean) not_checked "$pin" "broken config does not violate the rule ($distinct distinct states, no error)"; return ;;
-    deadlock)
-      say "$pin: broken config: deadlock; path to it:"
-      path_tool path "$OUTF"
-      not_checked "$pin" "broken config: deadlock reached, no rule violation"; return ;;
-    *) not_checked "$pin" "broken config: $reason"; return ;;
-  esac
+  # 3. the negative controls: Broken.cfg must violate a named rule; each rule it does not violate needs Broken.<rule>.cfg
+  broken_run "$pin" "$dir" Broken.cfg "$rules" || return
+  credited=$BR_RULE
+  for r in $rules; do
+    rule_named "$r" "$credited" && continue
+    [ -f "$dir/Broken.$r.cfg" ] || { not_checked "$pin" "no broken config violates $r: add Broken.$r.cfg (Normal.cfg with the guard of $r switched off)"; return; }
+    broken_run "$pin" "$dir" "Broken.$r.cfg" "$r" || return
+    credited=$(printf '%s\n%s' "$credited" "$BR_RULE")
+  done
 
   holds "$pin"
 }
+
+# the checker is prepared once, before any pin's first line, so its identity lines precede every "<pin>:" line in every
+# invocation, including one whose first pin is refused before TLC runs; a failure is reported per pin by check_pin
+# when some pin gets as far as TLC; a pin refused before TLC alone prepares nothing
+pp_run=""
+set -- "$@"
+if [ $# -eq 1 ]; then pin_refusal "$SELF" x; [ -n "$PREFUSE" ] || pp_run=1
+else
+  i=1
+  while [ $i -lt $# ]; do
+    eval "pd=\${$((i + 1))}"
+    pin_refusal "$pd" x; [ -n "$PREFUSE" ] || pp_run=1
+    i=$((i + 2))
+  done
+fi
+[ -z "$pp_run" ] || prepare_runner || true
 
 # the pairs
 if [ $# -eq 1 ]; then

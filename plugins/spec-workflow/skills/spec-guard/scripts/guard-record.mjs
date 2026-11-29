@@ -1,26 +1,31 @@
 #!/usr/bin/env node
 // guard-record.mjs: the guard stage's recording step. It checks that the build closed `complete`, runs the checker runner
-// (tlc-check.sh, beside this script) on one entry's model directory, and records the result in two places:
-//   <specs>/<slug>.guards.md            the entry's section: entry id, the rule, the bounds, result, date (+ the trace)
+// (tlc-check.sh, beside this script) on one entry's model directory, and records every run as an append-only evidence attempt:
+//   <specs>/<slug>.guards.evidence/<KI-n>/<attempt>/   result.json, runner.stdout, runner.stderr, runner.json, tlc/<pin>.<run>.{out,rc}
+// An attempt is never rewritten or removed; a later run adds a new attempt dir that sorts after every existing one.
+// After every attempt, blocked included, the entry's section and Status are derived from all of its attempts' result.json:
+//   <specs>/<slug>.guards.md            the entry's section: the latest attempt's result, binding and evidence, and the history
 //   <specs>/<slug>.known-issues.md      the entry's Status cell, and nothing else in the file
 //
 // Usage:
 //   node guard-record.mjs <specs-dir> <slug> <KI-n> <model-dir> <tracker-file> [<fix-slug>]
 //     <fix-slug> defaults to <slug>-ki-<n>. The checker runs with pin id P-<n>.1 on <model-dir> as given.
 //
-// Result of the runner's one outcome line:
-//   holds        section result `pass`; Status `guarded <date>`                                   exit 0
-//   VIOLATED     section result `failed` with the counterexample trace; Status
-//                `guard failed <date>: <fix-slug>`                                                 exit 1
-//   NOT CHECKED  nothing is written; the runner's reason goes to stderr                            exit 2
-// Refused with nothing written (exit 3): a usage error, a tracker file that does not show the slug's build closed with outcome
-// `complete`, a missing known-issues file or entry, a missing model directory.
-// Only the chosen entry's row and section change. Re-running replaces that entry's section and leaves the others as they were.
-// Environment (the runner's): TLC_CMD, TLA2TOOLS_JAR, TLC_FORCE_CONTAINER, TLC_IMAGE, TMPDIR.
+// Result of an attempt (exit code):
+//   pass     the checker is pinned, the model, revision and runner evidence agree, the runner said holds           0
+//   failed   the same, and the runner said VIOLATED (the counterexample trace is recorded)                          1
+//   blocked  one reason, the first that fails: model content, revision, consistency, checker, the runner's reason  2
+//   refused  usage error, unreadable tracker, no closed `complete` build of the slug, missing known-issues file or
+//            entry: nothing is written, no attempt dir                                                              3
+// An unexpected error exits 2 with `guard-record: internal error: <message>`, never 1.
+// Environment (the runner's): TLC_CMD, TLA2TOOLS_JAR, TLC_FORCE_CONTAINER, TLC_IMAGE, TMPDIR. GUARD_RECORD_NOW (an ISO time)
+// replaces the clock for the attempt id only, and only when TLC_CMD is set (custom mode, which is never credited).
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { isDeepStrictEqual } from "node:util";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const RUNNER = path.join(HERE, "tlc-check.sh");
@@ -53,6 +58,7 @@ function checkBuild(trackerFile, slug) {
   if (run.status !== "closed" || run.outcome !== "complete") {
     refuse(`the build of ${slug} is ${run.status === "closed" ? `closed with outcome ${run.outcome}` : run.status ?? "not closed"}, not closed complete`);
   }
+  return run;
 }
 
 // the known-issues row of the entry: the line index, or a refusal
@@ -63,6 +69,13 @@ function findRow(lines, id) {
   });
   if (idx < 0) refuse(`${id} is not in the known-issues file`);
   return idx;
+}
+
+// the text of the row's last cell (before the closing pipe)
+function statusOf(line) {
+  const m = /^(.*\|)([^|]*)\|(\s*)$/.exec(line);
+  if (!m) refuse(`the ${line.split("|")[1]?.trim()} row has no Status cell`);
+  return m[2].trim();
 }
 
 // the line with its last cell (before the closing pipe) replaced
@@ -117,68 +130,568 @@ function cfgDirectives(text) {
   return out;
 }
 
+// the definition of a rule in Rules.tla: the `<name> ==` line and its indented continuation lines, verbatim; null when absent
+function ruleDefinition(tlaLines, name) {
+  const re = new RegExp(`^${name.replace(/[^\w]/g, "\\$&")}\\s*==`);
+  const at = tlaLines.findIndex((l) => re.test(l));
+  if (at < 0) return null;
+  const body = [tlaLines[at]];
+  for (let i = at + 1; i < tlaLines.length && /^\s+\S/.test(tlaLines[i]); i++) body.push(tlaLines[i]);
+  return body;
+}
+
+const invariantNames = (cfgText) => cfgDirectives(cfgText).filter((d) => d.kw === "INVARIANT" || d.kw === "INVARIANTS").flatMap((d) => d.names);
+
 function modelWords(modelDir) {
   const cfg = fs.readFileSync(path.join(modelDir, "Normal.cfg"), "utf8");
   const dirs = cfgDirectives(cfg);
-  const names = dirs.filter((d) => d.kw === "INVARIANT" || d.kw === "INVARIANTS").flatMap((d) => d.names);
+  const names = invariantNames(cfg);
   // the bounds: every directive of Normal.cfg that is not a rule and not the spec wiring
   const bounds = dirs.filter((d) => /^CONSTANTS?$|^CONSTRAINTS?$|^ACTION_CONSTRAINTS?$/.test(d.kw)).flatMap((d) => d.lines);
   const tla = fs.readFileSync(path.join(modelDir, "Rules.tla"), "utf8").split(/\r?\n/);
   const rules = names.map((name) => {
-    const at = tla.findIndex((l) => new RegExp(`^${name.replace(/[^\w]/g, "\\$&")}\\s*==`).test(l));
-    if (at < 0) return name;
-    const body = [tla[at]];
-    for (let i = at + 1; i < tla.length && /^\s+\S/.test(tla[i]); i++) body.push(tla[i]);
-    return `${name}: ${body.map((l) => l.trim()).join(" ")}`;
+    const body = ruleDefinition(tla, name);
+    return body ? `${name}: ${body.map((l) => l.trim()).join(" ")}` : name;
   });
   return { rules, bounds };
 }
 
 // ---- the guards file ----
 const header = (slug) =>
-  `# Guards: ${slug}\nRules checked after the build closed complete, one section per known issue. Written by the guard stage; each re-run replaces its own section.\n\n`;
+  `# Guards: ${slug}\nRules checked after the build closed complete, one section per known issue. Written by the guard stage; each re-run replaces its own section, found by the guard markers around it.\n\n`;
 
 function fence(text) {
+  text = String(text);
   const longest = Math.max(2, ...(text.match(/`+/g) ?? []).map((s) => s.length));
   const f = "`".repeat(longest + 1);
   return `${f}\n${text}\n${f}`;
 }
 
-function sectionText(id, { rules, bounds, result, date, trace }) {
-  const out = [`## ${id}`, `- Entry: ${id}`, `- Rule: ${rules.join("; ") || "(none named)"}`, "- Bounds:"];
-  out.push(...(bounds.length ? bounds.map((b) => `  - \`${b}\``) : ["  - (none)"]));
-  out.push(`- Result: ${result}`, `- Date: ${date}`);
-  if (trace !== undefined) out.push("- Trace:", "", fence(trace));
+// ---- the entry's history: one result.json per attempt ----
+const UNREADABLE = "attempt record unreadable";
+// the date an attempt id carries (`20261102T000000Z-001` is 2026-11-02), or null when the name is not an attempt id; an attempt
+// whose record cannot be read is dated by this, never by the clock, so the same history always yields the same Status
+const attemptDate = (name) => {
+  const m = /^(\d{4})(\d{2})(\d{2})T\d{6}Z-\d{3,}$/.exec(String(name));
+  return m ? `${m[1]}-${m[2]}-${m[3]}` : null;
+};
+
+// every attempt of the entry in order, as its result.json object; an attempt whose result.json cannot be read for any reason
+// (missing, not JSON, no outcome, an I/O error) stands in as a blocked attempt, so one broken attempt cannot stop a publication
+function readAttempts(entryDir, slug, id) {
+  let names = [];
+  try { names = fs.readdirSync(entryDir); } catch (err) { if (err.code !== "ENOENT") throw err; }
+  return orderAttempts(names).map((attempt) => {
+    try {
+      const doc = JSON.parse(fs.readFileSync(path.join(entryDir, attempt, "result.json"), "utf8"));
+      if (doc && typeof doc === "object" && ["pass", "failed", "blocked"].includes(doc.outcome)) return { ...doc, attempt };
+    } catch { /* unreadable, below */ }
+    return { entry: id, slug, attempt, outcome: "blocked", reason: UNREADABLE, date: attemptDate(attempt), unreadable: true };
+  });
+}
+
+// result.json is untrusted text: read every field defensively, and never let a value change the shape of the section
+const list = (v) => (Array.isArray(v) ? v : []);
+const obj = (v) => (v && typeof v === "object" && !Array.isArray(v) ? v : {});
+// one line, whatever the value holds: every kind of line break becomes a space
+const inline = (v) => String(v).replace(/[\r\n\v\f\u0085\u2028\u2029]+/g, " ");
+const validDate = (d) => (typeof d === "string" && /^\d{4}-\d{2}-\d{2}$/.test(d) ? d : null);
+
+// the parts of an attempt that bind its result to what was checked; the repos are keyed by alias, never by position
+const bindingOf = (a) => ({
+  repos: new Map(list(a.repos).map((r) => [obj(r).alias ?? null, [obj(r).build_head ?? null, obj(r).head ?? null]])),
+  model_digest: a.model_digest ?? null,
+  configs: a.configs ?? null,
+  checker: a.checker ?? null,
+  property: obj(a.property).sha256 ?? null,
+});
+const sameBinding = (a, b) => isDeepStrictEqual(bindingOf(a), bindingOf(b));
+
+// the label of the earlier attempt at index i: only a pass is labelled. stale: a later attempt is not a pass, or is a pass under
+// another binding; superseded: every later attempt is a pass under the same binding
+function historyLabel(attempts, i) {
+  const a = attempts[i];
+  if (a.outcome !== "pass") return "";
+  const later = attempts.slice(i + 1);
+  return later.every((b) => b.outcome === "pass" && sameBinding(a, b)) ? " superseded" : " stale";
+}
+
+// An entry's section sits between two marker lines the recorder writes; the markers are the only way a section is found. Every
+// value in a section is one line behind a "- " or "  - " prefix except the trace, whose lines are indented when they could pass
+// for a marker or a heading, so no recorded text can be taken for either.
+const markerLine = (id, edge) => `<!-- guard:${id}:${edge} -->`;
+const defuse = (text) => String(text).split("\n").map((l) => (/^(<!-- guard:|## )/.test(l) ? ` ${l}` : l)).join("\n");
+
+const shown = (v, none = "none") => (v === null || v === undefined || v === "" ? none : inline(v));
+
+// the entry's section from its attempts (oldest first); the latest attempt is the current result
+export function renderSection(id, attempts) {
+  const last = attempts[attempts.length - 1];
+  const out = [markerLine(id, "begin"), `## ${id}`, `- Entry: ${id}`, `- Property: ${shown(obj(last.property).sentence, "(none recorded)")}`];
+  const rules = list(last.rule_text).map(inline);
+  const bounds = list(last.bounds);
+  out.push(`- Rule: ${rules.join("; ") || "(none named)"}`, "- Bounds:");
+  out.push(...(bounds.length ? bounds.map((b) => `  - \`${inline(b)}\``) : ["  - (none)"]));
+  out.push("- Checks: safety invariant(s) within the stated bounds; a pass does not establish liveness");
+  out.push(`- Current result: ${last.outcome}`);
+  if (last.outcome === "blocked") out.push(`- Reason: ${shown(last.reason, "(none recorded)")}`);
+  out.push(`- Date: ${shown(last.date, "unknown")}`);
+  out.push("- Binding:");
+  const repos = list(last.repos).map(obj);
+  for (const r of repos) {
+    const at = r.alias ? `${inline(r.alias)} ` : "";
+    out.push(`  - ${at}build head ${shown(r.build_head)}`, `  - ${at}HEAD ${shown(r.head)}`);
+  }
+  if (!repos.length) out.push("  - build head none", "  - HEAD none");
+  const c = obj(last.checker);
+  out.push(
+    `  - model ${shown(last.model_digest)}`,
+    `  - Normal.cfg ${shown(obj(last.configs)["Normal.cfg"])}`,
+    `  - checker ${shown(c.jar_sha256)} pinned ${c.pinned ? "yes" : "no"} tla2tools ${shown(c.tla2tools, "unknown")}`,
+    `  - property ${shown(obj(last.property).sha256)}`,
+  );
+  out.push("- Negative controls:");
+  const controls = list(last.negative_controls).map(obj);
+  out.push(...(controls.length ? controls.map((n) => `  - ${shown(n.rule)} <- ${shown(n.config)} (constant ${shown(n.constant)})`) : ["  - (none)"]));
+  out.push(`- Evidence: ${shown(last.slug)}.guards.evidence/${id}/${last.attempt}`);
+  if (last.outcome === "failed") out.push("- Trace:", "", fence(defuse(last.trace ?? "(the checker printed no trace)")));
+  const earlier = attempts.slice(0, -1);
+  if (!earlier.length) out.push("- History: none");
+  else {
+    out.push("- History:");
+    earlier.forEach((a, i) => {
+      out.push(a.unreadable ? `  - ${a.attempt}: blocked (${UNREADABLE})` : `  - ${a.attempt} ${a.outcome}${historyLabel(attempts, i)}`);
+    });
+  }
+  out.push(markerLine(id, "end"));
   return `${out.join("\n")}\n\n`;
 }
 
-// replace this entry's section, or add it at the end; every other byte stays as it was
-function putSection(existing, slug, id, section) {
-  if (existing === null) return header(slug) + section;
-  const starts = [...existing.matchAll(/^## .*$/gm)].map((m) => ({ at: m.index, title: m[0] }));
-  const mine = starts.findIndex((s) => s.title === `## ${id}`);
-  if (mine < 0) return (existing.endsWith("\n\n") ? existing : existing.replace(/\n*$/, "\n\n")) + section;
-  const from = starts[mine].at;
-  const to = mine + 1 < starts.length ? starts[mine + 1].at : existing.length;
-  return existing.slice(0, from) + section + existing.slice(to);
+// the Status the entry's attempts leave: a pass or a failure is the latest attempt's own; a blocked attempt demotes a `guarded`
+// Status and leaves any other Status as it was
+export function nextStatus(currentStatus, attempts, fixSlug) {
+  const last = attempts[attempts.length - 1];
+  if (!last) return currentStatus;
+  const date = validDate(last.date) ?? attemptDate(last.attempt) ?? "unknown";
+  if (last.outcome === "pass") return `guarded ${date}`;
+  if (last.outcome === "failed") return `guard failed ${date}: ${fixSlug}`;
+  if (!currentStatus.startsWith("guarded ")) return currentStatus;
+  const pass = attempts.filter((a) => a.outcome === "pass" && validDate(a.date)).at(-1);
+  const lastPass = pass ? pass.date : currentStatus.slice("guarded ".length).trim();
+  return `guard blocked ${date} (last pass ${lastPass})`;
 }
 
-// ---- the runner ----
-function runChecker(pin, modelDir) {
-  const r = spawnSync("sh", [RUNNER, pin, modelDir], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
-  const lines = (r.stdout ?? "").split(/\r?\n/);
+// the file's own line ending: CRLF when it has any, else LF
+const eolOf = (text) => (text.includes("\r\n") ? "\r\n" : "\n");
+
+// a guards file whose state for this entry cannot be published into; the reason is recorded in the blocked attempt
+class GuardsFileProblem extends Error {}
+
+// Find the entry's section by its marker lines alone: the lines `<!-- guard:KI-n:begin -->` and `<!-- guard:KI-n:end -->`, compared
+// whole after dropping a trailing "\r". Returns {from, to} (the character range from the start of the begin line to the end of the
+// end line, without its line break), or null when the entry has no section. Anything else (more or fewer than one begin and one
+// end, an end before the begin, or an unmarked `## KI-n` line left by an older recorder) throws GuardsFileProblem.
+function locateSection(text, id) {
+  const begin = markerLine(id, "begin");
+  const end = markerLine(id, "end");
+  const heading = `## ${id}`;
+  const begins = [];
+  const ends = [];
+  let heads = 0;
+  let at = 0;
+  for (const raw of text.split("\n")) {
+    const line = raw.endsWith("\r") ? raw.slice(0, -1) : raw;
+    if (line === begin) begins.push(at);
+    else if (line === end) ends.push(at + line.length);
+    else if (line === heading) heads++;
+    at += raw.length + 1;
+  }
+  if (begins.length === 1 && ends.length === 1 && begins[0] < ends[0]) return { from: begins[0], to: ends[0] };
+  if (begins.length || ends.length) throw new GuardsFileProblem(`guards.md has ${begins.length} begin and ${ends.length} end guard markers for ${id}, not one pair; fix or delete them`);
+  if (heads) throw new GuardsFileProblem(`guards.md has an unmarked section for ${id}; wrap it in guard markers or delete it`);
+  return null;
+}
+
+// Prove the whole file's marker structure, not only the target entry's: every `<!-- guard:KI-n:begin -->` has exactly one
+// `<!-- guard:KI-n:end -->` for the same id after it with no other begin or end marker in between. Pairs may not overlap, nest or
+// interleave, and no marker may be orphaned. Throws GuardsFileProblem naming the first faulty line (1-based).
+function validateMarkers(text) {
+  const marker = /^<!-- guard:([^\s:]+):(begin|end) -->$/;
+  let open = null;   // {id, line}
+  const lines = text.split("\n");
+  for (let i = 0; i < lines.length; i++) {
+    const raw = lines[i];
+    const m = marker.exec(raw.endsWith("\r") ? raw.slice(0, -1) : raw);
+    if (!m) continue;
+    const [, id, edge] = m;
+    const broken = (why) => new GuardsFileProblem(`guards.md marker structure is broken at line ${i + 1}: ${why}; fix or delete the markers`);
+    if (edge === "begin") {
+      if (open) throw broken(`${id} begins inside the ${open.id} section opened at line ${open.line}`);
+      open = { id, line: i + 1 };
+    } else {
+      if (!open) throw broken(`${id} end marker has no begin before it`);
+      if (open.id !== id) throw broken(`${id} end marker closes the ${open.id} section opened at line ${open.line}`);
+      open = null;
+    }
+  }
+  if (open) throw new GuardsFileProblem(`guards.md marker structure is broken at line ${open.line}: ${open.id} begin marker has no end after it; fix or delete the markers`);
+}
+
+// replace this entry's marked section, or add one at the end; every other byte stays as it was. The section takes the file's line
+// ending. Throws GuardsFileProblem when the entry cannot be located (see locateSection).
+function putSection(existing, slug, id, section) {
+  if (existing === null) return header(slug) + section;
+  const eol = eolOf(existing);
+  const at = locateSection(existing, id);
+  const text = section.replace(/\r?\n/g, eol);
+  if (!at) return (/(\r?\n){2}$/.test(existing) ? existing : existing.replace(/(\r?\n)*$/, eol + eol)) + text;
+  return existing.slice(0, at.from) + text.replace(/(\r?\n)+$/, "") + existing.slice(at.to);
+}
+
+// ---- the publication lock: one exclusive lock file next to the two files, created with O_EXCL by the recorder that publishes and
+// held across the read-modify-write of both. The file records its holder: `<pid> <start ms> <token>`. A recorder publishes only
+// while it holds the lock it created itself. It never takes a lock over, breaks one, or ignores one, and it never retries after
+// an error: on any error other than EEXIST creating the lock, on a failure writing the holder record, on a lock whose holder
+// record cannot be read or parsed, and on a lock whose holder is gone or is this very process (it cannot release the lock while
+// this call waits), nothing is published and the reason names the lock file; a crashed recorder's lock is deleted by hand.
+// The one wait is for another live recorder that is publishing right now (a publication takes milliseconds): at most
+// LOCK_WAIT_MS on the monotonic clock, polling that holder's lock, never past it.
+const LOCK_WAIT_MS = 5000;
+const sleepMs = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+const mono = () => Number(process.hrtime.bigint() / 1000000n);
+const alive = (pid) => {
+  try { process.kill(pid, 0); return true; } catch (err) { return err.code === "EPERM"; }
+};
+class LockBlocked extends Error {}
+
+// take the lock; returns the holder record, which releaseLock needs, or throws LockBlocked with the reason to record
+function acquireLock(lockFile) {
+  const unreadable = (why) => new LockBlocked(`publication lock unreadable: ${lockFile}; delete it if no recorder is running${why ? ` (${why})` : ""}`);
+  const begin = mono();
+  let waiting = false;   // a live recorder other than this one held the lock when it was last read
+  for (;;) {
+    let fd;
+    try { fd = fs.openSync(lockFile, "wx"); } catch (err) {
+      if (err?.code !== "EEXIST") throw unreadable(err?.code ?? err?.message);
+      let held;
+      try { held = fs.readFileSync(lockFile, "utf8"); } catch (rerr) {
+        if (waiting && rerr?.code === "ENOENT") continue;   // that recorder released it
+        throw unreadable();
+      }
+      const m = /^(\d+) (\d+)\b/.exec(held);
+      if (!m) throw unreadable();
+      const pid = Number(m[1]);
+      if (pid === process.pid || !alive(pid) || mono() - begin > LOCK_WAIT_MS) {
+        const since = new Date(Number(m[2]));
+        const when = Number.isNaN(since.getTime()) ? m[2] : since.toISOString();
+        throw new LockBlocked(`publication lock held by ${m[1]} since ${when}; delete ${lockFile} if that recorder is gone`);
+      }
+      waiting = true;
+      sleepMs(20);
+      continue;
+    }
+    const holder = `${process.pid} ${Date.now()} ${crypto.randomBytes(6).toString("hex")}\n`;
+    try {
+      fs.writeSync(fd, holder);
+    } catch (err) {
+      // the lock file is the one this call just created: remove it, and only it
+      try { fs.closeSync(fd); } catch { /* the write failure is the reason */ }
+      try { fs.unlinkSync(lockFile); } catch { /* gone already */ }
+      throw unreadable(err?.code ?? err?.message);
+    }
+    try { fs.closeSync(fd); } catch { /* the holder record is written */ }
+    return holder;
+  }
+}
+
+// remove the lock, but only while it is still the one this process created
+function releaseLock(lockFile, holder) {
+  try { if (fs.readFileSync(lockFile, "utf8") === holder) fs.unlinkSync(lockFile); } catch { /* gone already */ }
+}
+
+// ---- the attempt directory ----
+const sha256 = (data) => crypto.createHash("sha256").update(data).digest("hex");
+const ATTEMPT_RE = /^(\d{8}T\d{6}Z)-(\d{3,})$/;
+const parseAttempt = (name) => { const m = ATTEMPT_RE.exec(name); return m ? { ts: m[1], n: Number(m[2]) } : null; };
+const utcStamp = (date) => `${date.toISOString().slice(0, 19).replace(/[-:]/g, "")}Z`;
+
+// attempt dir names in order: by timestamp, then by the counter's numeric value; names that are not attempt ids are dropped
+export function orderAttempts(dirNames) {
+  return dirNames
+    .map((name) => ({ name, ...parseAttempt(name) }))
+    .filter((a) => a.ts)
+    .sort((a, b) => (a.ts < b.ts ? -1 : a.ts > b.ts ? 1 : a.n - b.n))
+    .map((a) => a.name);
+}
+
+// the next attempt id: the clock's timestamp with counter 001, or, when the clock is not later than the newest existing
+// attempt, that attempt's timestamp with the next counter, so a new attempt always sorts after every existing one
+function nextAttemptId(entryDir, now) {
+  let names = [];
+  try { names = fs.readdirSync(entryDir); } catch (err) { if (err.code !== "ENOENT") throw err; }
+  const ordered = orderAttempts(names);
+  let ts = utcStamp(now);
+  let n = 1;
+  if (ordered.length) {
+    const last = parseAttempt(ordered[ordered.length - 1]);
+    if (ts <= last.ts) { ts = last.ts; n = last.n + 1; }
+  }
+  return `${ts}-${String(n).padStart(3, "0")}`;
+}
+
+// the attempt's clock: the real one, or GUARD_RECORD_NOW when the runner is in custom mode (TLC_CMD non-empty)
+function attemptClock() {
+  const fake = process.env.GUARD_RECORD_NOW;
+  if (fake === undefined || fake === "") return new Date();
+  if (!process.env.TLC_CMD) {
+    console.error("guard-record: GUARD_RECORD_NOW ignored without TLC_CMD");
+    return new Date();
+  }
+  const d = new Date(fake);
+  if (Number.isNaN(d.getTime())) refuse(`GUARD_RECORD_NOW is not a time: ${fake}`);
+  return d;
+}
+
+function createAttemptDir(entryDir, now) {
+  fs.mkdirSync(entryDir, { recursive: true });
+  for (let tries = 0; tries < 100; tries++) {
+    const attempt = nextAttemptId(entryDir, now);
+    const dir = path.join(entryDir, attempt);
+    try { fs.mkdirSync(dir); return { attempt, dir }; } catch (err) { if (err.code !== "EEXIST") throw err; }
+  }
+  throw new Error(`cannot find a free attempt id in ${entryDir}`);
+}
+
+const writeNew = (file, data) => fs.writeFileSync(file, data, { flag: "wx" });
+
+// ---- the model: content and digest ----
+const isFile = (f) => { try { return fs.statSync(f).isFile(); } catch { return false; } };
+const isDir = (f) => { try { return fs.statSync(f).isDirectory(); } catch { return false; } };
+
+// [{path, sha256}] of every regular file under the model dir, sorted by path. A symlink to a regular file is hashed by
+// its target's bytes and carries its link text ({path, sha256, link}); any other symlink (a dir, a broken link) is listed
+// with sha256 null, which checkModel blocks.
+function digestDir(dir) {
+  const out = [];
+  const walk = (rel) => {
+    for (const e of fs.readdirSync(path.join(dir, rel), { withFileTypes: true })) {
+      const r = rel ? `${rel}/${e.name}` : e.name;
+      const full = path.join(dir, r);
+      if (e.isSymbolicLink()) {
+        const link = fs.readlinkSync(full);
+        out.push({ path: r, sha256: isFile(full) ? sha256(fs.readFileSync(full)) : null, link });
+      } else if (e.isDirectory()) walk(r);
+      else if (e.isFile()) out.push({ path: r, sha256: sha256(fs.readFileSync(full)) });
+    }
+  };
+  walk("");
+  return out.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+}
+
+// Property.md: the rule sentence, Bounds, Assumptions, and the names on its Rules: line
+function parseProperty(text) {
+  const out = { sentence: "", bounds: "", assumptions: "", rules: [] };
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line || line.startsWith("#")) continue;
+    const key = /^(Bounds|Assumptions|Rules):\s*(.*)$/.exec(line);
+    if (key) {
+      if (key[1] === "Rules") out.rules.push(...key[2].split(/[\s,]+/).filter(Boolean));
+      else out[key[1].toLowerCase()] = key[2].trim();
+    } else if (!out.sentence && !/^[A-Z][A-Za-z_-]*:(\s|$)/.test(line)) out.sentence = line;
+  }
+  return out;
+}
+
+// the content check of the model dir: { reason } when blocked, else { names, property }
+function checkModel(modelDir) {
+  if (!isDir(modelDir)) return { reason: `model directory ${modelDir} not found` };
+  for (const f of ["Rules.tla", "Normal.cfg", "Broken.cfg", "Property.md"]) {
+    if (!isFile(path.join(modelDir, f))) return { reason: `${f} not found in the model directory` };
+  }
+  const unresolved = digestDir(modelDir).find((e) => e.sha256 === null);
+  if (unresolved) return { reason: `model entry ${unresolved.path} is a symlink that does not resolve to a regular file` };
+  const names = invariantNames(fs.readFileSync(path.join(modelDir, "Normal.cfg"), "utf8"));
+  const propText = fs.readFileSync(path.join(modelDir, "Property.md"));
+  const prop = parseProperty(propText.toString("utf8"));
+  for (const r of prop.rules) if (!names.includes(r)) return { reason: `Property.md names ${r}, which Normal.cfg does not list` };
+  for (const r of names) if (!prop.rules.includes(r)) return { reason: `Normal.cfg names ${r}, which Property.md does not list` };
+  if (!prop.sentence) return { reason: "Property.md lacks sentence" };
+  if (!prop.bounds) return { reason: "Property.md lacks Bounds" };
+  if (!prop.assumptions) return { reason: "Property.md lacks Assumptions" };
+  const tla = fs.readFileSync(path.join(modelDir, "Rules.tla"), "utf8").split(/\r?\n/);
+  const rules = [];
+  for (const name of names) {
+    const body = ruleDefinition(tla, name);
+    if (!body) return { reason: `rule ${name} is not defined in Rules.tla` };
+    const definition = body.join("\n");
+    rules.push({ name, definition, definition_sha256: sha256(definition) });
+  }
+  return { names, property: { sha256: sha256(propText), sentence: prop.sentence, rules } };
+}
+
+const configHashes = (modelDir) => {
+  const out = {};
+  if (!isDir(modelDir)) return out;
+  for (const f of fs.readdirSync(modelDir).sort()) {
+    if ((f === "Normal.cfg" || /^Broken.*\.cfg$/.test(f)) && isFile(path.join(modelDir, f))) out[f] = sha256(fs.readFileSync(path.join(modelDir, f)));
+  }
+  return out;
+};
+
+// ---- the revision: the checkout against the build's final head, per repo ----
+const git = (cwd, args) => spawnSync("git", args, { cwd, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+const SPECS_PREFIX = ".claude/specs/";
+
+// the run's repos: [{alias, path, build_head}]; a workspace run (repos) lists its members in order
+function runRepos(run) {
+  if (run.repos && typeof run.repos === "object" && !Array.isArray(run.repos)) {
+    return Object.entries(run.repos).map(([alias, r]) => ({ alias, path: r?.path ?? null, build_head: run.final_heads?.[alias] ?? null }));
+  }
+  return [{ alias: null, path: run.repo ?? null, build_head: run.final_head ?? null }];
+}
+
+function inspectRepo(r) {
+  const out = { alias: r.alias, path: r.path, build_head: r.build_head, head: null, specs_changes: [], dirty_outside_specs: false, first_dirty: null, descends: null, git_error: null };
+  if (!r.path) return out;
+  const head = git(r.path, ["rev-parse", "HEAD"]);
+  if (head.status !== 0) { out.git_error = `cannot read the git state of ${r.path}`; return out; }
+  out.head = head.stdout.trim();
+  const st = git(r.path, ["status", "--porcelain", "-z", "--untracked-files=all"]);
+  if (st.status !== 0) { out.git_error = `cannot read the git state of ${r.path}`; return out; }
+  const entries = st.stdout.split("\0");
+  for (let i = 0; i < entries.length; i++) {
+    const e = entries[i];
+    if (e.length < 4) continue;
+    const paths = [e.slice(3)];
+    if (/[RC]/.test(e.slice(0, 2))) paths.push(entries[++i] ?? "");   // a rename or copy lists its source next
+    for (const p of paths) {
+      if (p.startsWith(SPECS_PREFIX)) out.specs_changes.push(p);
+      else if (p && out.first_dirty === null) out.first_dirty = p;
+    }
+  }
+  out.dirty_outside_specs = out.first_dirty !== null;
+  if (r.build_head) out.descends = git(r.path, ["merge-base", "--is-ancestor", r.build_head, "HEAD"]).status === 0;
+  return out;
+}
+
+// the revision check over every member in order: { repos, reason }
+function checkRevision(run) {
+  const members = runRepos(run).map(inspectRepo);
+  const solo = members.length === 1 && members[0].alias === null;
+  // a workspace run that lists no member binds the attempt to no revision at all
+  let reason = members.length === 0 ? "the build recorded no final head (the workspace run lists no repos)" : null;
+  for (const m of members) {
+    const in_ = solo ? "" : ` in ${m.alias}`;
+    if (!m.build_head) reason = `the build recorded no final head${in_}`;
+    else if (!m.path) reason = `the build recorded no repository path${in_}`;
+    else if (m.git_error) reason = `${m.git_error}${in_}`;
+    else if (m.first_dirty !== null) reason = `uncommitted changes outside .claude/specs${in_}: ${m.first_dirty}`;
+    else if (!m.descends) reason = `HEAD ${m.head} does not descend from the build head ${m.build_head}${in_}`;
+    if (reason) break;
+  }
+  const repos = members.map(({ alias, path: p, build_head, head, specs_changes, dirty_outside_specs }) => ({ alias, path: p, build_head, head, specs_changes, dirty_outside_specs }));
+  return { repos, reason };
+}
+
+// ---- the runner's stdout ----
+const reEsc = (s) => s.replace(/[^\w]/g, "\\$&");
+
+function parseRun(stdout, pin) {
+  const text = Buffer.isBuffer(stdout) ? stdout.toString("utf8") : String(stdout ?? "");
+  const lines = text.split(/\r?\n/);
   while (lines.length && lines[lines.length - 1] === "") lines.pop();
-  const outcomeRe = new RegExp(`^${pin.replace(/\./g, "\\.")}: (holds|VIOLATED|NOT CHECKED(?: \\((.*)\\))?)$`);
+  const outcomeRe = new RegExp(`^${reEsc(pin)}: (holds|VIOLATED|NOT CHECKED(?: \\((.*)\\))?)$`);
   let at = -1;
   for (let i = lines.length - 1; i >= 0; i--) if (outcomeRe.test(lines[i])) { at = i; break; }
-  if (at < 0) return { outcome: "NOT CHECKED", reason: `the checker printed no outcome line for ${pin}${r.stderr ? `: ${r.stderr.trim().split("\n")[0]}` : ""}` };
-  const m = outcomeRe.exec(lines[at]);
-  const outcome = m[1].startsWith("NOT CHECKED") ? "NOT CHECKED" : m[1];
-  // the counterexample trace: the State lines printed right before the outcome
-  let from = at;
-  while (from > 0 && /^(State \d+: |\.\.\. \(\d+ states omitted\))/.test(lines[from - 1])) from--;
-  return { outcome, reason: m[2] ?? "", trace: lines.slice(from, at).join("\n") };
+  const m = at >= 0 ? outcomeRe.exec(lines[at]) : null;
+  const ctrlRe = new RegExp(`^${reEsc(pin)}: negative control: (\\S+) <- (\\S+) \\(constant (\\S+)\\)$`);
+  const evRe = new RegExp(`^${reEsc(pin)}: evidence (\\S+)$`);
+  const controls = [];
+  const evidence = [];
+  for (const l of lines) {
+    const c = ctrlRe.exec(l);
+    if (c) controls.push({ rule: c[1], config: c[2], constant: c[3] });
+    const e = evRe.exec(l);
+    if (e) evidence.push(e[1]);
+  }
+  // the identity: the three `tlc-check: checker` lines before the first `<pin>:` line, each exactly once
+  const firstPin = lines.findIndex((l) => l.startsWith(`${pin}: `));
+  const prefix = firstPin < 0 ? lines : lines.slice(0, firstPin);
+  const pick = (re) => prefix.map((l) => re.exec(l)).filter(Boolean);
+  const mode = pick(/^tlc-check: checker mode (\S+)$/);
+  const jar = pick(/^tlc-check: checker jar sha256 (\S+) pinned (yes|no) tla2tools (\S+)$/);
+  const runtime = pick(/^tlc-check: checker runtime (.+)$/);
+  const identity = {
+    mode: mode[0]?.[1] ?? null,
+    jar_sha256: jar[0] && jar[0][1] !== "none" ? jar[0][1] : null,
+    pinned: jar[0]?.[2] === "yes",
+    tla2tools: jar[0] && jar[0][3] !== "unknown" ? jar[0][3] : null,
+    runtime: runtime[0]?.[1] ?? null,
+    once: mode.length === 1 && jar.length === 1 && runtime.length === 1,
+  };
+  let trace = null;
+  if (at >= 0) {
+    let from = at;
+    while (from > 0 && /^(State \d+: |\.\.\. \(\d+ states omitted\))/.test(lines[from - 1])) from--;
+    trace = lines.slice(from, at).join("\n");
+  }
+  return {
+    outcome_lines: lines.filter((l) => outcomeRe.test(l)).length,
+    outcome: m ? (m[1].startsWith("NOT CHECKED") ? "NOT CHECKED" : m[1]) : null,
+    outcome_line: m ? lines[at] : null,
+    reason: m?.[2] ?? "",
+    controls,
+    evidence,
+    identity,
+    witness: lines.find((l) => l.startsWith(`${pin}: witness reached`)) ?? null,
+    trace,
+  };
 }
+
+// The runner's own record against what it left behind. Returns {ok, reason}.
+export function checkRunner({ stdout, status, signal }, pin, evidenceDir, rules) {
+  const fail = (reason) => ({ ok: false, reason });
+  if (signal) return fail(`runner killed by ${signal}`);
+  const p = parseRun(stdout, pin);
+  if (!p.outcome) return fail("the checker printed no outcome line");
+  if (p.outcome_lines > 1) return fail(`the checker printed ${p.outcome_lines} outcome lines`);
+  const want = { holds: 0, VIOLATED: 1, "NOT CHECKED": 2 }[p.outcome];
+  if (status !== want) return fail(`runner exit ${status} disagrees with outcome ${p.outcome}`);
+  // the evidence run of a negative control: Broken.cfg -> broken, Broken.<R>.cfg -> broken.<R> (the runner's naming)
+  const controlRun = (c) => (c.config === "Broken.cfg" ? "broken" : `broken.${c.config.replace(/^Broken\./, "").replace(/\.cfg$/, "")}`);
+  const required = [];
+  if (p.outcome === "holds") {
+    required.push("normal", "witness", "broken");
+    // the whole set of control lines must map the pin's rules one to one, before any evidence is looked at
+    for (const c of p.controls) if (!rules.includes(c.rule)) return fail(`negative control recorded for ${c.rule}, which is not a rule of the pin`);
+    for (const rule of rules) {
+      const lines = p.controls.filter((x) => x.rule === rule);
+      if (lines.length > 1) return fail(`conflicting negative control lines for ${rule}: ${lines.map((x) => `${x.rule} <- ${x.config}`).join("; ")}`);
+    }
+    for (const c of p.controls) required.push(controlRun(c));
+  } else if (p.outcome === "VIOLATED") required.push("normal");
+  for (const run of new Set([...required, ...p.evidence])) {
+    if (!isFile(path.join(evidenceDir, `${pin}.${run}.out`))) return fail(`raw output missing for ${run}`);
+    if (!isFile(path.join(evidenceDir, `${pin}.${run}.rc`))) return fail(`exit code missing for ${run}`);
+  }
+  if (p.outcome === "holds") {
+    // one distinct, complete evidence run per rule: a run (one Broken config) never covers two rules
+    const owner = new Map();
+    for (const rule of rules) {
+      const c = p.controls.find((x) => x.rule === rule);
+      if (!c) return fail(`no negative control recorded for ${rule}`);
+      if (c.config !== "Broken.cfg" && c.config !== `Broken.${rule}.cfg`) return fail(`negative control for ${rule} comes from ${c.config}, not Broken.cfg or Broken.${rule}.cfg`);
+      const run = controlRun(c);
+      if (owner.has(run)) return fail(`negative control for ${rule} shares the ${run} run with ${owner.get(run)}`);
+      owner.set(run, rule);
+    }
+  }
+  return { ok: true, reason: "" };
+}
+
+// ---- main ----
+const emptyIdentity = { mode: null, jar_sha256: null, pinned: false, tla2tools: null, runtime: null };
 
 function main(argv) {
   if (argv.length < 5 || argv.length > 6) refuse("usage: guard-record.mjs <specs-dir> <slug> <KI-n> <model-dir> <tracker-file> [<fix-slug>]");
@@ -189,41 +702,201 @@ function main(argv) {
   const fixSlug = fixArg ?? `${slug}-ki-${km[1]}`;
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(fixSlug)) refuse(`not a slug: ${fixSlug}`);
 
-  checkBuild(trackerFile, slug);
+  const run = checkBuild(trackerFile, slug);
   const kiFile = path.join(specsDir, `${slug}.known-issues.md`);
   let kiText;
   try { kiText = fs.readFileSync(kiFile, "utf8"); } catch { refuse(`cannot read ${kiFile}`); }
   const kiLines = kiText.split("\n");
   const row = findRow(kiLines, id);
-  for (const f of ["Rules.tla", "Normal.cfg", "Broken.cfg"]) {
-    if (!fs.existsSync(path.join(modelDir, f))) refuse(`${f} not found in the model directory ${modelDir}`);
-  }
+  withStatus(kiLines[row], "open");   // a row with no Status cell is a refusal, before anything is written
 
+  const { attempt, dir: attemptDir } = createAttemptDir(path.join(specsDir, `${slug}.guards.evidence`, id), attemptClock());
   const pin = `P-${km[1]}.1`;
-  const res = runChecker(pin, modelDir);
-  if (res.outcome === "NOT CHECKED") {
-    console.error(`guard-record: ${id} NOT CHECKED: ${res.reason}`);
-    return 2;
+
+  // 1. model content, 2. revision (both before the runner; the runner runs unless the model content check failed)
+  const model = checkModel(modelDir);
+  const revision = checkRevision(run);
+  const modelBefore = isDir(modelDir) ? digestDir(modelDir) : [];
+  const words = model.reason ? { rules: [], bounds: [] } : modelWords(modelDir);
+
+  let runner = null;
+  let parsed = null;
+  let consistency = null;
+  if (!model.reason) {
+    const evDir = path.resolve(attemptDir, "tlc");
+    fs.mkdirSync(evDir);
+    const r = spawnSync("sh", [RUNNER, pin, modelDir], { encoding: "buffer", maxBuffer: 256 * 1024 * 1024, env: { ...process.env, TLC_EVIDENCE_DIR: evDir } });
+    if (r.error) throw r.error;
+    const stdout = r.stdout ?? Buffer.alloc(0);
+    writeNew(path.join(attemptDir, "runner.stdout"), stdout);
+    writeNew(path.join(attemptDir, "runner.stderr"), r.stderr ?? Buffer.alloc(0));
+    runner = { status: r.status, signal: r.signal };
+    writeNew(path.join(attemptDir, "runner.json"), `${JSON.stringify(runner)}\n`);
+    parsed = parseRun(stdout, pin);
+    // 3. consistency
+    const chk = checkRunner({ stdout, status: r.status, signal: r.signal }, pin, evDir, model.names);
+    if (!chk.ok) consistency = chk.reason;
+    else if (JSON.stringify(digestDir(modelDir)) !== JSON.stringify(modelBefore)) consistency = "the model changed during the check";
   }
 
-  const date = today();
-  const words = modelWords(modelDir);
+  // 4. checker (a holds or VIOLATED result only), 5. the runner's own NOT CHECKED reason
+  let reason = model.reason ?? revision.reason ?? consistency;
+  if (!reason && parsed.outcome !== "NOT CHECKED" && !(parsed.identity.once && parsed.identity.pinned && parsed.identity.mode !== "custom")) reason = "unpinned checker";
+  if (!reason && parsed.outcome === "NOT CHECKED") reason = parsed.reason || "NOT CHECKED";
+  let outcome = reason ? "blocked" : parsed.outcome === "holds" ? "pass" : "failed";
+
+  // the publication lock is taken before the result is written and held through the publication. When it cannot be taken, the
+  // attempt is recorded as blocked with that reason and nothing is published: the next run re-derives the Status from the history
   const guardsFile = path.join(specsDir, `${slug}.guards.md`);
-  const existing = fs.existsSync(guardsFile) ? fs.readFileSync(guardsFile, "utf8") : null;
-  const pass = res.outcome === "holds";
-  const section = sectionText(id, { ...words, result: pass ? "pass" : "failed", date, trace: pass ? undefined : res.trace || "(the checker printed no trace)" });
-  const status = pass ? `guarded ${date}` : `guard failed ${date}: ${fixSlug}`;
-  kiLines[row] = withStatus(kiLines[row], status);
-  writeAtomic(guardsFile, putSection(existing, slug, id, section));
-  writeAtomic(kiFile, kiLines.join("\n"));
-  console.log(`guard-record: ${id} ${pass ? "pass" : "failed"}; Status: ${status}; section in ${guardsFile}`);
-  return pass ? 0 : 1;
+  const lockFile = path.join(specsDir, `${slug}.guards.lock`);
+  let holder = null;
+  try {
+    try { holder = acquireLock(lockFile); } catch (err) {
+      if (!(err instanceof LockBlocked)) throw err;
+      reason = err.message;
+      outcome = "blocked";
+    }
+
+    // The guards file is read once, here, under the lock, and proved whole (every marker, not only this entry's). Any fault, a
+    // marker structure that cannot be published into or an error reading the file, is a blocked attempt recorded with its reason,
+    // so the history shows why and the Status is still derived (a `guarded` entry is demoted). The publication below uses this
+    // text, never a second read.
+    let guardsText = null;   // the file's current text, or null when it does not exist
+    let guardsFault = false;
+    if (holder !== null) {
+      try {
+        guardsText = fs.existsSync(guardsFile) ? fs.readFileSync(guardsFile, "utf8") : null;
+        if (guardsText !== null) { locateSection(guardsText, id); validateMarkers(guardsText); }
+      } catch (err) {
+        guardsFault = true;
+        const why = err instanceof GuardsFileProblem ? err.message : `guards.md cannot be read: ${err?.code ?? err?.message ?? err}`;
+        reason = reason ? `${why}; ${reason}` : why;
+        outcome = "blocked";
+      }
+    }
+
+    const date = today();
+    const { once, ...checker } = parsed ? parsed.identity : emptyIdentity;
+    const result = {
+      schema_version: 1,
+      entry: id,
+      slug,
+      attempt,
+      date,
+      outcome,
+      reason: reason ?? (outcome === "failed" ? parsed.outcome_line : ""),
+      fix_slug: fixSlug,
+      repos: revision.repos,
+      model: modelBefore,
+      model_digest: sha256(JSON.stringify(modelBefore)),
+      configs: configHashes(modelDir),
+      checker,
+      property: model.property ?? null,
+      rule_text: words.rules,
+      bounds: words.bounds,
+      negative_controls: parsed?.controls ?? [],
+      witness: parsed?.witness ?? null,
+      trace: outcome === "failed" ? parsed.trace || "(the checker printed no trace)" : null,
+      runner,
+      evidence_runs: parsed?.evidence ?? [],
+    };
+    writeNew(path.join(attemptDir, "result.json"), `${JSON.stringify(result, null, 2)}\n`);
+
+    if (outcome === "blocked") console.error(`guard-record: ${id} blocked: ${reason}`);
+    if (holder === null) {
+      console.error("guard-record: the Status and section may still show the previous result; rerun to republish");
+      return 2;
+    }
+
+    // the section, the Status and the fix slug come from every attempt of the entry (the latest one decides), never from this
+    // recorder's own attempt, so a recorder that finishes late cannot overwrite a newer attempt's result. Both files are built
+    // before either is written; the Status goes first, so a failure between the two writes leaves a demoted Status, never a stale
+    // `guarded`. Every read is fresh, under the lock.
+    try {
+      const attempts = readAttempts(path.join(specsDir, `${slug}.guards.evidence`, id), slug, id);
+      const recorded = attempts.at(-1)?.fix_slug;
+      const fix = typeof recorded === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(recorded) ? recorded : fixSlug;
+      // a faulty guards file publishes nothing (the Status still goes); otherwise the text proved above is the one written into
+      const { status: next, published } = publishAttempts({ specsDir, slug, id, fix, attempts, guardsText, guardsFault });
+      console.log(`guard-record: ${id} ${outcome}; Status: ${next}; ${published ? `section in ${guardsFile}` : "no section published"}; attempt ${attemptDir}`);
+      return outcome === "pass" ? 0 : outcome === "failed" ? 1 : 2;
+    } catch (err) {
+      if (err instanceof Refusal) throw err;
+      // a blocked attempt must still demote a `guarded` Status when the known-issues file can be written, whatever failed above
+      if (outcome === "blocked") {
+        try {
+          const lines = fs.readFileSync(kiFile, "utf8").split("\n");
+          const at = findRow(lines, id);
+          const was = statusOf(lines[at]);
+          if (was.startsWith("guarded ")) {
+            lines[at] = withStatus(lines[at], `guard blocked ${date} (last pass ${was.slice("guarded ".length).trim()})`);
+            writeAtomic(kiFile, lines.join("\n"));
+          }
+        } catch { /* the original error is the one to report */ }
+      }
+      err.message += "; the Status and section may still show the previous result; rerun to republish";
+      throw err;
+    }
+  } finally {
+    if (holder !== null) releaseLock(lockFile, holder);
+  }
 }
 
-try {
-  process.exitCode = main(process.argv.slice(2));
-} catch (err) {
-  if (!(err instanceof Refusal)) throw err;
-  console.error(`guard-record: refused: ${err.message}`);
-  process.exitCode = 3;
+// Builds the section and the Status from the entry's attempts (oldest first), then writes them: the Status first, so a failure
+// between the two writes leaves a demoted Status, never a stale `guarded`. Both are built before either is written. The known-issues
+// file is read fresh here. guardsText is the guards file's text as the caller read and proved it (null when it does not exist).
+// Returns {status, published}; published is false when guardsFault forbids writing the guards file.
+function publishAttempts({ specsDir, slug, id, fix, attempts, guardsText, guardsFault }) {
+  const kiFile = path.join(specsDir, `${slug}.known-issues.md`);
+  const guardsFile = path.join(specsDir, `${slug}.guards.md`);
+  const nowLines = fs.readFileSync(kiFile, "utf8").split("\n");
+  const nowRow = findRow(nowLines, id);
+  const was = statusOf(nowLines[nowRow]);
+  const next = nextStatus(was, attempts, fix);
+  const section = renderSection(id, attempts);
+  const published = guardsFault ? null : putSection(guardsText, slug, id, section);
+  if (next !== was) {
+    nowLines[nowRow] = withStatus(nowLines[nowRow], next);
+    writeAtomic(kiFile, nowLines.join("\n"));
+  }
+  if (published !== null) writeAtomic(guardsFile, published);
+  return { status: next, published: published !== null };
 }
+
+// The publication seam: writes the entry's section and Status from an already-decided pass or failed result, as a one-attempt
+// history. It decides nothing and credits nothing; it takes no lock and reads no history (main does both before it publishes).
+export function publishResult({ specsDir, slug, id, fixSlug, result, words }) {
+  if (result.outcome !== "pass" && result.outcome !== "failed") refuse(`nothing to publish for outcome ${result.outcome}`);
+  try {
+    const guardsFile = path.join(specsDir, `${slug}.guards.md`);
+    const guardsText = fs.existsSync(guardsFile) ? fs.readFileSync(guardsFile, "utf8") : null;
+    const attempt = { ...result, entry: id, slug, attempt: result.attempt ?? "seam", rule_text: result.rule_text ?? words.rules, bounds: result.bounds ?? words.bounds };
+    return publishAttempts({ specsDir, slug, id, fix: fixSlug, attempts: [attempt], guardsText, guardsFault: false }).status;
+  } catch (err) {
+    if (err instanceof Refusal) throw err;
+    err.message += "; the Status and section may still show the previous result; rerun to republish";
+    throw err;
+  }
+}
+
+function runMain() {
+  try {
+    process.exitCode = main(process.argv.slice(2));
+  } catch (err) {
+    if (err instanceof Refusal) {
+      console.error(`guard-record: refused: ${err.message}`);
+      process.exitCode = 3;
+    } else {
+      console.error(`guard-record: internal error: ${err?.message ?? err}`);
+      process.exitCode = 2;
+    }
+  }
+}
+
+const direct = (() => {
+  if (!process.argv[1]) return false;
+  const self = fileURLToPath(import.meta.url);
+  if (path.resolve(process.argv[1]) === self) return true;
+  try { return fs.realpathSync(process.argv[1]) === fs.realpathSync(self); } catch { return false; }
+})();
+if (direct) runMain();

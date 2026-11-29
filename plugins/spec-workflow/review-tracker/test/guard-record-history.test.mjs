@@ -1,0 +1,779 @@
+// guard-record.mjs, publication half (guard-integrity step 3): the entry's guards section and Status are derived from the
+// history of its attempts (every <slug>.guards.evidence/<KI-n>/<attempt>/result.json), blocked attempts included.
+//   - renderSection and nextStatus are pure and are tested on synthetic result.json objects (no crediting involved);
+//   - the CLI tests run guard-record on the sandbox of guard-record-evidence.test.mjs (repo/ = a git repository, commit A the build
+//     head, commit B the checkout HEAD; outside/ = tracker, checker wrapper, call log, TMPDIR) with the fake checker. A fake
+//     checker is never credited, so an earlier credited attempt is planted as a result.json fixture in the evidence dir, and the
+//     Status cell is set to `guarded 2026-11-01`.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { orderAttempts, renderSection, nextStatus } from "../../skills/spec-guard/scripts/guard-record.mjs";
+
+const TD = path.dirname(fileURLToPath(import.meta.url));
+const RECORD = path.join(TD, "../../skills/spec-guard/scripts/guard-record.mjs");
+const FX = path.join(TD, "fixtures/tlc");
+const CAPTURED = path.join(FX, "captured");
+
+const today = () => {
+  const d = new Date();
+  const p = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+};
+
+// ===================================================================================================================
+// the two pure functions, on synthetic attempts
+// ===================================================================================================================
+
+// a synthetic result.json: a pass bound to commit aaa/bbb, model digest ccc, Normal.cfg ddd, a pinned checker and property fff
+let seq = 0;
+function attempt(outcome, over = {}) {
+  seq += 1;
+  const n = String(seq).padStart(3, "0");
+  return {
+    schema_version: 1,
+    entry: "KI-1",
+    slug: "demo",
+    attempt: `20261101T0000${n.slice(-2)}Z-001`,
+    date: "2026-11-01",
+    outcome,
+    reason: outcome === "blocked" ? "unpinned checker" : outcome === "failed" ? "P-1.1: VIOLATED" : "",
+    repos: [{ alias: null, path: "/r", build_head: "aaa", head: "bbb", specs_changes: [], dirty_outside_specs: false }],
+    model_digest: "ccc",
+    configs: { "Normal.cfg": "ddd", "Broken.cfg": "ggg" },
+    checker: { mode: "local", jar_sha256: "eee", pinned: true, tla2tools: "1.7.4", runtime: "openjdk 21" },
+    property: { sha256: "fff", sentence: "One charge at most.", rules: [] },
+    rule_text: ["AtMostOneCharge: AtMostOneCharge == charges <= 1"],
+    bounds: ["CONSTANTS", "UseKey = TRUE", "MaxAttempts = 2"],
+    negative_controls: [{ rule: "AtMostOneCharge", config: "Broken.cfg", constant: "UseKey" }],
+    trace: outcome === "failed" ? "State 1: <Init>\ncharges = 0" : null,
+    ...over,
+  };
+}
+const dated = (a, date) => ({ ...a, date });
+
+test("P-7.1 nextStatus demotes a guarded entry whose latest attempt is blocked, naming the last pass", () => {
+  const attempts = [dated(attempt("pass"), "2026-11-01"), dated(attempt("blocked"), "2026-11-28")];
+  assert.equal(nextStatus("guarded 2026-11-01", attempts, "demo-ki-1"), "guard blocked 2026-11-28 (last pass 2026-11-01)");
+});
+
+test("P-7.1 the last pass is the newest pass attempt, not the oldest", () => {
+  const attempts = [dated(attempt("pass"), "2026-11-01"), dated(attempt("pass"), "2026-11-10"), dated(attempt("blocked"), "2026-11-28")];
+  assert.equal(nextStatus("guarded 2026-11-10", attempts, "demo-ki-1"), "guard blocked 2026-11-28 (last pass 2026-11-10)");
+});
+
+test("P-7.2 a legacy guarded entry with no pass in the history takes the last pass date from its Status", () => {
+  assert.equal(nextStatus("guarded 2026-11-01", [dated(attempt("blocked"), "2026-11-28")], "demo-ki-1"), "guard blocked 2026-11-28 (last pass 2026-11-01)");
+});
+
+test("P-7.3 a blocked attempt leaves any Status that is not guarded as it was", () => {
+  assert.equal(nextStatus("open", [attempt("blocked")], "demo-ki-1"), "open");
+  assert.equal(nextStatus("guard failed 2026-11-02: demo-ki-1", [attempt("failed"), attempt("blocked")], "demo-ki-1"), "guard failed 2026-11-02: demo-ki-1");
+  assert.equal(nextStatus("guard blocked 2026-11-20 (last pass 2026-11-01)", [attempt("blocked")], "demo-ki-1"), "guard blocked 2026-11-20 (last pass 2026-11-01)");
+});
+
+test("P-7.4 a failed latest attempt is guard failed with its date and the fix slug; a pass is guarded with its date", () => {
+  for (const status of ["open", "guarded 2026-11-01", "guard failed 2026-11-02: x", "guard blocked 2026-11-03 (last pass 2026-11-01)"]) {
+    assert.equal(nextStatus(status, [attempt("pass"), dated(attempt("failed"), "2026-12-05")], "demo-ki-2"), "guard failed 2026-12-05: demo-ki-2", status);
+    assert.equal(nextStatus(status, [attempt("failed"), dated(attempt("pass"), "2026-12-06")], "demo-ki-2"), "guarded 2026-12-06", status);
+  }
+});
+
+test("P-12.5 nextStatus for a failed attempt names the fix slug it is given", () => {
+  assert.equal(nextStatus("open", [dated(attempt("failed"), "2026-11-28")], "demo-late-response"), "guard failed 2026-11-28: demo-late-response");
+});
+
+test("P-12.4 renderSection writes the property, the rule text, one line per bound, and the checks line", () => {
+  const text = renderSection("KI-1", [attempt("pass")]);
+  assert.match(text, /^## KI-1$/m);
+  assert.match(text, /^- Entry: KI-1$/m);
+  assert.match(text, /^- Property: One charge at most\.$/m);
+  assert.match(text, /^- Rule: AtMostOneCharge: AtMostOneCharge == charges <= 1$/m);
+  assert.match(text, /^- Bounds:\n  - `CONSTANTS`\n  - `UseKey = TRUE`\n  - `MaxAttempts = 2`\n/m);
+  assert.match(text, /^- Checks: safety invariant\(s\) within the stated bounds; a pass does not establish liveness$/m);
+  assert.match(text, /^- Current result: pass$/m);
+  assert.match(text, /^- Date: 2026-11-01$/m);
+  assert.doesNotMatch(text, /^- Reason:/m, "a pass has no reason line");
+  assert.match(text, /^- Negative controls:\n  - AtMostOneCharge <- Broken\.cfg \(constant UseKey\)$/m);
+  assert.match(text, /^- Evidence: demo\.guards\.evidence\/KI-1\/20261101T0000\d\dZ-001$/m);
+  assert.ok(text.endsWith("\n\n"));
+});
+
+test("P-12.4 a blocked attempt's section carries its reason; an attempt with no recorded rule says so", () => {
+  const text = renderSection("KI-1", [attempt("blocked", { reason: "Property.md not found in the model directory", rule_text: [], bounds: [], property: null, negative_controls: [] })]);
+  assert.match(text, /^- Current result: blocked$/m);
+  assert.match(text, /^- Reason: Property\.md not found in the model directory$/m);
+  assert.match(text, /^- Rule: \(none named\)$/m);
+  assert.match(text, /^- Bounds:\n  - \(none\)$/m);
+});
+
+test("P-12.8 renderSection shows a trace only when the latest attempt failed", () => {
+  assert.doesNotMatch(renderSection("KI-1", [attempt("failed"), attempt("pass")]), /^- Trace:/m);
+  const failed = renderSection("KI-1", [attempt("pass"), attempt("failed")]);
+  assert.match(failed, /^- Trace:\n\n```\nState 1: <Init>\ncharges = 0\n```$/m);
+  assert.match(failed, /^- Current result: failed$/m);
+});
+
+test("P-12.9 renderSection prints the binding of the latest attempt", () => {
+  const text = renderSection("KI-1", [attempt("pass", {
+    repos: [{ alias: null, path: "/r", build_head: "aaa", head: "bbb" }],
+    model_digest: "ccc",
+    configs: { "Normal.cfg": "ddd" },
+    checker: { mode: "local", jar_sha256: "eee", pinned: true, tla2tools: "1.7.4", runtime: "x" },
+    property: { sha256: "fff", sentence: "s", rules: [] },
+  })]);
+  const binding = text.slice(text.indexOf("- Binding:"), text.indexOf("- Negative controls:"));
+  assert.equal(binding, [
+    "- Binding:",
+    "  - build head aaa",
+    "  - HEAD bbb",
+    "  - model ccc",
+    "  - Normal.cfg ddd",
+    "  - checker eee pinned yes tla2tools 1.7.4",
+    "  - property fff",
+    "",
+  ].join("\n"));
+  const workspace = renderSection("KI-1", [attempt("pass", { repos: [{ alias: "api", build_head: "a1", head: "b1" }, { alias: "web", build_head: "a2", head: "b2" }] })]);
+  for (const line of ["  - api build head a1", "  - api HEAD b1", "  - web build head a2", "  - web HEAD b2"]) assert.ok(workspace.includes(`${line}\n`), line);
+  const unpinned = renderSection("KI-1", [attempt("blocked", { checker: { mode: "custom", jar_sha256: null, pinned: false, tla2tools: null, runtime: "custom" } })]);
+  assert.match(unpinned, /^ {2}- checker none pinned no tla2tools unknown$/m);
+});
+
+// the labels, against an oracle that shares nothing with the code: a sequence element is its kind, and a pass is labelled by
+// whether every later element is the very same kind of pass
+const KINDS = ["pass", "failed", "blocked", "pass-other-binding"];
+const sequences = (len) => (len === 0 ? [[]] : sequences(len - 1).flatMap((s) => KINDS.map((k) => [...s, k])));
+function build(kinds) {
+  return kinds.map((kind, i) => {
+    const id = `20261101T00000${i}Z-001`;
+    const outcome = kind === "pass-other-binding" ? "pass" : kind;
+    return attempt(outcome, { attempt: id, date: `2026-11-0${i + 1}`, ...(kind === "pass-other-binding" ? { model_digest: "other" } : {}) });
+  });
+}
+
+test("P-8.1 over all 84 sequences of length 1 to 3, the Status is guarded and the result is pass exactly when the latest attempt is a pass", () => {
+  let n = 0;
+  for (const len of [1, 2, 3]) for (const kinds of sequences(len)) {
+    n += 1;
+    const attempts = build(kinds);
+    const last = kinds.at(-1);
+    const isPass = last === "pass" || last === "pass-other-binding";
+    const status = nextStatus("guarded 2026-11-01", attempts, "demo-ki-1");
+    assert.equal(status.startsWith("guarded "), isPass, `${kinds.join(" > ")}: ${status}`);
+    assert.equal(/^- Current result: pass$/m.test(renderSection("KI-1", attempts)), isPass, kinds.join(" > "));
+  }
+  assert.equal(n, 84);
+});
+
+test("P-8.2 over all 84 sequences, an earlier pass is stale or superseded by what follows it and the latest attempt has no label", () => {
+  for (const len of [1, 2, 3]) for (const kinds of sequences(len)) {
+    const attempts = build(kinds);
+    const text = renderSection("KI-1", attempts);
+    const history = text.slice(text.indexOf("- History:"));
+    kinds.forEach((kind, i) => {
+      const id = attempts[i].attempt;
+      const line = history.split("\n").find((l) => l.includes(id));
+      if (i === kinds.length - 1) {
+        assert.equal(line, undefined, `${kinds.join(" > ")}: the latest attempt is not in the history`);
+        assert.match(text, new RegExp(`^- Evidence: .*${id}$`, "m"));
+        return;
+      }
+      const outcome = kind === "pass-other-binding" ? "pass" : kind;
+      let label = "";
+      if (outcome === "pass") label = kinds.slice(i + 1).every((later) => later === kind) ? " superseded" : " stale";
+      assert.equal(line, `  - ${id} ${outcome}${label}`, kinds.join(" > "));
+    });
+  }
+});
+
+test("P-8.3 a pass followed by a pass under the same binding is superseded; changing one binding component makes it stale", () => {
+  const same = renderSection("KI-1", [attempt("pass"), attempt("pass")]);
+  assert.match(same, /^ {2}- \S+ pass superseded$/m);
+  assert.match(same, /^- Current result: pass$/m);
+  const changes = {
+    "build head": { repos: [{ alias: null, path: "/r", build_head: "zzz", head: "bbb" }] },
+    HEAD: { repos: [{ alias: null, path: "/r", build_head: "aaa", head: "zzz" }] },
+    "model digest": { model_digest: "zzz" },
+    "a config sha": { configs: { "Normal.cfg": "zzz", "Broken.cfg": "ggg" } },
+    "checker runtime": { checker: { mode: "local", jar_sha256: "eee", pinned: true, tla2tools: "1.7.4", runtime: "openjdk 22" } },
+    "property sha": { property: { sha256: "zzz", sentence: "One charge at most.", rules: [] } },
+  };
+  for (const [name, over] of Object.entries(changes)) {
+    const text = renderSection("KI-1", [attempt("pass"), attempt("pass", over)]);
+    assert.match(text, /^ {2}- \S+ pass stale$/m, name);
+    assert.match(text, /^- Current result: pass$/m, name);
+  }
+});
+
+test("P-8.3 binding equality ignores key order inside configs and the checker", () => {
+  const text = renderSection("KI-1", [
+    attempt("pass", { configs: { "Normal.cfg": "ddd", "Broken.cfg": "ggg" } }),
+    attempt("pass", { configs: { "Broken.cfg": "ggg", "Normal.cfg": "ddd" } }),
+  ]);
+  assert.match(text, /^ {2}- \S+ pass superseded$/m);
+});
+
+// ===================================================================================================================
+// the CLI, on the step-2 sandbox with the fake checker
+// ===================================================================================================================
+
+const KI_FILE = [
+  "# Known issues: demo",
+  "",
+  "| KI | From | Trigger | Signal in production | Fix if it happens | Status |",
+  "|---|---|---|---|---|---|",
+  "| KI-2 | plan F-009 | a crash | stale card | re-send | open |",
+  "| KI-1 | plan F-011 | a retry after a timeout | two charges | send the same key | open |",
+  "",
+].join("\n");
+
+const PASS = ["Normal.cfg pass-normal", "Witness.cfg witness-reached", "Broken.cfg broken-violated"];
+const withNormal = (fx) => [`Normal.cfg ${fx}`, "Witness.cfg witness-reached", "Broken.cfg broken-violated"];
+const withWitness = (fx) => ["Normal.cfg pass-normal", `Witness.cfg ${fx}`, "Broken.cfg broken-violated"];
+
+const GIT_ENV = { GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.com", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.com" };
+const git = (cwd, ...args) => {
+  const r = spawnSync("git", ["-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", ...args], {
+    cwd, encoding: "utf8", env: { ...process.env, ...GIT_ENV, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null" },
+  });
+  assert.equal(r.status, 0, `git ${args.join(" ")}: ${r.stderr}`);
+  return r.stdout.trim();
+};
+
+const WRAPPER = (log) => `#!/bin/sh
+printf 'call %s\\n' "$*" >> ${JSON.stringify(log)}
+cp "$REPLAY_MAP" replay.map
+exec ${JSON.stringify(path.join(FX, "fake-tlc.sh"))} "$@"
+`;
+
+function sandbox() {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "guard-history-")));
+  const repo = path.join(root, "repo");
+  const outside = path.join(root, "outside");
+  fs.mkdirSync(path.join(outside, "tmp"), { recursive: true });
+  fs.mkdirSync(path.join(repo, "src"), { recursive: true });
+  fs.mkdirSync(path.join(repo, ".claude/specs"), { recursive: true });
+  fs.writeFileSync(path.join(repo, "src/app.txt"), "one\n");
+  fs.writeFileSync(path.join(repo, ".claude/specs/demo.known-issues.md"), KI_FILE);
+  git(repo, "init", "-q", "-b", "main");
+  git(repo, "add", "-A");
+  git(repo, "commit", "-q", "-m", "A");
+  const A = git(repo, "rev-parse", "HEAD");
+  fs.writeFileSync(path.join(repo, "src/app.txt"), "two\n");
+  git(repo, "commit", "-q", "-am", "B");
+  const B = git(repo, "rev-parse", "HEAD");
+  const specs = path.join(repo, ".claude/specs");
+  const tracker = path.join(outside, "tracker.json");
+  fs.writeFileSync(tracker, JSON.stringify({ kind: "implement", slug: "demo", status: "closed", outcome: "complete", repo, final_head: A }));
+  const log = path.join(outside, "calls.log");
+  const wrapper = path.join(outside, "checker.sh");
+  fs.writeFileSync(wrapper, WRAPPER(log), { mode: 0o755 });
+  let n = 0;
+  const maps = new Map();
+  const model = (id, replay = PASS, { files = {} } = {}) => {
+    const dir = path.join(specs, "demo.guards", id);
+    fs.rmSync(dir, { recursive: true, force: true });
+    fs.mkdirSync(dir, { recursive: true });
+    for (const f of fs.readdirSync(path.join(FX, "checkout"))) fs.copyFileSync(path.join(FX, "checkout", f), path.join(dir, f));
+    for (const [f, text] of Object.entries(files)) fs.writeFileSync(path.join(dir, f), text);
+    const map = path.join(outside, `replay-${++n}.map`);
+    fs.writeFileSync(map, replay.join("\n") + "\n");
+    maps.set(dir, map);
+    return dir;
+  };
+  const env = (dir, extra = {}) => {
+    const e = { ...process.env, TMPDIR: path.join(outside, "tmp"), TLC_CMD: wrapper, FAKE_FIXTURES: CAPTURED, ...(dir && maps.has(dir) ? { REPLAY_MAP: maps.get(dir) } : {}) };
+    for (const k of ["GUARD_RECORD_NOW", "TLC_EVIDENCE_DIR", "TLA2TOOLS_JAR", "TLC_FORCE_CONTAINER", "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"]) delete e[k];
+    return { ...e, ...extra };
+  };
+  const record = (id, dir, { extra = {}, node = [], fix } = {}) => {
+    const r = spawnSync("node", [...node, RECORD, specs, "demo", id, dir, tracker, ...(fix ? [fix] : [])], { encoding: "utf8", env: env(dir, extra) });
+    return { rc: r.status, out: r.stdout, err: r.stderr };
+  };
+  const evidenceRoot = (id) => path.join(specs, "demo.guards.evidence", id);
+  const attempts = (id) => (fs.existsSync(evidenceRoot(id)) ? orderAttempts(fs.readdirSync(evidenceRoot(id))) : []);
+  const result = (id, a = attempts(id).at(-1)) => JSON.parse(fs.readFileSync(path.join(evidenceRoot(id), a, "result.json"), "utf8"));
+  const kiFile = path.join(specs, "demo.known-issues.md");
+  const guardsFile = path.join(specs, "demo.guards.md");
+  const ki = () => fs.readFileSync(kiFile, "utf8");
+  const guards = () => fs.readFileSync(guardsFile, "utf8");
+  const row = (id) => ki().split("\n").find((l) => l.startsWith(`| ${id} |`));
+  const status = (id) => /\| ([^|]*) \|$/.exec(row(id))[1];
+  const setStatus = (id, text) => fs.writeFileSync(kiFile, ki().replace(new RegExp(`^(\\| ${id} \\|.*\\| )[^|]*( \\|)$`, "m"), `$1${text}$2`));
+  // an earlier credited attempt, planted as a result.json fixture (no test can run the pinned jar)
+  const plant = (id, { name = "20261101T000000Z-001", date = "2026-11-01", over = {} } = {}) => {
+    const dir = path.join(evidenceRoot(id), name);
+    fs.mkdirSync(dir, { recursive: true });
+    const res = {
+      ...attempt("pass", { attempt: name, entry: id, date, repos: [{ alias: null, path: repo, build_head: A, head: B, specs_changes: [], dirty_outside_specs: false }] }),
+      ...over,
+    };
+    fs.writeFileSync(path.join(dir, "result.json"), `${JSON.stringify(res, null, 2)}\n`);
+    return dir;
+  };
+  const guarded = (id) => { plant(id); setStatus(id, "guarded 2026-11-01"); };
+  const section = (id, text = guards()) => text.split(/^(?=## )/m).find((t) => t.startsWith(`## ${id}\n`));
+  return { root, repo, outside, specs, A, B, tracker, wrapper, model, env, record, attempts, result, ki, guards, guardsFile, kiFile, row, status, setStatus, plant, guarded, section, evidenceRoot, done: () => fs.rmSync(root, { recursive: true, force: true }) };
+}
+
+const BLOCKED_GUARDED = () => `guard blocked ${today()} (last pass 2026-11-01)`;
+
+// a blocked recheck of a planted pass: the Status is demoted and the section says blocked, with the planted pass stale in History
+function assertDemoted(s, id, reason, name = id) {
+  assert.equal(s.status(id), BLOCKED_GUARDED(), `${name}: Status`);
+  const sec = s.section(id);
+  assert.ok(sec, `${name}: section`);
+  assert.match(sec, /^- Current result: blocked$/m, name);
+  if (reason !== undefined) assert.ok(sec.split("\n").includes(`- Reason: ${reason}`), `${name}: Reason line (${reason}) in\n${sec}`);
+  assert.match(sec, /^ {2}- 20261101T000000Z-001 pass stale$/m, `${name}: the planted pass is stale`);
+}
+
+test("P-6.5 a planted credited attempt from the future: the recheck is blocked and demotes the Status to its last pass", () => {
+  const s = sandbox();
+  try {
+    const dir = s.model("KI-1");
+    s.plant("KI-1", { name: "20991231T000000Z-001" });
+    s.setStatus("KI-1", "guarded 2026-11-01");
+    const r = s.record("KI-1", dir);
+    assert.equal(r.rc, 2, r.err);
+    assert.deepEqual(s.attempts("KI-1"), ["20991231T000000Z-001", "20991231T000000Z-002"]);
+    assert.equal(s.status("KI-1"), BLOCKED_GUARDED());
+    const sec = s.section("KI-1");
+    assert.match(sec, /^- Current result: blocked$/m);
+    assert.match(sec, /^- Evidence: demo\.guards\.evidence\/KI-1\/20991231T000000Z-002$/m);
+    assert.match(sec, /^ {2}- 20991231T000000Z-001 pass stale$/m);
+  } finally { s.done(); }
+});
+
+test("P-7.5 a replay through the fake checker (holds or VIOLATED) on a guarded entry is blocked as unpinned and demotes the Status", () => {
+  const s = sandbox();
+  try {
+    s.guarded("KI-1");
+    const holds = s.record("KI-1", s.model("KI-1", PASS));
+    assert.equal(holds.rc, 2, holds.err);
+    assert.equal(s.result("KI-1").reason, "unpinned checker");
+    assertDemoted(s, "KI-1", "unpinned checker", "holds");
+    s.setStatus("KI-1", "guarded 2026-11-01");
+    const violated = s.record("KI-1", s.model("KI-1", withNormal("normal-violated")));
+    assert.equal(violated.rc, 2, violated.err);
+    assert.equal(s.result("KI-1").outcome, "blocked");
+    assert.equal(s.result("KI-1").reason, "unpinned checker");
+    assert.equal(s.status("KI-1"), BLOCKED_GUARDED(), "a VIOLATED replay through the fake never writes guard failed");
+    assert.match(s.section("KI-1"), /^- Reason: unpinned checker$/m);
+    assert.doesNotMatch(s.section("KI-1"), /^- Trace:/m);
+  } finally { s.done(); }
+});
+
+test("P-7.9 an untracked file outside .claude/specs blocks the recheck of a guarded entry and demotes its Status", () => {
+  const s = sandbox();
+  try {
+    s.guarded("KI-1");
+    fs.writeFileSync(path.join(s.repo, "src/new.txt"), "new\n");
+    const r = s.record("KI-1", s.model("KI-1"));
+    assert.equal(r.rc, 2, r.err);
+    assertDemoted(s, "KI-1", "uncommitted changes outside .claude/specs: src/new.txt");
+  } finally { s.done(); }
+});
+
+test("P-7.10 a violation replayed through a local, unpinned checker is blocked, not failed, and demotes a guarded Status exactly", () => {
+  const s = sandbox();
+  try {
+    const bin = path.join(s.outside, "bin");
+    fs.mkdirSync(bin);
+    // a fake java: `java -version` answers, `java ... tlc2.TLC <args>` runs the wrapped fake checker
+    fs.writeFileSync(path.join(bin, "java"), `#!/bin/sh
+if [ "\${1:-}" = -version ]; then echo 'openjdk version "21.0.1" 2026-01-01' >&2; exit 0; fi
+while [ $# -gt 0 ] && [ "$1" != tlc2.TLC ]; do shift; done; shift
+exec ${JSON.stringify(s.wrapper)} "$@"
+`, { mode: 0o755 });
+    const jar = path.join(s.outside, "not-pinned.jar");
+    fs.writeFileSync(jar, "not the pinned jar\n");
+    s.guarded("KI-1");
+    const dir = s.model("KI-1", withNormal("normal-violated"));
+    const e = s.env(dir, { PATH: `${bin}:${process.env.PATH}`, TLA2TOOLS_JAR: jar, XDG_CACHE_HOME: path.join(s.outside, "cache") });
+    delete e.TLC_CMD;
+    const r = spawnSync("node", [RECORD, s.specs, "demo", "KI-1", dir, s.tracker], { encoding: "utf8", env: e });
+    assert.equal(r.status, 2, r.stderr);
+    const res = s.result("KI-1");
+    assert.equal(res.outcome, "blocked");
+    assert.equal(res.reason, "unpinned checker");
+    assert.equal(res.checker.mode, "local");
+    assert.equal(s.status("KI-1"), BLOCKED_GUARDED(), "exactly this Status");
+    assertDemoted(s, "KI-1", "unpinned checker");
+  } finally { s.done(); }
+});
+
+test("P-7.11 both Property.md / Normal.cfg mismatches demote a guarded entry and leave an open entry open, each with a blocked section", () => {
+  const s = sandbox();
+  try {
+    const orig = (f) => fs.readFileSync(path.join(FX, "checkout", f), "utf8");
+    const mismatches = [
+      ["Property.md names Other, which Normal.cfg does not list", { "Property.md": orig("Property.md").replace("Rules: AtMostOneCharge", "Rules: AtMostOneCharge, Other") }],
+      ["Normal.cfg names Other, which Property.md does not list", { "Normal.cfg": orig("Normal.cfg").replace("INVARIANT AtMostOneCharge", "INVARIANTS AtMostOneCharge Other") }],
+    ];
+    for (const [reason, files] of mismatches) {
+      s.guarded("KI-1");
+      let r = s.record("KI-1", s.model("KI-1", PASS, { files }));
+      assert.equal(r.rc, 2, r.err);
+      assertDemoted(s, "KI-1", reason);
+      s.setStatus("KI-2", "open");
+      r = s.record("KI-2", s.model("KI-2", PASS, { files }));
+      assert.equal(r.rc, 2, r.err);
+      assert.equal(s.status("KI-2"), "open");
+      assert.ok(s.section("KI-2").split("\n").includes(`- Reason: ${reason}`));
+      assert.match(s.section("KI-2"), /^- Current result: blocked$/m);
+      fs.rmSync(s.evidenceRoot("KI-1"), { recursive: true });
+      fs.rmSync(s.evidenceRoot("KI-2"), { recursive: true });
+    }
+  } finally { s.done(); }
+});
+
+test("P-10.6 each model content block, on an entry planted guarded and on an open entry, is published as a blocked section with its reason", () => {
+  const s = sandbox();
+  try {
+    const orig = (f) => fs.readFileSync(path.join(FX, "checkout", f), "utf8");
+    const prop = (rules) => orig("Property.md").replace("Rules: AtMostOneCharge", rules);
+    const write = (f, text) => (d) => fs.writeFileSync(path.join(d, f), text);
+    const rm = (f) => (d) => fs.rmSync(path.join(d, f));
+    const cases = [
+      ["P-10.1", "Property.md not found in the model directory", rm("Property.md")],
+      ["P-10.4", (d) => `model directory ${d} not found`, (d) => fs.rmSync(d, { recursive: true })],
+      ["P-10.2", "Property.md names Other, which Normal.cfg does not list", write("Property.md", prop("Rules: AtMostOneCharge, Other"))],
+      ["P-10.3", "Normal.cfg names Other, which Property.md does not list", write("Normal.cfg", orig("Normal.cfg").replace("INVARIANT AtMostOneCharge", "INVARIANTS AtMostOneCharge Other"))],
+      ["P-10.5", "rule AtMostOneCharge is not defined in Rules.tla", (d) => {
+        fs.writeFileSync(path.join(d, "Rules.tla"), orig("Rules.tla").replace("AtMostOneCharge == charges <= 1\n", ""));
+        fs.appendFileSync(path.join(d, "Checkout.tla"), "\nAtMostOneCharge == charges <= 1\n");
+      }],
+      ["P-10.7 sentence", "Property.md lacks sentence", write("Property.md", "# Property\n\nRules: AtMostOneCharge\n")],
+      ["P-10.7 Assumptions", "Property.md lacks Assumptions", write("Property.md", "# Property\n\nOne charge at most.\n\nBounds: one purchase.\nRules: AtMostOneCharge\n")],
+      ["P-10.7 Bounds", "Property.md lacks Bounds", write("Property.md", "# Property\n\nOne charge at most.\n\nAssumptions: slow provider.\nRules: AtMostOneCharge\n")],
+      ["P-10.8 Rules.tla", "Rules.tla not found in the model directory", rm("Rules.tla")],
+      ["P-10.8 Normal.cfg", "Normal.cfg not found in the model directory", rm("Normal.cfg")],
+      ["P-10.8 Broken.cfg", "Broken.cfg not found in the model directory", rm("Broken.cfg")],
+    ];
+    assert.equal(cases.length, 11);
+    for (const [name, want, damage] of cases) {
+      for (const planted of [true, false]) {
+        fs.rmSync(s.evidenceRoot("KI-1"), { recursive: true, force: true });
+        const dir = s.model("KI-1");
+        damage(dir);
+        const reason = typeof want === "function" ? want(dir) : want;
+        if (planted) s.guarded("KI-1"); else s.setStatus("KI-1", "open");
+        const r = s.record("KI-1", dir);
+        const label = `${name} (${planted ? "guarded" : "open"})`;
+        assert.equal(r.rc, 2, `${label}: ${r.err}`);
+        if (planted) assertDemoted(s, "KI-1", reason, label);
+        else {
+          assert.equal(s.status("KI-1"), "open", label);
+          assert.ok(s.section("KI-1").split("\n").includes(`- Reason: ${reason}`), label);
+          assert.match(s.section("KI-1"), /^- Current result: blocked$/m, label);
+        }
+      }
+    }
+  } finally { s.done(); }
+});
+
+test("P-8.4 recheck sequences on a guarded entry: NOT CHECKED, a killed runner and a would-be violation each demote it, the planted pass stale", () => {
+  const s = sandbox();
+  try {
+    s.guarded("KI-1");
+    // the runner says NOT CHECKED (the witness is never reached)
+    let r = s.record("KI-1", s.model("KI-1", withWitness("witness-unreached")));
+    assert.equal(r.rc, 2, r.err);
+    assert.match(s.result("KI-1").reason, /witness never reached/);
+    assert.equal(s.status("KI-1"), BLOCKED_GUARDED());
+    assert.match(s.section("KI-1"), /^- Reason: .*witness never reached/m);
+    assert.match(s.section("KI-1"), /^ {2}- 20261101T000000Z-001 pass stale$/m);
+
+    // the runner is killed mid-run (the same fake as P-5.3)
+    s.setStatus("KI-1", "guarded 2026-11-01");
+    const killer = path.join(s.outside, "kill-runner-tlc");
+    fs.writeFileSync(killer, `#!/bin/sh
+head -c 512 "$FAKE_FIXTURES/pass-normal.out"
+p=$$; target=""
+n=0
+while [ "$p" -gt 1 ] && [ $n -lt 40 ]; do
+  cmd=$(ps -o command= -p "$p" 2>/dev/null)
+  case $cmd in
+    *"tlc-check.sh P-"*) target=$p ;;
+    *) [ -z "$target" ] || break ;;
+  esac
+  p=$(ps -o ppid= -p "$p" 2>/dev/null | tr -d ' ')
+  [ -n "$p" ] || break
+  n=$((n + 1))
+done
+[ -n "$target" ] || { echo "kill-runner-tlc: found no runner above pid $$" >&2; exit 98; }
+kill -9 "$target"
+`, { mode: 0o755 });
+    r = s.record("KI-1", s.model("KI-1"), { extra: { TLC_CMD: killer } });
+    assert.equal(r.rc, 2, r.err);
+    assert.equal(s.result("KI-1").reason, "runner killed by SIGKILL");
+    assert.equal(s.status("KI-1"), BLOCKED_GUARDED());
+    const sec = s.section("KI-1");
+    assert.match(sec, /^- Current result: blocked$/m);
+    assert.match(sec, /^- Reason: runner killed by SIGKILL$/m);
+    assert.match(sec, /^ {2}- 20261101T000000Z-001 pass stale$/m);
+    assert.equal((sec.match(/^ {2}- \S+ blocked$/gm) ?? []).length, 1, "the earlier NOT CHECKED attempt is listed as blocked");
+
+    // a replay that would be VIOLATED is blocked as unpinned, not failed
+    s.setStatus("KI-1", "guarded 2026-11-01");
+    r = s.record("KI-1", s.model("KI-1", withNormal("normal-violated")));
+    assert.equal(r.rc, 2, r.err);
+    assert.equal(s.result("KI-1").reason, "unpinned checker");
+    assert.equal(s.status("KI-1"), BLOCKED_GUARDED());
+  } finally { s.done(); }
+});
+
+test("P-8.5 the section's Evidence names the newest attempt dir: with eleven attempts, the -011 one", () => {
+  const s = sandbox();
+  try {
+    const dir = s.model("KI-1");
+    for (let i = 0; i < 11; i++) assert.equal(s.record("KI-1", dir, { extra: { GUARD_RECORD_NOW: "2026-11-28T10:20:30Z" } }).rc, 2);
+    assert.equal(s.attempts("KI-1").at(-1), "20261128T102030Z-011");
+    const sec = s.section("KI-1");
+    assert.match(sec, /^- Evidence: demo\.guards\.evidence\/KI-1\/20261128T102030Z-011$/m);
+    const lines = sec.split("\n").filter((l) => /^ {2}- 20261128T102030Z-\d+ blocked$/.test(l));
+    assert.equal(lines.length, 10, "the ten earlier attempts are the history, oldest first");
+    assert.match(lines[0], /-001 blocked$/);
+    assert.match(lines[9], /-010 blocked$/);
+  } finally { s.done(); }
+});
+
+test("P-12.3 rechecking one entry replaces only its own section and its own Status cell", () => {
+  const s = sandbox();
+  try {
+    s.guarded("KI-1");
+    assert.equal(s.record("KI-1", s.model("KI-1")).rc, 2);
+    assert.equal(s.record("KI-2", s.model("KI-2")).rc, 2);
+    const kiBefore = s.ki();
+    const guardsBefore = s.guards();
+    // an entry's whole marked range, from its `<!-- guard:ID:begin -->` line through its `<!-- guard:ID:end -->` line
+    const marked = (id, text) => {
+      const b = text.indexOf(`<!-- guard:${id}:begin -->\n`);
+      const e = text.indexOf(`<!-- guard:${id}:end -->\n`);
+      assert.ok(b >= 0 && e > b, `${id}: one begin marker line then its end marker line`);
+      return { range: text.slice(b, e + `<!-- guard:${id}:end -->\n`.length), outside: text.slice(0, b) + text.slice(e + `<!-- guard:${id}:end -->\n`.length) };
+    };
+    const marked2Before = marked("KI-2", guardsBefore);
+    assert.match(marked2Before.range, /^<!-- guard:KI-2:begin -->\n## KI-2\n/, "the planted KI-2 range opens with its marker");
+    const sec2 = s.section("KI-2");
+    const row2 = s.row("KI-2");
+    const row1 = s.row("KI-1");
+    s.setStatus("KI-1", "guarded 2026-11-01");   // a fresh `guarded` so the Status cell changes again
+    assert.equal(s.record("KI-1", s.model("KI-1")).rc, 2);
+    assert.equal(s.section("KI-2"), sec2, "KI-2's section is byte-identical");
+    assert.equal(marked("KI-2", s.guards()).range, marked2Before.range, "KI-2's whole range, from its begin marker line through its end marker line, is byte-identical");
+    assert.equal(count(s.guards(), "<!-- guard:KI-2:begin -->"), 1, "KI-2 keeps its one begin marker");
+    assert.equal(count(s.guards(), "<!-- guard:KI-2:end -->"), 1, "KI-2 keeps its one end marker");
+    assert.equal(marked("KI-1", s.guards()).outside, marked("KI-1", guardsBefore).outside, "every byte outside KI-1's marker pair is as it was");
+    assert.equal(s.row("KI-2"), row2, "KI-2's row is byte-identical");
+    const cell = (r) => r.replace(/\| [^|]*\|$/, "|");
+    assert.equal(cell(s.row("KI-1")), cell(row1), "KI-1's row differs only in its Status cell");
+    assert.notEqual(s.section("KI-1"), undefined);
+    assert.equal(s.ki().split("\n").filter((l) => !l.startsWith("| KI-1 |")).join("\n"), kiBefore.split("\n").filter((l) => !l.startsWith("| KI-1 |")).join("\n"), "every other line of the known-issues file is as it was");
+    const outside = (t) => t.replace(s.section("KI-1", t), "");
+    assert.equal(outside(s.guards()), outside(guardsBefore), "everything outside KI-1's section is as it was");
+    assert.notEqual(s.section("KI-1"), s.section("KI-1", guardsBefore), "KI-1's section was replaced");
+  } finally { s.done(); }
+});
+
+test("P-12.7 a blocked attempt and then a re-record leave exactly one section for the entry", () => {
+  const s = sandbox();
+  try {
+    const dir = s.model("KI-1");
+    assert.equal(s.record("KI-1", dir).rc, 2);
+    assert.equal(s.record("KI-1", dir).rc, 2);
+    assert.equal(s.guards().match(/^## KI-1$/gm).length, 1);
+    assert.match(s.section("KI-1"), /^ {2}- \S+ blocked$/m, "the first attempt is in the history");
+  } finally { s.done(); }
+});
+
+test("P-12.10 an unreadable attempt record is a blocked attempt in the history and never stops the publication", () => {
+  const s = sandbox();
+  try {
+    s.guarded("KI-1");
+    const bad = path.join(s.evidenceRoot("KI-1"), "20261102T000000Z-001");
+    fs.mkdirSync(bad);
+    fs.writeFileSync(path.join(bad, "result.json"), '{"schema_version": 1, "outcome": "pa');
+    const none = path.join(s.evidenceRoot("KI-1"), "20261103T000000Z-001");
+    fs.mkdirSync(none);   // no result.json at all
+    const r = s.record("KI-1", s.model("KI-1"));
+    assert.equal(r.rc, 2, r.err);
+    assert.equal(s.status("KI-1"), BLOCKED_GUARDED());
+    const sec = s.section("KI-1");
+    assert.match(sec, /^ {2}- 20261102T000000Z-001: blocked \(attempt record unreadable\)$/m);
+    assert.match(sec, /^ {2}- 20261103T000000Z-001: blocked \(attempt record unreadable\)$/m);
+    assert.match(sec, /^ {2}- 20261101T000000Z-001 pass stale$/m);
+    assert.match(sec, /^- Current result: blocked$/m);
+    assert.match(sec, /^- Reason: unpinned checker$/m);
+  } finally { s.done(); }
+});
+
+test("P-12.10 a result.json that cannot be read (an I/O error) is read as a blocked attempt, even where file modes are ignored", () => {
+  const s = sandbox();
+  try {
+    s.guarded("KI-1");
+    // a readable, valid pass dated after the planted one: were its read to succeed, History would call it a stale pass and the
+    // Status would name 2026-11-02 as the last pass. The read error is injected (EACCES from fs.readFileSync, not a file mode, so
+    // root is no exception), and the hook leaves a marker so the test knows the error really was raised for this file.
+    s.plant("KI-1", { name: "20261102T000000Z-001", date: "2026-11-02" });
+    const target = path.join(s.evidenceRoot("KI-1"), "20261102T000000Z-001", "result.json");
+    const marker = path.join(s.outside, "eacces.marker");
+    const hook = path.join(s.outside, "eacces-read.mjs");
+    fs.writeFileSync(hook, `import fs from "node:fs";
+const read = fs.readFileSync;
+fs.readFileSync = (file, ...args) => {
+  if (String(file) === ${JSON.stringify(target)}) {
+    fs.appendFileSync(${JSON.stringify(marker)}, "x");
+    throw Object.assign(new Error("EACCES: permission denied, open " + file), { code: "EACCES" });
+  }
+  return read(file, ...args);
+};
+`);
+    const r = s.record("KI-1", s.model("KI-1"), { node: ["--import", pathToFileURL(hook).href] });
+    assert.equal(r.rc, 2, r.err);
+    assert.ok(fs.existsSync(marker), "the injected read error was raised for the planted result.json");
+    const sec = s.section("KI-1");
+    assert.match(sec, /^ {2}- 20261102T000000Z-001: blocked \(attempt record unreadable\)$/m);
+    assert.doesNotMatch(sec, /20261102T000000Z-001 pass/, "the planted pass was not read");
+    assert.match(sec, /^ {2}- 20261101T000000Z-001 pass stale$/m);
+    assert.equal(s.status("KI-1"), BLOCKED_GUARDED(), "last pass is the one that could be read");
+  } finally { s.done(); }
+});
+
+test("the Status is written before the section: a failure between the two writes leaves a demoted Status, never a stale guarded", () => {
+  const s = sandbox();
+  try {
+    s.guarded("KI-1");
+    const hook = path.join(s.outside, "fail-guards-write.mjs");
+    fs.writeFileSync(hook, `import fs from "node:fs";
+const rename = fs.renameSync;
+fs.renameSync = (from, to) => { if (String(to).endsWith("demo.guards.md")) throw new Error("injected write failure"); return rename(from, to); };
+`);
+    const r = s.record("KI-1", s.model("KI-1"), { node: ["--import", pathToFileURL(hook).href] });
+    assert.equal(r.rc, 2);
+    assert.match(r.err, /^guard-record: internal error: injected write failure; the Status and section may still show the previous result; rerun to republish$/m);
+    assert.equal(s.status("KI-1"), BLOCKED_GUARDED(), "the Status was demoted first");
+    assert.equal(fs.existsSync(s.guardsFile), false, "the section was not written");
+    // the rerun publishes both
+    const again = s.record("KI-1", s.model("KI-1"));
+    assert.equal(again.rc, 2, again.err);
+    assert.equal(s.status("KI-1"), BLOCKED_GUARDED());
+    assert.match(s.section("KI-1"), /^- Current result: blocked$/m);
+  } finally { s.done(); }
+});
+
+test("an entry whose Status is not changed by the attempt keeps its row byte-identical, whatever its spacing", () => {
+  const s = sandbox();
+  try {
+    const odd = s.ki().replace("| two charges | send the same key | open |", "| two charges | send the same key |open|");
+    fs.writeFileSync(s.kiFile, odd);
+    assert.equal(s.record("KI-1", s.model("KI-1")).rc, 2);
+    assert.equal(s.ki(), odd);
+  } finally { s.done(); }
+});
+
+// ---- marker-based sections (operator ruling 2026-11-29): an entry's section is found only by the markers the recorder writes ----
+const begin = (id) => `<!-- guard:${id}:begin -->`;
+const end = (id) => `<!-- guard:${id}:end -->`;
+const count = (text, line) => text.split(/\r?\n/).filter((l) => l === line).length;
+
+test("renderSection wraps the whole section in its begin and end marker lines", () => {
+  const text = renderSection("KI-4", [attempt("pass")]);
+  const lines = text.split("\n");
+  assert.equal(lines[0], begin("KI-4"));
+  assert.equal(lines[1], "## KI-4");
+  assert.equal(lines.at(-3), end("KI-4"));
+  assert.equal(lines.at(-2) + lines.at(-1), "", "the section ends with a blank line after the end marker");
+});
+
+test("a trace line that looks like a marker or a heading cannot be taken for one", () => {
+  const trace = `${begin("KI-4")}\n${end("KI-4")}\n## KI-9\nplain`;
+  const text = renderSection("KI-4", [attempt("failed", { trace })]);
+  assert.equal(count(text, begin("KI-4")), 1);
+  assert.equal(count(text, end("KI-4")), 1);
+  assert.equal(count(text, "## KI-9"), 0);
+});
+
+test("a recheck replaces the entry's marked section, found past another entry's language-tagged fence", () => {
+  const s = sandbox();
+  try {
+    s.guarded("KI-1");
+    const neighbor = `# Guards: demo\n\n${begin("KI-2")}\n## KI-2\n\n\`\`\`text\nA note.\n\`\`\`\n${end("KI-2")}\n\n`;
+    fs.writeFileSync(s.guardsFile, `${neighbor}${begin("KI-1")}\n## KI-1\n- Current result: pass\n${end("KI-1")}\n\n`);
+    assert.equal(s.record("KI-1", s.model("KI-1")).rc, 2);
+    const g = s.guards();
+    assert.ok(g.startsWith(neighbor), "the other entry's section is byte-identical");
+    assert.equal(count(g, "## KI-1"), 1);
+    assert.equal(count(g, begin("KI-1")), 1);
+    assert.match(g, /^- Current result: blocked$/m);
+    assert.doesNotMatch(g, /^- Current result: pass$/m);
+  } finally { s.done(); }
+});
+
+test("a recheck replaces a marked section in a CRLF file and keeps its line endings", () => {
+  const s = sandbox();
+  try {
+    s.guarded("KI-1");
+    const before = `# Guards: demo\r\n\r\n${begin("KI-1")}\r\n## KI-1\r\n- Current result: pass\r\n${end("KI-1")}\r\n\r\n`;
+    fs.writeFileSync(s.guardsFile, before);
+    assert.equal(s.record("KI-1", s.model("KI-1")).rc, 2);
+    const g = s.guards();
+    assert.ok(g.startsWith("# Guards: demo\r\n\r\n"));
+    assert.equal(count(g, "## KI-1"), 1);
+    assert.doesNotMatch(g, /[^\r]\n/, "every line break is still CRLF");
+    assert.doesNotMatch(g, /^- Current result: pass\r?$/m);
+  } finally { s.done(); }
+});
+
+test("a heading inside another entry's text never diverts a recheck (headings are not read at all)", () => {
+  const s = sandbox();
+  try {
+    s.guarded("KI-1");
+    fs.writeFileSync(s.guardsFile, `# Guards: demo\n\n${begin("KI-1")}\n## KI-1\n- Current result: pass\n${end("KI-1")}\n\n`);
+    assert.equal(s.record("KI-1", path.join(s.root, "missing\n## KI-1\nmodel")).rc, 2);
+    assert.equal(count(s.guards(), "## KI-1"), 1);
+    assert.doesNotMatch(s.guards(), /^- Current result: pass$/m);
+  } finally { s.done(); }
+});
+
+// an unmarked legacy section, two pairs, or a begin without its end: nothing is published, the attempt is recorded as blocked with
+// a reason naming the problem, and a guarded Status is still demoted
+for (const [name, planted, reason] of [
+  ["an unmarked legacy section", "## KI-1\n- Current result: pass\n\n", "guards.md has an unmarked section for KI-1; wrap it in guard markers or delete it"],
+  ["two marker pairs", `${begin("KI-1")}\n## KI-1\n${end("KI-1")}\n\n${begin("KI-1")}\n## KI-1\n${end("KI-1")}\n\n`, "guards.md has 2 begin and 2 end guard markers for KI-1, not one pair; fix or delete them"],
+  ["a begin without an end", `${begin("KI-1")}\n## KI-1\n- Current result: pass\n\n`, "guards.md has 1 begin and 0 end guard markers for KI-1, not one pair; fix or delete them"],
+]) {
+  test(`${name} in the guards file publishes nothing, is recorded as blocked, and demotes a guarded Status`, () => {
+    const s = sandbox();
+    try {
+      s.guarded("KI-1");
+      const file = `# Guards: demo\n\n${planted}`;
+      fs.writeFileSync(s.guardsFile, file);
+      const r = s.record("KI-1", s.model("KI-1"));
+      assert.equal(r.rc, 2, r.err);
+      assert.equal(s.guards(), file, "the guards file is untouched");
+      assert.equal(s.status("KI-1"), BLOCKED_GUARDED());
+      const latest = s.result("KI-1");
+      assert.equal(latest.outcome, "blocked");
+      assert.ok(latest.reason.startsWith(reason), latest.reason);
+    } finally { s.done(); }
+  });
+}
+
+test("with no section and no heading for the entry, a new marked section is appended after the others", () => {
+  const s = sandbox();
+  try {
+    const other = `# Guards: demo\n\n${begin("KI-2")}\n## KI-2\n- Current result: pass\n${end("KI-2")}\n\n`;
+    fs.writeFileSync(s.guardsFile, other);
+    assert.equal(s.record("KI-1", s.model("KI-1")).rc, 2);
+    const g = s.guards();
+    assert.ok(g.startsWith(other));
+    assert.equal(count(g, begin("KI-1")), 1);
+    assert.equal(count(g, end("KI-1")), 1);
+  } finally { s.done(); }
+});
