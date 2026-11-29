@@ -551,6 +551,13 @@ const todoTitles = [];
 // writes them to .claude/specs/s01-property-reliability.known-issues.md): KI-2 is the all-skipped / all-pending / cached ordinary-mode
 // credit, KI-5 is the pipe without pipefail that hides a failed test. A todo naming any other issue is refused, so it fails the run.
 const KNOWN_ISSUES = Object.freeze(["KI-2", "KI-5"]);
+// The reason a known-issue todo prints after `# TODO` in the TAP output: the issue id, the known-issues file and what the issue is.
+const KNOWN_ISSUE_FILE = ".claude/specs/s01-property-reliability.known-issues.md";
+const KNOWN_ISSUE_WHAT = Object.freeze({
+  "KI-2": "an all-skipped, all-pending or cached log is credited in ordinary mode",
+  "KI-5": "a pipe without pipefail that hides a failing test is credited",
+});
+const todoReason = (ki) => `known issue ${ki} (${KNOWN_ISSUE_FILE}): ${KNOWN_ISSUE_WHAT[ki]}`;
 const todoProblem = (ki) => (KNOWN_ISSUES.includes(ki) ? null : `a todo property names ${JSON.stringify(ki)}, which is not an approved known issue (${KNOWN_ISSUES.join(", ")}; .claude/specs/s01-property-reliability.known-issues.md)`);
 function t(name, fn, options = {}) {
   test(name, options, guard.wrap(name, fn));
@@ -564,7 +571,7 @@ function property(pin, name, arb, predicate, { todo = false, ...options } = {}) 
   declaredProperties.push(name);
   const title = `${pin} ${name}`;
   if (todo) todoTitles.push(title);
-  test(title, { todo: Boolean(todo) }, guard.wrap(title, (ctx, end) => {
+  test(title, todo ? { todo: todoReason(todo) } : {}, guard.wrap(title, (ctx, end) => {
     startedProperties.add(name);
     try { runProperty(name, arb, predicate, { classOf, ...options }); if (todo) knownIssueOutcome.set(title, "held"); }
     catch (error) { if (todo) knownIssueOutcome.set(title, error?.pbtFailed === true ? "failed" : "broken"); throw error; }
