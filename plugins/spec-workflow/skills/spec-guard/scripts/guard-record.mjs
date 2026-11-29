@@ -161,6 +161,7 @@ const header = (slug) =>
   `# Guards: ${slug}\nRules checked after the build closed complete, one section per known issue. Written by the guard stage; each re-run replaces its own section.\n\n`;
 
 function fence(text) {
+  text = String(text);
   const longest = Math.max(2, ...(text.match(/`+/g) ?? []).map((s) => s.length));
   const f = "`".repeat(longest + 1);
   return `${f}\n${text}\n${f}`;
@@ -183,13 +184,20 @@ function readAttempts(entryDir, slug, id) {
   });
 }
 
-// the parts of an attempt that bind its result to what was checked
+// result.json is untrusted text: read every field defensively, and never let a value change the shape of the section
+const list = (v) => (Array.isArray(v) ? v : []);
+const obj = (v) => (v && typeof v === "object" && !Array.isArray(v) ? v : {});
+// one line, whatever the value holds: every kind of line break becomes a space
+const inline = (v) => String(v).replace(/[\r\n\v\f\u0085\u2028\u2029]+/g, " ");
+const validDate = (d) => (typeof d === "string" && /^\d{4}-\d{2}-\d{2}$/.test(d) ? d : null);
+
+// the parts of an attempt that bind its result to what was checked; the repos are keyed by alias, never by position
 const bindingOf = (a) => ({
-  repos: (a.repos ?? []).map((r) => [r.build_head ?? null, r.head ?? null]),
+  repos: new Map(list(a.repos).map((r) => [obj(r).alias ?? null, [obj(r).build_head ?? null, obj(r).head ?? null]])),
   model_digest: a.model_digest ?? null,
   configs: a.configs ?? null,
   checker: a.checker ?? null,
-  property: a.property?.sha256 ?? null,
+  property: obj(a.property).sha256 ?? null,
 });
 const sameBinding = (a, b) => isDeepStrictEqual(bindingOf(a), bindingOf(b));
 
@@ -202,38 +210,38 @@ function historyLabel(attempts, i) {
   return later.every((b) => b.outcome === "pass" && sameBinding(a, b)) ? " superseded" : " stale";
 }
 
-const shown = (v, none = "none") => (v === null || v === undefined || v === "" ? none : String(v));
+const shown = (v, none = "none") => (v === null || v === undefined || v === "" ? none : inline(v));
 
 // the entry's section from its attempts (oldest first); the latest attempt is the current result
 export function renderSection(id, attempts) {
   const last = attempts[attempts.length - 1];
-  const out = [`## ${id}`, `- Entry: ${id}`, `- Property: ${shown(last.property?.sentence, "(none recorded)")}`];
-  const rules = last.rule_text ?? [];
-  const bounds = last.bounds ?? [];
+  const out = [`## ${id}`, `- Entry: ${id}`, `- Property: ${shown(obj(last.property).sentence, "(none recorded)")}`];
+  const rules = list(last.rule_text).map(inline);
+  const bounds = list(last.bounds);
   out.push(`- Rule: ${rules.join("; ") || "(none named)"}`, "- Bounds:");
-  out.push(...(bounds.length ? bounds.map((b) => `  - \`${b}\``) : ["  - (none)"]));
+  out.push(...(bounds.length ? bounds.map((b) => `  - \`${inline(b)}\``) : ["  - (none)"]));
   out.push("- Checks: safety invariant(s) within the stated bounds; a pass does not establish liveness");
   out.push(`- Current result: ${last.outcome}`);
-  if (last.outcome === "blocked") out.push(`- Reason: ${last.reason}`);
+  if (last.outcome === "blocked") out.push(`- Reason: ${shown(last.reason, "(none recorded)")}`);
   out.push(`- Date: ${shown(last.date, "unknown")}`);
   out.push("- Binding:");
-  const repos = last.repos ?? [];
+  const repos = list(last.repos).map(obj);
   for (const r of repos) {
-    const at = r.alias ? `${r.alias} ` : "";
+    const at = r.alias ? `${inline(r.alias)} ` : "";
     out.push(`  - ${at}build head ${shown(r.build_head)}`, `  - ${at}HEAD ${shown(r.head)}`);
   }
   if (!repos.length) out.push("  - build head none", "  - HEAD none");
-  const c = last.checker ?? {};
+  const c = obj(last.checker);
   out.push(
     `  - model ${shown(last.model_digest)}`,
-    `  - Normal.cfg ${shown(last.configs?.["Normal.cfg"])}`,
+    `  - Normal.cfg ${shown(obj(last.configs)["Normal.cfg"])}`,
     `  - checker ${shown(c.jar_sha256)} pinned ${c.pinned ? "yes" : "no"} tla2tools ${shown(c.tla2tools, "unknown")}`,
-    `  - property ${shown(last.property?.sha256)}`,
+    `  - property ${shown(obj(last.property).sha256)}`,
   );
   out.push("- Negative controls:");
-  const controls = last.negative_controls ?? [];
-  out.push(...(controls.length ? controls.map((n) => `  - ${n.rule} <- ${n.config} (constant ${n.constant})`) : ["  - (none)"]));
-  out.push(`- Evidence: ${last.slug}.guards.evidence/${id}/${last.attempt}`);
+  const controls = list(last.negative_controls).map(obj);
+  out.push(...(controls.length ? controls.map((n) => `  - ${shown(n.rule)} <- ${shown(n.config)} (constant ${shown(n.constant)})`) : ["  - (none)"]));
+  out.push(`- Evidence: ${shown(last.slug)}.guards.evidence/${id}/${last.attempt}`);
   if (last.outcome === "failed") out.push("- Trace:", "", fence(last.trace ?? "(the checker printed no trace)"));
   const earlier = attempts.slice(0, -1);
   if (!earlier.length) out.push("- History: none");
@@ -251,24 +259,74 @@ export function renderSection(id, attempts) {
 export function nextStatus(currentStatus, attempts, fixSlug) {
   const last = attempts[attempts.length - 1];
   if (!last) return currentStatus;
-  const date = last.date ?? today();
+  const date = validDate(last.date) ?? today();
   if (last.outcome === "pass") return `guarded ${date}`;
   if (last.outcome === "failed") return `guard failed ${date}: ${fixSlug}`;
   if (!currentStatus.startsWith("guarded ")) return currentStatus;
-  const pass = attempts.filter((a) => a.outcome === "pass" && a.date).at(-1);
+  const pass = attempts.filter((a) => a.outcome === "pass" && validDate(a.date)).at(-1);
   const lastPass = pass ? pass.date : currentStatus.slice("guarded ".length).trim();
   return `guard blocked ${date} (last pass ${lastPass})`;
+}
+
+// the section headings the recorder wrote: lines that start with "## " outside a fenced trace. Every other value in a section is
+// one line behind a "- " or "  - " prefix (see renderSection), and the only multi-line value, the trace, sits in a fence longer
+// than any run of backticks in it, so no recorded text can start a heading. Lines are split on "\n" alone.
+function sectionStarts(text) {
+  const starts = [];
+  let closing = null;
+  let at = 0;
+  for (const line of text.split("\n")) {
+    if (closing !== null) { if (line === closing) closing = null; }
+    else if (/^`{3,}$/.test(line)) closing = line;
+    else if (line.startsWith("## ")) starts.push({ at, title: line });
+    at += line.length + 1;
+  }
+  return starts;
 }
 
 // replace this entry's section, or add it at the end; every other byte stays as it was
 function putSection(existing, slug, id, section) {
   if (existing === null) return header(slug) + section;
-  const starts = [...existing.matchAll(/^## .*$/gm)].map((m) => ({ at: m.index, title: m[0] }));
+  const starts = sectionStarts(existing);
   const mine = starts.findIndex((s) => s.title === `## ${id}`);
   if (mine < 0) return (existing.endsWith("\n\n") ? existing : existing.replace(/\n*$/, "\n\n")) + section;
   const from = starts[mine].at;
   const to = mine + 1 < starts.length ? starts[mine + 1].at : existing.length;
   return existing.slice(0, from) + section + existing.slice(to);
+}
+
+// ---- the publication lock: one exclusive lock file next to the two files, held across the read-modify-write of both ----
+const LOCK_WAIT_MS = 120000;
+const sleepMs = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+const alive = (pid) => {
+  try { process.kill(pid, 0); return true; } catch (err) { return err.code === "EPERM"; }
+};
+
+// a lock whose recorded holder is gone is removed (only if it is still the same lock)
+function dropStaleLock(lockFile) {
+  let held;
+  try { held = fs.readFileSync(lockFile, "utf8"); } catch { return; }
+  const pid = Number.parseInt(held, 10);
+  if (!Number.isInteger(pid) || pid <= 0 || alive(pid)) return;
+  try { if (fs.readFileSync(lockFile, "utf8") === held) fs.unlinkSync(lockFile); } catch { /* gone already */ }
+}
+
+function withLock(lockFile, fn) {
+  const deadline = Date.now() + LOCK_WAIT_MS;
+  for (;;) {
+    try { fs.closeSync(fs.openSync(lockFile, "wx")); break; } catch (err) {
+      if (err.code !== "EEXIST") throw err;
+      dropStaleLock(lockFile);
+      if (Date.now() > deadline) throw new Error(`timed out waiting for the publication lock ${lockFile}`);
+      sleepMs(20);
+    }
+  }
+  try {
+    fs.writeFileSync(lockFile, `${process.pid}\n`);
+    return fn();
+  } finally {
+    fs.rmSync(lockFile, { force: true });
+  }
 }
 
 
@@ -630,20 +688,24 @@ function main(argv) {
   // the section and the Status come from every attempt of the entry, this one included. Both are built before either is written;
   // the Status goes first, so a failure between the two writes leaves a demoted Status, never a stale `guarded`
   try {
-    const attempts = readAttempts(path.join(specsDir, `${slug}.guards.evidence`, id), slug, id);
     const guardsFile = path.join(specsDir, `${slug}.guards.md`);
-    const existing = fs.existsSync(guardsFile) ? fs.readFileSync(guardsFile, "utf8") : null;
-    const nowLines = fs.readFileSync(kiFile, "utf8").split("\n");
-    const nowRow = findRow(nowLines, id);
-    const was = statusOf(nowLines[nowRow]);
-    const status = nextStatus(was, attempts, fixSlug);
-    const section = renderSection(id, attempts);
-    const guardsText = putSection(existing, slug, id, section);
-    if (status !== was) {
-      nowLines[nowRow] = withStatus(nowLines[nowRow], status);
-      writeAtomic(kiFile, nowLines.join("\n"));
-    }
-    writeAtomic(guardsFile, guardsText);
+    // under the lock, every read is fresh: the entry's attempts, the known-issues file and the guards file
+    const status = withLock(path.join(specsDir, `${slug}.guards.lock`), () => {
+      const attempts = readAttempts(path.join(specsDir, `${slug}.guards.evidence`, id), slug, id);
+      const nowLines = fs.readFileSync(kiFile, "utf8").split("\n");
+      const nowRow = findRow(nowLines, id);
+      const was = statusOf(nowLines[nowRow]);
+      const next = nextStatus(was, attempts, fixSlug);
+      const section = renderSection(id, attempts);
+      const existing = fs.existsSync(guardsFile) ? fs.readFileSync(guardsFile, "utf8") : null;
+      const guardsText = putSection(existing, slug, id, section);
+      if (next !== was) {
+        nowLines[nowRow] = withStatus(nowLines[nowRow], next);
+        writeAtomic(kiFile, nowLines.join("\n"));
+      }
+      writeAtomic(guardsFile, guardsText);
+      return next;
+    });
     console.log(`guard-record: ${id} ${outcome}; Status: ${status}; section in ${guardsFile}; attempt ${attemptDir}`);
     return outcome === "pass" ? 0 : outcome === "failed" ? 1 : 2;
   } catch (err) {
