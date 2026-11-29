@@ -600,21 +600,35 @@ test("P-12.10 an unreadable attempt record is a blocked attempt in the history a
   } finally { s.done(); }
 });
 
-test("P-12.10 a result.json that cannot be opened (an I/O error) is read the same way", { skip: process.getuid?.() === 0 ? "root can read it" : false }, () => {
+test("P-12.10 a result.json that cannot be read (an I/O error) is read as a blocked attempt, even where file modes are ignored", () => {
   const s = sandbox();
   try {
     s.guarded("KI-1");
-    const locked = path.join(s.evidenceRoot("KI-1"), "20261102T000000Z-001");
-    fs.mkdirSync(locked);
-    const file = path.join(locked, "result.json");
-    fs.writeFileSync(file, "{}\n");
-    fs.chmodSync(file, 0o000);
-    try {
-      const r = s.record("KI-1", s.model("KI-1"));
-      assert.equal(r.rc, 2, r.err);
-      assert.match(s.section("KI-1"), /^ {2}- 20261102T000000Z-001: blocked \(attempt record unreadable\)$/m);
-      assert.equal(s.status("KI-1"), BLOCKED_GUARDED());
-    } finally { fs.chmodSync(file, 0o644); }
+    // a readable, valid pass dated after the planted one: were its read to succeed, History would call it a stale pass and the
+    // Status would name 2026-11-02 as the last pass. The read error is injected (EACCES from fs.readFileSync, not a file mode, so
+    // root is no exception), and the hook leaves a marker so the test knows the error really was raised for this file.
+    s.plant("KI-1", { name: "20261102T000000Z-001", date: "2026-11-02" });
+    const target = path.join(s.evidenceRoot("KI-1"), "20261102T000000Z-001", "result.json");
+    const marker = path.join(s.outside, "eacces.marker");
+    const hook = path.join(s.outside, "eacces-read.mjs");
+    fs.writeFileSync(hook, `import fs from "node:fs";
+const read = fs.readFileSync;
+fs.readFileSync = (file, ...args) => {
+  if (String(file) === ${JSON.stringify(target)}) {
+    fs.appendFileSync(${JSON.stringify(marker)}, "x");
+    throw Object.assign(new Error("EACCES: permission denied, open " + file), { code: "EACCES" });
+  }
+  return read(file, ...args);
+};
+`);
+    const r = s.record("KI-1", s.model("KI-1"), { node: ["--import", pathToFileURL(hook).href] });
+    assert.equal(r.rc, 2, r.err);
+    assert.ok(fs.existsSync(marker), "the injected read error was raised for the planted result.json");
+    const sec = s.section("KI-1");
+    assert.match(sec, /^ {2}- 20261102T000000Z-001: blocked \(attempt record unreadable\)$/m);
+    assert.doesNotMatch(sec, /20261102T000000Z-001 pass/, "the planted pass was not read");
+    assert.match(sec, /^ {2}- 20261101T000000Z-001 pass stale$/m);
+    assert.equal(s.status("KI-1"), BLOCKED_GUARDED(), "last pass is the one that could be read");
   } finally { s.done(); }
 });
 

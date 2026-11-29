@@ -169,6 +169,12 @@ function fence(text) {
 
 // ---- the entry's history: one result.json per attempt ----
 const UNREADABLE = "attempt record unreadable";
+// the date an attempt id carries (`20261102T000000Z-001` is 2026-11-02), or null when the name is not an attempt id; an attempt
+// whose record cannot be read is dated by this, never by the clock, so the same history always yields the same Status
+const attemptDate = (name) => {
+  const m = /^(\d{4})(\d{2})(\d{2})T\d{6}Z-\d{3,}$/.exec(String(name));
+  return m ? `${m[1]}-${m[2]}-${m[3]}` : null;
+};
 
 // every attempt of the entry in order, as its result.json object; an attempt whose result.json cannot be read for any reason
 // (missing, not JSON, no outcome, an I/O error) stands in as a blocked attempt, so one broken attempt cannot stop a publication
@@ -180,7 +186,7 @@ function readAttempts(entryDir, slug, id) {
       const doc = JSON.parse(fs.readFileSync(path.join(entryDir, attempt, "result.json"), "utf8"));
       if (doc && typeof doc === "object" && ["pass", "failed", "blocked"].includes(doc.outcome)) return { ...doc, attempt };
     } catch { /* unreadable, below */ }
-    return { entry: id, slug, attempt, outcome: "blocked", reason: UNREADABLE, date: null, unreadable: true };
+    return { entry: id, slug, attempt, outcome: "blocked", reason: UNREADABLE, date: attemptDate(attempt), unreadable: true };
   });
 }
 
@@ -259,7 +265,7 @@ export function renderSection(id, attempts) {
 export function nextStatus(currentStatus, attempts, fixSlug) {
   const last = attempts[attempts.length - 1];
   if (!last) return currentStatus;
-  const date = validDate(last.date) ?? today();
+  const date = validDate(last.date) ?? attemptDate(last.attempt) ?? "unknown";
   if (last.outcome === "pass") return `guarded ${date}`;
   if (last.outcome === "failed") return `guard failed ${date}: ${fixSlug}`;
   if (!currentStatus.startsWith("guarded ")) return currentStatus;
@@ -310,12 +316,13 @@ function putSection(existing, slug, id, section) {
 
 // ---- the publication lock: one exclusive lock file next to the two files, created with O_EXCL by the recorder that publishes and
 // held across the read-modify-write of both. The file records its holder: `<pid> <start ms> <token>`. A recorder publishes only
-// while it holds the lock it created itself: it never takes a lock over, breaks one, or ignores one. A lock held by a live
-// recorder is waited for, for at most LOCK_WAIT_MS on the monotonic clock (a publication takes milliseconds); a lock whose
-// holder is gone, or that cannot be read, is not waited for. Either way nothing is published and the reason names the lock file:
-// a crashed recorder's lock is deleted by hand.
+// while it holds the lock it created itself. It never takes a lock over, breaks one, or ignores one, and it never retries after
+// an error: on any error other than EEXIST creating the lock, on a failure writing the holder record, on a lock whose holder
+// record cannot be read or parsed, and on a lock whose holder is gone or is this very process (it cannot release the lock while
+// this call waits), nothing is published and the reason names the lock file; a crashed recorder's lock is deleted by hand.
+// The one wait is for another live recorder that is publishing right now (a publication takes milliseconds): at most
+// LOCK_WAIT_MS on the monotonic clock, polling that holder's lock, never past it.
 const LOCK_WAIT_MS = 5000;
-const LOCK_GRACE_MS = 1000;   // a lock just created may not have its holder record written yet
 const sleepMs = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 const mono = () => Number(process.hrtime.bigint() / 1000000n);
 const alive = (pid) => {
@@ -325,33 +332,40 @@ class LockBlocked extends Error {}
 
 // take the lock; returns the holder record, which releaseLock needs, or throws LockBlocked with the reason to record
 function acquireLock(lockFile) {
-  const unreadable = () => new LockBlocked(`publication lock unreadable: ${lockFile}; delete it if no recorder is running`);
+  const unreadable = (why) => new LockBlocked(`publication lock unreadable: ${lockFile}; delete it if no recorder is running${why ? ` (${why})` : ""}`);
   const begin = mono();
+  let waiting = false;   // a live recorder other than this one held the lock when it was last read
   for (;;) {
     let fd;
     try { fd = fs.openSync(lockFile, "wx"); } catch (err) {
-      if (err.code !== "EEXIST") throw new LockBlocked(`publication lock unreadable: ${lockFile}; delete it if no recorder is running (${err.code ?? err.message})`);
+      if (err?.code !== "EEXIST") throw unreadable(err?.code ?? err?.message);
       let held;
       try { held = fs.readFileSync(lockFile, "utf8"); } catch (rerr) {
-        if (rerr.code === "ENOENT") continue;   // released between the two calls
+        if (waiting && rerr?.code === "ENOENT") continue;   // that recorder released it
         throw unreadable();
       }
       const m = /^(\d+) (\d+)\b/.exec(held);
-      if (!m) {
-        if (mono() - begin > LOCK_GRACE_MS) throw unreadable();
-      } else {
+      if (!m) throw unreadable();
+      const pid = Number(m[1]);
+      if (pid === process.pid || !alive(pid) || mono() - begin > LOCK_WAIT_MS) {
         const since = new Date(Number(m[2]));
         const when = Number.isNaN(since.getTime()) ? m[2] : since.toISOString();
-        if (!alive(Number(m[1])) || mono() - begin > LOCK_WAIT_MS) {
-          throw new LockBlocked(`publication lock held by ${m[1]} since ${when}; delete ${lockFile} if that recorder is gone`);
-        }
+        throw new LockBlocked(`publication lock held by ${m[1]} since ${when}; delete ${lockFile} if that recorder is gone`);
       }
+      waiting = true;
       sleepMs(20);
       continue;
     }
     const holder = `${process.pid} ${Date.now()} ${crypto.randomBytes(6).toString("hex")}\n`;
-    try { fs.writeSync(fd, holder); } catch (err) { fs.closeSync(fd); fs.rmSync(lockFile, { force: true }); throw err; }
-    fs.closeSync(fd);
+    try {
+      fs.writeSync(fd, holder);
+    } catch (err) {
+      // the lock file is the one this call just created: remove it, and only it
+      try { fs.closeSync(fd); } catch { /* the write failure is the reason */ }
+      try { fs.unlinkSync(lockFile); } catch { /* gone already */ }
+      throw unreadable(err?.code ?? err?.message);
+    }
+    try { fs.closeSync(fd); } catch { /* the holder record is written */ }
     return holder;
   }
 }
