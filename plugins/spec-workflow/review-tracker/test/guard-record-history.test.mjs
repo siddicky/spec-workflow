@@ -551,12 +551,25 @@ test("P-12.3 rechecking one entry replaces only its own section and its own Stat
     assert.equal(s.record("KI-2", s.model("KI-2")).rc, 2);
     const kiBefore = s.ki();
     const guardsBefore = s.guards();
+    // an entry's whole marked range, from its `<!-- guard:ID:begin -->` line through its `<!-- guard:ID:end -->` line
+    const marked = (id, text) => {
+      const b = text.indexOf(`<!-- guard:${id}:begin -->\n`);
+      const e = text.indexOf(`<!-- guard:${id}:end -->\n`);
+      assert.ok(b >= 0 && e > b, `${id}: one begin marker line then its end marker line`);
+      return { range: text.slice(b, e + `<!-- guard:${id}:end -->\n`.length), outside: text.slice(0, b) + text.slice(e + `<!-- guard:${id}:end -->\n`.length) };
+    };
+    const marked2Before = marked("KI-2", guardsBefore);
+    assert.match(marked2Before.range, /^<!-- guard:KI-2:begin -->\n## KI-2\n/, "the planted KI-2 range opens with its marker");
     const sec2 = s.section("KI-2");
     const row2 = s.row("KI-2");
     const row1 = s.row("KI-1");
     s.setStatus("KI-1", "guarded 2026-11-01");   // a fresh `guarded` so the Status cell changes again
     assert.equal(s.record("KI-1", s.model("KI-1")).rc, 2);
     assert.equal(s.section("KI-2"), sec2, "KI-2's section is byte-identical");
+    assert.equal(marked("KI-2", s.guards()).range, marked2Before.range, "KI-2's whole range, from its begin marker line through its end marker line, is byte-identical");
+    assert.equal(count(s.guards(), "<!-- guard:KI-2:begin -->"), 1, "KI-2 keeps its one begin marker");
+    assert.equal(count(s.guards(), "<!-- guard:KI-2:end -->"), 1, "KI-2 keeps its one end marker");
+    assert.equal(marked("KI-1", s.guards()).outside, marked("KI-1", guardsBefore).outside, "every byte outside KI-1's marker pair is as it was");
     assert.equal(s.row("KI-2"), row2, "KI-2's row is byte-identical");
     const cell = (r) => r.replace(/\| [^|]*\|$/, "|");
     assert.equal(cell(s.row("KI-1")), cell(row1), "KI-1's row differs only in its Status cell");

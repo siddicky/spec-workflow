@@ -158,6 +158,9 @@ test("P-12.1 refusals (P-15.3): a build that is open, aborted or another slug's,
   try {
     const dir = s.model("KI-2", PASS);
     const kiBefore = s.read("demo.known-issues.md");
+    // an existing guards file with a marked sentinel section: a refusal must leave its complete bytes alone
+    const sentinel = "# Guards: demo\n\n<!-- guard:KI-7:begin -->\n## KI-7\n- Current result: pass\n- Note: sentinel, must survive every refusal\n<!-- guard:KI-7:end -->\n\n";
+    fs.writeFileSync(path.join(s.specs, "demo.guards.md"), sentinel);
     const base = JSON.parse(fs.readFileSync(s.tracker, "utf8"));
     const cases = [
       ["open", { ...base, status: "open", outcome: null }, "KI-2"],
@@ -168,7 +171,7 @@ test("P-12.1 refusals (P-15.3): a build that is open, aborted or another slug's,
     ];
     const check = (name, r) => {
       assert.equal(r.rc, 3, `${name}: exit ${r.rc}: ${r.err}`);
-      assert.equal(s.exists("demo.guards.md"), false, `${name}: no guards file`);
+      assert.equal(s.read("demo.guards.md"), sentinel, `${name}: the existing guards file is byte-identical to its seeded sentinel content`);
       assert.equal(s.exists("demo.guards.evidence"), false, `${name}: no attempt dir`);
       assert.equal(s.read("demo.known-issues.md"), kiBefore, `${name}: known-issues file untouched`);
       assert.deepEqual(s.markers(), [], `${name}: the checker never ran`);
@@ -185,6 +188,7 @@ test("P-12.1 refusals (P-15.3): a build that is open, aborted or another slug's,
     fs.rmSync(path.join(s.specs, "demo.known-issues.md"));
     const r = s.record("KI-2", dir);
     assert.equal(r.rc, 3, r.err);
+    assert.equal(s.read("demo.guards.md"), sentinel, "missing known-issues file: the existing guards file is byte-identical");
     assert.equal(s.exists("demo.guards.evidence"), false);
     assert.deepEqual(s.markers(), []);
   } finally { s.done(); }
