@@ -567,24 +567,35 @@ EOF
   esac
 }
 
+# pin_refusal <dir> <label>: sets PREFUSE (empty when TLC may run) and RULES, for every refusal that comes before any TLC run
+pin_refusal() {
+  PREFUSE="" RULES=""
+  for f in Rules.tla Normal.cfg Broken.cfg; do
+    [ -f "$1/$f" ] || { PREFUSE="$f not found in $2"; return; }
+  done
+  bad=$(first_irregular "$1")
+  [ -z "$bad" ] || { PREFUSE="$bad in $2 is a symlink or not a regular file; the model directory may hold regular files only"; return; }
+  [ -z "$(cfg_tool temporal "$1/Normal.cfg")" ] || { PREFUSE="Normal.cfg names a temporal PROPERTY: the guard checks safety invariants only"; return; }
+  RULES=$(cfg_tool names "$1/Normal.cfg")
+  [ -n "$RULES" ] || { PREFUSE="Normal.cfg names no INVARIANT"; return; }
+  if [ -n "${TLC_EVIDENCE_DIR:-}" ]; then
+    evp=$(phys_path "$TLC_EVIDENCE_DIR"); mdp=$(cd "$1" && pwd -P)
+    case "$evp/" in "$mdp/"*) PREFUSE="TLC_EVIDENCE_DIR is inside the model directory"; return ;; esac
+  fi
+}
+
 check_pin() {
   pin=$1 dir=$2 label=$3
-  for f in Rules.tla Normal.cfg Broken.cfg; do
-    [ -f "$dir/$f" ] || { not_checked "$pin" "$f not found in $label"; return; }
-  done
-  bad=$(first_irregular "$dir")
-  [ -z "$bad" ] || { not_checked "$pin" "$bad in $label is a symlink or not a regular file; the model directory may hold regular files only"; return; }
-  [ -z "$(cfg_tool temporal "$dir/Normal.cfg")" ] || { not_checked "$pin" "Normal.cfg names a temporal PROPERTY: the guard checks safety invariants only"; return; }
-  rules=$(cfg_tool names "$dir/Normal.cfg")
-  [ -n "$rules" ] || { not_checked "$pin" "Normal.cfg names no INVARIANT"; return; }
+  pin_refusal "$dir" "$label"
+  [ -z "$PREFUSE" ] || { not_checked "$pin" "$PREFUSE"; return; }
+  rules=$RULES
   EVDIR=""
   if [ -n "${TLC_EVIDENCE_DIR:-}" ]; then
-    evp=$(phys_path "$TLC_EVIDENCE_DIR"); mdp=$(cd "$dir" && pwd -P)
-    case "$evp/" in "$mdp/"*) not_checked "$pin" "TLC_EVIDENCE_DIR is inside the model directory"; return ;; esac
     EVDIR=${evp:-$TLC_EVIDENCE_DIR}
     mkdir -p "$EVDIR" 2>/dev/null
   fi
-  # the checker is prepared before the pin's first line, so its identity lines come before every "<pin>:" line
+  # the checker is prepared before the pin's first line (main prepares it before the first pin's), so its identity lines come
+  # before every "<pin>:" line
   modelline="$pin: model in $label, rule: $(printf '%s' "$rules" | tr '\n' ' ' | sed 's/ $//')"
   if ! prepare_runner; then say "$modelline"; not_checked "$pin" "$RUNNER_WHY"; return; fi
   say "$modelline"
@@ -639,6 +650,22 @@ EOF
 
   holds "$pin"
 }
+
+# the checker is prepared once, before any pin's first line, so its identity lines precede every "<pin>:" line in every
+# invocation, including one whose first pin is refused before TLC runs; a failure is reported per pin by check_pin
+# when some pin gets as far as TLC; a pin refused before TLC alone prepares nothing
+pp_run=""
+set -- "$@"
+if [ $# -eq 1 ]; then pin_refusal "$SELF" x; [ -n "$PREFUSE" ] || pp_run=1
+else
+  i=1
+  while [ $i -lt $# ]; do
+    eval "pd=\${$((i + 1))}"
+    pin_refusal "$pd" x; [ -n "$PREFUSE" ] || pp_run=1
+    i=$((i + 2))
+  done
+fi
+[ -z "$pp_run" ] || prepare_runner || true
 
 # the pairs
 if [ $# -eq 1 ]; then
