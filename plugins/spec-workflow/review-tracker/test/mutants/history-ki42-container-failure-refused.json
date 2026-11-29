@@ -1,0 +1,22 @@
+{
+  "id": "history-ki42-container-failure-refused",
+  "file": "server/impl.mjs",
+  "find": "      // a container check that ran and failed is a failed iteration, not a refused record (KI-42); anything else unproven refuses\n      const runtimeVerdict = s.runtime && claims.length ? laneRuntimeVerdict(s, implRuntimeTarget(s, lane.id, r.head_sha), claims) : null;\n      const runtimeEvidence = runtimeVerdict?.evidence ?? null;\n      const recipePath = path.join(repoPath(s, laneRepo(s, lane) ?? undefined), \".spec-ralph\", \"environment.json\");\n      const containerFailures = (runtimeVerdict?.failures ?? []).map((failure) => ({ ...failure, recipe_path: recipePath }));",
+  "replace": "      const runtimeEvidence = s.runtime && claims.length ? requireRuntimeClaims(s, implRuntimeTarget(s, lane.id, r.head_sha), claims) : null;",
+  "set": "history",
+  "note": "Reverses 617f005's container-failure branch of record_lane_iteration: a failed container check is refused as before.",
+  "fix": {
+    "commit": "617f005",
+    "ref": "617f0057f1a22b80fa0ec7af5f3d3b86e46a3255",
+    "defect": "KI-42: a container check that ran and failed was refused as an unproven record, so the lane got no failed iteration and no next prompt."
+  },
+  "expect": {
+    "outcome": "killed",
+    "by": {
+      "kind": "node-test",
+      "file": "container-failed-iteration.test.mjs",
+      "test": "P-1.1 a claim check that exits 1 in the container is recorded as a failed iteration and the lane iterates again",
+      "match": "OrbStack evidence required for AC-1"
+    }
+  }
+}

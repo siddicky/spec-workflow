@@ -1,0 +1,22 @@
+{
+  "id": "history-ki22-pass-record-generation",
+  "file": "server/environment.mjs",
+  "find": "export function writePassRecord(stateDir, repo, record, generation) {\n  if (typeof generation !== \"string\" || !generation) return null;\n  return withGenLock(stateDir, repo, () => {\n    if (currentPassGeneration(stateDir, repo) !== generation) return null;\n    const stored = { ...record, generation, repos: [...new Set((record.repos ?? []).map(String))].sort(), passed_at: new Date().toISOString() };\n    writeJson(passFile(stateDir, repo), stored);\n    return stored;\n  });",
+  "replace": "export function writePassRecord(stateDir, repo, record) {\n  const stored = { ...record, repos: [...new Set((record.repos ?? []).map(String))].sort(), passed_at: new Date().toISOString() };\n  writeJson(passFile(stateDir, repo), stored);\n  return stored;",
+  "set": "history",
+  "note": "Reverses 617f005: writePassRecord takes no generation and writes the record whether or not its preflight was replaced.",
+  "fix": {
+    "commit": "617f005",
+    "ref": "617f0057f1a22b80fa0ec7af5f3d3b86e46a3255",
+    "defect": "KI-22: a pass record was written whatever preflight wrote it, so a preflight that a newer one replaced while it ran could leave a record that authorized a build."
+  },
+  "expect": {
+    "outcome": "killed",
+    "by": {
+      "kind": "node-test",
+      "file": "preflight-generation.test.mjs",
+      "test": "P-4.2 a preflight that a newer preflight replaced while it ran reports ready false with the replaced item, leaves no pass record, and create_impl_run is refused",
+      "match": "\"ready\":true[\\s\\S]*true !== false"
+    }
+  }
+}
