@@ -27,6 +27,7 @@
 #   and exits 1 for an unknown group, for fewer cases than the group declares, for a failed case, and for a SKIP in `all`.
 # Scratch under /tmp/rt-tlc-check (the shard runner rewrites that path; TLC_CHECK_ROOT moves it for a private run).
 set -u
+SELF=${0:A}
 TD=${RT_TD:-${0:A:h}}
 RUNNER=${RT_RUNNER:-$TD/../../skills/spec-guard/scripts/tlc-check.sh}   # RT_RUNNER: a mutated copy, to see the test fail
 [[ -z ${RT_TD:-}${RT_RUNNER:-} ]] || print "test-tlc-check: overrides in effect: RT_TD=${RT_TD:-} RT_RUNNER=${RT_RUNNER:-}"
@@ -34,7 +35,7 @@ FX=$TD/fixtures/tlc
 
 # the groups, and how many cases each declares (the sum of the cases the script calls with `kase`)
 typeset -A DECLARED CASES
-DECLARED=(delta 18 per-rule 10 finished 22 evidence 11 identity 9 safety 6 pinned-jar 1 all 100)
+DECLARED=(delta 18 per-rule 11 finished 22 evidence 11 identity 9 safety 6 pinned-jar 1 all 101)
 ONLY=""
 case ${1:-} in
   "") ;;
@@ -680,6 +681,16 @@ mkmodel c pass-normal witness-reached broken-violated
 run P-3.1 models/c
 is "one rule: 3 TLC runs and one negative control line" "3 1" "$(calls) $(print -r -- "$OUT" | grep -c 'negative control:')"
 check "...it names Broken.cfg and the constant that differs" "P-3.1: negative control: AtMostOneCharge <- Broken.cfg (constant UseKey)" "$OUT"
+
+kase per-rule P-3.4 "--only per-rule prints how many cases it ran"
+if [[ -z ${TLCT_NESTED:-} ]]; then
+  # a second, private run of this group (its own scratch root); the nested run skips this case's assertions
+  NOUT=$(env -u RT_TD -u RT_RUNNER TLCT_NESTED=1 TLC_CHECK_ROOT=$T/nested-per-rule zsh $SELF --only per-rule 2>&1); NRC=$?
+  is "--only per-rule exits 0" 0 $NRC
+  matches "...and prints '<group>: <n> cases run' with n at least 3" '(^|'$'\n'')per-rule: ([3-9]|[1-9][0-9]+) cases run('$'\n'')' "$NOUT"
+  is "...it ran every case the group declares" "per-rule: ${DECLARED[per-rule]} cases run" "$(print -r -- "$NOUT" | grep -E '^per-rule: [0-9]+ cases run')"
+  rm -rf $T/nested-per-rule
+fi
 fi
 
 if sel finished; then

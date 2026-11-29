@@ -7,7 +7,9 @@
 # Exit 0 and "ac13-tlc: ok" only when both hold. The dispatcher's own output is always printed.
 unset RT_TD RT_RUNNER RT_SHARDS RT_ONLY TLC_CMD TLA2TOOLS_JAR TLC_FORCE_CONTAINER
 TD=${0:A:h}
-ROOT=$(git -C $TD rev-parse --show-toplevel 2>/dev/null) || { print "ac13-tlc: $TD is not inside a git repository"; exit 1 }
+# the repository root: git's answer, else (a copy whose .git is missing or points nowhere) four levels above this directory
+ROOT=$(git -C $TD rev-parse --show-toplevel 2>/dev/null) || ROOT=${TD:h:h:h:h}
+[[ -d $ROOT/plugins/spec-workflow ]] || { print "ac13-tlc: $TD is not inside the repository"; exit 1 }
 RUNNER=$TD/../../skills/spec-guard/scripts/tlc-check.sh
 RUNNER=${RUNNER:A}
 if [[ $RUNNER != ${ROOT:A}/* || ! -f $RUNNER ]]; then
