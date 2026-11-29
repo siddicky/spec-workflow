@@ -552,8 +552,8 @@ is "...exit 2, TLC ran for the normal and the witness config only" "2 2" "$RC $(
 lit P-2.5 "only UseKey changed, Label identical" "$LN" $'SPECIFICATION Spec\nCONSTANTS\n  UseKey = FALSE\n  MaxAttempts = 2\n  Label = "a b"\nINVARIANT AtMostOneCharge'
 is "the same string and one changed constant: holds" "P-3.1: holds" "$(last_line)"
 is "...with the negative control naming UseKey" 1 "$(occurs 'P-3.1: negative control: AtMostOneCharge <- Broken.cfg (constant UseKey)')"
-lit P-2.5 "a string holding comment openers and = and <-" $'SPECIFICATION Spec\nCONSTANTS\n  UseKey = TRUE\n  Label = "x \\* y (* z = <- w"\n  MaxAttempts = 2\nINVARIANT AtMostOneCharge' $'SPECIFICATION Spec\nCONSTANTS\n  UseKey = FALSE\n  Label = "x \\* y (* z = <- w"\n  MaxAttempts = 2\nINVARIANT AtMostOneCharge'
-is "a string with \\*, (*, = and <- inside it is read whole: holds" "P-3.1: holds" "$(last_line)"
+lit P-2.5 "a string holding comment openers and = and <-" $'SPECIFICATION Spec\nCONSTANTS\n  UseKey = TRUE\n  Label = "x * y (* z = <- w"\n  MaxAttempts = 2\nINVARIANT AtMostOneCharge' $'SPECIFICATION Spec\nCONSTANTS\n  UseKey = FALSE\n  Label = "x * y (* z = <- w"\n  MaxAttempts = 2\nINVARIANT AtMostOneCharge'
+is "a string with *, (*, = and <- inside it is read whole: holds" "P-3.1: holds" "$(last_line)"
 lit P-2.5 "a string with a tab against the same with a space" $'SPECIFICATION Spec\nCONSTANTS\n  UseKey = TRUE\n  Label = "a b"\n  MaxAttempts = 2\nINVARIANT AtMostOneCharge' $'SPECIFICATION Spec\nCONSTANTS\n  UseKey = FALSE\n  Label = "a\tb"\n  MaxAttempts = 2\nINVARIANT AtMostOneCharge'
 check "a tab is not a space inside a string: two constants changed" "changes 2 constants" "$(last_line)"
 lit P-2.5 "an unterminated string in Broken.cfg" "$LN" $'SPECIFICATION Spec\nCONSTANTS\n  UseKey = FALSE\n  MaxAttempts = 2\n  Label = "a b\nINVARIANT AtMostOneCharge'
@@ -610,6 +610,15 @@ grammar P-2.5 "a Broken.cfg with two bindings on one line" $'SPECIFICATION Spec\
 grammar P-2.5 "a Broken.cfg that binds a constant twice" $'SPECIFICATION Spec\nCONSTANTS\n  UseKey = FALSE\n  MaxAttempts = 2\n  MaxAttempts = 3\nINVARIANT AtMostOneCharge' "line 5 (MaxAttempts = 3): MaxAttempts is bound twice"
 grammar P-2.5 "a Broken.cfg with an inline directive after a constant" $'SPECIFICATION Spec\nCONSTANTS\n  UseKey = FALSE CHECK_DEADLOCK FALSE\n  MaxAttempts = 2\nINVARIANT AtMostOneCharge' "line 3 (UseKey = FALSE CHECK_DEADLOCK FALSE): an inline directive keyword (CHECK_DEADLOCK)"
 grammar P-2.5 "a Broken.cfg with a (* block comment inside CONSTANTS" $'SPECIFICATION Spec\nCONSTANTS\n  UseKey = FALSE\n  (* the bounds *)\n  MaxAttempts = 2\nINVARIANT AtMostOneCharge' "line 4 ((* the bounds *)): a (* block comment"
+VALUE_TAIL='a value outside the allowed forms'
+# the value of a binding is an allowlist (an integer, TRUE/FALSE, a name that is no cfg keyword, a "string" without a quote, backslash
+# or brace, or a flat set of those, and nothing after it): text whose tokens this reader and the TLC lexer could split differently is refused
+grammar P-2.5 "a Broken.cfg whose set literal runs into a directive: {FALSE}CHECK_DEADLOCK FALSE" $'SPECIFICATION Spec\nCONSTANTS\n  UseKey = {FALSE}CHECK_DEADLOCK FALSE\n  MaxAttempts = 2\nINVARIANT AtMostOneCharge' "line 3 (UseKey = {FALSE}CHECK_DEADLOCK FALSE): $VALUE_TAIL"
+grammar P-2.5 "a Broken.cfg whose integer runs into a directive: 1INVARIANT X" $'SPECIFICATION Spec\nCONSTANTS\n  UseKey = FALSE\n  MaxAttempts = 1INVARIANT X\nINVARIANT AtMostOneCharge' "line 4 (MaxAttempts = 1INVARIANT X): $VALUE_TAIL"
+grammar P-2.5 "a Broken.cfg whose string runs into a directive: \"a\"PROPERTY P" $'SPECIFICATION Spec\nCONSTANTS\n  UseKey = FALSE\n  MaxAttempts = 2\n  Label = "a"PROPERTY P\nINVARIANT AtMostOneCharge' "line 5 (Label = \"a\"PROPERTY P): an inline directive keyword (PROPERTY)"
+grammar P-2.4 "a Broken.cfg with a nested set {{1}}" $'SPECIFICATION Spec\nCONSTANTS\n  UseKey = FALSE\n  MaxAttempts = {{1}}\nINVARIANT AtMostOneCharge' "line 4 (MaxAttempts = {{1}}): $VALUE_TAIL"
+grammar P-2.4 "a Broken.cfg whose value is followed by a trailing token" $'SPECIFICATION Spec\nCONSTANTS\n  UseKey = FALSE\n  MaxAttempts = 2 3\nINVARIANT AtMostOneCharge' "line 4 (MaxAttempts = 2 3): $VALUE_TAIL"
+grammar P-2.4 "a Broken.cfg with a backslash inside a string" $'SPECIFICATION Spec\nCONSTANTS\n  UseKey = FALSE\n  MaxAttempts = 2\n  Label = "a\\\\b"\nINVARIANT AtMostOneCharge' "line 5 (Label = \"a\\\\b\"): $VALUE_TAIL"
 kase delta P-2.5 "a Normal.cfg that overrides a constant is refused before any TLC run"
 mkmodel c pass-normal witness-reached broken-violated
 printf '%s\n' 'SPECIFICATION Spec' 'CONSTANTS' '  UseKey = TRUE' '  MaxAttempts <- [Checkout] OtherAttempts' 'INVARIANT AtMostOneCharge' > $T/models/c/Normal.cfg

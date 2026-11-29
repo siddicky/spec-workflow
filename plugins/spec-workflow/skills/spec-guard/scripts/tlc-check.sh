@@ -361,8 +361,43 @@ cfg_tool() {
         if (index(t, "[") || index(t, "]")) return refuse("a [Module] scope")
         if (t !~ /^[A-Za-z0-9_.,{}<>-]+$/) return refuse("a token the grammar does not model (" t ")")
       }
+      if (!binding_ok(btext)) return refuse("a value outside the allowed forms")
       if (nm in seen) return refuse(nm " is bound twice")
       seen[nm] = 1
+    }
+    # the length of the scalar value at the start of s (0: none): an integer, a bare name that is not a cfg keyword, or a
+    # "string" with no quote, backslash or brace inside. A caller checks what follows it.
+    function scalar_len(s,   w) {
+      if (match(s, /^"[^"\\{}]*"/)) return RLENGTH
+      if (match(s, /^-?[0-9]+/)) return RLENGTH
+      if (match(s, /^[A-Za-z_][A-Za-z0-9_]*/)) { w = substr(s, 1, RLENGTH); return (w in iskw) ? 0 : RLENGTH }
+      return 0
+    }
+    # v is one scalar, or one flat set of scalars ({} included), and nothing else: the only text whose tokens cannot differ
+    # between this reader and the TLC lexer
+    function value_ok(v,   p, l, c, n) {
+      n = length(v)
+      if (substr(v, 1, 1) != "{") { l = scalar_len(v); return (l > 0 && l == n) }
+      p = 2
+      while (substr(v, p, 1) == " " || substr(v, p, 1) == "\t") p++
+      if (substr(v, p, 1) == "}") return (p == n)
+      while (1) {
+        l = scalar_len(substr(v, p)); if (l == 0) return 0
+        p += l
+        while (substr(v, p, 1) == " " || substr(v, p, 1) == "\t") p++
+        c = substr(v, p, 1)
+        if (c == "}") return (p == n)
+        if (c != ",") return 0
+        p++
+        while (substr(v, p, 1) == " " || substr(v, p, 1) == "\t") p++
+      }
+    }
+    # t is the whole text of one binding line: optional spaces, Name, =, one value, optional spaces, end of line
+    function binding_ok(t,   v) {
+      sub(/[ \t\r]+$/, "", t)
+      if (!match(t, /^[ \t]*[A-Za-z_][A-Za-z0-9_]*[ \t]*=[ \t]*/)) return 0
+      v = substr(t, RLENGTH + 1)
+      return value_ok(v)
     }
     function lint_line(   f, i, first, inconst) {
       if (lastbad) return                       # an unterminated string: norm reports it as unreadable
@@ -384,12 +419,14 @@ cfg_tool() {
           return
         }
         for (i = 1; i <= ncm; i++) if (cmpos[i] > 0) return refuse(cmk[i] == "(*" ? "a (* block comment" : "a trailing comment")
+        btext = substr(out, index(out, first) + length(first))
         if (f < nt) binding(f + 1)
         return
       }
       if (!inconst) return
       if (startcom) return refuse("a block comment still open")
       for (i = 1; i <= ncm; i++) return refuse(cmk[i] == "(*" ? "a (* block comment" : "a trailing comment")
+      btext = out
       binding(f)
     }
     BEGIN {
