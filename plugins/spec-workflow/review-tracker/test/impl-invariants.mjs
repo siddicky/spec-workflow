@@ -14,16 +14,13 @@ const closed = (t) => t.status === "skipped";
 const findingsOf = (t) => (Array.isArray(t.finding_ids) && t.finding_ids.length ? t.finding_ids : t.finding_id ? [t.finding_id] : []);
 const passed = (c) => c.exit === 0 || c.delta_ok === true;
 
-// The ledger also keeps, as properties of the Map (its entries stay the checks), what invariants 7-9 compare against
-// the state before: every finding seen with an owner, and each lane's last status, iteration and attempt ids. Those
-// invariants read the ledger as it was before this state: call record(ledger, s, { checksOnly: true }), then
+// The ledger also keeps, as properties of the Map (its entries stay the checks), what invariant 8 compares against
+// the state before: each lane's last status, iteration and attempt ids. That
+// invariant reads the ledger as it was before this state: call record(ledger, s, { checksOnly: true }), then
 // checkInvariants, then record(ledger, s).
 export function record(ledger, s, { checksOnly = false } = {}) {
   for (const t of s.tasks) if ((t.source === "plan" || t.source === "proposed") && !ledger.has(t.id) && !closed(t)) ledger.set(t.id, (t.local_checks ?? []).map((c) => ({ ac: c.ac ?? null, cmd: c.cmd })));
   if (checksOnly) return ledger;
-  ledger.findings ??= new Set();
-  for (const t of s.tasks) for (const f of findingsOf(t)) ledger.findings.add(f);
-  for (const f of Object.keys(s.unowned_findings ?? {})) ledger.findings.add(f);
   ledger.lanes ??= new Map();
   for (const l of s.lanes ?? []) {
     const was = ledger.lanes.get(l.id);
@@ -132,11 +129,11 @@ export function checkInvariants(s, ledger = new Map(), opts = {}) {
   for (const w of s.waves ?? []) if (w.merge && (w.merge.seq ?? 0) > (s.seq ?? 0)) bad.push(`wave ${w.n} merge carries a number beyond the run's sequence`);
 
   // Review of invariants 7-9 and the manifest's held-branch rule (S01 step 2): none reads impl.mjs. 7 is stated in docs/how-it-works.md
-  // (Route: "two tasks that declare the same file never share a wave"). 8 and 9 rest on the tool contract as clients see it: a lane
+  // (Route: "two tasks that declare the same file never share a wave"). 8 rests on the tool contract as clients see it: a lane
   // whose iteration was returned to routing or superseded takes no further record_lane_iteration, and the result of one attempt is
-  // never taken for another's (hence a new attempt id per dispatch); a gate finding is carried by a task or recorded unowned (the
-  // unowned_findings record), never dropped. The held-branch rule follows from resolve_task / record_wave_merge: a branch an open
-  // repair task holds is merged only through that repair. None of 1-6 was removed or loosened by this import.
+  // never taken for another's (hence a new attempt id per dispatch). 9 is only what resolve_task's description states (see there).
+  // The held-branch rule follows from resolve_task / record_wave_merge: a branch an open repair task holds is merged only through
+  // that repair. None of 1-6 was removed or loosened by this import.
   // 7. no two tasks of one routed wave declare a common file (they would edit it side by side)
   for (const w of s.waves ?? []) {
     const by = new Map();
@@ -157,8 +154,12 @@ export function checkInvariants(s, ledger = new Map(), opts = {}) {
     if (dispatched && (!l.attempt_id || was.attempts.has(l.attempt_id))) bad.push(`lane ${l.id} was dispatched again (iteration ${l.current_iter}) on attempt id ${l.attempt_id ?? "none"}, which is not new`);
   }
 
-  // 9. a finding once owned never vanishes: it stays with a task (open, done or closed by the gate) or is recorded unowned
-  for (const f of ledger.findings ?? []) if (!owners.has(f) && !s.unowned_findings?.[f]) bad.push(`${f} vanished: no task owns it and it is not recorded as unowned`);
+  // 9. what resolve_task hands over stays accounted for. The tool description of resolve_task (server/impl.mjs, "Close a task ...
+  //    handing everything it holds over") says a closed task's gate findings go to by_task (landed_by / superseded_by: "by_task is
+  //    their single owner") or become unowned (on_base / waived: "each finding is unowned"), and impl_status describes `resolution.handed`
+  //    as "what the task held when it was closed and where that went". So every finding a closed task records as handed is, afterwards,
+  //    listed by a task or recorded in unowned_findings. (Nothing is claimed here for a finding that never passed through a closed task.)
+  for (const t of s.tasks.filter(closed)) for (const f of t.resolution?.handed?.findings ?? []) if (!owners.has(f) && !s.unowned_findings?.[f]) bad.push(`${f} was handed over by closed task ${t.id} and is neither owned by a task nor recorded as unowned`);
 
   // 6. complete is offered or accepted only when nothing changed after the latest recorded merge and no obligation
   //    is unmet: no open task, a clean latest merge with nothing deferred and an OPEN gate, and every acceptance

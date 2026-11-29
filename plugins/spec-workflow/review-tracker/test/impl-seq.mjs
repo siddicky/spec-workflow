@@ -640,8 +640,8 @@ async function runSequence(B, seed, replay = null, { quiet = false } = {}) {
   const rid = await B.newRun(dir, makePlan(r), caps);
   const ledger = new Map();
   // probe() takes its calls back, and the ledger with them
-  const copyLedger = (l) => ({ entries: [...l], findings: new Set(l.findings ?? []), lanes: new Map([...(l.lanes ?? [])].map(([k, v]) => [k, { ...v, attempts: new Set(v.attempts) }])) });
-  const restoreLedger = (l, c) => { l.clear(); for (const [k, v] of c.entries) l.set(k, v); l.findings = c.findings; l.lanes = c.lanes; };
+  const copyLedger = (l) => ({ entries: [...l], lanes: new Map([...(l.lanes ?? [])].map(([k, v]) => [k, { ...v, attempts: new Set(v.attempts) }])) });
+  const restoreLedger = (l, c) => { l.clear(); for (const [k, v] of c.entries) l.set(k, v); l.lanes = c.lanes; };
   let headN = 0;
   let status = null; // the latest impl_status
 
@@ -851,18 +851,34 @@ async function runSequence(B, seed, replay = null, { quiet = false } = {}) {
       await call("record_lane_attest", { lane_id: m[1] });
     } else if ((m = hint.match(/^reset_lane (L-\d+) then assign_lane_iteration (T-\d+)/))) {
       await call("reset_lane", { lane_id: m[1] });
-      // FINDING (reported, server unchanged): nextWithPause filters hints by their first word, so a paused run still
-      // offers this compound hint although its assign_lane_iteration half refuses until unpause_impl_run
-      if (st().pause) hit("finding: a paused run offers reset_lane then assign_lane_iteration");
-      else await call("assign_lane_iteration", { task_id: m[2] });
+      if (st().pause) {
+        // FINDING (reported, server unchanged): nextWithPause filters hints by their first word, so a paused run still
+        // offers this compound hint although its assign_lane_iteration half refuses until unpause_impl_run. What the
+        // docs say of a paused run is asserted in full: the assign half is refused, next[0] is the unpause call, and
+        // once unpaused the same assignment is accepted.
+        hit("finding: a paused run offers reset_lane then assign_lane_iteration");
+        const tried = await call("assign_lane_iteration", { task_id: m[2] }, { mayRefuse: true });
+        if (!tried.refused) fail("a paused run accepted assign_lane_iteration");
+        else if (!/is paused/.test(tried.refused)) fail(`a paused run refused assign_lane_iteration for another reason: ${tried.refused.slice(0, 160)}`);
+        if (!status.next[0].startsWith("unpause_impl_run ")) fail(`a paused run's next[0] after reset_lane is not the unpause call: ${status.next[0].slice(0, 160)}`);
+        await call("unpause_impl_run", {});
+        pausedFrom = null;
+      }
+      await call("assign_lane_iteration", { task_id: m[2] });
     } else if (hint.startsWith("assign_wave_merge")) await call("assign_wave_merge", {});
     else if (hint.startsWith("run the wave-merge command")) {
       // a runner that failed as a whole leaves a result record_wave_merge refuses: the hint must then change
       if (mergeResult(s)) await call("record_wave_merge", {});
       else {
         await call("impl_status", {});
-        // a paused run leads with the unpause call and leaves the assign_* calls out until then
-        if (!st().pause && !status.next[0].startsWith("assign_wave_merge again")) fail(`after a failed wave-merge run next[0] is not the re-assignment: ${status.next[0].slice(0, 160)}`);
+        if (st().pause) {
+          // README: while paused next[] leads with the unpause call and leaves the assign_* calls out until then
+          if (!status.next[0].startsWith("unpause_impl_run ")) fail(`a paused run's next[0] after a failed wave-merge run is not the unpause call: ${status.next[0].slice(0, 160)}`);
+          if (status.next.some((h) => /^assign_wave_merge/.test(h))) fail("a paused run names assign_wave_merge, which it refuses");
+          await call("unpause_impl_run", {});
+          pausedFrom = null;
+        }
+        if (!status.next[0].startsWith("assign_wave_merge again")) fail(`after a failed wave-merge run next[0] is not the re-assignment: ${status.next[0].slice(0, 160)}`);
       }
     } else if (hint === "open_wave_gate") await call("open_wave_gate", {});
     else if (hint.startsWith("land carried_findings")) await call("record_wave_gate", await gateWork(s));
@@ -1091,7 +1107,8 @@ async function shrinkFailure(B, seed, tape, log, spans, cls) {
 
 const t0 = Date.now();
 // read before the backend starts: the in-process backend keeps every file under WORK in memory from then on
-const readTape = (file) => ({ file, ...JSON.parse(fs.readFileSync(file, "utf8")) });
+// the entry id is the filename: set after the spread so a tape's own `file` field cannot rename it
+const readTape = (file) => ({ ...JSON.parse(fs.readFileSync(file, "utf8")), file });
 const JOBS = arg("tape") ? [readTape(path.resolve(arg("tape")))]
   : arg("corpus") ? fs.readdirSync(path.resolve(arg("corpus"))).filter((f) => f.endsWith(".json")).sort().map((f) => readTape(path.join(path.resolve(arg("corpus")), f)))
   : SEEDS.map((seed) => ({ seed, gen: GEN_ARG, tape: null }));

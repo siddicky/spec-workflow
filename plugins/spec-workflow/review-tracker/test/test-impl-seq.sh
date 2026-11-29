@@ -23,7 +23,8 @@ INPROC=${SEQ_INPROC:-400}   # sequences in-process (seeds 1..)
 REAL=(${=SEQ_REAL:-5081 5084 5090})
 
 pass=0; fail=0
-check() { if [[ "$3" == *"$2"* ]]; then pass=$((pass+1)); print "PASS: $1"; else fail=$((fail+1)); print "FAIL: $1\n  want: $2\n  got: ${3:0:1500}"; fi }
+# a passing check prints its want string under its name (a PASS line is only as good as what it was compared with)
+check() { if [[ "$3" == *"$2"* ]]; then pass=$((pass+1)); print "PASS: $1\n  want: $2"; else fail=$((fail+1)); print "FAIL: $1\n  want: $2\n  got: ${3:0:1500}"; fi }
 num() { print -r -- "$1" | jq -r "$2"; }
 
 # One driver process per slice, all side by side: a sequence depends on its seed alone, so the slices (and the

@@ -327,6 +327,8 @@ t("P-1.5 a receipt property failing on the nodeZero-off copy prints a PBT-REPLAY
   const replay = runSuite(r.copy, { RT_PBT_SEED: String(r.saved.seed), RT_PBT_PATH: r.saved.path, RT_PBT_PROPERTY: r.saved.property });
   keep(ctx, "receipt-replay.tap", replay.out);
   assert.notEqual(replay.status, 0, replay.out);
+  // the replay completed the named property's body and it failed (a TAP result, not only a diagnostic line)
+  assert.equal(requireRan(replay.out, PROPERTY_TITLE).ok, false, "the replayed property completed with a failure");
   const lines = replayLines(replay.out);
   assert.equal(lines.length, 1, replay.out);
   assert.equal(lines[0].property, r.saved.property);
@@ -335,6 +337,7 @@ t("P-1.5 a receipt property failing on the nodeZero-off copy prints a PBT-REPLAY
   // the same replay on the clean copy has nothing to replay: the saved case passes
   const healed = runSuite(r.cleanCopy, { RT_PBT_SEED: String(r.saved.seed), RT_PBT_PATH: r.saved.path, RT_PBT_PROPERTY: r.saved.property });
   assert.equal(healed.status, 0, healed.out);
+  assert.equal(requireRan(healed.out, PROPERTY_TITLE).ok, true, "the healed replay completed the property and it passed");
   assert.equal(replayLines(healed.out).length, 0);
   end();
 });
@@ -347,6 +350,9 @@ t("P-1.7 with RT_PBT_NO_SHRINK=1 and the property named, the replay with RT_PBT_
   const noPath = runSuite(r.copy, base);
   keep(ctx, "receipt-replay-nopath.tap", noPath.out);
   keep(ctx, "receipt-replay-nosrink-path.tap", withPath.out);
+  // both replays completed the property's body and it failed
+  assert.equal(requireRan(withPath.out, PROPERTY_TITLE).ok, false, "the path replay completed with a failure");
+  assert.equal(requireRan(noPath.out, PROPERTY_TITLE).ok, false, "the path-free replay completed with a failure");
   // with the path: the shrunk counterexample, one evaluation, no shrinking
   assert.deepEqual(replayLines(withPath.out).map((x) => x.counterexample), [r.saved.counterexample]);
   const evaluatedWith = withPath.out.match(FAILED_AFTER);
@@ -426,8 +432,15 @@ function baseProblems(baseText, currentText) {
   // the three output lines the generator-1 gates read
   for (const l of OUT_LINES) if (!baseLines.includes(l) || !cur.includes(l)) problems.push(`output line missing: ${l}`);
   // every other code line of the base file is still there, in order (an edit adds lines, it does not replace the file)
+  // The one base line that may change is the check function's definition, and only in its PASS output: it prints the want string under
+  // the name (the runtime inventory of P-1.8 compares it). The comparison and the FAIL output stay as they were.
+  const PASS_OLD = 'print "PASS: $1"';
+  const PASS_NEW = 'print "PASS: $1\\n  want: $2"';
+  const defs = baseLines.filter((l) => l.startsWith("check() {"));
+  if (defs.length !== 1 || !defs[0].includes(PASS_OLD)) problems.push("the base check() definition was not found");
+  else if (!cur.includes(defs[0].replace(PASS_OLD, PASS_NEW))) problems.push(`the check() definition changed beyond its PASS output: ${cur.find((l) => l.startsWith("check() {"))?.slice(0, 160)}`);
   let at = 0;
-  for (const l of baseLines.filter(code)) {
+  for (const l of baseLines.filter((x) => code(x) && !x.startsWith("check() {"))) {
     const i = cur.indexOf(l, at);
     if (i < 0) problems.push(`base line missing or out of order: ${l.trim().slice(0, 140)}`);
     else at = i + 1;
@@ -478,6 +491,8 @@ t("P-1.6 the base-file comparison refuses a removed check, a changed threshold, 
     "the corpus driver writing to seeds.txt": current.replace("> $SEQOUT/corpus.txt", "> $SEQOUT/seeds.txt"),
     "a base OUT= line removed": without("OUT=$(cat $SEQOUT/seeds.txt)"),
     "a base check name reused": `${current}\ncheck "…and some end at the wave cap" 'yes' "yes"\n`,
+    "the check() comparison changed": current.replace('[[ "$3" == *"$2"* ]]', '[[ "$3" != "" ]]'),
+    "the check() definition reverted to a bare PASS name": current.replace('print "PASS: $1\\n  want: $2"', 'print "PASS: $1"'),
     "the exercised loop removed": current.replace('check "exercised: $want (${n:-0} times)"', "true"),
     "the generator-2 driver removed": without("--gen 2 --from"),
   };
@@ -489,14 +504,32 @@ t("P-1.6 the base-file comparison refuses a removed check, a changed threshold, 
 });
 
 // ---------- (g2) the base runtime inventory ----------
-// Every `PASS:` name of the inventory (the base run) must be a PASS in the current run. A name that appears only as FAIL, or not at all, is a problem.
-function inventoryProblems(inventoryText, runOut) {
-  const lines = inventoryText.split("\n");
-  const names = lines.filter((l) => l.startsWith("PASS: ")).map((l) => l.slice(6));
+// Every `PASS:` name of the inventory (the base run) must be a PASS in the current run, printed with the same want string the base
+// file's check line gives it. A passing check prints `PASS: <name>` and `  want: <want>` (the check function's PASS output). The inventory
+// holds the base names; their want strings are the base file's check lines, with the shell variables of a default run filled in.
+const passedChecks = (out) => [...out.matchAll(/^PASS: (.*)\n  want: (.*)$/gm)].map((m) => ({ name: m[1], want: m[2] }));
+// the want a base check line passes, as the shell hands it to check (a default run: INPROC=400, three real-server seeds)
+function baseWant(raw) {
+  if (raw.startsWith("'")) return raw.slice(1, -1);
+  return raw.slice(1, -1).replace(/\\"/g, '"').replace("$INPROC", "400").replace("${#REAL}", "3");
+}
+// the want of each inventory name: an exercised: name is the loop's check, whose name carries the COVER item
+function wantsOf(baseText, names) {
+  const checks = checkLines(baseText);
+  return names.map((name) => {
+    const c = checks.find((x) => x.name === name) ?? (name.startsWith("exercised: ") ? checks.find((x) => x.name === "exercised: $want (${n:-0} times)") : null);
+    return { name, want: c ? baseWant(c.want) : null };
+  });
+}
+function inventoryProblems(inventoryText, baseText, runOut) {
+  const names = inventoryText.split("\n").filter((l) => l.startsWith("PASS: ")).map((l) => l.slice(6));
   const problems = [];
   if (!names.length) problems.push("the inventory holds no PASS name");
-  const passed = new Set(passedLines(runOut));
-  for (const n of names) if (!passed.has(n)) problems.push(`not reported as PASS in the current run: ${n.slice(0, 140)}`);
+  const passed = passedChecks(runOut);
+  for (const { name, want } of wantsOf(baseText, names)) {
+    if (want === null) problems.push(`no base check line gives a want string for: ${name.slice(0, 140)}`);
+    else if (!passed.some((p) => p.name === name && p.want === want)) problems.push(`not reported as PASS with the want ${JSON.stringify(want)} in the current run: ${name.slice(0, 140)}`);
+  }
   return problems;
 }
 
@@ -513,52 +546,104 @@ t("P-1.8 every base PASS name of test-impl-seq.sh, each exercised: COVER item in
   assert.equal(exercised.length, items.length);
   for (const item of items) assert.ok(exercised.some((n) => n.startsWith(`exercised: ${item} (`)), `the inventory has the COVER item ${item}`);
   const s = scriptRun(ctx);
-  // the want string of an exercised item is the COVER item itself: the current name carries the same item text and a positive count
-  for (const item of items) assert.ok(passedLines(s.out).some((n) => new RegExp(`^exercised: ${item.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} \\([1-9]\\d* times\\)$`).test(n)), `current run: ${item}`);
-  assert.deepEqual(inventoryProblems(inventory, s.out), []);
+  // the want string of an exercised item is the base loop's `yes`, and the name carries the COVER item with a positive count
+  const passed = passedChecks(s.out);
+  for (const item of items) assert.ok(passed.some((p) => p.want === "yes" && new RegExp(`^exercised: ${item.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} \\([1-9]\\d* times\\)$`).test(p.name)), `current run: ${item}`);
+  // the base file's want strings are what the current run printed: the threshold check and the sequence counts included
+  const wants = wantsOf(base, names);
+  assert.ok(wants.every((w) => w.want !== null), "every inventory name has a base check line");
+  assert.ok(wants.some((w) => w.want === '"sequences":400,"failed":0,') && wants.some((w) => w.want === '"sequences":3,"failed":0,') && wants.some((w) => w.want === '"sequences":2,"failed":0,'));
+  assert.deepEqual(inventoryProblems(inventory, base, s.out), []);
   end();
 });
 
-t("P-1.8 the inventory comparison refuses a missing name, a name that only failed, a changed count and an empty inventory", (ctx, end) => {
+t("P-1.8 the inventory comparison refuses a missing name, a name that only failed, a changed count, a changed want string and an empty inventory", (ctx, end) => {
   const inventory = fs.readFileSync(BASE_INVENTORY, "utf8");
+  const base = fs.readFileSync(BASE_SCRIPT, "utf8");
   const s = scriptRun(ctx);
-  assert.deepEqual(inventoryProblems(inventory, s.out), [], "the control: the current run passes");
+  assert.deepEqual(inventoryProblems(inventory, base, s.out), [], "the control: the current run passes");
   const victim = passedLines(s.out).find((n) => n.startsWith("exercised: attest: FIXED"));
   assert.ok(victim);
   const lines = s.out.split("\n");
   const drop = lines.filter((l) => l !== `PASS: ${victim}`).join("\n");
-  assert.notDeepEqual(inventoryProblems(inventory, drop), [], "a removed exercised: name");
+  assert.notDeepEqual(inventoryProblems(inventory, base, drop), [], "a removed exercised: name");
   const failed = lines.map((l) => (l === `PASS: ${victim}` ? `FAIL: ${victim}` : l)).join("\n");
-  assert.notDeepEqual(inventoryProblems(inventory, failed), [], "a name that only failed");
+  assert.notDeepEqual(inventoryProblems(inventory, base, failed), [], "a name that only failed");
   const recount = lines.map((l) => l.replace(/^PASS: exercised: attest: FIXED \(\d+ times\)$/, "PASS: exercised: attest: FIXED (0 times)")).join("\n");
-  assert.notDeepEqual(inventoryProblems(inventory, recount), [], "a changed count");
-  assert.notDeepEqual(inventoryProblems("# only a header\n", s.out), [], "an empty inventory");
+  assert.notDeepEqual(inventoryProblems(inventory, base, recount), [], "a changed count");
+  // a changed want string: the same names, passing, with a different value compared (the sequence count, an exercised item's `yes`)
+  const wantChanged = (name, from, to) => lines.map((l, i) => (lines[i - 1] === `PASS: ${name}` && l === `  want: ${from}` ? `  want: ${to}` : l)).join("\n");
+  const firstName = passedChecks(s.out).find((p) => p.want === '"sequences":400,"failed":0,').name;
+  const changedCount = wantChanged(firstName, '"sequences":400,"failed":0,', '"sequences":1,"failed":0,');
+  assert.notEqual(changedCount, s.out, "the control text differs");
+  assert.notDeepEqual(inventoryProblems(inventory, base, changedCount), [], "a changed sequence-count want string");
+  const changedYes = wantChanged(victim, "yes", "no");
+  assert.notEqual(changedYes, s.out, "the control text differs");
+  assert.notDeepEqual(inventoryProblems(inventory, base, changedYes), [], "a changed exercised: want string");
+  assert.notDeepEqual(inventoryProblems("# only a header\n", base, s.out), [], "an empty inventory");
   end();
 });
 
 // ---------- P-1.9 ----------
-t("P-1.9 a child started with an inherited RT_TD or RT_TRACKER_ROOT pointing at another checkout still runs against the test's own checkout", (ctx, end) => {
-  const other = fresh("other-checkout");
-  const poisoned = {
-    ...process.env, RT_TD: path.join(other, "test"), RT_TRACKER_ROOT: other, RT_ALLOW_TRACKER_ROOT: "1", RT_IMPL_SEQ_DIR: path.join(other, "scratch"),
-    RT_TRACKER_COPY_HANDOFF: "{}", RT_PBT_SEED: "7", RT_PBT_RUNS: "3", RT_PBT_PATH: "1:2", RT_PBT_PROPERTY: "nothing", RT_PBT_NO_SHRINK: "1", RT_S01_OUT: other, NODE_TEST_CONTEXT: "child-v8",
+// A second, working, marked checkout copy that gives a different, detectable result than this checkout: its check-delta has the nodeZero
+// rule off (the receipt property P1 fails there) and its server has the fault of seed 1199 (test-impl-seq.sh fails there). It holds the
+// files the script reads through RT_TD (test/impl-seq.mjs, impl-invariants.mjs, the corpus) and its companions.
+function otherCheckout() {
+  const other = trackerCopy({ nodeZeroOff: true });
+  const file = path.join(other, "server", FAULT.file);
+  const text = fs.readFileSync(file, "utf8");
+  assert.equal(text.split(FAULT.find).length - 1, 1, "the fault's source text is found exactly once");
+  fs.writeFileSync(file, text.replace(FAULT.find, () => FAULT.replace));
+  fs.mkdirSync(path.join(other, "test"));
+  for (const f of ["impl-seq.mjs", "impl-invariants.mjs"]) fs.copyFileSync(path.join(HERE, f), path.join(other, "test", f));
+  fs.symlinkSync(CORPUS, path.join(other, "test", "corpus"));
+  fs.symlinkSync(path.join(RT, "companions"), path.join(other, "companions"));
+  return other;
+}
+
+t("P-1.9 a child started with an inherited RT_TD or RT_TRACKER_ROOT pointing at another working checkout still runs against the test's own checkout", (ctx, end) => {
+  const other = otherCheckout();
+  // the pollution is passed through childEnv's `extra`, on top of the scrub; the scrubbed child is built from a source that carries it
+  const pollution = {
+    RT_TD: path.join(other, "test"), RT_TRACKER_ROOT: other, RT_ALLOW_TRACKER_ROOT: "1", RT_TRACKER_COPY_HANDOFF: handoffEnv(other),
+    RT_PBT_SEED: "7", RT_PBT_RUNS: "3", RT_PBT_PATH: "1:2", RT_PBT_PROPERTY: "nothing", RT_PBT_NO_SHRINK: "1", RT_S01_OUT: other, NODE_TEST_CONTEXT: "child-v8",
   };
-  const scrubbed = childEnv({}, poisoned);
-  for (const k of Object.keys(poisoned)) if (/^(?:RT_TD|RT_TRACKER_ROOT|RT_ALLOW_TRACKER_ROOT|RT_IMPL_SEQ_DIR|RT_TRACKER_COPY_HANDOFF|RT_PBT_\w+|RT_S01_OUT|NODE_TEST_CONTEXT)$/.test(k)) assert.ok(!(k in scrubbed), `${k} is scrubbed`);
-  // node: the property runner resolves the tracker root; an inherited RT_TRACKER_ROOT is refused, the scrubbed child gets this checkout
+  const polluted = (more = {}) => childEnv({ ...pollution, ...more });
+  const scrubbed = (more = {}) => childEnv(more, { ...process.env, ...pollution });
+  for (const k of Object.keys(pollution)) {
+    assert.equal(polluted()[k], pollution[k], `${k} reaches the polluted control child`);
+    assert.ok(!(k in scrubbed()), `${k} is scrubbed`);
+  }
+  // node: the runner's tracker root. The polluted child resolves the other checkout, the scrubbed one this checkout.
   const probe = (env) => spawnSync(process.execPath, ["--input-type=module", "-e", `import { trackerRoot } from ${JSON.stringify(PBT_URL)}; console.log(trackerRoot());`], { env, encoding: "utf8" });
-  const unscrubbed = probe(poisoned);
-  assert.notEqual(unscrubbed.status, 0, "the control: the inherited override is refused by the runner");
-  assert.match(unscrubbed.stderr, /RT_TRACKER_ROOT/);
-  const own = probe(scrubbed);
+  const ranOther = probe(polluted());
+  assert.equal(ranOther.status, 0, ranOther.stderr);
+  assert.equal(ranOther.stdout.trim(), other, "the control: the inherited override sends the child to the other checkout");
+  assert.notEqual(other, RT);
+  const own = probe(scrubbed());
   assert.equal(own.status, 0, own.stderr);
   assert.equal(own.stdout.trim(), RT);
-  // the script: an inherited RT_TD sends it to the other checkout (the control fails), the scrubbed child runs this one and passes
-  const run = (env) => spawnSync("zsh", [SCRIPT], { env: { ...env, RT_IMPL_SEQ_DIR: path.join(fresh("p19"), "run") }, encoding: "utf8", timeout: 600000, maxBuffer: 1 << 26 });
-  const sent = run({ ...process.env, RT_TD: path.join(other, "test") });
-  assert.notEqual(sent.status, 0, "the control: RT_TD at another checkout breaks the script");
-  assert.doesNotMatch(sent.stdout, /^\d+ passed, 0 failed$/m);
-  const mine = run(scrubbed);
+  // the property suite: against the other checkout (nodeZero off) P1 completes with a failure, against this one it completes and passes
+  const suite = (env) => {
+    const r = spawnSync(process.execPath, ["--test", "--test-reporter=tap", SUITE], { env, encoding: "utf8", timeout: 300000, maxBuffer: 1 << 26 });
+    assert.ifError(r.error);
+    return { status: r.status, out: `${r.stdout}${r.stderr}` };
+  };
+  // (only the tracker pollution here: an inherited NODE_TEST_CONTEXT would make the child print no TAP at all, and RT_PBT_* would pin another run)
+  const trackerOnly = { RT_TD: pollution.RT_TD, RT_TRACKER_ROOT: other, RT_ALLOW_TRACKER_ROOT: "1", RT_TRACKER_COPY_HANDOFF: pollution.RT_TRACKER_COPY_HANDOFF };
+  const suiteOther = suite(childEnv(trackerOnly));
+  keep(ctx, "p19-suite-polluted.tap", suiteOther.out);
+  assert.equal(requireRan(suiteOther.out, PROPERTY_TITLE).ok, false, "the control: the other checkout's P1 fails");
+  const suiteOwn = suite(scrubbed());
+  keep(ctx, "p19-suite-scrubbed.tap", suiteOwn.out);
+  assert.equal(requireRan(suiteOwn.out, PROPERTY_TITLE).ok, true, suiteOwn.out.slice(-2000));
+  // the script: RT_TD at the other checkout runs its (faulted) server and fails; the scrubbed child runs this checkout and passes
+  const script = (env) => spawnSync("zsh", [SCRIPT], { env: { ...env, RT_IMPL_SEQ_DIR: path.join(fresh("p19"), "run") }, encoding: "utf8", timeout: 600000, maxBuffer: 1 << 26 });
+  const sent = script(polluted());
+  assert.notEqual(sent.status, 0, "the control: RT_TD at the other checkout runs that checkout's server");
+  assert.match(sent.stdout, /^\d+ passed, [1-9]\d* failed$/m, sent.stdout.slice(-2000));
+  const mine = script(scrubbed());
+  keep(ctx, "p19-script-scrubbed.txt", mine.stdout);
   assert.match(mine.stdout, /^\d+ passed, 0 failed$/m, mine.stdout.slice(-2000));
   assert.equal(mine.status, 0);
   end();
@@ -618,8 +703,8 @@ const EXPECTED_TITLES = [
   "P-1.6 every base check line, impl-seq invocation line and OUT= line is still in the edited test-impl-seq.sh, and the new drivers write outside the generator-1 globs",
   "P-1.6 the base-file comparison refuses a removed check, a changed threshold, a tape on a base line, a shared output file, a reused name and a removed OUT= line",
   "P-1.8 every base PASS name of test-impl-seq.sh, each exercised: COVER item included, passes in the current run with the same want string",
-  "P-1.8 the inventory comparison refuses a missing name, a name that only failed, a changed count and an empty inventory",
-  "P-1.9 a child started with an inherited RT_TD or RT_TRACKER_ROOT pointing at another checkout still runs against the test's own checkout",
+  "P-1.8 the inventory comparison refuses a missing name, a name that only failed, a changed count, a changed want string and an empty inventory",
+  "P-1.9 a child started with an inherited RT_TD or RT_TRACKER_ROOT pointing at another working checkout still runs against the test's own checkout",
   "P-1.9 the harness refuses a child that inherits NODE_TEST_CONTEXT, selects zero tests or sequences, or reports the name only as skipped or a bodyless todo",
 ];
 // the declared titles against the hand-written list: exact equality, in both directions
