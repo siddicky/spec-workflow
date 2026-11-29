@@ -132,4 +132,13 @@ CONSTANTS MaxAttempts = 2
 INVARIANT AtMostOneCharge
 ```
 
+`Property.md`, the sentence the operator agreed and the lines the recorder reads:
+
+```
+A retry after a timeout never makes the provider record a second successful charge for one purchase.
+Bounds: up to two attempts per purchase; a response may be late or lost.
+Assumptions: the provider honours a key it has seen.
+Rules: AtMostOneCharge
+```
+
 With `SameKey = FALSE` the second attempt records a second key, and TLC reports `AtMostOneCharge` violated after send, timeout, send. A model of the code as it shipped (no key on the retry) has that value in `Normal.cfg`: the check is `VIOLATED`, the guards file keeps the trace, and the fix spec `<slug>-ki-2` is offered.

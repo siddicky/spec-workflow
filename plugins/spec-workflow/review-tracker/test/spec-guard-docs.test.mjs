@@ -46,6 +46,27 @@ test("P-11.2 property-checks.md's example gates its stutter on a Done step", () 
   assert.match(next, /\\\/ Done\b/, "Next names Done");
   const unconditional = next.split(/\\\//).map((d) => d.trim()).filter((d) => d && d !== "Done" && /UNCHANGED\s+vars/.test(d));
   assert.deepEqual(unconditional, [], "no other disjunct of Next is an UNCHANGED vars step");
+  // every action Next reaches, by name: none other than Done may leave all the variables unchanged
+  const declared = (body.match(/^VARIABLES?\s+([^\n]+)/m)?.[1] ?? "").split(/[\s,]+/).filter(Boolean);
+  assert.ok(declared.length > 0, "the body declares its variables");
+  const defs = new Map([...body.matchAll(/^([A-Za-z_]\w*)(?:\([^)]*\))?\s*==([\s\S]*?)(?=^\S|$(?![\s\S]))/gm)].map((m) => [m[1], m[2]]));
+  const stutters = (text) => /UNCHANGED\s+vars\b/.test(text)
+    || [...text.matchAll(/UNCHANGED\s*<<([^>]*)>>/g)].some((m) => {
+      const names = m[1].split(",").map((n) => n.trim());
+      return declared.every((v) => names.includes(v));
+    });
+  const reached = new Set();
+  const visit = (text) => {
+    for (const id of text.match(/[A-Za-z_]\w*/g) ?? []) {
+      if (id === "Next" || reached.has(id) || !defs.has(id)) continue;
+      reached.add(id);
+      visit(defs.get(id));
+    }
+  };
+  visit(next);
+  assert.ok(reached.has("Done"), "Next reaches Done");
+  const ungated = [...reached].filter((name) => name !== "Done" && stutters(defs.get(name)));
+  assert.deepEqual(ungated, [], "every action in Next that leaves vars unchanged is Done");
   assert.ok(!/^Idle\b/m.test(body), "no Idle definition");
 });
 
