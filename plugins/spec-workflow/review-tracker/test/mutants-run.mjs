@@ -119,6 +119,8 @@ function validate(obj, base) {
     checkSuite(e.under, "expect.under", { kill: false }, problems);
     if (typeof e.reason !== "string" || e.reason.trim() === "") problems.push("expect.reason must say why the mutant survives");
   } else problems.push("expect.outcome must be killed or survived");
+  // a history mutant reverses a fixed defect: some suite must kill it, there are no GAPs, so it can never expect to survive
+  if ((obj.set === "history" || (typeof base === "string" && base.startsWith("history-"))) && isObj(e) && e.outcome !== "killed") problems.push(`a history mutant must expect killed, not ${JSON.stringify(e.outcome)}: there are no GAPs in the history set`);
   return problems.length ? { problems } : { mutant: obj };
 }
 

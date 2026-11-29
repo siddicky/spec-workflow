@@ -180,6 +180,24 @@ t("P-4.2 each history mutant is reported killed, never survived, error or GAP, a
     results.push({ id: m.id, outcome: got.outcome, detail: got.detail, replay: rp.detail });
   }
   assert.equal(r.replays.size, history.length, "one replay per kill");
+  // negative control: a history mutant declared survived (a GAP) is an error and the run exits non-zero, never a credited pass. Both fixtures are
+  // otherwise valid: the ki53 mutant with a well-formed `under` suite that passes on it (an unrelated test, so a runner that accepted the
+  // declaration would credit the survival) and a reason, once in the history set and once only by its history- id
+  const gap = fresh("gap-mutants");
+  const src = byId("history-ki53-node-zero-any-tag");
+  const declared = [
+    { ...src, id: "history-ki53-declared-survived" },
+    { ...src, id: "history-ki53-declared-survived-by-id", set: "tuning" },
+  ].map((m) => ({ ...m, expect: { outcome: "survived", under: { kind: "node-test", file: "schema.test.mjs", test: "every tool schema compiles in strict mode" }, reason: "declared as a GAP" } }));
+  for (const m of declared) fs.writeFileSync(path.join(gap, `${m.id}.json`), JSON.stringify(m, null, 1));
+  const gapRun = parse(await run(["--set", "all", "--dir", gap]));
+  for (const m of declared) {
+    assert.equal(gapRun.mutants.get(m.id)?.outcome, "error", `${m.id}: a history mutant declared survived is an error: ${gapRun.out.slice(-500)}`);
+    assert.match(gapRun.mutants.get(m.id).detail, /history mutant must expect killed/);
+  }
+  assert.doesNotMatch(gapRun.out, /^PASS: history-/m, "a declared survivor is never credited as a pass");
+  assert.notEqual(gapRun.status, 0, "the run exits non-zero");
+  assert.equal(gapRun.summary.error, declared.length);
   fs.writeFileSync(path.join(outDir, "results.json"), `${JSON.stringify(results, null, 1)}\n`);
   assert.ok(fs.statSync(path.join(outDir, "mutants.json")).size > 0, "the runner wrote mutants.json");
   end();
