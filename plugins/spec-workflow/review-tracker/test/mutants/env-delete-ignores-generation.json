@@ -1,0 +1,16 @@
+{
+  "id": "env-delete-ignores-generation",
+  "file": "server/environment.mjs",
+  "find": "if (readPassRecord(stateDir, repo)?.generation === generation) fs.rmSync(passFile(stateDir, repo), { force: true });",
+  "replace": "if (true) fs.rmSync(passFile(stateDir, repo), { force: true });",
+  "set": "tuning",
+  "note": "A generation-scoped delete removes the pass record whatever generation it holds, so it can delete a newer preflight's record.",
+  "expect": {
+    "outcome": "killed",
+    "by": {
+      "kind": "node-test",
+      "file": "preflight-generation-model.test.mjs",
+      "test": "preflight generations: a delete with a generation keeps a record that holds another generation, and the record's own generation removes it"
+    }
+  }
+}
