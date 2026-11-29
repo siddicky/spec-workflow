@@ -35,7 +35,7 @@ FX=$TD/fixtures/tlc
 
 # the groups, and how many cases each declares (the sum of the cases the script calls with `kase`)
 typeset -A DECLARED CASES
-DECLARED=(delta 34 per-rule 13 finished 22 evidence 11 identity 9 safety 6 pinned-jar 1 all 119)
+DECLARED=(delta 34 per-rule 12 finished 22 evidence 11 identity 9 safety 6 pinned-jar 1 all 118)
 ONLY=""
 case ${1:-} in
   "") ;;
@@ -504,6 +504,11 @@ mk2() { # mk2 <what Broken.cfg replays>: model c with the two-rule Normal.cfg; B
 }
 second() { # second <config name> <what it replays> <UseKey> <UseTimeout> <MaxAttempts>: another broken config in model c
   cfg3 $3 $4 $5 > $T/models/c/$1; print "$1 $2" >> $T/models/c/replay.map
+  # a pin with two rules needs a named control for each: when this adds the second rule's, the first rule gets a copy of
+  # Broken.cfg (credited by Broken.cfg itself, so the copy is validated in the preflight and never run)
+  if [[ $1 == Broken.NoRetryWithoutTimeout.cfg && ! -e $T/models/c/Broken.AtMostOneCharge.cfg ]]; then
+    cp $T/models/c/Broken.cfg $T/models/c/Broken.AtMostOneCharge.cfg; print "Broken.AtMostOneCharge.cfg broken-violated" >> $T/models/c/replay.map
+  fi
 }
 synth() { cp $FX/captured/$2.out $T/synth/$1.out; print $3 > $T/synth/$1.rc; }   # synth <name> <captured fixture> <exit code>
 synth_empty() { : > $T/synth/$1.out; print $2 > $T/synth/$1.rc; }               # synth_empty <name> <exit code>: TLC printed nothing
@@ -720,21 +725,12 @@ check "...not checked: it switches no guard off" "is the same as Normal.cfg" "$(
 check "...and names the file" "Broken.NoRetryWithoutTimeout.cfg" "$(last_line)"
 is "...refused in the preflight: TLC never ran" 0 "$(calls)"
 
-kase per-rule P-3.2 "Broken.cfg violates the second rule, the first rule has its own file: the one rule without a file is covered by Broken.cfg"
+kase per-rule P-3.2 "Broken.cfg violates the second rule, only the first rule has a file: refused before TLC"
 mk2 broken-second-rule-violated; second Broken.AtMostOneCharge.cfg broken-violated FALSE TRUE 2
 run P-3.1 models/c
-is "two rules, a file for AtMostOneCharge only, Broken.cfg violates NoRetryWithoutTimeout: holds" "P-3.1: holds" "$(last_line)"
-is "...exit 0, TLC ran 4 times" "0 4" "$RC $(calls)"
-is "...Broken.cfg is credited with the rule that has no file" 1 "$(occurs 'P-3.1: negative control: NoRetryWithoutTimeout <- Broken.cfg (constant UseKey)')"
-is "...and the file with its own rule" 1 "$(occurs 'P-3.1: negative control: AtMostOneCharge <- Broken.AtMostOneCharge.cfg (constant UseKey)')"
-
-kase per-rule P-3.3 "the rule without a file is NoRetryWithoutTimeout but Broken.cfg violates AtMostOneCharge: refused when it runs"
-mk2 broken-violated; second Broken.AtMostOneCharge.cfg broken-violated FALSE TRUE 2
-run P-3.1 models/c
-is "Broken.cfg reports the rule that has its own file, not the one without: exit 2" 2 $RC
-is "...not checked, naming both rules" "P-3.1: NOT CHECKED (broken config violates AtMostOneCharge, not NoRetryWithoutTimeout)" "$(last_line)"
-is "...TLC ran 3 times (normal, witness, broken), one outcome line" "3 1" "$(calls) $(count_outcomes)"
-is "...and no negative control is credited" 0 "$(print -r -- "$OUT" | grep -c 'negative control:')"
+is "two rules, one generic Broken.cfg and a file for AtMostOneCharge only: exit 2" 2 $RC
+is "...not checked, naming the rule without a file" "P-3.1: NOT CHECKED (no broken config violates NoRetryWithoutTimeout: add Broken.NoRetryWithoutTimeout.cfg (Normal.cfg with the guard of NoRetryWithoutTimeout switched off))" "$(last_line)"
+is "...refused in the preflight: TLC never ran" 0 "$(calls)"
 
 kase per-rule P-3.1 "...and with no file for either rule the second rule is named, before any TLC run"
 mk2 broken-second-rule-violated
