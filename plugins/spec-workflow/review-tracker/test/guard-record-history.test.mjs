@@ -663,3 +663,104 @@ test("an entry whose Status is not changed by the attempt keeps its row byte-ide
     assert.equal(s.ki(), odd);
   } finally { s.done(); }
 });
+
+// ---- marker-based sections (operator ruling 2026-11-29): an entry's section is found only by the markers the recorder writes ----
+const begin = (id) => `<!-- guard:${id}:begin -->`;
+const end = (id) => `<!-- guard:${id}:end -->`;
+const count = (text, line) => text.split(/\r?\n/).filter((l) => l === line).length;
+
+test("renderSection wraps the whole section in its begin and end marker lines", () => {
+  const text = renderSection("KI-4", [attempt("pass")]);
+  const lines = text.split("\n");
+  assert.equal(lines[0], begin("KI-4"));
+  assert.equal(lines[1], "## KI-4");
+  assert.equal(lines.at(-3), end("KI-4"));
+  assert.equal(lines.at(-2) + lines.at(-1), "", "the section ends with a blank line after the end marker");
+});
+
+test("a trace line that looks like a marker or a heading cannot be taken for one", () => {
+  const trace = `${begin("KI-4")}\n${end("KI-4")}\n## KI-9\nplain`;
+  const text = renderSection("KI-4", [attempt("failed", { trace })]);
+  assert.equal(count(text, begin("KI-4")), 1);
+  assert.equal(count(text, end("KI-4")), 1);
+  assert.equal(count(text, "## KI-9"), 0);
+});
+
+test("a recheck replaces the entry's marked section, found past another entry's language-tagged fence", () => {
+  const s = sandbox();
+  try {
+    s.guarded("KI-1");
+    const neighbor = `# Guards: demo\n\n${begin("KI-2")}\n## KI-2\n\n\`\`\`text\nA note.\n\`\`\`\n${end("KI-2")}\n\n`;
+    fs.writeFileSync(s.guardsFile, `${neighbor}${begin("KI-1")}\n## KI-1\n- Current result: pass\n${end("KI-1")}\n\n`);
+    assert.equal(s.record("KI-1", s.model("KI-1")).rc, 2);
+    const g = s.guards();
+    assert.ok(g.startsWith(neighbor), "the other entry's section is byte-identical");
+    assert.equal(count(g, "## KI-1"), 1);
+    assert.equal(count(g, begin("KI-1")), 1);
+    assert.match(g, /^- Current result: blocked$/m);
+    assert.doesNotMatch(g, /^- Current result: pass$/m);
+  } finally { s.done(); }
+});
+
+test("a recheck replaces a marked section in a CRLF file and keeps its line endings", () => {
+  const s = sandbox();
+  try {
+    s.guarded("KI-1");
+    const before = `# Guards: demo\r\n\r\n${begin("KI-1")}\r\n## KI-1\r\n- Current result: pass\r\n${end("KI-1")}\r\n\r\n`;
+    fs.writeFileSync(s.guardsFile, before);
+    assert.equal(s.record("KI-1", s.model("KI-1")).rc, 2);
+    const g = s.guards();
+    assert.ok(g.startsWith("# Guards: demo\r\n\r\n"));
+    assert.equal(count(g, "## KI-1"), 1);
+    assert.doesNotMatch(g, /[^\r]\n/, "every line break is still CRLF");
+    assert.doesNotMatch(g, /^- Current result: pass\r?$/m);
+  } finally { s.done(); }
+});
+
+test("a heading inside another entry's text never diverts a recheck (headings are not read at all)", () => {
+  const s = sandbox();
+  try {
+    s.guarded("KI-1");
+    fs.writeFileSync(s.guardsFile, `# Guards: demo\n\n${begin("KI-1")}\n## KI-1\n- Current result: pass\n${end("KI-1")}\n\n`);
+    assert.equal(s.record("KI-1", path.join(s.root, "missing\n## KI-1\nmodel")).rc, 2);
+    assert.equal(count(s.guards(), "## KI-1"), 1);
+    assert.doesNotMatch(s.guards(), /^- Current result: pass$/m);
+  } finally { s.done(); }
+});
+
+// an unmarked legacy section, two pairs, or a begin without its end: nothing is published, the attempt is recorded as blocked with
+// a reason naming the problem, and a guarded Status is still demoted
+for (const [name, planted, reason] of [
+  ["an unmarked legacy section", "## KI-1\n- Current result: pass\n\n", "guards.md has an unmarked section for KI-1; wrap it in guard markers or delete it"],
+  ["two marker pairs", `${begin("KI-1")}\n## KI-1\n${end("KI-1")}\n\n${begin("KI-1")}\n## KI-1\n${end("KI-1")}\n\n`, "guards.md has 2 begin and 2 end guard markers for KI-1, not one pair; fix or delete them"],
+  ["a begin without an end", `${begin("KI-1")}\n## KI-1\n- Current result: pass\n\n`, "guards.md has 1 begin and 0 end guard markers for KI-1, not one pair; fix or delete them"],
+]) {
+  test(`${name} in the guards file publishes nothing, is recorded as blocked, and demotes a guarded Status`, () => {
+    const s = sandbox();
+    try {
+      s.guarded("KI-1");
+      const file = `# Guards: demo\n\n${planted}`;
+      fs.writeFileSync(s.guardsFile, file);
+      const r = s.record("KI-1", s.model("KI-1"));
+      assert.equal(r.rc, 2, r.err);
+      assert.equal(s.guards(), file, "the guards file is untouched");
+      assert.equal(s.status("KI-1"), BLOCKED_GUARDED());
+      const latest = s.result("KI-1");
+      assert.equal(latest.outcome, "blocked");
+      assert.ok(latest.reason.startsWith(reason), latest.reason);
+    } finally { s.done(); }
+  });
+}
+
+test("with no section and no heading for the entry, a new marked section is appended after the others", () => {
+  const s = sandbox();
+  try {
+    const other = `# Guards: demo\n\n${begin("KI-2")}\n## KI-2\n- Current result: pass\n${end("KI-2")}\n\n`;
+    fs.writeFileSync(s.guardsFile, other);
+    assert.equal(s.record("KI-1", s.model("KI-1")).rc, 2);
+    const g = s.guards();
+    assert.ok(g.startsWith(other));
+    assert.equal(count(g, begin("KI-1")), 1);
+    assert.equal(count(g, end("KI-1")), 1);
+  } finally { s.done(); }
+});

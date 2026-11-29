@@ -158,7 +158,7 @@ function modelWords(modelDir) {
 
 // ---- the guards file ----
 const header = (slug) =>
-  `# Guards: ${slug}\nRules checked after the build closed complete, one section per known issue. Written by the guard stage; each re-run replaces its own section.\n\n`;
+  `# Guards: ${slug}\nRules checked after the build closed complete, one section per known issue. Written by the guard stage; each re-run replaces its own section, found by the guard markers around it.\n\n`;
 
 function fence(text) {
   text = String(text);
@@ -216,12 +216,18 @@ function historyLabel(attempts, i) {
   return later.every((b) => b.outcome === "pass" && sameBinding(a, b)) ? " superseded" : " stale";
 }
 
+// An entry's section sits between two marker lines the recorder writes; the markers are the only way a section is found. Every
+// value in a section is one line behind a "- " or "  - " prefix except the trace, whose lines are indented when they could pass
+// for a marker or a heading, so no recorded text can be taken for either.
+const markerLine = (id, edge) => `<!-- guard:${id}:${edge} -->`;
+const defuse = (text) => String(text).split("\n").map((l) => (/^(<!-- guard:|## )/.test(l) ? ` ${l}` : l)).join("\n");
+
 const shown = (v, none = "none") => (v === null || v === undefined || v === "" ? none : inline(v));
 
 // the entry's section from its attempts (oldest first); the latest attempt is the current result
 export function renderSection(id, attempts) {
   const last = attempts[attempts.length - 1];
-  const out = [`## ${id}`, `- Entry: ${id}`, `- Property: ${shown(obj(last.property).sentence, "(none recorded)")}`];
+  const out = [markerLine(id, "begin"), `## ${id}`, `- Entry: ${id}`, `- Property: ${shown(obj(last.property).sentence, "(none recorded)")}`];
   const rules = list(last.rule_text).map(inline);
   const bounds = list(last.bounds);
   out.push(`- Rule: ${rules.join("; ") || "(none named)"}`, "- Bounds:");
@@ -248,7 +254,7 @@ export function renderSection(id, attempts) {
   const controls = list(last.negative_controls).map(obj);
   out.push(...(controls.length ? controls.map((n) => `  - ${shown(n.rule)} <- ${shown(n.config)} (constant ${shown(n.constant)})`) : ["  - (none)"]));
   out.push(`- Evidence: ${shown(last.slug)}.guards.evidence/${id}/${last.attempt}`);
-  if (last.outcome === "failed") out.push("- Trace:", "", fence(last.trace ?? "(the checker printed no trace)"));
+  if (last.outcome === "failed") out.push("- Trace:", "", fence(defuse(last.trace ?? "(the checker printed no trace)")));
   const earlier = attempts.slice(0, -1);
   if (!earlier.length) out.push("- History: none");
   else {
@@ -257,6 +263,7 @@ export function renderSection(id, attempts) {
       out.push(a.unreadable ? `  - ${a.attempt}: blocked (${UNREADABLE})` : `  - ${a.attempt} ${a.outcome}${historyLabel(attempts, i)}`);
     });
   }
+  out.push(markerLine(id, "end"));
   return `${out.join("\n")}\n\n`;
 }
 
@@ -274,44 +281,46 @@ export function nextStatus(currentStatus, attempts, fixSlug) {
   return `guard blocked ${date} (last pass ${lastPass})`;
 }
 
-// the section headings the recorder wrote: lines that start with "## " outside a fenced trace. Every other value in a section is
-// one line behind a "- " or "  - " prefix (see renderSection), and the only multi-line value, the trace, sits in a fence longer
-// than any run of backticks in it, so no recorded text can start a heading. Lines are split on "\n"; a trailing "\r" (a CRLF file)
-// is not part of the line's text. `at` counts the original characters, so a slice by it keeps the file's own line endings.
-function sectionStarts(text) {
-  const starts = [];
-  let closing = null;
-  let at = 0;
-  for (const raw of text.split("\n")) {
-    const line = raw.endsWith("\r") ? raw.slice(0, -1) : raw;
-    if (closing !== null) { if (line === closing) closing = null; }
-    else if (/^`{3,}$/.test(line)) closing = line;
-    else if (line.startsWith("## ")) starts.push({ at, title: line });
-    at += raw.length + 1;
-  }
-  return starts;
-}
-
 // the file's own line ending: CRLF when it has any, else LF
 const eolOf = (text) => (text.includes("\r\n") ? "\r\n" : "\n");
 
-// replace this entry's section, or add it at the end; every other byte stays as it was. An entry has one section: the first one
-// is replaced and any further one of the same entry (left by an earlier recorder) is dropped. The section takes the file's line ending.
+// a guards file whose state for this entry cannot be published into; the reason is recorded in the blocked attempt
+class GuardsFileProblem extends Error {}
+
+// Find the entry's section by its marker lines alone: the lines `<!-- guard:KI-n:begin -->` and `<!-- guard:KI-n:end -->`, compared
+// whole after dropping a trailing "\r". Returns {from, to} (the character range from the start of the begin line to the end of the
+// end line, without its line break), or null when the entry has no section. Anything else (more or fewer than one begin and one
+// end, an end before the begin, or an unmarked `## KI-n` line left by an older recorder) throws GuardsFileProblem.
+function locateSection(text, id) {
+  const begin = markerLine(id, "begin");
+  const end = markerLine(id, "end");
+  const heading = `## ${id}`;
+  const begins = [];
+  const ends = [];
+  let heads = 0;
+  let at = 0;
+  for (const raw of text.split("\n")) {
+    const line = raw.endsWith("\r") ? raw.slice(0, -1) : raw;
+    if (line === begin) begins.push(at);
+    else if (line === end) ends.push(at + line.length);
+    else if (line === heading) heads++;
+    at += raw.length + 1;
+  }
+  if (begins.length === 1 && ends.length === 1 && begins[0] < ends[0]) return { from: begins[0], to: ends[0] };
+  if (begins.length || ends.length) throw new GuardsFileProblem(`guards.md has ${begins.length} begin and ${ends.length} end guard markers for ${id}, not one pair; fix or delete them`);
+  if (heads) throw new GuardsFileProblem(`guards.md has an unmarked section for ${id}; wrap it in guard markers or delete it`);
+  return null;
+}
+
+// replace this entry's marked section, or add one at the end; every other byte stays as it was. The section takes the file's line
+// ending. Throws GuardsFileProblem when the entry cannot be located (see locateSection).
 function putSection(existing, slug, id, section) {
   if (existing === null) return header(slug) + section;
   const eol = eolOf(existing);
+  const at = locateSection(existing, id);
   const text = section.replace(/\r?\n/g, eol);
-  const starts = sectionStarts(existing);
-  const mine = starts.map((s, i) => (s.title === `## ${id}` ? i : -1)).filter((i) => i >= 0);
-  if (!mine.length) return (/(\r?\n){2}$/.test(existing) ? existing : existing.replace(/(\r?\n)*$/, eol + eol)) + text;
-  const end = (i) => (i + 1 < starts.length ? starts[i + 1].at : existing.length);
-  let out = existing.slice(0, starts[mine[0]].at) + text;
-  let from = end(mine[0]);
-  for (const i of mine.slice(1)) {
-    out += existing.slice(from, starts[i].at);
-    from = end(i);
-  }
-  return out + existing.slice(from);
+  if (!at) return (/(\r?\n){2}$/.test(existing) ? existing : existing.replace(/(\r?\n)*$/, eol + eol)) + text;
+  return existing.slice(0, at.from) + text.replace(/(\r?\n)+$/, "") + existing.slice(at.to);
 }
 
 // ---- the publication lock: one exclusive lock file next to the two files, created with O_EXCL by the recorder that publishes and
@@ -713,6 +722,19 @@ function main(argv) {
     outcome = "blocked";
   }
 
+  // an entry the guards file cannot be published into (unmarked legacy section, broken marker pair) is a blocked attempt, recorded
+  // here so the history shows why; the Status is still derived, so a `guarded` entry is demoted
+  if (holder !== null) {
+    try {
+      const now = fs.existsSync(guardsFile) ? fs.readFileSync(guardsFile, "utf8") : null;
+      if (now !== null) locateSection(now, id);
+    } catch (err) {
+      if (!(err instanceof GuardsFileProblem)) throw err;
+      reason = reason ? `${err.message}; ${reason}` : err.message;
+      outcome = "blocked";
+    }
+  }
+
   try {
     const date = today();
     const { once, ...checker } = parsed ? parsed.identity : emptyIdentity;
@@ -762,13 +784,14 @@ function main(argv) {
       const next = nextStatus(was, attempts, fix);
       const section = renderSection(id, attempts);
       const existing = fs.existsSync(guardsFile) ? fs.readFileSync(guardsFile, "utf8") : null;
-      const guardsText = putSection(existing, slug, id, section);
+      let guardsText = null;
+      try { guardsText = putSection(existing, slug, id, section); } catch (err) { if (!(err instanceof GuardsFileProblem)) throw err; }
       if (next !== was) {
         nowLines[nowRow] = withStatus(nowLines[nowRow], next);
         writeAtomic(kiFile, nowLines.join("\n"));
       }
-      writeAtomic(guardsFile, guardsText);
-      console.log(`guard-record: ${id} ${outcome}; Status: ${next}; section in ${guardsFile}; attempt ${attemptDir}`);
+      if (guardsText !== null) writeAtomic(guardsFile, guardsText);
+      console.log(`guard-record: ${id} ${outcome}; Status: ${next}; ${guardsText === null ? "no section published" : `section in ${guardsFile}`}; attempt ${attemptDir}`);
       return outcome === "pass" ? 0 : outcome === "failed" ? 1 : 2;
     } catch (err) {
       if (err instanceof Refusal) throw err;
