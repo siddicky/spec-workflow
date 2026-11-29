@@ -124,6 +124,7 @@ const exitKept = (run) => wrapOf(run).kind !== "pipe" || run.pipefail === true;
 //   eligible     for P1 in require_ran mode: nothing qualifies, and either the log is Node's report (every kind) or the kind is a
 //                test kind (every reporter)
 //   eligibleOrdinary / knownIssue   the same, split by whether the case is one of KNOWN_ISSUE_CASES
+//   maskedFailure  a pipe without pipefail hides the failure of a test that ran (exit 0 although a test failed)
 //   cls          the failure class a shrink must keep
 export function modelOf(run) {
   const died = run.shape === "no-summary";
@@ -142,8 +143,10 @@ export function modelOf(run) {
   const nodeReport = NODE.includes(run.reporter) && !died && ran;
   const eligible = qualifying === 0 && (nodeReport || TEST_KINDS.includes(run.kind));
   const known = zeroCase !== null && KNOWN_ISSUE_CASES.includes(zeroCase);
+  // a pipe without pipefail reports the last program's exit (0) although a test that ran failed: its receipt must not be credited
+  const maskedFailure = ran && qualifying > 0 && wrapOf(run).kind === "pipe" && run.pipefail !== true && failedOf(run) > 0;
   return {
-    qualifying, zeroCase, nodeReport, eligible,
+    qualifying, zeroCase, nodeReport, eligible, maskedFailure,
     eligibleOrdinary: eligible && !known,
     knownIssue: eligible && known,
     cls: `${nodeReport ? "node" : run.reporter}/${zeroCase ?? "ran"}/${run.kind}`,
@@ -759,8 +762,8 @@ property("P-6.9", "P1-node-kinds", nodeZeroRun, P1_NODE_KINDS(), { seed: 0x5eed1
 const plainOf = (run) => ({ ...run, wrap: 0 });
 // What the plain command would be judged as: the same kind, mode, output and exit. A wrapper that ran its inner command is compared with
 // that command unwrapped; a script wrapper whose script is missing ran nothing, so it is compared with the inner command printing what the
-// wrapper printed. A pipe without pipefail reports the last program's exit, not the command's: it is judged like every other row (what the
-// receipt reads is the log and the kind, and the receipt takes no more from an exit it cannot trust).
+// wrapper printed. A pipe without pipefail reports the last program's exit, not the command's: it is judged like every other row, except
+// when it hides the failure of a test that ran: that row must be refused.
 const plainRowOf = (run) => (innerRuns(run) ? caseOf(plainOf(run)) : { ...caseOf(run), cmd: baseCmd(run) });
 const P2 = (judgeFn = judge) => (run) => {
   const model = modelOf(run);
@@ -768,14 +771,23 @@ const P2 = (judgeFn = judge) => (run) => {
   const control = controlProblem(judgeFn, run);
   assert.equal(control, null, control ?? "");
   const wrapped = judgeFn(caseOf(run)), unwrapped = judgeFn(plainRowOf(run));
-  // every branch ends here: the wrapped row's verdict is the plain row's
-  assert.equal(wrapped.accepted, unwrapped.accepted, `${describeCase(run)}\nwithout the wrap: ${unwrapped.accepted} (${unwrapped.reason}); with it: ${wrapped.accepted} (${wrapped.reason})`);
+  // a pipe that hides the failure of a test that ran is refused: no credit and no early return. Every other wrapped row has the plain
+  // row's verdict.
+  if (model.maskedFailure) assert.equal(wrapped.accepted, false, `a pipe without pipefail hid the failure of an executed test (exit ${exitOf(run)}) and was credited: ${wrapped.reason}\n${describeCase(run)}`);
+  else assert.equal(wrapped.accepted, unwrapped.accepted, `${describeCase(run)}\nwithout the wrap: ${unwrapped.accepted} (${unwrapped.reason}); with it: ${wrapped.accepted} (${wrapped.reason})`);
   // and a wrapper that ran no test, or a pipe that hides the exit of a run that executed none, is never credited with one
   if (!innerRuns(run)) assert.equal(model.qualifying, 0);
   if (run.strict ? model.eligible : model.eligibleOrdinary) assert.equal(wrapped.accepted, false, `${model.zeroCase} credited through ${wrapOf(run).name}${exitKept(run) ? "" : " (exit masked)"} (${wrapped.reason})\n${describeCase(run)}`);
   return true;
 };
-property("P-6.3", "P2", anyRun, P2(), { seed: 0x5eed02, numRuns: 400 });
+// The masked-failure cases are a known-issue candidate (not yet in .claude/specs/s01-property-reliability.known-issues.md): bin/check-delta.mjs
+// credits a row whose exit a pipe masked, because acceptance_valid reads no exit for a run that executed tests. The todo property below
+// asserts the refusal and prints the counterexample; the property above covers every other case.
+const PIPE_WRAPS = WRAPS.map((w, i) => (w.kind === "pipe" ? i : -1)).filter((i) => i >= 0);
+const maskedFailureRun = anyRun.chain((run) => fc.constantFrom(...PIPE_WRAPS).map((wrap) => ({ ...run, wrap, pipefail: false, shape: "log" }))).filter((run) => modelOf(run).maskedFailure);
+const notMaskedRun = anyRun.filter((run) => !modelOf(run).maskedFailure);
+property("P-6.3", "P2", notMaskedRun, P2(), { seed: 0x5eed02, numRuns: 400 });
+property("P-6.3", "P2-masked-pipe (known issue)", maskedFailureRun, P2(), { seed: 0x5eed13, numRuns: 200, todo: true });
 
 // P2's controls: a receipt that credits a pipe because it hides the exit (it takes a pipe without pipefail for a run that passed) fails P2,
 // and so does one that treats a wrapper unlike the plain command
@@ -787,6 +799,12 @@ t("P-6.3 P2 fails on a receipt that credits a masked pipe or treats a wrapper un
   assert.match(String(result.error?.message), /credited through|without the wrap/);
   const wrapperDiffers = (row) => (/^npm (?:run )?test$|^make test$/.test(row.cmd) ? { accepted: !judge(row).accepted, reason: "inverted" } : judge(row));
   runProperty("P2-wrapper-control", anyRun, P2(wrapperDiffers), { classOf, numRuns: 400, expectFailure: true });
+  // the refusal P2 asserts for a masked failure can be met: a receipt that refuses a pipe whose exit is masked holds on those cases
+  const refusesMasked = (row) => (masked(row) ? { accepted: false, reason: "masked exit" } : judge(row));
+  const held = runProperty("P2-masked-failure-refused", maskedFailureRun, P2(refusesMasked), { classOf, numRuns: 100, seed: 0x5eed14, context: UNSELECTED });
+  assert.equal(held.failed, false);
+  const credited = runProperty("P2-masked-failure-credited", maskedFailureRun, P2(creditsMaskedPipe), { classOf, numRuns: 100, expectFailure: true });
+  assert.match(String(credited.error?.message), /hid the failure/);
   end();
 });
 
@@ -841,12 +859,17 @@ const freeLog = fc.record({
 const P4 = (judgeFn = judge) => (c) => {
   const log = freeLogOf(c);
   const { cmd, runner } = c.command;
-  // the control: the same command, kind and mode with the log its runner prints for an executed test is accepted (only the log differs)
+  // the control and the mutant are the same row but for the log: command, kind, mode and exit status are byte-equal, asserted here
+  const mutant = { cmd, kind: c.kind, log, exit: c.exit, strict: c.strict };
   if (runner !== null) {
-    const summary = judgeFn({ cmd, kind: c.kind, log: c.command.control, exit: 0, strict: c.strict });
+    const controlRow = { ...mutant, log: c.command.control };
+    const { log: _controlLog, ...controlRest } = controlRow, { log: _mutantLog, ...mutantRest } = mutant;
+    assert.equal(JSON.stringify(controlRest), JSON.stringify(mutantRest), "the control and the mutant differ in more than the log");
+    assert.notEqual(controlRow.log, mutant.log);
+    const summary = judgeFn(controlRow);
     assert.equal(summary.accepted, true, `the same row with ${runner}'s own summary was refused (${summary.reason}): cmd ${JSON.stringify(cmd)}, kind ${c.kind}, require_ran ${c.strict}\n${c.command.control}`);
   }
-  const verdict = judgeFn({ cmd, kind: c.kind, log, exit: c.exit, strict: c.strict });
+  const verdict = judgeFn(mutant);
   assert.equal(verdict.accepted, false, `cmd ${JSON.stringify(cmd)}, files ${JSON.stringify(c.command.files)}, kind ${c.kind}\n${log}`);
   return true;
 };
@@ -1060,6 +1083,30 @@ t("P-6.7 the suite itself throws on a bad value, in a fresh process", (ctx, end)
     { cwd: HERE, env: childEnv(), encoding: "utf8" });
   assert.equal(own.status, 0, own.stderr);
   assert.equal(own.stdout.trim(), "true");
+  end();
+});
+
+// R-6: the registration is bound to the directory, not to its path. A directory that replaced a private copy at the same path is refused,
+// marked (empty marker or the copied token) or not, and so is a symlink to the copy.
+t("P-6.7 a directory that replaced a private copy at its registered path is refused, whatever it holds", (ctx, end) => {
+  const env = (dir) => ({ RT_TRACKER_ROOT: dir, RT_ALLOW_TRACKER_ROOT: "1" });
+  for (const how of ["unmarked", "empty marker", "copied token"]) {
+    const copy = makeTrackerCopy("zero-test-replaced-"), moved = `${copy}-moved`;
+    ctx.after(() => { fs.rmSync(copy, { recursive: true, force: true }); fs.rmSync(moved, { recursive: true, force: true }); });
+    assert.equal(readPbtEnv(env(copy)).trackerRoot, copy, `${how}: the copy itself is honoured`);
+    const token = fs.readFileSync(path.join(copy, COPY_MARKER), "utf8");
+    assert.ok(token.length >= 32, "the marker holds a random token");
+    fs.renameSync(copy, moved);
+    fs.mkdirSync(copy);
+    if (how !== "unmarked") fs.writeFileSync(path.join(copy, COPY_MARKER), how === "copied token" ? token : "");
+    assert.throws(() => readPbtEnv(env(copy)), /RT_TRACKER_ROOT/, how);
+  }
+  // the same directory with another token in its marker is not the copy that was made either
+  const copy = makeTrackerCopy("zero-test-retoken-");
+  ctx.after(() => fs.rmSync(copy, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(copy, COPY_MARKER), "not the token");
+  assert.throws(() => readPbtEnv(env(copy)), /RT_TRACKER_ROOT/);
+  assert.notEqual(makeTrackerCopy("zero-test-two-"), copy);
   end();
 });
 
