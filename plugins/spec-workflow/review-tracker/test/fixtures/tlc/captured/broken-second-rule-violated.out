@@ -1,0 +1,44 @@
+TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
+Running breadth-first search Model-Checking with fp 24 and seed -7732553338872282782 with 1 worker on 18 cores with 10923MB heap and 64MB offheap memory [pid: 52326] (Mac OS X 27.2.1 aarch64, Homebrew 27.0.1.1 x86_64, MSBDiskFPSet, DiskStateQueue).
+Parsing file /work/Rules.tla
+Parsing file /work/Checkout.tla
+Parsing file /tmp/Naturals.tla
+Semantic processing of module Naturals
+Semantic processing of module Checkout
+Semantic processing of module Rules
+Starting... (2026-11-28 23:04:37)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-11-28 23:04:37.
+Error: Invariant NoRetryWithoutTimeout is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ reqs = {}
+/\ timedOut = FALSE
+/\ lateProcessed = FALSE
+/\ resps = {}
+/\ attempts = 0
+/\ client = "idle"
+/\ charges = 0
+
+State 2: <Send line 34, col 3 to line 40, col 58 of module Checkout>
+/\ reqs = {1}
+/\ timedOut = FALSE
+/\ lateProcessed = FALSE
+/\ resps = {}
+/\ attempts = 1
+/\ client = "waiting"
+/\ charges = 0
+
+State 3: <Send line 34, col 3 to line 40, col 58 of module Checkout>
+/\ reqs = {1, 2}
+/\ timedOut = FALSE
+/\ lateProcessed = FALSE
+/\ resps = {}
+/\ attempts = 2
+/\ client = "waiting"
+/\ charges = 0
+
+3 states generated, 3 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 3.
+The average outdegree of the complete state graph is 1 (minimum is 1, the maximum 1 and the 95th percentile is 1).
+Finished in 00s at (2026-11-28 23:04:37)
