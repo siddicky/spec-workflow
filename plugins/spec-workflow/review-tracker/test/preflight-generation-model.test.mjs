@@ -10,9 +10,11 @@
 //   repos sharing a state directory never affect each other
 // The model is a few Maps (tokens issued, current token, the record each repo holds) written from that contract. It shares no code with
 // environment.mjs and imports nothing from it but the three functions above, which the steps call (through helpers/preflight-gen-child.mjs).
-// The model's only view of the files is the layout the contract describes: it walks the state directory for the token files
-// (`*.gen`, one per repo, holding the token) and for the records (`preflight/*.json`, found by the base_commit each record carries), and
-// never asks the code under test what it holds.
+// The model's only view of the files is the layout the contract describes: a repo has a token file (`<key>.gen`, holding the token) and a
+// record file (`preflight/<key>.json`) that share one key. The model reads the files per repo: for each repo, the token in its key's
+// `.gen` file and the record in its key's `.json` file (or none), and compares both with that repo's entry in the Map model. A repo's key
+// is learned from the first reservation (the one file that holds the token the call returned); after that a repo's token or record in
+// another repo's file, or a file under a key no repo owns, is a difference. The model never asks the code under test what it holds.
 //
 // Every step is built valid in every respect except the one under test (the same state directory, repo and record; only the token or the
 // delete's generation differs), and every refusal case has a positive control: the same call with the current token, which must work.
@@ -109,33 +111,32 @@ function generationOf(m, r, pick) {
   }
 }
 
-// What is on disk, read only from the layout the contract describes: the tokens of the `*.gen` files, and the records under
-// `preflight/` by the base_commit each carries. -> { tokens (sorted), records: Map(base_commit -> record) }
+// What is on disk, read only from the layout the contract describes, by file key (the base name the token file and the record file of
+// one repo share). -> Map(key -> { token, record }); token is the `.gen` file's content, record the `preflight/<key>.json` content, each or null
 function observe(stateDir) {
-  const tokens = [], records = new Map();
+  const seen = new Map();
+  const entry = (key) => { if (!seen.has(key)) seen.set(key, { token: null, record: null }); return seen.get(key); };
   const walk = (dir) => {
     for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
       const p = path.join(dir, e.name);
       if (e.isDirectory()) walk(p);
-      else if (e.name.endsWith(".gen")) tokens.push(fs.readFileSync(p, "utf8").trim());
-      else if (e.name.endsWith(".json") && path.basename(dir) === "preflight") {
-        const rec = JSON.parse(fs.readFileSync(p, "utf8"));
-        assert.ok(!records.has(rec.base_commit), `two records for ${rec.base_commit}`);
-        records.set(rec.base_commit, rec);
-      }
+      else if (e.name.endsWith(".gen")) entry(e.name.slice(0, -".gen".length)).token = fs.readFileSync(p, "utf8").trim();
+      else if (e.name.endsWith(".json") && path.basename(dir) === "preflight") entry(e.name.slice(0, -".json".length)).record = JSON.parse(fs.readFileSync(p, "utf8"));
     }
   };
   if (fs.existsSync(stateDir)) walk(stateDir);
-  return { tokens: tokens.sort(), records };
+  return seen;
 }
 const withoutTime = ({ passed_at, ...rest }) => rest;
 
-// every repo's token and record on disk agree with the model (after each step: a call on one repo must not touch another)
-function agree(m, seen, at) {
-  assert.deepEqual(seen.tokens, m.current.filter((t) => t !== null).sort(), `${at}: the tokens on disk are the repos' current tokens`);
-  assert.equal(seen.records.size, m.record.filter((x) => x !== null).length, `${at}: the number of records on disk`);
+// every repo's token and record on disk agree with that repo's entry in the model (after each step: a call on one repo must not touch
+// another, and nothing may sit in the file of a repo it does not belong to). keys: the file key of each repo, null until it reserved.
+function agree(m, seen, keys, at) {
+  for (const key of seen.keys()) assert.ok(keys.includes(key), `${at}: a file under key ${key}, which no repo that reserved owns`);
   for (let r = 0; r < REPOS; r++) {
-    const rec = seen.records.get(`c${r}`) ?? null;
+    const held = keys[r] === null ? null : seen.get(keys[r]) ?? null;
+    assert.equal(held?.token ?? null, m.current[r], `${at}: repo ${r} holds its current token`);
+    const rec = held?.record ?? null;
     if (m.record[r] === null) { assert.equal(rec, null, `${at}: repo ${r} holds no record`); continue; }
     assert.ok(rec, `${at}: repo ${r} holds its record`);
     assert.equal(typeof rec.passed_at, "string", `${at}: passed_at`);
@@ -146,39 +147,44 @@ function agree(m, seen, at) {
 
 // Runs the steps against `sys` and the model; every step is checked against the model's answer and every repo's files are checked after it.
 // -> one entry per step, what the model said it must do: { op, wrote, removed, hadRecord }
-//   wrong: a deliberately wrong model, for the negative controls: "reserve-keeps-record" (a reservation leaves the record) or
-//   "delete-any" (a delete with a generation removes whatever record the repo holds)
+//   wrong: a deliberately wrong model, for the negative controls: "reserve-keeps-record" (a reservation leaves the record),
+//   "delete-any" (a delete with a generation removes whatever record the repo holds), "token-to-wrong-repo" (a reservation's token is
+//   assigned to the next repo) or "record-to-wrong-repo" (a stored record is assigned to the next repo)
 function runCase(steps, sys, { wrong = null } = {}) {
   const root = tmp("rt-pgm-");
   const stateDir = path.join(root, "state");
   const repos = Array.from({ length: REPOS }, (_, r) => { const d = path.join(root, `repo-${r}`); fs.mkdirSync(d); return d; });
-  const m = newModel(), trace = [];
+  const m = newModel(), trace = [], keys = Array(REPOS).fill(null);
+  const next = (r) => (r + 1) % REPOS;
   try {
     steps.forEach((s, k) => {
       const at = `step ${k} ${describe(s)}`;
       const base = { stateDir, repo: repos[s.r] };
       const hadRecord = m.record[s.r] !== null;
+      let reserved = null;
       if (s.op === "reserve") {
         const token = sys.call(s.p, { op: "reserve", ...base });
         assert.equal(typeof token, "string", at);
         assert.notEqual(token, "", at);
         assert.ok(!m.issued.flat().includes(token), `${at}: a reserved token is new`);
+        reserved = token;
         m.issued[s.r].push(token);
-        m.current[s.r] = token;
+        m.current[wrong === "token-to-wrong-repo" ? next(s.r) : s.r] = token;
         if (wrong !== "reserve-keeps-record") m.record[s.r] = null;
         trace.push({ op: "reserve", hadRecord, removed: hadRecord && wrong !== "reserve-keeps-record" });
       } else if (s.op === "write") {
         const g = generationOf(m, s.r, s.pick);
         const input = recordFor(s.r, s.rec);
-        const got = sys.call(s.p, { op: "write", ...base, record: input, ...(g.present ? { generation: g.value } : {}) });
+        const call = { op: "write", ...base, record: input, ...(g.present ? { generation: g.value } : {}) };
+        const got = sys.call(s.p, call);
         const wrote = g.present && typeof g.value === "string" && g.value !== "" && g.value === m.current[s.r];
         if (wrote) {
           assert.ok(got, `${at}: a write with the current token writes`);
           assert.equal(got.generation, g.value, at);
-          m.record[s.r] = { ...input, repos: canonical(input.repos), generation: g.value };
-          assert.deepEqual(withoutTime(got), m.record[s.r], `${at}: the stored record`);
+          m.record[wrong === "record-to-wrong-repo" ? next(s.r) : s.r] = { ...input, repos: canonical(input.repos), generation: g.value };
+          assert.deepEqual(withoutTime(got), { ...input, repos: canonical(input.repos), generation: g.value }, `${at}: the stored record`);
         } else assert.equal(got, null, `${at}: a write with a stale, foreign, made-up or missing token writes nothing`);
-        trace.push({ op: "write", wrote, hadRecord });
+        trace.push({ op: "write", wrote, hadRecord, p: s.p, call, stored: wrote ? withoutTime(got) : null });
       } else {
         const all = s.pick.kind === "all" || s.pick.kind === "missing";
         const g = all ? { present: false } : generationOf(m, s.r, s.pick);
@@ -188,7 +194,17 @@ function runCase(steps, sys, { wrong = null } = {}) {
         if (removed) m.record[s.r] = null;
         trace.push({ op: "delete", all, removed, hadRecord });
       }
-      agree(m, observe(stateDir), at);
+      const seen = observe(stateDir);
+      if (reserved !== null) {
+        // the repo's key: the one file that holds the token the call returned, the same file at every later reservation
+        const owners = [...seen].filter(([, v]) => v.token === reserved).map(([key]) => key);
+        assert.equal(owners.length, 1, `${at}: the returned token is in exactly one token file`);
+        if (keys[s.r] === null) {
+          assert.ok(!keys.includes(owners[0]), `${at}: repo ${s.r} shares a file key with another repo`);
+          keys[s.r] = owners[0];
+        } else assert.equal(owners[0], keys[s.r], `${at}: a repo keeps one token file`);
+      }
+      agree(m, seen, keys, at);
     });
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
   return trace;
@@ -234,6 +250,7 @@ const T = {
   reserve: "preflight generations: a reservation removes its own repo's record and no other repo's",
   reach: "preflight generations: the generated steps reach every branch (negative control for the generator)",
   wrong: "preflight generations: a model that disagrees with the contract is caught (negative control for the model)",
+  wrongRepo: "preflight generations: a model that assigns a token or record to the wrong repo is caught (negative control for the per-repo observer)",
 };
 
 property(T.one, steps(60), (cmds) => { runCase(cmds, local); return true; }, { seed: 0x9e4e01, numRuns: 150 });
@@ -246,14 +263,24 @@ if (selected(T.two)) plain(T.two, (ctx, end) => {
   end();
 });
 
-// a write refused for each way of being wrong, with the current token as its control; the record the repo already holds is untouched
-property(T.write, fc.record({ prefix: steps(8), kind: fc.constantFrom("first", "other", "bogus", "missing", "null", "empty", "number"), held: fc.boolean(), p: proc, rec, again: rec }), ({ prefix, kind, held, p, rec: one, again }) => {
+// a write refused for each way of being wrong, with the current token as its control; the record the repo already holds is untouched.
+// The control is the refused call itself with the token changed to the current one: same state directory, repo, record and process.
+property(T.write, fc.record({ prefix: steps(8), kind: fc.constantFrom("first", "other", "bogus", "missing", "null", "empty", "number"), held: fc.boolean(), p: proc, rec }), ({ prefix, kind, held, p, rec: one }) => {
   const refusal = { op: "write", r: 0, p, pick: { kind, i: 0 }, rec: one };
-  const trace = runCase([...prefix, ...reserveThree(p), ...(held ? [{ op: "write", r: 0, p, pick: newest, rec: one }] : []), refusal, { ...refusal, pick: newest, rec: again }], local);
+  const trace = runCase([...prefix, ...reserveThree(p), ...(held ? [{ op: "write", r: 0, p, pick: newest, rec: one }] : []), refusal, { ...refusal, pick: newest }], local);
   const [refused, control] = trace.slice(-2);
   assert.equal(refused.wrote, false, `a write with a ${kind} token is a refusal`);
   assert.equal(refused.hadRecord, held);
+  // the two calls differ in nothing but the token
+  const { generation: refusedToken, ...refusedRest } = refused.call;
+  const { generation: controlToken, ...controlRest } = control.call;
+  assert.deepEqual(controlRest, refusedRest, "the control writes the refused call's state directory, repo and record");
+  assert.equal(control.p, refused.p, "the control runs in the refused call's process");
+  assert.equal(typeof controlToken, "string");
+  assert.notEqual(controlToken, "");
+  assert.notEqual(controlToken, refusedToken, "the control's token is not the refused one");
   assert.equal(control.wrote, true, "the same write with the current token is accepted");
+  assert.deepEqual(control.stored, { ...refused.call.record, repos: canonical(refused.call.record.repos), generation: controlToken }, "the refused record is what the control stores");
   return true;
 }, { seed: 0x9e4e03, numRuns: 60 });
 
@@ -322,6 +349,15 @@ plain(T.wrong, (ctx, end) => {
   end();
 });
 
+// the files are read per repo: a model that puts a token, or a stored record, on the wrong repo must fail against the real code
+plain(T.wrongRepo, (ctx, end) => {
+  for (const wrong of ["token-to-wrong-repo", "record-to-wrong-repo"]) {
+    const result = runProperty(`${T.wrongRepo} (${wrong})`, steps(60), (cmds) => { runCase(cmds, local, { wrong }); return true; }, { seed: 0x9e4e01, numRuns: 150, expectFailure: true });
+    assert.equal(result.failed, true, wrong);
+  }
+  end();
+});
+
 // ---- R-exec: the declared titles are exactly this list (written by hand, in file order), and every declared test finished
 const EXPECTED = [
   "preflight generations: one process agrees with the Map model on every step",
@@ -332,6 +368,7 @@ const EXPECTED = [
   "preflight generations: a reservation removes its own repo's record and no other repo's",
   "preflight generations: the generated steps reach every branch (negative control for the generator)",
   "preflight generations: a model that disagrees with the contract is caught (negative control for the model)",
+  "preflight generations: a model that assigns a token or record to the wrong repo is caught (negative control for the per-repo observer)",
 ];
 // a property test is registered only when RT_PBT_PROPERTY selects it (a replay of one property), so the list is cut the same way
 const PROPERTY_TITLES = new Set(EXPECTED.slice(0, 6));
