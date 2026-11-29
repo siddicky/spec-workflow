@@ -17,6 +17,12 @@
 //   blocked  one reason, the first that fails: model content, revision, consistency, checker, the runner's reason  2
 //   refused  usage error, unreadable tracker, no closed `complete` build of the slug, missing known-issues file or
 //            entry: nothing is written, no attempt dir                                                              3
+//   not recorded  the publication lock cannot be taken, or the write-ahead fails (a guards-file or known-issues read, validation
+//            or write fault): no attempt dir is created and exit 2 prints
+//            `guard-record: not recorded: <reason>; no attempt was recorded`                                         2
+// A recording writes ahead: after the refusal checks and under the publication lock it first demotes a `guarded` Status, then
+// publishes the entry as if its latest attempt were a blocked one ("recheck <attempt> in progress since <time>"), and only then
+// creates the attempt dir and runs the checker. A recording that fails or is interrupted later still leaves a non-pass on show.
 // An unexpected error exits 2 with `guard-record: internal error: <message>`, never 1.
 // Environment (the runner's): TLC_CMD, TLA2TOOLS_JAR, TLC_FORCE_CONTAINER, TLC_IMAGE, TMPDIR. GUARD_RECORD_NOW (an ISO time)
 // replaces the clock for the attempt id only, and only when TLC_CMD is set (custom mode, which is never credited).
@@ -42,7 +48,10 @@ function today() {
 function writeAtomic(file, text) {
   const tmp = `${file}.tmp.${process.pid}`;
   fs.writeFileSync(tmp, text);
-  fs.renameSync(tmp, file);
+  try { fs.renameSync(tmp, file); } catch (err) {
+    try { fs.unlinkSync(tmp); } catch { /* nothing was left */ }
+    throw err;
+  }
 }
 
 // The build: the last run in the tracker file for this slug must be closed with outcome `complete`.
@@ -353,7 +362,7 @@ function putSection(existing, slug, id, section) {
 // while it holds the lock it created itself. It never takes a lock over, breaks one, or ignores one, and it never retries after
 // an error: on any error other than EEXIST creating the lock, on a failure writing the holder record, on a lock whose holder
 // record cannot be read or parsed, and on a lock whose holder is gone or is this very process (it cannot release the lock while
-// this call waits), nothing is published and the reason names the lock file; a crashed recorder's lock is deleted by hand.
+// this call waits), nothing is recorded or published and the reason names the lock file; a crashed recorder's lock is deleted by hand.
 // The one wait is for another live recorder that is publishing right now (a publication takes milliseconds): at most
 // LOCK_WAIT_MS on the monotonic clock, polling that holder's lock, never past it.
 const LOCK_WAIT_MS = 5000;
@@ -462,6 +471,8 @@ function createAttemptDir(entryDir, now) {
   throw new Error(`cannot find a free attempt id in ${entryDir}`);
 }
 
+// an error's own words (an fs error's message names its code)
+const errText = (err) => err?.message ?? err?.code ?? String(err);
 const writeNew = (file, data) => fs.writeFileSync(file, data, { flag: "wx" });
 
 // ---- the model: content and digest ----
@@ -710,69 +721,86 @@ function main(argv) {
   const row = findRow(kiLines, id);
   withStatus(kiLines[row], "open");   // a row with no Status cell is a refusal, before anything is written
 
-  const { attempt, dir: attemptDir } = createAttemptDir(path.join(specsDir, `${slug}.guards.evidence`, id), attemptClock());
+  const now = attemptClock();
+  const entryDir = path.join(specsDir, `${slug}.guards.evidence`, id);
+  const guardsFile = path.join(specsDir, `${slug}.guards.md`);
+  const lockFile = path.join(specsDir, `${slug}.guards.lock`);
   const pin = `P-${km[1]}.1`;
-
-  // 1. model content, 2. revision (both before the runner; the runner runs unless the model content check failed)
+  // 1. model content, 2. revision: read-only, and taken before the recorder writes anything of its own into the specs dir (the lock,
+  // the write-ahead), so the revision's specs_changes list what the checkout held before this recording
   const model = checkModel(modelDir);
   const revision = checkRevision(run);
   const modelBefore = isDir(modelDir) ? digestDir(modelDir) : [];
   const words = model.reason ? { rules: [], bounds: [] } : modelWords(modelDir);
+  // nothing is recorded when the lock cannot be taken or the write-ahead fails: no attempt dir, and the lock is released
+  const notRecorded = (why) => {
+    console.error(`guard-record: not recorded: ${why}; no attempt was recorded`);
+    return 2;
+  };
 
-  let runner = null;
-  let parsed = null;
-  let consistency = null;
-  if (!model.reason) {
-    const evDir = path.resolve(attemptDir, "tlc");
-    fs.mkdirSync(evDir);
-    const r = spawnSync("sh", [RUNNER, pin, modelDir], { encoding: "buffer", maxBuffer: 256 * 1024 * 1024, env: { ...process.env, TLC_EVIDENCE_DIR: evDir } });
-    if (r.error) throw r.error;
-    const stdout = r.stdout ?? Buffer.alloc(0);
-    writeNew(path.join(attemptDir, "runner.stdout"), stdout);
-    writeNew(path.join(attemptDir, "runner.stderr"), r.stderr ?? Buffer.alloc(0));
-    runner = { status: r.status, signal: r.signal };
-    writeNew(path.join(attemptDir, "runner.json"), `${JSON.stringify(runner)}\n`);
-    parsed = parseRun(stdout, pin);
-    // 3. consistency
-    const chk = checkRunner({ stdout, status: r.status, signal: r.signal }, pin, evDir, model.names);
-    if (!chk.ok) consistency = chk.reason;
-    else if (JSON.stringify(digestDir(modelDir)) !== JSON.stringify(modelBefore)) consistency = "the model changed during the check";
-  }
-
-  // 4. checker (a holds or VIOLATED result only), 5. the runner's own NOT CHECKED reason
-  let reason = model.reason ?? revision.reason ?? consistency;
-  if (!reason && parsed.outcome !== "NOT CHECKED" && !(parsed.identity.once && parsed.identity.pinned && parsed.identity.mode !== "custom")) reason = "unpinned checker";
-  if (!reason && parsed.outcome === "NOT CHECKED") reason = parsed.reason || "NOT CHECKED";
-  let outcome = reason ? "blocked" : parsed.outcome === "holds" ? "pass" : "failed";
-
-  // the publication lock is taken before the result is written and held through the publication. When it cannot be taken, the
-  // attempt is recorded as blocked with that reason and nothing is published: the next run re-derives the Status from the history
-  const guardsFile = path.join(specsDir, `${slug}.guards.md`);
-  const lockFile = path.join(specsDir, `${slug}.guards.lock`);
+  // Order of one recording: 1. take the publication lock, 2. write ahead (the Status, then the entry published as if its latest
+  // attempt were a blocked one), 3. create the attempt dir and run the checker, do every read the final publication needs, write
+  // result.json and publish from the full history, 4. release the lock. So a recording that fails or is interrupted at any point
+  // after step 2 leaves the entry showing a non-pass.
   let holder = null;
   try {
     try { holder = acquireLock(lockFile); } catch (err) {
-      if (!(err instanceof LockBlocked)) throw err;
-      reason = err.message;
-      outcome = "blocked";
+      if (err instanceof LockBlocked) return notRecorded(err.message);
+      throw err;
+    }
+    const planned = nextAttemptId(entryDir, now);   // under the lock, so it is the id createAttemptDir takes below
+    const wrote = writeAhead({ specsDir, slug, id, fixSlug, entryDir, planned, guardsFile });
+    if (wrote.problem) return notRecorded(wrote.problem);
+
+    const { attempt, dir: attemptDir } = createAttemptDir(entryDir, now);
+
+    let runner = null;
+    let parsed = null;
+    let consistency = null;
+    if (!model.reason) {
+      const evDir = path.resolve(attemptDir, "tlc");
+      fs.mkdirSync(evDir);
+      const r = spawnSync("sh", [RUNNER, pin, modelDir], { encoding: "buffer", maxBuffer: 256 * 1024 * 1024, env: { ...process.env, TLC_EVIDENCE_DIR: evDir } });
+      if (r.error) throw r.error;
+      const stdout = r.stdout ?? Buffer.alloc(0);
+      writeNew(path.join(attemptDir, "runner.stdout"), stdout);
+      writeNew(path.join(attemptDir, "runner.stderr"), r.stderr ?? Buffer.alloc(0));
+      runner = { status: r.status, signal: r.signal };
+      writeNew(path.join(attemptDir, "runner.json"), `${JSON.stringify(runner)}\n`);
+      parsed = parseRun(stdout, pin);
+      // 3. consistency
+      const chk = checkRunner({ stdout, status: r.status, signal: r.signal }, pin, evDir, model.names);
+      if (!chk.ok) consistency = chk.reason;
+      else if (JSON.stringify(digestDir(modelDir)) !== JSON.stringify(modelBefore)) consistency = "the model changed during the check";
     }
 
-    // The guards file is read once, here, under the lock, and proved whole (every marker, not only this entry's). Any fault, a
-    // marker structure that cannot be published into or an error reading the file, is a blocked attempt recorded with its reason,
-    // so the history shows why and the Status is still derived (a `guarded` entry is demoted). The publication below uses this
-    // text, never a second read.
+    // 4. checker (a holds or VIOLATED result only), 5. the runner's own NOT CHECKED reason
+    let reason = model.reason ?? revision.reason ?? consistency;
+    if (!reason && parsed.outcome !== "NOT CHECKED" && !(parsed.identity.once && parsed.identity.pinned && parsed.identity.mode !== "custom")) reason = "unpinned checker";
+    if (!reason && parsed.outcome === "NOT CHECKED") reason = parsed.reason || "NOT CHECKED";
+    let outcome = reason ? "blocked" : parsed.outcome === "holds" ? "pass" : "failed";
+
+    // Every read the final publication needs is done here, before result.json is finalized, under the lock: the guards file (read
+    // once, proved whole, and written back from this very text) and the known-issues file. An error in either is recorded as a
+    // blocked attempt with the error as its reason, so the history shows why.
     let guardsText = null;   // the file's current text, or null when it does not exist
     let guardsFault = false;
-    if (holder !== null) {
-      try {
-        guardsText = fs.existsSync(guardsFile) ? fs.readFileSync(guardsFile, "utf8") : null;
-        if (guardsText !== null) { locateSection(guardsText, id); validateMarkers(guardsText); }
-      } catch (err) {
-        guardsFault = true;
-        const why = err instanceof GuardsFileProblem ? err.message : `guards.md cannot be read: ${err?.code ?? err?.message ?? err}`;
-        reason = reason ? `${why}; ${reason}` : why;
-        outcome = "blocked";
-      }
+    const readFault = (why) => {
+      reason = reason ? `${why}; ${reason}` : why;
+      outcome = "blocked";
+    };
+    try {
+      guardsText = fs.existsSync(guardsFile) ? fs.readFileSync(guardsFile, "utf8") : null;
+      if (guardsText !== null) { locateSection(guardsText, id); validateMarkers(guardsText); }
+    } catch (err) {
+      guardsFault = true;
+      readFault(err instanceof GuardsFileProblem ? err.message : `guards.md cannot be read: ${errText(err)}`);
+    }
+    try {
+      const lines = fs.readFileSync(kiFile, "utf8").split("\n");
+      statusOf(lines[findRow(lines, id)]);
+    } catch (err) {
+      readFault(err instanceof Refusal ? err.message : `known-issues file cannot be read: ${errText(err)}`);
     }
 
     const date = today();
@@ -803,17 +831,13 @@ function main(argv) {
     writeNew(path.join(attemptDir, "result.json"), `${JSON.stringify(result, null, 2)}\n`);
 
     if (outcome === "blocked") console.error(`guard-record: ${id} blocked: ${reason}`);
-    if (holder === null) {
-      console.error("guard-record: the Status and section may still show the previous result; rerun to republish");
-      return 2;
-    }
 
     // the section, the Status and the fix slug come from every attempt of the entry (the latest one decides), never from this
     // recorder's own attempt, so a recorder that finishes late cannot overwrite a newer attempt's result. Both files are built
     // before either is written; the Status goes first, so a failure between the two writes leaves a demoted Status, never a stale
-    // `guarded`. Every read is fresh, under the lock.
+    // `guarded`. A failed publication leaves the write-ahead display (blocked) or a demoted Status.
     try {
-      const attempts = readAttempts(path.join(specsDir, `${slug}.guards.evidence`, id), slug, id);
+      const attempts = readAttempts(entryDir, slug, id);
       const recorded = attempts.at(-1)?.fix_slug;
       const fix = typeof recorded === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(recorded) ? recorded : fixSlug;
       // a faulty guards file publishes nothing (the Status still goes); otherwise the text proved above is the one written into
@@ -840,6 +864,52 @@ function main(argv) {
   } finally {
     if (holder !== null) releaseLock(lockFile, holder);
   }
+}
+
+// The write-ahead (step 2 of one recording), under the lock, before any attempt dir exists. The Status first: it is derived from the
+// entry's history plus a pending blocked attempt, so a `guarded` Status is demoted before anything else can fail (and a stale
+// `guarded` left by an older recorder is repaired). Then the guards file is read and proved whole, and the entry is published as if
+// its latest attempt were a blocked attempt naming the planned attempt id. Returns {problem}: the reason nothing was recorded, or
+// null. The Status write may already have happened; a demoted Status over an earlier pass is allowed.
+function writeAhead({ specsDir, slug, id, fixSlug, entryDir, planned, guardsFile }) {
+  const kiFile = path.join(specsDir, `${slug}.known-issues.md`);
+  let history;
+  let pending;
+  try {
+    history = readAttempts(entryDir, slug, id);
+    pending = {
+      entry: id,
+      slug,
+      attempt: planned,
+      date: today(),
+      outcome: "blocked",
+      reason: `recheck ${planned} in progress since ${new Date().toISOString()}; if this stays, the recorder was interrupted`,
+      fix_slug: fixSlug,
+    };
+    const lines = fs.readFileSync(kiFile, "utf8").split("\n");
+    const at = findRow(lines, id);
+    const was = statusOf(lines[at]);
+    const next = nextStatus(was, [...history, pending], fixSlug);
+    if (next !== was) {
+      lines[at] = withStatus(lines[at], next);
+      writeAtomic(kiFile, lines.join("\n"));
+    }
+  } catch (err) {
+    return { problem: `${path.basename(kiFile)} cannot be updated: ${errText(err)}` };
+  }
+  let guardsText = null;
+  try {
+    guardsText = fs.existsSync(guardsFile) ? fs.readFileSync(guardsFile, "utf8") : null;
+    if (guardsText !== null) { locateSection(guardsText, id); validateMarkers(guardsText); }
+  } catch (err) {
+    return { problem: err instanceof GuardsFileProblem ? err.message : `guards.md cannot be read: ${errText(err)}` };
+  }
+  try {
+    publishAttempts({ specsDir, slug, id, fix: fixSlug, attempts: [...history, pending], guardsText, guardsFault: false });
+  } catch (err) {
+    return { problem: errText(err) };
+  }
+  return { problem: null };
 }
 
 // Builds the section and the Status from the entry's attempts (oldest first), then writes them: the Status first, so a failure

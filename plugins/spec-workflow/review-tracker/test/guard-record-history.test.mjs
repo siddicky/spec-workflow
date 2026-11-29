@@ -10,7 +10,8 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
+import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { orderAttempts, renderSection, nextStatus } from "../../skills/spec-guard/scripts/guard-record.mjs";
 
@@ -656,12 +657,15 @@ fs.renameSync = (from, to) => { if (String(to).endsWith("demo.guards.md")) throw
 `);
     const r = s.record("KI-1", s.model("KI-1"), { node: ["--import", pathToFileURL(hook).href] });
     assert.equal(r.rc, 2);
-    assert.match(r.err, /^guard-record: internal error: injected write failure; the Status and section may still show the previous result; rerun to republish$/m);
+    // the failure fires at write-ahead now: nothing is recorded, and the Status was demoted first
+    assert.match(r.err, /^guard-record: not recorded: injected write failure; no attempt was recorded$/m);
+    assert.equal(s.attempts("KI-1").length, 1, "no new attempt: only the planted pass exists");
     assert.equal(s.status("KI-1"), BLOCKED_GUARDED(), "the Status was demoted first");
     assert.equal(fs.existsSync(s.guardsFile), false, "the section was not written");
     // the rerun publishes both
     const again = s.record("KI-1", s.model("KI-1"));
     assert.equal(again.rc, 2, again.err);
+    assert.equal(s.attempts("KI-1").length, 2, "the rerun records one attempt");
     assert.equal(s.status("KI-1"), BLOCKED_GUARDED());
     assert.match(s.section("KI-1"), /^- Current result: blocked$/m);
   } finally { s.done(); }
@@ -741,14 +745,14 @@ test("a heading inside another entry's text never diverts a recheck (headings ar
   } finally { s.done(); }
 });
 
-// an unmarked legacy section, two pairs, or a begin without its end: nothing is published, the attempt is recorded as blocked with
-// a reason naming the problem, and a guarded Status is still demoted
+// an unmarked legacy section, two pairs, or a begin without its end: nothing is published, no attempt is recorded (the recorder says
+// why), and a guarded Status is still demoted
 for (const [name, planted, reason] of [
   ["an unmarked legacy section", "## KI-1\n- Current result: pass\n\n", "guards.md has an unmarked section for KI-1; wrap it in guard markers or delete it"],
   ["two marker pairs", `${begin("KI-1")}\n## KI-1\n${end("KI-1")}\n\n${begin("KI-1")}\n## KI-1\n${end("KI-1")}\n\n`, "guards.md has 2 begin and 2 end guard markers for KI-1, not one pair; fix or delete them"],
   ["a begin without an end", `${begin("KI-1")}\n## KI-1\n- Current result: pass\n\n`, "guards.md has 1 begin and 0 end guard markers for KI-1, not one pair; fix or delete them"],
 ]) {
-  test(`${name} in the guards file publishes nothing, is recorded as blocked, and demotes a guarded Status`, () => {
+  test(`${name} in the guards file publishes nothing, records no attempt, and demotes a guarded Status`, () => {
     const s = sandbox();
     try {
       s.guarded("KI-1");
@@ -758,9 +762,8 @@ for (const [name, planted, reason] of [
       assert.equal(r.rc, 2, r.err);
       assert.equal(s.guards(), file, "the guards file is untouched");
       assert.equal(s.status("KI-1"), BLOCKED_GUARDED());
-      const latest = s.result("KI-1");
-      assert.equal(latest.outcome, "blocked");
-      assert.ok(latest.reason.startsWith(reason), latest.reason);
+      assert.deepEqual(s.attempts("KI-1"), ["20261101T000000Z-001"], "no attempt was saved: only the planted pass exists");
+      assert.ok(r.err.includes(`guard-record: not recorded: ${reason}; no attempt was recorded`), r.err);
     } finally { s.done(); }
   });
 }
@@ -775,5 +778,198 @@ test("with no section and no heading for the entry, a new marked section is appe
     assert.ok(g.startsWith(other));
     assert.equal(count(g, begin("KI-1")), 1);
     assert.equal(count(g, end("KI-1")), 1);
+  } finally { s.done(); }
+});
+
+// ===================================================================================================================
+// step 6: write-ahead publication. No failed or interrupted recording leaves an earlier `guarded` on show.
+// ===================================================================================================================
+
+const escapeRe = (t) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const PLANTED_SECTION = (id = "KI-1") => `# Guards: demo\n\n${begin(id)}\n## ${id}\n- Current result: pass\n${end(id)}\n\n`;
+
+// the test-only Node preload of the CLI test seam: honoured only when TLC_CMD is set (custom mode, never credited). It stubs the
+// runner subprocess with a replayed, pinned-identity violation (writing the evidence files the runner would have left) and then
+// injects one filesystem fault, once, after the checker has run: a failing read of the known-issues file (`read-ki`), a failing
+// rename onto the guards file (`write-guards`), or a failing rename onto the known-issues file from the very start (`write-ki`).
+// A fault that fires leaves a line in the marker file.
+function seamPreload(s, fault, marker) {
+  const file = path.join(s.outside, `seam-${fault}.mjs`);
+  fs.writeFileSync(file, `import cp from "node:child_process";
+import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+if (process.env.TLC_CMD) {
+  const fault = ${JSON.stringify(fault)};
+  const ki = ${JSON.stringify(s.kiFile)};
+  const guards = ${JSON.stringify(s.guardsFile)};
+  let armed = fault === "write-ki";   // armed once the stubbed runner has returned
+  let fired = false;
+  const fire = (what) => { fired = true; fs.appendFileSync(${JSON.stringify(marker)}, what + "\\n"); };
+  const spawnSync = cp.spawnSync;
+  cp.spawnSync = (cmd, args, opts, ...rest) => {
+    if (cmd === "sh" && String(args?.[0]).endsWith("tlc-check.sh")) {
+      const pin = args[1];
+      const dir = opts.env.TLC_EVIDENCE_DIR;
+      fs.writeFileSync(dir + "/" + pin + ".normal.out", "Error: Invariant AtMostOneCharge is violated.\\n");
+      fs.writeFileSync(dir + "/" + pin + ".normal.rc", "12\\n");
+      armed = true;
+      const lines = [
+        "tlc-check: checker mode local",
+        "tlc-check: checker jar sha256 " + "a".repeat(64) + " pinned yes tla2tools 1.7.4",
+        "tlc-check: checker runtime openjdk version \\"21.0.1\\"",
+        pin + ": VIOLATED",
+      ];
+      return { status: 1, signal: null, stdout: Buffer.from(lines.join("\\n") + "\\n"), stderr: Buffer.alloc(0), pid: 0, output: [], error: undefined };
+    }
+    return spawnSync(cmd, args, opts, ...rest);
+  };
+  const read = fs.readFileSync;
+  fs.readFileSync = (f, ...args) => {
+    if (fault === "read-ki" && armed && !fired && String(f) === ki) { fire("read " + f); throw Object.assign(new Error("injected known-issues read error"), { code: "EIO" }); }
+    return read(f, ...args);
+  };
+  const rename = fs.renameSync;
+  fs.renameSync = (from, to) => {
+    if (!fired && armed && ((fault === "write-guards" && String(to) === guards) || (fault === "write-ki" && String(to) === ki))) {
+      fire("rename " + to);
+      throw new Error("injected write failure");
+    }
+    return rename(from, to);
+  };
+  syncBuiltinESMExports();
+}
+`);
+  return file;
+}
+
+// plant the old pass section for KI-1 next to a `guarded 2026-11-01` Status
+function plantGuarded(s) {
+  s.guarded("KI-1");
+  fs.writeFileSync(s.guardsFile, PLANTED_SECTION());
+}
+
+test("P-8.6 a recheck killed after the write-ahead leaves guard blocked, with the in-progress reason and no rerun", async () => {
+  const s = sandbox();
+  try {
+    plantGuarded(s);
+    const dir = s.model("KI-1");
+    const started = path.join(s.outside, "runner-started");
+    const slow = path.join(s.outside, "slow-checker.sh");
+    fs.writeFileSync(slow, `#!/bin/sh\nprintf x > ${JSON.stringify(started)}\nexec sleep 60\n`, { mode: 0o755 });
+    const child = spawn("node", [RECORD, s.specs, "demo", "KI-1", dir, s.tracker], { env: s.env(dir, { TLC_CMD: slow }), stdio: "ignore", detached: true });
+    const closed = new Promise((resolve) => child.once("close", (code, signal) => resolve({ code, signal })));
+    try {
+      const deadline = Date.now() + 15000;
+      while (!fs.existsSync(started) && Date.now() < deadline) await delay(20);
+      assert.ok(fs.existsSync(started), "the fake runner is running, so the write-ahead is done");
+    } finally {
+      try { process.kill(-child.pid, "SIGKILL"); } catch { /* gone already */ }   // the recorder and its runner
+    }
+    assert.equal((await closed).signal, "SIGKILL");
+    // without any rerun
+    assert.equal(s.status("KI-1"), BLOCKED_GUARDED());
+    const sec = s.section("KI-1");
+    assert.match(sec, /^- Current result: blocked$/m);
+    const attemptsNow = s.attempts("KI-1");
+    assert.equal(attemptsNow.length, 2, "the planted pass and the interrupted attempt's dir");
+    const interrupted = attemptsNow.at(-1);
+    assert.match(sec, new RegExp(`^- Reason: recheck ${escapeRe(interrupted)} in progress since \\d{4}-\\d{2}-\\d{2}T[\\d:.]+Z; if this stays, the recorder was interrupted$`, "m"));
+    assert.match(sec, /^ {2}- 20261101T000000Z-001 pass stale$/m);
+  } finally {
+    s.done();
+  }
+});
+
+test("P-8.7 a final publication whose known-issues read fails is saved as blocked with the error, and shows no pass", () => {
+  const s = sandbox();
+  try {
+    plantGuarded(s);
+    const dir = s.model("KI-1");
+    const marker = path.join(s.outside, "fault.marker");
+    const r = s.record("KI-1", dir, { node: ["--import", pathToFileURL(seamPreload(s, "read-ki", marker)).href] });
+    assert.ok(fs.existsSync(marker), `the injected read error fired: ${r.err}`);
+    assert.equal(r.rc, 2, r.err);
+    assert.match(r.err, /injected known-issues read error/);
+    assert.ok(!s.status("KI-1").startsWith("guarded "), s.status("KI-1"));
+    assert.doesNotMatch(s.section("KI-1"), /^- Current result: pass$/m);
+    assert.equal(s.attempts("KI-1").length, 2);
+    const res = s.result("KI-1");
+    assert.equal(res.outcome, "blocked");
+    assert.match(res.reason, /injected known-issues read error/);
+  } finally { s.done(); }
+});
+
+test("P-8.8 a final guards-section write that fails leaves the write-ahead display, not the old pass", () => {
+  const s = sandbox();
+  try {
+    plantGuarded(s);
+    const dir = s.model("KI-1");
+    const marker = path.join(s.outside, "fault.marker");
+    const r = s.record("KI-1", dir, { node: ["--import", pathToFileURL(seamPreload(s, "write-guards", marker)).href] });
+    assert.ok(fs.existsSync(marker), `the injected write fault fired: ${r.err}`);
+    assert.ok(!s.status("KI-1").startsWith("guarded "), s.status("KI-1"));
+    assert.doesNotMatch(s.section("KI-1"), /^- Current result: pass$/m);
+    assert.match(s.section("KI-1"), /^- Current result: blocked$/m, "the write-ahead section stays");
+    assert.equal(s.result("KI-1").outcome, "failed", "the replayed violation was recorded");
+  } finally { s.done(); }
+});
+
+test("P-8.9 a known-issues file that cannot be written at write-ahead records nothing and leaves both files byte-identical", () => {
+  const s = sandbox();
+  try {
+    plantGuarded(s);
+    const dir = s.model("KI-1");
+    const kiBefore = fs.readFileSync(s.kiFile);
+    const guardsBefore = fs.readFileSync(s.guardsFile);
+    const marker = path.join(s.outside, "fault.marker");
+    const r = s.record("KI-1", dir, { node: ["--import", pathToFileURL(seamPreload(s, "write-ki", marker)).href] });
+    assert.ok(fs.existsSync(marker), `the injected write fault fired: ${r.err}`);
+    assert.equal(r.rc, 2, r.err);
+    assert.match(r.err, /^guard-record: not recorded: .*; no attempt was recorded$/m);
+    assert.deepEqual(s.attempts("KI-1"), ["20261101T000000Z-001"], "no new attempt dir");
+    assert.ok(fs.readFileSync(s.kiFile).equals(kiBefore), "the known-issues file is byte-identical");
+    assert.ok(fs.readFileSync(s.guardsFile).equals(guardsBefore), "the guards file is byte-identical");
+    assert.equal(fs.existsSync(path.join(s.specs, "demo.guards.lock")), false, "the lock was released");
+  } finally { s.done(); }
+});
+
+test("P-8.10 a lock held by a live process other than the recorder past the wait records nothing and leaves everything as it was", async () => {
+  const s = sandbox();
+  const holder = spawn("sleep", ["120"], { stdio: "ignore" });
+  try {
+    plantGuarded(s);
+    const dir = s.model("KI-1");
+    const lock = path.join(s.specs, "demo.guards.lock");
+    const lockBytes = `${holder.pid} ${Date.now()} other-holder\n`;
+    fs.writeFileSync(lock, lockBytes);
+    const kiBefore = fs.readFileSync(s.kiFile);
+    const guardsBefore = fs.readFileSync(s.guardsFile);
+    const r = await new Promise((resolve) => {
+      const c = spawn("node", [RECORD, s.specs, "demo", "KI-1", dir, s.tracker], { env: s.env(dir), stdio: ["ignore", "pipe", "pipe"] });
+      let err = "";
+      c.stderr.on("data", (d) => { err += d; });
+      c.once("close", (rc) => resolve({ rc, err }));
+    });
+    assert.equal(r.rc, 2, r.err);
+    assert.match(r.err, /^guard-record: not recorded: publication lock held by \d+ since .*; no attempt was recorded$/m);
+    assert.deepEqual(s.attempts("KI-1"), ["20261101T000000Z-001"], "no new attempt dir");
+    assert.ok(fs.readFileSync(s.kiFile).equals(kiBefore), "the known-issues file is byte-identical");
+    assert.ok(fs.readFileSync(s.guardsFile).equals(guardsBefore), "the guards file is byte-identical");
+    assert.equal(fs.readFileSync(lock, "utf8"), lockBytes, "the lock bytes are unchanged");
+  } finally {
+    holder.kill("SIGKILL");
+    s.done();
+  }
+});
+
+test("a recheck repairs a stale guarded left behind a newer blocked attempt, at write-ahead and without a new pass", () => {
+  const s = sandbox();
+  try {
+    s.guarded("KI-1");
+    s.plant("KI-1", { name: "20261102T000000Z-001", date: "2026-11-02", over: { outcome: "blocked", reason: "unpinned checker" } });
+    assert.equal(s.status("KI-1"), "guarded 2026-11-01", "the stale display inherited from an older recorder");
+    const r = s.record("KI-1", s.model("KI-1"));
+    assert.equal(r.rc, 2, r.err);
+    assert.equal(s.status("KI-1"), BLOCKED_GUARDED());
   } finally { s.done(); }
 });

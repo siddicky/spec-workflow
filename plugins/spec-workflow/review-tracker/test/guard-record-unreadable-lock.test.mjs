@@ -9,7 +9,7 @@ const recorder = fileURLToPath(
   new URL("../../skills/spec-guard/scripts/guard-record.mjs", import.meta.url),
 );
 
-test("P-12.3 an unreadable lock cannot prevent recording a blocked attempt", (t) => {
+test("P-12.3 an unreadable lock records no attempt and leaves the Status; once deleted, the retry records and demotes", (t) => {
   const root = fs.mkdtempSync(path.join(process.cwd(), ".guard-unreadable-lock-"));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const tracker = path.join(root, "tracker.json");
@@ -43,16 +43,16 @@ test("P-12.3 an unreadable lock cannot prevent recording a blocked attempt", (t)
   assert.ifError(run.error);
   assert.equal(run.status, 2, run.stderr);
 
+  assert.match(run.stderr, /^guard-record: not recorded: publication lock unreadable: .*; no attempt was recorded$/m);
   const entry = path.join(root, "demo.guards.evidence", "KI-1");
-  const attempts = fs.readdirSync(entry);
-  assert.equal(attempts.length, 1);
-  const result = JSON.parse(fs.readFileSync(path.join(entry, attempts[0], "result.json"), "utf8"));
-  assert.equal(result.outcome, "blocked");
-  assert.ok(result.reason);
+  assert.equal(fs.existsSync(entry), false, "no attempt was saved");
+  assert.equal(fs.readFileSync(knownIssues, "utf8"), "| KI-1 | plan | a | a | a | guarded 2026-11-01 |\n", "the Status stays guarded while the lock is there");
+  assert.equal(fs.existsSync(path.join(root, "demo.guards.md")), false);
 
   fs.rmSync(lock, { force: true });
   const retry = spawnSync(process.execPath, args, { encoding: "utf8", timeout: 3500 });
   assert.ifError(retry.error);
   assert.equal(retry.status, 2, retry.stderr);
+  assert.equal(fs.readdirSync(entry).length, 1, "the retry records one attempt");
   assert.match(fs.readFileSync(knownIssues, "utf8"), /\| guard blocked .*last pass 2026-11-01/);
 });

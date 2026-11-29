@@ -7,7 +7,7 @@ import { pathToFileURL } from "node:url";
 const recorder = path.resolve("plugins/spec-workflow/skills/spec-guard/scripts/guard-record.mjs");
 
 for (const scenario of ["released-after-collision", "holder-write-error"]) {
-  test("P-12.3 records a blocked attempt without publishing: " + scenario, async (t) => {
+  test("P-12.3 records no attempt and publishes nothing: " + scenario, async (t) => {
     const root = path.resolve(".virtual-guard-lock-check");
     const lock = path.join(root, "demo.guards.lock");
     const issues = path.join(root, "demo.known-issues.md");
@@ -76,11 +76,12 @@ for (const scenario of ["released-after-collision", "holder-write-error"]) {
     assert.equal(files.get(issues), previousIssues);
     assert.equal(files.get(guards), previousGuards);
     const results = [...files].filter(([file]) => file.startsWith(entry + path.sep) && path.basename(file) === "result.json");
-    assert.equal(results.length, 1, "the blocked attempt must be saved");
-    const result = JSON.parse(results[0][1]);
-    assert.equal(result.outcome, "blocked");
+    assert.equal(results.length, 0, "no attempt is saved when the lock cannot be taken");
+    assert.equal([...files.keys()].some((file) => file.startsWith(entry)), false, "no attempt dir or file exists");
     const expected = scenario === "released-after-collision" ? /^publication lock held by / : /^publication lock unreadable: /;
-    assert.match(result.reason, expected);
-    assert.ok(stderr.mock.calls.some(({ arguments: [line] }) => line.includes(result.reason)));
+    const notRecorded = stderr.mock.calls.map(({ arguments: [line] }) => String(line)).find((line) => line.startsWith("guard-record: not recorded: "));
+    assert.ok(notRecorded, "the not recorded line is printed");
+    assert.match(notRecorded.slice("guard-record: not recorded: ".length), expected);
+    assert.ok(notRecorded.endsWith("; no attempt was recorded"), notRecorded);
   });
 }
