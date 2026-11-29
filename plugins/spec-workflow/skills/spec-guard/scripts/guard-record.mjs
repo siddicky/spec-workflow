@@ -270,63 +270,93 @@ export function nextStatus(currentStatus, attempts, fixSlug) {
 
 // the section headings the recorder wrote: lines that start with "## " outside a fenced trace. Every other value in a section is
 // one line behind a "- " or "  - " prefix (see renderSection), and the only multi-line value, the trace, sits in a fence longer
-// than any run of backticks in it, so no recorded text can start a heading. Lines are split on "\n" alone.
+// than any run of backticks in it, so no recorded text can start a heading. Lines are split on "\n"; a trailing "\r" (a CRLF file)
+// is not part of the line's text. `at` counts the original characters, so a slice by it keeps the file's own line endings.
 function sectionStarts(text) {
   const starts = [];
   let closing = null;
   let at = 0;
-  for (const line of text.split("\n")) {
+  for (const raw of text.split("\n")) {
+    const line = raw.endsWith("\r") ? raw.slice(0, -1) : raw;
     if (closing !== null) { if (line === closing) closing = null; }
     else if (/^`{3,}$/.test(line)) closing = line;
     else if (line.startsWith("## ")) starts.push({ at, title: line });
-    at += line.length + 1;
+    at += raw.length + 1;
   }
   return starts;
 }
 
-// replace this entry's section, or add it at the end; every other byte stays as it was
+// the file's own line ending: CRLF when it has any, else LF
+const eolOf = (text) => (text.includes("\r\n") ? "\r\n" : "\n");
+
+// replace this entry's section, or add it at the end; every other byte stays as it was. An entry has one section: the first one
+// is replaced and any further one of the same entry (left by an earlier recorder) is dropped. The section takes the file's line ending.
 function putSection(existing, slug, id, section) {
   if (existing === null) return header(slug) + section;
+  const eol = eolOf(existing);
+  const text = section.replace(/\r?\n/g, eol);
   const starts = sectionStarts(existing);
-  const mine = starts.findIndex((s) => s.title === `## ${id}`);
-  if (mine < 0) return (existing.endsWith("\n\n") ? existing : existing.replace(/\n*$/, "\n\n")) + section;
-  const from = starts[mine].at;
-  const to = mine + 1 < starts.length ? starts[mine + 1].at : existing.length;
-  return existing.slice(0, from) + section + existing.slice(to);
+  const mine = starts.map((s, i) => (s.title === `## ${id}` ? i : -1)).filter((i) => i >= 0);
+  if (!mine.length) return (/(\r?\n){2}$/.test(existing) ? existing : existing.replace(/(\r?\n)*$/, eol + eol)) + text;
+  const end = (i) => (i + 1 < starts.length ? starts[i + 1].at : existing.length);
+  let out = existing.slice(0, starts[mine[0]].at) + text;
+  let from = end(mine[0]);
+  for (const i of mine.slice(1)) {
+    out += existing.slice(from, starts[i].at);
+    from = end(i);
+  }
+  return out + existing.slice(from);
 }
 
-// ---- the publication lock: one exclusive lock file next to the two files, held across the read-modify-write of both ----
-const LOCK_WAIT_MS = 120000;
+// ---- the publication lock: one exclusive lock file next to the two files, held across the result write and the
+// read-modify-write of both. The file records its holder: `<pid> <start ms> <token>`. A lock is taken over when its holder is gone,
+// or when it is older than LOCK_STALE_MS (a live holder never keeps it that long; this also covers a reused pid), or when it is
+// empty or unreadable and its file is that old (a holder that died between creating it and writing it).
+const LOCK_WAIT_MS = 60000;
+const LOCK_STALE_MS = 30000;
 const sleepMs = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 const alive = (pid) => {
   try { process.kill(pid, 0); return true; } catch (err) { return err.code === "EPERM"; }
 };
 
-// a lock whose recorded holder is gone is removed (only if it is still the same lock)
-function dropStaleLock(lockFile) {
+// remove the lock when it is stale (only if it is still the same lock); true when it is gone
+function breakStaleLock(lockFile) {
   let held;
-  try { held = fs.readFileSync(lockFile, "utf8"); } catch { return; }
-  const pid = Number.parseInt(held, 10);
-  if (!Number.isInteger(pid) || pid <= 0 || alive(pid)) return;
-  try { if (fs.readFileSync(lockFile, "utf8") === held) fs.unlinkSync(lockFile); } catch { /* gone already */ }
+  let mtime;
+  try { held = fs.readFileSync(lockFile, "utf8"); mtime = fs.statSync(lockFile).mtimeMs; } catch { return true; }
+  const m = /^(\d+) (\d+)\b/.exec(held);
+  const now = Date.now();
+  const stale = m ? !alive(Number(m[1])) || now - Number(m[2]) > LOCK_STALE_MS : now - mtime > LOCK_STALE_MS;
+  if (!stale) return false;
+  try {
+    if (fs.readFileSync(lockFile, "utf8") === held && fs.statSync(lockFile).mtimeMs === mtime) fs.unlinkSync(lockFile);
+    else return false;
+  } catch { /* gone already */ }
+  return true;
 }
 
-function withLock(lockFile, fn) {
+// take the lock, waiting up to LOCK_WAIT_MS; returns the holder record, which releaseLock needs
+function acquireLock(lockFile) {
   const deadline = Date.now() + LOCK_WAIT_MS;
   for (;;) {
-    try { fs.closeSync(fs.openSync(lockFile, "wx")); break; } catch (err) {
+    let fd;
+    try { fd = fs.openSync(lockFile, "wx"); } catch (err) {
       if (err.code !== "EEXIST") throw err;
-      dropStaleLock(lockFile);
+      if (breakStaleLock(lockFile)) continue;
       if (Date.now() > deadline) throw new Error(`timed out waiting for the publication lock ${lockFile}`);
       sleepMs(20);
+      continue;
     }
+    const holder = `${process.pid} ${Date.now()} ${crypto.randomBytes(6).toString("hex")}\n`;
+    try { fs.writeSync(fd, holder); } catch (err) { fs.closeSync(fd); fs.rmSync(lockFile, { force: true }); throw err; }
+    fs.closeSync(fd);
+    return holder;
   }
-  try {
-    fs.writeFileSync(lockFile, `${process.pid}\n`);
-    return fn();
-  } finally {
-    fs.rmSync(lockFile, { force: true });
-  }
+}
+
+// remove the lock, but only while it is still ours: a lock taken over from us is not removed
+function releaseLock(lockFile, holder) {
+  try { if (fs.readFileSync(lockFile, "utf8") === holder) fs.unlinkSync(lockFile); } catch { /* gone already */ }
 }
 
 
@@ -655,47 +685,65 @@ function main(argv) {
   let reason = model.reason ?? revision.reason ?? consistency;
   if (!reason && parsed.outcome !== "NOT CHECKED" && !(parsed.identity.once && parsed.identity.pinned && parsed.identity.mode !== "custom")) reason = "unpinned checker";
   if (!reason && parsed.outcome === "NOT CHECKED") reason = parsed.reason || "NOT CHECKED";
-  const outcome = reason ? "blocked" : parsed.outcome === "holds" ? "pass" : "failed";
+  let outcome = reason ? "blocked" : parsed.outcome === "holds" ? "pass" : "failed";
 
-  const date = today();
-  const { once, ...checker } = parsed ? parsed.identity : emptyIdentity;
-  const result = {
-    schema_version: 1,
-    entry: id,
-    slug,
-    attempt,
-    date,
-    outcome,
-    reason: reason ?? (outcome === "failed" ? parsed.outcome_line : ""),
-    repos: revision.repos,
-    model: modelBefore,
-    model_digest: sha256(JSON.stringify(modelBefore)),
-    configs: configHashes(modelDir),
-    checker,
-    property: model.property ?? null,
-    rule_text: words.rules,
-    bounds: words.bounds,
-    negative_controls: parsed?.controls ?? [],
-    witness: parsed?.witness ?? null,
-    trace: outcome === "failed" ? parsed.trace || "(the checker printed no trace)" : null,
-    runner,
-    evidence_runs: parsed?.evidence ?? [],
-  };
-  writeNew(path.join(attemptDir, "result.json"), `${JSON.stringify(result, null, 2)}\n`);
+  // the publication lock is taken before the result is written and held through the publication. When it cannot be taken, the
+  // attempt is recorded as blocked with that reason and nothing is published: the next run re-derives the Status from the history
+  const guardsFile = path.join(specsDir, `${slug}.guards.md`);
+  const lockFile = path.join(specsDir, `${slug}.guards.lock`);
+  let holder = null;
+  try { holder = acquireLock(lockFile); } catch (err) {
+    reason = `publication lock unavailable: ${err?.message ?? err}`;
+    outcome = "blocked";
+  }
 
-  if (outcome === "blocked") console.error(`guard-record: ${id} blocked: ${reason}`);
-
-  // the section and the Status come from every attempt of the entry, this one included. Both are built before either is written;
-  // the Status goes first, so a failure between the two writes leaves a demoted Status, never a stale `guarded`
   try {
-    const guardsFile = path.join(specsDir, `${slug}.guards.md`);
-    // under the lock, every read is fresh: the entry's attempts, the known-issues file and the guards file
-    const status = withLock(path.join(specsDir, `${slug}.guards.lock`), () => {
+    const date = today();
+    const { once, ...checker } = parsed ? parsed.identity : emptyIdentity;
+    const result = {
+      schema_version: 1,
+      entry: id,
+      slug,
+      attempt,
+      date,
+      outcome,
+      reason: reason ?? (outcome === "failed" ? parsed.outcome_line : ""),
+      fix_slug: fixSlug,
+      repos: revision.repos,
+      model: modelBefore,
+      model_digest: sha256(JSON.stringify(modelBefore)),
+      configs: configHashes(modelDir),
+      checker,
+      property: model.property ?? null,
+      rule_text: words.rules,
+      bounds: words.bounds,
+      negative_controls: parsed?.controls ?? [],
+      witness: parsed?.witness ?? null,
+      trace: outcome === "failed" ? parsed.trace || "(the checker printed no trace)" : null,
+      runner,
+      evidence_runs: parsed?.evidence ?? [],
+    };
+    writeNew(path.join(attemptDir, "result.json"), `${JSON.stringify(result, null, 2)}\n`);
+
+    if (outcome === "blocked") console.error(`guard-record: ${id} blocked: ${reason}`);
+    if (holder === null) {
+      console.error("guard-record: the Status and section may still show the previous result; rerun to republish");
+      return 2;
+    }
+
+    // the section, the Status and the fix slug come from every attempt of the entry (the latest one decides), never from this
+    // recorder's own attempt, so a recorder that finishes late cannot overwrite a newer attempt's result. Both files are built
+    // before either is written; the Status goes first, so a failure between the two writes leaves a demoted Status, never a stale
+    // `guarded`. Every read is fresh, under the lock.
+    try {
       const attempts = readAttempts(path.join(specsDir, `${slug}.guards.evidence`, id), slug, id);
-      const nowLines = fs.readFileSync(kiFile, "utf8").split("\n");
+      const kiNow = fs.readFileSync(kiFile, "utf8");
+      const nowLines = kiNow.split("\n");
       const nowRow = findRow(nowLines, id);
       const was = statusOf(nowLines[nowRow]);
-      const next = nextStatus(was, attempts, fixSlug);
+      const recorded = attempts.at(-1)?.fix_slug;
+      const fix = typeof recorded === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(recorded) ? recorded : fixSlug;
+      const next = nextStatus(was, attempts, fix);
       const section = renderSection(id, attempts);
       const existing = fs.existsSync(guardsFile) ? fs.readFileSync(guardsFile, "utf8") : null;
       const guardsText = putSection(existing, slug, id, section);
@@ -704,14 +752,15 @@ function main(argv) {
         writeAtomic(kiFile, nowLines.join("\n"));
       }
       writeAtomic(guardsFile, guardsText);
-      return next;
-    });
-    console.log(`guard-record: ${id} ${outcome}; Status: ${status}; section in ${guardsFile}; attempt ${attemptDir}`);
-    return outcome === "pass" ? 0 : outcome === "failed" ? 1 : 2;
-  } catch (err) {
-    if (err instanceof Refusal) throw err;
-    err.message += "; the Status and section may still show the previous result; rerun to republish";
-    throw err;
+      console.log(`guard-record: ${id} ${outcome}; Status: ${next}; section in ${guardsFile}; attempt ${attemptDir}`);
+      return outcome === "pass" ? 0 : outcome === "failed" ? 1 : 2;
+    } catch (err) {
+      if (err instanceof Refusal) throw err;
+      err.message += "; the Status and section may still show the previous result; rerun to republish";
+      throw err;
+    }
+  } finally {
+    if (holder !== null) releaseLock(lockFile, holder);
   }
 }
 
