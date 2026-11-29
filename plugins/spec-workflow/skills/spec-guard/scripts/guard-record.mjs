@@ -49,7 +49,9 @@ function writeAtomic(file, text) {
   const tmp = `${file}.tmp.${process.pid}`;
   fs.writeFileSync(tmp, text);
   try { fs.renameSync(tmp, file); } catch (err) {
-    try { fs.unlinkSync(tmp); } catch { /* nothing was left */ }
+    try { fs.unlinkSync(tmp); } catch (uerr) {
+      if (uerr?.code !== "ENOENT") err.message += `; the temp file ${tmp} cannot be removed: ${errText(uerr)}`;   // ENOENT: nothing was left
+    }
     throw err;
   }
 }
@@ -481,13 +483,21 @@ const errText = (err) => err?.message ?? err?.code ?? String(err);
 const writeNew = (file, data) => fs.writeFileSync(file, data, { flag: "wx" });
 
 // ---- the model: content and digest ----
-const isFile = (f) => { try { return fs.statSync(f).isFile(); } catch { return false; } };
-const isDir = (f) => { try { return fs.statSync(f).isDirectory(); } catch { return false; } };
+// Before the attempt dir exists, any stat error reads as "not there". Inside the guarded region no fs error is swallowed: only a path that
+// is absent (ENOENT, or ENOTDIR for a component that is not a directory) reads as "not there", every other error propagates to the
+// region's one handler. The `strict` forms are the region's.
+const absent = (err) => err?.code === "ENOENT" || err?.code === "ENOTDIR";
+const statOrNull = (f) => { try { return fs.statSync(f); } catch (err) { if (absent(err)) return null; throw err; } };
+const lax = (f, kind) => { try { return fs.statSync(f)[kind](); } catch { return false; } };
+const isFile = (f, strict = false) => (strict ? (statOrNull(f)?.isFile() ?? false) : lax(f, "isFile"));
+const isDir = (f, strict = false) => (strict ? (statOrNull(f)?.isDirectory() ?? false) : lax(f, "isDirectory"));
+// a file's text, or null when it does not exist (ENOENT); any other error propagates
+const readIfPresent = (file) => { try { return fs.readFileSync(file, "utf8"); } catch (err) { if (err?.code === "ENOENT") return null; throw err; } };
 
 // [{path, sha256}] of every regular file under the model dir, sorted by path. A symlink to a regular file is hashed by
 // its target's bytes and carries its link text ({path, sha256, link}); any other symlink (a dir, a broken link) is listed
 // with sha256 null, which checkModel blocks.
-function digestDir(dir) {
+function digestDir(dir, strict = false) {
   const out = [];
   const walk = (rel) => {
     for (const e of fs.readdirSync(path.join(dir, rel), { withFileTypes: true })) {
@@ -495,7 +505,7 @@ function digestDir(dir) {
       const full = path.join(dir, r);
       if (e.isSymbolicLink()) {
         const link = fs.readlinkSync(full);
-        out.push({ path: r, sha256: isFile(full) ? sha256(fs.readFileSync(full)) : null, link });
+        out.push({ path: r, sha256: isFile(full, strict) ? sha256(fs.readFileSync(full)) : null, link });
       } else if (e.isDirectory()) walk(r);
       else if (e.isFile()) out.push({ path: r, sha256: sha256(fs.readFileSync(full)) });
     }
@@ -548,9 +558,9 @@ function checkModel(modelDir) {
 
 const configHashes = (modelDir) => {
   const out = {};
-  if (!isDir(modelDir)) return out;
+  if (!isDir(modelDir, true)) return out;   // only called inside the guarded region: no stat error is swallowed
   for (const f of fs.readdirSync(modelDir).sort()) {
-    if ((f === "Normal.cfg" || /^Broken.*\.cfg$/.test(f)) && isFile(path.join(modelDir, f))) out[f] = sha256(fs.readFileSync(path.join(modelDir, f)));
+    if ((f === "Normal.cfg" || /^Broken.*\.cfg$/.test(f)) && isFile(path.join(modelDir, f), true)) out[f] = sha256(fs.readFileSync(path.join(modelDir, f)));
   }
   return out;
 };
@@ -688,8 +698,8 @@ export function checkRunner({ stdout, status, signal }, pin, evidenceDir, rules)
     for (const c of p.controls) required.push(controlRun(c));
   } else if (p.outcome === "VIOLATED") required.push("normal");
   for (const run of new Set([...required, ...p.evidence])) {
-    if (!isFile(path.join(evidenceDir, `${pin}.${run}.out`))) return fail(`raw output missing for ${run}`);
-    if (!isFile(path.join(evidenceDir, `${pin}.${run}.rc`))) return fail(`exit code missing for ${run}`);
+    if (!isFile(path.join(evidenceDir, `${pin}.${run}.out`), true)) return fail(`raw output missing for ${run}`);
+    if (!isFile(path.join(evidenceDir, `${pin}.${run}.rc`), true)) return fail(`exit code missing for ${run}`);
   }
   if (p.outcome === "holds") {
     // one distinct, complete evidence run per rule: a run (one Broken config) never covers two rules
@@ -787,7 +797,7 @@ function main(argv) {
     const readInputs = () => {
       inputsRead = true;
       try {
-        guardsText = fs.existsSync(guardsFile) ? fs.readFileSync(guardsFile, "utf8") : null;
+        guardsText = readIfPresent(guardsFile);
         if (guardsText !== null) { locateSection(guardsText, id); validateMarkers(guardsText); }
       } catch (err) {
         guardsFault = true;
@@ -831,16 +841,21 @@ function main(argv) {
 
     // The one place an error of the guarded region lands. result.json is rewritten (temp file and rename; this attempt's own file, no
     // other attempt's) as blocked with the error in its reason, then the display follows from memory alone: the history read at
-    // write-ahead plus this attempt, so no file is read after result.json is saved. A `guarded` Status is demoted. Where even that
-    // fails, the error is printed, and the write-ahead already left a non-pass display.
+    // write-ahead plus this attempt. A `guarded` Status is demoted. Where even that fails, the error is printed, and the write-ahead
+    // already left a non-pass display. No error is dropped here either: a configs read that fails is added to the reason.
     const settleBlocked = (err) => {
       if (!inputsRead) readInputs();   // still before result.json is saved
       const why = errText(err);
       const was = outcome === "blocked" ? reason : null;
       reason = was ? `${why}; ${was}` : parsed?.outcome_line ? `${why}; the checker's own line was: ${parsed.outcome_line}` : why;
       outcome = "blocked";
+      if (configs === null) {
+        try { configs = configHashes(modelDir); } catch (cerr) {
+          configs = {};
+          if (!reason.includes(errText(cerr))) reason = `${reason}; the config hashes cannot be read: ${errText(cerr)}`;
+        }
+      }
       console.error(`guard-record: ${id} blocked: ${reason}`);
-      if (configs === null) { try { configs = configHashes(modelDir); } catch { /* recorded empty */ } }
       try { writeAtomic(resultFile, resultText()); } catch (werr) {
         console.error(`guard-record: ${resultFile} cannot be written: ${errText(werr)}`);
       }
@@ -881,7 +896,7 @@ function main(argv) {
         // 3. consistency
         const chk = checkRunner({ stdout, status: r.status, signal: r.signal }, pin, evDir, model.names);
         if (!chk.ok) consistency = chk.reason;
-        else if (JSON.stringify(digestDir(modelDir)) !== JSON.stringify(modelBefore)) consistency = "the model changed during the check";
+        else if (JSON.stringify(digestDir(modelDir, true)) !== JSON.stringify(modelBefore)) consistency = "the model changed during the check";
       }
 
       // 4. checker (a holds or VIOLATED result only), 5. the runner's own NOT CHECKED reason

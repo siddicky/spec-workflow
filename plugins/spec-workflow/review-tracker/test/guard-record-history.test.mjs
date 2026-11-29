@@ -1038,13 +1038,16 @@ if (process.env.TLC_CMD) {
   const EXPECT = ${JSON.stringify(expect)};
   const specs = ${JSON.stringify(s.specs)};
   const entry = ${JSON.stringify(path.join(s.specs, "demo.guards.evidence", "KI-1"))};
-  const orig = { read: fs.readFileSync, readdir: fs.readdirSync, write: fs.writeFileSync, rename: fs.renameSync, mkdir: fs.mkdirSync, readlink: fs.readlinkSync, unlink: fs.unlinkSync, append: fs.appendFileSync };
+  const orig = { append: fs.appendFileSync, write: fs.writeFileSync };
   let inRegion = false;
   let busy = false;   // appendFileSync calls writeFileSync inside Node
   let calls = 0;
-  const norm = (p) => String(p).replace(specs, "$SPECS").replace(/\\d{8}T\\d{6}Z-\\d{3,}/g, (m, off, str) => (m === "20261101T000000Z-001" ? m : "<attempt>")).replace(/\\.tmp\\.\\d+$/, ".tmp.PID");
-  const hit = (op, ...paths) => {
-    if (busy || !inRegion || paths.some((p) => /\\.guards\\.lock$/.test(String(p)))) return;
+  const norm = (p) => String(p).replace(specs, "$SPECS").replace(/\\d{8}T\\d{6}Z-\\d{3,}/g, (m) => (m === "20261101T000000Z-001" ? m : "<attempt>")).replace(/\\.tmp\\.\\d+$/, ".tmp.PID");
+  // a call's descriptor: the operation (the function's name without Sync) and its absolute path arguments (data and flags are not paths)
+  const hit = (op, args) => {
+    const paths = args.filter((a) => typeof a === "string" && a.startsWith("/"));
+    if (busy || !inRegion) return;
+    if (paths.some((p) => /\\.guards\\.lock$/.test(p))) { inRegion = false; return; }   // the lock release: the region has ended
     const desc = op + " " + paths.map(norm).join(" -> ");
     const n = calls++;
     busy = true;
@@ -1055,15 +1058,25 @@ if (process.env.TLC_CMD) {
     } finally { busy = false; }
     if (desc === EXPECT) throw Object.assign(new Error("EIO: injected i/o error at call " + n + " (" + desc + ")"), { code: "EIO" });
   };
-  const wrap = (name, op) => { const f = orig[op]; fs[name] = (p, ...rest) => { hit(op, p); return f(p, ...rest); }; };
-  wrap("readFileSync", "read"); wrap("readdirSync", "readdir"); wrap("writeFileSync", "write"); wrap("readlinkSync", "readlink"); wrap("unlinkSync", "unlink");
-  fs.renameSync = (from, to) => { hit("rename", from, to); return orig.rename(from, to); };
-  fs.mkdirSync = (p, ...rest) => {
-    const r = orig.mkdir(p, ...rest);
-    if (!inRegion && !rest[0]?.recursive && String(p).startsWith(entry + "/")) inRegion = true;   // the attempt dir was just created
-    else hit("mkdir", p);
-    return r;
-  };
+  // every function the fs module exports is wrapped, found by enumerating the module, never by a list of names, so a call the recorder
+  // adds later cannot escape the sweep
+  for (const name of Object.keys(fs)) {
+    const f = fs[name];
+    if (typeof f !== "function" || !/^[a-z]/.test(name) || name === "appendFileSync") continue;
+    const op = name.replace(/Sync$/, "");
+    const wrapped = (...args) => {
+      if (name === "mkdirSync") {
+        const r = f(...args);
+        if (!inRegion && !args[1]?.recursive && String(args[0]).startsWith(entry + "/")) inRegion = true;   // the attempt dir was just created
+        else hit(op, args);
+        return r;
+      }
+      hit(op, args);
+      return f(...args);
+    };
+    fs[name] = Object.assign(wrapped, f);
+  }
+  fs.appendFileSync = orig.append;
   const spawnSync = cp.spawnSync;
   cp.spawnSync = (cmd, args, opts, ...more) => {
     if (cmd === "sh" && String(args?.[0]).endsWith("tlc-check.sh")) {
@@ -1116,12 +1129,13 @@ test("P-8.7 every fs call in the guarded region, failed with EIO one at a time, 
 
   // the region covers at least these calls
   const must = {
-    "the known-issues read": /^read \$SPECS\/demo\.known-issues\.md$/,
-    "the guards read": /^read \$SPECS\/demo\.guards\.md$/,
+    "a statSync": /^stat /,
+    "the known-issues read": /^readFile \$SPECS\/demo\.known-issues\.md$/,
+    "the guards read": /^readFile \$SPECS\/demo\.guards\.md$/,
     "the history enumeration": /^readdir \$SPECS\/demo\.guards\.evidence\/KI-1$/,
-    "the history read of the earlier attempt": /^read \$SPECS\/demo\.guards\.evidence\/KI-1\/20261101T000000Z-001\/result\.json$/,
-    "the history read of this attempt": /^read \$SPECS\/demo\.guards\.evidence\/KI-1\/<attempt>\/result\.json$/,
-    "the result.json write": /^write \$SPECS\/demo\.guards\.evidence\/KI-1\/<attempt>\/result\.json$/,
+    "the history read of the earlier attempt": /^readFile \$SPECS\/demo\.guards\.evidence\/KI-1\/20261101T000000Z-001\/result\.json$/,
+    "the history read of this attempt": /^readFile \$SPECS\/demo\.guards\.evidence\/KI-1\/<attempt>\/result\.json$/,
+    "the result.json write": /^writeFile \$SPECS\/demo\.guards\.evidence\/KI-1\/<attempt>\/result\.json$/,
     "the Status write": /^rename \$SPECS\/demo\.known-issues\.md\.tmp\.PID -> \$SPECS\/demo\.known-issues\.md$/,
     "the guards section write": /^rename \$SPECS\/demo\.guards\.md\.tmp\.PID -> \$SPECS\/demo\.guards\.md$/,
   };
