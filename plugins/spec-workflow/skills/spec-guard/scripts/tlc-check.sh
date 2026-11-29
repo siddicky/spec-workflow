@@ -450,11 +450,10 @@ classify() {
       if (rc == 126 || rc == 127) { print "error||0|TLC could not be started (exit " rc ")"; exit }
       if (rc > 128 && !setup) { print "error||0|TLC was interrupted (exit " rc ")"; exit }
       if (nb == 0) { print "empty|||TLC produced no output"; exit }
-      if (setup && viol == "" && !dead) {
-        if (err != "") { r = err; if (hint != "" && index(r, hint) == 0) r = r " - " hint; print "error||" distinct "|" r }
-        else print "error||0|TLC did not complete: " (exc != "" ? exc : last)
-        exit
+      if (setup && err != "") {
+        r = err; if (hint != "" && index(r, hint) == 0) r = r " - " hint; print "error||" distinct "|" r; exit
       }
+      if (setup && viol == "" && !dead) { print "error||0|TLC did not complete: " (exc != "" ? exc : last); exit }
       if (rc == 0 && ok && !(sawd && distinct >= 1)) { print "zero||0|TLC explored 0 states"; exit }
       if (!fin) { print "error||" distinct "|TLC did not finish (no \"Finished in\" line)"; exit }
       if (viol != "") { if (rc == 12) print "violated|" viol "|" distinct "|"; else disagree("violated"); exit }

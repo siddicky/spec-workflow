@@ -35,7 +35,7 @@ FX=$TD/fixtures/tlc
 
 # the groups, and how many cases each declares (the sum of the cases the script calls with `kase`)
 typeset -A DECLARED CASES
-DECLARED=(delta 18 per-rule 11 finished 22 evidence 11 identity 9 safety 6 pinned-jar 1 all 101)
+DECLARED=(delta 18 per-rule 12 finished 22 evidence 11 identity 9 safety 6 pinned-jar 1 all 102)
 ONLY=""
 case ${1:-} in
   "") ;;
@@ -682,10 +682,18 @@ run P-3.1 models/c
 is "one rule: 3 TLC runs and one negative control line" "3 1" "$(calls) $(print -r -- "$OUT" | grep -c 'negative control:')"
 check "...it names Broken.cfg and the constant that differs" "P-3.1: negative control: AtMostOneCharge <- Broken.cfg (constant UseKey)" "$OUT"
 
+kase per-rule P-3.1 "a normal run that violates the rule is VIOLATED before any broken run (Broken.cfg is a valid one-constant delta)"
+mkmodel c normal-violated witness-reached broken-violated
+run P-3.1 models/c
+is "Normal.cfg violated in its normal run: VIOLATED" "P-3.1: VIOLATED" "$(last_line)"
+is "...exit 1" 1 $RC
+is "...one TLC run, no complaint about the broken config" "1 0" "$(calls) $(print -r -- "$OUT" | grep -c 'differs from Normal.cfg\|same as Normal.cfg')"
+matches "...with the counterexample path before the outcome" '^State [0-9]+: ' "$(line_before_last)"
+
 kase per-rule P-3.4 "--only per-rule prints how many cases it ran"
 if [[ -z ${TLCT_NESTED:-} ]]; then
   # a second, private run of this group (its own scratch root); the nested run skips this case's assertions
-  NOUT=$(env -u RT_TD -u RT_RUNNER TLCT_NESTED=1 TLC_CHECK_ROOT=$T/nested-per-rule zsh $SELF --only per-rule 2>&1); NRC=$?
+  NOUT=$(env -u RT_RUNNER RT_TD=$TD TLCT_NESTED=1 TLC_CHECK_ROOT=$T/nested-per-rule zsh $SELF --only per-rule 2>&1); NRC=$?
   is "--only per-rule exits 0" 0 $NRC
   matches "...and prints '<group>: <n> cases run' with n at least 3" '(^|'$'\n'')per-rule: ([3-9]|[1-9][0-9]+) cases run('$'\n'')' "$NOUT"
   is "...it ran every case the group declares" "per-rule: ${DECLARED[per-rule]} cases run" "$(print -r -- "$NOUT" | grep -E '^per-rule: [0-9]+ cases run')"
