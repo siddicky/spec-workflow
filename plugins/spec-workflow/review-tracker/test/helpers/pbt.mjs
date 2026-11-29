@@ -18,7 +18,9 @@
 //                     when its real path, device, inode and the token in the copy's `.s01-private-copy` file all match the variable.
 //                     Without the variable, a directory this process did not make itself is refused.
 // A failing property prints one line, `PBT-REPLAY {"property":…,"seed":…,"path":…,"counterexample":…}`, which holds what a fresh
-// process needs to replay it (RT_PBT_SEED, RT_PBT_PATH, RT_PBT_PROPERTY).
+// process needs to replay it (RT_PBT_SEED, RT_PBT_PATH, RT_PBT_PROPERTY). A property that gives a `classOf` also gets `class` (the
+// class of the printed counterexample) and `firstClass` (the class of the first failure, which a shrink keeps) in that line; both come
+// from `classOf`, the run model the suite passes, never from the code under test.
 //
 // R-child (count rules). A property counts the cases its predicate evaluated, with one rule per run mode:
 //   a passing full run evaluates exactly its run count;
@@ -217,6 +219,7 @@ function check(name, arb, predicate, { classOf, seed, numRuns = 100 } = {}, cfg 
     name, failed: run.failed, evaluated, seed: eff.seed, numRuns: eff.numRuns, shrunk: run.numShrinks ?? 0,
     path: run.counterexamplePath ?? null, counterexample: run.counterexample ? run.counterexample[0] : undefined,
     error: run.errorInstance ?? null, firstClass: judged.firstClass,
+    class: classOf && run.counterexample ? classOf(run.counterexample[0]) : undefined,
   };
 }
 
@@ -248,7 +251,7 @@ export function runProperty(name, arb, predicate, options = {}) {
     return result;
   }
   if (!result.failed) return result;
-  if (!calibration) console.log(`PBT-REPLAY ${JSON.stringify({ property: name, seed: result.seed, path: result.path, counterexample: result.counterexample })}`);
+  if (!calibration) console.log(`PBT-REPLAY ${JSON.stringify({ property: name, seed: result.seed, path: result.path, counterexample: result.counterexample, ...(result.class === undefined ? {} : { class: result.class, firstClass: result.firstClass }) })}`);
   const reason = result.error ? String(result.error.message ?? result.error).split("\n")[0] : "the predicate returned false";
   // pbtFailed tells a property that failed (its counterexample is printed) from one that broke a count rule or could not run
   throw Object.assign(new Error(`property ${name} failed after ${result.evaluated} cases (seed ${result.seed}, ${result.shrunk} shrinks): ${reason}`, { cause: result.error ?? undefined }), { pbtFailed: true });

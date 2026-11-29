@@ -22,15 +22,22 @@
 // in-process, is shrunk first: chunks of the tape are set to the calm value and the tape is cut short while the sequence
 // still fails the same way (shrinkFailure), so the trace printed is the smallest one found within the budget. A tape is stored
 // inverted (0xffffffff - draw), so 0 is the calm draw (no chance() succeeds) and a tape that runs out continues calm.
-// A confirmed counterexample is kept in test/corpus/impl-seq/ as {gen, seed, tape, trace, note}; --corpus replays them.
+// A confirmed counterexample is kept in test/corpus/impl-seq/ as {gen, seed, tape, trace, note}; --corpus replays them. The file a
+// failing run writes also holds `class` (the failure class of `tape`), `original` ({tape, class, calls, message}: the unshrunk
+// failure) and `shrunk` ({tape, class, calls, message}, or null when nothing smaller failed the same way).
 //
 // usage: node impl-seq.mjs --server <dir holding the server copies> --work <scratch dir> --mode inproc|real
 //                          (--from <seed> --count <n> | --seeds <a,b,c> | --tape <file> | --corpus <dir>)
 //                          [--gen 1|2] [--no-shrink] [--shrink-candidates <n>] [--shrink-seconds <s>]
 //                          [--record-tapes <dir>] [--trans] [--verbose]
+//                          | --self-test <spec.json>   (--server and --work are still required, and unused)
 //   --gen          the generator version: 1 is the draw order the pinned seeds were found with, 2 adds pause,
 //                  unpause, set_unattended and retry_wave_verification (a tape or corpus file names its own)
 //   --record-tapes write the tape of every sequence that passes to <dir>/<mode>-<seed>.json (to make a corpus entry)
+//   --self-test    runs the shrinker (not the server) against a stub: <spec.json> is {tape, calls, message, offers: [{tape, calls, message}]},
+//                  the original failure and the candidates a stub run reports as failing (every other candidate passes). The offers are
+//                  evaluated first, in order. It prints one `SELFTEST {...}` line: the original's class, every candidate evaluated with
+//                  its class and whether the shrinker accepted it, and the accepted result. The predicate it tests is shrinkAccepts.
 //   --trans        also print the TRANS lines (the phase-to-phase transitions seen); off by default so a run's output holds the
 //                  FAIL, COVER and SUMMARY lines alone
 //   --corpus       prints one `CORPUS <entry id> pass|fail` line per file of the directory (the id is the file name without
@@ -1127,33 +1134,47 @@ async function runSequenceWith(r, B, seed, { quiet = false } = {}) {
 
 // ---------- shrinking ----------
 
-// a failure's class: its message with the numbers and ids taken out, so a shrunk tape must fail the same way
-const failClass = (m) => String(m).replace(/[0-9a-f]{8,}/g, "X").replace(/\b(?:[TLFW]-)?\d+\b/g, "N").replace(/\s+/g, " ").slice(0, 80);
+// The check or invariant a failure names: what comes before its first colon on the first line (`after assign_wave_merge`,
+// `driver error`, ...), and `(unnamed)` for a failure that names none.
+const failCheck = (m) => String(m).match(/^([^:\n]{1,60}):/)?.[1].trim() || "(unnamed)";
+// a failure's class: the check or invariant it names plus its message with the numbers and ids taken out, so a shrunk tape must
+// fail the same way, not just fail
+const failClass = (m) => `${failCheck(m)} | ${String(m).replace(/^[^:\n]{1,60}:/, "").replace(/[0-9a-f]{8,}/g, "X").replace(/\b(?:[TLFW]-)?\d+\b/g, "N").replace(/\s+/g, " ").trim().slice(0, 80)}`;
+// The shrinker's predicate: a candidate run `res` ({fails, tape, log}) is accepted only when it fails with the class `cls` of the original
+// failure, has a tape the driver can replay (never empty) and makes no more calls than the best so far (`calls`).
+const shrinkAccepts = (cls, res, calls) => res.fails.length > 0 && failClass(res.fails[0]) === cls && Array.isArray(res.tape) && res.tape.length > 0 && res.log.length <= calls;
 // Shrinking works on the tape, under a budget of candidates and seconds; every candidate is one in-process sequence and
 // counts only if it fails the same way with no more calls than the best so far. Draws are set to 0 (the calm value) rather
 // than removed: removing one shifts every later draw onto another decision, so almost no candidate would fail the same way.
 //   1. drop operator calls: each span (see runSequence) becomes one calm draw, the latest first
 //   2. calm chunks of the tape: halves, then quarters, ... down to single draws (delta debugging)
 //   3. cut the tape short: the shortest prefix that still fails (the rest runs calm)
-async function shrinkFailure(B, seed, tape, log, spans, cls) {
+// `run(candidate tape)` evaluates one candidate (default: one in-process sequence on B); `offers` are candidate tapes evaluated first, in
+// order (the self-test's way to put a chosen candidate in front of the shrinker; a real run has none). `evaluated` lists every
+// candidate with its class (null when it passed) and whether it was accepted.
+async function shrinkFailure(B, seed, tape, log, spans, cls, { run = (cand) => runSequence(B, seed, cand, { quiet: true }), offers = [] } = {}) {
   const t0 = Date.now();
   let tried = 0;
   let best = null;
   let cur = { tape, log, spans };
+  const evaluated = [];
   const over = () => tried >= SHRINK_CANDIDATES || Date.now() - t0 > SHRINK_SECONDS * 1000;
   const attempt = async (cand) => {
     tried += 1;
     let res;
     try {
-      res = await runSequence(B, seed, cand, { quiet: true });
+      res = await run(cand);
     } catch (err) {
       return false;
     }
     if (process.env.SEQ_SHRINK_DEBUG) console.log(`  [shrink] ${cand.length} draws: ${res.fails.length ? failClass(res.fails[0]) : "passes"} (${res.log.length} calls)`);
-    if (!res.fails.length || failClass(res.fails[0]) !== cls || res.log.length > cur.log.length) return false;
+    const accepted = shrinkAccepts(cls, res, cur.log.length);
+    evaluated.push({ tape: cand, class: res.fails.length ? failClass(res.fails[0]) : null, calls: res.log.length, accepted });
+    if (!accepted) return false;
     best = cur = { tape: res.tape, log: res.log, fails: res.fails, spans: res.spans };
     return true;
   };
+  for (const cand of offers) await attempt(cand);
   for (let k = cur.spans.length - 1; k >= 0 && !over(); k--) {
     const [at, end] = cur.spans[k];
     await attempt([...cur.tape.slice(0, at), 0, ...cur.tape.slice(end)]);
@@ -1174,12 +1195,26 @@ async function shrinkFailure(B, seed, tape, log, spans, cls) {
     if (await attempt(cur.tape.slice(0, mid))) hi = Math.min(mid, cur.tape.length);
     else lo = mid + 1;
   }
-  return { best, tried, seconds: Math.round((Date.now() - t0) / 100) / 10 };
+  return { best, tried, evaluated, seconds: Math.round((Date.now() - t0) / 100) / 10 };
 }
 
 // ---------- main ----------
 
 const t0 = Date.now();
+// --self-test: the shrinker against a stub (see the usage above); no server runs
+if (process.argv.includes("--self-test")) {
+  const spec = JSON.parse(fs.readFileSync(path.resolve(arg("self-test")), "utf8"));
+  const offered = new Map(spec.offers.map((o) => [JSON.stringify(o.tape), o]));
+  const stub = async (cand) => {
+    const o = offered.get(JSON.stringify(cand));
+    return { fails: o ? [o.message] : [], tape: cand, log: Array.from({ length: o ? o.calls : 0 }, () => "call"), spans: [] };
+  };
+  const cls = failClass(spec.message);
+  const { best, evaluated } = await shrinkFailure(null, 0, spec.tape, Array.from({ length: spec.calls }, () => "call"), [], cls, { run: stub, offers: spec.offers.map((o) => o.tape) });
+  // written to completion before exiting: the line is long, and a pipe would cut it short at process.exit
+  await new Promise((done) => process.stdout.write(`SELFTEST ${JSON.stringify({ class: cls, evaluated, result: best ? { tape: best.tape, calls: best.log.length, class: failClass(best.fails[0]) } : null })}\n`, done));
+  process.exit(0);
+}
 // read before the backend starts: the in-process backend keeps every file under WORK in memory from then on
 // the entry id is the filename: set after the spread so a tape's own `file` field cannot rename it
 // A saved counterexample is one {gen, seed, tape} (a failure of one sequence) or {sequences: [{gen, seed, tape}, ...]} (with the last sequence also at the top level; a failure of
@@ -1237,11 +1272,14 @@ async function reportFailure(job, res, { corpus = false, history = [] } = {}) {
   console.log(`FAIL: ${MODE} sequence seed ${seed}${job.file ? ` (tape ${path.basename(job.file)})` : ""} (${res.stats.steps} steps, ${res.stats.calls} calls)`);
   for (const f of res.fails.slice(0, 6)) console.log(f.startsWith(STDERR_FAIL) ? `FAIL: ${MODE} ${f}` : `  ${f}`);
   let tape = res.tape, trace = res.log;
+  const original = { tape: res.tape, class: failClass(res.fails[0]), calls: res.log.length, message: res.fails[0] };
+  let shrunkTo = null;
   if (MODE === "inproc" && SHRINK && !shrunk && !job.file && !res.fails[0].startsWith("driver error")) {
     shrunk = true;
     const { best, tried, seconds } = await shrinkFailure(B, seed, res.tape, res.log, res.spans ?? [], failClass(res.fails[0]));
     if (best) {
       ({ tape, log: trace } = best);
+      shrunkTo = { tape, class: failClass(best.fails[0]), calls: trace.length, message: best.fails[0] };
       console.log(`  shrunk: ${res.tape.length} draws -> ${tape.length}, ${res.log.length} calls -> ${trace.length} (${tried} candidates, ${seconds} s); first failure: ${best.fails[0].slice(0, 200)}`);
       for (const l of trace.slice(-40)) console.log(`    ${l}`);
     } else console.log(`  shrink: no smaller tape failed the same way (${tried} candidates, ${seconds} s)`);
@@ -1256,8 +1294,8 @@ async function reportFailure(job, res, { corpus = false, history = [] } = {}) {
   // the driver produces is non-empty (see rng.tape), so this holds for every failure, shrunk or not
   const traceText = trace.map((l) => l.replace(/\/[^\s"']*\//g, "…/"));
   const saved = whole
-    ? { gen: GEN, seed, tape, sequences: history.map((q) => ({ gen: q.gen, seed: q.seed, tape: q.tape, ...(q.corpus ? { corpus: q.corpus } : {}) })), trace: traceText, note: res.fails[0] }
-    : { gen: GEN, seed, tape, trace: traceText, note: res.fails[0] };
+    ? { gen: GEN, seed, tape, sequences: history.map((q) => ({ gen: q.gen, seed: q.seed, tape: q.tape, ...(q.corpus ? { corpus: q.corpus } : {}) })), trace: traceText, note: res.fails[0], class: (shrunkTo ?? original).class, original, shrunk: shrunkTo }
+    : { gen: GEN, seed, tape, trace: traceText, note: res.fails[0], class: (shrunkTo ?? original).class, original, shrunk: shrunkTo };
   if (whole) console.log(`  the failure belongs to the server process: the counterexample keeps all ${history.length} sequences in run order (${arg("corpus") ? `corpus entries ${history.map((q) => q.corpus).join(", ")}` : `seeds ${history.map((q) => q.seed).join(", ")}`})`);
   if (res.stats.probeFailed !== undefined) console.log(`  the failing call was made inside an operator-call probe: the tape keeps the draws it made (${res.stats.probeFailed})`);
   if (own) {
