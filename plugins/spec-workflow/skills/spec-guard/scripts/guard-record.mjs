@@ -839,6 +839,8 @@ function main(argv) {
     // before either is written; the Status goes first, so a failure between the two writes leaves a demoted Status, never a stale
     // `guarded`. A failed publication leaves the write-ahead display (blocked) or a demoted Status.
     try {
+      // the one read after result.json: the entry's attempts, so a newer attempt saved meanwhile decides the section and the Status
+      // (P-12.5). The inputs the publication needs from files (the known-issues lines, the guards text) were read before.
       const attempts = readAttempts(entryDir, slug, id);
       const recorded = attempts.at(-1)?.fix_slug;
       const fix = typeof recorded === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(recorded) ? recorded : fixSlug;
@@ -848,10 +850,12 @@ function main(argv) {
       return outcome === "pass" ? 0 : outcome === "failed" ? 1 : 2;
     } catch (err) {
       if (err instanceof Refusal) throw err;
-      // a blocked attempt must still demote a `guarded` Status when the known-issues file can be written, whatever failed above
-      if (outcome === "blocked") {
+      // a blocked attempt must still demote a `guarded` Status when the known-issues file can be written, whatever failed above. It
+      // works from the lines read before result.json was saved (no file is read after that); with none (that read failed, and the
+      // attempt was saved as blocked with the error) the write-ahead's demotion stands.
+      if (outcome === "blocked" && kiLines !== null) {
         try {
-          const lines = fs.readFileSync(kiFile, "utf8").split("\n");
+          const lines = [...kiLines];
           const at = findRow(lines, id);
           const was = statusOf(lines[at]);
           if (was.startsWith("guarded ")) {
