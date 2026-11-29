@@ -695,7 +695,7 @@ EOF
 # pin_refusal <dir> <label>: sets PREFUSE (empty when TLC may run) and RULES, for every refusal that comes before any TLC run
 pin_refusal() {
   PREFUSE="" RULES=""
-  for f in Rules.tla Normal.cfg Broken.cfg; do
+  for f in Rules.tla Normal.cfg Broken.cfg Property.md; do
     [ -f "$1/$f" ] || { PREFUSE="$f not found in $2"; return; }
   done
   bad=$(first_irregular "$1")
@@ -715,15 +715,16 @@ pin_refusal() {
     broken_plan "$1" "$bc"
     [ -z "$BP_REFUSE" ] || { PREFUSE=$BP_REFUSE; return; }
   done
-  # the rule-to-control mapping, also decided from the files: Broken.cfg can violate at most one rule, so every other rule
-  # needs a Broken.<rule>.cfg of its own; two rules without one can never both be covered. Which rule Broken.cfg violates is
-  # known only after a TLC run, so the refusal names the second rule without a file (the first is left to Broken.cfg)
-  lacking=""; nlack=0
+  # the rule-to-control mapping, also decided from the files: one generic Broken.cfg covers a single-rule pin only; a pin with
+  # several rules needs a Broken.<rule>.cfg for every one of them, so a missing one is refused here, before any TLC run. The
+  # refusal names the second rule without a file when two lack one, else the one that does
+  nr=0; nlack=0; lacking=""
   for r in $RULES; do
+    nr=$((nr + 1))
     [ -f "$1/Broken.$r.cfg" ] && continue
-    nlack=$((nlack + 1)); [ "$nlack" -ne 2 ] || lacking=$r
+    nlack=$((nlack + 1)); if [ "$nlack" -le 2 ]; then lacking=$r; fi
   done
-  if [ "$nlack" -gt 1 ]; then
+  if [ "$nr" -gt 1 ] && [ "$nlack" -gt 0 ]; then
     PREFUSE="no broken config violates $lacking: add Broken.$lacking.cfg (Normal.cfg with the guard of $lacking switched off)"; return
   fi
 }
