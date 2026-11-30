@@ -1050,18 +1050,19 @@ const taskPaths = (task) => Array.isArray(task.files) ? task.files : declaredPat
 
 // Edits that fail the iteration: a check's own program script modified or deleted, or a file under a
 // protected path changed, unless the step names it (the literal stepNames match: no model judges intent).
-export function tamperFailures(result, task, protectedPaths) {
+export function tamperFailures(result, task, protectedPaths, approvedPaths = []) {
+  const approved = new Set(approvedPaths);
   const out = [];
   const seen = new Set();
   for (const m of result.check_inputs_modified ?? []) {
-    if (!m.is_program || seen.has(m.path) || taskNames(task, m.path)) continue;
+    if (!m.is_program || seen.has(m.path) || taskNames(task, m.path) || approved.has(m.path)) continue;
     seen.add(m.path);
     out.push({ ac: m.ac, cmd: m.cmd, exit: "script-modified", path: m.path, reason: `check script ${m.path} was ${m.status === "D" ? "deleted" : "modified"}` });
   }
   const res = (protectedPaths ?? []).map((g) => [g, globToRe(g)]);
   for (const f of result.changed_files ?? []) {
     const hit = res.find(([, re]) => re.test(f.path));
-    if (!hit || seen.has(f.path) || taskNames(task, f.path)) continue;
+    if (!hit || seen.has(f.path) || taskNames(task, f.path) || approved.has(f.path)) continue;
     seen.add(f.path);
     out.push({ ac: null, cmd: `protected path ${hit[0]}`, exit: "protected-path", path: f.path, reason: `protected file ${f.path} was ${f.status === "A" ? "added" : f.status === "D" ? "deleted" : "modified"}` });
   }
@@ -3837,9 +3838,10 @@ export function registerImplTools(tools, H) {
       H.saveRun(s); // proposals survive a refused or blocked routing (F-008)
 
       const waveN = s.wave + 1;
+      const { base, bases } = routedFrom(s);
       const rows = cands
         // a workspace run keeps lanes off the same file of the same repo: api:src/x.ts and web:src/x.ts do not clash
-        .map((t) => ({ task: t, paths: taskPaths(t).map((p) => (multi(s) ? `${taskRepo(s, t)}:${p}` : p)), outcome: null, reason: "" }))
+        .map((t) => ({ task: t, paths: [...taskPaths(t), ...(t.protected_edits ?? []).filter((edit) => edit.base_sha === (bases?.[taskRepo(s, t)] ?? base)).map((edit) => edit.path)].map((p) => (multi(s) ? `${taskRepo(s, t)}:${p}` : p)), outcome: null, reason: "" }))
         .sort((a, b) => (REPAIR_SOURCES.has(b.task.source) ? 1 : 0) - (REPAIR_SOURCES.has(a.task.source) ? 1 : 0) || taskNum(a.task) - taskNum(b.task));
       const picked = [];
       const clashes = [];
@@ -3898,7 +3900,6 @@ export function registerImplTools(tools, H) {
         };
       }
 
-      const { base, bases } = routedFrom(s);
       s.wave = waveN;
       s.cycle = waveN;
       const wave = {
@@ -4613,7 +4614,8 @@ export function registerImplTools(tools, H) {
         test_files_changed: r.test_files_changed ?? { modified: [], deleted: [], added: [] },
         changed_files: (r.changed_files ?? []).length,
       };
-      const tamper = tamperFailures(r, task, laneProtected(s, lane));
+      const protectedEdits = (task.protected_edits ?? []).filter((edit) => edit.base_sha === waveBase(s, needWave(s), laneRepo(s, lane)));
+      const tamper = tamperFailures(r, task, laneProtected(s, lane), protectedEdits.map((edit) => edit.path));
       lane.facts.tamper = tamper;
       if (jevPass.skipped) lane.facts.jev_skipped = jevPass.skipped;
       if (jevPass.flags) {
@@ -6127,6 +6129,7 @@ export function registerImplTools(tools, H) {
         unattended: s.unattended === true,
         ...(s.unattended_note ? { unattended_note: s.unattended_note } : {}),
         // where this run keeps its lane, wave and gate output (a dispatcher keeps its lock, log and stop file there)
+        revision: s.revision ?? 0,
         output_dir: od(s),
         // what a headless decider session needs to find the run: the plan, and the repo (a workspace run has workspace and repos below)
         plan_path: s.plan_path ?? null,
@@ -6163,6 +6166,8 @@ export function registerImplTools(tools, H) {
           ...(taskFindings(t).length ? { finding_ids: taskFindings(t) } : {}),
           ...(t.resolution ? { resolution: t.resolution } : {}),
           ...(resolvedTo(s, t) ? { resolved_to: resolvedTo(s, t) } : {}),
+          ...(t.protected_edits?.length ? { protected_edits: t.protected_edits } : {}),
+          ...(t.repros?.some((r) => r.retirement) ? { retired_repros: t.repros.filter((r) => r.retirement).map(({ id, retirement }) => ({ id, retirement })) } : {}),
           ...(reproCounts(t) ? { repros: reproCounts(t) } : {}),
           // reviews in a row that found defects, and which earlier findings still stand (a later review's PRIOR line decides)
           ...(boards.get(t.id) ? { review: boards.get(t.id) } : {}),
@@ -6314,6 +6319,82 @@ export function registerImplTools(tools, H) {
   // its AC's merge check deferred forever and `complete` was unreachable (16-wave run: 21 of 26 pending tasks had
   // already landed elsewhere).
   const RESOLUTIONS = ["landed_by", "superseded_by", "on_base", "waived"];
+  const decisionFields = {
+    run_id: { type: "string" }, task_id: { type: "string" }, expected_revision: { type: "integer" },
+    reason: { type: "string" }, decision_ref: { type: "string" },
+  };
+
+  function decisionTask(params, already) {
+    H.requireString(params.reason, "reason", { max: 2000 });
+    H.requireString(params.decision_ref, "decision_ref", { max: 500 });
+    H.requireInt(params.expected_revision, "expected_revision", { min: 0 });
+    const s = loadImpl(params.run_id);
+    H.requireOpen(s);
+    const task = taskOf(s, params.task_id);
+    const existing = already(task);
+    if (existing) return { existing };
+    if (s.revision !== params.expected_revision) throw new ToolError("tracker revision changed; reload impl_status");
+    const wave = curWave(s);
+    if ((wave && !wave.gate) || s.lanes.some((lane) => lane.task_id === task.id && LANE_ACTIVE.has(lane.status))) {
+      throw new ToolError("finish the active wave before changing this task's checks or write permissions");
+    }
+    return { s, task };
+  }
+
+  tools.disposition_repro = {
+    description: "Retire a proposed or verified reproduction with an operator decision. The original reproduction and its receipts are retained.",
+    schema: {
+      type: "object",
+      required: [...Object.keys(decisionFields), "repro_id"],
+      properties: { ...decisionFields, repro_id: { type: "string" } },
+    },
+    run(params) {
+      const sameDecision = (task) => task.repros?.find((r) => r.id === params.repro_id &&
+        r.retirement?.decision_ref === params.decision_ref && r.retirement?.reason === params.reason);
+      const { s, task, existing } = decisionTask(params, sameDecision);
+      if (existing) return { repro_id: existing.id, retirement: existing.retirement };
+      const repro = task.repros?.find((r) => r.id === params.repro_id);
+      if (!repro || !["proposed", "verified"].includes(repro.status)) throw new ToolError("retirement requires an active reproduction");
+      repro.retirement = { prior_status: repro.status, reason: params.reason, decision_ref: params.decision_ref, at: H.nowIso() };
+      repro.status = "retired";
+      stamp(s, { kind: "repro_retired", task: task.id, what: `${task.id}/${repro.id} reproduction retired` });
+      note(task, s.wave, `reproduction ${repro.id} retired: ${params.reason} (${params.decision_ref})`);
+      H.saveRun(s);
+      return { repro_id: repro.id, retirement: repro.retirement };
+    },
+  };
+
+  tools.approve_protected_edit = {
+    description: "Record an operator-approved protected file edit for one task and integration base.",
+    schema: {
+      type: "object",
+      required: [...Object.keys(decisionFields), "path", "base_sha"],
+      properties: { ...decisionFields, path: { type: "string" }, base_sha: { type: "string" } },
+    },
+    run(params) {
+      const file = params.path;
+      if (typeof file !== "string" || !file || file.includes(String.fromCharCode(92)) || file.includes("\0") ||
+          file.split("/").some((part) => !part || part === "." || part === ".." || part === ".git")) {
+        throw new ToolError("path must be an exact repo-relative file path");
+      }
+      const sameDecision = (task) => task.protected_edits?.find((edit) => edit.path === file &&
+        edit.base_sha === params.base_sha && edit.decision_ref === params.decision_ref && edit.reason === params.reason);
+      const { s, task, existing } = decisionTask(params, sameDecision);
+      if (existing) return existing;
+      const repo = taskRepo(s, task);
+      if (!["pending", "returned"].includes(task.status)) throw new ToolError("protected edit approval requires a pending or returned task");
+      if (!params.base_sha || integrationHeadOrNull(s, repo) !== params.base_sha) throw new ToolError("protected edit approval must name the current integration base");
+      if (!pathsFor(s, s.protected_paths ?? [], repo).some((glob) => globToRe(glob).test(file))) {
+        throw new ToolError("path is outside the run's protected paths");
+      }
+      const edit = { path: file, base_sha: params.base_sha, reason: params.reason, decision_ref: params.decision_ref, at: H.nowIso() };
+      (task.protected_edits ??= []).push(edit);
+      note(task, s.wave, `protected edit approved for ${file}: ${params.reason} (${params.decision_ref})`);
+      H.saveRun(s);
+      return edit;
+    },
+  };
+
   tools.resolve_task = {
     description:
       "Close a task without running (or finishing) a lane, handing everything it holds over in the same call: resolution landed_by (by_task, which must be done, delivered it), superseded_by (by_task, open or done, replaces it), on_base (the step was already on the base, e.g. after an 'empty diff' return) or waived (dropped on purpose). The task becomes 'skipped' and keeps only a record: resolution {kind, by_task, reason, at, seq, handed, held_by}. landed_by / superseded_by: by_task takes over the task's acceptance checks (they are its own from now on: its lane runs them, and every merge once it is done; one command is one check, and when by_task already holds the same command as a baseline-delta check the ordinary exit-zero check replaces it), its gate findings (by_task is their single owner), the ACs whose merge check waited on the task (it stays deferred while by_task is open) and its dependents (they depend on by_task now). by_task must not be closed itself (the refusal names the task that carries its work now). If by_task depended on the task, that dependency is dropped; if it waits on the task through other tasks, the call is refused naming the cycle (close those in favour of by_task first). on_base: the acceptance checks become the run's (every merge runs them and they must pass), each finding is unowned with a claim the next gate must attest, dependents are released. waived: the acceptance checks are dropped (listed in impl_status.waived_checks and the report), each finding is unowned (the gate makes a new task if it is still unresolved), dependents are released. A merge-conflict task also answers for a held-back branch: closing it retires that branch (never merged), and the done task the branch belonged to is closed with it in the same way (closed_with_it), so its checks, findings and dependents go where the repair's went. Every resolution counts as a change no merge has run with yet: `complete` is refused until the next merge (impl_status.unverified). Allowed on pending and returned tasks, and on an active task whose lane is 'interrupted' (that lane is retired as 'returned'). Refuses done/skipped tasks and an active task whose lane is running, between iterations ('checking') or awaiting attestation: reset_lane that lane first (a running lane becomes interrupted; a checking or attesting lane is returned to routing with its task), then resolve_task. Returns handed {to, checks, findings, acs, dependents, dropped_dependencies?, closed_with_it?, retired_branches?} and still_deferred_merge_checks.",
