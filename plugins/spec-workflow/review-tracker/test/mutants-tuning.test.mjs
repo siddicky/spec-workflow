@@ -248,10 +248,10 @@ t("P-3.3 a kill that does not replay is an error (control: the same kind of muta
   const by = real.expect.by;
   const fixture = (id, tail) => realMut(id, kill({ ...by }), { replace: hook(tail) });
   const fx2 = fixtures({
-    "pc-replay-summary": fixture("pc-replay-summary", `console.log('SUMMARY {"sequences":1,"failed":1}');`),
+    "pc-replay-summary": fixture("pc-replay-summary", `console.log('SUMMARY {"mode":"inproc","sequences":1,"failed":1}');`),
     "n-replay-no-summary": fixture("n-replay-no-summary", ""),
-    "n-replay-zero-sequences": fixture("n-replay-zero-sequences", `console.log('SUMMARY {"sequences":0,"failed":1}');`),
-    "n-replay-no-failure": fixture("n-replay-no-failure", `console.log('SUMMARY {"sequences":1,"failed":0}');`),
+    "n-replay-zero-sequences": fixture("n-replay-zero-sequences", `console.log('SUMMARY {"mode":"inproc","sequences":0,"failed":1}');`),
+    "n-replay-no-failure": fixture("n-replay-no-failure", `console.log('SUMMARY {"mode":"inproc","sequences":1,"failed":0}');`),
   });
   const res2 = await runAll(fx2, ["pc-replay-summary", "n-replay-no-summary", "n-replay-zero-sequences", "n-replay-no-failure"], 4);
   assertOutcome(res2["pc-replay-summary"], "pc-replay-summary", "killed");
@@ -271,14 +271,14 @@ t("P-3.3 a declared corpus replay is credited only when it names the expected se
   // the corpus tape, prints what `corpusTail` says. The clean-side replay of the same tape is the real driver and passes.
   const corpus = "seed-1199.json";
   const by = real.expect.by;
-  const hook = (corpusTail) => `void dispatchId; if (process.argv.includes("--tape")) { const f = process.argv[process.argv.indexOf("--tape") + 1]; const q = JSON.parse(fs.readFileSync(f, "utf8")); const corpus = f.split("/").slice(-3).join("/") === "corpus/impl-seq/" + ${JSON.stringify(corpus)}; const hit = (s) => console.log("FAIL: inproc sequence seed " + s + " (1 steps, 1 calls)\\n  lane L was dispatched again (iteration 2) on attempt id a1, which is not new"); if (corpus) { ${corpusTail} } else { hit(q.seed); console.log('SUMMARY {"sequences":1,"failed":1}'); } process.exit(1); }`;
+  const hook = (corpusTail) => `void dispatchId; if (process.argv.includes("--tape")) { const f = process.argv[process.argv.indexOf("--tape") + 1]; const q = JSON.parse(fs.readFileSync(f, "utf8")); const corpus = f.split("/").slice(-3).join("/") === "corpus/impl-seq/" + ${JSON.stringify(corpus)}; const hit = (s) => console.log("FAIL: inproc sequence seed " + s + " (1 steps, 1 calls)\\n  lane L was dispatched again (iteration 2) on attempt id a1, which is not new"); if (corpus) { ${corpusTail} } else { hit(q.seed); console.log('SUMMARY {"mode":"inproc","sequences":1,"failed":1}'); } process.exit(1); }`;
   const fixture = (id, corpusTail) => realMut(id, kill({ ...by }), { replace: hook(corpusTail), corpus: [corpus] });
   const ids = ["pc-corpus-credited", "n-corpus-wrong-seed", "n-corpus-no-summary", "n-corpus-early-exit"];
   const fx = fixtures({
-    "pc-corpus-credited": fixture("pc-corpus-credited", `hit(q.seed); console.log('SUMMARY {"sequences":1,"failed":1}');`),
-    "n-corpus-wrong-seed": fixture("n-corpus-wrong-seed", `hit(q.seed + 1); console.log('SUMMARY {"sequences":1,"failed":1}');`),
+    "pc-corpus-credited": fixture("pc-corpus-credited", `hit(q.seed); console.log('SUMMARY {"mode":"inproc","sequences":1,"failed":1}');`),
+    "n-corpus-wrong-seed": fixture("n-corpus-wrong-seed", `hit(q.seed + 1); console.log('SUMMARY {"mode":"inproc","sequences":1,"failed":1}');`),
     "n-corpus-no-summary": fixture("n-corpus-no-summary", `hit(q.seed);`),
-    "n-corpus-early-exit": fixture("n-corpus-early-exit", `hit(q.seed); console.log('SUMMARY {"sequences":0,"failed":1}');`),
+    "n-corpus-early-exit": fixture("n-corpus-early-exit", `hit(q.seed); console.log('SUMMARY {"mode":"inproc","sequences":0,"failed":1}');`),
   });
   const res = await runAll(fx, ids, 4);
   assertOutcome(res["pc-corpus-credited"], "pc-corpus-credited", "killed");

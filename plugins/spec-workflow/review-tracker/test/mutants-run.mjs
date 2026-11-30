@@ -299,11 +299,13 @@ function seqSummary(out) {
   if (line === undefined) return null;
   try { const s = JSON.parse(line); return isObj(s) ? s : null; } catch { return null; }
 }
-// A run is credited from its SUMMARY only: at least one sequence, a failure count within the sequence count, no more sequences than were
+// A run is credited from its SUMMARY only: the backend it reports (`mode`) is the one that was requested (the requested label is never
+// evidence of what ran), at least one sequence, a failure count within the sequence count, no more sequences than were
 // asked for (`max`; exactly `max` when `exact`), and failures (`failing`) or none. Returns the reason it is not credited, or null.
-function summaryProblem(out, { max, exact = false, failing }) {
+function summaryProblem(out, { mode, max, exact = false, failing }) {
   const s = seqSummary(out);
   if (!s) return "it printed no SUMMARY";
+  if (s.mode !== mode) return `its SUMMARY reports the backend ${JSON.stringify(s.mode)}, not the requested ${JSON.stringify(mode)}`;
   if (!Number.isInteger(s.sequences) || s.sequences < 1) return `its SUMMARY reports ${JSON.stringify(s.sequences)} sequences, not at least 1`;
   if (!Number.isInteger(s.failed) || s.failed < 0 || s.failed > s.sequences) return `its SUMMARY reports ${JSON.stringify(s.failed)} failed of ${s.sequences} sequences`;
   if (s.sequences > max || (exact && s.sequences !== max)) return `its SUMMARY reports ${s.sequences} sequences, expected ${exact ? "" : "at most "}${max}`;
@@ -325,8 +327,9 @@ async function runSeqSuite(dir, spec) {
   const summary = seqSummary(r.out);
   if (!summary) return { state: "error", detail: `the driver printed no SUMMARY (exit ${r.status}): ${oneLine(r.out.slice(-400))}` };
   if (r.status !== 0 && r.status !== 1) return { state: "error", detail: `the driver exited ${r.status}: ${oneLine(r.out.slice(-300))}` };
+  if (summary.mode !== spec.mode) return { state: "error", detail: `the driver ran the backend ${JSON.stringify(summary.mode)}, not the requested ${JSON.stringify(spec.mode)} (exit ${r.status}): ${oneLine(r.out.slice(-300))}` };
   const blocks = seqFailures(r.out);
-  const bad = summaryProblem(r.out, { max: spec.count, exact: !summary.failed, failing: summary.failed > 0 });
+  const bad = summaryProblem(r.out, { mode: spec.mode, max: spec.count, exact: !summary.failed, failing: summary.failed > 0 });
   if (bad) return { state: "error", detail: `${bad} (exit ${r.status}): ${oneLine(r.out.slice(-300))}` };
   if ((r.status === 1) !== (summary.failed > 0)) return { state: "error", detail: `exit ${r.status} does not agree with ${summary.failed} failed sequences: ${oneLine(r.out.slice(-300))}` };
   if (!summary.failed) {
@@ -395,9 +398,9 @@ async function replaySeq(dir, by, tape, re) {
   const failed = seqFailures(again.out);
   const hit = again.status === 1 ? failed.find((b) => seeds.includes(seedOf(b)) && b.messages.some((l) => re.test(l))) : null;
   if (!hit) return `the tape does not fail again on the mutant with a message matching ${re} (exit ${again.status}): ${oneLine(again.out.slice(-200))}`;
-  const badMutant = summaryProblem(again.out, { max: seeds.length, failing: true });
+  const badMutant = summaryProblem(again.out, { mode: by.mode, max: seeds.length, failing: true });
   if (badMutant) return `the replay on the mutant is not credited, ${badMutant} (exit ${again.status}): ${oneLine(again.out.slice(-200))}`;
-  const badClean = onClean.status === 0 ? summaryProblem(onClean.out, { max: seeds.length, exact: true, failing: false }) : `it exited ${onClean.status}`;
+  const badClean = onClean.status === 0 ? summaryProblem(onClean.out, { mode: by.mode, max: seeds.length, exact: true, failing: false }) : `it exited ${onClean.status}`;
   if (badClean) return `the tape does not pass on the clean copy, ${badClean}: ${oneLine(onClean.out.slice(-200))}`;
   return null;
 }
@@ -418,11 +421,11 @@ async function replayCorpus(dir, tape, re = null) {
   if (onMutant.status !== 1) return `the replay on the mutant exited ${onMutant.status}, not 1: ${tail(onMutant)}`;
   if (!seqFailures(onMutant.out).some((b) => seedOf(b) === seeds[0])) return `the replay on the mutant names no failing sequence of the expected seed ${seeds[0]}: ${tail(onMutant)}`;
   if (re && !seqFailures(onMutant.out).some((b) => seedOf(b) === seeds[0] && b.messages.some((l) => re.test(l)))) return `the replay on the mutant fails on seed ${seeds[0]}, but with no message matching ${re}: ${oneLine(seqFailures(onMutant.out).flatMap((b) => b.messages).join(" | "), 200)}`;
-  const badMutant = summaryProblem(onMutant.out, { max: 1, exact: true, failing: true });
+  const badMutant = summaryProblem(onMutant.out, { mode: "inproc", max: 1, exact: true, failing: true });
   if (badMutant) return `the replay on the mutant ${badMutant}: ${tail(onMutant)}`;
   const onClean = await seqRun(clean, { mode: "inproc" }, args);
   if (onClean.status !== 0) return `the replay on the clean copy exited ${onClean.status}, not 0: ${tail(onClean)}`;
-  const badClean = summaryProblem(onClean.out, { max: 1, exact: true, failing: false });
+  const badClean = summaryProblem(onClean.out, { mode: "inproc", max: 1, exact: true, failing: false });
   if (badClean) return `the replay on the clean copy ${badClean}: ${tail(onClean)}`;
   return null;
 }
