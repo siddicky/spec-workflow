@@ -24,6 +24,8 @@
 # Each run gets RT_LOGS under <out-dir>/logs/<run id> and an explicit cwd. node-tests runs also get RT_NODE_TAP (their full TAP):
 # failure identities (file and test name) are read from those files only and compared with test/fixtures/d7-base-failures.json.
 #
+# S01-OUT: the artifact directories the AC tests of the node:test runs named (their `S01-OUT <ac> <dir> ...` lines) are inspected before the
+# driver removes its private TMPDIR, and summary.json's s01_out holds, per line, the directory, whether it is a fresh one and its bundle.json.
 # <out-dir> receives, per run, <id>.log, <id>.rc, <id>.receipt.json (and <id>.tap for node-tests, the shard log under logs/<id>/),
 # and summary.json, bundle.json (every file the directory must hold), probe.log, inventory.ndjson and pbt-observe.mjs.
 # KI-38: the diagnostics `KI-38 hang: ...` that node-redirection-target-words.test.mjs prints when a deep parse hung and was retried are
@@ -67,11 +69,19 @@ renv node --input-type=module -e "$probe_js" "$probe_sh" > $OUT/probe.log 2>&1
 
 # ---- what a property run reports about itself: the seed its own process resolved (through the helper, from its own environment)
 IFS= read -r -d '' observe_js <<'JS'
+import fs from "node:fs";
 import { pathToFileURL } from "node:url";
-const { readPbtEnv } = await import(pathToFileURL("@PBT@").href);
+const { readPbtEnv, RECEIPTS } = await import(pathToFileURL("@PBT@").href);
 let seed = null, runs = null, error = null;
+const suite = String(process.argv[1] ?? "").split("/").pop();
 try { const c = readPbtEnv(process.env); seed = c.seed ?? null; runs = c.runs ?? null; } catch (e) { error = String(e?.message ?? e); }
-console.log(`S01-PBT-OBSERVED ${JSON.stringify({ suite: String(process.argv[1] ?? "").split("/").pop(), seed, runs, error })}`);
+console.log(`S01-PBT-OBSERVED ${JSON.stringify({ suite, seed, runs, error })}`);
+// at exit: every receipt runProperty recorded in this process (S01-PBT-RECEIPTS). The driver credits a property run from these and from the
+// named tests of the TAP, never from the TAP pass count (a file whose tests register no body still passes once).
+process.on("exit", () => {
+  const receipts = RECEIPTS.map(({ name, kind, seed: s, numRuns, evaluated, failed }) => ({ name, kind, seed: s, numRuns, evaluated, failed }));
+  try { fs.writeSync(1, `\nS01-PBT-RECEIPTS ${JSON.stringify({ suite, receipts })}\n`); } catch { /* stdout closed */ }
+});
 JS
 print -r -- ${observe_js//@PBT@/$TD/helpers/pbt.mjs} > $OUT/pbt-observe.mjs
 
@@ -151,6 +161,7 @@ import { spawnSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
 const [OUT, TD, REPO, IN_GIT, WALL, HERE_UNRESOLVED] = process.argv.slice(1);
 const { tapCounts } = await import(pathToFileURL(`${TD}/helpers/node-report.mjs`).href);
+const { propertyRunProblems } = await import(pathToFileURL(`${TD}/helpers/property-run.mjs`).href);
 const inGit = IN_GIT === "true";
 const HEAVY_SKIP = "P-5.6 clean-controls is skipped without RT_S01_HEAVY=1";
 const REGENERATION = "P-9.4 regeneration";
@@ -252,7 +263,11 @@ for (const run of runs) {
     const seen = [...(log ?? "").matchAll(/^# S01-PBT-OBSERVED (\{.*\})$/gm)].map((x) => JSON.parse(x[1]));
     r.observed = seen;
     r.seed = run.extra.seed;
-    r.cases = r.pass;
+    // credited from the runProperty receipts and the named tests, never from the TAP pass count (`r.pass` includes the file's own wrapper test)
+    const credit = propertyRunProblems({ log, suite: run.extra.suite, seed: run.extra.seed });
+    r.cases = credit.cases;
+    r.receipts = credit.receipts;
+    for (const p of credit.problems) bad(p);
     if (!seen.some((o) => o.suite === run.extra.suite)) bad(`the suite's own process never reported its seed (${run.extra.suite})`);
     for (const o of seen) { if (o.error) bad(`${o.suite} could not read its pinned environment: ${o.error}`); else if (o.seed !== run.extra.seed) bad(`${o.suite} ran at seed ${o.seed}, ${run.extra.seed} was requested`); }
   } else if (run.kind === "impl-seq") {
@@ -303,6 +318,32 @@ const walk = (dir) => { for (const e of fs.readdirSync(dir, { withFileTypes: tru
 walk(OUT);
 const ki38Hangs = Object.values(ki38Files).reduce((a, b) => a + b, 0);
 
+// ---- S01-OUT: every artifact directory an AC test of the node:test runs named (`S01-OUT <ac> <dir> <head> <state>` in the node-tests TAP files and the
+// glob run's log). The directories live under this driver's private TMPDIR, which is removed when the driver exits, so what each one held is
+// recorded here, while it still exists: that it is a fresh `s01-<ac>-xxxxxx` directory of the private TMPDIR, and its bundle.json (size, the files it
+// lists and each file's size). clean-controls P-5.7 judges the producers from these entries and from the lines themselves.
+const S01_OUT_SOURCES = ["node-tests-root.tap", "node-tests-testdir.tap", "node-test-glob-root.log"];
+const privateTmp = (() => { try { return fs.realpathSync(process.env.TMPDIR ?? ""); } catch { return null; } })();
+const sizeOf = (f) => { try { const st = fs.lstatSync(f); return st.isFile() ? st.size : 0; } catch { return 0; } };
+const s01OutDirs = [];
+for (const source of S01_OUT_SOURCES) {
+  for (const line of (read(source) ?? "").split("\n")) {
+    const m = /^\s*(?:#|ℹ)\s*S01-OUT (AC-[A-Za-z0-9._-]+) (\S+) (\S+) (clean|dirty|no-git)$/.exec(line);
+    if (!m) continue;
+    const [, ac, dir, head, state] = m;
+    const e = { source, ac, dir, head, state, exists: false, fresh: false, bundle_bytes: 0, listed: [] };
+    try { e.exists = fs.lstatSync(dir).isDirectory(); } catch { /* the directory is gone */ }
+    e.fresh = e.exists && privateTmp !== null && path.dirname(dir) === privateTmp && new RegExp(`^s01-${ac.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}-[A-Za-z0-9]{6}$`).test(path.basename(dir));
+    if (e.exists) {
+      e.bundle_bytes = sizeOf(path.join(dir, "bundle.json"));
+      let bundle = null;
+      try { bundle = JSON.parse(fs.readFileSync(path.join(dir, "bundle.json"), "utf8")); } catch { /* no readable bundle.json */ }
+      e.listed = (Array.isArray(bundle?.files) ? bundle.files : []).map((f) => ({ file: f, bytes: typeof f === "string" && !path.isAbsolute(f) && !f.split("/").includes("..") ? sizeOf(path.join(dir, f)) : 0 }));
+    }
+    s01OutDirs.push(e);
+  }
+}
+
 // ---- summary.json and bundle.json
 const files = ["summary.json", "bundle.json", "probe.log", "inventory.ndjson", "pbt-observe.mjs"];
 const perRun = {};
@@ -317,8 +358,8 @@ const summary = {
   out_dir: OUT, in_git: inGit,
   head: spawnSync("git", ["rev-parse", "HEAD"], { cwd: REPO, encoding: "utf8" }).stdout.trim() || "no-git",
   wall_seconds: Number(WALL),
-  tools_checked: probe.checked, probe, ki38_hangs: ki38Hangs, ki38_hang_files: ki38Files,
-  runs: receipts.map(({ id, kind, command, cwd, start, seconds, exit, pass, fail, skip, failing, skipped, sequences, seed, cases, seeds, generator, observed, ok, problems }) => ({ id, kind, command, cwd, start, seconds, exit, pass, fail, skip, failing, skipped, ...(sequences === undefined ? {} : { sequences }), ...(seed === undefined ? {} : { seed, cases, observed }), ...(generator === undefined ? {} : { generator, seeds }), ok, problems })),
+  tools_checked: probe.checked, probe, ki38_hangs: ki38Hangs, ki38_hang_files: ki38Files, s01_out: s01OutDirs,
+  runs: receipts.map(({ id, kind, command, cwd, start, seconds, exit, pass, fail, skip, failing, skipped, sequences, seed, cases, seeds, generator, observed, receipts: pbtReceipts, ok, problems }) => ({ id, kind, command, cwd, start, seconds, exit, pass, fail, skip, failing, skipped, ...(sequences === undefined ? {} : { sequences }), ...(seed === undefined ? {} : { seed, cases, observed, receipts: pbtReceipts }), ...(generator === undefined ? {} : { generator, seeds }), ok, problems })),
   ok: false, problems: [],
 };
 const write = () => {
