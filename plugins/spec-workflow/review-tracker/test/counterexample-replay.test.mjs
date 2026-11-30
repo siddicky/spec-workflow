@@ -609,7 +609,12 @@ function requireScriptSequences(runDir) {
     const slice = n.match(/^(inproc-|gen2-)(\d+)\.txt$/);
     const real = n.match(/^real-(\d+)\.txt$/);
     if (slice) slices[slice[1]].push({ index: Number(slice[2]), text });
-    else if (real) requireCompleted(text, [Number(real[1])]);
+    else if (real) {
+      requireCompleted(text, [Number(real[1])]);
+      // F-001: the seed and the count do not show where the child ran; its own summary's mode does
+      const mode = summaryOf(text)?.mode;
+      if (mode !== "real") throw new Error(`refused: ${n} reports mode ${JSON.stringify(mode)}, not "real"`);
+    }
     else if (n === "seeds.txt" || n === "seed-ids.txt") requireCompleted(text, SCRIPT_SEEDS);
     else if (n === "corpus.txt") requireCompleted(text, corpus.map((e) => e.seed), corpus.map((e) => e.id));
   }
@@ -906,11 +911,11 @@ t("P-1.9 a child started with an inherited RT_TD or RT_TRACKER_ROOT pointing at 
 });
 
 // ---------- F-018: child output the harness is shown in a control ----------
-const SUMMARY_LINE = (sequences, failed = 0) => `SUMMARY ${JSON.stringify({ mode: "inproc", sequences, failed, steps: 0, calls: 0 })}`;
+const SUMMARY_LINE = (sequences, failed = 0, mode = "inproc") => `SUMMARY ${JSON.stringify({ mode, sequences, failed, steps: 0, calls: 0 })}`;
 const COMPLETED_LINE = (seeds, entries) => `COMPLETED ${JSON.stringify({ seeds, ...(entries ? { entries } : {}) })}`;
 const FAIL_BLOCK = (seed) => [`FAIL: inproc sequence seed ${seed} (3 steps, 4 calls)`, "  the merge takes branch b of closed task T-1"];
 // the text of a driver that ran `seeds` (a corpus run names its entries too): CORPUS lines, the completion record, the summary
-const driverOut = (seeds, { entries, sequences = seeds.length } = {}) => [...(entries ?? []).map((e) => `CORPUS ${e} pass`), COMPLETED_LINE(seeds, entries), SUMMARY_LINE(sequences)].join("\n") + "\n";
+const driverOut = (seeds, { entries, sequences = seeds.length, mode = "inproc" } = {}) => [...(entries ?? []).map((e) => `CORPUS ${e} pass`), COMPLETED_LINE(seeds, entries), SUMMARY_LINE(sequences, 0, mode)].join("\n") + "\n";
 // a child written as a bash script: it prints its lines and nothing else (the generated shell child of a script run)
 function bashChild(lines) {
   const file = path.join(fresh("bash-child"), "child.sh");
@@ -927,7 +932,7 @@ function fakeScriptRun(files = {}) {
   const all = {
     "inproc-0.txt": lines(driverOut([1, 2])), "inproc-1.txt": lines(driverOut([3, 4])),
     "seeds.txt": lines(driverOut(SCRIPT_SEEDS)), "seed-ids.txt": lines(driverOut(SCRIPT_SEEDS)),
-    "real-5081.txt": lines(driverOut([5081])), "gen2-0.txt": lines(driverOut([1, 2])),
+    "real-5081.txt": lines(driverOut([5081], { mode: "real" })), "gen2-0.txt": lines(driverOut([1, 2])),
     "corpus.txt": lines(driverOut(corpus.map((e) => e.seed), { entries: corpus.map((e) => e.id) })), ...files,
   };
   const dir = fresh("fake-script-run");
@@ -1099,6 +1104,47 @@ t(TITLE_RECEIPT, (ctx, end) => {
   end();
 });
 
+// F-001: a real-backend receipt (real-<seed>.txt) counts only when its child's own SUMMARY reports mode "real"; a child that ran in-process
+// under a real- name, with the same seed and the same count, is refused.
+const TITLE_REAL_MODE = "P-1.9 a real-backend receipt is credited only when its child's own summary reports mode real: a same-seed, same-count mode inproc receipt under a real- name is refused";
+t(TITLE_REAL_MODE, (ctx, end) => {
+  const shell = (files, message, what) => assert.throws(() => requireScriptSequences(fakeScriptRun(files)), message, what);
+  assert.equal(requireScriptSequences(fakeScriptRun({ "real-5081.txt": [COMPLETED_LINE([5081]), SUMMARY_LINE(1, 0, "real")] })).length, 7, "the control: mode real, the requested seed and count is credited");
+  const NOT_REAL = /refused: real-5081\.txt reports mode "inproc", not "real"/;
+  shell({ "real-5081.txt": [COMPLETED_LINE([5081]), SUMMARY_LINE(1, 0, "inproc")] }, NOT_REAL, "the same seed and count in mode inproc is refused");
+  shell({ "real-5081.txt": [COMPLETED_LINE([5081]), `SUMMARY ${JSON.stringify({ sequences: 1, failed: 0, steps: 0, calls: 0 })}`] }, /refused: real-5081\.txt reports mode undefined, not "real"/, "a summary naming no mode is refused");
+  shell({ "real-5081.txt": [COMPLETED_LINE([5081]), SUMMARY_LINE(1, 0, "REAL")] }, /reports mode "REAL", not "real"/, "another spelling of the mode is refused");
+  // the other drivers are not held to mode real: the in-process slices and the pinned seeds still run in-process
+  assert.equal(requireScriptSequences(fakeScriptRun()).length, 7, "the in-process receipts keep mode inproc");
+  end();
+});
+
+// F-001: the shell's own per-file check. The real-server children's summaries are added up by the checks above, which cannot show a child
+// with none: one file with two summaries and another with none adds up like two files with one each. The test runs the script's own lines
+// (the check() definition, realeach and the check that uses it) over a seq-out directory it writes.
+const TITLE_REAL_EACH = "P-1.9 the shell credits each real-<seed>.txt only for exactly one SUMMARY that reports mode real: two summaries in one file and none in another are refused";
+t(TITLE_REAL_EACH, (ctx, end) => {
+  const src = fs.readFileSync(SCRIPT, "utf8").split("\n");
+  const pick = (re) => { const l = src.filter((x) => re.test(x)); assert.equal(l.length, 1, `exactly one script line matches ${re}`); return l[0]; };
+  const code = [pick(/^check\(\) \{/), pick(/^realeach\(\) \{/), pick(/^check ".*real-<seed>\.txt.*realeach /)].join("\n");
+  const verdict = (files) => {
+    const dir = fresh("real-each");
+    for (const [name, body] of Object.entries(files)) fs.writeFileSync(path.join(dir, name), body.join("\n") + "\n");
+    const r = spawnSync("zsh", ["-c", `pass=0; fail=0; SEQOUT=${JSON.stringify(dir)}\n${code}`], { env: childEnv(), encoding: "utf8" });
+    assert.equal(r.status, 0, r.stderr);
+    return r.stdout;
+  };
+  const real = SUMMARY_LINE(1, 0, "real");
+  assert.match(verdict({ "real-5081.txt": [COMPLETED_LINE([5081]), real], "real-5084.txt": [COMPLETED_LINE([5084]), real] }), /^PASS: /, "the control: one real summary in each file passes");
+  const refused = (files, what) => assert.match(verdict(files), /^FAIL: /, what);
+  refused({ "real-5081.txt": [real, real], "real-5084.txt": [COMPLETED_LINE([5084])] }, "two summaries in one file and none in the other is refused");
+  refused({ "real-5081.txt": [real], "real-5084.txt": [SUMMARY_LINE(1, 0, "inproc")] }, "an in-process summary in one file is refused");
+  refused({ "real-5081.txt": [real, SUMMARY_LINE(1, 0, "inproc")], "real-5084.txt": [real] }, "a real and an in-process summary in one file is refused");
+  refused({ "real-5081.txt": [real], "real-5084.txt": [`SUMMARY ${JSON.stringify({ sequences: 1, failed: 0 })}`] }, "a summary naming no mode is refused");
+  refused({ "other.txt": [real] }, "no real-<seed>.txt file is refused");
+  end();
+});
+
 // ---------- R-exec ----------
 const EXPECTED_TITLES = [
   "P-1.1 a counterexample file written for a failing in-process sequence holds seed, gen and a non-empty tape",
@@ -1117,6 +1163,8 @@ const EXPECTED_TITLES = [
   "P-1.9 a child started with an inherited RT_TD or RT_TRACKER_ROOT pointing at another working checkout still runs against the test's own checkout",
   "P-1.9 the harness refuses a child that inherits NODE_TEST_CONTEXT, selects zero tests or sequences, or reports the name only as skipped or a bodyless todo",
   "P-1.9 a seeded receipt is credited only for the sequences its child's own completion record names: a repeated failed seed and a same-count different seed are refused on the in-process, shell and real-backend paths",
+  "P-1.9 a real-backend receipt is credited only when its child's own summary reports mode real: a same-seed, same-count mode inproc receipt under a real- name is refused",
+  "P-1.9 the shell credits each real-<seed>.txt only for exactly one SUMMARY that reports mode real: two summaries in one file and none in another are refused",
 ];
 // the declared titles against the hand-written list: exact equality, in both directions
 function titleProblems(expected, declared) {
