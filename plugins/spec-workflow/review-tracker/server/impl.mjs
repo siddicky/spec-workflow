@@ -809,6 +809,16 @@ export function previewBase(repo) {
 // each step is bound to its repo, each check resolved, linted and run in its repo; `repo` is then unused.
 // `base` is the commit "Builds on:" paths are checked in (PD-12): a commit for a single-repo plan, {alias: commit} for a
 // multi-repo plan. Without it the rule is not applied (a caller with no repo to look in).
+export function findingCheckReplacementMatches(original, baseline, fixed, source) {
+  if (!original || !baseline || !fixed || !source || baseline.outcome !== "verified" ||
+      !["verified", "contradicted"].includes(fixed.outcome)) return false;
+  return original.claim === baseline.claim && baseline.claim === fixed.claim &&
+    baseline.service === fixed.service && isDeepStrictEqual(baseline.argv, fixed.argv) &&
+    baseline.expected !== fixed.expected && original.environment_sha256 === baseline.environment_sha256 &&
+    baseline.environment_sha256 === fixed.environment_sha256 && isDeepStrictEqual(original.source, baseline.source) &&
+    isDeepStrictEqual(fixed.source, source) && !isDeepStrictEqual(baseline.source, fixed.source);
+}
+
 export function knownIssuePresent(text, id) {
   return String(text ?? "").split("\n").some((line) => {
     const cells = line.split("|").map((cell) => cell.trim());
@@ -1509,7 +1519,7 @@ export function registerImplTools(tools, H) {
       if (required.problem) { qualifying = []; environmentProblem = required.problem; }
       else qualifying = all.filter((item) => item.environment_sha256 === required.hash);
     }
-    qualifying = qualifying.filter((item) => Orb.manualReceiptMatches(s.runtime?.manual_checks?.[item.claim], item));
+    qualifying = qualifying.filter((item) => Orb.manualReceiptMatches(s.runtime?.manual_checks?.[item.claim] ?? s.finding_check_replacements?.[item.claim]?.definition, item));
     const latest = new Map();
     for (const item of qualifying.sort((a, b) => a.finished_at.localeCompare(b.finished_at))) latest.set(item.claim, item);
     const missing = claims.filter((claim) => latest.get(claim)?.outcome !== "verified");
@@ -6472,7 +6482,7 @@ export function registerImplTools(tools, H) {
     const s = loadImpl(params.run_id);
     H.requireOpen(s);
     const task = taskOf(s, params.task_id);
-    const existing = already(task);
+    const existing = already(task, s);
     if (existing) return { existing };
     if (s.revision !== params.expected_revision) throw new ToolError("tracker revision changed; reload impl_status");
     const wave = curWave(s);
@@ -6533,6 +6543,64 @@ export function registerImplTools(tools, H) {
       note(task, s.wave, `protected edit approved for ${file}: ${params.reason} (${params.decision_ref})`);
       H.saveRun(s);
       return edit;
+    },
+  };
+
+  tools.replace_finding_check = {
+    description: "Replace an adopted finding check using two receipts for the same procedure on the original and current source.",
+    schema: {
+      type: "object",
+      required: [...Object.keys(decisionFields), "finding_id", "baseline_receipt", "fixed_receipt"],
+      properties: { ...decisionFields, finding_id: { type: "string" }, baseline_receipt: { type: "string" }, fixed_receipt: { type: "string" } },
+    },
+    run(params) {
+      const { s, task, existing } = decisionTask(params, (owner, state) => {
+        const saved = state.finding_check_replacements?.[params.finding_id];
+        return saved?.task_id === owner.id && saved.baseline_receipt === params.baseline_receipt &&
+          saved.fixed_receipt === params.fixed_receipt && saved.reason === params.reason && saved.decision_ref === params.decision_ref ? saved : null;
+      });
+      if (existing) return existing;
+      if (!s.runtime || !s.gate_run_id || !curWave(s)?.merge) throw new ToolError("a recorded runtime gate merge is required");
+      const gate = H.loadRun(s.gate_run_id, { kind: "review" });
+      const view = GM.defectOf(gate, params.finding_id);
+      if (!view || view.disposition !== "ADOPTED" || findingOwner(s, view.id)?.id !== task.id) {
+        throw new ToolError("name an adopted finding owned by this task");
+      }
+      const previous = s.finding_check_replacements?.[view.id];
+      const original = H.runtimeStore.evidence(gate.run_id, view.root.runtime_disposition);
+      const baseline = H.runtimeStore.evidence(gate.run_id, params.baseline_receipt);
+      const fixed = H.runtimeStore.evidence(gate.run_id, params.fixed_receipt);
+      const target = implRuntimeTarget(s);
+      const source = Orb.fingerprint(target);
+      if (!findingCheckReplacementMatches(original, baseline, fixed, source) || fixed.claim !== view.id) {
+        throw new ToolError("replacement must demonstrate distinct observations on the original defective and current merged sources");
+      }
+      const env = s.rules === 2 ? requiredEnvironment(s) : null;
+      if (env && (env.problem || fixed.environment_sha256 !== env.hash)) throw new ToolError("replacement receipt uses an unapproved environment");
+      const { service, argv, expected, observation, level } = fixed;
+      const definition = { service, argv, expected, observation, ...(level ? { level } : {}) };
+      const problem = Orb.claimCheckProblem({ ...definition, claim: view.id }, s.claim_check_ceiling_sec);
+      if (problem) throw new ToolError(problem);
+      const shellCommand = argv.map(H.shq).join(" ");
+      const cmd = withRepo(multi(s) ? taskRepo(s, task) : null,
+        `out=$(${shellCommand}); status=$?; printf '%s\n' "$out"; test "$status" -eq 0 && printf '%s\n' "$out" | grep -Fx -- ${H.shq(expected)}`);
+      const replacement = { ac: view.id, cmd };
+      const old = task.local_checks.filter(({ ac }) => ac === view.id);
+      task.local_checks = [...task.local_checks.filter(({ ac }) => ac !== view.id), replacement];
+      task.regression_checks = [...(task.regression_checks ?? []).filter(({ ac }) => ac !== view.id), replacement];
+      if (task.regression_check?.ac === view.id) delete task.regression_check;
+      if (task.status === "done") s.merge_checks = [...s.merge_checks.filter(({ ac }) => ac !== view.id), replacement];
+      s.runtime.checks ??= {};
+      const oldDefinition = s.runtime.checks[view.id];
+      s.runtime.checks[view.id] = definition;
+      const entry = { task_id: task.id, finding_id: view.id, baseline_receipt: params.baseline_receipt, fixed_receipt: params.fixed_receipt,
+        definition, old, old_definition: oldDefinition ?? null, previous: previous ?? null, reason: params.reason,
+        decision_ref: params.decision_ref, at: H.nowIso() };
+      (s.finding_check_replacements ??= {})[view.id] = entry;
+      stamp(s, { kind: "finding_check_replaced", task: task.id, what: `${view.id} finding check replaced` });
+      note(task, s.wave, `${view.id} finding check replaced: ${params.reason} (${params.decision_ref})`);
+      H.saveRun(s);
+      return entry;
     },
   };
 
