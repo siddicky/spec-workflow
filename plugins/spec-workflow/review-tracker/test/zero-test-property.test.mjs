@@ -550,12 +550,13 @@ const todoTitles = [];
 // The known issues this file may mark as a todo, exactly these (the list is closed; the operator approved each, and the plan review
 // writes them to .claude/specs/s01-property-reliability.known-issues.md): KI-2 is the all-skipped / all-pending / cached ordinary-mode
 // credit, KI-5 is the pipe without pipefail that hides a failed test. A todo naming any other issue is refused, so it fails the run.
-const KNOWN_ISSUES = Object.freeze(["KI-2", "KI-5"]);
+const KNOWN_ISSUES = Object.freeze(["KI-2", "KI-5", "KI-37"]);
 // The reason a known-issue todo prints after `# TODO` in the TAP output: the issue id, the known-issues file and what the issue is.
 const KNOWN_ISSUE_FILE = ".claude/specs/s01-property-reliability.known-issues.md";
 const KNOWN_ISSUE_WHAT = Object.freeze({
   "KI-2": "an all-skipped, all-pending or cached log is credited in ordinary mode",
   "KI-5": "a pipe without pipefail that hides a failing test is credited",
+  "KI-37": "an untagged check whose command wraps the runner in sh -c, bash -c, zsh -c, make test or a script file is credited where the plain command is refused",
 });
 const todoReason = (ki) => `known issue ${ki} (${KNOWN_ISSUE_FILE}): ${KNOWN_ISSUE_WHAT[ki]}`;
 const todoProblem = (ki) => (KNOWN_ISSUES.includes(ki) ? null : `a todo property names ${JSON.stringify(ki)}, which is not an approved known issue (${KNOWN_ISSUES.join(", ")}; .claude/specs/s01-property-reliability.known-issues.md)`);
@@ -948,9 +949,20 @@ const P2 = (judgeFn = judge) => (run) => {
 // The todo property below still asserts the refusal and prints its seed, path and counterexample; the property above covers every other case.
 const PIPE_WRAPS = WRAPS.map((w, i) => (w.kind === "pipe" ? i : -1)).filter((i) => i >= 0);
 const maskedFailureRun = anyRun.chain((run) => fc.constantFrom(...PIPE_WRAPS).map((wrap) => ({ ...run, wrap, pipefail: false, shape: "log" }))).filter((run) => modelOf(run).maskedFailure);
-const notMaskedRun = anyRun.filter((run) => !modelOf(run).maskedFailure);
+// The untagged-wrapper cases are known issue KI-37 (operator-approved, same known-issues file): bin/check-delta.mjs credits an UNTAGGED check
+// (no check_kind) whose command wraps the runner in `sh -c`, `bash -c`, `zsh -c`, `make test` or a script file although the plain inner command
+// is refused (it ran no test, or exits non-zero, or its output no adapter recognises); the tagged kinds and the inline wrappers (env, timeout,
+// cd, npm test) behave correctly, and bin/ stays unchanged. The class is a predicate over the generated run, decided by the model alone
+// (modelOf, wrapOf, run.kind, innerExitOf), never by what checkResult returns. A script wrapper with no script has no plain command: not in it.
+const KI37_WRAPS = Object.freeze(["sh -c", "bash -c", "zsh -c", "make test", "script"]);
+const KI37_WRAP_INDEXES = WRAPS.map((w, i) => (KI37_WRAPS.includes(w.name) ? i : -1)).filter((i) => i >= 0);
+const untaggedWrapperRefused = (run) => run.kind === "untagged" && KI37_WRAPS.includes(wrapOf(run).name) && innerRuns(run)
+  && (modelOf(run).qualifying === 0 || innerExitOf(run) !== 0);
+const untaggedWrapperRun = anyRun.chain((run) => fc.constantFrom(...KI37_WRAP_INDEXES).map((wrap) => ({ ...run, kind: "untagged", wrap, scripted: true }))).filter(untaggedWrapperRefused);
+const notMaskedRun = anyRun.filter((run) => !modelOf(run).maskedFailure && !untaggedWrapperRefused(run));
 property("P-6.3", "P2", notMaskedRun, P2(), { seed: 0x5eed02, numRuns: 400 });
 property("P-6.3", "P2-masked-pipe (known issue KI-5)", maskedFailureRun, P2(), { seed: 0x5eed13, numRuns: 200, todo: "KI-5" });
+property("P-6.3", "P2-untagged-wrapper (known issue KI-37)", untaggedWrapperRun, P2(), { seed: 0x5eed37, numRuns: 200, todo: "KI-37" });
 
 // P2's controls: a receipt that credits a pipe because it hides the exit (it takes a pipe without pipefail for a run that passed) fails P2,
 // and so does one that treats a wrapper unlike the plain command
@@ -1511,6 +1523,7 @@ const EXPECTED_PROPERTIES = Object.freeze([
   "P-6.9 P1-node-kinds",
   "P-6.3 P2",
   "P-6.3 P2-masked-pipe (known issue KI-5)",
+  "P-6.3 P2-untagged-wrapper (known issue KI-37)",
   "P-6.4 P3",
   "P-6.4 P3-control",
   "P-6.5 P4",
@@ -1534,7 +1547,7 @@ const EXPECTED_TESTS = Object.freeze([
   "P-6.8 with RT_PBT_PROPERTY set only that property is registered, and the first class of a failure is kept",
   "P-6.8 the guard credits a body only when it reached its last statement, so an early return fails it",
   "P-6.11 every property in this file runs through runProperty, and no fast-check runner is called outside pbt.mjs",
-  "P-6.11 a todo property must name an approved known issue: exactly KI-2 and KI-5, and KI-99 (or a bare todo) fails the run",
+  "P-6.11 a todo property must name an approved known issue: exactly KI-2, KI-5 and KI-37, and KI-99 (or a bare todo) fails the run",
 ]);
 // The tests above that call runProperty themselves (controls and calibrations), and the receipt names each must leave.
 const EXPECTED_RUNNER_USERS = Object.freeze({
@@ -1674,22 +1687,22 @@ t("P-6.11 every property in this file runs through runProperty, and no fast-chec
   end();
 });
 
-// The known-issue list is closed: exactly KI-2 and KI-5 may be a todo. A todo naming anything else fails the run.
-t("P-6.11 a todo property must name an approved known issue: exactly KI-2 and KI-5, and KI-99 (or a bare todo) fails the run", (ctx, end) => {
-  assert.deepEqual([...KNOWN_ISSUES], ["KI-2", "KI-5"]);
-  for (const ki of ["KI-2", "KI-5"]) assert.equal(todoProblem(ki), null, `${ki} is approved`);
+// The known-issue list is closed: exactly KI-2, KI-5 and KI-37 may be a todo. A todo naming anything else fails the run.
+t("P-6.11 a todo property must name an approved known issue: exactly KI-2, KI-5 and KI-37, and KI-99 (or a bare todo) fails the run", (ctx, end) => {
+  assert.deepEqual([...KNOWN_ISSUES], ["KI-2", "KI-5", "KI-37"]);
+  for (const ki of ["KI-2", "KI-5", "KI-37"]) assert.equal(todoProblem(ki), null, `${ki} is approved`);
   for (const ki of ["KI-99", "KI-1", "KI-3", "KI-4", "ki-2", "KI-22", "", "true", true, undefined, null]) assert.match(todoProblem(ki) ?? "", /not an approved known issue/, `${String(ki)} is refused`);
   // the registration itself throws before it declares anything, so a file with such a todo does not load: AC-6 fails
   const before = [declaredProperties.length, todoTitles.length];
   for (const todo of ["KI-99", true]) assert.throws(() => property("P-6.99", "P-unlisted-todo", fc.constant(0), () => true, { todo }), /not an approved known issue/);
   assert.deepEqual([declaredProperties.length, todoTitles.length], before, "a refused todo registers nothing");
-  // in this file: every property todo names a listed issue, the set is exactly KI-2 and KI-5, and no other todo form is used
+  // in this file: every property todo names a listed issue, the set is exactly KI-2, KI-5 and KI-37, and no other todo form is used
   const code = codeOf(fs.readFileSync(SELF, "utf8"));
   const named = [...code.matchAll(/^property\(.*\btodo:\s*([^,}\s]+)/gm)].map((m) => m[1]);
-  assert.deepEqual(named.sort(), ["\"KI-2\"", "\"KI-5\""], "the property call sites that are todo");
+  assert.deepEqual(named.sort(), ["\"KI-2\"", "\"KI-37\"", "\"KI-5\""], "the property call sites that are todo");
   assert.deepEqual([...code.matchAll(/^\s*(?:test|it|t)\.todo\(|\btodo:\s*true\b/gm)].length, 0, "no other todo form");
-  assert.ok(/^property\("P-6\.3", "P2-masked-pipe \(known issue KI-5\)"/m.test(code) && /^property\("P-6\.2", "P1-ordinary-skipped \(known issue\)"/m.test(code));
-  if (!process.env.RT_PBT_PROPERTY) assert.deepEqual(todoTitles.slice().sort(), ["P-6.2 P1-ordinary-skipped (known issue)", "P-6.3 P2-masked-pipe (known issue KI-5)"]);
+  assert.ok(/^property\("P-6\.3", "P2-masked-pipe \(known issue KI-5\)"/m.test(code) && /^property\("P-6\.3", "P2-untagged-wrapper \(known issue KI-37\)"/m.test(code) && /^property\("P-6\.2", "P1-ordinary-skipped \(known issue\)"/m.test(code));
+  if (!process.env.RT_PBT_PROPERTY) assert.deepEqual(todoTitles.slice().sort(), ["P-6.2 P1-ordinary-skipped (known issue)", "P-6.3 P2-masked-pipe (known issue KI-5)", "P-6.3 P2-untagged-wrapper (known issue KI-37)"]);
   end();
 });
 

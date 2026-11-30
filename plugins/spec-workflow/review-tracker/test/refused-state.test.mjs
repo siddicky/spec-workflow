@@ -5,6 +5,7 @@
 // The expected field list, the cited source lines, the mutants' expectations and the messages come from the plan (P-7.1 to P-7.5) and
 // from the server's own source, never from the constant under test: the field list below is written out here, and each citation is
 // checked against the server file it names (the line must hold the field's name).
+// R-out: the child logs, the state differences, the mutant results and the tapes are kept in one s01Out("AC-7") directory, listed in its bundle.json.
 // R-child: every child starts from childEnv(); scratch folders live under os.tmpdir() (never in test/, which the mutant runner copies).
 // The real-server tests start a server process (legacy-server.mjs on a copy's review-tracker.mjs, over MCP stdio) and read what the
 // child itself printed: its answer to `initialize`, the state file path it returned and its pid. No test infers "real" from a file name.
@@ -16,6 +17,7 @@ import path from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { childEnv, execGuard } from "./helpers/node-report.mjs";
+import { s01Out } from "./helpers/s01-out.mjs";
 import { DIAGNOSTIC_FIELDS, authoritative } from "./diagnostic-fields.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -34,6 +36,27 @@ const scratch = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "refused-s
 after(() => fs.rmSync(scratch, { recursive: true, force: true }));
 let counter = 0;
 const fresh = (name) => { const dir = path.join(scratch, `${name}-${counter++}`); fs.mkdirSync(dir, { recursive: true }); return dir; };
+
+// ---------- R-out: artifacts ----------
+let outDir;
+const kept = new Set();
+function writeBundle() {
+  fs.writeFileSync(path.join(outDir, "bundle.json"), `${JSON.stringify({ files: [...kept, "bundle.json"] }, null, 1)}\n`);
+}
+function keep(ctx, name, content) {
+  outDir ??= s01Out("AC-7", { t: ctx });
+  fs.writeFileSync(path.join(outDir, name), typeof content === "string" ? content : `${JSON.stringify(content, null, 1)}\n`);
+  kept.add(name);
+  writeBundle();
+}
+const keepFile = (ctx, name, file) => keep(ctx, name, fs.readFileSync(file, "utf8"));
+// every file the bundle lists exists and is not empty
+function bundleHolds() {
+  const listed = JSON.parse(fs.readFileSync(path.join(outDir, "bundle.json"), "utf8")).files;
+  assert.ok(listed.length > 1, "the bundle lists the artifacts");
+  for (const f of listed) assert.ok(fs.statSync(path.join(outDir, f)).size > 0, `${f} is missing or empty in ${outDir}`);
+  return listed;
+}
 
 // the plan's list (P-7.1), written out here
 const EXPECTED_FIELDS = ["events", "ready_ctx", "ready_log", "ready_log_dropped", "revision"];
@@ -77,11 +100,17 @@ function seqEnv(state) {
   return childEnv({ REVIEW_TRACKER_JEV_FAKE: "1", REVIEW_TRACKER_STATE_DIR: state, REVIEW_TRACKER_COMPANION_ROOT: path.join(RT, "companions"), SPEC_RALPH_SERVER_ROOT: RT });
 }
 // impl-seq.mjs as a child on `server` (a server directory); returns {status, out}
-function implSeq(args, { server = path.join(RT, "server"), label = "seq" } = {}) {
+function implSeq(args, { server = path.join(RT, "server"), label = "seq", ctx = null, tapes = false } = {}) {
   const state = fresh(`${label}-state`);
-  const r = spawnSync(process.execPath, [IMPL_SEQ, "--server", server, "--work", path.join(fresh(`${label}-work`), "w"), ...args], { env: seqEnv(state), encoding: "utf8", timeout: 600000 });
+  const tapeDir = tapes ? fresh(`${label}-tapes`) : null;
+  const r = spawnSync(process.execPath, [IMPL_SEQ, "--server", server, "--work", path.join(fresh(`${label}-work`), "w"), ...args, ...(tapeDir ? ["--record-tapes", tapeDir] : [])], { env: seqEnv(state), encoding: "utf8", timeout: 600000 });
   assert.ifError(r.error);
-  return { status: r.status, out: `${r.stdout}\n${r.stderr}` };
+  const out = `${r.stdout}\n${r.stderr}`;
+  if (ctx) {
+    keep(ctx, `${label}.log`, `${args.join(" ")}\nexit ${r.status}\n${out}`);
+    if (tapeDir) for (const f of fs.readdirSync(tapeDir).sort()) keepFile(ctx, `${label}-tape-${f}`, path.join(tapeDir, f));
+  }
+  return { status: r.status, out };
 }
 const summaryOf = (out) => JSON.parse(out.match(/^SUMMARY (.*)$/m)?.[1] ?? "null");
 
@@ -162,7 +191,7 @@ const PLAN = [
 
 // One refused call on a real server running `copy`: create a run (git repo, plan), read the tracker, ask close_impl_run outcome=complete
 // before any wave ran (refused), read the tracker again. Everything reported is what the server process printed or wrote.
-async function refusedCallOnRealServer(label, copy) {
+async function refusedCallOnRealServer(label, copy, ctx = null) {
   const dir = fresh(label);
   const repo = path.join(dir, "repo");
   fs.mkdirSync(repo, { recursive: true });
@@ -187,6 +216,12 @@ async function refusedCallOnRealServer(label, copy) {
     const before = read();
     const res = await server.call("close_impl_run", { run_id: created.json.run_id, outcome: "complete" });
     const after = read();
+    if (ctx) { // the state differences: the tracker before and after the refused call, the fields that changed, what the server printed
+      keep(ctx, `${label}-state-before.json`, before);
+      keep(ctx, `${label}-state-after.json`, after);
+      keep(ctx, `${label}-state-diff.json`, { refused: res.refused, answer: res.text, changed: changedFields(before, after), authoritative_equal: authoritative(after) === authoritative(before) });
+      keep(ctx, `${label}-server.log`, `pid ${server.child.pid}\nstderr:\n${server.stderr || "(empty)"}\nanswer:\n${res.text}\n`);
+    }
     return { pid: server.child.pid, hello, res, before, after, stderr: server.stderr };
   } finally {
     await server.close();
@@ -197,8 +232,9 @@ const changedFields = (a, b) => [...new Set([...Object.keys(a), ...Object.keys(b
 
 // ---------- the mutant runner ----------
 // mutants-run.mjs --only <id> on the mutant file as it is (its own mode), or on a copy of it in a temp --dir with `mode` and `count` changed
-function mutantRun(id, { mode = null, count = null } = {}) {
-  const args = [RUNNER, "--set", "tuning", "--only", id];
+function mutantRun(id, { mode = null, count = null, ctx = null } = {}) {
+  const art = fresh(`mutants-artifacts-${id}`);
+  const args = [RUNNER, "--set", "tuning", "--only", id, "--artifacts", art];
   if (mode) {
     const m = JSON.parse(fs.readFileSync(path.join(MUTANTS, `${id}.json`), "utf8"));
     const suite = m.expect.by ?? m.expect.under;
@@ -214,6 +250,11 @@ function mutantRun(id, { mode = null, count = null } = {}) {
     child.stdout.on("data", (d) => (out += d));
     child.stderr.on("data", (d) => (out += d));
     child.on("close", (status) => {
+      if (ctx) { // the mutant runner's own log, its result JSON and the counterexample tape it kept
+        const label = `mutant-${id}-${mode ?? "default"}`;
+        keep(ctx, `${label}.log`, `exit ${status}\n${out}`);
+        for (const f of fs.readdirSync(art).sort()) keepFile(ctx, `${label}-${f}`, path.join(art, f));
+      }
       const line = out.match(/^MUTANT (\S+) \[(\S+)\] (killed|survived|error): ?(.*)$/m);
       resolve({ status, out, id: line?.[1], set: line?.[2], outcome: line?.[3], detail: line?.[4] ?? "" });
     });
@@ -281,7 +322,7 @@ t("P-7.2 both backends' raw() remove exactly DIAGNOSTIC_FIELDS (measured in-proc
   assert.equal([...src.matchAll(/^  raw\(\) \{\n\s+return authoritative\(/gm)].length, 2, "both backends' raw() go through authoritative()");
   const probes = {};
   for (const mode of ["inproc", "real"]) {
-    const r = implSeq(["--mode", mode, "--raw-probe"], { label: `raw-${mode}` });
+    const r = implSeq(["--mode", mode, "--raw-probe"], { label: `raw-${mode}`, ctx });
     assert.equal(r.status, 0, r.out);
     const line = JSON.parse(r.out.match(/^RAW (.*)$/m)?.[1] ?? "null");
     assert.ok(line, `${mode}: the probe printed a RAW line: ${r.out.slice(-300)}`);
@@ -299,7 +340,7 @@ t("P-7.2 both backends' raw() remove exactly DIAGNOSTIC_FIELDS (measured in-proc
 });
 
 t("P-7.3 a refused call leaves authoritative state byte-equal in a short in-process sequence", (ctx, end) => {
-  const r = implSeq(["--mode", "inproc", "--gen", "1", "--seeds", "1,2,3", "--no-shrink"], { label: "inproc-clean" });
+  const r = implSeq(["--mode", "inproc", "--gen", "1", "--seeds", "1,2,3", "--no-shrink"], { label: "inproc-clean", ctx, tapes: true });
   assert.equal(r.status, 0, r.out);
   const s = summaryOf(r.out);
   assert.equal(s.mode, "inproc");
@@ -311,7 +352,7 @@ t("P-7.3 a refused call leaves authoritative state byte-equal in a short in-proc
 });
 
 t("P-7.3 a refused call leaves authoritative state byte-equal on a real server", async (ctx, end) => {
-  const r = await refusedCallOnRealServer("real-clean", trackerCopy("copy-clean"));
+  const r = await refusedCallOnRealServer("real-clean", trackerCopy("copy-clean"), ctx);
   assert.notEqual(r.pid, process.pid);
   assert.equal(r.stderr, "", "the server wrote nothing to stderr");
   assert.ok(r.res.refused, `close_impl_run outcome=complete is refused before any wave ran: ${r.res.text}`);
@@ -320,7 +361,7 @@ t("P-7.3 a refused call leaves authoritative state byte-equal on a real server",
   assert.deepEqual(changedFields(r.before, r.after), [], "an unmodified server's refusal writes nothing at all");
   assert.equal(r.before.status, "open");
   // and the same through the driver on a real server: a real-mode sequence passes with refused calls
-  const s = implSeq(["--mode", "real", "--gen", "1", "--seeds", "1", "--no-shrink"], { label: "real-clean" });
+  const s = implSeq(["--mode", "real", "--gen", "1", "--seeds", "1", "--no-shrink"], { label: "real-clean", ctx });
   assert.equal(s.status, 0, s.out);
   const sum = summaryOf(s.out);
   assert.equal(sum.mode, "real");
@@ -337,7 +378,7 @@ t("P-7.4 refusal-writes-authoritative is killed by impl-seq in inproc and in rea
   assert.equal(m.expect.by.kind, "impl-seq");
   assert.equal(m.expect.by.match, "refused .* changed the state");
   assert.match(m.replace, /outcome|saveRun/);
-  const [inproc, real] = await Promise.all([mutantRun("refusal-writes-authoritative"), mutantRun("refusal-writes-authoritative", { mode: "real", count: 3 })]);
+  const [inproc, real] = await Promise.all([mutantRun("refusal-writes-authoritative", { ctx }), mutantRun("refusal-writes-authoritative", { mode: "real", count: 3, ctx })]);
   for (const [mode, r] of [["inproc", inproc], ["real", real]]) {
     assert.equal(r.status, 0, `${mode}: ${r.out.slice(-600)}`);
     assert.equal(r.outcome, "killed", `${mode}: ${r.out.slice(-600)}`);
@@ -350,7 +391,7 @@ t("P-7.4 refusal-writes-authoritative is killed by impl-seq in inproc and in rea
 });
 
 t("P-7.4 on the real backend the authoritative refusal changes a field outside DIAGNOSTIC_FIELDS", async (ctx, end) => {
-  const r = await refusedCallOnRealServer("real-authoritative", trackerCopy("copy-authoritative", "refusal-writes-authoritative"));
+  const r = await refusedCallOnRealServer("real-authoritative", trackerCopy("copy-authoritative", "refusal-writes-authoritative"), ctx);
   assert.ok(r.res.refused, r.res.text);
   assert.match(r.res.text, /complete refused/);
   assert.notEqual(authoritative(r.after), authoritative(r.before), "authoritative state changed");
@@ -366,7 +407,7 @@ t("P-7.5 refusal-writes-diagnostic-only survives in inproc and in real mode", as
   assert.equal(m.expect.outcome, "survived");
   assert.equal(m.expect.under.kind, "impl-seq");
   assert.equal(m.expect.reason, "allowlisted diagnostic effect");
-  const [inproc, real] = await Promise.all([mutantRun("refusal-writes-diagnostic-only"), mutantRun("refusal-writes-diagnostic-only", { mode: "real", count: 3 })]);
+  const [inproc, real] = await Promise.all([mutantRun("refusal-writes-diagnostic-only", { ctx }), mutantRun("refusal-writes-diagnostic-only", { mode: "real", count: 3, ctx })]);
   for (const [mode, r] of [["inproc", inproc], ["real", real]]) {
     assert.equal(r.status, 0, `${mode}: ${r.out.slice(-600)}`);
     assert.equal(r.outcome, "survived", `${mode}: ${r.out.slice(-600)}`);
@@ -378,7 +419,7 @@ t("P-7.5 refusal-writes-diagnostic-only survives in inproc and in real mode", as
 });
 
 t("P-7.5 on the real backend the diagnostic-only refusal changed events, revision and ready_log or ready_ctx, and no field outside DIAGNOSTIC_FIELDS", async (ctx, end) => {
-  const r = await refusedCallOnRealServer("real-diagnostic", trackerCopy("copy-diagnostic", "refusal-writes-diagnostic-only"));
+  const r = await refusedCallOnRealServer("real-diagnostic", trackerCopy("copy-diagnostic", "refusal-writes-diagnostic-only"), ctx);
   assert.notEqual(r.pid, process.pid);
   assert.ok(r.res.refused, r.res.text);
   assert.match(r.res.text, /complete refused/);
@@ -410,6 +451,10 @@ test("guard: executed-count", () => {
   assert.deepEqual(guard.declared.map((d) => d.name), EXPECTED, "the declared tests are exactly the hand-written list");
   assert.deepEqual(guard.problems(), [], "declared tests that did not run to their last assertion");
   assert.ok(guard.declared.every((d) => !d.skip));
+  // R-out: the artifact directory holds every file bundle.json lists (child logs, state differences, mutant results, tapes)
+  assert.ok(outDir, "the tests wrote their artifacts to an AC-7 directory");
+  const listed = bundleHolds();
+  for (const re of [/^raw-inproc\.log$/, /^real-clean-state-diff\.json$/, /^real-authoritative-state-before\.json$/, /^mutant-refusal-writes-authoritative-default-mutants\.json$/, /^inproc-clean-tape-inproc-\d+\.json$/]) assert.ok(listed.some((f) => re.test(f)), `${re} is listed in bundle.json`);
   for (const pin of ["P-7.1", "P-7.2", "P-7.3", "P-7.4", "P-7.5"]) assert.ok(EXPECTED.some((e) => e.startsWith(`${pin} `)), `a test for ${pin}`);
   // negative controls: a removed registration and an extra one differ from the list
   assert.notDeepEqual(guard.declared.map((d) => d.name).slice(1), EXPECTED);
