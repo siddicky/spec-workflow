@@ -2922,6 +2922,7 @@ export function registerImplTools(tools, H) {
     executor_timeout_sec: cfg.executorTimeout,
     check_timeout_sec: cfg.checkTimeout,
     claim_check_ceiling_sec: cfg.claimCheckCeiling,
+    discretionary_wave_budget: cfg.discretionaryBudget,
     repro_handoff: cfg.reproHandoff !== false,
     gate_run_id: null,
     wave: 0,
@@ -3205,6 +3206,7 @@ export function registerImplTools(tools, H) {
           type: "object",
           description: "MCP servers every lane gets (lanes run with --strict-mcp-config, so nothing else loads — notably not this tracker). Default: a headless, isolated Playwright per lane. Entries merge over the default; a null value drops a server. ${QA_DIR} and ${PORT} in args/env are filled per lane.",
         },
+        discretionary_wave_budget: { type: "integer", minimum: 0, maximum: 50 },
         preflight_verification: { type: "boolean" },
         check_timeout_sec: { type: "integer", minimum: 1, maximum: 86400 },
         claim_check_ceiling_sec: { type: "integer", minimum: 120, maximum: 86400 },
@@ -3255,6 +3257,7 @@ export function registerImplTools(tools, H) {
       if (attesterEffort !== undefined && effortError(attester, attesterEffort)) throw new ToolError(`attester_effort: ${effortError(attester, attesterEffort)}`);
       const executorTimeout = cap(params.executor_timeout_sec, "executor_timeout_sec", 1800, 1, 86400);
       const checkTimeout = cap(params.check_timeout_sec, "check_timeout_sec", 600, 1, 86400);
+      const discretionaryBudget = cap(params.discretionary_wave_budget, "discretionary_wave_budget", 0, 0, 50);
       const claimCheckCeiling = cap(params.claim_check_ceiling_sec, "claim_check_ceiling_sec", 600, 120, 86400);
       const executorEffort = params.executor_effort ?? BUILD_EFFORT[executor];
       if (executorEffort !== undefined && effortError(executor, executorEffort)) throw new ToolError(`executor_effort: ${effortError(executor, executorEffort)}`);
@@ -3312,7 +3315,7 @@ export function registerImplTools(tools, H) {
       if (!/^>\s*Status:\s*APPROVED by user\b/m.test(planText.split("\n").slice(0, 12).join("\n")))
         throw new ToolError(`plan status is not "APPROVED by user" (checked the first lines of ${planPath})`);
       const planSha = sha256(planText);
-      const cfg = { runtime, reviewPolicy: params.review_policy ?? "standard", reviewBoundary: params.review_boundary_interval ?? 2, reviewContract: params.review_contract_version ?? 1, experiment, planPath, planText, planSha, pathEnv, waveCap, laneIterCap, maxLanes, lightGateMax, executor, attester, attesterEffort, executorEffort, executorModel, executorAdvisorModel, executorTimeout, checkTimeout, claimCheckCeiling, gateLanes, qaServers, replanAfter, unattended };
+      const cfg = { runtime, reviewPolicy: params.review_policy ?? "standard", reviewBoundary: params.review_boundary_interval ?? 2, reviewContract: params.review_contract_version ?? 1, experiment, planPath, planText, planSha, pathEnv, waveCap, laneIterCap, maxLanes, lightGateMax, executor, attester, attesterEffort, executorEffort, executorModel, executorAdvisorModel, executorTimeout, checkTimeout, claimCheckCeiling, discretionaryBudget, gateLanes, qaServers, replanAfter, unattended };
       cfg.reproHandoff = reproHandoff;
       cfg.preflight = preflight;
       cfg.preflightVerification = params.preflight_verification === true;
@@ -6094,7 +6097,26 @@ export function registerImplTools(tools, H) {
           reopened.push(existing.id);
         }
       }
-      wave.gate = { cycle: gs.cycle, status: g.gate, ...(noReview ? { no_review: wave.gate_scope.why } : {}), adopted, unresolved: g.unresolved_must_fix, reasons: g.reasons, warnings: g.warnings, new_tasks: newTasks, reopened, auto_closed: autoClosed, recorded_at: H.nowIso() };
+      const discretionary = !noReview ? GM.discretionaryFindings(gs,
+        Math.max(0, (s.discretionary_wave_budget ?? 0) - (wave.gate?.discretionary ?? []).filter((entry) => entry.task_id).length),
+        new Set(gs.findings.filter((f) => findingOwner(s, f.id)).map((f) => f.id)),
+        new Set(gs.findings.filter((f) => !findingChecks[f.id] || (multi(s) && !repoForFinding(f.id))).map((f) => f.id))) : [];
+      for (const entry of discretionary.filter(({ disposition }) => disposition === "scheduled")) {
+        const f = gs.findings.find(({ id }) => id === entry.finding_id);
+        const check = { ac: f.id, cmd: findingChecks[f.id] };
+        const task = addTask(s, {
+          title: `Discretionary finding ${f.id}: ${f.description.slice(0, 100)}`,
+          plan_step: null, step_text: findingText(f), local_checks: [check], regression_check: check,
+          source: "gate-finding",
+          ...(multi(s) ? { repo: repoForFinding(f.id) } : {}),
+        });
+        giveFinding(s, f.id, task);
+        entry.task_id = task.id;
+        newTasks.push(task.id);
+      }
+      const scheduledBefore = (wave.gate?.discretionary ?? []).filter((entry) => entry.task_id);
+      const recordedDiscretionary = [...scheduledBefore, ...discretionary];
+      wave.gate = { cycle: gs.cycle, status: g.gate, ...(noReview ? { no_review: wave.gate_scope.why } : {}), discretionary: recordedDiscretionary, adopted, unresolved: g.unresolved_must_fix, reasons: g.reasons, warnings: g.warnings, new_tasks: newTasks, reopened, auto_closed: autoClosed, recorded_at: H.nowIso() };
       H.pushEvent(s, `wave ${wave.n} gate recorded: ${g.gate}${noReview ? ` without a review (standing verdict of cycle ${gs.cycle})` : ""}${newTasks.length ? `, ${newTasks.length} new task(s)` : ""}${autoClosed.length ? `, closed ${autoClosed.join(", ")} (landed)` : ""}`);
       H.saveRun(s);
       return {
@@ -6108,6 +6130,7 @@ export function registerImplTools(tools, H) {
         reasons: g.reasons,
         warnings: g.warnings,
         new_tasks: newTasks,
+        discretionary: recordedDiscretionary,
         reopened,
         auto_closed: autoClosed,
         ...(replaced.length ? { replaced_skipped: replaced } : {}),
@@ -6357,7 +6380,7 @@ export function registerImplTools(tools, H) {
           ...(w.merge_assigned ? { merge_assigned: { out_dir: w.merge_assigned.out_dir, result_path: w.merge_assigned.result_path, assigned_at: w.merge_assigned.assigned_at, command: launchCommand(s, w.merge_assigned.launch_spec ?? w.merge_assigned.command) } } : {}),
           ...(w.route?.verify ? { verify: w.route.verify } : {}),
           gate: w.gate
-            ? { cycle: w.gate.cycle, status: w.gate.status, ...(w.gate.no_review ? { no_review: true } : {}) }
+            ? { cycle: w.gate.cycle, status: w.gate.status, ...(w.gate.discretionary?.length ? { discretionary: w.gate.discretionary } : {}), ...(w.gate.no_review ? { no_review: true } : {}) }
             : w.gate_cycle
               ? { cycle: w.gate_cycle, status: "open" }
               : w.gate_scope?.scope === "none"
