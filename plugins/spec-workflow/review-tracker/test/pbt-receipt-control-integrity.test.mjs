@@ -40,8 +40,10 @@ test("P2 refuses credit when cat masks a failing Node test", () => {
     assert.equal(exitOf(base), 1);
     assert.equal(exitOf(run), 0);
     assert.match(logOf(run), /^# fail 1$/m);
+    assert.equal(P2()(run), true, "the checker refuses the masked failure, so P2 holds");
+    const creditsMasked = (row) => (/\|\s*cat\b/.test(row.cmd) ? { accepted: true, reason: "exit 0" } : judge(row));
     assert.throws(
-      () => P2()(run),
+      () => P2(creditsMasked)(run),
       { name: "AssertionError" },
       "P2 must flag a receipt that credits the masked failure",
     );
