@@ -4283,7 +4283,10 @@ export function registerImplTools(tools, H) {
   tools.assign_lane_iteration = {
     description:
       "Optional executor_timeout_sec overrides this assignment only and requires executor_timeout_reason. Optional operator_note is guidance for this assignment only, persisted in lane.operator_notes and shown to every reviewer and the final report; it exempts no checks. Assign the next execute->check iteration of a picked task. A pending/returned task with no active lane gets a NEW lane (iterations 0, branch spec-ralph/<slug>-<run8>/<task>-l<n>, starting from the task's last_branch when it has one). `iteration` is the lane's run number (the iter-<n> directory). Refuses while an iteration is in flight, while the lane awaits attestation, or when the lane is at lane_iter_cap. A merge-conflict task's lane starts from the integration head and merges the conflicting branch --no-commit. Writes the prompt/checks files and returns the lane-iter command to launch as a background Bash task. When the task holds reproductions (repro_handoff, default true) they go to lane-iter in repros.json (the answer's repros {to_verify, carried, not_kept}): a proposed one is written into the worktree and run on the lane's commit before the executor runs, and is kept (status 'verified') only when it exits non-zero because a test failed (not a timeout, exit 126/127, a runner that found no test, an infrastructure failure, a command naming a missing test file, or no failure output), else removed and 'rejected' with the reason; a verified one is put back when the worktree lacks it and run; the executor's prompt gets a Reproductions section (verified ones as checks it must make pass, rejected ones as findings in prose) and each verified one is a check of the iteration that must pass.",
-    schema: { type: "object", required: ["run_id", "task_id"], properties: { run_id: { type: "string" }, task_id: { type: "string" }, executor_timeout_sec: { type: "integer", minimum: 1, maximum: 86400 }, executor_timeout_reason: { type: "string", maxLength: 2000, description: "required with executor_timeout_sec" }, operator_note: { type: "string", maxLength: 8000, description: "guidance for this assignment only; persisted and shown to reviewers, never exempts checks" } } },
+    schema: { type: "object", required: ["run_id", "task_id"], properties: { run_id: { type: "string" }, task_id: { type: "string" }, review_rule: {
+      type: "object", required: ["rule", "command", "fails_with", "passes_with"],
+      properties: { rule: { type: "string" }, command: { type: "string" }, fails_with: { type: "string" }, passes_with: { type: "string" } },
+    }, executor_timeout_sec: { type: "integer", minimum: 1, maximum: 86400 }, executor_timeout_reason: { type: "string", maxLength: 2000, description: "required with executor_timeout_sec" }, operator_note: { type: "string", maxLength: 8000, description: "guidance for this assignment only; persisted and shown to reviewers, never exempts checks" } } },
     run(params) {
       if (params.operator_note !== undefined) H.requireString(params.operator_note, "operator_note", { max: 8000 });
       if (params.executor_timeout_sec !== undefined) {
@@ -4298,6 +4301,18 @@ export function registerImplTools(tools, H) {
       noAbort(s);
       noPause(s);
       const task = taskOf(s, params.task_id);
+      if (params.review_rule !== undefined) {
+        const rule = params.review_rule;
+        for (const field of ["rule", "command", "fails_with", "passes_with"]) {
+          H.requireString(rule?.[field], `review_rule.${field}`, { max: 2000 });
+          if (rule[field].includes("\n")) throw new ToolError(`review_rule.${field} must be one line`);
+        }
+        const contract = { rule: rule.rule, command: rule.command, fails_with: rule.fails_with, passes_with: rule.passes_with };
+        if (contract.fails_with === contract.passes_with) throw new ToolError("the failing and passing observations must differ");
+        if (!task.local_checks.some((check) => check.cmd === contract.command && !isDelta(check))) throw new ToolError("review rule must select an approved local check");
+        if (task.review_rule && !isDeepStrictEqual(task.review_rule, contract)) throw new ToolError("this task already has an agreed review rule");
+        task.review_rule = contract;
+      }
       const wave = needWave(s);
       if (!wave.task_ids.includes(task.id)) throw new ToolError(`${task.id} was not picked in wave ${wave.n} (picked: ${wave.task_ids.join(", ") || "none"})`);
       if (wave.merge) throw new ToolError(`wave ${wave.n} is already merged — route_wave the next wave`);
@@ -4372,13 +4387,16 @@ export function registerImplTools(tools, H) {
       const checksFile = path.join(laneDir, "checks.json");
       const checks = task.local_checks;
       fs.writeFileSync(checksFile, JSON.stringify(withBaseline(s, checks), null, 2) + "\n");
+      const reviewRuleFile = task.review_rule ? path.join(outDir, "review-rule.json") : null;
+      if (reviewRuleFile) fs.writeFileSync(reviewRuleFile, JSON.stringify(task.review_rule));
       const promptFile = path.join(outDir, "prompt.md");
       const assignedAt = H.nowIso();
       if (params.operator_note !== undefined) {
         lane.operator_notes ??= [];
         lane.operator_notes.push({ iter: k, at: assignedAt, text: params.operator_note });
       }
-      fs.writeFileSync(promptFile, lanePrompt(s, task, lane, k, lastResult, wave) + (params.operator_note !== undefined
+      const reviewRulePrompt = task.review_rule ? `\n## Agreed review rule\n${task.review_rule.rule}\nCheck: ${task.review_rule.command}\n` : "";
+      fs.writeFileSync(promptFile, lanePrompt(s, task, lane, k, lastResult, wave) + reviewRulePrompt + (params.operator_note !== undefined
         ? `\n## Operator guidance for this assignment\n${params.operator_note}\nThis guidance does not exempt any harness check or replace the approved plan.\n` : ""));
       fs.mkdirSync(lane.qa_dir, { recursive: true });
       // the task's reproductions (finding-to-test handoff): lane-iter verifies, restores and runs them before the executor
@@ -4431,6 +4449,7 @@ export function registerImplTools(tools, H) {
         ...(useMcp ? ["--qa-mcp-config", mcpFile] : []),
         "--out-dir", outDir, "--iter", String(k),
         ...(reproPlan ? ["--repros-file", reproPlan.file] : []),
+        ...(reviewRuleFile ? ["--review-rule-file", reviewRuleFile] : []),
         ...(placeFile ? ["--place-file", placeFile] : []),
         ...(secretsFile ? ["--secret-files-file", secretsFile] : []),
         "--executor-timeout-sec", String(effectiveTimeout),
@@ -4856,7 +4875,12 @@ export function registerImplTools(tools, H) {
         ...(task.local_checks.length ? [] : ["- This task has no automated check: if the diff adds no test and gives no reason none is possible, PARTIAL."]),
         "",
         ...priorSec.lines,
-        "Decide whether the task is FIXED (fully implemented, every acceptance check meaningfully covered, nothing out of scope broken), PARTIAL, or NOT-FIXED. Run the checks or read the code yourself; do not trust the summary above.",
+        ...(task.review_rule ? [
+          `Attest this agreed rule: ${task.review_rule.rule}`,
+          `Check: ${task.review_rule.command}. It must now emit: ${task.review_rule.passes_with}`,
+          "Judge this repair and regressions caused by its patch. Put independent discoveries on separate DISCOVERY lines before the verdict.",
+          "Use DISCOVERY: <trigger> | <consequence> | <evidence>.",
+        ] : ["Decide whether the task is FIXED (fully implemented, every acceptance check meaningfully covered, nothing out of scope broken), PARTIAL, or NOT-FIXED. Run the checks or read the code yourself; do not trust the summary above."]),
         // the finding-to-test handoff: the REPRO blocks come first, the ATTEST line stays last
         ...(reproOn(s) ? ["", ...REPRO_PROMPT] : []),
         reproOn(s)
@@ -4982,6 +5006,14 @@ export function registerImplTools(tools, H) {
         ...(finishedAt ? { finished_at: finishedAt } : {}),
         ...(prior.length ? { prior } : {}),
       };
+      if (task.review_rule) {
+        const discoveries = OR.parseDiscoveries(scan);
+        const stored = task.review_discoveries ??= [];
+        for (const discovery of discoveries) {
+          const id = sha256(JSON.stringify([task.id, discovery])).slice(0, 16);
+          if (!stored.some((entry) => entry.id === id)) stored.push({ id, ...discovery, head: lane.last_head_sha, wave: lane.wave });
+        }
+      }
       lane.attest.prior = prior;
       if (finishedAt) lane.attest.finished_at = finishedAt;
       lane.attest.stance = stance;
@@ -6166,6 +6198,7 @@ export function registerImplTools(tools, H) {
           ...(taskFindings(t).length ? { finding_ids: taskFindings(t) } : {}),
           ...(t.resolution ? { resolution: t.resolution } : {}),
           ...(resolvedTo(s, t) ? { resolved_to: resolvedTo(s, t) } : {}),
+          ...(t.review_rule ? { review_rule: t.review_rule, review_discoveries: t.review_discoveries ?? [] } : {}),
           ...(t.protected_edits?.length ? { protected_edits: t.protected_edits } : {}),
           ...(t.repros?.some((r) => r.retirement) ? { retired_repros: t.repros.filter((r) => r.retirement).map(({ id, retirement }) => ({ id, retirement })) } : {}),
           ...(reproCounts(t) ? { repros: reproCounts(t) } : {}),

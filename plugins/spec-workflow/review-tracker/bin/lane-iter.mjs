@@ -1004,6 +1004,12 @@ function commitWork(wt, branch, iter, secrets = []) {
   return true;
 }
 
+export function agreedBaselineFailed(row, output, observation) {
+  return Number.isInteger(row.exit) && row.exit > 0 && row.exit < 126 &&
+    row.acceptance_valid === true && !infrastructureFailure(output) &&
+    output.split(/\r?\n/).includes(observation);
+}
+
 async function laneIter(flags, outDir, partial) {
   const override = process.env.SPEC_RALPH_EXECUTOR_CMD;
   required(flags, ["repo", "worktree", "branch", "base", "prompt-file", "checks-file", "iter", "path-env", "hooks-dir",
@@ -1067,6 +1073,18 @@ async function laneIter(flags, outDir, partial) {
 
   if (setupResults.some((r) => r.exit !== 0 || r.timed_out)) throw new InfraError("environment setup failed; baseline and executor were not run");
   const environment = environmentReceipt(wt, pathEnv, setup);
+  const reviewRule = abs("review-rule-file") ? readJson(abs("review-rule-file"), "agreed review rule") : null;
+  if (reviewRule) {
+    const check = checks.find((entry) => entry.cmd === reviewRule.command);
+    if (!check) throw new InfraError("agreed review check is absent from the assignment");
+    const log = path.join(outDir, "agreed-baseline.log");
+    const row = checkResult(check, await runCheckRow(check, { cwd: wt, pathEnv, extraEnv: checkEnv, timeoutSec: checkTimeout, log }),
+      { revision: headSha(wt), cwd: wt, environment });
+    partial.review_baseline = row;
+    if (!agreedBaselineFailed(row, fs.readFileSync(log, "utf8"), reviewRule.fails_with)) {
+      throw new InfraError("agreed check did not fail on the pre-executor head with the agreed observation");
+    }
+  }
   // Baseline: the lane's checks on the code as it was before the executor touched it. A check that
   // already passes here cannot prove the change; the executor is told so in its prompt.
   let base_checks = null;
@@ -1162,6 +1180,10 @@ async function laneIter(flags, outDir, partial) {
       results.push({ ...row, non_run: reason, missing_tests: missing, acceptance_valid: false, acceptance_reason: `exits without running a test: ${reason}` });
       continue;
     }
+    if (reviewRule?.command === c.cmd && !fs.readFileSync(log, "utf8").split(/\r?\n/).includes(reviewRule.passes_with)) {
+      row.acceptance_valid = false;
+      row.acceptance_reason = "agreed passing observation absent";
+    }
     results.push(row);
   }
   // each kept reproduction is a check of this iteration (and its file is compared with how the iteration started)
@@ -1177,6 +1199,7 @@ async function laneIter(flags, outDir, partial) {
     head_sha,
     setup: setupResults,
     ...(base_checks && { base_checks }),
+    ...(reviewRule && { review_baseline: partial.review_baseline }),
     ...(repro && { repros: repro.outcomes }),
     ...(partial.placed && { placed: partial.placed }),
     checks: results,

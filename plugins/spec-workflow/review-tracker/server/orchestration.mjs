@@ -307,6 +307,15 @@ function jsonAfter(text, from) {
   return null;
 }
 
+export function parseDiscoveries(text) {
+  return String(text).split("\n").flatMap((line) => {
+    const match = line.trim().match(/^DISCOVERY:\s*([^|]+)\|([^|]+)\|(.+)$/i);
+    if (!match) return [];
+    const [trigger, consequence, evidence] = match.slice(1).map((part) => part.trim());
+    return trigger && consequence && evidence ? [{ trigger, consequence, evidence }] : [];
+  });
+}
+
 const PAUSED_REFUSES = /^(?:assign_lane_iteration|assign_lane_attest|assign_wave_merge|retry_wave_verification|open_wave_gate|route_wave)\b/;
 
 export function pausedHints(hints) {
