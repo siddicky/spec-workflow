@@ -1562,8 +1562,9 @@ export function registerImplTools(tools, H) {
     let deployment;
     try {
       deployment = await startDeployment(s, target, {});
+      const proofBatch = new Map();
       for (const claim of configured) {
-        await H.runtimeStore.check(s.run_id, { ...s.runtime.checks[claim], claim, verdict: "verified", deployment_id: deployment.deployment_id }, s.claim_check_ceiling_sec);
+        await H.runtimeStore.check(s.run_id, { ...s.runtime.checks[claim], claim, verdict: "verified", deployment_id: deployment.deployment_id }, s.claim_check_ceiling_sec, proofBatch);
       }
     } catch (err) { throw new ToolError(`OrbStack verification blocked: ${err.message}`); }
     finally { if (deployment) await H.runtimeStore.stop(s.run_id, deployment.deployment_id).catch((err) => { throw new ToolError(err.message); }); }

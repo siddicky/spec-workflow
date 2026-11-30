@@ -493,8 +493,8 @@ export function reportedTestFailure(output) {
   return false;
 }
 
-export function checkResult(check, row, { revision = null, cwd = null, environment = null } = {}) {
-  let text = ""; try { text = fs.readFileSync(row.log, "utf8").replace(ANSI, ""); } catch {}
+export function checkResult(check, row, { revision = null, cwd = null, environment = null, output } = {}) {
+  let text = ""; try { text = (output ?? fs.readFileSync(row.log, "utf8")).replace(ANSI, ""); } catch {}
   const parseLimited = shellInputOverBudget(String(check.cmd ?? ""));
   const kind = check.check_kind ?? (mayRunTests(check.cmd ?? "") || isNodeReport(text) || nonRunReason(text) !== null ?"behavioral_test" : "static_assertion");
   const kindValid = ["behavioral_test", "regression_check", "static_assertion", "manual_evidence"].includes(kind);

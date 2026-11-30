@@ -301,6 +301,15 @@ export async function resolveComposeModel({ root, file, projectDir, project, lis
 
 // The upstream OrbStack MCP supplied the Compose lifecycle and container exec operations.
 // This implementation uses structured argv, run-owned projects and tracker-issued receipts.
+// This key is for an in-memory batch within one deployment. Service identity and the
+// source fingerprint are included so a changed deployment cannot borrow its output.
+export function proofBatchKey(info, images, { service, argv, timeout_sec, level }) {
+  const imageVector = Object.entries(images).sort(([left], [right]) => left.localeCompare(right));
+  if (!imageVector.length || imageVector.some(([, value]) => !value.image)) return null;
+  return JSON.stringify([info.target, info.source, info.recipe_digest, info.environment_sha256, imageVector,
+    service, argv, timeout_sec, level]);
+}
+
 export function deploymentStore(stateDir) {
   const runDir = (run) => {
     if (!runtimeRunId.test(run ?? "")) throw new Error("invalid run id");
@@ -456,7 +465,7 @@ export function deploymentStore(stateDir) {
       return { ok, exit: Number.isInteger(err.code) ? err.code : null, duration_ms: Math.round(performance.now() - start), detail };
     }
   };
-  const check = async (run, { deployment_id: id, claim, service, argv, expected, observation, verdict = "verified", timeout_sec = 120, level }, ceiling) => {
+  const check = async (run, { deployment_id: id, claim, service, argv, expected, observation, verdict = "verified", timeout_sec = 120, level, reuse }, ceiling, batch) => {
     const problem = claimCheckProblem({ claim, service, argv, expected, observation, verdict, timeout_sec, level }, ceiling);
     if (problem) throw new Error(problem);
     const dir = location(run, id);
@@ -470,13 +479,21 @@ export function deploymentStore(stateDir) {
       const { stdout } = await docker(["inspect", "--format", "{{.Image}}", row.id], path.join(dir, "source"), 20);
       return [row.id, { service: row.service, image: stdout.trim() }];
     })));
-    let outcome = "blocked", reason, exitCode = null;
+    const key = batch && reuse === "deterministic" && level === "unit" && verdict === "verified"
+      ? proofBatchKey(info, images, { service, argv, timeout_sec, level }) : null;
+    const retained = key ? batch.get(key) : null;
+    const evidenceId = "E-" + crypto.randomBytes(16).toString("hex");
+    let outcome = "blocked", reason, exitCode = null, output;
     try {
-      const { nonRunReason, reportedTestFailure } = await import("../bin/check-delta.mjs");
-      const { stdout, stderr } = await compose(dir, info, ["exec", "-T", service, ...argv], timeout_sec);
+      const { checkResult, nonRunReason, reportedTestFailure } = await import("../bin/check-delta.mjs");
+      output = retained?.output ?? await compose(dir, info, ["exec", "-T", service, ...argv], timeout_sec);
+      const { stdout, stderr } = output;
+      const text = stdout + "\n" + stderr;
       exitCode = 0;
-      if (nonRunReason(stdout + "\n" + stderr)) reason = "runner reported that no tests executed";
-      else if (reportedTestFailure(stdout + "\n" + stderr)) reason = "runner reported a test failure";
+      if (nonRunReason(text)) reason = "runner reported that no tests executed";
+      else if (reportedTestFailure(text)) reason = "runner reported a test failure";
+      else if (key && !checkResult({ cmd: argv.join(" "), check_kind: "behavioral_test" }, { exit: 0 }, { output: text }).acceptance_valid)
+        reason = "deterministic unit proof has no valid executed-test evidence";
       else if (stdout.split(/\r?\n/).includes(expected)) outcome = verdict;
       else reason = "expected assertion output absent";
     } catch (err) {
@@ -489,10 +506,12 @@ export function deploymentStore(stateDir) {
     // Only a finding claim (F-NNN) can become an adoption receipt; acceptance and pin checks are pass-only by design.
     const warnings = /^F-\d+$/.test(claim ?? "") && oneSided(argv, expected) ? [ONE_SIDED_WARNING] : [];
     // Raw program output can contain secrets. Persist only the selected assertion and outcome.
-    const receipt = { evidence_id: "E-" + crypto.randomBytes(16).toString("hex"), run_id: run, deployment_id: id,
+    const receipt = { evidence_id: evidenceId, run_id: run, deployment_id: id,
+      ...(retained ? { reused_from: retained.evidenceId } : {}),
       target: info.target, source: info.source, recipe_digest: info.recipe_digest, ...(info.environment_sha256 ? { environment_sha256: info.environment_sha256 } : {}), images, claim, service, argv, expected, observation,
       outcome, exit_code: exitCode, ...(level ? { level } : {}), ...(reason ? { reason } : {}), ...(warnings.length ? { warnings } : {}), finished_at: new Date().toISOString() };
     write(path.join(runDir(run), receipt.evidence_id + ".json"), receipt);
+    if (key && outcome === "verified" && !retained) batch.set(key, { output, evidenceId });
     return receipt;
   };
   const evidence = (run, id) => {
