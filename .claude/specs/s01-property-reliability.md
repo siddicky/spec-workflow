@@ -26,7 +26,7 @@ Starting material: the unmerged, unreviewed prior art `a5adfa5` (`origin/test/pr
 - Research (verified):
   - At base the repo has no fast-check, shrinking, corpus, mutants or receipt-parser property tests (verified: server/package.json; `ls test`).
   - The refused-call check compares whole state minus `events` and `revision`. Nothing documents that exclusion (verified: test/impl-seq.mjs:318-322, :437-441, :608).
-  - `route_wave` saves new proposals before it decides whether routing happens ("proposals survive a refused or blocked routing (F-008)", verified: server/impl.mjs:3825). That makes it a candidate authoritative or diagnostic effect of a non-routed call, which the allowlist work has to classify.
+  - `route_wave` saves new proposals before it decides whether routing happens ("proposals survive a refused or blocked routing (F-008)", verified: server/impl.mjs:3920). That makes it a candidate authoritative or diagnostic effect of a non-routed call, which the allowlist work has to classify.
   - a5adfa5 contents, non-vendored: `test/helpers/pbt.mjs` (pinned seed and run count, `RT_PBT_SEED`/`RT_PBT_RUNS`, `RT_TRACKER_ROOT`); `test/zero-test-property.test.mjs` (P1-P4 against an independent run model); `test/preflight-generation-model.test.mjs` plus `helpers/preflight-gen-child.mjs`; impl-seq tapes, span and chunk shrinking with a failure class (the message with numbers and ids removed), `--tape`/`--corpus`/`--gen`/`--record-tapes`; `test/corpus/impl-seq/seed-{1199,12684}.json`; `test/mutants-run.mjs` plus 14 mutants, all `set: tuning` (one is an expected survivor, `impl-rollback-ignores-generation`; only `impl-resolve-keeps-branch` names a corpus tape, seed 1199); `test/test-mutants.sh`; a `mutants` shard in run-all.sh; doc updates in docs/development.md and the review-tracker README; `test/package.json` pinning fast-check 4.11.0 with `test/node_modules` committed (verified: `git show a5adfa5` of each file).
 - Research (unverified): the orchestrator measured a5adfa5 at impl-seq 69 passed, mutants 26 passed, node tests 413 from the repository root (/Users/siddicky/Projects/spec-workflow-reliability-program/wave-1/prior-art-evidence/a5adfa5-*). Not re-run in this interview.
 - User: the session brief (contract verbatim, operator additions, constraints) at /Users/siddicky/Projects/spec-workflow-reliability-program/wave-1/s01/SESSION-BRIEF.md. The research evaluation /Users/siddicky/Projects/spec-workflow-reliability-program/01-ephyra-evaluation.md is a source of proposals only. S08 (adaptive PBT) owns generator optimization, coverage-guided generation, held-out mutant separation and companion protocol tests.
@@ -62,7 +62,7 @@ Starting material: the unmerged, unreviewed prior art `a5adfa5` (`origin/test/pr
 
 - a5adfa5's tests pass on 4c6a4fb as the orchestrator measured. Not re-run here; the plan's first step re-measures them.
 - The fixed zero-test receipt KIs that become history mutants (harness-realign KI-22, KI-42, KI-53 and the verification-integrity KIs) can each be reintroduced by a single source replacement. The plan picks them with citations; any that cannot be is named with the reason.
-- Today's refusal paths write only `events`, `revision` and event-derived fields (`ready_log`). The allowlist work confirms or corrects this from source, including the `route_wave` proposal save (server/impl.mjs:3825).
+- Today's refusal paths write only `events`, `revision` and event-derived fields (`ready_log`). The allowlist work confirms or corrects this from source, including the `route_wave` proposal save (server/impl.mjs:3920).
 
 ## Acceptance criteria
 
@@ -117,7 +117,7 @@ Contract trace (the session brief's acceptance lines, verbatim, mapped to the AC
 
 - Prior art: resolved, adopt (D1). The plan states which a5adfa5 files come in unchanged, which change, and which stay out, and logs the import as unreviewed material entering review.
 - Files: overlap with S02 is likely in `test/run-all.sh`, `docs/development.md` and version pins. The orchestrator compares approved Files: sets before parallel builds.
-- The exact allowlist of diagnostic fields, including whether the `route_wave` proposal save (server/impl.mjs:3825) is authoritative.
+- The exact allowlist of diagnostic fields, including whether the `route_wave` proposal save (server/impl.mjs:3920) is authoritative.
 - The exact list of history mutants and their fix citations.
 
 ## Ambiguity
