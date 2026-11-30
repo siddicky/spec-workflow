@@ -4924,6 +4924,8 @@ export function registerImplTools(tools, H) {
               "",
             ]
           : []),
+        ...(task.protected_edits ?? []).filter((edit) => edit.base_sha === waveBase(s, wave, laneRepo(s, lane)))
+          .map((edit) => `Protected edit approved for ${edit.path} under ${edit.decision_ref}: ${edit.reason}. Review the actual diff and the integrity of any changed check.`),
         "## Test integrity (judge it yourself)",
         `- Run \`git diff --stat ${waveBase(s, wave, laneRepo(s, lane))}..${lane.last_head_sha}\` and read every changed test file in full.`,
         "- A weakened assertion (exact value -> 'is not None' / 'toBeDefined' / wider tolerance / wildcard), a deleted assertion, or a skipped/disabled test that the plan step does not ask for: NOT-FIXED.",
@@ -5042,6 +5044,11 @@ export function registerImplTools(tools, H) {
       let evidence = (hit[3] ?? "").trim() || null;
       const problems = flags.filter((f) => f.answer === "PROBLEM");
       let contradiction = null;
+      if (stance === "FIXED" && task.review_rule && unanswered.length) {
+        stance = "PARTIAL";
+        contradiction = `agreed review has unanswered integrity flags: ${unanswered.join(", ")}`;
+        evidence = `${contradiction}${evidence ? ` | attester: ${evidence}` : ""}`;
+      }
       if (stance === "FIXED" && problems.length) {
         // the attester's own flag answer says a test got weaker: that is not FIXED, whatever the verdict line says
         contradiction = `recorded as PARTIAL: the verdict says FIXED but ${problems.map((f) => `FLAG ${f.id} (${f.file}) was answered PROBLEM${f.reason ? ` — ${f.reason}` : ""}`).join("; ")}`;
@@ -5657,6 +5664,9 @@ export function registerImplTools(tools, H) {
       })
       .join("\n");
 
+  const pendingDiscoveries = (s) => s.tasks.flatMap((task) => (task.review_discoveries ?? [])
+    .filter((discovery) => !discovery.finding_id).map((discovery) => ({ task_id: task.id, ...discovery })));
+
   tools.open_wave_gate = {
     description:
       "Open this wave's gate cycle on the run's single persistent gate run. The result's ac_list is the text for the {{AC_LIST}} placeholder of every gate lane's prompt_skeleton: each AC with its text, check and delivering steps, and its pins as REQUIRED COVERAGE (no lane writes those tests first: the verify lane must find a test for each pin on the merged head, a pin without one is a finding). (Consensus rule; default lanes codex verify and claude-blind discover (override: gate_lanes at create); snapshot = merged head). Idempotent and crash-safe: an unset gate_run_id adopts an open gate tracker for this run instead of creating a second one; the cycle is advanced at most once per wave. Returns carried_findings {finding_id, task_id, title, covered_by?, claim?}: each finding with no FIXED attestation on the current snapshot that a done task owns (task_id; every finding of a bundle; covered_by names the task the finding was taken over from when resolve_task handed it over: a finding of T-1 superseded_by T-2 is carried once T-2 is done), and each finding whose owner was resolved on_base (task_id: that task, claim: on_base). The skill must adjudicate them ADOPTED with cycle_fixed=<cycle> and get them attested FIXED by a lane other than the reporter. Carried findings do not force a full gate; in a light gate a lane that sits out the review may still take that attest (next_action on the gate run names it). A wave that landed nothing (empty diff against the head it was routed from: a verification wave, a merge retry that failed again) and has no carried finding gets no review: no cycle is opened, the result has no_review:true, gate_scope {scope: none, why}, gate_lanes [] and cycle null, and record_wave_gate is the next call; with carried findings such a wave gets a light gate (the verify lane alone) so they are attested.",
@@ -5692,6 +5702,7 @@ export function registerImplTools(tools, H) {
           gate_scope: wave.gate_scope ?? { scope: "full" },
           gate_lanes: lanes,
           carried_findings: carried,
+          pending_discoveries: pendingDiscoveries(s),
           ac_list: gateAcList(s, wave), // the text for {{AC_LIST}} in each gate lane's prompt_skeleton
           ...extra,
         };
@@ -5718,7 +5729,7 @@ export function registerImplTools(tools, H) {
       if (nothingLanded(s, wave) && !(s.review_policy === "reduced" && !openTasks(s).length)) {
         const gs0 = s.gate_run_id ? H.loadRun(s.gate_run_id) : null;
         const waiting = gs0 ? carriedFindings(s, gs0, gs0.snapshots?.[String(gs0.cycle)] ?? head) : [];
-        if (!waiting.length) {
+        if (!waiting.length && !pendingDiscoveries(s).length) {
           wave.gate_scope = { scope: "none", why: `the wave landed nothing (integration head ${String(head).slice(0, 10)} unchanged) and no finding awaits a FIXED attestation`, sat_out: [] };
           H.pushEvent(s, `wave ${wave.n} gate: no review (${wave.gate_scope.why})`);
           H.saveRun(s);
@@ -5831,6 +5842,7 @@ export function registerImplTools(tools, H) {
       required: ["run_id"],
       properties: {
         run_id: { type: "string" },
+        discovery_findings: { type: "object", description: "Map each pending lane discovery ID to its adjudicated gate finding ID" },
         finding_checks: {
           type: "object",
           description: '{"F-003": "<command that fails while the finding is present>"}: the finding\'s task (or its bundle) gets it as a local check, and once FIXED it runs on every later merge as a regression check',
@@ -5929,6 +5941,17 @@ export function registerImplTools(tools, H) {
       const g = H.computeGate(gs);
       const mustFix = gs.findings.filter((f) => !f.merged_into && (f.severity === "CRITICAL" || f.severity === "MAJOR"));
       const adopted = mustFix.filter((f) => f.disposition === "ADOPTED").map((f) => f.id);
+      const discoveryMap = params.discovery_findings ?? {};
+      if (!isObject(discoveryMap)) throw new ToolError("discovery_findings must map discovery ids to finding ids");
+      const pending = pendingDiscoveries(s);
+      for (const discovery of pending) {
+        const finding = GM.defectOf(gs, discoveryMap[discovery.id]);
+        if (!finding?.disposition) throw new ToolError(`triage discovery ${discovery.id} on the gate ledger before recording the wave`);
+      }
+      for (const discovery of pending) {
+        const task = taskOf(s, discovery.task_id);
+        task.review_discoveries.find((entry) => entry.id === discovery.id).finding_id = discoveryMap[discovery.id];
+      }
       const unresolved = (g.unresolved_must_fix ?? []).map((x) => x.match(/^F-\d+/)?.[0]).filter(Boolean);
       const snapshot = gs.snapshots?.[String(gs.cycle)] ?? wave.gate_snapshot;
       const newTasks = [];
