@@ -1396,7 +1396,9 @@ export function registerImplTools(tools, H) {
   function launchCommand(s, spec) {
     if (!spec) return null;
     if (typeof spec === "string") return spec;
-    const args = [...spec.args, "--path-env", s.path_env];
+    const timeout = s.check_timeout_sec;
+    const args = [...spec.args, "--path-env", s.path_env,
+      ...(timeout && ["lane-iter.mjs", "wave-merge.mjs"].includes(spec.bin) ? ["--check-timeout-sec", String(timeout)] : [])];
     return `node ${H.shq(path.join(SERVER_ROOT, "bin", spec.bin))} ${args.map(H.shq).join(" ")} > ${H.shq(spec.out)} 2> ${H.shq(spec.err)}`;
   }
   const { ToolError } = H;
@@ -1561,7 +1563,7 @@ export function registerImplTools(tools, H) {
     try {
       deployment = await startDeployment(s, target, {});
       for (const claim of configured) {
-        await H.runtimeStore.check(s.run_id, { ...s.runtime.checks[claim], claim, verdict: "verified", deployment_id: deployment.deployment_id });
+        await H.runtimeStore.check(s.run_id, { ...s.runtime.checks[claim], claim, verdict: "verified", deployment_id: deployment.deployment_id }, s.claim_check_ceiling_sec);
       }
     } catch (err) { throw new ToolError(`OrbStack verification blocked: ${err.message}`); }
     finally { if (deployment) await H.runtimeStore.stop(s.run_id, deployment.deployment_id).catch((err) => { throw new ToolError(err.message); }); }
@@ -2578,7 +2580,7 @@ export function registerImplTools(tools, H) {
     const rules2 = !H.legacyRules?.();
     const all = [
       ...problems,
-      ...runtimeProblems(cfg.runtime, cfg.requireRuntimeCoverage || rules2, parsed, rules2 && isObject(cfg.unprovable) ? cfg.unprovable : null, rules2),
+      ...runtimeProblems(cfg.runtime, cfg.requireRuntimeCoverage || rules2, parsed, rules2 && isObject(cfg.unprovable) ? cfg.unprovable : null, rules2, cfg.claimCheckCeiling),
       ...(rules2 ? newRulesProblems(cfg, parsed, repos) : []),
     ];
     // PD-4: with nothing else wrong, a build starts only after a preflight that passed for this recipe, base commit, path_env
@@ -2597,7 +2599,7 @@ export function registerImplTools(tools, H) {
       const head = git(repo, ["rev-parse", "--verify", "HEAD"], { allowFail: true });
       // the record's token must still be the repo's current one: a newer preflight or a creation replaced it otherwise (PD-1)
       const current = currentPassGeneration(stateDir, repo);
-      if (!(pass && current && pass.generation === current && pass.recipe_sha256 === recipeOf(repo).sha256 && pass.base_commit === head && pass.path_env === cfg.pathEnv && isDeepStrictEqual(pass.repos, set)))
+      if (!(pass && current && pass.generation === current && pass.recipe_sha256 === recipeOf(repo).sha256 && pass.base_commit === head && pass.path_env === cfg.pathEnv && isDeepStrictEqual(pass.repos, set) && (!cfg.preflightVerification || pass.verification_digest === verificationDigest(cfg, parsed))))
         problems.push(`${label}: no preflight pass matches the current recipe, base commit, path_env and set of repos; run preflight_impl_run with the same arguments first`);
     }
     return problems;
@@ -2758,11 +2760,21 @@ export function registerImplTools(tools, H) {
 
   // The preflight's environment checks (PD-4, PD-10), run when a new-rules request has no build problem. A full pass writes
   // the pass record of every repo, for this recipe hash, base commit, path_env and set of repos.
-  async function environmentChecks(cfg, repos, workspaceRoot) {
+  const verificationDigest = (cfg, parsed) => sha256(JSON.stringify({
+    plan: cfg.planSha, commands: parsed.verification, checks: cfg.runtime?.checks,
+    hostTimeout: cfg.checkTimeout, claimCeiling: cfg.claimCheckCeiling,
+  }));
+
+  async function environmentChecks(cfg, repos, workspaceRoot, parsed) {
     const stateDir = stateDirFor(process.env);
     // Direct launches keep deployment state with the run index and recipe approvals in the CLI state directory.
+    const definitions = cfg.runtime?.checks ?? {};
+    const verification = cfg.preflightVerification ? parsed.verification.map(({ cmd }) => ({
+      cmd, definition: definitions[Orb.commandClaim(cmd)],
+    })) : [];
     const result = await runEnvironmentPreflight({
-      repos, pathEnv: cfg.pathEnv, stateDir, deploymentStateDir: H.stateDir, workspaceRoot,
+      repos, pathEnv: cfg.pathEnv, stateDir, deploymentStateDir: H.stateDir, workspaceRoot, verification,
+      claimCeiling: cfg.claimCheckCeiling,
     });
     const environment = [...result.environment];
     if (result.ok) {
@@ -2778,7 +2790,7 @@ export function registerImplTools(tools, H) {
           const generation = cfg.generations?.[recipeRoot(repo)];
           let record = null;
           try {
-            record = writePassRecord(stateDir, repo, { recipe_sha256: result.recipes[alias], base_commit: result.base[alias], path_env: cfg.pathEnv, repos: Object.values(repos) }, generation);
+            record = writePassRecord(stateDir, repo, { recipe_sha256: result.recipes[alias], base_commit: result.base[alias], path_env: cfg.pathEnv, repos: Object.values(repos), ...(cfg.preflightVerification ? { verification_digest: verificationDigest(cfg, parsed) } : {}) }, generation);
           } catch { /* a record that cannot be written is no pass */ }
           if (record) written.push({ repo, generation });
           else replaced.push(alias);
@@ -2807,7 +2819,7 @@ export function registerImplTools(tools, H) {
     ...parsed.tasks.filter((t) => t.source === "plan" && !parsed.acs.some((a) => a.steps.includes(Number(t.plan_step)))).map((t) => t.id),
   ];
 
-  function runtimeProblems(runtime, requireCoverage, parsed, reasons = null, strict = false) {
+  function runtimeProblems(runtime, requireCoverage, parsed, reasons = null, strict = false, ceiling) {
     const problems = [];
     if (!runtime && parsed.manualVerification.length) problems.push("manual Verification claims require a runtime receipt procedure");
     if (runtime) {
@@ -2819,7 +2831,7 @@ export function registerImplTools(tools, H) {
       const manual = runtime.manual_checks ?? {};
       if (!manual || typeof manual !== "object" || Array.isArray(manual)) problems.push("runtime.manual_checks must map claims to procedures");
       for (const [claim, definition] of Object.entries(checks)) {
-        const problem = Orb.claimCheckProblem({ ...definition, claim, verdict: "verified" });
+        const problem = Orb.claimCheckProblem({ ...definition, claim, verdict: "verified" }, ceiling);
         if (problem) problems.push(`runtime.checks[${claim}]: ${problem}`);
       }
       for (const id of parsed.manualVerification) {
@@ -2829,7 +2841,7 @@ export function registerImplTools(tools, H) {
       for (const [claim, procedure] of Object.entries(manual)) {
         if (typeof procedure === "string" && procedure.trim()) continue;
         const validPhase = procedure?.phase === "final" || procedure?.phase === "each_merge";
-        const problem = validPhase ? Orb.claimCheckProblem({ ...procedure, claim }) : "a receipt procedure with phase final or each_merge is required";
+        const problem = validPhase ? Orb.claimCheckProblem({ ...procedure, claim }, ceiling) : "a receipt procedure with phase final or each_merge is required";
         if (problem) problems.push(`runtime.manual_checks[${claim}]: ${problem}`);
         if (Object.hasOwn(checks, claim)) problems.push(`${claim} cannot have both manual and automatic check definitions`);
       }
@@ -2889,6 +2901,8 @@ export function registerImplTools(tools, H) {
     executor_advisor_model: cfg.executorAdvisorModel ?? null,
     executor_effort: cfg.executorEffort ?? null,
     executor_timeout_sec: cfg.executorTimeout,
+    check_timeout_sec: cfg.checkTimeout,
+    claim_check_ceiling_sec: cfg.claimCheckCeiling,
     repro_handoff: cfg.reproHandoff !== false,
     gate_run_id: null,
     wave: 0,
@@ -2963,7 +2977,7 @@ export function registerImplTools(tools, H) {
     const problems = runtimeProblems(s.runtime, cfg.requireRuntimeCoverage, {
       tasks: s.tasks, acs: s.acs, verification: s.verification,
       skippedVerification: s.skipped_verification ?? [], manualVerification: s.manual_verification ?? [],
-    }, isObject(s.proof_reasons) ? s.proof_reasons : null);
+    }, isObject(s.proof_reasons) ? s.proof_reasons : null, s.rules === 2, s.claim_check_ceiling_sec);
     if (problems.length) throw new ToolError(problems.join("\n"));
   }
 
@@ -3034,7 +3048,7 @@ export function registerImplTools(tools, H) {
       }
       const out = { ready: !problems.length, problems, warnings: parsed.warnings };
       // a new-rules request with no build problem has its environment checked end to end: one deployment for the request
-      if (!problems.length && !H.legacyRules?.()) Object.assign(out, await environmentChecks(cfg, repos, root));
+      if (!problems.length && !H.legacyRules?.()) Object.assign(out, await environmentChecks(cfg, repos, root, parsed));
       return out;
     }
     checkBuild(cfg, parsed, repos);
@@ -3172,6 +3186,9 @@ export function registerImplTools(tools, H) {
           type: "object",
           description: "MCP servers every lane gets (lanes run with --strict-mcp-config, so nothing else loads — notably not this tracker). Default: a headless, isolated Playwright per lane. Entries merge over the default; a null value drops a server. ${QA_DIR} and ${PORT} in args/env are filled per lane.",
         },
+        preflight_verification: { type: "boolean" },
+        check_timeout_sec: { type: "integer", minimum: 1, maximum: 86400 },
+        claim_check_ceiling_sec: { type: "integer", minimum: 120, maximum: 86400 },
         min_server_version: { type: "string", description: "refuse (creating nothing) when this tracker server is older, e.g. \"1.10.0\": a reinstalled plugin is live only in a new session" },
       },
     },
@@ -3218,6 +3235,8 @@ export function registerImplTools(tools, H) {
       const attesterEffort = params.attester_effort ?? BUILD_EFFORT[attester];
       if (attesterEffort !== undefined && effortError(attester, attesterEffort)) throw new ToolError(`attester_effort: ${effortError(attester, attesterEffort)}`);
       const executorTimeout = cap(params.executor_timeout_sec, "executor_timeout_sec", 1800, 1, 86400);
+      const checkTimeout = cap(params.check_timeout_sec, "check_timeout_sec", 600, 1, 86400);
+      const claimCheckCeiling = cap(params.claim_check_ceiling_sec, "claim_check_ceiling_sec", 600, 120, 86400);
       const executorEffort = params.executor_effort ?? BUILD_EFFORT[executor];
       if (executorEffort !== undefined && effortError(executor, executorEffort)) throw new ToolError(`executor_effort: ${effortError(executor, executorEffort)}`);
       const executorModel = params.executor_model;
@@ -3274,9 +3293,10 @@ export function registerImplTools(tools, H) {
       if (!/^>\s*Status:\s*APPROVED by user\b/m.test(planText.split("\n").slice(0, 12).join("\n")))
         throw new ToolError(`plan status is not "APPROVED by user" (checked the first lines of ${planPath})`);
       const planSha = sha256(planText);
-      const cfg = { runtime, reviewPolicy: params.review_policy ?? "standard", reviewBoundary: params.review_boundary_interval ?? 2, reviewContract: params.review_contract_version ?? 1, experiment, planPath, planText, planSha, pathEnv, waveCap, laneIterCap, maxLanes, lightGateMax, executor, attester, attesterEffort, executorEffort, executorModel, executorAdvisorModel, executorTimeout, gateLanes, qaServers, replanAfter, unattended };
+      const cfg = { runtime, reviewPolicy: params.review_policy ?? "standard", reviewBoundary: params.review_boundary_interval ?? 2, reviewContract: params.review_contract_version ?? 1, experiment, planPath, planText, planSha, pathEnv, waveCap, laneIterCap, maxLanes, lightGateMax, executor, attester, attesterEffort, executorEffort, executorModel, executorAdvisorModel, executorTimeout, checkTimeout, claimCheckCeiling, gateLanes, qaServers, replanAfter, unattended };
       cfg.reproHandoff = reproHandoff;
       cfg.preflight = preflight;
+      cfg.preflightVerification = params.preflight_verification === true;
       cfg.generations = generations ?? {};
       cfg.requireRuntimeCoverage = params.require_runtime_coverage === true;
       cfg.unprovable = params.unprovable;
@@ -3334,7 +3354,7 @@ export function registerImplTools(tools, H) {
         const problems = buildProblems(cfg, parsed, repos);
         const out = { ready: !problems.length, problems, warnings: parsed.warnings };
         // a new-rules request with no build problem has its environment checked end to end
-        if (!problems.length && !H.legacyRules?.()) Object.assign(out, await environmentChecks(cfg, repos, null));
+        if (!problems.length && !H.legacyRules?.()) Object.assign(out, await environmentChecks(cfg, repos, null, parsed));
         return out;
       }
       checkBuild(cfg, parsed, repos);

@@ -5246,6 +5246,12 @@ tools.record_experiment_observation = {
 };
 
 const deploymentToolNames = Orb.registerDeploymentTools(tools, {
+  claimCheckCeiling(runId) {
+    const entry = loadIndex()[runId];
+    if (!entry) return undefined;
+    const state = loadRun(runId, { kind: entry.kind === "implement" ? "implement" : "review" });
+    return state.gate_for ? loadRun(state.gate_for, { kind: "implement" }).claim_check_ceiling_sec : state.claim_check_ceiling_sec;
+  },
   store: runtimeStore, ToolError,
   startDeployment(params) {
     const entry = loadIndex()[params.run_id];

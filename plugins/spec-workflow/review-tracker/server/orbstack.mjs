@@ -434,8 +434,30 @@ export function deploymentStore(stateDir) {
     const logs = redact(stdout + stderr, json(path.join(dir, "compose.json")));
     return { ...info, services: rows, logs: logs.slice(-8000) };
   };
-  const check = async (run, { deployment_id: id, claim, service, argv, expected, observation, verdict = "verified", timeout_sec = 120, level }) => {
-    const problem = claimCheckProblem({ claim, service, argv, expected, observation, verdict, timeout_sec, level });
+  const probe = async (run, id, definition, ceiling) => {
+    const { service, argv, timeout_sec = 120 } = definition;
+    const dir = location(run, id);
+    const info = metadata(dir);
+    if (info.status !== "ready") throw new Error("deployment is not ready");
+    if (claimCheckProblem({ ...definition, claim: "AC-1" }, ceiling)) throw new Error("invalid preflight check definition");
+    const rows = await services(dir, info);
+    if (rows.filter((row) => row.service === service && healthy(row)).length !== 1) throw new Error("preflight check needs one healthy service");
+    const { nonRunReason, infrastructureFailure, reportedTestFailure } = await import("../bin/check-delta.mjs");
+    const start = performance.now();
+    try {
+      const { stdout, stderr } = await compose(dir, info, ["exec", "-T", service, ...argv], timeout_sec);
+      const ok = !nonRunReason(stdout + "\n" + stderr) && !infrastructureFailure(stderr);
+      return { ok, exit: 0, duration_ms: Math.round(performance.now() - start), detail: ok ? "command ran" : "no test ran or infrastructure failed" };
+    } catch (err) {
+      const output = `${err.stdout ?? ""}\n${err.stderr ?? ""}`;
+      const ok = !err.killed && err.code === 1 && !nonRunReason(output) && !infrastructureFailure(output) && reportedTestFailure(output);
+      const detail = ok ? "assertion failed on the base" : err.killed ? "check timed out or exceeded its output limit" :
+        err.code === 126 || err.code === 127 ? "tool or script cannot run" : "command failed without a recognized baseline assertion";
+      return { ok, exit: Number.isInteger(err.code) ? err.code : null, duration_ms: Math.round(performance.now() - start), detail };
+    }
+  };
+  const check = async (run, { deployment_id: id, claim, service, argv, expected, observation, verdict = "verified", timeout_sec = 120, level }, ceiling) => {
+    const problem = claimCheckProblem({ claim, service, argv, expected, observation, verdict, timeout_sec, level }, ceiling);
     if (problem) throw new Error(problem);
     const dir = location(run, id);
     const info = metadata(dir);
@@ -492,7 +514,7 @@ export function deploymentStore(stateDir) {
     return fs.readdirSync(dir).filter((file) => /^E-[0-9a-f]{32}\.json$/.test(file)).map((file) => json(path.join(dir, file)))
       .filter((item) => (!target || item.target === target.key) && (!source || JSON.stringify(item.source) === JSON.stringify(source)));
   };
-  return { start, status, stop, check, list, evidence, receipts, cleanup };
+  return { start, status, stop, check, probe, list, evidence, receipts, cleanup };
 }
 
 export function manualReceiptMatches(procedure, receipt) {
@@ -501,9 +523,9 @@ export function manualReceiptMatches(procedure, receipt) {
     procedure.observation === receipt.observation && JSON.stringify(procedure.argv) === JSON.stringify(receipt.argv);
 }
 
-export function claimCheckProblem({ claim, service, argv, expected, observation, verdict = "verified", timeout_sec = 120, level }) {
-  if (!Number.isInteger(timeout_sec) || timeout_sec < 1 || timeout_sec > 600)
-    return "timeout_sec must be an integer from 1 through 600";
+export function claimCheckProblem({ claim, service, argv, expected, observation, verdict = "verified", timeout_sec = 120, level }, ceiling = 600) {
+  if (!Number.isInteger(timeout_sec) || timeout_sec < 1 || timeout_sec > ceiling)
+    return `timeout_sec must be an integer from 1 through ${ceiling}`;
   if (typeof claim !== "string" || !claimPattern.test(claim) ||
       typeof service !== "string" || !servicePattern.test(service) ||
       !Array.isArray(argv) || !argv[0] || argv.some((arg) => typeof arg !== "string" || arg.includes("\0")) ||
@@ -533,7 +555,7 @@ export function runtimeConfig(value, ToolError) {
 }
 
 // startDeployment(params): the one start path (the caller resolves the run and its target and looks up the approved recipe)
-export function registerDeploymentTools(tools, { store, startDeployment, ToolError }) {
+export function registerDeploymentTools(tools, { store, startDeployment, claimCheckCeiling, ToolError }) {
   const string = { type: "string" };
   const definitions = {
     start_deployment: ["Snapshot a review baseline, build lane or merged wave and start a local OrbStack deployment. A run whose repo has an approved environment recipe starts from that recipe only (an inline recipe or a compose_file is refused); otherwise omit recipe to use the run recipe or discover Compose.",
@@ -543,7 +565,7 @@ export function registerDeploymentTools(tools, { store, startDeployment, ToolErr
       { deployment_id: string, claim: string, service: string, argv: { type: "array", items: string }, expected: string,
         observation: string, verdict: { type: "string", enum: ["verified", "contradicted"] }, timeout_sec: { type: "integer" },
         level: { type: "string", enum: CHECK_LEVELS, description: "what the check exercised: sql (a statement against the database), unit (a test run), app (a request through the deployed app's own interface); stored on the receipt" } },
-      ["deployment_id", "claim", "service", "argv", "expected", "observation"], (p) => store.check(p.run_id, p)],
+      ["deployment_id", "claim", "service", "argv", "expected", "observation"], (p) => store.check(p.run_id, p, claimCheckCeiling?.(p.run_id))],
     get_deployment_status: ["List a run's deployments or return one deployment and service readiness, including historical deployments. Optionally read recent test-service logs by name.",
       { deployment_id: string, logs_service: string }, [], (p) => p.deployment_id ? store.status(p.run_id, p.deployment_id, p.logs_service) : { deployments: store.list(p.run_id), claims: store.receipts(p.run_id) }],
     stop_deployment: ["Tear down one run-owned deployment. Safe to retry following a failure or server restart.",

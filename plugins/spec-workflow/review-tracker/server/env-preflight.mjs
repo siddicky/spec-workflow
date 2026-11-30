@@ -77,7 +77,7 @@ function serviceItem(name, rows, repo) {
 // repos: {alias: path of the checkout}; for a workspace request workspaceRoot is the workspace root (each repo's worktree is
 // laid out at its path relative to it, so the merged model's directories resolve). -> {ok, environment, base, recipes}
 //   base     {alias: base commit}   recipes  {alias: recipe sha256}, both as the preflight saw them
-export async function runEnvironmentPreflight({ repos, pathEnv, stateDir, deploymentStateDir = stateDir, workspaceRoot = null, mode = "approved" }) {
+export async function runEnvironmentPreflight({ repos, pathEnv, stateDir, deploymentStateDir = stateDir, workspaceRoot = null, mode = "approved", verification = [], claimCeiling }) {
   const trial = mode === "trial"; // bin/check-environment.mjs --trial: runs a valid recipe that has no approval yet; only that script passes it
   const environment = [];
   const aliases = Object.keys(repos).sort();
@@ -185,6 +185,23 @@ export async function runEnvironmentPreflight({ repos, pathEnv, stateDir, deploy
         }
         for (const { name, alias } of listed) {
           environment.push(rows ? serviceItem(name, rows, alias && label(alias)) : item("service", name, false, "the deployment did not start", alias && label(alias)));
+        }
+        if (deploymentId && rows && !stopFailed) {
+          const executed = new Map();
+          for (const { cmd, definition } of verification) {
+            if (!definition) {
+              environment.push(item("verification", cmd, false, "no container check configured for this command"));
+              continue;
+            }
+            const key = JSON.stringify([definition.service, definition.argv, definition.timeout_sec ?? 120]);
+            try {
+              if (!executed.has(key)) executed.set(key, await store.probe(runId, deploymentId, definition, claimCeiling));
+              const { ok, detail, ...result } = executed.get(key);
+              environment.push({ ...item("verification", cmd, ok, detail), ...result, timeout_sec: definition.timeout_sec ?? 120 });
+            } catch (err) {
+              environment.push(item("verification", cmd, false, err.message));
+            }
+          }
         }
       } else {
         for (const { name, alias } of listed) environment.push(item("service", name, false, "no deployment model", label(alias)));
