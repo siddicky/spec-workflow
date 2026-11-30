@@ -450,10 +450,11 @@ export function deploymentStore(stateDir) {
     })));
     let outcome = "blocked", reason, exitCode = null;
     try {
-      const { nonRunReason } = await import("../bin/check-delta.mjs");
+      const { nonRunReason, reportedTestFailure } = await import("../bin/check-delta.mjs");
       const { stdout, stderr } = await compose(dir, info, ["exec", "-T", service, ...argv], timeout_sec);
       exitCode = 0;
       if (nonRunReason(stdout + "\n" + stderr)) reason = "runner reported that no tests executed";
+      else if (reportedTestFailure(stdout + "\n" + stderr)) reason = "runner reported a test failure";
       else if (stdout.split(/\r?\n/).includes(expected)) outcome = verdict;
       else reason = "expected assertion output absent";
     } catch (err) {

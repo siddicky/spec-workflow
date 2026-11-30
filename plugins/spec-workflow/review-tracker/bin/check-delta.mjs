@@ -458,6 +458,20 @@ function nodeFileEntries(text, cmd = "", strict = false) {
   return count;
 }
 
+// A runner can report a failure even when a shell wrapper exits zero.
+export function reportedTestFailure(output) {
+  const text = String(output ?? "").replace(ANSI, "");
+  const failedSummary = /^(?:#|ℹ) fail [1-9]\d*\s*$|^FAILED \([^\n]*(?:failures|errors)=[1-9]\d*|\b(?:[1-9]\d* (?:failed|failing|failures?)|Failed:\s*[1-9]\d*)\b/m;
+  if (failedSummary.test(text)) return true;
+  for (const line of [text, ...text.split("\n")]) {
+    try {
+      const report = JSON.parse(line);
+      if (report?.numFailedTests > 0 || report?.stats?.unexpected > 0 || report?.summary?.failed > 0 || (report?.Action === "fail" && report?.Package)) return true;
+    } catch {}
+  }
+  return false;
+}
+
 export function checkResult(check, row, { revision = null, cwd = null, environment = null } = {}) {
   let text = ""; try { text = fs.readFileSync(row.log, "utf8").replace(ANSI, ""); } catch {}
   const kind = check.check_kind ?? (RUNNER_CMD.test(check.cmd ?? "") || isNodeReport(text) || nonRunReason(text) !== null ?"behavioral_test" : "static_assertion");
@@ -526,14 +540,16 @@ export function checkResult(check, row, { revision = null, cwd = null, environme
   const nonRun = nodeZero ? "zero executed tests"
     : testKind ? executed > 0 ? null : passedWithoutRunning(row, text) ?? (executed === 0 ? "zero executed tests" : null) : null;
   const infra = row.timed_out || [126, 127].includes(row.exit) || (row.exit !== 0 && infrastructureFailure(text));
+  const maskedFailure = testKind && row.exit === 0 && reportedTestFailure(text);
   const execution = infra ? "infrastructure_failure" : nonRun ? "did_not_run" : executed > 0 || !testKind ? "ran" : "unknown";
   const result = { ...row, check_contract_version: 1, check_kind: kind, execution_status: execution, selected_count: selected, executed_count: executed, runner_adapter: adapter, expected_ids: check.expected_ids ?? (check.ac ? [check.ac] : []), evidence_revision: revision, cwd, environment, behavior: check.behavior ?? "unspecified", ...(nonRun ? { non_run: nonRun } : {}) };
   const manualValid = kind !== "manual_evidence" || (check.manual_evidence?.revision === revision && typeof check.manual_evidence?.evidence === "string" && check.manual_evidence.evidence.trim());
-  result.acceptance_valid = Boolean(kindValid && manualValid && !infra && !nonRun && (!testKind || executed > 0));
+  result.acceptance_valid = Boolean(kindValid && manualValid && !infra && !nonRun && !maskedFailure && (!testKind || executed > 0));
   if (!result.acceptance_valid)
     result.acceptance_reason = !kindValid ? `unknown check_kind ${kind}`
       : !manualValid && !nonRun ? "manual_evidence missing or recorded for another revision"
       : infra ? (row.timed_out ? "timed out" : [126, 127].includes(row.exit) ? `command not runnable (exit ${row.exit})` : "infrastructure failure in the output")
+      : maskedFailure ? "runner reported a test failure despite the command exiting zero"
       : nonRun ? `exits without running a test: ${nonRun}`
       : `a behavioral test check whose output no runner adapter recognised, so the number of executed tests is unknown: emit a runner summary (pytest, jest/vitest, go test, cargo, dotnet, node --test, ...) or tag the check [static_assertion] in the plan if it does not run tests`;
   if (check.property?.pins?.length) propertyResult(check, row, text, result);

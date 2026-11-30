@@ -25,3 +25,16 @@ for (const [runner, empty, mixed] of [
     }
   });
 }
+
+test("a failed Node test remains a failure when a downstream pipe exits successfully", (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "rt-masked-test-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const log = path.join(dir, "check.log");
+  const check = { cmd: "node --test example.test.mjs | cat", check_kind: "behavioral_test" };
+  for (const failed of [1, 0]) {
+    fs.writeFileSync(log, `TAP version 13\n1..1\n# tests 1\n# pass ${1 - failed}\n# fail ${failed}\n`);
+    const row = checkResult(check, { log, exit: 0 });
+    assert.equal(row.executed_count, 1);
+    assert.equal(checkPassed(row), failed === 0);
+  }
+});
