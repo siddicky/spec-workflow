@@ -526,7 +526,7 @@ export function checkResult(check, row, { revision = null, cwd = null, environme
     const tapPass = text.match(/^(?:#|ℹ) pass (\d+)\s*$/m), tapFail = text.match(/^(?:#|ℹ) fail (\d+)\s*$/m);
     if (tapPass && tapFail) {
       // a file in which the name pattern matched no test is reported as one passing entry named after the file: no test ran
-      const files = nodeFileEntries(text, check.cmd, strict);
+      const files = nodeFileEntries(text, check.cmd, check.require_ran === true);
       adapter = "node-tap"; executed = Math.max(0, Number(tapPass[1]) + Number(tapFail[1]) - files); selected = Math.max(0, Number(text.match(/^(?:#|ℹ) tests (\d+)\s*$/m)?.[1] ?? executed + files) - files);
     }
   }
@@ -534,7 +534,7 @@ export function checkResult(check, row, { revision = null, cwd = null, environme
     const sum = (re) => [...text.matchAll(re)].reduce((n, m) => n + Number(m[1]), 0);
     // what a runner counts but did not run on this invocation: a skipped unittest, a pending RSpec example, a skipped dotnet test
     const notRun = {
-      "node-tap": () => nodeFileEntries(text, check.cmd, strict),
+      "node-tap": () => nodeFileEntries(text, check.cmd, check.require_ran === true),
       ...(!strict ? {} : {
       unittest: () => sum(/^(?:OK|FAILED) \([^)]*\bskipped=(\d+)/gm),
       rspec: () => sum(/\d+ examples?, \d+ failures?(?:, \d+ errors? occurred outside of examples)?, (\d+) pending/g),
