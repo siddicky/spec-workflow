@@ -338,7 +338,7 @@ function mayRunTests(cmd, depth = 0) {
   });
 }
 // `go test` without -json: "--- PASS/FAIL" lines with -v, else one "ok <pkg> <time>" / "FAIL <pkg>" line per package.
-function goPlainCounts(text, cmd = "", strict = false) {
+function goPlainCounts(text, cmd = "", strict = false, requireBodyCount = false) {
   // -list, -run '^$' and friends print an ok footer without running a test
   if (/\s-(?:test\.)?list\b|\s-(?:test\.)?run[= ]['"]?\^\$/.test(cmd)) return null;
   const pkgs = [...text.matchAll(/^(ok|FAIL)\s+\S+\s+(?:\d+(?:\.\d+)?s|\(cached\))(.*)$/gm)];
@@ -356,7 +356,7 @@ function goPlainCounts(text, cmd = "", strict = false) {
   }
   if (!pkgs.length) return null;
   // a merge row needs a test count the runner printed: a package footer alone says a package passed, not that a test ran
-  if (strict) return null;
+  if (requireBodyCount) return null;
   const ran = pkgs.filter((m) => !(strict && /\(cached\)/.test(m[0])) && !/no tests to run/.test(m[2])).length;
   return { executed: ran, selected: null };
 }
@@ -516,7 +516,7 @@ export function checkResult(check, row, { revision = null, cwd = null, environme
     if (goTests.length) { adapter = "go-json"; executed = new Set(goTests.map((e) => `${e.Package}:${e.Test}`)).size; }
     const pytest = events.find((e) => e.summary && Number.isInteger(e.summary.collected));
     if (pytest) { adapter = "pytest-json"; selected = pytest.summary.collected; executed = (pytest.summary.passed ?? 0) + (pytest.summary.failed ?? 0); }
-    const goPlain = goPlainCounts(text, check.cmd ?? "", strict);
+    const goPlain = goPlainCounts(text, check.cmd ?? "", strict, check.require_ran === true);
     if (goPlain) { adapter = "go"; executed = goPlain.executed; selected = goPlain.selected; }
     const dotnet = [...text.matchAll(/(?:Passed|Failed)!\s+-\s+Failed:\s*(\d+),\s*Passed:\s*(\d+),\s*Skipped:\s*(\d+),\s*Total:\s*(\d+)/g)];
     if (dotnet.length) { adapter = "dotnet"; executed = dotnet.reduce((n, m) => n + Number(m[1]) + Number(m[2]), 0); selected = dotnet.reduce((n, m) => n + Number(m[4]), 0); }
