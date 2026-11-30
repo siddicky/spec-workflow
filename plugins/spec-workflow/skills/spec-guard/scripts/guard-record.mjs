@@ -396,9 +396,21 @@ const gone = (pid) => {   // the pid names no process: kill(pid, 0) fails with E
 };
 class LockBlocked extends Error {}
 
-// A complete holder record: `<pid> <start ms> <token>` and the newline that ends it (the last byte a recorder writes). A record
-// cut short anywhere (no pid, no start, no token, a token cut short, no newline) is never the record of a holder known to be gone.
-const COMPLETE_HOLDER = /^\d+ \d+ [0-9a-f]{12}\n/;
+// The one reader of a lock record, used on every pass that reads the lock (the first read, the re-read under `.reclaim`, every retry).
+// A record is `canonical` only when the ENTIRE file is exactly what a recorder writes: one line `<pid> <start ms> <12 hex digits>\n`,
+// no sign, no leading zero, no extra field or whitespace, nothing after the newline (a strict full match on the raw bytes, decoded
+// as latin1 so no byte can vanish in decoding). Only a canonical record can be the record of a holder known to be gone, so nothing
+// else is ever removed. A record that is not canonical but starts `<pid> <start>` still names a pid, so a running process's lock
+// keeps its `held by` message; every other record is null: unreadable.
+const HOLDER = /^([1-9]\d*) ([1-9]\d*) [0-9a-f]{12}\n$/;
+const HOLDER_PREFIX = /^(\d+) (\d+)\b/;
+function parseHolder(bytes) {
+  const text = Buffer.from(bytes).toString("latin1");
+  const m = HOLDER.exec(text);
+  if (m) return { pid: Number(m[1]), start: m[2], canonical: true };
+  const p = HOLDER_PREFIX.exec(text);
+  return p ? { pid: Number(p[1]), start: p[2], canonical: false } : null;
+}
 
 // Remove the lock of a holder that is gone. Only while holding `<lock>.reclaim`, an exclusive lock of its own (O_EXCL, holding this
 // process's holder record): under it the canonical lock is re-read as raw bytes and unlinked only if those bytes are byte-for-byte
@@ -428,7 +440,7 @@ function reclaimStale(lockFile, held, pid) {
       throw new LockBlocked(`publication lock unreadable: ${lockFile}; delete it if no recorder is running (${err?.code ?? err?.message})`);
     }
     seamStep("reclaim-reread");
-    if (!Buffer.isBuffer(now) || !now.equals(held)) return;   // not the dead holder's record any more: read it afresh
+    if (!Buffer.isBuffer(now) || !parseHolder(now)?.canonical || !now.equals(held)) return;   // not the dead holder's record any more: read it afresh
     try { fs.unlinkSync(lockFile); } catch (err) {
       if (err?.code === "ENOENT") return;
       throw new LockBlocked(`publication lock unreadable: ${lockFile}; delete it if no recorder is running (${err?.code ?? err?.message})`);
@@ -454,19 +466,18 @@ function acquireLock(lockFile) {
         if (waiting && rerr?.code === "ENOENT") continue;   // that recorder released it
         throw unreadable();
       }
-      const held = heldBytes.toString("utf8");
-      const m = /^(\d+) (\d+)\b/.exec(held);
-      if (!m) throw unreadable();
-      const pid = Number(m[1]);
+      const rec = parseHolder(heldBytes);
+      if (!rec) throw unreadable();
+      const pid = rec.pid;
       if (pid !== process.pid && gone(pid)) {
-        if (!COMPLETE_HOLDER.test(held)) throw unreadable();   // cut short: never removed, the operator's to look at
+        if (!rec.canonical) throw unreadable();   // not exactly what a recorder writes: never removed, the operator's to look at
         reclaimStale(lockFile, heldBytes, pid);
         continue;
       }
       if (pid === process.pid || !alive(pid) || mono() - begin > LOCK_WAIT_MS) {
-        const since = new Date(Number(m[2]));
-        const when = Number.isNaN(since.getTime()) ? m[2] : since.toISOString();
-        throw new LockBlocked(`publication lock held by ${m[1]} since ${when}; delete ${lockFile} if that recorder is gone`);
+        const since = new Date(Number(rec.start));
+        const when = Number.isNaN(since.getTime()) ? rec.start : since.toISOString();
+        throw new LockBlocked(`publication lock held by ${pid} since ${when}; delete ${lockFile} if that recorder is gone`);
       }
       waiting = true;
       sleepMs(20);

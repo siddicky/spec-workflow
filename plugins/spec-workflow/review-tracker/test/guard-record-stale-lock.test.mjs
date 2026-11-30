@@ -4,8 +4,10 @@
 //   - the removal happens only while holding the second exclusive lock `<lock>.reclaim` (O_EXCL, holding the remover's own holder
 //     record): under it the canonical lock is re-read as raw bytes and unlinked only if those bytes are byte-for-byte equal to the
 //     dead holder's record read before; then `.reclaim` is released and the acquisition is retried; no rename;
-//   - a record that is not a complete holder record (empty, truncated, no pid, no holder token) is never removed: `not recorded`,
-//     naming the lock file; a live holder and an existing `.reclaim` are also `not recorded`, naming the file.
+//   - a record that is not EXACTLY what a recorder writes (the whole file: one line `<pid> <start> <12 hex>\n`, no sign, no leading
+//     zero, no extra field or whitespace, nothing after the newline) is never removed, on every pass that reads the lock (the first
+//     read, the re-read under `.reclaim`, every retry): `not recorded`, naming the lock file, lock bytes unchanged after the run;
+//     a live holder and an existing `.reclaim` are also `not recorded`, naming the file.
 // Pins P-8.11 to P-8.14. The test hook (`globalThis[Symbol.for("spec-guard.record.step")]`, a --import preload) is honoured only
 // when TLC_CMD is set (custom mode, never credited); the steps used here are `reclaim-held` (the reclaim lock is taken, the canonical
 // lock not yet re-read), `reclaim-reread` (re-read, not yet unlinked) and `reclaim-released` (the reclaim lock is released, the
@@ -255,6 +257,46 @@ for (const [label, bytes] of INCOMPLETE()) {
   });
 }
 
+// a dead holder's line that is not the whole file, or not exactly the canonical bytes: never reclaimed (KI-57)
+const NOT_CANONICAL = () => {
+  const dead = deadPid();
+  const ms = Date.now();
+  const line = `${dead} ${ms} ${token()}`;
+  return [
+    ["followed by trailing bytes", Buffer.from(`${line}\njunk`)],
+    ["followed by invalid UTF-8 bytes", Buffer.concat([Buffer.from(`${line}\n`), Buffer.from([0xff, 0xfe])])],
+    ["followed by a trailing space after the newline", Buffer.from(`${line}\n `)],
+    ["with a trailing space before the newline", Buffer.from(`${line} \n`)],
+    ["followed by a second line", Buffer.from(`${line}\n${line}\n`)],
+    ["followed by a blank line", Buffer.from(`${line}\n\n`)],
+    ["ended by CRLF", Buffer.from(`${line}\r\n`)],
+    ["with leading zeros on the pid", Buffer.from(`00${dead} ${ms} ${token()}\n`)],
+    ["with leading zeros on the start time", Buffer.from(`${dead} 0${ms} ${token()}\n`)],
+    ["with a sign on the start time", Buffer.from(`${dead} +${ms} ${token()}\n`)],
+    ["with an extra field", Buffer.from(`${line} extra\n`)],
+    ["with a leading space", Buffer.from(` ${line}\n`)],
+    ["with two spaces between the fields", Buffer.from(`${dead}  ${ms} ${token()}\n`)],
+    ["with an upper-case token", Buffer.from(`${dead} ${ms} ${token().toUpperCase().replace(/[0-9]/g, "A")}\n`)],
+    ["with a token one digit too long", Buffer.from(`${dead} ${ms} ${token()}0\n`)],
+  ];
+};
+for (const [label, bytes] of NOT_CANONICAL()) {
+  test(`P-8.13 a dead holder's line ${label} is never reclaimed: not recorded naming the lock, no attempt, lock bytes unchanged after the run`, () => {
+    const s = sandbox();
+    try {
+      fs.writeFileSync(s.lock, bytes);
+      const before = s.frozen();
+      const r = s.record();
+      assert.equal(r.rc, 2, r.err);
+      assert.match(r.err, new RegExp(`^guard-record: not recorded: publication lock unreadable: ${escapeRe(s.lock)}; delete it if no recorder is running; no attempt was recorded$`, "m"));
+      assert.doesNotMatch(r.err, /removed stale/);
+      assertUntouched(s, before);
+      assert.ok(fs.readFileSync(s.lock).equals(bytes), "the lock bytes are unchanged after the run");
+      assert.equal(fs.existsSync(s.reclaim), false, "no removal was started");
+    } finally { s.done(); }
+  });
+}
+
 // ===================================================================================================================
 // P-8.14: the removal is serialized under `<lock>.reclaim`; a lock that changed is never removed; two removers race to one winner
 // ===================================================================================================================
@@ -277,15 +319,16 @@ test("P-8.14 a reclaim lock that already exists (left by a crash) is not recorde
   } finally { s.done(); }
 });
 
-test("P-8.14 a canonical record that is byte-different but decodes to the same string is never unlinked under the reclaim lock", () => {
+test("P-8.14 a record that is byte-different from the canonical one the dead holder left, though it decodes to the same string, is never unlinked under the reclaim lock", () => {
   const s = sandbox();
   try {
     const pid = deadPid();
     const head = Buffer.from(holderRecord(pid));
-    const first = Buffer.concat([head, Buffer.from([0xff])]);
+    // the dead holder's canonical record, then a replacement that decodes (utf8) like another byte-different one but is not canonical
+    const first = head;
     const second = Buffer.concat([head, Buffer.from([0xfe])]);
-    assert.equal(first.toString("utf8"), second.toString("utf8"), "the two records decode to one string");
-    assert.ok(!first.equals(second), "...and differ in bytes");
+    assert.equal(Buffer.concat([head, Buffer.from([0xff])]).toString("utf8"), second.toString("utf8"), "invalid bytes decode to one string");
+    assert.ok(!first.equals(second), "...and the records differ in bytes");
     fs.writeFileSync(s.lock, first);
     const seen = path.join(s.outside, "released.json");
     // between the first read and the re-read under the reclaim lock the canonical record is replaced by the byte-different one;
@@ -297,8 +340,37 @@ test("P-8.14 a canonical record that is byte-different but decodes to the same s
     assert.ok(fs.existsSync(seen), `the removal ran and released the reclaim lock: ${r.err}`);
     assert.deepEqual(JSON.parse(fs.readFileSync(seen, "utf8")), { there: true, hex: second.toString("hex") },
       "the reclaim pass left the changed record in place: it is not the record that was read before");
+    // ...and after the whole run, retry included: the replacement is not exactly a recorder's record, so it is unreadable
+    assert.equal(r.rc, 2, r.err);
+    assert.match(r.err, new RegExp(`^guard-record: not recorded: publication lock unreadable: ${escapeRe(s.lock)}; delete it if no recorder is running; no attempt was recorded$`, "m"));
+    assert.doesNotMatch(r.err, /removed stale/);
+    assert.ok(fs.readFileSync(s.lock).equals(second), "the replacement's bytes are unchanged after the run");
+    assert.equal(fs.existsSync(s.reclaim), false, "the reclaim lock was released");
   } finally { s.done(); }
 });
+
+// the attestation's case: between the first read and the retry a malformed replacement appears (a dead holder's line followed by
+// bytes that are not a holder record); it is not unlinked by the reclaim pass, not by the retry, and not by the release
+for (const [label, tail] of [["invalid bytes", Buffer.from([0xff, 0xfe])], ["trailing text", Buffer.from("junk")], ["a second line", null]]) {
+  test(`P-8.14 a malformed replacement (a dead holder's line followed by ${label}) that appears after the first read is unchanged after the run, retry included`, () => {
+    const s = sandbox();
+    try {
+      const head = Buffer.from(holderRecord(deadPid()));
+      const replacement = Buffer.concat([head, tail ?? head]);
+      fs.writeFileSync(s.lock, head);
+      const before = s.frozen();
+      const preload = hook(s, "malformed.mjs", `
+    if (name === "reclaim-held" && state.n === 0) { state.n = 1; fs.writeFileSync(${JSON.stringify(s.lock)}, Buffer.from(${JSON.stringify(replacement.toString("hex"))}, "hex")); }`);
+      const r = s.record({ node: ["--import", preload] });
+      assert.equal(r.rc, 2, r.err);
+      assert.match(r.err, new RegExp(`^guard-record: not recorded: publication lock unreadable: ${escapeRe(s.lock)}; delete it if no recorder is running; no attempt was recorded$`, "m"));
+      assert.doesNotMatch(r.err, /removed stale/);
+      assertUntouched(s, before);
+      assert.ok(fs.readFileSync(s.lock).equals(replacement), "the replacement's bytes are unchanged after the run");
+      assert.equal(fs.existsSync(s.reclaim), false, "the reclaim lock was released");
+    } finally { s.done(); }
+  });
+}
 
 for (const [label, replacement, expectErr] of [
   ["a live holder's record", (live) => `${live} ${Date.now()} ${token()}\n`, (live, lock) => new RegExp(`^guard-record: not recorded: publication lock held by ${live} since .*; no attempt was recorded$`, "m")],
