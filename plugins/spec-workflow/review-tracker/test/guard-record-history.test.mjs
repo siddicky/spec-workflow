@@ -1493,3 +1493,207 @@ test("P-8.6 a throw from the success report, after the guarded write, leaves the
     assert.doesNotMatch(fs.readFileSync(path.join(s.specs, "demo.guards.md"), "utf8"), /Current result: blocked/);
   } finally { s.done(); }
 });
+
+// ---- P-12.3, a stat or read fault on an existing guards.md ----
+// Test-only preload (CLI seam, honoured only when TLC_CMD is set). It stubs nothing but the guards file's access: a stat error makes
+// fs.existsSync answer false (what Node does with any stat error), and the one read of the file throws EACCES. A recorder that gates its
+// read on existsSync never sees the read fault and replaces the file; one that reads directly and treats only ENOENT as absent reports it.
+function guardsFaultPreload(s, marker) {
+  const out = path.join(s.outside, "guards-fault.mjs");
+  fs.writeFileSync(out, `import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+if (process.env.TLC_CMD) {
+  const guards = ${JSON.stringify(s.guardsFile)};
+  const exists = fs.existsSync;
+  const read = fs.readFileSync;
+  let fired = false;
+  fs.existsSync = (f) => (String(f) === guards ? false : exists(f));
+  fs.readFileSync = (f, ...args) => {
+    if (!fired && String(f) === guards) {
+      fired = true;
+      fs.appendFileSync(${JSON.stringify(marker)}, "read " + f + "\\n");
+      throw Object.assign(new Error("EACCES: injected guards.md access fault"), { code: "EACCES" });
+    }
+    return read(f, ...args);
+  };
+  syncBuiltinESMExports();
+}
+`);
+  return out;
+}
+
+test("P-12.3 a stat or read fault on an existing guards.md never replaces it with only the picked section", () => {
+  const s = sandbox();
+  try {
+    s.guarded("KI-1");
+    const neighbour = `${begin("KI-2")}\n## KI-2\n- Current result: pass\n${end("KI-2")}\n\n`;
+    const before = `# Guards: demo\n\nA manual note the operator wrote.\n\n${neighbour}${PLANTED_SECTION("KI-1").replace("# Guards: demo\n\n", "")}`;
+    fs.writeFileSync(s.guardsFile, before);
+    const marker = path.join(s.outside, "guards-fault.marker");
+    const r = s.record("KI-1", s.model("KI-1"), { node: ["--import", pathToFileURL(guardsFaultPreload(s, marker)).href] });
+    assert.equal(fs.existsSync(marker) ? fs.readFileSync(marker, "utf8") : "", `read ${s.guardsFile}\n`, `the read fault fired; stderr: ${r.err}`);
+    assert.equal(fs.readFileSync(s.guardsFile, "utf8"), before, "guards.md is byte-identical");
+    assert.equal(r.rc, 2, r.err);
+    assert.ok(r.err.includes("guard-record: not recorded: guards.md cannot be read: EACCES: injected guards.md access fault"), r.err);
+    assert.deepEqual(s.attempts("KI-1"), ["20261101T000000Z-001"], "no attempt was recorded");
+    assert.equal(s.status("KI-1"), BLOCKED_GUARDED(), "a guarded Status is still demoted");
+  } finally { s.done(); }
+});
+
+// ---- P-8.6, recovery after a failed `guarded` rename ----
+// Test-only preload (CLI seam). It stubs the runner as crashPreload does (a credited pass), fails the `guarded` Status rename once with
+// EIO (the first rename onto the known-issues file whose temp text reads `guarded`), then numbers every later write. mode `trace` lists
+// them in `file`; mode `crash` ends the process (137) before or after the write at `index`. With `failWithdrawal`, the first later
+// rename onto the guards file also fails with EIO.
+function recoveryPreload(s, { mode, file, index = -1, when = "before", expect = "", failWithdrawal = false }) {
+  const out = path.join(s.outside, `recovery-${mode}-${index}-${when}-${failWithdrawal}.mjs`);
+  fs.writeFileSync(out, `import cp from "node:child_process";
+import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+if (process.env.TLC_CMD) {
+  const mode = ${JSON.stringify(mode)};
+  const file = ${JSON.stringify(file)};
+  const INDEX = ${JSON.stringify(index)};
+  const WHEN = ${JSON.stringify(when)};
+  const EXPECT = ${JSON.stringify(expect)};
+  const FAIL_WITHDRAWAL = ${JSON.stringify(failWithdrawal)};
+  const specs = ${JSON.stringify(s.specs)};
+  const ki = ${JSON.stringify(s.kiFile)};
+  const guards = ${JSON.stringify(s.guardsFile)};
+  const append = fs.appendFileSync;
+  const write = fs.writeFileSync;
+  const read = fs.readFileSync;
+  let busy = false;
+  let failed = false;      // the guarded rename has failed
+  let withdrawalFailed = false;
+  let calls = 0;
+  const norm = (p) => String(p).replace(specs, "$SPECS").replace(/\\d{8}T\\d{6}Z-\\d{3,}/g, (m) => (m === "20261101T000000Z-001" ? m : "<attempt>")).replace(/\\.tmp\\.\\d+$/, ".tmp.PID");
+  const WRITES = /^(writeFile|rename|mkdir|open|write|writev|unlink|rm|rmdir|appendFile|copyFile|cp|truncate|ftruncate|symlink|link|mkdtemp)Sync$/;
+  const writes = (name, args) => {
+    if (name !== "openSync") return true;
+    const flags = args[1];
+    return typeof flags === "string" ? /[wa+]/.test(flags) : typeof flags === "number" && (flags & 3) !== 0;
+  };
+  for (const name of Object.keys(fs)) {
+    const f = fs[name];
+    if (typeof f !== "function" || !WRITES.test(name)) continue;
+    const op = name.replace(/Sync$/, "");
+    const wrapped = (...args) => {
+      const paths = args.filter((a) => typeof a === "string" && a.startsWith("/"));
+      if (busy || !writes(name, args) || paths.some((p) => /\\.guards\\.lock$/.test(p))) return f(...args);
+      if (!failed) {
+        if (name === "renameSync" && String(args[1]) === ki && /\\| guarded /.test(read(args[0], "utf8"))) {
+          failed = true;
+          busy = true;
+          try { append(file, "failed the guarded rename\\n"); } finally { busy = false; }
+          throw Object.assign(new Error("EIO: injected guarded rename failure"), { code: "EIO" });
+        }
+        return f(...args);
+      }
+      if (FAIL_WITHDRAWAL && !withdrawalFailed && name === "renameSync" && String(args[1]) === guards) {
+        withdrawalFailed = true;
+        throw Object.assign(new Error("EIO: injected withdrawal failure"), { code: "EIO" });
+      }
+      const desc = op + " " + paths.map(norm).join(" -> ");
+      const n = calls++;
+      busy = true;
+      try {
+        if (mode === "trace") append(file, desc + "\\n");
+        else if (n === INDEX) {
+          if (desc !== EXPECT) append(file, "mismatch " + desc + "\\n");
+          else if (WHEN === "before") { append(file, "crashed before " + desc + "\\n"); process.exit(137); }
+        }
+      } finally { busy = false; }
+      const r = f(...args);
+      if (mode === "crash" && n === INDEX && WHEN === "after" && desc === EXPECT) { append(file, "crashed after " + desc + "\\n"); process.exit(137); }
+      return r;
+    };
+    fs[name] = Object.assign(wrapped, f);
+  }
+  const spawnSync = cp.spawnSync;
+  cp.spawnSync = (cmd, args, opts, ...more) => {
+    if (cmd === "sh" && String(args?.[0]).endsWith("tlc-check.sh")) {
+      const pin = args[1];
+      const dir = opts.env.TLC_EVIDENCE_DIR;
+      for (const run of ["normal", "witness", "broken"]) {
+        write(dir + "/" + pin + "." + run + ".out", "stubbed " + run + " output\\n");
+        write(dir + "/" + pin + "." + run + ".rc", "0\\n");
+      }
+      const lines = [
+        "tlc-check: checker mode local",
+        "tlc-check: checker jar sha256 " + "a".repeat(64) + " pinned yes tla2tools 1.7.4",
+        "tlc-check: checker runtime openjdk version \\"21.0.1\\"",
+        pin + ": evidence normal",
+        pin + ": evidence witness",
+        pin + ": evidence broken",
+        pin + ": negative control: AtMostOneCharge <- Broken.cfg (constant UseKey)",
+        pin + ": holds",
+      ];
+      return { status: 0, signal: null, stdout: Buffer.from(lines.join("\\n") + "\\n"), stderr: Buffer.alloc(0), pid: 0, output: [], error: undefined };
+    }
+    return spawnSync(cmd, args, opts, ...more);
+  };
+  syncBuiltinESMExports();
+}
+`);
+  return out;
+}
+
+test("P-8.6 recovery withdraws the pass section before rewriting result.json, so a kill at any later write never shows pass over a non-pass attempt", () => {
+  const RESULT_RENAME = /^rename \$SPECS\/demo\.guards\.evidence\/KI-1\/<attempt>\/result\.json\.tmp\.PID -> \$SPECS\/demo\.guards\.evidence\/KI-1\/<attempt>\/result\.json$/;
+  const GUARDS_RENAME = "rename $SPECS/demo.guards.md.tmp.PID -> $SPECS/demo.guards.md";
+  const preload = (s, opts) => ["--import", pathToFileURL(recoveryPreload(s, opts)).href];
+  // the clean recovery: the trace of every write after the failed `guarded` rename
+  const clean = sandbox();
+  let trace;
+  try {
+    plantFailed(clean);
+    const file = path.join(clean.outside, "recovery.trace");
+    const r = clean.record("KI-1", clean.model("KI-1"), { node: preload(clean, { mode: "trace", file }) });
+    assert.equal(r.rc, 2, r.err);
+    assert.equal(clean.result("KI-1").outcome, "blocked", "the recovery saved this attempt as blocked");
+    assert.doesNotMatch(clean.section("KI-1"), /^- Current result: pass$/m);
+    trace = fs.readFileSync(file, "utf8").split("\n").filter(Boolean);
+    assert.equal(trace[0], "failed the guarded rename");
+    trace = trace.slice(1);
+  } finally { clean.done(); }
+  const guardsAt = trace.indexOf(GUARDS_RENAME);
+  const resultAt = trace.findIndex((l) => RESULT_RENAME.test(l));
+  assert.ok(guardsAt >= 0 && resultAt >= 0, `the recovery writes both the section and result.json:\n${trace.join("\n")}`);
+  assert.ok(guardsAt < resultAt, `the section is withdrawn before result.json is rewritten:\n${trace.join("\n")}`);
+
+  // a kill before and after every write of the recovery; the section is checked on its own, whatever the Status says
+  trace.forEach((desc, i) => {
+    for (const when of ["before", "after"]) {
+      const s = sandbox();
+      try {
+        plantFailed(s);
+        const marker = path.join(s.outside, "recovery.marker");
+        const r = s.record("KI-1", s.model("KI-1"), { node: preload(s, { mode: "crash", file: marker, index: i, when, expect: desc }) });
+        const why = `a kill ${when} recovery write ${i} (${desc}); stderr: ${r.err}`;
+        assert.equal(fs.readFileSync(marker, "utf8"), `failed the guarded rename\ncrashed ${when} ${desc}\n`, `the kill fired at ${why}`);
+        assert.equal(r.rc, 137, `the process ended at ${why}`);
+        const latest = s.attempts("KI-1").at(-1);
+        const resultFile = path.join(s.evidenceRoot("KI-1"), latest, "result.json");
+        assert.ok(fs.existsSync(resultFile), `result.json exists at ${why}`);
+        const outcome = s.result("KI-1").outcome;
+        if (outcome !== "pass") assert.doesNotMatch(s.section("KI-1"), /^- Current result: pass$/m, `the section shows pass over a ${outcome} latest attempt at ${why}`);
+        assert.ok(!s.status("KI-1").startsWith("guarded "), `Status ${s.status("KI-1")} at ${why}`);
+      } finally { s.done(); }
+    }
+  });
+});
+
+test("P-8.6 recovery whose section withdrawal fails leaves result.json as the credited pass, not rewritten as blocked", () => {
+  const s = sandbox();
+  try {
+    plantFailed(s);
+    const file = path.join(s.outside, "recovery.trace");
+    const r = s.record("KI-1", s.model("KI-1"), { node: ["--import", pathToFileURL(recoveryPreload(s, { mode: "trace", file, failWithdrawal: true })).href] });
+    assert.equal(r.rc, 2, r.err);
+    assert.equal(s.result("KI-1").outcome, "pass", "result.json still holds the credited pass, consistent with the section");
+    assert.match(s.section("KI-1"), /^- Current result: pass$/m);
+    assert.ok(!s.status("KI-1").startsWith("guarded "), s.status("KI-1"));
+    assert.match(r.err, /result\.json not rewritten: the pass section cannot be withdrawn first/);
+  } finally { s.done(); }
+});

@@ -898,29 +898,39 @@ function main(argv) {
         console.error(`guard-record: ${resultFile} not rewritten: the Status cannot be demoted first: ${stuck}; the original error was: ${why}`);
         return 2;
       }
+      // The same rule for the section: the pass section is withdrawn (republished as non-pass) BEFORE result.json is rewritten as
+      // blocked, so a crash between the two never leaves `Current result: pass` over a blocked latest attempt. If the withdrawal
+      // fails after a pass was saved, result.json keeps the credited pass (it stays consistent with the section).
+      let withdrawn = true;
+      if (kiLines !== null) {
+        const attempts = [...history, { ...buildResult(), attempt }];
+        try {
+          publishAttempts({ specsDir, slug, id, fix: fixSlug, attempts, guardsText, guardsFault, kiLines });
+        } catch (perr) {
+          withdrawn = false;
+          console.error(`guard-record: publication failed: ${errText(perr)}; the Status and section may still show the previous result; rerun to republish`);
+          try {
+            const lines = [...kiLines];
+            const at = findRow(lines, id);
+            const was2 = statusOf(lines[at]);
+            const next = nextStatus(was2, attempts, fixSlug);
+            if (next !== was2) {
+              lines[at] = withStatus(lines[at], next);
+              writeAtomic(kiFile, lines.join("\n"));
+            }
+          } catch (derr) {
+            console.error(`guard-record: the Status cannot be demoted: ${errText(derr)}`);
+          }
+        }
+      }
+      if (!withdrawn && savedPass) {
+        console.error(`guard-record: ${resultFile} not rewritten: the pass section cannot be withdrawn first; the original error was: ${why}`);
+        return 2;
+      }
       try { writeAtomic(resultFile, resultText()); } catch (werr) {
         console.error(`guard-record: ${resultFile} cannot be written: ${errText(werr)}`);
       }
-      if (kiLines === null) return 2;   // the known-issues file could not be read: the write-ahead's demotion stands
-      const attempts = [...history, { ...buildResult(), attempt }];
-      try {
-        publishAttempts({ specsDir, slug, id, fix: fixSlug, attempts, guardsText, guardsFault, kiLines });
-      } catch (perr) {
-        console.error(`guard-record: publication failed: ${errText(perr)}; the Status and section may still show the previous result; rerun to republish`);
-        try {
-          const lines = [...kiLines];
-          const at = findRow(lines, id);
-          const was2 = statusOf(lines[at]);
-          const next = nextStatus(was2, attempts, fixSlug);
-          if (next !== was2) {
-            lines[at] = withStatus(lines[at], next);
-            writeAtomic(kiFile, lines.join("\n"));
-          }
-        } catch (derr) {
-          console.error(`guard-record: the Status cannot be demoted: ${errText(derr)}`);
-        }
-      }
-      return 2;
+      return 2;   // (with the known-issues file unreadable, the write-ahead's demotion stands)
     };
 
     let pub;   // what the publication returned; the report below reads it after the guarded region has closed
@@ -1014,7 +1024,7 @@ function writeAhead({ specsDir, slug, id, fixSlug, entryDir, planned, guardsFile
   }
   let guardsText = null;
   try {
-    guardsText = fs.existsSync(guardsFile) ? fs.readFileSync(guardsFile, "utf8") : null;
+    guardsText = readIfPresent(guardsFile);   // only ENOENT reads as absent; any other error is a reason nothing is recorded
     if (guardsText !== null) { locateSection(guardsText, id); validateMarkers(guardsText); }
   } catch (err) {
     return { problem: err instanceof GuardsFileProblem ? err.message : `guards.md cannot be read: ${errText(err)}` };
@@ -1076,7 +1086,7 @@ export function publishResult({ specsDir, slug, id, fixSlug, result, words }) {
   if (result.outcome !== "pass" && result.outcome !== "failed") refuse(`nothing to publish for outcome ${result.outcome}`);
   try {
     const guardsFile = path.join(specsDir, `${slug}.guards.md`);
-    const guardsText = fs.existsSync(guardsFile) ? fs.readFileSync(guardsFile, "utf8") : null;
+    const guardsText = readIfPresent(guardsFile);   // only ENOENT reads as absent; any other error is a reason nothing is recorded
     const attempt = { ...result, entry: id, slug, attempt: result.attempt ?? "seam", rule_text: result.rule_text ?? words.rules, bounds: result.bounds ?? words.bounds };
     const kiLines = fs.readFileSync(path.join(specsDir, `${slug}.known-issues.md`), "utf8").split("\n");
     return publishAttempts({ specsDir, slug, id, fix: fixSlug, attempts: [attempt], guardsText, guardsFault: false, kiLines }).status;
