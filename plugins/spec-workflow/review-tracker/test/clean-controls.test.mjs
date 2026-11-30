@@ -9,9 +9,9 @@
 // R-child: the driver is started with childEnv(); scratch folders live under os.tmpdir() (never in test/, which the mutant runner copies).
 //
 // Run-once cache: every pin below runs in the same container on the same snapshot, so the suite runs once per container. The first check that
-// needs it runs the whole driver and saves its output under /tmp/s01-ordinary-cache/<tree hash>/ (helpers/ordinary-cache.mjs: atomic save,
+// needs it runs the whole driver and saves its output under /tmp/s01-ordinary-cache/<cache key>/ (helpers/ordinary-cache.mjs: atomic save,
 // completion marker last, mkdir lock with stale-lock detection); every later check, and a second whole-file run, loads the saved run and asserts
-// only its own pin against it. A check reruns the suite when the tree hash differs, the marker is missing or the saved run is incomplete.
+// only its own pin against it. A check reruns the suite when the revision (HEAD, uncommitted tracked changes, plugins/ tree) differs, the saved summary.head names another commit, the marker is missing or the saved run is incomplete.
 // Each check prints one line, `S01-ORDINARY run=<run-id> tree=<hash> reused|ran`.
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
@@ -21,7 +21,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { childEnv, execGuard } from "./helpers/node-report.mjs";
-import { CACHE_ROOT, obtain, save, treeHash } from "./helpers/ordinary-cache.mjs";
+import { CACHE_ROOT, cacheKey, headOf, obtain, save } from "./helpers/ordinary-cache.mjs";
 import { s01Out } from "./helpers/s01-out.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -66,6 +66,7 @@ if (!HEAVY) {
   let outDir;
   let running;
   let freshDirEmpty = null;
+  const driverLines = []; // what the driver's own s01Out call printed
   const REPO = path.resolve(R, "..", "..", "..");
   // one driver run into `dir`; resolves with its exit code, signal and output, which it also writes to the directory
   const runDriver = (dir) => new Promise((resolve) => {
@@ -82,18 +83,18 @@ if (!HEAVY) {
   // the one driver run of this process: its artifacts go to the R-out directory, whose S01-OUT line is printed first. The run itself is the
   // container's saved one when the tree is the same and the saved run is complete; otherwise it is made here and saved.
   function driver(ctx) {
-    outDir ??= s01Out("AC-5", { t: ctx });
+    outDir ??= s01Out("AC-5", { t: { diagnostic: (line) => { driverLines.push(line); ctx.diagnostic(line); } } });
     running ??= (async () => {
       freshDirEmpty = fs.readdirSync(outDir).length === 0;
-      const hash = treeHash(REPO);
+      const hash = cacheKey(REPO), head = headOf(REPO);
       let result;
       const got = await obtain({
-        hash,
+        hash, head,
         produce: async (runId) => {
           result = await runDriver(outDir);
           fs.writeFileSync(path.join(outDir, "ordinary-run.json"), `${JSON.stringify({ run_id: runId, tree: hash })}\n`);
-          if (treeHash(REPO) === hash) save(CACHE_ROOT, hash, outDir, runId);
-          else ctx.diagnostic(`S01-CACHE-SKIPPED tree=${hash} the suite changed plugins/ while it ran; the run is not saved`);
+          if (cacheKey(REPO) === hash) save(CACHE_ROOT, hash, outDir, runId);
+          else ctx.diagnostic(`S01-CACHE-SKIPPED tree=${hash} the revision changed while the suite ran; the run is not saved`);
         },
       });
       if (got.mode === "reused") {
@@ -156,6 +157,44 @@ if (!HEAVY) {
       if (size === 0) problems.push(`${f} is listed in bundle.json but is missing or empty`);
     }
     for (const f of requiredFiles(ids)) if (!listed.includes(f)) problems.push(`${f} is not listed in bundle.json`);
+    return problems;
+  }
+
+  // P-5.7: the artifact producers are judged by the S01-OUT line each one EMITTED in the saved run (the node-tests TAP files and the glob run's log), never by
+  // its source text. The directories the lines name were the driver's private ones and are gone with it, so what each held is read from summary.json's s01_out,
+  // which the driver filled while they still existed: a fresh s01-<ac> directory of the private TMPDIR, a non-empty bundle.json, and every file it lists non-empty.
+  const PRODUCERS = [["counterexample-replay", "AC-1"], ["shrink-predicate", "AC-2"], ["mutants-tuning", "AC-3"], ["mutants-history", "AC-4"], ["refused-state", "AC-7"]];
+  const S01_OUT_SOURCES = ["node-tests-root.tap", "node-tests-testdir.tap", "node-test-glob-root.log"];
+  const S01_OUT_LINE = /^\s*(?:#|ℹ)\s*S01-OUT (AC-[A-Za-z0-9._-]+) (\S+) (\S+) (clean|dirty|no-git)$/;
+  function producerProblems(dir, summary) {
+    const problems = [];
+    const emitted = [];
+    for (const source of S01_OUT_SOURCES) {
+      let text = "";
+      try { text = fs.readFileSync(path.join(dir, source), "utf8"); } catch { problems.push(`${source} is missing from the saved run`); }
+      for (const line of text.split("\n")) { const m = S01_OUT_LINE.exec(line); if (m) emitted.push({ source, ac: m[1], dir: m[2], head: m[3], state: m[4] }); }
+    }
+    const recorded = Array.isArray(summary.s01_out) ? summary.s01_out : [];
+    const named = new Set();
+    for (const [name, ac] of PRODUCERS) {
+      for (const source of S01_OUT_SOURCES) {
+        const lines = emitted.filter((e) => e.source === source && e.ac === ac);
+        if (lines.length === 0) problems.push(`${name}: no S01-OUT ${ac} line in ${source}`);
+        for (const e of lines) {
+          const who = `${name} (${source}, ${e.dir})`;
+          if (named.has(e.dir)) problems.push(`${who}: the directory was named by more than one line`);
+          named.add(e.dir);
+          if (e.head !== summary.head) problems.push(`${who}: the line names the head ${e.head}, the saved run's is ${summary.head}`);
+          const rec = recorded.find((r) => r.source === source && r.ac === ac && r.dir === e.dir);
+          if (!rec) { problems.push(`${who}: the driver recorded nothing for the directory`); continue; }
+          if (!rec.exists) { problems.push(`${who}: the directory did not exist when the driver looked`); continue; }
+          if (!rec.fresh) problems.push(`${who}: not a fresh s01-${ac} directory of the run's private TMPDIR`);
+          if (!(rec.bundle_bytes > 0)) problems.push(`${who}: bundle.json is missing or empty`);
+          if (!Array.isArray(rec.listed) || rec.listed.length === 0) problems.push(`${who}: bundle.json lists no files`);
+          for (const f of rec.listed ?? []) if (!(f.bytes > 0)) problems.push(`${who}: ${JSON.stringify(f.file)} is listed in bundle.json but is missing or empty`);
+        }
+      }
+    }
     return problems;
   }
 
@@ -314,15 +353,34 @@ if (!HEAVY) {
       assert.equal(lines.length, 2);
       for (const [i, dir] of [first, second].entries()) assert.match(lines[i], new RegExp(`^S01-OUT AC-5 ${dir.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} \\S+ (?:clean|dirty|no-git)$`));
     } finally { fs.rmSync(base, { recursive: true, force: true }); }
-    // the other artifact-producing AC tests write their artifacts through the same helper and list them in a bundle.json
-    for (const name of ["counterexample-replay", "shrink-predicate", "mutants-tuning", "mutants-history"]) {
-      const source = fs.readFileSync(path.join(HERE, `${name}.test.mjs`), "utf8");
-      assert.match(source, /s01Out\("AC-\d+"/, `${name} prints its S01-OUT line`);
-      assert.match(source, /bundle\.json/, `${name} writes a bundle.json`);
-    }
+    // the driver itself: the line its own s01Out call emitted names this directory, and the directory holds its artifacts
+    assert.equal(driverLines.length, 1, `the driver's directory was named by one S01-OUT line: ${driverLines}`);
+    assert.match(driverLines[0], new RegExp(`^S01-OUT AC-5 ${outDir.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} \\S+ (?:clean|dirty|no-git)$`));
+    // the other artifact producers (counterexample-replay AC-1, shrink-predicate AC-2, mutants-tuning AC-3, mutants-history AC-4, refused-state AC-7):
+    // each emitted its S01-OUT line in every node:test run of the saved ordinary suite, naming a fresh directory with a non-empty bundle.json of non-empty files
+    const summary = readJson("summary.json");
+    assert.deepEqual(producerProblems(outDir, summary), [], "an artifact producer of the saved run");
+    // negative controls: a saved run whose log lacks one producer's S01-OUT line, or whose recorded directory was empty or not fresh, fails
+    const control = fs.mkdtempSync(path.join(os.tmpdir(), "clean-controls-producers-"));
+    try {
+      const fresh = (name) => { const d = path.join(control, name); fs.mkdirSync(d); for (const f of [...S01_OUT_SOURCES, "summary.json"]) fs.copyFileSync(path.join(outDir, f), path.join(d, f)); return d; };
+      for (const [name, ac] of PRODUCERS) {
+        const d = fresh(`no-${ac}`);
+        const tap = path.join(d, "node-tests-testdir.tap");
+        fs.writeFileSync(tap, fs.readFileSync(tap, "utf8").split("\n").filter((l) => !new RegExp(`S01-OUT ${ac} `).test(l)).join("\n"));
+        assert.match(producerProblems(d, summary).join("\n"), new RegExp(`${name}: no S01-OUT ${ac} line in node-tests-testdir\\.tap`), `${name}: a log without its S01-OUT line fails`);
+      }
+      const mutated = (change) => { const copy = JSON.parse(JSON.stringify(summary)); change(copy.s01_out.find((r) => r.ac === "AC-3")); return producerProblems(outDir, { ...copy }).join("\n"); };
+      assert.match(mutated((r) => { r.exists = false; }), /mutants-tuning .*did not exist/);
+      assert.match(mutated((r) => { r.fresh = false; }), /mutants-tuning .*not a fresh s01-AC-3 directory/);
+      assert.match(mutated((r) => { r.bundle_bytes = 0; }), /mutants-tuning .*bundle\.json is missing or empty/);
+      assert.match(mutated((r) => { r.listed = []; }), /mutants-tuning .*bundle\.json lists no files/);
+      assert.match(mutated((r) => { r.listed = [{ file: "x.log", bytes: 0 }]; }), /"x\.log" is listed in bundle\.json but is missing or empty/);
+      assert.match(producerProblems(outDir, { ...summary, s01_out: [] }).join("\n"), /the driver recorded nothing for the directory/);
+      assert.match(producerProblems(outDir, { ...summary, head: "0".repeat(40) }).join("\n"), /the saved run's is 0{40}/);
+    } finally { fs.rmSync(control, { recursive: true, force: true }); }
     // refused-state (AC-7) too: run it twice, each run prints one S01-OUT AC-7 line naming a fresh directory that holds a non-empty
     // bundle.json and every file it lists, and the two runs name different directories
-    assert.match(fs.readFileSync(path.join(HERE, "refused-state.test.mjs"), "utf8"), /s01Out\("AC-7"/, "refused-state prints its S01-OUT line");
     const refusedBase = fs.mkdtempSync(path.join(os.tmpdir(), "clean-controls-refused-"));
     try {
       const dirs = [];

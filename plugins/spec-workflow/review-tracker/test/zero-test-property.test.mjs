@@ -951,13 +951,19 @@ const PIPE_WRAPS = WRAPS.map((w, i) => (w.kind === "pipe" ? i : -1)).filter((i) 
 const maskedFailureRun = anyRun.chain((run) => fc.constantFrom(...PIPE_WRAPS).map((wrap) => ({ ...run, wrap, pipefail: false, shape: "log" }))).filter((run) => modelOf(run).maskedFailure);
 // The untagged-wrapper cases are known issue KI-37 (operator-approved, same known-issues file): bin/check-delta.mjs credits an UNTAGGED check
 // (no check_kind) whose command wraps the runner in `sh -c`, `bash -c`, `zsh -c`, `make test` or a script file although the plain inner command
-// is refused (it ran no test, or exits non-zero, or its output no adapter recognises); the tagged kinds and the inline wrappers (env, timeout,
-// cd, npm test) behave correctly, and bin/ stays unchanged. The class is a predicate over the generated run, decided by the model alone
-// (modelOf, wrapOf, run.kind, innerExitOf), never by what checkResult returns. A script wrapper with no script has no plain command: not in it.
+// is refused because it ran no test or because its output no adapter reads a count from; the tagged kinds and the inline wrappers (env,
+// timeout, cd, npm test) behave correctly, and bin/ stays unchanged. The class holds exactly the cases where the wrapped verdict can credit
+// what the plain command refuses: an untagged run, one of those wrappers, and a plain command refused for zero executed tests or for output
+// with no count (every executed test failed: no pass line to read). It is a predicate over the generated run, decided by the model alone
+// (modelOf, wrapOf, run.kind, the passes of the executed tests), never by what checkResult returns. Everything else stays in main P2, where
+// the wrapped verdict must equal the plain one: an executed failure beside a passing test (the plain command accepts it, so does the wrap)
+// and a zero-test run in Node's own report (both refuse). A script wrapper with no script has no plain command: not in it.
 const KI37_WRAPS = Object.freeze(["sh -c", "bash -c", "zsh -c", "make test", "script"]);
 const KI37_WRAP_INDEXES = WRAPS.map((w, i) => (KI37_WRAPS.includes(w.name) ? i : -1)).filter((i) => i >= 0);
+// the executed tests of the run that passed (the filters of the emitted command applied, cached and dropped files left out)
+const passedOf = (run) => viewOf(effOf(run)).files.filter((f) => f.kind === "tests" && !f.cached).reduce((n, f) => n + countOf(f.tests, "pass"), 0);
 const untaggedWrapperRefused = (run) => run.kind === "untagged" && KI37_WRAPS.includes(wrapOf(run).name) && innerRuns(run)
-  && (modelOf(run).qualifying === 0 || innerExitOf(run) !== 0);
+  && !modelOf(run).nodeReport && (modelOf(run).qualifying === 0 || passedOf(run) === 0);
 const untaggedWrapperRun = anyRun.chain((run) => fc.constantFrom(...KI37_WRAP_INDEXES).map((wrap) => ({ ...run, kind: "untagged", wrap, scripted: true }))).filter(untaggedWrapperRefused);
 const notMaskedRun = anyRun.filter((run) => !modelOf(run).maskedFailure && !untaggedWrapperRefused(run));
 property("P-6.3", "P2", notMaskedRun, P2(), { seed: 0x5eed02, numRuns: 400 });
@@ -980,6 +986,23 @@ t("P-6.3 P2 fails on a receipt that credits a masked pipe or treats a wrapper un
   assert.equal(held.failed, false);
   const credited = runProperty("P2-masked-failure-credited", maskedFailureRun, P2(creditsMaskedPipe), { classOf, numRuns: 100, expectFailure: true });
   assert.match(String(credited.error?.message), /hid the failure/);
+  // the KI-37 partition: two adjacent cases stay in main P2 (the wrapped verdict equals the plain one), the zero-test and no-count cases are the todo's
+  const wrapIndex = (name) => WRAPS.findIndex((w) => w.name === name);
+  const untagged = (reporter, files, wrap) => ({ ...run1(files), reporter, kind: "untagged", wrap: wrapIndex(wrap), strict: false });
+  for (const wrap of KI37_WRAPS) {
+    const failure = untagged("pytest", [tf("a.py", [["a", "pass"], ["b", "fail"]])], wrap);
+    assert.equal(innerExitOf(failure), 1, `${wrap}: an executed failure exits non-zero`);
+    assert.equal(untaggedWrapperRefused(failure), false, `${wrap}: an executed failure beside a passing test stays in main P2`);
+    assert.equal(judge(caseOf(failure)).accepted, judge(plainRowOf(failure)).accepted, `${wrap}: the wrapped and the plain verdict of an executed failure agree`);
+    const nodeZero = untagged("node-tap", [], wrap);
+    assert.equal(modelOf(nodeZero).nodeReport, true);
+    assert.equal(untaggedWrapperRefused(nodeZero), false, `${wrap}: a zero-test Node TAP report stays in main P2`);
+    assert.deepEqual([judge(caseOf(nodeZero)).accepted, judge(plainRowOf(nodeZero)).accepted], [false, false], `${wrap}: both refuse a recognised zero-test Node report`);
+    assert.equal(untaggedWrapperRefused(untagged("pytest", [tf("a.py", [])], wrap)), true, `${wrap}: a zero-test pytest run is KI-37's`);
+    assert.equal(untaggedWrapperRefused(untagged("pytest", [tf("a.py", [["a", "fail"]])], wrap)), true, `${wrap}: a run whose executed tests all failed (no count to read) is KI-37's`);
+    assert.equal(untaggedWrapperRefused({ ...untagged("pytest", [tf("a.py", [])], wrap), kind: "behavioral_test" }), false, `${wrap}: a tagged kind is not`);
+  }
+  assert.equal(untaggedWrapperRefused({ ...untagged("pytest", [tf("a.py", [])], "sh -c"), wrap: wrapIndex("env") }), false, "an inline wrapper is not");
   end();
 });
 

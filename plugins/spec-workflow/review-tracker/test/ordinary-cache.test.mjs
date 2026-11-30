@@ -6,7 +6,9 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { EXPECTED_ARTIFACTS, MARKER, fileProblem, loadSaved, lockIsStale, obtain, runProblems, save, treeHash } from "./helpers/ordinary-cache.mjs";
+import { fileURLToPath } from "node:url";
+import { propertyRunProblems } from "./helpers/property-run.mjs";
+import { EXPECTED_ARTIFACTS, MARKER, cacheKey, fileProblem, headOf, loadSaved, lockIsStale, obtain, runProblems, save, treeHash } from "./helpers/ordinary-cache.mjs";
 
 const scratch = (t) => {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "ordinary-cache-")));
@@ -232,4 +234,125 @@ test("a lock whose owner is dead, or that is too old, is stale and taken over; a
   setTimeout(() => { save(root, live, run, "run-by-owner"); fs.rmSync(path.join(root, `${live}.lock`), { recursive: true }); }, 200);
   const waited = await obtain({ root, hash: live, pollMs: 20, produce: async () => assert.fail("the waiter must not run the suite") });
   assert.deepEqual([waited.mode, waited.run_id], ["reused", "run-by-owner"]);
+});
+
+// ---- F-008: a saved run is reused only when it was made on the same revision
+const git = (cwd, ...args) => { const r = spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", ...args], { cwd, encoding: "utf8" }); assert.equal(r.status, 0, r.stderr); return r.stdout.trim(); };
+function gitRepo(t) {
+  const repo = repoWith(scratch(t), { "a/x.txt": "plugin file" });
+  fs.mkdirSync(path.join(repo, "docs"));
+  fs.writeFileSync(path.join(repo, "docs/plan.md"), "plan v1\n");
+  git(repo, "init", "-q");
+  git(repo, "add", "-A");
+  git(repo, "commit", "-q", "-m", "one");
+  return repo;
+}
+const runOf = (t, head) => { const run = makeRun(path.join(scratch(t), "run")); fs.writeFileSync(path.join(run, "summary.json"), `${JSON.stringify({ head })}\n`); return run; };
+
+test("the cache key follows HEAD, the uncommitted tracked changes and the plugins/ tree, so a change outside plugins/ never reuses an earlier run", (t) => {
+  const repo = gitRepo(t);
+  const key = cacheKey(repo), tree = treeHash(repo), head = headOf(repo);
+  assert.match(key, /^[0-9a-f]{64}$/);
+  assert.match(head, /^[0-9a-f]{40}$/);
+  assert.equal(cacheKey(repo), key, "the same revision, the same key");
+  assert.notEqual(key, tree, "the key is not the plugins/ tree hash alone");
+  // an uncommitted change to a tracked file outside plugins/
+  fs.writeFileSync(path.join(repo, "docs/plan.md"), "plan v2\n");
+  assert.equal(treeHash(repo), tree, "plugins/ did not change");
+  const dirty = cacheKey(repo);
+  assert.notEqual(dirty, key, "an uncommitted tracked change outside plugins/");
+  // the same change committed: plugins/ is still the same tree, HEAD moved
+  git(repo, "commit", "-q", "-am", "two");
+  assert.equal(treeHash(repo), tree, "plugins/ still did not change");
+  assert.notEqual(headOf(repo), head);
+  const committed = cacheKey(repo);
+  assert.notEqual(committed, key, "a later commit outside plugins/");
+  assert.notEqual(committed, dirty, "HEAD is part of the key");
+  // an uncommitted change under plugins/ moves it too
+  fs.writeFileSync(path.join(repo, "plugins/a/x.txt"), "edited");
+  assert.notEqual(cacheKey(repo), committed);
+  // outside a git checkout the head is no-git and the key still follows plugins/
+  const bare = repoWith(scratch(t), { "a.txt": "x" });
+  assert.equal(headOf(bare), "no-git");
+  assert.match(cacheKey(bare), /^[0-9a-f]{64}$/);
+});
+
+test("a saved run whose summary.head is another commit is refused, and the suite runs again", async (t) => {
+  const root = path.join(scratch(t), "cache");
+  const hash = "7".repeat(64);
+  const old = "a".repeat(40), now = "b".repeat(40);
+  save(root, hash, runOf(t, old), "run-old");
+  assert.ok(loadSaved(root, hash, old), "the run made on its own commit is read");
+  assert.equal(loadSaved(root, hash, now), null, "the run made on another commit is refused");
+  assert.match(runProblems(path.join(root, hash), hash, now).join("\n"), /summary\.json names the head "a{40}", not the current HEAD b{40}/);
+  // no head in the saved summary at all
+  const bare = "8".repeat(64);
+  save(root, bare, makeRun(path.join(scratch(t), "bare")), "run-bare");
+  assert.equal(loadSaved(root, bare, now), null, "a summary that names no head");
+  // obtain runs the suite again instead of reusing it, and the new run is the one reused afterwards
+  let produced = 0;
+  const produce = async (runId) => { produced++; save(root, hash, runOf(t, now), runId); };
+  assert.equal((await obtain({ root, hash, head: now, produce, pollMs: 20 })).mode, "ran");
+  assert.equal((await obtain({ root, hash, head: now, produce, pollMs: 20 })).mode, "reused");
+  assert.equal(produced, 1);
+});
+
+// ---- F-009: a property seed run is credited from named tests and runProperty receipts, never from the TAP pass count
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const PBT = path.join(HERE, "helpers", "pbt.mjs");
+// the preload the driver gives every property run, taken from the driver itself
+const observeJs = () => /observe_js <<'JS'\n([\s\S]*?)\nJS\n/.exec(fs.readFileSync(path.join(HERE, "ordinary-suite.sh"), "utf8"))[1].replaceAll("@PBT@", PBT);
+function propertyRun(t, suiteSource, seed = 101) {
+  const dir = scratch(t);
+  fs.writeFileSync(path.join(dir, "observe.mjs"), `${observeJs()}\n`);
+  fs.writeFileSync(path.join(dir, "suite.test.mjs"), suiteSource);
+  const r = spawnSync(process.execPath, ["--import", path.join(dir, "observe.mjs"), "--test", "--test-reporter=tap", path.join(dir, "suite.test.mjs")], { cwd: dir, env: { PATH: process.env.PATH, RT_PBT_SEED: String(seed) }, encoding: "utf8" });
+  return { log: r.stdout + r.stderr, status: r.status };
+}
+const HEADER = `import { test } from "node:test";\nimport { fc, runProperty } from ${JSON.stringify(PBT)};\n`;
+const GUARD = `test("guard: executed-count", () => {});\n`;
+
+test("a property seed run is credited with the evaluated count of its runProperty receipts, a named ok line each and the guard test", (t) => {
+  const run = propertyRun(t, `${HEADER}test("P-1 sums", () => { runProperty("sums", fc.tuple(fc.nat(), fc.nat()), ([a, b]) => a + b === b + a, { seed: 1, numRuns: 25 }); });\n${GUARD}`);
+  assert.equal(run.status, 0, run.log);
+  const got = propertyRunProblems({ log: run.log, suite: "suite.test.mjs", seed: 101 });
+  assert.deepEqual(got.problems, []);
+  assert.equal(got.cases, 25, "the evaluated count of the receipt, not the TAP pass count");
+  assert.deepEqual(got.receipts.map(({ name, seed, evaluated }) => [name, seed, evaluated]), [["sums", 101, 25]], "the seed the run used is the requested one");
+  assert.notEqual(got.cases, Number(/^# pass (\d+)$/m.exec(run.log)[1]));
+});
+
+test("a seed run whose selection matches no property (a passing file wrapper, no runProperty receipt) is refused", (t) => {
+  // tests that register no body: the file still reports `pass` and the preload still reports the seed
+  const run = propertyRun(t, `import { test } from "node:test";\ntest("guard: executed-count", () => {});\n`);
+  assert.equal(run.status, 0, run.log);
+  assert.match(run.log, /^# pass 1$/m, "the TAP says pass 1");
+  assert.match(run.log, /^# S01-PBT-OBSERVED \{.*"seed":101/m, "the preload reports the seed");
+  const got = propertyRunProblems({ log: run.log, suite: "suite.test.mjs", seed: 101 });
+  assert.equal(got.cases, 0);
+  assert.match(got.problems.join("\n"), /no runProperty receipt of a property under test/);
+  // a file with no test at all, and a log with no receipts line at all
+  assert.match(propertyRunProblems({ log: "ok 1 - suite.test.mjs\n# pass 1\n# S01-PBT-OBSERVED {\"suite\":\"suite.test.mjs\",\"seed\":101,\"runs\":null,\"error\":null}\n", suite: "suite.test.mjs", seed: 101 }).problems.join("\n"), /printed no S01-PBT-RECEIPTS line/);
+});
+
+test("a property run is refused for an evaluated count of 0, another seed, a control-only receipt, a missing or failed test line and a missing guard", () => {
+  const rec = (o) => ({ name: "P", kind: "property", seed: 101, evaluated: 30, failed: false, ...o });
+  const log = ({ receipts = [rec({})], tests = ["ok 1 - P-1 P", "ok 2 - guard: executed-count"] } = {}) => [
+    ...tests, `# S01-PBT-RECEIPTS ${JSON.stringify({ suite: "s.test.mjs", receipts })}`, "# pass 2",
+  ].join("\n");
+  const problems = (o) => propertyRunProblems({ log: log(o), suite: "s.test.mjs", seed: 101 }).problems.join("\n");
+  assert.equal(problems(), "", "the control: a property with a receipt, its named line and the guard is credited");
+  assert.deepEqual(propertyRunProblems({ log: log(), suite: "s.test.mjs", seed: 101 }).cases, 30);
+  assert.match(problems({ receipts: [rec({ evaluated: 0 })] }), /evaluated 0 cases/);
+  assert.match(problems({ receipts: [rec({ seed: 202 })] }), /ran at seed 202, 101 was requested/);
+  assert.match(problems({ receipts: [rec({ kind: "control" }), rec({ name: "C", kind: "calibration" })] }), /no runProperty receipt of a property under test/);
+  assert.match(problems({ tests: ["ok 1 - guard: executed-count"] }), /property P has no named test line/);
+  assert.match(problems({ tests: ["not ok 1 - P-1 P", "ok 2 - guard: executed-count"] }), /did not pass/);
+  assert.match(problems({ tests: ["ok 1 - P-1 P # SKIP", "ok 2 - guard: executed-count"] }), /was skipped/);
+  assert.match(problems({ tests: ["ok 1 - P-1 P"] }), /guard: executed-count/);
+  assert.match(problems({ tests: ["ok 1 - P-1 P", "not ok 2 - guard: executed-count"] }), /guard: executed-count/);
+  // a known-issue property that ran and failed with its counterexample (a todo) is a test that ran
+  assert.equal(problems({ receipts: [rec({ failed: true })], tests: ["not ok 1 - P-1 P # TODO known issue KI-37", "ok 2 - guard: executed-count"] }), "");
+  // a receipt of another suite's process does not credit this one
+  assert.match(propertyRunProblems({ log: log().replace("s.test.mjs", "other.test.mjs"), suite: "s.test.mjs", seed: 101 }).problems.join("\n"), /printed no S01-PBT-RECEIPTS line/);
 });
