@@ -442,7 +442,7 @@ cat > $SPECS/pinsws.plan.md <<'EOF'
 ## AC trace table
 | AC | Delivering step | Verified by |
 |---|---|---|
-| AC-1 | 1 | `sh tests/test_feature.sh` |
+| AC-1 | 1 | [static_assertion] `sh tests/test_feature.sh` |
 | AC-2 | 2 | `test -f page.txt` |
 | AC-3 | 1, 2 | [web] `test -f page.txt` |
 

@@ -5830,6 +5830,7 @@ export function registerImplTools(tools, H) {
       previous: fs.existsSync(previousPath) ? previousPath : null,
       dispatcherLock: od(s, "dispatch.lock"),
     });
+    fs.mkdirSync(path.dirname(file), { recursive: true });
     H.atomicWrite(file, JSON.stringify(doc, null, 2) + "\n");
     return { file, revision: doc.revision, wave: doc.wave };
   }
