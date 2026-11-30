@@ -809,6 +809,13 @@ export function previewBase(repo) {
 // each step is bound to its repo, each check resolved, linted and run in its repo; `repo` is then unused.
 // `base` is the commit "Builds on:" paths are checked in (PD-12): a commit for a single-repo plan, {alias: commit} for a
 // multi-repo plan. Without it the rule is not applied (a caller with no repo to look in).
+export function knownIssuePresent(text, id) {
+  return String(text ?? "").split("\n").some((line) => {
+    const cells = line.split("|").map((cell) => cell.trim());
+    return cells[0] === "" && cells[1] === id && cells.length >= 4 && cells.at(-1) === "";
+  });
+}
+
 export function parsePlan(text, pathEnv, repo, ws = null, base = null) {
   // The login PATH is fixed for this parse. Explicit paths still resolve against each check's repo.
   const commandCache = new Map();
@@ -3598,6 +3605,16 @@ export function registerImplTools(tools, H) {
   // both ask here, so the hint offers `complete` exactly when the close accepts it. A change the latest recorded
   // merge did not run with refuses it whatever else is open; so does any open task (its work, checks or findings
   // are still owed: route it, or resolve_task it).
+  function knownIssueBlockers(s, wave) {
+    return (s.deferred_known_issues ?? []).flatMap((entry) => {
+      const head = mergedHead(s, wave, entry.repo);
+      const text = head && git(repoPath(s, entry.repo), ["show", `${head}:${entry.file}`], { allowFail: true });
+      return knownIssuePresent(text, entry.known_issue_id) ? [] : [
+        `${entry.finding_id} is deferred as ${entry.known_issue_id}, but ${entry.file} has no matching row on the merged revision`,
+      ];
+    });
+  }
+
   const completeBlockers = (s) => {
     const w = curWave(s);
     if (openRemoteHolds(s).length) return ["publication evidence held — resolve_remote_hold"];
@@ -3627,6 +3644,7 @@ export function registerImplTools(tools, H) {
     }
     if (!w.merge.all_checks_passed) out.push("the latest merge has failing checks");
     if (w.merge.conflicts.length || (w.merge.errors ?? []).length) out.push("the latest merge had conflicts or errors");
+    out.push(...knownIssueBlockers(s, w));
     if (w.gate.status !== "OPEN") out.push(`the latest gate cycle is ${w.gate.status}, not OPEN`);
     const deferredNow = w.merge.deferred_merge_checks ?? [];
     if (deferredNow.length) out.push(`the latest merge skipped the checks of ACs whose steps have not landed: ${deferredNow.map((c) => c.ac).join(", ")}`);
@@ -6206,6 +6224,7 @@ export function registerImplTools(tools, H) {
         plan_path: s.plan_path ?? null,
         repo: multi(s) ? null : repoPath(s),
         pause: s.pause ?? null,
+        deferred_known_issues: s.deferred_known_issues ?? [],
         replan_after: OR.replanAfterOf(s),
         replan,
         ready_time: RT.readyBrief(s, { now: H.nowIso() }),
@@ -6467,6 +6486,48 @@ export function registerImplTools(tools, H) {
     },
   };
 
+  tools.record_build_known_issue = {
+    description: "Link an adopted non-required gate finding to a durable known issue for the completed build.",
+    schema: {
+      type: "object",
+      required: ["run_id", "expected_revision", "finding_id", "known_issue_id", "reason", "trigger", "consequence", "owner", "evidence"],
+      properties: {
+        run_id: { type: "string" }, expected_revision: { type: "integer" }, repo: { type: "string" },
+        finding_id: { type: "string" }, known_issue_id: { type: "string" }, reason: { type: "string" },
+        trigger: { type: "string" }, consequence: { type: "string" }, owner: { type: "string" }, evidence: { type: "string" },
+      },
+    },
+    run(params) {
+      const s = loadImpl(params.run_id);
+      H.requireOpen(s);
+      if (s.revision !== params.expected_revision) throw new ToolError("tracker revision changed; reload impl_status");
+      if (!s.gate_run_id || !/^KI-\d+$/.test(params.known_issue_id)) throw new ToolError("a gate finding and a KI-n id are required");
+      const gate = H.loadRun(s.gate_run_id, { kind: "review" });
+      const view = GM.defectOf(gate, params.finding_id);
+      if (!view || view.disposition !== "ADOPTED" || view.must_fix || view.root.gate_defect ||
+          ["requirement", "stakes"].includes(view.root.scope_kind)) {
+        throw new ToolError("only an adopted non-required finding can be linked as a known issue");
+      }
+      const repo = multi(s) ? params.repo : SOLO;
+      if (!repoIds(s).includes(repo)) throw new ToolError("name the repo that holds the known issue");
+      const file = `.claude/specs/${s.slug}.known-issues.md`;
+      const entry = { repo, file, finding_id: view.id, known_issue_id: params.known_issue_id,
+        ...Object.fromEntries(["reason", "trigger", "consequence", "owner", "evidence"].map((field) =>
+          [field, H.requireString(params[field], field, { max: 2000 })])) };
+      const issues = s.deferred_known_issues ??= [];
+      const existing = issues.find((old) => old.finding_id === entry.finding_id);
+      if (existing) {
+        const { at, ...prior } = existing;
+        if (isDeepStrictEqual(prior, entry)) return existing;
+        throw new ToolError("this finding already has a known-issue decision");
+      }
+      issues.push({ ...entry, at: H.nowIso() });
+      H.pushEvent(s, `${entry.finding_id} recorded as known issue ${entry.known_issue_id}`);
+      H.saveRun(s);
+      return issues.at(-1);
+    },
+  };
+
   tools.resolve_task = {
     description:
       "Close a task without running (or finishing) a lane, handing everything it holds over in the same call: resolution landed_by (by_task, which must be done, delivered it), superseded_by (by_task, open or done, replaces it), on_base (the step was already on the base, e.g. after an 'empty diff' return) or waived (dropped on purpose). The task becomes 'skipped' and keeps only a record: resolution {kind, by_task, reason, at, seq, handed, held_by}. landed_by / superseded_by: by_task takes over the task's acceptance checks (they are its own from now on: its lane runs them, and every merge once it is done; one command is one check, and when by_task already holds the same command as a baseline-delta check the ordinary exit-zero check replaces it), its gate findings (by_task is their single owner), the ACs whose merge check waited on the task (it stays deferred while by_task is open) and its dependents (they depend on by_task now). by_task must not be closed itself (the refusal names the task that carries its work now). If by_task depended on the task, that dependency is dropped; if it waits on the task through other tasks, the call is refused naming the cycle (close those in favour of by_task first). on_base: the acceptance checks become the run's (every merge runs them and they must pass), each finding is unowned with a claim the next gate must attest, dependents are released. waived: the acceptance checks are dropped (listed in impl_status.waived_checks and the report), each finding is unowned (the gate makes a new task if it is still unresolved), dependents are released. A merge-conflict task also answers for a held-back branch: closing it retires that branch (never merged), and the done task the branch belonged to is closed with it in the same way (closed_with_it), so its checks, findings and dependents go where the repair's went. Every resolution counts as a change no merge has run with yet: `complete` is refused until the next merge (impl_status.unverified). Allowed on pending and returned tasks, and on an active task whose lane is 'interrupted' (that lane is retired as 'returned'). Refuses done/skipped tasks and an active task whose lane is running, between iterations ('checking') or awaiting attestation: reset_lane that lane first (a running lane becomes interrupted; a checking or attesting lane is returned to routing with its task), then resolve_task. Returns handed {to, checks, findings, acs, dependents, dropped_dependencies?, closed_with_it?, retired_branches?} and still_deferred_merge_checks.",
@@ -6684,6 +6745,12 @@ export function registerImplTools(tools, H) {
     md.push("", ...OR.reviewStreaksSection(s, laneDirOf(s)));
     md.push("", ...OR.timeWaitingSection(RT.readySummary(s, { now: H.nowIso() })));
     if (s.abort_reason) md.push("", "## Abort reason", "", s.abort_reason);
+    if (s.deferred_known_issues?.length) {
+      md.push("", "## Deferred known issues", "");
+      for (const issue of s.deferred_known_issues) {
+        md.push(`- ${issue.known_issue_id} (${issue.finding_id}, ${issue.file}): ${issue.reason}. Trigger: ${issue.trigger}. Consequence: ${issue.consequence}. Owner: ${issue.owner}. Evidence: ${issue.evidence}`);
+      }
+    }
     const file = sr(s, "report.md");
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.writeFileSync(file, md.join("\n") + "\n");
