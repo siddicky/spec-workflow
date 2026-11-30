@@ -296,9 +296,16 @@ function shellWord(word, raw) {
 // A command line the parser cannot read (a syntax error, a construct of another shell, a nesting too deep, or the package
 // missing) comes back as one command holding the whole text, with `unparsed` set on the list: what it passes to its program is
 // then unknown, and a caller that decides whether a test ran must take the answer that can only refuse (see nodeTestFileNames).
+function shellInputOverBudget(src) {
+  if (Buffer.byteLength(src) > 16_384) return true;
+  // Count structural tokens before the synchronous parser. Literal tokens also use this budget.
+  return (src.match(/[({`]/g)?.length ?? 0) > 512;
+}
+
 function shellCommands(cmd) {
   const src = String(cmd ?? "");
   try {
+    if (shellInputOverBudget(src)) return Object.assign([], { unparsed: true, limited: true });
     if (!shellSyntax) throw new Error("no shell parser");
     const bytes = Buffer.from(src, "utf8"); // the parser's offsets count bytes
     const raw = (node) => bytes.subarray(node.start, node.end).toString("utf8");
@@ -317,7 +324,9 @@ const programWord = (command) => command.operands.find((w) => !/^\w+=/.test(w.va
 // Infer a test check without running a wrapper or trusting its exit status.
 function mayRunTests(cmd, depth = 0) {
   if (depth >= 8) return true;
-  return shellCommands(cmd).some((command) => {
+  const commands = shellCommands(cmd);
+  if (commands.limited) return true;
+  return commands.some((command) => {
     const program = path.basename(programWord(command));
     if (INSPECT_ONLY.has(program)) return false;
     if (RUNNER_WORD.test(command.raw) || /^(?:g?make|just)$|\.sh$/.test(program)) return true;
@@ -486,6 +495,7 @@ export function reportedTestFailure(output) {
 
 export function checkResult(check, row, { revision = null, cwd = null, environment = null } = {}) {
   let text = ""; try { text = fs.readFileSync(row.log, "utf8").replace(ANSI, ""); } catch {}
+  const parseLimited = shellInputOverBudget(String(check.cmd ?? ""));
   const kind = check.check_kind ?? (mayRunTests(check.cmd ?? "") || isNodeReport(text) || nonRunReason(text) !== null ?"behavioral_test" : "static_assertion");
   const kindValid = ["behavioral_test", "regression_check", "static_assertion", "manual_evidence"].includes(kind);
   const testKind = ["behavioral_test", "regression_check"].includes(kind);
@@ -556,9 +566,10 @@ export function checkResult(check, row, { revision = null, cwd = null, environme
   const execution = infra ? "infrastructure_failure" : nonRun ? "did_not_run" : executed > 0 || !testKind ? "ran" : "unknown";
   const result = { ...row, check_contract_version: 1, check_kind: kind, execution_status: execution, selected_count: selected, executed_count: executed, runner_adapter: adapter, expected_ids: check.expected_ids ?? (check.ac ? [check.ac] : []), evidence_revision: revision, cwd, environment, behavior: check.behavior ?? "unspecified", ...(nonRun ? { non_run: nonRun } : {}) };
   const manualValid = kind !== "manual_evidence" || (check.manual_evidence?.revision === revision && typeof check.manual_evidence?.evidence === "string" && check.manual_evidence.evidence.trim());
-  result.acceptance_valid = Boolean(kindValid && manualValid && !infra && !nonRun && !maskedFailure && (!testKind || executed > 0));
+  result.acceptance_valid = Boolean(!parseLimited && kindValid && manualValid && !infra && !nonRun && !maskedFailure && (!testKind || executed > 0));
   if (!result.acceptance_valid)
-    result.acceptance_reason = !kindValid ? `unknown check_kind ${kind}`
+    result.acceptance_reason = parseLimited ? "command exceeds the shell parser input limit"
+      : !kindValid ? `unknown check_kind ${kind}`
       : !manualValid && !nonRun ? "manual_evidence missing or recorded for another revision"
       : infra ? (row.timed_out ? "timed out" : [126, 127].includes(row.exit) ? `command not runnable (exit ${row.exit})` : "infrastructure failure in the output")
       : maskedFailure ? "runner reported a test failure despite the command exiting zero"
