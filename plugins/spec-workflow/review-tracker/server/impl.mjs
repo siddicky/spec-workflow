@@ -5798,6 +5798,31 @@ export function registerImplTools(tools, H) {
     },
   };
 
+  function saveResumeNote(runId, boundary = false) {
+    const s = loadImpl(runId);
+    const status = tools.impl_status.run({ run_id: runId });
+    const file = od(s, boundary ? `resume-wave-${s.wave}.json` : "resume-current.json");
+    const previousPath = od(s, `resume-wave-${s.wave - (boundary ? 1 : 0)}.json`);
+    const doc = OR.resumeNote(s, status, {
+      heads: Object.fromEntries(repoIds(s).map((id) => [aliasOf(s, id), integrationHeadOrNull(s, id)])),
+      previous: fs.existsSync(previousPath) ? previousPath : null,
+      dispatcherLock: od(s, "dispatch.lock"),
+    });
+    H.atomicWrite(file, JSON.stringify(doc, null, 2) + "\n");
+    return { file, revision: doc.revision, wave: doc.wave };
+  }
+
+  function boundaryResumeNote(s) {
+    try { return saveResumeNote(s.run_id, true); }
+    catch (error) { return { problem: error.message }; }
+  }
+
+  tools.write_impl_resume_note = {
+    description: "Render a fresh implementation resume note from persisted state. Use live status and ownership checks before acting.",
+    schema: { type: "object", required: ["run_id"], properties: { run_id: { type: "string" } } },
+    run({ run_id }) { return saveResumeNote(run_id); },
+  };
+
   tools.record_wave_gate = {
     description:
       "Evaluate the gate run's current cycle and record it on the wave. For a wave open_wave_gate found nothing to review in (gate_scope none) no cycle ran: the result has no_review, and the gate is OPEN when no gate run exists, else the gate run's standing verdict (its last cycle judged this same head; the task bookkeeping below still runs). A finding has at most one owner: the one task that lists it (resolve_task hands a closed task's findings to the task it was closed in favour of; on_base and waived leave them unowned). Every ADOPTED CRITICAL/MAJOR still unresolved and unowned becomes a gate-finding task, one per finding unless `bundles` groups findings into one task (replaced_skipped lists those whose last owner was resolved on_base or waived). One whose owner is open gets no second task (followed_by_task lists each finding its owner took over: {finding_id, skipped_task: the task it came from, by_task: the owner}). An owner that is done and whose finding was attested PARTIAL/NOT-FIXED, or reported again after its fix (the fix did not hold), is reopened as 'returned' with the evidence (a bundle reopens as a whole; an owner that took the finding over gets the finding's text added to its step). A pending/returned gate-finding task whose every finding is ADOPTED and attested FIXED on this cycle's merged head is closed 'done' with resolution landed_by (auto; by_task = a T-n named in the finding's adjudication note, else null) and no lane runs for it; its checks have not run at a merge yet, so when it holds any the run is unverified until the next merge. Returns the gate status (OPEN/HELD), new_tasks, reopened and auto_closed.",
@@ -5876,7 +5901,7 @@ export function registerImplTools(tools, H) {
         wave.gate = { cycle: null, status: "OPEN", no_review: wave.gate_scope.why, adopted: [], unresolved: [], reasons: [], warnings: [], new_tasks: [], reopened: [], auto_closed: [], recorded_at: H.nowIso() };
         H.pushEvent(s, `wave ${wave.n} gate recorded: OPEN without a review (${wave.gate_scope.why})`);
         H.saveRun(s);
-        return { wave: wave.n, gate: "OPEN", cycle: null, no_review: wave.gate_scope.why, adopted: [], unresolved: [], reasons: [], warnings: [], new_tasks: [], reopened: [], auto_closed: [] };
+        return { wave: wave.n, gate: "OPEN", cycle: null, resume_note: boundaryResumeNote(s), no_review: wave.gate_scope.why, adopted: [], unresolved: [], reasons: [], warnings: [], new_tasks: [], reopened: [], auto_closed: [] };
       }
       // With a gate run, a no-review wave records its standing verdict: the last cycle judged this very head, so
       // what it left unresolved still holds the gate, and the bookkeeping below (tasks for findings nobody owns
@@ -6041,6 +6066,7 @@ export function registerImplTools(tools, H) {
         wave: wave.n,
         gate: g.gate,
         cycle: gs.cycle,
+        resume_note: boundaryResumeNote(s),
         ...(noReview ? { no_review: wave.gate_scope.why } : {}),
         adopted,
         unresolved: g.unresolved_must_fix,

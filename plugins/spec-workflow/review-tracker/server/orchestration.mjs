@@ -307,6 +307,31 @@ function jsonAfter(text, from) {
   return null;
 }
 
+export function resumeNote(state, status, details) {
+  const wave = state.waves.at(-1);
+  return {
+    run_id: state.run_id, gate_run_id: state.gate_run_id ?? null, wave: state.wave,
+    revision: state.revision, heads: details.heads, previous_note: details.previous,
+    phase: state.status, pause: state.pause ?? null, dispatcher_lock: details.dispatcherLock,
+    gate: wave?.gate ? { status: wave.gate.status, cycle: wave.gate.cycle, unresolved: wave.gate.unresolved } : null,
+    tasks: state.tasks.filter((task) => !["done", "skipped"].includes(task.status)).map((task) => ({
+      id: task.id, status: task.status, review_rule: task.review_rule?.rule ?? null,
+      discoveries: (task.review_discoveries ?? []).map(({ id }) => id),
+    })),
+    known_issue_ids: (state.deferred_known_issues ?? []).map(({ known_issue_id }) => known_issue_id),
+    receipts: { ...wave?.merge?.runtime_evidence, ...state.final_manual_evidence },
+    lanes: state.lanes.filter((lane) => ["running", "checking", "attesting", "interrupted"].includes(lane.status))
+      .map((lane) => ({
+        id: lane.id, task: lane.task_id, attempt_id: lane.attempt_id ?? null,
+        status: status.lanes.find(({ id }) => id === lane.id)?.reported_status ?? lane.status,
+        result_path: lane.out_dir ? path.join(lane.out_dir, "result.json") : null,
+        attestation_path: lane.attest?.output_file ?? null,
+      })),
+    merge: wave?.merge_assigned ? { attempt_id: wave.merge_assigned.attempt_id, result_path: wave.merge_assigned.result_path } : null,
+    next_tools: status.next_actions.map(({ tool }) => tool),
+  };
+}
+
 export function parseDiscoveries(text) {
   return String(text).split("\n").flatMap((line) => {
     const match = line.trim().match(/^DISCOVERY:\s*([^|]+)\|([^|]+)\|(.+)$/i);
