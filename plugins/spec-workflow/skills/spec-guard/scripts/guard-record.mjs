@@ -57,6 +57,15 @@ function writeAtomic(file, text) {
   }
 }
 
+// The test-only seam for the statements after a `guarded` Status write: honoured only when TLC_CMD is set (custom mode, never credited).
+// A preload sets globalThis[Symbol.for("spec-guard.record.step")] to a function taking the step's name; it may throw. Nothing here is
+// reached in a credited run.
+function seamStep(name) {
+  if (!process.env.TLC_CMD) return;
+  const hook = globalThis[Symbol.for("spec-guard.record.step")];
+  if (typeof hook === "function") hook(name);
+}
+
 // The build: the last run in the tracker file for this slug must be closed with outcome `complete`.
 function checkBuild(trackerFile, slug) {
   let raw;
@@ -787,6 +796,7 @@ function main(argv) {
     let guardsFault = false;
     let kiLines = null;   // the known-issues file's current lines; the final publication builds the Status from these
     let inputsRead = false;
+    let savedPass = false;   // result.json was saved as a pass: only then can the Status be (or become) `guarded`
 
     // Every read the final publication needs: the guards file (read once, proved whole, and written back from this very text) and the
     // known-issues file. An error in either is recorded as a blocked attempt with the error as its reason, so the history shows why.
@@ -844,6 +854,29 @@ function main(argv) {
     // other attempt's) as blocked with the error in its reason, then the display follows from memory alone: the history read at
     // write-ahead plus this attempt. A `guarded` Status is demoted. Where even that fails, the error is printed, and the write-ahead
     // already left a non-pass display. No error is dropped here either: a configs read that fails is added to the reason.
+    // Reads the Status the known-issues file holds now. When it is `guarded`, writes the demoted Status. Returns null when the Status is
+    // not (or no longer) guarded, else the text of the error that stopped the demotion. A Status that cannot be read counts as possibly
+    // guarded only when this attempt's pass was already saved (a `guarded` Status can follow no other write of this recording).
+    const demoteGuarded = () => {
+      let lines;
+      let at;
+      let was;
+      try {
+        lines = fs.readFileSync(kiFile, "utf8").split("\n");
+        at = findRow(lines, id);
+        was = statusOf(lines[at]);
+      } catch (rerr) {
+        return savedPass ? `the Status cannot be read: ${errText(rerr)}` : null;
+      }
+      if (!was.startsWith("guarded ")) return null;
+      try {
+        lines[at] = withStatus(lines[at], nextStatus(was, [...history, { attempt, date, outcome: "blocked" }], fixSlug));
+        writeAtomic(kiFile, lines.join("\n"));
+      } catch (werr) {
+        return errText(werr);
+      }
+      return null;
+    };
     const settleBlocked = (err) => {
       if (!inputsRead) readInputs();   // still before result.json is saved
       const why = errText(err);
@@ -857,6 +890,14 @@ function main(argv) {
         }
       }
       console.error(`guard-record: ${id} blocked: ${reason}`);
+      // The invariant: the Status is never `guarded` over a non-pass result. Whatever the error was and wherever it came from, if the
+      // known-issues file now reads `guarded`, the demoted Status is written FIRST; result.json is rewritten as blocked only after
+      // that. If the demotion cannot be written, result.json stays as it is (a credited pass stays consistent with `guarded`).
+      const stuck = demoteGuarded();
+      if (stuck) {
+        console.error(`guard-record: ${resultFile} not rewritten: the Status cannot be demoted first: ${stuck}; the original error was: ${why}`);
+        return 2;
+      }
       try { writeAtomic(resultFile, resultText()); } catch (werr) {
         console.error(`guard-record: ${resultFile} cannot be written: ${errText(werr)}`);
       }
@@ -909,6 +950,7 @@ function main(argv) {
       readInputs();
       configs = configHashes(modelDir);
       writeNew(resultFile, resultText());   // a new file in a new attempt dir
+      savedPass = outcome === "pass";
       if (outcome === "blocked") console.error(`guard-record: ${id} blocked: ${reason}`);
       if (kiLines === null) return 2;   // the attempt is saved as blocked with the read error; the write-ahead's demotion stands
 
@@ -923,7 +965,9 @@ function main(argv) {
       const fix = typeof recorded === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(recorded) ? recorded : fixSlug;
       // a faulty guards file publishes nothing (the Status still goes); otherwise the text proved above is the one written into
       const { status: next, published } = publishAttempts({ specsDir, slug, id, fix, attempts, guardsText, guardsFault, kiLines });
+      seamStep("after-publication");
       console.log(`guard-record: ${id} ${outcome}; Status: ${next}; ${published ? `section in ${guardsFile}` : "no section published"}; attempt ${attemptDir}`);
+      seamStep("after-report");
       return outcome === "pass" ? 0 : outcome === "failed" ? 1 : 2;
     } catch (err) {
       return settleBlocked(err);
@@ -1005,16 +1049,20 @@ function publishAttempts({ specsDir, slug, id, fix, attempts, guardsText, guards
   // A `guarded` Status is the very last write of a recording: the section (this attempt's pass) goes first, so a crash or an error at any
   // earlier point leaves the write-ahead's non-pass Status. Any other Status goes first, as it is a demotion or a non-pass the
   // section may not yet show, and a failure between the two writes leaves a non-pass either way.
+  const guardedLast = next.startsWith("guarded ");
   const writeStatus = () => {
     if (next === was) return;
     nowLines[nowRow] = withStatus(nowLines[nowRow], next);
     writeAtomic(kiFile, nowLines.join("\n"));
-    kiLines.splice(0, kiLines.length, ...nowLines);   // the caller holds what the file holds now
+    // the caller holds what the file holds now; a `guarded` Status is the last statement that may fail, so it syncs nothing after it
+    if (!guardedLast) kiLines.splice(0, kiLines.length, ...nowLines);
   };
-  const guardedLast = next.startsWith("guarded ");
   if (!guardedLast) writeStatus();
   if (published !== null) writeAtomic(guardsFile, published);
-  if (guardedLast) writeStatus();
+  if (guardedLast) {
+    writeStatus();
+    seamStep("after-guarded-write");   // nothing that can throw runs after this point, except process exit
+  }
   return { status: next, published: published !== null };
 }
 

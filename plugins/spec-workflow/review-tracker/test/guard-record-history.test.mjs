@@ -1311,3 +1311,153 @@ test("P-8.6 a crash at every write of a credited pass never leaves guarded over 
   // not vacuous: the guarded Status is reachable only once its own write has happened
   assert.deepEqual(guardedAt, [`after ${trace.length - 1}`], "guarded shows only after the last write");
 });
+
+// ---- P-8.6, a throw after the guarded write ----
+// The test-only preload of the CLI test seam (honoured only when TLC_CMD is set). It stubs the runner as crashPreload does and wraps every
+// fs function. Once the guarded Status write has happened (a rename onto the known-issues file whose text then reads `guarded`), it counts
+// every later fs call (reads included) and every named step the recorder reports through its test seam. mode `trace` lists them in `file`.
+// mode `inject` throws one error: `at` is "write" (right after the guarded rename returned), "fs:<n>" (instead of the n-th later fs call) or
+// "step:<name>" (at that step). With `faultDemotion`, every later write that names the known-issues file also fails with EIO, so the
+// recorder cannot demote. Each throw leaves a line starting "fired" in `file`.
+function throwPreload(s, { mode, file, at = "", faultDemotion = false }) {
+  const out = path.join(s.outside, `throw-${mode}-${at.replace(/\W/g, "_")}-${faultDemotion}.mjs`);
+  fs.writeFileSync(out, `import cp from "node:child_process";
+import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+if (process.env.TLC_CMD) {
+  const mode = ${JSON.stringify(mode)};
+  const file = ${JSON.stringify(file)};
+  const AT = ${JSON.stringify(at)};
+  const FAULT_DEMOTION = ${JSON.stringify(faultDemotion)};
+  const specs = ${JSON.stringify(s.specs)};
+  const kiFile = specs + "/demo.known-issues.md";
+  const append = fs.appendFileSync;
+  const read = fs.readFileSync;
+  const write = fs.writeFileSync;
+  let busy = false;
+  let armed = false;
+  let fired = false;
+  let calls = 0;
+  const note = (line) => { busy = true; try { append(file, line + "\\n"); } finally { busy = false; } };
+  const norm = (p) => String(p).replace(specs, "$SPECS").replace(/\\d{8}T\\d{6}Z-\\d{3,}/g, (m) => (m === "20261101T000000Z-001" ? m : "<attempt>")).replace(/\\.tmp\\.\\d+$/, ".tmp.PID");
+  const eio = () => Object.assign(new Error("EIO: injected after the guarded write"), { code: "EIO" });
+  const fire = (what) => { fired = true; note("fired " + what); throw eio(); };
+  const writes = /^(writeFile|rename|open|write|writev|unlink|rm|appendFile|copyFile|truncate)Sync$/;
+  for (const name of Object.keys(fs)) {
+    const f = fs[name];
+    if (typeof f !== "function" || !/Sync$/.test(name)) continue;
+    const wrapped = (...args) => {
+      if (busy) return f(...args);
+      const paths = args.filter((a) => typeof a === "string" && a.startsWith("/"));
+      const desc = name.replace(/Sync$/, "") + " " + paths.map(norm).join(" -> ");
+      if (armed) {
+        if (FAULT_DEMOTION && fired && writes.test(name) && paths.some((p) => p.startsWith(kiFile))) { note("demotion fault " + desc); throw Object.assign(new Error("EIO: injected demotion fault"), { code: "EIO" }); }
+        const n = calls++;
+        if (mode === "trace") note("fs " + desc);
+        else if (!fired && AT === "fs:" + n) { note("fs call " + desc); fire(AT); }
+      }
+      const r = f(...args);
+      if (!armed && name === "renameSync" && String(args[1]) === kiFile) {
+        busy = true;
+        let text = "";
+        try { text = read(kiFile, "utf8"); } finally { busy = false; }
+        if (/\\| guarded \\d{4}-\\d{2}-\\d{2}/.test(text)) {
+          armed = true;
+          if (mode === "trace") note("write " + desc);
+          else if (AT === "write") fire(AT);
+        }
+      }
+      return r;
+    };
+    fs[name] = Object.assign(wrapped, f);
+  }
+  globalThis[Symbol.for("spec-guard.record.step")] = (step) => {
+    if (!armed) return;
+    if (mode === "trace") note("step " + step);
+    else if (!fired && AT === "step:" + step) fire(AT);
+  };
+  const spawnSync = cp.spawnSync;
+  cp.spawnSync = (cmd, args, opts, ...more) => {
+    if (cmd === "sh" && String(args?.[0]).endsWith("tlc-check.sh")) {
+      const pin = args[1];
+      const dir = opts.env.TLC_EVIDENCE_DIR;
+      for (const run of ["normal", "witness", "broken"]) {
+        write(dir + "/" + pin + "." + run + ".out", "stubbed " + run + " output\\n");
+        write(dir + "/" + pin + "." + run + ".rc", "0\\n");
+      }
+      const lines = [
+        "tlc-check: checker mode local",
+        "tlc-check: checker jar sha256 " + "a".repeat(64) + " pinned yes tla2tools 1.7.4",
+        "tlc-check: checker runtime openjdk version \\"21.0.1\\"",
+        pin + ": evidence normal",
+        pin + ": evidence witness",
+        pin + ": evidence broken",
+        pin + ": negative control: AtMostOneCharge <- Broken.cfg (constant UseKey)",
+        pin + ": holds",
+      ];
+      return { status: 0, signal: null, stdout: Buffer.from(lines.join("\\n") + "\\n"), stderr: Buffer.alloc(0), pid: 0, output: [], error: undefined };
+    }
+    return spawnSync(cmd, args, opts, ...more);
+  };
+  syncBuiltinESMExports();
+}
+`);
+  return out;
+}
+
+test("P-8.6 a throw at every statement after the guarded write never leaves guarded over a non-pass, and a failed demotion leaves result.json alone", () => {
+  // the clean run: the steps after the guarded write, found by tracing, never by a list of the recorder's statements
+  const clean = sandbox();
+  let trace;
+  try {
+    plantFailed(clean);
+    const file = path.join(clean.outside, "after.trace");
+    const r = clean.record("KI-1", clean.model("KI-1"), { node: ["--import", pathToFileURL(throwPreload(clean, { mode: "trace", file })).href] });
+    assert.equal(r.rc, 0, r.err);
+    assert.equal(clean.status("KI-1"), `guarded ${today()}`);
+    trace = fs.readFileSync(file, "utf8").split("\n").filter(Boolean);
+  } finally { clean.done(); }
+  assert.match(trace[0], /^write rename \$SPECS\/demo\.known-issues\.md\.tmp\.PID -> \$SPECS\/demo\.known-issues\.md$/, `the trace starts at the guarded write:\n${trace.join("\n")}`);
+  const steps = trace.filter((l) => l.startsWith("step ")).map((l) => `step:${l.slice(5)}`);
+  const fsCalls = trace.filter((l) => l.startsWith("fs "));
+  assert.ok(steps.length >= 3, `the recorder reports its statements after the guarded write:\n${trace.join("\n")}`);
+  const points = ["write", ...steps, ...fsCalls.map((_, n) => `fs:${n}`)];
+
+  const outcomes = [];
+  for (const at of points) {
+    const s = sandbox();
+    try {
+      plantFailed(s);
+      const marker = path.join(s.outside, "throw.marker");
+      const r = s.record("KI-1", s.model("KI-1"), { node: ["--import", pathToFileURL(throwPreload(s, { mode: "inject", file: marker, at })).href] });
+      const fired = fs.existsSync(marker) ? fs.readFileSync(marker, "utf8") : "";
+      assert.match(fired, new RegExp(`fired ${at}\\n`), `the throw fired at ${at}; stderr: ${r.err}`);
+      const status = s.status("KI-1");
+      const result = s.result("KI-1");
+      assert.notEqual(result.attempt, "20261101T000000Z-001", `this recording's attempt is the latest at ${at}`);
+      assert.ok(!(status.startsWith("guarded ") && result.outcome !== "pass"), `Status ${status} over a ${result.outcome} result at ${at}; stderr: ${r.err}`);
+      outcomes.push(`${at}: ${status} / ${result.outcome}`);
+    } finally { s.done(); }
+  }
+  // not vacuous: a throw inside the recording (not in a swallowed lock release) really took the recovery path
+  assert.ok(outcomes.some((o) => /^write: guard blocked .* \/ blocked$/.test(o)), `a throw right after the guarded write demotes first, then blocks result.json:\n${outcomes.join("\n")}`);
+  assert.ok(outcomes.some((o) => /^step:after-report: guard blocked .* \/ blocked$/.test(o)), `a throw at the last step recovers too:\n${outcomes.join("\n")}`);
+
+  // the demotion write itself fails: result.json is not rewritten to a non-pass, both errors are printed, the exit is nonzero
+  for (const at of ["write", "step:after-guarded-write", "step:after-report"]) {
+    const s = sandbox();
+    try {
+      plantFailed(s);
+      const marker = path.join(s.outside, "throw.marker");
+      const r = s.record("KI-1", s.model("KI-1"), { node: ["--import", pathToFileURL(throwPreload(s, { mode: "inject", file: marker, at, faultDemotion: true })).href] });
+      const fired = fs.readFileSync(marker, "utf8");
+      assert.match(fired, new RegExp(`fired ${at}\\n`), `the throw fired at ${at}`);
+      assert.match(fired, /demotion fault write|demotion fault rename/, `the demotion write was attempted and faulted at ${at}:\n${fired}`);
+      assert.notEqual(r.rc, 0, `a nonzero exit at ${at}`);
+      assert.match(r.err, /injected after the guarded write/, `the original error is printed at ${at}: ${r.err}`);
+      assert.match(r.err, /injected demotion fault/, `the demotion error is printed at ${at}: ${r.err}`);
+      assert.equal(s.result("KI-1").outcome, "pass", `result.json is still the credited pass at ${at}`);
+      assert.equal(s.status("KI-1"), `guarded ${today()}`, `the Status still agrees with it at ${at}`);
+    } finally { s.done(); }
+  }
+});
