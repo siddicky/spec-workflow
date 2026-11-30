@@ -7,7 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { propertyRunProblems } from "./helpers/property-run.mjs";
+import { propertyRunProblems, declaredPropertiesOf } from "./helpers/property-run.mjs";
 import { EXPECTED_ARTIFACTS, MARKER, cacheKey, fileProblem, headOf, loadSaved, lockIsStale, obtain, runProblems, save, treeHash } from "./helpers/ordinary-cache.mjs";
 
 const scratch = (t) => {
@@ -355,4 +355,39 @@ test("a property run is refused for an evaluated count of 0, another seed, a con
   assert.equal(problems({ receipts: [rec({ failed: true })], tests: ["not ok 1 - P-1 P # TODO known issue KI-37", "ok 2 - guard: executed-count"] }), "");
   // a receipt of another suite's process does not credit this one
   assert.match(propertyRunProblems({ log: log().replace("s.test.mjs", "other.test.mjs"), suite: "s.test.mjs", seed: 101 }).problems.join("\n"), /printed no S01-PBT-RECEIPTS line/);
+});
+
+// ---- F-009 (wave 4 gate): the suite's DECLARED properties are what must be credited, not the receipts that happen to be in the log
+test("declaredPropertiesOf names the properties a suite's source declares, from its own property(...) and runProperty(T.x ...) sites", () => {
+  const src = `const T = {\n  one: "first one",\n  two: "second, one",\n};\nproperty("P-6.1", "P1", a, b, {});\nproperty(T.one, a, b);\n  runProperty(T.two, a, b);\nrunProperty(\`\${T.two} (calibration)\`, a, b);\n`;
+  assert.deepEqual(declaredPropertiesOf(src), ["P1", "first one", "second, one"]);
+});
+
+test("a property run is refused when one declared property has its named ok line but no receipt", () => {
+  const rec = (name) => ({ name, kind: "property", seed: 101, evaluated: 30, failed: false });
+  const log = (names, tests) => [...tests, `# S01-PBT-RECEIPTS ${JSON.stringify({ suite: "s.test.mjs", receipts: names.map(rec) })}`].join("\n");
+  const tests = ["ok 1 - P-1 A", "ok 2 - P-2 B", "ok 3 - guard: executed-count"];
+  const declaredProperties = ["A", "B"];
+  const both = propertyRunProblems({ log: log(["A", "B"], tests), suite: "s.test.mjs", seed: 101, declaredProperties });
+  assert.deepEqual(both.problems, [], "the control: every declared property has its receipt and its named line");
+  assert.equal(both.cases, 60);
+  // B keeps its named ok line and the guard line, but its receipt is gone: the other receipts alone are not enough
+  const dropped = propertyRunProblems({ log: log(["A"], tests), suite: "s.test.mjs", seed: 101, declaredProperties });
+  assert.match(dropped.problems.join("\n"), /declared property B has no runProperty receipt at seed 101/);
+  assert.equal(dropped.cases, 30);
+  // a receipt that evaluated nothing, or ran at another seed, is no receipt for the declared property
+  assert.match(propertyRunProblems({ log: log(["A", "B"], tests).replace(/"B","kind":"property","seed":101,"evaluated":30/, '"B","kind":"property","seed":101,"evaluated":0'), suite: "s.test.mjs", seed: 101, declaredProperties }).problems.join("\n"), /declared property B has no runProperty receipt/);
+  // a declared property with no named ok/TODO line is refused although its receipt is there
+  assert.match(propertyRunProblems({ log: log(["A", "B"], ["ok 1 - P-1 A", "ok 3 - guard: executed-count"]), suite: "s.test.mjs", seed: 101, declaredProperties }).problems.join("\n"), /declared property B has no named test line/);
+  // a suite that declares nothing credits nothing
+  assert.match(propertyRunProblems({ log: log(["A"], tests), suite: "s.test.mjs", seed: 101, declaredProperties: [] }).problems.join("\n"), /declares no property/);
+});
+
+test("a property run whose receipts carry another seed (999) than the requested one is refused, so the driver's verdict is not ok", (t) => {
+  const run = propertyRun(t, `${HEADER}test("P-1 sums", () => { runProperty("sums", fc.tuple(fc.nat(), fc.nat()), ([a, b]) => a + b === b + a, { seed: 1, numRuns: 25 }); });\n${GUARD}`, 999);
+  assert.equal(run.status, 0, run.log);
+  const got = propertyRunProblems({ log: run.log, suite: "suite.test.mjs", seed: 101, declaredProperties: ["sums"] });
+  assert.match(got.problems.join("\n"), /sums ran at seed 999, 101 was requested/);
+  assert.match(got.problems.join("\n"), /declared property sums has no runProperty receipt at seed 101/);
+  assert.deepEqual(propertyRunProblems({ log: run.log, suite: "suite.test.mjs", seed: 999, declaredProperties: ["sums"] }).problems, [], "the same log at the seed it ran is credited");
 });
