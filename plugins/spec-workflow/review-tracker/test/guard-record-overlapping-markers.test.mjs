@@ -37,7 +37,9 @@ test("a misplaced end marker cannot erase a neighboring entry's section", (t) =>
   ], { encoding: "utf8", timeout: 7000 });
   assert.ifError(run.error);
   assert.equal(run.status, 2, run.stderr);
-  assert.match(fs.readFileSync(issues, "utf8"), /^\| KI-1 \|.*\| guard blocked /m);
+  assert.match(run.stderr, /^guard-record: not recorded: guards\.md marker structure is broken at line \d+: .*; no attempt was recorded$/m);
+  assert.equal(fs.existsSync(path.join(root, "demo.guards.evidence")), false, "the marker error at write-ahead saves no attempt");
+  assert.match(fs.readFileSync(issues, "utf8"), /^\| KI-1 \|.*\| guard blocked /m, "the Status was demoted first");
   assert.equal(fs.readFileSync(guards, "utf8"), before,
     "an overlapping marker layout must leave the guards file untouched");
 });

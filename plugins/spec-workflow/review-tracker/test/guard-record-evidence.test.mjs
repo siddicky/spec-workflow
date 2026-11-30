@@ -637,6 +637,34 @@ exec ${JSON.stringify(s.wrapper)} "$@"
   } finally { s.done(); }
 });
 
+test("P-7.6 with no TLC_CMD, a fake java on PATH and a jar whose sha256 is not the pinned one, a replayed pass is blocked as an unpinned checker", () => {
+  const s = sandbox();
+  try {
+    const bin = path.join(s.outside, "bin");
+    fs.mkdirSync(bin);
+    // a fake java: `java -version` answers, `java ... tlc2.TLC <args>` replays a pass through the wrapped fake checker
+    fs.writeFileSync(path.join(bin, "java"), `#!/bin/sh
+if [ "\${1:-}" = -version ]; then echo 'openjdk version "21.0.1" 2026-01-01' >&2; exit 0; fi
+while [ $# -gt 0 ] && [ "$1" != tlc2.TLC ]; do shift; done; shift
+exec ${JSON.stringify(s.wrapper)} "$@"
+`, { mode: 0o755 });
+    const jar = path.join(s.outside, "not-pinned.jar");
+    fs.writeFileSync(jar, "not the pinned jar\n");
+    const dir = s.model("KI-1", PASS);
+    const e = s.env(dir, { PATH: `${bin}:${process.env.PATH}`, TLA2TOOLS_JAR: jar, XDG_CACHE_HOME: path.join(s.outside, "cache") });
+    delete e.TLC_CMD;
+    const r = spawnSync("node", [RECORD, s.specs, "demo", "KI-1", dir, s.tracker], { encoding: "utf8", env: e });
+    assert.equal(r.status, 2, r.stderr);
+    assert.ok(s.calls().length > 0, "the fake java replayed the checker run");
+    const res = s.result("KI-1");
+    assert.equal(res.outcome, "blocked");
+    assert.equal(res.reason, "unpinned checker");
+    assert.equal(res.checker.mode, "local");
+    assert.equal(res.checker.pinned, false);
+    assert.equal(res.checker.jar_sha256, sha("not the pinned jar\n"));
+  } finally { s.done(); }
+});
+
 test("P-6.3 an attempt dir that already exists is never reused: the recorder takes the next counter and leaves it alone", () => {
   const s = sandbox();
   try {

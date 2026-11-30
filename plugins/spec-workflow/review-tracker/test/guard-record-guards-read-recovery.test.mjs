@@ -9,7 +9,7 @@ const recorder = fileURLToPath(
   new URL("../../skills/spec-guard/scripts/guard-record.mjs", import.meta.url),
 );
 
-test("a transient guards read error allows the next recheck to publish", (t) => {
+test("a transient guards read error at write-ahead records no attempt; the next recheck records one blocked attempt and publishes", (t) => {
   const root = fs.mkdtempSync(path.join(process.cwd(), ".guard-read-recovery-"));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const tracker = path.join(root, "tracker.json");
@@ -42,6 +42,9 @@ test("a transient guards read error allows the next recheck to publish", (t) => 
   const first = record(["--import", preload]);
   assert.ifError(first.error);
   assert.equal(first.status, 2, first.stderr);
+  assert.match(first.stderr, /^guard-record: not recorded: guards\.md cannot be read: injected guards read error; no attempt was recorded$/m);
+  const evidence = path.join(root, "demo.guards.evidence", "KI-1");
+  assert.equal(fs.existsSync(evidence), false, "no attempt exists before the retry");
 
   const retry = record();
   assert.ifError(retry.error);
@@ -49,8 +52,7 @@ test("a transient guards read error allows the next recheck to publish", (t) => 
   assert.match(fs.readFileSync(issues, "utf8"), /\| guard blocked /, retry.stderr);
   assert.match(fs.readFileSync(guards, "utf8"), /^- Current result: blocked$/m);
 
-  const evidence = path.join(root, "demo.guards.evidence", "KI-1");
   const results = fs.readdirSync(evidence).map((attempt) =>
     JSON.parse(fs.readFileSync(path.join(evidence, attempt, "result.json"), "utf8")));
-  assert.deepEqual(results.map((result) => result.outcome), ["blocked", "blocked"]);
+  assert.deepEqual(results.map((result) => result.outcome), ["blocked"]);
 });
