@@ -7,6 +7,12 @@
 // Pins: P-5.1 to P-5.8 and P-8.1 (each test title starts with its pin). Expected values come from the plan: the run inventory and the
 // D7 failure fixture (test/fixtures/d7-base-failures.json, generated from a detached worktree of the base commit), never from the driver.
 // R-child: the driver is started with childEnv(); scratch folders live under os.tmpdir() (never in test/, which the mutant runner copies).
+//
+// Run-once cache: every pin below runs in the same container on the same snapshot, so the suite runs once per container. The first check that
+// needs it runs the whole driver and saves its output under /tmp/s01-ordinary-cache/<tree hash>/ (helpers/ordinary-cache.mjs: atomic save,
+// completion marker last, mkdir lock with stale-lock detection); every later check, and a second whole-file run, loads the saved run and asserts
+// only its own pin against it. A check reruns the suite when the tree hash differs, the marker is missing or the saved run is incomplete.
+// Each check prints one line, `S01-ORDINARY run=<run-id> tree=<hash> reused|ran`.
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
@@ -15,6 +21,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { childEnv, execGuard } from "./helpers/node-report.mjs";
+import { CACHE_ROOT, obtain, save, treeHash } from "./helpers/ordinary-cache.mjs";
 import { s01Out } from "./helpers/s01-out.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -59,20 +66,44 @@ if (!HEAVY) {
   let outDir;
   let running;
   let freshDirEmpty = null;
-  // the one driver run: its artifacts go to the R-out directory, whose S01-OUT line is printed first
+  const REPO = path.resolve(R, "..", "..", "..");
+  // one driver run into `dir`; resolves with its exit code, signal and output, which it also writes to the directory
+  const runDriver = (dir) => new Promise((resolve) => {
+    const child = spawn("bash", ["-c", 'exec zsh "$@"', "ordinary-suite", DRIVER, dir], { cwd: REPO, env: childEnv(), stdio: ["ignore", "pipe", "pipe"] });
+    let output = "";
+    child.stdout.on("data", (d) => { output += d; });
+    child.stderr.on("data", (d) => { output += d; });
+    child.on("close", (code, signal) => {
+      fs.writeFileSync(path.join(dir, "driver-output.log"), output);
+      fs.writeFileSync(path.join(dir, "driver-result.json"), `${JSON.stringify({ code, signal })}\n`);
+      resolve({ code, signal, output });
+    });
+  });
+  // the one driver run of this process: its artifacts go to the R-out directory, whose S01-OUT line is printed first. The run itself is the
+  // container's saved one when the tree is the same and the saved run is complete; otherwise it is made here and saved.
   function driver(ctx) {
     outDir ??= s01Out("AC-5", { t: ctx });
-    running ??= new Promise((resolve) => {
+    running ??= (async () => {
       freshDirEmpty = fs.readdirSync(outDir).length === 0;
-      const child = spawn("bash", ["-c", 'exec zsh "$@"', "ordinary-suite", DRIVER, outDir], { cwd: path.resolve(R, "..", "..", ".."), env: childEnv(), stdio: ["ignore", "pipe", "pipe"] });
-      let output = "";
-      child.stdout.on("data", (d) => { output += d; });
-      child.stderr.on("data", (d) => { output += d; });
-      child.on("close", (code, signal) => {
-        fs.writeFileSync(path.join(outDir, "driver-output.log"), output);
-        resolve({ code, signal, output });
+      const hash = treeHash(REPO);
+      let result;
+      const got = await obtain({
+        hash,
+        produce: async (runId) => {
+          result = await runDriver(outDir);
+          fs.writeFileSync(path.join(outDir, "ordinary-run.json"), `${JSON.stringify({ run_id: runId, tree: hash })}\n`);
+          if (treeHash(REPO) === hash) save(CACHE_ROOT, hash, outDir, runId);
+          else ctx.diagnostic(`S01-CACHE-SKIPPED tree=${hash} the suite changed plugins/ while it ran; the run is not saved`);
+        },
       });
-    });
+      if (got.mode === "reused") {
+        for (const f of fs.readdirSync(got.dir)) if (f !== "COMPLETE") fs.cpSync(path.join(got.dir, f), path.join(outDir, f), { recursive: true });
+        const saved = JSON.parse(fs.readFileSync(path.join(outDir, "driver-result.json"), "utf8"));
+        result = { ...saved, output: fs.readFileSync(path.join(outDir, "driver-output.log"), "utf8") };
+      }
+      ctx.diagnostic(`S01-ORDINARY run=${got.run_id} tree=${hash} ${got.mode}`);
+      return result;
+    })();
     return running;
   }
   const readJson = (rel) => JSON.parse(fs.readFileSync(path.join(outDir, rel), "utf8"));
@@ -187,7 +218,7 @@ if (!HEAVY) {
     const source = fs.readFileSync(DRIVER, "utf8");
     assert.match(source, /env -i HOME=\$WORK\/home PATH=\$PRIV_PATH SEQ_PATHENV=\$PRIV_PATH TMPDIR=\$WORK\/tmp LANG=\S+ REVIEW_TRACKER_JEV_FAKE=1 RT_ORDINARY_DRIVER=1 "\$@"/);
     assert.match(source, /^PRIV_PATH=\$WORK\/bin:\/usr\/bin:\/bin$/m);
-    assert.match(source, /for tool in node git zsh jq perl; do/);
+    assert.match(source, /for tool in node git zsh jq perl npm; do/);
     // the probe child's own report: every name it holds is on the allowlist, none is excluded
     const probe = fs.readFileSync(path.join(outDir, "probe.log"), "utf8").split("\n");
     const names = probe.filter((l) => l.startsWith("KEY ")).map((l) => l.slice(4));
@@ -342,6 +373,14 @@ if (!HEAVY) {
     assert.deepEqual(summary.probe.problems, []);
     assert.deepEqual([...summary.tools_checked].sort(), [...MODEL_AND_RUST_TOOLS].sort());
     assert.deepEqual(summary.probe.keys.filter((n) => EXCLUDED_NAMES.test(n)), []);
+    // the private bin dir holds node, git, zsh, jq and perl, and `npm` as the one addition (orchestrator-approved 2026-11-29): the S01 container
+    // has no `make` and npm sits outside /usr/bin:/bin, so without it only 13 of the 18 wrappers of the P-6.4 calibration in
+    // zero-test-property.test.mjs reach a real shell and its threshold of 14 is not met (no threshold is lowered). No model CLI and no Rust tool is in it.
+    const BASE_BIN = ["node", "git", "zsh", "jq", "perl"];
+    const ADDED_BIN = "npm";
+    assert.deepEqual(summary.probe.bin, [...BASE_BIN, ADDED_BIN].sort(), "the probe child's listing of the private bin dir: the five allowlisted tools and npm, nothing else");
+    assert.deepEqual(summary.probe.bin.filter((n) => MODEL_AND_RUST_TOOLS.includes(n)), [], "no model CLI and no Rust tool is linked into the bin dir");
+    assert.match(fs.readFileSync(DRIVER, "utf8"), new RegExp(`^for tool in ${[...BASE_BIN, ADDED_BIN].join(" ")}; do$`, "m"), "the driver links exactly these");
     // the ordinary suite passed without a toolchain: every run is ok, and the only failures anywhere are the 5 known D7 ones
     assert.ok(summary.runs.every((r) => r.ok));
     const failing = summary.runs.flatMap((r) => r.failing.map((f) => `${r.id}\t${f.file}\t${f.name}`));

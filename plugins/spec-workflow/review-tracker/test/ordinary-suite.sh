@@ -3,7 +3,11 @@
 #
 # Runs the spec's ordinary suite with only an allowlist of the environment: every run is started with `env -i` and gets
 #   HOME                 a private temp dir
-#   PATH, SEQ_PATHENV    both a private bin dir of symlinks to node, git, zsh, jq and perl, then /usr/bin:/bin
+#   PATH, SEQ_PATHENV    both a private bin dir of symlinks to node, git, zsh, jq, perl and npm, then /usr/bin:/bin
+#                        (npm is the one addition to the node, git, zsh, jq, perl allowlist, orchestrator-approved 2026-11-29: the S01 container has no
+#                        `make` and npm sits outside /usr/bin:/bin, so without it only 13 of the 18 wrappers of the P-6.4 calibration in
+#                        zero-test-property.test.mjs reach a real shell and its threshold of 14 (`seen.real >= WRAPS.length - 4`) is not met;
+#                        no threshold is lowered. No model CLI and no Rust tool is linked: the probe lists the bin dir and looks them up)
 #                        (impl-seq hands SEQ_PATHENV to its tracker as path_env, so the tracker's children get the same restriction)
 #   TMPDIR, LANG, REVIEW_TRACKER_JEV_FAKE=1, RT_ORDINARY_DRIVER=1
 # and nothing else: no API key, no companion or model variable, no RT_TD, RT_TRACKER_ROOT, RT_ALLOW_TRACKER_ROOT, RT_PBT_* (a property
@@ -22,6 +26,8 @@
 #
 # <out-dir> receives, per run, <id>.log, <id>.rc, <id>.receipt.json (and <id>.tap for node-tests, the shard log under logs/<id>/),
 # and summary.json, bundle.json (every file the directory must hold), probe.log, inventory.ndjson and pbt-observe.mjs.
+# KI-38: the diagnostics `KI-38 hang: ...` that node-redirection-target-words.test.mjs prints when a deep parse hung and was retried are
+# counted across the run logs and TAP files; the count is summary.json's ki38_hangs and the line `S01-KI38-HANGS <n>` on this driver's output.
 # Exit code: 0 only when every run is judged ok (see summary.json) and every file listed in bundle.json exists and is non-empty.
 set -u
 zmodload zsh/datetime
@@ -42,7 +48,7 @@ WORK=$(mktemp -d "$temp_root/rt-ordinary.XXXXXX") || exit 2
 [[ -n $WORK && -d $WORK ]] || exit 2
 trap 'rm -rf -- "$WORK"' EXIT
 mkdir -p $WORK/home $WORK/bin $WORK/tmp $WORK/srv $OUT/logs || exit 2
-for tool in node git zsh jq perl; do
+for tool in node git zsh jq perl npm; do
   src=$(command -v -- $tool) || { print -u2 "ordinary-suite: $tool is not on the PATH of the driver"; exit 2 }
   ln -s -- $src $WORK/bin/$tool
 done
@@ -56,7 +62,7 @@ renv() { env -i HOME=$WORK/home PATH=$PRIV_PATH SEQ_PATHENV=$PRIV_PATH TMPDIR=$W
 unresolved_here=()
 for tool in $absent_tools; do command -v -- $tool > /dev/null 2>&1 && unresolved_here+=($tool); done
 probe_js='import { spawnSync } from "node:child_process"; const r = spawnSync("sh", ["-c", process.argv[1]], { env: { ...process.env, PATH: process.env.SEQ_PATHENV }, encoding: "utf8" }); process.stdout.write(r.stdout); process.stderr.write(r.stderr); process.exit(r.status ?? 1);'
-probe_sh="for t in ${absent_tools[*]}; do echo \"CHECKED \$t\"; p=\$(command -v -- \$t) && echo \"RESOLVED \$t \$p\"; done; env | cut -d= -f1 | sed 's/^/KEY /'; echo END"
+probe_sh="for t in ${absent_tools[*]}; do echo \"CHECKED \$t\"; p=\$(command -v -- \$t) && echo \"RESOLVED \$t \$p\"; done; for f in \$(ls -1 \"\${PATH%%:*}\"); do echo \"BINENTRY \$f\"; done; env | cut -d= -f1 | sed 's/^/KEY /'; echo END"
 renv node --input-type=module -e "$probe_js" "$probe_sh" > $OUT/probe.log 2>&1
 
 # ---- what a property run reports about itself: the seed its own process resolved (through the helper, from its own environment)
@@ -280,15 +286,22 @@ for (const run of runs) {
 const probeText = read("probe.log") ?? "";
 const probeLines = probeText.split("\n");
 const keys = probeLines.filter((l) => l.startsWith("KEY ")).map((l) => l.slice(4));
-const probe = { finished: probeLines.includes("END"), checked: probeLines.filter((l) => l.startsWith("CHECKED ")).map((l) => l.slice(8)), keys, resolved: probeLines.filter((l) => l.startsWith("RESOLVED ")).map((l) => l.slice(9)), problems: [] };
+const probe = { finished: probeLines.includes("END"), bin: probeLines.filter((l) => l.startsWith("BINENTRY ")).map((l) => l.slice(9)).sort(), checked: probeLines.filter((l) => l.startsWith("CHECKED ")).map((l) => l.slice(8)), keys, resolved: probeLines.filter((l) => l.startsWith("RESOLVED ")).map((l) => l.slice(9)), problems: [] };
 const EXCLUDED = /^(?:ANTHROPIC_|OPENAI_|TYPESAFE_|CODEX_|CLAUDE_|MUSE_|GROK_|RT_PBT_)|_API_KEY$|_COMPANION_MODEL$|^(?:RT_TD|RT_TRACKER_ROOT|RT_ALLOW_TRACKER_ROOT|SEQ_INPROC|SEQ_REAL)$/;
 const ALLOWED_KEYS = new Set(["__CF_USER_TEXT_ENCODING", "HOME", "PATH", "SEQ_PATHENV", "TMPDIR", "LANG", "REVIEW_TRACKER_JEV_FAKE", "RT_ORDINARY_DRIVER", "PWD", "OLDPWD", "SHLVL", "_"]);
 if (!probe.finished) probe.problems.push("the probe child did not finish");
 if (!keys.includes("SEQ_PATHENV") || !keys.includes("PATH")) probe.problems.push("the probe child sees no PATH or SEQ_PATHENV");
 for (const k of keys) { if (EXCLUDED.test(k)) probe.problems.push(`excluded name in the probe child's environment: ${k}`); else if (!ALLOWED_KEYS.has(k)) probe.problems.push(`name outside the allowlist in the probe child's environment: ${k}`); }
+if (probe.bin.length === 0) probe.problems.push("the probe child listed no entry of the private bin dir");
 if (probe.resolved.length) probe.problems.push(`resolved in the probe child: ${probe.resolved.join(", ")}`);
 const unresolvedHere = HERE_UNRESOLVED ? HERE_UNRESOLVED.split(",") : [];
 if (unresolvedHere.length) probe.problems.push(`resolved in the driver: ${unresolvedHere.join(", ")}`);
+
+// ---- KI-38: every `KI-38 hang` diagnostic of the run logs and TAP files (a retried hang is never silent)
+const ki38Files = {};
+const walk = (dir) => { for (const e of fs.readdirSync(dir, { withFileTypes: true })) { const f = path.join(dir, e.name); if (e.isDirectory()) walk(f); else if (/\.(?:log|tap)$/.test(e.name)) { const n = fs.readFileSync(f, "utf8").split("\n").filter((l) => /^\s*(?:#|ℹ)\s*KI-38 hang:/.test(l)).length; if (n) ki38Files[path.relative(OUT, f)] = n; } } };
+walk(OUT);
+const ki38Hangs = Object.values(ki38Files).reduce((a, b) => a + b, 0);
 
 // ---- summary.json and bundle.json
 const files = ["summary.json", "bundle.json", "probe.log", "inventory.ndjson", "pbt-observe.mjs"];
@@ -304,7 +317,7 @@ const summary = {
   out_dir: OUT, in_git: inGit,
   head: spawnSync("git", ["rev-parse", "HEAD"], { cwd: REPO, encoding: "utf8" }).stdout.trim() || "no-git",
   wall_seconds: Number(WALL),
-  tools_checked: probe.checked, probe,
+  tools_checked: probe.checked, probe, ki38_hangs: ki38Hangs, ki38_hang_files: ki38Files,
   runs: receipts.map(({ id, kind, command, cwd, start, seconds, exit, pass, fail, skip, failing, skipped, sequences, seed, cases, seeds, generator, observed, ok, problems }) => ({ id, kind, command, cwd, start, seconds, exit, pass, fail, skip, failing, skipped, ...(sequences === undefined ? {} : { sequences }), ...(seed === undefined ? {} : { seed, cases, observed }), ...(generator === undefined ? {} : { generator, seeds }), ok, problems })),
   ok: false, problems: [],
 };
@@ -322,6 +335,7 @@ for (const f of files) {
 write();
 for (const r of receipts) for (const p of r.problems) console.log(`FAIL ${r.id}: ${p}`);
 for (const p of [...probe.problems, ...summary.problems]) console.log(`FAIL ${p}`);
+console.log(`S01-KI38-HANGS ${ki38Hangs}`);
 console.log(`${summary.ok ? "PASS" : "FAIL"} ordinary suite: ${receipts.filter((r) => r.ok).length} of ${receipts.length} runs ok`);
 process.exit(summary.ok ? 0 : 1);
 JS
