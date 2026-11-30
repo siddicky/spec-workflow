@@ -102,6 +102,8 @@ A plan with no `Depends on` line at all, or a step that declares no file, is all
 
 ### Splitting a large step
 
+State the step's `Acceptance condition:` and `Falsifying example:`. For a failure-handling step, add the `Failure invariant:` and a `Failure sweep:` with a backticked command. The sweep must account for every operation where a failure can violate the invariant and include a successful control.
+
 A step becomes one task, and a task has one acceptance decision. The attester judges the whole diff, so when one behaviour is wrong the whole task is rejected, and no coherent part can finish while another still needs repair. Split a step by behaviour that can be verified independently:
 
 - **Separate acceptance decisions.** Give each behaviour its own step, its own AC check and its own pins. For a messaging inbox that could be client compatibility (the generated client matches its lock file and existing callers still type-check), the request lifecycle (sign-out and disabling make late responses harmless) and thread arrival and scroll behaviour. Each can be accepted, or sent back, without the others. Prefer one delivering step per AC: that check runs in the task's lane after every iteration, while an AC that several steps deliver is only a merge check, and runs once all of them have landed.

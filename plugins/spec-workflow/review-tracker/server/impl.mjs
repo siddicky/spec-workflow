@@ -282,6 +282,10 @@ function parseSteps(lines) {
     const bold = s.first.match(/\*\*(.+?)\*\*/);
     const full = s.body.join("\n").trim();
     const meta = stepMeta(s.body);
+    const acceptance = Object.fromEntries(s.body.flatMap((line) => {
+      const field = bareLine(line).match(/^(Acceptance condition|Falsifying example|Failure invariant|Failure sweep):/i);
+      return field ? [[field[1].toLowerCase().replace(/ /g, "_"), labelValue(line)]] : [];
+    }));
     let text = full.slice(0, STEP_CLIP);
     // a clip that lands inside a line leaves a fragment of it (a "Builds on:" bullet cut to "- `lib/in"): drop the fragment so the
     // text only ever holds whole lines; a routing line it held comes back whole through the re-append below
@@ -294,6 +298,7 @@ function parseSteps(lines) {
       n: s.n,
       title: (bold ? bold[1] : s.first).replace(/[.:\s]+$/, "").slice(0, 160),
       text,
+      acceptance,
       // what the step names files with, decided here from the FULL body (before the clip and the lost-lines re-append, which can
       // split a "Builds on:" value): the body minus every "Builds on:" line and its bullet continuation lines
       names_text: withoutBuildsOn(full),
@@ -816,6 +821,18 @@ export function parsePlan(text, pathEnv, repo, ws = null, base = null) {
   const stepNums = new Set(steps.map((s) => s.n));
   const acs = [];
   const warnings = [];
+  const declaredAcceptance = steps.some((step) => Object.keys(step.acceptance).length > 0);
+  for (const step of steps) {
+    const { acceptance_condition, falsifying_example, failure_invariant, failure_sweep } = step.acceptance;
+    if (declaredAcceptance && (!acceptance_condition || !falsifying_example)) {
+      warnings.push(`step ${step.n}: give one Acceptance condition and its Falsifying example`);
+    }
+    if (Object.hasOwn(step.acceptance, "failure_invariant") || Object.hasOwn(step.acceptance, "failure_sweep")) {
+      if (!failure_invariant || !failure_sweep || !spansOf(failure_sweep).length) {
+        warnings.push(`step ${step.n}: give the Failure invariant and a backticked Failure sweep command`);
+      }
+    }
+  }
   // a multi-repo plan: the aliases it declares, and where each one is (ws.repos)
   const declared = planRepos(text);
   let aliases = null;
@@ -987,6 +1004,7 @@ export function parsePlan(text, pathEnv, repo, ws = null, base = null) {
       id: `T-${s.n}`,
       title: s.title,
       plan_step: String(s.n),
+      ...(Object.keys(s.acceptance).length ? { acceptance: s.acceptance } : {}),
       step_text: s.text,
       names_text: s.names_text,
       // the paths the step declares, decided at parse time from the FULL step body (step_text is clipped)
