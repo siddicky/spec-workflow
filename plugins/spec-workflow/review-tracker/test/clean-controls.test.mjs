@@ -320,6 +320,28 @@ if (!HEAVY) {
       assert.match(source, /s01Out\("AC-\d+"/, `${name} prints its S01-OUT line`);
       assert.match(source, /bundle\.json/, `${name} writes a bundle.json`);
     }
+    // refused-state (AC-7) too: run it twice, each run prints one S01-OUT AC-7 line naming a fresh directory that holds a non-empty
+    // bundle.json and every file it lists, and the two runs name different directories
+    assert.match(fs.readFileSync(path.join(HERE, "refused-state.test.mjs"), "utf8"), /s01Out\("AC-7"/, "refused-state prints its S01-OUT line");
+    const base = fs.mkdtempSync(path.join(os.tmpdir(), "clean-controls-refused-"));
+    try {
+      const dirs = [];
+      for (const n of [1, 2]) {
+        const r = spawnSync(process.execPath, ["--test", "--test-reporter=tap", path.join(HERE, "refused-state.test.mjs")], { cwd: REPO, env: childEnv({ RT_S01_OUT: base }), encoding: "utf8", timeout: 900_000 });
+        assert.equal(r.status, 0, `refused-state run ${n}: ${r.stdout.slice(-800)}${r.stderr.slice(-400)}`);
+        const lines = r.stdout.split("\n").map((l) => /^\s*# (S01-OUT AC-7 .*)$/.exec(l)?.[1]).filter(Boolean);
+        assert.equal(lines.length, 1, `run ${n} printed exactly one S01-OUT AC-7 line: ${lines}`);
+        const m = /^S01-OUT AC-7 (\S+) (\S+) (clean|dirty|no-git)$/.exec(lines[0]);
+        assert.ok(m, lines[0]);
+        const dir = m[1];
+        assert.ok(path.isAbsolute(dir) && fs.realpathSync(dir).startsWith(fs.realpathSync(base)) && path.basename(dir).startsWith("s01-AC-7-"), `a fresh directory under the output base: ${dir}`);
+        const listed = JSON.parse(fs.readFileSync(path.join(dir, "bundle.json"), "utf8")).files;
+        assert.ok(fs.statSync(path.join(dir, "bundle.json")).size > 0 && listed.length > 1 && listed.includes("bundle.json"), "a non-empty bundle.json that lists files");
+        for (const f of listed) assert.ok(fs.statSync(path.join(dir, f)).size > 0, `${f} is listed and non-empty in ${dir}`);
+        dirs.push(dir);
+      }
+      assert.notEqual(dirs[0], dirs[1], "two runs name different directories");
+    } finally { fs.rmSync(base, { recursive: true, force: true }); }
     end();
   });
 

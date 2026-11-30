@@ -6,7 +6,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { MARKER, loadSaved, lockIsStale, obtain, runProblems, save, treeHash } from "./helpers/ordinary-cache.mjs";
+import { EXPECTED_ARTIFACTS, MARKER, loadSaved, lockIsStale, obtain, runProblems, save, treeHash } from "./helpers/ordinary-cache.mjs";
 
 const scratch = (t) => {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "ordinary-cache-")));
@@ -17,9 +17,11 @@ const scratch = (t) => {
 function makeRun(dir, extra = {}) {
   fs.mkdirSync(path.join(dir, "logs"), { recursive: true });
   fs.writeFileSync(path.join(dir, "logs", "a.log"), "a\n");
+  for (const f of EXPECTED_ARTIFACTS) { // every artifact the cache requires, whatever the manifest says
+    fs.mkdirSync(path.dirname(path.join(dir, f)), { recursive: true });
+    fs.writeFileSync(path.join(dir, f), f === "driver-result.json" ? '{"code":0}\n' : "x\n");
+  }
   fs.writeFileSync(path.join(dir, "summary.json"), "{}\n");
-  fs.writeFileSync(path.join(dir, "driver-result.json"), '{"code":0}\n');
-  fs.writeFileSync(path.join(dir, "driver-output.log"), "out\n");
   fs.writeFileSync(path.join(dir, "bundle.json"), JSON.stringify({ files: ["summary.json", "logs/a.log", ...(extra.files ?? [])] }));
   return dir;
 }
@@ -67,6 +69,36 @@ test("a saved run is read only on a hash match with its marker and a complete ru
     assert.equal(loadSaved(root, h), null, name);
   }
 });
+
+test("a saved run missing a required artifact is refused even when bundle.json does not list it, and the expected set is the 15 runs", (t) => {
+  const root = path.join(scratch(t), "cache");
+  const run = makeRun(path.join(scratch(t), "run"));
+  assert.equal(EXPECTED_ARTIFACTS.filter((f) => f.endsWith(".receipt.json")).length, 15, "one receipt per run of the driver's CANON list");
+  for (const f of ["summary.json", "bundle.json", "driver-result.json", "driver-output.log", "node-tests-root.tap", "node-tests-testdir.tap", "logs/shard-impl-seq/impl-seq.log", "property-zero-test-property-seed-101.rc", "impl-seq-gen2.sec"]) assert.ok(EXPECTED_ARTIFACTS.includes(f), f);
+  const cases = [
+    ["a per-seed receipt", "property-preflight-generation-model-seed-202.receipt.json"],
+    ["a shard log", "logs/shard-mutants/mutants.log"],
+    ["a node-tests TAP file", "node-tests-testdir.tap"],
+    ["an impl-seq exit code", "impl-seq-gen1.rc"],
+  ];
+  cases.forEach(([name, artifact], i) => {
+    const h = String(i + 1).repeat(64);
+    save(root, h, run, "run-m");
+    assert.ok(loadSaved(root, h), `${name}: complete before the damage`);
+    const dir = path.join(root, h);
+    // delete the artifact AND its bundle.json entry (it was never listed: the manifest lists only summary.json and logs/a.log)
+    fs.rmSync(path.join(dir, artifact));
+    const bundle = JSON.parse(fs.readFileSync(path.join(dir, "bundle.json"), "utf8"));
+    bundle.files = bundle.files.filter((f) => f !== artifact);
+    fs.writeFileSync(path.join(dir, "bundle.json"), JSON.stringify(bundle));
+    assert.equal(loadSaved(root, h), null, `${name}: refused`);
+    assert.ok(runProblems(dir, h).some((p) => p.startsWith(`${artifact} is missing`)), name);
+    // an emptied one is refused too
+    fs.writeFileSync(path.join(dir, artifact), "");
+    assert.equal(loadSaved(root, h), null, `${name}: emptied`);
+  });
+});
+
 const createHash = (s) => Buffer.from(s).toString("hex").padEnd(64, "0").slice(0, 64);
 
 test("save writes the marker last and replaces an earlier incomplete save", (t) => {

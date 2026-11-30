@@ -39,6 +39,28 @@ const size = (f) => { try { return fs.statSync(f).size; } catch { return 0; } };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const readJson = (f) => { try { return JSON.parse(fs.readFileSync(f, "utf8")); } catch { return null; } };
 
+// The artifacts every saved run must hold, fixed here in code and not read from the run's own bundle.json (a run that lost an artifact
+// from both the disk and its manifest is still incomplete). One entry per run of the driver's CANON list (15 runs), each with its
+// required outputs, plus the driver's four top-level files.
+const SHARDS = ["impl-seq", "mutants", "reliability", "orchestration", "state-dir", "experiment"];
+const PROPERTY_SUITES = ["zero-test-property", "preflight-generation-model"];
+const PROPERTY_SEEDS = [101, 202];
+const NODE_TESTS_RUNS = ["node-tests-root", "node-tests-testdir"];
+export const EXPECTED_RUN_IDS = Object.freeze([
+  ...SHARDS.map((s) => `shard-${s}`),
+  ...NODE_TESTS_RUNS, "node-test-glob-root",
+  ...PROPERTY_SUITES.flatMap((suite) => PROPERTY_SEEDS.map((seed) => `property-${suite}-seed-${seed}`)),
+  "impl-seq-gen1", "impl-seq-gen2",
+]);
+export const EXPECTED_ARTIFACTS = Object.freeze([
+  "summary.json", "bundle.json", "driver-result.json", "driver-output.log",
+  ...EXPECTED_RUN_IDS.flatMap((id) => [
+    `${id}.log`, `${id}.rc`, `${id}.sec`, `${id}.receipt.json`,
+    ...(id.startsWith("shard-") ? [`logs/${id}/${id.slice("shard-".length)}.log`] : []),
+    ...(NODE_TESTS_RUNS.includes(id) ? [`logs/${id}/node-tests.log`, `${id}.tap`] : []),
+  ]),
+]);
+
 // the problems of a saved run directory: empty when it is a complete run of this tree
 export function runProblems(dir, hash) {
   const marker = readJson(path.join(dir, MARKER));
@@ -46,7 +68,7 @@ export function runProblems(dir, hash) {
   if (marker.tree !== hash) return [`the marker names the tree ${marker.tree}, not ${hash}`];
   if (typeof marker.run_id !== "string" || !marker.run_id) return ["the marker names no run"];
   const problems = [];
-  for (const f of ["summary.json", "bundle.json", "driver-result.json", "driver-output.log"]) if (size(path.join(dir, f)) === 0) problems.push(`${f} is missing or empty`);
+  for (const f of EXPECTED_ARTIFACTS) if (size(path.join(dir, f)) === 0) problems.push(`${f} is missing or empty`);
   const bundle = readJson(path.join(dir, "bundle.json"));
   const listed = Array.isArray(bundle?.files) ? bundle.files : null;
   if (!listed || listed.length === 0) problems.push("bundle.json lists no files");
