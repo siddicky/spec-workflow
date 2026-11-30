@@ -375,20 +375,62 @@ function putSection(existing, slug, id, section) {
 }
 
 // ---- the publication lock: one exclusive lock file next to the two files, created with O_EXCL by the recorder that publishes and
-// held across the read-modify-write of both. The file records its holder: `<pid> <start ms> <token>`. A recorder publishes only
-// while it holds the lock it created itself. It never takes a lock over, breaks one, or ignores one, and it never retries after
-// an error: on any error other than EEXIST creating the lock, on a failure writing the holder record, on a lock whose holder
-// record cannot be read or parsed, and on a lock whose holder is gone or is this very process (it cannot release the lock while
-// this call waits), nothing is recorded or published and the reason names the lock file; a crashed recorder's lock is deleted by hand.
-// The one wait is for another live recorder that is publishing right now (a publication takes milliseconds): at most
-// LOCK_WAIT_MS on the monotonic clock, polling that holder's lock, never past it.
+// held across the whole recording (the write-ahead, the checker run and the final publication). The file records its holder:
+// `<pid> <start ms> <token>`. A recorder publishes only while it holds the lock it created itself. It never takes a lock over by
+// age, never breaks the lock of a running process, and never ignores one, and it never retries after an error: on any error other
+// than EEXIST creating the lock, on a failure writing the holder record, on a lock whose holder record cannot be read or parsed,
+// and on a lock held by this very process (it cannot release the lock while this call waits), nothing is recorded or published
+// and the reason names the lock file. The one exception is a lock whose holder record parses and whose pid is gone (ESRCH): it is
+// removed under a second exclusive lock, `<lock>.reclaim` (see reclaimStale), and the acquisition is retried.
+// The one wait is for another live recorder that holds the lock: at most LOCK_WAIT_MS on the monotonic clock, polling that
+// holder's lock, never past it. The lock spans the checker run, so entries of one slug are recorded one at a time (KI-56): a
+// second recording that starts while the first still runs exits `not recorded` once the wait is over.
 const LOCK_WAIT_MS = 5000;
 const sleepMs = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 const mono = () => Number(process.hrtime.bigint() / 1000000n);
 const alive = (pid) => {
   try { process.kill(pid, 0); return true; } catch (err) { return err.code === "EPERM"; }
 };
+const gone = (pid) => {   // the pid names no process: kill(pid, 0) fails with ESRCH
+  try { process.kill(pid, 0); return false; } catch (err) { return err?.code === "ESRCH"; }
+};
 class LockBlocked extends Error {}
+
+// Remove the lock of a holder that is gone. Only while holding `<lock>.reclaim`, an exclusive lock of its own (O_EXCL, holding this
+// process's holder record): under it the canonical lock is re-read and unlinked only if its bytes still equal the dead holder's
+// record. While that stale lock exists no creator can replace it (O_EXCL) and every remover holds the reclaim lock, so the re-read
+// and the unlink see the same file. A reclaim lock that already exists is another remover or a crashed one: not recorded, and the
+// operator deletes it. No rename is used. The caller retries the acquisition.
+function reclaimStale(lockFile, held, pid) {
+  const reclaimFile = `${lockFile}.reclaim`;
+  const blocked = (why) => new LockBlocked(`publication reclaim lock ${why}: ${reclaimFile}; delete it if no recorder is running`);
+  let fd;
+  try { fd = fs.openSync(reclaimFile, "wx"); } catch (err) {
+    throw blocked(err?.code === "EEXIST" ? "exists" : `unavailable (${err?.code ?? err?.message})`);
+  }
+  const mine = `${process.pid} ${Date.now()} ${crypto.randomBytes(6).toString("hex")}\n`;
+  try {
+    try { fs.writeSync(fd, mine); } catch (err) {
+      throw blocked(`unwritable (${err?.code ?? err?.message})`);
+    } finally {
+      try { fs.closeSync(fd); } catch { /* the holder record is written */ }
+    }
+    let now;
+    try { now = fs.readFileSync(lockFile, "utf8"); } catch (err) {
+      if (err?.code === "ENOENT") return;   // gone already
+      throw new LockBlocked(`publication lock unreadable: ${lockFile}; delete it if no recorder is running (${err?.code ?? err?.message})`);
+    }
+    seamStep("reclaim-reread");
+    if (now !== held) return;   // not the dead holder's record any more: read it afresh
+    try { fs.unlinkSync(lockFile); } catch (err) {
+      if (err?.code === "ENOENT") return;
+      throw new LockBlocked(`publication lock unreadable: ${lockFile}; delete it if no recorder is running (${err?.code ?? err?.message})`);
+    }
+    console.error(`guard-record: removed stale publication lock of pid ${pid} (not running)`);
+  } finally {
+    releaseLock(reclaimFile, mine);
+  }
+}
 
 // take the lock; returns the holder record, which releaseLock needs, or throws LockBlocked with the reason to record
 function acquireLock(lockFile) {
@@ -407,6 +449,10 @@ function acquireLock(lockFile) {
       const m = /^(\d+) (\d+)\b/.exec(held);
       if (!m) throw unreadable();
       const pid = Number(m[1]);
+      if (pid !== process.pid && gone(pid)) {
+        reclaimStale(lockFile, held, pid);
+        continue;
+      }
       if (pid === process.pid || !alive(pid) || mono() - begin > LOCK_WAIT_MS) {
         const since = new Date(Number(m[2]));
         const when = Number.isNaN(since.getTime()) ? m[2] : since.toISOString();
