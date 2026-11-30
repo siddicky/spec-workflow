@@ -307,6 +307,51 @@ function jsonAfter(text, from) {
   return null;
 }
 
+export function resumeNote(state, status, details) {
+  const wave = state.waves.at(-1);
+  return {
+    run_id: state.run_id, gate_run_id: state.gate_run_id ?? null, wave: state.wave,
+    revision: state.revision, heads: details.heads, previous_note: details.previous,
+    phase: state.status, pause: state.pause ?? null, dispatcher_lock: details.dispatcherLock,
+    gate: wave?.gate ? { status: wave.gate.status, cycle: wave.gate.cycle, unresolved: wave.gate.unresolved } : null,
+    tasks: state.tasks.filter((task) => !["done", "skipped"].includes(task.status)).map((task) => ({
+      id: task.id, status: task.status, review_rule: task.review_rule?.rule ?? null,
+      discoveries: (task.review_discoveries ?? []).map(({ id }) => id),
+    })),
+    known_issue_ids: (state.deferred_known_issues ?? []).map(({ known_issue_id }) => known_issue_id),
+    receipts: { ...wave?.merge?.runtime_evidence, ...state.final_manual_evidence },
+    lanes: state.lanes.filter((lane) => ["running", "checking", "attesting", "interrupted"].includes(lane.status))
+      .map((lane) => ({
+        id: lane.id, task: lane.task_id, attempt_id: lane.attempt_id ?? null,
+        status: status.lanes.find(({ id }) => id === lane.id)?.reported_status ?? lane.status,
+        result_path: lane.out_dir ? path.join(lane.out_dir, "result.json") : null,
+        attestation_path: lane.attest?.output_file ?? null,
+      })),
+    merge: wave?.merge_assigned ? { attempt_id: wave.merge_assigned.attempt_id, result_path: wave.merge_assigned.result_path } : null,
+    next_tools: status.next_actions.map(({ tool }) => tool),
+  };
+}
+
+export function parseDiscoveries(text) {
+  return String(text).split("\n").flatMap((line) => {
+    const match = line.trim().match(/^DISCOVERY:\s*([^|]+)\|([^|]+)\|(.+)$/i);
+    if (!match) return [];
+    const [trigger, consequence, evidence] = match.slice(1).map((part) => part.trim());
+    return trigger && consequence && evidence ? [{ trigger, consequence, evidence }] : [];
+  });
+}
+
+const PAUSED_REFUSES = /^(?:assign_lane_iteration|assign_lane_attest|assign_wave_merge|retry_wave_verification|open_wave_gate|route_wave)\b/;
+
+export function pausedHints(hints) {
+  return hints.flatMap((hint) => {
+    if (PAUSED_REFUSES.test(hint)) return [];
+    // Reset changes lane state. Re-read status after it and before assigning again.
+    const reset = hint.match(/^(reset_lane L-\d+) then assign_lane_iteration\b/);
+    return [reset?.[1] ?? hint];
+  });
+}
+
 // One entry per hint of impl_status.next that names a call. A hint that only says to wait for a running worker names no
 // call and has no entry. `replanTasks` holds the tasks whose replan signal is on: their next assignment needs the
 // orchestrator's grouping, so it is not mechanical.

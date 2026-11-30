@@ -46,6 +46,17 @@ test("seed 45 rejects a different paused assignment refusal", (t) => {
     return { status: result.status, output: `${result.stdout}\n${result.stderr}` };
   }
 
+  // KI-6 is fixed: a paused run now advertises only the reset half of the compound hint, so seed 45 passes without reaching it
+  const clean = run("clean");
+  assert.equal(clean.status, 0, clean.output);
+  assert.doesNotMatch(clean.output, /^KNOWN ISSUE KI-6 /m);
+
+  // restore the compound hint in the copy, which brings back the path KI-6 named: the driver tolerates the documented pause refusal
+  const hints = path.join(copy, "orchestration.mjs");
+  const hintSource = fs.readFileSync(hints, "utf8");
+  const split = "return [reset?.[1] ?? hint];";
+  assert.equal(hintSource.split(split).length, 2);
+  fs.writeFileSync(hints, hintSource.replace(split, () => "return [hint];"));
   const control = run("control");
   assert.equal(control.status, 0, control.output);
   assert.match(control.output, /^KNOWN ISSUE KI-6 .*seed 45 tape /m);

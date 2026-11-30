@@ -15,6 +15,13 @@ A spec-first pipeline for Claude Code. Each stage writes a file you approve befo
 
 `/spec-ralplan`, `/spec-ralph` and `/spec-pr-review` make paid lane calls, and `/spec-ralph` gives its executors a full shell. They run only when you call them or approve them in `/spec-flow`. There is no `disable-model-invocation` flag, because spec-flow has to be able to invoke them after your go-ahead.
 
+## 0.25.0 — Local workflow reliability changes (tracker 1.28.0)
+
+- Count fresh test execution for ordinary acceptance and surface masked runner failures.
+- Allow exact, agreed lane evidence and require gate triage of separate discoveries. Record protected path approvals, reproduction retirements, finding check replacements and deferred known-issue links.
+- Configure verification timeouts and exercise mapped container commands at preflight. Reuse deterministic unit output across claims during one deployment.
+- Bind structured final manual proof to the accepted merge and artifact. Record resume notes at wave boundaries.
+
 ## 0.23.0 — `/spec-environment` creates environment recipes (tracker 1.26.0)
 
 - **New command `/spec-environment <repo> | --workspace <root> [--plan <plan>] [--revise]`.** It surveys the repo, drafts an inline Compose recipe, shows it in full, writes `.spec-ralph/environment.json` on the operator's answer, then checks it, runs it once (setup commands and tools on the host, one deployment) and approves it after a full pass of that exact hash. A failed round is repaired and repeated; it stops and asks only after five failed rounds, when a fix would drop a service, tool or setup command or add a secret file, or when the repo's code cannot be built from the snapshot.

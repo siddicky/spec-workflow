@@ -45,7 +45,7 @@ function assertRefused(cmd, { title, reporter, log, exit }) {
   assert.equal(result.executed_count, 0, at);
   assert.equal(result.execution_status, "did_not_run", at);
   assert.equal(result.acceptance_valid, false, at);
-  assert.equal(result.acceptance_reason, "exits without running a test: zero executed tests", at);
+  assert.equal(result.acceptance_reason, cmd.length > 16_384 ? "command exceeds the shell parser input limit" : "exits without running a test: zero executed tests", at);
 }
 
 // the child: run one deep case against the logs the parent made, exit 0 when every assertion held

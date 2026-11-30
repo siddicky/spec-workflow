@@ -162,9 +162,9 @@ Rules every new test file in this plan follows (they apply to every step):
 
    Authoritative state is the tracker JSON minus those fields. Both impl-seq backends' `raw()` use this constant, replacing their inline deletes.
 
-   The module's comment classifies the `route_wave` proposal save (server/impl.mjs:3825) with its lines:
+   The module's comment classifies the `route_wave` proposal save (server/impl.mjs:3920) with its lines:
    - every `route_wave` refusal before that save throws before it;
-   - after it, the call can still be refused by a later Git lookup or the second save (:3869, :3889-3918), a post-save refusal window. Proposals saved there are authoritative, not diagnostic.
+   - after it, the call can still be refused by a later Git lookup or the second save (:3965, :3923-4013), a post-save refusal window. Proposals saved there are authoritative, not diagnostic.
 
    The window is known issue KI-1 (see the known-issues file) and gets no new mechanism. Document the allowlist in `docs/development.md`, one line per field with its source line.
 
@@ -178,14 +178,14 @@ Rules every new test file in this plan follows (they apply to every step):
    - a refused call leaves authoritative state byte-equal in a short in-process sequence and in a real-server call;
    - both mutants run through `mutants-run.mjs --only` in `inproc` mode and again in `real` mode. The authoritative one is killed in both. The diagnostic-only one survives in both. On the real backend the test reads the tracker before and after the refused call and requires that `events` and `revision` changed, that `ready_log` or `ready_ctx` changed (the ready-time path ran), and that no field outside `DIAGNOSTIC_FIELDS` changed (two-sided: the survival is not vacuous).
    Depends on: step 2, step 4, step 5
-   Builds on: `plugins/spec-workflow/review-tracker/server/review-tracker.mjs` (:449-463, :494-505), `plugins/spec-workflow/review-tracker/server/ready-time.mjs` (recordEvent), `plugins/spec-workflow/review-tracker/server/impl.mjs` (:3825, :3869, :3889-3918), `plugins/spec-workflow/review-tracker/test/impl-seq.mjs` (step 5), `plugins/spec-workflow/review-tracker/test/mutants-run.mjs` (step 4), `docs/development.md`
+   Builds on: `plugins/spec-workflow/review-tracker/server/review-tracker.mjs` (:449-463, :494-505), `plugins/spec-workflow/review-tracker/server/ready-time.mjs` (recordEvent), `plugins/spec-workflow/review-tracker/server/impl.mjs` (:3920, :3965, :3923-4013), `plugins/spec-workflow/review-tracker/test/impl-seq.mjs` (step 5), `plugins/spec-workflow/review-tracker/test/mutants-run.mjs` (step 4), `docs/development.md`
    Files: `plugins/spec-workflow/review-tracker/test/diagnostic-fields.mjs`, `plugins/spec-workflow/review-tracker/test/impl-seq.mjs`, `plugins/spec-workflow/review-tracker/test/mutants/refusal-writes-authoritative.json`, `plugins/spec-workflow/review-tracker/test/mutants/refusal-writes-diagnostic-only.json`, `plugins/spec-workflow/review-tracker/test/refused-state.test.mjs`, `docs/development.md`
 
 7. **History mutants.** Add a `history` set: one mutant per fixed defect, each the reverse of its fix, with a `fix: {commit, ref, defect}` field and an `expect` as in step 4. `mutants-run.mjs` accepts `--set history`, and `test-mutants.sh` runs tuning and then history. There are no GAPs: every history mutant must be killed. One that no suite kills is a failing test and stops the step: report it and ask for a spec amendment, never declare it. The required set:
    - `history-1199-closed-branch-merged`: reverts the branch retirement of 3a668af in closeTask (server/impl.mjs). Killed by impl-seq inproc, and corpus `seed-1199.json` fails on it.
    - `history-12684-gate-close-unverified`: reverts 41257a8's "a gate close that leaves acceptance checks no merge has run is a change". Killed by impl-seq inproc, and corpus `seed-12684.json` fails on it.
    - `history-ki22-pass-record-generation`: reverts 617f005's generation check in writePassRecord (server/environment.mjs:421-428). Killed by the existing contract test `plugins/spec-workflow/review-tracker/test/preflight-generation.test.mjs`, which exercises build authorization after a superseded preflight. The test is named in `expect.by.test`.
-   - `history-ki42-container-failure-refused`: reverts 617f005's container-failure branch (server/impl.mjs:4543). Killed by the existing contract test `plugins/spec-workflow/review-tracker/test/container-failed-iteration.test.mjs`, test named.
+   - `history-ki42-container-failure-refused`: reverts 617f005's container-failure branch (server/impl.mjs:4657). Killed by the existing contract test `plugins/spec-workflow/review-tracker/test/container-failed-iteration.test.mjs`, test named.
    - `history-ki53-node-zero-any-tag`: reverts 617f005's `nodeZero` rule (bin/check-delta.mjs:527) so a `static_assertion` Node TAP log with zero executed tests passes. Killed by zero-test-property, test named.
 
    A history mutant may share its `find` with a tuning one. It still exists, because its `fix` citation is the evidence of history.

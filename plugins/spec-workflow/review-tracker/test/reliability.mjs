@@ -104,7 +104,7 @@ try {
       ["cargo test", "test result: ok. 0 passed; 0 failed; 0 ignored\n", false],
       ["python -m unittest", "Ran 0 tests\n", false], ["bundle exec rspec", "0 examples, 0 failures\n", false],
       ["go test ./...", "ok  \tgithub.com/x/y\t0.003s\nok  \tgithub.com/x/z\t0.004s\n", true],
-      ["go test ./...", "ok  \tgithub.com/x/y\t(cached)\n", true],
+      ["go test ./...", "ok  \tgithub.com/x/y\t(cached)\n", false],
       ["go test -v ./...", "=== RUN   TestA\n--- PASS: TestA (0.00s)\nPASS\nok  \tgithub.com/x/y\t0.003s\n", true],
       ["go test ./...", "ok  \tgithub.com/x/y\t0.003s [no tests to run]\n?   \tgithub.com/x/z\t[no test files]\n", false],
       ["go test -list . ./...", "TestA\nTestB\nok  \tgithub.com/x/y\t0.002s\n", false],

@@ -41,7 +41,7 @@ const pathEnv = execSync(`zsh -lc 'printf %s "$PATH"'`).toString();
     ...(ws ? { workspace: ws.root, repos: Object.fromEntries((r.repos ?? []).map((a) => [a, ws.repos[a]])) } : {}),
     every_wave_merge: [...r.verification.map((v) => v.cmd), ...r.mergeChecks.map((m) => `${m.ac}: ${m.cmd}`)],
     verification_bullets_skipped: r.skippedVerification,
-    tasks: r.tasks.map((t) => ({ id: t.id, title: t.title, ...(t.repo !== undefined ? { repo: t.repo } : {}), depends_on: t.depends_on, checks: t.local_checks.map((c) => `${c.ac}: ${c.cmd}`), attest_only: t.attest_only, ...(t.step_text.length >= STEP_CLIP ? { clipped: `step text cut at ${STEP_CLIP} chars; lanes and attesters see only that` } : {}) })),
+    tasks: r.tasks.map((t) => ({ id: t.id, title: t.title, ...(t.acceptance ? { acceptance: t.acceptance } : {}), ...(t.repo !== undefined ? { repo: t.repo } : {}), depends_on: t.depends_on, checks: t.local_checks.map((c) => `${c.ac}: ${c.cmd}`), attest_only: t.attest_only, ...(t.step_text.length >= STEP_CLIP ? { clipped: `step text cut at ${STEP_CLIP} chars; lanes and attesters see only that` } : {}) })),
     // tasks route_wave can start at once (no dependencies), in plan order; the first wave takes up to max_lanes of
     // them that declare no shared file
     wave_1: r.tasks.filter((t) => !t.depends_on.length).map((t) => t.id),

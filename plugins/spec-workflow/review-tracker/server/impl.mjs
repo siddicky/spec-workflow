@@ -282,6 +282,10 @@ function parseSteps(lines) {
     const bold = s.first.match(/\*\*(.+?)\*\*/);
     const full = s.body.join("\n").trim();
     const meta = stepMeta(s.body);
+    const acceptance = Object.fromEntries(s.body.flatMap((line) => {
+      const field = bareLine(line).match(/^(Acceptance condition|Falsifying example|Failure invariant|Failure sweep):/i);
+      return field ? [[field[1].toLowerCase().replace(/ /g, "_"), labelValue(line)]] : [];
+    }));
     let text = full.slice(0, STEP_CLIP);
     // a clip that lands inside a line leaves a fragment of it (a "Builds on:" bullet cut to "- `lib/in"): drop the fragment so the
     // text only ever holds whole lines; a routing line it held comes back whole through the re-append below
@@ -294,6 +298,7 @@ function parseSteps(lines) {
       n: s.n,
       title: (bold ? bold[1] : s.first).replace(/[.:\s]+$/, "").slice(0, 160),
       text,
+      acceptance,
       // what the step names files with, decided here from the FULL body (before the clip and the lost-lines re-append, which can
       // split a "Builds on:" value): the body minus every "Builds on:" line and its bullet continuation lines
       names_text: withoutBuildsOn(full),
@@ -804,6 +809,34 @@ export function previewBase(repo) {
 // each step is bound to its repo, each check resolved, linted and run in its repo; `repo` is then unused.
 // `base` is the commit "Builds on:" paths are checked in (PD-12): a commit for a single-repo plan, {alias: commit} for a
 // multi-repo plan. Without it the rule is not applied (a caller with no repo to look in).
+export function findingCheckReplacementMatches(original, baseline, fixed, source) {
+  if (!original || !baseline || !fixed || !source || baseline.outcome !== "verified" ||
+      !["verified", "contradicted"].includes(fixed.outcome)) return false;
+  return original.claim === baseline.claim && baseline.claim === fixed.claim &&
+    baseline.service === fixed.service && isDeepStrictEqual(baseline.argv, fixed.argv) &&
+    baseline.expected !== fixed.expected && original.environment_sha256 === baseline.environment_sha256 &&
+    baseline.environment_sha256 === fixed.environment_sha256 && isDeepStrictEqual(original.source, baseline.source) &&
+    isDeepStrictEqual(fixed.source, source) && !isDeepStrictEqual(baseline.source, fixed.source);
+}
+
+export function reproSuccessorProblem(original, successor) {
+  if (!successor || original.id === successor.id || successor.status !== "verified") {
+    return "successor must be a distinct verified reproduction";
+  }
+  if (successor.repo !== original.repo || !original.reviewed_sha ||
+      successor.verified_on?.sha !== original.reviewed_sha) {
+    return "successor must be verified on the original reviewed source and repo";
+  }
+  return null;
+}
+
+export function knownIssuePresent(text, id) {
+  return String(text ?? "").split("\n").some((line) => {
+    const cells = line.split("|").map((cell) => cell.trim());
+    return cells[0] === "" && cells[1] === id && cells.length >= 4 && cells.at(-1) === "";
+  });
+}
+
 export function parsePlan(text, pathEnv, repo, ws = null, base = null) {
   // The login PATH is fixed for this parse. Explicit paths still resolve against each check's repo.
   const commandCache = new Map();
@@ -816,6 +849,18 @@ export function parsePlan(text, pathEnv, repo, ws = null, base = null) {
   const stepNums = new Set(steps.map((s) => s.n));
   const acs = [];
   const warnings = [];
+  const declaredAcceptance = steps.some((step) => Object.keys(step.acceptance).length > 0);
+  for (const step of steps) {
+    const { acceptance_condition, falsifying_example, failure_invariant, failure_sweep } = step.acceptance;
+    if (declaredAcceptance && (!acceptance_condition || !falsifying_example)) {
+      warnings.push(`step ${step.n}: give one Acceptance condition and its Falsifying example`);
+    }
+    if (Object.hasOwn(step.acceptance, "failure_invariant") || Object.hasOwn(step.acceptance, "failure_sweep")) {
+      if (!failure_invariant || !failure_sweep || !spansOf(failure_sweep).length) {
+        warnings.push(`step ${step.n}: give the Failure invariant and a backticked Failure sweep command`);
+      }
+    }
+  }
   // a multi-repo plan: the aliases it declares, and where each one is (ws.repos)
   const declared = planRepos(text);
   let aliases = null;
@@ -987,6 +1032,7 @@ export function parsePlan(text, pathEnv, repo, ws = null, base = null) {
       id: `T-${s.n}`,
       title: s.title,
       plan_step: String(s.n),
+      ...(Object.keys(s.acceptance).length ? { acceptance: s.acceptance } : {}),
       step_text: s.text,
       names_text: s.names_text,
       // the paths the step declares, decided at parse time from the FULL step body (step_text is clipped)
@@ -1050,18 +1096,19 @@ const taskPaths = (task) => Array.isArray(task.files) ? task.files : declaredPat
 
 // Edits that fail the iteration: a check's own program script modified or deleted, or a file under a
 // protected path changed, unless the step names it (the literal stepNames match: no model judges intent).
-export function tamperFailures(result, task, protectedPaths) {
+export function tamperFailures(result, task, protectedPaths, approvedPaths = []) {
+  const approved = new Set(approvedPaths);
   const out = [];
   const seen = new Set();
   for (const m of result.check_inputs_modified ?? []) {
-    if (!m.is_program || seen.has(m.path) || taskNames(task, m.path)) continue;
+    if (!m.is_program || seen.has(m.path) || taskNames(task, m.path) || approved.has(m.path)) continue;
     seen.add(m.path);
     out.push({ ac: m.ac, cmd: m.cmd, exit: "script-modified", path: m.path, reason: `check script ${m.path} was ${m.status === "D" ? "deleted" : "modified"}` });
   }
   const res = (protectedPaths ?? []).map((g) => [g, globToRe(g)]);
   for (const f of result.changed_files ?? []) {
     const hit = res.find(([, re]) => re.test(f.path));
-    if (!hit || seen.has(f.path) || taskNames(task, f.path)) continue;
+    if (!hit || seen.has(f.path) || taskNames(task, f.path) || approved.has(f.path)) continue;
     seen.add(f.path);
     out.push({ ac: null, cmd: `protected path ${hit[0]}`, exit: "protected-path", path: f.path, reason: `protected file ${f.path} was ${f.status === "A" ? "added" : f.status === "D" ? "deleted" : "modified"}` });
   }
@@ -1377,7 +1424,9 @@ export function registerImplTools(tools, H) {
   function launchCommand(s, spec) {
     if (!spec) return null;
     if (typeof spec === "string") return spec;
-    const args = [...spec.args, "--path-env", s.path_env];
+    const timeout = s.check_timeout_sec;
+    const args = [...spec.args, "--path-env", s.path_env,
+      ...(timeout && ["lane-iter.mjs", "wave-merge.mjs"].includes(spec.bin) ? ["--check-timeout-sec", String(timeout)] : [])];
     return `node ${H.shq(path.join(SERVER_ROOT, "bin", spec.bin))} ${args.map(H.shq).join(" ")} > ${H.shq(spec.out)} 2> ${H.shq(spec.err)}`;
   }
   const { ToolError } = H;
@@ -1481,6 +1530,7 @@ export function registerImplTools(tools, H) {
       if (required.problem) { qualifying = []; environmentProblem = required.problem; }
       else qualifying = all.filter((item) => item.environment_sha256 === required.hash);
     }
+    qualifying = qualifying.filter((item) => Orb.manualReceiptMatches(s.runtime?.manual_checks?.[item.claim] ?? s.finding_check_replacements?.[item.claim]?.definition, item));
     const latest = new Map();
     for (const item of qualifying.sort((a, b) => a.finished_at.localeCompare(b.finished_at))) latest.set(item.claim, item);
     const missing = claims.filter((claim) => latest.get(claim)?.outcome !== "verified");
@@ -1491,8 +1541,15 @@ export function registerImplTools(tools, H) {
   // PD-5: a claim with a reason stored at creation needs no receipt, wherever a new-rules run requires receipts
   const needsReceipt = (s, claims) => claims.filter((claim) => !Object.hasOwn(s.proof_reasons ?? {}, claim));
 
+  const finalManualClaims = (s) => Object.entries(s.runtime?.manual_checks ?? {})
+    .filter(([, procedure]) => procedure?.phase === "final").map(([claim]) => claim);
+  const withoutFinalManual = (s, claims) => {
+    const final = new Set(finalManualClaims(s));
+    return claims.filter((claim) => !final.has(claim));
+  };
+
   const requireRuntimeClaims = (s, target, claims) => {
-    claims = needsReceipt(s, claims);
+    claims = needsReceipt(s, target.key.startsWith("lane:") ? withoutFinalManual(s, claims) : claims);
     if (!s.runtime || !claims.length) return {};
     const current = runtimeReceiptSet(s, target, claims);
     if (current.missing.length) {
@@ -1512,7 +1569,7 @@ export function registerImplTools(tools, H) {
   // wins over a failure, so a claim that still needs a manual check never turns into a failed iteration.
   // -> { evidence } when every claim is proven, or { failures: [{ claim, service, argv, exit_code, reason, image, evidence_id }] }
   const laneRuntimeVerdict = (s, target, claims) => {
-    claims = needsReceipt(s, claims);
+    claims = needsReceipt(s, withoutFinalManual(s, claims));
     if (!s.runtime || !claims.length) return { evidence: {} };
     const current = runtimeReceiptSet(s, target, claims);
     const blocked = current.missing.filter((claim) => current.latest.get(claim)?.outcome === "blocked");
@@ -1533,8 +1590,9 @@ export function registerImplTools(tools, H) {
     let deployment;
     try {
       deployment = await startDeployment(s, target, {});
+      const proofBatch = new Map();
       for (const claim of configured) {
-        await H.runtimeStore.check(s.run_id, { ...s.runtime.checks[claim], claim, verdict: "verified", deployment_id: deployment.deployment_id });
+        await H.runtimeStore.check(s.run_id, { ...s.runtime.checks[claim], claim, verdict: "verified", deployment_id: deployment.deployment_id }, s.claim_check_ceiling_sec, proofBatch);
       }
     } catch (err) { throw new ToolError(`OrbStack verification blocked: ${err.message}`); }
     finally { if (deployment) await H.runtimeStore.stop(s.run_id, deployment.deployment_id).catch((err) => { throw new ToolError(err.message); }); }
@@ -2551,7 +2609,7 @@ export function registerImplTools(tools, H) {
     const rules2 = !H.legacyRules?.();
     const all = [
       ...problems,
-      ...runtimeProblems(cfg.runtime, cfg.requireRuntimeCoverage || rules2, parsed, rules2 && isObject(cfg.unprovable) ? cfg.unprovable : null, rules2),
+      ...runtimeProblems(cfg.runtime, cfg.requireRuntimeCoverage || rules2, parsed, rules2 && isObject(cfg.unprovable) ? cfg.unprovable : null, rules2, cfg.claimCheckCeiling),
       ...(rules2 ? newRulesProblems(cfg, parsed, repos) : []),
     ];
     // PD-4: with nothing else wrong, a build starts only after a preflight that passed for this recipe, base commit, path_env
@@ -2570,7 +2628,7 @@ export function registerImplTools(tools, H) {
       const head = git(repo, ["rev-parse", "--verify", "HEAD"], { allowFail: true });
       // the record's token must still be the repo's current one: a newer preflight or a creation replaced it otherwise (PD-1)
       const current = currentPassGeneration(stateDir, repo);
-      if (!(pass && current && pass.generation === current && pass.recipe_sha256 === recipeOf(repo).sha256 && pass.base_commit === head && pass.path_env === cfg.pathEnv && isDeepStrictEqual(pass.repos, set)))
+      if (!(pass && current && pass.generation === current && pass.recipe_sha256 === recipeOf(repo).sha256 && pass.base_commit === head && pass.path_env === cfg.pathEnv && isDeepStrictEqual(pass.repos, set) && (!cfg.preflightVerification || pass.verification_digest === verificationDigest(cfg, parsed))))
         problems.push(`${label}: no preflight pass matches the current recipe, base commit, path_env and set of repos; run preflight_impl_run with the same arguments first`);
     }
     return problems;
@@ -2731,11 +2789,21 @@ export function registerImplTools(tools, H) {
 
   // The preflight's environment checks (PD-4, PD-10), run when a new-rules request has no build problem. A full pass writes
   // the pass record of every repo, for this recipe hash, base commit, path_env and set of repos.
-  async function environmentChecks(cfg, repos, workspaceRoot) {
+  const verificationDigest = (cfg, parsed) => sha256(JSON.stringify({
+    plan: cfg.planSha, commands: parsed.verification, checks: cfg.runtime?.checks,
+    hostTimeout: cfg.checkTimeout, claimCeiling: cfg.claimCheckCeiling,
+  }));
+
+  async function environmentChecks(cfg, repos, workspaceRoot, parsed) {
     const stateDir = stateDirFor(process.env);
     // Direct launches keep deployment state with the run index and recipe approvals in the CLI state directory.
+    const definitions = cfg.runtime?.checks ?? {};
+    const verification = cfg.preflightVerification ? parsed.verification.map(({ cmd }) => ({
+      cmd, definition: definitions[Orb.commandClaim(cmd)],
+    })) : [];
     const result = await runEnvironmentPreflight({
-      repos, pathEnv: cfg.pathEnv, stateDir, deploymentStateDir: H.stateDir, workspaceRoot,
+      repos, pathEnv: cfg.pathEnv, stateDir, deploymentStateDir: H.stateDir, workspaceRoot, verification,
+      claimCeiling: cfg.claimCheckCeiling,
     });
     const environment = [...result.environment];
     if (result.ok) {
@@ -2751,7 +2819,7 @@ export function registerImplTools(tools, H) {
           const generation = cfg.generations?.[recipeRoot(repo)];
           let record = null;
           try {
-            record = writePassRecord(stateDir, repo, { recipe_sha256: result.recipes[alias], base_commit: result.base[alias], path_env: cfg.pathEnv, repos: Object.values(repos) }, generation);
+            record = writePassRecord(stateDir, repo, { recipe_sha256: result.recipes[alias], base_commit: result.base[alias], path_env: cfg.pathEnv, repos: Object.values(repos), ...(cfg.preflightVerification ? { verification_digest: verificationDigest(cfg, parsed) } : {}) }, generation);
           } catch { /* a record that cannot be written is no pass */ }
           if (record) written.push({ repo, generation });
           else replaced.push(alias);
@@ -2780,7 +2848,7 @@ export function registerImplTools(tools, H) {
     ...parsed.tasks.filter((t) => t.source === "plan" && !parsed.acs.some((a) => a.steps.includes(Number(t.plan_step)))).map((t) => t.id),
   ];
 
-  function runtimeProblems(runtime, requireCoverage, parsed, reasons = null, strict = false) {
+  function runtimeProblems(runtime, requireCoverage, parsed, reasons = null, strict = false, ceiling) {
     const problems = [];
     if (!runtime && parsed.manualVerification.length) problems.push("manual Verification claims require a runtime receipt procedure");
     if (runtime) {
@@ -2792,7 +2860,7 @@ export function registerImplTools(tools, H) {
       const manual = runtime.manual_checks ?? {};
       if (!manual || typeof manual !== "object" || Array.isArray(manual)) problems.push("runtime.manual_checks must map claims to procedures");
       for (const [claim, definition] of Object.entries(checks)) {
-        const problem = Orb.claimCheckProblem({ ...definition, claim, verdict: "verified" });
+        const problem = Orb.claimCheckProblem({ ...definition, claim, verdict: "verified" }, ceiling);
         if (problem) problems.push(`runtime.checks[${claim}]: ${problem}`);
       }
       for (const id of parsed.manualVerification) {
@@ -2800,7 +2868,12 @@ export function registerImplTools(tools, H) {
         if (Object.hasOwn(checks, id)) problems.push(`${id} is declared manual and cannot have an automatic check`);
       }
       for (const [claim, procedure] of Object.entries(manual)) {
-        if (typeof procedure !== "string" || !procedure.trim()) problems.push(`runtime.manual_checks[${claim}] needs a receipt procedure`);
+        if (typeof procedure === "string" && procedure.trim()) continue;
+        const validPhase = procedure?.phase === "final" || procedure?.phase === "each_merge";
+        const problem = validPhase ? Orb.claimCheckProblem({ ...procedure, claim }, ceiling) : "a receipt procedure with phase final or each_merge is required";
+        if (problem) problems.push(`runtime.manual_checks[${claim}]: ${problem}`);
+        if (procedure?.phase === "final" && !procedure.artifact_path) problems.push(`runtime.manual_checks[${claim}]: the final artifact path is required`);
+        if (Object.hasOwn(checks, claim)) problems.push(`${claim} cannot have both manual and automatic check definitions`);
       }
     }
     // a new-rules build names every uncovered claim even when `runtime` is missing (strict), so the list is complete
@@ -2858,6 +2931,9 @@ export function registerImplTools(tools, H) {
     executor_advisor_model: cfg.executorAdvisorModel ?? null,
     executor_effort: cfg.executorEffort ?? null,
     executor_timeout_sec: cfg.executorTimeout,
+    check_timeout_sec: cfg.checkTimeout,
+    claim_check_ceiling_sec: cfg.claimCheckCeiling,
+    discretionary_wave_budget: cfg.discretionaryBudget,
     repro_handoff: cfg.reproHandoff !== false,
     gate_run_id: null,
     wave: 0,
@@ -2932,7 +3008,7 @@ export function registerImplTools(tools, H) {
     const problems = runtimeProblems(s.runtime, cfg.requireRuntimeCoverage, {
       tasks: s.tasks, acs: s.acs, verification: s.verification,
       skippedVerification: s.skipped_verification ?? [], manualVerification: s.manual_verification ?? [],
-    }, isObject(s.proof_reasons) ? s.proof_reasons : null);
+    }, isObject(s.proof_reasons) ? s.proof_reasons : null, s.rules === 2, s.claim_check_ceiling_sec);
     if (problems.length) throw new ToolError(problems.join("\n"));
   }
 
@@ -3003,7 +3079,7 @@ export function registerImplTools(tools, H) {
       }
       const out = { ready: !problems.length, problems, warnings: parsed.warnings };
       // a new-rules request with no build problem has its environment checked end to end: one deployment for the request
-      if (!problems.length && !H.legacyRules?.()) Object.assign(out, await environmentChecks(cfg, repos, root));
+      if (!problems.length && !H.legacyRules?.()) Object.assign(out, await environmentChecks(cfg, repos, root, parsed));
       return out;
     }
     checkBuild(cfg, parsed, repos);
@@ -3141,6 +3217,10 @@ export function registerImplTools(tools, H) {
           type: "object",
           description: "MCP servers every lane gets (lanes run with --strict-mcp-config, so nothing else loads — notably not this tracker). Default: a headless, isolated Playwright per lane. Entries merge over the default; a null value drops a server. ${QA_DIR} and ${PORT} in args/env are filled per lane.",
         },
+        discretionary_wave_budget: { type: "integer", minimum: 0, maximum: 50 },
+        preflight_verification: { type: "boolean" },
+        check_timeout_sec: { type: "integer", minimum: 1, maximum: 86400 },
+        claim_check_ceiling_sec: { type: "integer", minimum: 120, maximum: 86400 },
         min_server_version: { type: "string", description: "refuse (creating nothing) when this tracker server is older, e.g. \"1.10.0\": a reinstalled plugin is live only in a new session" },
       },
     },
@@ -3187,6 +3267,9 @@ export function registerImplTools(tools, H) {
       const attesterEffort = params.attester_effort ?? BUILD_EFFORT[attester];
       if (attesterEffort !== undefined && effortError(attester, attesterEffort)) throw new ToolError(`attester_effort: ${effortError(attester, attesterEffort)}`);
       const executorTimeout = cap(params.executor_timeout_sec, "executor_timeout_sec", 1800, 1, 86400);
+      const checkTimeout = cap(params.check_timeout_sec, "check_timeout_sec", 600, 1, 86400);
+      const discretionaryBudget = cap(params.discretionary_wave_budget, "discretionary_wave_budget", 0, 0, 50);
+      const claimCheckCeiling = cap(params.claim_check_ceiling_sec, "claim_check_ceiling_sec", 600, 120, 86400);
       const executorEffort = params.executor_effort ?? BUILD_EFFORT[executor];
       if (executorEffort !== undefined && effortError(executor, executorEffort)) throw new ToolError(`executor_effort: ${effortError(executor, executorEffort)}`);
       const executorModel = params.executor_model;
@@ -3243,9 +3326,10 @@ export function registerImplTools(tools, H) {
       if (!/^>\s*Status:\s*APPROVED by user\b/m.test(planText.split("\n").slice(0, 12).join("\n")))
         throw new ToolError(`plan status is not "APPROVED by user" (checked the first lines of ${planPath})`);
       const planSha = sha256(planText);
-      const cfg = { runtime, reviewPolicy: params.review_policy ?? "standard", reviewBoundary: params.review_boundary_interval ?? 2, reviewContract: params.review_contract_version ?? 1, experiment, planPath, planText, planSha, pathEnv, waveCap, laneIterCap, maxLanes, lightGateMax, executor, attester, attesterEffort, executorEffort, executorModel, executorAdvisorModel, executorTimeout, gateLanes, qaServers, replanAfter, unattended };
+      const cfg = { runtime, reviewPolicy: params.review_policy ?? "standard", reviewBoundary: params.review_boundary_interval ?? 2, reviewContract: params.review_contract_version ?? 1, experiment, planPath, planText, planSha, pathEnv, waveCap, laneIterCap, maxLanes, lightGateMax, executor, attester, attesterEffort, executorEffort, executorModel, executorAdvisorModel, executorTimeout, checkTimeout, claimCheckCeiling, discretionaryBudget, gateLanes, qaServers, replanAfter, unattended };
       cfg.reproHandoff = reproHandoff;
       cfg.preflight = preflight;
+      cfg.preflightVerification = params.preflight_verification === true;
       cfg.generations = generations ?? {};
       cfg.requireRuntimeCoverage = params.require_runtime_coverage === true;
       cfg.unprovable = params.unprovable;
@@ -3303,7 +3387,7 @@ export function registerImplTools(tools, H) {
         const problems = buildProblems(cfg, parsed, repos);
         const out = { ready: !problems.length, problems, warnings: parsed.warnings };
         // a new-rules request with no build problem has its environment checked end to end
-        if (!problems.length && !H.legacyRules?.()) Object.assign(out, await environmentChecks(cfg, repos, null));
+        if (!problems.length && !H.legacyRules?.()) Object.assign(out, await environmentChecks(cfg, repos, null, parsed));
         return out;
       }
       checkBuild(cfg, parsed, repos);
@@ -3546,6 +3630,16 @@ export function registerImplTools(tools, H) {
   // both ask here, so the hint offers `complete` exactly when the close accepts it. A change the latest recorded
   // merge did not run with refuses it whatever else is open; so does any open task (its work, checks or findings
   // are still owed: route it, or resolve_task it).
+  function knownIssueBlockers(s, wave) {
+    return (s.deferred_known_issues ?? []).flatMap((entry) => {
+      const head = mergedHead(s, wave, entry.repo);
+      const text = head && git(repoPath(s, entry.repo), ["show", `${head}:${entry.file}`], { allowFail: true });
+      return knownIssuePresent(text, entry.known_issue_id) ? [] : [
+        `${entry.finding_id} is deferred as ${entry.known_issue_id}, but ${entry.file} has no matching row on the merged revision`,
+      ];
+    });
+  }
+
   const completeBlockers = (s) => {
     const w = curWave(s);
     if (openRemoteHolds(s).length) return ["publication evidence held — resolve_remote_hold"];
@@ -3569,12 +3663,13 @@ export function registerImplTools(tools, H) {
     }
     if (s.runtime && w.merge.all_checks_passed && !w.merge.conflicts.length && !w.merge.errors?.length) {
       try {
-        const claims = [...new Set([...Orb.runtimeClaims(s.acs, [...s.acs, ...s.verification]), ...(s.manual_verification ?? []), ...Object.keys(w.merge.runtime_evidence ?? {}), ...uncheckedPlanSteps(s).map((task) => task.id)])];
+        const claims = [...new Set([...Orb.runtimeClaims(s.acs, [...s.acs, ...s.verification]), ...(s.manual_verification ?? []), ...Object.keys(w.merge.runtime_evidence ?? {}), ...finalManualClaims(s), ...uncheckedPlanSteps(s).map((task) => task.id)])];
         requireRuntimeClaims(s, implRuntimeTarget(s), claims);
       } catch (err) { out.push(err.message); }
     }
     if (!w.merge.all_checks_passed) out.push("the latest merge has failing checks");
     if (w.merge.conflicts.length || (w.merge.errors ?? []).length) out.push("the latest merge had conflicts or errors");
+    out.push(...knownIssueBlockers(s, w));
     if (w.gate.status !== "OPEN") out.push(`the latest gate cycle is ${w.gate.status}, not OPEN`);
     const deferredNow = w.merge.deferred_merge_checks ?? [];
     if (deferredNow.length) out.push(`the latest merge skipped the checks of ACs whose steps have not landed: ${deferredNow.map((c) => c.ac).join(", ")}`);
@@ -3825,9 +3920,10 @@ export function registerImplTools(tools, H) {
       H.saveRun(s); // proposals survive a refused or blocked routing (F-008)
 
       const waveN = s.wave + 1;
+      const { base, bases } = routedFrom(s);
       const rows = cands
         // a workspace run keeps lanes off the same file of the same repo: api:src/x.ts and web:src/x.ts do not clash
-        .map((t) => ({ task: t, paths: taskPaths(t).map((p) => (multi(s) ? `${taskRepo(s, t)}:${p}` : p)), outcome: null, reason: "" }))
+        .map((t) => ({ task: t, paths: [...taskPaths(t), ...(t.protected_edits ?? []).filter((edit) => edit.base_sha === (bases?.[taskRepo(s, t)] ?? base)).map((edit) => edit.path)].map((p) => (multi(s) ? `${taskRepo(s, t)}:${p}` : p)), outcome: null, reason: "" }))
         .sort((a, b) => (REPAIR_SOURCES.has(b.task.source) ? 1 : 0) - (REPAIR_SOURCES.has(a.task.source) ? 1 : 0) || taskNum(a.task) - taskNum(b.task));
       const picked = [];
       const clashes = [];
@@ -3886,7 +3982,6 @@ export function registerImplTools(tools, H) {
         };
       }
 
-      const { base, bases } = routedFrom(s);
       s.wave = waveN;
       s.cycle = waveN;
       const wave = {
@@ -4270,7 +4365,10 @@ export function registerImplTools(tools, H) {
   tools.assign_lane_iteration = {
     description:
       "Optional executor_timeout_sec overrides this assignment only and requires executor_timeout_reason. Optional operator_note is guidance for this assignment only, persisted in lane.operator_notes and shown to every reviewer and the final report; it exempts no checks. Assign the next execute->check iteration of a picked task. A pending/returned task with no active lane gets a NEW lane (iterations 0, branch spec-ralph/<slug>-<run8>/<task>-l<n>, starting from the task's last_branch when it has one). `iteration` is the lane's run number (the iter-<n> directory). Refuses while an iteration is in flight, while the lane awaits attestation, or when the lane is at lane_iter_cap. A merge-conflict task's lane starts from the integration head and merges the conflicting branch --no-commit. Writes the prompt/checks files and returns the lane-iter command to launch as a background Bash task. When the task holds reproductions (repro_handoff, default true) they go to lane-iter in repros.json (the answer's repros {to_verify, carried, not_kept}): a proposed one is written into the worktree and run on the lane's commit before the executor runs, and is kept (status 'verified') only when it exits non-zero because a test failed (not a timeout, exit 126/127, a runner that found no test, an infrastructure failure, a command naming a missing test file, or no failure output), else removed and 'rejected' with the reason; a verified one is put back when the worktree lacks it and run; the executor's prompt gets a Reproductions section (verified ones as checks it must make pass, rejected ones as findings in prose) and each verified one is a check of the iteration that must pass.",
-    schema: { type: "object", required: ["run_id", "task_id"], properties: { run_id: { type: "string" }, task_id: { type: "string" }, executor_timeout_sec: { type: "integer", minimum: 1, maximum: 86400 }, executor_timeout_reason: { type: "string", maxLength: 2000, description: "required with executor_timeout_sec" }, operator_note: { type: "string", maxLength: 8000, description: "guidance for this assignment only; persisted and shown to reviewers, never exempts checks" } } },
+    schema: { type: "object", required: ["run_id", "task_id"], properties: { run_id: { type: "string" }, task_id: { type: "string" }, review_rule: {
+      type: "object", required: ["rule", "command", "fails_with", "passes_with"],
+      properties: { rule: { type: "string" }, command: { type: "string" }, fails_with: { type: "string" }, passes_with: { type: "string" } },
+    }, executor_timeout_sec: { type: "integer", minimum: 1, maximum: 86400 }, executor_timeout_reason: { type: "string", maxLength: 2000, description: "required with executor_timeout_sec" }, operator_note: { type: "string", maxLength: 8000, description: "guidance for this assignment only; persisted and shown to reviewers, never exempts checks" } } },
     run(params) {
       if (params.operator_note !== undefined) H.requireString(params.operator_note, "operator_note", { max: 8000 });
       if (params.executor_timeout_sec !== undefined) {
@@ -4285,6 +4383,18 @@ export function registerImplTools(tools, H) {
       noAbort(s);
       noPause(s);
       const task = taskOf(s, params.task_id);
+      if (params.review_rule !== undefined) {
+        const rule = params.review_rule;
+        for (const field of ["rule", "command", "fails_with", "passes_with"]) {
+          H.requireString(rule?.[field], `review_rule.${field}`, { max: 2000 });
+          if (rule[field].includes("\n")) throw new ToolError(`review_rule.${field} must be one line`);
+        }
+        const contract = { rule: rule.rule, command: rule.command, fails_with: rule.fails_with, passes_with: rule.passes_with };
+        if (contract.fails_with === contract.passes_with) throw new ToolError("the failing and passing observations must differ");
+        if (!task.local_checks.some((check) => check.cmd === contract.command && !isDelta(check))) throw new ToolError("review rule must select an approved local check");
+        if (task.review_rule && !isDeepStrictEqual(task.review_rule, contract)) throw new ToolError("this task already has an agreed review rule");
+        task.review_rule = contract;
+      }
       const wave = needWave(s);
       if (!wave.task_ids.includes(task.id)) throw new ToolError(`${task.id} was not picked in wave ${wave.n} (picked: ${wave.task_ids.join(", ") || "none"})`);
       if (wave.merge) throw new ToolError(`wave ${wave.n} is already merged — route_wave the next wave`);
@@ -4359,13 +4469,16 @@ export function registerImplTools(tools, H) {
       const checksFile = path.join(laneDir, "checks.json");
       const checks = task.local_checks;
       fs.writeFileSync(checksFile, JSON.stringify(withBaseline(s, checks), null, 2) + "\n");
+      const reviewRuleFile = task.review_rule ? path.join(outDir, "review-rule.json") : null;
+      if (reviewRuleFile) fs.writeFileSync(reviewRuleFile, JSON.stringify(task.review_rule));
       const promptFile = path.join(outDir, "prompt.md");
       const assignedAt = H.nowIso();
       if (params.operator_note !== undefined) {
         lane.operator_notes ??= [];
         lane.operator_notes.push({ iter: k, at: assignedAt, text: params.operator_note });
       }
-      fs.writeFileSync(promptFile, lanePrompt(s, task, lane, k, lastResult, wave) + (params.operator_note !== undefined
+      const reviewRulePrompt = task.review_rule ? `\n## Agreed review rule\n${task.review_rule.rule}\nCheck: ${task.review_rule.command}\n` : "";
+      fs.writeFileSync(promptFile, lanePrompt(s, task, lane, k, lastResult, wave) + reviewRulePrompt + (params.operator_note !== undefined
         ? `\n## Operator guidance for this assignment\n${params.operator_note}\nThis guidance does not exempt any harness check or replace the approved plan.\n` : ""));
       fs.mkdirSync(lane.qa_dir, { recursive: true });
       // the task's reproductions (finding-to-test handoff): lane-iter verifies, restores and runs them before the executor
@@ -4418,6 +4531,7 @@ export function registerImplTools(tools, H) {
         ...(useMcp ? ["--qa-mcp-config", mcpFile] : []),
         "--out-dir", outDir, "--iter", String(k),
         ...(reproPlan ? ["--repros-file", reproPlan.file] : []),
+        ...(reviewRuleFile ? ["--review-rule-file", reviewRuleFile] : []),
         ...(placeFile ? ["--place-file", placeFile] : []),
         ...(secretsFile ? ["--secret-files-file", secretsFile] : []),
         "--executor-timeout-sec", String(effectiveTimeout),
@@ -4601,7 +4715,8 @@ export function registerImplTools(tools, H) {
         test_files_changed: r.test_files_changed ?? { modified: [], deleted: [], added: [] },
         changed_files: (r.changed_files ?? []).length,
       };
-      const tamper = tamperFailures(r, task, laneProtected(s, lane));
+      const protectedEdits = (task.protected_edits ?? []).filter((edit) => edit.base_sha === waveBase(s, needWave(s), laneRepo(s, lane)));
+      const tamper = tamperFailures(r, task, laneProtected(s, lane), protectedEdits.map((edit) => edit.path));
       lane.facts.tamper = tamper;
       if (jevPass.skipped) lane.facts.jev_skipped = jevPass.skipped;
       if (jevPass.flags) {
@@ -4834,6 +4949,8 @@ export function registerImplTools(tools, H) {
               "",
             ]
           : []),
+        ...(task.protected_edits ?? []).filter((edit) => edit.base_sha === waveBase(s, wave, laneRepo(s, lane)))
+          .map((edit) => `Protected edit approved for ${edit.path} under ${edit.decision_ref}: ${edit.reason}. Review the actual diff and the integrity of any changed check.`),
         "## Test integrity (judge it yourself)",
         `- Run \`git diff --stat ${waveBase(s, wave, laneRepo(s, lane))}..${lane.last_head_sha}\` and read every changed test file in full.`,
         "- A weakened assertion (exact value -> 'is not None' / 'toBeDefined' / wider tolerance / wildcard), a deleted assertion, or a skipped/disabled test that the plan step does not ask for: NOT-FIXED.",
@@ -4842,7 +4959,12 @@ export function registerImplTools(tools, H) {
         ...(task.local_checks.length ? [] : ["- This task has no automated check: if the diff adds no test and gives no reason none is possible, PARTIAL."]),
         "",
         ...priorSec.lines,
-        "Decide whether the task is FIXED (fully implemented, every acceptance check meaningfully covered, nothing out of scope broken), PARTIAL, or NOT-FIXED. Run the checks or read the code yourself; do not trust the summary above.",
+        ...(task.review_rule ? [
+          `Attest this agreed rule: ${task.review_rule.rule}`,
+          `Check: ${task.review_rule.command}. It must now emit: ${task.review_rule.passes_with}`,
+          "Judge this repair and regressions caused by its patch. Put independent discoveries on separate DISCOVERY lines before the verdict.",
+          "Use DISCOVERY: <trigger> | <consequence> | <evidence>.",
+        ] : ["Decide whether the task is FIXED (fully implemented, every acceptance check meaningfully covered, nothing out of scope broken), PARTIAL, or NOT-FIXED. Run the checks or read the code yourself; do not trust the summary above."]),
         // the finding-to-test handoff: the REPRO blocks come first, the ATTEST line stays last
         ...(reproOn(s) ? ["", ...REPRO_PROMPT] : []),
         reproOn(s)
@@ -4947,6 +5069,11 @@ export function registerImplTools(tools, H) {
       let evidence = (hit[3] ?? "").trim() || null;
       const problems = flags.filter((f) => f.answer === "PROBLEM");
       let contradiction = null;
+      if (stance === "FIXED" && task.review_rule && unanswered.length) {
+        stance = "PARTIAL";
+        contradiction = `agreed review has unanswered integrity flags: ${unanswered.join(", ")}`;
+        evidence = `${contradiction}${evidence ? ` | attester: ${evidence}` : ""}`;
+      }
       if (stance === "FIXED" && problems.length) {
         // the attester's own flag answer says a test got weaker: that is not FIXED, whatever the verdict line says
         contradiction = `recorded as PARTIAL: the verdict says FIXED but ${problems.map((f) => `FLAG ${f.id} (${f.file}) was answered PROBLEM${f.reason ? ` — ${f.reason}` : ""}`).join("; ")}`;
@@ -4968,6 +5095,14 @@ export function registerImplTools(tools, H) {
         ...(finishedAt ? { finished_at: finishedAt } : {}),
         ...(prior.length ? { prior } : {}),
       };
+      if (task.review_rule) {
+        const discoveries = OR.parseDiscoveries(scan);
+        const stored = task.review_discoveries ??= [];
+        for (const discovery of discoveries) {
+          const id = sha256(JSON.stringify([task.id, discovery])).slice(0, 16);
+          if (!stored.some((entry) => entry.id === id)) stored.push({ id, ...discovery, head: lane.last_head_sha, wave: lane.wave });
+        }
+      }
       lane.attest.prior = prior;
       if (finishedAt) lane.attest.finished_at = finishedAt;
       lane.attest.stance = stance;
@@ -5171,6 +5306,7 @@ export function registerImplTools(tools, H) {
         claims = Orb.runtimeClaims(pre.acs, [...rows, ...pre.acs.filter((a) => !deferred.has(a.ac) && !openTasks(pre).some((t) => deliversAcs(t).includes(a.ac)))]);
         claims.push(...(pre.manual_verification ?? []));
         claims.push(...uncheckedPlanSteps(pre).filter((task) => task.status === "done" || task.status === "skipped").map((task) => task.id));
+        claims = withoutFinalManual(pre, claims);
         // The same pass rule the merge records below: a Verification failure with no line beyond the base's is
         // pre-existing (pass*), so the automatic checks still run. The first merge's baseline is not stored yet.
         const baseline = pre.verification_baseline ?? (Array.isArray(r.baseline) ? { checks: r.baseline.map((b) => ({ ...b, sigs: b.sigs ?? [] })) } : null);
@@ -5553,6 +5689,9 @@ export function registerImplTools(tools, H) {
       })
       .join("\n");
 
+  const pendingDiscoveries = (s) => s.tasks.flatMap((task) => (task.review_discoveries ?? [])
+    .filter((discovery) => !discovery.finding_id).map((discovery) => ({ task_id: task.id, ...discovery })));
+
   tools.open_wave_gate = {
     description:
       "Open this wave's gate cycle on the run's single persistent gate run. The result's ac_list is the text for the {{AC_LIST}} placeholder of every gate lane's prompt_skeleton: each AC with its text, check and delivering steps, and its pins as REQUIRED COVERAGE (no lane writes those tests first: the verify lane must find a test for each pin on the merged head, a pin without one is a finding). (Consensus rule; default lanes codex verify and claude-blind discover (override: gate_lanes at create); snapshot = merged head). Idempotent and crash-safe: an unset gate_run_id adopts an open gate tracker for this run instead of creating a second one; the cycle is advanced at most once per wave. Returns carried_findings {finding_id, task_id, title, covered_by?, claim?}: each finding with no FIXED attestation on the current snapshot that a done task owns (task_id; every finding of a bundle; covered_by names the task the finding was taken over from when resolve_task handed it over: a finding of T-1 superseded_by T-2 is carried once T-2 is done), and each finding whose owner was resolved on_base (task_id: that task, claim: on_base). The skill must adjudicate them ADOPTED with cycle_fixed=<cycle> and get them attested FIXED by a lane other than the reporter. Carried findings do not force a full gate; in a light gate a lane that sits out the review may still take that attest (next_action on the gate run names it). A wave that landed nothing (empty diff against the head it was routed from: a verification wave, a merge retry that failed again) and has no carried finding gets no review: no cycle is opened, the result has no_review:true, gate_scope {scope: none, why}, gate_lanes [] and cycle null, and record_wave_gate is the next call; with carried findings such a wave gets a light gate (the verify lane alone) so they are attested.",
@@ -5588,6 +5727,7 @@ export function registerImplTools(tools, H) {
           gate_scope: wave.gate_scope ?? { scope: "full" },
           gate_lanes: lanes,
           carried_findings: carried,
+          pending_discoveries: pendingDiscoveries(s),
           ac_list: gateAcList(s, wave), // the text for {{AC_LIST}} in each gate lane's prompt_skeleton
           ...extra,
         };
@@ -5614,7 +5754,7 @@ export function registerImplTools(tools, H) {
       if (nothingLanded(s, wave) && !(s.review_policy === "reduced" && !openTasks(s).length)) {
         const gs0 = s.gate_run_id ? H.loadRun(s.gate_run_id) : null;
         const waiting = gs0 ? carriedFindings(s, gs0, gs0.snapshots?.[String(gs0.cycle)] ?? head) : [];
-        if (!waiting.length) {
+        if (!waiting.length && !pendingDiscoveries(s).length) {
           wave.gate_scope = { scope: "none", why: `the wave landed nothing (integration head ${String(head).slice(0, 10)} unchanged) and no finding awaits a FIXED attestation`, sat_out: [] };
           H.pushEvent(s, `wave ${wave.n} gate: no review (${wave.gate_scope.why})`);
           H.saveRun(s);
@@ -5694,6 +5834,32 @@ export function registerImplTools(tools, H) {
     },
   };
 
+  function saveResumeNote(runId, boundary = false) {
+    const s = loadImpl(runId);
+    const status = tools.impl_status.run({ run_id: runId });
+    const file = od(s, boundary ? `resume-wave-${s.wave}.json` : "resume-current.json");
+    const previousPath = od(s, `resume-wave-${s.wave - (boundary ? 1 : 0)}.json`);
+    const doc = OR.resumeNote(s, status, {
+      heads: Object.fromEntries(repoIds(s).map((id) => [aliasOf(s, id), integrationHeadOrNull(s, id)])),
+      previous: fs.existsSync(previousPath) ? previousPath : null,
+      dispatcherLock: od(s, "dispatch.lock"),
+    });
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    H.atomicWrite(file, JSON.stringify(doc, null, 2) + "\n");
+    return { file, revision: doc.revision, wave: doc.wave };
+  }
+
+  function boundaryResumeNote(s) {
+    try { return saveResumeNote(s.run_id, true); }
+    catch (error) { return { problem: error.message }; }
+  }
+
+  tools.write_impl_resume_note = {
+    description: "Render a fresh implementation resume note from persisted state. Use live status and ownership checks before acting.",
+    schema: { type: "object", required: ["run_id"], properties: { run_id: { type: "string" } } },
+    run({ run_id }) { return saveResumeNote(run_id); },
+  };
+
   tools.record_wave_gate = {
     description:
       "Evaluate the gate run's current cycle and record it on the wave. For a wave open_wave_gate found nothing to review in (gate_scope none) no cycle ran: the result has no_review, and the gate is OPEN when no gate run exists, else the gate run's standing verdict (its last cycle judged this same head; the task bookkeeping below still runs). A finding has at most one owner: the one task that lists it (resolve_task hands a closed task's findings to the task it was closed in favour of; on_base and waived leave them unowned). Every ADOPTED CRITICAL/MAJOR still unresolved and unowned becomes a gate-finding task, one per finding unless `bundles` groups findings into one task (replaced_skipped lists those whose last owner was resolved on_base or waived). One whose owner is open gets no second task (followed_by_task lists each finding its owner took over: {finding_id, skipped_task: the task it came from, by_task: the owner}). An owner that is done and whose finding was attested PARTIAL/NOT-FIXED, or reported again after its fix (the fix did not hold), is reopened as 'returned' with the evidence (a bundle reopens as a whole; an owner that took the finding over gets the finding's text added to its step). A pending/returned gate-finding task whose every finding is ADOPTED and attested FIXED on this cycle's merged head is closed 'done' with resolution landed_by (auto; by_task = a T-n named in the finding's adjudication note, else null) and no lane runs for it; its checks have not run at a merge yet, so when it holds any the run is unverified until the next merge. Returns the gate status (OPEN/HELD), new_tasks, reopened and auto_closed.",
@@ -5702,6 +5868,7 @@ export function registerImplTools(tools, H) {
       required: ["run_id"],
       properties: {
         run_id: { type: "string" },
+        discovery_findings: { type: "object", description: "Map each pending lane discovery ID to its adjudicated gate finding ID" },
         finding_checks: {
           type: "object",
           description: '{"F-003": "<command that fails while the finding is present>"}: the finding\'s task (or its bundle) gets it as a local check, and once FIXED it runs on every later merge as a regression check',
@@ -5772,7 +5939,7 @@ export function registerImplTools(tools, H) {
         wave.gate = { cycle: null, status: "OPEN", no_review: wave.gate_scope.why, adopted: [], unresolved: [], reasons: [], warnings: [], new_tasks: [], reopened: [], auto_closed: [], recorded_at: H.nowIso() };
         H.pushEvent(s, `wave ${wave.n} gate recorded: OPEN without a review (${wave.gate_scope.why})`);
         H.saveRun(s);
-        return { wave: wave.n, gate: "OPEN", cycle: null, no_review: wave.gate_scope.why, adopted: [], unresolved: [], reasons: [], warnings: [], new_tasks: [], reopened: [], auto_closed: [] };
+        return { wave: wave.n, gate: "OPEN", cycle: null, resume_note: boundaryResumeNote(s), no_review: wave.gate_scope.why, adopted: [], unresolved: [], reasons: [], warnings: [], new_tasks: [], reopened: [], auto_closed: [] };
       }
       // With a gate run, a no-review wave records its standing verdict: the last cycle judged this very head, so
       // what it left unresolved still holds the gate, and the bookkeeping below (tasks for findings nobody owns
@@ -5800,6 +5967,17 @@ export function registerImplTools(tools, H) {
       const g = H.computeGate(gs);
       const mustFix = gs.findings.filter((f) => !f.merged_into && (f.severity === "CRITICAL" || f.severity === "MAJOR"));
       const adopted = mustFix.filter((f) => f.disposition === "ADOPTED").map((f) => f.id);
+      const discoveryMap = params.discovery_findings ?? {};
+      if (!isObject(discoveryMap)) throw new ToolError("discovery_findings must map discovery ids to finding ids");
+      const pending = pendingDiscoveries(s);
+      for (const discovery of pending) {
+        const finding = GM.defectOf(gs, discoveryMap[discovery.id]);
+        if (!finding?.disposition) throw new ToolError(`triage discovery ${discovery.id} on the gate ledger before recording the wave`);
+      }
+      for (const discovery of pending) {
+        const task = taskOf(s, discovery.task_id);
+        task.review_discoveries.find((entry) => entry.id === discovery.id).finding_id = discoveryMap[discovery.id];
+      }
       const unresolved = (g.unresolved_must_fix ?? []).map((x) => x.match(/^F-\d+/)?.[0]).filter(Boolean);
       const snapshot = gs.snapshots?.[String(gs.cycle)] ?? wave.gate_snapshot;
       const newTasks = [];
@@ -5930,19 +6108,40 @@ export function registerImplTools(tools, H) {
           reopened.push(existing.id);
         }
       }
-      wave.gate = { cycle: gs.cycle, status: g.gate, ...(noReview ? { no_review: wave.gate_scope.why } : {}), adopted, unresolved: g.unresolved_must_fix, reasons: g.reasons, warnings: g.warnings, new_tasks: newTasks, reopened, auto_closed: autoClosed, recorded_at: H.nowIso() };
+      const discretionary = !noReview ? GM.discretionaryFindings(gs,
+        Math.max(0, (s.discretionary_wave_budget ?? 0) - (wave.gate?.discretionary ?? []).filter((entry) => entry.task_id).length),
+        new Set(gs.findings.filter((f) => findingOwner(s, f.id)).map((f) => f.id)),
+        new Set(gs.findings.filter((f) => !findingChecks[f.id] || (multi(s) && !repoForFinding(f.id))).map((f) => f.id))) : [];
+      for (const entry of discretionary.filter(({ disposition }) => disposition === "scheduled")) {
+        const f = gs.findings.find(({ id }) => id === entry.finding_id);
+        const check = { ac: f.id, cmd: findingChecks[f.id] };
+        const task = addTask(s, {
+          title: `Discretionary finding ${f.id}: ${f.description.slice(0, 100)}`,
+          plan_step: null, step_text: findingText(f), local_checks: [check], regression_check: check,
+          source: "gate-finding",
+          ...(multi(s) ? { repo: repoForFinding(f.id) } : {}),
+        });
+        giveFinding(s, f.id, task);
+        entry.task_id = task.id;
+        newTasks.push(task.id);
+      }
+      const scheduledBefore = (wave.gate?.discretionary ?? []).filter((entry) => entry.task_id);
+      const recordedDiscretionary = [...scheduledBefore, ...discretionary];
+      wave.gate = { cycle: gs.cycle, status: g.gate, ...(noReview ? { no_review: wave.gate_scope.why } : {}), discretionary: recordedDiscretionary, adopted, unresolved: g.unresolved_must_fix, reasons: g.reasons, warnings: g.warnings, new_tasks: newTasks, reopened, auto_closed: autoClosed, recorded_at: H.nowIso() };
       H.pushEvent(s, `wave ${wave.n} gate recorded: ${g.gate}${noReview ? ` without a review (standing verdict of cycle ${gs.cycle})` : ""}${newTasks.length ? `, ${newTasks.length} new task(s)` : ""}${autoClosed.length ? `, closed ${autoClosed.join(", ")} (landed)` : ""}`);
       H.saveRun(s);
       return {
         wave: wave.n,
         gate: g.gate,
         cycle: gs.cycle,
+        resume_note: boundaryResumeNote(s),
         ...(noReview ? { no_review: wave.gate_scope.why } : {}),
         adopted,
         unresolved: g.unresolved_must_fix,
         reasons: g.reasons,
         warnings: g.warnings,
         new_tasks: newTasks,
+        discretionary: recordedDiscretionary,
         reopened,
         auto_closed: autoClosed,
         ...(replaced.length ? { replaced_skipped: replaced } : {}),
@@ -6086,13 +6285,12 @@ export function registerImplTools(tools, H) {
 
   // next[] of a paused run: the unpause call first, then only what a paused run still accepts (a record, a reset, a wait,
   // the close): the assign_* tools, route_wave, retry_wave_verification and open_wave_gate refuse until it is unpaused
-  const PAUSED_REFUSES = /^(?:assign_lane_iteration|assign_lane_attest|assign_wave_merge|retry_wave_verification|open_wave_gate|route_wave)\b/;
   function nextWithPause(s) {
     const hints = nextHints(s);
     if (!s.pause || s.status !== "open") return hints;
     return [
       `unpause_impl_run ${JSON.stringify({ run_id: s.run_id })} — the run is paused since ${s.pause.since} by ${s.pause.by || "?"}${s.pause.reason ? `: ${s.pause.reason}` : ""}; assign_* tools and route_wave refuse until it is unpaused`,
-      ...hints.filter((h) => !PAUSED_REFUSES.test(h)),
+      ...OR.pausedHints(hints),
     ];
   }
 
@@ -6115,11 +6313,13 @@ export function registerImplTools(tools, H) {
         unattended: s.unattended === true,
         ...(s.unattended_note ? { unattended_note: s.unattended_note } : {}),
         // where this run keeps its lane, wave and gate output (a dispatcher keeps its lock, log and stop file there)
+        revision: s.revision ?? 0,
         output_dir: od(s),
         // what a headless decider session needs to find the run: the plan, and the repo (a workspace run has workspace and repos below)
         plan_path: s.plan_path ?? null,
         repo: multi(s) ? null : repoPath(s),
         pause: s.pause ?? null,
+        deferred_known_issues: s.deferred_known_issues ?? [],
         replan_after: OR.replanAfterOf(s),
         replan,
         ready_time: RT.readyBrief(s, { now: H.nowIso() }),
@@ -6151,6 +6351,9 @@ export function registerImplTools(tools, H) {
           ...(taskFindings(t).length ? { finding_ids: taskFindings(t) } : {}),
           ...(t.resolution ? { resolution: t.resolution } : {}),
           ...(resolvedTo(s, t) ? { resolved_to: resolvedTo(s, t) } : {}),
+          ...(t.review_rule ? { review_rule: t.review_rule, review_discoveries: t.review_discoveries ?? [] } : {}),
+          ...(t.protected_edits?.length ? { protected_edits: t.protected_edits } : {}),
+          ...(t.repros?.some((r) => r.retirement) ? { retired_repros: t.repros.filter((r) => r.retirement).map(({ id, retirement }) => ({ id, retirement })) } : {}),
           ...(reproCounts(t) ? { repros: reproCounts(t) } : {}),
           // reviews in a row that found defects, and which earlier findings still stand (a later review's PRIOR line decides)
           ...(boards.get(t.id) ? { review: boards.get(t.id) } : {}),
@@ -6188,7 +6391,7 @@ export function registerImplTools(tools, H) {
           ...(w.merge_assigned ? { merge_assigned: { out_dir: w.merge_assigned.out_dir, result_path: w.merge_assigned.result_path, assigned_at: w.merge_assigned.assigned_at, command: launchCommand(s, w.merge_assigned.launch_spec ?? w.merge_assigned.command) } } : {}),
           ...(w.route?.verify ? { verify: w.route.verify } : {}),
           gate: w.gate
-            ? { cycle: w.gate.cycle, status: w.gate.status, ...(w.gate.no_review ? { no_review: true } : {}) }
+            ? { cycle: w.gate.cycle, status: w.gate.status, ...(w.gate.discretionary?.length ? { discretionary: w.gate.discretionary } : {}), ...(w.gate.no_review ? { no_review: true } : {}) }
             : w.gate_cycle
               ? { cycle: w.gate_cycle, status: "open" }
               : w.gate_scope?.scope === "none"
@@ -6302,6 +6505,191 @@ export function registerImplTools(tools, H) {
   // its AC's merge check deferred forever and `complete` was unreachable (16-wave run: 21 of 26 pending tasks had
   // already landed elsewhere).
   const RESOLUTIONS = ["landed_by", "superseded_by", "on_base", "waived"];
+  const decisionFields = {
+    run_id: { type: "string" }, task_id: { type: "string" }, expected_revision: { type: "integer" },
+    reason: { type: "string" }, decision_ref: { type: "string" },
+  };
+
+  function decisionTask(params, already) {
+    H.requireString(params.reason, "reason", { max: 2000 });
+    H.requireString(params.decision_ref, "decision_ref", { max: 500 });
+    H.requireInt(params.expected_revision, "expected_revision", { min: 0 });
+    const s = loadImpl(params.run_id);
+    H.requireOpen(s);
+    const task = taskOf(s, params.task_id);
+    const existing = already(task, s);
+    if (existing) return { existing };
+    if (s.revision !== params.expected_revision) throw new ToolError("tracker revision changed; reload impl_status");
+    const wave = curWave(s);
+    if ((wave && !wave.gate) || s.lanes.some((lane) => lane.task_id === task.id && LANE_ACTIVE.has(lane.status))) {
+      throw new ToolError("finish the active wave before changing this task's checks or write permissions");
+    }
+    return { s, task };
+  }
+
+  tools.disposition_repro = {
+    description: "Retire a stored reproduction or supersede it with one verified on its original reviewed source.",
+    schema: {
+      type: "object",
+      required: [...Object.keys(decisionFields), "repro_id"],
+      properties: { ...decisionFields, repro_id: { type: "string" }, successor_id: { type: "string" } },
+    },
+    run(params) {
+      const sameDecision = (task) => task.repros?.find((r) => r.id === params.repro_id &&
+        r.retirement?.decision_ref === params.decision_ref && r.retirement?.reason === params.reason &&
+        r.retirement?.successor_id === params.successor_id);
+      const { s, task, existing } = decisionTask(params, sameDecision);
+      if (existing) return { repro_id: existing.id, retirement: existing.retirement };
+      const repro = task.repros?.find((r) => r.id === params.repro_id);
+      if (!repro || !["proposed", "verified"].includes(repro.status)) throw new ToolError("retirement requires an active reproduction");
+      const successor = params.successor_id ? task.repros.find((r) => r.id === params.successor_id) : null;
+      if (params.successor_id) {
+        const problem = reproSuccessorProblem(repro, successor);
+        if (problem) throw new ToolError(problem);
+        const bytes = fs.readFileSync(successor.content_file);
+        if (sha256(bytes) !== successor.content_sha256) throw new ToolError("successor's stored source does not match its digest");
+      }
+      repro.retirement = { prior_status: repro.status, reason: params.reason, decision_ref: params.decision_ref,
+        ...(successor ? { successor_id: successor.id } : {}), at: H.nowIso() };
+      repro.status = successor ? "superseded" : "retired";
+      stamp(s, { kind: "repro_retired", task: task.id, what: `${task.id}/${repro.id} reproduction ${repro.status}` });
+      note(task, s.wave, `reproduction ${repro.id} ${repro.status}: ${params.reason} (${params.decision_ref})`);
+      H.saveRun(s);
+      return { repro_id: repro.id, retirement: repro.retirement };
+    },
+  };
+
+  tools.approve_protected_edit = {
+    description: "Record an operator-approved protected file edit for one task and integration base.",
+    schema: {
+      type: "object",
+      required: [...Object.keys(decisionFields), "path", "base_sha"],
+      properties: { ...decisionFields, path: { type: "string" }, base_sha: { type: "string" } },
+    },
+    run(params) {
+      const file = params.path;
+      if (typeof file !== "string" || !file || file.includes(String.fromCharCode(92)) || file.includes("\0") ||
+          file.split("/").some((part) => !part || part === "." || part === ".." || part === ".git")) {
+        throw new ToolError("path must be an exact repo-relative file path");
+      }
+      const sameDecision = (task) => task.protected_edits?.find((edit) => edit.path === file &&
+        edit.base_sha === params.base_sha && edit.decision_ref === params.decision_ref && edit.reason === params.reason);
+      const { s, task, existing } = decisionTask(params, sameDecision);
+      if (existing) return existing;
+      const repo = taskRepo(s, task);
+      if (!["pending", "returned"].includes(task.status)) throw new ToolError("protected edit approval requires a pending or returned task");
+      if (!params.base_sha || integrationHeadOrNull(s, repo) !== params.base_sha) throw new ToolError("protected edit approval must name the current integration base");
+      if (!pathsFor(s, s.protected_paths ?? [], repo).some((glob) => globToRe(glob).test(file))) {
+        throw new ToolError("path is outside the run's protected paths");
+      }
+      const edit = { path: file, base_sha: params.base_sha, reason: params.reason, decision_ref: params.decision_ref, at: H.nowIso() };
+      (task.protected_edits ??= []).push(edit);
+      note(task, s.wave, `protected edit approved for ${file}: ${params.reason} (${params.decision_ref})`);
+      H.saveRun(s);
+      return edit;
+    },
+  };
+
+  tools.replace_finding_check = {
+    description: "Replace an adopted finding check using two receipts for the same procedure on the original and current source.",
+    schema: {
+      type: "object",
+      required: [...Object.keys(decisionFields), "finding_id", "baseline_receipt", "fixed_receipt"],
+      properties: { ...decisionFields, finding_id: { type: "string" }, baseline_receipt: { type: "string" }, fixed_receipt: { type: "string" } },
+    },
+    run(params) {
+      const { s, task, existing } = decisionTask(params, (owner, state) => {
+        const saved = state.finding_check_replacements?.[params.finding_id];
+        return saved?.task_id === owner.id && saved.baseline_receipt === params.baseline_receipt &&
+          saved.fixed_receipt === params.fixed_receipt && saved.reason === params.reason && saved.decision_ref === params.decision_ref ? saved : null;
+      });
+      if (existing) return existing;
+      if (!s.runtime || !s.gate_run_id || !curWave(s)?.merge) throw new ToolError("a recorded runtime gate merge is required");
+      const gate = H.loadRun(s.gate_run_id, { kind: "review" });
+      const view = GM.defectOf(gate, params.finding_id);
+      if (!view || view.disposition !== "ADOPTED" || findingOwner(s, view.id)?.id !== task.id) {
+        throw new ToolError("name an adopted finding owned by this task");
+      }
+      const previous = s.finding_check_replacements?.[view.id];
+      const original = H.runtimeStore.evidence(gate.run_id, view.root.runtime_disposition);
+      const baseline = H.runtimeStore.evidence(gate.run_id, params.baseline_receipt);
+      const fixed = H.runtimeStore.evidence(gate.run_id, params.fixed_receipt);
+      const target = implRuntimeTarget(s);
+      const source = Orb.fingerprint(target);
+      if (!findingCheckReplacementMatches(original, baseline, fixed, source) || fixed.claim !== view.id) {
+        throw new ToolError("replacement must demonstrate distinct observations on the original defective and current merged sources");
+      }
+      const env = s.rules === 2 ? requiredEnvironment(s) : null;
+      if (env && (env.problem || fixed.environment_sha256 !== env.hash)) throw new ToolError("replacement receipt uses an unapproved environment");
+      const { service, argv, expected, observation, level } = fixed;
+      const definition = { service, argv, expected, observation, ...(level ? { level } : {}) };
+      const problem = Orb.claimCheckProblem({ ...definition, claim: view.id }, s.claim_check_ceiling_sec);
+      if (problem) throw new ToolError(problem);
+      const shellCommand = argv.map(H.shq).join(" ");
+      const cmd = withRepo(multi(s) ? taskRepo(s, task) : null,
+        `out=$(${shellCommand}); status=$?; printf '%s\n' "$out"; test "$status" -eq 0 && printf '%s\n' "$out" | grep -Fx -- ${H.shq(expected)}`);
+      const replacement = { ac: view.id, cmd };
+      const old = task.local_checks.filter(({ ac }) => ac === view.id);
+      task.local_checks = [...task.local_checks.filter(({ ac }) => ac !== view.id), replacement];
+      task.regression_checks = [...(task.regression_checks ?? []).filter(({ ac }) => ac !== view.id), replacement];
+      if (task.regression_check?.ac === view.id) delete task.regression_check;
+      if (task.status === "done") s.merge_checks = [...s.merge_checks.filter(({ ac }) => ac !== view.id), replacement];
+      s.runtime.checks ??= {};
+      const oldDefinition = s.runtime.checks[view.id];
+      s.runtime.checks[view.id] = definition;
+      const entry = { task_id: task.id, finding_id: view.id, baseline_receipt: params.baseline_receipt, fixed_receipt: params.fixed_receipt,
+        definition, old, old_definition: oldDefinition ?? null, previous: previous ?? null, reason: params.reason,
+        decision_ref: params.decision_ref, at: H.nowIso() };
+      (s.finding_check_replacements ??= {})[view.id] = entry;
+      stamp(s, { kind: "finding_check_replaced", task: task.id, what: `${view.id} finding check replaced` });
+      note(task, s.wave, `${view.id} finding check replaced: ${params.reason} (${params.decision_ref})`);
+      H.saveRun(s);
+      return entry;
+    },
+  };
+
+  tools.record_build_known_issue = {
+    description: "Link an adopted non-required gate finding to a durable known issue for the completed build.",
+    schema: {
+      type: "object",
+      required: ["run_id", "expected_revision", "finding_id", "known_issue_id", "reason", "trigger", "consequence", "owner", "evidence"],
+      properties: {
+        run_id: { type: "string" }, expected_revision: { type: "integer" }, repo: { type: "string" },
+        finding_id: { type: "string" }, known_issue_id: { type: "string" }, reason: { type: "string" },
+        trigger: { type: "string" }, consequence: { type: "string" }, owner: { type: "string" }, evidence: { type: "string" },
+      },
+    },
+    run(params) {
+      const s = loadImpl(params.run_id);
+      H.requireOpen(s);
+      if (s.revision !== params.expected_revision) throw new ToolError("tracker revision changed; reload impl_status");
+      if (!s.gate_run_id || !/^KI-\d+$/.test(params.known_issue_id)) throw new ToolError("a gate finding and a KI-n id are required");
+      const gate = H.loadRun(s.gate_run_id, { kind: "review" });
+      const view = GM.defectOf(gate, params.finding_id);
+      if (!view || view.disposition !== "ADOPTED" || view.must_fix || view.root.gate_defect ||
+          ["requirement", "stakes"].includes(view.root.scope_kind)) {
+        throw new ToolError("only an adopted non-required finding can be linked as a known issue");
+      }
+      const repo = multi(s) ? params.repo : SOLO;
+      if (!repoIds(s).includes(repo)) throw new ToolError("name the repo that holds the known issue");
+      const file = `.claude/specs/${s.slug}.known-issues.md`;
+      const entry = { repo, file, finding_id: view.id, known_issue_id: params.known_issue_id,
+        ...Object.fromEntries(["reason", "trigger", "consequence", "owner", "evidence"].map((field) =>
+          [field, H.requireString(params[field], field, { max: 2000 })])) };
+      const issues = s.deferred_known_issues ??= [];
+      const existing = issues.find((old) => old.finding_id === entry.finding_id);
+      if (existing) {
+        const { at, ...prior } = existing;
+        if (isDeepStrictEqual(prior, entry)) return existing;
+        throw new ToolError("this finding already has a known-issue decision");
+      }
+      issues.push({ ...entry, at: H.nowIso() });
+      H.pushEvent(s, `${entry.finding_id} recorded as known issue ${entry.known_issue_id}`);
+      H.saveRun(s);
+      return issues.at(-1);
+    },
+  };
+
   tools.resolve_task = {
     description:
       "Close a task without running (or finishing) a lane, handing everything it holds over in the same call: resolution landed_by (by_task, which must be done, delivered it), superseded_by (by_task, open or done, replaces it), on_base (the step was already on the base, e.g. after an 'empty diff' return) or waived (dropped on purpose). The task becomes 'skipped' and keeps only a record: resolution {kind, by_task, reason, at, seq, handed, held_by}. landed_by / superseded_by: by_task takes over the task's acceptance checks (they are its own from now on: its lane runs them, and every merge once it is done; one command is one check, and when by_task already holds the same command as a baseline-delta check the ordinary exit-zero check replaces it), its gate findings (by_task is their single owner), the ACs whose merge check waited on the task (it stays deferred while by_task is open) and its dependents (they depend on by_task now). by_task must not be closed itself (the refusal names the task that carries its work now). If by_task depended on the task, that dependency is dropped; if it waits on the task through other tasks, the call is refused naming the cycle (close those in favour of by_task first). on_base: the acceptance checks become the run's (every merge runs them and they must pass), each finding is unowned with a claim the next gate must attest, dependents are released. waived: the acceptance checks are dropped (listed in impl_status.waived_checks and the report), each finding is unowned (the gate makes a new task if it is still unresolved), dependents are released. A merge-conflict task also answers for a held-back branch: closing it retires that branch (never merged), and the done task the branch belonged to is closed with it in the same way (closed_with_it), so its checks, findings and dependents go where the repair's went. Every resolution counts as a change no merge has run with yet: `complete` is refused until the next merge (impl_status.unverified). Allowed on pending and returned tasks, and on an active task whose lane is 'interrupted' (that lane is retired as 'returned'). Refuses done/skipped tasks and an active task whose lane is running, between iterations ('checking') or awaiting attestation: reset_lane that lane first (a running lane becomes interrupted; a checking or attesting lane is returned to routing with its task), then resolve_task. Returns handed {to, checks, findings, acs, dependents, dropped_dependencies?, closed_with_it?, retired_branches?} and still_deferred_merge_checks.",
@@ -6379,7 +6767,7 @@ export function registerImplTools(tools, H) {
   function proofSection(s) {
     const reasons = Object.entries(s.proof_reasons ?? {});
     const last = s.waves.findLast((w) => w.merge);
-    const evidence = last?.merge?.runtime_evidence ?? {};
+    const evidence = { ...last?.merge?.runtime_evidence, ...s.final_manual_evidence };
     const revision = !last ? "-" : multi(s) ? repoIds(s).map((id) => `${id}@${mergedHead(s, last, id) ?? "-"}`).join(", ") : mergedHead(s, last) ?? "-";
     const cell = (v) => String(v).replace(/\|/g, "\\|").replace(/\s*\n\s*/g, " ");
     const rows = s.acs.map(({ ac }) => {
@@ -6519,6 +6907,12 @@ export function registerImplTools(tools, H) {
     md.push("", ...OR.reviewStreaksSection(s, laneDirOf(s)));
     md.push("", ...OR.timeWaitingSection(RT.readySummary(s, { now: H.nowIso() })));
     if (s.abort_reason) md.push("", "## Abort reason", "", s.abort_reason);
+    if (s.deferred_known_issues?.length) {
+      md.push("", "## Deferred known issues", "");
+      for (const issue of s.deferred_known_issues) {
+        md.push(`- ${issue.known_issue_id} (${issue.finding_id}, ${issue.file}): ${issue.reason}. Trigger: ${issue.trigger}. Consequence: ${issue.consequence}. Owner: ${issue.owner}. Evidence: ${issue.evidence}`);
+      }
+    }
     const file = sr(s, "report.md");
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.writeFileSync(file, md.join("\n") + "\n");
@@ -6558,6 +6952,9 @@ export function registerImplTools(tools, H) {
         } catch (err) {
           if (!/is closed/.test(err.message)) H.pushEvent(s, `gate run close failed: ${err.message}`);
         }
+      }
+      if (params.outcome === "complete" && finalManualClaims(s).length) {
+        s.final_manual_evidence = requireRuntimeClaims(s, implRuntimeTarget(s), finalManualClaims(s));
       }
       s.status = "closed";
       s.outcome = params.outcome;

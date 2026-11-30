@@ -296,14 +296,24 @@ function shellWord(word, raw) {
 // A command line the parser cannot read (a syntax error, a construct of another shell, a nesting too deep, or the package
 // missing) comes back as one command holding the whole text, with `unparsed` set on the list: what it passes to its program is
 // then unknown, and a caller that decides whether a test ran must take the answer that can only refuse (see nodeTestFileNames).
+function shellInputOverBudget(src) {
+  if (Buffer.byteLength(src) > 16_384) return true;
+  // Count structural tokens before the synchronous parser. Literal tokens also use this budget.
+  return (src.match(/[({`]/g)?.length ?? 0) > 512;
+}
+
 function shellCommands(cmd) {
   const src = String(cmd ?? "");
   try {
+    if (shellInputOverBudget(src)) return Object.assign([], { unparsed: true, limited: true });
     if (!shellSyntax) throw new Error("no shell parser");
     const bytes = Buffer.from(src, "utf8"); // the parser's offsets count bytes
     const raw = (node) => bytes.subarray(node.start, node.end).toString("utf8");
     const commands = [];
     shellSyntax.walk(shellSyntax.parse(src), (node) => {
+      if (node?.type === "BinaryCmd" && [shellSyntax.BinCmdOperator.Pipe, shellSyntax.BinCmdOperator.PipeAll].includes(node.op)) {
+        commands.pipeline = true;
+      }
       if (node?.type === "CallExpr" && node.args?.length) commands.push({ raw: raw(node), operands: node.args.map((word) => shellWord(word, raw)) });
       return true;
     });
@@ -312,12 +322,37 @@ function shellCommands(cmd) {
     return Object.assign([{ raw: src, operands: src.split(/\s+/).filter(Boolean).map((value) => ({ value, split: true })) }], { unparsed: true });
   }
 }
+export function hasShellPipeline(cmd) {
+  if (!cmd.includes("|")) return false;
+  const commands = shellCommands(cmd);
+  return commands.pipeline === true || commands.unparsed === true;
+}
+
 // The program a simple command runs: its first operand that is no VAR=value assignment.
 const programWord = (command) => command.operands.find((w) => !/^\w+=/.test(w.value))?.value ?? "";
-// The kinds of test runner command RUNNER_WORD names, minus the segments whose program only inspects (INSPECT_ONLY).
-const RUNNER_CMD = { test: (cmd) => shellCommands(cmd).some((command) => !INSPECT_ONLY.has(programWord(command)) && RUNNER_WORD.test(command.raw)) };
+// Infer a test check without running a wrapper or trusting its exit status.
+function mayRunTests(cmd, depth = 0) {
+  if (depth >= 8) return true;
+  const commands = shellCommands(cmd);
+  if (commands.limited) return true;
+  return commands.some((command) => {
+    const program = path.basename(programWord(command));
+    if (INSPECT_ONLY.has(program)) return false;
+    const testScript = /(?:^|[-_.])tests?(?:[-_.]|$)/i;
+    if (RUNNER_WORD.test(command.raw) || /^(?:g?make|just)$/.test(program) ||
+        (program.endsWith(".sh") && testScript.test(program))) return true;
+    if (!/^(?:ba|da|z|k)?sh$/.test(program)) return false;
+    const flag = command.operands.findIndex(({ value }) => /^-[A-Za-z]*c[A-Za-z]*$/.test(value));
+    if (flag === -1) {
+      const script = command.operands.slice(1).find(({ value }) => !value.startsWith("-"));
+      return !script || script.expanded || testScript.test(path.basename(script.value));
+    }
+    const script = command.operands[flag + 1];
+    return !script || script.expanded || mayRunTests(script.value, depth + 1);
+  });
+}
 // `go test` without -json: "--- PASS/FAIL" lines with -v, else one "ok <pkg> <time>" / "FAIL <pkg>" line per package.
-function goPlainCounts(text, cmd = "", strict = false) {
+function goPlainCounts(text, cmd = "", strict = false, requireBodyCount = false) {
   // -list, -run '^$' and friends print an ok footer without running a test
   if (/\s-(?:test\.)?list\b|\s-(?:test\.)?run[= ]['"]?\^\$/.test(cmd)) return null;
   const pkgs = [...text.matchAll(/^(ok|FAIL)\s+\S+\s+(?:\d+(?:\.\d+)?s|\(cached\))(.*)$/gm)];
@@ -335,7 +370,7 @@ function goPlainCounts(text, cmd = "", strict = false) {
   }
   if (!pkgs.length) return null;
   // a merge row needs a test count the runner printed: a package footer alone says a package passed, not that a test ran
-  if (strict) return null;
+  if (requireBodyCount) return null;
   const ran = pkgs.filter((m) => !(strict && /\(cached\)/.test(m[0])) && !/no tests to run/.test(m[2])).length;
   return { executed: ran, selected: null };
 }
@@ -458,15 +493,28 @@ function nodeFileEntries(text, cmd = "", strict = false) {
   return count;
 }
 
-export function checkResult(check, row, { revision = null, cwd = null, environment = null } = {}) {
-  let text = ""; try { text = fs.readFileSync(row.log, "utf8").replace(ANSI, ""); } catch {}
-  const kind = check.check_kind ?? (RUNNER_CMD.test(check.cmd ?? "") || isNodeReport(text) || nonRunReason(text) !== null ?"behavioral_test" : "static_assertion");
+// A runner can report a failure even when a shell wrapper exits zero.
+export function reportedTestFailure(output) {
+  const text = String(output ?? "").replace(ANSI, "");
+  const failedSummary = /^(?:#|ℹ) fail [1-9]\d*\s*$|^FAILED \([^\n]*(?:failures|errors)=[1-9]\d*|\b(?:[1-9]\d* (?:failed|failing|failures?)|Failed:\s*[1-9]\d*)\b/m;
+  if (failedSummary.test(text)) return true;
+  for (const line of [text, ...text.split("\n")]) {
+    try {
+      const report = JSON.parse(line);
+      if (report?.numFailedTests > 0 || report?.stats?.unexpected > 0 || report?.summary?.failed > 0 || (report?.Action === "fail" && report?.Package)) return true;
+    } catch {}
+  }
+  return false;
+}
+
+export function checkResult(check, row, { revision = null, cwd = null, environment = null, output } = {}) {
+  let text = ""; try { text = (output ?? fs.readFileSync(row.log, "utf8")).replace(ANSI, ""); } catch {}
+  const parseLimited = shellInputOverBudget(String(check.cmd ?? ""));
+  const kind = check.check_kind ?? (mayRunTests(check.cmd ?? "") || isNodeReport(text) || nonRunReason(text) !== null ?"behavioral_test" : "static_assertion");
   const kindValid = ["behavioral_test", "regression_check", "static_assertion", "manual_evidence"].includes(kind);
   const testKind = ["behavioral_test", "regression_check"].includes(kind);
-  // a row marked require_ran (a merge reproduction) counts only tests whose body ran on this invocation: not a skipped unittest,
-  // a pending RSpec example, a skipped dotnet test, a cached Go package, or the entry node --test reports for a file whose
-  // name pattern matched no test
-  const strict = check.require_ran === true;
+  // Behavioral checks and reproductions need bodies executed on this invocation.
+  const strict = testKind || check.require_ran === true;
   let selected = null, executed = null, adapter = null;
   // JSON runner reports are preferable to prose when a command emits them.
   try {
@@ -482,7 +530,7 @@ export function checkResult(check, row, { revision = null, cwd = null, environme
     if (goTests.length) { adapter = "go-json"; executed = new Set(goTests.map((e) => `${e.Package}:${e.Test}`)).size; }
     const pytest = events.find((e) => e.summary && Number.isInteger(e.summary.collected));
     if (pytest) { adapter = "pytest-json"; selected = pytest.summary.collected; executed = (pytest.summary.passed ?? 0) + (pytest.summary.failed ?? 0); }
-    const goPlain = goPlainCounts(text, check.cmd ?? "", strict);
+    const goPlain = goPlainCounts(text, check.cmd ?? "", strict, check.require_ran === true);
     if (goPlain) { adapter = "go"; executed = goPlain.executed; selected = goPlain.selected; }
     const dotnet = [...text.matchAll(/(?:Passed|Failed)!\s+-\s+Failed:\s*(\d+),\s*Passed:\s*(\d+),\s*Skipped:\s*(\d+),\s*Total:\s*(\d+)/g)];
     if (dotnet.length) { adapter = "dotnet"; executed = dotnet.reduce((n, m) => n + Number(m[1]) + Number(m[2]), 0); selected = dotnet.reduce((n, m) => n + Number(m[4]), 0); }
@@ -492,7 +540,7 @@ export function checkResult(check, row, { revision = null, cwd = null, environme
     const tapPass = text.match(/^(?:#|ℹ) pass (\d+)\s*$/m), tapFail = text.match(/^(?:#|ℹ) fail (\d+)\s*$/m);
     if (tapPass && tapFail) {
       // a file in which the name pattern matched no test is reported as one passing entry named after the file: no test ran
-      const files = nodeFileEntries(text, check.cmd, strict);
+      const files = nodeFileEntries(text, check.cmd, check.require_ran === true);
       adapter = "node-tap"; executed = Math.max(0, Number(tapPass[1]) + Number(tapFail[1]) - files); selected = Math.max(0, Number(text.match(/^(?:#|ℹ) tests (\d+)\s*$/m)?.[1] ?? executed + files) - files);
     }
   }
@@ -500,7 +548,7 @@ export function checkResult(check, row, { revision = null, cwd = null, environme
     const sum = (re) => [...text.matchAll(re)].reduce((n, m) => n + Number(m[1]), 0);
     // what a runner counts but did not run on this invocation: a skipped unittest, a pending RSpec example, a skipped dotnet test
     const notRun = {
-      "node-tap": () => nodeFileEntries(text, check.cmd, strict),
+      "node-tap": () => nodeFileEntries(text, check.cmd, check.require_ran === true),
       ...(!strict ? {} : {
       unittest: () => sum(/^(?:OK|FAILED) \([^)]*\bskipped=(\d+)/gm),
       rspec: () => sum(/\d+ examples?, \d+ failures?(?:, \d+ errors? occurred outside of examples)?, (\d+) pending/g),
@@ -528,14 +576,17 @@ export function checkResult(check, row, { revision = null, cwd = null, environme
   const nonRun = nodeZero ? "zero executed tests"
     : testKind ? executed > 0 ? null : passedWithoutRunning(row, text) ?? (executed === 0 ? "zero executed tests" : null) : null;
   const infra = row.timed_out || [126, 127].includes(row.exit) || (row.exit !== 0 && infrastructureFailure(text));
+  const maskedFailure = testKind && row.exit === 0 && reportedTestFailure(text);
   const execution = infra ? "infrastructure_failure" : nonRun ? "did_not_run" : executed > 0 || !testKind ? "ran" : "unknown";
   const result = { ...row, check_contract_version: 1, check_kind: kind, execution_status: execution, selected_count: selected, executed_count: executed, runner_adapter: adapter, expected_ids: check.expected_ids ?? (check.ac ? [check.ac] : []), evidence_revision: revision, cwd, environment, behavior: check.behavior ?? "unspecified", ...(nonRun ? { non_run: nonRun } : {}) };
   const manualValid = kind !== "manual_evidence" || (check.manual_evidence?.revision === revision && typeof check.manual_evidence?.evidence === "string" && check.manual_evidence.evidence.trim());
-  result.acceptance_valid = Boolean(kindValid && manualValid && !infra && !nonRun && (!testKind || executed > 0));
+  result.acceptance_valid = Boolean(!parseLimited && kindValid && manualValid && !infra && !nonRun && !maskedFailure && (!testKind || executed > 0));
   if (!result.acceptance_valid)
-    result.acceptance_reason = !kindValid ? `unknown check_kind ${kind}`
+    result.acceptance_reason = parseLimited ? "command exceeds the shell parser input limit"
+      : !kindValid ? `unknown check_kind ${kind}`
       : !manualValid && !nonRun ? "manual_evidence missing or recorded for another revision"
       : infra ? (row.timed_out ? "timed out" : [126, 127].includes(row.exit) ? `command not runnable (exit ${row.exit})` : "infrastructure failure in the output")
+      : maskedFailure ? "runner reported a test failure despite the command exiting zero"
       : nonRun ? `exits without running a test: ${nonRun}`
       : `a behavioral test check whose output no runner adapter recognised, so the number of executed tests is unknown: emit a runner summary (pytest, jest/vitest, go test, cargo, dotnet, node --test, ...) or tag the check [static_assertion] in the plan if it does not run tests`;
   if (check.property?.pins?.length) propertyResult(check, row, text, result);

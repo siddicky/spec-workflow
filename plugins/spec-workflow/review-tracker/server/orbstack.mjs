@@ -301,6 +301,15 @@ export async function resolveComposeModel({ root, file, projectDir, project, lis
 
 // The upstream OrbStack MCP supplied the Compose lifecycle and container exec operations.
 // This implementation uses structured argv, run-owned projects and tracker-issued receipts.
+// This key is for an in-memory batch within one deployment. Service identity and the
+// source fingerprint are included so a changed deployment cannot borrow its output.
+export function proofBatchKey(info, images, { service, argv, timeout_sec, level }) {
+  const imageVector = Object.entries(images).sort(([left], [right]) => left.localeCompare(right));
+  if (!imageVector.length || imageVector.some(([, value]) => !value.image)) return null;
+  return JSON.stringify([info.target, info.source, info.recipe_digest, info.environment_sha256, imageVector,
+    service, argv, timeout_sec, level]);
+}
+
 export function deploymentStore(stateDir) {
   const runDir = (run) => {
     if (!runtimeRunId.test(run ?? "")) throw new Error("invalid run id");
@@ -434,8 +443,30 @@ export function deploymentStore(stateDir) {
     const logs = redact(stdout + stderr, json(path.join(dir, "compose.json")));
     return { ...info, services: rows, logs: logs.slice(-8000) };
   };
-  const check = async (run, { deployment_id: id, claim, service, argv, expected, observation, verdict = "verified", timeout_sec = 120, level }) => {
-    const problem = claimCheckProblem({ claim, service, argv, expected, observation, verdict, timeout_sec, level });
+  const probe = async (run, id, definition, ceiling) => {
+    const { service, argv, timeout_sec = 120 } = definition;
+    const dir = location(run, id);
+    const info = metadata(dir);
+    if (info.status !== "ready") throw new Error("deployment is not ready");
+    if (claimCheckProblem({ ...definition, claim: "AC-1" }, ceiling)) throw new Error("invalid preflight check definition");
+    const rows = await services(dir, info);
+    if (rows.filter((row) => row.service === service && healthy(row)).length !== 1) throw new Error("preflight check needs one healthy service");
+    const { nonRunReason, infrastructureFailure, reportedTestFailure } = await import("../bin/check-delta.mjs");
+    const start = performance.now();
+    try {
+      const { stdout, stderr } = await compose(dir, info, ["exec", "-T", service, ...argv], timeout_sec);
+      const ok = !nonRunReason(stdout + "\n" + stderr) && !infrastructureFailure(stderr);
+      return { ok, exit: 0, duration_ms: Math.round(performance.now() - start), detail: ok ? "command ran" : "no test ran or infrastructure failed" };
+    } catch (err) {
+      const output = `${err.stdout ?? ""}\n${err.stderr ?? ""}`;
+      const ok = !err.killed && err.code === 1 && !nonRunReason(output) && !infrastructureFailure(output) && reportedTestFailure(output);
+      const detail = ok ? "assertion failed on the base" : err.killed ? "check timed out or exceeded its output limit" :
+        err.code === 126 || err.code === 127 ? "tool or script cannot run" : "command failed without a recognized baseline assertion";
+      return { ok, exit: Number.isInteger(err.code) ? err.code : null, duration_ms: Math.round(performance.now() - start), detail };
+    }
+  };
+  const check = async (run, { deployment_id: id, claim, service, argv, expected, observation, verdict = "verified", timeout_sec = 120, level, reuse, artifact_path }, ceiling, batch) => {
+    const problem = claimCheckProblem({ claim, service, argv, expected, observation, verdict, timeout_sec, level, artifact_path }, ceiling);
     if (problem) throw new Error(problem);
     const dir = location(run, id);
     const info = metadata(dir);
@@ -448,13 +479,35 @@ export function deploymentStore(stateDir) {
       const { stdout } = await docker(["inspect", "--format", "{{.Image}}", row.id], path.join(dir, "source"), 20);
       return [row.id, { service: row.service, image: stdout.trim() }];
     })));
-    let outcome = "blocked", reason, exitCode = null;
+    const key = batch && !artifact_path && reuse === "deterministic" && level === "unit" && verdict === "verified"
+      ? proofBatchKey(info, images, { service, argv, timeout_sec, level }) : null;
+    const retained = key ? batch.get(key) : null;
+    const evidenceId = "E-" + crypto.randomBytes(16).toString("hex");
+    async function hashArtifact() {
+      const { stdout } = await compose(dir, info, ["exec", "-T", service, "sha256sum", "--", artifact_path], timeout_sec);
+      const match = stdout.match(/^([a-f0-9]{64}) [ *][^\r\n]+\r?\n?$/);
+      if (!match) throw new Error("artifact hash was not reported");
+      return match[1];
+    }
+    let outcome = "blocked", reason, exitCode = null, output, artifactDigest;
     try {
-      const { nonRunReason } = await import("../bin/check-delta.mjs");
-      const { stdout, stderr } = await compose(dir, info, ["exec", "-T", service, ...argv], timeout_sec);
+      const { checkResult, nonRunReason, reportedTestFailure } = await import("../bin/check-delta.mjs");
+      const digestBefore = artifact_path ? await hashArtifact() : null;
+      output = retained?.output ?? await compose(dir, info, ["exec", "-T", service, ...argv], timeout_sec);
+      const { stdout, stderr } = output;
+      const text = stdout + "\n" + stderr;
       exitCode = 0;
-      if (nonRunReason(stdout + "\n" + stderr)) reason = "runner reported that no tests executed";
-      else if (stdout.split(/\r?\n/).includes(expected)) outcome = verdict;
+      if (nonRunReason(text)) reason = "runner reported that no tests executed";
+      else if (reportedTestFailure(text)) reason = "runner reported a test failure";
+      else if (key && !checkResult({ cmd: argv.join(" "), check_kind: "behavioral_test" }, { exit: 0 }, { output: text }).acceptance_valid)
+        reason = "deterministic unit proof has no valid executed-test evidence";
+      else if (stdout.split(/\r?\n/).includes(expected)) {
+        if (digestBefore && digestBefore !== await hashArtifact()) reason = "artifact changed during the verification check";
+        else {
+          outcome = verdict;
+          artifactDigest = digestBefore;
+        }
+      }
       else reason = "expected assertion output absent";
     } catch (err) {
       exitCode = typeof err.code === "number" ? err.code : null;
@@ -466,10 +519,13 @@ export function deploymentStore(stateDir) {
     // Only a finding claim (F-NNN) can become an adoption receipt; acceptance and pin checks are pass-only by design.
     const warnings = /^F-\d+$/.test(claim ?? "") && oneSided(argv, expected) ? [ONE_SIDED_WARNING] : [];
     // Raw program output can contain secrets. Persist only the selected assertion and outcome.
-    const receipt = { evidence_id: "E-" + crypto.randomBytes(16).toString("hex"), run_id: run, deployment_id: id,
+    const receipt = { evidence_id: evidenceId, run_id: run, deployment_id: id,
+      ...(retained ? { reused_from: retained.evidenceId } : {}),
+      ...(artifactDigest ? { artifact_path, artifact_sha256: artifactDigest } : {}),
       target: info.target, source: info.source, recipe_digest: info.recipe_digest, ...(info.environment_sha256 ? { environment_sha256: info.environment_sha256 } : {}), images, claim, service, argv, expected, observation,
       outcome, exit_code: exitCode, ...(level ? { level } : {}), ...(reason ? { reason } : {}), ...(warnings.length ? { warnings } : {}), finished_at: new Date().toISOString() };
     write(path.join(runDir(run), receipt.evidence_id + ".json"), receipt);
+    if (key && outcome === "verified" && !retained) batch.set(key, { output, evidenceId });
     return receipt;
   };
   const evidence = (run, id) => {
@@ -491,12 +547,20 @@ export function deploymentStore(stateDir) {
     return fs.readdirSync(dir).filter((file) => /^E-[0-9a-f]{32}\.json$/.test(file)).map((file) => json(path.join(dir, file)))
       .filter((item) => (!target || item.target === target.key) && (!source || JSON.stringify(item.source) === JSON.stringify(source)));
   };
-  return { start, status, stop, check, list, evidence, receipts, cleanup };
+  return { start, status, stop, check, probe, list, evidence, receipts, cleanup };
 }
 
-export function claimCheckProblem({ claim, service, argv, expected, observation, verdict = "verified", timeout_sec = 120, level }) {
-  if (!Number.isInteger(timeout_sec) || timeout_sec < 1 || timeout_sec > 600)
-    return "timeout_sec must be an integer from 1 through 600";
+export function manualReceiptMatches(procedure, receipt) {
+  if (typeof procedure !== "object" || !procedure) return true; // older procedure strings
+  if (procedure.artifact_path && (receipt.artifact_path !== procedure.artifact_path ||
+      !/^[a-f0-9]{64}$/.test(receipt.artifact_sha256 ?? ""))) return false;
+  return procedure.service === receipt.service && procedure.expected === receipt.expected &&
+    procedure.observation === receipt.observation && JSON.stringify(procedure.argv) === JSON.stringify(receipt.argv);
+}
+
+export function claimCheckProblem({ claim, service, argv, expected, observation, verdict = "verified", timeout_sec = 120, level, artifact_path }, ceiling = 600) {
+  if (!Number.isInteger(timeout_sec) || timeout_sec < 1 || timeout_sec > ceiling)
+    return `timeout_sec must be an integer from 1 through ${ceiling}`;
   if (typeof claim !== "string" || !claimPattern.test(claim) ||
       typeof service !== "string" || !servicePattern.test(service) ||
       !Array.isArray(argv) || !argv[0] || argv.some((arg) => typeof arg !== "string" || arg.includes("\0")) ||
@@ -504,6 +568,10 @@ export function claimCheckProblem({ claim, service, argv, expected, observation,
       typeof observation !== "string" || !observation.trim() || observation.length > 1000 ||
       !["verified", "contradicted"].includes(verdict))
     return "claim, service, argv, observation and one exact expected output line are required";
+  if (artifact_path !== undefined && (typeof artifact_path !== "string" || !artifact_path ||
+      artifact_path.length > 1000 || /[\u0000\r\n]/.test(artifact_path) || artifact_path.split("/").includes(".."))) {
+    return "artifact_path must be a path inside the verification service";
+  }
   if (level !== undefined && !CHECK_LEVELS.includes(level)) return `level must be one of ${CHECK_LEVELS.join(", ")}`;
   return null;
 }
@@ -526,7 +594,7 @@ export function runtimeConfig(value, ToolError) {
 }
 
 // startDeployment(params): the one start path (the caller resolves the run and its target and looks up the approved recipe)
-export function registerDeploymentTools(tools, { store, startDeployment, ToolError }) {
+export function registerDeploymentTools(tools, { store, startDeployment, claimCheckCeiling, ToolError }) {
   const string = { type: "string" };
   const definitions = {
     start_deployment: ["Snapshot a review baseline, build lane or merged wave and start a local OrbStack deployment. A run whose repo has an approved environment recipe starts from that recipe only (an inline recipe or a compose_file is refused); otherwise omit recipe to use the run recipe or discover Compose.",
@@ -534,9 +602,9 @@ export function registerDeploymentTools(tools, { store, startDeployment, ToolErr
       (p) => startDeployment(p)],
     run_claim_check: ["Run a targeted check in a deployed service. Evidence requires exit zero with the exact expected assertion line on stdout. A command a finding is adopted on should print the observed state in both outcomes (a FIXED attestation replays it and must show a different line); a finding receipt (F-NNN) whose last `&&` step only echoes the expected line comes back with `warnings`.",
       { deployment_id: string, claim: string, service: string, argv: { type: "array", items: string }, expected: string,
-        observation: string, verdict: { type: "string", enum: ["verified", "contradicted"] }, timeout_sec: { type: "integer" },
+        observation: string, verdict: { type: "string", enum: ["verified", "contradicted"] }, timeout_sec: { type: "integer" }, artifact_path: string,
         level: { type: "string", enum: CHECK_LEVELS, description: "what the check exercised: sql (a statement against the database), unit (a test run), app (a request through the deployed app's own interface); stored on the receipt" } },
-      ["deployment_id", "claim", "service", "argv", "expected", "observation"], (p) => store.check(p.run_id, p)],
+      ["deployment_id", "claim", "service", "argv", "expected", "observation"], (p) => store.check(p.run_id, p, claimCheckCeiling?.(p.run_id))],
     get_deployment_status: ["List a run's deployments or return one deployment and service readiness, including historical deployments. Optionally read recent test-service logs by name.",
       { deployment_id: string, logs_service: string }, [], (p) => p.deployment_id ? store.status(p.run_id, p.deployment_id, p.logs_service) : { deployments: store.list(p.run_id), claims: store.receipts(p.run_id) }],
     stop_deployment: ["Tear down one run-owned deployment. Safe to retry following a failure or server restart.",

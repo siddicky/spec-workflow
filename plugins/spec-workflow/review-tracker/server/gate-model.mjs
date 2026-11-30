@@ -371,6 +371,27 @@ export function defectOf(state, id) {
   return root ? defectViews(state).find((d) => d.root === root) : null;
 }
 
+// Only adopted findings without a required obligation are eligible for discretionary work.
+export function discretionaryFindings(state, limit, owned = new Set(), unavailable = new Set()) {
+  const eligible = defectViews(state).filter((finding) =>
+    finding.disposition === "ADOPTED" && !finding.resolved && !finding.must_fix &&
+    !owned.has(finding.id) && !finding.root.gate_defect &&
+    !["requirement", "stakes"].includes(finding.root.scope_kind));
+  eligible.sort((a, b) => {
+    const severity = Number(b.severity === "MINOR") - Number(a.severity === "MINOR");
+    return severity || Number(a.id.slice(2)) - Number(b.id.slice(2));
+  });
+  let remaining = limit;
+  return eligible.map(({ id, root }) => {
+    const scheduled = remaining > 0 && !unavailable.has(id);
+    if (scheduled) remaining--;
+    const reason = scheduled ? "within the discretionary wave budget" :
+      unavailable.has(id) ? "no bounded check and repo for this finding" : "discretionary wave budget exhausted";
+    return { finding_id: id, disposition: scheduled ? "scheduled" : "deferred", reason,
+      trigger: root.trigger ?? null, consequence: root.consequence ?? null };
+  });
+}
+
 export const gatedSnapshotOf = (state) => state.gated_snapshots?.[String(state.cycle)] ?? state.snapshots?.[String(state.cycle)] ?? null;
 
 // Open = still needs work before the gate can pass: unadjudicated, or an ADOPTED must-fix not attested FIXED.
