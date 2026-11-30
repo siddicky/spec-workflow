@@ -1,0 +1,27 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+import { checkPassed, checkResult } from "../bin/check-delta.mjs";
+
+for (const [runner, empty, mixed] of [
+  ["unittest", "Ran 1 test\nOK (skipped=1)", "Ran 2 tests\nOK (skipped=1)"],
+  ["rspec", "1 example, 0 failures, 1 pending", "2 examples, 0 failures, 1 pending"],
+  ["go test -v", "--- PASS: TestCached (0s)\nok pkg/a (cached)", "--- PASS: TestCached (0s)\nok pkg/a (cached)\n--- PASS: TestFresh (0s)\nok pkg/b 0.003s"],
+]) {
+  test(`ordinary and reproduction checks count executed bodies for ${runner}`, (t) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "rt-executed-"));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const log = path.join(dir, "check.log");
+    for (const require_ran of [false, true]) {
+      const check = { cmd: runner, check_kind: "behavioral_test", require_ran };
+      fs.writeFileSync(log, empty);
+      assert.equal(checkPassed(checkResult(check, { log, exit: 0 })), false);
+      fs.writeFileSync(log, mixed);
+      const result = checkResult(check, { log, exit: 0 });
+      assert.equal(result.executed_count, 1);
+      assert.equal(checkPassed(result), true);
+    }
+  });
+}

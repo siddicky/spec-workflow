@@ -463,10 +463,8 @@ export function checkResult(check, row, { revision = null, cwd = null, environme
   const kind = check.check_kind ?? (RUNNER_CMD.test(check.cmd ?? "") || isNodeReport(text) || nonRunReason(text) !== null ?"behavioral_test" : "static_assertion");
   const kindValid = ["behavioral_test", "regression_check", "static_assertion", "manual_evidence"].includes(kind);
   const testKind = ["behavioral_test", "regression_check"].includes(kind);
-  // a row marked require_ran (a merge reproduction) counts only tests whose body ran on this invocation: not a skipped unittest,
-  // a pending RSpec example, a skipped dotnet test, a cached Go package, or the entry node --test reports for a file whose
-  // name pattern matched no test
-  const strict = check.require_ran === true;
+  // Behavioral checks and reproductions need bodies executed on this invocation.
+  const strict = testKind || check.require_ran === true;
   let selected = null, executed = null, adapter = null;
   // JSON runner reports are preferable to prose when a command emits them.
   try {
