@@ -1,0 +1,19 @@
+{
+  "id": "refusal-writes-authoritative",
+  "file": "server/impl.mjs",
+  "find": "        if (blockers.length) throw new ToolError(`complete refused: ${blockers[0]}`);",
+  "replace": "        if (blockers.length) {\n          s0.tasks[0].title = `${s0.tasks[0].title} (refused)`;\n          H.saveRun(s0);\n          throw new ToolError(`complete refused: ${blockers[0]}`);\n        }",
+  "set": "tuning",
+  "note": "A refused close_impl_run outcome=complete writes a changed task field and saves before it throws, so a refused call changes authoritative state.",
+  "expect": {
+    "outcome": "killed",
+    "by": {
+      "kind": "impl-seq",
+      "mode": "inproc",
+      "gen": 1,
+      "from": 1,
+      "count": 20,
+      "match": "refused .* changed the state"
+    }
+  }
+}

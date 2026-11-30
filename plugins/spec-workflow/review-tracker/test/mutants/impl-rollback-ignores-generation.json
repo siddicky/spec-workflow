@@ -1,0 +1,19 @@
+{
+  "id": "impl-rollback-ignores-generation",
+  "file": "server/impl.mjs",
+  "find": "for (const w of written) try { deletePassRecord(stateDir, w.repo, w.generation); } catch { /* nothing to delete */ }",
+  "replace": "for (const w of written) try { deletePassRecord(stateDir, w.repo); } catch { /* nothing to delete */ }",
+  "set": "tuning",
+  "note": "The environmentChecks rollback deletes each written pass record without its generation, so it would also remove a newer preflight's record.",
+  "expect": {
+    "outcome": "survived",
+    "under": {
+      "kind": "impl-seq",
+      "mode": "inproc",
+      "gen": 1,
+      "from": 1,
+      "count": 100
+    },
+    "reason": "equivalent within one process: between writing and rolling back nothing else can write the record; only a concurrent process could tell (verification-integrity KI-2)"
+  }
+}

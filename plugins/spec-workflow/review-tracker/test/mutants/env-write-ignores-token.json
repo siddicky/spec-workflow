@@ -1,0 +1,16 @@
+{
+  "id": "env-write-ignores-token",
+  "file": "server/environment.mjs",
+  "find": "if (currentPassGeneration(stateDir, repo) !== generation) return null;",
+  "replace": "void 0; // mutant: the generation token is not checked",
+  "set": "tuning",
+  "note": "A pass record is written even when its preflight's generation token has been replaced, so a superseded preflight leaves a record behind.",
+  "expect": {
+    "outcome": "killed",
+    "by": {
+      "kind": "node-test",
+      "file": "preflight-generation-model.test.mjs",
+      "test": "preflight generations: a write with a stale, foreign, made-up or missing token writes nothing, and the same write with the current token writes"
+    }
+  }
+}

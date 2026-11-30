@@ -78,6 +78,13 @@ Limits are in [KNOWN-ISSUES.md](KNOWN-ISSUES.md): the sessions are paid and unwa
 - Never put a `git push`/`gh` invocation in `impl.mjs`, `bin/lane-iter.mjs` or `bin/wave-merge.mjs` (AC-10 grep gate).
 - `server/node_modules` vendors the pinned `@typesafe-ai/sdk` (Jev is lazily loaded).
 
+## Property suites and the ordinary suite
+- `zero-test-property.test.mjs` and `preflight-generation-model.test.mjs` run fast-check properties through `test/helpers/pbt.mjs`, on a pinned seed. Only `RT_PBT_SEED`, `RT_PBT_RUNS`, `RT_PBT_PATH` (replay one counterexample), `RT_PBT_NO_SHRINK` and `RT_PBT_PROPERTY` change that; `RT_TRACKER_ROOT` points them at another tracker copy only with `RT_ALLOW_TRACKER_ROOT=1` and only for a private copy that holds the `.rt-tracker-copy` marker. A failing property prints a `PBT-REPLAY` line with what a fresh process needs.
+- `test/impl-seq.mjs` records each sequence on a tape; confirmed counterexamples are kept in `test/corpus/impl-seq/` and replayed with `--corpus`.
+- `test/mutants/<id>.json` (`file`, `find`, `replace`, `set`, `note`, `expect`, and `fix` for a history mutant) are negative controls run by `node test/mutants-run.mjs`. `set` is `tuning`, `history` or `heldout` (reserved for S08). `--clean-only` runs the clean pass without any mutant.
+- `zsh test/ordinary-suite.sh <out-dir>` runs the ordinary suite under `env -i` with an allowlisted environment, no model CLI and no Rust tool, (its private bin dir holds `node`, `git`, `zsh`, `jq`, `perl` and, as the one approved addition, `npm`) and writes `summary.json`, per-run receipts, the shard logs and the node-tests TAP files there, plus `ki38_hangs`, the count of `KI-38 hang` retries of the parser-livelock guard in `node-redirection-target-words.test.mjs`. The checks of `clean-controls.test.mjs` share one run per container, saved under `/tmp/s01-ordinary-cache/<tree-hash>/` and reused only for the same tree and a complete run; each prints `S01-ORDINARY run=… reused|ran`. `test/clean-controls.test.mjs` (with `RT_S01_HEAVY=1`) asserts it. The tests that produce such artifacts print an `S01-OUT` line naming a fresh directory and list its files in `bundle.json`.
+- Run from `test/`, the `node-tests` shard has 5 failures that the base commit has too (D7, `test/fixtures/d7-base-failures.json`); from the repository root it has none. See `docs/development.md` for the list.
+
 ## Registration
 The plugin's root `.mcp.json` starts this server as `review-tracker` (`${CLAUDE_PLUGIN_ROOT}/review-tracker/bin/review-tracker.sh`); Claude Code namespaces its tools as `mcp__plugin_spec-workflow_review-tracker__*`. Do not also register it with `claude mcp add`: remove any older user-scope copy with `claude mcp remove review-tracker -s user`.
 
