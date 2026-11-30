@@ -1481,6 +1481,7 @@ export function registerImplTools(tools, H) {
       if (required.problem) { qualifying = []; environmentProblem = required.problem; }
       else qualifying = all.filter((item) => item.environment_sha256 === required.hash);
     }
+    qualifying = qualifying.filter((item) => Orb.manualReceiptMatches(s.runtime?.manual_checks?.[item.claim], item));
     const latest = new Map();
     for (const item of qualifying.sort((a, b) => a.finished_at.localeCompare(b.finished_at))) latest.set(item.claim, item);
     const missing = claims.filter((claim) => latest.get(claim)?.outcome !== "verified");
@@ -1491,8 +1492,15 @@ export function registerImplTools(tools, H) {
   // PD-5: a claim with a reason stored at creation needs no receipt, wherever a new-rules run requires receipts
   const needsReceipt = (s, claims) => claims.filter((claim) => !Object.hasOwn(s.proof_reasons ?? {}, claim));
 
+  const finalManualClaims = (s) => Object.entries(s.runtime?.manual_checks ?? {})
+    .filter(([, procedure]) => procedure?.phase === "final").map(([claim]) => claim);
+  const withoutFinalManual = (s, claims) => {
+    const final = new Set(finalManualClaims(s));
+    return claims.filter((claim) => !final.has(claim));
+  };
+
   const requireRuntimeClaims = (s, target, claims) => {
-    claims = needsReceipt(s, claims);
+    claims = needsReceipt(s, target.key.startsWith("lane:") ? withoutFinalManual(s, claims) : claims);
     if (!s.runtime || !claims.length) return {};
     const current = runtimeReceiptSet(s, target, claims);
     if (current.missing.length) {
@@ -1512,7 +1520,7 @@ export function registerImplTools(tools, H) {
   // wins over a failure, so a claim that still needs a manual check never turns into a failed iteration.
   // -> { evidence } when every claim is proven, or { failures: [{ claim, service, argv, exit_code, reason, image, evidence_id }] }
   const laneRuntimeVerdict = (s, target, claims) => {
-    claims = needsReceipt(s, claims);
+    claims = needsReceipt(s, withoutFinalManual(s, claims));
     if (!s.runtime || !claims.length) return { evidence: {} };
     const current = runtimeReceiptSet(s, target, claims);
     const blocked = current.missing.filter((claim) => current.latest.get(claim)?.outcome === "blocked");
@@ -2800,7 +2808,11 @@ export function registerImplTools(tools, H) {
         if (Object.hasOwn(checks, id)) problems.push(`${id} is declared manual and cannot have an automatic check`);
       }
       for (const [claim, procedure] of Object.entries(manual)) {
-        if (typeof procedure !== "string" || !procedure.trim()) problems.push(`runtime.manual_checks[${claim}] needs a receipt procedure`);
+        if (typeof procedure === "string" && procedure.trim()) continue;
+        const validPhase = procedure?.phase === "final" || procedure?.phase === "each_merge";
+        const problem = validPhase ? Orb.claimCheckProblem({ ...procedure, claim }) : "a receipt procedure with phase final or each_merge is required";
+        if (problem) problems.push(`runtime.manual_checks[${claim}]: ${problem}`);
+        if (Object.hasOwn(checks, claim)) problems.push(`${claim} cannot have both manual and automatic check definitions`);
       }
     }
     // a new-rules build names every uncovered claim even when `runtime` is missing (strict), so the list is complete
@@ -3569,7 +3581,7 @@ export function registerImplTools(tools, H) {
     }
     if (s.runtime && w.merge.all_checks_passed && !w.merge.conflicts.length && !w.merge.errors?.length) {
       try {
-        const claims = [...new Set([...Orb.runtimeClaims(s.acs, [...s.acs, ...s.verification]), ...(s.manual_verification ?? []), ...Object.keys(w.merge.runtime_evidence ?? {}), ...uncheckedPlanSteps(s).map((task) => task.id)])];
+        const claims = [...new Set([...Orb.runtimeClaims(s.acs, [...s.acs, ...s.verification]), ...(s.manual_verification ?? []), ...Object.keys(w.merge.runtime_evidence ?? {}), ...finalManualClaims(s), ...uncheckedPlanSteps(s).map((task) => task.id)])];
         requireRuntimeClaims(s, implRuntimeTarget(s), claims);
       } catch (err) { out.push(err.message); }
     }
@@ -5171,6 +5183,7 @@ export function registerImplTools(tools, H) {
         claims = Orb.runtimeClaims(pre.acs, [...rows, ...pre.acs.filter((a) => !deferred.has(a.ac) && !openTasks(pre).some((t) => deliversAcs(t).includes(a.ac)))]);
         claims.push(...(pre.manual_verification ?? []));
         claims.push(...uncheckedPlanSteps(pre).filter((task) => task.status === "done" || task.status === "skipped").map((task) => task.id));
+        claims = withoutFinalManual(pre, claims);
         // The same pass rule the merge records below: a Verification failure with no line beyond the base's is
         // pre-existing (pass*), so the automatic checks still run. The first merge's baseline is not stored yet.
         const baseline = pre.verification_baseline ?? (Array.isArray(r.baseline) ? { checks: r.baseline.map((b) => ({ ...b, sigs: b.sigs ?? [] })) } : null);
@@ -6378,7 +6391,7 @@ export function registerImplTools(tools, H) {
   function proofSection(s) {
     const reasons = Object.entries(s.proof_reasons ?? {});
     const last = s.waves.findLast((w) => w.merge);
-    const evidence = last?.merge?.runtime_evidence ?? {};
+    const evidence = { ...last?.merge?.runtime_evidence, ...s.final_manual_evidence };
     const revision = !last ? "-" : multi(s) ? repoIds(s).map((id) => `${id}@${mergedHead(s, last, id) ?? "-"}`).join(", ") : mergedHead(s, last) ?? "-";
     const cell = (v) => String(v).replace(/\|/g, "\\|").replace(/\s*\n\s*/g, " ");
     const rows = s.acs.map(({ ac }) => {
@@ -6557,6 +6570,9 @@ export function registerImplTools(tools, H) {
         } catch (err) {
           if (!/is closed/.test(err.message)) H.pushEvent(s, `gate run close failed: ${err.message}`);
         }
+      }
+      if (params.outcome === "complete" && finalManualClaims(s).length) {
+        s.final_manual_evidence = requireRuntimeClaims(s, implRuntimeTarget(s), finalManualClaims(s));
       }
       s.status = "closed";
       s.outcome = params.outcome;

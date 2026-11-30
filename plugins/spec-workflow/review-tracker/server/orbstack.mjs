@@ -495,6 +495,12 @@ export function deploymentStore(stateDir) {
   return { start, status, stop, check, list, evidence, receipts, cleanup };
 }
 
+export function manualReceiptMatches(procedure, receipt) {
+  if (typeof procedure !== "object" || !procedure) return true; // older procedure strings
+  return procedure.service === receipt.service && procedure.expected === receipt.expected &&
+    procedure.observation === receipt.observation && JSON.stringify(procedure.argv) === JSON.stringify(receipt.argv);
+}
+
 export function claimCheckProblem({ claim, service, argv, expected, observation, verdict = "verified", timeout_sec = 120, level }) {
   if (!Number.isInteger(timeout_sec) || timeout_sec < 1 || timeout_sec > 600)
     return "timeout_sec must be an integer from 1 through 600";
