@@ -311,6 +311,9 @@ function shellCommands(cmd) {
     const raw = (node) => bytes.subarray(node.start, node.end).toString("utf8");
     const commands = [];
     shellSyntax.walk(shellSyntax.parse(src), (node) => {
+      if (node?.type === "BinaryCmd" && [shellSyntax.BinCmdOperator.Pipe, shellSyntax.BinCmdOperator.PipeAll].includes(node.op)) {
+        commands.pipeline = true;
+      }
       if (node?.type === "CallExpr" && node.args?.length) commands.push({ raw: raw(node), operands: node.args.map((word) => shellWord(word, raw)) });
       return true;
     });
@@ -319,6 +322,12 @@ function shellCommands(cmd) {
     return Object.assign([{ raw: src, operands: src.split(/\s+/).filter(Boolean).map((value) => ({ value, split: true })) }], { unparsed: true });
   }
 }
+export function hasShellPipeline(cmd) {
+  if (!cmd.includes("|")) return false;
+  const commands = shellCommands(cmd);
+  return commands.pipeline === true || commands.unparsed === true;
+}
+
 // The program a simple command runs: its first operand that is no VAR=value assignment.
 const programWord = (command) => command.operands.find((w) => !/^\w+=/.test(w.value))?.value ?? "";
 // Infer a test check without running a wrapper or trusting its exit status.

@@ -21,7 +21,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 // the one test-path matcher, shared with the server (jev-integrity's isTestPath)
 import { TEST_PATH_RE, testPathMatcher } from "../server/test-paths.mjs";
-import { checkResult, checkPassed, environmentReceipt, failureEvidence, applyDelta, nonRunReason, infrastructureFailure, INSPECT_ONLY, propertyBinding, propertyBindingRow } from "./check-delta.mjs";
+import { checkResult, checkPassed, environmentReceipt, failureEvidence, applyDelta, nonRunReason, infrastructureFailure, hasShellPipeline, INSPECT_ONLY, propertyBinding, propertyBindingRow } from "./check-delta.mjs";
 
 export const EXIT_BUSY = 75;
 const KILL_GRACE_MS = 5000;
@@ -327,9 +327,16 @@ export function runGroup(cmd, args, { cwd, env, stdout, stderr = stdout, timeout
 export const haltIfStopping = () => (stopping ? new Promise(() => {}) : undefined);
 
 // A check is `sh -c <cmd>` (so a leading `!` inverts natively) with PATH overridden.
-export async function runCheck(cmd, { cwd, pathEnv, extraEnv = {}, timeoutSec, log }) {
+export async function runCheck(cmd, { cwd, pathEnv, extraEnv = {}, timeoutSec, log, pipefail = false }) {
   const env = { ...process.env, ...extraEnv, PATH: pathEnv };
-  const r = await runGroup("/bin/sh", ["-c", cmd], { cwd, env, stdout: log, timeoutSec });
+  // Bash in POSIX mode preserves ordinary sh syntax while retaining the pipeline's failing status.
+  const shell = pipefail ? "/bin/bash" : "/bin/sh";
+  if (pipefail && !fs.existsSync(shell)) {
+    fs.writeFileSync(log, "behavioral pipeline requires Bash with pipefail\n");
+    return { exit: 127, timed_out: false, log };
+  }
+  const args = pipefail ? ["--posix", "-o", "pipefail", "-c", cmd] : ["-c", cmd];
+  const r = await runGroup(shell, args, { cwd, env, stdout: log, timeoutSec });
   return { exit: r.exit, timed_out: r.timed_out, log };
 }
 
@@ -883,12 +890,13 @@ function placedSection(placed) {
 
 // Run one check, or refuse to when its AC's bound property files differ from the plan (propertyBinding).
 export async function runCheckRow(c, { cwd, log, ...opts }) {
+  const pipefail = NEW_TEST_KINDS.has(c.check_kind) && hasShellPipeline(c.cmd);
   if (c.property?.files?.length) {
     const binding = propertyBinding(cwd, c.property);
     if (!binding.ok) return propertyBindingRow(log, binding);
-    return { ...(await runCheck(c.cmd, { cwd, log, ...opts })), property_binding: binding };
+    return { ...(await runCheck(c.cmd, { cwd, log, ...opts, pipefail })), property_binding: binding };
   }
-  return runCheck(c.cmd, { cwd, log, ...opts });
+  return runCheck(c.cmd, { cwd, log, ...opts, pipefail });
 }
 
 // After the executor and the commit: each kept reproduction runs as a check, and its file is compared with the start.

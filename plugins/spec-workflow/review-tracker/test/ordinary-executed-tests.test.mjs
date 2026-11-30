@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { runCheckRow } from "../bin/lane-iter.mjs";
 import { checkPassed, checkResult } from "../bin/check-delta.mjs";
 
 for (const [runner, empty, mixed] of [
@@ -37,4 +38,17 @@ test("a failed Node test remains a failure when a downstream pipe exits successf
     assert.equal(row.executed_count, 1);
     assert.equal(checkPassed(row), failed === 0);
   }
+});
+
+test("the behavioral runner preserves upstream failure even when output is discarded", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "rt-pipe-status-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const log = path.join(dir, "check.log");
+  const options = { cwd: dir, pathEnv: process.env.PATH, timeoutSec: 5, log };
+  for (const [cmd, exit] of [["false | cat", 1], ["true | cat", 0]]) {
+    const row = await runCheckRow({ cmd, check_kind: "behavioral_test" }, options);
+    assert.equal(row.exit, exit);
+  }
+  const staticRow = await runCheckRow({ cmd: "false | cat", check_kind: "static_assertion" }, options);
+  assert.equal(staticRow.exit, 0);
 });
