@@ -22,7 +22,8 @@
 //            `guard-record: not recorded: <reason>; no attempt was recorded`                                         2
 // A recording writes ahead: after the refusal checks and under the publication lock it first demotes a `guarded` Status, then
 // publishes the entry as if its latest attempt were a blocked one ("recheck <attempt> in progress since <time>"), and only then
-// creates the attempt dir and runs the checker. A recording that fails or is interrupted later still leaves a non-pass on show.
+// creates the attempt dir and runs the checker. A recording that fails or is interrupted later still leaves a non-pass on show:
+// a `guarded` Status is written only as the very last write, after result.json and the guards section are final.
 // An unexpected error exits 2 with `guard-record: internal error: <message>`, never 1.
 // Environment (the runner's): TLC_CMD, TLA2TOOLS_JAR, TLC_FORCE_CONTAINER, TLC_IMAGE, TMPDIR. GUARD_RECORD_NOW (an ISO time)
 // replaces the clock for the attempt id only, and only when TLC_CMD is set (custom mode, which is never credited).
@@ -913,8 +914,8 @@ function main(argv) {
 
       // the section, the Status and the fix slug come from every attempt of the entry (the latest one decides), never from this
       // recorder's own attempt, so a recorder that finishes late cannot overwrite a newer attempt's result. Both files are built
-      // before either is written; the Status goes first, so a failure between the two writes leaves a demoted Status, never a stale
-      // `guarded`.
+      // before either is written. A non-pass Status goes first; a `guarded` Status is the very last write of the recording, after
+      // the section, so a crash before it leaves the write-ahead's non-pass Status.
       const faults = [];
       const attempts = readAttempts(entryDir, slug, id, faults);
       if (faults.length) throw new Error(`attempt record cannot be read: ${faults.map((f) => `${f.attempt}: ${errText(f.err)}`).join("; ")}`);
@@ -984,8 +985,8 @@ function writeAhead({ specsDir, slug, id, fixSlug, entryDir, planned, guardsFile
   return { problem: null, history };
 }
 
-// Builds the section and the Status from the entry's attempts (oldest first), then writes them: the Status first, so a failure
-// between the two writes leaves a demoted Status, never a stale `guarded`. Both are built before either is written. It reads no file
+// Builds the section and the Status from the entry's attempts (oldest first), then writes them. Both are built before either is
+// written. A non-pass Status goes first; a `guarded` Status goes last (after the section), so it is the final write of a credited pass. It reads no file
 // itself: kiLines is the known-issues file's lines and guardsText the guards file's text (null when it does not exist), both as the
 // caller read and proved them before anything was finalized. A caller whose known-issues read failed has no lines to pass: that
 // attempt was already saved as blocked with the error, and the write-ahead's demotion stands. It updates kiLines in place after the Status write, so
@@ -1001,12 +1002,19 @@ function publishAttempts({ specsDir, slug, id, fix, attempts, guardsText, guards
   const next = nextStatus(was, attempts, fix);
   const section = renderSection(id, attempts);
   const published = guardsFault ? null : putSection(guardsText, slug, id, section);
-  if (next !== was) {
+  // A `guarded` Status is the very last write of a recording: the section (this attempt's pass) goes first, so a crash or an error at any
+  // earlier point leaves the write-ahead's non-pass Status. Any other Status goes first, as it is a demotion or a non-pass the
+  // section may not yet show, and a failure between the two writes leaves a non-pass either way.
+  const writeStatus = () => {
+    if (next === was) return;
     nowLines[nowRow] = withStatus(nowLines[nowRow], next);
     writeAtomic(kiFile, nowLines.join("\n"));
     kiLines.splice(0, kiLines.length, ...nowLines);   // the caller holds what the file holds now
-  }
+  };
+  const guardedLast = next.startsWith("guarded ");
+  if (!guardedLast) writeStatus();
   if (published !== null) writeAtomic(guardsFile, published);
+  if (guardedLast) writeStatus();
   return { status: next, published: published !== null };
 }
 
