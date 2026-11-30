@@ -235,6 +235,9 @@ if (!HEAVY) {
       for (const seed of SEEDS) {
         const run = byId(summary, `property-${suite}-seed-${seed}`);
         assert.equal(run.fail, 0, `${run.id}: ${run.fail} failed`);
+        // the driver's own verdict: credited only when every declared property has its receipt at this seed and its named ok line
+        assert.deepEqual(run.problems, [], `${run.id}: the driver did not credit this seed run: ${JSON.stringify(run.problems)}`);
+        assert.equal(run.ok, true, `${run.id}: the driver's verdict is not ok`);
         assert.ok(run.cases > 0, `${run.id}: no cases`);
         // the seed is the one the suite's own process resolved, not the one the driver asked for
         assert.ok(run.observed.some((o) => o.suite === `${suite}.test.mjs` && o.seed === seed), `${run.id}: the suite never reported seed ${seed}`);

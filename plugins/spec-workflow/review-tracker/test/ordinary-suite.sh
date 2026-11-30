@@ -161,7 +161,7 @@ import { spawnSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
 const [OUT, TD, REPO, IN_GIT, WALL, HERE_UNRESOLVED] = process.argv.slice(1);
 const { tapCounts } = await import(pathToFileURL(`${TD}/helpers/node-report.mjs`).href);
-const { propertyRunProblems } = await import(pathToFileURL(`${TD}/helpers/property-run.mjs`).href);
+const { propertyRunProblems, declaredPropertiesOf } = await import(pathToFileURL(`${TD}/helpers/property-run.mjs`).href);
 const inGit = IN_GIT === "true";
 const HEAVY_SKIP = "P-5.6 clean-controls is skipped without RT_S01_HEAVY=1";
 const REGENERATION = "P-9.4 regeneration";
@@ -264,7 +264,9 @@ for (const run of runs) {
     r.observed = seen;
     r.seed = run.extra.seed;
     // credited from the runProperty receipts and the named tests, never from the TAP pass count (`r.pass` includes the file's own wrapper test)
-    const credit = propertyRunProblems({ log, suite: run.extra.suite, seed: run.extra.seed });
+    // the declared properties come from the suite's own source, never from the receipts a run printed
+    const declaredProperties = declaredPropertiesOf(fs.readFileSync(path.join(TD, run.extra.suite), "utf8"));
+    const credit = propertyRunProblems({ log, suite: run.extra.suite, seed: run.extra.seed, declaredProperties });
     r.cases = credit.cases;
     r.receipts = credit.receipts;
     for (const p of credit.problems) bad(p);
