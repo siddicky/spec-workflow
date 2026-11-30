@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-const { nextStatus } = await import(process.cwd() + "/plugins/spec-workflow/skills/spec-guard/scripts/guard-record.mjs");
+const { nextStatus } = await import(new URL("../../skills/spec-guard/scripts/guard-record.mjs", import.meta.url).href);
 
 test("P-12.10 republishing the same unreadable latest attempt yields the same Status on another day", (t) => {
   const history = [{

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
 test("the guard checkout example supplies the operator-approved property file", () => {
-  const method = readFileSync("plugins/spec-workflow/skills/spec-guard/property-checks.md", "utf8");
+  const method = readFileSync(new URL("../../skills/spec-guard/property-checks.md", import.meta.url), "utf8");
   const example = method.slice(method.indexOf("## Example:"));
   const property = /^`Property\.md`[^\n]*\n\s*```[^\n]*\n([\s\S]*?)^```/m.exec(example)?.[1];
 

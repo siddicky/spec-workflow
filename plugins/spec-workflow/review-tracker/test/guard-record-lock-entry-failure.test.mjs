@@ -2,9 +2,9 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
-const recorder = path.resolve("plugins/spec-workflow/skills/spec-guard/scripts/guard-record.mjs");
+const recorder = fileURLToPath(new URL("../../skills/spec-guard/scripts/guard-record.mjs", import.meta.url));
 
 for (const scenario of ["released-after-collision", "holder-write-error"]) {
   test("P-12.3 records no attempt and publishes nothing: " + scenario, async (t) => {

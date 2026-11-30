@@ -14,7 +14,7 @@ test("P-11.2 rejects a second unconditional stutter action in Next", () => {
       if (changed === source) throw new Error("Could not add the unconditional Wait to Next");
       return changed;
     };
-    await import("./plugins/spec-workflow/review-tracker/test/spec-guard-docs.test.mjs");
+    await import(${JSON.stringify(new URL("./spec-guard-docs.test.mjs", import.meta.url).href)});
   `;
   const run = spawnSync(process.execPath, [
     "--input-type=module",

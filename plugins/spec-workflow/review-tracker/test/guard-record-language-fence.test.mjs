@@ -2,10 +2,10 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 test("a blocked recheck replaces an earlier pass after a language-tagged fence", async (t) => {
-  const recorder = path.resolve("plugins/spec-workflow/skills/spec-guard/scripts/guard-record.mjs");
+  const recorder = fileURLToPath(new URL("../../skills/spec-guard/scripts/guard-record.mjs", import.meta.url));
   const root = path.resolve(".virtual-guard-language-fence");
   const tracker = path.join(root, "tracker.json");
   const issues = path.join(root, "demo.known-issues.md");
