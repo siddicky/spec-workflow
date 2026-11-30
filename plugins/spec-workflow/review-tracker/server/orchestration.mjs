@@ -307,6 +307,17 @@ function jsonAfter(text, from) {
   return null;
 }
 
+const PAUSED_REFUSES = /^(?:assign_lane_iteration|assign_lane_attest|assign_wave_merge|retry_wave_verification|open_wave_gate|route_wave)\b/;
+
+export function pausedHints(hints) {
+  return hints.flatMap((hint) => {
+    if (PAUSED_REFUSES.test(hint)) return [];
+    // Reset changes lane state. Re-read status after it and before assigning again.
+    const reset = hint.match(/^(reset_lane L-\d+) then assign_lane_iteration\b/);
+    return [reset?.[1] ?? hint];
+  });
+}
+
 // One entry per hint of impl_status.next that names a call. A hint that only says to wait for a running worker names no
 // call and has no entry. `replanTasks` holds the tasks whose replan signal is on: their next assignment needs the
 // orchestrator's grouping, so it is not mechanical.

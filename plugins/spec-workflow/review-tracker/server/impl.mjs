@@ -6086,13 +6086,12 @@ export function registerImplTools(tools, H) {
 
   // next[] of a paused run: the unpause call first, then only what a paused run still accepts (a record, a reset, a wait,
   // the close): the assign_* tools, route_wave, retry_wave_verification and open_wave_gate refuse until it is unpaused
-  const PAUSED_REFUSES = /^(?:assign_lane_iteration|assign_lane_attest|assign_wave_merge|retry_wave_verification|open_wave_gate|route_wave)\b/;
   function nextWithPause(s) {
     const hints = nextHints(s);
     if (!s.pause || s.status !== "open") return hints;
     return [
       `unpause_impl_run ${JSON.stringify({ run_id: s.run_id })} — the run is paused since ${s.pause.since} by ${s.pause.by || "?"}${s.pause.reason ? `: ${s.pause.reason}` : ""}; assign_* tools and route_wave refuse until it is unpaused`,
-      ...hints.filter((h) => !PAUSED_REFUSES.test(h)),
+      ...OR.pausedHints(hints),
     ];
   }
 

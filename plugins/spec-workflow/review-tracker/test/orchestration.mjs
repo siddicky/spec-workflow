@@ -509,6 +509,25 @@ try {
     await call("close_impl_run", { run_id: x.id, outcome: "aborted" });
   });
 
+  await test("paused interrupted lane offers only the reset until unpause", async () => {
+    const x = await create("pause-interrupted");
+    await call("route_wave", { run_id: x.id, candidates: [{ task_id: "T-1" }] });
+    const a = await call("assign_lane_iteration", { run_id: x.id, task_id: "T-1" });
+    rewind(x, 180000);
+    const before = await status(x);
+    assert.ok(before.next.some((h) => h.startsWith(`reset_lane ${a.lane_id} then assign_lane_iteration`)));
+    await call("pause_impl_run", { run_id: x.id, reason: "operator pause" });
+    const paused = await status(x);
+    assert.ok(paused.next.includes(`reset_lane ${a.lane_id}`), JSON.stringify(paused.next));
+    assert.equal(paused.next.some((h) => h.includes("then assign_lane_iteration")), false);
+    const reset = paused.next_actions.find((action) => action.tool === "reset_lane");
+    await call(reset.tool, reset.args);
+    await assert.rejects(call("assign_lane_iteration", { run_id: x.id, task_id: "T-1" }), /is paused/);
+    await call("unpause_impl_run", { run_id: x.id });
+    await call("assign_lane_iteration", { run_id: x.id, task_id: "T-1" });
+    await call("close_impl_run", { run_id: x.id, outcome: "aborted" });
+  });
+
   await test("pause_impl_run / unpause_impl_run: the pause is stated, assign_* refuse with one error, records keep working, paused time is not orchestrator time", async () => {
     const x = await create("pause");
     await call("route_wave", { run_id: x.id, candidates: [{ task_id: "T-1" }] });
