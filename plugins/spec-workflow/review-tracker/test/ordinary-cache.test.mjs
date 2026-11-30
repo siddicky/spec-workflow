@@ -6,7 +6,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { EXPECTED_ARTIFACTS, MARKER, loadSaved, lockIsStale, obtain, runProblems, save, treeHash } from "./helpers/ordinary-cache.mjs";
+import { EXPECTED_ARTIFACTS, MARKER, fileProblem, loadSaved, lockIsStale, obtain, runProblems, save, treeHash } from "./helpers/ordinary-cache.mjs";
 
 const scratch = (t) => {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "ordinary-cache-")));
@@ -72,7 +72,6 @@ test("a saved run is read only on a hash match with its marker and a complete ru
 
 test("a saved run missing a required artifact is refused even when bundle.json does not list it, and the expected set is the 15 runs", (t) => {
   const root = path.join(scratch(t), "cache");
-  const run = makeRun(path.join(scratch(t), "run"));
   assert.equal(EXPECTED_ARTIFACTS.filter((f) => f.endsWith(".receipt.json")).length, 15, "one receipt per run of the driver's CANON list");
   for (const f of ["summary.json", "bundle.json", "driver-result.json", "driver-output.log", "node-tests-root.tap", "node-tests-testdir.tap", "logs/shard-impl-seq/impl-seq.log", "property-zero-test-property-seed-101.rc", "impl-seq-gen2.sec"]) assert.ok(EXPECTED_ARTIFACTS.includes(f), f);
   const cases = [
@@ -81,22 +80,83 @@ test("a saved run missing a required artifact is refused even when bundle.json d
     ["a node-tests TAP file", "node-tests-testdir.tap"],
     ["an impl-seq exit code", "impl-seq-gen1.rc"],
   ];
+  // the fixture's bundle.json LISTS every artifact of the table, so each case really has the manifest entry to remove
+  const run = makeRun(path.join(scratch(t), "run"), { files: cases.map(([, a]) => a) });
   cases.forEach(([name, artifact], i) => {
     const h = String(i + 1).repeat(64);
     save(root, h, run, "run-m");
-    assert.ok(loadSaved(root, h), `${name}: complete before the damage`);
     const dir = path.join(root, h);
-    // delete the artifact AND its bundle.json entry (it was never listed: the manifest lists only summary.json and logs/a.log)
+    const listedNow = () => JSON.parse(fs.readFileSync(path.join(dir, "bundle.json"), "utf8")).files;
+    assert.ok(listedNow().includes(artifact), `${name}: bundle.json lists it`);
+    assert.ok(loadSaved(root, h), `${name}: complete before the damage`);
+    // delete the artifact AND its bundle.json entry
     fs.rmSync(path.join(dir, artifact));
     const bundle = JSON.parse(fs.readFileSync(path.join(dir, "bundle.json"), "utf8"));
     bundle.files = bundle.files.filter((f) => f !== artifact);
     fs.writeFileSync(path.join(dir, "bundle.json"), JSON.stringify(bundle));
+    assert.equal(listedNow().includes(artifact), false, `${name}: the entry is gone`);
     assert.equal(loadSaved(root, h), null, `${name}: refused`);
     assert.ok(runProblems(dir, h).some((p) => p.startsWith(`${artifact} is missing`)), name);
     // an emptied one is refused too
     fs.writeFileSync(path.join(dir, artifact), "");
     assert.equal(loadSaved(root, h), null, `${name}: emptied`);
   });
+});
+
+test("a saved run is refused when a required file is a directory, a symlink, a FIFO or leaves the run directory", (t) => {
+  const root = path.join(scratch(t), "cache");
+  const outside = path.join(scratch(t), "outside");
+  fs.mkdirSync(outside);
+  fs.writeFileSync(path.join(outside, "big.log"), "non-empty, but outside the run directory\n");
+  const receipt = "property-preflight-generation-model-seed-202.receipt.json";
+  const log = "logs/shard-mutants/mutants.log";
+  const run = makeRun(path.join(scratch(t), "run"), { files: [receipt, log, "logs/b.log"] });
+  fs.writeFileSync(path.join(run, "logs/b.log"), "b\n");
+  const asDir = (d, f) => { fs.rmSync(path.join(d, f)); fs.mkdirSync(path.join(d, f)); fs.writeFileSync(path.join(d, f, "inner"), "a directory has a non-zero size and contents\n"); };
+  const asLink = (d, f) => { fs.rmSync(path.join(d, f)); fs.symlinkSync(path.join(outside, "big.log"), path.join(d, f)); };
+  const cases = [
+    ["a directory in place of a required receipt", (d) => asDir(d, receipt), receipt],
+    ["a symlink in place of a required log, to a non-empty file outside", (d) => asLink(d, log), log],
+    ["a directory in place of a bundle-listed file", (d) => asDir(d, "logs/a.log"), "listed in bundle.json: logs/a.log"],
+    ["a symlink in place of a bundle-listed file", (d) => asLink(d, "logs/b.log"), "listed in bundle.json: logs/b.log"],
+    ["a symlinked directory above a required log", (d) => { fs.cpSync(path.join(d, "logs/shard-mutants"), path.join(outside, "shard-mutants"), { recursive: true }); fs.rmSync(path.join(d, "logs/shard-mutants"), { recursive: true }); fs.symlinkSync(path.join(outside, "shard-mutants"), path.join(d, "logs/shard-mutants")); }, "logs/shard-mutants/mutants.log"],
+    ["a directory in place of summary.json", (d) => asDir(d, "summary.json"), "summary.json"],
+    ["a symlink in place of driver-result.json", (d) => asLink(d, "driver-result.json"), "driver-result.json"],
+    ["a directory in place of bundle.json", (d) => asDir(d, "bundle.json"), "bundle.json"],
+    ["a symlink in place of bundle.json", (d) => asLink(d, "bundle.json"), "bundle.json"],
+    ["a directory in place of the marker", (d) => asDir(d, MARKER), "no completion marker"],
+    ["a symlink in place of the marker", (d) => { const m = path.join(outside, "marker"); fs.copyFileSync(path.join(d, MARKER), m); fs.rmSync(path.join(d, MARKER)); fs.symlinkSync(m, path.join(d, MARKER)); }, "no completion marker"],
+    ["a bundle entry that leaves the run directory", (d) => { const b = JSON.parse(fs.readFileSync(path.join(d, "bundle.json"), "utf8")); b.files.push("../outside/big.log"); fs.writeFileSync(path.join(d, "bundle.json"), JSON.stringify(b)); }, "listed in bundle.json: ../outside/big.log"],
+    ["an absolute bundle entry", (d) => { const b = JSON.parse(fs.readFileSync(path.join(d, "bundle.json"), "utf8")); b.files.push(path.join(outside, "big.log")); fs.writeFileSync(path.join(d, "bundle.json"), JSON.stringify(b)); }, "listed in bundle.json:"],
+  ];
+  const mkfifo = spawnSync("mkfifo", [path.join(scratch(t), "probe")]);
+  if (mkfifo.status === 0) cases.push(["a FIFO in place of a required receipt", (d) => { fs.rmSync(path.join(d, receipt)); assert.equal(spawnSync("mkfifo", [path.join(d, receipt)]).status, 0); }, receipt]);
+  cases.forEach(([name, damage, expectProblem], i) => {
+    const h = createHash(`nonreg-${i}`);
+    save(root, h, run, "run-n");
+    const dir = path.join(root, h);
+    assert.ok(loadSaved(root, h), `${name}: complete before the damage`);
+    damage(dir);
+    assert.equal(loadSaved(root, h), null, `${name}: refused`);
+    assert.ok(runProblems(dir, h).some((p) => p.includes(expectProblem)), `${name}: names ${expectProblem}, got ${JSON.stringify(runProblems(dir, h))}`);
+  });
+  // a run directory that is itself a symlink to a complete run is refused
+  const real = path.join(root, createHash("real"));
+  save(root, createHash("real"), run, "run-r");
+  assert.ok(loadSaved(root, createHash("real")));
+  const linkHash = createHash("linked");
+  fs.symlinkSync(real, path.join(root, linkHash));
+  fs.cpSync(path.join(real, MARKER), path.join(scratch(t), "m"));
+  assert.equal(loadSaved(root, linkHash), null, "the run directory is a symlink");
+});
+
+test("fileProblem accepts a regular non-empty file and judges each shape", (t) => {
+  const dir = scratch(t);
+  fs.writeFileSync(path.join(dir, "ok"), "x");
+  fs.writeFileSync(path.join(dir, "empty"), "");
+  fs.mkdirSync(path.join(dir, "d"));
+  assert.equal(fileProblem(dir, "ok"), null);
+  for (const [rel, re] of [["empty", /missing or empty/], ["nope", /missing or empty/], ["d", /a directory/], ["../x", /leaves/], ["a//b", /leaves/], ["/etc/passwd", /not a path inside/], ["", /not a path inside/], [null, /not a path inside/]]) assert.match(fileProblem(dir, rel), re, String(rel));
 });
 
 const createHash = (s) => Buffer.from(s).toString("hex").padEnd(64, "0").slice(0, 64);

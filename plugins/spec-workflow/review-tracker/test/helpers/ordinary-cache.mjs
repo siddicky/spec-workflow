@@ -5,7 +5,7 @@
 //
 //  - <tree hash> is the sha256 of the sorted relative paths plus the file contents (a symlink: its target) under plugins/ of the checkout:
 //    contents, never mtime. A saved run is read only when its directory is named by the hash of the tree now, its COMPLETE marker exists
-//    and names that same hash, and the saved run is complete (summary.json, bundle.json and driver-result.json, and every file bundle.json lists, non-empty).
+//    and names that same hash, and the saved run is complete: every artifact of EXPECTED_ARTIFACTS and every file bundle.json lists is a regular, non-empty file inside the run directory (lstat, no symlink followed).
 //  - The save is atomic: the run is copied into a temp directory in the same parent, renamed into place, and the COMPLETE marker is written last.
 //  - Two checks that start at once do not both run it: the one that makes the lock directory <cache root>/<tree hash>.lock runs; the others
 //    poll for the marker. A lock whose owner's pid is dead, or that is older than the age limit, is stale and is taken over.
@@ -35,9 +35,35 @@ export function treeHash(repo) {
   return hash.digest("hex");
 }
 
-const size = (f) => { try { return fs.statSync(f).size; } catch { return 0; } };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const readJson = (f) => { try { return JSON.parse(fs.readFileSync(f, "utf8")); } catch { return null; } };
+
+// THE RULE: a saved file counts only when it is a regular, non-empty file inside the run directory. `rel` is judged component by component with
+// lstat (no symlink is followed, in the file or in any directory above it); a directory, symlink, socket, FIFO or device where a file is
+// expected, a missing or empty file, and a path that leaves the run directory are each a problem. null when the file is acceptable.
+// Every presence check of a saved run (the marker, summary.json, bundle.json, driver-result.json, EXPECTED_ARTIFACTS, the bundle's listed
+// files) and every read of one goes through this.
+export function fileProblem(dir, rel) {
+  if (typeof rel !== "string" || rel === "" || path.isAbsolute(rel)) return `${JSON.stringify(rel)} is not a path inside the run directory`;
+  const parts = rel.split("/");
+  if (parts.some((p) => p === ".." || p === "." || p === "")) return `${rel} leaves the run directory or is not a plain relative path`;
+  const kind = (st) => (st.isSymbolicLink() ? "a symlink" : st.isDirectory() ? "a directory" : st.isFile() ? "a file" : "not a regular file");
+  let cur = dir;
+  for (let i = 0; i < parts.length; i++) {
+    cur = path.join(cur, parts[i]);
+    let st;
+    try { st = fs.lstatSync(cur); } catch { return `${rel} is missing or empty`; }
+    const last = i === parts.length - 1;
+    if (!last) { if (!st.isDirectory()) return `${rel} passes through ${kind(st)} at ${parts.slice(0, i + 1).join("/")}`; continue; }
+    if (!st.isFile()) return `${rel} is ${kind(st)}, not a regular file`;
+    if (st.size === 0) return `${rel} is missing or empty`;
+  }
+  const root = path.resolve(dir);
+  if (!path.resolve(cur).startsWith(root + path.sep)) return `${rel} leaves the run directory`;
+  return null;
+}
+// the run directory itself must be a real directory, not a symlink to one
+const dirProblem = (dir) => { try { const st = fs.lstatSync(dir); return st.isDirectory() ? null : `${dir} is not a directory`; } catch { return `${dir} is missing`; } };
+const readJson = (dir, rel) => { if (dirProblem(dir) || fileProblem(dir, rel)) return null; try { return JSON.parse(fs.readFileSync(path.join(dir, rel), "utf8")); } catch { return null; } };
 
 // The artifacts every saved run must hold, fixed here in code and not read from the run's own bundle.json (a run that lost an artifact
 // from both the disk and its manifest is still incomplete). One entry per run of the driver's CANON list (15 runs), each with its
@@ -63,18 +89,20 @@ export const EXPECTED_ARTIFACTS = Object.freeze([
 
 // the problems of a saved run directory: empty when it is a complete run of this tree
 export function runProblems(dir, hash) {
-  const marker = readJson(path.join(dir, MARKER));
+  const dp = dirProblem(dir);
+  if (dp) return [dp];
+  const marker = readJson(dir, MARKER);
   if (!marker) return ["no completion marker"];
   if (marker.tree !== hash) return [`the marker names the tree ${marker.tree}, not ${hash}`];
   if (typeof marker.run_id !== "string" || !marker.run_id) return ["the marker names no run"];
   const problems = [];
-  for (const f of EXPECTED_ARTIFACTS) if (size(path.join(dir, f)) === 0) problems.push(`${f} is missing or empty`);
-  const bundle = readJson(path.join(dir, "bundle.json"));
+  for (const f of EXPECTED_ARTIFACTS) { const p = fileProblem(dir, f); if (p) problems.push(p); }
+  const bundle = readJson(dir, "bundle.json");
   const listed = Array.isArray(bundle?.files) ? bundle.files : null;
   if (!listed || listed.length === 0) problems.push("bundle.json lists no files");
   else for (const f of listed) {
-    if (typeof f !== "string" || path.isAbsolute(f) || f.split("/").includes("..")) problems.push(`bundle.json lists an unsafe path ${JSON.stringify(f)}`);
-    else if (size(path.join(dir, f)) === 0) problems.push(`${f} is listed in bundle.json but is missing or empty`);
+    const p = fileProblem(dir, f);
+    if (p) problems.push(`listed in bundle.json: ${p}`);
   }
   return problems;
 }
@@ -82,7 +110,7 @@ export function runProblems(dir, hash) {
 // the saved run for `hash`, or null (no directory, no marker, another tree, an incomplete run)
 export function loadSaved(root, hash) {
   const dir = path.join(root, hash);
-  return runProblems(dir, hash).length === 0 ? { dir, run_id: readJson(path.join(dir, MARKER)).run_id } : null;
+  return runProblems(dir, hash).length === 0 ? { dir, run_id: readJson(dir, MARKER).run_id } : null;
 }
 
 // save `outDir` as the run of `hash`: copy into a temp directory beside the target, rename it in, write the marker last
