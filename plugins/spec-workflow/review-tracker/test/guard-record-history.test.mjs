@@ -1319,8 +1319,8 @@ test("P-8.6 a crash at every write of a credited pass never leaves guarded over 
 // mode `inject` throws one error: `at` is "write" (right after the guarded rename returned), "fs:<n>" (instead of the n-th later fs call) or
 // "step:<name>" (at that step). With `faultDemotion`, every later write that names the known-issues file also fails with EIO, so the
 // recorder cannot demote. Each throw leaves a line starting "fired" in `file`.
-function throwPreload(s, { mode, file, at = "", faultDemotion = false }) {
-  const out = path.join(s.outside, `throw-${mode}-${at.replace(/\W/g, "_")}-${faultDemotion}.mjs`);
+function throwPreload(s, { mode, file, at = "", faultDemotion = false, reportThrow = false }) {
+  const out = path.join(s.outside, `throw-${mode}-${at.replace(/\W/g, "_")}-${faultDemotion}-${reportThrow}.mjs`);
   fs.writeFileSync(out, `import cp from "node:child_process";
 import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
@@ -1329,6 +1329,7 @@ if (process.env.TLC_CMD) {
   const file = ${JSON.stringify(file)};
   const AT = ${JSON.stringify(at)};
   const FAULT_DEMOTION = ${JSON.stringify(faultDemotion)};
+  const REPORT_THROW = ${JSON.stringify(reportThrow)};
   const specs = ${JSON.stringify(s.specs)};
   const kiFile = specs + "/demo.known-issues.md";
   const append = fs.appendFileSync;
@@ -1370,6 +1371,14 @@ if (process.env.TLC_CMD) {
       return r;
     };
     fs[name] = Object.assign(wrapped, f);
+  }
+  if (REPORT_THROW) {
+    // the success report itself throws (a closed stdout, say): only the recorder's own pass line, printed after the guarded write
+    const log = console.log;
+    console.log = (...a) => {
+      if (/^guard-record: KI-\\d+ pass; Status: guarded /.test(String(a[0]))) { note("fired report"); throw Object.assign(new Error("EPIPE: injected success report failure"), { code: "EPIPE" }); }
+      return log(...a);
+    };
   }
   globalThis[Symbol.for("spec-guard.record.step")] = (step) => {
     if (!armed) return;
@@ -1441,10 +1450,13 @@ test("P-8.6 a throw at every statement after the guarded write never leaves guar
   }
   // not vacuous: a throw inside the recording (not in a swallowed lock release) really took the recovery path
   assert.ok(outcomes.some((o) => /^write: guard blocked .* \/ blocked$/.test(o)), `a throw right after the guarded write demotes first, then blocks result.json:\n${outcomes.join("\n")}`);
-  assert.ok(outcomes.some((o) => /^step:after-report: guard blocked .* \/ blocked$/.test(o)), `a throw at the last step recovers too:\n${outcomes.join("\n")}`);
+  // the steps after the guarded region has closed (the publication is done): a throw there leaves the committed credited pass alone
+  for (const at of ["step:after-publication", "step:after-report"]) {
+    assert.ok(outcomes.some((o) => o === `${at}: guarded ${today()} / pass`), `a throw at ${at}, outside the guarded region, leaves the pass:\n${outcomes.join("\n")}`);
+  }
 
   // the demotion write itself fails: result.json is not rewritten to a non-pass, both errors are printed, the exit is nonzero
-  for (const at of ["write", "step:after-guarded-write", "step:after-report"]) {
+  for (const at of ["write", "step:after-guarded-write"]) {
     const s = sandbox();
     try {
       plantFailed(s);
@@ -1460,4 +1472,24 @@ test("P-8.6 a throw at every statement after the guarded write never leaves guar
       assert.equal(s.status("KI-1"), `guarded ${today()}`, `the Status still agrees with it at ${at}`);
     } finally { s.done(); }
   }
+});
+
+test("P-8.6 a throw from the success report, after the guarded write, leaves the credited pass: result.json, the section and the Status", () => {
+  const s = sandbox();
+  try {
+    plantFailed(s);
+    const marker = path.join(s.outside, "report.marker");
+    const r = s.record("KI-1", s.model("KI-1"), { node: ["--import", pathToFileURL(throwPreload(s, { mode: "inject", file: marker, reportThrow: true })).href] });
+    assert.equal(fs.existsSync(marker) ? fs.readFileSync(marker, "utf8") : "", "fired report\n", `the report throw fired; stderr: ${r.err}`);
+    assert.notEqual(r.rc, 0, "a nonzero exit");
+    assert.match(r.err, /injected success report failure/, `the error is printed: ${r.err}`);
+    assert.doesNotMatch(r.err, /blocked|not rewritten|publication failed/, `no recovery ran: ${r.err}`);
+    const result = s.result("KI-1");
+    assert.notEqual(result.attempt, "20261101T000000Z-001", "this recording's attempt is the latest");
+    assert.equal(result.outcome, "pass", "result.json keeps outcome pass");
+    assert.equal(result.reason, "", "result.json keeps no reason");
+    assert.equal(s.status("KI-1"), `guarded ${today()}`);
+    assert.match(fs.readFileSync(path.join(s.specs, "demo.guards.md"), "utf8"), /- Current result: pass/, "the section reads pass");
+    assert.doesNotMatch(fs.readFileSync(path.join(s.specs, "demo.guards.md"), "utf8"), /Current result: blocked/);
+  } finally { s.done(); }
 });

@@ -923,6 +923,7 @@ function main(argv) {
       return 2;
     };
 
+    let pub;   // what the publication returned; the report below reads it after the guarded region has closed
     try {
       if (!model.reason) {
         const evDir = path.resolve(attemptDir, "tlc");
@@ -964,14 +965,17 @@ function main(argv) {
       const recorded = attempts.at(-1)?.fix_slug;
       const fix = typeof recorded === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(recorded) ? recorded : fixSlug;
       // a faulty guards file publishes nothing (the Status still goes); otherwise the text proved above is the one written into
-      const { status: next, published } = publishAttempts({ specsDir, slug, id, fix, attempts, guardsText, guardsFault, kiLines });
-      seamStep("after-publication");
-      console.log(`guard-record: ${id} ${outcome}; Status: ${next}; ${published ? `section in ${guardsFile}` : "no section published"}; attempt ${attemptDir}`);
-      seamStep("after-report");
-      return outcome === "pass" ? 0 : outcome === "failed" ? 1 : 2;
+      pub = publishAttempts({ specsDir, slug, id, fix, attempts, guardsText, guardsFault, kiLines });
     } catch (err) {
       return settleBlocked(err);
     }
+    // ---- the guarded region is closed: the publication is done, and a `guarded` Status (if any) was its last write. Nothing below
+    // can reach settleBlocked, so a throw from the report (a closed stdout, say) never rewrites the committed result.json, the guards
+    // section or the Status. It propagates to runMain, which prints it to stderr and exits nonzero. ----
+    seamStep("after-publication");
+    console.log(`guard-record: ${id} ${outcome}; Status: ${pub.status}; ${pub.published ? `section in ${guardsFile}` : "no section published"}; attempt ${attemptDir}`);
+    seamStep("after-report");
+    return outcome === "pass" ? 0 : outcome === "failed" ? 1 : 2;
   } finally {
     if (holder !== null) releaseLock(lockFile, holder);
   }
