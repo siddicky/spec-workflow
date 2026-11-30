@@ -329,10 +329,15 @@ function mayRunTests(cmd, depth = 0) {
   return commands.some((command) => {
     const program = path.basename(programWord(command));
     if (INSPECT_ONLY.has(program)) return false;
-    if (RUNNER_WORD.test(command.raw) || /^(?:g?make|just)$|\.sh$/.test(program)) return true;
+    const testScript = /(?:^|[-_.])tests?(?:[-_.]|$)/i;
+    if (RUNNER_WORD.test(command.raw) || /^(?:g?make|just)$/.test(program) ||
+        (program.endsWith(".sh") && testScript.test(program))) return true;
     if (!/^(?:ba|da|z|k)?sh$/.test(program)) return false;
     const flag = command.operands.findIndex(({ value }) => /^-[A-Za-z]*c[A-Za-z]*$/.test(value));
-    if (flag === -1) return true;
+    if (flag === -1) {
+      const script = command.operands.slice(1).find(({ value }) => !value.startsWith("-"));
+      return !script || script.expanded || testScript.test(path.basename(script.value));
+    }
     const script = command.operands[flag + 1];
     return !script || script.expanded || mayRunTests(script.value, depth + 1);
   });
