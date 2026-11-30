@@ -1017,18 +1017,19 @@ t("P-1.9 the harness refuses a child that inherits NODE_TEST_CONTEXT, selects ze
   assert.throws(() => requireScriptSequences(fakeRun), /ran no sequence/);
   fs.rmSync(seqOut("gen2-0.txt"));
   assert.throws(() => requireScriptSequences(fakeRun), /no gen2- driver output/);
-  // the contract of impl_status.next[]: an advertised call that is refused is a failure. The one tolerated path is known issue KI-6
-  // (a paused run, the compound reset_lane-then-assign_lane_iteration hint, the assign half refused with "is paused"): seed 45 of
-  // generator 2 takes it on the clean server; it passes, and the run reports KI-6 with its seed and tape.
+  // the contract of impl_status.next[]: an advertised call that is refused is a failure. Known issue KI-6 (a paused run that advertised
+  // the compound reset_lane-then-assign_lane_iteration hint and refused its assign half with "is paused") was the one tolerated path, taken
+  // by seed 45 of generator 2. A paused run no longer advertises that hint, so the seed passes on the clean server without reporting KI-6.
   const ki6 = runSeq(clean, ["--gen", "2", "--seeds", "45"]);
   keep(ctx, "p19-ki6-clean.txt", ki6.out);
   assert.equal(ki6.status, 0, ki6.out);
-  assert.match(ki6.out, /^KNOWN ISSUE KI-6 \(\.claude\/specs\/s01-property-reliability\.known-issues\.md\): seed 45 tape \[\d+(?:,\d+)*\]$/m);
-  assert.match(ki6.out, /^COVER +\d+ +known issue KI-6: /m);
+  assert.doesNotMatch(ki6.out, /^KNOWN ISSUE KI-6 /m);
+  assert.doesNotMatch(ki6.out, /^COVER +\d+ +known issue KI-6: /m);
   // the control: a stub in which a paused run still advertises another call it refuses (open_wave_gate is dropped from the server's
-  // list of calls a paused run leaves out of next[]) makes the driver fail, naming the refused call; the same seeds pass on the clean copy
+  // list of calls a paused run leaves out of next[], kept in orchestration.mjs) makes the driver fail, naming the refused call; the same
+  // seeds pass on the clean copy
   const stub = serverCopy("p19-stub");
-  const stubFile = path.join(stub, "impl.mjs");
+  const stubFile = path.join(stub, "orchestration.mjs");
   const stubText = fs.readFileSync(stubFile, "utf8");
   const LIST = "|assign_wave_merge|retry_wave_verification|open_wave_gate|route_wave)";
   assert.equal(stubText.split(LIST).length - 1, 1, "the paused-refuses list is found exactly once");

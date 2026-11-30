@@ -1048,14 +1048,14 @@ t("P-6.3 P2 fails on a receipt that credits a masked pipe or treats a wrapper un
     assert.equal(innerExitOf(cargoFailed), 1, `${wrap}: a failing Cargo run exits non-zero`);
     assert.equal(passedOf(cargoFailed), 0, `${wrap}: no executed test passed`);
     stays("a Cargo run whose every executed test failed", cargoFailed, [true, true]);
-    // and the runs that are KI-37's: the plain row is refused and the wrapped row is credited (mocha behind make test, rspec behind
-    // sh -c, a pytest run whose executed tests all failed)
+    // and the runs that are KI-37's: the plain row is refused, and so is the wrapped row now that a wrapped check is classified before
+    // its test evidence is credited (mocha behind make test, rspec behind sh -c, a pytest run whose executed tests all failed)
     const members = [["a pytest run whose executed tests all failed", untagged("pytest", [tf("a.py", [["a", "fail"]])], wrap)],
       ["a mocha run whose executed tests all failed (0 passing, 1 failing)", untagged("mocha", [tf("a.test.js", [["a", "fail"]])], wrap)],
       ["an rspec run that died before its summary", { ...untagged("rspec", [tf("a_spec.rb", [["a", "pass"]])], wrap), shape: "no-summary" }]];
     for (const [name, run] of members) {
       assert.equal(untaggedWrapperRefused(run), true, `${wrap}: ${name} is KI-37's`);
-      assert.deepEqual(verdicts(run), [true, false], `${wrap}: ${name}: credited wrapped, refused plain`);
+      assert.deepEqual(verdicts(run), [false, false], `${wrap}: ${name}: refused wrapped, refused plain`);
     }
     assert.equal(untaggedWrapperRefused({ ...members[0][1], kind: "behavioral_test" }), false, `${wrap}: a tagged kind is not`);
   }

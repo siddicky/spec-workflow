@@ -1,8 +1,8 @@
 {
   "id": "check-delta-test-kind-count-off",
   "file": "bin/check-delta.mjs",
-  "find": "result.acceptance_valid = Boolean(kindValid && manualValid && !infra && !nonRun && (!testKind || executed > 0));",
-  "replace": "result.acceptance_valid = Boolean(kindValid && manualValid && !infra && !nonRun);",
+  "find": "result.acceptance_valid = Boolean(!parseLimited && kindValid && manualValid && !infra && !nonRun && !maskedFailure && (!testKind || executed > 0));",
+  "replace": "result.acceptance_valid = Boolean(!parseLimited && kindValid && manualValid && !infra && !nonRun && !maskedFailure);",
   "set": "tuning",
   "note": "a test-kind row whose log no runner adapter reads (executed unknown, no non-run phrase) would be accepted",
   "expect": {
