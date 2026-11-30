@@ -1,0 +1,27 @@
+{
+  "id": "history-12684-gate-close-unverified",
+  "file": "server/impl.mjs",
+  "find": "      // a done task's acceptance checks run at every merge, and no merge has run these with the task done (its\n      // lane never did, or the task was reopened since): the run is unverified until the next one\n      if ((task.local_checks ?? []).length) stamp(s, { kind: \"resolved\", task: task.id, what: `${task.id} was closed by the gate with ${task.local_checks.length} acceptance check(s) no merge has run for it` });\n",
+  "replace": "",
+  "set": "history",
+  "note": "Reverses 41257a8: closing a finding task through the gate no longer stamps the run as unverified when its acceptance checks have not run at a merge.",
+  "fix": {
+    "commit": "41257a8",
+    "ref": "41257a8ce17ad0d7271236dd91b111b827ed4303",
+    "defect": "A gate close that leaves acceptance checks no merge has run was not counted as a change, so the run stayed verified although its checks had not run with the task done."
+  },
+  "expect": {
+    "outcome": "killed",
+    "by": {
+      "kind": "impl-seq",
+      "mode": "inproc",
+      "gen": 1,
+      "from": 12684,
+      "count": 1,
+      "match": "complete offered or accepted, but .+ did not run and pass in the latest merge"
+    }
+  },
+  "corpus": [
+    "seed-12684.json"
+  ]
+}

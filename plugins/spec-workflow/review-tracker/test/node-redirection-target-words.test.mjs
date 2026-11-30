@@ -7,15 +7,78 @@
 //
 // The log of every case is what the installed node prints for one real test (spec and TAP reporters); the cases are a table.
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 import { checkResult } from "../bin/check-delta.mjs";
-import { REPORTERS, esmTest, nodeReportLog } from "./helpers/node-report.mjs";
+import { REPORTERS, childEnv, esmTest, nodeReportLog } from "./helpers/node-report.mjs";
 
 // two words a target holds; a real test is titled like each of them in turn (neither ends in a test-file extension)
 const A = "tail", B = "result";
+
+// KI-38 (.claude/specs/s01-property-reliability.known-issues.md): sh-syntax parses synchronously in WASM and that parse can livelock under
+// heavy load on a pathologically deep command (2 of 40 stressed processes hung on the 2000-deep case; a depth of 400 or less never did).
+// A livelock in the test process cannot be interrupted, so the pathologically deep cases run in a child `node` process (this file, started
+// with RT_KI38_JOB) under a spawnSync timeout. The child makes the very assertions below; a timed-out child is reported as a TAP
+// diagnostic naming KI-38 and retried once in a fresh process, and two consecutive hangs fail the test. A retry is never silent: the
+// ordinary-suite driver counts the `KI-38 hang` diagnostics of its run logs.
+const KI38_TIMEOUT_MS = 90_000;
+const DEEP_CASES = {
+  "open-40000": () => `node --test a.test.mjs 0<${"$(".repeat(40000)}`,
+  "nested-40000": () => `node --test a.test.mjs 0<${"$(printf ".repeat(40000)}x${")".repeat(40000)}`,
+  "rejected-2000": () => `node --test a.test.mjs 0<${'"$(echo '.repeat(2000)}${A}${')"'.repeat(2000)}`,
+};
+
+// a command nested too deeply to read is classified without throwing
+function assertNestedDeepClassified(cmd, { log, exit }) {
+  const result = checkResult({ cmd, check_kind: "behavioral_test" }, { exit, log });
+  assert.equal(typeof result.executed_count, "number");
+}
+
+// a command line the shell parser rejects is refused, not credited
+function assertRefused(cmd, { title, reporter, log, exit }) {
+  const result = checkResult({ cmd, check_kind: "behavioral_test" }, { exit, log });
+  const at = `${reporter}, test "${title}", ${JSON.stringify(cmd.slice(0, 80))}`;
+  assert.equal(result.executed_count, 0, at);
+  assert.equal(result.execution_status, "did_not_run", at);
+  assert.equal(result.acceptance_valid, false, at);
+  assert.equal(result.acceptance_reason, cmd.length > 16_384 ? "command exceeds the shell parser input limit" : "exits without running a test: zero executed tests", at);
+}
+
+// the child: run one deep case against the logs the parent made, exit 0 when every assertion held
+if (process.env.RT_KI38_JOB) {
+  const job = JSON.parse(process.env.RT_KI38_JOB);
+  const cmd = DEEP_CASES[job.name]();
+  try {
+    for (const logged of job.logs) (job.name === "rejected-2000" ? assertRefused : assertNestedDeepClassified)(cmd, logged);
+  } catch (e) {
+    process.stderr.write(`KI-38 job ${job.name} failed: ${e?.stack ?? e}\n`);
+    process.exit(1);
+  }
+  process.exit(0);
+}
+
+// run a deep case in a fresh process; a timeout is a KI-38 diagnostic and one retry, a second timeout fails the test
+function inFreshProcess(t, name, logs, { script = fileURLToPath(import.meta.url), timeoutMs = KI38_TIMEOUT_MS } = {}) {
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    const t0 = Date.now();
+    const child = spawnSync(process.execPath, [script], {
+      env: childEnv({ RT_KI38_JOB: JSON.stringify({ name, logs }) }), encoding: "utf8", timeout: timeoutMs, killSignal: "SIGKILL", maxBuffer: 64 * 1024 * 1024,
+    });
+    const ms = Date.now() - t0;
+    if (child.error?.code === "ETIMEDOUT") {
+      if (attempt === 1) { t.diagnostic(`KI-38 hang: ${name} after ${ms} ms; retrying in a fresh process`); continue; }
+      t.diagnostic(`KI-38 hang: ${name} after ${ms} ms; a second consecutive hang, failing`);
+      assert.fail(`KI-38 hang: ${name} hung in two consecutive fresh processes (${ms} ms on the retry); sh-syntax's synchronous parse livelocked`);
+    }
+    assert.equal(child.error, undefined, `${name}: the child could not run: ${child.error}`);
+    assert.equal(child.status, 0, `${name}: the deep case failed in its child process:\n${child.stderr}`);
+    return;
+  }
+}
 
 // the forms of one target word, each holding the words A and B as separate words (or, for the quoted forms, one string with a
 // space): [name, target text]
@@ -226,10 +289,7 @@ test("a command with an unterminated quote, substitution or here-document is cla
 
 test("a command nested too deeply to read is classified without throwing", (t) => {
   const { log, exit } = nodeReportLog(t, { fixtures: { "a.test.mjs": esmTest("real") }, args: ["a.test.mjs"], reporter: "spec" });
-  for (const cmd of [`node --test a.test.mjs 0<${"$(".repeat(40000)}`, `node --test a.test.mjs 0<${"$(printf ".repeat(40000)}x${")".repeat(40000)}`]) {
-    const result = checkResult({ cmd, check_kind: "behavioral_test" }, { exit, log });
-    assert.equal(typeof result.executed_count, "number");
-  }
+  for (const name of ["open-40000", "nested-40000"]) inFreshProcess(t, name, [{ log, exit }]); // KI-38: in a child process, same assertion
 });
 
 // The command is read by a real shell parser. A command line it rejects (a syntax error in sh and bash, a construct only another
@@ -241,15 +301,9 @@ test("a command line the shell parser rejects is refused, not credited", (t) => 
     `node --test a.test.mjs <$( (printf ${A}) ${B} )`, // a word after a subshell: no shell runs this
     `node --test a.test.mjs 0<<(printf ${A} ${B})`, // zsh reads a process substitution here; sh and bash reject it
     `node --test a.test.mjs 'unterminated`,
-    `node --test a.test.mjs 0<${'"$(echo '.repeat(2000)}${A}${')"'.repeat(2000)}`,
-  ]) for (const { title, reporter, log, exit } of logs) {
-    const result = checkResult({ cmd, check_kind: "behavioral_test" }, { exit, log });
-    const at = `${reporter}, test "${title}", ${JSON.stringify(cmd.slice(0, 80))}`;
-    assert.equal(result.executed_count, 0, at);
-    assert.equal(result.execution_status, "did_not_run", at);
-    assert.equal(result.acceptance_valid, false, at);
-    assert.equal(result.acceptance_reason, cmd.length > 16_384 ? "command exceeds the shell parser input limit" : "exits without running a test: zero executed tests", at);
-  }
+  ]) for (const logged of logs) assertRefused(cmd, logged);
+  // the 2000-deep nesting is the KI-38 case: in a child process, same assertions
+  inFreshProcess(t, "rejected-2000", logs.map(({ title, reporter, log, exit }) => ({ title, reporter, log, exit })));
 });
 
 // A wrapper the classifier does not know must not hide a `node --test` run: a file that registered no test would be credited.
@@ -292,4 +346,29 @@ test("an operand that is an expansion is refused; a quoted one that spells its b
       assert.equal(result.acceptance_valid, true, `${reporter}, ${cmd}`);
     }
   }
+});
+
+// KI-38: a child that hangs is retried once in a fresh process with a diagnostic naming KI-38, and two hangs in a row fail the test
+test("a deep case that hangs in its child process is reported as KI-38 and retried once; two consecutive hangs fail", (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ki38-retry-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const marker = path.join(dir, "first-run");
+  const hangsOnce = path.join(dir, "hangs-once.mjs");
+  fs.writeFileSync(hangsOnce, `import fs from "node:fs"; if (!fs.existsSync(${JSON.stringify(marker)})) { fs.writeFileSync(${JSON.stringify(marker)}, "x"); setInterval(() => {}, 1000); } else process.exit(0);\n`);
+  const alwaysHangs = path.join(dir, "always-hangs.mjs");
+  fs.writeFileSync(alwaysHangs, "setInterval(() => {}, 1000);\n");
+  const failing = path.join(dir, "fails.mjs");
+  fs.writeFileSync(failing, "process.stderr.write('assertion failed'); process.exit(1);\n");
+  const diagnostics = [];
+  const fake = { diagnostic: (line) => diagnostics.push(line) };
+  inFreshProcess(fake, "hangs-once", [], { script: hangsOnce, timeoutMs: 700 });
+  assert.equal(diagnostics.length, 1, "the retried hang is not silent");
+  assert.match(diagnostics[0], /^KI-38 hang: hangs-once after \d+ ms; retrying in a fresh process$/);
+  diagnostics.length = 0;
+  assert.throws(() => inFreshProcess(fake, "always-hangs", [], { script: alwaysHangs, timeoutMs: 400 }), /KI-38 hang: always-hangs hung in two consecutive fresh processes/);
+  assert.equal(diagnostics.length, 2);
+  assert.ok(diagnostics.every((d) => d.startsWith("KI-38 hang: always-hangs after ")));
+  diagnostics.length = 0;
+  assert.throws(() => inFreshProcess(fake, "fails", [], { script: failing, timeoutMs: 5000 }), /the deep case failed in its child process[\s\S]*assertion failed/);
+  assert.deepEqual(diagnostics, [], "a failing assertion is not a hang and is not retried");
 });

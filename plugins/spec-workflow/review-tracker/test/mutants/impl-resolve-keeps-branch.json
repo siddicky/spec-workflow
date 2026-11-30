@@ -1,0 +1,22 @@
+{
+  "id": "impl-resolve-keeps-branch",
+  "file": "server/impl.mjs",
+  "find": "    for (const l of retire) {\n      l.status = \"superseded\";",
+  "replace": "    for (const l of retire) {\n      void 0;",
+  "set": "tuning",
+  "note": "Closing a task no longer marks the branches it retires as superseded, so they stay live after the task is resolved.",
+  "expect": {
+    "outcome": "killed",
+    "by": {
+      "kind": "impl-seq",
+      "mode": "inproc",
+      "gen": 1,
+      "from": 1,
+      "count": 100,
+      "match": "the merge takes branch \\S+ of closed task \\S+"
+    }
+  },
+  "corpus": [
+    "seed-1199.json"
+  ]
+}
