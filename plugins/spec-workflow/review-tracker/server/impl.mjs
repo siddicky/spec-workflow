@@ -2851,6 +2851,7 @@ export function registerImplTools(tools, H) {
         const validPhase = procedure?.phase === "final" || procedure?.phase === "each_merge";
         const problem = validPhase ? Orb.claimCheckProblem({ ...procedure, claim }, ceiling) : "a receipt procedure with phase final or each_merge is required";
         if (problem) problems.push(`runtime.manual_checks[${claim}]: ${problem}`);
+        if (procedure?.phase === "final" && !procedure.artifact_path) problems.push(`runtime.manual_checks[${claim}]: the final artifact path is required`);
         if (Object.hasOwn(checks, claim)) problems.push(`${claim} cannot have both manual and automatic check definitions`);
       }
     }

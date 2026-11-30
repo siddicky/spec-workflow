@@ -465,8 +465,8 @@ export function deploymentStore(stateDir) {
       return { ok, exit: Number.isInteger(err.code) ? err.code : null, duration_ms: Math.round(performance.now() - start), detail };
     }
   };
-  const check = async (run, { deployment_id: id, claim, service, argv, expected, observation, verdict = "verified", timeout_sec = 120, level, reuse }, ceiling, batch) => {
-    const problem = claimCheckProblem({ claim, service, argv, expected, observation, verdict, timeout_sec, level }, ceiling);
+  const check = async (run, { deployment_id: id, claim, service, argv, expected, observation, verdict = "verified", timeout_sec = 120, level, reuse, artifact_path }, ceiling, batch) => {
+    const problem = claimCheckProblem({ claim, service, argv, expected, observation, verdict, timeout_sec, level, artifact_path }, ceiling);
     if (problem) throw new Error(problem);
     const dir = location(run, id);
     const info = metadata(dir);
@@ -479,13 +479,20 @@ export function deploymentStore(stateDir) {
       const { stdout } = await docker(["inspect", "--format", "{{.Image}}", row.id], path.join(dir, "source"), 20);
       return [row.id, { service: row.service, image: stdout.trim() }];
     })));
-    const key = batch && reuse === "deterministic" && level === "unit" && verdict === "verified"
+    const key = batch && !artifact_path && reuse === "deterministic" && level === "unit" && verdict === "verified"
       ? proofBatchKey(info, images, { service, argv, timeout_sec, level }) : null;
     const retained = key ? batch.get(key) : null;
     const evidenceId = "E-" + crypto.randomBytes(16).toString("hex");
-    let outcome = "blocked", reason, exitCode = null, output;
+    async function hashArtifact() {
+      const { stdout } = await compose(dir, info, ["exec", "-T", service, "sha256sum", "--", artifact_path], timeout_sec);
+      const match = stdout.match(/^([a-f0-9]{64}) [ *][^\r\n]+\r?\n?$/);
+      if (!match) throw new Error("artifact hash was not reported");
+      return match[1];
+    }
+    let outcome = "blocked", reason, exitCode = null, output, artifactDigest;
     try {
       const { checkResult, nonRunReason, reportedTestFailure } = await import("../bin/check-delta.mjs");
+      const digestBefore = artifact_path ? await hashArtifact() : null;
       output = retained?.output ?? await compose(dir, info, ["exec", "-T", service, ...argv], timeout_sec);
       const { stdout, stderr } = output;
       const text = stdout + "\n" + stderr;
@@ -494,7 +501,13 @@ export function deploymentStore(stateDir) {
       else if (reportedTestFailure(text)) reason = "runner reported a test failure";
       else if (key && !checkResult({ cmd: argv.join(" "), check_kind: "behavioral_test" }, { exit: 0 }, { output: text }).acceptance_valid)
         reason = "deterministic unit proof has no valid executed-test evidence";
-      else if (stdout.split(/\r?\n/).includes(expected)) outcome = verdict;
+      else if (stdout.split(/\r?\n/).includes(expected)) {
+        if (digestBefore && digestBefore !== await hashArtifact()) reason = "artifact changed during the verification check";
+        else {
+          outcome = verdict;
+          artifactDigest = digestBefore;
+        }
+      }
       else reason = "expected assertion output absent";
     } catch (err) {
       exitCode = typeof err.code === "number" ? err.code : null;
@@ -508,6 +521,7 @@ export function deploymentStore(stateDir) {
     // Raw program output can contain secrets. Persist only the selected assertion and outcome.
     const receipt = { evidence_id: evidenceId, run_id: run, deployment_id: id,
       ...(retained ? { reused_from: retained.evidenceId } : {}),
+      ...(artifactDigest ? { artifact_path, artifact_sha256: artifactDigest } : {}),
       target: info.target, source: info.source, recipe_digest: info.recipe_digest, ...(info.environment_sha256 ? { environment_sha256: info.environment_sha256 } : {}), images, claim, service, argv, expected, observation,
       outcome, exit_code: exitCode, ...(level ? { level } : {}), ...(reason ? { reason } : {}), ...(warnings.length ? { warnings } : {}), finished_at: new Date().toISOString() };
     write(path.join(runDir(run), receipt.evidence_id + ".json"), receipt);
@@ -538,11 +552,13 @@ export function deploymentStore(stateDir) {
 
 export function manualReceiptMatches(procedure, receipt) {
   if (typeof procedure !== "object" || !procedure) return true; // older procedure strings
+  if (procedure.artifact_path && (receipt.artifact_path !== procedure.artifact_path ||
+      !/^[a-f0-9]{64}$/.test(receipt.artifact_sha256 ?? ""))) return false;
   return procedure.service === receipt.service && procedure.expected === receipt.expected &&
     procedure.observation === receipt.observation && JSON.stringify(procedure.argv) === JSON.stringify(receipt.argv);
 }
 
-export function claimCheckProblem({ claim, service, argv, expected, observation, verdict = "verified", timeout_sec = 120, level }, ceiling = 600) {
+export function claimCheckProblem({ claim, service, argv, expected, observation, verdict = "verified", timeout_sec = 120, level, artifact_path }, ceiling = 600) {
   if (!Number.isInteger(timeout_sec) || timeout_sec < 1 || timeout_sec > ceiling)
     return `timeout_sec must be an integer from 1 through ${ceiling}`;
   if (typeof claim !== "string" || !claimPattern.test(claim) ||
@@ -552,6 +568,10 @@ export function claimCheckProblem({ claim, service, argv, expected, observation,
       typeof observation !== "string" || !observation.trim() || observation.length > 1000 ||
       !["verified", "contradicted"].includes(verdict))
     return "claim, service, argv, observation and one exact expected output line are required";
+  if (artifact_path !== undefined && (typeof artifact_path !== "string" || !artifact_path ||
+      artifact_path.length > 1000 || /[\u0000\r\n]/.test(artifact_path) || artifact_path.split("/").includes(".."))) {
+    return "artifact_path must be a path inside the verification service";
+  }
   if (level !== undefined && !CHECK_LEVELS.includes(level)) return `level must be one of ${CHECK_LEVELS.join(", ")}`;
   return null;
 }
@@ -582,7 +602,7 @@ export function registerDeploymentTools(tools, { store, startDeployment, claimCh
       (p) => startDeployment(p)],
     run_claim_check: ["Run a targeted check in a deployed service. Evidence requires exit zero with the exact expected assertion line on stdout. A command a finding is adopted on should print the observed state in both outcomes (a FIXED attestation replays it and must show a different line); a finding receipt (F-NNN) whose last `&&` step only echoes the expected line comes back with `warnings`.",
       { deployment_id: string, claim: string, service: string, argv: { type: "array", items: string }, expected: string,
-        observation: string, verdict: { type: "string", enum: ["verified", "contradicted"] }, timeout_sec: { type: "integer" },
+        observation: string, verdict: { type: "string", enum: ["verified", "contradicted"] }, timeout_sec: { type: "integer" }, artifact_path: string,
         level: { type: "string", enum: CHECK_LEVELS, description: "what the check exercised: sql (a statement against the database), unit (a test run), app (a request through the deployed app's own interface); stored on the receipt" } },
       ["deployment_id", "claim", "service", "argv", "expected", "observation"], (p) => store.check(p.run_id, p, claimCheckCeiling?.(p.run_id))],
     get_deployment_status: ["List a run's deployments or return one deployment and service readiness, including historical deployments. Optionally read recent test-service logs by name.",
