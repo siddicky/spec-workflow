@@ -314,8 +314,20 @@ function shellCommands(cmd) {
 }
 // The program a simple command runs: its first operand that is no VAR=value assignment.
 const programWord = (command) => command.operands.find((w) => !/^\w+=/.test(w.value))?.value ?? "";
-// The kinds of test runner command RUNNER_WORD names, minus the segments whose program only inspects (INSPECT_ONLY).
-const RUNNER_CMD = { test: (cmd) => shellCommands(cmd).some((command) => !INSPECT_ONLY.has(programWord(command)) && RUNNER_WORD.test(command.raw)) };
+// Infer a test check without running a wrapper or trusting its exit status.
+function mayRunTests(cmd, depth = 0) {
+  if (depth >= 8) return true;
+  return shellCommands(cmd).some((command) => {
+    const program = path.basename(programWord(command));
+    if (INSPECT_ONLY.has(program)) return false;
+    if (RUNNER_WORD.test(command.raw) || /^(?:g?make|just)$|\.sh$/.test(program)) return true;
+    if (!/^(?:ba|da|z|k)?sh$/.test(program)) return false;
+    const flag = command.operands.findIndex(({ value }) => /^-[A-Za-z]*c[A-Za-z]*$/.test(value));
+    if (flag === -1) return true;
+    const script = command.operands[flag + 1];
+    return !script || script.expanded || mayRunTests(script.value, depth + 1);
+  });
+}
 // `go test` without -json: "--- PASS/FAIL" lines with -v, else one "ok <pkg> <time>" / "FAIL <pkg>" line per package.
 function goPlainCounts(text, cmd = "", strict = false) {
   // -list, -run '^$' and friends print an ok footer without running a test
@@ -474,7 +486,7 @@ export function reportedTestFailure(output) {
 
 export function checkResult(check, row, { revision = null, cwd = null, environment = null } = {}) {
   let text = ""; try { text = fs.readFileSync(row.log, "utf8").replace(ANSI, ""); } catch {}
-  const kind = check.check_kind ?? (RUNNER_CMD.test(check.cmd ?? "") || isNodeReport(text) || nonRunReason(text) !== null ?"behavioral_test" : "static_assertion");
+  const kind = check.check_kind ?? (mayRunTests(check.cmd ?? "") || isNodeReport(text) || nonRunReason(text) !== null ?"behavioral_test" : "static_assertion");
   const kindValid = ["behavioral_test", "regression_check", "static_assertion", "manual_evidence"].includes(kind);
   const testKind = ["behavioral_test", "regression_check"].includes(kind);
   // Behavioral checks and reproductions need bodies executed on this invocation.
