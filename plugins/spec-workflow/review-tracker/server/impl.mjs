@@ -819,6 +819,17 @@ export function findingCheckReplacementMatches(original, baseline, fixed, source
     isDeepStrictEqual(fixed.source, source) && !isDeepStrictEqual(baseline.source, fixed.source);
 }
 
+export function reproSuccessorProblem(original, successor) {
+  if (!successor || original.id === successor.id || successor.status !== "verified") {
+    return "successor must be a distinct verified reproduction";
+  }
+  if (successor.repo !== original.repo || !original.reviewed_sha ||
+      successor.verified_on?.sha !== original.reviewed_sha) {
+    return "successor must be verified on the original reviewed source and repo";
+  }
+  return null;
+}
+
 export function knownIssuePresent(text, id) {
   return String(text ?? "").split("\n").some((line) => {
     const cells = line.split("|").map((cell) => cell.trim());
@@ -6517,23 +6528,32 @@ export function registerImplTools(tools, H) {
   }
 
   tools.disposition_repro = {
-    description: "Retire a proposed or verified reproduction with an operator decision. The original reproduction and its receipts are retained.",
+    description: "Retire a stored reproduction or supersede it with one verified on its original reviewed source.",
     schema: {
       type: "object",
       required: [...Object.keys(decisionFields), "repro_id"],
-      properties: { ...decisionFields, repro_id: { type: "string" } },
+      properties: { ...decisionFields, repro_id: { type: "string" }, successor_id: { type: "string" } },
     },
     run(params) {
       const sameDecision = (task) => task.repros?.find((r) => r.id === params.repro_id &&
-        r.retirement?.decision_ref === params.decision_ref && r.retirement?.reason === params.reason);
+        r.retirement?.decision_ref === params.decision_ref && r.retirement?.reason === params.reason &&
+        r.retirement?.successor_id === params.successor_id);
       const { s, task, existing } = decisionTask(params, sameDecision);
       if (existing) return { repro_id: existing.id, retirement: existing.retirement };
       const repro = task.repros?.find((r) => r.id === params.repro_id);
       if (!repro || !["proposed", "verified"].includes(repro.status)) throw new ToolError("retirement requires an active reproduction");
-      repro.retirement = { prior_status: repro.status, reason: params.reason, decision_ref: params.decision_ref, at: H.nowIso() };
-      repro.status = "retired";
-      stamp(s, { kind: "repro_retired", task: task.id, what: `${task.id}/${repro.id} reproduction retired` });
-      note(task, s.wave, `reproduction ${repro.id} retired: ${params.reason} (${params.decision_ref})`);
+      const successor = params.successor_id ? task.repros.find((r) => r.id === params.successor_id) : null;
+      if (params.successor_id) {
+        const problem = reproSuccessorProblem(repro, successor);
+        if (problem) throw new ToolError(problem);
+        const bytes = fs.readFileSync(successor.content_file);
+        if (sha256(bytes) !== successor.content_sha256) throw new ToolError("successor's stored source does not match its digest");
+      }
+      repro.retirement = { prior_status: repro.status, reason: params.reason, decision_ref: params.decision_ref,
+        ...(successor ? { successor_id: successor.id } : {}), at: H.nowIso() };
+      repro.status = successor ? "superseded" : "retired";
+      stamp(s, { kind: "repro_retired", task: task.id, what: `${task.id}/${repro.id} reproduction ${repro.status}` });
+      note(task, s.wave, `reproduction ${repro.id} ${repro.status}: ${params.reason} (${params.decision_ref})`);
       H.saveRun(s);
       return { repro_id: repro.id, retirement: repro.retirement };
     },
