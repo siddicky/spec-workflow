@@ -194,7 +194,9 @@ function presentUnder(root, entry) {
 
 const within = (dir, p) => {
   const rel = path.relative(dir, p);
-  return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
+  // outside only when the relative path is ".." itself, begins with the ".." component, or is on another root; a name that
+  // merely starts with two dots ("..cache") is a child
+  return rel === "" || !(rel === ".." || rel.startsWith(".." + path.sep) || path.isAbsolute(rel));
 };
 
 // -> a description of where `file` (the target's exclude file, as git names it) lies in the source, or null when it is not
