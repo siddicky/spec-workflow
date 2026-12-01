@@ -162,7 +162,7 @@ export function importEnvironment({ argv, stdout, stderr, env = process.env }) {
     );
   }
   const head = git(target, ["symbolic-ref", "--short", "-q", "HEAD"]);
-  const branch = head.status === 0 ? head.stdout.trim() : "";
+  const branch = head.status === 0 ? head.stdout.replace(/\r?\n$/, "") : "";
   if (!branch) return refuse(`${target} is not on a branch (detached HEAD); check out the branch the builds start from`);
   const dirStat = lstatOrNull(sourceDir);
   if (!dirStat) return refuse(`the source has no recipe: ${sourceDir} does not exist`);
@@ -180,7 +180,12 @@ export function importEnvironment({ argv, stdout, stderr, env = process.env }) {
   } catch (e) {
     return refuse(`the source recipe ${sourceRecipe} cannot be read (${e.code ?? e.message})`);
   }
-  const text = bytes.toString("utf8");
+  let text;
+  try {
+    text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+  } catch {
+    return refuse(`the source recipe ${sourceRecipe} is not valid UTF-8; it is copied byte for byte or not at all`);
+  }
   let parsedSource;
   try {
     parsedSource = JSON.parse(text);

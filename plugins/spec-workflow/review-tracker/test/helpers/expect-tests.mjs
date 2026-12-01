@@ -32,11 +32,13 @@ function splitDirective(rest) {
     if (c === "\\" && i + 1 < rest.length) { name += rest[i + 1]; i++; continue; }
     if (c === "#") {
       const m = /^#\s*(SKIP|TODO)\b/i.exec(rest.slice(i));
-      return { name: name.replace(/\s+$/, ""), directive: m ? m[1].toUpperCase() : "OTHER" };
+      // the reporter writes exactly one space between the name and "#"; only that separator is dropped, so a name that ends in
+      // a space (such as "<id> ") keeps it and still belongs to its pin
+      return { name: name.endsWith(" ") ? name.slice(0, -1) : name, directive: m ? m[1].toUpperCase() : "OTHER" };
     }
     name += c;
   }
-  return { name: name.replace(/\s+$/, ""), directive: null };
+  return { name, directive: null };
 }
 
 // every `ok`/`not ok` entry of a TAP report, at any depth -> [{ok, name, directive, type}]
