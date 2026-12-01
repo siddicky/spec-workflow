@@ -10,6 +10,7 @@ import path from "node:path";
 import crypto from "node:crypto";
 import cp from "node:child_process";
 import { withFileLock } from "./workspace.mjs";
+import { nativePath, readIfExists } from "./native-fs.mjs";
 
 export const RECIPE_DIR = ".spec-ralph";
 export const RECIPE_FILE = "environment.json";
@@ -18,10 +19,12 @@ const TOP_KEYS = ["version", "base_branch", "setup_cmds", "compose", "services",
 
 // The state directory: the launcher's rule (bin/review-tracker.sh). The server and the approval command both read it
 // here, so a server run directly and the command look in the same place.
+// The path is spelled as the shell spells it (plain concatenation, never path.join, which would collapse "link/.." lexically)
+// and then resolved as the OS resolves it (native-fs.mjs nativePath); a state dir the OS cannot resolve throws.
 export function stateDirFor(env = process.env) {
-  if (env.REVIEW_TRACKER_STATE_DIR) return env.REVIEW_TRACKER_STATE_DIR;
-  const base = env.XDG_STATE_HOME || path.join(env.HOME || os.homedir(), ".local", "state");
-  return path.join(base, "review-tracker");
+  const raw = env.REVIEW_TRACKER_STATE_DIR
+    || `${env.XDG_STATE_HOME || `${env.HOME || os.homedir()}/.local/state`}/review-tracker`;
+  return nativePath(raw);
 }
 
 const sha256 = (data) => crypto.createHash("sha256").update(data).digest("hex");
@@ -93,34 +96,7 @@ export class AmbiguousGitOutput extends Error {
   }
 }
 
-// A path as the OS resolves it: fs.realpathSync.native (realpath(3)) on the longest prefix of the path, spelled as given, that
-// exists, and the missing rest appended. Never path.resolve or the JS realpath on the whole path first: either collapses
-// "link/.." lexically, which names a different directory than the OS does when "link" is a symlink.
-function nativePath(p) {
-  const raw = String(p);
-  const abs = path.isAbsolute(raw) ? raw : `${process.cwd()}${path.sep}${raw}`;
-  const parts = abs.split(path.sep);
-  for (let n = parts.length; n > 0; n--) {
-    const prefix = parts.slice(0, n).join(path.sep) || path.sep;
-    let base;
-    try {
-      base = fs.realpathSync.native(prefix);
-    } catch (e) {
-      if (!e.code) throw e; // not an fs answer about the path (a bug), never read as "missing"
-      continue;
-    }
-    // nothing in the rest exists, so no symlink in it can be followed: joining it names what the OS would create. A ".." there
-    // is refused: the OS answers ENOENT for "missing/..", while joining it would name the existing parent.
-    const rest = parts.slice(n).filter((c) => c !== "" && c !== ".");
-    if (rest.includes("..")) throw parentOfMissing(raw);
-    return rest.length ? path.join(base, ...rest) : base;
-  }
-  if (parts.includes("..")) throw parentOfMissing(raw);
-  return path.resolve(abs);
-}
-const parentOfMissing = (raw) =>
-  Object.assign(new Error(`${JSON.stringify(raw)} has a ".." after a directory that does not exist; the OS resolves no such path`), { code: "ENOENT" });
-
+// paths resolved as the OS does (native-fs.mjs)
 const real = (p) => nativePath(p);
 
 // The directory whose recipe and records a repo uses: itself, or, for a linked git worktree (a PR review's detached
@@ -410,18 +386,16 @@ export function excludeRecipeDir(root) {
   const file = excludeFileOf(root);
   if (file === null) return false;
   // the exclude file's own bytes stay as they are (never decoded and re-encoded); the rule is appended after them
-  let current = Buffer.alloc(0);
-  try {
-    current = fs.readFileSync(file);
-  } catch {
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-  }
+  // only ENOENT means absent; any other read error (EACCES, EISDIR, EIO) throws, and the file is left as it was
+  const existing = readIfExists(file);
+  if (existing === null) fs.mkdirSync(path.dirname(file), { recursive: true });
+  const current = existing ?? Buffer.alloc(0);
   const sep = current.length && current[current.length - 1] !== 0x0a ? "\n" : "";
   // a temp file beside it, renamed over it: a write that fails partway leaves the exclude file as it was, never truncated
   const tmp = `${file}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`;
   try {
     fs.writeFileSync(tmp, Buffer.concat([current, Buffer.from(`${sep}/${RECIPE_DIR}/\n`, "utf8")]), { flag: "wx" });
-    try { fs.chmodSync(tmp, fs.statSync(file).mode & 0o7777); } catch { /* a new exclude file keeps the default mode */ }
+    if (existing !== null) fs.chmodSync(tmp, fs.statSync(file).mode & 0o7777); // a new exclude file keeps the default mode
     fs.renameSync(tmp, file);
   } catch (e) {
     try { fs.unlinkSync(tmp); } catch {}

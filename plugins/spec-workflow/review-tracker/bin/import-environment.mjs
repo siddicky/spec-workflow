@@ -22,6 +22,7 @@ import {
   RECIPE_DIR, RECIPE_FILE, stateDirFor, recipeRoot, recipeTracked, excludeRecipeDir, excludeFileOf, secretFilesOf, approvalFile,
   AmbiguousGitOutput,
 } from "../server/environment.mjs";
+import { nativePath, readIfExists } from "../server/native-fs.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 
@@ -159,13 +160,24 @@ export function findTopLevelBaseBranch(text) {
 }
 
 const sha256 = (data) => crypto.createHash("sha256").update(data).digest("hex");
+// before the write: only ENOENT means absent; any other error (EACCES, ELOOP, EIO) throws, and the import refuses
 const lstatOrNull = (p) => {
+  try {
+    return fs.lstatSync(p);
+  } catch (e) {
+    if (e?.code === "ENOENT") return null;
+    throw e;
+  }
+};
+// after the write (the undo and the report), where a throw would leave the recipe installed on a failing exit
+const lstatQuiet = (p) => {
   try {
     return fs.lstatSync(p);
   } catch {
     return null;
   }
 };
+
 
 // -> why the exclude file at `file` cannot be appended to, or null. An existing file must be a regular file (not a symlink, which
 // the write would follow) that is readable and writable in a writable directory; an absent one needs its nearest existing ancestor to be a writable
@@ -175,8 +187,10 @@ function excludeProblem(file) {
   if (st) {
     if (st.isSymbolicLink()) return `${file} is a symlink`;
     if (!st.isFile()) return `${file} is not a regular file`;
+    // read it as the update will (only ENOENT means absent; any other read error refuses), and check it is writable
     try {
-      fs.accessSync(file, fs.constants.R_OK | fs.constants.W_OK);
+      if (readIfExists(file) === null) return `${file} disappeared while it was checked`;
+      fs.accessSync(file, fs.constants.W_OK);
     } catch (e) {
       return `${file} is not readable and writable (${e.code ?? e.message})`;
     }
@@ -192,7 +206,7 @@ function excludeProblem(file) {
     const a = lstatOrNull(up);
     if (a) {
       let isDir = a.isDirectory();
-      if (a.isSymbolicLink()) try { isDir = fs.statSync(up).isDirectory(); } catch { isDir = false; }
+      if (a.isSymbolicLink()) isDir = fs.statSync(up).isDirectory(); // an error other than ENOENT refuses (thrown)
       if (!isDir) return `${up} is not a directory`;
       try {
         fs.accessSync(up, fs.constants.W_OK | fs.constants.X_OK);
@@ -230,12 +244,31 @@ export function importEnvironment({ argv, stdout, stderr, env = process.env }) {
   // does for every syscall, so the checkout git answers for and the checkout the recipe is written to are one directory
   const realArg = (p, what) => {
     try {
-      return { r: fs.realpathSync.native(p) };
+      return { r: nativePath(p, { mustExist: true }) };
     } catch (e) {
       if (!e.code) throw e;
       return { problem: `the ${what} ${p} cannot be resolved (${e.code ?? e.message})` };
     }
   };
+  // Steps 1-5 and the exclude precheck decide; nothing is written until they all pass. An fs error there that is not ENOENT
+  // (EACCES, ELOOP, EIO) is a refusal, never read as "absent".
+  let decided;
+  try {
+    decided = decide();
+  } catch (e) {
+    if (e instanceof AmbiguousGitOutput) return refuse(e.message);
+    if (e?.code) return refuse(`${e.message} (${e.code})`);
+    throw e;
+  }
+  if (typeof decided === "string") return refuse(decided);
+  const { target, targetRecipe, sourceRecipe, branch, out, parsedResult, fromBranch } = decided;
+
+  // 6. write: a temp file beside the recipe, then a hard link that fails when the recipe appeared meanwhile
+  return write();
+
+  // -> the decided values, or a refusal reason (a string)
+  function decide() {
+  const refuse = (reason) => reason;
   const repoReal = realArg(repo, "target");
   if (repoReal.problem) return refuse(repoReal.problem);
   const fromReal = realArg(from, "source");
@@ -249,7 +282,14 @@ export function importEnvironment({ argv, stdout, stderr, env = process.env }) {
     if (e instanceof AmbiguousGitOutput) return refuse(e.message);
     throw e;
   }
-  const stateDir = stateDirFor(env);
+  // the state dir as the OS resolves it (stateDirFor, native-fs.mjs nativePath); an unresolvable one refuses
+  let stateDir;
+  try {
+    stateDir = stateDirFor(env);
+  } catch (e) {
+    if (!e?.code) throw e;
+    return refuse(`the state dir cannot be resolved (${e.code}: ${e.message})`);
+  }
   const targetRecipe = path.join(target, RECIPE_DIR, RECIPE_FILE);
   const sourceDir = path.join(source, RECIPE_DIR);
   const sourceRecipe = path.join(sourceDir, RECIPE_FILE);
@@ -260,7 +300,11 @@ export function importEnvironment({ argv, stdout, stderr, env = process.env }) {
   if (recipeTracked(target)) return refuse(`git tracks ${RECIPE_DIR}/${RECIPE_FILE} in ${target} (the path is in the index); an approved recipe must not be tracked`);
   if (lstatOrNull(targetRecipe)) return refuse(`the target already has a recipe at ${targetRecipe}; it is never overwritten`);
   const record = approvalFile(stateDir, target);
-  if (fs.existsSync(record)) {
+  // the plan's existence check; a false from it is confirmed by resolving the record's path natively, which throws on any
+  // error but ENOENT (an unreadable environments/ dir would make existsSync answer false for a record that is there)
+  const recordExists = fs.existsSync(record);
+  if (!recordExists) nativePath(record);
+  if (recordExists) {
     return refuse(
       `an approval record exists for this checkout at ${record}, and the import will not proceed while a record exists for this checkout: ` +
       `delete ${record} if that earlier approval should not stand, or create a recipe with /spec-environment ${target}`,
@@ -280,10 +324,11 @@ export function importEnvironment({ argv, stdout, stderr, env = process.env }) {
   // 3. the source recipe's bytes, read once (O_NOFOLLOW: a symlink swapped in after the lstat is not followed)
   let bytes;
   try {
-    bytes = fs.readFileSync(sourceRecipe, { flag: fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) });
+    bytes = readIfExists(sourceRecipe, { flag: fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) });
   } catch (e) {
     return refuse(`the source recipe ${sourceRecipe} cannot be read (${e.code ?? e.message})`);
   }
+  if (bytes === null) return refuse(`the source recipe ${sourceRecipe} disappeared before it was read`);
   const text = exactText(bytes);
   if (text === null || !Buffer.from(text, "utf8").equals(bytes)) {
     return refuse(`the source recipe ${sourceRecipe} is not valid UTF-8; it is copied byte for byte or not at all`);
@@ -353,9 +398,17 @@ export function importEnvironment({ argv, stdout, stderr, env = process.env }) {
     }
   }
 
-  // 6. write: a temp file beside the recipe, then a hard link that fails when the recipe appeared meanwhile
+  return { target, targetRecipe, sourceRecipe, branch, out, parsedResult, fromBranch };
+  }
+
+  function write() {
   const dir = path.join(target, RECIPE_DIR);
-  const dirNow = lstatOrNull(dir);
+  let dirNow;
+  try {
+    dirNow = lstatOrNull(dir);
+  } catch (e) {
+    return refuse(`the target's ${dir} cannot be checked (${e.code ?? e.message})`);
+  }
   if (dirNow && (dirNow.isSymbolicLink() || !dirNow.isDirectory())) return refuse(`the target's ${dir} is not a real directory`);
   const createdDir = !dirNow;
   const undoDir = () => {
@@ -367,7 +420,7 @@ export function importEnvironment({ argv, stdout, stderr, env = process.env }) {
     fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(tmp, out, { flag: "wx" });
     fs.linkSync(tmp, targetRecipe);
-    written = lstatOrNull(tmp); // the recipe's inode (the link shares it), for the undo below
+    written = lstatQuiet(tmp); // the recipe's inode (the link shares it), for the undo below
   } catch (e) {
     try { fs.unlinkSync(tmp); } catch {}
     undoDir();
@@ -380,7 +433,7 @@ export function importEnvironment({ argv, stdout, stderr, env = process.env }) {
     excluded = excludeRecipeDir(target);
   } catch (e) {
     // a failing exit leaves the target as it was: remove the recipe this run wrote (only that file, by its inode)
-    const now = lstatOrNull(targetRecipe);
+    const now = lstatQuiet(targetRecipe);
     if (now && written && now.ino === written.ino && now.dev === written.dev) try { fs.unlinkSync(targetRecipe); } catch {}
     undoDir();
     return refuse(`the git exclude file of ${target} could not be updated (${e.code ?? e.message}); the recipe written was removed`);
@@ -394,10 +447,11 @@ export function importEnvironment({ argv, stdout, stderr, env = process.env }) {
   say(`base_branch ${fromBranch} -> ${branch}`);
   if (excluded) say(`Added /${RECIPE_DIR}/ to the git exclude file of ${target}`);
   for (const entry of secretFilesOf(parsedResult)) {
-    if (!lstatOrNull(path.join(target, entry))) say(`missing secret file: ${entry} (supply it before the trial; it is never copied)`);
+    if (!lstatQuiet(path.join(target, entry))) say(`missing secret file: ${entry} (supply it before the trial; it is never copied)`);
   }
   say(`The recipe is not approved. Next: approve it with /spec-environment ${target} (trial) or node ${path.join(HERE, "approve-environment.mjs")} ${target}`);
   return 0;
+  }
 }
 
 const isMain = (() => {
