@@ -20,7 +20,7 @@ import { isDeepStrictEqual } from "node:util";
 import { fileURLToPath } from "node:url";
 import {
   RECIPE_DIR, RECIPE_FILE, stateDirFor, recipeRoot, recipeTracked, excludeRecipeDir, planExcludeRecipeDir, secretFilesOf,
-  approvalFile, AmbiguousGitOutput, GitFailed, gitExact, isGitAbsent,
+  approvalFile, AmbiguousGitOutput, GitFailed, gitExact, gitValue, isGitAbsent,
 } from "../server/environment.mjs";
 import { nativePath, readIfExists } from "../server/native-fs.mjs";
 
@@ -190,6 +190,27 @@ function presentUnder(root, entry) {
     if (i < parts.length - 1 && !st.isDirectory()) return false;
   }
   return true;
+}
+
+const within = (dir, p) => {
+  const rel = path.relative(dir, p);
+  return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
+};
+
+// -> a description of where `file` (the target's exclude file, as git names it) lies in the source, or null when it is not
+// there: inside the source's git directory (git dir or common dir, as git answers for the source), or inside the source
+// checkout but outside the target checkout (a target checkout nested in the source keeps its own exclude file).
+function excludeInsideSource(file, source, target) {
+  // git's own paths for two files of the repository, whose directories are its git dir and its common dir (queries that differ
+  // from the root-resolution ones, which an import runs once per checkout)
+  const gitDirs = ["HEAD", "objects"].map((name) => {
+    const r = gitValue(source, ["rev-parse", "--path-format=absolute", "--git-path", name]);
+    if (r.ambiguous) throw new AmbiguousGitOutput(source, `rev-parse --git-path ${name}`);
+    return nativePath(path.dirname(r.value));
+  });
+  for (const d of gitDirs) if (within(d, file)) return `checkout's git directory (${d})`;
+  if (within(source, file) && !within(target, file)) return `checkout (${source})`;
+  return null;
 }
 
 // -> why the planned exclude update (planExcludeRecipeDir, which read the file once) cannot be written, or null. An existing
@@ -398,6 +419,10 @@ export function importEnvironment({ argv, stdout, stderr, env = process.env }) {
   // only ENOENT read as absent); the write step applies exactly these bytes and reads nothing again
   const excludePlan = planExcludeRecipeDir(target, { strict: true });
   if (excludePlan !== null) {
+    // the file git names for the target must not be the source's: a target whose git directory (or its info/) is linked into the
+    // source would otherwise get its rule written into the source's git metadata, and the import would report success
+    const inside = excludeInsideSource(excludePlan.file, source, target);
+    if (inside) return refuse(`the git exclude file of ${target} (${excludePlan.file}) lies inside the source ${inside}; the import never writes into the source`);
     const problem = excludeProblem(excludePlan);
     if (problem) return refuse(`the git exclude file of ${target} cannot be updated: ${problem}`);
   }

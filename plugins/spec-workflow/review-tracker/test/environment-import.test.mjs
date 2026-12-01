@@ -117,16 +117,23 @@ function spyAll() {
   // the frames below the spied call: every git process starts in environment.mjs gitExact (the one spawn site), so the
   // command that asked for it is found further down the stack
   const stackOf = () => new Error().stack.split("\n").slice(3).join("\n");
+  // A wrapped function keeps its callable properties wrapped too (fs.realpathSync.native, a function the import uses), each
+  // recorded under its dotted name; the original function object is never changed.
+  const wrapFn = (orig, label, name) => {
+    const wrapped = function (...args) {
+      calls.push({ api: label, fn: name, args, caller: callerOf() });
+      return orig.apply(this, args);
+    };
+    for (const prop of Object.keys(orig)) {
+      wrapped[prop] = typeof orig[prop] === "function" && !/^[A-Z]/.test(prop) ? wrapFn(orig[prop], label, `${name}.${prop}`) : orig[prop];
+    }
+    return wrapped;
+  };
   const wrapObject = (obj, label) => {
     for (const name of Object.keys(obj)) {
       const orig = obj[name];
       if (typeof orig !== "function" || /^[A-Z]/.test(name)) continue;
-      const wrapped = function (...args) {
-        calls.push({ api: label, fn: name, args, caller: callerOf() });
-        return orig.apply(this, args);
-      };
-      Object.assign(wrapped, orig);
-      obj[name] = wrapped;
+      obj[name] = wrapFn(orig, label, name);
       restore.push(() => { obj[name] = orig; });
     }
   };
@@ -371,6 +378,55 @@ test("P-4.1 each refusal exits 1, names its reason and leaves the target, its ex
     assert.deepEqual(snapshot(c.target, stateDir), before, c.label);
   }
   assert.equal(cases.length, 13);
+
+  // case (a) with a valid-JSON existing recipe, through the spawned documented CLI
+  const valid = cases.find((c) => c.label === "(a) valid JSON");
+  assert.ok(valid);
+  const beforeCli = snapshot(valid.target, stateDir);
+  assert.equal(beforeCli.recipe.kind, "file");
+  assert.ok(Object.keys(beforeCli.state).length >= 2);
+  const cli = cp.spawnSync(process.execPath, [IMPORT_CLI, valid.target, "--from", valid.source], { encoding: "utf8", env: childEnv({ REVIEW_TRACKER_STATE_DIR: stateDir }) });
+  assert.equal(cli.status, 1, `${cli.stdout}${cli.stderr}`);
+  assert.match(cli.stderr, /already has a recipe/);
+  assert.deepEqual(snapshot(valid.target, stateDir), beforeCli);
+});
+
+// ---- the exclude update never writes into the source's git metadata
+
+test("an exclude path that resolves into the source's git directory is refused, and the source's exclude is left as it was", () => {
+  const stateDir = newState();
+  const source = makeSource("excl-src", { stateDir, approve: true });
+  fs.writeFileSync(excludeOf(source), "");
+  const target = cloneOf(source, "excl-clone");
+  // the target's .git/info is a link into the source's .git/info: git then names the source's exclude file for the target
+  fs.rmSync(path.join(target, ".git", "info"), { recursive: true });
+  fs.symlinkSync(path.join(source, ".git", "info"), path.join(target, ".git", "info"));
+  assert.equal(cp.spawnSync("git", ["-C", target, "check-ignore", "-q", ".spec-ralph/environment.json"]).status, 1);
+  const sourceExclude = fs.readFileSync(excludeOf(source));
+  const before = snapshot(target, stateDir);
+  const r = runImport(target, source, stateDir);
+  assert.equal(r.code, 1, r.out + r.err);
+  assert.match(r.err, /exclude file .* inside the source/);
+  assert.deepEqual(snapshot(target, stateDir), before);
+  assert.equal(Buffer.compare(fs.readFileSync(excludeOf(source)), sourceExclude), 0, "the source's exclude is unchanged");
+  // the documented CLI refuses the same way
+  const cli = cp.spawnSync(process.execPath, [IMPORT_CLI, target, "--from", source], { encoding: "utf8", env: childEnv({ REVIEW_TRACKER_STATE_DIR: stateDir }) });
+  assert.equal(cli.status, 1, `${cli.stdout}${cli.stderr}`);
+  assert.equal(Buffer.compare(fs.readFileSync(excludeOf(source)), sourceExclude), 0);
+  assert.equal(fs.existsSync(recipeFile(target)), false);
+});
+
+test("a target checkout inside the source checkout keeps its own exclude file and imports", () => {
+  const stateDir = newState();
+  const source = makeSource("excl-nested-src", { stateDir, approve: true });
+  const target = path.join(source, "nested-clone");
+  cp.execFileSync("git", ["clone", "-q", source, target], { stdio: "ignore" });
+  git(target, "checkout", "-q", "-b", "feature");
+  const sourceExclude = readOrNull(excludeOf(source));
+  const r = runImport(target, source, stateDir);
+  assert.equal(r.code, 0, r.err);
+  assert.ok(fs.readFileSync(excludeOf(target), "utf8").split("\n").includes("/.spec-ralph/"));
+  assert.deepEqual(readOrNull(excludeOf(source)), sourceExclude);
 });
 
 test("P-4.2 base_branch as a nested key and inside a string value is left alone; only the top-level value changes", () => {
@@ -472,6 +528,28 @@ test("P-5.3 no fs call and no process argv names the source's secret file; the r
   assert.ok(gits.some((c) => /environment\.mjs/.test(c.caller) && !c.caller.includes("import-environment.mjs")), "a git call from environment.mjs");
   // and one that an environment.mjs helper other than gitExact asked for (the tracked check)
   assert.ok(gits.some((c) => /\brecipeTracked\b.*server[\\/]environment\.mjs/.test(c.stack) && c.args[1].includes("ls-files")), "the tracked check from environment.mjs recipeTracked");
+  // the import resolves paths through fs.realpathSync.native (native-fs.mjs nativePath): the spy records those calls too
+  assert.ok(spy.calls.some((c) => c.api === "fs" && c.fn === "realpathSync.native" && /native-fs\.mjs/.test(c.caller)), "a realpathSync.native call from native-fs.mjs is recorded");
+});
+
+test("the spy records a call to fs.realpathSync.native and its path, and a resolution of the secret path through it is named", () => {
+  const source = secretSource("spy-native-src");
+  const secret = path.join(source, ".env.local");
+  const spy = spyAll();
+  let resolved;
+  try {
+    resolved = fs.realpathSync.native(secret);
+  } finally {
+    spy.restore();
+  }
+  assert.equal(resolved, fs.realpathSync(secret));
+  const native = spy.calls.filter((c) => c.fn === "realpathSync.native");
+  assert.deepEqual(native.map((c) => c.args[0]), [secret]);
+  assert.deepEqual(callsNaming(spy.calls, secret).map((c) => c.fn), ["realpathSync.native"]);
+  // restored: a later call is not recorded
+  const n = spy.calls.length;
+  fs.realpathSync.native(secret);
+  assert.equal(spy.calls.length, n);
 });
 
 test("P-5.4 a symlinked source recipe or recipe directory is refused before its referent is read", () => {
