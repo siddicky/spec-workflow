@@ -7,7 +7,7 @@
 // every test's name is exactly the string Node registered (a trailing space, "\r", U+2028 and the like survive); TAP text is
 // never parsed for a name. An entry belongs to a pin when its name starts with "<id> ". The run passes only when the child exits
 // 0, no entry failed, every listed id has exactly one belonging entry of type 'test', that entry passed with no skip or todo, and
-// no belonging entry (test or suite) failed or carries skip or todo. A suite named after a pin never counts by itself.
+// no entry reported in the run, whatever its name or depth (a pin test's subtests included), failed or carries skip or todo. A suite named after a pin never counts by itself.
 //
 // It fails closed when it cannot trust what it read: the event file is missing, unparsable or cut short (no end marker), an
 // event lacks a string name or a 'test'/'suite' type or carries a field the wrapper does not know (such as expectFailure),
@@ -54,7 +54,7 @@ export function readEvents(text) {
     if (unknown.length) return { problem: `the event ${JSON.stringify(e.name)} carries ${unknown.join(", ")}, a status the wrapper does not judge` };
     if (e.type !== "test" && e.type !== "suite") return { problem: `the event ${JSON.stringify(e.name)} has no test or suite type` };
     const directive = e.skip !== false && e.skip !== undefined ? "SKIP" : e.todo !== false && e.todo !== undefined ? "TODO" : null;
-    entries.push({ ok: e.event === "test:pass", name: e.name, directive, type: e.type });
+    entries.push({ ok: e.event === "test:pass", name: e.name, directive, type: e.type, nesting: Number.isInteger(e.nesting) ? e.nesting : 0 });
   }
   if (!ended) return { problem: "the event file has no end marker" };
   return { entries };
@@ -74,19 +74,38 @@ export function tapCounts(text) {
   return { all, failed };
 }
 
-// the verdict for each pin id -> { passed: [ids], failing: [ids], ok }
+// the ids a not-ok or skipped entry counts against: the pins its own name or an ancestor's name starts with. The runner reports a
+// test after its subtests, so the ancestors of entries[i] are the later entries that sit at a lower nesting, nearest first.
+const owners = (entries, i, ids) => {
+  const hit = new Set();
+  let level = entries[i].nesting + 1;
+  for (let j = i; j < entries.length; j++) {
+    if (j !== i && entries[j].nesting >= level) continue;
+    if (j !== i) level = entries[j].nesting;
+    for (const id of ids) if (entries[j].name.startsWith(`${id} `)) hit.add(id);
+  }
+  return hit;
+};
+
+// the verdict for each pin id -> { passed: [ids], failing: [ids], stray: [names], ok }
+// Whatever its name or depth, an entry that is not ok or carries SKIP or TODO fails the run; a pin it sits under (or is) fails too.
 export function judge(entries, ids, childStatus) {
+  const failingIds = new Set();
+  const stray = [];
+  entries.forEach((e, i) => {
+    if (e.ok && !e.directive) return;
+    const hit = owners(entries, i, ids);
+    for (const id of hit) failingIds.add(id);
+    if (hit.size === 0) stray.push(e.name);
+  });
   const passed = [];
   const failing = [];
   for (const id of ids) {
-    const mine = entries.filter((e) => e.name.startsWith(`${id} `));
-    const tests = mine.filter((e) => e.type === "test");
-    const bad = mine.some((e) => !e.ok || e.directive);
-    if (!bad && tests.length === 1 && tests[0].ok && !tests[0].directive) passed.push(id);
+    const tests = entries.filter((e) => e.name.startsWith(`${id} `) && e.type === "test");
+    if (!failingIds.has(id) && tests.length === 1 && tests[0].ok && !tests[0].directive) passed.push(id);
     else failing.push(id);
   }
-  const anyNotOk = entries.some((e) => !e.ok);
-  return { passed, failing, ok: childStatus === 0 && !anyNotOk && failing.length === 0 };
+  return { passed, failing, stray, ok: childStatus === 0 && stray.length === 0 && failing.length === 0 };
 }
 
 export function expectTests({ argv, stdout, stderr, env = process.env, cwd = process.cwd() }) {
@@ -137,7 +156,8 @@ export function expectTests({ argv, stdout, stderr, env = process.env, cwd = pro
   }
   const verdict = problem ? { passed: [], failing: ids, ok: false } : judge(events.entries, ids, run.status);
   const missing = verdict.failing.length ? `; missing or failing: ${verdict.failing.join(" ")}` : "";
-  const note = problem ? `; ${problem}` : verdict.ok || verdict.failing.length ? "" : `; the run itself failed (exit ${run.status ?? run.signal})`;
+  const strays = verdict.stray?.length ? `; not ok or skipped outside any pin: ${verdict.stray.map((n) => JSON.stringify(n)).join(" ")}` : "";
+  const note = problem ? `; ${problem}` : strays || (verdict.ok || verdict.failing.length ? "" : `; the run itself failed (exit ${run.status ?? run.signal})`);
   stdout.write(`${tap && !tap.endsWith("\n") ? "\n" : ""}expect-tests: ${file}: ${verdict.passed.join(" ") || "(none)"} passed${missing}${note}\n`);
   return verdict.ok ? 0 : 1;
 }

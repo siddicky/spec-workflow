@@ -102,6 +102,23 @@ test("P-1.3 expect-tests.mjs passes only when every listed pin has exactly one t
       assert.equal(strip(lines.slice(0, summaryAt).join("\n") + "\n"), strip(direct.stdout));
     }
   });
+
+  await t.test("(k) a subtest of the pin's test, or a passing test, is skipped, todo or not ok under whatever name", () => {
+    for (const body of [
+      'test("X-1 a", async (t) => { await t.test("sub", { skip: true }, () => {}); });\n',
+      'test("X-1 a", async (t) => { await t.test("sub", { todo: true }, () => {}); });\n',
+      'test("X-1 a", async (t) => { await t.test("sub", { todo: true }, () => { throw new Error("no"); }); });\n',
+      'test("X-1 a", async (t) => { await t.test("sub", async (t2) => { await t2.test("deep", { skip: true }, () => {}); }); });\n',
+      'describe("outer", () => { test("X-1 a", () => {}); test("X-1 b", { skip: true }, () => {}); });\n',
+    ]) {
+      const r = wrap(head + body, ["X-1"]);
+      assert.equal(r.code, 1, body + r.out);
+      assert.match(r.out, /missing or failing: X-1\n$/, body);
+    }
+    // the same subtest, passing, is fine
+    const ok = wrap(head + 'test("X-1 a", async (t) => { await t.test("sub", () => {}); });\n', ["X-1"]);
+    assert.equal(ok.code, 0, ok.out + ok.err);
+  });
 });
 
 // ---- exact names: the wrapper judges from the runner's structured events, never from names rebuilt out of TAP text.
@@ -120,7 +137,8 @@ const wrapIn = (source, ids) => {
 };
 const ODD = ["\r", "\t", "\n", " ", " ", "\u0085", " ", " ", "  ", "#", " # SKIP", "\\", "\\#"];
 
-test("a skipped or failing duplicate of a pin fails the run whatever characters its name holds", () => {
+test("P-1.6 the wrapper judges exact names from the runner's events: odd characters, separators and look-alikes", async (t) => {
+await t.test("a skipped or failing duplicate of a pin fails the run whatever characters its name holds", () => {
   for (const odd of ODD) {
     for (const how of ["{ skip: true }, () => {}", "{ todo: true }, () => {}", "() => { throw new Error('no'); }"]) {
       const src = `import { test } from "node:test";\ntest("X-1 a", () => {});\ntest(${JSON.stringify(`X-1 ${odd}x${odd}`)}, ${how});\n`;
@@ -134,7 +152,7 @@ test("a skipped or failing duplicate of a pin fails the run whatever characters 
   }
 });
 
-test("a pin whose one passing test has such characters in its name passes, and one nested under a describe too", () => {
+await t.test("a pin whose one passing test has such characters in its name passes, and one nested under a describe too", () => {
   for (const odd of ODD) {
     const name = JSON.stringify(`X-1 a${odd}b${odd}`);
     const flat = wrapIn(`import { test } from "node:test";\ntest(${name}, () => {});\n`, ["X-1"]);
@@ -144,7 +162,7 @@ test("a pin whose one passing test has such characters in its name passes, and o
   }
 });
 
-test("a name that only looks like the pin once text is normalized does not belong to it", () => {
+await t.test("a name that only looks like the pin once text is normalized does not belong to it", () => {
   // "X-1 a" or "X-1\ta" is not "X-1 a": the passing test does not count, so the pin is missing
   for (const sep of [" ", "\t", " ", "\r", "\u0085"]) {
     const r = wrapIn(`import { test } from "node:test";\ntest(${JSON.stringify(`X-1${sep}a`)}, () => {});\n`, ["X-1"]);
@@ -152,7 +170,21 @@ test("a name that only looks like the pin once text is normalized does not belon
   }
 });
 
-test("the wrapper fails closed when the event file is missing, unparsable or cut short, or disagrees with the TAP count", async (t) => {
+await t.test("a skipped entry whose name ends at the pin separator fails the run (was expect-tests-trailing-space)", () => {
+  const r = wrapIn('import { test } from "node:test";\ntest("X-1 passing", () => {});\ntest("X-1 ", { skip: true }, () => {});\n', ["X-1"]);
+  assert.match(r.out, /^ok \d+ - X-1 {2}# SKIP$/m);
+  assert.equal(r.code, 1, r.out + r.err);
+});
+
+await t.test("a skipped duplicate with a Unicode line separator in its name fails the run (was expect-tests-unicode-separator)", () => {
+  const r = wrapIn('import { test } from "node:test";\ntest("X-1 passing", () => {});\ntest("X-1 skipped\\u2028suffix", { skip: true }, () => {});\n', ["X-1"]);
+  assert.ok(r.out.includes("X-1 skipped\u2028suffix # SKIP"), r.out);
+  assert.equal(r.code, 1, r.out + r.err);
+});
+});
+
+test("P-1.7 the wrapper fails closed when its events cannot be trusted or carry a status it does not know", async (t) => {
+  await t.test("the event file is missing, unparsable or cut short, or disagrees with the TAP count", async () => {
   const { expectTests } = await import("./helpers/expect-tests.mjs");
   const TAP = "TAP version 13\n# Subtest: X-1 a\nok 1 - X-1 a\n  ---\n  duration_ms: 1\n  type: 'test'\n  ...\n1..1\n";
   const KEYS = ["name", "nesting", "testNumber", "details", "line", "column", "file"];
@@ -192,12 +224,13 @@ test("the wrapper fails closed when the event file is missing, unparsable or cut
     assert.equal(r.code, 1, label + r.out);
     assert.match(r.out, /missing or failing: X-1;/, label);
   }
-});
+  });
 
-test("a pin whose one test is marked expectFailure fails the run, though Node reports it as passed", () => {
+  await t.test("a pin whose one test is marked expectFailure fails the run, though Node reports it as passed", () => {
   for (const body of ["() => { throw new Error('x'); }", "() => {}"]) {
     const r = wrapIn(`import { test } from "node:test";\ntest("X-1 a", { expectFailure: true }, ${body});\n`, ["X-1"]);
     assert.equal(r.code, 1, body + r.out + r.err);
     assert.match(r.out, /missing or failing: X-1;/);
   }
+});
 });
