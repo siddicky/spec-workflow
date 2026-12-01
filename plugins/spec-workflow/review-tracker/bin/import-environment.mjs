@@ -24,15 +24,54 @@ import {
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 
+// git's output stays bytes (no encoding): a value is decoded only by exactText below, which refuses what it cannot keep exactly
 const git = (dir, args) =>
-  cp.spawnSync("git", ["-C", dir, ...args], { encoding: "utf8", env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
+  cp.spawnSync("git", ["-C", dir, ...args], { env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
 
-// the root commits of a checkout's HEAD (an empty list when git cannot say)
+// bytes -> the string they spell in UTF-8, or null when they are not valid UTF-8 (never a replacement character)
+const exactText = (bytes) => {
+  try {
+    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes ?? Buffer.alloc(0));
+  } catch {
+    return null;
+  }
+};
+
+// git output of one value followed by exactly one "\n" -> that value, untrimmed; anything else (no newline, a second line, a
+// "\r", bytes that are not UTF-8) -> null
+const oneLine = (bytes) => {
+  const text = exactText(bytes);
+  if (text === null || !text.endsWith("\n")) return null;
+  const value = text.slice(0, -1);
+  return /[\n\r]/.test(value) ? null : value;
+};
+
+// the root commits of a checkout's HEAD: each line of `git rev-list` must be exactly one object id. An empty list when git
+// cannot say or prints anything else, and an empty list never matches.
 export function rootCommits(dir) {
   const r = git(dir, ["rev-list", "--max-parents=0", "HEAD"]);
   if (r.status !== 0) return [];
-  return r.stdout.split("\n").map((s) => s.trim()).filter(Boolean);
+  const text = exactText(r.stdout);
+  if (text === null || !text.endsWith("\n")) return [];
+  const ids = text.slice(0, -1).split("\n");
+  return ids.every((id) => /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(id)) ? ids : [];
 }
+
+// The branch HEAD names, exactly as git stores it, or null. `symbolic-ref --short` is the detached-HEAD check; the name itself
+// comes from the full ref minus "refs/heads/", because git shortens a name that is ambiguous with another ref (a tag of the
+// same name) to "heads/<name>", which is not the branch.
+function currentBranch(dir) {
+  const short = git(dir, ["symbolic-ref", "--short", "-q", "HEAD"]);
+  if (short.status !== 0 || oneLine(short.stdout) === null) return null;
+  const full = git(dir, ["symbolic-ref", "-q", "HEAD"]);
+  const ref = full.status === 0 ? oneLine(full.stdout) : null;
+  if (ref === null || !ref.startsWith("refs/heads/") || ref === "refs/heads/") return null;
+  return ref.slice("refs/heads/".length);
+}
+
+// a path git reports on one line each (recipeRoot reads rev-parse output by lines) cannot hold a line break or other control
+// character and still be read back exactly
+const hasControl = (s) => /[\u0000-\u001f\u007f]/.test(s);
 
 function parseArgs(argv) {
   const problems = [];
@@ -142,6 +181,10 @@ export function importEnvironment({ argv, stdout, stderr, env = process.env }) {
     return 1;
   };
 
+  if (hasControl(repo) || hasControl(from)) {
+    err("import-environment: refused: a checkout path holds a line break or control character, which git's line output cannot carry exactly; nothing was written");
+    return 1;
+  }
   // 1. the two checkouts and the state dir
   const target = recipeRoot(repo);
   const source = recipeRoot(from);
@@ -151,6 +194,7 @@ export function importEnvironment({ argv, stdout, stderr, env = process.env }) {
   const sourceRecipe = path.join(sourceDir, RECIPE_FILE);
 
   // 2. refusals, in order, before anything is written
+  if (hasControl(target) || hasControl(source)) return refuse("a resolved checkout path holds a line break or control character, which git's line output cannot carry exactly");
   if (source === target) return refuse(`the source and the target are the same checkout (${target})`);
   if (recipeTracked(target)) return refuse(`git tracks ${RECIPE_DIR}/${RECIPE_FILE} in ${target} (the path is in the index); an approved recipe must not be tracked`);
   if (lstatOrNull(targetRecipe)) return refuse(`the target already has a recipe at ${targetRecipe}; it is never overwritten`);
@@ -161,9 +205,8 @@ export function importEnvironment({ argv, stdout, stderr, env = process.env }) {
       `delete ${record} if that earlier approval should not stand, or create a recipe with /spec-environment ${target}`,
     );
   }
-  const head = git(target, ["symbolic-ref", "--short", "-q", "HEAD"]);
-  const branch = head.status === 0 ? head.stdout.replace(/\r?\n$/, "") : "";
-  if (!branch) return refuse(`${target} is not on a branch (detached HEAD); check out the branch the builds start from`);
+  const branch = currentBranch(target);
+  if (branch === null) return refuse(`${target} is not on a branch git can name exactly (detached HEAD, or a name that is not UTF-8 or is ambiguous with another ref); check out the branch the builds start from`);
   const dirStat = lstatOrNull(sourceDir);
   if (!dirStat) return refuse(`the source has no recipe: ${sourceDir} does not exist`);
   if (dirStat.isSymbolicLink()) return refuse(`the source's ${RECIPE_DIR} is a symlink (${sourceDir}); only a real directory is read`);
@@ -180,10 +223,8 @@ export function importEnvironment({ argv, stdout, stderr, env = process.env }) {
   } catch (e) {
     return refuse(`the source recipe ${sourceRecipe} cannot be read (${e.code ?? e.message})`);
   }
-  let text;
-  try {
-    text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
-  } catch {
+  const text = exactText(bytes);
+  if (text === null || !Buffer.from(text, "utf8").equals(bytes)) {
     return refuse(`the source recipe ${sourceRecipe} is not valid UTF-8; it is copied byte for byte or not at all`);
   }
   let parsedSource;
@@ -225,8 +266,15 @@ export function importEnvironment({ argv, stdout, stderr, env = process.env }) {
   delete b.base_branch;
   if (!isDeepStrictEqual(a, b)) return refuse("the edit changed more than base_branch");
 
-  // 6. write: a temp file beside the recipe, then a hard link that fails when the recipe appeared meanwhile
+  // the bytes before and after the literal are the source's own bytes, unchanged
   const out = Buffer.from(result, "utf8");
+  const head = Buffer.byteLength(text.slice(0, slot.start), "utf8");
+  const tail = Buffer.byteLength(text.slice(slot.end), "utf8");
+  if (!out.subarray(0, head).equals(bytes.subarray(0, head)) || !out.subarray(out.length - tail).equals(bytes.subarray(bytes.length - tail))) {
+    return refuse("the edit changed bytes outside the base_branch literal");
+  }
+
+  // 6. write: a temp file beside the recipe, then a hard link that fails when the recipe appeared meanwhile
   const dir = path.join(target, RECIPE_DIR);
   const dirNow = lstatOrNull(dir);
   if (dirNow && (dirNow.isSymbolicLink() || !dirNow.isDirectory())) return refuse(`the target's ${dir} is not a real directory`);

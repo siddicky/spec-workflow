@@ -3,6 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import cp from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -101,4 +102,102 @@ test("P-1.3 expect-tests.mjs passes only when every listed pin has exactly one t
       assert.equal(strip(lines.slice(0, summaryAt).join("\n") + "\n"), strip(direct.stdout));
     }
   });
+});
+
+// ---- exact names: the wrapper judges from the runner's structured events, never from names rebuilt out of TAP text.
+// (Not pins: P-1.3 is the one test of its pin; these cover the names and the fail-closed paths an audit found.)
+
+const wrapIn = (source, ids) => {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "expect-tests-names-")));
+  try {
+    const file = path.join(dir, "f.test.mjs");
+    fs.writeFileSync(file, source);
+    const r = spawnSync(process.execPath, [WRAPPER, file, ...ids], { encoding: "utf8", env: childEnv() });
+    return { code: r.status, out: r.stdout, err: r.stderr };
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+};
+const ODD = ["\r", "\t", "\n", " ", " ", "\u0085", " ", " ", "  ", "#", " # SKIP", "\\", "\\#"];
+
+test("a skipped or failing duplicate of a pin fails the run whatever characters its name holds", () => {
+  for (const odd of ODD) {
+    for (const how of ["{ skip: true }, () => {}", "{ todo: true }, () => {}", "() => { throw new Error('no'); }"]) {
+      const src = `import { test } from "node:test";\ntest("X-1 a", () => {});\ntest(${JSON.stringify(`X-1 ${odd}x${odd}`)}, ${how});\n`;
+      const r = wrapIn(src, ["X-1"]);
+      assert.equal(r.code, 1, JSON.stringify(odd) + how + r.out);
+      assert.match(r.out, /missing or failing: X-1\n$/, JSON.stringify(odd));
+    }
+    // the name ends at the separator itself, plus the odd character
+    const tail = wrapIn(`import { test } from "node:test";\ntest("X-1 a", () => {});\ntest(${JSON.stringify(`X-1 ${odd}`)}, { skip: true }, () => {});\n`, ["X-1"]);
+    assert.equal(tail.code, 1, JSON.stringify(odd) + tail.out);
+  }
+});
+
+test("a pin whose one passing test has such characters in its name passes, and one nested under a describe too", () => {
+  for (const odd of ODD) {
+    const name = JSON.stringify(`X-1 a${odd}b${odd}`);
+    const flat = wrapIn(`import { test } from "node:test";\ntest(${name}, () => {});\n`, ["X-1"]);
+    assert.equal(flat.code, 0, JSON.stringify(odd) + flat.out + flat.err);
+    const nested = wrapIn(`import { test, describe } from "node:test";\ndescribe("outer", () => { test(${name}, () => {}); });\n`, ["X-1"]);
+    assert.equal(nested.code, 0, JSON.stringify(odd) + nested.out + nested.err);
+  }
+});
+
+test("a name that only looks like the pin once text is normalized does not belong to it", () => {
+  // "X-1 a" or "X-1\ta" is not "X-1 a": the passing test does not count, so the pin is missing
+  for (const sep of [" ", "\t", " ", "\r", "\u0085"]) {
+    const r = wrapIn(`import { test } from "node:test";\ntest(${JSON.stringify(`X-1${sep}a`)}, () => {});\n`, ["X-1"]);
+    assert.equal(r.code, 1, JSON.stringify(sep) + r.out);
+  }
+});
+
+test("the wrapper fails closed when the event file is missing, unparsable or cut short, or disagrees with the TAP count", async (t) => {
+  const { expectTests } = await import("./helpers/expect-tests.mjs");
+  const TAP = "TAP version 13\n# Subtest: X-1 a\nok 1 - X-1 a\n  ---\n  duration_ms: 1\n  type: 'test'\n  ...\n1..1\n";
+  const KEYS = ["name", "nesting", "testNumber", "details", "line", "column", "file"];
+  const pass = JSON.stringify({ event: "test:pass", name: "X-1 a", nesting: 0, type: "test", skip: false, todo: false, keys: KEYS });
+  const end = JSON.stringify({ event: "end" });
+  const run = (events, tap = TAP) => {
+    const orig = cp.spawnSync;
+    cp.spawnSync = (cmd, args) => {
+      const dest = args.filter((a) => a.startsWith("--test-reporter-destination=")).map((a) => a.slice("--test-reporter-destination=".length)).find((d) => d !== "stdout");
+      if (events !== null) fs.writeFileSync(dest, events);
+      return { status: 0, stdout: Buffer.from(tap), stderr: Buffer.alloc(0) };
+    };
+    const out = [];
+    try {
+      return { code: expectTests({ argv: ["f.test.mjs", "X-1"], stdout: { write: (s) => out.push(String(s)) }, stderr: { write() {} } }), out: out.join("") };
+    } finally {
+      cp.spawnSync = orig;
+    }
+  };
+  assert.equal(run(`${pass}\n${end}\n`).code, 0, "the well-formed case passes");
+  for (const [label, events, tap] of [
+    ["missing", null],
+    ["empty", ""],
+    ["no end marker", `${pass}\n`],
+    ["no trailing newline", `${pass}\n${end}`],
+    ["not JSON", `${pass}\n{oops\n${end}\n`],
+    ["a line after the end", `${pass}\n${end}\n${pass}\n`],
+    ["no type", `${JSON.stringify({ event: "test:pass", name: "X-1 a" })}\n${end}\n`],
+    ["no name", `${JSON.stringify({ event: "test:pass", type: "test" })}\n${end}\n`],
+    ["no field list", `${JSON.stringify({ event: "test:pass", name: "X-1 a", nesting: 0, type: "test", skip: false, todo: false })}\n${end}\n`],
+    ["an unknown field", `${JSON.stringify({ event: "test:pass", name: "X-1 a", nesting: 0, type: "test", skip: false, todo: false, keys: [...KEYS, "futureStatus"] })}\n${end}\n`],
+    ["fewer events than TAP entries", `${end}\n`],
+    ["more events than TAP entries", `${pass}\n${JSON.stringify({ event: "test:pass", name: "X-1 b", nesting: 0, type: "test", skip: true, todo: false, keys: [...KEYS, "skip"] })}\n${end}\n`],
+    ["TAP says not ok, the events say passed", `${pass}\n${end}\n`, TAP.replace("ok 1 - X-1 a", "not ok 1 - X-1 a")],
+  ]) {
+    const r = run(events, tap);
+    assert.equal(r.code, 1, label + r.out);
+    assert.match(r.out, /missing or failing: X-1;/, label);
+  }
+});
+
+test("a pin whose one test is marked expectFailure fails the run, though Node reports it as passed", () => {
+  for (const body of ["() => { throw new Error('x'); }", "() => {}"]) {
+    const r = wrapIn(`import { test } from "node:test";\ntest("X-1 a", { expectFailure: true }, ${body});\n`, ["X-1"]);
+    assert.equal(r.code, 1, body + r.out + r.err);
+    assert.match(r.out, /missing or failing: X-1;/);
+  }
 });

@@ -541,3 +541,98 @@ test("P-6.2 the source checkout is left byte-for-byte as it was", () => {
   assert.equal(runImport(target, source, stateDir).code, 0);
   assert.deepEqual(take(), before);
 });
+
+// ---- exact round trips: the branch, git's output, the recipe bytes and the paths are kept exactly or the import refuses.
+// (Not pins: each pin id is one test; these cover the cases an audit of every trim, line split and decode found.)
+
+test("a branch name with line separators, NEL, NBSP or non-ASCII letters is written verbatim", () => {
+  for (const branch of ["feat ure", "feat ure", "feat\u0085", " lead", "trail ", "ü-ß/日本"]) {
+    const stateDir = newState();
+    const source = makeSource("src-exact-branch");
+    const target = cloneOf(source, "tgt-exact-branch", branch);
+    const r = runImport(target, source, stateDir);
+    assert.equal(r.code, 0, JSON.stringify(branch) + r.err);
+    const bytes = fs.readFileSync(recipeFile(target));
+    assert.equal(bytes.toString("utf8"), P11.replace('"base_branch": "main"', `"base_branch": ${JSON.stringify(branch)}`), JSON.stringify(branch));
+    assert.equal(JSON.parse(bytes).base_branch, branch);
+  }
+});
+
+test("git refuses a branch name with an ASCII space or control character, so none can reach the import", () => {
+  const source = makeSource("src-space-branch");
+  const target = cloneOf(source, "tgt-space-branch", null);
+  for (const branch of [" lead", "trail ", "tab\there", "cr\rhere"]) {
+    const r = cp.spawnSync("git", ["-C", target, "checkout", "-q", "-b", branch], { encoding: "utf8" });
+    assert.notEqual(r.status, 0, JSON.stringify(branch));
+  }
+});
+
+test("a branch that shares its name with a tag is written as the branch's own name, not git's short form heads/<name>", () => {
+  const stateDir = newState();
+  const source = makeSource("src-ambiguous");
+  const target = cloneOf(source, "tgt-ambiguous", "v1");
+  git(target, "tag", "v1");
+  assert.equal(cp.spawnSync("git", ["-C", target, "symbolic-ref", "--short", "HEAD"], { encoding: "utf8" }).stdout, "heads/v1\n");
+  const r = runImport(target, source, stateDir);
+  assert.equal(r.code, 0, r.err);
+  assert.equal(JSON.parse(fs.readFileSync(recipeFile(target))).base_branch, "v1");
+});
+
+test("a HEAD that names a branch in bytes that are not UTF-8 is refused and nothing is written", () => {
+  const stateDir = newState();
+  const source = makeSource("src-bad-branch");
+  const target = cloneOf(source, "tgt-bad-branch");
+  fs.writeFileSync(path.join(target, ".git", "HEAD"), Buffer.concat([Buffer.from("ref: refs/heads/fe"), Buffer.from([0xff, 0xfe]), Buffer.from("ature\n")]));
+  const before = snapshot(target, stateDir);
+  const r = runImport(target, source, stateDir);
+  assert.equal(r.code, 1, r.out + r.err);
+  assert.match(r.err, /not on a branch git can name exactly/);
+  assert.deepEqual(snapshot(target, stateDir), before);
+});
+
+test("a CRLF recipe with non-ASCII text and line separators elsewhere is copied byte for byte except the base_branch literal", () => {
+  const stateDir = newState();
+  const crlf = P11.replace(/\n/g, "\r\n").replace('"version": 1', '"version": 1,\r\n    "note": "café     \u0085 \\u00e9 \\"q\\" \\\\"');
+  assert.doesNotThrow(() => JSON.parse(crlf));
+  const source = makeSource("src-crlf", { recipeText: crlf });
+  const target = cloneOf(source, "tgt-crlf");
+  const r = runImport(target, source, stateDir);
+  assert.equal(r.code, 0, r.err);
+  const want = Buffer.from(crlf.replace('"base_branch": "main"', '"base_branch": "feature"'), "utf8");
+  const got = fs.readFileSync(recipeFile(target));
+  assert.ok(got.equals(want), got.toString("utf8"));
+  assert.match(r.out, new RegExp(`sha256 ${sha256(want)}`));
+});
+
+test("a base_branch literal spelled with escapes is replaced whole and the rest stays as written", () => {
+  const stateDir = newState();
+  const text = P11.replace('"base_branch": "main"', '"base\\u005fbranch": "ma\\u0069n"');
+  const source = makeSource("src-escaped", { recipeText: text });
+  const target = cloneOf(source, "tgt-escaped");
+  const r = runImport(target, source, stateDir);
+  assert.equal(r.code, 0, r.err);
+  assert.equal(fs.readFileSync(recipeFile(target), "utf8"), text.replace('"ma\\u0069n"', '"feature"'));
+});
+
+test("a recipe that starts with a byte order mark is refused, not stripped, and nothing is written", () => {
+  const stateDir = newState();
+  const source = makeSource("src-bom", { recipeText: `﻿${P11}` });
+  const target = cloneOf(source, "tgt-bom");
+  const before = snapshot(target, stateDir);
+  const r = runImport(target, source, stateDir);
+  assert.equal(r.code, 1, r.out + r.err);
+  assert.deepEqual(snapshot(target, stateDir), before);
+});
+
+test("a checkout path with a line break, which git's line output cannot carry exactly, is refused and nothing is written", () => {
+  const stateDir = newState();
+  const source = makeSource("src-newline-path");
+  const target = path.join(root, uniq("tgt\nnewline"));
+  cp.execFileSync("git", ["clone", "-q", source, target], { stdio: "ignore" });
+  git(target, "checkout", "-q", "-b", "feature");
+  const before = snapshot(target, stateDir);
+  const r = runImport(target, source, stateDir);
+  assert.equal(r.code, 1, r.out + r.err);
+  assert.match(r.err, /line break or control character/);
+  assert.deepEqual(snapshot(target, stateDir), before);
+});
