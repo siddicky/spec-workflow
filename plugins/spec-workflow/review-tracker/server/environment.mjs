@@ -502,17 +502,20 @@ export function applyExcludePlan(plan) {
   const { file, existing, mode, content } = plan;
   if (existing === null) fs.mkdirSync(path.dirname(file), { recursive: true });
   const tmp = `${file}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`;
+  // One exclusive create writes the whole file: the path is never opened a second time, so a writer that replaces it after
+  // the create cannot make this run write through (or later remove) a file it did not create. A new file keeps the existing
+  // file's permission bits (as far as the process umask allows) at creation, with no later path-based chmod.
+  // A failure of the create itself (EEXIST, EINTR, anything) leaves the path alone: only its success makes the temp this run's.
   let created = false;
   try {
-    // the exclusive create is its own call: only its success makes the temp this run's. A failure of the create itself (EEXIST,
-    // EINTR, anything) leaves the path alone; the bytes are written in a second call, after which the temp is ours to remove.
-    fs.writeFileSync(tmp, Buffer.alloc(0), { flag: "wx" });
+    fs.writeFileSync(tmp, content, { flag: "wx", mode: mode ?? 0o666 });
     created = true;
-    fs.writeFileSync(tmp, content, { flag: "r+" });
-    if (mode !== null) fs.chmodSync(tmp, mode); // a new exclude file keeps the default mode
     fs.renameSync(tmp, file);
   } catch (e) {
-    if (!created) throw e;
+    // The create is one call, so a throw from it does not say whether the file exists. Only the errors write(2) and close(2)
+    // give (the create happened, the bytes did not all land) make the temp this run's; any error open(2) gives (EEXIST,
+    // EINTR, EACCES ...) leaves the path alone, as it may be another writer's.
+    if (!created && !["ENOSPC", "EIO", "EDQUOT", "EFBIG"].includes(e?.code)) throw e;
     // the cleanup's own result is checked: a temp file left behind is named on the error (e.leftover), never dropped silently
     try {
       fs.unlinkSync(tmp);
