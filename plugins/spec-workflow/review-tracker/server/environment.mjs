@@ -413,6 +413,29 @@ function writeJson(file, data) {
   fs.renameSync(tmp, file);
 }
 
+// ---- import record: where an imported recipe came from (kept in the state dir, never in the recipe)
+
+// <stateRoot>/imports/<keyOf(repo)>.json, the approval record's key; { resolved: true } as for approvalFile
+export const importFile = (stateDir, repo, { resolved = false } = {}) =>
+  path.join(resolved ? String(stateDir) : stateRoot(stateDir), "imports", `${resolved ? sha256(repo) : keyOf(repo)}.json`);
+
+export function writeImportRecord(stateDir, repo, record, opts) {
+  writeJson(importFile(stateDir, repo, opts), record);
+  return record;
+}
+
+// -> the stored record, or null when there is none (or it is not a JSON object)
+export function readImportRecord(stateDir, repo, opts) {
+  const record = readJson(importFile(stateDir, repo, opts));
+  return isObject(record) ? record : null;
+}
+
+// the stored approval record of repo, as written (sha256, approved_at), whether or not it matches the file; null when there is none
+export function readApprovalRecord(stateDir, repo, opts) {
+  const record = readJson(approvalFile(stateDir, repo, opts));
+  return isObject(record) && typeof record.sha256 === "string" ? { sha256: record.sha256, approved_at: record.approved_at } : null;
+}
+
 // -> { approved: true, recipe, sha256, path } or { approved: false, reason, detail, problems? }
 // reason: "no-file" | "invalid" | "no-record" | "hash-differs"
 export function approvedRecipe(stateDir, repo) {

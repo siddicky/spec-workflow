@@ -20,7 +20,7 @@ import { isDeepStrictEqual } from "node:util";
 import { fileURLToPath } from "node:url";
 import {
   RECIPE_DIR, RECIPE_FILE, stateDirFor, recipeRoot, recipeTracked, excludeRecipeDir, planExcludeRecipeDir, secretFilesOf,
-  approvalFile, AmbiguousGitOutput, GitFailed, gitExact, isGitAbsent,
+  approvalFile, writeImportRecord, readApprovalRecord, AmbiguousGitOutput, GitFailed, gitExact, isGitAbsent,
 } from "../server/environment.mjs";
 import { nativePath, readIfExists } from "../server/native-fs.mjs";
 
@@ -269,7 +269,7 @@ export function importEnvironment({ argv, stdout, stderr, env = process.env }) {
     throw e;
   }
   if (typeof decided === "string") return refuse(decided);
-  const { target, targetRecipe, sourceRecipe, branch, out, fromBranch, dir, excludePlan, missingSecrets } = decided;
+  const { target, source, stateDir, sourceBytes, targetRecipe, sourceRecipe, branch, out, fromBranch, dir, excludePlan, missingSecrets } = decided;
 
   // 6. write: a temp file beside the recipe, then a hard link that fails when the recipe appeared meanwhile
   return write();
@@ -405,7 +405,7 @@ export function importEnvironment({ argv, stdout, stderr, env = process.env }) {
   // the missing-secret-file report, decided here: an entry is present only when it is under the target without leaving it
   const missingSecrets = secretFilesOf(parsedResult).filter((entry) => !presentUnder(target, entry));
 
-  return { target, targetRecipe, sourceRecipe, branch, out, fromBranch, dir, excludePlan, missingSecrets };
+  return { target, source, stateDir, sourceBytes: bytes, targetRecipe, sourceRecipe, branch, out, fromBranch, dir, excludePlan, missingSecrets };
   }
 
   function write() {
@@ -487,8 +487,25 @@ export function importEnvironment({ argv, stdout, stderr, env = process.env }) {
     return fail(why, leftovers, "the recipe written was removed");
   }
 
-  // 7. report
+  // 7. the provenance record, in the state dir (never in the recipe, never for the source), only after the recipe is written
   const hash = sha256(out);
+  try {
+    writeImportRecord(stateDir, target, {
+      target,
+      source,
+      source_sha256: sha256(sourceBytes),
+      source_approval: readApprovalRecord(stateDir, source, { resolved: true }),
+      imported_sha256: hash,
+      base_branch_from: fromBranch,
+      base_branch_to: branch,
+      imported_at: new Date().toISOString(),
+    }, { resolved: true });
+  } catch (e) {
+    // the provenance is advisory (the recipe is imported and unapproved either way): say it is missing, keep the import
+    err(`import-environment: warning: the import record could not be written (${e.code ?? e.message}); the static check will not show where this recipe came from`);
+  }
+
+  // 8. report
   say(`Imported ${targetRecipe}`);
   say(`from ${sourceRecipe}`);
   say(`sha256 ${hash} (${hash.slice(0, 8)})`);
