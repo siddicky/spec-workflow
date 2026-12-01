@@ -314,6 +314,7 @@ export function importEnvironment({ argv, stdout, stderr, env = process.env }) {
   if (!fileStat) return refuse(`the source has no recipe at ${sourceRecipe}`);
   if (fileStat.isSymbolicLink()) return refuse(`the source recipe is a symlink (${sourceRecipe}); only a regular file is read`);
   if (!fileStat.isFile()) return refuse(`the source recipe ${sourceRecipe} is not a regular file`);
+  if (fileStat.nlink > 1) return refuse(`the source recipe ${sourceRecipe} has ${fileStat.nlink} hard links; only a file with one link is read`);
 
   // 3. the source recipe's bytes, read once (O_NOFOLLOW: a symlink swapped in after the lstat is not followed)
   let bytes;

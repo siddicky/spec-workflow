@@ -502,11 +502,20 @@ export function applyExcludePlan(plan) {
   const { file, existing, mode, content } = plan;
   if (existing === null) fs.mkdirSync(path.dirname(file), { recursive: true });
   const tmp = `${file}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`;
+  let created = false;
   try {
-    fs.writeFileSync(tmp, content, { flag: "wx" });
+    try {
+      fs.writeFileSync(tmp, content, { flag: "wx" });
+    } catch (e) {
+      // EEXIST: the exclusive create lost to another writer's file at this name; that file is not ours to remove
+      created = e?.code !== "EEXIST";
+      throw e;
+    }
+    created = true;
     if (mode !== null) fs.chmodSync(tmp, mode); // a new exclude file keeps the default mode
     fs.renameSync(tmp, file);
   } catch (e) {
+    if (!created) throw e;
     // the cleanup's own result is checked: a temp file left behind is named on the error (e.leftover), never dropped silently
     try {
       fs.unlinkSync(tmp);
