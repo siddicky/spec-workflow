@@ -19,8 +19,8 @@ import crypto from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { fileURLToPath } from "node:url";
 import {
-  RECIPE_DIR, RECIPE_FILE, stateDirFor, recipeRoot, recipeTracked, excludeRecipeDir, excludeFileOf, secretFilesOf, approvalFile,
-  AmbiguousGitOutput,
+  RECIPE_DIR, RECIPE_FILE, stateDirFor, recipeRoot, recipeTracked, excludeRecipeDir, planExcludeRecipeDir, secretFilesOf,
+  approvalFile, AmbiguousGitOutput, GitFailed,
 } from "../server/environment.mjs";
 import { nativePath, readIfExists } from "../server/native-fs.mjs";
 
@@ -48,25 +48,34 @@ const oneLine = (bytes) => {
   return /[\n\r]/.test(value) ? null : value;
 };
 
-// the root commits of a checkout's HEAD: each line of `git rev-list` must be exactly one object id. An empty list when git
-// cannot say or prints anything else, and an empty list never matches.
+// the root commits of a checkout's HEAD: each line of `git rev-list` must be exactly one object id. A failing rev-list (no
+// HEAD, a corrupt repository) throws GitFailed and output that is not one id per line throws AmbiguousGitOutput: neither is
+// read as "no root commits". An empty list never matches.
 export function rootCommits(dir) {
-  const r = git(dir, ["rev-list", "--max-parents=0", "HEAD"]);
-  if (r.status !== 0) return [];
+  const query = ["rev-list", "--max-parents=0", "HEAD"];
+  const r = git(dir, query);
+  if (r.status !== 0) throw new GitFailed(dir, query.join(" "), r);
   const text = exactText(r.stdout);
-  if (text === null || !text.endsWith("\n")) return [];
+  if (text === "") return [];
+  if (text === null || !text.endsWith("\n")) throw new AmbiguousGitOutput(dir, query.join(" "));
   const ids = text.slice(0, -1).split("\n");
-  return ids.every((id) => /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(id)) ? ids : [];
+  if (!ids.every((id) => /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(id))) throw new AmbiguousGitOutput(dir, query.join(" "));
+  return ids;
 }
 
 // The branch HEAD names, exactly as git stores it, or null. `symbolic-ref --short` is the detached-HEAD check; the name itself
 // comes from the full ref minus "refs/heads/", because git shortens a name that is ambiguous with another ref (a tag of the
 // same name) to "heads/<name>", which is not the branch.
+// `symbolic-ref -q` exits 1, silently, when HEAD is not a symbolic ref (detached), as git documents; any other non-zero
+// status is a failure (GitFailed), not "detached".
 function currentBranch(dir) {
   const short = git(dir, ["symbolic-ref", "--short", "-q", "HEAD"]);
-  if (short.status !== 0 || oneLine(short.stdout) === null) return null;
+  if (short.status === 1) return null;
+  if (short.status !== 0) throw new GitFailed(dir, "symbolic-ref --short -q HEAD", short);
+  if (oneLine(short.stdout) === null) return null;
   const full = git(dir, ["symbolic-ref", "-q", "HEAD"]);
-  const ref = full.status === 0 ? oneLine(full.stdout) : null;
+  if (full.status !== 0) throw new GitFailed(dir, "symbolic-ref -q HEAD", full);
+  const ref = oneLine(full.stdout);
   if (ref === null || !ref.startsWith("refs/heads/") || ref === "refs/heads/") return null;
   return ref.slice("refs/heads/".length);
 }
@@ -169,27 +178,14 @@ const lstatOrNull = (p) => {
     throw e;
   }
 };
-// after the write (the undo and the report), where a throw would leave the recipe installed on a failing exit
-const lstatQuiet = (p) => {
-  try {
-    return fs.lstatSync(p);
-  } catch {
-    return null;
-  }
-};
 
 
-// -> why the exclude file at `file` cannot be appended to, or null. An existing file must be a regular file (not a symlink, which
-// the write would follow) that is readable and writable in a writable directory; an absent one needs its nearest existing ancestor to be a writable
-// directory (mkdir -p creates the rest).
-function excludeProblem(file) {
-  const st = lstatOrNull(file);
-  if (st) {
-    if (st.isSymbolicLink()) return `${file} is a symlink`;
-    if (!st.isFile()) return `${file} is not a regular file`;
-    // read it as the update will (only ENOENT means absent; any other read error refuses), and check it is writable
+// -> why the planned exclude update (planExcludeRecipeDir, which read the file once) cannot be written, or null. An existing
+// file (a regular file: the plan refuses a symlink) must be writable in a writable directory; an absent one needs its nearest
+// existing ancestor to be a writable directory (mkdir -p creates the rest). Nothing here reads the file's bytes again.
+function excludeProblem({ file, existing }) {
+  if (existing !== null) {
     try {
-      if (readIfExists(file) === null) return `${file} disappeared while it was checked`;
       fs.accessSync(file, fs.constants.W_OK);
     } catch (e) {
       return `${file} is not readable and writable (${e.code ?? e.message})`;
@@ -256,12 +252,12 @@ export function importEnvironment({ argv, stdout, stderr, env = process.env }) {
   try {
     decided = decide();
   } catch (e) {
-    if (e instanceof AmbiguousGitOutput) return refuse(e.message);
+    if (e instanceof AmbiguousGitOutput || e instanceof GitFailed) return refuse(e.message);
     if (e?.code) return refuse(`${e.message} (${e.code})`);
     throw e;
   }
   if (typeof decided === "string") return refuse(decided);
-  const { target, targetRecipe, sourceRecipe, branch, out, parsedResult, fromBranch } = decided;
+  const { target, targetRecipe, sourceRecipe, branch, out, fromBranch, dir, createdDir, excludePlan, missingSecrets } = decided;
 
   // 6. write: a temp file beside the recipe, then a hard link that fails when the recipe appeared meanwhile
   return write();
@@ -276,10 +272,10 @@ export function importEnvironment({ argv, stdout, stderr, env = process.env }) {
   let target;
   let source;
   try {
-    target = recipeRoot(repoReal.r);
-    source = recipeRoot(fromReal.r);
+    target = recipeRoot(repoReal.r, { strict: true });
+    source = recipeRoot(fromReal.r, { strict: true });
   } catch (e) {
-    if (e instanceof AmbiguousGitOutput) return refuse(e.message);
+    if (e instanceof AmbiguousGitOutput || e instanceof GitFailed) return refuse(e.message);
     throw e;
   }
   // the state dir as the OS resolves it (stateDirFor, native-fs.mjs nativePath); an unresolvable one refuses
@@ -297,7 +293,7 @@ export function importEnvironment({ argv, stdout, stderr, env = process.env }) {
   // 2. refusals, in order, before anything is written
   if (hasControl(target) || hasControl(source)) return refuse("a resolved checkout path holds a line break or control character, which git's line output cannot carry exactly");
   if (source === target) return refuse(`the source and the target are the same checkout (${target})`);
-  if (recipeTracked(target)) return refuse(`git tracks ${RECIPE_DIR}/${RECIPE_FILE} in ${target} (the path is in the index); an approved recipe must not be tracked`);
+  if (recipeTracked(target, { strict: true })) return refuse(`git tracks ${RECIPE_DIR}/${RECIPE_FILE} in ${target} (the path is in the index); an approved recipe must not be tracked`);
   if (lstatOrNull(targetRecipe)) return refuse(`the target already has a recipe at ${targetRecipe}; it is never overwritten`);
   const record = approvalFile(stateDir, target);
   // the plan's existence check; a false from it is confirmed by resolving the record's path natively, which throws on any
@@ -380,47 +376,34 @@ export function importEnvironment({ argv, stdout, stderr, env = process.env }) {
     return refuse("the edit changed bytes outside the base_branch literal");
   }
 
-  // everything the exclude update will need, checked before the recipe is written: git's answer for the exclude file, and
-  // that file either a regular file (not a symlink) this process can read and write, or absent under a directory it can create
-  // it in. Whatever is left to fail after this is undone below.
-  const needsExclude = git(target, ["check-ignore", "-q", "--", `${RECIPE_DIR}/${RECIPE_FILE}`]).status !== 0;
-  if (needsExclude) {
-    let excludeFile;
-    try {
-      excludeFile = excludeFileOf(target);
-    } catch (e) {
-      if (e instanceof AmbiguousGitOutput) return refuse(e.message);
-      throw e;
-    }
-    if (excludeFile !== null) {
-      const problem = excludeProblem(excludeFile);
-      if (problem) return refuse(`the git exclude file of ${target} cannot be updated: ${problem}`);
-    }
+  // the exclude update, decided now from one read of the exclude file (planExcludeRecipeDir, strict: every git status checked,
+  // only ENOENT read as absent); the write step applies exactly these bytes and reads nothing again
+  const excludePlan = planExcludeRecipeDir(target, { strict: true });
+  if (excludePlan !== null) {
+    const problem = excludeProblem(excludePlan);
+    if (problem) return refuse(`the git exclude file of ${target} cannot be updated: ${problem}`);
   }
 
-  return { target, targetRecipe, sourceRecipe, branch, out, parsedResult, fromBranch };
+  // the target's recipe directory as it is now: absent (the write creates it, and an undo removes it) or a real directory
+  const dir = path.join(target, RECIPE_DIR);
+  const dirNow = lstatOrNull(dir);
+  if (dirNow && (dirNow.isSymbolicLink() || !dirNow.isDirectory())) return refuse(`the target's ${dir} is not a real directory`);
+
+  // the missing-secret-file report, decided here (only paths under the target; an lstat error other than ENOENT refuses)
+  const missingSecrets = secretFilesOf(parsedResult).filter((entry) => !lstatOrNull(path.join(target, entry)));
+
+  return { target, targetRecipe, sourceRecipe, branch, out, fromBranch, dir, createdDir: !dirNow, excludePlan, missingSecrets };
   }
 
   function write() {
-  const dir = path.join(target, RECIPE_DIR);
-  let dirNow;
-  try {
-    dirNow = lstatOrNull(dir);
-  } catch (e) {
-    return refuse(`the target's ${dir} cannot be checked (${e.code ?? e.message})`);
-  }
-  if (dirNow && (dirNow.isSymbolicLink() || !dirNow.isDirectory())) return refuse(`the target's ${dir} is not a real directory`);
-  const createdDir = !dirNow;
   const undoDir = () => {
     if (createdDir) try { fs.rmdirSync(dir); } catch {}
   };
   const tmp = path.join(dir, `.${RECIPE_FILE}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`);
-  let written;
   try {
     fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(tmp, out, { flag: "wx" });
     fs.linkSync(tmp, targetRecipe);
-    written = lstatQuiet(tmp); // the recipe's inode (the link shares it), for the undo below
   } catch (e) {
     try { fs.unlinkSync(tmp); } catch {}
     undoDir();
@@ -430,13 +413,21 @@ export function importEnvironment({ argv, stdout, stderr, env = process.env }) {
   try { fs.unlinkSync(tmp); } catch {}
   let excluded;
   try {
-    excluded = excludeRecipeDir(target);
+    excluded = excludeRecipeDir(target, excludePlan);
   } catch (e) {
-    // a failing exit leaves the target as it was: remove the recipe this run wrote (only that file, by its inode)
-    const now = lstatQuiet(targetRecipe);
-    if (now && written && now.ino === written.ino && now.dev === written.dev) try { fs.unlinkSync(targetRecipe); } catch {}
+    // a failing exit leaves the target as it was: remove the recipe this run wrote. The name is this run's (linkSync refuses
+    // an existing file), so it is removed by name; nothing is stat'ed to decide. A removal that fails is reported as such.
+    const why = `the git exclude file of ${target} could not be updated (${e.code ?? e.message})`;
+    try {
+      fs.unlinkSync(targetRecipe);
+    } catch (u) {
+      if (u?.code !== "ENOENT") {
+        err(`import-environment: refused: ${why}; the recipe written to ${targetRecipe} could not be removed (${u.code ?? u.message}): remove it before importing again`);
+        return 1;
+      }
+    }
     undoDir();
-    return refuse(`the git exclude file of ${target} could not be updated (${e.code ?? e.message}); the recipe written was removed`);
+    return refuse(`${why}; the recipe written was removed`);
   }
 
   // 7. report
@@ -446,9 +437,7 @@ export function importEnvironment({ argv, stdout, stderr, env = process.env }) {
   say(`sha256 ${hash} (${hash.slice(0, 8)})`);
   say(`base_branch ${fromBranch} -> ${branch}`);
   if (excluded) say(`Added /${RECIPE_DIR}/ to the git exclude file of ${target}`);
-  for (const entry of secretFilesOf(parsedResult)) {
-    if (!lstatQuiet(path.join(target, entry))) say(`missing secret file: ${entry} (supply it before the trial; it is never copied)`);
-  }
+  for (const entry of missingSecrets) say(`missing secret file: ${entry} (supply it before the trial; it is never copied)`);
   say(`The recipe is not approved. Next: approve it with /spec-environment ${target} (trial) or node ${path.join(HERE, "approve-environment.mjs")} ${target}`);
   return 0;
   }

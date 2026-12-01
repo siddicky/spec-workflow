@@ -74,7 +74,7 @@ const git = (dir, args) =>
 // back exactly, e.g. a path holding a newline, which git prints unquoted and which reads as two lines).
 export function gitValue(dir, args) {
   const r = git(dir, args);
-  if (r.status !== 0) return { failed: true };
+  if (r.status !== 0) return { failed: true, status: r.status, stderr: gitStderr(r) };
   let text;
   try {
     const bytes = r.stdout ?? Buffer.alloc(0);
@@ -96,17 +96,40 @@ export class AmbiguousGitOutput extends Error {
   }
 }
 
+// git's stderr as text, for a refusal message (never parsed)
+const gitStderr = (r) => {
+  const e = r?.stderr;
+  if (e == null) return r?.error ? String(r.error.message ?? r.error) : "";
+  return (typeof e === "string" ? e : Buffer.from(e).toString("utf8")).trim();
+};
+
+// thrown when a git query exits with a status that is neither its answer nor the "not found" status git documents for it
+// (exit 128 is a fatal error: a corrupt index, an unreadable repository, a missing HEAD): a caller fails closed, never reading
+// the failure as a negative answer
+export class GitFailed extends Error {
+  constructor(dir, query, r) {
+    const why = gitStderr(r);
+    super(`git \`${query}\` failed in ${JSON.stringify(dir)} (exit ${r?.status ?? "none"}${r?.signal ? `, ${r.signal}` : ""})${why ? `: ${why}` : ""}`);
+    this.name = "GitFailed";
+    this.status = r?.status ?? null;
+    this.stderr = why;
+  }
+}
+
 // paths resolved as the OS does (native-fs.mjs)
 const real = (p) => nativePath(p);
 
 // The directory whose recipe and records a repo uses: itself, or, for a linked git worktree (a PR review's detached
 // head, a lane worktree), the main checkout the worktree belongs to.
-export function recipeRoot(repo) {
+// { strict: true } (the import): a git query that fails throws GitFailed instead of reading the failure as "not a linked
+// worktree" (which would name the directory itself)
+export function recipeRoot(repo, { strict = false } = {}) {
   const top = real(repo);
   // one query per call: two paths on one output cannot be told apart when either holds a newline
   const ask = (flag) => {
     const r = gitValue(top, ["rev-parse", "--path-format=absolute", flag]);
     if (r.ambiguous) throw new AmbiguousGitOutput(top, `rev-parse ${flag}`);
+    if (r.failed && strict) throw new GitFailed(top, `rev-parse ${flag}`, r);
     return r.failed ? null : r.value;
   };
   const gitDir = ask("--git-dir");
@@ -373,29 +396,72 @@ export function recordApproval(stateDir, repo, expectedSha256) {
 
 // ---- git hygiene of the recipe file
 
-// true when git tracks the recipe file (an approval of a tracked file would let a commit change what was approved)
-export function recipeTracked(repo) {
-  const root = recipeRoot(repo);
-  return git(root, ["ls-files", "--error-unmatch", "--", `${RECIPE_DIR}/${RECIPE_FILE}`]).status === 0;
+// true when git tracks the recipe file (an approval of a tracked file would let a commit change what was approved).
+// `ls-files --error-unmatch` exits 0 when the path is in the index and 1 when it is not (git documents exit 1 for an unmatched
+// path). { strict: true } (the import): any other status (128: a corrupt or unreadable index, not a repository) throws
+// GitFailed, never "untracked". Not strict (check-environment): any non-zero status reads as untracked, as before.
+export function recipeTracked(repo, { strict = false } = {}) {
+  const root = recipeRoot(repo, { strict });
+  const query = ["ls-files", "--error-unmatch", "--", `${RECIPE_DIR}/${RECIPE_FILE}`];
+  const r = git(root, query);
+  if (r.status === 0) return true;
+  if (r.status === 1 || !strict) return false;
+  throw new GitFailed(root, query.join(" "), r);
 }
 
-// Add the recipe's directory to the repo's git exclude file when no rule ignores the recipe. -> true when it did
-export function excludeRecipeDir(root) {
+// The exclude update, decided from one read: -> null when a rule already ignores the recipe (or, when not strict, git cannot
+// name the exclude file), or { file, existing, mode, content }: the exclude file's path, its bytes as read once (null when it
+// does not exist), its permission bits, and the bytes it will hold. Nothing is read again when it is applied.
+// { strict: true } (the import): `check-ignore -q` exits 0 when ignored and 1 when not (as git documents); any other status,
+// and an exclude path git cannot give, throws, never "not ignored" or "no exclude file".
+export function planExcludeRecipeDir(root, { strict = false } = {}) {
   const rel = `${RECIPE_DIR}/${RECIPE_FILE}`;
-  if (git(root, ["check-ignore", "-q", "--", rel]).status === 0) return false;
-  const file = excludeFileOf(root);
-  if (file === null) return false;
+  const ignored = git(root, ["check-ignore", "-q", "--", rel]);
+  if (ignored.status === 0) return null;
+  if (strict && ignored.status !== 1) throw new GitFailed(root, `check-ignore -q -- ${rel}`, ignored);
+  const file = excludeFileOf(root, { strict });
+  if (file === null) return null;
+  // only ENOENT means absent; any other error (EACCES, EISDIR, ELOOP, EIO) throws, and nothing is written. Strict: the file
+  // itself must be a regular file (a symlink would be followed by the read and replaced by the rename). Not strict (the
+  // approval commands): read as before, through a symlink.
+  let existing;
+  let mode = null;
+  if (strict) {
+    let st = null;
+    try {
+      st = fs.lstatSync(file);
+    } catch (e) {
+      if (e?.code !== "ENOENT") throw e;
+    }
+    if (st && st.isSymbolicLink()) throw Object.assign(new Error(`${file} is a symlink`), { code: "ELOOP" });
+    if (st && !st.isFile()) throw Object.assign(new Error(`${file} is not a regular file`), { code: "EISDIR" });
+    existing = st ? fs.readFileSync(file) : null;
+    if (st) mode = st.mode & 0o7777;
+  } else {
+    existing = readIfExists(file);
+    if (existing !== null) mode = fs.statSync(file).mode & 0o7777;
+  }
   // the exclude file's own bytes stay as they are (never decoded and re-encoded); the rule is appended after them
-  // only ENOENT means absent; any other read error (EACCES, EISDIR, EIO) throws, and the file is left as it was
-  const existing = readIfExists(file);
-  if (existing === null) fs.mkdirSync(path.dirname(file), { recursive: true });
   const current = existing ?? Buffer.alloc(0);
   const sep = current.length && current[current.length - 1] !== 0x0a ? "\n" : "";
-  // a temp file beside it, renamed over it: a write that fails partway leaves the exclude file as it was, never truncated
+  return {
+    file,
+    existing,
+    mode,
+    content: Buffer.concat([current, Buffer.from(`${sep}/${RECIPE_DIR}/\n`, "utf8")]),
+  };
+}
+
+// Write a planned exclude update (planExcludeRecipeDir). A temp file beside it, renamed over it: a write that fails partway
+// leaves the exclude file as it was, never truncated. -> true when it wrote
+export function applyExcludePlan(plan) {
+  if (plan === null) return false;
+  const { file, existing, mode, content } = plan;
+  if (existing === null) fs.mkdirSync(path.dirname(file), { recursive: true });
   const tmp = `${file}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`;
   try {
-    fs.writeFileSync(tmp, Buffer.concat([current, Buffer.from(`${sep}/${RECIPE_DIR}/\n`, "utf8")]), { flag: "wx" });
-    if (existing !== null) fs.chmodSync(tmp, fs.statSync(file).mode & 0o7777); // a new exclude file keeps the default mode
+    fs.writeFileSync(tmp, content, { flag: "wx" });
+    if (mode !== null) fs.chmodSync(tmp, mode); // a new exclude file keeps the default mode
     fs.renameSync(tmp, file);
   } catch (e) {
     try { fs.unlinkSync(tmp); } catch {}
@@ -404,11 +470,19 @@ export function excludeRecipeDir(root) {
   return true;
 }
 
+// Add the recipe's directory to the repo's git exclude file when no rule ignores the recipe. -> true when it did.
+// `plan`, when given, is the update planExcludeRecipeDir decided earlier; it is written as decided, with nothing read again.
+export function excludeRecipeDir(root, plan = planExcludeRecipeDir(root)) {
+  return applyExcludePlan(plan);
+}
+
 // The repo's git exclude file, exactly as git names it, or null when git cannot say. Throws AmbiguousGitOutput when git's
 // answer cannot be read exactly (never a trimmed or guessed path), so a caller can check this before it writes anything.
-export function excludeFileOf(root) {
+// { strict: true }: a failing query throws GitFailed instead of returning null.
+export function excludeFileOf(root, { strict = false } = {}) {
   const r = gitValue(root, ["rev-parse", "--path-format=absolute", "--git-path", "info/exclude"]);
   if (r.ambiguous) throw new AmbiguousGitOutput(root, "rev-parse --git-path info/exclude");
+  if (r.failed && strict) throw new GitFailed(root, "rev-parse --git-path info/exclude", r);
   if (r.failed) return null;
   if (!path.isAbsolute(r.value)) throw new AmbiguousGitOutput(root, "rev-parse --git-path info/exclude (not an absolute path)");
   // the directory resolved as the OS does; the file's own name kept, so a caller's lstat sees a symlink there as a symlink
