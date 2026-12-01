@@ -1,0 +1,267 @@
+#!/usr/bin/env node
+// import-environment <repo> --from <source> — copy the environment recipe (<source>/.spec-ralph/environment.json) of another
+// checkout of the same repository (one that shares a root commit) into <repo>, changing only its `base_branch` to the branch
+// <repo> is on. The copy is never approved: the operator approves it afterwards with /spec-environment (a full-pass trial) or
+// bin/approve-environment.mjs. Secret files are never read, stat'ed or copied from the source; the source checkout is never
+// written. Nothing is overwritten: an existing or tracked recipe, an approval record for the target or a detached HEAD refuses.
+//
+//   import-environment.mjs <repo> --from <source>
+//   REVIEW_TRACKER_STATE_DIR            state dir (default ${XDG_STATE_HOME:-~/.local/state}/review-tracker)
+//
+// Every file access goes through the synchronous functions of the default `fs` object and every process through `git()`
+// below (cp.spawnSync), so a test can observe all of them.
+//
+// Exit: 0 imported, 1 refused (nothing written), 2 usage error.
+import fs from "node:fs";
+import cp from "node:child_process";
+import path from "node:path";
+import crypto from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
+import { fileURLToPath } from "node:url";
+import {
+  RECIPE_DIR, RECIPE_FILE, stateDirFor, recipeRoot, recipeTracked, excludeRecipeDir, secretFilesOf, approvalFile,
+} from "../server/environment.mjs";
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+
+const git = (dir, args) =>
+  cp.spawnSync("git", ["-C", dir, ...args], { encoding: "utf8", env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
+
+// the root commits of a checkout's HEAD (an empty list when git cannot say)
+export function rootCommits(dir) {
+  const r = git(dir, ["rev-list", "--max-parents=0", "HEAD"]);
+  if (r.status !== 0) return [];
+  return r.stdout.split("\n").map((s) => s.trim()).filter(Boolean);
+}
+
+function parseArgs(argv) {
+  const problems = [];
+  let repo = null;
+  let from = null;
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === "--from") {
+      if (i + 1 >= argv.length) problems.push("--from needs a value");
+      else from = argv[++i];
+    } else if (a.startsWith("--from=")) from = a.slice("--from=".length);
+    else if (a.startsWith("--")) problems.push(`unknown argument ${a}`);
+    else if (repo === null) repo = a;
+    else problems.push(`unexpected argument ${a}`);
+  }
+  if (!problems.length && repo === null) problems.push("missing the repo path");
+  if (!problems.length && (from === null || from === "")) problems.push("missing --from <path to another checkout of this repository>");
+  return { repo, from, problems };
+}
+
+// ---- the top-level "base_branch" value, found by a depth-tracking scan of the JSON text
+
+// -> index just past the string literal that starts at text[i] (a '"'), or -1
+function stringEnd(text, i) {
+  for (let j = i + 1; j < text.length; j++) {
+    if (text[j] === "\\") { j++; continue; }
+    if (text[j] === '"') return j + 1;
+  }
+  return -1;
+}
+const isWs = (c) => c === " " || c === "\t" || c === "\n" || c === "\r";
+
+// -> { keys: [{ start, end, isString }] } for each top-level key spelled "base_branch" (after JSON decoding), or { problem }
+export function findTopLevelBaseBranch(text) {
+  let i = 0;
+  while (i < text.length && (isWs(text[i]) || text[i] === "﻿")) i++;
+  if (text[i] !== "{") return { problem: "the recipe's top level is not a JSON object" };
+  const keys = [];
+  let depth = 0;
+  // at depth 1: "key" (expecting a key), "colon", "value" (expecting a value), "after" (after a value)
+  let state = "key";
+  let currentKey = null;
+  for (; i < text.length; i++) {
+    const c = text[i];
+    if (isWs(c)) continue;
+    if (c === '"') {
+      const end = stringEnd(text, i);
+      if (end < 0) return { problem: "the recipe has an unterminated string" };
+      if (depth === 1) {
+        if (state === "key") {
+          try { currentKey = JSON.parse(text.slice(i, end)); } catch { return { problem: "the recipe has an invalid key" }; }
+          state = "colon";
+        } else if (state === "value") {
+          if (currentKey === "base_branch") keys.push({ start: i, end, isString: true });
+          state = "after";
+        }
+      }
+      i = end - 1;
+      continue;
+    }
+    if (c === "{" || c === "[") {
+      if (depth === 1 && state === "value") {
+        if (currentKey === "base_branch") keys.push({ start: i, end: i, isString: false });
+        state = "after";
+      }
+      depth++;
+      continue;
+    }
+    if (c === "}" || c === "]") {
+      depth--;
+      if (depth === 0) break;
+      continue;
+    }
+    if (depth !== 1) continue;
+    if (c === ":") { state = "value"; continue; }
+    if (c === ",") { state = "key"; currentKey = null; continue; }
+    // a literal (number, true, false, null) as a top-level value
+    if (state === "value") {
+      if (currentKey === "base_branch") keys.push({ start: i, end: i, isString: false });
+      state = "after";
+    }
+  }
+  return { keys };
+}
+
+const sha256 = (data) => crypto.createHash("sha256").update(data).digest("hex");
+const lstatOrNull = (p) => {
+  try {
+    return fs.lstatSync(p);
+  } catch {
+    return null;
+  }
+};
+
+// The command's logic; the streams and environment are arguments so a test can drive it. Synchronous throughout. -> the exit code
+export function importEnvironment({ argv, stdout, stderr, env = process.env }) {
+  const say = (s) => stdout.write(`${s}\n`);
+  const err = (s) => stderr.write(`${s}\n`);
+  const { repo, from, problems: usage } = parseArgs(argv);
+  if (usage.length) {
+    for (const p of usage) err(`import-environment: ${p}`);
+    err("usage: import-environment.mjs <repo> --from <source>");
+    return 2;
+  }
+  const refuse = (reason) => {
+    err(`import-environment: refused: ${reason}; nothing was written`);
+    return 1;
+  };
+
+  // 1. the two checkouts and the state dir
+  const target = recipeRoot(repo);
+  const source = recipeRoot(from);
+  const stateDir = stateDirFor(env);
+  const targetRecipe = path.join(target, RECIPE_DIR, RECIPE_FILE);
+  const sourceDir = path.join(source, RECIPE_DIR);
+  const sourceRecipe = path.join(sourceDir, RECIPE_FILE);
+
+  // 2. refusals, in order, before anything is written
+  if (source === target) return refuse(`the source and the target are the same checkout (${target})`);
+  if (recipeTracked(target)) return refuse(`git tracks ${RECIPE_DIR}/${RECIPE_FILE} in ${target} (the path is in the index); an approved recipe must not be tracked`);
+  if (lstatOrNull(targetRecipe)) return refuse(`the target already has a recipe at ${targetRecipe}; it is never overwritten`);
+  const record = approvalFile(stateDir, target);
+  if (fs.existsSync(record)) {
+    return refuse(
+      `an approval record exists for this checkout at ${record}, and the import will not proceed while a record exists for this checkout: ` +
+      `delete ${record} if that earlier approval should not stand, or create a recipe with /spec-environment ${target}`,
+    );
+  }
+  const head = git(target, ["symbolic-ref", "--short", "-q", "HEAD"]);
+  const branch = head.status === 0 ? head.stdout.trim() : "";
+  if (!branch) return refuse(`${target} is not on a branch (detached HEAD); check out the branch the builds start from`);
+  const dirStat = lstatOrNull(sourceDir);
+  if (!dirStat) return refuse(`the source has no recipe: ${sourceDir} does not exist`);
+  if (dirStat.isSymbolicLink()) return refuse(`the source's ${RECIPE_DIR} is a symlink (${sourceDir}); only a real directory is read`);
+  if (!dirStat.isDirectory()) return refuse(`the source's ${sourceDir} is not a directory`);
+  const fileStat = lstatOrNull(sourceRecipe);
+  if (!fileStat) return refuse(`the source has no recipe at ${sourceRecipe}`);
+  if (fileStat.isSymbolicLink()) return refuse(`the source recipe is a symlink (${sourceRecipe}); only a regular file is read`);
+  if (!fileStat.isFile()) return refuse(`the source recipe ${sourceRecipe} is not a regular file`);
+
+  // 3. the source recipe's bytes, read once (O_NOFOLLOW: a symlink swapped in after the lstat is not followed)
+  let bytes;
+  try {
+    bytes = fs.readFileSync(sourceRecipe, { flag: fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) });
+  } catch (e) {
+    return refuse(`the source recipe ${sourceRecipe} cannot be read (${e.code ?? e.message})`);
+  }
+  const text = bytes.toString("utf8");
+  let parsedSource;
+  try {
+    parsedSource = JSON.parse(text);
+  } catch (e) {
+    return refuse(`the source recipe ${sourceRecipe} is not valid JSON (${e.message})`);
+  }
+  const targetRoots = rootCommits(target);
+  const sourceRoots = new Set(rootCommits(source));
+  if (!targetRoots.some((c) => sourceRoots.has(c))) {
+    return refuse(`${source} and ${target} share no root commit: they are not checkouts of the same repository`);
+  }
+
+  // 4. replace only the string literal of the single top-level base_branch
+  const found = findTopLevelBaseBranch(text);
+  if (found.problem) return refuse(found.problem);
+  if (found.keys.length === 0) return refuse("the source recipe has no top-level base_branch");
+  if (found.keys.length > 1) return refuse(`the source recipe has ${found.keys.length} top-level base_branch keys; it must have one`);
+  const [slot] = found.keys;
+  if (!slot.isString) return refuse("the source recipe's top-level base_branch is not a string");
+  const result = text.slice(0, slot.start) + JSON.stringify(branch) + text.slice(slot.end);
+
+  // 5. verify: only base_branch changed
+  let parsedResult;
+  try {
+    parsedResult = JSON.parse(result);
+  } catch (e) {
+    return refuse(`the edited recipe is not valid JSON (${e.message})`);
+  }
+  const fromBranch = parsedSource?.base_branch;
+  const isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+  if (!isObj(parsedSource) || !isObj(parsedResult) || parsedResult.base_branch !== branch) {
+    return refuse("the edited recipe's base_branch is not the target branch");
+  }
+  const a = { ...parsedSource };
+  const b = { ...parsedResult };
+  delete a.base_branch;
+  delete b.base_branch;
+  if (!isDeepStrictEqual(a, b)) return refuse("the edit changed more than base_branch");
+
+  // 6. write: a temp file beside the recipe, then a hard link that fails when the recipe appeared meanwhile
+  const out = Buffer.from(result, "utf8");
+  const dir = path.join(target, RECIPE_DIR);
+  const dirNow = lstatOrNull(dir);
+  if (dirNow && (dirNow.isSymbolicLink() || !dirNow.isDirectory())) return refuse(`the target's ${dir} is not a real directory`);
+  fs.mkdirSync(dir, { recursive: true });
+  const tmp = path.join(dir, `.${RECIPE_FILE}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`);
+  try {
+    fs.writeFileSync(tmp, out, { flag: "wx" });
+    try {
+      fs.linkSync(tmp, targetRecipe);
+    } catch (e) {
+      if (e.code === "EEXIST") return refuse(`a recipe appeared at ${targetRecipe} during the import; it is never overwritten`);
+      throw e;
+    }
+  } finally {
+    try { fs.unlinkSync(tmp); } catch {}
+  }
+  const excluded = excludeRecipeDir(target);
+
+  // 7. report
+  const hash = sha256(out);
+  say(`Imported ${targetRecipe}`);
+  say(`from ${sourceRecipe}`);
+  say(`sha256 ${hash} (${hash.slice(0, 8)})`);
+  say(`base_branch ${fromBranch} -> ${branch}`);
+  if (excluded) say(`Added /${RECIPE_DIR}/ to the git exclude file of ${target}`);
+  for (const entry of secretFilesOf(parsedResult)) {
+    if (!lstatOrNull(path.join(target, entry))) say(`missing secret file: ${entry} (supply it before the trial; it is never copied)`);
+  }
+  say(`The recipe is not approved. Next: approve it with /spec-environment ${target} (trial) or node ${path.join(HERE, "approve-environment.mjs")} ${target}`);
+  return 0;
+}
+
+const isMain = (() => {
+  try {
+    return !!process.argv[1] && fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
+})();
+
+if (isMain) {
+  process.exitCode = importEnvironment({ argv: process.argv.slice(2), stdout: process.stdout, stderr: process.stderr, env: process.env });
+}

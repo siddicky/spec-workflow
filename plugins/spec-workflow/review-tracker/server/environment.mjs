@@ -8,7 +8,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
-import { spawnSync } from "node:child_process";
+import cp from "node:child_process";
 import { withFileLock } from "./workspace.mjs";
 
 export const RECIPE_DIR = ".spec-ralph";
@@ -63,7 +63,7 @@ function normalizeAlias(raw) {
 const stateRoot = (stateDir) => path.resolve(String(stateDir));
 
 const git = (dir, args) =>
-  spawnSync("git", ["-C", dir, ...args], { encoding: "utf8", env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
+  cp.spawnSync("git", ["-C", dir, ...args], { encoding: "utf8", env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
 
 const real = (p) => {
   try {
@@ -292,7 +292,7 @@ export function loadRecipe(repo) {
 
 // ---- approval record (PD-3)
 
-const approvalFile = (stateDir, repo) => path.join(stateRoot(stateDir), "environments", `${keyOf(repo)}.json`);
+export const approvalFile = (stateDir, repo) => path.join(stateRoot(stateDir), "environments", `${keyOf(repo)}.json`);
 
 function readJson(file) {
   try {
