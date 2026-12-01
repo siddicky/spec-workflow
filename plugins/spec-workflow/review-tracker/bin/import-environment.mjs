@@ -1,0 +1,513 @@
+#!/usr/bin/env node
+// import-environment <repo> --from <source> — copy the environment recipe (<source>/.spec-ralph/environment.json) of another
+// checkout of the same repository (one that shares a root commit) into <repo>, changing only its `base_branch` to the branch
+// <repo> is on. The copy is never approved: the operator approves it afterwards with /spec-environment (a full-pass trial) or
+// bin/approve-environment.mjs. Secret files are never read, stat'ed or copied from the source; the source checkout is never
+// written. Nothing is overwritten: an existing or tracked recipe, an approval record for the target or a detached HEAD refuses.
+//
+//   import-environment.mjs <repo> --from <source>
+//   REVIEW_TRACKER_STATE_DIR            state dir (default ${XDG_STATE_HOME:-~/.local/state}/review-tracker)
+//
+// Every file access goes through the synchronous functions of the default `fs` object and every process through `git()`
+// below, which hands each query to environment.mjs gitExact: the one place in either file that starts a process
+// (cp.spawnSync on the default child_process object), so a test can observe all of them.
+//
+// Exit: 0 imported, 1 refused (nothing written, or what was written removed again), 2 usage error.
+import fs from "node:fs";
+import path from "node:path";
+import crypto from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
+import { fileURLToPath } from "node:url";
+import {
+  RECIPE_DIR, RECIPE_FILE, stateDirFor, recipeRoot, recipeTracked, excludeRecipeDir, planExcludeRecipeDir, secretFilesOf,
+  approvalFile, AmbiguousGitOutput, GitFailed, gitExact, isGitAbsent,
+} from "../server/environment.mjs";
+import { nativePath, readIfExists } from "../server/native-fs.mjs";
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+
+// This command's one git helper. It starts no process itself: every query goes to environment.mjs gitExact, the single git
+// spawn site, with its exit contract: the exact stdout bytes on exit 0, a GitAbsent only for a status listed in okExits, and a
+// GitFailed throw (with git's stderr) on any other exit, a signal or a spawn error. Its output stays bytes: a value is decoded
+// only by exactText below, which refuses what it cannot keep exactly.
+const git = (dir, args, okExits = []) => gitExact(args, { cwd: dir, okExits });
+
+// bytes -> the string they spell in UTF-8, or null when they are not valid UTF-8 (never a replacement character)
+const exactText = (bytes) => {
+  try {
+    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes ?? Buffer.alloc(0));
+  } catch {
+    return null;
+  }
+};
+
+// git output of one value followed by exactly one "\n" -> that value, untrimmed; anything else (no newline, a second line, a
+// "\r", bytes that are not UTF-8) -> null
+const oneLine = (bytes) => {
+  const text = exactText(bytes);
+  if (text === null || !text.endsWith("\n")) return null;
+  const value = text.slice(0, -1);
+  return /[\n\r]/.test(value) ? null : value;
+};
+
+// the root commits of a checkout's HEAD: each line of `git rev-list` must be exactly one object id. A failing rev-list (no
+// HEAD, a corrupt repository) throws GitFailed and output that is not one id per line throws AmbiguousGitOutput: neither is
+// read as "no root commits". An empty list never matches.
+export function rootCommits(dir) {
+  const query = ["rev-list", "--max-parents=0", "HEAD"];
+  const text = exactText(git(dir, query));
+  if (text === "") return [];
+  if (text === null || !text.endsWith("\n")) throw new AmbiguousGitOutput(dir, query.join(" "));
+  const ids = text.slice(0, -1).split("\n");
+  if (!ids.every((id) => /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(id))) throw new AmbiguousGitOutput(dir, query.join(" "));
+  return ids;
+}
+
+// The branch HEAD names, exactly as git stores it, or null. `symbolic-ref --short` is the detached-HEAD check; the name itself
+// comes from the full ref minus "refs/heads/", because git shortens a name that is ambiguous with another ref (a tag of the
+// same name) to "heads/<name>", which is not the branch.
+// `symbolic-ref -q` exits 1, silently, when HEAD is not a symbolic ref (detached), as git documents; any other non-zero
+// status is a failure (GitFailed), not "detached".
+function currentBranch(dir) {
+  const short = git(dir, ["symbolic-ref", "--short", "-q", "HEAD"], [1]);
+  if (isGitAbsent(short)) return null;
+  if (oneLine(short) === null) return null;
+  const ref = oneLine(git(dir, ["symbolic-ref", "-q", "HEAD"]));
+  if (ref === null || !ref.startsWith("refs/heads/") || ref === "refs/heads/") return null;
+  return ref.slice("refs/heads/".length);
+}
+
+// a path git reports on one line each (recipeRoot reads rev-parse output by lines) cannot hold a line break or other control
+// character and still be read back exactly
+const hasControl = (s) => /[\u0000-\u001f\u007f]/.test(s);
+
+function parseArgs(argv) {
+  const problems = [];
+  let repo = null;
+  let from = null;
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === "--from") {
+      if (i + 1 >= argv.length) problems.push("--from needs a value");
+      else from = argv[++i];
+    } else if (a.startsWith("--from=")) from = a.slice("--from=".length);
+    else if (a.startsWith("--")) problems.push(`unknown argument ${a}`);
+    else if (repo === null) repo = a;
+    else problems.push(`unexpected argument ${a}`);
+  }
+  if (!problems.length && repo === null) problems.push("missing the repo path");
+  if (!problems.length && (from === null || from === "")) problems.push("missing --from <path to another checkout of this repository>");
+  return { repo, from, problems };
+}
+
+// ---- the top-level "base_branch" value, found by a depth-tracking scan of the JSON text
+
+// -> index just past the string literal that starts at text[i] (a '"'), or -1
+function stringEnd(text, i) {
+  for (let j = i + 1; j < text.length; j++) {
+    if (text[j] === "\\") { j++; continue; }
+    if (text[j] === '"') return j + 1;
+  }
+  return -1;
+}
+const isWs = (c) => c === " " || c === "\t" || c === "\n" || c === "\r";
+
+// -> { keys: [{ start, end, isString }] } for each top-level key spelled "base_branch" (after JSON decoding), or { problem }
+export function findTopLevelBaseBranch(text) {
+  let i = 0;
+  while (i < text.length && (isWs(text[i]) || text[i] === "﻿")) i++;
+  if (text[i] !== "{") return { problem: "the recipe's top level is not a JSON object" };
+  const keys = [];
+  let depth = 0;
+  // at depth 1: "key" (expecting a key), "colon", "value" (expecting a value), "after" (after a value)
+  let state = "key";
+  let currentKey = null;
+  for (; i < text.length; i++) {
+    const c = text[i];
+    if (isWs(c)) continue;
+    if (c === '"') {
+      const end = stringEnd(text, i);
+      if (end < 0) return { problem: "the recipe has an unterminated string" };
+      if (depth === 1) {
+        if (state === "key") {
+          try { currentKey = JSON.parse(text.slice(i, end)); } catch { return { problem: "the recipe has an invalid key" }; }
+          state = "colon";
+        } else if (state === "value") {
+          if (currentKey === "base_branch") keys.push({ start: i, end, isString: true });
+          state = "after";
+        }
+      }
+      i = end - 1;
+      continue;
+    }
+    if (c === "{" || c === "[") {
+      if (depth === 1 && state === "value") {
+        if (currentKey === "base_branch") keys.push({ start: i, end: i, isString: false });
+        state = "after";
+      }
+      depth++;
+      continue;
+    }
+    if (c === "}" || c === "]") {
+      depth--;
+      if (depth === 0) break;
+      continue;
+    }
+    if (depth !== 1) continue;
+    if (c === ":") { state = "value"; continue; }
+    if (c === ",") { state = "key"; currentKey = null; continue; }
+    // a literal (number, true, false, null) as a top-level value
+    if (state === "value") {
+      if (currentKey === "base_branch") keys.push({ start: i, end: i, isString: false });
+      state = "after";
+    }
+  }
+  return { keys };
+}
+
+const sha256 = (data) => crypto.createHash("sha256").update(data).digest("hex");
+// before the write: only ENOENT means absent; any other error (EACCES, ELOOP, EIO) throws, and the import refuses
+const lstatOrNull = (p) => {
+  try {
+    return fs.lstatSync(p);
+  } catch (e) {
+    if (e?.code === "ENOENT") return null;
+    throw e;
+  }
+};
+
+// Is the secret entry (a normalized relative path) present under root without leaving it? Each component is lstat'ed from root
+// down and a symlink anywhere along the path, the last component included, counts as "not present": it is never followed, so
+// no call can reach a file outside the checkout (the source's secret through a symlinked directory). root is a resolved
+// checkout, so the first lstat is of a real directory's child. An lstat error other than ENOENT throws, and the import refuses.
+function presentUnder(root, entry) {
+  const parts = entry.split("/");
+  let cur = root;
+  for (let i = 0; i < parts.length; i++) {
+    cur = path.join(cur, parts[i]);
+    const st = lstatOrNull(cur);
+    if (!st || st.isSymbolicLink()) return false;
+    if (i < parts.length - 1 && !st.isDirectory()) return false;
+  }
+  return true;
+}
+
+// -> why the planned exclude update (planExcludeRecipeDir, which read the file once) cannot be written, or null. An existing
+// file (a regular file: the plan refuses a symlink) must be writable in a writable directory; an absent one needs its nearest
+// existing ancestor to be a writable directory (mkdir -p creates the rest). Nothing here reads the file's bytes again.
+function excludeProblem({ file, existing }) {
+  if (existing !== null) {
+    try {
+      fs.accessSync(file, fs.constants.W_OK);
+    } catch (e) {
+      return `${file} is not readable and writable (${e.code ?? e.message})`;
+    }
+    // the update writes a temp file beside it and renames it over it
+    try {
+      fs.accessSync(path.dirname(file), fs.constants.W_OK | fs.constants.X_OK);
+    } catch (e) {
+      return `${path.dirname(file)} is not writable (${e.code ?? e.message})`;
+    }
+    return null;
+  }
+  for (let up = path.dirname(file); ; up = path.dirname(up)) {
+    const a = lstatOrNull(up);
+    if (a) {
+      let isDir = a.isDirectory();
+      if (a.isSymbolicLink()) isDir = fs.statSync(up).isDirectory(); // an error other than ENOENT refuses (thrown)
+      if (!isDir) return `${up} is not a directory`;
+      try {
+        fs.accessSync(up, fs.constants.W_OK | fs.constants.X_OK);
+      } catch (e) {
+        return `${up} is not writable (${e.code ?? e.message})`;
+      }
+      return null;
+    }
+    if (path.dirname(up) === up) return `no directory of ${file} exists`;
+  }
+}
+
+// The command's logic; the streams and environment are arguments so a test can drive it. Synchronous throughout. -> the exit code
+export function importEnvironment({ argv, stdout, stderr, env = process.env }) {
+  const say = (s) => stdout.write(`${s}\n`);
+  const err = (s) => stderr.write(`${s}\n`);
+  const { repo, from, problems: usage } = parseArgs(argv);
+  if (usage.length) {
+    for (const p of usage) err(`import-environment: ${p}`);
+    err("usage: import-environment.mjs <repo> --from <source>");
+    return 2;
+  }
+  const refuse = (reason) => {
+    err(`import-environment: refused: ${reason}; nothing was written`);
+    return 1;
+  };
+
+  if (hasControl(repo) || hasControl(from)) {
+    err("import-environment: refused: a checkout path holds a line break or control character, which git's line output cannot carry exactly; nothing was written");
+    return 1;
+  }
+  // 1. the two checkouts and the state dir
+  // recipeRoot throws when git's answer cannot be read exactly (a newline in a main checkout's path): never guess a directory
+  // each argument as the OS resolves it (realpath(3)), never lexically: "link/.." names the symlink target's parent, as it
+  // does for every syscall, so the checkout git answers for and the checkout the recipe is written to are one directory
+  const realArg = (p, what) => {
+    try {
+      return { r: nativePath(p, { mustExist: true }) };
+    } catch (e) {
+      if (!e.code) throw e;
+      return { problem: `the ${what} ${p} cannot be resolved (${e.code ?? e.message})` };
+    }
+  };
+  // Steps 1-5 and the exclude precheck decide; nothing is written until they all pass. An fs error there that is not ENOENT
+  // (EACCES, ELOOP, EIO) is a refusal, never read as "absent".
+  let decided;
+  try {
+    decided = decide();
+  } catch (e) {
+    if (e instanceof AmbiguousGitOutput || e instanceof GitFailed) return refuse(e.message);
+    if (e?.code) return refuse(`${e.message} (${e.code})`);
+    throw e;
+  }
+  if (typeof decided === "string") return refuse(decided);
+  const { target, targetRecipe, sourceRecipe, branch, out, fromBranch, dir, excludePlan, missingSecrets } = decided;
+
+  // 6. write: a temp file beside the recipe, then a hard link that fails when the recipe appeared meanwhile
+  return write();
+
+  // -> the decided values, or a refusal reason (a string)
+  function decide() {
+  const refuse = (reason) => reason;
+  const repoReal = realArg(repo, "target");
+  if (repoReal.problem) return refuse(repoReal.problem);
+  const fromReal = realArg(from, "source");
+  if (fromReal.problem) return refuse(fromReal.problem);
+  let target;
+  let source;
+  try {
+    target = recipeRoot(repoReal.r);
+    source = recipeRoot(fromReal.r);
+  } catch (e) {
+    if (e instanceof AmbiguousGitOutput || e instanceof GitFailed) return refuse(e.message);
+    throw e;
+  }
+  // the state dir as the OS resolves it (stateDirFor, native-fs.mjs nativePath); an unresolvable one refuses
+  let stateDir;
+  try {
+    stateDir = stateDirFor(env);
+  } catch (e) {
+    if (!e?.code) throw e;
+    return refuse(`the state dir cannot be resolved (${e.code}: ${e.message})`);
+  }
+  const targetRecipe = path.join(target, RECIPE_DIR, RECIPE_FILE);
+  const sourceDir = path.join(source, RECIPE_DIR);
+  const sourceRecipe = path.join(sourceDir, RECIPE_FILE);
+
+  // 2. refusals, in order, before anything is written
+  if (hasControl(target) || hasControl(source)) return refuse("a resolved checkout path holds a line break or control character, which git's line output cannot carry exactly");
+  if (source === target) return refuse(`the source and the target are the same checkout (${target})`);
+  // target, source and stateDir are resolved once, above; every helper below is handed the resolved value and resolves nothing again
+  if (recipeTracked(target, { resolved: true })) return refuse(`git tracks ${RECIPE_DIR}/${RECIPE_FILE} in ${target} (the path is in the index); an approved recipe must not be tracked`);
+  // the target's recipe directory first: a symlinked one could lead the recipe lstat below out of the target (into the source)
+  const dir = path.join(target, RECIPE_DIR);
+  const dirNow = lstatOrNull(dir);
+  if (dirNow && (dirNow.isSymbolicLink() || !dirNow.isDirectory())) return refuse(`the target's ${dir} is not a real directory`);
+  if (lstatOrNull(targetRecipe)) return refuse(`the target already has a recipe at ${targetRecipe}; it is never overwritten`);
+  const record = approvalFile(stateDir, target, { resolved: true });
+  // the plan's existence check; a false from it is confirmed by resolving the record's path natively, which throws on any
+  // error but ENOENT (an unreadable environments/ dir would make existsSync answer false for a record that is there)
+  const recordExists = fs.existsSync(record);
+  if (!recordExists) nativePath(record);
+  if (recordExists) {
+    return refuse(
+      `an approval record exists for this checkout at ${record}, and the import will not proceed while a record exists for this checkout: ` +
+      `delete ${record} if that earlier approval should not stand, or create a recipe with /spec-environment ${target}`,
+    );
+  }
+  const branch = currentBranch(target);
+  if (branch === null) return refuse(`${target} is not on a branch git can name exactly (detached HEAD, or a name that is not UTF-8 or is ambiguous with another ref); check out the branch the builds start from`);
+  const dirStat = lstatOrNull(sourceDir);
+  if (!dirStat) return refuse(`the source has no recipe: ${sourceDir} does not exist`);
+  if (dirStat.isSymbolicLink()) return refuse(`the source's ${RECIPE_DIR} is a symlink (${sourceDir}); only a real directory is read`);
+  if (!dirStat.isDirectory()) return refuse(`the source's ${sourceDir} is not a directory`);
+  const fileStat = lstatOrNull(sourceRecipe);
+  if (!fileStat) return refuse(`the source has no recipe at ${sourceRecipe}`);
+  if (fileStat.isSymbolicLink()) return refuse(`the source recipe is a symlink (${sourceRecipe}); only a regular file is read`);
+  if (!fileStat.isFile()) return refuse(`the source recipe ${sourceRecipe} is not a regular file`);
+  if (fileStat.nlink > 1) return refuse(`the source recipe ${sourceRecipe} has ${fileStat.nlink} hard links; only a file with one link is read`);
+
+  // 3. the source recipe's bytes, read once (O_NOFOLLOW: a symlink swapped in after the lstat is not followed)
+  let bytes;
+  try {
+    bytes = readIfExists(sourceRecipe, { flag: fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) });
+  } catch (e) {
+    return refuse(`the source recipe ${sourceRecipe} cannot be read (${e.code ?? e.message})`);
+  }
+  if (bytes === null) return refuse(`the source recipe ${sourceRecipe} disappeared before it was read`);
+  const text = exactText(bytes);
+  if (text === null || !Buffer.from(text, "utf8").equals(bytes)) {
+    return refuse(`the source recipe ${sourceRecipe} is not valid UTF-8; it is copied byte for byte or not at all`);
+  }
+  let parsedSource;
+  try {
+    parsedSource = JSON.parse(text);
+  } catch (e) {
+    return refuse(`the source recipe ${sourceRecipe} is not valid JSON (${e.message})`);
+  }
+  const targetRoots = rootCommits(target);
+  const sourceRoots = new Set(rootCommits(source));
+  if (!targetRoots.some((c) => sourceRoots.has(c))) {
+    return refuse(`${source} and ${target} share no root commit: they are not checkouts of the same repository`);
+  }
+
+  // 4. replace only the string literal of the single top-level base_branch
+  const found = findTopLevelBaseBranch(text);
+  if (found.problem) return refuse(found.problem);
+  if (found.keys.length === 0) return refuse("the source recipe has no top-level base_branch");
+  if (found.keys.length > 1) return refuse(`the source recipe has ${found.keys.length} top-level base_branch keys; it must have one`);
+  const [slot] = found.keys;
+  if (!slot.isString) return refuse("the source recipe's top-level base_branch is not a string");
+  const result = text.slice(0, slot.start) + JSON.stringify(branch) + text.slice(slot.end);
+
+  // 5. verify: only base_branch changed
+  let parsedResult;
+  try {
+    parsedResult = JSON.parse(result);
+  } catch (e) {
+    return refuse(`the edited recipe is not valid JSON (${e.message})`);
+  }
+  const fromBranch = parsedSource?.base_branch;
+  const isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+  if (!isObj(parsedSource) || !isObj(parsedResult) || parsedResult.base_branch !== branch) {
+    return refuse("the edited recipe's base_branch is not the target branch");
+  }
+  const a = { ...parsedSource };
+  const b = { ...parsedResult };
+  delete a.base_branch;
+  delete b.base_branch;
+  if (!isDeepStrictEqual(a, b)) return refuse("the edit changed more than base_branch");
+
+  // the bytes before and after the literal are the source's own bytes, unchanged
+  const out = Buffer.from(result, "utf8");
+  const head = Buffer.byteLength(text.slice(0, slot.start), "utf8");
+  const tail = Buffer.byteLength(text.slice(slot.end), "utf8");
+  if (!out.subarray(0, head).equals(bytes.subarray(0, head)) || !out.subarray(out.length - tail).equals(bytes.subarray(bytes.length - tail))) {
+    return refuse("the edit changed bytes outside the base_branch literal");
+  }
+
+  // the exclude update, decided now from one read of the exclude file (planExcludeRecipeDir, strict: every git status checked,
+  // only ENOENT read as absent); the write step applies exactly these bytes and reads nothing again
+  const excludePlan = planExcludeRecipeDir(target, { strict: true });
+  if (excludePlan !== null) {
+    const problem = excludeProblem(excludePlan);
+    if (problem) return refuse(`the git exclude file of ${target} cannot be updated: ${problem}`);
+  }
+
+  // the missing-secret-file report, decided here: an entry is present only when it is under the target without leaving it
+  const missingSecrets = secretFilesOf(parsedResult).filter((entry) => !presentUnder(target, entry));
+
+  return { target, targetRecipe, sourceRecipe, branch, out, fromBranch, dir, excludePlan, missingSecrets };
+  }
+
+  function write() {
+  // Every cleanup step checks its result: only ENOENT counts as "already gone". Any other failure leaves a path behind, and
+  // the command then exits 1 naming each leftover path; it never reports success over one.
+  // -> null when the path is gone, or "<path> could not be removed (<code>)" when it is still there
+  const removeFile = (p) => {
+    try {
+      fs.unlinkSync(p);
+      return null;
+    } catch (u) {
+      return u?.code === "ENOENT" ? null : `${p} could not be removed (${u?.code ?? u?.message})`;
+    }
+  };
+  // Whether this run created the directory is learned from the mkdir call itself (a recursive mkdir returns the first directory
+  // it created, undefined when the path already existed), never from the preflight's lstat: another writer may create the
+  // directory in between, and that directory is not this run's to remove.
+  let createdDir = false;
+  const removeCreatedDir = () => {
+    if (!createdDir) return null;
+    try {
+      fs.rmdirSync(dir);
+      return null;
+    } catch (u) {
+      return u?.code === "ENOENT" ? null : `${dir} could not be removed (${u?.code ?? u?.message})`;
+    }
+  };
+  // undo what this run wrote, in order (the recipe when it was published, the temp, the directory it created); a step that
+  // fails stops the undo, so a directory that still holds a file is not removed. -> the paths left behind
+  const undo = ({ recipe, temp }) => {
+    for (const step of [recipe && (() => removeFile(targetRecipe)), temp && (() => removeFile(tmp)), removeCreatedDir]) {
+      if (!step) continue;
+      const left = step();
+      if (left) return [left];
+    }
+    return [];
+  };
+  // removed: what the message says was undone when every cleanup step succeeded
+  const fail = (why, leftovers, removed = "what this run wrote was removed") => {
+    if (!leftovers.length) return refuse(`${why}; ${removed}`);
+    err(`import-environment: refused: ${why}; the import is not done: ${leftovers.join("; ")}: remove what is left before importing again`);
+    return 1;
+  };
+  const tmp = path.join(dir, `.${RECIPE_FILE}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`);
+  let wroteTemp = false;
+  try {
+    createdDir = fs.mkdirSync(dir, { recursive: true }) === dir;
+    // the exclusive create is its own call: only its success makes the temp this run's (a failure of it, or of the mkdir before
+    // it, leaves the path alone); the bytes follow in a second call
+    fs.writeFileSync(tmp, Buffer.alloc(0), { flag: "wx" });
+    wroteTemp = true;
+    fs.writeFileSync(tmp, out, { flag: "r+" });
+    fs.linkSync(tmp, targetRecipe);
+  } catch (e) {
+    // the temp is removed only when this run's exclusive create of it succeeded
+    const leftovers = undo({ recipe: false, temp: wroteTemp });
+    if (e.code === "EEXIST" && wroteTemp) return fail(`a recipe appeared at ${targetRecipe} during the import; it is never overwritten`, leftovers);
+    return fail(`the recipe could not be written to ${targetRecipe} (${e.code ?? e.message})`, leftovers);
+  }
+  // the recipe is published (linked); the staging temp is removed now, and a failure to remove it is a failure of the import:
+  // the published recipe is rolled back, and every path that cannot be removed is named
+  const tempLeft = removeFile(tmp);
+  if (tempLeft) {
+    const leftovers = [tempLeft];
+    const recipeLeft = removeFile(targetRecipe);
+    if (recipeLeft) leftovers.push(recipeLeft);
+    return fail("the staging file could not be removed after the recipe was linked", leftovers);
+  }
+  let excluded;
+  try {
+    excluded = excludeRecipeDir(target, excludePlan);
+  } catch (e) {
+    // a failing exit leaves the target as it was: remove the recipe this run wrote. The name is this run's (linkSync refuses
+    // an existing file), so it is removed by name; nothing is stat'ed to decide. A removal that fails is reported as such, and
+    // so is an exclude temp file the exclude update could not remove (e.leftover).
+    const why = `the git exclude file of ${target} could not be updated (${e.code ?? e.message})`;
+    const leftovers = undo({ recipe: true, temp: false });
+    if (e?.leftover) leftovers.push(`${e.leftover} could not be removed (${e.leftoverError})`);
+    return fail(why, leftovers, "the recipe written was removed");
+  }
+
+  // 7. report
+  const hash = sha256(out);
+  say(`Imported ${targetRecipe}`);
+  say(`from ${sourceRecipe}`);
+  say(`sha256 ${hash} (${hash.slice(0, 8)})`);
+  say(`base_branch ${fromBranch} -> ${branch}`);
+  if (excluded) say(`Added /${RECIPE_DIR}/ to the git exclude file of ${target}`);
+  for (const entry of missingSecrets) say(`missing secret file: ${entry} (supply it before the trial; it is never copied)`);
+  say(`The recipe is not approved. Next: approve it with /spec-environment ${target} (trial) or node ${path.join(HERE, "approve-environment.mjs")} ${target}`);
+  return 0;
+  }
+}
+
+const isMain = (() => {
+  try {
+    return !!process.argv[1] && fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
+})();
+
+if (isMain) {
+  process.exitCode = importEnvironment({ argv: process.argv.slice(2), stdout: process.stdout, stderr: process.stderr, env: process.env });
+}
