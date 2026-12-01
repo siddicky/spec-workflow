@@ -65,9 +65,9 @@ function normalizeAlias(raw) {
 // the state directory, resolved once
 const stateRoot = (stateDir) => nativePath(String(stateDir));
 
-// THE git helper. Every git process this module starts is started by gitExact, and every one bin/import-environment.mjs
-// starts by its own git() helper (the import's calls stay observable as its own); both hand the result to gitOutcome, the
-// one place the exit contract lives (test/environment-git-helper.test.mjs reads both files' source to hold that). It runs
+// THE git helper. Every git process this module and bin/import-environment.mjs start is started here, by gitExact: its body is
+// the one spawn site in the two files (the import's git() helper calls gitExact; test/environment-git-helper.test.mjs reads
+// both files' source to hold that), and gitOutcome is where the exit contract lives. It runs
 // `git -C <cwd> <args>` and returns
 //   - the exact stdout bytes (a Buffer, never decoded or trimmed) when git exits 0;
 //   - a GitAbsent ({ absent: true, status }) only when git exits with a status the caller lists in okExits: the "not found"
@@ -393,7 +393,10 @@ export function loadRecipe(repo) {
 
 // ---- approval record (PD-3)
 
-export const approvalFile = (stateDir, repo) => path.join(stateRoot(stateDir), "environments", `${keyOf(repo)}.json`);
+// { resolved: true }: repo is already a recipeRoot() result and stateDir already a stateDirFor() result (the import resolves
+// both once, at its top), so neither is resolved again here
+export const approvalFile = (stateDir, repo, { resolved = false } = {}) =>
+  path.join(resolved ? String(stateDir) : stateRoot(stateDir), "environments", `${resolved ? sha256(repo) : keyOf(repo)}.json`);
 
 function readJson(file) {
   try {
@@ -445,8 +448,9 @@ export function recordApproval(stateDir, repo, expectedSha256) {
 // true when git tracks the recipe file (an approval of a tracked file would let a commit change what was approved).
 // `ls-files --error-unmatch` exits 0 when the path is in the index and 1 when it is not (git documents exit 1 for an unmatched
 // path); any other status (128: a corrupt or unreadable index, not a repository) throws GitFailed, never "untracked".
-export function recipeTracked(repo) {
-  const root = recipeRoot(repo);
+// { resolved: true }: repo is already a recipeRoot() result (the import resolves it once), so it is not resolved again
+export function recipeTracked(repo, { resolved = false } = {}) {
+  const root = resolved ? repo : recipeRoot(repo);
   return !isGitAbsent(gitExact(["ls-files", "--error-unmatch", "--", `${RECIPE_DIR}/${RECIPE_FILE}`], { cwd: root, okExits: [1] }));
 }
 
@@ -503,7 +507,15 @@ export function applyExcludePlan(plan) {
     if (mode !== null) fs.chmodSync(tmp, mode); // a new exclude file keeps the default mode
     fs.renameSync(tmp, file);
   } catch (e) {
-    try { fs.unlinkSync(tmp); } catch {}
+    // the cleanup's own result is checked: a temp file left behind is named on the error (e.leftover), never dropped silently
+    try {
+      fs.unlinkSync(tmp);
+    } catch (u) {
+      if (u?.code !== "ENOENT") {
+        e.leftover = tmp;
+        e.leftoverError = u.code ?? u.message;
+      }
+    }
     throw e;
   }
   return true;

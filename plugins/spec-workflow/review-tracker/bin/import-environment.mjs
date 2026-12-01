@@ -9,29 +9,28 @@
 //   REVIEW_TRACKER_STATE_DIR            state dir (default ${XDG_STATE_HOME:-~/.local/state}/review-tracker)
 //
 // Every file access goes through the synchronous functions of the default `fs` object and every process through `git()`
-// below (cp.spawnSync), so a test can observe all of them.
+// below, which hands each query to environment.mjs gitExact: the one place in either file that starts a process
+// (cp.spawnSync on the default child_process object), so a test can observe all of them.
 //
 // Exit: 0 imported, 1 refused (nothing written, or what was written removed again), 2 usage error.
 import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
-import cp from "node:child_process";
 import { isDeepStrictEqual } from "node:util";
 import { fileURLToPath } from "node:url";
 import {
   RECIPE_DIR, RECIPE_FILE, stateDirFor, recipeRoot, recipeTracked, excludeRecipeDir, planExcludeRecipeDir, secretFilesOf,
-  approvalFile, AmbiguousGitOutput, GitFailed, gitOutcome, gitArgv, gitSpawnOptions, isGitAbsent,
+  approvalFile, AmbiguousGitOutput, GitFailed, gitExact, isGitAbsent,
 } from "../server/environment.mjs";
 import { nativePath, readIfExists } from "../server/native-fs.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 
-// This command's one git helper, the only place it starts a process (cp.spawnSync). Its result goes through environment.mjs
-// gitOutcome, the same exit contract as gitExact there: the exact stdout bytes on exit 0, a GitAbsent only for a status listed
-// in okExits, and a GitFailed throw (with git's stderr) on any other exit, a signal or a spawn error. Its output stays bytes:
-// a value is decoded only by exactText below, which refuses what it cannot keep exactly.
-const git = (dir, args, okExits = []) =>
-  gitOutcome(cp.spawnSync("git", gitArgv(dir, args), gitSpawnOptions()), { cwd: dir, args, okExits });
+// This command's one git helper. It starts no process itself: every query goes to environment.mjs gitExact, the single git
+// spawn site, with its exit contract: the exact stdout bytes on exit 0, a GitAbsent only for a status listed in okExits, and a
+// GitFailed throw (with git's stderr) on any other exit, a signal or a spawn error. Its output stays bytes: a value is decoded
+// only by exactText below, which refuses what it cannot keep exactly.
+const git = (dir, args, okExits = []) => gitExact(args, { cwd: dir, okExits });
 
 // bytes -> the string they spell in UTF-8, or null when they are not valid UTF-8 (never a replacement character)
 const exactText = (bytes) => {
@@ -291,9 +290,10 @@ export function importEnvironment({ argv, stdout, stderr, env = process.env }) {
   // 2. refusals, in order, before anything is written
   if (hasControl(target) || hasControl(source)) return refuse("a resolved checkout path holds a line break or control character, which git's line output cannot carry exactly");
   if (source === target) return refuse(`the source and the target are the same checkout (${target})`);
-  if (recipeTracked(target)) return refuse(`git tracks ${RECIPE_DIR}/${RECIPE_FILE} in ${target} (the path is in the index); an approved recipe must not be tracked`);
+  // target, source and stateDir are resolved once, above; every helper below is handed the resolved value and resolves nothing again
+  if (recipeTracked(target, { resolved: true })) return refuse(`git tracks ${RECIPE_DIR}/${RECIPE_FILE} in ${target} (the path is in the index); an approved recipe must not be tracked`);
   if (lstatOrNull(targetRecipe)) return refuse(`the target already has a recipe at ${targetRecipe}; it is never overwritten`);
-  const record = approvalFile(stateDir, target);
+  const record = approvalFile(stateDir, target, { resolved: true });
   // the plan's existence check; a false from it is confirmed by resolving the record's path natively, which throws on any
   // error but ENOENT (an unreadable environments/ dir would make existsSync answer false for a record that is there)
   const recordExists = fs.existsSync(record);
@@ -394,38 +394,75 @@ export function importEnvironment({ argv, stdout, stderr, env = process.env }) {
   }
 
   function write() {
-  const undoDir = () => {
-    if (createdDir) try { fs.rmdirSync(dir); } catch {}
+  // Every cleanup step checks its result: only ENOENT counts as "already gone". Any other failure leaves a path behind, and
+  // the command then exits 1 naming each leftover path; it never reports success over one.
+  // -> null when the path is gone, or "<path> could not be removed (<code>)" when it is still there
+  const removeFile = (p) => {
+    try {
+      fs.unlinkSync(p);
+      return null;
+    } catch (u) {
+      return u?.code === "ENOENT" ? null : `${p} could not be removed (${u?.code ?? u?.message})`;
+    }
+  };
+  const removeCreatedDir = () => {
+    if (!createdDir) return null;
+    try {
+      fs.rmdirSync(dir);
+      return null;
+    } catch (u) {
+      return u?.code === "ENOENT" ? null : `${dir} could not be removed (${u?.code ?? u?.message})`;
+    }
+  };
+  // undo what this run wrote, in order (the recipe when it was published, the temp, the directory it created); a step that
+  // fails stops the undo, so a directory that still holds a file is not removed. -> the paths left behind
+  const undo = ({ recipe, temp }) => {
+    for (const step of [recipe && (() => removeFile(targetRecipe)), temp && (() => removeFile(tmp)), removeCreatedDir]) {
+      if (!step) continue;
+      const left = step();
+      if (left) return [left];
+    }
+    return [];
+  };
+  // removed: what the message says was undone when every cleanup step succeeded
+  const fail = (why, leftovers, removed = "what this run wrote was removed") => {
+    if (!leftovers.length) return refuse(`${why}; ${removed}`);
+    err(`import-environment: refused: ${why}; the import is not done: ${leftovers.join("; ")}: remove what is left before importing again`);
+    return 1;
   };
   const tmp = path.join(dir, `.${RECIPE_FILE}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`);
+  let wroteTemp = false;
   try {
     fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(tmp, out, { flag: "wx" });
+    wroteTemp = true;
     fs.linkSync(tmp, targetRecipe);
   } catch (e) {
-    try { fs.unlinkSync(tmp); } catch {}
-    undoDir();
-    if (e.code === "EEXIST") return refuse(`a recipe appeared at ${targetRecipe} during the import; it is never overwritten`);
-    return refuse(`the recipe could not be written to ${targetRecipe} (${e.code ?? e.message})`);
+    // a wx write that failed with EEXIST did not create the temp: it is not this run's to remove
+    const leftovers = undo({ recipe: false, temp: wroteTemp || e?.code !== "EEXIST" });
+    if (e.code === "EEXIST" && wroteTemp) return fail(`a recipe appeared at ${targetRecipe} during the import; it is never overwritten`, leftovers);
+    return fail(`the recipe could not be written to ${targetRecipe} (${e.code ?? e.message})`, leftovers);
   }
-  try { fs.unlinkSync(tmp); } catch {}
+  // the recipe is published (linked); the staging temp is removed now, and a failure to remove it is a failure of the import:
+  // the published recipe is rolled back, and every path that cannot be removed is named
+  const tempLeft = removeFile(tmp);
+  if (tempLeft) {
+    const leftovers = [tempLeft];
+    const recipeLeft = removeFile(targetRecipe);
+    if (recipeLeft) leftovers.push(recipeLeft);
+    return fail("the staging file could not be removed after the recipe was linked", leftovers);
+  }
   let excluded;
   try {
     excluded = excludeRecipeDir(target, excludePlan);
   } catch (e) {
     // a failing exit leaves the target as it was: remove the recipe this run wrote. The name is this run's (linkSync refuses
-    // an existing file), so it is removed by name; nothing is stat'ed to decide. A removal that fails is reported as such.
+    // an existing file), so it is removed by name; nothing is stat'ed to decide. A removal that fails is reported as such, and
+    // so is an exclude temp file the exclude update could not remove (e.leftover).
     const why = `the git exclude file of ${target} could not be updated (${e.code ?? e.message})`;
-    try {
-      fs.unlinkSync(targetRecipe);
-    } catch (u) {
-      if (u?.code !== "ENOENT") {
-        err(`import-environment: refused: ${why}; the recipe written to ${targetRecipe} could not be removed (${u.code ?? u.message}): remove it before importing again`);
-        return 1;
-      }
-    }
-    undoDir();
-    return refuse(`${why}; the recipe written was removed`);
+    const leftovers = undo({ recipe: true, temp: false });
+    if (e?.leftover) leftovers.push(`${e.leftover} could not be removed (${e.leftoverError})`);
+    return fail(why, leftovers, "the recipe written was removed");
   }
 
   // 7. report

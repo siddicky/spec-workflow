@@ -54,29 +54,33 @@ function helperSpan(code, startMarker, endMarker) {
 }
 
 test("guard: environment.mjs and import-environment.mjs start git only inside their one git helper", () => {
-  const files = [
-    { file: ENV_SRC, start: "export function gitExact(", end: "\n}\n" },
-    { file: IMPORT_SRC, start: "const git = (dir, args, okExits = []) =>", end: ";\n" },
-  ];
-  for (const { file, start, end } of files) {
-    const src = fs.readFileSync(file, "utf8");
-    const code = codeOnly(src);
-    // child_process only as the default-imported object (a named import would be a second, unobservable way in)
-    const imports = [...src.matchAll(/^import\s+(.+?)\s+from\s+"(?:node:)?child_process";/gm)].map((m) => m[1]);
-    assert.deepEqual(imports, ["cp"], `${file}: child_process is imported once, as the default object cp`);
-    assert.equal(/require\(\s*["'](?:node:)?child_process/.test(src), false, `${file}: no require of child_process`);
-    const [a, b] = helperSpan(code, start, end);
-    const calls = [...code.matchAll(PROCESS_CALL)].map((m) => m.index);
-    assert.ok(calls.length >= 1, `${file}: the helper's own spawnSync call is seen (positive control)`);
-    const outside = calls.filter((i) => i < a || i >= b).map((i) => code.slice(i, code.indexOf("\n", i)));
-    assert.deepEqual(outside, [], `${file}: a process call outside the git helper`);
-    assert.equal(calls.length, 1, `${file}: the git helper starts exactly one process`);
-    assert.match(code.slice(a, b), /cp\.spawnSync\(/, `${file}: the helper calls cp.spawnSync`);
-    const rest = (code.slice(0, a) + code.slice(b)).replace(/^import\s+cp\s+from\s+"\s*";$/m, "");
-    assert.equal(/\bcp\b/.test(rest), false, `${file}: cp used outside the helper`);
+  // the single permitted spawn site is the body of environment.mjs gitExact; there is no other allowlisted span
+  const helper = { file: ENV_SRC, start: "export function gitExact(", end: "\n}\n" };
+  const src = fs.readFileSync(ENV_SRC, "utf8");
+  const code = codeOnly(src);
+  const imports = [...src.matchAll(/^import\s+(.+?)\s+from\s+"(?:node:)?child_process";/gm)].map((m) => m[1]);
+  assert.deepEqual(imports, ["cp"], `${ENV_SRC}: child_process is imported once, as the default object cp`);
+  const [a, b] = helperSpan(code, helper.start, helper.end);
+  const envCalls = [...code.matchAll(PROCESS_CALL)].map((m) => m.index);
+  assert.equal(envCalls.length, 1, `${ENV_SRC}: exactly one process call (positive control: the helper's own is seen)`);
+  assert.ok(envCalls[0] >= a && envCalls[0] < b, `${ENV_SRC}: the one process call is inside gitExact`);
+  assert.match(code.slice(a, b), /cp\.spawnSync\(/, "gitExact calls cp.spawnSync");
+  const rest = (code.slice(0, a) + code.slice(b)).replace(/^import\s+cp\s+from\s+"\s*";$/m, "");
+  assert.equal(/\bcp\b/.test(rest), false, `${ENV_SRC}: cp used outside gitExact`);
+  for (const file of [ENV_SRC, IMPORT_SRC]) {
+    assert.equal(/require\(\s*["'](?:node:)?child_process/.test(fs.readFileSync(file, "utf8")), false, `${file}: no require of child_process`);
   }
+
+  // the import starts no process of its own: its git() helper hands every query to gitExact
+  const importSrc = fs.readFileSync(IMPORT_SRC, "utf8");
+  const importCode = codeOnly(importSrc);
+  assert.equal(/from\s+"(?:node:)?child_process"/.test(importSrc), false, `${IMPORT_SRC}: child_process is not imported`);
+  assert.deepEqual([...importCode.matchAll(PROCESS_CALL)].map((m) => importCode.slice(m.index, importCode.indexOf("\n", m.index))), [],
+    `${IMPORT_SRC}: no process call`);
+  assert.match(importCode, /const git = \(dir, args, okExits = \[\]\) => gitExact\(args, \{ cwd: dir, okExits \}\);/,
+    "the import's git() helper delegates to gitExact");
+
   // failOpen: never in the import; in environment.mjs set true in exactly one place, the preflight record's key
-  const importCode = codeOnly(fs.readFileSync(IMPORT_SRC, "utf8"));
   assert.equal(/failOpen/.test(importCode), false, "the import never passes failOpen");
   const envCode = codeOnly(fs.readFileSync(ENV_SRC, "utf8"));
   const trues = [...envCode.matchAll(/failOpen:\s*true/g)];

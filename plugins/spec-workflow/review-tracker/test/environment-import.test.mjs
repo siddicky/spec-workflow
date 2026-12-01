@@ -114,6 +114,9 @@ function spyAll() {
   const calls = [];
   const restore = [];
   const callerOf = () => (new Error().stack.split("\n")[3] ?? "");
+  // the frames below the spied call: every git process starts in environment.mjs gitExact (the one spawn site), so the
+  // command that asked for it is found further down the stack
+  const stackOf = () => new Error().stack.split("\n").slice(3).join("\n");
   const wrapObject = (obj, label) => {
     for (const name of Object.keys(obj)) {
       const orig = obj[name];
@@ -131,7 +134,7 @@ function spyAll() {
   wrapObject(fs, "fs");
   const origSpawn = cp.spawnSync;
   cp.spawnSync = function (...args) {
-    calls.push({ api: "cp", fn: "spawnSync", args, caller: callerOf() });
+    calls.push({ api: "cp", fn: "spawnSync", args, caller: callerOf(), stack: stackOf() });
     return origSpawn.apply(this, args);
   };
   restore.push(() => { cp.spawnSync = origSpawn; });
@@ -465,8 +468,10 @@ test("P-5.3 no fs call and no process argv names the source's secret file; the r
   const recipe = recipeFile(source);
   assert.ok(spy.calls.some((c) => c.api === "fs" && c.fn === "readFileSync" && c.args[0] === recipe), "the source recipe read is recorded");
   const gits = spy.calls.filter((c) => c.fn === "spawnSync" && c.args[0] === "git");
-  assert.ok(gits.some((c) => c.caller.includes("import-environment.mjs") && c.args[1].includes("rev-list")), "a root-commit lookup from import-environment.mjs");
+  assert.ok(gits.some((c) => /\brootCommits\b.*import-environment\.mjs/.test(c.stack) && c.args[1].includes("rev-list")), "a root-commit lookup from import-environment.mjs (rootCommits)");
   assert.ok(gits.some((c) => /environment\.mjs/.test(c.caller) && !c.caller.includes("import-environment.mjs")), "a git call from environment.mjs");
+  // and one that an environment.mjs helper other than gitExact asked for (the tracked check)
+  assert.ok(gits.some((c) => /\brecipeTracked\b.*server[\\/]environment\.mjs/.test(c.stack) && c.args[1].includes("ls-files")), "the tracked check from environment.mjs recipeTracked");
 });
 
 test("P-5.4 a symlinked source recipe or recipe directory is refused before its referent is read", () => {
