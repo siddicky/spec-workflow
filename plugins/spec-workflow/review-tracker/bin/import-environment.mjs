@@ -453,12 +453,15 @@ export function importEnvironment({ argv, stdout, stderr, env = process.env }) {
   let wroteTemp = false;
   try {
     createdDir = fs.mkdirSync(dir, { recursive: true }) === dir;
-    fs.writeFileSync(tmp, out, { flag: "wx" });
+    // the exclusive create is its own call: only its success makes the temp this run's (a failure of it, or of the mkdir before
+    // it, leaves the path alone); the bytes follow in a second call
+    fs.writeFileSync(tmp, Buffer.alloc(0), { flag: "wx" });
     wroteTemp = true;
+    fs.writeFileSync(tmp, out, { flag: "r+" });
     fs.linkSync(tmp, targetRecipe);
   } catch (e) {
-    // a wx write that failed with EEXIST did not create the temp: it is not this run's to remove
-    const leftovers = undo({ recipe: false, temp: wroteTemp || e?.code !== "EEXIST" });
+    // the temp is removed only when this run's exclusive create of it succeeded
+    const leftovers = undo({ recipe: false, temp: wroteTemp });
     if (e.code === "EEXIST" && wroteTemp) return fail(`a recipe appeared at ${targetRecipe} during the import; it is never overwritten`, leftovers);
     return fail(`the recipe could not be written to ${targetRecipe} (${e.code ?? e.message})`, leftovers);
   }

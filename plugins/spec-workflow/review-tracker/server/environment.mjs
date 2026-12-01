@@ -504,14 +504,11 @@ export function applyExcludePlan(plan) {
   const tmp = `${file}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`;
   let created = false;
   try {
-    try {
-      fs.writeFileSync(tmp, content, { flag: "wx" });
-    } catch (e) {
-      // EEXIST: the exclusive create lost to another writer's file at this name; that file is not ours to remove
-      created = e?.code !== "EEXIST";
-      throw e;
-    }
+    // the exclusive create is its own call: only its success makes the temp this run's. A failure of the create itself (EEXIST,
+    // EINTR, anything) leaves the path alone; the bytes are written in a second call, after which the temp is ours to remove.
+    fs.writeFileSync(tmp, Buffer.alloc(0), { flag: "wx" });
     created = true;
+    fs.writeFileSync(tmp, content, { flag: "r+" });
     if (mode !== null) fs.chmodSync(tmp, mode); // a new exclude file keeps the default mode
     fs.renameSync(tmp, file);
   } catch (e) {
