@@ -1507,6 +1507,7 @@ export function registerImplTools(tools, H) {
   // The hash is the one approved now, and it must be the one stored at the build's creation.
   const unapprovedProblem = (now) => {
     const where = now.repo && now.alias !== "repo" ? ` in repo ${now.alias}` : "";
+    if (now.reason === "no-file" && now.repo) return missingRecipeText(`the environment recipe is missing${where}`, now.detail, now.repo);
     return `the environment recipe is not approved${where} (${now.detail})${now.repo ? `. The operator approves it with: ${approveCommand(now.repo)}` : ""}`;
   };
   const requiredEnvironment = (s) => {
@@ -2636,6 +2637,10 @@ export function registerImplTools(tools, H) {
 
   const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
   const approveCommand = (repo) => `node ${H.shq(path.join(SERVER_ROOT, "bin", "approve-environment.mjs"))} ${H.shq(repo)}`;
+  const importCommand = (repo) => `node ${H.shq(path.join(SERVER_ROOT, "bin", "import-environment.mjs"))} ${H.shq(repo)}`;
+  // the refusal for a repo with no recipe file: the import (which lists candidates) or a new recipe, never the approval command
+  const missingRecipeText = (lead, detail, repo) =>
+    `${lead} (${detail}). Import one from another checkout of this repository with: ${importCommand(repo)} (it lists candidates; add --from <path>), or create one with /spec-environment ${repo}`;
   // the approved recipe of a repo, read where the approval command writes it (the launcher's state directory rule)
   const recipeOf = (repo) => approvedRecipe(stateDirFor(process.env), repo);
 
@@ -2719,6 +2724,10 @@ export function registerImplTools(tools, H) {
     for (const [alias, repo] of Object.entries(repos)) {
       const label = alias === "repo" && !parsed.repos ? repo : `repo ${alias} (${repo})`;
       const approved = recipeOf(repo);
+      if (!approved.approved && approved.reason === "no-file") {
+        problems.push(`${label}: ${missingRecipeText("the environment recipe is missing", approved.detail, repo)}`);
+        continue;
+      }
       if (!approved.approved) {
         problems.push(`${label}: the environment recipe is not approved (${approved.detail}). The operator approves it with: ${approveCommand(repo)}`);
         continue;
