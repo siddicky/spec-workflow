@@ -19,7 +19,8 @@ import crypto from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { fileURLToPath } from "node:url";
 import {
-  RECIPE_DIR, RECIPE_FILE, stateDirFor, recipeRoot, recipeTracked, excludeRecipeDir, secretFilesOf, approvalFile,
+  RECIPE_DIR, RECIPE_FILE, stateDirFor, recipeRoot, recipeTracked, excludeRecipeDir, excludeFileOf, secretFilesOf, approvalFile,
+  AmbiguousGitOutput,
 } from "../server/environment.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -186,8 +187,16 @@ export function importEnvironment({ argv, stdout, stderr, env = process.env }) {
     return 1;
   }
   // 1. the two checkouts and the state dir
-  const target = recipeRoot(repo);
-  const source = recipeRoot(from);
+  // recipeRoot throws when git's answer cannot be read exactly (a newline in a main checkout's path): never guess a directory
+  let target;
+  let source;
+  try {
+    target = recipeRoot(repo);
+    source = recipeRoot(from);
+  } catch (e) {
+    if (e instanceof AmbiguousGitOutput) return refuse(e.message);
+    throw e;
+  }
   const stateDir = stateDirFor(env);
   const targetRecipe = path.join(target, RECIPE_DIR, RECIPE_FILE);
   const sourceDir = path.join(source, RECIPE_DIR);
@@ -272,6 +281,14 @@ export function importEnvironment({ argv, stdout, stderr, env = process.env }) {
   const tail = Buffer.byteLength(text.slice(slot.end), "utf8");
   if (!out.subarray(0, head).equals(bytes.subarray(0, head)) || !out.subarray(out.length - tail).equals(bytes.subarray(bytes.length - tail))) {
     return refuse("the edit changed bytes outside the base_branch literal");
+  }
+
+  // the exclude file excludeRecipeDir will write, checked before the recipe is: an answer git cannot give exactly refuses now
+  try {
+    excludeFileOf(target);
+  } catch (e) {
+    if (e instanceof AmbiguousGitOutput) return refuse(e.message);
+    throw e;
   }
 
   // 6. write: a temp file beside the recipe, then a hard link that fails when the recipe appeared meanwhile

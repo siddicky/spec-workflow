@@ -62,8 +62,36 @@ function normalizeAlias(raw) {
 // the state directory, resolved once
 const stateRoot = (stateDir) => path.resolve(String(stateDir));
 
+// git's output stays bytes: a value is read only through gitValue below, which refuses what it cannot keep exactly
 const git = (dir, args) =>
-  cp.spawnSync("git", ["-C", dir, ...args], { encoding: "utf8", env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
+  cp.spawnSync("git", ["-C", dir, ...args], { env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
+
+// The one value a git query prints, exactly: the output must be valid UTF-8 and end in the one "\n" git adds, with no other
+// line break in it. -> { value } (never trimmed), { failed } (git exited non-zero) or { ambiguous } (the output cannot be read
+// back exactly, e.g. a path holding a newline, which git prints unquoted and which reads as two lines).
+export function gitValue(dir, args) {
+  const r = git(dir, args);
+  if (r.status !== 0) return { failed: true };
+  let text;
+  try {
+    const bytes = r.stdout ?? Buffer.alloc(0);
+    text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(typeof bytes === "string" ? Buffer.from(bytes, "utf8") : bytes);
+  } catch {
+    return { ambiguous: true };
+  }
+  if (!text.endsWith("\n")) return { ambiguous: true };
+  const value = text.slice(0, -1);
+  if (value === "" || /[\n\r]/.test(value)) return { ambiguous: true };
+  return { value };
+}
+
+// thrown when git's answer about a checkout cannot be read exactly: callers fail closed instead of guessing a directory
+export class AmbiguousGitOutput extends Error {
+  constructor(dir, query) {
+    super(`git's answer to \`${query}\` in ${JSON.stringify(dir)} cannot be read exactly (a line break, or bytes that are not UTF-8)`);
+    this.name = "AmbiguousGitOutput";
+  }
+}
 
 const real = (p) => {
   try {
@@ -77,10 +105,16 @@ const real = (p) => {
 // head, a lane worktree), the main checkout the worktree belongs to.
 export function recipeRoot(repo) {
   const top = real(repo);
-  const r = git(top, ["rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"]);
-  if (r.status !== 0) return top;
-  const [gitDir, common] = r.stdout.trim().split("\n");
-  if (!gitDir || !common || real(gitDir) === real(common)) return top;
+  // one query per call: two paths on one output cannot be told apart when either holds a newline
+  const ask = (flag) => {
+    const r = gitValue(top, ["rev-parse", "--path-format=absolute", flag]);
+    if (r.ambiguous) throw new AmbiguousGitOutput(top, `rev-parse ${flag}`);
+    return r.failed ? null : r.value;
+  };
+  const gitDir = ask("--git-dir");
+  if (gitDir === null) return top;
+  const common = ask("--git-common-dir");
+  if (common === null || real(gitDir) === real(common)) return top;
   return path.basename(common) === ".git" ? real(path.dirname(common)) : top;
 }
 
@@ -351,17 +385,26 @@ export function recipeTracked(repo) {
 export function excludeRecipeDir(root) {
   const rel = `${RECIPE_DIR}/${RECIPE_FILE}`;
   if (git(root, ["check-ignore", "-q", "--", rel]).status === 0) return false;
-  const r = git(root, ["rev-parse", "--git-path", "info/exclude"]);
-  if (r.status !== 0) return false;
-  const file = path.resolve(root, r.stdout.trim());
-  let current = "";
+  const file = excludeFileOf(root);
+  if (file === null) return false;
+  // the exclude file's own bytes stay as they are (never decoded and re-encoded); the rule is appended after them
+  let current = Buffer.alloc(0);
   try {
-    current = fs.readFileSync(file, "utf8");
+    current = fs.readFileSync(file);
   } catch {
     fs.mkdirSync(path.dirname(file), { recursive: true });
   }
-  fs.writeFileSync(file, `${current}${current && !current.endsWith("\n") ? "\n" : ""}/${RECIPE_DIR}/\n`);
+  const sep = current.length && current[current.length - 1] !== 0x0a ? "\n" : "";
+  fs.writeFileSync(file, Buffer.concat([current, Buffer.from(`${sep}/${RECIPE_DIR}/\n`, "utf8")]));
   return true;
+}
+
+// The repo's git exclude file, exactly as git names it, or null when git cannot say. Throws AmbiguousGitOutput when git's
+// answer cannot be read exactly (never a trimmed or guessed path), so a caller can check this before it writes anything.
+export function excludeFileOf(root) {
+  const r = gitValue(root, ["rev-parse", "--path-format=absolute", "--git-path", "info/exclude"]);
+  if (r.ambiguous) throw new AmbiguousGitOutput(root, "rev-parse --git-path info/exclude");
+  return r.failed ? null : path.resolve(root, r.value);
 }
 
 // A valid recipe that has no approval yet, in the shape approvedRecipe returns, for the preflight's trial mode (a trial runs
