@@ -176,6 +176,21 @@ const lstatOrNull = (p) => {
   }
 };
 
+// Is the secret entry (a normalized relative path) present under root without leaving it? Each component is lstat'ed from root
+// down and a symlink anywhere along the path, the last component included, counts as "not present": it is never followed, so
+// no call can reach a file outside the checkout (the source's secret through a symlinked directory). root is a resolved
+// checkout, so the first lstat is of a real directory's child. An lstat error other than ENOENT throws, and the import refuses.
+function presentUnder(root, entry) {
+  const parts = entry.split("/");
+  let cur = root;
+  for (let i = 0; i < parts.length; i++) {
+    cur = path.join(cur, parts[i]);
+    const st = lstatOrNull(cur);
+    if (!st || st.isSymbolicLink()) return false;
+    if (i < parts.length - 1 && !st.isDirectory()) return false;
+  }
+  return true;
+}
 
 // -> why the planned exclude update (planExcludeRecipeDir, which read the file once) cannot be written, or null. An existing
 // file (a regular file: the plan refuses a symlink) must be writable in a writable directory; an absent one needs its nearest
@@ -292,6 +307,10 @@ export function importEnvironment({ argv, stdout, stderr, env = process.env }) {
   if (source === target) return refuse(`the source and the target are the same checkout (${target})`);
   // target, source and stateDir are resolved once, above; every helper below is handed the resolved value and resolves nothing again
   if (recipeTracked(target, { resolved: true })) return refuse(`git tracks ${RECIPE_DIR}/${RECIPE_FILE} in ${target} (the path is in the index); an approved recipe must not be tracked`);
+  // the target's recipe directory first: a symlinked one could lead the recipe lstat below out of the target (into the source)
+  const dir = path.join(target, RECIPE_DIR);
+  const dirNow = lstatOrNull(dir);
+  if (dirNow && (dirNow.isSymbolicLink() || !dirNow.isDirectory())) return refuse(`the target's ${dir} is not a real directory`);
   if (lstatOrNull(targetRecipe)) return refuse(`the target already has a recipe at ${targetRecipe}; it is never overwritten`);
   const record = approvalFile(stateDir, target, { resolved: true });
   // the plan's existence check; a false from it is confirmed by resolving the record's path natively, which throws on any
@@ -383,13 +402,8 @@ export function importEnvironment({ argv, stdout, stderr, env = process.env }) {
     if (problem) return refuse(`the git exclude file of ${target} cannot be updated: ${problem}`);
   }
 
-  // the target's recipe directory as it is now: absent (the write creates it, and an undo removes it) or a real directory
-  const dir = path.join(target, RECIPE_DIR);
-  const dirNow = lstatOrNull(dir);
-  if (dirNow && (dirNow.isSymbolicLink() || !dirNow.isDirectory())) return refuse(`the target's ${dir} is not a real directory`);
-
-  // the missing-secret-file report, decided here (only paths under the target; an lstat error other than ENOENT refuses)
-  const missingSecrets = secretFilesOf(parsedResult).filter((entry) => !lstatOrNull(path.join(target, entry)));
+  // the missing-secret-file report, decided here: an entry is present only when it is under the target without leaving it
+  const missingSecrets = secretFilesOf(parsedResult).filter((entry) => !presentUnder(target, entry));
 
   return { target, targetRecipe, sourceRecipe, branch, out, fromBranch, dir, createdDir: !dirNow, excludePlan, missingSecrets };
   }
