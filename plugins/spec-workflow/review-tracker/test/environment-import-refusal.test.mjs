@@ -49,19 +49,18 @@ test("P-8.1 preflight_impl_run and create_impl_run on a repo with no recipe file
   for (const name of ["p81", "it's-repo"]) {
     const repo = makeRepo(root, name, { stateDir, recipe: "none" });
     const plan = writePlan(root, `${name.replace(/\W/g, "")}-plan`);
-    const detail = approvedRecipe(stateDir, repo).detail;
-    assert.match(detail, /no recipe at /);
+    const detail = `no recipe at ${recipeFile(repo)}`;
     const expected = `${repo}: the environment recipe is missing (${detail}). Import one from another checkout of this repository with: ${importCommand(repo)} (it lists candidates; add --from <path>), or create one with /spec-environment ${repo}`;
     const created = await refused(tools.create_impl_run.run(callOf(repo, plan)));
-    assert.ok(created.includes(expected), `create_impl_run: ${created}`);
-    assert.ok(!created.includes("approve-environment.mjs"), "create_impl_run offers no approval command");
+    assert.equal(created, `build preflight failed:\n- ${expected}`, "create_impl_run");
     const dry = await tools.preflight_impl_run.run(callOf(repo, plan));
     assert.equal(dry.ready, false);
-    assert.ok(dry.problems.includes(expected), `preflight_impl_run: ${dry.problems.join("\n")}`);
+    assert.deepEqual(dry.problems, [expected], "preflight_impl_run");
     if (name.includes("'")) {
-      // the printed command splits into node, the script's absolute path and the repo path
-      const command = importCommand(repo);
-      const printed = spawnSync("/bin/sh", ["-c", `printf "%s\\n" ${command}`], { encoding: "utf8" });
+      // the command printed in the refusal itself splits into node, the script's absolute path and the repo path
+      const m = /Import one from another checkout of this repository with: (.+) \(it lists candidates; add --from <path>\)/.exec(created);
+      assert.ok(m, `no import command in: ${created}`);
+      const printed = spawnSync("/bin/sh", ["-c", `printf "%s\\n" ${m[1]}`], { encoding: "utf8" });
       assert.deepEqual(printed.stdout.split("\n").slice(0, -1), ["node", path.join(TRACKER, "bin", "import-environment.mjs"), repo]);
     }
   }
@@ -85,7 +84,7 @@ test("P-8.4 creation for an invalid, unapproved (no-record) and edited recipe ke
     assert.equal(state.approved, false);
     assert.equal(state.reason, { invalid: "invalid", norecord: "no-record", edited: "hash-differs" }[label]);
     const message = await refused(tools.create_impl_run.run(callOf(repo, writePlan(root, `p84-${label}`))));
-    assert.ok(message.includes(`${repo}: the environment recipe is not approved (${state.detail}). The operator approves it with: ${approveCommand(repo)}`), `${label}: ${message}`);
+    assert.equal(message, `build preflight failed:\n- ${repo}: the environment recipe is not approved (${state.detail}). The operator approves it with: ${approveCommand(repo)}`, label);
     assert.ok(!message.includes("import-environment.mjs"), label);
   }
 });
