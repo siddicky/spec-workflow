@@ -47,21 +47,24 @@ test("recipeRoot resolves a symlink followed by .. as the OS does", (t) => {
 test("approvalFile under a state dir spelled with a symlink followed by .. lands where the OS resolves it", (t) => {
   const root = fs.realpathSync.native(fs.mkdtempSync(path.join(process.cwd(), ".native-state-")));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  // the checkout is its own repository, so the test does not depend on the working directory lying inside one
+  const repo = makeRepo(root, "repo", { recipe: "none" });
   const real = path.join(root, "real");
   fs.mkdirSync(path.join(real, "inner"), { recursive: true });
   fs.mkdirSync(path.join(root, "decoy"));
   fs.symlinkSync(path.join(real, "inner"), path.join(root, "decoy", "jump"), "dir");
   const stateDir = `${root}${path.sep}decoy${path.sep}jump${path.sep}..`;
-  const file = approvalFile(stateDir, root);
+  const file = approvalFile(stateDir, repo);
   assert.equal(path.dirname(file), path.join(real, "environments"));
 });
 
 test("a state dir with .. after a directory that does not exist is refused, not collapsed onto the existing parent", (t) => {
   const root = fs.realpathSync.native(fs.mkdtempSync(path.join(process.cwd(), ".native-missing-")));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const repo = makeRepo(root, "repo", { recipe: "none" });
   const stateDir = `${root}${path.sep}missing${path.sep}..${path.sep}state`;
   assert.throws(() => fs.realpathSync.native(`${root}${path.sep}missing${path.sep}..`), { code: "ENOENT" });
-  assert.throws(() => approvalFile(stateDir, root), { code: "ENOENT" });
+  assert.throws(() => approvalFile(stateDir, repo), { code: "ENOENT" });
 });
 
 test("excludeFileOf resolves git's exclude path as the OS does and refuses a path git did not print as absolute", (t) => {
@@ -102,7 +105,14 @@ test("an exclude file this process cannot write refuses the import before the re
   const before = fs.readFileSync(exclude);
   fs.chmodSync(exclude, 0o444);
   t.after(() => { try { fs.chmodSync(exclude, 0o644); } catch {} });
+  // a root process can write a 0444 file, so the OS's answer for this file is stated outright: the same condition for any uid
+  const access = fs.accessSync;
+  t.mock.method(fs, "accessSync", function (file, ...rest) {
+    if (String(file) === exclude || String(file) === fs.realpathSync.native(exclude)) throw Object.assign(new Error(`EACCES: permission denied, access '${file}'`), { code: "EACCES" });
+    return access.call(this, file, ...rest);
+  });
   const r = run(f);
+  t.mock.restoreAll();
   assert.equal(r.code, 1, r.out + r.err);
   assert.match(r.err, /exclude file .* cannot be updated: .* is not readable and writable/);
   assert.equal(fs.existsSync(path.join(f.target, ".spec-ralph")), false);
