@@ -269,7 +269,7 @@ export function importEnvironment({ argv, stdout, stderr, env = process.env }) {
     throw e;
   }
   if (typeof decided === "string") return refuse(decided);
-  const { target, targetRecipe, sourceRecipe, branch, out, fromBranch, dir, createdDir, excludePlan, missingSecrets } = decided;
+  const { target, targetRecipe, sourceRecipe, branch, out, fromBranch, dir, excludePlan, missingSecrets } = decided;
 
   // 6. write: a temp file beside the recipe, then a hard link that fails when the recipe appeared meanwhile
   return write();
@@ -405,7 +405,7 @@ export function importEnvironment({ argv, stdout, stderr, env = process.env }) {
   // the missing-secret-file report, decided here: an entry is present only when it is under the target without leaving it
   const missingSecrets = secretFilesOf(parsedResult).filter((entry) => !presentUnder(target, entry));
 
-  return { target, targetRecipe, sourceRecipe, branch, out, fromBranch, dir, createdDir: !dirNow, excludePlan, missingSecrets };
+  return { target, targetRecipe, sourceRecipe, branch, out, fromBranch, dir, excludePlan, missingSecrets };
   }
 
   function write() {
@@ -420,6 +420,10 @@ export function importEnvironment({ argv, stdout, stderr, env = process.env }) {
       return u?.code === "ENOENT" ? null : `${p} could not be removed (${u?.code ?? u?.message})`;
     }
   };
+  // Whether this run created the directory is learned from the mkdir call itself (a recursive mkdir returns the first directory
+  // it created, undefined when the path already existed), never from the preflight's lstat: another writer may create the
+  // directory in between, and that directory is not this run's to remove.
+  let createdDir = false;
   const removeCreatedDir = () => {
     if (!createdDir) return null;
     try {
@@ -448,7 +452,7 @@ export function importEnvironment({ argv, stdout, stderr, env = process.env }) {
   const tmp = path.join(dir, `.${RECIPE_FILE}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`);
   let wroteTemp = false;
   try {
-    fs.mkdirSync(dir, { recursive: true });
+    createdDir = fs.mkdirSync(dir, { recursive: true }) === dir;
     fs.writeFileSync(tmp, out, { flag: "wx" });
     wroteTemp = true;
     fs.linkSync(tmp, targetRecipe);
