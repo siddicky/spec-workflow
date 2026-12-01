@@ -45,6 +45,7 @@ test("recipeRoot asks git one query per call", (t) => {
     return { status: 0, stdout: Buffer.from("/r/.git\n") };
   });
   t.mock.method(fs, "realpathSync", (p) => p);
+  fs.realpathSync.native = (p) => p; // on the mock, which the restore drops
   assert.equal(recipeRoot("/r"), "/r");
   for (const c of calls) assert.equal(c.filter((a) => a.startsWith("--git-")).length, 1, `one query per call: ${c.join(" ")}`);
 });
@@ -72,6 +73,7 @@ test("an exclude path git cannot report exactly refuses the import before the re
     return { status: 0, stdout: Buffer.from(out) };
   });
   t.mock.method(fs, "realpathSync", (p) => p);
+  fs.realpathSync.native = (p) => p; // on the mock, which the restore drops
   t.mock.method(fs, "existsSync", () => false);
   t.mock.method(fs, "lstatSync", (p) => {
     if (p === `${source}/.spec-ralph`) return { isDirectory: () => true, isSymbolicLink: () => false };
@@ -113,6 +115,7 @@ test("the missing-secret-file report stats only paths under the target, whatever
     return { status: 0, stdout: Buffer.from(out) };
   });
   t.mock.method(fs, "realpathSync", (p) => p);
+  fs.realpathSync.native = (p) => p; // on the mock, which the restore drops
   t.mock.method(fs, "existsSync", () => false);
   t.mock.method(fs, "lstatSync", (p) => {
     stats.push(p);

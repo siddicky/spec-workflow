@@ -60,7 +60,7 @@ function normalizeAlias(raw) {
 }
 
 // the state directory, resolved once
-const stateRoot = (stateDir) => path.resolve(String(stateDir));
+const stateRoot = (stateDir) => nativePath(String(stateDir));
 
 // git's output stays bytes: a value is read only through gitValue below, which refuses what it cannot keep exactly
 const git = (dir, args) =>
@@ -93,13 +93,35 @@ export class AmbiguousGitOutput extends Error {
   }
 }
 
-const real = (p) => {
-  try {
-    return fs.realpathSync(p);
-  } catch {
-    return path.resolve(p);
+// A path as the OS resolves it: fs.realpathSync.native (realpath(3)) on the longest prefix of the path, spelled as given, that
+// exists, and the missing rest appended. Never path.resolve or the JS realpath on the whole path first: either collapses
+// "link/.." lexically, which names a different directory than the OS does when "link" is a symlink.
+function nativePath(p) {
+  const raw = String(p);
+  const abs = path.isAbsolute(raw) ? raw : `${process.cwd()}${path.sep}${raw}`;
+  const parts = abs.split(path.sep);
+  for (let n = parts.length; n > 0; n--) {
+    const prefix = parts.slice(0, n).join(path.sep) || path.sep;
+    let base;
+    try {
+      base = fs.realpathSync.native(prefix);
+    } catch (e) {
+      if (!e.code) throw e; // not an fs answer about the path (a bug), never read as "missing"
+      continue;
+    }
+    // nothing in the rest exists, so no symlink in it can be followed: joining it names what the OS would create. A ".." there
+    // is refused: the OS answers ENOENT for "missing/..", while joining it would name the existing parent.
+    const rest = parts.slice(n).filter((c) => c !== "" && c !== ".");
+    if (rest.includes("..")) throw parentOfMissing(raw);
+    return rest.length ? path.join(base, ...rest) : base;
   }
-};
+  if (parts.includes("..")) throw parentOfMissing(raw);
+  return path.resolve(abs);
+}
+const parentOfMissing = (raw) =>
+  Object.assign(new Error(`${JSON.stringify(raw)} has a ".." after a directory that does not exist; the OS resolves no such path`), { code: "ENOENT" });
+
+const real = (p) => nativePath(p);
 
 // The directory whose recipe and records a repo uses: itself, or, for a linked git worktree (a PR review's detached
 // head, a lane worktree), the main checkout the worktree belongs to.
@@ -395,7 +417,16 @@ export function excludeRecipeDir(root) {
     fs.mkdirSync(path.dirname(file), { recursive: true });
   }
   const sep = current.length && current[current.length - 1] !== 0x0a ? "\n" : "";
-  fs.writeFileSync(file, Buffer.concat([current, Buffer.from(`${sep}/${RECIPE_DIR}/\n`, "utf8")]));
+  // a temp file beside it, renamed over it: a write that fails partway leaves the exclude file as it was, never truncated
+  const tmp = `${file}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`;
+  try {
+    fs.writeFileSync(tmp, Buffer.concat([current, Buffer.from(`${sep}/${RECIPE_DIR}/\n`, "utf8")]), { flag: "wx" });
+    try { fs.chmodSync(tmp, fs.statSync(file).mode & 0o7777); } catch { /* a new exclude file keeps the default mode */ }
+    fs.renameSync(tmp, file);
+  } catch (e) {
+    try { fs.unlinkSync(tmp); } catch {}
+    throw e;
+  }
   return true;
 }
 
@@ -404,7 +435,10 @@ export function excludeRecipeDir(root) {
 export function excludeFileOf(root) {
   const r = gitValue(root, ["rev-parse", "--path-format=absolute", "--git-path", "info/exclude"]);
   if (r.ambiguous) throw new AmbiguousGitOutput(root, "rev-parse --git-path info/exclude");
-  return r.failed ? null : path.resolve(root, r.value);
+  if (r.failed) return null;
+  if (!path.isAbsolute(r.value)) throw new AmbiguousGitOutput(root, "rev-parse --git-path info/exclude (not an absolute path)");
+  // the directory resolved as the OS does; the file's own name kept, so a caller's lstat sees a symlink there as a symlink
+  return path.join(nativePath(path.dirname(r.value)), path.basename(r.value));
 }
 
 // A valid recipe that has no approval yet, in the shape approvedRecipe returns, for the preflight's trial mode (a trial runs

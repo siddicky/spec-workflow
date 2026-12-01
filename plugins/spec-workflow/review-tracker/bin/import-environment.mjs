@@ -11,7 +11,7 @@
 // Every file access goes through the synchronous functions of the default `fs` object and every process through `git()`
 // below (cp.spawnSync), so a test can observe all of them.
 //
-// Exit: 0 imported, 1 refused (nothing written), 2 usage error.
+// Exit: 0 imported, 1 refused (nothing written, or what was written removed again), 2 usage error.
 import fs from "node:fs";
 import cp from "node:child_process";
 import path from "node:path";
@@ -167,6 +167,44 @@ const lstatOrNull = (p) => {
   }
 };
 
+// -> why the exclude file at `file` cannot be appended to, or null. An existing file must be a regular file (not a symlink, which
+// the write would follow) that is readable and writable in a writable directory; an absent one needs its nearest existing ancestor to be a writable
+// directory (mkdir -p creates the rest).
+function excludeProblem(file) {
+  const st = lstatOrNull(file);
+  if (st) {
+    if (st.isSymbolicLink()) return `${file} is a symlink`;
+    if (!st.isFile()) return `${file} is not a regular file`;
+    try {
+      fs.accessSync(file, fs.constants.R_OK | fs.constants.W_OK);
+    } catch (e) {
+      return `${file} is not readable and writable (${e.code ?? e.message})`;
+    }
+    // the update writes a temp file beside it and renames it over it
+    try {
+      fs.accessSync(path.dirname(file), fs.constants.W_OK | fs.constants.X_OK);
+    } catch (e) {
+      return `${path.dirname(file)} is not writable (${e.code ?? e.message})`;
+    }
+    return null;
+  }
+  for (let up = path.dirname(file); ; up = path.dirname(up)) {
+    const a = lstatOrNull(up);
+    if (a) {
+      let isDir = a.isDirectory();
+      if (a.isSymbolicLink()) try { isDir = fs.statSync(up).isDirectory(); } catch { isDir = false; }
+      if (!isDir) return `${up} is not a directory`;
+      try {
+        fs.accessSync(up, fs.constants.W_OK | fs.constants.X_OK);
+      } catch (e) {
+        return `${up} is not writable (${e.code ?? e.message})`;
+      }
+      return null;
+    }
+    if (path.dirname(up) === up) return `no directory of ${file} exists`;
+  }
+}
+
 // The command's logic; the streams and environment are arguments so a test can drive it. Synchronous throughout. -> the exit code
 export function importEnvironment({ argv, stdout, stderr, env = process.env }) {
   const say = (s) => stdout.write(`${s}\n`);
@@ -188,11 +226,25 @@ export function importEnvironment({ argv, stdout, stderr, env = process.env }) {
   }
   // 1. the two checkouts and the state dir
   // recipeRoot throws when git's answer cannot be read exactly (a newline in a main checkout's path): never guess a directory
+  // each argument as the OS resolves it (realpath(3)), never lexically: "link/.." names the symlink target's parent, as it
+  // does for every syscall, so the checkout git answers for and the checkout the recipe is written to are one directory
+  const realArg = (p, what) => {
+    try {
+      return { r: fs.realpathSync.native(p) };
+    } catch (e) {
+      if (!e.code) throw e;
+      return { problem: `the ${what} ${p} cannot be resolved (${e.code ?? e.message})` };
+    }
+  };
+  const repoReal = realArg(repo, "target");
+  if (repoReal.problem) return refuse(repoReal.problem);
+  const fromReal = realArg(from, "source");
+  if (fromReal.problem) return refuse(fromReal.problem);
   let target;
   let source;
   try {
-    target = recipeRoot(repo);
-    source = recipeRoot(from);
+    target = recipeRoot(repoReal.r);
+    source = recipeRoot(fromReal.r);
   } catch (e) {
     if (e instanceof AmbiguousGitOutput) return refuse(e.message);
     throw e;
@@ -283,32 +335,56 @@ export function importEnvironment({ argv, stdout, stderr, env = process.env }) {
     return refuse("the edit changed bytes outside the base_branch literal");
   }
 
-  // the exclude file excludeRecipeDir will write, checked before the recipe is: an answer git cannot give exactly refuses now
-  try {
-    excludeFileOf(target);
-  } catch (e) {
-    if (e instanceof AmbiguousGitOutput) return refuse(e.message);
-    throw e;
+  // everything the exclude update will need, checked before the recipe is written: git's answer for the exclude file, and
+  // that file either a regular file (not a symlink) this process can read and write, or absent under a directory it can create
+  // it in. Whatever is left to fail after this is undone below.
+  const needsExclude = git(target, ["check-ignore", "-q", "--", `${RECIPE_DIR}/${RECIPE_FILE}`]).status !== 0;
+  if (needsExclude) {
+    let excludeFile;
+    try {
+      excludeFile = excludeFileOf(target);
+    } catch (e) {
+      if (e instanceof AmbiguousGitOutput) return refuse(e.message);
+      throw e;
+    }
+    if (excludeFile !== null) {
+      const problem = excludeProblem(excludeFile);
+      if (problem) return refuse(`the git exclude file of ${target} cannot be updated: ${problem}`);
+    }
   }
 
   // 6. write: a temp file beside the recipe, then a hard link that fails when the recipe appeared meanwhile
   const dir = path.join(target, RECIPE_DIR);
   const dirNow = lstatOrNull(dir);
   if (dirNow && (dirNow.isSymbolicLink() || !dirNow.isDirectory())) return refuse(`the target's ${dir} is not a real directory`);
-  fs.mkdirSync(dir, { recursive: true });
+  const createdDir = !dirNow;
+  const undoDir = () => {
+    if (createdDir) try { fs.rmdirSync(dir); } catch {}
+  };
   const tmp = path.join(dir, `.${RECIPE_FILE}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`);
+  let written;
   try {
+    fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(tmp, out, { flag: "wx" });
-    try {
-      fs.linkSync(tmp, targetRecipe);
-    } catch (e) {
-      if (e.code === "EEXIST") return refuse(`a recipe appeared at ${targetRecipe} during the import; it is never overwritten`);
-      throw e;
-    }
-  } finally {
+    fs.linkSync(tmp, targetRecipe);
+    written = lstatOrNull(tmp); // the recipe's inode (the link shares it), for the undo below
+  } catch (e) {
     try { fs.unlinkSync(tmp); } catch {}
+    undoDir();
+    if (e.code === "EEXIST") return refuse(`a recipe appeared at ${targetRecipe} during the import; it is never overwritten`);
+    return refuse(`the recipe could not be written to ${targetRecipe} (${e.code ?? e.message})`);
   }
-  const excluded = excludeRecipeDir(target);
+  try { fs.unlinkSync(tmp); } catch {}
+  let excluded;
+  try {
+    excluded = excludeRecipeDir(target);
+  } catch (e) {
+    // a failing exit leaves the target as it was: remove the recipe this run wrote (only that file, by its inode)
+    const now = lstatOrNull(targetRecipe);
+    if (now && written && now.ino === written.ino && now.dev === written.dev) try { fs.unlinkSync(targetRecipe); } catch {}
+    undoDir();
+    return refuse(`the git exclude file of ${target} could not be updated (${e.code ?? e.message}); the recipe written was removed`);
+  }
 
   // 7. report
   const hash = sha256(out);
