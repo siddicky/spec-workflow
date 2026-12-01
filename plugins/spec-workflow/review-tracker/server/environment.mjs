@@ -65,20 +65,59 @@ function normalizeAlias(raw) {
 // the state directory, resolved once
 const stateRoot = (stateDir) => nativePath(String(stateDir));
 
-// git's output stays bytes: a value is read only through gitValue below, which refuses what it cannot keep exactly
-const git = (dir, args) =>
-  cp.spawnSync("git", ["-C", dir, ...args], { env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
+// THE git helper. Every git process this module starts is started by gitExact, and every one bin/import-environment.mjs
+// starts by its own git() helper (the import's calls stay observable as its own); both hand the result to gitOutcome, the
+// one place the exit contract lives (test/environment-git-helper.test.mjs reads both files' source to hold that). It runs
+// `git -C <cwd> <args>` and returns
+//   - the exact stdout bytes (a Buffer, never decoded or trimmed) when git exits 0;
+//   - a GitAbsent ({ absent: true, status }) only when git exits with a status the caller lists in okExits: the "not found"
+//     status git documents for that query (exit 1 of `ls-files --error-unmatch`, `check-ignore -q`, `symbolic-ref -q`);
+//   - and otherwise throws GitFailed, carrying git's stderr: any other exit (128 is git's fatal error: a corrupt index, an
+//     unreadable repository, not a repository), a signal, or a spawn error (git missing, E2BIG).
+// No caller catches GitFailed to substitute a default: a caller that may accept a status says so in okExits, where it is read.
+// The one exception is named, not caught: { failOpen: true } returns a GitAbsent for any failure. Only the preflight record's
+// key (preflightKeyOf below) passes it, as that key always has (a preflight runs where git may be missing); nothing the import
+// reaches passes it (test/environment-git-helper.test.mjs holds that).
+export class GitAbsent {
+  constructor(status) {
+    this.absent = true;
+    this.status = status;
+    Object.freeze(this);
+  }
+}
+export const gitArgv = (cwd, args) => {
+  if (typeof cwd !== "string" || cwd === "") throw new TypeError("a git query needs a cwd");
+  return ["-C", cwd, ...args];
+};
+export const gitSpawnOptions = () => ({ env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
+export function gitExact(args, { cwd, okExits = [], failOpen = false } = {}) {
+  return gitOutcome(cp.spawnSync("git", gitArgv(cwd, args), gitSpawnOptions()), { cwd, args, okExits, failOpen });
+}
+// the result of spawnSync("git", gitArgv(cwd, args)) -> its exact stdout bytes, a GitAbsent for a status in okExits, or a throw
+export function gitOutcome(r, { cwd, args, okExits = [], failOpen = false }) {
+  const query = args.join(" ");
+  const ok = r != null && !r.error && !r.signal && r.status === 0;
+  if (!ok && failOpen === true) return new GitAbsent(typeof r?.status === "number" ? r.status : null);
+  if (r == null || r.error || r.signal || typeof r.status !== "number") throw new GitFailed(cwd, query, r ?? {});
+  if (r.status === 0) {
+    const out = r.stdout ?? Buffer.alloc(0);
+    return Buffer.isBuffer(out) ? out : Buffer.from(out, typeof out === "string" ? "utf8" : undefined);
+  }
+  if (okExits.includes(r.status)) return new GitAbsent(r.status);
+  throw new GitFailed(cwd, query, r);
+}
+export const isGitAbsent = (v) => v instanceof GitAbsent;
 
 // The one value a git query prints, exactly: the output must be valid UTF-8 and end in the one "\n" git adds, with no other
-// line break in it. -> { value } (never trimmed), { failed } (git exited non-zero) or { ambiguous } (the output cannot be read
-// back exactly, e.g. a path holding a newline, which git prints unquoted and which reads as two lines).
-export function gitValue(dir, args) {
-  const r = git(dir, args);
-  if (r.status !== 0) return { failed: true, status: r.status, stderr: gitStderr(r) };
+// line break in it. -> { value } (never trimmed), a GitAbsent (git exited with a status listed in okExits) or { ambiguous }
+// (the output cannot be read back exactly, e.g. a path holding a newline, which git prints unquoted and which reads as two
+// lines). Any other failure throws GitFailed (gitExact); { failOpen } as gitExact.
+export function gitValue(dir, args, { okExits = [], failOpen = false } = {}) {
+  const out = gitExact(args, { cwd: dir, okExits, failOpen });
+  if (isGitAbsent(out)) return out;
   let text;
   try {
-    const bytes = r.stdout ?? Buffer.alloc(0);
-    text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(typeof bytes === "string" ? Buffer.from(bytes, "utf8") : bytes);
+    text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(out);
   } catch {
     return { ambiguous: true };
   }
@@ -120,17 +159,19 @@ export class GitFailed extends Error {
 const real = (p) => nativePath(p);
 
 // The directory whose recipe and records a repo uses: itself, or, for a linked git worktree (a PR review's detached
-// head, a lane worktree), the main checkout the worktree belongs to.
-// { strict: true } (the import): a git query that fails throws GitFailed instead of reading the failure as "not a linked
-// worktree" (which would name the directory itself)
-export function recipeRoot(repo, { strict = false } = {}) {
+// head, a lane worktree), the main checkout the worktree belongs to. Every git query fails closed (gitExact): a failure
+// throws GitFailed and output that cannot be read exactly throws AmbiguousGitOutput, never read as "not a linked worktree".
+export const recipeRoot = (repo) => resolveRecipeRoot(repo, { failOpen: false });
+
+// { failOpen: true } only for preflightKeyOf: a git failure reads as "not a linked worktree" (the directory itself)
+function resolveRecipeRoot(repo, { failOpen }) {
   const top = real(repo);
   // one query per call: two paths on one output cannot be told apart when either holds a newline
   const ask = (flag) => {
-    const r = gitValue(top, ["rev-parse", "--path-format=absolute", flag]);
+    const r = gitValue(top, ["rev-parse", "--path-format=absolute", flag], { failOpen });
+    if (isGitAbsent(r)) return null;
     if (r.ambiguous) throw new AmbiguousGitOutput(top, `rev-parse ${flag}`);
-    if (r.failed && strict) throw new GitFailed(top, `rev-parse ${flag}`, r);
-    return r.failed ? null : r.value;
+    return r.value;
   };
   const gitDir = ask("--git-dir");
   if (gitDir === null) return top;
@@ -141,7 +182,11 @@ export function recipeRoot(repo, { strict = false } = {}) {
 
 export const recipePath = (repo) => path.join(recipeRoot(repo), RECIPE_DIR, RECIPE_FILE);
 
+// the approval record's key: strict (recipeRoot), so a git failure while naming the record refuses, never names another file
 const keyOf = (repo) => sha256(recipeRoot(repo));
+// the preflight pass record's key, as it always was: a git failure (git missing, not a repository) keys the directory itself.
+// The import never reaches it.
+const preflightKeyOf = (repo) => sha256(resolveRecipeRoot(repo, { failOpen: true }));
 
 // ---- validation
 
@@ -239,7 +284,8 @@ function secretProblems(root, entry, composeText, refs) {
     // a missing file is checked by the preflight, not here
   }
   const problems = [];
-  if (git(root, ["check-ignore", "-q", "--", rel]).status !== 0) problems.push(`secret_files entry ${entry} is not ignored by git`);
+  // `check-ignore -q` exits 1 when the path is not ignored, as git documents; any other failure throws GitFailed
+  if (isGitAbsent(gitExact(["check-ignore", "-q", "--", rel], { cwd: root, okExits: [1] }))) problems.push(`secret_files entry ${entry} is not ignored by git`);
   if (refs.some((ref) => sameFile(root, ref, rel)) || composeText.some((s) => sameFile(root, s, rel))) {
     problems.push(`secret_files entry ${entry} is referred to by the Compose model`);
   }
@@ -398,29 +444,22 @@ export function recordApproval(stateDir, repo, expectedSha256) {
 
 // true when git tracks the recipe file (an approval of a tracked file would let a commit change what was approved).
 // `ls-files --error-unmatch` exits 0 when the path is in the index and 1 when it is not (git documents exit 1 for an unmatched
-// path). { strict: true } (the import): any other status (128: a corrupt or unreadable index, not a repository) throws
-// GitFailed, never "untracked". Not strict (check-environment): any non-zero status reads as untracked, as before.
-export function recipeTracked(repo, { strict = false } = {}) {
-  const root = recipeRoot(repo, { strict });
-  const query = ["ls-files", "--error-unmatch", "--", `${RECIPE_DIR}/${RECIPE_FILE}`];
-  const r = git(root, query);
-  if (r.status === 0) return true;
-  if (r.status === 1 || !strict) return false;
-  throw new GitFailed(root, query.join(" "), r);
+// path); any other status (128: a corrupt or unreadable index, not a repository) throws GitFailed, never "untracked".
+export function recipeTracked(repo) {
+  const root = recipeRoot(repo);
+  return !isGitAbsent(gitExact(["ls-files", "--error-unmatch", "--", `${RECIPE_DIR}/${RECIPE_FILE}`], { cwd: root, okExits: [1] }));
 }
 
-// The exclude update, decided from one read: -> null when a rule already ignores the recipe (or, when not strict, git cannot
-// name the exclude file), or { file, existing, mode, content }: the exclude file's path, its bytes as read once (null when it
+// The exclude update, decided from one read: -> null when a rule already ignores the recipe, or { file, existing, mode, content }: the exclude file's path, its bytes as read once (null when it
 // does not exist), its permission bits, and the bytes it will hold. Nothing is read again when it is applied.
-// { strict: true } (the import): `check-ignore -q` exits 0 when ignored and 1 when not (as git documents); any other status,
-// and an exclude path git cannot give, throws, never "not ignored" or "no exclude file".
+// `check-ignore -q` exits 0 when ignored and 1 when not (as git documents); any other status, and an exclude path git cannot
+// give, throws (gitExact), never "not ignored" or "no exclude file". { strict: true } (the import) is about the exclude file
+// itself: it must be a regular file.
 export function planExcludeRecipeDir(root, { strict = false } = {}) {
   const rel = `${RECIPE_DIR}/${RECIPE_FILE}`;
-  const ignored = git(root, ["check-ignore", "-q", "--", rel]);
-  if (ignored.status === 0) return null;
-  if (strict && ignored.status !== 1) throw new GitFailed(root, `check-ignore -q -- ${rel}`, ignored);
-  const file = excludeFileOf(root, { strict });
-  if (file === null) return null;
+  const ignored = gitExact(["check-ignore", "-q", "--", rel], { cwd: root, okExits: [1] });
+  if (!isGitAbsent(ignored)) return null;
+  const file = excludeFileOf(root);
   // only ENOENT means absent; any other error (EACCES, EISDIR, ELOOP, EIO) throws, and nothing is written. Strict: the file
   // itself must be a regular file (a symlink would be followed by the read and replaced by the rename). Not strict (the
   // approval commands): read as before, through a symlink.
@@ -476,14 +515,11 @@ export function excludeRecipeDir(root, plan = planExcludeRecipeDir(root)) {
   return applyExcludePlan(plan);
 }
 
-// The repo's git exclude file, exactly as git names it, or null when git cannot say. Throws AmbiguousGitOutput when git's
-// answer cannot be read exactly (never a trimmed or guessed path), so a caller can check this before it writes anything.
-// { strict: true }: a failing query throws GitFailed instead of returning null.
-export function excludeFileOf(root, { strict = false } = {}) {
+// The repo's git exclude file, exactly as git names it. Throws AmbiguousGitOutput when git's answer cannot be read exactly
+// (never a trimmed or guessed path) and GitFailed when the query fails, so a caller can check this before it writes anything.
+export function excludeFileOf(root) {
   const r = gitValue(root, ["rev-parse", "--path-format=absolute", "--git-path", "info/exclude"]);
   if (r.ambiguous) throw new AmbiguousGitOutput(root, "rev-parse --git-path info/exclude");
-  if (r.failed && strict) throw new GitFailed(root, "rev-parse --git-path info/exclude", r);
-  if (r.failed) return null;
   if (!path.isAbsolute(r.value)) throw new AmbiguousGitOutput(root, "rev-parse --git-path info/exclude (not an absolute path)");
   // the directory resolved as the OS does; the file's own name kept, so a caller's lstat sees a symlink there as a symlink
   return path.join(nativePath(path.dirname(r.value)), path.basename(r.value));
@@ -500,7 +536,7 @@ export function trialRecipe(stateDir, repo) {
 
 // ---- preflight pass record (PD-4)
 
-const passFile = (stateDir, repo) => path.join(stateRoot(stateDir), "preflight", `${keyOf(repo)}.json`);
+const passFile = (stateDir, repo) => path.join(stateRoot(stateDir), "preflight", `${preflightKeyOf(repo)}.json`);
 
 export const readPassRecord = (stateDir, repo) => {
   const r = readJson(passFile(stateDir, repo));
@@ -510,7 +546,7 @@ export const readPassRecord = (stateDir, repo) => {
 // The generation (PD-1): one file per repo beside the pass record holding a random token. A preflight reserves a token before
 // it checks anything; a creation reserves a new one when it consumes a pass. A pass record is written only while the token
 // its preflight reserved is still the file's token, so a preflight that was replaced while it ran writes nothing.
-const genFile = (stateDir, repo) => path.join(stateRoot(stateDir), "preflight", `${keyOf(repo)}.gen`);
+const genFile = (stateDir, repo) => path.join(stateRoot(stateDir), "preflight", `${preflightKeyOf(repo)}.gen`);
 const withGenLock = (stateDir, repo, fn) => {
   const file = genFile(stateDir, repo);
   fs.mkdirSync(path.dirname(file), { recursive: true });

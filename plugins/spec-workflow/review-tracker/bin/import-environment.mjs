@@ -13,22 +13,25 @@
 //
 // Exit: 0 imported, 1 refused (nothing written, or what was written removed again), 2 usage error.
 import fs from "node:fs";
-import cp from "node:child_process";
 import path from "node:path";
 import crypto from "node:crypto";
+import cp from "node:child_process";
 import { isDeepStrictEqual } from "node:util";
 import { fileURLToPath } from "node:url";
 import {
   RECIPE_DIR, RECIPE_FILE, stateDirFor, recipeRoot, recipeTracked, excludeRecipeDir, planExcludeRecipeDir, secretFilesOf,
-  approvalFile, AmbiguousGitOutput, GitFailed,
+  approvalFile, AmbiguousGitOutput, GitFailed, gitOutcome, gitArgv, gitSpawnOptions, isGitAbsent,
 } from "../server/environment.mjs";
 import { nativePath, readIfExists } from "../server/native-fs.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 
-// git's output stays bytes (no encoding): a value is decoded only by exactText below, which refuses what it cannot keep exactly
-const git = (dir, args) =>
-  cp.spawnSync("git", ["-C", dir, ...args], { env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
+// This command's one git helper, the only place it starts a process (cp.spawnSync). Its result goes through environment.mjs
+// gitOutcome, the same exit contract as gitExact there: the exact stdout bytes on exit 0, a GitAbsent only for a status listed
+// in okExits, and a GitFailed throw (with git's stderr) on any other exit, a signal or a spawn error. Its output stays bytes:
+// a value is decoded only by exactText below, which refuses what it cannot keep exactly.
+const git = (dir, args, okExits = []) =>
+  gitOutcome(cp.spawnSync("git", gitArgv(dir, args), gitSpawnOptions()), { cwd: dir, args, okExits });
 
 // bytes -> the string they spell in UTF-8, or null when they are not valid UTF-8 (never a replacement character)
 const exactText = (bytes) => {
@@ -53,9 +56,7 @@ const oneLine = (bytes) => {
 // read as "no root commits". An empty list never matches.
 export function rootCommits(dir) {
   const query = ["rev-list", "--max-parents=0", "HEAD"];
-  const r = git(dir, query);
-  if (r.status !== 0) throw new GitFailed(dir, query.join(" "), r);
-  const text = exactText(r.stdout);
+  const text = exactText(git(dir, query));
   if (text === "") return [];
   if (text === null || !text.endsWith("\n")) throw new AmbiguousGitOutput(dir, query.join(" "));
   const ids = text.slice(0, -1).split("\n");
@@ -69,13 +70,10 @@ export function rootCommits(dir) {
 // `symbolic-ref -q` exits 1, silently, when HEAD is not a symbolic ref (detached), as git documents; any other non-zero
 // status is a failure (GitFailed), not "detached".
 function currentBranch(dir) {
-  const short = git(dir, ["symbolic-ref", "--short", "-q", "HEAD"]);
-  if (short.status === 1) return null;
-  if (short.status !== 0) throw new GitFailed(dir, "symbolic-ref --short -q HEAD", short);
-  if (oneLine(short.stdout) === null) return null;
-  const full = git(dir, ["symbolic-ref", "-q", "HEAD"]);
-  if (full.status !== 0) throw new GitFailed(dir, "symbolic-ref -q HEAD", full);
-  const ref = oneLine(full.stdout);
+  const short = git(dir, ["symbolic-ref", "--short", "-q", "HEAD"], [1]);
+  if (isGitAbsent(short)) return null;
+  if (oneLine(short) === null) return null;
+  const ref = oneLine(git(dir, ["symbolic-ref", "-q", "HEAD"]));
   if (ref === null || !ref.startsWith("refs/heads/") || ref === "refs/heads/") return null;
   return ref.slice("refs/heads/".length);
 }
@@ -272,8 +270,8 @@ export function importEnvironment({ argv, stdout, stderr, env = process.env }) {
   let target;
   let source;
   try {
-    target = recipeRoot(repoReal.r, { strict: true });
-    source = recipeRoot(fromReal.r, { strict: true });
+    target = recipeRoot(repoReal.r);
+    source = recipeRoot(fromReal.r);
   } catch (e) {
     if (e instanceof AmbiguousGitOutput || e instanceof GitFailed) return refuse(e.message);
     throw e;
@@ -293,7 +291,7 @@ export function importEnvironment({ argv, stdout, stderr, env = process.env }) {
   // 2. refusals, in order, before anything is written
   if (hasControl(target) || hasControl(source)) return refuse("a resolved checkout path holds a line break or control character, which git's line output cannot carry exactly");
   if (source === target) return refuse(`the source and the target are the same checkout (${target})`);
-  if (recipeTracked(target, { strict: true })) return refuse(`git tracks ${RECIPE_DIR}/${RECIPE_FILE} in ${target} (the path is in the index); an approved recipe must not be tracked`);
+  if (recipeTracked(target)) return refuse(`git tracks ${RECIPE_DIR}/${RECIPE_FILE} in ${target} (the path is in the index); an approved recipe must not be tracked`);
   if (lstatOrNull(targetRecipe)) return refuse(`the target already has a recipe at ${targetRecipe}; it is never overwritten`);
   const record = approvalFile(stateDir, target);
   // the plan's existence check; a false from it is confirmed by resolving the record's path natively, which throws on any
