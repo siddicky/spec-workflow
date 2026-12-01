@@ -199,19 +199,37 @@ const within = (dir, p) => {
   return rel === "" || !(rel === ".." || rel.startsWith(".." + path.sep) || path.isAbsolute(rel));
 };
 
-// -> a description of where `file` (the target's exclude file, as git names it) lies in the source, or null when it is not
-// there: inside the source's git directory (git dir or common dir, as git answers for the source), or inside the source
-// checkout but outside the target checkout (a target checkout nested in the source keeps its own exclude file).
+// The rule: the import never changes the source checkout's git state. So the exclude file it writes must never be the file the
+// source's git reads as its own info/exclude, and must never lie inside the source's git directory, however either path is
+// reached (symlinks, a nested target, a directory named "..cache"). What the source's git resolves decides this, never where a
+// path sits relative to the target or source working trees.
+// -> a description of why `file` (the target's exclude file, as git names it) is the source's, or null when it is not:
+//  - it is the source's own info/exclude: the same file once both are resolved as the OS resolves them, or the same inode
+//    (a hard link), whether or not the file exists yet;
+//  - it lies inside the source's git directory or common directory (as git answers for the source), resolved or as named;
+//  - it lies inside the source checkout but outside the target checkout (a target checkout nested in the source keeps its own
+//    exclude file, which is neither of the above).
 function excludeInsideSource(file, source, target) {
-  // git's own paths for two files of the repository, whose directories are its git dir and its common dir (queries that differ
-  // from the root-resolution ones, which an import runs once per checkout)
-  const gitDirs = ["HEAD", "objects"].map((name) => {
+  const gitPath = (name) => {
     const r = gitValue(source, ["rev-parse", "--path-format=absolute", "--git-path", name]);
     if (r.ambiguous) throw new AmbiguousGitOutput(source, `rev-parse --git-path ${name}`);
-    return nativePath(path.dirname(r.value));
-  });
-  for (const d of gitDirs) if (within(d, file)) return `checkout's git directory (${d})`;
-  if (within(source, file) && !within(target, file)) return `checkout (${source})`;
+    return r.value;
+  };
+  // git's own paths for two files of the repository, whose directories are its git dir and its common dir (queries that differ
+  // from the root-resolution ones, which an import runs once per checkout)
+  const gitDirs = ["HEAD", "objects"].map((name) => path.dirname(gitPath(name)));
+  const sourceExclude = gitPath("info/exclude");
+  const real = nativePath(file);
+  for (const d of gitDirs) {
+    const realDir = nativePath(d);
+    if (within(realDir, real) || within(realDir, file) || within(d, real)) return `checkout's git directory (${realDir})`;
+  }
+  const realSourceExclude = nativePath(sourceExclude);
+  if (real === realSourceExclude || file === sourceExclude) return `checkout's own exclude file (${realSourceExclude})`;
+  const a = lstatOrNull(real);
+  const b = lstatOrNull(realSourceExclude);
+  if (a && b && a.dev === b.dev && a.ino === b.ino) return `checkout's own exclude file (${realSourceExclude}, the same file as ${real})`;
+  if (within(source, real) && !within(target, real)) return `checkout (${source})`;
   return null;
 }
 
