@@ -4,7 +4,7 @@
 // Runs `node --test --test-reporter=tap --test-name-pattern="^P-n\." <files>`, prints its TAP unchanged,
 // then exits 1 (and names the ids on stderr) when
 //   - a pin id of AC-n has no credited test: an `ok` test whose name starts with that id and a space and whose TAP line
-//     carries no `# SKIP` / `# TODO` directive (a suite with no passing, non-skipped, non-todo test inside it never credits), or
+//     carries no `# SKIP` / `# TODO` directive (a suite never credits, nor a test under a skipped or todo one), or
 //   - any test is `not ok`;
 // otherwise it exits with the runner's own status. It reads nothing else (not the plan) and writes nothing.
 
@@ -44,39 +44,63 @@ const run = spawnSync(
 const tap = run.stdout ?? "";
 process.stdout.write(tap);
 
-// TAP result lines: "<indent>[not ]ok N - name[ # SKIP|TODO ...]"; the name escapes a literal "#" as "\#".
-const lines = tap.split("\n");
-const credited = new Set();
-const notOk = [];
-const okBelow = new Map(); // indent -> credited-ok results seen at that indent since the parent's own result line
-for (let i = 0; i < lines.length; i++) {
-  const m = /^( *)(not )?ok \d+(?: - (.*))?$/.exec(lines[i]);
-  if (!m) continue;
-  const indent = m[1].length;
-  let name = m[3] ?? "";
+// The one rule: a pin id is credited only by a real test (a leaf test point, YAML `type: 'test'`, never a suite), whose
+// result line is `ok`, whose name exactly as Node printed it (no trimming, unescaping or other normalising) starts with the
+// pin id and a space, whose line carries no `# SKIP` / `# TODO` directive, and which has no skipped or todo ancestor.
+//
+// TAP shape (Node's reporter): children are printed before their parent's result line, every result line is
+// "<indent>[not ]ok N - <name>[ # SKIP|TODO ...]" followed by a YAML block ("<indent+2>---" ... "<indent+2>...") that holds
+// `type:`. In the printed name Node escapes "\" as "\\" and "#" as "\#"; a bare "#" starts the directive.
+function parseResult(line) {
+  const m = /^( *)(not )?ok \d+(?: - (.*))?$/.exec(line);
+  if (!m) return null;
+  const text = m[3] ?? "";
+  let name = text;
   let directive = "";
-  for (let k = 0; k < name.length; k++) {
-    if (name[k] === "#" && name[k - 1] !== "\\") {
-      directive = name.slice(k + 1).trim();
-      name = name.slice(0, k);
+  for (let k = 0; k < text.length; k++) {
+    if (text[k] === "\\") k++; // an escaped character never starts the directive
+    else if (text[k] === "#") {
+      name = text.slice(0, k > 0 && text[k - 1] === " " ? k - 1 : k); // Node prints "<name> # <DIRECTIVE>": drop only that separator
+      directive = text.slice(k + 1).trim();
       break;
     }
   }
-  name = name.trim();
-  const plain = !/^(SKIP|TODO)\b/i.test(directive);
-  const failed = Boolean(m[2]);
-  // the YAML block under the line says whether it is a suite
-  let isSuite = false;
-  for (let j = i + 1; j < lines.length && /^ +(---|\.\.\.|[a-z_]+:)/.test(lines[j]) && lines[j].search(/\S/) > indent; j++) {
-    if (/^\s+type: 'suite'/.test(lines[j])) isSuite = true;
-    if (/^\s+\.\.\.$/.test(lines[j])) break;
+  return { indent: m[1].length, failed: Boolean(m[2]), name, directive, line: line.trim() };
+}
+
+const lines = tap.split("\n");
+const results = [];
+let pending = []; // results whose parent's result line has not been seen yet
+for (let i = 0; i < lines.length; i++) {
+  const r = parseResult(lines[i]);
+  if (!r) continue;
+  // the YAML block right under the line: only its own `type:` key (exactly two columns in) counts, and nothing inside it is a result
+  const pad = " ".repeat(r.indent + 2);
+  r.type = "";
+  if (lines[i + 1] === `${pad}---`) {
+    let j = i + 2;
+    for (; j < lines.length && lines[j] !== `${pad}...`; j++) {
+      const t = /^ *type: (['"]?)(\w+)\1$/.exec(lines[j]);
+      if (t && lines[j].search(/\S/) === pad.length) r.type = t[2];
+    }
+    i = j;
   }
-  const kids = okBelow.get(indent + 4) ?? 0;
-  for (const key of [...okBelow.keys()]) if (key > indent) okBelow.delete(key);
-  const good = !failed && plain && (!isSuite || kids > 0);
-  if (failed) notOk.push(name || lines[i].trim());
-  if (good) okBelow.set(indent, (okBelow.get(indent) ?? 0) + 1); // a suite without a credited test inside never counts for its parent
-  if (good) for (const id of ids) if (name.startsWith(`${id} `)) credited.add(id);
+  r.descendants = pending.filter((p) => p.indent > r.indent);
+  pending = pending.filter((p) => p.indent <= r.indent);
+  pending.push(r);
+  results.push(r);
+}
+
+const credited = new Set();
+const notOk = [];
+const tainted = new Set(); // everything under a skipped or todo result
+for (const r of results) {
+  if (r.directive !== "" && /^(SKIP|TODO)\b/i.test(r.directive)) for (const d of r.descendants) tainted.add(d);
+}
+for (const r of results) {
+  if (r.failed) notOk.push(r.name || r.line);
+  if (r.failed || r.directive !== "" || r.type !== "test" || tainted.has(r)) continue;
+  for (const id of ids) if (r.name.startsWith(`${id} `)) credited.add(id);
 }
 
 const missing = ids.filter((id) => !credited.has(id));
