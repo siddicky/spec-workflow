@@ -419,6 +419,82 @@ function writeJson(file, data) {
   fs.renameSync(tmp, file);
 }
 
+// ---- import record: where an imported recipe came from (kept in the state dir, never in the recipe)
+
+// <stateRoot>/imports/<keyOf(repo)>.json, the approval record's key; { resolved: true } as for approvalFile
+export const importFile = (stateDir, repo, { resolved = false } = {}) =>
+  path.join(resolved ? String(stateDir) : stateRoot(stateDir), "imports", `${resolved ? sha256(repo) : keyOf(repo)}.json`);
+
+// opts.tmp names the staging file (the import command guards that name before its first write)
+// The bytes are staged exclusively, then published with a hard link (atomic, and it fails when a record is already there); a
+// record left by an earlier import is replaced by renaming the staged file over it.
+// A write that fails leaves the state dir as it found it: every entry this call created (the staging file, the record, and each
+// directory it made, deepest first and only if empty) is removed, every removal is checked, and any that fails with anything but
+// ENOENT is named on the error (e.leftovers).
+export function writeImportRecord(stateDir, repo, record, opts = {}) {
+  const file = importFile(stateDir, repo, opts);
+  const tmp = opts.tmp ?? `${file}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`;
+  const created = []; // directories this call made, deepest first
+  let staged = false; // set only after the exclusive create of the staging file returned; no failed create sets it
+  let published = false;
+  try {
+    const first = fs.mkdirSync(path.dirname(file), { recursive: true });
+    if (typeof first === "string") {
+      // recursive mkdir returns the first (topmost) directory it created; the ones below it, down to the imports dir, are new too
+      for (let d = path.dirname(file); ; d = path.dirname(d)) {
+        created.push(d);
+        if (d === first || d === path.dirname(d)) break;
+      }
+    }
+    // Ownership is proven only by a create that succeeded. The exclusive create is its own call: a failure of it, whatever the
+    // errno (EEXIST, EMFILE, EACCES, EIO, ...), proves nothing and leaves the path alone. The bytes follow in a second call.
+    fs.writeFileSync(tmp, Buffer.alloc(0), { flag: "wx" });
+    staged = true;
+    fs.writeFileSync(tmp, JSON.stringify(record, null, 2) + "\n", { flag: "r+" });
+    try {
+      fs.linkSync(tmp, file);
+      published = true;
+    } catch (e) {
+      if (e?.code !== "EEXIST") throw e;
+      fs.renameSync(tmp, file);
+      staged = false;
+      return record;
+    }
+    fs.unlinkSync(tmp);
+    staged = false;
+  } catch (e) {
+    const left = [];
+    const gone = (name, remove) => {
+      try {
+        remove(name);
+      } catch (err) {
+        // only ENOENT means already gone; any other result (ENOTEMPTY included: the directory stays, this call does not empty
+        // it) leaves the path behind and it is named
+        if (err?.code !== "ENOENT") left.push(`${name} could not be removed (${err?.code ?? err?.message})`);
+      }
+    };
+    // a record this call linked into place is taken back out (link refuses an existing file, so it is this call's own)
+    if (published) gone(file, (n) => fs.unlinkSync(n));
+    if (staged) gone(tmp, (n) => fs.unlinkSync(n));
+    for (const d of created) gone(d, (n) => fs.rmdirSync(n));
+    if (left.length) e.leftovers = left;
+    throw e;
+  }
+  return record;
+}
+
+// -> the stored record, or null when there is none (or it is not a JSON object)
+export function readImportRecord(stateDir, repo, opts) {
+  const record = readJson(importFile(stateDir, repo, opts));
+  return isObject(record) ? record : null;
+}
+
+// the stored approval record of repo, as written (sha256, approved_at), whether or not it matches the file; null when there is none
+export function readApprovalRecord(stateDir, repo, opts) {
+  const record = readJson(approvalFile(stateDir, repo, opts));
+  return isObject(record) && typeof record.sha256 === "string" ? { sha256: record.sha256, approved_at: record.approved_at } : null;
+}
+
 // -> { approved: true, recipe, sha256, path } or { approved: false, reason, detail, problems? }
 // reason: "no-file" | "invalid" | "no-record" | "hash-differs"
 export function approvedRecipe(stateDir, repo) {
