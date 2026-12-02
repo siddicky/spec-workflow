@@ -3,14 +3,12 @@ import { test } from "node:test";
 import { validateMap } from "../server/verification-map.mjs";
 import { fixtureManifest } from "./helpers/verification-map-fixture.mjs";
 
-test("validateMap reports a missing and untracked source file", () => {
+// plan: source_paths is typed only as repo-relative; a listed file that is missing or untracked at HEAD keeps the map valid
+test("validateMap accepts a source_paths entry that is missing or untracked at HEAD", () => {
   const map = fixtureManifest();
   const source = "missing-attestation-source.mjs";
   map.features[0].source_paths = [source];
 
-  const problems = validateMap(process.cwd(), map)
-    .filter((problem) => problem.includes(source))
-    .join("\n");
-  assert.match(problems, /missing|does not exist/i);
-  assert.match(problems, /(?:not tracked|untracked).*HEAD/i);
+  const problems = validateMap(process.cwd(), map).filter((problem) => problem.includes(source));
+  assert.deepEqual(problems, []);
 });
