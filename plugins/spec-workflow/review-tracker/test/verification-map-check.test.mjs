@@ -786,6 +786,26 @@ function gate(files, pins) {
 const PINS = ["P-9.1", "P-9.2", "P-9.3", "P-9.4", "P-9.5"];
 const passing = (ids, extra = "") => `import { test } from "node:test";\n${ids.map((id) => `test(${JSON.stringify(`${id} fixture pin`)}, () => {});`).join("\n")}\n${extra}\n`;
 
+test("P-1.8 a zero-test file fails the gate however it is named: ./relative, relative, dir/../relative and absolute", () => {
+  const dir = path.join(root, "gate-names");
+  fs.mkdirSync(path.join(dir, "sub"), { recursive: true });
+  fs.writeFileSync(path.join(dir, "good.test.mjs"), passing(PINS));
+  fs.writeFileSync(path.join(dir, "zero.test.mjs"), "// registers no tests\n");
+  const run = (files) => {
+    const r = spawnSync(process.execPath, [GATE, "--pins", PINS.join(","), ...files], { cwd: dir, encoding: "utf8", env: { ...process.env, NODE_TEST_CONTEXT: "child-v8" } });
+    return { code: r.status, out: r.stdout, err: r.stderr };
+  };
+  assert.equal(run(["good.test.mjs"]).code, 0);
+  assert.equal(run(["./good.test.mjs"]).code, 0, "a passing file named ./relative passes");
+  for (const zero of ["./zero.test.mjs", "zero.test.mjs", "sub/../zero.test.mjs", path.join(dir, "zero.test.mjs")]) {
+    for (const good of ["good.test.mjs", "./good.test.mjs", path.join(dir, "good.test.mjs")]) {
+      const r = run([good, zero]);
+      assert.equal(r.code, 1, `${good} + ${zero}\n${r.out}${r.err}`);
+      assert.match(r.err, /registers no tests/);
+    }
+  }
+});
+
 test("P-1.8 require-pins exits 1 for zero tests, a skipped pin, a pin passing twice, a failing test and a non-zero node exit, and 0 for five distinct passing pins", () => {
   const dir = path.join(root, "gate");
   fs.mkdirSync(dir, { recursive: true });

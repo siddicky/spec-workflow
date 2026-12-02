@@ -11,12 +11,21 @@
 // It then prints `require-pins: <n> of <n> pins passed`. Each file is run on its own: a file that registers no tests (even beside a file that supplies every pin), a skipped pin and a pin that
 // passes twice all fail. Usage errors exit 2.
 import { spawn } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
 import { fileURLToPath } from "node:url";
+
+// The one way this gate identifies a file: an absolute path resolved from `cwd`, through symlinks when the file exists,
+// so `./x.test.mjs`, `x.test.mjs`, `dir/../x.test.mjs` and the absolute path are the same file.
+export function canonicalFile(name, cwd = process.cwd()) {
+  const abs = path.resolve(cwd, name);
+  try { return fs.realpathSync(abs); } catch { return abs; }
+}
 
 // -> { ok, problems, passed, total }
 // `file` is the input file the stream came from: node reports a file with no tests as one passing "test" named after the
 // file itself, so a stream whose only named test is the file counts as registering none.
-export function judgeTap(tap, pins, exitCode, file = null) {
+export function judgeTap(tap, pins, exitCode, file = null, cwd = process.cwd()) {
   const problems = [];
   if (exitCode !== 0) problems.push(`node exited ${exitCode}`);
   const lines = tap.split(/\r?\n/);
@@ -26,7 +35,8 @@ export function judgeTap(tap, pins, exitCode, file = null) {
   const tests = lines.filter((l) => /^# tests \d+$/.test(l));
   if (!tests.length || tests.some((l) => l === "# tests 0")) problems.push("the TAP stream registers no tests");
   const named = lines.map((l) => /^\s*ok \d+ - (.*)$/.exec(l)).filter(Boolean).map((m) => m[1]);
-  if (file !== null && !named.some((name) => name !== file)) problems.push("the file registers no tests");
+  const self = file === null ? null : canonicalFile(file, cwd);
+  if (self !== null && !named.some((name) => canonicalFile(name, cwd) !== self)) problems.push("the file registers no tests");
   const passing = named.filter((name) => !/#\s*(SKIP|TODO)\b/i.test(name));
   let passed = 0;
   for (const pin of pins) {
@@ -46,7 +56,7 @@ export function requirePins({ pins, files, stdout = process.stdout, stderr = pro
   const env = { ...process.env };
   delete env.NODE_TEST_CONTEXT;
   const runOne = (file) => new Promise((resolve) => {
-    const child = spawn(process.execPath, ["--test", "--test-reporter=tap", file], { cwd, env, stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn(process.execPath, ["--test", "--test-reporter=tap", canonicalFile(file, cwd)], { cwd, env, stdio: ["ignore", "pipe", "pipe"] });
     let tap = "";
     child.stdout.on("data", (c) => { tap += c; stdout.write(c); });
     child.stderr.on("data", (c) => stderr.write(c));
@@ -58,7 +68,7 @@ export function requirePins({ pins, files, stdout = process.stdout, stderr = pro
     let combined = "";
     for (const file of files) {
       const r = await runOne(file);
-      const own = judgeTap(r.tap, [], r.code, file);
+      const own = judgeTap(r.tap, [], r.code, file, cwd);
       for (const p of own.problems) problems.push(`${file}: ${p}`);
       combined += `${r.tap}\n`;
     }
