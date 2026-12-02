@@ -25,7 +25,7 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import {
-  approvedRecipe, loadRecipe, mergedCompose, recipePath, recipeRoot, recipeTracked, recordApproval, excludeRecipeDir, stateDirFor,
+  approvedRecipe, loadRecipe, mergedCompose, recipePath, recipeRoot, recipeTracked, recordApproval, excludeRecipeDir, stateDirFor, readImportRecord,
 } from "../server/environment.mjs";
 import { resolveComposeModel, snapshot } from "../server/orbstack.mjs";
 import { runEnvironmentPreflight } from "../server/env-preflight.mjs";
@@ -132,6 +132,16 @@ export async function staticCheck({ repos, workspaceRoot, stateDir, forApproval 
       problems: [...loaded.problems],
       warnings: [],
     };
+    const imported = readImportRecord(stateDir, repo);
+    if (imported) {
+      entry.import = {
+        source: imported.source,
+        source_sha256: imported.source_sha256,
+        source_approval: imported.source_approval ?? null,
+        imported_at: imported.imported_at,
+        current: loaded.sha256 === imported.imported_sha256,
+      };
+    }
     report[alias] = entry;
     if (!loaded.exists || loaded.problems.length) continue;
     const root = loaded.root;

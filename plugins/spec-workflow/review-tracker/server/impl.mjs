@@ -106,6 +106,13 @@ export const taskFindings = (t) => (Array.isArray(t?.finding_ids) && t.finding_i
 // task that delivered them was closed in its favour (delivers_acs; any kind of task can take them over).
 const acsOf = (t) => [...new Set([...(t.source === "plan" || t.source === "proposed" ? (t.ac_refs ?? []) : []), ...(t.delivers_acs ?? [])])];
 export const deliversAcs = (t) => (t.status === "skipped" ? [] : acsOf(t));
+// ACs that no longer need a receipt: every check of the AC was waived with its task (waived_checks) and no task that
+// is still open or done delivers it. Merge and close checks skip them, as they already skip the waived commands.
+export const waivedAcIds = (s) => {
+  const held = new Set(s.tasks.flatMap((t) => deliversAcs(t)));
+  return new Set((s.waived_checks ?? []).map((c) => c.ac).filter((ac) => ac && !held.has(ac)));
+};
+const liveAcs = (s) => { const w = waivedAcIds(s); return s.acs.filter((a) => !w.has(a.ac)); };
 // Who answers for a gate finding now: the one task that lists it (giveFinding keeps it to one; a closed task lists
 // none). null when the finding is unowned: no task ever covered it, or its owner was resolved on_base or waived.
 export function findingOwner(s, id) {
@@ -1507,6 +1514,7 @@ export function registerImplTools(tools, H) {
   // The hash is the one approved now, and it must be the one stored at the build's creation.
   const unapprovedProblem = (now) => {
     const where = now.repo && now.alias !== "repo" ? ` in repo ${now.alias}` : "";
+    if (now.reason === "no-file" && now.repo) return missingRecipeText(`the environment recipe is missing${where}`, now.detail, now.repo);
     return `the environment recipe is not approved${where} (${now.detail})${now.repo ? `. The operator approves it with: ${approveCommand(now.repo)}` : ""}`;
   };
   const requiredEnvironment = (s) => {
@@ -2636,6 +2644,10 @@ export function registerImplTools(tools, H) {
 
   const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
   const approveCommand = (repo) => `node ${H.shq(path.join(SERVER_ROOT, "bin", "approve-environment.mjs"))} ${H.shq(repo)}`;
+  const importCommand = (repo) => `node ${H.shq(path.join(SERVER_ROOT, "bin", "import-environment.mjs"))} ${H.shq(repo)}`;
+  // the refusal for a repo with no recipe file: the import (which lists candidates) or a new recipe, never the approval command
+  const missingRecipeText = (lead, detail, repo) =>
+    `${lead} (${detail}). Import one from another checkout of this repository with: ${importCommand(repo)} (it lists candidates; add --from <path>), or create one with /spec-environment ${repo}`;
   // the approved recipe of a repo, read where the approval command writes it (the launcher's state directory rule)
   const recipeOf = (repo) => approvedRecipe(stateDirFor(process.env), repo);
 
@@ -2719,6 +2731,10 @@ export function registerImplTools(tools, H) {
     for (const [alias, repo] of Object.entries(repos)) {
       const label = alias === "repo" && !parsed.repos ? repo : `repo ${alias} (${repo})`;
       const approved = recipeOf(repo);
+      if (!approved.approved && approved.reason === "no-file") {
+        problems.push(`${label}: ${missingRecipeText("the environment recipe is missing", approved.detail, repo)}`);
+        continue;
+      }
       if (!approved.approved) {
         problems.push(`${label}: the environment recipe is not approved (${approved.detail}). The operator approves it with: ${approveCommand(repo)}`);
         continue;
@@ -3663,7 +3679,7 @@ export function registerImplTools(tools, H) {
     }
     if (s.runtime && w.merge.all_checks_passed && !w.merge.conflicts.length && !w.merge.errors?.length) {
       try {
-        const claims = [...new Set([...Orb.runtimeClaims(s.acs, [...s.acs, ...s.verification]), ...(s.manual_verification ?? []), ...Object.keys(w.merge.runtime_evidence ?? {}), ...finalManualClaims(s), ...uncheckedPlanSteps(s).map((task) => task.id)])];
+        const claims = [...new Set([...Orb.runtimeClaims(liveAcs(s), [...liveAcs(s), ...s.verification]), ...(s.manual_verification ?? []), ...Object.keys(w.merge.runtime_evidence ?? {}), ...finalManualClaims(s), ...uncheckedPlanSteps(s).map((task) => task.id)])];
         requireRuntimeClaims(s, implRuntimeTarget(s), claims);
       } catch (err) { out.push(err.message); }
     }
@@ -5303,7 +5319,7 @@ export function registerImplTools(tools, H) {
         const manifest = readJson(initialWave.merge_assigned.manifest_file, "merge manifest");
         const rows = Object.values(manifest.checks).flat();
         const deferred = new Set(initialWave.merge_assigned.deferred_merge_checks?.map((c) => c.ac));
-        claims = Orb.runtimeClaims(pre.acs, [...rows, ...pre.acs.filter((a) => !deferred.has(a.ac) && !openTasks(pre).some((t) => deliversAcs(t).includes(a.ac)))]);
+        claims = Orb.runtimeClaims(liveAcs(pre), [...rows, ...liveAcs(pre).filter((a) => !deferred.has(a.ac) && !openTasks(pre).some((t) => deliversAcs(t).includes(a.ac)))]);
         claims.push(...(pre.manual_verification ?? []));
         claims.push(...uncheckedPlanSteps(pre).filter((task) => task.status === "done" || task.status === "skipped").map((task) => task.id));
         claims = withoutFinalManual(pre, claims);
