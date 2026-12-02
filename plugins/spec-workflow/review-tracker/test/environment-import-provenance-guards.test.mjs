@@ -70,3 +70,25 @@ test("import guards every missing ancestor of the provenance directory", (t) => 
     `${result.stdout}${result.stderr}`,
   );
 });
+
+test("import refuses an approval record directory inside the source checkout, naming both paths", (t) => {
+  const { source, target, env } = setup(t, (r) => path.join(r, "state"));
+  const state = env.REVIEW_TRACKER_STATE_DIR;
+  // <state>/environments is a link into the source checkout, where the record name links to a source secret
+  const inside = path.join(source, "approvals");
+  fs.mkdirSync(inside);
+  fs.mkdirSync(state, { recursive: true });
+  fs.symlinkSync(inside, path.join(state, "environments"));
+  const secret = path.join(source, ".env.local");
+  fs.writeFileSync(secret, '{"sha256":"LEAKED_FROM_SECRET","approved_at":"x"}\n');
+  fs.symlinkSync(secret, path.join(inside, path.basename(approvalFile(state, recipeRoot(source), { resolved: true }))));
+  const result = spawnSync(process.execPath, [cli, target, "--from", source], { encoding: "utf8", env });
+  assert.ifError(result.error);
+  assert.deepEqual(
+    { exit: result.status, imports: fs.existsSync(path.join(state, "imports")), targetRecipeExists: fs.existsSync(path.join(target, RECIPE_DIR, RECIPE_FILE)) },
+    { exit: 1, imports: false, targetRecipeExists: false },
+    `${result.stdout}${result.stderr}`,
+  );
+  assert.ok(result.stderr.includes(inside) && result.stderr.includes(`inside the source checkout ${source}`), result.stderr);
+  assert.doesNotMatch(result.stderr, /symlink/);
+});

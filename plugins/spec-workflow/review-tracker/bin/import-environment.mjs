@@ -521,6 +521,13 @@ export function importEnvironment({ argv, stdout, stderr, env = process.env }) {
     return refuse(`the source recipe ${sourceRecipe} is not valid JSON (${e.message})`);
   }
   // the source's approval record, read now (before any write) as the source recipe is: lstat first, a link is never opened
+  // The record's parent directory is resolved first (it is not a secret path): one inside the source checkout may hold a link to
+  // a source secret, so the record path is then never resolved, opened or stat'ed.
+  const sourceRecordPath = approvalFile(stateDir, source, { resolved: true });
+  const recordDir = nativePath(path.dirname(sourceRecordPath));
+  if (within(source, recordDir)) {
+    return refuse(`the source's approval record would be read at ${sourceRecordPath}, but its directory ${recordDir} lies inside the source checkout ${source}; the import never reads a path the source can link to a secret`);
+  }
   let sourceApproval;
   try {
     sourceApproval = readApprovalRecord(stateDir, source, { resolved: true });
