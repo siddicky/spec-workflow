@@ -19,7 +19,7 @@ import crypto from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { fileURLToPath } from "node:url";
 import {
-  RECIPE_DIR, RECIPE_FILE, stateDirFor, recipeRoot, recipeTracked, excludeRecipeDir, planExcludeRecipeDir, secretFilesOf,
+  RECIPE_DIR, RECIPE_FILE, stateDirFor, recipeRoot, recipeRootInfo, recipeTracked, excludeRecipeDir, planExcludeRecipeDir, secretFilesOf,
   approvalFile, AmbiguousGitOutput, GitFailed, gitExact, gitValue, isGitAbsent,
 } from "../server/environment.mjs";
 import { nativePath, readIfExists } from "../server/native-fs.mjs";
@@ -316,21 +316,21 @@ function writtenEntries({ dir, recipeDirs, targetRecipe, tmp, excludePlan }) {
 // -> a description of why one of the `written` paths ({ path, label }) is a path the source's git reads, or null when none is.
 // Also: a written path inside the source checkout but outside the target checkout is refused (a target checkout nested in the
 // source keeps its own paths, which are neither of the others).
-function sourceWriteConflict(written, source, target) {
+function sourceWriteConflict(written, source, target, { gitDir, common }) {
   const gitPath = (name) => {
     const r = gitValue(source, ["rev-parse", "--path-format=absolute", "--git-path", name]);
     if (r.ambiguous) throw new AmbiguousGitOutput(source, `rev-parse --git-path ${name}`);
     if (!path.isAbsolute(r.value)) throw new AmbiguousGitOutput(source, `rev-parse --git-path ${name} (not an absolute path)`);
     return r.value;
   };
-  // git's own paths for two files of the repository, whose directories are its git dir and its common dir (queries that differ
-  // from the root-resolution ones, which an import runs once per checkout)
-  const gitDirs = [...new Set(["HEAD", "objects"].map((name) => path.dirname(gitPath(name))))]
-    .map((d) => ({ path: d, what: "git directory", id: resolveIdentity(d) }));
+  // the source's git dir and common dir exactly as git names them (rev-parse --git-dir, --git-common-dir: asked once, with the
+  // root resolution), never derived from the location of a file inside them, which an environment variable can move
+  const gitDirs = [...new Set([gitDir, common].filter((d) => d !== null))]
+    .map((d) => ({ path: d, what: d === common ? "common directory" : "git directory", id: resolveIdentity(d) }));
   const excludePath = gitPath("info/exclude");
   const exclude = { path: excludePath, id: resolveIdentity(excludePath) };
   // git follows a symlinked exclude and names its target; the file the source's git dir holds under that name is named too
-  const excludeName = path.join(path.dirname(gitPath("objects")), "info", "exclude");
+  const excludeName = path.join(common ?? gitDir, "info", "exclude");
   const excludeShown = excludeName === excludePath ? excludePath : `${excludeName} (git reads ${excludePath})`;
   // git names the file a symlinked exclude points at, so the reason also names the source's git directory it protects
   const protects = `; the source's git directory is ${gitDirs.map((d) => d.path).join(" and ")}`;
@@ -439,9 +439,11 @@ export function importEnvironment({ argv, stdout, stderr, env = process.env }) {
   if (fromReal.problem) return refuse(fromReal.problem);
   let target;
   let source;
+  let sourceInfo;
   try {
     target = recipeRoot(repoReal.r);
-    source = recipeRoot(fromReal.r);
+    sourceInfo = recipeRootInfo(fromReal.r);
+    source = sourceInfo.root;
   } catch (e) {
     if (e instanceof AmbiguousGitOutput || e instanceof GitFailed) return refuse(e.message);
     throw e;
@@ -564,7 +566,7 @@ export function importEnvironment({ argv, stdout, stderr, env = process.env }) {
   const tmp = path.join(dir, `.${RECIPE_FILE}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`);
   const recipeDirs = dirNow ? [] : [dir];
   const written = writtenEntries({ dir, recipeDirs, targetRecipe, tmp, excludePlan });
-  const conflict = sourceWriteConflict(written, source, target);
+  const conflict = sourceWriteConflict(written, source, target, sourceInfo);
   if (conflict) return refuse(`${conflict}; the import never writes into the source`);
 
   // the missing-secret-file report, decided here: an entry is present only when it is under the target without leaving it

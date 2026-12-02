@@ -162,9 +162,14 @@ const real = (p) => nativePath(p);
 // head, a lane worktree), the main checkout the worktree belongs to. Every git query fails closed (gitExact): a failure
 // throws GitFailed and output that cannot be read exactly throws AmbiguousGitOutput, never read as "not a linked worktree".
 export const recipeRoot = (repo) => resolveRecipeRoot(repo, { failOpen: false });
+// as recipeRoot, with git's own answers for the checkout's git dir and common dir ({ root, gitDir, common }), from the same two
+// queries, so a caller needing them does not ask git again
+export const recipeRootInfo = (repo) => resolveRootInfo(repo, { failOpen: false });
 
 // { failOpen: true } only for preflightKeyOf: a git failure reads as "not a linked worktree" (the directory itself)
-function resolveRecipeRoot(repo, { failOpen }) {
+const resolveRecipeRoot = (repo, opts) => resolveRootInfo(repo, opts).root;
+
+function resolveRootInfo(repo, { failOpen }) {
   const top = real(repo);
   // one query per call: two paths on one output cannot be told apart when either holds a newline
   const ask = (flag) => {
@@ -174,10 +179,11 @@ function resolveRecipeRoot(repo, { failOpen }) {
     return r.value;
   };
   const gitDir = ask("--git-dir");
-  if (gitDir === null) return top;
+  if (gitDir === null) return { root: top, gitDir: null, common: null };
   const common = ask("--git-common-dir");
-  if (common === null || real(gitDir) === real(common)) return top;
-  return path.basename(common) === ".git" ? real(path.dirname(common)) : top;
+  if (common === null) return { root: top, gitDir, common: null };
+  if (real(gitDir) === real(common)) return { root: top, gitDir, common };
+  return { root: path.basename(common) === ".git" ? real(path.dirname(common)) : top, gitDir, common };
 }
 
 export const recipePath = (repo) => path.join(recipeRoot(repo), RECIPE_DIR, RECIPE_FILE);
