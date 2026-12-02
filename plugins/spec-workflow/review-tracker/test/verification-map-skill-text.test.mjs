@@ -105,8 +105,12 @@ test("P-9.5 Input says --verification runs only the Verification maps section an
   assert.ok(input.length > 0, "Input comes before Flow");
   assert.match(input, /`--verification` runs only the section Verification maps \(--verification\) below: Flow steps 1-6 do not apply to it, and an approved recipe does not stop it, since it is that mode's precondition\.\s*$/);
   const section = verificationSection(read("spec-environment"));
-  const commands = [...section.matchAll(/verify-map\.mjs[^\n`]*/g)];
-  assert.ok(commands.length >= 3, "the section has verify-map commands");
-  for (const [whole] of commands) assert.match(whole, /^verify-map\.mjs [a-z]+ <repo>(?: |$)/, `${whole} has <repo> right after its subcommand`);
+  // Every mention of the script is a full command: executable path before it, subcommand and <repo> after it.
+  const PREFIX = "node ${CLAUDE_SKILL_DIR}/../../review-tracker/bin/";
+  const mentions = [...section.matchAll(/verify-map\.mjs/g)];
+  const commands = [...section.matchAll(/node \$\{CLAUDE_SKILL_DIR\}\/\.\.\/\.\.\/review-tracker\/bin\/verify-map\.mjs [a-z]+ <repo>(?= |$|[`.,;])/gm)];
+  assert.ok(mentions.length >= 3, "the section has verify-map commands");
+  assert.equal(commands.length, mentions.length, `every verify-map.mjs mention is a full "${PREFIX}verify-map.mjs <subcommand> <repo>" command`);
+  for (const sub of ["check", "run"]) assert.ok(commands.some(([c]) => c.includes(`verify-map.mjs ${sub} <repo>`)), `the section has a full ${sub} command`);
   assert.ok(section.includes("node ${CLAUDE_SKILL_DIR}/../../review-tracker/bin/verify-map.mjs check <repo>"));
 });
