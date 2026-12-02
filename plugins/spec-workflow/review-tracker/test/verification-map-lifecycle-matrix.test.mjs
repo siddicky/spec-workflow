@@ -160,3 +160,103 @@ test("a project walks absent -> running -> stopped -> running -> paused -> runni
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+// Lifecycle state lives per service. A two-service project where web runs and worker is exited or paused: every service-targeted
+// subcommand is judged by the state and the controls of the service it names, never by a running sibling. Expected values are
+// written from Docker's behaviour: exec into a service that is not running fails; logs of a service that is not running are its
+// recorded history only; stop, kill, pause, unpause, start and rm change only the named service.
+for (const workerState of ["exited", "paused"]) {
+  test(`two-service project, web running and worker ${workerState}: every service-targeted subcommand uses that service's own state`, () => {
+    const root = fs.mkdtempSync(path.join(process.cwd(), ".vmap-services-"));
+    try {
+      const docker = installVmapDocker(root);
+      try {
+        const TARGET_ARGS = {
+          exec: (s) => ["-T", s, process.execPath, "-e", 'console.log("ran")'],
+          cp: (s) => [`${s}:/a`, "/tmp/b"],
+        };
+        const run = (sub, service, project = A) => spawnSync(process.execPath, [docker.bin, "compose", "--project-directory", root, "-p", project, sub, ...(TARGET_ARGS[sub]?.(service) ?? (service ? [service] : []))], { encoding: "utf8" });
+        const seed = () => docker.setRegistry({
+          containers: [
+            { id: "web-1", name: `${A}-web-1`, project: A, service: "web", state: "running", health: "healthy", image: "sha256:web", labels: { "com.docker.compose.project": A } },
+            { id: "worker-1", name: `${A}-worker-1`, project: A, service: "worker", state: workerState, health: "healthy", image: "sha256:worker", labels: { "com.docker.compose.project": A } },
+          ],
+          volumes: [{ id: `${A}_data`, project: A, labels: { "com.docker.compose.project": A } }],
+          networks: [{ id: `${A}_default`, project: A, labels: { "com.docker.compose.project": A } }],
+          projects: { [A]: {} },
+        });
+        const states = () => Object.fromEntries(docker.registry().containers.map((c) => [c.service, c.state]));
+        const baseControl = {
+          exec: { [A]: [{ when: "web", stdout: "web ready\n" }, { when: "worker", stdout: "worker ready\n" }] },
+          logs: { [A]: { web: "web live\n", worker: "worker live\n" } },
+          logsHistory: { [A]: { web: "web hist\n", worker: "worker hist\n" } },
+          unhealthy: { [A]: ["worker"] },
+        };
+
+        // expected state of worker after each subcommand on worker, and of web after it on web (web starts running)
+        const WORKER_AFTER = {
+          stop: "exited", kill: "exited",
+          pause: workerState, unpause: workerState === "paused" ? "running" : "exited",
+          start: workerState === "exited" ? "running" : "paused",
+          exec: workerState, logs: workerState, cp: workerState, rm: workerState,
+        };
+        const WEB_AFTER = { stop: "exited", kill: "exited", pause: "paused", unpause: "running", start: "running", rm: "running", exec: "running", logs: "running", cp: "running" };
+
+        for (const sub of ["exec", "logs", "cp", "stop", "kill", "pause", "unpause", "start", "rm"]) {
+          // the exited service
+          seed(); docker.setControl(baseControl);
+          let r = run(sub, "worker");
+          if (sub === "exec") assert.deepEqual([r.status, r.stdout, /not running/.test(r.stderr)], [1, "", true], `${sub} worker`);
+          else {
+            assert.equal(r.status, 0, `${sub} worker: ${r.stderr}`);
+            assert.equal(r.stdout, sub === "logs" ? "worker hist\n" : "", `${sub} worker output`);
+          }
+          const expected = { web: "running", worker: WORKER_AFTER[sub] };
+          if (sub === "rm" && workerState === "exited") delete expected.worker;
+          assert.deepEqual(states(), expected, `${sub} worker: states`);
+
+          // the running service
+          seed(); docker.setControl(baseControl);
+          r = run(sub, "web");
+          assert.equal(r.status, 0, `${sub} web: ${r.stderr}`);
+          assert.equal(r.stdout, sub === "exec" ? "web ready\n" : sub === "logs" ? "web hist\nweb live\n" : "", `${sub} web output`);
+          assert.deepEqual(states(), { web: WEB_AFTER[sub], worker: workerState }, `${sub} web: states`);
+        }
+
+        // no service named: logs gather each service by its own state
+        seed(); docker.setControl(baseControl);
+        assert.equal(run("logs").stdout, "web hist\nweb live\nworker hist\n");
+
+        // ps reports each service's own state and health
+        const psRows = () => JSON.parse(run("ps").stdout).map((x) => [x.Service, x.State, x.Health]);
+        seed(); docker.setControl(baseControl);
+        assert.deepEqual(psRows(), [["web", "running", "healthy"], ["worker", workerState, ""]]);
+        docker.setControl({ unhealthy: { [A]: ["web"] } });
+        assert.deepEqual(psRows(), [["web", "running", "unhealthy"], ["worker", workerState, ""]]);
+
+        // failure injections are keyed by project and service: worker's reaches worker only, and never an exec that cannot run
+        for (const sub of ["logs", "cp", "stop", "start"]) {
+          seed(); docker.setControl({ ...baseControl, fail: { [A]: { [`worker:${sub}`]: { status: 9, stderr: "injected\n" } } } });
+          const hit = run(sub, "worker");
+          assert.deepEqual([hit.status, hit.stderr], [9, "injected\n"], `${sub} worker is injected`);
+          assert.deepEqual(states(), { web: "running", worker: workerState }, `${sub} worker injected: nothing changes`);
+          const miss = run(sub, "web");
+          assert.equal(miss.status, 0, `${sub} web is not injected: ${miss.stderr}`);
+        }
+        seed(); docker.setControl({ ...baseControl, fail: { [A]: { "worker:exec": { status: 9, stderr: "injected\n" } } } });
+        const execWorker = run("exec", "worker");
+        assert.deepEqual([execWorker.status, /not running/.test(execWorker.stderr)], [1, true]);
+        assert.equal(run("exec", "web").stdout, "web ready\n");
+        // another project never sees A's controls
+        docker.setRegistry({ ...docker.registry(), ...(() => { const r = docker.registry(); r.containers.push({ id: "bw", project: B, service: "worker", state: "running", health: "healthy" }); r.projects[B] = {}; return r; })() });
+        docker.setControl(baseControl);
+        assert.equal(run("exec", "worker", B).stdout, "ran\n");
+        assert.deepEqual(docker.violations(), []);
+      } finally {
+        docker.restore();
+      }
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+}
