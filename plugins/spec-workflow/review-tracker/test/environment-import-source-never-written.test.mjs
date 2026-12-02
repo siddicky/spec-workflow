@@ -221,6 +221,94 @@ test("P-6.3 the import writes nothing a source's git reads: its exclude through 
     assert.equal(stateOf(f.targetRecipe).kind, "absent", out);
   });
 
+  // in-process import with every readFileSync of a declared secret counted (by resolved identity)
+  const importCountingReads = (f, secretPath) => {
+    const secretReal = fs.realpathSync(secretPath);
+    let reads = 0;
+    const orig = fs.readFileSync;
+    fs.readFileSync = function (p, ...rest) {
+      try {
+        if ((typeof p === "string" || p instanceof URL) && fs.realpathSync(p) === secretReal) reads++;
+      } catch { /* a path that does not resolve is not the secret */ }
+      return orig.call(this, p, ...rest);
+    };
+    let out = "";
+    const sink = { write: (s) => { out += s; } };
+    let code;
+    const savedState = process.env.REVIEW_TRACKER_STATE_DIR;
+    process.env.REVIEW_TRACKER_STATE_DIR = f.state;
+    try {
+      code = importEnvironment({ argv: [f.target, "--from", f.source], stdout: sink, stderr: sink, env: process.env });
+    } finally {
+      fs.readFileSync = orig;
+      if (savedState === undefined) delete process.env.REVIEW_TRACKER_STATE_DIR;
+      else process.env.REVIEW_TRACKER_STATE_DIR = savedState;
+    }
+    return { code, out, reads };
+  };
+
+  await t.test("(m) the target's gitdir is spelled <d>/link/../gd: the import follows the native file, never the lexical one, and reads no declared secret", (u) => {
+    const f = fixture();
+    u.after(() => fs.rmSync(f.root, { recursive: true, force: true }));
+    // <root>/link -> <root>/elsewhere/deep, so link/../gd is <root>/elsewhere/gd natively and <root>/gd lexically (which is absent)
+    const deep = path.join(f.root, "elsewhere", "deep");
+    fs.mkdirSync(deep, { recursive: true });
+    fs.symlinkSync(deep, path.join(f.root, "link"));
+    const nativeGd = path.join(f.root, "elsewhere", "gd");
+    const lexicalGd = path.join(f.root, "gd");
+    fs.renameSync(path.join(f.target, ".git"), nativeGd);
+    fs.writeFileSync(path.join(f.target, ".git"), `gitdir: ${path.join(f.root, "link")}${path.sep}..${path.sep}gd\n`);
+    assert.equal(fs.existsSync(lexicalGd), false, "the lexical spelling names nothing");
+    // the path git reports is the native one: it holds no ".." component
+    const reported = git(f.target, "rev-parse", "--path-format=absolute", "--git-path", "info/exclude").trim();
+    assert.equal(reported.split(path.sep).includes(".."), false, reported);
+    assert.equal(fs.realpathSync(path.dirname(path.dirname(reported))), fs.realpathSync(nativeGd));
+    const nativeExclude = path.join(nativeGd, "info", "exclude");
+    const secret = path.join(f.source, "sdir", "exclude");
+    fs.mkdirSync(path.dirname(secret));
+    fs.writeFileSync(secret, "SECRET=1\n");
+    fs.writeFileSync(path.join(f.source, RECIPE_DIR, RECIPE_FILE), JSON.stringify(recipeFor({ secret_files: ["sdir/exclude"] })));
+
+    // (m1) the native exclude is a plain file of the target: the import proceeds and writes it, not anything at the lexical spelling
+    const ok = importCountingReads(f, secret);
+    assert.equal(ok.code, 0, ok.out);
+    assert.equal(ok.reads, 0, "the secret file was read");
+    assert.equal(fs.existsSync(lexicalGd), false, "nothing was written at the lexical spelling");
+    assert.match(fs.readFileSync(nativeExclude, "utf8"), new RegExp(`^/${RECIPE_DIR}/$`, "m"));
+    fs.rmSync(path.join(f.target, RECIPE_DIR), { recursive: true });
+
+    // (m2) the native gitdir's info is a symlink into the source directory holding the declared secret `exclude`: refused unread
+    fs.rmSync(path.join(nativeGd, "info"), { recursive: true });
+    fs.symlinkSync(path.dirname(secret), path.join(nativeGd, "info"));
+    const refused = importCountingReads(f, secret);
+    assert.equal(refused.code, 1, refused.out);
+    assert.equal(refused.reads, 0, "the secret file was read");
+    assert.doesNotMatch(refused.out, /SECRET=1/);
+    assert.equal(fs.existsSync(lexicalGd), false, "nothing was written at the lexical spelling");
+    assert.equal(stateOf(f.targetRecipe).kind, "absent", refused.out);
+    assert.equal(fs.readFileSync(secret, "utf8"), "SECRET=1\n", "the secret file is untouched");
+  });
+
+  await t.test("(n) a declared secret reached through a linked directory of the source, outside the checkout, is refused by identity, unread", (u) => {
+    const f = fixture();
+    u.after(() => fs.rmSync(f.root, { recursive: true, force: true }));
+    const outside = path.join(f.root, "outside");
+    fs.mkdirSync(outside);
+    const secret = path.join(outside, "exclude");
+    fs.writeFileSync(secret, "SECRET=1\n");
+    // the entry's directory is a link inside the source to a directory outside it, so only the identity comparison ties the exclude to it
+    fs.symlinkSync(outside, path.join(f.source, "keys"));
+    fs.writeFileSync(path.join(f.source, RECIPE_DIR, RECIPE_FILE), JSON.stringify(recipeFor({ secret_files: ["keys/exclude"] })));
+    fs.rmSync(path.join(f.target, ".git", "info"), { recursive: true });
+    fs.symlinkSync(outside, path.join(f.target, ".git", "info"));
+    const r = importCountingReads(f, secret);
+    assert.equal(r.code, 1, r.out);
+    assert.equal(r.reads, 0, "the secret file was read");
+    assert.match(r.out, /declared secret file keys\/exclude/, r.out);
+    assert.doesNotMatch(r.out, /SECRET=1/);
+    assert.equal(stateOf(f.targetRecipe).kind, "absent", r.out);
+  });
+
   await t.test("(h) as (d) with the link text spelling the target directory in upper case", (u) => {
     const f = fixture();
     u.after(() => fs.rmSync(f.root, { recursive: true, force: true }));
