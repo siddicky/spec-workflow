@@ -544,16 +544,13 @@ export function recipeTracked(repo, { resolved = false } = {}) {
 // itself: it must be a regular file.
 export function planExcludeRecipeDir(root, { strict = false } = {}) {
   const rel = `${RECIPE_DIR}/${RECIPE_FILE}`;
-  const ignored = gitExact(["check-ignore", "-q", "--", rel], { cwd: root, okExits: [1] });
-  if (!isGitAbsent(ignored)) return null;
-  const file = excludeFileOf(root);
-  // only ENOENT means absent; any other error (EACCES, EISDIR, ELOOP, EIO) throws, and nothing is written. Strict: the file
-  // itself must be a regular file (a symlink would be followed by the read and replaced by the rename). Not strict (the
-  // approval commands): read as before, through a symlink.
-  let existing;
-  let mode = null;
+  // strict (the import): the exclude file is checked with lstat before anything reads it (git's check-ignore included) and before
+  // the decision whether an update is needed, so no branch below can skip it: absent, or a regular file with exactly one link. A
+  // symlink would be followed by a read (possibly into a secret of the source) and replaced by the rename; a file with more than
+  // one link may be a file of the source (a listed secret) under a second name. Both are refused unread.
+  const file = excludeFileOf(root, { named: strict });
+  let st = null;
   if (strict) {
-    let st = null;
     try {
       st = fs.lstatSync(file);
     } catch (e) {
@@ -561,6 +558,17 @@ export function planExcludeRecipeDir(root, { strict = false } = {}) {
     }
     if (st && st.isSymbolicLink()) throw Object.assign(new Error(`${file} is a symlink`), { code: "ELOOP" });
     if (st && !st.isFile()) throw Object.assign(new Error(`${file} is not a regular file`), { code: "EISDIR" });
+    if (st && st.nlink > 1) {
+      throw Object.assign(new Error(`${file} has ${st.nlink} hard links; only an exclude file with one link is read`), { code: "EMLINK" });
+    }
+  }
+  const ignored = gitExact(["check-ignore", "-q", "--", rel], { cwd: root, okExits: [1] });
+  if (!isGitAbsent(ignored)) return null;
+  // only ENOENT means absent; any other error (EACCES, EISDIR, ELOOP, EIO) throws, and nothing is written. Not strict (the
+  // approval commands): read as before, through a symlink.
+  let existing;
+  let mode = null;
+  if (strict) {
     existing = st ? fs.readFileSync(file) : null;
     if (st) mode = st.mode & 0o7777;
   } else {
@@ -648,7 +656,15 @@ export function excludeRecipeDir(root, plan = planExcludeRecipeDir(root)) {
 
 // The repo's git exclude file, exactly as git names it. Throws AmbiguousGitOutput when git's answer cannot be read exactly
 // (never a trimmed or guessed path) and GitFailed when the query fails, so a caller can check this before it writes anything.
-export function excludeFileOf(root) {
+// { named: true }: the path as the git directory names it, with a symlink at the exclude file itself left as a symlink. git's
+// absolute form resolves that final link (it answers with the link's target), so a lstat of it would never see the link.
+export function excludeFileOf(root, { named = false } = {}) {
+  if (named) {
+    const n = gitValue(root, ["rev-parse", "--git-path", "info/exclude"]);
+    if (n.ambiguous) throw new AmbiguousGitOutput(root, "rev-parse --git-path info/exclude");
+    const abs = path.resolve(root, n.value);
+    return path.join(nativePath(path.dirname(abs)), path.basename(abs));
+  }
   const r = gitValue(root, ["rev-parse", "--path-format=absolute", "--git-path", "info/exclude"]);
   if (r.ambiguous) throw new AmbiguousGitOutput(root, "rev-parse --git-path info/exclude");
   if (!path.isAbsolute(r.value)) throw new AmbiguousGitOutput(root, "rev-parse --git-path info/exclude (not an absolute path)");
