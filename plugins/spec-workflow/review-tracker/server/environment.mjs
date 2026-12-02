@@ -419,6 +419,48 @@ function writeJson(file, data) {
   fs.renameSync(tmp, file);
 }
 
+// ---- import record: where an imported recipe came from (kept in the state dir, never in the recipe)
+
+// <stateRoot>/imports/<keyOf(repo)>.json, the approval record's key; { resolved: true } as for approvalFile
+export const importFile = (stateDir, repo, { resolved = false } = {}) =>
+  path.join(resolved ? String(stateDir) : stateRoot(stateDir), "imports", `${resolved ? sha256(repo) : keyOf(repo)}.json`);
+
+// opts.tmp names the staging file (the import command guards that name before its first write)
+// The bytes are staged exclusively, then published with a hard link (atomic, and it fails when a record is already there); a
+// record left by an earlier import is replaced by renaming the staged file over it. The staging file never outlives the call.
+export function writeImportRecord(stateDir, repo, record, opts = {}) {
+  const file = importFile(stateDir, repo, opts);
+  const tmp = opts.tmp ?? `${file}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`;
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(tmp, JSON.stringify(record, null, 2) + "\n", { flag: "wx" });
+  try {
+    try {
+      fs.linkSync(tmp, file);
+    } catch (e) {
+      if (e?.code !== "EEXIST") throw e;
+      fs.renameSync(tmp, file);
+      return record;
+    }
+    fs.unlinkSync(tmp);
+  } catch (e) {
+    try { fs.unlinkSync(tmp); } catch { /* the caller names what is left */ }
+    throw e;
+  }
+  return record;
+}
+
+// -> the stored record, or null when there is none (or it is not a JSON object)
+export function readImportRecord(stateDir, repo, opts) {
+  const record = readJson(importFile(stateDir, repo, opts));
+  return isObject(record) ? record : null;
+}
+
+// the stored approval record of repo, as written (sha256, approved_at), whether or not it matches the file; null when there is none
+export function readApprovalRecord(stateDir, repo, opts) {
+  const record = readJson(approvalFile(stateDir, repo, opts));
+  return isObject(record) && typeof record.sha256 === "string" ? { sha256: record.sha256, approved_at: record.approved_at } : null;
+}
+
 // -> { approved: true, recipe, sha256, path } or { approved: false, reason, detail, problems? }
 // reason: "no-file" | "invalid" | "no-record" | "hash-differs"
 export function approvedRecipe(stateDir, repo) {

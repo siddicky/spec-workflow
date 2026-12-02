@@ -20,7 +20,7 @@ import { isDeepStrictEqual } from "node:util";
 import { fileURLToPath } from "node:url";
 import {
   RECIPE_DIR, RECIPE_FILE, stateDirFor, recipeRoot, recipeRootInfo, recipeTracked, excludeRecipeDir, planExcludeRecipeDir, secretFilesOf,
-  approvalFile, AmbiguousGitOutput, GitFailed, gitExact, gitValue, isGitAbsent,
+  approvalFile, importFile, writeImportRecord, readApprovalRecord, AmbiguousGitOutput, GitFailed, gitExact, gitValue, isGitAbsent,
 } from "../server/environment.mjs";
 import { nativePath, readIfExists } from "../server/native-fs.mjs";
 
@@ -299,10 +299,15 @@ const insideIdentity = (a, dir) => {
 // writers follow. The recipe directory is listed whether or not it exists (a write lands inside it); each directory the writers
 // will create (recipeDirs, excludePlan.dirs) is listed by itself, because creating a directory can make a path that was dangling
 // resolve (a source exclude symlink pointing at a missing directory of the target).
-function writtenEntries({ dir, recipeDirs, targetRecipe, tmp, excludePlan }) {
+function writtenEntries({ dir, recipeDirs, targetRecipe, tmp, excludePlan, importRecord, importTmp }) {
   const entries = [{ path: dir, label: "the recipe directory" }];
   for (const d of recipeDirs) if (d !== dir) entries.push({ path: d, label: "a directory the import creates" });
   entries.push({ path: targetRecipe, label: "the recipe" }, { path: tmp, label: "the recipe's temp file" });
+  entries.push(
+    { path: path.dirname(importRecord), label: "the import record directory" },
+    { path: importRecord, label: "the import record" },
+    { path: importTmp, label: "the import record's temp file" },
+  );
   if (excludePlan !== null) {
     for (const d of excludePlan.dirs) entries.push({ path: d, label: "a directory the import creates for the git exclude file of the target" });
     entries.push(
@@ -425,7 +430,7 @@ export function importEnvironment({ argv, stdout, stderr, env = process.env }) {
     throw e;
   }
   if (typeof decided === "string") return refuse(decided);
-  const { target, targetRecipe, sourceRecipe, branch, out, fromBranch, dir, recipeDirs, tmp, excludePlan, missingSecrets } = decided;
+  const { target, source, stateDir, sourceBytes, importRecord, importTmp, targetRecipe, sourceRecipe, branch, out, fromBranch, dir, recipeDirs, tmp, excludePlan, missingSecrets } = decided;
 
   // 6. write: a temp file beside the recipe, then a hard link that fails when the recipe appeared meanwhile
   return write();
@@ -565,14 +570,16 @@ export function importEnvironment({ argv, stdout, stderr, env = process.env }) {
   // writer creates (the recipe directory, each missing ancestor of the exclude file). The writers create nothing else.
   const tmp = path.join(dir, `.${RECIPE_FILE}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`);
   const recipeDirs = dirNow ? [] : [dir];
-  const written = writtenEntries({ dir, recipeDirs, targetRecipe, tmp, excludePlan });
+  const importRecord = importFile(stateDir, target, { resolved: true });
+  const importTmp = `${importRecord}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`;
+  const written = writtenEntries({ dir, recipeDirs, targetRecipe, tmp, excludePlan, importRecord, importTmp });
   const conflict = sourceWriteConflict(written, source, target, sourceInfo);
   if (conflict) return refuse(`${conflict}; the import never writes into the source`);
 
   // the missing-secret-file report, decided here: an entry is present only when it is under the target without leaving it
   const missingSecrets = secretFilesOf(parsedResult).filter((entry) => !presentUnder(target, entry));
 
-  return { target, targetRecipe, sourceRecipe, branch, out, fromBranch, dir, recipeDirs, tmp, excludePlan, missingSecrets };
+  return { target, source, stateDir, sourceBytes: bytes, importRecord, importTmp, targetRecipe, sourceRecipe, branch, out, fromBranch, dir, recipeDirs, tmp, excludePlan, missingSecrets };
   }
 
   function write() {
@@ -662,8 +669,30 @@ export function importEnvironment({ argv, stdout, stderr, env = process.env }) {
     return fail(why, leftovers, "the recipe written was removed");
   }
 
-  // 7. report
+  // 7. the provenance record, in the state dir (never in the recipe, never for the source), only after the recipe is written and
+  // excluded. It is part of a successful import: when it cannot be written the recipe is removed (undo) and the import exits 1
+  // naming the record path and the error. The exclude edit is not rolled back (known issue KI-27).
   const hash = sha256(out);
+  try {
+    writeImportRecord(stateDir, target, {
+      target,
+      source,
+      source_sha256: sha256(sourceBytes),
+      source_approval: readApprovalRecord(stateDir, source, { resolved: true }),
+      imported_sha256: hash,
+      base_branch_from: fromBranch,
+      base_branch_to: branch,
+      imported_at: new Date().toISOString(),
+    }, { resolved: true, tmp: importTmp });
+  } catch (e) {
+    const why = `the import record ${importRecord} could not be written (${e.code ?? e.message})`;
+    const leftovers = undo({ recipe: true, temp: false });
+    const tempLeft = removeFile(importTmp);
+    if (tempLeft) leftovers.push(tempLeft);
+    return fail(why, leftovers, "the recipe written was removed");
+  }
+
+  // 8. report
   say(`Imported ${targetRecipe}`);
   say(`from ${sourceRecipe}`);
   say(`sha256 ${hash} (${hash.slice(0, 8)})`);
