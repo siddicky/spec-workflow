@@ -12,6 +12,7 @@
 // passes twice all fail. Usage errors exit 2.
 import { spawn } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -23,9 +24,9 @@ export function canonicalFile(name, cwd = process.cwd()) {
 }
 
 // -> { ok, problems, passed, total }
-// `file` is the input file the stream came from: node reports a file with no tests as one passing "test" named after the
-// file itself, so a stream whose only named test is the file counts as registering none.
-export function judgeTap(tap, pins, exitCode, file = null, cwd = process.cwd()) {
+// Judges TAP text only. Which input file registered tests is NOT read from this text: a file name inside a TAP label is
+// escaped (`#`, `\\`) and can hold a tab or newline, so the gate counts tests per file from structured events instead.
+export function judgeTap(tap, pins, exitCode) {
   const problems = [];
   if (exitCode !== 0) problems.push(`node exited ${exitCode}`);
   const lines = tap.split(/\r?\n/);
@@ -35,8 +36,6 @@ export function judgeTap(tap, pins, exitCode, file = null, cwd = process.cwd()) 
   const tests = lines.filter((l) => /^# tests \d+$/.test(l));
   if (!tests.length || tests.some((l) => l === "# tests 0")) problems.push("the TAP stream registers no tests");
   const named = lines.map((l) => /^\s*ok \d+ - (.*)$/.exec(l)).filter(Boolean).map((m) => m[1]);
-  const self = file === null ? null : canonicalFile(file, cwd);
-  if (self !== null && !named.some((name) => canonicalFile(name, cwd) !== self)) problems.push("the file registers no tests");
   const passing = named.filter((name) => !/#\s*(SKIP|TODO)\b/i.test(name));
   let passed = 0;
   for (const pin of pins) {
@@ -55,21 +54,35 @@ export function requirePins({ pins, files, stdout = process.stdout, stderr = pro
   // a nested `node --test` must not believe it is a child of the runner that started this gate
   const env = { ...process.env };
   delete env.NODE_TEST_CONTEXT;
+  const reporter = fileURLToPath(new URL("./pin-events-reporter.mjs", import.meta.url));
+  // node reports a file with no tests as one passing "test" whose name is the file itself; the runner holds both the
+  // name and the `file` field as raw strings, so comparing the two fields of one event needs no path or TAP parsing.
+  const registersTests = (events) => events.some((e) => e.name !== e.file);
   const runOne = (file) => new Promise((resolve) => {
-    const child = spawn(process.execPath, ["--test", "--test-reporter=tap", canonicalFile(file, cwd)], { cwd, env, stdio: ["ignore", "pipe", "pipe"] });
+    const eventsDir = fs.mkdtempSync(path.join(os.tmpdir(), "require-pins-"));
+    const eventsFile = path.join(eventsDir, "events.jsonl");
+    const args = ["--test", "--test-reporter=tap", "--test-reporter-destination=stdout", `--test-reporter=${reporter}`, `--test-reporter-destination=${eventsFile}`, canonicalFile(file, cwd)];
+    const child = spawn(process.execPath, args, { cwd, env, stdio: ["ignore", "pipe", "pipe"] });
     let tap = "";
+    const done = (code) => {
+      let events = [];
+      try { events = fs.readFileSync(eventsFile, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)); } catch { /* no events: no tests */ }
+      fs.rmSync(eventsDir, { recursive: true, force: true });
+      resolve({ file, tap, code, events });
+    };
     child.stdout.on("data", (c) => { tap += c; stdout.write(c); });
     child.stderr.on("data", (c) => stderr.write(c));
-    child.on("error", (err) => resolve({ file, tap, code: `error: ${err.message}` }));
-    child.on("close", (code, signal) => resolve({ file, tap, code: signal ? `signal ${signal}` : code }));
+    child.on("error", (err) => done(`error: ${err.message}`));
+    child.on("close", (code, signal) => done(signal ? `signal ${signal}` : code));
   });
   return (async () => {
     const problems = [];
     let combined = "";
     for (const file of files) {
       const r = await runOne(file);
-      const own = judgeTap(r.tap, [], r.code, file, cwd);
+      const own = judgeTap(r.tap, [], r.code);
       for (const p of own.problems) problems.push(`${file}: ${p}`);
+      if (!registersTests(r.events)) problems.push(`${file}: the file registers no tests`);
       combined += `${r.tap}\n`;
     }
     // the pins are judged on the combined stream; per-file exit codes and summaries were judged above
