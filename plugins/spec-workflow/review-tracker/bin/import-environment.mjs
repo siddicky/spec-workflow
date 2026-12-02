@@ -311,11 +311,14 @@ function sourceWriteConflict(written, source, target) {
     .map((d) => ({ path: d, what: "git directory", id: resolveIdentity(d) }));
   const excludePath = gitPath("info/exclude");
   const exclude = { path: excludePath, id: resolveIdentity(excludePath) };
+  // git follows a symlinked exclude and names its target; the file the source's git dir holds under that name is named too
+  const excludeName = path.join(path.dirname(gitPath("objects")), "info", "exclude");
+  const excludeShown = excludeName === excludePath ? excludePath : `${excludeName} (git reads ${excludePath})`;
   // git names the file a symlinked exclude points at, so the reason also names the source's git directory it protects
   const protects = `; the source's git directory is ${gitDirs.map((d) => d.path).join(" and ")}`;
   for (const w of written) {
     const id = resolveIdentity(w.path);
-    if (sameIdentity(id, exclude.id)) return `${w.label} ${w.path} lies inside the source: it is the source's own exclude file ${exclude.path}${protects}`;
+    if (sameIdentity(id, exclude.id)) return `${w.label} ${w.path} lies inside the source: it is the source's own exclude file ${excludeShown}${protects}`;
     for (const d of gitDirs) {
       if (insideIdentity(id, d.id)) return `${w.label} ${w.path} lies inside the source's ${d.what} ${d.path}${protects}`;
     }
@@ -545,7 +548,7 @@ export function importEnvironment({ argv, stdout, stderr, env = process.env }) {
   if (excludePlan !== null) {
     written.push(
       { path: excludePlan.file, label: "the git exclude file of the target" },
-      { path: `${excludePlan.file}.${process.pid}.tmp`, label: "the exclude file's temp file" },
+      { path: excludePlan.tmp, label: "the exclude file's temp file" },
     );
   }
   const conflict = sourceWriteConflict(written, source, target);

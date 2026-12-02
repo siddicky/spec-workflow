@@ -492,6 +492,8 @@ export function planExcludeRecipeDir(root, { strict = false } = {}) {
     existing,
     mode,
     content: Buffer.concat([current, Buffer.from(`${sep}/${RECIPE_DIR}/\n`, "utf8")]),
+    // the staging file's name, decided once with the plan so a caller can check the exact path before the first write
+    tmp: `${file}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`,
   };
 }
 
@@ -501,7 +503,7 @@ export function applyExcludePlan(plan) {
   if (plan === null) return false;
   const { file, existing, mode, content } = plan;
   if (existing === null) fs.mkdirSync(path.dirname(file), { recursive: true });
-  const tmp = `${file}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`;
+  const tmp = plan.tmp ?? `${file}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`;
   // One exclusive create writes the whole file: the path is never opened a second time, so a writer that replaces it after
   // the create cannot make this run write through (or later remove) a file it did not create. A new file keeps the existing
   // file's permission bits (as far as the process umask allows) at creation, with no later path-based chmod.
