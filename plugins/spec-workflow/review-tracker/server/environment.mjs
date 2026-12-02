@@ -468,10 +468,9 @@ export function writeImportRecord(stateDir, repo, record, opts = {}) {
       try {
         remove(name);
       } catch (err) {
-        // a directory that is not empty holds something that is not this call's: it stays and is not a leftover
-        if (err?.code !== "ENOENT" && err?.code !== "ENOTEMPTY" && err?.code !== "EEXIST") {
-          left.push(`${name} could not be removed (${err?.code ?? err?.message})`);
-        }
+        // only ENOENT means already gone; any other result (ENOTEMPTY included: the directory stays, this call does not empty
+        // it) leaves the path behind and it is named
+        if (err?.code !== "ENOENT") left.push(`${name} could not be removed (${err?.code ?? err?.message})`);
       }
     };
     // a record this call linked into place is taken back out (link refuses an existing file, so it is this call's own)
