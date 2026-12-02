@@ -147,14 +147,18 @@ function relPath(raw) {
   return value;
 }
 
-function stepProblems(feature, section, step, index, names) {
+// Every check below is independent of every other: no check is skipped, short-circuited or turned into an else-branch
+// because another one failed. A uniqueness check runs on the raw value, whatever its format.
+function stepProblems(feature, section, step, index, names, rawFeatureId) {
   const label = (name) => `${feature} ${section}[${name ?? index}]`;
   if (!isObject(step)) return [`${label()}: a step must be an object`];
   const where = label(typeof step.name === "string" ? step.name : undefined);
   const problems = unknownKeys(step, STEP_SECTION_KEYS[section], where);
   if (typeof step.name !== "string" || !ID.test(step.name)) problems.push(`${where}: name must match ${ID}`);
-  else if (names.has(step.name)) problems.push(`${where}: duplicate step name ${JSON.stringify(step.name)} in feature ${feature}`);
-  else names.add(step.name);
+  if (typeof step.name === "string") {
+    if (names.has(step.name)) problems.push(`${where}: duplicate step name ${JSON.stringify(step.name)} in feature ${feature}`);
+    names.add(step.name);
+  }
   const { kind, phase, effect } = step;
   // one independent check per field: claimCheckProblem stops at its first problem, so it only decides single fields here
   const fieldProblem = (field, message) => {
@@ -172,6 +176,16 @@ function stepProblems(feature, section, step, index, names) {
   fieldProblem("timeout_sec", "timeout_sec must be an integer from 1 through 600");
   fieldProblem("artifact_path", "artifact_path must be a non-empty path of at most 1000 characters inside the verification service, with no \"..\" or control characters");
   fieldProblem("level", `level must be one of ${CHECK_LEVELS.join(", ")}`);
+  // the claim id OrbStack receives is composed from two manifest fields: the runtime's own validator decides it
+  if (typeof rawFeatureId === "string" && typeof step.name === "string") {
+    try {
+      if (claimCheckProblem({ ...VALID_CLAIM_FIELDS, claim: `${rawFeatureId}.${step.name}` })) {
+        problems.push(`${where}: the claim id ${JSON.stringify(`${rawFeatureId}.${step.name}`)} (<feature>.<step>) is rejected by OrbStack (at most 128 characters from letters, digits and _ . : / -)`);
+      }
+    } catch (e) {
+      problems.push(`${where}: the claim id could not be checked: ${safeString(e?.message)}`);
+    }
+  }
   if (section === "drive") {
     if (kind === undefined) problems.push(`${where}: a drive step needs a kind (${DRIVE_KINDS.join(" or ")})`);
     else if (!DRIVE_KINDS.includes(kind)) problems.push(`${where}: kind must be ${DRIVE_KINDS.join(" or ")}`);
@@ -203,8 +217,13 @@ function featureShapeProblems(feature, entry, index) {
   if (Object.hasOwn(entry, "helpers")) {
     if (!Array.isArray(entry.helpers)) problems.push(`feature ${id}: helpers must be a list`);
     else {
+      const helperPaths = new Set();
       entry.helpers.forEach((h, i) => {
         if (!isObject(h)) return problems.push(`feature ${id} helpers[${i}]: must be an object`);
+        if (typeof h.path === "string") {
+          if (helperPaths.has(h.path)) problems.push(`feature ${id} helpers[${i}]: duplicate helper path ${JSON.stringify(h.path)}`);
+          helperPaths.add(h.path);
+        }
         problems.push(...unknownKeys(h, HELPER_KEYS, `feature ${id} helpers[${i}]`));
         if (!nonEmptyString(h.path)) problems.push(`feature ${id} helpers[${i}]: path must be a non-empty string`);
         if (typeof h.sha256 !== "string" || !HEX64.test(h.sha256)) problems.push(`feature ${id} helpers[${i}]: sha256 must be 64 hex characters`);
@@ -239,7 +258,7 @@ function featureShapeProblems(feature, entry, index) {
     }
     sections[section] = entry[section];
     entry[section].forEach((step, i) => {
-      problems.push(...stepProblems(id, section, step, i, names));
+      problems.push(...stepProblems(id, section, step, i, names, entry.id));
       if (isObject(step) && nonEmptyString(step.service) && !services.includes(step.service)) {
         problems.push(`feature ${id} ${section}[${typeof step.name === "string" ? step.name : i}]: service ${JSON.stringify(step.service)} is not in launch.services`);
       }
@@ -292,34 +311,39 @@ function featureFileProblems(root, entry, recipe, index) {
   const mapDir = path.join(root, MAP_DIR);
   if (typeof entry.procedure_doc === "string" && entry.procedure_doc) {
     const doc = path.resolve(mapDir, entry.procedure_doc);
-    if (path.isAbsolute(entry.procedure_doc) || !inside(path.resolve(mapDir), doc)) problems.push(`feature ${id}: procedure_doc ${JSON.stringify(entry.procedure_doc)} is outside ${MAP_DIR}`);
-    else if (!isFile(doc)) problems.push(`feature ${id}: procedure_doc ${JSON.stringify(entry.procedure_doc)} is missing`);
-    else if (!inside(real(mapDir), real(doc))) problems.push(`feature ${id}: procedure_doc ${JSON.stringify(entry.procedure_doc)} is outside ${MAP_DIR}`);
+    const lexicallyOutside = path.isAbsolute(entry.procedure_doc) || !inside(path.resolve(mapDir), doc);
+    const present = isFile(doc);
+    if (lexicallyOutside) problems.push(`feature ${id}: procedure_doc ${JSON.stringify(entry.procedure_doc)} is outside ${MAP_DIR}`);
+    if (!present) problems.push(`feature ${id}: procedure_doc ${JSON.stringify(entry.procedure_doc)} is missing`);
+    if (present && !lexicallyOutside && !inside(real(mapDir), real(doc))) problems.push(`feature ${id}: procedure_doc ${JSON.stringify(entry.procedure_doc)} is outside ${MAP_DIR}`);
   }
   const realRoot = real(root);
-  for (const [i, helper] of (Array.isArray(entry.helpers) ? entry.helpers : []).entries()) {
+  const seenHelpers = new Set();
+  for (const helper of Array.isArray(entry.helpers) ? entry.helpers : []) {
     if (!isObject(helper) || !nonEmptyString(helper.path)) continue;
+    if (seenHelpers.has(helper.path)) continue; // the duplicate is reported by the shape checks; its file checks are identical
+    seenHelpers.add(helper.path);
     const where = `feature ${id} helper ${helper.path}`;
     const rel = relPath(helper.path);
-    if (rel === null || !inside(path.resolve(root), path.resolve(root, rel))) {
+    const file = rel === null ? null : path.resolve(root, rel);
+    const lexicallyOutside = file === null || !inside(path.resolve(root), file);
+    if (lexicallyOutside) {
       problems.push(`${where}: path is outside the repo`);
-      continue;
+      continue; // no repo-relative path exists to look up, read or ask git about
     }
-    const file = path.resolve(root, rel);
-    let bytes;
-    try {
-      if (!inside(realRoot, real(file))) {
-        problems.push(`${where}: path is outside the repo`);
-        continue;
+    // existence, containment, tracking and digest are four independent checks of the same file
+    let bytes = null;
+    if (!inside(realRoot, real(file))) problems.push(`${where}: path is outside the repo`);
+    else {
+      try {
+        bytes = fs.readFileSync(file);
+      } catch {
+        problems.push(`${where}: file is missing`);
       }
-      bytes = fs.readFileSync(file);
-    } catch {
-      problems.push(`${where}: file is missing`);
-      continue;
     }
     const tracked = git(root, ["ls-files", "--error-unmatch", "--", rel]).status === 0 && git(root, ["cat-file", "-e", `HEAD:${rel}`]).status === 0;
     if (!tracked) problems.push(`${where}: file is not tracked at HEAD`);
-    if (typeof helper.sha256 === "string" && HEX64.test(helper.sha256) && sha256(bytes) !== helper.sha256) problems.push(`${where}: sha256 does not match the file's bytes`);
+    if (bytes !== null && typeof helper.sha256 === "string" && HEX64.test(helper.sha256) && sha256(bytes) !== helper.sha256) problems.push(`${where}: sha256 does not match the file's bytes`);
   }
   if (recipe && Array.isArray(entry.launch?.services)) {
     for (const name of entry.launch.services) {

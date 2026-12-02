@@ -103,6 +103,28 @@ test("P-1.1 validateMap accepts the fixture's manifest and names the feature in 
   assert.deepEqual(validateMap(h.repo, readOnly), []);
 });
 
+test("validateMap runs each file check and each uniqueness check on its own: an absent, untracked, mis-hashed or repeated helper reports every fault", () => {
+  const h = fresh();
+  fs.writeFileSync(path.join(h.repo, "vmap", "untracked.mjs"), "// not committed\n");
+  const m = clone(h.manifest);
+  feature(m).helpers.push(
+    { path: "vmap/untracked.mjs", sha256: "0".repeat(64) }, // present, untracked, wrong digest
+    { path: "vmap/untracked.mjs", sha256: "0".repeat(64) }, // repeated
+    { path: "vmap/never-written.mjs", sha256: "0".repeat(64) }, // absent and untracked
+  );
+  const text = validateMap(h.repo, m).join("\n");
+  assert.match(text, /vmap\/untracked\.mjs: file is not tracked at HEAD/);
+  assert.match(text, /vmap\/untracked\.mjs: sha256 does not match/);
+  assert.match(text, /duplicate helper path "vmap\/untracked\.mjs"/);
+  assert.match(text, /vmap\/never-written\.mjs: file is missing/);
+  assert.match(text, /vmap\/never-written\.mjs: file is not tracked at HEAD/);
+  // a malformed name that repeats is both malformed and a duplicate
+  const n = clone(h.manifest);
+  feature(n).doctor[0].name = "Bad Name";
+  feature(n).cleanup[0].name = "Bad Name";
+  assert.match(validateMap(h.repo, n).join("\n"), /duplicate step name "Bad Name"/);
+});
+
 test("validateMap names the step and collects every problem instead of stopping at the first", () => {
   const h = fresh();
   const m = clone(h.manifest);
