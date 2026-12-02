@@ -175,12 +175,88 @@ test("validateMap collects a problem for a wrong type in every manifest field an
     /id must match/, /title must be/, /covers must be/, /source_paths must be/, /procedure_doc .* is outside/,
     /helpers\[0\]: path must be/, /helpers\[0\]: sha256 must be/, /helpers\[2\]: must be an object/, /helper \.\.\/outside\.mjs: path is outside the repo/,
     /launch\.services must be/, /side_effects\.none must be/, /side_effects: unknown key "extra"/,
-    /doctor\[0\]: name must match/, /doctor\[0\]: timeout_sec must be/, /doctor\[1\]: claim, service, argv/, /doctor\[2\]: a step must be an object/,
+    /doctor\[0\]: name must match/, /doctor\[0\]: timeout_sec must be/, /doctor\[1\]: service must be/, /doctor\[2\]: a step must be an object/,
     /drive\[0\]: name must match/, /drive\[0\]: kind must be/, /evidence\[0\]: kind must be/, /evidence\[0\]: phase must be/,
     /evidence\[1\]: a step must be an object/, /cleanup must be a list of steps/, /evidence needs at least one visible step/,
   ]) assert.match(text, re);
   assert.doesNotThrow(() => loadMap(h.repo));
   assert.doesNotThrow(() => { const w = clone(h.manifest); feature(w).helpers[0].path = hostile; feature(w).procedure_doc = hostile; writeMap(h.repo, w); loadMap(h.repo); });
+});
+
+test("validateMap reports each malformed step field as its own problem naming that field, alone and all at once", () => {
+  const h = fresh();
+  const bad = { service: 42, argv: 42, expected: 42, observation: 42, timeout_sec: "120", artifact_path: 42, level: 42 };
+  const sectionExtras = {
+    doctor: {},
+    cleanup: {},
+    drive: { kind: "bogus" },
+    evidence: { kind: "bogus", phase: "bogus", effect: 7 },
+  };
+  for (const section of ["doctor", "drive", "evidence", "cleanup"]) {
+    const name = feature(h.manifest)[section][0].name;
+    const where = `${FIXTURE_FEATURE} ${section}[${name}]`;
+    const own = (over, label = where) => {
+      const m = clone(h.manifest);
+      Object.assign(feature(m)[section][0], over);
+      return validateMap(h.repo, m).filter((p) => p.startsWith(label));
+    };
+    const fields = { ...bad, ...sectionExtras[section] };
+    for (const [field, value] of Object.entries(fields)) {
+      const problems = own({ [field]: value });
+      assert.equal(problems.length, 1, `${section}.${field} alone: ${JSON.stringify(problems)}`);
+      assert.match(problems[0], new RegExp(`\\b${field}\\b`), `${section}.${field}`);
+    }
+    const all = own(fields);
+    for (const field of Object.keys(fields)) assert.ok(all.some((p) => new RegExp(`\\b${field}\\b`).test(p)), `${section}: ${field} missing from ${JSON.stringify(all)}`);
+    // a malformed name does not hide the other fields either
+    const named = own({ ...fields, name: 7 }, `${FIXTURE_FEATURE} ${section}[0]`);
+    assert.ok(named.some((p) => /name must match/.test(p)));
+    for (const field of Object.keys(fields)) assert.ok(named.some((p) => new RegExp(`\\b${field}\\b`).test(p)), `${section}: ${field} hidden by a bad name`);
+  }
+});
+
+test("validateMap treats a missing or malformed section as empty and still reports every coverage requirement", () => {
+  const h = fresh();
+  const notLists = [false, 42, "x", null, {}];
+  const problemsOf = (mutate) => {
+    const m = clone(h.manifest);
+    mutate(feature(m));
+    return validateMap(h.repo, m).filter((p) => p.includes(`feature ${FIXTURE_FEATURE}`)).join("\n");
+  };
+  for (const value of [...notLists, undefined]) {
+    const set = (f, key) => { if (value === undefined) delete f[key]; else f[key] = value; };
+    const label = JSON.stringify(value);
+    // evidence: the section problem (when present) and both coverage problems
+    const evidence = problemsOf((f) => { set(f, "evidence"); delete f.side_effects; });
+    if (value !== undefined) assert.match(evidence, /evidence must be a list of steps/, `evidence=${label}`);
+    else assert.match(evidence, /missing evidence/, "evidence deleted");
+    assert.match(evidence, /evidence needs at least one visible step/, `evidence=${label}`);
+    assert.match(evidence, /evidence needs a side_effect step, or side_effects\.none/, `evidence=${label}`);
+    // drive and doctor: an empty section
+    for (const section of ["drive", "doctor"]) {
+      const text = problemsOf((f) => set(f, section));
+      assert.match(text, new RegExp(`${section} must have at least one step`), `${section}=${label}`);
+      if (value !== undefined) assert.match(text, new RegExp(`${section} must be a list of steps`), `${section}=${label}`);
+    }
+    // launch: its own problem, and every step's service is unlaunched
+    const launch = problemsOf((f) => set(f, "launch"));
+    assert.match(launch, value === undefined ? /missing launch/ : label === "{}" ? /launch\.services must be a non-empty list/ : /launch must be an object/, `launch=${label}`);
+    assert.match(launch, /doctor\[helper-ready\]: service "app" is not in launch\.services/, `launch=${label}`);
+    // side_effects malformed: the side-effect coverage is still demanded when no side_effect step exists
+    const side = problemsOf((f) => { set(f, "side_effects"); f.evidence = f.evidence.filter((s) => s.kind !== "side_effect"); });
+    if (value !== undefined && label !== "{}") assert.match(side, /side_effects must be an object/, `side_effects=${label}`);
+    assert.match(side, /evidence needs a side_effect step, or side_effects\.none/, `side_effects=${label}`);
+    // cleanup: the section problem alone
+    if (value !== undefined) assert.match(problemsOf((f) => set(f, "cleanup")), /cleanup must be a list of steps/, `cleanup=${label}`);
+  }
+  // a helper that is untracked and has a wrong digest reports both
+  const h2 = fresh();
+  const m = clone(h2.manifest);
+  feature(m).helpers = [{ path: "vmap/untracked.mjs", sha256: "0".repeat(64) }];
+  write(path.join(h2.repo, "vmap/untracked.mjs"), "x\n");
+  const text = validateMap(h2.repo, m).join("\n");
+  assert.match(text, /untracked\.mjs: file is not tracked at HEAD/);
+  assert.match(text, /untracked\.mjs: sha256 does not match/);
 });
 
 test("validateMap refuses unknown keys at feature, step, helper, launch and side_effects level and an empty drive", () => {

@@ -15,7 +15,7 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { loadRecipe, recipeRoot } from "./environment.mjs";
-import { claimCheckProblem } from "./orbstack.mjs";
+import { claimCheckProblem, CHECK_LEVELS } from "./orbstack.mjs";
 import { withFileLock } from "./workspace.mjs";
 
 export const MAP_DIR = ".spec-ralph/verification";
@@ -34,6 +34,8 @@ const STEP_SECTION_KEYS = {
   drive: [...BASE_STEP_KEYS, "kind"],
   evidence: [...BASE_STEP_KEYS, "kind", "phase", "effect"],
 };
+// a claim whose every field is valid: fieldProblem swaps in one field of a step at a time
+const VALID_CLAIM_FIELDS = { claim: "feature.step", service: "app", argv: ["true"], expected: "ok", observation: "ok", timeout_sec: 120 };
 const HELPER_KEYS = ["path", "sha256"];
 const LAUNCH_KEYS = ["services"];
 const SIDE_EFFECT_KEYS = ["none"];
@@ -153,15 +155,23 @@ function stepProblems(feature, section, step, index, names) {
   if (typeof step.name !== "string" || !ID.test(step.name)) problems.push(`${where}: name must match ${ID}`);
   else if (names.has(step.name)) problems.push(`${where}: duplicate step name ${JSON.stringify(step.name)} in feature ${feature}`);
   else names.add(step.name);
-  const claim = `${feature}.${typeof step.name === "string" ? step.name : `step${index}`}`;
   const { kind, phase, effect } = step;
-  try {
-    const { service, argv, expected, observation, timeout_sec, level, artifact_path } = step;
-    const claimProblem = claimCheckProblem({ claim, service, argv, expected, observation, timeout_sec, level, artifact_path });
-    if (claimProblem) problems.push(`${where}: ${claimProblem}`);
-  } catch (e) {
-    problems.push(`${where}: the step could not be checked: ${safeString(e?.message)}`);
-  }
+  // one independent check per field: claimCheckProblem stops at its first problem, so it only decides single fields here
+  const fieldProblem = (field, message) => {
+    try {
+      const probe = { ...VALID_CLAIM_FIELDS, [field]: step[field] };
+      if (claimCheckProblem(probe)) problems.push(`${where}: ${message}`);
+    } catch (e) {
+      problems.push(`${where}: ${field} could not be checked: ${safeString(e?.message)}`);
+    }
+  };
+  fieldProblem("service", "service must be a service name (letters, digits, _ . -)");
+  fieldProblem("argv", "argv must be a non-empty list of strings with no NUL characters");
+  fieldProblem("expected", "expected must be one non-empty line of at most 1000 characters");
+  fieldProblem("observation", "observation must be a non-empty string of at most 1000 characters");
+  fieldProblem("timeout_sec", "timeout_sec must be an integer from 1 through 600");
+  fieldProblem("artifact_path", "artifact_path must be a non-empty path of at most 1000 characters inside the verification service, with no \"..\" or control characters");
+  fieldProblem("level", `level must be one of ${CHECK_LEVELS.join(", ")}`);
   if (section === "drive") {
     if (kind === undefined) problems.push(`${where}: a drive step needs a kind (${DRIVE_KINDS.join(" or ")})`);
     else if (!DRIVE_KINDS.includes(kind)) problems.push(`${where}: kind must be ${DRIVE_KINDS.join(" or ")}`);
@@ -201,12 +211,13 @@ function featureShapeProblems(feature, entry, index) {
       });
     }
   }
-  const services = isObject(entry.launch) && Array.isArray(entry.launch.services) ? entry.launch.services : null;
+  // a malformed launch lists no services: every step's service is then reported as not launched
+  const services = isObject(entry.launch) && Array.isArray(entry.launch.services) ? entry.launch.services : [];
   if (Object.hasOwn(entry, "launch")) {
     if (!isObject(entry.launch)) problems.push(`feature ${id}: launch must be an object`);
     else {
       problems.push(...unknownKeys(entry.launch, LAUNCH_KEYS, `feature ${id} launch`));
-      if (!services || !services.length || services.some((s) => !nonEmptyString(s))) problems.push(`feature ${id}: launch.services must be a non-empty list of service names`);
+      if (!Array.isArray(entry.launch.services) || !services.length || services.some((s) => !nonEmptyString(s))) problems.push(`feature ${id}: launch.services must be a non-empty list of service names`);
     }
   }
   if (Object.hasOwn(entry, "side_effects")) {
@@ -217,8 +228,10 @@ function featureShapeProblems(feature, entry, index) {
     }
   }
   const names = new Set();
+  // a missing or malformed section counts as an empty one for every coverage check below
   const sections = {};
   for (const section of ["doctor", "drive", "evidence", "cleanup"]) {
+    sections[section] = [];
     if (!Object.hasOwn(entry, section)) continue;
     if (!Array.isArray(entry[section])) {
       problems.push(`feature ${id}: ${section} must be a list of steps`);
@@ -227,24 +240,22 @@ function featureShapeProblems(feature, entry, index) {
     sections[section] = entry[section];
     entry[section].forEach((step, i) => {
       problems.push(...stepProblems(id, section, step, i, names));
-      if (isObject(step) && services && nonEmptyString(step.service) && !services.includes(step.service)) {
+      if (isObject(step) && nonEmptyString(step.service) && !services.includes(step.service)) {
         problems.push(`feature ${id} ${section}[${typeof step.name === "string" ? step.name : i}]: service ${JSON.stringify(step.service)} is not in launch.services`);
       }
     });
   }
-  if (sections.doctor && !sections.doctor.length) problems.push(`feature ${id}: doctor must have at least one step`);
-  if (sections.drive && !sections.drive.length) problems.push(`feature ${id}: drive must have at least one step`);
-  if (sections.evidence) {
-    const steps = sections.evidence.filter(isObject);
-    if (!steps.some((s) => s.kind === "visible")) problems.push(`feature ${id}: evidence needs at least one visible step`);
-    const sideEffects = steps.filter((s) => s.kind === "side_effect");
-    const none = isObject(entry.side_effects) && nonEmptyString(entry.side_effects.none);
-    if (!sideEffects.length && !none) problems.push(`feature ${id}: evidence needs a side_effect step, or side_effects.none with the reason there is none`);
-    const effects = [...new Set(sideEffects.map((s) => s.effect).filter((e) => typeof e === "string"))];
-    for (const effect of effects) {
-      for (const phase of EVIDENCE_PHASES) {
-        if (!sideEffects.some((s) => s.effect === effect && s.phase === phase)) problems.push(`feature ${id}: side effect ${JSON.stringify(effect)} has no ${phase} step`);
-      }
+  if (!sections.doctor.length) problems.push(`feature ${id}: doctor must have at least one step`);
+  if (!sections.drive.length) problems.push(`feature ${id}: drive must have at least one step`);
+  const evidence = sections.evidence.filter(isObject);
+  if (!evidence.some((s) => s.kind === "visible")) problems.push(`feature ${id}: evidence needs at least one visible step`);
+  const sideEffects = evidence.filter((s) => s.kind === "side_effect");
+  const none = isObject(entry.side_effects) && nonEmptyString(entry.side_effects.none);
+  if (!sideEffects.length && !none) problems.push(`feature ${id}: evidence needs a side_effect step, or side_effects.none with the reason there is none`);
+  const effects = [...new Set(sideEffects.map((s) => s.effect).filter((e) => typeof e === "string"))];
+  for (const effect of effects) {
+    for (const phase of EVIDENCE_PHASES) {
+      if (!sideEffects.some((s) => s.effect === effect && s.phase === phase)) problems.push(`feature ${id}: side effect ${JSON.stringify(effect)} has no ${phase} step`);
     }
   }
   return problems;
@@ -308,7 +319,7 @@ function featureFileProblems(root, entry, recipe, index) {
     }
     const tracked = git(root, ["ls-files", "--error-unmatch", "--", rel]).status === 0 && git(root, ["cat-file", "-e", `HEAD:${rel}`]).status === 0;
     if (!tracked) problems.push(`${where}: file is not tracked at HEAD`);
-    else if (typeof helper.sha256 === "string" && HEX64.test(helper.sha256) && sha256(bytes) !== helper.sha256) problems.push(`${where}: sha256 does not match the file's bytes`);
+    if (typeof helper.sha256 === "string" && HEX64.test(helper.sha256) && sha256(bytes) !== helper.sha256) problems.push(`${where}: sha256 does not match the file's bytes`);
   }
   if (recipe && Array.isArray(entry.launch?.services)) {
     for (const name of entry.launch.services) {
