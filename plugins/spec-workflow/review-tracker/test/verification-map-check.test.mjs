@@ -395,6 +395,18 @@ test("P-1.2 featureHash changes with the entry, the procedure doc bytes and a he
   assert.equal(before, base);
 });
 
+// a listed source file that was deleted after the credited revision makes the feature stale, never invalid
+test("a credited feature whose source file is deleted in a later commit is stale and the map stays valid", () => {
+  const h = fresh();
+  recordCredit(h.stateDir, h.repo, { execution_id: finish(h), expect: sha8(h) });
+  assert.equal(featureStatus(h.stateDir, h.repo)[0].status, "credited");
+  const source = loadMap(h.repo).features[0].entry.source_paths[0];
+  fs.rmSync(path.join(h.repo, source));
+  git(h.repo, "commit", "-qam", "delete the source file");
+  assert.equal(featureStatus(h.stateDir, h.repo)[0].status, "stale");
+  assert.deepEqual(validateMap(h.repo, loadMap(h.repo).map ?? readMap(h.repo)).filter((p) => p.includes(source)), []);
+});
+
 // ---- P-1.3
 
 test("P-1.3 featureStatus is draft, credited, draft after an edit, and stale when a source path changes after the credited revision", () => {
@@ -856,6 +868,11 @@ test("P-1.8 require-pins exits 1 for zero tests, a skipped pin, a pin passing tw
   assert.equal(judgeTap(tap.replace("# fail 0", ""), PINS, 0).ok, false);
   assert.equal(judgeTap(tap.replace("P-9.1 fixture", "P-9.10 fixture"), PINS, 0).ok, false, "P-9.10 is not P-9.1");
   assert.equal(judgeTap(`${tap}\n    ok 9 - P-9.1 nested`, PINS, 0).ok, false, "a nested duplicate counts");
+
+  // node TAP-escapes `#` in a file name: a zero-test file named with one still fails beside a passing file
+  const escaped = gate([file("good2.test.mjs", passing(PINS)), file("empty#x.test.mjs", "// registers no tests\n")], PINS);
+  assert.equal(escaped.code, 1, escaped.out + escaped.err);
+  assert.match(escaped.err, /empty#x\.test\.mjs: the file registers no tests/);
 
   // usage errors
   assert.equal(gate([], PINS).code, 2);
