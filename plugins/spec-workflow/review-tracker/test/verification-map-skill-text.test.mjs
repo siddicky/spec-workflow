@@ -56,10 +56,15 @@ test("P-9.2 credit comes only from a passing run: verify-map run --feature --app
 
 test("P-9.3 --maintain branches in order; product_defect never edits the procedure; only procedure_drift drafts a revision", () => {
   const maintain = maintainText(verificationSection(read("spec-environment")));
-  const branches = maintain.split("\n").filter((l) => /^\s*[-*] /.test(l));
+  // A branch is its whole span: the top-level list item plus every continuation line and nested bullet up to the next top-level item.
+  const branches = [];
+  for (const line of maintain.split("\n")) {
+    if (/^[-*] /.test(line)) branches.push(line);
+    else if (branches.length > 0) branches[branches.length - 1] += `\n${line}`;
+  }
   const keys = ["`product_defect`", "`procedure_drift`", "`environment_blocked`", "`instance_mismatch`", "`unclassified` or `pass`"];
   assert.equal(branches.length, keys.length, "exactly five branches");
-  keys.forEach((key, i) => assert.ok(branches[i].replace(/^\s*[-*] /, "").startsWith(key), `branch ${i + 1} is ${key}: ${branches[i]}`));
+  keys.forEach((key, i) => assert.ok(branches[i].replace(/^[-*] /, "").startsWith(key), `branch ${i + 1} is ${key}: ${branches[i]}`));
   const [defect, drift] = branches;
   assert.match(defect, /report the defect/);
   assert.match(defect, /never edit the procedure/i);
