@@ -786,7 +786,7 @@ function gate(files, pins) {
 const PINS = ["P-9.1", "P-9.2", "P-9.3", "P-9.4", "P-9.5"];
 const passing = (ids, extra = "") => `import { test } from "node:test";\n${ids.map((id) => `test(${JSON.stringify(`${id} fixture pin`)}, () => {});`).join("\n")}\n${extra}\n`;
 
-test("P-1.8 a zero-test file fails the gate however it is named: ./relative, relative, dir/../relative and absolute", () => {
+test("pin gate: a zero-test file fails the gate however it is named: ./relative, relative, dir/../relative and absolute", () => {
   const dir = path.join(root, "gate-names");
   fs.mkdirSync(path.join(dir, "sub"), { recursive: true });
   fs.writeFileSync(path.join(dir, "good.test.mjs"), passing(PINS));
