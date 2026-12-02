@@ -472,8 +472,6 @@ export function planExcludeRecipeDir(root, { strict = false, beforeRead = null }
   // symlink would be followed by a read (possibly into a secret of the source) and replaced by the rename; a file with more than
   // one link may be a file of the source (a listed secret) under a second name. Both are refused unread.
   const file = excludeFileOf(root, { named: strict });
-  // the caller's check of the resolved file (the import: not a file of the source), before git or Node reads anything of it
-  if (strict && beforeRead) beforeRead(file);
   let st = null;
   if (strict) {
     try {
@@ -486,6 +484,10 @@ export function planExcludeRecipeDir(root, { strict = false, beforeRead = null }
     if (st && st.nlink > 1) {
       throw Object.assign(new Error(`${file} has ${st.nlink} hard links; only an exclude file with one link is read`), { code: "EMLINK" });
     }
+    // the caller's check of the resolved file (the import: not a file of the source), after the lstat above decided the final
+    // component (a symlink or a multiply linked file is refused from that lstat alone, its referent never stat'ed or resolved) and
+    // before git or Node reads anything of it
+    if (beforeRead) beforeRead(file);
   }
   const ignored = gitExact(["check-ignore", "-q", "--", rel], { cwd: root, okExits: [1] });
   if (!isGitAbsent(ignored)) return null;

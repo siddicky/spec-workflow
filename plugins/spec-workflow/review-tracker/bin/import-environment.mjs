@@ -267,7 +267,8 @@ export function resolveIdentity(p) {
       todo = link.split(path.sep).filter((x) => x !== "").concat(todo);
       continue;
     }
-    chain = [...chain, { id: idOf(fs.statSync(next)), name: c }];
+    // readlink answered EINVAL: the name is not a symlink, so its own lstat is its identity and nothing it names is followed
+    chain = [...chain, { id: idOf(fs.lstatSync(next)), name: c }];
     cur = next;
   }
   return { chain, rest };
