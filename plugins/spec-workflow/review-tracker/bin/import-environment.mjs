@@ -314,8 +314,8 @@ function writtenEntries({ dir, recipeDirs, targetRecipe, tmp, excludePlan }) {
 }
 
 // -> a description of why one of the `written` paths ({ path, label }) is a path the source's git reads, or null when none is.
-// Also: a written path inside the source checkout but outside the target checkout is refused (a target checkout nested in the
-// source keeps its own paths, which are neither of the others).
+// Also: a written path inside the source checkout is refused unless it lies inside a target checkout nested in the source (that
+// target keeps its own paths, which are neither of the others); a source checkout nested in the target is never written under.
 function sourceWriteConflict(written, source, target, { gitDir, common }) {
   const gitPath = (name) => {
     const r = gitValue(source, ["rev-parse", "--path-format=absolute", "--git-path", name]);
@@ -343,7 +343,10 @@ function sourceWriteConflict(written, source, target, { gitDir, common }) {
       if (insideIdentity(id, d.id)) return `${w.label} ${w.path} lies inside the source's ${d.what} ${d.path}${protects}`;
     }
     const real = nativePath(w.path);
-    if (within(source, real) && !within(target, real)) return `${w.label} ${w.path} lies inside the source checkout ${source} but outside the target`;
+    // only a TARGET checkout nested in the source keeps its own paths; a source nested in the target is still the source
+    if (within(source, real) && !(within(target, real) && within(source, target))) {
+      return `${w.label} ${w.path} lies inside the source checkout ${source}${within(target, real) ? " (a source checkout nested in the target is still the source)" : " but outside the target"}${protects}`;
+    }
   }
   return null;
 }
@@ -554,7 +557,15 @@ export function importEnvironment({ argv, stdout, stderr, env = process.env }) {
 
   // the exclude update, decided now from one read of the exclude file (planExcludeRecipeDir, strict: every git status checked,
   // only ENOENT read as absent); the write step applies exactly these bytes and reads nothing again
-  const excludePlan = planExcludeRecipeDir(target, { strict: true });
+  let excludePlan;
+  try {
+    excludePlan = planExcludeRecipeDir(target, { strict: true });
+  } catch (e) {
+    // a multiply linked exclude may be a source file (a secret): refused before it is read, naming the source's git directory
+    if (e?.code !== "EMLINK") throw e;
+    const gd = [...new Set([sourceInfo.gitDir, sourceInfo.common].filter((d) => d !== null && d !== undefined))];
+    return refuse(`${e.message}; the source's git directory is ${gd.join(" and ")}`);
+  }
   if (excludePlan !== null) {
     const problem = excludeProblem(excludePlan);
     if (problem) return refuse(`the git exclude file of ${target} cannot be updated: ${problem}`);
