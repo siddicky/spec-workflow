@@ -326,16 +326,13 @@ function featureFileProblems(root, entry, recipe, index) {
     if (present && !lexicallyOutside && !inside(real(mapDir), real(doc))) problems.push(`feature ${id}: procedure_doc ${JSON.stringify(entry.procedure_doc)} is outside ${MAP_DIR}`);
   }
   const realRoot = real(root);
-  // a literal source path (no glob characters) must exist and be tracked at HEAD: two independent checks
+  // a literal source path may be missing or untracked (deleted or renamed after the credited revision: the feature is then
+  // stale, not invalid); only a path that exists and resolves outside the repo is rejected
   for (const source of Array.isArray(entry.source_paths) ? entry.source_paths : []) {
     const rel = relPath(source);
     if (rel === null || /[*?[\]{}]/.test(rel)) continue; // not repo-relative (reported by the shape checks) or a pattern
-    const where = `feature ${id} source_paths entry ${JSON.stringify(source)}`;
     const file = path.resolve(root, rel);
-    if (!fs.existsSync(file)) problems.push(`${where}: path is missing`);
-    else if (!inside(realRoot, real(file))) problems.push(`${where}: path is outside the repo`);
-    const tracked = git(root, ["ls-tree", "-r", "--name-only", "HEAD", "--", rel]).stdout.trim() !== "";
-    if (!tracked) problems.push(`${where}: path is not tracked at HEAD`);
+    if (fs.existsSync(file) && !inside(realRoot, real(file))) problems.push(`feature ${id} source_paths entry ${JSON.stringify(source)}: path is outside the repo`);
   }
   const seenHelpers = new Set();
   for (const helper of Array.isArray(entry.helpers) ? entry.helpers : []) {

@@ -22,6 +22,11 @@ export function canonicalFile(name, cwd = process.cwd()) {
   try { return fs.realpathSync(abs); } catch { return abs; }
 }
 
+// node's TAP reporter escapes `\` and `#` in a test name; undo that so a label that is a file name compares with the path
+export function untapEscapes(label) {
+  return label.replace(/\\([\\#])/g, "$1");
+}
+
 // -> { ok, problems, passed, total }
 // `file` is the input file the stream came from: node reports a file with no tests as one passing "test" named after the
 // file itself, so a stream whose only named test is the file counts as registering none.
@@ -36,7 +41,7 @@ export function judgeTap(tap, pins, exitCode, file = null, cwd = process.cwd()) 
   if (!tests.length || tests.some((l) => l === "# tests 0")) problems.push("the TAP stream registers no tests");
   const named = lines.map((l) => /^\s*ok \d+ - (.*)$/.exec(l)).filter(Boolean).map((m) => m[1]);
   const self = file === null ? null : canonicalFile(file, cwd);
-  if (self !== null && !named.some((name) => canonicalFile(name, cwd) !== self)) problems.push("the file registers no tests");
+  if (self !== null && !named.some((name) => canonicalFile(untapEscapes(name), cwd) !== self)) problems.push("the file registers no tests");
   const passing = named.filter((name) => !/#\s*(SKIP|TODO)\b/i.test(name));
   let passed = 0;
   for (const pin of pins) {
