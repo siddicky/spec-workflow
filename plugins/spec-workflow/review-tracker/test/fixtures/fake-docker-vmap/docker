@@ -11,17 +11,20 @@
 //   exec     really runs argv with cwd = --project-directory (the snapshot's code at that revision decides the outcome);
 //            `sha256sum -- <path>` and `base64 -- <path>` are answered here (portable); control.exec rules, matched on
 //            "<service> <argv...>", answer first when given
-//   logs     control.logs
+//   logs     control.logs (text for any known project, or {<project>: text})
 //   down     removes only -p's containers, volumes and networks (control.leave: ["volume"|"container"|"network"] keeps those kinds)
 // Plain docker:
 //   ps -a -q / volume ls -q / network ls -q  with --filter label=K=V   read the registry
 //   inspect --format ... <id>                the image (`.Image`) or a label (`index .Config.Labels "k"`)
 //   rm, prune, volume rm, network rm         refused: status 1 and a `violation` entry in calls.jsonl
 //
-// Projects: `config` and `up` are allowed for any project named specwf-<32 hex> (they come before the project exists);
-// `ps`, `logs` and `down` on an unknown specwf-<32 hex> project are successful no-ops (as real docker after a failed `up`).
-// Any `exec`, `ps`, `logs` or `down` whose -p is a project the test seeded as foreign (registry.projects[p].foreign) is a
-// violation (status 1).
+//   rm, stop, kill, cp, pause, unpause   act on a known project only (rm drops its stopped containers)
+//
+// Projects: every compose subcommand resolves its -p from the registry first. `config` and `up` are allowed for any project named
+// specwf-<32 hex> (they come before the project exists). Every other subcommand on a project the registry does not know (never
+// `up`, `up` failed, or already `down`) is a successful no-op as in real docker: ps lists nothing, logs prints nothing, no state
+// file changes, no control (fail, logs, exec rules) applies; the call is still recorded. A project the test seeded as foreign
+// (registry.projects[p].foreign) is a violation (status 1) for every such subcommand.
 //
 // control.json (all keys optional):
 //   model        the Compose model `config` prints
@@ -31,7 +34,7 @@
 //   labelOverride {<service>: <project>}: `up` labels that service's container for another project
 //   leave        ["volume", ...]: kinds `down` leaves behind
 //   exec         [{when, stdout, stderr, status}]
-//   logs         text
+//   logs         text, or {<project>: text}
 // registry.json: {containers: [{id, name, project, service, state, health, image, labels}], volumes: [{id, project, labels}],
 //   networks: [{id, project, labels}], projects: {<project>: {foreign: true}}}. A test may write it before the first call.
 // calls.jsonl: one line per call: {args, sub, cwd, project?, service?, argv?, status, violation?}
@@ -47,6 +50,7 @@ const control = read("control.json", {});
 const args = process.argv.slice(2);
 const LABEL = "com.docker.compose.project";
 const SPECWF = /^specwf-[0-9a-f]{32}$/;
+const COMPOSE_SUBS = ["config", "up", "ps", "logs", "down", "exec", "rm", "stop", "kill", "cp", "pause", "unpause"];
 
 const loadRegistry = () => {
   const r = read("registry.json", {});
@@ -127,85 +131,102 @@ const modelOf = () => {
   if (control.model) return control.model;
   try { return JSON.parse(fs.readFileSync(flags["-f"], "utf8")); } catch { return { services: { app: { build: { context: "." } } } }; }
 };
-
-if (["exec", "ps", "logs", "down"].includes(sub) && foreign) violation(entry, `compose ${sub} on foreign project ${project}`);
-if (!SPECWF.test(project ?? "") && !known) done(entry, 1, "", `fake docker: unknown project ${project}\n`);
-
-if (sub === "config") {
-  failing(entry, sub);
-  done(entry, 0, JSON.stringify(modelOf()));
-}
-
-if (sub === "up") {
-  failing(entry, sub);
-  const model = modelOf();
+// Configured output (logs) is a string for every known project, or an object keyed by project.
+const perProject = (value) => (value !== null && typeof value === "object" ? value[project] : value);
+const mutate = (change) => {
   const next = loadRegistry();
-  next.projects[project] = next.projects[project] ?? {};
-  for (const service of Object.keys(model.services ?? {})) {
-    const label = control.labelOverride?.[service] ?? project;
-    next.containers.push({ id: newId(), name: `${project}-${service}-1`, project, service, state: "running", health: "healthy", image: `sha256:image-of-${service}`,
-      labels: { [LABEL]: label, "com.docker.compose.service": service } });
-  }
-  next.volumes.push({ id: `${project}_data`, project, labels: { [LABEL]: project } });
-  next.networks.push({ id: `${project}_default`, project, labels: { [LABEL]: project } });
-  saveRegistry(next);
-  record({ ...entry, registered: true, status: 0 });
-  const wait = Number(control.upDelaySec ?? 0);
-  if (wait > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, wait * 1000);
-  process.exit(0);
-}
+  const before = JSON.stringify(next);
+  change(next);
+  if (JSON.stringify(next) !== before) saveRegistry(next);
+};
 
-if (sub === "ps") {
-  failing(entry, sub);
-  const rows = reg.containers.filter((c) => c.project === project).map((c) => ({
-    ID: c.id, Service: c.service, State: c.state,
-    Health: (control.unhealthy ?? []).includes(c.service) ? "unhealthy" : c.health,
-    Labels: Object.entries(c.labels ?? {}).map(([k, v]) => `${k}=${v}`).join(","),
-  }));
-  done(entry, 0, JSON.stringify(rows));
-}
+// One resolution step for every subcommand. The project comes from state first:
+//  - config and up may name a project that does not exist yet (specwf-<32 hex>); anything else unknown is refused.
+//  - every other subcommand on a project the registry does not know (never `up`, `up` failed, or already `down`) is a successful
+//    no-op, as real docker is for an absent project: nothing listed, nothing printed, no state touched, no control applied.
+//  - a foreign project (seeded by a test) is a violation for every one of them.
+if (!COMPOSE_SUBS.includes(sub)) done(entry, 1, "", `fake docker: unsupported compose subcommand ${sub}\n`);
+const creates = sub === "config" || sub === "up";
+if (!creates && foreign) violation(entry, `compose ${sub} on foreign project ${project}`);
+if (creates && !SPECWF.test(project ?? "") && !known) done(entry, 1, "", `fake docker: unknown project ${project}\n`);
+if (!creates && !known) done(entry, 0, sub === "ps" ? "[]" : "");
 
-if (sub === "logs") {
-  failing(entry, sub);
-  done(entry, 0, control.logs ?? "");
-}
-
-if (sub === "down") {
-  failing(entry, sub);
-  const leave = new Set(control.leave ?? []);
-  // Only a project the registry knows has state to remove; an unknown one (e.g. after a failed `up`) is a no-op that touches no file.
-  if (known) {
+const HANDLERS = {
+  config() {
+    failing(entry, sub);
+    done(entry, 0, JSON.stringify(modelOf()));
+  },
+  up() {
+    failing(entry, sub);
+    const model = modelOf();
     const next = loadRegistry();
-    const before = JSON.stringify(next);
-    if (!leave.has("container")) next.containers = next.containers.filter((c) => c.project !== project);
-    if (!leave.has("volume")) next.volumes = next.volumes.filter((v) => v.project !== project);
-    if (!leave.has("network")) next.networks = next.networks.filter((n) => n.project !== project);
-    if (JSON.stringify(next) !== before) saveRegistry(next);
-  }
-  done(entry, 0);
-}
-
-if (sub === "exec") {
-  let k = 0;
-  while (after[k]?.startsWith("-")) k++;
-  const service = after[k];
-  const argv = after.slice(k + 1);
-  const execEntry = { ...entry, service, argv };
-  failing(execEntry, sub);
-  if (!reg.containers.some((c) => c.project === project && c.service === service)) done(execEntry, 1, "", `fake docker: no container for service ${service} in ${project}\n`);
-  const line = `${service} ${argv.join(" ")}`;
-  const rule = (control.exec ?? []).find((r) => line.includes(r.when));
-  if (rule) done(execEntry, rule.status ?? 0, rule.stdout ?? "", rule.stderr ?? "");
-  const cwd = projectDir ?? process.cwd();
-  if ((argv[0] === "sha256sum" || argv[0] === "base64") && argv[1] === "--" && argv[2]) {
-    let bytes;
-    try { bytes = fs.readFileSync(path.resolve(cwd, argv[2])); } catch { done(execEntry, 1, "", `${argv[0]}: ${argv[2]}: No such file or directory\n`); }
-    if (argv[0] === "sha256sum") done(execEntry, 0, `${crypto.createHash("sha256").update(bytes).digest("hex")}  ${argv[2]}\n`);
-    done(execEntry, 0, bytes.toString("base64").replace(/(.{76})/g, "$1\n") + "\n");
-  }
-  const r = spawnSync(argv[0], argv.slice(1), { cwd, encoding: "utf8", env: process.env, maxBuffer: 64 * 1024 * 1024 });
-  if (r.error) done(execEntry, 127, "", `${r.error.message}\n`);
-  done(execEntry, r.status ?? 1, r.stdout ?? "", r.stderr ?? "");
-}
-
-done(entry, 1, "", `fake docker: unsupported compose subcommand ${sub}\n`);
+    next.projects[project] = next.projects[project] ?? {};
+    for (const service of Object.keys(model.services ?? {})) {
+      const label = control.labelOverride?.[service] ?? project;
+      next.containers.push({ id: newId(), name: `${project}-${service}-1`, project, service, state: "running", health: "healthy", image: `sha256:image-of-${service}`,
+        labels: { [LABEL]: label, "com.docker.compose.service": service } });
+    }
+    next.volumes.push({ id: `${project}_data`, project, labels: { [LABEL]: project } });
+    next.networks.push({ id: `${project}_default`, project, labels: { [LABEL]: project } });
+    saveRegistry(next);
+    record({ ...entry, registered: true, status: 0 });
+    const wait = Number(control.upDelaySec ?? 0);
+    if (wait > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, wait * 1000);
+    process.exit(0);
+  },
+  ps() {
+    failing(entry, sub);
+    const rows = reg.containers.filter((c) => c.project === project).map((c) => ({
+      ID: c.id, Service: c.service, State: c.state,
+      Health: (control.unhealthy ?? []).includes(c.service) ? "unhealthy" : c.health,
+      Labels: Object.entries(c.labels ?? {}).map(([k, v]) => `${k}=${v}`).join(","),
+    }));
+    done(entry, 0, JSON.stringify(rows));
+  },
+  logs() {
+    failing(entry, sub);
+    done(entry, 0, perProject(control.logs) ?? "");
+  },
+  down() {
+    failing(entry, sub);
+    const leave = new Set(control.leave ?? []);
+    mutate((next) => {
+      if (!leave.has("container")) next.containers = next.containers.filter((c) => c.project !== project);
+      if (!leave.has("volume")) next.volumes = next.volumes.filter((v) => v.project !== project);
+      if (!leave.has("network")) next.networks = next.networks.filter((n) => n.project !== project);
+      const left = next.containers.some((c) => c.project === project) || next.volumes.some((v) => v.project === project) || next.networks.some((n) => n.project === project);
+      if (!left) delete next.projects[project]; // nothing left: the project is unknown from now on
+    });
+    done(entry, 0);
+  },
+  exec() {
+    let k = 0;
+    while (after[k]?.startsWith("-")) k++;
+    const service = after[k];
+    const argv = after.slice(k + 1);
+    const execEntry = { ...entry, service, argv };
+    failing(execEntry, sub);
+    if (!reg.containers.some((c) => c.project === project && c.service === service)) done(execEntry, 1, "", `fake docker: no container for service ${service} in ${project}\n`);
+    const line = `${service} ${argv.join(" ")}`;
+    const rule = (control.exec ?? []).find((r) => line.includes(r.when));
+    if (rule) done(execEntry, rule.status ?? 0, rule.stdout ?? "", rule.stderr ?? "");
+    const cwd = projectDir ?? process.cwd();
+    if ((argv[0] === "sha256sum" || argv[0] === "base64") && argv[1] === "--" && argv[2]) {
+      let bytes;
+      try { bytes = fs.readFileSync(path.resolve(cwd, argv[2])); } catch { done(execEntry, 1, "", `${argv[0]}: ${argv[2]}: No such file or directory\n`); }
+      if (argv[0] === "sha256sum") done(execEntry, 0, `${crypto.createHash("sha256").update(bytes).digest("hex")}  ${argv[2]}\n`);
+      done(execEntry, 0, bytes.toString("base64").replace(/(.{76})/g, "$1\n") + "\n");
+    }
+    const r = spawnSync(argv[0], argv.slice(1), { cwd, encoding: "utf8", env: process.env, maxBuffer: 64 * 1024 * 1024 });
+    if (r.error) done(execEntry, 127, "", `${r.error.message}\n`);
+    done(execEntry, r.status ?? 1, r.stdout ?? "", r.stderr ?? "");
+  },
+  // Lifecycle controls on a known project change only that project's container state (rm drops its stopped containers).
+  stop() { failing(entry, sub); mutate((n) => n.containers.forEach((c) => { if (c.project === project) c.state = "exited"; })); done(entry, 0); },
+  kill() { failing(entry, sub); mutate((n) => n.containers.forEach((c) => { if (c.project === project) c.state = "exited"; })); done(entry, 0); },
+  pause() { failing(entry, sub); mutate((n) => n.containers.forEach((c) => { if (c.project === project) c.state = "paused"; })); done(entry, 0); },
+  unpause() { failing(entry, sub); mutate((n) => n.containers.forEach((c) => { if (c.project === project) c.state = "running"; })); done(entry, 0); },
+  rm() { failing(entry, sub); mutate((n) => { n.containers = n.containers.filter((c) => c.project !== project || c.state === "running"); }); done(entry, 0); },
+  cp() { failing(entry, sub); done(entry, 0); },
+};
+HANDLERS[sub]();
