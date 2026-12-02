@@ -10,10 +10,13 @@ import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
 import { execFile } from "node:child_process";
-import { promisify } from "node:util";
 import { loadMap } from "./verification-map.mjs";
 
-const exec = promisify(execFile);
+// Callback form on purpose: `promisify(execFile)` resolves to the real implementation's custom promisified variant even when
+// execFile is wrapped or replaced, so a replaced execFile would never be called.
+const exec = (command, args, options) => new Promise((resolve, reject) => {
+  execFile(command, args, options, (err, out) => (err ? reject(err) : resolve({ stdout: typeof out === "string" || Buffer.isBuffer(out) ? out : out?.stdout })));
+});
 const DEPLOYMENT_ID = /^[0-9a-f]{32}$/;
 const MAX_ARTIFACT_BYTES = 32 * 1024 * 1024;
 const sha256 = (data) => crypto.createHash("sha256").update(data).digest("hex");
@@ -96,6 +99,7 @@ export async function collectArtifacts({ stateDir, repo, executionId, deployment
   const project = `specwf-${id}`;
   fs.mkdirSync(bundleDir, { recursive: true });
 
+  const usedNames = new Set(["bundle.json"]);
   const declared = (Array.isArray(entry.evidence) ? entry.evidence : []).filter((s) => typeof s?.artifact_path === "string");
   for (const step of declared) {
     const claim = `${entry.id}.${step.name}`;
@@ -121,7 +125,12 @@ export async function collectArtifacts({ stateDir, repo, executionId, deployment
       result.problems.push(`step ${step.name}: ${step.artifact_path} copied out hashes to ${digest}, not the receipt's ${receipt.artifact_sha256}`);
       continue;
     }
-    const savedAs = `${safeName(step.name)}-${safeName(path.posix.basename(step.artifact_path))}`;
+    // Every artifact gets its own file. `<step>-<basename>` can repeat across steps (a/b-c.txt and a-b/c.txt), and a
+    // case-insensitive filesystem folds more names together, so a repeat gets a hash and then a counter suffix.
+    const base = `${safeName(step.name)}-${safeName(path.posix.basename(step.artifact_path))}`;
+    let savedAs = base;
+    for (let n = 0; usedNames.has(savedAs.toLowerCase()); n++) savedAs = `${base}.${digest.slice(0, 12)}${n ? `-${n}` : ""}`;
+    usedNames.add(savedAs.toLowerCase());
     fs.writeFileSync(path.join(bundleDir, savedAs), bytes);
     result.artifacts.push({ step: step.name, artifact_path: step.artifact_path, sha256: digest, saved_as: savedAs });
   }
