@@ -81,6 +81,8 @@ const show = (v) => {
     return typeof v;
   }
 };
+// equality key of a raw value: equal values collide whatever their type (42 and "42" do not)
+const rawKey = (v) => `${typeof v}:${show(v)}`;
 const safeString = (v) => (typeof v === "string" ? v : show(v));
 
 const real = (p) => {
@@ -155,9 +157,10 @@ function stepProblems(feature, section, step, index, names, rawFeatureId) {
   const where = label(typeof step.name === "string" ? step.name : undefined);
   const problems = unknownKeys(step, STEP_SECTION_KEYS[section], where);
   if (typeof step.name !== "string" || !ID.test(step.name)) problems.push(`${where}: name must match ${ID}`);
-  if (typeof step.name === "string") {
-    if (names.has(step.name)) problems.push(`${where}: duplicate step name ${JSON.stringify(step.name)} in feature ${feature}`);
-    names.add(step.name);
+  if (step.name !== undefined) {
+    const key = rawKey(step.name);
+    if (names.has(key)) problems.push(`${where}: duplicate step name ${show(step.name)} in feature ${feature}`);
+    names.add(key);
   }
   const { kind, phase, effect } = step;
   // one independent check per field: claimCheckProblem stops at its first problem, so it only decides single fields here
@@ -220,9 +223,10 @@ function featureShapeProblems(feature, entry, index) {
       const helperPaths = new Set();
       entry.helpers.forEach((h, i) => {
         if (!isObject(h)) return problems.push(`feature ${id} helpers[${i}]: must be an object`);
-        if (typeof h.path === "string") {
-          if (helperPaths.has(h.path)) problems.push(`feature ${id} helpers[${i}]: duplicate helper path ${JSON.stringify(h.path)}`);
-          helperPaths.add(h.path);
+        if (h.path !== undefined) {
+          const key = rawKey(h.path);
+          if (helperPaths.has(key)) problems.push(`feature ${id} helpers[${i}]: duplicate helper path ${show(h.path)}`);
+          helperPaths.add(key);
         }
         problems.push(...unknownKeys(h, HELPER_KEYS, `feature ${id} helpers[${i}]`));
         if (!nonEmptyString(h.path)) problems.push(`feature ${id} helpers[${i}]: path must be a non-empty string`);
@@ -291,9 +295,10 @@ export function validateShape(map) {
   }
   const seen = new Set();
   map.features.forEach((entry, i) => {
-    if (isObject(entry) && typeof entry.id === "string") {
-      if (seen.has(entry.id)) problems.push(`feature ${entry.id}: duplicate feature id`);
-      seen.add(entry.id);
+    if (isObject(entry) && entry.id !== undefined) {
+      const key = rawKey(entry.id);
+      if (seen.has(key)) problems.push(`feature ${safeString(entry.id)}: duplicate feature id`);
+      seen.add(key);
     }
     try {
       problems.push(...featureShapeProblems(map.features[i], entry, i));
@@ -318,31 +323,45 @@ function featureFileProblems(root, entry, recipe, index) {
     if (present && !lexicallyOutside && !inside(real(mapDir), real(doc))) problems.push(`feature ${id}: procedure_doc ${JSON.stringify(entry.procedure_doc)} is outside ${MAP_DIR}`);
   }
   const realRoot = real(root);
+  // a literal source path (no glob characters) must exist and be tracked at HEAD: two independent checks
+  for (const source of Array.isArray(entry.source_paths) ? entry.source_paths : []) {
+    const rel = relPath(source);
+    if (rel === null || /[*?[\]{}]/.test(rel)) continue; // not repo-relative (reported by the shape checks) or a pattern
+    const where = `feature ${id} source_paths entry ${JSON.stringify(source)}`;
+    const file = path.resolve(root, rel);
+    if (!fs.existsSync(file)) problems.push(`${where}: path is missing`);
+    else if (!inside(realRoot, real(file))) problems.push(`${where}: path is outside the repo`);
+    const tracked = git(root, ["ls-tree", "-r", "--name-only", "HEAD", "--", rel]).stdout.trim() !== "";
+    if (!tracked) problems.push(`${where}: path is not tracked at HEAD`);
+  }
   const seenHelpers = new Set();
   for (const helper of Array.isArray(entry.helpers) ? entry.helpers : []) {
     if (!isObject(helper) || !nonEmptyString(helper.path)) continue;
-    if (seenHelpers.has(helper.path)) continue; // the duplicate is reported by the shape checks; its file checks are identical
+    // a duplicate entry is reported by the shape checks; its file-level diagnostics are identical to the first entry's, but its
+    // digest is declared independently and is checked on its own
+    const duplicate = seenHelpers.has(helper.path);
     seenHelpers.add(helper.path);
     const where = `feature ${id} helper ${helper.path}`;
     const rel = relPath(helper.path);
     const file = rel === null ? null : path.resolve(root, rel);
     const lexicallyOutside = file === null || !inside(path.resolve(root), file);
     if (lexicallyOutside) {
-      problems.push(`${where}: path is outside the repo`);
+      if (!duplicate) problems.push(`${where}: path is outside the repo`);
       continue; // no repo-relative path exists to look up, read or ask git about
     }
     // existence, containment, tracking and digest are four independent checks of the same file
     let bytes = null;
-    if (!inside(realRoot, real(file))) problems.push(`${where}: path is outside the repo`);
-    else {
+    if (!inside(realRoot, real(file))) {
+      if (!duplicate) problems.push(`${where}: path is outside the repo`);
+    } else {
       try {
         bytes = fs.readFileSync(file);
       } catch {
-        problems.push(`${where}: file is missing`);
+        if (!duplicate) problems.push(`${where}: file is missing`);
       }
     }
     const tracked = git(root, ["ls-files", "--error-unmatch", "--", rel]).status === 0 && git(root, ["cat-file", "-e", `HEAD:${rel}`]).status === 0;
-    if (!tracked) problems.push(`${where}: file is not tracked at HEAD`);
+    if (!tracked && !duplicate) problems.push(`${where}: file is not tracked at HEAD`);
     if (bytes !== null && typeof helper.sha256 === "string" && HEX64.test(helper.sha256) && sha256(bytes) !== helper.sha256) problems.push(`${where}: sha256 does not match the file's bytes`);
   }
   if (recipe && Array.isArray(entry.launch?.services)) {
