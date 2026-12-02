@@ -10,7 +10,7 @@ const FAKE = path.join(import.meta.dirname, "fixtures", "fake-docker-vmap", "doc
 const implemented = JSON.parse(/const COMPOSE_SUBS = (\[[^\]]*\]);/.exec(fs.readFileSync(FAKE, "utf8"))[1]);
 
 // `config` and `up` may name a project that does not exist yet, so they are the only two that are not no-ops there.
-const NOOP = ["ps", "logs", "down", "exec", "rm", "stop", "kill", "cp", "pause", "unpause"];
+const NOOP = ["ps", "logs", "down", "exec", "rm", "stop", "kill", "cp", "pause", "unpause", "start"];
 const EXTRA = { exec: ["-T", "web", "true"], cp: ["web:/a", "/tmp/b"] };
 
 test("every compose subcommand the fake implements: unknown project is a no-op (config/up may create it)", () => {
