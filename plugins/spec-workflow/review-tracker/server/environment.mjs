@@ -486,12 +486,29 @@ export function planExcludeRecipeDir(root, { strict = false } = {}) {
   }
   // the exclude file's own bytes stay as they are (never decoded and re-encoded); the rule is appended after them
   const current = existing ?? Buffer.alloc(0);
+  // every directory the write will create, outermost first: the missing ancestors of the exclude file, found now (lstat, so a
+  // dangling symlink counts as there). The write creates exactly these and nothing else, so a caller that checks this list
+  // and the file names has checked every entry the write makes.
+  const dirs = [];
+  if (existing === null) {
+    for (let up = path.dirname(file); ; up = path.dirname(up)) {
+      try {
+        fs.lstatSync(up);
+        break;
+      } catch (e) {
+        if (e?.code !== "ENOENT") throw e;
+      }
+      dirs.unshift(up);
+      if (path.dirname(up) === up) break;
+    }
+  }
   const sep = current.length && current[current.length - 1] !== 0x0a ? "\n" : "";
   return {
     file,
     existing,
     mode,
     content: Buffer.concat([current, Buffer.from(`${sep}/${RECIPE_DIR}/\n`, "utf8")]),
+    dirs,
     // the staging file's name, decided once with the plan so a caller can check the exact path before the first write
     tmp: `${file}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`,
   };
@@ -502,7 +519,15 @@ export function planExcludeRecipeDir(root, { strict = false } = {}) {
 export function applyExcludePlan(plan) {
   if (plan === null) return false;
   const { file, existing, mode, content } = plan;
-  if (existing === null) fs.mkdirSync(path.dirname(file), { recursive: true });
+  // only the directories the plan lists are created, one by one (never a recursive mkdir that could make more): a directory
+  // that appeared meanwhile (EEXIST) is another writer's and is left alone
+  for (const d of plan.dirs ?? []) {
+    try {
+      fs.mkdirSync(d);
+    } catch (e) {
+      if (e?.code !== "EEXIST") throw e;
+    }
+  }
   const tmp = plan.tmp ?? `${file}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`;
   // One exclusive create writes the whole file: the path is never opened a second time, so a writer that replaces it after
   // the create cannot make this run write through (or later remove) a file it did not create. A new file keeps the existing

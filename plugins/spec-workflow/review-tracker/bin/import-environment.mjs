@@ -295,6 +295,24 @@ const insideIdentity = (a, dir) => {
   return v.length <= u.length && v.every((n, k) => n === u[k]);
 };
 
+// Every entry the write step creates, replaces or removes, as { path, label }: the one list the pre-write guard checks and the
+// writers follow. The recipe directory is listed whether or not it exists (a write lands inside it); each directory the writers
+// will create (recipeDirs, excludePlan.dirs) is listed by itself, because creating a directory can make a path that was dangling
+// resolve (a source exclude symlink pointing at a missing directory of the target).
+function writtenEntries({ dir, recipeDirs, targetRecipe, tmp, excludePlan }) {
+  const entries = [{ path: dir, label: "the recipe directory" }];
+  for (const d of recipeDirs) if (d !== dir) entries.push({ path: d, label: "a directory the import creates" });
+  entries.push({ path: targetRecipe, label: "the recipe" }, { path: tmp, label: "the recipe's temp file" });
+  if (excludePlan !== null) {
+    for (const d of excludePlan.dirs) entries.push({ path: d, label: "a directory the import creates for the git exclude file of the target" });
+    entries.push(
+      { path: excludePlan.file, label: "the git exclude file of the target" },
+      { path: excludePlan.tmp, label: "the exclude file's temp file" },
+    );
+  }
+  return entries;
+}
+
 // -> a description of why one of the `written` paths ({ path, label }) is a path the source's git reads, or null when none is.
 // Also: a written path inside the source checkout but outside the target checkout is refused (a target checkout nested in the
 // source keeps its own paths, which are neither of the others).
@@ -319,6 +337,8 @@ function sourceWriteConflict(written, source, target) {
   for (const w of written) {
     const id = resolveIdentity(w.path);
     if (sameIdentity(id, exclude.id)) return `${w.label} ${w.path} lies inside the source: it is the source's own exclude file ${excludeShown}${protects}`;
+    // the source's exclude lies at or below a written path: creating or replacing that path could make it resolve
+    if (insideIdentity(exclude.id, id)) return `${w.label} ${w.path} is, or holds, the source's exclude file ${excludeShown}${protects}`;
     for (const d of gitDirs) {
       if (insideIdentity(id, d.id)) return `${w.label} ${w.path} lies inside the source's ${d.what} ${d.path}${protects}`;
     }
@@ -405,7 +425,7 @@ export function importEnvironment({ argv, stdout, stderr, env = process.env }) {
     throw e;
   }
   if (typeof decided === "string") return refuse(decided);
-  const { target, targetRecipe, sourceRecipe, branch, out, fromBranch, dir, tmp, excludePlan, missingSecrets } = decided;
+  const { target, targetRecipe, sourceRecipe, branch, out, fromBranch, dir, recipeDirs, tmp, excludePlan, missingSecrets } = decided;
 
   // 6. write: a temp file beside the recipe, then a hard link that fails when the recipe appeared meanwhile
   return write();
@@ -538,26 +558,19 @@ export function importEnvironment({ argv, stdout, stderr, env = process.env }) {
     if (problem) return refuse(`the git exclude file of ${target} cannot be updated: ${problem}`);
   }
 
-  // Before the first write: every path the import creates, replaces or removes against the source's git state paths
+  // Before the first write: every filesystem entry the import creates, replaces or removes against the source's git state paths.
+  // The list comes from the plan the writers execute (writtenEntries): the files, their staging files, and every directory a
+  // writer creates (the recipe directory, each missing ancestor of the exclude file). The writers create nothing else.
   const tmp = path.join(dir, `.${RECIPE_FILE}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`);
-  const written = [
-    { path: dir, label: "the recipe directory" },
-    { path: targetRecipe, label: "the recipe" },
-    { path: tmp, label: "the recipe's temp file" },
-  ];
-  if (excludePlan !== null) {
-    written.push(
-      { path: excludePlan.file, label: "the git exclude file of the target" },
-      { path: excludePlan.tmp, label: "the exclude file's temp file" },
-    );
-  }
+  const recipeDirs = dirNow ? [] : [dir];
+  const written = writtenEntries({ dir, recipeDirs, targetRecipe, tmp, excludePlan });
   const conflict = sourceWriteConflict(written, source, target);
   if (conflict) return refuse(`${conflict}; the import never writes into the source`);
 
   // the missing-secret-file report, decided here: an entry is present only when it is under the target without leaving it
   const missingSecrets = secretFilesOf(parsedResult).filter((entry) => !presentUnder(target, entry));
 
-  return { target, targetRecipe, sourceRecipe, branch, out, fromBranch, dir, tmp, excludePlan, missingSecrets };
+  return { target, targetRecipe, sourceRecipe, branch, out, fromBranch, dir, recipeDirs, tmp, excludePlan, missingSecrets };
   }
 
   function write() {
@@ -603,7 +616,16 @@ export function importEnvironment({ argv, stdout, stderr, env = process.env }) {
   };
   let wroteTemp = false;
   try {
-    createdDir = fs.mkdirSync(dir, { recursive: true }) === dir;
+    // only the directories decided (and guarded) above are created, one call each; EEXIST means another writer made it first,
+    // and it is then not this run's to remove
+    for (const d of recipeDirs) {
+      try {
+        fs.mkdirSync(d);
+        if (d === dir) createdDir = true;
+      } catch (e) {
+        if (e?.code !== "EEXIST") throw e;
+      }
+    }
     // the exclusive create is its own call: only its success makes the temp this run's (a failure of it, or of the mkdir before
     // it, leaves the path alone); the bytes follow in a second call
     fs.writeFileSync(tmp, Buffer.alloc(0), { flag: "wx" });
