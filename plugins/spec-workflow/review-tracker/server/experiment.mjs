@@ -190,7 +190,7 @@ export function validateBasis(record) {
     if (e === undefined || e === null) throw new Error("observed basis needs evidence");
     const isObject = typeof e === "object" && !Array.isArray(e);
     const command = isObject && text(e.command) && Number.isInteger(e.exit_code);
-    const artifact = isObject && typeof e.artifact_sha256 === "string" && /^[0-9a-f]{64}$/.test(e.artifact_sha256);
+    const artifact = isObject && typeof e.artifact_sha256 === "string" && /^[0-9a-fA-F]{64}$/.test(e.artifact_sha256);
     if (!command && !artifact) throw new Error("observed evidence needs command and integer exit_code, or a 64-hex artifact_sha256");
   } else if (basis === "judgment") {
     const j = record.judge;
