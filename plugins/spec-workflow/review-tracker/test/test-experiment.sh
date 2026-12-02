@@ -28,7 +28,7 @@ import { tapCounts, executedCount } from "'$HD'/helpers/node-report.mjs";
 let s = ""; process.stdin.setEncoding("utf8");
 for await (const c of process.stdin) s += c;
 const k = tapCounts(s), e = executedCount(k);
-console.log(Number.isNaN(e) ? "0 1" : `${e - k.fail} ${k.fail}`);
+console.log(Number.isNaN(e) || e === 0 ? "0 1" : `${e - k.fail} ${k.fail}`);   // no counted report, or zero executed tests: a failure
 ')"
   (( pass += ${spass:-0}, fail += ${sfail:-1} ))
   (( src != 0 )) && (( sfail == 0 )) && (( fail += 1 ))
@@ -36,4 +36,5 @@ console.log(Number.isNaN(e) ? "0 1" : `${e - k.fail} ${k.fail}`);
 fi
 
 print -r -- "$pass passed, $fail failed"
+(( fail > 0 && rc == 0 )) && rc=1   # the summary reports failures: never exit 0 on it
 exit $rc

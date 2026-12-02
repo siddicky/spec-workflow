@@ -3,9 +3,10 @@
 //
 // Runs `node --test --test-reporter=tap --test-name-pattern="^P-n\." <files>`, prints its TAP unchanged,
 // then exits 1 (and names the ids on stderr) when
-//   - a pin id of AC-n has no credited test: an `ok` test whose name starts with that id and a space and whose TAP line
-//     carries no `# SKIP` / `# TODO` directive (a parent never credits), or
-//   - any test is `not ok`;
+//   - a pin id of AC-n has no credited test: an `ok` completed test case (never a suite, never a parent of subtests) whose name
+//     starts with that id and a space and whose TAP line carries no `# SKIP` / `# TODO` / `# EXPECTED FAILURE` directive, or
+//   - any test is `not ok`, or
+//   - Node executed zero tests (no passing or failing test case in its summary);
 // otherwise it exits with the runner's own status. It reads nothing else (not the plan) and writes nothing.
 
 import { spawnSync } from "node:child_process";
@@ -45,8 +46,8 @@ const tap = run.stdout ?? "";
 process.stdout.write(tap);
 
 // The one rule: a pin id is credited exactly when there is a LEAF test point (one with no other test point nested under it,
-// derived from the report's structure, whatever Node calls it) whose result line is `ok`, whose directive is not SKIP and
-// not TODO (no other directive withholds credit), and whose name exactly as Node printed it (no trimming, unescaping or other
+// derived from the report's structure, whatever Node calls it) whose YAML block says `type: 'test'` (a suite, e.g. an empty
+// describe(), never credits), whose result line is `ok`, whose directive is not SKIP, TODO or EXPECTED FAILURE, and whose name exactly as Node printed it (no trimming, unescaping or other
 // normalising, no pattern over it) starts with the pin id and a space. Nothing else credits, and nothing in the rule is
 // refused. A result line without Node's YAML block (a forged line in test output) is not a test point.
 //
@@ -108,16 +109,22 @@ for (let i = 0; i < lines.length; i++) {
 
 const credited = new Set();
 const notOk = [];
-// Only the two named TAP directives, spelled as Node prints them, withhold credit; any other directive (e.g. EXPECTED FAILURE) does not.
-const withholds = (directive) => /^(SKIP|TODO)( |$)/.test(directive);
+// Only these TAP directives, spelled as Node prints them, withhold credit: SKIP, TODO and EXPECTED FAILURE (a test that threw).
+const withholds = (directive) => /^(SKIP|TODO|EXPECTED FAILURE)( |$)/.test(directive);
 for (const r of results) {
   if (r.failed) notOk.push(r.name || r.line);
-  if (r.failed || withholds(r.directive) || r.type === "") continue; // type "" = no YAML block: not a line Node reported
+  if (r.failed || withholds(r.directive) || r.type !== "test") continue; // type "" = no YAML block (not a line Node reported); "suite" = a suite, never a test case
   if (r.descendants.length > 0) continue; // a parent never credits; only a leaf does, whatever Node calls it
   for (const id of ids) if (r.name.startsWith(`${id} `)) credited.add(id);
 }
 
+// The summary counters Node prints last (a fixture printing "# pass 7" earlier does not count); a missing counter counts as zero tests.
+const counter = (k) => Number([...tap.matchAll(new RegExp(`^# ${k} (\\d+)\\s*$`, "gm"))].at(-1)?.[1] ?? NaN);
+const executed = counter("pass") + counter("fail");
+const noTests = !(executed > 0);
+
 const missing = ids.filter((id) => !credited.has(id));
-if (missing.length > 0) process.stderr.write(`study-pins: no passing test (not skipped, not todo) for ${missing.join(", ")}\n`);
+if (noTests) process.stderr.write("study-pins: Node executed zero tests\n");
+if (missing.length > 0) process.stderr.write(`study-pins: no passing test (not skipped, not todo, not expected failure) for ${missing.join(", ")}\n`);
 if (notOk.length > 0) process.stderr.write(`study-pins: not ok: ${notOk.join("; ")}\n`);
-process.exitCode = missing.length > 0 || notOk.length > 0 ? 1 : (run.status ?? 1);
+process.exitCode = missing.length > 0 || notOk.length > 0 || noTests ? 1 : (run.status ?? 1);
