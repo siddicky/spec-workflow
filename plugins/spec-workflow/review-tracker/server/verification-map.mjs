@@ -287,10 +287,13 @@ function featureShapeProblems(feature, entry, index) {
 // The schema-only part of validateMap: no file system. -> [problem]
 export function validateShape(map) {
   if (!isObject(map)) return ["the manifest must be a JSON object"];
-  const problems = unknownKeys(map, TOP_KEYS, "manifest");
-  if (map.schema_version !== SCHEMA_VERSION) problems.push(`manifest: schema_version must be ${SCHEMA_VERSION}`);
+  // every manifest-level problem names the feature(s) the manifest declares, so no diagnostic is feature-less
+  const ids = Array.isArray(map.features) ? map.features.filter((e) => isObject(e) && typeof e.id === "string").map((e) => e.id) : [];
+  const who = ids.length ? `manifest (feature ${ids.join(", ")})` : "manifest";
+  const problems = unknownKeys(map, TOP_KEYS, who);
+  if (map.schema_version !== SCHEMA_VERSION) problems.push(`${who}: schema_version must be ${SCHEMA_VERSION}`);
   if (!Array.isArray(map.features) || !map.features.length) {
-    problems.push("manifest: features must be a non-empty list");
+    problems.push(`${who}: features must be a non-empty list`);
     return problems;
   }
   const seen = new Set();
@@ -525,6 +528,13 @@ export function validateExecution(record) {
     if (r.finished_at !== null) problems.push("a running record has finished_at null");
     if (r.control_execution_id !== null) problems.push("a running record has control_execution_id null");
   } else if (r.status === "finished") {
+    // a pass is only a pass when launch, doctor, drive and evidence each ran and succeeded
+    if (r.classification === "pass") {
+      for (const name of PHASE_NAMES) {
+        const phase = r.phases?.[name];
+        if (!isObject(phase) || phase.ran !== true || phase.ok !== true) problems.push(`a pass needs phases.${name} to have run and succeeded`);
+      }
+    }
     if (typeof r.classification !== "string" || !Object.hasOwn(CLASSIFICATIONS, r.classification)) problems.push(`classification must be one of ${Object.keys(CLASSIFICATIONS).join(", ")}`);
     if (!isoTime(r.finished_at)) problems.push("a finished record has finished_at as an ISO time");
   }

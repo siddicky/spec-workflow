@@ -94,7 +94,7 @@ test("P-1.1 validateMap accepts the fixture's manifest and names the feature in 
     mutate(m);
     const problems = validateMap(h.repo, m);
     assert.equal(problems.length, 1, `${name}: ${JSON.stringify(problems)}`);
-    if (name !== "unknown top key" && name !== "schema_version 2") assert.match(problems[0], new RegExp(FIXTURE_FEATURE), name);
+    assert.match(problems[0], new RegExp(FIXTURE_FEATURE), name);
   }
   // the same feature with side_effects.none is clean
   const readOnly = clone(h.manifest);
