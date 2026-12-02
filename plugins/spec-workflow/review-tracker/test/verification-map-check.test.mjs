@@ -35,9 +35,11 @@ const hex32 = () => crypto.randomBytes(16).toString("hex");
 function cleanupRecord(executionId, over = {}) {
   return { execution_id: executionId, ok: true, steps: [], removed: [], residual: [], worktree_removed: true, finished_at: new Date().toISOString(), ...over };
 }
-function phases(ok = true) {
-  const p = (name) => ({ ran: true, ok, steps: [{ name, outcome: "verified" }], problems: [] });
-  return { launch: p("setup"), doctor: p("helper-ready"), drive: p("create-item"), evidence: p("item-visible") };
+// a result for every step of the feature's procedure, as a real run records them
+function phases(ok = true, entry = null) {
+  const p = (steps) => ({ ran: true, ok, steps: steps.map((name) => ({ name, outcome: "verified" })), problems: [] });
+  const names = (section, fallback) => (entry ? entry[section].map((s) => s.name) : [fallback]);
+  return { launch: p(["launch"]), doctor: p(names("doctor", "helper-ready")), drive: p(names("drive", "create-item")), evidence: p(names("evidence", "item-visible")) };
 }
 // a finished execution record of the fixture feature as the map holds it now
 function executionRecord(h, over = {}) {
@@ -48,7 +50,7 @@ function executionRecord(h, over = {}) {
   return {
     execution_id: id, repo: loaded.root, feature_id: FIXTURE_FEATURE, feature_sha256: f.sha256, map_sha256: loaded.sha256,
     environment_sha256: sha256("environment"), revision: git(h.repo, "rev-parse", "HEAD"), control_of: null, status: "finished",
-    worktree: path.join(root, `wt-${id}`), deployment: { run_id: id, deployment_id: dep, project: `specwf-${dep}` }, phases: phases(),
+    worktree: path.join(root, `wt-${id}`), deployment: { run_id: id, deployment_id: dep, project: `specwf-${dep}` }, phases: phases(true, f.entry),
     artifacts: [], classification: "pass", control_execution_id: null, environment_changed_since_credit: false,
     started_at: new Date().toISOString(), finished_at: new Date().toISOString(), ...over,
   };
@@ -466,6 +468,34 @@ test("P-1.4 recordCredit refuses every ineligible execution and leaves credit.js
   const again = finish(h);
   recordCredit(h.stateDir, h.repo, { execution_id: again, expect: loadMap(h.repo).features[0].sha256 });
   assert.equal(readCredit(h.stateDir, h.repo).features[FIXTURE_FEATURE].execution_id, again);
+});
+
+test("credit is derived from the recorded results: a pass with a blocked step, a phase that ran with ok false, or a missing step result earns nothing", () => {
+  const h = fresh();
+  const loaded = loadMap(h.repo);
+  const entry = loaded.features[0].entry;
+  const withPhases = (mutate) => { const p = phases(true, entry); mutate(p); return p; };
+  const cases = {
+    "a blocked action under an ok drive phase": withPhases((p) => { p.drive.steps.find((x) => x.name === "create-item").outcome = "blocked"; }),
+    "a failed evidence step under an ok phase": withPhases((p) => { p.evidence.steps[0].outcome = "failed"; }),
+    "a skipped doctor step": withPhases((p) => { p.doctor.steps[0].outcome = "skipped"; }),
+    "a phase that ran with ok false": withPhases((p) => { p.drive.ok = false; }),
+    "a phase that did not run": withPhases((p) => { p.doctor = { ran: false }; }),
+  };
+  for (const [label, ph] of Object.entries(cases)) {
+    assert.throws(() => writeExecution(h.stateDir, h.repo, executionRecord(h, { phases: ph })), /invalid execution record/, `${label}: writeExecution`);
+  }
+  // a record that skips a step of the current procedure validates (it is a well-formed record) but is never credited
+  const missing = finish(h, { phases: withPhases((p) => { p.evidence.steps.pop(); }) });
+  assert.throws(() => recordCredit(h.stateDir, h.repo, { execution_id: missing, expect: sha8(h) }), /nothing was credited.*item-visible/);
+  assert.equal(creditBytes(h), null);
+  // a record already on disk that fails the predicate is refused at credit time too
+  const onDisk = executionRecord(h, { phases: cases["a blocked action under an ok drive phase"] });
+  fs.mkdirSync(path.dirname(executionPath(h.stateDir, h.repo, onDisk.execution_id)), { recursive: true });
+  fs.writeFileSync(executionPath(h.stateDir, h.repo, onDisk.execution_id), JSON.stringify(onDisk));
+  writeCleanup(h.stateDir, h.repo, cleanupRecord(onDisk.execution_id));
+  assert.throws(() => recordCredit(h.stateDir, h.repo, { execution_id: onDisk.execution_id, expect: sha8(h) }), /nothing was credited/);
+  assert.equal(creditBytes(h), null);
 });
 
 test("recordCredit writes the entry from the record and refuses an invalid map", () => {

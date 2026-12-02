@@ -482,6 +482,28 @@ function phaseProblems(name, phase) {
   return problems;
 }
 
+// The single predicate for "this record really is a pass", derived from the recorded results and never from a summary flag:
+// launch, doctor, drive and evidence each ran and are ok, and every step result in them has outcome "verified". With a
+// feature entry it also requires a result for every step of that feature's current procedure.
+export function passProblems(record, entry = null) {
+  const problems = [];
+  for (const name of PHASE_NAMES) {
+    const phase = record?.phases?.[name];
+    if (!isObject(phase) || phase.ran !== true || phase.ok !== true) {
+      problems.push(`a pass needs phases.${name} to have run and succeeded`);
+      continue;
+    }
+    const steps = Array.isArray(phase.steps) ? phase.steps.filter(isObject) : [];
+    for (const s of steps) if (s.outcome !== "verified") problems.push(`a pass needs every step verified: phases.${name} step ${JSON.stringify(s.name)} is ${JSON.stringify(s.outcome)}`);
+    if (entry && name !== "launch" && Array.isArray(entry[name])) {
+      for (const want of entry[name]) {
+        if (isObject(want) && !steps.some((s) => s.name === want.name)) problems.push(`a pass needs a result for ${name} step ${JSON.stringify(want.name)}`);
+      }
+    }
+  }
+  return problems;
+}
+
 export function validateExecution(record) {
   if (!isObject(record)) return ["an execution record must be an object"];
   const problems = unknownKeys(record, EXECUTION_KEYS, "execution");
@@ -528,13 +550,7 @@ export function validateExecution(record) {
     if (r.finished_at !== null) problems.push("a running record has finished_at null");
     if (r.control_execution_id !== null) problems.push("a running record has control_execution_id null");
   } else if (r.status === "finished") {
-    // a pass is only a pass when launch, doctor, drive and evidence each ran and succeeded
-    if (r.classification === "pass") {
-      for (const name of PHASE_NAMES) {
-        const phase = r.phases?.[name];
-        if (!isObject(phase) || phase.ran !== true || phase.ok !== true) problems.push(`a pass needs phases.${name} to have run and succeeded`);
-      }
-    }
+    if (r.classification === "pass") problems.push(...passProblems(r));
     if (typeof r.classification !== "string" || !Object.hasOwn(CLASSIFICATIONS, r.classification)) problems.push(`classification must be one of ${Object.keys(CLASSIFICATIONS).join(", ")}`);
     if (!isoTime(r.finished_at)) problems.push("a finished record has finished_at as an ISO time");
   }
@@ -632,11 +648,13 @@ export function recordCredit(stateDir, repo, { execution_id, expect } = {}) {
   if (record.status !== "finished") refuse("the execution has not finished");
   if (record.classification !== "pass") refuse(`the execution is classified ${record.classification}, not pass`);
   if (record.control_of !== null) refuse("a control run is never credited");
+  const loaded = loadMap(repo);
+  const passIssues = passProblems(record, loaded.features.find((f) => f.id === record.feature_id)?.entry ?? null);
+  if (passIssues.length) refuse(`the recorded results are not a pass: ${passIssues.join("; ")}`);
   if (real(record.repo) !== real(recipeRoot(repo))) refuse("the execution belongs to another repo");
   const cleanup = readCleanup(stateDir, repo, execution_id);
   if (!cleanup || validateCleanup(cleanup).length) refuse("the execution has no valid cleanup record");
   if (cleanup.ok !== true || cleanup.residual.length) refuse("the execution's cleanup is not clean");
-  const loaded = loadMap(repo);
   if (loaded.problems.length) refuse(`the map is invalid: ${loaded.problems.join("; ")}`);
   const feature = loaded.features.find((f) => f.id === record.feature_id);
   if (!feature) refuse(`the map has no feature ${record.feature_id}`);
