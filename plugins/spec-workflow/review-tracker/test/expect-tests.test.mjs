@@ -137,7 +137,7 @@ const wrapIn = (source, ids) => {
 };
 const ODD = ["\r", "\t", "\n", " ", " ", "\u0085", " ", " ", "  ", "#", " # SKIP", "\\", "\\#"];
 
-test("P-1.6 the wrapper judges exact names from the runner's events: odd characters, separators and look-alikes", async (t) => {
+test("P-1.7 the wrapper judges exact names from the runner's events: odd characters, separators and look-alikes", async (t) => {
 await t.test("a skipped or failing duplicate of a pin fails the run whatever characters its name holds", () => {
   for (const odd of ODD) {
     for (const how of ["{ skip: true }, () => {}", "{ todo: true }, () => {}", "() => { throw new Error('no'); }"]) {
@@ -146,6 +146,10 @@ await t.test("a skipped or failing duplicate of a pin fails the run whatever cha
       assert.equal(r.code, 1, JSON.stringify(odd) + how + r.out);
       assert.match(r.out, /missing or failing: X-1\n$/, JSON.stringify(odd));
     }
+    // (a2) a second passing test whose name starts with the pin id also fails the run: two tests belong to the pin
+    const twin = wrapIn(`import { test } from "node:test";\ntest("X-1 a", () => {});\ntest(${JSON.stringify(`X-1 ${odd}x${odd}`)}, () => {});\n`, ["X-1"]);
+    assert.equal(twin.code, 1, JSON.stringify(odd) + twin.out);
+    assert.match(twin.out, /missing or failing: X-1\n$/, JSON.stringify(odd));
     // the name ends at the separator itself, plus the odd character
     const tail = wrapIn(`import { test } from "node:test";\ntest("X-1 a", () => {});\ntest(${JSON.stringify(`X-1 ${odd}`)}, { skip: true }, () => {});\n`, ["X-1"]);
     assert.equal(tail.code, 1, JSON.stringify(odd) + tail.out);
@@ -183,7 +187,7 @@ await t.test("a skipped duplicate with a Unicode line separator in its name fail
 });
 });
 
-test("P-1.7 the wrapper fails closed when its events cannot be trusted or carry a status it does not know", async (t) => {
+test("P-1.6 the wrapper fails closed when its events cannot be trusted or carry a status it does not know", async (t) => {
   await t.test("the event file is missing, unparsable or cut short, or disagrees with the TAP count", async () => {
   const { expectTests } = await import("./helpers/expect-tests.mjs");
   const TAP = "TAP version 13\n# Subtest: X-1 a\nok 1 - X-1 a\n  ---\n  duration_ms: 1\n  type: 'test'\n  ...\n1..1\n";

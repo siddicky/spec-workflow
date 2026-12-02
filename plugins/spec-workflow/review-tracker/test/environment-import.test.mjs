@@ -552,7 +552,7 @@ test("the spy records a call to fs.realpathSync.native and its path, and a resol
   assert.equal(spy.calls.length, n);
 });
 
-test("P-5.4 a symlinked source recipe or recipe directory is refused before its referent is read", () => {
+test("P-5.4 a symlinked or hard-linked source recipe, or a symlinked recipe directory, is refused before its referent is read", () => {
   const stateDir = newState();
   // as in P-4.1, the state dir already holds an approval record of a source and an import record of an unrelated repo
   recordApproval(stateDir, makeSource("p54-approved"));
@@ -567,7 +567,16 @@ test("P-5.4 a symlinked source recipe or recipe directory is refused before its 
   write(path.join(elsewhere, RECIPE_FILE), secretRecipe());
   fs.rmSync(path.join(linkDir, RECIPE_DIR), { recursive: true });
   fs.symlinkSync(elsewhere, path.join(linkDir, RECIPE_DIR));
-  for (const [source, referent] of [[linkFile, path.join(linkFile, ".env.local")], [linkDir, path.join(elsewhere, RECIPE_FILE)]]) {
+  // the recipe is a hard link to the secret file (one inode under two names)
+  const hardLink = secretSource("p54-hard");
+  fs.rmSync(recipeFile(hardLink));
+  fs.linkSync(path.join(hardLink, ".env.local"), recipeFile(hardLink));
+  assert.equal(fs.lstatSync(recipeFile(hardLink)).nlink, 2);
+  for (const [source, referent, reason] of [
+    [linkFile, path.join(linkFile, ".env.local"), /symlink/],
+    [linkDir, path.join(elsewhere, RECIPE_FILE), /symlink/],
+    [hardLink, path.join(hardLink, ".env.local"), /hard link/],
+  ]) {
     const target = cloneOf(source, "p54-clone");
     const before = snapshot(target, stateDir);
     assert.equal(Object.keys(before.state).length, 2);
@@ -579,7 +588,8 @@ test("P-5.4 a symlinked source recipe or recipe directory is refused before its 
       spy.restore();
     }
     assert.equal(r.code, 1, r.out);
-    assert.match(r.err, /symlink/);
+    assert.match(r.err, reason);
+    assert.ok(!(r.out + r.err).includes("SECRET=1"), "the refusal output does not carry the secret");
     assert.deepEqual(callsNaming(spy.calls, referent).map((c) => c.fn), [], "no call names the referent");
     // the link itself is only ever lstat'ed
     const viaLink = spy.calls.filter((c) => c.api === "fs" && stringsOf(c.args).some((s) => path.resolve(s) === recipeFile(source)));
