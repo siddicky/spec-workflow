@@ -485,9 +485,15 @@ test("credit is derived from the recorded results: a pass with a blocked step, a
   for (const [label, ph] of Object.entries(cases)) {
     assert.throws(() => writeExecution(h.stateDir, h.repo, executionRecord(h, { phases: ph })), /invalid execution record/, `${label}: writeExecution`);
   }
-  // a record that skips a step of the current procedure validates (it is a well-formed record) but is never credited
-  const missing = finish(h, { phases: withPhases((p) => { p.evidence.steps.pop(); }) });
-  assert.throws(() => recordCredit(h.stateDir, h.repo, { execution_id: missing, expect: sha8(h) }), /nothing was credited.*item-visible/);
+  // a pass that skips a step of the current procedure is refused at write time ...
+  const missingPhases = withPhases((p) => { p.evidence.steps.pop(); });
+  assert.throws(() => writeExecution(h.stateDir, h.repo, executionRecord(h, { phases: missingPhases })), /item-visible/);
+  // ... and, stored on disk anyway, never credited
+  const missingRec = executionRecord(h, { phases: missingPhases });
+  fs.mkdirSync(path.dirname(executionPath(h.stateDir, h.repo, missingRec.execution_id)), { recursive: true });
+  fs.writeFileSync(executionPath(h.stateDir, h.repo, missingRec.execution_id), JSON.stringify(missingRec));
+  writeCleanup(h.stateDir, h.repo, cleanupRecord(missingRec.execution_id));
+  assert.throws(() => recordCredit(h.stateDir, h.repo, { execution_id: missingRec.execution_id, expect: sha8(h) }), /nothing was credited.*item-visible/);
   assert.equal(creditBytes(h), null);
   // a record already on disk that fails the predicate is refused at credit time too
   const onDisk = executionRecord(h, { phases: cases["a blocked action under an ok drive phase"] });
@@ -797,6 +803,9 @@ test("P-1.8 require-pins exits 1 for zero tests, a skipped pin, a pin passing tw
   const zero = gate([file("zero.test.mjs", "// registers no tests\n")], PINS);
   assert.equal(zero.code, 1);
   assert.match(zero.out, /require-pins: 0 of 5 pins passed/);
+  // a zero-test file fails the gate even when another file supplies all five pins
+  const mixed = gate([file("mixed-good.test.mjs", passing(PINS)), file("mixed-zero.test.mjs", "// registers no tests\n")], PINS);
+  assert.equal(mixed.code, 1, mixed.out + mixed.err);
 
   const skipped = gate([file("skip.test.mjs", `import { test } from "node:test";\n${PINS.map((id, i) => `test(${JSON.stringify(`${id} fixture pin`)}, ${i === 2 ? "{ skip: true }, " : ""}() => {});`).join("\n")}\n`)], PINS);
   assert.equal(skipped.code, 1);

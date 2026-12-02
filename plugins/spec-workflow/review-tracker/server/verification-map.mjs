@@ -495,16 +495,18 @@ export function passProblems(record, entry = null) {
     }
     const steps = Array.isArray(phase.steps) ? phase.steps.filter(isObject) : [];
     for (const s of steps) if (s.outcome !== "verified") problems.push(`a pass needs every step verified: phases.${name} step ${JSON.stringify(s.name)} is ${JSON.stringify(s.outcome)}`);
+    if (name === "launch" && !steps.length) problems.push("a pass needs at least one verified phases.launch step result");
     if (entry && name !== "launch" && Array.isArray(entry[name])) {
       for (const want of entry[name]) {
         if (isObject(want) && !steps.some((s) => s.name === want.name)) problems.push(`a pass needs a result for ${name} step ${JSON.stringify(want.name)}`);
       }
     }
   }
+  if (!isObject(record?.deployment) || !DEPLOYMENT_ID.test(record.deployment.deployment_id ?? "")) problems.push("a pass needs a deployment with a deployment_id");
   return problems;
 }
 
-export function validateExecution(record) {
+export function validateExecution(record, entry = null) {
   if (!isObject(record)) return ["an execution record must be an object"];
   const problems = unknownKeys(record, EXECUTION_KEYS, "execution");
   for (const key of EXECUTION_KEYS) if (!Object.hasOwn(record, key)) problems.push(`execution: missing ${key}`);
@@ -550,7 +552,7 @@ export function validateExecution(record) {
     if (r.finished_at !== null) problems.push("a running record has finished_at null");
     if (r.control_execution_id !== null) problems.push("a running record has control_execution_id null");
   } else if (r.status === "finished") {
-    if (r.classification === "pass") problems.push(...passProblems(r));
+    if (r.classification === "pass") problems.push(...passProblems(r, entry));
     if (typeof r.classification !== "string" || !Object.hasOwn(CLASSIFICATIONS, r.classification)) problems.push(`classification must be one of ${Object.keys(CLASSIFICATIONS).join(", ")}`);
     if (!isoTime(r.finished_at)) problems.push("a finished record has finished_at as an ISO time");
   }
@@ -608,7 +610,16 @@ export const readExecution = (stateDir, repo, executionId) => readJsonFile(execu
 
 // Refuses (throws, writes nothing) a record that fails validateExecution. The only writer of executions/<id>.json.
 export function writeExecution(stateDir, repo, record) {
-  const problems = validateExecution(record);
+  // with the feature entry loadable, a finished pass must carry a result for every current step
+  let entry = null;
+  if (isObject(record) && typeof record.feature_id === "string") {
+    try {
+      entry = loadMap(repo).features.find((f) => f.id === record.feature_id)?.entry ?? null;
+    } catch {
+      entry = null;
+    }
+  }
+  const problems = validateExecution(record, entry);
   if (problems.length) throw new Error(`invalid execution record: ${problems.join("; ")}`);
   writeJson(executionPath(stateDir, repo, record.execution_id), record);
   return record;
