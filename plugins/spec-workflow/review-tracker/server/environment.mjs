@@ -427,36 +427,59 @@ export const importFile = (stateDir, repo, { resolved = false } = {}) =>
 
 // opts.tmp names the staging file (the import command guards that name before its first write)
 // The bytes are staged exclusively, then published with a hard link (atomic, and it fails when a record is already there); a
-// record left by an earlier import is replaced by renaming the staged file over it. The staging file never outlives the call.
+// record left by an earlier import is replaced by renaming the staged file over it.
+// A write that fails leaves the state dir as it found it: every entry this call created (the staging file, the record, and each
+// directory it made, deepest first and only if empty) is removed, every removal is checked, and any that fails with anything but
+// ENOENT is named on the error (e.leftovers).
 export function writeImportRecord(stateDir, repo, record, opts = {}) {
   const file = importFile(stateDir, repo, opts);
   const tmp = opts.tmp ?? `${file}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`;
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(tmp, JSON.stringify(record, null, 2) + "\n", { flag: "wx" });
+  const created = []; // directories this call made, deepest first
+  let staged = false; // the staging file is this call's (a "wx" write that failed with EEXIST did not create it)
   let published = false;
   try {
+    const first = fs.mkdirSync(path.dirname(file), { recursive: true });
+    if (typeof first === "string") {
+      // recursive mkdir returns the first (topmost) directory it created; the ones below it, down to the imports dir, are new too
+      for (let d = path.dirname(file); ; d = path.dirname(d)) {
+        created.push(d);
+        if (d === first || d === path.dirname(d)) break;
+      }
+    }
+    try {
+      fs.writeFileSync(tmp, JSON.stringify(record, null, 2) + "\n", { flag: "wx" });
+    } catch (e) {
+      staged = e?.code !== "EEXIST";
+      throw e;
+    }
+    staged = true;
     try {
       fs.linkSync(tmp, file);
       published = true;
     } catch (e) {
       if (e?.code !== "EEXIST") throw e;
       fs.renameSync(tmp, file);
+      staged = false;
       return record;
     }
     fs.unlinkSync(tmp);
+    staged = false;
   } catch (e) {
-    // the record is all or nothing: one this call linked into place is taken back out (link refuses an existing file, so it
-    // is this call's own), and every path that cannot be removed is named on the error
     const left = [];
-    const gone = (name) => {
+    const gone = (name, remove) => {
       try {
-        fs.unlinkSync(name);
+        remove(name);
       } catch (err) {
-        if (err?.code !== "ENOENT") left.push(`${name} could not be removed (${err?.code ?? err?.message})`);
+        // a directory that is not empty holds something that is not this call's: it stays and is not a leftover
+        if (err?.code !== "ENOENT" && err?.code !== "ENOTEMPTY" && err?.code !== "EEXIST") {
+          left.push(`${name} could not be removed (${err?.code ?? err?.message})`);
+        }
       }
     };
-    if (published) gone(file);
-    gone(tmp);
+    // a record this call linked into place is taken back out (link refuses an existing file, so it is this call's own)
+    if (published) gone(file, (n) => fs.unlinkSync(n));
+    if (staged) gone(tmp, (n) => fs.unlinkSync(n));
+    for (const d of created) gone(d, (n) => fs.rmdirSync(n));
     if (left.length) e.leftovers = left;
     throw e;
   }
