@@ -467,9 +467,22 @@ export function recipeTracked(repo, { resolved = false } = {}) {
 // itself: it must be a regular file.
 export function planExcludeRecipeDir(root, { strict = false } = {}) {
   const rel = `${RECIPE_DIR}/${RECIPE_FILE}`;
+  // strict (the import): the exclude file is checked before anything reads it, git's check-ignore included. A file with more
+  // than one link may be a file of the source (a listed secret) under a second name; it is refused unread.
+  const file = excludeFileOf(root);
+  if (strict) {
+    let st = null;
+    try {
+      st = fs.lstatSync(file);
+    } catch (e) {
+      if (e?.code !== "ENOENT") throw e;
+    }
+    if (st && !st.isSymbolicLink() && st.isFile() && st.nlink > 1) {
+      throw Object.assign(new Error(`${file} has ${st.nlink} hard links; only an exclude file with one link is read`), { code: "EMLINK" });
+    }
+  }
   const ignored = gitExact(["check-ignore", "-q", "--", rel], { cwd: root, okExits: [1] });
   if (!isGitAbsent(ignored)) return null;
-  const file = excludeFileOf(root);
   // only ENOENT means absent; any other error (EACCES, EISDIR, ELOOP, EIO) throws, and nothing is written. Strict: the file
   // itself must be a regular file (a symlink would be followed by the read and replaced by the rename). Not strict (the
   // approval commands): read as before, through a symlink.

@@ -75,6 +75,16 @@ function run(f, { refused }) {
   // the source is untouched whatever the outcome
   assert.deepEqual(mapOf(path.join(f.source, ".git")), before.sourceGit, said);
   assert.deepEqual(stateOf(f.sourceExclude), before.sourceExclude, said);
+  f.extraSourceCheck?.();
+  if (f.secret) {
+    // a secret's bytes are neither printed nor copied into a file the import wrote
+    assert.doesNotMatch(said, /SECRET=1/, "the secret is not in any output");
+    assert.equal(fs.readFileSync(f.secret, "utf8"), "SECRET=1\n", "the secret file is untouched");
+    assert.equal(fs.existsSync(f.targetRecipe), false, "no recipe was written");
+    for (const entry of fs.readdirSync(path.dirname(f.targetExclude))) {
+      if (entry !== "exclude") assert.doesNotMatch(fs.readFileSync(path.join(path.dirname(f.targetExclude), entry), "utf8"), /SECRET=1/, `${entry} holds no secret`);
+    }
+  }
   if (refused) {
     assert.equal(r.status, 1, said);
     assert.match(r.stderr, new RegExp(`${path.join(f.source, ".git").replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`), `the reason names the source path it protects: ${said}`);
@@ -140,6 +150,26 @@ test("P-6.3 the import writes nothing a source's git reads: its exclude through 
     "(i) the target's exclude is a hard link to the source's exclude": (f) => {
       fs.unlinkSync(f.targetExclude);
       fs.linkSync(f.sourceExclude, f.targetExclude);
+    },
+    "(j) a source checkout nested in the target, the target's .git/info a symlink to a plain directory of that source": (f) => {
+      // the source lives inside the target; the target's .git/info resolves into a plain directory of the source checkout
+      const nested = path.join(f.target, "nested-src");
+      fs.renameSync(f.source, nested);
+      f.source = nested;
+      f.sourceExclude = path.join(nested, ".git", "info", "exclude");
+      const plain = path.join(nested, "somedir");
+      fs.mkdirSync(plain);
+      fs.rmSync(path.join(f.target, ".git", "info"), { recursive: true });
+      fs.symlinkSync(plain, path.join(f.target, ".git", "info"));
+      f.extraSourceCheck = () => assert.equal(fs.existsSync(path.join(plain, "exclude")), false, "nothing is written into the source checkout");
+    },
+    "(k) the target's exclude is a hard link to a listed secret file of the source (SECRET=1)": (f) => {
+      const secret = path.join(f.source, ".env.local");
+      fs.writeFileSync(secret, "SECRET=1\n");
+      fs.writeFileSync(path.join(f.source, RECIPE_DIR, RECIPE_FILE), JSON.stringify(recipeFor({ secret_files: [".env.local"] })));
+      fs.unlinkSync(f.targetExclude);
+      fs.linkSync(secret, f.targetExclude);
+      f.secret = secret;
     },
   };
   for (const [name, setup] of Object.entries(cases)) {
