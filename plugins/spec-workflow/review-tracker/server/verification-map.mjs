@@ -247,8 +247,8 @@ export function validateShape(map) {
 }
 
 // the file checks of one feature
-function featureFileProblems(root, entry, recipe) {
-  const id = entry.id;
+function featureFileProblems(root, entry, recipe, index) {
+  const id = typeof entry.id === "string" ? entry.id : `#${index}`;
   const problems = [];
   const mapDir = path.join(root, MAP_DIR);
   if (typeof entry.procedure_doc === "string" && entry.procedure_doc) {
@@ -296,9 +296,9 @@ export function validateMap(root, map) {
   if (!isObject(map) || !Array.isArray(map.features)) return problems;
   const loaded = loadRecipe(root);
   const recipe = loaded.exists && !loaded.problems.length && Array.isArray(loaded.recipe?.services) ? loaded.recipe : null;
-  for (const entry of map.features) {
-    if (isObject(entry) && typeof entry.id === "string") problems.push(...featureFileProblems(root, entry, recipe));
-  }
+  map.features.forEach((entry, i) => {
+    if (isObject(entry)) problems.push(...featureFileProblems(root, entry, recipe, i));
+  });
   return problems;
 }
 
