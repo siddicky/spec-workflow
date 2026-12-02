@@ -44,17 +44,33 @@ const run = spawnSync(
 const tap = run.stdout ?? "";
 process.stdout.write(tap);
 
-// The one rule: a pin id is credited only by a real test (a leaf test point, YAML `type: 'test'`, never a suite), whose
-// result line is `ok`, whose name exactly as Node printed it (no trimming, unescaping or other normalising) starts with the
-// pin id and a space, whose line carries no `# SKIP` / `# TODO` directive, and which has no skipped or todo ancestor.
+// The one rule: a pin id is credited only by a LEAF test point (one with no other test point nested under it, derived from
+// the report's structure, never from `type` or indentation alone; a suite and a `test()` holding subtests are both parents
+// and never credit), whose result line is `ok`, whose directive is not SKIP or TODO (any directive blocks), and whose name
+// exactly as Node printed it (no trimming, unescaping or other normalising, no pattern over it) starts with the pin id
+// and a space. A test under a skipped or todo ancestor is never credited either. `type: 'test'` is one more guard (a
+// forged line or an empty suite never has it), not the leaf test.
 //
 // TAP shape (Node's reporter): children are printed before their parent's result line, every result line is
 // "<indent>[not ]ok N - <name>[ # SKIP|TODO ...]" followed by a YAML block ("<indent+2>---" ... "<indent+2>...") that holds
 // `type:`. In the printed name Node escapes "\" as "\\" and "#" as "\#"; a bare "#" starts the directive.
+// The line is taken apart by position, never by a pattern over the name: "." in a regex rejects U+2028, U+2029 and the like.
 function parseResult(line) {
-  const m = /^( *)(not )?ok \d+(?: - (.*))?$/.exec(line);
-  if (!m) return null;
-  const text = m[3] ?? "";
+  let p = 0;
+  while (line[p] === " ") p++;
+  const indent = p;
+  const failed = line.startsWith("not ok ", p);
+  if (failed) p += 7;
+  else if (line.startsWith("ok ", p)) p += 3;
+  else return null;
+  const digits = p;
+  while (line[p] >= "0" && line[p] <= "9") p++;
+  if (p === digits) return null;
+  let text = "";
+  if (p < line.length) {
+    if (!line.startsWith(" - ", p)) return null;
+    text = line.slice(p + 3);
+  }
   let name = text;
   let directive = "";
   for (let k = 0; k < text.length; k++) {
@@ -65,7 +81,7 @@ function parseResult(line) {
       break;
     }
   }
-  return { indent: m[1].length, failed: Boolean(m[2]), name, directive, line: line.trim() };
+  return { indent, failed, name, directive, line: line.trim() };
 }
 
 const lines = tap.split("\n");
@@ -100,6 +116,7 @@ for (const r of results) {
 for (const r of results) {
   if (r.failed) notOk.push(r.name || r.line);
   if (r.failed || r.directive !== "" || r.type !== "test" || tainted.has(r)) continue;
+  if (r.descendants.length > 0) continue; // a parent (suite, or a test that holds subtests) never credits; only a leaf does
   for (const id of ids) if (r.name.startsWith(`${id} `)) credited.add(id);
 }
 
