@@ -214,13 +214,21 @@ function validateDecision(data, source) {
   for (const k of ["task_id", "attempt_id"]) if (data[k] !== undefined && !text(data[k])) throw new Error(`${k} must be a non-empty string when present`);
 }
 
-export function recordObservation(experiment, { kind, source, data, run_id = null, evidence_files = [] }) {
-  if (!experiment) throw new Error("run is not enrolled in an experiment");
+// Everything recordObservation checks that does not need the archive. The CLI calls it before enrolling, so a refusal writes nothing.
+export function validateObservation(observation) {
+  if (!observation || typeof observation !== "object" || Array.isArray(observation)) throw new Error("observation must be a JSON object");
+  const { kind, source, data, evidence_files = [] } = observation;
   if (!OBSERVATIONS.includes(kind)) throw new Error(`kind must be one of ${OBSERVATIONS.join(", ")}`);
   if (!["operator", "external", "harness"].includes(source)) throw new Error("source must be operator, external or harness");
   if (!data || typeof data !== "object" || Array.isArray(data) || !Object.keys(data).length) throw new Error("non-empty observation data is required");
   if (!Array.isArray(evidence_files) || evidence_files.some((f) => typeof f !== "string" || !path.isAbsolute(f))) throw new Error("evidence_files must be absolute paths");
   if (kind === "decision") validateDecision(data, source);
+}
+
+export function recordObservation(experiment, observation) {
+  if (!experiment) throw new Error("run is not enrolled in an experiment");
+  validateObservation(observation);
+  const { kind, source, data, run_id = null, evidence_files = [] } = observation;
   const event = { schema_version: 1, id: crypto.randomUUID(), recorded_at: new Date().toISOString(), run_id, kind, source, data,
     artifacts: artifacts(experiment.root, evidence_files.map((evidence_file) => ({ evidence_file })), experiment.root) };
   exclusive(path.join(experiment.root, "observations", `${event.id}.json`), json(event));
