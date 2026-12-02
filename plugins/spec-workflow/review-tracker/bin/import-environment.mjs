@@ -689,6 +689,8 @@ export function importEnvironment({ argv, stdout, stderr, env = process.env }) {
     const leftovers = undo({ recipe: true, temp: false });
     const tempLeft = removeFile(importTmp);
     if (tempLeft) leftovers.push(tempLeft);
+    // the writer takes back a record it published; what it could not remove is named here too
+    for (const left of e?.leftovers ?? []) if (!leftovers.includes(left)) leftovers.push(left);
     return fail(why, leftovers, "the recipe written was removed");
   }
 

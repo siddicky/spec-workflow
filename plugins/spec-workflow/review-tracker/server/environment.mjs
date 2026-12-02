@@ -433,9 +433,11 @@ export function writeImportRecord(stateDir, repo, record, opts = {}) {
   const tmp = opts.tmp ?? `${file}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`;
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(tmp, JSON.stringify(record, null, 2) + "\n", { flag: "wx" });
+  let published = false;
   try {
     try {
       fs.linkSync(tmp, file);
+      published = true;
     } catch (e) {
       if (e?.code !== "EEXIST") throw e;
       fs.renameSync(tmp, file);
@@ -443,7 +445,19 @@ export function writeImportRecord(stateDir, repo, record, opts = {}) {
     }
     fs.unlinkSync(tmp);
   } catch (e) {
-    try { fs.unlinkSync(tmp); } catch { /* the caller names what is left */ }
+    // the record is all or nothing: one this call linked into place is taken back out (link refuses an existing file, so it
+    // is this call's own), and every path that cannot be removed is named on the error
+    const left = [];
+    const gone = (name) => {
+      try {
+        fs.unlinkSync(name);
+      } catch (err) {
+        if (err?.code !== "ENOENT") left.push(`${name} could not be removed (${err?.code ?? err?.message})`);
+      }
+    };
+    if (published) gone(file);
+    gone(tmp);
+    if (left.length) e.leftovers = left;
     throw e;
   }
   return record;
