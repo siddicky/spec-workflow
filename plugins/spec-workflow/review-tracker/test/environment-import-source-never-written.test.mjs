@@ -289,39 +289,73 @@ test("P-6.3 the import writes nothing a source's git reads: its exclude through 
     assert.equal(fs.readFileSync(secret, "utf8"), "SECRET=1\n", "the secret file is untouched");
   });
 
-  await t.test("(n) a declared secret reached through a linked directory of the source, outside the checkout, is refused by identity, unread", (u) => {
+  // Step 1 (item 3) and P-5.3: a `secret_files` entry is never resolved, opened or stat'ed in the source. The import therefore
+  // does not compare the target's exclude with a declared secret by identity; the rule that protects the source is the
+  // inside-the-source rule on the exclude, which (l) and (k) pin. These two cases are declared secrets the exclude only reaches
+  // outside the checkout or through a link of the source: the exclude read is the target's own file, so the import proceeds, and
+  // no fs call names a path at or under the declared entry.
+  const importSpyingEntry = (f, entryPath) => {
+    const calls = [];
+    const restore = [];
+    const under = (v) => {
+      const s = v instanceof URL ? v.pathname : typeof v === "string" ? v : null;
+      return s !== null && (path.resolve(s) === entryPath || path.resolve(s).startsWith(entryPath + path.sep));
+    };
+    const wrap = (obj, name, label) => {
+      const orig = obj[name];
+      obj[name] = function (...args) {
+        if (args.some(under)) calls.push(`${label} ${args.filter(under).join(" ")}`);
+        return orig.apply(this, args);
+      };
+      restore.push(() => { obj[name] = orig; });
+    };
+    // realpathSync.native first, on the original function; the wrapper of realpathSync then keeps the wrapped .native
+    wrap(fs.realpathSync, "native", "realpathSync.native");
+    const nativeWrapped = fs.realpathSync.native;
+    for (const n of ["statSync", "lstatSync", "readFileSync", "readlinkSync", "openSync", "accessSync", "existsSync", "realpathSync", "readdirSync", "opendirSync", "copyFileSync"]) wrap(fs, n, n);
+    fs.realpathSync.native = nativeWrapped;
+    let out = "";
+    const sink = { write: (x) => { out += x; } };
+    let code;
+    const savedState = process.env.REVIEW_TRACKER_STATE_DIR;
+    process.env.REVIEW_TRACKER_STATE_DIR = f.state;
+    try {
+      code = importEnvironment({ argv: [f.target, "--from", f.source], stdout: sink, stderr: sink, env: process.env });
+    } finally {
+      for (const r of restore.reverse()) r();
+      if (savedState === undefined) delete process.env.REVIEW_TRACKER_STATE_DIR;
+      else process.env.REVIEW_TRACKER_STATE_DIR = savedState;
+    }
+    return { code, out, calls };
+  };
+
+  await t.test("(n) a declared secret reached through a link of the source to a directory outside the checkout: the target's own exclude there is read, nothing under the declared entry is touched", (u) => {
     const f = fixture();
     u.after(() => fs.rmSync(f.root, { recursive: true, force: true }));
     const outside = path.join(f.root, "outside");
     fs.mkdirSync(outside);
-    const secret = path.join(outside, "exclude");
-    fs.writeFileSync(secret, "SECRET=1\n");
-    // the entry's directory is a link inside the source to a directory outside it, so only the identity comparison ties the exclude to it
+    fs.writeFileSync(path.join(outside, "exclude"), "# target exclude\n");
     fs.symlinkSync(outside, path.join(f.source, "keys"));
     fs.writeFileSync(path.join(f.source, RECIPE_DIR, RECIPE_FILE), JSON.stringify(recipeFor({ secret_files: ["keys/exclude"] })));
     fs.rmSync(path.join(f.target, ".git", "info"), { recursive: true });
     fs.symlinkSync(outside, path.join(f.target, ".git", "info"));
-    const r = importCountingReads(f, secret);
-    assert.equal(r.code, 1, r.out);
-    assert.equal(r.reads, 0, "the secret file was read");
-    assert.match(r.out, /declared secret file keys\/exclude/, r.out);
-    assert.doesNotMatch(r.out, /SECRET=1/);
-    assert.equal(stateOf(f.targetRecipe).kind, "absent", r.out);
+    const r = importSpyingEntry(f, path.join(f.source, "keys", "exclude"));
+    assert.equal(r.code, 0, r.out);
+    assert.deepEqual(r.calls, [], "an fs call named the declared secret entry");
+    assert.match(fs.readFileSync(path.join(outside, "exclude"), "utf8"), /^# target exclude\n/, "the exclude is the target's own file, updated in place");
   });
 
-  await t.test("(o) a declared secret whose last component is a symlink to the target's exclude is refused by file identity, the exclude unread", (u) => {
+  await t.test("(o) a declared secret whose last component is a symlink to the target's exclude: the exclude is the target's own file, the import proceeds, nothing under the declared entry is touched", (u) => {
     const f = fixture();
     u.after(() => fs.rmSync(f.root, { recursive: true, force: true }));
-    // the target's exclude is a plain single-link file; the source declares a symlink (its own name, its own directory) as a secret
     fs.writeFileSync(f.targetExclude, "# target exclude\n");
     fs.symlinkSync(f.targetExclude, path.join(f.source, "secret-link"));
     fs.writeFileSync(path.join(f.source, RECIPE_DIR, RECIPE_FILE), JSON.stringify(recipeFor({ secret_files: ["secret-link"] })));
-    const r = importCountingReads(f, f.targetExclude);
-    assert.equal(r.code, 1, r.out);
-    assert.equal(r.reads, 0, "the file the declared secret reaches was read");
-    assert.match(r.out, /declared secret file secret-link/, r.out);
-    assert.equal(stateOf(f.targetRecipe).kind, "absent", r.out);
-    assert.equal(fs.readFileSync(f.targetExclude, "utf8"), "# target exclude\n", "the exclude is untouched");
+    const r = importSpyingEntry(f, path.join(f.source, "secret-link"));
+    assert.equal(r.code, 0, r.out);
+    assert.deepEqual(r.calls, [], "an fs call named the declared secret entry");
+    assert.match(fs.readFileSync(f.targetExclude, "utf8"), /^# target exclude\n/);
+    assert.equal(stateOf(f.targetRecipe).kind, "file", r.out);
   });
 
   await t.test("(h) as (d) with the link text spelling the target directory in upper case", (u) => {

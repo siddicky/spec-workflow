@@ -316,7 +316,7 @@ function writtenEntries({ dir, recipeDirs, targetRecipe, tmp, excludePlan }) {
 // -> a description of why one of the `written` paths ({ path, label }) is a path the source's git reads, or null when none is.
 // Also: a written path inside the source checkout is refused unless it lies inside a target checkout nested in the source (that
 // target keeps its own paths, which are neither of the others); a source checkout nested in the target is never written under.
-function sourceWriteConflict(written, source, target, { gitDir, common }, secrets = []) {
+function sourceWriteConflict(written, source, target, { gitDir, common }) {
   const gitPath = (name) => {
     const r = gitValue(source, ["rev-parse", "--path-format=absolute", "--git-path", name]);
     if (r.ambiguous) throw new AmbiguousGitOutput(source, `rev-parse --git-path ${name}`);
@@ -334,18 +334,6 @@ function sourceWriteConflict(written, source, target, { gitDir, common }, secret
   const excludeShown = excludeName === excludePath ? excludePath : `${excludeName} (git reads ${excludePath})`;
   // git names the file a symlinked exclude points at, so the reason also names the source's git directory it protects
   const protects = `; the source's git directory is ${gitDirs.map((d) => d.path).join(" and ")}`;
-  // each declared secret as the identity of the file its name reaches: resolveIdentity follows every symlink hop natively (readlink
-  // text used exactly, no characters stripped), the entry's own final component included. No secret's bytes are read and no
-  // referent is stat'ed beyond that resolution. An entry whose directory cannot be resolved holds no file to protect.
-  const secretIds = [];
-  const tolerated = (e) => ["ENOENT", "ENOTDIR", "ELOOP"].includes(e?.code);
-  for (const entry of secrets) {
-    try {
-      secretIds.push({ entry, id: resolveIdentity(`${source}${path.sep}${entry}`) });
-    } catch (e) {
-      if (!tolerated(e)) throw e;
-    }
-  }
   for (const w of written) {
     const id = resolveIdentity(w.path);
     if (sameIdentity(id, exclude.id)) return `${w.label} ${w.path} lies inside the source: it is the source's own exclude file ${excludeShown}${protects}`;
@@ -358,12 +346,6 @@ function sourceWriteConflict(written, source, target, { gitDir, common }, secret
     // only a TARGET checkout nested in the source keeps its own paths; a source nested in the target is still the source
     if (within(source, real) && !(within(target, real) && within(source, target))) {
       return `${w.label} ${w.path} lies inside the source checkout ${source}${within(target, real) ? " (a source checkout nested in the target is still the source)" : " but outside the target"}${protects}`;
-    }
-    // a declared secret of the source, by identity (sameIdentity): when both exist, by device and inode alone, never by name; only
-    // the components of a tail that does not exist yet are compared by folded name. Also one outside the checkout or reached
-    // through a link.
-    for (const sec of secretIds) {
-      if (sameIdentity(id, sec.id)) return `${w.label} ${w.path} is the source's declared secret file ${sec.entry}${protects}`;
     }
   }
   return null;
@@ -582,7 +564,7 @@ export function importEnvironment({ argv, stdout, stderr, env = process.env }) {
       // the exclude file as the OS resolves it, before git or Node reads it: a file of the source (a symlinked .git/info into
       // the source, a secret) is refused unread
       beforeRead: (file) => {
-        const conflict = sourceWriteConflict([{ path: file, label: "the git exclude file of the target" }], source, target, sourceInfo, secretFilesOf(parsedResult));
+        const conflict = sourceWriteConflict([{ path: file, label: "the git exclude file of the target" }], source, target, sourceInfo);
         if (conflict) throw Object.assign(new Error(`${conflict}; the import reads nothing of the source's files through the target's exclude`), { code: "ESOURCEEXCLUDE" });
       },
     });
@@ -604,7 +586,7 @@ export function importEnvironment({ argv, stdout, stderr, env = process.env }) {
   const tmp = path.join(dir, `.${RECIPE_FILE}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`);
   const recipeDirs = dirNow ? [] : [dir];
   const written = writtenEntries({ dir, recipeDirs, targetRecipe, tmp, excludePlan });
-  const conflict = sourceWriteConflict(written, source, target, sourceInfo, secretFilesOf(parsedResult));
+  const conflict = sourceWriteConflict(written, source, target, sourceInfo);
   if (conflict) return refuse(`${conflict}; the import never writes into the source`);
 
   // the missing-secret-file report, decided here: an entry is present only when it is under the target without leaving it
