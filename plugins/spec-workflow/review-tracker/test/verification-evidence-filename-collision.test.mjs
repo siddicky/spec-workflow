@@ -14,6 +14,12 @@ test("each verified artifact retains its receipt hash when generated filenames c
   });
   t.mock.method(fs, "mkdirSync", () => {});
   t.mock.method(fs, "writeFileSync", (file, bytes) => saved.set(file, bytes));
+  // Writes are mocked, so the final readback must be served from the same in-memory files.
+  const read = fs.readFileSync.bind(fs);
+  t.mock.method(fs, "readFileSync", (file, ...args) => {
+    if (saved.has(file)) return saved.get(file);
+    return read(file, ...args);
+  });
   syncBuiltinESMExports();
 
   try {

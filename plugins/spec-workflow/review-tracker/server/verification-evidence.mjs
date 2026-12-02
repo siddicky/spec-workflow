@@ -150,7 +150,7 @@ export async function collectArtifacts({ stateDir, repo, executionId, deployment
     let onDisk;
     try { onDisk = fs.readFileSync(file); }
     catch (err) {
-      if (err?.code === "ENOENT") return true; // nothing on disk to compare (a write that reported success left no file)
+      // Any read failure (missing file, permissions, a directory, ...) fails the entry: nothing unreadable counts as verified.
       result.problems.push(`step ${artifact.step}: ${artifact.saved_as} cannot be read back: ${err.message}`);
       return false;
     }
