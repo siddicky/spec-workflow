@@ -275,7 +275,13 @@ if (!SERVICE_SUBS.has(sub)) {
   if (sub === "config") done(entry, 0, JSON.stringify(modelOf()));
   if (sub === "ps") {
     const unhealthy = keyed(control.unhealthy, project) ?? [];
-    done(entry, 0, JSON.stringify(mine.map((c) => ({
+    // service names after the flags (the values of --format, --filter and --status are not services); none named means all
+    const psServices = [];
+    for (let i = 0; i < after.length; i++) {
+      if (/^--(format|filter|status)$/.test(after[i])) i++;
+      else if (!after[i].startsWith("-")) psServices.push(after[i]);
+    }
+    done(entry, 0, JSON.stringify(mine.filter((c) => psServices.length === 0 || psServices.includes(c.service)).map((c) => ({
       ID: c.id, Service: c.service, State: c.state,
       // health is reported for a running container only, and the unhealthy override names this project's services
       Health: stateOf(c) === "running" ? (unhealthy.includes(c.service) ? "unhealthy" : c.health) : "",

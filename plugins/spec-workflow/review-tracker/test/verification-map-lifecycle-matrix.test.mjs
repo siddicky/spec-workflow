@@ -234,6 +234,12 @@ for (const workerState of ["exited", "paused"]) {
         docker.setControl({ unhealthy: { [A]: ["web"] } });
         assert.deepEqual(psRows(), [["web", "running", "unhealthy"], ["worker", workerState, ""]]);
 
+        // ps naming a service reports that service only, with its own state
+        seed(); docker.setControl(baseControl);
+        const psNamed = (...svc) => JSON.parse(spawnSync(process.execPath, [docker.bin, "compose", "--project-directory", root, "-p", A, "ps", "--all", "--format", "json", ...svc], { encoding: "utf8" }).stdout).map((x) => [x.Service, x.State]);
+        assert.deepEqual(psNamed("worker"), [["worker", workerState]]);
+        assert.deepEqual(psNamed("web"), [["web", "running"]]);
+
         // failure injections are keyed by project and service: worker's reaches worker only, and never an exec that cannot run
         for (const sub of ["logs", "cp", "stop", "start"]) {
           seed(); docker.setControl({ ...baseControl, fail: { [A]: { [`worker:${sub}`]: { status: 9, stderr: "injected\n" } } } });
