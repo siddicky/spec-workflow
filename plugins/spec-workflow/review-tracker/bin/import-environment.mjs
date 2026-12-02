@@ -357,6 +357,22 @@ function sourceWriteConflict(written, source, target, { gitDir, common }) {
   return null;
 }
 
+// -> why `parent`, the already resolved directory of a path the import reads or writes in the target, is a directory of the
+// source (naming both the directory and the source), or null. Decided by the directory alone: nothing is asked of the path's
+// final component, so a file of the source under another name (a declared secret) is never resolved, stat'ed or read. A directory
+// of a target checkout nested in the source keeps its own paths; a source checkout nested in the target is still the source.
+function sourceDirectoryConflict(parent, source, target, { gitDir, common }) {
+  const protects = `; the source's git directory is ${[...new Set([gitDir, common].filter((d) => d !== null && d !== undefined))].join(" and ")}`;
+  if (within(source, parent) && !(within(target, parent) && within(source, target))) {
+    return `lies inside the source checkout ${source} (its directory ${parent}${within(target, parent) ? ", a source checkout nested in the target" : ", outside the target"})${protects}`;
+  }
+  const id = resolveIdentity(parent);
+  for (const d of [...new Set([gitDir, common].filter((x) => x !== null && x !== undefined))]) {
+    if (insideIdentity(id, resolveIdentity(d))) return `lies inside the source's git directory ${d} (its directory ${parent})${protects}`;
+  }
+  return null;
+}
+
 // -> why the planned exclude update (planExcludeRecipeDir, which read the file once) cannot be written, or null. An existing
 // file (a regular file: the plan refuses a symlink) must be writable in a writable directory; an absent one needs its nearest
 // existing ancestor to be a writable directory (mkdir -p creates the rest). Nothing here reads the file's bytes again.
@@ -567,8 +583,14 @@ export function importEnvironment({ argv, stdout, stderr, env = process.env }) {
   try {
     excludePlan = planExcludeRecipeDir(target, {
       strict: true,
-      // the exclude file as the OS resolves it, before git or Node reads it: a file of the source (a symlinked .git/info into
-      // the source, a secret) is refused unread
+      // the exclude file's parent directory as the OS resolves it (excludeFileOf resolved it; the final component is untouched
+      // so far): a directory of the source (a symlinked .git/info into the source) is refused before the final component is
+      // lstat'ed, stat'ed, resolved, read or named to git, and no declared secret is compared, resolved or stat'ed
+      beforeParent: (parent) => {
+        const reason = sourceDirectoryConflict(parent, source, target, sourceInfo);
+        if (reason) throw Object.assign(new Error(`the git exclude file of the target ${path.join(parent, "exclude")} ${reason}; the import reads nothing of the source's files through the target's exclude`), { code: "ESOURCEEXCLUDE" });
+      },
+      // the exclude file as the OS resolves it, before git or Node reads it: a file of the source is refused unread
       beforeRead: (file) => {
         const conflict = sourceWriteConflict([{ path: file, label: "the git exclude file of the target" }], source, target, sourceInfo);
         if (conflict) throw Object.assign(new Error(`${conflict}; the import reads nothing of the source's files through the target's exclude`), { code: "ESOURCEEXCLUDE" });

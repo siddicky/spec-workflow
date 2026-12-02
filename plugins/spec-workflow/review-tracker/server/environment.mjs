@@ -541,7 +541,7 @@ export function recipeTracked(repo, { resolved = false } = {}) {
 // `check-ignore -q` exits 0 when ignored and 1 when not (as git documents); any other status, and an exclude path git cannot
 // give, throws (gitExact), never "not ignored" or "no exclude file". { strict: true } (the import) is about the exclude file
 // itself: it must be a regular file.
-export function planExcludeRecipeDir(root, { strict = false, beforeRead = null } = {}) {
+export function planExcludeRecipeDir(root, { strict = false, beforeParent = null, beforeRead = null } = {}) {
   const rel = `${RECIPE_DIR}/${RECIPE_FILE}`;
   // strict (the import): the exclude file is checked with lstat before anything reads it (git's check-ignore included) and before
   // the decision whether an update is needed, so no branch below can skip it: absent, or a regular file with exactly one link. A
@@ -550,6 +550,9 @@ export function planExcludeRecipeDir(root, { strict = false, beforeRead = null }
   const file = excludeFileOf(root, { named: strict });
   let st = null;
   if (strict) {
+    // the caller's check of the exclude file's resolved parent directory (the import: a directory of the source is refused),
+    // before any call names the final component: decided by the directory, never by the file
+    if (beforeParent) beforeParent(path.dirname(file));
     try {
       st = fs.lstatSync(file);
     } catch (e) {
