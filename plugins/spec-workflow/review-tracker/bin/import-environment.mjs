@@ -267,7 +267,8 @@ export function resolveIdentity(p) {
       todo = link.split(path.sep).filter((x) => x !== "").concat(todo);
       continue;
     }
-    chain = [...chain, { id: idOf(fs.statSync(next)), name: c }];
+    // readlink answered EINVAL: the name is not a symlink, so its own lstat is its identity and nothing it names is followed
+    chain = [...chain, { id: idOf(fs.lstatSync(next)), name: c }];
     cur = next;
   }
   return { chain, rest };
@@ -352,6 +353,22 @@ function sourceWriteConflict(written, source, target, { gitDir, common }) {
     if (within(source, real) && !(within(target, real) && within(source, target))) {
       return `${w.label} ${w.path} lies inside the source checkout ${source}${within(target, real) ? " (a source checkout nested in the target is still the source)" : " but outside the target"}${protects}`;
     }
+  }
+  return null;
+}
+
+// -> why `parent`, the already resolved directory of a path the import reads or writes in the target, is a directory of the
+// source (naming both the directory and the source), or null. Decided by the directory alone: nothing is asked of the path's
+// final component, so a file of the source under another name (a declared secret) is never resolved, stat'ed or read. A directory
+// of a target checkout nested in the source keeps its own paths; a source checkout nested in the target is still the source.
+function sourceDirectoryConflict(parent, source, target, { gitDir, common }) {
+  const protects = `; the source's git directory is ${[...new Set([gitDir, common].filter((d) => d !== null && d !== undefined))].join(" and ")}`;
+  if (within(source, parent) && !(within(target, parent) && within(source, target))) {
+    return `lies inside the source checkout ${source} (its directory ${parent}${within(target, parent) ? ", a source checkout nested in the target" : ", outside the target"})${protects}`;
+  }
+  const id = resolveIdentity(parent);
+  for (const d of [...new Set([gitDir, common].filter((x) => x !== null && x !== undefined))]) {
+    if (insideIdentity(id, resolveIdentity(d))) return `lies inside the source's git directory ${d} (its directory ${parent})${protects}`;
   }
   return null;
 }
@@ -564,8 +581,23 @@ export function importEnvironment({ argv, stdout, stderr, env = process.env }) {
   // only ENOENT read as absent); the write step applies exactly these bytes and reads nothing again
   let excludePlan;
   try {
-    excludePlan = planExcludeRecipeDir(target, { strict: true });
+    excludePlan = planExcludeRecipeDir(target, {
+      strict: true,
+      // the exclude file's parent directory as the OS resolves it (excludeFileOf resolved it; the final component is untouched
+      // so far): a directory of the source (a symlinked .git/info into the source) is refused before the final component is
+      // lstat'ed, stat'ed, resolved, read or named to git, and no declared secret is compared, resolved or stat'ed
+      beforeParent: (parent) => {
+        const reason = sourceDirectoryConflict(parent, source, target, sourceInfo);
+        if (reason) throw Object.assign(new Error(`the git exclude file of the target ${path.join(parent, "exclude")} ${reason}; the import reads nothing of the source's files through the target's exclude`), { code: "ESOURCEEXCLUDE" });
+      },
+      // the exclude file as the OS resolves it, before git or Node reads it: a file of the source is refused unread
+      beforeRead: (file) => {
+        const conflict = sourceWriteConflict([{ path: file, label: "the git exclude file of the target" }], source, target, sourceInfo);
+        if (conflict) throw Object.assign(new Error(`${conflict}; the import reads nothing of the source's files through the target's exclude`), { code: "ESOURCEEXCLUDE" });
+      },
+    });
   } catch (e) {
+    if (e?.code === "ESOURCEEXCLUDE") return refuse(e.message);
     // a multiply linked exclude may be a source file (a secret): refused before it is read, naming the source's git directory
     if (e?.code !== "EMLINK") throw e;
     const gd = [...new Set([sourceInfo.gitDir, sourceInfo.common].filter((d) => d !== null && d !== undefined))];
