@@ -465,13 +465,15 @@ export function recipeTracked(repo, { resolved = false } = {}) {
 // `check-ignore -q` exits 0 when ignored and 1 when not (as git documents); any other status, and an exclude path git cannot
 // give, throws (gitExact), never "not ignored" or "no exclude file". { strict: true } (the import) is about the exclude file
 // itself: it must be a regular file.
-export function planExcludeRecipeDir(root, { strict = false } = {}) {
+export function planExcludeRecipeDir(root, { strict = false, beforeRead = null } = {}) {
   const rel = `${RECIPE_DIR}/${RECIPE_FILE}`;
   // strict (the import): the exclude file is checked with lstat before anything reads it (git's check-ignore included) and before
   // the decision whether an update is needed, so no branch below can skip it: absent, or a regular file with exactly one link. A
   // symlink would be followed by a read (possibly into a secret of the source) and replaced by the rename; a file with more than
   // one link may be a file of the source (a listed secret) under a second name. Both are refused unread.
   const file = excludeFileOf(root, { named: strict });
+  // the caller's check of the resolved file (the import: not a file of the source), before git or Node reads anything of it
+  if (strict && beforeRead) beforeRead(file);
   let st = null;
   if (strict) {
     try {
@@ -585,7 +587,8 @@ export function excludeFileOf(root, { named = false } = {}) {
   if (named) {
     const n = gitValue(root, ["rev-parse", "--git-path", "info/exclude"]);
     if (n.ambiguous) throw new AmbiguousGitOutput(root, "rev-parse --git-path info/exclude");
-    const abs = path.resolve(root, n.value);
+    // never path.resolve/join on it: a ".." after a symlink would collapse lexically; nativePath resolves the directory as the OS does
+    const abs = path.isAbsolute(n.value) ? n.value : `${root}${path.sep}${n.value}`;
     return path.join(nativePath(path.dirname(abs)), path.basename(abs));
   }
   const r = gitValue(root, ["rev-parse", "--path-format=absolute", "--git-path", "info/exclude"]);

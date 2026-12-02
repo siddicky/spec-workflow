@@ -5,6 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { importEnvironment } from "../bin/import-environment.mjs";
 import { RECIPE_DIR, RECIPE_FILE } from "../server/environment.mjs";
 import { childEnv } from "./helpers/node-report.mjs";
 import { git, makeRepo, recipeFor, tmpRoot, write } from "./helpers/realign.mjs";
@@ -180,6 +181,45 @@ test("P-6.3 the import writes nothing a source's git reads: its exclude through 
       run(f, { refused: true });
     });
   }
+
+  await t.test("(l) the target's .git/info is a symlink into a source directory whose `exclude` is a declared secret: refused, the secret never read", (u) => {
+    const f = fixture();
+    u.after(() => fs.rmSync(f.root, { recursive: true, force: true }));
+    const sdir = path.join(f.source, "sdir");
+    fs.mkdirSync(sdir);
+    const secret = path.join(sdir, "exclude");
+    fs.writeFileSync(secret, "SECRET=1\n");
+    fs.writeFileSync(path.join(f.source, RECIPE_DIR, RECIPE_FILE), JSON.stringify(recipeFor({ secret_files: ["sdir/exclude"] })));
+    fs.rmSync(path.join(f.target, ".git", "info"), { recursive: true });
+    fs.symlinkSync(sdir, path.join(f.target, ".git", "info"));
+    const secretReal = fs.realpathSync(secret);
+    let reads = 0;
+    const orig = fs.readFileSync;
+    fs.readFileSync = function (p, ...rest) {
+      try {
+        if ((typeof p === "string" || p instanceof URL) && fs.realpathSync(p) === secretReal) reads++;
+      } catch { /* a path that does not resolve is not the secret */ }
+      return orig.call(this, p, ...rest);
+    };
+    let out = "";
+    const sink = { write: (s) => { out += s; } };
+    let code;
+    const savedState = process.env.REVIEW_TRACKER_STATE_DIR;
+    process.env.REVIEW_TRACKER_STATE_DIR = f.state;
+    try {
+      code = importEnvironment({ argv: [f.target, "--from", f.source], stdout: sink, stderr: sink, env: process.env });
+    } finally {
+      fs.readFileSync = orig;
+      if (savedState === undefined) delete process.env.REVIEW_TRACKER_STATE_DIR;
+      else process.env.REVIEW_TRACKER_STATE_DIR = savedState;
+    }
+    assert.equal(code, 1, out);
+    assert.equal(reads, 0, "the secret file was read");
+    assert.match(out, /the git exclude file of the target .* lies inside the source/, out);
+    assert.doesNotMatch(out, /SECRET=1/);
+    assert.equal(orig.call(fs, secret, "utf8"), "SECRET=1\n", "the secret file is untouched");
+    assert.equal(stateOf(f.targetRecipe).kind, "absent", out);
+  });
 
   await t.test("(h) as (d) with the link text spelling the target directory in upper case", (u) => {
     const f = fixture();

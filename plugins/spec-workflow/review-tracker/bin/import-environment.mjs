@@ -559,8 +559,17 @@ export function importEnvironment({ argv, stdout, stderr, env = process.env }) {
   // only ENOENT read as absent); the write step applies exactly these bytes and reads nothing again
   let excludePlan;
   try {
-    excludePlan = planExcludeRecipeDir(target, { strict: true });
+    excludePlan = planExcludeRecipeDir(target, {
+      strict: true,
+      // the exclude file as the OS resolves it, before git or Node reads it: a file of the source (a symlinked .git/info into
+      // the source, a secret) is refused unread
+      beforeRead: (file) => {
+        const conflict = sourceWriteConflict([{ path: file, label: "the git exclude file of the target" }], source, target, sourceInfo);
+        if (conflict) throw Object.assign(new Error(`${conflict}; the import reads nothing of the source's files through the target's exclude`), { code: "ESOURCEEXCLUDE" });
+      },
+    });
   } catch (e) {
+    if (e?.code === "ESOURCEEXCLUDE") return refuse(e.message);
     // a multiply linked exclude may be a source file (a secret): refused before it is read, naming the source's git directory
     if (e?.code !== "EMLINK") throw e;
     const gd = [...new Set([sourceInfo.gitDir, sourceInfo.common].filter((d) => d !== null && d !== undefined))];
