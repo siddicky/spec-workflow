@@ -199,37 +199,123 @@ const within = (dir, p) => {
   return rel === "" || !(rel === ".." || rel.startsWith(".." + path.sep) || path.isAbsolute(rel));
 };
 
-// The rule: the import never changes the source checkout's git state. So the exclude file it writes must never be the file the
-// source's git reads as its own info/exclude, and must never lie inside the source's git directory, however either path is
-// reached (symlinks, a nested target, a directory named "..cache"). What the source's git resolves decides this, never where a
-// path sits relative to the target or source working trees.
-// -> a description of why `file` (the target's exclude file, as git names it) is the source's, or null when it is not:
-//  - it is the source's own info/exclude: the same file once both are resolved as the OS resolves them, or the same inode
-//    (a hard link), whether or not the file exists yet;
-//  - it lies inside the source's git directory or common directory (as git answers for the source), resolved or as named;
-//  - it lies inside the source checkout but outside the target checkout (a target checkout nested in the source keeps its own
-//    exclude file, which is neither of the above).
-function excludeInsideSource(file, source, target) {
+// The rule: the import never changes the source checkout's git state. Every path it will create, replace or remove is compared,
+// by identity and not by spelling, with the paths the source's git reads: its info/exclude (as git names it, followed through
+// every symlink hop, a dangling one included), its git directory and its common directory.
+//
+// A path's identity here is a chain of its existing resolved ancestors (each by device and inode, with the name it was reached
+// by) and the components below the last existing one (which do not exist, so no symlink in them can be followed). Two paths are
+// the same when they share a chain element and the names below it match after Unicode NFC normalization and toLowerCase (a
+// case-insensitive volume and a path whose directory does not exist yet are both caught: `.git/INFO/exclude` with `.git/info`
+// absent is `.git/info/exclude`); a path lies inside a directory when that directory's identity is on its chain. A refusal
+// that was not needed (two names that differ only by case on a case-sensitive volume) is acceptable; a write into the source is not.
+const MAX_LINK_HOPS = 40;
+const fold = (s) => s.normalize("NFC").toLowerCase();
+const idOf = (st) => `${st.dev}:${st.ino}`;
+const idOfOrRoot = (p) => {
+  try {
+    return idOf(fs.statSync(p));
+  } catch (e) {
+    if (e?.code === "ENOENT") return p;
+    throw e;
+  }
+};
+
+// -> { chain: [{ id, name }], rest: [name] } for an absolute path. Walks it component by component like the OS: a symlink is
+// read with fs.readlinkSync and followed (the last component included, and when its target does not exist), ".." leaves the
+// resolved directory, never a spelled one. At most 40 hops: a loop or a longer chain throws ELOOP (a refusal). Any error but
+// ENOENT is thrown. A ".." after a component that does not exist throws ENOENT, as the OS answers.
+export function resolveIdentity(p) {
+  let hops = 0;
+  let chain = [{ id: idOfOrRoot(path.sep), name: "" }];
+  let cur = path.sep;
+  const rest = [];
+  let todo = String(p).split(path.sep).filter((c) => c !== "");
+  while (todo.length) {
+    const c = todo.shift();
+    if (c === ".") continue;
+    if (c === "..") {
+      if (rest.length) throw Object.assign(new Error(`${JSON.stringify(p)} has a ".." after a directory that does not exist`), { code: "ENOENT" });
+      if (chain.length > 1) {
+        chain = chain.slice(0, -1);
+        cur = path.dirname(cur);
+      }
+      continue;
+    }
+    if (rest.length) {
+      rest.push(c);
+      continue;
+    }
+    const next = path.join(cur, c);
+    // readlink tells a symlink (whatever it points at, a missing target included) from a name that exists and is not one (EINVAL)
+    // and from one that does not exist (ENOENT); an existing name's identity is then its own stat. Nothing else is read or lstat'ed.
+    let link = null;
+    try {
+      link = fs.readlinkSync(next);
+    } catch (e) {
+      if (e?.code === "ENOENT") {
+        rest.push(c);
+        continue;
+      }
+      if (e?.code !== "EINVAL") throw e;
+    }
+    if (link !== null) {
+      if (++hops > MAX_LINK_HOPS) throw Object.assign(new Error(`${p} passes more than ${MAX_LINK_HOPS} symbolic links`), { code: "ELOOP" });
+      if (path.isAbsolute(link)) {
+        chain = chain.slice(0, 1);
+        cur = path.sep;
+      }
+      todo = link.split(path.sep).filter((x) => x !== "").concat(todo);
+      continue;
+    }
+    chain = [...chain, { id: idOf(fs.statSync(next)), name: c }];
+    cur = next;
+  }
+  return { chain, rest };
+}
+
+const namesBelow = (r, i) => r.chain.slice(i + 1).map((e) => fold(e.name)).concat(r.rest.map(fold));
+const sameIdentity = (a, b) => a.chain.some((x, i) => b.chain.some((y, j) => {
+  if (x.id !== y.id) return false;
+  const u = namesBelow(a, i);
+  const v = namesBelow(b, j);
+  return u.length === v.length && u.every((n, k) => n === v[k]);
+}));
+// a lies inside dir (or is it): they share a chain element and the names below it in dir are the start of the names below it in a
+const insideIdentity = (a, dir) => a.chain.some((x, i) => dir.chain.some((y, j) => {
+  if (x.id !== y.id) return false;
+  const u = namesBelow(a, i);
+  const v = namesBelow(dir, j);
+  return v.length <= u.length && v.every((n, k) => n === u[k]);
+}));
+
+// -> a description of why one of the `written` paths ({ path, label }) is a path the source's git reads, or null when none is.
+// Also: a written path inside the source checkout but outside the target checkout is refused (a target checkout nested in the
+// source keeps its own paths, which are neither of the others).
+function sourceWriteConflict(written, source, target) {
   const gitPath = (name) => {
     const r = gitValue(source, ["rev-parse", "--path-format=absolute", "--git-path", name]);
     if (r.ambiguous) throw new AmbiguousGitOutput(source, `rev-parse --git-path ${name}`);
+    if (!path.isAbsolute(r.value)) throw new AmbiguousGitOutput(source, `rev-parse --git-path ${name} (not an absolute path)`);
     return r.value;
   };
   // git's own paths for two files of the repository, whose directories are its git dir and its common dir (queries that differ
   // from the root-resolution ones, which an import runs once per checkout)
-  const gitDirs = ["HEAD", "objects"].map((name) => path.dirname(gitPath(name)));
-  const sourceExclude = gitPath("info/exclude");
-  const real = nativePath(file);
-  for (const d of gitDirs) {
-    const realDir = nativePath(d);
-    if (within(realDir, real) || within(realDir, file) || within(d, real)) return `checkout's git directory (${realDir})`;
+  const gitDirs = [...new Set(["HEAD", "objects"].map((name) => path.dirname(gitPath(name))))]
+    .map((d) => ({ path: d, what: "git directory", id: resolveIdentity(d) }));
+  const excludePath = gitPath("info/exclude");
+  const exclude = { path: excludePath, id: resolveIdentity(excludePath) };
+  // git names the file a symlinked exclude points at, so the reason also names the source's git directory it protects
+  const protects = `; the source's git directory is ${gitDirs.map((d) => d.path).join(" and ")}`;
+  for (const w of written) {
+    const id = resolveIdentity(w.path);
+    if (sameIdentity(id, exclude.id)) return `${w.label} ${w.path} lies inside the source: it is the source's own exclude file ${exclude.path}${protects}`;
+    for (const d of gitDirs) {
+      if (insideIdentity(id, d.id)) return `${w.label} ${w.path} lies inside the source's ${d.what} ${d.path}${protects}`;
+    }
+    const real = nativePath(w.path);
+    if (within(source, real) && !within(target, real)) return `${w.label} ${w.path} lies inside the source checkout ${source} but outside the target`;
   }
-  const realSourceExclude = nativePath(sourceExclude);
-  if (real === realSourceExclude || file === sourceExclude) return `checkout's own exclude file (${realSourceExclude})`;
-  const a = lstatOrNull(real);
-  const b = lstatOrNull(realSourceExclude);
-  if (a && b && a.dev === b.dev && a.ino === b.ino) return `checkout's own exclude file (${realSourceExclude}, the same file as ${real})`;
-  if (within(source, real) && !within(target, real)) return `checkout (${source})`;
   return null;
 }
 
@@ -310,7 +396,7 @@ export function importEnvironment({ argv, stdout, stderr, env = process.env }) {
     throw e;
   }
   if (typeof decided === "string") return refuse(decided);
-  const { target, targetRecipe, sourceRecipe, branch, out, fromBranch, dir, excludePlan, missingSecrets } = decided;
+  const { target, targetRecipe, sourceRecipe, branch, out, fromBranch, dir, tmp, excludePlan, missingSecrets } = decided;
 
   // 6. write: a temp file beside the recipe, then a hard link that fails when the recipe appeared meanwhile
   return write();
@@ -439,18 +525,30 @@ export function importEnvironment({ argv, stdout, stderr, env = process.env }) {
   // only ENOENT read as absent); the write step applies exactly these bytes and reads nothing again
   const excludePlan = planExcludeRecipeDir(target, { strict: true });
   if (excludePlan !== null) {
-    // the file git names for the target must not be the source's: a target whose git directory (or its info/) is linked into the
-    // source would otherwise get its rule written into the source's git metadata, and the import would report success
-    const inside = excludeInsideSource(excludePlan.file, source, target);
-    if (inside) return refuse(`the git exclude file of ${target} (${excludePlan.file}) lies inside the source ${inside}; the import never writes into the source`);
     const problem = excludeProblem(excludePlan);
     if (problem) return refuse(`the git exclude file of ${target} cannot be updated: ${problem}`);
   }
 
+  // Before the first write: every path the import creates, replaces or removes against the source's git state paths
+  const tmp = path.join(dir, `.${RECIPE_FILE}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`);
+  const written = [
+    { path: dir, label: "the recipe directory" },
+    { path: targetRecipe, label: "the recipe" },
+    { path: tmp, label: "the recipe's temp file" },
+  ];
+  if (excludePlan !== null) {
+    written.push(
+      { path: excludePlan.file, label: "the git exclude file of the target" },
+      { path: `${excludePlan.file}.${process.pid}.tmp`, label: "the exclude file's temp file" },
+    );
+  }
+  const conflict = sourceWriteConflict(written, source, target);
+  if (conflict) return refuse(`${conflict}; the import never writes into the source`);
+
   // the missing-secret-file report, decided here: an entry is present only when it is under the target without leaving it
   const missingSecrets = secretFilesOf(parsedResult).filter((entry) => !presentUnder(target, entry));
 
-  return { target, targetRecipe, sourceRecipe, branch, out, fromBranch, dir, excludePlan, missingSecrets };
+  return { target, targetRecipe, sourceRecipe, branch, out, fromBranch, dir, tmp, excludePlan, missingSecrets };
   }
 
   function write() {
@@ -494,7 +592,6 @@ export function importEnvironment({ argv, stdout, stderr, env = process.env }) {
     err(`import-environment: refused: ${why}; the import is not done: ${leftovers.join("; ")}: remove what is left before importing again`);
     return 1;
   };
-  const tmp = path.join(dir, `.${RECIPE_FILE}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`);
   let wroteTemp = false;
   try {
     createdDir = fs.mkdirSync(dir, { recursive: true }) === dir;
