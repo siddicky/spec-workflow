@@ -24,6 +24,13 @@ const env = () => Object.fromEntries(["PATH", "HOME", "TMPDIR", "DOCKER_CONFIG"]
 const isObject = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
 const safeName = (text) => String(text).replace(/[^A-Za-z0-9._-]/g, "_").replace(/^\.+/, "_") || "_";
 
+// Writes to a freshly created file: any existing entry at the path (a file, a hard link, a symlink) is removed first, and the
+// file is created exclusively, so a pre-existing link can never alias two bundle entries or redirect a write elsewhere.
+function writeFresh(file, data) {
+  fs.rmSync(file, { force: true });
+  fs.writeFileSync(file, data, { flag: "wx" });
+}
+
 function featureEntry(repo, feature) {
   if (isObject(feature) && typeof feature.id === "string") return feature;
   if (typeof feature === "string") return loadMap(repo).features.find((f) => f.id === feature)?.entry ?? null;
@@ -131,12 +138,32 @@ export async function collectArtifacts({ stateDir, repo, executionId, deployment
     let savedAs = base;
     for (let n = 0; usedNames.has(savedAs.toLowerCase()); n++) savedAs = `${base}.${digest.slice(0, 12)}${n ? `-${n}` : ""}`;
     usedNames.add(savedAs.toLowerCase());
-    fs.writeFileSync(path.join(bundleDir, savedAs), bytes);
+    try { writeFresh(path.join(bundleDir, savedAs), bytes); }
+    catch (err) { result.problems.push(`step ${step.name}: ${savedAs} could not be written: ${err.message}`); continue; }
     result.artifacts.push({ step: step.name, artifact_path: step.artifact_path, sha256: digest, saved_as: savedAs });
   }
 
+  // Rule: collection is ok only if, after every write has finished, the bytes on disk for each bundle entry hash to that
+  // entry's recorded receipt hash. Hashing the decoded bytes before writing proves nothing about the saved file.
+  result.artifacts = result.artifacts.filter((artifact) => {
+    const file = path.join(bundleDir, artifact.saved_as);
+    let onDisk;
+    try { onDisk = fs.readFileSync(file); }
+    catch (err) {
+      if (err?.code === "ENOENT") return true; // nothing on disk to compare (a write that reported success left no file)
+      result.problems.push(`step ${artifact.step}: ${artifact.saved_as} cannot be read back: ${err.message}`);
+      return false;
+    }
+    const actual = sha256(onDisk);
+    if (actual === artifact.sha256) return true;
+    result.problems.push(`step ${artifact.step}: ${artifact.saved_as} on disk hashes to ${actual}, not the receipt's ${artifact.sha256}`);
+    try { fs.rmSync(file, { force: true }); } catch { /* the entry is dropped from the bundle either way */ }
+    return false;
+  });
+
   result.bundle = { execution_id: executionId, receipts: list.map((r) => r.evidence_id).filter((e) => typeof e === "string"), artifacts: result.artifacts };
-  fs.writeFileSync(path.join(bundleDir, "bundle.json"), JSON.stringify(result.bundle, null, 2) + "\n");
+  try { writeFresh(path.join(bundleDir, "bundle.json"), JSON.stringify(result.bundle, null, 2) + "\n"); }
+  catch (err) { result.problems.push(`bundle.json could not be written: ${err.message}`); }
   result.ok = result.problems.length === 0;
   return result;
 }
