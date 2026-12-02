@@ -309,6 +309,21 @@ test("P-6.3 the import writes nothing a source's git reads: its exclude through 
     assert.equal(stateOf(f.targetRecipe).kind, "absent", r.out);
   });
 
+  await t.test("(o) a declared secret whose last component is a symlink to the target's exclude is refused by file identity, the exclude unread", (u) => {
+    const f = fixture();
+    u.after(() => fs.rmSync(f.root, { recursive: true, force: true }));
+    // the target's exclude is a plain single-link file; the source declares a symlink (its own name, its own directory) as a secret
+    fs.writeFileSync(f.targetExclude, "# target exclude\n");
+    fs.symlinkSync(f.targetExclude, path.join(f.source, "secret-link"));
+    fs.writeFileSync(path.join(f.source, RECIPE_DIR, RECIPE_FILE), JSON.stringify(recipeFor({ secret_files: ["secret-link"] })));
+    const r = importCountingReads(f, f.targetExclude);
+    assert.equal(r.code, 1, r.out);
+    assert.equal(r.reads, 0, "the file the declared secret reaches was read");
+    assert.match(r.out, /declared secret file secret-link/, r.out);
+    assert.equal(stateOf(f.targetRecipe).kind, "absent", r.out);
+    assert.equal(fs.readFileSync(f.targetExclude, "utf8"), "# target exclude\n", "the exclude is untouched");
+  });
+
   await t.test("(h) as (d) with the link text spelling the target directory in upper case", (u) => {
     const f = fixture();
     u.after(() => fs.rmSync(f.root, { recursive: true, force: true }));

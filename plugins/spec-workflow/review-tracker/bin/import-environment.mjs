@@ -334,15 +334,32 @@ function sourceWriteConflict(written, source, target, { gitDir, common }, secret
   const excludeShown = excludeName === excludePath ? excludePath : `${excludeName} (git reads ${excludePath})`;
   // git names the file a symlinked exclude points at, so the reason also names the source's git directory it protects
   const protects = `; the source's git directory is ${gitDirs.map((d) => d.path).join(" and ")}`;
-  // each declared secret, by the identity of its parent directory (resolved as the OS does) and its name. The secret path itself
-  // is never named to the filesystem (no readlink, stat or open of it): only its parent directory is resolved. A parent that
-  // cannot be resolved holds no file to protect.
+  // each declared secret as the places its name can lead to: { parent identity, name } of the entry itself and, when the entry is
+  // a symlink (the directory listing says so; a regular file is never named to the filesystem), of every hop of the link chain,
+  // read with readlink alone. No secret's bytes are read and no referent is stat'ed. A name whose directory cannot be resolved
+  // holds no file to protect.
   const secretIds = [];
+  const tolerated = (e) => ["ENOENT", "ENOTDIR", "ELOOP"].includes(e?.code);
   for (const entry of secrets) {
-    try {
-      secretIds.push({ entry, parent: resolveIdentity(path.dirname(`${source}${path.sep}${entry}`)), name: path.basename(entry) });
-    } catch (e) {
-      if (!["ENOENT", "ENOTDIR", "ELOOP"].includes(e?.code)) throw e;
+    let full = `${source}${path.sep}${entry}`;
+    for (let hops = 0; hops <= MAX_LINK_HOPS; hops++) {
+      const name = path.basename(full);
+      if (name === "" || name === "." || name === "..") break;
+      const dirPath = path.dirname(full);
+      let parent;
+      let listing;
+      try {
+        parent = resolveIdentity(dirPath);
+        listing = fs.readdirSync(dirPath, { withFileTypes: true });
+      } catch (e) {
+        if (!tolerated(e)) throw e;
+        break;
+      }
+      secretIds.push({ entry, parent, name });
+      const d = listing.find((x) => x.name === name) ?? listing.find((x) => fold(x.name) === fold(name));
+      if (!d?.isSymbolicLink()) break;
+      const link = fs.readlinkSync(`${dirPath}${path.sep}${d.name}`);
+      full = path.isAbsolute(link) ? link.replace(/[\\/]+$/, "") : `${dirPath}${path.sep}${link.replace(/[\\/]+$/, "")}`;
     }
   }
   for (const w of written) {
