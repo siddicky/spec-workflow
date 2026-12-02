@@ -4,7 +4,7 @@
 // Runs `node --test --test-reporter=tap --test-name-pattern="^P-n\." <files>`, prints its TAP unchanged,
 // then exits 1 (and names the ids on stderr) when
 //   - a pin id of AC-n has no credited test: an `ok` test whose name starts with that id and a space and whose TAP line
-//     carries no `# SKIP` / `# TODO` directive (a suite never credits, nor a test under a skipped or todo one), or
+//     carries no `# SKIP` / `# TODO` directive (a parent never credits), or
 //   - any test is `not ok`;
 // otherwise it exits with the runner's own status. It reads nothing else (not the plan) and writes nothing.
 
@@ -44,12 +44,11 @@ const run = spawnSync(
 const tap = run.stdout ?? "";
 process.stdout.write(tap);
 
-// The one rule: a pin id is credited only by a LEAF test point (one with no other test point nested under it, derived from
-// the report's structure, never from `type` or indentation alone; a suite and a `test()` holding subtests are both parents
-// and never credit), whose result line is `ok`, whose directive is not SKIP or TODO (any directive blocks), and whose name
-// exactly as Node printed it (no trimming, unescaping or other normalising, no pattern over it) starts with the pin id
-// and a space. A test under a skipped or todo ancestor is never credited either. `type: 'test'` is one more guard (a
-// forged line or an empty suite never has it), not the leaf test.
+// The one rule: a pin id is credited exactly when there is a LEAF test point (one with no other test point nested under it,
+// derived from the report's structure, whatever Node calls it) whose result line is `ok`, whose directive is not SKIP and
+// not TODO (no other directive withholds credit), and whose name exactly as Node printed it (no trimming, unescaping or other
+// normalising, no pattern over it) starts with the pin id and a space. Nothing else credits, and nothing in the rule is
+// refused. A result line without Node's YAML block (a forged line in test output) is not a test point.
 //
 // TAP shape (Node's reporter): children are printed before their parent's result line, every result line is
 // "<indent>[not ]ok N - <name>[ # SKIP|TODO ...]" followed by a YAML block ("<indent+2>---" ... "<indent+2>...") that holds
@@ -109,14 +108,12 @@ for (let i = 0; i < lines.length; i++) {
 
 const credited = new Set();
 const notOk = [];
-const tainted = new Set(); // everything under a skipped or todo result
-for (const r of results) {
-  if (r.directive !== "" && /^(SKIP|TODO)\b/i.test(r.directive)) for (const d of r.descendants) tainted.add(d);
-}
+// Only the two named TAP directives, spelled as Node prints them, withhold credit; any other directive (e.g. EXPECTED FAILURE) does not.
+const withholds = (directive) => /^(SKIP|TODO)( |$)/.test(directive);
 for (const r of results) {
   if (r.failed) notOk.push(r.name || r.line);
-  if (r.failed || r.directive !== "" || r.type !== "test" || tainted.has(r)) continue;
-  if (r.descendants.length > 0) continue; // a parent (suite, or a test that holds subtests) never credits; only a leaf does
+  if (r.failed || withholds(r.directive) || r.type === "") continue; // type "" = no YAML block: not a line Node reported
+  if (r.descendants.length > 0) continue; // a parent never credits; only a leaf does, whatever Node calls it
   for (const id of ids) if (r.name.startsWith(`${id} `)) credited.add(id);
 }
 
