@@ -8,7 +8,7 @@ import { canonicalJson, sha256 } from "./study-canonical.mjs";
 
 const ASSIGNMENT_METHOD = "randomized complete blocks (seeded permutation per block)";
 const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/; // the server/experiment.mjs id rule; it excludes ":"
-const HEX64 = /^[0-9a-f]{64}$/;
+const HEX64 = /^[0-9a-fA-F]{64}$/;
 const isId = (v) => typeof v === "string" && SAFE_ID.test(v);
 const isText = (v) => typeof v === "string" && v.trim().length > 0;
 const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
@@ -68,7 +68,9 @@ function readFileOrRefuse(file, field) {
 function validate(protocol, tasks, directory) {
   if (typeof directory !== "string" || !directory) throw new Error("directory is required");
   let exists = true;
-  try { fs.lstatSync(directory); } catch (e) { if (e.code === "ENOENT") exists = false; else throw e; }
+  // A trailing slash makes lstat follow the entry and report ENOTDIR for a file, so test the path without it.
+  const target = directory.replace(/\/+$/, "") || directory;
+  try { fs.lstatSync(target); } catch (e) { if (e.code === "ENOENT") exists = false; else throw e; }
   if (exists) throw new Error(`study directory already exists: ${directory}`);
   if (!isObject(protocol)) throw new Error("protocol is required");
   if (!isId(protocol.study_id)) throw new Error("study_id must be a safe identifier (1..100 characters)");
@@ -99,9 +101,10 @@ function validate(protocol, tasks, directory) {
     if (entry.role !== "tuning" && entry.role !== "held_out") throw new Error(`held-out entry ${entry.id} role must be tuning or held_out`);
     if (typeof entry.sha256 !== "string" || !HEX64.test(entry.sha256)) throw new Error(`held-out entry ${entry.id} needs a 64-hex sha256`);
     if (entry.path !== undefined && !isText(entry.path)) throw new Error(`held-out entry ${entry.id} path must be a non-empty string`);
-    const seen = roles.get(entry.sha256) ?? new Set(); seen.add(entry.role); roles.set(entry.sha256, seen);
-    if (seen.size > 1) throw new Error(`tuning and held-out share sha256 ${entry.sha256}`);
-    return { id: entry.id, role: entry.role, sha256: entry.sha256, ...(entry.path !== undefined ? { path: entry.path } : {}) };
+    const digest = entry.sha256.toLowerCase();
+    const seen = roles.get(digest) ?? new Set(); seen.add(entry.role); roles.set(digest, seen);
+    if (seen.size > 1) throw new Error(`tuning and held-out share sha256 ${digest}`);
+    return { id: entry.id, role: entry.role, sha256: digest, ...(entry.path !== undefined ? { path: entry.path } : {}) };
   });
 
   if (!Array.isArray(tasks) || !tasks.length) throw new Error("tasks are required");

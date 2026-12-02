@@ -9,7 +9,7 @@ export function canonicalJson(value) {
     return text;
   }
   if (typeof value.toJSON === "function") return canonicalJson(value.toJSON());
-  if (Array.isArray(value)) return `[${value.map((v) => (v === undefined || typeof v === "function" ? "null" : canonicalJson(v))).join(",")}]`;
+  if (Array.isArray(value)) return `[${Array.from(value, (v) => (v === undefined || typeof v === "function" ? "null" : canonicalJson(v))).join(",")}]`;
   const keys = Object.keys(value).filter((k) => value[k] !== undefined && typeof value[k] !== "function").sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
   return `{${keys.map((k) => `${JSON.stringify(k)}:${canonicalJson(value[k])}`).join(",")}}`;
 }
