@@ -203,12 +203,11 @@ const within = (dir, p) => {
 // by identity and not by spelling, with the paths the source's git reads: its info/exclude (as git names it, followed through
 // every symlink hop, a dangling one included), its git directory and its common directory.
 //
-// A path's identity here is a chain of its existing resolved ancestors (each by device and inode, with the name it was reached
-// by) and the components below the last existing one (which do not exist, so no symlink in them can be followed). Two paths are
-// the same when they share a chain element and the names below it match after Unicode NFC normalization and toLowerCase (a
-// case-insensitive volume and a path whose directory does not exist yet are both caught: `.git/INFO/exclude` with `.git/info`
-// absent is `.git/info/exclude`); a path lies inside a directory when that directory's identity is on its chain. A refusal
-// that was not needed (two names that differ only by case on a case-sensitive volume) is acceptable; a write into the source is not.
+// A path's identity is the device and inode of its nearest existing ancestor (resolved through every symlink) plus the
+// components below it, which do not exist. Only those remaining components are compared after Unicode NFC normalization and
+// toLowerCase (`.git/INFO/exclude` with `.git/info` absent is `.git/info/exclude`); existing components are matched by device and
+// inode alone, so on a case-sensitive volume a directory spelled `TARGET` that does not exist is not the existing `target`.
+// A refusal that was not needed (a missing name that differs only by case) is acceptable; a write into the source is not.
 const MAX_LINK_HOPS = 40;
 const fold = (s) => s.normalize("NFC").toLowerCase();
 const idOf = (st) => `${st.dev}:${st.ino}`;
@@ -274,20 +273,27 @@ export function resolveIdentity(p) {
   return { chain, rest };
 }
 
-const namesBelow = (r, i) => r.chain.slice(i + 1).map((e) => fold(e.name)).concat(r.rest.map(fold));
-const sameIdentity = (a, b) => a.chain.some((x, i) => b.chain.some((y, j) => {
-  if (x.id !== y.id) return false;
-  const u = namesBelow(a, i);
-  const v = namesBelow(b, j);
+// Identity is the device and inode of the nearest existing ancestor (the last chain element) plus the components below it, which
+// do not exist; only those remaining components are folded (NFC + toLowerCase). Existing components are matched by device and
+// inode alone, so `TARGET` and `target` are one directory only when the volume resolves them to the same inode.
+const lastOf = (r) => r.chain[r.chain.length - 1];
+const foldedRest = (r) => r.rest.map(fold);
+const sameIdentity = (a, b) => {
+  if (lastOf(a).id !== lastOf(b).id) return false;
+  const u = foldedRest(a);
+  const v = foldedRest(b);
   return u.length === v.length && u.every((n, k) => n === v[k]);
-}));
-// a lies inside dir (or is it): they share a chain element and the names below it in dir are the start of the names below it in a
-const insideIdentity = (a, dir) => a.chain.some((x, i) => dir.chain.some((y, j) => {
-  if (x.id !== y.id) return false;
-  const u = namesBelow(a, i);
-  const v = namesBelow(dir, j);
+};
+// a lies inside dir (or is it): dir's nearest existing ancestor is on a's chain and nothing of dir's missing rest is left over,
+// or both end at the same existing ancestor and dir's folded rest starts a's folded rest
+const insideIdentity = (a, dir) => {
+  const d = lastOf(dir);
+  if (dir.rest.length === 0) return a.chain.some((x) => x.id === d.id);
+  if (lastOf(a).id !== d.id) return false;
+  const u = foldedRest(a);
+  const v = foldedRest(dir);
   return v.length <= u.length && v.every((n, k) => n === u[k]);
-}));
+};
 
 // -> a description of why one of the `written` paths ({ path, label }) is a path the source's git reads, or null when none is.
 // Also: a written path inside the source checkout but outside the target checkout is refused (a target checkout nested in the
