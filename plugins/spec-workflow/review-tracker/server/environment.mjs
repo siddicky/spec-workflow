@@ -435,7 +435,7 @@ export function writeImportRecord(stateDir, repo, record, opts = {}) {
   const file = importFile(stateDir, repo, opts);
   const tmp = opts.tmp ?? `${file}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`;
   const created = []; // directories this call made, deepest first
-  let staged = false; // the staging file is this call's (a "wx" write that failed with EEXIST did not create it)
+  let staged = false; // set only after the exclusive create of the staging file returned; no failed create sets it
   let published = false;
   try {
     const first = fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -446,13 +446,11 @@ export function writeImportRecord(stateDir, repo, record, opts = {}) {
         if (d === first || d === path.dirname(d)) break;
       }
     }
-    try {
-      fs.writeFileSync(tmp, JSON.stringify(record, null, 2) + "\n", { flag: "wx" });
-    } catch (e) {
-      staged = e?.code !== "EEXIST";
-      throw e;
-    }
+    // Ownership is proven only by a create that succeeded. The exclusive create is its own call: a failure of it, whatever the
+    // errno (EEXIST, EMFILE, EACCES, EIO, ...), proves nothing and leaves the path alone. The bytes follow in a second call.
+    fs.writeFileSync(tmp, Buffer.alloc(0), { flag: "wx" });
     staged = true;
+    fs.writeFileSync(tmp, JSON.stringify(record, null, 2) + "\n", { flag: "r+" });
     try {
       fs.linkSync(tmp, file);
       published = true;
