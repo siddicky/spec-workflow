@@ -425,7 +425,8 @@ function writeJson(file, data) {
 export const importFile = (stateDir, repo, { resolved = false } = {}) =>
   path.join(resolved ? String(stateDir) : stateRoot(stateDir), "imports", `${resolved ? sha256(repo) : keyOf(repo)}.json`);
 
-// opts.tmp names the staging file (the import command guards that name before its first write)
+// opts.tmp names the staging file (the import command guards that name before its first write); opts.dirs, when given, is the
+// planned list of missing directories (top-down) and the only ones created (no recursive mkdir)
 // The bytes are staged exclusively, then published with a hard link (atomic, and it fails when a record is already there); a
 // record left by an earlier import is replaced by renaming the staged file over it.
 // A write that fails leaves the state dir as it found it: every entry this call created (the staging file, the record, and each
@@ -438,12 +439,25 @@ export function writeImportRecord(stateDir, repo, record, opts = {}) {
   let staged = false; // set only after the exclusive create of the staging file returned; no failed create sets it
   let published = false;
   try {
-    const first = fs.mkdirSync(path.dirname(file), { recursive: true });
-    if (typeof first === "string") {
-      // recursive mkdir returns the first (topmost) directory it created; the ones below it, down to the imports dir, are new too
-      for (let d = path.dirname(file); ; d = path.dirname(d)) {
-        created.push(d);
-        if (d === first || d === path.dirname(d)) break;
+    if (Array.isArray(opts.dirs)) {
+      // the caller planned (and guarded) every directory to create, top-down; only those are made, one call each, and a
+      // directory another writer made first (EEXIST) is not this call's to remove
+      for (const d of opts.dirs) {
+        try {
+          fs.mkdirSync(d);
+          created.unshift(d);
+        } catch (e) {
+          if (e?.code !== "EEXIST") throw e;
+        }
+      }
+    } else {
+      const first = fs.mkdirSync(path.dirname(file), { recursive: true });
+      if (typeof first === "string") {
+        // recursive mkdir returns the first (topmost) directory it created; the ones below it, down to the imports dir, are new too
+        for (let d = path.dirname(file); ; d = path.dirname(d)) {
+          created.push(d);
+          if (d === first || d === path.dirname(d)) break;
+        }
       }
     }
     // Ownership is proven only by a create that succeeded. The exclusive create is its own call: a failure of it, whatever the
@@ -489,9 +503,41 @@ export function readImportRecord(stateDir, repo, opts) {
   return isObject(record) ? record : null;
 }
 
-// the stored approval record of repo, as written (sha256, approved_at), whether or not it matches the file; null when there is none
+// the stored approval record of repo, as written (sha256, approved_at), whether or not it matches the file; null when there is none.
+// The path is lstat'ed first and only a regular single-link file is opened (O_NOFOLLOW): a link at the record path may lead to a
+// secret, so it is refused without opening the referent, by throwing an error whose code is EUNSAFE.
 export function readApprovalRecord(stateDir, repo, opts) {
-  const record = readJson(approvalFile(stateDir, repo, opts));
+  const file = approvalFile(stateDir, repo, opts);
+  let st;
+  try {
+    st = fs.lstatSync(file);
+  } catch (e) {
+    if (e?.code === "ENOENT") return null;
+    throw e;
+  }
+  const refuse = (why) => Object.assign(new Error(`the approval record ${file} ${why}; only a regular file with one link is read`), { code: "EUNSAFE" });
+  if (st.isSymbolicLink()) throw refuse("is a symlink");
+  if (!st.isFile()) throw refuse("is not a regular file");
+  if (st.nlink > 1) throw refuse(`has ${st.nlink} hard links`);
+  let text;
+  try {
+    const fd = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0));
+    try {
+      text = fs.readFileSync(fd, "utf8");
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch (e) {
+    if (e?.code === "ENOENT") return null;
+    if (e?.code === "ELOOP") throw refuse("is a symlink");
+    throw e;
+  }
+  let record;
+  try {
+    record = JSON.parse(text);
+  } catch {
+    return null;
+  }
   return isObject(record) && typeof record.sha256 === "string" ? { sha256: record.sha256, approved_at: record.approved_at } : null;
 }
 
