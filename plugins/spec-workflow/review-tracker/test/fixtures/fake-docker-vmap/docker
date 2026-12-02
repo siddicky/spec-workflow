@@ -173,11 +173,15 @@ if (sub === "logs") {
 if (sub === "down") {
   failing(entry, sub);
   const leave = new Set(control.leave ?? []);
-  const next = loadRegistry();
-  if (!leave.has("container")) next.containers = next.containers.filter((c) => c.project !== project);
-  if (!leave.has("volume")) next.volumes = next.volumes.filter((v) => v.project !== project);
-  if (!leave.has("network")) next.networks = next.networks.filter((n) => n.project !== project);
-  saveRegistry(next);
+  // Only a project the registry knows has state to remove; an unknown one (e.g. after a failed `up`) is a no-op that touches no file.
+  if (known) {
+    const next = loadRegistry();
+    const before = JSON.stringify(next);
+    if (!leave.has("container")) next.containers = next.containers.filter((c) => c.project !== project);
+    if (!leave.has("volume")) next.volumes = next.volumes.filter((v) => v.project !== project);
+    if (!leave.has("network")) next.networks = next.networks.filter((n) => n.project !== project);
+    if (JSON.stringify(next) !== before) saveRegistry(next);
+  }
   done(entry, 0);
 }
 
