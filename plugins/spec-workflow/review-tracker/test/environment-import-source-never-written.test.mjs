@@ -260,7 +260,7 @@ test("P-6.3 the import writes nothing a source's git reads: its exclude through 
     fs.writeFileSync(path.join(f.target, ".git"), `gitdir: ${path.join(f.root, "link")}${path.sep}..${path.sep}gd\n`);
     assert.equal(fs.existsSync(lexicalGd), false, "the lexical spelling names nothing");
     // the path git reports is the native one: it holds no ".." component
-    const reported = git(f.target, "rev-parse", "--path-format=absolute", "--git-path", "info/exclude").trim();
+    const reported = git(f.target, "rev-parse", "--git-path", "info/exclude").trim();
     assert.equal(reported.split(path.sep).includes(".."), false, reported);
     assert.equal(fs.realpathSync(path.dirname(path.dirname(reported))), fs.realpathSync(nativeGd));
     const nativeExclude = path.join(nativeGd, "info", "exclude");

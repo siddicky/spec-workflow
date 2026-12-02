@@ -334,32 +334,16 @@ function sourceWriteConflict(written, source, target, { gitDir, common }, secret
   const excludeShown = excludeName === excludePath ? excludePath : `${excludeName} (git reads ${excludePath})`;
   // git names the file a symlinked exclude points at, so the reason also names the source's git directory it protects
   const protects = `; the source's git directory is ${gitDirs.map((d) => d.path).join(" and ")}`;
-  // each declared secret as the places its name can lead to: { parent identity, name } of the entry itself and, when the entry is
-  // a symlink (the directory listing says so; a regular file is never named to the filesystem), of every hop of the link chain,
-  // read with readlink alone. No secret's bytes are read and no referent is stat'ed. A name whose directory cannot be resolved
-  // holds no file to protect.
+  // each declared secret as the identity of the file its name reaches: resolveIdentity follows every symlink hop natively (readlink
+  // text used exactly, no characters stripped), the entry's own final component included. No secret's bytes are read and no
+  // referent is stat'ed beyond that resolution. An entry whose directory cannot be resolved holds no file to protect.
   const secretIds = [];
   const tolerated = (e) => ["ENOENT", "ENOTDIR", "ELOOP"].includes(e?.code);
   for (const entry of secrets) {
-    let full = `${source}${path.sep}${entry}`;
-    for (let hops = 0; hops <= MAX_LINK_HOPS; hops++) {
-      const name = path.basename(full);
-      if (name === "" || name === "." || name === "..") break;
-      const dirPath = path.dirname(full);
-      let parent;
-      let listing;
-      try {
-        parent = resolveIdentity(dirPath);
-        listing = fs.readdirSync(dirPath, { withFileTypes: true });
-      } catch (e) {
-        if (!tolerated(e)) throw e;
-        break;
-      }
-      secretIds.push({ entry, parent, name });
-      const d = listing.find((x) => x.name === name) ?? listing.find((x) => fold(x.name) === fold(name));
-      if (!d?.isSymbolicLink()) break;
-      const link = fs.readlinkSync(`${dirPath}${path.sep}${d.name}`);
-      full = path.isAbsolute(link) ? link.replace(/[\\/]+$/, "") : `${dirPath}${path.sep}${link.replace(/[\\/]+$/, "")}`;
+    try {
+      secretIds.push({ entry, id: resolveIdentity(`${source}${path.sep}${entry}`) });
+    } catch (e) {
+      if (!tolerated(e)) throw e;
     }
   }
   for (const w of written) {
@@ -375,13 +359,11 @@ function sourceWriteConflict(written, source, target, { gitDir, common }, secret
     if (within(source, real) && !(within(target, real) && within(source, target))) {
       return `${w.label} ${w.path} lies inside the source checkout ${source}${within(target, real) ? " (a source checkout nested in the target is still the source)" : " but outside the target"}${protects}`;
     }
-    // a declared secret of the source, by identity: also one outside the checkout (a directory of the entry that is a link) or
-    // reached through a link
-    if (secretIds.length) {
-      const wParent = resolveIdentity(path.dirname(w.path));
-      for (const sec of secretIds) {
-        if (fold(path.basename(w.path)) === fold(sec.name) && sameIdentity(wParent, sec.parent)) return `${w.label} ${w.path} is the source's declared secret file ${sec.entry}${protects}`;
-      }
+    // a declared secret of the source, by identity (sameIdentity): when both exist, by device and inode alone, never by name; only
+    // the components of a tail that does not exist yet are compared by folded name. Also one outside the checkout or reached
+    // through a link.
+    for (const sec of secretIds) {
+      if (sameIdentity(id, sec.id)) return `${w.label} ${w.path} is the source's declared secret file ${sec.entry}${protects}`;
     }
   }
   return null;
