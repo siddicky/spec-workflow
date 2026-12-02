@@ -59,8 +59,8 @@ test("P-3.7 a v2 manifest's enrollment record in a review run's tracker.json car
 test("P-9.1 validateBasis refuses a missing evidence, a missing judge, an empty judge model and an unknown basis, and accepts the four valid forms", () => {
   refusal(() => validateBasis({ basis: "observed" }), /observed basis needs evidence/);
   refusal(() => validateBasis({ basis: "judgment" }), /judgment basis needs judge/);
-  refusal(() => validateBasis({ basis: "judgment", judge: { kind: "model", id: "j", model: "" } }), /./);
-  refusal(() => validateBasis({ basis: "guess" }), /./);
+  refusal(() => validateBasis({ basis: "judgment", judge: { kind: "model", id: "j", model: "" } }), /judge\.model must be a non-empty string/);
+  refusal(() => validateBasis({ basis: "guess" }), /basis must be observed or judgment/);
   validateBasis({ basis: "observed", evidence: { command: "npm test", exit_code: 1 } });
   validateBasis({ basis: "observed", evidence: { artifact_sha256: "e".repeat(64) } });
   validateBasis({ basis: "judgment", judge: { kind: "human", id: "evaluator-1" } });
@@ -122,4 +122,65 @@ test("P-10.3 a checkpoint without a basis is still accepted and the MCP tool enu
   assert.equal(obsCount(m), 1);
   const { tools } = await import("../server/review-tracker.mjs");
   assert.deepEqual(tools.record_experiment_observation.schema.properties.kind.enum, ["checkpoint", "intervention", "deviation", "evaluation", "delivery", "escaped_defect"]);
+});
+
+test("P-10.2 the first refused observe against a fresh manifest leaves the state directory empty", () => {
+  const m = manifestFor("episode-fresh-refuse");
+  const isolated = path.join(tmp, "fresh-state");
+  const run = (observation, extraEnv = {}) => {
+    const file = writeJson(path.join(tmp, `obs-fresh-${Math.random().toString(36).slice(2)}.json`), observation);
+    return spawnSync(process.execPath, [CLI, "observe", m, file], { encoding: "utf8", env: { ...process.env, REVIEW_TRACKER_STATE_DIR: isolated, ...extraEnv } });
+  };
+  const noRationale = decision(); delete noRationale.data.rationale;
+  const cases = [
+    [noRationale, /decision needs rationale/],
+    [decision({ data: { basis: "observed", judge: undefined } }), /observed basis needs evidence/],
+    [decision({ data: { basis: "judgment", judge: undefined } }), /judgment basis needs judge/],
+    [{ kind: "nonsense", source: "operator", data: { a: 1 } }, /kind must be one of/],
+    [{ kind: "checkpoint", source: "operator", data: {} }, /non-empty observation data/],
+  ];
+  for (const [bad, message] of cases) {
+    const r = run(bad);
+    assert.equal(r.status, 1, `accepted ${JSON.stringify(bad)}`);
+    assert.match(r.stderr, message);
+    assert.equal(fs.existsSync(isolated), false, `refused observe wrote ${isolated}`);
+  }
+  // The same fresh manifest still enrolls and records once a valid observation arrives.
+  const ok = run(decision());
+  assert.equal(ok.status, 0, ok.stderr);
+  assert.ok(fs.existsSync(path.join(isolated, "experiments", "decision-study", "episode-fresh-refuse", "manifest.json")));
+});
+
+test("P-10.2 observe refuses malformed decisions one by one and writes nothing", () => {
+  const m = manifestFor("episode-table");
+  const without = (key) => { const d = decision(); delete d.data[key]; return d; };
+  const withData = (data) => decision({ data });
+  const bad = (evidence) => withData({ basis: "observed", judge: undefined, evidence });
+  const cases = [
+    ["evidence without exit_code", bad({ command: "npm test" }), /observed evidence needs command and integer exit_code/],
+    ["evidence with a string exit_code", bad({ command: "npm test", exit_code: "0" }), /observed evidence needs command and integer exit_code/],
+    ["evidence as an array", bad([{ command: "npm test", exit_code: 0 }]), /observed evidence needs command and integer exit_code/],
+    ["evidence as a string", bad("npm test"), /observed evidence needs command and integer exit_code/],
+    ["judge kind outside model/human", withData({ judge: { kind: "robot", id: "j" } }), /judge needs kind model or human and a non-empty id/],
+    ["empty judge id", withData({ judge: { kind: "human", id: "" } }), /judge needs kind model or human and a non-empty id/],
+    ["missing type", without("type"), /decision needs type/],
+    ["missing evidence_ids", without("evidence_ids"), /decision needs evidence_ids/],
+    ["non-array evidence_ids", withData({ evidence_ids: "E-1" }), /decision needs evidence_ids/],
+    ["non-array alternatives_rejected", withData({ alternatives_rejected: "adopt" }), /alternatives_rejected must be an array/],
+  ];
+  for (const [name, obs, message] of cases) {
+    const r = observe(m, obs);
+    assert.notEqual(r.status, 0, `accepted ${name}`);
+    assert.match(r.stderr, message, name);
+    assert.equal(obsCount(m), 0, name);
+  }
+});
+
+test("P-10.1 observe accepts a model decision from source external and an empty evidence_ids list", () => {
+  const m = manifestFor("episode-edge-ok");
+  const fromExternal = observe(m, decision({ source: "external", data: { decided_by: { kind: "model", id: "judge-1" } } }));
+  assert.equal(fromExternal.status, 0, fromExternal.stderr);
+  const emptyIds = observe(m, decision({ data: { evidence_ids: [] } }));
+  assert.equal(emptyIds.status, 0, emptyIds.stderr);
+  assert.equal(obsCount(m), 2);
 });
