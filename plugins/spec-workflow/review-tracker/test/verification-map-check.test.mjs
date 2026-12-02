@@ -873,6 +873,12 @@ test("P-1.8 require-pins exits 1 for zero tests, a skipped pin, a pin passing tw
   const escaped = gate([file("good2.test.mjs", passing(PINS)), file("empty#x.test.mjs", "// registers no tests\n")], PINS);
   assert.equal(escaped.code, 1, escaped.out + escaped.err);
   assert.match(escaped.err, /empty#x\.test\.mjs: the file registers no tests/);
+  // no character in a path matters: the gate counts tests per file from structured events, not from TAP text
+  for (const [i, name] of ["empty\tx.test.mjs", "empty\\x.test.mjs", "empty x é.test.mjs", "empty\nx.test.mjs"].entries()) {
+    const odd = gate([file(`good-odd${i}.test.mjs`, passing(PINS)), file(name, "// registers no tests\n")], PINS);
+    assert.equal(odd.code, 1, JSON.stringify(name) + odd.out + odd.err);
+    assert.ok(odd.err.includes(`${path.join(dir, name)}: the file registers no tests`), JSON.stringify(name) + odd.err);
+  }
 
   // usage errors
   assert.equal(gate([], PINS).code, 2);
