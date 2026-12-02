@@ -28,7 +28,6 @@ Object.assign(process.env, {
   REVIEW_TRACKER_STATE_DIR: path.join(root, "state"),
   REVIEW_TRACKER_COMPANION_ROOT: path.join(RT, "companions"),
 });
-delete process.env.NODE_TEST_CONTEXT;
 const { parsePlan, planRepos } = await import("../server/impl.mjs");
 const { tools, laneTools } = await import("../server/review-tracker.mjs");
 
@@ -86,9 +85,9 @@ test("P-24.4 error.log is not tracked and is ignored", () => {
 });
 
 test("P-24.5 manifest, marketplace entry, SERVER_VERSION and every server floor a skill states agree on this release", () => {
-  assert.equal(JSON.parse(read(path.join(PLUGIN, ".claude-plugin", "plugin.json"))).version, "0.25.0");
+  assert.equal(JSON.parse(read(path.join(PLUGIN, ".claude-plugin", "plugin.json"))).version, "0.26.0");
   const entry = JSON.parse(read(path.join(REPO, ".claude-plugin", "marketplace.json"))).plugins.find((p) => p.name === "spec-workflow");
-  assert.equal(entry.version, "0.25.0");
+  assert.equal(entry.version, "0.26.0");
   assert.equal(read(path.join(RT, "server", "review-tracker.mjs")).match(/^const SERVER_VERSION = "([^"]+)";/m)?.[1], "1.28.0");
   const V = "(\\d+\\.\\d+\\.\\d+)";
   const forms = [

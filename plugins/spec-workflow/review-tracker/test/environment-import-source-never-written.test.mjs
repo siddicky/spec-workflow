@@ -1,0 +1,171 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { RECIPE_DIR, RECIPE_FILE } from "../server/environment.mjs";
+import { childEnv } from "./helpers/node-report.mjs";
+import { git, makeRepo, recipeFor, tmpRoot, write } from "./helpers/realign.mjs";
+
+const cli = fileURLToPath(new URL("../bin/import-environment.mjs", import.meta.url));
+
+// path -> sha256 of every file under dir (a symlink by its link text), directories by name
+function mapOf(dir) {
+  const out = {};
+  const walk = (d) => {
+    for (const name of fs.readdirSync(d).sort()) {
+      const p = path.join(d, name);
+      const st = fs.lstatSync(p);
+      const rel = path.relative(dir, p);
+      if (st.isSymbolicLink()) out[rel] = `link:${fs.readlinkSync(p)}`;
+      else if (st.isDirectory()) { out[rel] = "dir"; walk(p); } else out[rel] = crypto.createHash("sha256").update(fs.readFileSync(p)).digest("hex");
+    }
+  };
+  walk(dir);
+  return out;
+}
+
+// what lstat, readlink, existsSync and the bytes say about one path
+function stateOf(p) {
+  let st = null;
+  try { st = fs.lstatSync(p); } catch (e) { if (e.code !== "ENOENT") throw e; }
+  if (!st) return { kind: "absent" };
+  const s = { kind: st.isSymbolicLink() ? "symlink" : st.isFile() ? "file" : "other", resolves: fs.existsSync(p) };
+  if (st.isSymbolicLink()) s.link = fs.readlinkSync(p);
+  if (s.resolves && fs.statSync(p).isFile()) s.bytes = fs.readFileSync(p, "latin1");
+  return s;
+}
+
+// a source and a clone of it on branch "feature", in a fresh root
+function fixture() {
+  const root = tmpRoot("rt-never-written-");
+  const state = path.join(root, "state");
+  fs.mkdirSync(state);
+  const source = makeRepo(root, "source", { recipe: "none" });
+  write(path.join(source, RECIPE_DIR, RECIPE_FILE), recipeFor());
+  // no rule of the source's own ignores the recipe, so the target's clone needs an exclude update
+  fs.writeFileSync(path.join(source, ".git", "info", "exclude"), "# source exclude\n");
+  const target = path.join(root, "target");
+  git(root, "clone", "-q", source, target);
+  git(target, "checkout", "-q", "-b", "feature");
+  return {
+    root, state, source, target,
+    sourceExclude: path.join(source, ".git", "info", "exclude"),
+    targetExclude: path.join(target, ".git", "info", "exclude"),
+    targetRecipe: path.join(target, RECIPE_DIR, RECIPE_FILE),
+    env: childEnv({ REVIEW_TRACKER_STATE_DIR: state }),
+  };
+}
+
+// runs the documented CLI on the fixture after the case's setup and checks what stays as it was
+function run(f, { refused }) {
+  const ignored = spawnSync("git", ["-C", f.target, "check-ignore", "-q", "--", `${RECIPE_DIR}/${RECIPE_FILE}`], { encoding: "utf8", env: f.env });
+  assert.ifError(ignored.error);
+  assert.equal(ignored.status, 1, `the fixture needs an exclude update: ${ignored.stderr}`);
+  const before = {
+    sourceGit: mapOf(path.join(f.source, ".git")),
+    sourceExclude: stateOf(f.sourceExclude),
+    targetExclude: stateOf(f.targetExclude),
+  };
+  const r = spawnSync(process.execPath, [cli, f.target, "--from", f.source], { encoding: "utf8", env: f.env });
+  assert.ifError(r.error);
+  const said = `${r.stdout}${r.stderr}`;
+  // the source is untouched whatever the outcome
+  assert.deepEqual(mapOf(path.join(f.source, ".git")), before.sourceGit, said);
+  assert.deepEqual(stateOf(f.sourceExclude), before.sourceExclude, said);
+  if (refused) {
+    assert.equal(r.status, 1, said);
+    assert.match(r.stderr, new RegExp(`${path.join(f.source, ".git").replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`), `the reason names the source path it protects: ${said}`);
+    assert.equal(stateOf(f.targetRecipe).kind, "absent", said);
+    assert.deepEqual(stateOf(f.targetExclude), before.targetExclude, said);
+  } else {
+    assert.equal(r.status, 0, said);
+  }
+  return said;
+}
+
+const dangle = (f, text) => {
+  // the source's exclude becomes a symlink whose target does not exist; the target's exclude is removed
+  fs.unlinkSync(f.sourceExclude);
+  fs.unlinkSync(f.targetExclude);
+  fs.symlinkSync(text, f.sourceExclude);
+  assert.equal(fs.existsSync(f.sourceExclude), false);
+};
+
+test("P-6.3 the import writes nothing a source's git reads: its exclude through every link, its git dir, case aliases", async (t) => {
+  const cases = {
+    "(a) the target's .git/info is a symlink to the source's .git/info": (f) => {
+      fs.rmSync(path.join(f.target, ".git", "info"), { recursive: true });
+      fs.symlinkSync(path.join(f.source, ".git", "info"), path.join(f.target, ".git", "info"));
+    },
+    "(b) sibling checkouts sharing a directory named ..cache (R-1)": (f) => {
+      const shared = path.join(f.source, "..cache");
+      const sourceInfo = path.join(f.source, ".git", "info");
+      fs.renameSync(sourceInfo, shared);
+      fs.symlinkSync(shared, sourceInfo);
+      fs.rmSync(path.join(f.target, ".git", "info"), { recursive: true });
+      fs.symlinkSync(shared, path.join(f.target, ".git", "info"));
+      fs.writeFileSync(path.join(sourceInfo, "exclude"), "# source exclude\n");
+    },
+    "(c) a nested target whose .git/info and the source's resolve to one shared directory (R-2)": (f) => {
+      const nested = path.join(f.source, "nested");
+      git(f.root, "clone", "-q", f.source, nested);
+      git(nested, "checkout", "-q", "-b", "feature");
+      f.target = nested;
+      f.targetExclude = path.join(nested, ".git", "info", "exclude");
+      f.targetRecipe = path.join(nested, RECIPE_DIR, RECIPE_FILE);
+      const sourceInfo = path.join(f.source, ".git", "info");
+      const shared = path.join(nested, "shared-info");
+      fs.renameSync(sourceInfo, shared);
+      fs.symlinkSync(shared, sourceInfo);
+      fs.rmSync(path.join(nested, ".git", "info"), { recursive: true });
+      fs.symlinkSync(shared, path.join(nested, ".git", "info"));
+      fs.writeFileSync(path.join(sourceInfo, "exclude"), "# source exclude\n");
+    },
+    "(d) the source's exclude is a dangling symlink to the target's exclude (R-3)": (f) => dangle(f, f.targetExclude),
+    "(e) as (d) through two symlinks, the first dangling hop in a directory of the source": (f) => {
+      const hops = path.join(f.source, ".git", "hops");
+      fs.mkdirSync(hops);
+      fs.symlinkSync(f.targetExclude, path.join(hops, "h1"));
+      dangle(f, path.join(hops, "h1"));
+    },
+    "(f) as (d) with the last component spelled EXCLUDE": (f) => dangle(f, path.join(f.target, ".git", "info", "EXCLUDE")),
+    "(g) as (d) with the target's .git/info removed and the link spelling it .git/INFO/exclude": (f) => {
+      fs.rmSync(path.join(f.target, ".git", "info"), { recursive: true });
+      fs.unlinkSync(f.sourceExclude);
+      fs.symlinkSync(path.join(f.target, ".git", "INFO", "exclude"), f.sourceExclude);
+    },
+    "(i) the target's exclude is a hard link to the source's exclude": (f) => {
+      fs.unlinkSync(f.targetExclude);
+      fs.linkSync(f.sourceExclude, f.targetExclude);
+    },
+  };
+  for (const [name, setup] of Object.entries(cases)) {
+    await t.test(name, (u) => {
+      const f = fixture();
+      u.after(() => fs.rmSync(f.root, { recursive: true, force: true }));
+      setup(f);
+      run(f, { refused: true });
+    });
+  }
+
+  await t.test("(h) as (d) with the link text spelling the target directory in upper case", (u) => {
+    const f = fixture();
+    u.after(() => fs.rmSync(f.root, { recursive: true, force: true }));
+    const upper = path.join(f.root, "TARGET", ".git", "info", "exclude");
+    dangle(f, upper);
+    // a case-insensitive volume names the target's own exclude; a case-sensitive one names a path that never exists
+    const aliased = fs.existsSync(path.join(f.root, "TARGET"));
+    const said = run(f, { refused: aliased });
+    if (!aliased) assert.equal(stateOf(f.targetRecipe).kind, "file", said);
+  });
+
+  await t.test("control: an ordinary clone imports and the source stays as it was", (u) => {
+    const f = fixture();
+    u.after(() => fs.rmSync(f.root, { recursive: true, force: true }));
+    const said = run(f, { refused: false });
+    assert.equal(stateOf(f.targetRecipe).kind, "file", said);
+  });
+});
