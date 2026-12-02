@@ -75,7 +75,7 @@ for (let i = 0; i < lines.length; i++) {
   for (const key of [...okBelow.keys()]) if (key > indent) okBelow.delete(key);
   const good = !failed && plain && (!isSuite || kids > 0);
   if (failed) notOk.push(name || lines[i].trim());
-  if (!failed && plain) okBelow.set(indent, (okBelow.get(indent) ?? 0) + 1);
+  if (good) okBelow.set(indent, (okBelow.get(indent) ?? 0) + 1); // a suite without a credited test inside never counts for its parent
   if (good) for (const id of ids) if (name.startsWith(`${id} `)) credited.add(id);
 }
 
