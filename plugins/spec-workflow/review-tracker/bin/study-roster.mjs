@@ -184,10 +184,12 @@ export function assignStudyV2(protocol, tasks, directory, options = {}) {
     })),
   };
 
+  // Every record is serialized to its final bytes before anything touches the disk.
+  const studyContent = JSON.stringify(study, null, 2) + "\n";
   fs.mkdirSync(path.dirname(path.resolve(directory)), { recursive: true });
   try { fs.mkdirSync(directory); } catch (e) { if (e.code === "EEXIST") throw new Error(`study directory already exists: ${directory}`); throw e; }
   // The roster is complete on disk before the first enrollment and is never rewritten.
-  fs.writeFileSync(path.join(directory, "study.json"), JSON.stringify(study, null, 2) + "\n", { flag: "wx", mode: 0o600 });
+  fs.writeFileSync(path.join(directory, "study.json"), studyContent, { flag: "wx", mode: 0o600 });
   const state = options.stateDir ?? stateDir();
   study.episodes.forEach((episode, i) => {
     const file = path.resolve(directory, `${episode.episode_id}.experiment.json`);
