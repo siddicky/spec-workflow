@@ -6,7 +6,7 @@ import fs from "node:fs";
 import cp from "node:child_process";
 import path from "node:path";
 import { tmpRoot, write, git, makeRepo } from "./helpers/realign.mjs";
-import { recipeRoot, excludeRecipeDir, excludeFileOf, gitValue, AmbiguousGitOutput, RECIPE_DIR, RECIPE_FILE } from "../server/environment.mjs";
+import { recipeRoot, excludeRecipeDir, excludeFileOf, approvalFile, gitValue, AmbiguousGitOutput, RECIPE_DIR, RECIPE_FILE } from "../server/environment.mjs";
 import { importEnvironment } from "../bin/import-environment.mjs";
 
 const root = tmpRoot("rt-env-git-exact-");
@@ -129,8 +129,13 @@ test("the missing-secret-file report stats only paths under the target, whatever
   const err = sink();
   const code = importEnvironment({ argv: [target, "--from", source], stdout: sink(), stderr: err, env: { REVIEW_TRACKER_STATE_DIR: "/fixture/state" } });
   assert.equal(code, 0, err.text());
-  // The import's own guards also inspect the state dir (and what it holds); that is not a path derived from a source entry.
+  // The import's own guards inspect exactly these state paths: the state dir, its imports dir and the source's approval
+  // record (computed as the import computes it). Nothing else under the state dir is exempt, so a probe at a path derived
+  // from a secret entry (say <state>/b) fails the test.
   const stateDir = "/fixture/state";
-  const underState = (p) => p === stateDir || p.startsWith(`${stateDir}/`);
-  assert.deepEqual(stats.filter((p) => !p.startsWith(`${target}/`) && !p.startsWith(`${source}/.spec-ralph`) && !underState(p)), []);
+  const guardPaths = [stateDir, `${stateDir}/imports`, approvalFile(stateDir, source, { resolved: true })];
+  assert.deepEqual(stats.filter((p) => !p.startsWith(`${target}/`) && !p.startsWith(`${source}/.spec-ralph`) && !guardPaths.includes(p)), []);
+  // The target-side probes of the missing-secret report are exactly the normalised entries that stay under the target.
+  const probes = stats.filter((p) => p.startsWith(`${target}/`) && p !== `${target}/.spec-ralph` && !p.startsWith(`${target}/.spec-ralph/`) && !p.startsWith(`${target}/.git/`));
+  assert.deepEqual(probes, [`${target}/b`, `${target}/c`]);
 });
