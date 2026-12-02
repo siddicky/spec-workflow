@@ -40,6 +40,16 @@ test("P-9.1 the section names --verification and writes the map only on Write it
   assert.match(section, /Write `\.spec-ralph\/verification\/` only on \*\*Write it\*\*/);
   assert.match(section, /never `git add` it/);
   assert.match(section, /never inside a build/);
+  // Operator gating: each rule holds in its stated form and fails in its reversed or negated form.
+  assert.match(section, /when spec-flow starts it after the operator's Go\b/, "verification starts only after the operator's Go");
+  assert.doesNotMatch(section, /before the operator's Go/i, "no form starts verification before the operator's Go");
+  // The skill states the Go rule twice (opening paragraph and section); both must hold, and neither may be reversed anywhere in the file.
+  assert.equal(stripNonProse(text).match(/when spec-flow starts it after the operator's Go\b/g)?.length, 2, "both Go sentences say after the operator's Go");
+  assert.doesNotMatch(stripNonProse(text), /(?:before|without|ahead of) the operator's Go/i, "no sentence starts a skill run before the operator's Go");
+  assert.match(section, /, never inside a build\./, "never inside a build is a prohibition");
+  assert.doesNotMatch(section, /(?<!never )inside a build/i, "no sentence permits running inside a build");
+  assert.doesNotMatch(section, /(?<!never )`git add`/i, "git add appears only under never");
+  assert.doesNotMatch(section, /(?<!only )on \*\*Write it\*\*(?!\s*·)/, "writing is gated only on Write it");
   assert.match(section, /\*\*Write it\*\* · \*\*Change\*\* · \*\*Stop\*\*/);
   assert.match(section, /needs an approved recipe first/);
 });
