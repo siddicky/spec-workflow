@@ -129,5 +129,8 @@ test("the missing-secret-file report stats only paths under the target, whatever
   const err = sink();
   const code = importEnvironment({ argv: [target, "--from", source], stdout: sink(), stderr: err, env: { REVIEW_TRACKER_STATE_DIR: "/fixture/state" } });
   assert.equal(code, 0, err.text());
-  assert.deepEqual(stats.filter((p) => !p.startsWith(`${target}/`) && !p.startsWith(`${source}/.spec-ralph`)), []);
+  // The import's own guards also inspect the state dir (and what it holds); that is not a path derived from a source entry.
+  const stateDir = "/fixture/state";
+  const underState = (p) => p === stateDir || p.startsWith(`${stateDir}/`);
+  assert.deepEqual(stats.filter((p) => !p.startsWith(`${target}/`) && !p.startsWith(`${source}/.spec-ralph`) && !underState(p)), []);
 });
