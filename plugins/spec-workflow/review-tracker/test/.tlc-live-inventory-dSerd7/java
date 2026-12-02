@@ -1,0 +1,18 @@
+#!/bin/sh
+if [ "$1" = -version ]; then
+  echo 'openjdk version "21.0.1"' >&2
+  exit 0
+fi
+while [ "$#" -gt 1 ] && [ "$1" != -config ]; do shift; done
+case "$2" in
+  Normal.cfg)
+    if grep -q 'UseKey = FALSE' Normal.cfg; then fixture=normal-violated
+    else fixture=pass-normal; fi ;;
+  Witness.cfg)
+    if grep -q 'MaxAttempts = 1' Witness.cfg; then fixture=witness-unreached
+    else fixture=witness-reached; fi ;;
+  Broken.cfg) fixture=broken-violated ;;
+  *) exit 99 ;;
+esac
+cat "$CAPTURED/$fixture.out"
+exit "$(cat "$CAPTURED/$fixture.rc")"

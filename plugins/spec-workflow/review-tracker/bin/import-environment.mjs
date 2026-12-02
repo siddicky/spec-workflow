@@ -299,10 +299,11 @@ const insideIdentity = (a, dir) => {
 // writers follow. The recipe directory is listed whether or not it exists (a write lands inside it); each directory the writers
 // will create (recipeDirs, excludePlan.dirs) is listed by itself, because creating a directory can make a path that was dangling
 // resolve (a source exclude symlink pointing at a missing directory of the target).
-function writtenEntries({ dir, recipeDirs, targetRecipe, tmp, excludePlan, importRecord, importTmp }) {
+function writtenEntries({ dir, recipeDirs, targetRecipe, tmp, excludePlan, importRecord, importTmp, importDirs = [] }) {
   const entries = [{ path: dir, label: "the recipe directory" }];
   for (const d of recipeDirs) if (d !== dir) entries.push({ path: d, label: "a directory the import creates" });
   entries.push({ path: targetRecipe, label: "the recipe" }, { path: tmp, label: "the recipe's temp file" });
+  for (const d of importDirs) entries.push({ path: d, label: "a directory the import creates for the provenance record" });
   entries.push(
     { path: path.dirname(importRecord), label: "the import record directory" },
     { path: importRecord, label: "the import record" },
@@ -433,7 +434,7 @@ export function importEnvironment({ argv, stdout, stderr, env = process.env }) {
     throw e;
   }
   if (typeof decided === "string") return refuse(decided);
-  const { target, source, stateDir, sourceBytes, importRecord, importTmp, targetRecipe, sourceRecipe, branch, out, fromBranch, dir, recipeDirs, tmp, excludePlan, missingSecrets } = decided;
+  const { target, source, stateDir, sourceBytes, importRecord, importTmp, importDirs, sourceApproval, targetRecipe, sourceRecipe, branch, out, fromBranch, dir, recipeDirs, tmp, excludePlan, missingSecrets } = decided;
 
   // 6. write: a temp file beside the recipe, then a hard link that fails when the recipe appeared meanwhile
   return write();
@@ -519,6 +520,14 @@ export function importEnvironment({ argv, stdout, stderr, env = process.env }) {
   } catch (e) {
     return refuse(`the source recipe ${sourceRecipe} is not valid JSON (${e.message})`);
   }
+  // the source's approval record, read now (before any write) as the source recipe is: lstat first, a link is never opened
+  let sourceApproval;
+  try {
+    sourceApproval = readApprovalRecord(stateDir, source, { resolved: true });
+  } catch (e) {
+    if (e?.code === "EUNSAFE") return refuse(e.message);
+    throw e;
+  }
   const targetRoots = rootCommits(target);
   const sourceRoots = new Set(rootCommits(source));
   if (!targetRoots.some((c) => sourceRoots.has(c))) {
@@ -583,14 +592,21 @@ export function importEnvironment({ argv, stdout, stderr, env = process.env }) {
   const recipeDirs = dirNow ? [] : [dir];
   const importRecord = importFile(stateDir, target, { resolved: true });
   const importTmp = `${importRecord}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`;
-  const written = writtenEntries({ dir, recipeDirs, targetRecipe, tmp, excludePlan, importRecord, importTmp });
+  // every missing ancestor of the provenance directory, top-down: each is guarded, and the writer creates only these
+  const importDirs = [];
+  // (an ancestor of the source or the target exists: both were resolved above with mustExist)
+  const holdsCheckout = (d) => [source, target].some((c) => !/^\.\.(\/|$)/.test(path.relative(d, c)));
+  for (let up = path.dirname(importRecord); !holdsCheckout(up) && !lstatOrNull(up); up = path.dirname(up)) {
+    importDirs.unshift(up);
+  }
+  const written = writtenEntries({ dir, recipeDirs, targetRecipe, tmp, excludePlan, importRecord, importTmp, importDirs });
   const conflict = sourceWriteConflict(written, source, target, sourceInfo);
   if (conflict) return refuse(`${conflict}; the import never writes into the source`);
 
   // the missing-secret-file report, decided here: an entry is present only when it is under the target without leaving it
   const missingSecrets = secretFilesOf(parsedResult).filter((entry) => !presentUnder(target, entry));
 
-  return { target, source, stateDir, sourceBytes: bytes, importRecord, importTmp, targetRecipe, sourceRecipe, branch, out, fromBranch, dir, recipeDirs, tmp, excludePlan, missingSecrets };
+  return { target, source, stateDir, sourceBytes: bytes, importRecord, importTmp, importDirs, sourceApproval, targetRecipe, sourceRecipe, branch, out, fromBranch, dir, recipeDirs, tmp, excludePlan, missingSecrets };
   }
 
   function write() {
@@ -689,12 +705,12 @@ export function importEnvironment({ argv, stdout, stderr, env = process.env }) {
       target,
       source,
       source_sha256: sha256(sourceBytes),
-      source_approval: readApprovalRecord(stateDir, source, { resolved: true }),
+      source_approval: sourceApproval,
       imported_sha256: hash,
       base_branch_from: fromBranch,
       base_branch_to: branch,
       imported_at: new Date().toISOString(),
-    }, { resolved: true, tmp: importTmp });
+    }, { resolved: true, tmp: importTmp, dirs: importDirs });
   } catch (e) {
     const why = `the import record ${importRecord} could not be written (${e.code ?? e.message})`;
     const leftovers = undo({ recipe: true, temp: false });
