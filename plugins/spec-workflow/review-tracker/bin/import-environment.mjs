@@ -687,9 +687,9 @@ export function importEnvironment({ argv, stdout, stderr, env = process.env }) {
   } catch (e) {
     const why = `the import record ${importRecord} could not be written (${e.code ?? e.message})`;
     const leftovers = undo({ recipe: true, temp: false });
-    const tempLeft = removeFile(importTmp);
-    if (tempLeft) leftovers.push(tempLeft);
-    // the writer takes back a record it published; what it could not remove is named here too
+    // the writer removes exactly the entries it created (its staging file only when its exclusive create succeeded, the record
+    // only when its link succeeded, the directories its mkdir made); this command removes none of those paths, since one it
+    // found already present is not this run's. What the writer could not remove is named here.
     for (const left of e?.leftovers ?? []) if (!leftovers.includes(left)) leftovers.push(left);
     return fail(why, leftovers, "the recipe written was removed");
   }
