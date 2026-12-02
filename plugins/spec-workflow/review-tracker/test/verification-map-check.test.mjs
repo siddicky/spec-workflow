@@ -121,6 +121,68 @@ test("validateMap names the step and collects every problem instead of stopping 
   assert.ok(problems.some((p) => /sha256 does not match/.test(p)));
 });
 
+test("validateMap collects a problem for a wrong type in every manifest field and never throws", () => {
+  const h = fresh();
+  const hostile = { toString: null, valueOf: null };
+  const wrong = [hostile, 42, true, null, ["x"], {}, "", "\0"];
+  const topWrong = [null, 42, "x", [], { schema_version: hostile, features: hostile }];
+  for (const top of topWrong) assert.doesNotThrow(() => validateMap(h.repo, top));
+
+  // every field of a feature and of each step kind, set to each wrong value, one field at a time: no throw, a problem each time
+  const fields = [];
+  for (const k of ["id", "title", "covers", "source_paths", "procedure_doc", "helpers", "launch", "doctor", "drive", "evidence", "side_effects", "cleanup"]) fields.push([(f) => f, k]);
+  for (const k of ["path", "sha256"]) fields.push([(f) => f.helpers[0], k]);
+  fields.push([(f) => f.launch, "services"]);
+  for (const section of ["doctor", "drive", "evidence", "cleanup"]) {
+    for (const k of ["name", "service", "argv", "expected", "observation", "timeout_sec", "artifact_path", "level", "kind", "phase", "effect"]) fields.push([(f) => f[section][0], k]);
+  }
+  for (const [pick, key] of fields) {
+    for (const value of wrong) {
+      const m = clone(h.manifest);
+      feature(m).side_effects = { none: "x" };
+      const target = pick(feature(m));
+      if (target === undefined || target === null) continue;
+      const before = JSON.stringify(target[key]);
+      target[key] = value;
+      if (JSON.stringify(value) === before) continue;
+      let problems;
+      assert.doesNotThrow(() => { problems = validateMap(h.repo, m); }, `${key}=${JSON.stringify(value)}`);
+      assert.ok(Array.isArray(problems), `${key}`);
+      // the manifest must also survive the loaders that hash it
+      assert.doesNotThrow(() => featureHash(h.repo, feature(m)), `featureHash ${key}`);
+    }
+  }
+
+  // all at once: one wrong value in every field, plus two independent file errors that must still be reported
+  const m = clone(h.manifest);
+  const f = feature(m);
+  f.id = hostile;
+  f.title = 7;
+  f.covers = "x";
+  f.source_paths = [hostile];
+  f.procedure_doc = "../../app.mjs";
+  f.helpers = [{ path: hostile, sha256: 5 }, { path: "../outside.mjs", sha256: sha256("x") }, 5];
+  f.launch = { services: [hostile, "ghost"] };
+  f.side_effects = { none: hostile, extra: 1 };
+  f.doctor = [{ name: hostile, service: "other", argv: hostile, expected: 1, observation: [], timeout_sec: "9", artifact_path: 3, level: {} }, hostile, null];
+  f.drive = [{ name: hostile, service: hostile, kind: hostile, argv: [hostile] }];
+  f.evidence = [{ name: [], service: "other", kind: hostile, phase: hostile, effect: hostile }, 5];
+  f.cleanup = "none";
+  let problems;
+  assert.doesNotThrow(() => { problems = validateMap(h.repo, m); });
+  const text = problems.join("\n");
+  for (const re of [
+    /id must match/, /title must be/, /covers must be/, /source_paths must be/, /procedure_doc .* is outside/,
+    /helpers\[0\]: path must be/, /helpers\[0\]: sha256 must be/, /helpers\[2\]: must be an object/, /helper \.\.\/outside\.mjs: path is outside the repo/,
+    /launch\.services must be/, /side_effects\.none must be/, /side_effects: unknown key "extra"/,
+    /doctor\[0\]: name must match/, /doctor\[0\]: timeout_sec must be/, /doctor\[1\]: claim, service, argv/, /doctor\[2\]: a step must be an object/,
+    /drive\[0\]: name must match/, /drive\[0\]: kind must be/, /evidence\[0\]: kind must be/, /evidence\[0\]: phase must be/,
+    /evidence\[1\]: a step must be an object/, /cleanup must be a list of steps/, /evidence needs at least one visible step/,
+  ]) assert.match(text, re);
+  assert.doesNotThrow(() => loadMap(h.repo));
+  assert.doesNotThrow(() => { const w = clone(h.manifest); feature(w).helpers[0].path = hostile; feature(w).procedure_doc = hostile; writeMap(h.repo, w); loadMap(h.repo); });
+});
+
 test("validateMap refuses unknown keys at feature, step, helper, launch and side_effects level and an empty drive", () => {
   const h = fresh();
   const cases = {

@@ -69,11 +69,30 @@ const DEPLOYMENT_ID = /^[0-9a-f]{32}$/;
 const EVIDENCE_ID = /^E-[0-9a-f]{32}$/;
 const isoTime = (v) => typeof v === "string" && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z$/.test(v) && !Number.isNaN(Date.parse(v));
 
+// Validation reads untrusted JSON: a value is type-checked before any string, array or object operation, and a value that
+// is put in a message goes through show(), which cannot throw.
+const show = (v) => {
+  try {
+    const out = JSON.stringify(v);
+    return typeof out === "string" ? out : String(typeof v);
+  } catch {
+    return typeof v;
+  }
+};
+const safeString = (v) => (typeof v === "string" ? v : show(v));
+
 const real = (p) => {
   try {
     return fs.realpathSync(p);
   } catch {
     return path.resolve(p);
+  }
+};
+const isFile = (p) => {
+  try {
+    return fs.statSync(p).isFile();
+  } catch {
+    return false;
   }
 };
 const inside = (root, file) => file === root || file.startsWith(root + path.sep);
@@ -135,9 +154,14 @@ function stepProblems(feature, section, step, index, names) {
   else if (names.has(step.name)) problems.push(`${where}: duplicate step name ${JSON.stringify(step.name)} in feature ${feature}`);
   else names.add(step.name);
   const claim = `${feature}.${typeof step.name === "string" ? step.name : `step${index}`}`;
-  const { name, kind, phase, effect, ...claimFields } = step;
-  const claimProblem = claimCheckProblem({ claim, ...claimFields });
-  if (claimProblem) problems.push(`${where}: ${claimProblem}`);
+  const { kind, phase, effect } = step;
+  try {
+    const { service, argv, expected, observation, timeout_sec, level, artifact_path } = step;
+    const claimProblem = claimCheckProblem({ claim, service, argv, expected, observation, timeout_sec, level, artifact_path });
+    if (claimProblem) problems.push(`${where}: ${claimProblem}`);
+  } catch (e) {
+    problems.push(`${where}: the step could not be checked: ${safeString(e?.message)}`);
+  }
   if (section === "drive") {
     if (kind === undefined) problems.push(`${where}: a drive step needs a kind (${DRIVE_KINDS.join(" or ")})`);
     else if (!DRIVE_KINDS.includes(kind)) problems.push(`${where}: kind must be ${DRIVE_KINDS.join(" or ")}`);
@@ -204,7 +228,7 @@ function featureShapeProblems(feature, entry, index) {
     entry[section].forEach((step, i) => {
       problems.push(...stepProblems(id, section, step, i, names));
       if (isObject(step) && services && nonEmptyString(step.service) && !services.includes(step.service)) {
-        problems.push(`feature ${id} ${section}[${step.name ?? i}]: service ${JSON.stringify(step.service)} is not in launch.services`);
+        problems.push(`feature ${id} ${section}[${typeof step.name === "string" ? step.name : i}]: service ${JSON.stringify(step.service)} is not in launch.services`);
       }
     });
   }
@@ -241,7 +265,11 @@ export function validateShape(map) {
       if (seen.has(entry.id)) problems.push(`feature ${entry.id}: duplicate feature id`);
       seen.add(entry.id);
     }
-    problems.push(...featureShapeProblems(map.features[i], entry, i));
+    try {
+      problems.push(...featureShapeProblems(map.features[i], entry, i));
+    } catch (e) {
+      problems.push(`feature ${isObject(entry) && typeof entry.id === "string" ? entry.id : `#${i}`}: the schema checks failed: ${safeString(e?.message)}`);
+    }
   });
   return problems;
 }
@@ -254,7 +282,7 @@ function featureFileProblems(root, entry, recipe, index) {
   if (typeof entry.procedure_doc === "string" && entry.procedure_doc) {
     const doc = path.resolve(mapDir, entry.procedure_doc);
     if (path.isAbsolute(entry.procedure_doc) || !inside(path.resolve(mapDir), doc)) problems.push(`feature ${id}: procedure_doc ${JSON.stringify(entry.procedure_doc)} is outside ${MAP_DIR}`);
-    else if (!fs.existsSync(doc) || !fs.statSync(doc).isFile()) problems.push(`feature ${id}: procedure_doc ${JSON.stringify(entry.procedure_doc)} is missing`);
+    else if (!isFile(doc)) problems.push(`feature ${id}: procedure_doc ${JSON.stringify(entry.procedure_doc)} is missing`);
     else if (!inside(real(mapDir), real(doc))) problems.push(`feature ${id}: procedure_doc ${JSON.stringify(entry.procedure_doc)} is outside ${MAP_DIR}`);
   }
   const realRoot = real(root);
@@ -294,10 +322,20 @@ function featureFileProblems(root, entry, recipe, index) {
 export function validateMap(root, map) {
   const problems = validateShape(map);
   if (!isObject(map) || !Array.isArray(map.features)) return problems;
-  const loaded = loadRecipe(root);
-  const recipe = loaded.exists && !loaded.problems.length && Array.isArray(loaded.recipe?.services) ? loaded.recipe : null;
+  let recipe = null;
+  try {
+    const loaded = loadRecipe(root);
+    if (loaded.exists && !loaded.problems.length && Array.isArray(loaded.recipe?.services)) recipe = loaded.recipe;
+  } catch {
+    recipe = null;
+  }
   map.features.forEach((entry, i) => {
-    if (isObject(entry)) problems.push(...featureFileProblems(root, entry, recipe, i));
+    if (!isObject(entry)) return;
+    try {
+      problems.push(...featureFileProblems(root, entry, recipe, i));
+    } catch (e) {
+      problems.push(`feature ${typeof entry.id === "string" ? entry.id : `#${i}`}: the file checks failed: ${safeString(e?.message)}`);
+    }
   });
   return problems;
 }
@@ -318,13 +356,13 @@ export function featureHash(root, feature) {
   let doc;
   try {
     const mapDir = path.resolve(root, MAP_DIR);
-    const file = path.resolve(mapDir, String(feature?.procedure_doc ?? ""));
+    const file = path.resolve(mapDir, typeof feature?.procedure_doc === "string" ? feature.procedure_doc : "");
     doc = inside(mapDir, file) ? fs.readFileSync(file) : Buffer.alloc(0);
   } catch {
     doc = Buffer.alloc(0);
   }
   hash.update(doc);
-  for (const helper of Array.isArray(feature?.helpers) ? feature.helpers : []) hash.update(`${helper?.path}:${helper?.sha256}`);
+  for (const helper of Array.isArray(feature?.helpers) ? feature.helpers : []) hash.update(`${isObject(helper) ? safeString(helper.path) : show(helper)}:${isObject(helper) ? safeString(helper.sha256) : ""}`);
   return hash.digest("hex");
 }
 
