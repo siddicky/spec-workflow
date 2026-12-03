@@ -45,6 +45,7 @@ test("P-8.1 credited R1 and an R2 that breaks the app's write is product_defect,
   const result = await run(h);
   assert.equal(result.classification, "product_defect");
   const record = readExecution(h.stateDir, h.repo, result.execution_id);
+  assert.equal(record.classification, "product_defect");
   assert.equal(record.revision, r2);
   assert.equal(failedStep(record, "drive"), "create-item");
   assert.match(record.control_execution_id, /^i-/);
@@ -67,6 +68,7 @@ test("P-8.2 credited R1 and an R2 that renames the helper's precondition entry p
   const result = await run(h);
   assert.equal(result.classification, "procedure_drift");
   const record = readExecution(h.stateDir, h.repo, result.execution_id);
+  assert.equal(record.classification, "procedure_drift");
   assert.equal(failedStep(record, "drive"), "precondition-ready");
   assert.equal(record.phases.drive.steps.find((s) => s.name === "precondition-ready").kind, "precondition");
   assert.equal(record.control_execution_id, null);
@@ -87,6 +89,7 @@ test("P-8.3 a wrongly edited after-line with no new commit is procedure_drift: o
   const result = await run(h);
   assert.equal(result.classification, "procedure_drift");
   const record = readExecution(h.stateDir, h.repo, result.execution_id);
+  assert.equal(record.classification, "procedure_drift");
   assert.equal(failedStep(record, "evidence"), "item-file-after");
   const controls = records(h).filter((r) => r.control_of === record.execution_id);
   assert.equal(controls.length, 1);
@@ -107,6 +110,7 @@ test("P-8.4 a failed Launch, an unhealthy service and a control that cannot laun
   const upFailed = await run(a);
   assert.equal(upFailed.classification, "environment_blocked");
   const upRecord = readExecution(a.stateDir, a.repo, upFailed.execution_id);
+  assert.equal(upRecord.classification, "environment_blocked");
   assert.equal(upRecord.phases.launch.ran, true);
   assert.equal(upRecord.phases.launch.ok, false);
   assert.deepEqual(upRecord.phases.doctor, { ran: false });
@@ -118,6 +122,7 @@ test("P-8.4 a failed Launch, an unhealthy service and a control that cannot laun
   const unhealthy = await run(b);
   assert.equal(unhealthy.classification, "environment_blocked");
   const unhealthyRecord = readExecution(b.stateDir, b.repo, unhealthy.execution_id);
+  assert.equal(unhealthyRecord.classification, "environment_blocked");
   assert.equal(unhealthyRecord.phases.launch.ok, false);
   assert.deepEqual(unhealthyRecord.phases.doctor, { ran: false });
 
@@ -130,6 +135,7 @@ test("P-8.4 a failed Launch, an unhealthy service and a control that cannot laun
   const result = await run(c);
   assert.equal(result.classification, "environment_blocked");
   const record = readExecution(c.stateDir, c.repo, result.execution_id);
+  assert.equal(record.classification, "environment_blocked");
   assert.equal(record.environment_changed_since_credit, true);
   assert.equal(failedStep(record, "drive"), "create-item", "the candidate got as far as the action step");
   const control = readExecution(c.stateDir, c.repo, record.control_execution_id);
@@ -146,6 +152,7 @@ test("P-8.5 a never-credited feature that fails an action step is unclassified a
   const result = await run(h);
   assert.equal(result.classification, "unclassified");
   const record = readExecution(h.stateDir, h.repo, result.execution_id);
+  assert.equal(record.classification, "unclassified");
   assert.equal(failedStep(record, "drive"), "create-item");
   assert.equal(record.control_execution_id, null);
   assert.equal(records(h).length, 1, "no control execution exists");
@@ -193,6 +200,7 @@ test("P-8.7 a failing setup command is environment_blocked with that command as 
   const failed = await run(a);
   assert.equal(failed.classification, "environment_blocked");
   const record = readExecution(a.stateDir, a.repo, failed.execution_id);
+  assert.equal(record.classification, "environment_blocked");
   assert.equal(record.deployment, null);
   assert.equal(record.phases.launch.ok, false);
   const setup = record.phases.launch.steps.find((s) => s.name === "setup:1");
@@ -207,6 +215,7 @@ test("P-8.7 a failing setup command is environment_blocked with that command as 
   const missing = await run(b);
   assert.equal(missing.classification, "environment_blocked");
   const missingRecord = readExecution(b.stateDir, b.repo, missing.execution_id);
+  assert.equal(missingRecord.classification, "environment_blocked");
   assert.equal(missingRecord.deployment, null);
   assert.deepEqual(missingRecord.phases.launch.steps.find((s) => s.name === "secret:.env").outcome, "missing");
   assert.equal(upProjects(since).length, 0, "no deployment was started");
@@ -220,6 +229,7 @@ test("P-8.8 a helper changed and committed with a product break makes the contro
   const result = await run(h);
   assert.equal(result.classification, "environment_blocked");
   const record = readExecution(h.stateDir, h.repo, result.execution_id);
+  assert.equal(record.classification, "environment_blocked");
   assert.equal(failedStep(record, "drive"), "create-item", "the candidate passed Doctor and failed the action step");
   const control = readExecution(h.stateDir, h.repo, record.control_execution_id);
   assert.equal(control.phases.doctor.ok, false);
