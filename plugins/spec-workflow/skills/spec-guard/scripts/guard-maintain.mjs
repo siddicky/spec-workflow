@@ -1,0 +1,365 @@
+#!/usr/bin/env node
+// guard-maintain.mjs: the coverage registry of a guard (Coverage.json in its model dir) and the drift between the code a guard
+// was synced to and the code at HEAD. The exports are shared by the recorder (guard-record.mjs) and this script's CLI.
+//
+//   readCoverage(modelDir)                          -> { coverage } | { absent: true } | { reason }
+//   coverageState(coverage, repoPaths, { head })    -> { reason } | { repos, items }
+//   driftReport(coverage, repoPaths, { head })      -> { reason } | { lines, findings, writers, state }
+//
+// Coverage.json (schema_version 1):
+//   { "schema_version": 1,
+//     "repos": { "<alias>": { "synced": "<40-hex commit>" } },
+//     "items": [ { "repo", "path", "symbol", "definition": "<JS regexp, one line>", "lines": [first, last],
+//                  "pending"?: true, "head_lines"?: [first, last] } ],
+//     "writers"?: [ { "repo", "pattern": "<JS regexp, one line>", "label"? } ],
+//     "excluded_writers"?: [ { "repo", "path", "text", "reason" } ],
+//     "replay"?: { "repo"?, "argv": [...], "reproduces_exit"?, "timeout_sec"? } }
+// The covered hash of an item at a revision: the first line of <path> matching `definition`, and the lines after it up to the
+// item's length, joined with "\n", sha256. A range that moves inside its file without changing is not drift.
+//
+// This module only reads git objects; it never writes to a repo, the known-issues file, the guards file or the evidence dir.
+// It does not import guard-record.mjs (the recorder imports this module).
+//
+// Usage: the maintain CLI is not available yet; running this script prints a usage line and exits 2.
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+
+const sha256 = (data) => crypto.createHash("sha256").update(data).digest("hex");
+const SPECS_PREFIX = ".claude/specs/";
+const MAX_SCAN_BYTES = 1024 * 1024;           // writer and moved-symbol scans read text files under 1 MiB only
+const BATCH_BYTES = 32 * 1024 * 1024;          // blob bytes per `git cat-file --batch` call, to keep each output bounded
+
+function gitEnv() {
+  const env = { ...process.env };
+  for (const k of ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES"]) delete env[k];
+  return env;
+}
+const git = (cwd, args, opts = {}) => spawnSync("git", args, { cwd, encoding: "utf8", maxBuffer: 256 * 1024 * 1024, env: gitEnv(), ...opts });
+
+// ---- readCoverage ----
+
+const isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+const isRange = (v) => Array.isArray(v) && v.length === 2 && v.every((n) => Number.isInteger(n) && n >= 1) && v[0] <= v[1];
+const nonBlank = (v) => typeof v === "string" && v.trim() !== "";
+const validPattern = (p) => {
+  if (typeof p !== "string" || p === "") return false;
+  try { new RegExp(p); return true; } catch { return false; }
+};
+
+// the first problem with a parsed Coverage.json, or null
+function validate(c) {
+  if (!isObj(c)) return "Coverage.json is not valid JSON";
+  if (c.schema_version !== 1) return "Coverage.json schema_version must be 1";
+  if (!isObj(c.repos) || Object.keys(c.repos).length === 0) return "Coverage.json has no repos";
+  if (!Array.isArray(c.items) || c.items.length === 0) return "Coverage.json has no items";
+  const known = (alias) => typeof alias === "string" && Object.hasOwn(c.repos, alias);
+  const unknown = (alias) => `Coverage.json names repo ${alias}, which repos does not list`;
+  for (const [i, it] of c.items.entries()) {
+    if (!isObj(it) || !nonBlank(it.repo) || !nonBlank(it.path) || !nonBlank(it.symbol) || typeof it.definition !== "string"
+      || it.definition === "" || !isRange(it.lines) || (it.head_lines !== undefined && !isRange(it.head_lines))
+      || (it.pending !== undefined && typeof it.pending !== "boolean")) return `Coverage.json item ${i} is incomplete`;
+    if (!known(it.repo)) return unknown(it.repo);
+    if (!validPattern(it.definition)) return `Coverage.json item ${i} definition is not a valid pattern`;
+  }
+  if (c.writers !== undefined && !Array.isArray(c.writers)) return "Coverage.json writers must be a list";
+  for (const [i, w] of (c.writers ?? []).entries()) {
+    if (!isObj(w) || !nonBlank(w.repo)) return `Coverage.json writer ${i} is incomplete`;
+    if (!known(w.repo)) return unknown(w.repo);
+    if (!validPattern(w.pattern)) return `Coverage.json writer ${i} pattern is not a valid pattern`;
+  }
+  if (c.excluded_writers !== undefined && !Array.isArray(c.excluded_writers)) return "Coverage.json excluded_writers must be a list";
+  for (const [i, x] of (c.excluded_writers ?? []).entries()) {
+    if (!isObj(x) || !nonBlank(x.reason)) return `Coverage.json excluded_writers ${i} has no reason`;
+    if (!nonBlank(x.repo) || !nonBlank(x.path) || typeof x.text !== "string") return `Coverage.json excluded_writers ${i} is incomplete`;
+    if (!known(x.repo)) return unknown(x.repo);
+  }
+  if (c.replay !== undefined) {
+    const r = c.replay;
+    if (!isObj(r) || !Array.isArray(r.argv) || r.argv.length === 0 || !r.argv.every((a) => typeof a === "string")) return "Coverage.json replay has no argv";
+    if (r.repo !== undefined && !known(r.repo)) return unknown(r.repo);
+  }
+  for (const [alias, r] of Object.entries(c.repos)) {
+    if (!isObj(r) || typeof r.synced !== "string" || !/^[0-9a-f]{40}$/.test(r.synced)) return `Coverage.json repos.${alias}.synced is not a commit`;
+  }
+  return null;
+}
+
+export function readCoverage(modelDir) {
+  const file = path.join(modelDir, "Coverage.json");
+  let text;
+  try { text = fs.readFileSync(file, "utf8"); } catch (err) {
+    if (err?.code === "ENOENT") return { absent: true };
+    return { reason: `Coverage.json cannot be read: ${err?.code ?? err?.message ?? err}` };
+  }
+  let coverage;
+  try { coverage = JSON.parse(text); } catch { return { reason: "Coverage.json is not valid JSON" }; }
+  const reason = validate(coverage);
+  return reason ? { reason } : { coverage };
+}
+
+// ---- git reads ----
+
+// a full commit sha for rev in the repo, or null
+function commitOf(repo, rev) {
+  const r = git(repo, ["rev-parse", "--verify", "--quiet", `${rev}^{commit}`]);
+  return r.status === 0 ? r.stdout.trim() : null;
+}
+
+// the text of <rev>:<file>, or null when the path is not a file there
+function showFile(repo, rev, file) {
+  const r = git(repo, ["cat-file", "blob", `${rev}:${file}`], { encoding: "buffer" });
+  return r.status === 0 ? r.stdout.toString("utf8") : null;
+}
+
+// old path -> new path for every rename between two commits (unfiltered: a pathspec would stop git pairing the paths)
+function renamesBetween(repo, from, to) {
+  const r = git(repo, ["diff", "-M", "--name-status", "-z", "--no-color", from, to]);
+  const out = new Map();
+  if (r.status !== 0 || r.error) return { reason: `cannot diff ${from.slice(0, 8)}..${to.slice(0, 8)}: ${gitFailure(r)}` };
+  const parts = r.stdout.split("\0");
+  for (let i = 0; i < parts.length;) {
+    const status = parts[i];
+    if (!status) { i += 1; continue; }
+    if (status[0] === "R" || status[0] === "C") {
+      if (status[0] === "R") out.set(parts[i + 1], parts[i + 2]);
+      i += 3;
+    } else i += 2;
+  }
+  return { renames: out };
+}
+
+const gitFailure = (r) => (r.error ? r.error.code ?? r.error.message : (r.stderr?.toString().trim() || `exit ${r.status}`));
+
+// every text file under 1 MiB at rev, outside .claude/specs/, as { files: [{path, lines}] } in ls-tree order, or { reason }:
+// a scan that cannot read the tree fails closed, it never drops files silently
+function scanFiles(repo, rev, alias) {
+  const fail = (r) => ({ reason: `cannot read ${alias} at ${rev.slice(0, 8)}: ${gitFailure(r)}` });
+  const ls = git(repo, ["ls-tree", "-r", "-l", "-z", "--full-tree", rev]);
+  if (ls.status !== 0 || ls.error) return fail(ls);
+  const blobs = [];
+  for (const rec of ls.stdout.split("\0")) {
+    if (!rec) continue;
+    const tab = rec.indexOf("\t");
+    const [mode, type, oid, size] = rec.slice(0, tab).split(/\s+/);
+    const file = rec.slice(tab + 1);
+    if (type !== "blob" || mode === "120000" || file.startsWith(SPECS_PREFIX)) continue;
+    if (!/^\d+$/.test(size)) return { reason: `cannot read ${alias} at ${rev.slice(0, 8)}: ${file} is missing from the object store` };
+    if (Number(size) >= MAX_SCAN_BYTES) continue;
+    blobs.push({ path: file, oid, size: Number(size) });
+  }
+  const chunks = [];
+  let cur = []; let bytes = 0;
+  for (const b of blobs) {
+    if (cur.length && bytes + b.size > BATCH_BYTES) { chunks.push(cur); cur = []; bytes = 0; }
+    cur.push(b); bytes += b.size;
+  }
+  if (cur.length) chunks.push(cur);
+  const files = [];
+  for (const chunk of chunks) {
+    const r = git(repo, ["cat-file", "--batch"], { input: Buffer.from(chunk.map((b) => b.oid).join("\n") + "\n"), encoding: "buffer" });
+    if (r.status !== 0 || r.error) return fail(r);
+    const buf = r.stdout;
+    let pos = 0;
+    for (const b of chunk) {
+      const nl = buf.indexOf(0x0a, pos);
+      if (nl < 0) return { reason: `cannot read ${alias} at ${rev.slice(0, 8)}: ${b.path} is missing from the object store` };
+      const header = buf.subarray(pos, nl).toString("utf8").split(" ");
+      if (header[1] === "missing") return { reason: `cannot read ${alias} at ${rev.slice(0, 8)}: ${b.path} is missing from the object store` };
+      const size = Number(header[2]);
+      const body = buf.subarray(nl + 1, nl + 1 + size);
+      pos = nl + 1 + size + 1;
+      if (body.includes(0)) continue;      // binary
+      files.push({ path: b.path, lines: splitLines(body.toString("utf8")) });
+    }
+  }
+  return { files };
+}
+
+const splitLines = (text) => text.split("\n");
+
+// the 1-based line of the first match of re, or 0
+function findDefinition(lines, re) {
+  for (let i = 0; i < lines.length; i += 1) if (re.test(lines[i])) return i + 1;
+  return 0;
+}
+const rangeHash = (lines, first, length) => sha256(lines.slice(first - 1, first - 1 + length).join("\n"));
+const lengthOf = (range) => range[1] - range[0] + 1;
+
+// ---- coverageState ----
+
+// per returned state: the located covered ranges at HEAD and the file scan, for driftReport (kept off the plain result)
+const INTERNAL = new WeakMap();
+
+export function coverageState(coverage, repoPaths, { head } = {}) {
+  const repos = {};
+  for (const [alias, r] of Object.entries(coverage.repos)) {
+    const repo = repoPaths?.[alias];
+    if (!repo) return { reason: `Coverage.json repos.${alias} has no repo path` };
+    const s8 = r.synced.slice(0, 8);
+    const synced = commitOf(repo, r.synced);
+    if (!synced) return { reason: `Coverage.json repos.${alias}.synced ${s8} is not a commit of ${alias}` };
+    const headRev = head?.[alias] ?? "HEAD";
+    const headSha = commitOf(repo, headRev);
+    if (!headSha) return { reason: `Coverage.json repos.${alias}: HEAD ${String(headRev).slice(0, 8)} is not a commit of ${alias}` };
+    repos[alias] = { synced, head: headSha };
+  }
+
+  // per repo, lazily: the renames since synced and the scanned files at HEAD
+  const cache = {};
+  const ctx = (alias) => {
+    if (!cache[alias]) {
+      const repo = repoPaths[alias];
+      const { synced, head: h } = repos[alias];
+      let renames = null; let files = null;
+      cache[alias] = {
+        repo, synced, head: h,
+        renames: () => (renames ??= renamesBetween(repo, synced, h)),
+        files: () => (files ??= scanFiles(repo, h, alias)),
+        fileCache: new Map(),
+      };
+    }
+    return cache[alias];
+  };
+  const fileAt = (c, rev, file) => {
+    const key = `${rev}:${file}`;
+    if (!c.fileCache.has(key)) { const t = showFile(c.repo, rev, file); c.fileCache.set(key, t === null ? null : splitLines(t)); }
+    return c.fileCache.get(key);
+  };
+
+  const items = [];
+  for (const it of coverage.items) {
+    const c = ctx(it.repo);
+    const re = new RegExp(it.definition);
+    const out = { repo: it.repo, path: it.path, symbol: it.symbol, synced_sha256: null, head_sha256: null, head_path: null, head_line: null, drift: null };
+
+    if (it.pending) {
+      // added for a resync: validated at HEAD with its own lines
+      const h8 = c.head.slice(0, 8);
+      const lines = fileAt(c, c.head, it.path);
+      if (!lines) return { reason: `Coverage.json item ${it.symbol}: ${it.path} not found at ${h8}` };
+      const at = findDefinition(lines, re);
+      if (!at) return { reason: `Coverage.json item ${it.symbol}: definition not found in ${it.path} at ${h8}` };
+      if (at !== it.lines[0]) return { reason: `Coverage.json item ${it.symbol}: definition is at line ${at}, not ${it.lines[0]}, at ${h8}` };
+      Object.assign(out, { head_sha256: rangeHash(lines, at, lengthOf(it.lines)), head_path: it.path, head_line: at, drift: "pending", length: lengthOf(it.lines) });
+      items.push(out);
+      continue;
+    }
+
+    // the synced range
+    const s8 = c.synced.slice(0, 8);
+    const syncedLines = fileAt(c, c.synced, it.path);
+    if (!syncedLines) return { reason: `Coverage.json item ${it.symbol}: ${it.path} not found at ${s8}` };
+    const sAt = findDefinition(syncedLines, re);
+    if (!sAt) return { reason: `Coverage.json item ${it.symbol}: definition not found in ${it.path} at ${s8}` };
+    if (sAt !== it.lines[0]) return { reason: `Coverage.json item ${it.symbol}: definition is at line ${sAt}, not ${it.lines[0]}, at ${s8}` };
+    out.synced_sha256 = rangeHash(syncedLines, sAt, lengthOf(it.lines));
+
+    // at HEAD: a restated range (head_lines) sets the length, and its first line must be the definition there
+    const headLength = it.head_lines ? lengthOf(it.head_lines) : lengthOf(it.lines);
+    const h8 = c.head.slice(0, 8);
+    let candidate = it.path; let renamedFrom = null;
+    if (!fileAt(c, c.head, it.path)) {
+      const rn = c.renames();
+      if (rn.reason) return { reason: rn.reason };
+      const to = rn.renames.get(it.path);
+      if (to) { candidate = to; renamedFrom = it.path; }
+    }
+    const headLines = fileAt(c, c.head, candidate);
+    const hAt = headLines ? findDefinition(headLines, re) : 0;
+    if (hAt) {
+      if (it.head_lines && hAt !== it.head_lines[0]) {
+        return { reason: `Coverage.json item ${it.symbol}: definition is at line ${hAt}, not ${it.head_lines[0]}, at ${h8}` };
+      }
+      out.head_sha256 = rangeHash(headLines, hAt, headLength);
+      out.head_path = candidate;
+      out.head_line = hAt;
+      out.length = headLength;
+      const changed = out.head_sha256 !== out.synced_sha256;
+      if (renamedFrom) {
+        out.drift = changed ? "changed" : "renamed";
+        if (changed) out.renamed_from = renamedFrom;
+      } else out.drift = changed ? "changed" : null;
+      items.push(out);
+      continue;
+    }
+
+    // not in its file (or the file's rename): moved only when a definition elsewhere has the synced body
+    let found = null;
+    const scan = c.files();
+    if (scan.reason) return { reason: scan.reason };
+    for (const f of scan.files) {
+      if (f.path === candidate && headLines) continue;
+      for (let i = 0; i < f.lines.length; i += 1) {
+        if (!re.test(f.lines[i])) continue;
+        if (rangeHash(f.lines, i + 1, lengthOf(it.lines)) === out.synced_sha256) { found = { path: f.path, line: i + 1 }; break; }
+      }
+      if (found) break;
+    }
+    if (found) Object.assign(out, { head_sha256: out.synced_sha256, head_path: found.path, head_line: found.line, drift: "moved", length: lengthOf(it.lines) });
+    else out.drift = "unlocated";
+    items.push(out);
+  }
+
+  // the covered range length is internal: kept off the returned items
+  const ranges = items.filter((i) => i.head_path).map((i) => ({ repo: i.repo, path: i.head_path, first: i.head_line, last: i.head_line + i.length - 1 }));
+  for (const i of items) delete i.length;
+  const state = { repos, items };
+  INTERNAL.set(state, { ranges, files: (alias) => ctx(alias).files() });
+  return state;
+}
+
+// ---- driftReport ----
+
+export function driftReport(coverage, repoPaths, { head } = {}) {
+  const state = coverageState(coverage, repoPaths, { head });
+  if (state.reason) return { reason: state.reason };
+  const lines = [];
+  for (const i of state.items) {
+    if (i.drift === "renamed") lines.push(`renamed ${i.path} -> ${i.head_path}`);
+    else if (i.drift === "moved") lines.push(`moved ${i.symbol} -> ${i.head_path}:${i.head_line}`);
+    else if (i.drift === "unlocated") lines.push(`unlocated ${i.symbol}`);
+    else if (i.drift === "changed") {
+      if (i.renamed_from) lines.push(`renamed ${i.renamed_from} -> ${i.head_path}`);
+      lines.push(`changed ${i.symbol} ${i.head_path}:${i.head_line}`);
+    } else if (i.drift === "pending") lines.push(`pending ${i.symbol} ${i.head_path}:${i.head_line}`);
+  }
+
+  const { ranges, files } = INTERNAL.get(state);
+  const excluded = coverage.excluded_writers ?? [];
+  const writers = [];
+  const seen = new Set();
+  for (const w of coverage.writers ?? []) {
+    const re = new RegExp(w.pattern);
+    const scan = files(w.repo);
+    if (scan.reason) return { reason: scan.reason };
+    for (const f of scan.files) {
+      for (let n = 1; n <= f.lines.length; n += 1) {
+        const text = f.lines[n - 1];
+        if (!re.test(text)) continue;
+        if (ranges.some((r) => r.repo === w.repo && r.path === f.path && n >= r.first && n <= r.last)) continue;
+        if (excluded.some((x) => x.repo === w.repo && x.path === f.path && x.text.trim() === text.trim())) continue;
+        const key = `${w.repo}\0${f.path}\0${n}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        writers.push({ repo: w.repo, path: f.path, line: n });
+        lines.push(`new writer ${f.path}:${n}`);
+      }
+    }
+  }
+  return { lines, findings: lines.length, writers, state };
+}
+
+// ---- CLI ----
+
+function isMain() {
+  if (!process.argv[1]) return false;
+  try { return fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
+}
+
+if (isMain()) {
+  process.stderr.write("usage: guard-maintain.mjs (report | resync) <model-dir> [--repo <alias>=<path>]... (not available yet)\n");
+  process.exit(2);
+}
