@@ -318,7 +318,17 @@ function lifecycle() {
 }
 
 const sourceRoot = (() => { try { return execFileSync("git", ["-C", here, "rev-parse", "--show-toplevel"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim(); } catch { return null; } })();
-const gitStatus = (dir) => { try { return execFileSync("git", ["-C", dir, "--no-optional-locks", "status", "--porcelain"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }); } catch { return null; } };
+const gitStatus = (dir, ...extra) => { try { return execFileSync("git", ["-C", dir, "--no-optional-locks", "status", "--porcelain", ...extra], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }); } catch { return null; } };
+// The source checkout is shared with test files running in parallel, which create and remove untracked paths of their own
+// (the guard-record tests' .guard-* directories). So the source check compares tracked files only, and looks in the untracked
+// listing for exactly the paths this lifecycle could have written: its study, archive, packet, evaluation and state names.
+const sourceTracked = () => (sourceRoot ? gitStatus(sourceRoot, "--untracked-files=no") : null);
+const lifecycleNames = ["study.json", "packet.json", "evaluation.json", "manifest.json", "cli-life-alpha", "cli-life-beta", "study-alpha", "study-beta", "study-cli-life-", ".experiment.json", "experiments"];
+const sourceStrays = (names) => {
+  const out = sourceRoot ? gitStatus(sourceRoot, "--untracked-files=all") : null;
+  if (out === null) return null;
+  return out.split("\n").filter((line) => line.startsWith("?? ") && names.some((n) => line.includes(n)));
+};
 
 function runLifecycle(sb, repo) {
   // Setup: inputs, both study inputs and the decision observation are written before the first listing.
@@ -329,7 +339,7 @@ function runLifecycle(sb, repo) {
   const setup = snapshot(sb.root);
   const repoFiles = [...snapshot(repo.repo).keys()].sort();
   const repoStatus = gitStatus(repo.repo);
-  const sourceStatus = sourceRoot ? gitStatus(sourceRoot) : null;
+  const sourceStatus = sourceTracked();
 
   let current = setup;
   const step = (fn) => { const result = fn(); const next = snapshot(sb.root); assertOnlyAdded(current, next); current = next; return result; };
@@ -356,7 +366,8 @@ function runLifecycle(sb, repo) {
   const analyze = run("study.mjs", ["analyze", fileA]);
 
   return { setup, final: current, studyA, studyB, dirA, dirB, checkClean, checkLeak, observe, blindRun, evaluate, analyze, evaluation, packet, repo, repoFiles, repoStatus, sourceStatus,
-    repoFilesAfter: [...snapshot(repo.repo).keys()].sort(), repoStatusAfter: gitStatus(repo.repo), sourceStatusAfter: sourceRoot ? gitStatus(sourceRoot) : null };
+    repoFilesAfter: [...snapshot(repo.repo).keys()].sort(), repoStatusAfter: gitStatus(repo.repo), sourceStatusAfter: sourceTracked(),
+    sourceStrays: sourceStrays([...lifecycleNames, path.basename(sb.root), sb.home, sb.state, studyA.episodes[0].episode_id, studyB.episodes[0].episode_id]) };
 }
 
 function assignInputs(sb, name, studyId, base) {
@@ -418,6 +429,7 @@ test("P-13.1 one lifecycle runs end to end and writes only inside the study dire
   assert.equal(r.repoStatusAfter, r.repoStatus);
   assert.equal(r.repoStatus, "");
   assert.equal(r.sourceStatusAfter, r.sourceStatus);
+  assert.deepEqual(r.sourceStrays ?? [], [], "the lifecycle left an untracked path in the source checkout");
 });
 
 test("P-13.2 the lifecycle's analysis has one row per roster episode and the evaluated episode's defect count equals the evaluation's", () => {
