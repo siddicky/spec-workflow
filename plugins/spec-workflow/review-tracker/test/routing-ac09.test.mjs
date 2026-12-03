@@ -92,5 +92,69 @@ test("P-9.3 the logged request of an executor decision has exactly the executor 
   assert.deepEqual(Object.keys(second.state).sort(), [...ATTESTER_KEYS].sort());
   assert.deepEqual(Object.keys(e.state).sort(), [...EXECUTOR_KEYS].sort());
   resetRouting();
+
+  // the sentinel-bearing fixture goes through decide with the log on and a SENTINEL value in process.env: the complete logged
+  // request holds none of the sentinels, whether the state came from the builder or carries the excluded fields itself
+  const sentinelLog = startLog(tmp);
+  process.env.SENTINEL_ENV_TOKEN = "SENTINEL_SECRET";
+  try {
+    for (const point of ["executor", "attester"]) {
+      const built = buildLaneState({ ...input, role: point }, point);
+      const raw = { ...built, diff_hunks: input.diff_hunks, executor_output: input.executor_output, env: input.env, repo_path: input.repo_path, prompt: input.prompt };
+      for (const [label, state] of [["built", built], ["raw", raw]]) {
+        const before = sentinelLog.count();
+        const d = decide(validRequest(point, { state }));
+        assert.equal(d.fallback, undefined, `${point} ${label}: ${d.fallback} ${d.invalid_field}`);
+        const sent = sentinelLog.lines().slice(before);
+        assert.equal(sent.length, 1, `${point} ${label}: one request`);
+        const text = JSON.stringify(sent[0]);
+        for (const s of SENTINELS) assert.ok(!text.includes(s), `${point} ${label}: ${s} reached the request`);
+        assert.ok(!text.includes(process.env.SENTINEL_ENV_TOKEN), `${point} ${label}: the env value reached the request`);
+        assert.deepEqual(Object.keys(sent[0].state).sort(), [...(point === "executor" ? EXECUTOR_KEYS : ATTESTER_KEYS)].sort(), `${point} ${label}`);
+        // the built allow-listed values did arrive
+        assert.equal(sent[0].state.stakes, "never break X");
+        assert.equal(sent[0].state.step_text, "Add the thing.");
+      }
+    }
+  } finally {
+    delete process.env.SENTINEL_ENV_TOKEN;
+    resetRouting();
+  }
+
+  // spec AC-9: sentinels in the step text past the clip (character 4,000) and in the Stakes past its clip (character 1,500)
+  // appear nowhere in the serialized request, not only not in the step_text / stakes fields
+  const STEP_TAIL = "SENTINEL_STEP_TAIL";
+  const STAKES_TAIL = "SENTINEL_STAKES_TAIL";
+  const HEAD = "HEADMARK";
+  const longStep = "s".repeat(100) + HEAD + "s".repeat(3892) + STEP_TAIL + "t".repeat(9000 - 4000 - STEP_TAIL.length);
+  const longStakes = "k".repeat(50) + HEAD + "k".repeat(1442) + STAKES_TAIL + "m".repeat(1500);
+  assert.equal(longStep.length, 9000);
+  assert.equal(longStep.indexOf(STEP_TAIL), 4000);
+  assert.equal(longStakes.indexOf(STAKES_TAIL), 1500);
+  const clipLog = startLog(tmp);
+  try {
+    for (const point of ["executor", "attester"]) {
+      const built = buildLaneState({ ...input, role: point, step_text: longStep, stakes: longStakes }, point);
+      for (const [label, state] of [["built", built], ["raw", { ...built, step_text: longStep, stakes: longStakes }]]) {
+        const before = clipLog.count();
+        const d = decide(validRequest(point, { state }));
+        assert.equal(d.fallback, undefined, `${point} ${label}: ${d.fallback} ${d.invalid_field}`);
+        const sent = clipLog.lines().slice(before);
+        assert.equal(sent.length, 1, `${point} ${label}: one request`);
+        const text = JSON.stringify(sent[0]);
+        for (const s of [STEP_TAIL, STAKES_TAIL]) {
+          assert.ok(!text.includes(s), `${point} ${label}: ${s} reached the request`);
+          assert.ok(!JSON.stringify(d).includes(s), `${point} ${label}: ${s} reached the decision`);
+        }
+        assert.ok(!text.includes("t".repeat(50)) && !text.includes("m".repeat(50)), `${point} ${label}: clipped text reached the request`);
+        // the first 4,000 characters of the step and the first 1,500 of the Stakes are still sent
+        assert.equal(sent[0].state.step_text, longStep.slice(0, 4000), `${point} ${label}`);
+        assert.equal(sent[0].state.stakes, longStakes.slice(0, 1500), `${point} ${label}`);
+        assert.ok(sent[0].state.step_text.includes(HEAD));
+      }
+    }
+  } finally {
+    resetRouting();
+  }
   pinRan(t, "P-9.3");
 });
