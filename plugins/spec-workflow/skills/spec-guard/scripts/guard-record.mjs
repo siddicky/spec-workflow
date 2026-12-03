@@ -38,6 +38,7 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
+import { ALIAS_RE, WorkspaceError, findWorkspace, workspaceRepos } from "../../../review-tracker/server/workspace.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const RUNNER = path.join(HERE, "tlc-check.sh");
@@ -830,9 +831,12 @@ function parseArgs(argv) {
   }
   if (rest.length > 1) refuse(USAGE);   // a tracker file and --commit together
   const parsed = commits.map((v) => {
-    const m = /^(?:([A-Za-z0-9._-]+)=)?([0-9a-fA-F]{7,40})$/.exec(v);
-    if (!m) refuse(`not a commit: ${v}`);
-    return { alias: m[1] ?? null, sha: m[2].toLowerCase(), given: v };
+    // alias syntax is the workspace resolver's (ALIAS_RE); the sha is 7-40 hex
+    const eq = v.indexOf("=");
+    const alias = eq === -1 ? null : v.slice(0, eq);
+    const sha = eq === -1 ? v : v.slice(eq + 1);
+    if ((alias !== null && !ALIAS_RE.test(alias)) || !/^[0-9a-fA-F]{7,40}$/.test(sha)) refuse(`not a commit: ${v}`);
+    return { alias, sha: sha.toLowerCase(), given: v };
   });
   const aliased = parsed.filter((c) => c.alias !== null).length;
   if (aliased && aliased !== parsed.length) refuse(USAGE);   // bare and aliased forms do not mix
@@ -846,53 +850,18 @@ function parseArgs(argv) {
   return { specsDir, slug, id, modelDir, trackerFile: null, fixArg: rest[0], commits: parsed, options };
 }
 
-// The nearest workspace at or above dir: { root, aliases: Map(alias -> repo root) }, or null. Aliases follow the workspace
-// resolver (review-tracker/server/workspace.mjs workspaceRepos): every immediate child directory that is the root of its own
-// git repo, then the marker's `repos` map, whose every entry must be a path inside the workspace that is the root of a git
-// repository (otherwise the marker is refused with the resolver's reason). Aliases are kept in a Map, so __proto__ or
-// constructor is an alias like any other.
-const CHILD_ALIAS_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
-const realPath = (p) => {
-  try { return fs.realpathSync(p); } catch { return path.resolve(p); }
-};
-const gitTop = (dir) => {
-  const r = git(dir, ["rev-parse", "--show-toplevel"]);
-  return r.status === 0 ? r.stdout.trim() : null;
-};
-function findWorkspace(dir) {
-  let at = path.resolve(dir);
-  for (;;) {
-    const marker = path.join(at, ".spec-workspace.json");
-    if (fs.existsSync(marker)) {
-      let doc;
-      try { doc = JSON.parse(fs.readFileSync(marker, "utf8")); } catch { refuse(`the workspace marker ${marker} is not JSON`); }
-      if (!doc || typeof doc !== "object" || Array.isArray(doc)) refuse(`${marker} must hold a JSON object like {"id": "<name>"}`);
-      const map = Object.hasOwn(doc, "repos") ? doc.repos : undefined;
-      if (map !== undefined && (!map || typeof map !== "object" || Array.isArray(map))) refuse(`${marker}: "repos" must be an object of alias -> path relative to the workspace`);
-      const root = realPath(at);
-      const aliases = new Map();
-      let entries = [];
-      try { entries = fs.readdirSync(root, { withFileTypes: true }); } catch { /* an unreadable root lists no child repos */ }
-      for (const e of entries) {
-        if (!e.isDirectory() || e.name.startsWith(".") || !CHILD_ALIAS_RE.test(e.name)) continue;
-        const child = path.join(root, e.name);
-        if (!fs.existsSync(path.join(child, ".git"))) continue;
-        const top = gitTop(child);
-        if (top && realPath(top) === child) aliases.set(e.name, child);
-      }
-      for (const [alias, rel] of Object.entries(map ?? {})) {
-        if (typeof rel !== "string" || !rel.trim()) refuse(`.spec-workspace.json: repos.${alias} must be a path relative to the workspace`);
-        const repo = realPath(path.resolve(root, rel));
-        if (repo !== root && !repo.startsWith(root + path.sep)) refuse(`.spec-workspace.json: repos.${alias} (${rel}) is outside the workspace`);
-        const top = gitTop(repo);
-        if (!top || realPath(top) !== repo) refuse(`.spec-workspace.json: repos.${alias} (${rel}) is not the root of a git repository`);
-        aliases.set(alias, repo);
-      }
-      return { root, aliases };
-    }
-    const up = path.dirname(at);
-    if (up === at) return null;
-    at = up;
+// The aliases of the nearest workspace at or above dir, as a null-prototype map (alias -> repo root), or null when there is no
+// workspace. Every workspace input (the marker's shape, its id and repos map, child repo discovery, overrides) goes through the
+// shared resolver (review-tracker/server/workspace.mjs), so the recorder accepts exactly the workspaces and aliases it accepts;
+// its WorkspaceError is a refusal, raised before anything is written or locked.
+function workspaceAliases(dir) {
+  try {
+    const root = findWorkspace(dir);
+    if (root === null) return null;
+    return Object.assign(Object.create(null), workspaceRepos(root));
+  } catch (err) {
+    if (err instanceof WorkspaceError) refuse(err.message);
+    throw err;
   }
 }
 
@@ -917,12 +886,12 @@ function commitRun(specsDir, slug, commits) {
     const repo = top.stdout.trim();
     return { repo, final_head: resolveCommit(repo, commits[0].sha, commits[0].given, repo) };
   }
-  const ws = findWorkspace(specsDir);
+  const aliases = workspaceAliases(specsDir);
   // null-prototype: an alias such as __proto__ is an own key that round-trips with its commit
   const repos = Object.create(null);
   const final_heads = Object.create(null);
   for (const c of commits) {
-    const repo = ws?.aliases.get(c.alias);
+    const repo = aliases !== null && Object.hasOwn(aliases, c.alias) ? aliases[c.alias] : null;
     if (!repo) refuse(`unknown repo alias ${c.alias}`);
     repos[c.alias] = { path: repo };
     final_heads[c.alias] = resolveCommit(repo, c.sha, c.given, c.alias);

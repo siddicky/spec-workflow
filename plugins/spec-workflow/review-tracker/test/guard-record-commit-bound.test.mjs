@@ -259,3 +259,53 @@ test("tracker-bound recording still refuses without a tracker file", (t) => {
   t.after(s.done);
   assertRefused(s, [], "usage: guard-record.mjs");
 });
+
+// Workspace input goes through the shared resolver (review-tracker/server/workspace.mjs): the recorder accepts exactly the
+// markers and aliases it accepts, and turns its refusals into the recorder's (exit 3, nothing written, no lock).
+const markerFile = (s) => path.join(s.ws, ".spec-workspace.json");
+const marker = (s, doc) => fs.writeFileSync(path.join(s.ws, ".spec-workspace.json"), typeof doc === "string" ? doc : JSON.stringify(doc));
+
+test("P-11.2 a workspace marker the resolver refuses is refused before anything is written", (t) => {
+  const s = sandbox();
+  t.after(s.done);
+  marker(s, { id: 17, repos: { api: "repo" } });
+  assertRefused(s, ["--commit", `api=${s.A}`], `${markerFile(s)}: "id" must be a non-empty string`);
+  marker(s, { id: "", repos: { api: "repo" } });
+  assertRefused(s, ["--commit", `api=${s.A}`], `${markerFile(s)}: "id" must be a non-empty string`);
+  marker(s, "[1]");
+  assertRefused(s, ["--commit", `api=${s.A}`], `${markerFile(s)} must hold a JSON object like {"id": "<name>"}`);
+  marker(s, "{nope");
+  assertRefused(s, ["--commit", `api=${s.A}`], `${markerFile(s)} is not readable JSON (`);
+  marker(s, { id: "demo", repos: ["repo"] });
+  assertRefused(s, ["--commit", `api=${s.A}`], `${markerFile(s)}: "repos" must be an object of alias -> path relative to the workspace`);
+});
+
+test("P-11.2 a marker alias the resolver refuses is refused, even when another alias is named", (t) => {
+  const s = sandbox();
+  t.after(s.done);
+  marker(s, '{"id":"demo","repos":{"__proto__":"repo"}}');
+  assertRefused(s, ["--commit", `repo=${s.A}`], '.spec-workspace.json: repo alias "__proto__" must be letters, digits, . _ - (starting with a letter or digit)');
+  marker(s, { id: "demo", repos: { api: "repo/src" } });
+  assertRefused(s, ["--commit", `repo=${s.A}`], ".spec-workspace.json: repos.api (repo/src) is not the root of a git repository");
+  marker(s, { id: "demo", repos: { api: "../outside" } });
+  assertRefused(s, ["--commit", `repo=${s.A}`], ".spec-workspace.json: repos.api (../outside) is outside the workspace");
+});
+
+test("P-11.2 a --commit alias outside the resolver's alias syntax is not a commit", (t) => {
+  const s = sandbox();
+  t.after(s.done);
+  assertRefused(s, ["--commit", `__proto__=${s.A}`], `not a commit: __proto__=${s.A}`);
+  assertRefused(s, ["--commit", `=${s.A}`], `not a commit: =${s.A}`);
+});
+
+test("P-11.1 an alias named like an Object.prototype member is plain data", (t) => {
+  const s = sandbox();
+  t.after(s.done);
+  // not declared: the lookup never finds an inherited member
+  assertRefused(s, ["--commit", `constructor=${s.A}`], "unknown repo alias constructor");
+  assertRefused(s, ["--commit", `toString=${s.A}`], "unknown repo alias toString");
+  // declared: it round-trips with its commit
+  marker(s, { id: "demo", repos: { constructor: "repo" } });
+  assertRecorded(s.record(["--commit", `constructor=${s.A}`]));
+  assert.deepEqual(s.result().repos.map((m) => [m.alias, m.path, m.build_head]), [["constructor", s.repo, s.A]]);
+});
