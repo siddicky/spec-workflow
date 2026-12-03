@@ -84,7 +84,9 @@ function recoveryAttempts(data, builds) {
 // The departures of one episode from its arm and from the frozen protocol.
 function departuresOf({ study, episode, arm, data, build, manifestBytes }) {
   const out = [];
+  // The manifest check hashes raw bytes: it needs neither a parsed manifest nor any run state.
   if (manifestBytes && sha256(manifestBytes) !== episode.manifest_sha256) out.push("manifest differs from roster");
+  if (!data) return [...new Set(out)];
   if (build) {
     if (build.server_version !== study.protocol.harness_version) out.push("harness differs from frozen version");
     const sourceHashes = data.histories.find((h) => h[0]?.state.run_id === build.run_id)?.[0]?.runtime?.source_hashes ?? null;
@@ -119,12 +121,13 @@ function episodeRow(study, episode, archiveRoot, diagnostics) {
   const note = (error) => { rowDiagnostics.push(error); diagnostics.push({ episode_id: episode.episode_id, error }); };
   let data = null, manifestBytes = null;
   try { data = exportExperiment(root); } catch (e) { note(e.message); }
-  if (data && !data.manifest) data = null;
   try { manifestBytes = fs.readFileSync(path.join(root, "manifest.json")); } catch { manifestBytes = null; }
   const arms = Array.isArray(study.arms) ? study.arms : study.protocol.arms ?? [];
   const arm = arms.find((a) => a.arm_id === episode.arm_id);
   const build = data ? latestImplementRun(data) : undefined;
   const outcome = outcomeOf(data, build);
+  // Run states and observations that were readable still feed every check below, even when the manifest was not.
+  const known = Boolean(data && (data.manifest || data.runs.length || data.observations.length));
   const delivered = build?.status === "closed" && build.outcome === "complete";
 
   // Evaluation: the last external one for this evaluator and protocol inside the window that is bound to the current packet.
@@ -155,14 +158,14 @@ function episodeRow(study, episode, archiveRoot, diagnostics) {
   const usage = usageOf(calls);
   const interventions = (data?.observations ?? []).filter((o) => o.kind === "intervention");
   let packetMissing = [];
-  if (data) { try { packetMissing = blindEpisodeV2(root, study).missing; } catch { packetMissing = []; } }
+  if (data?.manifest) { try { packetMissing = blindEpisodeV2(root, study).missing; } catch { packetMissing = []; } }
   const missing = [...new Set([
     ...(episode.task_revision?.task_sha256 == null ? ["task text"] : []),
-    ...(!data ? ["archive"] : []),
-    ...(data && !build ? ["build"] : []),
-    ...(data && !evaluation ? ["independent evaluation"] : []),
-    ...(data && calls.some((c) => c.usage == null) ? ["provider usage"] : []),
-    ...(data && !calls.length ? ["call measurements"] : []),
+    ...(!data?.manifest ? ["archive"] : []),
+    ...(known && !build ? ["build"] : []),
+    ...(known && !evaluation ? ["independent evaluation"] : []),
+    ...(known && calls.some((c) => c.usage == null) ? ["provider usage"] : []),
+    ...(known && !calls.length ? ["call measurements"] : []),
     ...packetMissing,
   ])];
   const builds = data?.runs.filter((r) => r.kind === "implement") ?? [];
@@ -177,7 +180,7 @@ function episodeRow(study, episode, archiveRoot, diagnostics) {
     elapsed_sec, call_elapsed, call_elapsed_sec: summarize(call_elapsed.map((c) => c.elapsed_sec)), usage,
     measured_human_sec: humanSeconds(interventions),
     decisions: (data?.observations ?? []).filter((o) => o.kind === "decision").map((o) => ({ id: o.id, type: o.data?.type ?? null, decided_by: o.data?.decided_by ?? null, basis: o.data?.basis === "observed" || o.data?.basis === "judgment" ? o.data.basis : "unknown" })),
-    departures: data ? departuresOf({ study, episode, arm, data, build, manifestBytes }) : [],
+    departures: departuresOf({ study, episode, arm, data, build, manifestBytes }),
     missing, diagnostics: rowDiagnostics,
     evaluation_id: evaluation?.id ?? null,
     recovery_attempts: data ? recoveryAttempts(data, builds) : null,

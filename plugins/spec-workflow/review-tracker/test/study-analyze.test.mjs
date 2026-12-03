@@ -366,3 +366,13 @@ test("a patch that is not valid UTF-8 is listed as unavailable in missing", () =
   fs.writeFileSync(file, JSON.stringify(snapshot));
   assert.ok(rowOf(analyze(study), episodes[0]).missing.includes("patch unavailable: repo"));
 });
+
+test("a malformed archived manifest keeps the hash departure and the departures read from run states", () => {
+  const { study, roots, episodes } = makeStudy({ blockCount: 1 });
+  closedBuild(roots[0], { state: { executor_model: "model-x", experiment: { arm: "x" } } });
+  fs.writeFileSync(path.join(roots[0], "manifest.json"), "{");
+  const row = rowOf(analyze(study), episodes[0]);
+  assert.equal(row.outcome, "archive_missing");
+  assert.deepEqual(row.departures, ["manifest differs from roster", "executor_model differs from arm", "enrollment record exposes arm"]);
+  assert.ok(row.missing.includes("archive"));
+});
