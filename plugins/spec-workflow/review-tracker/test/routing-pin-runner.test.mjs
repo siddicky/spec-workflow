@@ -37,6 +37,9 @@ test("C-1 a conforming file credits every pin", { skip: SKIP }, (t) => {
   assert.equal(r.status, 0, r.all);
   assert.deepEqual(credited(r.out), AC5, r.all);
   assert.deepEqual(failed(r.out), [], r.all);
+  // the child's Node summary follows the per-pin lines, at column 0, so a runner adapter can count the executed tests
+  const n = AC5.length;
+  assert.deepEqual(lines(r.out).slice(-3), [`# tests ${n}`, `# pass ${n}`, "# fail 0"], r.all);
   pinRan(t, "C-1");
 });
 
