@@ -3,11 +3,14 @@
 //   node test/corpus/study-v1/make-bundle.mjs
 // It loads bin/study.mjs, bin/experiment.mjs and server/experiment.mjs of the base revision with `git show` into a temporary directory,
 // and with that code assigns protocol.json and tasks.json, captures synthetic closed builds, records v1 evaluations and enrolls
-// standalone-manifest.json. The committed output is what test/study-compat.test.mjs reads; the test never runs this file.
+// standalone-manifest.json. It then materializes that archive and records the BASE revision's outputs on it (base_outputs), so the
+// compatibility test needs no git history at run time. The committed output is what test/study-compat.test.mjs reads; the test never runs this file.
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
+import assert from "node:assert/strict";
+import crypto from "node:crypto";
 import { pathToFileURL, fileURLToPath } from "node:url";
 
 const BASE = "510b1c9d1192236dc29383ac121e2623e989f67b";
@@ -115,6 +118,73 @@ const walk = (dir, prefix) => {
 walk(path.join(tmp, "study"), "study");
 walk(stateDir, "state");
 walk(path.join(tmp, "inputs"), "inputs");
-fs.writeFileSync(path.join(here, "archive.bundle.json"), JSON.stringify({ generated_by: BASE, files }, null, 2) + "\n");
+
+// ---- the base revision's outputs on the materialized archive, committed with it
+// Paths under the materialized directory are stored as "<ROOT>/..." and the test substitutes its own directory.
+const realTmp = fs.realpathSync(tmp);
+let counter = 0;
+const materialize = () => {
+  const dir = path.join(realTmp, `mat-${++counter}`);
+  for (const [rel, b64] of Object.entries(files)) { const out = path.join(dir, rel); fs.mkdirSync(path.dirname(out), { recursive: true }); fs.writeFileSync(out, Buffer.from(b64, "base64")); }
+  return { dir, studyFile: path.join(dir, "study/study.json"), state: path.join(dir, "state"), experiments: path.join(dir, "state/experiments"),
+    packet: path.join(dir, "inputs/packet.json"), evaluation: path.join(dir, "inputs/evaluation.json") };
+};
+const baseCli = (script, args, state) => {
+  const env = { ...process.env, HOME: realTmp, REVIEW_TRACKER_NO_FSYNC: "1", REVIEW_TRACKER_STATE_DIR: state };
+  delete env.NODE_TEST_CONTEXT; delete env.XDG_STATE_HOME;
+  return spawnSync(process.execPath, [path.join(realTmp, "base", script), ...args], { encoding: "utf8", env, cwd: realTmp });
+};
+const okJson = (r) => { assert.equal(r.status, 0, r.stderr); return JSON.parse(r.stdout); };
+const portable = (value, dir) => JSON.parse(JSON.stringify(value).split(JSON.stringify(dir).slice(1, -1)).join("<ROOT>"));
+const without = (value, ...keys) => { const copy = structuredClone(value); for (const k of keys) delete copy[k]; return copy; };
+const snapshot = (dir) => { const out = new Map(); const w = (d) => { for (const e of fs.readdirSync(d, { withFileTypes: true })) { const f = path.join(d, e.name); if (e.isDirectory()) w(f); else out.set(path.relative(dir, f), fs.readFileSync(f)); } }; w(dir); return out; };
+const base_outputs = {};
+{
+  const m = materialize();
+  const studyFile = read(m.studyFile);
+  const roots = (x) => studyFile.episodes.map((e) => path.join(x.experiments, studyFile.protocol.study_id, e.episode_id));
+  base_outputs.analyze = portable(okJson(baseCli("bin/study.mjs", ["analyze", m.studyFile, m.experiments], m.state)), m.dir);
+  base_outputs.blind = roots(m).map((r) => portable(okJson(baseCli("bin/study.mjs", ["blind", r], m.state)), m.dir));
+}
+{
+  const m = materialize();
+  const target = roots0(m);
+  const before = snapshot(m.dir);
+  const output = okJson(baseCli("bin/study.mjs", ["evaluate", m.packet, m.evaluation, target], m.state));
+  const after = snapshot(m.dir);
+  for (const [f, b] of before) assert.ok(after.get(f)?.equals(b), `${f} changed`);
+  const added = [...after.keys()].filter((f) => !before.has(f));
+  const obsDir = path.relative(m.dir, path.join(target, "observations")) + path.sep;
+  const observationFiles = added.filter((f) => f.startsWith(obsDir));
+  assert.equal(observationFiles.length, 1);
+  const observation = read(path.join(m.dir, observationFiles[0]));
+  const evidence = fs.readFileSync(m.evaluation);
+  const stripped = (o) => ({ ...without(o, "id", "recorded_at"), artifacts: o.artifacts.map((a) => without(a, "path")) });
+  const stale = materialize();
+  const staleEval = read(stale.evaluation);
+  staleEval.final_revisions = staleEval.final_revisions.map((r) => ({ ...r, head_sha: "f".repeat(40) }));
+  fs.writeFileSync(path.join(stale.dir, "inputs/stale-evaluation.json"), JSON.stringify(staleEval));
+  const staleBefore = [...snapshot(stale.state).keys()].sort();
+  const staleRun = baseCli("bin/study.mjs", ["evaluate", stale.packet, path.join(stale.dir, "inputs/stale-evaluation.json"), roots0(stale)], stale.state);
+  assert.notEqual(staleRun.status, 0);
+  assert.match(staleRun.stderr, /evaluation revision is stale/);
+  assert.deepEqual([...snapshot(stale.state).keys()].sort(), staleBefore);
+  base_outputs.evaluate = {
+    output: portable(stripped(output), m.dir),
+    observation: portable(stripped(observation), m.dir),
+    evidence_sha256: crypto.createHash("sha256").update(evidence).digest("hex"),
+    blob_names: added.map((f) => f.split(path.sep).slice(-2).join("/")).filter((f) => f.startsWith("blobs/")),
+    stale: { failed: true, stderr_matches: "evaluation revision is stale", writes: 0 },
+  };
+}
+{
+  const m = materialize();
+  base_outputs.export = portable(without(okJson(baseCli("bin/experiment.mjs", ["export", path.join(here, "standalone-manifest.json")], m.state)), "exported_at"), m.dir);
+  const enrolled = experiment.enrollExperiment(path.join(here, "standalone-manifest.json"), path.join(realTmp, "enroll-state"));
+  base_outputs.manifest_sha256 = enrolled.manifest_sha256;
+}
+function roots0(m) { const s = read(m.studyFile); return path.join(m.experiments, s.protocol.study_id, s.episodes[0].episode_id); }
+
+fs.writeFileSync(path.join(here, "archive.bundle.json"), JSON.stringify({ generated_by: BASE, files, base_outputs }, null, 2) + "\n");
 fs.rmSync(tmp, { recursive: true, force: true });
 process.stdout.write(`wrote archive.bundle.json (${Object.keys(files).length} files)\n`);

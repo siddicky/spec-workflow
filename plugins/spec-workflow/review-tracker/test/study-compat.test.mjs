@@ -1,14 +1,14 @@
 // Historical (schema 1) studies and standalone episodes stay readable (AC-11, PD-13).
-// The committed archive bundle was produced once, by the base revision's code (test/corpus/study-v1/make-bundle.mjs). This test only
-// materializes it into a temp directory, runs the base revision's code (read with `git show`) and the current code on it, and compares.
-// It never calls the generator and never writes into the source checkout.
+// The committed archive bundle and the base revision's outputs on it (base_outputs) were produced once, by the base revision's code
+// (test/corpus/study-v1/make-bundle.mjs). This test only materializes the bundle into a temp directory, runs the CURRENT code on it
+// and compares with those committed base outputs. It needs no git history, never calls the generator and never writes into the source checkout.
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const BASE = "510b1c9d1192236dc29383ac121e2623e989f67b";
@@ -43,18 +43,9 @@ function materialize(name) {
     packet: path.join(dir, "inputs/packet.json"), evaluation: path.join(dir, "inputs/evaluation.json") };
 }
 
-// The base revision's code, outside the checkout.
-let baseCache;
-function baseCode() {
-  if (baseCache) return baseCache;
-  const dir = fresh("base");
-  for (const file of ["bin/study.mjs", "bin/experiment.mjs", "server/experiment.mjs"]) {
-    const out = path.join(dir, file);
-    fs.mkdirSync(path.dirname(out), { recursive: true });
-    fs.writeFileSync(out, execFileSync("git", ["-C", tracker, "show", `${BASE}:./${file}`], { maxBuffer: 1 << 26 }));
-  }
-  return baseCache = { study: path.join(dir, "bin/study.mjs"), experiment: path.join(dir, "bin/experiment.mjs"), server: path.join(dir, "server/experiment.mjs") };
-}
+// The base revision's outputs on the committed archive; "<ROOT>" stands for the directory the archive was materialized into.
+const baseOutputs = () => bundle().base_outputs;
+const atRoot = (value, dir) => JSON.parse(JSON.stringify(value).split("<ROOT>").join(JSON.stringify(dir).slice(1, -1)));
 
 function run(script, args, { state, home }) {
   const env = { ...process.env, HOME: home ?? tmpRoot, REVIEW_TRACKER_NO_FSYNC: "1" };
@@ -91,7 +82,7 @@ const episodeRoots = (m) => read(m.studyFile).episodes.map((e) => path.join(m.ex
 
 test("P-11.1 analyze on the historical archive keeps every value the base revision reports", () => {
   const m = materialize("analyze");
-  const base = ok(run(baseCode().study, ["analyze", m.studyFile, m.experiments], { state: m.state }));
+  const base = atRoot(baseOutputs().analyze, m.dir);
   const now = ok(run(current.study, ["analyze", m.studyFile, m.experiments], { state: m.state }));
   // The fixture is not trivial: both arms, an evaluated delivery, a missing build and a departure.
   assert.deepEqual(Object.keys(base.arms).sort(), ["reduced", "standard"]);
@@ -106,8 +97,9 @@ test("P-11.2 blind on each historical episode archive keeps every value the base
   const m = materialize("blind");
   const roots = episodeRoots(m);
   assert.equal(roots.length, 4);
-  const packets = roots.map((root) => {
-    const base = ok(run(baseCode().study, ["blind", root], { state: m.state }));
+  assert.equal(baseOutputs().blind.length, 4);
+  const packets = roots.map((root, i) => {
+    const base = atRoot(baseOutputs().blind[i], m.dir);
     covers(base, ok(run(current.study, ["blind", root], { state: m.state })));
     return base;
   });
@@ -116,58 +108,50 @@ test("P-11.2 blind on each historical episode archive keeps every value the base
 });
 
 test("P-11.3 evaluate with the historical packet and evaluation behaves as the base revision does", () => {
-  const baseCopy = materialize("evaluate-base"), nowCopy = materialize("evaluate-now");
-  const target = (m) => episodeRoots(m)[0];
-  const before = [baseCopy, nowCopy].map((m) => snapshot(m.dir));
-  const outputs = [[baseCode().study, baseCopy], [current.study, nowCopy]].map(([script, m]) => ok(run(script, ["evaluate", m.packet, m.evaluation, target(m)], { state: m.state })));
+  const expected = baseOutputs().evaluate;
+  const m = materialize("evaluate");
+  const target = episodeRoots(m)[0];
+  const before = snapshot(m.dir);
+  const output = ok(run(current.study, ["evaluate", m.packet, m.evaluation, target], { state: m.state }));
   const volatile = ["id", "recorded_at"];
-  // The evaluation file is shared evidence: both copies hold the same bytes at different paths, so compare by content.
-  const printed = outputs.map((o) => ({ ...without(o, ...volatile), artifacts: o.artifacts.map((a) => without(a, "path")) }));
-  assert.deepEqual(printed[1], printed[0]);
-  assert.equal(outputs[0].artifacts.length, 1);
-  assert.equal(outputs[0].artifacts[0].sha256, sha(fs.readFileSync(baseCopy.evaluation)));
-  const added = [baseCopy, nowCopy].map((m, i) => {
-    const after = snapshot(m.dir);
-    // Every file that existed before is byte-identical afterwards.
-    for (const [file, bytes] of before[i]) assert.ok(after.get(file)?.equals(bytes), `${file} changed or disappeared`);
-    return [...after.keys()].filter((f) => !before[i].has(f));
-  });
-  const observationOf = (m, files) => {
-    const rows = files.filter((f) => f.startsWith(path.relative(m.dir, path.join(target(m), "observations")) + path.sep));
-    assert.equal(rows.length, 1, "exactly one observation file is added");
-    return { file: rows[0], data: read(path.join(m.dir, rows[0])) };
-  };
-  const observations = [observationOf(baseCopy, added[0]), observationOf(nowCopy, added[1])];
-  const strip = (o) => ({ ...without(o.data, ...volatile), artifacts: o.data.artifacts.map((a) => without(a, "path")) });
-  assert.deepEqual(strip(observations[1]), strip(observations[0]));
+  // The evaluation file is shared evidence: compare by content, not by the path it was copied to.
+  const stripped = (o) => ({ ...without(o, ...volatile), artifacts: o.artifacts.map((a) => without(a, "path")) });
+  assert.deepEqual(stripped(output), atRoot(expected.output, m.dir));
+  assert.equal(output.artifacts.length, 1);
+  const evidenceBytes = fs.readFileSync(m.evaluation);
+  assert.equal(output.artifacts[0].sha256, expected.evidence_sha256);
+  assert.equal(sha(evidenceBytes), expected.evidence_sha256);
+  const after = snapshot(m.dir);
+  // Every file that existed before is byte-identical afterwards.
+  for (const [file, bytes] of before) assert.ok(after.get(file)?.equals(bytes), `${file} changed or disappeared`);
+  const added = [...after.keys()].filter((f) => !before.has(f));
+  const rows = added.filter((f) => f.startsWith(path.relative(m.dir, path.join(target, "observations")) + path.sep));
+  assert.equal(rows.length, 1, "exactly one observation file is added");
+  const observation = read(path.join(m.dir, rows[0]));
+  assert.deepEqual(stripped(observation), atRoot(expected.observation, m.dir));
   // The evidence file is captured with the same checksum and blob bytes.
-  const evidenceBytes = fs.readFileSync(baseCopy.evaluation);
-  for (const [m, o] of [[baseCopy, observations[0]], [nowCopy, observations[1]]]) {
-    const [artifact] = o.data.artifacts;
-    assert.equal(artifact.sha256, sha(evidenceBytes));
-    assert.ok(fs.readFileSync(path.join(target(m), artifact.blob)).equals(evidenceBytes));
-  }
-  assert.deepEqual(added[1].map((f) => f.split(path.sep).slice(-2).join("/")).filter((f) => f.startsWith("blobs/")), added[0].map((f) => f.split(path.sep).slice(-2).join("/")).filter((f) => f.startsWith("blobs/")));
+  const [artifact] = observation.artifacts;
+  assert.equal(artifact.sha256, expected.evidence_sha256);
+  assert.ok(fs.readFileSync(path.join(target, artifact.blob)).equals(evidenceBytes));
+  assert.deepEqual(added.map((f) => f.split(path.sep).slice(-2).join("/")).filter((f) => f.startsWith("blobs/")), expected.blob_names);
 
-  // The same evaluation with different final_revisions is stale for both, and nothing is written.
-  const staleCopy = [materialize("stale-base"), materialize("stale-now")];
-  for (const [script, m] of [[baseCode().study, staleCopy[0]], [current.study, staleCopy[1]]]) {
-    const stale = read(m.evaluation);
-    stale.final_revisions = stale.final_revisions.map((r) => ({ ...r, head_sha: "f".repeat(40) }));
-    const staleFile = path.join(m.dir, "inputs/stale-evaluation.json");
-    fs.writeFileSync(staleFile, JSON.stringify(stale));
-    const untouched = snapshot(m.state);
-    const r = run(script, ["evaluate", m.packet, staleFile, target(m)], { state: m.state });
-    assert.notEqual(r.status, 0);
-    assert.match(r.stderr, /evaluation revision is stale/);
-    const after = snapshot(m.state);
-    assert.deepEqual([...after.keys()].sort(), [...untouched.keys()].sort());
-  }
+  // The same evaluation with different final_revisions is stale (as it is for the base revision), and nothing is written.
+  assert.deepEqual(expected.stale, { failed: true, stderr_matches: "evaluation revision is stale", writes: 0 });
+  const staleCopy = materialize("stale");
+  const stale = read(staleCopy.evaluation);
+  stale.final_revisions = stale.final_revisions.map((r) => ({ ...r, head_sha: "f".repeat(40) }));
+  const staleFile = path.join(staleCopy.dir, "inputs/stale-evaluation.json");
+  fs.writeFileSync(staleFile, JSON.stringify(stale));
+  const untouched = snapshot(staleCopy.state);
+  const r = run(current.study, ["evaluate", staleCopy.packet, staleFile, episodeRoots(staleCopy)[0]], { state: staleCopy.state });
+  assert.notEqual(r.status, 0);
+  assert.match(r.stderr, new RegExp(expected.stale.stderr_matches));
+  assert.deepEqual([...snapshot(staleCopy.state).keys()].sort(), [...untouched.keys()].sort());
 });
 
 test("P-11.4 export of the historical standalone episode equals the base revision's export", () => {
-  const baseCopy = materialize("export-base"), nowCopy = materialize("export-now");
-  const base = ok(run(baseCode().experiment, ["export", standaloneManifest], { state: baseCopy.state }));
+  const nowCopy = materialize("export-now");
+  const base = atRoot(baseOutputs().export, nowCopy.dir);
   const now = ok(run(current.experiment, ["export", standaloneManifest], { state: nowCopy.state }));
   // The fixture holds a captured review run with measurements and an observation.
   assert.equal(base.manifest.assignment_method, "operator choice, not randomized");
@@ -179,12 +163,10 @@ test("P-11.4 export of the historical standalone episode equals the base revisio
 test("P-11.5 the historical schema-1 manifest enrolls to the same manifest_sha256 as the base revision's", async () => {
   const manifest = read(standaloneManifest);
   assert.equal(manifest.schema_version, 1);
-  const baseModule = await import(pathToFileURL(baseCode().server));
   const currentModule = await import(pathToFileURL(path.join(tracker, "server/experiment.mjs")));
-  const baseResult = baseModule.enrollExperiment(standaloneManifest, fresh("enroll-base"));
   const nowResult = currentModule.enrollExperiment(standaloneManifest, fresh("enroll-now"));
-  assert.match(baseResult.manifest_sha256, /^[0-9a-f]{64}$/);
-  assert.equal(nowResult.manifest_sha256, baseResult.manifest_sha256);
+  assert.match(baseOutputs().manifest_sha256, /^[0-9a-f]{64}$/);
+  assert.equal(nowResult.manifest_sha256, baseOutputs().manifest_sha256);
   // It is also the digest of the manifest the committed archive froze.
   const frozen = fs.readFileSync(path.join(materialize("enroll-frozen").experiments, manifest.study_id, manifest.episode_id, "manifest.json"));
   assert.equal(nowResult.manifest_sha256, sha(frozen));
@@ -193,8 +175,9 @@ test("P-11.5 the historical schema-1 manifest enrolls to the same manifest_sha25
 test("P-11.6 the committed archive bundle is the base revision's output with a v1 study, an evaluation and a patch", () => {
   const file = path.join(corpus, "archive.bundle.json");
   assert.ok(fs.existsSync(file), "test/corpus/study-v1/archive.bundle.json is missing");
-  const { generated_by, files } = bundle();
+  const { generated_by, files, base_outputs } = bundle();
   assert.equal(generated_by, BASE);
+  assert.deepEqual(Object.keys(base_outputs).sort(), ["analyze", "blind", "evaluate", "export", "manifest_sha256"]);
   const m = materialize("bundle");
   const study = read(m.studyFile);
   assert.equal(study.schema_version, 1);
