@@ -519,7 +519,7 @@ function repoPathsOf(modelDir, flags) {
   if (flags.length === 0) {
     const r = git(modelDir, ["rev-parse", "--show-toplevel"]);
     if (r.status !== 0 || r.error) throw new UsageError(`${modelDir} is not inside a git repo; name the repos with --repo <alias>=<path>`);
-    Object.defineProperty(paths, "repo", { value: r.stdout.trim(), enumerable: true });
+    Object.defineProperty(paths, "repo", { value: r.stdout.replace(/\n$/, ""), enumerable: true });
     return paths;
   }
   for (const f of flags) {
@@ -562,6 +562,12 @@ function loadCoverage(modelDir) {
   return { text, raw: JSON.parse(text) };
 }
 
+// Coverage.json parsed with every number kept as its source text (JSON.rawJSON), so a key resync does not rewrite is
+// written back exactly as it was, an integer above 2^53 included
+function parseKeepingNumbers(text) {
+  return JSON.parse(text, (key, value, context) => (typeof value === "number" ? JSON.rawJSON(context.source) : value));
+}
+
 function cmdReport(args, out) {
   const { modelDir, repoPaths } = parseModelArgs(args);
   const { raw } = loadCoverage(modelDir);
@@ -595,15 +601,16 @@ function cmdResync(args, out) {
     return 1;
   }
 
-  const next = { ...raw, repos: {}, items: [] };
-  for (const [alias, r] of Object.entries(raw.repos)) {
+  const keep = parseKeepingNumbers(text);
+  const next = { ...keep, repos: {}, items: [] };
+  for (const [alias, r] of Object.entries(keep.repos)) {
     Object.defineProperty(next.repos, alias, { value: { ...r, synced: own(state.repos, alias).head }, enumerable: true, writable: true, configurable: true });
   }
   next.items = raw.items.map((it, n) => {
     const s = state.items[n];
-    const o = { ...it };
+    const o = { ...keep.items[n] };
     if (s.drift === "renamed" || s.drift === "moved" || (s.drift === "changed" && s.renamed_from)) o.path = s.head_path;
-    if (it.head_lines !== undefined) o.lines = [...it.head_lines];
+    if (it.head_lines !== undefined) o.lines = [...keep.items[n].head_lines];
     else if (!it.pending) o.lines = [s.head_line, s.head_line + lengthOf(it.lines) - 1];
     delete o.pending;
     delete o.head_lines;
@@ -614,7 +621,8 @@ function cmdResync(args, out) {
   // file would not (a range starts on the definition's first match), so it is refused rather than written
   const heads = {};
   for (const [alias, r] of Object.entries(state.repos)) Object.defineProperty(heads, alias, { value: r.head, enumerable: true });
-  const check = coverageState(next, repoPaths, { head: heads });
+  const written = `${JSON.stringify(next, null, 2)}\n`;
+  const check = coverageState(JSON.parse(written), repoPaths, { head: heads });
   if (check.reason) throw new UsageError(`resync refused: the resynced Coverage.json would not validate: ${check.reason}`);
 
   const file = path.join(modelDir, "Coverage.json");
@@ -622,7 +630,7 @@ function cmdResync(args, out) {
   if (fs.readFileSync(file, "utf8") !== text) throw new UsageError("Coverage.json changed during the resync; run it again");
   const tmp = path.join(modelDir, `.Coverage.json.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`);
   try {
-    fs.writeFileSync(tmp, `${JSON.stringify(next, null, 2)}\n`, { flag: "wx" });
+    fs.writeFileSync(tmp, written, { flag: "wx" });
     fs.renameSync(tmp, file);
   } catch (err) {
     try { fs.unlinkSync(tmp); } catch { /* not created */ }
