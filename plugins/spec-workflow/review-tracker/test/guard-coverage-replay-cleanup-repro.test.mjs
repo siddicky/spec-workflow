@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
 test("a failed Git setup removes the replay-alias fixture", (t) => {
-  const scratch = fs.mkdtempSync(path.join(process.cwd(), ".replay-fixture-repro-"));
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), ".replay-fixture-repro-"));
   t.after(() => fs.rmSync(scratch, { recursive: true, force: true }));
   const tmp = path.join(scratch, "tmp");
   const emptyBin = path.join(scratch, "bin");
