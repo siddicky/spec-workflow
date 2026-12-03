@@ -336,7 +336,7 @@ export async function runFeature({ stateDir, repo, featureId, revision, approve 
           recordCredit(stateDir, repo, { execution_id: record.execution_id, expect });
           out.credited = true;
         } catch (err) {
-          out.credit_error = err.message;
+          out.credit_error = "the credit could not be recorded";
         }
       }
     }
