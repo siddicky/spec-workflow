@@ -99,7 +99,7 @@ Open:   <residue this stage inherits; "none" if none>
 Next:   /<stage> <exact args>
 Repos:  <single-repo: the repo path; multi-repo: alias (path: steps) per repo, see 1a>
 Lanes:  <one line per paid lane: lane · role · model id · effort · backup (its model); "none" for stage 1>
-Routing: <stages 2 and 3: "off" | "shadow" | "live: menu <tiers per CLI>, vendor map <quick/standard/high>, review floor standard">
+Routing: <stages 2 and 3: "off" | "shadow: menu <tiers per CLI>, vendor map <quick/standard/high>, review floor standard" | "live: menu <tiers per CLI>, vendor map <quick/standard/high>, review floor standard">
 Test-edit review: <stage 3 only: "TypeSafe on" | "heuristic only (TypeSafe not configured: <configure>)">
 Repro handoff: <stage 3 only: "on" | "off">
 Replan after: <stage 3 only: "N reviews in a row that found defects" | "off">

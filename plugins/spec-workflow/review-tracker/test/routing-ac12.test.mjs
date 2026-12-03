@@ -31,8 +31,16 @@ test("P-12.1 the brief template has a Routing line between Lanes and Test-edit r
   const edit = block.findIndex((l) => l.startsWith("Test-edit review:"));
   assert.ok(lanes >= 0 && edit >= 0);
   assert.ok(routing > lanes && routing < edit, "Routing: sits after Lanes: and before Test-edit review:");
-  for (const word of ["off", "shadow", "live: menu", "vendor map", "review floor standard"]) {
-    assert.ok(block[routing].includes(word), `Routing line has ${word}`);
+  const slot = block[routing].slice(block[routing].indexOf('"'));
+  const alternatives = slot.split(/"\s*\|\s*"/).map((a) => a.replaceAll('"', "").trim());
+  const off = alternatives.find((a) => /^off$/.test(a));
+  assert.ok(off, 'off stays a bare alternative');
+  for (const name of ["shadow", "live"]) {
+    const alt = alternatives.find((a) => a.startsWith(name));
+    assert.ok(alt, `a ${name} alternative exists`);
+    for (const word of ["menu", "vendor map", "review floor"]) {
+      assert.ok(alt.includes(word), `the ${name} alternative itself states ${word}`);
+    }
   }
   pinRan(t, "P-12.1");
 });
