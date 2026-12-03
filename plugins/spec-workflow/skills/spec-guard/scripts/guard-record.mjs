@@ -14,7 +14,9 @@
 //     (line 2 `> Status: APPROVED by user`) and each commit an ancestor of its repo's HEAD; a bare --commit binds the repo that
 //     holds <specs-dir>, <alias>=<sha> a repo of the nearest workspace (.spec-workspace.json). result.json records bound_by
 //     `commit` or `build`. --check refuses when <model-dir> has no Coverage.json and no earlier attempt recorded coverage;
-//     otherwise it is a recording like any other. --approve-property and --run-replay are parsed and kept, and change nothing yet.
+//     otherwise it is a recording like any other. An input that is there but cannot be read (the tracker, the spec, the workspace
+//     marker, a model file, Coverage.json, an earlier attempt's result.json) is never a refusal: the attempt is blocked with it.
+//     --approve-property and --run-replay are parsed and kept, and change nothing yet.
 //     A Coverage.json in <model-dir> (guard-maintain.mjs) is read with the model: its drift report decides `stale`, and
 //     result.json.coverage records its state ({repos, items}), the report lines and the new writers (null without Coverage.json).
 //     <fix-slug> defaults to <slug>-ki-<n>. The checker runs with pin id P-<n>.1 on <model-dir> as given.
@@ -24,7 +26,7 @@
 //   failed   the same, and the runner said VIOLATED (the counterexample trace is recorded)                          1
 //   blocked  one reason, the first that fails: model content, coverage, revision, consistency, checker, the runner's reason  2
 //   stale    the drift report of Coverage.json has a finding: the checker is not run                              4
-//   refused  usage error, unreadable tracker, no closed `complete` build of the slug, missing known-issues file or
+//   refused  usage error, missing, directory or non-JSON tracker, no closed `complete` build of the slug, missing known-issues file or
 //            entry: nothing is written, no attempt dir                                                              3
 //   not recorded  the publication lock cannot be taken, or the write-ahead fails (a guards-file or known-issues read, validation
 //            or write fault): no attempt dir is created and exit 2 prints
@@ -81,8 +83,9 @@ function seamStep(name) {
 function checkBuild(trackerFile, slug) {
   let raw;
   try { raw = fs.readFileSync(trackerFile, "utf8"); } catch (err) {
-    // a tracker file that is there but cannot be read: the build is not known, and the attempt is recorded as blocked with the reason
-    if (err?.code !== "ENOENT") return { unreadable: unreadable(path.basename(trackerFile), err) };
+    // a tracker file that is there but cannot be read: the build is not known, and the attempt is recorded as blocked with the reason.
+    // A path that names no file (missing, or a directory) is a bad argument: a refusal.
+    if (err?.code !== "ENOENT" && err?.code !== "EISDIR") return { unreadable: unreadable(path.basename(trackerFile), err) };
     refuse(`cannot read the tracker file ${trackerFile}`);
   }
   let doc;
@@ -220,14 +223,16 @@ function readAttempts(entryDir, slug, id, faults = null) {
   try { names = fs.readdirSync(entryDir); } catch (err) { if (err.code !== "ENOENT") throw err; }
   return orderAttempts(names).map((attempt) => {
     let text;
+    let missing = false;
     try { text = fs.readFileSync(path.join(entryDir, attempt, "result.json"), "utf8"); } catch (err) {
-      if (faults && err?.code !== "ENOENT") faults.push({ attempt, err });
+      if (err?.code === "ENOENT") missing = true;
+      else if (faults) faults.push({ attempt, err });
     }
     try {
       const doc = JSON.parse(text);
       if (doc && typeof doc === "object" && ["pass", "failed", "blocked", "stale"].includes(doc.outcome)) return { ...doc, attempt };
     } catch { /* unreadable, below */ }
-    return { entry: id, slug, attempt, outcome: "blocked", reason: UNREADABLE, date: attemptDate(attempt), unreadable: true };
+    return { entry: id, slug, attempt, outcome: "blocked", reason: UNREADABLE, date: attemptDate(attempt), unreadable: true, ...(missing ? { missing } : {}) };
   });
 }
 
@@ -934,12 +939,17 @@ function parseArgs(argv) {
 // The aliases of the nearest workspace at or above dir, as a null-prototype map (alias -> repo root), or null when there is no
 // workspace. Every workspace input (the marker's shape, its id and repos map, child repo discovery, overrides) goes through the
 // shared resolver (review-tracker/server/workspace.mjs), so the recorder accepts exactly the workspaces and aliases it accepts;
-// its WorkspaceError is a refusal, raised before anything is written or locked.
+// its WorkspaceError is a refusal, raised before anything is written or locked. A marker that is there but cannot be read (an I/O
+// error, not bad content) is an unreadable input: its reason is returned in `unreadable`, and the attempt is blocked with it.
+// Returns { aliases, unreadable }: aliases is null without a workspace (or with an unreadable marker), unreadable null or the reason.
 function workspaceAliases(dir) {
   try {
     const root = findWorkspace(dir);
-    if (root === null) return null;
-    return Object.assign(Object.create(null), workspaceRepos(root));
+    if (root === null) return { aliases: null, unreadable: null };
+    try { fs.readFileSync(path.join(root, ".spec-workspace.json")); } catch (err) {
+      if (err?.code && err.code !== "ENOENT") return { aliases: null, unreadable: unreadable(".spec-workspace.json", err) };
+    }
+    return { aliases: Object.assign(Object.create(null), workspaceRepos(root)), unreadable: null };
   } catch (err) {
     if (err instanceof WorkspaceError) refuse(err.message);
     throw err;
@@ -975,7 +985,9 @@ function commitRunRepos(specsDir, commits) {
     const repo = top.stdout.trim();
     return { repo, final_head: resolveCommit(repo, commits[0].sha, commits[0].given, repo) };
   }
-  const aliases = workspaceAliases(specsDir);
+  const ws = workspaceAliases(specsDir);
+  if (ws.unreadable !== null) return { unreadable: ws.unreadable };   // the repos are not known: the attempt is blocked (checkRevision)
+  const { aliases } = ws;
   // null-prototype: an alias such as __proto__ is an own key that round-trips with its commit
   const repos = Object.create(null);
   const final_heads = Object.create(null);
@@ -1031,10 +1043,13 @@ function main(argv) {
   // 1b. the coverage (Coverage.json in the model dir, model content): read-only, before the lock
   const coverage = coverageOf(modelDir, model, revision, inputReason);
   if (options.check && coverage.absent) {
-    // a recheck needs a registry, or an earlier attempt that recorded one (then the attempt is blocked, below)
+    // a recheck needs a registry, or an earlier attempt that recorded one (then the attempt is blocked, below). A history that
+    // cannot be read in full (the entry dir, or an attempt's result.json that is there but unreadable) may hold that attempt: it is
+    // never a refusal, the recording goes on and is blocked with the read error (historyFault, below)
     let earlier = [];
-    try { earlier = readAttempts(entryDir, slug, id); } catch { earlier = null; }   // unreadable: the write-ahead decides
-    if (earlier !== null && !lastCovered(earlier)) refuse(`--check needs Coverage.json in ${modelDir}`);
+    const faults = [];
+    try { earlier = readAttempts(entryDir, slug, id, faults); } catch { earlier = null; }
+    if (earlier !== null && !faults.length && !lastCovered(earlier) && !garbledRecord(earlier)) refuse(`--check needs Coverage.json in ${modelDir}`);
   }
   // nothing is recorded when the lock cannot be taken or the write-ahead fails: no attempt dir, and the lock is released
   const notRecorded = (why) => {
@@ -1067,13 +1082,19 @@ function main(argv) {
     // failed or pass without the error that stopped its publication. ----
     const resultFile = path.join(attemptDir, "result.json");
     const history = wrote.history;   // the entry's attempts before this one, read at write-ahead under the lock
+    // an earlier attempt's result.json that is there but cannot be read is an unreadable input: this attempt is blocked with it
+    const historyFault = faultText(wrote.faults);
+    const blockedBefore = inputReason ?? historyFault;   // an unreadable input: the checker is not run, the coverage not evaluated
     // coverage once recorded stays required: no Coverage.json on an entry whose history recorded coverage is blocked
-    if (coverage.absent && !model.reason && !inputReason) {
+    if (coverage.absent && !model.reason && !blockedBefore) {
       const covered = lastCovered(history);
       if (covered) {
         // named: the latest attempt whose coverage is non-null; this attempt records null coverage, so a repeated recording names
         // the same attempt
         coverage.reason = `Coverage.json missing; attempt ${covered.attempt} recorded coverage`;
+      } else if (options.check && garbledRecord(history)) {
+        // a recheck without a registry over a record that is there but cannot be parsed: whether it recorded coverage is not known
+        coverage.reason = `Coverage.json missing; attempt ${garbledRecord(history).attempt} record cannot be read, so whether it recorded coverage is not known`;
       }
     }
     // null without Coverage.json (also when its absence blocks the attempt)
@@ -1085,7 +1106,7 @@ function main(argv) {
       new_writers: coverage.writers ?? [],
     };
     // any drift finding: the attempt is stale and the checker is not run
-    const drifted = !inputReason && !model.reason && !coverage.reason && (coverage.lines?.length ?? 0) > 0;
+    const drifted = !blockedBefore && !model.reason && !coverage.reason && (coverage.lines?.length ?? 0) > 0;
     const date = today();
     let runner = null;
     let parsed = null;
@@ -1238,7 +1259,7 @@ function main(argv) {
 
     let pub;   // what the publication returned; the report below reads it after the guarded region has closed
     try {
-      if (!inputReason && !model.reason && !coverage.reason && !drifted) {
+      if (!blockedBefore && !model.reason && !coverage.reason && !drifted) {
         const evDir = path.resolve(attemptDir, "tlc");
         fs.mkdirSync(evDir);
         const r = spawnSync("sh", [RUNNER, pin, modelDir], { encoding: "buffer", maxBuffer: 256 * 1024 * 1024, env: { ...process.env, TLC_EVIDENCE_DIR: evDir } });
@@ -1257,7 +1278,7 @@ function main(argv) {
 
       // 1b. the coverage's own reason (model content), then drift: stale; 4. checker (a holds or VIOLATED result only), 5. the
       // runner's own NOT CHECKED reason
-      reason = inputReason ?? model.reason ?? coverage.reason ?? null;
+      reason = blockedBefore ?? model.reason ?? coverage.reason ?? null;
       if (!reason && drifted) {
         outcome = "stale";
         reason = `covered code changed: ${coverage.lines.join("; ")}`;
@@ -1269,7 +1290,7 @@ function main(argv) {
       }
 
       readInputs();
-      configs = configHashes(modelDir, !(inputReason || model.unreadable));   // lenient only on an attempt blocked by an unreadable input
+      configs = configHashes(modelDir, !(blockedBefore || model.unreadable));   // lenient only on an attempt blocked by an unreadable input
       writeNew(resultFile, resultText());   // a new file in a new attempt dir
       savedPass = outcome === "pass";
       if (outcome === "blocked" || outcome === "stale") console.error(`guard-record: ${id} ${outcome}: ${reason}`);
@@ -1281,7 +1302,9 @@ function main(argv) {
       // the section, so a crash before it leaves the write-ahead's non-pass Status.
       const faults = [];
       const attempts = readAttempts(entryDir, slug, id, faults);
-      if (faults.length) throw new Error(`attempt record cannot be read: ${faults.map((f) => `${f.attempt}: ${errText(f.err)}`).join("; ")}`);
+      // a read error this attempt is not already blocked by is raised; the one it records is published with the unreadable stand-in
+      const fault = faultText(faults);
+      if (fault !== null && fault !== historyFault) throw new Error(fault);
       const recorded = attempts.at(-1)?.fix_slug;
       const fix = typeof recorded === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(recorded) ? recorded : fixSlug;
       // a faulty guards file publishes nothing (the Status still goes); otherwise the text proved above is the one written into
@@ -1300,6 +1323,13 @@ function main(argv) {
     if (holder !== null) releaseLock(lockFile, holder);
   }
 }
+
+// the reason for attempt records that are there but cannot be read (readAttempts' faults), or null when there are none; it carries
+// each error's own words, as the guarded region's handler always has, and both places that build it read the same paths
+const faultText = (faults) => (faults?.length ? `attempt record cannot be read: ${faults.map((f) => `${f.attempt}: ${errText(f.err)}`).join("; ")}` : null);
+
+// the latest attempt whose result.json is there but holds no readable record (not JSON, no outcome), or null
+const garbledRecord = (attempts) => attempts.filter((a) => a.unreadable && !a.missing).at(-1) ?? null;
 
 // the latest attempt of a history that recorded coverage (a non-null result.json.coverage), or null
 const lastCovered = (attempts) => attempts.filter((a) => a.coverage !== null && a.coverage !== undefined).at(-1) ?? null;
@@ -1337,11 +1367,16 @@ function writeAhead({ specsDir, slug, id, fixSlug, entryDir, planned, guardsFile
   let history;
   let pending;
   let historyReason = null;
+  const faults = [];   // attempt records that are there but cannot be read: the attempt is blocked with them (main)
+  let layoutError = null;
   try {
-    // an entry dir that cannot be listed: the Status is still demoted (from the pending attempt alone), then nothing is recorded
-    try { history = readAttempts(entryDir, slug, id); } catch (err) {
+    // an entry dir that cannot be listed: the Status is still demoted (from the pending attempt alone), then nothing is recorded.
+    // A path component that is a file (ENOTDIR: the evidence layout is broken, not an input) is an internal error, raised after
+    // the demotion.
+    try { history = readAttempts(entryDir, slug, id, faults); } catch (err) {
       history = [];
-      historyReason = unreadable(path.relative(specsDir, entryDir), err);
+      if (err?.code === "ENOTDIR") layoutError = err;
+      else historyReason = unreadable(path.relative(specsDir, entryDir), err);
     }
     pending = {
       entry: id,
@@ -1363,6 +1398,7 @@ function writeAhead({ specsDir, slug, id, fixSlug, entryDir, planned, guardsFile
   } catch (err) {
     return { problem: `${path.basename(kiFile)} cannot be updated: ${errText(err)}` };
   }
+  if (layoutError) throw layoutError;
   if (historyReason) return { problem: historyReason };
   let guardsText = null;
   try {
@@ -1382,7 +1418,7 @@ function writeAhead({ specsDir, slug, id, fixSlug, entryDir, planned, guardsFile
   } catch (err) {
     return { problem: errText(err) };
   }
-  return { problem: null, history };
+  return { problem: null, history, faults };
 }
 
 // Builds the section and the Status from the entry's attempts (oldest first), then writes them. Both are built before either is
