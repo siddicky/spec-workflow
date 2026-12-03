@@ -298,6 +298,39 @@ test("P-4.2 resync: a move found below an earlier same-named definition in its f
   assert.deepEqual(modelFiles(s), ["Coverage.json", "Model.tla"]);
 });
 
+test("P-4.2 resync: f moved unchanged into src/c.js at line 7 is resynced to its new path and range; report is then clean", (t) => {
+  const s = sandbox(); t.after(s.done);
+  // P-4.2's ordinary move: src/a.js keeps only its other export, src/c.js holds the covered f unchanged at line 7
+  const H = s.commit((repo) => {
+    fs.writeFileSync(path.join(repo, "src/a.js"), ["// module a", "", "export const other = 1;", ""].join("\n"));
+    fs.writeFileSync(path.join(repo, "src/c.js"), ["// c", "", "", "", "", "", ...F_BODY, ""].join("\n"));
+  });
+  const r = report(s);
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.deepEqual(linesOf(r), ["moved f -> src/c.js:7", "drift: 1 finding(s)"]);
+
+  const before = s.coverage();
+  const rs = resync(s);
+  assert.equal(rs.status, 0, rs.stdout + rs.stderr);
+  assert.deepEqual(linesOf(rs), [`resynced repo ${s.S.slice(0, 8)} -> ${H.slice(0, 8)}`]);
+  const after = s.coverage();
+  assert.equal(after.items[0].path, "src/c.js");
+  // the located range at HEAD, same length as the synced [3, 5]
+  assert.deepEqual(after.items[0].lines, [7, 9]);
+  assert.equal(after.repos.repo.synced, H);
+  const strip = (c) => {
+    const o = structuredClone(c);
+    delete o.items[0].path; delete o.items[0].lines; delete o.repos.repo.synced;
+    return o;
+  };
+  assert.deepEqual(strip(after), strip(before));
+  assert.deepEqual(modelFiles(s), ["Coverage.json", "Model.tla"]);
+
+  const again = report(s);
+  assert.equal(again.status, 0, again.stdout + again.stderr);
+  assert.deepEqual(linesOf(again), ["drift: 0 finding(s)"]);
+});
+
 test("exact input: head_lines written as a float exits 2 and leaves Coverage.json byte-identical", (t) => {
   const s = sandbox(); t.after(s.done);
   s.commit((repo) => fs.writeFileSync(path.join(repo, "src/a.js"), A_GROWN));

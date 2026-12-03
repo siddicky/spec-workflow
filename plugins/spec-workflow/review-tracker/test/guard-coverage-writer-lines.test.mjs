@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { driftReport } from "../../skills/spec-guard/scripts/guard-maintain.mjs";
 
 test("a terminal newline does not add a writer scan line", (t) => {
-  const repo = fs.mkdtempSync(path.resolve(".guard-coverage-writer-lines-"));
+  const repo = fs.mkdtempSync(path.join(os.tmpdir(), "guard-coverage-writer-lines-"));
   t.after(() => fs.rmSync(repo, { recursive: true, force: true }));
 
   const git = (...args) => execFileSync("git", [

@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { coverageState } from "../../skills/spec-guard/scripts/guard-maintain.mjs";
 
 test("a synced annotated tag object ID is rejected as a non-commit", (t) => {
-  const repo = fs.mkdtempSync(path.resolve(".guard-coverage-tag-object-"));
+  const repo = fs.mkdtempSync(path.join(os.tmpdir(), "guard-coverage-tag-object-"));
   t.after(() => fs.rmSync(repo, { recursive: true, force: true }));
   const git = (...args) => execFileSync("git", [
     "-c", "user.name=Test", "-c", "user.email=test@example.com",
