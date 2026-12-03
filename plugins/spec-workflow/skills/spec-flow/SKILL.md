@@ -99,6 +99,7 @@ Open:   <residue this stage inherits; "none" if none>
 Next:   /<stage> <exact args>
 Repos:  <single-repo: the repo path; multi-repo: alias (path: steps) per repo, see 1a>
 Lanes:  <one line per paid lane: lane · role · model id · effort · backup (its model); "none" for stage 1>
+Routing: <stages 2 and 3: "off" | "shadow" | "live: menu <tiers per CLI>, vendor map <quick/standard/high>, review floor standard">
 Test-edit review: <stage 3 only: "TypeSafe on" | "heuristic only (TypeSafe not configured: <configure>)">
 Repro handoff: <stage 3 only: "on" | "off">
 Replan after: <stage 3 only: "N reviews in a row that found defects" | "off">
@@ -129,7 +130,7 @@ Preconditions to check before the brief:
 - A plan with `## Repos` gets `Next: /spec-ralph <plan> --workspace <root>`, never `--light`, and a `Repos:` line in the brief (each alias, its path and the number of steps in it).
 - Plan mode is fine for stage 1: the interview only reads until its own approval gate.
 
-Cost lines, roughly: stage 2 is `lanes × (review + cross-exam + fix-attest) × cycles` companion calls, about 18 for the default two lanes over three cycles; confirmation cycles review only the diff since the last cycle, so cycle 2 onward costs less than cycle 1 in tokens, not in calls. Stage 3 makes no routing calls. Per task it is executor plus attester calls per iteration (up to 5 per lane). Per wave it adds gate lanes: two by default for a full gate, one for a light gate (small or test/doc-only diff), none when the wave landed nothing and no finding awaits attestation; up to `wave_cap` waves (default 8). Light path: stage 2 is one review call plus one attest call per batch of fixes (usually two or three in all); stage 3 is one lane per wave, up to 3 executor iterations with one attester call each, one gate lane per wave, at most 3 waves.
+Cost lines, roughly: stage 2 is `lanes × (review + cross-exam + fix-attest) × cycles` companion calls, about 18 for the default two lanes over three cycles; confirmation cycles review only the diff since the last cycle, so cycle 2 onward costs less than cycle 1 in tokens, not in calls; with routing on, one Jev request per review lane in cycles 2 and 3. Stage 3 with routing on makes one Jev request per executor iteration, one per attestation and one per routed gate lane. Per task it is executor plus attester calls per iteration (up to 5 per lane). Per wave it adds gate lanes: two by default for a full gate, one for a light gate (small or test/doc-only diff), none when the wave landed nothing and no finding awaits attestation; up to `wave_cap` waves (default 8). Light path: stage 2 is one review call plus one attest call per batch of fixes (usually two or three in all); stage 3 is one lane per wave, up to 3 executor iterations with one attester call each, one gate lane per wave, at most 3 waves.
 
 ## 3a. Experiment capture (`--experiment <manifest.json>`)
 

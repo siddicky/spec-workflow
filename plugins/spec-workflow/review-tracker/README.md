@@ -72,6 +72,16 @@ One dispatcher runs a run at a time (`<run dir>/dispatch.lock`). The run dir hol
 
 Limits are in [KNOWN-ISSUES.md](KNOWN-ISSUES.md): the sessions are paid and unwatched, the headless session itself has not been run end to end, a sleeping machine stops the build.
 
+## Routing
+
+Routing picks the model and effort of an executor iteration, an attestation, a gate lane and a plan-review lane in cycles 2 and 3, from a menu, one request per decision. `create_run` and `create_impl_run` take `routing`, `routing_menu` and `routing_ceiling`; skills pass them only when the operator set them.
+
+- **Modes.** `off` runs the fixed settings and makes no request. `shadow` decides and records each choice but runs the fixed settings. `live` runs the routed choice. A decision that cannot be made (no key, no SDK, a timeout, a bad answer) falls back to the fixed settings and records the reason. Mandatory minimums (escalation after a rejected task, the review floor of `standard`, protected paths) win over the ceiling.
+- **Kill switch.** `SPEC_ROUTING=off` in the tracker's environment turns routing off for every run, whatever its saved mode.
+- **Menu and vendor map.** The menu is `server/routing-menu.json`, or `routing_menu` when the operator gives one: per CLI (`claude`, `codex`) a list of `{tier, model, effort}` for `quick`, `standard` and `high`, and `executor_vendor`, the vendor map: which CLI runs the executor at each tier (`claude`, `codex`, or `run` for the run's own executor). The menu a run starts with is saved with it and cannot change on resume.
+- **What is sent to TypeSafe.** Only review fields: the point, the role and lens, the cycle, the diffstat (paths and line counts, no hunks), the landed task ids and titles, the gate scope, the open finding counts by severity, the number awaiting attestation and the plan's stakes line. Never the plan text, diff hunks, finding text, task output or environment.
+- **`bin/routing.mjs`.** `node bin/routing.mjs replay <tracker.json> [--policy <file>]` recomputes each stored decision with no request and exits 1 when a stored choice or reason differs; with `--policy` it prints the counterfactual choices and exits 0. `node bin/routing.mjs export <tracker.json>` prints each stored decision as one JSON line. `impl_status` and the build report (`## Routing`) carry the per-point summary.
+
 ## Develop
 - `zsh test/run-all.sh` — v13/v14/v15/v16, close-run, impl, generated sequences (`test-impl-seq.sh`, `test-gate-model.sh`), runners, Jev integrity, state dir, launcher, companions.
 - `test/test-impl.sh` drives the tools with hand-written `result.json` files; `test/impl-invariants.mjs` is the standalone invariant checker the sequence tests use; `test/test-runners.sh` runs the real runners against real git repos with a fake executor.
