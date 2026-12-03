@@ -208,7 +208,7 @@ const EFFORTS = { "seeded-baseline": "low", "property-based": "medium", "agent-g
 test("P-2.1 episodes and manifests carry the frozen revisions, protocol, workflow and hashes", () => {
   const dir = path.join(fresh(), "study");
   const tasks = makeTasks();
-  const protocol = makeProtocol({ arms: ARMS.map((id) => { const arm = makeArm(id); return { ...arm, workflow: { ...arm.workflow, efforts: { executor_effort: EFFORTS[id] } } }; }) });
+  const protocol = makeProtocol({ arms: ARMS.map((id) => { const arm = makeArm(id); return { ...arm, workflow: { ...arm.workflow, models: { ...arm.workflow.models, executor_effort: EFFORTS[id] } } }; }) });
   const input = JSON.parse(JSON.stringify(protocol));
   assignStudyV2(protocol, tasks, dir);
   const study = readStudy(dir);
@@ -218,6 +218,12 @@ test("P-2.1 episodes and manifests carry the frozen revisions, protocol, workflo
   // Workflows, including the per-arm effort setting, equal the INPUT protocol's arms.
   assert.deepEqual(study.arms, input.arms);
   assert.deepEqual(study.protocol.arms, input.arms);
+  for (const id of ARMS) {
+    assert.equal(input.arms.find((a) => a.arm_id === id).workflow.models.executor_effort, EFFORTS[id]);
+    assert.equal(study.arms.find((a) => a.arm_id === id).workflow.models.executor_effort, EFFORTS[id]);
+    assert.equal(study.protocol.arms.find((a) => a.arm_id === id).workflow.models.executor_effort, EFFORTS[id]);
+  }
+  assert.equal(new Set(Object.values(EFFORTS)).size, ARMS.length);
   const rosterFields = study.episodes.map(({ block_id, task_id, arm_id, episode_id, evaluator_id, task_revision }) => ({ block_id, task_id, arm_id, episode_id, evaluator_id, task_revision }));
   assert.equal(study.roster_sha256, hex(canon(rosterFields)));
   for (const episode of study.episodes) {
@@ -230,7 +236,9 @@ test("P-2.1 episodes and manifests carry the frozen revisions, protocol, workflo
     assert.deepEqual(manifest.task_revision, revision);
     const inputArm = input.arms.find((a) => a.arm_id === episode.arm_id);
     assert.deepEqual(manifest.workflow, inputArm.workflow);
-    assert.equal(manifest.workflow.efforts.executor_effort, EFFORTS[episode.arm_id]);
+    assert.equal(manifest.workflow.models.executor_effort, EFFORTS[episode.arm_id]);
+    assert.equal(manifest.workflow.models.executor_model, `m-${episode.arm_id}`);
+    assert.equal("efforts" in manifest.workflow, false);
     assert.equal(manifest.arm, episode.arm_id);
     assert.equal(manifest.evaluation_protocol, "eval-v1");
     assert.equal(manifest.harness_version, "h-1");
