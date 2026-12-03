@@ -946,10 +946,20 @@ function workspaceAliases(dir) {
   try {
     const root = findWorkspace(dir);
     if (root === null) return { aliases: null, unreadable: null };
-    try { fs.readFileSync(path.join(root, ".spec-workspace.json")); } catch (err) {
+    const marker = path.join(root, ".spec-workspace.json");
+    try { fs.readFileSync(marker); } catch (err) {
       if (err?.code && err.code !== "ENOENT") return { aliases: null, unreadable: unreadable(".spec-workspace.json", err) };
     }
-    return { aliases: Object.assign(Object.create(null), workspaceRepos(root)), unreadable: null };
+    try {
+      return { aliases: Object.assign(Object.create(null), workspaceRepos(root)), unreadable: null };
+    } catch (err) {
+      // the resolver's own read of the marker failed with an I/O error (its WorkspaceError carries the errno code): an unreadable
+      // input, never a refusal. Bad content (no errno code) stays the resolver's refusal.
+      const io = err instanceof WorkspaceError && err.message.startsWith(`${marker} is not readable JSON (`)
+        ? /\((E[A-Z0-9]+)\)$/.exec(err.message) : null;
+      if (io) return { aliases: null, unreadable: unreadable(".spec-workspace.json", { code: io[1] }) };
+      throw err;
+    }
   } catch (err) {
     if (err instanceof WorkspaceError) refuse(err.message);
     throw err;
@@ -1015,11 +1025,19 @@ function main(argv) {
   const run = commits.length ? commitRun(specsDir, slug, commits) : checkBuild(trackerFile, slug);
   const boundBy = commits.length ? "commit" : "build";
   const kiFile = path.join(specsDir, `${slug}.known-issues.md`);
-  let kiText;
-  try { kiText = fs.readFileSync(kiFile, "utf8"); } catch { refuse(`cannot read ${kiFile}`); }
-  const kiLines = kiText.split("\n");
-  const row = findRow(kiLines, id);
-  withStatus(kiLines[row], "open");   // a row with no Status cell is a refusal, before anything is written
+  // a known-issues file that is not there is a refusal; one that is there but cannot be read (an I/O error) is an unreadable input:
+  // the recording goes on and the attempt is blocked with the read error (the write-ahead reads it again under the lock)
+  let kiText = null;
+  let kiReason = null;
+  try { kiText = fs.readFileSync(kiFile, "utf8"); } catch (err) {
+    if (err?.code === "ENOENT" || err?.code === "EISDIR" || !err?.code) refuse(`cannot read ${kiFile}`);
+    kiReason = unreadable(path.basename(kiFile), err);
+  }
+  if (kiText !== null) {
+    const kiLines = kiText.split("\n");
+    const row = findRow(kiLines, id);
+    withStatus(kiLines[row], "open");   // a row with no Status cell is a refusal, before anything is written
+  }
 
   const now = attemptClock();
   const entryDir = path.join(specsDir, `${slug}.guards.evidence`, id);
@@ -1029,7 +1047,7 @@ function main(argv) {
   // 1. model content, 2. revision: read-only, and taken before the recorder writes anything of its own into the specs dir (the lock,
   // the write-ahead), so the revision's specs_changes list what the checkout held before this recording
   // an input that cannot be read (the tracker or the spec here; a model file in model.reason) blocks the attempt with its reason
-  const inputReason = run.unreadable ?? null;
+  const inputReason = run.unreadable ?? kiReason;
   let model = checkModel(modelDir);
   const revision = checkRevision(run);
   const modelBefore = isDir(modelDir) ? digestDir(modelDir) : [];   // never throws: an unreadable entry is listed as such
@@ -1042,7 +1060,9 @@ function main(argv) {
   }
   // 1b. the coverage (Coverage.json in the model dir, model content): read-only, before the lock
   const coverage = coverageOf(modelDir, model, revision, inputReason);
-  if (options.check && coverage.absent) {
+  // an input already found unreadable (the tracker, the spec, the known-issues file, the workspace marker or a model file) blocks the
+  // attempt with its read error; whether Coverage.json is truly absent is then not the question, so it is never a refusal here
+  if (options.check && coverage.absent && !inputReason && !model.unreadable) {
     // a recheck needs a registry, or an earlier attempt that recorded one (then the attempt is blocked, below). A history that
     // cannot be read in full (the entry dir, or an attempt's result.json that is there but unreadable) may hold that attempt: it is
     // never a refusal, the recording goes on and is blocked with the read error (historyFault, below)

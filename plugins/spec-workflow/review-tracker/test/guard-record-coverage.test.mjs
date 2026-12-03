@@ -777,3 +777,22 @@ inputCase("an entry dir whose attempts cannot be listed: not recorded, exit 2, n
   assert.deepEqual(s.calls(), []);
   assert.equal(s.status("KI-1"), `guard blocked ${today()} (last pass 2026-11-01)`);
 });
+
+// The unreadable-input rule covers I/O errors only: a workspace marker that reads but holds bad content stays the resolver's
+// refusal (exit 3, nothing written), and its Status is not touched.
+test("a workspace marker that is not JSON (bad content, not an I/O error) on an aliased commit-bound recording is refused, nothing written", (t) => {
+  const s = sandbox();
+  t.after(() => s.done());
+  s.model("KI-1");
+  s.plant("KI-1");
+  s.setStatus("KI-1", GUARDED_BEFORE);
+  fs.writeFileSync(path.join(s.root, ".spec-workspace.json"), "{not json");
+  const before = s.snapshot();
+  const r = spawnSync("node", [RECORD, s.specs, "demo", "KI-1", s.modelDir("KI-1"), "--commit", `repo=${s.S}`, "--check"], { encoding: "utf8", env: s.env() });
+  assert.equal(r.status, 3, r.stderr);
+  assert.match(r.stderr, /^guard-record: refused: .*\.spec-workspace\.json is not readable JSON \(/m);
+  assert.doesNotMatch(r.stderr, /cannot be read/);
+  assert.deepEqual(s.snapshot(), before);
+  assert.equal(s.status("KI-1"), GUARDED_BEFORE);
+  assertNotRun(s, "KI-1");
+});
