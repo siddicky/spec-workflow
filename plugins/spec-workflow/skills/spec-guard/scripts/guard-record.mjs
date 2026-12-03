@@ -307,15 +307,29 @@ const obj = (v) => (v && typeof v === "object" && !Array.isArray(v) ? v : {});
 const inline = (v) => String(v).replace(/[\r\n\v\f\u0085\u2028\u2029]+/g, " ");
 const validDate = (d) => (typeof d === "string" && /^\d{4}-\d{2}-\d{2}$/.test(d) ? d : null);
 
+// A covered range's key: `repo:path:symbol` and its position among the ranges that share them, in item order, so two ranges of
+// one symbol are two keys and one never stands for the other. [[key, item, count]] where count is how many ranges share the triple.
+function rangeKeys(items) {
+  const triple = (i) => `${i.repo}:${i.path}:${i.symbol}`;
+  const count = new Map();
+  for (const i of items) count.set(triple(i), (count.get(triple(i)) ?? 0) + 1);
+  const seen = new Map();
+  return items.map((i) => {
+    const n = seen.get(triple(i)) ?? 0;
+    seen.set(triple(i), n + 1);
+    return [`${triple(i)}#${n}`, i, count.get(triple(i))];
+  });
+}
+
 // the parts of an attempt that bind its result to what was checked; the repos are keyed by alias, never by position, and the
-// covered code by `repo:path:symbol` (its hash at HEAD), so a pass under other covered code is not the same binding
+// covered code per range (rangeKeys, its hash at HEAD), so a pass under other covered code is not the same binding
 const bindingOf = (a) => ({
   repos: new Map(list(a.repos).map((r) => [obj(r).alias ?? null, [obj(r).build_head ?? null, obj(r).head ?? null]])),
   model_digest: a.model_digest ?? null,
   configs: a.configs ?? null,
   checker: a.checker ?? null,
   property: obj(a.property).sha256 ?? null,
-  coverage: new Map(list(obj(a.coverage).items).map(obj).map((i) => [`${i.repo}:${i.path}:${i.symbol}`, i.head_sha256 ?? null])),
+  coverage: new Map(rangeKeys(list(obj(a.coverage).items).map(obj)).map(([k, i]) => [k, i.head_sha256 ?? null])),
 });
 const sameBinding = (a, b) => isDeepStrictEqual(bindingOf(a), bindingOf(b));
 
@@ -1501,15 +1515,16 @@ function propertyChanged(history, model) {
 }
 
 // The covered items whose content at HEAD differs from the latest credited pass's recorded head_sha256 (AC-2, F-005):
-// [{ item, line }] in item order, [] without a credited pass that recorded coverage. An item is matched by repo, path and symbol;
-// one the pass did not record, or did not hash, is not compared, and one already drifting is reported by the drift report. A repo
+// [{ item, line }] in item order, [] without a credited pass that recorded coverage. Each range is matched with the same range of
+// the pass (rangeKeys); one the pass did not record, or did not hash, is not compared, and one already drifting is reported by
+// the drift report. A repo
 // whose Coverage.json synced revision is a strict descendant of the pass's recorded HEAD was resynced since that pass, so the
 // registry is the newer baseline and its items are not compared; a pass HEAD that cannot be resolved is compared (never exempt).
 function passDrift(history, state, revision) {
   const pass = history.filter(credited).at(-1);
   const recorded = pass ? obj(pass.coverage) : null;
   if (!recorded || !Array.isArray(recorded.items)) return [];
-  const hashes = new Map(list(recorded.items).map(obj).map((i) => [`${i.repo}:${i.path}:${i.symbol}`, i.head_sha256]));
+  const recordedRanges = new Map(rangeKeys(list(recorded.items).map(obj)).map(([k, i, n]) => [k, { hash: i.head_sha256, n }]));
   const paths = new Map(list(revision?.repos).map((r) => [r.alias ?? "repo", r.path]));
   const exempt = new Map();
   const resynced = (alias) => {
@@ -1528,9 +1543,11 @@ function passDrift(history, state, revision) {
     return exempt.get(alias);
   };
   const out = [];
-  for (const item of list(state.items)) {
+  for (const [key, item, n] of rangeKeys(list(state.items))) {
     if (item.drift !== null && item.drift !== undefined) continue;
-    const was = hashes.get(`${item.repo}:${item.path}:${item.symbol}`);
+    // the same range of the pass, and no other: ranges sharing a triple pair by position only when the pass recorded as many
+    const recordedRange = recordedRanges.get(key);
+    const was = recordedRange && recordedRange.n === n ? recordedRange.hash : undefined;
     if (typeof was !== "string" || typeof item.head_sha256 !== "string" || was === item.head_sha256) continue;
     if (resynced(item.repo)) continue;
     const where = `${item.head_path ?? item.path}${item.head_line ? `:${item.head_line}` : ""}`;

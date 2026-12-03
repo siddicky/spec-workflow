@@ -552,6 +552,19 @@ test("P-10.3 a pass followed by a pass with equal coverage head_sha256 is supers
   assert.ok(renderSection("KI-1", [first, synthetic("pass", { coverage: null })]).split("\n").includes(`  - ${first.attempt} pass stale`));
 });
 
+test("P-10.3 two covered ranges of one repo, path and symbol are bound per range: a later pass that differs in either one makes the earlier pass stale", () => {
+  const twoRanges = (h1, h2) => {
+    const a = synthetic("pass");
+    const base = a.coverage.items[0];
+    a.coverage = { ...a.coverage, items: [{ ...base, head_sha256: h1 }, { ...base, head_sha256: h2 }] };
+    return a;
+  };
+  const first = twoRanges("h1", "h2");
+  assert.ok(renderSection("KI-1", [first, twoRanges("h1", "h2")]).split("\n").includes(`  - ${first.attempt} pass superseded`));
+  assert.ok(renderSection("KI-1", [first, twoRanges("h9", "h2")]).split("\n").includes(`  - ${first.attempt} pass stale`));
+  assert.ok(renderSection("KI-1", [first, twoRanges("h1", "h9")]).split("\n").includes(`  - ${first.attempt} pass stale`));
+});
+
 test("the section's coverage lines: one per repo, one per item with its drift word, one per new writer; none declared without coverage", () => {
   const a = synthetic("stale", {
     coverage: {
