@@ -133,9 +133,15 @@ function creditPins(run, ids) {
   });
 }
 
+// "Nothing is credited otherwise" (IC-6): when any pin fails a rule, no pin of the run is credited, so the pins that held are
+// printed as withheld rather than credited.
 function report(results) {
-  for (const r of results) console.log(r.ok ? `${r.id} credited` : `${r.id} FAILED rule ${r.rule}: ${r.why}`);
-  return results.every((r) => r.ok) ? 0 : 1;
+  const allOk = results.every((r) => r.ok);
+  for (const r of results) {
+    if (r.ok) console.log(allOk ? `${r.id} credited` : `${r.id} not credited: another pin of the run failed`);
+    else console.log(`${r.id} FAILED rule ${r.rule}: ${r.why}`);
+  }
+  return allOk ? 0 : 1;
 }
 
 // IC-7, `--repros`: a file passes when it exists, the child exited 0, the summary has tests >= 1 and no failed, cancelled,

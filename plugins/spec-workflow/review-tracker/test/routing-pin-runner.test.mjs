@@ -108,7 +108,7 @@ test("C-6 a missing pin", (t) => {
     assert.equal(r.status, 1, r.all);
     assert.deepEqual(failed(r.out), ["P-5.3"], r.all);
     assert.match(r.out, /P-5\.3 FAILED rule 3:/);
-    assert.deepEqual(credited(r.out), AC5.filter((id) => id !== "P-5.3"), r.all);
+    assert.deepEqual(credited(r.out), [], r.all); // IC-6: nothing is credited when any rule fails
   });
   pinRan(t, "C-6");
 });
@@ -119,9 +119,8 @@ test("C-7 two top-level tests titled with the same pin", (t) => {
     assert.equal(r.status, 1, r.all);
     assert.deepEqual(failed(r.out), ["P-5.3"], r.all);
     assert.match(r.out, /P-5\.3 FAILED rule 3:/);
-    // P-5.1 is a prefix of P-5.10 to P-5.18, but "P-5.1 " is not: the other pins are still credited.
-    assert.ok(credited(r.out).includes("P-5.1"), r.all);
-    assert.ok(credited(r.out).includes("P-5.10"), r.all);
+    // P-5.1 is a prefix of P-5.10 to P-5.18, but "P-5.1 " is not: only P-5.3 fails its rule, and nothing is credited.
+    assert.deepEqual(credited(r.out), [], r.all);
   });
   pinRan(t, "C-7");
 });
@@ -132,6 +131,7 @@ test("C-8 a conforming test whose body never calls pinRan", (t) => {
     assert.equal(r.status, 1, r.all);
     assert.deepEqual(failed(r.out), ["P-5.3"], r.all);
     assert.match(r.out, /P-5\.3 FAILED rule 4:/);
+    assert.deepEqual(credited(r.out), [], r.all);
   });
   pinRan(t, "C-8");
 });
