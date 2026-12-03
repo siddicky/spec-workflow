@@ -16,7 +16,7 @@
 //                  and never removed (no rm, prune, volume rm or network rm exists in this module)
 //
 // It writes only executions/<id>.cleanup.json, through writeCleanup. It never writes the execution record, the evidence
-// directory or credit.json.
+// directory or the credit record.
 import fs from "node:fs";
 import path from "node:path";
 import { execFile } from "node:child_process";
