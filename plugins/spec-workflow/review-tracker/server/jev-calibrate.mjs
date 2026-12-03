@@ -400,6 +400,7 @@ async function calibrateTestIntegrity() {
 // router-request.mjs, the one place a routing request leaves the tracker, so a run whose answers are all cached needs no key.
 async function calibrateRouting() {
   const router = await import("./router.mjs");
+  const schema = await import("./router-schema.mjs");
   const { spawn } = await import("node:child_process");
   const FAKE = process.env.REVIEW_TRACKER_JEV_FAKE === "1";
   const TIERS = router.TIERS;
@@ -411,6 +412,16 @@ async function calibrateRouting() {
   for (const [i, it] of fx.items.entries()) {
     if (!TIERS.includes(it.label)) throw new Error(`${fixtureFile}: item ${i}: label ${JSON.stringify(it.label)} must be one of ${TIERS.join("|")}`);
     if (!["FIXED", "PARTIAL", "NOT-FIXED"].includes(it.verdict)) throw new Error(`${fixtureFile}: item ${i}: verdict ${JSON.stringify(it.verdict)} must be FIXED|PARTIAL|NOT-FIXED`);
+  }
+  const itemName = (it) => `${it?.tracker_sha256?.slice(0, 8) ?? "?"}/${it?.lane}#${it?.iter} (${it?.task_id})`;
+  // D13 / IC-5: nothing but the executor allow-list reaches the request. Each item's stored state is projected through the
+  // router's own builder (a key outside the list is never read) and checked against the executor schema; an item whose
+  // state does not validate refuses the run with a named reason. The projection is what is keyed, cached and sent.
+  for (const [i, it] of fx.items.entries()) {
+    const projected = router.buildLaneState(it.state, "executor");
+    const checked = schema.validate(schema.STATE_SCHEMAS.executor, projected, { point: "executor" });
+    if (!checked.ok) throw new Error(`${fixtureFile}: item ${i} (${itemName(it)}): state is not a valid IC-5 executor state: ${checked.errors.slice(0, 3).join("; ")}`);
+    it.request_state = projected;
   }
   const explicitCache = arg("--cache", null);
   const cacheFile = explicitCache ?? path.join(CAL, "cache.json");
@@ -425,8 +436,6 @@ async function calibrateRouting() {
   }
   const questions = router.questions();
   const keyOf = (state) => crypto.createHash("sha256").update(router.canonicalJson({ qset: router.ROUTING_QSET, state, questions })).digest("hex");
-  const itemName = (it) => `${it.tracker_sha256?.slice(0, 8) ?? "?"}/${it.lane}#${it.iter} (${it.task_id})`;
-
   function request(it) {
     return new Promise((resolve, reject) => {
       const child = spawn(process.execPath, [path.join(HERE, "router-request.mjs")], { stdio: ["pipe", "pipe", "pipe"] });
@@ -443,7 +452,7 @@ async function calibrateRouting() {
         }
       });
       child.stdin.on("error", () => {});
-      child.stdin.end(JSON.stringify({ state: it.state, questions, timeout_ms: 60000 }));
+      child.stdin.end(JSON.stringify({ state: it.request_state, questions, timeout_ms: 60000 }));
     });
   }
 
@@ -452,7 +461,7 @@ async function calibrateRouting() {
   let dirty = false;
   const usage = { input_tokens: 0, output_tokens: 0 };
   async function answerFor(it) {
-    const key = keyOf(it.state);
+    const key = keyOf(it.request_state);
     if (!cache[key]) {
       const res = await request(it);
       if (!res.ok) {
