@@ -2557,6 +2557,8 @@ export function registerImplTools(tools, H) {
 
   function buildProblems(cfg, parsed, repos) {
     const problems = [...parsed.problems];
+    if (cfg.proposalGate && cfg.discretionaryBudget > 0)
+      problems.push("discretionary_wave_budget must be zero for new runs; authorize individual issues instead");
     for (const [alias, repo] of Object.entries(repos)) {
       try { requireDirty(repo, alias === "repo" && !parsed.repos ? null : alias); } catch (err) {
         if (!(err instanceof ToolError)) throw err;
@@ -3148,6 +3150,7 @@ export function registerImplTools(tools, H) {
         state_root: stateRoot,
         repos: repoState,
         ...rulesFields(cfg, repos),
+        ...(cfg.proposalGate ? { proposal_gate: 1 } : {}),
         slug,
         run8,
         protected_paths: parsed.protectedPaths,
@@ -3233,7 +3236,7 @@ export function registerImplTools(tools, H) {
           type: "object",
           description: "MCP servers every lane gets (lanes run with --strict-mcp-config, so nothing else loads — notably not this tracker). Default: a headless, isolated Playwright per lane. Entries merge over the default; a null value drops a server. ${QA_DIR} and ${PORT} in args/env are filled per lane.",
         },
-        discretionary_wave_budget: { type: "integer", minimum: 0, maximum: 50 },
+        discretionary_wave_budget: { type: "integer", minimum: 0, maximum: 50, description: "must be zero for new runs" },
         preflight_verification: { type: "boolean" },
         check_timeout_sec: { type: "integer", minimum: 1, maximum: 86400 },
         claim_check_ceiling_sec: { type: "integer", minimum: 120, maximum: 86400 },
@@ -3342,7 +3345,7 @@ export function registerImplTools(tools, H) {
       if (!/^>\s*Status:\s*APPROVED by user\b/m.test(planText.split("\n").slice(0, 12).join("\n")))
         throw new ToolError(`plan status is not "APPROVED by user" (checked the first lines of ${planPath})`);
       const planSha = sha256(planText);
-      const cfg = { runtime, reviewPolicy: params.review_policy ?? "standard", reviewBoundary: params.review_boundary_interval ?? 2, reviewContract: params.review_contract_version ?? 1, experiment, planPath, planText, planSha, pathEnv, waveCap, laneIterCap, maxLanes, lightGateMax, executor, attester, attesterEffort, executorEffort, executorModel, executorAdvisorModel, executorTimeout, checkTimeout, claimCheckCeiling, discretionaryBudget, gateLanes, qaServers, replanAfter, unattended };
+      const cfg = { runtime, proposalGate: !H.legacyRules?.(), reviewPolicy: params.review_policy ?? "standard", reviewBoundary: params.review_boundary_interval ?? 2, reviewContract: params.review_contract_version ?? 1, experiment, planPath, planText, planSha, pathEnv, waveCap, laneIterCap, maxLanes, lightGateMax, executor, attester, attesterEffort, executorEffort, executorModel, executorAdvisorModel, executorTimeout, checkTimeout, claimCheckCeiling, discretionaryBudget, gateLanes, qaServers, replanAfter, unattended };
       cfg.reproHandoff = reproHandoff;
       cfg.preflight = preflight;
       cfg.preflightVerification = params.preflight_verification === true;
@@ -3492,6 +3495,7 @@ export function registerImplTools(tools, H) {
           skipped_verification: parsed.skippedVerification,
           manual_verification: parsed.manualVerification,
           ...rulesFields(cfg, repos),
+          ...(cfg.proposalGate ? { proposal_gate: 1 } : {}),
           setup_cmds: setupCmds,
           ...(H.legacyRules?.() ? {} : { secret_files: secretFromRecipe(repo) }),
           qa_mcp_servers: qaServers,
@@ -3685,7 +3689,7 @@ export function registerImplTools(tools, H) {
     }
     if (!w.merge.all_checks_passed) out.push("the latest merge has failing checks");
     if (w.merge.conflicts.length || (w.merge.errors ?? []).length) out.push("the latest merge had conflicts or errors");
-    out.push(...knownIssueBlockers(s, w));
+    if (!s.proposal_gate) out.push(...knownIssueBlockers(s, w));
     if (w.gate.status !== "OPEN") out.push(`the latest gate cycle is ${w.gate.status}, not OPEN`);
     const deferredNow = w.merge.deferred_merge_checks ?? [];
     if (deferredNow.length) out.push(`the latest merge skipped the checks of ACs whose steps have not landed: ${deferredNow.map((c) => c.ac).join(", ")}`);
@@ -3775,9 +3779,57 @@ export function registerImplTools(tools, H) {
     return out;
   }
 
+  function proposalEvidence(s, wave, proposal, i) {
+    const { covers_findings: findings, failed_check: failed, operator_decision: decision } = proposal;
+    const label = `candidate ${i}`;
+    if ([findings, failed, decision].filter((value) => value !== undefined).length !== 1)
+      throw new ToolError(`${label}: give exactly one of covers_findings, failed_check, or operator_decision; defer optional findings as known issues`);
+
+    if (findings !== undefined) {
+      const gate = H.loadRun(s.gate_run_id, { kind: "review" });
+      const ids = (items) => new Set((items ?? []).map((item) => item.match(/^F-\d+/)?.[0]));
+      const recorded = ids(wave?.gate?.unresolved);
+      const current = ids(H.computeGate(gate).unresolved_must_fix);
+      for (const id of findings) {
+        if (!recorded.has(id) || !current.has(id))
+          throw new ToolError(`${label}: ${id} is not an unresolved adopted Must Fix`);
+      }
+      return {};
+    }
+
+    if (decision !== undefined) {
+      if (s.unattended) throw new ToolError(`${label}: record new operator decisions in an attended session`);
+      if (!isObject(decision)) throw new ToolError(`${label}: operator_decision must be an object`);
+      H.requireString(decision.decision_ref, "operator_decision.decision_ref", { max: 500 });
+      H.requireString(decision.reason, "operator_decision.reason", { max: 2000 });
+      return { key: `operator:${decision.decision_ref}` };
+    }
+
+    if (!isObject(failed)) throw new ToolError(`${label}: failed_check must be an object`);
+    H.requireString(failed.claim, "failed_check.claim", { max: 300 });
+    H.requireString(failed.revision, "failed_check.revision", { max: 2000 });
+    if (!wave?.merge || wave.merge.head_sha !== failed.revision || unverifiedWhy(s))
+      throw new ToolError(`${label}: failed_check must name the latest recorded merge revision for the current run state`);
+    const heads = Object.fromEntries(repoIds(s).map((id) =>
+      [id, git(repoPath(s, id), ["rev-parse", repoOf(s, id).integration_branch], { allowFail: true })]));
+    if ((multi(s) ? headsSnapshot(heads) : heads[SOLO]) !== failed.revision)
+      throw new ToolError(`${label}: failed_check evidence is stale; the integration revision changed`);
+
+    if (wave.verification_retry) throw new ToolError(`${label}: retry_wave_verification before proposing a repair`);
+
+    const matches = (wave.merge.failed_approved_checks ?? []).filter((check) =>
+      check.claim === failed.claim && (!multi(s) || checkRepo(check.cmd) === proposal.repo));
+    if (matches.length !== 1)
+      throw new ToolError(`${label}: ${failed.claim} must identify one failed approved check in this repo on that revision`);
+    const check = matches[0];
+    const owner = openTasks(s).find((task) => (task.local_checks ?? []).some(({ cmd }) => cmd === check.cmd));
+    if (owner) throw new ToolError(`${label}: route existing repair ${owner.id} for ${failed.claim}`);
+    return { key: `check:${failed.revision}:${check.cmd}`, check };
+  }
+
   tools.route_wave = {
     description:
-      "Route the next wave by rules (no model call). Candidates are existing task_ids or {new:{title, plan_step?, ac_refs, rationale, depends_on?, covers_findings?}} (persisted as proposed tasks first; covers_findings makes the proposal a bundle of gate findings: it becomes their one owner, an open gate-finding task it fully covers is closed in its favour (superseded_by: findings, finding checks and dependents handed over), a finding whose owner is done or that nobody owns is taken; refused when a finding is named by two proposals, or is owned by an open task that covers more than the bundle, is not a gate-finding task (it took the finding over, or is another bundle) or has a lane in flight. depends_on may not name a closed (resolved) task: the refusal names the task that carries its work now). Order: repair tasks (merge-conflict, verification) first, then by task id (plan order, then oldest first). Per candidate in that order: not_ready while any depends_on task has not landed on the integration branch (lanes start from its head): landed = done with no lane, or done with its lane merged, or done with a merge-conflict task for its branch that is itself done and merged, or closed by the gate without a lane; a dependency that was closed by resolve_task no longer appears: the candidate depends on the task it was closed in favour of instead (superseded_by / landed_by; waits_on entry {task_id, status, for: <the dependency it replaced>}), or on nothing more when it was resolved on_base or waived. A done task whose branch conflicted or failed to merge still blocks: its waits_on entry is {task_id, status: done, unmerged: true, repair_task, repair_status} (repair_task = the merge-conflict task to finish first; null when the branch failed to merge without a conflict: every wave merge retries it, and candidates [] opens a merge-only wave for that); other entries are {task_id, status}. The reason names each blocker. deferred_cap once max_lanes are picked; deferred_conflict when it declares a file path (backticked in its step text) that a picked candidate also declares; else picked. If nothing is ready, no wave is opened: routed:false with a blocked list (task_id, waits_on) and a note naming what to route (unfinished blockers, or the repair tasks of unmerged ones, or the merge-only call); routed:false means do not merge. candidates [] opens a wave without lanes (merge-only), allowed in two cases: (1) a done lane branch is waiting to merge (not merged, no open merge-conflict task for it: in practice one that failed to merge without a conflict), which its merge retries; (2) no task is open and the run is unverified: every task was resolved before any wave ran, or something changed after the latest merge was assigned (a task was resolved, a regression check was added: impl_status.unverified lists it) (verification wave; while a task is open, the wave that routes it verifies instead). Otherwise it is refused, saying which holds. It returns routed:true, merge_only:true, picked [], retrying [{lane_id, task_id, branch, last_error}], verify (why it verifies, else null); then assign_wave_merge (its merge retries those branches and runs Verification, the merge checks and the acceptance checks held by done tasks and by the run), record_wave_merge, open_wave_gate (no review when the merge landed nothing and no finding is carried), record_wave_gate as for any wave (it counts against wave_cap). The previous wave must have its merge and gate recorded. Returns routed, merge_only, the wave, picked task ids and a reason per candidate.",
+      "Route the next wave by rules (no model call). New runs require proposals backed by unresolved adopted Must Fixes, a current failed approved check, or an explicit attended operator decision. Candidates are existing task_ids or {new:{title, plan_step?, ac_refs, rationale, depends_on?, covers_findings?}} (persisted as proposed tasks first; covers_findings makes the proposal a bundle of gate findings: it becomes their one owner, an open gate-finding task it fully covers is closed in its favour (superseded_by: findings, finding checks and dependents handed over), a finding whose owner is done or that nobody owns is taken; refused when a finding is named by two proposals, or is owned by an open task that covers more than the bundle, is not a gate-finding task (it took the finding over, or is another bundle) or has a lane in flight. depends_on may not name a closed (resolved) task: the refusal names the task that carries its work now). Order: repair tasks (merge-conflict, verification) first, then by task id (plan order, then oldest first). Per candidate in that order: not_ready while any depends_on task has not landed on the integration branch (lanes start from its head): landed = done with no lane, or done with its lane merged, or done with a merge-conflict task for its branch that is itself done and merged, or closed by the gate without a lane; a dependency that was closed by resolve_task no longer appears: the candidate depends on the task it was closed in favour of instead (superseded_by / landed_by; waits_on entry {task_id, status, for: <the dependency it replaced>}), or on nothing more when it was resolved on_base or waived. A done task whose branch conflicted or failed to merge still blocks: its waits_on entry is {task_id, status: done, unmerged: true, repair_task, repair_status} (repair_task = the merge-conflict task to finish first; null when the branch failed to merge without a conflict: every wave merge retries it, and candidates [] opens a merge-only wave for that); other entries are {task_id, status}. The reason names each blocker. deferred_cap once max_lanes are picked; deferred_conflict when it declares a file path (backticked in its step text) that a picked candidate also declares; else picked. If nothing is ready, no wave is opened: routed:false with a blocked list (task_id, waits_on) and a note naming what to route (unfinished blockers, or the repair tasks of unmerged ones, or the merge-only call); routed:false means do not merge. candidates [] opens a wave without lanes (merge-only), allowed in two cases: (1) a done lane branch is waiting to merge (not merged, no open merge-conflict task for it: in practice one that failed to merge without a conflict), which its merge retries; (2) no task is open and the run is unverified: every task was resolved before any wave ran, or something changed after the latest merge was assigned (a task was resolved, a regression check was added: impl_status.unverified lists it) (verification wave; while a task is open, the wave that routes it verifies instead). Otherwise it is refused, saying which holds. It returns routed:true, merge_only:true, picked [], retrying [{lane_id, task_id, branch, last_error}], verify (why it verifies, else null); then assign_wave_merge (its merge retries those branches and runs Verification, the merge checks and the acceptance checks held by done tasks and by the run), record_wave_merge, open_wave_gate (no review when the merge landed nothing and no finding is carried), record_wave_gate as for any wave (it counts against wave_cap). The previous wave must have its merge and gate recorded. Returns routed, merge_only, the wave, picked task ids and a reason per candidate.",
     schema: {
       type: "object",
       required: ["run_id", "candidates"],
@@ -3805,6 +3857,16 @@ export function registerImplTools(tools, H) {
                       ac_refs: { type: "array", items: { type: "string" } },
                       rationale: { type: "string", description: "the task's step text; backticked file paths in it keep other lanes off those files" },
                       depends_on: { type: "array", items: { type: "string" }, description: "existing task ids, open or done (not closed by resolve_task), whose work must be on the integration branch before this task can start. A dependency on a task this proposal supersedes through covers_findings is dropped" },
+                      failed_check: {
+                        type: "object", required: ["claim", "revision"],
+                        properties: { claim: { type: "string" }, revision: { type: "string" } },
+                        description: "a failed approved claim from impl_status.waves[].merge.failed_approved_checks on the latest merged revision",
+                      },
+                      operator_decision: {
+                        type: "object", required: ["decision_ref", "reason"],
+                        properties: { decision_ref: { type: "string" }, reason: { type: "string" } },
+                        description: "explicit operator authorization for this task, captured in an attended session; use a distinct reference for each decision",
+                      },
                       covers_findings: {
                         type: "array",
                         items: { type: "string" },
@@ -3834,6 +3896,7 @@ export function registerImplTools(tools, H) {
 
       // validate everything before persisting anything
       const seen = new Set();
+      const proposalKeys = new Set();
       const plan = params.candidates.map((c, i) => {
         if (!c || typeof c !== "object") throw new ToolError(`candidate ${i} must be an object`);
         if (c.task_id !== undefined) {
@@ -3859,6 +3922,16 @@ export function registerImplTools(tools, H) {
         if (!Array.isArray(n.ac_refs)) throw new ToolError("new.ac_refs must be an array of AC ids");
         const known = new Set(s.acs.map((a) => a.ac));
         for (const r of n.ac_refs) if (!known.has(r)) throw new ToolError(`new.ac_refs: unknown AC "${r}" (known: ${[...known].join(", ")})`);
+        if (s.proposal_gate) {
+          const prior = s.tasks.find((task) => isDeepStrictEqual(task.proposal, n));
+          if (prior) {
+            if (prior.status !== "pending" && prior.status !== "returned")
+              throw new ToolError(`candidate ${i}: this proposal already created ${prior.id} (${prior.status})`);
+            if (seen.has(prior.id)) throw new ToolError(`candidate ${prior.id} listed twice`);
+            seen.add(prior.id);
+            return { task: prior };
+          }
+        }
         if (n.depends_on !== undefined) {
           if (!Array.isArray(n.depends_on) || n.depends_on.some((d) => typeof d !== "string")) throw new ToolError("new.depends_on must be an array of task ids");
           for (const d of n.depends_on) {
@@ -3874,7 +3947,16 @@ export function registerImplTools(tools, H) {
             );
           }
         }
-        return { fresh: n, supersedes: n.covers_findings === undefined ? [] : coversCheck(s, n.covers_findings, i) };
+        const supersedes = n.covers_findings === undefined ? [] : coversCheck(s, n.covers_findings, i);
+        const evidence = s.proposal_gate ? proposalEvidence(s, prev, n, i) : {};
+        if (evidence.key) {
+          if (proposalKeys.has(evidence.key) || s.tasks.some((task) => task.proposal_key === evidence.key))
+            throw new ToolError(`candidate ${i}: this proposal authorization already has a task`);
+          proposalKeys.add(evidence.key);
+        }
+        if (s.proposal_gate && n.covers_findings?.length === 1 && supersedes.length)
+          throw new ToolError(`candidate ${i}: route existing repair ${supersedes[0].id} or bundle related Must Fixes`);
+        return { fresh: n, supersedes, evidence };
       });
       // one finding, one proposal: coversCheck ran against the state before any proposal exists, so two proposals
       // naming the same finding would both pass it and leave two open tasks for it (and two claims on one task to supersede)
@@ -3900,7 +3982,14 @@ export function registerImplTools(tools, H) {
           return p.task;
         }
         const n = p.fresh;
-        const checks = n.ac_refs.map((r) => s.acs.find((a) => a.ac === r)?.check).filter((c) => c && (!multi(s) || checkRepo(c.cmd) === n.repo));
+        const checks = n.ac_refs.flatMap((r) => {
+          const a = s.acs.find((x) => x.ac === r);
+          return a?.check && (!multi(s) || checkRepo(a.check.cmd) === n.repo) ? [{ ac: r, cmd: a.check.cmd }] : [];
+        });
+        if (p.evidence.check) {
+          const { claim, ...check } = p.evidence.check;
+          if (!checks.some(({ cmd }) => cmd === check.cmd)) checks.push(check);
+        }
         const t = addTask(s, {
           title: n.title,
           plan_step: n.plan_step ? String(n.plan_step) : null,
@@ -3908,10 +3997,9 @@ export function registerImplTools(tools, H) {
           depends_on: [...new Set(n.depends_on ?? [])],
           ac_refs: n.ac_refs,
           // a lane runs only checks of its own repo (a workspace run): an AC checked in another repo stays a merge-time check
-          local_checks: n.ac_refs.flatMap((r) => {
-            const a = s.acs.find((x) => x.ac === r);
-            return a?.check && (!multi(s) || checkRepo(a.check.cmd) === n.repo) ? [{ ac: r, cmd: a.check.cmd }] : [];
-          }),
+          local_checks: checks,
+          ...(s.proposal_gate ? { proposal: n } : {}),
+          ...(p.evidence.key ? { proposal_key: p.evidence.key } : {}),
           attest_only: checks.length === 0,
           source: "proposed",
           ...(multi(s) ? { repo: n.repo } : {}),
@@ -5506,6 +5594,16 @@ export function registerImplTools(tools, H) {
         preexisting,
         merge_checks: (r.merge_checks ?? []).map((c) => internEnv(s, { ...c, ac: c.ac, cmd: c.cmd, exit: c.exit })),
         local_checks: (r.local_checks ?? []).map((c) => internEnv(s, { ...c, task_id: c.task_id, ac: c.ac, cmd: c.cmd, exit: c.exit, ...(c.delta_ok ? { delta_ok: true } : {}) })),
+        ...(s.proposal_gate ? { failed_approved_checks: failing.flatMap(({ ac, cmd }) => {
+          const verificationIndex = s.verification.findIndex((check) => check.cmd === cmd);
+          const checks = [];
+          if (verificationIndex !== -1)
+            checks.push({ claim: Orb.commandClaim(cmd), ac: null, cmd, ...(deltas.has(cmd) ? { delta_of: verificationIndex } : {}) });
+          if (s.acs.some((criterion) => criterion.ac === ac && criterion.check?.cmd === cmd))
+            checks.push({ claim: ac, ac, cmd });
+          return checks;
+        }).filter((check, index, checks) => checks.findIndex((entry) =>
+          entry.claim === check.claim && entry.cmd === check.cmd) === index) } : {}),
         all_checks_passed: allPassed,
         deferred_merge_checks: [...(wave.merge_assigned.deferred_merge_checks ?? []), ...lateDeferred],
         seq: wave.merge_assigned.seq ?? 0, // the changes this merge ran with (unverified())
@@ -6125,7 +6223,7 @@ export function registerImplTools(tools, H) {
         }
       }
       const discretionary = !noReview ? GM.discretionaryFindings(gs,
-        Math.max(0, (s.discretionary_wave_budget ?? 0) - (wave.gate?.discretionary ?? []).filter((entry) => entry.task_id).length),
+        Math.max(0, (s.proposal_gate ? 0 : s.discretionary_wave_budget ?? 0) - (wave.gate?.discretionary ?? []).filter((entry) => entry.task_id).length),
         new Set(gs.findings.filter((f) => findingOwner(s, f.id)).map((f) => f.id)),
         new Set(gs.findings.filter((f) => !findingChecks[f.id] || (multi(s) && !repoForFinding(f.id))).map((f) => f.id))) : [];
       for (const entry of discretionary.filter(({ disposition }) => disposition === "scheduled")) {
@@ -6214,7 +6312,7 @@ export function registerImplTools(tools, H) {
     const noStart = () => {
       const stuck = openTasks(s).map((t) => `${t.id} waits on ${blockersOf(s, t).map((b) => `${b.task_id} (${b.status})`).join(", ") || "nothing"}`);
       const t = openTasks(s).find((x) => x.status !== "active");
-      return `resolve_task ${JSON.stringify({ run_id: s.run_id, task_id: t?.id ?? "<task>", resolution: "waived", reason: "<why>" })} (or superseded_by a task that can start), or route_wave with a {new:{title, ac_refs, rationale}} proposal: no open task can start (${stuck.slice(0, 6).join("; ")})`;
+      return `resolve_task ${JSON.stringify({ run_id: s.run_id, task_id: t?.id ?? "<task>", resolution: "waived", reason: "<why>" })} (or superseded_by a task that can start), or route_wave with an authorized repair proposal: no open task can start (${stuck.slice(0, 6).join("; ")})`;
     };
     if (!w) {
       if (!openTasks(s).length) return [verifyHint(emptyWave(s))];
@@ -6295,7 +6393,7 @@ export function registerImplTools(tools, H) {
       ...(w.gate.status !== "OPEN"
         ? [`record_wave_gate {"run_id":"${s.run_id}"} again once the wave ${w.n} gate can open: it is ${w.gate.status}${(w.gate.reasons ?? []).length ? ` (${w.gate.reasons.slice(0, 3).join("; ")})` : ""} and no task is open, so settle it on the gate run first${s.gate_run_id ? ` (next_action {"run_id":"${s.gate_run_id}"}: adjudicate, attest, finish its lanes)` : ""}`]
         : []),
-      ...(!mergeClean || w.gate.status === "OPEN" ? [`route_wave with a {new:{title, ac_refs, rationale}} proposal for the fix: ${blockers[0] ?? "the run cannot complete"}, and no task is open to fix it`] : []),
+      ...(!mergeClean || w.gate.status === "OPEN" ? [`route_wave with a proposal backed by failed_check, covers_findings, or an attended operator_decision: ${blockers[0] ?? "the run cannot complete"}, and no task is open to fix it`] : []),
     ];
   }
 
@@ -6335,6 +6433,7 @@ export function registerImplTools(tools, H) {
         plan_path: s.plan_path ?? null,
         repo: multi(s) ? null : repoPath(s),
         pause: s.pause ?? null,
+        ...(s.proposal_gate ? { proposal_gate: s.proposal_gate } : {}),
         deferred_known_issues: s.deferred_known_issues ?? [],
         replan_after: OR.replanAfterOf(s),
         replan,
@@ -6368,6 +6467,7 @@ export function registerImplTools(tools, H) {
           ...(t.resolution ? { resolution: t.resolution } : {}),
           ...(resolvedTo(s, t) ? { resolved_to: resolvedTo(s, t) } : {}),
           ...(t.review_rule ? { review_rule: t.review_rule, review_discoveries: t.review_discoveries ?? [] } : {}),
+          ...(t.proposal?.operator_decision ? { operator_decision: t.proposal.operator_decision } : {}),
           ...(t.protected_edits?.length ? { protected_edits: t.protected_edits } : {}),
           ...(t.repros?.some((r) => r.retirement) ? { retired_repros: t.repros.filter((r) => r.retirement).map(({ id, retirement }) => ({ id, retirement })) } : {}),
           ...(reproCounts(t) ? { repros: reproCounts(t) } : {}),
@@ -6402,7 +6502,10 @@ export function registerImplTools(tools, H) {
           picked: w.task_ids,
           merge_only: w.route?.merge_only === true,
           lanes: w.lanes,
-          merge: w.merge ? { head_sha: w.merge.head_sha, merged: w.merge.merged, conflicts: w.merge.conflicts.length, all_checks_passed: w.merge.all_checks_passed } : null,
+          merge: w.merge ? { head_sha: w.merge.head_sha, merged: w.merge.merged, conflicts: w.merge.conflicts.length, all_checks_passed: w.merge.all_checks_passed,
+            ...(s.proposal_gate ? { failed_approved_checks: (w.merge.failed_approved_checks ?? []).map(({ claim, cmd }) =>
+              ({ claim, ...(multi(s) ? { repo: checkRepo(cmd) } : {}) })) } : {}),
+          } : null,
           // the assigned merge's output dir (merge.pid lives there) and result file: a worker that is still running writes them
           ...(w.merge_assigned ? { merge_assigned: { out_dir: w.merge_assigned.out_dir, result_path: w.merge_assigned.result_path, assigned_at: w.merge_assigned.assigned_at, command: launchCommand(s, w.merge_assigned.launch_spec ?? w.merge_assigned.command) } } : {}),
           ...(w.route?.verify ? { verify: w.route.verify } : {}),
@@ -6672,7 +6775,7 @@ export function registerImplTools(tools, H) {
       properties: {
         run_id: { type: "string" }, expected_revision: { type: "integer" }, repo: { type: "string" },
         finding_id: { type: "string" }, known_issue_id: { type: "string" }, reason: { type: "string" },
-        trigger: { type: "string" }, consequence: { type: "string" }, owner: { type: "string" }, evidence: { type: "string" },
+        trigger: { type: "string" }, consequence: { type: "string" }, signal: { type: "string" }, owner: { type: "string" }, evidence: { type: "string" },
       },
     },
     run(params) {
@@ -6688,8 +6791,16 @@ export function registerImplTools(tools, H) {
       }
       const repo = multi(s) ? params.repo : SOLO;
       if (!repoIds(s).includes(repo)) throw new ToolError("name the repo that holds the known issue");
-      const file = `.claude/specs/${s.slug}.known-issues.md`;
+      const file = s.proposal_gate
+        ? path.join(path.dirname(s.plan_path), `${s.slug}.known-issues.md`)
+        : `.claude/specs/${s.slug}.known-issues.md`;
+      if (s.proposal_gate) {
+        const text = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "";
+        if (!knownIssuePresent(text, params.known_issue_id))
+          throw new ToolError(`write ${params.known_issue_id} to ${file} before linking it`);
+      }
       const entry = { repo, file, finding_id: view.id, known_issue_id: params.known_issue_id,
+        ...(s.proposal_gate ? { signal: H.requireString(params.signal ?? "unknown", "signal", { max: 2000 }) } : {}),
         ...Object.fromEntries(["reason", "trigger", "consequence", "owner", "evidence"].map((field) =>
           [field, H.requireString(params[field], field, { max: 2000 })])) };
       const issues = s.deferred_known_issues ??= [];
@@ -6850,6 +6961,9 @@ export function registerImplTools(tools, H) {
     const resolvedRow = (t) => `- ${t.id} ${t.title}: ${t.resolution.kind}${t.resolution.by_task ? ` ${t.resolution.by_task}` : ""}${t.resolution.reason ? ` — ${t.resolution.reason}` : ""}${chainEnd(t)}`;
     const byOperator = s.tasks.filter((t) => t.resolution && !t.resolution.auto);
     if (byOperator.length) md.push("", "## Resolved by operator (resolve_task; no lane ran)", "", ...byOperator.map(resolvedRow));
+    const selected = s.tasks.filter((t) => t.proposal?.operator_decision);
+    if (selected.length) md.push("", "## Work selected by the operator", "", ...selected.map((t) =>
+      `- ${t.id} ${t.title} (${t.proposal.operator_decision.decision_ref}) — ${t.proposal.operator_decision.reason}`));
     const autoClosed = s.tasks.filter((t) => t.resolution?.auto && !isClosed(t));
     if (autoClosed.length) md.push("", "## Closed by the gate (finding attested FIXED on the merged head; no lane ran)", "", ...autoClosed.map(resolvedRow));
     const withAnother = s.tasks.filter((t) => t.resolution?.auto && isClosed(t));
@@ -6926,7 +7040,7 @@ export function registerImplTools(tools, H) {
     if (s.deferred_known_issues?.length) {
       md.push("", "## Deferred known issues", "");
       for (const issue of s.deferred_known_issues) {
-        md.push(`- ${issue.known_issue_id} (${issue.finding_id}, ${issue.file}): ${issue.reason}. Trigger: ${issue.trigger}. Consequence: ${issue.consequence}. Owner: ${issue.owner}. Evidence: ${issue.evidence}`);
+        md.push(`- ${issue.known_issue_id} (${issue.finding_id}, ${issue.file}): ${issue.reason}. Trigger: ${issue.trigger}. Consequence: ${issue.consequence}.${issue.signal ? ` Signal: ${issue.signal}.` : ""} Owner: ${issue.owner}. Evidence: ${issue.evidence}`);
       }
     }
     const file = sr(s, "report.md");
