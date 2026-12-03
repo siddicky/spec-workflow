@@ -45,7 +45,8 @@ test("C-2 the child exits non-zero with every test passing", { skip: SKIP }, (t)
   assert.equal(r.status, 1, r.all);
   assert.deepEqual(credited(r.out), [], r.all);
   assert.deepEqual(failed(r.out), AC5, r.all);
-  assert.match(r.out, /P-5\.1 FAILED rule 1:/);
+  assert.match(r.out, /P-5\.1 FAILED rule 1: the child exited [1-9]/);
+  assert.doesNotMatch(r.out, /FAILED rule [234]:/); // the run was clean apart from the exit status
   pinRan(t, "C-2");
 });
 
@@ -53,7 +54,10 @@ test("C-3 a failing pin test", { skip: SKIP }, (t) => {
   const r = runAc5("ac5-failing.mjs");
   assert.equal(r.status, 1, r.all);
   assert.deepEqual(credited(r.out), [], r.all);
-  assert.match(r.out, /P-5\.3 FAILED rule 1:/); // a failing test makes node exit non-zero, which rule 1 reads first
+  // A failing test also makes node exit non-zero; the runner reads the summary first, so the rule reported is rule 2 and no pin reports rule 1.
+  assert.deepEqual(failed(r.out), AC5, r.all);
+  assert.match(r.out, /P-5\.3 FAILED rule 2: summary counts failed 1, cancelled 0, skipped 0, todo 0/);
+  assert.doesNotMatch(r.out, /FAILED rule 1:/);
   pinRan(t, "C-3");
 });
 
@@ -61,7 +65,8 @@ test("C-4 a skipped pin test", { skip: SKIP }, (t) => {
   const r = runAc5("ac5-skipped.mjs");
   assert.equal(r.status, 1, r.all);
   assert.deepEqual(credited(r.out), [], r.all);
-  assert.match(r.out, /P-5\.3 FAILED rule 2:/);
+  assert.match(r.out, /P-5\.3 FAILED rule 2: summary counts failed 0, cancelled 0, skipped 1, todo 0/);
+  assert.doesNotMatch(r.out, /FAILED rule [134]:/);
   pinRan(t, "C-4");
 });
 
@@ -69,7 +74,8 @@ test("C-5 a todo pin test", { skip: SKIP }, (t) => {
   const r = runAc5("ac5-todo.mjs");
   assert.equal(r.status, 1, r.all);
   assert.deepEqual(credited(r.out), [], r.all);
-  assert.match(r.out, /P-5\.3 FAILED rule 2:/);
+  assert.match(r.out, /P-5\.3 FAILED rule 2: summary counts failed 0, cancelled 0, skipped 0, todo 1/);
+  assert.doesNotMatch(r.out, /FAILED rule [134]:/);
   pinRan(t, "C-5");
 });
 
@@ -115,7 +121,7 @@ test("C-9 --repros with a missing file", { skip: SKIP }, (t) => {
 test("C-10 --repros with an empty file", { skip: SKIP }, (t) => {
   const r = runner(["--repros", fx("repro-empty.mjs")]);
   assert.equal(r.status, 1, r.all);
-  assert.match(r.out, /repro-empty\.mjs/);
+  assert.match(r.out, /repro-empty\.mjs: no tests ran/); // only the "tests at least 1" check trips, not the marker count
   pinRan(t, "C-10");
 });
 

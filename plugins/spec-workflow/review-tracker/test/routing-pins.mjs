@@ -118,11 +118,13 @@ const countsAllZero = (run) => run.summary !== null && ZERO_COUNTS.every((k) => 
 
 // IC-6. Rules 1 and 2 are about the run and fail every pin; rules 3 and 4 are about the pin.
 function creditPins(run, ids) {
+  // A child killed or timed out has no status and no trustworthy summary: rule 1. Otherwise the summary is read first, so a failing
+  // test (which also makes the child exit non-zero) is reported as rule 2 and rule 1 names only an exit status the tests did not cause.
   let global = null;
-  if (run.status !== 0) global = { rule: 1, why: `the child exited ${run.status === null ? "without a status (killed or timed out)" : run.status}` };
+  if (run.status === null) global = { rule: 1, why: "the child exited without a status (killed or timed out)" };
   else if (!countsAllZero(run)) {
     global = { rule: 2, why: run.summary === null ? "no test:summary event" : `summary counts ${ZERO_COUNTS.map((k) => `${k} ${run.summary.counts?.[k]}`).join(", ")} (all must be 0)` };
-  }
+  } else if (run.status !== 0) global = { rule: 1, why: `the child exited ${run.status}` };
   return ids.map((id) => {
     if (global) return { id, ok: false, ...global };
     const named = topPasses(run).filter((e) => e.name.startsWith(`${id} `)).length;
