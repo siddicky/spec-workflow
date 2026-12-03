@@ -245,10 +245,13 @@ export function exportExperiment(root) {
     if (snapshot) diagnostics.push({ status: "invalid_snapshot", reason: "snapshot state/artifacts missing" });
     return false;
   };
-  const histories = fs.existsSync(runsDir) ? fs.readdirSync(runsDir).sort().map((id) => fs.readdirSync(path.join(runsDir, id)).filter((f) => f.endsWith(".json")).map((f) => read(path.join(runsDir, id, f))).filter(validSnapshot).sort((a,b) => a.state.revision - b.state.revision || a.captured_at.localeCompare(b.captured_at))) : [];
+  // Each run directory and the observations directory are read on their own: one unreadable input is a diagnostic and blanks only what depends on it.
+  const guarded = (file, load, fallback) => { try { return load(); } catch (e) { diagnostics.push({ path: file, status: "unreadable", reason: e.message }); return fallback; } };
+  const histories = guarded(runsDir, () => fs.existsSync(runsDir) ? fs.readdirSync(runsDir).sort() : [], []).map((id) => guarded(path.join(runsDir, id), () =>
+    fs.readdirSync(path.join(runsDir, id)).filter((f) => f.endsWith(".json")).map((f) => read(path.join(runsDir, id, f))).filter(validSnapshot).sort((a,b) => a.state.revision - b.state.revision || String(a.captured_at ?? "").localeCompare(String(b.captured_at ?? ""))), []));
   const runs = histories.filter((h) => h.length).map((h) => h.at(-1).state);
   const obsDir = path.join(root, "observations");
-  const observations = fs.existsSync(obsDir) ? fs.readdirSync(obsDir).filter((f) => f.endsWith(".json")).map((f) => read(path.join(obsDir, f))).filter(Boolean).sort((a,b) => a.recorded_at.localeCompare(b.recorded_at)) : [];
+  const observations = guarded(obsDir, () => fs.existsSync(obsDir) ? fs.readdirSync(obsDir).filter((f) => f.endsWith(".json")).map((f) => read(path.join(obsDir, f))).filter((o) => o !== null && typeof o === "object").sort((a,b) => String(a.recorded_at ?? "").localeCompare(String(b.recorded_at ?? ""))) : [], []);
   const calls = new Map();
   const blobStatus = new Map();
   const archiveBlob = (a) => {
