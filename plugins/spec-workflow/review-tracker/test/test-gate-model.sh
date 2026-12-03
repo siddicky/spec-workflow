@@ -21,6 +21,7 @@
 # Usage: zsh test-gate-model.sh      (isolated under /tmp/rt-gate-model; lives OUTSIDE it)
 set -u
 TD=${RT_TD:-${0:A:h}}
+export SPEC_ROUTING=${SPEC_ROUTING:-off}   # routing tests must never reach TypeSafe (model-routing plan step 2)
 export REVIEW_TRACKER_COMPANION_ROOT=${REVIEW_TRACKER_COMPANION_ROOT:-$TD/../companions}
 NODE=${NODE:-$(command -v node || ls -d $HOME/.nvm/versions/node/*/bin/node 2>/dev/null | tail -1)}
 export SERVER=${SERVER:-$TD/../server}
