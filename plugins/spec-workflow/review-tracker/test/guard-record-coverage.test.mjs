@@ -172,7 +172,7 @@ function sandbox() {
     walk("");
     return out;
   };
-  return { root, repo, outside, specs, S, tracker, model, modelDir, record, maintain, commit, head, calls, clearCalls, evidenceRoot, attempts, result, kiFile, guardsFile, status, setStatus, section, plant, snapshot, done: () => fs.rmSync(root, { recursive: true, force: true }) };
+  return { root, repo, outside, specs, S, tracker, env, model, modelDir, record, maintain, commit, head, calls, clearCalls, evidenceRoot, attempts, result, kiFile, guardsFile, status, setStatus, section, plant, snapshot, done: () => fs.rmSync(root, { recursive: true, force: true }) };
 }
 
 // A test-only preload that stands in for a pinned checker that says `holds`: the runner (tlc-check.sh) is not run; its evidence files
@@ -696,4 +696,84 @@ test("P-2.6 each drift kind on its own fixture after a planted pass: --check is 
       assert.ok(s.status("KI-1").startsWith("guard stale"), `${kind}: ${s.status("KI-1")}`);
     });
   }
+});
+
+// ===================================================================================================================
+// An input file that cannot be read (operator ruling 2026-12-03): every file the recorder hashes or parses before the attempt is
+// saved. Each case plants a credited pass with Status `guarded 2026-11-01`, makes one input unreadable (chmod 000, under os.tmpdir()),
+// records, and expects a blocked attempt whose reason names the file and the error, the runner not called, and the Status demoted.
+// Root reads through chmod 000, so the cases are skipped only when running as root.
+// ===================================================================================================================
+
+const AS_ROOT = typeof process.getuid === "function" && process.getuid() === 0;
+const GUARDED_BEFORE = "guarded 2026-11-01";
+
+// make `target` unreadable for the rest of the test; its mode is restored before the sandbox is removed
+function lockOut(t, s, target) {
+  const mode = fs.statSync(target).mode & 0o777;
+  fs.chmodSync(target, 0o000);
+  t.after(() => { fs.chmodSync(target, mode); s.done(); });
+}
+
+function assertBlockedOnInput(s, r, reason) {
+  assert.equal(r.rc, 2, r.err);
+  assert.doesNotMatch(r.err, /internal error/);
+  assert.match(r.err, new RegExp(`^guard-record: KI-1 blocked: ${reason.replace(/[^\w]/g, "\\$&")}$`, "m"));
+  assert.equal(s.attempts("KI-1").length, 2, "the blocked attempt is saved after the planted pass");
+  const res = s.result("KI-1");
+  assert.equal(res.outcome, "blocked");
+  assert.equal(res.reason, reason);
+  assertNotRun(s, "KI-1");
+  assert.equal(s.status("KI-1"), `guard blocked ${today()} (last pass 2026-11-01)`);
+  assert.ok(s.section("KI-1").split("\n").includes(`- Reason: ${reason}`), s.section("KI-1"));
+}
+
+function inputCase(title, run) {
+  test(title, { skip: AS_ROOT && "chmod 000 does not stop root" }, (t) => {
+    const s = sandbox();
+    s.model("KI-1");
+    s.plant("KI-1");
+    s.setStatus("KI-1", GUARDED_BEFORE);
+    run(t, s);
+  });
+}
+
+inputCase("an unreadable Coverage.json: --check records blocked `Coverage.json cannot be read: EACCES`, never an internal error", (t, s) => {
+  lockOut(t, s, path.join(s.modelDir("KI-1"), "Coverage.json"));
+  assertBlockedOnInput(s, s.record("KI-1", ["--check"]), "Coverage.json cannot be read: EACCES");
+});
+
+for (const f of ["Rules.tla", "Normal.cfg", "Broken.cfg", "Property.md", "Checkout.tla"]) {
+  inputCase(`an unreadable model file ${f} records blocked \`${f} cannot be read: EACCES\` and demotes guarded`, (t, s) => {
+    lockOut(t, s, path.join(s.modelDir("KI-1"), f));
+    assertBlockedOnInput(s, s.record("KI-1"), `${f} cannot be read: EACCES`);
+  });
+}
+
+inputCase("an unreadable model directory records blocked with the directory named and demotes guarded", (t, s) => {
+  const dir = s.modelDir("KI-1");
+  lockOut(t, s, dir);
+  assertBlockedOnInput(s, s.record("KI-1", ["--check"]), `model directory ${dir} cannot be read: EACCES`);
+});
+
+inputCase("an unreadable tracker file records blocked `tracker.json cannot be read: EACCES` and demotes guarded", (t, s) => {
+  lockOut(t, s, s.tracker);
+  assertBlockedOnInput(s, s.record("KI-1", ["--check"]), "tracker.json cannot be read: EACCES");
+});
+
+inputCase("an unreadable spec on a commit-bound recording records blocked `demo.md cannot be read: EACCES` and demotes guarded", (t, s) => {
+  lockOut(t, s, path.join(s.specs, "demo.md"));
+  const r = spawnSync("node", [RECORD, s.specs, "demo", "KI-1", s.modelDir("KI-1"), "--commit", s.S], { encoding: "utf8", env: s.env() });
+  assertBlockedOnInput(s, { rc: r.status, out: r.stdout, err: r.stderr }, "demo.md cannot be read: EACCES");
+});
+
+inputCase("an entry dir whose attempts cannot be listed: not recorded, exit 2, no internal error, and guarded is still demoted", (t, s) => {
+  const entry = s.evidenceRoot("KI-1");
+  lockOut(t, s, entry);
+  const r = s.record("KI-1", ["--check"]);
+  assert.equal(r.rc, 2, r.err);
+  assert.doesNotMatch(r.err, /internal error/);
+  assert.match(r.err, /^guard-record: not recorded: demo\.guards\.evidence\/KI-1 cannot be read: EACCES; no attempt was recorded$/m);
+  assert.deepEqual(s.calls(), []);
+  assert.equal(s.status("KI-1"), `guard blocked ${today()} (last pass 2026-11-01)`);
 });
