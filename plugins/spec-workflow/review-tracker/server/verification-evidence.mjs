@@ -75,8 +75,8 @@ export async function runEvidence({ stateDir, repo, executionId, deployment, fea
         ...(step.artifact_path !== undefined ? { artifact_path: step.artifact_path } : {}),
       });
     } catch (err) {
-      result.steps.push({ name: step.name, claim, kind: step.kind, phase: step.phase, outcome: "blocked", reason: err.message });
-      result.problems.push(`evidence step ${step.name}: ${err.message}`);
+      result.steps.push({ name: step.name, claim, kind: step.kind, phase: step.phase, outcome: "blocked", reason: "the check could not run" });
+      result.problems.push(`evidence step ${step.name}: the check could not run`);
       continue;
     }
     result.receipts.push(receipt);

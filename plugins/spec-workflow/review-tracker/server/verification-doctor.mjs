@@ -83,7 +83,7 @@ export async function doctor({ stateDir, repo, launchRepo, executionId, deployme
   for (const service of services) {
     let rows;
     try { rows = await psRows(dir, project, service); }
-    catch (err) { return fail("ownership", `compose ps for service ${service} failed: ${err.message}`); }
+    catch { return fail("ownership", `compose ps for service ${service} failed`); }
     if (!rows.length) return fail("ownership", `service ${service} has no container in project ${project}`);
     for (const row of rows) {
       const label = labelsOf(row)[PROJECT_LABEL];
@@ -98,7 +98,7 @@ export async function doctor({ stateDir, repo, launchRepo, executionId, deployme
   }
   let fresh;
   try { fresh = snapshot([launchRepo]); }
-  catch (err) { return fail("revision", `the worktree cannot be snapshotted: ${err.message}`); }
+  catch { return fail("revision", "the worktree cannot be snapshotted"); }
   for (const [where, info] of [["the deployment", deployment], ["deployment.json", stored]]) {
     if (info.source?.digest !== fresh.digest) return fail("revision", `the worktree no longer matches ${where}'s source digest (a file changed after launch)`);
   }
@@ -132,9 +132,9 @@ export async function doctor({ stateDir, repo, launchRepo, executionId, deployme
         deployment_id: id, claim, service: step.service, argv: step.argv, expected: step.expected, observation: step.observation,
         ...(step.timeout_sec !== undefined ? { timeout_sec: step.timeout_sec } : {}), ...(step.level !== undefined ? { level: step.level } : {}),
       });
-    } catch (err) {
-      steps.push({ name: step.name, claim, outcome: "blocked", reason: err.message });
-      return fail("readiness", `doctor step ${step.name}: ${err.message}`);
+    } catch {
+      steps.push({ name: step.name, claim, outcome: "blocked", reason: "the check could not run" });
+      return fail("readiness", `doctor step ${step.name}: the check could not run`);
     }
     steps.push({ name: step.name, claim, outcome: receipt.outcome, evidence_id: receipt.evidence_id, ...(receipt.reason ? { reason: receipt.reason } : {}) });
     if (receipt.outcome !== "verified") return fail("readiness", `doctor step ${step.name} was ${receipt.outcome}${receipt.reason ? `: ${receipt.reason}` : ""}`);

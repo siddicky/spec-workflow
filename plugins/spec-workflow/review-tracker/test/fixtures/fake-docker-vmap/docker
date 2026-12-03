@@ -271,7 +271,7 @@ const inject = (service) => {
 
 if (!SERVICE_SUBS.has(sub)) {
   // project-wide: config, up, ps, down
-  inject(undefined);
+  inject(sub === "ps" ? positional.find((a, i) => !/^--(format|filter|status)$/.test(after[after.indexOf(a) - 1] ?? "")) : undefined);
   if (sub === "config") done(entry, 0, JSON.stringify(modelOf()));
   if (sub === "ps") {
     const unhealthy = keyed(control.unhealthy, project) ?? [];
