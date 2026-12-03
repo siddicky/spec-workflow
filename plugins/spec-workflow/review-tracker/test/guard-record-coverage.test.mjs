@@ -882,3 +882,16 @@ test("F-005 a registry resynced after the credited pass is the new baseline: --c
   assert.equal(res.reason, "unpinned checker");
   assert.deepEqual(res.coverage.report, []);
 });
+
+test("P-10.3 a later pass whose covered ranges are only reordered keeps the earlier pass superseded; a changed range still makes it stale", () => {
+  const first = synthetic("pass");
+  const a = first.coverage.items[0];
+  const b = { ...a, synced_sha256: "h3", head_sha256: "h3", head_line: 7 };
+  first.coverage = { ...first.coverage, items: [a, b] };
+  const reordered = synthetic("pass");
+  reordered.coverage = { ...reordered.coverage, items: [b, a] };
+  assert.ok(renderSection("KI-1", [first, reordered]).split("\n").includes(`  - ${first.attempt} pass superseded`));
+  const changed = synthetic("pass");
+  changed.coverage = { ...changed.coverage, items: [{ ...b, head_sha256: "h9" }, a] };
+  assert.ok(renderSection("KI-1", [first, changed]).split("\n").includes(`  - ${first.attempt} pass stale`));
+});
