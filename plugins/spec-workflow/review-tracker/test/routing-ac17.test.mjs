@@ -292,5 +292,32 @@ test("P-17.5 a new fix after an older FIXED awaits attestation again; a finding 
   const control = delta(log, () => c.assign("codex"));
   assert.equal(control.requests, 0);
   assert.equal(lastDecision(c, "codex", 2).fixed, `attests ${cFirst}`);
+  // cycle 2: codex's CRITICAL is fixed in-session and attested FIXED by claude-blind on snapshot A; gate_status then records
+  // snapshot B (the plan edited) in the same cycle, so the attestation is stale and must be repeated on B (gate model: stale_critical)
+  const stagedStale = (name, routing, severity, edited) => {
+    const r = new Review(name, { routing }).toCycle(2);
+    const id = r.find("codex", severity, `${severity} defect`);
+    r.adopt(id);
+    r.fix(id);
+    r.attest(id, "claude-blind");
+    if (edited) {
+      r.edit();
+      run("gate_status", { run_id: r.id, snapshot: sha(r.plan), artifact_path: r.plan });
+    }
+    return { r, id };
+  };
+  const { r: sr, id: sid } = stagedStale("p176-stale", "live", "CRITICAL", true);
+  const { r: soff } = stagedStale("p176-stale-off", "off", "CRITICAL", true);
+  const g = run("gate_status", { run_id: sr.id });
+  assert.match(JSON.stringify(g.reasons), /re-attest on the gated revision/, "the staged attestation is stale on the gated revision");
+  const staleRun = delta(log, () => sr.assign("codex"));
+  assert.equal(staleRun.requests, 0);
+  assert.equal(lastDecision(sr, "codex", 2).fixed, `attests ${sid}`);
+  assert.equal(norm(staleRun.value.command, sr), norm(soff.assign("codex").command, soff));
+  // control: the attestation on the gated revision itself is not stale, so nothing awaits and codex is routed
+  const { r: sfresh } = stagedStale("p176-fresh", "live", "CRITICAL", false);
+  const freshRouted = delta(log, () => sfresh.assign("codex"));
+  assert.equal(freshRouted.requests, 1);
+  assert.equal(lastDecision(sfresh, "codex", 2).fixed, undefined);
   pinRan(t, "P-17.5");
 });

@@ -2075,8 +2075,8 @@ function planDiffstat(state) {
 
 // Open findings of the ledger: not ADJUDICATED-INVALID or STALE, and not shown resolved by the gate model (IC-8).
 const openViews = (state) => G.defectViews(state).filter((d) => !d.dismissed && !d.resolved);
-// PD-7: ADOPTED findings whose latest fix awaits an attestation (the tracker's own rule for who may attest it).
-const awaitingViews = (state) => G.defectViews(state).filter((d) => d.disposition === "ADOPTED" && d.fix_landed && !d.fix_attestation);
+// PD-7: ADOPTED findings whose latest fix awaits an attestation (the tracker's own rule for who may attest it), and CRITICALs whose FIXED attestation is on a superseded gated revision (re-attest).
+const awaitingViews = (state) => { const stale = new Set(G.gateHolds(state).stale_critical.map((d) => d.id)); return G.defectViews(state).filter((d) => d.disposition === "ADOPTED" && d.fix_landed && (!d.fix_attestation || stale.has(d.id))); };
 
 // The tier a lane's review ran in `cycle`: the tier of the last decision recorded for an attempt that ran. An attempt closed as
 // abandoned (a forced re-assignment, abandon_lane) or dead never counts: its tier is not what the lane ran. A lane with no such
