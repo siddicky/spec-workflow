@@ -8,7 +8,12 @@
 //   <specs>/<slug>.known-issues.md      the entry's Status cell, and nothing else in the file
 //
 // Usage:
-//   node guard-record.mjs <specs-dir> <slug> <KI-n> <model-dir> <tracker-file> [<fix-slug>]
+//   node guard-record.mjs <specs-dir> <slug> <KI-n> <model-dir> (<tracker-file> | --commit <sha> | --commit <alias>=<sha> ...)
+//       [<fix-slug>] [--check] [--approve-property <token>] [--run-replay]
+//     Options may appear anywhere after <model-dir>. With --commit no tracker file is read: the spec <slug>.md must be approved
+//     (line 2 `> Status: APPROVED by user`) and each commit an ancestor of its repo's HEAD; a bare --commit binds the repo that
+//     holds <specs-dir>, <alias>=<sha> a repo of the nearest workspace (.spec-workspace.json). result.json records bound_by
+//     `commit` or `build`. --check, --approve-property and --run-replay are parsed and kept, and change nothing yet.
 //     <fix-slug> defaults to <slug>-ki-<n>. The checker runs with pin id P-<n>.1 on <model-dir> as given.
 //
 // Result of an attempt (exit code):
@@ -33,6 +38,7 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
+import { ALIAS_RE, WorkspaceError, findWorkspace, workspaceRepos } from "../../../review-tracker/server/workspace.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const RUNNER = path.join(HERE, "tlc-check.sh");
@@ -646,10 +652,13 @@ const configHashes = (modelDir) => {
 const git = (cwd, args) => spawnSync("git", args, { cwd, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
 const SPECS_PREFIX = ".claude/specs/";
 
+// an own property of o, never an inherited one (an alias such as __proto__ or constructor is plain data)
+const own = (o, k) => (o && typeof o === "object" && Object.hasOwn(o, k) ? o[k] : undefined);
+
 // the run's repos: [{alias, path, build_head}]; a workspace run (repos) lists its members in order
 function runRepos(run) {
   if (run.repos && typeof run.repos === "object" && !Array.isArray(run.repos)) {
-    return Object.entries(run.repos).map(([alias, r]) => ({ alias, path: r?.path ?? null, build_head: run.final_heads?.[alias] ?? null }));
+    return Object.entries(run.repos).map(([alias, r]) => ({ alias, path: r?.path ?? null, build_head: own(run.final_heads, alias) ?? null }));
   }
   return [{ alias: null, path: run.repo ?? null, build_head: run.final_head ?? null }];
 }
@@ -793,19 +802,117 @@ export function checkRunner({ stdout, status, signal }, pin, evidenceDir, rules,
   return { ok: true, reason: "" };
 }
 
+// ---- the arguments ----
+const USAGE = "usage: guard-record.mjs <specs-dir> <slug> <KI-n> <model-dir> (<tracker-file> | --commit <sha> | --commit <alias>=<sha> ...) [<fix-slug>] [--check] [--approve-property <token>] [--run-replay]";
+
+// <specs-dir> <slug> <KI-n> <model-dir>, then positionals and options in any order. Without --commit the positionals are
+// <tracker-file> [<fix-slug>] (today's form); with --commit there is no tracker file and at most a <fix-slug>.
+function parseArgs(argv) {
+  if (argv.length < 4) refuse(USAGE);
+  const [specsDir, slug, id, modelDir] = argv;
+  const rest = [];
+  const commits = [];
+  const options = { check: false, approveProperty: null, runReplay: false };
+  for (let i = 4; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === "--check") options.check = true;
+    else if (a === "--run-replay") options.runReplay = true;
+    else if (a === "--approve-property") {
+      if (i + 1 >= argv.length || options.approveProperty !== null) refuse(USAGE);
+      options.approveProperty = argv[++i];
+    } else if (a === "--commit") {
+      if (i + 1 >= argv.length) refuse(USAGE);
+      commits.push(argv[++i]);
+    } else rest.push(a);
+  }
+  if (!commits.length) {
+    if (rest.length < 1 || rest.length > 2) refuse(USAGE);
+    return { specsDir, slug, id, modelDir, trackerFile: rest[0], fixArg: rest[1], commits, options };
+  }
+  if (rest.length > 1) refuse(USAGE);   // a tracker file and --commit together
+  const parsed = commits.map((v) => {
+    // alias syntax is the workspace resolver's (ALIAS_RE); the sha is 7-40 hex
+    const eq = v.indexOf("=");
+    const alias = eq === -1 ? null : v.slice(0, eq);
+    const sha = eq === -1 ? v : v.slice(eq + 1);
+    if ((alias !== null && !ALIAS_RE.test(alias)) || !/^[0-9a-fA-F]{7,40}$/.test(sha)) refuse(`not a commit: ${v}`);
+    return { alias, sha: sha.toLowerCase(), given: v };
+  });
+  const aliased = parsed.filter((c) => c.alias !== null).length;
+  if (aliased && aliased !== parsed.length) refuse(USAGE);   // bare and aliased forms do not mix
+  if (!aliased && parsed.length > 1) refuse(USAGE);   // one bare commit at most
+  const seen = new Set();
+  for (const c of parsed) {
+    if (seen.has(c.alias)) refuse(`repo alias ${c.alias} is given twice`);
+    seen.add(c.alias);
+  }
+  if (rest.length === 1 && isFile(rest[0])) refuse(`${rest[0]} is a file, not a fix slug`);
+  return { specsDir, slug, id, modelDir, trackerFile: null, fixArg: rest[0], commits: parsed, options };
+}
+
+// The aliases of the nearest workspace at or above dir, as a null-prototype map (alias -> repo root), or null when there is no
+// workspace. Every workspace input (the marker's shape, its id and repos map, child repo discovery, overrides) goes through the
+// shared resolver (review-tracker/server/workspace.mjs), so the recorder accepts exactly the workspaces and aliases it accepts;
+// its WorkspaceError is a refusal, raised before anything is written or locked.
+function workspaceAliases(dir) {
+  try {
+    const root = findWorkspace(dir);
+    if (root === null) return null;
+    return Object.assign(Object.create(null), workspaceRepos(root));
+  } catch (err) {
+    if (err instanceof WorkspaceError) refuse(err.message);
+    throw err;
+  }
+}
+
+// the full commit of sha in repo, an ancestor of its HEAD, or a refusal
+function resolveCommit(repo, sha, given, where) {
+  const r = git(repo, ["rev-parse", "--verify", "--quiet", `${sha}^{commit}`]);
+  const full = r.status === 0 ? r.stdout.trim() : "";
+  if (!/^[0-9a-f]{40}$/.test(full)) refuse(`not a commit: ${given}`);
+  if (git(repo, ["merge-base", "--is-ancestor", full, "HEAD"]).status !== 0) refuse(`${full.slice(0, 8)} is not an ancestor of HEAD in ${where}`);
+  return full;
+}
+
+// A commit-bound recording: no tracker file. The spec must be approved; the run object has the tracker's shape
+// ({ repo, final_head } or { repos: {alias: {path}}, final_heads }), so the revision check and the binding are unchanged.
+function commitRun(specsDir, slug, commits) {
+  let spec = null;
+  try { spec = fs.readFileSync(path.join(specsDir, `${slug}.md`), "utf8"); } catch { /* missing: not approved */ }
+  if (spec === null || !(spec.split("\n")[1] ?? "").startsWith("> Status: APPROVED by user")) refuse(`the spec of ${slug} is not approved`);
+  if (commits[0].alias === null) {
+    const top = git(path.resolve(specsDir), ["rev-parse", "--show-toplevel"]);
+    if (top.status !== 0) refuse(`${specsDir} is not in a git repository`);
+    const repo = top.stdout.trim();
+    return { repo, final_head: resolveCommit(repo, commits[0].sha, commits[0].given, repo) };
+  }
+  const aliases = workspaceAliases(specsDir);
+  // null-prototype: an alias such as __proto__ is an own key that round-trips with its commit
+  const repos = Object.create(null);
+  const final_heads = Object.create(null);
+  for (const c of commits) {
+    const repo = aliases !== null && Object.hasOwn(aliases, c.alias) ? aliases[c.alias] : null;
+    if (!repo) refuse(`unknown repo alias ${c.alias}`);
+    repos[c.alias] = { path: repo };
+    final_heads[c.alias] = resolveCommit(repo, c.sha, c.given, c.alias);
+  }
+  return { repos, final_heads };
+}
+
 // ---- main ----
 const emptyIdentity = { mode: null, jar_sha256: null, pinned: false, tla2tools: null, runtime: null };
 
 function main(argv) {
-  if (argv.length < 5 || argv.length > 6) refuse("usage: guard-record.mjs <specs-dir> <slug> <KI-n> <model-dir> <tracker-file> [<fix-slug>]");
-  const [specsDir, slug, id, modelDir, trackerFile, fixArg] = argv;
+  const { specsDir, slug, id, modelDir, trackerFile, fixArg, commits, options } = parseArgs(argv);
   const km = /^KI-(\d+)$/.exec(id);
   if (!km) refuse(`not a known-issue id: ${id}`);
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(slug)) refuse(`not a slug: ${slug}`);
   const fixSlug = fixArg ?? `${slug}-ki-${km[1]}`;
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(fixSlug)) refuse(`not a slug: ${fixSlug}`);
+  void options;   // --check, --approve-property and --run-replay are parsed and kept; later steps give them meaning
 
-  const run = checkBuild(trackerFile, slug);
+  const run = commits.length ? commitRun(specsDir, slug, commits) : checkBuild(trackerFile, slug);
+  const boundBy = commits.length ? "commit" : "build";
   const kiFile = path.join(specsDir, `${slug}.known-issues.md`);
   let kiText;
   try { kiText = fs.readFileSync(kiFile, "utf8"); } catch { refuse(`cannot read ${kiFile}`); }
@@ -900,6 +1007,7 @@ function main(argv) {
         outcome,
         reason: reason ?? (outcome === "failed" ? parsed.outcome_line : ""),
         fix_slug: fixSlug,
+        bound_by: boundBy,
         repos: revision.repos,
         model: modelBefore,
         model_digest: sha256(JSON.stringify(modelBefore)),
