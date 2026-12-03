@@ -12,9 +12,9 @@ const hash = (b) => crypto.createHash("sha256").update(b).digest("hex");
 const json = (v) => JSON.stringify(v, null, 2) + "\n";
 const id = (v) => typeof v === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/.test(v);
 const text = (v) => typeof v === "string" && v.trim().length > 0;
-const OBSERVATIONS = ["checkpoint", "intervention", "deviation", "evaluation", "delivery", "escaped_defect"];
+const OBSERVATIONS = ["checkpoint", "intervention", "deviation", "evaluation", "delivery", "escaped_defect", "decision"];
 const moduleDir = path.dirname(fileURLToPath(import.meta.url));
-const sources = ["../../.claude-plugin/plugin.json", "../bin/study.mjs", "../../skills/spec-ralph/SKILL.md", "../../skills/spec-ralplan/SKILL.md", "../../skills/spec-flow/SKILL.md", "../companions/claude/2.1.0/scripts/claude-companion.mjs", "../companions/codex/2.1.0/scripts/codex-companion.mjs", "../companions/muse/0.3.0/scripts/muse-companion.mjs", "../companions/grok/0.3.0/scripts/grok-companion.mjs", "review-tracker.mjs", "impl.mjs", "prompts.mjs", "gate-model.mjs", "experiment.mjs", "../bin/lane-iter.mjs", "../bin/wave-merge.mjs", "../bin/check-delta.mjs"];
+const sources = ["../../.claude-plugin/plugin.json", "../bin/study.mjs", "../../skills/spec-ralph/SKILL.md", "../../skills/spec-ralplan/SKILL.md", "../../skills/spec-flow/SKILL.md", "../companions/claude/2.1.0/scripts/claude-companion.mjs", "../companions/codex/2.1.0/scripts/codex-companion.mjs", "../companions/muse/0.3.0/scripts/muse-companion.mjs", "../companions/grok/0.3.0/scripts/grok-companion.mjs", "review-tracker.mjs", "impl.mjs", "prompts.mjs", "gate-model.mjs", "experiment.mjs", "../bin/lane-iter.mjs", "../bin/wave-merge.mjs", "../bin/check-delta.mjs", "../bin/study-canonical.mjs", "../bin/study-roster.mjs", "../bin/study-candidate.mjs", "../bin/study-packet.mjs", "../bin/study-analyze.mjs"];
 // Tests may copy only the server. Missing files are explicit rather than hashing an incomplete tree as complete.
 const sourceHashes = Object.fromEntries(sources.map((file) => [file, fs.existsSync(path.join(moduleDir, file)) ? hash(fs.readFileSync(path.join(moduleDir, file))) : null]));
 
@@ -68,6 +68,8 @@ export function enrollExperiment(manifestPath, stateDir, { existingOnly = false,
     if (fs.existsSync(frozen) && fs.readFileSync(frozen, "utf8") !== content)
       throw new Error("experiment manifest differs from the frozen archive");
   } else exclusive(frozen, content);
+  // A v2 manifest (one with roster_sha256) keeps arm and study labels out of the record a run's state file carries (PD-6).
+  if (manifest.roster_sha256 !== undefined) return { manifest_sha256: hash(content), root, episode_id: manifest.episode_id };
   return { manifest_path: frozen, original_manifest_path: manifestPath, manifest_sha256: hash(content), root, study_id: manifest.study_id, episode_id: manifest.episode_id, task_id: manifest.task_id, arm: manifest.arm };
 }
 
@@ -180,12 +182,53 @@ export function captureExperiment(state, receipt = null) {
   exclusive(destination ?? path.join(root, "runs", state.run_id, `${state.revision ?? 0}-${hash(content)}.json`), content);
 }
 
-export function recordObservation(experiment, { kind, source, data, run_id = null, evidence_files = [] }) {
-  if (!experiment) throw new Error("run is not enrolled in an experiment");
+// PD-9: the basis rule shared by decisions and evaluation findings. Throws on a record that breaks it, else returns.
+export function validateBasis(record) {
+  const basis = record?.basis;
+  if (basis === "observed") {
+    const e = record.evidence;
+    if (e === undefined || e === null) throw new Error("observed basis needs evidence");
+    const isObject = typeof e === "object" && !Array.isArray(e);
+    const command = isObject && text(e.command) && Number.isInteger(e.exit_code);
+    const artifact = isObject && typeof e.artifact_sha256 === "string" && /^[0-9a-fA-F]{64}$/.test(e.artifact_sha256);
+    if (!command && !artifact) throw new Error("observed evidence needs command and integer exit_code, or a 64-hex artifact_sha256");
+  } else if (basis === "judgment") {
+    const j = record.judge;
+    if (j === undefined || j === null) throw new Error("judgment basis needs judge");
+    if (typeof j !== "object" || Array.isArray(j) || !["model", "human"].includes(j.kind) || !text(j.id)) throw new Error("judge needs kind model or human and a non-empty id");
+    if (j.model !== undefined && !text(j.model)) throw new Error("judge.model must be a non-empty string when present");
+  } else throw new Error("basis must be observed or judgment");
+}
+
+// PD-10. Nothing is recorded when this throws.
+function validateDecision(data, source) {
+  if (!text(data.type)) throw new Error("decision needs type");
+  if (!text(data.rationale)) throw new Error("decision needs rationale");
+  if (!Array.isArray(data.evidence_ids) || data.evidence_ids.some((v) => !text(v))) throw new Error("decision needs evidence_ids");
+  if (data.alternatives_rejected !== undefined && !Array.isArray(data.alternatives_rejected)) throw new Error("alternatives_rejected must be an array");
+  const by = data.decided_by;
+  if (!by || typeof by !== "object" || Array.isArray(by)) throw new Error("decision needs decided_by");
+  if (!["operator", "model", "harness"].includes(by.kind) || !text(by.id)) throw new Error("decided_by needs kind operator, model or harness and a non-empty id");
+  if (by.kind === "operator" && source !== "operator") throw new Error("operator decision must come from source operator");
+  validateBasis(data);
+  for (const k of ["task_id", "attempt_id"]) if (data[k] !== undefined && !text(data[k])) throw new Error(`${k} must be a non-empty string when present`);
+}
+
+// Everything recordObservation checks that does not need the archive. The CLI calls it before enrolling, so a refusal writes nothing.
+export function validateObservation(observation) {
+  if (!observation || typeof observation !== "object" || Array.isArray(observation)) throw new Error("observation must be a JSON object");
+  const { kind, source, data, evidence_files = [] } = observation;
   if (!OBSERVATIONS.includes(kind)) throw new Error(`kind must be one of ${OBSERVATIONS.join(", ")}`);
   if (!["operator", "external", "harness"].includes(source)) throw new Error("source must be operator, external or harness");
   if (!data || typeof data !== "object" || Array.isArray(data) || !Object.keys(data).length) throw new Error("non-empty observation data is required");
   if (!Array.isArray(evidence_files) || evidence_files.some((f) => typeof f !== "string" || !path.isAbsolute(f))) throw new Error("evidence_files must be absolute paths");
+  if (kind === "decision") validateDecision(data, source);
+}
+
+export function recordObservation(experiment, observation) {
+  if (!experiment) throw new Error("run is not enrolled in an experiment");
+  validateObservation(observation);
+  const { kind, source, data, run_id = null, evidence_files = [] } = observation;
   const event = { schema_version: 1, id: crypto.randomUUID(), recorded_at: new Date().toISOString(), run_id, kind, source, data,
     artifacts: artifacts(experiment.root, evidence_files.map((evidence_file) => ({ evidence_file })), experiment.root) };
   exclusive(path.join(experiment.root, "observations", `${event.id}.json`), json(event));
@@ -202,10 +245,13 @@ export function exportExperiment(root) {
     if (snapshot) diagnostics.push({ status: "invalid_snapshot", reason: "snapshot state/artifacts missing" });
     return false;
   };
-  const histories = fs.existsSync(runsDir) ? fs.readdirSync(runsDir).sort().map((id) => fs.readdirSync(path.join(runsDir, id)).filter((f) => f.endsWith(".json")).map((f) => read(path.join(runsDir, id, f))).filter(validSnapshot).sort((a,b) => a.state.revision - b.state.revision || a.captured_at.localeCompare(b.captured_at))) : [];
+  // Each run directory and the observations directory are read on their own: one unreadable input is a diagnostic and blanks only what depends on it.
+  const guarded = (file, load, fallback) => { try { return load(); } catch (e) { diagnostics.push({ path: file, status: "unreadable", reason: e.message }); return fallback; } };
+  const histories = guarded(runsDir, () => fs.existsSync(runsDir) ? fs.readdirSync(runsDir).sort() : [], []).map((id) => guarded(path.join(runsDir, id), () =>
+    fs.readdirSync(path.join(runsDir, id)).filter((f) => f.endsWith(".json")).map((f) => read(path.join(runsDir, id, f))).filter(validSnapshot).sort((a,b) => a.state.revision - b.state.revision || String(a.captured_at ?? "").localeCompare(String(b.captured_at ?? ""))), []));
   const runs = histories.filter((h) => h.length).map((h) => h.at(-1).state);
   const obsDir = path.join(root, "observations");
-  const observations = fs.existsSync(obsDir) ? fs.readdirSync(obsDir).filter((f) => f.endsWith(".json")).map((f) => read(path.join(obsDir, f))).filter(Boolean).sort((a,b) => a.recorded_at.localeCompare(b.recorded_at)) : [];
+  const observations = guarded(obsDir, () => fs.existsSync(obsDir) ? fs.readdirSync(obsDir).filter((f) => f.endsWith(".json")).map((f) => read(path.join(obsDir, f))).filter((o) => o !== null && typeof o === "object").sort((a,b) => String(a.recorded_at ?? "").localeCompare(String(b.recorded_at ?? ""))) : [], []);
   const calls = new Map();
   const blobStatus = new Map();
   const archiveBlob = (a) => {

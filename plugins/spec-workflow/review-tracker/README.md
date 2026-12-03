@@ -171,3 +171,7 @@ The lifecycle and container-exec operations were adapted in design from
 [Rhevin/orbstack-cursor-mcp at d708bea](https://github.com/Rhevin/orbstack-cursor-mcp/tree/d708beaff588ddabc0709b0ef1ef508ea6d29172).
 The plugin implements these operations in Node using the existing MCP
 launcher and structured Docker arguments.
+
+## Verification maps
+
+A repo can keep a separately approved verification map (`.spec-ralph/verification/manifest.json`) that drives one feature of the running application and records what it observed. `bin/verify-map.mjs` has `check`, `status`, `describe`, `run` and `cleanup`; a feature is credited only by a passing `run --approve`, and the map never touches the recipe's approval. The manifest, records, classifications and guarantees are in [verification maps](../../../docs/verification-maps.md).
