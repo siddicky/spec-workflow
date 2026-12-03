@@ -24,7 +24,7 @@ import { isDeepStrictEqual } from "node:util";
 import { fileURLToPath } from "node:url";
 import { reviewSkeleton, effortError } from "./prompts.mjs";
 import * as integrity from "./jev-integrity.mjs";
-import { jevAvailability } from "./jev.mjs";
+import { jevAvailability } from "./jev.mjs"; import * as ROUTER from "./router.mjs";
 import { globToRe, isTestPath } from "./test-paths.mjs";
 import * as GM from "./gate-model.mjs";
 import * as WS from "./workspace.mjs";
@@ -2486,7 +2486,7 @@ export function registerImplTools(tools, H) {
     ...(multi(s) ? { workspace: s.workspace, repos: Object.fromEntries(repoIds(s).map((id) => [id, { path: repoPath(s, id), base_sha: repoOf(s, id).base_sha, integration_branch: repoOf(s, id).integration_branch, setup_cmds: repoOf(s, id).setup_cmds }])) } : {}),
     caps: { wave_cap: s.wave_cap, lane_iter_cap: s.lane_iter_cap, max_lanes: s.max_lanes },
     executor: s.executor,
-    attester: s.attester,
+    attester: s.attester, routing: routingView(s),
     wave: s.wave,
     tasks: s.tasks.map((t) => ({ id: t.id, title: t.title, plan_step: t.plan_step, status: t.status, depends_on: t.depends_on ?? [], ac_refs: t.ac_refs, local_checks: t.local_checks, attest_only: t.attest_only, ...(t.resolution ? { resolution: t.resolution } : {}) })),
     merge_checks: s.merge_checks,
@@ -2495,7 +2495,7 @@ export function registerImplTools(tools, H) {
     setup_cmds: multi(s) ? null : (s.setup_cmds ?? []),
     qa_mcp_servers: Object.keys(s.qa_mcp_servers ?? {}),
     gate_lanes: gateRoster(s).map((g) => `${g.lane}:${g.role}${g.effort ? `@${g.effort}` : ""}`),
-    attester_effort: s.attester_effort ?? null,
+    attester_effort: s.attester_effort ?? null, attester_model: s.attester_model ?? null,
     executor_model: s.executor_model ?? null,
     executor_advisor_model: s.executor_advisor_model ?? null,
     executor_effort: s.executor_effort ?? null,
@@ -2926,7 +2926,7 @@ export function registerImplTools(tools, H) {
     ...(cfg.runtime ? { runtime: cfg.runtime } : {}),
     executor: cfg.executor,
     attester: cfg.attester,
-    attester_effort: cfg.attesterEffort ?? null,
+    attester_effort: cfg.attesterEffort ?? null, ...routingFields(cfg),
     executor_model: cfg.executorModel ?? null,
     executor_advisor_model: cfg.executorAdvisorModel ?? null,
     executor_effort: cfg.executorEffort ?? null,
@@ -2996,7 +2996,7 @@ export function registerImplTools(tools, H) {
   }
 
   function validateResume(s, params, cfg) {
-    EXP.assertExperimentResume(s, cfg.experiment);
+    EXP.assertExperimentResume(s, cfg.experiment); routingResumeCheck(s, params, cfg);
     if (params.gate_lanes !== undefined && !isDeepStrictEqual(cfg.gateLanes, gateRoster(s)))
       throw new ToolError("gate_lanes cannot change on resume; start a new run to change the reviewer roster");
     if (params.executor_timeout_sec !== undefined && cfg.executorTimeout !== (s.executor_timeout_sec ?? 1800))
@@ -3194,7 +3194,7 @@ export function registerImplTools(tools, H) {
         executor_model: { type: "string", description: "companion --model for the executor (default: the companion's own, e.g. CLAUDE_COMPANION_MODEL / CODEX_COMPANION_MODEL)" },
         executor_advisor_model: { type: ["string", "null"], description: "Claude executor advisor model, defaults to claude-opus-5-5. Pass null to disable. Attesters and gate reviewers never get an advisor" },
         executor_effort: { type: "string", description: "companion --effort for the executor (defaults: codex low, claude xhigh; per CLI: codex none..xhigh, claude low..max)" },
-        attester_effort: { type: "string", description: "companion --effort for the attester (defaults: codex low, claude xhigh; per CLI: codex none..xhigh, muse none..ultra, grok low..xhigh, claude low..max)" },
+        attester_effort: { type: "string", description: "companion --effort for the attester (defaults: codex low, claude xhigh; per CLI: codex none..xhigh, muse none..ultra, grok low..xhigh, claude low..max)" }, ...routingSchema(),
         setup_cmds: { description: "shell commands run once in each fresh lane worktree before the executor (default: detected from lockfiles, e.g. uv sync / pnpm install --frozen-lockfile; [] = none). A workspace run takes an array for every repo, or {alias: [commands]} (a repo left out is detected)" },
         gate_lanes: {
           type: "array",
@@ -3265,7 +3265,7 @@ export function registerImplTools(tools, H) {
       if (!EXECUTORS.includes(executor)) throw new ToolError(`executor must be one of ${EXECUTORS.join("|")}`);
       if (!ATTESTERS.includes(attester)) throw new ToolError(`attester must be one of ${ATTESTERS.join("|")}`);
       const attesterEffort = params.attester_effort ?? BUILD_EFFORT[attester];
-      if (attesterEffort !== undefined && effortError(attester, attesterEffort)) throw new ToolError(`attester_effort: ${effortError(attester, attesterEffort)}`);
+      if (attesterEffort !== undefined && effortError(attester, attesterEffort)) throw new ToolError(`attester_effort: ${effortError(attester, attesterEffort)}`); const attesterModel = modelParam(params.attester_model, "attester_model"); const routingIn = routingSettings(params, attester);
       const executorTimeout = cap(params.executor_timeout_sec, "executor_timeout_sec", 1800, 1, 86400);
       const checkTimeout = cap(params.check_timeout_sec, "check_timeout_sec", 600, 1, 86400);
       const discretionaryBudget = cap(params.discretionary_wave_budget, "discretionary_wave_budget", 0, 0, 50);
@@ -3326,7 +3326,7 @@ export function registerImplTools(tools, H) {
       if (!/^>\s*Status:\s*APPROVED by user\b/m.test(planText.split("\n").slice(0, 12).join("\n")))
         throw new ToolError(`plan status is not "APPROVED by user" (checked the first lines of ${planPath})`);
       const planSha = sha256(planText);
-      const cfg = { runtime, reviewPolicy: params.review_policy ?? "standard", reviewBoundary: params.review_boundary_interval ?? 2, reviewContract: params.review_contract_version ?? 1, experiment, planPath, planText, planSha, pathEnv, waveCap, laneIterCap, maxLanes, lightGateMax, executor, attester, attesterEffort, executorEffort, executorModel, executorAdvisorModel, executorTimeout, checkTimeout, claimCheckCeiling, discretionaryBudget, gateLanes, qaServers, replanAfter, unattended };
+      const cfg = { runtime, reviewPolicy: params.review_policy ?? "standard", reviewBoundary: params.review_boundary_interval ?? 2, reviewContract: params.review_contract_version ?? 1, experiment, planPath, planText, planSha, pathEnv, waveCap, laneIterCap, maxLanes, lightGateMax, executor, attester, attesterEffort, attesterModel, routingIn, executorEffort, executorModel, executorAdvisorModel, executorTimeout, checkTimeout, claimCheckCeiling, discretionaryBudget, gateLanes, qaServers, replanAfter, unattended };
       cfg.reproHandoff = reproHandoff;
       cfg.preflight = preflight;
       cfg.preflightVerification = params.preflight_verification === true;
@@ -3457,7 +3457,7 @@ export function registerImplTools(tools, H) {
           ...(runtime ? { runtime } : {}),
           executor,
           attester,
-          attester_effort: attesterEffort ?? null,
+          attester_effort: attesterEffort ?? null, ...routingFields(cfg),
           executor_model: executorModel ?? null,
           executor_advisor_model: executorAdvisorModel ?? null,
           executor_effort: executorEffort ?? null,
@@ -4974,12 +4974,14 @@ export function registerImplTools(tools, H) {
         "",
       ].join("\n");
       fs.writeFileSync(promptFile, body);
-      const effort = params.attester === undefined || params.attester === s.attester ? s.attester_effort : null;
+      const ownSettings = params.attester === undefined || params.attester === s.attester;
+      const effort = ownSettings ? s.attester_effort : null;
+      const model = ownSettings ? s.attester_model : null;
       const rexPrefix = REX.laneMetaPrefix({
         outputFile: outFile, tabsRoot: od(s, "rex"), tab: `gate ${s.slug} w${lane.wave}`, label: `${lane.id} attest (${attester})`,
         key: lane.id, run_id: s.run_id, lane: lane.id, kind: "attest",
       });
-      const command = `cd ${H.shq(lane.worktree)} && ${rexPrefix}node ${H.shq(exe)} task --read-only${effort ? ` --effort ${effort}` : ""} "$(cat ${H.shq(promptFile)})" > ${H.shq(outFile)} 2> ${H.shq(errFile)}`;
+      const command = `cd ${H.shq(lane.worktree)} && ${rexPrefix}node ${H.shq(exe)} task --read-only${model ? ` --model ${H.shq(model)}` : ""}${effort ? ` --effort ${effort}` : ""} "$(cat ${H.shq(promptFile)})" > ${H.shq(outFile)} 2> ${H.shq(errFile)}`;
       lane.attest = {
         attempt_id: crypto.randomUUID(),
         lane: attester,
@@ -6294,6 +6296,90 @@ export function registerImplTools(tools, H) {
     ];
   }
 
+  // ---------- routing settings of a run (model-routing plan PD-3, PD-11, PD-12) ----------
+  // Kept below route_wave on purpose: test/refused-state.test.mjs pins the line numbers of that tool's saves.
+
+  // a function declaration: create_impl_run's schema is built above this point
+  function routingSchema() {
+    return {
+      attester_model: { type: "string", description: "companion --model for the attester (default: the companion's own). Sent as --model on every attestation of the run" },
+      routing: { type: "string", enum: ROUTER.MODES, description: "dynamic model and effort routing: off (fixed settings), shadow (decide and record, run the fixed settings) or live (run the routed settings). Default: shadow when TypeSafe is available, else off; a light run records off. SPEC_ROUTING=off turns every decision off at the moment it is made" },
+      routing_menu: { type: "object", description: "the models and efforts routing may pick: {claude: [{tier, model, effort}], codex: [...], executor_vendor: {quick, standard, high}} with a tier list of exactly quick, standard and high for every vendor that can be reached. Default: the menu in server/routing-menu.json. Cannot change on resume" },
+      routing_ceiling: { type: "string", enum: ROUTER.TIERS, description: "the highest tier a routed choice may reach on its own (mandatory minimums such as escalation and floors still win). Default: none. Cannot change on resume" },
+    };
+  }
+  const modelParam = (v, name) => {
+    if (v !== undefined && (typeof v !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._:\/-]{0,99}$/.test(v)))
+      throw new ToolError(`${name} must be a model id (letters, digits, . _ : / -; at most 100 characters)`);
+    return v;
+  };
+  // The routing settings of a create_impl_run call, validated once and before anything is written: the mode (resolved here, so a run
+  // records it at creation), the menu (a given one through validateMenu, else the default one) and the ceiling. A refusal names the
+  // entry; nothing is created.
+  const routingSettings = (params, attester) => {
+    let resolved;
+    try {
+      resolved = ROUTER.resolveMode({ requested: params.routing, light: params.light === true });
+    } catch (err) {
+      throw new ToolError(err.message);
+    }
+    const v = ROUTER.validateMenu(params.routing_menu !== undefined ? params.routing_menu : ROUTER.defaultMenu(), {
+      effortError,
+      ceiling: params.routing_ceiling,
+      vendors: ["claude", "codex"].includes(attester) ? [attester] : [],
+    });
+    if (!v.ok) throw new ToolError(v.error);
+    return { mode: resolved.mode, mode_reason: resolved.mode_reason, menu: v.menu, ceiling: params.routing_ceiling ?? null };
+  };
+  // PD-11: the "Never acceptable" lines of the "## Stakes" section of the approved spec beside the plan (<slug>.md for
+  // <slug>.plan.md), else of the plan's own "## Stakes" section; [] when neither has them. Each line is trimmed.
+  const stakesSection = (text) => {
+    const lines = String(text).split(/\r?\n/);
+    const at = lines.findIndex((l) => l === "## Stakes");
+    if (at < 0) return null;
+    const end = lines.findIndex((l, i) => i > at && /^##\s/.test(l));
+    return lines.slice(at + 1, end < 0 ? undefined : end);
+  };
+  const neverAcceptable = (section) => {
+    const head = section.findIndex((l) => /^\s*[-*]\s+Never acceptable\s*:/i.test(l));
+    if (head < 0) return [];
+    const indent = section[head].match(/^\s*/)[0].length;
+    const out = [];
+    const inline = section[head].replace(/^\s*[-*]\s+Never acceptable\s*:/i, "").trim();
+    if (inline) out.push(inline);
+    for (const l of section.slice(head + 1)) {
+      if (!l.trim()) continue;
+      if (l.match(/^\s*/)[0].length <= indent) break;
+      out.push(l.trim());
+    }
+    return out;
+  };
+  const stakesLines = (planPath, planText) => {
+    const spec = planPath.replace(/\.plan\.md$/i, ".md");
+    let section = null;
+    if (spec !== planPath) {
+      try {
+        section = stakesSection(fs.readFileSync(spec, "utf8")) ?? [];
+      } catch {}
+    }
+    return neverAcceptable(section ?? stakesSection(planText) ?? []);
+  };
+  // what a new run stores (PD-3 routing, the attester's model, the Stakes lines of PD-11)
+  const routingFields = (cfg) => ({
+    attester_model: cfg.attesterModel ?? null,
+    routing: { mode: cfg.routingIn.mode, mode_reason: cfg.routingIn.mode_reason, menu: cfg.routingIn.menu, ceiling: cfg.routingIn.ceiling, policy_version: ROUTER.ROUTING_POLICY.version, decisions: [] },
+    stakes_lines: stakesLines(cfg.planPath, cfg.planText),
+  });
+  // a resume keeps the saved routing settings: a different menu or ceiling is refused
+  const routingResumeCheck = (s, params, cfg) => {
+    if (params.routing_menu !== undefined && !isDeepStrictEqual(cfg.routingIn.menu, s.routing?.menu))
+      throw new ToolError("routing_menu cannot change on resume; the run keeps its saved routing settings (start a new run to change the menu)");
+    if (params.routing_ceiling !== undefined && cfg.routingIn.ceiling !== (s.routing?.ceiling ?? null))
+      throw new ToolError("routing_ceiling cannot change on resume; the run keeps its saved routing settings (start a new run to change the ceiling)");
+  };
+  // what status and the create result show: the mode the kill switch leaves in force (PD-12), the saved menu and ceiling
+  const routingView = (s) => ({ ...ROUTER.effectiveMode(s.routing), menu: s.routing?.menu ?? null, ceiling: s.routing?.ceiling ?? null });
+
   tools.impl_status = {
     description:
       "Read-only board of an implementation run: tasks (with depends_on, finding_ids, any resolution: {kind, by_task, reason, handed: what the task held when it was closed and where that went, held_by: the task, run or waived holding it now} and, for a task closed in favour of another, resolved_to {task_id, status, state}: that holder), unverified (what changed after the latest recorded merge was assigned: tasks resolved, regression checks added; `complete` is refused until a merge has run with it), run_checks (acceptance checks of tasks resolved on_base: every merge runs them), waived_checks, lanes (with process liveness), waves (merge_only marks a wave without lanes, verify says why it verifies; gate.no_review marks a gate recorded without a review), and next[] hints. While the run is open next[] always names a call the server accepts as written; `record_lane_attest L-n (after the attester finishes)` only while a review assigned on the lane's current head is unrecorded. Also: routing hints start with the exact call (route_wave {run_id, candidates: [the tasks that can start now]}); while a done branch waits to merge after failing without a conflict, or no task is open and the run is unverified, next[0] is the exact route_wave call with candidates []; close_impl_run outcome=complete is offered exactly when it would be accepted; when nothing can be routed or verified and the run is not complete it names what holds it (a HELD gate to settle and record again, a merge that needs a proposal). A lane in 'running' is reported 'interrupted' only when both its lane-iter group and its executor's detached group are gone (start-time checked against pid reuse) and no result.json exists; 'starting' covers the first two minutes after assignment. Orchestration fields: replan [{task, streak, findings: [{lane, iter, verdict, reviewed_sha, summary, output_file}], instruction}] lists the open tasks whose reviews in a row that found defects (PARTIAL or NOT-FIXED since the last FIXED, across lanes) reached replan_after (default 2; 0 = off); tasks[].review {streak, max_streak, replan?, findings: [{id: '<lane>#<iter>', verdict, status: fixed|still_broken|not_checked|no_answer|latest}], standing: [ids not fixed]} says which earlier findings still stand (the attester's PRIOR lines decide); ready_time {source, total_wall_minutes, worker_minutes, ready_minutes: {orchestrator, paused, decision}, other_minutes, open, longest[3]}; pause {since, reason, by} | null (pause_impl_run / unpause_impl_run; while paused next[] leads with the unpause call and the assign_* tools refuse); unattended (set_unattended); next_actions [{tool, args, mechanical, why}], one per next[] hint that names a call (a bare wait has none): mechanical true = no judgement needed, false = a decision or model work (a gate, a replan, a proposal, a remote hold, a pause, the close). Facts for a dispatcher (bin/dispatch.mjs): output_dir, plan_path, repo (null for a workspace run), lanes[].attest {output_file, assigned_at, command}, lanes[].launch {command, assigned_at} (the iteration assigned last while the lane runs), waves[].merge_assigned {out_dir, result_path, assigned_at, command}: a command is there so a dispatcher can launch a worker that a headless decider session assigned and did not start.",
@@ -6312,6 +6398,7 @@ export function registerImplTools(tools, H) {
         abort_reason: s.abort_reason ?? null,
         unattended: s.unattended === true,
         ...(s.unattended_note ? { unattended_note: s.unattended_note } : {}),
+        routing: routingView(s),
         // where this run keeps its lane, wave and gate output (a dispatcher keeps its lock, log and stop file there)
         revision: s.revision ?? 0,
         output_dir: od(s),
