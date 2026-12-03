@@ -3061,6 +3061,8 @@ export function registerImplTools(tools, H) {
       }
     }
 
+    // no open run to resume: the menu is checked against this call's own executor and attester
+    cfg.routingIn.menu = routingMenu(params.routing_menu, [cfg.attester], cfg.executor);
     // a repo that an open single-repo run is building is that run's
     for (const [a, p] of Object.entries(repos)) {
       const tf = path.join(p, ".spec-ralph", "tracker.json");
@@ -3265,7 +3267,7 @@ export function registerImplTools(tools, H) {
       if (!EXECUTORS.includes(executor)) throw new ToolError(`executor must be one of ${EXECUTORS.join("|")}`);
       if (!ATTESTERS.includes(attester)) throw new ToolError(`attester must be one of ${ATTESTERS.join("|")}`);
       const attesterEffort = params.attester_effort ?? BUILD_EFFORT[attester];
-      if (attesterEffort !== undefined && effortError(attester, attesterEffort)) throw new ToolError(`attester_effort: ${effortError(attester, attesterEffort)}`); const attesterModel = modelParam(params.attester_model, "attester_model"); const routingIn = routingSettings(params, attester, executor);
+      if (attesterEffort !== undefined && effortError(attester, attesterEffort)) throw new ToolError(`attester_effort: ${effortError(attester, attesterEffort)}`); const attesterModel = modelParam(params.attester_model, "attester_model"); const routingIn = routingBase(params);
       const executorTimeout = cap(params.executor_timeout_sec, "executor_timeout_sec", 1800, 1, 86400);
       const checkTimeout = cap(params.check_timeout_sec, "check_timeout_sec", 600, 1, 86400);
       const discretionaryBudget = cap(params.discretionary_wave_budget, "discretionary_wave_budget", 0, 0, 50);
@@ -3373,6 +3375,8 @@ export function registerImplTools(tools, H) {
         return summary(s, { resumed: true, note: "call impl_status for the board, then continue from its next[] hints" });
       }
 
+      // no open run to resume: the menu is checked against this call's own executor and attester
+      cfg.routingIn.menu = routingMenu(params.routing_menu, [attester], executor);
       // a repo of a workspace that an open workspace run holds is that run's until it closes
       const wsAbove = WS.findWorkspace(path.dirname(repo));
       if (wsAbove) {
@@ -6313,24 +6317,31 @@ export function registerImplTools(tools, H) {
       throw new ToolError(`${name} must be a model id (letters, digits, . _ : / -; at most 100 characters)`);
     return v;
   };
-  // The routing settings of a create_impl_run call, validated once and before anything is written: the mode (resolved here, so a run
-  // records it at creation), the menu (a given one through validateMenu, else the default one) and the ceiling. A refusal names the
-  // entry; nothing is created.
-  const routingSettings = (params, attester, executor) => {
+  // The routing settings of a create_impl_run call, in two steps so a menu is only ever checked against the vendors the run uses.
+  // routingBase: the mode (resolved here, so a run records it at creation) and the ceiling; the menu is not read yet.
+  // routingMenu: a given menu (through validateMenu), else the default one, against the vendors of the run: its executor, its
+  // attester and every executor_vendor value (`run` resolved to the executor). A fresh run passes its own executor and attester;
+  // a resume passes the saved run's. A refusal names the entry; nothing is created.
+  const routingBase = (params) => {
     let resolved;
     try {
       resolved = ROUTER.resolveMode({ requested: params.routing, light: params.light === true });
     } catch (err) {
       throw new ToolError(err.message);
     }
-    const v = ROUTER.validateMenu(params.routing_menu !== undefined ? params.routing_menu : ROUTER.defaultMenu(), {
+    const c = params.routing_ceiling;
+    if (c !== undefined && c !== null && !ROUTER.TIERS.includes(c)) throw new ToolError(`routing_ceiling: ${JSON.stringify(c)} must be one of ${ROUTER.TIERS.join("|")}`);
+    return { mode: resolved.mode, mode_reason: resolved.mode_reason, menu: null, ceiling: c ?? null };
+  };
+  const routingMenu = (given, vendors, executor, ceiling) => {
+    const v = ROUTER.validateMenu(given !== undefined ? given : ROUTER.defaultMenu(), {
       effortError,
-      ceiling: params.routing_ceiling,
+      ceiling,
       executor: ["claude", "codex"].includes(executor) ? executor : undefined,
-      vendors: ["claude", "codex"].includes(attester) ? [attester] : [],
+      vendors: vendors.filter((x) => ["claude", "codex"].includes(x)),
     });
     if (!v.ok) throw new ToolError(v.error);
-    return { mode: resolved.mode, mode_reason: resolved.mode_reason, menu: v.menu, ceiling: params.routing_ceiling ?? null };
+    return v.menu;
   };
   // PD-11: the "Never acceptable" lines of the "## Stakes" section of the approved spec beside the plan (<slug>.md for
   // <slug>.plan.md), else of the plan's own "## Stakes" section; [] when neither has them. Each line is trimmed.
@@ -6372,9 +6383,17 @@ export function registerImplTools(tools, H) {
     stakes_lines: stakesLines(cfg.planPath, cfg.planText),
   });
   // a resume keeps the saved routing settings: a different menu or ceiling is refused
+  // the menu is read against the SAVED run's vendors (its executor and attester), never this call's defaults: any menu that is not
+  // the saved one, valid or not, gets the one refusal
   const routingResumeCheck = (s, params, cfg) => {
-    if (params.routing_menu !== undefined && !isDeepStrictEqual(cfg.routingIn.menu, s.routing?.menu))
-      throw new ToolError("routing_menu cannot change on resume; the run keeps its saved routing settings (start a new run to change the menu)");
+    if (params.routing_menu !== undefined) {
+      let given = null;
+      try {
+        given = routingMenu(params.routing_menu, [s.attester], s.executor);
+      } catch {}
+      if (!isDeepStrictEqual(given, s.routing?.menu))
+        throw new ToolError("routing_menu cannot change on resume; the run keeps its saved routing settings (start a new run to change the menu)");
+    }
     if (params.routing_ceiling !== undefined && cfg.routingIn.ceiling !== (s.routing?.ceiling ?? null))
       throw new ToolError("routing_ceiling cannot change on resume; the run keeps its saved routing settings (start a new run to change the ceiling)");
   };
