@@ -84,7 +84,9 @@ function answersFor(tier, questions) {
   };
 }
 const SIX_TIERS = { "X-1": "quick", "X-2": "standard", "X-3": "standard", "X-4": "high", "X-5": "high", "X-6": "quick" };
-const tierOfState = (state) => SIX_TIERS[state.task_id] ?? TIERS[(crypto.createHash("sha256").update(`${state.task_id}/${state.iteration}`).digest()[0]) % 3];
+// the second case (SEVEN below): the routed tier each item gets
+const SEVEN_TIERS = { "Y-1": "quick", "Y-2": "quick", "Y-3": "quick", "Y-4": "standard", "Y-5": "high", "Y-6": "high", "Y-7": "standard" };
+const tierOfState = (state) => SIX_TIERS[state.task_id] ?? SEVEN_TIERS[state.task_id] ?? TIERS[(crypto.createHash("sha256").update(`${state.task_id}/${state.iteration}`).digest()[0]) % 3];
 let httpServer = null;
 async function startServer() {
   if (httpServer) return httpServer;
@@ -111,12 +113,12 @@ async function startServer() {
 
 // ---- the 6-item fixture of P-13.3 ----
 
-const sixItem = (n, label, verdict) => ({
+const sixItem = (n, label, verdict, prefix = "X") => ({
   tracker_sha256: "a".repeat(64),
-  task_id: `X-${n}`,
+  task_id: `${prefix}-${n}`,
   lane: "L-1",
   iter: n,
-  state: { point: "executor", task_id: `X-${n}`, title: `Task ${n}`, step_text: `Do step ${n}.`, files: [`src/f${n}.mjs`], stakes: "", role: "executor", iteration: n, reviews: 0, streak: 0, integrity_flags: 0 },
+  state: { point: "executor", task_id: `${prefix}-${n}`, title: `Task ${n}`, step_text: `Do step ${n}.`, files: [`src/f${n}.mjs`], stakes: "", role: "executor", iteration: n, reviews: 0, streak: 0, integrity_flags: 0 },
   diffstat: [{ path: `src/f${n}.mjs`, added: n, removed: 0 }],
   verdict,
   label,
@@ -135,6 +137,42 @@ const SIX_CONFUSION = {
   standard: { quick: 0, standard: 1, high: 1 },
   high: { quick: 1, standard: 0, high: 1 },
 };
+// The second deterministic case, 7 items, written out by hand (label / verdict -> routed tier):
+//   Y-1 quick/FIXED -> quick      Y-2 high/PARTIAL -> quick     Y-3 high/NOT-FIXED -> quick  Y-4 standard/FIXED -> standard
+//   Y-5 high/PARTIAL -> high      Y-6 standard/FIXED -> high    Y-7 standard/FIXED -> standard
+// agreement: Y-1, Y-4, Y-5, Y-7 = 4/7. Routed quick with a verdict that is not FIXED: Y-2 (PARTIAL), Y-3 (NOT-FIXED) = 2.
+const SEVEN = {
+  qset: "routing-v1",
+  source: [],
+  items: [
+    sixItem(1, "quick", "FIXED", "Y"),
+    sixItem(2, "high", "PARTIAL", "Y"),
+    sixItem(3, "high", "NOT-FIXED", "Y"),
+    sixItem(4, "standard", "FIXED", "Y"),
+    sixItem(5, "high", "PARTIAL", "Y"),
+    sixItem(6, "standard", "FIXED", "Y"),
+    sixItem(7, "standard", "FIXED", "Y"),
+  ],
+};
+const SEVEN_FILE = path.join(tmp, "seven-fixture.json");
+fs.writeFileSync(SEVEN_FILE, JSON.stringify(SEVEN));
+const SEVEN_CACHE = path.join(tmp, "seven-cache.json");
+const SEVEN_CONFUSION = {
+  quick: { quick: 1, standard: 0, high: 0 },
+  standard: { quick: 0, standard: 2, high: 1 },
+  high: { quick: 2, standard: 0, high: 1 },
+};
+let sevenRun = null; // the P-13.3 run of the second case, shared with P-13.4
+async function runSeven() {
+  if (sevenRun) return sevenRun;
+  const server = await startServer();
+  fs.writeFileSync(SEVEN_CACHE, "");
+  const out = fs.mkdtempSync(path.join(tmp, "seven-out-"));
+  const before = server.count();
+  const r = await run(CLI, ["--qset", "routing", "--fixture", SEVEN_FILE, "--cache", SEVEN_CACHE, "--out-dir", out], httpEnv(server.baseUrl));
+  sevenRun = { r, out, requests: server.count() - before };
+  return sevenRun;
+}
 let sixRun = null; // the P-13.3 run, shared with P-13.4
 async function runSix() {
   if (sixRun) return sixRun;
@@ -226,6 +264,17 @@ test("P-13.3 agreement, the confusion table and quick_before_defect over known a
   for (const label of TIERS) assert.deepEqual(Object.keys(json.confusion[label]).sort(), [...TIERS].sort());
   assert.equal(json.quick_before_defect, 1);
   assert.equal(json.labels, "derived");
+
+  // a second case with another numerator and denominator, so a constant tier_agreement fails; it holds a routed-quick
+  // PARTIAL and a routed-quick NOT-FIXED, so a count of NOT-FIXED alone fails
+  const seven = await runSeven();
+  assert.equal(seven.r.status, 0, seven.r.stderr);
+  assert.equal(seven.requests, 7, "one request per item");
+  const second = reportIn(seven.out).json;
+  assert.equal(second.tier_agreement, "4/7");
+  for (const label of TIERS) for (const tier of TIERS) assert.equal(second.confusion[label][tier], SEVEN_CONFUSION[label][tier], `seven: ${label} -> ${tier}`);
+  assert.equal(second.quick_before_defect, 2);
+  assert.equal(second.labels, "derived");
   pinRan(t, "P-13.3");
 });
 
@@ -244,6 +293,19 @@ test("P-13.4 a cached run needs no key; an empty cache names the missing key", {
   assert.equal(json.tier_agreement, "3/6");
   for (const label of TIERS) for (const tier of TIERS) assert.equal(json.confusion[label][tier], SIX_CONFUSION[label][tier], `${label} -> ${tier}`);
   assert.equal(json.quick_before_defect, 1);
+
+  // the second case again, from the cache the first run of P-13.3 filled, with no key
+  const seven = await runSeven();
+  assert.equal(seven.r.status, 0, seven.r.stderr);
+  const sentSeven = server.count();
+  const outSeven = fs.mkdtempSync(path.join(tmp, "seven-cached-out-"));
+  const rSeven = await run(CLI, ["--qset", "routing", "--fixture", SEVEN_FILE, "--cache", SEVEN_CACHE, "--out-dir", outSeven], noKeyEnv());
+  assert.equal(rSeven.status, 0, rSeven.stderr);
+  assert.equal(server.count(), sentSeven);
+  const cachedSeven = reportIn(outSeven).json;
+  assert.equal(cachedSeven.tier_agreement, "4/7");
+  for (const label of TIERS) for (const tier of TIERS) assert.equal(cachedSeven.confusion[label][tier], SEVEN_CONFUSION[label][tier], `seven cached: ${label} -> ${tier}`);
+  assert.equal(cachedSeven.quick_before_defect, 2);
 
   const empty = path.join(tmp, "empty-cache.json");
   fs.writeFileSync(empty, "");
