@@ -26,17 +26,17 @@ const canon = (v) => (v === null || typeof v !== "object" ? JSON.stringify(v) : 
 
 const protocolDoc = path.join(tmpRoot, "protocol.md");
 fs.writeFileSync(protocolDoc, "evaluation protocol document\n");
-const makeArm = (arm_id) => ({ arm_id, description: `${arm_id} description`, workflow: { models: { executor_model: `m-${arm_id}` }, budgets: { wave_cap: 8 }, test_generation: arm_id } });
+const makeArm = (arm_id, description = `${arm_id} description`) => ({ arm_id, description, workflow: { models: { executor_model: `m-${arm_id}` }, budgets: { wave_cap: 8 }, test_generation: arm_id } });
 
 // A three-arm, one-block study whose enrolled archives live under the test's state directory.
-function makeStudy(studyId = "pilot-study-1", taskPrefix = "t") {
+function makeStudy(studyId = "pilot-study-1", taskPrefix = "t", describe) {
   const dir = path.join(tmpRoot, `study-${++counter}`);
   const tasks = [1, 2, 3].map((i) => {
     const f = path.join(tmpRoot, `${taskPrefix}-${counter}-${i}.md`); fs.writeFileSync(f, `task ${i}\n`);
     return { task_id: `${taskPrefix}${i}`, block_id: "b1", base_sha: `sha-${i}`, task_file: f };
   });
   const protocol = { study_id: studyId, hypothesis: "arms differ", primary_metric: "verified delivery", evaluation_protocol: "eval-v1", evaluation_protocol_file: protocolDoc,
-    evaluation_window_days: 14, missing_measurement_policy: "count as failure", harness_version: "h-1", arms: ARMS.map(makeArm), seed: "00".repeat(32) };
+    evaluation_window_days: 14, missing_measurement_policy: "count as failure", harness_version: "h-1", arms: ARMS.map((a) => makeArm(a, describe?.(a))), seed: "00".repeat(32) };
   const study = assignStudyV2(protocol, tasks, dir, { stateDir });
   const roots = study.episodes.map((e) => path.join(stateDir, "experiments", studyId, e.episode_id));
   return { study, roots, episode: study.episodes[0], root: roots[0] };
@@ -140,12 +140,18 @@ test("P-4.5 every patch line kind and every copied field is scanned and flags ne
     { repo: "repo", file: "src/a.mjs", line: 13, reason: LEAK },
     { repo: "repo", file: "src/a.mjs", line: 14, reason: LEAK },
   ]);
-  // The description of an arm (which also holds the arm id) is flagged in a header line too.
+  // An arm id in a header line is flagged (header lines have no file or line).
   const header = makeStudy();
   closedBuild(header.root, `diff --git a/${ARMS[1]}/x.mjs b/${ARMS[1]}/x.mjs\n--- a/${ARMS[1]}/x.mjs\n+++ b/${ARMS[1]}/x.mjs\n@@ -1 +1 @@\n-a\n+b\n`);
   const headerPacket = blindEpisodeV2(header.root, header.study);
   assert.equal(headerPacket.leak_flags.length, 3);
   assert.ok(headerPacket.leak_flags.every((f) => f.file === undefined));
+  // An arm description alone (no arm id, study id or evaluator id on the line) is flagged, in an added line and in a copied field.
+  const phrases = { [ARMS[0]]: "frozen reference corpus", [ARMS[1]]: "invariant driven sampling", [ARMS[2]]: "synthesised input producers" };
+  const described = makeStudy("described-study", "d", (a) => phrases[a]);
+  closedBuild(described.root, `diff --git a/src/d.mjs b/src/d.mjs\n--- a/src/d.mjs\n+++ b/src/d.mjs\n@@ -1,2 +1,3 @@\n const a = 1;\n const b = 2;\n+// ${phrases[ARMS[1]]}\n`);
+  const describedPacket = blindEpisodeV2(described.root, described.study);
+  assert.deepEqual(describedPacket.leak_flags, [{ repo: "repo", file: "src/d.mjs", line: 3, reason: LEAK }]);
   // A task_id holding the study id, and a repo name holding an arm id.
   const named = makeStudy("distinct-study-id", "distinct-study-id-");
   closedBuild(named.root, cleanPatch(), { code: [{ repo: "x-property-based", patch: cleanPatch() }] });
@@ -154,9 +160,9 @@ test("P-4.5 every patch line kind and every copied field is scanned and flags ne
   assert.ok(fields.includes("task_id"));
   assert.ok(fields.includes("patches[0].repo"));
   assert.ok(fields.includes("final_revisions[0].repo"));
-  for (const p of [packet, headerPacket, namedPacket]) {
+  for (const p of [packet, headerPacket, describedPacket, namedPacket]) {
     const text = JSON.stringify(p.leak_flags);
-    for (const s of [...ARMS, "distinct-study-id", own, foreign, "description"]) assert.ok(!text.includes(s), `a flag contains ${s}`);
+    for (const s of [...ARMS, ...Object.values(phrases), "distinct-study-id", own, foreign, "description"]) assert.ok(!text.includes(s), `a flag contains ${s}`);
     assert.ok(p.leak_flags.every((f) => f.reason === LEAK));
   }
 });

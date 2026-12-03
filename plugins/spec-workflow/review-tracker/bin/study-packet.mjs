@@ -121,8 +121,11 @@ export function blindEpisodeV2(archive, study) {
       bytes = fs.readFileSync(path.join(archive, c.blob));
       if (sha256(bytes) !== c.sha256) bytes = null;
     } catch { bytes = null; }
-    if (!bytes) { missing.push(`patch unavailable: ${c.repo}`); continue; }
-    patches.push({ repo: c.repo, patch: bytes.toString("utf8"), sha256: sha256(bytes) });
+    let text = null;
+    if (bytes) { try { text = new TextDecoder("utf-8", { fatal: true }).decode(bytes); } catch { text = null; } }
+    // A patch that is not valid UTF-8 cannot be carried as text under its byte hash, so it counts as unavailable.
+    if (text === null) { missing.push(`patch unavailable: ${c.repo}`); continue; }
+    patches.push({ repo: c.repo, patch: text, sha256: sha256(bytes) });
   }
   const packet = {
     schema_version: 2,
