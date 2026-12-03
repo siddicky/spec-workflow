@@ -69,12 +69,21 @@ export async function cleanupExecution({ stateDir, repo, executionId }) {
 
   // ---- 1. ownership: what the store lists for this execution, and which of it is provably this execution's
   const owned = new Map(); // deployment id -> {project}
+  // The execution's own real directory: the real orbstack directory, then this execution id. A deployment directory or
+  // record whose real path is anywhere else (a symlink or alias into another execution) is not this execution's.
+  let realRun = null;
+  try { realRun = path.join(fs.realpathSync(path.join(state, "orbstack")), executionId); } catch { realRun = null; }
+  const realIs = (p, want) => { try { return fs.realpathSync(p) === want; } catch { return false; } };
   for (const listed of store.list(executionId)) {
     const id = listed?.deployment_id;
     const project = `specwf-${id}`;
     let onDisk = null;
-    if (DEPLOYMENT_ID.test(id ?? "")) {
-      try { onDisk = readJson(path.join(runDir, id, "deployment.json")); } catch { onDisk = null; }
+    if (DEPLOYMENT_ID.test(id ?? "") && realRun) {
+      const wantDir = path.join(realRun, id);
+      const file = path.join(runDir, id, "deployment.json");
+      if (realIs(path.join(runDir, id), wantDir) && realIs(file, path.join(wantDir, "deployment.json"))) {
+        try { onDisk = readJson(file); } catch { onDisk = null; }
+      }
     }
     const ok = isObject(onDisk) && onDisk.deployment_id === id && onDisk.project === project && listed.project === project;
     if (!ok) {
