@@ -61,6 +61,7 @@ function validate(c) {
     if (!isObj(it) || !nonBlank(it.repo) || !nonBlank(it.path) || !nonBlank(it.symbol) || typeof it.definition !== "string"
       || it.definition === "" || !isRange(it.lines) || (it.head_lines !== undefined && !isRange(it.head_lines))
       || (it.pending !== undefined && typeof it.pending !== "boolean")) return `Coverage.json item ${i} is incomplete`;
+    if (it.pending && it.head_lines !== undefined) return `Coverage.json item ${i} is pending and has head_lines; a pending item's lines are at HEAD`;
     if (!known(it.repo)) return unknown(it.repo);
     if (!validPattern(it.definition)) return `Coverage.json item ${i} definition is not a valid pattern`;
   }
@@ -202,8 +203,26 @@ function findDefinition(lines, re) {
   for (let i = 0; i < lines.length; i += 1) if (re.test(lines[i])) return i + 1;
   return 0;
 }
-const rangeHash = (lines, first, length) => sha256(lines.slice(first - 1, first - 1 + length).join("\n"));
+// sha256 of lines first..first+length-1; callers hash only ranges that lie within the file
+const rangeHash = (lines, first, length) => {
+  if (first < 1 || first - 1 + length > lines.length) throw new Error(`range ${first}+${length} is outside a ${lines.length}-line file`);
+  return sha256(lines.slice(first - 1, first - 1 + length).join("\n"));
+};
 const lengthOf = (range) => range[1] - range[0] + 1;
+// A Coverage.json range checked against the file at the revision it names: { lines, at, length } or { reason }. `fileLines` is
+// the file's blobLines there (null when the path is not a file at rev); the range must start on the definition's first match
+// and end on a line that exists.
+function locateRange(fileLines, re, it, file, range, rev) {
+  const r8 = rev.slice(0, 8);
+  if (!fileLines) return { reason: `Coverage.json item ${it.symbol}: ${file} not found at ${r8}` };
+  const at = findDefinition(fileLines, re);
+  if (!at) return { reason: `Coverage.json item ${it.symbol}: definition not found in ${file} at ${r8}` };
+  if (at !== range[0]) return { reason: `Coverage.json item ${it.symbol}: definition is at line ${at}, not ${range[0]}, at ${r8}` };
+  if (range[1] > fileLines.length) {
+    return { reason: `Coverage.json item ${it.symbol}: lines ${range[0]}-${range[1]} end past the last line of ${file} (${fileLines.length}) at ${r8}` };
+  }
+  return { lines: fileLines, at, length: lengthOf(range) };
+}
 // an own property of obj (a repo alias such as "constructor" never resolves to an inherited Object member), or undefined
 const own = (obj, key) => (isObj(obj) && Object.hasOwn(obj, key) ? obj[key] : undefined);
 
@@ -211,6 +230,44 @@ const own = (obj, key) => (isObj(obj) && Object.hasOwn(obj, key) ? obj[key] : un
 
 // per returned state: the located covered ranges at HEAD and the file scan, for driftReport (kept off the plain result)
 const INTERNAL = new WeakMap();
+
+// One pass validates every repository-dependent value of every item at the commit it names, before anything is hashed or
+// scanned: the path is a file there, the definition is on the range's first line, and the range ends within the file
+// (line counts by blobLines). A value that fails is a finding (the entry is stale); it is never clamped or skipped.
+// Returns { located: [{ it, c, re, synced?, head?, candidate?, renamedFrom? }] } in item order, or { reason }.
+function validateItems(coverage, ctx, fileAt) {
+  const located = [];
+  for (const it of coverage.items) {
+    const c = ctx(it.repo);
+    const re = new RegExp(it.definition);
+    let v;
+    if (it.pending) {
+      // added for a resync: validated at HEAD with its own lines
+      v = locateRange(fileAt(c, c.head, it.path), re, it, it.path, it.lines, c.head);
+      if (v.reason) return { reason: v.reason };
+      located.push({ it, c, re, head: v });
+      continue;
+    }
+    const synced = locateRange(fileAt(c, c.synced, it.path), re, it, it.path, it.lines, c.synced);
+    if (synced.reason) return { reason: synced.reason };
+    // at HEAD, the item's path, or the path it was renamed to since synced
+    let candidate = it.path; let renamedFrom = null;
+    if (!fileAt(c, c.head, it.path)) {
+      const rn = c.renames();
+      if (rn.reason) return { reason: rn.reason };
+      const to = rn.renames.get(it.path);
+      if (to) { candidate = to; renamedFrom = it.path; }
+    }
+    let head = null;
+    if (it.head_lines) {
+      // a restated range is validated at HEAD like a pending item: its definition must be there, never reported unlocated
+      head = locateRange(fileAt(c, c.head, candidate), re, it, candidate, it.head_lines, c.head);
+      if (head.reason) return { reason: head.reason };
+    }
+    located.push({ it, c, re, synced, head, candidate, renamedFrom });
+  }
+  return { located };
+}
 
 export function coverageState(coverage, repoPaths, { head } = {}) {
   // alias-keyed: every alias is defined as an own data property, so "__proto__" or "constructor" is an ordinary key
@@ -249,61 +306,34 @@ export function coverageState(coverage, repoPaths, { head } = {}) {
     return c.fileCache.get(key);
   };
 
+  const v = validateItems(coverage, ctx, fileAt);
+  if (v.reason) return { reason: v.reason };
+  const { located } = v;
+
   const items = [];
-  for (const it of coverage.items) {
-    const c = ctx(it.repo);
-    const re = new RegExp(it.definition);
+  for (const { it, c, re, synced, head, candidate, renamedFrom } of located) {
     const out = { repo: it.repo, path: it.path, symbol: it.symbol, synced_sha256: null, head_sha256: null, head_path: null, head_line: null, drift: null };
 
     if (it.pending) {
-      // added for a resync: validated at HEAD with its own lines
-      const h8 = c.head.slice(0, 8);
-      const lines = fileAt(c, c.head, it.path);
-      if (!lines) return { reason: `Coverage.json item ${it.symbol}: ${it.path} not found at ${h8}` };
-      const at = findDefinition(lines, re);
-      if (!at) return { reason: `Coverage.json item ${it.symbol}: definition not found in ${it.path} at ${h8}` };
-      if (at !== it.lines[0]) return { reason: `Coverage.json item ${it.symbol}: definition is at line ${at}, not ${it.lines[0]}, at ${h8}` };
-      Object.assign(out, { head_sha256: rangeHash(lines, at, lengthOf(it.lines)), head_path: it.path, head_line: at, drift: "pending", length: lengthOf(it.lines) });
+      Object.assign(out, { head_sha256: rangeHash(head.lines, head.at, head.length), head_path: it.path, head_line: head.at, drift: "pending", length: head.length });
       items.push(out);
       continue;
     }
 
-    // the synced range
-    const s8 = c.synced.slice(0, 8);
-    const syncedLines = fileAt(c, c.synced, it.path);
-    if (!syncedLines) return { reason: `Coverage.json item ${it.symbol}: ${it.path} not found at ${s8}` };
-    const sAt = findDefinition(syncedLines, re);
-    if (!sAt) return { reason: `Coverage.json item ${it.symbol}: definition not found in ${it.path} at ${s8}` };
-    if (sAt !== it.lines[0]) return { reason: `Coverage.json item ${it.symbol}: definition is at line ${sAt}, not ${it.lines[0]}, at ${s8}` };
-    out.synced_sha256 = rangeHash(syncedLines, sAt, lengthOf(it.lines));
+    out.synced_sha256 = rangeHash(synced.lines, synced.at, synced.length);
 
-    // at HEAD: a restated range (head_lines) sets the length, and its first line must be the definition there
-    const headLength = it.head_lines ? lengthOf(it.head_lines) : lengthOf(it.lines);
-    const h8 = c.head.slice(0, 8);
-    let candidate = it.path; let renamedFrom = null;
-    if (!fileAt(c, c.head, it.path)) {
-      const rn = c.renames();
-      if (rn.reason) return { reason: rn.reason };
-      const to = rn.renames.get(it.path);
-      if (to) { candidate = to; renamedFrom = it.path; }
-    }
-    const headLines = fileAt(c, c.head, candidate);
-    const hAt = headLines ? findDefinition(headLines, re) : 0;
-    if (it.head_lines && !hAt) {
-      // a restated range is validated at HEAD like a pending item: its definition must be there, never reported unlocated
-      return { reason: headLines
-        ? `Coverage.json item ${it.symbol}: definition not found in ${candidate} at ${h8}`
-        : `Coverage.json item ${it.symbol}: ${candidate} not found at ${h8}` };
-    }
+    // at HEAD: a restated range (head_lines) was located above; otherwise the definition's first match in the candidate file,
+    // covering the synced length. A range that no longer fits in the file at HEAD is a change, never a truncated hash.
+    const headLines = head ? head.lines : fileAt(c, c.head, candidate);
+    const hAt = head ? head.at : (headLines ? findDefinition(headLines, re) : 0);
     if (hAt) {
-      if (it.head_lines && hAt !== it.head_lines[0]) {
-        return { reason: `Coverage.json item ${it.symbol}: definition is at line ${hAt}, not ${it.head_lines[0]}, at ${h8}` };
-      }
-      out.head_sha256 = rangeHash(headLines, hAt, headLength);
+      const headLength = head ? head.length : synced.length;
+      const fits = hAt - 1 + headLength <= headLines.length;
+      out.head_sha256 = fits ? rangeHash(headLines, hAt, headLength) : null;
       out.head_path = candidate;
       out.head_line = hAt;
-      out.length = headLength;
-      const changed = out.head_sha256 !== out.synced_sha256;
+      out.length = fits ? headLength : headLines.length - hAt + 1;
+      const changed = !fits || out.head_sha256 !== out.synced_sha256;
       if (renamedFrom) {
         out.drift = changed ? "changed" : "renamed";
         if (changed) out.renamed_from = renamedFrom;
@@ -320,11 +350,12 @@ export function coverageState(coverage, repoPaths, { head } = {}) {
       if (f.path === candidate && headLines) continue;
       for (let i = 0; i < f.lines.length; i += 1) {
         if (!re.test(f.lines[i])) continue;
-        if (rangeHash(f.lines, i + 1, lengthOf(it.lines)) === out.synced_sha256) { found = { path: f.path, line: i + 1 }; break; }
+        if (i + synced.length > f.lines.length) continue;   // a range past the end of the file is not the synced body
+        if (rangeHash(f.lines, i + 1, synced.length) === out.synced_sha256) { found = { path: f.path, line: i + 1 }; break; }
       }
       if (found) break;
     }
-    if (found) Object.assign(out, { head_sha256: out.synced_sha256, head_path: found.path, head_line: found.line, drift: "moved", length: lengthOf(it.lines) });
+    if (found) Object.assign(out, { head_sha256: out.synced_sha256, head_path: found.path, head_line: found.line, drift: "moved", length: synced.length });
     else out.drift = "unlocated";
     items.push(out);
   }

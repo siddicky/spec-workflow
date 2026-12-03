@@ -87,6 +87,7 @@ test("P-1.1 / P-1.9 readCoverage: each invalid Coverage.json gives its reason", 
     [coverageOf(S, { schema_version: 2 }), "Coverage.json schema_version must be 1"],
     [coverageOf(S, {}, { definition: undefined }), "Coverage.json item 0 is incomplete"],
     [coverageOf(S, {}, { lines: [10, 5] }), "Coverage.json item 0 is incomplete"],
+    [coverageOf(S, {}, { pending: true, head_lines: [3, 5] }), "Coverage.json item 0 is pending and has head_lines; a pending item's lines are at HEAD"],
     [coverageOf(S, {}, { repo: "web" }), "Coverage.json names repo web, which repos does not list"],
     [coverageOf(S, {}, { definition: "(" }), "Coverage.json item 0 definition is not a valid pattern"],
     [coverageOf(S, { writers: [{ repo: "repo", pattern: "[" }] }), "Coverage.json writer 0 pattern is not a valid pattern"],
@@ -223,6 +224,32 @@ test("pending items are validated at HEAD and reported; head_lines restates the 
   assert.deepEqual(coverageState(bad, { repo: s.repo }, { head: { repo: H } }), { reason: `Coverage.json item g: src/zz.js not found at ${H8}` });
   const off = coverageOf(s.S); off.items.push({ ...g, lines: [2, 3] });
   assert.deepEqual(coverageState(off, { repo: s.repo }, { head: { repo: H } }), { reason: `Coverage.json item g: definition is at line 1, not 2, at ${H8}` });
+});
+
+test("a range that ends past the file's last line is a finding at the revision it names, never truncated", (t) => {
+  // src/a.js at S has 7 lines (its terminal newline adds none); f starts on line 3
+  const s = sandbox(); t.after(s.done);
+  const S8 = s.S.slice(0, 8);
+  const rp = { repo: s.repo };
+  assert.deepEqual(coverageState(coverageOf(s.S, {}, { lines: [3, 7] }), rp).items[0].drift, null);
+  assert.deepEqual(coverageState(coverageOf(s.S, {}, { lines: [3, 8] }), rp),
+    { reason: `Coverage.json item f: lines 3-8 end past the last line of src/a.js (7) at ${S8}` });
+  assert.deepEqual(driftReport(coverageOf(s.S, {}, { lines: [3, 8] }), rp),
+    { reason: `Coverage.json item f: lines 3-8 end past the last line of src/a.js (7) at ${S8}` });
+  // HEAD: a restated range and a pending item are checked against the file at HEAD
+  const H = s.child((r) => write(path.join(r, "src/d.js"), ["function g() {", "}", ""].join("\n")));
+  const H8 = H.slice(0, 8);
+  const hp = { head: { repo: H } };
+  assert.deepEqual(coverageState(coverageOf(s.S, {}, { head_lines: [3, 8] }), rp, hp),
+    { reason: `Coverage.json item f: lines 3-8 end past the last line of src/a.js (7) at ${H8}` });
+  const pend = coverageOf(s.S);
+  pend.items.push({ repo: "repo", symbol: "g", path: "src/d.js", definition: "^function g\\(", lines: [1, 3], pending: true });
+  assert.deepEqual(coverageState(pend, rp, hp), { reason: `Coverage.json item g: lines 1-3 end past the last line of src/d.js (2) at ${H8}` });
+  // without head_lines, a file cut short at HEAD so the synced length no longer fits is a change, not a match of fewer lines
+  const T = s.child((r) => fs.writeFileSync(path.join(r, "src/a.js"), ["// module a", "", "function f() {", "  state.status = \"ok\";"].join("\n")));
+  const st = coverageState(coverageOf(s.S), rp, { head: { repo: T } });
+  assert.equal(st.items[0].drift, "changed");
+  assert.equal(st.items[0].head_line, 3);
 });
 
 // ===================================================================================================================
