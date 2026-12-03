@@ -73,7 +73,7 @@ One dispatcher runs a run at a time (`<run dir>/dispatch.lock`). The run dir hol
 Limits are in [KNOWN-ISSUES.md](KNOWN-ISSUES.md): the sessions are paid and unwatched, the headless session itself has not been run end to end, a sleeping machine stops the build.
 
 ## Develop
-- `zsh test/run-all.sh` — v13/v14/v15/v16, close-run, impl, generated sequences (`test-impl-seq.sh`, `test-gate-model.sh`), runners, Jev integrity, state dir, launcher, companions.
+- `zsh test/run-all.sh` (from the repo root) — the DEFAULT tier: essential node files (`test/node-tests.sh --default`, the list in `test/default-node.txt`) plus the fast contract shards (v13/v14/v15/v16, close-run, impl sections 1-4, state dir, pins, ref diffs, preflight). Opt-in: `--regression` (per-fault node families), `--property` (`test-impl-seq.sh`, `test-mutants.sh` and the slow node files), `--integration` (the rest of the server-spawning shards: full impl, runners, workspace, dispatch, gate model, companions, launcher), `--live` (real Java/Docker, by hand), `--all` (the full suite, only when explicitly required). `RT_ONLY=<name>` still selects named shards from the full table; the node tier flags live only in `test/node-tests.sh`.
 - `test/test-impl.sh` drives the tools with hand-written `result.json` files; `test/impl-invariants.mjs` is the standalone invariant checker the sequence tests use; `test/test-runners.sh` runs the real runners against real git repos with a fake executor.
 - Never put a `git push`/`gh` invocation in `impl.mjs`, `bin/lane-iter.mjs` or `bin/wave-merge.mjs` (AC-10 grep gate).
 - `server/node_modules` vendors the pinned `@typesafe-ai/sdk` (Jev is lazily loaded).
