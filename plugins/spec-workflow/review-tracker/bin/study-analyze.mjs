@@ -185,8 +185,15 @@ function episodeRow(study, episode, archiveRoot, diagnostics) {
     return at >= windowStart && at <= deadline;
   });
   const packet = attempt(() => blindEpisodeV2(root, study));
+  // A run state or snapshot that could not be read may be the delivered artifact: the build the packet rebuilds is then uncertain, so no evaluation binds to it.
+  const bindingFailures = (data?.diagnostics ?? []).filter((d) => d?.status === "invalid_snapshot"
+    || ((d?.status === "corrupt_or_missing" || d?.status === "unreadable") && typeof d.path === "string" && /^runs([\\/]|$)/.test(path.relative(root, d.path))));
   for (const chosen of [...candidates].reverse()) {
     try {
+      if (bindingFailures.length) {
+        const where = bindingFailures.map((d) => d.path ? path.relative(root, d.path) : d.status).join(", ");
+        throw new Error(`delivered artifact cannot be identified (run state unreadable: ${where})`);
+      }
       if (chosen.data.schema_version === 1) throw new Error("evaluation is schema 1: not bound to a packet");
       if (packet.error) throw new Error(packet.error);
       validateEvaluationV2(packet.value, chosen.data);
