@@ -75,20 +75,25 @@ test("P-12.2 pilot 3's second arm carries its extra reviewer lanes and empirical
   assert.deepEqual(Object.keys(armsOf("pilot3")).sort(), ["s04-p3-base", "s04-p3-empirical"]);
   assert.ok(base.length > 0 && base.length === empirical.length);
   const core = ["claude-blind", "codex"];
+  const coreKeys = core.map((l) => `lanes.${l}.model`);
+  const laneKeys = (m) => Object.keys(m.workflow.models).filter((k) => k.startsWith("lanes."));
+  for (const m of [...base, ...empirical]) {
+    assert.equal("lanes" in m.workflow.models, false, "no nested lanes object under workflow.models");
+  }
   for (const m of base) {
-    assert.deepEqual(Object.keys(m.workflow.models.lanes).sort(), core);
+    assert.deepEqual(laneKeys(m).sort(), coreKeys);
     assert.equal("empirical_verification" in m.workflow, false);
   }
   for (const m of empirical) {
     assert.equal(m.workflow.empirical_verification, true);
-    const lanes = Object.keys(m.workflow.models.lanes);
-    assert.ok(core.every((l) => lanes.includes(l)));
-    assert.ok(lanes.length > core.length, "extra reviewer lanes are listed in workflow.models");
+    const keys = laneKeys(m);
+    assert.ok(coreKeys.every((k) => keys.includes(k)));
+    assert.ok(keys.length > coreKeys.length, "extra reviewer lanes are listed in workflow.models");
+    assert.ok(keys.every((k) => /^lanes\.[^.]+\.model$/.test(k)), "every lane key is flat lanes.<lane>.model");
   }
-  const lane = (m, l) => m.workflow.models.lanes[l].model;
-  for (const l of core) {
-    assert.ok(typeof lane(base[0], l) === "string" && lane(base[0], l));
-    assert.equal(lane(empirical[0], l), lane(base[0], l));
+  for (const k of coreKeys) {
+    assert.ok(typeof base[0].workflow.models[k] === "string" && base[0].workflow.models[k]);
+    assert.equal(empirical[0].workflow.models[k], base[0].workflow.models[k]);
   }
 });
 

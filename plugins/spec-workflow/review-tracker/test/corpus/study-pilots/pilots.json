@@ -326,14 +326,8 @@
               "executor": "codex",
               "executor_model": "gpt-5.5",
               "executor_effort": "high",
-              "lanes": {
-                "codex": {
-                  "model": "gpt-5.5"
-                },
-                "claude-blind": {
-                  "model": "claude-opus-5-5"
-                }
-              }
+              "lanes.codex.model": "gpt-5.5",
+              "lanes.claude-blind.model": "claude-opus-5-5"
             },
             "budgets": {
               "wave_cap": 8,
@@ -352,20 +346,10 @@
               "executor": "codex",
               "executor_model": "gpt-5.5",
               "executor_effort": "high",
-              "lanes": {
-                "codex": {
-                  "model": "gpt-5.5"
-                },
-                "claude-blind": {
-                  "model": "claude-opus-5-5"
-                },
-                "claude-empirical": {
-                  "model": "claude-opus-5-5"
-                },
-                "grok-extra": {
-                  "model": "grok-5"
-                }
-              }
+              "lanes.codex.model": "gpt-5.5",
+              "lanes.claude-blind.model": "claude-opus-5-5",
+              "lanes.claude-empirical.model": "claude-opus-5-5",
+              "lanes.grok-extra.model": "grok-5"
             },
             "budgets": {
               "wave_cap": 8,
