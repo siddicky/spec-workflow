@@ -1202,6 +1202,17 @@ function main(argv) {
         coverage.reason = `Coverage.json missing; attempt ${garbledRecord(history).attempt} record cannot be read, so whether it recorded coverage is not known`;
       }
     }
+    // AC-2: a recheck also compares the covered code at HEAD with the latest credited pass's covered hashes, so a clean registry
+    // that disagrees with the last pass (a rollback of Coverage.json and the code) is stale, not rechecked. A repo whose registry
+    // was resynced at or after that pass's HEAD is the operator's new baseline and is not compared (P-10.5).
+    if (options.check && !coverage.absent && coverage.state && !coverage.reason && !model.reason && !blockedBefore) {
+      const found = passDrift(history, coverage.state, revision);
+      if (found.length) {
+        const changed = new Set(found.map((f) => f.item));
+        coverage.state = { ...coverage.state, items: coverage.state.items.map((i) => (changed.has(i) ? { ...i, drift: "changed" } : i)) };
+        coverage.lines = [...(coverage.lines ?? []), ...found.map((f) => f.line)];
+      }
+    }
     // null without Coverage.json (also when its absence blocks the attempt)
     const coverageRecord = coverage.absent ? null : {
       ...(coverage.reason ? { reason: coverage.reason } : {}),
@@ -1487,6 +1498,40 @@ function propertyChanged(history, model) {
   if (!base) return false;
   const tokens = propertyTokens(model);
   return base.token !== (base.legacy ? tokens.legacy : tokens.full);
+}
+
+// The covered items whose content at HEAD differs from the latest credited pass's recorded head_sha256 (AC-2, F-005):
+// [{ item, line }] in item order, [] without a credited pass that recorded coverage. An item is matched by repo, path and symbol;
+// one the pass did not record, or did not hash, is not compared, and one already drifting is reported by the drift report. A repo
+// whose Coverage.json synced revision descends from (or is) the pass's recorded HEAD was resynced since that pass, so the
+// registry is the newer baseline and its items are not compared; a pass HEAD that cannot be resolved is compared (never exempt).
+function passDrift(history, state, revision) {
+  const pass = history.filter(credited).at(-1);
+  const recorded = pass ? obj(pass.coverage) : null;
+  if (!recorded || !Array.isArray(recorded.items)) return [];
+  const hashes = new Map(list(recorded.items).map(obj).map((i) => [`${i.repo}:${i.path}:${i.symbol}`, i.head_sha256]));
+  const paths = new Map(list(revision?.repos).map((r) => [r.alias ?? "repo", r.path]));
+  const exempt = new Map();
+  const resynced = (alias) => {
+    if (!exempt.has(alias)) {
+      const passHead = obj(obj(recorded.repos)[alias]).head;
+      const synced = obj(obj(state.repos)[alias]).synced;
+      const cwd = paths.get(alias);
+      exempt.set(alias, typeof passHead === "string" && /^[0-9a-f]{40}$/i.test(passHead) && typeof synced === "string" && !!cwd
+        && git(cwd, ["merge-base", "--is-ancestor", passHead, synced]).status === 0);
+    }
+    return exempt.get(alias);
+  };
+  const out = [];
+  for (const item of list(state.items)) {
+    if (item.drift !== null && item.drift !== undefined) continue;
+    const was = hashes.get(`${item.repo}:${item.path}:${item.symbol}`);
+    if (typeof was !== "string" || typeof item.head_sha256 !== "string" || was === item.head_sha256) continue;
+    if (resynced(item.repo)) continue;
+    const where = `${item.head_path ?? item.path}${item.head_line ? `:${item.head_line}` : ""}`;
+    out.push({ item, line: `changed ${item.symbol} ${where} (differs from the last credited pass ${pass.attempt})` });
+  }
+  return out;
 }
 
 // the latest attempt of a history that recorded coverage (a non-null result.json.coverage), or null
