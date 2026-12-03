@@ -211,7 +211,7 @@ const iterate = async (run, executor, route) => {
 const scenario = async (name, { reproCmds, acCmd }) => {
   const repo = makeRepo(name);
   const planFile = path.join(root, `${name}.plan.md`); write(planFile, plan);
-  const run = await call("create_impl_run", { plan_path: planFile, repo, path_env: process.env.PATH, setup_cmds: [], qa_mcp_servers: { playwright: null } });
+  const run = await call("create_impl_run", { plan_path: planFile, repo, path_env: process.env.PATH, setup_cmds: [], qa_mcp_servers: { playwright: null }, repro_citations: false });
   const one = await iterate(run, "echo '// refactored' >> src/add.mjs", true);
   await attest(run, one.lane_id, `${block}${verdict("T-1", "PARTIAL")}`);
   const two = await iterate(run, `printf '${FIXED}' > src/add.mjs`);
