@@ -8,6 +8,8 @@ const runner = fileURLToPath(new URL("./routing-pins.mjs", import.meta.url));
 const fixture = fileURLToPath(import.meta.url);
 const marker = "R:routing-repro-pin-run-no-partial-credit";
 const ids = Array.from({ length: 18 }, (_, i) => "P-5." + (i + 1));
+// The runner needs Node 24 (KI-8); on Node 22 and 23 the ordinary suite skips these tests.
+const skip = Number(process.versions.node.split(".")[0]) < 24 ? "pin runner needs Node 24 (KI-8)" : false;
 const scenario = process.env.ROUTING_REPRO_PIN_SCENARIO;
 
 if (scenario) {
@@ -32,7 +34,7 @@ if (scenario) {
     return result;
   }
 
-  test("an all-passing, fully marked fixture earns every credit", (t) => {
+  test("an all-passing, fully marked fixture earns every credit", { skip }, (t) => {
     const result = runFixture("control");
     assert.equal(result.status, 0, result.stdout + result.stderr);
     assert.deepEqual(result.stdout.trim().split("\n"), ids.map((id) => id + " credited"));
@@ -40,7 +42,7 @@ if (scenario) {
   });
 
   for (const [scenario, rule] of [["duplicate", 3], ["unmarked", 4]]) {
-    test(scenario + " pin prevents all credit", (t) => {
+    test(scenario + " pin prevents all credit", { skip }, (t) => {
       const result = runFixture(scenario);
       assert.equal(result.status, 1, result.stdout + result.stderr);
       assert.match(result.stdout, new RegExp("^P-5\\.3 FAILED rule " + rule + ":", "m"));

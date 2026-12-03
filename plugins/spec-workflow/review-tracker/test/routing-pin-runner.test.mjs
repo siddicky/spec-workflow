@@ -11,6 +11,9 @@ import { test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { pinRan } from "./routing-pins.mjs";
 
+// The runner needs Node 24 (KI-8); the ordinary suite also runs on Node 22 and 23, where these cases are skipped. On Node 24 and
+// later nothing is skipped (IC-6 rule 2 counts a skipped test as a failure).
+const SKIP = Number(process.versions.node.split(".")[0]) < 24 ? "pin runner needs Node 24 (KI-8)" : false;
 const RUNNER = fileURLToPath(new URL("./routing-pins.mjs", import.meta.url));
 const IMPORT = `import { test } from "node:test";\nimport { pinRan } from ${JSON.stringify(pathToFileURL(RUNNER).href)};\n`;
 const AC5 = Array.from({ length: 18 }, (_, i) => `P-5.${i + 1}`);
@@ -49,7 +52,7 @@ function runAc5(dir, src) {
   return runner(["AC-5", "--file", file]);
 }
 
-test("C-1 a conforming file credits every pin", (t) => {
+test("C-1 a conforming file credits every pin", { skip: SKIP }, (t) => {
   withDir((dir) => {
     const r = runAc5(dir, conforming(AC5));
     assert.equal(r.status, 0, r.all);
@@ -59,7 +62,7 @@ test("C-1 a conforming file credits every pin", (t) => {
   pinRan(t, "C-1");
 });
 
-test("C-2 the child exits non-zero with every test passing", (t) => {
+test("C-2 the child exits non-zero with every test passing", { skip: SKIP }, (t) => {
   withDir((dir) => {
     const src = `process.on("exit", () => { process.exitCode = 3; });\n${conforming(AC5)}`;
     const r = runAc5(dir, src);
@@ -71,7 +74,7 @@ test("C-2 the child exits non-zero with every test passing", (t) => {
   pinRan(t, "C-2");
 });
 
-test("C-3 a failing pin test", (t) => {
+test("C-3 a failing pin test", { skip: SKIP }, (t) => {
   withDir((dir) => {
     const per = { "P-5.3": `test("P-5.3 x", () => { throw new Error("boom"); });\n` };
     const r = runAc5(dir, conforming(AC5, per));
@@ -82,7 +85,7 @@ test("C-3 a failing pin test", (t) => {
   pinRan(t, "C-3");
 });
 
-test("C-4 a skipped pin test", (t) => {
+test("C-4 a skipped pin test", { skip: SKIP }, (t) => {
   withDir((dir) => {
     const r = runAc5(dir, conforming(AC5, { "P-5.3": pinTest("P-5.3", { opts: "{ skip: true }, " }) }));
     assert.equal(r.status, 1, r.all);
@@ -92,7 +95,7 @@ test("C-4 a skipped pin test", (t) => {
   pinRan(t, "C-4");
 });
 
-test("C-5 a todo pin test", (t) => {
+test("C-5 a todo pin test", { skip: SKIP }, (t) => {
   withDir((dir) => {
     const r = runAc5(dir, conforming(AC5, { "P-5.3": pinTest("P-5.3", { opts: "{ todo: true }, " }) }));
     assert.equal(r.status, 1, r.all);
@@ -102,7 +105,7 @@ test("C-5 a todo pin test", (t) => {
   pinRan(t, "C-5");
 });
 
-test("C-6 a missing pin", (t) => {
+test("C-6 a missing pin", { skip: SKIP }, (t) => {
   withDir((dir) => {
     const r = runAc5(dir, conforming(AC5.filter((id) => id !== "P-5.3")));
     assert.equal(r.status, 1, r.all);
@@ -113,7 +116,7 @@ test("C-6 a missing pin", (t) => {
   pinRan(t, "C-6");
 });
 
-test("C-7 two top-level tests titled with the same pin", (t) => {
+test("C-7 two top-level tests titled with the same pin", { skip: SKIP }, (t) => {
   withDir((dir) => {
     const r = runAc5(dir, conforming(AC5, { "P-5.3": pinTest("P-5.3") + pinTest("P-5.3") }));
     assert.equal(r.status, 1, r.all);
@@ -125,7 +128,7 @@ test("C-7 two top-level tests titled with the same pin", (t) => {
   pinRan(t, "C-7");
 });
 
-test("C-8 a conforming test whose body never calls pinRan", (t) => {
+test("C-8 a conforming test whose body never calls pinRan", { skip: SKIP }, (t) => {
   withDir((dir) => {
     const r = runAc5(dir, conforming(AC5, { "P-5.3": pinTest("P-5.3", { call: false }) }));
     assert.equal(r.status, 1, r.all);
@@ -140,7 +143,7 @@ const reproSrc = (name, { marker = true } = {}) =>
   `import { test } from "node:test";\nimport { pinRan } from ${JSON.stringify(pathToFileURL(RUNNER).href)};\n` +
   `test("repro", (t) => { ${marker ? `pinRan(t, "R:${name}");` : ""} });\n`;
 
-test("C-9 --repros with a missing file", (t) => {
+test("C-9 --repros with a missing file", { skip: SKIP }, (t) => {
   withDir((dir) => {
     const good = join(dir, "routing-repro-good.test.mjs");
     writeFileSync(good, reproSrc("routing-repro-good"));
@@ -155,7 +158,7 @@ test("C-9 --repros with a missing file", (t) => {
   pinRan(t, "C-9");
 });
 
-test("C-10 --repros with an empty file", (t) => {
+test("C-10 --repros with an empty file", { skip: SKIP }, (t) => {
   withDir((dir) => {
     const empty = join(dir, "routing-repro-empty.test.mjs");
     writeFileSync(empty, "");
@@ -166,7 +169,7 @@ test("C-10 --repros with an empty file", (t) => {
   pinRan(t, "C-10");
 });
 
-test("C-11 --repros with a file holding one unmarked test", (t) => {
+test("C-11 --repros with a file holding one unmarked test", { skip: SKIP }, (t) => {
   withDir((dir) => {
     const unmarked = join(dir, "routing-repro-unmarked.test.mjs");
     writeFileSync(unmarked, reproSrc("routing-repro-unmarked", { marker: false }));
@@ -178,7 +181,7 @@ test("C-11 --repros with a file holding one unmarked test", (t) => {
   pinRan(t, "C-11");
 });
 
-test("C-12 an AC with no inventory entry, an empty entry, a wrong prefix and a missing last pin are each refused", (t) => {
+test("C-12 an AC with no inventory entry, an empty entry, a wrong prefix and a missing last pin are each refused", { skip: SKIP }, (t) => {
   withDir((dir) => {
     const file = join(dir, "fixture.test.mjs");
     writeFileSync(file, conforming(AC5));
