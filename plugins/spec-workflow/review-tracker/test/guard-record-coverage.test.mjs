@@ -584,3 +584,114 @@ test("the section's coverage lines: one per repo, one per item with its drift wo
   delete legacy.coverage;
   assert.ok(renderSection("KI-1", [legacy]).split("\n").includes("- Coverage: none declared; drift not detected"));
 });
+
+// ===================================================================================================================
+// P-2.1 to P-2.6: the stale outcome and --check, as the plan pins them
+// ===================================================================================================================
+
+// a planted credited pass of KI-1 (coverage of f, drift null) with Status `guarded 2026-11-01`, then `change` committed, then --check
+function staleAfter(t, change, coverage) {
+  const s = sandbox();
+  t.after(s.done);
+  s.model("KI-1", coverage ? coverage(s.S) : undefined);
+  const planted = s.plant("KI-1");
+  s.setStatus("KI-1", "guarded 2026-11-01");
+  if (change) s.commit("change", change);
+  const r = s.record("KI-1", ["--check"]);
+  return { s, planted, r };
+}
+
+test("P-2.1 a planted pass, a commit changing line 4 of src/a.js, then --check: stale, exit 4, runner not called, guard stale", (t) => {
+  const { s, planted, r } = staleAfter(t, (repo) => {
+    const lines = A_JS.split("\n");
+    lines[3] = "  state.status = 42;";
+    fs.writeFileSync(path.join(repo, "src/a.js"), lines.join("\n"));
+  });
+  assert.equal(r.rc, 4, r.err);
+  assert.match(r.out, /^guard-record: KI-1 stale; /m);
+  const res = s.result("KI-1");
+  assert.equal(res.outcome, "stale");
+  assert.equal(res.reason, "covered code changed: changed f src/a.js:3");
+  assertNotRun(s, "KI-1");
+  assert.equal(s.status("KI-1"), `guard stale ${today()} (last pass 2026-11-01)`);
+  const sec = s.section("KI-1").split("\n");
+  assert.ok(sec.includes("- Current result: stale"), sec.join("\n"));
+  assert.ok(sec.includes(`  - ${planted} pass stale`), sec.join("\n"));
+  assert.ok(sec.includes("  - repo src/a.js:3 f changed"), sec.join("\n"));
+});
+
+test("P-2.2 a planted pass, src/a.js deleted (no rename), then --check: stale with reason unlocated f", (t) => {
+  const { s, r } = staleAfter(t, (repo) => fs.rmSync(path.join(repo, "src/a.js")));
+  assert.equal(r.rc, 4, r.err);
+  assert.match(r.out, /^guard-record: KI-1 stale; /m);
+  const res = s.result("KI-1");
+  assert.equal(res.outcome, "stale");
+  assert.equal(res.reason, "covered code changed: unlocated f");
+  assertNotRun(s, "KI-1");
+  assert.equal(s.status("KI-1"), `guard stale ${today()} (last pass 2026-11-01)`);
+});
+
+test("P-2.3 a planted pass, nothing changed, then --check: the runner is called for its three runs and the attempt is not stale", (t) => {
+  const { s, r } = staleAfter(t, null);
+  assert.equal(r.rc, 2, r.err);   // the fake checker is never credited
+  assert.equal(s.calls().length, 3, "the checker ran its three runs (Normal, Witness, Broken)");
+  const res = s.result("KI-1");
+  assert.notEqual(res.outcome, "stale");
+  assert.equal(res.outcome, "blocked");
+  assert.equal(res.reason, "unpinned checker");
+  assert.deepEqual(res.coverage.report, []);
+});
+
+test("P-2.4 --check on a model dir without Coverage.json and no coverage in its history: exit 3, refused, no attempt dir, Status unchanged", (t) => {
+  const s = sandbox();
+  t.after(s.done);
+  s.model("KI-1", null);
+  s.setStatus("KI-1", "guarded 2026-11-01");
+  const before = s.snapshot();
+  const r = s.record("KI-1", ["--check"]);
+  assert.equal(r.rc, 3, r.err);
+  assert.ok(r.err.includes(`--check needs Coverage.json in ${s.modelDir("KI-1")}`), r.err);
+  assert.equal(fs.existsSync(s.evidenceRoot("KI-1")), false, "no attempt dir");
+  assert.equal(s.status("KI-1"), "guarded 2026-11-01");
+  assert.deepEqual(s.snapshot(), before);
+  assert.deepEqual(s.calls(), []);
+});
+
+test("P-2.5 nextStatus on a stale latest attempt dated 2026-11-20 with the last pass 2026-11-01", () => {
+  const pass = { ...synthetic("pass"), date: "2026-11-01" };
+  const stale = { ...synthetic("stale"), date: "2026-11-20" };
+  const h = [pass, stale];
+  assert.equal(nextStatus("guarded 2026-11-01", h, "demo-ki-1"), "guard stale 2026-11-20 (last pass 2026-11-01)");
+  assert.equal(nextStatus("guard blocked 2026-11-15 (last pass 2026-11-01)", h, "demo-ki-1"), "guard stale 2026-11-20 (last pass 2026-11-01)");
+  assert.equal(nextStatus("open", h, "demo-ki-1"), "open");
+  assert.equal(nextStatus("guard failed 2026-11-10: demo-ki-1", h, "demo-ki-1"), "guard failed 2026-11-10: demo-ki-1");
+});
+
+test("P-2.6 each drift kind on its own fixture after a planted pass: --check is stale with the kind's report line, runner not called", async (t) => {
+  const cases = [
+    ["rename", (repo) => git(repo, "mv", "src/a.js", "src/b.js"), null, /renamed src\/a\.js -> src\/b\.js/],
+    ["move", (repo) => {
+      fs.writeFileSync(path.join(repo, "src/a.js"), "// module a\n// helpers below\n");
+      fs.writeFileSync(path.join(repo, "src/c.js"), ["// c", ...F_LINES, ""].join("\n"));
+    }, null, /moved f -> src\/c\.js:\d+/],
+    ["new writer", (repo) => fs.writeFileSync(path.join(repo, "src/d.js"), "// d\nstate.status = \"x\";\n"), null, /new writer src\/d\.js:\d+/],
+    ["pending", (repo) => fs.writeFileSync(path.join(repo, "src/d.js"), ["function g() {", "  state.status = \"x\";", "}", ""].join("\n")),
+      (S) => {
+        const cov = coverageAt(S);
+        cov.items.push({ repo: "repo", path: "src/d.js", symbol: "g", definition: "^function g\\(", lines: [1, 3], pending: true });
+        return cov;
+      }, /pending g src\/d\.js:1/],
+  ];
+  for (const [kind, change, coverage, line] of cases) {
+    await t.test(kind, (tt) => {
+      const { s, r } = staleAfter(tt, change, coverage);
+      assert.equal(r.rc, 4, `${kind}: ${r.err}`);
+      const res = s.result("KI-1");
+      assert.equal(res.outcome, "stale", kind);
+      assert.match(res.reason, /^covered code changed: /, kind);
+      assert.match(res.reason, line, kind);
+      assertNotRun(s, "KI-1");
+      assert.ok(s.status("KI-1").startsWith("guard stale"), `${kind}: ${s.status("KI-1")}`);
+    });
+  }
+});
