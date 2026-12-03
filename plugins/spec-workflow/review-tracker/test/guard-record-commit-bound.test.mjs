@@ -6,6 +6,8 @@
 // Sandbox layout: <root>/ws is a workspace (.spec-workspace.json) whose child <root>/ws/repo is a git repository (commit A, then
 // commit B, HEAD), holding .claude/specs with the spec, the known-issues file and demo.guards/KI-1; <root>/outside holds the
 // tracker JSON (unless the case runs without one), the checker wrapper and TMPDIR.
+// The two-repo cases add a sibling repository <root>/ws/web (commit A, then B) that the workspace resolver discovers as alias web.
+// Every refusal case first plants a published demo.guards.md (a KI-1 section) and checks it stays byte-identical.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -119,15 +121,51 @@ function assertRecorded(r) {
   assert.match(r.err, /^guard-record: KI-1 blocked: unpinned checker$/m, r.err);
 }
 
-// a refusal: exit 3, the given message, and nothing written (no attempt dir, every specs file byte-identical, no guards file)
+// An existing published guards file (a KI-1 section between its markers, as the recorder renders one), planted before a refusal so
+// a refusal that truncated, rewrote or deleted the published section would be seen (P-11.2: the guards file stays byte-identical).
+const PLANTED_GUARDS = [
+  "# Guards: demo",
+  "Rules checked after the build closed complete, one section per known issue. Written by the guard stage; each re-run replaces its own section, found by the guard markers around it.",
+  "",
+  "<!-- guard:KI-1:begin -->",
+  "## KI-1",
+  "- Entry: KI-1",
+  "- Property: a retried charge is charged once",
+  "- Rule: Charges <= 1",
+  "- Bounds:",
+  "  - `Retries <= 2`",
+  "- Checks: safety invariant(s) within the stated bounds; a pass does not establish liveness",
+  "- Current result: blocked",
+  "- Reason: unpinned checker",
+  "- Date: 2026-12-01",
+  "- Evidence: demo.guards.evidence/KI-1/2026-12-01T00-00-00Z-1",
+  "<!-- guard:KI-1:end -->",
+  "",
+].join("\n");
+
+function plantGuards(specs) {
+  const guards = path.join(specs, "demo.guards.md");
+  if (!fs.existsSync(guards)) fs.writeFileSync(guards, PLANTED_GUARDS);
+}
+
+// a refusal: exit 3, the given message, and nothing written (no attempt dir, every specs file byte-identical, the planted guards
+// file and the known-issues file byte for byte as before, no lock)
 function assertRefused(s, args, message, opts) {
+  plantGuards(s.specs);
+  const guards = path.join(s.specs, "demo.guards.md");
+  const knownIssues = path.join(s.specs, "demo.known-issues.md");
+  const guardsBefore = fs.readFileSync(guards);
+  const kiBefore = fs.readFileSync(knownIssues);
+  assert.ok(guardsBefore.length > 0);
   const before = s.snapshot();
   const r = s.record(args, opts);
   assert.equal(r.rc, 3, `exit ${r.rc}: ${r.err}`);
   assert.ok(r.err.includes(`guard-record: refused: ${message}`), r.err);
   assert.deepEqual(s.attempts(), []);
   assert.deepEqual(s.snapshot(), before);
-  assert.equal(fs.existsSync(path.join(s.specs, "demo.guards.md")), false);
+  assert.ok(fs.existsSync(guards), "a refusal must not delete the guards file");
+  assert.deepEqual(fs.readFileSync(guards), guardsBefore);
+  assert.deepEqual(fs.readFileSync(knownIssues), kiBefore);
   assert.equal(fs.existsSync(path.join(s.specs, "demo.guards.lock")), false);
 }
 
@@ -322,4 +360,43 @@ test("P-11.1 an alias named like an Object.prototype member is plain data", (t) 
   marker(s, { id: "demo", repos: { constructor: "repo" } });
   assertRecorded(s.record(["--commit", `constructor=${s.A}`]));
   assert.deepEqual(s.result().repos.map((m) => [m.alias, m.path, m.build_head]), [["constructor", s.repo, s.A]]);
+});
+
+// F-001: repeated --commit alias=sha binds every named member, each checked for ancestry in its own repo. The workspace holds the
+// sandbox's repo (with the specs) and a second child repo, web, both discovered by the shared resolver.
+function addWebRepo(s) {
+  const web = path.join(s.ws, "web");
+  fs.mkdirSync(web);
+  const { A, B } = initRepo(web, { specs: false });
+  return { web, webA: A, webB: B };
+}
+
+test("P-11.1 two --commit alias=sha options bind both workspace members", (t) => {
+  const s = sandbox();
+  t.after(s.done);
+  const { web, webA, webB } = addWebRepo(s);
+  const r = s.record(["--commit", `repo=${s.A.slice(0, 10)}`, "--commit", `web=${webA.slice(0, 10)}`]);
+  assertRecorded(r);
+  assert.equal(s.attempts().length, 1);
+  const res = s.result();
+  assert.equal(res.bound_by, "commit");
+  const byAlias = Object.fromEntries(res.repos.map((m) => [m.alias, [m.path, m.build_head, m.head]]));
+  assert.deepEqual(byAlias, { repo: [s.repo, s.A, s.B], web: [web, webA, webB] });
+  assert.equal(res.repos.length, 2);
+});
+
+test("P-11.2 two --commit alias=sha options are refused when the second repo's commit is not reachable from its HEAD", (t) => {
+  const s = sandbox();
+  t.after(s.done);
+  const { web, webA } = addWebRepo(s);
+  git(web, "checkout", "-q", "-b", "side", webA);
+  fs.writeFileSync(path.join(web, "src/side.txt"), "side\n");
+  git(web, "add", "-A");
+  git(web, "commit", "-q", "-m", "side");
+  const side = git(web, "rev-parse", "HEAD");
+  git(web, "checkout", "-q", "main");
+  const webBefore = fs.readFileSync(path.join(web, "src/app.txt"));
+  assertRefused(s, ["--commit", `repo=${s.A}`, "--commit", `web=${side}`], `${side.slice(0, 8)} is not an ancestor of HEAD in web`);
+  assert.equal(fs.existsSync(path.join(s.specs, "demo.guards.evidence")), false);
+  assert.deepEqual(fs.readFileSync(path.join(web, "src/app.txt")), webBefore);
 });
