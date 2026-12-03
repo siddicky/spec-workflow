@@ -422,9 +422,10 @@ export function deploymentStore(stateDir) {
       save(dir, info);
       return info;
     } catch (error) {
-      save(dir, { ...info, status: "blocked", error: `${phase}: ${error.message}` });
+      save(dir, { ...info, status: "blocked", error: `${phase}: failed` });
       // each service's own state before the cleanup removes the containers (a readiness failure leaves healthy siblings)
       const rows = fs.existsSync(path.join(dir, "compose.json")) ? await services(dir, info).catch(() => null) : null;
+      // the cleanup error text stays in this in-memory error only; nothing written to disk carries it
       const cleanup = await stop(run, id, true).catch((err) => err.message);
       const failure = new Error(`${phase}: ${error.message} (deployment ${id})${typeof cleanup === "string" ? "; " + cleanup : ""}`);
       failure.deployment_id = id;
@@ -477,7 +478,9 @@ export function deploymentStore(stateDir) {
     if (selected.length !== 1) throw new Error("claim check needs exactly one healthy container for its service");
     const images = Object.fromEntries(await Promise.all(live.map(async (row) => {
       const { stdout } = await docker(["inspect", "--format", "{{.Image}}", row.id], path.join(dir, "source"), 20);
-      return [row.id, { service: row.service, image: stdout.trim() }];
+      // raw inspect output is never saved: only a well-formed image id is kept
+      const image = stdout.trim();
+      return [row.id, { service: row.service, image: /^sha256:[A-Za-z0-9._-]{1,128}$/.test(image) ? image : "unrecognised" }];
     })));
     const key = batch && !artifact_path && reuse === "deterministic" && level === "unit" && verdict === "verified"
       ? proofBatchKey(info, images, { service, argv, timeout_sec, level }) : null;

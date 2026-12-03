@@ -49,7 +49,9 @@ async function registeredWorktrees(repo) {
 async function labelled(kind, project) {
   const args = kind === "container" ? ["ps", "-a", "-q"] : [kind, "ls", "-q"];
   const { stdout } = await exec("docker", ["--context", "orbstack", ...args, "--filter", `label=${PROJECT_LABEL}=${project}`], { env: env(), timeout: 30000, maxBuffer: 1024 * 1024 });
-  return stdout.split("\n").map((line) => line.trim()).filter(Boolean);
+  return stdout.split("\n").map((line) => line.trim()).filter(Boolean)
+    // raw listing text is never saved: a line that is not a Docker id or name becomes a fixed placeholder
+    .map((line) => (/^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/.test(line) ? line : "unrecognised"));
 }
 
 // cleanupExecution({stateDir, repo, executionId}) -> the cleanup record
