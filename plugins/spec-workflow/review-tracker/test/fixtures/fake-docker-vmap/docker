@@ -177,7 +177,7 @@ const EFFECT = {
       const existing = next.containers.find((c) => c.project === project && c.service === service);
       if (existing) { existing.state = "running"; continue; }
       const label = control.labelOverride?.[service] ?? project;
-      next.containers.push({ id: newId(), name: `${project}-${service}-1`, project, service, state: "running", health: "healthy", image: `sha256:image-of-${service}`,
+      next.containers.push({ id: newId(), name: `${project}-${service}-1`, project, service, state: "running", health: "healthy", image: `sha256:${crypto.createHash("sha256").update(service).digest("hex")}`,
         labels: { [LABEL]: label, "com.docker.compose.service": service } });
     }
     if (!next.volumes.some((v) => v.project === project)) next.volumes.push({ id: `${project}_data`, project, labels: { [LABEL]: project } });

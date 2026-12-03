@@ -674,7 +674,7 @@ test("P-1.6 the fake docker keeps a registry per project, runs exec in the proje
   assert.equal(dockerCall(["--context", "orbstack", "volume", "ls", "-q", ...filter]).stdout.trim(), mine.volumes[0].id);
   assert.equal(dockerCall(["--context", "orbstack", "network", "ls", "-q", ...filter]).stdout.trim(), mine.networks[0].id);
   assert.equal(dockerCall(["--context", "orbstack", "ps", "-a", "-q", "--filter", `label=${PROJECT_LABEL}=specwf-${hex32()}`]).stdout, "");
-  assert.match(dockerCall(["--context", "orbstack", "inspect", "--format", "{{.Image}}", mine.containers[0].id]).stdout, /^sha256:image-of-/);
+  assert.equal(dockerCall(["--context", "orbstack", "inspect", "--format", "{{.Image}}", mine.containers[0].id]).stdout.trim(), mine.containers[0].image);
   assert.equal(dockerCall(["--context", "orbstack", "inspect", "--format", `{{ index .Config.Labels "${PROJECT_LABEL}" }}`, mine.containers[0].id]).stdout.trim(), project);
 
   // exec really runs argv with cwd = --project-directory

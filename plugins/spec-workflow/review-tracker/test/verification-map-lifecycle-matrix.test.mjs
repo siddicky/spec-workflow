@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
@@ -21,7 +22,7 @@ const CONTAINER_STATE = { running: "running", paused: "paused", stopped: "exited
 const seeded = (project, state) => (state === "absent"
   ? { containers: [], volumes: [], networks: [], projects: {} }
   : {
-    containers: [{ id: `c-${project.slice(7, 9)}`, name: `${project}-web-1`, project, service: "web", state: CONTAINER_STATE[state], health: "healthy", image: "sha256:image-of-web", labels: { "com.docker.compose.project": project } }],
+    containers: [{ id: `c-${project.slice(7, 9)}`, name: `${project}-web-1`, project, service: "web", state: CONTAINER_STATE[state], health: "healthy", image: `sha256:${crypto.createHash("sha256").update("web").digest("hex")}`, labels: { "com.docker.compose.project": project } }],
     volumes: [{ id: `${project}_data`, project, labels: { "com.docker.compose.project": project } }],
     networks: [{ id: `${project}_default`, project, labels: { "com.docker.compose.project": project } }],
     projects: { [project]: {} },

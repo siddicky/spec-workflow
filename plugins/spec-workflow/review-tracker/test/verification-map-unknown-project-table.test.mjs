@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
@@ -29,7 +30,7 @@ test("every compose subcommand the fake implements: unknown project is a no-op (
     try {
       // a known, running project with its own configured output must not leak into the unknown one
       docker.setRegistry({
-        containers: [{ id: "c1", name: `${other}-web-1`, project: other, service: "web", state: "running", health: "healthy", image: "sha256:image-of-web", labels: { "com.docker.compose.project": other } }],
+        containers: [{ id: "c1", name: `${other}-web-1`, project: other, service: "web", state: "running", health: "healthy", image: `sha256:${crypto.createHash("sha256").update("web").digest("hex")}`, labels: { "com.docker.compose.project": other } }],
         projects: { [other]: {} },
       });
       const registry = path.join(docker.dir, "registry.json");
