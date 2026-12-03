@@ -282,6 +282,30 @@ test("a tree that cannot be read fails closed: a reason, never a scan with files
   assert.deepEqual(rep, { reason: `cannot read repo at ${H.slice(0, 8)}: src/w.txt is missing from the object store` });
 });
 
+test("file lines: a terminal newline ends the last line, CRLF is one break, an empty file has no lines", (t) => {
+  const s = sandbox(); t.after(s.done);
+  const H = s.child((r) => {
+    write(path.join(r, "src/empty.js"), "");
+    write(path.join(r, "src/crlf.js"), "// c\r\nfunction g() {}\r\n");
+    write(path.join(r, "src/gap.js"), "a\n\nb\n");
+  });
+  const rp = { repo: s.repo }; const at = { head: { repo: H } }; const H8 = H.slice(0, 8);
+  const pendingItem = (item) => coverageOf(s.S, { items: [{ repo: "repo", symbol: "g", definition: "^function g\\(", pending: true, ...item }] });
+  // only the real empty lines are writer hits, never a line after a terminal newline
+  // (src/a.js is "// module a", "", f on 3-5, "", "export const other = 1;" and a terminal newline: empty lines 2 and 6)
+  const empties = driftReport(coverageOf(s.S, { writers: [{ repo: "repo", pattern: "^$" }] }), rp, at);
+  assert.deepEqual(empties.lines, ["new writer src/a.js:2", "new writer src/a.js:6", "new writer src/gap.js:2"]);
+  assert.equal(empties.findings, 3);
+  // a CRLF file: the definition is on line 2 and the covered line is hashed without its line break
+  const crlf = coverageState(pendingItem({ path: "src/crlf.js", lines: [2, 2] }), rp, at);
+  assert.equal(crlf.items[0].head_line, 2);
+  assert.equal(crlf.items[0].head_sha256, sha256("function g() {}"));
+  assert.deepEqual(driftReport(pendingItem({ path: "src/crlf.js", lines: [2, 2] }), rp, at).lines, ["pending g src/crlf.js:2"]);
+  // an empty file has no line for any pattern, `^$` included
+  assert.deepEqual(coverageState(pendingItem({ path: "src/empty.js", definition: "^$", lines: [1, 1] }), rp, at),
+    { reason: `Coverage.json item g: definition not found in src/empty.js at ${H8}` });
+});
+
 test("running the module prints a usage line and exits 2", () => {
   const r = spawnSync("node", [MAINTAIN], { encoding: "utf8" });
   assert.equal(r.status, 2);

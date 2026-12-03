@@ -115,10 +115,10 @@ function commitOf(repo, rev) {
   return r.status === 0 ? r.stdout.trim() : null;
 }
 
-// the text of <rev>:<file>, or null when the path is not a file there
+// the lines of <rev>:<file> (blobLines), or null when the path is not a file there
 function showFile(repo, rev, file) {
   const r = git(repo, ["cat-file", "blob", `${rev}:${file}`], { encoding: "buffer" });
-  return r.status === 0 ? r.stdout.toString("utf8") : null;
+  return r.status === 0 ? blobLines(r.stdout) : null;
 }
 
 // old path -> new path for every rename between two commits (unfiltered: a pathspec would stop git pairing the paths)
@@ -179,13 +179,23 @@ function scanFiles(repo, rev, alias) {
       const body = buf.subarray(nl + 1, nl + 1 + size);
       pos = nl + 1 + size + 1;
       if (body.includes(0)) continue;      // binary
-      files.push({ path: b.path, lines: splitLines(body.toString("utf8")) });
+      files.push({ path: b.path, lines: blobLines(body) });
     }
   }
   return { files };
 }
 
-const splitLines = (text) => text.split("\n");
+// The one reader of file content into lines, used by every line-based scan (definition lookup, line ranges and their hashes,
+// the moved scan, the writer scan): the blob is decoded as UTF-8, "\n" and "\r\n" each end a line, a terminal line break ends
+// the last line without starting another, and an empty blob has no lines. Line n of the result is line n of the file, so a
+// reported line number always exists in the file at that revision.
+function blobLines(buf) {
+  const text = Buffer.isBuffer(buf) ? buf.toString("utf8") : String(buf);
+  if (text === "") return [];
+  const lines = text.split(/\r?\n/);
+  if (/\n$/.test(text)) lines.pop();
+  return lines;
+}
 
 // the 1-based line of the first match of re, or 0
 function findDefinition(lines, re) {
@@ -235,7 +245,7 @@ export function coverageState(coverage, repoPaths, { head } = {}) {
   };
   const fileAt = (c, rev, file) => {
     const key = `${rev}:${file}`;
-    if (!c.fileCache.has(key)) { const t = showFile(c.repo, rev, file); c.fileCache.set(key, t === null ? null : splitLines(t)); }
+    if (!c.fileCache.has(key)) { const t = showFile(c.repo, rev, file); c.fileCache.set(key, t); }
     return c.fileCache.get(key);
   };
 
