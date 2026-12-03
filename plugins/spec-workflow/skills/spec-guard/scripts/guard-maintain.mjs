@@ -187,6 +187,8 @@ function findDefinition(lines, re) {
 }
 const rangeHash = (lines, first, length) => sha256(lines.slice(first - 1, first - 1 + length).join("\n"));
 const lengthOf = (range) => range[1] - range[0] + 1;
+// an own property of obj (a repo alias such as "constructor" never resolves to an inherited Object member), or undefined
+const own = (obj, key) => (isObj(obj) && Object.hasOwn(obj, key) ? obj[key] : undefined);
 
 // ---- coverageState ----
 
@@ -196,32 +198,32 @@ const INTERNAL = new WeakMap();
 export function coverageState(coverage, repoPaths, { head } = {}) {
   const repos = {};
   for (const [alias, r] of Object.entries(coverage.repos)) {
-    const repo = repoPaths?.[alias];
+    const repo = own(repoPaths, alias);
     if (!repo) return { reason: `Coverage.json repos.${alias} has no repo path` };
     const s8 = r.synced.slice(0, 8);
     const synced = commitOf(repo, r.synced);
     if (!synced) return { reason: `Coverage.json repos.${alias}.synced ${s8} is not a commit of ${alias}` };
-    const headRev = head?.[alias] ?? "HEAD";
+    const headRev = own(head, alias) ?? "HEAD";
     const headSha = commitOf(repo, headRev);
     if (!headSha) return { reason: `Coverage.json repos.${alias}: HEAD ${String(headRev).slice(0, 8)} is not a commit of ${alias}` };
     repos[alias] = { synced, head: headSha };
   }
 
   // per repo, lazily: the renames since synced and the scanned files at HEAD
-  const cache = {};
+  const cache = new Map();
   const ctx = (alias) => {
-    if (!cache[alias]) {
-      const repo = repoPaths[alias];
+    if (!cache.has(alias)) {
+      const repo = own(repoPaths, alias);
       const { synced, head: h } = repos[alias];
       let renames = null; let files = null;
-      cache[alias] = {
+      cache.set(alias, {
         repo, synced, head: h,
         renames: () => (renames ??= renamesBetween(repo, synced, h)),
         files: () => (files ??= scanFiles(repo, h, alias)),
         fileCache: new Map(),
-      };
+      });
     }
-    return cache[alias];
+    return cache.get(alias);
   };
   const fileAt = (c, rev, file) => {
     const key = `${rev}:${file}`;
@@ -269,6 +271,12 @@ export function coverageState(coverage, repoPaths, { head } = {}) {
     }
     const headLines = fileAt(c, c.head, candidate);
     const hAt = headLines ? findDefinition(headLines, re) : 0;
+    if (it.head_lines && !hAt) {
+      // a restated range is validated at HEAD like a pending item: its definition must be there, never reported unlocated
+      return { reason: headLines
+        ? `Coverage.json item ${it.symbol}: definition not found in ${candidate} at ${h8}`
+        : `Coverage.json item ${it.symbol}: ${candidate} not found at ${h8}` };
+    }
     if (hAt) {
       if (it.head_lines && hAt !== it.head_lines[0]) {
         return { reason: `Coverage.json item ${it.symbol}: definition is at line ${hAt}, not ${it.head_lines[0]}, at ${h8}` };
