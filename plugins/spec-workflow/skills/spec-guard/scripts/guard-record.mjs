@@ -1204,7 +1204,7 @@ function main(argv) {
     }
     // AC-2: a recheck also compares the covered code at HEAD with the latest credited pass's covered hashes, so a clean registry
     // that disagrees with the last pass (a rollback of Coverage.json and the code) is stale, not rechecked. A repo whose registry
-    // was resynced at or after that pass's HEAD is the operator's new baseline and is not compared (P-10.5).
+    // was resynced after (a strict descendant of) that pass's HEAD is the operator's new baseline and is not compared (P-10.5).
     if (options.check && !coverage.absent && coverage.state && !coverage.reason && !model.reason && !blockedBefore) {
       const found = passDrift(history, coverage.state, revision);
       if (found.length) {
@@ -1503,7 +1503,7 @@ function propertyChanged(history, model) {
 // The covered items whose content at HEAD differs from the latest credited pass's recorded head_sha256 (AC-2, F-005):
 // [{ item, line }] in item order, [] without a credited pass that recorded coverage. An item is matched by repo, path and symbol;
 // one the pass did not record, or did not hash, is not compared, and one already drifting is reported by the drift report. A repo
-// whose Coverage.json synced revision descends from (or is) the pass's recorded HEAD was resynced since that pass, so the
+// whose Coverage.json synced revision is a strict descendant of the pass's recorded HEAD was resynced since that pass, so the
 // registry is the newer baseline and its items are not compared; a pass HEAD that cannot be resolved is compared (never exempt).
 function passDrift(history, state, revision) {
   const pass = history.filter(credited).at(-1);
@@ -1517,8 +1517,13 @@ function passDrift(history, state, revision) {
       const passHead = obj(obj(recorded.repos)[alias]).head;
       const synced = obj(obj(state.repos)[alias]).synced;
       const cwd = paths.get(alias);
-      exempt.set(alias, typeof passHead === "string" && /^[0-9a-f]{40}$/i.test(passHead) && typeof synced === "string" && !!cwd
-        && git(cwd, ["merge-base", "--is-ancestor", passHead, synced]).status === 0);
+      // a strict descendant only: a registry synced at the pass's own HEAD was not resynced since that pass (a rollback at the
+      // same commit is compared)
+      const syncedSha = typeof synced === "string" && cwd ? git(cwd, ["rev-parse", "--verify", "--quiet", `${synced}^{commit}`]) : null;
+      const resolved = syncedSha && syncedSha.status === 0 ? String(syncedSha.stdout).trim() : null;
+      exempt.set(alias, typeof passHead === "string" && /^[0-9a-f]{40}$/i.test(passHead) && !!resolved
+        && resolved.toLowerCase() !== passHead.toLowerCase()
+        && git(cwd, ["merge-base", "--is-ancestor", passHead, resolved]).status === 0);
     }
     return exempt.get(alias);
   };

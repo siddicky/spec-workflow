@@ -153,7 +153,11 @@ function sandbox() {
         report: [], new_writers: [],
       },
       checker: { mode: "local", jar_sha256: "eee", pinned: true, tla2tools: "1.7.4", runtime: "openjdk 21" },
-      property: { sha256: "fff", sentence: "One charge at most.", rules: [] },
+      // the checkout fixture's property as T-5's approval check reads it: Property.md's sha256 and the rule's definition hash
+      property: {
+        sha256: sha(fs.readFileSync(path.join(FX, "checkout/Property.md"))), sentence: "One charge at most.",
+        rules: [{ name: "AtMostOneCharge", definition: "AtMostOneCharge == charges <= 1", definition_sha256: sha("AtMostOneCharge == charges <= 1") }],
+      },
       rule_text: ["AtMostOneCharge: AtMostOneCharge == charges <= 1"], bounds: ["CONSTANTS"], negative_controls: [], trace: null,
       ...over,
     };
