@@ -13,13 +13,17 @@
 //     Options may appear anywhere after <model-dir>. With --commit no tracker file is read: the spec <slug>.md must be approved
 //     (line 2 `> Status: APPROVED by user`) and each commit an ancestor of its repo's HEAD; a bare --commit binds the repo that
 //     holds <specs-dir>, <alias>=<sha> a repo of the nearest workspace (.spec-workspace.json). result.json records bound_by
-//     `commit` or `build`. --check, --approve-property and --run-replay are parsed and kept, and change nothing yet.
+//     `commit` or `build`. --check refuses when <model-dir> has no Coverage.json and no earlier attempt recorded coverage;
+//     otherwise it is a recording like any other. --approve-property and --run-replay are parsed and kept, and change nothing yet.
+//     A Coverage.json in <model-dir> (guard-maintain.mjs) is read with the model: its drift report decides `stale`, and
+//     result.json.coverage records its state ({repos, items}), the report lines and the new writers (null without Coverage.json).
 //     <fix-slug> defaults to <slug>-ki-<n>. The checker runs with pin id P-<n>.1 on <model-dir> as given.
 //
 // Result of an attempt (exit code):
 //   pass     the checker is pinned, the model, revision and runner evidence agree, the runner said holds           0
 //   failed   the same, and the runner said VIOLATED (the counterexample trace is recorded)                          1
-//   blocked  one reason, the first that fails: model content, revision, consistency, checker, the runner's reason  2
+//   blocked  one reason, the first that fails: model content, coverage, revision, consistency, checker, the runner's reason  2
+//   stale    the drift report of Coverage.json has a finding: the checker is not run                              4
 //   refused  usage error, unreadable tracker, no closed `complete` build of the slug, missing known-issues file or
 //            entry: nothing is written, no attempt dir                                                              3
 //   not recorded  the publication lock cannot be taken, or the write-ahead fails (a guards-file or known-issues read, validation
@@ -39,6 +43,7 @@ import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import { ALIAS_RE, WorkspaceError, findWorkspace, workspaceRepos } from "../../../review-tracker/server/workspace.mjs";
+import { driftReport, readCoverage } from "./guard-maintain.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const RUNNER = path.join(HERE, "tlc-check.sh");
@@ -216,7 +221,7 @@ function readAttempts(entryDir, slug, id, faults = null) {
     }
     try {
       const doc = JSON.parse(text);
-      if (doc && typeof doc === "object" && ["pass", "failed", "blocked"].includes(doc.outcome)) return { ...doc, attempt };
+      if (doc && typeof doc === "object" && ["pass", "failed", "blocked", "stale"].includes(doc.outcome)) return { ...doc, attempt };
     } catch { /* unreadable, below */ }
     return { entry: id, slug, attempt, outcome: "blocked", reason: UNREADABLE, date: attemptDate(attempt), unreadable: true };
   });
@@ -229,13 +234,15 @@ const obj = (v) => (v && typeof v === "object" && !Array.isArray(v) ? v : {});
 const inline = (v) => String(v).replace(/[\r\n\v\f\u0085\u2028\u2029]+/g, " ");
 const validDate = (d) => (typeof d === "string" && /^\d{4}-\d{2}-\d{2}$/.test(d) ? d : null);
 
-// the parts of an attempt that bind its result to what was checked; the repos are keyed by alias, never by position
+// the parts of an attempt that bind its result to what was checked; the repos are keyed by alias, never by position, and the
+// covered code by `repo:path:symbol` (its hash at HEAD), so a pass under other covered code is not the same binding
 const bindingOf = (a) => ({
   repos: new Map(list(a.repos).map((r) => [obj(r).alias ?? null, [obj(r).build_head ?? null, obj(r).head ?? null]])),
   model_digest: a.model_digest ?? null,
   configs: a.configs ?? null,
   checker: a.checker ?? null,
   property: obj(a.property).sha256 ?? null,
+  coverage: new Map(list(obj(a.coverage).items).map(obj).map((i) => [`${i.repo}:${i.path}:${i.symbol}`, i.head_sha256 ?? null])),
 });
 const sameBinding = (a, b) => isDeepStrictEqual(bindingOf(a), bindingOf(b));
 
@@ -266,7 +273,7 @@ export function renderSection(id, attempts) {
   out.push(...(bounds.length ? bounds.map((b) => `  - \`${inline(b)}\``) : ["  - (none)"]));
   out.push("- Checks: safety invariant(s) within the stated bounds; a pass does not establish liveness");
   out.push(`- Current result: ${last.outcome}`);
-  if (last.outcome === "blocked") out.push(`- Reason: ${shown(last.reason, "(none recorded)")}`);
+  if (last.outcome === "blocked" || last.outcome === "stale") out.push(`- Reason: ${shown(last.reason, "(none recorded)")}`);
   out.push(`- Date: ${shown(last.date, "unknown")}`);
   out.push("- Binding:");
   const repos = list(last.repos).map(obj);
@@ -286,6 +293,7 @@ export function renderSection(id, attempts) {
   const controls = list(last.negative_controls).map(obj);
   out.push(...(controls.length ? controls.map((n) => `  - ${shown(n.rule)} <- ${shown(n.config)} (constant ${shown(n.constant)})`) : ["  - (none)"]));
   out.push(`- Evidence: ${shown(last.slug)}.guards.evidence/${id}/${last.attempt}`);
+  out.push(...coverageLines(last.coverage));
   if (last.outcome === "failed") out.push("- Trace:", "", fence(defuse(last.trace ?? "(the checker printed no trace)")));
   const earlier = attempts.slice(0, -1);
   if (!earlier.length) out.push("- History: none");
@@ -299,14 +307,41 @@ export function renderSection(id, attempts) {
   return `${out.join("\n")}\n\n`;
 }
 
-// the Status the entry's attempts leave: a pass or a failure is the latest attempt's own; a blocked attempt demotes a `guarded`
-// Status and leaves any other Status as it was
+// The section's coverage lines from an attempt's recorded coverage (result.json.coverage): null or absent when the guard declares
+// none. Pure: it reads only the recorded object.
+function coverageLines(coverage) {
+  if (coverage === null || coverage === undefined) return ["- Coverage: none declared; drift not detected"];
+  const c = obj(coverage);
+  const out = ["- Coverage:"];
+  if (c.reason) out.push(`  - not evaluated: ${inline(c.reason)}`);
+  const short = (v) => (typeof v === "string" && v ? inline(v.slice(0, 8)) : "none");
+  for (const [alias, r] of Object.entries(obj(c.repos))) out.push(`  - ${inline(alias)} synced ${short(obj(r).synced)} HEAD ${short(obj(r).head)}`);
+  for (const i of list(c.items).map(obj)) {
+    const where = `${shown(i.head_path ?? i.path)}${i.head_line ? `:${inline(i.head_line)}` : ""}`;
+    const state = i.drift === null || i.drift === undefined ? "current"
+      : i.drift === "changed" && i.renamed_from ? `changed (renamed from ${inline(i.renamed_from)})` : inline(i.drift);
+    out.push(`  - ${shown(i.repo)} ${where} ${shown(i.symbol)} ${state}`);
+  }
+  for (const w of list(c.new_writers).map(obj)) out.push(`  - new writer ${shown(w.repo)} ${shown(w.path)}:${shown(w.line)}`);
+  return out;
+}
+
+// the Status the entry's attempts leave: a pass or a failure is the latest attempt's own; a stale attempt turns `guarded`, `guard
+// blocked <d> (last pass <p>)` and `guard stale <d> (last pass <p>)` into `guard stale <date> (last pass <p>)`; a blocked attempt
+// demotes a `guarded` Status; any other Status stays as it was
 export function nextStatus(currentStatus, attempts, fixSlug) {
   const last = attempts[attempts.length - 1];
   if (!last) return currentStatus;
   const date = validDate(last.date) ?? attemptDate(last.attempt) ?? "unknown";
   if (last.outcome === "pass") return `guarded ${date}`;
   if (last.outcome === "failed") return `guard failed ${date}: ${fixSlug}`;
+  if (last.outcome === "stale") {
+    const was = currentStatus.startsWith("guarded ") ? currentStatus.slice("guarded ".length).trim()
+      : /^guard (?:blocked|stale) \S+ \(last pass ([^)]*)\)$/.exec(currentStatus)?.[1];
+    if (was === undefined) return currentStatus;
+    const pass = attempts.filter((a) => a.outcome === "pass" && validDate(a.date)).at(-1);
+    return `guard stale ${date} (last pass ${pass ? pass.date : was})`;
+  }
   if (!currentStatus.startsWith("guarded ")) return currentStatus;
   const pass = attempts.filter((a) => a.outcome === "pass" && validDate(a.date)).at(-1);
   const lastPass = pass ? pass.date : currentStatus.slice("guarded ".length).trim();
@@ -909,7 +944,7 @@ function main(argv) {
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(slug)) refuse(`not a slug: ${slug}`);
   const fixSlug = fixArg ?? `${slug}-ki-${km[1]}`;
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(fixSlug)) refuse(`not a slug: ${fixSlug}`);
-  void options;   // --check, --approve-property and --run-replay are parsed and kept; later steps give them meaning
+  void options.approveProperty;   // --approve-property and --run-replay are parsed and kept; later steps give them meaning
 
   const run = commits.length ? commitRun(specsDir, slug, commits) : checkBuild(trackerFile, slug);
   const boundBy = commits.length ? "commit" : "build";
@@ -931,6 +966,14 @@ function main(argv) {
   const revision = checkRevision(run);
   const modelBefore = isDir(modelDir) ? digestDir(modelDir) : [];
   const words = model.reason ? { rules: [], bounds: [] } : modelWords(modelDir);
+  // 1b. the coverage (Coverage.json in the model dir, model content): read-only, before the lock
+  const coverage = coverageOf(modelDir, model, revision);
+  if (options.check && coverage.absent) {
+    // a recheck needs a registry, or an earlier attempt that recorded one (then the attempt is blocked, below)
+    let earlier = [];
+    try { earlier = readAttempts(entryDir, slug, id); } catch { earlier = null; }   // unreadable: the write-ahead decides
+    if (earlier !== null && !lastCovered(earlier)) refuse(`--check needs Coverage.json in ${modelDir}`);
+  }
   // nothing is recorded when the lock cannot be taken or the write-ahead fails: no attempt dir, and the lock is released
   const notRecorded = (why) => {
     console.error(`guard-record: not recorded: ${why}; no attempt was recorded`);
@@ -959,6 +1002,26 @@ function main(argv) {
     // failed or pass without the error that stopped its publication. ----
     const resultFile = path.join(attemptDir, "result.json");
     const history = wrote.history;   // the entry's attempts before this one, read at write-ahead under the lock
+    // coverage once recorded stays required: no Coverage.json on an entry whose history recorded coverage is blocked
+    if (coverage.absent && !model.reason) {
+      const covered = lastCovered(history);
+      if (covered) {
+        // named: the latest attempt that read a Coverage.json (not one that was itself blocked for its absence)
+        const named = history.filter((a) => a.coverage !== null && a.coverage !== undefined && !obj(a.coverage).missing).at(-1) ?? covered;
+        coverage.reason = `Coverage.json missing; attempt ${named.attempt} recorded coverage`;
+        coverage.missing = true;
+      }
+    }
+    const coverageRecord = coverage.absent && !coverage.reason ? null : {
+      ...(coverage.missing ? { missing: true } : {}),
+      ...(coverage.reason ? { reason: coverage.reason } : {}),
+      repos: coverage.state?.repos ?? {},
+      items: coverage.state?.items ?? [],
+      report: coverage.lines ?? [],
+      new_writers: coverage.writers ?? [],
+    };
+    // any drift finding: the attempt is stale and the checker is not run
+    const drifted = !model.reason && !coverage.reason && (coverage.lines?.length ?? 0) > 0;
     const date = today();
     let runner = null;
     let parsed = null;
@@ -1012,6 +1075,7 @@ function main(argv) {
         model: modelBefore,
         model_digest: sha256(JSON.stringify(modelBefore)),
         configs: configs ?? {},
+        coverage: coverageRecord,
         checker,
         property: model.property ?? null,
         rule_text: words.rules,
@@ -1055,7 +1119,7 @@ function main(argv) {
     const settleBlocked = (err) => {
       if (!inputsRead) readInputs();   // still before result.json is saved
       const why = errText(err);
-      const was = outcome === "blocked" ? reason : null;
+      const was = outcome === "blocked" || outcome === "stale" ? reason : null;
       reason = was ? `${why}; ${was}` : parsed?.outcome_line ? `${why}; the checker's own line was: ${parsed.outcome_line}` : why;
       outcome = "blocked";
       if (configs === null) {
@@ -1110,7 +1174,7 @@ function main(argv) {
 
     let pub;   // what the publication returned; the report below reads it after the guarded region has closed
     try {
-      if (!model.reason) {
+      if (!model.reason && !coverage.reason && !drifted) {
         const evDir = path.resolve(attemptDir, "tlc");
         fs.mkdirSync(evDir);
         const r = spawnSync("sh", [RUNNER, pin, modelDir], { encoding: "buffer", maxBuffer: 256 * 1024 * 1024, env: { ...process.env, TLC_EVIDENCE_DIR: evDir } });
@@ -1127,17 +1191,24 @@ function main(argv) {
         else if (JSON.stringify(digestDir(modelDir, true)) !== JSON.stringify(modelBefore)) consistency = "the model changed during the check";
       }
 
-      // 4. checker (a holds or VIOLATED result only), 5. the runner's own NOT CHECKED reason
-      reason = model.reason ?? revision.reason ?? consistency;
-      if (!reason && parsed.outcome !== "NOT CHECKED" && !(parsed.identity.once && parsed.identity.pinned && parsed.identity.mode !== "custom")) reason = "unpinned checker";
-      if (!reason && parsed.outcome === "NOT CHECKED") reason = parsed.reason || "NOT CHECKED";
-      outcome = reason ? "blocked" : parsed.outcome === "holds" ? "pass" : "failed";
+      // 1b. the coverage's own reason (model content), then drift: stale; 4. checker (a holds or VIOLATED result only), 5. the
+      // runner's own NOT CHECKED reason
+      reason = model.reason ?? coverage.reason ?? null;
+      if (!reason && drifted) {
+        outcome = "stale";
+        reason = `covered code changed: ${coverage.lines.join("; ")}`;
+      } else {
+        reason = reason ?? revision.reason ?? consistency;
+        if (!reason && parsed.outcome !== "NOT CHECKED" && !(parsed.identity.once && parsed.identity.pinned && parsed.identity.mode !== "custom")) reason = "unpinned checker";
+        if (!reason && parsed.outcome === "NOT CHECKED") reason = parsed.reason || "NOT CHECKED";
+        outcome = reason ? "blocked" : parsed.outcome === "holds" ? "pass" : "failed";
+      }
 
       readInputs();
       configs = configHashes(modelDir);
       writeNew(resultFile, resultText());   // a new file in a new attempt dir
       savedPass = outcome === "pass";
-      if (outcome === "blocked") console.error(`guard-record: ${id} blocked: ${reason}`);
+      if (outcome === "blocked" || outcome === "stale") console.error(`guard-record: ${id} ${outcome}: ${reason}`);
       if (kiLines === null) return 2;   // the attempt is saved as blocked with the read error; the write-ahead's demotion stands
 
       // the section, the Status and the fix slug come from every attempt of the entry (the latest one decides), never from this
@@ -1160,10 +1231,35 @@ function main(argv) {
     seamStep("after-publication");
     console.log(`guard-record: ${id} ${outcome}; Status: ${pub.status}; ${pub.published ? `section in ${guardsFile}` : "no section published"}; attempt ${attemptDir}`);
     seamStep("after-report");
-    return outcome === "pass" ? 0 : outcome === "failed" ? 1 : 2;
+    return outcome === "pass" ? 0 : outcome === "failed" ? 1 : outcome === "stale" ? 4 : 2;
   } finally {
     if (holder !== null) releaseLock(lockFile, holder);
   }
+}
+
+// the latest attempt of a history that recorded coverage (a non-null result.json.coverage), or null
+const lastCovered = (attempts) => attempts.filter((a) => a.coverage !== null && a.coverage !== undefined).at(-1) ?? null;
+
+// The coverage of a recording, read-only and before the lock: { absent: true } without Coverage.json; { reason } when Coverage.json,
+// its state or its drift report cannot be had (the attempt is blocked with it); else { state, lines, writers } from driftReport.
+// The aliases map to the run's repos (the alias-null repo is `repo`) at the HEAD the revision check read. A model that is blocked
+// on its own content is not evaluated, but a Coverage.json in it is still recorded as declared.
+function coverageOf(modelDir, model, revision) {
+  const read = readCoverage(modelDir);
+  if (read.absent) return { absent: true };
+  if (read.reason) return { reason: read.reason };
+  if (model.reason) return { reason: "the model is blocked" };
+  const repoPaths = Object.create(null);
+  const head = Object.create(null);
+  for (const r of revision.repos) {
+    const alias = r.alias ?? "repo";
+    if (r.path) repoPaths[alias] = r.path;
+    if (r.head) head[alias] = r.head;
+  }
+  let report;
+  try { report = driftReport(read.coverage, repoPaths, { head }); } catch (err) { return { reason: `Coverage.json cannot be evaluated: ${errText(err)}` }; }
+  if (report.reason) return { reason: report.reason };
+  return { state: report.state, lines: report.lines, writers: report.writers };
 }
 
 // The write-ahead (step 2 of one recording), under the lock, before any attempt dir exists. The Status first: it is derived from the
