@@ -1,7 +1,7 @@
 ---
 name: spec-environment
 description: "Create or revise a repo's environment recipe (`<repo>/.spec-ralph/environment.json`): survey the repo, draft an inline Compose recipe, show it to the operator, write it on their answer, check it, run it once on the host and in containers, and approve it after a full pass. It writes a file in the repo, runs the recipe's setup commands and tools on the host and starts containers: run only on /spec-environment or when spec-flow starts it after the operator's go-ahead, never on your own judgment, and never from inside a build. Not for editing a recipe to make a build pass."
-argument-hint: "<repo> | --workspace <root> [--plan <plan.md>] [--revise]"
+argument-hint: "<repo> | --workspace <root> [--plan <plan.md>] [--revise] [--verification [--feature <id>] [--maintain]]"
 ---
 
 # spec-environment
@@ -15,6 +15,8 @@ Run only on the operator's ask (`/spec-environment ...`) or when spec-flow start
 `<repo>` (one repo) or `--workspace <root>` (the repos of a workspace; list them with `${CLAUDE_SKILL_DIR}/../spec-flow/scripts/workspace_info.mjs`). With `--plan <plan.md>` only the repos its `## Repos` changes. `--revise` drafts a new version of a recipe that is already approved; without it, an approved and valid recipe is reported and the skill stops.
 
 The scripts: `node ${CLAUDE_SKILL_DIR}/../../review-tracker/bin/check-environment.mjs` (below, `check`). It prints JSON.
+
+`--verification` runs only the section Verification maps (--verification) below: Flow steps 1-6 do not apply to it, and an approved recipe does not stop it, since it is that mode's precondition.
 
 ## Flow
 
@@ -41,3 +43,31 @@ The scripts: `node ${CLAUDE_SKILL_DIR}/../../review-tracker/bin/check-environmen
 - Never edit a recipe that a build is using, and never approve one from inside a build.
 - Never run the operator's terminal command `approve-environment.mjs` yourself; it stays the way to approve a hand-written recipe.
 - Never read a git-ignored env file or a secret file. Name them in `secret_files` only when a host command needs them.
+
+## Verification maps (--verification)
+
+A verification map is the repo's written procedure for proving one feature works on a deployment: a manifest entry, `features/<id>.md` and any helper, under `<repo>/.spec-ralph/verification/`. This section authors and maintains it. The scripts below print JSON.
+
+Run only on `/spec-environment --verification` or when spec-flow starts it after the operator's Go, never inside a build. The repo needs an approved recipe first. Without one, say so and stop.
+
+### Author
+
+1. **Survey, read-only.** Read the feature's code and its tests. Do not open a git-ignored env file or a secret file.
+2. **Draft** the manifest entry, `features/<id>.md` and any tracked helper with its sha256.
+3. **Show, then write.** Present the manifest entry, the procedure and each helper with its sha256. Ask with `AskUserQuestion`: **Write it** · **Change** · **Stop**. Write `.spec-ralph/verification/` only on **Write it**, and never `git add` it.
+4. **Check, then run and credit.** Run `node ${CLAUDE_SKILL_DIR}/../../review-tracker/bin/verify-map.mjs check <repo>`, then `node ${CLAUDE_SKILL_DIR}/../../review-tracker/bin/verify-map.mjs run <repo> --feature <id> --approve --expect <sha8>`, with the feature hash prefix `check` printed. Credit comes only from a passing run. A failed run credits nothing.
+
+### Maintain (`--maintain`)
+
+`--maintain` runs the feature first, with `node ${CLAUDE_SKILL_DIR}/../../review-tracker/bin/verify-map.mjs run <repo> --feature <id>`, and reads its classification:
+
+- `product_defect` → report the defect and **never edit the procedure**;
+- `procedure_drift` → draft a revision, ask **Write it**, re-run and re-credit;
+- `environment_blocked` → point to `/spec-environment --revise`;
+- `instance_mismatch` → report it and stop;
+- `unclassified` or `pass` → report it and stop. Never edit the procedure.
+
+### Rules for maps
+
+- Never edit a map to make a run pass.
+- Never read evidence files into chat beyond their names and hashes.

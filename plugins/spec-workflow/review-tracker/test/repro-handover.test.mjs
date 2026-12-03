@@ -58,7 +58,7 @@ const TWO = [STEP(1, "Refactor add", "src/add.mjs"), STEP(2, "Refactor add again
 const mk = async (name, steps) => {
   const repo = makeRepo(name);
   const planFile = path.join(root, `${name}.plan.md`); write(planFile, planText(steps));
-  const run = await call("create_impl_run", { plan_path: planFile, repo, path_env: process.env.PATH, setup_cmds: [], qa_mcp_servers: { playwright: null } });
+  const run = await call("create_impl_run", { plan_path: planFile, repo, path_env: process.env.PATH, setup_cmds: [], qa_mcp_servers: { playwright: null }, repro_citations: false });
   return { run, repo };
 };
 const stateOf = (run) => read(run.state_file);

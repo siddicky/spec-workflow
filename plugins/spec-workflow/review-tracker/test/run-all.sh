@@ -1,10 +1,26 @@
 #!/bin/zsh
-# Run every review-tracker contract test against the packaged server (../server), in parallel.
-# Usage: zsh run-all.sh
+# Run the review-tracker contract tests against the packaged server (../server), in parallel.
+# Usage: zsh run-all.sh [--regression|--property|--integration|--live|--all]
+#   (no flag)       DEFAULT tier: the essential node:test files (test/default-node.txt) and the fast
+#                   contract shards — what every build's wave gate runs.
+#   --regression    every node:test file outside the default and property tiers (the per-fault
+#                   families: guard-record-*, repro-merge-*, environment-import-*, node-*, study-*, ...).
+#                   A new test file that names no tier lands here.
+#   --property      the property-based and slow node files plus the corpus/mutant shards (impl-seq, mutants).
+#   --integration   the server-spawning contract shards (test-impl.sh, test-v19.sh, test-dispatch.sh, ...).
+#   --live          the real Java/Docker checks: runs test/tlc-live.sh directly, by hand.
+#   --all           the full suite: every shell shard plus node-tests.sh over the whole test/*.test.mjs
+#                   glob — run it only when explicitly required; a warning prints first.
+# Every test/*.test.mjs file runs in exactly one of the three node tiers (default / property /
+# regression — the semantics live only in node-tests.sh), so the tiered runs and --all's full-glob
+# node shard cover the same files. RT_ONLY=<text> ignores the tiers and picks named shards from the
+# full table below (an explicit selection; tier-generated node shards are not in it).
+# Environment:
 #   RT_JOBS=<n>   shards at once (default 50; RT_JOBS=1 runs them one after another, same shards, same checks)
 #   RT_LOGS=<dir> where each shard's log, exit code and seconds go (default: a new temp dir, kept)
 #   RT_ONLY=<text> only the shards whose name contains the text
 #   RT_KEEP=1     keep the private root of a failing shard
+#   RT_VALIDATE=1 print the tier's selection and exit without running
 # Each shard is a test file or a group of its sections (SHARDS below), run by rt-shard.zsh in a private temp root and its
 # own session, so shards cannot collide on paths, state or process groups. One line per shard, then the failing lines.
 # Exit code: 1 if any shard failed.
@@ -72,21 +88,112 @@ SHARDS=(
   "jev-integrity|test-jev-integrity.sh|all|"
   "ready-time|test-ready-time.sh|all|"
   "state-dir|state-dir.sh|all|"
-  "node-tests|node-tests.sh|all|"
+  "node-tests|node-tests.sh|all|--all"
   "runner-selftest|run-all-selftest.sh|all|"
   "workflow-preflight|test-workflow-preflight.sh|all|"
   "tlc-check|test-tlc-check.sh|all|"
   "property-pins|test-property-pins.sh|all|"
 )
 
-[[ -n ${RT_SHARDS:-} ]] && SHARDS=(${(f)RT_SHARDS})   # the runner's own self-test supplies its shards
-print -r -- "run-all: ${#SHARDS} shards, RT_JOBS=$JOBS, logs in $LOGS"
+# ---- tier selection --------------------------------------------------------
+# The node file tiers live only in node-tests.sh; this table maps a tier to its shell shards and
+# hands node-tests.sh the same tier's flag. RT_ONLY=<text> overrides the tiering: the named
+# shards are chosen from the full table, which is an explicit selection.
+tier=default
+for a in "$@"; do
+  case $a in
+    --regression|--property|--integration|--live|--all) tier=${a#--} ;;
+    *) { print -r -- "run-all: unknown argument: $a"
+         print -r -- "usage: zsh run-all.sh [--regression|--property|--integration|--live|--all]   (env: RT_JOBS, RT_LOGS, RT_ONLY, RT_KEEP, RT_VALIDATE)"
+         print -r -- "  (no flag)       DEFAULT: essential node files (node-tests.sh --default) + fast contract shards"
+         print -r -- "  --regression    node-tests.sh --regression (per-fault families; new node files land here)"
+         print -r -- "  --property      node-tests.sh --property + the corpus/mutant shards (impl-seq, mutants)"
+         print -r -- "  --integration   the server-spawning contract shards"
+         print -r -- "  --live          the real Java/Docker checks (tlc-live.sh, run by hand)"
+         print -r -- "  --all           the FULL suite — only when explicitly required; a warning prints first"
+       } >&2
+       exit 2 ;;
+  esac
+done
+
+# the property tier's shell shards (its node files are node-tests.sh's NODE_PROPERTY globs)
+typeset -a PROPERTY_SHELL_SHARDS=( impl-seq mutants )
+# the default tier's fast shell shards (names must exist in the SHARDS table above; checked below)
+typeset -a DEFAULT_SHELL_SHARDS=( v13 v14 v15 v16 close-run pr-stage state-dir ready-time workflow-preflight pins-and-lanes env-dedupe impl-1-4 audit-fixes vacuous-checks property-pins ref-diffs escalation edit-fallback )
+
+typeset -A shard_of
+for sh in $SHARDS; do shard_of[${sh%%|*}]=$sh; done
+
+typeset -a tier_shards
+node_flag=""
+node_desc="none (the node tiers cover the files)"
+if [[ -n ${RT_SHARDS:-} ]]; then
+  SHARDS=(${(f)RT_SHARDS})   # the runner's own self-test supplies its shards: no tiering, today's behavior
+  tier=rt_shards
+  node_desc="as supplied"
+  tier_shards=($SHARDS)
+else
+  case $tier in
+    default)
+      for n in $DEFAULT_SHELL_SHARDS; do
+        [[ -n ${shard_of[$n]:-} ]] || { print -r -- "run-all: the default tier names an unknown shard: $n" >&2; exit 2 }
+        tier_shards+=(${shard_of[$n]})
+      done
+      node_flag=--default
+      tier_shards+=("node-default|node-tests.sh|all|--default") ;;
+    regression)
+      node_flag=--regression
+      tier_shards+=("node-regression|node-tests.sh|all|--regression") ;;
+    property)
+      for n in $PROPERTY_SHELL_SHARDS; do
+        [[ -n ${shard_of[$n]:-} ]] || { print -r -- "run-all: the property tier names an unknown shard: $n" >&2; exit 2 }
+        tier_shards+=(${shard_of[$n]})
+      done
+      node_flag=--property
+      tier_shards+=("node-property|node-tests.sh|all|--property") ;;
+    integration)
+      # every shell shard except the fast default ones, the property ones, and node-tests.sh:
+      # the whole-glob node run belongs to --all, and the node tiers cover the same files
+      for sh in $SHARDS; do
+        n=${sh%%|*}
+        [[ $n == node-tests ]] && continue
+        [[ ${PROPERTY_SHELL_SHARDS[(Ie)$n]} -gt 0 ]] && continue
+        [[ ${DEFAULT_SHELL_SHARDS[(Ie)$n]} -gt 0 ]] && continue
+        tier_shards+=($sh)
+      done ;;
+    live)
+      if [[ -n ${RT_VALIDATE:-} ]]; then
+        print -r -- "run-all: tier live: tlc-live.sh (direct, by hand: needs Java 11+ or Docker and the pinned jar)"
+        exit 0
+      fi
+      print -r -- "run-all: tier live — running tlc-live.sh directly (needs Java 11+ or Docker and the pinned jar)"
+      zsh $TD/tlc-live.sh
+      exit $? ;;
+    all)
+      print -r -- "run-all: --all runs the FULL suite — run it only when explicitly required"
+      node_desc="node-tests.sh, the full glob"
+      tier_shards=($SHARDS) ;;
+  esac
+fi
+[[ -n $node_flag ]] && node_desc="node-tests.sh $node_flag"
+
+print -r -- "run-all: tier $tier, ${#tier_shards} shards, node: $node_desc, RT_JOBS=$JOBS, logs in $LOGS"
+if [[ -n ${RT_VALIDATE:-} ]]; then
+  [[ -n $node_flag ]] && RT_NODE_VALIDATE=1 zsh $TD/node-tests.sh $node_flag
+  print -rl -- $tier_shards
+  exit 0
+fi
 t0=$EPOCHREALTIME
 typeset -a todo
-for sh in $SHARDS; do
-  name=${sh%%|*}
-  [[ -z ${RT_ONLY:-} || $name == *${RT_ONLY}* ]] && todo+=("$sh")
-done
+if [[ -n ${RT_ONLY:-} ]]; then
+  # an explicit shard selection: the named shards come from the full table, not the tier's subset
+  for sh in $SHARDS; do
+    name=${sh%%|*}
+    [[ $name == *${RT_ONLY}* ]] && todo+=("$sh")
+  done
+else
+  todo=($tier_shards)
+fi
 export RT_RUN_ID=$$.$EPOCHREALTIME
 for sh in $todo; do rm -f $LOGS/${sh%%|*}.{log,rc,sec,run}; done   # only results written by this invocation count
 print -rl -- $todo | xargs -P $JOBS -I{} zsh -c '

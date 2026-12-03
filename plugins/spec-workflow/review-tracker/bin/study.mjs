@@ -6,6 +6,11 @@ import crypto from "node:crypto";
 import os from "node:os";
 import { fileURLToPath } from "node:url";
 import { enrollExperiment, exportExperiment, recordObservation } from "../server/experiment.mjs";
+import { canonicalJson } from "./study-canonical.mjs";
+import { assignStudyV2 } from "./study-roster.mjs";
+import { checkCandidate } from "./study-candidate.mjs";
+import { blindEpisodeV2, unreadableRunState, validateEvaluationV2 } from "./study-packet.mjs";
+import { analyzeStudyV2 } from "./study-analyze.mjs";
 const read = (p) => JSON.parse(fs.readFileSync(p, "utf8"));
 const write = (p, v) => fs.writeFileSync(p, JSON.stringify(v, null, 2) + "\n", { flag: "wx", mode: 0o600 });
 const stateDir = () => process.env.REVIEW_TRACKER_STATE_DIR || path.join(process.env.XDG_STATE_HOME || path.join(os.homedir(), ".local/state"), "review-tracker");
@@ -100,6 +105,8 @@ export function analyzeStudy(study, archiveRoot = path.join(stateDir(), "experim
     };
     episodes.push({ ...episode, delivered: build?.outcome === "complete", verified_delivery: evaluation?.data.verified_delivery ?? null, outcome: build?.outcome ?? "missing", actual, departures,
       important_defects: Number.isInteger(defects) && defects >= 0 ? defects : null,
+      // v1 evaluations only count important defects, so their basis is unknown (PD-8).
+      confirmed_by_basis: Number.isInteger(defects) && defects >= 0 ? { observed: 0, judgment: 0, unknown: defects } : null,
       missing: [!build && "build", !evaluation && "independent evaluation", usage.some((u) => u == null) && "provider usage", !usage.length && "call measurements"].filter(Boolean),
       calls: data?.calls ?? null, elapsed_sec, elapsed_censored: elapsed_sec === null, measured_human_sec, interventions, provider_usage_missing_calls: usage.filter((u) => u == null).length,
       recovery_attempts,
@@ -115,11 +122,61 @@ export function analyzeStudy(study, archiveRoot = path.join(stateDir(), "experim
   return { schema_version: 1, study_id: study.protocol.study_id, protocol: study.protocol, episodes, arms, diagnostics, limitations: ["Feasibility/descriptive report; no efficacy claim or default-policy recommendation.", "All assigned episodes remain in delivery denominators; missing defects remain unknown.", "Independent evaluator must remain blind to arm, prompts and workflow history; share only blind output."] };
 }
 
+const USAGE = "Usage: study.mjs assign <protocol.json> <tasks.json> <directory> | blind <archive> [study.json] | evaluate <packet.json> <evaluation.json> <archive> [study.json] | analyze <study.json> [archives-root] | check-candidate <study.json> <episode_id> <repo>";
+const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+const idOk = (v) => typeof v === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/.test(v);
+const textOk = (v) => typeof v === "string" && v.trim().length > 0;
+
+// The archive's frozen manifest, read directly. Null when it is missing, not JSON or not a manifest enrollExperiment would accept.
+function archiveManifest(archive) {
+  let manifest;
+  try { manifest = JSON.parse(fs.readFileSync(path.join(archive, "manifest.json"), "utf8")); } catch { return null; }
+  if (!isObject(manifest) || manifest.schema_version !== 1) return null;
+  if (!["study_id", "episode_id", "task_id", "arm"].every((k) => idOk(manifest[k]))) return null;
+  if (!["hypothesis", "primary_metric", "evaluation_protocol", "assignment_method"].every((k) => textOk(manifest[k]))) return null;
+  if (!isObject(manifest.workflow)) return null;
+  return manifest;
+}
+
+function blindCommand(archive, studyFile) {
+  let manifest = null;
+  try { manifest = JSON.parse(fs.readFileSync(path.join(archive, "manifest.json"), "utf8")); } catch {}
+  if (manifest?.roster_sha256 === undefined) return blindEpisode(archive);
+  if (!studyFile) throw new Error("a v2 archive needs its study.json");
+  return blindEpisodeV2(archive, read(studyFile));
+}
+
+function evaluateCommand(packetFile, evaluationFile, archive, studyFile) {
+  const manifest = archiveManifest(archive);
+  if (!manifest) throw new Error("archive manifest unreadable");
+  if (manifest.roster_sha256 === undefined) return recordObservation({ root: archive }, { kind: "evaluation", source: "external", data: validateEvaluation(read(packetFile), read(evaluationFile)), evidence_files: [path.resolve(evaluationFile)] });
+  if (!studyFile) throw new Error("a v2 archive needs its study.json");
+  const packet = read(packetFile), evaluation = read(evaluationFile);
+  if (packet?.schema_version !== 2 || evaluation?.schema_version !== 2) throw new Error("a v2 archive needs a schema 2 evaluation");
+  // A run state or snapshot that cannot be read may be the delivered build: refuse rather than bind to an older one.
+  const unreadable = unreadableRunState(archive);
+  if (unreadable.length) throw new Error(`delivered artifact cannot be identified (run state unreadable: ${unreadable.join(", ")})`);
+  // The packet is rebuilt from the archive: the submitted one is only compared with it, never trusted.
+  const rebuilt = blindEpisodeV2(archive, read(studyFile));
+  if (canonicalJson(packet) !== canonicalJson(rebuilt)) throw new Error("packet does not match the archive: rebuild it with blind");
+  return recordObservation({ root: archive }, { kind: "evaluation", source: "external", data: validateEvaluationV2(rebuilt, evaluation), evidence_files: [path.resolve(evaluationFile)] });
+}
+
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
-    const [command, file, second, third] = process.argv.slice(2);
-    const result = command === "assign" ? assignStudy(read(file), read(second), path.resolve(third)) : command === "blind" ? blindEpisode(path.resolve(file)) : command === "analyze" ? analyzeStudy(read(file), second) : command === "evaluate" ? recordObservation({ root: path.resolve(third) }, { kind: "evaluation", source: "external", data: validateEvaluation(read(file), read(second)), evidence_files: [path.resolve(second)] }) : null;
-    if (!result) throw new Error("Usage: study.mjs assign <protocol.json> <matched-tasks.json> <directory> | blind <archive> | analyze <study.json> [archives-root] | evaluate <blind.json> <evaluation.json> <archive>");
+    const [command, file, second, third, fourth] = process.argv.slice(2);
+    let result = null;
+    if (command === "assign") {
+      const protocol = read(file);
+      result = Array.isArray(protocol.arms) ? assignStudyV2(protocol, read(second), path.resolve(third)) : assignStudy(protocol, read(second), path.resolve(third));
+    } else if (command === "blind" && file) result = blindCommand(path.resolve(file), second);
+    else if (command === "evaluate" && file && second && third) result = evaluateCommand(file, second, path.resolve(third), fourth);
+    else if (command === "analyze" && file) { const study = read(file); result = study.schema_version === 2 ? analyzeStudyV2(study, second) : analyzeStudy(study, second); }
+    else if (command === "check-candidate" && file && second && third) {
+      result = checkCandidate(read(file), path.dirname(path.resolve(file)), second, path.resolve(third));
+      if (!result.ok) process.exitCode = 1;
+    }
+    if (!result) throw new Error(USAGE);
     process.stdout.write(JSON.stringify(result, null, 2) + "\n");
   } catch (e) { process.stderr.write(e.message + "\n"); process.exitCode = 1; }
 }

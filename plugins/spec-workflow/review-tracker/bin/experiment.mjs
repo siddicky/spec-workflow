@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
 import crypto from "node:crypto";
-import { enrollExperiment, exportExperiment, recordObservation } from "../server/experiment.mjs";
+import { enrollExperiment, exportExperiment, recordObservation, validateObservation } from "../server/experiment.mjs";
 
 // init accepts a protocol JSON with all required fields except schema_version/episode_id.
 // export is read-only; redirect stdout to keep analysis separate from frozen evidence.
@@ -19,11 +19,14 @@ try {
     try { enrollExperiment(out, stateDir); } catch (e) { fs.unlinkSync(out); throw e; }
     process.stdout.write(out + "\n");
   } else {
+    // Validate the observation before anything that can write (enrollment freezes manifest.json), so a refusal leaves the state directory untouched.
+    const observation = command === "observe" ? JSON.parse(fs.readFileSync(observationFile, "utf8")) : undefined;
+    if (command === "observe") validateObservation(observation);
     const resolved = path.resolve(file);
     const experiment = fs.statSync(resolved).isDirectory()
       ? { root: resolved }
       : enrollExperiment(resolved, stateDir, { existingOnly: command === "export" });
-    const out = command === "observe" ? recordObservation(experiment, JSON.parse(fs.readFileSync(observationFile, "utf8"))) : exportExperiment(experiment.root);
+    const out = command === "observe" ? recordObservation(experiment, observation) : exportExperiment(experiment.root);
     process.stdout.write(JSON.stringify(out, null, 2) + "\n");
   }
 } catch (e) { process.stderr.write(e.message + "\n"); process.exitCode = 1; }
