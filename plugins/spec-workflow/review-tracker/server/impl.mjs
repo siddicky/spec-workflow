@@ -3060,9 +3060,7 @@ export function registerImplTools(tools, H) {
         return summary(s, { resumed: true, note: "call impl_status for the board, then continue from its next[] hints" });
       }
     }
-
-    // no open run to resume: the menu is checked against this call's own executor and attester
-    cfg.routingIn.menu = routingMenu(params.routing_menu, [cfg.attester], cfg.executor);
+    cfg.routingIn.menu = routingMenu(params.routing_menu, [cfg.attester], cfg.executor); // no open run to resume: the menu is checked against this call's own executor and attester
     // a repo that an open single-repo run is building is that run's
     for (const [a, p] of Object.entries(repos)) {
       const tf = path.join(p, ".spec-ralph", "tracker.json");
@@ -3374,9 +3372,7 @@ export function registerImplTools(tools, H) {
         H.saveRun(s);
         return summary(s, { resumed: true, note: "call impl_status for the board, then continue from its next[] hints" });
       }
-
-      // no open run to resume: the menu is checked against this call's own executor and attester
-      cfg.routingIn.menu = routingMenu(params.routing_menu, [attester], executor);
+      cfg.routingIn.menu = routingMenu(params.routing_menu, [attester], executor); // no open run to resume: the menu is checked against this call's own executor and attester
       // a repo of a workspace that an open workspace run holds is that run's until it closes
       const wsAbove = WS.findWorkspace(path.dirname(repo));
       if (wsAbove) {

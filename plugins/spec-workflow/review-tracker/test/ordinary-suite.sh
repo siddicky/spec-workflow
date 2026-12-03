@@ -86,7 +86,7 @@ JS
 print -r -- ${observe_js//@PBT@/$TD/helpers/pbt.mjs} > $OUT/pbt-observe.mjs
 
 # the server copy the in-process impl-seq runs drive (as test-impl-seq.sh does)
-cp $R/server/*.mjs $WORK/srv/ && ln -s $R/server/node_modules $WORK/srv/node_modules || exit 2
+cp $R/server/*.mjs $R/server/routing-menu.json $WORK/srv/ && ln -s $R/server/node_modules $WORK/srv/node_modules || exit 2
 
 # ---- the runs
 INV=$OUT/inventory.ndjson
