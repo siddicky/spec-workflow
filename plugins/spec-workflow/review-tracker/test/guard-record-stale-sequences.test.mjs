@@ -31,6 +31,7 @@ const PASS = ["Normal.cfg pass-normal", "Witness.cfg witness-reached", "Broken.c
 const A_JS = ["// module a", "// helpers below", "function f() {", "  state.status = 1;", "}", ""].join("\n");
 const F_SHA = crypto.createHash("sha256").update(A_JS.split("\n").slice(2, 5).join("\n")).digest("hex");
 const PLANTED = "20261101T000000Z-001";
+const sha = (text) => crypto.createHash("sha256").update(text).digest("hex");
 
 const KI_FILE = [
   "# Known issues: demo",
@@ -98,7 +99,11 @@ function sandbox({ drift }) {
       report: [], new_writers: [],
     },
     checker: { mode: "local", jar_sha256: "eee", pinned: true, tla2tools: "1.7.4", runtime: "openjdk 21" },
-    property: { sha256: "fff", sentence: "One charge at most.", rules: [] },
+    // the checkout fixture's property as T-5's approval check reads it: Property.md's sha256 and the rule's definition hash
+    property: {
+      sha256: sha(fs.readFileSync(path.join(FX, "checkout/Property.md"))), sentence: "One charge at most.",
+      rules: [{ name: "AtMostOneCharge", definition: "AtMostOneCharge == charges <= 1", definition_sha256: sha("AtMostOneCharge == charges <= 1") }],
+    },
   }, null, 2));
   const guardsFile = path.join(specs, "demo.guards.md");
   fs.writeFileSync(guardsFile, PASS_SECTION);
