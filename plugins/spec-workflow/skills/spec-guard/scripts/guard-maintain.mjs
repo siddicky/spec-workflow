@@ -20,7 +20,19 @@
 // This module only reads git objects; it never writes to a repo, the known-issues file, the guards file or the evidence dir.
 // It does not import guard-record.mjs (the recorder imports this module).
 //
-// Usage: the maintain CLI is not available yet; running this script prints a usage line and exits 2.
+// Usage (the maintain CLI):
+//   node guard-maintain.mjs report <model-dir> [--repo <alias>=<path>]...
+//       prints driftReport's lines, then `drift: <n> finding(s)`; exit 0 no finding, 1 a finding, 2 a usage or Coverage.json
+//       problem (the reason on stderr)
+//   node guard-maintain.mjs resync <model-dir> [--repo <alias>=<path>]...
+//       refuses (exit 1, Coverage.json unchanged) while the report has an `unlocated` or `new writer` line or a changed item
+//       without `head_lines`; otherwise rewrites <model-dir>/Coverage.json (temp file and rename) to the code at HEAD and
+//       prints `resynced <alias> <old8> -> <new8>` per repo; exit 2 on a usage or Coverage.json problem
+//   node guard-maintain.mjs entries <specs-dir> <slug>
+//       prints, sorted by KI number, every entry of the slug to recheck: a <slug>.guards/<KI-n>/ holding Coverage.json, or a
+//       <slug>.guards.evidence/<KI-n>/ with an attempt whose result.json has a non-null coverage; exit 0, 2 on a usage problem
+// Without --repo, the alias `repo` maps to `git rev-parse --show-toplevel` of the model dir. Only resync writes, and only
+// <model-dir>/Coverage.json: the known-issues file, the guards file and the evidence dir are never touched.
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -496,7 +508,175 @@ function isMain() {
   try { return fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url)); } catch { return false; }
 }
 
-if (isMain()) {
-  process.stderr.write("usage: guard-maintain.mjs (report | resync) <model-dir> [--repo <alias>=<path>]... (not available yet)\n");
-  process.exit(2);
+const USAGE = "usage: guard-maintain.mjs (report | resync) <model-dir> [--repo <alias>=<path>]...\n"
+  + "       guard-maintain.mjs entries <specs-dir> <slug>\n";
+
+class UsageError extends Error {}
+
+// the alias -> absolute path map of the --repo flags, or { repo: <toplevel of the model dir> } without any
+function repoPathsOf(modelDir, flags) {
+  const paths = {};
+  if (flags.length === 0) {
+    const r = git(modelDir, ["rev-parse", "--show-toplevel"]);
+    if (r.status !== 0 || r.error) throw new UsageError(`${modelDir} is not inside a git repo; name the repos with --repo <alias>=<path>`);
+    Object.defineProperty(paths, "repo", { value: r.stdout.trim(), enumerable: true });
+    return paths;
+  }
+  for (const f of flags) {
+    const eq = f.indexOf("=");
+    const alias = eq > 0 ? f.slice(0, eq) : "";
+    const p = eq > 0 ? f.slice(eq + 1) : "";
+    if (alias === "" || p === "") throw new UsageError(`--repo needs <alias>=<path>, got ${f}`);
+    if (Object.hasOwn(paths, alias)) throw new UsageError(`--repo ${alias} given twice`);
+    Object.defineProperty(paths, alias, { value: path.resolve(p), enumerable: true });
+  }
+  return paths;
 }
+
+// report and resync arguments: { modelDir, repoPaths }
+function parseModelArgs(args) {
+  let modelDir = null; const flags = [];
+  for (let i = 0; i < args.length; i += 1) {
+    const a = args[i];
+    if (a === "--repo") {
+      if (i + 1 >= args.length) throw new UsageError("--repo needs <alias>=<path>");
+      flags.push(args[i += 1]);
+    } else if (a.startsWith("--repo=")) flags.push(a.slice("--repo=".length));
+    else if (a.startsWith("--")) throw new UsageError(`unknown option ${a}`);
+    else if (modelDir === null) modelDir = a;
+    else throw new UsageError(`unexpected argument ${a}`);
+  }
+  if (modelDir === null) throw new UsageError("missing <model-dir>");
+  modelDir = path.resolve(modelDir);
+  if (!fs.statSync(modelDir, { throwIfNoEntry: false })?.isDirectory()) throw new UsageError(`${modelDir} is not a directory`);
+  return { modelDir, repoPaths: repoPathsOf(modelDir, flags) };
+}
+
+// the raw text and parsed Coverage.json of the model dir, checked (a reason is thrown as a UsageError: exit 2)
+function loadCoverage(modelDir) {
+  const r = readCoverage(modelDir);
+  if (r.absent) throw new UsageError(`no Coverage.json in ${modelDir}`);
+  if (r.reason) throw new UsageError(r.reason);
+  // the raw parse, so resync keeps every key as it was written
+  const text = fs.readFileSync(path.join(modelDir, "Coverage.json"), "utf8");
+  return { text, raw: JSON.parse(text) };
+}
+
+function cmdReport(args, out) {
+  const { modelDir, repoPaths } = parseModelArgs(args);
+  const { raw } = loadCoverage(modelDir);
+  const rep = driftReport(raw, repoPaths);
+  if (rep.reason) throw new UsageError(rep.reason);
+  for (const l of rep.lines) out(l);
+  out(`drift: ${rep.findings} finding(s)`);
+  return rep.findings === 0 ? 0 : 1;
+}
+
+function cmdResync(args, out) {
+  const { modelDir, repoPaths } = parseModelArgs(args);
+  const { text, raw } = loadCoverage(modelDir);
+  const rep = driftReport(raw, repoPaths);
+  if (rep.reason) throw new UsageError(rep.reason);
+  const { state } = rep;
+
+  // what blocks a resync: an unlocated item, a changed item whose range was not restated, an unacknowledged new writer
+  const blocking = [];
+  state.items.forEach((i, n) => {
+    if (i.drift === "unlocated") blocking.push(`unlocated ${i.symbol}`);
+    else if (i.drift === "changed" && raw.items[n].head_lines === undefined) {
+      if (i.renamed_from) blocking.push(`renamed ${i.renamed_from} -> ${i.head_path}`);
+      blocking.push(`changed ${i.symbol} ${i.head_path}:${i.head_line}`);
+    }
+  });
+  for (const w of rep.writers) blocking.push(`new writer ${w.path}:${w.line}`);
+  if (blocking.length > 0) {
+    for (const l of blocking) out(l);
+    out("resync refused: resolve these in Coverage.json first");
+    return 1;
+  }
+
+  const next = { ...raw, repos: {}, items: [] };
+  for (const [alias, r] of Object.entries(raw.repos)) {
+    Object.defineProperty(next.repos, alias, { value: { ...r, synced: own(state.repos, alias).head }, enumerable: true, writable: true, configurable: true });
+  }
+  next.items = raw.items.map((it, n) => {
+    const s = state.items[n];
+    const o = { ...it };
+    if (s.drift === "renamed" || s.drift === "moved" || (s.drift === "changed" && s.renamed_from)) o.path = s.head_path;
+    if (it.head_lines !== undefined) o.lines = [...it.head_lines];
+    else if (!it.pending) o.lines = [s.head_line, s.head_line + lengthOf(it.lines) - 1];
+    delete o.pending;
+    delete o.head_lines;
+    return o;
+  });
+
+  // the new coverage must validate at the commits it is now synced to; a moved item found at a later definition match of its
+  // file would not (a range starts on the definition's first match), so it is refused rather than written
+  const heads = {};
+  for (const [alias, r] of Object.entries(state.repos)) Object.defineProperty(heads, alias, { value: r.head, enumerable: true });
+  const check = coverageState(next, repoPaths, { head: heads });
+  if (check.reason) throw new UsageError(`resync refused: the resynced Coverage.json would not validate: ${check.reason}`);
+
+  const file = path.join(modelDir, "Coverage.json");
+  // the file must still hold what was checked: a concurrent edit is never overwritten
+  if (fs.readFileSync(file, "utf8") !== text) throw new UsageError("Coverage.json changed during the resync; run it again");
+  const tmp = path.join(modelDir, `.Coverage.json.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`);
+  try {
+    fs.writeFileSync(tmp, `${JSON.stringify(next, null, 2)}\n`, { flag: "wx" });
+    fs.renameSync(tmp, file);
+  } catch (err) {
+    try { fs.unlinkSync(tmp); } catch { /* not created */ }
+    throw err;
+  }
+  for (const [alias, r] of Object.entries(state.repos)) out(`resynced ${alias} ${r.synced.slice(0, 8)} -> ${r.head.slice(0, 8)}`);
+  return 0;
+}
+
+function cmdEntries(args, out) {
+  if (args.length !== 2 || args.some((a) => a.startsWith("--"))) throw new UsageError("entries needs <specs-dir> <slug>");
+  const [specsDir, slug] = args;
+  if (!fs.statSync(specsDir, { throwIfNoEntry: false })?.isDirectory()) throw new UsageError(`${specsDir} is not a directory`);
+  if (slug === "" || slug.includes("/") || slug.includes("\\") || slug === "." || slug === "..") throw new UsageError(`${slug} is not a slug`);
+  const KI = /^KI-(\d+)$/;
+  const dirsIn = (dir) => {
+    try { return fs.readdirSync(dir, { withFileTypes: true }).filter((d) => d.isDirectory() && KI.test(d.name)).map((d) => d.name); } catch { return []; }
+  };
+  const found = new Set();
+  const guards = path.join(specsDir, `${slug}.guards`);
+  for (const ki of dirsIn(guards)) {
+    if (fs.statSync(path.join(guards, ki, "Coverage.json"), { throwIfNoEntry: false })?.isFile()) found.add(ki);
+  }
+  const evidence = path.join(specsDir, `${slug}.guards.evidence`);
+  for (const ki of dirsIn(evidence)) {
+    if (found.has(ki)) continue;
+    let attempts = [];
+    try { attempts = fs.readdirSync(path.join(evidence, ki), { withFileTypes: true }).filter((d) => d.isDirectory()); } catch { /* unreadable */ }
+    for (const a of attempts) {
+      let r;
+      try { r = JSON.parse(fs.readFileSync(path.join(evidence, ki, a.name, "result.json"), "utf8")); } catch { continue; }
+      if (isObj(r) && r.coverage !== undefined && r.coverage !== null) { found.add(ki); break; }
+    }
+  }
+  for (const ki of [...found].sort((a, b) => Number(KI.exec(a)[1]) - Number(KI.exec(b)[1]))) out(ki);
+  return 0;
+}
+
+function main(argv) {
+  const out = (l) => process.stdout.write(`${l}\n`);
+  const [cmd, ...args] = argv;
+  const run = { report: cmdReport, resync: cmdResync, entries: cmdEntries }[cmd];
+  if (!Object.hasOwn({ report: 1, resync: 1, entries: 1 }, cmd ?? "")) {
+    process.stderr.write(USAGE);
+    return 2;
+  }
+  try { return run(args, out); } catch (err) {
+    if (err instanceof UsageError) {
+      process.stderr.write(`${err.message}\n`);
+      return 2;
+    }
+    process.stderr.write(`guard-maintain: ${err?.stack ?? err}\n`);
+    return 2;
+  }
+}
+
+if (isMain()) process.exitCode = main(process.argv.slice(2));
