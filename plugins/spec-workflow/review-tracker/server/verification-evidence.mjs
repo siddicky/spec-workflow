@@ -48,7 +48,7 @@ const stepSummary = (step, claim, receipt) => ({
 //   phase  "before" or "after": only the feature's evidence steps of that phase run, in manifest order
 // -> {ok, phase, steps: [{name, claim, kind, phase, outcome, evidence_id, reason?}], receipts: [receipt], problems}
 // Every step runs even after one fails, so the record shows each side of each effect. `ok` is true only when every step of the
-// phase is verified (and there is at least one).
+// phase is verified. A phase with no steps is ok with no steps and no receipts, and the store is not called.
 export async function runEvidence({ stateDir, repo, executionId, deployment, feature, phase, store, bundleDir }) {
   const result = { ok: false, phase, steps: [], receipts: [], problems: [] };
   if (phase !== "before" && phase !== "after") {
@@ -62,7 +62,8 @@ export async function runEvidence({ stateDir, repo, executionId, deployment, fea
   const id = deployment?.deployment_id;
   if (!DEPLOYMENT_ID.test(id ?? "")) { result.problems.push("the deployment has no valid deployment_id"); return result; }
   const steps = (Array.isArray(entry.evidence) ? entry.evidence : []).filter((s) => s?.phase === phase);
-  if (!steps.length) { result.problems.push(`feature ${entry.id} has no ${phase} evidence step`); return result; }
+  // A phase with no declared steps is a no-op: a read-only feature has only visible steps (phase "after"), so its "before" phase is empty.
+  if (!steps.length) { result.ok = true; return result; }
   for (const step of steps) {
     const claim = `${entry.id}.${step.name}`;
     let receipt;
