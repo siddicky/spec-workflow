@@ -29,7 +29,6 @@ const PROJECT_LABEL = "com.docker.compose.project";
 const DEPLOYMENT_ID = /^[0-9a-f]{32}$/;
 const env = () => Object.fromEntries(["PATH", "HOME", "TMPDIR", "DOCKER_CONFIG"].filter((key) => process.env[key] !== undefined).map((key) => [key, process.env[key]]));
 const isObject = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
-const tail = (text) => String(text ?? "").trim().split("\n").slice(-3).join(" ").slice(0, 300);
 
 const readJson = (file) => JSON.parse(fs.readFileSync(file, "utf8"));
 
@@ -50,7 +49,9 @@ async function registeredWorktrees(repo) {
 async function labelled(kind, project) {
   const args = kind === "container" ? ["ps", "-a", "-q"] : [kind, "ls", "-q"];
   const { stdout } = await exec("docker", ["--context", "orbstack", ...args, "--filter", `label=${PROJECT_LABEL}=${project}`], { env: env(), timeout: 30000, maxBuffer: 1024 * 1024 });
-  return stdout.split("\n").map((line) => line.trim()).filter(Boolean);
+  return stdout.split("\n").map((line) => line.trim()).filter(Boolean)
+    // raw listing text is never saved: a line that is not a Docker id or name becomes a fixed placeholder
+    .map((line) => (/^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/.test(line) ? line : "unrecognised"));
 }
 
 // cleanupExecution({stateDir, repo, executionId}) -> the cleanup record
@@ -106,7 +107,7 @@ export async function cleanupExecution({ stateDir, repo, executionId }) {
           });
           steps.push({ name: step.name, kind: "cleanup", deployment_id: id, evidence_id: receipt.evidence_id, outcome: receipt.outcome, ...(receipt.reason ? { reason: receipt.reason } : {}) });
         } catch (err) {
-          steps.push({ name: step.name, kind: "cleanup", deployment_id: id, outcome: "blocked", reason: tail(err.message) });
+          steps.push({ name: step.name, kind: "cleanup", deployment_id: id, outcome: "blocked", reason: "the cleanup step could not run" });
         }
       }
       info = store.list(executionId).find((d) => d.deployment_id === id);
@@ -117,8 +118,8 @@ export async function cleanupExecution({ stateDir, repo, executionId }) {
         steps.push({ name: "stop", kind: "stop", deployment_id: id, outcome: "stopped" });
       } catch (err) {
         const starting = /still starting/.test(err.message);
-        steps.push({ name: "stop", kind: "stop", deployment_id: id, outcome: "blocked", reason: tail(err.message) });
-        residual.push({ id, kind: "deployment", reason: starting ? "starting" : "stop failed", detail: tail(err.message) });
+        steps.push({ name: "stop", kind: "stop", deployment_id: id, outcome: "blocked", reason: starting ? "the deployment is still starting" : "the deployment did not stop" });
+        residual.push({ id, kind: "deployment", reason: starting ? "starting" : "stop failed" });
       }
     }
   }
@@ -142,7 +143,7 @@ export async function cleanupExecution({ stateDir, repo, executionId }) {
       worktreeRemoved = !(await registeredWorktrees(repoDir)).some((p) => resolved(p) === want);
     } catch (err) {
       worktreeRemoved = false;
-      steps.push({ name: "worktree", kind: "worktree", outcome: "blocked", reason: tail(err.stderr || err.message) });
+      steps.push({ name: "worktree", kind: "worktree", outcome: "blocked", reason: "the worktree could not be removed" });
       residual.push({ id: String(record.worktree), kind: "worktree", reason: "worktree remove failed" });
     }
     if (!worktreeRemoved && !residual.some((r) => r.kind === "worktree")) residual.push({ id: String(record.worktree), kind: "worktree", reason: "still registered" });
@@ -154,7 +155,7 @@ export async function cleanupExecution({ stateDir, repo, executionId }) {
       let ids;
       try { ids = await labelled(kind, project); }
       catch (err) {
-        residual.push({ id: `${project}/${kind}`, kind, project, reason: "listing failed", detail: tail(err.stderr || err.message) });
+        residual.push({ id: `${project}/${kind}`, kind, project, reason: "listing failed" });
         continue;
       }
       for (const resource of ids) residual.push({ id: resource, kind, project, deployment_id: id, reason: "left behind" });

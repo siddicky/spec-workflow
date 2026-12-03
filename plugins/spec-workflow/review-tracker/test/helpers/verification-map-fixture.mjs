@@ -202,7 +202,7 @@ export function installVmapDocker(root, control = {}) {
       const r = registry();
       r.projects[project] = { foreign: true };
       for (const service of services) {
-        r.containers.push({ id: crypto.randomBytes(6).toString("hex"), name: `${project}-${service}-1`, project, service, state: "running", health: "healthy", image: `sha256:image-of-${service}`, labels: { [PROJECT_LABEL]: project } });
+        r.containers.push({ id: crypto.randomBytes(6).toString("hex"), name: `${project}-${service}-1`, project, service, state: "running", health: "healthy", image: `sha256:${crypto.createHash("sha256").update(service).digest("hex")}`, labels: { [PROJECT_LABEL]: project } });
       }
       r.volumes.push({ id: `${project}_data`, project, labels: { [PROJECT_LABEL]: project } });
       r.networks.push({ id: `${project}_default`, project, labels: { [PROJECT_LABEL]: project } });
@@ -213,7 +213,7 @@ export function installVmapDocker(root, control = {}) {
     seedOther({ name = "postgres-dev" } = {}) {
       const r = registry();
       const id = crypto.randomBytes(6).toString("hex");
-      r.containers.push({ id, name, project: null, service: null, state: "running", health: "healthy", image: "sha256:image-of-postgres", labels: {} });
+      r.containers.push({ id, name, project: null, service: null, state: "running", health: "healthy", image: `sha256:${crypto.createHash("sha256").update("postgres").digest("hex")}`, labels: {} });
       setRegistry(r);
       return id;
     },

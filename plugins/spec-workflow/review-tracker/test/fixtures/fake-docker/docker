@@ -36,7 +36,7 @@ let rest = args[0] === "--context" ? args.slice(2) : args;
 if (rest[0] === "inspect") {
   record({ sub: "inspect" });
   failing("inspect");
-  done(0, `sha256:image-of-${rest[rest.length - 1]}\n`);
+  done(0, `sha256:${require("node:crypto").createHash("sha256").update(rest[rest.length - 1]).digest("hex")}\n`);
 }
 if (rest[0] !== "compose") {
   record({ sub: rest[0] ?? "" });

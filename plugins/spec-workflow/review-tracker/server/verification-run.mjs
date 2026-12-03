@@ -30,6 +30,8 @@ const SETUP_TIMEOUT_SEC = 900;
 const RESULT_KEYS = ["name", "kind", "phase", "evidence_id", "outcome", "reason", "exit_code", "timed_out"];
 const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 const tail = (text, n = 400) => String(text ?? "").trim().split("\n").slice(-3).join(" ").slice(0, n);
+// Evidence problems end with the text of an error for a few failures (a write, a read-back, the map load): cut that tail
+const errorFree = (problem) => String(problem).replace(/^(.*? (?:cannot be read back|cannot be read|could not be written)): [\s\S]*$/, "$1");
 const real = (p) => { try { return fs.realpathSync(p); } catch { return path.resolve(p); } };
 
 // ---- classification
@@ -75,7 +77,7 @@ const stepResult = (s) => {
   for (const key of RESULT_KEYS) if (s?.[key] !== undefined) out[key] = key === "reason" ? tail(s[key], 500) : s[key];
   return out;
 };
-const phaseOf = (ok, steps, problems = []) => ({ ran: true, ok, steps: steps.map(stepResult), problems: problems.map((p) => tail(p, 500)) });
+const phaseOf = (ok, steps, problems = []) => ({ ran: true, ok, steps: steps.map(stepResult), problems: problems.map((p) => tail(errorFree(p), 500)) });
 
 const checkArgs = (id, entry, step) => ({
   deployment_id: id, claim: `${entry.id}.${step.name}`, service: step.service, argv: step.argv, expected: step.expected, observation: step.observation,
@@ -123,7 +125,7 @@ async function execute(ctx, { controlOf = null, revision, creditEntry = null, ho
     const added = spawnSync("git", ["-C", root, "worktree", "add", "--detach", worktree, revision], { encoding: "utf8", stdio: ["ignore", "ignore", "pipe"] });
     if (added.status !== 0) {
       launchOk = false;
-      launch.push({ name: "worktree", outcome: "failed", reason: tail(added.stderr) });
+      launch.push({ name: "worktree", outcome: "failed", reason: "the worktree could not be created" });
     } else {
       launch.push({ name: "worktree", outcome: "verified" });
       const secrets = approved.secret_files ?? [];
@@ -153,8 +155,8 @@ async function execute(ctx, { controlOf = null, revision, creditEntry = null, ho
         launch.push({ name: "deployment", outcome: "verified" });
       } catch (err) {
         launchOk = false;
-        launch.push({ name: "deployment", outcome: "failed", reason: tail(err.message) });
-        launchProblems.push(`the deployment did not start: ${tail(err.message)}`);
+        launch.push({ name: "deployment", outcome: "failed", reason: "the deployment did not start" });
+        launchProblems.push("the deployment did not start");
         if (/^[0-9a-f]{32}$/.test(err.deployment_id ?? "")) rec.deployment = { run_id: executionId, deployment_id: err.deployment_id, project: `specwf-${err.deployment_id}` };
       }
     } else {
@@ -204,7 +206,7 @@ async function execute(ctx, { controlOf = null, revision, creditEntry = null, ho
               const receipt = await store.check(executionId, checkArgs(id, entry, step));
               result = { name: step.name, kind: step.kind, outcome: receipt.outcome, evidence_id: receipt.evidence_id, ...(receipt.reason ? { reason: receipt.reason } : {}) };
             } catch (err) {
-              result = { name: step.name, kind: step.kind, outcome: "blocked", reason: tail(err.message) };
+              result = { name: step.name, kind: step.kind, outcome: "blocked", reason: "the check could not run" };
             }
             drive.push(result);
             if (result.outcome !== "verified") { driveProblems.push(`drive step ${step.name} was ${result.outcome}${result.reason ? `: ${result.reason}` : ""}`); break; }
@@ -241,7 +243,7 @@ async function execute(ctx, { controlOf = null, revision, creditEntry = null, ho
     if (err instanceof SimulatedCrash) throw err;
     // an internal error ends the phase it happened in; the record still gets finished and classified
     const prior = rec.phases[current];
-    rec.phases[current] = phaseOf(false, prior?.steps ?? [], [...(prior?.problems ?? []), `internal error: ${tail(err.message)}`]);
+    rec.phases[current] = phaseOf(false, prior?.steps ?? [], [...(prior?.problems ?? []), "internal error"]);
   }
 
   // ---- classify, with a control when an action or evidence step failed and the feature was credited before
@@ -334,7 +336,7 @@ export async function runFeature({ stateDir, repo, featureId, revision, approve 
           recordCredit(stateDir, repo, { execution_id: record.execution_id, expect });
           out.credited = true;
         } catch (err) {
-          out.credit_error = err.message;
+          out.credit_error = "the credit could not be recorded";
         }
       }
     }

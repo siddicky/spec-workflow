@@ -57,7 +57,7 @@ export async function runEvidence({ stateDir, repo, executionId, deployment, fea
   }
   let entry;
   try { entry = featureEntry(repo, feature); }
-  catch (err) { result.problems.push(`the verification map cannot be read: ${err.message}`); return result; }
+  catch (err) { result.problems.push("the verification map cannot be read"); return result; }
   if (!entry) { result.problems.push(`feature ${JSON.stringify(typeof feature === "string" ? feature : null)} is not in the verification map`); return result; }
   const id = deployment?.deployment_id;
   if (!DEPLOYMENT_ID.test(id ?? "")) { result.problems.push("the deployment has no valid deployment_id"); return result; }
@@ -75,8 +75,8 @@ export async function runEvidence({ stateDir, repo, executionId, deployment, fea
         ...(step.artifact_path !== undefined ? { artifact_path: step.artifact_path } : {}),
       });
     } catch (err) {
-      result.steps.push({ name: step.name, claim, kind: step.kind, phase: step.phase, outcome: "blocked", reason: err.message });
-      result.problems.push(`evidence step ${step.name}: ${err.message}`);
+      result.steps.push({ name: step.name, claim, kind: step.kind, phase: step.phase, outcome: "blocked", reason: "the check could not run" });
+      result.problems.push(`evidence step ${step.name}: the check could not run`);
       continue;
     }
     result.receipts.push(receipt);
@@ -97,7 +97,7 @@ export async function collectArtifacts({ stateDir, repo, executionId, deployment
   const result = { ok: false, artifacts: [], problems: [], bundle: null };
   let entry;
   try { entry = featureEntry(repo, feature); }
-  catch (err) { result.problems.push(`the verification map cannot be read: ${err.message}`); return result; }
+  catch (err) { result.problems.push("the verification map cannot be read"); return result; }
   if (!entry) { result.problems.push(`feature ${JSON.stringify(typeof feature === "string" ? feature : null)} is not in the verification map`); return result; }
   const id = deployment?.deployment_id;
   if (!DEPLOYMENT_ID.test(id ?? "")) { result.problems.push("the deployment has no valid deployment_id"); return result; }
@@ -140,7 +140,7 @@ export async function collectArtifacts({ stateDir, repo, executionId, deployment
     for (let n = 0; usedNames.has(savedAs.toLowerCase()); n++) savedAs = `${base}.${digest.slice(0, 12)}${n ? `-${n}` : ""}`;
     usedNames.add(savedAs.toLowerCase());
     try { writeFresh(path.join(bundleDir, savedAs), bytes); }
-    catch (err) { result.problems.push(`step ${step.name}: ${savedAs} could not be written: ${err.message}`); continue; }
+    catch (err) { result.problems.push(`step ${step.name}: ${savedAs} could not be written`); continue; }
     result.artifacts.push({ step: step.name, artifact_path: step.artifact_path, sha256: digest, saved_as: savedAs });
   }
 
@@ -157,7 +157,7 @@ export async function collectArtifacts({ stateDir, repo, executionId, deployment
     try { onDisk = fs.readFileSync(file); }
     catch (err) {
       // Any read failure (missing file, permissions, a directory, ...) fails the entry: nothing unreadable counts as verified.
-      return fail(`${artifact.saved_as} cannot be read back: ${err.message}`);
+      return fail(`${artifact.saved_as} cannot be read back`);
     }
     const actual = sha256(onDisk);
     if (actual === artifact.sha256) return artifact;
@@ -167,7 +167,7 @@ export async function collectArtifacts({ stateDir, repo, executionId, deployment
 
   result.bundle = { execution_id: executionId, receipts: list.map((r) => r.evidence_id).filter((e) => typeof e === "string"), artifacts: result.artifacts };
   try { writeFresh(path.join(bundleDir, "bundle.json"), JSON.stringify(result.bundle, null, 2) + "\n"); }
-  catch (err) { result.problems.push(`bundle.json could not be written: ${err.message}`); }
+  catch (err) { result.problems.push("bundle.json could not be written"); }
   result.ok = result.problems.length === 0;
   return result;
 }
