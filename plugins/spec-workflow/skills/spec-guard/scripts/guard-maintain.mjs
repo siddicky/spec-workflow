@@ -29,7 +29,7 @@ import { fileURLToPath } from "node:url";
 
 const sha256 = (data) => crypto.createHash("sha256").update(data).digest("hex");
 const SPECS_PREFIX = ".claude/specs/";
-const MAX_SCAN_BYTES = 1024 * 1024;           // writer and moved-symbol scans read text files under 1 MiB only
+const MAX_SCAN_BYTES = 1024 * 1024;           // the writer scan reads text files under 1 MiB only (KI-2); the move scan reads every file whole
 const BATCH_BYTES = 32 * 1024 * 1024;          // blob bytes per `git cat-file --batch` call, to keep each output bounded
 
 function gitEnv() {
@@ -185,7 +185,7 @@ function showFile(repo, rev, file) {
 
 // old path -> new path for every rename between two commits (unfiltered: a pathspec would stop git pairing the paths)
 function renamesBetween(repo, from, to) {
-  const r = git(repo, ["diff", "-M", "--name-status", "-z", "--no-color", from, to]);
+  const r = git(repo, ["diff", "-M", "-l0", "--name-status", "-z", "--no-color", from, to]);
   const out = new Map();
   if (r.status !== 0 || r.error) return { reason: `cannot diff ${from.slice(0, 8)}..${to.slice(0, 8)}: ${gitFailure(r)}` };
   const parts = r.stdout.split("\0");
@@ -202,9 +202,14 @@ function renamesBetween(repo, from, to) {
 
 const gitFailure = (r) => (r.error ? r.error.code ?? r.error.message : (r.stderr?.toString().trim() || `exit ${r.status}`));
 
-// every text file under 1 MiB at rev, outside .claude/specs/, as { files: [{path, lines}] } in ls-tree order, or { reason }:
-// a scan that cannot read the tree fails closed, it never drops files silently
-function scanFiles(repo, rev, alias) {
+// Two readers of a whole tree, as { files: [{path, lines}] } in ls-tree order, or { reason }; both skip .claude/specs/ and both
+// fail closed when the tree or a blob cannot be read, they never drop files silently.
+// - WRITER_SCAN: the writer scan, text files under 1 MiB (KI-2).
+// - MOVE_SCAN: the move scan, every file showFile reads (a regular file, mode 100644 or 100755), whole, whatever its size or
+//   content, so the drift of a covered item depends only on its content and location, never on which reader ran.
+const WRITER_SCAN = { maxBytes: MAX_SCAN_BYTES, skipBinary: true, regularOnly: false };
+const MOVE_SCAN = { maxBytes: Infinity, skipBinary: false, regularOnly: true };
+function scanFiles(repo, rev, alias, { maxBytes, skipBinary, regularOnly } = WRITER_SCAN) {
   const fail = (r) => ({ reason: `cannot read ${alias} at ${rev.slice(0, 8)}: ${gitFailure(r)}` });
   const ls = git(repo, ["ls-tree", "-r", "-l", "-z", "--full-tree", rev]);
   if (ls.status !== 0 || ls.error) return fail(ls);
@@ -215,8 +220,9 @@ function scanFiles(repo, rev, alias) {
     const [mode, type, oid, size] = rec.slice(0, tab).split(/\s+/);
     const file = rec.slice(tab + 1);
     if (type !== "blob" || mode === "120000" || file.startsWith(SPECS_PREFIX)) continue;
+    if (regularOnly && mode !== "100644" && mode !== "100755") continue;
     if (!/^\d+$/.test(size)) return { reason: `cannot read ${alias} at ${rev.slice(0, 8)}: ${file} is missing from the object store` };
-    if (Number(size) >= MAX_SCAN_BYTES) continue;
+    if (Number(size) >= maxBytes) continue;
     blobs.push({ path: file, oid, size: Number(size) });
   }
   const chunks = [];
@@ -240,7 +246,7 @@ function scanFiles(repo, rev, alias) {
       const size = Number(header[2]);
       const body = buf.subarray(nl + 1, nl + 1 + size);
       pos = nl + 1 + size + 1;
-      if (body.includes(0)) continue;      // binary
+      if (skipBinary && body.includes(0)) continue;      // binary (writer scan only)
       files.push({ path: b.path, lines: blobLines(body) });
     }
   }
@@ -363,11 +369,12 @@ export function coverageState(input, repoPaths, options = {}) {
     if (!cache.has(alias)) {
       const repo = own(repoPaths, alias);
       const { synced, head: h } = own(repos, alias);
-      let renames = null; let files = null;
+      let renames = null; let files = null; let moveFiles = null;
       cache.set(alias, {
         repo, synced, head: h,
         renames: () => (renames ??= renamesBetween(repo, synced, h)),
-        files: () => (files ??= scanFiles(repo, h, alias)),
+        files: () => (files ??= scanFiles(repo, h, alias, WRITER_SCAN)),
+        moveFiles: () => (moveFiles ??= scanFiles(repo, h, alias, MOVE_SCAN)),
         fileCache: new Map(),
       });
     }
@@ -417,7 +424,7 @@ export function coverageState(input, repoPaths, options = {}) {
 
     // not in its file (or the file's rename): moved only when a definition elsewhere has the synced body
     let found = null;
-    const scan = c.files();
+    const scan = c.moveFiles();
     if (scan.reason) return { reason: scan.reason };
     for (const f of scan.files) {
       if (f.path === candidate && headLines) continue;
