@@ -21,8 +21,6 @@ test("the replay cleanup regression runs from a read-only worktree", (t) => {
     "--allow-fs-read=*",
     `--allow-fs-write=${temp}/*`,
     "--allow-child-process",
-    "--test",
-    "--test-isolation=none",
     target,
   ], {
     cwd: fileURLToPath(new URL("../../../../", import.meta.url)),
