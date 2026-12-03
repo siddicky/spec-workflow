@@ -150,17 +150,18 @@ scn_end L6
 
 scn_start L7
 sed -i.bak 's/at most one charge across all attempts/at most one charge across every attempt/' $SP/live.guards/KI-1/Property.md && rm $SP/live.guards/KI-1/Property.md.bak
+# the approval token: sha256 of JSON.stringify({property: <Property.md sha256>, rules: [[name, full definition sha256], ...] by name});
+# the full definition of AtMostOneCharge is its one line (the blank line and the comment before the next definition are dropped)
+TOKEN=$(node -e 'const fs=require("fs"),c=require("crypto"),h=(t)=>c.createHash("sha256").update(t).digest("hex"),d=process.argv[1];const lines=fs.readFileSync(d+"/Rules.tla","utf8").split(/\r?\n/);const def=lines.find((l)=>/^AtMostOneCharge\s*==/.test(l));process.stdout.write(h(JSON.stringify({property:h(fs.readFileSync(d+"/Property.md")),rules:[["AtMostOneCharge",h(def)]]})))' $SP/live.guards/KI-1)
 rec KI-1
 is "L7: exit 2" 2 $RC
 is "L7: outcome blocked" blocked "$(rj $(res KI-1) d.outcome)"
-is "L7: reason property changed; not approved" "property changed; not approved" "$(rj $(res KI-1) d.reason)"
+starts "L7: reason property changed; not approved" "property changed; not approved (approve with --approve-property " "$(rj $(res KI-1) d.reason)"
+is "L7: the reason's token is the token of the edited Property.md and rules" "$TOKEN" "$(rj $(res KI-1) d.reason | sed -n 's/^property changed; not approved (approve with --approve-property \([0-9a-f]*\))$/\1/p')"
 check "L7: Status not guarded" "guard blocked" "$(status_of KI-1)"
 scn_end L7
 
 scn_start L8
-# the approval token: sha256 of JSON.stringify({property: <Property.md sha256>, rules: [[name, full definition sha256], ...] by name});
-# the full definition of AtMostOneCharge is its one line (the blank line and the comment before the next definition are dropped)
-TOKEN=$(node -e 'const fs=require("fs"),c=require("crypto"),h=(t)=>c.createHash("sha256").update(t).digest("hex"),d=process.argv[1];const lines=fs.readFileSync(d+"/Rules.tla","utf8").split(/\r?\n/);const def=lines.find((l)=>/^AtMostOneCharge\s*==/.test(l));process.stdout.write(h(JSON.stringify({property:h(fs.readFileSync(d+"/Property.md")),rules:[["AtMostOneCharge",h(def)]]})))' $SP/live.guards/KI-1)
 rec KI-1 --approve-property $TOKEN
 is "L8: exit 0" 0 $RC
 is "L8: outcome pass" pass "$(rj $(res KI-1) d.outcome)"
