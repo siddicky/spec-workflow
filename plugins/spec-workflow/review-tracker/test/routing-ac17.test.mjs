@@ -250,9 +250,10 @@ test("P-17.5 a new fix after an older FIXED awaits attestation again; a finding 
     const r = new Review(name, { routing }).toCycle(2);
     const id = r.find("codex", "MAJOR");
     r.adopt(id);
-    r.fix(id);
+    r.fix(id); // the first fix, in cycle 2
     r.attest(id, "claude-blind");
-    r.fix(id);
+    r.next();
+    r.fix(id); // the new fix, in cycle 3
     if (attestAgain) r.attest(id, "claude-blind");
     return { r, id };
   };
@@ -260,13 +261,13 @@ test("P-17.5 a new fix after an older FIXED awaits attestation again; a finding 
   const { r: off } = staged("p175-awaiting-off", "off", false);
   const waiting = delta(log, () => r.assign("codex"));
   assert.equal(waiting.requests, 0);
-  assert.equal(lastDecision(r, "codex", 2).fixed, `attests ${id}`);
+  assert.equal(lastDecision(r, "codex", 3).fixed, `attests ${id}`);
   assert.equal(norm(waiting.value.command, r), norm(off.assign("codex").command, off));
   // the new fix attested FIXED before the assignment: nothing awaits, codex is routed
   const { r: done } = staged("p175-attested", "live", true);
   const routed = delta(log, () => done.assign("codex"));
   assert.equal(routed.requests, 1);
-  assert.equal(lastDecision(done, "codex", 2).fixed, undefined);
+  assert.equal(lastDecision(done, "codex", 3).fixed, undefined);
   // a second finding merged into the first, whose fix codex proposed: codex is an author of the merged finding
   const m = new Review("p175-merged", { routing: "live" }).toCycle(2);
   const first = m.find("codex", "MAJOR", "first");

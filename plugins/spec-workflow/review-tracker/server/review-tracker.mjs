@@ -2015,11 +2015,24 @@ function routingView(state) {
 // from the plan's own section. Each nested bullet under "- Never acceptable:" is one line, indentation trimmed, joined by newlines.
 function stakesLinesOf(text) {
   const lines = String(text).split("\n");
-  const start = lines.findIndex((l) => l.trimEnd() === "## Stakes");
+  // lines inside a fenced code block (``` or ~~~) are examples, never the section
+  const fenced = [];
+  let fence = null;
+  for (const l of lines) {
+    const m = /^ {0,3}(`{3,}|~{3,})/.exec(l);
+    if (fence) {
+      fenced.push(true);
+      if (m && m[1][0] === fence[0] && m[1].length >= fence.length && /^\s*$/.test(l.slice(m[0].length))) fence = null;
+    } else if (m) {
+      fenced.push(true);
+      fence = m[1];
+    } else fenced.push(false);
+  }
+  const start = lines.findIndex((l, i) => !fenced[i] && l.trimEnd() === "## Stakes");
   if (start < 0) return null;
-  let end = lines.findIndex((l, i) => i > start && /^## /.test(l));
+  let end = lines.findIndex((l, i) => i > start && !fenced[i] && /^## /.test(l));
   if (end < 0) end = lines.length;
-  const section = lines.slice(start + 1, end);
+  const section = lines.slice(start + 1, end).filter((_, i) => !fenced[start + 1 + i]);
   const head = section.findIndex((l) => /^\s*[-*]\s*Never acceptable\s*:/i.test(l));
   if (head < 0) return null;
   const indent = section[head].match(/^\s*/)[0].length;
@@ -2065,10 +2078,12 @@ const openViews = (state) => G.defectViews(state).filter((d) => !d.dismissed && 
 // PD-7: ADOPTED findings whose latest fix awaits an attestation (the tracker's own rule for who may attest it).
 const awaitingViews = (state) => G.defectViews(state).filter((d) => d.disposition === "ADOPTED" && d.fix_landed && !d.fix_attestation);
 
-// The tier a lane's review ran in `cycle`: the last routed review decision of that lane and cycle. No decision (routing off, the
-// kill switch) means the lane ran its fixed settings.
+// The tier a lane's review ran in `cycle`: the tier of the last decision recorded for an attempt that ran. An attempt closed as
+// abandoned (a forced re-assignment, abandon_lane) or dead never counts: its tier is not what the lane ran. A lane with no such
+// decision (routing off, the kill switch on the attempt that ran) ran its fixed settings.
 function reviewTierRan(state, laneName, cycle) {
-  const ds = (state.routing?.decisions ?? []).filter((d) => d.lane === laneName && d.cycle === cycle && d.point === "plan_review" && d.fixed !== "aux task");
+  const closedUnrun = new Set((state.lanes?.[laneName]?.results ?? []).filter((r) => r.cycle === cycle && (r.abandoned || r.dead) && r.task?.attempt_id).map((r) => r.task.attempt_id));
+  const ds = (state.routing?.decisions ?? []).filter((d) => d.lane === laneName && d.cycle === cycle && d.point === "plan_review" && d.fixed !== "aux task" && !closedUnrun.has(d.task_id));
   const tier = ds.at(-1)?.ran?.tier;
   return TIER_LIST.includes(tier) ? tier : null;
 }

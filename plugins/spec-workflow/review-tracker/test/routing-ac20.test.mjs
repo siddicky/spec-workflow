@@ -190,7 +190,9 @@ test("P-20.3 a request delayed 10 s returns in under 4,500 ms with fixed setting
   assert.deepEqual(launch(slow.value.command), FIXED_CODEX);
   assert.equal(lastDecision(r, "codex", 2).fallback, "timeout");
   setFake({ throw: true });
+  const t1 = Date.now();
   const thrown = delta(log, () => r.assign("claude-blind"));
+  assert.ok(Date.now() - t1 < 4500, `assign_task took ${Date.now() - t1} ms`);
   assert.equal(thrown.requests, 1);
   assert.deepEqual(launch(thrown.value.command), FIXED_BLIND);
   assert.match(lastDecision(r, "claude-blind", 2).fallback, /error/);

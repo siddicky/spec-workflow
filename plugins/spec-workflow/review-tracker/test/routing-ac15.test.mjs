@@ -185,8 +185,11 @@ test("P-15.2 shadow, cycle 2: each review makes one request, adds one plan_revie
 test("P-15.3 live, fake (0, 0): the cycle-2 codex command launches gpt-6.2-sol / medium in all four places", (t) => {
   const log = begin({ complexity: 0, capability: 0 });
   const r = new Review("p153", { routing: "live" }).toCycle(2);
+  const off = new Review("p153-off", { routing: "off" }).toCycle(2);
   const a = r.assign("codex");
+  const o = off.assign("codex");
   assert.deepEqual(launch(a.command), allFour("gpt-6.2-sol", "medium"));
+  assert.deepEqual([companionOf(a.command), a.lane, a.role], [companionOf(o.command), o.lane, o.role]);
   const d = lastDecision(r, "codex", 2);
   assert.equal(d.trace.tier, "quick");
   assert.equal(d.ran.tier, "standard");
@@ -212,7 +215,7 @@ test("P-15.4 live, fake (4, 4): the cycle-2 claude-blind command launches claude
 });
 
 test("P-15.5 a custom menu and ceiling are saved and shown, and the cycle-2 codex review launches the menu's standard entry", (t) => {
-  begin();
+  begin({ complexity: 4, capability: 4 }); // routes above standard unless the ceiling holds it
   const menu = router.defaultMenu();
   menu.codex.find((e) => e.tier === "standard").effort = "high";
   const r = new Review("p155", { routing: "live", routing_menu: menu, routing_ceiling: "standard" });
@@ -225,6 +228,7 @@ test("P-15.5 a custom menu and ceiling are saved and shown, and the cycle-2 code
   assert.equal(status.ceiling, "standard");
   r.toCycle(2);
   assert.deepEqual(launch(r.assign("codex").command), allFour("gpt-6.2-sol", "high"));
+  assert.equal(lastDecision(r, "codex", 2).ran.tier, "standard");
   pinRan(t, "P-15.5");
 });
 

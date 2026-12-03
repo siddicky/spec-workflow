@@ -261,7 +261,10 @@ test("P-18.4 a lane whose earlier review ran the fixed settings is fixed in live
   const r = new Review("p184-live", { routing: "live" });
   r.assign("codex");
   r.assign("claude-blind");
-  assert.ok(decisionsOf(r, "codex", 1).every((d) => d.fixed === "cycle 1"));
+  for (const lane of ["codex", "claude-blind"]) {
+    assert.ok(decisionsOf(r, lane, 1).length >= 1, `${lane} has a cycle-1 decision`);
+    assert.ok(decisionsOf(r, lane, 1).every((d) => d.fixed === "cycle 1"), lane);
+  }
   r.find("codex", "MAJOR");
   r.next();
   const off = new Review("p184-off", { routing: "off" });
