@@ -189,21 +189,52 @@ function ruleDefinition(tlaLines, name) {
 // line that starts a new top-level unit at column 0 (a definition, a function definition `F[x \in S] ==` too, a module delimiter,
 // or EXTENDS/CONSTANT(S)/VARIABLE(S)/ASSUME/THEOREM/LOCAL/INSTANCE/RECURSIVE). Internal blank lines and column-0 comment lines are
 // kept; trailing blank and comment lines are dropped. null when absent. ruleDefinition (above) is unchanged and keeps its uses.
+// Text inside a TLA+ comment never starts or ends a definition: a `(* ... *)` block comment (nesting, spanning lines) or a `\*`
+// line comment, read past string literals, so a definition-shaped line inside a comment stays part of the rule around it.
 const TOP_LEVEL = [
   /^[A-Za-z_][A-Za-z0-9_]*\s*(\(.*\)|\[.*\])?\s*==/,
   /^-{4,}/,
   /^={4,}/,
   /^(EXTENDS|CONSTANTS?|VARIABLES?|ASSUME|THEOREM|LOCAL|INSTANCE|RECURSIVE)\b/,
 ];
+// each line of a TLA+ module as { inComment: the line starts inside a block comment, code: the line without its comments }
+function tlaLineCode(tlaLines) {
+  let depth = 0;
+  return tlaLines.map((line) => {
+    const inComment = depth > 0;
+    let code = "";
+    let i = 0;
+    while (i < line.length) {
+      const two = line.slice(i, i + 2);
+      if (depth > 0) {
+        if (two === "(*") { depth++; i += 2; } else if (two === "*)") { depth--; i += 2; if (depth === 0) code += " "; } else i++;
+        continue;
+      }
+      if (two === "(*") { depth = 1; i += 2; continue; }
+      if (two === "\\*") break;
+      if (line[i] === '"') {
+        let j = i + 1;
+        while (j < line.length && line[j] !== '"') j += line[j] === "\\" ? 2 : 1;
+        code += line.slice(i, j + 1);
+        i = j + 1;
+        continue;
+      }
+      code += line[i];
+      i++;
+    }
+    return { inComment, code };
+  });
+}
 function ruleFullDefinition(tlaLines, name) {
   const re = new RegExp(`^${name.replace(/[^\w]/g, "\\$&")}\\s*==`);
-  const at = tlaLines.findIndex((l) => re.test(l));
+  const code = tlaLineCode(tlaLines);
+  const startsUnit = (i, test) => !code[i].inComment && test(tlaLines[i]) && test(code[i].code);
+  const at = tlaLines.findIndex((l, i) => startsUnit(i, (t) => re.test(t)));
   if (at < 0) return null;
-  const body = [tlaLines[at]];
-  for (let i = at + 1; i < tlaLines.length && !TOP_LEVEL.some((t) => t.test(tlaLines[i])); i++) body.push(tlaLines[i]);
-  const filler = (l) => { const t = l.trim(); return t === "" || t.startsWith("\\*") || t.startsWith("(*"); };
-  while (body.length > 1 && filler(body[body.length - 1])) body.pop();
-  return body;
+  let end = at + 1;
+  while (end < tlaLines.length && !startsUnit(end, (t) => TOP_LEVEL.some((r) => r.test(t)))) end++;
+  while (end > at + 1 && code[end - 1].code.trim() === "") end--;
+  return tlaLines.slice(at, end);
 }
 
 // the approval token (F-024) of a property: Property.md's sha256 and each rule's [name, definition sha256], sorted by name
@@ -755,7 +786,7 @@ function checkModelContent(modelDir) {
     if (!body) return { reason: `rule ${name} is not defined in Rules.tla` };
     const definition = body.join("\n");
     rules.push({ name, definition, definition_sha256: sha256(definition) });
-    fullRules.push({ name, full_definition_sha256: sha256(ruleFullDefinition(tla, name).join("\n")) });
+    fullRules.push({ name, full_definition_sha256: sha256((ruleFullDefinition(tla, name) ?? body).join("\n")) });
   }
   // fullRules is kept beside the property: it enters result.json only for a guard with coverage (the property approval)
   return { names, property: { sha256: sha256(propText), sentence: prop.sentence, rules }, fullRules };
