@@ -5,7 +5,7 @@
 //
 // Sandbox layout: <root>/ws is a workspace (.spec-workspace.json) whose child <root>/ws/repo is a git repository (commit A, then
 // commit B, HEAD), holding .claude/specs with the spec, the known-issues file and demo.guards/KI-1; <root>/outside holds the
-// tracker JSON, the checker wrapper and TMPDIR.
+// tracker JSON (unless the case runs without one), the checker wrapper and TMPDIR.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -78,7 +78,8 @@ function sandbox(opts = {}) {
   const specs = path.join(repo, ".claude/specs");
   const model = path.join(specs, "demo.guards/KI-1");
   const tracker = path.join(outside, "tracker.json");
-  fs.writeFileSync(tracker, JSON.stringify({ kind: "implement", slug: "demo", status: "closed", outcome: "complete", repo, final_head: A }));
+  // opts.tracker === false: no tracker file anywhere in the sandbox (the bare --commit case of P-11.1)
+  if (opts.tracker !== false) fs.writeFileSync(tracker, JSON.stringify({ kind: "implement", slug: "demo", status: "closed", outcome: "complete", repo, final_head: A }));
   const wrapper = path.join(outside, "checker.sh");
   fs.writeFileSync(wrapper, WRAPPER, { mode: 0o755 });
   const map = path.join(outside, "replay.map");
@@ -131,8 +132,21 @@ function assertRefused(s, args, message, opts) {
 }
 
 test("P-11.1 --commit <C> records an attempt bound to the full commit with no tracker file", (t) => {
-  const s = sandbox();
+  const s = sandbox({ tracker: false });
   t.after(s.done);
+  // no tracker file anywhere under the sandbox root (the recorder's cwd, the workspace, the repo and its specs dir included)
+  const trackers = [];
+  const walk = (dir) => {
+    for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (e.name === ".git") continue;
+      const p = path.join(dir, e.name);
+      if (e.isDirectory()) walk(p);
+      else if (/tracker/i.test(e.name)) trackers.push(p);
+    }
+  };
+  walk(s.root);
+  assert.deepEqual(trackers, []);
+  assert.equal(fs.existsSync(s.tracker), false);
   const r = s.record(["--commit", s.A.slice(0, 10)]);
   assertRecorded(r);
   assert.equal(s.attempts().length, 1);
