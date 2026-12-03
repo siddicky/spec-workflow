@@ -52,6 +52,26 @@ function oracleOrder(seedHex, blockId, armIds) {
   return order;
 }
 
+// Independent roster oracle: blocks and tasks sorted by code unit, arm i of the block's order goes to its i-th sorted task.
+const cu = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+function oracleRoster(seedHex, armIds, tasks) {
+  const blocks = new Map();
+  for (const t of tasks) blocks.set(t.block_id, [...(blocks.get(t.block_id) ?? []), t.task_id]);
+  return [...blocks.keys()].sort(cu).flatMap((block_id) => {
+    const order = oracleOrder(seedHex, block_id, armIds);
+    return blocks.get(block_id).sort(cu).map((task_id, i) => ({ block_id, task_id, arm_id: order[i] }));
+  });
+}
+// Block and task ids whose code-unit order differs from locale and numeric order ("B" < "a", "Z" < "a", "b10" < "b2").
+const ODD_BLOCKS = ["b2", "a-blk", "b10", "B-blk"];
+const oddTasks = () => ODD_BLOCKS.flatMap((b) => ["m", "Z", "a"].map((s) => ({
+  task_id: `${b}-${s}`, block_id: b, base_sha: `sha-${b}-${s}`, task_file: taskFile(`${b}-${s}.md`, `task ${b} ${s}\n`),
+})));
+// A fixed scramble that moves every block and task out of sorted order (reverse, then rotate by 5).
+const scramble = (list) => { const r = [...list].reverse(); return [...r.slice(5), ...r.slice(0, 5)]; };
+const SEEDS = ["a1".repeat(32), "0123456789abcdef".repeat(4), "00".repeat(31) + "01", "ff".repeat(32)];
+const triplesOf = (study) => study.episodes.map((e) => ({ block_id: e.block_id, task_id: e.task_id, arm_id: e.arm_id }));
+
 test("P-1.1 three arms over two blocks of three tasks write a v2 roster with every arm once per block", () => {
   const dir = path.join(fresh(), "study");
   assignStudyV2(makeProtocol({ seed: undefined }), makeTasks(), dir);
@@ -76,6 +96,19 @@ test("P-1.2 the recorded seed re-derives the roster; the same seed gives the sam
   assert.deepEqual(triples(sa), triples(sb));
   const ids = new Set([...sa.episodes, ...sb.episodes].map((e) => e.episode_id));
   assert.equal(ids.size, 12);
+  // Nonzero seeds, shuffled blocks and tasks: the written triples follow the independent oracle for the supplied seed.
+  const scrambled = scramble(oddTasks());
+  assert.notDeepEqual(scrambled.map((t) => t.task_id), oddTasks().map((t) => t.task_id).sort(cu));
+  const written = SEEDS.slice(0, 2).map((seed) => {
+    const dir = path.join(fresh(), "study");
+    assignStudyV2(makeProtocol({ seed }), scrambled, dir);
+    const study = readStudy(dir);
+    assert.equal(study.seed, seed);
+    assert.deepEqual(triplesOf(study), oracleRoster(seed, ARMS, scrambled));
+    return triplesOf(study);
+  });
+  assert.notDeepEqual(written[0], written[1]);
+  assert.deepEqual(written[0], oracleRoster(SEEDS[0], ARMS, oddTasks()));
 });
 
 test("P-1.3 seeds 1 to 600 produce each of the six arm orders at least 60 times", () => {
@@ -84,6 +117,9 @@ test("P-1.3 seeds 1 to 600 produce each of the six arm orders at least 60 times"
     const seed = n.toString(16).padStart(64, "0");
     const roster = deriveRoster(seed, ARMS, [{ block_id: "b1", task_ids: ["t1", "t2", "t3"] }]);
     assert.deepEqual(roster.map((r) => r.task_id), ["t1", "t2", "t3"]);
+    // Out-of-order blocks and tasks still give the oracle's roster for this seed.
+    const blocks = scramble(ODD_BLOCKS).map((block_id) => ({ block_id, task_ids: ["m", "Z", "a"].map((s) => `${block_id}-${s}`) }));
+    assert.deepEqual(deriveRoster(seed, ARMS, blocks), oracleRoster(seed, ARMS, oddTasks()));
     const key = roster.map((r) => r.arm_id).join(">");
     counts.set(key, (counts.get(key) ?? 0) + 1);
   }
@@ -127,6 +163,23 @@ test("P-1.5 assignStudyV2 reproduces an independent computation of the PD-3 orde
     assert.deepEqual(got.map((e) => e.task_id), [`${b}-t1`, `${b}-t2`, `${b}-t3`]);
     assert.deepEqual(got.map((e) => e.arm_id), oracleOrder(SEED0, b, ARMS));
   }
+  // Distinct nonzero seeds with blocks and tasks given out of order, compared with the oracle's (block, task, arm) triples.
+  const orders = new Set();
+  for (const seed of SEEDS) {
+    const scrambled = scramble(oddTasks());
+    const d = path.join(fresh(), "study");
+    assignStudyV2(makeProtocol({ seed }), scrambled, d);
+    const written = triplesOf(readStudy(d));
+    assert.deepEqual(written, oracleRoster(seed, ARMS, scrambled));
+    assert.deepEqual(written.map((r) => r.block_id), ["B-blk", "B-blk", "B-blk", "a-blk", "a-blk", "a-blk", "b10", "b10", "b10", "b2", "b2", "b2"]);
+    assert.deepEqual(written.slice(0, 3).map((r) => r.task_id), ["B-blk-Z", "B-blk-a", "B-blk-m"]);
+    orders.add(JSON.stringify(written.map((r) => r.arm_id)));
+    // The result does not depend on input order.
+    const d2 = path.join(fresh(), "study");
+    assignStudyV2(makeProtocol({ seed }), oddTasks(), d2);
+    assert.deepEqual(triplesOf(readStudy(d2)), written);
+  }
+  assert.equal(orders.size, SEEDS.length);
 });
 
 test("P-1.6 shuffleWithWords rejects a word in the biased tail and draws exactly three words", () => {
@@ -143,25 +196,41 @@ test("P-1.6 shuffleWithWords rejects a word in the biased tail and draws exactly
   assert.equal(calls, 3);
 });
 
+// Test-owned canonical encoder: object keys sorted by code unit, no whitespace.
+const canon = (v) => {
+  if (v === null || typeof v !== "object") return JSON.stringify(v);
+  if (Array.isArray(v)) return `[${v.map(canon).join(",")}]`;
+  return `{${Object.keys(v).sort(cu).map((k) => `${JSON.stringify(k)}:${canon(v[k])}`).join(",")}}`;
+};
+const hex = (bytes) => crypto.createHash("sha256").update(bytes).digest("hex");
+const EFFORTS = { "seeded-baseline": "low", "property-based": "medium", "agent-generators": "high" };
+
 test("P-2.1 episodes and manifests carry the frozen revisions, protocol, workflow and hashes", () => {
   const dir = path.join(fresh(), "study");
   const tasks = makeTasks();
-  assignStudyV2(makeProtocol(), tasks, dir);
+  const protocol = makeProtocol({ arms: ARMS.map((id) => { const arm = makeArm(id); return { ...arm, workflow: { ...arm.workflow, efforts: { executor_effort: EFFORTS[id] } } }; }) });
+  const input = JSON.parse(JSON.stringify(protocol));
+  assignStudyV2(protocol, tasks, dir);
   const study = readStudy(dir);
-  const protocolHash = sha256(fs.readFileSync(protocolDoc));
+  const protocolHash = hex(fs.readFileSync(protocolDoc));
   assert.equal(study.protocol_sha256, protocolHash);
   assert.equal(study.protocol.evaluation_protocol, "eval-v1");
+  // Workflows, including the per-arm effort setting, equal the INPUT protocol's arms.
+  assert.deepEqual(study.arms, input.arms);
+  assert.deepEqual(study.protocol.arms, input.arms);
   const rosterFields = study.episodes.map(({ block_id, task_id, arm_id, episode_id, evaluator_id, task_revision }) => ({ block_id, task_id, arm_id, episode_id, evaluator_id, task_revision }));
-  assert.equal(study.roster_sha256, sha256(canonicalJson(rosterFields)));
+  assert.equal(study.roster_sha256, hex(canon(rosterFields)));
   for (const episode of study.episodes) {
     const task = tasks.find((t) => t.task_id === episode.task_id);
-    const revision = { base_sha: task.base_sha, task_sha256: sha256(fs.readFileSync(task.task_file)) };
+    const revision = { base_sha: task.base_sha, task_sha256: hex(fs.readFileSync(task.task_file)) };
     assert.deepEqual(episode.task_revision, revision);
     assert.equal(episode.task_file, task.task_file);
     const manifest = JSON.parse(fs.readFileSync(path.join(dir, `${episode.episode_id}.experiment.json`), "utf8"));
     assert.equal(manifest.schema_version, 1);
     assert.deepEqual(manifest.task_revision, revision);
-    assert.deepEqual(manifest.workflow, study.arms.find((a) => a.arm_id === episode.arm_id).workflow);
+    const inputArm = input.arms.find((a) => a.arm_id === episode.arm_id);
+    assert.deepEqual(manifest.workflow, inputArm.workflow);
+    assert.equal(manifest.workflow.efforts.executor_effort, EFFORTS[episode.arm_id]);
     assert.equal(manifest.arm, episode.arm_id);
     assert.equal(manifest.evaluation_protocol, "eval-v1");
     assert.equal(manifest.harness_version, "h-1");
@@ -169,7 +238,7 @@ test("P-2.1 episodes and manifests carry the frozen revisions, protocol, workflo
     assert.equal(manifest.roster_sha256, study.roster_sha256);
     assert.equal("task_file" in manifest, false);
     const archived = path.join(process.env.REVIEW_TRACKER_STATE_DIR, "experiments", "pilot-study-1", episode.episode_id, "manifest.json");
-    assert.equal(sha256(fs.readFileSync(archived)), episode.manifest_sha256);
+    assert.equal(hex(fs.readFileSync(archived)), episode.manifest_sha256);
   }
   // A task without a task file records a null hash.
   const bare = path.join(fresh(), "study");
