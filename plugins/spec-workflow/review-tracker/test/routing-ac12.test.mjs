@@ -31,7 +31,11 @@ test("P-12.1 the brief template has a Routing line between Lanes and Test-edit r
   const edit = block.findIndex((l) => l.startsWith("Test-edit review:"));
   assert.ok(lanes >= 0 && edit >= 0);
   assert.ok(routing > lanes && routing < edit, "Routing: sits after Lanes: and before Test-edit review:");
-  const slot = block[routing].slice(block[routing].indexOf('"'));
+  const line = block[routing];
+  for (const literal of ["off", "shadow", "live: menu", "vendor map", "review floor standard"]) {
+    assert.ok(line.includes(literal), `the Routing line states ${literal}`);
+  }
+  const slot = line.slice(line.indexOf('"'));
   const alternatives = slot.split(/"\s*\|\s*"/).map((a) => a.replaceAll('"', "").trim());
   const off = alternatives.find((a) => /^off$/.test(a));
   assert.ok(off, 'off stays a bare alternative');
@@ -41,7 +45,10 @@ test("P-12.1 the brief template has a Routing line between Lanes and Test-edit r
     for (const word of ["menu", "vendor map", "review floor"]) {
       assert.ok(alt.includes(word), `the ${name} alternative itself states ${word}`);
     }
+    assert.ok(alt.includes("review floor standard"), `the ${name} alternative states review floor standard`);
   }
+  const live = alternatives.find((a) => a.startsWith("live"));
+  assert.ok(live.includes("live: menu"), "the live alternative keeps the live: menu slot");
   pinRan(t, "P-12.1");
 });
 
