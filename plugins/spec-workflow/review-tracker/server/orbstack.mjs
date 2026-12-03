@@ -480,7 +480,7 @@ export function deploymentStore(stateDir) {
       const { stdout } = await docker(["inspect", "--format", "{{.Image}}", row.id], path.join(dir, "source"), 20);
       // raw inspect output is never saved: only a well-formed image id is kept
       const image = stdout.trim();
-      return [row.id, { service: row.service, image: /^sha256:[A-Za-z0-9._-]{1,128}$/.test(image) ? image : "unrecognised" }];
+      return [row.id, { service: row.service, image: /^sha256:[0-9a-f]{64}$/.test(image) ? image : "unrecognised" }];
     })));
     const key = batch && !artifact_path && reuse === "deterministic" && level === "unit" && verdict === "verified"
       ? proofBatchKey(info, images, { service, argv, timeout_sec, level }) : null;
