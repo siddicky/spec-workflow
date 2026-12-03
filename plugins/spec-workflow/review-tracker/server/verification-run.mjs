@@ -134,11 +134,12 @@ async function execute(ctx, { controlOf = null, revision, creditEntry = null, ho
       if (missing.length) launchOk = false;
       // setup commands: stdout and stderr are discarded, only the exit code and the timeout are kept
       if (launchOk) {
-        for (const cmd of approved.recipe.setup_cmds ?? []) {
+        // a step is named by its 1-based position, never by the command text, which may carry an inline value
+        for (const [index, cmd] of (approved.recipe.setup_cmds ?? []).entries()) {
           const r = spawnSync("/bin/sh", ["-c", cmd], { cwd: worktree, env: process.env, stdio: "ignore", timeout: SETUP_TIMEOUT_SEC * 1000, killSignal: "SIGKILL" });
           const timedOut = r.error?.code === "ETIMEDOUT";
           const ok = r.status === 0 && !r.error;
-          launch.push({ name: `setup:${cmd}`.slice(0, 300), outcome: ok ? "verified" : "failed", exit_code: Number.isInteger(r.status) ? r.status : null, timed_out: timedOut });
+          launch.push({ name: `setup:${index + 1}`, outcome: ok ? "verified" : "failed", exit_code: Number.isInteger(r.status) ? r.status : null, timed_out: timedOut });
           if (!ok) { launchOk = false; break; }
         }
       }

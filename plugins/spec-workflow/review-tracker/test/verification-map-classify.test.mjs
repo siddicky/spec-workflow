@@ -195,7 +195,7 @@ test("P-8.7 a failing setup command is environment_blocked with that command as 
   const record = readExecution(a.stateDir, a.repo, failed.execution_id);
   assert.equal(record.deployment, null);
   assert.equal(record.phases.launch.ok, false);
-  const setup = record.phases.launch.steps.find((s) => s.name === "setup:exit 1");
+  const setup = record.phases.launch.steps.find((s) => s.name === "setup:1");
   assert.deepEqual({ outcome: setup.outcome, exit_code: setup.exit_code, timed_out: setup.timed_out }, { outcome: "failed", exit_code: 1, timed_out: false });
   assert.deepEqual(record.phases.doctor, { ran: false });
   assert.equal(upProjects(since).length, 0, "no deployment was started");
