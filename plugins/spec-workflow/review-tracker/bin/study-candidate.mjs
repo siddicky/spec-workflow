@@ -85,7 +85,10 @@ function metadataStrings(study) {
 function declaredHeldOut(study) {
   const byId = new Map();
   for (const entry of [...(study.protocol?.held_out ?? []), ...(study.held_out ?? [])]) {
-    if (entry && typeof entry.sha256 === "string") byId.set(`${entry.id}:${entry.role}:${entry.sha256.toLowerCase()}`, { id: entry.id, role: entry.role, sha256: entry.sha256.toLowerCase(), path: typeof entry.path === "string" ? entry.path : undefined });
+    if (entry && typeof entry.sha256 === "string") {
+      const declaredPath = typeof entry.path === "string" ? entry.path : undefined;
+      byId.set(`${entry.id}:${entry.role}:${entry.sha256.toLowerCase()}:${declaredPath ?? ""}`, { id: entry.id, role: entry.role, sha256: entry.sha256.toLowerCase(), path: declaredPath });
+    }
   }
   return [...byId.values()];
 }
