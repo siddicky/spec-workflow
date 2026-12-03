@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "study_id": "historic-standalone",
+  "episode_id": "standalone-episode-1",
+  "task_id": "adhoc-review-1",
+  "arm": "two-model-review",
+  "hypothesis": "Two reviewers from different providers find more defects than one.",
+  "primary_metric": "defects found per review run",
+  "evaluation_protocol": "informal operator comparison",
+  "assignment_method": "operator choice, not randomized",
+  "workflow": {
+    "models": { "lane-a": "claude-opus-4-1", "lane-b": "gpt-5" },
+    "notes": "free-form workflow settings frozen by the operator"
+  }
+}
