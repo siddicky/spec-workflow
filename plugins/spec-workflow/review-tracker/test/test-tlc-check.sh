@@ -1101,7 +1101,7 @@ kase identity P-13.2 "ac13-tlc.sh fails when the dispatcher runs no tlc-check sh
 OUT=$(cd $TD/../../../.. && AC13_SKIP_SHARD=1 AC13_RT_ONLY=nosuch RT_LOGS=$T/rtlogs zsh $TD/ac13-tlc.sh 2>&1); RC=$?
 is "AC13_RT_ONLY=nosuch: exit 1" 1 $RC
 is "...the last line says why" "ac13-tlc: no tlc-check ok row with a positive pass count" "$(last_line)"
-matches "...after the dispatcher's own output" '^run-all: [0-9]+ shards' "${OUT%%$'\n'*}"
+matches "...after the dispatcher's own output" '^run-all: tier [a-z_]+, [0-9]+ shards' "${OUT%%$'\n'*}"
 lacks "...and never says ok" "ac13-tlc: ok" "$OUT"
 rm -rf $T/rtlogs
 fi
