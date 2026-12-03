@@ -3265,7 +3265,7 @@ export function registerImplTools(tools, H) {
       if (!EXECUTORS.includes(executor)) throw new ToolError(`executor must be one of ${EXECUTORS.join("|")}`);
       if (!ATTESTERS.includes(attester)) throw new ToolError(`attester must be one of ${ATTESTERS.join("|")}`);
       const attesterEffort = params.attester_effort ?? BUILD_EFFORT[attester];
-      if (attesterEffort !== undefined && effortError(attester, attesterEffort)) throw new ToolError(`attester_effort: ${effortError(attester, attesterEffort)}`); const attesterModel = modelParam(params.attester_model, "attester_model"); const routingIn = routingSettings(params, attester);
+      if (attesterEffort !== undefined && effortError(attester, attesterEffort)) throw new ToolError(`attester_effort: ${effortError(attester, attesterEffort)}`); const attesterModel = modelParam(params.attester_model, "attester_model"); const routingIn = routingSettings(params, attester, executor);
       const executorTimeout = cap(params.executor_timeout_sec, "executor_timeout_sec", 1800, 1, 86400);
       const checkTimeout = cap(params.check_timeout_sec, "check_timeout_sec", 600, 1, 86400);
       const discretionaryBudget = cap(params.discretionary_wave_budget, "discretionary_wave_budget", 0, 0, 50);
@@ -6316,7 +6316,7 @@ export function registerImplTools(tools, H) {
   // The routing settings of a create_impl_run call, validated once and before anything is written: the mode (resolved here, so a run
   // records it at creation), the menu (a given one through validateMenu, else the default one) and the ceiling. A refusal names the
   // entry; nothing is created.
-  const routingSettings = (params, attester) => {
+  const routingSettings = (params, attester, executor) => {
     let resolved;
     try {
       resolved = ROUTER.resolveMode({ requested: params.routing, light: params.light === true });
@@ -6326,6 +6326,7 @@ export function registerImplTools(tools, H) {
     const v = ROUTER.validateMenu(params.routing_menu !== undefined ? params.routing_menu : ROUTER.defaultMenu(), {
       effortError,
       ceiling: params.routing_ceiling,
+      executor: ["claude", "codex"].includes(executor) ? executor : undefined,
       vendors: ["claude", "codex"].includes(attester) ? [attester] : [],
     });
     if (!v.ok) throw new ToolError(v.error);

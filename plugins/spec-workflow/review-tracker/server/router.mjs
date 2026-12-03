@@ -49,16 +49,17 @@ export function defaultMenu() {
 // {ok: true, menu} with a normalized copy (claude, codex, executor_vendor; entries {tier, model, effort} in tier order), or
 // {ok: false, error} naming the entry. `effortError(cli, effort)` is passed in (no import of impl.mjs). Options: `ceiling` (a
 // routing_ceiling to check too) and `vendors` (vendors the caller needs a tier list for besides the ones executor_vendor
-// names: the run's attester, a routed review lane's CLI).
+// names: the run's attester, a routed review lane's CLI) and `executor` (the run's executor vendor: an executor_vendor value of
+// `run` resolves to it, so that vendor needs a tier list too).
 export function validateMenu(menu, opts = {}) {
   try {
-    const { effortError: ee, ceiling, vendors = [] } = opts;
+    const { effortError: ee, ceiling, vendors = [], executor } = opts;
     if (ceiling !== undefined && ceiling !== null && !isTier(ceiling)) return { ok: false, error: `routing_ceiling: ${show(ceiling)} must be one of ${TIERS.join("|")}` };
     const r = validate(MENU_SCHEMA, menu);
     if (!r.ok) return { ok: false, error: r.errors[0] };
     const m = r.value;
     const map = m.executor_vendor;
-    const reach = new Set([...TIERS.map((t) => map[t]).filter((v) => v !== "run"), ...vendors.filter(Boolean)]);
+    const reach = new Set([...TIERS.map((t) => (map[t] === "run" ? executor : map[t])).filter(Boolean), ...vendors.filter(Boolean)]);
     const out = {};
     for (const v of ["claude", "codex"]) {
       const list = m[v];
