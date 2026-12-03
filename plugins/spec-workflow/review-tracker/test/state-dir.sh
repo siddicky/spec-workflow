@@ -2,6 +2,7 @@
 # v1.6.1: REVIEW_TRACKER_STATE_DIR isolates the run index; unset keeps the legacy "beside the server" default.
 set -u
 TD=${RT_TD:-${0:A:h}}
+export SPEC_ROUTING=${SPEC_ROUTING:-off}   # routing tests must never reach TypeSafe (model-routing plan step 2)
 NODE=${NODE:-$(command -v node || ls -d $HOME/.nvm/versions/node/*/bin/node 2>/dev/null | tail -1)}
 SERVER=$TD/../server
 T=/tmp/rt-state; rm -rf $T && mkdir -p $T/srv $T/state $T/p1 $T/p2

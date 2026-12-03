@@ -26,7 +26,8 @@ function runFixture(name) {
 test("an all-passing, fully marked fixture earns every credit", { skip }, (t) => {
   const result = runFixture("ac5-conforming.mjs");
   assert.equal(result.status, 0, result.stdout + result.stderr);
-  assert.deepEqual(result.stdout.trim().split("\n"), ids.map((id) => id + " credited"));
+  // T-2 iter 2 (operator decision): the runner now ends every run with the child's Node summary lines; only those lines are new.
+  assert.deepEqual(result.stdout.trim().split("\n"), [...ids.map((id) => id + " credited"), "# tests 18", "# pass 18", "# fail 0"]);
   pinRan(t, marker);
 });
 

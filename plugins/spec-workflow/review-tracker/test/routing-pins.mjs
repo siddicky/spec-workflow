@@ -146,12 +146,22 @@ function report(results) {
   return allOk ? 0 : 1;
 }
 
+// Node's own TAP summary names, read from the child's last test:summary event (a missing count prints 0), summed over the runs.
+// Printed at column 0 after the per-pin lines so a test-runner adapter can count the executed tests.
+function printSummary(runs) {
+  const sum = (k) => runs.reduce((t, r) => t + (Number.isInteger(r.summary?.counts?.[k]) ? r.summary.counts[k] : 0), 0);
+  console.log(`# tests ${sum("tests")}`);
+  console.log(`# pass ${sum("passed")}`);
+  console.log(`# fail ${sum("failed")}`);
+}
+
 // IC-7, `--repros`: a file passes when it exists, the child exited 0, the summary has tests >= 1 and no failed, cancelled,
 // skipped or todo, and the marker `R:<file name without .test.mjs>` was logged once per top-level passing test.
-function checkRepro(file) {
+function checkRepro(file, runs) {
   const abs = resolve(file);
   if (!existsSync(abs)) return `${file}: file does not exist`;
   const run = runChild(abs);
+  runs.push(run);
   if (run.status !== 0) return `${file}: the child exited ${run.status === null ? "without a status (killed or timed out)" : run.status}`;
   if (run.summary === null) return `${file}: no test:summary event`;
   if (!(run.summary.counts?.tests >= 1)) return `${file}: no tests ran (tests ${run.summary.counts?.tests})`;
@@ -180,19 +190,24 @@ function main(argv) {
       console.log(`refused: ${SELF_FILE} does not exist`);
       return 1;
     }
-    return report(creditPins(runChild(SELF_FILE), SELF_CASES));
+    const run = runChild(SELF_FILE);
+    const code = report(creditPins(run, SELF_CASES));
+    printSummary([run]);
+    return code;
   }
   if (argv[0] === "--repros") {
     const files = argv.slice(1);
     if (files.length === 0) return usage("--repros needs at least one file");
     let bad = 0;
+    const runs = [];
     for (const f of files) {
-      const why = checkRepro(f);
+      const why = checkRepro(f, runs);
       if (why) {
         bad++;
         console.log(`FAILED ${why}`);
       } else console.log(`${f} ok`);
     }
+    printSummary(runs);
     return bad === 0 ? 0 : 1;
   }
   const m = /^AC-([1-9]\d*)$/.exec(argv[0] ?? "");
@@ -224,7 +239,10 @@ function main(argv) {
     console.log(`refused: test file ${file} does not exist`);
     return 1;
   }
-  return report(creditPins(runChild(file), inventory[n]));
+  const run = runChild(file);
+  const code = report(creditPins(run, inventory[n]));
+  printSummary([run]);
+  return code;
 }
 
 let isMain = false;
