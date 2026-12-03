@@ -9,6 +9,13 @@
 //     test_disabled truth-table outputs, and whether the >= 0.95 hard-fail precision bar is met.
 //     Writes calibration/report-<date>-test-integrity.{md,json}. Under REVIEW_TRACKER_JEV_FAKE=1
 //     (pipeline check only) the cache is neither read nor written and reports go to a temp dir.
+//   node jev-calibrate.mjs --qset routing [--fixture <file>] [--cache <file>] [--out-dir <dir>]
+//     routing-v1 over calibration/routing-fixture.json (made by calibration/make-routing-fixture.mjs): one request per
+//     fixture item through router-request.mjs (the router's own request path), a response found in the cache is used
+//     without a request. The routed tier is the stored ROUTING_POLICY applied to the answers, with no guards. Reports
+//     tier_agreement, the 3x3 confusion table (label x routed tier), quick_before_defect and labels: "derived" (the labels
+//     are rule-derived, not operator labels). Writes calibration/report-<date>-routing.{md,json}. Under
+//     REVIEW_TRACKER_JEV_FAKE=1 the default cache is neither read nor written and reports go to a temp dir.
 
 import fs from "node:fs";
 import os from "node:os";
@@ -28,9 +35,13 @@ const MIN_SIM = Number(arg("--min-sim", "0.12"));
 const THRESHOLDS = [0.5, 0.6, 0.7, 0.8, 0.9];
 
 const QSET = arg("--qset", null);
-if (QSET !== null && QSET !== "test-integrity") throw new Error(`unknown --qset ${QSET} (known: test-integrity; omit it for evidence + dedup)`);
+if (QSET !== null && QSET !== "test-integrity" && QSET !== "routing") throw new Error(`unknown --qset ${QSET} (known: test-integrity, routing; omit it for evidence + dedup)`);
 if (QSET === "test-integrity") {
   await calibrateTestIntegrity();
+  process.exit(0);
+}
+if (QSET === "routing") {
+  await calibrateRouting();
   process.exit(0);
 }
 
@@ -382,6 +393,155 @@ async function calibrateTestIntegrity() {
     console.log(`${name} t_hi=${v.policy.t_hi} t_lo=${v.policy.t_lo}: ` + OUTS.map((o) => `${o} held-out P=${h[o].precision} R=${h[o].recall} flags=${h[o].tp + h[o].fp} -> ${v.bar_met[o] ? "MET" : "NOT MET"}`).join("; "));
   }
   console.log(`wrote ${base}.md and .json`);
+}
+
+// ---------- routing-v1 (--qset routing) ----------
+// Function declaration (hoisted), like calibrateTestIntegrity. It never calls jev.getClient(): a request goes through
+// router-request.mjs, the one place a routing request leaves the tracker, so a run whose answers are all cached needs no key.
+async function calibrateRouting() {
+  const router = await import("./router.mjs");
+  const { spawn } = await import("node:child_process");
+  const FAKE = process.env.REVIEW_TRACKER_JEV_FAKE === "1";
+  const TIERS = router.TIERS;
+  const fixtureFile = arg("--fixture", path.join(CAL, "routing-fixture.json"));
+  const fx = JSON.parse(fs.readFileSync(fixtureFile, "utf8"));
+  if (fx.qset !== router.ROUTING_QSET) throw new Error(`fixture is for ${fx.qset} but the router asks ${router.ROUTING_QSET}: regenerate it (calibration/make-routing-fixture.mjs)`);
+  if (!Array.isArray(fx.items) || !fx.items.length) throw new Error(`${fixtureFile}: no items`);
+  // Labels and verdicts are read as stored, never re-derived.
+  for (const [i, it] of fx.items.entries()) {
+    if (!TIERS.includes(it.label)) throw new Error(`${fixtureFile}: item ${i}: label ${JSON.stringify(it.label)} must be one of ${TIERS.join("|")}`);
+    if (!["FIXED", "PARTIAL", "NOT-FIXED"].includes(it.verdict)) throw new Error(`${fixtureFile}: item ${i}: verdict ${JSON.stringify(it.verdict)} must be FIXED|PARTIAL|NOT-FIXED`);
+  }
+  const explicitCache = arg("--cache", null);
+  const cacheFile = explicitCache ?? path.join(CAL, "cache.json");
+  const useCache = explicitCache !== null || !FAKE;
+  const outDir = arg("--out-dir", FAKE ? path.join(os.tmpdir(), "jev-calibrate-fake") : CAL);
+  fs.mkdirSync(outDir, { recursive: true });
+
+  let cache = {};
+  if (useCache && fs.existsSync(cacheFile)) {
+    const text = fs.readFileSync(cacheFile, "utf8");
+    cache = text.trim() ? JSON.parse(text) : {}; // an empty file is an empty cache
+  }
+  const questions = router.questions();
+  const keyOf = (state) => crypto.createHash("sha256").update(router.canonicalJson({ qset: router.ROUTING_QSET, state, questions })).digest("hex");
+  const itemName = (it) => `${it.tracker_sha256?.slice(0, 8) ?? "?"}/${it.lane}#${it.iter} (${it.task_id})`;
+
+  function request(it) {
+    return new Promise((resolve, reject) => {
+      const child = spawn(process.execPath, [path.join(HERE, "router-request.mjs")], { stdio: ["pipe", "pipe", "pipe"] });
+      let out = "";
+      let err = "";
+      child.stdout.on("data", (c) => (out += c));
+      child.stderr.on("data", (c) => (err += c));
+      child.on("error", reject);
+      child.on("close", () => {
+        try {
+          resolve(JSON.parse(out));
+        } catch {
+          reject(new Error(`routing request for ${itemName(it)} gave no JSON answer: ${(out + err).slice(0, 300)}`));
+        }
+      });
+      child.stdin.on("error", () => {});
+      child.stdin.end(JSON.stringify({ state: it.state, questions, timeout_ms: 60000 }));
+    });
+  }
+
+  let liveCalls = 0;
+  let cacheHits = 0;
+  let dirty = false;
+  const usage = { input_tokens: 0, output_tokens: 0 };
+  async function answerFor(it) {
+    const key = keyOf(it.state);
+    if (!cache[key]) {
+      const res = await request(it);
+      if (!res.ok) {
+        const why = res.error === "missing key" ? `missing key: no cached response for key ${key} (${itemName(it)}) and no TypeSafe API key (set TYPESAFE_API_KEY or write ~/.config/typesafe/api_key)` : String(res.error);
+        throw new Error(`routing request for ${itemName(it)} failed: ${why}`);
+      }
+      liveCalls += 1;
+      cache[key] = JSON.parse(JSON.stringify({ answers: res.answers, model: res.model ?? null, usage: res.usage ?? null }));
+      dirty = true;
+    } else cacheHits += 1;
+    usage.input_tokens += cache[key].usage?.input_tokens ?? 0;
+    usage.output_tokens += cache[key].usage?.output_tokens ?? 0;
+    return { key, entry: cache[key] };
+  }
+
+  const t0 = Date.now();
+  let res;
+  try {
+    res = await jev.pool(fx.items, 6, answerFor);
+  } finally {
+    if (dirty && useCache) fs.writeFileSync(cacheFile, JSON.stringify(cache)); // paid answers are kept even when a later one fails
+  }
+  const ms = Date.now() - t0;
+  const rows = fx.items.map((it, i) => {
+    if (!res[i].ok) throw res[i].error; // an API error aborts the run; it is never scored as a tier
+    const { key, entry } = res[i].value;
+    const v = router.validateAnswers(entry.answers);
+    const routed = v.ok ? router.tierFromAnswers(v.value, router.ROUTING_POLICY) : { fallback: "invalid answer", errors: v.errors.slice(0, 3) };
+    return { item: itemName(it), task_id: it.task_id, lane: it.lane, iter: it.iter, label: it.label, verdict: it.verdict, routed_tier: routed.tier ?? null, demand: routed.demand ?? null, fallback: routed.fallback ?? null, cache_key: key };
+  });
+
+  const routedRows = rows.filter((r) => r.routed_tier !== null);
+  const confusion = Object.fromEntries(TIERS.map((l) => [l, Object.fromEntries(TIERS.map((t) => [t, 0]))]));
+  for (const r of routedRows) confusion[r.label][r.routed_tier] += 1;
+  const agree = routedRows.filter((r) => r.label === r.routed_tier).length;
+  const qbd = routedRows.filter((r) => r.routed_tier === "quick" && r.verdict !== "FIXED");
+  const count = (xs, f) => xs.reduce((o, x) => ((o[f(x)] = (o[f(x)] ?? 0) + 1), o), {});
+  const model = Object.values(cache).find((e) => e?.model)?.model ?? "unknown";
+  const date = new Date().toISOString().slice(0, 10);
+  const report = {
+    date,
+    qset: router.ROUTING_QSET,
+    policy_version: router.ROUTING_POLICY.version,
+    model,
+    fake: FAKE,
+    labels: "derived",
+    labels_note: "Labels are derived by rule (PD-9) from each iteration's own attestation verdict and diffstat. They are not operator labels.",
+    items: rows.length,
+    routed: routedRows.length,
+    unrouted: rows.length - routedRows.length,
+    unrouted_reasons: count(rows.filter((r) => r.routed_tier === null), (r) => r.fallback),
+    tier_agreement: `${agree}/${routedRows.length}`,
+    tier_agreement_rate: routedRows.length ? r3(agree / routedRows.length) : null,
+    confusion,
+    quick_before_defect: qbd.length,
+    label_counts: count(rows, (r) => r.label),
+    routed_tier_counts: count(routedRows, (r) => r.routed_tier),
+    fixture: { sources: fx.source ?? null },
+    live_calls: liveCalls,
+    cache_hits: cacheHits,
+    usage_all_requests: usage,
+    ms,
+  };
+  const base = path.join(outDir, `report-${date}-routing`);
+  fs.writeFileSync(`${base}.json`, JSON.stringify({ ...report, rows }, null, 2));
+  fs.writeFileSync(`${base}.md`, routingMarkdown(report, qbd));
+  console.log(`${router.ROUTING_QSET}: ${rows.length} items, model ${model}${FAKE ? " (FAKE client: pipeline check only, numbers mean nothing)" : ""}, ${liveCalls} requests, ${cacheHits} cached; tier_agreement ${report.tier_agreement}, quick_before_defect ${qbd.length}, labels derived`);
+  console.table(confusion);
+  console.log(`wrote ${base}.md and .json`);
+}
+
+function routingMarkdown(rep, qbd) {
+  const L = [];
+  L.push(`# Routing calibration, ${rep.date}`, "");
+  if (rep.fake) L.push("**FAKE client (REVIEW_TRACKER_JEV_FAKE=1): pipeline check only. These numbers say nothing about the router.**", "");
+  L.push("**The labels are derived by rule, not operator labels.** Each item's label comes from its own iteration's attestation verdict and diffstat (PD-9: PARTIAL or NOT-FIXED = high; FIXED on the lane's first attested iteration with a tests/docs-only or at most 50-line diff = quick; any other FIXED = standard). Agreement with them measures how close the router is to that rule, not to an operator's judgement.", "");
+  L.push(`Question set \`${rep.qset}\`, policy \`${rep.policy_version}\`, model \`${rep.model}\`, ${rep.items} fixture items, ${rep.live_calls} requests, ${rep.cache_hits} answered from the cache, ${rep.usage_all_requests.input_tokens} input / ${rep.usage_all_requests.output_tokens} output tokens.`, "");
+  L.push("## Agreement", "", `- tier_agreement: **${rep.tier_agreement}**${rep.tier_agreement_rate === null ? "" : ` (${rep.tier_agreement_rate})`}: items whose routed tier equals the derived label, of the items that got a routed tier.`);
+  L.push(`- quick_before_defect: **${rep.quick_before_defect}**: items routed \`quick\` whose attestation was PARTIAL or NOT-FIXED.`);
+  L.push(`- unrouted: ${rep.unrouted} (${Object.entries(rep.unrouted_reasons).map(([k, v]) => `${k} ${v}`).join(", ") || "none"}); they are outside the table below.`, "");
+  L.push("## Confusion (label by routed tier)", "", "| label \\ routed | quick | standard | high |", "|---|---|---|---|");
+  for (const l of Object.keys(rep.confusion)) L.push(`| ${l} | ${rep.confusion[l].quick} | ${rep.confusion[l].standard} | ${rep.confusion[l].high} |`);
+  L.push("");
+  if (qbd.length) {
+    L.push("## Routed quick before a defect", "");
+    for (const r of qbd) L.push(`- ${r.item}: ${r.verdict}, label ${r.label}, demand ${r.demand === null ? "n/a" : r3(r.demand)}`);
+    L.push("");
+  }
+  return L.join("\n") + "\n";
 }
 
 function r3(x) {

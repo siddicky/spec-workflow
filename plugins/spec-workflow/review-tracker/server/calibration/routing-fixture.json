@@ -1,0 +1,1455 @@
+{
+  "qset": "routing-v1",
+  "source": [
+    {
+      "tracker_sha256": "4a5e1b407a3e99312d626d6c4947ecba213ba7140c8a5f26f59bbf21c28e0716",
+      "run_id": "i-f6a74b88-186e-4261-acd0-73e192ce6db4",
+      "repo_head": "5e79fd3e32f8a00411d2ddc48e2817eb7fee7abd",
+      "iterations": 23,
+      "included": 18,
+      "unattested": 5,
+      "missing_commits": 0
+    },
+    {
+      "tracker_sha256": "4860dd038689e892ca39baa9b07951021f428d8cc831b483815d753fac1f8579",
+      "run_id": "i-9599be8c-32a6-4a75-b648-95511ad96ac6",
+      "repo_head": "8bb8d67a7eb40d0842558f45c149e96faa02fa32",
+      "iterations": 14,
+      "included": 13,
+      "unattested": 1,
+      "missing_commits": 0
+    }
+  ],
+  "items": [
+    {
+      "tracker_sha256": "4a5e1b407a3e99312d626d6c4947ecba213ba7140c8a5f26f59bbf21c28e0716",
+      "task_id": "T-9",
+      "lane": "L-1",
+      "iter": 1,
+      "state": {
+        "point": "executor",
+        "task_id": "T-9",
+        "title": "Seeded-receipt identity and AC-1 bundle tapes (build i-69c54f11 gate findings F-018, F-020)",
+        "step_text": "Carried from build i-69c54f11's final gate (plan revision R2). F-018 (residue of F-012): counterexample-replay.test.mjs:98 and :552 accept seeded receipts without proving the exact completed sequence list; a direct in-process replay that repeats a failed seed (two FAIL blocks for 1199 with SUMMARY sequences=2), or a real or generated shell child (real-5081.txt) that completes a different seed with the requested count, still passes. Fix: every credited child emits its completed seed or corpus ids from the driver's own output; the harness compares the ordered ids and the summary count to the selection exactly and refuses duplicate in-process completion records; controls for a repeated seed and a same-count different seed on each path. The base 'seeds that found a defect pass' line of test-impl-seq.sh stays verbatim (P-1.6, known issue KI-22). F-020: counterexample-replay.test.mjs:295-310 keeps the null and undefined throw replay logs but scratch cleanup (:37) deletes their saved tapes, so the AC-1 S01-OUT bundle cannot replay them; copy each generated counterexample JSON into the advertised AC-1 directory before cleanup and list it in bundle.json. Files: `plugins/spec-workflow/review-tracker/test/counterexample-replay.test.mjs`, `plugins/spec-workflow/review-tracker/test/impl-seq.mjs`.",
+        "files": [
+          "plugins/spec-workflow/review-tracker/test/counterexample-replay.test.mjs",
+          "plugins/spec-workflow/review-tracker/test/impl-seq.mjs"
+        ],
+        "stakes": "- Never acceptable: an existing check weakened or removed; a property that passes on a mutated tracker it claims to detect (a false kill or a vacuous property); a paid model call needed by the ordinary suite; a reported failure confined to a single sequence (in-process, or one server per sequence) that doesn't reproduce from its saved seed and input (narrowed by A2: a failure that depends on earlier sequences on a shared backend is known issue KI-15); an executor editing the oracles (invariants, the receipt run model, the mutant expectations) to make its own task pass.",
+        "role": "executor",
+        "iteration": 1,
+        "reviews": 0,
+        "streak": 0,
+        "integrity_flags": 0
+      },
+      "diffstat": [
+        {
+          "path": "plugins/spec-workflow/review-tracker/test/counterexample-replay.test.mjs",
+          "added": 193,
+          "removed": 39
+        },
+        {
+          "path": "plugins/spec-workflow/review-tracker/test/impl-seq.mjs",
+          "added": 9,
+          "removed": 0
+        }
+      ],
+      "verdict": "PARTIAL",
+      "label": "high",
+      "label_source": "derived"
+    },
+    {
+      "tracker_sha256": "4a5e1b407a3e99312d626d6c4947ecba213ba7140c8a5f26f59bbf21c28e0716",
+      "task_id": "T-9",
+      "lane": "L-1",
+      "iter": 2,
+      "state": {
+        "point": "executor",
+        "task_id": "T-9",
+        "title": "Seeded-receipt identity and AC-1 bundle tapes (build i-69c54f11 gate findings F-018, F-020)",
+        "step_text": "Carried from build i-69c54f11's final gate (plan revision R2). F-018 (residue of F-012): counterexample-replay.test.mjs:98 and :552 accept seeded receipts without proving the exact completed sequence list; a direct in-process replay that repeats a failed seed (two FAIL blocks for 1199 with SUMMARY sequences=2), or a real or generated shell child (real-5081.txt) that completes a different seed with the requested count, still passes. Fix: every credited child emits its completed seed or corpus ids from the driver's own output; the harness compares the ordered ids and the summary count to the selection exactly and refuses duplicate in-process completion records; controls for a repeated seed and a same-count different seed on each path. The base 'seeds that found a defect pass' line of test-impl-seq.sh stays verbatim (P-1.6, known issue KI-22). F-020: counterexample-replay.test.mjs:295-310 keeps the null and undefined throw replay logs but scratch cleanup (:37) deletes their saved tapes, so the AC-1 S01-OUT bundle cannot replay them; copy each generated counterexample JSON into the advertised AC-1 directory before cleanup and list it in bundle.json. Files: `plugins/spec-workflow/review-tracker/test/counterexample-replay.test.mjs`, `plugins/spec-workflow/review-tracker/test/impl-seq.mjs`.",
+        "files": [
+          "plugins/spec-workflow/review-tracker/test/counterexample-replay.test.mjs",
+          "plugins/spec-workflow/review-tracker/test/impl-seq.mjs"
+        ],
+        "stakes": "- Never acceptable: an existing check weakened or removed; a property that passes on a mutated tracker it claims to detect (a false kill or a vacuous property); a paid model call needed by the ordinary suite; a reported failure confined to a single sequence (in-process, or one server per sequence) that doesn't reproduce from its saved seed and input (narrowed by A2: a failure that depends on earlier sequences on a shared backend is known issue KI-15); an executor editing the oracles (invariants, the receipt run model, the mutant expectations) to make its own task pass.",
+        "role": "executor",
+        "iteration": 2,
+        "reviews": 1,
+        "streak": 1,
+        "integrity_flags": 0
+      },
+      "diffstat": [],
+      "verdict": "FIXED",
+      "label": "standard",
+      "label_source": "derived"
+    },
+    {
+      "tracker_sha256": "4a5e1b407a3e99312d626d6c4947ecba213ba7140c8a5f26f59bbf21c28e0716",
+      "task_id": "T-10",
+      "lane": "L-2",
+      "iter": 1,
+      "state": {
+        "point": "executor",
+        "task_id": "T-10",
+        "title": "Mutant-side corpus replays prove their seed and counts (build i-69c54f11 gate finding F-019)",
+        "step_text": "Carried from build i-69c54f11's final gate (plan revision R2). F-019 (gate defect, residue of F-014): mutants-run.mjs:440 credits a declared mutant-side corpus tape replay (for example seed-1199.json of impl-resolve-keeps-branch) from exit 1 and any FAIL line, with no SUMMARY, so a corpus child that fails before completing a sequence still counts the mutant as killed. Fix: a declared corpus replay is credited only when that same replay names the expected seed and its SUMMARY shows exactly one completed sequence and one failure; add wrong-seed, no-summary and early-exit negative controls to P-3.3. Keep the 14 tuning outcomes and every existing P-3 test. Files: `plugins/spec-workflow/review-tracker/test/mutants-run.mjs`, `plugins/spec-workflow/review-tracker/test/mutants-tuning.test.mjs`.",
+        "files": [
+          "plugins/spec-workflow/review-tracker/test/mutants-run.mjs",
+          "plugins/spec-workflow/review-tracker/test/mutants-tuning.test.mjs"
+        ],
+        "stakes": "- Never acceptable: an existing check weakened or removed; a property that passes on a mutated tracker it claims to detect (a false kill or a vacuous property); a paid model call needed by the ordinary suite; a reported failure confined to a single sequence (in-process, or one server per sequence) that doesn't reproduce from its saved seed and input (narrowed by A2: a failure that depends on earlier sequences on a shared backend is known issue KI-15); an executor editing the oracles (invariants, the receipt run model, the mutant expectations) to make its own task pass.",
+        "role": "executor",
+        "iteration": 1,
+        "reviews": 0,
+        "streak": 0,
+        "integrity_flags": 0
+      },
+      "diffstat": [
+        {
+          "path": "plugins/spec-workflow/review-tracker/test/mutants-run.mjs",
+          "added": 25,
+          "removed": 4
+        },
+        {
+          "path": "plugins/spec-workflow/review-tracker/test/mutants-tuning.test.mjs",
+          "added": 27,
+          "removed": 0
+        }
+      ],
+      "verdict": "PARTIAL",
+      "label": "high",
+      "label_source": "derived"
+    },
+    {
+      "tracker_sha256": "4a5e1b407a3e99312d626d6c4947ecba213ba7140c8a5f26f59bbf21c28e0716",
+      "task_id": "T-10",
+      "lane": "L-2",
+      "iter": 2,
+      "state": {
+        "point": "executor",
+        "task_id": "T-10",
+        "title": "Mutant-side corpus replays prove their seed and counts (build i-69c54f11 gate finding F-019)",
+        "step_text": "Carried from build i-69c54f11's final gate (plan revision R2). F-019 (gate defect, residue of F-014): mutants-run.mjs:440 credits a declared mutant-side corpus tape replay (for example seed-1199.json of impl-resolve-keeps-branch) from exit 1 and any FAIL line, with no SUMMARY, so a corpus child that fails before completing a sequence still counts the mutant as killed. Fix: a declared corpus replay is credited only when that same replay names the expected seed and its SUMMARY shows exactly one completed sequence and one failure; add wrong-seed, no-summary and early-exit negative controls to P-3.3. Keep the 14 tuning outcomes and every existing P-3 test. Files: `plugins/spec-workflow/review-tracker/test/mutants-run.mjs`, `plugins/spec-workflow/review-tracker/test/mutants-tuning.test.mjs`.",
+        "files": [
+          "plugins/spec-workflow/review-tracker/test/mutants-run.mjs",
+          "plugins/spec-workflow/review-tracker/test/mutants-tuning.test.mjs"
+        ],
+        "stakes": "- Never acceptable: an existing check weakened or removed; a property that passes on a mutated tracker it claims to detect (a false kill or a vacuous property); a paid model call needed by the ordinary suite; a reported failure confined to a single sequence (in-process, or one server per sequence) that doesn't reproduce from its saved seed and input (narrowed by A2: a failure that depends on earlier sequences on a shared backend is known issue KI-15); an executor editing the oracles (invariants, the receipt run model, the mutant expectations) to make its own task pass.",
+        "role": "executor",
+        "iteration": 2,
+        "reviews": 1,
+        "streak": 1,
+        "integrity_flags": 0
+      },
+      "diffstat": [],
+      "verdict": "FIXED",
+      "label": "standard",
+      "label_source": "derived"
+    },
+    {
+      "tracker_sha256": "4a5e1b407a3e99312d626d6c4947ecba213ba7140c8a5f26f59bbf21c28e0716",
+      "task_id": "T-6",
+      "lane": "L-3",
+      "iter": 1,
+      "state": {
+        "point": "executor",
+        "task_id": "T-6",
+        "title": "Refused calls: authoritative state and the diagnostic allowlist",
+        "step_text": "**Refused calls: authoritative state and the diagnostic allowlist.** Create `test/diagnostic-fields.mjs`. It exports `DIAGNOSTIC_FIELDS`, the top-level tracker fields a refused call may change, each with the source line that writes it:\n   - `events` (server/review-tracker.mjs:494-505, pushEvent);\n   - `revision` (:463, saveRunLocked);\n   - `ready_log`, `ready_ctx` and `ready_log_dropped` (server/ready-time.mjs recordEvent, called from pushEvent for implement runs; `ready_log_dropped` is incremented when the log is trimmed, :776-779).\n\n   Authoritative state is the tracker JSON minus those fields. Both impl-seq backends' `raw()` use this constant, replacing their inline deletes.\n\n   The module's comment classifies the `route_wave` proposal save (server/impl.mjs:3825) with its lines:\n   - every `route_wave` refusal before that save throws before it;\n   - after it, the call can still be refused by a later Git lookup or the second save (:3869, :3889-3918), a post-save refusal window. Proposals saved there are authoritative, not diagnostic.\n\n   The window is known issue KI-1 (see the known-issues file) and gets no new mechanism. Document the allowlist in `docs/development.md`, one line per field with its source line.\n\n   Add two mutants under `test/mutants/` with `set: tuning`:\n   - `refusal-writes-authoritative`: a refused `close_impl_run outcome=complete` persists a changed task or wave field before throwing. Its `expect` is killed by impl-seq, matching `refused .* changed the state`.\n   - `refusal-writes-diagnostic-only`: the same refusal pushes an event and saves before throwing, changing only allowlisted fields. Its `expect` is survived under impl-seq, with reason \"allowlisted diagnostic effect\".\n\n   Add `test/refused-state.test.mjs`. It asserts:\n   - every field carries a source citation, and `docs/development.md` lists every field in `DIAGNOSTIC_FIELDS`;\n   - both backends' `raw()` remove exactly `DIAGNOSTIC_FIELDS`;\n   - a refused call leaves authoritative state byte-equal in a short in-process sequence and in a real-server call;\n   - both mutants run through `mutants-run.mjs --only` in `inproc` mode and again in `real` mode. The authoritative one is killed in both. The diagnostic-only one survives in both. On the real backend the test reads the tracker before and after the refused call and requires that `events` and `revision` changed, that `ready_log` or `ready_ctx` changed (the ready-time path ran), and that no field outside `DIAGNOSTIC_FIELDS` changed (two-sided: the survival is not vacuous).\n   Depends on: step 2, step 4, step 5\n   Builds on: `plugins/spec-workflow/review-tracker/server/review-tracker.mjs` (:449-463, :494-505), `plugins/spec-workflow/review-tracker/server/ready-time.mjs` (recordEvent), `plugins/spec-workflow/review-tracker/server/impl.mjs` (:3825, :3869, :3889-3918), `plugins/spec-workflow/review-tracker/test/impl-seq.mjs` (step 5), `plugins/spec-workflow/review-tracker/test/mutants-run.mjs` (step 4), `docs/development.md`\n   Files: `plugins/spec-workflow/review-tracker/test/diagnostic-fields.mjs`, `plugins/spec-workflow/review-tracker/test/impl-seq.mjs`, `plugins/spec-workflow/review-tracker/test/mutants/refusal-writes-authoritative.json`, `plugins/spec-workflow/review-tracker/test/mutants/refusal-writes-diagnostic-only.json`, `plugins/spec-workflow/review-tracker/test/refused-state.test.mjs`, `docs/development.md`",
+        "files": [
+          "test/diagnostic-fields.mjs",
+          "docs/development.md",
+          "test/refused-state.test.mjs",
+          "plugins/spec-workflow/review-tracker/test/diagnostic-fields.mjs",
+          "plugins/spec-workflow/review-tracker/test/impl-seq.mjs",
+          "plugins/spec-workflow/review-tracker/test/mutants/refusal-writes-authoritative.json",
+          "plugins/spec-workflow/review-tracker/test/mutants/refusal-writes-diagnostic-only.json",
+          "plugins/spec-workflow/review-tracker/test/refused-state.test.mjs"
+        ],
+        "stakes": "- Never acceptable: an existing check weakened or removed; a property that passes on a mutated tracker it claims to detect (a false kill or a vacuous property); a paid model call needed by the ordinary suite; a reported failure confined to a single sequence (in-process, or one server per sequence) that doesn't reproduce from its saved seed and input (narrowed by A2: a failure that depends on earlier sequences on a shared backend is known issue KI-15); an executor editing the oracles (invariants, the receipt run model, the mutant expectations) to make its own task pass.",
+        "role": "executor",
+        "iteration": 1,
+        "reviews": 0,
+        "streak": 0,
+        "integrity_flags": 0
+      },
+      "diffstat": [
+        {
+          "path": "docs/development.md",
+          "added": 12,
+          "removed": 0
+        },
+        {
+          "path": "plugins/spec-workflow/review-tracker/test/diagnostic-fields.mjs",
+          "added": 34,
+          "removed": 0
+        },
+        {
+          "path": "plugins/spec-workflow/review-tracker/test/impl-seq.mjs",
+          "added": 45,
+          "removed": 8
+        },
+        {
+          "path": "plugins/spec-workflow/review-tracker/test/mutants/refusal-writes-authoritative.json",
+          "added": 19,
+          "removed": 0
+        },
+        {
+          "path": "plugins/spec-workflow/review-tracker/test/mutants/refusal-writes-diagnostic-only.json",
+          "added": 19,
+          "removed": 0
+        },
+        {
+          "path": "plugins/spec-workflow/review-tracker/test/refused-state.test.mjs",
+          "added": 383,
+          "removed": 0
+        }
+      ],
+      "verdict": "NOT-FIXED",
+      "label": "high",
+      "label_source": "derived"
+    },
+    {
+      "tracker_sha256": "4a5e1b407a3e99312d626d6c4947ecba213ba7140c8a5f26f59bbf21c28e0716",
+      "task_id": "T-6",
+      "lane": "L-3",
+      "iter": 2,
+      "state": {
+        "point": "executor",
+        "task_id": "T-6",
+        "title": "Refused calls: authoritative state and the diagnostic allowlist",
+        "step_text": "**Refused calls: authoritative state and the diagnostic allowlist.** Create `test/diagnostic-fields.mjs`. It exports `DIAGNOSTIC_FIELDS`, the top-level tracker fields a refused call may change, each with the source line that writes it:\n   - `events` (server/review-tracker.mjs:494-505, pushEvent);\n   - `revision` (:463, saveRunLocked);\n   - `ready_log`, `ready_ctx` and `ready_log_dropped` (server/ready-time.mjs recordEvent, called from pushEvent for implement runs; `ready_log_dropped` is incremented when the log is trimmed, :776-779).\n\n   Authoritative state is the tracker JSON minus those fields. Both impl-seq backends' `raw()` use this constant, replacing their inline deletes.\n\n   The module's comment classifies the `route_wave` proposal save (server/impl.mjs:3825) with its lines:\n   - every `route_wave` refusal before that save throws before it;\n   - after it, the call can still be refused by a later Git lookup or the second save (:3869, :3889-3918), a post-save refusal window. Proposals saved there are authoritative, not diagnostic.\n\n   The window is known issue KI-1 (see the known-issues file) and gets no new mechanism. Document the allowlist in `docs/development.md`, one line per field with its source line.\n\n   Add two mutants under `test/mutants/` with `set: tuning`:\n   - `refusal-writes-authoritative`: a refused `close_impl_run outcome=complete` persists a changed task or wave field before throwing. Its `expect` is killed by impl-seq, matching `refused .* changed the state`.\n   - `refusal-writes-diagnostic-only`: the same refusal pushes an event and saves before throwing, changing only allowlisted fields. Its `expect` is survived under impl-seq, with reason \"allowlisted diagnostic effect\".\n\n   Add `test/refused-state.test.mjs`. It asserts:\n   - every field carries a source citation, and `docs/development.md` lists every field in `DIAGNOSTIC_FIELDS`;\n   - both backends' `raw()` remove exactly `DIAGNOSTIC_FIELDS`;\n   - a refused call leaves authoritative state byte-equal in a short in-process sequence and in a real-server call;\n   - both mutants run through `mutants-run.mjs --only` in `inproc` mode and again in `real` mode. The authoritative one is killed in both. The diagnostic-only one survives in both. On the real backend the test reads the tracker before and after the refused call and requires that `events` and `revision` changed, that `ready_log` or `ready_ctx` changed (the ready-time path ran), and that no field outside `DIAGNOSTIC_FIELDS` changed (two-sided: the survival is not vacuous).\n   Depends on: step 2, step 4, step 5\n   Builds on: `plugins/spec-workflow/review-tracker/server/review-tracker.mjs` (:449-463, :494-505), `plugins/spec-workflow/review-tracker/server/ready-time.mjs` (recordEvent), `plugins/spec-workflow/review-tracker/server/impl.mjs` (:3825, :3869, :3889-3918), `plugins/spec-workflow/review-tracker/test/impl-seq.mjs` (step 5), `plugins/spec-workflow/review-tracker/test/mutants-run.mjs` (step 4), `docs/development.md`\n   Files: `plugins/spec-workflow/review-tracker/test/diagnostic-fields.mjs`, `plugins/spec-workflow/review-tracker/test/impl-seq.mjs`, `plugins/spec-workflow/review-tracker/test/mutants/refusal-writes-authoritative.json`, `plugins/spec-workflow/review-tracker/test/mutants/refusal-writes-diagnostic-only.json`, `plugins/spec-workflow/review-tracker/test/refused-state.test.mjs`, `docs/development.md`",
+        "files": [
+          "test/diagnostic-fields.mjs",
+          "docs/development.md",
+          "test/refused-state.test.mjs",
+          "plugins/spec-workflow/review-tracker/test/diagnostic-fields.mjs",
+          "plugins/spec-workflow/review-tracker/test/impl-seq.mjs",
+          "plugins/spec-workflow/review-tracker/test/mutants/refusal-writes-authoritative.json",
+          "plugins/spec-workflow/review-tracker/test/mutants/refusal-writes-diagnostic-only.json",
+          "plugins/spec-workflow/review-tracker/test/refused-state.test.mjs"
+        ],
+        "stakes": "- Never acceptable: an existing check weakened or removed; a property that passes on a mutated tracker it claims to detect (a false kill or a vacuous property); a paid model call needed by the ordinary suite; a reported failure confined to a single sequence (in-process, or one server per sequence) that doesn't reproduce from its saved seed and input (narrowed by A2: a failure that depends on earlier sequences on a shared backend is known issue KI-15); an executor editing the oracles (invariants, the receipt run model, the mutant expectations) to make its own task pass.",
+        "role": "executor",
+        "iteration": 2,
+        "reviews": 1,
+        "streak": 1,
+        "integrity_flags": 0
+      },
+      "diffstat": [
+        {
+          "path": "docs/development.md",
+          "added": 1,
+          "removed": 1
+        },
+        {
+          "path": "plugins/spec-workflow/review-tracker/test/diagnostic-fields.mjs",
+          "added": 3,
+          "removed": 2
+        },
+        {
+          "path": "plugins/spec-workflow/review-tracker/test/refused-state.test.mjs",
+          "added": 40,
+          "removed": 6
+        }
+      ],
+      "verdict": "FIXED",
+      "label": "standard",
+      "label_source": "derived"
+    },
+    {
+      "tracker_sha256": "4a5e1b407a3e99312d626d6c4947ecba213ba7140c8a5f26f59bbf21c28e0716",
+      "task_id": "T-7",
+      "lane": "L-4",
+      "iter": 2,
+      "state": {
+        "point": "executor",
+        "task_id": "T-7",
+        "title": "History mutants",
+        "step_text": "**History mutants.** Add a `history` set: one mutant per fixed defect, each the reverse of its fix, with a `fix: {commit, ref, defect}` field and an `expect` as in step 4. `mutants-run.mjs` accepts `--set history`, and `test-mutants.sh` runs tuning and then history. There are no GAPs: every history mutant must be killed. One that no suite kills is a failing test and stops the step: report it and ask for a spec amendment, never declare it. The required set:\n   - `history-1199-closed-branch-merged`: reverts the branch retirement of 3a668af in closeTask (server/impl.mjs). Killed by impl-seq inproc, and corpus `seed-1199.json` fails on it.\n   - `history-12684-gate-close-unverified`: reverts 41257a8's \"a gate close that leaves acceptance checks no merge has run is a change\". Killed by impl-seq inproc, and corpus `seed-12684.json` fails on it.\n   - `history-ki22-pass-record-generation`: reverts 617f005's generation check in writePassRecord (server/environment.mjs:421-428). Killed by the existing contract test `plugins/spec-workflow/review-tracker/test/preflight-generation.test.mjs`, which exercises build authorization after a superseded preflight. The test is named in `expect.by.test`.\n   - `history-ki42-container-failure-refused`: reverts 617f005's container-failure branch (server/impl.mjs:4543). Killed by the existing contract test `plugins/spec-workflow/review-tracker/test/container-failed-iteration.test.mjs`, test named.\n   - `history-ki53-node-zero-any-tag`: reverts 617f005's `nodeZero` rule (bin/check-delta.mjs:527) so a `static_assertion` Node TAP log with zero executed tests passes. Killed by zero-test-property, test named.\n\n   A history mutant may share its `find` with a tuning one. It still exists, because its `fix` citation is the evidence of history.\n\n   Add `test/mutants-history.test.mjs`, which runs `--set history` and asserts:\n   - every history mutant is `killed`, never `error` or `survived`;\n   - each kill replays (impl-seq from its tape, node-test by its test name);\n   - every mutant names a fix commit that has an entry in R-golden's fix-hunks fixture (read only), and the mutant is the inverse of that entry's hunk: its `find` text appears there as added lines and its `replace` text as removed lines, ignoring whitespace;\n   - each kill fails on the defect-specific assertion, by kind: for a `node-test` kill the failing test is `expect.by.test` and its failure message matches `expect.by.match`; for an `impl-seq` kill a sequence in `expect.by.mode` and `expect.by.gen` fails with a message matching `expect.by.match`, and the corpus tape the step names fails with the same failure class (it matches `expect.by.match`; the literal message carries seed-specific numbers and ids). Every history mutant carries a `match`;\n   - the five ids above are present.\n   Depends on: step 4, step 3, step 2\n   Builds on: `plugins/spec-workflow/review-tracker/test/mutants-run.mjs` (step 4), `plugins/spec-workflow/review-tracker/server/impl.mjs` (:4536-4550), `plugins/spec-workflow/review-tracker/server/environment.mjs` (:421-436), `plugins/spec-workflow/review-tracker/bin/check-delta.mjs` (:524-529), `plugins/spec-workflow/review-tracker/test/preflight-generation.test.mjs`, `plugins/spec-workflow/review-tracker/test/container-failed-iteration.test.mjs`\n   Files: `plugins/spec-workflow/review-tracker/test/mutants-run.mjs`, `plugins/spec-workflow/review-tracker/test/test-mutants.sh`, `plugins/spec-workflow/review-tracker/test/mutants/history-1199-closed-branch-merged.json`, `plugins/spec-workflow/review-tracker/test/mutants/history-12684-gate-close-unverified.json`, `plugins/spec-workflow/review-tracker/test/mutants/history-ki22-pass-record-generation.json`, `plugins/spec-workflow/review-tracker/test/mutants/history-ki42-container-failure-refused.json`, `plugins/spec-workflow/review-tracker/test/mutants/history-ki53-node-zero-any-tag.json`, `plugins/spec-workflow/review-tracker/test/mutants-history.test.mjs`",
+        "files": [
+          "mutants-run.mjs",
+          "test-mutants.sh",
+          "seed-1199.json",
+          "seed-12684.json",
+          "plugins/spec-workflow/review-tracker/test/preflight-generation.test.mjs",
+          "plugins/spec-workflow/review-tracker/test/container-failed-iteration.test.mjs",
+          "test/mutants-history.test.mjs",
+          "plugins/spec-workflow/review-tracker/test/mutants-run.mjs",
+          "plugins/spec-workflow/review-tracker/test/test-mutants.sh",
+          "plugins/spec-workflow/review-tracker/test/mutants/history-1199-closed-branch-merged.json",
+          "plugins/spec-workflow/review-tracker/test/mutants/history-12684-gate-close-unverified.json",
+          "plugins/spec-workflow/review-tracker/test/mutants/history-ki22-pass-record-generation.json",
+          "plugins/spec-workflow/review-tracker/test/mutants/history-ki42-container-failure-refused.json",
+          "plugins/spec-workflow/review-tracker/test/mutants/history-ki53-node-zero-any-tag.json",
+          "plugins/spec-workflow/review-tracker/test/mutants-history.test.mjs"
+        ],
+        "stakes": "- Never acceptable: an existing check weakened or removed; a property that passes on a mutated tracker it claims to detect (a false kill or a vacuous property); a paid model call needed by the ordinary suite; a reported failure confined to a single sequence (in-process, or one server per sequence) that doesn't reproduce from its saved seed and input (narrowed by A2: a failure that depends on earlier sequences on a shared backend is known issue KI-15); an executor editing the oracles (invariants, the receipt run model, the mutant expectations) to make its own task pass.",
+        "role": "executor",
+        "iteration": 2,
+        "reviews": 0,
+        "streak": 0,
+        "integrity_flags": 0
+      },
+      "diffstat": [
+        {
+          "path": "plugins/spec-workflow/review-tracker/test/mutants-history.test.mjs",
+          "added": 2,
+          "removed": 2
+        },
+        {
+          "path": "plugins/spec-workflow/review-tracker/test/mutants-history.test.mjs-E",
+          "added": 307,
+          "removed": 0
+        }
+      ],
+      "verdict": "NOT-FIXED",
+      "label": "high",
+      "label_source": "derived"
+    },
+    {
+      "tracker_sha256": "4a5e1b407a3e99312d626d6c4947ecba213ba7140c8a5f26f59bbf21c28e0716",
+      "task_id": "T-7",
+      "lane": "L-4",
+      "iter": 3,
+      "state": {
+        "point": "executor",
+        "task_id": "T-7",
+        "title": "History mutants",
+        "step_text": "**History mutants.** Add a `history` set: one mutant per fixed defect, each the reverse of its fix, with a `fix: {commit, ref, defect}` field and an `expect` as in step 4. `mutants-run.mjs` accepts `--set history`, and `test-mutants.sh` runs tuning and then history. There are no GAPs: every history mutant must be killed. One that no suite kills is a failing test and stops the step: report it and ask for a spec amendment, never declare it. The required set:\n   - `history-1199-closed-branch-merged`: reverts the branch retirement of 3a668af in closeTask (server/impl.mjs). Killed by impl-seq inproc, and corpus `seed-1199.json` fails on it.\n   - `history-12684-gate-close-unverified`: reverts 41257a8's \"a gate close that leaves acceptance checks no merge has run is a change\". Killed by impl-seq inproc, and corpus `seed-12684.json` fails on it.\n   - `history-ki22-pass-record-generation`: reverts 617f005's generation check in writePassRecord (server/environment.mjs:421-428). Killed by the existing contract test `plugins/spec-workflow/review-tracker/test/preflight-generation.test.mjs`, which exercises build authorization after a superseded preflight. The test is named in `expect.by.test`.\n   - `history-ki42-container-failure-refused`: reverts 617f005's container-failure branch (server/impl.mjs:4543). Killed by the existing contract test `plugins/spec-workflow/review-tracker/test/container-failed-iteration.test.mjs`, test named.\n   - `history-ki53-node-zero-any-tag`: reverts 617f005's `nodeZero` rule (bin/check-delta.mjs:527) so a `static_assertion` Node TAP log with zero executed tests passes. Killed by zero-test-property, test named.\n\n   A history mutant may share its `find` with a tuning one. It still exists, because its `fix` citation is the evidence of history.\n\n   Add `test/mutants-history.test.mjs`, which runs `--set history` and asserts:\n   - every history mutant is `killed`, never `error` or `survived`;\n   - each kill replays (impl-seq from its tape, node-test by its test name);\n   - every mutant names a fix commit that has an entry in R-golden's fix-hunks fixture (read only), and the mutant is the inverse of that entry's hunk: its `find` text appears there as added lines and its `replace` text as removed lines, ignoring whitespace;\n   - each kill fails on the defect-specific assertion, by kind: for a `node-test` kill the failing test is `expect.by.test` and its failure message matches `expect.by.match`; for an `impl-seq` kill a sequence in `expect.by.mode` and `expect.by.gen` fails with a message matching `expect.by.match`, and the corpus tape the step names fails with the same failure class (it matches `expect.by.match`; the literal message carries seed-specific numbers and ids). Every history mutant carries a `match`;\n   - the five ids above are present.\n   Depends on: step 4, step 3, step 2\n   Builds on: `plugins/spec-workflow/review-tracker/test/mutants-run.mjs` (step 4), `plugins/spec-workflow/review-tracker/server/impl.mjs` (:4536-4550), `plugins/spec-workflow/review-tracker/server/environment.mjs` (:421-436), `plugins/spec-workflow/review-tracker/bin/check-delta.mjs` (:524-529), `plugins/spec-workflow/review-tracker/test/preflight-generation.test.mjs`, `plugins/spec-workflow/review-tracker/test/container-failed-iteration.test.mjs`\n   Files: `plugins/spec-workflow/review-tracker/test/mutants-run.mjs`, `plugins/spec-workflow/review-tracker/test/test-mutants.sh`, `plugins/spec-workflow/review-tracker/test/mutants/history-1199-closed-branch-merged.json`, `plugins/spec-workflow/review-tracker/test/mutants/history-12684-gate-close-unverified.json`, `plugins/spec-workflow/review-tracker/test/mutants/history-ki22-pass-record-generation.json`, `plugins/spec-workflow/review-tracker/test/mutants/history-ki42-container-failure-refused.json`, `plugins/spec-workflow/review-tracker/test/mutants/history-ki53-node-zero-any-tag.json`, `plugins/spec-workflow/review-tracker/test/mutants-history.test.mjs`",
+        "files": [
+          "mutants-run.mjs",
+          "test-mutants.sh",
+          "seed-1199.json",
+          "seed-12684.json",
+          "plugins/spec-workflow/review-tracker/test/preflight-generation.test.mjs",
+          "plugins/spec-workflow/review-tracker/test/container-failed-iteration.test.mjs",
+          "test/mutants-history.test.mjs",
+          "plugins/spec-workflow/review-tracker/test/mutants-run.mjs",
+          "plugins/spec-workflow/review-tracker/test/test-mutants.sh",
+          "plugins/spec-workflow/review-tracker/test/mutants/history-1199-closed-branch-merged.json",
+          "plugins/spec-workflow/review-tracker/test/mutants/history-12684-gate-close-unverified.json",
+          "plugins/spec-workflow/review-tracker/test/mutants/history-ki22-pass-record-generation.json",
+          "plugins/spec-workflow/review-tracker/test/mutants/history-ki42-container-failure-refused.json",
+          "plugins/spec-workflow/review-tracker/test/mutants/history-ki53-node-zero-any-tag.json",
+          "plugins/spec-workflow/review-tracker/test/mutants-history.test.mjs"
+        ],
+        "stakes": "- Never acceptable: an existing check weakened or removed; a property that passes on a mutated tracker it claims to detect (a false kill or a vacuous property); a paid model call needed by the ordinary suite; a reported failure confined to a single sequence (in-process, or one server per sequence) that doesn't reproduce from its saved seed and input (narrowed by A2: a failure that depends on earlier sequences on a shared backend is known issue KI-15); an executor editing the oracles (invariants, the receipt run model, the mutant expectations) to make its own task pass.",
+        "role": "executor",
+        "iteration": 3,
+        "reviews": 1,
+        "streak": 1,
+        "integrity_flags": 0
+      },
+      "diffstat": [
+        {
+          "path": "plugins/spec-workflow/review-tracker/test/mutants-history.test.mjs",
+          "added": 18,
+          "removed": 0
+        },
+        {
+          "path": "plugins/spec-workflow/review-tracker/test/mutants-history.test.mjs-E",
+          "added": 0,
+          "removed": 307
+        },
+        {
+          "path": "plugins/spec-workflow/review-tracker/test/mutants-run.mjs",
+          "added": 2,
+          "removed": 0
+        }
+      ],
+      "verdict": "FIXED",
+      "label": "standard",
+      "label_source": "derived"
+    },
+    {
+      "tracker_sha256": "4a5e1b407a3e99312d626d6c4947ecba213ba7140c8a5f26f59bbf21c28e0716",
+      "task_id": "T-11",
+      "lane": "L-5",
+      "iter": 1,
+      "state": {
+        "point": "executor",
+        "task_id": "T-11",
+        "title": "Gate findings F-001: Wave 1 gate fix: real-backend seeded receipts must prove mode=real (F-001)",
+        "step_text": "Fix these 1 findings together; each one must be fixed.\n\n---\n\nMAJOR finding F-001 at plugins/spec-workflow/review-tracker/test/counterexample-replay.test.mjs:600-614 from the wave 1 gate review:\nGate defect (Realism: EXPECTED): the seeded real-backend receipt validator credits an in-process child as a real-backend run when its seed ids and count match. test-impl-seq.sh:54-55,102-108 aggregates the real-5081/5084/5090 receipts without checking their mode.\n\nSuggested fix: Require the effective real backend (mode=real) in every real-backend receipt, and add a negative control in which a same-seed, same-count in-process receipt is refused.",
+        "files": [],
+        "stakes": "- Never acceptable: an existing check weakened or removed; a property that passes on a mutated tracker it claims to detect (a false kill or a vacuous property); a paid model call needed by the ordinary suite; a reported failure confined to a single sequence (in-process, or one server per sequence) that doesn't reproduce from its saved seed and input (narrowed by A2: a failure that depends on earlier sequences on a shared backend is known issue KI-15); an executor editing the oracles (invariants, the receipt run model, the mutant expectations) to make its own task pass.",
+        "role": "executor",
+        "iteration": 1,
+        "reviews": 0,
+        "streak": 0,
+        "integrity_flags": 0
+      },
+      "diffstat": [
+        {
+          "path": "plugins/spec-workflow/review-tracker/test/counterexample-replay.test.mjs",
+          "added": 25,
+          "removed": 4
+        },
+        {
+          "path": "plugins/spec-workflow/review-tracker/test/test-impl-seq.sh",
+          "added": 2,
+          "removed": 0
+        }
+      ],
+      "verdict": "NOT-FIXED",
+      "label": "high",
+      "label_source": "derived"
+    },
+    {
+      "tracker_sha256": "4a5e1b407a3e99312d626d6c4947ecba213ba7140c8a5f26f59bbf21c28e0716",
+      "task_id": "T-11",
+      "lane": "L-5",
+      "iter": 2,
+      "state": {
+        "point": "executor",
+        "task_id": "T-11",
+        "title": "Gate findings F-001: Wave 1 gate fix: real-backend seeded receipts must prove mode=real (F-001)",
+        "step_text": "Fix these 1 findings together; each one must be fixed.\n\n---\n\nMAJOR finding F-001 at plugins/spec-workflow/review-tracker/test/counterexample-replay.test.mjs:600-614 from the wave 1 gate review:\nGate defect (Realism: EXPECTED): the seeded real-backend receipt validator credits an in-process child as a real-backend run when its seed ids and count match. test-impl-seq.sh:54-55,102-108 aggregates the real-5081/5084/5090 receipts without checking their mode.\n\nSuggested fix: Require the effective real backend (mode=real) in every real-backend receipt, and add a negative control in which a same-seed, same-count in-process receipt is refused.",
+        "files": [],
+        "stakes": "- Never acceptable: an existing check weakened or removed; a property that passes on a mutated tracker it claims to detect (a false kill or a vacuous property); a paid model call needed by the ordinary suite; a reported failure confined to a single sequence (in-process, or one server per sequence) that doesn't reproduce from its saved seed and input (narrowed by A2: a failure that depends on earlier sequences on a shared backend is known issue KI-15); an executor editing the oracles (invariants, the receipt run model, the mutant expectations) to make its own task pass.",
+        "role": "executor",
+        "iteration": 2,
+        "reviews": 1,
+        "streak": 1,
+        "integrity_flags": 0
+      },
+      "diffstat": [
+        {
+          "path": "plugins/spec-workflow/review-tracker/test/counterexample-replay.test.mjs",
+          "added": 27,
+          "removed": 0
+        },
+        {
+          "path": "plugins/spec-workflow/review-tracker/test/test-impl-seq.sh",
+          "added": 3,
+          "removed": 0
+        }
+      ],
+      "verdict": "NOT-FIXED",
+      "label": "high",
+      "label_source": "derived"
+    },
+    {
+      "tracker_sha256": "4a5e1b407a3e99312d626d6c4947ecba213ba7140c8a5f26f59bbf21c28e0716",
+      "task_id": "T-11",
+      "lane": "L-5",
+      "iter": 3,
+      "state": {
+        "point": "executor",
+        "task_id": "T-11",
+        "title": "Gate findings F-001: Wave 1 gate fix: real-backend seeded receipts must prove mode=real (F-001)",
+        "step_text": "Fix these 1 findings together; each one must be fixed.\n\n---\n\nMAJOR finding F-001 at plugins/spec-workflow/review-tracker/test/counterexample-replay.test.mjs:600-614 from the wave 1 gate review:\nGate defect (Realism: EXPECTED): the seeded real-backend receipt validator credits an in-process child as a real-backend run when its seed ids and count match. test-impl-seq.sh:54-55,102-108 aggregates the real-5081/5084/5090 receipts without checking their mode.\n\nSuggested fix: Require the effective real backend (mode=real) in every real-backend receipt, and add a negative control in which a same-seed, same-count in-process receipt is refused.",
+        "files": [],
+        "stakes": "- Never acceptable: an existing check weakened or removed; a property that passes on a mutated tracker it claims to detect (a false kill or a vacuous property); a paid model call needed by the ordinary suite; a reported failure confined to a single sequence (in-process, or one server per sequence) that doesn't reproduce from its saved seed and input (narrowed by A2: a failure that depends on earlier sequences on a shared backend is known issue KI-15); an executor editing the oracles (invariants, the receipt run model, the mutant expectations) to make its own task pass.",
+        "role": "executor",
+        "iteration": 3,
+        "reviews": 2,
+        "streak": 2,
+        "integrity_flags": 0
+      },
+      "diffstat": [],
+      "verdict": "FIXED",
+      "label": "standard",
+      "label_source": "derived"
+    },
+    {
+      "tracker_sha256": "4a5e1b407a3e99312d626d6c4947ecba213ba7140c8a5f26f59bbf21c28e0716",
+      "task_id": "T-8",
+      "lane": "L-6",
+      "iter": 4,
+      "state": {
+        "point": "executor",
+        "task_id": "T-8",
+        "title": "The ordinary suite under restriction, no Rust, artifacts, docs",
+        "step_text": "**The ordinary suite under restriction, no Rust, artifacts, docs.** This is the integrated scenario.\n\n   Add `test/ordinary-suite.sh <out-dir>`. It runs the spec's ordinary suite in an allowlisted environment, started with `env -i`:\n   - `HOME` is a private temp dir;\n   - `PATH` and `SEQ_PATHENV` are both a private bin dir of symlinks to `node`, `git`, `zsh`, `jq` and `perl`, plus `/usr/bin:/bin`. impl-seq gives its tracker `SEQ_PATHENV` as path_env (test/impl-seq.mjs:40), so descendants get the same restriction;\n   - `TMPDIR`, `LANG`, `REVIEW_TRACKER_JEV_FAKE=1` and `RT_ORDINARY_DRIVER=1` are set;\n   - nothing else is passed: no `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `TYPESAFE_API_KEY` or other key, no `CODEX_*`, `CLAUDE_*`, `MUSE_*`, `GROK_*` or `*_COMPANION_MODEL`, no `RT_TD`, `RT_TRACKER_ROOT`, `RT_ALLOW_TRACKER_ROOT` or `RT_PBT_*`, and no `SEQ_INPROC` or `SEQ_REAL`.\n\n   The driver's run inventory, stated once here and asserted by `clean-controls.test.mjs` and P-5.1, is exactly:\n   - `run-all.sh` with `RT_ONLY` for each of `impl-seq`, `mutants`, `reliability`, `orchestration`, `state-dir` and `experiment`, from the repository root;\n   - `run-all.sh` with `RT_ONLY=node-tests` twice: from the repository root, and from `plugins/spec-workflow/review-tracker/test` (the launcher inherits its caller's cwd, and the D7 failures depend on it);\n   - `node --test plugins/spec-workflow/review-tracker/test/*.test.mjs` from the repository root;\n   - every property suite at `RT_PBT_SEED=101` and at `RT_PBT_SEED=202`;\n   - impl-seq in-process seeds 5001-5040 under gen 1 and under gen 2.\n\n   Each run gets `RT_LOGS` under `<out-dir>` and an explicit cwd. The driver also asserts `claude`, `codex`, `muse`, `grok`, `cargo` and `rustc` do not resolve, both in the driver and in a probe child started through the same path as the tracker's children. The probe also prints its environment's key names, and the driver requires none of the excluded names among them.\n\n   For node-tests, `test/node-tests.sh` gets one addition: when `RT_NODE_TAP` is set it also writes its full, unfiltered TAP there (filtered output and exit code unchanged). The driver sets it for both node-tests runs and reads failure identities from those files only.\n\n   The driver writes `<out-dir>/summary.json`: each run's command, cwd, exit code, pass, fail and skip counts, failing test names and, for impl-seq, the observed sequence count. The impl-seq shard must report at least 400 in-process sequences. Each extra property seed and each generator run must appear with a positive case or sequence count.\n\n   The D7 failure identities (file and test name) are a committed fixture, `test/fixtures/d7-base-failures.json`, generated once by this step's lane from a detached worktree of 4c6a4fb by `node --test --test-reporter=tap` over the base `test/*.test.mjs` from each of the two cwds, with the command and base SHA recorded in the file. From the tracker test directory the base has 5 failures across 4 files; from the repository root the measured base set is empty. Each current node-tests run must fail with exactly the fixture's set for its cwd. Every other run must report 0 failed and at least 1 passed. `clean-controls.test.mjs` is heavy: it runs only with `RT_S01_HEAVY=1`, which its AC check commands set and the driver never does. Everywhere else it registers one skipped test, which keeps the ordinary suite from rerunning itself; the driver counts that skip, and `P-9.4 regeneration` when the run is outside a git checkout (a deployment snapshot), as the only allowed skips.\n\n   Add `test/clean-controls.test.mjs`, which runs the driver and asserts `summary.json`: the run inventory equals the list above, each node-tests run's failure set equals the fixture's set for its cwd, every other run is 0 failed, and no companion CLI or Rust tool resolved.\n\n   **Artifacts (feeds the AC-10 manual receipt).** Every heavy or artifact-producing AC test (the driver, `counterexample-replay`, `shrink-predicate`, ",
+        "files": [
+          "clean-controls.test.mjs",
+          "run-all.sh",
+          "test/node-tests.sh",
+          "<out-dir>/summary.json",
+          "test/fixtures/d7-base-failures.json",
+          "test/*.test.mjs",
+          "test/clean-controls.test.mjs",
+          "summary.json",
+          "bundle.json",
+          "test/no-rust-dependency.test.mjs",
+          "test/package-lock.json",
+          ".sh",
+          ".zsh",
+          ".mjs",
+          ".js",
+          "test/helpers/*.mjs",
+          "test/reliability.mjs",
+          "test/ordinary-suite.sh",
+          "server/env-preflight.mjs",
+          "bin/check-delta.mjs",
+          "docs/development.md",
+          "plugins/spec-workflow/review-tracker/test/ordinary-suite.sh",
+          "plugins/spec-workflow/review-tracker/test/node-tests.sh",
+          "plugins/spec-workflow/review-tracker/test/clean-controls.test.mjs",
+          "plugins/spec-workflow/review-tracker/test/no-rust-dependency.test.mjs",
+          "plugins/spec-workflow/review-tracker/test/fixtures/d7-base-failures.json",
+          "plugins/spec-workflow/review-tracker/README.md"
+        ],
+        "stakes": "- Never acceptable: an existing check weakened or removed; a property that passes on a mutated tracker it claims to detect (a false kill or a vacuous property); a paid model call needed by the ordinary suite; a reported failure confined to a single sequence (in-process, or one server per sequence) that doesn't reproduce from its saved seed and input (narrowed by A2: a failure that depends on earlier sequences on a shared backend is known issue KI-15); an executor editing the oracles (invariants, the receipt run model, the mutant expectations) to make its own task pass.",
+        "role": "executor",
+        "iteration": 4,
+        "reviews": 0,
+        "streak": 0,
+        "integrity_flags": 5
+      },
+      "diffstat": [
+        {
+          "path": "docs/development.md",
+          "added": 3,
+          "removed": 1
+        },
+        {
+          "path": "plugins/spec-workflow/review-tracker/README.md",
+          "added": 1,
+          "removed": 1
+        },
+        {
+          "path": "plugins/spec-workflow/review-tracker/test/clean-controls.test.mjs",
+          "added": 50,
+          "removed": 11
+        },
+        {
+          "path": "plugins/spec-workflow/review-tracker/test/helpers/ordinary-cache.mjs",
+          "added": 136,
+          "removed": 0
+        },
+        {
+          "path": "plugins/spec-workflow/review-tracker/test/node-redirection-target-words.test.mjs",
+          "added": 93,
+          "removed": 14
+        },
+        {
+          "path": "plugins/spec-workflow/review-tracker/test/ordinary-cache.test.mjs",
+          "added": 143,
+          "removed": 0
+        },
+        {
+          "path": "plugins/spec-workflow/review-tracker/test/ordinary-suite.sh",
+          "added": 19,
+          "removed": 5
+        }
+      ],
+      "verdict": "NOT-FIXED",
+      "label": "high",
+      "label_source": "derived"
+    },
+    {
+      "tracker_sha256": "4a5e1b407a3e99312d626d6c4947ecba213ba7140c8a5f26f59bbf21c28e0716",
+      "task_id": "T-8",
+      "lane": "L-7",
+      "iter": 1,
+      "state": {
+        "point": "executor",
+        "task_id": "T-8",
+        "title": "The ordinary suite under restriction, no Rust, artifacts, docs",
+        "step_text": "**The ordinary suite under restriction, no Rust, artifacts, docs.** This is the integrated scenario.\n\n   Add `test/ordinary-suite.sh <out-dir>`. It runs the spec's ordinary suite in an allowlisted environment, started with `env -i`:\n   - `HOME` is a private temp dir;\n   - `PATH` and `SEQ_PATHENV` are both a private bin dir of symlinks to `node`, `git`, `zsh`, `jq` and `perl`, plus `/usr/bin:/bin`. impl-seq gives its tracker `SEQ_PATHENV` as path_env (test/impl-seq.mjs:40), so descendants get the same restriction;\n   - `TMPDIR`, `LANG`, `REVIEW_TRACKER_JEV_FAKE=1` and `RT_ORDINARY_DRIVER=1` are set;\n   - nothing else is passed: no `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `TYPESAFE_API_KEY` or other key, no `CODEX_*`, `CLAUDE_*`, `MUSE_*`, `GROK_*` or `*_COMPANION_MODEL`, no `RT_TD`, `RT_TRACKER_ROOT`, `RT_ALLOW_TRACKER_ROOT` or `RT_PBT_*`, and no `SEQ_INPROC` or `SEQ_REAL`.\n\n   The driver's run inventory, stated once here and asserted by `clean-controls.test.mjs` and P-5.1, is exactly:\n   - `run-all.sh` with `RT_ONLY` for each of `impl-seq`, `mutants`, `reliability`, `orchestration`, `state-dir` and `experiment`, from the repository root;\n   - `run-all.sh` with `RT_ONLY=node-tests` twice: from the repository root, and from `plugins/spec-workflow/review-tracker/test` (the launcher inherits its caller's cwd, and the D7 failures depend on it);\n   - `node --test plugins/spec-workflow/review-tracker/test/*.test.mjs` from the repository root;\n   - every property suite at `RT_PBT_SEED=101` and at `RT_PBT_SEED=202`;\n   - impl-seq in-process seeds 5001-5040 under gen 1 and under gen 2.\n\n   Each run gets `RT_LOGS` under `<out-dir>` and an explicit cwd. The driver also asserts `claude`, `codex`, `muse`, `grok`, `cargo` and `rustc` do not resolve, both in the driver and in a probe child started through the same path as the tracker's children. The probe also prints its environment's key names, and the driver requires none of the excluded names among them.\n\n   For node-tests, `test/node-tests.sh` gets one addition: when `RT_NODE_TAP` is set it also writes its full, unfiltered TAP there (filtered output and exit code unchanged). The driver sets it for both node-tests runs and reads failure identities from those files only.\n\n   The driver writes `<out-dir>/summary.json`: each run's command, cwd, exit code, pass, fail and skip counts, failing test names and, for impl-seq, the observed sequence count. The impl-seq shard must report at least 400 in-process sequences. Each extra property seed and each generator run must appear with a positive case or sequence count.\n\n   The D7 failure identities (file and test name) are a committed fixture, `test/fixtures/d7-base-failures.json`, generated once by this step's lane from a detached worktree of 4c6a4fb by `node --test --test-reporter=tap` over the base `test/*.test.mjs` from each of the two cwds, with the command and base SHA recorded in the file. From the tracker test directory the base has 5 failures across 4 files; from the repository root the measured base set is empty. Each current node-tests run must fail with exactly the fixture's set for its cwd. Every other run must report 0 failed and at least 1 passed. `clean-controls.test.mjs` is heavy: it runs only with `RT_S01_HEAVY=1`, which its AC check commands set and the driver never does. Everywhere else it registers one skipped test, which keeps the ordinary suite from rerunning itself; the driver counts that skip, and `P-9.4 regeneration` when the run is outside a git checkout (a deployment snapshot), as the only allowed skips.\n\n   Add `test/clean-controls.test.mjs`, which runs the driver and asserts `summary.json`: the run inventory equals the list above, each node-tests run's failure set equals the fixture's set for its cwd, every other run is 0 failed, and no companion CLI or Rust tool resolved.\n\n   **Artifacts (feeds the AC-10 manual receipt).** Every heavy or artifact-producing AC test (the driver, `counterexample-replay`, `shrink-predicate`, ",
+        "files": [
+          "clean-controls.test.mjs",
+          "run-all.sh",
+          "test/node-tests.sh",
+          "<out-dir>/summary.json",
+          "test/fixtures/d7-base-failures.json",
+          "test/*.test.mjs",
+          "test/clean-controls.test.mjs",
+          "summary.json",
+          "bundle.json",
+          "test/no-rust-dependency.test.mjs",
+          "test/package-lock.json",
+          ".sh",
+          ".zsh",
+          ".mjs",
+          ".js",
+          "test/helpers/*.mjs",
+          "test/reliability.mjs",
+          "test/ordinary-suite.sh",
+          "server/env-preflight.mjs",
+          "bin/check-delta.mjs",
+          "docs/development.md",
+          "plugins/spec-workflow/review-tracker/test/ordinary-suite.sh",
+          "plugins/spec-workflow/review-tracker/test/node-tests.sh",
+          "plugins/spec-workflow/review-tracker/test/clean-controls.test.mjs",
+          "plugins/spec-workflow/review-tracker/test/no-rust-dependency.test.mjs",
+          "plugins/spec-workflow/review-tracker/test/fixtures/d7-base-failures.json",
+          "plugins/spec-workflow/review-tracker/README.md"
+        ],
+        "stakes": "- Never acceptable: an existing check weakened or removed; a property that passes on a mutated tracker it claims to detect (a false kill or a vacuous property); a paid model call needed by the ordinary suite; a reported failure confined to a single sequence (in-process, or one server per sequence) that doesn't reproduce from its saved seed and input (narrowed by A2: a failure that depends on earlier sequences on a shared backend is known issue KI-15); an executor editing the oracles (invariants, the receipt run model, the mutant expectations) to make its own task pass.",
+        "role": "executor",
+        "iteration": 1,
+        "reviews": 1,
+        "streak": 1,
+        "integrity_flags": 0
+      },
+      "diffstat": [
+        {
+          "path": "plugins/spec-workflow/review-tracker/test/clean-controls.test.mjs",
+          "added": 4,
+          "removed": 4
+        }
+      ],
+      "verdict": "NOT-FIXED",
+      "label": "high",
+      "label_source": "derived"
+    },
+    {
+      "tracker_sha256": "4a5e1b407a3e99312d626d6c4947ecba213ba7140c8a5f26f59bbf21c28e0716",
+      "task_id": "T-8",
+      "lane": "L-7",
+      "iter": 2,
+      "state": {
+        "point": "executor",
+        "task_id": "T-8",
+        "title": "The ordinary suite under restriction, no Rust, artifacts, docs",
+        "step_text": "**The ordinary suite under restriction, no Rust, artifacts, docs.** This is the integrated scenario.\n\n   Add `test/ordinary-suite.sh <out-dir>`. It runs the spec's ordinary suite in an allowlisted environment, started with `env -i`:\n   - `HOME` is a private temp dir;\n   - `PATH` and `SEQ_PATHENV` are both a private bin dir of symlinks to `node`, `git`, `zsh`, `jq` and `perl`, plus `/usr/bin:/bin`. impl-seq gives its tracker `SEQ_PATHENV` as path_env (test/impl-seq.mjs:40), so descendants get the same restriction;\n   - `TMPDIR`, `LANG`, `REVIEW_TRACKER_JEV_FAKE=1` and `RT_ORDINARY_DRIVER=1` are set;\n   - nothing else is passed: no `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `TYPESAFE_API_KEY` or other key, no `CODEX_*`, `CLAUDE_*`, `MUSE_*`, `GROK_*` or `*_COMPANION_MODEL`, no `RT_TD`, `RT_TRACKER_ROOT`, `RT_ALLOW_TRACKER_ROOT` or `RT_PBT_*`, and no `SEQ_INPROC` or `SEQ_REAL`.\n\n   The driver's run inventory, stated once here and asserted by `clean-controls.test.mjs` and P-5.1, is exactly:\n   - `run-all.sh` with `RT_ONLY` for each of `impl-seq`, `mutants`, `reliability`, `orchestration`, `state-dir` and `experiment`, from the repository root;\n   - `run-all.sh` with `RT_ONLY=node-tests` twice: from the repository root, and from `plugins/spec-workflow/review-tracker/test` (the launcher inherits its caller's cwd, and the D7 failures depend on it);\n   - `node --test plugins/spec-workflow/review-tracker/test/*.test.mjs` from the repository root;\n   - every property suite at `RT_PBT_SEED=101` and at `RT_PBT_SEED=202`;\n   - impl-seq in-process seeds 5001-5040 under gen 1 and under gen 2.\n\n   Each run gets `RT_LOGS` under `<out-dir>` and an explicit cwd. The driver also asserts `claude`, `codex`, `muse`, `grok`, `cargo` and `rustc` do not resolve, both in the driver and in a probe child started through the same path as the tracker's children. The probe also prints its environment's key names, and the driver requires none of the excluded names among them.\n\n   For node-tests, `test/node-tests.sh` gets one addition: when `RT_NODE_TAP` is set it also writes its full, unfiltered TAP there (filtered output and exit code unchanged). The driver sets it for both node-tests runs and reads failure identities from those files only.\n\n   The driver writes `<out-dir>/summary.json`: each run's command, cwd, exit code, pass, fail and skip counts, failing test names and, for impl-seq, the observed sequence count. The impl-seq shard must report at least 400 in-process sequences. Each extra property seed and each generator run must appear with a positive case or sequence count.\n\n   The D7 failure identities (file and test name) are a committed fixture, `test/fixtures/d7-base-failures.json`, generated once by this step's lane from a detached worktree of 4c6a4fb by `node --test --test-reporter=tap` over the base `test/*.test.mjs` from each of the two cwds, with the command and base SHA recorded in the file. From the tracker test directory the base has 5 failures across 4 files; from the repository root the measured base set is empty. Each current node-tests run must fail with exactly the fixture's set for its cwd. Every other run must report 0 failed and at least 1 passed. `clean-controls.test.mjs` is heavy: it runs only with `RT_S01_HEAVY=1`, which its AC check commands set and the driver never does. Everywhere else it registers one skipped test, which keeps the ordinary suite from rerunning itself; the driver counts that skip, and `P-9.4 regeneration` when the run is outside a git checkout (a deployment snapshot), as the only allowed skips.\n\n   Add `test/clean-controls.test.mjs`, which runs the driver and asserts `summary.json`: the run inventory equals the list above, each node-tests run's failure set equals the fixture's set for its cwd, every other run is 0 failed, and no companion CLI or Rust tool resolved.\n\n   **Artifacts (feeds the AC-10 manual receipt).** Every heavy or artifact-producing AC test (the driver, `counterexample-replay`, `shrink-predicate`, ",
+        "files": [
+          "clean-controls.test.mjs",
+          "run-all.sh",
+          "test/node-tests.sh",
+          "<out-dir>/summary.json",
+          "test/fixtures/d7-base-failures.json",
+          "test/*.test.mjs",
+          "test/clean-controls.test.mjs",
+          "summary.json",
+          "bundle.json",
+          "test/no-rust-dependency.test.mjs",
+          "test/package-lock.json",
+          ".sh",
+          ".zsh",
+          ".mjs",
+          ".js",
+          "test/helpers/*.mjs",
+          "test/reliability.mjs",
+          "test/ordinary-suite.sh",
+          "server/env-preflight.mjs",
+          "bin/check-delta.mjs",
+          "docs/development.md",
+          "plugins/spec-workflow/review-tracker/test/ordinary-suite.sh",
+          "plugins/spec-workflow/review-tracker/test/node-tests.sh",
+          "plugins/spec-workflow/review-tracker/test/clean-controls.test.mjs",
+          "plugins/spec-workflow/review-tracker/test/no-rust-dependency.test.mjs",
+          "plugins/spec-workflow/review-tracker/test/fixtures/d7-base-failures.json",
+          "plugins/spec-workflow/review-tracker/README.md"
+        ],
+        "stakes": "- Never acceptable: an existing check weakened or removed; a property that passes on a mutated tracker it claims to detect (a false kill or a vacuous property); a paid model call needed by the ordinary suite; a reported failure confined to a single sequence (in-process, or one server per sequence) that doesn't reproduce from its saved seed and input (narrowed by A2: a failure that depends on earlier sequences on a shared backend is known issue KI-15); an executor editing the oracles (invariants, the receipt run model, the mutant expectations) to make its own task pass.",
+        "role": "executor",
+        "iteration": 2,
+        "reviews": 2,
+        "streak": 2,
+        "integrity_flags": 2
+      },
+      "diffstat": [
+        {
+          "path": "plugins/spec-workflow/review-tracker/test/helpers/ordinary-cache.mjs",
+          "added": 37,
+          "removed": 9
+        },
+        {
+          "path": "plugins/spec-workflow/review-tracker/test/ordinary-cache.test.mjs",
+          "added": 64,
+          "removed": 4
+        }
+      ],
+      "verdict": "FIXED",
+      "label": "standard",
+      "label_source": "derived"
+    },
+    {
+      "tracker_sha256": "4a5e1b407a3e99312d626d6c4947ecba213ba7140c8a5f26f59bbf21c28e0716",
+      "task_id": "T-13",
+      "lane": "L-8",
+      "iter": 1,
+      "state": {
+        "point": "executor",
+        "task_id": "T-13",
+        "title": "Gate findings F-003, F-005: Wave 3 gate fixes A: mutant backend and per-set crediting (F-003, F-005)",
+        "step_text": "Fix these 2 findings together; each one must be fixed.\n\n---\n\nMAJOR finding F-003 at plugins/spec-workflow/review-tracker/test/mutants-run.mjs:319 from the wave 3 gate review:\nrefused-state.test.mjs:340,369 and mutants-history.test.mjs:265 credit a mutant child from the execution labels the runner requested (mutants-run.mjs:319), not from what the child observably ran.\n\nSuggested fix: Validate the observed backend, generator, completed seeds and target-refusal count from the credited child's own output.\n\n---\n\nMAJOR finding F-005 at plugins/spec-workflow/review-tracker/test/test-mutants.sh:12-13 from the wave 3 gate review:\nGate defect (Realism: EXPECTED): test-mutants.sh lets the final history summary stand for both sets, so run-all.sh:101-109 credits the mutants shard when the tuning set ran no test.\n\nSuggested fix: Require a positive, zero-failure execution summary from each set before printing the aggregate.",
+        "files": [],
+        "stakes": "- Never acceptable: an existing check weakened or removed; a property that passes on a mutated tracker it claims to detect (a false kill or a vacuous property); a paid model call needed by the ordinary suite; a reported failure confined to a single sequence (in-process, or one server per sequence) that doesn't reproduce from its saved seed and input (narrowed by A2: a failure that depends on earlier sequences on a shared backend is known issue KI-15); an executor editing the oracles (invariants, the receipt run model, the mutant expectations) to make its own task pass.",
+        "role": "executor",
+        "iteration": 1,
+        "reviews": 0,
+        "streak": 0,
+        "integrity_flags": 0
+      },
+      "diffstat": [
+        {
+          "path": "plugins/spec-workflow/review-tracker/test/mutants-child-mode.test.mjs",
+          "added": 63,
+          "removed": 0
+        },
+        {
+          "path": "plugins/spec-workflow/review-tracker/test/mutants-run.mjs",
+          "added": 10,
+          "removed": 7
+        },
+        {
+          "path": "plugins/spec-workflow/review-tracker/test/mutants-tuning.test.mjs",
+          "added": 7,
+          "removed": 7
+        },
+        {
+          "path": "plugins/spec-workflow/review-tracker/test/test-mutants-sets.test.mjs",
+          "added": 63,
+          "removed": 0
+        },
+        {
+          "path": "plugins/spec-workflow/review-tracker/test/test-mutants.sh",
+          "added": 21,
+          "removed": 3
+        }
+      ],
+      "verdict": "FIXED",
+      "label": "quick",
+      "label_source": "derived"
+    },
+    {
+      "tracker_sha256": "4a5e1b407a3e99312d626d6c4947ecba213ba7140c8a5f26f59bbf21c28e0716",
+      "task_id": "T-14",
+      "lane": "L-9",
+      "iter": 1,
+      "state": {
+        "point": "executor",
+        "task_id": "T-14",
+        "title": "Gate findings F-008, F-009, F-010, F-011: Wave 3 gate fixes B: suite cache, property-run credit, KI-37 predicate, P-5.7 producers (F-008, F-009, F-010, F-011)",
+        "step_text": "Fix these 4 findings together; each one must be fixed.\n\n---\n\nMAJOR finding F-008 at plugins/spec-workflow/review-tracker/test/helpers/ordinary-cache.mjs:22 from the wave 3 gate review:\nGate defect (Realism: EXPECTED): the run-once ordinary-suite cache keys a saved run by a hash of plugins/ only and never checks HEAD or the saved summary's head. A later revision whose changes lie outside plugins/ (docs, the plan, the known-issues file) reuses an earlier revision's suite run, and the fresh S01-OUT line names the current head while summary.json names the old one.\n\nSuggested fix: Bind each cache entry to the revision: key it on HEAD, a digest of uncommitted tracked changes, and every input the suite reads, and refuse to reuse a run whose saved summary.head differs from the current HEAD.\n\n---\n\nMAJOR finding F-009 at plugins/spec-workflow/review-tracker/test/ordinary-suite.sh:247 from the wave 3 gate review:\nGate defect (Realism: EXPECTED): the ordinary-suite driver credits a property seed run from the TAP pass count (r.cases = r.pass) and requires no named test or runProperty receipt. A property file whose tests register no bodies still reports pass 1 for the file and the seed marker, so the run is accepted with zero property cases evaluated.\n\nSuggested fix: For each property seed run, require the suite's declared property tests to have completed (named ok lines) and a runProperty receipt carrying the actual seed and a positive evaluated count. Add an empty-selection negative control.\n\n---\n\nMAJOR finding F-010 at plugins/spec-workflow/review-tracker/test/zero-test-property.test.mjs:957 from the wave 3 gate review:\nThe KI-37 todo partition is broader than KI-37. Its model-only predicate moves every untagged run wrapped in sh/bash/zsh -c, make or a script out of main P2 when the model count is zero OR the inner exit is nonzero. That includes cases where checkResult's plain and wrapped verdicts already agree (an executed pytest failure, recognised zero-test Node TAP), so main P2 no longer guards them.\n\nSuggested fix: Narrow the model predicate to the cases where checkResult's wrapped verdict credits what the plain command refuses (the zero-test or unrecognised-output class of KI-37), and pin adjacent cases (an executed failure, recognised zero-test Node TAP) that stay in main P2.\n\n---\n\nMAJOR finding F-011 at plugins/spec-workflow/review-tracker/test/clean-controls.test.mjs:317 from the wave 3 gate review:\nP-5.7 checks four artifact producers (counterexample-replay, shrink-predicate, mutants-tuning, mutants-history) only by matching s01Out and bundle.json text in their source, not by their emitted S01-OUT diagnostic and the bundle at the emitted path. Only the driver and refused-state are checked by behaviour.\n\nSuggested fix: For each producer, assert its emitted S01-OUT diagnostic (for example, from the node-tests TAP of the saved ordinary-suite run), that the directory is fresh, and that the bundle at the emitted path is non-empty and lists non-empty files.",
+        "files": [],
+        "stakes": "- Never acceptable: an existing check weakened or removed; a property that passes on a mutated tracker it claims to detect (a false kill or a vacuous property); a paid model call needed by the ordinary suite; a reported failure confined to a single sequence (in-process, or one server per sequence) that doesn't reproduce from its saved seed and input (narrowed by A2: a failure that depends on earlier sequences on a shared backend is known issue KI-15); an executor editing the oracles (invariants, the receipt run model, the mutant expectations) to make its own task pass.",
+        "role": "executor",
+        "iteration": 1,
+        "reviews": 0,
+        "streak": 0,
+        "integrity_flags": 0
+      },
+      "diffstat": [
+        {
+          "path": "plugins/spec-workflow/review-tracker/test/clean-controls.test.mjs",
+          "added": 73,
+          "removed": 15
+        },
+        {
+          "path": "plugins/spec-workflow/review-tracker/test/helpers/ordinary-cache.mjs",
+          "added": 38,
+          "removed": 13
+        },
+        {
+          "path": "plugins/spec-workflow/review-tracker/test/helpers/property-run.mjs",
+          "added": 54,
+          "removed": 0
+        },
+        {
+          "path": "plugins/spec-workflow/review-tracker/test/ordinary-cache.test.mjs",
+          "added": 124,
+          "removed": 1
+        },
+        {
+          "path": "plugins/spec-workflow/review-tracker/test/ordinary-suite.sh",
+          "added": 46,
+          "removed": 5
+        },
+        {
+          "path": "plugins/spec-workflow/review-tracker/test/zero-test-property.test.mjs",
+          "added": 27,
+          "removed": 4
+        }
+      ],
+      "verdict": "PARTIAL",
+      "label": "high",
+      "label_source": "derived"
+    },
+    {
+      "tracker_sha256": "4a5e1b407a3e99312d626d6c4947ecba213ba7140c8a5f26f59bbf21c28e0716",
+      "task_id": "T-14",
+      "lane": "L-9",
+      "iter": 2,
+      "state": {
+        "point": "executor",
+        "task_id": "T-14",
+        "title": "Gate findings F-008, F-009, F-010, F-011: Wave 3 gate fixes B: suite cache, property-run credit, KI-37 predicate, P-5.7 producers (F-008, F-009, F-010, F-011)",
+        "step_text": "Fix these 4 findings together; each one must be fixed.\n\n---\n\nMAJOR finding F-008 at plugins/spec-workflow/review-tracker/test/helpers/ordinary-cache.mjs:22 from the wave 3 gate review:\nGate defect (Realism: EXPECTED): the run-once ordinary-suite cache keys a saved run by a hash of plugins/ only and never checks HEAD or the saved summary's head. A later revision whose changes lie outside plugins/ (docs, the plan, the known-issues file) reuses an earlier revision's suite run, and the fresh S01-OUT line names the current head while summary.json names the old one.\n\nSuggested fix: Bind each cache entry to the revision: key it on HEAD, a digest of uncommitted tracked changes, and every input the suite reads, and refuse to reuse a run whose saved summary.head differs from the current HEAD.\n\n---\n\nMAJOR finding F-009 at plugins/spec-workflow/review-tracker/test/ordinary-suite.sh:247 from the wave 3 gate review:\nGate defect (Realism: EXPECTED): the ordinary-suite driver credits a property seed run from the TAP pass count (r.cases = r.pass) and requires no named test or runProperty receipt. A property file whose tests register no bodies still reports pass 1 for the file and the seed marker, so the run is accepted with zero property cases evaluated.\n\nSuggested fix: For each property seed run, require the suite's declared property tests to have completed (named ok lines) and a runProperty receipt carrying the actual seed and a positive evaluated count. Add an empty-selection negative control.\n\n---\n\nMAJOR finding F-010 at plugins/spec-workflow/review-tracker/test/zero-test-property.test.mjs:957 from the wave 3 gate review:\nThe KI-37 todo partition is broader than KI-37. Its model-only predicate moves every untagged run wrapped in sh/bash/zsh -c, make or a script out of main P2 when the model count is zero OR the inner exit is nonzero. That includes cases where checkResult's plain and wrapped verdicts already agree (an executed pytest failure, recognised zero-test Node TAP), so main P2 no longer guards them.\n\nSuggested fix: Narrow the model predicate to the cases where checkResult's wrapped verdict credits what the plain command refuses (the zero-test or unrecognised-output class of KI-37), and pin adjacent cases (an executed failure, recognised zero-test Node TAP) that stay in main P2.\n\n---\n\nMAJOR finding F-011 at plugins/spec-workflow/review-tracker/test/clean-controls.test.mjs:317 from the wave 3 gate review:\nP-5.7 checks four artifact producers (counterexample-replay, shrink-predicate, mutants-tuning, mutants-history) only by matching s01Out and bundle.json text in their source, not by their emitted S01-OUT diagnostic and the bundle at the emitted path. Only the driver and refused-state are checked by behaviour.\n\nSuggested fix: For each producer, assert its emitted S01-OUT diagnostic (for example, from the node-tests TAP of the saved ordinary-suite run), that the directory is fresh, and that the bundle at the emitted path is non-empty and lists non-empty files.",
+        "files": [],
+        "stakes": "- Never acceptable: an existing check weakened or removed; a property that passes on a mutated tracker it claims to detect (a false kill or a vacuous property); a paid model call needed by the ordinary suite; a reported failure confined to a single sequence (in-process, or one server per sequence) that doesn't reproduce from its saved seed and input (narrowed by A2: a failure that depends on earlier sequences on a shared backend is known issue KI-15); an executor editing the oracles (invariants, the receipt run model, the mutant expectations) to make its own task pass.",
+        "role": "executor",
+        "iteration": 2,
+        "reviews": 1,
+        "streak": 1,
+        "integrity_flags": 1
+      },
+      "diffstat": [
+        {
+          "path": "plugins/spec-workflow/review-tracker/test/zero-test-property.test.mjs",
+          "added": 75,
+          "removed": 18
+        }
+      ],
+      "verdict": "FIXED",
+      "label": "standard",
+      "label_source": "derived"
+    },
+    {
+      "tracker_sha256": "4a5e1b407a3e99312d626d6c4947ecba213ba7140c8a5f26f59bbf21c28e0716",
+      "task_id": "T-14",
+      "lane": "L-10",
+      "iter": 1,
+      "state": {
+        "point": "executor",
+        "task_id": "T-14",
+        "title": "Gate findings F-008, F-009, F-010, F-011: Wave 3 gate fixes B: suite cache, property-run credit, KI-37 predicate, P-5.7 producers (F-008, F-009, F-010, F-011)",
+        "step_text": "Fix these 4 findings together; each one must be fixed.\n\n---\n\nMAJOR finding F-008 at plugins/spec-workflow/review-tracker/test/helpers/ordinary-cache.mjs:22 from the wave 3 gate review:\nGate defect (Realism: EXPECTED): the run-once ordinary-suite cache keys a saved run by a hash of plugins/ only and never checks HEAD or the saved summary's head. A later revision whose changes lie outside plugins/ (docs, the plan, the known-issues file) reuses an earlier revision's suite run, and the fresh S01-OUT line names the current head while summary.json names the old one.\n\nSuggested fix: Bind each cache entry to the revision: key it on HEAD, a digest of uncommitted tracked changes, and every input the suite reads, and refuse to reuse a run whose saved summary.head differs from the current HEAD.\n\n---\n\nMAJOR finding F-009 at plugins/spec-workflow/review-tracker/test/ordinary-suite.sh:247 from the wave 3 gate review:\nGate defect (Realism: EXPECTED): the ordinary-suite driver credits a property seed run from the TAP pass count (r.cases = r.pass) and requires no named test or runProperty receipt. A property file whose tests register no bodies still reports pass 1 for the file and the seed marker, so the run is accepted with zero property cases evaluated.\n\nSuggested fix: For each property seed run, require the suite's declared property tests to have completed (named ok lines) and a runProperty receipt carrying the actual seed and a positive evaluated count. Add an empty-selection negative control.\n\n---\n\nMAJOR finding F-010 at plugins/spec-workflow/review-tracker/test/zero-test-property.test.mjs:957 from the wave 3 gate review:\nThe KI-37 todo partition is broader than KI-37. Its model-only predicate moves every untagged run wrapped in sh/bash/zsh -c, make or a script out of main P2 when the model count is zero OR the inner exit is nonzero. That includes cases where checkResult's plain and wrapped verdicts already agree (an executed pytest failure, recognised zero-test Node TAP), so main P2 no longer guards them.\n\nSuggested fix: Narrow the model predicate to the cases where checkResult's wrapped verdict credits what the plain command refuses (the zero-test or unrecognised-output class of KI-37), and pin adjacent cases (an executed failure, recognised zero-test Node TAP) that stay in main P2.\n\n---\n\nMAJOR finding F-011 at plugins/spec-workflow/review-tracker/test/clean-controls.test.mjs:317 from the wave 3 gate review:\nP-5.7 checks four artifact producers (counterexample-replay, shrink-predicate, mutants-tuning, mutants-history) only by matching s01Out and bundle.json text in their source, not by their emitted S01-OUT diagnostic and the bundle at the emitted path. Only the driver and refused-state are checked by behaviour.\n\nSuggested fix: For each producer, assert its emitted S01-OUT diagnostic (for example, from the node-tests TAP of the saved ordinary-suite run), that the directory is fresh, and that the bundle at the emitted path is non-empty and lists non-empty files.",
+        "files": [],
+        "stakes": "- Never acceptable: an existing check weakened or removed; a property that passes on a mutated tracker it claims to detect (a false kill or a vacuous property); a paid model call needed by the ordinary suite; a reported failure confined to a single sequence (in-process, or one server per sequence) that doesn't reproduce from its saved seed and input (narrowed by A2: a failure that depends on earlier sequences on a shared backend is known issue KI-15); an executor editing the oracles (invariants, the receipt run model, the mutant expectations) to make its own task pass.",
+        "role": "executor",
+        "iteration": 1,
+        "reviews": 2,
+        "streak": 0,
+        "integrity_flags": 0
+      },
+      "diffstat": [
+        {
+          "path": "plugins/spec-workflow/review-tracker/test/clean-controls.test.mjs",
+          "added": 3,
+          "removed": 0
+        },
+        {
+          "path": "plugins/spec-workflow/review-tracker/test/helpers/property-run.mjs",
+          "added": 31,
+          "removed": 2
+        },
+        {
+          "path": "plugins/spec-workflow/review-tracker/test/ordinary-cache.test.mjs",
+          "added": 36,
+          "removed": 1
+        },
+        {
+          "path": "plugins/spec-workflow/review-tracker/test/ordinary-suite.sh",
+          "added": 4,
+          "removed": 2
+        }
+      ],
+      "verdict": "FIXED",
+      "label": "quick",
+      "label_source": "derived"
+    },
+    {
+      "tracker_sha256": "4860dd038689e892ca39baa9b07951021f428d8cc831b483815d753fac1f8579",
+      "task_id": "T-6",
+      "lane": "L-1",
+      "iter": 1,
+      "state": {
+        "point": "executor",
+        "task_id": "T-6",
+        "title": "Recorder: write-ahead publication, so no failed or interrupted recording leaves an earlier `guarded` on show",
+        "step_text": "Recorder: write-ahead publication, so no failed or interrupted recording leaves an earlier `guarded` on show\nDepends on: step 3\nFiles:\n- `plugins/spec-workflow/skills/spec-guard/scripts/guard-record.mjs`\n- `plugins/spec-workflow/review-tracker/test/guard-record-history.test.mjs`\n- `plugins/spec-workflow/review-tracker/test/guard-record-evidence.test.mjs`\n- `plugins/spec-workflow/review-tracker/test/guard-record-lock-entry-failure.test.mjs`\n- `plugins/spec-workflow/review-tracker/test/guard-record-unreadable-lock.test.mjs`\n- `plugins/spec-workflow/review-tracker/test/guard-record-abandoned-lock.test.mjs`\n- `plugins/spec-workflow/review-tracker/test/guard-record-guards-read-recovery.test.mjs`\n- `plugins/spec-workflow/review-tracker/test/guard-record-expired-writer.test.mjs`\n- `plugins/spec-workflow/review-tracker/test/guard-record-overlapping-markers.test.mjs`\n\nBuilds on: `plugins/spec-workflow/skills/spec-guard/scripts/guard-record.mjs` as merged at d0020b7 (acquireLock :368-405, the publication block :745-840, publishAttempts :849-864).\n\nCloses KI-35 and KI-2. Rule: the displayed Status and section never claim more than the entry's latest attempt. A recording that has created an attempt can fail or be interrupted at any point and still leave the entry showing a non-pass.\n\n**Order of one recording**, after every refusal check (D11 refusals are unchanged: exit 3, nothing written):\n1. Take the publication lock (step 7 adds the stale-lock rule).\n2. Write ahead. First derive the Status from the entry's existing history plus the pending attempt and write it, so a `guarded` Status is demoted before anything else can fail. This also repairs a stale `guarded` inherited from d0020b7, where a newer incomplete or blocked attempt sits behind an old pass. Then read and validate the guards file, and publish the entry as if its latest attempt were a blocked attempt with the planned attempt id and the reason `recheck <attempt> in progress since <ISO time>; if this stays, the recorder was interrupted`. The Status goes first, so a `guarded` Status becomes `guard blocked <today> (last pass <date>)`. Any other Status stays (D2). Then the section shows `- Current result: blocked` with that reason.\n3. Create the attempt dir and run the runner. Before result.json is finalized, do every read the final publication needs (the known-issues file and the guards file). If any of those reads fails, result.json is saved as blocked with the error as its reason. Then write result.json and publish from the full history as today.\n4. Release the lock.\n\n**Not recorded.** If step 1 or step 2 fails, nothing is recorded: no attempt dir is created and the lock is released if this process holds it. The recorder exits 2 and prints `guard-record: not recorded: <reason>; no attempt was recorded`. This covers a live or unreadable lock, a guards-file read or validation fault, and a known-issues read or write error. The entry's latest attempt is then still the earlier one. If the Status write of step 2 succeeded, the Status is already demoted. When the lock cannot be taken, nothing is written: a live holder publishes itself, and an unreadable lock is the operator's to delete (step 7). An inherited stale display is repaired by the next recording that gets the lock.\n- If only the Status write of step 2 succeeded, the demoted Status stays. That is a non-pass display over a pass, which is allowed.\n\n**After the attempt dir exists**, an error in the publication reads (step 3) records the attempt as blocked with the error as its reason. KI-35's \"saved as failed without the error\" is gone. Errors that KI-16 and KI-25 describe (the model dir vanishing mid-run, an unreadable symlink target) are out of scope and keep their current handling, except that the write-ahead display already shows a non-pass. A failed final publication leaves the write-ahead display (blocked) or a demoted Status, never `guarded` over a non-pass. A final publication of a credited pass that fails after the Status",
+        "files": [
+          "plugins/spec-workflow/skills/spec-guard/scripts/guard-record.mjs",
+          "plugins/spec-workflow/review-tracker/test/guard-record-history.test.mjs",
+          "plugins/spec-workflow/review-tracker/test/guard-record-evidence.test.mjs",
+          "plugins/spec-workflow/review-tracker/test/guard-record-lock-entry-failure.test.mjs",
+          "plugins/spec-workflow/review-tracker/test/guard-record-unreadable-lock.test.mjs",
+          "plugins/spec-workflow/review-tracker/test/guard-record-abandoned-lock.test.mjs",
+          "plugins/spec-workflow/review-tracker/test/guard-record-guards-read-recovery.test.mjs",
+          "plugins/spec-workflow/review-tracker/test/guard-record-expired-writer.test.mjs",
+          "plugins/spec-workflow/review-tracker/test/guard-record-overlapping-markers.test.mjs",
+          "guard-record-lock-entry-failure.test.mjs",
+          "guard-record-unreadable-lock.test.mjs",
+          "guard-record-abandoned-lock.test.mjs",
+          "guard-record-guards-read-recovery.test.mjs",
+          "guard-record-expired-writer.test.mjs",
+          "guard-record-overlapping-markers.test.mjs",
+          "guard-record-history.test.mjs",
+          "guard-record-evidence.test.mjs"
+        ],
+        "stakes": "- Never acceptable: false credit. That is a Status `guarded`, or a guards section whose current result is `pass`, that is not backed by a complete run, on a clean checkout at or descending from the build head, under the pinned TLC, with a reachable witness and a one-constant negative control for every credited rule, under the bound Property.md. Also never acceptable: an earlier attempt's evidence lost or overwritten. (Plus the defaults: data loss, security exposure, anything irreversible.)",
+        "role": "executor",
+        "iteration": 1,
+        "reviews": 0,
+        "streak": 0,
+        "integrity_flags": 0
+      },
+      "diffstat": [
+        {
+          "path": "plugins/spec-workflow/review-tracker/test/guard-record-abandoned-lock.test.mjs",
+          "added": 8,
+          "removed": 12
+        },
+        {
+          "path": "plugins/spec-workflow/review-tracker/test/guard-record-evidence.test.mjs",
+          "added": 28,
+          "removed": 0
+        },
+        {
+          "path": "plugins/spec-workflow/review-tracker/test/guard-record-guards-read-recovery.test.mjs",
+          "added": 5,
+          "removed": 3
+        },
+        {
+          "path": "plugins/spec-workflow/review-tracker/test/guard-record-history.test.mjs",
+          "added": 204,
+          "removed": 8
+        },
+        {
+          "path": "plugins/spec-workflow/review-tracker/test/guard-record-lock-entry-failure.test.mjs",
+          "added": 7,
+          "removed": 6
+        },
+        {
+          "path": "plugins/spec-workflow/review-tracker/test/guard-record-overlapping-markers.test.mjs",
+          "added": 3,
+          "removed": 1
+        },
+        {
+          "path": "plugins/spec-workflow/review-tracker/test/guard-record-unreadable-lock.test.mjs",
+          "added": 6,
+          "removed": 6
+        },
+        {
+          "path": "plugins/spec-workflow/skills/spec-guard/scripts/guard-record.mjs",
+          "added": 128,
+          "removed": 58
+        }
+      ],
+      "verdict": "NOT-FIXED",
+      "label": "high",
+      "label_source": "derived"
+    },
+    {
+      "tracker_sha256": "4860dd038689e892ca39baa9b07951021f428d8cc831b483815d753fac1f8579",
+      "task_id": "T-6",
+      "lane": "L-1",
+      "iter": 2,
+      "state": {
+        "point": "executor",
+        "task_id": "T-6",
+        "title": "Recorder: write-ahead publication, so no failed or interrupted recording leaves an earlier `guarded` on show",
+        "step_text": "Recorder: write-ahead publication, so no failed or interrupted recording leaves an earlier `guarded` on show\nDepends on: step 3\nFiles:\n- `plugins/spec-workflow/skills/spec-guard/scripts/guard-record.mjs`\n- `plugins/spec-workflow/review-tracker/test/guard-record-history.test.mjs`\n- `plugins/spec-workflow/review-tracker/test/guard-record-evidence.test.mjs`\n- `plugins/spec-workflow/review-tracker/test/guard-record-lock-entry-failure.test.mjs`\n- `plugins/spec-workflow/review-tracker/test/guard-record-unreadable-lock.test.mjs`\n- `plugins/spec-workflow/review-tracker/test/guard-record-abandoned-lock.test.mjs`\n- `plugins/spec-workflow/review-tracker/test/guard-record-guards-read-recovery.test.mjs`\n- `plugins/spec-workflow/review-tracker/test/guard-record-expired-writer.test.mjs`\n- `plugins/spec-workflow/review-tracker/test/guard-record-overlapping-markers.test.mjs`\n\nBuilds on: `plugins/spec-workflow/skills/spec-guard/scripts/guard-record.mjs` as merged at d0020b7 (acquireLock :368-405, the publication block :745-840, publishAttempts :849-864).\n\nCloses KI-35 and KI-2. Rule: the displayed Status and section never claim more than the entry's latest attempt. A recording that has created an attempt can fail or be interrupted at any point and still leave the entry showing a non-pass.\n\n**Order of one recording**, after every refusal check (D11 refusals are unchanged: exit 3, nothing written):\n1. Take the publication lock (step 7 adds the stale-lock rule).\n2. Write ahead. First derive the Status from the entry's existing history plus the pending attempt and write it, so a `guarded` Status is demoted before anything else can fail. This also repairs a stale `guarded` inherited from d0020b7, where a newer incomplete or blocked attempt sits behind an old pass. Then read and validate the guards file, and publish the entry as if its latest attempt were a blocked attempt with the planned attempt id and the reason `recheck <attempt> in progress since <ISO time>; if this stays, the recorder was interrupted`. The Status goes first, so a `guarded` Status becomes `guard blocked <today> (last pass <date>)`. Any other Status stays (D2). Then the section shows `- Current result: blocked` with that reason.\n3. Create the attempt dir and run the runner. Before result.json is finalized, do every read the final publication needs (the known-issues file and the guards file). If any of those reads fails, result.json is saved as blocked with the error as its reason. Then write result.json and publish from the full history as today.\n4. Release the lock.\n\n**Not recorded.** If step 1 or step 2 fails, nothing is recorded: no attempt dir is created and the lock is released if this process holds it. The recorder exits 2 and prints `guard-record: not recorded: <reason>; no attempt was recorded`. This covers a live or unreadable lock, a guards-file read or validation fault, and a known-issues read or write error. The entry's latest attempt is then still the earlier one. If the Status write of step 2 succeeded, the Status is already demoted. When the lock cannot be taken, nothing is written: a live holder publishes itself, and an unreadable lock is the operator's to delete (step 7). An inherited stale display is repaired by the next recording that gets the lock.\n- If only the Status write of step 2 succeeded, the demoted Status stays. That is a non-pass display over a pass, which is allowed.\n\n**After the attempt dir exists**, an error in the publication reads (step 3) records the attempt as blocked with the error as its reason. KI-35's \"saved as failed without the error\" is gone. Errors that KI-16 and KI-25 describe (the model dir vanishing mid-run, an unreadable symlink target) are out of scope and keep their current handling, except that the write-ahead display already shows a non-pass. A failed final publication leaves the write-ahead display (blocked) or a demoted Status, never `guarded` over a non-pass. A final publication of a credited pass that fails after the Status",
+        "files": [
+          "plugins/spec-workflow/skills/spec-guard/scripts/guard-record.mjs",
+          "plugins/spec-workflow/review-tracker/test/guard-record-history.test.mjs",
+          "plugins/spec-workflow/review-tracker/test/guard-record-evidence.test.mjs",
+          "plugins/spec-workflow/review-tracker/test/guard-record-lock-entry-failure.test.mjs",
+          "plugins/spec-workflow/review-tracker/test/guard-record-unreadable-lock.test.mjs",
+          "plugins/spec-workflow/review-tracker/test/guard-record-abandoned-lock.test.mjs",
+          "plugins/spec-workflow/review-tracker/test/guard-record-guards-read-recovery.test.mjs",
+          "plugins/spec-workflow/review-tracker/test/guard-record-expired-writer.test.mjs",
+          "plugins/spec-workflow/review-tracker/test/guard-record-overlapping-markers.test.mjs",
+          "guard-record-lock-entry-failure.test.mjs",
+          "guard-record-unreadable-lock.test.mjs",
+          "guard-record-abandoned-lock.test.mjs",
+          "guard-record-guards-read-recovery.test.mjs",
+          "guard-record-expired-writer.test.mjs",
+          "guard-record-overlapping-markers.test.mjs",
+          "guard-record-history.test.mjs",
+          "guard-record-evidence.test.mjs"
+        ],
+        "stakes": "- Never acceptable: false credit. That is a Status `guarded`, or a guards section whose current result is `pass`, that is not backed by a complete run, on a clean checkout at or descending from the build head, under the pinned TLC, with a reachable witness and a one-constant negative control for every credited rule, under the bound Property.md. Also never acceptable: an earlier attempt's evidence lost or overwritten. (Plus the defaults: data loss, security exposure, anything irreversible.)",
+        "role": "executor",
+        "iteration": 2,
+        "reviews": 1,
+        "streak": 1,
+        "integrity_flags": 0
+      },
+      "diffstat": [
+        {
+          "path": "plugins/spec-workflow/review-tracker/test/guard-record-history.test.mjs",
+          "added": 23,
+          "removed": 1
+        },
+        {
+          "path": "plugins/spec-workflow/skills/spec-guard/scripts/guard-record.mjs",
+          "added": 19,
+          "removed": 7
+        }
+      ],
+      "verdict": "NOT-FIXED",
+      "label": "high",
+      "label_source": "derived"
+    },
+    {
+      "tracker_sha256": "4860dd038689e892ca39baa9b07951021f428d8cc831b483815d753fac1f8579",
+      "task_id": "T-6",
+      "lane": "L-1",
+      "iter": 3,
+      "state": {
+        "point": "executor",
+        "task_id": "T-6",
+        "title": "Recorder: write-ahead publication, so no failed or interrupted recording leaves an earlier `guarded` on show",
+        "step_text": "Recorder: write-ahead publication, so no failed or interrupted recording leaves an earlier `guarded` on show\nDepends on: step 3\nFiles:\n- `plugins/spec-workflow/skills/spec-guard/scripts/guard-record.mjs`\n- `plugins/spec-workflow/review-tracker/test/guard-record-history.test.mjs`\n- `plugins/spec-workflow/review-tracker/test/guard-record-evidence.test.mjs`\n- `plugins/spec-workflow/review-tracker/test/guard-record-lock-entry-failure.test.mjs`\n- `plugins/spec-workflow/review-tracker/test/guard-record-unreadable-lock.test.mjs`\n- `plugins/spec-workflow/review-tracker/test/guard-record-abandoned-lock.test.mjs`\n- `plugins/spec-workflow/review-tracker/test/guard-record-guards-read-recovery.test.mjs`\n- `plugins/spec-workflow/review-tracker/test/guard-record-expired-writer.test.mjs`\n- `plugins/spec-workflow/review-tracker/test/guard-record-overlapping-markers.test.mjs`\n\nBuilds on: `plugins/spec-workflow/skills/spec-guard/scripts/guard-record.mjs` as merged at d0020b7 (acquireLock :368-405, the publication block :745-840, publishAttempts :849-864).\n\nCloses KI-35 and KI-2. Rule: the displayed Status and section never claim more than the entry's latest attempt. A recording that has created an attempt can fail or be interrupted at any point and still leave the entry showing a non-pass.\n\n**Order of one recording**, after every refusal check (D11 refusals are unchanged: exit 3, nothing written):\n1. Take the publication lock (step 7 adds the stale-lock rule).\n2. Write ahead. First derive the Status from the entry's existing history plus the pending attempt and write it, so a `guarded` Status is demoted before anything else can fail. This also repairs a stale `guarded` inherited from d0020b7, where a newer incomplete or blocked attempt sits behind an old pass. Then read and validate the guards file, and publish the entry as if its latest attempt were a blocked attempt with the planned attempt id and the reason `recheck <attempt> in progress since <ISO time>; if this stays, the recorder was interrupted`. The Status goes first, so a `guarded` Status becomes `guard blocked <today> (last pass <date>)`. Any other Status stays (D2). Then the section shows `- Current result: blocked` with that reason.\n3. Create the attempt dir and run the runner. Before result.json is finalized, do every read the final publication needs (the known-issues file and the guards file). If any of those reads fails, result.json is saved as blocked with the error as its reason. Then write result.json and publish from the full history as today.\n4. Release the lock.\n\n**Not recorded.** If step 1 or step 2 fails, nothing is recorded: no attempt dir is created and the lock is released if this process holds it. The recorder exits 2 and prints `guard-record: not recorded: <reason>; no attempt was recorded`. This covers a live or unreadable lock, a guards-file read or validation fault, and a known-issues read or write error. The entry's latest attempt is then still the earlier one. If the Status write of step 2 succeeded, the Status is already demoted. When the lock cannot be taken, nothing is written: a live holder publishes itself, and an unreadable lock is the operator's to delete (step 7). An inherited stale display is repaired by the next recording that gets the lock.\n- If only the Status write of step 2 succeeded, the demoted Status stays. That is a non-pass display over a pass, which is allowed.\n\n**After the attempt dir exists**, an error in the publication reads (step 3) records the attempt as blocked with the error as its reason. KI-35's \"saved as failed without the error\" is gone. Errors that KI-16 and KI-25 describe (the model dir vanishing mid-run, an unreadable symlink target) are out of scope and keep their current handling, except that the write-ahead display already shows a non-pass. A failed final publication leaves the write-ahead display (blocked) or a demoted Status, never `guarded` over a non-pass. A final publication of a credited pass that fails after the Status",
+        "files": [
+          "plugins/spec-workflow/skills/spec-guard/scripts/guard-record.mjs",
+          "plugins/spec-workflow/review-tracker/test/guard-record-history.test.mjs",
+          "plugins/spec-workflow/review-tracker/test/guard-record-evidence.test.mjs",
+          "plugins/spec-workflow/review-tracker/test/guard-record-lock-entry-failure.test.mjs",
+          "plugins/spec-workflow/review-tracker/test/guard-record-unreadable-lock.test.mjs",
+          "plugins/spec-workflow/review-tracker/test/guard-record-abandoned-lock.test.mjs",
+          "plugins/spec-workflow/review-tracker/test/guard-record-guards-read-recovery.test.mjs",
+          "plugins/spec-workflow/review-tracker/test/guard-record-expired-writer.test.mjs",
+          "plugins/spec-workflow/review-tracker/test/guard-record-overlapping-markers.test.mjs",
+          "guard-record-lock-entry-failure.test.mjs",
+          "guard-record-unreadable-lock.test.mjs",
+          "guard-record-abandoned-lock.test.mjs",
+          "guard-record-guards-read-recovery.test.mjs",
+          "guard-record-expired-writer.test.mjs",
+          "guard-record-overlapping-markers.test.mjs",
+          "guard-record-history.test.mjs",
+          "guard-record-evidence.test.mjs"
+        ],
+        "stakes": "- Never acceptable: false credit. That is a Status `guarded`, or a guards section whose current result is `pass`, that is not backed by a complete run, on a clean checkout at or descending from the build head, under the pinned TLC, with a reachable witness and a one-constant negative control for every credited rule, under the bound Property.md. Also never acceptable: an earlier attempt's evidence lost or overwritten. (Plus the defaults: data loss, security exposure, anything irreversible.)",
+        "role": "executor",
+        "iteration": 3,
+        "reviews": 2,
+        "streak": 2,
+        "integrity_flags": 0
+      },
+      "diffstat": [
+        {
+          "path": "plugins/spec-workflow/review-tracker/test/guard-record-history.test.mjs",
+          "added": 23,
+          "removed": 1
+        },
+        {
+          "path": "plugins/spec-workflow/skills/spec-guard/scripts/guard-record.mjs",
+          "added": 7,
+          "removed": 3
+        }
+      ],
+      "verdict": "NOT-FIXED",
+      "label": "high",
+      "label_source": "derived"
+    },
+    {
+      "tracker_sha256": "4860dd038689e892ca39baa9b07951021f428d8cc831b483815d753fac1f8579",
+      "task_id": "T-6",
+      "lane": "L-1",
+      "iter": 4,
+      "state": {
+        "point": "executor",
+        "task_id": "T-6",
+        "title": "Recorder: write-ahead publication, so no failed or interrupted recording leaves an earlier `guarded` on show",
+        "step_text": "Recorder: write-ahead publication, so no failed or interrupted recording leaves an earlier `guarded` on show\nDepends on: step 3\nFiles:\n- `plugins/spec-workflow/skills/spec-guard/scripts/guard-record.mjs`\n- `plugins/spec-workflow/review-tracker/test/guard-record-history.test.mjs`\n- `plugins/spec-workflow/review-tracker/test/guard-record-evidence.test.mjs`\n- `plugins/spec-workflow/review-tracker/test/guard-record-lock-entry-failure.test.mjs`\n- `plugins/spec-workflow/review-tracker/test/guard-record-unreadable-lock.test.mjs`\n- `plugins/spec-workflow/review-tracker/test/guard-record-abandoned-lock.test.mjs`\n- `plugins/spec-workflow/review-tracker/test/guard-record-guards-read-recovery.test.mjs`\n- `plugins/spec-workflow/review-tracker/test/guard-record-expired-writer.test.mjs`\n- `plugins/spec-workflow/review-tracker/test/guard-record-overlapping-markers.test.mjs`\n\nBuilds on: `plugins/spec-workflow/skills/spec-guard/scripts/guard-record.mjs` as merged at d0020b7 (acquireLock :368-405, the publication block :745-840, publishAttempts :849-864).\n\nCloses KI-35 and KI-2. Rule: the displayed Status and section never claim more than the entry's latest attempt. A recording that has created an attempt can fail or be interrupted at any point and still leave the entry showing a non-pass.\n\n**Order of one recording**, after every refusal check (D11 refusals are unchanged: exit 3, nothing written):\n1. Take the publication lock (step 7 adds the stale-lock rule).\n2. Write ahead. First derive the Status from the entry's existing history plus the pending attempt and write it, so a `guarded` Status is demoted before anything else can fail. This also repairs a stale `guarded` inherited from d0020b7, where a newer incomplete or blocked attempt sits behind an old pass. Then read and validate the guards file, and publish the entry as if its latest attempt were a blocked attempt with the planned attempt id and the reason `recheck <attempt> in progress since <ISO time>; if this stays, the recorder was interrupted`. The Status goes first, so a `guarded` Status becomes `guard blocked <today> (last pass <date>)`. Any other Status stays (D2). Then the section shows `- Current result: blocked` with that reason.\n3. Create the attempt dir and run the runner. Before result.json is finalized, do every read the final publication needs (the known-issues file and the guards file). If any of those reads fails, result.json is saved as blocked with the error as its reason. Then write result.json and publish from the full history as today.\n4. Release the lock.\n\n**Not recorded.** If step 1 or step 2 fails, nothing is recorded: no attempt dir is created and the lock is released if this process holds it. The recorder exits 2 and prints `guard-record: not recorded: <reason>; no attempt was recorded`. This covers a live or unreadable lock, a guards-file read or validation fault, and a known-issues read or write error. The entry's latest attempt is then still the earlier one. If the Status write of step 2 succeeded, the Status is already demoted. When the lock cannot be taken, nothing is written: a live holder publishes itself, and an unreadable lock is the operator's to delete (step 7). An inherited stale display is repaired by the next recording that gets the lock.\n- If only the Status write of step 2 succeeded, the demoted Status stays. That is a non-pass display over a pass, which is allowed.\n\n**After the attempt dir exists**, an error in the publication reads (step 3) records the attempt as blocked with the error as its reason. KI-35's \"saved as failed without the error\" is gone. Errors that KI-16 and KI-25 describe (the model dir vanishing mid-run, an unreadable symlink target) are out of scope and keep their current handling, except that the write-ahead display already shows a non-pass. A failed final publication leaves the write-ahead display (blocked) or a demoted Status, never `guarded` over a non-pass. A final publication of a credited pass that fails after the Status",
+        "files": [
+          "plugins/spec-workflow/skills/spec-guard/scripts/guard-record.mjs",
+          "plugins/spec-workflow/review-tracker/test/guard-record-history.test.mjs",
+          "plugins/spec-workflow/review-tracker/test/guard-record-evidence.test.mjs",
+          "plugins/spec-workflow/review-tracker/test/guard-record-lock-entry-failure.test.mjs",
+          "plugins/spec-workflow/review-tracker/test/guard-record-unreadable-lock.test.mjs",
+          "plugins/spec-workflow/review-tracker/test/guard-record-abandoned-lock.test.mjs",
+          "plugins/spec-workflow/review-tracker/test/guard-record-guards-read-recovery.test.mjs",
+          "plugins/spec-workflow/review-tracker/test/guard-record-expired-writer.test.mjs",
+          "plugins/spec-workflow/review-tracker/test/guard-record-overlapping-markers.test.mjs",
+          "guard-record-lock-entry-failure.test.mjs",
+          "guard-record-unreadable-lock.test.mjs",
+          "guard-record-abandoned-lock.test.mjs",
+          "guard-record-guards-read-recovery.test.mjs",
+          "guard-record-expired-writer.test.mjs",
+          "guard-record-overlapping-markers.test.mjs",
+          "guard-record-history.test.mjs",
+          "guard-record-evidence.test.mjs"
+        ],
+        "stakes": "- Never acceptable: false credit. That is a Status `guarded`, or a guards section whose current result is `pass`, that is not backed by a complete run, on a clean checkout at or descending from the build head, under the pinned TLC, with a reachable witness and a one-constant negative control for every credited rule, under the bound Property.md. Also never acceptable: an earlier attempt's evidence lost or overwritten. (Plus the defaults: data loss, security exposure, anything irreversible.)",
+        "role": "executor",
+        "iteration": 4,
+        "reviews": 3,
+        "streak": 3,
+        "integrity_flags": 0
+      },
+      "diffstat": [
+        {
+          "path": "plugins/spec-workflow/review-tracker/test/guard-record-history.test.mjs",
+          "added": 141,
+          "removed": 2
+        },
+        {
+          "path": "plugins/spec-workflow/skills/spec-guard/scripts/guard-record.mjs",
+          "added": 144,
+          "removed": 97
+        }
+      ],
+      "verdict": "NOT-FIXED",
+      "label": "high",
+      "label_source": "derived"
+    },
+    {
+      "tracker_sha256": "4860dd038689e892ca39baa9b07951021f428d8cc831b483815d753fac1f8579",
+      "task_id": "T-6",
+      "lane": "L-1",
+      "iter": 5,
+      "state": {
+        "point": "executor",
+        "task_id": "T-6",
+        "title": "Recorder: write-ahead publication, so no failed or interrupted recording leaves an earlier `guarded` on show",
+        "step_text": "Recorder: write-ahead publication, so no failed or interrupted recording leaves an earlier `guarded` on show\nDepends on: step 3\nFiles:\n- `plugins/spec-workflow/skills/spec-guard/scripts/guard-record.mjs`\n- `plugins/spec-workflow/review-tracker/test/guard-record-history.test.mjs`\n- `plugins/spec-workflow/review-tracker/test/guard-record-evidence.test.mjs`\n- `plugins/spec-workflow/review-tracker/test/guard-record-lock-entry-failure.test.mjs`\n- `plugins/spec-workflow/review-tracker/test/guard-record-unreadable-lock.test.mjs`\n- `plugins/spec-workflow/review-tracker/test/guard-record-abandoned-lock.test.mjs`\n- `plugins/spec-workflow/review-tracker/test/guard-record-guards-read-recovery.test.mjs`\n- `plugins/spec-workflow/review-tracker/test/guard-record-expired-writer.test.mjs`\n- `plugins/spec-workflow/review-tracker/test/guard-record-overlapping-markers.test.mjs`\n\nBuilds on: `plugins/spec-workflow/skills/spec-guard/scripts/guard-record.mjs` as merged at d0020b7 (acquireLock :368-405, the publication block :745-840, publishAttempts :849-864).\n\nCloses KI-35 and KI-2. Rule: the displayed Status and section never claim more than the entry's latest attempt. A recording that has created an attempt can fail or be interrupted at any point and still leave the entry showing a non-pass.\n\n**Order of one recording**, after every refusal check (D11 refusals are unchanged: exit 3, nothing written):\n1. Take the publication lock (step 7 adds the stale-lock rule).\n2. Write ahead. First derive the Status from the entry's existing history plus the pending attempt and write it, so a `guarded` Status is demoted before anything else can fail. This also repairs a stale `guarded` inherited from d0020b7, where a newer incomplete or blocked attempt sits behind an old pass. Then read and validate the guards file, and publish the entry as if its latest attempt were a blocked attempt with the planned attempt id and the reason `recheck <attempt> in progress since <ISO time>; if this stays, the recorder was interrupted`. The Status goes first, so a `guarded` Status becomes `guard blocked <today> (last pass <date>)`. Any other Status stays (D2). Then the section shows `- Current result: blocked` with that reason.\n3. Create the attempt dir and run the runner. Before result.json is finalized, do every read the final publication needs (the known-issues file and the guards file). If any of those reads fails, result.json is saved as blocked with the error as its reason. Then write result.json and publish from the full history as today.\n4. Release the lock.\n\n**Not recorded.** If step 1 or step 2 fails, nothing is recorded: no attempt dir is created and the lock is released if this process holds it. The recorder exits 2 and prints `guard-record: not recorded: <reason>; no attempt was recorded`. This covers a live or unreadable lock, a guards-file read or validation fault, and a known-issues read or write error. The entry's latest attempt is then still the earlier one. If the Status write of step 2 succeeded, the Status is already demoted. When the lock cannot be taken, nothing is written: a live holder publishes itself, and an unreadable lock is the operator's to delete (step 7). An inherited stale display is repaired by the next recording that gets the lock.\n- If only the Status write of step 2 succeeded, the demoted Status stays. That is a non-pass display over a pass, which is allowed.\n\n**After the attempt dir exists**, an error in the publication reads (step 3) records the attempt as blocked with the error as its reason. KI-35's \"saved as failed without the error\" is gone. Errors that KI-16 and KI-25 describe (the model dir vanishing mid-run, an unreadable symlink target) are out of scope and keep their current handling, except that the write-ahead display already shows a non-pass. A failed final publication leaves the write-ahead display (blocked) or a demoted Status, never `guarded` over a non-pass. A final publication of a credited pass that fails after the Status",
+        "files": [
+          "plugins/spec-workflow/skills/spec-guard/scripts/guard-record.mjs",
+          "plugins/spec-workflow/review-tracker/test/guard-record-history.test.mjs",
+          "plugins/spec-workflow/review-tracker/test/guard-record-evidence.test.mjs",
+          "plugins/spec-workflow/review-tracker/test/guard-record-lock-entry-failure.test.mjs",
+          "plugins/spec-workflow/review-tracker/test/guard-record-unreadable-lock.test.mjs",
+          "plugins/spec-workflow/review-tracker/test/guard-record-abandoned-lock.test.mjs",
+          "plugins/spec-workflow/review-tracker/test/guard-record-guards-read-recovery.test.mjs",
+          "plugins/spec-workflow/review-tracker/test/guard-record-expired-writer.test.mjs",
+          "plugins/spec-workflow/review-tracker/test/guard-record-overlapping-markers.test.mjs",
+          "guard-record-lock-entry-failure.test.mjs",
+          "guard-record-unreadable-lock.test.mjs",
+          "guard-record-abandoned-lock.test.mjs",
+          "guard-record-guards-read-recovery.test.mjs",
+          "guard-record-expired-writer.test.mjs",
+          "guard-record-overlapping-markers.test.mjs",
+          "guard-record-history.test.mjs",
+          "guard-record-evidence.test.mjs"
+        ],
+        "stakes": "- Never acceptable: false credit. That is a Status `guarded`, or a guards section whose current result is `pass`, that is not backed by a complete run, on a clean checkout at or descending from the build head, under the pinned TLC, with a reachable witness and a one-constant negative control for every credited rule, under the bound Property.md. Also never acceptable: an earlier attempt's evidence lost or overwritten. (Plus the defaults: data loss, security exposure, anything irreversible.)",
+        "role": "executor",
+        "iteration": 5,
+        "reviews": 4,
+        "streak": 4,
+        "integrity_flags": 0
+      },
+      "diffstat": [
+        {
+          "path": "plugins/spec-workflow/review-tracker/test/guard-record-history.test.mjs",
+          "added": 32,
+          "removed": 18
+        },
+        {
+          "path": "plugins/spec-workflow/skills/spec-guard/scripts/guard-record.mjs",
+          "added": 31,
+          "removed": 16
+        }
+      ],
+      "verdict": "NOT-FIXED",
+      "label": "high",
+      "label_source": "derived"
+    },
+    {
+      "tracker_sha256": "4860dd038689e892ca39baa9b07951021f428d8cc831b483815d753fac1f8579",
+      "task_id": "T-6",
+      "lane": "L-2",
+      "iter": 1,
+      "state": {
+        "point": "executor",
+        "task_id": "T-6",
+        "title": "Recorder: write-ahead publication, so no failed or interrupted recording leaves an earlier `guarded` on show",
+        "step_text": "Recorder: write-ahead publication, so no failed or interrupted recording leaves an earlier `guarded` on show\nDepends on: step 3\nFiles:\n- `plugins/spec-workflow/skills/spec-guard/scripts/guard-record.mjs`\n- `plugins/spec-workflow/review-tracker/test/guard-record-history.test.mjs`\n- `plugins/spec-workflow/review-tracker/test/guard-record-evidence.test.mjs`\n- `plugins/spec-workflow/review-tracker/test/guard-record-lock-entry-failure.test.mjs`\n- `plugins/spec-workflow/review-tracker/test/guard-record-unreadable-lock.test.mjs`\n- `plugins/spec-workflow/review-tracker/test/guard-record-abandoned-lock.test.mjs`\n- `plugins/spec-workflow/review-tracker/test/guard-record-guards-read-recovery.test.mjs`\n- `plugins/spec-workflow/review-tracker/test/guard-record-expired-writer.test.mjs`\n- `plugins/spec-workflow/review-tracker/test/guard-record-overlapping-markers.test.mjs`\n\nBuilds on: `plugins/spec-workflow/skills/spec-guard/scripts/guard-record.mjs` as merged at d0020b7 (acquireLock :368-405, the publication block :745-840, publishAttempts :849-864).\n\nCloses KI-35 and KI-2. Rule: the displayed Status and section never claim more than the entry's latest attempt. A recording that has created an attempt can fail or be interrupted at any point and still leave the entry showing a non-pass.\n\n**Order of one recording**, after every refusal check (D11 refusals are unchanged: exit 3, nothing written):\n1. Take the publication lock (step 7 adds the stale-lock rule).\n2. Write ahead. First derive the Status from the entry's existing history plus the pending attempt and write it, so a `guarded` Status is demoted before anything else can fail. This also repairs a stale `guarded` inherited from d0020b7, where a newer incomplete or blocked attempt sits behind an old pass. Then read and validate the guards file, and publish the entry as if its latest attempt were a blocked attempt with the planned attempt id and the reason `recheck <attempt> in progress since <ISO time>; if this stays, the recorder was interrupted`. The Status goes first, so a `guarded` Status becomes `guard blocked <today> (last pass <date>)`. Any other Status stays (D2). Then the section shows `- Current result: blocked` with that reason.\n3. Create the attempt dir and run the runner. Before result.json is finalized, do every read the final publication needs (the known-issues file and the guards file). If any of those reads fails, result.json is saved as blocked with the error as its reason. Then write result.json and publish from the full history as today.\n4. Release the lock.\n\n**Not recorded.** If step 1 or step 2 fails, nothing is recorded: no attempt dir is created and the lock is released if this process holds it. The recorder exits 2 and prints `guard-record: not recorded: <reason>; no attempt was recorded`. This covers a live or unreadable lock, a guards-file read or validation fault, and a known-issues read or write error. The entry's latest attempt is then still the earlier one. If the Status write of step 2 succeeded, the Status is already demoted. When the lock cannot be taken, nothing is written: a live holder publishes itself, and an unreadable lock is the operator's to delete (step 7). An inherited stale display is repaired by the next recording that gets the lock.\n- If only the Status write of step 2 succeeded, the demoted Status stays. That is a non-pass display over a pass, which is allowed.\n\n**After the attempt dir exists**, an error in the publication reads (step 3) records the attempt as blocked with the error as its reason. KI-35's \"saved as failed without the error\" is gone. Errors that KI-16 and KI-25 describe (the model dir vanishing mid-run, an unreadable symlink target) are out of scope and keep their current handling, except that the write-ahead display already shows a non-pass. A failed final publication leaves the write-ahead display (blocked) or a demoted Status, never `guarded` over a non-pass. A final publication of a credited pass that fails after the Status",
+        "files": [
+          "plugins/spec-workflow/skills/spec-guard/scripts/guard-record.mjs",
+          "plugins/spec-workflow/review-tracker/test/guard-record-history.test.mjs",
+          "plugins/spec-workflow/review-tracker/test/guard-record-evidence.test.mjs",
+          "plugins/spec-workflow/review-tracker/test/guard-record-lock-entry-failure.test.mjs",
+          "plugins/spec-workflow/review-tracker/test/guard-record-unreadable-lock.test.mjs",
+          "plugins/spec-workflow/review-tracker/test/guard-record-abandoned-lock.test.mjs",
+          "plugins/spec-workflow/review-tracker/test/guard-record-guards-read-recovery.test.mjs",
+          "plugins/spec-workflow/review-tracker/test/guard-record-expired-writer.test.mjs",
+          "plugins/spec-workflow/review-tracker/test/guard-record-overlapping-markers.test.mjs",
+          "guard-record-lock-entry-failure.test.mjs",
+          "guard-record-unreadable-lock.test.mjs",
+          "guard-record-abandoned-lock.test.mjs",
+          "guard-record-guards-read-recovery.test.mjs",
+          "guard-record-expired-writer.test.mjs",
+          "guard-record-overlapping-markers.test.mjs",
+          "guard-record-history.test.mjs",
+          "guard-record-evidence.test.mjs"
+        ],
+        "stakes": "- Never acceptable: false credit. That is a Status `guarded`, or a guards section whose current result is `pass`, that is not backed by a complete run, on a clean checkout at or descending from the build head, under the pinned TLC, with a reachable witness and a one-constant negative control for every credited rule, under the bound Property.md. Also never acceptable: an earlier attempt's evidence lost or overwritten. (Plus the defaults: data loss, security exposure, anything irreversible.)",
+        "role": "executor",
+        "iteration": 1,
+        "reviews": 5,
+        "streak": 5,
+        "integrity_flags": 0
+      },
+      "diffstat": [
+        {
+          "path": "plugins/spec-workflow/review-tracker/test/guard-record-history.test.mjs",
+          "added": 141,
+          "removed": 0
+        },
+        {
+          "path": "plugins/spec-workflow/skills/spec-guard/scripts/guard-record.mjs",
+          "added": 15,
+          "removed": 7
+        }
+      ],
+      "verdict": "NOT-FIXED",
+      "label": "high",
+      "label_source": "derived"
+    },
+    {
+      "tracker_sha256": "4860dd038689e892ca39baa9b07951021f428d8cc831b483815d753fac1f8579",
+      "task_id": "T-6",
+      "lane": "L-2",
+      "iter": 2,
+      "state": {
+        "point": "executor",
+        "task_id": "T-6",
+        "title": "Recorder: write-ahead publication, so no failed or interrupted recording leaves an earlier `guarded` on show",
+        "step_text": "Recorder: write-ahead publication, so no failed or interrupted recording leaves an earlier `guarded` on show\nDepends on: step 3\nFiles:\n- `plugins/spec-workflow/skills/spec-guard/scripts/guard-record.mjs`\n- `plugins/spec-workflow/review-tracker/test/guard-record-history.test.mjs`\n- `plugins/spec-workflow/review-tracker/test/guard-record-evidence.test.mjs`\n- `plugins/spec-workflow/review-tracker/test/guard-record-lock-entry-failure.test.mjs`\n- `plugins/spec-workflow/review-tracker/test/guard-record-unreadable-lock.test.mjs`\n- `plugins/spec-workflow/review-tracker/test/guard-record-abandoned-lock.test.mjs`\n- `plugins/spec-workflow/review-tracker/test/guard-record-guards-read-recovery.test.mjs`\n- `plugins/spec-workflow/review-tracker/test/guard-record-expired-writer.test.mjs`\n- `plugins/spec-workflow/review-tracker/test/guard-record-overlapping-markers.test.mjs`\n\nBuilds on: `plugins/spec-workflow/skills/spec-guard/scripts/guard-record.mjs` as merged at d0020b7 (acquireLock :368-405, the publication block :745-840, publishAttempts :849-864).\n\nCloses KI-35 and KI-2. Rule: the displayed Status and section never claim more than the entry's latest attempt. A recording that has created an attempt can fail or be interrupted at any point and still leave the entry showing a non-pass.\n\n**Order of one recording**, after every refusal check (D11 refusals are unchanged: exit 3, nothing written):\n1. Take the publication lock (step 7 adds the stale-lock rule).\n2. Write ahead. First derive the Status from the entry's existing history plus the pending attempt and write it, so a `guarded` Status is demoted before anything else can fail. This also repairs a stale `guarded` inherited from d0020b7, where a newer incomplete or blocked attempt sits behind an old pass. Then read and validate the guards file, and publish the entry as if its latest attempt were a blocked attempt with the planned attempt id and the reason `recheck <attempt> in progress since <ISO time>; if this stays, the recorder was interrupted`. The Status goes first, so a `guarded` Status becomes `guard blocked <today> (last pass <date>)`. Any other Status stays (D2). Then the section shows `- Current result: blocked` with that reason.\n3. Create the attempt dir and run the runner. Before result.json is finalized, do every read the final publication needs (the known-issues file and the guards file). If any of those reads fails, result.json is saved as blocked with the error as its reason. Then write result.json and publish from the full history as today.\n4. Release the lock.\n\n**Not recorded.** If step 1 or step 2 fails, nothing is recorded: no attempt dir is created and the lock is released if this process holds it. The recorder exits 2 and prints `guard-record: not recorded: <reason>; no attempt was recorded`. This covers a live or unreadable lock, a guards-file read or validation fault, and a known-issues read or write error. The entry's latest attempt is then still the earlier one. If the Status write of step 2 succeeded, the Status is already demoted. When the lock cannot be taken, nothing is written: a live holder publishes itself, and an unreadable lock is the operator's to delete (step 7). An inherited stale display is repaired by the next recording that gets the lock.\n- If only the Status write of step 2 succeeded, the demoted Status stays. That is a non-pass display over a pass, which is allowed.\n\n**After the attempt dir exists**, an error in the publication reads (step 3) records the attempt as blocked with the error as its reason. KI-35's \"saved as failed without the error\" is gone. Errors that KI-16 and KI-25 describe (the model dir vanishing mid-run, an unreadable symlink target) are out of scope and keep their current handling, except that the write-ahead display already shows a non-pass. A failed final publication leaves the write-ahead display (blocked) or a demoted Status, never `guarded` over a non-pass. A final publication of a credited pass that fails after the Status",
+        "files": [
+          "plugins/spec-workflow/skills/spec-guard/scripts/guard-record.mjs",
+          "plugins/spec-workflow/review-tracker/test/guard-record-history.test.mjs",
+          "plugins/spec-workflow/review-tracker/test/guard-record-evidence.test.mjs",
+          "plugins/spec-workflow/review-tracker/test/guard-record-lock-entry-failure.test.mjs",
+          "plugins/spec-workflow/review-tracker/test/guard-record-unreadable-lock.test.mjs",
+          "plugins/spec-workflow/review-tracker/test/guard-record-abandoned-lock.test.mjs",
+          "plugins/spec-workflow/review-tracker/test/guard-record-guards-read-recovery.test.mjs",
+          "plugins/spec-workflow/review-tracker/test/guard-record-expired-writer.test.mjs",
+          "plugins/spec-workflow/review-tracker/test/guard-record-overlapping-markers.test.mjs",
+          "guard-record-lock-entry-failure.test.mjs",
+          "guard-record-unreadable-lock.test.mjs",
+          "guard-record-abandoned-lock.test.mjs",
+          "guard-record-guards-read-recovery.test.mjs",
+          "guard-record-expired-writer.test.mjs",
+          "guard-record-overlapping-markers.test.mjs",
+          "guard-record-history.test.mjs",
+          "guard-record-evidence.test.mjs"
+        ],
+        "stakes": "- Never acceptable: false credit. That is a Status `guarded`, or a guards section whose current result is `pass`, that is not backed by a complete run, on a clean checkout at or descending from the build head, under the pinned TLC, with a reachable witness and a one-constant negative control for every credited rule, under the bound Property.md. Also never acceptable: an earlier attempt's evidence lost or overwritten. (Plus the defaults: data loss, security exposure, anything irreversible.)",
+        "role": "executor",
+        "iteration": 2,
+        "reviews": 6,
+        "streak": 6,
+        "integrity_flags": 0
+      },
+      "diffstat": [
+        {
+          "path": "plugins/spec-workflow/review-tracker/test/guard-record-history.test.mjs",
+          "added": 150,
+          "removed": 0
+        },
+        {
+          "path": "plugins/spec-workflow/skills/spec-guard/scripts/guard-record.mjs",
+          "added": 51,
+          "removed": 3
+        }
+      ],
+      "verdict": "NOT-FIXED",
+      "label": "high",
+      "label_source": "derived"
+    },
+    {
+      "tracker_sha256": "4860dd038689e892ca39baa9b07951021f428d8cc831b483815d753fac1f8579",
+      "task_id": "T-6",
+      "lane": "L-2",
+      "iter": 3,
+      "state": {
+        "point": "executor",
+        "task_id": "T-6",
+        "title": "Recorder: write-ahead publication, so no failed or interrupted recording leaves an earlier `guarded` on show",
+        "step_text": "Recorder: write-ahead publication, so no failed or interrupted recording leaves an earlier `guarded` on show\nDepends on: step 3\nFiles:\n- `plugins/spec-workflow/skills/spec-guard/scripts/guard-record.mjs`\n- `plugins/spec-workflow/review-tracker/test/guard-record-history.test.mjs`\n- `plugins/spec-workflow/review-tracker/test/guard-record-evidence.test.mjs`\n- `plugins/spec-workflow/review-tracker/test/guard-record-lock-entry-failure.test.mjs`\n- `plugins/spec-workflow/review-tracker/test/guard-record-unreadable-lock.test.mjs`\n- `plugins/spec-workflow/review-tracker/test/guard-record-abandoned-lock.test.mjs`\n- `plugins/spec-workflow/review-tracker/test/guard-record-guards-read-recovery.test.mjs`\n- `plugins/spec-workflow/review-tracker/test/guard-record-expired-writer.test.mjs`\n- `plugins/spec-workflow/review-tracker/test/guard-record-overlapping-markers.test.mjs`\n\nBuilds on: `plugins/spec-workflow/skills/spec-guard/scripts/guard-record.mjs` as merged at d0020b7 (acquireLock :368-405, the publication block :745-840, publishAttempts :849-864).\n\nCloses KI-35 and KI-2. Rule: the displayed Status and section never claim more than the entry's latest attempt. A recording that has created an attempt can fail or be interrupted at any point and still leave the entry showing a non-pass.\n\n**Order of one recording**, after every refusal check (D11 refusals are unchanged: exit 3, nothing written):\n1. Take the publication lock (step 7 adds the stale-lock rule).\n2. Write ahead. First derive the Status from the entry's existing history plus the pending attempt and write it, so a `guarded` Status is demoted before anything else can fail. This also repairs a stale `guarded` inherited from d0020b7, where a newer incomplete or blocked attempt sits behind an old pass. Then read and validate the guards file, and publish the entry as if its latest attempt were a blocked attempt with the planned attempt id and the reason `recheck <attempt> in progress since <ISO time>; if this stays, the recorder was interrupted`. The Status goes first, so a `guarded` Status becomes `guard blocked <today> (last pass <date>)`. Any other Status stays (D2). Then the section shows `- Current result: blocked` with that reason.\n3. Create the attempt dir and run the runner. Before result.json is finalized, do every read the final publication needs (the known-issues file and the guards file). If any of those reads fails, result.json is saved as blocked with the error as its reason. Then write result.json and publish from the full history as today.\n4. Release the lock.\n\n**Not recorded.** If step 1 or step 2 fails, nothing is recorded: no attempt dir is created and the lock is released if this process holds it. The recorder exits 2 and prints `guard-record: not recorded: <reason>; no attempt was recorded`. This covers a live or unreadable lock, a guards-file read or validation fault, and a known-issues read or write error. The entry's latest attempt is then still the earlier one. If the Status write of step 2 succeeded, the Status is already demoted. When the lock cannot be taken, nothing is written: a live holder publishes itself, and an unreadable lock is the operator's to delete (step 7). An inherited stale display is repaired by the next recording that gets the lock.\n- If only the Status write of step 2 succeeded, the demoted Status stays. That is a non-pass display over a pass, which is allowed.\n\n**After the attempt dir exists**, an error in the publication reads (step 3) records the attempt as blocked with the error as its reason. KI-35's \"saved as failed without the error\" is gone. Errors that KI-16 and KI-25 describe (the model dir vanishing mid-run, an unreadable symlink target) are out of scope and keep their current handling, except that the write-ahead display already shows a non-pass. A failed final publication leaves the write-ahead display (blocked) or a demoted Status, never `guarded` over a non-pass. A final publication of a credited pass that fails after the Status",
+        "files": [
+          "plugins/spec-workflow/skills/spec-guard/scripts/guard-record.mjs",
+          "plugins/spec-workflow/review-tracker/test/guard-record-history.test.mjs",
+          "plugins/spec-workflow/review-tracker/test/guard-record-evidence.test.mjs",
+          "plugins/spec-workflow/review-tracker/test/guard-record-lock-entry-failure.test.mjs",
+          "plugins/spec-workflow/review-tracker/test/guard-record-unreadable-lock.test.mjs",
+          "plugins/spec-workflow/review-tracker/test/guard-record-abandoned-lock.test.mjs",
+          "plugins/spec-workflow/review-tracker/test/guard-record-guards-read-recovery.test.mjs",
+          "plugins/spec-workflow/review-tracker/test/guard-record-expired-writer.test.mjs",
+          "plugins/spec-workflow/review-tracker/test/guard-record-overlapping-markers.test.mjs",
+          "guard-record-lock-entry-failure.test.mjs",
+          "guard-record-unreadable-lock.test.mjs",
+          "guard-record-abandoned-lock.test.mjs",
+          "guard-record-guards-read-recovery.test.mjs",
+          "guard-record-expired-writer.test.mjs",
+          "guard-record-overlapping-markers.test.mjs",
+          "guard-record-history.test.mjs",
+          "guard-record-evidence.test.mjs"
+        ],
+        "stakes": "- Never acceptable: false credit. That is a Status `guarded`, or a guards section whose current result is `pass`, that is not backed by a complete run, on a clean checkout at or descending from the build head, under the pinned TLC, with a reachable witness and a one-constant negative control for every credited rule, under the bound Property.md. Also never acceptable: an earlier attempt's evidence lost or overwritten. (Plus the defaults: data loss, security exposure, anything irreversible.)",
+        "role": "executor",
+        "iteration": 3,
+        "reviews": 7,
+        "streak": 7,
+        "integrity_flags": 0
+      },
+      "diffstat": [
+        {
+          "path": "plugins/spec-workflow/review-tracker/test/guard-record-history.test.mjs",
+          "added": 36,
+          "removed": 4
+        },
+        {
+          "path": "plugins/spec-workflow/skills/spec-guard/scripts/guard-record.mjs",
+          "added": 9,
+          "removed": 5
+        }
+      ],
+      "verdict": "FIXED",
+      "label": "standard",
+      "label_source": "derived"
+    },
+    {
+      "tracker_sha256": "4860dd038689e892ca39baa9b07951021f428d8cc831b483815d753fac1f8579",
+      "task_id": "T-8",
+      "lane": "L-3",
+      "iter": 2,
+      "state": {
+        "point": "executor",
+        "task_id": "T-8",
+        "title": "Gate findings F-001, F-004: Publication safety: guards.md read treats only ENOENT as absent (F-001); recovery withdraws the pass section before rewriting result.json (F-004)",
+        "step_text": "Fix these 2 findings together; each one must be fixed.\n\n---\n\nMAJOR finding F-001 at plugins/spec-workflow/skills/spec-guard/scripts/guard-record.mjs:1017,1079 from the wave 2 gate review:\nBoth guards-file reads are gated by fs.existsSync, which returns false on any stat error, so a transient access or metadata error makes the recorder treat an existing guards.md as absent and replace it with only the picked section.\n\nSuggested fix: Read guards.md directly; treat only ENOENT as absent and let every other error reach the not-recorded / guarded-region handler; test that a write-ahead stat or read fault leaves neighbouring bytes intact.\n\n---\n\nMAJOR finding F-004 at plugins/spec-workflow/skills/spec-guard/scripts/guard-record.mjs:901,1065 from the wave 2 gate review:\nRecovery rewrites result.json as blocked before it republishes the guards section, so after a failed `guarded` rename a crash between the two leaves `Current result: pass` over a blocked latest attempt (the Status is already demoted).\n\nSuggested fix: Withdraw the pass section (republish it as non-pass) before rewriting result.json as blocked, keep the credited evidence if that fails, and assert the section independently of the Status in the recovery crash sweep.",
+        "files": [],
+        "stakes": "- Never acceptable: false credit. That is a Status `guarded`, or a guards section whose current result is `pass`, that is not backed by a complete run, on a clean checkout at or descending from the build head, under the pinned TLC, with a reachable witness and a one-constant negative control for every credited rule, under the bound Property.md. Also never acceptable: an earlier attempt's evidence lost or overwritten. (Plus the defaults: data loss, security exposure, anything irreversible.)",
+        "role": "executor",
+        "iteration": 2,
+        "reviews": 0,
+        "streak": 0,
+        "integrity_flags": 0
+      },
+      "diffstat": [],
+      "verdict": "FIXED",
+      "label": "quick",
+      "label_source": "derived"
+    },
+    {
+      "tracker_sha256": "4860dd038689e892ca39baa9b07951021f428d8cc831b483815d753fac1f8579",
+      "task_id": "T-7",
+      "lane": "L-4",
+      "iter": 1,
+      "state": {
+        "point": "executor",
+        "task_id": "T-7",
+        "title": "Recorder: a lock whose holder process is gone is removed",
+        "step_text": "Recorder: a lock whose holder process is gone is removed\nDepends on: step 6\nFiles:\n- `plugins/spec-workflow/skills/spec-guard/scripts/guard-record.mjs`\n- `plugins/spec-workflow/review-tracker/test/guard-record-history.test.mjs`\n- `plugins/spec-workflow/review-tracker/test/guard-record-abandoned-lock.test.mjs`\n\nBuilds on: `plugins/spec-workflow/skills/spec-guard/scripts/guard-record.mjs` (acquireLock, as changed by step 6).\n\nCloses KI-27 (it reverses the earlier \"a crashed recorder's lock is deleted by hand\" ruling only for a lock whose holder is known to be gone).\n\n**The rule.** When the lock exists and its holder record parses, and the recorded pid is neither this process nor a running process (`process.kill(pid, 0)` fails with ESRCH), the recorder removes that lock and takes it.\n- **Never a live holder:** it never removes a lock whose pid is running, whatever the recorded start time. A live holder past `LOCK_WAIT_MS` is `not recorded` (step 6).\n- **Never by age.**\n- **Unparseable records:** a holder record that cannot be parsed (for example, empty after a crash during creation) is left for the operator, as today. Because step 6 takes the lock before any attempt exists, such a crash leaves no attempt and a true display.\n- **Removal is serialized.** Removal happens only while holding a second exclusive lock, `<lock>.reclaim`, created with O_EXCL and holding this process's holder record. Under it, the recorder re-reads the canonical lock and unlinks it only if its bytes still equal the dead holder's record; then it releases the reclaim lock and retries the acquisition. While the stale canonical lock exists, no creator can replace it (O_EXCL), and every remover holds the reclaim lock, so the re-read and the unlink see the same file. A reclaim lock that already exists means `not recorded`; a reclaim lock left by a crash is the operator's to delete, and the message names it. No rename is used.\n- **Logging:** the removal is logged on stderr: `guard-record: removed stale publication lock of pid <pid> (not running)`.",
+        "files": [
+          "plugins/spec-workflow/skills/spec-guard/scripts/guard-record.mjs",
+          "plugins/spec-workflow/review-tracker/test/guard-record-history.test.mjs",
+          "plugins/spec-workflow/review-tracker/test/guard-record-abandoned-lock.test.mjs"
+        ],
+        "stakes": "- Never acceptable: false credit. That is a Status `guarded`, or a guards section whose current result is `pass`, that is not backed by a complete run, on a clean checkout at or descending from the build head, under the pinned TLC, with a reachable witness and a one-constant negative control for every credited rule, under the bound Property.md. Also never acceptable: an earlier attempt's evidence lost or overwritten. (Plus the defaults: data loss, security exposure, anything irreversible.)",
+        "role": "executor",
+        "iteration": 1,
+        "reviews": 0,
+        "streak": 0,
+        "integrity_flags": 0
+      },
+      "diffstat": [
+        {
+          "path": "plugins/spec-workflow/review-tracker/test/guard-record-history.test.mjs",
+          "added": 149,
+          "removed": 0
+        },
+        {
+          "path": "plugins/spec-workflow/skills/spec-guard/scripts/guard-record.mjs",
+          "added": 53,
+          "removed": 7
+        }
+      ],
+      "verdict": "NOT-FIXED",
+      "label": "high",
+      "label_source": "derived"
+    },
+    {
+      "tracker_sha256": "4860dd038689e892ca39baa9b07951021f428d8cc831b483815d753fac1f8579",
+      "task_id": "T-7",
+      "lane": "L-4",
+      "iter": 2,
+      "state": {
+        "point": "executor",
+        "task_id": "T-7",
+        "title": "Recorder: a lock whose holder process is gone is removed",
+        "step_text": "Recorder: a lock whose holder process is gone is removed\nDepends on: step 6\nFiles:\n- `plugins/spec-workflow/skills/spec-guard/scripts/guard-record.mjs`\n- `plugins/spec-workflow/review-tracker/test/guard-record-history.test.mjs`\n- `plugins/spec-workflow/review-tracker/test/guard-record-abandoned-lock.test.mjs`\n\nBuilds on: `plugins/spec-workflow/skills/spec-guard/scripts/guard-record.mjs` (acquireLock, as changed by step 6).\n\nCloses KI-27 (it reverses the earlier \"a crashed recorder's lock is deleted by hand\" ruling only for a lock whose holder is known to be gone).\n\n**The rule.** When the lock exists and its holder record parses, and the recorded pid is neither this process nor a running process (`process.kill(pid, 0)` fails with ESRCH), the recorder removes that lock and takes it.\n- **Never a live holder:** it never removes a lock whose pid is running, whatever the recorded start time. A live holder past `LOCK_WAIT_MS` is `not recorded` (step 6).\n- **Never by age.**\n- **Unparseable records:** a holder record that cannot be parsed (for example, empty after a crash during creation) is left for the operator, as today. Because step 6 takes the lock before any attempt exists, such a crash leaves no attempt and a true display.\n- **Removal is serialized.** Removal happens only while holding a second exclusive lock, `<lock>.reclaim`, created with O_EXCL and holding this process's holder record. Under it, the recorder re-reads the canonical lock and unlinks it only if its bytes still equal the dead holder's record; then it releases the reclaim lock and retries the acquisition. While the stale canonical lock exists, no creator can replace it (O_EXCL), and every remover holds the reclaim lock, so the re-read and the unlink see the same file. A reclaim lock that already exists means `not recorded`; a reclaim lock left by a crash is the operator's to delete, and the message names it. No rename is used.\n- **Logging:** the removal is logged on stderr: `guard-record: removed stale publication lock of pid <pid> (not running)`.",
+        "files": [
+          "plugins/spec-workflow/skills/spec-guard/scripts/guard-record.mjs",
+          "plugins/spec-workflow/review-tracker/test/guard-record-history.test.mjs",
+          "plugins/spec-workflow/review-tracker/test/guard-record-abandoned-lock.test.mjs"
+        ],
+        "stakes": "- Never acceptable: false credit. That is a Status `guarded`, or a guards section whose current result is `pass`, that is not backed by a complete run, on a clean checkout at or descending from the build head, under the pinned TLC, with a reachable witness and a one-constant negative control for every credited rule, under the bound Property.md. Also never acceptable: an earlier attempt's evidence lost or overwritten. (Plus the defaults: data loss, security exposure, anything irreversible.)",
+        "role": "executor",
+        "iteration": 2,
+        "reviews": 1,
+        "streak": 1,
+        "integrity_flags": 0
+      },
+      "diffstat": [
+        {
+          "path": "plugins/spec-workflow/review-tracker/test/guard-record-history.test.mjs",
+          "added": 0,
+          "removed": 149
+        },
+        {
+          "path": "plugins/spec-workflow/review-tracker/test/guard-record-stale-lock.test.mjs",
+          "added": 387,
+          "removed": 0
+        },
+        {
+          "path": "plugins/spec-workflow/skills/spec-guard/scripts/guard-record.mjs",
+          "added": 17,
+          "removed": 7
+        }
+      ],
+      "verdict": "NOT-FIXED",
+      "label": "high",
+      "label_source": "derived"
+    },
+    {
+      "tracker_sha256": "4860dd038689e892ca39baa9b07951021f428d8cc831b483815d753fac1f8579",
+      "task_id": "T-7",
+      "lane": "L-4",
+      "iter": 3,
+      "state": {
+        "point": "executor",
+        "task_id": "T-7",
+        "title": "Recorder: a lock whose holder process is gone is removed",
+        "step_text": "Recorder: a lock whose holder process is gone is removed\nDepends on: step 6\nFiles:\n- `plugins/spec-workflow/skills/spec-guard/scripts/guard-record.mjs`\n- `plugins/spec-workflow/review-tracker/test/guard-record-history.test.mjs`\n- `plugins/spec-workflow/review-tracker/test/guard-record-abandoned-lock.test.mjs`\n\nBuilds on: `plugins/spec-workflow/skills/spec-guard/scripts/guard-record.mjs` (acquireLock, as changed by step 6).\n\nCloses KI-27 (it reverses the earlier \"a crashed recorder's lock is deleted by hand\" ruling only for a lock whose holder is known to be gone).\n\n**The rule.** When the lock exists and its holder record parses, and the recorded pid is neither this process nor a running process (`process.kill(pid, 0)` fails with ESRCH), the recorder removes that lock and takes it.\n- **Never a live holder:** it never removes a lock whose pid is running, whatever the recorded start time. A live holder past `LOCK_WAIT_MS` is `not recorded` (step 6).\n- **Never by age.**\n- **Unparseable records:** a holder record that cannot be parsed (for example, empty after a crash during creation) is left for the operator, as today. Because step 6 takes the lock before any attempt exists, such a crash leaves no attempt and a true display.\n- **Removal is serialized.** Removal happens only while holding a second exclusive lock, `<lock>.reclaim`, created with O_EXCL and holding this process's holder record. Under it, the recorder re-reads the canonical lock and unlinks it only if its bytes still equal the dead holder's record; then it releases the reclaim lock and retries the acquisition. While the stale canonical lock exists, no creator can replace it (O_EXCL), and every remover holds the reclaim lock, so the re-read and the unlink see the same file. A reclaim lock that already exists means `not recorded`; a reclaim lock left by a crash is the operator's to delete, and the message names it. No rename is used.\n- **Logging:** the removal is logged on stderr: `guard-record: removed stale publication lock of pid <pid> (not running)`.",
+        "files": [
+          "plugins/spec-workflow/skills/spec-guard/scripts/guard-record.mjs",
+          "plugins/spec-workflow/review-tracker/test/guard-record-history.test.mjs",
+          "plugins/spec-workflow/review-tracker/test/guard-record-abandoned-lock.test.mjs"
+        ],
+        "stakes": "- Never acceptable: false credit. That is a Status `guarded`, or a guards section whose current result is `pass`, that is not backed by a complete run, on a clean checkout at or descending from the build head, under the pinned TLC, with a reachable witness and a one-constant negative control for every credited rule, under the bound Property.md. Also never acceptable: an earlier attempt's evidence lost or overwritten. (Plus the defaults: data loss, security exposure, anything irreversible.)",
+        "role": "executor",
+        "iteration": 3,
+        "reviews": 2,
+        "streak": 2,
+        "integrity_flags": 0
+      },
+      "diffstat": [
+        {
+          "path": "plugins/spec-workflow/review-tracker/test/guard-record-stale-lock.test.mjs",
+          "added": 78,
+          "removed": 6
+        },
+        {
+          "path": "plugins/spec-workflow/skills/spec-guard/scripts/guard-record.mjs",
+          "added": 23,
+          "removed": 12
+        }
+      ],
+      "verdict": "NOT-FIXED",
+      "label": "high",
+      "label_source": "derived"
+    },
+    {
+      "tracker_sha256": "4860dd038689e892ca39baa9b07951021f428d8cc831b483815d753fac1f8579",
+      "task_id": "T-7",
+      "lane": "L-4",
+      "iter": 4,
+      "state": {
+        "point": "executor",
+        "task_id": "T-7",
+        "title": "Recorder: a lock whose holder process is gone is removed",
+        "step_text": "Recorder: a lock whose holder process is gone is removed\nDepends on: step 6\nFiles:\n- `plugins/spec-workflow/skills/spec-guard/scripts/guard-record.mjs`\n- `plugins/spec-workflow/review-tracker/test/guard-record-history.test.mjs`\n- `plugins/spec-workflow/review-tracker/test/guard-record-abandoned-lock.test.mjs`\n\nBuilds on: `plugins/spec-workflow/skills/spec-guard/scripts/guard-record.mjs` (acquireLock, as changed by step 6).\n\nCloses KI-27 (it reverses the earlier \"a crashed recorder's lock is deleted by hand\" ruling only for a lock whose holder is known to be gone).\n\n**The rule.** When the lock exists and its holder record parses, and the recorded pid is neither this process nor a running process (`process.kill(pid, 0)` fails with ESRCH), the recorder removes that lock and takes it.\n- **Never a live holder:** it never removes a lock whose pid is running, whatever the recorded start time. A live holder past `LOCK_WAIT_MS` is `not recorded` (step 6).\n- **Never by age.**\n- **Unparseable records:** a holder record that cannot be parsed (for example, empty after a crash during creation) is left for the operator, as today. Because step 6 takes the lock before any attempt exists, such a crash leaves no attempt and a true display.\n- **Removal is serialized.** Removal happens only while holding a second exclusive lock, `<lock>.reclaim`, created with O_EXCL and holding this process's holder record. Under it, the recorder re-reads the canonical lock and unlinks it only if its bytes still equal the dead holder's record; then it releases the reclaim lock and retries the acquisition. While the stale canonical lock exists, no creator can replace it (O_EXCL), and every remover holds the reclaim lock, so the re-read and the unlink see the same file. A reclaim lock that already exists means `not recorded`; a reclaim lock left by a crash is the operator's to delete, and the message names it. No rename is used.\n- **Logging:** the removal is logged on stderr: `guard-record: removed stale publication lock of pid <pid> (not running)`.",
+        "files": [
+          "plugins/spec-workflow/skills/spec-guard/scripts/guard-record.mjs",
+          "plugins/spec-workflow/review-tracker/test/guard-record-history.test.mjs",
+          "plugins/spec-workflow/review-tracker/test/guard-record-abandoned-lock.test.mjs"
+        ],
+        "stakes": "- Never acceptable: false credit. That is a Status `guarded`, or a guards section whose current result is `pass`, that is not backed by a complete run, on a clean checkout at or descending from the build head, under the pinned TLC, with a reachable witness and a one-constant negative control for every credited rule, under the bound Property.md. Also never acceptable: an earlier attempt's evidence lost or overwritten. (Plus the defaults: data loss, security exposure, anything irreversible.)",
+        "role": "executor",
+        "iteration": 4,
+        "reviews": 3,
+        "streak": 3,
+        "integrity_flags": 0
+      },
+      "diffstat": [],
+      "verdict": "FIXED",
+      "label": "standard",
+      "label_source": "derived"
+    }
+  ]
+}

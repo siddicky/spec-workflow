@@ -219,3 +219,50 @@ Truth table (held-out; bar = precision ≥ 0.95 with ≥ 10 flags, per output):
 - Caveats: one model version (jev-1.14.0); weakenings are synthetic mutations of real lines,
   not real lane diffs; held-out positives are 27 (likely_weakened) and 21 (test_disabled).
   Re-run when Jev's version changes and when live lane diffs (plan §6 source 3) accumulate.
+
+## routing (`router.mjs`, `routing-v1`)
+
+Does the router pick the tier the work deserved? The questions are those of `questions()` in
+`router.mjs` (`ROUTING_QSET`); the policy under test is `ROUTING_POLICY`.
+
+**No `ROUTING_POLICY` change ships without a report.** Changing a weight, a cut, the confidence
+floor or the nudge means re-running the command below on the committed fixture and committing the
+resulting `report-<date>-routing.{md,json}` with the change. Changing a question means bumping
+`ROUTING_QSET`, regenerating the fixture and re-running.
+
+- Fixture: `routing-fixture.json`, 31 real executor iterations (`/spec-ralph` lane calls) from the
+  two closed program builds s01 (tracker sha256 `4a5e1b40...`, 23 iterations, 18 included) and s02
+  (`4860dd03...`, 14 iterations, 13 included). An iteration with no attestation (6) is counted
+  `unattested`; one whose base or head commit is missing from the repository would be counted
+  `missing_commits` (none were). Each item holds the 11-key executor request `state` (from the
+  router's own `buildLaneState`), the iteration's `diffstat`, the attestation `verdict` and a
+  `label`. Regenerate it on the build host (trackers are read only, and a run that is not closed is
+  refused):
+
+  ```
+  node make-routing-fixture.mjs \
+    --run <s01>/.spec-ralph/tracker.json:<s01 repo> \
+    --run <s02>/.spec-ralph/tracker.json:<s02 repo>
+  ```
+
+  `--out <file>` writes elsewhere. The state is rebuilt as of the iteration's assignment:
+  `reviews` and `streak` count the task's earlier attestations across its lanes, `integrity_flags`
+  is the number of flags on the lane's previous iteration, `stakes` are the "Never acceptable" lines
+  of the spec beside the plan.
+- **Labels are derived by rule, not operator labels** (`label_source: "derived"`, known issue KI-1).
+  Per iteration, from its own attestation and diff: PARTIAL or NOT-FIXED is `high`; FIXED on the
+  lane's first attested iteration with a tests/docs-only or at most 50-line diff is `quick`; every
+  other FIXED is `standard`. Agreement measures closeness to that rule, not to an operator's judgement.
+- Run: `node ../jev-calibrate.mjs --qset routing [--fixture <file>] [--cache <file>] [--out-dir <dir>]`.
+  One request per item through `router-request.mjs`; a response found in the cache is used without
+  a request (the cache holds the answers, keyed by the request), so a rerun with a full cache needs
+  no key and works offline. A cache miss with no key exits non-zero with `missing key`. The default
+  cache is `cache.json`; use `--cache <file>` to keep a trial run out of it. The routed tier is
+  `ROUTING_POLICY` applied to the answers, with no guards (the fixture carries no guard facts);
+  an item that comes back with low confidence or an invalid answer is counted `unrouted`.
+- Output `report-<date>-routing.{md,json}`: `tier_agreement` (`agree/routed`), `confusion` (label by
+  routed tier, all nine cells), `quick_before_defect` (routed `quick` on an item whose verdict was
+  PARTIAL or NOT-FIXED), `labels: "derived"`, and per-item rows in the JSON.
+- `REVIEW_TRACKER_JEV_FAKE=1` runs the pipeline against the router's fake answers: the default
+  cache is neither read nor written and reports go to `$TMPDIR/jev-calibrate-fake` unless
+  `--out-dir`. Plumbing only: the numbers mean nothing.
