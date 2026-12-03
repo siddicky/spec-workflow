@@ -74,17 +74,36 @@ function checkCoverage(c) {
   return { coverage: out };
 }
 
-// the first problem with a parsed Coverage.json, or null
+// The one validation of a parsed Coverage.json, run before any other use of it: every field is type-checked here, so a value
+// of the wrong type, a required value that is missing, or an entry of an unknown shape (a key outside the schema above) is a
+// reason, never an exception later. A message interpolates only values already checked to be strings or numbers.
+// Returns the first problem, or null. (Unknown top-level keys are kept, so resync can carry them unchanged.)
+const ITEM_KEYS = new Set(["repo", "path", "symbol", "definition", "lines", "pending", "head_lines"]);
+const WRITER_KEYS = new Set(["repo", "pattern", "label"]);
+const EXCLUSION_KEYS = new Set(["repo", "path", "text", "reason"]);
+const REPLAY_KEYS = new Set(["repo", "argv", "reproduces_exit", "timeout_sec"]);
+const REPO_KEYS = new Set(["synced"]);
+// the first key of o outside the schema keys, or undefined (a key from Object.keys is always a string)
+const extraKey = (o, keys) => Object.keys(o).find((k) => !keys.has(k));
 function validate(c) {
   if (!isObj(c)) return "Coverage.json is not valid JSON";
   if (c.schema_version !== 1) return "Coverage.json schema_version must be 1";
   if (!isObj(c.repos) || Object.keys(c.repos).length === 0) return "Coverage.json has no repos";
+  for (const [alias, r] of Object.entries(c.repos)) {
+    if (isObj(r) && extraKey(r, REPO_KEYS) !== undefined) return `Coverage.json repos.${alias} has unknown key ${extraKey(r, REPO_KEYS)}`;
+    if (!isObj(r) || typeof r.synced !== "string" || !/^[0-9a-f]{40}$/i.test(r.synced)) {
+      return `Coverage.json repos.${alias}.synced is not a commit`;
+    }
+  }
   if (!Array.isArray(c.items) || c.items.length === 0) return "Coverage.json has no items";
-  const known = (alias) => typeof alias === "string" && Object.hasOwn(c.repos, alias);
+  // an alias is checked to be a non-blank string before known() or unknown() sees it
+  const known = (alias) => Object.hasOwn(c.repos, alias);
   const unknown = (alias) => `Coverage.json names repo ${alias}, which repos does not list`;
   for (const [i, it] of c.items.entries()) {
-    if (!isObj(it) || !nonBlank(it.repo) || !nonBlank(it.path) || !nonBlank(it.symbol) || typeof it.definition !== "string"
-      || it.definition === "" || !isRange(it.lines) || (it.head_lines !== undefined && !isRange(it.head_lines))
+    if (isObj(it) && extraKey(it, ITEM_KEYS) !== undefined) return `Coverage.json item ${i} has unknown key ${extraKey(it, ITEM_KEYS)}`;
+    if (!isObj(it) || !nonBlank(it.repo) || !nonBlank(it.path) || !nonBlank(it.symbol)
+      || typeof it.definition !== "string" || it.definition === "" || !isRange(it.lines)
+      || (it.head_lines !== undefined && !isRange(it.head_lines))
       || (it.pending !== undefined && typeof it.pending !== "boolean")) return `Coverage.json item ${i} is incomplete`;
     if (canonicalPath(it.path) === null) return `Coverage.json item ${i} path is not a repo-relative file path`;
     if (it.pending && it.head_lines !== undefined) return `Coverage.json item ${i} is pending and has head_lines; a pending item's lines are at HEAD`;
@@ -93,24 +112,32 @@ function validate(c) {
   }
   if (c.writers !== undefined && !Array.isArray(c.writers)) return "Coverage.json writers must be a list";
   for (const [i, w] of (c.writers ?? []).entries()) {
-    if (!isObj(w) || !nonBlank(w.repo)) return `Coverage.json writer ${i} is incomplete`;
+    if (isObj(w) && extraKey(w, WRITER_KEYS) !== undefined) return `Coverage.json writer ${i} has unknown key ${extraKey(w, WRITER_KEYS)}`;
+    if (!isObj(w) || !nonBlank(w.repo)
+      || (w.label !== undefined && typeof w.label !== "string")) return `Coverage.json writer ${i} is incomplete`;
     if (!known(w.repo)) return unknown(w.repo);
     if (!validPattern(w.pattern)) return `Coverage.json writer ${i} pattern is not a valid pattern`;
   }
   if (c.excluded_writers !== undefined && !Array.isArray(c.excluded_writers)) return "Coverage.json excluded_writers must be a list";
   for (const [i, x] of (c.excluded_writers ?? []).entries()) {
     if (!isObj(x) || !nonBlank(x.reason)) return `Coverage.json excluded_writers ${i} has no reason`;
-    if (!nonBlank(x.repo) || !nonBlank(x.path) || typeof x.text !== "string") return `Coverage.json excluded_writers ${i} is incomplete`;
+    if (extraKey(x, EXCLUSION_KEYS) !== undefined) return `Coverage.json excluded_writers ${i} has unknown key ${extraKey(x, EXCLUSION_KEYS)}`;
+    if (!nonBlank(x.repo) || !nonBlank(x.path) || typeof x.text !== "string") {
+      return `Coverage.json excluded_writers ${i} is incomplete`;
+    }
     if (canonicalPath(x.path) === null) return `Coverage.json excluded_writers ${i} path is not a repo-relative file path`;
     if (!known(x.repo)) return unknown(x.repo);
   }
   if (c.replay !== undefined) {
     const r = c.replay;
     if (!isObj(r) || !Array.isArray(r.argv) || r.argv.length === 0 || !r.argv.every((a) => typeof a === "string")) return "Coverage.json replay has no argv";
+    if (extraKey(r, REPLAY_KEYS) !== undefined) return `Coverage.json replay has unknown key ${extraKey(r, REPLAY_KEYS)}`;
+    if ((r.repo !== undefined && !nonBlank(r.repo))
+      || (r.reproduces_exit !== undefined && !(Number.isInteger(r.reproduces_exit) && r.reproduces_exit >= 0 && r.reproduces_exit <= 255))
+      || (r.timeout_sec !== undefined && !(typeof r.timeout_sec === "number" && Number.isFinite(r.timeout_sec) && r.timeout_sec > 0))) {
+      return "Coverage.json replay is incomplete";
+    }
     if (r.repo !== undefined && !known(r.repo)) return unknown(r.repo);
-  }
-  for (const [alias, r] of Object.entries(c.repos)) {
-    if (!isObj(r) || typeof r.synced !== "string" || !/^[0-9a-f]{40}$/i.test(r.synced)) return `Coverage.json repos.${alias}.synced is not a commit`;
   }
   return null;
 }
@@ -308,7 +335,9 @@ function validateItems(coverage, ctx, fileAt) {
   return { located };
 }
 
-export function coverageState(input, repoPaths, { head } = {}) {
+export function coverageState(input, repoPaths, options = {}) {
+  const head = isObj(options) ? options.head : undefined;
+  if (head !== undefined && !isObj(head)) return { reason: "coverage head must map repo aliases to revisions" };
   // the one validation, before any git read: from here on every path is canonical
   const checked = checkCoverage(input);
   if (checked.reason) return { reason: checked.reason };
@@ -317,13 +346,14 @@ export function coverageState(input, repoPaths, { head } = {}) {
   const repos = {};
   for (const [alias, r] of Object.entries(coverage.repos)) {
     const repo = own(repoPaths, alias);
-    if (!repo) return { reason: `Coverage.json repos.${alias} has no repo path` };
+    if (!nonBlank(repo)) return { reason: `Coverage.json repos.${alias} has no repo path` };
     const s8 = r.synced.slice(0, 8);
     const synced = commitObject(repo, r.synced);
     if (!synced) return { reason: `Coverage.json repos.${alias}.synced ${s8} is not a commit of ${alias}` };
     const headRev = own(head, alias) ?? "HEAD";
+    if (!nonBlank(headRev)) return { reason: `Coverage.json repos.${alias}: HEAD is not a revision` };
     const headSha = commitOf(repo, headRev);
-    if (!headSha) return { reason: `Coverage.json repos.${alias}: HEAD ${String(headRev).slice(0, 8)} is not a commit of ${alias}` };
+    if (!headSha) return { reason: `Coverage.json repos.${alias}: HEAD ${headRev.slice(0, 8)} is not a commit of ${alias}` };
     Object.defineProperty(repos, alias, { value: { synced, head: headSha }, enumerable: true, writable: true, configurable: true });
   }
 
@@ -413,8 +443,8 @@ export function coverageState(input, repoPaths, { head } = {}) {
 
 // ---- driftReport ----
 
-export function driftReport(input, repoPaths, { head } = {}) {
-  const state = coverageState(input, repoPaths, { head });
+export function driftReport(input, repoPaths, options = {}) {
+  const state = coverageState(input, repoPaths, options);
   if (state.reason) return { reason: state.reason };
   const lines = [];
   for (const i of state.items) {
