@@ -9,7 +9,7 @@ import { enrollExperiment, exportExperiment, recordObservation } from "../server
 import { canonicalJson } from "./study-canonical.mjs";
 import { assignStudyV2 } from "./study-roster.mjs";
 import { checkCandidate } from "./study-candidate.mjs";
-import { blindEpisodeV2, validateEvaluationV2 } from "./study-packet.mjs";
+import { blindEpisodeV2, unreadableRunState, validateEvaluationV2 } from "./study-packet.mjs";
 import { analyzeStudyV2 } from "./study-analyze.mjs";
 const read = (p) => JSON.parse(fs.readFileSync(p, "utf8"));
 const write = (p, v) => fs.writeFileSync(p, JSON.stringify(v, null, 2) + "\n", { flag: "wx", mode: 0o600 });
@@ -153,6 +153,9 @@ function evaluateCommand(packetFile, evaluationFile, archive, studyFile) {
   if (!studyFile) throw new Error("a v2 archive needs its study.json");
   const packet = read(packetFile), evaluation = read(evaluationFile);
   if (packet?.schema_version !== 2 || evaluation?.schema_version !== 2) throw new Error("a v2 archive needs a schema 2 evaluation");
+  // A run state or snapshot that cannot be read may be the delivered build: refuse rather than bind to an older one.
+  const unreadable = unreadableRunState(archive);
+  if (unreadable.length) throw new Error(`delivered artifact cannot be identified (run state unreadable: ${unreadable.join(", ")})`);
   // The packet is rebuilt from the archive: the submitted one is only compared with it, never trusted.
   const rebuilt = blindEpisodeV2(archive, read(studyFile));
   if (canonicalJson(packet) !== canonicalJson(rebuilt)) throw new Error("packet does not match the archive: rebuild it with blind");

@@ -31,6 +31,30 @@ export function latestImplementRun(exportData) {
   return best;
 }
 
+// One guard for both the evaluate path and analysis: every run state and snapshot under runs/ is read on its own, and any that cannot be read,
+// parsed or is not a snapshot with a valid state and an artifacts array (JSON null included) makes the delivered artifact uncertain.
+// Returns the archive-relative paths that failed; empty means the newest build can be identified with certainty.
+export function unreadableRunState(archive) {
+  const bad = [];
+  const rel = (p) => path.relative(archive, p);
+  const runsDir = path.join(archive, "runs");
+  let ids = [];
+  try { if (fs.existsSync(runsDir)) ids = fs.readdirSync(runsDir).sort(); } catch { return [rel(runsDir)]; }
+  for (const id of ids) {
+    const dir = path.join(runsDir, id);
+    let files;
+    try { files = fs.readdirSync(dir).filter((f) => f.endsWith(".json")).sort(); } catch { bad.push(rel(dir)); continue; }
+    for (const f of files) {
+      const file = path.join(dir, f);
+      try {
+        const snapshot = JSON.parse(fs.readFileSync(file, "utf8"));
+        if (!isObject(snapshot) || !isObject(snapshot.state) || !snapshot.state.run_id || !Array.isArray(snapshot.artifacts)) throw new Error("not a snapshot");
+      } catch { bad.push(rel(file)); }
+    }
+  }
+  return bad;
+}
+
 // Study metadata strings (PD-5): study id, every arm id and description, every evaluator id.
 function metadataStrings(study) {
   const arms = Array.isArray(study.arms) ? study.arms : study.protocol?.arms ?? [];

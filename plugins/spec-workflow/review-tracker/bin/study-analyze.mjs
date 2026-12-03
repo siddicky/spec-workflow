@@ -4,7 +4,7 @@ import path from "node:path";
 import os from "node:os";
 import { exportExperiment } from "../server/experiment.mjs";
 import { sha256 } from "./study-canonical.mjs";
-import { blindEpisodeV2, latestImplementRun, validateEvaluationV2 } from "./study-packet.mjs";
+import { blindEpisodeV2, latestImplementRun, unreadableRunState, validateEvaluationV2 } from "./study-packet.mjs";
 
 const stateDir = () => process.env.REVIEW_TRACKER_STATE_DIR || path.join(process.env.XDG_STATE_HOME || path.join(os.homedir(), ".local/state"), "review-tracker");
 const BUILD_SETTINGS = ["executor_model", "executor_effort", "attester_effort", "gate_lanes", "wave_cap", "lane_iter_cap", "max_lanes", "executor_timeout_sec"];
@@ -186,13 +186,11 @@ function episodeRow(study, episode, archiveRoot, diagnostics) {
   });
   const packet = attempt(() => blindEpisodeV2(root, study));
   // A run state or snapshot that could not be read may be the delivered artifact: the build the packet rebuilds is then uncertain, so no evaluation binds to it.
-  const bindingFailures = (data?.diagnostics ?? []).filter((d) => d?.status === "invalid_snapshot"
-    || ((d?.status === "corrupt_or_missing" || d?.status === "unreadable") && typeof d.path === "string" && /^runs([\\/]|$)/.test(path.relative(root, d.path))));
+  const bindingFailures = unreadableRunState(root);
   for (const chosen of [...candidates].reverse()) {
     try {
       if (bindingFailures.length) {
-        const where = bindingFailures.map((d) => d.path ? path.relative(root, d.path) : d.status).join(", ");
-        throw new Error(`delivered artifact cannot be identified (run state unreadable: ${where})`);
+        throw new Error(`delivered artifact cannot be identified (run state unreadable: ${bindingFailures.join(", ")})`);
       }
       if (chosen.data.schema_version === 1) throw new Error("evaluation is schema 1: not bound to a packet");
       if (packet.error) throw new Error(packet.error);
