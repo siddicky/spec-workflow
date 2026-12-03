@@ -145,7 +145,13 @@ test("P-1.1 create_impl_run with routing live and no menu shows mode live and th
   assert.deepEqual(saved.routing.decisions, []);
   assert.equal(saved.attester_model, "gpt-6.2-sol");
   assert.deepEqual(saved.stakes_lines, ["- SPEC_STAKES_MARKER first line", "- SPEC_STAKES_MARKER second line"]);
-  assert.match(await attestCommand(out.run_id), / task --read-only --model 'gpt-6\.2-sol' --effort low /);
+  // plan step 4: the attest command carries the routed pair of the stored attester decision, not a fixed effort
+  const cmd = await attestCommand(out.run_id);
+  const attesterDecisions = read(out.state_file).routing.decisions.filter((d) => d.point === "attester");
+  assert.equal(attesterDecisions.length, 1, "one attester decision is stored");
+  const argv = / task --read-only --model ('[^']*') --effort (\S+) /.exec(cmd);
+  assert.ok(argv, `the attest command names --model and --effort: ${cmd}`);
+  assert.deepEqual({ model: argv[1], effort: argv[2] }, { model: `'${attesterDecisions[0].ran.model}'`, effort: attesterDecisions[0].ran.effort });
   // the kill switch changes the mode shown, not the saved mode
   process.env.SPEC_ROUTING = "off";
   assert.deepEqual({ mode: status(out.run_id).routing.mode, reason: status(out.run_id).routing.mode_reason }, { mode: "off", reason: "kill switch" });
