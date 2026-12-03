@@ -13,14 +13,20 @@
 //     Options may appear anywhere after <model-dir>. With --commit no tracker file is read: the spec <slug>.md must be approved
 //     (line 2 `> Status: APPROVED by user`) and each commit an ancestor of its repo's HEAD; a bare --commit binds the repo that
 //     holds <specs-dir>, <alias>=<sha> a repo of the nearest workspace (.spec-workspace.json). result.json records bound_by
-//     `commit` or `build`. --check, --approve-property and --run-replay are parsed and kept, and change nothing yet.
+//     `commit` or `build`. --check refuses when <model-dir> has no Coverage.json and no earlier attempt recorded coverage;
+//     otherwise it is a recording like any other. An input that is there but cannot be read (the tracker, the spec, the workspace
+//     marker, a model file, Coverage.json, an earlier attempt's result.json) is never a refusal: the attempt is blocked with it.
+//     --approve-property and --run-replay are parsed and kept, and change nothing yet.
+//     A Coverage.json in <model-dir> (guard-maintain.mjs) is read with the model: its drift report decides `stale`, and
+//     result.json.coverage records its state ({repos, items}), the report lines and the new writers (null without Coverage.json).
 //     <fix-slug> defaults to <slug>-ki-<n>. The checker runs with pin id P-<n>.1 on <model-dir> as given.
 //
 // Result of an attempt (exit code):
 //   pass     the checker is pinned, the model, revision and runner evidence agree, the runner said holds           0
 //   failed   the same, and the runner said VIOLATED (the counterexample trace is recorded)                          1
-//   blocked  one reason, the first that fails: model content, revision, consistency, checker, the runner's reason  2
-//   refused  usage error, unreadable tracker, no closed `complete` build of the slug, missing known-issues file or
+//   blocked  one reason, the first that fails: model content, coverage, revision, consistency, checker, the runner's reason  2
+//   stale    the drift report of Coverage.json has a finding: the checker is not run                              4
+//   refused  usage error, missing, directory or non-JSON tracker, no closed `complete` build of the slug, missing known-issues file or
 //            entry: nothing is written, no attempt dir                                                              3
 //   not recorded  the publication lock cannot be taken, or the write-ahead fails (a guards-file or known-issues read, validation
 //            or write fault): no attempt dir is created and exit 2 prints
@@ -39,6 +45,7 @@ import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import { ALIAS_RE, WorkspaceError, findWorkspace, workspaceRepos } from "../../../review-tracker/server/workspace.mjs";
+import { driftReport, readCoverage } from "./guard-maintain.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const RUNNER = path.join(HERE, "tlc-check.sh");
@@ -75,7 +82,12 @@ function seamStep(name) {
 // The build: the last run in the tracker file for this slug must be closed with outcome `complete`.
 function checkBuild(trackerFile, slug) {
   let raw;
-  try { raw = fs.readFileSync(trackerFile, "utf8"); } catch { refuse(`cannot read the tracker file ${trackerFile}`); }
+  try { raw = fs.readFileSync(trackerFile, "utf8"); } catch (err) {
+    // a tracker file that is there but cannot be read: the build is not known, and the attempt is recorded as blocked with the reason.
+    // A path that names no file (missing, or a directory) is a bad argument: a refusal.
+    if (err?.code !== "ENOENT" && err?.code !== "EISDIR") return { unreadable: unreadable(path.basename(trackerFile), err) };
+    refuse(`cannot read the tracker file ${trackerFile}`);
+  }
   let doc;
   try { doc = JSON.parse(raw); } catch { refuse(`the tracker file ${trackerFile} is not JSON`); }
   const runs = Array.isArray(doc) ? doc : Array.isArray(doc?.runs) ? doc.runs : [doc];
@@ -170,12 +182,12 @@ function ruleDefinition(tlaLines, name) {
 const invariantNames = (cfgText) => cfgDirectives(cfgText).filter((d) => d.kw === "INVARIANT" || d.kw === "INVARIANTS").flatMap((d) => d.names);
 
 function modelWords(modelDir) {
-  const cfg = fs.readFileSync(path.join(modelDir, "Normal.cfg"), "utf8");
+  const cfg = readModelFile(modelDir, "Normal.cfg", "utf8");
   const dirs = cfgDirectives(cfg);
   const names = invariantNames(cfg);
   // the bounds: every directive of Normal.cfg that is not a rule and not the spec wiring
   const bounds = dirs.filter((d) => /^CONSTANTS?$|^CONSTRAINTS?$|^ACTION_CONSTRAINTS?$/.test(d.kw)).flatMap((d) => d.lines);
-  const tla = fs.readFileSync(path.join(modelDir, "Rules.tla"), "utf8").split(/\r?\n/);
+  const tla = readModelFile(modelDir, "Rules.tla", "utf8").split(/\r?\n/);
   const rules = names.map((name) => {
     const body = ruleDefinition(tla, name);
     return body ? `${name}: ${body.map((l) => l.trim()).join(" ")}` : name;
@@ -211,14 +223,16 @@ function readAttempts(entryDir, slug, id, faults = null) {
   try { names = fs.readdirSync(entryDir); } catch (err) { if (err.code !== "ENOENT") throw err; }
   return orderAttempts(names).map((attempt) => {
     let text;
+    let missing = false;
     try { text = fs.readFileSync(path.join(entryDir, attempt, "result.json"), "utf8"); } catch (err) {
-      if (faults && err?.code !== "ENOENT") faults.push({ attempt, err });
+      if (err?.code === "ENOENT") missing = true;
+      else if (faults) faults.push({ attempt, err });
     }
     try {
       const doc = JSON.parse(text);
-      if (doc && typeof doc === "object" && ["pass", "failed", "blocked"].includes(doc.outcome)) return { ...doc, attempt };
+      if (doc && typeof doc === "object" && ["pass", "failed", "blocked", "stale"].includes(doc.outcome)) return { ...doc, attempt };
     } catch { /* unreadable, below */ }
-    return { entry: id, slug, attempt, outcome: "blocked", reason: UNREADABLE, date: attemptDate(attempt), unreadable: true };
+    return { entry: id, slug, attempt, outcome: "blocked", reason: UNREADABLE, date: attemptDate(attempt), unreadable: true, ...(missing ? { missing } : {}) };
   });
 }
 
@@ -229,13 +243,15 @@ const obj = (v) => (v && typeof v === "object" && !Array.isArray(v) ? v : {});
 const inline = (v) => String(v).replace(/[\r\n\v\f\u0085\u2028\u2029]+/g, " ");
 const validDate = (d) => (typeof d === "string" && /^\d{4}-\d{2}-\d{2}$/.test(d) ? d : null);
 
-// the parts of an attempt that bind its result to what was checked; the repos are keyed by alias, never by position
+// the parts of an attempt that bind its result to what was checked; the repos are keyed by alias, never by position, and the
+// covered code by `repo:path:symbol` (its hash at HEAD), so a pass under other covered code is not the same binding
 const bindingOf = (a) => ({
   repos: new Map(list(a.repos).map((r) => [obj(r).alias ?? null, [obj(r).build_head ?? null, obj(r).head ?? null]])),
   model_digest: a.model_digest ?? null,
   configs: a.configs ?? null,
   checker: a.checker ?? null,
   property: obj(a.property).sha256 ?? null,
+  coverage: new Map(list(obj(a.coverage).items).map(obj).map((i) => [`${i.repo}:${i.path}:${i.symbol}`, i.head_sha256 ?? null])),
 });
 const sameBinding = (a, b) => isDeepStrictEqual(bindingOf(a), bindingOf(b));
 
@@ -266,7 +282,7 @@ export function renderSection(id, attempts) {
   out.push(...(bounds.length ? bounds.map((b) => `  - \`${inline(b)}\``) : ["  - (none)"]));
   out.push("- Checks: safety invariant(s) within the stated bounds; a pass does not establish liveness");
   out.push(`- Current result: ${last.outcome}`);
-  if (last.outcome === "blocked") out.push(`- Reason: ${shown(last.reason, "(none recorded)")}`);
+  if (last.outcome === "blocked" || last.outcome === "stale") out.push(`- Reason: ${shown(last.reason, "(none recorded)")}`);
   out.push(`- Date: ${shown(last.date, "unknown")}`);
   out.push("- Binding:");
   const repos = list(last.repos).map(obj);
@@ -286,6 +302,7 @@ export function renderSection(id, attempts) {
   const controls = list(last.negative_controls).map(obj);
   out.push(...(controls.length ? controls.map((n) => `  - ${shown(n.rule)} <- ${shown(n.config)} (constant ${shown(n.constant)})`) : ["  - (none)"]));
   out.push(`- Evidence: ${shown(last.slug)}.guards.evidence/${id}/${last.attempt}`);
+  out.push(...coverageLines(last.coverage));
   if (last.outcome === "failed") out.push("- Trace:", "", fence(defuse(last.trace ?? "(the checker printed no trace)")));
   const earlier = attempts.slice(0, -1);
   if (!earlier.length) out.push("- History: none");
@@ -299,14 +316,41 @@ export function renderSection(id, attempts) {
   return `${out.join("\n")}\n\n`;
 }
 
-// the Status the entry's attempts leave: a pass or a failure is the latest attempt's own; a blocked attempt demotes a `guarded`
-// Status and leaves any other Status as it was
+// The section's coverage lines from an attempt's recorded coverage (result.json.coverage): null or absent when the guard declares
+// none. Pure: it reads only the recorded object.
+function coverageLines(coverage) {
+  if (coverage === null || coverage === undefined) return ["- Coverage: none declared; drift not detected"];
+  const c = obj(coverage);
+  const out = ["- Coverage:"];
+  if (c.reason) out.push(`  - not evaluated: ${inline(c.reason)}`);
+  const short = (v) => (typeof v === "string" && v ? inline(v.slice(0, 8)) : "none");
+  for (const [alias, r] of Object.entries(obj(c.repos))) out.push(`  - ${inline(alias)} synced ${short(obj(r).synced)} HEAD ${short(obj(r).head)}`);
+  for (const i of list(c.items).map(obj)) {
+    const where = `${shown(i.head_path ?? i.path)}${i.head_line ? `:${inline(i.head_line)}` : ""}`;
+    const state = i.drift === null || i.drift === undefined ? "current"
+      : i.drift === "changed" && i.renamed_from ? `changed (renamed from ${inline(i.renamed_from)})` : inline(i.drift);
+    out.push(`  - ${shown(i.repo)} ${where} ${shown(i.symbol)} ${state}`);
+  }
+  for (const w of list(c.new_writers).map(obj)) out.push(`  - new writer ${shown(w.repo)} ${shown(w.path)}:${shown(w.line)}`);
+  return out;
+}
+
+// the Status the entry's attempts leave: a pass or a failure is the latest attempt's own; a stale attempt turns `guarded`, `guard
+// blocked <d> (last pass <p>)` and `guard stale <d> (last pass <p>)` into `guard stale <date> (last pass <p>)`; a blocked attempt
+// demotes a `guarded` Status; any other Status stays as it was
 export function nextStatus(currentStatus, attempts, fixSlug) {
   const last = attempts[attempts.length - 1];
   if (!last) return currentStatus;
   const date = validDate(last.date) ?? attemptDate(last.attempt) ?? "unknown";
   if (last.outcome === "pass") return `guarded ${date}`;
   if (last.outcome === "failed") return `guard failed ${date}: ${fixSlug}`;
+  if (last.outcome === "stale") {
+    const was = currentStatus.startsWith("guarded ") ? currentStatus.slice("guarded ".length).trim()
+      : /^guard (?:blocked|stale) \S+ \(last pass ([^)]*)\)$/.exec(currentStatus)?.[1];
+    if (was === undefined) return currentStatus;
+    const pass = attempts.filter((a) => a.outcome === "pass" && validDate(a.date)).at(-1);
+    return `guard stale ${date} (last pass ${pass ? pass.date : was})`;
+  }
   if (!currentStatus.startsWith("guarded ")) return currentStatus;
   const pass = attempts.filter((a) => a.outcome === "pass" && validDate(a.date)).at(-1);
   const lastPass = pass ? pass.date : currentStatus.slice("guarded ".length).trim();
@@ -563,6 +607,16 @@ function createAttemptDir(entryDir, now) {
 
 // an error's own words (an fs error's message names its code)
 const errText = (err) => err?.message ?? err?.code ?? String(err);
+
+// The one rule for an input file of a recording (the tracker, the spec, every file of the model dir, Coverage.json, the entry's
+// attempt records): when it is there but cannot be read, the attempt is blocked with `<name> cannot be read: <code>` (the code, not the
+// message, so the reason does not depend on the path), the runner is not called and a `guarded` Status is demoted. Only ENOENT keeps
+// the meaning "missing" that each input already has.
+const unreadable = (name, err) => `${name} cannot be read: ${err?.code ?? errText(err)}`;
+class InputUnreadable extends Error {}
+const readModelFile = (modelDir, name, encoding) => {
+  try { return fs.readFileSync(path.join(modelDir, name), encoding); } catch (err) { throw new InputUnreadable(unreadable(name, err)); }
+};
 const writeNew = (file, data) => fs.writeFileSync(file, data, { flag: "wx" });
 
 // ---- the model: content and digest ----
@@ -580,17 +634,30 @@ const readIfPresent = (file) => { try { return fs.readFileSync(file, "utf8"); } 
 // [{path, sha256}] of every regular file under the model dir, sorted by path. A symlink to a regular file is hashed by
 // its target's bytes and carries its link text ({path, sha256, link}); any other symlink (a dir, a broken link) is listed
 // with sha256 null, which checkModel blocks.
+// Outside strict mode a read error never throws: the entry (a file, or a dir whose listing failed; "." is the model dir itself) is
+// listed with sha256 null and its error code as `unreadable`, which checkModel blocks. Strict mode (the guarded region) throws.
 function digestDir(dir, strict = false) {
   const out = [];
+  const fault = (r, err) => {
+    if (strict) throw err;
+    out.push({ path: r, sha256: null, unreadable: err?.code ?? errText(err) });
+  };
   const walk = (rel) => {
-    for (const e of fs.readdirSync(path.join(dir, rel), { withFileTypes: true })) {
+    let entries;
+    try { entries = fs.readdirSync(path.join(dir, rel), { withFileTypes: true }); } catch (err) { fault(rel || ".", err); return; }
+    for (const e of entries) {
       const r = rel ? `${rel}/${e.name}` : e.name;
       const full = path.join(dir, r);
-      if (e.isSymbolicLink()) {
-        const link = fs.readlinkSync(full);
-        out.push({ path: r, sha256: isFile(full, strict) ? sha256(fs.readFileSync(full)) : null, link });
-      } else if (e.isDirectory()) walk(r);
-      else if (e.isFile()) out.push({ path: r, sha256: sha256(fs.readFileSync(full)) });
+      try {
+        if (e.isSymbolicLink()) {
+          const link = fs.readlinkSync(full);
+          // a link loop (ELOOP) is a link that does not resolve, like a dangling one; any other stat error is unreadable
+          let target = false;
+          try { target = isFile(full, true); } catch (err) { if (strict || err?.code !== "ELOOP") throw err; }
+          out.push({ path: r, sha256: target ? sha256(fs.readFileSync(full)) : null, link });
+        } else if (e.isDirectory()) walk(r);
+        else if (e.isFile()) out.push({ path: r, sha256: sha256(fs.readFileSync(full)) });
+      } catch (err) { fault(r, err); }
     }
   };
   walk("");
@@ -614,21 +681,34 @@ function parseProperty(text) {
 
 // the content check of the model dir: { reason } when blocked, else { names, property }
 function checkModel(modelDir) {
-  if (!isDir(modelDir)) return { reason: `model directory ${modelDir} not found` };
-  for (const f of ["Rules.tla", "Normal.cfg", "Broken.cfg", "Property.md"]) {
-    if (!isFile(path.join(modelDir, f))) return { reason: `${f} not found in the model directory` };
+  try { return checkModelContent(modelDir); } catch (err) {
+    if (err instanceof InputUnreadable) return { reason: err.message, unreadable: true };
+    throw err;
   }
-  const unresolved = digestDir(modelDir).find((e) => e.sha256 === null);
+}
+// a stat that fails for any reason but absence is an unreadable input, never "not found"
+const probe = (name, f, kind) => {
+  try { return statOrNull(f)?.[kind]() ?? false; } catch (err) { throw new InputUnreadable(unreadable(name, err)); }
+};
+function checkModelContent(modelDir) {
+  if (!probe(`model directory ${modelDir}`, modelDir, "isDirectory")) return { reason: `model directory ${modelDir} not found` };
+  const digest = digestDir(modelDir);
+  const bad = digest.find((e) => e.unreadable);
+  if (bad) return { reason: `${bad.path === "." ? `model directory ${modelDir}` : bad.path} cannot be read: ${bad.unreadable}`, unreadable: true };
+  for (const f of ["Rules.tla", "Normal.cfg", "Broken.cfg", "Property.md"]) {
+    if (!probe(f, path.join(modelDir, f), "isFile")) return { reason: `${f} not found in the model directory` };
+  }
+  const unresolved = digest.find((e) => e.sha256 === null);
   if (unresolved) return { reason: `model entry ${unresolved.path} is a symlink that does not resolve to a regular file` };
-  const names = invariantNames(fs.readFileSync(path.join(modelDir, "Normal.cfg"), "utf8"));
-  const propText = fs.readFileSync(path.join(modelDir, "Property.md"));
+  const names = invariantNames(readModelFile(modelDir, "Normal.cfg", "utf8"));
+  const propText = readModelFile(modelDir, "Property.md");
   const prop = parseProperty(propText.toString("utf8"));
   for (const r of prop.rules) if (!names.includes(r)) return { reason: `Property.md names ${r}, which Normal.cfg does not list` };
   for (const r of names) if (!prop.rules.includes(r)) return { reason: `Normal.cfg names ${r}, which Property.md does not list` };
   if (!prop.sentence) return { reason: "Property.md lacks sentence" };
   if (!prop.bounds) return { reason: "Property.md lacks Bounds" };
   if (!prop.assumptions) return { reason: "Property.md lacks Assumptions" };
-  const tla = fs.readFileSync(path.join(modelDir, "Rules.tla"), "utf8").split(/\r?\n/);
+  const tla = readModelFile(modelDir, "Rules.tla", "utf8").split(/\r?\n/);
   const rules = [];
   for (const name of names) {
     const body = ruleDefinition(tla, name);
@@ -639,11 +719,16 @@ function checkModel(modelDir) {
   return { names, property: { sha256: sha256(propText), sentence: prop.sentence, rules } };
 }
 
-const configHashes = (modelDir) => {
+// Only called inside the guarded region: no stat or read error is swallowed, except on an attempt already blocked because an input
+// cannot be read: there a config that cannot be read is recorded with hash null and the input's reason stands alone.
+const configHashes = (modelDir, strict = true) => {
   const out = {};
-  if (!isDir(modelDir, true)) return out;   // only called inside the guarded region: no stat error is swallowed
-  for (const f of fs.readdirSync(modelDir).sort()) {
-    if ((f === "Normal.cfg" || /^Broken.*\.cfg$/.test(f)) && isFile(path.join(modelDir, f), true)) out[f] = sha256(fs.readFileSync(path.join(modelDir, f)));
+  const tolerate = (fn, fallback) => { try { return fn(); } catch (err) { if (strict) throw err; return fallback; } };
+  if (!tolerate(() => isDir(modelDir, true), false)) return out;
+  for (const f of tolerate(() => fs.readdirSync(modelDir), []).sort()) {
+    if ((f === "Normal.cfg" || /^Broken.*\.cfg$/.test(f)) && tolerate(() => isFile(path.join(modelDir, f), true), false)) {
+      out[f] = tolerate(() => sha256(fs.readFileSync(path.join(modelDir, f))), null);
+    }
   }
   return out;
 };
@@ -689,6 +774,7 @@ function inspectRepo(r) {
 
 // the revision check over every member in order: { repos, reason }
 function checkRevision(run) {
+  if (run.unreadable) return { repos: [], reason: run.unreadable };   // the build itself is not known
   const members = runRepos(run).map(inspectRepo);
   const solo = members.length === 1 && members[0].alias === null;
   // a workspace run that lists no member binds the attempt to no revision at all
@@ -853,12 +939,27 @@ function parseArgs(argv) {
 // The aliases of the nearest workspace at or above dir, as a null-prototype map (alias -> repo root), or null when there is no
 // workspace. Every workspace input (the marker's shape, its id and repos map, child repo discovery, overrides) goes through the
 // shared resolver (review-tracker/server/workspace.mjs), so the recorder accepts exactly the workspaces and aliases it accepts;
-// its WorkspaceError is a refusal, raised before anything is written or locked.
+// its WorkspaceError is a refusal, raised before anything is written or locked. A marker that is there but cannot be read (an I/O
+// error, not bad content) is an unreadable input: its reason is returned in `unreadable`, and the attempt is blocked with it.
+// Returns { aliases, unreadable }: aliases is null without a workspace (or with an unreadable marker), unreadable null or the reason.
 function workspaceAliases(dir) {
   try {
     const root = findWorkspace(dir);
-    if (root === null) return null;
-    return Object.assign(Object.create(null), workspaceRepos(root));
+    if (root === null) return { aliases: null, unreadable: null };
+    const marker = path.join(root, ".spec-workspace.json");
+    try { fs.readFileSync(marker); } catch (err) {
+      if (err?.code && err.code !== "ENOENT") return { aliases: null, unreadable: unreadable(".spec-workspace.json", err) };
+    }
+    try {
+      return { aliases: Object.assign(Object.create(null), workspaceRepos(root)), unreadable: null };
+    } catch (err) {
+      // the resolver's own read of the marker failed with an I/O error (its WorkspaceError carries the errno code): an unreadable
+      // input, never a refusal. Bad content (no errno code) stays the resolver's refusal.
+      const io = err instanceof WorkspaceError && err.message.startsWith(`${marker} is not readable JSON (`)
+        ? /\((E[A-Z0-9]+)\)$/.exec(err.message) : null;
+      if (io) return { aliases: null, unreadable: unreadable(".spec-workspace.json", { code: io[1] }) };
+      throw err;
+    }
   } catch (err) {
     if (err instanceof WorkspaceError) refuse(err.message);
     throw err;
@@ -878,15 +979,25 @@ function resolveCommit(repo, sha, given, where) {
 // ({ repo, final_head } or { repos: {alias: {path}}, final_heads }), so the revision check and the binding are unchanged.
 function commitRun(specsDir, slug, commits) {
   let spec = null;
-  try { spec = fs.readFileSync(path.join(specsDir, `${slug}.md`), "utf8"); } catch { /* missing: not approved */ }
-  if (spec === null || !(spec.split("\n")[1] ?? "").startsWith("> Status: APPROVED by user")) refuse(`the spec of ${slug} is not approved`);
+  let specReason = null;   // a spec that is there but cannot be read: the attempt is blocked with the reason (missing: not approved)
+  try { spec = fs.readFileSync(path.join(specsDir, `${slug}.md`), "utf8"); } catch (err) {
+    if (err?.code !== "ENOENT") specReason = unreadable(`${slug}.md`, err);
+  }
+  if (specReason === null && (spec === null || !(spec.split("\n")[1] ?? "").startsWith("> Status: APPROVED by user"))) refuse(`the spec of ${slug} is not approved`);
+  const run = commitRunRepos(specsDir, commits);
+  if (specReason !== null) run.unreadable = specReason;
+  return run;
+}
+function commitRunRepos(specsDir, commits) {
   if (commits[0].alias === null) {
     const top = git(path.resolve(specsDir), ["rev-parse", "--show-toplevel"]);
     if (top.status !== 0) refuse(`${specsDir} is not in a git repository`);
     const repo = top.stdout.trim();
     return { repo, final_head: resolveCommit(repo, commits[0].sha, commits[0].given, repo) };
   }
-  const aliases = workspaceAliases(specsDir);
+  const ws = workspaceAliases(specsDir);
+  if (ws.unreadable !== null) return { unreadable: ws.unreadable };   // the repos are not known: the attempt is blocked (checkRevision)
+  const { aliases } = ws;
   // null-prototype: an alias such as __proto__ is an own key that round-trips with its commit
   const repos = Object.create(null);
   const final_heads = Object.create(null);
@@ -909,16 +1020,24 @@ function main(argv) {
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(slug)) refuse(`not a slug: ${slug}`);
   const fixSlug = fixArg ?? `${slug}-ki-${km[1]}`;
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(fixSlug)) refuse(`not a slug: ${fixSlug}`);
-  void options;   // --check, --approve-property and --run-replay are parsed and kept; later steps give them meaning
+  void options.approveProperty;   // --approve-property and --run-replay are parsed and kept; later steps give them meaning
 
   const run = commits.length ? commitRun(specsDir, slug, commits) : checkBuild(trackerFile, slug);
   const boundBy = commits.length ? "commit" : "build";
   const kiFile = path.join(specsDir, `${slug}.known-issues.md`);
-  let kiText;
-  try { kiText = fs.readFileSync(kiFile, "utf8"); } catch { refuse(`cannot read ${kiFile}`); }
-  const kiLines = kiText.split("\n");
-  const row = findRow(kiLines, id);
-  withStatus(kiLines[row], "open");   // a row with no Status cell is a refusal, before anything is written
+  // a known-issues file that is not there is a refusal; one that is there but cannot be read (an I/O error) is an unreadable input:
+  // the recording goes on and the attempt is blocked with the read error (the write-ahead reads it again under the lock)
+  let kiText = null;
+  let kiReason = null;
+  try { kiText = fs.readFileSync(kiFile, "utf8"); } catch (err) {
+    if (err?.code === "ENOENT" || err?.code === "EISDIR" || !err?.code) refuse(`cannot read ${kiFile}`);
+    kiReason = unreadable(path.basename(kiFile), err);
+  }
+  if (kiText !== null) {
+    const kiLines = kiText.split("\n");
+    const row = findRow(kiLines, id);
+    withStatus(kiLines[row], "open");   // a row with no Status cell is a refusal, before anything is written
+  }
 
   const now = attemptClock();
   const entryDir = path.join(specsDir, `${slug}.guards.evidence`, id);
@@ -927,10 +1046,31 @@ function main(argv) {
   const pin = `P-${km[1]}.1`;
   // 1. model content, 2. revision: read-only, and taken before the recorder writes anything of its own into the specs dir (the lock,
   // the write-ahead), so the revision's specs_changes list what the checkout held before this recording
-  const model = checkModel(modelDir);
+  // an input that cannot be read (the tracker or the spec here; a model file in model.reason) blocks the attempt with its reason
+  const inputReason = run.unreadable ?? kiReason;
+  let model = checkModel(modelDir);
   const revision = checkRevision(run);
-  const modelBefore = isDir(modelDir) ? digestDir(modelDir) : [];
-  const words = model.reason ? { rules: [], bounds: [] } : modelWords(modelDir);
+  const modelBefore = isDir(modelDir) ? digestDir(modelDir) : [];   // never throws: an unreadable entry is listed as such
+  let words = { rules: [], bounds: [] };
+  if (!model.reason) {
+    try { words = modelWords(modelDir); } catch (err) {
+      if (!(err instanceof InputUnreadable)) throw err;
+      model = { reason: err.message, unreadable: true };
+    }
+  }
+  // 1b. the coverage (Coverage.json in the model dir, model content): read-only, before the lock
+  const coverage = coverageOf(modelDir, model, revision, inputReason);
+  // an input already found unreadable (the tracker, the spec, the known-issues file, the workspace marker or a model file) blocks the
+  // attempt with its read error; whether Coverage.json is truly absent is then not the question, so it is never a refusal here
+  if (options.check && coverage.absent && !inputReason && !model.unreadable) {
+    // a recheck needs a registry, or an earlier attempt that recorded one (then the attempt is blocked, below). A history that
+    // cannot be read in full (the entry dir, or an attempt's result.json that is there but unreadable) may hold that attempt: it is
+    // never a refusal, the recording goes on and is blocked with the read error (historyFault, below)
+    let earlier = [];
+    const faults = [];
+    try { earlier = readAttempts(entryDir, slug, id, faults); } catch { earlier = null; }
+    if (earlier !== null && !faults.length && !lastCovered(earlier) && !garbledRecord(earlier)) refuse(`--check needs Coverage.json in ${modelDir}`);
+  }
   // nothing is recorded when the lock cannot be taken or the write-ahead fails: no attempt dir, and the lock is released
   const notRecorded = (why) => {
     console.error(`guard-record: not recorded: ${why}; no attempt was recorded`);
@@ -947,7 +1087,10 @@ function main(argv) {
       if (err instanceof LockBlocked) return notRecorded(err.message);
       throw err;
     }
-    const planned = nextAttemptId(entryDir, now);   // under the lock, so it is the id createAttemptDir takes below
+    // under the lock, so it is the id createAttemptDir takes below; an entry dir that cannot be listed still gets its Status demoted
+    // by the write-ahead, which then reports why nothing was recorded
+    let planned;
+    try { planned = nextAttemptId(entryDir, now); } catch { planned = `${utcStamp(now)}-001`; }
     const wrote = writeAhead({ specsDir, slug, id, fixSlug, entryDir, planned, guardsFile });
     if (wrote.problem) return notRecorded(wrote.problem);
 
@@ -959,6 +1102,31 @@ function main(argv) {
     // failed or pass without the error that stopped its publication. ----
     const resultFile = path.join(attemptDir, "result.json");
     const history = wrote.history;   // the entry's attempts before this one, read at write-ahead under the lock
+    // an earlier attempt's result.json that is there but cannot be read is an unreadable input: this attempt is blocked with it
+    const historyFault = faultText(wrote.faults);
+    const blockedBefore = inputReason ?? historyFault;   // an unreadable input: the checker is not run, the coverage not evaluated
+    // coverage once recorded stays required: no Coverage.json on an entry whose history recorded coverage is blocked
+    if (coverage.absent && !model.reason && !blockedBefore) {
+      const covered = lastCovered(history);
+      if (covered) {
+        // named: the latest attempt whose coverage is non-null; this attempt records null coverage, so a repeated recording names
+        // the same attempt
+        coverage.reason = `Coverage.json missing; attempt ${covered.attempt} recorded coverage`;
+      } else if (options.check && garbledRecord(history)) {
+        // a recheck without a registry over a record that is there but cannot be parsed: whether it recorded coverage is not known
+        coverage.reason = `Coverage.json missing; attempt ${garbledRecord(history).attempt} record cannot be read, so whether it recorded coverage is not known`;
+      }
+    }
+    // null without Coverage.json (also when its absence blocks the attempt)
+    const coverageRecord = coverage.absent ? null : {
+      ...(coverage.reason ? { reason: coverage.reason } : {}),
+      repos: coverage.state?.repos ?? {},
+      items: coverage.state?.items ?? [],
+      report: coverage.lines ?? [],
+      new_writers: coverage.writers ?? [],
+    };
+    // any drift finding: the attempt is stale and the checker is not run
+    const drifted = !blockedBefore && !model.reason && !coverage.reason && (coverage.lines?.length ?? 0) > 0;
     const date = today();
     let runner = null;
     let parsed = null;
@@ -1012,6 +1180,7 @@ function main(argv) {
         model: modelBefore,
         model_digest: sha256(JSON.stringify(modelBefore)),
         configs: configs ?? {},
+        coverage: coverageRecord,
         checker,
         property: model.property ?? null,
         rule_text: words.rules,
@@ -1055,7 +1224,7 @@ function main(argv) {
     const settleBlocked = (err) => {
       if (!inputsRead) readInputs();   // still before result.json is saved
       const why = errText(err);
-      const was = outcome === "blocked" ? reason : null;
+      const was = outcome === "blocked" || outcome === "stale" ? reason : null;
       reason = was ? `${why}; ${was}` : parsed?.outcome_line ? `${why}; the checker's own line was: ${parsed.outcome_line}` : why;
       outcome = "blocked";
       if (configs === null) {
@@ -1110,7 +1279,7 @@ function main(argv) {
 
     let pub;   // what the publication returned; the report below reads it after the guarded region has closed
     try {
-      if (!model.reason) {
+      if (!blockedBefore && !model.reason && !coverage.reason && !drifted) {
         const evDir = path.resolve(attemptDir, "tlc");
         fs.mkdirSync(evDir);
         const r = spawnSync("sh", [RUNNER, pin, modelDir], { encoding: "buffer", maxBuffer: 256 * 1024 * 1024, env: { ...process.env, TLC_EVIDENCE_DIR: evDir } });
@@ -1127,17 +1296,24 @@ function main(argv) {
         else if (JSON.stringify(digestDir(modelDir, true)) !== JSON.stringify(modelBefore)) consistency = "the model changed during the check";
       }
 
-      // 4. checker (a holds or VIOLATED result only), 5. the runner's own NOT CHECKED reason
-      reason = model.reason ?? revision.reason ?? consistency;
-      if (!reason && parsed.outcome !== "NOT CHECKED" && !(parsed.identity.once && parsed.identity.pinned && parsed.identity.mode !== "custom")) reason = "unpinned checker";
-      if (!reason && parsed.outcome === "NOT CHECKED") reason = parsed.reason || "NOT CHECKED";
-      outcome = reason ? "blocked" : parsed.outcome === "holds" ? "pass" : "failed";
+      // 1b. the coverage's own reason (model content), then drift: stale; 4. checker (a holds or VIOLATED result only), 5. the
+      // runner's own NOT CHECKED reason
+      reason = blockedBefore ?? model.reason ?? coverage.reason ?? null;
+      if (!reason && drifted) {
+        outcome = "stale";
+        reason = `covered code changed: ${coverage.lines.join("; ")}`;
+      } else {
+        reason = reason ?? revision.reason ?? consistency;
+        if (!reason && parsed.outcome !== "NOT CHECKED" && !(parsed.identity.once && parsed.identity.pinned && parsed.identity.mode !== "custom")) reason = "unpinned checker";
+        if (!reason && parsed.outcome === "NOT CHECKED") reason = parsed.reason || "NOT CHECKED";
+        outcome = reason ? "blocked" : parsed.outcome === "holds" ? "pass" : "failed";
+      }
 
       readInputs();
-      configs = configHashes(modelDir);
+      configs = configHashes(modelDir, !(blockedBefore || model.unreadable));   // lenient only on an attempt blocked by an unreadable input
       writeNew(resultFile, resultText());   // a new file in a new attempt dir
       savedPass = outcome === "pass";
-      if (outcome === "blocked") console.error(`guard-record: ${id} blocked: ${reason}`);
+      if (outcome === "blocked" || outcome === "stale") console.error(`guard-record: ${id} ${outcome}: ${reason}`);
       if (kiLines === null) return 2;   // the attempt is saved as blocked with the read error; the write-ahead's demotion stands
 
       // the section, the Status and the fix slug come from every attempt of the entry (the latest one decides), never from this
@@ -1146,7 +1322,9 @@ function main(argv) {
       // the section, so a crash before it leaves the write-ahead's non-pass Status.
       const faults = [];
       const attempts = readAttempts(entryDir, slug, id, faults);
-      if (faults.length) throw new Error(`attempt record cannot be read: ${faults.map((f) => `${f.attempt}: ${errText(f.err)}`).join("; ")}`);
+      // a read error this attempt is not already blocked by is raised; the one it records is published with the unreadable stand-in
+      const fault = faultText(faults);
+      if (fault !== null && fault !== historyFault) throw new Error(fault);
       const recorded = attempts.at(-1)?.fix_slug;
       const fix = typeof recorded === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(recorded) ? recorded : fixSlug;
       // a faulty guards file publishes nothing (the Status still goes); otherwise the text proved above is the one written into
@@ -1160,10 +1338,43 @@ function main(argv) {
     seamStep("after-publication");
     console.log(`guard-record: ${id} ${outcome}; Status: ${pub.status}; ${pub.published ? `section in ${guardsFile}` : "no section published"}; attempt ${attemptDir}`);
     seamStep("after-report");
-    return outcome === "pass" ? 0 : outcome === "failed" ? 1 : 2;
+    return outcome === "pass" ? 0 : outcome === "failed" ? 1 : outcome === "stale" ? 4 : 2;
   } finally {
     if (holder !== null) releaseLock(lockFile, holder);
   }
+}
+
+// the reason for attempt records that are there but cannot be read (readAttempts' faults), or null when there are none; it carries
+// each error's own words, as the guarded region's handler always has, and both places that build it read the same paths
+const faultText = (faults) => (faults?.length ? `attempt record cannot be read: ${faults.map((f) => `${f.attempt}: ${errText(f.err)}`).join("; ")}` : null);
+
+// the latest attempt whose result.json is there but holds no readable record (not JSON, no outcome), or null
+const garbledRecord = (attempts) => attempts.filter((a) => a.unreadable && !a.missing).at(-1) ?? null;
+
+// the latest attempt of a history that recorded coverage (a non-null result.json.coverage), or null
+const lastCovered = (attempts) => attempts.filter((a) => a.coverage !== null && a.coverage !== undefined).at(-1) ?? null;
+
+// The coverage of a recording, read-only and before the lock: { absent: true } without Coverage.json; { reason } when Coverage.json,
+// its state or its drift report cannot be had (the attempt is blocked with it); else { state, lines, writers } from driftReport.
+// The aliases map to the run's repos (the alias-null repo is `repo`) at the HEAD the revision check read. A model that is blocked
+// on its own content is not evaluated, but a Coverage.json in it is still recorded as declared.
+function coverageOf(modelDir, model, revision, inputReason = null) {
+  const read = readCoverage(modelDir);
+  if (read.absent) return { absent: true };
+  if (read.reason) return { reason: read.reason };
+  if (inputReason) return { reason: inputReason };   // the build is not known: the coverage is not evaluated
+  if (model.reason) return { reason: "the model is blocked" };
+  const repoPaths = Object.create(null);
+  const head = Object.create(null);
+  for (const r of revision.repos) {
+    const alias = r.alias ?? "repo";
+    if (r.path) repoPaths[alias] = r.path;
+    if (r.head) head[alias] = r.head;
+  }
+  let report;
+  try { report = driftReport(read.coverage, repoPaths, { head }); } catch (err) { return { reason: `Coverage.json cannot be evaluated: ${errText(err)}` }; }
+  if (report.reason) return { reason: report.reason };
+  return { state: report.state, lines: report.lines, writers: report.writers };
 }
 
 // The write-ahead (step 2 of one recording), under the lock, before any attempt dir exists. The Status first: it is derived from the
@@ -1175,8 +1386,18 @@ function writeAhead({ specsDir, slug, id, fixSlug, entryDir, planned, guardsFile
   const kiFile = path.join(specsDir, `${slug}.known-issues.md`);
   let history;
   let pending;
+  let historyReason = null;
+  const faults = [];   // attempt records that are there but cannot be read: the attempt is blocked with them (main)
+  let layoutError = null;
   try {
-    history = readAttempts(entryDir, slug, id);
+    // an entry dir that cannot be listed: the Status is still demoted (from the pending attempt alone), then nothing is recorded.
+    // A path component that is a file (ENOTDIR: the evidence layout is broken, not an input) is an internal error, raised after
+    // the demotion.
+    try { history = readAttempts(entryDir, slug, id, faults); } catch (err) {
+      history = [];
+      if (err?.code === "ENOTDIR") layoutError = err;
+      else historyReason = unreadable(path.relative(specsDir, entryDir), err);
+    }
     pending = {
       entry: id,
       slug,
@@ -1197,6 +1418,8 @@ function writeAhead({ specsDir, slug, id, fixSlug, entryDir, planned, guardsFile
   } catch (err) {
     return { problem: `${path.basename(kiFile)} cannot be updated: ${errText(err)}` };
   }
+  if (layoutError) throw layoutError;
+  if (historyReason) return { problem: historyReason };
   let guardsText = null;
   try {
     guardsText = readIfPresent(guardsFile);   // only ENOENT reads as absent; any other error is a reason nothing is recorded
@@ -1215,7 +1438,7 @@ function writeAhead({ specsDir, slug, id, fixSlug, entryDir, planned, guardsFile
   } catch (err) {
     return { problem: errText(err) };
   }
-  return { problem: null, history };
+  return { problem: null, history, faults };
 }
 
 // Builds the section and the Status from the entry's attempts (oldest first), then writes them. Both are built before either is

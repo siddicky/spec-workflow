@@ -210,6 +210,16 @@ test("P-11.1 a tracker-bound recording records bound_by build", (t) => {
 test("P-11.1 options may come before the commit and the fix slug; --check, --approve-property and --run-replay change nothing yet", (t) => {
   const s = sandbox();
   t.after(s.done);
+  // --check needs coverage (P-2.4): a committed function f in src/fn.js, and a Coverage.json over it synced at that commit
+  fs.writeFileSync(path.join(s.repo, "src/fn.js"), ["// fn", "function f() {", "  return 1;", "}", ""].join("\n"));
+  git(s.repo, "add", "src/fn.js");
+  git(s.repo, "commit", "-q", "-m", "C");
+  const C = git(s.repo, "rev-parse", "HEAD");
+  fs.writeFileSync(path.join(s.model, "Coverage.json"), JSON.stringify({
+    schema_version: 1,
+    repos: { repo: { synced: C } },
+    items: [{ repo: "repo", path: "src/fn.js", symbol: "f", definition: "^function f\\(", lines: [2, 4] }],
+  }));
   const r = s.record(["--check", "--commit", s.A, "--approve-property", "tok", "demo-fix", "--run-replay"]);
   assertRecorded(r);
   const res = s.result();
