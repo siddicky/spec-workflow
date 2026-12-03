@@ -129,14 +129,20 @@ function episodeRow(study, episode, archiveRoot, diagnostics) {
 
   // Evaluation: the last external one for this evaluator and protocol inside the window that is bound to the current packet.
   let evaluation = null;
-  const deadline = Date.parse(study.assigned_at) + study.protocol.evaluation_window_days * 86400000;
-  const candidates = (data?.observations ?? []).filter((o) => o.kind === "evaluation" && o.source === "external" && o.data?.protocol === study.protocol.evaluation_protocol && o.data?.evaluator_id === episode.evaluator_id && Date.parse(o.recorded_at) <= deadline);
-  const chosen = candidates.at(-1);
-  if (chosen) {
+  const windowStart = Date.parse(study.assigned_at);
+  const deadline = windowStart + study.protocol.evaluation_window_days * 86400000;
+  const candidates = (data?.observations ?? []).filter((o) => {
+    if (o.kind !== "evaluation" || o.source !== "external") return false;
+    if (o.data?.protocol !== study.protocol.evaluation_protocol || o.data?.evaluator_id !== episode.evaluator_id) return false;
+    const at = Date.parse(o.recorded_at);
+    return at >= windowStart && at <= deadline;
+  });
+  for (const chosen of [...candidates].reverse()) {
     try {
       if (chosen.data.schema_version === 1) throw new Error("evaluation is schema 1: not bound to a packet");
       validateEvaluationV2(blindEpisodeV2(root, study), chosen.data);
       evaluation = chosen;
+      break;
     } catch (e) { note(`evaluation ${chosen.id}: ${e.message}`); }
   }
   const measures = evaluation ? measuresFromEvaluation(evaluation.data) : null;
