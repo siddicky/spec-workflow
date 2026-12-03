@@ -76,7 +76,8 @@ fi
 
 print -r -- "node-tests: tier $tier, ${#files} files"
 if [[ -n ${RT_NODE_VALIDATE:-} ]]; then
-  print -r -- "${(j:, :)files:t}"
+  names=(${files:t})
+  print -r -- "${(j:, :)names}"
   exit 0
 fi
 [[ $tier == all ]] && print -r -- "node-tests: --all runs the FULL node suite — run it only when explicitly required"
