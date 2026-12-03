@@ -62,7 +62,7 @@ export async function doctor({ stateDir, repo, launchRepo, executionId, deployme
 
   let entry = feature;
   if (typeof feature === "string") entry = loadMap(repo).features.find((f) => f.id === feature)?.entry;
-  if (!isObject(entry) || typeof entry.id !== "string") return fail("readiness", `feature ${JSON.stringify(typeof feature === "string" ? feature : null)} is not in the verification map`);
+  if (!isObject(entry) || typeof entry.id !== "string") return fail("readiness", "the feature is not in the verification map");
 
   // ---- (a) ownership
   const id = deployment?.deployment_id;
@@ -72,11 +72,11 @@ export async function doctor({ stateDir, repo, launchRepo, executionId, deployme
   const dir = path.join(runDir, id);
   let stored;
   try { stored = readJson(path.join(dir, "deployment.json")); }
-  catch (err) { return fail("ownership", `deployment.json is not under ${runDir}: ${err.code ?? err.message}`); }
+  catch { return fail("ownership", "deployment.json cannot be read under the execution's own directory"); }
   if (!inside(runDir, dir) || path.dirname(dir) !== runDir) return fail("ownership", "deployment.json is not under the execution's own directory");
   // the deployment the caller holds and the record on disk must both be this deployment's
   for (const [where, info] of [["the deployment", deployment], ["deployment.json", stored]]) {
-    if (info.deployment_id !== id || info.project !== project) return fail("ownership", `${where} names project ${JSON.stringify(info.project)}, not ${project}`);
+    if (info.deployment_id !== id || info.project !== project) return fail("ownership", `${where} does not name project ${project}`);
   }
   const services = Array.isArray(entry.launch?.services) ? entry.launch.services : [];
   if (!services.length) return fail("ownership", `feature ${entry.id} lists no launch.services`);
@@ -87,14 +87,14 @@ export async function doctor({ stateDir, repo, launchRepo, executionId, deployme
     if (!rows.length) return fail("ownership", `service ${service} has no container in project ${project}`);
     for (const row of rows) {
       const label = labelsOf(row)[PROJECT_LABEL];
-      if (label !== project) return fail("ownership", `container ${row.ID} of service ${service} is labelled ${PROJECT_LABEL}=${JSON.stringify(label ?? null)}, not ${project}`);
+      if (label !== project) return fail("ownership", `a container of service ${service} does not carry ${PROJECT_LABEL}=${project}`);
     }
   }
 
   // ---- (b) revision (the held deployment and the record on disk must both match)
   for (const [where, info] of [["the deployment", deployment], ["deployment.json", stored]]) {
     const head = info.source?.heads?.["."];
-    if (head !== revision) return fail("revision", `${where} was started at ${JSON.stringify(head ?? null)}, not at ${revision}`);
+    if (head !== revision) return fail("revision", `${where} was not started at ${revision}`);
   }
   let fresh;
   try { fresh = snapshot([launchRepo]); }
@@ -105,9 +105,9 @@ export async function doctor({ stateDir, repo, launchRepo, executionId, deployme
 
   // ---- (c) environment
   const approved = approvedRecipe(stateDir, repo);
-  if (!approved.approved) return fail("environment", `the environment recipe is not approved now: ${approved.detail}`);
+  if (!approved.approved) return fail("environment", `the environment recipe is not approved now (${approved.reason})`);
   for (const [where, info] of [["the deployment", deployment], ["deployment.json", stored]]) {
-    if (info.environment_sha256 !== approved.sha256) return fail("environment", `${where} was started from environment ${info.environment_sha256 ?? "none"}, the approved recipe is ${approved.sha256}`);
+    if (info.environment_sha256 !== approved.sha256) return fail("environment", `${where} was not started from the approved environment ${approved.sha256}`);
   }
 
   // ---- (d) helpers

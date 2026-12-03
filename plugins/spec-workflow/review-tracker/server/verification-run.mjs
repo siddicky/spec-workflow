@@ -30,6 +30,8 @@ const SETUP_TIMEOUT_SEC = 900;
 const RESULT_KEYS = ["name", "kind", "phase", "evidence_id", "outcome", "reason", "exit_code", "timed_out"];
 const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 const tail = (text, n = 400) => String(text ?? "").trim().split("\n").slice(-3).join(" ").slice(0, n);
+// Evidence problems end with the text of an error for a few failures (a write, a read-back, the map load): cut that tail
+const errorFree = (problem) => String(problem).replace(/^(.*? (?:cannot be read back|cannot be read|could not be written)): [\s\S]*$/, "$1");
 const real = (p) => { try { return fs.realpathSync(p); } catch { return path.resolve(p); } };
 
 // ---- classification
@@ -75,7 +77,7 @@ const stepResult = (s) => {
   for (const key of RESULT_KEYS) if (s?.[key] !== undefined) out[key] = key === "reason" ? tail(s[key], 500) : s[key];
   return out;
 };
-const phaseOf = (ok, steps, problems = []) => ({ ran: true, ok, steps: steps.map(stepResult), problems: problems.map((p) => tail(p, 500)) });
+const phaseOf = (ok, steps, problems = []) => ({ ran: true, ok, steps: steps.map(stepResult), problems: problems.map((p) => tail(errorFree(p), 500)) });
 
 const checkArgs = (id, entry, step) => ({
   deployment_id: id, claim: `${entry.id}.${step.name}`, service: step.service, argv: step.argv, expected: step.expected, observation: step.observation,
