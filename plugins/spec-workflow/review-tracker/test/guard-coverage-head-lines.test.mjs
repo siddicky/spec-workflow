@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { coverageState } from "../../skills/spec-guard/scripts/guard-maintain.mjs";
 
 test("a restated HEAD range must contain the covered definition", (t) => {
-  const repo = fs.mkdtempSync(path.resolve(".guard-coverage-head-lines-"));
+  const repo = fs.mkdtempSync(path.join(os.tmpdir(), "guard-coverage-head-lines-"));
   t.after(() => fs.rmSync(repo, { recursive: true, force: true }));
   const git = (...args) => execFileSync("git", [
     "-c", "user.name=Test", "-c", "user.email=test@example.com",
