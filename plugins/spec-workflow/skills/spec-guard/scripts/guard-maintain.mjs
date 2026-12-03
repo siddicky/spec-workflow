@@ -38,6 +38,12 @@ import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { ALIAS_RE } from "../../../review-tracker/server/workspace.mjs";
+
+// guard-maintain takes every input exactly as written: an argument, a slug, a KI number or a Coverage.json number is never
+// trimmed, rounded or coerced, and what the recorder (guard-record.mjs) would refuse is a usage problem (exit 2).
+// The recorder's slug pattern (guard-record.mjs) and the workspace alias pattern it checks --commit aliases with.
+const SLUG_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 
 const sha256 = (data) => crypto.createHash("sha256").update(data).digest("hex");
 const SPECS_PREFIX = ".claude/specs/";
@@ -163,7 +169,26 @@ export function readCoverage(modelDir) {
   }
   let coverage;
   try { coverage = JSON.parse(text); } catch { return { reason: "Coverage.json is not valid JSON" }; }
-  return checkCoverage(coverage);
+  const checked = checkCoverage(coverage);
+  if (checked.reason) return checked;
+  const inexact = inexactInteger(JSON.parse(text, (key, value, context) => (typeof value === "number" ? context.source : value)));
+  return inexact ? { reason: inexact } : checked;
+}
+
+// The integer fields of an already validated Coverage.json, read as their source text (every number of `src` is the text it
+// was written as): each must be a plain decimal integer that a JavaScript number holds exactly, so `1.0`, `1e0` or an
+// integer above 2^53 (which JSON.parse would round) is refused with the reason the same field gets for any other bad value.
+// Returns that reason, or null. Floats elsewhere (replay.timeout_sec, unknown keys) are not integers and stay as written.
+const exactInt = (s) => typeof s === "string" && /^(0|[1-9][0-9]*)$/.test(s) && BigInt(s) <= BigInt(Number.MAX_SAFE_INTEGER);
+function inexactInteger(src) {
+  if (src.schema_version !== "1") return "Coverage.json schema_version must be 1";
+  for (const [i, it] of src.items.entries()) {
+    if (!it.lines.every(exactInt) || (it.head_lines !== undefined && !it.head_lines.every(exactInt))) {
+      return `Coverage.json item ${i} is incomplete`;
+    }
+  }
+  if (src.replay?.reproduces_exit !== undefined && !exactInt(src.replay.reproduces_exit)) return "Coverage.json replay is incomplete";
+  return null;
 }
 
 // ---- git reads ----
@@ -527,6 +552,7 @@ function repoPathsOf(modelDir, flags) {
     const alias = eq > 0 ? f.slice(0, eq) : "";
     const p = eq > 0 ? f.slice(eq + 1) : "";
     if (alias === "" || p === "") throw new UsageError(`--repo needs <alias>=<path>, got ${f}`);
+    if (!ALIAS_RE.test(alias)) throw new UsageError(`--repo alias ${alias} must be letters, digits, . _ - (starting with a letter or digit)`);
     if (Object.hasOwn(paths, alias)) throw new UsageError(`--repo ${alias} given twice`);
     Object.defineProperty(paths, alias, { value: path.resolve(p), enumerable: true });
   }
@@ -543,6 +569,7 @@ function parseModelArgs(args) {
       flags.push(args[i += 1]);
     } else if (a.startsWith("--repo=")) flags.push(a.slice("--repo=".length));
     else if (a.startsWith("--")) throw new UsageError(`unknown option ${a}`);
+    else if (a === "") throw new UsageError("<model-dir> is empty");
     else if (modelDir === null) modelDir = a;
     else throw new UsageError(`unexpected argument ${a}`);
   }
@@ -644,7 +671,7 @@ function cmdEntries(args, out) {
   if (args.length !== 2 || args.some((a) => a.startsWith("--"))) throw new UsageError("entries needs <specs-dir> <slug>");
   const [specsDir, slug] = args;
   if (!fs.statSync(specsDir, { throwIfNoEntry: false })?.isDirectory()) throw new UsageError(`${specsDir} is not a directory`);
-  if (slug === "" || slug.includes("/") || slug.includes("\\") || slug === "." || slug === "..") throw new UsageError(`${slug} is not a slug`);
+  if (!SLUG_RE.test(slug)) throw new UsageError(`not a slug: ${slug}`);
   const KI = /^KI-(\d+)$/;
   const dirsIn = (dir) => {
     try { return fs.readdirSync(dir, { withFileTypes: true }).filter((d) => d.isDirectory() && KI.test(d.name)).map((d) => d.name); } catch { return []; }
@@ -665,7 +692,13 @@ function cmdEntries(args, out) {
       if (isObj(r) && r.coverage !== undefined && r.coverage !== null) { found.add(ki); break; }
     }
   }
-  for (const ki of [...found].sort((a, b) => Number(KI.exec(a)[1]) - Number(KI.exec(b)[1]))) out(ki);
+  // by KI number exactly (BigInt, never a float), then by name, so KI-01 and KI-1 keep one order
+  const byNumber = (a, b) => {
+    const x = BigInt(KI.exec(a)[1]); const y = BigInt(KI.exec(b)[1]);
+    if (x !== y) return x < y ? -1 : 1;
+    return a < b ? -1 : a > b ? 1 : 0;
+  };
+  for (const ki of [...found].sort(byNumber)) out(ki);
   return 0;
 }
 

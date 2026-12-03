@@ -297,3 +297,29 @@ test("P-4.2 resync: a move found below an earlier same-named definition in its f
   assert.equal(s.covSha(), before);
   assert.deepEqual(modelFiles(s), ["Coverage.json", "Model.tla"]);
 });
+
+test("exact input: head_lines written as a float exits 2 and leaves Coverage.json byte-identical", (t) => {
+  const s = sandbox(); t.after(s.done);
+  s.commit((repo) => fs.writeFileSync(path.join(repo, "src/a.js"), A_GROWN));
+  const text = `${JSON.stringify(coverageOf(s.S, {}, { head_lines: "@H@" }), null, 2)}\n`.replace('"@H@"', "[3.0, 7]");
+  fs.writeFileSync(s.covFile, text);
+  const before = s.covSha();
+  const r = resync(s);
+  assert.equal(r.status, 2, r.stdout + r.stderr);
+  assert.equal(r.stdout, "");
+  assert.equal(r.stderr, "Coverage.json item 0 is incomplete\n");
+  assert.equal(s.covSha(), before, "Coverage.json is byte-identical");
+  assert.deepEqual(modelFiles(s), ["Coverage.json", "Model.tla"]);
+});
+
+test("exact input: a line number above 2^53 exits 2 and leaves Coverage.json byte-identical", (t) => {
+  const s = sandbox(); t.after(s.done);
+  s.commit((repo) => git(repo, "mv", "src/a.js", "src/b.js"));
+  const text = `${JSON.stringify(coverageOf(s.S, {}, { lines: "@L@" }), null, 2)}\n`.replace('"@L@"', "[3, 9007199254740993]");
+  fs.writeFileSync(s.covFile, text);
+  const before = s.covSha();
+  const r = resync(s);
+  assert.equal(r.status, 2, r.stdout + r.stderr);
+  assert.equal(r.stderr, "Coverage.json item 0 is incomplete\n");
+  assert.equal(s.covSha(), before, "Coverage.json is byte-identical");
+});

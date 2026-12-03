@@ -194,3 +194,83 @@ test("P-2.7 entries: lists the guards with Coverage.json or coverage in their ev
     assert.equal(u.stdout, "");
   }
 });
+
+// Every input is taken exactly as written: a Coverage.json integer is never rounded or coerced, an argument the recorder
+// would refuse is a usage problem. `raw` is the Coverage.json text with each "@name@" string replaced by the given JSON text.
+const rawCoverage = (S, over, subs) => {
+  let text = `${JSON.stringify(coverageOf(S, over), null, 2)}\n`;
+  for (const [k, v] of Object.entries(subs)) text = text.replace(`"@${k}@"`, v);
+  return text;
+};
+
+test("exact input: an integer field written as a float, an exponent or above 2^53 exits 2 with that field's reason", (t) => {
+  const s = sandbox(); t.after(s.done);
+  const itemWith = () => ({ items: [{ repo: "repo", path: "src/a.js", symbol: "f", definition: "^function f\\(", lines: "@L@" }] });
+  for (const [over, subs, reason] of [
+    [itemWith(), { L: "[3, 9007199254740993]" }, "Coverage.json item 0 is incomplete"],
+    [itemWith(), { L: "[3.0, 5]" }, "Coverage.json item 0 is incomplete"],
+    [itemWith(), { L: "[3, 5e0]" }, "Coverage.json item 0 is incomplete"],
+    [{ items: [{ repo: "repo", path: "src/a.js", symbol: "f", definition: "^function f\\(", lines: [3, 5], head_lines: "@L@" }] }, { L: "[3, 5.0]" }, "Coverage.json item 0 is incomplete"],
+    [{ schema_version: "@V@" }, { V: "1.0" }, "Coverage.json schema_version must be 1"],
+    [{ schema_version: "@V@" }, { V: "1e0" }, "Coverage.json schema_version must be 1"],
+    [{ replay: { argv: ["node", "r.mjs"], reproduces_exit: "@E@" } }, { E: "1.0" }, "Coverage.json replay is incomplete"],
+  ]) {
+    s.setCoverage(rawCoverage(s.S, over, subs));
+    const r = report(s);
+    assert.equal(r.status, 2, `${JSON.stringify(subs)}: ${r.stdout}`);
+    assert.equal(r.stdout, "");
+    assert.equal(r.stderr, `${reason}\n`, JSON.stringify(subs));
+  }
+  // the same fields written as plain integers, and a float where the schema allows one, are clean
+  s.setCoverage(rawCoverage(s.S, { replay: { argv: ["node", "r.mjs"], reproduces_exit: "@E@", timeout_sec: "@T@" } }, { E: "1", T: "1.5" }));
+  const ok = report(s);
+  assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+  assert.deepEqual(linesOf(ok), ["drift: 0 finding(s)"]);
+});
+
+test("exact input: a --repo alias the recorder's alias pattern refuses exits 2", (t) => {
+  const s = sandbox(); t.after(s.done);
+  for (const alias of [" repo", "repo ", "re po", ".repo", "-repo"]) {
+    // Coverage.json names the same alias, so only the alias itself can be refused
+    const c = coverageOf(s.S);
+    s.setCoverage({ ...c, repos: { [alias]: c.repos.repo }, items: c.items.map((i) => ({ ...i, repo: alias })), writers: c.writers.map((w) => ({ ...w, repo: alias })) });
+    const r = report(s, "--repo", `${alias}=${s.repo}`);
+    assert.equal(r.status, 2, JSON.stringify(alias));
+    assert.equal(r.stdout, "");
+    assert.notEqual(r.stderr, "");
+  }
+  s.setCoverage(coverageOf(s.S));
+  const ok = report(s, "--repo", `repo=${s.repo}`);
+  assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+});
+
+test("exact input: entries refuses a slug the recorder refuses and orders KI numbers exactly", (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "guard-maintain-entries-exact-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const specs = path.join(root, "specs");
+  write(path.join(specs, "demo.guards/KI-1/Coverage.json"), "{}\n");
+  for (const slug of [" demo", "demo ", "demo\n", "de mo", ".demo", "-demo", "_demo", "", "de/mo"]) {
+    const r = run("entries", specs, slug);
+    assert.equal(r.status, 2, JSON.stringify(slug));
+    assert.equal(r.stdout, "");
+  }
+  // numbers beyond 2^53 and the same number written with a leading zero: by exact value, then by name
+  write(path.join(specs, "demo.guards/KI-9007199254740993/Coverage.json"), "{}\n");
+  write(path.join(specs, "demo.guards/KI-9007199254740992/Coverage.json"), "{}\n");
+  write(path.join(specs, "demo.guards/KI-01/Coverage.json"), "{}\n");
+  write(path.join(specs, "demo.guards/KI-2/Coverage.json"), "{}\n");
+  const r = run("entries", specs, "demo");
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout, "KI-01\nKI-1\nKI-2\nKI-9007199254740992\nKI-9007199254740993\n");
+});
+
+test("exact input: an empty <model-dir> is a usage problem, never the working directory", (t) => {
+  const s = sandbox(); t.after(s.done);
+  for (const cmd of ["report", "resync"]) {
+    const before = fs.readFileSync(path.join(s.model, "Coverage.json"));
+    const r = spawnSync("node", [MAINTAIN, cmd, ""], { encoding: "utf8", cwd: s.model });
+    assert.equal(r.status, 2, `${cmd}: ${r.stdout}`);
+    assert.equal(r.stdout, "");
+    assert.deepEqual(fs.readFileSync(path.join(s.model, "Coverage.json")), before);
+  }
+});
