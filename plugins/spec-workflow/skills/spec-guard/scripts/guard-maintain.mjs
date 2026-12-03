@@ -37,7 +37,12 @@ function gitEnv() {
   for (const k of ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES"]) delete env[k];
   return env;
 }
-const git = (cwd, args, opts = {}) => spawnSync("git", args, { cwd, encoding: "utf8", maxBuffer: 256 * 1024 * 1024, env: gitEnv(), ...opts });
+// never throws: a spawn that cannot start (an argument git cannot take) is returned as a failed result
+const git = (cwd, args, opts = {}) => {
+  try { return spawnSync("git", args, { cwd, encoding: "utf8", maxBuffer: 256 * 1024 * 1024, env: gitEnv(), ...opts }); } catch (error) {
+    return { status: null, error, stdout: opts.encoding === "buffer" ? Buffer.alloc(0) : "", stderr: "" };
+  }
+};
 
 // ---- readCoverage ----
 
@@ -48,6 +53,26 @@ const validPattern = (p) => {
   if (typeof p !== "string" || p === "") return false;
   try { new RegExp(p); return true; } catch { return false; }
 };
+
+// A Coverage.json path as the one canonical repo-relative git path every reader uses, or null when it cannot name a file in
+// a repo: a leading "./" and "." segments are dropped and repeated or trailing slashes collapsed, so "./x" and "x" are the same
+// file; an empty or absolute path, a ".." segment, or a NUL or other control character is refused.
+function canonicalPath(p) {
+  if (typeof p !== "string" || p === "" || /[\u0000-\u001f\u007f]/.test(p) || p.startsWith("/")) return null;
+  const segs = p.split("/").filter((s) => s !== "" && s !== ".");
+  if (segs.length === 0 || segs.includes("..")) return null;
+  return segs.join("/");
+}
+
+// A parsed Coverage.json checked, with every path in its canonical form: { coverage } (a copy; the input is not changed)
+// or { reason }, the first problem.
+function checkCoverage(c) {
+  const reason = validate(c);
+  if (reason) return { reason };
+  const out = { ...c, items: c.items.map((it) => ({ ...it, path: canonicalPath(it.path) })) };
+  if (c.excluded_writers) out.excluded_writers = c.excluded_writers.map((x) => ({ ...x, path: canonicalPath(x.path) }));
+  return { coverage: out };
+}
 
 // the first problem with a parsed Coverage.json, or null
 function validate(c) {
@@ -61,6 +86,7 @@ function validate(c) {
     if (!isObj(it) || !nonBlank(it.repo) || !nonBlank(it.path) || !nonBlank(it.symbol) || typeof it.definition !== "string"
       || it.definition === "" || !isRange(it.lines) || (it.head_lines !== undefined && !isRange(it.head_lines))
       || (it.pending !== undefined && typeof it.pending !== "boolean")) return `Coverage.json item ${i} is incomplete`;
+    if (canonicalPath(it.path) === null) return `Coverage.json item ${i} path is not a repo-relative file path`;
     if (it.pending && it.head_lines !== undefined) return `Coverage.json item ${i} is pending and has head_lines; a pending item's lines are at HEAD`;
     if (!known(it.repo)) return unknown(it.repo);
     if (!validPattern(it.definition)) return `Coverage.json item ${i} definition is not a valid pattern`;
@@ -75,6 +101,7 @@ function validate(c) {
   for (const [i, x] of (c.excluded_writers ?? []).entries()) {
     if (!isObj(x) || !nonBlank(x.reason)) return `Coverage.json excluded_writers ${i} has no reason`;
     if (!nonBlank(x.repo) || !nonBlank(x.path) || typeof x.text !== "string") return `Coverage.json excluded_writers ${i} is incomplete`;
+    if (canonicalPath(x.path) === null) return `Coverage.json excluded_writers ${i} path is not a repo-relative file path`;
     if (!known(x.repo)) return unknown(x.repo);
   }
   if (c.replay !== undefined) {
@@ -97,8 +124,7 @@ export function readCoverage(modelDir) {
   }
   let coverage;
   try { coverage = JSON.parse(text); } catch { return { reason: "Coverage.json is not valid JSON" }; }
-  const reason = validate(coverage);
-  return reason ? { reason } : { coverage };
+  return checkCoverage(coverage);
 }
 
 // ---- git reads ----
@@ -116,10 +142,18 @@ function commitOf(repo, rev) {
   return r.status === 0 ? r.stdout.trim() : null;
 }
 
-// the lines of <rev>:<file> (blobLines), or null when the path is not a file there
+// the lines of <rev>:<file> (blobLines), or null when the path is not a regular file there: the tree entry at exactly that
+// path must be a blob of mode 100644 or 100755, so a symlink (which the writer scan skips), a directory or a submodule is not
+// a covered file
 function showFile(repo, rev, file) {
-  const r = git(repo, ["cat-file", "blob", `${rev}:${file}`], { encoding: "buffer" });
-  return r.status === 0 ? blobLines(r.stdout) : null;
+  const ls = git(repo, ["ls-tree", "-z", "--full-tree", rev, "--", file], { env: { ...gitEnv(), GIT_LITERAL_PATHSPECS: "1" } });
+  if (ls.status !== 0 || ls.error) return null;
+  const entry = ls.stdout.split("\0").find((rec) => rec.slice(rec.indexOf("\t") + 1) === file);
+  if (!entry) return null;
+  const [mode, type, oid] = entry.slice(0, entry.indexOf("\t")).split(/\s+/);
+  if (type !== "blob" || (mode !== "100644" && mode !== "100755")) return null;
+  const r = git(repo, ["cat-file", "blob", oid], { encoding: "buffer" });
+  return r.status === 0 && !r.error ? blobLines(r.stdout) : null;
 }
 
 // old path -> new path for every rename between two commits (unfiltered: a pathspec would stop git pairing the paths)
@@ -269,7 +303,11 @@ function validateItems(coverage, ctx, fileAt) {
   return { located };
 }
 
-export function coverageState(coverage, repoPaths, { head } = {}) {
+export function coverageState(input, repoPaths, { head } = {}) {
+  // the one validation, before any git read: from here on every path is canonical
+  const checked = checkCoverage(input);
+  if (checked.reason) return { reason: checked.reason };
+  const { coverage } = checked;
   // alias-keyed: every alias is defined as an own data property, so "__proto__" or "constructor" is an ordinary key
   const repos = {};
   for (const [alias, r] of Object.entries(coverage.repos)) {
@@ -364,14 +402,14 @@ export function coverageState(coverage, repoPaths, { head } = {}) {
   const ranges = items.filter((i) => i.head_path).map((i) => ({ repo: i.repo, path: i.head_path, first: i.head_line, last: i.head_line + i.length - 1 }));
   for (const i of items) delete i.length;
   const state = { repos, items };
-  INTERNAL.set(state, { ranges, files: (alias) => ctx(alias).files() });
+  INTERNAL.set(state, { coverage, ranges, files: (alias) => ctx(alias).files() });
   return state;
 }
 
 // ---- driftReport ----
 
-export function driftReport(coverage, repoPaths, { head } = {}) {
-  const state = coverageState(coverage, repoPaths, { head });
+export function driftReport(input, repoPaths, { head } = {}) {
+  const state = coverageState(input, repoPaths, { head });
   if (state.reason) return { reason: state.reason };
   const lines = [];
   for (const i of state.items) {
@@ -384,7 +422,7 @@ export function driftReport(coverage, repoPaths, { head } = {}) {
     } else if (i.drift === "pending") lines.push(`pending ${i.symbol} ${i.head_path}:${i.head_line}`);
   }
 
-  const { ranges, files } = INTERNAL.get(state);
+  const { coverage, ranges, files } = INTERNAL.get(state);
   const excluded = coverage.excluded_writers ?? [];
   const writers = [];
   const seen = new Set();

@@ -300,6 +300,57 @@ test("writer hits inside the located covered range (after a rename too) or exclu
   assert.deepEqual(driftReport(coverageOf(s.S, excluded), rp, at).lines, ["renamed src/a.js -> src/b.js"]);
 });
 
+test("a Coverage.json path is one canonical repo-relative path; an impossible one is a validation reason, never a throw", (t) => {
+  const s = sandbox(); t.after(s.done);
+  const rp = { repo: s.repo };
+  // "./src/a.js", "src//a.js" and "src/./a.js/" name src/a.js: the same item, the same covered lines, the same exclusions
+  const H = s.child((r) => write(path.join(r, "src/d.js"), ["// d", "state.status = \"x\";", ""].join("\n")));
+  const writers = { writers: [{ repo: "repo", pattern: "state\\.status =" }] };
+  for (const p of ["./src/a.js", "src//a.js", "src/./a.js/", ".//src/a.js"]) {
+    const st = coverageState(coverageOf(s.S, {}, { path: p }), rp);
+    assert.equal(st.reason, undefined, `path ${p}`);
+    assert.equal(st.items[0].path, "src/a.js", `path ${p}`);
+    assert.equal(st.items[0].drift, null, `path ${p}`);
+    assert.equal(st.items[0].synced_sha256, F_SHA, `path ${p}`);
+    const excluded = { ...writers, excluded_writers: [{ repo: "repo", path: "./src//d.js", text: "state.status = \"x\";", reason: "test" }] };
+    assert.deepEqual(driftReport(coverageOf(s.S, excluded, { path: p }), rp, { head: { repo: H } }).lines, [], `path ${p}`);
+  }
+  // readCoverage returns the canonical form too
+  fs.writeFileSync(path.join(s.model, "Coverage.json"), JSON.stringify(coverageOf(s.S, {}, { path: "./src//a.js" })));
+  assert.equal(readCoverage(s.model).coverage.items[0].path, "src/a.js");
+  // refused, from readCoverage and from coverageState / driftReport called directly
+  const bad = ["", "/src/a.js", "src/../src/a.js", "..", "./", "src/a.js\0x", "src/\na.js", "src/a\u007f.js"];
+  for (const p of bad) {
+    const reason = "Coverage.json item 0 path is not a repo-relative file path";
+    const doc = coverageOf(s.S, {}, { path: p });
+    if (p !== "") {
+      fs.writeFileSync(path.join(s.model, "Coverage.json"), JSON.stringify(doc));
+      assert.deepEqual(readCoverage(s.model), { reason }, `path ${JSON.stringify(p)}`);
+      assert.deepEqual(coverageState(doc, rp), { reason }, `path ${JSON.stringify(p)}`);
+      assert.deepEqual(driftReport(doc, rp), { reason }, `path ${JSON.stringify(p)}`);
+    } else assert.deepEqual(coverageState(doc, rp), { reason: "Coverage.json item 0 is incomplete" });
+  }
+  const badExcluded = coverageOf(s.S, { excluded_writers: [{ repo: "repo", path: "../d.js", text: "x", reason: "r" }] });
+  assert.deepEqual(coverageState(badExcluded, rp), { reason: "Coverage.json excluded_writers 0 path is not a repo-relative file path" });
+  // a canonical path that names a directory, not a file, at the synced commit is stale
+  assert.deepEqual(coverageState(coverageOf(s.S, {}, { path: "./src/" }), rp), { reason: `Coverage.json item f: src not found at ${s.S.slice(0, 8)}` });
+  // a symlink or a submodule entry at the path is not a file either, at the synced commit or at HEAD
+  const withLink = s.child((r) => fs.symlinkSync("a.js", path.join(r, "src/link.js")));
+  // the gitlink is committed from the index alone (an `add -A` would drop it: there is no checkout behind it)
+  git(s.repo, "checkout", "-q", "--detach", withLink);
+  git(s.repo, "update-index", "--add", "--cacheinfo", `160000,${s.S},src/sub`);
+  git(s.repo, "commit", "-q", "-m", "gitlink");
+  const L = git(s.repo, "rev-parse", "HEAD");
+  git(s.repo, "checkout", "-q", "--detach", s.S);
+  assert.match(git(s.repo, "ls-tree", "-r", L), /^120000 blob \S+\tsrc\/link\.js$/m);
+  assert.match(git(s.repo, "ls-tree", "-r", L), /^160000 commit \S+\tsrc\/sub$/m);
+  for (const p of ["src/link.js", "src/sub"]) {
+    assert.deepEqual(coverageState(coverageOf(L, {}, { path: p }), rp), { reason: `Coverage.json item f: ${p} not found at ${L.slice(0, 8)}` });
+    const pending = coverageOf(s.S, { items: [{ repo: "repo", symbol: "f", path: p, definition: "^function f\\(", lines: [3, 5], pending: true }] });
+    assert.deepEqual(coverageState(pending, rp, { head: { repo: L } }), { reason: `Coverage.json item f: ${p} not found at ${L.slice(0, 8)}` });
+  }
+});
+
 test("a tree that cannot be read fails closed: a reason, never a scan with files dropped", (t) => {
   const s = sandbox(); t.after(s.done);
   const H = s.child((r) => write(path.join(r, "src/w.txt"), "state.status = 1\n"));
