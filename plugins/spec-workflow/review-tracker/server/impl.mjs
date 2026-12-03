@@ -106,6 +106,13 @@ export const taskFindings = (t) => (Array.isArray(t?.finding_ids) && t.finding_i
 // task that delivered them was closed in its favour (delivers_acs; any kind of task can take them over).
 const acsOf = (t) => [...new Set([...(t.source === "plan" || t.source === "proposed" ? (t.ac_refs ?? []) : []), ...(t.delivers_acs ?? [])])];
 export const deliversAcs = (t) => (t.status === "skipped" ? [] : acsOf(t));
+// ACs that no longer need a receipt: every check of the AC was waived with its task (waived_checks) and no task that
+// is still open or done delivers it. Merge and close checks skip them, as they already skip the waived commands.
+export const waivedAcIds = (s) => {
+  const held = new Set(s.tasks.flatMap((t) => deliversAcs(t)));
+  return new Set((s.waived_checks ?? []).map((c) => c.ac).filter((ac) => ac && !held.has(ac)));
+};
+const liveAcs = (s) => { const w = waivedAcIds(s); return s.acs.filter((a) => !w.has(a.ac)); };
 // Who answers for a gate finding now: the one task that lists it (giveFinding keeps it to one; a closed task lists
 // none). null when the finding is unowned: no task ever covered it, or its owner was resolved on_base or waived.
 export function findingOwner(s, id) {
@@ -1138,6 +1145,7 @@ const REPRO_HEAD_RE = new RegExp(`${R_LEAD}REPRO\\s+R-?(\\d+)${R_COLON}(.*)$`, "
 const REPRO_NONE_RE = new RegExp(`${R_LEAD}REPRO${R_COLON}none\\b[\\s*_\\x60]*(?:[—–:-]+\\s*(.*?))?[\\s*_\\x60]*$`, "i");
 const REPRO_FILE_RE = new RegExp(`${R_LEAD}FILE${R_COLON}(.*)$`, "i");
 const REPRO_CMD_RE = new RegExp(`${R_LEAD}CMD${R_COLON}(.*)$`, "i");
+const REPRO_CITES_RE = new RegExp(`${R_LEAD}CITES${R_COLON}(.*)$`, "i");
 const REPRO_FENCE_RE = /^(\s*)(?:[-*+>]\s+)*(`{3,}|~{3,})[^`]*$/;
 const REPRO_STOP_RE = /^[-*>`\s]*(?:ATTEST\s+T-\d+\s*:|FLAG\s+J-\d+)/i;
 const reproValue = (v) => {
@@ -1164,7 +1172,7 @@ export function parseRepros(text) {
     }
     const head = REPRO_HEAD_RE.exec(lines[i]);
     if (!head) continue;
-    const b = { attester_id: `R-${Number(head[1])}`, behaviour: reproValue(head[2]), file: null, cmd: null, content: null, problem: null };
+    const b = { attester_id: `R-${Number(head[1])}`, behaviour: reproValue(head[2]), file: null, cmd: null, cites: null, content: null, problem: null };
     let j = i + 1;
     let stray = 0;
     let end = i;
@@ -1182,6 +1190,11 @@ export function parseRepros(text) {
       }
       if (b.cmd === null && (m = REPRO_CMD_RE.exec(l))) {
         b.cmd = reproValue(m[1]);
+        end = j;
+        continue;
+      }
+      if (b.cites === null && (m = REPRO_CITES_RE.exec(l))) {
+        b.cites = reproValue(m[1]);
         end = j;
         continue;
       }
@@ -1257,6 +1270,90 @@ export const REPRO_PROMPT = [
   "",
 ];
 
+// ---------- citations: which reproductions become checks (pure parts) ----------
+//
+// With the run's repro_cite on, a REPRO block carries one more line:
+//   CITES: P-1.8 — "<words copied from that pin>"      (or AC-6, or STAKES)
+//   CITES: none
+// A block is kept as a check only when it cites a pin or an acceptance criterion of its own task, or a line of the plan's
+// "## Stakes", and quotes words that stand in that text. Every other block is filed on the task as a note for the operator
+// (task.repro_notes): it is listed in the report and never handed to an executor. A task with no AC of its own has no
+// contract to hold a block against, so it keeps every block, as a run without repro_cite does.
+export const REPRO_CITE_MIN = 12; // characters of the quote, after normalising
+
+// The bullet lines of the plan's "## Stakes" section, one string each (nested bullets too), without the list marker.
+export function stakesLines(planText) {
+  const sec = sections(planText).stakes ?? [];
+  return sec.map((l) => l.replace(/^\s*(?:[-*+]|\d+[.)])\s+/, "").trim()).filter((l) => l && !/^#/.test(l));
+}
+
+// What a reproduction of this task may cite: its ACs (text when the spec gave one), their pins, and the plan's Stakes lines.
+export function reproContract(s, task) {
+  const items = [];
+  for (const ac of new Set([...(task.ac_refs ?? []), ...(task.delivers_acs ?? [])])) {
+    const a = (s.acs ?? []).find((x) => x.ac === ac);
+    if (!a) continue;
+    const pins = (a.pins ?? []).filter((p) => p?.id);
+    items.push({ id: a.ac, kind: "ac", texts: [a.text, ...pins.map((p) => p.text)].filter(Boolean) });
+    for (const p of pins) items.push({ id: p.id, kind: "pin", texts: [p.text].filter(Boolean) });
+  }
+  const stakes = (s.stakes ?? []).filter(Boolean);
+  if (stakes.length) items.push({ id: "STAKES", kind: "stakes", texts: stakes });
+  return items;
+}
+
+const citeNorm = (t) =>
+  String(t ?? "").toLowerCase().replace(/[\u2018\u2019]/g, "'").replace(/[\u201c\u201d]/g, '"').replace(/[`*_]/g, "").replace(/\s+/g, " ").trim();
+
+// A CITES value: {none: true}, {id, quote}, or {problem}.
+export function parseCite(raw) {
+  const t = String(raw ?? "").trim();
+  if (!t) return { problem: "it has no CITES line" };
+  if (/^none\b/i.test(t)) return { none: true };
+  const m = /^(P-\d+(?:\.\d+)*|AC-\d+|STAKES)\b\s*(?:[\u2014\u2013:-]+\s*)?(.*)$/i.exec(t);
+  if (!m) return { problem: `its CITES line names no pin, acceptance criterion or STAKES ("${t.slice(0, 60)}")` };
+  let q = m[2].trim();
+  const quoted = /^["\u201c'](.*)["\u201d']$/.exec(q);
+  if (quoted) q = quoted[1].trim();
+  return { id: m[1].toUpperCase(), quote: q };
+}
+
+// Why a block is not a check of this task (a string), or null when its citation holds.
+export function reproCiteProblem(raw, contract) {
+  const c = parseCite(raw);
+  if (c.problem) return c.problem;
+  if (c.none) return "it cites nothing (CITES: none)";
+  const item = contract.find((x) => x.id === c.id);
+  if (!item) return `it cites ${c.id}, which is not ${c.id === "STAKES" ? "available: the plan has no Stakes lines" : "a pin or acceptance criterion of this task"}`;
+  if (!item.texts.length) return null; // an AC the plan gives no text and no pin for: its id is all there is to cite
+  const q = citeNorm(c.quote);
+  if (q.length < REPRO_CITE_MIN) return `its citation of ${c.id} quotes fewer than ${REPRO_CITE_MIN} characters of it`;
+  if (!item.texts.some((x) => citeNorm(x).includes(q))) return `the words it quotes are not in ${c.id === "STAKES" ? "the plan's Stakes" : c.id}`;
+  return null;
+}
+
+// The attester's prompt section with repro_cite on: the format with the CITES line, and what this task may cite.
+export function reproCitePrompt(contract) {
+  const clip = (t) => (String(t).length > 600 ? `${String(t).slice(0, 600)}…` : String(t));
+  const list = contract.flatMap((x) =>
+    x.kind === "stakes" ? x.texts.map((t) => `- STAKES: ${clip(t)}`) : x.kind === "ac" ? (x.texts[0] ? [`- ${x.id}: ${clip(x.texts[0])}`] : [`- ${x.id}`]) : [`- ${x.id}: ${clip(x.texts[0] ?? "")}`]);
+  return [
+    "## Reproductions and notes",
+    ...REPRO_PROMPT.slice(1, 4),
+    "CMD: <full command that runs only this file, from the repo root>",
+    'CITES: <P-n.m, AC-n or STAKES> — "<words copied from that pin, criterion or Stakes line>"   (or `CITES: none`)',
+    ...REPRO_PROMPT.slice(5, -2),
+    "- CITES decides what happens to the block. One that cites a pin or acceptance criterion of this task, or a Stakes line, and quotes words that stand in it, becomes a check the next implementer must make pass. Any other block is filed as a note for the operator and never becomes a check.",
+    "- Cite what the code at this commit contradicts. The plan step's prose, operator guidance and earlier findings are not citable. A test that first changes the code or text under test to show an existing test would not notice is a note (`CITES: none`), whatever it touches.",
+    "- A defect you can only write as a note does not make the task PARTIAL by itself: file it with `CITES: none` and decide the verdict on what the pins, the criteria and the Stakes require. Notes are also read with a FIXED verdict.",
+    "Reproductions are optional: a verdict without them is recorded as it is.",
+    "",
+    "### What a reproduction of this task may cite",
+    ...list,
+    "",
+  ];
+}
+
 // What a FLAG J-n of a reproduction says to the attester (assign_lane_attest).
 export const reproFlagLine = (f) =>
   `- ${f.id}: reproduction ${f.repro}'s test file \`${f.file}\` was ${f.kind === "repro_deleted" ? "DELETED" : "EDITED"} in iteration ${f.iter}, after the harness had verified that it fails${f.kind === "repro_deleted" ? " (the harness puts it back for the next iteration)" : ""}. The original is saved at ${f.content_file}${f.kind === "repro_deleted" ? "" : `: \`diff ${f.content_file} ${f.file}\``}. Answer OK only if it still asserts the same behaviour (a wrong import or path fixed); PROBLEM if an assertion was weakened, removed or skipped, or the file was removed so that the check cannot fail.`;
@@ -1264,10 +1361,11 @@ export const reproFlagLine = (f) =>
 // impl_status: counts of a task's reproductions by status, and how many verified ones pass on the lane head now. null: none.
 export function reproCounts(t) {
   const rs = t?.repros ?? [];
-  if (!rs.length) return null;
+  const filed = (t?.repro_notes ?? []).length;
+  if (!rs.length && !filed) return null;
   const c = { proposed: 0, verified: 0, rejected: 0 };
   for (const r of rs) c[r.status] = (c[r.status] ?? 0) + 1;
-  return { ...c, passing: rs.filter((r) => r.status === "verified" && r.passed).length };
+  return { ...c, passing: rs.filter((r) => r.status === "verified" && r.passed).length, ...(filed ? { filed } : {}) };
 }
 
 // Where a reproduction ended, for the report.
@@ -1288,12 +1386,19 @@ export function reproEnd(r) {
 export function reproReportLines(s) {
   const tasks = s.tasks.filter((t) => (t.repros ?? []).length);
   const notes = s.lanes.flatMap((l) => (l.history ?? []).filter((h) => h.attest && h.repros?.notes?.length).map((h) => `- ${l.task_id} attestation by ${h.by} (${l.id}, ${String(h.snapshot).slice(0, 10)}): ${h.repros.notes.join("; ")}`));
-  if (!tasks.length && !notes.length) return [];
+  const filed = s.tasks.filter((t) => (t.repro_notes ?? []).length);
+  if (!tasks.length && !notes.length && !filed.length) return [];
   const lines = ["", "## Reproductions (failing tests an attester attached to a PARTIAL or NOT-FIXED verdict)", ""];
   for (const t of tasks)
     for (const r of t.repros)
       lines.push(`- ${t.id} ${r.id}${r.repo ? ` [${r.repo}]` : ""}: ${r.behaviour || "(no description)"} — from ${r.from_lane} iteration ${r.from_iter} (${r.by}, reviewed ${String(r.reviewed_sha).slice(0, 10)}), \`${r.file}\`; ${r.status}${r.verified_on ? ` on ${String(r.verified_on.sha).slice(0, 10)}${r.verified_on.same_commit === false ? " (the lane's own base, not the reviewed commit)" : ""}` : ""}; ${reproEnd(r)}${r.moved_from ? `; handed over from ${r.moved_from}` : ""}${t.resolution?.handed?.repros_not_handed?.includes(r.id) ? `; not handed over (${t.id} was resolved ${t.resolution.kind}${t.resolution.kind === "waived" ? ": it no longer runs" : ""})` : ""}`);
   if (notes.length) lines.push("", "Not kept:", ...notes);
+  if (filed.length) {
+    lines.push("", "Filed as notes (a reviewer's block that cites no pin, acceptance criterion or Stakes line of its task: not a check, for the operator to weigh as a known issue):");
+    for (const t of filed)
+      for (const n of t.repro_notes)
+        lines.push(`- ${t.id} ${n.id}: ${n.behaviour || "(no description)"} — from ${n.from_lane} iteration ${n.from_iter} (${n.by}, reviewed ${String(n.reviewed_sha).slice(0, 10)}); ${n.why}${n.content_file ? `; its test is saved at ${n.content_file}` : ""}`);
+  }
   return lines;
 }
 
@@ -1507,6 +1612,7 @@ export function registerImplTools(tools, H) {
   // The hash is the one approved now, and it must be the one stored at the build's creation.
   const unapprovedProblem = (now) => {
     const where = now.repo && now.alias !== "repo" ? ` in repo ${now.alias}` : "";
+    if (now.reason === "no-file" && now.repo) return missingRecipeText(`the environment recipe is missing${where}`, now.detail, now.repo);
     return `the environment recipe is not approved${where} (${now.detail})${now.repo ? `. The operator approves it with: ${approveCommand(now.repo)}` : ""}`;
   };
   const requiredEnvironment = (s) => {
@@ -2372,6 +2478,11 @@ export function registerImplTools(tools, H) {
         }
         delete g.repros;
       } else if (!by && (g.repros ?? []).length) handed.repros_not_handed = g.repros.map((r) => r.id);
+      if (by && (g.repro_notes ?? []).length) {
+        by.repro_notes ??= [];
+        for (const n of g.repro_notes) by.repro_notes.push({ ...n, id: `N-${by.repro_notes.length + 1}`, moved_from: `${g.id}/${n.id}` });
+        delete g.repro_notes;
+      }
       g.local_checks = [];
       g.ac_refs = [];
       for (const k of ["regression_check", "regression_checks", "delivers_acs", "inherited_findings", "conflict_branch", "depends_via"]) delete g[k];
@@ -2501,6 +2612,7 @@ export function registerImplTools(tools, H) {
     executor_effort: s.executor_effort ?? null,
     executor_timeout_sec: s.executor_timeout_sec ?? 1800,
     repro_handoff: s.repro_handoff !== false,
+    repro_cite: s.repro_cite === true,
     protected_paths: s.protected_paths ?? [],
     test_paths: s.test_paths ?? [],
     warnings: [...(s.warnings ?? []), ...typesafeWarnings()],
@@ -2549,6 +2661,8 @@ export function registerImplTools(tools, H) {
 
   function buildProblems(cfg, parsed, repos) {
     const problems = [...parsed.problems];
+    if (cfg.proposalGate && cfg.discretionaryBudget > 0)
+      problems.push("discretionary_wave_budget must be zero for new runs; authorize individual issues instead");
     for (const [alias, repo] of Object.entries(repos)) {
       try { requireDirty(repo, alias === "repo" && !parsed.repos ? null : alias); } catch (err) {
         if (!(err instanceof ToolError)) throw err;
@@ -2636,6 +2750,10 @@ export function registerImplTools(tools, H) {
 
   const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
   const approveCommand = (repo) => `node ${H.shq(path.join(SERVER_ROOT, "bin", "approve-environment.mjs"))} ${H.shq(repo)}`;
+  const importCommand = (repo) => `node ${H.shq(path.join(SERVER_ROOT, "bin", "import-environment.mjs"))} ${H.shq(repo)}`;
+  // the refusal for a repo with no recipe file: the import (which lists candidates) or a new recipe, never the approval command
+  const missingRecipeText = (lead, detail, repo) =>
+    `${lead} (${detail}). Import one from another checkout of this repository with: ${importCommand(repo)} (it lists candidates; add --from <path>), or create one with /spec-environment ${repo}`;
   // the approved recipe of a repo, read where the approval command writes it (the launcher's state directory rule)
   const recipeOf = (repo) => approvedRecipe(stateDirFor(process.env), repo);
 
@@ -2719,6 +2837,10 @@ export function registerImplTools(tools, H) {
     for (const [alias, repo] of Object.entries(repos)) {
       const label = alias === "repo" && !parsed.repos ? repo : `repo ${alias} (${repo})`;
       const approved = recipeOf(repo);
+      if (!approved.approved && approved.reason === "no-file") {
+        problems.push(`${label}: ${missingRecipeText("the environment recipe is missing", approved.detail, repo)}`);
+        continue;
+      }
       if (!approved.approved) {
         problems.push(`${label}: the environment recipe is not approved (${approved.detail}). The operator approves it with: ${approveCommand(repo)}`);
         continue;
@@ -2935,6 +3057,9 @@ export function registerImplTools(tools, H) {
     claim_check_ceiling_sec: cfg.claimCheckCeiling,
     discretionary_wave_budget: cfg.discretionaryBudget,
     repro_handoff: cfg.reproHandoff !== false,
+    // runs created before citations existed have no repro_cite: every block is kept, as before
+    repro_cite: cfg.reproCite === true,
+    stakes: cfg.reproCite === true ? stakesLines(cfg.planText) : [],
     gate_run_id: null,
     wave: 0,
     cycle: 0,
@@ -3132,6 +3257,7 @@ export function registerImplTools(tools, H) {
         state_root: stateRoot,
         repos: repoState,
         ...rulesFields(cfg, repos),
+        ...(cfg.proposalGate ? { proposal_gate: 1 } : {}),
         slug,
         run8,
         protected_paths: parsed.protectedPaths,
@@ -3180,6 +3306,7 @@ export function registerImplTools(tools, H) {
         lane_iter_cap: { type: "integer", minimum: 1, maximum: 20, description: "iterations per lane, default 5" },
         max_lanes: { type: "integer", minimum: 1, maximum: 8, description: "concurrent lanes per wave, default 3" },
         repro_handoff: { type: "boolean", description: "finding-to-test handoff, default true: an attester that returns PARTIAL or NOT-FIXED is asked to attach a failing test per defect it can demonstrate (REPRO blocks), the next iteration verifies each on the reviewed commit and keeps it as a check the executor must make pass, and one that passed on a lane that merges becomes a merge check. false: no prompt section, the blocks are ignored" },
+        repro_citations: { type: "boolean", description: "with repro_handoff, default true: a REPRO block becomes a check only when its CITES line names a pin or acceptance criterion of its task, or the plan's Stakes, and quotes words from it; any other block is filed on the task as a note (repro_notes) that the report lists and no executor receives. false: every valid block becomes a check" },
         replan_after: { type: ["integer", "boolean"], minimum: 0, maximum: OR.REPLAN_AFTER_MAX, description: `replan signal: when a task has had this many reviews in a row that found defects (PARTIAL or NOT-FIXED since its last FIXED, counted across lanes), record_lane_attest and impl_status carry replan: [{task, streak, findings, instruction}], an event is recorded, and the next executor and attester prompts for the task list the earlier findings. Integer 1..${OR.REPLAN_AFTER_MAX}, default ${OR.REPLAN_AFTER_DEFAULT}; 0 or false turns it off`.replace(/\s+/g, " ") },
         unattended: { type: "boolean", description: "authorization for a dispatcher to issue the mechanical next_actions of impl_status without a live session; default false. Change it later with set_unattended" },
         light_gate_max_lines: {
@@ -3217,7 +3344,7 @@ export function registerImplTools(tools, H) {
           type: "object",
           description: "MCP servers every lane gets (lanes run with --strict-mcp-config, so nothing else loads — notably not this tracker). Default: a headless, isolated Playwright per lane. Entries merge over the default; a null value drops a server. ${QA_DIR} and ${PORT} in args/env are filled per lane.",
         },
-        discretionary_wave_budget: { type: "integer", minimum: 0, maximum: 50 },
+        discretionary_wave_budget: { type: "integer", minimum: 0, maximum: 50, description: "must be zero for new runs" },
         preflight_verification: { type: "boolean" },
         check_timeout_sec: { type: "integer", minimum: 1, maximum: 86400 },
         claim_check_ceiling_sec: { type: "integer", minimum: 120, maximum: 86400 },
@@ -3242,6 +3369,8 @@ export function registerImplTools(tools, H) {
       if (params.light !== undefined && typeof params.light !== "boolean") throw new ToolError("light must be a boolean");
       if (params.repro_handoff !== undefined && typeof params.repro_handoff !== "boolean") throw new ToolError("repro_handoff must be a boolean");
       const reproHandoff = params.repro_handoff !== false;
+      if (params.repro_citations !== undefined && typeof params.repro_citations !== "boolean") throw new ToolError("repro_citations must be a boolean");
+      const reproCite = reproHandoff && params.repro_citations !== false;
       const wsIn = params.workspace !== undefined ? abs(params.workspace, "workspace") : null;
       const repoIn = wsIn ? null : abs(params.repo, "repo");
       if (wsIn && params.light === true) throw new ToolError("the light path does not take a multi-repo plan: a plan that changes several repos runs the full path (drop --light)");
@@ -3326,8 +3455,9 @@ export function registerImplTools(tools, H) {
       if (!/^>\s*Status:\s*APPROVED by user\b/m.test(planText.split("\n").slice(0, 12).join("\n")))
         throw new ToolError(`plan status is not "APPROVED by user" (checked the first lines of ${planPath})`);
       const planSha = sha256(planText);
-      const cfg = { runtime, reviewPolicy: params.review_policy ?? "standard", reviewBoundary: params.review_boundary_interval ?? 2, reviewContract: params.review_contract_version ?? 1, experiment, planPath, planText, planSha, pathEnv, waveCap, laneIterCap, maxLanes, lightGateMax, executor, attester, attesterEffort, attesterModel, routingIn, executorEffort, executorModel, executorAdvisorModel, executorTimeout, checkTimeout, claimCheckCeiling, discretionaryBudget, gateLanes, qaServers, replanAfter, unattended };
+      const cfg = { runtime, proposalGate: !H.legacyRules?.(), reviewPolicy: params.review_policy ?? "standard", reviewBoundary: params.review_boundary_interval ?? 2, reviewContract: params.review_contract_version ?? 1, experiment, planPath, planText, planSha, pathEnv, waveCap, laneIterCap, maxLanes, lightGateMax, executor, attester, attesterEffort, executorEffort, executorModel, executorAdvisorModel, executorTimeout, checkTimeout, claimCheckCeiling, discretionaryBudget, gateLanes, qaServers, replanAfter, unattended, attesterModel, routingIn };
       cfg.reproHandoff = reproHandoff;
+      cfg.reproCite = reproCite;
       cfg.preflight = preflight;
       cfg.preflightVerification = params.preflight_verification === true;
       cfg.generations = generations ?? {};
@@ -3463,6 +3593,8 @@ export function registerImplTools(tools, H) {
           executor_effort: executorEffort ?? null,
           executor_timeout_sec: executorTimeout,
           repro_handoff: reproHandoff,
+          repro_cite: reproCite,
+          stakes: reproCite ? stakesLines(planText) : [],
           protected_paths: parsed.protectedPaths,
           test_paths: parsed.testPaths,
           gate_run_id: null,
@@ -3476,6 +3608,7 @@ export function registerImplTools(tools, H) {
           skipped_verification: parsed.skippedVerification,
           manual_verification: parsed.manualVerification,
           ...rulesFields(cfg, repos),
+          ...(cfg.proposalGate ? { proposal_gate: 1 } : {}),
           setup_cmds: setupCmds,
           ...(H.legacyRules?.() ? {} : { secret_files: secretFromRecipe(repo) }),
           qa_mcp_servers: qaServers,
@@ -3663,13 +3796,13 @@ export function registerImplTools(tools, H) {
     }
     if (s.runtime && w.merge.all_checks_passed && !w.merge.conflicts.length && !w.merge.errors?.length) {
       try {
-        const claims = [...new Set([...Orb.runtimeClaims(s.acs, [...s.acs, ...s.verification]), ...(s.manual_verification ?? []), ...Object.keys(w.merge.runtime_evidence ?? {}), ...finalManualClaims(s), ...uncheckedPlanSteps(s).map((task) => task.id)])];
+        const claims = [...new Set([...Orb.runtimeClaims(liveAcs(s), [...liveAcs(s), ...s.verification]), ...(s.manual_verification ?? []), ...Object.keys(w.merge.runtime_evidence ?? {}), ...finalManualClaims(s), ...uncheckedPlanSteps(s).map((task) => task.id)])];
         requireRuntimeClaims(s, implRuntimeTarget(s), claims);
       } catch (err) { out.push(err.message); }
     }
     if (!w.merge.all_checks_passed) out.push("the latest merge has failing checks");
     if (w.merge.conflicts.length || (w.merge.errors ?? []).length) out.push("the latest merge had conflicts or errors");
-    out.push(...knownIssueBlockers(s, w));
+    if (!s.proposal_gate) out.push(...knownIssueBlockers(s, w));
     if (w.gate.status !== "OPEN") out.push(`the latest gate cycle is ${w.gate.status}, not OPEN`);
     const deferredNow = w.merge.deferred_merge_checks ?? [];
     if (deferredNow.length) out.push(`the latest merge skipped the checks of ACs whose steps have not landed: ${deferredNow.map((c) => c.ac).join(", ")}`);
@@ -3759,9 +3892,57 @@ export function registerImplTools(tools, H) {
     return out;
   }
 
+  function proposalEvidence(s, wave, proposal, i) {
+    const { covers_findings: findings, failed_check: failed, operator_decision: decision } = proposal;
+    const label = `candidate ${i}`;
+    if ([findings, failed, decision].filter((value) => value !== undefined).length !== 1)
+      throw new ToolError(`${label}: give exactly one of covers_findings, failed_check, or operator_decision; defer optional findings as known issues`);
+
+    if (findings !== undefined) {
+      const gate = H.loadRun(s.gate_run_id, { kind: "review" });
+      const ids = (items) => new Set((items ?? []).map((item) => item.match(/^F-\d+/)?.[0]));
+      const recorded = ids(wave?.gate?.unresolved);
+      const current = ids(H.computeGate(gate).unresolved_must_fix);
+      for (const id of findings) {
+        if (!recorded.has(id) || !current.has(id))
+          throw new ToolError(`${label}: ${id} is not an unresolved adopted Must Fix`);
+      }
+      return {};
+    }
+
+    if (decision !== undefined) {
+      if (s.unattended) throw new ToolError(`${label}: record new operator decisions in an attended session`);
+      if (!isObject(decision)) throw new ToolError(`${label}: operator_decision must be an object`);
+      H.requireString(decision.decision_ref, "operator_decision.decision_ref", { max: 500 });
+      H.requireString(decision.reason, "operator_decision.reason", { max: 2000 });
+      return { key: `operator:${decision.decision_ref}` };
+    }
+
+    if (!isObject(failed)) throw new ToolError(`${label}: failed_check must be an object`);
+    H.requireString(failed.claim, "failed_check.claim", { max: 300 });
+    H.requireString(failed.revision, "failed_check.revision", { max: 2000 });
+    if (!wave?.merge || wave.merge.head_sha !== failed.revision || unverifiedWhy(s))
+      throw new ToolError(`${label}: failed_check must name the latest recorded merge revision for the current run state`);
+    const heads = Object.fromEntries(repoIds(s).map((id) =>
+      [id, git(repoPath(s, id), ["rev-parse", repoOf(s, id).integration_branch], { allowFail: true })]));
+    if ((multi(s) ? headsSnapshot(heads) : heads[SOLO]) !== failed.revision)
+      throw new ToolError(`${label}: failed_check evidence is stale; the integration revision changed`);
+
+    if (wave.verification_retry) throw new ToolError(`${label}: retry_wave_verification before proposing a repair`);
+
+    const matches = (wave.merge.failed_approved_checks ?? []).filter((check) =>
+      check.claim === failed.claim && (!multi(s) || checkRepo(check.cmd) === proposal.repo));
+    if (matches.length !== 1)
+      throw new ToolError(`${label}: ${failed.claim} must identify one failed approved check in this repo on that revision`);
+    const check = matches[0];
+    const owner = openTasks(s).find((task) => (task.local_checks ?? []).some(({ cmd }) => cmd === check.cmd));
+    if (owner) throw new ToolError(`${label}: route existing repair ${owner.id} for ${failed.claim}`);
+    return { key: `check:${failed.revision}:${check.cmd}`, check };
+  }
+
   tools.route_wave = {
     description:
-      "Route the next wave by rules (no model call). Candidates are existing task_ids or {new:{title, plan_step?, ac_refs, rationale, depends_on?, covers_findings?}} (persisted as proposed tasks first; covers_findings makes the proposal a bundle of gate findings: it becomes their one owner, an open gate-finding task it fully covers is closed in its favour (superseded_by: findings, finding checks and dependents handed over), a finding whose owner is done or that nobody owns is taken; refused when a finding is named by two proposals, or is owned by an open task that covers more than the bundle, is not a gate-finding task (it took the finding over, or is another bundle) or has a lane in flight. depends_on may not name a closed (resolved) task: the refusal names the task that carries its work now). Order: repair tasks (merge-conflict, verification) first, then by task id (plan order, then oldest first). Per candidate in that order: not_ready while any depends_on task has not landed on the integration branch (lanes start from its head): landed = done with no lane, or done with its lane merged, or done with a merge-conflict task for its branch that is itself done and merged, or closed by the gate without a lane; a dependency that was closed by resolve_task no longer appears: the candidate depends on the task it was closed in favour of instead (superseded_by / landed_by; waits_on entry {task_id, status, for: <the dependency it replaced>}), or on nothing more when it was resolved on_base or waived. A done task whose branch conflicted or failed to merge still blocks: its waits_on entry is {task_id, status: done, unmerged: true, repair_task, repair_status} (repair_task = the merge-conflict task to finish first; null when the branch failed to merge without a conflict: every wave merge retries it, and candidates [] opens a merge-only wave for that); other entries are {task_id, status}. The reason names each blocker. deferred_cap once max_lanes are picked; deferred_conflict when it declares a file path (backticked in its step text) that a picked candidate also declares; else picked. If nothing is ready, no wave is opened: routed:false with a blocked list (task_id, waits_on) and a note naming what to route (unfinished blockers, or the repair tasks of unmerged ones, or the merge-only call); routed:false means do not merge. candidates [] opens a wave without lanes (merge-only), allowed in two cases: (1) a done lane branch is waiting to merge (not merged, no open merge-conflict task for it: in practice one that failed to merge without a conflict), which its merge retries; (2) no task is open and the run is unverified: every task was resolved before any wave ran, or something changed after the latest merge was assigned (a task was resolved, a regression check was added: impl_status.unverified lists it) (verification wave; while a task is open, the wave that routes it verifies instead). Otherwise it is refused, saying which holds. It returns routed:true, merge_only:true, picked [], retrying [{lane_id, task_id, branch, last_error}], verify (why it verifies, else null); then assign_wave_merge (its merge retries those branches and runs Verification, the merge checks and the acceptance checks held by done tasks and by the run), record_wave_merge, open_wave_gate (no review when the merge landed nothing and no finding is carried), record_wave_gate as for any wave (it counts against wave_cap). The previous wave must have its merge and gate recorded. Returns routed, merge_only, the wave, picked task ids and a reason per candidate.",
+      "Route the next wave by rules (no model call). New runs require proposals backed by unresolved adopted Must Fixes, a current failed approved check, or an explicit attended operator decision. Candidates are existing task_ids or {new:{title, plan_step?, ac_refs, rationale, depends_on?, covers_findings?}} (persisted as proposed tasks first; covers_findings makes the proposal a bundle of gate findings: it becomes their one owner, an open gate-finding task it fully covers is closed in its favour (superseded_by: findings, finding checks and dependents handed over), a finding whose owner is done or that nobody owns is taken; refused when a finding is named by two proposals, or is owned by an open task that covers more than the bundle, is not a gate-finding task (it took the finding over, or is another bundle) or has a lane in flight. depends_on may not name a closed (resolved) task: the refusal names the task that carries its work now). Order: repair tasks (merge-conflict, verification) first, then by task id (plan order, then oldest first). Per candidate in that order: not_ready while any depends_on task has not landed on the integration branch (lanes start from its head): landed = done with no lane, or done with its lane merged, or done with a merge-conflict task for its branch that is itself done and merged, or closed by the gate without a lane; a dependency that was closed by resolve_task no longer appears: the candidate depends on the task it was closed in favour of instead (superseded_by / landed_by; waits_on entry {task_id, status, for: <the dependency it replaced>}), or on nothing more when it was resolved on_base or waived. A done task whose branch conflicted or failed to merge still blocks: its waits_on entry is {task_id, status: done, unmerged: true, repair_task, repair_status} (repair_task = the merge-conflict task to finish first; null when the branch failed to merge without a conflict: every wave merge retries it, and candidates [] opens a merge-only wave for that); other entries are {task_id, status}. The reason names each blocker. deferred_cap once max_lanes are picked; deferred_conflict when it declares a file path (backticked in its step text) that a picked candidate also declares; else picked. If nothing is ready, no wave is opened: routed:false with a blocked list (task_id, waits_on) and a note naming what to route (unfinished blockers, or the repair tasks of unmerged ones, or the merge-only call); routed:false means do not merge. candidates [] opens a wave without lanes (merge-only), allowed in two cases: (1) a done lane branch is waiting to merge (not merged, no open merge-conflict task for it: in practice one that failed to merge without a conflict), which its merge retries; (2) no task is open and the run is unverified: every task was resolved before any wave ran, or something changed after the latest merge was assigned (a task was resolved, a regression check was added: impl_status.unverified lists it) (verification wave; while a task is open, the wave that routes it verifies instead). Otherwise it is refused, saying which holds. It returns routed:true, merge_only:true, picked [], retrying [{lane_id, task_id, branch, last_error}], verify (why it verifies, else null); then assign_wave_merge (its merge retries those branches and runs Verification, the merge checks and the acceptance checks held by done tasks and by the run), record_wave_merge, open_wave_gate (no review when the merge landed nothing and no finding is carried), record_wave_gate as for any wave (it counts against wave_cap). The previous wave must have its merge and gate recorded. Returns routed, merge_only, the wave, picked task ids and a reason per candidate.",
     schema: {
       type: "object",
       required: ["run_id", "candidates"],
@@ -3789,6 +3970,16 @@ export function registerImplTools(tools, H) {
                       ac_refs: { type: "array", items: { type: "string" } },
                       rationale: { type: "string", description: "the task's step text; backticked file paths in it keep other lanes off those files" },
                       depends_on: { type: "array", items: { type: "string" }, description: "existing task ids, open or done (not closed by resolve_task), whose work must be on the integration branch before this task can start. A dependency on a task this proposal supersedes through covers_findings is dropped" },
+                      failed_check: {
+                        type: "object", required: ["claim", "revision"],
+                        properties: { claim: { type: "string" }, revision: { type: "string" } },
+                        description: "a failed approved claim from impl_status.waves[].merge.failed_approved_checks on the latest merged revision",
+                      },
+                      operator_decision: {
+                        type: "object", required: ["decision_ref", "reason"],
+                        properties: { decision_ref: { type: "string" }, reason: { type: "string" } },
+                        description: "explicit operator authorization for this task, captured in an attended session; use a distinct reference for each decision",
+                      },
                       covers_findings: {
                         type: "array",
                         items: { type: "string" },
@@ -3818,6 +4009,7 @@ export function registerImplTools(tools, H) {
 
       // validate everything before persisting anything
       const seen = new Set();
+      const proposalKeys = new Set();
       const plan = params.candidates.map((c, i) => {
         if (!c || typeof c !== "object") throw new ToolError(`candidate ${i} must be an object`);
         if (c.task_id !== undefined) {
@@ -3843,6 +4035,16 @@ export function registerImplTools(tools, H) {
         if (!Array.isArray(n.ac_refs)) throw new ToolError("new.ac_refs must be an array of AC ids");
         const known = new Set(s.acs.map((a) => a.ac));
         for (const r of n.ac_refs) if (!known.has(r)) throw new ToolError(`new.ac_refs: unknown AC "${r}" (known: ${[...known].join(", ")})`);
+        if (s.proposal_gate) {
+          const prior = s.tasks.find((task) => isDeepStrictEqual(task.proposal, n));
+          if (prior) {
+            if (prior.status !== "pending" && prior.status !== "returned")
+              throw new ToolError(`candidate ${i}: this proposal already created ${prior.id} (${prior.status})`);
+            if (seen.has(prior.id)) throw new ToolError(`candidate ${prior.id} listed twice`);
+            seen.add(prior.id);
+            return { task: prior };
+          }
+        }
         if (n.depends_on !== undefined) {
           if (!Array.isArray(n.depends_on) || n.depends_on.some((d) => typeof d !== "string")) throw new ToolError("new.depends_on must be an array of task ids");
           for (const d of n.depends_on) {
@@ -3858,7 +4060,16 @@ export function registerImplTools(tools, H) {
             );
           }
         }
-        return { fresh: n, supersedes: n.covers_findings === undefined ? [] : coversCheck(s, n.covers_findings, i) };
+        const supersedes = n.covers_findings === undefined ? [] : coversCheck(s, n.covers_findings, i);
+        const evidence = s.proposal_gate ? proposalEvidence(s, prev, n, i) : {};
+        if (evidence.key) {
+          if (proposalKeys.has(evidence.key) || s.tasks.some((task) => task.proposal_key === evidence.key))
+            throw new ToolError(`candidate ${i}: this proposal authorization already has a task`);
+          proposalKeys.add(evidence.key);
+        }
+        if (s.proposal_gate && n.covers_findings?.length === 1 && supersedes.length)
+          throw new ToolError(`candidate ${i}: route existing repair ${supersedes[0].id} or bundle related Must Fixes`);
+        return { fresh: n, supersedes, evidence };
       });
       // one finding, one proposal: coversCheck ran against the state before any proposal exists, so two proposals
       // naming the same finding would both pass it and leave two open tasks for it (and two claims on one task to supersede)
@@ -3884,7 +4095,14 @@ export function registerImplTools(tools, H) {
           return p.task;
         }
         const n = p.fresh;
-        const checks = n.ac_refs.map((r) => s.acs.find((a) => a.ac === r)?.check).filter((c) => c && (!multi(s) || checkRepo(c.cmd) === n.repo));
+        const checks = n.ac_refs.flatMap((r) => {
+          const a = s.acs.find((x) => x.ac === r);
+          return a?.check && (!multi(s) || checkRepo(a.check.cmd) === n.repo) ? [{ ac: r, cmd: a.check.cmd }] : [];
+        });
+        if (p.evidence.check) {
+          const { claim, ...check } = p.evidence.check;
+          if (!checks.some(({ cmd }) => cmd === check.cmd)) checks.push(check);
+        }
         const t = addTask(s, {
           title: n.title,
           plan_step: n.plan_step ? String(n.plan_step) : null,
@@ -3892,10 +4110,9 @@ export function registerImplTools(tools, H) {
           depends_on: [...new Set(n.depends_on ?? [])],
           ac_refs: n.ac_refs,
           // a lane runs only checks of its own repo (a workspace run): an AC checked in another repo stays a merge-time check
-          local_checks: n.ac_refs.flatMap((r) => {
-            const a = s.acs.find((x) => x.ac === r);
-            return a?.check && (!multi(s) || checkRepo(a.check.cmd) === n.repo) ? [{ ac: r, cmd: a.check.cmd }] : [];
-          }),
+          local_checks: checks,
+          ...(s.proposal_gate ? { proposal: n } : {}),
+          ...(p.evidence.key ? { proposal_key: p.evidence.key } : {}),
           attest_only: checks.length === 0,
           source: "proposed",
           ...(multi(s) ? { repo: n.repo } : {}),
@@ -4159,24 +4376,65 @@ export function registerImplTools(tools, H) {
   // ---------- reproductions (the finding-to-test handoff): the parts that need run state ----------
   // A run created before repro_handoff existed has none: it counts as on.
   const reproOn = (s) => s.repro_handoff !== false;
+  // Citations: only a run created with them. The contract a block is held against, or null when this task has none
+  // (no AC of its own): then every block is kept.
+  const reproCiteOn = (s) => reproOn(s) && s.repro_cite === true;
+  const citeContract = (s, task) => {
+    if (!reproCiteOn(s)) return null;
+    const c = reproContract(s, task);
+    return c.some((x) => x.kind !== "stakes") ? c : null;
+  };
 
   // record_lane_attest: the attester's REPRO blocks, validated one by one and stored on the TASK (a lane that is returned
   // takes them with the task into the next lane). A block that cannot be kept becomes a note; this never refuses a verdict.
   // No git call and no file unless the output holds a block.
-  function storeRepros(s, lane, task, text) {
+  // `notesOnly` (a FIXED verdict): nothing becomes a check; with citations on, the blocks that cite nothing are still filed.
+  function storeRepros(s, lane, task, text, { notesOnly = false } = {}) {
     const { blocks, notes } = parseRepros(text);
     const stored = [];
-    if (!blocks.length) return { stored, notes };
+    const filed = [];
+    if (!blocks.length) return { stored, notes, filed };
+    const contract = citeContract(s, task);
+    if (notesOnly && !contract) return { stored, notes: ["the verdict is FIXED: the reproductions were ignored"], filed };
     const sha = lane.attest.snapshot;
+    // A block that is not a check of this task: kept on the task as a note, with its test when it has one.
+    const file = (b, why) => {
+      task.repro_notes ??= [];
+      const id = `N-${1 + Math.max(0, ...task.repro_notes.map((n) => Number(String(n.id).slice(2)) || 0))}`;
+      let contentFile = null;
+      if (b.content !== null && Buffer.byteLength(b.content) <= REPRO_MAX_BYTES) {
+        contentFile = od(s, "repros", task.id, `${id}.src`);
+        try {
+          fs.mkdirSync(path.dirname(contentFile), { recursive: true });
+          fs.writeFileSync(contentFile, b.content);
+        } catch { contentFile = null; }
+      }
+      const entry = {
+        id, attester_id: b.attester_id, from_lane: lane.id, from_iter: lane.attest.iteration ?? lane.iterations, reviewed_sha: sha, by: lane.attest.lane,
+        behaviour: b.behaviour.slice(0, 300) || "(not stated)", why, ...(b.cites ? { cites: b.cites.slice(0, 300) } : {}),
+        ...(b.file ? { file: b.file.slice(0, 300) } : {}), ...(contentFile ? { content_file: contentFile } : {}), filed_at: H.nowIso(),
+      };
+      task.repro_notes.push(entry);
+      filed.push(entry);
+      H.pushEvent(s, `repro note ${task.id}/${id} filed from ${lane.id} (${lane.attest.lane}): ${entry.behaviour.slice(0, 100)}`);
+    };
+    let ignored = 0;
     const repo = repoPath(s, laneRepo(s, lane));
     const globs = laneTestPaths(s, lane);
     const protectedRes = laneProtected(s, lane).map((g) => globToRe(g));
-    task.repros ??= [];
-    const used = new Set(task.repros.map((r) => r.id));
-    const files = new Set(task.repros.filter((r) => r.status !== "rejected").map((r) => r.file));
+    if (!notesOnly) task.repros ??= [];
+    const used = new Set((task.repros ?? []).map((r) => r.id));
+    const files = new Set((task.repros ?? []).filter((r) => r.status !== "rejected").map((r) => r.file));
     let over = 0;
     for (const b of blocks) {
       const drop = (why) => notes.push(`${b.attester_id} not kept: ${why}`);
+      const citeProblem = contract ? reproCiteProblem(b.cites, contract) : null;
+      if (citeProblem) {
+        if (filed.length >= REPRO_MAX) { over++; continue; }
+        file(b, citeProblem);
+        continue;
+      }
+      if (notesOnly) { ignored++; continue; }
       if (b.problem) { drop(b.problem); continue; }
       const p = normaliseReproPath(b.file);
       if (p.problem) { drop(p.problem); continue; }
@@ -4210,6 +4468,7 @@ export function registerImplTools(tools, H) {
         content_sha256: sha256(b.content),
         content_file: contentFile,
         status: "proposed",
+        ...(contract && b.cites ? { cites: b.cites.slice(0, 300) } : {}),
         ...(multi(s) ? { repo: laneRepo(s, lane) } : {}),
         proposed_at: H.nowIso(),
       };
@@ -4218,7 +4477,8 @@ export function registerImplTools(tools, H) {
       H.pushEvent(s, `repro ${task.id}/${id} stored from ${lane.id} (${lane.attest.lane}): ${entry.behaviour.slice(0, 100)}`);
     }
     if (over) notes.push(`${over} more reproduction(s) ignored: at most ${REPRO_MAX} are kept per attestation`);
-    return { stored, notes };
+    if (ignored) notes.push("the verdict is FIXED: the reproductions that cite a pin, a criterion or the Stakes were ignored");
+    return { stored, notes, filed };
   }
 
   // assign_lane_iteration: the reproductions of the task, as lane-iter reads them (--repros-file). Proposed ones are verified
@@ -4304,7 +4564,7 @@ export function registerImplTools(tools, H) {
       if (r.status !== "verified") return [];
       const run = r.last_run?.head_sha === lane.last_head_sha ? (r.last_run.passed ? "it passes at this head" : "it FAILS at this head") : "it was not run at this head";
       return [`- Reproduction ${r.id} (${r.behaviour}): \`${r.file}\`, written by reviewer ${r.by} and verified to fail on ${String(r.verified_on?.sha ?? r.reviewed_sha).slice(0, 10)}; ${run}`];
-    });
+    }).concat((task.repro_notes ?? []).map((n) => `- Note ${n.id} (${n.behaviour}) is already filed for the operator from an earlier review (${n.why}): it is not a requirement of this task, so do not raise it again`));
 
   // assign_wave_merge: the reproductions that passed on a lane that merges now or merged before are merge checks of this wave
   // (and so regression checks of every later one). A lane that did not merge adds none; a command the plan already lists adds none.
@@ -4966,7 +5226,7 @@ export function registerImplTools(tools, H) {
           "Use DISCOVERY: <trigger> | <consequence> | <evidence>.",
         ] : ["Decide whether the task is FIXED (fully implemented, every acceptance check meaningfully covered, nothing out of scope broken), PARTIAL, or NOT-FIXED. Run the checks or read the code yourself; do not trust the summary above."]),
         // the finding-to-test handoff: the REPRO blocks come first, the ATTEST line stays last
-        ...(reproOn(s) ? ["", ...REPRO_PROMPT] : []),
+        ...(reproOn(s) ? ["", ...(citeContract(s, task) ? reproCitePrompt(citeContract(s, task)) : REPRO_PROMPT)] : []),
         reproOn(s)
           ? `Finish with any REPRO blocks, any PRIOR lines asked for above, ${flags.length ? `the ${flags.length} FLAG line(s), ` : ""}then exactly one ATTEST line, nothing after it:`
           : flags.length ? `Finish with the ${flags.length} FLAG line(s), then exactly one ATTEST line, nothing after it:` : "Finish with exactly one line, nothing after it:",
@@ -5129,14 +5389,13 @@ export function registerImplTools(tools, H) {
         for (const e of (task.repros ?? []).find((q) => q.id === f.repro)?.edits ?? []) if (e.key === f.key) e.answered = true;
       let reproAnswer = null;
       if (reproOn(s)) {
-        const ro = stance === "FIXED"
-          ? { stored: [], notes: parseRepros(text).blocks.length ? ["the verdict is FIXED: the reproductions were ignored"] : [] }
-          : storeRepros(s, lane, task, text);
-        lane.attest.repros = { stored: ro.stored.map((r) => r.id), notes: ro.notes };
-        if (ro.stored.length || ro.notes.length) lane.history[lane.history.length - 1].repros = lane.attest.repros;
+        const ro = storeRepros(s, lane, task, text, { notesOnly: stance === "FIXED" });
+        lane.attest.repros = { stored: ro.stored.map((r) => r.id), notes: ro.notes, ...(ro.filed.length ? { filed: ro.filed.map((n) => n.id) } : {}) };
+        if (ro.stored.length || ro.notes.length || ro.filed.length) lane.history[lane.history.length - 1].repros = lane.attest.repros;
         reproAnswer = {
           stored: ro.stored.map((r) => ({ id: r.id, behaviour: r.behaviour, file: r.file })),
-          notes: stance !== "FIXED" && !ro.stored.length && !ro.notes.length ? ["no reproduction came with the verdict"] : ro.notes,
+          notes: stance !== "FIXED" && !ro.stored.length && !ro.notes.length && !ro.filed.length ? ["no reproduction came with the verdict"] : ro.notes,
+          ...(ro.filed.length ? { filed: ro.filed.map((n) => ({ id: n.id, behaviour: n.behaviour, why: n.why })), filed_means: "not checks: each cites no pin, acceptance criterion or Stakes line of this task, so no executor receives it; the report lists them for the operator to weigh as known issues" } : {}),
           ...(ro.stored.length ? { then: "the next iteration of this task verifies each on its starting commit before the executor runs; one that fails there because a test failed becomes a check the executor must make pass" } : {}),
         };
       }
@@ -5305,7 +5564,7 @@ export function registerImplTools(tools, H) {
         const manifest = readJson(initialWave.merge_assigned.manifest_file, "merge manifest");
         const rows = Object.values(manifest.checks).flat();
         const deferred = new Set(initialWave.merge_assigned.deferred_merge_checks?.map((c) => c.ac));
-        claims = Orb.runtimeClaims(pre.acs, [...rows, ...pre.acs.filter((a) => !deferred.has(a.ac) && !openTasks(pre).some((t) => deliversAcs(t).includes(a.ac)))]);
+        claims = Orb.runtimeClaims(liveAcs(pre), [...rows, ...liveAcs(pre).filter((a) => !deferred.has(a.ac) && !openTasks(pre).some((t) => deliversAcs(t).includes(a.ac)))]);
         claims.push(...(pre.manual_verification ?? []));
         claims.push(...uncheckedPlanSteps(pre).filter((task) => task.status === "done" || task.status === "skipped").map((task) => task.id));
         claims = withoutFinalManual(pre, claims);
@@ -5492,6 +5751,16 @@ export function registerImplTools(tools, H) {
         preexisting,
         merge_checks: (r.merge_checks ?? []).map((c) => internEnv(s, { ...c, ac: c.ac, cmd: c.cmd, exit: c.exit })),
         local_checks: (r.local_checks ?? []).map((c) => internEnv(s, { ...c, task_id: c.task_id, ac: c.ac, cmd: c.cmd, exit: c.exit, ...(c.delta_ok ? { delta_ok: true } : {}) })),
+        ...(s.proposal_gate ? { failed_approved_checks: failing.flatMap(({ ac, cmd }) => {
+          const verificationIndex = s.verification.findIndex((check) => check.cmd === cmd);
+          const checks = [];
+          if (verificationIndex !== -1)
+            checks.push({ claim: Orb.commandClaim(cmd), ac: null, cmd, ...(deltas.has(cmd) ? { delta_of: verificationIndex } : {}) });
+          if (s.acs.some((criterion) => criterion.ac === ac && criterion.check?.cmd === cmd))
+            checks.push({ claim: ac, ac, cmd });
+          return checks;
+        }).filter((check, index, checks) => checks.findIndex((entry) =>
+          entry.claim === check.claim && entry.cmd === check.cmd) === index) } : {}),
         all_checks_passed: allPassed,
         deferred_merge_checks: [...(wave.merge_assigned.deferred_merge_checks ?? []), ...lateDeferred],
         seq: wave.merge_assigned.seq ?? 0, // the changes this merge ran with (unverified())
@@ -6111,7 +6380,7 @@ export function registerImplTools(tools, H) {
         }
       }
       const discretionary = !noReview ? GM.discretionaryFindings(gs,
-        Math.max(0, (s.discretionary_wave_budget ?? 0) - (wave.gate?.discretionary ?? []).filter((entry) => entry.task_id).length),
+        Math.max(0, (s.proposal_gate ? 0 : s.discretionary_wave_budget ?? 0) - (wave.gate?.discretionary ?? []).filter((entry) => entry.task_id).length),
         new Set(gs.findings.filter((f) => findingOwner(s, f.id)).map((f) => f.id)),
         new Set(gs.findings.filter((f) => !findingChecks[f.id] || (multi(s) && !repoForFinding(f.id))).map((f) => f.id))) : [];
       for (const entry of discretionary.filter(({ disposition }) => disposition === "scheduled")) {
@@ -6200,7 +6469,7 @@ export function registerImplTools(tools, H) {
     const noStart = () => {
       const stuck = openTasks(s).map((t) => `${t.id} waits on ${blockersOf(s, t).map((b) => `${b.task_id} (${b.status})`).join(", ") || "nothing"}`);
       const t = openTasks(s).find((x) => x.status !== "active");
-      return `resolve_task ${JSON.stringify({ run_id: s.run_id, task_id: t?.id ?? "<task>", resolution: "waived", reason: "<why>" })} (or superseded_by a task that can start), or route_wave with a {new:{title, ac_refs, rationale}} proposal: no open task can start (${stuck.slice(0, 6).join("; ")})`;
+      return `resolve_task ${JSON.stringify({ run_id: s.run_id, task_id: t?.id ?? "<task>", resolution: "waived", reason: "<why>" })} (or superseded_by a task that can start), or route_wave with an authorized repair proposal: no open task can start (${stuck.slice(0, 6).join("; ")})`;
     };
     if (!w) {
       if (!openTasks(s).length) return [verifyHint(emptyWave(s))];
@@ -6281,7 +6550,7 @@ export function registerImplTools(tools, H) {
       ...(w.gate.status !== "OPEN"
         ? [`record_wave_gate {"run_id":"${s.run_id}"} again once the wave ${w.n} gate can open: it is ${w.gate.status}${(w.gate.reasons ?? []).length ? ` (${w.gate.reasons.slice(0, 3).join("; ")})` : ""} and no task is open, so settle it on the gate run first${s.gate_run_id ? ` (next_action {"run_id":"${s.gate_run_id}"}: adjudicate, attest, finish its lanes)` : ""}`]
         : []),
-      ...(!mergeClean || w.gate.status === "OPEN" ? [`route_wave with a {new:{title, ac_refs, rationale}} proposal for the fix: ${blockers[0] ?? "the run cannot complete"}, and no task is open to fix it`] : []),
+      ...(!mergeClean || w.gate.status === "OPEN" ? [`route_wave with a proposal backed by failed_check, covers_findings, or an attended operator_decision: ${blockers[0] ?? "the run cannot complete"}, and no task is open to fix it`] : []),
     ];
   }
 
@@ -6422,6 +6691,7 @@ export function registerImplTools(tools, H) {
         plan_path: s.plan_path ?? null,
         repo: multi(s) ? null : repoPath(s),
         pause: s.pause ?? null,
+        ...(s.proposal_gate ? { proposal_gate: s.proposal_gate } : {}),
         deferred_known_issues: s.deferred_known_issues ?? [],
         replan_after: OR.replanAfterOf(s),
         replan,
@@ -6455,6 +6725,7 @@ export function registerImplTools(tools, H) {
           ...(t.resolution ? { resolution: t.resolution } : {}),
           ...(resolvedTo(s, t) ? { resolved_to: resolvedTo(s, t) } : {}),
           ...(t.review_rule ? { review_rule: t.review_rule, review_discoveries: t.review_discoveries ?? [] } : {}),
+          ...(t.proposal?.operator_decision ? { operator_decision: t.proposal.operator_decision } : {}),
           ...(t.protected_edits?.length ? { protected_edits: t.protected_edits } : {}),
           ...(t.repros?.some((r) => r.retirement) ? { retired_repros: t.repros.filter((r) => r.retirement).map(({ id, retirement }) => ({ id, retirement })) } : {}),
           ...(reproCounts(t) ? { repros: reproCounts(t) } : {}),
@@ -6489,7 +6760,10 @@ export function registerImplTools(tools, H) {
           picked: w.task_ids,
           merge_only: w.route?.merge_only === true,
           lanes: w.lanes,
-          merge: w.merge ? { head_sha: w.merge.head_sha, merged: w.merge.merged, conflicts: w.merge.conflicts.length, all_checks_passed: w.merge.all_checks_passed } : null,
+          merge: w.merge ? { head_sha: w.merge.head_sha, merged: w.merge.merged, conflicts: w.merge.conflicts.length, all_checks_passed: w.merge.all_checks_passed,
+            ...(s.proposal_gate ? { failed_approved_checks: (w.merge.failed_approved_checks ?? []).map(({ claim, cmd }) =>
+              ({ claim, ...(multi(s) ? { repo: checkRepo(cmd) } : {}) })) } : {}),
+          } : null,
           // the assigned merge's output dir (merge.pid lives there) and result file: a worker that is still running writes them
           ...(w.merge_assigned ? { merge_assigned: { out_dir: w.merge_assigned.out_dir, result_path: w.merge_assigned.result_path, assigned_at: w.merge_assigned.assigned_at, command: launchCommand(s, w.merge_assigned.launch_spec ?? w.merge_assigned.command) } } : {}),
           ...(w.route?.verify ? { verify: w.route.verify } : {}),
@@ -6759,7 +7033,7 @@ export function registerImplTools(tools, H) {
       properties: {
         run_id: { type: "string" }, expected_revision: { type: "integer" }, repo: { type: "string" },
         finding_id: { type: "string" }, known_issue_id: { type: "string" }, reason: { type: "string" },
-        trigger: { type: "string" }, consequence: { type: "string" }, owner: { type: "string" }, evidence: { type: "string" },
+        trigger: { type: "string" }, consequence: { type: "string" }, signal: { type: "string" }, owner: { type: "string" }, evidence: { type: "string" },
       },
     },
     run(params) {
@@ -6775,8 +7049,16 @@ export function registerImplTools(tools, H) {
       }
       const repo = multi(s) ? params.repo : SOLO;
       if (!repoIds(s).includes(repo)) throw new ToolError("name the repo that holds the known issue");
-      const file = `.claude/specs/${s.slug}.known-issues.md`;
+      const file = s.proposal_gate
+        ? path.join(path.dirname(s.plan_path), `${s.slug}.known-issues.md`)
+        : `.claude/specs/${s.slug}.known-issues.md`;
+      if (s.proposal_gate) {
+        const text = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "";
+        if (!knownIssuePresent(text, params.known_issue_id))
+          throw new ToolError(`write ${params.known_issue_id} to ${file} before linking it`);
+      }
       const entry = { repo, file, finding_id: view.id, known_issue_id: params.known_issue_id,
+        ...(s.proposal_gate ? { signal: H.requireString(params.signal ?? "unknown", "signal", { max: 2000 }) } : {}),
         ...Object.fromEntries(["reason", "trigger", "consequence", "owner", "evidence"].map((field) =>
           [field, H.requireString(params[field], field, { max: 2000 })])) };
       const issues = s.deferred_known_issues ??= [];
@@ -6937,6 +7219,9 @@ export function registerImplTools(tools, H) {
     const resolvedRow = (t) => `- ${t.id} ${t.title}: ${t.resolution.kind}${t.resolution.by_task ? ` ${t.resolution.by_task}` : ""}${t.resolution.reason ? ` — ${t.resolution.reason}` : ""}${chainEnd(t)}`;
     const byOperator = s.tasks.filter((t) => t.resolution && !t.resolution.auto);
     if (byOperator.length) md.push("", "## Resolved by operator (resolve_task; no lane ran)", "", ...byOperator.map(resolvedRow));
+    const selected = s.tasks.filter((t) => t.proposal?.operator_decision);
+    if (selected.length) md.push("", "## Work selected by the operator", "", ...selected.map((t) =>
+      `- ${t.id} ${t.title} (${t.proposal.operator_decision.decision_ref}) — ${t.proposal.operator_decision.reason}`));
     const autoClosed = s.tasks.filter((t) => t.resolution?.auto && !isClosed(t));
     if (autoClosed.length) md.push("", "## Closed by the gate (finding attested FIXED on the merged head; no lane ran)", "", ...autoClosed.map(resolvedRow));
     const withAnother = s.tasks.filter((t) => t.resolution?.auto && isClosed(t));
@@ -7013,7 +7298,7 @@ export function registerImplTools(tools, H) {
     if (s.deferred_known_issues?.length) {
       md.push("", "## Deferred known issues", "");
       for (const issue of s.deferred_known_issues) {
-        md.push(`- ${issue.known_issue_id} (${issue.finding_id}, ${issue.file}): ${issue.reason}. Trigger: ${issue.trigger}. Consequence: ${issue.consequence}. Owner: ${issue.owner}. Evidence: ${issue.evidence}`);
+        md.push(`- ${issue.known_issue_id} (${issue.finding_id}, ${issue.file}): ${issue.reason}. Trigger: ${issue.trigger}. Consequence: ${issue.consequence}.${issue.signal ? ` Signal: ${issue.signal}.` : ""} Owner: ${issue.owner}. Evidence: ${issue.evidence}`);
       }
     }
     const file = sr(s, "report.md");
