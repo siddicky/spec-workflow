@@ -145,20 +145,23 @@ export async function collectArtifacts({ stateDir, repo, executionId, deployment
 
   // Rule: collection is ok only if, after every write has finished, the bytes on disk for each bundle entry hash to that
   // entry's recorded receipt hash. Hashing the decoded bytes before writing proves nothing about the saved file.
-  result.artifacts = result.artifacts.filter((artifact) => {
+  // A failed entry stays in the bundle, marked `status: "failed"` with its `problem`, so the bundle records every declared artifact.
+  result.artifacts = result.artifacts.map((artifact) => {
     const file = path.join(bundleDir, artifact.saved_as);
+    const fail = (problem) => {
+      result.problems.push(`step ${artifact.step}: ${problem}`);
+      return { ...artifact, status: "failed", problem };
+    };
     let onDisk;
     try { onDisk = fs.readFileSync(file); }
     catch (err) {
       // Any read failure (missing file, permissions, a directory, ...) fails the entry: nothing unreadable counts as verified.
-      result.problems.push(`step ${artifact.step}: ${artifact.saved_as} cannot be read back: ${err.message}`);
-      return false;
+      return fail(`${artifact.saved_as} cannot be read back: ${err.message}`);
     }
     const actual = sha256(onDisk);
-    if (actual === artifact.sha256) return true;
-    result.problems.push(`step ${artifact.step}: ${artifact.saved_as} on disk hashes to ${actual}, not the receipt's ${artifact.sha256}`);
-    try { fs.rmSync(file, { force: true }); } catch { /* the entry is dropped from the bundle either way */ }
-    return false;
+    if (actual === artifact.sha256) return artifact;
+    try { fs.rmSync(file, { force: true }); } catch { /* the entry stays in the bundle, marked failed, either way */ }
+    return fail(`${artifact.saved_as} on disk hashes to ${actual}, not the receipt's ${artifact.sha256}`);
   });
 
   result.bundle = { execution_id: executionId, receipts: list.map((r) => r.evidence_id).filter((e) => typeof e === "string"), artifacts: result.artifacts };
