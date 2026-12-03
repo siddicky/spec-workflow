@@ -1006,14 +1006,13 @@ function main(argv) {
     if (coverage.absent && !model.reason) {
       const covered = lastCovered(history);
       if (covered) {
-        // named: the latest attempt that read a Coverage.json (not one that was itself blocked for its absence)
-        const named = history.filter((a) => a.coverage !== null && a.coverage !== undefined && !obj(a.coverage).missing).at(-1) ?? covered;
-        coverage.reason = `Coverage.json missing; attempt ${named.attempt} recorded coverage`;
-        coverage.missing = true;
+        // named: the latest attempt whose coverage is non-null; this attempt records null coverage, so a repeated recording names
+        // the same attempt
+        coverage.reason = `Coverage.json missing; attempt ${covered.attempt} recorded coverage`;
       }
     }
-    const coverageRecord = coverage.absent && !coverage.reason ? null : {
-      ...(coverage.missing ? { missing: true } : {}),
+    // null without Coverage.json (also when its absence blocks the attempt)
+    const coverageRecord = coverage.absent ? null : {
       ...(coverage.reason ? { reason: coverage.reason } : {}),
       repos: coverage.state?.repos ?? {},
       items: coverage.state?.items ?? [],

@@ -394,6 +394,7 @@ test("P-10.4 a pass that recorded coverage, then Coverage.json deleted: blocked 
   assert.equal(r.rc, 2, r.err);
   assert.equal(s.result("KI-1").outcome, "blocked");
   assert.equal(s.result("KI-1").reason, reason);
+  assert.equal(s.result("KI-1").coverage, null);   // null without Coverage.json
   assertNotRun(s, "KI-1");
   assert.equal(s.status("KI-1"), `guard blocked ${today()} (last pass 2026-11-01)`);
   // --check in the same state is not refused: the same blocked attempt
@@ -401,6 +402,7 @@ test("P-10.4 a pass that recorded coverage, then Coverage.json deleted: blocked 
   assert.equal(r2.rc, 2, r2.err);
   assert.equal(s.attempts("KI-1").length, 3);
   assert.equal(s.result("KI-1").reason, reason);
+  assert.equal(s.result("KI-1").coverage, null);
   assert.ok(!s.status("KI-1").startsWith("guarded"));
 });
 
