@@ -4622,6 +4622,189 @@ export function registerImplTools(tools, H) {
     return kept;
   };
 
+  // ---------- routing of executor iterations and attestations (model-routing plan step 4) ----------
+  // The caller reads three things before, and outside, the routing block, with functions that cannot throw (the block's exception
+  // handler needs them): the effective mode (PD-12), whether a fixed reason holds, and for an attestation the task's minimum tier.
+  const routingModeNow = (s) => {
+    try {
+      const m = ROUTER.effectiveMode(s?.routing).mode;
+      return m === "shadow" || m === "live" ? m : "off";
+    } catch {
+      return "off";
+    }
+  };
+  // The fixed reason of an attestation, from stored run state; a record it cannot read counts as one that holds. Only a live
+  // attestation can be fixed by an earlier attestation's settings (step 5 fills in that lock); an executor iteration has none.
+  const routingFixedReason = (s, point, mode) => {
+    if (point !== "attester") return null;
+    try {
+      if (mode === "live" && !Array.isArray(s.routing?.decisions)) return "earlier attestation ran fixed settings";
+      return null;
+    } catch {
+      return "earlier attestation ran fixed settings";
+    }
+  };
+  // The minimum tier of an attestation (step 5's `min_tier`): the highest tier an attester already ran on the task, null when none
+  // ran a tier. A record it does not understand counts as `high`.
+  const routingMinTier = (s, task, point) => {
+    if (point !== "attester") return null;
+    try {
+      let top = null;
+      for (const d of s.routing.decisions) {
+        if (d?.point !== "attester" || d.task_id !== task.id) continue;
+        const t = d.ran?.tier ?? null;
+        if (t === null) continue;
+        const rank = ROUTER.TIERS.indexOf(t);
+        if (rank < 0) return "high";
+        if (top === null || rank > ROUTER.TIERS.indexOf(top)) top = t;
+      }
+      return top;
+    } catch {
+      return "high";
+    }
+  };
+  // PD-2 test hook: the fake makes the routing block throw before its facts are built or after `decide` returned.
+  const routingTestHook = () => {
+    try {
+      if (process.env.REVIEW_TRACKER_JEV_FAKE !== "1") return null;
+      const v = JSON.parse(process.env.REVIEW_TRACKER_ROUTING_FAKE ?? "null")?.throw_in_block;
+      return v === "before_facts" || v === "after_facts" ? v : null;
+    } catch {
+      return null;
+    }
+  };
+  // The decision of a routing block that threw (step 4): a fallback `error` with `caught: true`; `state` and the facts but the two
+  // pre-read ones are null. In `live`, with no fixed reason and a minimum tier whose menu entry exists, `ran` is that entry (D7).
+  const caughtRoutingDecision = (s, a, err) => {
+    const fixedChoice = { vendor: a.fixed.vendor ?? null, model: a.fixed.model ?? null, effort: a.fixed.effort ?? null, tier: null };
+    let ran = { ...fixedChoice };
+    const guards = [];
+    if (a.mode === "live" && !a.fixedReason && a.point === "attester" && ROUTER.TIERS.includes(a.minTier)) {
+      const list = s.routing?.menu?.[fixedChoice.vendor];
+      const entry = Array.isArray(list) ? list.find((e) => e?.tier === a.minTier) : null;
+      if (entry) {
+        ran = { vendor: fixedChoice.vendor, model: entry.model, effort: entry.effort, tier: a.minTier };
+        guards.push({ guard: "monotonic", from: null, to: a.minTier, why: `an earlier defect set the minimum tier ${a.minTier}; a fallback never runs below it` });
+      }
+    }
+    return {
+      id: `d-${crypto.randomUUID()}`,
+      point: a.point,
+      task_id: a.task.id,
+      lane: a.lane.id,
+      iteration: a.iteration,
+      mode: a.mode,
+      state: null,
+      state_sha256: null,
+      facts: { protected: null, streak: null, iteration: null, replan: null, prev_tier: null, min_tier: a.minTier ?? null, fixed_reason: a.fixedReason ?? null, locked_vendor: null, tests_docs_only: null, changed_lines: null },
+      qset: ROUTER.ROUTING_QSET,
+      jev_model: null,
+      answers: null,
+      answers_received: null,
+      latency_ms: 0,
+      jev_usage: null,
+      policy_version: ROUTER.ROUTING_POLICY.version,
+      trace: { demand: null, tier: null, guards },
+      fixed_choice: fixedChoice,
+      routed: { ...fixedChoice },
+      rules_only: { tier: "fixed", label: "routing error", model: fixedChoice.model, effort: fixedChoice.effort },
+      ran,
+      fallback: "error",
+      caught: true,
+      error_detail: String(err?.message ?? err).slice(0, 300),
+    };
+  };
+  // `git diff --numstat` of a range as IC-5a diffstat rows (a binary file's counts are null).
+  const numstatOf = (dir, range) => {
+    const out = git(dir, ["diff", "--numstat", "--no-renames", "-z", range], { raw: true });
+    const rows = [];
+    for (const rec of out.split("\0")) {
+      if (!rec) continue;
+      const m = /^(\d+|-)\t(\d+|-)\t([\s\S]+)$/.exec(rec);
+      if (!m) throw new Error("unreadable numstat row");
+      rows.push({ path: m[3], added: m[1] === "-" ? null : Number(m[1]), removed: m[2] === "-" ? null : Number(m[2]) });
+    }
+    return rows;
+  };
+  const isTestOrDocsPath = (s, lane, p) => isTestPath(p, laneTestPaths(s, lane)) || DOC_PATH_RE.test(p);
+  // {tests_docs_only, changed_lines} of a diffstat: unknown (null) for an empty one; the line count is unknown with a binary file.
+  const sizeOfDiff = (s, lane, rows) => ({
+    tests_docs_only: rows.length ? rows.every((r) => isTestOrDocsPath(s, lane, r.path)) : null,
+    changed_lines: rows.every((r) => r.added !== null && r.removed !== null) ? rows.reduce((t, r) => t + r.added + r.removed, 0) : null,
+  });
+  // Whether any of `paths` is a protected path of the lane's repo.
+  const touchesProtected = (s, lane, paths) => {
+    const res = laneProtected(s, lane).map((g) => globToRe(g));
+    return paths.some((p) => res.some((re) => re.test(p)));
+  };
+  // The facts every build decision carries (IC-1), except `tests_docs_only` and `changed_lines`, which the caller adds from its own
+  // diff. A protected fact that cannot be read counts as true.
+  const buildFacts = (s, task, lane, { iteration, rows, locked, minTier, fixedReason }) => {
+    let prot = true;
+    try {
+      const names = new Set(taskPaths(task));
+      for (const r of rows) names.add(r.path);
+      prot = touchesProtected(s, lane, [...names]);
+    } catch {
+      prot = true;
+    }
+    let replan = false;
+    try {
+      replan = OR.replanFor(s, task, laneDirOf(s)) != null;
+    } catch {
+      replan = false;
+    }
+    let prevTier = null;
+    for (const d of s.routing.decisions) {
+      if (d?.point === "executor" && d.task_id === task.id && ROUTER.TIERS.includes(d.ran?.tier)) prevTier = d.ran.tier;
+      else if (d?.point === "executor" && d.task_id === task.id) prevTier = null;
+    }
+    return {
+      protected: prot,
+      streak: OR.reviewStatus(s, task, laneDirOf(s)).streak,
+      iteration,
+      replan,
+      prev_tier: prevTier,
+      min_tier: minTier,
+      fixed_reason: fixedReason,
+      locked_vendor: task.routing_vendor === "claude" || task.routing_vendor === "codex" ? task.routing_vendor : null,
+      tests_docs_only: null,
+      changed_lines: null,
+    };
+  };
+  const flagCount = (lane) => {
+    const fl = lane.facts?.integrity_flags;
+    return (fl?.likely_weakened?.length ?? 0) + (fl?.test_disabled?.length ?? 0);
+  };
+  // The one routing call of an assignment. `a`: {point, role, task, lane, iteration, mode, fixed, fixedReason, minTier, inputs()},
+  // `inputs()` returns {state, facts} and may throw. Returns the decision appended to routing.decisions (the caller's save keeps
+  // it), or null when routing is off (nothing recorded). `decide` is called at most once; any exception becomes the one caught decision.
+  const routeAssignment = (s, a) => {
+    let decision = null;
+    try {
+      const hook = routingTestHook();
+      if (hook === "before_facts") throw new Error("test hook: the routing block threw before its facts");
+      const { state, facts } = a.inputs();
+      decision = ROUTER.decide({
+        state, facts, menu: s.routing.menu, ceiling: s.routing.ceiling ?? null, fixed: a.fixed, mode: s.routing,
+        point: a.point, role: a.role, lane: a.lane.id, task_id: a.task.id, iteration: a.iteration,
+      });
+      if (hook === "after_facts") throw new Error("test hook: the routing block threw after its decision");
+    } catch (err) {
+      decision = caughtRoutingDecision(s, a, err);
+    }
+    if (!decision) return null;
+    try {
+      (s.routing.decisions ??= []).push(decision);
+    } catch {}
+    return decision;
+  };
+  // The settings an executor iteration launches with when the decision does not say: the run's own for its executor's vendor, else the
+  // other vendor's fixed settings (PD-6: BUILD_EFFORT, no model, the advisor only for claude).
+  const executorFixedSettings = (s, vendor) => vendor === s.executor
+    ? { model: s.executor_model ?? null, effort: s.executor_effort ?? null, advisor: s.executor_advisor_model ?? null }
+    : { model: null, effort: BUILD_EFFORT[vendor] ?? null, advisor: vendor === "claude" ? (s.executor_advisor_model ?? null) : null };
+
   tools.assign_lane_iteration = {
     description:
       "Optional executor_timeout_sec overrides this assignment only and requires executor_timeout_reason. Optional operator_note is guidance for this assignment only, persisted in lane.operator_notes and shown to every reviewer and the final report; it exempts no checks. Assign the next execute->check iteration of a picked task. A pending/returned task with no active lane gets a NEW lane (iterations 0, branch spec-ralph/<slug>-<run8>/<task>-l<n>, starting from the task's last_branch when it has one). `iteration` is the lane's run number (the iter-<n> directory). Refuses while an iteration is in flight, while the lane awaits attestation, or when the lane is at lane_iter_cap. A merge-conflict task's lane starts from the integration head and merges the conflicting branch --no-commit. Writes the prompt/checks files and returns the lane-iter command to launch as a background Bash task. When the task holds reproductions (repro_handoff, default true) they go to lane-iter in repros.json (the answer's repros {to_verify, carried, not_kept}): a proposed one is written into the worktree and run on the lane's commit before the executor runs, and is kept (status 'verified') only when it exits non-zero because a test failed (not a timeout, exit 126/127, a runner that found no test, an infrastructure failure, a command naming a missing test file, or no failure output), else removed and 'rejected' with the reason; a verified one is put back when the worktree lacks it and run; the executor's prompt gets a Reproductions section (verified ones as checks it must make pass, rejected ones as findings in prose) and each verified one is a check of the iteration that must pass.",
@@ -4780,13 +4963,50 @@ export function registerImplTools(tools, H) {
         executor_timeout_sec: effectiveTimeout, executor_timeout_reason: lane.executor_timeout_reason,
       });
       task.status = "active";
+      // model routing (plan step 4): one decision per assignment, before the command is built. Off: nothing is recorded and the
+      // settings are today's. Shadow: the decision is recorded and its `ran` is the fixed settings. Live: the command carries `ran`.
+      const fixedExe = executorFixedSettings(s, lane.executor);
+      const routeMode = routingModeNow(s);
+      let launchExe = fixedExe;
+      if (routeMode !== "off") {
+        const fixedReason = routingFixedReason(s, "executor", routeMode);
+        const decision = routeAssignment(s, {
+          point: "executor", role: "executor", task, lane, iteration: k, mode: routeMode, fixedReason, minTier: null,
+          fixed: { vendor: lane.executor, model: fixedExe.model, effort: fixedExe.effort, tier: null },
+          inputs: () => {
+            // the previous iteration's numstat (its recorded base and head); the first iteration reads the step's own paths
+            let rows = [];
+            let size = { tests_docs_only: null, changed_lines: null };
+            if (previous > 0) {
+              if (lastResult?.base_sha && lastResult?.head_sha) {
+                rows = numstatOf(repoPath(s, lr), `${lastResult.base_sha}..${lastResult.head_sha}`);
+                size = sizeOfDiff(s, lane, rows);
+              }
+            } else {
+              const own = taskPaths(task);
+              size.tests_docs_only = own.length ? own.every((p) => isTestOrDocsPath(s, lane, p)) : null;
+            }
+            // the lane's diff since the wave base counts for the protected-path fact
+            const since = lane.last_head_sha ?? lane.start_from;
+            const diff = since && laneBase && since !== laneBase ? numstatOf(repoPath(s, lr), `${laneBase}..${since}`) : [];
+            const facts = { ...buildFacts(s, task, lane, { iteration: k, rows: diff, minTier: null, fixedReason }), ...size };
+            const review = OR.reviewStatus(s, task, laneDirOf(s));
+            const state = ROUTER.buildLaneState({
+              task_id: task.id, title: task.title, step_text: task.step_text, files: taskPaths(task), stakes: s.stakes_lines ?? [], role: "executor",
+              iteration: k, reviews: review.records.length, streak: review.streak, integrity_flags: flagCount(lane),
+            }, "executor");
+            return { state, facts };
+          },
+        });
+        if (decision?.ran?.vendor === lane.executor) launchExe = { ...fixedExe, model: decision.ran.model ?? null, effort: decision.ran.effort ?? null };
+      }
       const args = [
         "--repo", repoPath(s, lr), "--worktree", lane.worktree, "--branch", lane.branch, "--base", lane.start_from,
         ...(lane.conflict_branch ? ["--conflict-branch", lane.conflict_branch] : []),
         ...(exe ? ["--executor", exe, "--executor-lane", lane.executor] : []),
-        ...(exe && s.executor_model ? ["--executor-model", s.executor_model] : []),
-        ...(exe && s.executor_advisor_model ? ["--executor-advisor-model", s.executor_advisor_model] : []),
-        ...(exe && s.executor_effort ? ["--executor-effort", s.executor_effort] : []),
+        ...(exe && launchExe.model ? ["--executor-model", launchExe.model] : []),
+        ...(exe && launchExe.advisor ? ["--executor-advisor-model", launchExe.advisor] : []),
+        ...(exe && launchExe.effort ? ["--executor-effort", launchExe.effort] : []),
         "--prompt-file", promptFile, "--checks-file", checksFile, "--setup-file", setupFile, "--qa-dir", lane.qa_dir, "--port", String(lane.port),
         ...(useMcp ? ["--qa-mcp-config", mcpFile] : []),
         "--out-dir", outDir, "--iter", String(k),
@@ -5235,8 +5455,43 @@ export function registerImplTools(tools, H) {
       ].join("\n");
       fs.writeFileSync(promptFile, body);
       const ownSettings = params.attester === undefined || params.attester === s.attester;
-      const effort = ownSettings ? s.attester_effort : null;
-      const model = ownSettings ? s.attester_model : null;
+      // the fixed settings of this attestation: the run's own for its attester, the other vendor's (PD-6) for a lane whose task runs
+      // on the vendor the run did not name as executor, else none
+      const fixedAtt = ownSettings
+        ? { model: s.attester_model ?? null, effort: s.attester_effort ?? null }
+        : lane.executor !== s.executor ? { model: null, effort: BUILD_EFFORT[H.laneBase(attester)] ?? null } : { model: null, effort: null };
+      // model routing (plan step 4): one decision per assignment, before the command is built (see assign_lane_iteration)
+      const routeMode = routingModeNow(s);
+      let model = fixedAtt.model;
+      let effort = fixedAtt.effort;
+      if (routeMode !== "off") {
+        const fixedReason = routingFixedReason(s, "attester", routeMode);
+        const minTier = routingMinTier(s, task, "attester");
+        const decision = routeAssignment(s, {
+          point: "attester", role: "attester", task, lane, iteration: lane.iterations, mode: routeMode, fixedReason, minTier,
+          fixed: { vendor: H.laneBase(attester), model: fixedAtt.model, effort: fixedAtt.effort, tier: null },
+          inputs: () => {
+            // PD-5: everything the lane changed that no attestation has covered, from the lane head at its last attested
+            // iteration (else the wave base) to the lane head now
+            const lastAttested = lane.history.findLast((h) => h?.attest !== undefined && typeof h.snapshot === "string");
+            const from = lastAttested?.snapshot ?? waveBase(s, wave, laneRepo(s, lane));
+            const rows = numstatOf(lane.worktree, `${from}..${lane.last_head_sha}`);
+            const size = sizeOfDiff(s, lane, rows);
+            const facts = { ...buildFacts(s, task, lane, { iteration: lane.iterations, rows, minTier, fixedReason }), ...size };
+            const review = OR.reviewStatus(s, task, laneDirOf(s));
+            const state = ROUTER.buildLaneState({
+              task_id: task.id, title: task.title, step_text: task.step_text, files: taskPaths(task), stakes: s.stakes_lines ?? [], role: "attester",
+              iteration: lane.iterations, reviews: review.records.length, streak: review.streak, integrity_flags: flagCount(lane),
+              diffstat: rows, tests_docs_only: size.tests_docs_only,
+            }, "attester");
+            return { state, facts };
+          },
+        });
+        if (decision?.ran?.vendor === H.laneBase(attester)) {
+          model = decision.ran.model ?? null;
+          effort = decision.ran.effort ?? null;
+        }
+      }
       const rexPrefix = REX.laneMetaPrefix({
         outputFile: outFile, tabsRoot: od(s, "rex"), tab: `gate ${s.slug} w${lane.wave}`, label: `${lane.id} attest (${attester})`,
         key: lane.id, run_id: s.run_id, lane: lane.id, kind: "attest",
@@ -6596,7 +6851,14 @@ export function registerImplTools(tools, H) {
     }
     const c = params.routing_ceiling;
     if (c !== undefined && c !== null && !ROUTER.TIERS.includes(c)) throw new ToolError(`routing_ceiling: ${JSON.stringify(c)} must be one of ${ROUTER.TIERS.join("|")}`);
-    return { mode: resolved.mode, mode_reason: resolved.mode_reason, menu: null, ceiling: c ?? null };
+    // an explicit shadow or live with no usable TypeSafe keeps the requested mode (each decision then records its own fallback) and
+    // stores why the requests will not be answered
+    let reason = resolved.mode_reason;
+    if (reason === null && resolved.mode !== "off") {
+      const av = jevAvailability();
+      if (!av.available) reason = av.reason;
+    }
+    return { mode: resolved.mode, mode_reason: reason, menu: null, ceiling: c ?? null };
   };
   const routingMenu = (given, vendors, executor, ceiling) => {
     const v = ROUTER.validateMenu(given !== undefined ? given : ROUTER.defaultMenu(), {
