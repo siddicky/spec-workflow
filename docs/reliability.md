@@ -93,7 +93,7 @@ The implementation surfaces follow the plan's seven review areas:
 4. `server/impl.mjs` remote incident tools and recovery: attributable, recoverable holds.
 5. Baseline provenance, failure comparison, verification attempts and completion checks.
 6. Finding claims, scope decisions, attestation identity and prompt/skill contracts.
-7. Opt-in reduced policy and `bin/study.mjs`: assignment, blinded packets, independent-score validation and all-assigned analysis.
+7. Opt-in reduced policy and `bin/study.mjs` (commands `assign`, `blind`, `evaluate`, `analyze`, `check-candidate`; schema 2 randomized multi-arm studies live in the `bin/study-*.mjs` modules): assignment, candidate check, blinded packets, independent-score validation bound to the delivered artifact and all-assigned analysis.
 
 `test/reliability.mjs` exercises these through real tool lifecycles and local git repositories, including fault injection, historical incident/baseline fixtures, generated reconciliation sequences, unavailable remotes, verification retry, task handover and reduced-policy boundaries. The existing generated gate/build and runner suites retain coverage of legacy versioned behavior. No contract test makes a paid model call. A real matched-task feasibility study and independent scoring are still needed before making an efficacy claim.
 
