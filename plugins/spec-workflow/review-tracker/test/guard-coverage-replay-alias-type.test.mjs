@@ -16,13 +16,20 @@ const git = (...args) => execFileSync("git", [
   "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", ...args,
 ], { cwd: repo, encoding: "utf8" }).trim();
 
-git("init", "--quiet", "--object-format=sha1");
 const fixture = "fixture/covered.rc";
-fs.mkdirSync(path.join(repo, "fixture"));
-fs.writeFileSync(path.join(repo, fixture), "0\n");
-git("add", "--", fixture);
-git("commit", "--quiet", "-m", "Add covered fixture");
-const synced = git("rev-parse", "HEAD");
+let synced;
+try {
+  git("init", "--quiet", "--object-format=sha1");
+  fs.mkdirSync(path.join(repo, "fixture"));
+  fs.writeFileSync(path.join(repo, fixture), "0\n");
+  git("add", "--", fixture);
+  git("commit", "--quiet", "-m", "Add covered fixture");
+  synced = git("rev-parse", "HEAD");
+} catch (error) {
+  // A top-level throw stops the after() hook from running, so remove the fixture here.
+  fs.rmSync(repo, { recursive: true, force: true });
+  throw error;
+}
 
 const coverage = {
   schema_version: 1,
