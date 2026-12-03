@@ -300,6 +300,11 @@ function validateItems(coverage, ctx, fileAt) {
     }
     located.push({ it, c, re, synced, head, candidate, renamedFrom });
   }
+  // a writer exclusion names a line of the HEAD scan: its (canonical) path must be a regular file at that HEAD, or it is stale
+  for (const [i, x] of (coverage.excluded_writers ?? []).entries()) {
+    const c = ctx(x.repo);
+    if (!fileAt(c, c.head, x.path)) return { reason: `Coverage.json excluded_writers ${i}: ${x.path} not found at ${c.head.slice(0, 8)}` };
+  }
   return { located };
 }
 
