@@ -76,7 +76,7 @@ function recoveryAttempts(data, builds) {
   return {
     verification: builds.reduce((n, b) => n + (b.waves ?? []).reduce((k, w) => k + (w.verification_attempts?.length ?? 0), 0), 0),
     remote_resolutions: builds.reduce((n, b) => n + (b.remote_incidents ?? []).filter((r) => r.resolution).length, 0),
-    executor_redispatch: redispatch(true), review_redispatch: redispatch(false),
+    executor_redispatch: data.callsUnavailable ? null : redispatch(true), review_redispatch: data.callsUnavailable ? null : redispatch(false),
     scope: "observed harness recoveries; external interventions require observations",
   };
 }
@@ -115,13 +115,57 @@ function outcomeOf(data, build) {
   return data.runs.length ? "no_build" : "not_started";
 }
 
+// Each archive input is loaded on its own: a read or parse failure is returned as an error and blanks only what depends on it.
+const attempt = (load) => { try { return { value: load(), error: null }; } catch (e) { return { value: null, error: e.message }; } };
+
+// Used only when the whole export fails: manifest, observations and run states are re-read one input at a time. Calls need the export, so they stay unavailable.
+function salvageArchive(root, errors) {
+  const readJson = (file) => { const r = attempt(() => JSON.parse(fs.readFileSync(file, "utf8"))); if (r.error) errors.push(`${path.relative(root, file)}: ${r.error}`); return r.value; };
+  const listing = (dir, keep) => { const r = attempt(() => (fs.existsSync(dir) ? fs.readdirSync(dir).sort() : [])); if (r.error) errors.push(`${path.relative(root, dir)}: ${r.error}`); return r.value.filter(keep ?? (() => true)); };
+  const manifest = readJson(path.join(root, "manifest.json"));
+  const histories = listing(path.join(root, "runs")).map((id) => listing(path.join(root, "runs", id), (f) => f.endsWith(".json"))
+    .map((f) => readJson(path.join(root, "runs", id, f))).filter((h) => h?.state?.run_id && Array.isArray(h.artifacts))
+    .sort((a, b) => a.state.revision - b.state.revision || String(a.captured_at ?? "").localeCompare(String(b.captured_at ?? ""))));
+  const observations = listing(path.join(root, "observations"), (f) => f.endsWith(".json")).map((f) => readJson(path.join(root, "observations", f))).filter(isObject)
+    .sort((a, b) => String(a.recorded_at ?? "").localeCompare(String(b.recorded_at ?? "")));
+  return { manifest, runs: histories.filter((h) => h.length).map((h) => h.at(-1).state), calls: [], callsUnavailable: true, observations, histories, diagnostics: [] };
+}
+
+// The patches the final snapshot of the counted build carries, read from run state and blobs only: the manifest is not an input here.
+function patchMissingOf(root, data, build) {
+  const snapshot = build ? data.histories.flat().filter((h) => h.state.run_id === build.run_id && h.state.status === "closed").at(-1) : undefined;
+  if (!snapshot) return ["final artifact missing"];
+  const out = [];
+  for (const c of Array.isArray(snapshot.code) ? snapshot.code : []) {
+    let usable = false;
+    if (c?.status === "captured") {
+      const bytes = attempt(() => {
+        if (!/^[0-9a-f]{64}$/.test(c.sha256 ?? "") || c.blob !== `blobs/${c.sha256}`) throw new Error("invalid blob reference");
+        const read = fs.readFileSync(path.join(root, c.blob));
+        if (sha256(read) !== c.sha256) throw new Error("blob checksum mismatch");
+        new TextDecoder("utf-8", { fatal: true }).decode(read);
+        return read;
+      });
+      usable = bytes.error === null;
+    }
+    if (!usable) out.push(`patch unavailable: ${c?.repo}`);
+  }
+  return out;
+}
+
 function episodeRow(study, episode, archiveRoot, diagnostics) {
   const root = path.join(archiveRoot, study.protocol.study_id, episode.episode_id);
   const rowDiagnostics = [];
   const note = (error) => { rowDiagnostics.push(error); diagnostics.push({ episode_id: episode.episode_id, error }); };
-  let data = null, manifestBytes = null;
-  try { data = exportExperiment(root); } catch (e) { note(e.message); }
-  try { manifestBytes = fs.readFileSync(path.join(root, "manifest.json")); } catch { manifestBytes = null; }
+  const exported = attempt(() => exportExperiment(root));
+  let data = exported.value;
+  if (exported.error) {
+    note(`export: ${exported.error}`);
+    const errors = [];
+    data = salvageArchive(root, errors);
+    for (const e of errors) note(e);
+  }
+  const manifestBytes = attempt(() => fs.readFileSync(path.join(root, "manifest.json"))).value;
   const arms = Array.isArray(study.arms) ? study.arms : study.protocol.arms ?? [];
   const arm = arms.find((a) => a.arm_id === episode.arm_id);
   const build = data ? latestImplementRun(data) : undefined;
@@ -140,10 +184,12 @@ function episodeRow(study, episode, archiveRoot, diagnostics) {
     const at = Date.parse(o.recorded_at);
     return at >= windowStart && at <= deadline;
   });
+  const packet = attempt(() => blindEpisodeV2(root, study));
   for (const chosen of [...candidates].reverse()) {
     try {
       if (chosen.data.schema_version === 1) throw new Error("evaluation is schema 1: not bound to a packet");
-      validateEvaluationV2(blindEpisodeV2(root, study), chosen.data);
+      if (packet.error) throw new Error(packet.error);
+      validateEvaluationV2(packet.value, chosen.data);
       evaluation = chosen;
       break;
     } catch (e) { note(`evaluation ${chosen.id}: ${e.message}`); }
@@ -157,8 +203,7 @@ function episodeRow(study, episode, archiveRoot, diagnostics) {
   const elapsed_sec = starts.length && Number.isFinite(ended) ? (ended - Math.min(...starts)) / 1000 : null;
   const usage = usageOf(calls);
   const interventions = (data?.observations ?? []).filter((o) => o.kind === "intervention");
-  let packetMissing = [];
-  if (data?.manifest) { try { packetMissing = blindEpisodeV2(root, study).missing; } catch { packetMissing = []; } }
+  const packetMissing = known ? patchMissingOf(root, data, build) : [];
   const missing = [...new Set([
     ...(episode.task_revision?.task_sha256 == null ? ["task text"] : []),
     ...(!data?.manifest ? ["archive"] : []),
