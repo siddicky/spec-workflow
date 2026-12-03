@@ -82,7 +82,7 @@ function validate(c) {
     if (r.repo !== undefined && !known(r.repo)) return unknown(r.repo);
   }
   for (const [alias, r] of Object.entries(c.repos)) {
-    if (!isObj(r) || typeof r.synced !== "string" || !/^[0-9a-f]{40}$/.test(r.synced)) return `Coverage.json repos.${alias}.synced is not a commit`;
+    if (!isObj(r) || typeof r.synced !== "string" || !/^[0-9a-f]{40}$/i.test(r.synced)) return `Coverage.json repos.${alias}.synced is not a commit`;
   }
   return null;
 }
@@ -101,6 +101,13 @@ export function readCoverage(modelDir) {
 }
 
 // ---- git reads ----
+
+// the lowercase sha when the 40-hex id names a commit object itself (a tag object is not peeled to its target), or null
+function commitObject(repo, sha) {
+  const id = sha.toLowerCase();
+  const r = git(repo, ["cat-file", "-t", id]);
+  return r.status === 0 && r.stdout.trim() === "commit" ? id : null;
+}
 
 // a full commit sha for rev in the repo, or null
 function commitOf(repo, rev) {
@@ -196,17 +203,18 @@ const own = (obj, key) => (isObj(obj) && Object.hasOwn(obj, key) ? obj[key] : un
 const INTERNAL = new WeakMap();
 
 export function coverageState(coverage, repoPaths, { head } = {}) {
+  // alias-keyed: every alias is defined as an own data property, so "__proto__" or "constructor" is an ordinary key
   const repos = {};
   for (const [alias, r] of Object.entries(coverage.repos)) {
     const repo = own(repoPaths, alias);
     if (!repo) return { reason: `Coverage.json repos.${alias} has no repo path` };
     const s8 = r.synced.slice(0, 8);
-    const synced = commitOf(repo, r.synced);
+    const synced = commitObject(repo, r.synced);
     if (!synced) return { reason: `Coverage.json repos.${alias}.synced ${s8} is not a commit of ${alias}` };
     const headRev = own(head, alias) ?? "HEAD";
     const headSha = commitOf(repo, headRev);
     if (!headSha) return { reason: `Coverage.json repos.${alias}: HEAD ${String(headRev).slice(0, 8)} is not a commit of ${alias}` };
-    repos[alias] = { synced, head: headSha };
+    Object.defineProperty(repos, alias, { value: { synced, head: headSha }, enumerable: true, writable: true, configurable: true });
   }
 
   // per repo, lazily: the renames since synced and the scanned files at HEAD
@@ -214,7 +222,7 @@ export function coverageState(coverage, repoPaths, { head } = {}) {
   const ctx = (alias) => {
     if (!cache.has(alias)) {
       const repo = own(repoPaths, alias);
-      const { synced, head: h } = repos[alias];
+      const { synced, head: h } = own(repos, alias);
       let renames = null; let files = null;
       cache.set(alias, {
         repo, synced, head: h,
