@@ -560,9 +560,27 @@ function lastResort(seen, eff, err) {
 
 // ---------- replay ----------
 
-// the reasons a request can fail; the exact one is environmental and not recomputable offline, so replay keeps the stored
-// value only when it is one of these (a no-answer decision cannot carry any other reason)
-const REQUEST_FAIL_REASONS = new Set(["missing key", "missing sdk", "timeout", "error"]);
+// The reason of a stored decision that holds no answer, recomputed from the evidence the decision itself recorded, never
+// copied: `invalid_field` (an input outside its schema: no request was made) gives `invalid input`; `error_detail` with a
+// `jev_model` (a model answered and the answer failed IC-4) gives `invalid answer`; `error_detail` without one (the request
+// failed) gives `error`; a latency equal to the policy timeout gives `timeout`. `missing key` and `missing sdk` are the two
+// requestless failures: which one applied is environmental, so the stored one is kept when nothing else fits and no latency was
+// recorded. Any other stored reason, a removed one included, is a tampered or corrupt record: UNSUPPORTED, so it differs.
+const UNSUPPORTED = Symbol("unsupported");
+function noAnswerReason(d, stored) {
+  if (typeof rd(d, "invalid_field") === "string" && rd(d, "invalid_field")) return "invalid input";
+  const detail = rd(d, "error_detail");
+  const model = rd(d, "jev_model");
+  if (typeof detail === "string" && detail) {
+    if (typeof model === "string" && model) return "invalid answer";
+    // a response that named no model: its IC-4 error still names the answers, an error of the request does not
+    return stored === "invalid answer" && /^answers\b/.test(detail) ? "invalid answer" : "error";
+  }
+  const latency = rd(d, "latency_ms");
+  if (typeof latency === "number" && latency > 0 && latency === ROUTING_POLICY.timeout_ms) return "timeout";
+  if (latency === 0 && REQUESTLESS_REASONS.has(stored)) return stored;
+  return UNSUPPORTED;
+}
 
 // Recomputes trace, fallback, routed and ran from a stored decision with no client and no child process. `ctx` is
 // {menu, ceiling}: the run's stored routing.menu and routing.ceiling (a decision does not hold them). A decision with
@@ -601,12 +619,8 @@ function replayInner(d, policy, ctx, fixedChoice) {
     let answers = rd(d, "answers");
     if (!answers) answers = rd(d, "answers_received");
     if (!answers) {
-      out = { trace: emptyTrace(), routed: copyChoice(fixedChoice) };
-      // the reason is recomputed, not copied: a no-answer decision fell before any answer, so it is an input-validation
-      // fallback (it carries invalid_field) or a request failure. A stored reason outside those is a tampered record.
-      if (typeof rd(d, "invalid_field") === "string" && rd(d, "invalid_field")) out.fallback = "invalid input";
-      else if (REQUEST_FAIL_REASONS.has(stored)) out.fallback = stored;
-      else if (typeof stored === "string" && stored) out.fallback = null;
+      const reason = noAnswerReason(d, stored);
+      out = { trace: emptyTrace(), routed: copyChoice(fixedChoice), fallback: reason === UNSUPPORTED ? null : reason, unsupported: reason === UNSUPPORTED };
     } else {
       const av = validateAnswers(answers);
       if (!av.ok) out = { fallback: "invalid answer", trace: emptyTrace(), routed: copyChoice(fixedChoice) };
@@ -623,13 +637,16 @@ function replayInner(d, policy, ctx, fixedChoice) {
       trace = { ...trace, guards: [...trace.guards, x.guard] };
     }
   }
-  return { trace, fallback: out.fallback ?? null, routed: out.routed, ran };
+  return { trace, fallback: out.fallback ?? null, routed: out.routed, ran, ...(out.unsupported ? { unsupported: true } : {}) };
 }
 
-// The fields of a stored decision that differ from its replay (a stored `fallback` that is absent counts as null).
+// The fields of a stored decision that differ from its replay (a stored `fallback` that is absent counts as null). A decision
+// without an answer whose reason its own evidence does not support always differs in `fallback`, whatever was stored there.
 export function replayDifferences(decision, replayed) {
   const same = (a, b) => canonicalJson(a ?? null) === canonicalJson(b ?? null);
-  return ["routed", "ran", "fallback"].filter((k) => !same(rd(decision, k), replayed[k]));
+  const diff = ["routed", "ran", "fallback"].filter((k) => !same(rd(decision, k), replayed[k]));
+  if (replayed?.unsupported && !diff.includes("fallback")) diff.push("fallback");
+  return diff;
 }
 
 // ---------- the summary of a run's decisions (the report's `## Routing` table, `impl_status` and review `status`) ----------

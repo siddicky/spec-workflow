@@ -27,6 +27,17 @@ const readJson = (file, what) => {
     return fail(`${what} ${file} is not readable JSON: ${err.code ?? err.message}`);
   }
 };
+// The one way anything reaches stdout (every line of export, the replay report, the counterfactual): written synchronously,
+// so all of it is on stdout before the process exits 0, and a failed write (EPIPE included) exits non-zero. Nothing is cut short.
+const emit = (text, what) => {
+  try {
+    const buf = Buffer.from(text, "utf8");
+    let off = 0;
+    while (off < buf.length) off += fs.writeSync(1, buf, off, buf.length - off);
+  } catch (err) {
+    fail(`${what} failed: ${err.code ?? err.message}`);
+  }
+};
 
 const args = process.argv.slice(2);
 const [cmd, ...rest] = args;
@@ -64,16 +75,7 @@ const decisions = Array.isArray(routing?.decisions) ? routing.decisions : null;
 if (!decisions) fail(`${target} holds no routing decisions (no routing.decisions list)`);
 
 if (cmd === "export") {
-  // write synchronously: every line is on stdout before exit, and a failed write (EPIPE included) exits non-zero
-  try {
-    for (const d of decisions) {
-      const buf = Buffer.from(`${JSON.stringify(d)}\n`, "utf8");
-      let off = 0;
-      while (off < buf.length) off += fs.writeSync(1, buf, off, buf.length - off);
-    }
-  } catch (err) {
-    fail(`export failed: ${err.code ?? err.message}`);
-  }
+  for (const d of decisions) emit(`${JSON.stringify(d)}\n`, "export");
   process.exit(0);
 }
 
@@ -105,5 +107,5 @@ decisions.forEach((d, i) => {
 });
 const out = { decisions: decisions.length, agree: decisions.length - differing.length, differ: differing.length, differing_ids: differing };
 if (policyFile) out.counterfactual = counterfactual;
-console.log(JSON.stringify(out, null, 2));
+emit(`${JSON.stringify(out, null, 2)}\n`, "replay");
 process.exit(policyFile || !differing.length ? 0 : 1);
