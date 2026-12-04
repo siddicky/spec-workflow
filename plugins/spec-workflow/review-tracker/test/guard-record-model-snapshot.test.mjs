@@ -68,7 +68,7 @@ exec ${JSON.stringify(path.join(FX, "fake-tlc.sh"))} "$@"
 `;
 
 // the test-only preload. Env switches: HOOK_EDITS (JSON [[file, text], ...], written on the `after-model-snapshot` step),
-// EVENT_LOG with MODEL_DIR (one line per fs.readFileSync of a file directly in MODEL_DIR, per spawn of the runner, per first write of
+// EVENT_LOG with MODEL_DIR (one line per fs.readFileSync of a file directly in MODEL_DIR, per fs.readdirSync of MODEL_DIR itself, per spawn of the runner, per first write of
 // a result.json), UNREADABLE (a file name whose reads throw EACCES, as guard-record-unreadable-coverage.test.mjs does, never by mode)
 const PRELOAD = `import cp from "node:child_process";
 import fs from "node:fs";
@@ -94,6 +94,11 @@ const writeFileSync = fs.writeFileSync;
 fs.writeFileSync = function (p, ...rest) {
   if (E.EVENT_LOG && typeof p === "string" && p.endsWith("/result.json")) log("result");
   return writeFileSync.call(this, p, ...rest);
+};
+const readdirSync = fs.readdirSync;
+fs.readdirSync = function (p, ...rest) {
+  if (E.EVENT_LOG && typeof p === "string" && p === E.MODEL_DIR) log("list");
+  return readdirSync.call(this, p, ...rest);
 };
 const spawnSync = cp.spawnSync;
 cp.spawnSync = (cmd, args, ...more) => {
@@ -285,28 +290,43 @@ test("P-2.4 control: a hook that changes nothing leaves the fake checker's own r
 // P-2.5: each model file is read once before the runner, and not again but by the end-of-run strict digest
 // ===================================================================================================================
 
-test("P-2.5 Property.md, Rules.tla, Normal.cfg and Broken.cfg are each read once before the runner spawn", () => {
-  const s = sandbox();
-  try {
-    const dir = s.model("KI-1", { coverage: false });
-    const r = s.record("KI-1", { node: s.preload, env: { EVENT_LOG: s.events, MODEL_DIR: dir } });
-    assert.equal(r.rc, 2, r.err);
-    const lines = fs.readFileSync(s.events, "utf8").split("\n").filter(Boolean);
-    const spawnAt = lines.findIndex((l) => l.startsWith("spawn "));
-    const resultAt = lines.indexOf("result");
-    assert.ok(spawnAt >= 0, "the runner was spawned");
-    assert.ok(resultAt > spawnAt, "result.json is written after the runner");
-    const four = ["Property.md", "Rules.tla", "Normal.cfg", "Broken.cfg"];
-    const reads = (from, to) => lines.slice(from, to).filter((l) => l.startsWith("read ")).map((l) => l.slice(5));
-    const before = reads(0, spawnAt);
-    for (const f of four) assert.equal(before.filter((n) => n === f).length, 1, `${f} read once before the spawn: ${before.join()}`);
-    const after = lines.slice(spawnAt + 1, resultAt).filter((l) => l.startsWith("read ")).map((l) => l.slice(5));
-    for (const f of four) assert.ok(after.filter((n) => n === f).length <= 1, `${f} read at most once after the spawn: ${after.join()}`);
-    // the strict digest lists by path, so Rules.tla is its last model read here; a config hash read would come after it
-    const lastRules = after.lastIndexOf("Rules.tla");
-    assert.deepEqual(after.slice(lastRules + 1).filter((n) => n === "Normal.cfg" || n === "Broken.cfg"), [], "no config read between the digest and result.json");
-  } finally { s.done(); }
-});
+// P-2.5 identifies the end-of-run strict digest by an explicit boundary, never by directory order: the digest's walk lists the model
+// dir (one readdirSync of MODEL_DIR, logged as "list") and then reads each file; the window is that listing up to the first result.json
+// write. The listing before the spawn is the snapshot's own. Counts are per file, so no order is assumed.
+for (const covered of [false, true]) {
+  test(`P-2.5 Property.md, Rules.tla, Normal.cfg and Broken.cfg are each read once before the runner spawn and once in the strict digest after it (${covered ? "covered" : "uncovered"} guard)`, () => {
+    const s = sandbox();
+    try {
+      const dir = s.model("KI-1", { coverage: covered });
+      if (covered) s.plant("KI-1");
+      const r = s.record("KI-1", { args: covered ? ["--approve-property", T0] : [], node: s.preload, env: { EVENT_LOG: s.events, MODEL_DIR: dir } });
+      assert.equal(r.rc, 2, r.err);
+      if (covered) assert.equal(s.result("KI-1").coverage.items.length, 1, "the covered path ran");
+      else assert.equal(s.result("KI-1").coverage, null, "the uncovered path ran");
+      const lines = fs.readFileSync(s.events, "utf8").split("\n").filter(Boolean);
+      const spawnAt = lines.findIndex((l) => l.startsWith("spawn "));
+      const resultAt = lines.indexOf("result");
+      assert.ok(spawnAt >= 0, "the runner was spawned");
+      assert.ok(resultAt > spawnAt, "result.json is written after the runner");
+      // the strict digest's boundary: the one listing of the model dir after the spawn
+      const listsAfter = lines.flatMap((l, i) => (l === "list" && i > spawnAt ? [i] : []));
+      assert.equal(listsAfter.length, 1, `the model dir is listed exactly once after the spawn (the strict digest): ${lines.join(" | ")}`);
+      const digestAt = listsAfter[0];
+      assert.ok(digestAt < resultAt, "the strict digest runs before result.json is written");
+      const four = ["Property.md", "Rules.tla", "Normal.cfg", "Broken.cfg"];
+      const reads = (from, to) => lines.slice(from, to).filter((l) => l.startsWith("read ")).map((l) => l.slice(5));
+      const count = (names, f) => names.filter((n) => n === f).length;
+      const before = reads(0, spawnAt);
+      const inside = reads(digestAt + 1, resultAt);
+      const outside = [...reads(spawnAt + 1, digestAt + 1), ...reads(resultAt, lines.length)];
+      for (const f of four) {
+        assert.equal(count(before, f), 1, `${f} read once before the spawn: ${before.join()}`);
+        assert.equal(count(inside, f), 1, `${f} read exactly once inside the strict digest: ${inside.join()}`);
+        assert.equal(count(outside, f), 0, `${f} not read after the spawn outside the strict digest: ${outside.join()}`);
+      }
+    } finally { s.done(); }
+  });
+}
 
 // ===================================================================================================================
 // P-2.6: the config hashes come from the snapshot

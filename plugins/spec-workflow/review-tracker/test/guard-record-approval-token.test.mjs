@@ -333,7 +333,7 @@ test("P-1.3 a null-coverage attempt first and a covered attempt second: a wrong 
 });
 
 for (const [style, code] of Object.entries(SCRATCH)) {
-  test(`P-1.1 lock trap control: an exclusive open of a lock path through ${style} is trapped`, (t) => {
+  test(`lock trap control: an exclusive open of a lock path through ${style} is trapped`, (t) => {
     const s = sandbox();
     t.after(s.done);
     const r = s.scratch(code);
@@ -345,7 +345,7 @@ for (const [style, code] of Object.entries(SCRATCH)) {
   });
 }
 
-test("P-1.1 lock trap control: a recorder run that goes on to publish (current token) hits the trap", (t) => {
+test("lock trap control: a recorder run that goes on to publish (current token) hits the trap", (t) => {
   const s = sandbox();
   t.after(s.done);
   s.model("KI-1");
