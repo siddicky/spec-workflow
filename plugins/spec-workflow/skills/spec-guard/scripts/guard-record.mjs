@@ -22,9 +22,12 @@
 //     creation begins, not from the moment it succeeds: whatever `worktree add` reports — a non-zero status or a thrown error
 //     alike — one cleanup routine, called from a single finally, recognises what is its own only by identities recorded before
 //     the replay command ran: the checkout's creation identity, the admin entry's path and identity, and the pre-add worktree
-//     listings. Every deletion runs from one function that performs the proof itself — a directory goes only under its
-//     creation identity or its own `.git` file naming this replay's admin entry; the admin entry only under its recorded
-//     identity; nothing is ever unlocked by path. So a replay that moves its own worktree — and an add that errors or throws
+//     listings. An admin entry is the replay's only when it is proven new — its name absent from the pre-add listing of
+//     <git common dir>/worktrees and its `lstat` birth time not earlier than the attempt's start — and its `gitdir` names the
+//     temporary path; every capture and every use in cleanup proves this again. Every deletion runs from one function that
+//     performs the proof itself — a directory goes only under its creation identity or its own `.git` file naming this
+//     replay's admin entry; the admin entry only under its recorded identity and the same newness proofs re-checked; nothing
+//     is ever unlocked by path. So a replay that moves its own worktree — and an add that errors or throws
 //     after creating the checkout — still leave nothing registered or on disk; when no proof anywhere holds, only the admin
 //     entry goes, nothing on disk is touched, and the verdict is inconclusive naming `worktree remove`. Nothing of anyone
 //     else's is ever touched. Without the option nothing is spawned.
@@ -1343,11 +1346,17 @@ const entriesNaming = (wd, tmpPath) => {
   return hits;
 };
 // recorded right after `git worktree add` returned successfully and before the replay command is spawned: the path and
-// creation identity of the one admin entry whose `gitdir` names the temporary path; null when it cannot be proven
-const captureReplayEntry = (repoPath, tmpPath) => {
+// creation identity of the one admin entry whose `gitdir` names the temporary path. An entry is captured only when it is
+// proven new — its name absent from the pre-add listing of <git common dir>/worktrees, and its `lstat` birth time not
+// earlier than the attempt's start — and its `gitdir` names the temporary path; an entry that existed before the attempt is
+// never captured. Null when it cannot be proven.
+const captureReplayEntry = (repoPath, tmpPath, attemptStart, worktreesBefore) => {
   const hits = entriesNaming(worktreesDirOf(repoPath), tmpPath);
   if (hits.length !== 1) return null;
-  return { path: hits[0], identity: lstatIdentity(hits[0]) };
+  if (Array.isArray(worktreesBefore) && worktreesBefore.includes(path.basename(hits[0]))) return null;
+  const identity = lstatIdentity(hits[0]);
+  if (identity === null || identity.birthtimeMs < attemptStart) return null;
+  return { path: hits[0], identity };
 };
 
 // The replay of a counterexample (D14): `argv` runs, no shell, with its cwd a throwaway `git worktree add --detach` of the replay
@@ -1369,11 +1378,13 @@ function replayCounterexample(replay, revision) {
   let tmp = null;
   let beforeText = null;
   let captured = null;
+  const attemptStart = Date.now();   // taken before the temporary directory exists: an entry older than this is not ours
   try {
     tmp = fs.mkdtempSync(path.join(os.tmpdir(), "guard-replay-"));
     // recorded before the add: cleanup later recognises its own only by these identities, never by a name or path looked
     // up afterwards — an entry or directory a replacement put there cannot carry them
     captured = {
+      attemptStart,
       creation: lstatIdentity(tmp),
       entry: null,
       worktreesBefore: (() => { try { return fs.readdirSync(worktreesDirOf(repo.path)); } catch { return null; } })(),
@@ -1386,8 +1397,9 @@ function replayCounterexample(replay, revision) {
       add = { error: err, status: null, stderr: errText(err) };
     }
     // captured whatever the add reported: an add that errors or throws after creating the checkout and its
-    // entry leaves them recorded here, with the identity taken before anything else can move them
-    captured.entry = captureReplayEntry(repo.path, tmp);
+    // entry leaves them recorded here, with the identity taken before anything else can move them — and only
+    // an entry proven new (absent from the pre-add listing, born after the attempt started) is captured
+    captured.entry = captureReplayEntry(repo.path, tmp, attemptStart, captured.worktreesBefore);
     if (add.error || add.status !== 0) {
       return inconclusive(`worktree add failed: ${firstLine(add.error?.message ?? add.stderr) || `exit ${add.status}`}`);
     }
@@ -1424,15 +1436,17 @@ function replayCounterexample(replay, revision) {
 const firstLine = (t) => String(t ?? "").split(/\r?\n/).find((l) => l.trim()) ?? "";
 
 // Cleans up a replay worktree. Inputs: the temporary path the replay was given, the repo's `worktree list --porcelain -z`
-// snapshot taken before `git worktree add` ran, and what the recorder recorded beforehand (`captured`): the checkout's
-// creation identity from `lstat` right after `mkdtempSync`, the admin entry's path and identity captured right after the add
-// returned (whatever it reported), and the pre-add listing of <git common dir>/worktrees. Ownership is recognised only by
+// snapshot taken before `git worktree add` ran, and what the recorder recorded beforehand (`captured`): the attempt's
+// start (a `Date.now()` taken before `mkdtempSync`), the checkout's creation identity from `lstat` right after
+// `mkdtempSync`, the admin entry's path and identity captured right after the add returned (whatever it reported, and only
+// when the entry is proven new), and the pre-add listing of <git common dir>/worktrees. Ownership is recognised only by
 // identities recorded before the replay command ran and by attributes a replacement cannot copy — never by a name, a path,
 // a registration or a `status` looked up afterwards. The admin entry under <git common dir>/worktrees/ is this replay's only
-// when it was captured and still carries its recorded identity, or — when nothing was captured, after a failed add — when it
-// is found as the difference: its `gitdir` file names the temporary path (content, never a basename), the registered path it
-// names is none of the pre-add snapshot's, and its name is none of the pre-add listing's. An entry that existed before the
-// replay started is never deleted, unlocked or modified. A directory is the replay's checkout under exactly two proofs: its
+// when it was captured and still carries its recorded identity and its newness proofs, or — when nothing was captured,
+// after a failed add — when it is found as the difference: its `gitdir` file names the temporary path (content, never a
+// basename), the registered path it names is none of the pre-add snapshot's, its name is none of the pre-add listing's,
+// and, when the attempt's start is recorded, its `lstat` birth time is not earlier than it. An entry that existed before
+// the replay started is never deleted, unlocked or modified. A directory is the replay's checkout under exactly two proofs: its
 // `lstat` identity equals the recorded creation identity, or its own `.git` file resolves to this replay's admin entry.
 // There is no third proof: a path, a registration, a clean or empty `status`, an index or tree comparison, a basename, an
 // emptiness or a scan hit without a proof never authorizes a deletion, and a proven checkout found elsewhere makes the
@@ -1463,7 +1477,9 @@ function cleanupReplayWorktree(repoPath, tmpPath, beforeText, captured = null) {
   };
   const before = snapshotPaths(beforeText);
   // the admin entry: proven before any use, from the capture taken before the replay ran or — when the add failed and
-  // nothing was captured — from content alone, as the difference against the pre-add listings
+  // nothing was captured — from content alone, as the difference against the pre-add listings. Both ways the entry is
+  // proven new: absent from the pre-add listing of <git common dir>/worktrees, born after the attempt started when that
+  // start is recorded, and its `gitdir` names the temporary path
   const entry = (() => {
     const cap = captured?.entry ?? null;
     if (cap !== null) {   // only the captured path, only while it carries its recorded identity
@@ -1476,7 +1492,13 @@ function cleanupReplayWorktree(repoPath, tmpPath, beforeText, captured = null) {
       if (g === null || !g.endsWith("/.git")) return false;
       if (before.some((b) => sameRealDir(b, path.resolve(path.dirname(g))))) return false;   // pre-existing: never ours
       const wb = captured?.worktreesBefore;
-      return !Array.isArray(wb) || !wb.includes(path.basename(d));   // a pre-add name: someone else's entry
+      if (Array.isArray(wb) && wb.includes(path.basename(d))) return false;   // a pre-add name: someone else's entry
+      const start = captured?.attemptStart;
+      if (typeof start === "number") {   // born before this attempt: someone else's entry
+        const id = lstatIdentity(d);
+        if (id === null || id.birthtimeMs < start) return false;
+      }
+      return true;
     });
     return hits.length === 1 ? hits[0] : null;
   })();
@@ -1503,12 +1525,22 @@ function cleanupReplayWorktree(repoPath, tmpPath, beforeText, captured = null) {
   // proof of what a directory is: the creation identity recorded before the replay ran, or the `.git` backlink to the
   // captured admin entry — never a path, a name, a registration or a status
   const proof = (p) => backlink(p) || sameIdentity(p, captured?.creation);
-  // proof that the admin entry is this replay's: its captured identity, compared again at every use; an entry identified
-  // after a failed add, as the difference against the pre-add listings, is proven by that identification
+  // proof that the admin entry is this replay's: its captured identity, and the newness proofs of the capture — name
+  // absent from the pre-add listing, born after the attempt's start — re-checked at every use; an entry identified after a
+  // failed add, as the difference against the pre-add listings, is proven by that identification
   const entryProven = () => {
     if (entry === null) return false;
     const cap = captured?.entry ?? null;
-    return cap === null || sameIdentity(entry, cap.identity);
+    if (cap === null) return true;
+    if (!sameIdentity(entry, cap.identity)) return false;
+    const wb = captured?.worktreesBefore;
+    if (Array.isArray(wb) && wb.includes(path.basename(entry))) return false;
+    const start = captured?.attemptStart;
+    if (typeof start === "number") {
+      const id = lstatIdentity(entry);
+      if (id === null || id.birthtimeMs < start) return false;
+    }
+    return true;
   };
   const gitArg = (args) => {
     try { return git(repoPath, args); }
