@@ -96,12 +96,14 @@ const replanFlow = async (verdict, after) => {
   setFake({ complexity: 0, capability: 0 });
   const b = await F.build("replan", plans.one, { routing: "live", replan_after: after });
   await F.route(b);
+  const launchNow = (lane) => F.launchOf(F.laneOf(b, lane.lane_id).launch_spec.args);
   const l1 = await F.assignIteration(b);
+  const i1 = launchNow(l1);
   await F.finishIteration(b, l1, ADD_A);
   await F.recordAttest(b, l1, await F.assignAttest(b, l1), verdict);
   const l2 = await F.assignIteration(b);
   const d = F.decisionsOf(b, "executor")[1];
-  return { i2: { tier: d.routed.tier, guards: guardsOf(d), why: d.trace.guards.find((g) => g.guard === "escalation")?.why, facts_replan: d.facts.replan } };
+  return { i1, i2: { tier: d.routed.tier, guards: guardsOf(d), why: d.trace.guards.find((g) => g.guard === "escalation")?.why, facts_replan: d.facts.replan, launch: launchNow(l2) } };
 };
 
 // P-7.5 first clause: the launched attester tiers of attestations 1, 2 and 3
@@ -323,6 +325,40 @@ const floorDefectChild = (verdict, kind) => {
   return JSON.parse(ran.stdout);
 };
 
+// P-7.9's tail scenarios by verdict: the kill switch before attestation 2 (no decision saved, the off run's
+// command), and the shadow run whose lock does not apply — the next attestation makes its request, records a
+// routed pick and runs the fixed settings
+const killSwitchAndShadow = async (verdict) => {
+  resetRouting();
+  setFake({ complexity: 0, capability: 0 });
+  const { b } = await floorDefectFlow(verdict, { complexity: 0, capability: 0 });
+  setFake({ throw_in_block: "before_facts" });
+  process.env.SPEC_ROUTING = "off";
+  const before = F.stateOf(b).routing.decisions.length;
+  const a2 = await F.assignAttest(b, F.stateOf(b).lanes.find((l) => l.status === "attesting"));
+  const kill = { savedNoDecision: F.stateOf(b).routing.decisions.length === before, settings: F.settings(a2.command) };
+  delete process.env.SPEC_ROUTING;
+  resetRouting();
+  setFake({ complexity: 0, capability: 0 });
+  const log = startLog(root);
+  const shadow = await F.build("shadowlock", plans.protDiff);
+  assert.equal(shadow.run.routing.mode, "shadow");
+  F.approveEdit(shadow, "T-1", "src/golden.json");
+  await F.route(shadow);
+  const l1 = await F.assignIteration(shadow);
+  await F.finishIteration(shadow, l1, ADD_A_GOLDEN);
+  await F.recordAttest(shadow, l1, await F.assignAttest(shadow, l1), verdict);
+  const l2 = await F.assignIteration(shadow);
+  await F.finishIteration(shadow, l2, ADD_TEST);
+  const mark = log.count();
+  const a2s = await F.assignAttest(shadow, l2);
+  const d2 = F.decisionsOf(shadow, "attester")[1];
+  return {
+    kill,
+    shadow: { requests: log.count() - mark, fixed: d2.fixed, fallback: d2.fallback, tier: d2.routed.tier, settings: F.settings(a2s.command) },
+  };
+};
+
 // P-7.11: a replacement lane's iteration 1 carries the streak; a one-defect step above standard; a streak over
 // null prev_tier (both earlier iterations ran the fixed settings)
 const threeTasksFlow = async (verdict) => {
@@ -349,7 +385,7 @@ const threeTasksFlow = async (verdict) => {
   const t1 = await drive("T-1", ADD_A);
   assert.equal(t1.rec.lane_status, "attesting");
   await attestRecord("T-1", verdict);
-  await drive("T-1", ADD_A);
+  const t2 = await drive("T-1", ADD_A);
   await attestRecord("T-1", verdict);
   assert.ok(stateLane("T-1", "returned"));
   const tNew = await F.assignIteration(b, "T-1");
@@ -373,7 +409,7 @@ const threeTasksFlow = async (verdict) => {
   const vD = F.decisionsOf(b, "executor", "T-3").at(-1);
   setFake({ complexity: 0, capability: 0 });
   const view = (d, launch) => ({ tier: d.routed.tier, guards: guardsOf(d), why: d.trace.guards.find((g) => g.guard === "escalation")?.why, facts: d.facts, launch });
-  return { T: view(tD, tLaunch), U: view(u2.d, u2.launch), V: view(vD, vLaunch) };
+  return { T: view(tD, tLaunch), T_launches: [t1.launch, t2.launch], U: view(u2.d, u2.launch), U_first: u1.launch, V: view(vD, vLaunch) };
 };
 
 // ---- the pins ----
@@ -414,9 +450,11 @@ test("P-7.3 two iterations that failed their checks with no review: iteration 3 
 
 test("P-7.4 with replan_after 1 one PARTIAL sends iteration 2 to high naming the replan signal; with replan_after 0 it steps to standard", async (t) => {
   const on = await replanFlow("PARTIAL", 1);
-  assert.deepEqual(on.i2, { tier: "high", guards: ["escalation"], why: "replan signal", facts_replan: true });
+  assert.deepEqual(on.i1, LANES.quick);
+  assert.deepEqual(on.i2, { tier: "high", guards: ["escalation"], why: "replan signal", facts_replan: true, launch: LANES.high });
   const off = await replanFlow("PARTIAL", 0);
-  assert.deepEqual(off.i2, { tier: "standard", guards: ["escalation"], why: "one review found defects; previous iteration ran quick", facts_replan: false });
+  assert.deepEqual(off.i1, LANES.quick);
+  assert.deepEqual(off.i2, { tier: "standard", guards: ["escalation"], why: "one review found defects; previous iteration ran quick", facts_replan: false, launch: LANES.standard });
   pinRan(t, "P-7.4");
 });
 
@@ -449,6 +487,26 @@ test("P-7.7 a fixed-settings attestation that found a defect locks the task's ne
   assert.equal(attestationLocked({ attest_runs: [{ verdict: "PARTIAL", ran_tier: null }] }, "live"), true);
   assert.equal(attestationLocked({ attest_runs: [] }, "live"), false);
   pinRan(t, "P-7.7");
+});
+
+test("a live run whose tracker predates the state format is refused, not recovered: the lock is read from stamps this format wrote", async (t) => {
+  // attestation 1 falls back (timeout: it runs the fixed settings) and records PARTIAL; the state is then rewritten
+  // as an older tracker (no tracker_format): the next assignment is refused and the file is left as it was
+  resetRouting();
+  setFake({ delay_ms: 10000 });
+  const b = await F.build("prewave", plans.two, { routing: "live" });
+  await F.route(b, ["T-1", "T-2"]);
+  const l1 = await F.assignIteration(b, "T-1");
+  await F.finishIteration(b, l1, ADD_A);
+  await F.recordAttest(b, l1, await F.assignAttest(b, l1), "PARTIAL");
+  const st = F.stateOf(b);
+  assert.equal(st.tasks.find((x) => x.id === "T-1").attest_runs.length, 1);
+  assert.equal(st.tracker_format, 1);
+  delete st.tracker_format;
+  write(b.run.state_file, JSON.stringify(st, null, 2));
+  const before = fs.readFileSync(b.run.state_file, "utf8");
+  await assert.rejects(async () => F.assignIteration(b, "T-1"), /was written by state format none .*this server reads format 1 only/);
+  assert.equal(fs.readFileSync(b.run.state_file, "utf8"), before);
 });
 
 test("P-7.8 an iteration assigned under the kill switch leaves prev_tier null: the next iteration after a PARTIAL steps to standard with an escalation guard", async (t) => {
@@ -494,41 +552,16 @@ test("P-7.9 every fallback reason on the attestation after a floored defect stil
       assert.deepEqual(replayDifferences(stored, replayed), [], `${kind}: replay of ${stored.point} disagrees`);
     }
   }
-  // the kill switch before attestation 2: no decision, the off run's command
-  {
-    const { b } = await floorDefectFlow("PARTIAL", { complexity: 0, capability: 0 });
-    setFake({ throw_in_block: "before_facts" });
-    process.env.SPEC_ROUTING = "off";
-    const before = F.stateOf(b).routing.decisions.length;
-    const a2 = await F.assignAttest(b, F.stateOf(b).lanes.find((l) => l.status === "attesting"));
-    assert.equal(F.stateOf(b).routing.decisions.length, before);
-    assert.deepEqual(F.settings(a2.command), FIXED_ATTEST);
-    delete process.env.SPEC_ROUTING;
-  }
-  // in shadow the lock does not apply: the next attestation makes its request, records a routed pick, runs the fixed settings
-  {
-    resetRouting();
-    setFake({ complexity: 0, capability: 0 });
-    const log = startLog(root);
-    const b = await F.build("shadowlock", plans.protDiff);
-    assert.equal(b.run.routing.mode, "shadow");
-    F.approveEdit(b, "T-1", "src/golden.json");
-    await F.route(b);
-    const l1 = await F.assignIteration(b);
-    await F.finishIteration(b, l1, ADD_A_GOLDEN);
-    const a1 = await F.assignAttest(b, l1);
-    await F.recordAttest(b, l1, a1, "PARTIAL");
-    const l2 = await F.assignIteration(b);
-    await F.finishIteration(b, l2, ADD_TEST);
-    const before = log.count();
-    const a2 = await F.assignAttest(b, l2);
-    const d2 = F.decisionsOf(b, "attester")[1];
-    assert.equal(log.count() - before, 1);
-    assert.equal(d2.fixed, undefined);
-    assert.equal(d2.fallback, undefined);
-    assert.equal(d2.routed.tier, "quick");
-    assert.deepEqual(F.settings(a2.command), FIXED_ATTEST);
-  }
+  // the kill switch before attestation 2: no decision, the off run's command; in shadow the lock does not
+  // apply: the next attestation makes its request, records a routed pick, runs the fixed settings
+  const tail = await killSwitchAndShadow("PARTIAL");
+  assert.ok(tail.kill.savedNoDecision, "the kill switch saved no decision");
+  assert.deepEqual(tail.kill.settings, FIXED_ATTEST);
+  assert.equal(tail.shadow.requests, 1);
+  assert.equal(tail.shadow.fixed, undefined);
+  assert.equal(tail.shadow.fallback, undefined);
+  assert.equal(tail.shadow.tier, "quick");
+  assert.deepEqual(tail.shadow.settings, FIXED_ATTEST);
   pinRan(t, "P-7.9");
 });
 
@@ -539,9 +572,12 @@ test("P-7.11 a replacement lane's iteration 1 escalates on the streak, one defec
   assert.match(got.T.why, /2 consecutive PARTIAL\/NOT-FIXED reviews/);
   assert.deepEqual(got.T.facts, { protected: false, streak: 2, iteration: 1, replan: false, prev_tier: "standard", min_tier: null, fixed_reason: null, locked_vendor: null, tests_docs_only: false, changed_lines: null });
   assert.deepEqual(got.T.launch, LANES.high);
+  assert.deepEqual(got.T_launches, [LANES.quick, LANES.standard]);
+  assert.deepEqual(got.U_first, LANES.standard);
   assert.equal(got.U.tier, "high");
   assert.deepEqual(got.U.guards, ["escalation"]);
   assert.match(got.U.why, /one review found defects; previous iteration ran standard/);
+  assert.deepEqual(got.U.launch, LANES.high);
   assert.equal(got.V.tier, "high");
   assert.deepEqual(got.V.guards, ["escalation"]);
   assert.match(got.V.why, /2 consecutive PARTIAL\/NOT-FIXED reviews/);
@@ -558,9 +594,11 @@ test("P-7.10 every scenario of P-7.1, P-7.2, P-7.4, P-7.5, P-7.6, P-7.7, P-7.8, 
   assert.deepEqual(streak.i2, { tier: "standard", guards: ["escalation"], launch: LANES.standard });
   assert.deepEqual(streak.i3, { tier: "high", guards: ["escalation"], launch: LANES.high });
   const replanOn = await replanFlow("NOT-FIXED", 1);
-  assert.deepEqual(replanOn.i2, { tier: "high", guards: ["escalation"], why: "replan signal", facts_replan: true });
+  assert.deepEqual(replanOn.i1, LANES.quick);
+  assert.deepEqual(replanOn.i2, { tier: "high", guards: ["escalation"], why: "replan signal", facts_replan: true, launch: LANES.high });
   const replanOff = await replanFlow("NOT-FIXED", 0);
-  assert.deepEqual(replanOff.i2, { tier: "standard", guards: ["escalation"], why: "one review found defects; previous iteration ran quick", facts_replan: false });
+  assert.deepEqual(replanOff.i1, LANES.quick);
+  assert.deepEqual(replanOff.i2, { tier: "standard", guards: ["escalation"], why: "one review found defects; previous iteration ran quick", facts_replan: false, launch: LANES.standard });
   const tiers = await attTierFlow("NOT-FIXED");
   assert.deepEqual(tiers, [
     { tier: "quick", guards: [], settings: CODEX_SETTINGS.quick },
@@ -609,10 +647,21 @@ test("P-7.10 every scenario of P-7.1, P-7.2, P-7.4, P-7.5, P-7.6, P-7.7, P-7.8, 
   assert.match(three.T.why, /2 consecutive PARTIAL\/NOT-FIXED reviews/);
   assert.deepEqual(three.T.facts, { protected: false, streak: 2, iteration: 1, replan: false, prev_tier: "standard", min_tier: null, fixed_reason: null, locked_vendor: null, tests_docs_only: false, changed_lines: null });
   assert.deepEqual(three.T.launch, LANES.high);
+  assert.deepEqual(three.T_launches, [LANES.quick, LANES.standard]);
+  assert.deepEqual(three.U_first, LANES.standard);
   assert.equal(three.U.tier, "high");
   assert.deepEqual(three.U.guards, ["escalation"]);
+  assert.deepEqual(three.U.launch, LANES.high);
   assert.equal(three.V.tier, "high");
   assert.equal(three.V.facts.prev_tier, null);
   assert.deepEqual(three.V.launch, LANES.high);
+  const tail = await killSwitchAndShadow("NOT-FIXED");
+  assert.ok(tail.kill.savedNoDecision, "NOT-FIXED: the kill switch saved no decision");
+  assert.deepEqual(tail.kill.settings, FIXED_ATTEST);
+  assert.equal(tail.shadow.requests, 1);
+  assert.equal(tail.shadow.fixed, undefined);
+  assert.equal(tail.shadow.fallback, undefined);
+  assert.equal(tail.shadow.tier, "quick");
+  assert.deepEqual(tail.shadow.settings, FIXED_ATTEST);
   pinRan(t, "P-7.10");
 });

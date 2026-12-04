@@ -1528,7 +1528,9 @@ async function killRecs(recs) {
 // returned PARTIAL or NOT-FIXED holds every later attestation of the task at the fixed settings, because no tier
 // can be shown at least as strong as the settings that found the defect. Outside `live` the lock does not apply
 // (a shadow attestation keeps making its request). A record that cannot be read throws, so the caller's pre-read
-// counts the lock as holding. Exported for P-7.7.
+// counts the lock as holding. Exported for P-7.7. Every attestation of a run writes its own stamp on the task
+// (`attest_runs`: the verdict and the tier it launched at); a run's state is read only by the format that wrote it
+// (TRACKER_FORMAT), so the stamps are the whole history and nothing is recovered from older records.
 export function attestationLocked(task, mode) {
   if (mode !== "live") return false;
   const runs = task?.attest_runs;
@@ -3045,6 +3047,7 @@ export function registerImplTools(tools, H) {
     status: "open",
     outcome: null,
     server_version: H.SERVER_VERSION,
+    tracker_format: H.TRACKER_FORMAT,
     ...(cfg.experiment ? { experiment: cfg.experiment } : {}),
     plan_path: cfg.planPath,
     plan_sha256: cfg.planSha,
@@ -3179,6 +3182,7 @@ export function registerImplTools(tools, H) {
       try {
         ex = JSON.parse(fs.readFileSync(prev[1].tracker, "utf8"));
       } catch {}
+      if (ex) H.requireTrackerFormat(ex, prev[1].tracker);
       if (ex?.status === "open") {
         if (ex.plan_sha256 !== planSha) throw new ToolError(`open run ${ex.run_id} exists for this plan with a different plan hash; close_impl_run it first`);
         for (const a of Object.keys(ex.repos)) requireDirty(ex.repos[a].path, a);
@@ -3204,7 +3208,7 @@ export function registerImplTools(tools, H) {
     for (const [a, p] of Object.entries(repos)) {
       const tf = path.join(p, ".spec-ralph", "tracker.json");
       try {
-        const x = JSON.parse(fs.readFileSync(tf, "utf8"));
+        const x = H.requireTrackerFormat(JSON.parse(fs.readFileSync(tf, "utf8")), tf);
         if (x.status === "open") throw new ToolError(`repo ${a} (${p}) has an open single-repo run ${x.run_id} (${x.plan_path}): close_impl_run it first`);
       } catch (err) {
         if (err instanceof ToolError) throw err;
@@ -3494,6 +3498,7 @@ export function registerImplTools(tools, H) {
           throw new ToolError(`${trackerFile} is unreadable (${err.message}) — inspect it before starting a run`);
         }
       }
+      if (existing) H.requireTrackerFormat(existing, trackerFile);
       if (existing?.status === "open") {
         if (existing.kind !== "implement") throw new ToolError(`${trackerFile} holds an open non-implementation run`);
         if (existing.plan_path !== planPath || existing.plan_sha256 !== planSha)
@@ -3545,7 +3550,7 @@ export function registerImplTools(tools, H) {
       const slug = slugOf(planPath);
       const refs = remoteRefs(repo);
       return H.withIndexLock(() => {
-        const current = fs.existsSync(trackerFile) ? JSON.parse(fs.readFileSync(trackerFile, "utf8")) : null;
+        const current = fs.existsSync(trackerFile) ? H.requireTrackerFormat(JSON.parse(fs.readFileSync(trackerFile, "utf8")), trackerFile) : null;
         if (current?.run_id !== existing?.run_id || current?.revision !== existing?.revision)
           throw new ToolError("implementation tracker changed during creation; rerun preflight");
         checkBuild(cfg, parsed, repos);
@@ -3578,6 +3583,7 @@ export function registerImplTools(tools, H) {
           status: "open",
           outcome: null,
           server_version: H.SERVER_VERSION,
+          tracker_format: H.TRACKER_FORMAT,
           ...(experiment ? { experiment } : {}),
           plan_path: planPath,
           plan_sha256: planSha,
@@ -4380,7 +4386,7 @@ export function registerImplTools(tools, H) {
   const lanePort = (s, n) => {
     if (!H.stateDir) return legacyPort(n);
     try {
-      return reservePort(H.stateDir, { run_id: s.run_id, lane_id: `L-${n}`, tracker: s.tracker_file });
+      return reservePort(H.stateDir, { run_id: s.run_id, lane_id: `L-${n}`, tracker: s.tracker_file, trackerFormat: H.TRACKER_FORMAT });
     } catch (err) {
       H.pushEvent(s, `lane port not reserved (${err.message}); L-${n} uses ${legacyPort(n)}, which another open run may also use`);
       return legacyPort(n);
@@ -4661,18 +4667,27 @@ export function registerImplTools(tools, H) {
     }
   };
   // The minimum tier of an attestation (step 5's `min_tier`): the highest tier an attester already ran on the task, null when none
-  // ran a tier. A record it does not understand counts as `high`.
+  // ran a tier (AC-7: the attester tier sequence never decreases). The saved decisions and the task's attestation stamps both
+  // count, any verdict, FIXED included: a stamp is its own attempt's tier. null counts for nothing (the fixed settings; their
+  // defect verdicts hold the lock instead); a tier the policy does not know counts as `high`. A record it does not
+  // understand counts as `high`.
   const routingMinTier = (s, task, point) => {
     if (point !== "attester") return null;
     try {
       let top = null;
+      const raise = (t) => {
+        if (t === null || t === undefined) return;
+        const rank = ROUTER.TIERS.indexOf(t);
+        if (rank < 0) { top = "high"; return; }
+        if (top !== "high" && (top === null || rank > ROUTER.TIERS.indexOf(top))) top = t;
+      };
       for (const d of s.routing.decisions) {
         if (d?.point !== "attester" || d.task_id !== task.id) continue;
-        const t = d.ran?.tier ?? null;
-        if (t === null) continue;
-        const rank = ROUTER.TIERS.indexOf(t);
-        if (rank < 0) return "high";
-        if (top === null || rank > ROUTER.TIERS.indexOf(top)) top = t;
+        raise(d.ran?.tier ?? null);
+      }
+      if (task.attest_runs !== undefined && task.attest_runs !== null) {
+        if (!Array.isArray(task.attest_runs)) return "high";
+        for (const r of task.attest_runs) raise(r?.ran_tier ?? null);
       }
       return top;
     } catch {
@@ -4772,19 +4787,9 @@ export function registerImplTools(tools, H) {
     }
     // the task's last executor tier: the stamp of the last executor assignment, so an iteration that ran the fixed
     // settings (routing off, kill switch, fallback, shadow — no decision or a tier-less one) makes prev_tier null
-    // instead of falling back to an older routed iteration (P-7.8). A state assigned before the stamp existed has
-    // no exec_runs; its routed decisions are the best available answer then.
-    let prevTier = null;
-    const execRuns = task.exec_runs;
-    if (Array.isArray(execRuns) && execRuns.length) {
-      const last = execRuns.at(-1);
-      prevTier = ROUTER.TIERS.includes(last?.ran_tier) ? last.ran_tier : null;
-    } else {
-      for (const d of s.routing.decisions) {
-        if (d?.point === "executor" && d.task_id === task.id && ROUTER.TIERS.includes(d.ran?.tier)) prevTier = d.ran.tier;
-        else if (d?.point === "executor" && d.task_id === task.id) prevTier = null;
-      }
-    }
+    // instead of falling back to an older routed iteration (P-7.8)
+    const last = Array.isArray(task.exec_runs) ? task.exec_runs.at(-1) : null;
+    const prevTier = ROUTER.TIERS.includes(last?.ran_tier) ? last.ran_tier : null;
     return {
       protected: prot,
       streak: OR.reviewStatus(s, task, laneDirOf(s)).streak,
@@ -5610,8 +5615,9 @@ export function registerImplTools(tools, H) {
         lane.attest.needs_reattest = unanswered;
         // the verdict is not recorded on the lane, but the attestation ran and returned it: stamp the task's lock
         // record, so a fixed-settings PARTIAL/NOT-FIXED holds the re-attestation too (step 5's lock, P-7.7)
-        (task.attest_runs ??= []).push({ ts: H.nowIso(), verdict: hit[2].toUpperCase(), ran_tier: lane.attest.routing?.tier ?? null });
-        lane.history.push({ attest_unrecorded: hit[2].toUpperCase(), by: lane.attest.lane, ts: H.nowIso(), snapshot: lane.attest.snapshot, unanswered_flags: unanswered, ...(finishedAt ? { finished_at: finishedAt } : {}) });
+        const attestTs = H.nowIso();
+        (task.attest_runs ??= []).push({ ts: attestTs, verdict: hit[2].toUpperCase(), ran_tier: lane.attest.routing?.tier ?? null });
+        lane.history.push({ attest_unrecorded: hit[2].toUpperCase(), by: lane.attest.lane, ts: attestTs, snapshot: lane.attest.snapshot, unanswered_flags: unanswered, ...(finishedAt ? { finished_at: finishedAt } : {}) });
         H.pushEvent(s, `lane ${lane.id} attestation not recorded: flag(s) ${unanswered.join(", ")} unanswered — re-attest`);
         H.saveRun(s);
         return {
@@ -5674,7 +5680,7 @@ export function registerImplTools(tools, H) {
       lane.history.push({
         attest: stance,
         by: lane.attest.lane,
-        ts: H.nowIso(),
+        ts: lane.attest.recorded_at,
         snapshot: lane.attest.snapshot,
         ...attestExtra,
         ...(flags.length ? { flags: flags.map((f) => ({ id: f.id, kind: f.kind, file: f.file, answer: f.answer, reason: f.reason })) } : {}),
@@ -6338,10 +6344,14 @@ export function registerImplTools(tools, H) {
         let adopted = null;
         const tf = path.join(gateBase, "review-run", "tracker.json");
         if (fs.existsSync(tf)) {
+          let g = null;
           try {
-            const g = JSON.parse(fs.readFileSync(tf, "utf8"));
-            if (g.status === "open" && g.name === `spec-ralph-gate-${s.run_id}`) adopted = g.run_id;
+            g = JSON.parse(fs.readFileSync(tf, "utf8"));
           } catch {}
+          if (g) {
+            H.requireTrackerFormat(g, tf);
+            if (g.status === "open" && g.name === `spec-ralph-gate-${s.run_id}`) adopted = g.run_id;
+          }
         }
         if (adopted) {
           s.gate_run_id = adopted;

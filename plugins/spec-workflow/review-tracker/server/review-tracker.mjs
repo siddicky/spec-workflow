@@ -409,7 +409,7 @@ function loadRun(runId, { kind = "review" } = {}) {
   } catch (err) {
     throw new ToolError(`state file unreadable for ${runId}: ${entry.state_path} (${err.message})`);
   }
-  if (state.run_id !== runId)
+  if (requireTrackerFormat(state, entry.state_path).run_id !== runId)
     throw new ToolError(`state file ${entry.state_path} holds run ${state.run_id}, not ${runId} — index entry is stale`);
   const actual = state.kind ?? "review";
   if (actual !== kind)
@@ -449,7 +449,7 @@ function saveRun(state) {
 function saveRunLocked(state) {
   // optimistic concurrency: refuse to clobber a tracker another process rewrote
   try {
-    const current = JSON.parse(fs.readFileSync(state.tracker_file, "utf8"));
+    const current = requireTrackerFormat(JSON.parse(fs.readFileSync(state.tracker_file, "utf8")), state.tracker_file); // format first; one line, tests cite the lines below
     if (typeof current.revision === "number" && current.revision !== state.revision)
       throw new ToolError("tracker.json was modified by another process (revision changed) — reload and retry");
   } catch (err) {
@@ -503,6 +503,19 @@ function pushEvent(state, what) {
       logErr(`ready_log not updated: ${err.message}`);
     }
   }
+}
+
+// The format of the state a tracker saves (it sits here, not by SERVER_VERSION, because tests cite the line numbers of the
+// functions above): a run's saved state is read only by the format that wrote it. Raise this number only when saved state changes incompatibly (requireTrackerFormat refuses the rest).
+const TRACKER_FORMAT = 1;
+
+// Refuse a tracker another state format wrote, before anything is read from it or changed in it. Nothing is migrated or guessed.
+function requireTrackerFormat(state, trackerPath) {
+  const found = state?.tracker_format;
+  if (found === TRACKER_FORMAT) return state;
+  throw new ToolError(
+    `tracker ${trackerPath} was written by state format ${found === undefined || found === null ? "none" : found} (server ${state?.server_version ?? "unknown"}); this server reads format ${TRACKER_FORMAT} only. The run is incompatible with this version: go back to the plugin version that created this run (${state?.server_version ?? "unknown"}) to continue it, or start a new run.`,
+  );
 }
 
 function requireOpen(state) {
@@ -1521,17 +1534,29 @@ tools.create_run = {
       } catch (err) { throw new ToolError(`OrbStack baseline: ${err.message}`); }
     }
     const reviewDir = path.join(baseDir, "review-run");
-    fs.mkdirSync(reviewDir, { recursive: true });
     const trackerFile = path.join(reviewDir, "tracker.json");
+    // the format check precedes every write of the run's files (review directory, plan snapshot): a refused call leaves them untouched
+    if (fs.existsSync(trackerFile)) {
+      let onDisk = null;
+      try { onDisk = JSON.parse(fs.readFileSync(trackerFile, "utf8")); } catch {}
+      if (onDisk !== null) requireTrackerFormat(onDisk, trackerFile);
+    }
+    fs.mkdirSync(reviewDir, { recursive: true });
     const stored = params.artifact_path !== undefined ? storeSnapshot(baseDir, snapshot, params.artifact_path) : null;
 
     return withIndexLock(() => {
       const index = loadIndex();
       if (fs.existsSync(trackerFile)) {
         let existing = null;
+        let onDisk = null;
         try {
-          existing = migrateState(JSON.parse(fs.readFileSync(trackerFile, "utf8")));
+          onDisk = JSON.parse(fs.readFileSync(trackerFile, "utf8"));
         } catch {}
+        // the format check comes first: an incompatible tracker is refused before it is migrated, adopted, archived or replaced
+        if (onDisk !== null) {
+          requireTrackerFormat(onDisk, trackerFile);
+          existing = migrateState(onDisk);
+        }
         if (existing?.status === "open") {
           if (existing.run_id && !Object.hasOwn(index, existing.run_id)) {
             // adopt an unindexed open run (crash between tracker and index write)
@@ -1579,6 +1604,7 @@ tools.create_run = {
         created_at: nowIso(),
         status: "open",
         server_version: SERVER_VERSION,
+        tracker_format: TRACKER_FORMAT,
         review_contract_version: params.review_contract_version ?? 1,
         ...(params.lane_mcp_servers && Object.keys(params.lane_mcp_servers).length ? { lane_mcp_servers: params.lane_mcp_servers } : {}),
         ...(runtime ? { runtime, runtime_baseline: runtimeBaseline } : {}),
@@ -4227,7 +4253,7 @@ tools.lane_stats = {
           continue;
         }
         try {
-          const raw = JSON.parse(fs.readFileSync(e.state_path, "utf8"));
+          const raw = requireTrackerFormat(JSON.parse(fs.readFileSync(e.state_path, "utf8")), e.state_path);
           if (raw.kind === "implement" || Array.isArray(raw.lanes)) {
             implementRuns += 1;
             continue;
@@ -4627,7 +4653,9 @@ tools.list_runs = {
       let empty = e.empty;
       if (empty === undefined && e.status === "closed") {
         try {
-          empty = runWasEmpty(JSON.parse(fs.readFileSync(e.state_path, "utf8")));
+          const raw = JSON.parse(fs.readFileSync(e.state_path, "utf8"));
+          // a tracker of another format is not read: it is listed as it is indexed, never hidden as empty
+          empty = raw?.tracker_format === TRACKER_FORMAT ? runWasEmpty(raw) : false;
         } catch {
           empty = false;
         }
@@ -5503,6 +5531,8 @@ const { implRuntimeTarget, startDeployment } = registerImplTools(tools, {
   requireMinServerVersion,
   legacyRules: () => legacyRulesAllowed,
   SERVER_VERSION,
+  TRACKER_FORMAT,
+  requireTrackerFormat,
   stateDir: STATE_DIR,
   runtimeStore,
   finishCapture,
@@ -5536,6 +5566,14 @@ tools.record_experiment_observation = {
 };
 
 const deploymentToolNames = Orb.registerDeploymentTools(tools, {
+  // the shared entry of every deployment tool: the owning run's tracker_format is checked before anything of the run is read or written
+  requireFormat(runId) {
+    const entry = typeof runId === "string" ? loadIndex()[runId] : undefined;
+    if (!entry) return;
+    let state;
+    try { state = JSON.parse(fs.readFileSync(entry.state_path, "utf8")); } catch { return; }
+    requireTrackerFormat(state, entry.state_path);
+  },
   claimCheckCeiling(runId) {
     const entry = loadIndex()[runId];
     if (!entry) return undefined;
@@ -5722,7 +5760,7 @@ async function handleMessage(msg) {
       }
       const runId = out?.run_id ?? msg.params?.arguments?.run_id;
       if (out && typeof out === "object" && !Array.isArray(out) && runId) {
-        try { const entry = loadIndex()[runId]; const state = JSON.parse(fs.readFileSync(entry.state_path, "utf8")); if (state.capture_status) out.capture = state.capture_status; } catch {}
+        try { const entry = loadIndex()[runId]; const state = JSON.parse(fs.readFileSync(entry.state_path, "utf8")); if (state?.tracker_format === TRACKER_FORMAT && state.capture_status) out.capture = state.capture_status; } catch {}
       }
       result(msg.id, { content: [{ type: "text", text: JSON.stringify(out, null, 2) }] });
     } catch (err) {
@@ -5742,7 +5780,7 @@ async function handleMessage(msg) {
 
 // In-process contract tests (test/test-gate-model.sh) import this module and call the tool handlers directly:
 // REVIEW_TRACKER_NO_STDIO=1 keeps it off stdin/stdout. Never set by the plugin.
-export { tools, laneTools, checkLaneReview, ToolError, computeGate, nextActions, lastResort };
+export { tools, laneTools, checkLaneReview, ToolError, computeGate, nextActions, lastResort, TRACKER_FORMAT };
 
 if (process.env.REVIEW_TRACKER_NO_STDIO !== "1") {
   process.stdout.on("error", (err) => {

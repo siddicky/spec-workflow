@@ -123,7 +123,7 @@ A refused tool call must leave a run's authoritative state byte-equal. Authorita
 - `ready_ctx`: `server/ready-time.mjs:860`, `recordEvent` stores its machine state between events.
 - `ready_log_dropped`: `server/ready-time.mjs:778`, `capLog` counts the rows it trims.
 
-The `route_wave` proposal save (`server/impl.mjs:4137`) is not on the list. Every `route_wave` refusal before that save throws before it. After it the call can still be refused by a later Git lookup or the second save (`:4182`, `:4140-4230`), a post-save refusal window: proposals saved there are authoritative, not diagnostic. That window is known issue KI-1 and has no mechanism of its own. `test/refused-state.test.mjs` checks the list against the source, and runs the mutants `refusal-writes-authoritative` (killed) and `refusal-writes-diagnostic-only` (survives, "allowlisted diagnostic effect") in both backends.
+The `route_wave` proposal save (`server/impl.mjs:4157`) is not on the list. Every `route_wave` refusal before that save throws before it. After it the call can still be refused by a later Git lookup or the second save (`:4202`, `:4146-4236`), a post-save refusal window: proposals saved there are authoritative, not diagnostic. That window is known issue KI-1 and has no mechanism of its own. `test/refused-state.test.mjs` checks the list against the source, and runs the mutants `refusal-writes-authoritative` (killed) and `refusal-writes-diagnostic-only` (survives, "allowlisted diagnostic effect") in both backends.
 
 ### Property suites, tapes, mutants and the ordinary suite (S01)
 

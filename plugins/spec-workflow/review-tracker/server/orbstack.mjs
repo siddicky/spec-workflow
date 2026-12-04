@@ -594,7 +594,7 @@ export function runtimeConfig(value, ToolError) {
 }
 
 // startDeployment(params): the one start path (the caller resolves the run and its target and looks up the approved recipe)
-export function registerDeploymentTools(tools, { store, startDeployment, claimCheckCeiling, ToolError }) {
+export function registerDeploymentTools(tools, { store, startDeployment, claimCheckCeiling, requireFormat, ToolError }) {
   const string = { type: "string" };
   const definitions = {
     start_deployment: ["Snapshot a review baseline, build lane or merged wave and start a local OrbStack deployment. A run whose repo has an approved environment recipe starts from that recipe only (an inline recipe or a compose_file is refused); otherwise omit recipe to use the run recipe or discover Compose.",
@@ -614,7 +614,7 @@ export function registerDeploymentTools(tools, { store, startDeployment, claimCh
     tools[name] = {
       description, schema: { type: "object", properties: { run_id: string, ...properties }, required: ["run_id", ...required] },
       async run(params) {
-        try { return await run(params); }
+        try { requireFormat?.(params.run_id); return await run(params); }
         catch (error) { throw new ToolError(error.message); }
       },
     };
