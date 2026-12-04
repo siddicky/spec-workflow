@@ -1276,8 +1276,9 @@ const tail = (buf) => (Buffer.isBuffer(buf) ? buf.subarray(Math.max(0, buf.lengt
 
 // The replay of a counterexample (D14): `argv` runs, no shell, with its cwd a throwaway `git worktree add --detach` of the replay
 // repo's bound head under os.tmpdir(), and is killed after timeout_sec (default 600). Never throws: every error is recorded as an
-// inconclusive verdict with its why. The worktree is removed afterwards; a removal that fails leaves the verdict inconclusive (why
-// naming `worktree remove`) after the directory is deleted and the worktrees are pruned, so nothing stays registered or on disk.
+// inconclusive verdict with its why. The worktree is removed afterwards, identified by the Git admin entry `worktree add` created
+// (read before the replay runs), so a replay that moves or damages its own worktree still leaves nothing registered or on disk; a
+// removal that fails leaves the verdict inconclusive (why naming `worktree remove`).
 function replayCounterexample(replay, revision) {
   const argv = list(replay.argv).map(String);
   const repo = replayRepo(replay, revision);
@@ -1285,6 +1286,7 @@ function replayCounterexample(replay, revision) {
   const inconclusive = (why) => { rec.verdict = "inconclusive"; rec.why = why; return rec; };
   if (!repo?.path || !rec.commit) return inconclusive(`no bound head for repo ${rec.repo}`);
   let tmp = null;
+  let identity = null;
   let removalFailure = null;
   try {
     tmp = fs.mkdtempSync(path.join(os.tmpdir(), "guard-replay-"));
@@ -1292,6 +1294,11 @@ function replayCounterexample(replay, revision) {
     if (add.error || add.status !== 0) {
       return inconclusive(`worktree add failed: ${firstLine(add.error?.message ?? add.stderr) || `exit ${add.status}`}`);
     }
+    // the worktree's admin entry is its identity; read it now, before the replay can move or disturb the worktree
+    try {
+      const m = /^gitdir:\s*(.*)$/m.exec(fs.readFileSync(path.join(tmp, ".git"), "utf8"));
+      if (m) identity = { name: path.basename(m[1].trim()), dir: path.resolve(m[1].trim()) };
+    } catch { /* cleanup then identifies the worktree by its paths alone */ }
     const timeoutSec = typeof replay.timeout_sec === "number" ? replay.timeout_sec : 600;
     const r = spawnSync(argv[0], argv.slice(1), { cwd: tmp, shell: false, timeout: Math.ceil(timeoutSec * 1000), killSignal: "SIGKILL", encoding: "buffer", maxBuffer: 64 * 1024 * 1024, env: process.env });
     rec.exit = r.status;
@@ -1313,7 +1320,7 @@ function replayCounterexample(replay, revision) {
     rec.why = `replay failed: ${errText(err)}`;
   } finally {
     if (tmp !== null) {
-      try { removalFailure = removeReplayWorktree(repo.path, tmp); }
+      try { removalFailure = removeReplayWorktree(repo.path, tmp, identity); }
       catch (err) { removalFailure = `cleanup failed: ${errText(err)}`; }
     }
   }
@@ -1323,48 +1330,83 @@ function replayCounterexample(replay, revision) {
 }
 const firstLine = (t) => String(t ?? "").split(/\r?\n/).find((l) => l.trim()) ?? "";
 
-// Removes a replay worktree whatever the replay did to it (locked, .git or directory deleted) and whatever one step does on one try.
-// Never throws. Up to 3 rounds of (unlock, `git worktree remove --force --force` while the path is registered, rmSync while the
-// directory exists, prune), each step in its own try/catch; stops once the directory is gone and the path is not in
-// `git worktree list --porcelain -z` (NUL-separated records: a path holding a newline stays one field). Returns null when that holds
-// at the end and `git worktree remove` itself did not fail; the text of
-// a failed `git worktree remove` (the first one) when it did, even if a later round cleaned up; else the first failure of a step
-// that left the worktree behind.
-function removeReplayWorktree(repoPath, tmp) {
+// Removes a replay worktree whatever the replay did to it (locked, moved, .git or directory deleted) and whatever one step does on
+// one try. Never throws. The worktree is identified by its Git admin entry (`<repo git dir>/worktrees/<name>`, the one `git worktree
+// add` created, captured in `identity` before the replay runs), so a replay that moves its own worktree cannot hide it: the admin
+// entry's `gitdir` file keeps the worktree's current path, and a listed entry is ours when its path (or real path) is one the
+// worktree was seen at or its `.git` file names this admin entry. Up to 3 rounds of (unlock, `git worktree remove --force --force`
+// while it is registered, delete the directories the worktree was seen at, delete this admin entry alone) — never a repo-wide
+// `git worktree prune`, which would drop other worktrees' registrations (KI-1); the prune is the fallback only when the admin entry
+// could not be located at all. NUL-separated list records keep a path holding a newline one field. Stops once the admin entry is
+// gone, no directory remains at any path the worktree was seen at, and the worktree is not listed. Returns null when that holds at
+// the end and `git worktree remove` itself did not fail; the text of a failed `git worktree remove` (the first one) when it did,
+// even if a later round cleaned up; else the first failure of a step that left the worktree behind.
+function removeReplayWorktree(repoPath, tmp, identity) {
   let removeFailure = null;   // a failed `git worktree remove`: kept even when a later round recovers
   let stepFailure = null;     // any other failed step: kept only when something is left behind
   const noteStep = (why) => { stepFailure ??= why; };
-  const paths = [path.resolve(tmp)];
-  try { paths.push(fs.realpathSync(tmp)); } catch { /* the directory is already gone */ }
-  // true: registered, false: not, null: cannot tell
-  const registered = () => {
+  const adminName = identity?.name ?? path.basename(path.resolve(tmp));
+  const adminDir = identity?.dir ?? null;
+  const seen = new Set([path.resolve(tmp)]);
+  try { seen.add(fs.realpathSync(tmp)); } catch { /* the directory is already gone */ }
+  const namedForUs = (p) => {
+    try {
+      const m = /^gitdir:\s*(.*)$/m.exec(fs.readFileSync(path.join(p, ".git"), "utf8"));
+      return m !== null && path.basename(m[1].trim()) === adminName;
+    } catch { return false; }
+  };
+  // the admin entry's `gitdir` file holds the current path of the worktree's `.git` file, so it follows a `worktree move`
+  const adminEntry = () => {
+    if (adminDir === null || !fs.existsSync(adminDir)) return { dir: null, current: null };
+    let current = null;
+    try {
+      const g = fs.readFileSync(path.join(adminDir, "gitdir"), "utf8").trim();
+      if (g.endsWith("/.git")) current = path.resolve(path.dirname(g));
+    } catch { /* identified by its paths instead */ }
+    return { dir: adminDir, current };
+  };
+  const listWorktrees = () => {
     try {
       const ls = git(repoPath, ["worktree", "list", "--porcelain", "-z"]);
-      if (ls.error || ls.status !== 0) { noteStep(`cannot list worktrees: ${firstLine(ls.error?.message ?? ls.stderr) || `exit ${ls.status}`}`); return null; }
-      const listed = String(ls.stdout ?? "").split("\0").filter((l) => l.startsWith("worktree ")).map((l) => l.slice(9));
-      return listed.some((w) => paths.includes(w) || paths.includes(path.resolve(w)));
-    } catch (err) { noteStep(`cannot list worktrees: ${errText(err)}`); return null; }
+      if (ls.error || ls.status !== 0) return { failed: `cannot list worktrees: ${firstLine(ls.error?.message ?? ls.stderr) || `exit ${ls.status}`}` };
+      return { paths: String(ls.stdout ?? "").split("\0").filter((l) => l.startsWith("worktree ")).map((l) => path.resolve(l.slice(9))) };
+    } catch (err) { return { failed: `cannot list worktrees: ${errText(err)}` }; }
   };
-  const onDisk = () => {
-    try { return fs.existsSync(tmp); } catch (err) { noteStep(`cannot check ${tmp}: ${errText(err)}`); return true; }
+  const rmTree = (p) => {
+    try { fs.rmSync(p, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 }); }
+    catch (err) { noteStep(`cannot delete ${p}: ${errText(err)}`); }
   };
   let leftBehind = null;
   for (let round = 0; round < 3; round++) {
-    const reg = registered();
-    if (reg !== false) {
-      try { git(repoPath, ["worktree", "unlock", tmp]); } catch { /* not locked, or not registered */ }
+    const entry = adminEntry();
+    if (entry.current !== null) seen.add(entry.current);
+    const ls = listWorktrees();
+    if (ls.failed) noteStep(ls.failed);
+    const matches = (ls.paths ?? []).filter((p) => seen.has(p) || p === entry.current || namedForUs(p));
+    for (const p of matches) seen.add(p);
+    if (entry.dir !== null || matches.length > 0 || ls.failed) {
+      const target = matches[0] ?? entry.current ?? path.resolve(tmp);
+      try { git(repoPath, ["worktree", "unlock", target]); } catch { /* not locked, or not registered */ }
       try {
-        const rm = git(repoPath, ["worktree", "remove", "--force", "--force", tmp]);
+        const rm = git(repoPath, ["worktree", "remove", "--force", "--force", target]);
         if (rm.error || rm.status !== 0) removeFailure ??= firstLine(rm.error?.message ?? rm.stderr) || `exit ${rm.status}`;
       } catch (err) { removeFailure ??= errText(err); }
     }
-    if (onDisk()) {
-      try { fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 }); } catch (err) { noteStep(`cannot delete ${tmp}: ${errText(err)}`); }
-    }
-    try { git(repoPath, ["worktree", "prune"]); } catch { /* checked below */ }
+    for (const p of seen) { if (fs.existsSync(p)) rmTree(p); }
+    if (entry.dir !== null) rmTree(entry.dir);   // this replay's admin entry alone; a repo-wide prune (KI-1) only without it
+    else if (adminDir === null) { try { git(repoPath, ["worktree", "prune"]); } catch { /* checked below */ } }
     leftBehind = null;
-    if (onDisk()) leftBehind = `${tmp} is still on disk`;
-    else if (registered() !== false) leftBehind = `${tmp} is still a registered worktree`;
+    const after = adminEntry();
+    if (after.dir !== null) leftBehind = "the replay worktree is still a registered worktree";
+    else {
+      if (after.current !== null) seen.add(after.current);
+      for (const p of seen) { if (fs.existsSync(p)) { leftBehind = `${p} is still on disk`; break; } }
+    }
+    if (leftBehind === null) {
+      const re = listWorktrees();
+      if (re.failed) { noteStep(re.failed); leftBehind = "the replay worktree's removal cannot be confirmed"; }
+      else if (re.paths.some((p) => seen.has(p) || p === after.current || namedForUs(p))) leftBehind = "the replay worktree is still a registered worktree";
+    }
     if (leftBehind === null) break;
   }
   if (removeFailure !== null) return removeFailure;
