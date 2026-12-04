@@ -7,9 +7,12 @@ Spec: `.claude/specs/guard-lifecycle-2.md` (APPROVED by user on 2026-12-03). Des
 
 | Repo | Ref | Commit |
 |---|---|---|
-| repo | `program/s06-guard-lifecycle` (local branch, no upstream; the operator's base, spec D5) | 0f0da28e4e024126e25f42729a66f72625e8d90d |
+| repo | `program/s06-guard-lifecycle` (local branch, no upstream; the operator's base, spec D5) | 527ee16578337cd907b1647dbed35f7bc6050077 |
 
 Every `path:line` below is read at this commit.
+
+Rebased 2026-12-04 (operator-approved, unreviewed; see the Review record): `527ee16` is `0f0da28` plus the spec files commit and the first build's integration branch (`i-bc722e49`: steps 1-5 and gate fixes T-9..T-12), so steps 1-5 are already on this base.
+The Context section and the pins that name `0f0da28` (P-1.5, P-7.4, P-9.1, AC-9) still mean that commit; the `guard-record.mjs` line references of steps 6 and 8 were re-read at `527ee16`, and every other cited file is unchanged.
 
 ## Context
 
@@ -107,7 +110,7 @@ Depends on: step 5
 Files:
 - `plugins/spec-workflow/skills/spec-guard/scripts/guard-record.mjs`
 - `plugins/spec-workflow/review-tracker/test/guard-record-replay.test.mjs`
-Builds on: `plugins/spec-workflow/skills/spec-guard/scripts/guard-record.mjs` (main's guarded region :1428-1480, parseRun :904-954, renderSection; as changed by step 5); `plugins/spec-workflow/skills/spec-guard/scripts/guard-maintain.mjs` (readCoverage :163, the replay schema :149-156); `plugins/spec-workflow/review-tracker/test/fixtures/tlc/captured/broken-violated.out` (a violated TLC output, used read only as the fake checker's Normal.cfg output); `plugins/spec-workflow/review-tracker/test/fixtures/tlc/fake-tlc.sh`; `plugins/spec-workflow/skills/spec-guard/scripts/tlc-check.sh` (MAX_PATH_STATES :73; read only)
+Builds on: `plugins/spec-workflow/skills/spec-guard/scripts/guard-record.mjs` (main's guarded region :1558-1613, parseRun :1029-1079, renderSection; as changed by step 5); `plugins/spec-workflow/skills/spec-guard/scripts/guard-maintain.mjs` (readCoverage :163, the replay schema :149-156); `plugins/spec-workflow/review-tracker/test/fixtures/tlc/captured/broken-violated.out` (a violated TLC output, used read only as the fake checker's Normal.cfg output); `plugins/spec-workflow/review-tracker/test/fixtures/tlc/fake-tlc.sh`; `plugins/spec-workflow/skills/spec-guard/scripts/tlc-check.sh` (MAX_PATH_STATES :73; read only)
 
 - Replay: in the guarded region, after the runner and before `result.json` is written, when `--run-replay` was given, the runner printed `VIOLATED` and `Coverage.json` has a `replay`: `git worktree add --detach <tmp> <the replay repo's bound head>` (`<tmp>` under `os.tmpdir()`), spawn `argv` with cwd `<tmp>` and no shell, kill after `timeout_sec` (default 600), record `result.json.replay = { argv, repo, commit, exit, signal, verdict, why, stdout_tail, stderr_tail }` (last 4000 bytes each; verdict by the Context rule), then `git worktree remove --force <tmp>`; when that fails, `fs.rmSync(<tmp>, {recursive: true, force: true})` and `git worktree prune` run, and the verdict is `inconclusive` with why naming `worktree remove` (review F-015). Every error of this block is caught there and recorded as `verdict: "inconclusive"` with `why`; it never changes the outcome or reason. Without `--run-replay` nothing is spawned and `replay` is absent. Remove the `void options.runReplay` line and update the header comment (:19).
 - Review: `Review.md` in the model dir, format:
@@ -178,7 +181,7 @@ Falsifying example: an action citing a line whose text at `B` does not contain i
 
 ## Reused utilities
 
-- The recorder's lock, write-ahead, readAttempts, publishAttempts and `seamStep` test seam (guard-record.mjs :82-86, :285-302, :1606-1717).
+- The recorder's lock, write-ahead, readAttempts, publishAttempts and `seamStep` test seam (guard-record.mjs :87-91, :290-307, :1748-1859).
 - The S02 and step 1-5 test sandboxes and fake checker (`guard-record-evidence.test.mjs`, `guard-record-property-approval.test.mjs`, `guard-record-stale-sequences.test.mjs`, `fixtures/tlc/fake-tlc.sh`, `fixtures/tlc/checkout/`), copied into new files, never edited.
 - `guard-maintain.mjs` exports `readCoverage`, `coverageState`, `driftReport`.
 - `tlc-check.sh` unchanged (TLC stays the only backend). Plain `node --test`, one test file per AC, no name filters, no new pin runner.
@@ -350,3 +353,4 @@ Build receipts for git-history claims (operator ruling 2026-12-03; review F-050)
 - **Gate:** HELD at the cap. The reasons are the unresolved items above and the cycle 3 fixes with no blind review. Approval needs an override.
 - **Syntheses:** `review-run/r-61f52541-57c2-40bc-a9c6-f3f3f03e3aad/review-synthesis-c1.md`, `-c1-r2.md`, `-c2.md`, `-c3.md`.
 - **Runtime obligations:** every adopted finding is bound to a pin that the build must cover.
+- **Unreviewed post-approval edit, 2026-12-04 (operator-approved):** the Research base moved from `0f0da28` to `527ee16` (`0f0da28` plus the spec files commit `509a13a` and the first build's integration branch: steps 1-5 and gate fixes T-9..T-12), so the second build starts with steps 1-5 on its base. The `guard-record.mjs` line references of step 6 (`:1558-1613`, `parseRun :1029-1079`) and step 8 (`:87-91`, `:290-307`, `:1748-1859`) were re-read at `527ee16`. No requirement, check or pin changed.
