@@ -250,6 +250,7 @@ const FROZEN_SITES = [
   { file: `${RT}/test/guard-record-range-identity.test.mjs`, expression: "cmd", sites: 1, note: "the test's run helper: git on the test's own temp repo, or process.execPath running the guard-record script under test" },
   { file: `${RT}/test/guard-record-same-head-rollback.test.mjs`, expression: "command", sites: 1, note: "the test's run helper: git on the test's own temp repo, or process.execPath running the guard-record script under test" },
   { file: `${RT}/test/guard-record-unchanged-shared-symbol.test.mjs`, expression: "command", sites: 1, note: "the test's run helper: git on the test's own temp repo, or process.execPath running the guard-record script under test" },
+  { file: "plugins/spec-workflow/skills/spec-guard/scripts/guard-record.mjs", expression: "argv[0]", sites: 1, note: "the counterexample replay, only with --run-replay: the first word of the replay command declared in Coverage.json, run without a shell in the replay's temporary worktree" },
 ];
 const frozenKey = (file, expression) => `${file}\t${expression}`;
 
