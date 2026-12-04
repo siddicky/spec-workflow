@@ -240,7 +240,7 @@ rt adjudicate "{\"run_id\":\"$SID\",\"finding_id\":\"F-004\",\"disposition\":\"A
 check "an open run cannot be carried" 'still open — close_run it first' "$(rt create_run "{\"name\":\"n\",\"lanes\":[\"claude\"],\"base_dir\":\"/tmp/rt-v19/p13\",\"carry_from\":\"$SID\"}")"
 rt close_run "{\"run_id\":\"$SID\",\"reason\":\"restarting after a plan rewrite\",\"force\":true}" >/dev/null
 mkdir -p $T/impl
-print -r -- '{"kind":"implement","run_id":"i-fake","lanes":[],"status":"closed"}' > $T/impl/tracker.json
+print -r -- '{"tracker_format":1,"kind":"implement","run_id":"i-fake","lanes":[],"status":"closed"}' > $T/impl/tracker.json
 jq --arg p "$T/impl/tracker.json" '. + {"i-fake": {name:"impl", mode:"implement", kind:"implement", base_dir:"/tmp/rt-v19/impl", state_path:$p, created_at:"2026-11-01T00:00:00.000Z", status:"closed"}, "r-gone": {name:"gone", mode:"adversary", base_dir:"/tmp/rt-v19/gone", state_path:"/tmp/rt-v19/gone/tracker.json", created_at:"2026-11-01T00:00:00.000Z", status:"closed"}}' $RT_INDEX > $T/idx.tmp && mv $T/idx.tmp $RT_INDEX
 check "carry_from: an unknown run is refused" 'carry_from: unknown run_id "r-nope"' "$(rt create_run '{"name":"n","lanes":["claude"],"base_dir":"/tmp/rt-v19/p13","carry_from":"r-nope"}')"
 check "…an implementation run is refused" 'carry_from: run i-fake is an implementation run' "$(rt create_run '{"name":"n","lanes":["claude"],"base_dir":"/tmp/rt-v19/p13","carry_from":"i-fake"}')"
