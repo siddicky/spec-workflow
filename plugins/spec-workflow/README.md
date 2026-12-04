@@ -11,6 +11,8 @@ A spec-first pipeline for Claude Code. Each stage writes a file you approve befo
 
 6. `/spec-pr-review <PR> [--lanes ...] [--search-model <id>] [--event comment|request-changes|approve] [--no-deploy] [--resume RUN_ID] [--experiment <manifest>]` reviews someone else's pull request. Tracker lanes do all the reviewing: three Claude lanes search the diff from separate angles and a Codex lane verifies the PR's own claims and cross-examines every finding. A local deployment of the PR head reproduces each must-fix, and the review goes to the draft queue for you to send. `/spec-flow` routes a PR review here.
 
+7. `/spec-settings [show]` shows and changes your settings for the plugin: the TypeSafe API key, and the routing defaults (mode, menu, vendor map, ceiling) that `/spec-flow`, `/spec-ralplan` and `/spec-ralph` pass to every new run. It writes two files under `~/.config`, makes no paid call and changes no run.
+
 **Ship, then fix what production shows.** Every review finding carries a realism rating. `EXPECTED` (it happens in the workflow and at the scale the spec states) holds the gate; `EDGE` (it needs a crash window, a lost response, a volume spike or a similar coincidence) is written to `.claude/specs/<slug>.known-issues.md` with its trigger, production signal and fix, and the build ships with it. Damage listed in the spec's `## Stakes` blocks at any realism.
 
 `/spec-ralplan`, `/spec-ralph` and `/spec-pr-review` make paid lane calls, and `/spec-ralph` gives its executors a full shell. They run only when you call them or approve them in `/spec-flow`. There is no `disable-model-invocation` flag, because spec-flow has to be able to invoke them after your go-ahead.

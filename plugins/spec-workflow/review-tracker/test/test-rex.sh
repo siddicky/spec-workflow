@@ -7,6 +7,7 @@
 # tracker writes lane metadata only inside a live Rex (byte-identical commands outside it).
 set -u
 TD=${RT_TD:-${0:A:h}}
+export SPEC_ROUTING=${SPEC_ROUTING:-off}   # routing tests must never reach TypeSafe (model-routing plan step 2)
 export REVIEW_TRACKER_COMPANION_ROOT=${REVIEW_TRACKER_COMPANION_ROOT:-$TD/../companions}
 NODE=${NODE:-$(command -v node)}
 T=$(mktemp -d "${TMPDIR:-/tmp}/rt-rex.XXXXXX") || exit 1

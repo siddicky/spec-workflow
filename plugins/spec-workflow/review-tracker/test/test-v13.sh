@@ -5,6 +5,7 @@
 # Runs the packaged server in place with a private run index under $T (rt_use_server). Lives OUTSIDE $T.
 set -u
 TD=${RT_TD:-${0:A:h}}   # this test dir; the server under test is ../server
+export SPEC_ROUTING=${SPEC_ROUTING:-off}   # routing tests must never reach TypeSafe (model-routing plan step 2)
 export REVIEW_TRACKER_COMPANION_ROOT=${REVIEW_TRACKER_COMPANION_ROOT:-$TD/../companions}
 NODE=${NODE:-$(command -v node || ls -d $HOME/.nvm/versions/node/*/bin/node 2>/dev/null | tail -1)}
 T=/tmp/rt-v13
@@ -122,8 +123,8 @@ check "grok attestation agreement (F-005 confirm overturned)" '0.667' "$(print -
 check "all_runs pools by base" '"claude"' "$(rt lane_stats '{"all_runs":true}' | jq -c '.lanes | keys')"
 # implementation runs keep lanes as an array: all_runs used to report them as bogus lanes "0".."N"
 mkdir -p $T/impl1 $T/impl2
-print -r -- '{"kind":"implement","run_id":"i-fake1","lanes":[{"id":"L1"},{"id":"L2"}],"findings":[]}' > $T/impl1/tracker.json
-print -r -- '{"run_id":"i-fake2","lanes":[{"id":"L1"}],"findings":[]}' > $T/impl2/tracker.json
+print -r -- '{"tracker_format":1,"kind":"implement","run_id":"i-fake1","lanes":[{"id":"L1"},{"id":"L2"}],"findings":[]}' > $T/impl1/tracker.json
+print -r -- '{"tracker_format":1,"run_id":"i-fake2","lanes":[{"id":"L1"}],"findings":[]}' > $T/impl2/tracker.json
 jq --arg p1 "$T/impl1/tracker.json" --arg p2 "$T/impl2/tracker.json" '. + {"i-fake1": {name:"impl", mode:"implement", kind:"implement", base_dir:"/tmp/rt-v13/impl1", state_path:$p1, created_at:"2026-11-01T00:00:00.000Z", status:"open"}, "i-fake2": {name:"impl2", mode:"implement", base_dir:"/tmp/rt-v13/impl2", state_path:$p2, created_at:"2026-11-01T00:00:00.000Z", status:"open"}}' $RT_INDEX > $T/idx.tmp && mv $T/idx.tmp $RT_INDEX
 OUT=$(rt lane_stats '{"all_runs":true}')
 check "…by index kind and by an array of lanes" '2' "$(print -r -- "$OUT" | jq -r .implementation_runs_ignored)"
