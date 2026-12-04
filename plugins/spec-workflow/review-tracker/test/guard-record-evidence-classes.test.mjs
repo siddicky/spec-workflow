@@ -66,6 +66,10 @@ test("P-5.1 the model checker class follows the outcome and every section names 
     [attemptOf("pass", { coverage: COVERAGE }), "model checked"],
     [attemptOf("pass"), "model checked (coverage: none declared; drift not detected)"],
     [attemptOf("pass", { coverage: null }), "model checked (coverage: none declared; drift not detected)"],
+    // a recorded pass whose coverage shows drift is stale, each drift signal on its own
+    [attemptOf("pass", { coverage: { ...COVERAGE, report: ["src/a.js changed since the model was synced"] } }), "stale"],
+    [attemptOf("pass", { coverage: { ...COVERAGE, new_writers: [{ repo: "repo", path: "src/b.js", symbol: "g" }] } }), "stale"],
+    [attemptOf("pass", { coverage: { ...COVERAGE, items: [{ ...COVERAGE.items[0], drift: "changed" }] } }), "stale"],
     [attemptOf("failed", { trace: "State 1" }), "violated"],
     [attemptOf("blocked", { reason: "unpinned checker" }), "blocked"],
     [attemptOf("stale", { reason: "covered code changed" }), "stale"],
@@ -76,6 +80,7 @@ test("P-5.1 the model checker class follows the outcome and every section names 
     assert.equal(classLines(section).length, 3, attempt.outcome);
     assert.equal(classLines(section)[2], VERIFIER, attempt.outcome);
     assert.doesNotMatch(section, /implementation verified/, attempt.outcome);
+    if (cls === "stale") assert.doesNotMatch(section, /model checked/, attempt.outcome);
     assert.equal(section.split("\n").filter((l) => l === "- Evidence classes:").length, 1, attempt.outcome);
     // the classes sit right after the disposition
     const ls = section.split("\n");
@@ -189,7 +194,14 @@ test("P-5.4 a CLI drift recheck writes the stale class, no replay and the unavai
 
 test("P-5.5 the stage-4 live receipt checks the counterexample replay labels and no bare replay label", () => {
   const live = fs.readFileSync(path.join(TD, "guard-lifecycle-live.sh"), "utf8");
-  assert.ok(live.includes('"  - counterexample replay: violated (reproduced at '));
-  assert.ok(live.includes('"  - counterexample replay: empirically tested (no violation reproduced at '));
+  // only active lines count: a commented-out check proves nothing
+  const active = live.split("\n").filter((l) => !/^\s*#/.test(l));
+  const activeCheck = (id) => active.filter((l) => new RegExp(`^\\s*check "${id}:`).test(l));
+  const requireCheck = (id, label) => {
+    const hits = activeCheck(id).filter((l) => l.includes(label) && l.includes('"$(section KI-2)"'));
+    assert.ok(hits.length >= 1, `no active check "${id}: ..." comparing ${label} against $(section KI-2)`);
+  };
+  requireCheck("L10", '"  - counterexample replay: violated (reproduced at ');
+  requireCheck("L11", '"  - counterexample replay: empirically tested (no violation reproduced at ');
   assert.ok(!live.split("\n").some((l) => l.includes('"  - replay:')));
 });
