@@ -489,9 +489,9 @@ test("P-7.7 a fixed-settings attestation that found a defect locks the task's ne
   pinRan(t, "P-7.7");
 });
 
-test("a live task whose tracker predates attest_runs recovers the lock from the lane history and the routing decisions (F-021)", async (t) => {
+test("a live run whose tracker predates the state format is refused, not recovered: the lock is read from stamps this format wrote", async (t) => {
   // attestation 1 falls back (timeout: it runs the fixed settings) and records PARTIAL; the state is then rewritten
-  // as a pre-wave tracker (no attest_runs on the task) and the next attestation must still hold the fixed settings
+  // as an older tracker (no tracker_format): the next assignment is refused and the file is left as it was
   resetRouting();
   setFake({ delay_ms: 10000 });
   const b = await F.build("prewave", plans.two, { routing: "live" });
@@ -500,51 +500,13 @@ test("a live task whose tracker predates attest_runs recovers the lock from the 
   await F.finishIteration(b, l1, ADD_A);
   await F.recordAttest(b, l1, await F.assignAttest(b, l1), "PARTIAL");
   const st = F.stateOf(b);
-  const task = st.tasks.find((x) => x.id === "T-1");
-  assert.equal(task.attest_runs.length, 1);
-  delete task.attest_runs;
+  assert.equal(st.tasks.find((x) => x.id === "T-1").attest_runs.length, 1);
+  assert.equal(st.tracker_format, 1);
+  delete st.tracker_format;
   write(b.run.state_file, JSON.stringify(st, null, 2));
-  setFake({ complexity: 0, capability: 0 });
-  const l1b = await F.assignIteration(b, "T-1");
-  await F.finishIteration(b, l1b, ADD_TEST);
-  const a2 = await F.assignAttest(b, l1b);
-  const d2 = F.decisionsOf(b, "attester", "T-1")[1];
-  assert.equal(d2.fixed, "earlier attestation ran fixed settings");
-  assert.equal(d2.ran.tier, null);
-  assert.deepEqual(F.settings(a2.command), FIXED_ATTEST);
-  // a tiered launch is not recovered as the fixed settings: the saved decision's tier keeps the lock off (the
-  // monotonic floor already holds the attestation at that tier)
-  resetRouting();
-  setFake({ complexity: 0, capability: 0 });
-  const b2 = await F.build("prewave-tier", plans.protStep, { routing: "live" });
-  await F.route(b2);
-  const m1 = await F.assignIteration(b2);
-  await F.finishIteration(b2, m1, ADD_A);
-  await F.recordAttest(b2, m1, await F.assignAttest(b2, m1), "PARTIAL");
-  const st2 = F.stateOf(b2);
-  const task2 = st2.tasks.find((x) => x.id === "T-1");
-  delete task2.attest_runs;
-  write(b2.run.state_file, JSON.stringify(st2, null, 2));
-  const m2 = await F.assignIteration(b2);
-  await F.finishIteration(b2, m2, ADD_TEST);
-  const e2 = await F.assignAttest(b2, m2);
-  const p2 = F.decisionsOf(b2, "attester", "T-1")[1];
-  assert.equal(p2.fixed, undefined);
-  assert.equal(p2.facts.min_tier, "high");
-  assert.equal(p2.ran.tier, "high");
-  assert.deepEqual(F.settings(e2.command), CODEX_SETTINGS.high);
-  // the predicate itself, on recovered state: a defect verdict with no paired decision (the kill switch saved
-  // none) holds; an unrecorded verdict holds; a paired tiered decision on an accounted lane does not (the lane
-  // carries attest_count from every assign_lane_attest; without the counter the decision may not speak, so the
-  // same state holds); counts that disagree hold
-  const lanes = (history, id = "L-1") => [{ id, task_id: "T-1", history }];
-  assert.equal(attestationLocked({ attest_runs: undefined }, "live", { lanes: lanes([{ attest: "PARTIAL" }]), routing: { decisions: [] } }), true);
-  assert.equal(attestationLocked({ attest_runs: undefined }, "live", { lanes: lanes([{ attest_unrecorded: "NOT-FIXED" }]), routing: { decisions: [] } }), true);
-  assert.equal(attestationLocked({ attest_runs: undefined }, "live", { lanes: [{ id: "L-1", task_id: "T-1", attest_count: 1, history: [{ attest: "PARTIAL" }] }], routing: { decisions: [{ point: "attester", task_id: "T-1", lane: "L-1", ran: { tier: "high" } }] } }), false);
-  assert.equal(attestationLocked({ attest_runs: undefined }, "live", { lanes: lanes([{ attest: "PARTIAL" }]), routing: { decisions: [{ point: "attester", task_id: "T-1", lane: "L-1", ran: { tier: "high" } }] } }), true);
-  assert.equal(attestationLocked({ attest_runs: undefined }, "live", { lanes: lanes([{ attest: "FIXED" }]), routing: { decisions: [] } }), false);
-  assert.equal(attestationLocked({ attest_runs: undefined }, "live", { lanes: lanes([{ attest: "FIXED" }, { attest: "PARTIAL" }]), routing: { decisions: [{ point: "attester", task_id: "T-1", lane: "L-1", ran: { tier: null } }] } }), true);
-  assert.equal(attestationLocked({ attest_runs: undefined }, "live", { lanes: [], routing: { decisions: [] } }), false);
+  const before = fs.readFileSync(b.run.state_file, "utf8");
+  await assert.rejects(async () => F.assignIteration(b, "T-1"), /was written by state format none .*this server reads format 1 only/);
+  assert.equal(fs.readFileSync(b.run.state_file, "utf8"), before);
 });
 
 test("P-7.8 an iteration assigned under the kill switch leaves prev_tier null: the next iteration after a PARTIAL steps to standard with an escalation guard", async (t) => {

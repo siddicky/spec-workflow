@@ -409,7 +409,7 @@ function loadRun(runId, { kind = "review" } = {}) {
   } catch (err) {
     throw new ToolError(`state file unreadable for ${runId}: ${entry.state_path} (${err.message})`);
   }
-  if (state.run_id !== runId)
+  if (requireTrackerFormat(state, entry.state_path).run_id !== runId)
     throw new ToolError(`state file ${entry.state_path} holds run ${state.run_id}, not ${runId} — index entry is stale`);
   const actual = state.kind ?? "review";
   if (actual !== kind)
@@ -503,6 +503,19 @@ function pushEvent(state, what) {
       logErr(`ready_log not updated: ${err.message}`);
     }
   }
+}
+
+// The format of the state a tracker saves (it sits here, not by SERVER_VERSION, because tests cite the line numbers of the
+// functions above): a run's saved state is read only by the format that wrote it. Raise this number only when saved state changes incompatibly (requireTrackerFormat refuses the rest).
+const TRACKER_FORMAT = 1;
+
+// Refuse a tracker another state format wrote, before anything is read from it or changed in it. Nothing is migrated or guessed.
+function requireTrackerFormat(state, trackerPath) {
+  const found = state?.tracker_format;
+  if (found === TRACKER_FORMAT) return state;
+  throw new ToolError(
+    `tracker ${trackerPath} was written by state format ${found === undefined || found === null ? "none" : found} (server ${state?.server_version ?? "unknown"}); this server reads format ${TRACKER_FORMAT} only. The run is incompatible with this version: go back to the plugin version that created this run (${state?.server_version ?? "unknown"}) to continue it, or start a new run.`,
+  );
 }
 
 function requireOpen(state) {
@@ -1579,6 +1592,7 @@ tools.create_run = {
         created_at: nowIso(),
         status: "open",
         server_version: SERVER_VERSION,
+        tracker_format: TRACKER_FORMAT,
         review_contract_version: params.review_contract_version ?? 1,
         ...(params.lane_mcp_servers && Object.keys(params.lane_mcp_servers).length ? { lane_mcp_servers: params.lane_mcp_servers } : {}),
         ...(runtime ? { runtime, runtime_baseline: runtimeBaseline } : {}),
@@ -4232,7 +4246,7 @@ tools.lane_stats = {
             implementRuns += 1;
             continue;
           }
-          const st = migrateState(raw);
+          const st = migrateState(requireTrackerFormat(raw, e.state_path));
           laneStatsFor(st, acc);
         } catch (err) {
           skipped.push(`${id}: ${err.message}`);
@@ -5503,6 +5517,8 @@ const { implRuntimeTarget, startDeployment } = registerImplTools(tools, {
   requireMinServerVersion,
   legacyRules: () => legacyRulesAllowed,
   SERVER_VERSION,
+  TRACKER_FORMAT,
+  requireTrackerFormat,
   stateDir: STATE_DIR,
   runtimeStore,
   finishCapture,
@@ -5742,7 +5758,7 @@ async function handleMessage(msg) {
 
 // In-process contract tests (test/test-gate-model.sh) import this module and call the tool handlers directly:
 // REVIEW_TRACKER_NO_STDIO=1 keeps it off stdin/stdout. Never set by the plugin.
-export { tools, laneTools, checkLaneReview, ToolError, computeGate, nextActions, lastResort };
+export { tools, laneTools, checkLaneReview, ToolError, computeGate, nextActions, lastResort, TRACKER_FORMAT };
 
 if (process.env.REVIEW_TRACKER_NO_STDIO !== "1") {
   process.stdout.on("error", (err) => {
