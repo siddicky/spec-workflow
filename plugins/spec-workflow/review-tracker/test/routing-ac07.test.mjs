@@ -534,11 +534,14 @@ test("a live task whose tracker predates attest_runs recovers the lock from the 
   assert.equal(p2.ran.tier, "high");
   assert.deepEqual(F.settings(e2.command), CODEX_SETTINGS.high);
   // the predicate itself, on recovered state: a defect verdict with no paired decision (the kill switch saved
-  // none) holds; an unrecorded verdict holds; a paired tiered decision does not; counts that disagree hold
+  // none) holds; an unrecorded verdict holds; a paired tiered decision on an accounted lane does not (the lane
+  // carries attest_count from every assign_lane_attest; without the counter the decision may not speak, so the
+  // same state holds); counts that disagree hold
   const lanes = (history, id = "L-1") => [{ id, task_id: "T-1", history }];
   assert.equal(attestationLocked({ attest_runs: undefined }, "live", { lanes: lanes([{ attest: "PARTIAL" }]), routing: { decisions: [] } }), true);
   assert.equal(attestationLocked({ attest_runs: undefined }, "live", { lanes: lanes([{ attest_unrecorded: "NOT-FIXED" }]), routing: { decisions: [] } }), true);
-  assert.equal(attestationLocked({ attest_runs: undefined }, "live", { lanes: lanes([{ attest: "PARTIAL" }]), routing: { decisions: [{ point: "attester", task_id: "T-1", lane: "L-1", ran: { tier: "high" } }] } }), false);
+  assert.equal(attestationLocked({ attest_runs: undefined }, "live", { lanes: [{ id: "L-1", task_id: "T-1", attest_count: 1, history: [{ attest: "PARTIAL" }] }], routing: { decisions: [{ point: "attester", task_id: "T-1", lane: "L-1", ran: { tier: "high" } }] } }), false);
+  assert.equal(attestationLocked({ attest_runs: undefined }, "live", { lanes: lanes([{ attest: "PARTIAL" }]), routing: { decisions: [{ point: "attester", task_id: "T-1", lane: "L-1", ran: { tier: "high" } }] } }), true);
   assert.equal(attestationLocked({ attest_runs: undefined }, "live", { lanes: lanes([{ attest: "FIXED" }]), routing: { decisions: [] } }), false);
   assert.equal(attestationLocked({ attest_runs: undefined }, "live", { lanes: lanes([{ attest: "FIXED" }, { attest: "PARTIAL" }]), routing: { decisions: [{ point: "attester", task_id: "T-1", lane: "L-1", ran: { tier: null } }] } }), true);
   assert.equal(attestationLocked({ attest_runs: undefined }, "live", { lanes: [], routing: { decisions: [] } }), false);

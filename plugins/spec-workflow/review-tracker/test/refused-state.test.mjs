@@ -303,14 +303,14 @@ t("P-7.1 docs/development.md lists every field of DIAGNOSTIC_FIELDS, one line ea
   }
   const text = docs.join("\n");
   assert.match(text, /KI-1/, "the docs name known issue KI-1");
-  assert.match(text, /server\/impl\.mjs:4217/, "the docs classify the route_wave proposal save");
+  assert.match(text, /server\/impl\.mjs:4237/, "the docs classify the route_wave proposal save");
   // the module's own comment classifies it with its lines (the plan's three ranges)
   const mod = fs.readFileSync(path.join(HERE, "diagnostic-fields.mjs"), "utf8");
-  for (const needle of ["server/impl.mjs:4217", ":4262", ":4206-4296", "KI-1", "post-save refusal window", "authoritative, not diagnostic"]) assert.ok(mod.includes(needle), `diagnostic-fields.mjs says "${needle}"`);
+  for (const needle of ["server/impl.mjs:4237", ":4282", ":4226-4316", "KI-1", "post-save refusal window", "authoritative, not diagnostic"]) assert.ok(mod.includes(needle), `diagnostic-fields.mjs says "${needle}"`);
   // and those lines are what the comment says: the proposal save, and the two later saves
   const impl = readSource("server/impl.mjs").split("\n");
-  assert.match(impl[4217 - 1], /H\.saveRun\(s\); \/\/ proposals survive a refused or blocked routing/);
-  assert.match(impl[4262 - 1], /H\.saveRun\(s\)/);
+  assert.match(impl[4237 - 1], /H\.saveRun\(s\); \/\/ proposals survive a refused or blocked routing/);
+  assert.match(impl[4282 - 1], /H\.saveRun\(s\)/);
   end();
 });
 
