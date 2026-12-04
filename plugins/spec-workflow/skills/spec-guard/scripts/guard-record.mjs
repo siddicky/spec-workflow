@@ -785,7 +785,11 @@ const digestDir = (dir, strict = false) => walkModel(dir, strict).entries;
 // coverage, the checker, the review) comes from these bytes or from the copy written from them, never from the live dir again.
 // `entries` is the digestDir listing, `bytes` the readable entries' contents, `special` the entries that are not regular.
 function snapshotModel(dir) {
-  const snap = isDir(dir) ? walkModel(dir) : { entries: [], bytes: new Map(), special: [] };
+  // whether the model dir is a directory is decided here, once: "found", "missing", or the read error that is not absence
+  let state = "found";
+  try { if (!(statOrNull(dir)?.isDirectory() ?? false)) state = "missing"; } catch (err) { state = { error: err }; }
+  const snap = state === "found" ? walkModel(dir) : { entries: [], bytes: new Map(), special: [] };
+  snap.dirState = state;
   snap.entry = (name) => snap.entries.find((e) => e.path === name) ?? null;
   snap.text = (name) => snap.bytes.get(name).toString("utf8");
   return snap;
@@ -862,13 +866,10 @@ function checkModel(modelDir, snap) {
     throw err;
   }
 }
-// a stat that fails for any reason but absence is an unreadable input, never "not found"
-const probe = (name, f, kind) => {
-  try { return statOrNull(f)?.[kind]() ?? false; } catch (err) { throw new InputUnreadable(unreadable(name, err)); }
-};
 // the content check reads the snapshot (the one read of the model dir), never the live dir again
 function checkModelContent(modelDir, snap) {
-  if (!probe(`model directory ${modelDir}`, modelDir, "isDirectory")) return { reason: `model directory ${modelDir} not found` };
+  if (snap.dirState?.error) throw new InputUnreadable(unreadable(`model directory ${modelDir}`, snap.dirState.error));
+  if (snap.dirState !== "found") return { reason: `model directory ${modelDir} not found` };
   const digest = snap.entries;
   const bad = digest.find((e) => e.unreadable);
   if (bad) return { reason: `${bad.path === "." ? `model directory ${modelDir}` : bad.path} cannot be read: ${bad.unreadable}`, unreadable: true };
