@@ -69,7 +69,7 @@ exec ${JSON.stringify(path.join(FX, "fake-tlc.sh"))} "$@"
 
 // the test-only preload. Env switches: HOOK_EDITS (JSON [[file, text], ...], written on the `after-model-snapshot` step),
 // EVENT_LOG with MODEL_DIR (one line per fs.readFileSync of a file directly in MODEL_DIR, per fs.readdirSync of MODEL_DIR itself, per spawn of the runner, per first write of
-// a result.json), UNREADABLE (a file name whose reads throw EACCES, as guard-record-unreadable-coverage.test.mjs does, never by mode)
+// a result.json, per removal of the recorder's model copy, a path whose basename starts guard-model-, logged "copy-rm"), UNREADABLE (a file name whose reads throw EACCES, as guard-record-unreadable-coverage.test.mjs does, never by mode)
 const PRELOAD = `import cp from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -99,6 +99,11 @@ const readdirSync = fs.readdirSync;
 fs.readdirSync = function (p, ...rest) {
   if (E.EVENT_LOG && typeof p === "string" && p === E.MODEL_DIR) log("list");
   return readdirSync.call(this, p, ...rest);
+};
+const rmSync = fs.rmSync;
+fs.rmSync = function (p, ...rest) {
+  if (E.EVENT_LOG && typeof p === "string" && path.basename(p).startsWith("guard-model-")) log("copy-rm");
+  return rmSync.call(this, p, ...rest);
 };
 const spawnSync = cp.spawnSync;
 cp.spawnSync = (cmd, args, ...more) => {
@@ -290,9 +295,10 @@ test("P-2.4 control: a hook that changes nothing leaves the fake checker's own r
 // P-2.5: each model file is read once before the runner, and not again but by the end-of-run strict digest
 // ===================================================================================================================
 
-// P-2.5 identifies the end-of-run strict digest by an explicit boundary, never by directory order: the digest's walk lists the model
-// dir (one readdirSync of MODEL_DIR, logged as "list") and then reads each file; the window is that listing up to the first result.json
-// write. The listing before the spawn is the snapshot's own. Counts are per file, so no order is assumed.
+// P-2.5 identifies the end-of-run strict digest by explicit boundaries, never by directory order: the digest's walk lists the model
+// dir (one readdirSync of MODEL_DIR, logged "list") and then reads each file, and the recorder removes its model copy (logged
+// "copy-rm") immediately after the digest. Inside = reads strictly between that "list" and "copy-rm"; reads between "copy-rm" and
+// the first result.json write ("result"), and after it, are outside. The listing before the spawn is the snapshot's own.
 for (const covered of [false, true]) {
   test(`P-2.5 Property.md, Rules.tla, Normal.cfg and Broken.cfg are each read once before the runner spawn and once in the strict digest after it (${covered ? "covered" : "uncovered"} guard)`, () => {
     const s = sandbox();
@@ -308,17 +314,20 @@ for (const covered of [false, true]) {
       const resultAt = lines.indexOf("result");
       assert.ok(spawnAt >= 0, "the runner was spawned");
       assert.ok(resultAt > spawnAt, "result.json is written after the runner");
-      // the strict digest's boundary: the one listing of the model dir after the spawn
+      // the strict digest's start: the one listing of the model dir after the spawn
       const listsAfter = lines.flatMap((l, i) => (l === "list" && i > spawnAt ? [i] : []));
       assert.equal(listsAfter.length, 1, `the model dir is listed exactly once after the spawn (the strict digest): ${lines.join(" | ")}`);
       const digestAt = listsAfter[0];
-      assert.ok(digestAt < resultAt, "the strict digest runs before result.json is written");
+      // its end: the one removal of the recorder's model copy after the listing and before result.json
+      const copyRms = lines.flatMap((l, i) => (l === "copy-rm" && i > digestAt && i < resultAt ? [i] : []));
+      assert.equal(copyRms.length, 1, `the model copy is removed exactly once between the strict digest's listing and result.json: ${lines.join(" | ")}`);
+      const endAt = copyRms[0];
       const four = ["Property.md", "Rules.tla", "Normal.cfg", "Broken.cfg"];
       const reads = (from, to) => lines.slice(from, to).filter((l) => l.startsWith("read ")).map((l) => l.slice(5));
       const count = (names, f) => names.filter((n) => n === f).length;
       const before = reads(0, spawnAt);
-      const inside = reads(digestAt + 1, resultAt);
-      const outside = [...reads(spawnAt + 1, digestAt + 1), ...reads(resultAt, lines.length)];
+      const inside = reads(digestAt + 1, endAt);
+      const outside = [...reads(spawnAt + 1, digestAt + 1), ...reads(endAt + 1, lines.length)];
       for (const f of four) {
         assert.equal(count(before, f), 1, `${f} read once before the spawn: ${before.join()}`);
         assert.equal(count(inside, f), 1, `${f} read exactly once inside the strict digest: ${inside.join()}`);
