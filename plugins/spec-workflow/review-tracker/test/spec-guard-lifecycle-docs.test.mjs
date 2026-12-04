@@ -269,7 +269,9 @@ test("P-7.8 the maintenance instructions carry the method's and the maintainer's
 test("P-7.9 the method's review rule states the recorder's whole Code lookup, fallback included", () => {
   // guard-record.mjs validateReview: the Code file is read with git cat-file blob at each repo's own bound
   // head, the preferred repo first and then every other repo of the revision in order; a row is invalid when
-  // no repo has the file or the line is past the end of the file in the first repo that has it
+  // no repo has the file or the line is past the end of the file in the first repo that has it; a row needs
+  // at least five cells and surplus cells are joined into the Note with "|" (cellsOf splits on unescaped
+  // pipes, so an escaped \| inside a cell is part of that cell)
   const code = read(TD, "../../skills/spec-guard/scripts/guard-record.mjs");
   for (const fragment of [
     "const ordered = preferred ? [preferred, ...repos.filter((r) => r !== preferred)] : repos;",
@@ -277,6 +279,8 @@ test("P-7.9 the method's review rule states the recorder's whole Code lookup, fa
     "if (!found) return invalid(`row ${i} ${file} is not in",
     "is past the end of ${file} at",
     "has ${cells.length} cells, not 5",
+    "const note = rest.join(\"|\").trim();",
+    "the cells of a Markdown table row, split on unescaped pipes",
   ]) {
     assert.ok(code.includes(fragment), `guard-record.mjs states the recorder side: ${fragment}`);
   }
@@ -285,7 +289,10 @@ test("P-7.9 the method's review rule states the recorder's whole Code lookup, fa
   const fold = (s) => s.replace(/`/g, "").replace(/\s+/g, " ").trim().toLowerCase();
   const flat = fold(method);
   for (const fragment of [
-    "the table has the columns step, action, code, verdict, note, and a row has exactly five cells",
+    "the table has the columns step, action, code, verdict, note, and a row needs at least the five cells",
+    "fewer is invalid",
+    "whatever follows the fourth cell is joined into the note with |",
+    "a \\| inside a cell is a literal | of that cell",
     "the step cell is the row's 1-based number and the action cell is the action name the trace names",
     "a code cell is a repo-relative path:line, with no leading slash and no empty or .. segment",
     "the file is tried with git cat-file blob at the repo's bound head (the revision's build_head)",
@@ -294,5 +301,35 @@ test("P-7.9 the method's review rule states the recorder's whole Code lookup, fa
     "a row is invalid when no repo has the file, or when the line is past the end of the file in the first repo that has it",
   ]) {
     assert.ok(flat.includes(fold(fragment)), `the method states the recorder's rule: ${fragment}`);
+  }
+});
+
+test("P-7.10 the method's registry rule states the maintainer's whole item validation, pending included", () => {
+  // guard-maintain.mjs validateItems and validate: an ordinary item's lines at synced; a pending item
+  // (added for a resync) at HEAD with its own lines and never a head_lines; a restated head_lines range at
+  // HEAD; an excluded writer's path a regular file at HEAD; a pending item a finding of the report
+  const code = read(TD, "../../skills/spec-guard/scripts/guard-maintain.mjs");
+  for (const fragment of [
+    "added for a resync: validated at HEAD with its own lines",
+    "a restated range is validated at HEAD like a pending item: its definition must be there, never reported unlocated",
+    "a writer exclusion names a line of the HEAD scan: its (canonical) path must be a regular file at that HEAD, or it is stale",
+    "is pending and has head_lines; a pending item's lines are at HEAD",
+    "lines.push(`pending ${i.symbol} ${i.head_path}:${i.head_line}`)",
+  ]) {
+    assert.ok(code.includes(fragment), `guard-maintain.mjs states the maintainer side: ${fragment}`);
+  }
+  const method = visible(METHOD).split(/^## Coverage\.json\s*$/m)[1]?.split(/^## /m)[0] ?? "";
+  const fold = (s) => s.replace(/`/g, "").replace(/\s+/g, " ").trim().toLowerCase();
+  const flat = fold(method);
+  for (const fragment of [
+    "an ordinary item's lines is [first, last] at synced",
+    "an item marked pending, one re-added for a resync at its new location, is validated with its own lines at head",
+    "a pending item carries no head_lines",
+    "a changed item's restated range in head_lines is validated at head the same way",
+    "an exclusion names a line of the head scan, so its path must be a regular file at head, or the guard is stale",
+    "it counts as reproduced when it exits reproduces_exit (default 1) and printed replay: reproduced",
+    "the pending marker is itself a finding of the report, so the guard stays stale until the next resync clears it",
+  ]) {
+    assert.ok(flat.includes(fold(fragment)), `the method states the maintainer's rule: ${fragment}`);
   }
 });

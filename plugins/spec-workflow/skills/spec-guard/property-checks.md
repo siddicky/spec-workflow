@@ -59,11 +59,11 @@ A guard that models shipped code declares what the body mirrors in `Coverage.jso
 ```
 
 - `repos.<alias>.synced` is the commit of repo `<alias>` the registry was written against; a result is bound to it.
-- Each item covers one function: `definition` is a pattern whose first match in `path` starts the range, and `lines` is `[first, last]` at `synced`. The covered hash is those lines joined and hashed; a range that moved inside its file without changing is not drift.
-- `writers` are patterns for the lines that write what the rule observes; a hit outside every covered range is a finding. A hit that is not a writer of this rule goes in `excluded_writers` with its exact line text and a non-blank `reason`.
-- `replay` declares the counterexample replay: `argv` runs without a shell in a throwaway checkout of the replay repo's bound head, `reproduces_exit` is the exit code that counts as reproduced (default 1), and `timeout_sec` kills it.
+- Each item covers one function: `definition` is a pattern whose first match in `path` starts the range, and the range ends within the file at the revision the item is read at. An ordinary item's `lines` is `[first, last]` at `synced`; an item marked `pending`, one re-added for a resync at its new location, is validated with its own `lines` at HEAD, and a pending item carries no `head_lines`; a changed item's restated range in `head_lines` is validated at HEAD the same way. The covered hash is those lines joined and hashed; a range that moved inside its file without changing is not drift.
+- `writers` are patterns for the lines that write what the rule observes; the scan is of HEAD, and a hit outside every covered range is a finding. A hit that is not a writer of this rule goes in `excluded_writers` with its exact line text and a non-blank `reason`; an exclusion names a line of the HEAD scan, so its `path` must be a regular file at HEAD, or the guard is stale.
+- `replay` declares the counterexample replay: `argv` runs without a shell in a throwaway checkout of the replay repo's bound head and is killed after `timeout_sec` (default 600); it counts as reproduced when it exits `reproduces_exit` (default 1) and printed `replay: reproduced`, as not reproduced when it exits 0 and printed `replay: not reproduced`, and any other outcome is inconclusive.
 
-The registry is synced to the code by hand, with the operator: `guard-maintain.mjs report <model dir>` prints the drift, and `guard-maintain.mjs resync <model dir>` rewrites `Coverage.json` to the code at HEAD. An item the report cannot find anywhere (`unlocated`) is removed from `items` and re-added as `pending` at its new location; a changed item's range is restated in `head_lines` first. A guard whose registry does not match the code is `stale`, not `guarded`.
+The registry is synced to the code by hand, with the operator: `guard-maintain.mjs report <model dir>` prints the drift, and `guard-maintain.mjs resync <model dir>` rewrites `Coverage.json` to the code at HEAD. An item the report cannot find anywhere (`unlocated`) is removed from `items` and re-added as `pending` at its new location; a changed item's range is restated in `head_lines` first. The `pending` marker is itself a finding of the report, so the guard stays `stale` until the next resync clears it. A guard whose registry does not match the code is `stale`, not `guarded`.
 
 ## Counterexample review
 
@@ -78,7 +78,7 @@ Not modeled: <what the model leaves out>
 Bounds: <the bounds that were checked>
 ```
 
-- The table has the columns `Step`, `Action`, `Code`, `Verdict`, `Note`, and a row has exactly five cells.
+- The table has the columns `Step`, `Action`, `Code`, `Verdict`, `Note`, and a row needs at least the five cells: fewer is invalid, and whatever follows the fourth cell is joined into the `Note` with `|`, so a `Note` may carry pipe characters; a `\|` inside a cell is a literal `|` of that cell.
 - One row per trace step, in order, after the initial state; the `Step` cell is the row's 1-based number and the `Action` cell is the action name the trace names.
 - A `Verdict` is `Real bug` (the trace shows the defect), `Unverified` (its `Note` names what would settle it) or `Model artifact` (the model, not the code, is at fault).
 - A `Code` cell is a repo-relative `path:line`, with no leading slash and no empty or `..` segment. The file is tried with `git cat-file blob` at the repo's bound head (the revision's `build_head`), the preferred repo first, then searched in each of the other repositories of the revision in order; the preferred repo is the replay's `repo` alias, else `repo`, else the run's first repo. A row is invalid when no repo has the file, or when the line is past the end of the file in the first repo that has it.
