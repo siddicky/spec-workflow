@@ -38,7 +38,7 @@ plugins/spec-workflow/
       dispatch.mjs                    the unattended dispatcher
       decider.mjs                     its decider command, prompt and session runner
     companions/                       one script per lane CLI: claude, codex, grok, muse
-    hooks/no-push/pre-push            injected into executors; blocks every push
+    hooks/no-push/pre-push            copied into each lane's <out-dir>/hooks and injected into its executor; blocks every push
     test/                             contract suites (zsh) and the parallel runner
     KNOWN-ISSUES.md
 ```

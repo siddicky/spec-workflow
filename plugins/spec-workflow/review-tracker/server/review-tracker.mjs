@@ -109,7 +109,7 @@ const STALE_SLACK_MS = 50;
 // Durable writes; the test runner turns fsync off (it dominates run time under parallel load). Production keeps it.
 const FSYNC = process.env.REVIEW_TRACKER_NO_FSYNC !== "1";
 const SERVER_NAME = "review-tracker";
-const SERVER_VERSION = "1.28.0";
+const SERVER_VERSION = "1.29.0";
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 // Where the run index (+ its lock/quarantine files) lives. Default: beside this file (legacy install,
 // tests). Packaged as a plugin the install dir is replaced on update, so the launcher points
@@ -760,6 +760,12 @@ function computeGate(state) {
   out.escalated_rejections = escalatedRejections(state);
   if (out.escalated_rejections.length)
     out.warnings.push(`rejected on the user's ruling with no runtime evidence: ${out.escalated_rejections.map((e) => e.id).join(", ")} — list them at approval`);
+  // fixes the operator accepted in place of a FIXED attestation: listed, so the ruling is seen at the gate and at close
+  out.operator_accepted_fixes = operatorAcceptedFixes(state);
+  if (out.operator_accepted_fixes.length)
+    out.warnings.push(
+      `fixes accepted on the operator's ruling, with no FIXED attestation or receipt on the gated head: ${out.operator_accepted_fixes.map((e) => `${e.id}(fix ${e.fix}, accepted ${e.accepted_in_cycle === cycle ? "this cycle" : `cycle ${e.accepted_in_cycle}`})`).join(", ")} — list them at approval`,
+    );
   const ids = (list) => list.map((d) => d.id);
   if (h.unadjudicated.length) {
     const again = h.unadjudicated.filter((d) => d.reported_again);
@@ -837,8 +843,9 @@ function computeGate(state) {
     const reviewed = [...new Set(G.reviewsOf(state).filter((r) => r.cycle === cycle).map((r) => r.snapshot))];
     if (h.confirmation && gated && reviewed.length && reviewed.every((sn) => sn && sn !== gated))
       out.warnings.push(`the gated revision ${gated} is not the one this cycle's lanes reviewed (${reviewed.join(", ")}): edits made since then have had no review`);
-    // Jev annotation (if run): a FIXED attestation whose evidence does not show the failure resolved
-    const weakFixed = h.adopted.filter((d) => d.fix_attestation?.stance === "FIXED" && jev.evidenceVerdict(d.fix_attestation) === false).map((d) => `${d.id}(${d.fix_attestation.lane})`);
+    // Jev annotation (if run): a FIXED attestation whose evidence does not show the failure resolved. An operator's
+    // acceptance carries a ruling, not evidence, so there is nothing for Jev to judge.
+    const weakFixed = h.adopted.filter((d) => d.fix_attestation?.stance === "FIXED" && !d.accepted_by_operator && jev.evidenceVerdict(d.fix_attestation) === false).map((d) => `${d.id}(${d.fix_attestation.lane})`);
     if (weakFixed.length)
       out.warnings.push(`Jev: FIXED attestations whose evidence does not show the failure resolved: ${weakFixed.join(", ")} — ask for a re-test or a concrete check`);
     out.unresolved_must_fix = unresolved;
@@ -1237,6 +1244,25 @@ function gateFindingCheck(state, claim, evidence, current = () => reviewCurrentS
 }
 const gateFindingCheckReceipt = (...args) => gateFindingCheck(...args).receipt ?? null;
 
+// Landed fixes resolved by the operator's acceptance (tools.accept_fix) rather than a lane's FIXED attestation: the
+// counterpart of escalatedRejections. Only one still in force is listed (a report after the acceptance reopens the
+// defect, and it is no longer resolved).
+function operatorAcceptedFixes(state) {
+  return G.defectViews(state)
+    .filter((d) => d.accepted_by_operator)
+    .map((d) => {
+      const att = d.fix_attestation;
+      return {
+        id: d.id,
+        severity: d.severity ?? d.severity_reported,
+        title: findingTitle(d.root),
+        fix: d.fix?.cycle >= 1 ? `cycle ${d.fix.cycle}` : (d.root.carried_from ?? "an earlier run"),
+        accepted_in_cycle: att.cycle ?? null,
+        decision: String(att.evidence ?? "").replace(/^Operator ruling: /, ""),
+      };
+    });
+}
+
 // Rejections that rest on the user's ruling instead of a receipt: ledger findings adjudicated INVALID with
 // user_decision (still in force), and review findings reconciled as rejected with one. Every cycle's are kept.
 function escalatedRejections(state) {
@@ -1269,6 +1295,9 @@ function reviewRuntimeStatus(state, defects) {
     const result = (status, evidence_id, reason) => ({ claim: f.id, status, evidence_id: evidence_id ?? null, ...(reason ? { reason } : {}) });
     if (!d.disposition) return result("pending", null, "awaiting adjudication");
     if (d.disposition === "ADJUDICATED-INVALID" && f.user_decision) return result("user_decision", null);
+    // a landed fix the operator accepted (tools.accept_fix) stands on its ruling: no receipt to show or replay
+    if (d.disposition === "ADOPTED" && d.accepted_by_operator)
+      return result("user_decision", null, "fix accepted on the operator's ruling; no receipt for the gated head");
     if (f.runtime_obligation && planObligation(state, f.runtime_obligation))
       return { ...result("pending", null), build_obligation: f.runtime_obligation };
     if (d.disposition === "ADOPTED" && !d.fix_attestation) {
@@ -3504,6 +3533,59 @@ tools.adjudicate = {
   },
 };
 
+// The operator's acceptance of a landed fix. It stands in for a lane's FIXED attestation where no receipt can
+// be shown for the gated head: a fix that landed and was verified in an earlier cycle, carried into this one. It
+// records the operator's words on the finding as an attestation of lane `operator`, and nothing else: no receipt, no
+// lane's verdict. It answers the fix on record now; a report recorded later reopens the defect as for any fix.
+tools.accept_fix = {
+  description:
+    "Record the operator's acceptance of a landed fix in place of a FIXED attestation: for an ADOPTED finding whose fix landed and was verified in an earlier cycle, where no finding-check receipt can be shown for the gated head. Requires `operator_decision`: the operator's ruling, quoted. The finding then reads as resolved by `gate_status` (listed as accepted on the operator's ruling, never as a lane's verdict or a receipt); a report recorded after it reopens the defect. Refused when the finding is not ADOPTED, when no fix landed, or when it was reported again after the fix.",
+  schema: {
+    type: "object",
+    required: ["run_id", "finding_id", "operator_decision"],
+    properties: {
+      run_id: { type: "string" },
+      finding_id: { type: "string" },
+      operator_decision: { type: "string", description: "the operator's ruling, quoted, accepting the landed fix without a receipt on the gated head" },
+    },
+  },
+  run(params) {
+    const state = loadRun(params.run_id);
+    requireOpen(state);
+    requireString(params.operator_decision, "operator_decision");
+    const f = liveFinding(state, params.finding_id);
+    const d = G.defectOf(state, f.id);
+    if (d.disposition !== "ADOPTED") throw new ToolError(`${f.id} is ${d.disposition ?? "unadjudicated"}: only an ADOPTED finding's fix can be accepted (adjudicate it first)`);
+    if (!d.fix_landed) {
+      throw new ToolError(d.rereported.length
+        ? `${f.id} was reported again after its fix (${d.rereported.map((r) => r.lane ?? "operator").join(", ")}): land a new fix before accepting it`
+        : `${f.id} has no landed fix: nothing to accept (cycle_fixed is unset)`);
+    }
+    const att = G.recordAttestation(state, f, {
+      lane: G.OPERATOR_LANE,
+      claim_sha256: f.claim_sha256 ?? null,
+      stance: "FIXED",
+      evidence: `Operator ruling: ${params.operator_decision}`,
+      snapshot: gatedSnapshot(state),
+      grade: "operator",
+      cycle: state.cycle,
+    });
+    pushEvent(state, `accept_fix ${f.id} on the operator's ruling (cycle ${state.cycle})`);
+    saveRun(state);
+    return {
+      finding_id: f.id,
+      disposition: f.disposition,
+      fix_cycle: d.fix?.cycle ?? null,
+      fix_landed_in: d.fix ? (d.fix.cycle < 1 ? d.root.carried_from ?? "an earlier run" : `cycle ${d.fix.cycle}`) : null,
+      accepted_in_cycle: state.cycle,
+      accepted_on_snapshot: att.snapshot,
+      operator_decision: params.operator_decision,
+      resolved: G.defectOf(state, f.id).resolved,
+      note: "accepted on the operator's ruling: no lane attested FIXED and no receipt was taken for this cycle. A report recorded later reopens the finding.",
+    };
+  },
+};
+
 tools.gate_status = {
   description:
     "Evaluate and timestamp the approval gate for the current cycle. gate_rule=consensus: all voting lanes final, every CRITICAL/MAJOR adjudicated, ADOPTED ones fixed and attested FIXED by a non-author lane (declared verdicts = calibration warnings); a CRITICAL fixed this cycle must be attested on the gated revision (`snapshot`); a cycle that adopted new CRITICAL/MAJOR holds until a confirmation cycle reviews the fixed revision blind (carried findings never count as new). Each decision is taken per defect, over every report of it whatever path the report took (its own finding, a duplicate_of re-report, a finding merged by link_duplicate in either direction, a carried one): its severity is the highest any report gave it; a report recorded after its fix says the fix did not hold (not fixed until a new fix lands and is attested; new again in that cycle); a report recorded after it was adjudicated INVALID/STALE makes it unadjudicated again. A fix is confirmed only by a returned review of a voting lane that was pointed at a revision declared after the fix: a diff-scoped cycle's lanes at the cycle's diff (declared by next_cycle, or by gate_status snapshot + artifact_path while no lane of the cycle is out), any other review at the artifact as the lane was dispatched. A fix without one holds the gate — the reason reads `N fix(es) not covered by a review of the gated revision (F-...)`, the findings are listed under unconfirmed_must_fix — whatever the order of the calls; the cure is next_cycle (runs created with convergence_check=false skip both confirmation rules). confirmation_scope=diff: in a diff-scoped cycle an outside_diff MAJOR that is fixed and attested FIXED by a non-author lane does not hold and needs no confirming review — it is listed under late_findings for the rest of the run (list them at approval); a CRITICAL or an in_diff must-fix (any in_diff report of it counts) still holds. gate_rule=verdict (legacy): >=2/3 SHIP among voting lanes (dead shrink the denominator; attack lanes never vote). Combo: attack-lane must-fixes need ADOPTED/ADJUDICATED-INVALID. Execute only when OPEN on an open run.",
@@ -3977,7 +4059,7 @@ tools.status = {
       confirmation_scope: state.confirmation_scope,
       ...(cycleDiff(state) ? { plan_diff_cmd: cycleDiff(state).cmd } : {}),
       ...(g.runtime_claims ? { runtime_claims: g.runtime_claims } : {}),
-      gate_preview: { gate: g.gate, reasons: g.reasons, warnings: g.warnings, late_findings: g.late_findings, ...(g.unconfirmed_must_fix?.length ? { unconfirmed_must_fix: g.unconfirmed_must_fix } : {}) },
+      gate_preview: { gate: g.gate, reasons: g.reasons, warnings: g.warnings, late_findings: g.late_findings, ...(g.unconfirmed_must_fix?.length ? { unconfirmed_must_fix: g.unconfirmed_must_fix } : {}), ...(g.operator_accepted_fixes?.length ? { operator_accepted_fixes: g.operator_accepted_fixes } : {}) },
     };
   },
 };
@@ -4777,6 +4859,7 @@ tools.close_run = {
       late_findings: g.late_findings,
       not_blind_reviewed: g.not_blind_reviewed ?? [],
       escalated_rejections: g.escalated_rejections ?? [],
+      operator_accepted_fixes: g.operator_accepted_fixes ?? [],
     };
     pushEvent(state, `run closed (gate ${g.gate}): ${reason}`);
     saveRun(state);

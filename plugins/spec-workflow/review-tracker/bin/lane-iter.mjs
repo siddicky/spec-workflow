@@ -953,6 +953,23 @@ function readMcpServers(file) {
   return servers;
 }
 
+// A lane's hooks are its own copy: whatever a lane does to the directory core.hooksPath names (a hooks-managing test suite
+// removed it) must not reach the directory every other lane on the machine runs.
+function stageHooks(src, dest) {
+  const hook = path.join(dest, "pre-push");
+  try {
+    fs.rmSync(dest, { recursive: true, force: true });
+    fs.mkdirSync(dest, { recursive: true });
+    for (const name of fs.readdirSync(src)) {
+      if (fs.statSync(path.join(src, name)).isFile()) fs.copyFileSync(path.join(src, name), path.join(dest, name));
+    }
+    fs.chmodSync(hook, 0o755);
+  } catch (e) {
+    throw new InfraError(`hooks dir ${src} has no readable pre-push hook: ${e.message}`);
+  }
+  return dest;
+}
+
 // Companion argv; the prompt (the file's content) travels as the single last element.
 // model/effort: the run's executor_model / executor_effort; omitted, the companion's own defaults.
 // advisorModel: claude only (the run's executor_advisor_model); without it the companion turns the advisor off.
@@ -1062,6 +1079,7 @@ async function laneIter(flags, outDir, partial) {
   };
   const checkEnv = { ...qaEnv, PYTHONDONTWRITEBYTECODE: "1" };
   const childPidfile = path.join(outDir, "child.pid");
+  const laneHooks = stageHooks(hooksDir, path.join(outDir, "hooks"));
 
   // a writer orphaned by a killed earlier run must not keep editing the worktree we are about to reset
   await stopRecorded(childPidfile);
@@ -1142,7 +1160,7 @@ async function laneIter(flags, outDir, partial) {
     PYTHONDONTWRITEBYTECODE: "1",
     GIT_CONFIG_COUNT: "1",
     GIT_CONFIG_KEY_0: "core.hooksPath",
-    GIT_CONFIG_VALUE_0: hooksDir,
+    GIT_CONFIG_VALUE_0: laneHooks,
     SPEC_RALPH_CHILD_PIDFILE: childPidfile,
     // inside Rex the tracker wrote this iteration's lane metadata: the executor runs as a live session in a Rex block
     ...(fs.existsSync(path.join(outDir, "lane.meta.json")) ? { SPEC_LANE_META: path.join(outDir, "lane.meta.json") } : {}),
@@ -1155,7 +1173,7 @@ async function laneIter(flags, outDir, partial) {
     });
   const [cmd, args] = override
     ? ["/bin/sh", ["-c", override]]
-    : [process.execPath, companionArgs({ executor, lane, timeoutSec: execTimeout, hooksDir, mcpConfig, prompt,
+    : [process.execPath, companionArgs({ executor, lane, timeoutSec: execTimeout, hooksDir: laneHooks, mcpConfig, prompt,
         model: flags["executor-model"], effort: flags["executor-effort"], advisorModel: flags["executor-advisor-model"] })];
   const executorStartedAt = new Date().toISOString();
   const run = await runGroup(cmd, args, {

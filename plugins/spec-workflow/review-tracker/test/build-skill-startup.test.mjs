@@ -12,5 +12,5 @@ test("every documented new-build invocation requires the current proof-capable t
     ([, version]) => version,
   );
   assert.ok(floors.length > 0, "the skill documents a version floor");
-  assert.deepEqual([...new Set(floors)], ["1.28.0"]);
+  assert.deepEqual([...new Set(floors)], ["1.29.0"]);
 });

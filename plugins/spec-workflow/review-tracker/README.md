@@ -6,7 +6,7 @@ MCP server for `/spec-ralplan` review runs and `/spec-ralph` implementation runs
 - **Implementation tools (20, `server/impl.mjs`; 49 tools in the whole server):** `create_impl_run`, `route_wave`, `resolve_task`, `assign_lane_iteration`, `record_lane_iteration`, `assign_lane_attest`, `record_lane_attest`, `assign_wave_merge`, `record_wave_merge`, `open_wave_gate`, `record_wave_gate`, `close_impl_run`, `impl_status`, `reset_lane`, `resolve_remote_hold`, `resume_remote_held_run`, `retry_wave_verification`, `pause_impl_run`, `unpause_impl_run`, `set_unattended`. Runs are `kind: "implement"`; review tools refuse them and these tools refuse review runs. `route_wave` routes by rules (plan order, `depends_on`, declared files, `max_lanes`) with no model call. `impl_status.next` names a call the server accepts in every state; `impl_status.next_actions` gives the same steps as `{tool, args, mechanical, why}`.
 - **Runners (`bin/`):** `lane-iter.mjs` (one execute→check iteration in a lane worktree, which also verifies and runs a task's reproductions) and `wave-merge.mjs` (merge done lanes, run Verification and the AC checks). `check-delta.mjs` holds the failure signatures and the baseline-delta judgment both runners share; `server/test-paths.mjs` is the one test-file matcher. Deterministic Node, no model calls; the tracker only returns their commands. `ready-time.mjs`, `dispatch.mjs` and `decider.mjs` (the dispatcher's decider command and prompt) are not lane runners: see "Orchestration signals" below.
 - **Companions (`companions/<lane>/<version>/scripts/`):** claude, codex, grok, muse. The claude and codex ones gained `--full-access`, claude `--disallowed-tools/--mcp-config/--strict-mcp-config`, codex `-c k=v`, and write `SPEC_RALPH_CHILD_PIDFILE` for supervision.
-- **`hooks/no-push/pre-push`:** injected into executors through `GIT_CONFIG_*`; blocks every push whatever the URL.
+- **`hooks/no-push/pre-push`:** `lane-iter.mjs` copies it into each lane's `<out-dir>/hooks` and injects that copy into the executor through `GIT_CONFIG_*`; it blocks every push whatever the URL. A lane started with a hooks directory that has no readable `pre-push` is refused, so no lane runs without it.
 
 ## Requirements
 - Node >= 22 (launcher looks at `REVIEW_TRACKER_NODE`, then `PATH`, then `~/.nvm`, Homebrew).
@@ -20,6 +20,11 @@ MCP server for `/spec-ralplan` review runs and `/spec-ralph` implementation runs
 - **`adjudicate rebaseline`.** Runtime run, forced re-adjudication of an ADOPTED finding (`disposition: ADOPTED`, `force`, `note`): `rebaseline: true` replaces the receipt a FIXED attestation must replay with the verified receipt cited in `evidence`. Use it when the adoption command prints its line only while the defect exists.
 - **No silent drift.** Without `rebaseline`, a re-adoption citing a different `E-` id than the kept replay receipt is refused, naming the receipt that stays.
 - **One-sided check warning.** `run_claim_check` adds `warnings` to a receipt for a finding claim (`F-NNN`) whose last `&&` step only echoes the expected line: adopted on that receipt, the finding could never be shown fixed. Acceptance, pin and other checks carry no warning.
+
+## Operator-accepted fixes (1.29.0)
+- **`accept_fix`.** A landed fix that was verified in an earlier cycle and carried into the current one has no finding-check receipt for the gated head, so a runtime run's claim stays `blocked` and the gate holds on `OrbStack evidence pending` although the finding-level rule is satisfied. `accept_fix {run_id, finding_id, operator_decision}` records the operator's ruling, quoted, as an attestation of lane `operator` (grade `operator`): the finding then reads as resolved, its claim as `user_decision` (no receipt), and it is listed under `operator_accepted_fixes` in `gate_status`, in the `status` gate preview and in `gate_at_close`, with a warning to list it at approval. It records no lane's verdict and takes no receipt.
+- **What it refuses.** A finding that is not ADOPTED, one with no landed fix (`cycle_fixed` unset), and one reported again after its fix.
+- **A later report reopens it.** As for any fix: a report recorded after the acceptance makes the defect unresolved again, and the acceptance is no longer listed.
 
 ## Lane hand-in and integrations (1.22.0)
 - **Argument validation.** `tools/call` checks arguments against the tool's schema (`server/schema.mjs`, Ajv strict, no coercion or defaults; extra properties stay accepted) and returns problems as `isError` text, one `path: problem` per line. `test/schema.test.mjs` compiles every tool schema in strict mode.
@@ -173,6 +178,10 @@ quoted, as `user_decision` on `adjudicate` (`ADJUDICATED-INVALID`) or on a
 for that rejection only. A later adjudication of the finding needs its own
 receipt or ruling. `gate_status` and `close_run` list these under
 `escalated_rejections`. Adopting, `STALE` and deferring still need a receipt.
+
+A landed fix is the other case a ruling can settle: `accept_fix` accepts it
+in place of a FIXED attestation when no receipt can be shown for the gated
+head (see "Operator-accepted fixes" above).
 
 Plan reviewers can attach a future-behavior finding to a pin on the gated
 plan. Approval records that obligation and the merged build must demonstrate

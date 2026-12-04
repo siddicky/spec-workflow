@@ -23,6 +23,8 @@ try {
   const fake = path.join(root, "fake-cli");
   fs.writeFileSync(fake, "#!/bin/sh\ncat >/dev/null\necho changed >> source.txt\nsleep 30\n");
   fs.chmodSync(fake, 0o755);
+  fs.mkdirSync(path.join(root, "hooks"));
+  fs.copyFileSync(path.join(rt, "hooks/no-push/pre-push"), path.join(root, "hooks/pre-push"));
   let seq = 0;
   const run = (lane, override) => {
     const n = ++seq, out = path.join(root, `out-${n}`), wt = path.join(root, `wt-${n}`);
