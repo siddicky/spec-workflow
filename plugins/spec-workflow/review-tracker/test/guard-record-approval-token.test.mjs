@@ -81,6 +81,25 @@ cp "$REPLAY_MAP" replay.map
 exec ${JSON.stringify(path.join(FX, "fake-tlc.sh"))} "$@"
 `;
 
+const TRAP = `import fs from "node:fs";
+import { constants } from "node:fs";
+const note = fs.appendFileSync.bind(fs);
+const isLock = (p) => typeof p === "string" ? p.endsWith(".guards.lock") : p instanceof URL ? p.pathname.endsWith(".guards.lock") : Buffer.isBuffer(p) && p.toString().endsWith(".guards.lock");
+const exclusive = (f) => typeof f === "number" ? (f & constants.O_EXCL) !== 0 : typeof f === "string" && f.includes("x");
+const guard = (name, flagOf) => {
+  const real = fs[name];
+  fs[name] = function (...args) {
+    if (isLock(args[0]) && exclusive(flagOf(args))) {
+      note(process.env.LOCK_TRAP_LOG, name + " " + String(args[0]) + "\\n");
+      throw Object.assign(new Error("lock trap: exclusive open of " + String(args[0])), { code: "ELOCKTRAP" });
+    }
+    return real.apply(this, args);
+  };
+};
+guard("openSync", (a) => a[1]);
+guard("writeFileSync", (a) => (a[2] && typeof a[2] === "object" ? a[2].flag : undefined));
+`;
+
 const coverageAt = (S) => ({
   schema_version: 1,
   repos: { repo: { synced: S } },
@@ -129,10 +148,17 @@ function sandbox() {
     for (const k of ["GUARD_RECORD_NOW", "TLC_EVIDENCE_DIR", "TLA2TOOLS_JAR", "TLC_FORCE_CONTAINER", "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"]) delete e[k];
     return e;
   };
-  const record = (id, args = [], { node = [] } = {}) => {
-    const r = spawnSync("node", [...node, RECORD, specs, "demo", id, modelDir(id), tracker, ...args], { encoding: "utf8", env: env() });
+  // a --import preload that fails any exclusive open (wx / O_EXCL) of a *.guards.lock path and logs the attempt, so a refusal that
+  // is only observed after the child exits cannot hide a recorder that took (and released) the publication lock first
+  const lockLog = path.join(outside, "lock-attempts.log");
+  const trap = path.join(outside, "lock-trap.mjs");
+  fs.writeFileSync(trap, TRAP);
+  const record = (id, args = [], { node = [], trapLock = false } = {}) => {
+    const flags = trapLock ? ["--import", pathToFileURL(trap).href] : [];
+    const r = spawnSync("node", [...flags, ...node, RECORD, specs, "demo", id, modelDir(id), tracker, ...args], { encoding: "utf8", env: { ...env(), LOCK_TRAP_LOG: lockLog } });
     return { rc: r.status, out: r.stdout, err: r.stderr };
   };
+  const lockAttempts = () => (fs.existsSync(lockLog) ? fs.readFileSync(lockLog, "utf8").split("\n").filter(Boolean) : []);
   const head = () => git(repo, "rev-parse", "HEAD");
   const calls = () => (fs.existsSync(log) ? fs.readFileSync(log, "utf8").split("\n").filter(Boolean) : []);
   const clearCalls = () => fs.rmSync(log, { force: true });
@@ -185,7 +211,7 @@ function sandbox() {
     walk("");
     return out;
   };
-  return { root, outside, S, model, edit, record, calls, clearCalls, evidenceRoot, attempts, result, status, setStatus, section, plant, snapshot, done: () => fs.rmSync(root, { recursive: true, force: true }) };
+  return { root, outside, S, model, edit, record, calls, clearCalls, lockAttempts, evidenceRoot, attempts, result, status, setStatus, section, plant, snapshot, done: () => fs.rmSync(root, { recursive: true, force: true }) };
 }
 
 const sha256File = (f) => sha(fs.readFileSync(f));
@@ -218,10 +244,11 @@ test("P-1.1 a covered guard with an unchanged property and a wrong token is refu
   const snap = s.snapshot();
   for (const bad of ["0".repeat(64), T0.slice(0, 8) + "0".repeat(56), T0.slice(0, 8), T0 + "0", T0.toUpperCase()]) {
     s.clearCalls();
-    const r = s.record("KI-1", ["--approve-property", bad]);
+    const r = s.record("KI-1", ["--approve-property", bad], { trapLock: true });
     assert.equal(r.rc, 3, `${bad}: ${r.err}`);
     assert.ok(r.err.includes(wrongStderr(bad)), r.err);
     assert.equal(s.attempts("KI-1").length, 1, "only the planted attempt");
+    assert.deepEqual(s.lockAttempts(), [], "the publication lock was never taken before the refusal");
     assert.deepEqual(s.calls(), [], "the checker was not called");
     assert.deepEqual(guarded(s), before);
     assert.deepEqual(s.snapshot(), snap);
@@ -233,9 +260,10 @@ test("P-1.2 a first covered recording (no attempts, no baseline) with a wrong to
   t.after(s.done);
   s.model("KI-1");
   const before = guarded(s);
-  const r = s.record("KI-1", ["--approve-property", "0".repeat(64)]);
+  const r = s.record("KI-1", ["--approve-property", "0".repeat(64)], { trapLock: true });
   assert.equal(r.rc, 3, r.err);
   assert.ok(r.err.includes(wrongStderr("0".repeat(64))), r.err);
+  assert.deepEqual(s.lockAttempts(), [], "the publication lock was never taken before the refusal");
   assert.deepEqual(s.attempts("KI-1"), [], "no attempt dir");
   assert.deepEqual(s.calls(), []);
   assert.deepEqual(guarded(s), before);
@@ -248,13 +276,17 @@ test("P-1.3 no Coverage.json but a planted attempt that recorded coverage: a wro
   t.after(s.done);
   s.model("KI-1", { coverage: false });
   s.plant("KI-1", { covered: true });
+  // a newer attempt that recorded no coverage: coverage is found anywhere in the history, not only in the latest attempt
+  s.plant("KI-1", { name: "20261102T000000Z-001", covered: false });
+  assert.equal(s.result("KI-1").coverage, null, "the latest planted attempt has null coverage");
   plantGuards(s);
   const before = guarded(s);
   assert.equal(before.guards, sha(GUARDS_TEXT), "the planted guards file is what is hashed");
-  const r = s.record("KI-1", ["--approve-property", "0".repeat(64)]);
+  const r = s.record("KI-1", ["--approve-property", "0".repeat(64)], { trapLock: true });
   assert.equal(r.rc, 3, r.err);
   assert.ok(r.err.includes(wrongStderr("0".repeat(64))), r.err);
-  assert.equal(s.attempts("KI-1").length, 1, "no new attempt");
+  assert.deepEqual(s.lockAttempts(), [], "the publication lock was never taken before the refusal");
+  assert.equal(s.attempts("KI-1").length, 2, "no new attempt: the two planted ones");
   assert.deepEqual(s.calls(), []);
   assert.deepEqual(guarded(s), before);
   assert.equal(fs.readFileSync(path.join(s.root, "repo/.claude/specs/demo.guards.md"), "utf8"), GUARDS_TEXT);
@@ -276,9 +308,12 @@ test("P-1.5 a guard with no coverage anywhere and a wrong token is not refused",
   const s = sandbox();
   t.after(s.done);
   s.model("KI-1", { coverage: false });
+  // an existing history with no coverage in any attempt: having a history is not being covered
+  s.plant("KI-1", { covered: false });
+  s.plant("KI-1", { name: "20261102T000000Z-001", covered: false });
   const r = s.record("KI-1", ["--approve-property", "0".repeat(64)]);
   assert.notEqual(r.rc, 3, r.err);
   assert.doesNotMatch(r.err, /does not match the current property/);
-  assert.equal(s.attempts("KI-1").length, 1, "an attempt is recorded");
+  assert.equal(s.attempts("KI-1").length, 3, "the two planted attempts and the new one");
   assert.equal(s.calls().length, 3, "the checker ran");
 });
