@@ -3,11 +3,10 @@
 // options, each allowed only in its one exact sentence); P-7.2 names `guard stale` wherever the Status values
 // are listed; P-7.3 pins the method file's registry, review and citation text; P-7.4 keeps Spec Guard off the
 // build path and the spec-flow guard lines byte-identical to 0f0da28 apart from the one stated substitution;
-// P-7.5 keeps the stage optional. P-7.6 pins every label the recorder prints — the Disposition forms
-// (guard-record.mjs dispositionOf), the three Evidence classes lines (checkerClass, replayClass and the
-// verifier line), the Status forms (nextStatus) and the Current result words — in the skill's visible text.
-// P-7.7 holds the skill and the recorder together: the "Result of an attempt (exit code)" block and the
-// comment above nextStatus in guard-record.mjs must appear word for word in the skill's visible text.
+// P-7.5 keeps the stage optional. The remaining tests are the lane's own, without plan-pin prefixes: the
+// recorder's printed labels, the word-for-word quote of the recorder's outcome and Status blocks, the
+// maintenance conditions, the review rule, the registry rule, and the outcome ladder stated once in the
+// skill and the method as the recorder computes it.
 // Docs-only: these tests read text and git, they run no checker.
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -146,7 +145,7 @@ test("P-7.5 the guard skill says the stage is optional and never runs from a bui
   assert.ok(lines.some((s) => /\bnever\b/.test(s) && /\bbuild\b/.test(s)), "a sentence with never and build says when Spec Guard runs");
 });
 
-test("P-7.6 the guard skill's visible text names every label the recorder prints", () => {
+test("the guard skill's visible text names every label the recorder prints", () => {
   const text = visible(GUARD_SKILL);
   // the Disposition forms, dispositionOf in guard-record.mjs
   for (const needle of [
@@ -202,7 +201,7 @@ test("P-7.6 the guard skill's visible text names every label the recorder prints
   }
 });
 
-test("P-7.7 the skill quotes the recorder's outcome and Status definitions word for word", () => {
+test("the skill quotes the recorder's outcome and Status definitions word for word", () => {
   const codeLines = read(TD, "../../skills/spec-guard/scripts/guard-record.mjs").split("\n");
   const start = codeLines.findIndex((l) => l.includes("Result of an attempt (exit code)"));
   const end = codeLines.findIndex((l) => l.includes("A recording writes ahead"));
@@ -221,7 +220,7 @@ test("P-7.7 the skill quotes the recorder's outcome and Status definitions word 
   assert.ok(skill.includes(statuses), `the skill quotes the Status block word for word: ${statuses}`);
 });
 
-test("P-7.8 the maintenance instructions carry the method's and the maintainer's own conditions", () => {
+test("the maintenance instructions carry the method's and the maintainer's own conditions", () => {
   // folded comparison: the quotes sit mid-sentence in the skill, so capitalization and code spans do not count
   const fold = (s) => s.replace(/`/g, "").replace(/\s+/g, " ").trim().toLowerCase();
   const method = fold(visible(METHOD));
@@ -266,7 +265,7 @@ test("P-7.8 the maintenance instructions carry the method's and the maintainer's
   assert.doesNotMatch(statusCell, /after a pass/, "a pass is not a precondition of the blocked Status");
 });
 
-test("P-7.9 the method's review rule states the recorder's whole Code lookup, fallback included", () => {
+test("the method's review rule states the recorder's whole Code lookup, fallback included", () => {
   // guard-record.mjs validateReview: the Code file is read with git cat-file blob at each repo's own bound
   // head, the preferred repo first and then every other repo of the revision in order; a row is invalid when
   // no repo has the file or the line is past the end of the file in the first repo that has it; a row needs
@@ -304,15 +303,17 @@ test("P-7.9 the method's review rule states the recorder's whole Code lookup, fa
   }
 });
 
-test("P-7.10 the method's registry rule states the maintainer's whole item validation, pending included", () => {
+test("the method's registry rule states the maintainer's whole item validation, pending included", () => {
   // guard-maintain.mjs validateItems and validate: an ordinary item's lines at synced; a pending item
   // (added for a resync) at HEAD with its own lines and never a head_lines; a restated head_lines range at
-  // HEAD; an excluded writer's path a regular file at HEAD; a pending item a finding of the report
+  // HEAD; an excluded writer's path a regular file at HEAD; a pending item a finding of the report. The
+  // exclusion's outcome is not decided here: the reason flows to guard-record.mjs's outcome ladder, which
+  // blocks the attempt (a broken input is never stale)
   const code = read(TD, "../../skills/spec-guard/scripts/guard-maintain.mjs");
   for (const fragment of [
     "added for a resync: validated at HEAD with its own lines",
     "a restated range is validated at HEAD like a pending item: its definition must be there, never reported unlocated",
-    "a writer exclusion names a line of the HEAD scan: its (canonical) path must be a regular file at that HEAD, or it is stale",
+    "a writer exclusion names a line of the HEAD scan: its (canonical) path must be a regular file at that HEAD",
     "is pending and has head_lines; a pending item's lines are at HEAD",
     "lines.push(`pending ${i.symbol} ${i.head_path}:${i.head_line}`)",
   ]) {
@@ -326,10 +327,41 @@ test("P-7.10 the method's registry rule states the maintainer's whole item valid
     "an item marked pending, one re-added for a resync at its new location, is validated with its own lines at head",
     "a pending item carries no head_lines",
     "a changed item's restated range in head_lines is validated at head the same way",
-    "an exclusion names a line of the head scan, so its path must be a regular file at head, or the guard is stale",
+    "an exclusion names a line of the head scan, so its path must be a regular file at head",
+    "a path that is missing there is a validation reason: the attempt is blocked, never stale",
+    "a registry that cannot be read or validated is a broken input, and the attempt is blocked",
     "it counts as reproduced when it exits reproduces_exit (default 1) and printed replay: reproduced",
     "the pending marker is itself a finding of the report, so the guard stays stale until the next resync clears it",
   ]) {
     assert.ok(flat.includes(fold(fragment)), `the method states the maintainer's rule: ${fragment}`);
+  }
+});
+
+test("the outcome ladder is stated once in the skill and the method, in the recorder's own order", () => {
+  // the ladder is computed in one place, guard-record.mjs: a validation reason blocks; only a clean run with
+  // a drift finding is stale; an unpinned checker or a NOT CHECKED run blocks; otherwise the checker decides
+  const code = read(TD, "../../skills/spec-guard/scripts/guard-record.mjs");
+  for (const fragment of [
+    "reason = blockedBefore ?? model.reason ?? coverage.reason ?? null;",
+    "outcome = \"stale\";",
+    "reason = reason ?? propertyReason ?? revision.reason ?? consistency;",
+    "reason = \"unpinned checker\";",
+    "if (!reason && parsed.outcome === \"NOT CHECKED\") reason = parsed.reason || \"NOT CHECKED\";",
+    "outcome = reason ? \"blocked\" : parsed.outcome === \"holds\" ? \"pass\" : \"failed\";",
+  ]) {
+    assert.ok(code.includes(fragment), `guard-record.mjs computes the ladder: ${fragment}`);
+  }
+  const rungs = [
+    "a reason from any earlier validation (the model, `Coverage.json`, the property, the revision record, consistency, a missing or unreadable file) makes the attempt `blocked`, exit 2",
+    "only when every validation passed and the drift report has a finding is the attempt `stale`, exit 4",
+    "an unpinned checker or a runner that printed `NOT CHECKED` makes it `blocked`",
+    "otherwise the checker's result decides, `holds` is `pass` and `VIOLATED` is `failed`",
+    "Stale is never the outcome of a broken input: a broken input is `blocked`",
+  ];
+  const fold = (s) => s.replace(/`/g, "").replace(/\s+/g, " ").trim().toLowerCase();
+  for (const [name, text] of [["the skill", visible(GUARD_SKILL)], ["the method", visible(METHOD)]]) {
+    const flat = fold(text);
+    for (const rung of rungs) assert.ok(flat.includes(fold(rung)), `${name} states the ladder rung: ${rung}`);
+    assert.equal(flat.split("decides the outcome in one place, in this order").length - 1, 1, `${name} states the ladder in one place`);
   }
 });
