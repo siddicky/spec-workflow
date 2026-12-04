@@ -220,3 +220,48 @@ test("P-7.7 the skill quotes the recorder's outcome and Status definitions word 
   assert.ok(skill.includes(outcomes), `the skill quotes the outcome block word for word: ${outcomes}`);
   assert.ok(skill.includes(statuses), `the skill quotes the Status block word for word: ${statuses}`);
 });
+
+test("P-7.8 the maintenance instructions carry the method's and the maintainer's own conditions", () => {
+  // folded comparison: the quotes sit mid-sentence in the skill, so capitalization and code spans do not count
+  const fold = (s) => s.replace(/`/g, "").replace(/\s+/g, " ").trim().toLowerCase();
+  const method = fold(visible(METHOD));
+  const script = fold(read(TD, "../../skills/spec-guard/scripts/guard-maintain.mjs").split("\n").slice(0, 40).map((l) => l.replace(/^\/\/\s?/, "")).join("\n"));
+  const recheck = visible(GUARD_SKILL).split("\n").find((l) => l.startsWith("- **Recheck**"));
+  const maintain = visible(GUARD_SKILL).split("\n").find((l) => l.startsWith("- **Maintain**"));
+  assert.ok(recheck && maintain, "the skill documents the recheck and maintain modes");
+
+  // the exclusion rule is property-checks.md's own sentence, carried verbatim; a hit that IS a writer of the
+  // guarded state is a finding to cover, never an exclusion (review R-5)
+  const exclusion = "a hit that is not a writer of this rule goes in excluded_writers with its exact line text and a non-blank reason";
+  assert.ok(method.includes(exclusion), "the method states the exclusion rule");
+  assert.ok(fold(maintain).includes(exclusion), "the maintain sentence carries the method's exclusion rule verbatim");
+  assert.doesNotMatch(maintain, /a new writer is listed in `excluded_writers`/, "the maintain mode excludes no newly detected writer by default");
+  assert.ok(/a hit that is a writer of this rule/.test(maintain) && /must be covered, not excluded/.test(maintain), "a writer of the guarded state is a finding to cover, not an exclusion");
+  // the unlocated, changed-range and resync conditions are property-checks.md's own sentences
+  for (const fragment of [
+    "an item the report cannot find anywhere (unlocated) is removed from items and re-added as pending at its new location",
+    "a changed item's range is restated in head_lines first",
+    "rewrites Coverage.json to the code at HEAD",
+  ]) {
+    assert.ok(method.includes(fold(fragment)), `the method states: ${fragment}`);
+    assert.ok(fold(maintain).includes(fold(fragment)), `the maintain sentence quotes the method verbatim: ${fragment}`);
+  }
+  // the recheck selection and the resync refusal are guard-maintain.mjs's own words
+  const selection = "with an attempt whose result.json has a non-null coverage";
+  const refusal = "while the report has an unlocated or new writer line or a changed item without head_lines";
+  assert.ok(script.includes(selection), "guard-maintain.mjs states the recheck selection");
+  assert.ok(fold(recheck).includes(selection), "the recheck sentence quotes the entries command verbatim");
+  assert.ok(script.includes(refusal), "guard-maintain.mjs states the resync refusal");
+  assert.ok(fold(maintain).includes(refusal), "the maintain sentence quotes the resync refusal verbatim");
+
+  // the blocked Status cell states nextStatus's current-Status condition (guard-record.mjs): only a Status
+  // starting with `guarded ` is demoted; any other Status stays as it was (review N-1)
+  const blockedRow = visible(GUARD_SKILL).split("\n").find((l) => /^\| blocked:/.test(l));
+  assert.ok(blockedRow, "the result table has a blocked row");
+  const statusCell = blockedRow.split("|").map((c) => c.trim())[4];
+  assert.ok(statusCell.includes(BLOCKED_STATUS), "the blocked row names the blocked Status");
+  assert.ok(statusCell.includes("Status starting with `guarded `"), "the blocked Status names the Status it demotes");
+  assert.ok(statusCell.includes("the date of the latest pass in the attempts, or else the date in that Status"), "the blocked row states where the last pass comes from");
+  assert.ok(statusCell.includes("else unchanged"), "the blocked row leaves any other Status unchanged");
+  assert.doesNotMatch(statusCell, /after a pass/, "a pass is not a precondition of the blocked Status");
+});
