@@ -16,7 +16,11 @@
 //     `commit` or `build`. --check refuses when <model-dir> has no Coverage.json and no earlier attempt recorded coverage;
 //     otherwise it is a recording like any other. An input that is there but cannot be read (the tracker, the spec, the workspace
 //     marker, a model file, Coverage.json, an earlier attempt's result.json) is never a refusal: the attempt is blocked with it.
-//     --run-replay is parsed and kept, and changes nothing yet.
+//     --run-replay: when the runner printed VIOLATED and Coverage.json has a `replay`, the replay's argv runs (no shell) in a throwaway
+//     `git worktree add --detach` of the replay repo's bound head, and result.json.replay records its verdict (reproduced, not
+//     reproduced, inconclusive); a replay never changes the attempt's outcome or reason. Without the option nothing is spawned.
+//     When the runner printed VIOLATED, Review.md of the model snapshot is validated against the raw `Normal.cfg` trace and stored as
+//     result.json.review ({status: missing | invalid | valid}).
 //     Property approval (a guard with Coverage.json, or whose history recorded coverage): the approval token is the sha256 of
 //     JSON.stringify({property: <Property.md sha256>, rules: [[name, <full definition sha256>], ...] sorted by name}). When the
 //     baseline (the property_approval of the latest non-blocked attempt that has one, else the earliest credited pass) has another
@@ -423,6 +427,23 @@ function evidenceClassLines(attempt) {
   ];
 }
 
+// The counterexample review of an attempt, from result.json.review only (pure). A failed attempt with no review object prints
+// `- Review: missing`; another attempt without one prints nothing. The basis of a `Real bug` is `observed` only when the attempt's
+// replay reproduced the violation, else `judgment`.
+function reviewLines(attempt) {
+  const review = attempt.review;
+  if (review === null || review === undefined || typeof review !== "object") return attempt.outcome === "failed" ? ["- Review: missing"] : [];
+  if (review.status === "invalid") return [`- Review: missing (Review.md invalid: ${shown(review.reason, "no reason recorded")})`];
+  if (review.status !== "valid") return ["- Review: missing"];
+  const basis = obj(attempt.replay).verdict === "reproduced" ? "observed" : "judgment";
+  const out = [`- Review: ${shown(review.steps, "0")} steps: ${shown(review.real_bug, "0")} Real bug (basis ${basis}), ${shown(review.unverified, "0")} Unverified, ${shown(review.model_artifact, "0")} Model artifact`];
+  for (const r of list(review.rows).map(obj)) {
+    out.push(`  - ${shown(r.step)} ${shown(r.action)} ${shown(r.path)}:${shown(r.line)} ${shown(r.verdict)}${r.note ? `: ${inline(r.note)}` : ""}`);
+  }
+  out.push(`  - Not modeled: ${shown(review.not_modeled)}`, `  - Bounds: ${shown(review.bounds)}`);
+  return out;
+}
+
 // the entry's section from its attempts (oldest first); the latest attempt is the current result
 export function renderSection(id, attempts, fixSlug) {
   const last = attempts[attempts.length - 1];
@@ -456,6 +477,7 @@ export function renderSection(id, attempts, fixSlug) {
   out.push(...(controls.length ? controls.map((n) => `  - ${shown(n.rule)} <- ${shown(n.config)} (constant ${shown(n.constant)})`) : ["  - (none)"]));
   out.push(`- Evidence: ${shown(last.slug)}.guards.evidence/${id}/${last.attempt}`);
   out.push(...coverageLines(last.coverage));
+  out.push(...reviewLines(last));
   if (last.outcome === "failed") out.push("- Trace:", "", fence(defuse(last.trace ?? "(the checker printed no trace)")));
   const earlier = attempts.slice(0, -1);
   if (!earlier.length) out.push("- History: none");
@@ -1241,6 +1263,155 @@ function commitRunRepos(specsDir, commits) {
   return { repos, final_heads };
 }
 
+// ---- the counterexample: its replay and its review ----
+
+// The repo a replay (and a review's Code column) belongs to: the replay's `repo` alias, else `repo`, else the run's first repo.
+function replayRepo(replay, revision) {
+  const repos = list(revision?.repos).map(obj);
+  const want = typeof replay?.repo === "string" ? replay.repo : "repo";
+  return repos.find((r) => (r.alias ?? "repo") === want) ?? (typeof replay?.repo === "string" ? null : repos[0] ?? null);
+}
+
+const tail = (buf) => (Buffer.isBuffer(buf) ? buf.subarray(Math.max(0, buf.length - 4000)).toString("utf8") : "");
+
+// The replay of a counterexample (D14): `argv` runs, no shell, with its cwd a throwaway `git worktree add --detach` of the replay
+// repo's bound head under os.tmpdir(), and is killed after timeout_sec (default 600). Never throws: every error is recorded as an
+// inconclusive verdict with its why. The worktree is removed afterwards; a removal that fails leaves the verdict inconclusive (why
+// naming `worktree remove`) after the directory is deleted and the worktrees are pruned, so nothing stays registered or on disk.
+function replayCounterexample(replay, revision) {
+  const argv = list(replay.argv).map(String);
+  const repo = replayRepo(replay, revision);
+  const rec = { argv, repo: repo ? repo.alias ?? "repo" : typeof replay.repo === "string" ? replay.repo : "repo", commit: repo?.build_head ?? null, exit: null, signal: null, verdict: "inconclusive", why: "", stdout_tail: "", stderr_tail: "" };
+  const inconclusive = (why) => { rec.verdict = "inconclusive"; rec.why = why; return rec; };
+  if (!repo?.path || !rec.commit) return inconclusive(`no bound head for repo ${rec.repo}`);
+  let tmp = null;
+  let added = false;
+  let removalFailure = null;
+  try {
+    tmp = fs.mkdtempSync(path.join(os.tmpdir(), "guard-replay-"));
+    const add = git(repo.path, ["worktree", "add", "--detach", tmp, rec.commit]);
+    if (add.error || add.status !== 0) {
+      return inconclusive(`worktree add failed: ${firstLine(add.error?.message ?? add.stderr) || `exit ${add.status}`}`);
+    }
+    added = true;
+    const timeoutSec = typeof replay.timeout_sec === "number" ? replay.timeout_sec : 600;
+    const r = spawnSync(argv[0], argv.slice(1), { cwd: tmp, shell: false, timeout: Math.ceil(timeoutSec * 1000), killSignal: "SIGKILL", encoding: "buffer", maxBuffer: 64 * 1024 * 1024, env: process.env });
+    rec.exit = r.status;
+    rec.signal = r.signal ?? null;
+    rec.stdout_tail = tail(r.stdout);
+    rec.stderr_tail = tail(r.stderr);
+    if (r.error?.code === "ETIMEDOUT") rec.why = "timeout";
+    else if (r.error) rec.why = `spawn failed: ${errText(r.error)}`;
+    else if (r.signal) rec.why = `killed by ${r.signal}`;
+    else {
+      const lines = Buffer.isBuffer(r.stdout) ? r.stdout.toString("utf8").split(/\r?\n/) : [];
+      const want = Number.isInteger(replay.reproduces_exit) ? replay.reproduces_exit : 1;
+      if (r.status === want && lines.includes("replay: reproduced")) rec.verdict = "reproduced";
+      else if (r.status === 0 && lines.includes("replay: not reproduced")) rec.verdict = "not reproduced";
+      else rec.why = `exit ${r.status} without the matching replay line`;
+    }
+  } catch (err) {
+    rec.verdict = "inconclusive";
+    rec.why = `replay failed: ${errText(err)}`;
+  } finally {
+    if (tmp !== null) {
+      if (added) {
+        const rm = git(repo.path, ["worktree", "remove", "--force", tmp]);
+        if (rm.error || rm.status !== 0) removalFailure = firstLine(rm.error?.message ?? rm.stderr) || `exit ${rm.status}`;
+      }
+      if (removalFailure !== null || fs.existsSync(tmp)) {
+        try { fs.rmSync(tmp, { recursive: true, force: true }); } catch (err) { removalFailure ??= `cannot delete ${tmp}: ${errText(err)}`; }
+        try { git(repo.path, ["worktree", "prune"]); } catch { /* the registration is pruned on a later run */ }
+      }
+    }
+  }
+  if (removalFailure !== null) { rec.verdict = "inconclusive"; rec.why = `worktree remove failed: ${removalFailure}`; }
+  if (rec.verdict === "reproduced" || rec.verdict === "not reproduced") rec.why = "";
+  return rec;
+}
+const firstLine = (t) => String(t ?? "").split(/\r?\n/).find((l) => l.trim()) ?? "";
+
+// The states of the first counterexample of TLC's raw output: [{n, action}] from State 1 (the initial one) on. A state's action is the
+// first word of `State <n>: <Name ...>` (TLC writes `<Name line ..., col .. of module ..>`).
+function traceStates(text) {
+  const out = [];
+  let inTrace = false;
+  for (const raw of text.split(/\r?\n/)) {
+    if (!inTrace) { if (/^Error: The behavior up to this point is:/.test(raw)) inTrace = true; continue; }
+    const m = /^State (\d+): (.*)$/.exec(raw);
+    if (!m) continue;
+    if (Number(m[1]) !== out.length + 1) break;   // a second behavior starts over at State 1
+    out.push({ n: out.length + 1, action: /^<?([A-Za-z_][A-Za-z0-9_]*)/.exec(m[2])?.[1] ?? m[2] });
+  }
+  return out;
+}
+
+// the cells of a Markdown table row, split on unescaped pipes
+const cellsOf = (line) => line.trim().replace(/^\|/, "").replace(/\|$/, "").split(/(?<!\\)\|/).map((c) => c.replace(/\\\|/g, "|").trim());
+const lineCount = (text) => { const ls = text.split("\n"); if (ls[ls.length - 1] === "") ls.pop(); return ls.length; };
+const VERDICTS = ["Real bug", "Unverified", "Model artifact"];
+
+// The review of a counterexample: Review.md of the recorder's copy of the model snapshot, against the trace of the attempt's raw
+// Normal.cfg output (never the runner's 20-state summary) and the files at the bound head of the guard's repo. Returns the value of
+// result.json.review: {status: "missing"}, {status: "invalid", reason} or {status: "valid", ...}. A read error (not absence) throws.
+function validateReview(copyDir, evDir, pin, revision, replay) {
+  let text;
+  // a read error other than absence is an error of the guarded region: the attempt is blocked with it (settleBlocked), not invalid
+  try { text = fs.readFileSync(path.join(copyDir, "Review.md"), "utf8"); } catch (err) {
+    if (err?.code === "ENOENT") return { status: "missing" };
+    throw err;
+  }
+  const invalid = (reason) => ({ status: "invalid", reason });
+  const states = traceStates(fs.readFileSync(path.join(evDir, `${pin}.normal.out`), "utf8"));
+  {
+    const steps = states.slice(1);
+    const lines = text.split(/\r?\n/);
+    const head = lines.findIndex((l) => l.trim().startsWith("|") && /^step$/i.test(cellsOf(l)[0] ?? "") && /^action$/i.test(cellsOf(l)[1] ?? ""));
+    if (head < 0) return invalid("Review.md has no table with the columns Step, Action, Code, Verdict, Note");
+    const raw = [];
+    for (let i = head + 1; i < lines.length && lines[i].trim().startsWith("|"); i++) {
+      if (/^\|?[\s:|-]+\|?$/.test(lines[i].trim()) && /-/.test(lines[i])) continue;   // the |---| separator
+      raw.push(cellsOf(lines[i]));
+    }
+    if (raw.length !== steps.length) return invalid(`Review.md has ${raw.length} rows; the trace has ${steps.length} steps`);
+    const repos = list(revision?.repos).map(obj).filter((r) => r.path && r.build_head);
+    const preferred = replayRepo(replay, revision);
+    const ordered = preferred ? [preferred, ...repos.filter((r) => r !== preferred)] : repos;
+    const rows = [];
+    for (const [k, cells] of raw.entries()) {
+      const i = k + 1;
+      if (cells.length < 5) return invalid(`row ${i} has ${cells.length} cells, not 5`);
+      const [step, action, code, verdict, ...rest] = cells;
+      const note = rest.join("|").trim();
+      if (step !== String(i)) return invalid(`row ${i} step ${step} is not ${i}`);
+      if (action !== steps[k].action) return invalid(`row ${i} action ${action} is not the trace's ${steps[k].action}`);
+      if (!VERDICTS.includes(verdict)) return invalid(`row ${i} verdict ${verdict} is not Real bug, Unverified or Model artifact`);
+      if (verdict === "Unverified" && !note) return invalid(`row ${i} Unverified names nothing that would settle it`);
+      const m = /^`?(.+):(\d+)`?$/.exec(code);
+      const file = m?.[1] ?? "";
+      const line = m ? Number(m[2]) : 0;
+      if (!m || line < 1 || file.startsWith("/") || file.split("/").some((seg) => seg === ".." || seg === "") || file.includes("\0")) {
+        return invalid(`row ${i} code ${code} is not a repo-relative path:line`);
+      }
+      let found = null;
+      for (const r of ordered) {
+        const blob = git(r.path, ["cat-file", "blob", `${r.build_head}:${file}`]);
+        if (blob.status === 0) { found = { r, length: lineCount(String(blob.stdout)) }; break; }
+      }
+      if (!found) return invalid(`row ${i} ${file} is not in ${(ordered[0]?.build_head ?? "the bound head").slice(0, 8)}`);
+      if (line > found.length) return invalid(`row ${i} ${file}:${line} is past the end of ${file} at ${found.r.build_head.slice(0, 8)}`);
+      rows.push({ step: i, action, path: file, line, verdict, note });
+    }
+    const field = (name) => lines.map((l) => new RegExp(`^\\s*${name}:\\s*(.*?)\\s*$`).exec(l)).find(Boolean)?.[1] ?? "";
+    const notModeled = field("Not modeled");
+    if (!notModeled) return invalid("Not modeled: missing");
+    const bounds = field("Bounds");
+    if (!bounds) return invalid("Bounds: missing");
+    const count = (v) => rows.filter((r) => r.verdict === v).length;
+    return { status: "valid", steps: steps.length, rows, real_bug: count("Real bug"), unverified: count("Unverified"), model_artifact: count("Model artifact"), not_modeled: notModeled, bounds };
+  }
+}
+
 // ---- main ----
 const emptyIdentity = { mode: null, jar_sha256: null, pinned: false, tla2tools: null, runtime: null };
 
@@ -1259,7 +1430,6 @@ function record(argv, own) {
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(slug)) refuse(`not a slug: ${slug}`);
   const fixSlug = fixArg ?? `${slug}-ki-${km[1]}`;
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(fixSlug)) refuse(`not a slug: ${fixSlug}`);
-  void options.runReplay;   // --run-replay is parsed and kept; a later step gives it meaning
 
   const run = commits.length ? commitRun(specsDir, slug, commits) : checkBuild(trackerFile, slug);
   const boundBy = commits.length ? "commit" : "build";
@@ -1409,6 +1579,8 @@ function record(argv, own) {
     let runner = null;
     let parsed = null;
     let consistency = null;
+    let replayRecord = null;   // result.json.replay, only with --run-replay on a VIOLATED run whose Coverage.json declares one
+    let reviewRecord = null;   // result.json.review, whenever the runner printed VIOLATED
     let configs = null;
     let outcome = "blocked";
     let reason = null;
@@ -1466,6 +1638,8 @@ function record(argv, own) {
         bounds: words.bounds,
         negative_controls: parsed?.controls ?? [],
         witness: parsed?.witness ?? null,
+        ...(replayRecord ? { replay: replayRecord } : {}),
+        ...(reviewRecord ? { review: reviewRecord } : {}),
         trace: outcome === "failed" ? parsed.trace || "(the checker printed no trace)" : null,
         runner,
         evidence_runs: parsed?.evidence ?? [],
@@ -1570,6 +1744,11 @@ function record(argv, own) {
         const chk = checkRunner({ stdout, status: r.status, signal: r.signal }, pin, evDir, model.names, true);   // strict: inside the guarded region no stat error reads as "missing"
         if (!chk.ok) consistency = chk.reason;
         else if (JSON.stringify(digestDir(modelDir, true)) !== JSON.stringify(modelBefore)) consistency = "the model changed during the check";
+        // the counterexample: its review (Review.md of the snapshot) and, when asked, its replay. Neither changes the outcome or reason.
+        if (parsed.outcome === "VIOLATED") {
+          reviewRecord = validateReview(copyDir, evDir, pin, revision, coverage.replay);
+          if (options.runReplay && coverage.replay) replayRecord = replayCounterexample(coverage.replay, revision);
+        }
         if (own.copyDir !== null) { fs.rmSync(own.copyDir, { recursive: true, force: true }); own.copyDir = null; }
       }
 
@@ -1737,7 +1916,7 @@ function coverageOf(copyDir, model, revision, inputReason = null, snap = null) {
   let report;
   try { report = driftReport(read.coverage, repoPaths, { head }); } catch (err) { return { reason: `Coverage.json cannot be evaluated: ${errText(err)}` }; }
   if (report.reason) return { reason: report.reason };
-  return { state: report.state, lines: report.lines, writers: report.writers };
+  return { state: report.state, lines: report.lines, writers: report.writers, replay: read.coverage.replay ?? null };
 }
 
 // The write-ahead (step 2 of one recording), under the lock, before any attempt dir exists. The Status first: it is derived from the
