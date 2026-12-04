@@ -622,3 +622,69 @@ export function replayDifferences(decision, replayed) {
   const same = (a, b) => canonicalJson(a ?? null) === canonicalJson(b ?? null);
   return ["routed", "ran", "fallback"].filter((k) => !same(rd(decision, k), replayed[k]));
 }
+
+// ---------- the summary of a run's decisions (the report's `## Routing` table, `impl_status` and review `status`) ----------
+
+export const SUMMARY_POINTS = ["executor", "attester", "gate"];
+const ESCALATION_GUARDS = ["escalation"];
+const FLOOR_GUARDS = ["floor", "review floor"];
+
+// One decision point's row from its decisions. `fixed arm` counts every decision: each would have run the fixed settings. A
+// `fallback` or `fixed` decision counts in no routed column. A decision made a request unless it is `fixed`, an `invalid input`
+// fallback or a `caught` one. The median of an even count is the mean of the two middle latencies.
+export function summarizeDecisions(decisions) {
+  const list = Array.isArray(decisions) ? decisions.filter((d) => d && typeof d === "object") : [];
+  const row = {
+    decisions: list.length,
+    fixed_arm: list.length,
+    rules_only: { quick: 0, standard: 0, high: 0, fixed: 0 },
+    routed: { quick: 0, standard: 0, high: 0 },
+    fallbacks: {},
+    fixed: 0,
+    escalations: 0,
+    floors: 0,
+    requests: 0,
+    latency_median_ms: null,
+    latency_max_ms: null,
+  };
+  const latencies = [];
+  for (const d of list) {
+    const ro = d.rules_only?.tier;
+    if (Object.hasOwn(row.rules_only, ro)) row.rules_only[ro] += 1;
+    const isFixed = typeof d.fixed === "string" && d.fixed !== "";
+    if (isFixed) row.fixed += 1;
+    else if (typeof d.fallback === "string" && d.fallback) row.fallbacks[d.fallback] = (row.fallbacks[d.fallback] ?? 0) + 1;
+    else {
+      if (Object.hasOwn(row.routed, d.routed?.tier)) row.routed[d.routed.tier] += 1;
+      const guards = Array.isArray(d.trace?.guards) ? d.trace.guards.map((g) => g?.guard) : [];
+      if (guards.some((g) => ESCALATION_GUARDS.includes(g))) row.escalations += 1;
+      if (guards.some((g) => FLOOR_GUARDS.includes(g))) row.floors += 1;
+    }
+    if (!isFixed && d.fallback !== "invalid input" && d.caught !== true && typeof d.latency_ms === "number" && Number.isFinite(d.latency_ms)) latencies.push(d.latency_ms);
+  }
+  row.requests = latencies.length;
+  if (latencies.length) {
+    latencies.sort((a, b) => a - b);
+    const mid = latencies.length >> 1;
+    row.latency_median_ms = latencies.length % 2 ? latencies[mid] : (latencies[mid - 1] + latencies[mid]) / 2;
+    row.latency_max_ms = latencies[latencies.length - 1];
+  }
+  return row;
+}
+
+// {point: row} for the points given (default: the three build points) from a flat list of decisions.
+export function summarizeByPoint(decisions, points = SUMMARY_POINTS) {
+  const list = Array.isArray(decisions) ? decisions : [];
+  return Object.fromEntries(points.map((p) => [p, summarizeDecisions(list.filter((d) => d?.point === p))]));
+}
+
+// `<vendor> <n>` pairs over the vendors the decisions ran, or "none".
+export function vendorPicks(decisions) {
+  const n = {};
+  for (const d of Array.isArray(decisions) ? decisions : []) {
+    const v = d?.ran?.vendor;
+    if (typeof v === "string" && v) n[v] = (n[v] ?? 0) + 1;
+  }
+  const pairs = Object.keys(n).sort().map((v) => `${v} ${n[v]}`);
+  return pairs.length ? pairs.join(", ") : "none";
+}

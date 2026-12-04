@@ -7030,6 +7030,34 @@ export function registerImplTools(tools, H) {
   };
   // what status and the create result show: the mode the kill switch leaves in force (PD-12), the saved menu and ceiling
   const routingView = (s) => ({ ...ROUTER.effectiveMode(s.routing), menu: s.routing?.menu ?? null, ceiling: s.routing?.ceiling ?? null });
+  // The decisions of a build for the report and status: its executor and attester decisions and, from the gate run, its gate ones.
+  const routingDecisionsOf = (s) => {
+    const own = Array.isArray(s.routing?.decisions) ? s.routing.decisions : [];
+    let gate = [];
+    if (s.gate_run_id) {
+      try {
+        const g = H.loadRun(s.gate_run_id);
+        gate = Array.isArray(g.routing?.decisions) ? g.routing.decisions.filter((d) => d?.point === "gate") : [];
+      } catch { /* an unreadable gate run adds no gate decisions */ }
+    }
+    return [...own.filter((d) => d?.point === "executor" || d?.point === "attester"), ...gate];
+  };
+  const routingSummaryOf = (s) => ROUTER.summarizeByPoint(routingDecisionsOf(s));
+  // the `## Routing` section of the report: one row per decision point, then the vendor picks
+  const routingReportLines = (s) => {
+    const rows = routingSummaryOf(s);
+    const pairs = (o) => { const e = Object.entries(o).sort(([x], [y]) => x.localeCompare(y)); return e.length ? e.map(([k, n]) => `${k} ${n}`).join(", ") : "0"; };
+    const num = (v) => (v === null || v === undefined ? "-" : String(v));
+    const out = ["", "## Routing", "",
+      "| point | decisions | fixed arm | rules-only quick/standard/high/fixed | routed quick/standard/high | fallbacks | fixed | escalations | floors | requests | latency median ms | latency max ms |",
+      "|---|---|---|---|---|---|---|---|---|---|---|---|"];
+    for (const point of ROUTER.SUMMARY_POINTS) {
+      const r = rows[point];
+      out.push(`| ${point} | ${r.decisions} | ${r.fixed_arm} | ${r.rules_only.quick}/${r.rules_only.standard}/${r.rules_only.high}/${r.rules_only.fixed} | ${r.routed.quick}/${r.routed.standard}/${r.routed.high} | ${pairs(r.fallbacks)} | ${r.fixed} | ${r.escalations} | ${r.floors} | ${r.requests} | ${num(r.latency_median_ms)} | ${num(r.latency_max_ms)} |`);
+    }
+    out.push("", `Vendor picks: ${ROUTER.vendorPicks(routingDecisionsOf(s))}`);
+    return out;
+  };
 
   tools.impl_status = {
     description:
@@ -7049,7 +7077,7 @@ export function registerImplTools(tools, H) {
         abort_reason: s.abort_reason ?? null,
         unattended: s.unattended === true,
         ...(s.unattended_note ? { unattended_note: s.unattended_note } : {}),
-        routing: routingView(s),
+        routing: { ...routingView(s), ...(routingDecisionsOf(s).length ? { summary: routingSummaryOf(s) } : {}) }, // the summary appears once the run holds a decision
         // where this run keeps its lane, wave and gate output (a dispatcher keeps its lock, log and stop file there)
         revision: s.revision ?? 0,
         output_dir: od(s),
@@ -7573,6 +7601,7 @@ export function registerImplTools(tools, H) {
     md.push("", "## Gate cycles", "");
     for (const w of s.waves)
       if (w.gate) md.push(`- wave ${w.n}${w.gate.no_review ? `: no review (${w.gate.no_review})` : ` / cycle ${w.gate.cycle}`}: ${w.gate.status}${w.gate.unresolved?.length ? ` — unresolved: ${w.gate.unresolved.join("; ")}` : ""}`);
+    if (s.routing) md.push(...routingReportLines(s));
     const open = s.tasks.filter((t) => t.status !== "done" && t.status !== "skipped");
     md.push("", "## Unresolved items", "");
     if (!open.length) md.push("none");

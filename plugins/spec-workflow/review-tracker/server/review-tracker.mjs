@@ -2033,6 +2033,12 @@ function resolveRunRouting(params) {
 }
 
 // What the create result and status show: the effective mode (the kill switch is read now) with the saved menu and ceiling.
+// One row per decision point the run holds (plan_review, or gate on a build's gate run), the columns of a build's report.
+function routingSummary(decisions) {
+  const points = Router.SUMMARY_POINTS.concat("plan_review").filter((p) => decisions.some((d) => d?.point === p));
+  return Router.summarizeByPoint(decisions, points);
+}
+
 function routingView(state) {
   const r = state.routing;
   if (!r) return null;
@@ -3966,7 +3972,7 @@ tools.status = {
           : {}),
       },
       jev: jevSummary,
-      ...(state.routing ? { routing: routingView(state) } : {}),
+      ...(state.routing ? { routing: { ...routingView(state), ...(Array.isArray(state.routing.decisions) && state.routing.decisions.length ? { summary: routingSummary(state.routing.decisions) } : {}) } } : {}),
       convergence: state.convergence,
       confirmation_scope: state.confirmation_scope,
       ...(cycleDiff(state) ? { plan_diff_cmd: cycleDiff(state).cmd } : {}),
