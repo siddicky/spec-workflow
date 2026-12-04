@@ -57,7 +57,7 @@ test("P-14.3 refuses two executor decisions for the same first assignment", asyn
     registerPins((name, body) => {
       if (name.startsWith("P-14.3 ")) runPin = body;
     }, async () => b, assert, () => { credited = true; }, RT, path,
-    (node, args, options) => spawnSync(node, ["--input-type=module", "-e", replayWithTracker, ...args], {
+    (node, args, options) => spawnSync(process.execPath, ["--input-type=module", "-e", replayWithTracker, ...args], {
       ...options, input: JSON.stringify(liveState),
     }));
     assert.equal(typeof runPin, "function");
