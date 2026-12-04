@@ -14,6 +14,7 @@
 # Prints the runner's own "N passed, M failed" summary line. RT_NODE_TAP=<file> keeps the full,
 # unfiltered TAP there; RT_NODE_VALIDATE=1 prints the tier's file selection and exits.
 TD=${RT_TD:-${0:A:h}}
+export SPEC_ROUTING=${SPEC_ROUTING:-off}   # routing tests must never reach TypeSafe (model-routing plan step 2)
 HD=${0:A:h}; [[ -f $HD/helpers/todo-body-marker.mjs ]] || HD=$TD   # the helpers: beside this script, or (run by run-all.sh as a private copy, where $0 is the copy) in the test directory RT_TD names
 # run-all's shard wrapper (rt-shard.zsh) exports RT_ROOT, its private temp root, to this script; the test files must not inherit it (P-6.7)
 unset RT_ROOT

@@ -26,6 +26,7 @@
 # Exit code: 1 if any shard failed.
 set -u
 TD=${0:A:h}
+export SPEC_ROUTING=${SPEC_ROUTING:-off}   # routing tests must never reach TypeSafe (model-routing plan step 2)
 JOBS=${RT_JOBS:-50}
 temp_root=$(cd -- "${TMPDIR:-/tmp}" && pwd -P) || exit 2
 LOGS=${RT_LOGS:-$(mktemp -d "$temp_root/rt-logs.XXXXXX")}

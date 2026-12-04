@@ -15,12 +15,14 @@
 #      (in-process: REVIEW_TRACKER_NO_STDIO=1), against an oracle that keeps its OWN event log and shares no code
 #      with the server; then each run is driven to its end by doing only what next_action says.
 #   D. a sample of the property cases through the real server over stdio.
-#   E. a tracker file written by the 1.9.0 server before sequence numbers (fixtures/tracker-1.9.0-legacy.json)
-#      loads, gates as that server gated it, and advances.
+#   E. a tracker file written by the 1.9.0 server before sequence numbers (fixtures/tracker-1.9.0-legacy.json) has no
+#      tracker_format: every tool refuses it with the one state-format error and leaves the file as it was. A tracker of
+#      another format is refused the same way.
 # Deterministic: every generator runs on fixed seeds (mulberry32); no Math.random.
 # Usage: zsh test-gate-model.sh      (isolated under /tmp/rt-gate-model; lives OUTSIDE it)
 set -u
 TD=${RT_TD:-${0:A:h}}
+export SPEC_ROUTING=${SPEC_ROUTING:-off}   # routing tests must never reach TypeSafe (model-routing plan step 2)
 export REVIEW_TRACKER_COMPANION_ROOT=${REVIEW_TRACKER_COMPANION_ROOT:-$TD/../companions}
 NODE=${NODE:-$(command -v node || ls -d $HOME/.nvm/versions/node/*/bin/node 2>/dev/null | tail -1)}
 export SERVER=${SERVER:-$TD/../server}
@@ -908,7 +910,7 @@ check "2 generated cases x 3 arrival orders and paths through the real tools: th
 check "…with nothing on the server's stderr" 'stderr=""' "$OUT"
 print -r -- "$OUT" | grep -E '^(paths|MISMATCH)' | cut -c1-900
 
-print "== E. a tracker written by the 1.9.0 server (no sequence numbers, no review targets) loads, gates and advances =="
+print "== E. a tracker written by the 1.9.0 server (no tracker_format) is refused, and a tracker of another format too =="
 rt_start $RT_SERVER $T/stderr.log
 trap rt_stop EXIT
 sha() { shasum -a 256 "$1" | cut -d' ' -f1; }
@@ -927,27 +929,17 @@ print "# plan\n1. add the table with an index on user_id\n2. backfill rows in ba
 jq --arg r $LR --arg p $L/review-run/tracker.json --arg b $L '. + {($r): {name:"legacy", mode:"adversary", base_dir:$b, state_path:$p, created_at:"2026-11-10T04:19:05.683Z", status:"open"}}' $RT_INDEX > $T/state/idx.tmp && mv $T/state/idx.tmp $RT_INDEX
 checkeq "the fixture is what the 1.9.0 server wrote: no event order, no review targets, no fix log" '["1.9.0",null,null,null,null]' "$(jq -c '[.server_version,.event_seq,.review_targets,.findings[0].seq,.findings[0].fix_log]' $L/review-run/tracker.json)"
 checkeq "…and its recorded plan revisions are on disk" "$H3" "$(jq -r '.gated_snapshots["2"]' $L/review-run/tracker.json)"
-OUT=$(rt get_run "{\"run_id\":\"$LR\"}")
-checkeq "it loads: every event has a place in the order" '[true,true,true,true,true]' "$(print -r -- "$OUT" | jq -c '[(.event_seq > 0), ([.findings[].seq] | all(. > 0)), ([.findings[].attestations[].seq] | all(. > 0)), ([.lanes[].results[].target.seq] | all(. > 0)), (.review_targets["2"].seq > 0)]')"
-OUT=$(rt gate_status "{\"run_id\":\"$LR\"}")
-# golden: what the 1.9.0 server itself answered for this file (recorded when the fixture was written)
-checkeq "it gates exactly as the 1.9.0 server gated it" '{"gate":"HELD","reasons":["cycle 2 adopted 2 new CRITICAL/MAJOR (F-001, F-005): their fixes have had no blind review — next_cycle for a confirmation round","1 ADOPTED CRITICAL/MAJOR not verified fixed: F-001(adopted, fix not landed)"],"unresolved_must_fix":["F-001(adopted, fix not landed)"],"new_must_fix_this_cycle":["F-001","F-004","F-005"],"late":["F-004"]}' "$(print -r -- "$OUT" | jq -c '{gate,reasons,unresolved_must_fix,new_must_fix_this_cycle,late:[.late_findings[].id]}')"
-checkeq "…the cycle-1 CRITICAL is confirmed by the cycle-2 review; the cycle-2 fix is not yet" '["F-005"]' "$(print -r -- "$OUT" | jq -c .unconfirmed_must_fix)"
-checkeq "next_action has the step: fix the reopened finding" '["fix","F-001"]' "$(rt next_action "{\"run_id\":\"$LR\"}" | jq -c '[.phase,.now[0].then.args.finding_id]')"
-rt adjudicate "{\"run_id\":\"$LR\",\"finding_id\":\"F-001\",\"disposition\":\"ADOPTED\",\"force\":true,\"cycle_fixed\":2,\"note\":\"batch size on the retry path\"}" >/dev/null
-checkeq "the first write stores the derived order; new events continue it" 'true' "$(jq -c '(.findings[0].fix_log[-1].seq == .event_seq) and (.findings[0].fix_log[-1].seq > ([.findings[].seq] | max))' $L/review-run/tracker.json)"
-rt attest "{\"run_id\":\"$LR\",\"lane\":\"claude\",\"attestations\":[{\"finding_id\":\"F-001\",\"stance\":\"FIXED\",\"evidence\":\"checked\"}],\"force\":true}" >/dev/null
-check "fixed and attested: only the confirmation hold is left" '"reasons":["cycle 2 adopted 2 new CRITICAL/MAJOR (F-001, F-005): their fixes have had no blind review — next_cycle for a confirmation round"]' "$(rt gate_status "{\"run_id\":\"$LR\"}" | jq -c '{reasons}')"
-checkeq "a re-report aimed at the merged finding lands on its original (F-006 was merged into F-005 by the 1.9.0 server)" '["F-005","F-006"]' "$(rt ledger_add "{\"run_id\":\"$LR\",\"severity\":\"MAJOR\",\"description\":\"the lock timeout again\",\"lane\":\"claude\",\"duplicate_of\":\"F-006\",\"scope\":\"in_diff\"}" | jq -c '[.finding_id,.resolved_from]')"
-rt adjudicate "{\"run_id\":\"$LR\",\"finding_id\":\"F-005\",\"disposition\":\"ADOPTED\",\"force\":true,\"cycle_fixed\":2,\"note\":\"timeout raised\"}" >/dev/null
-rt attest "{\"run_id\":\"$LR\",\"lane\":\"muse\",\"attestations\":[{\"finding_id\":\"F-005\",\"stance\":\"FIXED\",\"evidence\":\"checked\"}]}" >/dev/null
-OUT=$(rt next_cycle "{\"run_id\":\"$LR\",\"snapshot\":\"$H3\",\"artifact_path\":\"$L/plan.md\"}")
-# golden: the 1.9.0 server's own next_cycle on this state gave cycle 3, strategy propose and these convergence entries
-checkeq "it advances, with the convergence entries the 1.9.0 server computed" '{"cycle":3,"strategy":"propose","convergence":[{"cycle":1,"new_must_fix_findings":2},{"cycle":2,"new_must_fix_findings":2,"outside_diff_must_fix":1}]}' "$(print -r -- "$OUT" | jq -c '{cycle,strategy,convergence:[.convergence[] | {cycle,new_must_fix_findings} + (if .outside_diff_must_fix then {outside_diff_must_fix} else {} end)]}')"
-for l in claude muse; do print x > $L/$l-3.md; rt assign_task "{\"run_id\":\"$LR\",\"lane\":\"$l\",\"prompt_file\":\"$L/$l-3.md\"}" >/dev/null; print "ok\nVERDICT: SHIP" > $L/review-run/c3/$l-a1.md; rt record_result "{\"run_id\":\"$LR\",\"lane\":\"$l\"}" >/dev/null; done
-OUT=$(rt gate_status "{\"run_id\":\"$LR\"}")
-checkeq "the confirmation cycle's review covers the fixes: the gate opens, the late finding listed" '["OPEN",[],["F-004"]]' "$(print -r -- "$OUT" | jq -c '[.gate,.unconfirmed_must_fix,[.late_findings[].id]]')"
-checkeq "next_action closes the run" 'close_run' "$(rt next_action "{\"run_id\":\"$LR\"}" | jq -r '.now[0].tool')"
+STATE_ERR="TOOL-ERROR: tracker $L/review-run/tracker.json was written by state format none (server 1.9.0); this server reads format 1 only. The run is incompatible with this version: go back to the plugin version that created this run (1.9.0) to continue it, or start a new run."
+BEFORE=$(sha $L/review-run/tracker.json)
+checkeq "get_run refuses it with the state-format error" "$STATE_ERR" "$(rt get_run "{\"run_id\":\"$LR\"}")"
+checkeq "gate_status refuses it too" "$STATE_ERR" "$(rt gate_status "{\"run_id\":\"$LR\"}")"
+checkeq "next_cycle refuses it too" "$STATE_ERR" "$(rt next_cycle "{\"run_id\":\"$LR\",\"snapshot\":\"$H3\",\"artifact_path\":\"$L/plan.md\"}")"
+checkeq "adjudicate refuses it too" "$STATE_ERR" "$(rt adjudicate "{\"run_id\":\"$LR\",\"finding_id\":\"F-001\",\"disposition\":\"ADOPTED\",\"force\":true,\"cycle_fixed\":2,\"note\":\"x\"}")"
+checkeq "the tracker file is byte for byte as it was" "$BEFORE" "$(sha $L/review-run/tracker.json)"
+jq '.tracker_format = 2' $L/review-run/tracker.json > $L/t2.json && mv $L/t2.json $L/review-run/tracker.json
+BEFORE=$(sha $L/review-run/tracker.json)
+check "a tracker of another format (2) is refused naming that format" "was written by state format 2 (server 1.9.0); this server reads format 1 only." "$(rt get_run "{\"run_id\":\"$LR\"}")"
+checkeq "…and left as it was" "$BEFORE" "$(sha $L/review-run/tracker.json)"
 check "no server stderr" '0' "$(grep -vc '^$' $T/stderr.log 2>/dev/null || echo 0)"
 
 print "\n$pass passed, $fail failed"

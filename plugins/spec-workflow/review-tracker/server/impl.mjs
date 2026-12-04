@@ -24,7 +24,7 @@ import { isDeepStrictEqual } from "node:util";
 import { fileURLToPath } from "node:url";
 import { reviewSkeleton, effortError } from "./prompts.mjs";
 import * as integrity from "./jev-integrity.mjs";
-import { jevAvailability } from "./jev.mjs";
+import { jevAvailability } from "./jev.mjs"; import * as ROUTER from "./router.mjs";
 import { globToRe, isTestPath } from "./test-paths.mjs";
 import * as GM from "./gate-model.mjs";
 import * as WS from "./workspace.mjs";
@@ -1523,6 +1523,22 @@ async function killRecs(recs) {
 
 // ---------- registration ----------
 
+// The attester lock of the model-routing plan (step 5): in `live`, an earlier attestation of this task that ran
+// the fixed settings (`ran_tier` null — a fallback, the kill switch, routing off or a shadow attestation) and
+// returned PARTIAL or NOT-FIXED holds every later attestation of the task at the fixed settings, because no tier
+// can be shown at least as strong as the settings that found the defect. Outside `live` the lock does not apply
+// (a shadow attestation keeps making its request). A record that cannot be read throws, so the caller's pre-read
+// counts the lock as holding. Exported for P-7.7. Every attestation of a run writes its own stamp on the task
+// (`attest_runs`: the verdict and the tier it launched at); a run's state is read only by the format that wrote it
+// (TRACKER_FORMAT), so the stamps are the whole history and nothing is recovered from older records.
+export function attestationLocked(task, mode) {
+  if (mode !== "live") return false;
+  const runs = task?.attest_runs;
+  if (runs === undefined || runs === null) return false;
+  if (!Array.isArray(runs)) throw new Error("task.attest_runs is not a list");
+  return runs.some((r) => (r?.verdict === "PARTIAL" || r?.verdict === "NOT-FIXED") && (r?.ran_tier ?? null) === null);
+}
+
 export function registerImplTools(tools, H) {
   // A worker command (lane-iter, wave-merge) rebuilt from its stored arguments. The run's path_env is added here rather
   // than stored with every assignment; an older tracker stored the whole command string, which is returned as is.
@@ -2597,7 +2613,7 @@ export function registerImplTools(tools, H) {
     ...(multi(s) ? { workspace: s.workspace, repos: Object.fromEntries(repoIds(s).map((id) => [id, { path: repoPath(s, id), base_sha: repoOf(s, id).base_sha, integration_branch: repoOf(s, id).integration_branch, setup_cmds: repoOf(s, id).setup_cmds }])) } : {}),
     caps: { wave_cap: s.wave_cap, lane_iter_cap: s.lane_iter_cap, max_lanes: s.max_lanes },
     executor: s.executor,
-    attester: s.attester,
+    attester: s.attester, routing: routingView(s),
     wave: s.wave,
     tasks: s.tasks.map((t) => ({ id: t.id, title: t.title, plan_step: t.plan_step, status: t.status, depends_on: t.depends_on ?? [], ac_refs: t.ac_refs, local_checks: t.local_checks, attest_only: t.attest_only, ...(t.resolution ? { resolution: t.resolution } : {}) })),
     merge_checks: s.merge_checks,
@@ -2606,7 +2622,7 @@ export function registerImplTools(tools, H) {
     setup_cmds: multi(s) ? null : (s.setup_cmds ?? []),
     qa_mcp_servers: Object.keys(s.qa_mcp_servers ?? {}),
     gate_lanes: gateRoster(s).map((g) => `${g.lane}:${g.role}${g.effort ? `@${g.effort}` : ""}`),
-    attester_effort: s.attester_effort ?? null,
+    attester_effort: s.attester_effort ?? null, attester_model: s.attester_model ?? null,
     executor_model: s.executor_model ?? null,
     executor_advisor_model: s.executor_advisor_model ?? null,
     executor_effort: s.executor_effort ?? null,
@@ -3031,6 +3047,7 @@ export function registerImplTools(tools, H) {
     status: "open",
     outcome: null,
     server_version: H.SERVER_VERSION,
+    tracker_format: H.TRACKER_FORMAT,
     ...(cfg.experiment ? { experiment: cfg.experiment } : {}),
     plan_path: cfg.planPath,
     plan_sha256: cfg.planSha,
@@ -3048,7 +3065,7 @@ export function registerImplTools(tools, H) {
     ...(cfg.runtime ? { runtime: cfg.runtime } : {}),
     executor: cfg.executor,
     attester: cfg.attester,
-    attester_effort: cfg.attesterEffort ?? null,
+    attester_effort: cfg.attesterEffort ?? null, ...routingFields(cfg),
     executor_model: cfg.executorModel ?? null,
     executor_advisor_model: cfg.executorAdvisorModel ?? null,
     executor_effort: cfg.executorEffort ?? null,
@@ -3121,7 +3138,7 @@ export function registerImplTools(tools, H) {
   }
 
   function validateResume(s, params, cfg) {
-    EXP.assertExperimentResume(s, cfg.experiment);
+    EXP.assertExperimentResume(s, cfg.experiment); routingResumeCheck(s, params, cfg);
     if (params.gate_lanes !== undefined && !isDeepStrictEqual(cfg.gateLanes, gateRoster(s)))
       throw new ToolError("gate_lanes cannot change on resume; start a new run to change the reviewer roster");
     if (params.executor_timeout_sec !== undefined && cfg.executorTimeout !== (s.executor_timeout_sec ?? 1800))
@@ -3165,6 +3182,7 @@ export function registerImplTools(tools, H) {
       try {
         ex = JSON.parse(fs.readFileSync(prev[1].tracker, "utf8"));
       } catch {}
+      if (ex) H.requireTrackerFormat(ex, prev[1].tracker);
       if (ex?.status === "open") {
         if (ex.plan_sha256 !== planSha) throw new ToolError(`open run ${ex.run_id} exists for this plan with a different plan hash; close_impl_run it first`);
         for (const a of Object.keys(ex.repos)) requireDirty(ex.repos[a].path, a);
@@ -3185,12 +3203,12 @@ export function registerImplTools(tools, H) {
         return summary(s, { resumed: true, note: "call impl_status for the board, then continue from its next[] hints" });
       }
     }
-
+    cfg.routingIn.menu = routingMenu(params.routing_menu, [cfg.attester], cfg.executor); // no open run to resume: the menu is checked against this call's own executor and attester
     // a repo that an open single-repo run is building is that run's
     for (const [a, p] of Object.entries(repos)) {
       const tf = path.join(p, ".spec-ralph", "tracker.json");
       try {
-        const x = JSON.parse(fs.readFileSync(tf, "utf8"));
+        const x = H.requireTrackerFormat(JSON.parse(fs.readFileSync(tf, "utf8")), tf);
         if (x.status === "open") throw new ToolError(`repo ${a} (${p}) has an open single-repo run ${x.run_id} (${x.plan_path}): close_impl_run it first`);
       } catch (err) {
         if (err instanceof ToolError) throw err;
@@ -3321,7 +3339,7 @@ export function registerImplTools(tools, H) {
         executor_model: { type: "string", description: "companion --model for the executor (default: the companion's own, e.g. CLAUDE_COMPANION_MODEL / CODEX_COMPANION_MODEL)" },
         executor_advisor_model: { type: ["string", "null"], description: "Claude executor advisor model, defaults to claude-opus-5-5. Pass null to disable. Attesters and gate reviewers never get an advisor" },
         executor_effort: { type: "string", description: "companion --effort for the executor (defaults: codex low, claude xhigh; per CLI: codex none..xhigh, claude low..max)" },
-        attester_effort: { type: "string", description: "companion --effort for the attester (defaults: codex low, claude xhigh; per CLI: codex none..xhigh, muse none..ultra, grok low..xhigh, claude low..max)" },
+        attester_effort: { type: "string", description: "companion --effort for the attester (defaults: codex low, claude xhigh; per CLI: codex none..xhigh, muse none..ultra, grok low..xhigh, claude low..max)" }, ...routingSchema(),
         setup_cmds: { description: "shell commands run once in each fresh lane worktree before the executor (default: detected from lockfiles, e.g. uv sync / pnpm install --frozen-lockfile; [] = none). A workspace run takes an array for every repo, or {alias: [commands]} (a repo left out is detected)" },
         gate_lanes: {
           type: "array",
@@ -3334,7 +3352,7 @@ export function registerImplTools(tools, H) {
               lane: { type: "string" },
               role: { type: "string", enum: GATE_ROLES },
               lens: { type: "string" },
-              effort: { type: "string", description: "companion --effort for this gate lane" },
+              model: { type: "string", description: "the exact companion model approved for this gate lane; requires effort. The default roster has none" }, effort: { type: "string", description: "companion --effort for this gate lane" },
               light_effort: { type: "string", description: "optional effort for a verify lane on light wave gates" },
               timeout_sec: { type: "integer", minimum: 60, description: "companion --timeout-sec for this gate lane" },
             },
@@ -3394,7 +3412,7 @@ export function registerImplTools(tools, H) {
       if (!EXECUTORS.includes(executor)) throw new ToolError(`executor must be one of ${EXECUTORS.join("|")}`);
       if (!ATTESTERS.includes(attester)) throw new ToolError(`attester must be one of ${ATTESTERS.join("|")}`);
       const attesterEffort = params.attester_effort ?? BUILD_EFFORT[attester];
-      if (attesterEffort !== undefined && effortError(attester, attesterEffort)) throw new ToolError(`attester_effort: ${effortError(attester, attesterEffort)}`);
+      if (attesterEffort !== undefined && effortError(attester, attesterEffort)) throw new ToolError(`attester_effort: ${effortError(attester, attesterEffort)}`); const attesterModel = modelParam(params.attester_model, "attester_model"); const routingIn = routingBase(params);
       const executorTimeout = cap(params.executor_timeout_sec, "executor_timeout_sec", 1800, 1, 86400);
       const checkTimeout = cap(params.check_timeout_sec, "check_timeout_sec", 600, 1, 86400);
       const discretionaryBudget = cap(params.discretionary_wave_budget, "discretionary_wave_budget", 0, 0, 50);
@@ -3424,14 +3442,14 @@ export function registerImplTools(tools, H) {
           if (seenLane.has(g.lane)) throw new ToolError(`gate_lanes: lane "${g.lane}" listed twice`);
           seenLane.add(g.lane);
           if (g.lens !== undefined) H.requireString(g.lens, `gate_lanes lens for ${g.lane}`, { max: 300 });
-          if (g.effort !== undefined && effortError(g.lane, g.effort)) throw new ToolError(`gate_lanes: ${effortError(g.lane, g.effort)}`);
+          if (g.effort !== undefined && effortError(g.lane, g.effort)) throw new ToolError(`gate_lanes: ${effortError(g.lane, g.effort)}`); if (g.model !== undefined) gateModelCheck(g);
           if (g.light_effort !== undefined) {
             if (g.role !== "verify") throw new ToolError("gate_lanes light_effort applies only to verify lanes");
             const err = effortError(g.lane, g.light_effort);
             if (err) throw new ToolError(`gate_lanes: ${err}`);
           }
           if (g.timeout_sec !== undefined) H.requireInt(g.timeout_sec, `gate_lanes timeout_sec for ${g.lane}`, { min: 60 });
-          return { lane: g.lane, role: g.role, ...(g.lens ? { lens: g.lens } : {}), ...(g.effort ? { effort: g.effort } : {}), ...(g.light_effort ? { light_effort: g.light_effort } : {}), ...(g.timeout_sec ? { timeout_sec: g.timeout_sec } : {}), ...(g.backup ? { backup: g.backup } : {}) };
+          return { lane: g.lane, role: g.role, ...(g.lens ? { lens: g.lens } : {}), ...(g.model ? { model: g.model } : {}), ...(g.effort ? { effort: g.effort } : {}), ...(g.light_effort ? { light_effort: g.light_effort } : {}), ...(g.timeout_sec ? { timeout_sec: g.timeout_sec } : {}), ...(g.backup ? { backup: g.backup } : {}) };
         });
         if (!gateLanes.some((g) => g.role !== "attack"))
           throw new ToolError("gate_lanes needs at least one voting lane (verify/discover)");
@@ -3455,7 +3473,7 @@ export function registerImplTools(tools, H) {
       if (!/^>\s*Status:\s*APPROVED by user\b/m.test(planText.split("\n").slice(0, 12).join("\n")))
         throw new ToolError(`plan status is not "APPROVED by user" (checked the first lines of ${planPath})`);
       const planSha = sha256(planText);
-      const cfg = { runtime, proposalGate: !H.legacyRules?.(), reviewPolicy: params.review_policy ?? "standard", reviewBoundary: params.review_boundary_interval ?? 2, reviewContract: params.review_contract_version ?? 1, experiment, planPath, planText, planSha, pathEnv, waveCap, laneIterCap, maxLanes, lightGateMax, executor, attester, attesterEffort, executorEffort, executorModel, executorAdvisorModel, executorTimeout, checkTimeout, claimCheckCeiling, discretionaryBudget, gateLanes, qaServers, replanAfter, unattended };
+      const cfg = { runtime, proposalGate: !H.legacyRules?.(), reviewPolicy: params.review_policy ?? "standard", reviewBoundary: params.review_boundary_interval ?? 2, reviewContract: params.review_contract_version ?? 1, experiment, planPath, planText, planSha, pathEnv, waveCap, laneIterCap, maxLanes, lightGateMax, executor, attester, attesterEffort, executorEffort, executorModel, executorAdvisorModel, executorTimeout, checkTimeout, claimCheckCeiling, discretionaryBudget, gateLanes, qaServers, replanAfter, unattended, attesterModel, routingIn };
       cfg.reproHandoff = reproHandoff;
       cfg.reproCite = reproCite;
       cfg.preflight = preflight;
@@ -3480,6 +3498,7 @@ export function registerImplTools(tools, H) {
           throw new ToolError(`${trackerFile} is unreadable (${err.message}) — inspect it before starting a run`);
         }
       }
+      if (existing) H.requireTrackerFormat(existing, trackerFile);
       if (existing?.status === "open") {
         if (existing.kind !== "implement") throw new ToolError(`${trackerFile} holds an open non-implementation run`);
         if (existing.plan_path !== planPath || existing.plan_sha256 !== planSha)
@@ -3502,7 +3521,7 @@ export function registerImplTools(tools, H) {
         H.saveRun(s);
         return summary(s, { resumed: true, note: "call impl_status for the board, then continue from its next[] hints" });
       }
-
+      cfg.routingIn.menu = routingMenu(params.routing_menu, [attester], executor); // no open run to resume: the menu is checked against this call's own executor and attester
       // a repo of a workspace that an open workspace run holds is that run's until it closes
       const wsAbove = WS.findWorkspace(path.dirname(repo));
       if (wsAbove) {
@@ -3531,7 +3550,7 @@ export function registerImplTools(tools, H) {
       const slug = slugOf(planPath);
       const refs = remoteRefs(repo);
       return H.withIndexLock(() => {
-        const current = fs.existsSync(trackerFile) ? JSON.parse(fs.readFileSync(trackerFile, "utf8")) : null;
+        const current = fs.existsSync(trackerFile) ? H.requireTrackerFormat(JSON.parse(fs.readFileSync(trackerFile, "utf8")), trackerFile) : null;
         if (current?.run_id !== existing?.run_id || current?.revision !== existing?.revision)
           throw new ToolError("implementation tracker changed during creation; rerun preflight");
         checkBuild(cfg, parsed, repos);
@@ -3564,6 +3583,7 @@ export function registerImplTools(tools, H) {
           status: "open",
           outcome: null,
           server_version: H.SERVER_VERSION,
+          tracker_format: H.TRACKER_FORMAT,
           ...(experiment ? { experiment } : {}),
           plan_path: planPath,
           plan_sha256: planSha,
@@ -3587,7 +3607,7 @@ export function registerImplTools(tools, H) {
           ...(runtime ? { runtime } : {}),
           executor,
           attester,
-          attester_effort: attesterEffort ?? null,
+          attester_effort: attesterEffort ?? null, ...routingFields(cfg),
           executor_model: executorModel ?? null,
           executor_advisor_model: executorAdvisorModel ?? null,
           executor_effort: executorEffort ?? null,
@@ -4366,7 +4386,7 @@ export function registerImplTools(tools, H) {
   const lanePort = (s, n) => {
     if (!H.stateDir) return legacyPort(n);
     try {
-      return reservePort(H.stateDir, { run_id: s.run_id, lane_id: `L-${n}`, tracker: s.tracker_file });
+      return reservePort(H.stateDir, { run_id: s.run_id, lane_id: `L-${n}`, tracker: s.tracker_file, trackerFormat: H.TRACKER_FORMAT });
     } catch (err) {
       H.pushEvent(s, `lane port not reserved (${err.message}); L-${n} uses ${legacyPort(n)}, which another open run may also use`);
       return legacyPort(n);
@@ -4622,6 +4642,200 @@ export function registerImplTools(tools, H) {
     return kept;
   };
 
+  // ---------- routing of executor iterations and attestations (model-routing plan step 4) ----------
+  // The caller reads three things before, and outside, the routing block, with functions that cannot throw (the block's exception
+  // handler needs them): the effective mode (PD-12), whether a fixed reason holds, and for an attestation the task's minimum tier.
+  const routingModeNow = (s) => {
+    try {
+      const m = ROUTER.effectiveMode(s?.routing).mode;
+      return m === "shadow" || m === "live" ? m : "off";
+    } catch {
+      return "off";
+    }
+  };
+  // The fixed reason of an attestation, from stored run state; a record it cannot read counts as one that holds. Only a live
+  // attestation can be fixed by an earlier attestation's settings (step 5's lock, from the task's attestation stamps); an
+  // executor iteration has none.
+  const routingFixedReason = (s, point, mode, task) => {
+    if (point !== "attester") return null;
+    try {
+      if (mode !== "live") return null;
+      if (!Array.isArray(s.routing?.decisions)) return "earlier attestation ran fixed settings";
+      return attestationLocked(task, "live") ? "earlier attestation ran fixed settings" : null;
+    } catch {
+      return "earlier attestation ran fixed settings";
+    }
+  };
+  // The minimum tier of an attestation (step 5's `min_tier`): the highest tier an attester already ran on the task, null when none
+  // ran a tier (AC-7: the attester tier sequence never decreases). The saved decisions and the task's attestation stamps both
+  // count, any verdict, FIXED included: a stamp is its own attempt's tier. null counts for nothing (the fixed settings; their
+  // defect verdicts hold the lock instead); a tier the policy does not know counts as `high`. A record it does not
+  // understand counts as `high`.
+  const routingMinTier = (s, task, point) => {
+    if (point !== "attester") return null;
+    try {
+      let top = null;
+      const raise = (t) => {
+        if (t === null || t === undefined) return;
+        const rank = ROUTER.TIERS.indexOf(t);
+        if (rank < 0) { top = "high"; return; }
+        if (top !== "high" && (top === null || rank > ROUTER.TIERS.indexOf(top))) top = t;
+      };
+      for (const d of s.routing.decisions) {
+        if (d?.point !== "attester" || d.task_id !== task.id) continue;
+        raise(d.ran?.tier ?? null);
+      }
+      if (task.attest_runs !== undefined && task.attest_runs !== null) {
+        if (!Array.isArray(task.attest_runs)) return "high";
+        for (const r of task.attest_runs) raise(r?.ran_tier ?? null);
+      }
+      return top;
+    } catch {
+      return "high";
+    }
+  };
+  // PD-2 test hook: the fake makes the routing block throw before its facts are built or after `decide` returned.
+  const routingTestHook = () => {
+    try {
+      if (process.env.REVIEW_TRACKER_JEV_FAKE !== "1") return null;
+      const v = JSON.parse(process.env.REVIEW_TRACKER_ROUTING_FAKE ?? "null")?.throw_in_block;
+      return v === "before_facts" || v === "after_facts" ? v : null;
+    } catch {
+      return null;
+    }
+  };
+  // The decision of a routing block that threw (step 4): a fallback `error` with `caught: true`; `state` and the facts but the two
+  // pre-read ones are null. In `live`, with no fixed reason and a minimum tier whose menu entry exists, `ran` is that entry (D7).
+  const caughtRoutingDecision = (s, a, err) => {
+    const fixedChoice = { vendor: a.fixed.vendor ?? null, model: a.fixed.model ?? null, effort: a.fixed.effort ?? null, tier: null };
+    let ran = { ...fixedChoice };
+    const guards = [];
+    if (a.mode === "live" && !a.fixedReason && a.point === "attester" && ROUTER.TIERS.includes(a.minTier)) {
+      const list = s.routing?.menu?.[fixedChoice.vendor];
+      const entry = Array.isArray(list) ? list.find((e) => e?.tier === a.minTier) : null;
+      if (entry) {
+        ran = { vendor: fixedChoice.vendor, model: entry.model, effort: entry.effort, tier: a.minTier };
+        guards.push({ guard: "monotonic", from: null, to: a.minTier, why: `an earlier defect set the minimum tier ${a.minTier}; a fallback never runs below it` });
+      }
+    }
+    return {
+      id: `d-${crypto.randomUUID()}`,
+      point: a.point,
+      task_id: a.task.id,
+      lane: a.lane.id,
+      iteration: a.iteration,
+      mode: a.mode,
+      state: null,
+      state_sha256: null,
+      facts: { protected: null, streak: null, iteration: null, replan: null, prev_tier: null, min_tier: a.minTier ?? null, fixed_reason: a.fixedReason ?? null, locked_vendor: null, tests_docs_only: null, changed_lines: null },
+      qset: ROUTER.ROUTING_QSET,
+      jev_model: null,
+      answers: null,
+      answers_received: null,
+      latency_ms: 0,
+      jev_usage: null,
+      policy_version: ROUTER.ROUTING_POLICY.version,
+      trace: { demand: null, tier: null, guards },
+      fixed_choice: fixedChoice,
+      routed: { ...fixedChoice },
+      rules_only: { tier: "fixed", label: "routing error", model: fixedChoice.model, effort: fixedChoice.effort },
+      ran,
+      fallback: "error",
+      caught: true,
+      error_detail: String(err?.message ?? err).slice(0, 300),
+    };
+  };
+  // `git diff --numstat` of a range as IC-5a diffstat rows (a binary file's counts are null).
+  const numstatOf = (dir, range) => {
+    const out = git(dir, ["diff", "--numstat", "--no-renames", "-z", range], { raw: true });
+    const rows = [];
+    for (const rec of out.split("\0")) {
+      if (!rec) continue;
+      const m = /^(\d+|-)\t(\d+|-)\t([\s\S]+)$/.exec(rec);
+      if (!m) throw new Error("unreadable numstat row");
+      rows.push({ path: m[3], added: m[1] === "-" ? null : Number(m[1]), removed: m[2] === "-" ? null : Number(m[2]) });
+    }
+    return rows;
+  };
+  const isTestOrDocsPath = (s, lane, p) => isTestPath(p, laneTestPaths(s, lane)) || DOC_PATH_RE.test(p);
+  // {tests_docs_only, changed_lines} of a diffstat: unknown (null) for an empty one; the line count is unknown with a binary file.
+  const sizeOfDiff = (s, lane, rows) => ({
+    tests_docs_only: rows.length ? rows.every((r) => isTestOrDocsPath(s, lane, r.path)) : null,
+    changed_lines: rows.every((r) => r.added !== null && r.removed !== null) ? rows.reduce((t, r) => t + r.added + r.removed, 0) : null,
+  });
+  // Whether any of `paths` is a protected path of the lane's repo.
+  const touchesProtected = (s, lane, paths) => {
+    const res = laneProtected(s, lane).map((g) => globToRe(g));
+    return paths.some((p) => res.some((re) => re.test(p)));
+  };
+  // The facts every build decision carries (IC-1), except `tests_docs_only` and `changed_lines`, which the caller adds from its own
+  // diff. A protected fact that cannot be read counts as true.
+  const buildFacts = (s, task, lane, { iteration, rows, locked, minTier, fixedReason }) => {
+    let prot = true;
+    try {
+      const names = new Set(taskPaths(task));
+      for (const r of rows) names.add(r.path);
+      prot = touchesProtected(s, lane, [...names]);
+    } catch {
+      prot = true;
+    }
+    let replan = false;
+    try {
+      replan = OR.replanFor(s, task, laneDirOf(s)) != null;
+    } catch {
+      replan = false;
+    }
+    // the task's last executor tier: the stamp of the last executor assignment, so an iteration that ran the fixed
+    // settings (routing off, kill switch, fallback, shadow — no decision or a tier-less one) makes prev_tier null
+    // instead of falling back to an older routed iteration (P-7.8)
+    const last = Array.isArray(task.exec_runs) ? task.exec_runs.at(-1) : null;
+    const prevTier = ROUTER.TIERS.includes(last?.ran_tier) ? last.ran_tier : null;
+    return {
+      protected: prot,
+      streak: OR.reviewStatus(s, task, laneDirOf(s)).streak,
+      iteration,
+      replan,
+      prev_tier: prevTier,
+      min_tier: minTier,
+      fixed_reason: fixedReason,
+      locked_vendor: task.routing_vendor === "claude" || task.routing_vendor === "codex" ? task.routing_vendor : null,
+      tests_docs_only: null,
+      changed_lines: null,
+    };
+  };
+  const flagCount = (lane) => {
+    const fl = lane.facts?.integrity_flags;
+    return (fl?.likely_weakened?.length ?? 0) + (fl?.test_disabled?.length ?? 0);
+  };
+  // The one routing call of an assignment. `a`: {point, role, task, lane, iteration, mode, fixed, fixedReason, minTier, inputs()},
+  // `inputs()` returns {state, facts} and may throw. Returns the decision appended to routing.decisions (the caller's save keeps
+  // it), or null when routing is off (nothing recorded). `decide` is called at most once; any exception becomes the one caught decision.
+  const routeAssignment = (s, a) => {
+    let decision = null;
+    try {
+      const hook = routingTestHook();
+      if (hook === "before_facts") throw new Error("test hook: the routing block threw before its facts");
+      const { state, facts } = a.inputs();
+      decision = ROUTER.decide({
+        state, facts, menu: s.routing.menu, ceiling: s.routing.ceiling ?? null, fixed: a.fixed, mode: s.routing,
+        point: a.point, role: a.role, lane: a.lane.id, task_id: a.task.id, iteration: a.iteration,
+      });
+      if (hook === "after_facts") throw new Error("test hook: the routing block threw after its decision");
+    } catch (err) {
+      decision = caughtRoutingDecision(s, a, err);
+    }
+    if (!decision) return null;
+    try {
+      (s.routing.decisions ??= []).push(decision);
+    } catch {}
+    return decision;
+  };
+  // The settings an executor iteration launches with when the decision does not say: the run's own for its executor's vendor, else the
+  // other vendor's fixed settings (PD-6: BUILD_EFFORT, no model, the advisor only for claude).
+  const executorFixedSettings = (s, vendor) => vendor === s.executor
+    ? { model: s.executor_model ?? null, effort: s.executor_effort ?? null, advisor: s.executor_advisor_model ?? null }
+    : { model: null, effort: BUILD_EFFORT[vendor] ?? null, advisor: vendor === "claude" ? (s.executor_advisor_model ?? null) : null };
+
   tools.assign_lane_iteration = {
     description:
       "Optional executor_timeout_sec overrides this assignment only and requires executor_timeout_reason. Optional operator_note is guidance for this assignment only, persisted in lane.operator_notes and shown to every reviewer and the final report; it exempts no checks. Assign the next execute->check iteration of a picked task. A pending/returned task with no active lane gets a NEW lane (iterations 0, branch spec-ralph/<slug>-<run8>/<task>-l<n>, starting from the task's last_branch when it has one). `iteration` is the lane's run number (the iter-<n> directory). Refuses while an iteration is in flight, while the lane awaits attestation, or when the lane is at lane_iter_cap. A merge-conflict task's lane starts from the integration head and merges the conflicting branch --no-commit. Writes the prompt/checks files and returns the lane-iter command to launch as a background Bash task. When the task holds reproductions (repro_handoff, default true) they go to lane-iter in repros.json (the answer's repros {to_verify, carried, not_kept}): a proposed one is written into the worktree and run on the lane's commit before the executor runs, and is kept (status 'verified') only when it exits non-zero because a test failed (not a timeout, exit 126/127, a runner that found no test, an infrastructure failure, a command naming a missing test file, or no failure output), else removed and 'rejected' with the reason; a verified one is put back when the worktree lacks it and run; the executor's prompt gets a Reproductions section (verified ones as checks it must make pass, rejected ones as findings in prose) and each verified one is a check of the iteration that must pass.",
@@ -4780,13 +4994,57 @@ export function registerImplTools(tools, H) {
         executor_timeout_sec: effectiveTimeout, executor_timeout_reason: lane.executor_timeout_reason,
       });
       task.status = "active";
+      // model routing (plan step 4): one decision per assignment, before the command is built. Off: nothing is recorded and the
+      // settings are today's. Shadow: the decision is recorded and its `ran` is the fixed settings. Live: the command carries `ran`.
+      const fixedExe = executorFixedSettings(s, lane.executor);
+      const routeMode = routingModeNow(s);
+      let launchExe = fixedExe;
+      // the tier this iteration launches at (step 5's prev_tier reads the stamp): null when it runs the fixed
+      // settings — routing off, the kill switch, a fallback or a shadow assignment
+      let launchTier = null;
+      if (routeMode !== "off") {
+        const fixedReason = routingFixedReason(s, "executor", routeMode);
+        const decision = routeAssignment(s, {
+          point: "executor", role: "executor", task, lane, iteration: k, mode: routeMode, fixedReason, minTier: null,
+          fixed: { vendor: lane.executor, model: fixedExe.model, effort: fixedExe.effort, tier: null },
+          inputs: () => {
+            // the previous iteration's numstat (its recorded base and head); the first iteration reads the step's own paths
+            let rows = [];
+            let size = { tests_docs_only: null, changed_lines: null };
+            if (previous > 0) {
+              if (lastResult?.base_sha && lastResult?.head_sha) {
+                rows = numstatOf(repoPath(s, lr), `${lastResult.base_sha}..${lastResult.head_sha}`);
+                size = sizeOfDiff(s, lane, rows);
+              }
+            } else {
+              const own = taskPaths(task);
+              size.tests_docs_only = own.length ? own.every((p) => isTestOrDocsPath(s, lane, p)) : null;
+            }
+            // the lane's diff since the wave base counts for the protected-path fact
+            const since = lane.last_head_sha ?? lane.start_from;
+            const diff = since && laneBase && since !== laneBase ? numstatOf(repoPath(s, lr), `${laneBase}..${since}`) : [];
+            const facts = { ...buildFacts(s, task, lane, { iteration: k, rows: diff, minTier: null, fixedReason }), ...size };
+            const review = OR.reviewStatus(s, task, laneDirOf(s));
+            const state = ROUTER.buildLaneState({
+              task_id: task.id, title: task.title, step_text: task.step_text, files: taskPaths(task), stakes: s.stakes_lines ?? [], role: "executor",
+              iteration: k, reviews: review.records.length, streak: review.streak, integrity_flags: flagCount(lane),
+            }, "executor");
+            return { state, facts };
+          },
+        });
+        if (decision?.ran?.vendor === lane.executor) {
+          launchExe = { ...fixedExe, model: decision.ran.model ?? null, effort: decision.ran.effort ?? null };
+          if (ROUTER.TIERS.includes(decision.ran.tier)) launchTier = decision.ran.tier;
+        }
+      }
+      (task.exec_runs ??= []).push({ ts: assignedAt, iter: k, ran_tier: launchTier });
       const args = [
         "--repo", repoPath(s, lr), "--worktree", lane.worktree, "--branch", lane.branch, "--base", lane.start_from,
         ...(lane.conflict_branch ? ["--conflict-branch", lane.conflict_branch] : []),
         ...(exe ? ["--executor", exe, "--executor-lane", lane.executor] : []),
-        ...(exe && s.executor_model ? ["--executor-model", s.executor_model] : []),
-        ...(exe && s.executor_advisor_model ? ["--executor-advisor-model", s.executor_advisor_model] : []),
-        ...(exe && s.executor_effort ? ["--executor-effort", s.executor_effort] : []),
+        ...(exe && launchExe.model ? ["--executor-model", launchExe.model] : []),
+        ...(exe && launchExe.advisor ? ["--executor-advisor-model", launchExe.advisor] : []),
+        ...(exe && launchExe.effort ? ["--executor-effort", launchExe.effort] : []),
         "--prompt-file", promptFile, "--checks-file", checksFile, "--setup-file", setupFile, "--qa-dir", lane.qa_dir, "--port", String(lane.port),
         ...(useMcp ? ["--qa-mcp-config", mcpFile] : []),
         "--out-dir", outDir, "--iter", String(k),
@@ -5234,12 +5492,52 @@ export function registerImplTools(tools, H) {
         "",
       ].join("\n");
       fs.writeFileSync(promptFile, body);
-      const effort = params.attester === undefined || params.attester === s.attester ? s.attester_effort : null;
+      const ownSettings = params.attester === undefined || params.attester === s.attester;
+      // the fixed settings of this attestation: the run's own for its attester, the other vendor's (PD-6) for a lane whose task runs
+      // on the vendor the run did not name as executor, else none
+      const fixedAtt = ownSettings
+        ? { model: s.attester_model ?? null, effort: s.attester_effort ?? null }
+        : lane.executor !== s.executor ? { model: null, effort: BUILD_EFFORT[H.laneBase(attester)] ?? null } : { model: null, effort: null };
+      // model routing (plan step 4): one decision per assignment, before the command is built (see assign_lane_iteration)
+      const routeMode = routingModeNow(s);
+      let model = fixedAtt.model;
+      let effort = fixedAtt.effort;
+      // the tier this attestation launches at (step 5's lock stamp): null when it runs the fixed settings
+      let attestTier = null;
+      if (routeMode !== "off") {
+        const fixedReason = routingFixedReason(s, "attester", routeMode, task);
+        const minTier = routingMinTier(s, task, "attester");
+        const decision = routeAssignment(s, {
+          point: "attester", role: "attester", task, lane, iteration: lane.iterations, mode: routeMode, fixedReason, minTier,
+          fixed: { vendor: H.laneBase(attester), model: fixedAtt.model, effort: fixedAtt.effort, tier: null },
+          inputs: () => {
+            // PD-5: everything the lane changed that no attestation has covered, from the lane head at its last attested
+            // iteration (else the wave base) to the lane head now
+            const lastAttested = lane.history.findLast((h) => h?.attest !== undefined && typeof h.snapshot === "string");
+            const from = lastAttested?.snapshot ?? waveBase(s, wave, laneRepo(s, lane));
+            const rows = numstatOf(lane.worktree, `${from}..${lane.last_head_sha}`);
+            const size = sizeOfDiff(s, lane, rows);
+            const facts = { ...buildFacts(s, task, lane, { iteration: lane.iterations, rows, minTier, fixedReason }), ...size };
+            const review = OR.reviewStatus(s, task, laneDirOf(s));
+            const state = ROUTER.buildLaneState({
+              task_id: task.id, title: task.title, step_text: task.step_text, files: taskPaths(task), stakes: s.stakes_lines ?? [], role: "attester",
+              iteration: lane.iterations, reviews: review.records.length, streak: review.streak, integrity_flags: flagCount(lane),
+              diffstat: rows, tests_docs_only: size.tests_docs_only,
+            }, "attester");
+            return { state, facts };
+          },
+        });
+        if (decision?.ran?.vendor === H.laneBase(attester)) {
+          model = decision.ran.model ?? null;
+          effort = decision.ran.effort ?? null;
+        }
+        if (ROUTER.TIERS.includes(decision?.ran?.tier)) attestTier = decision.ran.tier;
+      }
       const rexPrefix = REX.laneMetaPrefix({
         outputFile: outFile, tabsRoot: od(s, "rex"), tab: `gate ${s.slug} w${lane.wave}`, label: `${lane.id} attest (${attester})`,
         key: lane.id, run_id: s.run_id, lane: lane.id, kind: "attest",
       });
-      const command = `cd ${H.shq(lane.worktree)} && ${rexPrefix}node ${H.shq(exe)} task --read-only${effort ? ` --effort ${effort}` : ""} "$(cat ${H.shq(promptFile)})" > ${H.shq(outFile)} 2> ${H.shq(errFile)}`;
+      const command = `cd ${H.shq(lane.worktree)} && ${rexPrefix}node ${H.shq(exe)} task --read-only${model ? ` --model ${H.shq(model)}` : ""}${effort ? ` --effort ${effort}` : ""} "$(cat ${H.shq(promptFile)})" > ${H.shq(outFile)} 2> ${H.shq(errFile)}`;
       lane.attest = {
         attempt_id: crypto.randomUUID(),
         lane: attester,
@@ -5252,6 +5550,8 @@ export function registerImplTools(tools, H) {
         command,
         assigned_at: H.nowIso(),
         iteration: lane.iterations,
+        // how this attestation launches (step 5's lock reads it at record time): the tier, null for the fixed settings
+        routing: { tier: attestTier },
         flags,
         // one re-attestation per snapshot for unanswered flags (record_lane_attest)
         flag_misses: reattest ? prev.flag_misses ?? 1 : 0,
@@ -5313,7 +5613,11 @@ export function registerImplTools(tools, H) {
       if (unanswered.length && !(lane.attest.flag_misses >= 1)) {
         lane.attest.flag_misses = 1;
         lane.attest.needs_reattest = unanswered;
-        lane.history.push({ attest_unrecorded: hit[2].toUpperCase(), by: lane.attest.lane, ts: H.nowIso(), snapshot: lane.attest.snapshot, unanswered_flags: unanswered, ...(finishedAt ? { finished_at: finishedAt } : {}) });
+        // the verdict is not recorded on the lane, but the attestation ran and returned it: stamp the task's lock
+        // record, so a fixed-settings PARTIAL/NOT-FIXED holds the re-attestation too (step 5's lock, P-7.7)
+        const attestTs = H.nowIso();
+        (task.attest_runs ??= []).push({ ts: attestTs, verdict: hit[2].toUpperCase(), ran_tier: lane.attest.routing?.tier ?? null });
+        lane.history.push({ attest_unrecorded: hit[2].toUpperCase(), by: lane.attest.lane, ts: attestTs, snapshot: lane.attest.snapshot, unanswered_flags: unanswered, ...(finishedAt ? { finished_at: finishedAt } : {}) });
         H.pushEvent(s, `lane ${lane.id} attestation not recorded: flag(s) ${unanswered.join(", ")} unanswered — re-attest`);
         H.saveRun(s);
         return {
@@ -5370,10 +5674,13 @@ export function registerImplTools(tools, H) {
       lane.attest.flags = flags;
       if (unanswered.length) lane.attest.unanswered_flags = unanswered;
       lane.attest.recorded_at = H.nowIso();
+      // the task's attestation stamps (step 5's lock): the verdict and the tier this attestation launched at
+      // (null for the fixed settings), so attestationLocked(task, mode) reads the task record alone
+      (task.attest_runs ??= []).push({ ts: lane.attest.recorded_at, verdict: stance, ran_tier: lane.attest.routing?.tier ?? null });
       lane.history.push({
         attest: stance,
         by: lane.attest.lane,
-        ts: H.nowIso(),
+        ts: lane.attest.recorded_at,
         snapshot: lane.attest.snapshot,
         ...attestExtra,
         ...(flags.length ? { flags: flags.map((f) => ({ id: f.id, kind: f.kind, file: f.file, answer: f.answer, reason: f.reason })) } : {}),
@@ -5833,6 +6140,39 @@ export function registerImplTools(tools, H) {
       return b === h || git(repoPath(s, id), ["diff", "--numstat", b, h], { allowFail: true }) === "";
     });
 
+  // A gate lane's approved model rides with its effort (as in the review run's own lane tuning); the default roster has none.
+  function gateModelCheck(g) {
+    if (typeof g.model !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,99}$/.test(g.model) || g.model === "default")
+      throw new ToolError(`gate_lanes: model for ${g.lane} must be an explicit model id`);
+    if (g.effort === undefined) throw new ToolError(`gate_lanes: model for ${g.lane} requires explicit effort`);
+  }
+  // The gate facts the review router reads (model-routing plan step 8): {cycle, closing, landed_tasks, gate_scope, diffstat}. They are
+  // written onto the gate run for each cycle before any lane of that cycle can be assigned. `closing` is true when no task is open at
+  // that moment; the diffstat is the numstat of the merged diff (rows only, a binary file's counts null), never a hunk.
+  function gateNumstat(s, wave) {
+    const rows = [];
+    for (const id of repoIds(s)) {
+      const ns = git(repoPath(s, id), ["diff", "--numstat", "--no-renames", "-z", waveBase(s, wave, id), mergedHead(s, wave, id)], { allowFail: true });
+      if (!ns) continue;
+      for (const row of ns.split("\0").filter(Boolean)) {
+        const [a, d, ...rest] = row.split("\t");
+        if (!/^(\d+|-)$/.test(a) || !/^(\d+|-)$/.test(d)) continue;
+        rows.push({ path: `${repoTag(s, id)}${rest.join("\t")}`, added: a === "-" ? null : Number(a), removed: d === "-" ? null : Number(d) });
+      }
+    }
+    return rows;
+  }
+  function gateRoutingFacts(s, wave, cycle, scope) {
+    const landed = [...new Set((wave.merge?.merged ?? []).map((laneId) => s.lanes.find((l) => l.id === laneId)?.task_id).filter(Boolean))];
+    return {
+      cycle,
+      closing: openTasks(s).length === 0,
+      landed_tasks: landed.map((id) => ({ id, title: taskOf(s, id).title })).sort((a, b) => taskNum(a) - taskNum(b)),
+      gate_scope: scope.scope,
+      diffstat: gateNumstat(s, wave),
+    };
+  }
+
   // Light or full gate for this wave. Full whenever there is anything to settle beyond the diff
   // itself (conflicts, protected files) or the diff cannot be measured. Carried findings do not force a
   // full gate: each needs only its FIXED attestation from a lane other than its reporter, which the gate
@@ -6019,7 +6359,14 @@ export function registerImplTools(tools, H) {
         ...extra,
       });
       if (wave.gate_scope?.scope === "none") return noReview({ idempotent: true });
-      if (wave.gate_cycle && s.gate_run_id) return view(H.loadRun(s.gate_run_id), { note: "gate cycle already open for this wave", idempotent: true });
+      if (wave.gate_cycle && s.gate_run_id) {
+        const open = H.loadRun(s.gate_run_id);
+        if (open.gate_routing?.cycle !== open.cycle) {
+          open.gate_routing = gateRoutingFacts(s, wave, open.cycle, wave.gate_scope ?? { scope: "full" });
+          H.saveRun(open);
+        }
+        return view(open, { note: "gate cycle already open for this wave", idempotent: true });
+      }
       if (nothingLanded(s, wave) && !(s.review_policy === "reduced" && !openTasks(s).length)) {
         const gs0 = s.gate_run_id ? H.loadRun(s.gate_run_id) : null;
         const waiting = gs0 ? carriedFindings(s, gs0, gs0.snapshots?.[String(gs0.cycle)] ?? head) : [];
@@ -6037,10 +6384,14 @@ export function registerImplTools(tools, H) {
         let adopted = null;
         const tf = path.join(gateBase, "review-run", "tracker.json");
         if (fs.existsSync(tf)) {
+          let g = null;
           try {
-            const g = JSON.parse(fs.readFileSync(tf, "utf8"));
-            if (g.status === "open" && g.name === `spec-ralph-gate-${s.run_id}`) adopted = g.run_id;
+            g = JSON.parse(fs.readFileSync(tf, "utf8"));
           } catch {}
+          if (g) {
+            H.requireTrackerFormat(g, tf);
+            if (g.status === "open" && g.name === `spec-ralph-gate-${s.run_id}`) adopted = g.run_id;
+          }
         }
         if (adopted) {
           s.gate_run_id = adopted;
@@ -6061,6 +6412,13 @@ export function registerImplTools(tools, H) {
             convergence_check: false,
             review_contract_version: s.review_contract_version ?? 0,
             gate_for: s.run_id,
+            // the build's saved routing (its saved mode, never the kill-switch view: the gate run reads the switch at every assignment)
+            ...(s.routing ? {
+              routing: s.routing.mode,
+              ...(s.routing.menu ? { routing_menu: s.routing.menu } : {}),
+              ...(s.routing.ceiling ? { routing_ceiling: s.routing.ceiling } : {}),
+              routing_stakes: (s.stakes_lines ?? []).join("\n"),
+            } : {}),
             ...(s.runtime ? { runtime: s.runtime } : {}),
             ...(s.experiment ? { experiment_manifest: path.join(s.experiment.root, "manifest.json") } : {}),
           });
@@ -6095,7 +6453,10 @@ export function registerImplTools(tools, H) {
         for (const name of scope.sat_out) H.sitOutLane(gs, name, `sat out: light gate (${scope.why})`);
         H.pushEvent(gs, `wave ${wave.n}: light gate (${scope.why}); sitting out ${scope.sat_out.join(", ")}`);
       }
-      if (updatedTuning || scope.scope === "light") H.saveRun(gs);
+      // the facts the router reads for this cycle, saved on the gate run before the wave records the cycle: no lane of the cycle can be
+      // assigned without them (a closing gate stays fixed)
+      gs.gate_routing = gateRoutingFacts(s, wave, expected, scope);
+      H.saveRun(gs);
       wave.gate_scope = scope;
       H.pushEvent(s, `wave ${wave.n} gate cycle ${expected} ${how} (${scope.scope} gate${scope.why ? `: ${scope.why}` : ""})`);
       H.saveRun(s);
@@ -6563,6 +6924,141 @@ export function registerImplTools(tools, H) {
     ];
   }
 
+  // ---------- routing settings of a run (model-routing plan PD-3, PD-11, PD-12) ----------
+  // Kept below route_wave on purpose: test/refused-state.test.mjs pins the line numbers of that tool's saves.
+
+  // a function declaration: create_impl_run's schema is built above this point
+  function routingSchema() {
+    return {
+      attester_model: { type: "string", description: "companion --model for the attester (default: the companion's own). Sent as --model on every attestation of the run" },
+      routing: { type: "string", enum: ROUTER.MODES, description: "dynamic model and effort routing: off (fixed settings), shadow (decide and record, run the fixed settings) or live (run the routed settings). Default: shadow when TypeSafe is available, else off; a light run records off. SPEC_ROUTING=off turns every decision off at the moment it is made" },
+      routing_menu: { type: "object", description: "the models and efforts routing may pick: {claude: [{tier, model, effort}], codex: [...], executor_vendor: {quick, standard, high}} with a tier list of exactly quick, standard and high for every vendor that can be reached. Default: the menu in server/routing-menu.json. Cannot change on resume" },
+      routing_ceiling: { type: "string", enum: ROUTER.TIERS, description: "the highest tier a routed choice may reach on its own (mandatory minimums such as escalation and floors still win). Default: none. Cannot change on resume" },
+    };
+  }
+  const modelParam = (v, name) => {
+    if (v !== undefined && (typeof v !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._:\/-]{0,99}$/.test(v)))
+      throw new ToolError(`${name} must be a model id (letters, digits, . _ : / -; at most 100 characters)`);
+    return v;
+  };
+  // The routing settings of a create_impl_run call, in two steps so a menu is only ever checked against the vendors the run uses.
+  // routingBase: the mode (resolved here, so a run records it at creation) and the ceiling; the menu is not read yet.
+  // routingMenu: a given menu (through validateMenu), else the default one, against the vendors of the run: its executor, its
+  // attester and every executor_vendor value (`run` resolved to the executor). A fresh run passes its own executor and attester;
+  // a resume passes the saved run's. A refusal names the entry; nothing is created.
+  const routingBase = (params) => {
+    let resolved;
+    try {
+      resolved = ROUTER.resolveMode({ requested: params.routing, light: params.light === true });
+    } catch (err) {
+      throw new ToolError(err.message);
+    }
+    const c = params.routing_ceiling;
+    if (c !== undefined && c !== null && !ROUTER.TIERS.includes(c)) throw new ToolError(`routing_ceiling: ${JSON.stringify(c)} must be one of ${ROUTER.TIERS.join("|")}`);
+    // an explicit shadow or live with no usable TypeSafe keeps the requested mode (each decision then records its own fallback) and
+    // stores why the requests will not be answered
+    let reason = resolved.mode_reason;
+    if (reason === null && resolved.mode !== "off") {
+      const av = jevAvailability();
+      if (!av.available) reason = av.reason;
+    }
+    return { mode: resolved.mode, mode_reason: reason, menu: null, ceiling: c ?? null };
+  };
+  const routingMenu = (given, vendors, executor, ceiling) => {
+    const v = ROUTER.validateMenu(given !== undefined ? given : ROUTER.defaultMenu(), {
+      effortError,
+      ceiling,
+      executor: ["claude", "codex"].includes(executor) ? executor : undefined,
+      vendors: vendors.filter((x) => ["claude", "codex"].includes(x)),
+    });
+    if (!v.ok) throw new ToolError(v.error);
+    return v.menu;
+  };
+  // PD-11: the "Never acceptable" lines of the "## Stakes" section of the approved spec beside the plan (<slug>.md for
+  // <slug>.plan.md), else of the plan's own "## Stakes" section; [] when neither has them. Each line is trimmed.
+  const stakesSection = (text) => {
+    const lines = String(text).split(/\r?\n/);
+    const at = lines.findIndex((l) => l === "## Stakes");
+    if (at < 0) return null;
+    const end = lines.findIndex((l, i) => i > at && /^##\s/.test(l));
+    return lines.slice(at + 1, end < 0 ? undefined : end);
+  };
+  const neverAcceptable = (section) => {
+    const head = section.findIndex((l) => /^\s*[-*]\s+Never acceptable\s*:/i.test(l));
+    if (head < 0) return [];
+    const indent = section[head].match(/^\s*/)[0].length;
+    const out = [];
+    const inline = section[head].replace(/^\s*[-*]\s+Never acceptable\s*:/i, "").trim();
+    if (inline) out.push(inline);
+    for (const l of section.slice(head + 1)) {
+      if (!l.trim()) continue;
+      if (l.match(/^\s*/)[0].length <= indent) break;
+      out.push(l.trim());
+    }
+    return out;
+  };
+  const stakesLines = (planPath, planText) => {
+    const spec = planPath.replace(/\.plan\.md$/i, ".md");
+    let section = null;
+    if (spec !== planPath) {
+      try {
+        section = stakesSection(fs.readFileSync(spec, "utf8")) ?? [];
+      } catch {}
+    }
+    return neverAcceptable(section ?? stakesSection(planText) ?? []);
+  };
+  // what a new run stores (PD-3 routing, the attester's model, the Stakes lines of PD-11)
+  const routingFields = (cfg) => ({
+    attester_model: cfg.attesterModel ?? null,
+    routing: { mode: cfg.routingIn.mode, mode_reason: cfg.routingIn.mode_reason, menu: cfg.routingIn.menu, ceiling: cfg.routingIn.ceiling, policy_version: ROUTER.ROUTING_POLICY.version, decisions: [] },
+    stakes_lines: stakesLines(cfg.planPath, cfg.planText),
+  });
+  // a resume keeps the saved routing settings: a different menu or ceiling is refused
+  // the menu is read against the SAVED run's vendors (its executor and attester), never this call's defaults: any menu that is not
+  // the saved one, valid or not, gets the one refusal
+  const routingResumeCheck = (s, params, cfg) => {
+    if (params.routing_menu !== undefined) {
+      let given = null;
+      try {
+        given = routingMenu(params.routing_menu, [s.attester], s.executor);
+      } catch {}
+      if (!isDeepStrictEqual(given, s.routing?.menu))
+        throw new ToolError("routing_menu cannot change on resume; the run keeps its saved routing settings (start a new run to change the menu)");
+    }
+    if (params.routing_ceiling !== undefined && cfg.routingIn.ceiling !== (s.routing?.ceiling ?? null))
+      throw new ToolError("routing_ceiling cannot change on resume; the run keeps its saved routing settings (start a new run to change the ceiling)");
+  };
+  // what status and the create result show: the mode the kill switch leaves in force (PD-12), the saved menu and ceiling
+  const routingView = (s) => ({ ...ROUTER.effectiveMode(s.routing), menu: s.routing?.menu ?? null, ceiling: s.routing?.ceiling ?? null });
+  // The decisions of a build for the report and status: its executor and attester decisions and, from the gate run, its gate ones.
+  const routingDecisionsOf = (s) => {
+    const own = Array.isArray(s.routing?.decisions) ? s.routing.decisions : [];
+    let gate = [];
+    if (s.gate_run_id) {
+      try {
+        const g = H.loadRun(s.gate_run_id);
+        gate = Array.isArray(g.routing?.decisions) ? g.routing.decisions.filter((d) => d?.point === "gate") : [];
+      } catch { /* an unreadable gate run adds no gate decisions */ }
+    }
+    return [...own.filter((d) => d?.point === "executor" || d?.point === "attester"), ...gate];
+  };
+  const routingSummaryOf = (s) => ROUTER.summarizeByPoint(routingDecisionsOf(s));
+  // the `## Routing` section of the report: one row per decision point, then the vendor picks
+  const routingReportLines = (s) => {
+    const rows = routingSummaryOf(s);
+    const pairs = (o) => { const e = Object.entries(o).sort(([x], [y]) => x.localeCompare(y)); return e.length ? e.map(([k, n]) => `${k} ${n}`).join(", ") : "0"; };
+    const num = (v) => (v === null || v === undefined ? "-" : String(v));
+    const out = ["", "## Routing", "",
+      "| point | decisions | fixed arm | rules-only quick/standard/high/fixed | routed quick/standard/high | fallbacks | fixed | escalations | floors | requests | latency median ms | latency max ms |",
+      "|---|---|---|---|---|---|---|---|---|---|---|---|"];
+    for (const point of ROUTER.SUMMARY_POINTS) {
+      const r = rows[point];
+      out.push(`| ${point} | ${r.decisions} | ${r.fixed_arm} | ${r.rules_only.quick}/${r.rules_only.standard}/${r.rules_only.high}/${r.rules_only.fixed} | ${r.routed.quick}/${r.routed.standard}/${r.routed.high} | ${pairs(r.fallbacks)} | ${r.fixed} | ${r.escalations} | ${r.floors} | ${r.requests} | ${num(r.latency_median_ms)} | ${num(r.latency_max_ms)} |`);
+    }
+    out.push("", `Vendor picks: ${ROUTER.vendorPicks(routingDecisionsOf(s))}`);
+    return out;
+  };
+
   tools.impl_status = {
     description:
       "Read-only board of an implementation run: tasks (with depends_on, finding_ids, any resolution: {kind, by_task, reason, handed: what the task held when it was closed and where that went, held_by: the task, run or waived holding it now} and, for a task closed in favour of another, resolved_to {task_id, status, state}: that holder), unverified (what changed after the latest recorded merge was assigned: tasks resolved, regression checks added; `complete` is refused until a merge has run with it), run_checks (acceptance checks of tasks resolved on_base: every merge runs them), waived_checks, lanes (with process liveness), waves (merge_only marks a wave without lanes, verify says why it verifies; gate.no_review marks a gate recorded without a review), and next[] hints. While the run is open next[] always names a call the server accepts as written; `record_lane_attest L-n (after the attester finishes)` only while a review assigned on the lane's current head is unrecorded. Also: routing hints start with the exact call (route_wave {run_id, candidates: [the tasks that can start now]}); while a done branch waits to merge after failing without a conflict, or no task is open and the run is unverified, next[0] is the exact route_wave call with candidates []; close_impl_run outcome=complete is offered exactly when it would be accepted; when nothing can be routed or verified and the run is not complete it names what holds it (a HELD gate to settle and record again, a merge that needs a proposal). A lane in 'running' is reported 'interrupted' only when both its lane-iter group and its executor's detached group are gone (start-time checked against pid reuse) and no result.json exists; 'starting' covers the first two minutes after assignment. Orchestration fields: replan [{task, streak, findings: [{lane, iter, verdict, reviewed_sha, summary, output_file}], instruction}] lists the open tasks whose reviews in a row that found defects (PARTIAL or NOT-FIXED since the last FIXED, across lanes) reached replan_after (default 2; 0 = off); tasks[].review {streak, max_streak, replan?, findings: [{id: '<lane>#<iter>', verdict, status: fixed|still_broken|not_checked|no_answer|latest}], standing: [ids not fixed]} says which earlier findings still stand (the attester's PRIOR lines decide); ready_time {source, total_wall_minutes, worker_minutes, ready_minutes: {orchestrator, paused, decision}, other_minutes, open, longest[3]}; pause {since, reason, by} | null (pause_impl_run / unpause_impl_run; while paused next[] leads with the unpause call and the assign_* tools refuse); unattended (set_unattended); next_actions [{tool, args, mechanical, why}], one per next[] hint that names a call (a bare wait has none): mechanical true = no judgement needed, false = a decision or model work (a gate, a replan, a proposal, a remote hold, a pause, the close). Facts for a dispatcher (bin/dispatch.mjs): output_dir, plan_path, repo (null for a workspace run), lanes[].attest {output_file, assigned_at, command}, lanes[].launch {command, assigned_at} (the iteration assigned last while the lane runs), waves[].merge_assigned {out_dir, result_path, assigned_at, command}: a command is there so a dispatcher can launch a worker that a headless decider session assigned and did not start.",
@@ -6581,6 +7077,7 @@ export function registerImplTools(tools, H) {
         abort_reason: s.abort_reason ?? null,
         unattended: s.unattended === true,
         ...(s.unattended_note ? { unattended_note: s.unattended_note } : {}),
+        routing: { ...routingView(s), summary: routingSummaryOf(s) },
         // where this run keeps its lane, wave and gate output (a dispatcher keeps its lock, log and stop file there)
         revision: s.revision ?? 0,
         output_dir: od(s),
@@ -7104,6 +7601,7 @@ export function registerImplTools(tools, H) {
     md.push("", "## Gate cycles", "");
     for (const w of s.waves)
       if (w.gate) md.push(`- wave ${w.n}${w.gate.no_review ? `: no review (${w.gate.no_review})` : ` / cycle ${w.gate.cycle}`}: ${w.gate.status}${w.gate.unresolved?.length ? ` — unresolved: ${w.gate.unresolved.join("; ")}` : ""}`);
+    if (s.routing) md.push(...routingReportLines(s));
     const open = s.tasks.filter((t) => t.status !== "done" && t.status !== "skipped");
     md.push("", "## Unresolved items", "");
     if (!open.length) md.push("none");

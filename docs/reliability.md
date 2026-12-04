@@ -51,7 +51,7 @@ If Jev is skipped (including when TypeSafe is not configured, where a heuristic 
 
 ## Reproductions, replan signal, pause and ready time (unreleased, tracker 1.15.0)
 
-These four features are on by default and add no required argument. A tracker written before them loads with the defaults and is adopted by its next event.
+These four features are on by default and add no required argument. A tracker of the same `tracker_format` written before them loads with the defaults and is adopted by its next event.
 
 **Reproductions (`repro_handoff`, default true).** `record_lane_attest` parses the `REPRO R-n:` / `FILE:` / `CMD:` blocks and the fenced file of a PARTIAL or NOT-FIXED output, tolerantly (list markers, bold or backticks around keys, CRLF, a language tag or longer fence), and never refuses a verdict over them. A FIXED verdict stores nothing. Each kept block becomes `task.repros[]`, on the task so it survives a returned lane: `id` (unique per task, renumbered on a collision), `from_lane`, `from_iter`, `reviewed_sha`, `by`, `behaviour`, `file`, `cmd`, `content_sha256`, `content_file` (the file's text lives beside the run's output, never in `tracker.json`) and `status`. At most 5 are kept per attestation, at most 100 KB per file. A block is dropped with a note when its `FILE` is not a plain relative path to a new test file (it must match the run's test paths, stay out of `## Protected paths` and not exist at the reviewed commit), when its `CMD` is not one line naming that file, when the file is already a reproduction of the task, or when the block is malformed. The answer's `repros {stored, notes, then}` says what was kept.
 
