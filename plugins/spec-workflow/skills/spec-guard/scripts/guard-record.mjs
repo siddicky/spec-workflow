@@ -21,11 +21,15 @@
 //     JSON.stringify({property: <Property.md sha256>, rules: [[name, <full definition sha256>], ...] sorted by name}). When the
 //     baseline (the property_approval of the latest non-blocked attempt that has one, else the earliest credited pass) has another
 //     token, the attempt is blocked `property changed; not approved (approve with --approve-property <token>)` and the checker is
-//     not run. --approve-property <token> must equal the current token (else refused, nothing written); it records
+//     not run. --approve-property <token> is checked on every covered guard: it must equal the current token (else refused, nothing written,
+//     whether or not the property changed or a baseline exists); it records
 //     result.json.property_approval, which is the baseline from then on. A guard with no coverage anywhere is not checked for it.
 //     A Coverage.json in <model-dir> (guard-maintain.mjs) is read with the model: its drift report decides `stale`, and
 //     result.json.coverage records its state ({repos, items}), the report lines and the new writers (null without Coverage.json).
 //     <fix-slug> defaults to <slug>-ki-<n>. The checker runs with pin id P-<n>.1 on <model-dir> as given.
+//     The model dir is read once, into a snapshot (the digest, the content check, the token, the config hashes); the coverage and
+//     the checker read a recorder-owned copy of the snapshot (guard-model-* under TMPDIR, removed when the recording ends), and
+//     the runner's output names <model-dir> in place of the copy.
 //
 // Result of an attempt (exit code):
 //   pass     the checker is pinned, the model, revision and runner evidence agree, the runner said holds           0
@@ -46,6 +50,7 @@
 // replaces the clock for the attempt id only, and only when TLC_CMD is set (custom mode, which is never credited).
 import crypto from "node:crypto";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
@@ -245,13 +250,13 @@ export function approvalToken(propertySha, rules) {
 
 const invariantNames = (cfgText) => cfgDirectives(cfgText).filter((d) => d.kw === "INVARIANT" || d.kw === "INVARIANTS").flatMap((d) => d.names);
 
-function modelWords(modelDir) {
-  const cfg = readModelFile(modelDir, "Normal.cfg", "utf8");
+function modelWords(snap) {
+  const cfg = snap.text("Normal.cfg");
   const dirs = cfgDirectives(cfg);
   const names = invariantNames(cfg);
   // the bounds: every directive of Normal.cfg that is not a rule and not the spec wiring
   const bounds = dirs.filter((d) => /^CONSTANTS?$|^CONSTRAINTS?$|^ACTION_CONSTRAINTS?$/.test(d.kw)).flatMap((d) => d.lines);
-  const tla = readModelFile(modelDir, "Rules.tla", "utf8").split(/\r?\n/);
+  const tla = snap.text("Rules.tla").split(/\r?\n/);
   const rules = names.map((name) => {
     const body = ruleDefinition(tla, name);
     return body ? `${name}: ${body.map((l) => l.trim()).join(" ")}` : name;
@@ -369,8 +374,57 @@ const defuse = (text) => String(text).split("\n").map((l) => (/^(<!-- guard:|## 
 
 const shown = (v, none = "none") => (v === null || v === undefined || v === "" ? none : inline(v));
 
+// What a result calls for, one line of the section: drift in the verified code is not a defect (re-verify it), a counterexample is
+// (fix spec); every other outcome asks for nothing. The fix slug defaults to <slug>-ki-<n>, as the recorder's main does.
+function dispositionOf(id, last, fixSlug) {
+  if (last.outcome === "stale") return `verification drift; next: /spec-guard ${shown(last.slug, "(none recorded)")} --maintain`;
+  if (last.outcome === "failed") {
+    const n = /^KI-(\d+)$/.exec(id)?.[1];
+    return `product defect; next: fix spec ${fixSlug ?? `${shown(last.slug, "(none recorded)")}-ki-${n ?? "?"}`} through /spec-flow`;
+  }
+  return "none";
+}
+
+// The evidence classes of an attempt, three lines under `- Evidence classes:`. The model checker's class follows the outcome: only a
+// pass is `model checked`, so a stale or drifted attempt never is. The replay's class is read defensively from result.json.replay
+// (written by a later step); no implementation verifier exists, so that class is always unavailable.
+// Drift in recorded coverage, as the recorder itself decides `stale` (any coverage report line): a tracked item with a non-null
+// drift, a non-empty report or a non-empty new_writers. Defensive: coverage may be null or malformed.
+function coverageShowsDrift(coverage) {
+  if (!coverage || typeof coverage !== "object") return false;
+  const nonEmpty = (v) => Array.isArray(v) && v.length > 0;
+  if (nonEmpty(coverage.report) || nonEmpty(coverage.new_writers)) return true;
+  return Array.isArray(coverage.items) && coverage.items.some((i) => i && typeof i === "object" && i.drift !== null && i.drift !== undefined);
+}
+function checkerClass(attempt) {
+  if (attempt.outcome === "pass") {
+    if (attempt.coverage === null || attempt.coverage === undefined) return "model checked (coverage: none declared; drift not detected)";
+    return coverageShowsDrift(attempt.coverage) ? "stale" : "model checked";
+  }
+  if (attempt.outcome === "failed") return "violated";
+  if (attempt.outcome === "blocked") return "blocked";
+  if (attempt.outcome === "stale") return "stale";
+  return "blocked";
+}
+function replayClass(replay) {
+  if (replay === null || replay === undefined || typeof replay !== "object") return "not run";
+  const commit = typeof replay.commit === "string" && replay.commit ? inline(replay.commit.slice(0, 8)) : "unknown commit";
+  if (replay.verdict === "not reproduced") return `empirically tested (no violation reproduced at ${commit})`;
+  if (replay.verdict === "reproduced") return `violated (reproduced at ${commit})`;
+  if (replay.verdict === "inconclusive") return `inconclusive (${shown(replay.why, "no reason recorded")})`;
+  return "not run";
+}
+function evidenceClassLines(attempt) {
+  return [
+    "- Evidence classes:",
+    `  - model checker: ${checkerClass(attempt)}`,
+    `  - counterexample replay: ${replayClass(attempt.replay)}`,
+    "  - implementation verifier: unavailable (no implementation verifier configured)",
+  ];
+}
+
 // the entry's section from its attempts (oldest first); the latest attempt is the current result
-export function renderSection(id, attempts) {
+export function renderSection(id, attempts, fixSlug) {
   const last = attempts[attempts.length - 1];
   const out = [markerLine(id, "begin"), `## ${id}`, `- Entry: ${id}`, `- Property: ${shown(obj(last.property).sentence, "(none recorded)")}`];
   const rules = list(last.rule_text).map(inline);
@@ -380,6 +434,8 @@ export function renderSection(id, attempts) {
   out.push("- Checks: safety invariant(s) within the stated bounds; a pass does not establish liveness");
   out.push(`- Current result: ${last.outcome}`);
   if (last.outcome === "blocked" || last.outcome === "stale") out.push(`- Reason: ${shown(last.reason, "(none recorded)")}`);
+  out.push(`- Disposition: ${dispositionOf(id, last, fixSlug)}`);
+  out.push(...evidenceClassLines(last));
   out.push(`- Date: ${shown(last.date, "unknown")}`);
   out.push("- Binding:");
   const repos = list(last.repos).map(obj);
@@ -717,9 +773,6 @@ const errText = (err) => err?.message ?? err?.code ?? String(err);
 // the meaning "missing" that each input already has.
 const unreadable = (name, err) => `${name} cannot be read: ${err?.code ?? errText(err)}`;
 class InputUnreadable extends Error {}
-const readModelFile = (modelDir, name, encoding) => {
-  try { return fs.readFileSync(path.join(modelDir, name), encoding); } catch (err) { throw new InputUnreadable(unreadable(name, err)); }
-};
 const writeNew = (file, data) => fs.writeFileSync(file, data, { flag: "wx" });
 
 // ---- the model: content and digest ----
@@ -739,16 +792,23 @@ const readIfPresent = (file) => { try { return fs.readFileSync(file, "utf8"); } 
 // with sha256 null, which checkModel blocks.
 // Outside strict mode a read error never throws: the entry (a file, or a dir whose listing failed; "." is the model dir itself) is
 // listed with sha256 null and its error code as `unreadable`, which checkModel blocks. Strict mode (the guarded region) throws.
-function digestDir(dir, strict = false) {
-  const out = [];
+// walkModel also keeps what it read: `bytes` maps each readable entry's path to its bytes (a symlink to a regular file keeps its
+// target's bytes), and `special` lists every entry that is neither a regular file, a directory nor a symlink (a fifo, a socket),
+// which is never opened, and `dirs` lists every directory (an empty one, or one whose listing failed, too). digestDir is the listing alone.
+function walkModel(dir, strict = false) {
+  const entries = [];
+  const bytes = new Map();
+  const special = [];
+  const dirs = [];   // every directory met below the model dir, an empty or unlistable one too: the copy must hold them all
   const fault = (r, err) => {
     if (strict) throw err;
-    out.push({ path: r, sha256: null, unreadable: err?.code ?? errText(err) });
+    entries.push({ path: r, sha256: null, unreadable: err?.code ?? errText(err) });
   };
   const walk = (rel) => {
-    let entries;
-    try { entries = fs.readdirSync(path.join(dir, rel), { withFileTypes: true }); } catch (err) { fault(rel || ".", err); return; }
-    for (const e of entries) {
+    let list;
+    if (rel) dirs.push(rel);
+    try { list = fs.readdirSync(path.join(dir, rel), { withFileTypes: true }); } catch (err) { fault(rel || ".", err); return; }
+    for (const e of list) {
       const r = rel ? `${rel}/${e.name}` : e.name;
       const full = path.join(dir, r);
       try {
@@ -757,14 +817,90 @@ function digestDir(dir, strict = false) {
           // a link loop (ELOOP) is a link that does not resolve, like a dangling one; any other stat error is unreadable
           let target = false;
           try { target = isFile(full, true); } catch (err) { if (strict || err?.code !== "ELOOP") throw err; }
-          out.push({ path: r, sha256: target ? sha256(fs.readFileSync(full)) : null, link });
+          let hash = null;
+          if (target) { const b = fs.readFileSync(full); bytes.set(r, b); hash = sha256(b); }
+          entries.push({ path: r, sha256: hash, link });
         } else if (e.isDirectory()) walk(r);
-        else if (e.isFile()) out.push({ path: r, sha256: sha256(fs.readFileSync(full)) });
+        else if (e.isFile()) { const b = fs.readFileSync(full); bytes.set(r, b); entries.push({ path: r, sha256: sha256(b) }); }
+        else special.push(r);
       } catch (err) { fault(r, err); }
     }
   };
   walk("");
-  return out.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  entries.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  special.sort();
+  dirs.sort();
+  return { entries, bytes, special, dirs };
+}
+const digestDir = (dir, strict = false) => walkModel(dir, strict).entries;
+
+// The model snapshot (F-010): the one read of the model dir a recording makes, before the lock. Everything the recording says about
+// the model (the content check, the token, the words, the digest, the config hashes) and everything it later reads of it (the
+// coverage, the checker, the review) comes from these bytes or from the copy written from them, never from the live dir again.
+// `entries` is the digestDir listing, `bytes` the readable entries' contents, `special` the entries that are not regular.
+function snapshotModel(dir) {
+  // whether the model dir is a directory is decided here, once: "found", "missing", or the read error that is not absence
+  let state = "found";
+  try { if (!(statOrNull(dir)?.isDirectory() ?? false)) state = "missing"; } catch (err) { state = { error: err }; }
+  const snap = state === "found" ? walkModel(dir) : { entries: [], bytes: new Map(), special: [], dirs: [] };
+  snap.dirState = state;
+  snap.entry = (name) => snap.entries.find((e) => e.path === name) ?? null;
+  snap.text = (name) => snap.bytes.get(name).toString("utf8");
+  return snap;
+}
+
+// the sha256 of Normal.cfg and each Broken*.cfg of the snapshot (null for an entry the snapshot could not read)
+function snapshotConfigs(snap) {
+  const out = {};
+  for (const e of snap.entries) {
+    if (e.path.includes("/") || !(e.path === "Normal.cfg" || /^Broken.*\.cfg$/.test(e.path))) continue;
+    if (e.sha256 === null && !e.unreadable) continue;   // a link that does not resolve is not a config
+    out[e.path] = e.sha256;
+  }
+  return out;
+}
+
+// The recorder's own copy of the snapshot: a fresh directory holding every directory of the snapshot (an empty one too: a directory
+// named Coverage.json must read as EISDIR from the copy, as it does live), each readable file's snapshot bytes at its relative path
+// and every symlink recreated with its link text (the runner refuses symlinked model inputs, so they must stay links). A fifo or
+// socket is never copied (it is never opened). Returns its path.
+function writeModelCopy(snap) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "guard-model-"));
+  try {
+    for (const d of snap.dirs) fs.mkdirSync(path.join(dir, d), { recursive: true });
+    for (const e of snap.entries) {
+      if (e.path === "." || (e.sha256 === null && e.link === undefined)) continue;   // an unreadable entry is not copied
+      const dest = path.join(dir, e.path);
+      fs.mkdirSync(path.dirname(dest), { recursive: true });
+      if (e.link !== undefined) fs.symlinkSync(e.link, dest);
+      else fs.writeFileSync(dest, snap.bytes.get(e.path));
+    }
+  } catch (err) {
+    removeModelCopy(dir);
+    throw err;
+  }
+  return dir;
+}
+// one retry: a transient error (EBUSY, EIO) on the first removal must not leave the copy behind (P-2.9)
+function removeModelCopy(dir) {
+  try { fs.rmSync(dir, { recursive: true, force: true }); return; } catch { /* retried once below */ }
+  try { fs.rmSync(dir, { recursive: true, force: true }); } catch (err) {
+    console.error(`guard-record: the model copy ${dir} cannot be removed: ${errText(err)}`);
+  }
+}
+
+// buf with every occurrence of the text `from` replaced by `to` (bytes; the rest is untouched)
+function replaceText(buf, from, to) {
+  const a = Buffer.from(from);
+  const b = Buffer.from(to);
+  const parts = [];
+  let at = 0;
+  for (let i = buf.indexOf(a, at); i >= 0; i = buf.indexOf(a, at)) {
+    parts.push(buf.subarray(at, i), b);
+    at = i + a.length;
+  }
+  parts.push(buf.subarray(at));
+  return Buffer.concat(parts);
 }
 
 // Property.md: the rule sentence, Bounds, Assumptions, and the names on its Rules: line
@@ -783,35 +919,38 @@ function parseProperty(text) {
 }
 
 // the content check of the model dir: { reason } when blocked, else { names, property }
-function checkModel(modelDir) {
-  try { return checkModelContent(modelDir); } catch (err) {
+function checkModel(modelDir, snap) {
+  try { return checkModelContent(modelDir, snap); } catch (err) {
     if (err instanceof InputUnreadable) return { reason: err.message, unreadable: true };
     throw err;
   }
 }
-// a stat that fails for any reason but absence is an unreadable input, never "not found"
-const probe = (name, f, kind) => {
-  try { return statOrNull(f)?.[kind]() ?? false; } catch (err) { throw new InputUnreadable(unreadable(name, err)); }
-};
-function checkModelContent(modelDir) {
-  if (!probe(`model directory ${modelDir}`, modelDir, "isDirectory")) return { reason: `model directory ${modelDir} not found` };
-  const digest = digestDir(modelDir);
+// the content check reads the snapshot (the one read of the model dir), never the live dir again
+function checkModelContent(modelDir, snap) {
+  if (snap.dirState?.error) throw new InputUnreadable(unreadable(`model directory ${modelDir}`, snap.dirState.error));
+  if (snap.dirState !== "found") return { reason: `model directory ${modelDir} not found` };
+  const digest = snap.entries;
   const bad = digest.find((e) => e.unreadable);
   if (bad) return { reason: `${bad.path === "." ? `model directory ${modelDir}` : bad.path} cannot be read: ${bad.unreadable}`, unreadable: true };
+  if (snap.special.length) return { reason: `model entry ${snap.special[0]} is not a regular file` };
+  // Coverage.json and Review.md are read from the recorder's copy: a link there would lead the read to live bytes (review F-022)
+  for (const f of ["Coverage.json", "Review.md"]) {
+    if (snap.entry(f)?.link !== undefined) return { reason: `${f} is a symlink`, linked: f };
+  }
   for (const f of ["Rules.tla", "Normal.cfg", "Broken.cfg", "Property.md"]) {
-    if (!probe(f, path.join(modelDir, f), "isFile")) return { reason: `${f} not found in the model directory` };
+    if (!(snap.entry(f)?.sha256)) return { reason: `${f} not found in the model directory` };
   }
   const unresolved = digest.find((e) => e.sha256 === null);
   if (unresolved) return { reason: `model entry ${unresolved.path} is a symlink that does not resolve to a regular file` };
-  const names = invariantNames(readModelFile(modelDir, "Normal.cfg", "utf8"));
-  const propText = readModelFile(modelDir, "Property.md");
+  const names = invariantNames(snap.text("Normal.cfg"));
+  const propText = snap.bytes.get("Property.md");
   const prop = parseProperty(propText.toString("utf8"));
   for (const r of prop.rules) if (!names.includes(r)) return { reason: `Property.md names ${r}, which Normal.cfg does not list` };
   for (const r of names) if (!prop.rules.includes(r)) return { reason: `Normal.cfg names ${r}, which Property.md does not list` };
   if (!prop.sentence) return { reason: "Property.md lacks sentence" };
   if (!prop.bounds) return { reason: "Property.md lacks Bounds" };
   if (!prop.assumptions) return { reason: "Property.md lacks Assumptions" };
-  const tla = readModelFile(modelDir, "Rules.tla", "utf8").split(/\r?\n/);
+  const tla = snap.text("Rules.tla").split(/\r?\n/);
   const rules = [];
   const fullRules = [];
   for (const name of names) {
@@ -824,20 +963,6 @@ function checkModelContent(modelDir) {
   // fullRules is kept beside the property: it enters result.json only for a guard with coverage (the property approval)
   return { names, property: { sha256: sha256(propText), sentence: prop.sentence, rules }, fullRules };
 }
-
-// Only called inside the guarded region: no stat or read error is swallowed, except on an attempt already blocked because an input
-// cannot be read: there a config that cannot be read is recorded with hash null and the input's reason stands alone.
-const configHashes = (modelDir, strict = true) => {
-  const out = {};
-  const tolerate = (fn, fallback) => { try { return fn(); } catch (err) { if (strict) throw err; return fallback; } };
-  if (!tolerate(() => isDir(modelDir, true), false)) return out;
-  for (const f of tolerate(() => fs.readdirSync(modelDir), []).sort()) {
-    if ((f === "Normal.cfg" || /^Broken.*\.cfg$/.test(f)) && tolerate(() => isFile(path.join(modelDir, f), true), false)) {
-      out[f] = tolerate(() => sha256(fs.readFileSync(path.join(modelDir, f))), null);
-    }
-  }
-  return out;
-};
 
 // ---- the revision: the checkout against the build's final head, per repo ----
 const git = (cwd, args) => spawnSync("git", args, { cwd, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
@@ -1119,7 +1244,15 @@ function commitRunRepos(specsDir, commits) {
 // ---- main ----
 const emptyIdentity = { mode: null, jar_sha256: null, pinned: false, tla2tools: null, runtime: null };
 
+// One recording. The recorder's copy of the model snapshot (written in `record`) is removed here whatever the outcome.
 function main(argv) {
+  const own = { copyDir: null };
+  try { return record(argv, own); } finally {
+    if (own.copyDir !== null) removeModelCopy(own.copyDir);
+  }
+}
+
+function record(argv, own) {
   const { specsDir, slug, id, modelDir, trackerFile, fixArg, commits, options } = parseArgs(argv);
   const km = /^KI-(\d+)$/.exec(id);
   if (!km) refuse(`not a known-issue id: ${id}`);
@@ -1154,33 +1287,35 @@ function main(argv) {
   // the write-ahead), so the revision's specs_changes list what the checkout held before this recording
   // an input that cannot be read (the tracker or the spec here; a model file in model.reason) blocks the attempt with its reason
   const inputReason = run.unreadable ?? kiReason;
-  let model = checkModel(modelDir);
+  // The model dir is read once, here (F-010): the content check, the token, the words, the digest and the config hashes come from the
+  // snapshot, and everything read of the model later (the coverage, the checker) from the recorder's copy of the snapshot.
+  const snap = snapshotModel(modelDir);   // never throws: an unreadable entry is listed as such
+  seamStep("after-model-snapshot");
+  const copyDir = writeModelCopy(snap);
+  own.copyDir = copyDir;
+  const model = checkModel(modelDir, snap);
   const revision = checkRevision(run);
-  const modelBefore = isDir(modelDir) ? digestDir(modelDir) : [];   // never throws: an unreadable entry is listed as such
-  let words = { rules: [], bounds: [] };
-  if (!model.reason) {
-    try { words = modelWords(modelDir); } catch (err) {
-      if (!(err instanceof InputUnreadable)) throw err;
-      model = { reason: err.message, unreadable: true };
-    }
-  }
-  // 1b. the coverage (Coverage.json in the model dir, model content): read-only, before the lock
-  const coverage = coverageOf(modelDir, model, revision, inputReason);
-  // --approve-property names the property it approves: on a guard with coverage (Coverage.json, or coverage in its history) whose
-  // property changed against its baseline (the history read here without the lock), a token other than the current one is refused
-  // before anything is written. A guard with no coverage anywhere is not checked for a property change: the option changes nothing.
+  const modelBefore = snap.entries;
+  const words = model.reason ? { rules: [], bounds: [] } : modelWords(snap);
+  // 1b. the coverage (Coverage.json in the model copy, model content): read-only, before the lock
+  const coverage = coverageOf(copyDir, model, revision, inputReason, snap);
+  // --approve-property names the property it approves: on a covered guard (Coverage.json in the model dir, or a readable history with
+  // an attempt that recorded coverage), a token other than the current one is refused before anything is written, whatever the
+  // baseline says (also with no baseline). A history that cannot be read counts as uncovered here when Coverage.json is absent (the
+  // attempt is then blocked by the history fault). A guard with no coverage anywhere is not checked: the option changes nothing.
   const currentToken = model.reason ? null : propertyTokens(model).full;
-  const changedBefore = () => {
+  const covered = () => {
+    if (!coverage.absent) return true;
     let earlier;
     try { earlier = readAttempts(entryDir, slug, id); } catch { return false; }
-    return (!coverage.absent || lastCovered(earlier) !== null) && propertyChanged(earlier, model);
+    return lastCovered(earlier) !== null;
   };
-  if (options.approveProperty !== null && currentToken !== null && options.approveProperty !== currentToken && changedBefore()) {
+  if (options.approveProperty !== null && currentToken !== null && options.approveProperty !== currentToken && covered()) {
     refuse(`--approve-property ${options.approveProperty.slice(0, 8)} does not match the current property ${currentToken.slice(0, 8)}`);
   }
   // an input already found unreadable (the tracker, the spec, the known-issues file, the workspace marker or a model file) blocks the
   // attempt with its read error; whether Coverage.json is truly absent is then not the question, so it is never a refusal here
-  if (options.check && coverage.absent && !inputReason && !model.unreadable) {
+  if (options.check && coverage.absent && !coverage.linked && !inputReason && !model.unreadable) {
     // a recheck needs a registry, or an earlier attempt that recorded one (then the attempt is blocked, below). A history that
     // cannot be read in full (the entry dir, or an attempt's result.json that is there but unreadable) may hold that attempt: it is
     // never a refusal, the recording goes on and is blocked with the read error (historyFault, below)
@@ -1371,12 +1506,7 @@ function main(argv) {
       const was = outcome === "blocked" || outcome === "stale" ? reason : null;
       reason = was ? `${why}; ${was}` : parsed?.outcome_line ? `${why}; the checker's own line was: ${parsed.outcome_line}` : why;
       outcome = "blocked";
-      if (configs === null) {
-        try { configs = configHashes(modelDir); } catch (cerr) {
-          configs = {};
-          if (!reason.includes(errText(cerr))) reason = `${reason}; the config hashes cannot be read: ${errText(cerr)}`;
-        }
-      }
+      if (configs === null) configs = snapshotConfigs(snap);
       console.error(`guard-record: ${id} blocked: ${reason}`);
       // The invariant: the Status is never `guarded` over a non-pass result. Whatever the error was and wherever it came from, if the
       // known-issues file now reads `guarded`, the demoted Status is written FIRST; result.json is rewritten as blocked only after
@@ -1426,11 +1556,13 @@ function main(argv) {
       if (!blockedBefore && !model.reason && !coverage.reason && !drifted && !propertyReason) {
         const evDir = path.resolve(attemptDir, "tlc");
         fs.mkdirSync(evDir);
-        const r = spawnSync("sh", [RUNNER, pin, modelDir], { encoding: "buffer", maxBuffer: 256 * 1024 * 1024, env: { ...process.env, TLC_EVIDENCE_DIR: evDir } });
+        // the checker runs on the recorder's copy of the snapshot; its output names the copy, which is replaced by the model-dir
+        // argument before the output is saved or parsed, so the saved files read as a run on the live dir (review F-049)
+        const r = spawnSync("sh", [RUNNER, pin, copyDir], { encoding: "buffer", maxBuffer: 256 * 1024 * 1024, env: { ...process.env, TLC_EVIDENCE_DIR: evDir } });
         if (r.error) throw r.error;
-        const stdout = r.stdout ?? Buffer.alloc(0);
+        const stdout = replaceText(r.stdout ?? Buffer.alloc(0), copyDir, modelDir);
         writeNew(path.join(attemptDir, "runner.stdout"), stdout);
-        writeNew(path.join(attemptDir, "runner.stderr"), r.stderr ?? Buffer.alloc(0));
+        writeNew(path.join(attemptDir, "runner.stderr"), replaceText(r.stderr ?? Buffer.alloc(0), copyDir, modelDir));
         runner = { status: r.status, signal: r.signal };
         writeNew(path.join(attemptDir, "runner.json"), `${JSON.stringify(runner)}\n`);
         parsed = parseRun(stdout, pin);
@@ -1438,6 +1570,7 @@ function main(argv) {
         const chk = checkRunner({ stdout, status: r.status, signal: r.signal }, pin, evDir, model.names, true);   // strict: inside the guarded region no stat error reads as "missing"
         if (!chk.ok) consistency = chk.reason;
         else if (JSON.stringify(digestDir(modelDir, true)) !== JSON.stringify(modelBefore)) consistency = "the model changed during the check";
+        if (own.copyDir !== null) { fs.rmSync(own.copyDir, { recursive: true, force: true }); own.copyDir = null; }
       }
 
       // 1b. the coverage's own reason (model content), then drift: stale; 4. checker (a holds or VIOLATED result only), 5. the
@@ -1454,7 +1587,7 @@ function main(argv) {
       }
 
       readInputs();
-      configs = configHashes(modelDir, !(blockedBefore || model.unreadable));   // lenient only on an attempt blocked by an unreadable input
+      configs = snapshotConfigs(snap);   // the snapshot's hashes (null for an entry it could not read), never a later read
       writeNew(resultFile, resultText());   // a new file in a new attempt dir
       savedPass = outcome === "pass";
       if (outcome === "blocked" || outcome === "stale") console.error(`guard-record: ${id} ${outcome}: ${reason}`);
@@ -1579,8 +1712,17 @@ const lastCovered = (attempts) => attempts.filter((a) => a.coverage !== null && 
 // its state or its drift report cannot be had (the attempt is blocked with it); else { state, lines, writers } from driftReport.
 // The aliases map to the run's repos (the alias-null repo is `repo`) at the HEAD the revision check read. A model that is blocked
 // on its own content is not evaluated, but a Coverage.json in it is still recorded as declared.
-function coverageOf(modelDir, model, revision, inputReason = null) {
-  const read = readCoverage(modelDir);
+// It reads the recorder's copy of the model (`copyDir`), never the live dir. A Coverage.json (or Review.md) that is a symlink in the
+// snapshot is not read at all: { absent: true, linked: true }, the model's own reason blocks the attempt. A Coverage.json the
+// snapshot could not read is the read error, as the read itself would give.
+function coverageOf(copyDir, model, revision, inputReason = null, snap = null) {
+  if (model.linked) return { absent: true, linked: true };
+  // a Coverage.json the snapshot could not read; a directory of that name is in the copy and reads as EISDIR, as it does live
+  const unread = snap?.entry("Coverage.json")?.unreadable;
+  if (unread && !snap?.dirs?.includes("Coverage.json")) return { reason: `Coverage.json cannot be read: ${unread}` };
+  // a fifo or socket named Coverage.json is not copied (the live read would block on it or fail): the attempt is blocked, not refused
+  if (snap?.special?.includes("Coverage.json")) return { reason: "Coverage.json cannot be read: not a regular file" };
+  const read = readCoverage(copyDir);
   if (read.absent) return { absent: true };
   if (read.reason) return { reason: read.reason };
   if (inputReason) return { reason: inputReason };   // the build is not known: the coverage is not evaluated
@@ -1677,7 +1819,7 @@ function publishAttempts({ specsDir, slug, id, fix, attempts, guardsText, guards
   const nowRow = findRow(nowLines, id);
   const was = statusOf(nowLines[nowRow]);
   const next = nextStatus(was, attempts, fix);
-  const section = renderSection(id, attempts);
+  const section = renderSection(id, attempts, fix);
   const published = guardsFault ? null : putSection(guardsText, slug, id, section);
   // A `guarded` Status is the very last write of a recording: the section (this attempt's pass) goes first, so a crash or an error at any
   // earlier point leaves the write-ahead's non-pass Status. Any other Status goes first, as it is a demotion or a non-pass the

@@ -1042,7 +1042,7 @@ if (process.env.TLC_CMD) {
   let inRegion = false;
   let busy = false;   // appendFileSync calls writeFileSync inside Node
   let calls = 0;
-  const norm = (p) => String(p).replace(specs, "$SPECS").replace(/\\d{8}T\\d{6}Z-\\d{3,}/g, (m) => (m === "20261101T000000Z-001" ? m : "<attempt>")).replace(/\\.tmp\\.\\d+$/, ".tmp.PID");
+  const norm = (p) => String(p).replace(specs, "$SPECS").replace(/^.*?\\/outside\\/tmp(?=\\/)/, "$TMP").replace(/guard-model-[A-Za-z0-9]{6}/, "guard-model-COPY").replace(/\\d{8}T\\d{6}Z-\\d{3,}/g, (m) => (m === "20261101T000000Z-001" ? m : "<attempt>")).replace(/\\.tmp\\.\\d+$/, ".tmp.PID");
   // a call's descriptor: the operation (the function's name without Sync) and its absolute path arguments (data and flags are not paths)
   const hit = (op, args) => {
     const paths = args.filter((a) => typeof a === "string" && a.startsWith("/"));
@@ -1193,7 +1193,7 @@ if (process.env.TLC_CMD) {
   const write = fs.writeFileSync;
   let busy = false;   // appendFileSync calls writeFileSync inside Node
   let calls = 0;
-  const norm = (p) => String(p).replace(specs, "$SPECS").replace(/\\d{8}T\\d{6}Z-\\d{3,}/g, (m) => (m === "20261101T000000Z-001" ? m : "<attempt>")).replace(/\\.tmp\\.\\d+$/, ".tmp.PID");
+  const norm = (p) => String(p).replace(specs, "$SPECS").replace(/^.*?\\/outside\\/tmp(?=\\/)/, "$TMP").replace(/guard-model-[A-Za-z0-9]{6}/, "guard-model-COPY").replace(/\\d{8}T\\d{6}Z-\\d{3,}/g, (m) => (m === "20261101T000000Z-001" ? m : "<attempt>")).replace(/\\.tmp\\.\\d+$/, ".tmp.PID");
   // the fs functions that write, found by enumerating the module (never by a list of the recorder's calls)
   const WRITES = /^(writeFile|rename|mkdir|open|write|writev|unlink|rm|rmdir|appendFile|copyFile|cp|truncate|ftruncate|symlink|link|mkdtemp)Sync$/;
   const writes = (name, args) => {
@@ -1340,7 +1340,7 @@ if (process.env.TLC_CMD) {
   let fired = false;
   let calls = 0;
   const note = (line) => { busy = true; try { append(file, line + "\\n"); } finally { busy = false; } };
-  const norm = (p) => String(p).replace(specs, "$SPECS").replace(/\\d{8}T\\d{6}Z-\\d{3,}/g, (m) => (m === "20261101T000000Z-001" ? m : "<attempt>")).replace(/\\.tmp\\.\\d+$/, ".tmp.PID");
+  const norm = (p) => String(p).replace(specs, "$SPECS").replace(/^.*?\\/outside\\/tmp(?=\\/)/, "$TMP").replace(/guard-model-[A-Za-z0-9]{6}/, "guard-model-COPY").replace(/\\d{8}T\\d{6}Z-\\d{3,}/g, (m) => (m === "20261101T000000Z-001" ? m : "<attempt>")).replace(/\\.tmp\\.\\d+$/, ".tmp.PID");
   const eio = () => Object.assign(new Error("EIO: injected after the guarded write"), { code: "EIO" });
   const fire = (what) => { fired = true; note("fired " + what); throw eio(); };
   const writes = /^(writeFile|rename|open|write|writev|unlink|rm|appendFile|copyFile|truncate)Sync$/;
@@ -1567,7 +1567,7 @@ if (process.env.TLC_CMD) {
   let failed = false;      // the guarded rename has failed
   let withdrawalFailed = false;
   let calls = 0;
-  const norm = (p) => String(p).replace(specs, "$SPECS").replace(/\\d{8}T\\d{6}Z-\\d{3,}/g, (m) => (m === "20261101T000000Z-001" ? m : "<attempt>")).replace(/\\.tmp\\.\\d+$/, ".tmp.PID");
+  const norm = (p) => String(p).replace(specs, "$SPECS").replace(/^.*?\\/outside\\/tmp(?=\\/)/, "$TMP").replace(/guard-model-[A-Za-z0-9]{6}/, "guard-model-COPY").replace(/\\d{8}T\\d{6}Z-\\d{3,}/g, (m) => (m === "20261101T000000Z-001" ? m : "<attempt>")).replace(/\\.tmp\\.\\d+$/, ".tmp.PID");
   const WRITES = /^(writeFile|rename|mkdir|open|write|writev|unlink|rm|rmdir|appendFile|copyFile|cp|truncate|ftruncate|symlink|link|mkdtemp)Sync$/;
   const writes = (name, args) => {
     if (name !== "openSync") return true;

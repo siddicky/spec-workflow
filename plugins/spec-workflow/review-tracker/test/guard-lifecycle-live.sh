@@ -189,7 +189,7 @@ is "L10: outcome failed" failed "$(rj $(res KI-2) d.outcome)"
 is "L10: the checker is pinned" true "$(rj $(res KI-2) d.checker.pinned)"
 is "L10: replay verdict reproduced" reproduced "$(rj $(res KI-2) d.replay?.verdict)"
 is "L10: replay commit is the bound head" $BOUND "$(rj $(res KI-2) d.replay?.commit)"
-check "L10: the section's replay line" "  - replay: violated (reproduced at ${BOUND[1,8]})" "$(section KI-2)"
+check "L10: the section's replay line" "  - counterexample replay: violated (reproduced at ${BOUND[1,8]})" "$(section KI-2)"
 scn_end L10
 
 scn_start L11
@@ -199,7 +199,7 @@ is "L11: exit 1" 1 $RC
 is "L11: outcome failed" failed "$(rj $(res KI-2) d.outcome)"
 is "L11: the checker is pinned" true "$(rj $(res KI-2) d.checker.pinned)"
 is "L11: replay verdict not reproduced" "not reproduced" "$(rj $(res KI-2) d.replay?.verdict)"
-check "L11: the section's replay line" "  - replay: empirically tested (no violation reproduced at ${BOUND[1,8]})" "$(section KI-2)"
+check "L11: the section's replay line" "  - counterexample replay: empirically tested (no violation reproduced at ${BOUND[1,8]})" "$(section KI-2)"
 scn_end L11
 
 is "the eleven LIVE lines printed, in order" "L1 L2 L3 L4 L5 L6 L7 L8 L9 L10 L11" "${LIVE_OK[*]}"
