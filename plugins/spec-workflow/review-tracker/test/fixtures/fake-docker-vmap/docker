@@ -1,0 +1,312 @@
+#!/usr/bin/env node
+// A stateful fake `docker` for the verification-map tests (S03). Unlike test/fixtures/fake-docker/docker, which answers from a
+// control file and runs nothing, this one keeps a registry (registry.json, beside this file) of containers, volumes and networks
+// per Compose project label, so a test can see exactly what a run created, what cleanup removed and what it left alone.
+//
+// Lifecycle state lives per service (container), not per project. A project is absent (nothing registered) or present; each
+// service in it is running, paused or exited, with its own health. The transition table (SERVICE_TRANSITIONS below) is keyed by
+// {service state, subcommand}: the effect on that container, its output source and whether failure injections apply.
+//
+//   exited --start--> running --stop|kill--> exited      running --pause--> paused --unpause--> running   (stop|kill also: paused -> exited)
+//   up starts every service; down removes the project's containers, volumes and networks (the project is absent again)
+//
+// Every command that names a service (exec, logs, cp, stop, kill, pause, unpause, start, rm) consults only that service's state and
+// its own controls; with no service named, it applies to each service by that service's own state. A running sibling never makes a
+// command on an exited or paused service succeed:
+//   exec results and failure injections   a running service only (exec on any other state is "service is not running", status 1)
+//   live logs (control.logs)               a running service; recorded logs (control.logsHistory) in any state
+//   health (control.unhealthy)             a running service only; ps reports each service's own State and Health
+//   absent project                         every subcommand except config and up is a successful no-op: nothing listed, nothing
+//                                          printed, no state file change, no control applied (the call is still recorded)
+// Every control is stored keyed by project (and, where it names output, by service), so it can reach a service only in that project.
+//
+// Compose subcommands (flags before the subcommand: --project-directory, --env-file, -p, -f):
+//   config   prints the model: control.model, else the file named by -f (the store writes the approved recipe there)
+//   up       registers one container per service of the -f model, plus a volume and a network, all labelled
+//            com.docker.compose.project=<-p>, BEFORE it waits; then sleeps control.upDelaySec (so a test can kill a run mid-Launch)
+//   ps       the project's containers as [{ID, Service, State, Health, Labels}]
+//   exec     really runs argv with cwd = --project-directory (the snapshot's code at that revision decides the outcome);
+//            `sha256sum -- <path>` and `base64 -- <path>` are answered here (portable); control.exec rules, matched on
+//            "<service> <argv...>", answer first when given
+//   logs     control.logsHistory + control.logs (see above)
+//   down     removes only -p's containers, volumes and networks (control.leave: ["volume"|"container"|"network"] keeps those kinds)
+//   stop, kill, pause, unpause, start, rm, cp   act on the named project's containers only (rm drops its stopped containers)
+// Plain docker:
+//   ps -a -q / volume ls -q / network ls -q  with --filter label=K=V   read the registry
+//   inspect --format ... <id>                the image (`.Image`) or a label (`index .Config.Labels "k"`)
+//   rm, prune, volume rm, network rm         refused: status 1 and a `violation` entry in calls.jsonl
+//
+// A project the test seeded as foreign (registry.projects[p].foreign) is a violation (status 1) for every subcommand but config and up.
+//
+// control.json (all keys optional; "keyed" means an object {<project>: value}, otherwise the value applies to every project):
+//   model         the Compose model `config` prints
+//   upDelaySec    seconds `up` sleeps after registering
+//   fail          {<subcommand>: {status, stderr}} or keyed {<project>: {<subcommand> | "<service>:<subcommand>": {status, stderr}}}:
+//                 the subcommand exits with that status (registers nothing) when the row of the service it names allows injection
+//   unhealthy     [service] or keyed: `ps` reports these services of a running project with Health "unhealthy"
+//   labelOverride {<service>: <project>}: `up` labels that service's container for another project
+//   leave         ["volume", ...]: kinds `down` leaves behind
+//   exec          [{when, service?, stdout, stderr, status}], or keyed {<project>: rules | {<service>: rules}}
+//   logs, logsHistory   text, or keyed {<project>: text | {<service>: text}}
+// registry.json: {containers: [{id, name, project, service, state, health, image, labels}], volumes: [{id, project, labels}],
+//   networks: [{id, project, labels}], projects: {<project>: {foreign: true}}}. A test may write it before the first call.
+// calls.jsonl: one line per call: {args, sub, cwd, project?, service?, argv?, status, violation?}
+"use strict";
+const fs = require("node:fs");
+const path = require("node:path");
+const crypto = require("node:crypto");
+const { spawnSync } = require("node:child_process");
+
+const here = path.dirname(fs.realpathSync(process.argv[1]));
+const read = (name, fallback) => { try { return JSON.parse(fs.readFileSync(path.join(here, name), "utf8")); } catch { return fallback; } };
+const control = read("control.json", {});
+const args = process.argv.slice(2);
+const LABEL = "com.docker.compose.project";
+const SPECWF = /^specwf-[0-9a-f]{32}$/;
+const COMPOSE_SUBS = ["config", "up", "ps", "logs", "down", "exec", "rm", "stop", "kill", "cp", "pause", "unpause", "start"];
+
+const loadRegistry = () => {
+  const r = read("registry.json", {});
+  return { containers: [], volumes: [], networks: [], projects: {}, ...r };
+};
+const saveRegistry = (r) => {
+  const file = path.join(here, "registry.json");
+  const tmp = `${file}.${process.pid}.${crypto.randomBytes(3).toString("hex")}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(r, null, 2));
+  fs.renameSync(tmp, file);
+};
+const record = (entry) => {
+  fs.appendFileSync(path.join(here, "calls.jsonl"), JSON.stringify({ args, cwd: process.cwd(), ...entry }) + "\n");
+};
+const done = (entry, status, out = "", err = "") => {
+  record({ ...entry, status });
+  if (out) process.stdout.write(out);
+  if (err) process.stderr.write(err);
+  process.exit(status);
+};
+const violation = (entry, why) => done({ ...entry, violation: why }, 1, "", `fake docker: refused (${why})\n`);
+// A control is keyed by project ({<project>: value}) or applies to every project (anything else).
+const keyed = (value, project) => (value !== null && typeof value === "object" && !Array.isArray(value) ? value[project] : value);
+// The injected failure for (project, sub): {<project>: {<sub>: f}} first, else {<sub>: f}.
+// A service-targeted command also looks up "<service>:<sub>" in the project's entry first.
+const injectedFailure = (project, sub, service) => (service === undefined ? undefined : control.fail?.[project]?.[`${service}:${sub}`])
+  ?? control.fail?.[project]?.[sub] ?? (COMPOSE_SUBS.includes(sub) || sub === "inspect" ? control.fail?.[sub] : undefined);
+const failing = (entry, sub, project) => {
+  const f = injectedFailure(project, sub);
+  if (f) done(entry, f.status ?? 1, "", f.stderr ?? `fake docker: ${sub} failed\n`);
+};
+const newId = () => crypto.randomBytes(6).toString("hex");
+
+let rest = args[0] === "--context" ? args.slice(2) : args;
+
+// ---- plain docker
+if (rest[0] !== "compose") {
+  const sub = rest[0] ?? "";
+  const entry = { sub: rest.slice(0, 2).join(" ").trim() };
+  if (sub === "rm" || sub === "prune" || rest[1] === "prune" || (["volume", "network", "container", "image"].includes(sub) && ["rm", "remove", "prune"].includes(rest[1]))) {
+    violation(entry, `refused: docker ${rest.slice(0, 2).join(" ")}`);
+  }
+  const filters = [];
+  for (let i = 0; i < rest.length; i++) if (rest[i] === "--filter" && rest[i + 1]) filters.push(rest[++i]);
+  const wantLabel = (labels) => filters.every((f) => {
+    const m = /^label=([^=]+)(?:=(.*))?$/.exec(f);
+    return !m || (m[2] === undefined ? Object.hasOwn(labels ?? {}, m[1]) : (labels ?? {})[m[1]] === m[2]);
+  });
+  const reg = loadRegistry();
+  const ids = (list) => list.filter((x) => wantLabel(x.labels)).map((x) => `${x.id}\n`).join("");
+  if (sub === "ps") done(entry, 0, ids(reg.containers));
+  if (sub === "volume" && rest[1] === "ls") done(entry, 0, ids(reg.volumes));
+  if (sub === "network" && rest[1] === "ls") done(entry, 0, ids(reg.networks));
+  if (sub === "inspect") {
+    failing(entry, "inspect", undefined);
+    const format = rest[rest.indexOf("--format") + 1] ?? "";
+    const id = rest[rest.length - 1];
+    const c = reg.containers.find((x) => x.id === id);
+    if (!c) done(entry, 1, "", `Error: No such object: ${id}\n`);
+    const key = /index \.Config\.Labels "([^"]+)"/.exec(format);
+    if (key) done(entry, 0, `${(c.labels ?? {})[key[1]] ?? ""}\n`);
+    done(entry, 0, `${c.image}\n`);
+  }
+  done(entry, 1, "", `fake docker: unsupported command ${sub}\n`);
+}
+
+// ---- compose
+rest = rest.slice(1);
+const withValue = new Set(["--project-directory", "--env-file", "-p", "-f"]);
+const flags = {};
+let i = 0;
+while (i < rest.length && rest[i].startsWith("-")) {
+  if (withValue.has(rest[i])) { flags[rest[i]] = rest[i + 1]; i += 2; } else i += 1;
+}
+const sub = rest[i];
+const after = rest.slice(i + 1);
+const project = flags["-p"];
+const projectDir = flags["--project-directory"];
+const entry = { sub, project };
+const reg = loadRegistry();
+const mine = reg.containers.filter((c) => c.project === project);
+const foreign = !!reg.projects[project]?.foreign;
+const known = mine.length > 0 || reg.volumes.some((v) => v.project === project) || reg.networks.some((n) => n.project === project) || !!reg.projects[project];
+const modelOf = () => {
+  if (control.model) return control.model;
+  try { return JSON.parse(fs.readFileSync(flags["-f"], "utf8")); } catch { return { services: { app: { build: { context: "." } } } }; }
+};
+const mutate = (change) => {
+  const next = loadRegistry();
+  const before = JSON.stringify(next);
+  change(next);
+  if (JSON.stringify(next) !== before) saveRegistry(next);
+};
+
+// Lifecycle state lives per service (container). A container is running, paused or exited; a project has no state of its own beyond
+// "absent" (nothing registered) or present. ps rows, health, exec, logs and cp consult only the container of the service they name,
+// so a running sibling never makes a command on an exited service succeed.
+const stateOf = (c) => (c.state === "running" || c.state === "paused" ? c.state : "exited");
+const text = (value, service) => {
+  const v = keyed(value, project);
+  const w = v !== null && typeof v === "object" && !Array.isArray(v) ? v[service] : v;
+  return typeof w === "string" ? w : "";
+};
+// Effects: the only code that changes registry state. The per-container ones take the ids of the targeted containers.
+const EFFECT = {
+  register: () => {
+    const model = modelOf();
+    const next = loadRegistry();
+    next.projects[project] = next.projects[project] ?? {};
+    for (const service of Object.keys(model.services ?? {})) {
+      const existing = next.containers.find((c) => c.project === project && c.service === service);
+      if (existing) { existing.state = "running"; continue; }
+      const label = control.labelOverride?.[service] ?? project;
+      next.containers.push({ id: newId(), name: `${project}-${service}-1`, project, service, state: "running", health: "healthy", image: `sha256:${crypto.createHash("sha256").update(service).digest("hex")}`,
+        labels: { [LABEL]: label, "com.docker.compose.service": service } });
+    }
+    if (!next.volumes.some((v) => v.project === project)) next.volumes.push({ id: `${project}_data`, project, labels: { [LABEL]: project } });
+    if (!next.networks.some((n) => n.project === project)) next.networks.push({ id: `${project}_default`, project, labels: { [LABEL]: project } });
+    saveRegistry(next);
+  },
+  remove: () => {
+    const leave = new Set(control.leave ?? []);
+    mutate((next) => {
+      if (!leave.has("container")) next.containers = next.containers.filter((c) => c.project !== project);
+      if (!leave.has("volume")) next.volumes = next.volumes.filter((v) => v.project !== project);
+      if (!leave.has("network")) next.networks = next.networks.filter((n) => n.project !== project);
+      const left = next.containers.some((c) => c.project === project) || next.volumes.some((v) => v.project === project) || next.networks.some((n) => n.project === project);
+      if (!left) delete next.projects[project]; // nothing left: the project is absent from now on
+    });
+  },
+  stop: (ids) => setState(ids, "exited"),
+  start: (ids) => setState(ids, "running"),
+  pause: (ids) => setState(ids, "paused"),
+  unpause: (ids) => setState(ids, "running"),
+  dropExited: (ids) => mutate((next) => { next.containers = next.containers.filter((c) => !ids.includes(c.id)); }),
+};
+function setState(ids, state) {
+  mutate((next) => next.containers.forEach((c) => { if (ids.includes(c.id)) c.state = state; }));
+}
+
+// The transition table for a service: {service state, subcommand} -> {effect on that container, output source, injection}.
+//   effect  the registry change for this container (EFFECT)
+//   out     what the command prints for this container: "exec" runs it, "notRunning" is Docker's "service is not running" error,
+//           "live" / "history" are its logs, "none" nothing
+//   inject  configured failure injections (control.fail) apply to this container's row
+// A subcommand missing from a state's row set does nothing for that container (exit 0, no output, no control consulted).
+// Project-wide commands (config, up, down, ps) are not here: they act on the whole project and consult no single service's row.
+const cell = (out, effect, inject = true) => ({ out, effect, inject });
+const SERVICE_TRANSITIONS = {
+  running: {
+    exec: cell("exec"), logs: cell("live"), cp: cell("none"),
+    stop: cell("none", "stop"), kill: cell("none", "stop"), pause: cell("none", "pause"),
+    unpause: cell("none"), start: cell("none"), rm: cell("none"),
+  },
+  paused: {
+    exec: cell("notRunning", undefined, false), logs: cell("history"), cp: cell("none"),
+    stop: cell("none", "stop"), kill: cell("none", "stop"), pause: cell("none"),
+    unpause: cell("none", "unpause"), start: cell("none"), rm: cell("none"),
+  },
+  exited: {
+    exec: cell("notRunning", undefined, false), logs: cell("history"), cp: cell("none"),
+    stop: cell("none"), kill: cell("none"), pause: cell("none"),
+    unpause: cell("none"), start: cell("none", "start"), rm: cell("none", "dropExited"),
+  },
+};
+const SERVICE_SUBS = new Set(["exec", "logs", "cp", "stop", "kill", "pause", "unpause", "start", "rm"]);
+
+// The containers a service-targeted subcommand names (service names after the flags; `service:path` for cp); none named means all.
+const positional = after.filter((a) => !a.startsWith("-"));
+const named = sub === "cp" ? positional.map((a) => /^([^:/]+):/.exec(a)?.[1]).filter(Boolean) : sub === "exec" ? positional.slice(0, 1) : positional;
+const targets = () => (named.length === 0 ? mine : named.map((service) => mine.find((c) => c.service === service) ?? { service, missing: true }));
+
+function execOn(c) {
+  const service = c.service;
+  const argv = after.slice(after.indexOf(service) + 1);
+  const execEntry = { ...entry, service, argv };
+  const line = `${service} ${argv.join(" ")}`;
+  let rules = keyed(control.exec, project);
+  if (rules !== null && typeof rules === "object" && !Array.isArray(rules)) rules = rules[service];
+  const rule = (Array.isArray(rules) ? rules : []).find((r) => line.includes(r.when) && (r.service === undefined || r.service === service));
+  if (rule) return { entry: execEntry, status: rule.status ?? 0, stdout: rule.stdout ?? "", stderr: rule.stderr ?? "" };
+  const cwd = projectDir ?? process.cwd();
+  if ((argv[0] === "sha256sum" || argv[0] === "base64") && argv[1] === "--" && argv[2]) {
+    let bytes;
+    try { bytes = fs.readFileSync(path.resolve(cwd, argv[2])); } catch { return { entry: execEntry, status: 1, stderr: `${argv[0]}: ${argv[2]}: No such file or directory\n` }; }
+    if (argv[0] === "sha256sum") return { entry: execEntry, status: 0, stdout: `${crypto.createHash("sha256").update(bytes).digest("hex")}  ${argv[2]}\n` };
+    return { entry: execEntry, status: 0, stdout: bytes.toString("base64").replace(/(.{76})/g, "$1\n") + "\n" };
+  }
+  const r = spawnSync(argv[0], argv.slice(1), { cwd, encoding: "utf8", env: process.env, maxBuffer: 64 * 1024 * 1024 });
+  if (r.error) return { entry: execEntry, status: 127, stderr: `${r.error.message}\n` };
+  return { entry: execEntry, status: r.status ?? 1, stdout: r.stdout ?? "", stderr: r.stderr ?? "" };
+}
+
+if (!COMPOSE_SUBS.includes(sub)) done(entry, 1, "", `fake docker: unsupported compose subcommand ${sub}\n`);
+const creates = sub === "config" || sub === "up";
+if (!creates && foreign) violation(entry, `compose ${sub} on foreign project ${project}`);
+if (creates && !SPECWF.test(project ?? "") && !known) done(entry, 1, "", `fake docker: unknown project ${project}\n`);
+
+// An absent project: every subcommand but config and up is a successful no-op, with no control applied.
+if (!known && !creates) done(entry, 0, sub === "ps" ? "[]" : "");
+const inject = (service) => {
+  const f = injectedFailure(project, sub, service);
+  if (f) done(entry, f.status ?? 1, "", f.stderr ?? `fake docker: ${sub} failed\n`);
+};
+
+if (!SERVICE_SUBS.has(sub)) {
+  // project-wide: config, up, ps, down
+  inject(sub === "ps" ? positional.find((a, i) => !/^--(format|filter|status)$/.test(after[after.indexOf(a) - 1] ?? "")) : undefined);
+  if (sub === "config") done(entry, 0, JSON.stringify(modelOf()));
+  if (sub === "ps") {
+    const unhealthy = keyed(control.unhealthy, project) ?? [];
+    // service names after the flags (the values of --format, --filter and --status are not services); none named means all
+    const psServices = [];
+    for (let i = 0; i < after.length; i++) {
+      if (/^--(format|filter|status)$/.test(after[i])) i++;
+      else if (!after[i].startsWith("-")) psServices.push(after[i]);
+    }
+    done(entry, 0, JSON.stringify(mine.filter((c) => psServices.length === 0 || psServices.includes(c.service)).map((c) => ({
+      ID: c.id, Service: c.service, State: c.state,
+      // health is reported for a running container only, and the unhealthy override names this project's services
+      Health: stateOf(c) === "running" ? (unhealthy.includes(c.service) ? "unhealthy" : c.health) : "",
+      Labels: Object.entries(c.labels ?? {}).map(([k, v]) => `${k}=${v}`).join(","),
+    }))));
+  }
+  if (sub === "down") { EFFECT.remove(); done(entry, 0); }
+  EFFECT.register(); // up
+  record({ ...entry, registered: true, status: 0 });
+  const wait = Number(control.upDelaySec ?? 0);
+  if (wait > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, wait * 1000);
+  process.exit(0);
+}
+
+// service-targeted: each named container is judged by its own state and its own controls
+const chosen = targets();
+const missing = chosen.find((c) => c.missing);
+if (missing) done({ ...entry, service: missing.service }, 1, "", `fake docker: no container for service ${missing.service} in ${project}\n`);
+const rows = chosen.map((c) => ({ c, row: SERVICE_TRANSITIONS[stateOf(c)][sub] }));
+for (const { c, row } of rows) if (row.inject) inject(c.service);
+let stdout = "";
+for (const { c, row } of rows) {
+  if (row.out === "notRunning") done({ ...entry, service: c.service }, 1, "", `fake docker: service is not running (${c.service} of ${project} is ${stateOf(c)})\n`);
+  if (row.out === "exec") { const r = execOn(c); done(r.entry, r.status, r.stdout ?? "", r.stderr ?? ""); }
+  if (row.out === "history" || row.out === "live") stdout += text(control.logsHistory, c.service) + (row.out === "live" ? text(control.logs, c.service) : "");
+}
+for (const effect of new Set(rows.map((r) => r.row.effect).filter(Boolean))) EFFECT[effect](rows.filter((r) => r.row.effect === effect).map((r) => r.c.id));
+done(entry, 0, stdout);

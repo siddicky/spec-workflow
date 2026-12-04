@@ -38,7 +38,7 @@ plugins/spec-workflow/
       dispatch.mjs                    the unattended dispatcher
       decider.mjs                     its decider command, prompt and session runner
     companions/                       one script per lane CLI: claude, codex, grok, muse
-    hooks/no-push/pre-push            injected into executors; blocks every push
+    hooks/no-push/pre-push            copied into each lane's <out-dir>/hooks and injected into its executor; blocks every push
     test/                             contract suites (zsh) and the parallel runner
     KNOWN-ISSUES.md
 ```
@@ -123,7 +123,7 @@ A refused tool call must leave a run's authoritative state byte-equal. Authorita
 - `ready_ctx`: `server/ready-time.mjs:860`, `recordEvent` stores its machine state between events.
 - `ready_log_dropped`: `server/ready-time.mjs:778`, `capLog` counts the rows it trims.
 
-The `route_wave` proposal save (`server/impl.mjs:3920`) is not on the list. Every `route_wave` refusal before that save throws before it. After it the call can still be refused by a later Git lookup or the second save (`:3965`, `:3923-4013`), a post-save refusal window: proposals saved there are authoritative, not diagnostic. That window is known issue KI-1 and has no mechanism of its own. `test/refused-state.test.mjs` checks the list against the source, and runs the mutants `refusal-writes-authoritative` (killed) and `refusal-writes-diagnostic-only` (survives, "allowlisted diagnostic effect") in both backends.
+The `route_wave` proposal save (`server/impl.mjs:4157`) is not on the list. Every `route_wave` refusal before that save throws before it. After it the call can still be refused by a later Git lookup or the second save (`:4202`, `:4146-4236`), a post-save refusal window: proposals saved there are authoritative, not diagnostic. That window is known issue KI-1 and has no mechanism of its own. `test/refused-state.test.mjs` checks the list against the source, and runs the mutants `refusal-writes-authoritative` (killed) and `refusal-writes-diagnostic-only` (survives, "allowlisted diagnostic effect") in both backends.
 
 ### Property suites, tapes, mutants and the ordinary suite (S01)
 

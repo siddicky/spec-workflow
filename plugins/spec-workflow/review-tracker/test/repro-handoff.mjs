@@ -77,7 +77,7 @@ const TWO_STEPS = {
 const mk = async (name, { plan = {}, files = {}, create = {}, prep = null } = {}) => {
   const repo = makeRepo(name, files, prep);
   const planFile = path.join(root, `${name}.plan.md`); write(planFile, planText(plan));
-  const run = await call("create_impl_run", { plan_path: planFile, repo, path_env: process.env.PATH, setup_cmds: [], qa_mcp_servers: { playwright: null }, ...create });
+  const run = await call("create_impl_run", { plan_path: planFile, repo, path_env: process.env.PATH, setup_cmds: [], qa_mcp_servers: { playwright: null }, repro_citations: false, ...create });
   return { run, repo };
 };
 const stateOf = (run) => read(run.state_file);
@@ -141,7 +141,7 @@ try {
   await test("parseRepros: the canonical block, a language tag, a longer fence, a tilde fence, two blocks in a row", () => {
     const one = impl.parseRepros(`${block("R-1")}\nATTEST T-1: PARTIAL — x\n`);
     assert.equal(one.blocks.length, 1);
-    assert.deepEqual({ ...one.blocks[0] }, { attester_id: "R-1", behaviour: BEHAVIOUR, file: REPRO_FILE, cmd: REPRO_CMD, content: reproTest(), problem: null });
+    assert.deepEqual({ ...one.blocks[0] }, { attester_id: "R-1", behaviour: BEHAVIOUR, file: REPRO_FILE, cmd: REPRO_CMD, cites: null, content: reproTest(), problem: null });
     const inner = "const md = `\n```\nnested\n```\n`;\n";
     const long = impl.parseRepros(`REPRO R-4: long fence\nFILE: tests/l.test.mjs\nCMD: node --test tests/l.test.mjs\n\`\`\`\`ts\n${inner}\`\`\`\`\nATTEST T-1: PARTIAL — x`);
     assert.equal(long.blocks[0].content, inner, "a ```` fence closes only on ````, so a ``` inside the file stays in it");
@@ -782,7 +782,7 @@ try {
     write(path.join(ws, ".spec-workspace.json"), '{"id":"acme"}');
     const plan = path.join(ws, ".claude", "specs", "wsrepro.plan.md");
     write(plan, `# wsrepro\n> Status: APPROVED by user on 2026-11-20\n\n## Repos\n- \`api\` — backend\n- \`web\` — frontend\n\n## Steps\n1. **Refactor add.** Files: \`src/add.mjs\`.\n   Repo: api\n   Depends on: none\n2. **Note in web.** Create \`src/note.txt\`.\n   Repo: web\n   Depends on: none\n\n## AC trace table\n| AC | Delivering step | Verified by |\n|---|---|---|\n| AC-1 | 1 | [static_assertion] [existing] \`test -f src/add.mjs\` |\n| AC-2 | 2 | [static_assertion] [new] \`test -f src/note.txt\` |\n\n## Verification\n- [api] \`test -f README.md\`\n`);
-    const run = await call("create_impl_run", { plan_path: plan, workspace: ws, path_env: process.env.PATH, setup_cmds: [], qa_mcp_servers: { playwright: null } });
+    const run = await call("create_impl_run", { plan_path: plan, workspace: ws, path_env: process.env.PATH, setup_cmds: [], qa_mcp_servers: { playwright: null }, repro_citations: false });
     assert.equal(run.repro_handoff, true);
     const it1 = await iterate(run, EXEC_CHANGE, { route: true });
     const at = await attest(run, it1.lane.lane_id, `${block("R-1")}${verdict("PARTIAL")}`);
@@ -803,6 +803,134 @@ try {
     assert.equal(m.rec.merge_checks === undefined, true);
     void at;
     assert.match(await closeReport(run), /- T-1 R-1 \[api\]: /);
+  });
+  // ------------------------------------------------------------------------------------------------------------ citations
+  // With repro_cite (the default of a new run) a block becomes a check only when it cites a pin or criterion of its task, or
+  // the plan's Stakes, and quotes words from it. Every other block is filed on the task as a note.
+  const PIN_TEXT = "a file with zero tests, a skipped pin and a pin passing twice each exit 1";
+  const STAKE = "A feature credited without a successful execution of its exact current procedure.";
+  const CITE_PLAN = { extra: `\n## Pins\n\n- P-1.1 ${PIN_TEXT}\n\n## Stakes\n\n- Never acceptable:\n  - ${STAKE}\n- Routine scale: one operator.\n` };
+  const cited = (id, cites, opts = {}) => block(id, opts).replace(/^(CMD: .*)$/m, `$1\nCITES: ${cites}`);
+
+  await test("parseCite, stakesLines and reproCiteProblem: what holds as a citation, and today's replay", async () => {
+    assert.deepEqual(impl.parseCite("none"), { none: true });
+    assert.deepEqual(impl.parseCite('P-1.8 — "a file with zero tests"'), { id: "P-1.8", quote: "a file with zero tests" });
+    assert.deepEqual(impl.parseCite("stakes: “A feature credited”"), { id: "STAKES", quote: "A feature credited" });
+    assert.deepEqual(impl.parseCite("ac-6 - exits 1 on residue"), { id: "AC-6", quote: "exits 1 on residue" });
+    assert.match(impl.parseCite("").problem, /no CITES line/);
+    assert.match(impl.parseCite("the plan step says so").problem, /names no pin/);
+    assert.deepEqual(impl.stakesLines(`# p\n\n## Stakes\n\n- Never acceptable:\n  - ${STAKE}\n* Routine.\n\n## Steps\n- not a stake\n`), ["Never acceptable:", STAKE, "Routine."]);
+    assert.deepEqual(impl.stakesLines("# p\n\n## Steps\n- x\n"), []);
+    // the contract of S03's T-1 on 2026-12-02, cut down: AC-1 with its text, one pin, and the Stakes
+    const contract = [
+      { id: "AC-1", kind: "ac", texts: ["`verify-map.mjs check <repo>` validates a manifest against schema v1. It lists each problem.", PIN_TEXT] },
+      { id: "P-1.8", kind: "pin", texts: [`check: ${PIN_TEXT}`] },
+      { id: "STAKES", kind: "stakes", texts: ["Never acceptable:", STAKE] },
+    ];
+    const why = (c) => impl.reproCiteProblem(c, contract);
+    // kept: the pin gate that passes a zero-test file (R-20), credit without a successful execution (R-18)
+    assert.equal(why('P-1.8 — "a file with zero tests"'), null);
+    assert.equal(why('STAKES — "a feature credited without a successful execution"'), null, "case and typography do not matter");
+    assert.equal(why("AC-1 — `It lists each   problem`"), null, "markdown marks and runs of spaces do not matter");
+    // filed: a duplicate helper hides a digest error (R-8), cited to the plan step's prose or to operator guidance
+    assert.match(why("none"), /cites nothing/);
+    assert.match(why(null), /no CITES line/);
+    assert.match(why('AC-1 — "validateMap collects every problem; it never stops at the first"'), /the words it quotes are not in AC-1/);
+    assert.match(why('P-9.1 — "only on Write it"'), /P-9\.1, which is not a pin or acceptance criterion of this task/);
+    assert.match(why('P-1.8 — "exit 1"'), /fewer than 12 characters/);
+    assert.match(why('STAKES — "secrets are never read by anything"'), /not in the plan's Stakes/);
+    assert.match(impl.reproCiteProblem('STAKES — "a feature credited without"', contract.slice(0, 2)), /the plan has no Stakes lines/);
+    assert.equal(impl.reproCiteProblem("AC-2 — anything at all here", [{ id: "AC-2", kind: "ac", texts: [] }]), null, "an AC with no text and no pin: the id is enough");
+    const { blocks } = impl.parseRepros(cited("R-1", 'P-1.1 — "a skipped pin"'));
+    assert.equal(blocks[0].cites, 'P-1.1 — "a skipped pin"');
+    assert.equal(blocks[0].problem, null);
+  });
+
+  await test("citations on: a cited block is stored, an uncited or wrongly cited one is filed as a note; prompt, status, report", async () => {
+    const other = "tests/other.test.mjs";
+    const third = "tests/third.test.mjs";
+    const blocks = cited("R-1", 'P-1.1 — "a skipped pin and a pin passing twice"')
+      + cited("R-2", "none", { behaviour: "a manifest malformed twice reports one problem", file: other })
+      + cited("R-3", 'P-1.1 — "it collects every problem and never stops"', { behaviour: "quotes words the pin does not hold", file: third })
+      + block("R-4", { behaviour: "no CITES line at all", file: "tests/fourth.test.mjs" });
+    const { run, at, it1 } = await partialQuick("cite", blocks, { plan: CITE_PLAN, create: { repro_citations: true } });
+    assert.equal(run.repro_cite, true);
+    assert.equal(at.rec.stance, "PARTIAL");
+    // the prompt: the CITES line in the format, the rule, and what this task may cite
+    assert.match(at.prompt, /## Reproductions and notes/);
+    assert.match(at.prompt, /CITES: <P-n\.m, AC-n or STAKES> — "<words copied from that pin, criterion or Stakes line>"/);
+    assert.match(at.prompt, /does not make the task PARTIAL by itself/);
+    assert.ok(at.prompt.includes(`### What a reproduction of this task may cite\n- AC-1: ${PIN_TEXT}\n- P-1.1: ${PIN_TEXT}\n- STAKES: Never acceptable:\n- STAKES: ${STAKE}`), at.prompt.split("### What")[1]);
+    assert.ok(at.prompt.indexOf("### What a reproduction") < at.prompt.indexOf("ATTEST T-1: FIXED|PARTIAL|NOT-FIXED"));
+    // what was stored and what was filed
+    assert.deepEqual(at.rec.repros.stored, [{ id: "R-1", behaviour: BEHAVIOUR, file: REPRO_FILE }]);
+    assert.deepEqual(at.rec.repros.filed.map((n) => [n.id, n.behaviour]), [["N-1", "a manifest malformed twice reports one problem"], ["N-2", "quotes words the pin does not hold"], ["N-3", "no CITES line at all"]]);
+    assert.match(at.rec.repros.filed[0].why, /cites nothing/);
+    assert.match(at.rec.repros.filed[1].why, /the words it quotes are not in P-1\.1/);
+    assert.match(at.rec.repros.filed[2].why, /no CITES line/);
+    assert.match(at.rec.repros.filed_means, /not checks/);
+    const st = stateOf(run);
+    const task = st.tasks[0];
+    assert.deepEqual(task.repros.map((r) => [r.id, r.cites]), [["R-1", 'P-1.1 — "a skipped pin and a pin passing twice"']]);
+    assert.deepEqual(task.repro_notes.map((n) => n.id), ["N-1", "N-2", "N-3"]);
+    const n1 = task.repro_notes[0];
+    assert.deepEqual([n1.attester_id, n1.from_lane, n1.from_iter, n1.by, n1.file, n1.cites], ["R-2", it1.lane.lane_id, 1, "codex", other, "none"]);
+    assert.equal(fs.readFileSync(n1.content_file, "utf8"), reproTest(), "the note keeps its test, outside tracker.json");
+    assert.deepEqual(st.lanes[0].history.at(-1).repros, { stored: ["R-1"], notes: [], filed: ["N-1", "N-2", "N-3"] });
+    assert.ok(st.events.some((e) => /repro note T-1\/N-1 filed from L-1 \(codex\)/.test(e.what)));
+    assert.deepEqual(st.stakes, ["Never acceptable:", STAKE, "Routine scale: one operator."]);
+    const board = await call("impl_status", { run_id: run.run_id });
+    assert.deepEqual(board.tasks[0].repros, { proposed: 1, verified: 0, rejected: 0, passing: 0, filed: 3 });
+    // only the stored one reaches the next executor
+    const next = await call("assign_lane_iteration", { run_id: run.run_id, task_id: "T-1" });
+    const handed = read(path.join(next.out_dir, "repros.json")).repros.map((r) => r.id);
+    assert.deepEqual(handed, ["R-1"]);
+    const report = await closeReport(run);
+    assert.match(report, /Filed as notes \(a reviewer's block that cites no pin, acceptance criterion or Stakes line of its task/);
+    assert.match(report, /- T-1 N-1: a manifest malformed twice reports one problem — from L-1 iteration 1 \(codex, reviewed [0-9a-f]{10}\); it cites nothing \(CITES: none\); its test is saved at /);
+  });
+
+  await test("citations on: a FIXED verdict files its uncited blocks and ignores the cited ones; the next attester is told of the notes", async () => {
+    const blocks = cited("R-1", "none", { behaviour: "error text could name the field" }) + cited("R-2", 'STAKES — "credited without a successful execution"', { file: "tests/other.test.mjs" });
+    const { run, at } = await partialQuick("citefixed", blocks, { plan: CITE_PLAN, create: { repro_citations: true }, stance: "FIXED" });
+    assert.equal(at.rec.stance, "FIXED");
+    assert.deepEqual(at.rec.repros.stored, []);
+    assert.deepEqual(at.rec.repros.filed.map((n) => n.id), ["N-1"]);
+    assert.deepEqual(at.rec.repros.notes, ["the verdict is FIXED: the reproductions that cite a pin, a criterion or the Stakes were ignored"]);
+    const task = stateOf(run).tasks[0];
+    assert.equal(task.status, "done");
+    assert.equal(task.repros, undefined);
+    assert.equal(task.repro_notes.length, 1);
+    await call("close_impl_run", { run_id: run.run_id, outcome: "aborted" });
+    // a later review of the same task sees the note as a fact
+    const two = await partialQuick("citefacts", cited("R-1", "none", { behaviour: "error text could name the field" }), { plan: CITE_PLAN, create: { repro_citations: true } });
+    const again = await handIterate(two.run, two.repo);
+    const at2 = await call("assign_lane_attest", { run_id: two.run.run_id, lane_id: again.lane.lane_id });
+    assert.match(fs.readFileSync(at2.prompt_file, "utf8"), /- Note N-1 \(error text could name the field\) is already filed for the operator from an earlier review \(it cites nothing \(CITES: none\)\): it is not a requirement of this task, so do not raise it again/);
+    await call("close_impl_run", { run_id: two.run.run_id, outcome: "aborted" });
+  });
+
+  await test("citations off, or a run from before them: every valid block is a check and the prompt is the old one", async () => {
+    assert.match(await refused("create_impl_run", { plan_path: path.join(root, "cite.plan.md"), repo: path.join(root, "cite"), path_env: process.env.PATH, repro_citations: "yes" }), /repro_citations must be a boolean/);
+    const off = await partialQuick("citeoff", block("R-1"), { plan: CITE_PLAN });
+    assert.equal(off.run.repro_cite, false);
+    assert.ok(!off.at.prompt.includes("CITES"), "no CITES line is asked for");
+    assert.deepEqual(off.at.rec.repros.stored.map((r) => r.id), ["R-1"]);
+    assert.equal(off.at.rec.repros.filed, undefined);
+    assert.deepEqual(stateOf(off.run).stakes, []);
+    await call("close_impl_run", { run_id: off.run.run_id, outcome: "aborted" });
+    // a tracker written before the change has no repro_cite at all
+    const { run, repo } = await mk("citeold", { plan: CITE_PLAN, create: { repro_citations: true } });
+    const it1 = await handIterate(run, repo, { route: true });
+    const st = stateOf(run); delete st.repro_cite; delete st.stakes; write(run.state_file, st);
+    const at = await attest(run, it1.lane.lane_id, `${block("R-1")}${verdict("PARTIAL")}`);
+    assert.ok(!at.prompt.includes("CITES"));
+    assert.deepEqual(at.rec.repros.stored.map((r) => r.id), ["R-1"]);
+    await call("close_impl_run", { run_id: run.run_id, outcome: "aborted" });
+    // handoff off turns citations off with it
+    const none = await mk("citenohandoff", { plan: CITE_PLAN, create: { repro_handoff: false, repro_citations: true } });
+    assert.equal(none.run.repro_cite, false);
+    await call("close_impl_run", { run_id: none.run.run_id, outcome: "aborted" });
   });
 } finally {
   fs.rmSync(root, { recursive: true, force: true });

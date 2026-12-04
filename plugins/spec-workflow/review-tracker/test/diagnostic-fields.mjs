@@ -13,9 +13,9 @@
 //   ready_ctx          server/ready-time.mjs:860           recordEvent keeps its machine state between events
 //   ready_log_dropped  server/ready-time.mjs:778           capLog counts the rows it trims
 //
-// The route_wave proposal save (server/impl.mjs:3920) is NOT diagnostic. Every route_wave refusal before that save throws before it,
+// The route_wave proposal save (server/impl.mjs:4157) is NOT diagnostic. Every route_wave refusal before that save throws before it,
 // so a refusal there changes nothing. After it the call can still be refused by a later Git lookup or by the second save
-// (server/impl.mjs:3965, :3923-4013): a post-save refusal window. Proposals saved there are authoritative, not diagnostic; they stay
+// (server/impl.mjs:4202, :4146-4236): a post-save refusal window. Proposals saved there are authoritative, not diagnostic; they stay
 // in tracker.json and impl-seq treats a refused route_wave that changed them as a failure. That window is known issue KI-1
 // (.claude/specs/s01-property-reliability.known-issues.md) and gets no new mechanism here.
 

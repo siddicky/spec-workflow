@@ -9,4 +9,5 @@
 # last test checks neither was touched); the lock, the log, the stop file and the exit codes (0 stop, 2 error or no progress, 3 not
 # authorized) are asserted. The node test prints its own "N passed, M failed" line.
 TD=${RT_TD:-${0:A:h}}
+export SPEC_ROUTING=${SPEC_ROUTING:-off}   # routing tests must never reach TypeSafe (model-routing plan step 2)
 node "$TD/dispatch.mjs" || exit 1

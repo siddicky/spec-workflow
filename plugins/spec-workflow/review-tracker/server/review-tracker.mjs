@@ -96,7 +96,7 @@ import * as jev from "./jev.mjs";
 import * as Orb from "./orbstack.mjs";
 import { registerImplTools, planRepos, planRuntimePins } from "./impl.mjs";
 import { reviewSkeleton, skeletonProblems, effortError } from "./prompts.mjs";
-import * as G from "./gate-model.mjs";
+import * as G from "./gate-model.mjs"; import * as Router from "./router.mjs"; // (one line: other files cite this file's line numbers)
 import * as WS from "./workspace.mjs";
 import * as EXP from "./experiment.mjs";
 import * as RT from "./ready-time.mjs";
@@ -109,7 +109,7 @@ const STALE_SLACK_MS = 50;
 // Durable writes; the test runner turns fsync off (it dominates run time under parallel load). Production keeps it.
 const FSYNC = process.env.REVIEW_TRACKER_NO_FSYNC !== "1";
 const SERVER_NAME = "review-tracker";
-const SERVER_VERSION = "1.28.0";
+const SERVER_VERSION = "1.29.0";
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 // Where the run index (+ its lock/quarantine files) lives. Default: beside this file (legacy install,
 // tests). Packaged as a plugin the install dir is replaced on update, so the launcher points
@@ -409,7 +409,7 @@ function loadRun(runId, { kind = "review" } = {}) {
   } catch (err) {
     throw new ToolError(`state file unreadable for ${runId}: ${entry.state_path} (${err.message})`);
   }
-  if (state.run_id !== runId)
+  if (requireTrackerFormat(state, entry.state_path).run_id !== runId)
     throw new ToolError(`state file ${entry.state_path} holds run ${state.run_id}, not ${runId} — index entry is stale`);
   const actual = state.kind ?? "review";
   if (actual !== kind)
@@ -449,7 +449,7 @@ function saveRun(state) {
 function saveRunLocked(state) {
   // optimistic concurrency: refuse to clobber a tracker another process rewrote
   try {
-    const current = JSON.parse(fs.readFileSync(state.tracker_file, "utf8"));
+    const current = requireTrackerFormat(JSON.parse(fs.readFileSync(state.tracker_file, "utf8")), state.tracker_file); // format first; one line, tests cite the lines below
     if (typeof current.revision === "number" && current.revision !== state.revision)
       throw new ToolError("tracker.json was modified by another process (revision changed) — reload and retry");
   } catch (err) {
@@ -503,6 +503,19 @@ function pushEvent(state, what) {
       logErr(`ready_log not updated: ${err.message}`);
     }
   }
+}
+
+// The format of the state a tracker saves (it sits here, not by SERVER_VERSION, because tests cite the line numbers of the
+// functions above): a run's saved state is read only by the format that wrote it. Raise this number only when saved state changes incompatibly (requireTrackerFormat refuses the rest).
+const TRACKER_FORMAT = 1;
+
+// Refuse a tracker another state format wrote, before anything is read from it or changed in it. Nothing is migrated or guessed.
+function requireTrackerFormat(state, trackerPath) {
+  const found = state?.tracker_format;
+  if (found === TRACKER_FORMAT) return state;
+  throw new ToolError(
+    `tracker ${trackerPath} was written by state format ${found === undefined || found === null ? "none" : found} (server ${state?.server_version ?? "unknown"}); this server reads format ${TRACKER_FORMAT} only. The run is incompatible with this version: go back to the plugin version that created this run (${state?.server_version ?? "unknown"}) to continue it, or start a new run.`,
+  );
 }
 
 function requireOpen(state) {
@@ -747,6 +760,12 @@ function computeGate(state) {
   out.escalated_rejections = escalatedRejections(state);
   if (out.escalated_rejections.length)
     out.warnings.push(`rejected on the user's ruling with no runtime evidence: ${out.escalated_rejections.map((e) => e.id).join(", ")} — list them at approval`);
+  // fixes the operator accepted in place of a FIXED attestation: listed, so the ruling is seen at the gate and at close
+  out.operator_accepted_fixes = operatorAcceptedFixes(state);
+  if (out.operator_accepted_fixes.length)
+    out.warnings.push(
+      `fixes accepted on the operator's ruling, with no FIXED attestation or receipt on the gated head: ${out.operator_accepted_fixes.map((e) => `${e.id}(fix ${e.fix}, accepted ${e.accepted_in_cycle === cycle ? "this cycle" : `cycle ${e.accepted_in_cycle}`})`).join(", ")} — list them at approval`,
+    );
   const ids = (list) => list.map((d) => d.id);
   if (h.unadjudicated.length) {
     const again = h.unadjudicated.filter((d) => d.reported_again);
@@ -824,8 +843,9 @@ function computeGate(state) {
     const reviewed = [...new Set(G.reviewsOf(state).filter((r) => r.cycle === cycle).map((r) => r.snapshot))];
     if (h.confirmation && gated && reviewed.length && reviewed.every((sn) => sn && sn !== gated))
       out.warnings.push(`the gated revision ${gated} is not the one this cycle's lanes reviewed (${reviewed.join(", ")}): edits made since then have had no review`);
-    // Jev annotation (if run): a FIXED attestation whose evidence does not show the failure resolved
-    const weakFixed = h.adopted.filter((d) => d.fix_attestation?.stance === "FIXED" && jev.evidenceVerdict(d.fix_attestation) === false).map((d) => `${d.id}(${d.fix_attestation.lane})`);
+    // Jev annotation (if run): a FIXED attestation whose evidence does not show the failure resolved. An operator's
+    // acceptance carries a ruling, not evidence, so there is nothing for Jev to judge.
+    const weakFixed = h.adopted.filter((d) => d.fix_attestation?.stance === "FIXED" && !d.accepted_by_operator && jev.evidenceVerdict(d.fix_attestation) === false).map((d) => `${d.id}(${d.fix_attestation.lane})`);
     if (weakFixed.length)
       out.warnings.push(`Jev: FIXED attestations whose evidence does not show the failure resolved: ${weakFixed.join(", ")} — ask for a re-test or a concrete check`);
     out.unresolved_must_fix = unresolved;
@@ -1224,6 +1244,25 @@ function gateFindingCheck(state, claim, evidence, current = () => reviewCurrentS
 }
 const gateFindingCheckReceipt = (...args) => gateFindingCheck(...args).receipt ?? null;
 
+// Landed fixes resolved by the operator's acceptance (tools.accept_fix) rather than a lane's FIXED attestation: the
+// counterpart of escalatedRejections. Only one still in force is listed (a report after the acceptance reopens the
+// defect, and it is no longer resolved).
+function operatorAcceptedFixes(state) {
+  return G.defectViews(state)
+    .filter((d) => d.accepted_by_operator)
+    .map((d) => {
+      const att = d.fix_attestation;
+      return {
+        id: d.id,
+        severity: d.severity ?? d.severity_reported,
+        title: findingTitle(d.root),
+        fix: d.fix?.cycle >= 1 ? `cycle ${d.fix.cycle}` : (d.root.carried_from ?? "an earlier run"),
+        accepted_in_cycle: att.cycle ?? null,
+        decision: String(att.evidence ?? "").replace(/^Operator ruling: /, ""),
+      };
+    });
+}
+
 // Rejections that rest on the user's ruling instead of a receipt: ledger findings adjudicated INVALID with
 // user_decision (still in force), and review findings reconciled as rejected with one. Every cycle's are kept.
 function escalatedRejections(state) {
@@ -1256,6 +1295,9 @@ function reviewRuntimeStatus(state, defects) {
     const result = (status, evidence_id, reason) => ({ claim: f.id, status, evidence_id: evidence_id ?? null, ...(reason ? { reason } : {}) });
     if (!d.disposition) return result("pending", null, "awaiting adjudication");
     if (d.disposition === "ADJUDICATED-INVALID" && f.user_decision) return result("user_decision", null);
+    // a landed fix the operator accepted (tools.accept_fix) stands on its ruling: no receipt to show or replay
+    if (d.disposition === "ADOPTED" && d.accepted_by_operator)
+      return result("user_decision", null, "fix accepted on the operator's ruling; no receipt for the gated head");
     if (f.runtime_obligation && planObligation(state, f.runtime_obligation))
       return { ...result("pending", null), build_obligation: f.runtime_obligation };
     if (d.disposition === "ADOPTED" && !d.fix_attestation) {
@@ -1389,10 +1431,16 @@ tools.create_run = {
         description: "allow a base_dir inside a Claude Code session scratchpad (refused by default: the run's evidence would vanish with the session)",
       },
       gate_for: { type: "string", description: "internal (spec-ralph): the implementation run this gate run reviews; its findings are fixed by later waves, not inside the cycle" },
+      routing: { type: "string", enum: Router.MODES, description: "model routing of review lanes (cycles 2-3 of a plan review): off | shadow (records what routing would pick, runs the fixed settings) | live (launches the routed menu entry). Default: shadow when TypeSafe is available, else off. SPEC_ROUTING=off in the tracker process is a kill switch read at every assignment" },
+      routing_menu: { type: "object", description: "the operator's menu: {claude: [{tier, model, effort}...], codex: [...], executor_vendor: {quick, standard, high}}, exactly quick/standard/high per vendor (default: server/routing-menu.json)" },
+      routing_ceiling: { type: "string", enum: Router.TIERS, description: "highest tier routing may choose on its own (mandatory minimums still win)" },
+      routing_stakes: { type: "string", description: "internal (spec-ralph): the build's Stakes lines a gate run sends with its routing requests; a plan review reads them from the spec beside its artifact" },
     },
   },
   run(params) {
     requireMinServerVersion(params.min_server_version);
+    if (params.routing_stakes !== undefined && typeof params.routing_stakes !== "string") throw new ToolError("routing_stakes must be a string");
+    const routingSettings = resolveRunRouting(params); // before anything is written: a refusal leaves no run behind
     if (params.review_contract_version !== undefined && ![0, 1].includes(params.review_contract_version)) throw new ToolError("review_contract_version must be 0 or 1");
     for (const name of Object.keys(params.lane_mcp_servers ?? {})) {
       if (!/^[A-Za-z0-9_-]{1,64}$/.test(name)) throw new ToolError(`lane_mcp_servers: server name ${JSON.stringify(name)} must be letters, digits, _ or -`);
@@ -1517,17 +1565,29 @@ tools.create_run = {
       } catch (err) { throw new ToolError(`OrbStack baseline: ${err.message}`); }
     }
     const reviewDir = path.join(baseDir, "review-run");
-    fs.mkdirSync(reviewDir, { recursive: true });
     const trackerFile = path.join(reviewDir, "tracker.json");
+    // the format check precedes every write of the run's files (review directory, plan snapshot): a refused call leaves them untouched
+    if (fs.existsSync(trackerFile)) {
+      let onDisk = null;
+      try { onDisk = JSON.parse(fs.readFileSync(trackerFile, "utf8")); } catch {}
+      if (onDisk !== null) requireTrackerFormat(onDisk, trackerFile);
+    }
+    fs.mkdirSync(reviewDir, { recursive: true });
     const stored = params.artifact_path !== undefined ? storeSnapshot(baseDir, snapshot, params.artifact_path) : null;
 
     return withIndexLock(() => {
       const index = loadIndex();
       if (fs.existsSync(trackerFile)) {
         let existing = null;
+        let onDisk = null;
         try {
-          existing = migrateState(JSON.parse(fs.readFileSync(trackerFile, "utf8")));
+          onDisk = JSON.parse(fs.readFileSync(trackerFile, "utf8"));
         } catch {}
+        // the format check comes first: an incompatible tracker is refused before it is migrated, adopted, archived or replaced
+        if (onDisk !== null) {
+          requireTrackerFormat(onDisk, trackerFile);
+          existing = migrateState(onDisk);
+        }
         if (existing?.status === "open") {
           if (existing.run_id && !Object.hasOwn(index, existing.run_id)) {
             // adopt an unindexed open run (crash between tracker and index write)
@@ -1575,6 +1635,7 @@ tools.create_run = {
         created_at: nowIso(),
         status: "open",
         server_version: SERVER_VERSION,
+        tracker_format: TRACKER_FORMAT,
         review_contract_version: params.review_contract_version ?? 1,
         ...(params.lane_mcp_servers && Object.keys(params.lane_mcp_servers).length ? { lane_mcp_servers: params.lane_mcp_servers } : {}),
         ...(runtime ? { runtime, runtime_baseline: runtimeBaseline } : {}),
@@ -1602,6 +1663,8 @@ tools.create_run = {
         confirmation_scope: confirmationScope,
         cycle_diffs: {},
         review_targets: {},
+        routing: { ...routingSettings, policy_version: Router.ROUTING_POLICY.version, decisions: [] },
+        ...(params.routing_stakes !== undefined ? { routing_stakes: params.routing_stakes } : {}),
         event_seq: 0, // one total order of ledger events (gate-model.mjs); carried events sit below it
         cycle_strategy: {},
         tags,
@@ -1667,6 +1730,7 @@ tools.create_run = {
         server_version: SERVER_VERSION,
         cycle: 1,
         cycle_cap: cycleCap,
+        routing: routingView(state),
         tracker_file: trackerFile,
         ...(stored ? { snapshot_copy: stored.copy } : {}),
         ...(carried
@@ -1905,7 +1969,7 @@ function readLaneSubmission(task) {
   return sub;
 }
 
-function companionCommand(state, laneName, lane, promptFile, outputFile, errFile, kind = "review") {
+function companionCommand(state, laneName, lane, promptFile, outputFile, errFile, kind = "review", ran = null) {
   const companion = resolveCompanion(laneBase(laneName));
   if (!companion)
     throw new ToolError(`no companion script found for lane ${laneName} (plugin cache missing) — ` +
@@ -1913,9 +1977,12 @@ function companionCommand(state, laneName, lane, promptFile, outputFile, errFile
         "dispatch per SKILL.md raw-CLI fallback and pass command= plus output_file"));
   lane.companion = companion;
   const idle = lane.idle_timeout_sec ?? IDLE_TIMEOUT_DEFAULTS[laneBase(laneName)];
+  // a routed review task (PD-14) launches the pair its decision ran, for that task only; the lane keeps its saved settings
+  const model = ran ? ran.model : lane.model;
+  const effort = ran ? ran.effort : lane.effort;
   const tuning = [
-    ...(lane.model ? ["--model", shq(lane.model)] : []),
-    ...(lane.effort ? ["--effort", lane.effort] : []),
+    ...(model ? ["--model", shq(model)] : []),
+    ...(effort ? ["--effort", effort] : []),
     ...(lane.timeout_sec ? ["--timeout-sec", String(lane.timeout_sec)] : []),
     ...(idle ? ["--idle-timeout-sec", String(idle)] : []),
   ];
@@ -1929,7 +1996,7 @@ function companionCommand(state, laneName, lane, promptFile, outputFile, errFile
   const pending = kind === "review" ? lane.task_submit_pending : null;
   const submit = pending ? `SPEC_LANE_CONFIG=${shq(pending.config)} ` : "";
   if (pending) tuning.push(...laneMcpFlags(state, laneName, lane.role, pending).map(shq));
-  const approved = lane.model ? `SPEC_APPROVED_MODEL=${shq(lane.model)} SPEC_APPROVED_EFFORT=${shq(lane.effort)} ` : "";
+  const approved = model ? `SPEC_APPROVED_MODEL=${shq(model)} SPEC_APPROVED_EFFORT=${shq(effort)} ` : "";
   return `${submit}${rex}${approved}node ${shq(companion)} task --read-only${tuning.length ? ` ${tuning.join(" ")}` : ""} "$(cat ${shq(promptFile)})" > ${shq(outputFile)} 2> ${shq(errFile)}`;
 }
 
@@ -1938,8 +2005,10 @@ function companionCommand(state, laneName, lane, promptFile, outputFile, errFile
 // each with its own task id (several may run on one lane), every lane stays read-only (a proposal is text the
 // operator applies).
 function launchSettings(lane, task) {
-  if (!lane.model) return {};
-  const approved = { model: lane.model, effort: lane.effort };
+  // a routed review task compares its effective settings with the pair that task ran with (task.ran), not the lane's saved pair
+  const pair = task?.ran ?? (lane.model ? { model: lane.model, effort: lane.effort } : null);
+  if (!pair) return {};
+  const approved = { model: pair.model, effort: pair.effort };
   let effective = null;
   if (task?.err_file) {
     let fd;
@@ -1956,6 +2025,304 @@ function launchSettings(lane, task) {
     }
   }
   return { launch_settings: { approved, effective } };
+}
+
+// ---------- plan-review lane routing (model-routing plan step 7) ----------
+//
+// A review run saves `routing: {mode, mode_reason, menu, ceiling, policy_version, decisions}` (PD-3). At each review assignment the
+// tracker asks the router once (PD-17: synchronous) and, in `live`, launches the pair the decision ran for that task only (PD-14).
+// Aux assignments (attest, propose) are built as today and record a `fixed` decision `aux task` in shadow and live.
+
+const TIER_LIST = Router.TIERS;
+const SEV_KEY = { CRITICAL: "critical", MAJOR: "major", MINOR: "minor", NOTE: "note" };
+const REVIEW_ROUTED_CYCLES = [2, 3];
+
+// The routing settings of create_run, validated before anything is written: {mode, mode_reason, menu, ceiling}.
+function resolveRunRouting(params) {
+  if (params.routing !== undefined && !Router.MODES.includes(params.routing))
+    throw new ToolError(`routing ${JSON.stringify(params.routing)} must be one of ${Router.MODES.join("|")}`);
+  const ceiling = params.routing_ceiling === undefined ? null : params.routing_ceiling;
+  if (ceiling !== null && !TIER_LIST.includes(ceiling)) throw new ToolError(`routing_ceiling: ${JSON.stringify(ceiling)} must be one of ${TIER_LIST.join("|")}`);
+  let mode;
+  if (params.routing === undefined && params.gate_for !== undefined) mode = { mode: "off", mode_reason: "gate run: routed when the build passes its routing" };
+  else mode = Router.resolveMode({ requested: params.routing });
+  // the default menu is a file of the server; a run that routes nothing does not need it
+  let supplied = params.routing_menu;
+  if (supplied === undefined) {
+    try {
+      supplied = Router.defaultMenu();
+    } catch (err) {
+      if (mode.mode === "off") return { ...mode, menu: null, ceiling };
+      throw new ToolError(`routing_menu: the default menu could not be read: ${err.message}`);
+    }
+  }
+  const checked = Router.validateMenu(supplied, { effortError, ceiling });
+  if (!checked.ok) throw new ToolError(`routing_menu refused: ${checked.error}`);
+  return { ...mode, menu: checked.menu, ceiling };
+}
+
+// What the create result and status show: the effective mode (the kill switch is read now) with the saved menu and ceiling.
+// One row per decision point the run holds (plan_review, or gate on a build's gate run), the columns of a build's report.
+function routingSummary(decisions) {
+  const points = Router.SUMMARY_POINTS.concat("plan_review").filter((p) => decisions.some((d) => d?.point === p));
+  return Router.summarizeByPoint(decisions, points);
+}
+
+function routingView(state) {
+  const r = state.routing;
+  if (!r) return null;
+  const eff = Router.effectiveMode(r);
+  return { mode: eff.mode, mode_reason: eff.mode_reason, menu: r.menu ?? null, ceiling: r.ceiling ?? null };
+}
+
+// The "Never acceptable" lines of `## Stakes` (PD-11): from the approved spec beside the plan (<slug>.md for <slug>.plan.md), else
+// from the plan's own section. Each nested bullet under "- Never acceptable:" is one line, indentation trimmed, joined by newlines.
+function stakesLinesOf(text) {
+  const lines = String(text).split("\n");
+  // lines inside a fenced code block (``` or ~~~) are examples, never the section
+  const fenced = [];
+  let fence = null;
+  for (const l of lines) {
+    const m = /^ {0,3}(`{3,}|~{3,})/.exec(l);
+    if (fence) {
+      fenced.push(true);
+      if (m && m[1][0] === fence[0] && m[1].length >= fence.length && /^\s*$/.test(l.slice(m[0].length))) fence = null;
+    } else if (m) {
+      fenced.push(true);
+      fence = m[1];
+    } else fenced.push(false);
+  }
+  const start = lines.findIndex((l, i) => !fenced[i] && l.trimEnd() === "## Stakes");
+  if (start < 0) return null;
+  let end = lines.findIndex((l, i) => i > start && !fenced[i] && /^## /.test(l));
+  if (end < 0) end = lines.length;
+  const section = lines.slice(start + 1, end).filter((_, i) => !fenced[start + 1 + i]);
+  const head = section.findIndex((l) => /^\s*[-*]\s*Never acceptable\s*:/i.test(l));
+  if (head < 0) return null;
+  const indent = section[head].match(/^\s*/)[0].length;
+  const out = [];
+  const inline = section[head].replace(/^\s*[-*]\s*Never acceptable\s*:/i, "").trim();
+  if (inline) out.push(inline);
+  for (const l of section.slice(head + 1)) {
+    if (!l.trim()) continue;
+    if (l.match(/^\s*/)[0].length <= indent) break;
+    out.push(l.trim());
+  }
+  return out.join("\n");
+}
+function planStakes(state) {
+  if (state.gate_for) return typeof state.routing_stakes === "string" ? state.routing_stakes : ""; // PD-11: a gate run takes them from its build
+  const plan = state.artifact_path;
+  if (typeof plan !== "string" || !plan) return "";
+  const m = /^(.*)\.plan\.md$/.exec(plan);
+  if (m && fs.existsSync(`${m[1]}.md`)) {
+    const fromSpec = stakesLinesOf(fs.readFileSync(`${m[1]}.md`, "utf8"));
+    if (fromSpec !== null) return fromSpec;
+  }
+  return fs.existsSync(plan) ? (stakesLinesOf(fs.readFileSync(plan, "utf8")) ?? "") : "";
+}
+
+// numstat rows of the cycle's plan diff, from the stored snapshot copies (none in a whole-plan cycle).
+function planDiffstat(state) {
+  const d = cycleDiff(state);
+  if (!d) return [];
+  const a = snapshotCopy(state.base_dir, d.from);
+  const b = snapshotCopy(state.base_dir, d.to);
+  if (!a || !b) return [];
+  const r = spawnSync("git", ["diff", "--no-index", "--numstat", "--", a, b], { encoding: "utf8", timeout: 5000 });
+  const name = path.basename(state.artifact_path ?? "") || "plan.md";
+  const num = (v) => (v === "-" ? null : Number(v));
+  return String(r.stdout ?? "").split("\n").filter(Boolean).flatMap((line) => {
+    const [added, removed] = line.split("\t");
+    return /^(\d+|-)$/.test(added) && /^(\d+|-)$/.test(removed) ? [{ path: name, added: num(added), removed: num(removed) }] : [];
+  });
+}
+
+// Open findings of the ledger: not ADJUDICATED-INVALID or STALE, and not shown resolved by the gate model (IC-8).
+const openViews = (state) => G.defectViews(state).filter((d) => !d.dismissed && !d.resolved);
+// PD-7: ADOPTED findings whose latest fix awaits an attestation (the tracker's own rule for who may attest it), and CRITICALs whose FIXED attestation is on a superseded gated revision (re-attest).
+const awaitingViews = (state) => { const stale = new Set(G.gateHolds(state).stale_critical.map((d) => d.id)); return G.defectViews(state).filter((d) => d.disposition === "ADOPTED" && d.fix_landed && (!d.fix_attestation || stale.has(d.id))); };
+
+// The decision point of a review run's assignments: a gate run (gate_for set) routes at `gate`, every other review run at `plan_review`.
+const reviewPoint = (state) => (state.gate_for ? "gate" : "plan_review");
+
+// The tier a lane's review ran in `cycle`: the tier of the last decision recorded for an attempt that ran. An attempt closed as
+// abandoned (a forced re-assignment, abandon_lane) or dead never counts: its tier is not what the lane ran. A lane with no such
+// decision (routing off, the kill switch on the attempt that ran) ran its fixed settings.
+function reviewTierRan(state, laneName, cycle) {
+  const closedUnrun = new Set((state.lanes?.[laneName]?.results ?? []).filter((r) => r.cycle === cycle && (r.abandoned || r.dead) && r.task?.attempt_id).map((r) => r.task.attempt_id));
+  const ds = (state.routing?.decisions ?? []).filter((d) => d.lane === laneName && d.cycle === cycle && d.point === reviewPoint(state) && d.fixed !== "aux task" && !closedUnrun.has(d.task_id));
+  const tier = ds.at(-1)?.ran?.tier;
+  return TIER_LIST.includes(tier) ? tier : null;
+}
+
+// {tier, ranFixed}: the tier the lane ran in the last earlier cycle in which it reported a CRITICAL or MAJOR that is still open.
+function reviewMinTier(state, laneName) {
+  let last = null;
+  for (const d of openViews(state))
+    for (const r of d.reports)
+      if (r.lane === laneName && r.live && (r.severity === "CRITICAL" || r.severity === "MAJOR") && Number.isInteger(r.cycle) && r.cycle >= 1 && r.cycle < state.cycle)
+        last = Math.max(last ?? 0, r.cycle);
+  if (last === null) return { tier: null, ranFixed: false };
+  const tier = reviewTierRan(state, laneName, last);
+  return { tier, ranFixed: tier === null };
+}
+
+// The facts the build wrote onto a gate run for its current cycle (open_wave_gate), or null when none are there for this cycle.
+function gateFacts(state) {
+  const g = state.gate_routing;
+  return g && typeof g === "object" && g.cycle === state.cycle ? g : null;
+}
+
+// The fixed reason of a review assignment, in IC-8 order, or null. Never throws: a record it cannot read counts as one that holds.
+function reviewFixedReason(state, laneName, mode) {
+  try {
+    if (state.gate_for) {
+      // PD-13: a gate run is routed in every cycle. The closing gate stays fixed: the build wrote `closing` for this cycle before any
+      // lane of it was assigned; facts missing or written for another cycle fail toward the fixed settings.
+      const g = gateFacts(state);
+      if (!g || g.closing !== false) return "closing gate";
+    } else {
+      const stage = state.skeleton_stage ?? "ralplan";
+      if (stage !== "ralplan") return `stage ${stage}`;
+      if (!REVIEW_ROUTED_CYCLES.includes(state.cycle)) return `cycle ${state.cycle}`;
+    }
+    const ids = awaitingViews(state).filter((d) => !d.authors.includes(laneName)).map((d) => d.id);
+    if (ids.length) return Router.attestsReason(ids);
+    if (mode === "live" && reviewMinTier(state, laneName).ranFixed) return "earlier review ran fixed settings";
+    const list = state.routing?.menu?.[laneBase(laneName)];
+    if (!Array.isArray(list) || list.length === 0) return `no menu for ${laneBase(laneName)}`;
+    return null;
+  } catch {
+    return "earlier review ran fixed settings";
+  }
+}
+function reviewMinTierRead(state, laneName) {
+  try {
+    return reviewMinTier(state, laneName).tier;
+  } catch {
+    return "high"; // a record it does not understand counts as high
+  }
+}
+
+// PD-2's test hook: makes the routing block throw before its facts are built, or after decide returned.
+function routingBlockHook() {
+  if (process.env.REVIEW_TRACKER_JEV_FAKE !== "1" || !process.env.REVIEW_TRACKER_ROUTING_FAKE) return null;
+  try {
+    return JSON.parse(process.env.REVIEW_TRACKER_ROUTING_FAKE).throw_in_block ?? null;
+  } catch {
+    return null;
+  }
+}
+
+const choiceOf = (c) => ({ vendor: c.vendor ?? null, model: c.model ?? null, effort: c.effort ?? null, tier: null });
+
+// The inputs of a review decision (buildReviewState input, facts, fixed settings).
+function reviewInputs(state, laneName, lane, { diff = true, pre }) {
+  const views = G.defectViews(state);
+  const open_findings = { critical: 0, major: 0, minor: 0, note: 0 };
+  for (const d of views) if (!d.dismissed && !d.resolved && SEV_KEY[d.severity]) open_findings[SEV_KEY[d.severity]] += 1;
+  const gate = state.gate_for ? gateFacts(state) : null;
+  const diffstat = !diff ? [] : state.gate_for ? (Array.isArray(gate?.diffstat) ? gate.diffstat : []) : planDiffstat(state);
+  const input = {
+    role: lane.role,
+    lens: lane.lens ?? null,
+    cycle: state.cycle,
+    diffstat,
+    open_findings,
+    awaiting_attestation: views.filter((d) => d.disposition === "ADOPTED" && d.fix_landed && !d.fix_attestation).length,
+    stakes: planStakes(state),
+    ...(state.gate_for ? { landed_tasks: gate?.landed_tasks, gate_scope: gate?.gate_scope } : {}),
+  };
+  const facts = {
+    protected: false, streak: 0, iteration: null, replan: false, prev_tier: null, min_tier: pre.min_tier, fixed_reason: pre.fixed_reason,
+    locked_vendor: null, tests_docs_only: null,
+    changed_lines: diff && (state.gate_for ? gate : cycleDiff(state)) ? diffstat.reduce((n, r) => n + (r.added ?? 0) + (r.removed ?? 0), 0) : null,
+  };
+  const fixed = choiceOf({ vendor: laneBase(laneName), model: lane.model ?? null, effort: lane.effort ?? null });
+  return { input, facts, fixed };
+}
+
+// The decision of the outer catch: the routing block threw before decide returned. Built from the pre-block reads alone.
+function caughtDecision(state, laneName, eff, pre, fixed, extra) {
+  const base = {
+    id: `d-${crypto.randomUUID()}`, point: extra.point, lane: laneName, cycle: state.cycle, ...(extra.task_id ? { task_id: extra.task_id } : {}),
+    mode: eff.mode, state: null, state_sha256: null,
+    facts: { protected: null, streak: null, iteration: null, replan: null, prev_tier: null, min_tier: pre.min_tier, fixed_reason: pre.fixed_reason, locked_vendor: null, tests_docs_only: null, changed_lines: null },
+    qset: Router.ROUTING_QSET, jev_model: null, answers: null, answers_received: null, latency_ms: 0, jev_usage: null,
+    policy_version: Router.ROUTING_POLICY.version, trace: { demand: null, tier: null, guards: [] },
+    fixed_choice: { ...fixed }, routed: { ...fixed }, ran: { ...fixed }, caught: true,
+  };
+  if (pre.fixed_reason) return { ...base, fixed: pre.fixed_reason, rules_only: null };
+  const out = { ...base, fallback: "error", error_detail: String(extra.err?.message ?? extra.err).slice(0, 300), rules_only: { tier: "fixed", label: "routing error", model: fixed.model, effort: fixed.effort } };
+  // spec D7 as amended: a live plan-review fallback keeps the minimum tier an earlier defect set
+  const entry = eff.mode === "live" && TIER_LIST.includes(pre.min_tier) ? (state.routing?.menu?.[fixed.vendor] ?? []).find((e) => e.tier === pre.min_tier) : null;
+  if (entry) {
+    out.ran = { vendor: fixed.vendor, model: entry.model, effort: entry.effort, tier: pre.min_tier };
+    out.trace = { ...out.trace, guards: [{ guard: "monotonic", from: null, to: pre.min_tier, why: `an earlier defect set the minimum tier ${pre.min_tier}; a fallback never runs below it` }] };
+  }
+  return out;
+}
+
+// One routing decision for a review assignment (point plan_review), appended to routing.decisions; the caller's save stores it with
+// the assignment. Returns the decision, or null when routing is off now or the run has none. Never throws.
+function routeReviewAssignment(state, laneName, lane, taskId) {
+  let eff;
+  try {
+    if (!state.routing) return null;
+    eff = Router.effectiveMode(state.routing);
+    if (eff.mode === "off") return null;
+  } catch {
+    return null;
+  }
+  const point = reviewPoint(state);
+  const pre = { fixed_reason: reviewFixedReason(state, laneName, eff.mode), min_tier: reviewMinTierRead(state, laneName) };
+  let fixed = choiceOf({ vendor: laneBase(laneName), model: lane.model, effort: lane.effort });
+  let decision;
+  try {
+    if (routingBlockHook() === "before_facts") throw new Error("routing block failed before its facts (test hook)");
+    const built = reviewInputs(state, laneName, lane, { pre });
+    fixed = built.fixed;
+    decision = Router.decide({
+      state: Router.buildReviewState(built.input, point),
+      facts: built.facts,
+      menu: state.routing.menu,
+      ceiling: state.routing.ceiling ?? null,
+      fixed,
+      mode: state.routing,
+      point,
+      role: lane.role,
+      lane: laneName,
+      cycle: state.cycle,
+      task_id: taskId,
+    });
+    if (routingBlockHook() === "after_facts") throw new Error("routing block failed after its facts (test hook)");
+    if (!decision) return null;
+  } catch (err) {
+    decision = caughtDecision(state, laneName, eff, pre, fixed, { point, task_id: taskId, err });
+  }
+  (state.routing.decisions ??= []).push(decision);
+  return decision;
+}
+
+// An aux assignment (attest, propose) in shadow or live records one decision with `fixed` exactly "aux task" and makes no request
+// (spec D18, IC-8); in off it records nothing. The command is not touched. A failure here never fails the assignment.
+function recordAuxDecision(state, laneName, lane, taskId) {
+  try {
+    if (!state.routing) return;
+    const eff = Router.effectiveMode(state.routing);
+    if (eff.mode === "off") return;
+    const point = reviewPoint(state);
+    const pre = { fixed_reason: "aux task", min_tier: null };
+    const built = reviewInputs(state, laneName, lane, { diff: false, pre });
+    const decision = Router.decide({
+      state: Router.buildReviewState(built.input, point), facts: built.facts, menu: state.routing.menu, ceiling: state.routing.ceiling ?? null,
+      fixed: built.fixed, mode: state.routing, point, role: lane.role, lane: laneName, cycle: state.cycle, task_id: taskId,
+    });
+    if (decision) (state.routing.decisions ??= []).push(decision);
+  } catch (err) {
+    logErr(`review-tracker: aux routing record skipped: ${err?.message ?? err}`);
+  }
 }
 
 function assignAuxTask(state, laneName, lane, params, kind) {
@@ -2005,6 +2372,7 @@ function assignAuxTask(state, laneName, lane, params, kind) {
       f.proposal = null;
     }
   }
+  recordAuxDecision(state, laneName, lane, taskId);
   pushEvent(state, `lane ${laneName} ${kind} task ${taskId} assigned (cycle ${state.cycle}): ${findings.map((f) => f.id).join(", ")}`);
   saveRun(state);
   return {
@@ -2149,13 +2517,17 @@ tools.assign_task = {
     const attemptId = crypto.randomUUID();
     const submit = writeLaneSubmitConfig(state, params.lane, lane, attempt, attemptId, at.target, Boolean(cycleDiff(state)));
     lane.task_submit_pending = submit;
+    // model routing (plan steps 7 and 8, PD-14): one decision per review assignment (a gate run's at point gate); in live the command
+    // carries the pair it ran. An operator-supplied command is the operator's own.
+    const decision = params.command !== undefined ? null : routeReviewAssignment(state, params.lane, lane, attemptId);
+    const ran = decision?.ran && decision.ran.tier != null && decision.mode === "live" ? { model: decision.ran.model, effort: decision.ran.effort } : null;
     let command;
     try {
-      command = params.command ?? inDir(params.cwd, companionCommand(state, params.lane, lane, promptFile, outputFile, errFile));
+      command = params.command ?? inDir(params.cwd, companionCommand(state, params.lane, lane, promptFile, outputFile, errFile, "review", ran));
     } finally {
       delete lane.task_submit_pending;
     }
-    lane.task = { attempt_id: attemptId, command, prompt_file: promptFile, output_file: outputFile, err_file: errFile, assigned_at: nowIso(), assigned_at_ms: Date.now(), seq: at.assigned_seq, target: at.target, submit };
+    lane.task = { attempt_id: attemptId, command, prompt_file: promptFile, output_file: outputFile, err_file: errFile, assigned_at: nowIso(), assigned_at_ms: Date.now(), seq: at.assigned_seq, target: at.target, submit, ...(ran ? { ran } : {}) };
     lane.status = "assigned";
     pushEvent(state, `lane ${params.lane} assigned (cycle ${state.cycle}, attempt ${attempt})`);
     saveRun(state);
@@ -3161,6 +3533,59 @@ tools.adjudicate = {
   },
 };
 
+// The operator's acceptance of a landed fix. It stands in for a lane's FIXED attestation where no receipt can
+// be shown for the gated head: a fix that landed and was verified in an earlier cycle, carried into this one. It
+// records the operator's words on the finding as an attestation of lane `operator`, and nothing else: no receipt, no
+// lane's verdict. It answers the fix on record now; a report recorded later reopens the defect as for any fix.
+tools.accept_fix = {
+  description:
+    "Record the operator's acceptance of a landed fix in place of a FIXED attestation: for an ADOPTED finding whose fix landed and was verified in an earlier cycle, where no finding-check receipt can be shown for the gated head. Requires `operator_decision`: the operator's ruling, quoted. The finding then reads as resolved by `gate_status` (listed as accepted on the operator's ruling, never as a lane's verdict or a receipt); a report recorded after it reopens the defect. Refused when the finding is not ADOPTED, when no fix landed, or when it was reported again after the fix.",
+  schema: {
+    type: "object",
+    required: ["run_id", "finding_id", "operator_decision"],
+    properties: {
+      run_id: { type: "string" },
+      finding_id: { type: "string" },
+      operator_decision: { type: "string", description: "the operator's ruling, quoted, accepting the landed fix without a receipt on the gated head" },
+    },
+  },
+  run(params) {
+    const state = loadRun(params.run_id);
+    requireOpen(state);
+    requireString(params.operator_decision, "operator_decision");
+    const f = liveFinding(state, params.finding_id);
+    const d = G.defectOf(state, f.id);
+    if (d.disposition !== "ADOPTED") throw new ToolError(`${f.id} is ${d.disposition ?? "unadjudicated"}: only an ADOPTED finding's fix can be accepted (adjudicate it first)`);
+    if (!d.fix_landed) {
+      throw new ToolError(d.rereported.length
+        ? `${f.id} was reported again after its fix (${d.rereported.map((r) => r.lane ?? "operator").join(", ")}): land a new fix before accepting it`
+        : `${f.id} has no landed fix: nothing to accept (cycle_fixed is unset)`);
+    }
+    const att = G.recordAttestation(state, f, {
+      lane: G.OPERATOR_LANE,
+      claim_sha256: f.claim_sha256 ?? null,
+      stance: "FIXED",
+      evidence: `Operator ruling: ${params.operator_decision}`,
+      snapshot: gatedSnapshot(state),
+      grade: "operator",
+      cycle: state.cycle,
+    });
+    pushEvent(state, `accept_fix ${f.id} on the operator's ruling (cycle ${state.cycle})`);
+    saveRun(state);
+    return {
+      finding_id: f.id,
+      disposition: f.disposition,
+      fix_cycle: d.fix?.cycle ?? null,
+      fix_landed_in: d.fix ? (d.fix.cycle < 1 ? d.root.carried_from ?? "an earlier run" : `cycle ${d.fix.cycle}`) : null,
+      accepted_in_cycle: state.cycle,
+      accepted_on_snapshot: att.snapshot,
+      operator_decision: params.operator_decision,
+      resolved: G.defectOf(state, f.id).resolved,
+      note: "accepted on the operator's ruling: no lane attested FIXED and no receipt was taken for this cycle. A report recorded later reopens the finding.",
+    };
+  },
+};
+
 tools.gate_status = {
   description:
     "Evaluate and timestamp the approval gate for the current cycle. gate_rule=consensus: all voting lanes final, every CRITICAL/MAJOR adjudicated, ADOPTED ones fixed and attested FIXED by a non-author lane (declared verdicts = calibration warnings); a CRITICAL fixed this cycle must be attested on the gated revision (`snapshot`); a cycle that adopted new CRITICAL/MAJOR holds until a confirmation cycle reviews the fixed revision blind (carried findings never count as new). Each decision is taken per defect, over every report of it whatever path the report took (its own finding, a duplicate_of re-report, a finding merged by link_duplicate in either direction, a carried one): its severity is the highest any report gave it; a report recorded after its fix says the fix did not hold (not fixed until a new fix lands and is attested; new again in that cycle); a report recorded after it was adjudicated INVALID/STALE makes it unadjudicated again. A fix is confirmed only by a returned review of a voting lane that was pointed at a revision declared after the fix: a diff-scoped cycle's lanes at the cycle's diff (declared by next_cycle, or by gate_status snapshot + artifact_path while no lane of the cycle is out), any other review at the artifact as the lane was dispatched. A fix without one holds the gate — the reason reads `N fix(es) not covered by a review of the gated revision (F-...)`, the findings are listed under unconfirmed_must_fix — whatever the order of the calls; the cure is next_cycle (runs created with convergence_check=false skip both confirmation rules). confirmation_scope=diff: in a diff-scoped cycle an outside_diff MAJOR that is fixed and attested FIXED by a non-author lane does not hold and needs no confirming review — it is listed under late_findings for the rest of the run (list them at approval); a CRITICAL or an in_diff must-fix (any in_diff report of it counts) still holds. gate_rule=verdict (legacy): >=2/3 SHIP among voting lanes (dead shrink the denominator; attack lanes never vote). Combo: attack-lane must-fixes need ADOPTED/ADJUDICATED-INVALID. Execute only when OPEN on an open run.",
@@ -3629,11 +4054,12 @@ tools.status = {
           : {}),
       },
       jev: jevSummary,
+      ...(state.routing ? { routing: { ...routingView(state), ...(Array.isArray(state.routing.decisions) && state.routing.decisions.length ? { summary: routingSummary(state.routing.decisions) } : {}) } } : {}),
       convergence: state.convergence,
       confirmation_scope: state.confirmation_scope,
       ...(cycleDiff(state) ? { plan_diff_cmd: cycleDiff(state).cmd } : {}),
       ...(g.runtime_claims ? { runtime_claims: g.runtime_claims } : {}),
-      gate_preview: { gate: g.gate, reasons: g.reasons, warnings: g.warnings, late_findings: g.late_findings, ...(g.unconfirmed_must_fix?.length ? { unconfirmed_must_fix: g.unconfirmed_must_fix } : {}) },
+      gate_preview: { gate: g.gate, reasons: g.reasons, warnings: g.warnings, late_findings: g.late_findings, ...(g.unconfirmed_must_fix?.length ? { unconfirmed_must_fix: g.unconfirmed_must_fix } : {}), ...(g.operator_accepted_fixes?.length ? { operator_accepted_fixes: g.operator_accepted_fixes } : {}) },
     };
   },
 };
@@ -3937,7 +4363,7 @@ tools.lane_stats = {
           continue;
         }
         try {
-          const raw = JSON.parse(fs.readFileSync(e.state_path, "utf8"));
+          const raw = requireTrackerFormat(JSON.parse(fs.readFileSync(e.state_path, "utf8")), e.state_path);
           if (raw.kind === "implement" || Array.isArray(raw.lanes)) {
             implementRuns += 1;
             continue;
@@ -4337,7 +4763,9 @@ tools.list_runs = {
       let empty = e.empty;
       if (empty === undefined && e.status === "closed") {
         try {
-          empty = runWasEmpty(JSON.parse(fs.readFileSync(e.state_path, "utf8")));
+          const raw = JSON.parse(fs.readFileSync(e.state_path, "utf8"));
+          // a tracker of another format is not read: it is listed as it is indexed, never hidden as empty
+          empty = raw?.tracker_format === TRACKER_FORMAT ? runWasEmpty(raw) : false;
         } catch {
           empty = false;
         }
@@ -4431,6 +4859,7 @@ tools.close_run = {
       late_findings: g.late_findings,
       not_blind_reviewed: g.not_blind_reviewed ?? [],
       escalated_rejections: g.escalated_rejections ?? [],
+      operator_accepted_fixes: g.operator_accepted_fixes ?? [],
     };
     pushEvent(state, `run closed (gate ${g.gate}): ${reason}`);
     saveRun(state);
@@ -5213,6 +5642,8 @@ const { implRuntimeTarget, startDeployment } = registerImplTools(tools, {
   requireMinServerVersion,
   legacyRules: () => legacyRulesAllowed,
   SERVER_VERSION,
+  TRACKER_FORMAT,
+  requireTrackerFormat,
   stateDir: STATE_DIR,
   runtimeStore,
   finishCapture,
@@ -5246,6 +5677,14 @@ tools.record_experiment_observation = {
 };
 
 const deploymentToolNames = Orb.registerDeploymentTools(tools, {
+  // the shared entry of every deployment tool: the owning run's tracker_format is checked before anything of the run is read or written
+  requireFormat(runId) {
+    const entry = typeof runId === "string" ? loadIndex()[runId] : undefined;
+    if (!entry) return;
+    let state;
+    try { state = JSON.parse(fs.readFileSync(entry.state_path, "utf8")); } catch { return; }
+    requireTrackerFormat(state, entry.state_path);
+  },
   claimCheckCeiling(runId) {
     const entry = loadIndex()[runId];
     if (!entry) return undefined;
@@ -5432,7 +5871,7 @@ async function handleMessage(msg) {
       }
       const runId = out?.run_id ?? msg.params?.arguments?.run_id;
       if (out && typeof out === "object" && !Array.isArray(out) && runId) {
-        try { const entry = loadIndex()[runId]; const state = JSON.parse(fs.readFileSync(entry.state_path, "utf8")); if (state.capture_status) out.capture = state.capture_status; } catch {}
+        try { const entry = loadIndex()[runId]; const state = JSON.parse(fs.readFileSync(entry.state_path, "utf8")); if (state?.tracker_format === TRACKER_FORMAT && state.capture_status) out.capture = state.capture_status; } catch {}
       }
       result(msg.id, { content: [{ type: "text", text: JSON.stringify(out, null, 2) }] });
     } catch (err) {
@@ -5452,7 +5891,7 @@ async function handleMessage(msg) {
 
 // In-process contract tests (test/test-gate-model.sh) import this module and call the tool handlers directly:
 // REVIEW_TRACKER_NO_STDIO=1 keeps it off stdin/stdout. Never set by the plugin.
-export { tools, laneTools, checkLaneReview, ToolError, computeGate, nextActions, lastResort };
+export { tools, laneTools, checkLaneReview, ToolError, computeGate, nextActions, lastResort, TRACKER_FORMAT };
 
 if (process.env.REVIEW_TRACKER_NO_STDIO !== "1") {
   process.stdout.on("error", (err) => {

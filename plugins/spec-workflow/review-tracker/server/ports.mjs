@@ -33,7 +33,7 @@ function readRegistry(file) {
   return { version: 1, ports: {} };
 }
 
-function holds(entry, now) {
+function holds(entry, now, trackerFormat) {
   const young = now - Date.parse(entry.at ?? 0) < GRACE_MS;
   let t;
   try {
@@ -41,6 +41,8 @@ function holds(entry, now) {
   } catch {
     return young;
   }
+  // a tracker another state format wrote is not read: its lanes are unknown, so only the grace window holds the port
+  if (trackerFormat !== undefined && t?.tracker_format !== trackerFormat) return young;
   if (t.status !== "open") return false;
   const lane = (t.lanes ?? []).find((l) => l.id === entry.lane_id);
   return lane ? LANE_HOLDS.has(lane.status) : young;
@@ -74,13 +76,13 @@ export function freePorts(candidates) {
 
 // Reserve the lowest free port block for a lane and return its first port. Throws when the registry cannot be
 // locked or written, or no block is left; the caller falls back to legacyPort.
-export function reservePort(stateDir, { run_id, lane_id, tracker }) {
+export function reservePort(stateDir, { run_id, lane_id, tracker, trackerFormat }) {
   const file = portsFile(stateDir);
   fs.mkdirSync(stateDir, { recursive: true });
   return withFileLock(`${file}.lock`, () => {
     const reg = readRegistry(file);
     const now = Date.now();
-    for (const [port, e] of Object.entries(reg.ports)) if (!holds(e, now)) delete reg.ports[port];
+    for (const [port, e] of Object.entries(reg.ports)) if (!holds(e, now, trackerFormat)) delete reg.ports[port];
     let port = null;
     for (let p = PORT_BASE + PORT_STEP; port === null && p <= PORT_MAX; ) {
       const batch = [];

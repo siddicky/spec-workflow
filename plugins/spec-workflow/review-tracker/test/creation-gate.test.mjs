@@ -34,6 +34,8 @@ const D = drivers(tools);
 
 const hasRunDir = (repo) => fs.existsSync(path.join(repo, ".spec-ralph", "tracker.json"));
 const noBranches = (repo) => git(repo, "branch", "--list", "spec-ralph/*") === "";
+const shq = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
+const importCommand = (repo) => `node ${shq(path.join(TRACKER, "bin", "import-environment.mjs"))} ${shq(repo)}`;
 const approveScript = (repo) => `${path.join(TRACKER, "bin", "approve-environment.mjs")}`;
 
 test("P-1.1 create_impl_run with an approved recipe and no runtime is refused naming runtime, with or without light, and creates nothing; with runtime and a check per claim it is created", async () => {
@@ -232,7 +234,9 @@ test("P-5.1 create_impl_run on a repo with no approval record, and on one whose 
   // a repo with no recipe file at all
   const bare = makeRepo(root, "p51-none", { stateDir, recipe: "none" });
   const message = await refused(createNewRulesBuild(tools, root, { name: "p51-none", repo: bare, plan: writePlan(root, "p51-none") }));
-  assert.ok(message.includes(`${approveScript(bare)}`) && message.includes(bare));
+  assert.ok(message.includes(importCommand(bare)), "names the import command for that repo");
+  assert.ok(message.includes(`/spec-environment ${bare}`), "names /spec-environment for that repo");
+  assert.ok(!message.includes("approve-environment.mjs"), "does not offer the approval command");
 });
 
 test("P-5.2 a workspace build where one of two repos has no approved recipe is refused naming that repo and not the other", async () => {

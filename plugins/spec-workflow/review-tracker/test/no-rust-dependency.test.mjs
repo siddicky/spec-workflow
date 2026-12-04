@@ -243,6 +243,11 @@ const FROZEN_SITES = [
   { file: `${RT}/test/dispatch.mjs`, expression: "REAL_CLAUDE", sites: 1, note: "only when an installed companion CLI is named by the test's own environment: runs its --help to check the dispatch flags against it" },
   { file: `${RT}/test/fixtures/rex/fake-cli.mjs`, expression: "notify[0]", sites: 1, note: "the fake companion CLI calls the notify hook program that the code under test configured, with a fixed payload" },
   { file: `${RT}/test/mutants-run.mjs`, expression: "cmd", sites: 1, note: "run(): the mutant runner's own child (node with a suite or the impl-seq driver, or git) in a private copy of the tracker" },
+  { file: `${RT}/test/routing-ac17-pin-credit-repro.test.mjs`, expression: "binary", sites: 1, note: "nodeMajor: a candidate Node 24+ binary (ROUTING_PINS_NODE, the running node, nvm or PATH) run with --version to read its major version" },
+  { file: `${RT}/test/routing-ac17-pin-credit-repro.test.mjs`, expression: "nodeBinary", sites: 1, note: "the resolved Node 24+ binary running routing-pins.mjs (the pins runner) with the AC-17 case, whose credited output the repro asserts on" },
+  { file: `${RT}/server/verification-evidence.mjs`, expression: "command", sites: 1, note: "the exec wrapper of verification-map evidence collection; its callers pass the literal docker command and its arguments" },
+  { file: `${RT}/test/verification-map-check.test.mjs`, expression: "dock.bin", sites: 2, note: "the fake docker binary that installVmapDocker writes into the test's own temp root, run directly and for compose up" },
+  { file: `${RT}/test/verification-map-cli.test.mjs`, expression: "described.out.run_command", sites: 1, note: "runs the verification-map CLI's own described run command (node with the CLI path) to check that it works as printed" },
   { file: `${RT}/test/zero-test-property.test.mjs`, expression: "MODEL_SHELL", sites: 1, note: "the model's shell (bash) running a generated check command to compare its exit and report with the model" },
 ];
 const frozenKey = (file, expression) => `${file}\t${expression}`;

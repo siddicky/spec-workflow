@@ -51,7 +51,7 @@ If Jev is skipped (including when TypeSafe is not configured, where a heuristic 
 
 ## Reproductions, replan signal, pause and ready time (unreleased, tracker 1.15.0)
 
-These four features are on by default and add no required argument. A tracker written before them loads with the defaults and is adopted by its next event.
+These four features are on by default and add no required argument. A tracker of the same `tracker_format` written before them loads with the defaults and is adopted by its next event.
 
 **Reproductions (`repro_handoff`, default true).** `record_lane_attest` parses the `REPRO R-n:` / `FILE:` / `CMD:` blocks and the fenced file of a PARTIAL or NOT-FIXED output, tolerantly (list markers, bold or backticks around keys, CRLF, a language tag or longer fence), and never refuses a verdict over them. A FIXED verdict stores nothing. Each kept block becomes `task.repros[]`, on the task so it survives a returned lane: `id` (unique per task, renumbered on a collision), `from_lane`, `from_iter`, `reviewed_sha`, `by`, `behaviour`, `file`, `cmd`, `content_sha256`, `content_file` (the file's text lives beside the run's output, never in `tracker.json`) and `status`. At most 5 are kept per attestation, at most 100 KB per file. A block is dropped with a note when its `FILE` is not a plain relative path to a new test file (it must match the run's test paths, stay out of `## Protected paths` and not exist at the reviewed commit), when its `CMD` is not one line naming that file, when the file is already a reproduction of the task, or when the block is malformed. The answer's `repros {stored, notes, then}` says what was kept.
 
@@ -93,7 +93,7 @@ The implementation surfaces follow the plan's seven review areas:
 4. `server/impl.mjs` remote incident tools and recovery: attributable, recoverable holds.
 5. Baseline provenance, failure comparison, verification attempts and completion checks.
 6. Finding claims, scope decisions, attestation identity and prompt/skill contracts.
-7. Opt-in reduced policy and `bin/study.mjs`: assignment, blinded packets, independent-score validation and all-assigned analysis.
+7. Opt-in reduced policy and `bin/study.mjs` (commands `assign`, `blind`, `evaluate`, `analyze`, `check-candidate`; schema 2 randomized multi-arm studies live in the `bin/study-*.mjs` modules): assignment, candidate check, blinded packets, independent-score validation bound to the delivered artifact and all-assigned analysis.
 
 `test/reliability.mjs` exercises these through real tool lifecycles and local git repositories, including fault injection, historical incident/baseline fixtures, generated reconciliation sequences, unavailable remotes, verification retry, task handover and reduced-policy boundaries. The existing generated gate/build and runner suites retain coverage of legacy versioned behavior. No contract test makes a paid model call. A real matched-task feasibility study and independent scoring are still needed before making an efficacy claim.
 
