@@ -385,6 +385,44 @@ function dispositionOf(id, last, fixSlug) {
   return "none";
 }
 
+// The evidence classes of an attempt, three lines under `- Evidence classes:`. The model checker's class follows the outcome: only a
+// pass is `model checked`, so a stale or drifted attempt never is. The replay's class is read defensively from result.json.replay
+// (written by a later step); no implementation verifier exists, so that class is always unavailable.
+// Drift in recorded coverage, as the recorder itself decides `stale` (any coverage report line): a tracked item with a non-null
+// drift, a non-empty report or a non-empty new_writers. Defensive: coverage may be null or malformed.
+function coverageShowsDrift(coverage) {
+  if (!coverage || typeof coverage !== "object") return false;
+  const nonEmpty = (v) => Array.isArray(v) && v.length > 0;
+  if (nonEmpty(coverage.report) || nonEmpty(coverage.new_writers)) return true;
+  return Array.isArray(coverage.items) && coverage.items.some((i) => i && typeof i === "object" && i.drift !== null && i.drift !== undefined);
+}
+function checkerClass(attempt) {
+  if (attempt.outcome === "pass") {
+    if (attempt.coverage === null || attempt.coverage === undefined) return "model checked (coverage: none declared; drift not detected)";
+    return coverageShowsDrift(attempt.coverage) ? "stale" : "model checked";
+  }
+  if (attempt.outcome === "failed") return "violated";
+  if (attempt.outcome === "blocked") return "blocked";
+  if (attempt.outcome === "stale") return "stale";
+  return "blocked";
+}
+function replayClass(replay) {
+  if (replay === null || replay === undefined || typeof replay !== "object") return "not run";
+  const commit = typeof replay.commit === "string" && replay.commit ? inline(replay.commit.slice(0, 8)) : "unknown commit";
+  if (replay.verdict === "not reproduced") return `empirically tested (no violation reproduced at ${commit})`;
+  if (replay.verdict === "reproduced") return `violated (reproduced at ${commit})`;
+  if (replay.verdict === "inconclusive") return `inconclusive (${shown(replay.why, "no reason recorded")})`;
+  return "not run";
+}
+function evidenceClassLines(attempt) {
+  return [
+    "- Evidence classes:",
+    `  - model checker: ${checkerClass(attempt)}`,
+    `  - counterexample replay: ${replayClass(attempt.replay)}`,
+    "  - implementation verifier: unavailable (no implementation verifier configured)",
+  ];
+}
+
 // the entry's section from its attempts (oldest first); the latest attempt is the current result
 export function renderSection(id, attempts, fixSlug) {
   const last = attempts[attempts.length - 1];
@@ -397,6 +435,7 @@ export function renderSection(id, attempts, fixSlug) {
   out.push(`- Current result: ${last.outcome}`);
   if (last.outcome === "blocked" || last.outcome === "stale") out.push(`- Reason: ${shown(last.reason, "(none recorded)")}`);
   out.push(`- Disposition: ${dispositionOf(id, last, fixSlug)}`);
+  out.push(...evidenceClassLines(last));
   out.push(`- Date: ${shown(last.date, "unknown")}`);
   out.push("- Binding:");
   const repos = list(last.repos).map(obj);
