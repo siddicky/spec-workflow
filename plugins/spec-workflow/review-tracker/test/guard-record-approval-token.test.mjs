@@ -199,12 +199,22 @@ const guarded = (s) => {
   return { ki: sha256File(ki), guards: fs.existsSync(guards) ? sha256File(guards) : null };
 };
 
+// an existing guards file with known content, planted before a refused call so byte preservation (not just absence) is checked
+const GUARDS_TEXT = ["# Guards: demo", "", "## KI-1", "", "planted by the test: a hand-kept section the refusal must not touch", ""].join("\n");
+const plantGuards = (s) => {
+  const f = path.join(s.root, "repo/.claude/specs/demo.guards.md");
+  fs.writeFileSync(f, GUARDS_TEXT);
+  return f;
+};
+
 test("P-1.1 a covered guard with an unchanged property and a wrong token is refused, whatever the wrong token is", (t) => {
   const s = sandbox();
   t.after(s.done);
   s.model("KI-1");
   s.plant("KI-1");
+  plantGuards(s);
   const before = guarded(s);
+  assert.equal(before.guards, sha(GUARDS_TEXT), "the planted guards file is what is hashed");
   const snap = s.snapshot();
   for (const bad of ["0".repeat(64), T0.slice(0, 8) + "0".repeat(56), T0.slice(0, 8), T0 + "0", T0.toUpperCase()]) {
     s.clearCalls();
@@ -238,13 +248,16 @@ test("P-1.3 no Coverage.json but a planted attempt that recorded coverage: a wro
   t.after(s.done);
   s.model("KI-1", { coverage: false });
   s.plant("KI-1", { covered: true });
+  plantGuards(s);
   const before = guarded(s);
+  assert.equal(before.guards, sha(GUARDS_TEXT), "the planted guards file is what is hashed");
   const r = s.record("KI-1", ["--approve-property", "0".repeat(64)]);
   assert.equal(r.rc, 3, r.err);
   assert.ok(r.err.includes(wrongStderr("0".repeat(64))), r.err);
   assert.equal(s.attempts("KI-1").length, 1, "no new attempt");
   assert.deepEqual(s.calls(), []);
   assert.deepEqual(guarded(s), before);
+  assert.equal(fs.readFileSync(path.join(s.root, "repo/.claude/specs/demo.guards.md"), "utf8"), GUARDS_TEXT);
 });
 
 test("P-1.4 the same covered guard with the current token is not refused: an attempt is recorded and the checker is called", (t) => {
