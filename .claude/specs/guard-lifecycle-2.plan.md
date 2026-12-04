@@ -7,7 +7,7 @@ Spec: `.claude/specs/guard-lifecycle-2.md` (APPROVED by user on 2026-12-03). Des
 
 | Repo | Ref | Commit |
 |---|---|---|
-| repo | `program/s06-guard-lifecycle` (local branch, no upstream; the operator's base, spec D5) | 527ee16578337cd907b1647dbed35f7bc6050077 |
+| repo | `program/s06-guard-lifecycle` (local branch, no upstream; the operator's base, spec D5) | 83f061adc4fc0fadcd88b5fdee881bce67c119e3 |
 
 Every `path:line` below is read at this commit.
 
