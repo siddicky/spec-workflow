@@ -743,17 +743,19 @@ const readIfPresent = (file) => { try { return fs.readFileSync(file, "utf8"); } 
 // listed with sha256 null and its error code as `unreadable`, which checkModel blocks. Strict mode (the guarded region) throws.
 // walkModel also keeps what it read: `bytes` maps each readable entry's path to its bytes (a symlink to a regular file keeps its
 // target's bytes), and `special` lists every entry that is neither a regular file, a directory nor a symlink (a fifo, a socket),
-// which is never opened. digestDir is the listing alone.
+// which is never opened, and `dirs` lists every directory (an empty one, or one whose listing failed, too). digestDir is the listing alone.
 function walkModel(dir, strict = false) {
   const entries = [];
   const bytes = new Map();
   const special = [];
+  const dirs = [];   // every directory met below the model dir, an empty or unlistable one too: the copy must hold them all
   const fault = (r, err) => {
     if (strict) throw err;
     entries.push({ path: r, sha256: null, unreadable: err?.code ?? errText(err) });
   };
   const walk = (rel) => {
     let list;
+    if (rel) dirs.push(rel);
     try { list = fs.readdirSync(path.join(dir, rel), { withFileTypes: true }); } catch (err) { fault(rel || ".", err); return; }
     for (const e of list) {
       const r = rel ? `${rel}/${e.name}` : e.name;
@@ -776,7 +778,8 @@ function walkModel(dir, strict = false) {
   walk("");
   entries.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
   special.sort();
-  return { entries, bytes, special };
+  dirs.sort();
+  return { entries, bytes, special, dirs };
 }
 const digestDir = (dir, strict = false) => walkModel(dir, strict).entries;
 
@@ -788,7 +791,7 @@ function snapshotModel(dir) {
   // whether the model dir is a directory is decided here, once: "found", "missing", or the read error that is not absence
   let state = "found";
   try { if (!(statOrNull(dir)?.isDirectory() ?? false)) state = "missing"; } catch (err) { state = { error: err }; }
-  const snap = state === "found" ? walkModel(dir) : { entries: [], bytes: new Map(), special: [] };
+  const snap = state === "found" ? walkModel(dir) : { entries: [], bytes: new Map(), special: [], dirs: [] };
   snap.dirState = state;
   snap.entry = (name) => snap.entries.find((e) => e.path === name) ?? null;
   snap.text = (name) => snap.bytes.get(name).toString("utf8");
@@ -806,11 +809,14 @@ function snapshotConfigs(snap) {
   return out;
 }
 
-// The recorder's own copy of the snapshot: a fresh directory holding each readable file's snapshot bytes at its relative path and
-// every symlink recreated with its link text (the runner refuses symlinked model inputs, so they must stay links). Returns its path.
+// The recorder's own copy of the snapshot: a fresh directory holding every directory of the snapshot (an empty one too: a directory
+// named Coverage.json must read as EISDIR from the copy, as it does live), each readable file's snapshot bytes at its relative path
+// and every symlink recreated with its link text (the runner refuses symlinked model inputs, so they must stay links). A fifo or
+// socket is never copied (it is never opened). Returns its path.
 function writeModelCopy(snap) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "guard-model-"));
   try {
+    for (const d of snap.dirs) fs.mkdirSync(path.join(dir, d), { recursive: true });
     for (const e of snap.entries) {
       if (e.path === "." || (e.sha256 === null && e.link === undefined)) continue;   // an unreadable entry is not copied
       const dest = path.join(dir, e.path);
@@ -1657,8 +1663,11 @@ const lastCovered = (attempts) => attempts.filter((a) => a.coverage !== null && 
 // snapshot could not read is the read error, as the read itself would give.
 function coverageOf(copyDir, model, revision, inputReason = null, snap = null) {
   if (model.linked) return { absent: true, linked: true };
+  // a Coverage.json the snapshot could not read; a directory of that name is in the copy and reads as EISDIR, as it does live
   const unread = snap?.entry("Coverage.json")?.unreadable;
-  if (unread) return { reason: `Coverage.json cannot be read: ${unread}` };
+  if (unread && !snap?.dirs?.includes("Coverage.json")) return { reason: `Coverage.json cannot be read: ${unread}` };
+  // a fifo or socket named Coverage.json is not copied (the live read would block on it or fail): the attempt is blocked, not refused
+  if (snap?.special?.includes("Coverage.json")) return { reason: "Coverage.json cannot be read: not a regular file" };
   const read = readCoverage(copyDir);
   if (read.absent) return { absent: true };
   if (read.reason) return { reason: read.reason };
