@@ -218,6 +218,7 @@ const SWEEP = [
   ["a command that does not exist", () => ({ argv: ["no-such-command-xyz"] }), "inconclusive", /spawn|127/],
   ["a replay that outlives timeout_sec", () => ({ argv: ["sleep", "5"], timeout_sec: 1 }), "inconclusive", /^timeout$/],
   ["a bound head the replay repo does not have", null, "inconclusive", /worktree add/],
+  ["a replay that deletes its worktree's .git", () => ({ argv: ["sh", "-c", "rm -f .git; echo 'replay: reproduced'; exit 1"] }), "inconclusive", /worktree remove/],
   ["an injected worktree remove refusal", null, "inconclusive", /worktree remove/],
 ];
 for (const [name, mk, verdict, why] of SWEEP) {
@@ -297,18 +298,13 @@ exec ${JSON.stringify(realGit)} "$@"
 test("P-6.3 a replay that deletes its worktree's .git leaves nothing registered without the test pruning", (t) => {
   const s = sandbox(t);
   s.model("KI-1", { replay: { argv: ["sh", "-c", "pwd > \"$REPLAY_OUT\"; rm -f .git; echo 'replay: reproduced'; exit 1"] } });
-  // raw spawn, not record(): with the checkout's .git file gone, nothing proves the directory at the registered path is the
-  // replay's, so cleanup removes only the admin entry and deliberately leaves that directory — this test pins that
-  const r = spawnSync(process.execPath, [RECORD, s.specs, "demo", "KI-1", s.modelDir("KI-1"), s.tracker, "--run-replay"], { encoding: "utf8", env: s.baseEnv() });
-  assert.equal(r.status, 2, r.stdout + r.stderr);
+  s.record("KI-1", { args: REPLAY_FLAG });
   const res = s.result("KI-1");
-  const checkout = fs.readFileSync(s.replayOut, "utf8").trim();
   assert.equal(res.replay.verdict, "inconclusive");
   assert.match(res.replay.why, /worktree remove/);
+  assert.equal(fs.existsSync(fs.readFileSync(s.replayOut, "utf8").trim()), false, "the <tmp> dir is gone");
   assert.equal(s.worktrees().length, 1);
   assert.match(s.section(), /counterexample replay: inconclusive \(worktree remove/);
-  assert.deepEqual(fs.readdirSync(s.tmp).filter((n) => n.startsWith("guard-")), [path.basename(checkout)], "exactly the unprovable checkout is left");
-  assert.equal(fs.existsSync(path.join(checkout, "src/a.js")), true, "the unprovable checkout's files are untouched");
 });
 
 const long = (n) => {
