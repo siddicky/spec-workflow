@@ -265,3 +265,34 @@ test("P-7.8 the maintenance instructions carry the method's and the maintainer's
   assert.ok(statusCell.includes("else unchanged"), "the blocked row leaves any other Status unchanged");
   assert.doesNotMatch(statusCell, /after a pass/, "a pass is not a precondition of the blocked Status");
 });
+
+test("P-7.9 the method's review rule states the recorder's whole Code lookup, fallback included", () => {
+  // guard-record.mjs validateReview: the Code file is read with git cat-file blob at each repo's own bound
+  // head, the preferred repo first and then every other repo of the revision in order; a row is invalid when
+  // no repo has the file or the line is past the end of the file in the first repo that has it
+  const code = read(TD, "../../skills/spec-guard/scripts/guard-record.mjs");
+  for (const fragment of [
+    "const ordered = preferred ? [preferred, ...repos.filter((r) => r !== preferred)] : repos;",
+    "cat-file", "blob", "`${r.build_head}:${file}`",
+    "if (!found) return invalid(`row ${i} ${file} is not in",
+    "is past the end of ${file} at",
+    "has ${cells.length} cells, not 5",
+  ]) {
+    assert.ok(code.includes(fragment), `guard-record.mjs states the recorder side: ${fragment}`);
+  }
+  // the method page states the same rule, as the recorder applies it, in one place
+  const method = visible(METHOD).split(/^## Counterexample review\s*$/m)[1]?.split(/^## /m)[0] ?? "";
+  const fold = (s) => s.replace(/`/g, "").replace(/\s+/g, " ").trim().toLowerCase();
+  const flat = fold(method);
+  for (const fragment of [
+    "the table has the columns step, action, code, verdict, note, and a row has exactly five cells",
+    "the step cell is the row's 1-based number and the action cell is the action name the trace names",
+    "a code cell is a repo-relative path:line, with no leading slash and no empty or .. segment",
+    "the file is tried with git cat-file blob at the repo's bound head (the revision's build_head)",
+    "the preferred repo first, then searched in each of the other repositories of the revision in order",
+    "the preferred repo is the replay's repo alias, else repo, else the run's first repo",
+    "a row is invalid when no repo has the file, or when the line is past the end of the file in the first repo that has it",
+  ]) {
+    assert.ok(flat.includes(fold(fragment)), `the method states the recorder's rule: ${fragment}`);
+  }
+});

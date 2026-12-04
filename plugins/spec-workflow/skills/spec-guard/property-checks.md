@@ -78,10 +78,11 @@ Not modeled: <what the model leaves out>
 Bounds: <the bounds that were checked>
 ```
 
-- One row per trace step, in order, after the initial state; the `Action` cell is the action name the trace names.
+- The table has the columns `Step`, `Action`, `Code`, `Verdict`, `Note`, and a row has exactly five cells.
+- One row per trace step, in order, after the initial state; the `Step` cell is the row's 1-based number and the `Action` cell is the action name the trace names.
 - A `Verdict` is `Real bug` (the trace shows the defect), `Unverified` (its `Note` names what would settle it) or `Model artifact` (the model, not the code, is at fault).
-- A `Code` path and line must exist at the attempt's bound head (the revision's `build_head`), inside that file's length there; the file is looked up in the replay's `repo` alias, else `repo`, else the run's first repo.
-- `Not modeled:` and `Bounds:` are required; a review without them is invalid, and the guards section says so.
+- A `Code` cell is a repo-relative `path:line`, with no leading slash and no empty or `..` segment. The file is tried with `git cat-file blob` at the repo's bound head (the revision's `build_head`), the preferred repo first, then searched in each of the other repositories of the revision in order; the preferred repo is the replay's `repo` alias, else `repo`, else the run's first repo. A row is invalid when no repo has the file, or when the line is past the end of the file in the first repo that has it.
+- `Not modeled:` and `Bounds:` are required; a review without them is invalid, and the guards section prints `- Review: missing (Review.md invalid: <reason>)` (a failed attempt whose `Review.md` is absent prints `- Review: missing`).
 
 ## Which result means what
 
