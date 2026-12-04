@@ -366,6 +366,12 @@ function d7({ mode, point, facts, menu, fixedChoice }) {
 
 // ---------- the request (PD-17) ----------
 
+// The model recorded on a decision whose request was answered. A response that names no model still answered, so it is never
+// recorded as null (which is what a failed request records): replay tells an `invalid answer` from a request `error` by this
+// alone, never by the text of the error (noAnswerReason).
+const UNREPORTED_MODEL = "unreported";
+const answeredModel = (m) => (typeof m === "string" && m ? m.slice(0, 100) : UNREPORTED_MODEL);
+
 // One request through the child process. Returns {ok: false, reason, detail?, latency_ms} or {ok: true, answers, model, usage,
 // latency_ms}. `answers` are exactly what the child printed; the caller validates them (IC-4).
 function requestAnswers(state, policy) {
@@ -398,7 +404,7 @@ function requestAnswers(state, policy) {
     return { ok: false, reason: "error", detail: e.replace(/^error: /, "").slice(0, 300) || "unknown", latency_ms: latency };
   }
   if (out.ok !== true) return { ok: false, reason: "error", detail: "router-request answered neither ok nor an error", latency_ms: latency };
-  return { ok: true, answers: out.answers, model: typeof out.model === "string" ? out.model.slice(0, 100) : null, usage: isObj(out.usage) ? out.usage : null, latency_ms: latency };
+  return { ok: true, answers: out.answers, model: answeredModel(out.model), usage: isObj(out.usage) ? out.usage : null, latency_ms: latency };
 }
 
 // ---------- decide ----------
@@ -561,20 +567,19 @@ function lastResort(seen, eff, err) {
 // ---------- replay ----------
 
 // The reason of a stored decision that holds no answer, recomputed from the evidence the decision itself recorded, never
-// copied: `invalid_field` (an input outside its schema: no request was made) gives `invalid input`; `error_detail` with a
-// `jev_model` (a model answered and the answer failed IC-4) gives `invalid answer`; `error_detail` without one (the request
-// failed) gives `error`; a latency equal to the policy timeout gives `timeout`. `missing key` and `missing sdk` are the two
-// requestless failures: which one applied is environmental, so the stored one is kept when nothing else fits and no latency was
-// recorded. Any other stored reason, a removed one included, is a tampered or corrupt record: UNSUPPORTED, so it differs.
+// copied and never from the stored reason: `invalid_field` (an input outside its schema: no request was made) gives `invalid
+// input`; `error_detail` with a `jev_model` (a response came back and its answer failed IC-4) gives `invalid answer`;
+// `error_detail` without one (nothing answered: the request failed, whatever its message says) gives `error`; a latency equal
+// to the policy timeout gives `timeout`. `missing key` and `missing sdk` are the two requestless failures: which one applied is
+// environmental, so the stored one is kept when nothing else fits and no latency was recorded. Any other stored reason, a
+// removed one included, is a tampered or corrupt record: UNSUPPORTED, so it differs.
 const UNSUPPORTED = Symbol("unsupported");
 function noAnswerReason(d, stored) {
   if (typeof rd(d, "invalid_field") === "string" && rd(d, "invalid_field")) return "invalid input";
   const detail = rd(d, "error_detail");
-  const model = rd(d, "jev_model");
   if (typeof detail === "string" && detail) {
-    if (typeof model === "string" && model) return "invalid answer";
-    // a response that named no model: its IC-4 error still names the answers, an error of the request does not
-    return stored === "invalid answer" && /^answers\b/.test(detail) ? "invalid answer" : "error";
+    const model = rd(d, "jev_model");
+    return typeof model === "string" && model ? "invalid answer" : "error";
   }
   const latency = rd(d, "latency_ms");
   if (typeof latency === "number" && latency > 0 && latency === ROUTING_POLICY.timeout_ms) return "timeout";

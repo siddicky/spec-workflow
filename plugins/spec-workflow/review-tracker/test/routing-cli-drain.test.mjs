@@ -1,5 +1,6 @@
-// Every output path of bin/routing.mjs writes all of its output before it exits 0, to a reader that reads late, and exits
-// non-zero when its reader is gone (model-routing plan step 9, AC-10 and AC-11).
+// Every output path of bin/routing.mjs writes all of its output before it exits 0, and exits non-zero when its reader is
+// gone (model-routing plan step 9, AC-10 and AC-11). The output of each test is larger than a pipe buffer: whatever the CLI
+// still had queued when it exited is missing from what its reader got.
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -7,7 +8,6 @@ import { once } from "node:events";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { decide, ROUTING_POLICY } from "../server/router.mjs";
 import { resetRouting, setFake, validRequest } from "./routing-fixtures.mjs";
@@ -26,39 +26,45 @@ const env = () => {
   delete e.NODE_TEST_CONTEXT;
   return e;
 };
-
-// spawns the CLI with stdout on a pipe that is read only after `readAfterMs` (a slow reader), or never (the reader is gone)
-const piped = async (args, { readAfterMs, close }) => {
-  const child = spawn(process.execPath, [BIN, ...args], { env: env(), stdio: ["ignore", "pipe", "pipe"] });
+const start = (args, stdout) =>
+  spawn(process.execPath, [BIN, ...args], { env: env(), stdio: ["ignore", stdout, "pipe"] });
+const stderrOf = (child) => {
   let stderr = "";
   child.stderr.setEncoding("utf8");
   child.stderr.on("data", (c) => (stderr += c));
-  const exited = once(child, "exit");
-  if (close) child.stdout.destroy();
-  else {
-    await Promise.race([once(child.stdout, "readable"), exited]);
-    await Promise.race([exited, delay(readAfterMs)]);
-  }
-  let output = "";
-  if (!close) {
-    child.stdout.setEncoding("utf8");
-    for await (const chunk of child.stdout) output += chunk;
-  }
-  const [code] = await exited;
-  return { code, output, stderr };
+  return () => stderr;
 };
 
-// more output than the pipe buffer and the reader's own buffer hold together, so the CLI cannot finish before the reader reads
-const big = (d, n = 240) =>
-  Array.from({ length: n }, (_, i) => ({ ...d, id: `d-${String(i).padStart(3, "0")}-${"x".repeat(600)}` }));
+// The CLI's output, collected from its first byte. A reader that attaches only later can lose what it had buffered once the
+// child has exited (Node flushes a child's stdio at its exit), and that loss would be the reader's, not the CLI's.
+const collected = async (args) => {
+  const child = start(args, "pipe");
+  const stderr = stderrOf(child);
+  const chunks = [];
+  child.stdout.on("data", (chunk) => chunks.push(chunk));
+  const [code, signal] = await once(child, "exit");
+  return { code, signal, output: Buffer.concat(chunks).toString("utf8"), stderr: stderr() };
+};
 
-test("export writes every line before it exits, to a reader that reads late", { timeout: 30000 }, async () => {
+// The CLI's exit with a reader that is gone: its stdout pipe is closed as it starts.
+const withoutReader = async (args) => {
+  const child = start(args, "pipe");
+  const stderr = stderrOf(child);
+  child.stdout.destroy();
+  const [code] = await once(child, "exit");
+  return { code, stderr: stderr() };
+};
+
+const ids = (n) => Array.from({ length: n }, (_, i) => `d-${String(i).padStart(3, "0")}-${"x".repeat(600)}`);
+const withIds = (d, n) => ids(n).map((id) => ({ ...d, id }));
+
+test("export writes every line before it exits, with more output than a pipe buffer holds", { timeout: 30000 }, async () => {
   resetRouting();
   setFake({ complexity: 1, capability: 1 });
-  const decisions = big(decide(validRequest("executor")));
+  const decisions = withIds(decide(validRequest("executor")), 240);
   resetRouting();
   const { file } = trackerOf(decisions);
-  const r = await piped(["export", file], { readAfterMs: 800 });
+  const r = await collected(["export", file]);
   assert.equal(r.code, 0, r.stderr);
   const lines = r.output.split("\n").filter(Boolean);
   assert.equal(lines.length, decisions.length, "every decision is one whole line");
@@ -70,13 +76,29 @@ test("a replay report with many long differing ids is written whole before it ex
   setFake({ complexity: 1, capability: 1 });
   const routed = decide(validRequest("executor"));
   resetRouting();
-  const decisions = big(routed).map((d) => ({ ...d, routed: { ...d.routed, tier: "high" } }));
+  const decisions = withIds(routed, 240).map((d) => ({ ...d, routed: { ...d.routed, tier: "high" } }));
   const { file } = trackerOf(decisions);
-  const r = await piped(["replay", file], { readAfterMs: 800 });
+  const r = await collected(["replay", file]);
   assert.equal(r.code, 1, r.stderr);
   const out = JSON.parse(r.output);
   assert.equal(out.differ, decisions.length);
   assert.deepEqual(out.differing_ids, decisions.map((d) => d.id));
+});
+
+test("counterfactual replay writes its whole JSON before it exits", { timeout: 30000 }, async () => {
+  resetRouting();
+  setFake({ complexity: 1, capability: 1 });
+  const routed = decide(validRequest("executor"));
+  resetRouting();
+  const decisions = withIds(routed, 240);
+  const { root, file } = trackerOf(decisions);
+  const policy = path.join(root, "policy.json");
+  fs.writeFileSync(policy, JSON.stringify({ cut_standard: 0.2 }));
+  const r = await collected(["replay", file, "--policy", policy]);
+  assert.equal(r.code, 0, r.stderr);
+  const out = JSON.parse(r.output);
+  assert.equal(out.decisions, decisions.length);
+  assert.equal(out.counterfactual.length, decisions.length);
 });
 
 test("a reader that is gone gives a non-zero exit on every output path", { timeout: 30000 }, async () => {
@@ -84,16 +106,16 @@ test("a reader that is gone gives a non-zero exit on every output path", { timeo
   setFake({ complexity: 1, capability: 1 });
   const routed = decide(validRequest("executor"));
   resetRouting();
-  const { root, file } = trackerOf(big(routed));
+  const { root, file } = trackerOf(withIds(routed, 240));
   const policy = path.join(root, "policy.json");
   fs.writeFileSync(policy, JSON.stringify({ cut_standard: 0.2 }));
-  const report = trackerOf(big(routed).map((d) => ({ ...d, routed: { ...d.routed, tier: "high" } }))).file;
+  const report = trackerOf(withIds(routed, 240).map((d) => ({ ...d, routed: { ...d.routed, tier: "high" } }))).file;
   for (const [name, args] of [
     ["export", ["export", file]],
     ["counterfactual replay", ["replay", file, "--policy", policy]],
     ["replay report", ["replay", report]],
   ]) {
-    const r = await piped(args, { close: true });
+    const r = await withoutReader(args);
     assert.equal(r.code, 2, `${name}: the exit code`);
     assert.match(r.stderr, /failed/i, `${name}: the failure is reported`);
   }

@@ -5,7 +5,6 @@ import { once } from "node:events";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { setTimeout as delay } from "node:timers/promises";
 import { decide, ROUTING_POLICY } from "../server/router.mjs";
 import { resetRouting, setFake, validRequest } from "./routing-fixtures.mjs";
 
@@ -59,15 +58,15 @@ test("counterfactual replay drains its JSON output before exiting", { timeout: 1
       stdio: ["ignore", "pipe", "inherit"],
     });
 
-    const exited = once(child, "exit");
-    await Promise.race([once(child.stdout, "readable"), exited]);
-    await Promise.race([exited, delay(500)]);
+    // Collected from the first byte. A reader that attaches only later loses what it had buffered once the child exits: Node
+    // flushes a child's stdio at its exit. So the output below is complete if and only if the CLI had written all of it
+    // before it exited: this report is larger than a pipe buffer, and whatever was still queued at the exit is missing.
+    const chunks = [];
+    child.stdout.on("data", (chunk) => chunks.push(chunk));
+    const [exitCode, signal] = await once(child, "exit");
+    const output = Buffer.concat(chunks).toString("utf8");
 
-    let output = "";
-    child.stdout.setEncoding("utf8");
-    for await (const chunk of child.stdout) output += chunk;
-
-    assert.deepEqual(await exited, [0, null]);
+    assert.deepEqual([exitCode, signal], [0, null]);
     let parsed;
     assert.doesNotThrow(() => {
       parsed = JSON.parse(output);

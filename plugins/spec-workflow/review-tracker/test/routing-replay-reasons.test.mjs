@@ -1,7 +1,8 @@
 // Replay agreement of every kind of decision, and tamper detection of a fallback reason (model-routing plan step 9,
-// AC-10). A decision that holds no answer carries the evidence of its own reason: `invalid_field`, `error_detail` with or
-// without a `jev_model`, and a latency equal to the policy timeout. Replay recomputes the reason from that evidence and never
-// copies it, so an untouched decision always agrees and a changed or removed reason always differs.
+// AC-10). A decision that holds no answer carries the evidence of its own reason: `invalid_field`, `error_detail` with a
+// `jev_model` (a response came back and failed IC-4) or without one (the request failed, whatever its message says), and a
+// latency equal to the policy timeout. Replay recomputes the reason from that evidence and never copies it, so an untouched
+// decision always agrees and a changed or removed reason always differs.
 import test from "node:test";
 import assert from "node:assert/strict";
 import os from "node:os";
@@ -25,6 +26,20 @@ const badScore = () => {
   delete bad.complexity.legend;
   return bad;
 };
+// a request answered through a stub SDK: `body` is the body of systemOne()
+const stubbed = (body) => {
+  resetRouting();
+  delete process.env.REVIEW_TRACKER_JEV_FAKE;
+  process.env.TYPESAFE_API_KEY = "synthetic-test-key";
+  process.env.REVIEW_TRACKER_JEV_TEST = "1";
+  const sdk = `export const score = () => ({}), noul = () => ({}); export class TypeSafeClient { async systemOne() { ${body} } }`;
+  process.env.REVIEW_TRACKER_ROUTING_SDK_MODULE = `data:text/javascript,${encodeURIComponent(sdk)}`;
+  try {
+    return JSON.parse(JSON.stringify(decide(validRequest("executor"))));
+  } finally {
+    resetRouting();
+  }
+};
 
 // every kind of decision the router can record
 const KINDS = {
@@ -39,6 +54,9 @@ const KINDS = {
       const { decide } = await import(${JSON.stringify(path.join(SERVER, "router.mjs"))});
       const { validRequest } = await import(${JSON.stringify(path.join(TEST, "routing-fixtures.mjs"))});
       process.stdout.write(JSON.stringify(decide(validRequest("executor"))));`),
+  model_less_invalid_answer: () => stubbed("return { answers: null };"),
+  answer_prefixed_error: () => stubbed('throw new Error("answers: upstream request failed");'),
+  validator_worded_error: () => stubbed('throw new Error("answers: is missing");'),
   invalid_input: () => made(null, "executor", { menu: undefined }),
 };
 const REASONS = [null, "invalid answer", "low confidence", "timeout", "error", "missing key", "missing sdk", "invalid input"];
@@ -54,6 +72,10 @@ test("every kind of untouched decision replays in agreement", () => {
     assert.ok(d.fixed === undefined || d.fixed === null, `${kind} is not a fixed decision`);
     assert.deepEqual(differences(d), [], `${kind}: an untouched decision differs`);
   }
+  // a response that named no model is still a response, and a request error is still one whatever its message says
+  assert.equal(all.model_less_invalid_answer.jev_model, "unreported");
+  assert.equal(all.answer_prefixed_error.jev_model, null);
+  assert.match(all.answer_prefixed_error.error_detail, /^answers/);
 });
 
 test("a request failure is never invented or erased by a counterfactual policy, whatever that policy's timeout", () => {
