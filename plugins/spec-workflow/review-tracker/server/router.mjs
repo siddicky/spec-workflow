@@ -366,6 +366,12 @@ function d7({ mode, point, facts, menu, fixedChoice }) {
 
 // ---------- the request (PD-17) ----------
 
+// The model recorded on a decision whose request was answered. A response that names no model still answered, so it is never
+// recorded as null (which is what a failed request records): replay tells an `invalid answer` from a request `error` by this
+// alone, never by the text of the error (noAnswerReason).
+const UNREPORTED_MODEL = "unreported";
+const answeredModel = (m) => (typeof m === "string" && m ? m.slice(0, 100) : UNREPORTED_MODEL);
+
 // One request through the child process. Returns {ok: false, reason, detail?, latency_ms} or {ok: true, answers, model, usage,
 // latency_ms}. `answers` are exactly what the child printed; the caller validates them (IC-4).
 function requestAnswers(state, policy) {
@@ -393,11 +399,12 @@ function requestAnswers(state, policy) {
   const latency = typeof out.latency_ms === "number" && Number.isFinite(out.latency_ms) && out.latency_ms >= 0 ? out.latency_ms : wall();
   if (out.ok === false) {
     const e = typeof out.error === "string" ? out.error : "";
-    if (e === "timeout" || e === "missing key" || e === "missing sdk") return { ok: false, reason: e, latency_ms: e === "timeout" ? policy.timeout_ms : latency };
+    // missing key and missing sdk: the child exits before contacting Jev, so no request was made and no latency is kept
+    if (e === "timeout" || e === "missing key" || e === "missing sdk") return { ok: false, reason: e, latency_ms: e === "timeout" ? policy.timeout_ms : 0 };
     return { ok: false, reason: "error", detail: e.replace(/^error: /, "").slice(0, 300) || "unknown", latency_ms: latency };
   }
   if (out.ok !== true) return { ok: false, reason: "error", detail: "router-request answered neither ok nor an error", latency_ms: latency };
-  return { ok: true, answers: out.answers, model: typeof out.model === "string" ? out.model.slice(0, 100) : null, usage: isObj(out.usage) ? out.usage : null, latency_ms: latency };
+  return { ok: true, answers: out.answers, model: answeredModel(out.model), usage: isObj(out.usage) ? out.usage : null, latency_ms: latency };
 }
 
 // ---------- decide ----------
@@ -559,6 +566,27 @@ function lastResort(seen, eff, err) {
 
 // ---------- replay ----------
 
+// The reason of a stored decision that holds no answer, recomputed from the evidence the decision itself recorded, never
+// copied and never from the stored reason: `invalid_field` (an input outside its schema: no request was made) gives `invalid
+// input`; `error_detail` with a `jev_model` (a response came back and its answer failed IC-4) gives `invalid answer`;
+// `error_detail` without one (nothing answered: the request failed, whatever its message says) gives `error`; a latency equal
+// to the policy timeout gives `timeout`. `missing key` and `missing sdk` are the two requestless failures: which one applied is
+// environmental, so the stored one is kept when nothing else fits and no latency was recorded. Any other stored reason, a
+// removed one included, is a tampered or corrupt record: UNSUPPORTED, so it differs.
+const UNSUPPORTED = Symbol("unsupported");
+function noAnswerReason(d, stored) {
+  if (typeof rd(d, "invalid_field") === "string" && rd(d, "invalid_field")) return "invalid input";
+  const detail = rd(d, "error_detail");
+  if (typeof detail === "string" && detail) {
+    const model = rd(d, "jev_model");
+    return typeof model === "string" && model ? "invalid answer" : "error";
+  }
+  const latency = rd(d, "latency_ms");
+  if (typeof latency === "number" && latency > 0 && latency === ROUTING_POLICY.timeout_ms) return "timeout";
+  if (latency === 0 && REQUESTLESS_REASONS.has(stored)) return stored;
+  return UNSUPPORTED;
+}
+
 // Recomputes trace, fallback, routed and ran from a stored decision with no client and no child process. `ctx` is
 // {menu, ceiling}: the run's stored routing.menu and routing.ceiling (a decision does not hold them). A decision with
 // `answers: null` is recomputed with routed (and ran) equal to its fixed_choice, except that a `fallback` (never a `fixed`
@@ -594,10 +622,10 @@ function replayInner(d, policy, ctx, fixedChoice) {
     out = { fallback: "error", trace: emptyTrace(), routed: copyChoice(fixedChoice) };
   } else {
     let answers = rd(d, "answers");
-    if (!answers && stored === "invalid answer") answers = rd(d, "answers_received");
+    if (!answers) answers = rd(d, "answers_received");
     if (!answers) {
-      out = { trace: emptyTrace(), routed: copyChoice(fixedChoice) };
-      if (typeof stored === "string") out.fallback = stored;
+      const reason = noAnswerReason(d, stored);
+      out = { trace: emptyTrace(), routed: copyChoice(fixedChoice), fallback: reason === UNSUPPORTED ? null : reason, unsupported: reason === UNSUPPORTED };
     } else {
       const av = validateAnswers(answers);
       if (!av.ok) out = { fallback: "invalid answer", trace: emptyTrace(), routed: copyChoice(fixedChoice) };
@@ -614,11 +642,82 @@ function replayInner(d, policy, ctx, fixedChoice) {
       trace = { ...trace, guards: [...trace.guards, x.guard] };
     }
   }
-  return { trace, fallback: out.fallback ?? null, routed: out.routed, ran };
+  return { trace, fallback: out.fallback ?? null, routed: out.routed, ran, ...(out.unsupported ? { unsupported: true } : {}) };
 }
 
-// The fields of a stored decision that differ from its replay (a stored `fallback` that is absent counts as null).
+// The fields of a stored decision that differ from its replay (a stored `fallback` that is absent counts as null). A decision
+// without an answer whose reason its own evidence does not support always differs in `fallback`, whatever was stored there.
 export function replayDifferences(decision, replayed) {
   const same = (a, b) => canonicalJson(a ?? null) === canonicalJson(b ?? null);
-  return ["routed", "ran", "fallback"].filter((k) => !same(rd(decision, k), replayed[k]));
+  const diff = ["routed", "ran", "fallback"].filter((k) => !same(rd(decision, k), replayed[k]));
+  if (replayed?.unsupported && !diff.includes("fallback")) diff.push("fallback");
+  return diff;
+}
+
+// ---------- the summary of a run's decisions (the report's `## Routing` table, `impl_status` and review `status`) ----------
+
+export const SUMMARY_POINTS = ["executor", "attester", "gate"];
+const ESCALATION_GUARDS = ["escalation"];
+const FLOOR_GUARDS = ["floor", "review floor"];
+// fallbacks the routing child returns before contacting Jev: they made no request
+const REQUESTLESS_REASONS = new Set(["missing key", "missing sdk"]);
+
+// One decision point's row from its decisions. `fixed arm` counts every decision: each would have run the fixed settings. A
+// `fallback` or `fixed` decision counts in no routed column. A decision made a request unless it is `fixed`, an `invalid input`
+// fallback or a `caught` one. The median of an even count is the mean of the two middle latencies.
+export function summarizeDecisions(decisions) {
+  const list = Array.isArray(decisions) ? decisions.filter((d) => d && typeof d === "object") : [];
+  const row = {
+    decisions: list.length,
+    fixed_arm: list.length,
+    rules_only: { quick: 0, standard: 0, high: 0, fixed: 0 },
+    routed: { quick: 0, standard: 0, high: 0 },
+    fallbacks: {},
+    fixed: 0,
+    escalations: 0,
+    floors: 0,
+    requests: 0,
+    latency_median_ms: null,
+    latency_max_ms: null,
+  };
+  const latencies = [];
+  for (const d of list) {
+    const ro = d.rules_only?.tier;
+    if (Object.hasOwn(row.rules_only, ro)) row.rules_only[ro] += 1;
+    const isFixed = typeof d.fixed === "string" && d.fixed !== "";
+    if (isFixed) row.fixed += 1;
+    else if (typeof d.fallback === "string" && d.fallback) row.fallbacks[d.fallback] = (row.fallbacks[d.fallback] ?? 0) + 1;
+    else {
+      if (Object.hasOwn(row.routed, d.routed?.tier)) row.routed[d.routed.tier] += 1;
+      const guards = Array.isArray(d.trace?.guards) ? d.trace.guards.map((g) => g?.guard) : [];
+      if (guards.some((g) => ESCALATION_GUARDS.includes(g))) row.escalations += 1;
+      if (guards.some((g) => FLOOR_GUARDS.includes(g))) row.floors += 1;
+    }
+    if (!isFixed && d.fallback !== "invalid input" && d.caught !== true && !REQUESTLESS_REASONS.has(d.fallback) && typeof d.latency_ms === "number" && Number.isFinite(d.latency_ms)) latencies.push(d.latency_ms);
+  }
+  row.requests = latencies.length;
+  if (latencies.length) {
+    latencies.sort((a, b) => a - b);
+    const mid = latencies.length >> 1;
+    row.latency_median_ms = latencies.length % 2 ? latencies[mid] : (latencies[mid - 1] + latencies[mid]) / 2;
+    row.latency_max_ms = latencies[latencies.length - 1];
+  }
+  return row;
+}
+
+// {point: row} for the points given (default: the three build points) from a flat list of decisions.
+export function summarizeByPoint(decisions, points = SUMMARY_POINTS) {
+  const list = Array.isArray(decisions) ? decisions : [];
+  return Object.fromEntries(points.map((p) => [p, summarizeDecisions(list.filter((d) => d?.point === p))]));
+}
+
+// `<vendor> <n>` pairs over the vendors the decisions ran, or "none".
+export function vendorPicks(decisions) {
+  const n = {};
+  for (const d of Array.isArray(decisions) ? decisions : []) {
+    const v = d?.ran?.vendor;
+    if (typeof v === "string" && v) n[v] = (n[v] ?? 0) + 1;
+  }
+  const pairs = Object.keys(n).sort().map((v) => `${v} ${n[v]}`);
+  return pairs.length ? pairs.join(", ") : "none";
 }
