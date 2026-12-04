@@ -307,15 +307,48 @@ const obj = (v) => (v && typeof v === "object" && !Array.isArray(v) ? v : {});
 const inline = (v) => String(v).replace(/[\r\n\v\f\u0085\u2028\u2029]+/g, " ");
 const validDate = (d) => (typeof d === "string" && /^\d{4}-\d{2}-\d{2}$/.test(d) ? d : null);
 
+// A covered range has no identity in its position or in how many sibling ranges share its `repo:path:symbol`: it is identified by
+// that triple and the hashes it records. pairRanges matches the current ranges with a pass's ranges of the same triple, one to one:
+// first by equal content at HEAD (unchanged), then by equal content at the synced revision (the same registry range); a current
+// range left over while the pass still has an unmatched range of its triple cannot be told apart from a changed one and is
+// [item, null] (fail-safe: stale); one whose triple has no range left in the pass is new and not compared (no pair).
+// [[current item, recorded item | null]] for the compared ranges, in current order.
+const rangeTriple = (i) => JSON.stringify([i.repo ?? null, i.path ?? null, i.symbol ?? null]);
+function pairRanges(current, recorded) {
+  const left = new Map();
+  for (const r of recorded) {
+    if (typeof r.head_sha256 !== "string") continue;   // a range the pass did not hash is not compared
+    const k = rangeTriple(r);
+    if (!left.has(k)) left.set(k, []);
+    left.get(k).push(r);
+  }
+  const pair = new Map();
+  for (const field of ["head_sha256", "synced_sha256"]) {
+    for (const c of current) {
+      if (pair.has(c) || typeof c[field] !== "string") continue;
+      const pool = left.get(rangeTriple(c)) ?? [];
+      const at = pool.findIndex((r) => r[field] === c[field]);
+      if (at >= 0) pair.set(c, pool.splice(at, 1)[0]);
+    }
+  }
+  const out = [];
+  for (const c of current) {
+    if (pair.has(c)) out.push([c, pair.get(c)]);
+    else if ((left.get(rangeTriple(c)) ?? []).length) out.push([c, null]);
+  }
+  return out;
+}
+
 // the parts of an attempt that bind its result to what was checked; the repos are keyed by alias, never by position, and the
-// covered code by `repo:path:symbol` (its hash at HEAD), so a pass under other covered code is not the same binding
+// covered code as a multiset of (range triple, hash at HEAD), independent of item order, so a pass under other covered code is
+// not the same binding and a pass whose ranges were only reordered is
 const bindingOf = (a) => ({
   repos: new Map(list(a.repos).map((r) => [obj(r).alias ?? null, [obj(r).build_head ?? null, obj(r).head ?? null]])),
   model_digest: a.model_digest ?? null,
   configs: a.configs ?? null,
   checker: a.checker ?? null,
   property: obj(a.property).sha256 ?? null,
-  coverage: new Map(list(obj(a.coverage).items).map(obj).map((i) => [`${i.repo}:${i.path}:${i.symbol}`, i.head_sha256 ?? null])),
+  coverage: list(obj(a.coverage).items).map(obj).map((i) => JSON.stringify([rangeTriple(i), i.head_sha256 ?? null])).sort(),
 });
 const sameBinding = (a, b) => isDeepStrictEqual(bindingOf(a), bindingOf(b));
 
@@ -1202,6 +1235,17 @@ function main(argv) {
         coverage.reason = `Coverage.json missing; attempt ${garbledRecord(history).attempt} record cannot be read, so whether it recorded coverage is not known`;
       }
     }
+    // AC-2: a recheck also compares the covered code at HEAD with the latest credited pass's covered hashes, so a clean registry
+    // that disagrees with the last pass (a rollback of Coverage.json and the code) is stale, not rechecked. A repo whose registry
+    // was resynced after (a strict descendant of) that pass's HEAD is the operator's new baseline and is not compared (P-10.5).
+    if (options.check && !coverage.absent && coverage.state && !coverage.reason && !model.reason && !blockedBefore) {
+      const found = passDrift(history, coverage.state, revision);
+      if (found.length) {
+        const changed = new Set(found.map((f) => f.item));
+        coverage.state = { ...coverage.state, items: coverage.state.items.map((i) => (changed.has(i) ? { ...i, drift: "changed" } : i)) };
+        coverage.lines = [...(coverage.lines ?? []), ...found.map((f) => f.line)];
+      }
+    }
     // null without Coverage.json (also when its absence blocks the attempt)
     const coverageRecord = coverage.absent ? null : {
       ...(coverage.reason ? { reason: coverage.reason } : {}),
@@ -1487,6 +1531,45 @@ function propertyChanged(history, model) {
   if (!base) return false;
   const tokens = propertyTokens(model);
   return base.token !== (base.legacy ? tokens.legacy : tokens.full);
+}
+
+// The covered items whose content at HEAD differs from the latest credited pass's recorded head_sha256 (AC-2, F-005):
+// [{ item, line }] in item order, [] without a credited pass that recorded coverage. Each range is matched with the same range of
+// the pass by what both record (pairRanges), never by position or sibling count; a range that cannot be told apart from a changed
+// one is reported; one the pass did not record, or did not hash, is not compared, and one already drifting is reported by
+// the drift report. A repo
+// whose Coverage.json synced revision is a strict descendant of the pass's recorded HEAD was resynced since that pass, so the
+// registry is the newer baseline and its items are not compared; a pass HEAD that cannot be resolved is compared (never exempt).
+function passDrift(history, state, revision) {
+  const pass = history.filter(credited).at(-1);
+  const recorded = pass ? obj(pass.coverage) : null;
+  if (!recorded || !Array.isArray(recorded.items)) return [];
+  const paths = new Map(list(revision?.repos).map((r) => [r.alias ?? "repo", r.path]));
+  const exempt = new Map();
+  const resynced = (alias) => {
+    if (!exempt.has(alias)) {
+      const passHead = obj(obj(recorded.repos)[alias]).head;
+      const synced = obj(obj(state.repos)[alias]).synced;
+      const cwd = paths.get(alias);
+      // a strict descendant only: a registry synced at the pass's own HEAD was not resynced since that pass (a rollback at the
+      // same commit is compared)
+      const syncedSha = typeof synced === "string" && cwd ? git(cwd, ["rev-parse", "--verify", "--quiet", `${synced}^{commit}`]) : null;
+      const resolved = syncedSha && syncedSha.status === 0 ? String(syncedSha.stdout).trim() : null;
+      exempt.set(alias, typeof passHead === "string" && /^[0-9a-f]{40}$/i.test(passHead) && !!resolved
+        && resolved.toLowerCase() !== passHead.toLowerCase()
+        && git(cwd, ["merge-base", "--is-ancestor", passHead, resolved]).status === 0);
+    }
+    return exempt.get(alias);
+  };
+  const out = [];
+  const clean = list(state.items).filter((i) => (i.drift === null || i.drift === undefined) && typeof i.head_sha256 === "string");
+  for (const [item, was] of pairRanges(clean, list(recorded.items).map(obj))) {
+    if (was && was.head_sha256 === item.head_sha256) continue;
+    if (resynced(item.repo)) continue;
+    const where = `${item.head_path ?? item.path}${item.head_line ? `:${item.head_line}` : ""}`;
+    out.push({ item, line: `changed ${item.symbol} ${where} (differs from the last credited pass ${pass.attempt})` });
+  }
+  return out;
 }
 
 // the latest attempt of a history that recorded coverage (a non-null result.json.coverage), or null

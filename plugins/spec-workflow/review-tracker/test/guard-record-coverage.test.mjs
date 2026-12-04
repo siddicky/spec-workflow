@@ -153,7 +153,11 @@ function sandbox() {
         report: [], new_writers: [],
       },
       checker: { mode: "local", jar_sha256: "eee", pinned: true, tla2tools: "1.7.4", runtime: "openjdk 21" },
-      property: { sha256: "fff", sentence: "One charge at most.", rules: [] },
+      // the checkout fixture's property as T-5's approval check reads it: Property.md's sha256 and the rule's definition hash
+      property: {
+        sha256: sha(fs.readFileSync(path.join(FX, "checkout/Property.md"))), sentence: "One charge at most.",
+        rules: [{ name: "AtMostOneCharge", definition: "AtMostOneCharge == charges <= 1", definition_sha256: sha("AtMostOneCharge == charges <= 1") }],
+      },
       rule_text: ["AtMostOneCharge: AtMostOneCharge == charges <= 1"], bounds: ["CONSTANTS"], negative_controls: [], trace: null,
       ...over,
     };
@@ -548,6 +552,19 @@ test("P-10.3 a pass followed by a pass with equal coverage head_sha256 is supers
   assert.ok(renderSection("KI-1", [first, synthetic("pass", { coverage: null })]).split("\n").includes(`  - ${first.attempt} pass stale`));
 });
 
+test("P-10.3 two covered ranges of one repo, path and symbol are bound per range: a later pass that differs in either one makes the earlier pass stale", () => {
+  const twoRanges = (h1, h2) => {
+    const a = synthetic("pass");
+    const base = a.coverage.items[0];
+    a.coverage = { ...a.coverage, items: [{ ...base, head_sha256: h1 }, { ...base, head_sha256: h2 }] };
+    return a;
+  };
+  const first = twoRanges("h1", "h2");
+  assert.ok(renderSection("KI-1", [first, twoRanges("h1", "h2")]).split("\n").includes(`  - ${first.attempt} pass superseded`));
+  assert.ok(renderSection("KI-1", [first, twoRanges("h9", "h2")]).split("\n").includes(`  - ${first.attempt} pass stale`));
+  assert.ok(renderSection("KI-1", [first, twoRanges("h1", "h9")]).split("\n").includes(`  - ${first.attempt} pass stale`));
+});
+
 test("the section's coverage lines: one per repo, one per item with its drift word, one per new writer; none declared without coverage", () => {
   const a = synthetic("stale", {
     coverage: {
@@ -795,4 +812,86 @@ test("a workspace marker that is not JSON (bad content, not an I/O error) on an 
   assert.deepEqual(s.snapshot(), before);
   assert.equal(s.status("KI-1"), GUARDED_BEFORE);
   assertNotRun(s, "KI-1");
+});
+
+// ===================================================================================================================
+// F-005 (AC-2): --check compares HEAD's covered hashes with the latest credited pass's too, not only with the synced revision
+// ===================================================================================================================
+
+test("F-005 rollback: a credited pass whose head_sha256 differs from HEAD while the registry is clean: --check is stale, runner not called", (t) => {
+  const s = sandbox();
+  t.after(s.done);
+  s.model("KI-1");   // Coverage.json synced at S, where f is F_SHA, as it is at HEAD: the registry reports no drift
+  const other = "0".repeat(64);   // the pass checked another body of f (the code and Coverage.json were rolled back since)
+  const planted = s.plant("KI-1", { over: { coverage: {
+    repos: { repo: { synced: s.S, head: s.head() } },
+    items: [{ repo: "repo", path: "src/a.js", symbol: "f", synced_sha256: F_SHA, head_sha256: other, head_path: "src/a.js", head_line: 3, drift: null }],
+    report: [], new_writers: [],
+  } } });
+  s.setStatus("KI-1", "guarded 2026-11-01");
+  const r = s.record("KI-1", ["--check"]);
+  assert.equal(r.rc, 4, r.err);
+  assert.match(r.out, /^guard-record: KI-1 stale; /m);
+  const res = s.result("KI-1");
+  assert.equal(res.outcome, "stale");
+  assert.match(res.reason, /^covered code changed: changed f src\/a\.js:3\b/);
+  assert.equal(res.coverage.items[0].head_sha256, F_SHA);
+  assertNotRun(s, "KI-1");
+  assert.equal(s.status("KI-1"), `guard stale ${today()} (last pass 2026-11-01)`);
+  const sec = s.section("KI-1").split("\n");
+  assert.ok(sec.includes("- Current result: stale"), sec.join("\n"));
+  assert.ok(sec.includes(`  - ${planted} pass stale`), sec.join("\n"));
+  assert.ok(sec.includes("  - repo src/a.js:3 f changed"), sec.join("\n"));
+});
+
+// a real credited pass (stubbed pinned checker) whose recorded head_sha256 of f is then replaced: the pass checked another body
+function tamperedPass(t) {
+  const s = sandbox();
+  t.after(s.done);
+  s.model("KI-1");
+  const r = s.record("KI-1", [], { node: pinnedPassPreload(s, path.join(s.outside, "stub.log")) });
+  assert.equal(r.rc, 0, r.err);
+  const file = path.join(s.evidenceRoot("KI-1"), s.attempts("KI-1").at(-1), "result.json");
+  const pass = JSON.parse(fs.readFileSync(file, "utf8"));
+  assert.equal(pass.outcome, "pass");
+  pass.coverage.items[0].head_sha256 = "0".repeat(64);
+  fs.writeFileSync(file, `${JSON.stringify(pass, null, 2)}\n`);
+  return s;
+}
+
+test("F-005 a clean registry synced before the credited pass: --check with a differing pass hash is stale, runner not called", (t) => {
+  const s = tamperedPass(t);
+  s.commit("unrelated", (repo) => fs.writeFileSync(path.join(repo, "src/app.txt"), "three\n"));
+  const r = s.record("KI-1", ["--check"]);
+  assert.equal(r.rc, 4, r.err);
+  assert.equal(s.result("KI-1").outcome, "stale");
+  assertNotRun(s, "KI-1");
+});
+
+test("F-005 a registry resynced after the credited pass is the new baseline: --check with a differing pass hash reaches the runner", (t) => {
+  const s = tamperedPass(t);
+  const later = s.commit("unrelated", (repo) => fs.writeFileSync(path.join(repo, "src/app.txt"), "three\n"));
+  const rs = s.maintain("resync", s.modelDir("KI-1"));
+  assert.equal(rs.rc, 0, rs.err);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(s.modelDir("KI-1"), "Coverage.json"), "utf8")).repos.repo.synced, later);
+  const r = s.record("KI-1", ["--check"]);
+  assert.equal(r.rc, 2, r.err);   // the fake checker: unpinned
+  assert.equal(s.calls().length, 3, "the checker ran its three runs");
+  const res = s.result("KI-1");
+  assert.equal(res.outcome, "blocked");
+  assert.equal(res.reason, "unpinned checker");
+  assert.deepEqual(res.coverage.report, []);
+});
+
+test("P-10.3 a later pass whose covered ranges are only reordered keeps the earlier pass superseded; a changed range still makes it stale", () => {
+  const first = synthetic("pass");
+  const a = first.coverage.items[0];
+  const b = { ...a, synced_sha256: "h3", head_sha256: "h3", head_line: 7 };
+  first.coverage = { ...first.coverage, items: [a, b] };
+  const reordered = synthetic("pass");
+  reordered.coverage = { ...reordered.coverage, items: [b, a] };
+  assert.ok(renderSection("KI-1", [first, reordered]).split("\n").includes(`  - ${first.attempt} pass superseded`));
+  const changed = synthetic("pass");
+  changed.coverage = { ...changed.coverage, items: [{ ...b, head_sha256: "h9" }, a] };
+  assert.ok(renderSection("KI-1", [first, changed]).split("\n").includes(`  - ${first.attempt} pass stale`));
 });
