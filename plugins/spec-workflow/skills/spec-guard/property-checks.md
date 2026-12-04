@@ -52,10 +52,10 @@ A guard that models shipped code declares what the body mirrors in `Coverage.jso
 ```
 { "schema_version": 1,
   "repos": { "<alias>": { "synced": "<40-hex commit>" } },
-  "items": [ { "repo", "path", "symbol", "definition": "<JS regexp, one line>", "lines": [first, last] } ],
-  "writers": [ { "repo", "pattern": "<JS regexp, one line>" } ],
-  "excluded_writers": [ { "repo", "path", "text", "reason" } ],
-  "replay": { "repo"?, "argv": [...], "reproduces_exit"?, "timeout_sec"? } }
+  "items": [ { "repo", "path", "symbol", "definition": "<JS regexp, one line>", "lines": [first, last], "pending"?, "head_lines"? } ],
+  "writers"?: [ { "repo", "pattern": "<JS regexp, one line>", "label"? } ],
+  "excluded_writers"?: [ { "repo", "path", "text", "reason" } ],
+  "replay"?: { "repo"?, "argv": [...], "reproduces_exit"?, "timeout_sec"? } }
 ```
 
 - `repos.<alias>.synced` is the commit of repo `<alias>` the registry was written against; a result is bound to it.
@@ -80,7 +80,7 @@ Bounds: <the bounds that were checked>
 
 - One row per trace step, in order, after the initial state; the `Action` cell is the action name the trace names.
 - A `Verdict` is `Real bug` (the trace shows the defect), `Unverified` (its `Note` names what would settle it) or `Model artifact` (the model, not the code, is at fault).
-- A `Code` path and line must exist at the commit the body's `\* bound:` line names, inside that file's length there.
+- A `Code` path and line must exist at the attempt's bound head (the revision's `build_head`), inside that file's length there; the file is looked up in the replay's `repo` alias, else `repo`, else the run's first repo.
 - `Not modeled:` and `Bounds:` are required; a review without them is invalid, and the guards section says so.
 
 ## Which result means what
