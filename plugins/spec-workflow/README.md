@@ -15,6 +15,11 @@ A spec-first pipeline for Claude Code. Each stage writes a file you approve befo
 
 `/spec-ralplan`, `/spec-ralph` and `/spec-pr-review` make paid lane calls, and `/spec-ralph` gives its executors a full shell. They run only when you call them or approve them in `/spec-flow`. There is no `disable-model-invocation` flag, because spec-flow has to be able to invoke them after your go-ahead.
 
+## 0.29.0 — a fix accepted on the operator's ruling; each lane on its own copy of the push hook (tracker 1.29.0)
+
+- **`accept_fix`.** A fix that landed and was verified in an earlier cycle and is then carried into the current gate has no finding-check receipt for the gated head, so a runtime build could never attest it FIXED and the gate held for good. `accept_fix {run_id, finding_id, operator_decision}` records the operator's ruling, quoted, in place of the attestation: the finding reads as resolved, its claim as `user_decision`, and `gate_status` lists it under `operator_accepted_fixes`. It is refused for a finding that is not ADOPTED, has no landed fix, or was reported again after its fix. spec-ralph calls it only with the operator's words.
+- **Each lane runs on its own copy of the push-blocking hook.** Every lane's `core.hooksPath` named the one tracked `hooks/no-push` directory, so a lane that rewrote or removed the directory it was given (a hooks-managing test suite run inside a lane did this on 2026-12-03) removed the push block for every lane on the machine. `lane-iter.mjs` now copies the hook into the lane's `<out-dir>/hooks` and points the lane there, and refuses to start a lane whose hooks directory has no readable `pre-push`.
+
 ## 0.25.0 — Local workflow reliability changes (tracker 1.28.0)
 
 - Count fresh test execution for ordinary acceptance and surface masked runner failures.
