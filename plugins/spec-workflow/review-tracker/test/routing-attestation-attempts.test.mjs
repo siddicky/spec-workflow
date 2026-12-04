@@ -14,6 +14,8 @@
 // recovery code.
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import test from "node:test";
 import { attestationLocked, registerImplTools } from "../server/impl.mjs";
 import { defaultMenu } from "../server/router.mjs";
@@ -390,4 +392,218 @@ test("the recorded-verdict path stamps and rows one verdict with the same ts and
   assert.equal(stamp.ran_tier, row.ran_tier);
   assert.equal(stamp.ran_tier, lane.attest.routing?.tier);
   assert.equal(stamp.ran_tier, "quick");
+});
+
+// ---- the attempt that returned a row claims at most that one row, and a decision speaks only on an ----
+// ---- accounted lane where no decision lacks an iteration (expected values from the binding rule)   ----
+
+const snapshot = "c".repeat(40);
+
+const decisionFor = (lane, extra) => ({ point: "attester", task_id: "T-1", lane: lane.id, mode: "live", ...extra });
+
+test("an unanswered retry on one snapshot cannot lend its tier to the legacy fixed-settings verdict before it", () => {
+  const lane = {
+    id: "L-1",
+    task_id: "T-1",
+    attest_count: 2,
+    history: [
+      { iter: 1, head_sha: snapshot },
+      { attest_unrecorded: "NOT-FIXED", snapshot, unanswered_flags: ["J-1"] },
+      { attest_unrecorded: "NOT-FIXED", snapshot, ran_tier: "high", unanswered_flags: ["J-1"] },
+    ],
+    attest: { stance: null, iteration: 1, snapshot, needs_reattest: ["J-1"], routing: { tier: "high" } },
+  };
+  assert.equal(
+    attestationLocked({ id: "T-1" }, "live", stateOf(lane, [decisionFor(lane, { iteration: 1, ran: { tier: "high" } })])),
+    true,
+    "the stored retry claims at most its own (tiered) verdict; the earlier fixed-settings verdict stays unidentified",
+  );
+});
+
+test("a stored assignment that recorded a legacy PARTIAL claims at most the last row on its snapshot", () => {
+  const lane = {
+    id: "L-1",
+    task_id: "T-1",
+    attest_count: 2,
+    history: [
+      { iter: 1, head_sha: snapshot },
+      { attest: "PARTIAL", reviewed_iter: 1, snapshot },
+      { attest: "PARTIAL", reviewed_iter: 1, snapshot },
+    ],
+    attest: { stance: "PARTIAL", iteration: 1, snapshot, routing: { tier: "high" } },
+  };
+  assert.equal(
+    attestationLocked({ id: "T-1" }, "live", stateOf(lane, [decisionFor(lane, { iteration: 1, ran: { tier: "high" } })])),
+    true,
+    "the first PARTIAL row is claimed by no attempt and the counter exceeds the decisions: it holds",
+  );
+  assert.equal(
+    attestationLocked({ id: "T-1" }, "live", stateOf(lane, [
+      decisionFor(lane, { iteration: 1, ran: { tier: null } }),
+      decisionFor(lane, { iteration: 1, ran: { tier: "high" } }),
+    ])),
+    true,
+    "two decided attempts for one iteration leave the first row unidentified even on an accounted lane",
+  );
+});
+
+test("a decision without an iteration makes a numbered verdict's attempt ambiguous", () => {
+  const lane = {
+    id: "L-1",
+    task_id: "T-1",
+    attest_count: 2,
+    history: [{ iter: 1, head_sha: snapshot }, { attest: "PARTIAL", reviewed_iter: 1 }],
+  };
+  assert.equal(
+    attestationLocked({ id: "T-1" }, "live", stateOf(lane, [
+      decisionFor(lane, { iteration: 1, ran: { tier: "high" } }),
+      decisionFor(lane, { ran: { tier: null } }),
+    ])),
+    true,
+    "the unnumbered decision could be the attempt that recorded the verdict",
+  );
+});
+
+test("an unnumbered verdict may take the tier of the lane's only decision", () => {
+  const lane = {
+    id: "L-1",
+    task_id: "T-1",
+    attest_count: 1,
+    history: [{ attest: "PARTIAL" }],
+  };
+  assert.equal(
+    attestationLocked({ id: "T-1" }, "live", stateOf(lane, [decisionFor(lane, { iteration: 1, ran: { tier: "high" } })])),
+    false,
+    "every attempt was decided, so the lone decision is the attempt, whatever iteration label it carries",
+  );
+});
+
+test("a numbered verdict with exactly one numbered decision releases only on a known tier", () => {
+  const lane = {
+    id: "L-1",
+    task_id: "T-1",
+    attest_count: 1,
+    history: [{ iter: 1, head_sha: snapshot }, { attest: "PARTIAL", reviewed_iter: 1 }],
+  };
+  assert.equal(
+    attestationLocked({ id: "T-1" }, "live", stateOf(lane, [decisionFor(lane, { iteration: 1, ran: { tier: "high" } })])),
+    false,
+    "the accounted decision for the row's iteration is the attempt that recorded it",
+  );
+  assert.equal(
+    attestationLocked({ id: "T-1" }, "live", stateOf(lane, [decisionFor(lane, { iteration: 1, ran: { tier: null } })])),
+    true,
+    "the attempt ran the fixed settings and the defect holds every later attestation there",
+  );
+});
+
+test("a pending retry on a lane whose three attempts are all decided leaves the legacy verdict unknown", () => {
+  const lane = {
+    id: "L-1",
+    task_id: "T-1",
+    attest_count: 3,
+    history: [{ iter: 1, head_sha: snapshot }, { attest_unrecorded: "NOT-FIXED", snapshot, unanswered_flags: ["J-1"] }],
+    attest: { stance: null, iteration: 1, snapshot, routing: { tier: "high" } },
+  };
+  assert.equal(
+    attestationLocked({ id: "T-1" }, "live", stateOf(lane, [
+      decisionFor(lane, { iteration: 1, ran: { tier: null } }),
+      decisionFor(lane, { iteration: 1, ran: { tier: "high" } }),
+      decisionFor(lane, { iteration: 1, ran: { tier: "high" } }),
+    ])),
+    true,
+    "three decided attempts for the iteration: no single decision is provably the one that recorded the verdict",
+  );
+});
+
+// ---- the floor of the next launch (AC-7: the attester tier sequence never decreases): a high verdict ----
+// ---- raises it from every recovered source; an unidentified defect holds the fixed settings instead ----
+
+const floorLaunch = (t, { lane, decisions = [], stamps }) => {
+  resetRouting();
+  setFake({ complexity: 0, capability: 0 });
+  process.env.REVIEW_TRACKER_REX = "0";
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "routing-attestation-attempts-"));
+  const state = {
+    repo: root, run_id: "attempts-floor", slug: "attempts-floor", handover: 1,
+    executor: "claude", attester: "codex", attester_effort: "low",
+    routing: { mode: "live", menu: defaultMenu(), ceiling: null, decisions },
+    tasks: [{
+      id: "T-1", status: "active", title: "Update the parser", step_text: "Update the parser.",
+      files: ["src/parser.mjs"], local_checks: [], history: [],
+      ...(stamps === undefined ? {} : { attest_runs: stamps }),
+    }],
+    lanes: [lane], waves: [{ n: 1, base_sha: "a".repeat(40) }], wave: 1,
+    lane_iter_cap: 5, repro_handoff: false,
+  };
+  const tools = {};
+  registerImplTools(tools, {
+    ToolError: Error, loadRun: () => state, saveRun() {}, requireOpen() {}, pushEvent() {},
+    laneBase: (name) => name, resolveCompanion: (name) => path.join(root, `${name}.mjs`),
+    shq: (value) => `'${value}'`, nowIso: () => "2026-12-03T10:01:00.000Z",
+    git: () => "1\t0\tsrc/parser.mjs\0",
+  });
+  const mocked = t.mock.method(fs, "writeFileSync", () => {});
+  let assigned;
+  try {
+    assigned = tools.assign_lane_attest.run({ run_id: state.run_id, lane_id: lane.id });
+  } finally {
+    mocked.mock.restore();
+  }
+  return { command: assigned.command, decision: state.routing.decisions.at(-1) ?? null };
+};
+
+const floorLane = (extra = {}) => ({
+  id: "L-1", task_id: "T-1", wave: 1, status: "attesting", executor: "claude",
+  worktree: "/routing-attestation-attempts/worktree", out_dir: "/routing-attestation-attempts/iteration",
+  iterations: 2, last_head_sha: "b".repeat(40), attest_count: 1, history: [], ...extra,
+});
+
+const floorRow = (extra = {}) => ({ attest: "PARTIAL", reviewed_iter: 1, snapshot: "a".repeat(40), ...extra });
+
+const floorHistory = (row) => [{ iter: 1, head_sha: "a".repeat(40) }, row, { iter: 2, head_sha: "b".repeat(40) }];
+
+const highLaunch = (label, t, setup) => {
+  const { command, decision } = floorLaunch(t, setup);
+  assert.match(command, / --effort high\b/, `${label}: the recovered high verdict must floor the launch`);
+  assert.equal(decision?.ran?.tier, "high", `${label}: the launch ran the high tier`);
+};
+
+test("the floor reads a recovered high verdict from the row's own ran_tier", (t) => {
+  highLaunch("row ran_tier", t, { lane: floorLane({ history: floorHistory(floorRow({ ran_tier: "high" })) }) });
+});
+
+test("the floor reads a recovered high verdict from the stamp sharing the row's ts", (t) => {
+  const ts = "2026-12-03T09:30:00.000Z";
+  highLaunch("stamp by ts", t, {
+    lane: floorLane({ history: floorHistory(floorRow({ ts })) }),
+    stamps: [{ ts, verdict: "PARTIAL", ran_tier: "high" }],
+  });
+});
+
+test("the floor reads a recovered high verdict from the stored assignment that recorded the row", (t) => {
+  const first = "a".repeat(40);
+  highLaunch("stored assignment", t, {
+    lane: floorLane({
+      history: floorHistory(floorRow()),
+      attest: { stance: "PARTIAL", iteration: 1, snapshot: first, routing: { tier: "high" } },
+    }),
+  });
+});
+
+test("the floor reads a recovered high verdict from the accounted decision for the row's iteration", (t) => {
+  const lane = floorLane({ history: floorHistory(floorRow()) });
+  highLaunch("accounted decision", t, {
+    lane,
+    decisions: [{ point: "attester", task_id: "T-1", lane: lane.id, mode: "live", iteration: 1, ran: { tier: "high" } }],
+  });
+});
+
+test("the floor counts a recovered FIXED verdict's tier too", (t) => {
+  highLaunch("fixed row", t, { lane: floorLane({ history: floorHistory(floorRow({ attest: "FIXED", ran_tier: "high" })) }) });
+});
+
+test("an unidentified legacy defect holds the fixed settings instead of a routed launch", (t) => {
+  const { decision } = floorLaunch(t, { lane: floorLane({ attest_count: undefined, history: floorHistory(floorRow()) }) });
+  assert.equal(decision?.ran?.tier ?? null, null, "no attempt is identifiable: the launch runs the fixed settings");
 });

@@ -1557,17 +1557,19 @@ export function attestationLocked(task, mode, s = null) {
 // stamp of the same verdict event: the stamp on task.attest_runs and its history row share ts and verdict (one
 // nowIso per verdict), so a row without ran_tier whose ts and verdict equal a stamp's takes that stamp's
 // ran_tier; stamps that disagree on the tier leave it unknown. (3) The lane's stored attest assignment, when it
-// is the attempt that returned the row: the row's snapshot is the assignment's and the row's verdict is the
-// stance the assignment recorded — or the row is unrecorded and the assignment has recorded no verdict (the
-// needs_reattest state) — and then its routing.tier is the verdict's launch tier, and a decision an earlier
-// abandoned attempt saved for the same iteration must not speak for it. An assignment that has produced no
-// verdict is a pending one: it claims no row and says nothing about any earlier one. (4) A matching decision,
-// and only when the lane's attempts are fully accounted for: the lane's attest_count (assign_lane_attest
-// increments it on every call, and an assignment saves no decision under the kill switch or routing off) equals
-// the number of the lane's attester decisions for this task, so every attempt was decided and the one decision
-// that matches the row's iteration is the attempt that recorded the verdict — the decisions whose iteration
-// equals the row's iteration, or, on a row and a decision that both carry none, the decisions that carry none;
-// zero or several leave the tier "unknown". (5) Otherwise "unknown" (the attempt stays unidentified). A task
+// is the attempt that returned the row, and it claims at most ONE row: the LAST verdict row on its snapshot
+// that it returned. A recorded row it returned has the assignment's stance as its verdict; an unrecorded row it
+// returned left its flags unanswered (the assignment's needs_reattest non-empty — assign_lane_attest never
+// writes needs_reattest, only record_lane_attest does, so a pending assignment, a retry on the same commit
+// included, claims nothing whatever its tier) — and then the assignment's routing.tier is the verdict's launch
+// tier, and a decision an earlier abandoned attempt saved for the same iteration must not speak for it. (4) A
+// decision of a fully accounted lane: the lane's attest_count (assign_lane_attest increments it on every call,
+// and an assignment saves no decision under the kill switch or routing off) equals the number of the lane's
+// attester decisions for this task, so every attempt was decided. A row WITH an iteration takes the one
+// decision that carries that iteration, and only when no decision of the lane lacks an iteration (an unnumbered
+// decision could be the attempt that recorded the verdict); zero or several leave the tier "unknown". A row
+// WITHOUT an iteration takes the lane's only decision — every attempt was decided, so a lone decision is the
+// attempt, whatever iteration label it carries. (5) Otherwise "unknown" (the attempt stays unidentified). A task
 // record with no id (the exported entry point called on a bare record) does not filter by task at all: every
 // lane of the run is a candidate and the decisions pair by lane only, which errs toward holding the lock.
 function attestationVerdictTiers(s, task) {
@@ -1598,8 +1600,16 @@ function attestationVerdictTiers(s, task) {
         ts: typeof h.ts === "string" ? h.ts : null,
       });
     }
-    const claimedByStored = (r) => laneAttest !== null && r.snapshot !== null && laneAttest.snapshot === r.snapshot
-      && (r.recorded ? laneAttest.stance === r.verdict : laneAttest.stance == null);
+    // the stored assignment's one claim: the last verdict row on its snapshot that it returned (see (3))
+    let claimed = null;
+    if (laneAttest !== null) {
+      for (const r of rows) {
+        const returned = r.snapshot !== null && laneAttest.snapshot === r.snapshot
+          && (r.recorded ? laneAttest.stance === r.verdict
+            : laneAttest.stance == null && Array.isArray(laneAttest.needs_reattest) && laneAttest.needs_reattest.length > 0);
+        if (returned) claimed = r;
+      }
+    }
     for (const r of rows) {
       let tier;
       if (r.ran_tier !== undefined) tier = r.ran_tier;
@@ -1611,10 +1621,13 @@ function attestationVerdictTiers(s, task) {
         }
       }
       if (tier === undefined) {
-        if (claimedByStored(r)) tier = laneAttest.routing?.tier ?? null;
+        if (r === claimed) tier = laneAttest.routing?.tier ?? null;
         else if (accounted) {
-          const paired = launches.filter((d) => (Number.isInteger(d.iteration) ? d.iteration === r.iteration : !Number.isInteger(r.iteration)));
-          tier = paired.length === 1 ? paired[0]?.ran?.tier ?? null : "unknown";
+          const paired = Number.isInteger(r.iteration)
+            ? (launches.every((d) => Number.isInteger(d.iteration)) && launches.filter((d) => d.iteration === r.iteration).length === 1
+              ? launches.find((d) => d.iteration === r.iteration) : null)
+            : (launches.length === 1 ? launches[0] : null);
+          tier = paired ? paired.ran?.tier ?? null : "unknown";
         }
       }
       out.push({ verdict: r.verdict, tier: tier === undefined ? "unknown" : tier });
@@ -4747,19 +4760,25 @@ export function registerImplTools(tools, H) {
     }
   };
   // The minimum tier of an attestation (step 5's `min_tier`): the highest tier an attester already ran on the task, null when none
-  // ran a tier. A record it does not understand counts as `high`.
+  // ran a tier. On recovered history (F-021) the recovered verdict rows count beside the saved decisions, any verdict, FIXED
+  // included (AC-7: the attester tier sequence never decreases). null counts for nothing (the fixed settings; their defect verdicts
+  // hold the lock instead), "unknown" counts for nothing (the lock holds it); a tier the policy does not know counts as `high`.
+  // A record it does not understand counts as `high`.
   const routingMinTier = (s, task, point) => {
     if (point !== "attester") return null;
     try {
       let top = null;
+      const raise = (t) => {
+        if (t === null || t === "unknown") return;
+        const rank = ROUTER.TIERS.indexOf(t);
+        if (rank < 0) { top = "high"; return; }
+        if (top !== "high" && (top === null || rank > ROUTER.TIERS.indexOf(top))) top = t;
+      };
       for (const d of s.routing.decisions) {
         if (d?.point !== "attester" || d.task_id !== task.id) continue;
-        const t = d.ran?.tier ?? null;
-        if (t === null) continue;
-        const rank = ROUTER.TIERS.indexOf(t);
-        if (rank < 0) return "high";
-        if (top === null || rank > ROUTER.TIERS.indexOf(top)) top = t;
+        raise(d.ran?.tier ?? null);
       }
+      for (const v of attestationVerdictTiers(s, task)) raise(v.tier);
       return top;
     } catch {
       return "high";
@@ -5499,7 +5518,9 @@ export function registerImplTools(tools, H) {
       const prev = lane.attest;
       const flags = attestFlags(lane, task);
       const reattest = prev?.needs_reattest && prev.snapshot === lane.last_head_sha ? prev.needs_reattest : null;
-      const n = (lane.attest_count = (lane.attest_count ?? 0) + 1);
+      // the attempt number only: the counter is stored after the routing block below, so the lock and the floor
+      // read the lane's attempts as they stood before this assignment (the stored attest overwrite below does the same)
+      const n = (lane.attest_count ?? 0) + 1;
       const dir = od(s, "lanes", lane.id);
       const promptFile = path.join(dir, `attest-${n}.prompt.md`);
       const outFile = path.join(dir, `attest-${n}.out.md`);
@@ -5614,6 +5635,7 @@ export function registerImplTools(tools, H) {
         }
         if (ROUTER.TIERS.includes(decision?.ran?.tier)) attestTier = decision.ran.tier;
       }
+      lane.attest_count = n;
       const rexPrefix = REX.laneMetaPrefix({
         outputFile: outFile, tabsRoot: od(s, "rex"), tab: `gate ${s.slug} w${lane.wave}`, label: `${lane.id} attest (${attester})`,
         key: lane.id, run_id: s.run_id, lane: lane.id, kind: "attest",
