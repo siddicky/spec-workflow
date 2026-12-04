@@ -1405,10 +1405,12 @@ tools.create_run = {
       routing: { type: "string", enum: Router.MODES, description: "model routing of review lanes (cycles 2-3 of a plan review): off | shadow (records what routing would pick, runs the fixed settings) | live (launches the routed menu entry). Default: shadow when TypeSafe is available, else off. SPEC_ROUTING=off in the tracker process is a kill switch read at every assignment" },
       routing_menu: { type: "object", description: "the operator's menu: {claude: [{tier, model, effort}...], codex: [...], executor_vendor: {quick, standard, high}}, exactly quick/standard/high per vendor (default: server/routing-menu.json)" },
       routing_ceiling: { type: "string", enum: Router.TIERS, description: "highest tier routing may choose on its own (mandatory minimums still win)" },
+      routing_stakes: { type: "string", description: "internal (spec-ralph): the build's Stakes lines a gate run sends with its routing requests; a plan review reads them from the spec beside its artifact" },
     },
   },
   run(params) {
     requireMinServerVersion(params.min_server_version);
+    if (params.routing_stakes !== undefined && typeof params.routing_stakes !== "string") throw new ToolError("routing_stakes must be a string");
     const routingSettings = resolveRunRouting(params); // before anything is written: a refusal leaves no run behind
     if (params.review_contract_version !== undefined && ![0, 1].includes(params.review_contract_version)) throw new ToolError("review_contract_version must be 0 or 1");
     for (const name of Object.keys(params.lane_mcp_servers ?? {})) {
@@ -1633,6 +1635,7 @@ tools.create_run = {
         cycle_diffs: {},
         review_targets: {},
         routing: { ...routingSettings, policy_version: Router.ROUTING_POLICY.version, decisions: [] },
+        ...(params.routing_stakes !== undefined ? { routing_stakes: params.routing_stakes } : {}),
         event_seq: 0, // one total order of ledger events (gate-model.mjs); carried events sit below it
         cycle_strategy: {},
         tags,
@@ -2073,6 +2076,7 @@ function stakesLinesOf(text) {
   return out.join("\n");
 }
 function planStakes(state) {
+  if (state.gate_for) return typeof state.routing_stakes === "string" ? state.routing_stakes : ""; // PD-11: a gate run takes them from its build
   const plan = state.artifact_path;
   if (typeof plan !== "string" || !plan) return "";
   const m = /^(.*)\.plan\.md$/.exec(plan);
@@ -2104,12 +2108,15 @@ const openViews = (state) => G.defectViews(state).filter((d) => !d.dismissed && 
 // PD-7: ADOPTED findings whose latest fix awaits an attestation (the tracker's own rule for who may attest it), and CRITICALs whose FIXED attestation is on a superseded gated revision (re-attest).
 const awaitingViews = (state) => { const stale = new Set(G.gateHolds(state).stale_critical.map((d) => d.id)); return G.defectViews(state).filter((d) => d.disposition === "ADOPTED" && d.fix_landed && (!d.fix_attestation || stale.has(d.id))); };
 
+// The decision point of a review run's assignments: a gate run (gate_for set) routes at `gate`, every other review run at `plan_review`.
+const reviewPoint = (state) => (state.gate_for ? "gate" : "plan_review");
+
 // The tier a lane's review ran in `cycle`: the tier of the last decision recorded for an attempt that ran. An attempt closed as
 // abandoned (a forced re-assignment, abandon_lane) or dead never counts: its tier is not what the lane ran. A lane with no such
 // decision (routing off, the kill switch on the attempt that ran) ran its fixed settings.
 function reviewTierRan(state, laneName, cycle) {
   const closedUnrun = new Set((state.lanes?.[laneName]?.results ?? []).filter((r) => r.cycle === cycle && (r.abandoned || r.dead) && r.task?.attempt_id).map((r) => r.task.attempt_id));
-  const ds = (state.routing?.decisions ?? []).filter((d) => d.lane === laneName && d.cycle === cycle && d.point === "plan_review" && d.fixed !== "aux task" && !closedUnrun.has(d.task_id));
+  const ds = (state.routing?.decisions ?? []).filter((d) => d.lane === laneName && d.cycle === cycle && d.point === reviewPoint(state) && d.fixed !== "aux task" && !closedUnrun.has(d.task_id));
   const tier = ds.at(-1)?.ran?.tier;
   return TIER_LIST.includes(tier) ? tier : null;
 }
@@ -2126,12 +2133,25 @@ function reviewMinTier(state, laneName) {
   return { tier, ranFixed: tier === null };
 }
 
+// The facts the build wrote onto a gate run for its current cycle (open_wave_gate), or null when none are there for this cycle.
+function gateFacts(state) {
+  const g = state.gate_routing;
+  return g && typeof g === "object" && g.cycle === state.cycle ? g : null;
+}
+
 // The fixed reason of a review assignment, in IC-8 order, or null. Never throws: a record it cannot read counts as one that holds.
 function reviewFixedReason(state, laneName, mode) {
   try {
-    const stage = state.skeleton_stage ?? "ralplan";
-    if (stage !== "ralplan") return `stage ${stage}`;
-    if (!REVIEW_ROUTED_CYCLES.includes(state.cycle)) return `cycle ${state.cycle}`;
+    if (state.gate_for) {
+      // PD-13: a gate run is routed in every cycle. The closing gate stays fixed: the build wrote `closing` for this cycle before any
+      // lane of it was assigned; facts missing or written for another cycle fail toward the fixed settings.
+      const g = gateFacts(state);
+      if (!g || g.closing !== false) return "closing gate";
+    } else {
+      const stage = state.skeleton_stage ?? "ralplan";
+      if (stage !== "ralplan") return `stage ${stage}`;
+      if (!REVIEW_ROUTED_CYCLES.includes(state.cycle)) return `cycle ${state.cycle}`;
+    }
     const ids = awaitingViews(state).filter((d) => !d.authors.includes(laneName)).map((d) => d.id);
     if (ids.length) return Router.attestsReason(ids);
     if (mode === "live" && reviewMinTier(state, laneName).ranFixed) return "earlier review ran fixed settings";
@@ -2167,7 +2187,8 @@ function reviewInputs(state, laneName, lane, { diff = true, pre }) {
   const views = G.defectViews(state);
   const open_findings = { critical: 0, major: 0, minor: 0, note: 0 };
   for (const d of views) if (!d.dismissed && !d.resolved && SEV_KEY[d.severity]) open_findings[SEV_KEY[d.severity]] += 1;
-  const diffstat = diff ? planDiffstat(state) : [];
+  const gate = state.gate_for ? gateFacts(state) : null;
+  const diffstat = !diff ? [] : state.gate_for ? (Array.isArray(gate?.diffstat) ? gate.diffstat : []) : planDiffstat(state);
   const input = {
     role: lane.role,
     lens: lane.lens ?? null,
@@ -2176,11 +2197,12 @@ function reviewInputs(state, laneName, lane, { diff = true, pre }) {
     open_findings,
     awaiting_attestation: views.filter((d) => d.disposition === "ADOPTED" && d.fix_landed && !d.fix_attestation).length,
     stakes: planStakes(state),
+    ...(state.gate_for ? { landed_tasks: gate?.landed_tasks, gate_scope: gate?.gate_scope } : {}),
   };
   const facts = {
     protected: false, streak: 0, iteration: null, replan: false, prev_tier: null, min_tier: pre.min_tier, fixed_reason: pre.fixed_reason,
     locked_vendor: null, tests_docs_only: null,
-    changed_lines: diff && cycleDiff(state) ? diffstat.reduce((n, r) => n + (r.added ?? 0) + (r.removed ?? 0), 0) : null,
+    changed_lines: diff && (state.gate_for ? gate : cycleDiff(state)) ? diffstat.reduce((n, r) => n + (r.added ?? 0) + (r.removed ?? 0), 0) : null,
   };
   const fixed = choiceOf({ vendor: laneBase(laneName), model: lane.model ?? null, effort: lane.effort ?? null });
   return { input, facts, fixed };
@@ -2218,7 +2240,7 @@ function routeReviewAssignment(state, laneName, lane, taskId) {
   } catch {
     return null;
   }
-  const point = "plan_review";
+  const point = reviewPoint(state);
   const pre = { fixed_reason: reviewFixedReason(state, laneName, eff.mode), min_tier: reviewMinTierRead(state, laneName) };
   let fixed = choiceOf({ vendor: laneBase(laneName), model: lane.model, effort: lane.effort });
   let decision;
@@ -2255,7 +2277,7 @@ function recordAuxDecision(state, laneName, lane, taskId) {
     if (!state.routing) return;
     const eff = Router.effectiveMode(state.routing);
     if (eff.mode === "off") return;
-    const point = state.gate_for ? "gate" : "plan_review";
+    const point = reviewPoint(state);
     const pre = { fixed_reason: "aux task", min_tier: null };
     const built = reviewInputs(state, laneName, lane, { diff: false, pre });
     const decision = Router.decide({
@@ -2460,9 +2482,9 @@ tools.assign_task = {
     const attemptId = crypto.randomUUID();
     const submit = writeLaneSubmitConfig(state, params.lane, lane, attempt, attemptId, at.target, Boolean(cycleDiff(state)));
     lane.task_submit_pending = submit;
-    // model routing (plan step 7, PD-14): one decision per review assignment; in live the command carries the pair it ran. A run that
-    // is a wave gate (gate_for) is routed by the build's gate step, and an operator-supplied command is the operator's own.
-    const decision = state.gate_for || params.command !== undefined ? null : routeReviewAssignment(state, params.lane, lane, attemptId);
+    // model routing (plan steps 7 and 8, PD-14): one decision per review assignment (a gate run's at point gate); in live the command
+    // carries the pair it ran. An operator-supplied command is the operator's own.
+    const decision = params.command !== undefined ? null : routeReviewAssignment(state, params.lane, lane, attemptId);
     const ran = decision?.ran && decision.ran.tier != null && decision.mode === "live" ? { model: decision.ran.model, effort: decision.ran.effort } : null;
     let command;
     try {
