@@ -830,7 +830,9 @@ function writeModelCopy(snap) {
   }
   return dir;
 }
+// one retry: a transient error (EBUSY, EIO) on the first removal must not leave the copy behind (P-2.9)
 function removeModelCopy(dir) {
+  try { fs.rmSync(dir, { recursive: true, force: true }); return; } catch { /* retried once below */ }
   try { fs.rmSync(dir, { recursive: true, force: true }); } catch (err) {
     console.error(`guard-record: the model copy ${dir} cannot be removed: ${errText(err)}`);
   }
