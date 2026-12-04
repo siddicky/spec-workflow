@@ -60,13 +60,14 @@ For each picked entry, with the operator, in product language:
 |---|---|---|---|
 | `holds`, pinned checker | 0 | section with the rule, the bounds, result `pass`, the binding, date | `guarded <date>` |
 | `VIOLATED`, pinned checker | 1 | section with result `failed` and the counterexample trace | `guard failed <date>: <fix slug>` |
-| blocked: `NOT CHECKED (<reason>)`, a model-content problem (a file missing, `Property.md` and `Normal.cfg` naming different rules, a rule not defined in `Rules.tla`), a revision, consistency or checker problem | 2 | section with result `blocked` and the reason | `guard blocked <date> (last pass <date>)` after a pass, else unchanged |
-| `stale`: the covered code drifted since the recorded pass (the coverage report has a finding); the checker is not run | 4 | section with result `stale`, the reason and its Disposition | `guard stale <date> (last pass <date>)` |
-| refused (build not `complete`, entry missing, no tracker file) | 3 | nothing written | unchanged |
+| blocked: `NOT CHECKED (<reason>)`, a model-content problem (a file missing, `Property.md` and `Normal.cfg` naming different rules, a rule not defined in `Rules.tla`), a coverage problem (a `Coverage.json` that cannot be read or is not a valid registry, or one missing where an earlier attempt recorded coverage), a revision, consistency or checker problem | 2 | section with result `blocked` and the reason | `guard blocked <date> (last pass <date>)` after a pass, else unchanged |
+| `stale`: the covered code drifted since the recorded pass (the coverage report has a finding); the checker is not run | 4 | section with result `stale`, the reason and its Disposition | `guard stale <date> (last pass <date>)` in place of `guarded <date>`, `guard blocked <date> (last pass <date>)` or an earlier `guard stale <date> (last pass <date>)`; any other Status stays as it was |
+| refused (a usage error, the build not `complete`, the entry or the known-issues file missing, no tracker file or one that is not JSON) | 3 | nothing written | unchanged |
+| not recorded: the publication lock cannot be taken, or the write-ahead fails (a guards-file or known-issues read, validation or write fault) | 2 | no attempt dir is created; the section may already be published as blocked (`recheck <attempt> in progress since <time>`); exit 2 prints `guard-record: not recorded: <reason>; no attempt was recorded` | unchanged, or already demoted from `guarded <date>` to `guard blocked <date> (last pass <date>)` by the write-ahead |
 
 On `blocked` the model proves nothing yet: read the reason, fix the model with the operator, run the script again. A re-run replaces only that entry's section; the earlier attempts stay in the evidence directory and the section's History.
 
-On `stale` the covered code drifted since the recorded pass: the recording is exit 4, the checker is not run, and the Status `guard stale <date> (last pass <date>)` replaces `guarded <date>`, `guard blocked <date> (last pass <date>)` or an earlier `guard stale`, so an old pass never looks current. The section's Disposition is `verification drift; next: /spec-guard <slug> --maintain`.
+On `stale` the covered code drifted since the recorded pass: the recording is exit 4, the checker is not run, and the Status `guard stale <date> (last pass <date>)` replaces `guarded <date>`, `guard blocked <date> (last pass <date>)` or an earlier `guard stale <date> (last pass <date>)`; any other Status stays as it was, so an old pass never looks current. The section's Disposition is `verification drift; next: /spec-guard <slug> --maintain`.
 
 On `failed` the Disposition names the counterexample a product defect: `product defect; next: fix spec <slug>-ki-<n> through /spec-flow`, and the fix spec is offered as `## After the results` says. On a pass or a blocked attempt the Disposition is `none`: the result asks for nothing.
 
@@ -74,8 +75,9 @@ Every section states its Evidence classes, three lines: the model checker's clas
 
 ## After the results
 
-- Show the operator one line per entry: `pass`, `failed` or `blocked` (with its reason), with the trace of a failure in plain words (what sequence of events breaks the rule).
+- Show the operator one line per entry, one per outcome: `pass` (exit 0; nothing asked), `failed` (exit 1; with the trace in plain words: what sequence of events breaks the rule), `blocked` (exit 2; with its reason), `stale` (exit 4; report verification drift, next `/spec-guard <slug> --maintain`), `refused` (exit 3; nothing was written and no attempt was created: report the reason), or `not recorded` (exit 2; no attempt was created and the script prints `guard-record: not recorded: <reason>; no attempt was recorded`: report it).
 - A failure is offered as a fix spec named `<slug>-ki-<n>`: hand it to `/spec-flow` (it routes the entry to `/spec-deep-dive`, then `/spec-interview`). Start a fix spec only after the operator's Go.
+- A stale result is verification drift: the section's Disposition says so; report it and take `/spec-guard <slug> --maintain` next.
 - A pass changes nothing else. Shipping, merging and releasing stay the operator's call; this stage never pushes, merges or edits code.
 - Only the Status cell of a picked entry and the guards file are written. Every other row and section is left as it was.
 

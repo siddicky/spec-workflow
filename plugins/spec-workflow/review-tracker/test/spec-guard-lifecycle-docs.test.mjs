@@ -175,4 +175,27 @@ test("P-7.6 the guard skill's visible text names every label the recorder prints
   ]) {
     assert.ok(text.includes(needle), `the visible skill text names the recorder label ${needle}`);
   }
+  // the operator summary gives an instruction for every outcome the recorder can produce (the "Result of an
+  // attempt (exit code)" list in guard-record.mjs), each named in backticks with its exit code
+  const after = text.split(/^## After the results\s*$/m)[1]?.split(/^## /m)[0] ?? "";
+  const summaryLine = after.split("\n").find((l) => l.includes("Show the operator one line per entry")) ?? "";
+  assert.ok(summaryLine, "the After the results list shows the operator one line per entry");
+  for (const [outcome, exit] of [
+    ["pass", "exit 0"],
+    ["failed", "exit 1"],
+    ["blocked", "exit 2"],
+    ["stale", "exit 4"],
+    ["refused", "exit 3"],
+    ["not recorded", "exit 2"],
+  ]) {
+    assert.ok(summaryLine.includes(`\`${outcome}\` (${exit}`), `the operator summary instructs on ${outcome} (${exit}): ${summaryLine}`);
+  }
+  // every sentence that names the stale Status form carries its condition (nextStatus in guard-record.mjs):
+  // which Statuses it replaces and that any other Status stays as it was
+  const staleSentences = sentences(text).filter((s) => s.includes(STALE_STATUS));
+  assert.ok(staleSentences.length > 0, "a visible sentence names the stale Status form");
+  for (const s of staleSentences) {
+    assert.ok(s.includes("`guarded <date>`") && s.includes(BLOCKED_STATUS), `the stale Status sentence names the Statuses it replaces: ${s}`);
+    assert.ok(s.includes("any other Status stays as it was"), `the stale Status sentence carries its condition: ${s}`);
+  }
 });
