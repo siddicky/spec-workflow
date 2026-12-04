@@ -14,7 +14,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { pinRan } from "./routing-pins.mjs";
 import { resetRouting, setFake, startLog } from "./routing-fixtures.mjs";
-import { makePlan, flow } from "./routing-ac-flow.mjs";
+import { makePlan, flow, git } from "./routing-ac-flow.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const SERVER = path.join(HERE, "..", "server");
@@ -190,15 +190,20 @@ test("P-6.8 a protected diff in iteration 1 (approved, check failed) and a tests
   resetRouting();
   setFake({ complexity: 0, capability: 0, stakes: 0 });
   const log = startLog(root);
-  const b = await F.build("p68", PLAN_PROT_DIFF, { routing: "live" });
+  // the check depends on the test file, so the failing iteration 1 leaves README.md alone and the passing
+  // iteration 2 changes the test file alone
+  const b = await F.build("p68", makePlan({ slug: "floors-golden-test", steps: [{ files: "src/a.mjs", check: "test -f tests/a.test.mjs" }], protectedPaths: ["src/golden.json"] }), { routing: "live" });
   F.approveEdit(b, "T-1", "src/golden.json");
   await F.route(b);
   const lane = await F.assignIteration(b);
-  const rec1 = await F.finishIteration(b, lane, "mkdir -p src && printf x > src/a.mjs && printf g > src/golden.json && rm README.md");
+  const rec1 = await F.finishIteration(b, lane, "mkdir -p src && printf x > src/a.mjs && printf g > src/golden.json");
   assert.equal(rec1.lane_status, "checking");
+  const before2 = F.laneOf(b, lane.lane_id).last_head_sha;
   const lane2 = await F.assignIteration(b);
-  const rec2 = await F.finishIteration(b, lane2, "printf base > README.md && mkdir -p tests && printf t > tests/a.test.mjs");
+  const rec2 = await F.finishIteration(b, lane2, "mkdir -p tests && printf t > tests/a.test.mjs");
   assert.equal(rec2.lane_status, "attesting");
+  const laneRec = F.laneOf(b, lane2.lane_id);
+  assert.deepEqual(git(laneRec.worktree, "diff", "--name-only", `${before2}..${laneRec.last_head_sha}`).split("\n"), ["tests/a.test.mjs"]);
   const at = await F.assignAttest(b, lane2);
   const [att] = F.decisionsOf(b, "attester");
   assert.deepEqual(guardsOf(att), ["floor"]);

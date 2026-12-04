@@ -1528,13 +1528,36 @@ async function killRecs(recs) {
 // returned PARTIAL or NOT-FIXED holds every later attestation of the task at the fixed settings, because no tier
 // can be shown at least as strong as the settings that found the defect. Outside `live` the lock does not apply
 // (a shadow attestation keeps making its request). A record that cannot be read throws, so the caller's pre-read
-// counts the lock as holding. Exported for P-7.7.
-export function attestationLocked(task, mode) {
+// counts the lock as holding. Exported for P-7.7. A live task saved without attest_runs (its tracker predates the
+// stamps) recovers the lock from the run state `s` — the saved lane history and the routing decisions — and holds
+// the fixed settings whenever the launch tier of a defect verdict cannot be shown.
+export function attestationLocked(task, mode, s = null) {
   if (mode !== "live") return false;
   const runs = task?.attest_runs;
-  if (runs === undefined || runs === null) return false;
+  if (runs === undefined || runs === null) return s ? preWaveAttestationLock(s, task) : false;
   if (!Array.isArray(runs)) throw new Error("task.attest_runs is not a list");
   return runs.some((r) => (r?.verdict === "PARTIAL" || r?.verdict === "NOT-FIXED") && (r?.ran_tier ?? null) === null);
+}
+
+// The lock recovered for a live task whose tracker predates attest_runs (F-021): the verdict rows of the task's
+// lanes (attest, or attest_unrecorded — an attestation that ran but was not recorded) pair 1:1 with that lane's
+// attester routing decisions in order, each carrying the tier its attestation launched at. A defect verdict holds
+// the lock unless its paired decision shows a tier the policy knows: no paired decision (the attestation predates
+// the decisions or the kill switch saved none), a lane whose verdict and decision counts disagree (an attestation
+// was assigned but never recorded, so the pairing is not trustworthy) and an unknown tier value all count as the
+// fixed settings, because nothing shows a launch at least as strong as them.
+function preWaveAttestationLock(s, task) {
+  const decisions = Array.isArray(s?.routing?.decisions) ? s.routing.decisions : [];
+  return (Array.isArray(s?.lanes) ? s.lanes : []).some((lane) => {
+    if (lane?.task_id !== task?.id) return false;
+    const verdicts = (Array.isArray(lane.history) ? lane.history : [])
+      .map((h) => (h && typeof h === "object" ? h.attest ?? h.attest_unrecorded ?? null : null))
+      .filter((v) => v !== null);
+    if (!verdicts.some((v) => v === "PARTIAL" || v === "NOT-FIXED")) return false;
+    const launches = decisions.filter((d) => d?.point === "attester" && d.task_id === task.id && d.lane === lane.id);
+    if (launches.length !== verdicts.length) return true;
+    return verdicts.some((v, i) => (v === "PARTIAL" || v === "NOT-FIXED") && !ROUTER.TIERS.includes(launches[i]?.ran?.tier ?? null));
+  });
 }
 
 export function registerImplTools(tools, H) {
@@ -4648,14 +4671,14 @@ export function registerImplTools(tools, H) {
     }
   };
   // The fixed reason of an attestation, from stored run state; a record it cannot read counts as one that holds. Only a live
-  // attestation can be fixed by an earlier attestation's settings (step 5's lock, from the task's attestation stamps); an
-  // executor iteration has none.
+  // attestation can be fixed by an earlier attestation's settings (step 5's lock, from the task's attestation stamps; a task
+  // saved without them recovers the lock from the lane history and the decisions, F-021); an executor iteration has none.
   const routingFixedReason = (s, point, mode, task) => {
     if (point !== "attester") return null;
     try {
       if (mode !== "live") return null;
       if (!Array.isArray(s.routing?.decisions)) return "earlier attestation ran fixed settings";
-      return attestationLocked(task, "live") ? "earlier attestation ran fixed settings" : null;
+      return attestationLocked(task, "live", s) ? "earlier attestation ran fixed settings" : null;
     } catch {
       return "earlier attestation ran fixed settings";
     }
@@ -5669,7 +5692,8 @@ export function registerImplTools(tools, H) {
       if (unanswered.length) lane.attest.unanswered_flags = unanswered;
       lane.attest.recorded_at = H.nowIso();
       // the task's attestation stamps (step 5's lock): the verdict and the tier this attestation launched at
-      // (null for the fixed settings), so attestationLocked(task, mode) reads the task record alone
+      // (null for the fixed settings), so attestationLocked reads the task record alone while they exist; a task
+      // whose tracker predates the stamps (F-021) recovers the lock from these history rows and the decisions
       (task.attest_runs ??= []).push({ ts: lane.attest.recorded_at, verdict: stance, ran_tier: lane.attest.routing?.tier ?? null });
       lane.history.push({
         attest: stance,
