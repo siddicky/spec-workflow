@@ -30,6 +30,10 @@ export const SEV_RANK = { CRITICAL: 3, MAJOR: 2, MINOR: 1, NOTE: 0 };
 const FIX_STANCES = new Set(["FIXED", "PARTIAL", "NOT-FIXED"]);
 const DISMISSALS = new Set(["ADJUDICATED-INVALID", "STALE"]);
 const VOTING_ROLES = new Set(["verify", "discover", "adversary"]);
+// The lane name of an operator's acceptance of a landed fix (tools.accept_fix): it stands in for a FIXED attestation
+// and is told apart by this name wherever a verdict is read.
+export const OPERATOR_LANE = "operator";
+const isOperatorFix = (a) => a.lane === OPERATOR_LANE && a.stance === "FIXED";
 const num = (v, d = 0) => (Number.isFinite(v) ? v : d);
 const LATE = Number.MAX_SAFE_INTEGER; // "after everything on record" for a legacy adjudication with no stamp
 
@@ -344,6 +348,7 @@ function buildDefect(state, root, members, chains, reviews) {
     fix_landed: fixLanded,
     fix_attestation: fixAttestation, // latest FIXED|PARTIAL|NOT-FIXED after the fix by a lane that authored no proposal for it
     resolved,
+    accepted_by_operator: resolved && isOperatorFix(fixAttestation), // resolved on the operator's acceptance, not a lane's FIXED
     late,
     needs_confirmation: mustFix && adopted && !late,
     confirmed_by: confirmedBy,

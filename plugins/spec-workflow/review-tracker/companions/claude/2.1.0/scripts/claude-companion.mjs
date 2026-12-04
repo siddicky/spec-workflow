@@ -11,6 +11,10 @@ import path from "node:path";
 import { idleHeartbeat, parseIdleSeconds } from "../../../_shared/idle-heartbeat.mjs";
 import { checkApprovedSettings, resolveReviewTarget, repoKey, sessionState, writeChildPidfile } from "../../../_shared/companion-core.mjs";
 import { rexLaneContext, runInRex, laneFiles, RexUnavailable, shq as rexShq, REX_TURN_END } from "../../../_shared/rex-lane.mjs";
+import { NO_TEST_RUN_HOOK } from "../../../_shared/no-test-run.mjs";
+
+// every lane (write and read-only): a Bash command that runs the whole suite (node-tests.sh --all, node --test on a directory) is refused (operator rule, 2026-12-03, narrowed to --all)
+const NO_TEST_RUN = { matcher: "Bash", hooks: [{ type: "command", command: NO_TEST_RUN_HOOK }] };
 
 const CLAUDE_BIN = process.env.CLAUDE_BIN || "claude";
 // Reviews run on the owner's chosen model unless a caller passes --model. CLAUDE_COMPANION_MODEL overrides; set it to "" for the CLI's own default.
@@ -240,7 +244,7 @@ function runClaude({ prompt, model, effort, advisorModel = "", readOnly, fullAcc
     // cannot remove, and one call to it took ~25 min of a 30 min lane (clauth run, 2026-11-07). An empty value turns
     // it off. A write-capable task may opt in with --advisor-model (spec-ralph's executor_advisor_model); a
     // read-only review never gets it.
-    args.push("--settings", JSON.stringify({ advisorModel: readOnly ? "" : advisorModel || "" }));
+    args.push("--settings", JSON.stringify({ advisorModel: readOnly ? "" : advisorModel || "", hooks: { PreToolUse: [NO_TEST_RUN] } }));
     if (resumeSessionId) args.push("--resume", resumeSessionId);
     const useModel = model || DEFAULT_MODEL;
     if (useModel) args.push("--model", useModel);
@@ -430,7 +434,7 @@ async function runClaudeRex(ctx, { prompt, model, effort, advisorModel = "", rea
   const hook = `${rexShq(process.execPath)} ${rexShq(REX_TURN_END)} ${rexShq(files.events)}`;
   // same flags as the headless run, plus the Stop hook that reports the end of the turn. Nothing may wait on a person:
   // AskUserQuestion is denied everywhere, ExitPlanMode on read-only runs (plan mode would otherwise ask to leave it).
-  const args = ["--settings", JSON.stringify({ advisorModel: readOnly ? "" : advisorModel || "", hooks: { Stop: [{ hooks: [{ type: "command", command: hook }] }] } })];
+  const args = ["--settings", JSON.stringify({ advisorModel: readOnly ? "" : advisorModel || "", hooks: { PreToolUse: [NO_TEST_RUN], Stop: [{ hooks: [{ type: "command", command: hook }] }] } })];
   args.push(...(resumeSessionId ? ["--resume", resumeSessionId] : ["--session-id", sessionId]));
   const useModel = model || DEFAULT_MODEL;
   if (useModel) args.push("--model", useModel);
