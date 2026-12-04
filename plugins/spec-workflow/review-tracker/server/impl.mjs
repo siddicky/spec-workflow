@@ -1545,16 +1545,19 @@ export function attestationLocked(task, mode, s = null) {
 // the lock unless its paired decision shows a tier the policy knows: no paired decision (the attestation predates
 // the decisions or the kill switch saved none), a lane whose verdict and decision counts disagree (an attestation
 // was assigned but never recorded, so the pairing is not trustworthy) and an unknown tier value all count as the
-// fixed settings, because nothing shows a launch at least as strong as them.
+// fixed settings, because nothing shows a launch at least as strong as them. A task record with no id (the exported
+// entry point called on a bare record) does not filter by task at all: every lane of the run is a candidate and the
+// decisions pair by lane only, which errs toward holding the lock.
 function preWaveAttestationLock(s, task) {
   const decisions = Array.isArray(s?.routing?.decisions) ? s.routing.decisions : [];
+  const id = task?.id ?? null;
   return (Array.isArray(s?.lanes) ? s.lanes : []).some((lane) => {
-    if (lane?.task_id !== task?.id) return false;
+    if (id !== null && lane?.task_id !== id) return false;
     const verdicts = (Array.isArray(lane.history) ? lane.history : [])
       .map((h) => (h && typeof h === "object" ? h.attest ?? h.attest_unrecorded ?? null : null))
       .filter((v) => v !== null);
     if (!verdicts.some((v) => v === "PARTIAL" || v === "NOT-FIXED")) return false;
-    const launches = decisions.filter((d) => d?.point === "attester" && d.task_id === task.id && d.lane === lane.id);
+    const launches = decisions.filter((d) => d?.point === "attester" && (id === null || d.task_id === id) && d.lane === lane.id);
     if (launches.length !== verdicts.length) return true;
     return verdicts.some((v, i) => (v === "PARTIAL" || v === "NOT-FIXED") && !ROUTER.TIERS.includes(launches[i]?.ran?.tier ?? null));
   });
