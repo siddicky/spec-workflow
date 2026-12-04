@@ -51,7 +51,7 @@ const attemptOf = (outcome, extra = {}) => ({
   entry: "KI-1", slug: "demo", attempt: PLANTED, date: "2026-11-20", outcome, reason: "", rule_text: ["P-1.1"], bounds: ["MaxAttempts = 2"], ...extra,
 });
 
-test("P-4.1 renderSection puts a disposition right after the result lines: drift for stale, a fix spec for failed, none otherwise", () => {
+test("P-4.1 renderSection puts a disposition right after the result lines for every outcome (drift for stale, a fix spec for failed, none otherwise), the fix slug defaults to <slug>-ki-<n> and the drift command names the attempt's recorded slug", () => {
   const stale = renderSection("KI-1", [attemptOf("stale", { reason: "covered code changed: changed f src/a.js:3" })], "demo-ki-1");
   assert.equal(lineAfter(stale, "- Reason: covered code changed: changed f src/a.js:3"), "- Disposition: verification drift; next: /spec-guard demo --maintain");
   assert.deepEqual(dispositions(stale), ["- Disposition: verification drift; next: /spec-guard demo --maintain"]);
@@ -68,13 +68,12 @@ test("P-4.1 renderSection puts a disposition right after the result lines: drift
   // only the latest attempt decides: a failed attempt under a later pass leaves no product-defect line
   const later = renderSection("KI-1", [attemptOf("failed"), attemptOf("pass", { attempt: "20261102T000000Z-001" })], "demo-ki-1");
   assert.deepEqual(dispositions(later), ["- Disposition: none"]);
-});
 
-test("P-4.1 the fix slug defaults to <slug>-ki-<n> and the drift command names the attempt's recorded slug", () => {
-  const failed = renderSection("KI-7", [attemptOf("failed", { entry: "KI-7", slug: "shop" })]);
-  assert.deepEqual(dispositions(failed), ["- Disposition: product defect; next: fix spec shop-ki-7 through /spec-flow"]);
-  const stale = renderSection("KI-7", [attemptOf("stale", { entry: "KI-7", slug: "shop" })], "other-fix");
-  assert.deepEqual(dispositions(stale), ["- Disposition: verification drift; next: /spec-guard shop --maintain"]);
+  // the fix slug defaults to <slug>-ki-<n>; the drift command names the attempt's recorded slug, not the fix slug
+  const defaultSlugFailed = renderSection("KI-7", [attemptOf("failed", { entry: "KI-7", slug: "shop" })]);
+  assert.deepEqual(dispositions(defaultSlugFailed), ["- Disposition: product defect; next: fix spec shop-ki-7 through /spec-flow"]);
+  const recordedSlugStale = renderSection("KI-7", [attemptOf("stale", { entry: "KI-7", slug: "shop" })], "other-fix");
+  assert.deepEqual(dispositions(recordedSlugStale), ["- Disposition: verification drift; next: /spec-guard shop --maintain"]);
 });
 
 // a repo with src/a.js (function f) in commit S, the spec's known-issues file, a model dir with Coverage.json synced at S, a planted
@@ -146,7 +145,7 @@ function driftSandbox({ drift }) {
   return { root, repo, specs, model, status, guards, run, done: () => fs.rmSync(root, { recursive: true, force: true }) };
 }
 
-test("P-4.2 a covered edit after a credited pass, rechecked with --check, is stale with the drift disposition and never guard failed", (t) => {
+test("P-4.2 a covered edit after a credited pass, rechecked with --check, is stale with the drift disposition and never guard failed; nextStatus for a failed latest attempt over guard stale gives guard failed", (t) => {
   const s = driftSandbox({ drift: true });
   t.after(s.done);
   const r = s.run("--check");
@@ -156,9 +155,8 @@ test("P-4.2 a covered edit after a credited pass, rechecked with --check, is sta
   assert.match(s.guards(), /^- Current result: stale$/m);
   assert.deepEqual(dispositions(s.guards()), ["- Disposition: verification drift; next: /spec-guard demo --maintain"]);
   assert.doesNotMatch(s.guards(), /product defect/);
-});
 
-test("P-4.2 nextStatus for a failed latest attempt over guard stale gives guard failed, never guard stale", () => {
+  // nextStatus: a failed latest attempt over guard stale gives guard failed, never guard stale
   const next = nextStatus("guard stale 2026-11-20 (last pass 2026-11-01)", [attemptOf("pass", { date: "2026-11-01" }), attemptOf("failed", { date: "2026-11-21" })], "demo-ki-1");
   assert.equal(next, "guard failed 2026-11-21: demo-ki-1");
 });
