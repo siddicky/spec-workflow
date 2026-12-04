@@ -299,8 +299,9 @@ test("P-2.4 control: a hook that changes nothing leaves the fake checker's own r
 // dir (one readdirSync of MODEL_DIR, logged "list") and then reads each file, and the recorder removes its model copy (logged
 // "copy-rm") immediately after the digest. Inside = reads strictly between that "list" and "copy-rm"; reads between "copy-rm" and
 // the first result.json write ("result"), and after it, are outside. The listing before the spawn is the snapshot's own.
-for (const covered of [false, true]) {
-  test(`P-2.5 Property.md, Rules.tla, Normal.cfg and Broken.cfg are each read once before the runner spawn and once in the strict digest after it (${covered ? "covered" : "uncovered"} guard)`, () => {
+// One top-level test holds both guard variants as required parts, so the pin cannot stay credited with either one removed.
+test("P-2.5 Property.md, Rules.tla, Normal.cfg and Broken.cfg are each read once before the runner spawn and once in the strict digest after it (uncovered and covered guard)", () => {
+  for (const covered of [false, true]) {
     const s = sandbox();
     try {
       const dir = s.model("KI-1", { coverage: covered });
@@ -334,8 +335,8 @@ for (const covered of [false, true]) {
         assert.equal(count(outside, f), 0, `${f} not read after the spawn outside the strict digest: ${outside.join()}`);
       }
     } finally { s.done(); }
-  });
-}
+  }
+});
 
 // ===================================================================================================================
 // P-2.6: the config hashes come from the snapshot
