@@ -374,8 +374,19 @@ const defuse = (text) => String(text).split("\n").map((l) => (/^(<!-- guard:|## 
 
 const shown = (v, none = "none") => (v === null || v === undefined || v === "" ? none : inline(v));
 
+// What a result calls for, one line of the section: drift in the verified code is not a defect (re-verify it), a counterexample is
+// (fix spec); every other outcome asks for nothing. The fix slug defaults to <slug>-ki-<n>, as the recorder's main does.
+function dispositionOf(id, last, fixSlug) {
+  if (last.outcome === "stale") return `verification drift; next: /spec-guard ${shown(last.slug, "(none recorded)")} --maintain`;
+  if (last.outcome === "failed") {
+    const n = /^KI-(\d+)$/.exec(id)?.[1];
+    return `product defect; next: fix spec ${fixSlug ?? `${shown(last.slug, "(none recorded)")}-ki-${n ?? "?"}`} through /spec-flow`;
+  }
+  return "none";
+}
+
 // the entry's section from its attempts (oldest first); the latest attempt is the current result
-export function renderSection(id, attempts) {
+export function renderSection(id, attempts, fixSlug) {
   const last = attempts[attempts.length - 1];
   const out = [markerLine(id, "begin"), `## ${id}`, `- Entry: ${id}`, `- Property: ${shown(obj(last.property).sentence, "(none recorded)")}`];
   const rules = list(last.rule_text).map(inline);
@@ -385,6 +396,7 @@ export function renderSection(id, attempts) {
   out.push("- Checks: safety invariant(s) within the stated bounds; a pass does not establish liveness");
   out.push(`- Current result: ${last.outcome}`);
   if (last.outcome === "blocked" || last.outcome === "stale") out.push(`- Reason: ${shown(last.reason, "(none recorded)")}`);
+  out.push(`- Disposition: ${dispositionOf(id, last, fixSlug)}`);
   out.push(`- Date: ${shown(last.date, "unknown")}`);
   out.push("- Binding:");
   const repos = list(last.repos).map(obj);
@@ -1768,7 +1780,7 @@ function publishAttempts({ specsDir, slug, id, fix, attempts, guardsText, guards
   const nowRow = findRow(nowLines, id);
   const was = statusOf(nowLines[nowRow]);
   const next = nextStatus(was, attempts, fix);
-  const section = renderSection(id, attempts);
+  const section = renderSection(id, attempts, fix);
   const published = guardsFault ? null : putSection(guardsText, slug, id, section);
   // A `guarded` Status is the very last write of a recording: the section (this attempt's pass) goes first, so a crash or an error at any
   // earlier point leaves the write-ahead's non-pass Status. Any other Status goes first, as it is a demotion or a non-pass the
