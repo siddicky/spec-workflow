@@ -3182,8 +3182,8 @@ export function registerImplTools(tools, H) {
       try {
         ex = JSON.parse(fs.readFileSync(prev[1].tracker, "utf8"));
       } catch {}
+      if (ex) H.requireTrackerFormat(ex, prev[1].tracker);
       if (ex?.status === "open") {
-        H.requireTrackerFormat(ex, prev[1].tracker);
         if (ex.plan_sha256 !== planSha) throw new ToolError(`open run ${ex.run_id} exists for this plan with a different plan hash; close_impl_run it first`);
         for (const a of Object.keys(ex.repos)) requireDirty(ex.repos[a].path, a);
         validateResume(ex, params, cfg);
@@ -3208,7 +3208,7 @@ export function registerImplTools(tools, H) {
     for (const [a, p] of Object.entries(repos)) {
       const tf = path.join(p, ".spec-ralph", "tracker.json");
       try {
-        const x = JSON.parse(fs.readFileSync(tf, "utf8"));
+        const x = H.requireTrackerFormat(JSON.parse(fs.readFileSync(tf, "utf8")), tf);
         if (x.status === "open") throw new ToolError(`repo ${a} (${p}) has an open single-repo run ${x.run_id} (${x.plan_path}): close_impl_run it first`);
       } catch (err) {
         if (err instanceof ToolError) throw err;
@@ -3498,8 +3498,8 @@ export function registerImplTools(tools, H) {
           throw new ToolError(`${trackerFile} is unreadable (${err.message}) — inspect it before starting a run`);
         }
       }
+      if (existing) H.requireTrackerFormat(existing, trackerFile);
       if (existing?.status === "open") {
-        H.requireTrackerFormat(existing, trackerFile);
         if (existing.kind !== "implement") throw new ToolError(`${trackerFile} holds an open non-implementation run`);
         if (existing.plan_path !== planPath || existing.plan_sha256 !== planSha)
           throw new ToolError(`open run ${existing.run_id} exists for this repo with a different plan or plan hash (${existing.plan_path}); close_impl_run it first`);
@@ -3550,7 +3550,7 @@ export function registerImplTools(tools, H) {
       const slug = slugOf(planPath);
       const refs = remoteRefs(repo);
       return H.withIndexLock(() => {
-        const current = fs.existsSync(trackerFile) ? JSON.parse(fs.readFileSync(trackerFile, "utf8")) : null;
+        const current = fs.existsSync(trackerFile) ? H.requireTrackerFormat(JSON.parse(fs.readFileSync(trackerFile, "utf8")), trackerFile) : null;
         if (current?.run_id !== existing?.run_id || current?.revision !== existing?.revision)
           throw new ToolError("implementation tracker changed during creation; rerun preflight");
         checkBuild(cfg, parsed, repos);
@@ -4386,7 +4386,7 @@ export function registerImplTools(tools, H) {
   const lanePort = (s, n) => {
     if (!H.stateDir) return legacyPort(n);
     try {
-      return reservePort(H.stateDir, { run_id: s.run_id, lane_id: `L-${n}`, tracker: s.tracker_file });
+      return reservePort(H.stateDir, { run_id: s.run_id, lane_id: `L-${n}`, tracker: s.tracker_file, trackerFormat: H.TRACKER_FORMAT });
     } catch (err) {
       H.pushEvent(s, `lane port not reserved (${err.message}); L-${n} uses ${legacyPort(n)}, which another open run may also use`);
       return legacyPort(n);
@@ -6344,10 +6344,14 @@ export function registerImplTools(tools, H) {
         let adopted = null;
         const tf = path.join(gateBase, "review-run", "tracker.json");
         if (fs.existsSync(tf)) {
+          let g = null;
           try {
-            const g = JSON.parse(fs.readFileSync(tf, "utf8"));
-            if (g.status === "open" && g.name === `spec-ralph-gate-${s.run_id}`) adopted = g.run_id;
+            g = JSON.parse(fs.readFileSync(tf, "utf8"));
           } catch {}
+          if (g) {
+            H.requireTrackerFormat(g, tf);
+            if (g.status === "open" && g.name === `spec-ralph-gate-${s.run_id}`) adopted = g.run_id;
+          }
         }
         if (adopted) {
           s.gate_run_id = adopted;

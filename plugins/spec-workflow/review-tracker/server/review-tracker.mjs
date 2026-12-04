@@ -449,7 +449,7 @@ function saveRun(state) {
 function saveRunLocked(state) {
   // optimistic concurrency: refuse to clobber a tracker another process rewrote
   try {
-    const current = JSON.parse(fs.readFileSync(state.tracker_file, "utf8"));
+    const current = requireTrackerFormat(JSON.parse(fs.readFileSync(state.tracker_file, "utf8")), state.tracker_file); // format first; one line, tests cite the lines below
     if (typeof current.revision === "number" && current.revision !== state.revision)
       throw new ToolError("tracker.json was modified by another process (revision changed) — reload and retry");
   } catch (err) {
@@ -1542,9 +1542,15 @@ tools.create_run = {
       const index = loadIndex();
       if (fs.existsSync(trackerFile)) {
         let existing = null;
+        let onDisk = null;
         try {
-          existing = migrateState(JSON.parse(fs.readFileSync(trackerFile, "utf8")));
+          onDisk = JSON.parse(fs.readFileSync(trackerFile, "utf8"));
         } catch {}
+        // the format check comes first: an incompatible tracker is refused before it is migrated, adopted, archived or replaced
+        if (onDisk !== null) {
+          requireTrackerFormat(onDisk, trackerFile);
+          existing = migrateState(onDisk);
+        }
         if (existing?.status === "open") {
           if (existing.run_id && !Object.hasOwn(index, existing.run_id)) {
             // adopt an unindexed open run (crash between tracker and index write)
@@ -4241,12 +4247,12 @@ tools.lane_stats = {
           continue;
         }
         try {
-          const raw = JSON.parse(fs.readFileSync(e.state_path, "utf8"));
+          const raw = requireTrackerFormat(JSON.parse(fs.readFileSync(e.state_path, "utf8")), e.state_path);
           if (raw.kind === "implement" || Array.isArray(raw.lanes)) {
             implementRuns += 1;
             continue;
           }
-          const st = migrateState(requireTrackerFormat(raw, e.state_path));
+          const st = migrateState(raw);
           laneStatsFor(st, acc);
         } catch (err) {
           skipped.push(`${id}: ${err.message}`);
@@ -4641,7 +4647,9 @@ tools.list_runs = {
       let empty = e.empty;
       if (empty === undefined && e.status === "closed") {
         try {
-          empty = runWasEmpty(JSON.parse(fs.readFileSync(e.state_path, "utf8")));
+          const raw = JSON.parse(fs.readFileSync(e.state_path, "utf8"));
+          // a tracker of another format is not read: it is listed as it is indexed, never hidden as empty
+          empty = raw?.tracker_format === TRACKER_FORMAT ? runWasEmpty(raw) : false;
         } catch {
           empty = false;
         }
@@ -5738,7 +5746,7 @@ async function handleMessage(msg) {
       }
       const runId = out?.run_id ?? msg.params?.arguments?.run_id;
       if (out && typeof out === "object" && !Array.isArray(out) && runId) {
-        try { const entry = loadIndex()[runId]; const state = JSON.parse(fs.readFileSync(entry.state_path, "utf8")); if (state.capture_status) out.capture = state.capture_status; } catch {}
+        try { const entry = loadIndex()[runId]; const state = JSON.parse(fs.readFileSync(entry.state_path, "utf8")); if (state?.tracker_format === TRACKER_FORMAT && state.capture_status) out.capture = state.capture_status; } catch {}
       }
       result(msg.id, { content: [{ type: "text", text: JSON.stringify(out, null, 2) }] });
     } catch (err) {

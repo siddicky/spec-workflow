@@ -143,3 +143,96 @@ test("a tracker with the current format is read", async () => {
   const review = tools.create_run.run({ name: "current-review", lanes: ["codex"], base_dir: path.join(root, "current-review") });
   assert.equal(tools.get_run.run({ run_id: review.run_id }).run_id, review.run_id);
 });
+
+// ---- the rule: the format check is the first thing done with a loaded tracker; every path that loads one refuses before it
+// reads a field, migrates, archives, adopts or writes, and leaves the file (and the runs index) byte for byte unchanged.
+const INDEX = path.join(root, "state", "runs-index.json");
+const bytesOf = (...files) => files.map((f) => fs.readFileSync(f));
+
+for (const [label, format, shown] of [["absent", undefined, "none"], ["older", 0, "0"], ["newer", 2, "2"]]) {
+  for (const status of ["open", "closed"]) {
+    test(`create_run refuses an existing ${status} review tracker with ${label} tracker_format: not migrated, archived, adopted or replaced`, () => {
+      const baseDir = path.join(root, `cr-${status}-${label}`);
+      const out = tools.create_run.run({ name: `cr-${status}-${label}`, lanes: ["codex"], base_dir: baseDir });
+      if (status === "closed") tools.close_run.run({ run_id: out.run_id, reason: "x" });
+      const file = out.tracker_file;
+      restamp(file, format);
+      const version = read(file).server_version;
+      const before = bytesOf(file, INDEX);
+      assert.throws(() => tools.create_run.run({ name: "again", lanes: ["codex"], base_dir: baseDir }), refusal(file, shown, version));
+      assert.deepEqual(bytesOf(file, INDEX), before, "tracker and runs index are byte for byte unchanged");
+      assert.deepEqual(fs.readdirSync(path.dirname(file)).filter((f) => f !== "tracker.json" && !f.endsWith(".lock")), [], "nothing was archived beside it");
+    });
+  }
+
+  test(`create_run carry_from refuses a source run whose tracker_format is ${label} and leaves it unchanged`, () => {
+    const src = tools.create_run.run({ name: `carry-src-${label}`, lanes: ["codex"], base_dir: path.join(root, `carry-src-${label}`) });
+    tools.close_run.run({ run_id: src.run_id, reason: "x" });
+    restamp(src.tracker_file, format);
+    const before = bytesOf(src.tracker_file, INDEX);
+    assert.throws(
+      () => tools.create_run.run({ name: "carry", lanes: ["codex"], base_dir: path.join(root, `carry-dst-${label}`), carry_from: src.run_id }),
+      refusal(src.tracker_file, shown, read(src.tracker_file).server_version),
+    );
+    assert.deepEqual(bytesOf(src.tracker_file, INDEX), before);
+  });
+
+  test(`lane_stats all_runs skips a tracker with ${label} tracker_format without reading it as a run, and leaves it unchanged`, async () => {
+    const review = tools.create_run.run({ name: `stats-${label}`, lanes: ["codex"], base_dir: path.join(root, `stats-${label}`) });
+    const impl = await tools.create_impl_run.run(args(fixture(`stats-impl-${label}`)));
+    const index = read(INDEX);
+    delete index[impl.run_id].kind; // an index entry from before `kind` was recorded: the tracker itself has to be read to tell what it is
+    fs.writeFileSync(INDEX, JSON.stringify(index, null, 2));
+    restamp(review.tracker_file, format);
+    restamp(impl.state_file, format);
+    const before = bytesOf(review.tracker_file, impl.state_file);
+    const out = tools.lane_stats.run({ all_runs: true });
+    for (const [id, file] of [[review.run_id, review.tracker_file], [impl.run_id, impl.state_file]]) {
+      const why = out.skipped_runs.find((r) => r.startsWith(`${id}:`));
+      assert.match(why ?? "", refusal(file, shown, read(file).server_version), `${id} is refused, not counted`);
+    }
+    assert.deepEqual(bytesOf(review.tracker_file, impl.state_file), before);
+  });
+
+  test(`list_runs does not read a closed tracker with ${label} tracker_format to hide it as empty`, () => {
+    const out = tools.create_run.run({ name: `list-${label}`, lanes: ["codex"], base_dir: path.join(root, `list-${label}`) });
+    tools.close_run.run({ run_id: out.run_id, reason: "x" });
+    const index = read(INDEX);
+    delete index[out.run_id].empty; // an index entry from before `empty` was recorded: the tracker would have to be read
+    fs.writeFileSync(INDEX, JSON.stringify(index, null, 2));
+    restamp(out.tracker_file, format);
+    const before = bytesOf(out.tracker_file, INDEX);
+    assert.ok(tools.list_runs.run({}).runs.some((r) => r.run_id === out.run_id), "listed as indexed, not hidden from a read of the incompatible tracker");
+    assert.deepEqual(bytesOf(out.tracker_file, INDEX), before);
+  });
+
+  test(`create_impl_run refuses a closed tracker with ${label} tracker_format instead of archiving it, and leaves the file unchanged`, async () => {
+    const f = fixture(`impl-closed-${label}`);
+    const out = await tools.create_impl_run.run(args(f));
+    const closed = read(out.state_file);
+    closed.status = "closed";
+    fs.writeFileSync(out.state_file, JSON.stringify(closed, null, 2));
+    restamp(out.state_file, format);
+    const before = bytesOf(out.state_file, INDEX);
+    await assert.rejects(async () => tools.create_impl_run.run(args(f)), refusal(out.state_file, shown, closed.server_version));
+    assert.deepEqual(bytesOf(out.state_file, INDEX), before);
+    assert.deepEqual(fs.readdirSync(path.dirname(out.state_file)).filter((n) => /^tracker-.*\.json$/.test(n)), [], "nothing was archived");
+  });
+
+  test(`reservePort does not read a lane's tracker with ${label} tracker_format: only the grace window holds its port`, async () => {
+    const { reservePort } = await import(path.join(SERVER, "ports.mjs"));
+    const stateDir = path.join(root, `ports-${label}`);
+    const tracker = path.join(root, `ports-${label}.tracker.json`);
+    fs.writeFileSync(tracker, JSON.stringify({ tracker_format: format, status: "open", lanes: [{ id: "L-1", status: "running" }] }));
+    const old = new Date(Date.now() - 60 * 60 * 1000).toISOString();
+    fs.mkdirSync(stateDir);
+    const registry = { version: 1, ports: { 41010: { run_id: "x", lane_id: "L-1", tracker, at: old } } };
+    fs.writeFileSync(path.join(stateDir, "ports.json"), JSON.stringify(registry));
+    process.env.REVIEW_TRACKER_NO_PORT_PROBE = "1";
+    const before = bytesOf(tracker);
+    reservePort(stateDir, { run_id: "y", lane_id: "L-2", tracker: "none", trackerFormat: TRACKER_FORMAT });
+    const after = JSON.parse(fs.readFileSync(path.join(stateDir, "ports.json"), "utf8"));
+    assert.equal(after.ports[41010]?.run_id, "y", "an hour-old entry of an incompatible tracker no longer holds its port, so the next lane gets it");
+    assert.deepEqual(bytesOf(tracker), before);
+  });
+}
