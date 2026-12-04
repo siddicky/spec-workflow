@@ -6,6 +6,8 @@
 // P-7.5 keeps the stage optional. P-7.6 pins every label the recorder prints — the Disposition forms
 // (guard-record.mjs dispositionOf), the three Evidence classes lines (checkerClass, replayClass and the
 // verifier line), the Status forms (nextStatus) and the Current result words — in the skill's visible text.
+// P-7.7 holds the skill and the recorder together: the "Result of an attempt (exit code)" block and the
+// comment above nextStatus in guard-record.mjs must appear word for word in the skill's visible text.
 // Docs-only: these tests read text and git, they run no checker.
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -198,4 +200,23 @@ test("P-7.6 the guard skill's visible text names every label the recorder prints
     assert.ok(s.includes("`guarded <date>`") && s.includes(BLOCKED_STATUS), `the stale Status sentence names the Statuses it replaces: ${s}`);
     assert.ok(s.includes("any other Status stays as it was"), `the stale Status sentence carries its condition: ${s}`);
   }
+});
+
+test("P-7.7 the skill quotes the recorder's outcome and Status definitions word for word", () => {
+  const codeLines = read(TD, "../../skills/spec-guard/scripts/guard-record.mjs").split("\n");
+  const start = codeLines.findIndex((l) => l.includes("Result of an attempt (exit code)"));
+  const end = codeLines.findIndex((l) => l.includes("A recording writes ahead"));
+  assert.ok(start >= 0 && end > start, "guard-record.mjs states the result of an attempt");
+  const statusEnd = codeLines.findIndex((l) => l.includes("export function nextStatus"));
+  assert.ok(statusEnd > 0, "guard-record.mjs defines nextStatus");
+  const statusComment = [];
+  for (let i = statusEnd - 1; i >= 0 && /^\/\//.test(codeLines[i]); i--) statusComment.unshift(codeLines[i]);
+  assert.ok(statusComment.length > 0, "the comment above nextStatus exists");
+  // word-for-word up to whitespace and code spans: the comment marks, the column alignment and the backticks do not count
+  const norm = (s) => s.replace(/`/g, "").replace(/\s+/g, " ").trim();
+  const outcomes = norm(codeLines.slice(start, end).map((l) => l.replace(/^\/\/ ?/, "")).join("\n"));
+  const statuses = norm(statusComment.map((l) => l.replace(/^\/\/ ?/, "")).join("\n"));
+  const skill = norm(visible(GUARD_SKILL));
+  assert.ok(skill.includes(outcomes), `the skill quotes the outcome block word for word: ${outcomes}`);
+  assert.ok(skill.includes(statuses), `the skill quotes the Status block word for word: ${statuses}`);
 });
