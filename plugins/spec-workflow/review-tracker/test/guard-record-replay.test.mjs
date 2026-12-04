@@ -221,7 +221,7 @@ const SWEEP = [
   ["a replay that deletes its worktree's .git", () => ({ argv: ["sh", "-c", "rm -f .git; echo 'replay: reproduced'; exit 1"] }), "inconclusive", /worktree remove/],
 ];
 for (const [name, mk, verdict, why] of SWEEP) {
-  test(`P-6.3 failure sweep: ${name} is ${verdict} and changes nothing else`, (t) => {
+  test(`P-6.3 sweep:${name} is ${verdict} and changes nothing else`, (t) => {
     const s = sandbox(t);
     let replay;
     if (mk === null) {
