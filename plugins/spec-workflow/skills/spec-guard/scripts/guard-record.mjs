@@ -20,14 +20,14 @@
 //     `git worktree add --detach` of the replay repo's bound head, and result.json.replay records its verdict (reproduced, not
 //     reproduced, inconclusive); a replay never changes the attempt's outcome or reason. The worktree is owned from the moment
 //     creation begins, not from the moment it succeeds: whatever `worktree add` reports — a non-zero status or a thrown error
-//     alike — one cleanup routine, called from a single finally with only the temporary path and the worktree snapshot taken
-//     before the add, derives at cleanup time, from durable evidence alone (the Git admin entry proven new against that
-//     snapshot, and the checkout whose own `.git` file names that entry), what may be deleted. Deleting a directory is a
-//     whitelist with one entry: a directory goes only when its own `.git` file names this replay's admin entry. So a replay
-//     that moves its own worktree — and an add that errors or throws after creating the checkout — still leave nothing
-//     registered or on disk; when no directory anywhere carries that proof, only the admin entry goes, nothing on disk is
-//     touched, and the verdict is inconclusive naming `worktree remove`. Nothing of anyone else's is ever touched. Without
-//     the option nothing is spawned.
+//     alike — one cleanup routine, called from a single finally, recognises what is its own only by identities recorded before
+//     the replay command ran: the checkout's creation identity, the admin entry's path and identity, and the pre-add worktree
+//     listings. Every deletion runs from one function that performs the proof itself — a directory goes only under its
+//     creation identity or its own `.git` file naming this replay's admin entry; the admin entry only under its recorded
+//     identity; nothing is ever unlocked by path. So a replay that moves its own worktree — and an add that errors or throws
+//     after creating the checkout — still leave nothing registered or on disk; when no proof anywhere holds, only the admin
+//     entry goes, nothing on disk is touched, and the verdict is inconclusive naming `worktree remove`. Nothing of anyone
+//     else's is ever touched. Without the option nothing is spawned.
 //     When the runner printed VIOLATED, Review.md of the model snapshot is validated against the raw `Normal.cfg` trace and stored as
 //     result.json.review ({status: missing | invalid | valid}).
 //     Property approval (a guard with Coverage.json, or whose history recorded coverage): the approval token is the sha256 of
@@ -1356,8 +1356,8 @@ const captureReplayEntry = (repoPath, tmpPath) => {
 // `worktree add` runs inside its own catch, a non-zero status and a thrown error are the same, and one cleanup routine, called
 // from the single finally below, recognises what is its own only by identities recorded before the replay command ran — the
 // checkout's creation identity from `lstat` right after `mkdtempSync`, the admin entry's path and identity captured right after
-// the add succeeded, and the pre-add listings of the registered worktrees and of <git common dir>/worktrees. So an add that
-// reports an error or throws after creating the checkout is cleaned up exactly like a successful one, a replay that moves or
+// the add returned (whatever it reported), and the pre-add listings of the registered worktrees and of <git common
+// dir>/worktrees. So an add that reports an error or throws after creating the checkout is cleaned up exactly like a successful one, a replay that moves or
 // damages its own worktree still leaves nothing registered or on disk, and nothing of anyone else's is touched. A removal that
 // cannot be completed leaves the verdict inconclusive with a why naming `worktree remove`.
 function replayCounterexample(replay, revision) {
@@ -1385,10 +1385,12 @@ function replayCounterexample(replay, revision) {
     } catch (err) {   // a thrown add is a failing add: the finally below cleans up whatever was created either way
       add = { error: err, status: null, stderr: errText(err) };
     }
+    // captured whatever the add reported: an add that errors or throws after creating the checkout and its
+    // entry leaves them recorded here, with the identity taken before anything else can move them
+    captured.entry = captureReplayEntry(repo.path, tmp);
     if (add.error || add.status !== 0) {
       return inconclusive(`worktree add failed: ${firstLine(add.error?.message ?? add.stderr) || `exit ${add.status}`}`);
     }
-    captured.entry = captureReplayEntry(repo.path, tmp);   // before the replay command can move anything
     const timeoutSec = typeof replay.timeout_sec === "number" ? replay.timeout_sec : 600;
     const r = spawnSync(argv[0], argv.slice(1), { cwd: tmp, shell: false, timeout: Math.ceil(timeoutSec * 1000), killSignal: "SIGKILL", encoding: "buffer", maxBuffer: 64 * 1024 * 1024, env: process.env });
     rec.exit = r.status;
@@ -1424,27 +1426,29 @@ const firstLine = (t) => String(t ?? "").split(/\r?\n/).find((l) => l.trim()) ??
 // Cleans up a replay worktree. Inputs: the temporary path the replay was given, the repo's `worktree list --porcelain -z`
 // snapshot taken before `git worktree add` ran, and what the recorder recorded beforehand (`captured`): the checkout's
 // creation identity from `lstat` right after `mkdtempSync`, the admin entry's path and identity captured right after the add
-// succeeded, and the pre-add listing of <git common dir>/worktrees. Ownership is recognised only by identities recorded
-// before the replay command ran and by attributes a replacement cannot copy — never by a name, a path, a registration or a
-// `status` looked up afterwards. The admin entry under <git common dir>/worktrees/ is this replay's only when it was captured
-// before the replay ran and still carries its recorded identity, or — when the add failed and nothing was captured — when it
+// returned (whatever it reported), and the pre-add listing of <git common dir>/worktrees. Ownership is recognised only by
+// identities recorded before the replay command ran and by attributes a replacement cannot copy — never by a name, a path,
+// a registration or a `status` looked up afterwards. The admin entry under <git common dir>/worktrees/ is this replay's only
+// when it was captured and still carries its recorded identity, or — when nothing was captured, after a failed add — when it
 // is found as the difference: its `gitdir` file names the temporary path (content, never a basename), the registered path it
 // names is none of the pre-add snapshot's, and its name is none of the pre-add listing's. An entry that existed before the
 // replay started is never deleted, unlocked or modified. A directory is the replay's checkout under exactly two proofs: its
 // `lstat` identity equals the recorded creation identity, or its own `.git` file resolves to this replay's admin entry.
-// There is no third proof: a path, a registration, a clean or empty `status`, an index or tree comparison, a basename or a
-// scan hit without a proof never authorizes a deletion, and a proven checkout found elsewhere makes the registration stale
-// wherever else it points. The creation path, the entry's named path and the siblings of either are only places to look; the
-// scanned parents are derived from the paths themselves, so the scan never depends on a path still existing. When no proof
-// can be found — the filesystem reports no usable inode, or the checkout is gone beyond reach — only the admin entry is
-// unlocked and deleted, nothing on disk is touched whatever its contents, and the text returned makes the replay verdict
-// inconclusive naming `worktree remove`, with the attempt's outcome and reason unchanged; when not even the entry can be
-// proven, only the empty directory the recorder itself created may go (`rmdirSync` fails loudly on anything non-empty) and
-// anything else left at the creation path is reported, not touched. No repo-wide `git worktree prune`, which drops other
-// worktrees' registrations (KI-1). Up to 3 rounds of deletion for transient Git and filesystem errors. Returns null when
-// the entry is gone, no proven directory is left, and `git worktree remove` itself did not fail; the text of the first
-// failed `git worktree remove` when it did, even if a later round recovered; else the first failure of a step that left
-// something behind.
+// There is no third proof: a path, a registration, a clean or empty `status`, an index or tree comparison, a basename, an
+// emptiness or a scan hit without a proof never authorizes a deletion, and a proven checkout found elsewhere makes the
+// registration stale wherever else it points. The creation path, the entry's named path and the siblings of either are only
+// places to look; the scanned parents are derived from the paths themselves, so the scan never depends on a path still
+// existing. Every deletion and every `git worktree remove` runs from `removeOwned` alone, which performs the proof itself
+// and touches nothing when it fails; nothing is ever unlocked by path — the entry's own `locked` file is the only lock
+// handled, and only by being deleted. When no proof can be found — the filesystem reports no usable inode, or the checkout
+// is gone beyond reach — only the admin entry is deleted, nothing on disk is touched whatever its contents, and the text
+// returned makes the replay verdict inconclusive naming `worktree remove`, with the attempt's outcome and reason unchanged;
+// when not even the entry can be proven, only a directory at a place the replay started that carries the creation proof may
+// go, whatever it holds, and anything else left there is reported, not touched. No repo-wide `git worktree prune`, which
+// drops other worktrees' registrations (KI-1). Up to 3 rounds of deletion for transient Git and filesystem errors. Returns
+// null when the entry is gone, no proven directory is left, and `git worktree remove` itself did not fail; the text of the
+// first failed `git worktree remove` when it did, even if a later round recovered; else the first failure of a step that
+// left something behind.
 function cleanupReplayWorktree(repoPath, tmpPath, beforeText, captured = null) {
   let removeFailure = null;   // a failed `git worktree remove`: kept even when a later round recovers
   let stepFailure = null;     // any other failed step: kept only when something is left behind
@@ -1462,8 +1466,8 @@ function cleanupReplayWorktree(repoPath, tmpPath, beforeText, captured = null) {
   // nothing was captured — from content alone, as the difference against the pre-add listings
   const entry = (() => {
     const cap = captured?.entry ?? null;
-    if (cap !== null) {   // the add succeeded: only the captured path, only while it carries its recorded identity
-      if (cap.identity === null) return path.resolve(cap.path);   // no usable inode: the recorded path is all there is
+    if (cap !== null) {   // only the captured path, only while it carries its recorded identity
+      if (cap.identity === null) return null;   // no captured identity is no proof: the entry is never touched
       return sameIdentity(cap.path, cap.identity) ? path.resolve(cap.path) : null;
     }
     if (before === null) return null;
@@ -1499,10 +1503,13 @@ function cleanupReplayWorktree(repoPath, tmpPath, beforeText, captured = null) {
   // proof of what a directory is: the creation identity recorded before the replay ran, or the `.git` backlink to the
   // captured admin entry — never a path, a name, a registration or a status
   const proof = (p) => backlink(p) || sameIdentity(p, captured?.creation);
-  const isEmptyDir = (p) => {
-    try { return fs.statSync(p).isDirectory() && fs.readdirSync(p).length === 0; } catch { return false; }
+  // proof that the admin entry is this replay's: its captured identity, compared again at every use; an entry identified
+  // after a failed add, as the difference against the pre-add listings, is proven by that identification
+  const entryProven = () => {
+    if (entry === null) return false;
+    const cap = captured?.entry ?? null;
+    return cap === null || sameIdentity(entry, cap.identity);
   };
-  const atCreation = (p) => started.has(path.resolve(p));
   const gitArg = (args) => {
     try { return git(repoPath, args); }
     catch (err) { return { error: err, status: null, stderr: errText(err) }; }
@@ -1514,10 +1521,23 @@ function cleanupReplayWorktree(repoPath, tmpPath, beforeText, captured = null) {
       return { paths: snapshotPaths(String(ls.stdout ?? "")) ?? [] };
     } catch (err) { return { failed: `cannot list worktrees: ${errText(err)}` }; }
   };
-  const rmTree = (p) => {
+  // the replay path's only deleter, and the only caller of `git worktree remove`: it proves the path is this replay's own
+  // before touching it and returns false, touching nothing, when no proof holds. A directory is proven by `proof`; the
+  // admin entry by `entryProven`. A proven checkout that the entry still registers is removed through Git, after the
+  // entry's own `locked` file is deleted — never an unlock by path, which may belong to another worktree by then
+  const removeOwned = (p) => {
+    p = path.resolve(p);
+    const isEntry = entry !== null && p === entry;
+    if (!(isEntry ? entryProven() : proof(p))) return false;
+    if (!isEntry && entryNames(p)) {
+      try { fs.rmSync(path.join(entry, "locked"), { force: true }); } catch { /* no lock, or none needed */ }
+      const rm = gitArg(["worktree", "remove", "--force", "--force", p]);
+      if (rm.error || rm.status !== 0) removeFailure ??= firstLine(rm.error?.message ?? rm.stderr) || `exit ${rm.status}`;
+    }
     attempted.add(p);
     try { fs.rmSync(p, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 }); }
     catch (err) { noteStep(`cannot delete ${p}: ${errText(err)}`); }
+    return true;
   };
   // places to look for the checkout — never, by themselves, a reason to delete anything: a scan hit counts only under one
   // of the two proofs. The parents come from the paths themselves, so the scan does not depend on any path still existing
@@ -1537,14 +1557,6 @@ function cleanupReplayWorktree(repoPath, tmpPath, beforeText, captured = null) {
     }
     return [...found];
   };
-  const removeProven = (t) => {
-    if (entryNames(t)) {
-      gitArg(["worktree", "unlock", t]);   // best effort: not registered, or not locked; `remove --force --force` beats a lock
-      const rm = gitArg(["worktree", "remove", "--force", "--force", t]);
-      if (rm.error || rm.status !== 0) removeFailure ??= firstLine(rm.error?.message ?? rm.stderr) || `exit ${rm.status}`;
-    }
-    if (fs.existsSync(t)) rmTree(t);   // only a directory carrying one of the two proofs is deleted
-  };
   const stillRegistered = () => {
     if (fs.existsSync(entry)) return "the replay worktree is still a registered worktree";
     const re = listWorktrees();
@@ -1552,14 +1564,11 @@ function cleanupReplayWorktree(repoPath, tmpPath, beforeText, captured = null) {
     return re.paths.some((p) => proof(p) || entryNames(p)) ? "the replay worktree is still a registered worktree" : null;
   };
   if (entry === null) {
-    // nothing could be proven: the only directory that may go is the empty one the recorder itself created; anything else
-    // left at the creation path is reported, never touched
-    for (const p of started) {
-      if (isEmptyDir(p)) {
-        try { fs.rmdirSync(p); } catch (err) { noteStep(`cannot delete ${p}: ${errText(err)}`); }
-      }
-    }
-    const left = [...started].find((p) => fs.existsSync(p) && !isEmptyDir(p));
+    // no admin entry could be proven: no registration is ours to remove, and of what sits at the places this replay
+    // started, only a directory carrying the creation proof may go, whatever it holds; anything else there is reported,
+    // never touched
+    for (const p of started) removeOwned(p);
+    const left = [...started].find((p) => fs.existsSync(p));
     return stepFailure ?? (left !== undefined ? "the replay worktree could not be identified for removal" : null);
   }
   let leftBehind = null;
@@ -1569,19 +1578,17 @@ function cleanupReplayWorktree(repoPath, tmpPath, beforeText, captured = null) {
       // no directory anywhere carries a proof: the checkout is not locatable — moved somewhere unknown, destroyed, or its
       // registered path is something else's now. Only the admin entry goes; nothing on disk is touched, whatever its
       // contents, and the text returned makes the replay verdict inconclusive naming `worktree remove`
-      const named = entryCurrent();
-      if (named !== null) gitArg(["worktree", "unlock", named]);   // the entry's own lock; best effort
-      if (fs.existsSync(entry)) rmTree(entry);
+      removeOwned(entry);
       leftBehind = stillRegistered();
       if (leftBehind === null) return removeFailure ?? "the replay checkout was moved and could not be located";
       continue;   // the entry could not be removed yet: retry
     }
-    for (const t of proven) removeProven(t);
-    if (fs.existsSync(entry)) rmTree(entry);   // this replay's admin entry alone; never a repo-wide prune (KI-1)
+    for (const t of proven) removeOwned(t);
+    removeOwned(entry);   // this replay's admin entry alone, under its proof; never a repo-wide prune (KI-1)
     leftBehind = stillRegistered();
     if (leftBehind === null) {
       for (const p of new Set([...attempted, ...started])) {
-        if (fs.existsSync(p) && (proof(p) || (isEmptyDir(p) && atCreation(p)))) { leftBehind = `${p} is still on disk`; break; }
+        if (fs.existsSync(p) && proof(p)) { leftBehind = `${p} is still on disk`; break; }
       }
     }
     if (leftBehind === null) break;
