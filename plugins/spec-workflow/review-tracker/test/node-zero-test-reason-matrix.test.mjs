@@ -2,6 +2,7 @@
 // produced the report (PD-7): `node --test` directly, `npm test`, or another wrapper. The logs are what the installed node
 // prints, under the spec reporter and the TAP reporter; every row must give the same four values.
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -107,25 +108,105 @@ test("a Node report with a test that ran, printed or relayed by the command, is 
 });
 
 // A canned report (a reproduction's printf of Node's summary) is Node's report as well: the same reason for every kind.
+// Both shapes Node prints count: the full summary and the minimal TAP plan with only tests/pass/fail.
 test("a command that only prints a canned zero-test Node report gets the approved reason for every kind", () => {
-  const canned = "TAP version 13\n1..0\n# tests 0\n# suites 0\n# pass 0\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 20\n";
+  const SHAPES = [
+    "TAP version 13\n1..0\n# tests 0\n# suites 0\n# pass 0\n# fail 0\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 20\n",
+    "TAP version 13\n1..0\n# tests 0\n# pass 0\n# fail 0\n",
+  ];
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "node-zero-print-"));
   try {
     const log = path.join(dir, "check.log");
-    fs.writeFileSync(log, canned);
-    for (const cmd of ["printf 'TAP version 13\\n1..0\\n'", "cat report.tap", "echo done"]) {
-      const reasons = KINDS.map((kind) => {
-        const result = checkResult({ cmd, ...(kind ? { check_kind: kind } : {}) }, { exit: 0, log });
-        const at = `${JSON.stringify(cmd)}, ${kind ?? "untagged"}`;
-        assert.equal(result.executed_count, 0, at);
-        assert.equal(result.execution_status, "did_not_run", at);
-        assert.equal(result.acceptance_valid, false, at);
-        return result.acceptance_reason;
-      });
-      assert.deepEqual(new Set(reasons).size, 1, `${cmd}: ${JSON.stringify(reasons)}`);
-      assert.equal(reasons[0], REASON, cmd);
+    for (const canned of SHAPES) {
+      fs.writeFileSync(log, canned);
+      for (const cmd of ["printf 'TAP version 13\\n1..0\\n'", "cat report.tap", "echo done", "node --test", "npm test"]) {
+        const reasons = KINDS.map((kind) => {
+          const result = checkResult({ cmd, ...(kind ? { check_kind: kind } : {}) }, { exit: 0, log });
+          const at = `${JSON.stringify(cmd)}, ${kind ?? "untagged"}`;
+          assert.equal(result.executed_count, 0, at);
+          assert.equal(result.execution_status, "did_not_run", at);
+          assert.equal(result.acceptance_valid, false, at);
+          return result.acceptance_reason;
+        });
+        assert.deepEqual(new Set(reasons).size, 1, `${cmd}: ${JSON.stringify(reasons)}`);
+        assert.equal(reasons[0], REASON, cmd);
+      }
     }
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+// A file entry that FAILED after an empty plan (a file that did not load) also counts as zero tests,
+// whether or not the row demands a ran test (folded from node-tap-failed-file-entry.test.mjs).
+test("a failed Node TAP file entry after an empty plan counts as zero tests", (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "node-zero-print-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const log = path.join(dir, "result.log");
+  fs.writeFileSync(log, [
+    "TAP version 13",
+    "1..0",
+    "# Subtest: unit",
+    "not ok 1 - unit",
+    "1..1",
+    "# tests 1",
+    "# pass 0",
+    "# fail 1",
+    "",
+  ].join("\n"));
+
+  for (const require_ran of [false, true]) {
+    const result = checkResult({ cmd: "npm run unit", require_ran }, { exit: 1, log });
+    assert.equal(result.executed_count, 0, `require_ran=${require_ran}`);
+    assert.equal(result.acceptance_valid, false, `require_ran=${require_ran}`);
+  }
+});
+
+// An extensionless file argument is still a file: a wrapper that runs it and prints its file-only
+// zero-test report is refused (folded from npm-extensionless-zero-test.test.mjs).
+test("an npm-script row rejects a file-only Node TAP report for an extensionless file", (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "node-zero-print-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+
+  const fixture = path.join(dir, "unit");
+  fs.writeFileSync(fixture, "// This file registers no tests.\n");
+  const env = { ...process.env };
+  delete env.NODE_TEST_CONTEXT;
+  const run = spawnSync(process.execPath, ["--test", "--test-reporter=tap", fixture], {
+    encoding: "utf8",
+    env,
+  });
+  assert.equal(run.status, 0, run.stderr);
+
+  const log = path.join(dir, "check.log");
+  fs.writeFileSync(log, run.stdout);
+  const result = checkResult({ cmd: "npm run unit" }, { exit: run.status, log });
+  assert.deepEqual(
+    { executed: result.executed_count, accepted: result.acceptance_valid },
+    { executed: 0, accepted: false },
+  );
+});
+
+// A file-only report whose single entry looks passing is still a zero-run for an untagged wrapper
+// row: the wrapper does not name the file, so the entry cannot be credited (folded from
+// npm-untagged-zero-test.test.mjs).
+for (const cmd of ["npm t", "npm run unit"]) {
+  test(`${cmd} rejects a file-only Node report without an explicit check kind`, (t) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "node-zero-print-"));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const log = path.join(dir, "result.log");
+    fs.writeFileSync(log, [
+      "TAP version 13",
+      "ok 1 - tests/a.test.mjs",
+      "1..1",
+      "# tests 1",
+      "# pass 1",
+      "# fail 0",
+      "",
+    ].join("\n"));
+
+    const result = checkResult({ cmd }, { exit: 0, log });
+    assert.equal(result.executed_count, 0);
+    assert.equal(result.acceptance_valid, false);
+  });
+}

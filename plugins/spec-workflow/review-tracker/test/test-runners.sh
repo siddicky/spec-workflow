@@ -101,11 +101,12 @@ RA=$T/out/a1/result.json
 checkeq "lane A exits 0, committed, all_passed" "0 true true" "$rc $(J $RA '"\(.committed) \(.all_passed)"')"
 checkeq "checks run in order; a leading ! inverts" "AC-1:0:false AC-9:0:false" "$(J $RA '[.checks[]|"\(.ac):\(.exit):\(.timed_out)"]|join(" ")')"
 checkeq "base_sha = base, head_sha = new branch tip" "$MAIN $(git -C $R rev-parse $BA)" "$(J $RA '"\(.base_sha) \(.head_sha)"')"
-for kv in "PATH=$PATH" PYTHONDONTWRITEBYTECODE=1 GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath "GIT_CONFIG_VALUE_0=$HOOKS" \
+for kv in "PATH=$PATH" PYTHONDONTWRITEBYTECODE=1 GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath "GIT_CONFIG_VALUE_0=$T/out/a1/hooks" \
     "SPEC_RALPH_CHILD_PIDFILE=$T/out/a1/child.pid" "SPEC_RALPH_PROMPT_FILE=$T/prompt.md" SPEC_RALPH_ITER=1; do
   checkeq "executor env has ${kv%%=*}" yes "$(yn grep -qxF -- "$kv" $T/s1-env.txt)"
 done
 check "fake recorded its writer as pid pgid lstart" "yes" "$(yn grep -qE '^[0-9]+ [0-9]+ [A-Z][a-z]{2} ' $T/out/a1/child.pid)"
+checkeq "lane A's hooks are its own copy: executable, the shared hook's content" "yes yes" "$(yn test -x $T/out/a1/hooks/pre-push) $(yn diff -rq $T/out/a1/hooks $HOOKS)"
 li $T/w-b.sh $T/wt-b $BB main $T/out/b1 1 $T/c-b.json; rc=$?
 checkeq "lane B exits 0, passes" "0 true" "$rc $(J $T/out/b1/result.json .all_passed)"
 
@@ -263,6 +264,29 @@ for rem in plain split rewritten; do
 done
 checkeq "no bare remote received a ref" "0 0 0" "$(for n in 1 2 3; do git -C $T/bare$n.git for-each-ref | wc -l | tr -d ' '; done | tr '\n' ' ' | sed 's/ $//')"
 
+print "== 6b. each lane runs on its own copy of the no-push hook =="
+out=$(GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0=$T/out/a1/hooks sh $T/try-push.sh $PS plain 2>&1); rc=$?
+checkeq "a push under a lane's copy fails" yes "$( (( rc != 0 )) && print yes)"
+check "and is blocked by the hook" "spec-ralph: push blocked" "$out"
+# The writer does what a hooks-managing test suite did inside a lane: it removes the directory core.hooksPath names.
+# It removes only a directory under the scratch out tree; anything else is reported, never touched.
+cat > $T/w-rmhooks.sh <<'EOF'
+echo r > r.txt
+d=$(git config core.hooksPath)
+case "$d" in "$RT"/out/*) rm -rf "$d" ;; *) print -r -- "$d" > "$RT/hooks-outside-out.txt" ;; esac
+EOF
+print -r -- '[{"ac":"AC-1","cmd":"test -f r.txt"}]' > $T/c-rh.json
+li $T/w-rmhooks.sh $T/wt-rh $P/T-6b-l6b main $T/out/rh 1 $T/c-rh.json; rc=$?
+checkeq "a lane that removes its hooks directory still runs to completion" "0 true" "$rc $(J $T/out/rh/result.json .all_passed)"
+checkeq "the directory it was shown was under its own out-dir" "" "$(cat $T/hooks-outside-out.txt 2>/dev/null)"
+checkeq "its copy is gone; the shared hook is still in place" "no yes" "$(yn test -e $T/out/rh/hooks) $(yn test -f $HOOKS/pre-push)"
+mkdir $T/empty-hooks
+SPEC_RALPH_EXECUTOR_CMD=true "$NODE" $LI --repo $R --worktree $T/wt-eh --branch $P/T-6b-l6c --base main --prompt-file $T/prompt.md \
+  --checks-file $T/c-rh.json --out-dir $T/out/eh --iter 1 --path-env "$PATH" --hooks-dir $T/empty-hooks 2>$T/logs/empty-hooks.err; rc=$?
+checkeq "a hooks dir without a pre-push hook refuses the lane" 1 $rc
+check "the refusal names the hooks dir" "has no readable pre-push hook" "$(cat $T/logs/empty-hooks.err)"
+checkeq "the refused lane prepared no worktree" no "$(yn test -e $T/wt-eh)"
+
 print "== 7. one live instance per out-dir =="
 cat > $T/w-wait.sh <<'EOF'
 while [ ! -f "$RT/s7-go" ]; do sleep 0.1; done
@@ -337,7 +361,7 @@ checkeq "claude argv" "0 $(jq -nc --arg d "$DENY" --rawfile p $T/prompt.md '["ta
 checkeq "no work, no checks: not committed, vacuously passed" "false true []" "$(J $T/out/i1/result.json '"\(.committed) \(.all_passed) \(.checks|tostring)"')"
 checkeq "claude argv with --qa-mcp-config" "0 $(jq -nc --arg d "$DENY" --arg m $T/mcp.json --rawfile p $T/prompt.md '["task","--full-access","--mcp-config",$m,"--strict-mcp-config","--timeout-sec","1800","--disallowed-tools",$d,$p]')" \
   "$(argv claude i2 2 --qa-mcp-config $T/mcp.json)"
-checkeq "codex argv with --qa-mcp-config" "0 $(jq -nc --arg h $HOOKS --rawfile p $T/prompt.md '["task","--full-access","--timeout-sec","1800",
+checkeq "codex argv with --qa-mcp-config" "0 $(jq -nc --arg h $T/out/i3/hooks --rawfile p $T/prompt.md '["task","--full-access","--timeout-sec","1800",
   "-c","shell_environment_policy.set.GIT_CONFIG_COUNT=\"1\"","-c","shell_environment_policy.set.GIT_CONFIG_KEY_0=\"core.hooksPath\"",
   "-c","shell_environment_policy.set.GIT_CONFIG_VALUE_0=\"\($h)\"",
   "-c","mcp_servers.playwright.command=\"npx\"","-c","mcp_servers.playwright.args=[\"@playwright/mcp@0.0.41\",\"--headless\"]",
@@ -345,7 +369,7 @@ checkeq "codex argv with --qa-mcp-config" "0 $(jq -nc --arg h $HOOKS --rawfile p
   "$(argv codex i3 3 --qa-mcp-config $T/mcp.json)"
 checkeq "claude argv with --executor-model/--executor-effort" "0 $(jq -nc --arg d "$DENY" --rawfile p $T/prompt.md '["task","--full-access","--model","claude-sonnet-5-5","--effort","high","--timeout-sec","1800","--disallowed-tools",$d,$p]')" \
   "$(argv claude i4 4 --executor-model claude-sonnet-5-5 --executor-effort high)"
-checkeq "codex argv with --executor-model/--executor-effort" "0 $(jq -nc --arg h $HOOKS --rawfile p $T/prompt.md '["task","--full-access","--model","gpt-6-luna","--effort","high","--timeout-sec","1800",
+checkeq "codex argv with --executor-model/--executor-effort" "0 $(jq -nc --arg h $T/out/i5/hooks --rawfile p $T/prompt.md '["task","--full-access","--model","gpt-6-luna","--effort","high","--timeout-sec","1800",
   "-c","shell_environment_policy.set.GIT_CONFIG_COUNT=\"1\"","-c","shell_environment_policy.set.GIT_CONFIG_KEY_0=\"core.hooksPath\"",
   "-c","shell_environment_policy.set.GIT_CONFIG_VALUE_0=\"\($h)\"",$p]')" \
   "$(argv codex i5 5 --executor-model gpt-6-luna --executor-effort high)"

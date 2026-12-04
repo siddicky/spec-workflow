@@ -85,10 +85,10 @@ test("P-24.4 error.log is not tracked and is ignored", () => {
 });
 
 test("P-24.5 manifest, marketplace entry, SERVER_VERSION and every server floor a skill states agree on this release", () => {
-  assert.equal(JSON.parse(read(path.join(PLUGIN, ".claude-plugin", "plugin.json"))).version, "0.28.0");
+  assert.equal(JSON.parse(read(path.join(PLUGIN, ".claude-plugin", "plugin.json"))).version, "0.29.0");
   const entry = JSON.parse(read(path.join(REPO, ".claude-plugin", "marketplace.json"))).plugins.find((p) => p.name === "spec-workflow");
-  assert.equal(entry.version, "0.28.0");
-  assert.equal(read(path.join(RT, "server", "review-tracker.mjs")).match(/^const SERVER_VERSION = "([^"]+)";/m)?.[1], "1.28.0");
+  assert.equal(entry.version, "0.29.0");
+  assert.equal(read(path.join(RT, "server", "review-tracker.mjs")).match(/^const SERVER_VERSION = "([^"]+)";/m)?.[1], "1.29.0");
   const V = "(\\d+\\.\\d+\\.\\d+)";
   const forms = [
     new RegExp(`min_server_version\`?:?\\s*"?\`?${V}`, "g"),
@@ -109,7 +109,7 @@ test("P-24.5 manifest, marketplace entry, SERVER_VERSION and every server floor 
     floors[dir] = forms.flatMap((re) => [...text.matchAll(re)].map((m) => m[1]));
   }
   for (const dir of ["spec-flow", "spec-ralplan", "spec-ralph", "spec-pr-review", "spec-deep-dive"]) assert.ok(floors[dir]?.length, `${dir} states a floor`);
-  for (const [dir, versions] of Object.entries(floors)) for (const v of versions) assert.equal(v, "1.28.0", `${dir} states a floor of ${v}`);
+  for (const [dir, versions] of Object.entries(floors)) for (const v of versions) assert.equal(v, "1.29.0", `${dir} states a floor of ${v}`);
 });
 
 test("P-24.6 the live OrbStack test reaches the gate finding's receipt through a second wave's merge, without writing build state", () => {
