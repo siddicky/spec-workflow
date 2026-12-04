@@ -1316,10 +1316,14 @@ function replayCounterexample(replay, revision) {
   } finally {
     if (tmp !== null) {
       if (added) {
-        const rm = git(repo.path, ["worktree", "remove", "--force", tmp]);
-        if (rm.error || rm.status !== 0) removalFailure = firstLine(rm.error?.message ?? rm.stderr) || `exit ${rm.status}`;
+        try {
+          const rm = git(repo.path, ["worktree", "remove", "--force", tmp]);
+          if (rm.error || rm.status !== 0) removalFailure = firstLine(rm.error?.message ?? rm.stderr) || `exit ${rm.status}`;
+        } catch (err) { removalFailure = errText(err); }
       }
-      if (removalFailure !== null || fs.existsSync(tmp)) {
+      let leftover = true;
+      try { leftover = removalFailure !== null || fs.existsSync(tmp); } catch { /* treat as present */ }
+      if (leftover) {
         try { fs.rmSync(tmp, { recursive: true, force: true }); } catch (err) { removalFailure ??= `cannot delete ${tmp}: ${errText(err)}`; }
         try { git(repo.path, ["worktree", "prune"]); } catch { /* the registration is pruned on a later run */ }
       }
