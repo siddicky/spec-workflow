@@ -195,6 +195,8 @@ test("P-14.3 the live build holds one executor decision for task 1's first assig
   const fixedVendor = b.liveState.executor;
   const executors = b.liveState.routing.decisions.filter((d) => d.point === "executor");
   assert.equal(executors.length, 2);
+  // one decision for each task: the same task twice is not the pair the pin asks for
+  assert.deepEqual(executors.map((d) => d.task_id).sort(), ["T-1", "T-2"]);
   const expected = {
     "T-1": { iteration: 1, tier: "quick", answers: [0, 0], ran: ["claude-haiku-5-5", "high"] },
     "T-2": { iteration: 1, tier: "high", answers: [4, 4], ran: ["claude-opus-5-5", "medium"] },
