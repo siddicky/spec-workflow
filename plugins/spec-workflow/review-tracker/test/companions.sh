@@ -139,18 +139,22 @@ cat >/dev/null
 printf '%s\n' '{"type":"result","result":"done","session_id":"s1"}'
 CEOF
 chmod +x $T/bin/claude-args
+# every Claude lane carries the PreToolUse hook that refuses a test-suite command (operator rule, 2026-12-03)
+NO_TEST_HOOK="$(node -e 'import(require("node:fs").realpathSync(process.argv[1])).then((m) => process.stdout.write(m.NO_TEST_RUN_HOOK))' $TD/../companions/_shared/no-test-run.mjs)"
+NO_TEST_HOOK_JSON='{"matcher":"Bash","hooks":[{"type":"command","command":"'$NO_TEST_HOOK'"}]}'
 (cd $T/wt && unset CLAUDE_COMPANION_MODEL && CLAUDE_BIN=$T/bin/claude-args CLAUDE_PLUGIN_STATE_DIR=$T/state-claude node $TD/../companions/claude/2.1.0/scripts/claude-companion.mjs task --read-only --fresh "review" >/dev/null 2>&1)
 check "the default Claude model reaches the CLI" 'claude-sonnet-5-5' "$(grep -A1 -x -- '--model' $T/claude-args.txt)"
+check "every Claude lane carries the hook that refuses test-suite commands" '1' "$(grep -A1 -x -- '--settings' $T/claude-args.txt | grep -c 'no-test-run.mjs')"
 for mode in --read-only --full-access ""; do
   rm -f $T/claude-args.txt
   (cd $T/wt && CLAUDE_BIN=$T/bin/claude-args CLAUDE_PLUGIN_STATE_DIR=$T/state-claude node $TD/../companions/claude/2.1.0/scripts/claude-companion.mjs task ${mode:+$mode} --fresh "work" >/dev/null 2>&1)
-  check "claude companion ${mode:-default (write)}: advisorModel is turned off" '{"advisorModel":""}' "$(grep -A1 -x -- '--settings' $T/claude-args.txt)"
+  check "claude companion ${mode:-default (write)}: advisorModel is turned off" '{"advisorModel":"","hooks":{"PreToolUse":['$NO_TEST_HOOK_JSON']}}' "$(grep -A1 -x -- '--settings' $T/claude-args.txt)"
 done
 (cd $T/wt && CLAUDE_BIN=$T/bin/claude-args CLAUDE_PLUGIN_STATE_DIR=$T/state-claude node $TD/../companions/claude/2.1.0/scripts/claude-companion.mjs task --full-access --advisor-model adv-test --fresh "work" >/dev/null 2>$T/err12)
-check "claude companion: --advisor-model opts a write task in" '{"advisorModel":"adv-test"}' "$(grep -A1 -x -- '--settings' $T/claude-args.txt)"
+check "claude companion: --advisor-model opts a write task in" '{"advisorModel":"adv-test","hooks":{"PreToolUse":['$NO_TEST_HOOK_JSON']}}' "$(grep -A1 -x -- '--settings' $T/claude-args.txt)"
 check "…and the banner names it" 'advisor=adv-test' "$(head -1 $T/err12)"
 (cd $T/wt && CLAUDE_BIN=$T/bin/claude-args CLAUDE_PLUGIN_STATE_DIR=$T/state-claude node $TD/../companions/claude/2.1.0/scripts/claude-companion.mjs task --read-only --advisor-model adv-test --fresh "review" >/dev/null 2>&1)
-check "claude companion: a read-only review never gets the advisor" '{"advisorModel":""}' "$(grep -A1 -x -- '--settings' $T/claude-args.txt)"
+check "claude companion: a read-only review never gets the advisor" '{"advisorModel":"","hooks":{"PreToolUse":['$NO_TEST_HOOK_JSON']}}' "$(grep -A1 -x -- '--settings' $T/claude-args.txt)"
 
 print "$pass passed, $fail failed"
 (( fail == 0 ))
