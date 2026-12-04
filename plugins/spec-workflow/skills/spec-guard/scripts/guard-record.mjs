@@ -1361,16 +1361,25 @@ const firstLine = (t) => String(t ?? "").split(/\r?\n/).find((l) => l.trim()) ??
 // from durable evidence alone: the admin entry Git created for the worktree (named after the temporary path's basename under
 // <git common dir>/worktrees/, or — when that entry is not there — the one registered path the snapshot's difference shows) and
 // the path that entry's `gitdir` file names, re-read whole before every step so a moved checkout is followed (a path may hold a
-// newline). A directory is deleted only when it is proven to be this worktree: its `.git` file names exactly this admin entry;
-// or it is empty and sits where the replay was created; or the entry names it and no checkout proven by backlink exists anywhere
-// else — the registration is then the only evidence left (the replay destroyed its own `.git` file in place), so `git worktree
-// remove` is aimed at it first and Git validates the backlink itself, refusing on anything not provably ours. A path that merely
-// was the worktree's location and is occupied by something else now, or that a stale registration points at once the proven
-// checkout is found elsewhere, is never deleted, unlocked, pruned or removed, and neither is any other worktree: no repo-wide
-// `git worktree prune`, which drops other worktrees' registrations (KI-1). Up to 3 rounds of (unlock, `git worktree remove
-// --force --force`, delete proven directories, delete this admin entry alone). Returns null when the entry is gone, no proven
-// directory is left, and `git worktree remove` itself did not fail; the text of the first failed `git worktree remove` when it
-// did, even if a later round recovered; else the first failure of a step that left something behind.
+// newline). A directory is deleted only on proof of what it is, never because of where it is. The proof for a checkout is its
+// own `.git` file naming exactly this admin entry; the creation path, the entry's named path and the siblings of the creation
+// path are only places to look for a directory that carries it — a path, a registration, an emptiness test or a scan hit
+// without it never authorizes a deletion, and a proven checkout found elsewhere makes the registration stale wherever else it
+// points. One exception, still proof by content: when no directory anywhere carries the backlink, the entry's `gitdir` file
+// names an existing directory that carries no `.git` file of its own, and git certifies — reading only, against the entry's own
+// index — that with the entry as `--git-dir` and that directory as `--work-tree` the `status --porcelain --untracked-files=all`
+// output is empty, the directory is exactly the replay's checkout: the replay destroyed its worktree's `.git` file in place.
+// `git worktree remove` is still aimed at it first — git refuses without the backlink, and that refusal is the recorded
+// `worktree remove` failure — and only the certified directory is then deleted. When nothing is certified either, the checkout
+// is unlocated (moved somewhere unknown, or its registered path is occupied by something else now): the admin entry alone is
+// unlocked and deleted, nothing else is touched, and the text returned makes the replay verdict inconclusive naming
+// `worktree remove`. A path that merely was the worktree's location, or that a stale registration points at once the proven
+// checkout is found elsewhere, is never deleted, unlocked or removed, and neither is any other worktree: no repo-wide
+// `git worktree prune`, which drops other worktrees' registrations (KI-1). When nothing was ever registered, only the empty
+// directory the recorder itself created goes — `rmdirSync` fails loudly on anything non-empty, so no content is destroyed. Up
+// to 3 rounds of deletion for transient Git and filesystem errors. Returns null when the entry is gone, no proven directory is
+// left, and `git worktree remove` itself did not fail; the text of the first failed `git worktree remove` when it did, even if
+// a later round recovered; else the first failure of a step that left something behind.
 function cleanupReplayWorktree(repoPath, tmpPath, beforeText) {
   let removeFailure = null;   // a failed `git worktree remove`: kept even when a later round recovers
   let stepFailure = null;     // any other failed step: kept only when something is left behind
@@ -1433,19 +1442,6 @@ function cleanupReplayWorktree(repoPath, tmpPath, beforeText) {
     try { return fs.statSync(p).isDirectory() && fs.readdirSync(p).length === 0; } catch { return false; }
   };
   const atCreation = (p) => started.has(path.resolve(p));
-  // a checkout the replay moved without Git (its entry still names the old path) is found through its backlink,
-  // beside where the replay was created
-  const movedNearby = () => {
-    const out = [];
-    try {
-      const parent = path.dirname([...started].find((p) => { try { return fs.statSync(p).isDirectory(); } catch { return false; } }) ?? path.resolve(tmpPath));
-      for (const name of fs.readdirSync(parent)) {
-        const p = path.resolve(parent, name);
-        if (!started.has(p) && backlink(p)) out.push(p);
-      }
-    } catch { /* no readable parent */ }
-    return out;
-  };
   const gitArg = (args) => {
     try { return git(repoPath, args); }
     catch (err) { return { error: err, status: null, stderr: errText(err) }; }
@@ -1462,45 +1458,81 @@ function cleanupReplayWorktree(repoPath, tmpPath, beforeText) {
     try { fs.rmSync(p, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 }); }
     catch (err) { noteStep(`cannot delete ${p}: ${errText(err)}`); }
   };
-  // whether something still on disk is provably this worktree's (for the leftover report only, never for deleting)
-  const provable = (p) => {
-    if (backlink(p) || (entryNames(p) && !movedNearby().some((m) => !sameRealDir(m, p)))) return true;
-    return isEmptyDir(p) && atCreation(p);
+  // places to look for the checkout — never, by themselves, a reason to delete anything: a scan hit counts only with the
+  // `.git` backlink in hand
+  const look = () => {
+    const found = new Set();
+    const probe = (p) => { p = path.resolve(p); if (backlink(p)) found.add(p); };
+    for (const p of started) probe(p);
+    const named = entryCurrent();
+    if (named !== null) probe(named);
+    for (const anchor of [...started, ...(named !== null ? [named] : [])]) {
+      let parent = null;
+      try { if (fs.statSync(anchor).isDirectory()) parent = path.dirname(anchor); } catch { /* gone */ }
+      if (parent === null) continue;
+      try { for (const name of fs.readdirSync(parent)) probe(path.resolve(parent, name)); }
+      catch { /* unreadable parent */ }
+    }
+    return [...found];
   };
+  // the one deletion without a `.git` backlink: the registered path, when no directory anywhere carries the backlink, the
+  // directory has no `.git` file of its own, and git — reading only — certifies against the entry's own index that it is
+  // exactly the replay's checkout, i.e. the replay destroyed its worktree's `.git` file in place. `--untracked-files=all` so
+  // nothing can hide behind a `status.showUntrackedFiles` default.
+  const certified = (p) => {
+    if (!entryNames(p) || readGitFile(p) !== null || look().length > 0) return false;
+    const st = gitArg(["--git-dir", entry, "--work-tree", path.resolve(p), "-c", "core.fsmonitor=false",
+      "status", "--porcelain", "--untracked-files=all"]);
+    return !st.error && st.status === 0 && String(st.stdout ?? "") === "";
+  };
+  const removeProven = (t) => {
+    if (entryNames(t)) {
+      gitArg(["worktree", "unlock", t]);   // best effort: not registered, or not locked; `remove --force --force` beats a lock
+      const rm = gitArg(["worktree", "remove", "--force", "--force", t]);
+      if (rm.error || rm.status !== 0) removeFailure ??= firstLine(rm.error?.message ?? rm.stderr) || `exit ${rm.status}`;
+    }
+    if (fs.existsSync(t)) rmTree(t);   // only a directory proven by its own `.git` backlink (or certified below) is deleted
+  };
+  const stillRegistered = () => {
+    if (fs.existsSync(entry)) return "the replay worktree is still a registered worktree";
+    const re = listWorktrees();
+    if (re.failed) { noteStep(re.failed); return "the replay worktree's removal cannot be confirmed"; }
+    return re.paths.some((p) => backlink(p) || entryNames(p)) ? "the replay worktree is still a registered worktree" : null;
+  };
+  if (entry === null) {
+    // nothing was ever registered: the only directory that may go is the empty one the recorder itself created
+    for (const p of started) {
+      if (isEmptyDir(p)) {
+        try { fs.rmdirSync(p); } catch (err) { noteStep(`cannot delete ${p}: ${errText(err)}`); }
+      }
+    }
+    return stepFailure;
+  }
   let leftBehind = null;
   for (let round = 0; round < 3; round++) {
-    const current = entryCurrent();
-    const moved = movedNearby();
-    const targets = new Set(started);
-    if (current !== null) targets.add(current);
-    for (const m of moved) targets.add(m);
-    for (const t of targets) {
-      const proven = backlink(t);
-      const named = entryNames(t);
-      const emptyHere = isEmptyDir(t) && atCreation(t);
-      const contradicted = moved.some((m) => !sameRealDir(m, t));   // a proven checkout elsewhere: the registration is stale here
-      if (!proven && !named && !emptyHere) continue;   // nothing proves this is the replay's: untouched
-      // a stale registration's target is not the worktree's — unless the directory is empty, for nothing inside it can be
-      if (named && !proven && contradicted && !emptyHere) continue;
-      if (named && !contradicted) {
-        // registered by this entry: Git is aimed only here, and validates the backlink itself before deleting anything
-        gitArg(["worktree", "unlock", t]);   // best effort: not registered, or not locked; `remove --force --force` beats a lock
-        const rm = gitArg(["worktree", "remove", "--force", "--force", t]);
-        if (rm.error || rm.status !== 0) removeFailure ??= firstLine(rm.error?.message ?? rm.stderr) || `exit ${rm.status}`;
+    const proven = look();
+    if (proven.length === 0) {
+      // no checkout provable anywhere: the registered path is either the checkout with its `.git` file destroyed in place —
+      // deleted only when certified — or something else's entirely; then the admin entry alone goes and nothing else is
+      // touched, and the text returned makes the replay verdict inconclusive naming `worktree remove`
+      const named = entryCurrent();
+      if (named !== null && certified(named)) {
+        removeProven(named);   // git refuses without the backlink; that refusal is the recorded `worktree remove` failure
+      } else {
+        if (named !== null) gitArg(["worktree", "unlock", named]);   // the entry's own lock; best effort
+        if (fs.existsSync(entry)) rmTree(entry);
+        leftBehind = stillRegistered();
+        if (leftBehind === null) return removeFailure ?? "the replay checkout was moved and could not be located";
+        continue;   // the entry could not be removed yet: retry
       }
-      if (fs.existsSync(t) && (proven || emptyHere || (named && !contradicted))) rmTree(t);   // anything not proven stays untouched
+    } else {
+      for (const t of proven) removeProven(t);
     }
-    if (entry !== null && fs.existsSync(entry)) rmTree(entry);   // this replay's admin entry alone; never a repo-wide prune (KI-1)
-    leftBehind = null;
-    if (entry !== null && fs.existsSync(entry)) leftBehind = "the replay worktree is still a registered worktree";
-    if (leftBehind === null) {
-      const re = listWorktrees();
-      if (re.failed) { noteStep(re.failed); leftBehind = "the replay worktree's removal cannot be confirmed"; }
-      else if (re.paths.some((p) => backlink(p) || entryNames(p))) leftBehind = "the replay worktree is still a registered worktree";
-    }
+    if (fs.existsSync(entry)) rmTree(entry);   // this replay's admin entry alone; never a repo-wide prune (KI-1)
+    leftBehind = stillRegistered();
     if (leftBehind === null) {
       for (const p of new Set([...attempted, ...started])) {
-        if (fs.existsSync(p) && provable(p)) { leftBehind = `${p} is still on disk`; break; }
+        if (fs.existsSync(p) && (backlink(p) || (isEmptyDir(p) && atCreation(p)))) { leftBehind = `${p} is still on disk`; break; }
       }
     }
     if (leftBehind === null) break;
