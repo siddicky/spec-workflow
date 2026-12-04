@@ -8,14 +8,51 @@
 //   <specs>/<slug>.known-issues.md      the entry's Status cell, and nothing else in the file
 //
 // Usage:
-//   node guard-record.mjs <specs-dir> <slug> <KI-n> <model-dir> <tracker-file> [<fix-slug>]
+//   node guard-record.mjs <specs-dir> <slug> <KI-n> <model-dir> (<tracker-file> | --commit <sha> | --commit <alias>=<sha> ...)
+//       [<fix-slug>] [--check] [--approve-property <token>] [--run-replay]
+//     Options may appear anywhere after <model-dir>. With --commit no tracker file is read: the spec <slug>.md must be approved
+//     (line 2 `> Status: APPROVED by user`) and each commit an ancestor of its repo's HEAD; a bare --commit binds the repo that
+//     holds <specs-dir>, <alias>=<sha> a repo of the nearest workspace (.spec-workspace.json). result.json records bound_by
+//     `commit` or `build`. --check refuses when <model-dir> has no Coverage.json and no earlier attempt recorded coverage;
+//     otherwise it is a recording like any other. An input that is there but cannot be read (the tracker, the spec, the workspace
+//     marker, a model file, Coverage.json, an earlier attempt's result.json) is never a refusal: the attempt is blocked with it.
+//     --run-replay: when the runner printed VIOLATED and Coverage.json has a `replay`, the replay's argv runs (no shell) in a throwaway
+//     `git worktree add --detach` of the replay repo's bound head, and result.json.replay records its verdict (reproduced, not
+//     reproduced, inconclusive); a replay never changes the attempt's outcome or reason. The worktree is owned from the moment
+//     creation begins, not from the moment it succeeds: whatever `worktree add` reports — a non-zero status or a thrown error
+//     alike — one cleanup routine, called from a single finally, recognises what is its own only by identities recorded before
+//     the replay command ran: the checkout's creation identity, the admin entry's path and identity, and the pre-add worktree
+//     listings. An admin entry is the replay's only when it is proven new — its name absent from the pre-add listing of
+//     <git common dir>/worktrees and its `lstat` birth time not earlier than the attempt's start — and its `gitdir` names the
+//     temporary path; every capture and every use in cleanup proves this again. Every deletion runs from one function that
+//     performs the proof itself — a directory goes only under its creation identity or its own `.git` file naming this
+//     replay's admin entry; the admin entry only under its recorded identity and the same newness proofs re-checked; nothing
+//     is ever unlocked by path. So a replay that moves its own worktree — and an add that errors or throws
+//     after creating the checkout — still leave nothing registered or on disk; when no proof anywhere holds, only the admin
+//     entry goes, nothing on disk is touched, and the verdict is inconclusive naming `worktree remove`. Nothing of anyone
+//     else's is ever touched. Without the option nothing is spawned.
+//     When the runner printed VIOLATED, Review.md of the model snapshot is validated against the raw `Normal.cfg` trace and stored as
+//     result.json.review ({status: missing | invalid | valid}).
+//     Property approval (a guard with Coverage.json, or whose history recorded coverage): the approval token is the sha256 of
+//     JSON.stringify({property: <Property.md sha256>, rules: [[name, <full definition sha256>], ...] sorted by name}). When the
+//     baseline (the property_approval of the latest non-blocked attempt that has one, else the earliest credited pass) has another
+//     token, the attempt is blocked `property changed; not approved (approve with --approve-property <token>)` and the checker is
+//     not run. --approve-property <token> is checked on every covered guard: it must equal the current token (else refused, nothing written,
+//     whether or not the property changed or a baseline exists); it records
+//     result.json.property_approval, which is the baseline from then on. A guard with no coverage anywhere is not checked for it.
+//     A Coverage.json in <model-dir> (guard-maintain.mjs) is read with the model: its drift report decides `stale`, and
+//     result.json.coverage records its state ({repos, items}), the report lines and the new writers (null without Coverage.json).
 //     <fix-slug> defaults to <slug>-ki-<n>. The checker runs with pin id P-<n>.1 on <model-dir> as given.
+//     The model dir is read once, into a snapshot (the digest, the content check, the token, the config hashes); the coverage and
+//     the checker read a recorder-owned copy of the snapshot (guard-model-* under TMPDIR, removed when the recording ends), and
+//     the runner's output names <model-dir> in place of the copy.
 //
 // Result of an attempt (exit code):
 //   pass     the checker is pinned, the model, revision and runner evidence agree, the runner said holds           0
 //   failed   the same, and the runner said VIOLATED (the counterexample trace is recorded)                          1
-//   blocked  one reason, the first that fails: model content, revision, consistency, checker, the runner's reason  2
-//   refused  usage error, unreadable tracker, no closed `complete` build of the slug, missing known-issues file or
+//   blocked  one reason, the first that fails: model content, coverage, revision, consistency, checker, the runner's reason  2
+//   stale    the drift report of Coverage.json has a finding: the checker is not run                              4
+//   refused  usage error, missing, directory or non-JSON tracker, no closed `complete` build of the slug, missing known-issues file or
 //            entry: nothing is written, no attempt dir                                                              3
 //   not recorded  the publication lock cannot be taken, or the write-ahead fails (a guards-file or known-issues read, validation
 //            or write fault): no attempt dir is created and exit 2 prints
@@ -29,10 +66,13 @@
 // replaces the clock for the attempt id only, and only when TLC_CMD is set (custom mode, which is never credited).
 import crypto from "node:crypto";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
+import { ALIAS_RE, WorkspaceError, findWorkspace, workspaceRepos } from "../../../review-tracker/server/workspace.mjs";
+import { driftReport, readCoverage } from "./guard-maintain.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const RUNNER = path.join(HERE, "tlc-check.sh");
@@ -69,7 +109,12 @@ function seamStep(name) {
 // The build: the last run in the tracker file for this slug must be closed with outcome `complete`.
 function checkBuild(trackerFile, slug) {
   let raw;
-  try { raw = fs.readFileSync(trackerFile, "utf8"); } catch { refuse(`cannot read the tracker file ${trackerFile}`); }
+  try { raw = fs.readFileSync(trackerFile, "utf8"); } catch (err) {
+    // a tracker file that is there but cannot be read: the build is not known, and the attempt is recorded as blocked with the reason.
+    // A path that names no file (missing, or a directory) is a bad argument: a refusal.
+    if (err?.code !== "ENOENT" && err?.code !== "EISDIR") return { unreadable: unreadable(path.basename(trackerFile), err) };
+    refuse(`cannot read the tracker file ${trackerFile}`);
+  }
   let doc;
   try { doc = JSON.parse(raw); } catch { refuse(`the tracker file ${trackerFile} is not JSON`); }
   const runs = Array.isArray(doc) ? doc : Array.isArray(doc?.runs) ? doc.runs : [doc];
@@ -161,15 +206,73 @@ function ruleDefinition(tlaLines, name) {
   return body;
 }
 
+// the full definition of a rule in Rules.tla (F-045): the `<name> ==` line and every following line up to, not including, the next
+// line that starts a new top-level unit at column 0 (a definition, a function definition `F[x \in S] ==` too, a module delimiter,
+// or EXTENDS/CONSTANT(S)/VARIABLE(S)/ASSUME/THEOREM/LOCAL/INSTANCE/RECURSIVE). Internal blank lines and column-0 comment lines are
+// kept; trailing blank and comment lines are dropped. null when absent. ruleDefinition (above) is unchanged and keeps its uses.
+// Text inside a TLA+ comment never starts or ends a definition: a `(* ... *)` block comment (nesting, spanning lines) or a `\*`
+// line comment, read past string literals, so a definition-shaped line inside a comment stays part of the rule around it.
+const TOP_LEVEL = [
+  /^[A-Za-z_][A-Za-z0-9_]*\s*(\(.*\)|\[.*\])?\s*==/,
+  /^-{4,}/,
+  /^={4,}/,
+  /^(EXTENDS|CONSTANTS?|VARIABLES?|ASSUME|THEOREM|LOCAL|INSTANCE|RECURSIVE)\b/,
+];
+// each line of a TLA+ module as { inComment: the line starts inside a block comment, code: the line without its comments }
+function tlaLineCode(tlaLines) {
+  let depth = 0;
+  return tlaLines.map((line) => {
+    const inComment = depth > 0;
+    let code = "";
+    let i = 0;
+    while (i < line.length) {
+      const two = line.slice(i, i + 2);
+      if (depth > 0) {
+        if (two === "(*") { depth++; i += 2; } else if (two === "*)") { depth--; i += 2; if (depth === 0) code += " "; } else i++;
+        continue;
+      }
+      if (two === "(*") { depth = 1; i += 2; continue; }
+      if (two === "\\*") break;
+      if (line[i] === '"') {
+        let j = i + 1;
+        while (j < line.length && line[j] !== '"') j += line[j] === "\\" ? 2 : 1;
+        code += line.slice(i, j + 1);
+        i = j + 1;
+        continue;
+      }
+      code += line[i];
+      i++;
+    }
+    return { inComment, code };
+  });
+}
+function ruleFullDefinition(tlaLines, name) {
+  const re = new RegExp(`^${name.replace(/[^\w]/g, "\\$&")}\\s*==`);
+  const code = tlaLineCode(tlaLines);
+  const startsUnit = (i, test) => !code[i].inComment && test(tlaLines[i]) && test(code[i].code);
+  const at = tlaLines.findIndex((l, i) => startsUnit(i, (t) => re.test(t)));
+  if (at < 0) return null;
+  let end = at + 1;
+  while (end < tlaLines.length && !startsUnit(end, (t) => TOP_LEVEL.some((r) => r.test(t)))) end++;
+  while (end > at + 1 && code[end - 1].code.trim() === "") end--;
+  return tlaLines.slice(at, end);
+}
+
+// the approval token (F-024) of a property: Property.md's sha256 and each rule's [name, definition sha256], sorted by name
+export function approvalToken(propertySha, rules) {
+  const sorted = rules.map(([n, h]) => [n, h]).sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+  return sha256(JSON.stringify({ property: propertySha, rules: sorted }));
+}
+
 const invariantNames = (cfgText) => cfgDirectives(cfgText).filter((d) => d.kw === "INVARIANT" || d.kw === "INVARIANTS").flatMap((d) => d.names);
 
-function modelWords(modelDir) {
-  const cfg = fs.readFileSync(path.join(modelDir, "Normal.cfg"), "utf8");
+function modelWords(snap) {
+  const cfg = snap.text("Normal.cfg");
   const dirs = cfgDirectives(cfg);
   const names = invariantNames(cfg);
   // the bounds: every directive of Normal.cfg that is not a rule and not the spec wiring
   const bounds = dirs.filter((d) => /^CONSTANTS?$|^CONSTRAINTS?$|^ACTION_CONSTRAINTS?$/.test(d.kw)).flatMap((d) => d.lines);
-  const tla = fs.readFileSync(path.join(modelDir, "Rules.tla"), "utf8").split(/\r?\n/);
+  const tla = snap.text("Rules.tla").split(/\r?\n/);
   const rules = names.map((name) => {
     const body = ruleDefinition(tla, name);
     return body ? `${name}: ${body.map((l) => l.trim()).join(" ")}` : name;
@@ -205,14 +308,16 @@ function readAttempts(entryDir, slug, id, faults = null) {
   try { names = fs.readdirSync(entryDir); } catch (err) { if (err.code !== "ENOENT") throw err; }
   return orderAttempts(names).map((attempt) => {
     let text;
+    let missing = false;
     try { text = fs.readFileSync(path.join(entryDir, attempt, "result.json"), "utf8"); } catch (err) {
-      if (faults && err?.code !== "ENOENT") faults.push({ attempt, err });
+      if (err?.code === "ENOENT") missing = true;
+      else if (faults) faults.push({ attempt, err });
     }
     try {
       const doc = JSON.parse(text);
-      if (doc && typeof doc === "object" && ["pass", "failed", "blocked"].includes(doc.outcome)) return { ...doc, attempt };
+      if (doc && typeof doc === "object" && ["pass", "failed", "blocked", "stale"].includes(doc.outcome)) return { ...doc, attempt };
     } catch { /* unreadable, below */ }
-    return { entry: id, slug, attempt, outcome: "blocked", reason: UNREADABLE, date: attemptDate(attempt), unreadable: true };
+    return { entry: id, slug, attempt, outcome: "blocked", reason: UNREADABLE, date: attemptDate(attempt), unreadable: true, ...(missing ? { missing } : {}) };
   });
 }
 
@@ -223,13 +328,48 @@ const obj = (v) => (v && typeof v === "object" && !Array.isArray(v) ? v : {});
 const inline = (v) => String(v).replace(/[\r\n\v\f\u0085\u2028\u2029]+/g, " ");
 const validDate = (d) => (typeof d === "string" && /^\d{4}-\d{2}-\d{2}$/.test(d) ? d : null);
 
-// the parts of an attempt that bind its result to what was checked; the repos are keyed by alias, never by position
+// A covered range has no identity in its position or in how many sibling ranges share its `repo:path:symbol`: it is identified by
+// that triple and the hashes it records. pairRanges matches the current ranges with a pass's ranges of the same triple, one to one:
+// first by equal content at HEAD (unchanged), then by equal content at the synced revision (the same registry range); a current
+// range left over while the pass still has an unmatched range of its triple cannot be told apart from a changed one and is
+// [item, null] (fail-safe: stale); one whose triple has no range left in the pass is new and not compared (no pair).
+// [[current item, recorded item | null]] for the compared ranges, in current order.
+const rangeTriple = (i) => JSON.stringify([i.repo ?? null, i.path ?? null, i.symbol ?? null]);
+function pairRanges(current, recorded) {
+  const left = new Map();
+  for (const r of recorded) {
+    if (typeof r.head_sha256 !== "string") continue;   // a range the pass did not hash is not compared
+    const k = rangeTriple(r);
+    if (!left.has(k)) left.set(k, []);
+    left.get(k).push(r);
+  }
+  const pair = new Map();
+  for (const field of ["head_sha256", "synced_sha256"]) {
+    for (const c of current) {
+      if (pair.has(c) || typeof c[field] !== "string") continue;
+      const pool = left.get(rangeTriple(c)) ?? [];
+      const at = pool.findIndex((r) => r[field] === c[field]);
+      if (at >= 0) pair.set(c, pool.splice(at, 1)[0]);
+    }
+  }
+  const out = [];
+  for (const c of current) {
+    if (pair.has(c)) out.push([c, pair.get(c)]);
+    else if ((left.get(rangeTriple(c)) ?? []).length) out.push([c, null]);
+  }
+  return out;
+}
+
+// the parts of an attempt that bind its result to what was checked; the repos are keyed by alias, never by position, and the
+// covered code as a multiset of (range triple, hash at HEAD), independent of item order, so a pass under other covered code is
+// not the same binding and a pass whose ranges were only reordered is
 const bindingOf = (a) => ({
   repos: new Map(list(a.repos).map((r) => [obj(r).alias ?? null, [obj(r).build_head ?? null, obj(r).head ?? null]])),
   model_digest: a.model_digest ?? null,
   configs: a.configs ?? null,
   checker: a.checker ?? null,
   property: obj(a.property).sha256 ?? null,
+  coverage: list(obj(a.coverage).items).map(obj).map((i) => JSON.stringify([rangeTriple(i), i.head_sha256 ?? null])).sort(),
 });
 const sameBinding = (a, b) => isDeepStrictEqual(bindingOf(a), bindingOf(b));
 
@@ -250,8 +390,74 @@ const defuse = (text) => String(text).split("\n").map((l) => (/^(<!-- guard:|## 
 
 const shown = (v, none = "none") => (v === null || v === undefined || v === "" ? none : inline(v));
 
+// What a result calls for, one line of the section: drift in the verified code is not a defect (re-verify it), a counterexample is
+// (fix spec); every other outcome asks for nothing. The fix slug defaults to <slug>-ki-<n>, as the recorder's main does.
+function dispositionOf(id, last, fixSlug) {
+  if (last.outcome === "stale") return `verification drift; next: /spec-guard ${shown(last.slug, "(none recorded)")} --maintain`;
+  if (last.outcome === "failed") {
+    const n = /^KI-(\d+)$/.exec(id)?.[1];
+    return `product defect; next: fix spec ${fixSlug ?? `${shown(last.slug, "(none recorded)")}-ki-${n ?? "?"}`} through /spec-flow`;
+  }
+  return "none";
+}
+
+// The evidence classes of an attempt, three lines under `- Evidence classes:`. The model checker's class follows the outcome: only a
+// pass is `model checked`, so a stale or drifted attempt never is. The replay's class is read defensively from result.json.replay
+// (written by a later step); no implementation verifier exists, so that class is always unavailable.
+// Drift in recorded coverage, as the recorder itself decides `stale` (any coverage report line): a tracked item with a non-null
+// drift, a non-empty report or a non-empty new_writers. Defensive: coverage may be null or malformed.
+function coverageShowsDrift(coverage) {
+  if (!coverage || typeof coverage !== "object") return false;
+  const nonEmpty = (v) => Array.isArray(v) && v.length > 0;
+  if (nonEmpty(coverage.report) || nonEmpty(coverage.new_writers)) return true;
+  return Array.isArray(coverage.items) && coverage.items.some((i) => i && typeof i === "object" && i.drift !== null && i.drift !== undefined);
+}
+function checkerClass(attempt) {
+  if (attempt.outcome === "pass") {
+    if (attempt.coverage === null || attempt.coverage === undefined) return "model checked (coverage: none declared; drift not detected)";
+    return coverageShowsDrift(attempt.coverage) ? "stale" : "model checked";
+  }
+  if (attempt.outcome === "failed") return "violated";
+  if (attempt.outcome === "blocked") return "blocked";
+  if (attempt.outcome === "stale") return "stale";
+  return "blocked";
+}
+function replayClass(replay) {
+  if (replay === null || replay === undefined || typeof replay !== "object") return "not run";
+  const commit = typeof replay.commit === "string" && replay.commit ? inline(replay.commit.slice(0, 8)) : "unknown commit";
+  if (replay.verdict === "not reproduced") return `empirically tested (no violation reproduced at ${commit})`;
+  if (replay.verdict === "reproduced") return `violated (reproduced at ${commit})`;
+  if (replay.verdict === "inconclusive") return `inconclusive (${shown(replay.why, "no reason recorded")})`;
+  return "not run";
+}
+function evidenceClassLines(attempt) {
+  return [
+    "- Evidence classes:",
+    `  - model checker: ${checkerClass(attempt)}`,
+    `  - counterexample replay: ${replayClass(attempt.replay)}`,
+    "  - implementation verifier: unavailable (no implementation verifier configured)",
+  ];
+}
+
+// The counterexample review of an attempt, from result.json.review only (pure). A failed attempt with no review object prints
+// `- Review: missing`; another attempt without one prints nothing. The basis of a `Real bug` is `observed` only when the attempt's
+// replay reproduced the violation, else `judgment`.
+function reviewLines(attempt) {
+  const review = attempt.review;
+  if (review === null || review === undefined || typeof review !== "object") return attempt.outcome === "failed" ? ["- Review: missing"] : [];
+  if (review.status === "invalid") return [`- Review: missing (Review.md invalid: ${shown(review.reason, "no reason recorded")})`];
+  if (review.status !== "valid") return ["- Review: missing"];
+  const basis = obj(attempt.replay).verdict === "reproduced" ? "observed" : "judgment";
+  const out = [`- Review: ${shown(review.steps, "0")} steps: ${shown(review.real_bug, "0")} Real bug (basis ${basis}), ${shown(review.unverified, "0")} Unverified, ${shown(review.model_artifact, "0")} Model artifact`];
+  for (const r of list(review.rows).map(obj)) {
+    out.push(`  - ${shown(r.step)} ${shown(r.action)} ${shown(r.path)}:${shown(r.line)} ${shown(r.verdict)}${r.note ? `: ${inline(r.note)}` : ""}`);
+  }
+  out.push(`  - Not modeled: ${shown(review.not_modeled)}`, `  - Bounds: ${shown(review.bounds)}`);
+  return out;
+}
+
 // the entry's section from its attempts (oldest first); the latest attempt is the current result
-export function renderSection(id, attempts) {
+export function renderSection(id, attempts, fixSlug) {
   const last = attempts[attempts.length - 1];
   const out = [markerLine(id, "begin"), `## ${id}`, `- Entry: ${id}`, `- Property: ${shown(obj(last.property).sentence, "(none recorded)")}`];
   const rules = list(last.rule_text).map(inline);
@@ -260,7 +466,9 @@ export function renderSection(id, attempts) {
   out.push(...(bounds.length ? bounds.map((b) => `  - \`${inline(b)}\``) : ["  - (none)"]));
   out.push("- Checks: safety invariant(s) within the stated bounds; a pass does not establish liveness");
   out.push(`- Current result: ${last.outcome}`);
-  if (last.outcome === "blocked") out.push(`- Reason: ${shown(last.reason, "(none recorded)")}`);
+  if (last.outcome === "blocked" || last.outcome === "stale") out.push(`- Reason: ${shown(last.reason, "(none recorded)")}`);
+  out.push(`- Disposition: ${dispositionOf(id, last, fixSlug)}`);
+  out.push(...evidenceClassLines(last));
   out.push(`- Date: ${shown(last.date, "unknown")}`);
   out.push("- Binding:");
   const repos = list(last.repos).map(obj);
@@ -280,27 +488,62 @@ export function renderSection(id, attempts) {
   const controls = list(last.negative_controls).map(obj);
   out.push(...(controls.length ? controls.map((n) => `  - ${shown(n.rule)} <- ${shown(n.config)} (constant ${shown(n.constant)})`) : ["  - (none)"]));
   out.push(`- Evidence: ${shown(last.slug)}.guards.evidence/${id}/${last.attempt}`);
+  out.push(...coverageLines(last.coverage));
+  out.push(...reviewLines(last));
   if (last.outcome === "failed") out.push("- Trace:", "", fence(defuse(last.trace ?? "(the checker printed no trace)")));
   const earlier = attempts.slice(0, -1);
   if (!earlier.length) out.push("- History: none");
   else {
     out.push("- History:");
     earlier.forEach((a, i) => {
-      out.push(a.unreadable ? `  - ${a.attempt}: blocked (${UNREADABLE})` : `  - ${a.attempt} ${a.outcome}${historyLabel(attempts, i)}`);
+      out.push(a.unreadable ? `  - ${a.attempt}: blocked (${UNREADABLE})` : `  - ${a.attempt} ${a.outcome}${historyLabel(attempts, i)}${approvedTag(a)}`);
     });
   }
   out.push(markerLine(id, "end"));
   return `${out.join("\n")}\n\n`;
 }
 
-// the Status the entry's attempts leave: a pass or a failure is the latest attempt's own; a blocked attempt demotes a `guarded`
-// Status and leaves any other Status as it was
+// the end of the History line of an attempt that recorded a property approval: ` property approved <token8>`
+const approvedTag = (a) => {
+  const t = obj(a.property_approval).token;
+  return typeof t === "string" && t ? ` property approved ${inline(t.slice(0, 8))}` : "";
+};
+
+// The section's coverage lines from an attempt's recorded coverage (result.json.coverage): null or absent when the guard declares
+// none. Pure: it reads only the recorded object.
+function coverageLines(coverage) {
+  if (coverage === null || coverage === undefined) return ["- Coverage: none declared; drift not detected"];
+  const c = obj(coverage);
+  const out = ["- Coverage:"];
+  if (c.reason) out.push(`  - not evaluated: ${inline(c.reason)}`);
+  const short = (v) => (typeof v === "string" && v ? inline(v.slice(0, 8)) : "none");
+  for (const [alias, r] of Object.entries(obj(c.repos))) out.push(`  - ${inline(alias)} synced ${short(obj(r).synced)} HEAD ${short(obj(r).head)}`);
+  for (const i of list(c.items).map(obj)) {
+    const where = `${shown(i.head_path ?? i.path)}${i.head_line ? `:${inline(i.head_line)}` : ""}`;
+    const state = i.drift === null || i.drift === undefined ? "current"
+      : i.drift === "changed" && i.renamed_from ? `changed (renamed from ${inline(i.renamed_from)})` : inline(i.drift);
+    out.push(`  - ${shown(i.repo)} ${where} ${shown(i.symbol)} ${state}`);
+  }
+  for (const w of list(c.new_writers).map(obj)) out.push(`  - new writer ${shown(w.repo)} ${shown(w.path)}:${shown(w.line)}`);
+  return out;
+}
+
+// the Status the entry's attempts leave: a pass or a failure is the latest attempt's own; a stale attempt turns `guarded`, `guard
+// blocked <d> (last pass <p>)` and `guard stale <d> (last pass <p>)` into `guard stale <date> (last pass <p>)`; a blocked attempt
+// demotes a `guarded` Status; any other Status stays as it was
 export function nextStatus(currentStatus, attempts, fixSlug) {
   const last = attempts[attempts.length - 1];
   if (!last) return currentStatus;
   const date = validDate(last.date) ?? attemptDate(last.attempt) ?? "unknown";
   if (last.outcome === "pass") return `guarded ${date}`;
   if (last.outcome === "failed") return `guard failed ${date}: ${fixSlug}`;
+  if (last.outcome === "stale") {
+    const was = currentStatus.startsWith("guarded ") ? currentStatus.slice("guarded ".length).trim()
+      : /^guard (?:blocked|stale) \S+ \(last pass ([^)]*)\)$/.exec(currentStatus)?.[1];
+    if (was === undefined) return currentStatus;
+    const pass = attempts.filter((a) => a.outcome === "pass" && validDate(a.date)).at(-1);
+    return `guard stale ${date} (last pass ${pass ? pass.date : was})`;
+  }
   if (!currentStatus.startsWith("guarded ")) return currentStatus;
   const pass = attempts.filter((a) => a.outcome === "pass" && validDate(a.date)).at(-1);
   const lastPass = pass ? pass.date : currentStatus.slice("guarded ".length).trim();
@@ -557,6 +800,13 @@ function createAttemptDir(entryDir, now) {
 
 // an error's own words (an fs error's message names its code)
 const errText = (err) => err?.message ?? err?.code ?? String(err);
+
+// The one rule for an input file of a recording (the tracker, the spec, every file of the model dir, Coverage.json, the entry's
+// attempt records): when it is there but cannot be read, the attempt is blocked with `<name> cannot be read: <code>` (the code, not the
+// message, so the reason does not depend on the path), the runner is not called and a `guarded` Status is demoted. Only ENOENT keeps
+// the meaning "missing" that each input already has.
+const unreadable = (name, err) => `${name} cannot be read: ${err?.code ?? errText(err)}`;
+class InputUnreadable extends Error {}
 const writeNew = (file, data) => fs.writeFileSync(file, data, { flag: "wx" });
 
 // ---- the model: content and digest ----
@@ -574,21 +824,117 @@ const readIfPresent = (file) => { try { return fs.readFileSync(file, "utf8"); } 
 // [{path, sha256}] of every regular file under the model dir, sorted by path. A symlink to a regular file is hashed by
 // its target's bytes and carries its link text ({path, sha256, link}); any other symlink (a dir, a broken link) is listed
 // with sha256 null, which checkModel blocks.
-function digestDir(dir, strict = false) {
-  const out = [];
+// Outside strict mode a read error never throws: the entry (a file, or a dir whose listing failed; "." is the model dir itself) is
+// listed with sha256 null and its error code as `unreadable`, which checkModel blocks. Strict mode (the guarded region) throws.
+// walkModel also keeps what it read: `bytes` maps each readable entry's path to its bytes (a symlink to a regular file keeps its
+// target's bytes), and `special` lists every entry that is neither a regular file, a directory nor a symlink (a fifo, a socket),
+// which is never opened, and `dirs` lists every directory (an empty one, or one whose listing failed, too). digestDir is the listing alone.
+function walkModel(dir, strict = false) {
+  const entries = [];
+  const bytes = new Map();
+  const special = [];
+  const dirs = [];   // every directory met below the model dir, an empty or unlistable one too: the copy must hold them all
+  const fault = (r, err) => {
+    if (strict) throw err;
+    entries.push({ path: r, sha256: null, unreadable: err?.code ?? errText(err) });
+  };
   const walk = (rel) => {
-    for (const e of fs.readdirSync(path.join(dir, rel), { withFileTypes: true })) {
+    let list;
+    if (rel) dirs.push(rel);
+    try { list = fs.readdirSync(path.join(dir, rel), { withFileTypes: true }); } catch (err) { fault(rel || ".", err); return; }
+    for (const e of list) {
       const r = rel ? `${rel}/${e.name}` : e.name;
       const full = path.join(dir, r);
-      if (e.isSymbolicLink()) {
-        const link = fs.readlinkSync(full);
-        out.push({ path: r, sha256: isFile(full, strict) ? sha256(fs.readFileSync(full)) : null, link });
-      } else if (e.isDirectory()) walk(r);
-      else if (e.isFile()) out.push({ path: r, sha256: sha256(fs.readFileSync(full)) });
+      try {
+        if (e.isSymbolicLink()) {
+          const link = fs.readlinkSync(full);
+          // a link loop (ELOOP) is a link that does not resolve, like a dangling one; any other stat error is unreadable
+          let target = false;
+          try { target = isFile(full, true); } catch (err) { if (strict || err?.code !== "ELOOP") throw err; }
+          let hash = null;
+          if (target) { const b = fs.readFileSync(full); bytes.set(r, b); hash = sha256(b); }
+          entries.push({ path: r, sha256: hash, link });
+        } else if (e.isDirectory()) walk(r);
+        else if (e.isFile()) { const b = fs.readFileSync(full); bytes.set(r, b); entries.push({ path: r, sha256: sha256(b) }); }
+        else special.push(r);
+      } catch (err) { fault(r, err); }
     }
   };
   walk("");
-  return out.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  entries.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  special.sort();
+  dirs.sort();
+  return { entries, bytes, special, dirs };
+}
+const digestDir = (dir, strict = false) => walkModel(dir, strict).entries;
+
+// The model snapshot (F-010): the one read of the model dir a recording makes, before the lock. Everything the recording says about
+// the model (the content check, the token, the words, the digest, the config hashes) and everything it later reads of it (the
+// coverage, the checker, the review) comes from these bytes or from the copy written from them, never from the live dir again.
+// `entries` is the digestDir listing, `bytes` the readable entries' contents, `special` the entries that are not regular.
+function snapshotModel(dir) {
+  // whether the model dir is a directory is decided here, once: "found", "missing", or the read error that is not absence
+  let state = "found";
+  try { if (!(statOrNull(dir)?.isDirectory() ?? false)) state = "missing"; } catch (err) { state = { error: err }; }
+  const snap = state === "found" ? walkModel(dir) : { entries: [], bytes: new Map(), special: [], dirs: [] };
+  snap.dirState = state;
+  snap.entry = (name) => snap.entries.find((e) => e.path === name) ?? null;
+  snap.text = (name) => snap.bytes.get(name).toString("utf8");
+  return snap;
+}
+
+// the sha256 of Normal.cfg and each Broken*.cfg of the snapshot (null for an entry the snapshot could not read)
+function snapshotConfigs(snap) {
+  const out = {};
+  for (const e of snap.entries) {
+    if (e.path.includes("/") || !(e.path === "Normal.cfg" || /^Broken.*\.cfg$/.test(e.path))) continue;
+    if (e.sha256 === null && !e.unreadable) continue;   // a link that does not resolve is not a config
+    out[e.path] = e.sha256;
+  }
+  return out;
+}
+
+// The recorder's own copy of the snapshot: a fresh directory holding every directory of the snapshot (an empty one too: a directory
+// named Coverage.json must read as EISDIR from the copy, as it does live), each readable file's snapshot bytes at its relative path
+// and every symlink recreated with its link text (the runner refuses symlinked model inputs, so they must stay links). A fifo or
+// socket is never copied (it is never opened). Returns its path.
+function writeModelCopy(snap) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "guard-model-"));
+  try {
+    for (const d of snap.dirs) fs.mkdirSync(path.join(dir, d), { recursive: true });
+    for (const e of snap.entries) {
+      if (e.path === "." || (e.sha256 === null && e.link === undefined)) continue;   // an unreadable entry is not copied
+      const dest = path.join(dir, e.path);
+      fs.mkdirSync(path.dirname(dest), { recursive: true });
+      if (e.link !== undefined) fs.symlinkSync(e.link, dest);
+      else fs.writeFileSync(dest, snap.bytes.get(e.path));
+    }
+  } catch (err) {
+    removeModelCopy(dir);
+    throw err;
+  }
+  return dir;
+}
+// one retry: a transient error (EBUSY, EIO) on the first removal must not leave the copy behind (P-2.9)
+function removeModelCopy(dir) {
+  try { fs.rmSync(dir, { recursive: true, force: true }); return; } catch { /* retried once below */ }
+  try { fs.rmSync(dir, { recursive: true, force: true }); } catch (err) {
+    console.error(`guard-record: the model copy ${dir} cannot be removed: ${errText(err)}`);
+  }
+}
+
+// buf with every occurrence of the text `from` replaced by `to` (bytes; the rest is untouched)
+function replaceText(buf, from, to) {
+  const a = Buffer.from(from);
+  const b = Buffer.from(to);
+  const parts = [];
+  let at = 0;
+  for (let i = buf.indexOf(a, at); i >= 0; i = buf.indexOf(a, at)) {
+    parts.push(buf.subarray(at, i), b);
+    at = i + a.length;
+  }
+  parts.push(buf.subarray(at));
+  return Buffer.concat(parts);
 }
 
 // Property.md: the rule sentence, Bounds, Assumptions, and the names on its Rules: line
@@ -607,49 +953,62 @@ function parseProperty(text) {
 }
 
 // the content check of the model dir: { reason } when blocked, else { names, property }
-function checkModel(modelDir) {
-  if (!isDir(modelDir)) return { reason: `model directory ${modelDir} not found` };
-  for (const f of ["Rules.tla", "Normal.cfg", "Broken.cfg", "Property.md"]) {
-    if (!isFile(path.join(modelDir, f))) return { reason: `${f} not found in the model directory` };
+function checkModel(modelDir, snap) {
+  try { return checkModelContent(modelDir, snap); } catch (err) {
+    if (err instanceof InputUnreadable) return { reason: err.message, unreadable: true };
+    throw err;
   }
-  const unresolved = digestDir(modelDir).find((e) => e.sha256 === null);
+}
+// the content check reads the snapshot (the one read of the model dir), never the live dir again
+function checkModelContent(modelDir, snap) {
+  if (snap.dirState?.error) throw new InputUnreadable(unreadable(`model directory ${modelDir}`, snap.dirState.error));
+  if (snap.dirState !== "found") return { reason: `model directory ${modelDir} not found` };
+  const digest = snap.entries;
+  const bad = digest.find((e) => e.unreadable);
+  if (bad) return { reason: `${bad.path === "." ? `model directory ${modelDir}` : bad.path} cannot be read: ${bad.unreadable}`, unreadable: true };
+  if (snap.special.length) return { reason: `model entry ${snap.special[0]} is not a regular file` };
+  // Coverage.json and Review.md are read from the recorder's copy: a link there would lead the read to live bytes (review F-022)
+  for (const f of ["Coverage.json", "Review.md"]) {
+    if (snap.entry(f)?.link !== undefined) return { reason: `${f} is a symlink`, linked: f };
+  }
+  for (const f of ["Rules.tla", "Normal.cfg", "Broken.cfg", "Property.md"]) {
+    if (!(snap.entry(f)?.sha256)) return { reason: `${f} not found in the model directory` };
+  }
+  const unresolved = digest.find((e) => e.sha256 === null);
   if (unresolved) return { reason: `model entry ${unresolved.path} is a symlink that does not resolve to a regular file` };
-  const names = invariantNames(fs.readFileSync(path.join(modelDir, "Normal.cfg"), "utf8"));
-  const propText = fs.readFileSync(path.join(modelDir, "Property.md"));
+  const names = invariantNames(snap.text("Normal.cfg"));
+  const propText = snap.bytes.get("Property.md");
   const prop = parseProperty(propText.toString("utf8"));
   for (const r of prop.rules) if (!names.includes(r)) return { reason: `Property.md names ${r}, which Normal.cfg does not list` };
   for (const r of names) if (!prop.rules.includes(r)) return { reason: `Normal.cfg names ${r}, which Property.md does not list` };
   if (!prop.sentence) return { reason: "Property.md lacks sentence" };
   if (!prop.bounds) return { reason: "Property.md lacks Bounds" };
   if (!prop.assumptions) return { reason: "Property.md lacks Assumptions" };
-  const tla = fs.readFileSync(path.join(modelDir, "Rules.tla"), "utf8").split(/\r?\n/);
+  const tla = snap.text("Rules.tla").split(/\r?\n/);
   const rules = [];
+  const fullRules = [];
   for (const name of names) {
     const body = ruleDefinition(tla, name);
     if (!body) return { reason: `rule ${name} is not defined in Rules.tla` };
     const definition = body.join("\n");
     rules.push({ name, definition, definition_sha256: sha256(definition) });
+    fullRules.push({ name, full_definition_sha256: sha256((ruleFullDefinition(tla, name) ?? body).join("\n")) });
   }
-  return { names, property: { sha256: sha256(propText), sentence: prop.sentence, rules } };
+  // fullRules is kept beside the property: it enters result.json only for a guard with coverage (the property approval)
+  return { names, property: { sha256: sha256(propText), sentence: prop.sentence, rules }, fullRules };
 }
-
-const configHashes = (modelDir) => {
-  const out = {};
-  if (!isDir(modelDir, true)) return out;   // only called inside the guarded region: no stat error is swallowed
-  for (const f of fs.readdirSync(modelDir).sort()) {
-    if ((f === "Normal.cfg" || /^Broken.*\.cfg$/.test(f)) && isFile(path.join(modelDir, f), true)) out[f] = sha256(fs.readFileSync(path.join(modelDir, f)));
-  }
-  return out;
-};
 
 // ---- the revision: the checkout against the build's final head, per repo ----
 const git = (cwd, args) => spawnSync("git", args, { cwd, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
 const SPECS_PREFIX = ".claude/specs/";
 
+// an own property of o, never an inherited one (an alias such as __proto__ or constructor is plain data)
+const own = (o, k) => (o && typeof o === "object" && Object.hasOwn(o, k) ? o[k] : undefined);
+
 // the run's repos: [{alias, path, build_head}]; a workspace run (repos) lists its members in order
 function runRepos(run) {
   if (run.repos && typeof run.repos === "object" && !Array.isArray(run.repos)) {
-    return Object.entries(run.repos).map(([alias, r]) => ({ alias, path: r?.path ?? null, build_head: run.final_heads?.[alias] ?? null }));
+    return Object.entries(run.repos).map(([alias, r]) => ({ alias, path: r?.path ?? null, build_head: own(run.final_heads, alias) ?? null }));
   }
   return [{ alias: null, path: run.repo ?? null, build_head: run.final_head ?? null }];
 }
@@ -680,6 +1039,7 @@ function inspectRepo(r) {
 
 // the revision check over every member in order: { repos, reason }
 function checkRevision(run) {
+  if (run.unreadable) return { repos: [], reason: run.unreadable };   // the build itself is not known
   const members = runRepos(run).map(inspectRepo);
   const solo = members.length === 1 && members[0].alias === null;
   // a workspace run that lists no member binds the attempt to no revision at all
@@ -793,25 +1153,598 @@ export function checkRunner({ stdout, status, signal }, pin, evidenceDir, rules,
   return { ok: true, reason: "" };
 }
 
+// ---- the arguments ----
+const USAGE = "usage: guard-record.mjs <specs-dir> <slug> <KI-n> <model-dir> (<tracker-file> | --commit <sha> | --commit <alias>=<sha> ...) [<fix-slug>] [--check] [--approve-property <token>] [--run-replay]";
+
+// <specs-dir> <slug> <KI-n> <model-dir>, then positionals and options in any order. Without --commit the positionals are
+// <tracker-file> [<fix-slug>] (today's form); with --commit there is no tracker file and at most a <fix-slug>.
+function parseArgs(argv) {
+  if (argv.length < 4) refuse(USAGE);
+  const [specsDir, slug, id, modelDir] = argv;
+  const rest = [];
+  const commits = [];
+  const options = { check: false, approveProperty: null, runReplay: false };
+  for (let i = 4; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === "--check") options.check = true;
+    else if (a === "--run-replay") options.runReplay = true;
+    else if (a === "--approve-property") {
+      if (i + 1 >= argv.length || options.approveProperty !== null) refuse(USAGE);
+      options.approveProperty = argv[++i];
+    } else if (a === "--commit") {
+      if (i + 1 >= argv.length) refuse(USAGE);
+      commits.push(argv[++i]);
+    } else rest.push(a);
+  }
+  if (!commits.length) {
+    if (rest.length < 1 || rest.length > 2) refuse(USAGE);
+    return { specsDir, slug, id, modelDir, trackerFile: rest[0], fixArg: rest[1], commits, options };
+  }
+  if (rest.length > 1) refuse(USAGE);   // a tracker file and --commit together
+  const parsed = commits.map((v) => {
+    // alias syntax is the workspace resolver's (ALIAS_RE); the sha is 7-40 hex
+    const eq = v.indexOf("=");
+    const alias = eq === -1 ? null : v.slice(0, eq);
+    const sha = eq === -1 ? v : v.slice(eq + 1);
+    if ((alias !== null && !ALIAS_RE.test(alias)) || !/^[0-9a-fA-F]{7,40}$/.test(sha)) refuse(`not a commit: ${v}`);
+    return { alias, sha: sha.toLowerCase(), given: v };
+  });
+  const aliased = parsed.filter((c) => c.alias !== null).length;
+  if (aliased && aliased !== parsed.length) refuse(USAGE);   // bare and aliased forms do not mix
+  if (!aliased && parsed.length > 1) refuse(USAGE);   // one bare commit at most
+  const seen = new Set();
+  for (const c of parsed) {
+    if (seen.has(c.alias)) refuse(`repo alias ${c.alias} is given twice`);
+    seen.add(c.alias);
+  }
+  if (rest.length === 1 && isFile(rest[0])) refuse(`${rest[0]} is a file, not a fix slug`);
+  return { specsDir, slug, id, modelDir, trackerFile: null, fixArg: rest[0], commits: parsed, options };
+}
+
+// The aliases of the nearest workspace at or above dir, as a null-prototype map (alias -> repo root), or null when there is no
+// workspace. Every workspace input (the marker's shape, its id and repos map, child repo discovery, overrides) goes through the
+// shared resolver (review-tracker/server/workspace.mjs), so the recorder accepts exactly the workspaces and aliases it accepts;
+// its WorkspaceError is a refusal, raised before anything is written or locked. A marker that is there but cannot be read (an I/O
+// error, not bad content) is an unreadable input: its reason is returned in `unreadable`, and the attempt is blocked with it.
+// Returns { aliases, unreadable }: aliases is null without a workspace (or with an unreadable marker), unreadable null or the reason.
+function workspaceAliases(dir) {
+  try {
+    const root = findWorkspace(dir);
+    if (root === null) return { aliases: null, unreadable: null };
+    const marker = path.join(root, ".spec-workspace.json");
+    try { fs.readFileSync(marker); } catch (err) {
+      if (err?.code && err.code !== "ENOENT") return { aliases: null, unreadable: unreadable(".spec-workspace.json", err) };
+    }
+    try {
+      return { aliases: Object.assign(Object.create(null), workspaceRepos(root)), unreadable: null };
+    } catch (err) {
+      // the resolver's own read of the marker failed with an I/O error (its WorkspaceError carries the errno code): an unreadable
+      // input, never a refusal. Bad content (no errno code) stays the resolver's refusal.
+      const io = err instanceof WorkspaceError && err.message.startsWith(`${marker} is not readable JSON (`)
+        ? /\((E[A-Z0-9]+)\)$/.exec(err.message) : null;
+      if (io) return { aliases: null, unreadable: unreadable(".spec-workspace.json", { code: io[1] }) };
+      throw err;
+    }
+  } catch (err) {
+    if (err instanceof WorkspaceError) refuse(err.message);
+    throw err;
+  }
+}
+
+// the full commit of sha in repo, an ancestor of its HEAD, or a refusal
+function resolveCommit(repo, sha, given, where) {
+  const r = git(repo, ["rev-parse", "--verify", "--quiet", `${sha}^{commit}`]);
+  const full = r.status === 0 ? r.stdout.trim() : "";
+  if (!/^[0-9a-f]{40}$/.test(full)) refuse(`not a commit: ${given}`);
+  if (git(repo, ["merge-base", "--is-ancestor", full, "HEAD"]).status !== 0) refuse(`${full.slice(0, 8)} is not an ancestor of HEAD in ${where}`);
+  return full;
+}
+
+// A commit-bound recording: no tracker file. The spec must be approved; the run object has the tracker's shape
+// ({ repo, final_head } or { repos: {alias: {path}}, final_heads }), so the revision check and the binding are unchanged.
+function commitRun(specsDir, slug, commits) {
+  let spec = null;
+  let specReason = null;   // a spec that is there but cannot be read: the attempt is blocked with the reason (missing: not approved)
+  try { spec = fs.readFileSync(path.join(specsDir, `${slug}.md`), "utf8"); } catch (err) {
+    if (err?.code !== "ENOENT") specReason = unreadable(`${slug}.md`, err);
+  }
+  if (specReason === null && (spec === null || !(spec.split("\n")[1] ?? "").startsWith("> Status: APPROVED by user"))) refuse(`the spec of ${slug} is not approved`);
+  const run = commitRunRepos(specsDir, commits);
+  if (specReason !== null) run.unreadable = specReason;
+  return run;
+}
+function commitRunRepos(specsDir, commits) {
+  if (commits[0].alias === null) {
+    const top = git(path.resolve(specsDir), ["rev-parse", "--show-toplevel"]);
+    if (top.status !== 0) refuse(`${specsDir} is not in a git repository`);
+    const repo = top.stdout.trim();
+    return { repo, final_head: resolveCommit(repo, commits[0].sha, commits[0].given, repo) };
+  }
+  const ws = workspaceAliases(specsDir);
+  if (ws.unreadable !== null) return { unreadable: ws.unreadable };   // the repos are not known: the attempt is blocked (checkRevision)
+  const { aliases } = ws;
+  // null-prototype: an alias such as __proto__ is an own key that round-trips with its commit
+  const repos = Object.create(null);
+  const final_heads = Object.create(null);
+  for (const c of commits) {
+    const repo = aliases !== null && Object.hasOwn(aliases, c.alias) ? aliases[c.alias] : null;
+    if (!repo) refuse(`unknown repo alias ${c.alias}`);
+    repos[c.alias] = { path: repo };
+    final_heads[c.alias] = resolveCommit(repo, c.sha, c.given, c.alias);
+  }
+  return { repos, final_heads };
+}
+
+// ---- the counterexample: its replay and its review ----
+
+// The repo a replay (and a review's Code column) belongs to: the replay's `repo` alias, else `repo`, else the run's first repo.
+function replayRepo(replay, revision) {
+  const repos = list(revision?.repos).map(obj);
+  const want = typeof replay?.repo === "string" ? replay.repo : "repo";
+  return repos.find((r) => (r.alias ?? "repo") === want) ?? (typeof replay?.repo === "string" ? null : repos[0] ?? null);
+}
+
+const tail = (buf) => (Buffer.isBuffer(buf) ? buf.subarray(Math.max(0, buf.length - 4000)).toString("utf8") : "");
+
+// the registered worktrees of a repo: the raw `worktree list --porcelain -z` text, or null when it cannot be read
+function worktreeSnapshot(repoPath) {
+  try {
+    const ls = git(repoPath, ["worktree", "list", "--porcelain", "-z"]);
+    return ls.error || ls.status !== 0 ? null : String(ls.stdout ?? "");
+  } catch { return null; }
+}
+
+// the `worktree ` paths of a snapshot (resolved); null when the snapshot is not readable text
+const snapshotPaths = (text) => (typeof text === "string"
+  ? text.split("\0").filter((l) => l.startsWith("worktree ")).map((l) => path.resolve(l.slice(9)))
+  : null);
+
+const sameRealDir = (a, b) => { try { return fs.realpathSync(a) === fs.realpathSync(b); } catch { return false; } };
+
+// A directory's creation identity: device, inode and birth time from `lstat` — attributes a replacement directory cannot
+// copy. Null when the path is not a real directory (a symlink is never it) or the filesystem reports no usable inode.
+const lstatIdentity = (p) => {
+  try {
+    const st = fs.lstatSync(p);
+    if (!st.isDirectory() || st.isSymbolicLink()) return null;
+    const { dev, ino, birthtimeMs } = st;
+    return Number.isSafeInteger(dev) && Number.isSafeInteger(ino) && Number.isFinite(birthtimeMs) ? { dev, ino, birthtimeMs } : null;
+  } catch { return null; }
+};
+const sameIdentity = (p, id) => {
+  if (id === null || id === undefined) return false;
+  const now = lstatIdentity(p);
+  return now !== null && now.dev === id.dev && now.ino === id.ino && now.birthtimeMs === id.birthtimeMs;
+};
+
+// <git common dir>/worktrees: where a linked worktree's admin entry lives; null when it cannot be resolved
+const worktreesDirOf = (repoPath) => {
+  try {
+    const common = git(repoPath, ["rev-parse", "--git-common-dir"]);
+    const out = String(common.stdout ?? "").trim();
+    if (common.error || common.status !== 0 || out === "") return null;
+    return path.resolve(fs.realpathSync(path.resolve(repoPath)), out, "worktrees");
+  } catch { return null; }
+};
+// an admin entry's `gitdir` file: the checkout `.git` it names, or null
+const gitdirOf = (d) => {
+  try { return fs.readFileSync(path.join(d, "gitdir"), "utf8").replace(/\n$/, ""); }
+  catch { return null; }
+};
+// the admin entries under `wd` whose `gitdir` file names exactly `<tmpPath>/.git`: content, never a basename — an entry
+// whose name happens to match the temporary path's is someone else's
+const entriesNaming = (wd, tmpPath) => {
+  const want = `${path.resolve(tmpPath)}/.git`;
+  const hits = [];
+  let names;
+  try { names = fs.readdirSync(wd); } catch { return []; }
+  for (const name of names) {
+    const d = path.resolve(wd, name);
+    try { if (!fs.statSync(d).isDirectory()) continue; } catch { continue; }
+    if (gitdirOf(d) === want) hits.push(d);
+  }
+  return hits;
+};
+// recorded right after `git worktree add` returned successfully and before the replay command is spawned: the path and
+// creation identity of the one admin entry whose `gitdir` names the temporary path. An entry is captured only when it is
+// proven new — its name absent from the pre-add listing of <git common dir>/worktrees, and its `lstat` birth time not
+// earlier than the attempt's start — and its `gitdir` names the temporary path; an entry that existed before the attempt is
+// never captured. Null when it cannot be proven.
+const captureReplayEntry = (repoPath, tmpPath, attemptStart, worktreesBefore) => {
+  const hits = entriesNaming(worktreesDirOf(repoPath), tmpPath);
+  if (hits.length !== 1) return null;
+  if (Array.isArray(worktreesBefore) && worktreesBefore.includes(path.basename(hits[0]))) return null;
+  const identity = lstatIdentity(hits[0]);
+  if (identity === null || identity.birthtimeMs < attemptStart) return null;
+  return { path: hits[0], identity };
+};
+
+// The replay of a counterexample (D14): `argv` runs, no shell, with its cwd a throwaway `git worktree add --detach` of the replay
+// repo's bound head under os.tmpdir(), and is killed after timeout_sec (default 600). Never throws: every error is recorded as an
+// inconclusive verdict with its why. Cleanup owns the worktree from the moment creation begins, not from the moment it succeeds:
+// `worktree add` runs inside its own catch, a non-zero status and a thrown error are the same, and one cleanup routine, called
+// from the single finally below, recognises what is its own only by identities recorded before the replay command ran — the
+// checkout's creation identity from `lstat` right after `mkdtempSync`, the admin entry's path and identity captured right after
+// the add returned (whatever it reported), and the pre-add listings of the registered worktrees and of <git common
+// dir>/worktrees. So an add that reports an error or throws after creating the checkout is cleaned up exactly like a successful one, a replay that moves or
+// damages its own worktree still leaves nothing registered or on disk, and nothing of anyone else's is touched. A removal that
+// cannot be completed leaves the verdict inconclusive with a why naming `worktree remove`.
+function replayCounterexample(replay, revision) {
+  const argv = list(replay.argv).map(String);
+  const repo = replayRepo(replay, revision);
+  const rec = { argv, repo: repo ? repo.alias ?? "repo" : typeof replay.repo === "string" ? replay.repo : "repo", commit: repo?.build_head ?? null, exit: null, signal: null, verdict: "inconclusive", why: "", stdout_tail: "", stderr_tail: "" };
+  const inconclusive = (why) => { rec.verdict = "inconclusive"; rec.why = why; return rec; };
+  if (!repo?.path || !rec.commit) return inconclusive(`no bound head for repo ${rec.repo}`);
+  let tmp = null;
+  let beforeText = null;
+  let captured = null;
+  const attemptStart = Date.now();   // taken before the temporary directory exists: an entry older than this is not ours
+  try {
+    tmp = fs.mkdtempSync(path.join(os.tmpdir(), "guard-replay-"));
+    // recorded before the add: cleanup later recognises its own only by these identities, never by a name or path looked
+    // up afterwards — an entry or directory a replacement put there cannot carry them
+    captured = {
+      attemptStart,
+      creation: lstatIdentity(tmp),
+      entry: null,
+      worktreesBefore: (() => { try { return fs.readdirSync(worktreesDirOf(repo.path)); } catch { return null; } })(),
+    };
+    beforeText = worktreeSnapshot(repo.path);
+    let add;
+    try {
+      add = git(repo.path, ["worktree", "add", "--detach", tmp, rec.commit]);
+    } catch (err) {   // a thrown add is a failing add: the finally below cleans up whatever was created either way
+      add = { error: err, status: null, stderr: errText(err) };
+    }
+    // captured whatever the add reported: an add that errors or throws after creating the checkout and its
+    // entry leaves them recorded here, with the identity taken before anything else can move them — and only
+    // an entry proven new (absent from the pre-add listing, born after the attempt started) is captured
+    captured.entry = captureReplayEntry(repo.path, tmp, attemptStart, captured.worktreesBefore);
+    if (add.error || add.status !== 0) {
+      return inconclusive(`worktree add failed: ${firstLine(add.error?.message ?? add.stderr) || `exit ${add.status}`}`);
+    }
+    const timeoutSec = typeof replay.timeout_sec === "number" ? replay.timeout_sec : 600;
+    const r = spawnSync(argv[0], argv.slice(1), { cwd: tmp, shell: false, timeout: Math.ceil(timeoutSec * 1000), killSignal: "SIGKILL", encoding: "buffer", maxBuffer: 64 * 1024 * 1024, env: process.env });
+    rec.exit = r.status;
+    rec.signal = r.signal ?? null;
+    rec.stdout_tail = tail(r.stdout);
+    rec.stderr_tail = tail(r.stderr);
+    if (r.error?.code === "ETIMEDOUT") rec.why = "timeout";
+    else if (r.error) rec.why = `spawn failed: ${errText(r.error)}`;
+    else if (r.signal) rec.why = `killed by ${r.signal}`;
+    else {
+      const lines = Buffer.isBuffer(r.stdout) ? r.stdout.toString("utf8").split(/\r?\n/) : [];
+      const want = Number.isInteger(replay.reproduces_exit) ? replay.reproduces_exit : 1;
+      if (r.status === want && lines.includes("replay: reproduced")) rec.verdict = "reproduced";
+      else if (r.status === 0 && lines.includes("replay: not reproduced")) rec.verdict = "not reproduced";
+      else rec.why = `exit ${r.status} without the matching replay line`;
+    }
+  } catch (err) {
+    rec.verdict = "inconclusive";
+    rec.why = `replay failed: ${errText(err)}`;
+  } finally {
+    if (tmp !== null) {
+      let fail = null;
+      try { fail = cleanupReplayWorktree(repo.path, tmp, beforeText, captured); }
+      catch (err) { fail = errText(err); }
+      if (fail !== null) { rec.verdict = "inconclusive"; rec.why = `worktree remove failed: ${fail}`; }
+    }
+  }
+  if (rec.verdict === "reproduced" || rec.verdict === "not reproduced") rec.why = "";
+  return rec;
+}
+const firstLine = (t) => String(t ?? "").split(/\r?\n/).find((l) => l.trim()) ?? "";
+
+// Cleans up a replay worktree. Inputs: the temporary path the replay was given, the repo's `worktree list --porcelain -z`
+// snapshot taken before `git worktree add` ran, and what the recorder recorded beforehand (`captured`): the attempt's
+// start (a `Date.now()` taken before `mkdtempSync`), the checkout's creation identity from `lstat` right after
+// `mkdtempSync`, the admin entry's path and identity captured right after the add returned (whatever it reported, and only
+// when the entry is proven new), and the pre-add listing of <git common dir>/worktrees. Ownership is recognised only by
+// identities recorded before the replay command ran and by attributes a replacement cannot copy — never by a name, a path,
+// a registration or a `status` looked up afterwards. The admin entry under <git common dir>/worktrees/ is this replay's only
+// when it was captured and still carries its recorded identity and its newness proofs, or — when nothing was captured,
+// after a failed add — when it is found as the difference: its `gitdir` file names the temporary path (content, never a
+// basename), the registered path it names is none of the pre-add snapshot's, its name is none of the pre-add listing's,
+// and, when the attempt's start is recorded, its `lstat` birth time is not earlier than it. An entry that existed before
+// the replay started is never deleted, unlocked or modified. A directory is the replay's checkout under exactly two proofs: its
+// `lstat` identity equals the recorded creation identity, or its own `.git` file resolves to this replay's admin entry.
+// There is no third proof: a path, a registration, a clean or empty `status`, an index or tree comparison, a basename, an
+// emptiness or a scan hit without a proof never authorizes a deletion, and a proven checkout found elsewhere makes the
+// registration stale wherever else it points. The creation path, the entry's named path and the siblings of either are only
+// places to look; the scanned parents are derived from the paths themselves, so the scan never depends on a path still
+// existing. Every deletion and every `git worktree remove` runs from `removeOwned` alone, which performs the proof itself
+// and touches nothing when it fails; nothing is ever unlocked by path — the entry's own `locked` file is the only lock
+// handled, and only by being deleted. When no proof can be found — the filesystem reports no usable inode, or the checkout
+// is gone beyond reach — only the admin entry is deleted, nothing on disk is touched whatever its contents, and the text
+// returned makes the replay verdict inconclusive naming `worktree remove`, with the attempt's outcome and reason unchanged;
+// when not even the entry can be proven, only a directory at a place the replay started that carries the creation proof may
+// go, whatever it holds, and anything else left there is reported, not touched. No repo-wide `git worktree prune`, which
+// drops other worktrees' registrations (KI-1). Up to 3 rounds of deletion for transient Git and filesystem errors. Returns
+// null when the entry is gone, no proven directory is left, and `git worktree remove` itself did not fail; the text of the
+// first failed `git worktree remove` when it did, even if a later round recovered; else the first failure of a step that
+// left something behind.
+function cleanupReplayWorktree(repoPath, tmpPath, beforeText, captured = null) {
+  let removeFailure = null;   // a failed `git worktree remove`: kept even when a later round recovers
+  let stepFailure = null;     // any other failed step: kept only when something is left behind
+  const noteStep = (why) => { stepFailure ??= why; };
+  const started = new Set([path.resolve(tmpPath)]);
+  try { started.add(fs.realpathSync(path.resolve(tmpPath))); } catch { /* the directory is already gone */ }
+  const attempted = new Set();   // every directory a deletion was aimed at; what remains there is reported
+  // a worktree's `.git` file: its text when there, null when absent, undefined when it cannot be read
+  const readGitFile = (p) => {
+    try { return fs.readFileSync(path.join(p, ".git"), "utf8"); }
+    catch (err) { return err?.code === "ENOENT" ? null : undefined; }
+  };
+  const before = snapshotPaths(beforeText);
+  // the admin entry: proven before any use, from the capture taken before the replay ran or — when the add failed and
+  // nothing was captured — from content alone, as the difference against the pre-add listings. Both ways the entry is
+  // proven new: absent from the pre-add listing of <git common dir>/worktrees, born after the attempt started when that
+  // start is recorded, and its `gitdir` names the temporary path
+  const entry = (() => {
+    const cap = captured?.entry ?? null;
+    if (cap !== null) {   // only the captured path, only while it carries its recorded identity
+      if (cap.identity === null) return null;   // no captured identity is no proof: the entry is never touched
+      return sameIdentity(cap.path, cap.identity) ? path.resolve(cap.path) : null;
+    }
+    if (before === null) return null;
+    const hits = entriesNaming(worktreesDirOf(repoPath), tmpPath).filter((d) => {
+      const g = gitdirOf(d);
+      if (g === null || !g.endsWith("/.git")) return false;
+      if (before.some((b) => sameRealDir(b, path.resolve(path.dirname(g))))) return false;   // pre-existing: never ours
+      const wb = captured?.worktreesBefore;
+      if (Array.isArray(wb) && wb.includes(path.basename(d))) return false;   // a pre-add name: someone else's entry
+      const start = captured?.attemptStart;
+      if (typeof start === "number") {   // born before this attempt: someone else's entry
+        const id = lstatIdentity(d);
+        if (id === null || id.birthtimeMs < start) return false;
+      }
+      return true;
+    });
+    return hits.length === 1 ? hits[0] : null;
+  })();
+  // the admin entry's `gitdir` file names the worktree's current `.git` file; re-read whole and followed at every step,
+  // so it follows a `git worktree move`
+  const entryCurrent = () => {
+    if (entry === null) return null;
+    try {
+      const g = fs.readFileSync(path.join(entry, "gitdir"), "utf8").replace(/\n$/, "");
+      return g.endsWith("/.git") ? path.resolve(path.dirname(g)) : null;
+    } catch { return null; }
+  };
+  const entryNames = (p) => { const c = entryCurrent(); return c !== null && c === path.resolve(p); };
+  // the checkout's `.git` file names exactly this admin entry; compared exactly, because a path may hold a newline and one
+  // entry's name may be a prefix of another's
+  const backlink = (p) => {
+    const c = readGitFile(p);
+    if (typeof c !== "string" || entry === null) return false;
+    const body = c.replace(/\n$/, "");
+    const entries = [entry];
+    try { entries.push(fs.realpathSync(entry)); } catch { /* the entry is gone; the recorded path stands */ }
+    return entries.some((e) => body === `gitdir: ${e}`);
+  };
+  // proof of what a directory is: the creation identity recorded before the replay ran, or the `.git` backlink to the
+  // captured admin entry — never a path, a name, a registration or a status
+  const proof = (p) => backlink(p) || sameIdentity(p, captured?.creation);
+  // proof that the admin entry is this replay's: its captured identity, and the newness proofs of the capture — name
+  // absent from the pre-add listing, born after the attempt's start — re-checked at every use; an entry identified after a
+  // failed add, as the difference against the pre-add listings, is proven by that identification
+  const entryProven = () => {
+    if (entry === null) return false;
+    const cap = captured?.entry ?? null;
+    if (cap === null) return true;
+    if (!sameIdentity(entry, cap.identity)) return false;
+    const wb = captured?.worktreesBefore;
+    if (Array.isArray(wb) && wb.includes(path.basename(entry))) return false;
+    const start = captured?.attemptStart;
+    if (typeof start === "number") {
+      const id = lstatIdentity(entry);
+      if (id === null || id.birthtimeMs < start) return false;
+    }
+    return true;
+  };
+  const gitArg = (args) => {
+    try { return git(repoPath, args); }
+    catch (err) { return { error: err, status: null, stderr: errText(err) }; }
+  };
+  const listWorktrees = () => {
+    try {
+      const ls = git(repoPath, ["worktree", "list", "--porcelain", "-z"]);
+      if (ls.error || ls.status !== 0) return { failed: `cannot list worktrees: ${firstLine(ls.error?.message ?? ls.stderr) || `exit ${ls.status}`}` };
+      return { paths: snapshotPaths(String(ls.stdout ?? "")) ?? [] };
+    } catch (err) { return { failed: `cannot list worktrees: ${errText(err)}` }; }
+  };
+  // the replay path's only deleter, and the only caller of `git worktree remove`: it proves the path is this replay's own
+  // before touching it and returns false, touching nothing, when no proof holds. A directory is proven by `proof`; the
+  // admin entry by `entryProven`. A proven checkout that the entry still registers is removed through Git, after the
+  // entry's own `locked` file is deleted — never an unlock by path, which may belong to another worktree by then
+  const removeOwned = (p) => {
+    p = path.resolve(p);
+    const isEntry = entry !== null && p === entry;
+    if (!(isEntry ? entryProven() : proof(p))) return false;
+    if (!isEntry && entryNames(p)) {
+      try { fs.rmSync(path.join(entry, "locked"), { force: true }); } catch { /* no lock, or none needed */ }
+      const rm = gitArg(["worktree", "remove", "--force", "--force", p]);
+      if (rm.error || rm.status !== 0) removeFailure ??= firstLine(rm.error?.message ?? rm.stderr) || `exit ${rm.status}`;
+    }
+    attempted.add(p);
+    try { fs.rmSync(p, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 }); }
+    catch (err) { noteStep(`cannot delete ${p}: ${errText(err)}`); }
+    return true;
+  };
+  // places to look for the checkout — never, by themselves, a reason to delete anything: a scan hit counts only under one
+  // of the two proofs. The parents come from the paths themselves, so the scan does not depend on any path still existing
+  const look = () => {
+    const found = new Set();
+    const probe = (p) => { p = path.resolve(p); if (proof(p)) found.add(p); };
+    for (const p of started) probe(p);
+    const named = entryCurrent();
+    if (named !== null) probe(named);
+    const parents = new Set([path.dirname(path.resolve(tmpPath))]);
+    if (named !== null) parents.add(path.dirname(named));
+    for (const parent of parents) {
+      let names;
+      try { names = fs.readdirSync(parent); }
+      catch { continue; }   // unreadable or gone
+      for (const name of names) probe(path.resolve(parent, name));
+    }
+    return [...found];
+  };
+  const stillRegistered = () => {
+    if (fs.existsSync(entry)) return "the replay worktree is still a registered worktree";
+    const re = listWorktrees();
+    if (re.failed) { noteStep(re.failed); return "the replay worktree's removal cannot be confirmed"; }
+    return re.paths.some((p) => proof(p) || entryNames(p)) ? "the replay worktree is still a registered worktree" : null;
+  };
+  if (entry === null) {
+    // no admin entry could be proven: no registration is ours to remove, and of what sits at the places this replay
+    // started, only a directory carrying the creation proof may go, whatever it holds; anything else there is reported,
+    // never touched
+    for (const p of started) removeOwned(p);
+    const left = [...started].find((p) => fs.existsSync(p));
+    return stepFailure ?? (left !== undefined ? "the replay worktree could not be identified for removal" : null);
+  }
+  let leftBehind = null;
+  for (let round = 0; round < 3; round++) {
+    const proven = look();
+    if (proven.length === 0) {
+      // no directory anywhere carries a proof: the checkout is not locatable — moved somewhere unknown, destroyed, or its
+      // registered path is something else's now. Only the admin entry goes; nothing on disk is touched, whatever its
+      // contents, and the text returned makes the replay verdict inconclusive naming `worktree remove`
+      removeOwned(entry);
+      leftBehind = stillRegistered();
+      if (leftBehind === null) return removeFailure ?? "the replay checkout was moved and could not be located";
+      continue;   // the entry could not be removed yet: retry
+    }
+    for (const t of proven) removeOwned(t);
+    removeOwned(entry);   // this replay's admin entry alone, under its proof; never a repo-wide prune (KI-1)
+    leftBehind = stillRegistered();
+    if (leftBehind === null) {
+      for (const p of new Set([...attempted, ...started])) {
+        if (fs.existsSync(p) && proof(p)) { leftBehind = `${p} is still on disk`; break; }
+      }
+    }
+    if (leftBehind === null) break;
+  }
+  if (removeFailure !== null) return removeFailure;
+  return leftBehind === null ? null : stepFailure ?? leftBehind;
+}
+
+// The states of the first counterexample of TLC's raw output: [{n, action}] from State 1 (the initial one) on. A state's action is the
+// first word of `State <n>: <Name ...>` (TLC writes `<Name line ..., col .. of module ..>`).
+function traceStates(text) {
+  const out = [];
+  let inTrace = false;
+  for (const raw of text.split(/\r?\n/)) {
+    if (!inTrace) { if (/^Error: The behavior up to this point is:/.test(raw)) inTrace = true; continue; }
+    const m = /^State (\d+): (.*)$/.exec(raw);
+    if (!m) continue;
+    if (Number(m[1]) !== out.length + 1) break;   // a second behavior starts over at State 1
+    out.push({ n: out.length + 1, action: /^<?([A-Za-z_][A-Za-z0-9_]*)/.exec(m[2])?.[1] ?? m[2] });
+  }
+  return out;
+}
+
+// the cells of a Markdown table row, split on unescaped pipes
+const cellsOf = (line) => line.trim().replace(/^\|/, "").replace(/\|$/, "").split(/(?<!\\)\|/).map((c) => c.replace(/\\\|/g, "|").trim());
+const lineCount = (text) => { const ls = text.split("\n"); if (ls[ls.length - 1] === "") ls.pop(); return ls.length; };
+const VERDICTS = ["Real bug", "Unverified", "Model artifact"];
+
+// The review of a counterexample: Review.md of the recorder's copy of the model snapshot, against the trace of the attempt's raw
+// Normal.cfg output (never the runner's 20-state summary) and the files at the bound head of the guard's repo. Returns the value of
+// result.json.review: {status: "missing"}, {status: "invalid", reason} or {status: "valid", ...}. A read error (not absence) throws.
+function validateReview(copyDir, evDir, pin, revision, replay) {
+  let text;
+  // a read error other than absence is an error of the guarded region: the attempt is blocked with it (settleBlocked), not invalid
+  try { text = fs.readFileSync(path.join(copyDir, "Review.md"), "utf8"); } catch (err) {
+    if (err?.code === "ENOENT") return { status: "missing" };
+    throw err;
+  }
+  const invalid = (reason) => ({ status: "invalid", reason });
+  const states = traceStates(fs.readFileSync(path.join(evDir, `${pin}.normal.out`), "utf8"));
+  {
+    const steps = states.slice(1);
+    const lines = text.split(/\r?\n/);
+    const head = lines.findIndex((l) => l.trim().startsWith("|") && /^step$/i.test(cellsOf(l)[0] ?? "") && /^action$/i.test(cellsOf(l)[1] ?? ""));
+    if (head < 0) return invalid("Review.md has no table with the columns Step, Action, Code, Verdict, Note");
+    const raw = [];
+    for (let i = head + 1; i < lines.length && lines[i].trim().startsWith("|"); i++) {
+      if (/^\|?[\s:|-]+\|?$/.test(lines[i].trim()) && /-/.test(lines[i])) continue;   // the |---| separator
+      raw.push(cellsOf(lines[i]));
+    }
+    if (raw.length !== steps.length) return invalid(`Review.md has ${raw.length} rows; the trace has ${steps.length} steps`);
+    const repos = list(revision?.repos).map(obj).filter((r) => r.path && r.build_head);
+    const preferred = replayRepo(replay, revision);
+    const ordered = preferred ? [preferred, ...repos.filter((r) => r !== preferred)] : repos;
+    const rows = [];
+    for (const [k, cells] of raw.entries()) {
+      const i = k + 1;
+      if (cells.length < 5) return invalid(`row ${i} has ${cells.length} cells, not 5`);
+      const [step, action, code, verdict, ...rest] = cells;
+      const note = rest.join("|").trim();
+      if (step !== String(i)) return invalid(`row ${i} step ${step} is not ${i}`);
+      if (action !== steps[k].action) return invalid(`row ${i} action ${action} is not the trace's ${steps[k].action}`);
+      if (!VERDICTS.includes(verdict)) return invalid(`row ${i} verdict ${verdict} is not Real bug, Unverified or Model artifact`);
+      if (verdict === "Unverified" && !note) return invalid(`row ${i} Unverified names nothing that would settle it`);
+      const m = /^`?(.+):(\d+)`?$/.exec(code);
+      const file = m?.[1] ?? "";
+      const line = m ? Number(m[2]) : 0;
+      if (!m || line < 1 || file.startsWith("/") || file.split("/").some((seg) => seg === ".." || seg === "") || file.includes("\0")) {
+        return invalid(`row ${i} code ${code} is not a repo-relative path:line`);
+      }
+      let found = null;
+      for (const r of ordered) {
+        const blob = git(r.path, ["cat-file", "blob", `${r.build_head}:${file}`]);
+        if (blob.status === 0) { found = { r, length: lineCount(String(blob.stdout)) }; break; }
+      }
+      if (!found) return invalid(`row ${i} ${file} is not in ${(ordered[0]?.build_head ?? "the bound head").slice(0, 8)}`);
+      if (line > found.length) return invalid(`row ${i} ${file}:${line} is past the end of ${file} at ${found.r.build_head.slice(0, 8)}`);
+      rows.push({ step: i, action, path: file, line, verdict, note });
+    }
+    const field = (name) => lines.map((l) => new RegExp(`^\\s*${name}:\\s*(.*?)\\s*$`).exec(l)).find(Boolean)?.[1] ?? "";
+    const notModeled = field("Not modeled");
+    if (!notModeled) return invalid("Not modeled: missing");
+    const bounds = field("Bounds");
+    if (!bounds) return invalid("Bounds: missing");
+    const count = (v) => rows.filter((r) => r.verdict === v).length;
+    return { status: "valid", steps: steps.length, rows, real_bug: count("Real bug"), unverified: count("Unverified"), model_artifact: count("Model artifact"), not_modeled: notModeled, bounds };
+  }
+}
+
 // ---- main ----
 const emptyIdentity = { mode: null, jar_sha256: null, pinned: false, tla2tools: null, runtime: null };
 
+// One recording. The recorder's copy of the model snapshot (written in `record`) is removed here whatever the outcome.
 function main(argv) {
-  if (argv.length < 5 || argv.length > 6) refuse("usage: guard-record.mjs <specs-dir> <slug> <KI-n> <model-dir> <tracker-file> [<fix-slug>]");
-  const [specsDir, slug, id, modelDir, trackerFile, fixArg] = argv;
+  const own = { copyDir: null };
+  try { return record(argv, own); } finally {
+    if (own.copyDir !== null) removeModelCopy(own.copyDir);
+  }
+}
+
+function record(argv, own) {
+  const { specsDir, slug, id, modelDir, trackerFile, fixArg, commits, options } = parseArgs(argv);
   const km = /^KI-(\d+)$/.exec(id);
   if (!km) refuse(`not a known-issue id: ${id}`);
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(slug)) refuse(`not a slug: ${slug}`);
   const fixSlug = fixArg ?? `${slug}-ki-${km[1]}`;
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(fixSlug)) refuse(`not a slug: ${fixSlug}`);
 
-  const run = checkBuild(trackerFile, slug);
+  const run = commits.length ? commitRun(specsDir, slug, commits) : checkBuild(trackerFile, slug);
+  const boundBy = commits.length ? "commit" : "build";
   const kiFile = path.join(specsDir, `${slug}.known-issues.md`);
-  let kiText;
-  try { kiText = fs.readFileSync(kiFile, "utf8"); } catch { refuse(`cannot read ${kiFile}`); }
-  const kiLines = kiText.split("\n");
-  const row = findRow(kiLines, id);
-  withStatus(kiLines[row], "open");   // a row with no Status cell is a refusal, before anything is written
+  // a known-issues file that is not there is a refusal; one that is there but cannot be read (an I/O error) is an unreadable input:
+  // the recording goes on and the attempt is blocked with the read error (the write-ahead reads it again under the lock)
+  let kiText = null;
+  let kiReason = null;
+  try { kiText = fs.readFileSync(kiFile, "utf8"); } catch (err) {
+    if (err?.code === "ENOENT" || err?.code === "EISDIR" || !err?.code) refuse(`cannot read ${kiFile}`);
+    kiReason = unreadable(path.basename(kiFile), err);
+  }
+  if (kiText !== null) {
+    const kiLines = kiText.split("\n");
+    const row = findRow(kiLines, id);
+    withStatus(kiLines[row], "open");   // a row with no Status cell is a refusal, before anything is written
+  }
 
   const now = attemptClock();
   const entryDir = path.join(specsDir, `${slug}.guards.evidence`, id);
@@ -820,10 +1753,45 @@ function main(argv) {
   const pin = `P-${km[1]}.1`;
   // 1. model content, 2. revision: read-only, and taken before the recorder writes anything of its own into the specs dir (the lock,
   // the write-ahead), so the revision's specs_changes list what the checkout held before this recording
-  const model = checkModel(modelDir);
+  // an input that cannot be read (the tracker or the spec here; a model file in model.reason) blocks the attempt with its reason
+  const inputReason = run.unreadable ?? kiReason;
+  // The model dir is read once, here (F-010): the content check, the token, the words, the digest and the config hashes come from the
+  // snapshot, and everything read of the model later (the coverage, the checker) from the recorder's copy of the snapshot.
+  const snap = snapshotModel(modelDir);   // never throws: an unreadable entry is listed as such
+  seamStep("after-model-snapshot");
+  const copyDir = writeModelCopy(snap);
+  own.copyDir = copyDir;
+  const model = checkModel(modelDir, snap);
   const revision = checkRevision(run);
-  const modelBefore = isDir(modelDir) ? digestDir(modelDir) : [];
-  const words = model.reason ? { rules: [], bounds: [] } : modelWords(modelDir);
+  const modelBefore = snap.entries;
+  const words = model.reason ? { rules: [], bounds: [] } : modelWords(snap);
+  // 1b. the coverage (Coverage.json in the model copy, model content): read-only, before the lock
+  const coverage = coverageOf(copyDir, model, revision, inputReason, snap);
+  // --approve-property names the property it approves: on a covered guard (Coverage.json in the model dir, or a readable history with
+  // an attempt that recorded coverage), a token other than the current one is refused before anything is written, whatever the
+  // baseline says (also with no baseline). A history that cannot be read counts as uncovered here when Coverage.json is absent (the
+  // attempt is then blocked by the history fault). A guard with no coverage anywhere is not checked: the option changes nothing.
+  const currentToken = model.reason ? null : propertyTokens(model).full;
+  const covered = () => {
+    if (!coverage.absent) return true;
+    let earlier;
+    try { earlier = readAttempts(entryDir, slug, id); } catch { return false; }
+    return lastCovered(earlier) !== null;
+  };
+  if (options.approveProperty !== null && currentToken !== null && options.approveProperty !== currentToken && covered()) {
+    refuse(`--approve-property ${options.approveProperty.slice(0, 8)} does not match the current property ${currentToken.slice(0, 8)}`);
+  }
+  // an input already found unreadable (the tracker, the spec, the known-issues file, the workspace marker or a model file) blocks the
+  // attempt with its read error; whether Coverage.json is truly absent is then not the question, so it is never a refusal here
+  if (options.check && coverage.absent && !coverage.linked && !inputReason && !model.unreadable) {
+    // a recheck needs a registry, or an earlier attempt that recorded one (then the attempt is blocked, below). A history that
+    // cannot be read in full (the entry dir, or an attempt's result.json that is there but unreadable) may hold that attempt: it is
+    // never a refusal, the recording goes on and is blocked with the read error (historyFault, below)
+    let earlier = [];
+    const faults = [];
+    try { earlier = readAttempts(entryDir, slug, id, faults); } catch { earlier = null; }
+    if (earlier !== null && !faults.length && !lastCovered(earlier) && !garbledRecord(earlier)) refuse(`--check needs Coverage.json in ${modelDir}`);
+  }
   // nothing is recorded when the lock cannot be taken or the write-ahead fails: no attempt dir, and the lock is released
   const notRecorded = (why) => {
     console.error(`guard-record: not recorded: ${why}; no attempt was recorded`);
@@ -840,7 +1808,10 @@ function main(argv) {
       if (err instanceof LockBlocked) return notRecorded(err.message);
       throw err;
     }
-    const planned = nextAttemptId(entryDir, now);   // under the lock, so it is the id createAttemptDir takes below
+    // under the lock, so it is the id createAttemptDir takes below; an entry dir that cannot be listed still gets its Status demoted
+    // by the write-ahead, which then reports why nothing was recorded
+    let planned;
+    try { planned = nextAttemptId(entryDir, now); } catch { planned = `${utcStamp(now)}-001`; }
     const wrote = writeAhead({ specsDir, slug, id, fixSlug, entryDir, planned, guardsFile });
     if (wrote.problem) return notRecorded(wrote.problem);
 
@@ -852,10 +1823,62 @@ function main(argv) {
     // failed or pass without the error that stopped its publication. ----
     const resultFile = path.join(attemptDir, "result.json");
     const history = wrote.history;   // the entry's attempts before this one, read at write-ahead under the lock
+    // an earlier attempt's result.json that is there but cannot be read is an unreadable input: this attempt is blocked with it
+    const historyFault = faultText(wrote.faults);
+    const blockedBefore = inputReason ?? historyFault;   // an unreadable input: the checker is not run, the coverage not evaluated
+    // coverage once recorded stays required: no Coverage.json on an entry whose history recorded coverage is blocked
+    if (coverage.absent && !model.reason && !blockedBefore) {
+      const covered = lastCovered(history);
+      if (covered) {
+        // named: the latest attempt whose coverage is non-null; this attempt records null coverage, so a repeated recording names
+        // the same attempt
+        coverage.reason = `Coverage.json missing; attempt ${covered.attempt} recorded coverage`;
+      } else if (options.check && garbledRecord(history)) {
+        // a recheck without a registry over a record that is there but cannot be parsed: whether it recorded coverage is not known
+        coverage.reason = `Coverage.json missing; attempt ${garbledRecord(history).attempt} record cannot be read, so whether it recorded coverage is not known`;
+      }
+    }
+    // AC-2: a recheck also compares the covered code at HEAD with the latest credited pass's covered hashes, so a clean registry
+    // that disagrees with the last pass (a rollback of Coverage.json and the code) is stale, not rechecked. A repo whose registry
+    // was resynced after (a strict descendant of) that pass's HEAD is the operator's new baseline and is not compared (P-10.5).
+    if (options.check && !coverage.absent && coverage.state && !coverage.reason && !model.reason && !blockedBefore) {
+      const found = passDrift(history, coverage.state, revision);
+      if (found.length) {
+        const changed = new Set(found.map((f) => f.item));
+        coverage.state = { ...coverage.state, items: coverage.state.items.map((i) => (changed.has(i) ? { ...i, drift: "changed" } : i)) };
+        coverage.lines = [...(coverage.lines ?? []), ...found.map((f) => f.line)];
+      }
+    }
+    // null without Coverage.json (also when its absence blocks the attempt)
+    const coverageRecord = coverage.absent ? null : {
+      ...(coverage.reason ? { reason: coverage.reason } : {}),
+      repos: coverage.state?.repos ?? {},
+      items: coverage.state?.items ?? [],
+      report: coverage.lines ?? [],
+      new_writers: coverage.writers ?? [],
+    };
+    // property approval (a guard with Coverage.json, or whose history recorded coverage): each rule is recorded with its full
+    // definition hash too; a property whose token differs from the baseline's is blocked unless this recording approves it
+    const inScope = !coverage.absent || lastCovered(history) !== null;
+    const property = model.property && inScope
+      ? { ...model.property, rules: model.property.rules.map((r) => ({ ...r, full_definition_sha256: model.fullRules.find((f) => f.name === r.name)?.full_definition_sha256 ?? null })) }
+      : model.property ?? null;
+    const approval = inScope && currentToken !== null && options.approveProperty === currentToken ? {
+      token: currentToken,
+      property_sha256: model.property.sha256,
+      rules: model.fullRules.map((f) => ({ name: f.name, definition_sha256: f.full_definition_sha256 })),
+      approved_at: today(),
+    } : null;
+    const propertyReason = inScope && currentToken !== null && approval === null && propertyChanged(history, model)
+      ? `property changed; not approved (approve with --approve-property ${currentToken})` : null;
+    // any drift finding: the attempt is stale and the checker is not run
+    const drifted = !blockedBefore && !model.reason && !coverage.reason && (coverage.lines?.length ?? 0) > 0;
     const date = today();
     let runner = null;
     let parsed = null;
     let consistency = null;
+    let replayRecord = null;   // result.json.replay, only with --run-replay on a VIOLATED run whose Coverage.json declares one
+    let reviewRecord = null;   // result.json.review, whenever the runner printed VIOLATED
     let configs = null;
     let outcome = "blocked";
     let reason = null;
@@ -900,16 +1923,21 @@ function main(argv) {
         outcome,
         reason: reason ?? (outcome === "failed" ? parsed.outcome_line : ""),
         fix_slug: fixSlug,
+        bound_by: boundBy,
         repos: revision.repos,
         model: modelBefore,
         model_digest: sha256(JSON.stringify(modelBefore)),
         configs: configs ?? {},
+        coverage: coverageRecord,
         checker,
-        property: model.property ?? null,
+        property,
+        ...(approval ? { property_approval: approval } : {}),
         rule_text: words.rules,
         bounds: words.bounds,
         negative_controls: parsed?.controls ?? [],
         witness: parsed?.witness ?? null,
+        ...(replayRecord ? { replay: replayRecord } : {}),
+        ...(reviewRecord ? { review: reviewRecord } : {}),
         trace: outcome === "failed" ? parsed.trace || "(the checker printed no trace)" : null,
         runner,
         evidence_runs: parsed?.evidence ?? [],
@@ -947,15 +1975,10 @@ function main(argv) {
     const settleBlocked = (err) => {
       if (!inputsRead) readInputs();   // still before result.json is saved
       const why = errText(err);
-      const was = outcome === "blocked" ? reason : null;
+      const was = outcome === "blocked" || outcome === "stale" ? reason : null;
       reason = was ? `${why}; ${was}` : parsed?.outcome_line ? `${why}; the checker's own line was: ${parsed.outcome_line}` : why;
       outcome = "blocked";
-      if (configs === null) {
-        try { configs = configHashes(modelDir); } catch (cerr) {
-          configs = {};
-          if (!reason.includes(errText(cerr))) reason = `${reason}; the config hashes cannot be read: ${errText(cerr)}`;
-        }
-      }
+      if (configs === null) configs = snapshotConfigs(snap);
       console.error(`guard-record: ${id} blocked: ${reason}`);
       // The invariant: the Status is never `guarded` over a non-pass result. Whatever the error was and wherever it came from, if the
       // known-issues file now reads `guarded`, the demoted Status is written FIRST; result.json is rewritten as blocked only after
@@ -1002,14 +2025,16 @@ function main(argv) {
 
     let pub;   // what the publication returned; the report below reads it after the guarded region has closed
     try {
-      if (!model.reason) {
+      if (!blockedBefore && !model.reason && !coverage.reason && !drifted && !propertyReason) {
         const evDir = path.resolve(attemptDir, "tlc");
         fs.mkdirSync(evDir);
-        const r = spawnSync("sh", [RUNNER, pin, modelDir], { encoding: "buffer", maxBuffer: 256 * 1024 * 1024, env: { ...process.env, TLC_EVIDENCE_DIR: evDir } });
+        // the checker runs on the recorder's copy of the snapshot; its output names the copy, which is replaced by the model-dir
+        // argument before the output is saved or parsed, so the saved files read as a run on the live dir (review F-049)
+        const r = spawnSync("sh", [RUNNER, pin, copyDir], { encoding: "buffer", maxBuffer: 256 * 1024 * 1024, env: { ...process.env, TLC_EVIDENCE_DIR: evDir } });
         if (r.error) throw r.error;
-        const stdout = r.stdout ?? Buffer.alloc(0);
+        const stdout = replaceText(r.stdout ?? Buffer.alloc(0), copyDir, modelDir);
         writeNew(path.join(attemptDir, "runner.stdout"), stdout);
-        writeNew(path.join(attemptDir, "runner.stderr"), r.stderr ?? Buffer.alloc(0));
+        writeNew(path.join(attemptDir, "runner.stderr"), replaceText(r.stderr ?? Buffer.alloc(0), copyDir, modelDir));
         runner = { status: r.status, signal: r.signal };
         writeNew(path.join(attemptDir, "runner.json"), `${JSON.stringify(runner)}\n`);
         parsed = parseRun(stdout, pin);
@@ -1017,19 +2042,32 @@ function main(argv) {
         const chk = checkRunner({ stdout, status: r.status, signal: r.signal }, pin, evDir, model.names, true);   // strict: inside the guarded region no stat error reads as "missing"
         if (!chk.ok) consistency = chk.reason;
         else if (JSON.stringify(digestDir(modelDir, true)) !== JSON.stringify(modelBefore)) consistency = "the model changed during the check";
+        // the counterexample: its review (Review.md of the snapshot) and, when asked, its replay. Neither changes the outcome or reason.
+        if (parsed.outcome === "VIOLATED") {
+          reviewRecord = validateReview(copyDir, evDir, pin, revision, coverage.replay);
+          if (options.runReplay && coverage.replay) replayRecord = replayCounterexample(coverage.replay, revision);
+        }
+        if (own.copyDir !== null) { fs.rmSync(own.copyDir, { recursive: true, force: true }); own.copyDir = null; }
       }
 
-      // 4. checker (a holds or VIOLATED result only), 5. the runner's own NOT CHECKED reason
-      reason = model.reason ?? revision.reason ?? consistency;
-      if (!reason && parsed.outcome !== "NOT CHECKED" && !(parsed.identity.once && parsed.identity.pinned && parsed.identity.mode !== "custom")) reason = "unpinned checker";
-      if (!reason && parsed.outcome === "NOT CHECKED") reason = parsed.reason || "NOT CHECKED";
-      outcome = reason ? "blocked" : parsed.outcome === "holds" ? "pass" : "failed";
+      // 1b. the coverage's own reason (model content), then drift: stale; 4. checker (a holds or VIOLATED result only), 5. the
+      // runner's own NOT CHECKED reason
+      reason = blockedBefore ?? model.reason ?? coverage.reason ?? null;
+      if (!reason && drifted) {
+        outcome = "stale";
+        reason = `covered code changed: ${coverage.lines.join("; ")}`;
+      } else {
+        reason = reason ?? propertyReason ?? revision.reason ?? consistency;
+        if (!reason && parsed.outcome !== "NOT CHECKED" && !(parsed.identity.once && parsed.identity.pinned && parsed.identity.mode !== "custom")) reason = "unpinned checker";
+        if (!reason && parsed.outcome === "NOT CHECKED") reason = parsed.reason || "NOT CHECKED";
+        outcome = reason ? "blocked" : parsed.outcome === "holds" ? "pass" : "failed";
+      }
 
       readInputs();
-      configs = configHashes(modelDir);
+      configs = snapshotConfigs(snap);   // the snapshot's hashes (null for an entry it could not read), never a later read
       writeNew(resultFile, resultText());   // a new file in a new attempt dir
       savedPass = outcome === "pass";
-      if (outcome === "blocked") console.error(`guard-record: ${id} blocked: ${reason}`);
+      if (outcome === "blocked" || outcome === "stale") console.error(`guard-record: ${id} ${outcome}: ${reason}`);
       if (kiLines === null) return 2;   // the attempt is saved as blocked with the read error; the write-ahead's demotion stands
 
       // the section, the Status and the fix slug come from every attempt of the entry (the latest one decides), never from this
@@ -1038,7 +2076,9 @@ function main(argv) {
       // the section, so a crash before it leaves the write-ahead's non-pass Status.
       const faults = [];
       const attempts = readAttempts(entryDir, slug, id, faults);
-      if (faults.length) throw new Error(`attempt record cannot be read: ${faults.map((f) => `${f.attempt}: ${errText(f.err)}`).join("; ")}`);
+      // a read error this attempt is not already blocked by is raised; the one it records is published with the unreadable stand-in
+      const fault = faultText(faults);
+      if (fault !== null && fault !== historyFault) throw new Error(fault);
       const recorded = attempts.at(-1)?.fix_slug;
       const fix = typeof recorded === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(recorded) ? recorded : fixSlug;
       // a faulty guards file publishes nothing (the Status still goes); otherwise the text proved above is the one written into
@@ -1052,10 +2092,129 @@ function main(argv) {
     seamStep("after-publication");
     console.log(`guard-record: ${id} ${outcome}; Status: ${pub.status}; ${pub.published ? `section in ${guardsFile}` : "no section published"}; attempt ${attemptDir}`);
     seamStep("after-report");
-    return outcome === "pass" ? 0 : outcome === "failed" ? 1 : 2;
+    return outcome === "pass" ? 0 : outcome === "failed" ? 1 : outcome === "stale" ? 4 : 2;
   } finally {
     if (holder !== null) releaseLock(lockFile, holder);
   }
+}
+
+// the reason for attempt records that are there but cannot be read (readAttempts' faults), or null when there are none; it carries
+// each error's own words, as the guarded region's handler always has, and both places that build it read the same paths
+const faultText = (faults) => (faults?.length ? `attempt record cannot be read: ${faults.map((f) => `${f.attempt}: ${errText(f.err)}`).join("; ")}` : null);
+
+// the latest attempt whose result.json is there but holds no readable record (not JSON, no outcome), or null
+const garbledRecord = (attempts) => attempts.filter((a) => a.unreadable && !a.missing).at(-1) ?? null;
+
+// the current property's approval tokens: full (each rule by its full definition, F-045) and legacy (each rule by ruleDefinition's
+// hash, compared only against a baseline recorded before full hashes existed, F-060)
+function propertyTokens(model) {
+  const sha = model.property.sha256;
+  return {
+    full: approvalToken(sha, model.fullRules.map((f) => [f.name, f.full_definition_sha256])),
+    legacy: approvalToken(sha, model.property.rules.map((r) => [r.name, r.definition_sha256])),
+  };
+}
+
+// a credited pass: a pass from a pinned checker that is not in custom mode
+const credited = (a) => a.outcome === "pass" && !a.unreadable && obj(a.checker).pinned === true && obj(a.checker).mode !== "custom";
+const recordedRules = (a) => list(obj(a.property).rules).map(obj);
+const hasFullHashes = (a) => recordedRules(a).length > 0 && recordedRules(a).every((r) => typeof r.full_definition_sha256 === "string");
+
+// The property baseline of an entry's history (D7, F-008, F-060, F-061): { token, legacy } or null when there is none. The
+// property_approval of the latest attempt that has one (a blocked attempt never sets a baseline), else the earliest credited pass
+// recorded with full definition hashes, else the earliest credited pass compared by its legacy hashes.
+function propertyBaseline(history) {
+  const approved = history.filter((a) => a.outcome !== "blocked" && !a.unreadable && typeof obj(a.property_approval).token === "string").at(-1);
+  if (approved) return { token: approved.property_approval.token, legacy: false };
+  const passes = history.filter(credited);
+  const full = passes.find(hasFullHashes);
+  if (full) return { token: approvalToken(obj(full.property).sha256 ?? null, recordedRules(full).map((r) => [r.name, r.full_definition_sha256])), legacy: false };
+  const first = passes[0];
+  if (first) return { token: approvalToken(obj(first.property).sha256 ?? null, recordedRules(first).map((r) => [r.name, r.definition_sha256 ?? null])), legacy: true };
+  return null;
+}
+
+// whether the model's property differs from the history's baseline (false when there is none); a legacy baseline is compared by
+// the legacy token (F-060), every other by the full one
+function propertyChanged(history, model) {
+  const base = propertyBaseline(history);
+  if (!base) return false;
+  const tokens = propertyTokens(model);
+  return base.token !== (base.legacy ? tokens.legacy : tokens.full);
+}
+
+// The covered items whose content at HEAD differs from the latest credited pass's recorded head_sha256 (AC-2, F-005):
+// [{ item, line }] in item order, [] without a credited pass that recorded coverage. Each range is matched with the same range of
+// the pass by what both record (pairRanges), never by position or sibling count; a range that cannot be told apart from a changed
+// one is reported; one the pass did not record, or did not hash, is not compared, and one already drifting is reported by
+// the drift report. A repo
+// whose Coverage.json synced revision is a strict descendant of the pass's recorded HEAD was resynced since that pass, so the
+// registry is the newer baseline and its items are not compared; a pass HEAD that cannot be resolved is compared (never exempt).
+function passDrift(history, state, revision) {
+  const pass = history.filter(credited).at(-1);
+  const recorded = pass ? obj(pass.coverage) : null;
+  if (!recorded || !Array.isArray(recorded.items)) return [];
+  const paths = new Map(list(revision?.repos).map((r) => [r.alias ?? "repo", r.path]));
+  const exempt = new Map();
+  const resynced = (alias) => {
+    if (!exempt.has(alias)) {
+      const passHead = obj(obj(recorded.repos)[alias]).head;
+      const synced = obj(obj(state.repos)[alias]).synced;
+      const cwd = paths.get(alias);
+      // a strict descendant only: a registry synced at the pass's own HEAD was not resynced since that pass (a rollback at the
+      // same commit is compared)
+      const syncedSha = typeof synced === "string" && cwd ? git(cwd, ["rev-parse", "--verify", "--quiet", `${synced}^{commit}`]) : null;
+      const resolved = syncedSha && syncedSha.status === 0 ? String(syncedSha.stdout).trim() : null;
+      exempt.set(alias, typeof passHead === "string" && /^[0-9a-f]{40}$/i.test(passHead) && !!resolved
+        && resolved.toLowerCase() !== passHead.toLowerCase()
+        && git(cwd, ["merge-base", "--is-ancestor", passHead, resolved]).status === 0);
+    }
+    return exempt.get(alias);
+  };
+  const out = [];
+  const clean = list(state.items).filter((i) => (i.drift === null || i.drift === undefined) && typeof i.head_sha256 === "string");
+  for (const [item, was] of pairRanges(clean, list(recorded.items).map(obj))) {
+    if (was && was.head_sha256 === item.head_sha256) continue;
+    if (resynced(item.repo)) continue;
+    const where = `${item.head_path ?? item.path}${item.head_line ? `:${item.head_line}` : ""}`;
+    out.push({ item, line: `changed ${item.symbol} ${where} (differs from the last credited pass ${pass.attempt})` });
+  }
+  return out;
+}
+
+// the latest attempt of a history that recorded coverage (a non-null result.json.coverage), or null
+const lastCovered = (attempts) => attempts.filter((a) => a.coverage !== null && a.coverage !== undefined).at(-1) ?? null;
+
+// The coverage of a recording, read-only and before the lock: { absent: true } without Coverage.json; { reason } when Coverage.json,
+// its state or its drift report cannot be had (the attempt is blocked with it); else { state, lines, writers } from driftReport.
+// The aliases map to the run's repos (the alias-null repo is `repo`) at the HEAD the revision check read. A model that is blocked
+// on its own content is not evaluated, but a Coverage.json in it is still recorded as declared.
+// It reads the recorder's copy of the model (`copyDir`), never the live dir. A Coverage.json (or Review.md) that is a symlink in the
+// snapshot is not read at all: { absent: true, linked: true }, the model's own reason blocks the attempt. A Coverage.json the
+// snapshot could not read is the read error, as the read itself would give.
+function coverageOf(copyDir, model, revision, inputReason = null, snap = null) {
+  if (model.linked) return { absent: true, linked: true };
+  // a Coverage.json the snapshot could not read; a directory of that name is in the copy and reads as EISDIR, as it does live
+  const unread = snap?.entry("Coverage.json")?.unreadable;
+  if (unread && !snap?.dirs?.includes("Coverage.json")) return { reason: `Coverage.json cannot be read: ${unread}` };
+  // a fifo or socket named Coverage.json is not copied (the live read would block on it or fail): the attempt is blocked, not refused
+  if (snap?.special?.includes("Coverage.json")) return { reason: "Coverage.json cannot be read: not a regular file" };
+  const read = readCoverage(copyDir);
+  if (read.absent) return { absent: true };
+  if (read.reason) return { reason: read.reason };
+  if (inputReason) return { reason: inputReason };   // the build is not known: the coverage is not evaluated
+  if (model.reason) return { reason: "the model is blocked" };
+  const repoPaths = Object.create(null);
+  const head = Object.create(null);
+  for (const r of revision.repos) {
+    const alias = r.alias ?? "repo";
+    if (r.path) repoPaths[alias] = r.path;
+    if (r.head) head[alias] = r.head;
+  }
+  let report;
+  try { report = driftReport(read.coverage, repoPaths, { head }); } catch (err) { return { reason: `Coverage.json cannot be evaluated: ${errText(err)}` }; }
+  if (report.reason) return { reason: report.reason };
+  return { state: report.state, lines: report.lines, writers: report.writers, replay: read.coverage.replay ?? null };
 }
 
 // The write-ahead (step 2 of one recording), under the lock, before any attempt dir exists. The Status first: it is derived from the
@@ -1067,8 +2226,18 @@ function writeAhead({ specsDir, slug, id, fixSlug, entryDir, planned, guardsFile
   const kiFile = path.join(specsDir, `${slug}.known-issues.md`);
   let history;
   let pending;
+  let historyReason = null;
+  const faults = [];   // attempt records that are there but cannot be read: the attempt is blocked with them (main)
+  let layoutError = null;
   try {
-    history = readAttempts(entryDir, slug, id);
+    // an entry dir that cannot be listed: the Status is still demoted (from the pending attempt alone), then nothing is recorded.
+    // A path component that is a file (ENOTDIR: the evidence layout is broken, not an input) is an internal error, raised after
+    // the demotion.
+    try { history = readAttempts(entryDir, slug, id, faults); } catch (err) {
+      history = [];
+      if (err?.code === "ENOTDIR") layoutError = err;
+      else historyReason = unreadable(path.relative(specsDir, entryDir), err);
+    }
     pending = {
       entry: id,
       slug,
@@ -1089,6 +2258,8 @@ function writeAhead({ specsDir, slug, id, fixSlug, entryDir, planned, guardsFile
   } catch (err) {
     return { problem: `${path.basename(kiFile)} cannot be updated: ${errText(err)}` };
   }
+  if (layoutError) throw layoutError;
+  if (historyReason) return { problem: historyReason };
   let guardsText = null;
   try {
     guardsText = readIfPresent(guardsFile);   // only ENOENT reads as absent; any other error is a reason nothing is recorded
@@ -1107,7 +2278,7 @@ function writeAhead({ specsDir, slug, id, fixSlug, entryDir, planned, guardsFile
   } catch (err) {
     return { problem: errText(err) };
   }
-  return { problem: null, history };
+  return { problem: null, history, faults };
 }
 
 // Builds the section and the Status from the entry's attempts (oldest first), then writes them. Both are built before either is
@@ -1125,7 +2296,7 @@ function publishAttempts({ specsDir, slug, id, fix, attempts, guardsText, guards
   const nowRow = findRow(nowLines, id);
   const was = statusOf(nowLines[nowRow]);
   const next = nextStatus(was, attempts, fix);
-  const section = renderSection(id, attempts);
+  const section = renderSection(id, attempts, fix);
   const published = guardsFault ? null : putSection(guardsText, slug, id, section);
   // A `guarded` Status is the very last write of a recording: the section (this attempt's pass) goes first, so a crash or an error at any
   // earlier point leaves the write-ahead's non-pass Status. Any other Status goes first, as it is a demotion or a non-pass the
