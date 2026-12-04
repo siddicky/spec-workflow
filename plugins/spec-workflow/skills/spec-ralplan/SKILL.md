@@ -80,14 +80,14 @@ Snapshot = `shasum -a 256 <plan file> | cut -d' ' -f1`. Re-run after every plan 
 - `name` `<slug>-plan`, `mode`, `gate_rule: consensus`, `snapshot` = hash, `artifact_path` = the absolute plan path, `confirmation_scope: "diff"` (combo and adversary; advisory, light and spec-ralph's gates stay `full`), `base_dir` = project root (absolute path), `skeleton_stage: "ralplan"`, `require_skeleton: true`, `min_server_version: "1.29.0"`, and `carry_from` when restarting (below). A multi-repo plan: `base_dir` = `<workspace>/.spec-ralph/reviews/<slug>` (one review never blocks another plan of the workspace), `workspace` = the workspace root (the run is listed in `<workspace>/.spec-ralph/state.json`), and `min_server_version: "1.29.0"`
 - `routing`, `routing_menu`, `routing_ceiling`: only when the operator set them, for this run or for every run with `/spec-settings`: run `node ${CLAUDE_SKILL_DIR}/../../review-tracker/bin/spec-settings.mjs args` first (no tracker call) and pass the keys it prints unless the operator set them differently for this run; a non-zero exit is shown to the operator before `create_run`
 - `cycle_cap` = `--cycles`, else 2 for advisory, 1 for light, 3 otherwise
-- `lanes` as `{lane, role, lens?, model, effort, timeout_sec?, backup?}` objects. Use effort `high` by default. If selected, Grok gets `timeout_sec: 3600`. Default non-light models are Codex `gpt-6.2-sol`, Claude `claude-opus-5-5`, Muse `muse-wonder-1.0` and Grok `grok-4.7-build-fast`. Resolve any operator or environment overrides before approval and pass the exact model and effort for every lane and backup. Launch the tracker commands verbatim. Configure backups only when the operator selects them in the brief.
+- `lanes` as `{lane, role, lens?, model, effort, timeout_sec?, backup?}` objects. Use effort `high` by default. If selected, Grok gets `timeout_sec: 3600`. Default non-light models are Codex `gpt-6.2-sol`, Claude `claude-fable-5-2`, Muse `muse-wonder-1.0` and Grok `grok-4.7-build-fast`. Resolve any operator or environment overrides before approval and pass the exact model and effort for every lane and backup. Launch the tracker commands verbatim. Configure backups only when the operator selects them in the brief.
 
 | Mode | Default lanes |
 |---|---|
 | adversary | `codex` verify, lens AC trace + check strength, and `claude-blind` discover |
 | combo | The adversary roster plus `codex-attack` attack in a separate call |
 | advisory | `codex-attack` attack |
-| light | `codex` verify, lens AC trace + check strength, effort `high`, model `gpt-6-luna`; tracker mode `adversary` |
+| light | `codex` verify, lens AC trace + check strength, effort `medium`, model `gpt-6.2-sol`; tracker mode `adversary` |
 
 Before `create_run`, check each chosen lane's CLI and each backup's CLI resolves on the login PATH (`zsh -lc 'command -v codex claude'`, only the ones you use). A backup whose CLI is missing is dropped from that lane (it would fail at failover). A missing CLI: propose its backup in its place (same role and lens), or dropping it if it has none, and confirm with the user before `create_run`. Never start a run with a lane that cannot launch.
 
@@ -134,7 +134,7 @@ The operator's call, never yours: a task small enough that one reviewer is enoug
 Run config (show it at the confirm step like any other):
 
 - `create_run` with `mode: "adversary"`, `gate_rule: "consensus"`, `cycle_cap: 1`, `convergence_check: false` (one cycle cannot hold for a confirmation cycle; spec-ralph's gate runs set it the same way), `confirmation_scope: "full"` (diff scope needs a cycle 2), `skeleton_stage: "ralplan"`, `require_skeleton: true`, `snapshot`, `artifact_path`, `base_dir`, `min_server_version: "1.29.0"`, name `<slug>-plan`.
-- `lanes`: one lane, `{lane: "codex", role: "verify", lens: "AC trace + check strength", model: "gpt-6-luna", effort: "high"}`. Light mode fixes this lane: `--lanes` with `--mode light` is refused (say so and ask whether the operator wants light with this lane or a normal mode with theirs).
+- `lanes`: one lane, `{lane: "codex", role: "verify", lens: "AC trace + check strength", model: "gpt-6.2-sol", effort: "medium"}`. Light mode fixes this lane: `--lanes` with `--mode light` is refused (say so and ask whether the operator wants light with this lane or a normal mode with theirs).
 
 Cycle (driven by `next_action` as usual):
 
