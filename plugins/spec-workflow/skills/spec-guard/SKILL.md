@@ -66,9 +66,11 @@ For each picked entry, with the operator, in product language:
 
 On `blocked` the model proves nothing yet: read the reason, fix the model with the operator, run the script again. A re-run replaces only that entry's section; the earlier attempts stay in the evidence directory and the section's History.
 
-On `stale` the covered code drifted since the recorded pass: the recording is exit 4, the checker is not run, and the Status `guard stale <date> (last pass <date>)` replaces `guarded <date>`, `guard blocked <date> (last pass <date>)` or an earlier `guard stale`, so an old pass never looks current. The section's Disposition names the next step: `/spec-guard <slug> --maintain`.
+On `stale` the covered code drifted since the recorded pass: the recording is exit 4, the checker is not run, and the Status `guard stale <date> (last pass <date>)` replaces `guarded <date>`, `guard blocked <date> (last pass <date>)` or an earlier `guard stale`, so an old pass never looks current. The section's Disposition is `verification drift; next: /spec-guard <slug> --maintain`.
 
-Every section states its Evidence classes: the model checker's class (`model checked` only after a credited pass; `violated`, `blocked` or `stale` otherwise), the counterexample replay's class (`not run`, `empirically tested`, `violated (reproduced at the bound commit)` or `inconclusive` with its reason), and the third is always `unavailable`, because `implementation verified` is not available.
+On `failed` the Disposition names the counterexample a product defect: `product defect; next: fix spec <slug>-ki-<n> through /spec-flow`, and the fix spec is offered as `## After the results` says. On a pass or a blocked attempt the Disposition is `none`: the result asks for nothing.
+
+Every section states its Evidence classes, three lines: the model checker's class (`model checked` only after a credited pass, `model checked (coverage: none declared; drift not detected)` when the pass declared no coverage, and `violated`, `blocked` or `stale` otherwise), the counterexample replay's class (`not run`, `empirically tested (no violation reproduced at <commit>)`, `violated (reproduced at <commit>)` or `inconclusive (<reason>)` with its reason), and the implementation verifier's, always `unavailable (no implementation verifier configured)`, because `implementation verified` is not available.
 
 ## After the results
 

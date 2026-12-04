@@ -3,7 +3,10 @@
 // options, each allowed only in its one exact sentence); P-7.2 names `guard stale` wherever the Status values
 // are listed; P-7.3 pins the method file's registry, review and citation text; P-7.4 keeps Spec Guard off the
 // build path and the spec-flow guard lines byte-identical to 0f0da28 apart from the one stated substitution;
-// P-7.5 keeps the stage optional. Docs-only: these tests read text and git, they run no checker.
+// P-7.5 keeps the stage optional. P-7.6 pins every label the recorder prints — the Disposition forms
+// (guard-record.mjs dispositionOf), the three Evidence classes lines (checkerClass, replayClass and the
+// verifier line), the Status forms (nextStatus) and the Current result words — in the skill's visible text.
+// Docs-only: these tests read text and git, they run no checker.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -139,4 +142,37 @@ test("P-7.5 the guard skill says the stage is optional and never runs from a bui
   const lines = sentences(visible(GUARD_SKILL));
   assert.ok(lines.some((s) => s.includes("optional")), "a sentence says the stage is optional");
   assert.ok(lines.some((s) => /\bnever\b/.test(s) && /\bbuild\b/.test(s)), "a sentence with never and build says when Spec Guard runs");
+});
+
+test("P-7.6 the guard skill's visible text names every label the recorder prints", () => {
+  const text = visible(GUARD_SKILL);
+  // the Disposition forms, dispositionOf in guard-record.mjs
+  for (const needle of [
+    "`verification drift; next: /spec-guard <slug> --maintain`",
+    "`product defect; next: fix spec <slug>-ki-<n> through /spec-flow`",
+    "Disposition is `none`",
+    // the three lines under `- Evidence classes:`, checkerClass, replayClass and the verifier line
+    "`model checked`",
+    "`model checked (coverage: none declared; drift not detected)`",
+    "`violated`",
+    "`blocked`",
+    "`stale`",
+    "`not run`",
+    "`empirically tested (no violation reproduced at <commit>)`",
+    "`violated (reproduced at <commit>)`",
+    "`inconclusive (<reason>)`",
+    "`unavailable (no implementation verifier configured)`",
+    // the Status forms, nextStatus in guard-record.mjs
+    "`guarded <date>`",
+    "`guard failed <date>: <fix slug>`",
+    BLOCKED_STATUS,
+    STALE_STATUS,
+    // the Current result words, renderSection in guard-record.mjs
+    "result `pass`",
+    "result `failed`",
+    "result `blocked`",
+    "result `stale`",
+  ]) {
+    assert.ok(text.includes(needle), `the visible skill text names the recorder label ${needle}`);
+  }
 });
