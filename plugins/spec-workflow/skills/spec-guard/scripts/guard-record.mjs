@@ -1326,7 +1326,8 @@ const firstLine = (t) => String(t ?? "").split(/\r?\n/).find((l) => l.trim()) ??
 // Removes a replay worktree whatever the replay did to it (locked, .git or directory deleted) and whatever one step does on one try.
 // Never throws. Up to 3 rounds of (unlock, `git worktree remove --force --force` while the path is registered, rmSync while the
 // directory exists, prune), each step in its own try/catch; stops once the directory is gone and the path is not in
-// `git worktree list --porcelain`. Returns null when that holds at the end and `git worktree remove` itself did not fail; the text of
+// `git worktree list --porcelain -z` (NUL-separated records: a path holding a newline stays one field). Returns null when that holds
+// at the end and `git worktree remove` itself did not fail; the text of
 // a failed `git worktree remove` (the first one) when it did, even if a later round cleaned up; else the first failure of a step
 // that left the worktree behind.
 function removeReplayWorktree(repoPath, tmp) {
@@ -1338,9 +1339,9 @@ function removeReplayWorktree(repoPath, tmp) {
   // true: registered, false: not, null: cannot tell
   const registered = () => {
     try {
-      const ls = git(repoPath, ["worktree", "list", "--porcelain"]);
+      const ls = git(repoPath, ["worktree", "list", "--porcelain", "-z"]);
       if (ls.error || ls.status !== 0) { noteStep(`cannot list worktrees: ${firstLine(ls.error?.message ?? ls.stderr) || `exit ${ls.status}`}`); return null; }
-      const listed = String(ls.stdout ?? "").split(/\r?\n/).filter((l) => l.startsWith("worktree ")).map((l) => l.slice(9));
+      const listed = String(ls.stdout ?? "").split("\0").filter((l) => l.startsWith("worktree ")).map((l) => l.slice(9));
       return listed.some((w) => paths.includes(w) || paths.includes(path.resolve(w)));
     } catch (err) { noteStep(`cannot list worktrees: ${errText(err)}`); return null; }
   };
