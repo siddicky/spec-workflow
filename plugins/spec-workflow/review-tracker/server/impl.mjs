@@ -3348,7 +3348,7 @@ export function registerImplTools(tools, H) {
               lane: { type: "string" },
               role: { type: "string", enum: GATE_ROLES },
               lens: { type: "string" },
-              effort: { type: "string", description: "companion --effort for this gate lane" },
+              model: { type: "string", description: "the exact companion model approved for this gate lane; requires effort. The default roster has none" }, effort: { type: "string", description: "companion --effort for this gate lane" },
               light_effort: { type: "string", description: "optional effort for a verify lane on light wave gates" },
               timeout_sec: { type: "integer", minimum: 60, description: "companion --timeout-sec for this gate lane" },
             },
@@ -3438,14 +3438,14 @@ export function registerImplTools(tools, H) {
           if (seenLane.has(g.lane)) throw new ToolError(`gate_lanes: lane "${g.lane}" listed twice`);
           seenLane.add(g.lane);
           if (g.lens !== undefined) H.requireString(g.lens, `gate_lanes lens for ${g.lane}`, { max: 300 });
-          if (g.effort !== undefined && effortError(g.lane, g.effort)) throw new ToolError(`gate_lanes: ${effortError(g.lane, g.effort)}`);
+          if (g.effort !== undefined && effortError(g.lane, g.effort)) throw new ToolError(`gate_lanes: ${effortError(g.lane, g.effort)}`); if (g.model !== undefined) gateModelCheck(g);
           if (g.light_effort !== undefined) {
             if (g.role !== "verify") throw new ToolError("gate_lanes light_effort applies only to verify lanes");
             const err = effortError(g.lane, g.light_effort);
             if (err) throw new ToolError(`gate_lanes: ${err}`);
           }
           if (g.timeout_sec !== undefined) H.requireInt(g.timeout_sec, `gate_lanes timeout_sec for ${g.lane}`, { min: 60 });
-          return { lane: g.lane, role: g.role, ...(g.lens ? { lens: g.lens } : {}), ...(g.effort ? { effort: g.effort } : {}), ...(g.light_effort ? { light_effort: g.light_effort } : {}), ...(g.timeout_sec ? { timeout_sec: g.timeout_sec } : {}), ...(g.backup ? { backup: g.backup } : {}) };
+          return { lane: g.lane, role: g.role, ...(g.lens ? { lens: g.lens } : {}), ...(g.model ? { model: g.model } : {}), ...(g.effort ? { effort: g.effort } : {}), ...(g.light_effort ? { light_effort: g.light_effort } : {}), ...(g.timeout_sec ? { timeout_sec: g.timeout_sec } : {}), ...(g.backup ? { backup: g.backup } : {}) };
         });
         if (!gateLanes.some((g) => g.role !== "attack"))
           throw new ToolError("gate_lanes needs at least one voting lane (verify/discover)");
@@ -6134,6 +6134,39 @@ export function registerImplTools(tools, H) {
       return b === h || git(repoPath(s, id), ["diff", "--numstat", b, h], { allowFail: true }) === "";
     });
 
+  // A gate lane's approved model rides with its effort (as in the review run's own lane tuning); the default roster has none.
+  function gateModelCheck(g) {
+    if (typeof g.model !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._:/-]{0,99}$/.test(g.model) || g.model === "default")
+      throw new ToolError(`gate_lanes: model for ${g.lane} must be an explicit model id`);
+    if (g.effort === undefined) throw new ToolError(`gate_lanes: model for ${g.lane} requires explicit effort`);
+  }
+  // The gate facts the review router reads (model-routing plan step 8): {cycle, closing, landed_tasks, gate_scope, diffstat}. They are
+  // written onto the gate run for each cycle before any lane of that cycle can be assigned. `closing` is true when no task is open at
+  // that moment; the diffstat is the numstat of the merged diff (rows only, a binary file's counts null), never a hunk.
+  function gateNumstat(s, wave) {
+    const rows = [];
+    for (const id of repoIds(s)) {
+      const ns = git(repoPath(s, id), ["diff", "--numstat", "--no-renames", "-z", waveBase(s, wave, id), mergedHead(s, wave, id)], { allowFail: true });
+      if (!ns) continue;
+      for (const row of ns.split("\0").filter(Boolean)) {
+        const [a, d, ...rest] = row.split("\t");
+        if (!/^(\d+|-)$/.test(a) || !/^(\d+|-)$/.test(d)) continue;
+        rows.push({ path: `${repoTag(s, id)}${rest.join("\t")}`, added: a === "-" ? null : Number(a), removed: d === "-" ? null : Number(d) });
+      }
+    }
+    return rows;
+  }
+  function gateRoutingFacts(s, wave, cycle, scope) {
+    const landed = [...new Set((wave.merge?.merged ?? []).map((laneId) => s.lanes.find((l) => l.id === laneId)?.task_id).filter(Boolean))];
+    return {
+      cycle,
+      closing: openTasks(s).length === 0,
+      landed_tasks: landed.map((id) => ({ id, title: taskOf(s, id).title })).sort((a, b) => taskNum(a) - taskNum(b)),
+      gate_scope: scope.scope,
+      diffstat: gateNumstat(s, wave),
+    };
+  }
+
   // Light or full gate for this wave. Full whenever there is anything to settle beyond the diff
   // itself (conflicts, protected files) or the diff cannot be measured. Carried findings do not force a
   // full gate: each needs only its FIXED attestation from a lane other than its reporter, which the gate
@@ -6320,7 +6353,14 @@ export function registerImplTools(tools, H) {
         ...extra,
       });
       if (wave.gate_scope?.scope === "none") return noReview({ idempotent: true });
-      if (wave.gate_cycle && s.gate_run_id) return view(H.loadRun(s.gate_run_id), { note: "gate cycle already open for this wave", idempotent: true });
+      if (wave.gate_cycle && s.gate_run_id) {
+        const open = H.loadRun(s.gate_run_id);
+        if (open.gate_routing?.cycle !== open.cycle) {
+          open.gate_routing = gateRoutingFacts(s, wave, open.cycle, wave.gate_scope ?? { scope: "full" });
+          H.saveRun(open);
+        }
+        return view(open, { note: "gate cycle already open for this wave", idempotent: true });
+      }
       if (nothingLanded(s, wave) && !(s.review_policy === "reduced" && !openTasks(s).length)) {
         const gs0 = s.gate_run_id ? H.loadRun(s.gate_run_id) : null;
         const waiting = gs0 ? carriedFindings(s, gs0, gs0.snapshots?.[String(gs0.cycle)] ?? head) : [];
@@ -6362,6 +6402,13 @@ export function registerImplTools(tools, H) {
             convergence_check: false,
             review_contract_version: s.review_contract_version ?? 0,
             gate_for: s.run_id,
+            // the build's saved routing (its saved mode, never the kill-switch view: the gate run reads the switch at every assignment)
+            ...(s.routing ? {
+              routing: s.routing.mode,
+              ...(s.routing.menu ? { routing_menu: s.routing.menu } : {}),
+              ...(s.routing.ceiling ? { routing_ceiling: s.routing.ceiling } : {}),
+              routing_stakes: (s.stakes_lines ?? []).join("\n"),
+            } : {}),
             ...(s.runtime ? { runtime: s.runtime } : {}),
             ...(s.experiment ? { experiment_manifest: path.join(s.experiment.root, "manifest.json") } : {}),
           });
@@ -6396,7 +6443,10 @@ export function registerImplTools(tools, H) {
         for (const name of scope.sat_out) H.sitOutLane(gs, name, `sat out: light gate (${scope.why})`);
         H.pushEvent(gs, `wave ${wave.n}: light gate (${scope.why}); sitting out ${scope.sat_out.join(", ")}`);
       }
-      if (updatedTuning || scope.scope === "light") H.saveRun(gs);
+      // the facts the router reads for this cycle, saved on the gate run before the wave records the cycle: no lane of the cycle can be
+      // assigned without them (a closing gate stays fixed)
+      gs.gate_routing = gateRoutingFacts(s, wave, expected, scope);
+      H.saveRun(gs);
       wave.gate_scope = scope;
       H.pushEvent(s, `wave ${wave.n} gate cycle ${expected} ${how} (${scope.scope} gate${scope.why ? `: ${scope.why}` : ""})`);
       H.saveRun(s);
