@@ -1315,18 +1315,8 @@ function replayCounterexample(replay, revision) {
     rec.why = `replay failed: ${errText(err)}`;
   } finally {
     if (tmp !== null) {
-      if (added) {
-        try {
-          const rm = git(repo.path, ["worktree", "remove", "--force", tmp]);
-          if (rm.error || rm.status !== 0) removalFailure = firstLine(rm.error?.message ?? rm.stderr) || `exit ${rm.status}`;
-        } catch (err) { removalFailure = errText(err); }
-      }
-      let leftover = true;
-      try { leftover = removalFailure !== null || fs.existsSync(tmp); } catch { /* treat as present */ }
-      if (leftover) {
-        try { fs.rmSync(tmp, { recursive: true, force: true }); } catch (err) { removalFailure ??= `cannot delete ${tmp}: ${errText(err)}`; }
-        try { git(repo.path, ["worktree", "prune"]); } catch { /* the registration is pruned on a later run */ }
-      }
+      try { removalFailure = removeReplayWorktree(repo.path, tmp, added); }
+      catch (err) { removalFailure = `cleanup failed: ${errText(err)}`; }
     }
   }
   if (removalFailure !== null) { rec.verdict = "inconclusive"; rec.why = `worktree remove failed: ${removalFailure}`; }
@@ -1334,6 +1324,41 @@ function replayCounterexample(replay, revision) {
   return rec;
 }
 const firstLine = (t) => String(t ?? "").split(/\r?\n/).find((l) => l.trim()) ?? "";
+
+// Removes a replay worktree whatever the replay did to it (locked, .git or directory deleted). Never throws. Returns null when, on return,
+// the directory is gone and the path is no longer in `git worktree list --porcelain` of the repo, else the first failure's text.
+function removeReplayWorktree(repoPath, tmp, added) {
+  let failure = null;
+  const note = (why) => { failure ??= why; };
+  const paths = [path.resolve(tmp)];
+  try { paths.push(fs.realpathSync(tmp)); } catch { /* the directory is already gone */ }
+  if (added) {
+    try {
+      const rm = git(repoPath, ["worktree", "remove", "--force", "--force", tmp]);
+      if (rm.error || rm.status !== 0) note(firstLine(rm.error?.message ?? rm.stderr) || `exit ${rm.status}`);
+    } catch (err) { note(errText(err)); }
+  }
+  let present = true;
+  try { present = fs.existsSync(tmp); } catch { /* treat as present */ }
+  if (failure !== null || present || !added) {
+    try { git(repoPath, ["worktree", "unlock", tmp]); } catch { /* not locked, or not registered */ }
+    try { fs.rmSync(tmp, { recursive: true, force: true }); } catch (err) { note(`cannot delete ${tmp}: ${errText(err)}`); }
+    try { git(repoPath, ["worktree", "prune"]); } catch { /* checked below */ }
+  }
+  try { if (fs.existsSync(tmp)) note(`${tmp} is still on disk`); } catch (err) { note(`cannot check ${tmp}: ${errText(err)}`); }
+  try {
+    const ls = git(repoPath, ["worktree", "list", "--porcelain"]);
+    if (ls.error || ls.status !== 0) note(`cannot list worktrees: ${firstLine(ls.error?.message ?? ls.stderr) || `exit ${ls.status}`}`);
+    else {
+      const listed = String(ls.stdout ?? "").split(/\r?\n/).filter((l) => l.startsWith("worktree ")).map((l) => l.slice(9));
+      if (listed.some((w) => paths.includes(w) || paths.includes(path.resolve(w)))) {
+        try { git(repoPath, ["worktree", "unlock", tmp]); git(repoPath, ["worktree", "prune"]); } catch { /* recorded below */ }
+        note(`${tmp} is still a registered worktree`);
+      }
+    }
+  } catch (err) { note(`cannot list worktrees: ${errText(err)}`); }
+  return failure;
+}
 
 // The states of the first counterexample of TLC's raw output: [{n, action}] from State 1 (the initial one) on. A state's action is the
 // first word of `State <n>: <Name ...>` (TLC writes `<Name line ..., col .. of module ..>`).
