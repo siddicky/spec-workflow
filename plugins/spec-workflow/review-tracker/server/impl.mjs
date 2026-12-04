@@ -1523,6 +1523,20 @@ async function killRecs(recs) {
 
 // ---------- registration ----------
 
+// The attester lock of the model-routing plan (step 5): in `live`, an earlier attestation of this task that ran
+// the fixed settings (`ran_tier` null — a fallback, the kill switch, routing off or a shadow attestation) and
+// returned PARTIAL or NOT-FIXED holds every later attestation of the task at the fixed settings, because no tier
+// can be shown at least as strong as the settings that found the defect. Outside `live` the lock does not apply
+// (a shadow attestation keeps making its request). A record that cannot be read throws, so the caller's pre-read
+// counts the lock as holding. Exported for P-7.7.
+export function attestationLocked(task, mode) {
+  if (mode !== "live") return false;
+  const runs = task?.attest_runs;
+  if (runs === undefined || runs === null) return false;
+  if (!Array.isArray(runs)) throw new Error("task.attest_runs is not a list");
+  return runs.some((r) => (r?.verdict === "PARTIAL" || r?.verdict === "NOT-FIXED") && (r?.ran_tier ?? null) === null);
+}
+
 export function registerImplTools(tools, H) {
   // A worker command (lane-iter, wave-merge) rebuilt from its stored arguments. The run's path_env is added here rather
   // than stored with every assignment; an older tracker stored the whole command string, which is returned as is.
@@ -4634,12 +4648,14 @@ export function registerImplTools(tools, H) {
     }
   };
   // The fixed reason of an attestation, from stored run state; a record it cannot read counts as one that holds. Only a live
-  // attestation can be fixed by an earlier attestation's settings (step 5 fills in that lock); an executor iteration has none.
-  const routingFixedReason = (s, point, mode) => {
+  // attestation can be fixed by an earlier attestation's settings (step 5's lock, from the task's attestation stamps); an
+  // executor iteration has none.
+  const routingFixedReason = (s, point, mode, task) => {
     if (point !== "attester") return null;
     try {
-      if (mode === "live" && !Array.isArray(s.routing?.decisions)) return "earlier attestation ran fixed settings";
-      return null;
+      if (mode !== "live") return null;
+      if (!Array.isArray(s.routing?.decisions)) return "earlier attestation ran fixed settings";
+      return attestationLocked(task, "live") ? "earlier attestation ran fixed settings" : null;
     } catch {
       return "earlier attestation ran fixed settings";
     }
@@ -4754,10 +4770,20 @@ export function registerImplTools(tools, H) {
     } catch {
       replan = false;
     }
+    // the task's last executor tier: the stamp of the last executor assignment, so an iteration that ran the fixed
+    // settings (routing off, kill switch, fallback, shadow — no decision or a tier-less one) makes prev_tier null
+    // instead of falling back to an older routed iteration (P-7.8). A state assigned before the stamp existed has
+    // no exec_runs; its routed decisions are the best available answer then.
     let prevTier = null;
-    for (const d of s.routing.decisions) {
-      if (d?.point === "executor" && d.task_id === task.id && ROUTER.TIERS.includes(d.ran?.tier)) prevTier = d.ran.tier;
-      else if (d?.point === "executor" && d.task_id === task.id) prevTier = null;
+    const execRuns = task.exec_runs;
+    if (Array.isArray(execRuns) && execRuns.length) {
+      const last = execRuns.at(-1);
+      prevTier = ROUTER.TIERS.includes(last?.ran_tier) ? last.ran_tier : null;
+    } else {
+      for (const d of s.routing.decisions) {
+        if (d?.point === "executor" && d.task_id === task.id && ROUTER.TIERS.includes(d.ran?.tier)) prevTier = d.ran.tier;
+        else if (d?.point === "executor" && d.task_id === task.id) prevTier = null;
+      }
     }
     return {
       protected: prot,
@@ -4968,6 +4994,9 @@ export function registerImplTools(tools, H) {
       const fixedExe = executorFixedSettings(s, lane.executor);
       const routeMode = routingModeNow(s);
       let launchExe = fixedExe;
+      // the tier this iteration launches at (step 5's prev_tier reads the stamp): null when it runs the fixed
+      // settings — routing off, the kill switch, a fallback or a shadow assignment
+      let launchTier = null;
       if (routeMode !== "off") {
         const fixedReason = routingFixedReason(s, "executor", routeMode);
         const decision = routeAssignment(s, {
@@ -4998,8 +5027,12 @@ export function registerImplTools(tools, H) {
             return { state, facts };
           },
         });
-        if (decision?.ran?.vendor === lane.executor) launchExe = { ...fixedExe, model: decision.ran.model ?? null, effort: decision.ran.effort ?? null };
+        if (decision?.ran?.vendor === lane.executor) {
+          launchExe = { ...fixedExe, model: decision.ran.model ?? null, effort: decision.ran.effort ?? null };
+          if (ROUTER.TIERS.includes(decision.ran.tier)) launchTier = decision.ran.tier;
+        }
       }
+      (task.exec_runs ??= []).push({ ts: assignedAt, iter: k, ran_tier: launchTier });
       const args = [
         "--repo", repoPath(s, lr), "--worktree", lane.worktree, "--branch", lane.branch, "--base", lane.start_from,
         ...(lane.conflict_branch ? ["--conflict-branch", lane.conflict_branch] : []),
@@ -5464,8 +5497,10 @@ export function registerImplTools(tools, H) {
       const routeMode = routingModeNow(s);
       let model = fixedAtt.model;
       let effort = fixedAtt.effort;
+      // the tier this attestation launches at (step 5's lock stamp): null when it runs the fixed settings
+      let attestTier = null;
       if (routeMode !== "off") {
-        const fixedReason = routingFixedReason(s, "attester", routeMode);
+        const fixedReason = routingFixedReason(s, "attester", routeMode, task);
         const minTier = routingMinTier(s, task, "attester");
         const decision = routeAssignment(s, {
           point: "attester", role: "attester", task, lane, iteration: lane.iterations, mode: routeMode, fixedReason, minTier,
@@ -5491,6 +5526,7 @@ export function registerImplTools(tools, H) {
           model = decision.ran.model ?? null;
           effort = decision.ran.effort ?? null;
         }
+        if (ROUTER.TIERS.includes(decision?.ran?.tier)) attestTier = decision.ran.tier;
       }
       const rexPrefix = REX.laneMetaPrefix({
         outputFile: outFile, tabsRoot: od(s, "rex"), tab: `gate ${s.slug} w${lane.wave}`, label: `${lane.id} attest (${attester})`,
@@ -5509,6 +5545,8 @@ export function registerImplTools(tools, H) {
         command,
         assigned_at: H.nowIso(),
         iteration: lane.iterations,
+        // how this attestation launches (step 5's lock reads it at record time): the tier, null for the fixed settings
+        routing: { tier: attestTier },
         flags,
         // one re-attestation per snapshot for unanswered flags (record_lane_attest)
         flag_misses: reattest ? prev.flag_misses ?? 1 : 0,
@@ -5570,6 +5608,9 @@ export function registerImplTools(tools, H) {
       if (unanswered.length && !(lane.attest.flag_misses >= 1)) {
         lane.attest.flag_misses = 1;
         lane.attest.needs_reattest = unanswered;
+        // the verdict is not recorded on the lane, but the attestation ran and returned it: stamp the task's lock
+        // record, so a fixed-settings PARTIAL/NOT-FIXED holds the re-attestation too (step 5's lock, P-7.7)
+        (task.attest_runs ??= []).push({ ts: H.nowIso(), verdict: hit[2].toUpperCase(), ran_tier: lane.attest.routing?.tier ?? null });
         lane.history.push({ attest_unrecorded: hit[2].toUpperCase(), by: lane.attest.lane, ts: H.nowIso(), snapshot: lane.attest.snapshot, unanswered_flags: unanswered, ...(finishedAt ? { finished_at: finishedAt } : {}) });
         H.pushEvent(s, `lane ${lane.id} attestation not recorded: flag(s) ${unanswered.join(", ")} unanswered — re-attest`);
         H.saveRun(s);
@@ -5627,6 +5668,9 @@ export function registerImplTools(tools, H) {
       lane.attest.flags = flags;
       if (unanswered.length) lane.attest.unanswered_flags = unanswered;
       lane.attest.recorded_at = H.nowIso();
+      // the task's attestation stamps (step 5's lock): the verdict and the tier this attestation launched at
+      // (null for the fixed settings), so attestationLocked(task, mode) reads the task record alone
+      (task.attest_runs ??= []).push({ ts: lane.attest.recorded_at, verdict: stance, ran_tier: lane.attest.routing?.tier ?? null });
       lane.history.push({
         attest: stance,
         by: lane.attest.lane,
