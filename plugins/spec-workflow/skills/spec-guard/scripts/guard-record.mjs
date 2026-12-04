@@ -388,11 +388,18 @@ function dispositionOf(id, last, fixSlug) {
 // The evidence classes of an attempt, three lines under `- Evidence classes:`. The model checker's class follows the outcome: only a
 // pass is `model checked`, so a stale or drifted attempt never is. The replay's class is read defensively from result.json.replay
 // (written by a later step); no implementation verifier exists, so that class is always unavailable.
+// Drift in recorded coverage, as the recorder itself decides `stale` (any coverage report line): a tracked item with a non-null
+// drift, a non-empty report or a non-empty new_writers. Defensive: coverage may be null or malformed.
+function coverageShowsDrift(coverage) {
+  if (!coverage || typeof coverage !== "object") return false;
+  const nonEmpty = (v) => Array.isArray(v) && v.length > 0;
+  if (nonEmpty(coverage.report) || nonEmpty(coverage.new_writers)) return true;
+  return Array.isArray(coverage.items) && coverage.items.some((i) => i && typeof i === "object" && i.drift !== null && i.drift !== undefined);
+}
 function checkerClass(attempt) {
-  const items = attempt.coverage && typeof attempt.coverage === "object" && Array.isArray(attempt.coverage.items) ? attempt.coverage.items : [];
-  if (items.some((i) => i && typeof i === "object" && i.drift !== null && i.drift !== undefined)) return "stale";
   if (attempt.outcome === "pass") {
-    return attempt.coverage === null || attempt.coverage === undefined ? "model checked (coverage: none declared; drift not detected)" : "model checked";
+    if (attempt.coverage === null || attempt.coverage === undefined) return "model checked (coverage: none declared; drift not detected)";
+    return coverageShowsDrift(attempt.coverage) ? "stale" : "model checked";
   }
   if (attempt.outcome === "failed") return "violated";
   if (attempt.outcome === "blocked") return "blocked";
