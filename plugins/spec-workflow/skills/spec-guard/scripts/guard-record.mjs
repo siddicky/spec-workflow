@@ -1517,7 +1517,7 @@ function record(argv, own) {
         const chk = checkRunner({ stdout, status: r.status, signal: r.signal }, pin, evDir, model.names, true);   // strict: inside the guarded region no stat error reads as "missing"
         if (!chk.ok) consistency = chk.reason;
         else if (JSON.stringify(digestDir(modelDir, true)) !== JSON.stringify(modelBefore)) consistency = "the model changed during the check";
-        if (own.copyDir !== null) { const d = own.copyDir; own.copyDir = null; fs.rmSync(d, { recursive: true, force: true }); }
+        if (own.copyDir !== null) { fs.rmSync(own.copyDir, { recursive: true, force: true }); own.copyDir = null; }
       }
 
       // 1b. the coverage's own reason (model content), then drift: stale; 4. checker (a holds or VIOLATED result only), 5. the
