@@ -1,0 +1,140 @@
+// Step 7 pins (guard-lifecycle-2): the guard lifecycle's skill, method and Status text. P-7.1 pins the
+// spec-guard skill's visible text (the three modes, the stale row, commit binding, and the two operator-only
+// options, each allowed only in its one exact sentence); P-7.2 names `guard stale` wherever the Status values
+// are listed; P-7.3 pins the method file's registry, review and citation text; P-7.4 keeps Spec Guard off the
+// build path and the spec-flow guard lines byte-identical to 0f0da28 apart from the one stated substitution;
+// P-7.5 keeps the stage optional. Docs-only: these tests read text and git, they run no checker.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { execFileSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+
+const TD = path.dirname(fileURLToPath(import.meta.url));
+const ROOT = path.resolve(TD, "../../../..");
+const read = (...p) => fs.readFileSync(path.join(...p), "utf8");
+
+const GUARD_SKILL = read(TD, "../../skills/spec-guard/SKILL.md");
+const METHOD = read(TD, "../../skills/spec-guard/property-checks.md");
+const FLOW = read(TD, "../../skills/spec-flow/SKILL.md");
+const DEEP_DIVE = read(TD, "../../skills/spec-deep-dive/SKILL.md");
+const HOW = read(ROOT, "docs/how-it-works.md");
+
+const BASE = "0f0da28";
+const STALE_STATUS = "guard stale <date> (last pass <date>)";
+const BLOCKED_STATUS = "guard blocked <date> (last pass <date>)";
+const APPROVE_SENTENCE = "Pass `--approve-property` only after the operator approves the new sentence and rules.";
+const REPLAY_SENTENCE = "Pass `--run-replay` only after the operator's Go.";
+
+// visible prose: HTML comments and fenced code blocks removed (as spec-guard-docs.test.mjs does)
+const visible = (text) => text.replace(/<!--[\s\S]*?-->/g, "").replace(/^(```|~~~)[^\n]*\n[\s\S]*?^\1[ \t]*$/gm, "");
+// a sentence: a line segment, cut at a newline and at sentence punctuation followed by whitespace; whitespace
+// collapsed, a leading list marker dropped
+const sentences = (text) => text.split(/\n+/)
+  .flatMap((l) => l.split(/(?<=[.!?])\s+/))
+  .map((s) => s.replace(/^[-*+]\s+/, "").replace(/\s+/g, " ").trim())
+  .filter(Boolean);
+const paragraphs = (text) => text.split(/\n[ \t]*\n/).map((p) => p.replace(/\s+/g, " ").trim()).filter(Boolean);
+
+test("P-7.1 the guard skill's visible text names the lifecycle and gates the operator-only options", () => {
+  const text = visible(GUARD_SKILL);
+  for (const needle of [
+    "--check", "guard-maintain.mjs entries", "--maintain", "guard-maintain.mjs report", "resync",
+    "--approve-property", "--run-replay", "guard stale", "exit 4", "--commit", "Disposition", "Evidence classes",
+  ]) {
+    assert.ok(text.includes(needle), `the visible text names ${needle}`);
+  }
+  const lines = sentences(text);
+  const approving = lines.filter((s) => s.includes("--approve-property"));
+  const replaying = lines.filter((s) => s.includes("--run-replay"));
+  assert.ok(approving.length > 0, "at least one visible sentence names --approve-property");
+  assert.ok(replaying.length > 0, "at least one visible sentence names --run-replay");
+  for (const s of approving) assert.equal(s, APPROVE_SENTENCE, `not the approval sentence: ${s}`);
+  for (const s of replaying) assert.equal(s, REPLAY_SENTENCE, `not the replay sentence: ${s}`);
+  for (const s of [...approving, ...replaying]) {
+    assert.doesNotMatch(s, /\bnow\b/, `a gated-option sentence says now: ${s}`);
+    assert.ok(!s.includes("without asking"), `a gated-option sentence says without asking: ${s}`);
+    assert.ok(!s.includes("on your own"), `a gated-option sentence says on your own: ${s}`);
+    assert.ok(!s.includes("automatically"), `a gated-option sentence says automatically: ${s}`);
+  }
+  for (const s of lines) {
+    if (!/\bnever\b/.test(s) && !/\bnot\b/.test(s)) {
+      for (const phrase of ["without operator", "without the operator", "without approval", "without the operator's"]) {
+        assert.ok(!s.includes(phrase), `a sentence with neither never nor not runs without the operator: ${s}`);
+      }
+    }
+    if (s.includes("implementation verified")) {
+      assert.ok(s.includes("not available"), `implementation verified without not available: ${s}`);
+    }
+  }
+});
+
+test("P-7.2 the Status lists name guard stale beside guard blocked", () => {
+  for (const [name, text] of [
+    ["spec-flow SKILL.md", FLOW],
+    ["spec-deep-dive SKILL.md", DEEP_DIVE],
+    ["docs/how-it-works.md", HOW],
+  ]) {
+    const para = paragraphs(visible(text)).find((p) => p.includes(BLOCKED_STATUS));
+    assert.ok(para, `${name} lists ${BLOCKED_STATUS}`);
+    assert.ok(para.includes(STALE_STATUS), `${name} lists ${STALE_STATUS} in the same paragraph`);
+  }
+});
+
+test("P-7.3 the method file names the coverage registry, the review and the citation rule", () => {
+  const prose = visible(METHOD);
+  for (const needle of ["Coverage.json", "Review.md", "reproduces_exit", "\\* mirrors:", "\\* bound:"]) {
+    assert.ok(prose.includes(needle), `the visible method text names ${needle}`);
+  }
+});
+
+test("P-7.4 spec-guard stays off the build path and the spec-flow guard lines are the base's", () => {
+  for (const dir of ["plugins/spec-workflow/review-tracker/server", "plugins/spec-workflow/skills/spec-ralph", "plugins/spec-workflow/skills/spec-ralplan"]) {
+    const walk = (d) => {
+      for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+        if (e.name === "node_modules") continue;
+        // server/calibration/ holds captured routing-calibration data (routing-fixture.json quotes a
+        // historical plan's step text; it was added after 0f0da28). The pin targets server code that wires
+        // the guard scripts into a build, not captured data.
+        if (dir.endsWith("server") && e.isDirectory() && e.name === "calibration") continue;
+        const p = path.join(d, e.name);
+        if (e.isDirectory()) walk(p);
+        else if (e.isFile()) {
+          const t = read(p);
+          assert.ok(!t.includes("guard-record.mjs") && !t.includes("guard-maintain.mjs"), `${p} names a guard script`);
+        }
+      }
+    };
+    walk(path.join(ROOT, dir));
+  }
+  const impl = read(ROOT, "plugins/spec-workflow/review-tracker/server/impl.mjs");
+  assert.ok(impl.includes("a check command that runs the checker runner tlc-check.sh"), "impl.mjs still refuses a plan check that runs the checker runner");
+
+  const count = (text) => text.split("spec-guard").length - 1;
+  const ralph = read(ROOT, "plugins/spec-workflow/skills/spec-ralph/SKILL.md");
+  const ralplan = read(ROOT, "plugins/spec-workflow/skills/spec-ralplan/SKILL.md");
+  const ralphStrings = [
+    "a newer build refuses a plan with one and `/spec-guard` checks such rules after the build)",
+    "Keep the rows in the operator handoff for optional `/spec-guard` after completion.",
+  ];
+  const planStrings = ["a known issue; `/spec-guard` checks it after the build closes `complete` (see spec-guard)."];
+  assert.equal(count(ralph), ralphStrings.reduce((n, s) => n + count(s), 0), "every spec-guard occurrence in spec-ralph sits in a pinned string");
+  assert.equal(count(ralplan), planStrings.reduce((n, s) => n + count(s), 0), "every spec-guard occurrence in spec-ralplan sits in the pinned string");
+  for (const s of ralphStrings) assert.ok(ralph.includes(s), `spec-ralph keeps the pinned string verbatim: ${s}`);
+  for (const s of planStrings) assert.ok(ralplan.includes(s), `spec-ralplan keeps the pinned string verbatim: ${s}`);
+
+  const baseFlow = execFileSync("git", ["show", `${BASE}:plugins/spec-workflow/skills/spec-flow/SKILL.md`], { encoding: "utf8", cwd: ROOT, maxBuffer: 256 * 1024 * 1024 });
+  const OLD = "to `guard blocked <date> (last pass <date>)`; any other Status stays as it was)";
+  const NEW = "to `guard blocked <date> (last pass <date>)`, and a recheck whose covered code changed writes `guard stale <date> (last pass <date>)` on an entry whose Status is `guarded`, `guard blocked` or `guard stale`; any other Status stays as it was)";
+  const baseLines = baseFlow.split("\n").filter((l) => /guard/i.test(l));
+  const nowLines = FLOW.split("\n").filter((l) => /guard/i.test(l));
+  const expected = baseLines.map((l) => l.replace(OLD, NEW));
+  assert.deepEqual(nowLines, expected, "the spec-flow guard lines are the base's, with only the one stated substitution");
+});
+
+test("P-7.5 the guard skill says the stage is optional and never runs from a build", () => {
+  const lines = sentences(visible(GUARD_SKILL));
+  assert.ok(lines.some((s) => s.includes("optional")), "a sentence says the stage is optional");
+  assert.ok(lines.some((s) => /\bnever\b/.test(s) && /\bbuild\b/.test(s)), "a sentence with never and build says when Spec Guard runs");
+});

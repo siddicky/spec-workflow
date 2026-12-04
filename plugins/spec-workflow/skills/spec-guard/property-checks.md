@@ -16,6 +16,8 @@ Under the specs directory, in `<slug>.guards/<KI id>/` (for example `.claude/spe
 | `Broken.<R>.cfg` | Only when the model has more than one rule: the broken configuration for rule `<R>`. Every rule needs one that violates it. |
 | `Property.md` | The rule sentence the operator agreed, a `Bounds:` line, an `Assumptions:` line and a `Rules:` line naming the same rules as `Normal.cfg`'s `INVARIANT` lines. |
 | `<Body>.tla` | The body: the actions, mirroring the shipped code. |
+| `Coverage.json` | Only when the guard covers shipped code: the registry of what the body mirrors (below). |
+| `Review.md` | Only when a recording may find a counterexample: the step-by-step review of the trace (below). |
 
 Each broken configuration differs from `Normal.cfg` in exactly one constant (the guard), and the runner enforces it: a config that changes more than one constant, changes something outside `CONSTANTS`, or is the same as `Normal.cfg` is refused as `NOT CHECKED`. Every rule needs its own broken configuration that violates that rule.
 
@@ -30,6 +32,7 @@ Write the rule where the damage is observed, not where the code reports success.
 ## The body
 
 - One action per thing that can happen between two lines of code: send, timeout, retry, late response. Do not copy the code's structure.
+- Every action that models shipped code carries a `\* mirrors: <path>:<line> "<anchor text>"` comment, and the first line of the body is `\* bound: <40-hex>`, naming the commit the citations were read at: `<path>:<line>` is the file and line at that commit, and `<anchor text>` is a quote of that line. When a guard's coverage is resynced to a newer commit, the citations are redone for the new synced commit.
 - Put the guard in a `CONSTANT` (`SameKey`). Then `Broken.cfg` differs from `Normal.cfg` in one value.
 - A run that ends needs a stutter step so TLC does not report the end as a deadlock. Gate the stutter on a terminal state: use a `Done` step. In the example it is `Done == /\ done /\ UNCHANGED vars`, a disjunct of `Next`. An unconditional `UNCHANGED vars` step hides deadlocks: TLC can no longer report a state where nothing useful can happen. A deadlock before the terminal state is `NOT CHECKED`, and it is a real finding about the model.
 - A pass establishes the safety invariants within the bounds. It does not establish liveness, and PROPERTY directives are refused: a `Normal.cfg` with a `PROPERTY` or `PROPERTIES` line is `NOT CHECKED`.
@@ -41,6 +44,44 @@ Write the rule where the damage is observed, not where the code reports success.
 ## The broken configuration
 
 Same module, same bounds, only the guard off. Every other difference makes a violation prove nothing. The run needs TLC to report the named rule violated: a deadlock, a parse error, a different invariant or a clean pass is `NOT CHECKED`. If the broken configuration passes, the rule does not depend on the guard and the model is not testing what you think.
+
+## Coverage.json
+
+A guard that models shipped code declares what the body mirrors in `Coverage.json`, in the model directory. The recorder reads it with the model: its drift report decides whether the covered code still matches, and the result records the state it saw.
+
+```
+{ "schema_version": 1,
+  "repos": { "<alias>": { "synced": "<40-hex commit>" } },
+  "items": [ { "repo", "path", "symbol", "definition": "<JS regexp, one line>", "lines": [first, last] } ],
+  "writers": [ { "repo", "pattern": "<JS regexp, one line>" } ],
+  "excluded_writers": [ { "repo", "path", "text", "reason" } ],
+  "replay": { "repo"?, "argv": [...], "reproduces_exit"?, "timeout_sec"? } }
+```
+
+- `repos.<alias>.synced` is the commit of repo `<alias>` the registry was written against; a result is bound to it.
+- Each item covers one function: `definition` is a pattern whose first match in `path` starts the range, and `lines` is `[first, last]` at `synced`. The covered hash is those lines joined and hashed; a range that moved inside its file without changing is not drift.
+- `writers` are patterns for the lines that write what the rule observes; a hit outside every covered range is a finding. A hit that is not a writer of this rule goes in `excluded_writers` with its exact line text and a non-blank `reason`.
+- `replay` declares the counterexample replay: `argv` runs without a shell in a throwaway checkout of the replay repo's bound head, `reproduces_exit` is the exit code that counts as reproduced (default 1), and `timeout_sec` kills it.
+
+The registry is synced to the code by hand, with the operator: `guard-maintain.mjs report <model dir>` prints the drift, and `guard-maintain.mjs resync <model dir>` rewrites `Coverage.json` to the code at HEAD. An item the report cannot find anywhere (`unlocated`) is removed from `items` and re-added as `pending` at its new location; a changed item's range is restated in `head_lines` first. A guard whose registry does not match the code is `stale`, not `guarded`.
+
+## Counterexample review
+
+When the checker reports a violation, `Review.md` in the model directory says what the trace shows, in the operator's words. The recorder validates it against the trace and prints it in the guards section:
+
+```
+# Counterexample review
+| Step | Action | Code | Verdict | Note |
+|---|---|---|---|---|
+| 1 | <action name> | `<repo-relative path>:<line>` | Real bug | <what breaks> |
+Not modeled: <what the model leaves out>
+Bounds: <the bounds that were checked>
+```
+
+- One row per trace step, in order, after the initial state; the `Action` cell is the action name the trace names.
+- A `Verdict` is `Real bug` (the trace shows the defect), `Unverified` (its `Note` names what would settle it) or `Model artifact` (the model, not the code, is at fault).
+- A `Code` path and line must exist at the commit the body's `\* bound:` line names, inside that file's length there.
+- `Not modeled:` and `Bounds:` are required; a review without them is invalid, and the guards section says so.
 
 ## Which result means what
 
