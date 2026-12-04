@@ -1534,8 +1534,14 @@ tools.create_run = {
       } catch (err) { throw new ToolError(`OrbStack baseline: ${err.message}`); }
     }
     const reviewDir = path.join(baseDir, "review-run");
-    fs.mkdirSync(reviewDir, { recursive: true });
     const trackerFile = path.join(reviewDir, "tracker.json");
+    // the format check precedes every write of the run's files (review directory, plan snapshot): a refused call leaves them untouched
+    if (fs.existsSync(trackerFile)) {
+      let onDisk = null;
+      try { onDisk = JSON.parse(fs.readFileSync(trackerFile, "utf8")); } catch {}
+      if (onDisk !== null) requireTrackerFormat(onDisk, trackerFile);
+    }
+    fs.mkdirSync(reviewDir, { recursive: true });
     const stored = params.artifact_path !== undefined ? storeSnapshot(baseDir, snapshot, params.artifact_path) : null;
 
     return withIndexLock(() => {
@@ -5560,6 +5566,14 @@ tools.record_experiment_observation = {
 };
 
 const deploymentToolNames = Orb.registerDeploymentTools(tools, {
+  // the shared entry of every deployment tool: the owning run's tracker_format is checked before anything of the run is read or written
+  requireFormat(runId) {
+    const entry = typeof runId === "string" ? loadIndex()[runId] : undefined;
+    if (!entry) return;
+    let state;
+    try { state = JSON.parse(fs.readFileSync(entry.state_path, "utf8")); } catch { return; }
+    requireTrackerFormat(state, entry.state_path);
+  },
   claimCheckCeiling(runId) {
     const entry = loadIndex()[runId];
     if (!entry) return undefined;

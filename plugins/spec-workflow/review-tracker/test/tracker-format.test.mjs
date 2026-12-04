@@ -236,3 +236,55 @@ for (const [label, format, shown] of [["absent", undefined, "none"], ["older", 0
     assert.deepEqual(bytesOf(tracker), before);
   });
 }
+
+// ---- check first, then write: a refused call leaves every file of the run byte for byte unchanged.
+const tree = (dir) => {
+  const out = {};
+  for (const ent of fs.readdirSync(dir, { withFileTypes: true, recursive: true })) {
+    if (ent.isFile() && !ent.name.endsWith(".lock")) {
+      const file = path.join(ent.parentPath ?? ent.path, ent.name);
+      out[file] = fs.readFileSync(file).toString("base64");
+    }
+  }
+  return out;
+};
+
+for (const [label, format, shown] of [["absent", undefined, "none"], ["older", 0, "0"], ["newer", 2, "2"]]) {
+  test(`create_run with an artifact_path refuses an existing review tracker with ${label} tracker_format before it writes a plan snapshot`, async () => {
+    const baseDir = path.join(root, `snap-${label}`);
+    const out = tools.create_run.run({ name: `snap-${label}`, lanes: ["codex"], base_dir: baseDir });
+    restamp(out.tracker_file, format);
+    const version = read(out.tracker_file).server_version;
+    const plan = path.join(root, `snap-${label}.md`);
+    fs.writeFileSync(plan, "# plan\n");
+    const snapshot = (await import("node:crypto")).createHash("sha256").update(fs.readFileSync(plan)).digest("hex");
+    const before = { review: tree(path.join(baseDir, "review-run")), index: bytesOf(INDEX) };
+    assert.throws(
+      () => tools.create_run.run({ name: "again", lanes: ["codex"], base_dir: baseDir, snapshot, artifact_path: plan }),
+      refusal(out.tracker_file, shown, version),
+    );
+    assert.deepEqual(tree(path.join(baseDir, "review-run")), before.review, "no snapshot or other file was written into the review directory");
+    assert.deepEqual(bytesOf(INDEX), before.index);
+  });
+
+  for (const [name, params] of [
+    ["start_deployment", {}],
+    ["run_claim_check", { deployment_id: "a".repeat(32), claim: "check-x", service: "web", argv: ["true"], expected: "ok", observation: "ok" }],
+    ["get_deployment_status", {}],
+    ["get_deployment_status", { deployment_id: "a".repeat(32) }],
+    ["stop_deployment", { deployment_id: "a".repeat(32) }],
+  ]) {
+    test(`${name}${params.deployment_id ? " (one deployment)" : ""} refuses a run with ${label} tracker_format and leaves the run's deployment files unchanged`, async () => {
+      const out = tools.create_run.run({ name: `dep-${name}-${label}`, lanes: ["codex"], base_dir: path.join(root, `dep-${name}-${label}-${params.deployment_id ? 1 : 0}`) });
+      restamp(out.tracker_file, format);
+      const version = read(out.tracker_file).server_version;
+      const dir = path.join(root, "state", "orbstack", out.run_id, "a".repeat(32));
+      write(path.join(dir, "deployment.json"), JSON.stringify({ status: "ready", deployment_id: "a".repeat(32), run_id: out.run_id }));
+      write(path.join(dir, "source", "file.txt"), "source snapshot");
+      const before = { deployments: tree(path.join(root, "state", "orbstack", out.run_id)), tracker: bytesOf(out.tracker_file, INDEX) };
+      await assert.rejects(() => tools[name].run({ run_id: out.run_id, ...params }), refusal(out.tracker_file, shown, version));
+      assert.deepEqual(tree(path.join(root, "state", "orbstack", out.run_id)), before.deployments);
+      assert.deepEqual(bytesOf(out.tracker_file, INDEX), before.tracker);
+    });
+  }
+}
