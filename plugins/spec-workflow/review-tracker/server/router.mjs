@@ -393,7 +393,8 @@ function requestAnswers(state, policy) {
   const latency = typeof out.latency_ms === "number" && Number.isFinite(out.latency_ms) && out.latency_ms >= 0 ? out.latency_ms : wall();
   if (out.ok === false) {
     const e = typeof out.error === "string" ? out.error : "";
-    if (e === "timeout" || e === "missing key" || e === "missing sdk") return { ok: false, reason: e, latency_ms: e === "timeout" ? policy.timeout_ms : latency };
+    // missing key and missing sdk: the child exits before contacting Jev, so no request was made and no latency is kept
+    if (e === "timeout" || e === "missing key" || e === "missing sdk") return { ok: false, reason: e, latency_ms: e === "timeout" ? policy.timeout_ms : 0 };
     return { ok: false, reason: "error", detail: e.replace(/^error: /, "").slice(0, 300) || "unknown", latency_ms: latency };
   }
   if (out.ok !== true) return { ok: false, reason: "error", detail: "router-request answered neither ok nor an error", latency_ms: latency };
@@ -559,6 +560,10 @@ function lastResort(seen, eff, err) {
 
 // ---------- replay ----------
 
+// the reasons a request can fail; the exact one is environmental and not recomputable offline, so replay keeps the stored
+// value only when it is one of these (a no-answer decision cannot carry any other reason)
+const REQUEST_FAIL_REASONS = new Set(["missing key", "missing sdk", "timeout", "error"]);
+
 // Recomputes trace, fallback, routed and ran from a stored decision with no client and no child process. `ctx` is
 // {menu, ceiling}: the run's stored routing.menu and routing.ceiling (a decision does not hold them). A decision with
 // `answers: null` is recomputed with routed (and ran) equal to its fixed_choice, except that a `fallback` (never a `fixed`
@@ -594,10 +599,14 @@ function replayInner(d, policy, ctx, fixedChoice) {
     out = { fallback: "error", trace: emptyTrace(), routed: copyChoice(fixedChoice) };
   } else {
     let answers = rd(d, "answers");
-    if (!answers && stored === "invalid answer") answers = rd(d, "answers_received");
+    if (!answers) answers = rd(d, "answers_received");
     if (!answers) {
       out = { trace: emptyTrace(), routed: copyChoice(fixedChoice) };
-      if (typeof stored === "string") out.fallback = stored;
+      // the reason is recomputed, not copied: a no-answer decision fell before any answer, so it is an input-validation
+      // fallback (it carries invalid_field) or a request failure. A stored reason outside those is a tampered record.
+      if (typeof rd(d, "invalid_field") === "string" && rd(d, "invalid_field")) out.fallback = "invalid input";
+      else if (REQUEST_FAIL_REASONS.has(stored)) out.fallback = stored;
+      else if (typeof stored === "string" && stored) out.fallback = null;
     } else {
       const av = validateAnswers(answers);
       if (!av.ok) out = { fallback: "invalid answer", trace: emptyTrace(), routed: copyChoice(fixedChoice) };
@@ -628,6 +637,8 @@ export function replayDifferences(decision, replayed) {
 export const SUMMARY_POINTS = ["executor", "attester", "gate"];
 const ESCALATION_GUARDS = ["escalation"];
 const FLOOR_GUARDS = ["floor", "review floor"];
+// fallbacks the routing child returns before contacting Jev: they made no request
+const REQUESTLESS_REASONS = new Set(["missing key", "missing sdk"]);
 
 // One decision point's row from its decisions. `fixed arm` counts every decision: each would have run the fixed settings. A
 // `fallback` or `fixed` decision counts in no routed column. A decision made a request unless it is `fixed`, an `invalid input`
@@ -660,7 +671,7 @@ export function summarizeDecisions(decisions) {
       if (guards.some((g) => ESCALATION_GUARDS.includes(g))) row.escalations += 1;
       if (guards.some((g) => FLOOR_GUARDS.includes(g))) row.floors += 1;
     }
-    if (!isFixed && d.fallback !== "invalid input" && d.caught !== true && typeof d.latency_ms === "number" && Number.isFinite(d.latency_ms)) latencies.push(d.latency_ms);
+    if (!isFixed && d.fallback !== "invalid input" && d.caught !== true && !REQUESTLESS_REASONS.has(d.fallback) && typeof d.latency_ms === "number" && Number.isFinite(d.latency_ms)) latencies.push(d.latency_ms);
   }
   row.requests = latencies.length;
   if (latencies.length) {

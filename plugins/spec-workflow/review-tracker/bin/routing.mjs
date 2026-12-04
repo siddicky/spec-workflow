@@ -6,7 +6,8 @@
 // replay recomputes each decision with replayDecision under the stored policy and prints {decisions, agree, differ, differing_ids};
 // it exits 1 when a stored `routed`, `ran` or `fallback` reason differs from the recomputed one. With --policy (a JSON object of
 // policy fields laid over the stored policy) it prints the counterfactual choices and the count that differ, and exits 0.
-// export writes each stored decision, whole, as one JSON line.
+// export writes each stored decision, whole, as one JSON line. Both refuse a tracker whose tracker_format differs from the
+// server's state format, exactly as the server refuses it.
 import fs from "node:fs";
 import path from "node:path";
 import { ROUTING_POLICY, replayDecision, replayDifferences } from "../server/router.mjs";
@@ -48,12 +49,31 @@ try {
   fail(`cannot read ${positional[0]}: ${err.code ?? err.message}`);
 }
 const state = readJson(target, "tracker");
+// a tracker another state format wrote is refused before any decision is read, with the same refusal the server gives
+// (server/review-tracker.mjs requireTrackerFormat; keep the two in step), never credited, migrated or rewritten
+const TRACKER_FORMAT = 1;
+{
+  const found = state?.tracker_format;
+  if (found !== TRACKER_FORMAT) {
+    console.error(`tracker ${target} was written by state format ${found === undefined || found === null ? "none" : found} (server ${state?.server_version ?? "unknown"}); this server reads format ${TRACKER_FORMAT} only. The run is incompatible with this version: go back to the plugin version that created this run (${state?.server_version ?? "unknown"}) to continue it, or start a new run.`);
+    process.exit(2);
+  }
+}
 const routing = state?.routing;
 const decisions = Array.isArray(routing?.decisions) ? routing.decisions : null;
 if (!decisions) fail(`${target} holds no routing decisions (no routing.decisions list)`);
 
 if (cmd === "export") {
-  for (const d of decisions) process.stdout.write(`${JSON.stringify(d)}\n`);
+  // write synchronously: every line is on stdout before exit, and a failed write (EPIPE included) exits non-zero
+  try {
+    for (const d of decisions) {
+      const buf = Buffer.from(`${JSON.stringify(d)}\n`, "utf8");
+      let off = 0;
+      while (off < buf.length) off += fs.writeSync(1, buf, off, buf.length - off);
+    }
+  } catch (err) {
+    fail(`export failed: ${err.code ?? err.message}`);
+  }
   process.exit(0);
 }
 

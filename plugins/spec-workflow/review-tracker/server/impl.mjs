@@ -7077,7 +7077,7 @@ export function registerImplTools(tools, H) {
         abort_reason: s.abort_reason ?? null,
         unattended: s.unattended === true,
         ...(s.unattended_note ? { unattended_note: s.unattended_note } : {}),
-        routing: { ...routingView(s), ...(routingDecisionsOf(s).length ? { summary: routingSummaryOf(s) } : {}) }, // the summary appears once the run holds a decision
+        routing: { ...routingView(s), summary: routingSummaryOf(s) },
         // where this run keeps its lane, wave and gate output (a dispatcher keeps its lock, log and stop file there)
         revision: s.revision ?? 0,
         output_dir: od(s),
