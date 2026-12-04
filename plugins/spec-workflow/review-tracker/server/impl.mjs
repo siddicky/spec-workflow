@@ -1540,26 +1540,50 @@ export function attestationLocked(task, mode, s = null) {
 }
 
 // The lock recovered for a live task whose tracker predates attest_runs (F-021): the verdict rows of the task's
-// lanes (attest, or attest_unrecorded — an attestation that ran but was not recorded) pair 1:1 with that lane's
-// attester routing decisions in order, each carrying the tier its attestation launched at. A defect verdict holds
-// the lock unless its paired decision shows a tier the policy knows: no paired decision (the attestation predates
-// the decisions or the kill switch saved none), a lane whose verdict and decision counts disagree (an attestation
-// was assigned but never recorded, so the pairing is not trustworthy) and an unknown tier value all count as the
-// fixed settings, because nothing shows a launch at least as strong as them. A task record with no id (the exported
-// entry point called on a bare record) does not filter by task at all: every lane of the run is a candidate and the
-// decisions pair by lane only, which errs toward holding the lock.
+// lanes (attest, or attest_unrecorded — an attestation that ran but was not recorded) pair with that lane's
+// attester routing decisions by the iteration each attestation was assigned for — the row's own reviewed_iter,
+// else the last preceding bare iteration row (the assignment that produced it) — never by position or count.
+// A defect verdict holds the lock unless its paired decision shows a tier the policy knows. Everything that
+// leaves the pairing unestablished counts as the fixed settings, because nothing shows a launch at least as
+// strong as them: no decision saved for that iteration (it predates the decisions or the kill switch saved
+// none), more than one candidate for the iteration (an abandoned attempt's decision cannot be told from the
+// recorded one), a verdict whose iteration cannot be established, and the lane's stored attest attempt standing
+// in for the decision: when it is the attempt that recorded the lane's last verdict (its snapshot and stance
+// match the row), its routing.tier is that verdict's launch tier and a decision an earlier abandoned attempt
+// saved for the same iteration must not speak for the retry that actually recorded the verdict. A task record
+// with no id (the exported entry point called on a bare record) does not filter by task at all: every lane of
+// the run is a candidate and the decisions pair by lane only, which errs toward holding the lock.
 function preWaveAttestationLock(s, task) {
   const decisions = Array.isArray(s?.routing?.decisions) ? s.routing.decisions : [];
   const id = task?.id ?? null;
   return (Array.isArray(s?.lanes) ? s.lanes : []).some((lane) => {
     if (id !== null && lane?.task_id !== id) return false;
-    const verdicts = (Array.isArray(lane.history) ? lane.history : [])
-      .map((h) => (h && typeof h === "object" ? h.attest ?? h.attest_unrecorded ?? null : null))
-      .filter((v) => v !== null);
-    if (!verdicts.some((v) => v === "PARTIAL" || v === "NOT-FIXED")) return false;
+    let iter = null;
+    const verdicts = [];
+    for (const h of Array.isArray(lane.history) ? lane.history : []) {
+      if (!h || typeof h !== "object") continue;
+      if (Number.isInteger(h.iter) && h.attest === undefined && h.attest_unrecorded === undefined) iter = h.iter;
+      const v = h.attest ?? h.attest_unrecorded ?? null;
+      if (v !== null) verdicts.push({
+        verdict: v,
+        recorded: h.attest !== undefined,
+        iteration: Number.isInteger(h.reviewed_iter) ? h.reviewed_iter : iter,
+        snapshot: typeof h.snapshot === "string" ? h.snapshot : null,
+      });
+    }
+    if (!verdicts.some((v) => v.verdict === "PARTIAL" || v.verdict === "NOT-FIXED")) return false;
     const launches = decisions.filter((d) => d?.point === "attester" && (id === null || d.task_id === id) && d.lane === lane.id);
-    if (launches.length !== verdicts.length) return true;
-    return verdicts.some((v, i) => (v === "PARTIAL" || v === "NOT-FIXED") && !ROUTER.TIERS.includes(launches[i]?.ran?.tier ?? null));
+    const last = verdicts[verdicts.length - 1];
+    const laneAttest = lane?.attest && typeof lane.attest === "object" ? lane.attest : null;
+    const retry = laneAttest !== null && last.recorded && last.snapshot !== null && last.snapshot === laneAttest.snapshot
+      && laneAttest.stance === last.verdict;
+    return verdicts.some((v, i) => {
+      if (v.verdict !== "PARTIAL" && v.verdict !== "NOT-FIXED") return false;
+      if (i === verdicts.length - 1 && retry) return !ROUTER.TIERS.includes(laneAttest.routing?.tier ?? null);
+      const paired = launches.filter((d) => (Number.isInteger(d.iteration) ? d.iteration === v.iteration : !Number.isInteger(v.iteration)));
+      if (paired.length !== 1) return true;
+      return !ROUTER.TIERS.includes(paired[0]?.ran?.tier ?? null);
+    });
   });
 }
 
