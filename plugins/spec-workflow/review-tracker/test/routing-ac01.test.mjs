@@ -136,7 +136,8 @@ test("P-1.1 create_impl_run with routing live and no menu shows mode live and th
   const st = status(out.run_id);
   assert.equal(st.routing.mode, "live");
   assert.deepEqual(st.routing.menu, DEFAULT_MENU);
-  assert.deepEqual(Object.keys(st.routing), ["mode", "mode_reason", "menu", "ceiling"]);
+  // `summary` is the cost summary of AC-11 (plan step 9): one entry per decision point, zero counts before the first decision
+  assert.deepEqual(Object.keys(st.routing), ["mode", "mode_reason", "menu", "ceiling", "summary"]);
   // what the run stored (PD-3, PD-11) and the attester model it sends
   const saved = read(out.state_file);
   assert.equal(saved.routing.mode, "live");
