@@ -365,3 +365,98 @@ test("the outcome ladder is stated once in the skill and the method, in the reco
     assert.equal(flat.split("decides the outcome in one place, in this order").length - 1, 1, `${name} states the ladder in one place`);
   }
 });
+
+test("the method's outcome lists are the recorder's own, read back from the scripts", () => {
+  // the rule: the stale list is the drift report's findings and nothing else; the blocked list is what
+  // returns a reason from coverageState (locateRange and validateItems included) and nothing else. Both
+  // lists are pinned here by reading the scripts, so a later change to either fails this test.
+  const maintain = read(TD, "../../skills/spec-guard/scripts/guard-maintain.mjs");
+  const record = read(TD, "../../skills/spec-guard/scripts/guard-record.mjs");
+  const blocked = visible(METHOD).split("\n").find((l) => l.startsWith("- **blocked**:"));
+  const stale = visible(METHOD).split("\n").find((l) => l.startsWith("- **stale**:"));
+  assert.ok(blocked && stale, "the method states the blocked and stale outcomes");
+  const fold = (s) => s.replace(/`/g, "").replace(/\s+/g, " ").trim().toLowerCase();
+  const flatBlocked = fold(blocked);
+  const flatStale = fold(stale);
+
+  // every reason coverageState can return, exactly as the script states them, in file order: an added,
+  // removed or reworded reason fails this list
+  const region = maintain.slice(maintain.indexOf("function locateRange"), maintain.indexOf("// ---- driftReport ----"));
+  const reasons = [...region.matchAll(/return \{ reason: (.+?) \};/g)].map((m) => fold(m[1]));
+  assert.deepEqual(reasons, [
+    "coverage.json item ${it.symbol}: ${file} not found at ${r8}",
+    "coverage.json item ${it.symbol}: definition not found in ${file} at ${r8}",
+    "coverage.json item ${it.symbol}: definition is at line ${at}, not ${range[0]}, at ${r8}",
+    "coverage.json item ${it.symbol}: lines ${range[0]}-${range[1]} end past the last line of ${file} (${filelines.length}) at ${r8}",
+    "v.reason",
+    "synced.reason",
+    "rn.reason",
+    "head.reason",
+    "coverage.json excluded_writers ${i}: ${x.path} not found at ${c.head.slice(0, 8)}",
+    "\"coverage head must map repo aliases to revisions\"",
+    "checked.reason",
+    "coverage.json repos.${alias} has no repo path",
+    "coverage.json repos.${alias}.synced ${s8} is not a commit of ${alias}",
+    "coverage.json repos.${alias}: head is not a revision",
+    "coverage.json repos.${alias}: head ${headrev.slice(0, 8)} is not a commit of ${alias}",
+    "v.reason",
+    "scan.reason",
+  ], "coverageState's reason returns are the documented set");
+  // the recorder's own coverage reads around coverageState reach the blocked attempt too
+  for (const fragment of [
+    "`Coverage.json cannot be read: ", "Coverage.json is not valid JSON", "inexactInteger",
+    "plain decimal integer", "Coverage.json cannot be evaluated: ", "is missing from the object store",
+  ]) {
+    const inScript = maintain.includes(fragment) || record.includes(fragment);
+    assert.ok(inScript, `a guard script states the coverage read: ${fragment}`);
+  }
+
+  // each distinct blocked condition is named in the blocked bullet, in the recorder's own words
+  const conditions = [
+    ["${file} not found at ${r8}`", "the item's file not found there"],
+    ["definition not found in ${file} at ${r8}`", "the definition not found in the file"],
+    ["definition is at line ${at}, not ${range[0]}", "the definition not on the range's first line"],
+    ["end past the last line of ${file}", "the range ending past the file's last line"],
+    ["if (v.reason) return { reason: v.reason };", "a pending item's `lines` at HEAD"],
+    ["if (synced.reason) return { reason: synced.reason };", "an ordinary item's `lines` at `synced`"],
+    ["if (head.reason) return { reason: head.reason };", "a restated `head_lines` at HEAD"],
+    ["if (rn.reason) return { reason: rn.reason };", "a rename lookup that cannot diff"],
+    ["excluded_writers ${i}: ${x.path} not found at", "an `excluded_writers` entry whose `path` is not a regular file at HEAD"],
+    ["coverage head must map repo aliases to revisions", "a coverage head that does not map repo aliases to revisions"],
+    ["if (checked.reason) return { reason: checked.reason };", "is not a valid registry"],
+    ["has no repo path", "a repo alias with no repo path"],
+    [".synced ${s8} is not a commit of ${alias}", "a `synced` that is not a commit of its repo"],
+    [": HEAD is not a revision", "a head that is not a revision"],
+    ["is missing from the object store", "a scan that cannot read a file from the object store"],
+    ["Coverage.json cannot be evaluated: ", "cannot be evaluated"],
+    ["`Coverage.json cannot be read: ", "cannot be read"],
+    ["Coverage.json is not valid JSON", "is not valid JSON"],
+    ["plain decimal integer", "an integer field that is not a plain decimal integer"],
+    ["`Coverage.json repos.${alias}: HEAD ${headRev.slice(0, 8)} is not a commit of", "not a commit of its repo"],
+  ];
+  for (const [src, doc] of conditions) {
+    assert.ok(maintain.includes(src) || record.includes(src), `a guard script states the reason: ${src}`);
+    assert.ok(flatBlocked.includes(fold(doc)), `the blocked bullet names the coverage reason: ${doc}`);
+  }
+  // the one defect this pins both ways (R-11): unlocated is a finding of the drift report, never a reason
+  assert.ok(flatStale.includes(fold("an ordinary item whose definition and `synced` body are found nowhere at HEAD (`unlocated`: its range validated at `synced`, so this is drift, not a broken input)")), "the stale bullet states the unlocated finding with its condition");
+  assert.ok(!/unlocated|cannot be located/.test(flatBlocked), "the blocked bullet lists no unlocated item");
+  const blockedRow = visible(GUARD_SKILL).split("\n").find((l) => /^\| blocked:/.test(l));
+  assert.ok(blockedRow, "the skill has a blocked row");
+  assert.ok(!/unlocated|cannot be located/.test(fold(blockedRow)), "the skill's blocked row lists no unlocated item");
+
+  // the stale list is the drift report's push lines and nothing else, in file order
+  const driftRegion = maintain.slice(maintain.indexOf("export function driftReport"), maintain.indexOf("return { lines, findings"));
+  const pushed = [...driftRegion.matchAll(/lines\.push\(`([^`$]+?) \$\{/g)].map((m) => fold(m[1]));
+  assert.deepEqual(pushed, ["renamed", "moved", "unlocated", "renamed", "changed", "pending", "new writer"], "the drift report's findings are the documented set");
+  for (const [word, doc] of [
+    ["changed", "a range whose content changed at head (`changed`"],
+    ["moved", "a definition that moved with its `synced` body intact (`moved`"],
+    ["renamed", "an item whose path was renamed since `synced` (`renamed`"],
+    ["unlocated", "(`unlocated`"],
+    ["pending", "a `pending` item still in the registry"],
+    ["new writer", "a `new writer` hit outside every covered range and not excluded"],
+  ]) {
+    assert.ok(flatStale.includes(fold(doc)), `the stale bullet names the drift finding ${word}: ${doc}`);
+  }
+});
