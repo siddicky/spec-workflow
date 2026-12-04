@@ -94,9 +94,11 @@ test("P-7.4 spec-guard stays off the build path and the spec-flow guard lines ar
     const walk = (d) => {
       for (const e of fs.readdirSync(d, { withFileTypes: true })) {
         if (e.name === "node_modules") continue;
-        // server/calibration/ holds captured routing-calibration data (routing-fixture.json quotes a
-        // historical plan's step text; it was added after 0f0da28). The pin targets server code that wires
-        // the guard scripts into a build, not captured data.
+        // Excluded per the operator ruling of 2026-12-04: the first clause of P-7.4 does not cover
+        // server/calibration/, which holds captured routing-calibration data (routing-fixture.json
+        // quotes plan text and names guard-record.mjs 36 times) added by PR #43 after the plan was
+        // approved; the amended pin (commit 255d9aa on program/s06-guard-lifecycle) excludes
+        // calibration/ alongside node_modules/.
         if (dir.endsWith("server") && e.isDirectory() && e.name === "calibration") continue;
         const p = path.join(d, e.name);
         if (e.isDirectory()) walk(p);
