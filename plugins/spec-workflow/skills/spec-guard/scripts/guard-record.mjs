@@ -27,6 +27,9 @@
 //     A Coverage.json in <model-dir> (guard-maintain.mjs) is read with the model: its drift report decides `stale`, and
 //     result.json.coverage records its state ({repos, items}), the report lines and the new writers (null without Coverage.json).
 //     <fix-slug> defaults to <slug>-ki-<n>. The checker runs with pin id P-<n>.1 on <model-dir> as given.
+//     The model dir is read once, into a snapshot (the digest, the content check, the token, the config hashes); the coverage and
+//     the checker read a recorder-owned copy of the snapshot (guard-model-* under TMPDIR, removed when the recording ends), and
+//     the runner's output names <model-dir> in place of the copy.
 //
 // Result of an attempt (exit code):
 //   pass     the checker is pinned, the model, revision and runner evidence agree, the runner said holds           0
@@ -47,6 +50,7 @@
 // replaces the clock for the attempt id only, and only when TLC_CMD is set (custom mode, which is never credited).
 import crypto from "node:crypto";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
@@ -246,13 +250,13 @@ export function approvalToken(propertySha, rules) {
 
 const invariantNames = (cfgText) => cfgDirectives(cfgText).filter((d) => d.kw === "INVARIANT" || d.kw === "INVARIANTS").flatMap((d) => d.names);
 
-function modelWords(modelDir) {
-  const cfg = readModelFile(modelDir, "Normal.cfg", "utf8");
+function modelWords(snap) {
+  const cfg = snap.text("Normal.cfg");
   const dirs = cfgDirectives(cfg);
   const names = invariantNames(cfg);
   // the bounds: every directive of Normal.cfg that is not a rule and not the spec wiring
   const bounds = dirs.filter((d) => /^CONSTANTS?$|^CONSTRAINTS?$|^ACTION_CONSTRAINTS?$/.test(d.kw)).flatMap((d) => d.lines);
-  const tla = readModelFile(modelDir, "Rules.tla", "utf8").split(/\r?\n/);
+  const tla = snap.text("Rules.tla").split(/\r?\n/);
   const rules = names.map((name) => {
     const body = ruleDefinition(tla, name);
     return body ? `${name}: ${body.map((l) => l.trim()).join(" ")}` : name;
@@ -718,9 +722,6 @@ const errText = (err) => err?.message ?? err?.code ?? String(err);
 // the meaning "missing" that each input already has.
 const unreadable = (name, err) => `${name} cannot be read: ${err?.code ?? errText(err)}`;
 class InputUnreadable extends Error {}
-const readModelFile = (modelDir, name, encoding) => {
-  try { return fs.readFileSync(path.join(modelDir, name), encoding); } catch (err) { throw new InputUnreadable(unreadable(name, err)); }
-};
 const writeNew = (file, data) => fs.writeFileSync(file, data, { flag: "wx" });
 
 // ---- the model: content and digest ----
@@ -740,16 +741,21 @@ const readIfPresent = (file) => { try { return fs.readFileSync(file, "utf8"); } 
 // with sha256 null, which checkModel blocks.
 // Outside strict mode a read error never throws: the entry (a file, or a dir whose listing failed; "." is the model dir itself) is
 // listed with sha256 null and its error code as `unreadable`, which checkModel blocks. Strict mode (the guarded region) throws.
-function digestDir(dir, strict = false) {
-  const out = [];
+// walkModel also keeps what it read: `bytes` maps each readable entry's path to its bytes (a symlink to a regular file keeps its
+// target's bytes), and `special` lists every entry that is neither a regular file, a directory nor a symlink (a fifo, a socket),
+// which is never opened. digestDir is the listing alone.
+function walkModel(dir, strict = false) {
+  const entries = [];
+  const bytes = new Map();
+  const special = [];
   const fault = (r, err) => {
     if (strict) throw err;
-    out.push({ path: r, sha256: null, unreadable: err?.code ?? errText(err) });
+    entries.push({ path: r, sha256: null, unreadable: err?.code ?? errText(err) });
   };
   const walk = (rel) => {
-    let entries;
-    try { entries = fs.readdirSync(path.join(dir, rel), { withFileTypes: true }); } catch (err) { fault(rel || ".", err); return; }
-    for (const e of entries) {
+    let list;
+    try { list = fs.readdirSync(path.join(dir, rel), { withFileTypes: true }); } catch (err) { fault(rel || ".", err); return; }
+    for (const e of list) {
       const r = rel ? `${rel}/${e.name}` : e.name;
       const full = path.join(dir, r);
       try {
@@ -758,14 +764,80 @@ function digestDir(dir, strict = false) {
           // a link loop (ELOOP) is a link that does not resolve, like a dangling one; any other stat error is unreadable
           let target = false;
           try { target = isFile(full, true); } catch (err) { if (strict || err?.code !== "ELOOP") throw err; }
-          out.push({ path: r, sha256: target ? sha256(fs.readFileSync(full)) : null, link });
+          let hash = null;
+          if (target) { const b = fs.readFileSync(full); bytes.set(r, b); hash = sha256(b); }
+          entries.push({ path: r, sha256: hash, link });
         } else if (e.isDirectory()) walk(r);
-        else if (e.isFile()) out.push({ path: r, sha256: sha256(fs.readFileSync(full)) });
+        else if (e.isFile()) { const b = fs.readFileSync(full); bytes.set(r, b); entries.push({ path: r, sha256: sha256(b) }); }
+        else special.push(r);
       } catch (err) { fault(r, err); }
     }
   };
   walk("");
-  return out.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  entries.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  special.sort();
+  return { entries, bytes, special };
+}
+const digestDir = (dir, strict = false) => walkModel(dir, strict).entries;
+
+// The model snapshot (F-010): the one read of the model dir a recording makes, before the lock. Everything the recording says about
+// the model (the content check, the token, the words, the digest, the config hashes) and everything it later reads of it (the
+// coverage, the checker, the review) comes from these bytes or from the copy written from them, never from the live dir again.
+// `entries` is the digestDir listing, `bytes` the readable entries' contents, `special` the entries that are not regular.
+function snapshotModel(dir) {
+  const snap = isDir(dir) ? walkModel(dir) : { entries: [], bytes: new Map(), special: [] };
+  snap.entry = (name) => snap.entries.find((e) => e.path === name) ?? null;
+  snap.text = (name) => snap.bytes.get(name).toString("utf8");
+  return snap;
+}
+
+// the sha256 of Normal.cfg and each Broken*.cfg of the snapshot (null for an entry the snapshot could not read)
+function snapshotConfigs(snap) {
+  const out = {};
+  for (const e of snap.entries) {
+    if (e.path.includes("/") || !(e.path === "Normal.cfg" || /^Broken.*\.cfg$/.test(e.path))) continue;
+    if (e.sha256 === null && !e.unreadable) continue;   // a link that does not resolve is not a config
+    out[e.path] = e.sha256;
+  }
+  return out;
+}
+
+// The recorder's own copy of the snapshot: a fresh directory holding each readable file's snapshot bytes at its relative path and
+// every symlink recreated with its link text (the runner refuses symlinked model inputs, so they must stay links). Returns its path.
+function writeModelCopy(snap) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "guard-model-"));
+  try {
+    for (const e of snap.entries) {
+      if (e.path === "." || (e.sha256 === null && e.link === undefined)) continue;   // an unreadable entry is not copied
+      const dest = path.join(dir, e.path);
+      fs.mkdirSync(path.dirname(dest), { recursive: true });
+      if (e.link !== undefined) fs.symlinkSync(e.link, dest);
+      else fs.writeFileSync(dest, snap.bytes.get(e.path));
+    }
+  } catch (err) {
+    removeModelCopy(dir);
+    throw err;
+  }
+  return dir;
+}
+function removeModelCopy(dir) {
+  try { fs.rmSync(dir, { recursive: true, force: true }); } catch (err) {
+    console.error(`guard-record: the model copy ${dir} cannot be removed: ${errText(err)}`);
+  }
+}
+
+// buf with every occurrence of the text `from` replaced by `to` (bytes; the rest is untouched)
+function replaceText(buf, from, to) {
+  const a = Buffer.from(from);
+  const b = Buffer.from(to);
+  const parts = [];
+  let at = 0;
+  for (let i = buf.indexOf(a, at); i >= 0; i = buf.indexOf(a, at)) {
+    parts.push(buf.subarray(at, i), b);
+    at = i + a.length;
+  }
+  parts.push(buf.subarray(at));
+  return Buffer.concat(parts);
 }
 
 // Property.md: the rule sentence, Bounds, Assumptions, and the names on its Rules: line
@@ -784,8 +856,8 @@ function parseProperty(text) {
 }
 
 // the content check of the model dir: { reason } when blocked, else { names, property }
-function checkModel(modelDir) {
-  try { return checkModelContent(modelDir); } catch (err) {
+function checkModel(modelDir, snap) {
+  try { return checkModelContent(modelDir, snap); } catch (err) {
     if (err instanceof InputUnreadable) return { reason: err.message, unreadable: true };
     throw err;
   }
@@ -794,25 +866,31 @@ function checkModel(modelDir) {
 const probe = (name, f, kind) => {
   try { return statOrNull(f)?.[kind]() ?? false; } catch (err) { throw new InputUnreadable(unreadable(name, err)); }
 };
-function checkModelContent(modelDir) {
+// the content check reads the snapshot (the one read of the model dir), never the live dir again
+function checkModelContent(modelDir, snap) {
   if (!probe(`model directory ${modelDir}`, modelDir, "isDirectory")) return { reason: `model directory ${modelDir} not found` };
-  const digest = digestDir(modelDir);
+  const digest = snap.entries;
   const bad = digest.find((e) => e.unreadable);
   if (bad) return { reason: `${bad.path === "." ? `model directory ${modelDir}` : bad.path} cannot be read: ${bad.unreadable}`, unreadable: true };
+  if (snap.special.length) return { reason: `model entry ${snap.special[0]} is not a regular file` };
+  // Coverage.json and Review.md are read from the recorder's copy: a link there would lead the read to live bytes (review F-022)
+  for (const f of ["Coverage.json", "Review.md"]) {
+    if (snap.entry(f)?.link !== undefined) return { reason: `${f} is a symlink`, linked: f };
+  }
   for (const f of ["Rules.tla", "Normal.cfg", "Broken.cfg", "Property.md"]) {
-    if (!probe(f, path.join(modelDir, f), "isFile")) return { reason: `${f} not found in the model directory` };
+    if (!(snap.entry(f)?.sha256)) return { reason: `${f} not found in the model directory` };
   }
   const unresolved = digest.find((e) => e.sha256 === null);
   if (unresolved) return { reason: `model entry ${unresolved.path} is a symlink that does not resolve to a regular file` };
-  const names = invariantNames(readModelFile(modelDir, "Normal.cfg", "utf8"));
-  const propText = readModelFile(modelDir, "Property.md");
+  const names = invariantNames(snap.text("Normal.cfg"));
+  const propText = snap.bytes.get("Property.md");
   const prop = parseProperty(propText.toString("utf8"));
   for (const r of prop.rules) if (!names.includes(r)) return { reason: `Property.md names ${r}, which Normal.cfg does not list` };
   for (const r of names) if (!prop.rules.includes(r)) return { reason: `Normal.cfg names ${r}, which Property.md does not list` };
   if (!prop.sentence) return { reason: "Property.md lacks sentence" };
   if (!prop.bounds) return { reason: "Property.md lacks Bounds" };
   if (!prop.assumptions) return { reason: "Property.md lacks Assumptions" };
-  const tla = readModelFile(modelDir, "Rules.tla", "utf8").split(/\r?\n/);
+  const tla = snap.text("Rules.tla").split(/\r?\n/);
   const rules = [];
   const fullRules = [];
   for (const name of names) {
@@ -825,20 +903,6 @@ function checkModelContent(modelDir) {
   // fullRules is kept beside the property: it enters result.json only for a guard with coverage (the property approval)
   return { names, property: { sha256: sha256(propText), sentence: prop.sentence, rules }, fullRules };
 }
-
-// Only called inside the guarded region: no stat or read error is swallowed, except on an attempt already blocked because an input
-// cannot be read: there a config that cannot be read is recorded with hash null and the input's reason stands alone.
-const configHashes = (modelDir, strict = true) => {
-  const out = {};
-  const tolerate = (fn, fallback) => { try { return fn(); } catch (err) { if (strict) throw err; return fallback; } };
-  if (!tolerate(() => isDir(modelDir, true), false)) return out;
-  for (const f of tolerate(() => fs.readdirSync(modelDir), []).sort()) {
-    if ((f === "Normal.cfg" || /^Broken.*\.cfg$/.test(f)) && tolerate(() => isFile(path.join(modelDir, f), true), false)) {
-      out[f] = tolerate(() => sha256(fs.readFileSync(path.join(modelDir, f))), null);
-    }
-  }
-  return out;
-};
 
 // ---- the revision: the checkout against the build's final head, per repo ----
 const git = (cwd, args) => spawnSync("git", args, { cwd, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
@@ -1120,7 +1184,15 @@ function commitRunRepos(specsDir, commits) {
 // ---- main ----
 const emptyIdentity = { mode: null, jar_sha256: null, pinned: false, tla2tools: null, runtime: null };
 
+// One recording. The recorder's copy of the model snapshot (written in `record`) is removed here whatever the outcome.
 function main(argv) {
+  const own = { copyDir: null };
+  try { return record(argv, own); } finally {
+    if (own.copyDir !== null) removeModelCopy(own.copyDir);
+  }
+}
+
+function record(argv, own) {
   const { specsDir, slug, id, modelDir, trackerFile, fixArg, commits, options } = parseArgs(argv);
   const km = /^KI-(\d+)$/.exec(id);
   if (!km) refuse(`not a known-issue id: ${id}`);
@@ -1155,18 +1227,18 @@ function main(argv) {
   // the write-ahead), so the revision's specs_changes list what the checkout held before this recording
   // an input that cannot be read (the tracker or the spec here; a model file in model.reason) blocks the attempt with its reason
   const inputReason = run.unreadable ?? kiReason;
-  let model = checkModel(modelDir);
+  // The model dir is read once, here (F-010): the content check, the token, the words, the digest and the config hashes come from the
+  // snapshot, and everything read of the model later (the coverage, the checker) from the recorder's copy of the snapshot.
+  const snap = snapshotModel(modelDir);   // never throws: an unreadable entry is listed as such
+  seamStep("after-model-snapshot");
+  const copyDir = writeModelCopy(snap);
+  own.copyDir = copyDir;
+  const model = checkModel(modelDir, snap);
   const revision = checkRevision(run);
-  const modelBefore = isDir(modelDir) ? digestDir(modelDir) : [];   // never throws: an unreadable entry is listed as such
-  let words = { rules: [], bounds: [] };
-  if (!model.reason) {
-    try { words = modelWords(modelDir); } catch (err) {
-      if (!(err instanceof InputUnreadable)) throw err;
-      model = { reason: err.message, unreadable: true };
-    }
-  }
-  // 1b. the coverage (Coverage.json in the model dir, model content): read-only, before the lock
-  const coverage = coverageOf(modelDir, model, revision, inputReason);
+  const modelBefore = snap.entries;
+  const words = model.reason ? { rules: [], bounds: [] } : modelWords(snap);
+  // 1b. the coverage (Coverage.json in the model copy, model content): read-only, before the lock
+  const coverage = coverageOf(copyDir, model, revision, inputReason, snap);
   // --approve-property names the property it approves: on a covered guard (Coverage.json in the model dir, or a readable history with
   // an attempt that recorded coverage), a token other than the current one is refused before anything is written, whatever the
   // baseline says (also with no baseline). A history that cannot be read counts as uncovered here when Coverage.json is absent (the
@@ -1183,7 +1255,7 @@ function main(argv) {
   }
   // an input already found unreadable (the tracker, the spec, the known-issues file, the workspace marker or a model file) blocks the
   // attempt with its read error; whether Coverage.json is truly absent is then not the question, so it is never a refusal here
-  if (options.check && coverage.absent && !inputReason && !model.unreadable) {
+  if (options.check && coverage.absent && !coverage.linked && !inputReason && !model.unreadable) {
     // a recheck needs a registry, or an earlier attempt that recorded one (then the attempt is blocked, below). A history that
     // cannot be read in full (the entry dir, or an attempt's result.json that is there but unreadable) may hold that attempt: it is
     // never a refusal, the recording goes on and is blocked with the read error (historyFault, below)
@@ -1374,12 +1446,7 @@ function main(argv) {
       const was = outcome === "blocked" || outcome === "stale" ? reason : null;
       reason = was ? `${why}; ${was}` : parsed?.outcome_line ? `${why}; the checker's own line was: ${parsed.outcome_line}` : why;
       outcome = "blocked";
-      if (configs === null) {
-        try { configs = configHashes(modelDir); } catch (cerr) {
-          configs = {};
-          if (!reason.includes(errText(cerr))) reason = `${reason}; the config hashes cannot be read: ${errText(cerr)}`;
-        }
-      }
+      if (configs === null) configs = snapshotConfigs(snap);
       console.error(`guard-record: ${id} blocked: ${reason}`);
       // The invariant: the Status is never `guarded` over a non-pass result. Whatever the error was and wherever it came from, if the
       // known-issues file now reads `guarded`, the demoted Status is written FIRST; result.json is rewritten as blocked only after
@@ -1429,11 +1496,13 @@ function main(argv) {
       if (!blockedBefore && !model.reason && !coverage.reason && !drifted && !propertyReason) {
         const evDir = path.resolve(attemptDir, "tlc");
         fs.mkdirSync(evDir);
-        const r = spawnSync("sh", [RUNNER, pin, modelDir], { encoding: "buffer", maxBuffer: 256 * 1024 * 1024, env: { ...process.env, TLC_EVIDENCE_DIR: evDir } });
+        // the checker runs on the recorder's copy of the snapshot; its output names the copy, which is replaced by the model-dir
+        // argument before the output is saved or parsed, so the saved files read as a run on the live dir (review F-049)
+        const r = spawnSync("sh", [RUNNER, pin, copyDir], { encoding: "buffer", maxBuffer: 256 * 1024 * 1024, env: { ...process.env, TLC_EVIDENCE_DIR: evDir } });
         if (r.error) throw r.error;
-        const stdout = r.stdout ?? Buffer.alloc(0);
+        const stdout = replaceText(r.stdout ?? Buffer.alloc(0), copyDir, modelDir);
         writeNew(path.join(attemptDir, "runner.stdout"), stdout);
-        writeNew(path.join(attemptDir, "runner.stderr"), r.stderr ?? Buffer.alloc(0));
+        writeNew(path.join(attemptDir, "runner.stderr"), replaceText(r.stderr ?? Buffer.alloc(0), copyDir, modelDir));
         runner = { status: r.status, signal: r.signal };
         writeNew(path.join(attemptDir, "runner.json"), `${JSON.stringify(runner)}\n`);
         parsed = parseRun(stdout, pin);
@@ -1457,7 +1526,7 @@ function main(argv) {
       }
 
       readInputs();
-      configs = configHashes(modelDir, !(blockedBefore || model.unreadable));   // lenient only on an attempt blocked by an unreadable input
+      configs = snapshotConfigs(snap);   // the snapshot's hashes (null for an entry it could not read), never a later read
       writeNew(resultFile, resultText());   // a new file in a new attempt dir
       savedPass = outcome === "pass";
       if (outcome === "blocked" || outcome === "stale") console.error(`guard-record: ${id} ${outcome}: ${reason}`);
@@ -1582,8 +1651,14 @@ const lastCovered = (attempts) => attempts.filter((a) => a.coverage !== null && 
 // its state or its drift report cannot be had (the attempt is blocked with it); else { state, lines, writers } from driftReport.
 // The aliases map to the run's repos (the alias-null repo is `repo`) at the HEAD the revision check read. A model that is blocked
 // on its own content is not evaluated, but a Coverage.json in it is still recorded as declared.
-function coverageOf(modelDir, model, revision, inputReason = null) {
-  const read = readCoverage(modelDir);
+// It reads the recorder's copy of the model (`copyDir`), never the live dir. A Coverage.json (or Review.md) that is a symlink in the
+// snapshot is not read at all: { absent: true, linked: true }, the model's own reason blocks the attempt. A Coverage.json the
+// snapshot could not read is the read error, as the read itself would give.
+function coverageOf(copyDir, model, revision, inputReason = null, snap = null) {
+  if (model.linked) return { absent: true, linked: true };
+  const unread = snap?.entry("Coverage.json")?.unreadable;
+  if (unread) return { reason: `Coverage.json cannot be read: ${unread}` };
+  const read = readCoverage(copyDir);
   if (read.absent) return { absent: true };
   if (read.reason) return { reason: read.reason };
   if (inputReason) return { reason: inputReason };   // the build is not known: the coverage is not evaluated
