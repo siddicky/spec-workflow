@@ -144,7 +144,7 @@ function sandbox(t, { actions = ACTIONS, normalOut = null } = {}) {
     fs.writeFileSync(f, text, { mode: 0o755 });
     return f;
   };
-  return { root, repo, specs, outside, tmp, C, HEAD, model, record, result, attemptFile, section, worktrees, replayOut, writeScript, log, map };
+  return { root, repo, specs, outside, tmp, tracker, C, HEAD, model, modelDir, baseEnv, record, result, attemptFile, section, worktrees, replayOut, writeScript, log, map };
 }
 
 const SH_REPLAY = ["sh", "-c", "git rev-parse HEAD > \"$REPLAY_OUT\"; pwd >> \"$REPLAY_OUT\"; echo OUT-SENTINEL; echo ERR-SENTINEL >&2; echo 'replay: reproduced'; exit 1"];
@@ -218,12 +218,36 @@ const SWEEP = [
   ["a command that does not exist", () => ({ argv: ["no-such-command-xyz"] }), "inconclusive", /spawn|127/],
   ["a replay that outlives timeout_sec", () => ({ argv: ["sleep", "5"], timeout_sec: 1 }), "inconclusive", /^timeout$/],
   ["a bound head the replay repo does not have", null, "inconclusive", /worktree add/],
-  ["a replay that deletes its worktree's .git", () => ({ argv: ["sh", "-c", "rm -f .git; echo 'replay: reproduced'; exit 1"] }), "inconclusive", /worktree remove/],
+  ["an injected worktree remove refusal", null, "inconclusive", /worktree remove/],
 ];
 for (const [name, mk, verdict, why] of SWEEP) {
   test(`P-6.3 sweep:${name} is ${verdict} and changes nothing else`, (t) => {
     const s = sandbox(t);
     let replay;
+    if (mk === null && name === "an injected worktree remove refusal") {
+      // a PATH git wrapper that refuses `worktree remove`: the checkout stays at the temporary path with its `.git`
+      // backlink, so cleanup still deletes it, and the recorded refusal makes the replay inconclusive
+      replay = { argv: ["sh", "-c", "echo 'replay: reproduced'; exit 1"] };
+      s.model("KI-1", { replay });
+      const base = (() => { s.record("KI-1"); return s.result("KI-1"); })();
+      s.model("KI-1", { replay });
+      const bin = path.join(s.outside, "bin");
+      fs.mkdirSync(bin);
+      const realGit = spawnSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).stdout.trim();
+      fs.writeFileSync(path.join(bin, "git"), `#!/bin/sh
+case "$*" in *"worktree remove"*) echo "injected worktree remove refusal" >> ${JSON.stringify(path.join(s.outside, "injected.log"))}; exit 128 ;; esac
+exec ${JSON.stringify(realGit)} "$@"
+`, { mode: 0o755 });
+      s.record("KI-1", { args: REPLAY_FLAG, env: { PATH: `${bin}:${process.env.PATH}` } });
+      assert.ok(fs.existsSync(path.join(s.outside, "injected.log")), "the injected worktree remove refusal ran");
+      const res = s.result("KI-1");
+      assert.equal(res.replay.verdict, verdict);
+      assert.match(res.replay.why, why);
+      assert.equal(res.outcome, base.outcome);
+      assert.equal(res.reason, base.reason);
+      assert.equal(res.outcome, "blocked");
+      return;
+    }
     if (mk === null) {
       // the bound head is a commit of the checkout but of no replay repo: a second repo of a workspace that lacks it
       replay = { argv: ["sh", "-c", "echo ran >> \"$REPLAY_OUT\"; echo 'replay: reproduced'; exit 1"] };
@@ -273,13 +297,18 @@ for (const [name, mk, verdict, why] of SWEEP) {
 test("P-6.3 a replay that deletes its worktree's .git leaves nothing registered without the test pruning", (t) => {
   const s = sandbox(t);
   s.model("KI-1", { replay: { argv: ["sh", "-c", "pwd > \"$REPLAY_OUT\"; rm -f .git; echo 'replay: reproduced'; exit 1"] } });
-  s.record("KI-1", { args: REPLAY_FLAG });
+  // raw spawn, not record(): with the checkout's .git file gone, nothing proves the directory at the registered path is the
+  // replay's, so cleanup removes only the admin entry and deliberately leaves that directory — this test pins that
+  const r = spawnSync(process.execPath, [RECORD, s.specs, "demo", "KI-1", s.modelDir("KI-1"), s.tracker, "--run-replay"], { encoding: "utf8", env: s.baseEnv() });
+  assert.equal(r.status, 2, r.stdout + r.stderr);
   const res = s.result("KI-1");
+  const checkout = fs.readFileSync(s.replayOut, "utf8").trim();
   assert.equal(res.replay.verdict, "inconclusive");
   assert.match(res.replay.why, /worktree remove/);
-  assert.equal(fs.existsSync(fs.readFileSync(s.replayOut, "utf8").trim()), false, "the <tmp> dir is gone");
   assert.equal(s.worktrees().length, 1);
   assert.match(s.section(), /counterexample replay: inconclusive \(worktree remove/);
+  assert.deepEqual(fs.readdirSync(s.tmp).filter((n) => n.startsWith("guard-")), [path.basename(checkout)], "exactly the unprovable checkout is left");
+  assert.equal(fs.existsSync(path.join(checkout, "src/a.js")), true, "the unprovable checkout's files are untouched");
 });
 
 const long = (n) => {
