@@ -21,7 +21,8 @@
 //     JSON.stringify({property: <Property.md sha256>, rules: [[name, <full definition sha256>], ...] sorted by name}). When the
 //     baseline (the property_approval of the latest non-blocked attempt that has one, else the earliest credited pass) has another
 //     token, the attempt is blocked `property changed; not approved (approve with --approve-property <token>)` and the checker is
-//     not run. --approve-property <token> must equal the current token (else refused, nothing written); it records
+//     not run. --approve-property <token> is checked on every covered guard: it must equal the current token (else refused, nothing written,
+//     whether or not the property changed or a baseline exists); it records
 //     result.json.property_approval, which is the baseline from then on. A guard with no coverage anywhere is not checked for it.
 //     A Coverage.json in <model-dir> (guard-maintain.mjs) is read with the model: its drift report decides `stale`, and
 //     result.json.coverage records its state ({repos, items}), the report lines and the new writers (null without Coverage.json).
@@ -1166,16 +1167,18 @@ function main(argv) {
   }
   // 1b. the coverage (Coverage.json in the model dir, model content): read-only, before the lock
   const coverage = coverageOf(modelDir, model, revision, inputReason);
-  // --approve-property names the property it approves: on a guard with coverage (Coverage.json, or coverage in its history) whose
-  // property changed against its baseline (the history read here without the lock), a token other than the current one is refused
-  // before anything is written. A guard with no coverage anywhere is not checked for a property change: the option changes nothing.
+  // --approve-property names the property it approves: on a covered guard (Coverage.json in the model dir, or a readable history with
+  // an attempt that recorded coverage), a token other than the current one is refused before anything is written, whatever the
+  // baseline says (also with no baseline). A history that cannot be read counts as uncovered here when Coverage.json is absent (the
+  // attempt is then blocked by the history fault). A guard with no coverage anywhere is not checked: the option changes nothing.
   const currentToken = model.reason ? null : propertyTokens(model).full;
-  const changedBefore = () => {
+  const covered = () => {
+    if (!coverage.absent) return true;
     let earlier;
     try { earlier = readAttempts(entryDir, slug, id); } catch { return false; }
-    return (!coverage.absent || lastCovered(earlier) !== null) && propertyChanged(earlier, model);
+    return lastCovered(earlier) !== null;
   };
-  if (options.approveProperty !== null && currentToken !== null && options.approveProperty !== currentToken && changedBefore()) {
+  if (options.approveProperty !== null && currentToken !== null && options.approveProperty !== currentToken && covered()) {
     refuse(`--approve-property ${options.approveProperty.slice(0, 8)} does not match the current property ${currentToken.slice(0, 8)}`);
   }
   // an input already found unreadable (the tracker, the spec, the known-issues file, the workspace marker or a model file) blocks the

@@ -10,6 +10,7 @@
 // Every refusal case first plants a published demo.guards.md (a KI-1 section) and checks it stays byte-identical.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -207,7 +208,7 @@ test("P-11.1 a tracker-bound recording records bound_by build", (t) => {
   assert.equal(s.result().bound_by, "build");
 });
 
-test("P-11.1 options may come before the commit and the fix slug; --check, --approve-property and --run-replay change nothing yet", (t) => {
+test("P-11.1 options may come before the commit and the fix slug; --check, --approve-property and --run-replay", (t) => {
   const s = sandbox();
   t.after(s.done);
   // --check needs coverage (P-2.4): a committed function f in src/fn.js, and a Coverage.json over it synced at that commit
@@ -220,7 +221,13 @@ test("P-11.1 options may come before the commit and the fix slug; --check, --app
     repos: { repo: { synced: C } },
     items: [{ repo: "repo", path: "src/fn.js", symbol: "f", definition: "^function f\\(", lines: [2, 4] }],
   }));
-  const r = s.record(["--check", "--commit", s.A, "--approve-property", "tok", "demo-fix", "--run-replay"]);
+  // the guard is covered (Coverage.json), so --approve-property must name its current token (T0 of guard-record-property-approval)
+  const sha = (data) => crypto.createHash("sha256").update(data).digest("hex");
+  const T0 = sha(JSON.stringify({
+    property: sha(fs.readFileSync(path.join(FX, "checkout/Property.md"), "utf8")),
+    rules: [["AtMostOneCharge", sha("AtMostOneCharge == charges <= 1")]],
+  }));
+  const r = s.record(["--check", "--commit", s.A, "--approve-property", T0, "demo-fix", "--run-replay"]);
   assertRecorded(r);
   const res = s.result();
   assert.equal(res.outcome, "blocked");
