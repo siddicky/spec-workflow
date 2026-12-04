@@ -389,6 +389,8 @@ function dispositionOf(id, last, fixSlug) {
 // pass is `model checked`, so a stale or drifted attempt never is. The replay's class is read defensively from result.json.replay
 // (written by a later step); no implementation verifier exists, so that class is always unavailable.
 function checkerClass(attempt) {
+  const items = attempt.coverage && typeof attempt.coverage === "object" && Array.isArray(attempt.coverage.items) ? attempt.coverage.items : [];
+  if (items.some((i) => i && typeof i === "object" && i.drift !== null && i.drift !== undefined)) return "stale";
   if (attempt.outcome === "pass") {
     return attempt.coverage === null || attempt.coverage === undefined ? "model checked (coverage: none declared; drift not detected)" : "model checked";
   }
