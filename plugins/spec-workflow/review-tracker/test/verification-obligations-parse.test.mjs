@@ -58,14 +58,14 @@ const head = (repo) => git(repo, "rev-parse", "HEAD");
 const parse = (repo, text) => parsePlan(text, process.env.PATH, repo, null, head(repo));
 const acClaims = (n) => Array.from({ length: n }, (_, i) => `AC-${i + 1}`);
 
-async function build(name, text, steps, { manual = [] } = {}) {
+async function build(name, text, steps, { manual = [], params = {} } = {}) {
   const repo = fresh(name);
   const file = path.join(root, `${name}-${seq}.plan.md`);
   write(file, text);
   const parsed = parse(repo, text);
   const claims = [...acClaims(steps), ...parsed.verificationObligations.map((o) => o.claim), ...manual];
   const call = { plan_path: file, repo, path_env: process.env.PATH, qa_mcp_servers: { playwright: null }, runtime: runtimeFor(claims, { manual }) };
-  const run = await createNewRulesBuild(tools, root, { name, repo, plan: file, runtime: call.runtime });
+  const run = await createNewRulesBuild(tools, root, { name, repo, plan: file, runtime: call.runtime, params });
   return { repo, run, call, state: () => read(run.state_file) };
 }
 
@@ -104,7 +104,9 @@ test("P-7.2 a missing path declared by two steps is refused by preflight and cre
 });
 
 test("P-7.3 a missing path no step declares is blocked with the producer reason, stored and listed by impl_status", async () => {
-  const { run, state } = await build("p73", plan({ bullets: ["`./tools/verify.sh`"] }), 2);
+  // a run with a blocked obligation is created with probing bypassed and the operator's reason (plan pin rule, review F-020)
+  const bypass = { preflight_verification: false, preflight_bypass_reason: "tools/verify.sh is installed by hand on the build host" };
+  const { run, state } = await build("p73", plan({ bullets: ["`./tools/verify.sh`"] }), 2, { params: bypass });
   const stored = state().verification_obligations;
   assert.equal(stored.length, 1);
   assert.equal(stored[0].cmd, "./tools/verify.sh");

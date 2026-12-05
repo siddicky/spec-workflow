@@ -7818,7 +7818,7 @@ function verificationObligation({ bullet, check, home, where, commit, steps, ste
 
 // The paths a Verification command names: for its first simple command only (text before any &&, ||, ; or |; none when it
 // starts with `cd`), the program token when it is a relative, unquoted path with no $, backtick or glob character, and each
-// operand that exactly equals a path some step's `Files:` declares. An operand no step declares is never a named path,
+// relative, unquoted operand with no $, backtick or glob character that exactly equals a path some step's `Files:` declares. An operand no step declares is never a named path,
 // whatever its shape: it may be an output. A leading "./" is dropped.
 export function namedPathsOf(span, declared) {
   const first = String(span ?? "").replace(/^!\s*/, "").split(/&&|\|\||;|\|/)[0];
@@ -7828,8 +7828,10 @@ export function namedPathsOf(span, declared) {
   const bare = (t) => t.replace(/^\.\//, "");
   const [prog, ...operands] = tokens;
   const out = [];
-  if (prog.includes("/") && !prog.startsWith("/") && !prog.startsWith("~") && !/["']/.test(prog) && !/[$`*?[{]/.test(prog)) out.push(bare(prog));
-  for (const op of operands) if (declared.has(bare(op)) && !out.includes(bare(op))) out.push(bare(op));
+  // a glob, a quoted word or one with $ or a backtick is expanded by the shell, never a literal path (review L-2#1)
+  const literal = (t) => !/["']/.test(t) && !/[$`*?[{]/.test(t);
+  if (prog.includes("/") && !prog.startsWith("/") && !prog.startsWith("~") && literal(prog)) out.push(bare(prog));
+  for (const op of operands) if (literal(op) && !op.startsWith("/") && !op.startsWith("~") && declared.has(bare(op)) && !out.includes(bare(op))) out.push(bare(op));
   return out;
 }
 
