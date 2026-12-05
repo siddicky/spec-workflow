@@ -8,9 +8,11 @@ import { spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
 
 // Failure signature of a check log (after OMC's feedback baseline): the lines that look like a failure,
-// with colour codes, durations, timestamps, hex ids, tmp paths and line:col numbers masked, deduplicated
-// and sorted. A later failure whose signatures are all in the baseline's is the same pre-existing
-// failure, not a new one. Without failure-looking lines the last 20 lines stand in.
+// with colour codes, durations, timestamps, hex ids, tmp paths and line:col numbers masked, and sorted. The list is
+// a multiset, never deduplicated: two identical failures are two signatures, so a candidate that repeats a baseline
+// failure once more has one new signature. A later failure whose signatures are all in the baseline's (counting
+// multiplicity) is the same pre-existing failure, not a new one. Without failure-looking lines the last 20 lines
+// stand in, and such a list is not a recognized failure.
 const ANSI = /\x1b\[[0-9;]*[A-Za-z]/g;
 const VOLATILE = [
   [/\b\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?Z?/g, "<ts>"],
@@ -39,17 +41,31 @@ const VOLATILE = [
   [/:\d+(?::\d+)?\b/g, ":<n>"],
 ];
 const FAILURE_LINE = /fail|error|assert|exception|traceback|panic|expected|✗|×|✕|\bE\s{2,}/i;
+const SIGNATURE_CAP = 200;
 export function failureSignatures(logFile) {
-  return allFailureSignatures(logFile).slice(0, 200);
+  return failureSignatureList(logFile).sigs;
 }
+// -> {sigs, capped, recognized}: the first 200 signatures, `capped` when the uncapped list has 200 or more (a capped
+// list may hide a new failure past the cut, so it never earns delta credit), and `recognized` when a signature comes
+// from a structured entry or a failure-looking line rather than the last-20-lines fallback.
+export function failureSignatureList(logFile) {
+  return capList(signaturesOf(logFile));
+}
+const capList = ({ sigs, recognized }) => ({ sigs: sigs.slice(0, SIGNATURE_CAP), capped: sigs.length >= SIGNATURE_CAP, recognized });
 function allFailureSignatures(logFile) {
+  return signaturesOf(logFile).sigs;
+}
+function signaturesOf(logFile) {
   let text = "";
   try {
-    if (fs.statSync(logFile).size > 8 * 1024 * 1024) return [];
+    if (fs.statSync(logFile).size > 8 * 1024 * 1024) return { sigs: [], recognized: false };
     text = fs.readFileSync(logFile, "utf8");
   } catch {
-    return [];
+    return { sigs: [], recognized: false };
   }
+  return signaturesOfText(text);
+}
+function signaturesOfText(text) {
   const norm = (l) => VOLATILE.reduce((acc, [re, sub]) => acc.replace(re, sub), l.replace(ANSI, "")).trim();
   const lines = text.split("\n").map(norm).filter(Boolean);
   const structured = [];
@@ -77,26 +93,166 @@ function allFailureSignatures(logFile) {
     try { return JSON.parse(l)?.reason === "compiler-message"; } catch { return false; }
   };
   const failing = wholeReport ? [] : text.split("\n").filter((l) => !covered(l)).map(norm).filter((l) => l && FAILURE_LINE.test(l));
-  if (structured.length) return [...structured, ...failing].sort();
-  return (failing.length ? failing : lines.slice(-20)).sort();
+  if (structured.length) return { sigs: [...structured, ...failing].sort(), recognized: true };
+  if (failing.length) return { sigs: failing.sort(), recognized: true };
+  return { sigs: lines.slice(-20).sort(), recognized: false };
 }
 
 // A check generated from a baselined Verification command carries `delta_of` (that command's index in the plan's
 // Verification list) and, when the runner is handed it, `baseline_sigs` (the failure signatures the command had on
 // the run's base). Such a check passes when it exits 0 OR it fails with no signature beyond the baseline's: fixing the
 // new failures is the whole job, the old ones stay red. A timeout or a log with no failure signature is never judged
-// by delta (a partial log proves nothing). Ordinary checks (no baseline_sigs) are returned unchanged.
+// by delta (a partial log proves nothing). Ordinary checks (no delta_of, no baseline_sigs) are returned unchanged.
+//
+// The incompleteness rule is enforced here, in the exported wrapper, never in the core: the cap and truncation facts
+// are read once from both sides, the core decides the row with whatever early returns it needs, and a row that is a
+// delta check and is not credited (checkPassed false) gets `delta_incomplete: true` and `delta_reason` naming the cap
+// or the cut. No branch of the core can skip it.
 export function applyDelta(check, row) {
+  const result = applyDeltaCore(check, row);
+  const isDelta = Array.isArray(check.baseline_sigs) || (check.delta_of !== undefined && check.delta_of !== null);
+  if (!isDelta || checkPassed(result)) return result;
+  const incomplete = incompleteness(baselineFactsOf(check), candidateFactsOf(row));
+  return incomplete ? { ...result, delta_incomplete: true, delta_reason: incomplete } : result;
+}
+// A baseline of 200 signatures can only be a capped list.
+function baselineFactsOf(check) {
+  const sigs = Array.isArray(check.baseline_sigs) ? check.baseline_sigs : null;
+  return { capped: check.baseline_capped === true || (sigs?.length ?? 0) >= SIGNATURE_CAP, truncated: check.baseline_complete === false };
+}
+// The candidate's list, read with the same failureSignatureList the core judges by; a run without a log has none.
+function candidateFactsOf(row) {
+  if (!row.log) return { capped: false, truncated: false };
+  return { capped: failureSignatureList(row.log).capped, truncated: failureEvidence(row.log).truncated };
+}
+// Every return of applyDeltaCore (the table test has a case per return):
+//   A1 no baseline_sigs (ordinary check, or a delta check whose baseline is unavailable)
+//   A2 exit 0, not timed out
+//   A3 timed out, or no failure signature in the log
+//   A4 judgeDelta refused
+//   A5 judged: delta_ok and new_sigs
+function applyDeltaCore(check, row) {
   const { baseline_sigs: baseline, ...rest } = check;
   if (!Array.isArray(baseline)) return { ...rest, ...row };
   const base = { ...rest, ...row, baseline_count: baseline.length };
-  if (row.exit === 0 || row.timed_out || !row.log) return base;
-  const sigs = failureSignatures(row.log);
-  if (!sigs.length) return base;
+  if (row.exit === 0 && !row.timed_out) return base;
+  const list = row.log ? failureSignatureList(row.log) : { sigs: [], capped: false, recognized: false };
+  if (row.timed_out || !list.sigs.length) return base;
   const evidence = failureEvidence(row.log);
-  if (!evidence.complete || evidence.infrastructure_failure || check.baseline_complete === false || row.environment?.dependencies?.traversal_complete === false || (check.baseline_environment && row.environment?.fingerprint !== check.baseline_environment)) return { ...base, delta_incomplete: true };
-  const new_sigs = signatureDelta(baseline, sigs);
-  return { ...base, delta_ok: new_sigs.length === 0, new_sigs };
+  // A baseline row of an older tracker carries its full fingerprint and no kind; a newer one carries the fingerprint
+  // without dependency files and kind "toolchain". Compare like with like.
+  const environment = check.baseline_environment ? (check.baseline_environment_kind === "toolchain" ? row.environment?.toolchain_fingerprint : row.environment?.fingerprint) ?? null : null;
+  const judged = judgeDelta(
+    { sigs: baseline, ...baselineFactsOf(check), environment: check.baseline_environment || null, comparator: COMPARATOR_VERSION },
+    // `truncated` here is today's whole completeness rule (the evidence marker, an empty failure-line set, a partial
+    // dependency traversal), so every refusal but the cap keeps the result it had before judgeDelta existed.
+    { exit: row.exit, killed: false, sigs: list.sigs, capped: list.capped, truncated: !evidence.complete || row.environment?.dependencies?.traversal_complete === false, recognized: list.recognized, infrastructure_failure: !!evidence.infrastructure_failure, non_run: null, environment, comparator: COMPARATOR_VERSION },
+  );
+  if (judged.refused) return { ...base, delta_incomplete: true };
+  return { ...base, delta_ok: judged.ok, new_sigs: judged.new_sigs };
+}
+
+// ---- the comparator: one observation format, one classification, one delta rule, a policy per stage
+// Bumped whenever the signature matcher or the delta rule changes meaning: a baseline recorded under another version is
+// never compared with a candidate under this one.
+export const COMPARATOR_VERSION = 1;
+
+const DIFF_MARKER = /(?:output|diagnostics?).*(?:truncated|omitted)|maxBuffer/i;
+// One record per run of a Verification command, host or container. `output` is the whole text (stdout and stderr) the
+// run printed; `stderr` is stderr alone, used for the infrastructure check of an exit-0 run. Pure: text in, record out.
+//   -> {exit, killed, sigs, capped, truncated, recognized, infrastructure_failure, non_run, environment, comparator}
+export function observationOf({ exit, killed = false, timed_out = false, output = "", stderr = null, environment = null } = {}) {
+  const text = String(output ?? "");
+  const oversize = Buffer.byteLength(text) > 8 * 1024 * 1024;
+  const list = oversize ? { sigs: [], capped: false, recognized: false } : capList(signaturesOfText(text));
+  const infrastructure_failure = exit === 0 ? (stderr == null ? false : infrastructureFailure(String(stderr))) : infrastructureFailure(text);
+  return {
+    exit, killed: !!(killed || timed_out), sigs: list.sigs, capped: list.capped, truncated: oversize || DIFF_MARKER.test(text),
+    recognized: list.recognized, infrastructure_failure, non_run: nonRunReason(text), environment, comparator: COMPARATOR_VERSION,
+  };
+}
+
+// -> "execution-error" | "not-executed" | "passed" | "recognized-failure", checked in this order. Truncation alone never
+// makes a log an execution error: a capped or cut list stays a recognized failure and judgeDelta refuses it credit.
+export function classifyObservation(obs) {
+  if (obs.killed || obs.timed_out || obs.exit === 126 || obs.exit === 127 || obs.infrastructure_failure) return "execution-error";
+  if (obs.non_run) return "not-executed";
+  if (obs.exit === 0) return "passed";
+  if (obs.recognized) return "recognized-failure";
+  return "execution-error";
+}
+
+// The delta rule, for host and container alike. `baseline` is {sigs, capped, truncated, environment, comparator} plus,
+// when the caller found its stored digest no longer matches its content, `changed: true`.
+//   -> {ok: true, new_sigs: []} | {ok: false, new_sigs: [...]} | {ok: false, refused: <named reason>}
+// The one incompleteness rule every verdict reports, whatever branch decided it: a capped list on either side may hide a
+// failure past the cut, a truncated one (a log that says it was cut) proves nothing. -> the named reason, or null.
+function incompleteness(baseline, obs) {
+  if (baseline?.capped || obs?.capped) return "signature list capped";
+  if (baseline?.truncated || obs?.truncated) return "evidence incomplete";
+  return null;
+}
+
+// The wrapper reads the facts (a baseline of 200 signatures can only be capped), the core decides, and a result that is
+// not ok names the incompleteness beside whatever refusal or count the core returned.
+export function judgeDelta(baseline, obs) {
+  const b = withBaselineCap(baseline);
+  const incomplete = incompleteness(b, obs);
+  const judged = judgeDeltaCore(b, obs);
+  return incomplete && !judged.ok && judged.refused !== incomplete ? { ...judged, incomplete } : judged;
+}
+const withBaselineCap = (baseline) => (baseline ? { ...baseline, capped: baseline.capped === true || (baseline.sigs?.length ?? 0) >= SIGNATURE_CAP } : baseline);
+// Every return of judgeDeltaCore (the table test has a case per return):
+//   J1 no baseline  J2 baseline changed  J3 signature list capped  J4 evidence incomplete  J5 comparator changed
+//   J6 environment changed  J7 not a recognized failure  J8 the multiset delta
+function judgeDeltaCore(baseline, obs) {
+  if (!baseline) return { ok: false, refused: "no baseline" };
+  if (baseline.changed === true) return { ok: false, refused: "baseline changed" };
+  if (baseline.capped || obs.capped) return { ok: false, refused: "signature list capped" };
+  if (baseline.truncated || obs.truncated) return { ok: false, refused: "evidence incomplete" };
+  // A baseline written before the comparator was versioned has no comparator; its caller decides how to judge it.
+  if (baseline.comparator !== undefined && baseline.comparator !== obs.comparator) return { ok: false, refused: "comparator changed" };
+  if ((baseline.environment ?? null) !== (obs.environment ?? null)) return { ok: false, refused: "environment changed" };
+  if (classifyObservation(obs) !== "recognized-failure") return { ok: false, refused: "not a recognized failure" };
+  const new_sigs = signatureDelta(baseline.sigs ?? [], obs.sigs ?? []);
+  return { ok: new_sigs.length === 0, new_sigs };
+}
+
+// Preflight: what a probe on the base says about one Verification command.
+export function preflightDisposition(obs) {
+  const cls = classifyObservation(obs);
+  if (cls === "passed") return "ready";
+  if (cls === "recognized-failure") return "baseline-captured";
+  return "blocked";
+}
+
+const classReason = (cls, obs) => (cls === "not-executed" && typeof obs.non_run === "string" ? `${cls}: ${obs.non_run}` : obs.exit === 126 || obs.exit === 127 ? `${cls}: exit ${obs.exit}` : cls);
+// Integration and completion. `strategy` is "baseline-delta" (an obligation active at creation) or "absolute" (one
+// that was deferred). -> {verdict: "verified"|"failed"|"blocked", reason, observation_class, new_sigs?, refused?}
+// Every verdict but `verified` names a capped or truncated list on either side in its reason, whatever branch decided it.
+export function gateVerdict(strategy, baseline, obs) {
+  const b = withBaselineCap(baseline);
+  const incomplete = incompleteness(b, obs);
+  const result = gateVerdictCore(strategy, b, obs);
+  if (!incomplete || result.verdict === "verified") return result;
+  return { ...result, incomplete, reason: result.reason.includes(incomplete) ? result.reason : `${result.reason} (${incomplete})` };
+}
+// Every return of gateVerdictCore (the table test has a case per return):
+//   G1 passed  G2 not a recognized failure (blocked)  G3 judgeDelta refused  G4 pre-existing only  G5 new failures
+//   G6 absolute: every signature is new
+function gateVerdictCore(strategy, baseline, obs) {
+  const observation_class = classifyObservation(obs);
+  if (observation_class === "passed") return { verdict: "verified", reason: "passed", observation_class };
+  if (observation_class !== "recognized-failure") return { verdict: "blocked", reason: classReason(observation_class, obs), observation_class };
+  if (strategy === "baseline-delta") {
+    const judged = judgeDelta(baseline, obs);
+    if (judged.refused) return { verdict: "failed", reason: judged.refused, refused: judged.refused, observation_class };
+    if (judged.ok) return { verdict: "verified", reason: "pre-existing failures only", new_sigs: [], observation_class };
+    return { verdict: "failed", reason: `new failures: ${judged.new_sigs.length}`, new_sigs: judged.new_sigs, observation_class };
+  }
+  // A capped list holds only the first SIGNATURE_CAP failures: the count is a floor, and gateVerdict's reason says so.
+  const new_sigs = [...(obs.sigs ?? [])];
+  return { verdict: "failed", reason: `new failures: ${new_sigs.length}`, new_sigs, observation_class };
 }
 
 // ---- non-run: did the check run a test, or could it not run?
@@ -247,7 +403,12 @@ export function environmentReceipt(cwd, pathEnv = process.env.PATH, setupCommand
     toolchainCache.set(key, toolchain);
   }
   const value = { toolchain, executables: identities, dependencies: fingerprints, path_env: pathEnv, setup_commands: setupCommands };
-  return { ...value, fingerprint: crypto.createHash("sha256").update(JSON.stringify(value)).digest("hex") };
+  // The fingerprint delta compares (spec D21): toolchain versions, executables, PATH and setup commands, never tracked
+  // dependency files (lockfiles, manifests and the install receipts beside them), which are source. The toolchain
+  // version files stay in it.
+  const versionFiles = Object.fromEntries([".tool-versions", ".node-version"].filter((n) => Object.hasOwn(fingerprints, n)).map((n) => [n, fingerprints[n]]));
+  const toolchainValue = { toolchain, executables: identities, version_files: versionFiles, path_env: pathEnv, setup_commands: setupCommands };
+  return { ...value, fingerprint: crypto.createHash("sha256").update(JSON.stringify(value)).digest("hex"), toolchain_fingerprint: crypto.createHash("sha256").update(JSON.stringify(toolchainValue)).digest("hex") };
 }
 
 // A test runner named as a word of a command (wrappers such as env, npx --no-install or pnpm dlx included), except in a
