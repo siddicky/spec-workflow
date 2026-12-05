@@ -232,7 +232,7 @@ try {
       "## Reproductions (only with a PARTIAL or NOT-FIXED verdict)",
       "REPRO R-1: <one line: the behaviour that is wrong>",
       "FILE: <new test file path, relative to the repo root>",
-      "CMD: <full command that runs only this file, from the repo root>",
+      "CMD: <full command that runs only this file, from the repo root: copy the runner invocation from the step's own check commands and put this file in place of theirs>",
       "followed by ONE fenced code block holding the complete test file.",
       "- A new file: never a path that already exists at this commit.",
       "- Use the repo's existing test framework and its test directory and file-name conventions, so its runner finds the file.",
