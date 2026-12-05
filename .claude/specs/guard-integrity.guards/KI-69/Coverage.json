@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "repos": {
-    "repo": { "synced": "e5c5731c9bbb1f3ab6b3f9bda57b9a03d219ffab" }
+    "repo": { "synced": "4e6ce2fc58083927104b0aee94af86bb684e69be" }
   },
   "items": [
     { "repo": "repo", "path": "plugins/spec-workflow/skills/spec-guard/scripts/guard-record.mjs", "symbol": "writeAtomic", "definition": "^function writeAtomic\\(file, text\\) \\{$", "lines": [89, 98] },
