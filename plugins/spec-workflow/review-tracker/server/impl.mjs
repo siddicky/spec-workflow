@@ -297,15 +297,31 @@ function itemOf(inline) {
   return { text: text.replaceAll(LONE_CR, "\r").trim(), spans: spans.map((sp) => sp.trim()).filter(Boolean), after };
 }
 const AFTER_STEPS_RE = /^\s*,?\s*after\s+((?:steps?\s*)?\d+(?:\s*(?:,|and)\s*(?:steps?\s*)?\d+)*)/i;
-// Every list item (bullet or ordered, nested too) among tokens[from, to), in document order.
-function listItems(tokens, from = 0, to = tokens.length) {
+// Plan syntax is not Markdown: a leading `[alias]` repo tag or `[manual:<id>]` marker is read from the item's own source
+// lines, never from markdown-it's inline rendering, which turns `[api]` into a link (and drops its brackets) when the
+// document also has an `[api]: ...` reference definition (review R-7). `source` is the item's first paragraph as written
+// (hidden regions already cut, see markdownOf): the list marker and any "> " container prefix removed, lines joined by a space.
+function itemSource(inline, visible) {
+  const [start, end] = inline.map ?? [];
+  if (start === undefined || !visible) return null;
+  return visible.slice(start, end)
+    .map((l, k) => (k === 0 ? l.replace(/^[\s>]*(?:[-+*]|\d{1,9}[.)])(?=\s|$)/, "") : l).replace(/^[\s>]*/, "").trim())
+    .filter(Boolean).join(" ").replaceAll(LONE_CR, "\r").trim();
+}
+// Every list item (bullet or ordered, nested too) among tokens[from, to), in document order. `visible`: the lines the
+// tokens were parsed from, hidden regions cut (markdownOf), for each item's `source`.
+function listItems(tokens, from = 0, to = tokens.length, visible = null) {
   const out = [];
   for (let i = from; i < to; i++) {
     if (tokens[i].type !== "list_item_open") continue;
-    if (tokens[i + 1]?.type === "paragraph_open" && tokens[i + 2]?.type === "inline") out.push(itemOf(tokens[i + 2]));
+    if (tokens[i + 1]?.type === "paragraph_open" && tokens[i + 2]?.type === "inline") {
+      const item = itemOf(tokens[i + 2]);
+      out.push({ ...item, source: itemSource(tokens[i + 2], visible) ?? item.text });
+    }
   }
   return out;
 }
+const itemsOf = (lines) => { const md = markdownOf(lines ?? []); return listItems(md.tokens, 0, md.tokens.length, md.visible); };
 const BUILDS_RE = /^builds\s+on\s*:\s*([^\n]*)$/i;
 // the only value of "Builds on:" that is not a backticked path
 const NOTHING_NEW_RE = /^nothing \(new\)\.?$/i;
@@ -380,7 +396,7 @@ function sections(text) {
   heads.forEach((i, k) => {
     const next = heads[k + 1];
     const sec = visible.slice(tokens[i].map[1], next === undefined ? lines.length : tokens[next].map[0]);
-    Object.defineProperty(sec, "items", { value: listItems(tokens, i + 3, next ?? tokens.length) });
+    Object.defineProperty(sec, "items", { value: listItems(tokens, i + 3, next ?? tokens.length, visible) });
     out[tokens[i + 1].content.replaceAll(LONE_CR, "\r").trim().toLowerCase()] = sec;
   });
   return out;
@@ -779,7 +795,7 @@ const PLAIN_REL = (p) => Boolean(p) && !p.startsWith("/") && !p.includes("\0") &
 export function parsePropertyFiles(lines) {
   const byPin = new Map();
   const problems = [];
-  for (const { text: b } of lines?.items ?? listItems(markdownOf(lines ?? []).tokens)) {
+  for (const { text: b } of lines?.items ?? itemsOf(lines)) {
     const m = b.match(/^[*_`\s]*(P-\d+\.\d+)[*_`]*\s+`([^`]+)`\s+(?:sha256:([0-9a-fA-F]{64})|(unbound))\s*$/i);
     if (!m) {
       problems.push(`"## Property files": "${b.slice(0, 100)}" is not \`P-<ac>.<n> \`path\` sha256:<64 hex>\` or \`... unbound\``);
@@ -850,7 +866,7 @@ export function planRepos(text) {
   if (!lines) return null;
   const aliases = [];
   const problems = [];
-  for (const { text: b } of lines.items ?? listItems(markdownOf(lines).tokens)) {
+  for (const { text: b } of lines.items ?? itemsOf(lines)) {
     const a = b.replace(/\*/g, "").trim().replace(/^`([^`]+)`.*$/, "$1").split(/[\s:—–,]+/)[0];
     if (!ALIAS_RE.test(a)) problems.push(`"## Repos": "${b.slice(0, 60)}" does not start with a repo alias (letters, digits, . _ -)`);
     else if (aliases.includes(a)) problems.push(`"## Repos": ${a} is listed twice`);
@@ -1184,15 +1200,16 @@ export function parsePlan(text, pathEnv, repo, ws = null, base = null) {
   const verification = [];
   const verificationObligations = [];
   const manualVerification = [];
-  for (const { text: b, spans, after } of sectionByPrefix(secs, (k) => k.startsWith("verification"))?.items ?? []) {
-    if (b.startsWith("[manual:")) {
-      const marker = /^\[(manual:[a-zA-Z0-9_-]{1,100})\]\s+\S/.exec(b);
+  for (const { text: b, source, spans, after } of sectionByPrefix(secs, (k) => k.startsWith("verification"))?.items ?? []) {
+    // the [manual:<id>] marker and the [alias] tag are plan syntax, read from the item as written (itemSource)
+    if (source.startsWith("[manual:")) {
+      const marker = /^\[(manual:[a-zA-Z0-9_-]{1,100})\]\s+\S/.exec(source);
       if (!marker) problems.push(`invalid manual Verification bullet: ${b}`);
       else if (manualVerification.includes(marker[1])) problems.push(`duplicate manual Verification claim: ${marker[1]}`);
       else manualVerification.push(marker[1]);
       continue;
     }
-    const home = homeOf("Verification", b, []);
+    const home = homeOf("Verification", source, []);
     if (!usable(home) || !spans.length) continue; // a prose-only bullet is not an obligation
     const { check: c } = pickCheck(spans, pathEnv, pathOf(home), commandCache);
     const o = verificationObligation({ bullet: b, spans, after, check: c, home: aliases && home, where: pathOf(home), commit: aliases ? (base?.[home] ?? null) : base, steps, stepNums, problems });
