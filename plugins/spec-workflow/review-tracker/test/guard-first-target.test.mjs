@@ -1,11 +1,26 @@
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
+import { realpathSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import test from "node:test";
+import testRunner from "node:test";
 import assert from "node:assert/strict";
 
 import { readCoverage, coverageState } from "../../skills/spec-guard/scripts/guard-maintain.mjs";
+
+// the mirrors helper below is exported to guard-first-target-mirror-validation.test.mjs;
+// importing this file must not re-run the pins, so they register only when the
+// runner loaded this file as the entry. realpath on both sides: temp copies can
+// live behind a symlink (/tmp), and node records import.meta.url through it.
+const entryOf = (p) => {
+  try {
+    return p === undefined ? null : realpathSync(path.resolve(p));
+  } catch {
+    return null;
+  }
+};
+const asEntry = entryOf(process.argv[1]) === entryOf(fileURLToPath(import.meta.url));
+const test = asEntry ? testRunner : () => {};
 
 // the fs-only pins must hold without git history, so root comes from this
 // file's own location (test/ is five levels below the repo root), not from git
@@ -13,7 +28,7 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, "..", "..", "..", "..");
 const guardDir = path.join(root, ".claude", "specs", "guard-integrity.guards", "KI-69");
 const kiFile = path.join(root, ".claude", "specs", "guard-integrity.known-issues.md");
-const recorderPath = ["plugins", "spec-workflow", "skills", "spec-guard", "scripts", "guard-record.mjs"].join("/");
+export const recorderPath = ["plugins", "spec-workflow", "skills", "spec-guard", "scripts", "guard-record.mjs"].join("/");
 const modelRelPath = [".claude", "specs", "guard-integrity.guards", "KI-69", "Publication.tla"].join("/");
 const guardFiles = ["Publication.tla", "Rules.tla", "Normal.cfg", "Broken.cfg", "Property.md", "Coverage.json", "Review.md"];
 const actions = [
@@ -81,6 +96,33 @@ function tlaDefs(text) {
   }
   if (name !== null) out.set(name, buf.join("\n"));
   return out;
+}
+
+// one finding per defect; empty means every definition that Next uses carries
+// its own well-formed mirrors citation in its own block. Citations are never
+// collected across the file: that would let one action's valid line cover
+// another action's malformed or missing one.
+export function actionMirrorFindings(pubText, bodyLines) {
+  const defs = tlaDefs(pubText);
+  const next = defs.get("Next");
+  if (!next) return ["Publication.tla does not define Next"];
+  const problems = [];
+  const used = [...defs.keys()].filter((n) => n !== "Next" && new RegExp(`\\b${n}\\b`).test(next));
+  for (const name of used) {
+    const block = defs.get(name);
+    const found = [...block.matchAll(/\\\* mirrors: ([^\s:]+):(\d+) "([^"]+)"/g)];
+    if (found.length === 0) {
+      problems.push(block.includes("mirrors") ? `${name} carries a malformed mirrors comment` : `${name} carries no mirrors comment`);
+      continue;
+    }
+    for (const [, mirrorPath, lineNo, anchor] of found) {
+      if (mirrorPath !== recorderPath) problems.push(`${name}: mirrors path ${mirrorPath} is not the recorder`);
+      const line = bodyLines[Number(lineNo) - 1];
+      if (line === undefined) problems.push(`${name}: the recorder has no line ${lineNo} at the bound commit`);
+      else if (!line.includes(anchor)) problems.push(`${name}: recorder line ${lineNo} does not contain the anchor ${anchor}`);
+    }
+  }
+  return problems;
 }
 
 function boundCommit() {
@@ -199,15 +241,9 @@ test("P-8.3 registry validates at the bound commit with exact ranges", () => {
 test("P-8.4 mirrors citations hold at the bound commit", () => {
   const bound = boundCommit();
   const pub = fs.readFileSync(path.join(guardDir, "Publication.tla"), "utf8");
-  const mirrors = [...pub.matchAll(/\\\* mirrors: ([^\s:]+):(\d+) "([^"]+)"/g)];
-  assert.ok(mirrors.length >= actions.length, `expected at least ${actions.length} mirrors comments, found ${mirrors.length}`);
   const bodyLines = showAt(bound, recorderPath).split("\n");
-  for (const [, mirrorPath, lineNo, anchor] of mirrors) {
-    assert.equal(mirrorPath, recorderPath, `mirrors path ${mirrorPath} is not the recorder`);
-    const line = bodyLines[Number(lineNo) - 1];
-    assert.ok(line !== undefined, `the recorder has no line ${lineNo} at the bound commit`);
-    assert.ok(line.includes(anchor), `recorder line ${lineNo} does not contain the anchor ${anchor}`);
-  }
+  const problems = actionMirrorFindings(pub, bodyLines);
+  assert.equal(problems.length, 0, problems.join("; "));
 });
 
 test("P-8.5 review notes present", () => {
