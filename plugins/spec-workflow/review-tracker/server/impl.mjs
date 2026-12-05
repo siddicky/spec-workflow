@@ -1057,7 +1057,7 @@ export function parsePlan(text, pathEnv, repo, ws = null, base = null) {
   });
   const mergeChecks = acs.filter((a) => !a.local && a.check).map((a) => ({ ac: a.ac, ...a.check }));
   const verification = [];
-  const skippedVerification = [];
+  const verificationObligations = [];
   const manualVerification = [];
   for (const b of parseBullets(sectionByPrefix(secs, (k) => k.startsWith("verification")) ?? [])) {
     if (b.startsWith("[manual:")) {
@@ -1068,16 +1068,16 @@ export function parsePlan(text, pathEnv, repo, ws = null, base = null) {
       continue;
     }
     const home = homeOf("Verification", b, []);
-    if (!usable(home)) continue;
+    if (!usable(home) || !spansOf(b).length) continue; // a prose-only bullet is not an obligation
     const { check: c } = pickCheck(b, pathEnv, pathOf(home), commandCache);
-    if (c) verification.push({ cmd: withRepo(aliases && home, c) });
-    else skippedVerification.push(b.slice(0, 140));
+    const o = verificationObligation({ bullet: b, check: c, home: aliases && home, where: pathOf(home), commit: aliases ? (base?.[home] ?? null) : base, steps, stepNums, problems });
+    verificationObligations.push(o); if (o.state === "active" && c) verification.push({ cmd: o.cmd }); // merges run what they ran before
   }
   // Protected paths: files no lane may change unless its step names them (golden fixtures, oracles,
   // characterization data). Backticked globs under "## Protected paths".
   const protectedPaths = [];
   for (const line of sectionByPrefix(secs, (k) => k.startsWith("protected")) ?? []) for (const g of spansOf(line)) protectedPaths.push(tagGlob(line, g));
-  return { tasks, acs, mergeChecks, verification, skippedVerification, manualVerification, problems, warnings, protectedPaths, testPaths, pins, maxStep: Math.max(0, ...stepNums), repos: aliases };
+  return { tasks, acs, mergeChecks, verification, verificationObligations, skippedVerification: [], manualVerification, problems, warnings, protectedPaths, testPaths, pins, maxStep: Math.max(0, ...stepNums), repos: aliases };
 }
 
 // ---------- protected paths and tamper rules ----------
@@ -2618,7 +2618,7 @@ export function registerImplTools(tools, H) {
     tasks: s.tasks.map((t) => ({ id: t.id, title: t.title, plan_step: t.plan_step, status: t.status, depends_on: t.depends_on ?? [], ac_refs: t.ac_refs, local_checks: t.local_checks, attest_only: t.attest_only, ...(t.resolution ? { resolution: t.resolution } : {}) })),
     merge_checks: s.merge_checks,
     verification: s.verification,
-    skipped_verification: s.skipped_verification,
+    ...(s.skipped_verification ? { skipped_verification: s.skipped_verification } : {}), verification_obligations: obligationsView(s), // an old run's skipped bullets; a new run's obligations
     setup_cmds: multi(s) ? null : (s.setup_cmds ?? []),
     qa_mcp_servers: Object.keys(s.qa_mcp_servers ?? {}),
     gate_lanes: gateRoster(s).map((g) => `${g.lane}:${g.role}${g.effort ? `@${g.effort}` : ""}`),
@@ -2981,10 +2981,10 @@ export function registerImplTools(tools, H) {
   };
 
   // every claim a build must prove (PD-6): each acceptance criterion, pin and Verification command, and each plan step with no criterion
-  const requiredClaims = (parsed) => [
-    ...Orb.runtimeClaims(parsed.acs, [...parsed.acs, ...parsed.verification]),
+  const requiredClaims = (parsed) => [...new Set([
+    ...Orb.runtimeClaims(parsed.acs, [...parsed.acs, ...parsed.verification]), ...(parsed.verificationObligations ?? []).map((o) => o.claim), // whatever its state
     ...parsed.tasks.filter((t) => t.source === "plan" && !parsed.acs.some((a) => a.steps.includes(Number(t.plan_step)))).map((t) => t.id),
-  ];
+  ])];
 
   function runtimeProblems(runtime, requireCoverage, parsed, reasons = null, strict = false, ceiling) {
     const problems = [];
@@ -3018,10 +3018,10 @@ export function registerImplTools(tools, H) {
     if (requireCoverage && (runtime || strict)) {
       const checks = runtime?.checks ?? {};
       const manual = runtime?.manual_checks ?? {};
-      for (const bullet of parsed.skippedVerification) {
-        if (bullet.includes("`")) problems.push(`Verification command is not runnable on path_env: ${bullet}`);
-      }
-      const commands = new Map(parsed.verification.map(({ cmd }) => [Orb.commandClaim(cmd), cmd]));
+      for (const bullet of parsed.skippedVerification ?? []) if (bullet.includes("`")) problems.push(`Verification command is not runnable on path_env: ${bullet}`); // an old run's
+      const runnable = new Set(parsed.verification.map(({ cmd }) => cmd)); // a new run refuses an active bullet whose program does not resolve; a deferred or blocked one waits
+      for (const o of parsed.verificationObligations ?? []) if (o.state === "active" && !runnable.has(o.cmd)) problems.push(`Verification command is not runnable on path_env: ${o.bullet}`);
+      const commands = new Map([...(parsed.verificationObligations ?? []), ...parsed.verification].map(({ cmd }) => [Orb.commandClaim(cmd), cmd]));
       for (const claim of requiredClaims(parsed)) {
         if (!Object.hasOwn(checks, claim) && !Object.hasOwn(manual, claim) && !(reasons && Object.hasOwn(reasons, claim)))
           problems.push(`runtime check missing for ${claim}${commands.has(claim) ? " (" + commands.get(claim) + ")" : ""}`);
@@ -3149,7 +3149,7 @@ export function registerImplTools(tools, H) {
     for (const setting of ["review_policy", "review_boundary_interval"]) if (params[setting] !== undefined && params[setting] !== (s[setting] ?? (setting === "review_policy" ? "standard" : 2))) throw new ToolError(`${setting} cannot change on resume`);
     const problems = runtimeProblems(s.runtime, cfg.requireRuntimeCoverage, {
       tasks: s.tasks, acs: s.acs, verification: s.verification,
-      skippedVerification: s.skipped_verification ?? [], manualVerification: s.manual_verification ?? [],
+      skippedVerification: s.skipped_verification ?? [], manualVerification: s.manual_verification ?? [], verificationObligations: s.verification_obligations ?? [],
     }, isObject(s.proof_reasons) ? s.proof_reasons : null, s.rules === 2, s.claim_check_ceiling_sec);
     if (problems.length) throw new ToolError(problems.join("\n"));
   }
@@ -3284,7 +3284,7 @@ export function registerImplTools(tools, H) {
         acs: parsed.acs,
         merge_checks: parsed.mergeChecks,
         verification: parsed.verification,
-        skipped_verification: parsed.skippedVerification,
+        verification_obligations: parsed.verificationObligations,
         manual_verification: parsed.manualVerification,
         warnings,
         tasks: parsed.tasks,
@@ -3625,7 +3625,7 @@ export function registerImplTools(tools, H) {
           acs: parsed.acs,
           merge_checks: parsed.mergeChecks,
           verification: parsed.verification,
-          skipped_verification: parsed.skippedVerification,
+          verification_obligations: parsed.verificationObligations,
           manual_verification: parsed.manualVerification,
           ...rulesFields(cfg, repos),
           ...(cfg.proposalGate ? { proposal_gate: 1 } : {}),
@@ -7099,6 +7099,9 @@ export function registerImplTools(tools, H) {
         ...(multi(s) ? { workspace: s.workspace, repos: Object.fromEntries(repoIds(s).map((id) => [id, { path: repoPath(s, id), integration_branch: repoOf(s, id).integration_branch, integration_head: integrationHeadOrNull(s, id) }])) } : {}),
         gate_run_id: s.gate_run_id,
         ...rulesView(s),
+        // every Verification bullet and its disposition (an old run lists none; its skipped bullets stay in skipped_verification)
+        verification_obligations: obligationsView(s),
+        ...(s.skipped_verification?.length ? { skipped_verification: s.skipped_verification } : {}),
         ...(s.runtime ? { runtime_claims: needsReceipt(s, [...Orb.runtimeClaims(s.acs, [...s.acs, ...s.verification]), ...(s.manual_verification ?? [])]), runtime_verification: Object.fromEntries(s.verification.map(({ cmd }) => [Orb.commandClaim(cmd), cmd])), runtime_manual_checks: s.runtime.manual_checks ?? {}, runtime_evidence: curWave(s)?.merge?.runtime_evidence ?? {} } : {}),
         test_edit_review: testEditReview(),
         plan_defects: s.plan_defects ?? [],
@@ -7775,4 +7778,81 @@ export function registerImplTools(tools, H) {
     },
   };
   return { implRuntimeTarget, startDeployment };
+}
+
+// ---------- Verification obligations (preflight-lifecycle step 2) ----------
+// parsePlan turns every non-manual Verification bullet with a backticked span into one obligation
+// {claim, cmd, bullet, state: "active"|"deferred"|"blocked", waiting_on, named_paths, reason?}. `cmd` is the span pickCheck
+// chose, else the first span, repo-qualified as `verification` stores it; `claim = commandClaim(cmd)` in every state, so
+// activation never changes it (D14). The producer of a missing named path comes from the steps' `Files:` lines (D8): one
+// step defers on it, several are a plan problem, none blocks. An `after step N[, step M]` suffix adds prerequisites (D9).
+function verificationObligation({ bullet, check, home, where, commit, steps, stepNums, problems }) {
+  const span = check ?? spansOf(bullet)[0];
+  const cmd = withRepo(home, span);
+  // a multi-repo plan resolves named paths in the bullet's own repo: only that repo's steps produce them
+  const ownSteps = steps.filter((st) => !home || st.repo === home);
+  const namedPaths = namedPathsOf(span, new Set(ownSteps.flatMap((st) => st.files_line ?? [])));
+  const waiting = new Set();
+  let reason = null;
+  for (const p of namedPaths) {
+    if (!pathMissing(where, commit, p)) continue;
+    const producers = ownSteps.filter((st) => (st.files_line ?? []).includes(p));
+    if (producers.length > 1) problems.push(`Verification \`${span}\`: ${p} is missing and declared by several steps (${producers.map((st) => `T-${st.n}`).join(", ")}); one step must produce it`);
+    else if (producers.length === 1) waiting.add(producers[0].n);
+    else reason ??= `no declared producer for ${p}`;
+  }
+  const after = afterStepsOf(bullet);
+  if (after) {
+    const unknown = after.filter((n) => !stepNums.has(n));
+    if (unknown.length) problems.push(`Verification \`${span}\`: "after step ${unknown.join(", ")}" names step(s) not found in Steps`);
+    for (const n of after) if (stepNums.has(n)) waiting.add(n);
+  }
+  const state = reason ? "blocked" : waiting.size ? "deferred" : "active";
+  return {
+    claim: Orb.commandClaim(cmd), cmd, bullet: bullet.slice(0, 140), state,
+    waiting_on: [...waiting].sort((x, y) => x - y).map((n) => `T-${n}`),
+    named_paths: namedPaths,
+    ...(reason ? { reason } : {}),
+  };
+}
+
+// The paths a Verification command names: for its first simple command only (text before any &&, ||, ; or |; none when it
+// starts with `cd`), the program token when it is a relative, unquoted path with no $, backtick or glob character, and each
+// operand that exactly equals a path some step's `Files:` declares. An operand no step declares is never a named path,
+// whatever its shape: it may be an output. A leading "./" is dropped.
+export function namedPathsOf(span, declared) {
+  const first = String(span ?? "").replace(/^!\s*/, "").split(/&&|\|\||;|\|/)[0];
+  const tokens = first.trim().split(/\s+/).filter(Boolean);
+  while (tokens.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[0])) tokens.shift(); // leading VAR=value
+  if (!tokens.length || tokens[0] === "cd") return [];
+  const bare = (t) => t.replace(/^\.\//, "");
+  const [prog, ...operands] = tokens;
+  const out = [];
+  if (prog.includes("/") && !prog.startsWith("/") && !prog.startsWith("~") && !/["']/.test(prog) && !/[$`*?[{]/.test(prog)) out.push(bare(prog));
+  for (const op of operands) if (declared.has(bare(op)) && !out.includes(bare(op))) out.push(bare(op));
+  return out;
+}
+
+// A named path is missing when it is absent from the base commit's tree and from the checkout's working tree, and git does
+// not ignore it: an ignored path such as node_modules/.bin/eslint is installed by setup, never missing (review F-045).
+function pathMissing(dir, commit, p) {
+  if (!dir) return false;
+  if (commit) {
+    const r = spawnSync("git", ["-C", dir, "ls-tree", "-z", "--full-tree", commit, "--", p], { encoding: "utf8", env: { ...process.env, GIT_LITERAL_PATHSPECS: "1" } });
+    if (r.status === 0 && r.stdout.split("\0").some((e) => e.includes("\t") && e.slice(e.indexOf("\t") + 1) === p)) return false;
+  }
+  if (fs.existsSync(path.join(dir, p))) return false;
+  return spawnSync("git", ["-C", dir, "check-ignore", "-q", "--no-index", "--", p]).status !== 0;
+}
+
+// `after step N[, step M]` after a backticked command -> the step numbers it names; null when the bullet has no suffix
+function afterStepsOf(bullet) {
+  const m = /`\s*,?\s*after\s+((?:steps?\s*)?\d+(?:\s*(?:,|and)\s*(?:steps?\s*)?\d+)*)/i.exec(bullet);
+  return m ? parseStepRefs(m[1].replace(/steps?/gi, " ")) : null;
+}
+
+// impl_status's view of the stored obligations: stored state -> disposition (step 7 derives it from landings and receipts)
+const OBLIGATION_DISPOSITION = { active: "pending", deferred: "deferred", blocked: "blocked" };
+function obligationsView(s) {
+  return (s.verification_obligations ?? []).map((o) => ({ ...o, disposition: OBLIGATION_DISPOSITION[o.state] ?? "blocked" }));
 }
