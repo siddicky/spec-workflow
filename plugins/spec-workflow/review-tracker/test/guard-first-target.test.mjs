@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { readCoverage, coverageState } from "../../../skills/spec-guard/scripts/guard-maintain.mjs";
+import { readCoverage, coverageState } from "../../skills/spec-guard/scripts/guard-maintain.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = (() => {

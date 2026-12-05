@@ -108,7 +108,7 @@ ReleaseLock(r) ==
   /\ lock' = "none"
   /\ phase' = [phase EXCEPT ![r] = "finished"]
   /\ UNCHANGED <<attempts, section, status, witnessed>>
-  \* mirrors: plugins/spec-workflow/skills/spec-guard/scripts/guard-record.mjs:2099 "releaseLock(lockFile, holder);"
+  \* mirrors: plugins/spec-workflow/skills/spec-guard/scripts/guard-record.mjs:2097 "releaseLock(lockFile, holder);"
 
 \* A recorder stops at any point after taking the lock. One crash in all: no
 \* recorder is crashed yet. A stop in the persist-to-publish window leaves the
