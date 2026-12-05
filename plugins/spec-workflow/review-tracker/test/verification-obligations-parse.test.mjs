@@ -215,8 +215,8 @@ test("a multi-repo plan resolves a named path and its producers in the bullet's 
   assert.deepEqual(onWeb.waiting_on, ["T-2"]);
 });
 
-// Named-path inference reads the first simple command as POSIX sh words: only a word with no quoted or escaped part and no
-// $, backtick or glob character names a path; the program word must also contain "/" and not be absolute or ~-prefixed,
+// Named-path inference reads the first simple command through the shell parser: only a word with no quoted or escaped part,
+// no expansion and no glob character names a path, and a line the parser cannot read names nothing; the program word must also contain "/" and not be absolute or ~-prefixed,
 // and an operand must equal a declared `Files:` path. Quoted text is never inspected.
 test("named paths come only from literal shell words of the first simple command", () => {
   const declared = new Set(["check.sh", "lib/a.js", "test/*.test.mjs", "scripts/x/check.sh"]);
@@ -234,6 +234,15 @@ test("named paths come only from literal shell words of the first simple command
     ["quoted declared operand", `bash 'check.sh'`, []],
     ["escaped declared operand", `bash check\\.sh`, []],
     ["undeclared operand", "bash other.sh", []],
+    ["leading redirection", ">log ./tools/verify.sh", ["tools/verify.sh"]],
+    ["negated program", "! ./tools/verify.sh", ["tools/verify.sh"]],
+    ["invalid ${x|y} leaves the line unparsed", "MODE=${x|y} ./scripts/x/check.sh", []],
+    ["pipe inside a parameter expansion", "MODE=${x:-a|b} ./scripts/x/check.sh", ["scripts/x/check.sh"]],
+    ["comment mentioning a declared file", "node --version # check.sh", []],
+    ["here-document body", "cat <<EOF\ncheck.sh\nEOF", []],
+    ["command substitution", "echo $(./scripts/x/check.sh) check.sh", ["check.sh"]],
+    ["substitution in an assignment-only command", "X=$(./scripts/x/check.sh)", []],
+    ["unparseable line", "./scripts/x/check.sh (", []],
   ];
   for (const [name, cmd, expected] of table) assert.deepEqual(namedPathsOf(cmd, declared), expected, name);
 });

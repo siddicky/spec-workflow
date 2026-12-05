@@ -322,6 +322,33 @@ function shellCommands(cmd) {
     return Object.assign([{ raw: src, operands: src.split(/\s+/).filter(Boolean).map((value) => ({ value, split: true })) }], { unparsed: true });
   }
 }
+// The first simple command of a command line as the shell parser reads it: the first CallExpr of the top-level statement
+// list in parse order, never one inside a substitution (`$(..)`, backticks, `<(..)`, `${..}`, `$((..))`). Its words are its
+// args (assignments, redirections and their targets, comments, `!` and here-document bodies are not args), each as
+// { value, literal }: `literal` when the word is one unquoted, unescaped literal with no glob character (`*?[{`), so its
+// value is exactly the text the program receives. Returns null when the parser cannot read the line (see shellCommands).
+const SUBSTITUTION_NODES = new Set(["CmdSubst", "ProcSubst", "ParamExp", "ArithmExp"]);
+export function firstSimpleCommand(cmd) {
+  const src = String(cmd ?? "");
+  if (!shellSyntax || shellInputOverBudget(src)) return null;
+  let tree;
+  try { tree = shellSyntax.parse(src); } catch { return null; }
+  let first = null;
+  shellSyntax.walk(tree, (node) => {
+    if (first || SUBSTITUTION_NODES.has(node?.type)) return false;
+    if (node?.type === "CallExpr") { first = node; return false; }
+    return true;
+  });
+  if (!first) return { words: [] };
+  return {
+    words: (first.args ?? []).map((word) => {
+      const parts = word.parts ?? [];
+      const value = parts.map((part) => (part.type === "Lit" ? part.value : "")).join("");
+      const literal = parts.length > 0 && parts.every((part) => part.type === "Lit") && !/[\\*?[{]/.test(value);
+      return { value, literal };
+    }),
+  };
+}
 export function hasShellPipeline(cmd) {
   if (!cmd.includes("|")) return false;
   const commands = shellCommands(cmd);

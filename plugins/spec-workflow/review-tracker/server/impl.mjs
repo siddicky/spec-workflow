@@ -39,15 +39,15 @@ import { runEnvironmentPreflight } from "./env-preflight.mjs";
 const FSYNC = process.env.REVIEW_TRACKER_NO_FSYNC !== "1";
 // The baseline matcher lives with wave-merge; a copy of the server without bin/ (the test harness) keeps the stored
 // signatures instead.
-let failureSignatures = null, failureEvidence = null, signatureDelta = null, environmentReceipt = null;
+let failureSignatures = null, failureEvidence = null, signatureDelta = null, environmentReceipt = null, firstSimpleCommand = null;
 try {
   ({ failureSignatures } = await import("../bin/wave-merge.mjs"));
-  ({ failureEvidence, signatureDelta, environmentReceipt } = await import("../bin/check-delta.mjs"));
+  ({ failureEvidence, signatureDelta, environmentReceipt, firstSimpleCommand } = await import("../bin/check-delta.mjs"));
 } catch {
   // Contract suites and legacy installs may copy server/ independently from bin/.
   try {
     const root = process.env.SPEC_RALPH_SERVER_ROOT;
-    if (root) ({ failureSignatures, failureEvidence, signatureDelta, environmentReceipt } = await import(path.join(root, "bin/check-delta.mjs")));
+    if (root) ({ failureSignatures, failureEvidence, signatureDelta, environmentReceipt, firstSimpleCommand } = await import(path.join(root, "bin/check-delta.mjs")));
   } catch {}
 }
 
@@ -7816,89 +7816,24 @@ function verificationObligation({ bullet, check, home, where, commit, steps, ste
   };
 }
 
-// The paths a Verification command names. The first simple command (text before the first unquoted &&, ||, ;, | or &) is
-// split into words as POSIX sh would (firstCommandWords); leading NAME=value assignments are skipped, and a command that
-// starts with `cd` names nothing. Only a literal word names a path: no part of it quoted or escaped, and no $, backtick or
-// glob character. The program word names a path when it also contains "/" and is not absolute or ~-prefixed; an operand
-// does when it exactly equals a path some step's `Files:` declares (an undeclared operand may be an output). Text inside a
-// quoted argument is never inspected. A leading "./" is dropped.
+// The paths a Verification command names, read only by the shell parser (check-delta's firstSimpleCommand, the vendored
+// mvdan/sh): its first simple command's args, so assignments, redirections, `!`, comments, here-documents and the content of
+// substitutions are never words. A command that starts with `cd`, or a line the parser cannot read, names nothing. Only a
+// literal word names a path (no quoted or escaped part, no expansion, no glob character). The program word names a path when
+// it also contains "/" and is not absolute or ~-prefixed; an operand does when it exactly equals a path some step's `Files:`
+// declares (an undeclared operand may be an output). A leading "./" is dropped.
 export function namedPathsOf(span, declared) {
-  const words = firstCommandWords(String(span ?? ""));
-  if (words[0] && !words[0].quoted && words[0].text === "!") words.shift(); // pipeline negation
-  while (words.length && words[0].assignment) words.shift();
-  if (!words.length || words[0].text === "cd") return [];
-  const literal = (w) => !w.quoted && !w.redirect && !/[$`*?[{]/.test(w.text) && !w.text.startsWith("/") && !w.text.startsWith("~");
+  const first = firstSimpleCommand?.(String(span ?? ""));
+  if (!first) return [];
+  const [prog, ...operands] = first.words;
+  if (!prog || prog.value === "cd") return [];
   const bare = (t) => t.replace(/^\.\//, "");
-  const [prog, ...operands] = words;
   const out = [];
-  if (literal(prog) && prog.text.includes("/")) out.push(bare(prog.text));
-  for (const op of operands) if (literal(op) && declared.has(bare(op.text)) && !out.includes(bare(op.text))) out.push(bare(op.text));
-  return out;
-}
-
-// The words of a command line's first simple command, split as POSIX sh splits them: single quotes, double quotes and
-// backslash escapes join text into one word (quoted whitespace and quoted operators never split or end it), and $(...) and
-// backtick substitutions stay inside their word. Each word is {text, quoted, assignment, redirect}: `quoted` when any part
-// was quoted or escaped, `assignment` for NAME=value with an unquoted NAME, `redirect` for a redirection operator or the
-// word it targets.
-export function firstCommandWords(line) {
-  const words = [];
-  let w = null; // {text, quoted, firstQuote}
-  let redirectNext = false;
-  const begin = () => (w ??= { text: "", quoted: false, firstQuote: -1 });
-  const quoteMark = () => { begin(); if (w.firstQuote < 0) w.firstQuote = w.text.length; w.quoted = true; };
-  const end = () => {
-    if (!w) return;
-    const eq = /^[A-Za-z_][A-Za-z0-9_]*=/.exec(w.text);
-    const assignment = !!eq && (w.firstQuote < 0 || w.firstQuote >= eq[0].length) && !words.some((x) => !x.assignment);
-    words.push({ text: w.text, quoted: w.quoted, assignment, redirect: redirectNext });
-    redirectNext = false;
-    w = null;
-  };
-  // copy a $(...) or `...` substitution verbatim, honouring nested quotes and parentheses; returns the index after it
-  const substitution = (i) => {
-    const close = line[i] === "`" ? "`" : ")";
-    let j = i + (close === "`" ? 1 : 2), depth = 1, q = null;
-    while (j < line.length && depth) {
-      const c = line[j];
-      if (c === "\\") { j += 2; continue; }
-      if (q) { if (c === q) q = null; }
-      else if (c === "'" || c === '"') q = c;
-      else if (close === "`" ? c === "`" : c === ")") depth--;
-      else if (close === ")" && c === "(") depth++;
-      j++;
-    }
-    begin(); w.text += line.slice(i, j);
-    return j;
-  };
-  for (let i = 0; i < line.length; ) {
-    const c = line[i];
-    if (c === "\\") { quoteMark(); if (i + 1 < line.length && line[i + 1] !== "\n") w.text += line[i + 1]; i += 2; continue; }
-    if (c === "'") { quoteMark(); const j = line.indexOf("'", i + 1); const stop = j < 0 ? line.length : j; w.text += line.slice(i + 1, stop); i = stop + 1; continue; }
-    if (c === '"') {
-      quoteMark(); i++;
-      while (i < line.length && line[i] !== '"') {
-        if (line[i] === "\\" && /[$`"\\\n]/.test(line[i + 1] ?? "")) { if (line[i + 1] !== "\n") w.text += line[i + 1]; i += 2; }
-        else if (line[i] === "`" || (line[i] === "$" && line[i + 1] === "(")) i = substitution(i);
-        else w.text += line[i++];
-      }
-      i++; continue;
-    }
-    if (c === "`" || (c === "$" && line[i + 1] === "(")) { i = substitution(i); continue; }
-    if (/\s/.test(c)) { end(); i++; continue; }
-    if (c === ";" || c === "|" || c === "&") break; // ;  |  ||  &&  & end the first simple command
-    if (c === "<" || c === ">") {
-      const fd = w && /^\d+$/.test(w.text) && !w.quoted; // 2>file: the digits belong to the operator
-      if (fd) w = null; else end();
-      let j = i + 1;
-      while (j < line.length && /[<>&|]/.test(line[j]) && line[j] !== "|" || (line[j] === "|" && line[j - 1] === ">")) j++;
-      words.push({ text: line.slice(i, j), quoted: false, assignment: false, redirect: true });
-      redirectNext = true; i = j; continue;
-    }
-    begin(); w.text += c; i++;
+  if (prog.literal && prog.value.includes("/") && !prog.value.startsWith("/") && !prog.value.startsWith("~")) out.push(bare(prog.value));
+  for (const op of operands) {
+    if (op.literal && declared.has(bare(op.value)) && !out.includes(bare(op.value))) out.push(bare(op.value));
   }
-  end();
-  return words;
+  return out;
 }
 
 // A named path is missing when it is absent from the base commit's tree and from the checkout's working tree, and git does
