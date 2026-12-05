@@ -207,14 +207,17 @@ export function redact(text, model) {
   return redactValues(text, model).split("\n").map((line) => /authorization|password|secret|token|credential/i.test(line) ? "[redacted line]" : line).join("\n");
 }
 
-// The value pass of `redact` alone: a check's raw output goes through it before signatures are normalized, so masking
-// (a port, a hex id) never alters a secret value past the point where it can be matched.
+// The value pass of `redact` alone.
 function redactValues(text, model) {
-  const values = Object.values(model?.services ?? {}).flatMap((service) => Object.entries(service.environment ?? {}))
-    .filter(([key, value]) => /token|key|pass|secret|credential|url/i.test(key) && typeof value === "string" && value.length >= 4);
   let out = String(text ?? "");
-  for (const [, value] of values) out = out.replaceAll(value.replaceAll("$$", "$"), "[redacted]");
+  for (const value of secretValues(model)) out = out.replaceAll(value, "[redacted]");
   return out;
+}
+// The secret-looking environment values of a Compose model, as they appear at runtime.
+function secretValues(model) {
+  return Object.values(model?.services ?? {}).flatMap((service) => Object.entries(service.environment ?? {}))
+    .filter(([key, value]) => /token|key|pass|secret|credential|url/i.test(key) && typeof value === "string" && value.length >= 4)
+    .map(([, value]) => value.replaceAll("$$", "$"));
 }
 
 // Redact the whole stderr before cutting it, so a secret is never split past the redaction.
@@ -450,15 +453,34 @@ export function deploymentStore(stateDir) {
     const logs = redact(stdout + stderr, json(path.join(dir, "compose.json")));
     return { ...info, services: rows, logs: logs.slice(-8000) };
   };
-  // Run one command in a service and build the comparator's observation from it. The output goes to a private temp log
-  // (never kept: raw output can hold secrets). Secret values from the deployment's Compose model are masked before the
-  // signatures are built; the keyword line redaction `get_deployment_status` logs get is applied only by `stored`, to
-  // what a receipt keeps, never to what the comparator judges.
-  const observe = async (dir, info, service, argv, timeout_sec, retained) => {
-    const { observationOf } = await import("../bin/check-delta.mjs");
+  // Every command run (probe and check alike) goes through `execute`, one pipeline in this order:
+  //   1. raw output: this call's output, written to a private temp log that is removed at once (raw output can hold
+  //      secrets and is never kept), or a retained exit-0 output, in which case no command ran (`ran: false`);
+  //   2. observation: check-delta's observationOf on the unredacted log, so classification and
+  //   3. the verdict (the caller's gateVerdict / judgeDelta) see the raw signatures: nothing masked is compared;
+  //   4. `scrub`, the one redaction every returned or stored field goes through (signatures, reasons, details);
+  //   5. provenance: `ran` says whether a command executed in this call.
+  // A baseline record carries only scrubbed signatures, so the probe remembers (in memory only, never on disk) the raw
+  // signatures behind each scrubbed list it returned, and a delta check judges against those. A baseline the store
+  // does not remember is judged as given: a masked signature then never matches a raw one, so it can only block.
+  const probedRaw = new Map();
+  const PROBED_LIMIT = 256;
+  // Keyed by run and service as well as content: a baseline from another run never borrows this run's raw signatures.
+  const baselineKey = (run, service, { sigs, capped, truncated, environment }) =>
+    digest(JSON.stringify([run, service, sigs ?? [], !!capped, !!truncated, environment ?? null]));
+  const rememberProbe = (key, raw) => {
+    const known = probedRaw.get(key);
+    // two different raw lists that scrub alike: neither may stand in for the baseline
+    if (known !== undefined && (known === null || JSON.stringify(known) !== JSON.stringify(raw))) probedRaw.set(key, null);
+    else probedRaw.set(key, raw);
+    while (probedRaw.size > PROBED_LIMIT) probedRaw.delete(probedRaw.keys().next().value);
+  };
+  const execute = async (dir, info, service, argv, timeout_sec, retained) => {
+    const delta = await import("../bin/check-delta.mjs");
+    const ran = !retained?.output;
     let output, exit, killed = false, error = null;
     try {
-      output = retained ?? await compose(dir, info, ["exec", "-T", service, ...argv], timeout_sec);
+      output = ran ? await compose(dir, info, ["exec", "-T", service, ...argv], timeout_sec) : retained.output;
       exit = 0;
     } catch (err) {
       error = err;
@@ -473,13 +495,19 @@ export function deploymentStore(stateDir) {
       fs.chmodSync(temp, 0o700);
       const log = path.join(temp, "output.log");
       fs.writeFileSync(log, `${output.stdout ?? ""}\n${output.stderr ?? ""}`, { mode: 0o600 });
-      text = redactValues(fs.readFileSync(log, "utf8"), model);
+      text = String(fs.readFileSync(log, "utf8"));
     } finally { fs.rmSync(temp, { recursive: true, force: true }); }
-    // The comparator judges these signatures as they are: line redaction would turn two different diagnostics into one
-    // "[redacted line]", so it is applied only to the copies a receipt stores (`stored`), after the verdict is decided.
-    const observation = observationOf({ exit, killed, output: text, stderr: exit === 0 ? redactValues(output.stderr ?? "", model) : null, environment: info.environment_sha256 ?? null });
-    const stored = (sigs) => (sigs ?? []).map((sig) => redact(sig, model));
-    return { output, exit, error, observation, stored };
+    const observation = delta.observationOf({ exit, killed, output: text, stderr: exit === 0 ? String(output.stderr ?? "") : null,
+      environment: info.environment_sha256 ?? null });
+    // A signature is normalized (a port becomes ":<n>", a hex id "<hex>"), so a secret value may sit in it only in its
+    // normalized form: mask both forms, then apply the deployment-log redaction (`redact`) to what is left.
+    const forms = secretValues(model).flatMap((value) => {
+      const normal = delta.observationOf({ exit: 1, output: value }).sigs;
+      return normal.length === 1 && normal[0] !== value && normal[0].length >= 4 ? [normal[0]] : [];
+    });
+    const scrub = (value) => redact(forms.reduce((out, form) => out.replaceAll(form, "[redacted]"), String(value ?? "")), model);
+    const scrubAll = (sigs) => (sigs ?? []).map(scrub);
+    return { ran, output, exit, error, observation, scrub, scrubAll };
   };
   // -> {ok, disposition, observation_class, sigs, capped, truncated, environment, exit, duration_ms, detail}. `ok` is false
   // only for a `blocked` disposition: a red-on-base command is a captured baseline, not a failed preflight.
@@ -493,31 +521,35 @@ export function deploymentStore(stateDir) {
     if (rows.filter((row) => row.service === service && healthy(row)).length !== 1) throw new Error("preflight check needs one healthy service");
     const { classifyObservation, preflightDisposition } = await import("../bin/check-delta.mjs");
     const start = performance.now();
-    const { observation: obs } = await observe(dir, info, service, argv, timeout_sec);
+    const { observation: obs, scrub, scrubAll } = await execute(dir, info, service, argv, timeout_sec);
     const duration_ms = Math.round(performance.now() - start);
     const observation_class = classifyObservation(obs);
     const disposition = preflightDisposition(obs);
+    const sigs = scrubAll(obs.sigs);
+    if (disposition === "baseline-captured") rememberProbe(baselineKey(run, service, { ...obs, sigs }), obs.sigs);
     const detail = disposition === "ready" ? "ready: command ran" :
       disposition === "baseline-captured" ? `baseline-captured: recognized failure on the base (${obs.sigs.length} signature${obs.sigs.length === 1 ? "" : "s"})` :
       obs.killed ? "blocked: check timed out or exceeded its output limit" :
       obs.exit === 126 || obs.exit === 127 ? "blocked: tool or script cannot run" :
       obs.infrastructure_failure ? "blocked: infrastructure failed" :
       obs.non_run ? `blocked: no test ran: ${obs.non_run}` : "blocked: command failed without a recognized failure";
-    return { ok: disposition !== "blocked", disposition, observation_class, sigs: obs.sigs, capped: obs.capped, truncated: obs.truncated,
-      environment: obs.environment, exit: obs.exit, duration_ms, detail };
+    return { ok: disposition !== "blocked", disposition, observation_class, sigs, capped: obs.capped, truncated: obs.truncated,
+      environment: obs.environment, exit: obs.exit, duration_ms, detail: scrub(detail) };
   };
-  // The comparator's facts on a lifecycle receipt; the stored signatures are redacted copies, raw output is never stored.
-  const lifecycleFields = async (obs, stored, judged, strategy, baseline) => {
+  // The comparator's facts on a lifecycle receipt: scrubbed copies of the signatures, never raw output.
+  const lifecycleFields = async (obs, scrubAll, judged, strategy, baseline) => {
     const { classifyObservation, COMPARATOR_VERSION } = await import("../bin/check-delta.mjs");
     return {
       strategy: strategy ?? null, observation_class: obs ? classifyObservation(obs) : null,
-      failure_signatures: stored(obs?.sigs), new_signatures: stored(judged?.new_sigs), signatures_capped: obs?.capped ?? false,
+      failure_signatures: scrubAll(obs?.sigs), new_signatures: scrubAll(judged?.new_sigs), signatures_capped: obs?.capped ?? false,
       comparator_version: COMPARATOR_VERSION, dependency_changes: [], ...(judged ? { baseline_digest: baseline.digest ?? null } : {}),
     };
   };
-  // `lifecycle: true` (build Verification claims, the preflight probe, the live harness) builds the comparator's
-  // observation and adds it to the receipt; `strategy: "baseline-delta"` with a `baseline` record then judges a non-zero
-  // exit with the shared gateVerdict. Without `lifecycle` the check runs and records exactly as it always has.
+  // `lifecycle: true` (build Verification claims, the preflight probe, the live harness) adds the comparator's observation
+  // to the receipt; `strategy: "baseline-delta"` with a `baseline` record then judges the run with the shared comparator:
+  // a non-zero exit by gateVerdict (a recognized failure through judgeDelta), and an exit-zero run that does not
+  // classify as passed (an execution or infrastructure error) is blocked with gateVerdict's reason. Without `lifecycle`
+  // the check runs and records exactly as it always has.
   const check = async (run, { deployment_id: id, claim, service, argv, expected, observation, verdict = "verified", timeout_sec = 120, level, reuse, artifact_path, lifecycle = false, strategy, baseline }, ceiling, batch) => {
     const problem = claimCheckProblem({ claim, service, argv, expected, observation, verdict, timeout_sec, level, artifact_path }, ceiling);
     if (problem) throw new Error(problem);
@@ -534,7 +566,7 @@ export function deploymentStore(stateDir) {
     })));
     const key = batch && !artifact_path && reuse === "deterministic" && level === "unit" && verdict === "verified"
       ? proofBatchKey(info, images, { service, argv, timeout_sec, level }) : null;
-    const retained = key ? batch.get(key) : null;
+    const retained = key ? batch.get(key) ?? null : null;
     const evidenceId = "E-" + crypto.randomBytes(16).toString("hex");
     async function hashArtifact() {
       const { stdout } = await compose(dir, info, ["exec", "-T", service, "sha256sum", "--", artifact_path], timeout_sec);
@@ -542,17 +574,26 @@ export function deploymentStore(stateDir) {
       if (!match) throw new Error("artifact hash was not reported");
       return match[1];
     }
-    let outcome = "blocked", reason, exitCode = null, output, artifactDigest, obs = null, stored = (sigs) => sigs ?? [], judged = null;
+    const delta = await import("../bin/check-delta.mjs");
+    const judging = lifecycle && strategy === "baseline-delta" && baseline && typeof baseline === "object";
+    // The record the comparator judges against: `changed` is decided on the record exactly as given (a digest that no
+    // longer matches its content, or another claim's baseline), and only then are the remembered raw signatures put
+    // in place of its scrubbed ones. The receipt names the given record's digest.
+    const judgedRecord = () => {
+      const changed = baseline.digest !== baselineDigest(baseline) || baseline.claim !== claim;
+      const raw = probedRaw.get(baselineKey(run, service, baseline));
+      return { ...baseline, ...(raw ? { sigs: raw } : {}), changed };
+    };
+    let outcome = "blocked", reason, exitCode = null, output, artifactDigest, obs = null, judged = null, ran = false;
+    let scrub = (value) => redact(value, composeModel(dir)), scrubAll = (sigs) => (sigs ?? []).map(scrub);
     try {
-      const { checkResult, nonRunReason, reportedTestFailure } = await import("../bin/check-delta.mjs");
+      const { checkResult, nonRunReason, reportedTestFailure } = delta;
       const digestBefore = artifact_path ? await hashArtifact() : null;
-      if (lifecycle) {
-        const seen = await observe(dir, info, service, argv, timeout_sec, retained?.output);
-        obs = seen.observation;
-        stored = seen.stored;
-        if (seen.error) throw seen.error;
-        output = seen.output;
-      } else output = retained?.output ?? await compose(dir, info, ["exec", "-T", service, ...argv], timeout_sec);
+      const seen = await execute(dir, info, service, argv, timeout_sec, retained);
+      ({ scrub, scrubAll, ran } = seen);
+      if (lifecycle) obs = seen.observation;
+      if (seen.error) throw seen.error;
+      output = seen.output;
       const { stdout, stderr } = output;
       const text = stdout + "\n" + stderr;
       exitCode = 0;
@@ -568,19 +609,23 @@ export function deploymentStore(stateDir) {
         }
       }
       else reason = "expected assertion output absent";
+      // An exit-zero delta run the comparator does not classify as passed proves nothing (R-6).
+      if (judging && delta.classifyObservation(obs) !== "passed") {
+        const gate = delta.gateVerdict("baseline-delta", judgedRecord(), obs);
+        outcome = "blocked";
+        artifactDigest = undefined;
+        reason = gate.reason;
+      }
     } catch (err) {
       exitCode = typeof err.code === "number" ? err.code : null;
       reason = err.killed ? "check exceeded its time or output limit" : `check failed (exit ${typeof err.code === "number" ? err.code : "unknown"})`;
       // The integration gate's baseline-delta rule: every non-zero exit of a delta check (a recognized failure, an
-      // execution error, a timeout, a non-run) is judged by the shared comparator on the unredacted observation, and its
+      // execution error, a timeout, a non-run) is judged by the shared comparator on the raw observation, and its
       // verdict and reason are stored as gateVerdict defines them; the container builds no reason of its own.
       // A recognized failure is judged by the module's exported judgeDelta (gateVerdict's G3-G5 rows, called through the
       // export so a test double of the comparator reaches the container too) and named exactly as gateVerdict names it.
-      if (obs && strategy === "baseline-delta" && baseline && typeof baseline === "object") {
-        const delta = await import("../bin/check-delta.mjs");
-        // A baseline whose digest no longer matches its content, or that belongs to another claim, is refused as changed.
-        const changed = baseline.digest !== baselineDigest(baseline) || baseline.claim !== claim;
-        const record = { ...baseline, changed };
+      if (judging && obs) {
+        const record = judgedRecord();
         if (delta.classifyObservation(obs) === "recognized-failure") {
           const d = delta.judgeDelta(record, obs);
           const named = d.refused ?? (d.ok ? "pre-existing failures only" : `new failures: ${d.new_sigs.length}`);
@@ -596,15 +641,16 @@ export function deploymentStore(stateDir) {
     // recorded, while the command can still be rewritten to print the observed state in both outcomes.
     // Only a finding claim (F-NNN) can become an adoption receipt; acceptance and pin checks are pass-only by design.
     const warnings = /^F-\d+$/.test(claim ?? "") && oneSided(argv, expected) ? [ONE_SIDED_WARNING] : [];
-    // Raw program output can contain secrets. Persist only the selected assertion and outcome.
+    // Raw program output can contain secrets. Persist only the selected assertion, the outcome and scrubbed facts.
     const receipt = { evidence_id: evidenceId, run_id: run, deployment_id: id,
-      ...(retained ? { reused_from: retained.evidenceId } : {}),
+      ...(!ran && retained ? { reused_from: retained.evidenceId } : {}),
       ...(artifactDigest ? { artifact_path, artifact_sha256: artifactDigest } : {}),
       target: info.target, source: info.source, recipe_digest: info.recipe_digest, ...(info.environment_sha256 ? { environment_sha256: info.environment_sha256 } : {}), images, claim, service, argv, expected, observation,
-      outcome, exit_code: exitCode, ...(level ? { level } : {}), ...(reason ? { reason } : {}), ...(warnings.length ? { warnings } : {}),
-      ...(lifecycle ? await lifecycleFields(obs, stored, judged, strategy, baseline) : {}), finished_at: new Date().toISOString() };
+      outcome, exit_code: exitCode, ...(level ? { level } : {}), ...(reason ? { reason: scrub(reason) } : {}), ...(warnings.length ? { warnings } : {}),
+      ...(lifecycle ? await lifecycleFields(obs, scrubAll, judged, strategy, baseline) : {}), finished_at: new Date().toISOString() };
     write(path.join(runDir(run), receipt.evidence_id + ".json"), receipt);
-    if (key && outcome === "verified" && !retained) batch.set(key, { output, evidenceId });
+    // Only an executed exit-zero run that verified may stand in for a later identical check.
+    if (key && ran && exitCode === 0 && output && outcome === "verified") batch.set(key, { output, evidenceId });
     return receipt;
   };
   const evidence = (run, id) => {
