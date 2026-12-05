@@ -284,3 +284,77 @@ test("every non-credited verdict names a capped or truncated list, on every path
   assert.equal(gateVerdict("baseline-delta", sides["capped baseline"].baseline(), obs(0, "")).verdict, "verified");
   assert.equal(applyDelta({ baseline_sigs: cappedBaseSigs }, { exit: 0 }).delta_incomplete, undefined);
 });
+
+// One case per `return` of the private cores, which the exported wrappers guard (check-delta.mjs lists them):
+//   applyDeltaCore  A1 no baseline_sigs  A2 exit 0  A3 timed out or no signature  A4 refused  A5 judged
+//   judgeDeltaCore  J1 no baseline  J2 baseline changed  J3 capped  J4 evidence incomplete  J5 comparator changed
+//                   J6 environment changed  J7 not a recognized failure  J8 the multiset delta
+//   gateVerdictCore G1 passed  G2 blocked  G3 refused  G4 pre-existing only  G5 new failures  G6 absolute
+// Where a capped or cut list can reach the return, the non-credited result names it; returns that a capped or cut list
+// can never reach (a refusal comes first) are covered clean and carry no incompleteness.
+test("every return of the comparator cores carries the cap rule, including no-baseline and exit 0 with zero tests", async () => {
+  const { checkResult, checkPassed } = await import("../bin/check-delta.mjs");
+  const CAP = "signature list capped";
+  const cappedLog = () => logFile(diagnostics(200));
+  const cappedBaseSigs = obs(2, diagnostics(200)).sigs;
+  const cases = [];
+  const fields = (r) => [r.delta_incomplete, r.delta_reason];
+
+  // A1: a host delta check whose baseline is unavailable
+  { const check = { cmd: "tsc", delta_of: 0 }; const row = applyDelta(check, checkResult(check, { exit: 2, log: cappedLog() }));
+    assert.equal(checkPassed(row), false); assert.deepEqual(fields(row), [true, CAP]); cases.push("A1"); }
+  // A1: an ordinary check (no delta_of, no baseline) stays unchanged
+  { const row = applyDelta({ cmd: "tsc" }, { exit: 2, log: cappedLog() }); assert.deepEqual(fields(row), [undefined, undefined]); }
+  // A2: exit 0 with zero tests executed is not credited, and names the capped candidate
+  { const log = logFile(diagnostics(200) + "1..0\n# tests 0\n# pass 0\n# fail 0\n"); const check = { cmd: "node --test", baseline_sigs: [] };
+    const row = applyDelta(check, checkResult(check, { exit: 0, log }));
+    assert.equal(checkPassed(row), false); assert.deepEqual(fields(row), [true, CAP]); cases.push("A2"); }
+  // A2: a clean exit 0 that ran its tests, against a capped baseline, is credited with no refusal (P-5.1)
+  { const check = { cmd: "node --test", baseline_sigs: cappedBaseSigs };
+    const row = applyDelta(check, checkResult(check, { exit: 0, log: logFile("# tests 1\n# pass 1\n# fail 0\n") }));
+    assert.equal(checkPassed(row), true); assert.deepEqual(fields(row), [undefined, undefined]); }
+  // A3: timed out (capped candidate), and an empty failing log (capped baseline)
+  { const row = applyDelta({ baseline_sigs: S0 }, { exit: 2, timed_out: true, log: cappedLog() }); assert.deepEqual(fields(row), [true, CAP]);
+    const empty = applyDelta({ baseline_sigs: cappedBaseSigs }, { exit: 2, log: logFile("") }); assert.deepEqual(fields(empty), [true, CAP]); cases.push("A3"); }
+  // A4: refused for the cap
+  { const row = applyDelta({ baseline_sigs: S0 }, { exit: 2, log: cappedLog() }); assert.notEqual(row.delta_ok, true); assert.deepEqual(fields(row), [true, CAP]); cases.push("A4"); }
+  // A5: judged, below the cap: credited with no fields, or new failures with no fields
+  { const ok = applyDelta({ baseline_sigs: S0 }, { exit: 2, log: logFile(RED_ON_BASE) }); assert.equal(ok.delta_ok, true); assert.deepEqual(fields(ok), [undefined, undefined]);
+    const bad = applyDelta({ baseline_sigs: S0 }, { exit: 2, log: logFile(`${RED_ON_BASE}${TS2322}\n`) }); assert.equal(bad.delta_ok, false); assert.deepEqual(fields(bad), [undefined, undefined]); cases.push("A5"); }
+
+  const capped = obs(2, diagnostics(200));
+  assert.deepEqual(judgeDelta(null, capped), { ok: false, refused: "no baseline", incomplete: CAP }); cases.push("J1");
+  assert.deepEqual(judgeDelta(baselineOf(S0, { changed: true }), capped), { ok: false, refused: "baseline changed", incomplete: CAP }); cases.push("J2");
+  assert.deepEqual(judgeDelta(baselineOf(S0), capped), { ok: false, refused: CAP }); cases.push("J3");
+  // a 200-signature baseline is capped even when its flag was not recorded
+  assert.deepEqual(judgeDelta(baselineOf(cappedBaseSigs), obs(2, RED_ON_BASE)), { ok: false, refused: CAP });
+  assert.deepEqual(judgeDelta(baselineOf(S0), obs(2, `${RED_ON_BASE}... 40 more diagnostics omitted\n`)), { ok: false, refused: "evidence incomplete" }); cases.push("J4");
+  assert.deepEqual(judgeDelta(baselineOf(S0, { comparator: 0 }), obs(2, RED_ON_BASE)), { ok: false, refused: "comparator changed" }); cases.push("J5");
+  assert.deepEqual(judgeDelta(baselineOf(S0, { environment: "env-0" }), obs(2, RED_ON_BASE)), { ok: false, refused: "environment changed" }); cases.push("J6");
+  assert.deepEqual(judgeDelta(baselineOf(S0), obs(127, "sh: tsc: not found\n")), { ok: false, refused: "not a recognized failure" }); cases.push("J7");
+  assert.deepEqual(judgeDelta(baselineOf(S0), obs(2, RED_ON_BASE)), { ok: true, new_sigs: [] }); cases.push("J8");
+
+  const cappedBase = baselineOf(cappedBaseSigs, { capped: true });
+  { const g = gateVerdict("baseline-delta", cappedBase, obs(0, "")); assert.equal(g.verdict, "verified"); assert.equal(g.incomplete, undefined); cases.push("G1"); }
+  { const g = gateVerdict("baseline-delta", baselineOf(S0), obs(2, diagnostics(200), { timed_out: true })); assert.equal(g.verdict, "blocked"); assert.ok(g.reason.includes(CAP), g.reason); cases.push("G2"); }
+  { const g = gateVerdict("baseline-delta", baselineOf(S0), capped); assert.deepEqual([g.verdict, g.reason], ["failed", CAP]); cases.push("G3"); }
+  { const g = gateVerdict("baseline-delta", baselineOf(S0), obs(2, RED_ON_BASE)); assert.deepEqual([g.verdict, g.incomplete], ["verified", undefined]); cases.push("G4"); }
+  { const g = gateVerdict("baseline-delta", baselineOf(S0), obs(2, `${RED_ON_BASE}${TS2322}\n`)); assert.deepEqual([g.verdict, g.reason, g.incomplete], ["failed", "new failures: 1", undefined]); cases.push("G5"); }
+  { const g = gateVerdict("absolute", null, capped); assert.equal(g.verdict, "failed"); assert.ok(g.reason.includes(CAP), g.reason); cases.push("G6"); }
+
+  // The table covers every return the cores have: a new early return in a core fails here until it gets its case.
+  const source = fs.readFileSync(new URL("../bin/check-delta.mjs", import.meta.url), "utf8");
+  const returnsOf = (name) => {
+    const start = source.indexOf(`\nfunction ${name}(`);
+    assert.notEqual(start, -1, name);
+    const rest = source.slice(start + 1);
+    const end = rest.slice(1).search(/\n(?:function |export |const |\/\/ ---- )/);
+    return (end === -1 ? rest : rest.slice(0, end + 1)).match(/\breturn\b/g).length;
+  };
+  const count = (prefix) => cases.filter((c) => c.startsWith(prefix)).length;
+  assert.deepEqual(
+    [returnsOf("applyDeltaCore"), returnsOf("judgeDeltaCore"), returnsOf("gateVerdictCore")],
+    [count("A"), count("J"), count("G")],
+  );
+  assert.deepEqual(cases, ["A1", "A2", "A3", "A4", "A5", "J1", "J2", "J3", "J4", "J5", "J6", "J7", "J8", "G1", "G2", "G3", "G4", "G5", "G6"]);
+});
