@@ -8,7 +8,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { commandClaim } from "../server/orbstack.mjs";
-import { parsePlan } from "../server/impl.mjs";
+import { namedPathsOf, parsePlan } from "../server/impl.mjs";
 import { createNewRulesBuild, makeRepo, git, read, refused, runtimeFor, write } from "./helpers/realign.mjs";
 
 const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "rt-obligations-")));
@@ -213,4 +213,27 @@ test("a multi-repo plan resolves a named path and its producers in the bullet's 
   assert.deepEqual(onApi.named_paths, ["scripts/x/check.sh"]);
   assert.equal(onWeb.state, "deferred");
   assert.deepEqual(onWeb.waiting_on, ["T-2"]);
+});
+
+// Named-path inference reads the first simple command as POSIX sh words: only a word with no quoted or escaped part and no
+// $, backtick or glob character names a path; the program word must also contain "/" and not be absolute or ~-prefixed,
+// and an operand must equal a declared `Files:` path. Quoted text is never inspected.
+test("named paths come only from literal shell words of the first simple command", () => {
+  const declared = new Set(["check.sh", "lib/a.js", "test/*.test.mjs", "scripts/x/check.sh"]);
+  const table = [
+    ["quoted program", `"./scripts/x/check.sh"`, []],
+    ["$VAR program", `$DIR/scripts/x/check.sh`, []],
+    ["glob program", `./scripts/*/check.sh`, []],
+    ["declared glob operand", "node --test test/*.test.mjs", []],
+    ["unquoted env assignment prefix", `MODE=strict ./scripts/x/check.sh`, ["scripts/x/check.sh"]],
+    ["quoted env assignment prefix", `MODE="strict mode" ./scripts/x/check.sh`, ["scripts/x/check.sh"]],
+    ["path inside a quoted argument", `node -e "require('./lib/a.js')"`, []],
+    ["operator inside quotes does not end the command", `./run.sh "a && b" check.sh`, ["run.sh", "check.sh"]],
+    ["cd first", "cd x && ./run.sh", []],
+    ["plain declared operand", "bash check.sh", ["check.sh"]],
+    ["quoted declared operand", `bash 'check.sh'`, []],
+    ["escaped declared operand", `bash check\\.sh`, []],
+    ["undeclared operand", "bash other.sh", []],
+  ];
+  for (const [name, cmd, expected] of table) assert.deepEqual(namedPathsOf(cmd, declared), expected, name);
 });
