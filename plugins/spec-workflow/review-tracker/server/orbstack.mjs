@@ -547,10 +547,13 @@ export function deploymentStore(stateDir) {
   };
   const saveBaselines = (run, state) => fs.writeFileSync(baselineFile(run), JSON.stringify(state), { mode: 0o600 });
   const commandOf = (service, argv, timeout_sec) => digest(JSON.stringify([service, argv ?? [], timeout_sec ?? null]));
-  const rememberCapture = (run, key, command, list) => {
+  // A capture is filed with the base revision(s) its deployment was snapshotted from: a record names its base_commit,
+  // and a capture from another base revision is never used for its delta credit (R-19).
+  const basesOf = (info) => Object.values(info.source?.heads ?? {}).filter((sha) => typeof sha === "string").sort();
+  const rememberCapture = (run, key, command, list, bases) => {
     const state = readBaselines(run);
-    const same = JSON.stringify([command, list]);
-    state.captures[key] = [...(state.captures[key] ?? []).filter((c) => JSON.stringify([c.command, c.digests]) !== same), { command, digests: list, seq: ++state.seq }];
+    const same = JSON.stringify([command, list, bases]);
+    state.captures[key] = [...(state.captures[key] ?? []).filter((c) => JSON.stringify([c.command, c.digests, c.bases ?? []]) !== same), { command, digests: list, bases, seq: ++state.seq }];
     saveBaselines(run, state);
   };
   const claimBaseline = (run, service, argv, timeout_sec, claim, record) => {
@@ -559,7 +562,9 @@ export function deploymentStore(stateDir) {
     const binding = `${record.digest}:${command}`;
     const bound = state.claims[claim]?.[binding];
     if (Array.isArray(bound)) return bound;
-    const captures = [...(state.captures[captureKey(service, record)] ?? [])].sort((a, b) => b.seq - a.seq);
+    // a capture whose deployment had no recorded source revision cannot be told apart by base and stays eligible
+    const captures = [...(state.captures[captureKey(service, record)] ?? [])]
+      .filter((c) => !c.bases?.length || c.bases.includes(record.base_commit)).sort((a, b) => b.seq - a.seq);
     const chosen = captures.find((c) => c.command === command) ?? (captures.length === 1 ? captures[0] : null);
     if (!chosen) return null;
     state.claims[claim] = { ...(state.claims[claim] ?? {}), [binding]: chosen.digests };
@@ -609,6 +614,22 @@ export function deploymentStore(stateDir) {
     const masked = delta.observationOf({ exit, killed, output: tokenize(text), stderr: exit === 0 ? tokenize(stderr) : null, environment });
     const detokenize = (value) => value.replace(TOKEN, (token) => tokens.get(token) ?? token);
     const redactForStorage = (value) => redact(String(value ?? "").replace(TOKEN, "[redacted]"), model);
+    // raw signature -> the masked signature of the single source line that yields exactly it, or null. Built once, on
+    // the lines that hold a configured value; each line is observed alone, raw and masked.
+    let perLine = null;
+    const lineDisplay = (sig) => {
+      if (!perLine) {
+        perLine = new Map();
+        for (const line of text.split("\n")) {
+          const hidden = tokenize(line);
+          if (hidden === line) continue;
+          const raw = delta.observationOf({ exit: 1, output: line }).sigs;
+          const shown = delta.observationOf({ exit: 1, output: hidden }).sigs;
+          if (raw.length === 1 && shown.length === 1 && !perLine.has(raw[0])) perLine.set(raw[0], shown[0]);
+        }
+      }
+      return perLine.get(sig) ?? null;
+    };
     // raw signatures -> their display forms, index-aligned and one for one, multiplicity kept. Each raw signature is
     // paired with the masked signature that detokenizes to exactly it; with `fallback` (the masked observation found the
     // same failures) a raw signature that normalization made inexact is paired with the remaining masked signature that
@@ -621,6 +642,10 @@ export function deploymentStore(stateDir) {
         if (i !== -1) used.add(i);
         return i;
       });
+      // R-20: a raw signature the whole-text masked observation does not spell (masking changed which lines are
+      // failures, or normalization changed the value's text) is spelled from its own source line alone: that line is
+      // masked and normalized by itself, so masking one line never changes how another signature is shown.
+      const own = list.map((sig, k) => pick[k] === -1 ? lineDisplay(sig) : null);
       const shared = (a, b) => {
         let head = 0, tail = 0;
         while (head < a.length && head < b.length && a[head] === b[head]) head++;
@@ -628,7 +653,7 @@ export function deploymentStore(stateDir) {
         return head + tail;
       };
       if (fallback) list.forEach((sig, k) => {
-        if (pick[k] !== -1) return;
+        if (pick[k] !== -1 || own[k] !== null) return;
         let best = -1, score = -1, tied = false;
         masked.sigs.forEach((m, j) => {
           if (used.has(j)) return;
@@ -639,7 +664,7 @@ export function deploymentStore(stateDir) {
         // a tie between different texts would be broken by position: show the signature as unknown instead
         if (best !== -1 && !tied) { used.add(best); pick[k] = best; }
       });
-      return pick.map((i) => i === -1 ? "[redacted line]" : redactForStorage(masked.sigs[i]));
+      return pick.map((i, k) => own[k] !== null ? redactForStorage(own[k]) : i === -1 ? "[redacted line]" : redactForStorage(masked.sigs[i]));
     };
     const displayOf = (sigs) => align(sigs, false);
     // A failure list is shown index-aligned with the raw failure signatures; the inexact fallback applies only when the
@@ -671,7 +696,7 @@ export function deploymentStore(stateDir) {
     const disposition = preflightDisposition(obs);
     const failures = failureSigs(obs);
     const sigs = displayFailures(obs);
-    if (disposition === "baseline-captured") rememberCapture(run, captureKey(service, { ...obs, sigs }), commandOf(service, argv, timeout_sec), digests(runKey(run, true), failures));
+    if (disposition === "baseline-captured") rememberCapture(run, captureKey(service, { ...obs, sigs }), commandOf(service, argv, timeout_sec), digests(runKey(run, true), failures), basesOf(info));
     const detail = disposition === "ready" ? "ready: command ran" :
       disposition === "baseline-captured" ? `baseline-captured: recognized failure on the base (${failures.length} signature${failures.length === 1 ? "" : "s"})` :
       obs.killed ? "blocked: check timed out or exceeded its output limit" :
