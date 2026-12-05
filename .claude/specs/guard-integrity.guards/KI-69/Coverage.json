@@ -1,0 +1,27 @@
+{
+  "schema_version": 1,
+  "repos": {
+    "repo": { "synced": "e5c5731c9bbb1f3ab6b3f9bda57b9a03d219ffab" }
+  },
+  "items": [
+    { "repo": "repo", "path": "plugins/spec-workflow/skills/spec-guard/scripts/guard-record.mjs", "symbol": "writeAtomic", "definition": "^function writeAtomic\\(file, text\\) \\{$", "lines": [89, 98] },
+    { "repo": "repo", "path": "plugins/spec-workflow/skills/spec-guard/scripts/guard-record.mjs", "symbol": "nextStatus", "definition": "^export function nextStatus\\(currentStatus, attempts, fixSlug\\) \\{$", "lines": [534, 551] },
+    { "repo": "repo", "path": "plugins/spec-workflow/skills/spec-guard/scripts/guard-record.mjs", "symbol": "renderSection", "definition": "^export function renderSection\\(id, attempts, fixSlug\\) \\{$", "lines": [460, 504] },
+    { "repo": "repo", "path": "plugins/spec-workflow/skills/spec-guard/scripts/guard-record.mjs", "symbol": "putSection", "definition": "^function putSection\\(existing, slug, id, section\\) \\{$", "lines": [611, 618] },
+    { "repo": "repo", "path": "plugins/spec-workflow/skills/spec-guard/scripts/guard-record.mjs", "symbol": "reclaimStale", "definition": "^function reclaimStale\\(lockFile, held, pid\\) \\{$", "lines": [663, 696] },
+    { "repo": "repo", "path": "plugins/spec-workflow/skills/spec-guard/scripts/guard-record.mjs", "symbol": "acquireLock", "definition": "^function acquireLock\\(lockFile\\) \\{$", "lines": [699, 741] },
+    { "repo": "repo", "path": "plugins/spec-workflow/skills/spec-guard/scripts/guard-record.mjs", "symbol": "releaseLock", "definition": "^function releaseLock\\(lockFile, holder\\) \\{$", "lines": [744, 746] },
+    { "repo": "repo", "path": "plugins/spec-workflow/skills/spec-guard/scripts/guard-record.mjs", "symbol": "main", "definition": "^function main\\(argv\\) \\{$", "lines": [1717, 1722] },
+    { "repo": "repo", "path": "plugins/spec-workflow/skills/spec-guard/scripts/guard-record.mjs", "symbol": "writeAhead", "definition": "^function writeAhead\\(\\{ specsDir, slug, id, fixSlug, entryDir, planned, guardsFile \\}\\) \\{$", "lines": [2225, 2282] },
+    { "repo": "repo", "path": "plugins/spec-workflow/skills/spec-guard/scripts/guard-record.mjs", "symbol": "publishAttempts", "definition": "^function publishAttempts\\(\\{ specsDir, slug, id, fix, attempts, guardsText, guardsFault, kiLines \\}\\) \\{$", "lines": [2291, 2319] },
+    { "repo": "repo", "path": "plugins/spec-workflow/skills/spec-guard/scripts/guard-record.mjs", "symbol": "publishResult", "definition": "^export function publishResult\\(\\{ specsDir, slug, id, fixSlug, result, words \\}\\) \\{$", "lines": [2323, 2336] }
+  ],
+  "writers": [
+    { "repo": "repo", "pattern": "writeAtomic\\(kiFile", "label": "the Status cell" },
+    { "repo": "repo", "pattern": "writeAtomic\\(guardsFile", "label": "the guards file" }
+  ],
+  "excluded_writers": [
+    { "repo": "repo", "path": "plugins/spec-workflow/skills/spec-guard/scripts/guard-record.mjs", "text": "writeAtomic(kiFile, lines.join(\"\\n\"));", "reason": "settleBlocked's recovery demotion (demoteGuarded) before result.json is rewritten as blocked; the Status writers this rule observes are the write-ahead demotion and publishAttempts, both covered items" },
+    { "repo": "repo", "path": "plugins/spec-workflow/skills/spec-guard/scripts/guard-record.mjs", "text": "writeAtomic(kiFile, lines.join(\"\\n\"));", "reason": "settleBlocked's fallback demotion after a failed section withdrawal; the same Status writers as the other exclusion" }
+  ]
+}
