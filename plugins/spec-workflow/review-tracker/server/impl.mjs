@@ -4734,7 +4734,7 @@ export function registerImplTools(tools, H) {
       answers_received: null,
       latency_ms: 0,
       jev_usage: null,
-      policy_version: ROUTER.ROUTING_POLICY.version,
+      policy_version: (ROUTER.policyFor(s.routing?.policy_version) ?? ROUTER.ROUTING_POLICY).version,
       trace: { demand: null, tier: null, guards },
       fixed_choice: fixedChoice,
       routed: { ...fixedChoice },
@@ -6432,6 +6432,8 @@ export function registerImplTools(tools, H) {
               routing: s.routing.mode,
               ...(s.routing.menu ? { routing_menu: s.routing.menu } : {}),
               ...(s.routing.ceiling ? { routing_ceiling: s.routing.ceiling } : {}),
+              // the gate run decides under the build's policy, whatever the default for its mode would be
+              routing_policy: (ROUTER.policyFor(s.routing.policy_version) ?? ROUTER.ROUTING_POLICY).version,
               routing_stakes: (s.stakes_lines ?? []).join("\n"),
             } : {}),
             ...(s.runtime ? { runtime: s.runtime } : {}),
@@ -6949,6 +6951,7 @@ export function registerImplTools(tools, H) {
       routing: { type: "string", enum: ROUTER.MODES, description: "dynamic model and effort routing: off (fixed settings), shadow (decide and record, run the fixed settings) or live (run the routed settings). Default: shadow when TypeSafe is available, else off; a light run records off. SPEC_ROUTING=off turns every decision off at the moment it is made" },
       routing_menu: { type: "object", description: "the models and efforts routing may pick: {claude: [{tier, model, effort}], codex: [...], executor_vendor: {quick, standard, high}} with a tier list of exactly quick, standard and high for every vendor that can be reached. Default: the menu in server/routing-menu.json. Cannot change on resume" },
       routing_ceiling: { type: "string", enum: ROUTER.TIERS, description: "the highest tier a routed choice may reach on its own (mandatory minimums such as escalation and floors still win). Default: none. Cannot change on resume" },
+      routing_policy: { type: "string", enum: Object.keys(ROUTER.ROUTING_POLICIES), description: "the routing policy (the constants that turn Jev's answers into a tier) this run decides under, kept for its whole life and its gate run. Default: routing-policy-v2 while routing is shadow (it records routed tiers, the workers run their fixed settings), routing-policy-v1 otherwise: a live run moves to v2 only when this names it. Cannot change on resume" },
     };
   }
   const modelParam = (v, name) => {
@@ -6977,7 +6980,9 @@ export function registerImplTools(tools, H) {
       const av = jevAvailability();
       if (!av.available) reason = av.reason;
     }
-    return { mode: resolved.mode, mode_reason: reason, menu: null, ceiling: c ?? null };
+    const requested = params.routing_policy;
+    if (requested !== undefined && !ROUTER.policyFor(requested)) throw new ToolError(`routing_policy: ${JSON.stringify(requested)} must be one of ${Object.keys(ROUTER.ROUTING_POLICIES).join("|")}`);
+    return { mode: resolved.mode, mode_reason: reason, menu: null, ceiling: c ?? null, policy_version: ROUTER.policyVersionFor({ mode: resolved.mode, requested }) };
   };
   const routingMenu = (given, vendors, executor, ceiling) => {
     const v = ROUTER.validateMenu(given !== undefined ? given : ROUTER.defaultMenu(), {
@@ -7025,7 +7030,7 @@ export function registerImplTools(tools, H) {
   // what a new run stores (PD-3 routing, the attester's model, the Stakes lines of PD-11)
   const routingFields = (cfg) => ({
     attester_model: cfg.attesterModel ?? null,
-    routing: { mode: cfg.routingIn.mode, mode_reason: cfg.routingIn.mode_reason, menu: cfg.routingIn.menu, ceiling: cfg.routingIn.ceiling, policy_version: ROUTER.ROUTING_POLICY.version, decisions: [] },
+    routing: { mode: cfg.routingIn.mode, mode_reason: cfg.routingIn.mode_reason, menu: cfg.routingIn.menu, ceiling: cfg.routingIn.ceiling, policy_version: cfg.routingIn.policy_version ?? ROUTER.ROUTING_POLICY.version, decisions: [] },
     stakes_lines: stakesLines(cfg.planPath, cfg.planText),
   });
   // a resume keeps the saved routing settings: a different menu or ceiling is refused
@@ -7042,6 +7047,8 @@ export function registerImplTools(tools, H) {
     }
     if (params.routing_ceiling !== undefined && cfg.routingIn.ceiling !== (s.routing?.ceiling ?? null))
       throw new ToolError("routing_ceiling cannot change on resume; the run keeps its saved routing settings (start a new run to change the ceiling)");
+    if (params.routing_policy !== undefined && params.routing_policy !== (s.routing?.policy_version ?? ROUTER.ROUTING_POLICY.version))
+      throw new ToolError("routing_policy cannot change on resume; the run keeps the policy it was created under (start a new run to change it)");
   };
   // what status and the create result show: the mode the kill switch leaves in force (PD-12), the saved menu and ceiling
   const routingView = (s) => ({ ...ROUTER.effectiveMode(s.routing), menu: s.routing?.menu ?? null, ceiling: s.routing?.ceiling ?? null });

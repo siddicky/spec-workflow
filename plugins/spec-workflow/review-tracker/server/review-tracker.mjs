@@ -1434,6 +1434,7 @@ tools.create_run = {
       routing: { type: "string", enum: Router.MODES, description: "model routing of review lanes (cycles 2-3 of a plan review): off | shadow (records what routing would pick, runs the fixed settings) | live (launches the routed menu entry). Default: shadow when TypeSafe is available, else off. SPEC_ROUTING=off in the tracker process is a kill switch read at every assignment" },
       routing_menu: { type: "object", description: "the operator's menu: {claude: [{tier, model, effort}...], codex: [...], executor_vendor: {quick, standard, high}}, exactly quick/standard/high per vendor (default: server/routing-menu.json)" },
       routing_ceiling: { type: "string", enum: Router.TIERS, description: "highest tier routing may choose on its own (mandatory minimums still win)" },
+      routing_policy: { type: "string", enum: Object.keys(Router.ROUTING_POLICIES), description: "the routing policy this run decides under, kept for its whole life. Default: routing-policy-v2 while routing is shadow, routing-policy-v1 otherwise (a gate run gets its build's)" },
       routing_stakes: { type: "string", description: "internal (spec-ralph): the build's Stakes lines a gate run sends with its routing requests; a plan review reads them from the spec beside its artifact" },
     },
   },
@@ -1663,7 +1664,7 @@ tools.create_run = {
         confirmation_scope: confirmationScope,
         cycle_diffs: {},
         review_targets: {},
-        routing: { ...routingSettings, policy_version: Router.ROUTING_POLICY.version, decisions: [] },
+        routing: { ...routingSettings, decisions: [] },
         ...(params.routing_stakes !== undefined ? { routing_stakes: params.routing_stakes } : {}),
         event_seq: 0, // one total order of ledger events (gate-model.mjs); carried events sit below it
         cycle_strategy: {},
@@ -2043,6 +2044,8 @@ function resolveRunRouting(params) {
     throw new ToolError(`routing ${JSON.stringify(params.routing)} must be one of ${Router.MODES.join("|")}`);
   const ceiling = params.routing_ceiling === undefined ? null : params.routing_ceiling;
   if (ceiling !== null && !TIER_LIST.includes(ceiling)) throw new ToolError(`routing_ceiling: ${JSON.stringify(ceiling)} must be one of ${TIER_LIST.join("|")}`);
+  const requested = params.routing_policy;
+  if (requested !== undefined && !Router.policyFor(requested)) throw new ToolError(`routing_policy: ${JSON.stringify(requested)} must be one of ${Object.keys(Router.ROUTING_POLICIES).join("|")}`);
   let mode;
   if (params.routing === undefined && params.gate_for !== undefined) mode = { mode: "off", mode_reason: "gate run: routed when the build passes its routing" };
   else mode = Router.resolveMode({ requested: params.routing });
@@ -2052,13 +2055,13 @@ function resolveRunRouting(params) {
     try {
       supplied = Router.defaultMenu();
     } catch (err) {
-      if (mode.mode === "off") return { ...mode, menu: null, ceiling };
+      if (mode.mode === "off") return { ...mode, menu: null, ceiling, policy_version: Router.policyVersionFor({ mode: mode.mode, requested }) };
       throw new ToolError(`routing_menu: the default menu could not be read: ${err.message}`);
     }
   }
   const checked = Router.validateMenu(supplied, { effortError, ceiling });
   if (!checked.ok) throw new ToolError(`routing_menu refused: ${checked.error}`);
-  return { ...mode, menu: checked.menu, ceiling };
+  return { ...mode, menu: checked.menu, ceiling, policy_version: Router.policyVersionFor({ mode: mode.mode, requested }) };
 }
 
 // What the create result and status show: the effective mode (the kill switch is read now) with the saved menu and ceiling.
@@ -2250,7 +2253,7 @@ function caughtDecision(state, laneName, eff, pre, fixed, extra) {
     mode: eff.mode, state: null, state_sha256: null,
     facts: { protected: null, streak: null, iteration: null, replan: null, prev_tier: null, min_tier: pre.min_tier, fixed_reason: pre.fixed_reason, locked_vendor: null, tests_docs_only: null, changed_lines: null },
     qset: Router.ROUTING_QSET, jev_model: null, answers: null, answers_received: null, latency_ms: 0, jev_usage: null,
-    policy_version: Router.ROUTING_POLICY.version, trace: { demand: null, tier: null, guards: [] },
+    policy_version: (Router.policyFor(state.routing?.policy_version) ?? Router.ROUTING_POLICY).version, trace: { demand: null, tier: null, guards: [] },
     fixed_choice: { ...fixed }, routed: { ...fixed }, ran: { ...fixed }, caught: true,
   };
   if (pre.fixed_reason) return { ...base, fixed: pre.fixed_reason, rules_only: null };
