@@ -187,7 +187,7 @@ function stripListMarker(line) {
 }
 // The lines of a plan section with everything Markdown does not render as list content blanked (each hidden line becomes ""
 // so indexes are kept): a fenced code block (``` or ~~~, at least three, closed by a run of the same character at least as
-// long with nothing after it; an unclosed fence runs to the end of the section) and an HTML comment block (a line starting
+// long with nothing after it; an unclosed fence runs to the end of the text it is given, the whole plan for sections()) and an HTML comment block (a line starting
 // with <!--, through the line holding -->). An example inside either is never read as a list item (review F-015).
 export function visibleLines(lines) {
   const out = [];
@@ -285,7 +285,9 @@ const tail = (text, lines = 60, chars = 4000) => {
 function sections(text) {
   const out = {};
   let cur = null;
-  for (const line of String(text ?? "").split(LINE_END_RE)) {
+  // hidden regions (fenced code blocks, HTML comments) are removed once, before any reader sees the text: a heading, list
+  // item or code span inside one never counts, and a heading in one never ends the real section (review F-015)
+  for (const line of visibleLines(String(text ?? "").split(LINE_END_RE))) {
     const m = line.match(/^##\s+([^\n]+?)\s*$/);
     if (m) {
       cur = m[1].toLowerCase();
@@ -7025,11 +7027,11 @@ export function registerImplTools(tools, H) {
   // PD-11: the "Never acceptable" lines of the "## Stakes" section of the approved spec beside the plan (<slug>.md for
   // <slug>.plan.md), else of the plan's own "## Stakes" section; [] when neither has them. Each line is trimmed.
   const stakesSection = (text) => {
-    const lines = String(text).split(/\r?\n/);
+    const lines = visibleLines(String(text).split(/\r?\n/));
     const at = lines.findIndex((l) => l === "## Stakes");
     if (at < 0) return null;
     const end = lines.findIndex((l, i) => i > at && /^##\s/.test(l));
-    return visibleLines(lines.slice(at + 1, end < 0 ? undefined : end));
+    return lines.slice(at + 1, end < 0 ? undefined : end);
   };
   const neverAcceptable = (section) => {
     const head = section.findIndex((l) => listItemText(l) !== null && /^Never acceptable\s*:/i.test(listItemText(l)));
@@ -7939,16 +7941,17 @@ function environmentProvided(dir, p) {
   return Boolean(dir) && spawnSync("git", ["-C", dir, "check-ignore", "-q", "--no-index", "--", rel]).status === 0;
 }
 
-// An active Verification command whose program does not resolve on path_env is still runnable when executability is decided
-// by the approved environment, not the host PATH (P-17.2, review F-016): its program word is not literal (an expansion such
-// as $TOOLS/bin/check, a glob or a quote, the words namedPathsOf never names), or it is a relative path the environment
-// provides (environmentProvided). A bare program name that does not resolve stays not runnable.
+// An active Verification command whose program the host cannot resolve is still runnable when executability is decided by
+// the approved environment, not the host (P-17.2, review F-016): its program word contains an expansion (`$`, such as
+// $TOOLS/bin/check), starts with `~`, or is a relative path the environment provides (environmentProvided: git-ignored or
+// under a package manager's install directory). Such a command is active and in the runnable Verification list; a bare
+// program name that does not resolve stays not runnable.
 function environmentDecides(span, dir) {
   const prog = firstSimpleCommand?.(String(span ?? ""))?.words?.[0];
   if (!prog || prog.value === "cd") return false;
-  if (!prog.literal) return true;
   const v = prog.value;
-  return v.includes("/") && !v.startsWith("/") && !v.startsWith("~") && environmentProvided(dir, v);
+  if (v.includes("$") || v.startsWith("~")) return true;
+  return prog.literal && v.includes("/") && !v.startsWith("/") && environmentProvided(dir, v);
 }
 
 // A named path is missing when it is absent from the base commit's tree and from the checkout's working tree, and the
