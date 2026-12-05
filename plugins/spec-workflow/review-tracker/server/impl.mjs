@@ -5704,11 +5704,25 @@ export function registerImplTools(tools, H) {
           ...(ro.stored.length ? { then: "the next iteration of this task verifies each on its starting commit before the executor runs; one that fails there because a test failed becomes a check the executor must make pass" } : {}),
         };
       }
+      // Notes alone never block a task. A PARTIAL / NOT-FIXED verdict whose every reproduction block was filed as a note (it
+      // cites no pin, criterion or Stakes line of the task), that kept no reproduction as a check, dropped no block as
+      // malformed and raised no test-integrity problem, names no requirement the lane fails: the lane passed every check, so
+      // the task is done like a FIXED one. The verdict stays as the attester gave it; the notes stay filed for the operator.
+      const notesOnly = lane.attest.stance !== "FIXED" && !contradiction && !problems.length && !unanswered.length &&
+        (lane.attest.repros?.filed ?? []).length > 0 && !(lane.attest.repros?.stored ?? []).length && !(lane.attest.repros?.notes ?? []).length;
+      if (notesOnly && s.runtime) {
+        const iteration = lane.history.findLast((row) => row.head_sha === lane.last_head_sha);
+        const claims = new Set([...laneRuntimeClaims(s, task), ...Object.keys(iteration?.runtime_evidence ?? {})]);
+        if (claims.size) requireRuntimeClaims(s, implRuntimeTarget(s, lane.id), [...claims]);
+      }
+      if (notesOnly) lane.attest.accepted_on_notes = lane.attest.repros.filed;
       let next;
-      if (lane.attest.stance === "FIXED") {
+      if (lane.attest.stance === "FIXED" || notesOnly) {
         lane.status = "done";
         task.status = "done";
-        note(task, s.wave, `${lane.id} attested FIXED by ${lane.attest.lane}`);
+        note(task, s.wave, notesOnly
+          ? `${lane.id} attested ${lane.attest.stance} by ${lane.attest.lane} with notes only (${lane.attest.repros.filed.join(", ")}): notes do not block, task done`
+          : `${lane.id} attested FIXED by ${lane.attest.lane}`);
         addRegressionChecks(s, task, s.wave);
         next = "done";
       } else if (lane.iterations >= s.lane_iter_cap) {
@@ -5733,6 +5747,7 @@ export function registerImplTools(tools, H) {
         task_id: task.id,
         stance: lane.attest.stance,
         evidence: lane.attest.evidence,
+        ...(notesOnly ? { accepted_on_notes: lane.attest.accepted_on_notes } : {}),
         ...(streak.streak ? { review_streak: streak.streak } : {}),
         ...(replan ? { replan: [replan] } : {}),
         ...(prior.length ? { prior } : {}),

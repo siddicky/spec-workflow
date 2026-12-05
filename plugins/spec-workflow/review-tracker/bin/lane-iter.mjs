@@ -328,6 +328,8 @@ export const haltIfStopping = () => (stopping ? new Promise(() => {}) : undefine
 
 // A check is `sh -c <cmd>` (so a leading `!` inverts natively) with PATH overridden.
 export async function runCheck(cmd, { cwd, pathEnv, extraEnv = {}, timeoutSec, log, pipefail = false }) {
+  // `SR_REPO=x ! cmd` is not valid sh (the `!` is read as a program); run it as `! SR_REPO=x cmd`.
+  cmd = String(cmd).replace(/^(SR_REPO=[A-Za-z0-9][A-Za-z0-9._-]*)\s+!\s+/, "! $1 ");
   const env = { ...process.env, ...extraEnv, PATH: pathEnv };
   // Bash in POSIX mode preserves ordinary sh syntax while retaining the pipeline's failing status.
   const shell = pipefail ? "/bin/bash" : "/bin/sh";

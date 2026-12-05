@@ -7,7 +7,9 @@
 //   - node exited 0,
 //   - the stream ends with a `# fail 0` summary and has no `not ok` line, and
 //   - for each pin id, exactly one passing test line (top level or subtest) has a name starting with that id and no
-//     `# SKIP` or `# TODO`.
+//     `# SKIP` or `# TODO`, and
+//   - that passing line is a test, not a describe() suite: a suite passes even when every test inside it is skipped,
+//     so a pin named on a suite is refused (read from the structured events, not the TAP text).
 // It then prints `require-pins: <n> of <n> pins passed`. Each file is run on its own: a file that registers no tests (even beside a file that supplies every pin), a skipped pin and a pin that
 // passes twice all fail. Usage errors exit 2.
 import { spawn } from "node:child_process";
@@ -38,14 +40,27 @@ export function judgeTap(tap, pins, exitCode) {
   const named = lines.map((l) => /^\s*ok \d+ - (.*)$/.exec(l)).filter(Boolean).map((m) => m[1]);
   const passing = named.filter((name) => !/#\s*(SKIP|TODO)\b/i.test(name));
   let passed = 0;
+  const credited = [];
   for (const pin of pins) {
     const startsWith = (name) => name.startsWith(pin) && !/[0-9A-Za-z]/.test(name[pin.length] ?? "");
     const count = passing.filter(startsWith).length;
-    if (count === 1) passed += 1;
+    if (count === 1) { passed += 1; credited.push(pin); }
     else if (count === 0) problems.push(named.some(startsWith) ? `pin ${pin} is skipped or todo` : `pin ${pin} has no passing test`);
     else problems.push(`pin ${pin} passed ${count} times, expected exactly once`);
   }
-  return { ok: problems.length === 0, problems, passed, total: pins.length };
+  return { ok: problems.length === 0, problems, passed, total: pins.length, credited };
+}
+
+// A pin credited by the TAP text must belong to a test: a passing describe() suite named with the pin id credits
+// nothing, because a suite passes with every test inside it skipped. -> one problem per such pin.
+export function pinsOnSuites(events, pins) {
+  const problems = [], suitePins = [];
+  for (const pin of pins) {
+    const startsWith = (name) => typeof name === "string" && name.startsWith(pin) && !/[0-9A-Za-z]/.test(name[pin.length] ?? "");
+    const matching = events.filter((e) => e.type === "test:pass" && !e.skip && !e.todo && startsWith(e.name));
+    if (matching.length && matching.every((e) => e.suite)) { problems.push(`pin ${pin} names a describe() suite, not a test`); suitePins.push(pin); }
+  }
+  return { problems, suitePins };
 }
 
 // Every input file is run on its own, so each file's own verdict counts: a file that registers zero tests fails the
@@ -78,18 +93,24 @@ export function requirePins({ pins, files, stdout = process.stdout, stderr = pro
   return (async () => {
     const problems = [];
     let combined = "";
+    const allEvents = [];
     for (const file of files) {
       const r = await runOne(file);
       const own = judgeTap(r.tap, [], r.code);
       for (const p of own.problems) problems.push(`${file}: ${p}`);
       if (!registersTests(r.events)) problems.push(`${file}: the file registers no tests`);
       combined += `${r.tap}\n`;
+      allEvents.push(...r.events);
     }
     // the pins are judged on the combined stream; per-file exit codes and summaries were judged above
     const pinVerdict = judgeTap(combined, pins, 0);
     for (const p of pinVerdict.problems) if (!/^the TAP stream has no final/.test(p)) problems.push(p);
+    const onSuites = pinsOnSuites(allEvents, pins);
+    problems.push(...onSuites.problems);
+    // a pin on a suite is not passed, whatever the TAP text credited
+    const passed = pinVerdict.credited.filter((pin) => !onSuites.suitePins.includes(pin)).length;
     for (const p of problems) stderr.write(`require-pins: ${p}\n`);
-    stdout.write(`require-pins: ${pinVerdict.passed} of ${pinVerdict.total} pins passed\n`);
+    stdout.write(`require-pins: ${passed} of ${pinVerdict.total} pins passed\n`);
     return problems.length ? 1 : 0;
   })();
 }
