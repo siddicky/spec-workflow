@@ -1655,9 +1655,14 @@ export function registerImplTools(tools, H) {
     };
   };
 
+  // A reproduction the operator retired or replaced no longer needs a receipt: its row stays in the iteration's result (the
+  // runner's file and digest are what they were), the claim it carried is not asked for. When retiring leaves a task with
+  // no claim at all, it has none: T-n is the fallback for a task with nothing to prove, not for one whose proof was retired.
+  const reproRetired = (task, row) => row.repro && ["retired", "superseded"].includes((task.repros ?? []).find((x) => x.id === row.repro)?.status);
   const laneRuntimeClaims = (s, task, checks = []) => {
-    const ids = Orb.runtimeClaims(s.acs, [...task.local_checks, ...checks]);
-    return ids.length ? ids : [task.id];
+    const kept = checks.filter((row) => !reproRetired(task, row));
+    const ids = Orb.runtimeClaims(s.acs, [...task.local_checks, ...kept]);
+    return ids.length || kept.length < checks.length ? ids : [task.id];
   };
   const uncheckedPlanSteps = (s) => s.tasks.filter((t) => t.source === "plan" && !s.acs.some((a) => a.steps.includes(Number(t.plan_step))));
 
@@ -4570,7 +4575,8 @@ export function registerImplTools(tools, H) {
     const out = { verified: [], rejected: [], restored: [], passed: [], failed: [], edited: [], deleted: [] };
     for (const x of r.repros) {
       const rep = (task.repros ?? []).find((q) => q.id === x.id);
-      if (!rep || rep.status === "rejected") continue;
+      // a rejected, retired or superseded reproduction keeps that status: the run's result mentions it, the operator's decision stands
+      if (!rep || ["rejected", "retired", "superseded"].includes(rep.status)) continue;
       const tag = `${task.id}/${rep.id}`;
       if (x.outcome === "rejected") {
         rep.status = "rejected";
@@ -4614,7 +4620,7 @@ export function registerImplTools(tools, H) {
 
   // The FLAG rows of the reproductions a lane's task holds: an edit or a deletion no attestation has answered yet.
   const reproEditFlags = (task) =>
-    (task?.repros ?? []).flatMap((rep) =>
+    (task?.repros ?? []).filter((rep) => !["retired", "superseded"].includes(rep.status)).flatMap((rep) =>
       (rep.edits ?? []).filter((e) => !e.answered).map((e) => ({
         kind: e.kind, file: rep.file, why: `reproduction ${rep.id} was ${e.kind === "repro_deleted" ? "deleted" : "edited"} in iteration ${e.iter}`,
         repro: rep.id, iter: e.iter, key: e.key, content_file: rep.content_file,
@@ -5210,7 +5216,9 @@ export function registerImplTools(tools, H) {
       if (lane.status !== preLane.status || lane.current_iter !== preLane.current_iter || lane.attempt_id !== preLane.attempt_id) throw new ToolError(`lane ${lane.id} changed while recording — call record_lane_iteration again`);
       const task = taskOf(s, lane.task_id);
       // a container check that ran and failed is a failed iteration, not a refused record (KI-42); anything else unproven refuses
-      const runtimeVerdict = s.runtime && claims.length ? laneRuntimeVerdict(s, implRuntimeTarget(s, lane.id, r.head_sha), claims) : null;
+      // the claims are read again from the reloaded run: a reproduction retired while the deployment ran or Jev judged is not one
+      const claimsNow = s.runtime && claims.length ? laneRuntimeClaims(s, task, r.checks) : [];
+      const runtimeVerdict = claimsNow.length ? laneRuntimeVerdict(s, implRuntimeTarget(s, lane.id, r.head_sha), claimsNow) : null;
       const runtimeEvidence = runtimeVerdict?.evidence ?? null;
       const recipePath = path.join(repoPath(s, laneRepo(s, lane) ?? undefined), ".spec-ralph", "environment.json");
       const containerFailures = (runtimeVerdict?.failures ?? []).map((failure) => ({ ...failure, recipe_path: recipePath }));
@@ -7333,7 +7341,24 @@ export function registerImplTools(tools, H) {
     reason: { type: "string" }, decision_ref: { type: "string" },
   };
 
-  function decisionTask(params, already) {
+  // A lane whose iteration has finished (its result for the current iteration, no runner error) but is not recorded yet.
+  const laneFinishedUnrecorded = (lane) => {
+    if (lane.status !== "running") return false;
+    try {
+      const r = JSON.parse(fs.readFileSync(path.join(lane.out_dir, "result.json"), "utf8"));
+      return r.iter === lane.current_iter && Array.isArray(r.checks) && !r.error && typeof r.head_sha === "string" && r.head_sha.length > 0;
+    } catch { return false; }
+  };
+  // Retiring a reproduction is safe while its task's lane is not being worked on: it is between iterations ('checking'), or
+  // its iteration is finished and waiting to be recorded (the record is what a reproduction with no container receipt blocks).
+  // An 'attesting' lane may have a reviewer reading the old prompt, a 'running' one has an executor, so neither qualifies.
+  const reproRetirementOpen = (task, s) => {
+    const lanes = s.lanes.filter((l) => l.task_id === task.id && LANE_ACTIVE.has(l.status));
+    return lanes.length > 0 && lanes.every((l) => l.status === "checking" || laneFinishedUnrecorded(l));
+  };
+
+  // relax(task, s): true when this call may go ahead although the wave is open or a lane of the task is active
+  function decisionTask(params, already, relax = null) {
     H.requireString(params.reason, "reason", { max: 2000 });
     H.requireString(params.decision_ref, "decision_ref", { max: 500 });
     H.requireInt(params.expected_revision, "expected_revision", { min: 0 });
@@ -7344,14 +7369,14 @@ export function registerImplTools(tools, H) {
     if (existing) return { existing };
     if (s.revision !== params.expected_revision) throw new ToolError("tracker revision changed; reload impl_status");
     const wave = curWave(s);
-    if ((wave && !wave.gate) || s.lanes.some((lane) => lane.task_id === task.id && LANE_ACTIVE.has(lane.status))) {
+    if (((wave && !wave.gate) || s.lanes.some((lane) => lane.task_id === task.id && LANE_ACTIVE.has(lane.status))) && !relax?.(task, s)) {
       throw new ToolError("finish the active wave before changing this task's checks or write permissions");
     }
     return { s, task };
   }
 
   tools.disposition_repro = {
-    description: "Retire a stored reproduction or supersede it with one verified on its original reviewed source.",
+    description: "Retire a stored reproduction or supersede it with one verified on its original reviewed source. Allowed while the task has no lane at work: its lane is between iterations ('checking'), or its iteration has finished and is not recorded yet (the record is blocked by a reproduction that has no container receipt; retiring it lets the record go through, with the runner's result, its digest and its failing rows unchanged, and no claim asked for the retired reproduction). Refused while a lane runs its executor or is attesting, and while the wave is open for a task with no such lane.",
     schema: {
       type: "object",
       required: [...Object.keys(decisionFields), "repro_id"],
@@ -7361,7 +7386,7 @@ export function registerImplTools(tools, H) {
       const sameDecision = (task) => task.repros?.find((r) => r.id === params.repro_id &&
         r.retirement?.decision_ref === params.decision_ref && r.retirement?.reason === params.reason &&
         r.retirement?.successor_id === params.successor_id);
-      const { s, task, existing } = decisionTask(params, sameDecision);
+      const { s, task, existing } = decisionTask(params, sameDecision, reproRetirementOpen);
       if (existing) return { repro_id: existing.id, retirement: existing.retirement };
       const repro = task.repros?.find((r) => r.id === params.repro_id);
       if (!repro || !["proposed", "verified"].includes(repro.status)) throw new ToolError("retirement requires an active reproduction");
