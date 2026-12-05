@@ -36,6 +36,17 @@ test("the same answers make a different tier under each version", () => {
 });
 
 const guard = (kind, stakes, extra = {}) => applyGuards({ tier: "quick", point: kind, role: kind, facts: { protected: false, streak: 0, iteration: 1, ...extra }, answers: answersAt(0, 0, 0.1, stakes), policy: extra.policy ?? ROUTING_POLICY_V2 });
+test("v2: a stakes-only floor is standard for an attester and high from the second threshold; an executor's has its own threshold", () => {
+  assert.equal(guard("attester", 0.1).tier, "quick");
+  assert.equal(guard("attester", 0.3).tier, "standard");
+  assert.equal(guard("attester", 0.69).tier, "standard");
+  assert.equal(guard("attester", 0.7).tier, "high");
+  assert.equal(guard("executor", 0.3).tier, "quick");
+  assert.equal(guard("executor", 0.69).tier, "quick");
+  assert.equal(guard("executor", 0.7).tier, "standard");
+  assert.match(guard("attester", 0.5).guards[0].why, /touches_stakes 0\.5 >= 0\.3 \(high from 0\.7\)/);
+});
+
 test("v2: a protected path alone still floors an attester at high and an executor at standard, with any stakes", () => {
   assert.equal(applyGuards({ tier: "quick", point: "attester", role: "attester", facts: { protected: true }, answers: answersAt(0, 0, 0.1, 0), policy: ROUTING_POLICY_V2 }).tier, "high");
   assert.equal(applyGuards({ tier: "quick", point: "executor", role: "executor", facts: { protected: true, iteration: 1 }, answers: answersAt(0, 0, 0.1, 0), policy: ROUTING_POLICY_V2 }).tier, "standard");

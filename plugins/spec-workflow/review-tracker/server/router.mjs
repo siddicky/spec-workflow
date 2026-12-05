@@ -298,9 +298,19 @@ export function applyGuards({ tier, point, role, facts = {}, answers = null, pol
   } else {
     const stakes = answers?.touches_stakes?.noul;
     const why = [];
-    if (facts.protected === true) why.push("protected path");
-    if (typeof stakes === "number" && stakes >= p.stakes_floor) why.push(`touches_stakes ${stakes} >= ${p.stakes_floor}`);
-    if (why.length) raise(kind === "attester" ? "high" : "standard", "floor", why.join(" and "));
+    // a protected path alone floors an attester at high and an executor at standard, in every version. A stakes-only floor is
+    // `stakes_floor` for both in v1 (the attester at high); a version that names `stakes_floor_executor` / `stakes_floor_attester`
+    // sets each separately, and `stakes_high_attester` is where an attester's stakes-only floor goes from standard to high
+    const floorAt = (kind === "attester" ? p.stakes_floor_attester : p.stakes_floor_executor) ?? p.stakes_floor;
+    let to = null;
+    const lift = (tier) => { if (to === null || tierIdx(tier) > tierIdx(to)) to = tier; };
+    if (facts.protected === true) { why.push("protected path"); lift(kind === "attester" ? "high" : "standard"); }
+    if (typeof stakes === "number" && stakes >= floorAt) {
+      const split = kind === "attester" && typeof p.stakes_high_attester === "number";
+      why.push(split ? `touches_stakes ${stakes} >= ${floorAt} (high from ${p.stakes_high_attester})` : `touches_stakes ${stakes} >= ${floorAt}`);
+      lift(kind === "attester" && !(split && stakes < p.stakes_high_attester) ? "high" : "standard");
+    }
+    if (to !== null) raise(to, "floor", why.join(" and "));
   }
   return { tier: t, guards };
 }

@@ -120,7 +120,7 @@ test("replay --first-iteration --summary under v2 shows what v2 would have route
   assert.equal(out.summary.policy, "routing-policy-v2");
   const by = out.summary.by_point;
   assert.deepEqual(tiers(by.executor.replayed), { quick: 0, standard: 10, high: 9, fallback: 0, fixed: 0 });
-  assert.deepEqual(tiers(by.attester.replayed), { quick: 0, standard: 0, high: 17, fallback: 0, fixed: 0 }, "v2 keeps v1's stakes floor here, so every attester is still floored to high");
+  assert.deepEqual(tiers(by.attester.replayed), { quick: 0, standard: 5, high: 12, fallback: 0, fixed: 0 });
   assert.deepEqual(tiers(by.gate.replayed), { quick: 0, standard: 4, high: 0, fallback: 0, fixed: 0 });
   assert.deepEqual(tiers(by.executor.recorded), { quick: 0, standard: 2, high: 17, fallback: 0, fixed: 0 }, "the recorded side does not move with the policy");
   assert.ok(out.differ > 0, "a counterfactual differs from what was recorded");

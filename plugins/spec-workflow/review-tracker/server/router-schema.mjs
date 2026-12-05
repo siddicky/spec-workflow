@@ -43,9 +43,11 @@ export const ROUTING_POLICY_V1 = Object.freeze({
   timeout_ms: 3500,
 });
 
-// v2 (see .claude/specs/model-routing.md D6): the cut points and `nudge_at`, derived from a pinned snapshot by `derivePolicyV2`
-// (server/routing-derive.mjs, `node bin/routing.mjs derive`); a test holds the constants to that rule. Everything else is v1's,
-// the floors included.
+// v2 (see .claude/specs/model-routing.md D6, D8): the cut points, `nudge_at` and the three stakes thresholds. The first two are
+// derived from a pinned snapshot by `derivePolicyV2` (server/routing-derive.mjs, `node bin/routing.mjs derive`); a test holds the
+// constants to that rule. The stakes-only floor of an attester is `standard` from `stakes_floor_attester` and `high` from
+// `stakes_high_attester`; an executor's is `standard` from `stakes_floor_executor`. A protected path alone still floors an
+// attester at `high` and an executor at `standard`, as in v1. Fields v1 does not have are read only when present.
 export const ROUTING_POLICY_V2 = Object.freeze({
   version: "routing-policy-v2",
   w_complexity: 0.55,
@@ -56,6 +58,9 @@ export const ROUTING_POLICY_V2 = Object.freeze({
   cut_high: 0.9,
   confidence_floor: 0.34,
   stakes_floor: 0.3,
+  stakes_floor_executor: 0.7,
+  stakes_floor_attester: 0.3,
+  stakes_high_attester: 0.7,
   timeout_ms: 3500,
 });
 
