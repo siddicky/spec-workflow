@@ -10,6 +10,7 @@
   "dependencies": {
     "@typesafe-ai/sdk": "0.7.0",
     "ajv": "8.20.0",
+    "markdown-it": "14.1.0",
     "picomatch": "4.0.7",
     "sh-syntax": "0.8.7"
   }

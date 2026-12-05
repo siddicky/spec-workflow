@@ -15,6 +15,7 @@
 // wave-merge.mjs, a companion) for the skill to run as a background task.
 
 import * as Orb from "./orbstack.mjs";
+import MarkdownIt from "markdown-it";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -185,67 +186,123 @@ function listItemText(line) {
 function stripListMarker(line) {
   return listItemText(line) ?? String(line ?? "");
 }
-// The plan's lines with every hidden region blanked, so no reader ever sees one (plan Stakes: no undeclared command runs on
-// the host; review F-015, N-2). Line count and order are kept: a line wholly inside a region becomes "".
-// - An HTML comment block: a line starting with `<!--` through the line holding `-->`, every line blanked whole.
-// - An inline HTML comment: `<!--` later in a line through the next `-->`, on that line or a later one; the text outside it
-//   stays. A `<!--` inside a code span is command text, not a comment.
-// - A fenced code block at any indentation, also one opened after list markers (`- ```sh` nested in a list item): ``` or ~~~,
-//   at least three, closed by a line holding only a run of the same character at least as long; an unclosed fence runs to
-//   the end of the text. The opening and closing lines are blanked whole.
-// parsePlan's section reader (sections) applies it once to the whole plan before splitting; the readers of other documents
-// (the spec's AC texts and Stakes) apply it to theirs.
-const FENCE_OPEN_RE = /^\s*(?:(?:[-*+]|\d{1,9}[.)])\s+)*(`{3,}|~{3,})([^\n]*)$/;
-const FENCE_CLOSE_RE = /^\s*(?:>\s*)*(`{3,}|~{3,})\s*$/;
-export function visibleLines(lines) {
-  const out = [];
-  let fence = null, comment = false;
-  for (const raw of lines ?? []) {
-    let line = String(raw ?? "");
-    if (fence) {
-      const close = FENCE_CLOSE_RE.exec(line);
-      if (close && close[1][0] === fence[0] && close[1].length >= fence.length) fence = null;
-      out.push("");
+// ---------- Markdown, read by markdown-it (vendored under server/node_modules) ----------
+// One rule for every reader of a plan or spec: nothing inside a fenced code block, an indented code block, an HTML block or
+// inline HTML is a heading, list item or command, and everything outside them is (plan Stakes: no undeclared command runs on
+// the host; review F-015). Which regions those are is decided by markdown-it's CommonMark tokens, never by hand.
+// html: true makes comments and other raw HTML tokens of their own (with html: false they are paragraph text).
+const MD = new MarkdownIt({ html: true });
+const HIDDEN_BLOCKS = new Set(["fence", "code_block", "html_block"]);
+// A lone CR is content here (LINE_END_RE) but a line break to markdown-it: it is swapped for a private-use placeholder in the
+// copy markdown-it reads, so token line maps index the same lines the readers get.
+const LONE_CR = "";
+// lines (already split on LINE_END_RE) -> {tokens, visible}: the markdown-it block tokens of the text, and the lines with every
+// hidden region removed (a hidden block's lines become "", an inline HTML token's text is cut out of its line). Line count and
+// order are kept, so a line index means the same line in both.
+function markdownOf(lines) {
+  const src = (lines ?? []).map((l) => String(l ?? ""));
+  const tokens = MD.parse(src.map((l) => l.replaceAll("\r", LONE_CR)).join("\n"), {});
+  const visible = [...src];
+  // the first (line, column) at or after `from` where `str` starts within lines [from.l, end), or null
+  const find = (str, from, end) => {
+    for (let l = from.l; l < end && l < visible.length; l++) {
+      const i = visible[l].indexOf(str, l === from.l ? from.c : 0);
+      if (i >= 0) return { l, c: i };
+    }
+    return null;
+  };
+  let row = null; // a table cell's inline token has no map of its own: it lies on its row's line
+  for (const t of tokens) {
+    if (t.type === "tr_open") row = t.map;
+    if (HIDDEN_BLOCKS.has(t.type) && t.map) {
+      for (let i = t.map[0]; i < t.map[1] && i < visible.length; i++) visible[i] = "";
       continue;
     }
-    // a comment block (a line starting with `<!--`) hides every line through the one holding `-->`, whole, as Markdown does
-    if (comment === "block") {
-      if (line.includes("-->")) comment = false;
-      out.push("");
-      continue;
-    }
-    if (!comment && /^\s*<!--/.test(line)) {
-      if (!line.slice(line.indexOf("<!--") + 4).includes("-->")) comment = "block";
-      out.push("");
-      continue;
-    }
-    // an inline comment hides only itself; remove them left to right, what is outside them stays
-    let kept = "", rest = line;
-    for (;;) {
-      if (comment) {
-        const close = rest.indexOf("-->");
-        if (close < 0) { rest = ""; break; }
-        comment = false;
-        rest = rest.slice(close + 3);
+    if (t.type !== "inline" || !t.children?.some((c) => c.type === "html_inline")) continue;
+    const [start, end] = t.map ?? row ?? [];
+    if (start === undefined) continue;
+    const before = visible.slice(start, end);
+    // cut each inline HTML token's source text out of the lines it sits on, left to right, one source line per content line
+    // (a container's prefix, list indentation or "> ", is not in the token's text); a code span is stepped over so an
+    // HTML-looking string inside it is never cut
+    let at = { l: start, c: 0 };
+    for (const c of t.children) {
+      if (c.type === "code_inline") {
+        const open = find(c.markup, at, end);
+        if (!open) continue;
+        const close = find(c.markup, { l: open.l, c: open.c + c.markup.length }, end);
+        at = close ? { l: close.l, c: close.c + c.markup.length } : { l: open.l, c: open.c + c.markup.length };
         continue;
       }
-      const spans = codeSpans(rest);
-      let at = rest.indexOf("<!--");
-      while (at >= 0 && spans.some((c) => at >= c.start && at < c.end)) at = rest.indexOf("<!--", at + 1);
-      if (at < 0) { kept += rest; break; }
-      kept += rest.slice(0, at);
-      rest = rest.slice(at + 4);
-      comment = true;
+      if (c.type !== "html_inline") continue;
+      const frags = c.content.replaceAll(LONE_CR, "\r").split("\n");
+      const first = find(frags[0], at, end);
+      if (!first) continue;
+      if (frags.length === 1) {
+        visible[first.l] = visible[first.l].slice(0, first.c) + visible[first.l].slice(first.c + frags[0].length);
+        at = first;
+        continue;
+      }
+      const lastL = first.l + frags.length - 1;
+      if (lastL >= end) continue;
+      const last = frags[frags.length - 1];
+      const j = visible[lastL].indexOf(last);
+      if (j < 0) continue;
+      visible[first.l] = visible[first.l].slice(0, first.c);
+      for (let l = first.l + 1; l < lastL; l++) visible[l] = "";
+      const prefix = visible[lastL].match(/^[\s>]*/)[0];
+      visible[lastL] = prefix + visible[lastL].slice(j + last.length);
+      at = { l: lastL, c: prefix.length };
     }
-    if (kept !== line && !kept.trim()) { out.push(""); continue; }
-    line = kept;
-    const open = FENCE_OPEN_RE.exec(line);
-    if (open && !(open[1][0] === "`" && open[2].includes("`"))) {
-      fence = open[1];
-      out.push("");
+    // a line the cut left blank (it held only HTML) is empty, as a hidden block's line is
+    for (let l = start; l < end; l++) if (visible[l] !== before[l - start] && !visible[l].replace(/[\s>]/g, "")) visible[l] = "";
+  }
+  return { tokens, visible };
+}
+// The lines of a Markdown document with every hidden region removed (markdownOf); for readers of a document parsePlan does
+// not split into sections (the spec's AC texts).
+export function visibleLines(lines) {
+  return markdownOf(lines).visible;
+}
+// A list item as the Verification and Repos readers take it: the text of the item's own first paragraph (never a nested
+// item's) and the contents of its code spans, both from markdown-it's inline tokens. Inline HTML is dropped, a line break is
+// a space, a code span is written back with its own backtick run so `[alias]` tags, "after step N" and the manual marker
+// read as written.
+// `after`: the step numbers an "after step N[, step M]" right after one of its code spans names (read from the text tokens that
+// follow that span), null when it has none.
+function itemOf(inline) {
+  let text = "";
+  const spans = [];
+  const suffixes = []; // the prose after each code span, up to the next one
+  for (const c of inline.children ?? []) {
+    if (c.type === "code_inline") {
+      spans.push(c.content.replaceAll(LONE_CR, "\r"));
+      suffixes.push("");
+      const pad = /^[` ]|[` ]$/.test(c.content) && /[^ ]/.test(c.content) ? " " : "";
+      text += c.markup + pad + c.content + pad + c.markup;
       continue;
     }
-    out.push(line);
+    let piece = "";
+    if (c.type === "softbreak" || c.type === "hardbreak") piece = " ";
+    else if (c.type === "text") piece = c.content;
+    else if (c.type !== "html_inline" && /^[*_~]+$/.test(c.markup ?? "")) piece = c.markup; // emphasis markers stay as written
+    text += piece;
+    if (suffixes.length) suffixes[suffixes.length - 1] += piece;
+  }
+  let after = null;
+  for (const rest of suffixes) {
+    const m = AFTER_STEPS_RE.exec(rest);
+    if (m) { after = parseStepRefs(m[1].replace(/steps?/gi, " ")); break; }
+  }
+  return { text: text.replaceAll(LONE_CR, "\r").trim(), spans: spans.map((sp) => sp.trim()).filter(Boolean), after };
+}
+const AFTER_STEPS_RE = /^\s*,?\s*after\s+((?:steps?\s*)?\d+(?:\s*(?:,|and)\s*(?:steps?\s*)?\d+)*)/i;
+// Every list item (bullet or ordered, nested too) among tokens[from, to), in document order.
+function listItems(tokens, from = 0, to = tokens.length) {
+  const out = [];
+  for (let i = from; i < to; i++) {
+    if (tokens[i].type !== "list_item_open") continue;
+    if (tokens[i + 1]?.type === "paragraph_open" && tokens[i + 2]?.type === "inline") out.push(itemOf(tokens[i + 2]));
   }
   return out;
 }
@@ -311,18 +368,21 @@ const tail = (text, lines = 60, chars = 4000) => {
 
 // ---------- plan parsing (pure) ----------
 
+// The plan's "## " sections: {name (lower case): its visible lines}. A section starts at a top-level ATX h2 heading token and runs
+// to the next one; a heading inside a hidden region or a list is no heading, and a setext underline does not start a section.
+// Each section's array also carries `items`, its list items as markdown-it reads them (listItems).
 function sections(text) {
+  const lines = String(text ?? "").split(LINE_END_RE);
+  const { tokens, visible } = markdownOf(lines);
+  const heads = [];
+  tokens.forEach((t, i) => { if (t.type === "heading_open" && t.tag === "h2" && t.level === 0 && t.markup === "##") heads.push(i); });
   const out = {};
-  let cur = null;
-  // hidden regions (fenced code blocks, HTML comments) are removed once, before any reader sees the text: a heading, list
-  // item or code span inside one never counts, and a heading in one never ends the real section (review F-015)
-  for (const line of visibleLines(String(text ?? "").split(LINE_END_RE))) {
-    const m = line.match(/^##\s+([^\n]+?)\s*$/);
-    if (m) {
-      cur = m[1].toLowerCase();
-      out[cur] = [];
-    } else if (cur) out[cur].push(line);
-  }
+  heads.forEach((i, k) => {
+    const next = heads[k + 1];
+    const sec = visible.slice(tokens[i].map[1], next === undefined ? lines.length : tokens[next].map[0]);
+    Object.defineProperty(sec, "items", { value: listItems(tokens, i + 3, next ?? tokens.length) });
+    out[tokens[i + 1].content.replaceAll(LONE_CR, "\r").trim().toLowerCase()] = sec;
+  });
   return out;
 }
 
@@ -606,7 +666,8 @@ const isTrivial = (span) => TRIVIAL_PROGRAMS.has(path.basename(programOf(span) ?
 function pickCheck(cell, pathEnv, repo, commandCache, bound = null) {
   // a program that is a bound property file resolves: the harness places it before the check runs and compares its digest
   const isBound = (sp) => Boolean(bound?.has(String(programOf(sp) ?? "").replace(/^\.\//, "")));
-  const resolving = spansOf(cell).filter((sp) => !isTrivial(sp) && (isBound(sp) || resolves(sp, pathEnv, repo, commandCache)));
+  // cell: a table cell's text, or the code spans markdown-it read from a list item
+  const resolving = (Array.isArray(cell) ? cell : spansOf(cell)).filter((sp) => !isTrivial(sp) && (isBound(sp) || resolves(sp, pathEnv, repo, commandCache)));
   return { check: resolving[0] ?? null, alsoResolving: resolving.slice(1) };
 }
 
@@ -640,20 +701,6 @@ export function lintCheck(label, span, pathEnv, repo, commandCache) {
     // This lint executes the check, which can change what the shell would find on PATH.
     commandCache?.clear();
     if (r.status === 0) out.push(`${label}: \`${span}\` already passes on the current code, so it cannot show the change happened`);
-  }
-  return out;
-}
-
-function parseBullets(lines) {
-  const out = [];
-  let cur = null;
-  for (const line of lines) {
-    const item = listItemText(line);
-    if (item !== null) {
-      cur = item;
-      out.push(cur);
-    } else if (cur !== null && line.trim() && /^\s+/.test(line)) out[out.length - 1] += " " + line.trim();
-    else cur = null;
   }
   return out;
 }
@@ -732,7 +779,7 @@ const PLAIN_REL = (p) => Boolean(p) && !p.startsWith("/") && !p.includes("\0") &
 export function parsePropertyFiles(lines) {
   const byPin = new Map();
   const problems = [];
-  for (const b of parseBullets(lines ?? [])) {
+  for (const { text: b } of lines?.items ?? listItems(markdownOf(lines ?? []).tokens)) {
     const m = b.match(/^[*_`\s]*(P-\d+\.\d+)[*_`]*\s+`([^`]+)`\s+(?:sha256:([0-9a-fA-F]{64})|(unbound))\s*$/i);
     if (!m) {
       problems.push(`"## Property files": "${b.slice(0, 100)}" is not \`P-<ac>.<n> \`path\` sha256:<64 hex>\` or \`... unbound\``);
@@ -803,7 +850,7 @@ export function planRepos(text) {
   if (!lines) return null;
   const aliases = [];
   const problems = [];
-  for (const b of parseBullets(lines)) {
+  for (const { text: b } of lines.items ?? listItems(markdownOf(lines).tokens)) {
     const a = b.replace(/\*/g, "").trim().replace(/^`([^`]+)`.*$/, "$1").split(/[\s:—–,]+/)[0];
     if (!ALIAS_RE.test(a)) problems.push(`"## Repos": "${b.slice(0, 60)}" does not start with a repo alias (letters, digits, . _ -)`);
     else if (aliases.includes(a)) problems.push(`"## Repos": ${a} is listed twice`);
@@ -1137,7 +1184,7 @@ export function parsePlan(text, pathEnv, repo, ws = null, base = null) {
   const verification = [];
   const verificationObligations = [];
   const manualVerification = [];
-  for (const b of parseBullets(sectionByPrefix(secs, (k) => k.startsWith("verification")) ?? [])) {
+  for (const { text: b, spans, after } of sectionByPrefix(secs, (k) => k.startsWith("verification"))?.items ?? []) {
     if (b.startsWith("[manual:")) {
       const marker = /^\[(manual:[a-zA-Z0-9_-]{1,100})\]\s+\S/.exec(b);
       if (!marker) problems.push(`invalid manual Verification bullet: ${b}`);
@@ -1146,9 +1193,9 @@ export function parsePlan(text, pathEnv, repo, ws = null, base = null) {
       continue;
     }
     const home = homeOf("Verification", b, []);
-    if (!usable(home) || !spansOf(b).length) continue; // a prose-only bullet is not an obligation
-    const { check: c } = pickCheck(b, pathEnv, pathOf(home), commandCache);
-    const o = verificationObligation({ bullet: b, check: c, home: aliases && home, where: pathOf(home), commit: aliases ? (base?.[home] ?? null) : base, steps, stepNums, problems });
+    if (!usable(home) || !spans.length) continue; // a prose-only bullet is not an obligation
+    const { check: c } = pickCheck(spans, pathEnv, pathOf(home), commandCache);
+    const o = verificationObligation({ bullet: b, spans, after, check: c, home: aliases && home, where: pathOf(home), commit: aliases ? (base?.[home] ?? null) : base, steps, stepNums, problems });
     // every active obligation is runnable: whether its program runs is the approved environment's call, never the parser's
     // (P-17.2, review F-016); a deferred one joins when its producer lands, a blocked one never does
     verificationObligations.push(o); if (o.state === "active") verification.push({ cmd: o.cmd });
@@ -7057,11 +7104,7 @@ export function registerImplTools(tools, H) {
   // PD-11: the "Never acceptable" lines of the "## Stakes" section of the approved spec beside the plan (<slug>.md for
   // <slug>.plan.md), else of the plan's own "## Stakes" section; [] when neither has them. Each line is trimmed.
   const stakesSection = (text) => {
-    const lines = visibleLines(String(text).split(/\r?\n/));
-    const at = lines.findIndex((l) => l === "## Stakes");
-    if (at < 0) return null;
-    const end = lines.findIndex((l, i) => i > at && /^##\s/.test(l));
-    return lines.slice(at + 1, end < 0 ? undefined : end);
+    return sections(text).stakes ?? null;
   };
   const neverAcceptable = (section) => {
     const head = section.findIndex((l) => listItemText(l) !== null && /^Never acceptable\s*:/i.test(listItemText(l)));
@@ -7862,7 +7905,7 @@ export function registerImplTools(tools, H) {
 
 // ---------- Verification obligations (preflight-lifecycle step 2) ----------
 // ---------- Markdown, as CommonMark reads it (one reader for every plan line the harness takes commands or paths from) ----------
-// List items are read by listItemText/stripListMarker (defined with the other line readers near the top of the file).
+// Verification and Repos list items are read from markdown-it tokens (listItems); the other line readers use listItemText.
 // The code spans of a line: a run of n backticks opens a span only the next run of exactly n backticks closes (backslashes
 // inside a span are literal text), so ``MODE=`pwd` ./x.sh`` is one span. Outside a span a backslash escapes the next ASCII
 // punctuation character, so an escaped backtick is literal text and only the rest of its run can open a span. A run with no
@@ -7911,8 +7954,8 @@ function spansOnly(line) {
 // chose, else the first span, repo-qualified as `verification` stores it; `claim = commandClaim(cmd)` in every state, so
 // activation never changes it (D14). The producer of a missing named path comes from the steps' `Files:` lines (D8): one
 // step defers on it, several are a plan problem, none blocks. An `after step N[, step M]` suffix adds prerequisites (D9).
-function verificationObligation({ bullet, check, home, where, commit, steps, stepNums, problems }) {
-  const span = check ?? spansOf(bullet)[0];
+function verificationObligation({ bullet, spans, after, check, home, where, commit, steps, stepNums, problems }) {
+  const span = check ?? spans[0];
   const cmd = withRepo(home, span);
   // a multi-repo plan resolves named paths in the bullet's own repo: only that repo's steps produce them
   const ownSteps = steps.filter((st) => !home || st.repo === home);
@@ -7926,7 +7969,6 @@ function verificationObligation({ bullet, check, home, where, commit, steps, ste
     else if (producers.length === 1) waiting.add(producers[0].n);
     else reason ??= `no declared producer for ${p}`;
   }
-  const after = afterStepsOf(bullet);
   if (after) {
     const unknown = after.filter((n) => !stepNums.has(n));
     if (unknown.length) problems.push(`Verification \`${span}\`: "after step ${unknown.join(", ")}" names step(s) not found in Steps`);
@@ -7983,15 +8025,6 @@ function pathMissing(dir, commit, p) {
   }
   if (fs.existsSync(path.join(dir, p))) return false;
   return spawnSync("git", ["-C", dir, "check-ignore", "-q", "--no-index", "--", p]).status !== 0;
-}
-
-// `after step N[, step M]` right after a code span (codeSpans) -> the step numbers it names; null when the bullet has no suffix
-function afterStepsOf(bullet) {
-  for (const { end } of codeSpans(bullet)) {
-    const m = /^\s*,?\s*after\s+((?:steps?\s*)?\d+(?:\s*(?:,|and)\s*(?:steps?\s*)?\d+)*)/i.exec(bullet.slice(end));
-    if (m) return parseStepRefs(m[1].replace(/steps?/gi, " "));
-  }
-  return null;
 }
 
 // impl_status's view of the stored obligations: stored state -> disposition (step 7 derives it from landings and receipts)

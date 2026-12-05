@@ -226,9 +226,11 @@ test("P-17.2 a setup-installed program and an expanded program path are active a
 test("an inline HTML comment and a fence nested in a list item hide their commands; the text around them stays (review F-015, N-2)", () => {
   const repo = fresh("hidden-n2");
   const text = plan({ bullets: ["`node --version` <!-- or `echo inline-comment-example` -->"] }) + [
+    // an inline comment spans the item's continuation lines; the "+" line is indented past a list marker's reach, so it
+    // continues the paragraph (an unindented one would start a new item and end the paragraph, as CommonMark reads it)
     "+ `npm --version` <!-- a comment that",
-    "+ `echo spanning-inline-comment-example`",
-    "--> and `git --version`",
+    "      + `echo spanning-inline-comment-example`",
+    "  --> and `git --version`",
     "+ `npm --version` <!-- an inline comment still open",
     "<!-- a line starting a comment inside it -->",
     "+ `git --version`",
