@@ -39,15 +39,15 @@ import { runEnvironmentPreflight } from "./env-preflight.mjs";
 const FSYNC = process.env.REVIEW_TRACKER_NO_FSYNC !== "1";
 // The baseline matcher lives with wave-merge; a copy of the server without bin/ (the test harness) keeps the stored
 // signatures instead.
-let failureSignatures = null, failureEvidence = null, signatureDelta = null, environmentReceipt = null;
+let failureSignatures = null, failureEvidence = null, signatureDelta = null, environmentReceipt = null, firstSimpleCommand = null;
 try {
   ({ failureSignatures } = await import("../bin/wave-merge.mjs"));
-  ({ failureEvidence, signatureDelta, environmentReceipt } = await import("../bin/check-delta.mjs"));
+  ({ failureEvidence, signatureDelta, environmentReceipt, firstSimpleCommand } = await import("../bin/check-delta.mjs"));
 } catch {
   // Contract suites and legacy installs may copy server/ independently from bin/.
   try {
     const root = process.env.SPEC_RALPH_SERVER_ROOT;
-    if (root) ({ failureSignatures, failureEvidence, signatureDelta, environmentReceipt } = await import(path.join(root, "bin/check-delta.mjs")));
+    if (root) ({ failureSignatures, failureEvidence, signatureDelta, environmentReceipt, firstSimpleCommand } = await import(path.join(root, "bin/check-delta.mjs")));
   } catch {}
 }
 
@@ -173,6 +173,18 @@ const DOC_PATH_RE = /(^|\/)(docs?)\/|\.(md|mdx|rst|txt|adoc)$/i;
 const PATH_EXT_RE = /\.(py|pyi|js|mjs|cjs|jsx|ts|tsx|go|rs|java|kt|rb|php|cs|swift|c|h|cc|cpp|hpp|md|mdx|rst|txt|json|ya?ml|toml|ini|cfg|sql|sh|zsh|css|scss|html|vue|svelte|lock)$/i;
 // A "Builds on:" line (and the bullet lines of backticked spans that continue it) names files a step reads, not files it
 // declares: declaredPaths leaves them out, so they never keep two steps out of one wave.
+// The one reader of Markdown list items, used for every list the tracker takes from a plan (Verification bullets, "Files:" and
+// "Builds on:" continuations, labelled step lines, Pins, Stakes, AC lists): a line whose first non-space character is a
+// CommonMark list marker (-, * or +, or an ordered N. or N)) followed by whitespace. listItemText returns the item's text, or
+// null for a line that is not a list item; stripListMarker returns the line without its marker (unchanged when it has none).
+const BULLET_RE = /^\s*(?:[-*+]|\d{1,9}[.)])\s+([^\n]*)$/;
+function listItemText(line) {
+  const m = BULLET_RE.exec(String(line ?? ""));
+  return m ? m[1] : null;
+}
+function stripListMarker(line) {
+  return listItemText(line) ?? String(line ?? "");
+}
 const BUILDS_RE = /^builds\s+on\s*:\s*([^\n]*)$/i;
 // the only value of "Builds on:" that is not a backticked path
 const NOTHING_NEW_RE = /^nothing \(new\)\.?$/i;
@@ -181,13 +193,12 @@ const NO_FILES_RE = /^(?:|none|n\/a|nothing \(new\))\.?$/i;
 // a line terminator is CRLF or LF only (a lone CR is content, reported where it sits): plan text is split into lines once, here.
 // Line regexes below run on already-split lines and use [^\n], never ".", which would stop at a lone CR.
 const LINE_END_RE = /\r?\n/;
-const SPANS_ONLY_RE = /^\s*(?:[-*+]\s+)?(?:`[^`]+`[\s,;]*)+$/;
 function withoutBuildsOn(text) {
   const kept = [];
   let inBuilds = false;
   for (const line of String(text ?? "").split(LINE_END_RE)) {
     if (BUILDS_RE.test(bareLine(line))) inBuilds = true;
-    else if (!(inBuilds && SPANS_ONLY_RE.test(line))) {
+    else if (!(inBuilds && spansOnly(line))) {
       inBuilds = false;
       kept.push(line);
     }
@@ -196,8 +207,9 @@ function withoutBuildsOn(text) {
 }
 export function declaredPaths(text) {
   const out = new Set();
-  for (const m of withoutBuildsOn(text).matchAll(/`([^`\s]+)`/g)) {
-    const p = m[1].replace(/^\.\//, "").replace(/[:#].*$/, "");
+  for (const { text: span } of codeSpans(withoutBuildsOn(text))) {
+    if (!span || /\s/.test(span)) continue;
+    const p = span.replace(/^\.\//, "").replace(/[:#].*$/, "");
     if (p.includes("://")) continue;
     if (PATH_EXT_RE.test(p) && (p.includes("/") || /^[\w.-]+$/.test(p))) out.add(p);
   }
@@ -332,15 +344,15 @@ const DEPENDS_RE = /^depends\s+on\s*:\s*([^\n]*)$/i;
 const FILES_RE = /^files(?:\s+[a-z]+)?\s*:/i;
 // "Repo: api" — the repo (an alias from the plan's "## Repos") a step of a multi-repo plan changes
 const REPO_LINE_RE = /^repo\s*:\s*([^\n]*)$/i;
-const bareLine = (l) => l.replace(/[*_]+/g, "").trim().replace(/^[-+]\s+/, "").trim();
+const bareLine = (l) => stripListMarker(l.replace(/[*_]+/g, "").trim()).trim();
 // the backticked tokens of a "Builds on:" value or a "Files:" line, each one path exactly as written: only surrounding
 // whitespace and one leading "./" are removed (the same on both sides, so a cited and a declared path compare as strings).
 // Nothing is split, truncated at "#", ":" or a space, filtered by extension or shape, or dropped; a token that cannot be a
 // repo-relative path is reported by buildsOnFindings, never skipped.
 function buildsPaths(text) {
   const out = [];
-  for (const m of String(text).matchAll(/`([^`]*)`/g)) {
-    const p = m[1].replace(/^ +| +$/g, "").replace(/^\.\//, "");
+  for (const { text: span } of codeSpans(text)) {
+    const p = span.replace(/^ +| +$/g, "").replace(/^\.\//, "");
     if (!out.includes(p)) out.push(p);
   }
   return out;
@@ -392,7 +404,7 @@ function stepMeta(body) {
       else if (!cited.length && bv) buildsUnparsed.push(bv);
       continue;
     }
-    if (inBuilds && SPANS_ONLY_RE.test(line)) {
+    if (inBuilds && spansOnly(line)) {
       lines.push(line);
       const cited = buildsPaths(line);
       buildsOn.push(...cited.filter((p) => !buildsOn.includes(p)));
@@ -426,7 +438,7 @@ function stepMeta(body) {
       if (!buildsPaths(fv).length && !NO_FILES_RE.test(fv)) filesUnparsed.push(fv);
       continue;
     }
-    if (inFiles && /^\s*(?:[-*+]\s+)?(?:`[^`]+`[\s,;]*)+$/.test(line)) {
+    if (inFiles && spansOnly(line)) {
       lines.push(line);
       filesLines.push(line);
     } else inFiles = false;
@@ -488,7 +500,7 @@ function parseAcTable(lines) {
   return rows;
 }
 
-const spansOf = (cell) => [...cell.matchAll(/`([^`]+)`/g)].map((m) => m[1].trim()).filter(Boolean);
+// spansOf(cell): the Markdown code spans of a line (CommonMark), defined with codeSpans below (Verification obligations)
 
 function programOf(span) {
   for (const tok of span.replace(/^!\s*/, "").split(/\s+/)) {
@@ -570,9 +582,9 @@ function parseBullets(lines) {
   const out = [];
   let cur = null;
   for (const line of lines) {
-    const m = line.match(/^\s*(?:[-*]|\d+\.)\s+([^\n]*)$/);
-    if (m) {
-      cur = m[1];
+    const item = listItemText(line);
+    if (item !== null) {
+      cur = item;
       out.push(cur);
     } else if (cur !== null && line.trim() && /^\s+/.test(line)) out[out.length - 1] += " " + line.trim();
     else cur = null;
@@ -599,7 +611,7 @@ function parsePins(lines) {
   const marked = []; // ids of pins with the property marker directly after the id, of any kind (an unsupported kind too)
   let last = null;
   for (const line of lines) {
-    const pm = line.match(/^\s*(?:[-*+]|\d+[.)])?\s*[*_`]*\s*(P-[\w.]+)[*_`]*\s*[:—–-]?\s*([^\n]*)$/i);
+    const pm = stripListMarker(line).match(/^\s*[*_`]*\s*(P-[\w.]+)[*_`]*\s*[:—–-]?\s*([^\n]*)$/i);
     if (pm) {
       last = null;
       const id = pm[1].toUpperCase().replace(/\.+$/, "");
@@ -630,7 +642,7 @@ function parsePins(lines) {
       else last.property.covers.push(...files);
       continue;
     }
-    const nm = line.match(/^\s*(?:[-*+]|\d+[.)])?\s*[*_`]*\s*(AC-?\d+)[*_`]*\s*:\s*[*_`]*no\s+tests?[*_`]*\s*:?\s*([^\n]*)$/i);
+    const nm = stripListMarker(line).match(/^\s*[*_`]*\s*(AC-?\d+)[*_`]*\s*:\s*[*_`]*no\s+tests?[*_`]*\s*:?\s*([^\n]*)$/i);
     if (nm) {
       last = null;
       const km = nm[2].match(/^[*_`]*([a-z]+)[*_`]*\s*(?:[—–:-]+\s*(.*))?$/i);
@@ -641,7 +653,7 @@ function parsePins(lines) {
       else noTest.push({ n: acNum(nm[1]), kind, reason: (km[2] ?? "").trim() });
       continue;
     }
-    if (last && line.trim() && /^\s+\S/.test(line) && !/^\s*(?:[-*+]|\d+[.)])\s/.test(line)) last.text += ` ${line.trim()}`;
+    if (last && line.trim() && /^\s+\S/.test(line) && listItemText(line) === null) last.text += ` ${line.trim()}`;
     else last = null;
   }
   return { pins, noTest, warnings, marked };
@@ -1057,7 +1069,7 @@ export function parsePlan(text, pathEnv, repo, ws = null, base = null) {
   });
   const mergeChecks = acs.filter((a) => !a.local && a.check).map((a) => ({ ac: a.ac, ...a.check }));
   const verification = [];
-  const skippedVerification = [];
+  const verificationObligations = [];
   const manualVerification = [];
   for (const b of parseBullets(sectionByPrefix(secs, (k) => k.startsWith("verification")) ?? [])) {
     if (b.startsWith("[manual:")) {
@@ -1068,16 +1080,16 @@ export function parsePlan(text, pathEnv, repo, ws = null, base = null) {
       continue;
     }
     const home = homeOf("Verification", b, []);
-    if (!usable(home)) continue;
+    if (!usable(home) || !spansOf(b).length) continue; // a prose-only bullet is not an obligation
     const { check: c } = pickCheck(b, pathEnv, pathOf(home), commandCache);
-    if (c) verification.push({ cmd: withRepo(aliases && home, c) });
-    else skippedVerification.push(b.slice(0, 140));
+    const o = verificationObligation({ bullet: b, check: c, home: aliases && home, where: pathOf(home), commit: aliases ? (base?.[home] ?? null) : base, steps, stepNums, problems });
+    verificationObligations.push(o); if (o.state === "active" && c) verification.push({ cmd: o.cmd }); // merges run what they ran before
   }
   // Protected paths: files no lane may change unless its step names them (golden fixtures, oracles,
   // characterization data). Backticked globs under "## Protected paths".
   const protectedPaths = [];
   for (const line of sectionByPrefix(secs, (k) => k.startsWith("protected")) ?? []) for (const g of spansOf(line)) protectedPaths.push(tagGlob(line, g));
-  return { tasks, acs, mergeChecks, verification, skippedVerification, manualVerification, problems, warnings, protectedPaths, testPaths, pins, maxStep: Math.max(0, ...stepNums), repos: aliases };
+  return { tasks, acs, mergeChecks, verification, verificationObligations, skippedVerification: [], manualVerification, problems, warnings, protectedPaths, testPaths, pins, maxStep: Math.max(0, ...stepNums), repos: aliases };
 }
 
 // ---------- protected paths and tamper rules ----------
@@ -1284,7 +1296,7 @@ export const REPRO_CITE_MIN = 12; // characters of the quote, after normalising
 // The bullet lines of the plan's "## Stakes" section, one string each (nested bullets too), without the list marker.
 export function stakesLines(planText) {
   const sec = sections(planText).stakes ?? [];
-  return sec.map((l) => l.replace(/^\s*(?:[-*+]|\d+[.)])\s+/, "").trim()).filter((l) => l && !/^#/.test(l));
+  return sec.map((l) => stripListMarker(l).trim()).filter((l) => l && !/^#/.test(l));
 }
 
 // What a reproduction of this task may cite: its ACs (text when the spec gave one), their pins, and the plan's Stakes lines.
@@ -1419,7 +1431,7 @@ export function specAcTexts(planPath, planText) {
     }
     const out = {};
     for (const line of text.split("\n")) {
-      const m = line.match(/^\s*(?:[-*]|\d+\.)?\s*\**\s*(AC-?\d+)\s*\**\s*[:.)—–-]?\s*\**\s*(.+)$/i);
+      const m = stripListMarker(line).match(/^\s*\**\s*(AC-?\d+)\s*\**\s*[:.)—–-]?\s*\**\s*(.+)$/i);
       if (m) out[m[1].toUpperCase().replace(/^AC(\d)/, "AC-$1")] ??= m[2].trim().slice(0, 600);
     }
     if (Object.keys(out).length) return out;
@@ -2618,7 +2630,7 @@ export function registerImplTools(tools, H) {
     tasks: s.tasks.map((t) => ({ id: t.id, title: t.title, plan_step: t.plan_step, status: t.status, depends_on: t.depends_on ?? [], ac_refs: t.ac_refs, local_checks: t.local_checks, attest_only: t.attest_only, ...(t.resolution ? { resolution: t.resolution } : {}) })),
     merge_checks: s.merge_checks,
     verification: s.verification,
-    skipped_verification: s.skipped_verification,
+    ...(s.skipped_verification ? { skipped_verification: s.skipped_verification } : {}), verification_obligations: obligationsView(s), // an old run's skipped bullets; a new run's obligations
     setup_cmds: multi(s) ? null : (s.setup_cmds ?? []),
     qa_mcp_servers: Object.keys(s.qa_mcp_servers ?? {}),
     gate_lanes: gateRoster(s).map((g) => `${g.lane}:${g.role}${g.effort ? `@${g.effort}` : ""}`),
@@ -2981,10 +2993,10 @@ export function registerImplTools(tools, H) {
   };
 
   // every claim a build must prove (PD-6): each acceptance criterion, pin and Verification command, and each plan step with no criterion
-  const requiredClaims = (parsed) => [
-    ...Orb.runtimeClaims(parsed.acs, [...parsed.acs, ...parsed.verification]),
+  const requiredClaims = (parsed) => [...new Set([
+    ...Orb.runtimeClaims(parsed.acs, [...parsed.acs, ...parsed.verification]), ...(parsed.verificationObligations ?? []).map((o) => o.claim), // whatever its state
     ...parsed.tasks.filter((t) => t.source === "plan" && !parsed.acs.some((a) => a.steps.includes(Number(t.plan_step)))).map((t) => t.id),
-  ];
+  ])];
 
   function runtimeProblems(runtime, requireCoverage, parsed, reasons = null, strict = false, ceiling) {
     const problems = [];
@@ -3018,10 +3030,10 @@ export function registerImplTools(tools, H) {
     if (requireCoverage && (runtime || strict)) {
       const checks = runtime?.checks ?? {};
       const manual = runtime?.manual_checks ?? {};
-      for (const bullet of parsed.skippedVerification) {
-        if (bullet.includes("`")) problems.push(`Verification command is not runnable on path_env: ${bullet}`);
-      }
-      const commands = new Map(parsed.verification.map(({ cmd }) => [Orb.commandClaim(cmd), cmd]));
+      for (const bullet of parsed.skippedVerification ?? []) if (bullet.includes("`")) problems.push(`Verification command is not runnable on path_env: ${bullet}`); // an old run's
+      const runnable = new Set(parsed.verification.map(({ cmd }) => cmd)); // a new run refuses an active bullet whose program does not resolve; a deferred or blocked one waits
+      for (const o of parsed.verificationObligations ?? []) if (o.state === "active" && !runnable.has(o.cmd)) problems.push(`Verification command is not runnable on path_env: ${o.bullet}`);
+      const commands = new Map([...(parsed.verificationObligations ?? []), ...parsed.verification].map(({ cmd }) => [Orb.commandClaim(cmd), cmd]));
       for (const claim of requiredClaims(parsed)) {
         if (!Object.hasOwn(checks, claim) && !Object.hasOwn(manual, claim) && !(reasons && Object.hasOwn(reasons, claim)))
           problems.push(`runtime check missing for ${claim}${commands.has(claim) ? " (" + commands.get(claim) + ")" : ""}`);
@@ -3149,7 +3161,7 @@ export function registerImplTools(tools, H) {
     for (const setting of ["review_policy", "review_boundary_interval"]) if (params[setting] !== undefined && params[setting] !== (s[setting] ?? (setting === "review_policy" ? "standard" : 2))) throw new ToolError(`${setting} cannot change on resume`);
     const problems = runtimeProblems(s.runtime, cfg.requireRuntimeCoverage, {
       tasks: s.tasks, acs: s.acs, verification: s.verification,
-      skippedVerification: s.skipped_verification ?? [], manualVerification: s.manual_verification ?? [],
+      skippedVerification: s.skipped_verification ?? [], manualVerification: s.manual_verification ?? [], verificationObligations: s.verification_obligations ?? [],
     }, isObject(s.proof_reasons) ? s.proof_reasons : null, s.rules === 2, s.claim_check_ceiling_sec);
     if (problems.length) throw new ToolError(problems.join("\n"));
   }
@@ -3284,7 +3296,7 @@ export function registerImplTools(tools, H) {
         acs: parsed.acs,
         merge_checks: parsed.mergeChecks,
         verification: parsed.verification,
-        skipped_verification: parsed.skippedVerification,
+        verification_obligations: parsed.verificationObligations,
         manual_verification: parsed.manualVerification,
         warnings,
         tasks: parsed.tasks,
@@ -3625,7 +3637,7 @@ export function registerImplTools(tools, H) {
           acs: parsed.acs,
           merge_checks: parsed.mergeChecks,
           verification: parsed.verification,
-          skipped_verification: parsed.skippedVerification,
+          verification_obligations: parsed.verificationObligations,
           manual_verification: parsed.manualVerification,
           ...rulesFields(cfg, repos),
           ...(cfg.proposalGate ? { proposal_gate: 1 } : {}),
@@ -6984,11 +6996,11 @@ export function registerImplTools(tools, H) {
     return lines.slice(at + 1, end < 0 ? undefined : end);
   };
   const neverAcceptable = (section) => {
-    const head = section.findIndex((l) => /^\s*[-*]\s+Never acceptable\s*:/i.test(l));
+    const head = section.findIndex((l) => listItemText(l) !== null && /^Never acceptable\s*:/i.test(listItemText(l)));
     if (head < 0) return [];
     const indent = section[head].match(/^\s*/)[0].length;
     const out = [];
-    const inline = section[head].replace(/^\s*[-*]\s+Never acceptable\s*:/i, "").trim();
+    const inline = listItemText(section[head]).replace(/^Never acceptable\s*:/i, "").trim();
     if (inline) out.push(inline);
     for (const l of section.slice(head + 1)) {
       if (!l.trim()) continue;
@@ -7099,6 +7111,9 @@ export function registerImplTools(tools, H) {
         ...(multi(s) ? { workspace: s.workspace, repos: Object.fromEntries(repoIds(s).map((id) => [id, { path: repoPath(s, id), integration_branch: repoOf(s, id).integration_branch, integration_head: integrationHeadOrNull(s, id) }])) } : {}),
         gate_run_id: s.gate_run_id,
         ...rulesView(s),
+        // every Verification bullet and its disposition (an old run lists none; its skipped bullets stay in skipped_verification)
+        verification_obligations: obligationsView(s),
+        ...(s.skipped_verification?.length ? { skipped_verification: s.skipped_verification } : {}),
         ...(s.runtime ? { runtime_claims: needsReceipt(s, [...Orb.runtimeClaims(s.acs, [...s.acs, ...s.verification]), ...(s.manual_verification ?? [])]), runtime_verification: Object.fromEntries(s.verification.map(({ cmd }) => [Orb.commandClaim(cmd), cmd])), runtime_manual_checks: s.runtime.manual_checks ?? {}, runtime_evidence: curWave(s)?.merge?.runtime_evidence ?? {} } : {}),
         test_edit_review: testEditReview(),
         plan_defects: s.plan_defects ?? [],
@@ -7775,4 +7790,134 @@ export function registerImplTools(tools, H) {
     },
   };
   return { implRuntimeTarget, startDeployment };
+}
+
+// ---------- Verification obligations (preflight-lifecycle step 2) ----------
+// ---------- Markdown, as CommonMark reads it (one reader for every plan line the harness takes commands or paths from) ----------
+// List items are read by listItemText/stripListMarker (defined with the other line readers near the top of the file).
+// The code spans of a line: a run of n backticks opens a span only the next run of exactly n backticks closes (backslashes
+// inside a span are literal text), so ``MODE=`pwd` ./x.sh`` is one span. Outside a span a backslash escapes the next ASCII
+// punctuation character, so an escaped backtick is literal text and only the rest of its run can open a span. A run with no
+// closer is text. One leading and one trailing space are stripped when both are present and the content is not all spaces.
+// Returns [{text, start, end}] with end the index just past the closing run.
+export function codeSpans(line) {
+  const s = String(line ?? "");
+  const out = [];
+  const runAt = (k) => { let e = k; while (s[e] === "`") e++; return e - k; };
+  let i = 0;
+  while (i < s.length) {
+    const ch = s[i];
+    if (ch === "\\" && i + 1 < s.length && /[!-\/:-@[-`{-~]/.test(s[i + 1])) { i += 2; continue; }
+    if (ch !== "`") { i++; continue; }
+    const n = runAt(i);
+    let j = i + n, close = -1;
+    while (j < s.length) {
+      if (s[j] !== "`") { j++; continue; }
+      const m = runAt(j);
+      if (m === n) { close = j; break; }
+      j += m;
+    }
+    if (close < 0) { i += n; continue; }
+    let text = s.slice(i + n, close);
+    if (text.length >= 2 && text.startsWith(" ") && text.endsWith(" ") && /[^ ]/.test(text)) text = text.slice(1, -1);
+    out.push({ text, start: i, end: close + n });
+    i = close + n;
+  }
+  return out;
+}
+// The commands or paths a line holds: its code spans, surrounding whitespace removed, blank ones dropped.
+function spansOf(cell) {
+  return codeSpans(cell).map((c) => c.text.trim()).filter(Boolean);
+}
+// A line that holds nothing but non-empty code spans (optionally as a list item), separated by spaces, commas or semicolons.
+function spansOnly(line) {
+  const s = stripListMarker(line);
+  const spans = codeSpans(s);
+  if (!spans.length || spans.some((c) => !c.text.length)) return false;
+  let rest = "", at = 0;
+  for (const c of spans) { rest += s.slice(at, c.start); at = c.end; }
+  return /^[\s,;]*$/.test(rest + s.slice(at));
+}
+// parsePlan turns every non-manual Verification bullet with a backticked span into one obligation
+// {claim, cmd, bullet, state: "active"|"deferred"|"blocked", waiting_on, named_paths, reason?}. `cmd` is the span pickCheck
+// chose, else the first span, repo-qualified as `verification` stores it; `claim = commandClaim(cmd)` in every state, so
+// activation never changes it (D14). The producer of a missing named path comes from the steps' `Files:` lines (D8): one
+// step defers on it, several are a plan problem, none blocks. An `after step N[, step M]` suffix adds prerequisites (D9).
+function verificationObligation({ bullet, check, home, where, commit, steps, stepNums, problems }) {
+  const span = check ?? spansOf(bullet)[0];
+  const cmd = withRepo(home, span);
+  // a multi-repo plan resolves named paths in the bullet's own repo: only that repo's steps produce them
+  const ownSteps = steps.filter((st) => !home || st.repo === home);
+  const namedPaths = namedPathsOf(span, new Set(ownSteps.flatMap((st) => st.files_line ?? [])));
+  const waiting = new Set();
+  let reason = null;
+  for (const p of namedPaths) {
+    if (!pathMissing(where, commit, p)) continue;
+    const producers = ownSteps.filter((st) => (st.files_line ?? []).some((f) => path.posix.normalize(f) === p));
+    if (producers.length > 1) problems.push(`Verification \`${span}\`: ${p} is missing and declared by several steps (${producers.map((st) => `T-${st.n}`).join(", ")}); one step must produce it`);
+    else if (producers.length === 1) waiting.add(producers[0].n);
+    else reason ??= `no declared producer for ${p}`;
+  }
+  const after = afterStepsOf(bullet);
+  if (after) {
+    const unknown = after.filter((n) => !stepNums.has(n));
+    if (unknown.length) problems.push(`Verification \`${span}\`: "after step ${unknown.join(", ")}" names step(s) not found in Steps`);
+    for (const n of after) if (stepNums.has(n)) waiting.add(n);
+  }
+  const state = reason ? "blocked" : waiting.size ? "deferred" : "active";
+  return {
+    claim: Orb.commandClaim(cmd), cmd, bullet: bullet.slice(0, 140), state,
+    waiting_on: [...waiting].sort((x, y) => x - y).map((n) => `T-${n}`),
+    named_paths: namedPaths,
+    ...(reason ? { reason } : {}),
+  };
+}
+
+// The paths a Verification command names, read only by the shell parser (check-delta's firstSimpleCommand, the vendored
+// mvdan/sh): its first simple command's args, so assignments, redirections, `!`, comments, here-documents and the content of
+// substitutions are never words. A command that starts with `cd`, or a line the parser cannot read, names nothing. Only a
+// literal word names a path (no quoted or escaped part, no expansion, no glob character). The program word names a path when
+// it also contains "/" and is not absolute or ~-prefixed; an operand does when it exactly equals a path some step's `Files:`
+// declares (an undeclared operand may be an output). Every candidate and every `Files:` entry is compared after
+// path.posix.normalize, so `././scripts/x/check.sh` names scripts/x/check.sh.
+export function namedPathsOf(span, declared) {
+  const first = firstSimpleCommand?.(String(span ?? ""));
+  if (!first) return [];
+  const [prog, ...operands] = first.words;
+  if (!prog || prog.value === "cd") return []; // value is after quote removal: `"cd" dir` is cd too
+  declared = new Set([...declared].map((d) => path.posix.normalize(d)));
+  const bare = (t) => path.posix.normalize(t);
+  const out = [];
+  if (prog.literal && prog.value.includes("/") && !prog.value.startsWith("/") && !prog.value.startsWith("~")) out.push(bare(prog.value));
+  for (const op of operands) {
+    if (op.literal && declared.has(bare(op.value)) && !out.includes(bare(op.value))) out.push(bare(op.value));
+  }
+  return out;
+}
+
+// A named path is missing when it is absent from the base commit's tree and from the checkout's working tree, and git does
+// not ignore it: an ignored path such as node_modules/.bin/eslint is installed by setup, never missing (review F-045).
+function pathMissing(dir, commit, p) {
+  if (!dir) return false;
+  if (commit) {
+    const r = spawnSync("git", ["-C", dir, "ls-tree", "-z", "--full-tree", commit, "--", p], { encoding: "utf8", env: { ...process.env, GIT_LITERAL_PATHSPECS: "1" } });
+    if (r.status === 0 && r.stdout.split("\0").some((e) => e.includes("\t") && e.slice(e.indexOf("\t") + 1) === p)) return false;
+  }
+  if (fs.existsSync(path.join(dir, p))) return false;
+  return spawnSync("git", ["-C", dir, "check-ignore", "-q", "--no-index", "--", p]).status !== 0;
+}
+
+// `after step N[, step M]` right after a code span (codeSpans) -> the step numbers it names; null when the bullet has no suffix
+function afterStepsOf(bullet) {
+  for (const { end } of codeSpans(bullet)) {
+    const m = /^\s*,?\s*after\s+((?:steps?\s*)?\d+(?:\s*(?:,|and)\s*(?:steps?\s*)?\d+)*)/i.exec(bullet.slice(end));
+    if (m) return parseStepRefs(m[1].replace(/steps?/gi, " "));
+  }
+  return null;
+}
+
+// impl_status's view of the stored obligations: stored state -> disposition (step 7 derives it from landings and receipts)
+const OBLIGATION_DISPOSITION = { active: "pending", deferred: "deferred", blocked: "blocked" };
+function obligationsView(s) {
+  return (s.verification_obligations ?? []).map((o) => ({ ...o, disposition: OBLIGATION_DISPOSITION[o.state] ?? "blocked" }));
 }
