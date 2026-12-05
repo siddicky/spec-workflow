@@ -241,3 +241,46 @@ test("a nonzero run with no log still reports a capped baseline by name", () => 
   // an exit-0 run is unchanged: no delta fields
   assert.equal(applyDelta({ baseline_sigs: baseline }, { exit: 0 }).delta_incomplete, undefined);
 });
+
+// One rule across every verdict path: a capped or truncated list on either side is named on every result that is not
+// credited, whichever branch (delta, no baseline, empty failing log, timeout, absolute) decided it.
+test("every non-credited verdict names a capped or truncated list, on every path", () => {
+  const CUT = `${TS2590}\nFound 1 error.\n... 40 more diagnostics omitted\n`;
+  const cappedBaseSigs = obs(2, diagnostics(200)).sigs;
+  const sides = {
+    "capped candidate": { reason: "signature list capped", baseline: () => baselineOf(S0), baselineSigs: S0, output: diagnostics(200) },
+    "capped baseline": { reason: "signature list capped", baseline: () => baselineOf(cappedBaseSigs, { capped: true }), baselineSigs: cappedBaseSigs, output: RED_ON_BASE },
+    "truncated candidate": { reason: "evidence incomplete", baseline: () => baselineOf(S0), baselineSigs: S0, output: CUT },
+  };
+  // [path, applies to the side?, gateVerdict call, applyDelta row (or null where the path has no applyDelta form)]
+  const paths = [
+    ["delta with baseline", () => true, (s) => gateVerdict("baseline-delta", s.baseline(), obs(2, s.output)), (s) => ({ exit: 2, log: logFile(s.output) })],
+    // without a baseline only the candidate's own list can be capped or cut
+    ["no baseline", (name) => name !== "capped baseline", (s) => gateVerdict("baseline-delta", null, obs(2, s.output)), null],
+    // an empty failing log has no list of its own: only the baseline's can be capped
+    ["empty failing log", (name) => name === "capped baseline", (s) => gateVerdict("baseline-delta", s.baseline(), obs(2, "")), () => ({ exit: 2, log: logFile("") })],
+    ["timed out", () => true, (s) => gateVerdict("baseline-delta", s.baseline(), obs(2, s.output, { timed_out: true })), (s) => ({ exit: 2, timed_out: true, log: logFile(s.output) })],
+    ["absolute", () => true, (s) => gateVerdict("absolute", s.baseline(), obs(2, s.output)), null],
+  ];
+  let cells = 0;
+  for (const [name, side] of Object.entries(sides)) {
+    for (const [pathName, applies, gate, row] of paths) {
+      if (!applies(name)) continue;
+      const label = `${name} × ${pathName}`;
+      const verdict = gate(side);
+      assert.notEqual(verdict.verdict, "verified", label);
+      assert.ok(verdict.reason.includes(side.reason), `${label}: gateVerdict reason ${JSON.stringify(verdict.reason)}`);
+      if (row) {
+        const applied = applyDelta({ baseline_sigs: side.baselineSigs }, row(side));
+        assert.notEqual(applied.delta_ok, true, label);
+        assert.equal(applied.delta_incomplete, true, label);
+        assert.equal(applied.delta_reason, side.reason, label);
+      }
+      cells++;
+    }
+  }
+  assert.equal(cells, 12);
+  // credited results are untouched: a clean candidate against a capped baseline stays verified absolutely
+  assert.equal(gateVerdict("baseline-delta", sides["capped baseline"].baseline(), obs(0, "")).verdict, "verified");
+  assert.equal(applyDelta({ baseline_sigs: cappedBaseSigs }, { exit: 0 }).delta_incomplete, undefined);
+});
