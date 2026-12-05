@@ -546,25 +546,27 @@ export function deploymentStore(stateDir) {
     } catch { return { seq: 0, captures: {}, claims: {} }; }
   };
   const saveBaselines = (run, state) => fs.writeFileSync(baselineFile(run), JSON.stringify(state), { mode: 0o600 });
-  const commandOf = (service, argv) => digest(JSON.stringify([service, argv ?? []]));
+  const commandOf = (service, argv, timeout_sec) => digest(JSON.stringify([service, argv ?? [], timeout_sec ?? null]));
   const rememberCapture = (run, key, command, list) => {
     const state = readBaselines(run);
     const same = JSON.stringify([command, list]);
     state.captures[key] = [...(state.captures[key] ?? []).filter((c) => JSON.stringify([c.command, c.digests]) !== same), { command, digests: list, seq: ++state.seq }];
     saveBaselines(run, state);
   };
-  const claimBaseline = (run, service, argv, claim, record) => {
+  const claimBaseline = (run, service, argv, timeout_sec, claim, record) => {
     const state = readBaselines(run);
-    const bound = state.claims[claim]?.[record.digest];
+    const command = commandOf(service, argv, timeout_sec);
+    const binding = `${record.digest}:${command}`;
+    const bound = state.claims[claim]?.[binding];
     if (Array.isArray(bound)) return bound;
     const captures = [...(state.captures[captureKey(service, record)] ?? [])].sort((a, b) => b.seq - a.seq);
-    const chosen = captures.find((c) => c.command === commandOf(service, argv)) ?? (captures.length === 1 ? captures[0] : null);
+    const chosen = captures.find((c) => c.command === command) ?? (captures.length === 1 ? captures[0] : null);
     if (!chosen) return null;
-    state.claims[claim] = { ...(state.claims[claim] ?? {}), [record.digest]: chosen.digests };
+    state.claims[claim] = { ...(state.claims[claim] ?? {}), [binding]: chosen.digests };
     saveBaselines(run, state);
     return chosen.digests;
   };
-  const execute = async (dir, info, service, argv, timeout_sec, retained) => {
+  const execute = async (dir, info, service, argv, timeout_sec, retained, { lifecycle = true } = {}) => {
     const delta = await import("../bin/check-delta.mjs");
     const ran = !retained?.output;
     let output, exit, killed = false, error = null;
@@ -578,7 +580,14 @@ export function deploymentStore(stateDir) {
       killed = !!err.killed || exit === null;
     }
     const model = composeModel(dir);
-    const temp = fs.mkdtempSync(path.join(os.tmpdir(), "rt-observation-"));
+    let temp;
+    try { temp = fs.mkdtempSync(path.join(os.tmpdir(), "rt-observation-")); }
+    catch (err) {
+      // A legacy check never needed the observation: it keeps the run's own exit and verdict (R-15).
+      if (lifecycle) throw err;
+      const redactForStorage = (value) => redact(String(value ?? ""), model);
+      return { ran, output, exit, error, observation: null, unavailable: true, redactForStorage, displayOf: () => [], displayFailures: () => [] };
+    }
     let text;
     try {
       fs.chmodSync(temp, 0o700);
@@ -638,7 +647,7 @@ export function deploymentStore(stateDir) {
     const disposition = preflightDisposition(obs);
     const failures = failureSigs(obs);
     const sigs = displayFailures(obs);
-    if (disposition === "baseline-captured") rememberCapture(run, captureKey(service, { ...obs, sigs }), commandOf(service, argv), digests(runKey(run, true), failures));
+    if (disposition === "baseline-captured") rememberCapture(run, captureKey(service, { ...obs, sigs }), commandOf(service, argv, timeout_sec), digests(runKey(run, true), failures));
     const detail = disposition === "ready" ? "ready: command ran" :
       disposition === "baseline-captured" ? `baseline-captured: recognized failure on the base (${failures.length} signature${failures.length === 1 ? "" : "s"})` :
       obs.killed ? "blocked: check timed out or exceeded its output limit" :
@@ -651,9 +660,20 @@ export function deploymentStore(stateDir) {
   // The comparator's facts on a lifecycle receipt: display forms of the failure signatures, never raw output.
   const lifecycleFields = async (obs, seen, judged, strategy, baseline) => {
     const { classifyObservation, COMPARATOR_VERSION } = await import("../bin/check-delta.mjs");
+    // One display list, index-aligned with the raw failure signatures; each new signature is shown as the entry of the
+    // raw failure it is, so both lists carry the same redactForStorage output (R-14).
+    const raw = obs ? failureSigs(obs) : [];
+    const shown = obs && seen ? seen.displayFailures(obs) : [];
+    const used = new Set();
+    const newShown = (judged?.new_sigs ?? []).map((sig) => {
+      const i = raw.findIndex((r, j) => !used.has(j) && r === sig);
+      if (i === -1 || shown.length !== raw.length) return seen ? seen.displayOf([sig])[0] : "[redacted line]";
+      used.add(i);
+      return shown[i];
+    });
     return {
       strategy: strategy ?? null, observation_class: obs ? classifyObservation(obs) : null,
-      failure_signatures: obs && seen ? seen.displayFailures(obs) : [], new_signatures: seen ? seen.displayOf(judged?.new_sigs) : [],
+      failure_signatures: shown, new_signatures: newShown,
       signatures_capped: obs?.capped ?? false,
       comparator_version: COMPARATOR_VERSION, dependency_changes: [], ...(judged ? { baseline_digest: baseline.digest ?? null } : {}),
     };
@@ -704,7 +724,7 @@ export function deploymentStore(stateDir) {
       const key = runKey(run, false);
       const candidateKey = key ?? crypto.randomBytes(32).toString("hex");
       const given = Array.isArray(baseline.sigs) ? baseline.sigs : [];
-      const known = key && !changed ? claimBaseline(run, service, argv, claim, baseline) : null;
+      const known = key && !changed ? claimBaseline(run, service, argv, timeout_sec, claim, baseline) : null;
       const sigs = Array.isArray(known) && known.length === given.length ? known
         : given.map((sig) => typeof sig === "string" && !/\[redacted(?: line)?\]/.test(sig) ? digests(candidateKey, [sig])[0] : "unmatched:" + crypto.randomUUID());
       const pairs = (candidate.sigs ?? []).map((sig, i) => [digests(candidateKey, [sig])[0], sig, i]);
@@ -723,7 +743,7 @@ export function deploymentStore(stateDir) {
     try {
       const { checkResult, nonRunReason, reportedTestFailure } = delta;
       const digestBefore = artifact_path ? await hashArtifact() : null;
-      seen = await execute(dir, info, service, argv, timeout_sec, retained);
+      seen = await execute(dir, info, service, argv, timeout_sec, retained, { lifecycle });
       ({ ran } = seen);
       if (lifecycle) obs = seen.observation;
       if (seen.error) throw seen.error;
@@ -783,6 +803,7 @@ export function deploymentStore(stateDir) {
       ...(!ran && retained ? { reused_from: retained.evidenceId } : {}),
       ...(artifactDigest ? { artifact_path, artifact_sha256: artifactDigest } : {}),
       target: info.target, source: info.source, recipe_digest: info.recipe_digest, ...(info.environment_sha256 ? { environment_sha256: info.environment_sha256 } : {}), images, claim, service, argv, expected, observation,
+      ...(seen?.unavailable ? { observation_log: "unavailable" } : {}),
       outcome, exit_code: exitCode, ...(level ? { level } : {}), ...(reason ? { reason: (seen?.redactForStorage ?? ((value) => redact(value, composeModel(dir))))(reason) } : {}), ...(warnings.length ? { warnings } : {}),
       ...(lifecycle ? await lifecycleFields(obs, seen, judged, strategy, baseline) : {}), finished_at: new Date().toISOString() };
     write(path.join(runDir(run), receipt.evidence_id + ".json"), receipt);
