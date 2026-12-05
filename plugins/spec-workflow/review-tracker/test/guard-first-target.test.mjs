@@ -7,12 +7,10 @@ import assert from "node:assert/strict";
 
 import { readCoverage, coverageState } from "../../skills/spec-guard/scripts/guard-maintain.mjs";
 
+// the fs-only pins must hold without git history, so root comes from this
+// file's own location (test/ is five levels below the repo root), not from git
 const here = path.dirname(fileURLToPath(import.meta.url));
-const root = (() => {
-  const r = spawnSync("git", ["rev-parse", "--show-toplevel"], { cwd: here, encoding: "utf8" });
-  assert.equal(r.status, 0, `git rev-parse --show-toplevel failed: ${r.stderr}`);
-  return r.stdout.trim();
-})();
+const root = path.resolve(here, "..", "..", "..", "..");
 const guardDir = path.join(root, ".claude", "specs", "guard-integrity.guards", "KI-69");
 const kiFile = path.join(root, ".claude", "specs", "guard-integrity.known-issues.md");
 const recorderPath = ["plugins", "spec-workflow", "skills", "spec-guard", "scripts", "guard-record.mjs"].join("/");
