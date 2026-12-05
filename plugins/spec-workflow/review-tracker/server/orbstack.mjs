@@ -580,21 +580,22 @@ export function deploymentStore(stateDir) {
       killed = !!err.killed || exit === null;
     }
     const model = composeModel(dir);
-    let temp;
-    try { temp = fs.mkdtempSync(path.join(os.tmpdir(), "rt-observation-")); }
-    catch (err) {
-      // A legacy check never needed the observation: it keeps the run's own exit and verdict (R-15).
+    // Every step of the private observation log (allocate, protect, write, read back) is one unit: a legacy check never
+    // needed the observation, so any failure of it keeps the run's own exit and verdict (R-15, R-17).
+    let text;
+    try {
+      const temp = fs.mkdtempSync(path.join(os.tmpdir(), "rt-observation-"));
+      try {
+        fs.chmodSync(temp, 0o700);
+        const log = path.join(temp, "output.log");
+        fs.writeFileSync(log, `${output.stdout ?? ""}\n${output.stderr ?? ""}`, { mode: 0o600 });
+        text = String(fs.readFileSync(log, "utf8"));
+      } finally { fs.rmSync(temp, { recursive: true, force: true }); }
+    } catch (err) {
       if (lifecycle) throw err;
       const redactForStorage = (value) => redact(String(value ?? ""), model);
       return { ran, output, exit, error, observation: null, unavailable: true, redactForStorage, displayOf: () => [], displayFailures: () => [] };
     }
-    let text;
-    try {
-      fs.chmodSync(temp, 0o700);
-      const log = path.join(temp, "output.log");
-      fs.writeFileSync(log, `${output.stdout ?? ""}\n${output.stderr ?? ""}`, { mode: 0o600 });
-      text = String(fs.readFileSync(log, "utf8"));
-    } finally { fs.rmSync(temp, { recursive: true, force: true }); }
     const stderr = String(output.stderr ?? "");
     const environment = info.environment_sha256 ?? null;
     const observation = observeRaw(delta, { exit, killed, text, stderr, environment });
@@ -608,22 +609,45 @@ export function deploymentStore(stateDir) {
     const masked = delta.observationOf({ exit, killed, output: tokenize(text), stderr: exit === 0 ? tokenize(stderr) : null, environment });
     const detokenize = (value) => value.replace(TOKEN, (token) => tokens.get(token) ?? token);
     const redactForStorage = (value) => redact(String(value ?? "").replace(TOKEN, "[redacted]"), model);
-    // raw signatures -> their display forms, one for one, multiplicity kept
-    const displayOf = (sigs) => {
+    // raw signatures -> their display forms, index-aligned and one for one, multiplicity kept. Each raw signature is
+    // paired with the masked signature that detokenizes to exactly it; with `fallback` (the masked observation found the
+    // same failures) a raw signature that normalization made inexact is paired with the remaining masked signature that
+    // shares the most text with it, never by list position, since masking can change the sorted order (R-16).
+    const align = (sigs, fallback) => {
+      const list = sigs ?? [];
       const used = new Set();
-      return (sigs ?? []).map((sig) => {
+      const pick = list.map((sig) => {
         const i = masked.sigs.findIndex((m, j) => !used.has(j) && detokenize(m) === sig);
-        if (i === -1) return "[redacted line]";
-        used.add(i);
-        return redactForStorage(masked.sigs[i]);
+        if (i !== -1) used.add(i);
+        return i;
       });
+      const shared = (a, b) => {
+        let head = 0, tail = 0;
+        while (head < a.length && head < b.length && a[head] === b[head]) head++;
+        while (tail < a.length - head && tail < b.length - head && a[a.length - 1 - tail] === b[b.length - 1 - tail]) tail++;
+        return head + tail;
+      };
+      if (fallback) list.forEach((sig, k) => {
+        if (pick[k] !== -1) return;
+        let best = -1, score = -1, tied = false;
+        masked.sigs.forEach((m, j) => {
+          if (used.has(j)) return;
+          const s = shared(detokenize(m), sig);
+          if (s > score) { best = j; score = s; tied = false; }
+          else if (s === score && m !== masked.sigs[best]) tied = true;
+        });
+        // a tie between different texts would be broken by position: show the signature as unknown instead
+        if (best !== -1 && !tied) { used.add(best); pick[k] = best; }
+      });
+      return pick.map((i) => i === -1 ? "[redacted line]" : redactForStorage(masked.sigs[i]));
     };
-    // A failure list is shown from the masked observation when it found the same failures (same count, same
-    // recognition); otherwise each raw signature is shown through `displayOf`.
+    const displayOf = (sigs) => align(sigs, false);
+    // A failure list is shown index-aligned with the raw failure signatures; the inexact fallback applies only when the
+    // masked observation found the same failures (same count, same recognition).
     const displayFailures = (obs) => {
       const raw = failureSigs(obs);
       const alike = masked.recognized === obs.recognized && masked.sigs.length === obs.sigs.length && masked.capped === obs.capped;
-      return alike && raw.length ? failureSigs(masked).map(redactForStorage) : displayOf(raw);
+      return align(raw, alike && raw.length > 0);
     };
     return { ran, output, exit, error, observation, redactForStorage, displayOf, displayFailures };
   };
@@ -739,10 +763,10 @@ export function deploymentStore(stateDir) {
       return { record: { ...baseline, sigs, changed }, observation: { ...candidate, sigs: pairs.map(([value]) => value) }, fromDigests };
     };
     let outcome = "blocked", reason, exitCode = null, output, artifactDigest, obs = null, judged = null, ran = false;
-    let seen = null;
+    let seen = null, recheckFailed = false, digestBefore = null;
     try {
       const { checkResult, nonRunReason, reportedTestFailure } = delta;
-      const digestBefore = artifact_path ? await hashArtifact() : null;
+      digestBefore = artifact_path ? await hashArtifact() : null;
       seen = await execute(dir, info, service, argv, timeout_sec, retained, { lifecycle });
       ({ ran } = seen);
       if (lifecycle) obs = seen.observation;
@@ -756,7 +780,18 @@ export function deploymentStore(stateDir) {
       else if (key && !checkResult({ cmd: argv.join(" "), check_kind: "behavioral_test" }, { exit: 0 }, { output: text }).acceptance_valid)
         reason = "deterministic unit proof has no valid executed-test evidence";
       else if (stdout.split(/\r?\n/).includes(expected)) {
-        if (digestBefore && digestBefore !== await hashArtifact()) reason = "artifact changed during the verification check";
+        let digestAfter = digestBefore;
+        if (digestBefore) {
+          try { digestAfter = await hashArtifact(); }
+          catch (err) {
+            // A lifecycle check is verified only if every step after the command succeeds; a failed final hash
+            // recheck blocks it and is named, never judged as the command's exit (R-18).
+            if (!lifecycle) throw err;
+            recheckFailed = true;
+          }
+        }
+        if (recheckFailed) reason = "artifact hash recheck failed";
+        else if (digestBefore && digestBefore !== digestAfter) reason = "artifact changed during the verification check";
         else {
           outcome = verdict;
           artifactDigest = digestBefore;
@@ -764,7 +799,7 @@ export function deploymentStore(stateDir) {
       }
       else reason = "expected assertion output absent";
       // An exit-zero delta run the comparator does not classify as passed proves nothing (R-6).
-      if (judging && delta.classifyObservation(obs) !== "passed") {
+      if (judging && !recheckFailed && delta.classifyObservation(obs) !== "passed") {
         const space = inDigests(obs);
         const gate = delta.gateVerdict("baseline-delta", space.record, space.observation);
         outcome = "blocked";
@@ -791,6 +826,15 @@ export function deploymentStore(stateDir) {
         if (judged.new_sigs) judged = { ...judged, new_sigs: fromDigests(judged.new_sigs) };
         outcome = judged.verdict === "verified" ? verdict : "blocked";
         reason = judged.reason;
+        // R-18 on this path too: a delta verdict stands only if the final artifact hash recheck also succeeds.
+        if (judged.verdict === "verified" && digestBefore) {
+          let digestAfter = null;
+          try { digestAfter = await hashArtifact(); } catch { recheckFailed = true; }
+          if (recheckFailed || digestAfter !== digestBefore) {
+            outcome = "blocked";
+            reason = recheckFailed ? "artifact hash recheck failed" : "artifact changed during the verification check";
+          } else artifactDigest = digestBefore;
+        }
       }
     }
     // 1.23.0: a check that prints its expected line only behind `cond && echo <line>` says nothing once the condition
