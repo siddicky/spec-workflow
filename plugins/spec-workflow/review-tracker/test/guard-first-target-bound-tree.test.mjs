@@ -16,7 +16,9 @@ test("KI-69 binds the full integration tree outside the plan exclusions", () => 
     ":(exclude).claude/specs/guard-integrity.guards",
     ":(exclude).claude/specs/guard-integrity.known-issues.md",
     ":(exclude).claude/specs/guard-lifecycle-2.known-issues.md",
+    ":(exclude).claude/specs/guard-lifecycle-2.plan.md",
     ":(exclude)plugins/spec-workflow/review-tracker/test/guard-first-target.test.mjs",
+    ":(exclude)plugins/spec-workflow/review-tracker/test/guard-first-target-*.test.mjs",
   ], { encoding: "utf8" }).trim();
 
   assert.equal(changed, "", `Paths outside the model's bound tree:\n${changed}`);

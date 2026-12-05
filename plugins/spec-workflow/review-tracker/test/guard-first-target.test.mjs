@@ -261,6 +261,7 @@ test("P-8.6 provenance base derived from git history", () => {
     ".claude/specs/guard-integrity.guards/",
     ".claude/specs/guard-integrity.known-issues.md",
     ".claude/specs/guard-lifecycle-2.known-issues.md",
+    ".claude/specs/guard-lifecycle-2.plan.md",
     "plugins/spec-workflow/review-tracker/test/guard-first-target.test.mjs",
   ];
   const inStep8 = (f) => step8Paths.some((p) => (p.endsWith("/") ? f.startsWith(p) : f === p));
