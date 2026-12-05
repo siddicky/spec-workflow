@@ -2787,7 +2787,7 @@ export function registerImplTools(tools, H) {
     const rules2 = !H.legacyRules?.();
     const all = [
       ...problems,
-      ...runtimeProblems(cfg.runtime, cfg.requireRuntimeCoverage || rules2, parsed, rules2 && isObject(cfg.unprovable) ? cfg.unprovable : null, rules2, cfg.claimCheckCeiling),
+      ...runtimeProblems(cfg.runtime, cfg.requireRuntimeCoverage || rules2, parsed, rules2 && isObject(cfg.unprovable) ? cfg.unprovable : null, rules2, cfg.claimCheckCeiling, rules2),
       ...(rules2 ? newRulesProblems(cfg, parsed, repos) : []),
     ];
     // PD-4: with nothing else wrong, a build starts only after a preflight that passed for this recipe, base commit, path_env
@@ -2889,7 +2889,7 @@ export function registerImplTools(tools, H) {
     if (cfg.unprovable !== undefined) {
       if (!isObject(cfg.unprovable)) problems.push("unprovable must map claim ids to reasons");
       else {
-        const required = new Set(requiredClaims(parsed));
+        const required = new Set(requiredClaims(parsed, true));
         for (const [claim, reason] of Object.entries(cfg.unprovable)) {
           if (!required.has(claim)) problems.push(`unprovable[${claim}] is not a claim of this plan (claims: ${[...required].join(", ") || "none"})`);
           if (typeof reason !== "string" || !reason.trim()) problems.push(`unprovable[${claim}] needs a reason`);
@@ -2923,6 +2923,7 @@ export function registerImplTools(tools, H) {
     if (H.legacyRules?.()) return { rules_note: LEGACY_NOTE };
     return {
       rules: 2,
+      task_claims: 1, // see requiredClaims: a run created before the stamp resumes under the rule it was created with
       proof_reasons: isObject(cfg.unprovable) ? { ...cfg.unprovable } : {},
       environment: Object.fromEntries(Object.entries(repos).map(([alias, repo]) => [alias, recipeOf(repo).sha256])),
     };
@@ -3029,12 +3030,18 @@ export function registerImplTools(tools, H) {
   };
 
   // every claim a build must prove (PD-6): each acceptance criterion, pin and Verification command, and each plan step with no criterion
-  const requiredClaims = (parsed) => [
+  // taskClaims (runs stamped task_claims: 1): a lane records a receipt named after its task when the task has no check of its
+  // own, whether or not a criterion names its step, so each open plan task with no local check is a claim. Before the rule only
+  // a step no criterion names was one; a step covered by a multi-step criterion could pass creation and never be recorded.
+  // The merge and `complete` keep asking for the receipts of unchecked steps (uncheckedPlanSteps): the claim is the lane's.
+  const requiredClaims = (parsed, taskClaims = false) => [
     ...Orb.runtimeClaims(parsed.acs, [...parsed.acs, ...parsed.verification]),
-    ...parsed.tasks.filter((t) => t.source === "plan" && !parsed.acs.some((a) => a.steps.includes(Number(t.plan_step)))).map((t) => t.id),
+    ...parsed.tasks.filter((t) => t.source === "plan" && (taskClaims
+      ? OPEN_TASK.has(t.status ?? "pending") && !(t.local_checks ?? []).length
+      : !parsed.acs.some((a) => a.steps.includes(Number(t.plan_step))))).map((t) => t.id),
   ];
 
-  function runtimeProblems(runtime, requireCoverage, parsed, reasons = null, strict = false, ceiling) {
+  function runtimeProblems(runtime, requireCoverage, parsed, reasons = null, strict = false, ceiling, taskClaims = false) {
     const problems = [];
     if (!runtime && parsed.manualVerification.length) problems.push("manual Verification claims require a runtime receipt procedure");
     if (runtime) {
@@ -3070,9 +3077,10 @@ export function registerImplTools(tools, H) {
         if (bullet.includes("`")) problems.push(`Verification command is not runnable on path_env: ${bullet}`);
       }
       const commands = new Map(parsed.verification.map(({ cmd }) => [Orb.commandClaim(cmd), cmd]));
-      for (const claim of requiredClaims(parsed)) {
+      const taskIds = new Set(parsed.tasks.map((t) => t.id));
+      for (const claim of requiredClaims(parsed, taskClaims)) {
         if (!Object.hasOwn(checks, claim) && !Object.hasOwn(manual, claim) && !(reasons && Object.hasOwn(reasons, claim)))
-          problems.push(`runtime check missing for ${claim}${commands.has(claim) ? " (" + commands.get(claim) + ")" : ""}`);
+          problems.push(`runtime check missing for ${claim}${commands.has(claim) ? " (" + commands.get(claim) + ")" : taskClaims && taskIds.has(claim) ? " (a task with no check of its own: its lane records a receipt for it; give runtime.checks, runtime.manual_checks or unprovable for " + claim + ")" : ""}`);
       }
     }
     return problems;
@@ -3198,7 +3206,7 @@ export function registerImplTools(tools, H) {
     const problems = runtimeProblems(s.runtime, cfg.requireRuntimeCoverage, {
       tasks: s.tasks, acs: s.acs, verification: s.verification,
       skippedVerification: s.skipped_verification ?? [], manualVerification: s.manual_verification ?? [],
-    }, isObject(s.proof_reasons) ? s.proof_reasons : null, s.rules === 2, s.claim_check_ceiling_sec);
+    }, isObject(s.proof_reasons) ? s.proof_reasons : null, s.rules === 2, s.claim_check_ceiling_sec, s.task_claims === 1);
     if (problems.length) throw new ToolError(problems.join("\n"));
   }
 
