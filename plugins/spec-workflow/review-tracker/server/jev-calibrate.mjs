@@ -9,10 +9,11 @@
 //     test_disabled truth-table outputs, and whether the >= 0.95 hard-fail precision bar is met.
 //     Writes calibration/report-<date>-test-integrity.{md,json}. Under REVIEW_TRACKER_JEV_FAKE=1
 //     (pipeline check only) the cache is neither read nor written and reports go to a temp dir.
-//   node jev-calibrate.mjs --qset routing [--fixture <file>] [--cache <file>] [--out-dir <dir>]
+//   node jev-calibrate.mjs --qset routing [--fixture <file>] [--cache <file>] [--out-dir <dir>] [--policy <version>]
 //     routing-v1 over calibration/routing-fixture.json (made by calibration/make-routing-fixture.mjs): one request per
 //     fixture item through router-request.mjs (the router's own request path), a response found in the cache is used
-//     without a request. The routed tier is the stored ROUTING_POLICY applied to the answers, with no guards. Reports
+//     without a request. The routed tier is the policy (default: routing-policy-v1; --policy names another, e.g. routing-policy-v2,
+//     whose report is written as report-<date>-routing-v2) applied to the answers, with no guards. Reports
 //     tier_agreement, the 3x3 confusion table (label x routed tier), quick_before_defect and labels: "derived" (the labels
 //     are rule-derived, not operator labels). Writes calibration/report-<date>-routing.{md,json}. Under
 //     REVIEW_TRACKER_JEV_FAKE=1 the default cache is neither read nor written and reports go to a temp dir.
@@ -404,6 +405,9 @@ async function calibrateRouting() {
   const { spawn } = await import("node:child_process");
   const FAKE = process.env.REVIEW_TRACKER_JEV_FAKE === "1";
   const TIERS = router.TIERS;
+  const policyArg = arg("--policy", null);
+  const policy = policyArg === null ? router.ROUTING_POLICY : router.policyFor(policyArg);
+  if (!policy) throw new Error(`unknown --policy ${policyArg} (known: ${Object.keys(router.ROUTING_POLICIES).join(", ")})`);
   const fixtureFile = arg("--fixture", path.join(CAL, "routing-fixture.json"));
   const fx = JSON.parse(fs.readFileSync(fixtureFile, "utf8"));
   if (fx.qset !== router.ROUTING_QSET) throw new Error(`fixture is for ${fx.qset} but the router asks ${router.ROUTING_QSET}: regenerate it (calibration/make-routing-fixture.mjs)`);
@@ -489,7 +493,7 @@ async function calibrateRouting() {
     if (!res[i].ok) throw res[i].error; // an API error aborts the run; it is never scored as a tier
     const { key, entry } = res[i].value;
     const v = router.validateAnswers(entry.answers);
-    const routed = v.ok ? router.tierFromAnswers(v.value, router.ROUTING_POLICY) : { fallback: "invalid answer", errors: v.errors.slice(0, 3) };
+    const routed = v.ok ? router.tierFromAnswers(v.value, policy) : { fallback: "invalid answer", errors: v.errors.slice(0, 3) };
     return { item: itemName(it), task_id: it.task_id, lane: it.lane, iter: it.iter, label: it.label, verdict: it.verdict, routed_tier: routed.tier ?? null, demand: routed.demand ?? null, fallback: routed.fallback ?? null, cache_key: key };
   });
 
@@ -504,7 +508,7 @@ async function calibrateRouting() {
   const report = {
     date,
     qset: router.ROUTING_QSET,
-    policy_version: router.ROUTING_POLICY.version,
+    policy_version: policy.version,
     model,
     fake: FAKE,
     labels: "derived",
@@ -525,7 +529,7 @@ async function calibrateRouting() {
     usage_all_requests: usage,
     ms,
   };
-  const base = path.join(outDir, `report-${date}-routing`);
+  const base = path.join(outDir, `report-${date}-routing${policyArg === null ? "" : `-${policy.version.replace(/^routing-policy-/, "")}`}`);
   fs.writeFileSync(`${base}.json`, JSON.stringify({ ...report, rows }, null, 2));
   fs.writeFileSync(`${base}.md`, routingMarkdown(report, qbd));
   console.log(`${router.ROUTING_QSET}: ${rows.length} items, model ${model}${FAKE ? " (FAKE client: pipeline check only, numbers mean nothing)" : ""}, ${liveCalls} requests, ${cacheHits} cached; tier_agreement ${report.tier_agreement}, quick_before_defect ${qbd.length}, labels derived`);

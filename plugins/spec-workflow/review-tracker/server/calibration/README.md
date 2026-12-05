@@ -253,7 +253,7 @@ resulting `report-<date>-routing.{md,json}` with the change. Changing a question
   Per iteration, from its own attestation and diff: PARTIAL or NOT-FIXED is `high`; FIXED on the
   lane's first attested iteration with a tests/docs-only or at most 50-line diff is `quick`; every
   other FIXED is `standard`. Agreement measures closeness to that rule, not to an operator's judgement.
-- Run: `node ../jev-calibrate.mjs --qset routing [--fixture <file>] [--cache <file>] [--out-dir <dir>]`.
+- Run: `node ../jev-calibrate.mjs --qset routing [--fixture <file>] [--cache <file>] [--out-dir <dir>] [--policy <version>]`. `--policy routing-policy-v2` scores the same cached answers under that version (default: v1) and writes `report-<date>-routing-v2.{md,json}`; with every answer in the cache it makes no request. A run on a machine with a TypeSafe key (`TYPESAFE_API_KEY` or `~/.config/typesafe/api_key`) asks for any answer the cache lacks, one request per item, and keeps it in `cache.json`; to be sure of none, run with `HOME` set to an empty directory and the variable unset.
   One request per item through `router-request.mjs`; a response found in the cache is used without
   a request (the cache holds the answers, keyed by the request), so a rerun with a full cache needs
   no key and works offline. A cache miss with no key exits non-zero with `missing key`. The default
