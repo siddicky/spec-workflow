@@ -298,3 +298,23 @@ test("an escaped backtick in prose is not a span end, so it cannot attach an `af
   assert.equal(o.state, "active");
   assert.deepEqual(o.waiting_on, []);
 });
+
+// A `Files:` continuation is a list like any other the plan holds: every CommonMark list marker (-, *, +, N. and N)) declares
+// the path it names, so a directly invoked script it lists keeps its producer (deferred on T-1, P-7.5) instead of being blocked.
+test("Files: continuations in every CommonMark list marker style declare their producer", () => {
+  const repo = fresh("files-markers");
+  const cmd = "./scripts/x/check.sh";
+  for (const marker of ["-", "*", "+", "1.", "2)", "10."]) {
+    const text = plan({ bullets: ["`" + cmd + "`"] }).replace(
+      "Files: `src/f1.txt`\n",
+      `Files: \`src/f1.txt\`\n  ${marker} \`scripts/x/check.sh\`\n`,
+    );
+    const parsed = parse(repo, text);
+    assert.deepEqual(parsed.problems, [], marker);
+    assert.deepEqual(
+      parsed.verificationObligations.map(({ cmd, claim, state, waiting_on }) => ({ cmd, claim, state, waiting_on })),
+      [{ cmd, claim: commandClaim(cmd), state: "deferred", waiting_on: ["T-1"] }],
+      marker,
+    );
+  }
+});

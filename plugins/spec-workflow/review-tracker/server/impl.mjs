@@ -173,6 +173,18 @@ const DOC_PATH_RE = /(^|\/)(docs?)\/|\.(md|mdx|rst|txt|adoc)$/i;
 const PATH_EXT_RE = /\.(py|pyi|js|mjs|cjs|jsx|ts|tsx|go|rs|java|kt|rb|php|cs|swift|c|h|cc|cpp|hpp|md|mdx|rst|txt|json|ya?ml|toml|ini|cfg|sql|sh|zsh|css|scss|html|vue|svelte|lock)$/i;
 // A "Builds on:" line (and the bullet lines of backticked spans that continue it) names files a step reads, not files it
 // declares: declaredPaths leaves them out, so they never keep two steps out of one wave.
+// The one reader of Markdown list items, used for every list the tracker takes from a plan (Verification bullets, "Files:" and
+// "Builds on:" continuations, labelled step lines, Pins, Stakes, AC lists): a line whose first non-space character is a
+// CommonMark list marker (-, * or +, or an ordered N. or N)) followed by whitespace. listItemText returns the item's text, or
+// null for a line that is not a list item; stripListMarker returns the line without its marker (unchanged when it has none).
+const BULLET_RE = /^\s*(?:[-*+]|\d{1,9}[.)])\s+([^\n]*)$/;
+function listItemText(line) {
+  const m = BULLET_RE.exec(String(line ?? ""));
+  return m ? m[1] : null;
+}
+function stripListMarker(line) {
+  return listItemText(line) ?? String(line ?? "");
+}
 const BUILDS_RE = /^builds\s+on\s*:\s*([^\n]*)$/i;
 // the only value of "Builds on:" that is not a backticked path
 const NOTHING_NEW_RE = /^nothing \(new\)\.?$/i;
@@ -332,7 +344,7 @@ const DEPENDS_RE = /^depends\s+on\s*:\s*([^\n]*)$/i;
 const FILES_RE = /^files(?:\s+[a-z]+)?\s*:/i;
 // "Repo: api" — the repo (an alias from the plan's "## Repos") a step of a multi-repo plan changes
 const REPO_LINE_RE = /^repo\s*:\s*([^\n]*)$/i;
-const bareLine = (l) => l.replace(/[*_]+/g, "").trim().replace(/^[-+]\s+/, "").trim();
+const bareLine = (l) => stripListMarker(l.replace(/[*_]+/g, "").trim()).trim();
 // the backticked tokens of a "Builds on:" value or a "Files:" line, each one path exactly as written: only surrounding
 // whitespace and one leading "./" are removed (the same on both sides, so a cited and a declared path compare as strings).
 // Nothing is split, truncated at "#", ":" or a space, filtered by extension or shape, or dropped; a token that cannot be a
@@ -570,9 +582,9 @@ function parseBullets(lines) {
   const out = [];
   let cur = null;
   for (const line of lines) {
-    const m = line.match(BULLET_RE);
-    if (m) {
-      cur = m[1];
+    const item = listItemText(line);
+    if (item !== null) {
+      cur = item;
       out.push(cur);
     } else if (cur !== null && line.trim() && /^\s+/.test(line)) out[out.length - 1] += " " + line.trim();
     else cur = null;
@@ -599,7 +611,7 @@ function parsePins(lines) {
   const marked = []; // ids of pins with the property marker directly after the id, of any kind (an unsupported kind too)
   let last = null;
   for (const line of lines) {
-    const pm = line.match(/^\s*(?:[-*+]|\d+[.)])?\s*[*_`]*\s*(P-[\w.]+)[*_`]*\s*[:—–-]?\s*([^\n]*)$/i);
+    const pm = stripListMarker(line).match(/^\s*[*_`]*\s*(P-[\w.]+)[*_`]*\s*[:—–-]?\s*([^\n]*)$/i);
     if (pm) {
       last = null;
       const id = pm[1].toUpperCase().replace(/\.+$/, "");
@@ -630,7 +642,7 @@ function parsePins(lines) {
       else last.property.covers.push(...files);
       continue;
     }
-    const nm = line.match(/^\s*(?:[-*+]|\d+[.)])?\s*[*_`]*\s*(AC-?\d+)[*_`]*\s*:\s*[*_`]*no\s+tests?[*_`]*\s*:?\s*([^\n]*)$/i);
+    const nm = stripListMarker(line).match(/^\s*[*_`]*\s*(AC-?\d+)[*_`]*\s*:\s*[*_`]*no\s+tests?[*_`]*\s*:?\s*([^\n]*)$/i);
     if (nm) {
       last = null;
       const km = nm[2].match(/^[*_`]*([a-z]+)[*_`]*\s*(?:[—–:-]+\s*(.*))?$/i);
@@ -641,7 +653,7 @@ function parsePins(lines) {
       else noTest.push({ n: acNum(nm[1]), kind, reason: (km[2] ?? "").trim() });
       continue;
     }
-    if (last && line.trim() && /^\s+\S/.test(line) && !/^\s*(?:[-*+]|\d+[.)])\s/.test(line)) last.text += ` ${line.trim()}`;
+    if (last && line.trim() && /^\s+\S/.test(line) && listItemText(line) === null) last.text += ` ${line.trim()}`;
     else last = null;
   }
   return { pins, noTest, warnings, marked };
@@ -1284,7 +1296,7 @@ export const REPRO_CITE_MIN = 12; // characters of the quote, after normalising
 // The bullet lines of the plan's "## Stakes" section, one string each (nested bullets too), without the list marker.
 export function stakesLines(planText) {
   const sec = sections(planText).stakes ?? [];
-  return sec.map((l) => l.replace(/^\s*(?:[-*+]|\d+[.)])\s+/, "").trim()).filter((l) => l && !/^#/.test(l));
+  return sec.map((l) => stripListMarker(l).trim()).filter((l) => l && !/^#/.test(l));
 }
 
 // What a reproduction of this task may cite: its ACs (text when the spec gave one), their pins, and the plan's Stakes lines.
@@ -1419,7 +1431,7 @@ export function specAcTexts(planPath, planText) {
     }
     const out = {};
     for (const line of text.split("\n")) {
-      const m = line.match(/^\s*(?:[-*]|\d+\.)?\s*\**\s*(AC-?\d+)\s*\**\s*[:.)—–-]?\s*\**\s*(.+)$/i);
+      const m = stripListMarker(line).match(/^\s*\**\s*(AC-?\d+)\s*\**\s*[:.)—–-]?\s*\**\s*(.+)$/i);
       if (m) out[m[1].toUpperCase().replace(/^AC(\d)/, "AC-$1")] ??= m[2].trim().slice(0, 600);
     }
     if (Object.keys(out).length) return out;
@@ -6984,11 +6996,11 @@ export function registerImplTools(tools, H) {
     return lines.slice(at + 1, end < 0 ? undefined : end);
   };
   const neverAcceptable = (section) => {
-    const head = section.findIndex((l) => /^\s*[-*]\s+Never acceptable\s*:/i.test(l));
+    const head = section.findIndex((l) => listItemText(l) !== null && /^Never acceptable\s*:/i.test(listItemText(l)));
     if (head < 0) return [];
     const indent = section[head].match(/^\s*/)[0].length;
     const out = [];
-    const inline = section[head].replace(/^\s*[-*]\s+Never acceptable\s*:/i, "").trim();
+    const inline = listItemText(section[head]).replace(/^Never acceptable\s*:/i, "").trim();
     if (inline) out.push(inline);
     for (const l of section.slice(head + 1)) {
       if (!l.trim()) continue;
@@ -7782,9 +7794,7 @@ export function registerImplTools(tools, H) {
 
 // ---------- Verification obligations (preflight-lifecycle step 2) ----------
 // ---------- Markdown, as CommonMark reads it (one reader for every plan line the harness takes commands or paths from) ----------
-// A list item: a line whose first non-space character is a bullet marker (-, * or +) or an ordered marker (1. or 1)) followed
-// by whitespace. BULLET_RE captures the item's text.
-const BULLET_RE = /^\s*(?:[-*+]|\d+[.)])\s+([^\n]*)$/;
+// List items are read by listItemText/stripListMarker (defined with the other line readers near the top of the file).
 // The code spans of a line: a run of n backticks opens a span only the next run of exactly n backticks closes (backslashes
 // inside a span are literal text), so ``MODE=`pwd` ./x.sh`` is one span. Outside a span a backslash escapes the next ASCII
 // punctuation character, so an escaped backtick is literal text and only the rest of its run can open a span. A run with no
@@ -7821,7 +7831,7 @@ function spansOf(cell) {
 }
 // A line that holds nothing but non-empty code spans (optionally as a list item), separated by spaces, commas or semicolons.
 function spansOnly(line) {
-  const s = String(line ?? "").replace(/^\s*[-*+]\s+/, "");
+  const s = stripListMarker(line);
   const spans = codeSpans(s);
   if (!spans.length || spans.some((c) => !c.text.length)) return false;
   let rest = "", at = 0;
