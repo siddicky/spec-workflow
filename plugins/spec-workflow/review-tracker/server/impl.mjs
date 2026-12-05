@@ -181,13 +181,12 @@ const NO_FILES_RE = /^(?:|none|n\/a|nothing \(new\))\.?$/i;
 // a line terminator is CRLF or LF only (a lone CR is content, reported where it sits): plan text is split into lines once, here.
 // Line regexes below run on already-split lines and use [^\n], never ".", which would stop at a lone CR.
 const LINE_END_RE = /\r?\n/;
-const SPANS_ONLY_RE = /^\s*(?:[-*+]\s+)?(?:`[^`]+`[\s,;]*)+$/;
 function withoutBuildsOn(text) {
   const kept = [];
   let inBuilds = false;
   for (const line of String(text ?? "").split(LINE_END_RE)) {
     if (BUILDS_RE.test(bareLine(line))) inBuilds = true;
-    else if (!(inBuilds && SPANS_ONLY_RE.test(line))) {
+    else if (!(inBuilds && spansOnly(line))) {
       inBuilds = false;
       kept.push(line);
     }
@@ -196,8 +195,9 @@ function withoutBuildsOn(text) {
 }
 export function declaredPaths(text) {
   const out = new Set();
-  for (const m of withoutBuildsOn(text).matchAll(/`([^`\s]+)`/g)) {
-    const p = m[1].replace(/^\.\//, "").replace(/[:#].*$/, "");
+  for (const { text: span } of codeSpans(withoutBuildsOn(text))) {
+    if (!span || /\s/.test(span)) continue;
+    const p = span.replace(/^\.\//, "").replace(/[:#].*$/, "");
     if (p.includes("://")) continue;
     if (PATH_EXT_RE.test(p) && (p.includes("/") || /^[\w.-]+$/.test(p))) out.add(p);
   }
@@ -339,8 +339,8 @@ const bareLine = (l) => l.replace(/[*_]+/g, "").trim().replace(/^[-+]\s+/, "").t
 // repo-relative path is reported by buildsOnFindings, never skipped.
 function buildsPaths(text) {
   const out = [];
-  for (const m of String(text).matchAll(/`([^`]*)`/g)) {
-    const p = m[1].replace(/^ +| +$/g, "").replace(/^\.\//, "");
+  for (const { text: span } of codeSpans(text)) {
+    const p = span.replace(/^ +| +$/g, "").replace(/^\.\//, "");
     if (!out.includes(p)) out.push(p);
   }
   return out;
@@ -392,7 +392,7 @@ function stepMeta(body) {
       else if (!cited.length && bv) buildsUnparsed.push(bv);
       continue;
     }
-    if (inBuilds && SPANS_ONLY_RE.test(line)) {
+    if (inBuilds && spansOnly(line)) {
       lines.push(line);
       const cited = buildsPaths(line);
       buildsOn.push(...cited.filter((p) => !buildsOn.includes(p)));
@@ -426,7 +426,7 @@ function stepMeta(body) {
       if (!buildsPaths(fv).length && !NO_FILES_RE.test(fv)) filesUnparsed.push(fv);
       continue;
     }
-    if (inFiles && /^\s*(?:[-*+]\s+)?(?:`[^`]+`[\s,;]*)+$/.test(line)) {
+    if (inFiles && spansOnly(line)) {
       lines.push(line);
       filesLines.push(line);
     } else inFiles = false;
@@ -488,7 +488,7 @@ function parseAcTable(lines) {
   return rows;
 }
 
-// spansOf(cell): the Markdown code spans of a line (CommonMark), defined with the Verification obligations below
+// spansOf(cell): the Markdown code spans of a line (CommonMark), defined with codeSpans below (Verification obligations)
 
 function programOf(span) {
   for (const tok of span.replace(/^!\s*/, "").split(/\s+/)) {
@@ -570,7 +570,7 @@ function parseBullets(lines) {
   const out = [];
   let cur = null;
   for (const line of lines) {
-    const m = line.match(/^\s*(?:[-*]|\d+\.)\s+([^\n]*)$/);
+    const m = line.match(BULLET_RE);
     if (m) {
       cur = m[1];
       out.push(cur);
@@ -7781,19 +7781,52 @@ export function registerImplTools(tools, H) {
 }
 
 // ---------- Verification obligations (preflight-lifecycle step 2) ----------
-// The code spans of a Markdown line, as CommonMark reads them: a run of n backticks opens a span that only the next run of
-// exactly n backticks closes, so ``MODE=`pwd` ./x.sh`` is one span holding the shell backticks; a run with no closer is text.
-function spansOf(cell) {
-  const s = String(cell), out = [];
-  const runs = [...s.matchAll(/`+/g)].map((m) => ({ at: m.index, n: m[0].length }));
-  for (let i = 0; i < runs.length; i++) {
-    const j = runs.findIndex((r, k) => k > i && r.n === runs[i].n);
-    if (j < 0) continue;
-    const span = s.slice(runs[i].at + runs[i].n, runs[j].at).trim();
-    if (span) out.push(span);
-    i = j;
+// ---------- Markdown, as CommonMark reads it (one reader for every plan line the harness takes commands or paths from) ----------
+// A list item: a line whose first non-space character is a bullet marker (-, * or +) or an ordered marker (1. or 1)) followed
+// by whitespace. BULLET_RE captures the item's text.
+const BULLET_RE = /^\s*(?:[-*+]|\d+[.)])\s+([^\n]*)$/;
+// The code spans of a line: a run of n backticks opens a span only the next run of exactly n backticks closes (backslashes
+// inside a span are literal text), so ``MODE=`pwd` ./x.sh`` is one span. Outside a span a backslash escapes the next ASCII
+// punctuation character, so an escaped backtick is literal text and only the rest of its run can open a span. A run with no
+// closer is text. One leading and one trailing space are stripped when both are present and the content is not all spaces.
+// Returns [{text, start, end}] with end the index just past the closing run.
+export function codeSpans(line) {
+  const s = String(line ?? "");
+  const out = [];
+  const runAt = (k) => { let e = k; while (s[e] === "`") e++; return e - k; };
+  let i = 0;
+  while (i < s.length) {
+    const ch = s[i];
+    if (ch === "\\" && i + 1 < s.length && /[!-\/:-@[-`{-~]/.test(s[i + 1])) { i += 2; continue; }
+    if (ch !== "`") { i++; continue; }
+    const n = runAt(i);
+    let j = i + n, close = -1;
+    while (j < s.length) {
+      if (s[j] !== "`") { j++; continue; }
+      const m = runAt(j);
+      if (m === n) { close = j; break; }
+      j += m;
+    }
+    if (close < 0) { i += n; continue; }
+    let text = s.slice(i + n, close);
+    if (text.length >= 2 && text.startsWith(" ") && text.endsWith(" ") && /[^ ]/.test(text)) text = text.slice(1, -1);
+    out.push({ text, start: i, end: close + n });
+    i = close + n;
   }
   return out;
+}
+// The commands or paths a line holds: its code spans, surrounding whitespace removed, blank ones dropped.
+function spansOf(cell) {
+  return codeSpans(cell).map((c) => c.text.trim()).filter(Boolean);
+}
+// A line that holds nothing but non-empty code spans (optionally as a list item), separated by spaces, commas or semicolons.
+function spansOnly(line) {
+  const s = String(line ?? "").replace(/^\s*[-*+]\s+/, "");
+  const spans = codeSpans(s);
+  if (!spans.length || spans.some((c) => !c.text.length)) return false;
+  let rest = "", at = 0;
+  for (const c of spans) { rest += s.slice(at, c.start); at = c.end; }
+  return /^[\s,;]*$/.test(rest + s.slice(at));
 }
 // parsePlan turns every non-manual Verification bullet with a backticked span into one obligation
 // {claim, cmd, bullet, state: "active"|"deferred"|"blocked", waiting_on, named_paths, reason?}. `cmd` is the span pickCheck
@@ -7864,10 +7897,13 @@ function pathMissing(dir, commit, p) {
   return spawnSync("git", ["-C", dir, "check-ignore", "-q", "--no-index", "--", p]).status !== 0;
 }
 
-// `after step N[, step M]` after a backticked command -> the step numbers it names; null when the bullet has no suffix
+// `after step N[, step M]` right after a code span (codeSpans) -> the step numbers it names; null when the bullet has no suffix
 function afterStepsOf(bullet) {
-  const m = /`\s*,?\s*after\s+((?:steps?\s*)?\d+(?:\s*(?:,|and)\s*(?:steps?\s*)?\d+)*)/i.exec(bullet);
-  return m ? parseStepRefs(m[1].replace(/steps?/gi, " ")) : null;
+  for (const { end } of codeSpans(bullet)) {
+    const m = /^\s*,?\s*after\s+((?:steps?\s*)?\d+(?:\s*(?:,|and)\s*(?:steps?\s*)?\d+)*)/i.exec(bullet.slice(end));
+    if (m) return parseStepRefs(m[1].replace(/steps?/gi, " "));
+  }
+  return null;
 }
 
 // impl_status's view of the stored obligations: stored state -> disposition (step 7 derives it from landings and receipts)

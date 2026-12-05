@@ -261,3 +261,40 @@ test("a double-backtick command span keeps its shell backtick substitution, its 
   assert.deepEqual(o.waiting_on, ["T-1"]);
   assert.deepEqual(o.named_paths, ["scripts/x/check.sh"]);
 });
+
+// A Verification command is read from the plan as CommonMark reads it: a list item is any line opened by -, *, + or an
+// ordered marker; a code span opens at an unescaped run of n backticks and closes at the next run of exactly n (backslashes
+// inside a span are literal); one leading and one trailing space are stripped when both are present. Expected commands are
+// what a CommonMark renderer shows inside <code> for each line.
+test("Verification bullets and their code spans follow CommonMark", () => {
+  const repo = fresh("commonmark");
+  const cases = [
+    { line: "- `node --version`", cmds: ["node --version"] },
+    { line: "* `node --version`", cmds: ["node --version"] },
+    { line: "+ `node --version`", cmds: ["node --version"] },
+    { line: "1. `node --version`", cmds: ["node --version"] },
+    { line: "2) `node --version`", cmds: ["node --version"] },
+    { line: "- ``node --version``", cmds: ["node --version"] },
+    { line: "- `` node -e 'console.log(`x`)' ``", cmds: ["node -e 'console.log(`x`)'"] },
+    { line: "- Run the \\`check\\` with `node --version`", cmds: ["node --version"] },
+    { line: "- Run \\`node --version\\` by hand.", cmds: [] },
+    { line: "- \\\\`node --version`", cmds: ["node --version"] },
+    { line: "- `node --version \\`", cmds: ["node --version \\"] },
+    { line: "- `` has no closer, so the later `node --version` is the span", cmds: ["node --version"] },
+  ];
+  for (const { line, cmds } of cases) {
+    const text = plan() + line + "\n";
+    const parsed = parse(repo, text);
+    assert.deepEqual(parsed.problems, [], line);
+    assert.deepEqual(parsed.verificationObligations.map((o) => o.cmd), cmds, line);
+    for (const o of parsed.verificationObligations) assert.equal(o.claim, commandClaim(o.cmd), line);
+  }
+});
+
+test("an escaped backtick in prose is not a span end, so it cannot attach an `after step N` suffix", () => {
+  const repo = fresh("escaped-after");
+  const [o] = parse(repo, plan() + "- Run \\`x\\` after step 2, then `node --version`\n").verificationObligations;
+  assert.equal(o.cmd, "node --version");
+  assert.equal(o.state, "active");
+  assert.deepEqual(o.waiting_on, []);
+});
