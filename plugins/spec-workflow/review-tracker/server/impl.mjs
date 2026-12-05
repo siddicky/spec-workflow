@@ -566,6 +566,32 @@ export function lintCheck(label, span, pathEnv, repo, commandCache) {
   return out;
 }
 
+// A test check's executed count is read from the lane's log: a runner's JSON report on stdout is counted there (Jest/Vitest,
+// Playwright, go test -json, pytest), and so is its human summary. A report written to a file, or stdout redirected away,
+// leaves the log with no count, and the check is rejected as "unknown" after the lanes have run. -> where the report goes
+// (a string) when the command's only report leaves the log, else null. A `tee` or `cat` keeps it in the log; so does a
+// reporter that prints (default, spec, tap, dot, ...) beside a file one. Flags are read from the command as written.
+const FILE_ONLY_REPORTERS = new Set(["json", "junit", "html", "blob", "jest-junit"]);
+export function reportLeavesLog(span) {
+  const raw = String(span ?? "");
+  if (/(?:^|[\s|;&(])(?:tee|cat)(?:\s|$)/.test(raw)) return null;
+  const unquote = (v) => v.replace(/^(['"])(.*)\1$/, "$2");
+  const flagValues = (re) => [...raw.matchAll(re)].map((m) => unquote(m[1]));
+  const reporters = flagValues(/(?:^|\s)--(?:reporters?|test-reporter)(?:=|\s+)(\S+)/g);
+  const printing = reporters.filter((r) => !FILE_ONLY_REPORTERS.has(r));
+  // node --test: each --test-reporter has a --test-reporter-destination; stdout and stderr stay in the log
+  const destinations = flagValues(/(?:^|\s)--test-reporter-destination(?:=|\s+)(\S+)/g);
+  const fileDestinations = destinations.filter((d) => !/^(?:stdout|stderr)$/.test(d));
+  if (fileDestinations.length && reporters.length <= fileDestinations.length) return `--test-reporter-destination ${fileDestinations[0]}`;
+  const outputFile = flagValues(/(?:^|\s)--(?:outputFile|output-file|json-report-file)(?:=|\s+)(\S+)/g)[0];
+  if (outputFile && !printing.length) return `an output-file flag (${outputFile})`;
+  // a redirect of stdout (`> f`, `>> f`, `1> f`, `&> f`); quoted text is not a redirect, and 2>&1 or >&2 is not one
+  const bare = raw.replace(/'[^']*'|"[^"]*"/g, " ");
+  const redirect = bare.match(/(?:^|[\s;|(])(?:1?>>?|&>>?)\s*(?!&)([^\s&|;<>()]+)/);
+  if (redirect && !printing.length) return `a redirect (> ${redirect[1]})`;
+  return null;
+}
+
 function parseBullets(lines) {
   const out = [];
   let cur = null;
@@ -912,6 +938,8 @@ export function parsePlan(text, pathEnv, repo, ws = null, base = null) {
     if (alsoResolving.length) warnings.push(`${r.ac}: several runnable commands in "verified by"; using \`${check}\`, ignoring ${alsoResolving.map((x) => `\`${x}\``).join(", ")}`);
     if (spansOf(r.verified).some(isTrivial)) warnings.push(`${r.ac}: a trivial command (true/echo/exit) in "verified by" was skipped`);
     if (check) warnings.push(...lintCheck(r.ac, check, pathEnv, where, commandCache));
+    const leaves = check && /\[(?:behavioral_test|regression_check)\]/.test(r.verified) ? reportLeavesLog(check) : null;
+    if (leaves) warnings.push(`${r.ac}: \`${check}\` sends its test report away from the log (${leaves}); the harness counts executed tests from the log, so the check will be rejected as having no count. Print the report to stdout (a JSON report on stdout is counted), keep a printing reporter beside the file, or tag the check [static_assertion] if it runs no tests`);
     if (check && aliases && /(^|[\s=])\.\.\//.test(check)) warnings.push(`${r.ac}: \`${check}\` reaches outside its repo (../): that works only at the merge, where the repos sit side by side; a lane runs it in its own worktree. Use $SPEC_RALPH_WS (the merged workspace) for a path in another repo`);
     if (!check && where) problems.push(`${r.ac}: no runnable check in "verified by" (first backticked span whose program resolves on the login PATH): ${r.verified.slice(0, 140)}`);
     const missing = refs.filter((n) => !stepNums.has(n));
