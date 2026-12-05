@@ -217,10 +217,39 @@ test("P-17.2 a setup-installed program and an expanded program path are active a
   const { state } = await build("p172b", plan({ bullets }), 2, { params: bypass });
   assert.deepEqual(state().verification_obligations.map((o) => [o.cmd, o.state]), cmds.map((c) => [c, "active"]));
   for (const c of cmds) assert.ok(state().verification.some((v) => v.cmd === c), c);
-  // a bare program name that does not resolve on path_env is still not runnable
+  // a bare program name is active and runnable too: whether it resolves is the approved environment's call, never the parser's
   const bare = parse(repo, plan({ bullets: ["`no-such-program-f016 src`"] }));
   assert.equal(bare.verificationObligations[0].state, "active");
-  assert.deepEqual(bare.verification, []);
+  assert.deepEqual(bare.verification, [{ cmd: "no-such-program-f016 src" }]);
+});
+
+test("an inline HTML comment and a fence nested in a list item hide their commands; the text around them stays (review F-015, N-2)", () => {
+  const repo = fresh("hidden-n2");
+  const text = plan({ bullets: ["`node --version` <!-- or `echo inline-comment-example` -->"] }) + [
+    "+ `npm --version` <!-- a comment that",
+    "+ `echo spanning-inline-comment-example`",
+    "--> and `git --version`",
+    "+ `npm --version` <!-- an inline comment still open",
+    "<!-- a line starting a comment inside it -->",
+    "+ `git --version`",
+    "- Example of a bullet:",
+    "  ```markdown",
+    "  + `echo indented-fence-example`",
+    "  ```",
+    "- ```sh",
+    "  echo list-item-fence-example",
+    "  + `echo list-item-fence-bullet-example`",
+    "  ```",
+    "1. ~~~",
+    "   + `echo ordered-list-fence-example`",
+    "   ~~~",
+    "+ `grep -c '<!--' README.md`",
+    "",
+  ].join("\n");
+  const parsed = parse(repo, text);
+  assert.deepEqual(parsed.problems, []);
+  assert.deepEqual(parsed.verificationObligations.map((o) => o.cmd), ["node --version", "npm --version", "npm --version", "git --version", "grep -c '<!--' README.md"]);
+  assert.ok(!parsed.verification.some((v) => /example/.test(v.cmd)), JSON.stringify(parsed.verification));
 });
 
 test("a glob, an absolute tool and a gitignored tool path are never named, missing or blocked", () => {

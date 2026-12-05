@@ -185,34 +185,63 @@ function listItemText(line) {
 function stripListMarker(line) {
   return listItemText(line) ?? String(line ?? "");
 }
-// The lines of a plan section with everything Markdown does not render as list content blanked (each hidden line becomes ""
-// so indexes are kept): a fenced code block (``` or ~~~, at least three, closed by a run of the same character at least as
-// long with nothing after it; an unclosed fence runs to the end of the text it is given, the whole plan for sections()) and an HTML comment block (a line starting
-// with <!--, through the line holding -->). An example inside either is never read as a list item (review F-015).
+// The plan's lines with every hidden region blanked, so no reader ever sees one (plan Stakes: no undeclared command runs on
+// the host; review F-015, N-2). Line count and order are kept: a line wholly inside a region becomes "".
+// - An HTML comment block: a line starting with `<!--` through the line holding `-->`, every line blanked whole.
+// - An inline HTML comment: `<!--` later in a line through the next `-->`, on that line or a later one; the text outside it
+//   stays. A `<!--` inside a code span is command text, not a comment.
+// - A fenced code block at any indentation, also one opened after list markers (`- ```sh` nested in a list item): ``` or ~~~,
+//   at least three, closed by a line holding only a run of the same character at least as long; an unclosed fence runs to
+//   the end of the text. The opening and closing lines are blanked whole.
+// parsePlan's section reader (sections) applies it once to the whole plan before splitting; the readers of other documents
+// (the spec's AC texts and Stakes) apply it to theirs.
+const FENCE_OPEN_RE = /^\s*(?:(?:[-*+]|\d{1,9}[.)])\s+)*(`{3,}|~{3,})([^\n]*)$/;
+const FENCE_CLOSE_RE = /^\s*(?:>\s*)*(`{3,}|~{3,})\s*$/;
 export function visibleLines(lines) {
   const out = [];
   let fence = null, comment = false;
   for (const raw of lines ?? []) {
-    const line = String(raw ?? "");
+    let line = String(raw ?? "");
     if (fence) {
-      const close = /^\s*(`{3,}|~{3,})\s*$/.exec(line);
+      const close = FENCE_CLOSE_RE.exec(line);
       if (close && close[1][0] === fence[0] && close[1].length >= fence.length) fence = null;
       out.push("");
       continue;
     }
-    if (comment) {
+    // a comment block (a line starting with `<!--`) hides every line through the one holding `-->`, whole, as Markdown does
+    if (comment === "block") {
       if (line.includes("-->")) comment = false;
       out.push("");
       continue;
     }
-    const open = /^\s*(`{3,}|~{3,})([^\n]*)$/.exec(line);
-    if (open && !(open[1][0] === "`" && open[2].includes("`"))) {
-      fence = open[1];
+    if (!comment && /^\s*<!--/.test(line)) {
+      if (!line.slice(line.indexOf("<!--") + 4).includes("-->")) comment = "block";
       out.push("");
       continue;
     }
-    if (/^\s*<!--/.test(line)) {
-      comment = !line.slice(line.indexOf("<!--") + 4).includes("-->");
+    // an inline comment hides only itself; remove them left to right, what is outside them stays
+    let kept = "", rest = line;
+    for (;;) {
+      if (comment) {
+        const close = rest.indexOf("-->");
+        if (close < 0) { rest = ""; break; }
+        comment = false;
+        rest = rest.slice(close + 3);
+        continue;
+      }
+      const spans = codeSpans(rest);
+      let at = rest.indexOf("<!--");
+      while (at >= 0 && spans.some((c) => at >= c.start && at < c.end)) at = rest.indexOf("<!--", at + 1);
+      if (at < 0) { kept += rest; break; }
+      kept += rest.slice(0, at);
+      rest = rest.slice(at + 4);
+      comment = true;
+    }
+    if (kept !== line && !kept.trim()) { out.push(""); continue; }
+    line = kept;
+    const open = FENCE_OPEN_RE.exec(line);
+    if (open && !(open[1][0] === "`" && open[2].includes("`"))) {
+      fence = open[1];
       out.push("");
       continue;
     }
@@ -337,7 +366,7 @@ function parseSteps(lines) {
   return steps.map((s) => {
     const bold = s.first.match(/\*\*(.+?)\*\*/);
     const full = s.body.join("\n").trim();
-    const meta = stepMeta(visibleLines(s.body));
+    const meta = stepMeta(s.body);
     const acceptance = Object.fromEntries(s.body.flatMap((line) => {
       const field = bareLine(line).match(/^(Acceptance condition|Falsifying example|Failure invariant|Failure sweep):/i);
       return field ? [[field[1].toLowerCase().replace(/ /g, "_"), labelValue(line)]] : [];
@@ -618,7 +647,7 @@ export function lintCheck(label, span, pathEnv, repo, commandCache) {
 function parseBullets(lines) {
   const out = [];
   let cur = null;
-  for (const line of visibleLines(lines)) {
+  for (const line of lines) {
     const item = listItemText(line);
     if (item !== null) {
       cur = item;
@@ -647,7 +676,7 @@ function parsePins(lines) {
   const warnings = [];
   const marked = []; // ids of pins with the property marker directly after the id, of any kind (an unsupported kind too)
   let last = null;
-  for (const line of visibleLines(lines)) {
+  for (const line of lines) {
     const pm = stripListMarker(line).match(/^\s*[*_`]*\s*(P-[\w.]+)[*_`]*\s*[:—–-]?\s*([^\n]*)$/i);
     if (pm) {
       last = null;
@@ -996,7 +1025,7 @@ export function parsePlan(text, pathEnv, repo, ws = null, base = null) {
     const tag = repoTagOf(line, declared.aliases);
     return tag ? `${tag}:${bare}` : bare;
   };
-  for (const line of visibleLines(sectionByPrefix(secs, (k) => k.startsWith("test paths")) ?? [])) for (const g of spansOf(line)) testPaths.push(tagGlob(line, g));
+  for (const line of sectionByPrefix(secs, (k) => k.startsWith("test paths")) ?? []) for (const g of spansOf(line)) testPaths.push(tagGlob(line, g));
   // Pins: each goes to its AC (acs[].pins). No lane writes a pin's tests first: the wave gate is shown every AC's pins
   // as required coverage and its verify lane looks for a test on the merged head for each.
   // A plan without the section builds as it always did.
@@ -1120,13 +1149,14 @@ export function parsePlan(text, pathEnv, repo, ws = null, base = null) {
     if (!usable(home) || !spansOf(b).length) continue; // a prose-only bullet is not an obligation
     const { check: c } = pickCheck(b, pathEnv, pathOf(home), commandCache);
     const o = verificationObligation({ bullet: b, check: c, home: aliases && home, where: pathOf(home), commit: aliases ? (base?.[home] ?? null) : base, steps, stepNums, problems });
-    // merges run what they ran before, plus an active command the approved environment decides (P-17.2, review F-016)
-    verificationObligations.push(o); if (o.state === "active" && (c || environmentDecides(c ?? spansOf(b)[0], pathOf(home)))) verification.push({ cmd: o.cmd });
+    // every active obligation is runnable: whether its program runs is the approved environment's call, never the parser's
+    // (P-17.2, review F-016); a deferred one joins when its producer lands, a blocked one never does
+    verificationObligations.push(o); if (o.state === "active") verification.push({ cmd: o.cmd });
   }
   // Protected paths: files no lane may change unless its step names them (golden fixtures, oracles,
   // characterization data). Backticked globs under "## Protected paths".
   const protectedPaths = [];
-  for (const line of visibleLines(sectionByPrefix(secs, (k) => k.startsWith("protected")) ?? [])) for (const g of spansOf(line)) protectedPaths.push(tagGlob(line, g));
+  for (const line of sectionByPrefix(secs, (k) => k.startsWith("protected")) ?? []) for (const g of spansOf(line)) protectedPaths.push(tagGlob(line, g));
   return { tasks, acs, mergeChecks, verification, verificationObligations, skippedVerification: [], manualVerification, problems, warnings, protectedPaths, testPaths, pins, maxStep: Math.max(0, ...stepNums), repos: aliases };
 }
 
@@ -1333,7 +1363,7 @@ export const REPRO_CITE_MIN = 12; // characters of the quote, after normalising
 
 // The bullet lines of the plan's "## Stakes" section, one string each (nested bullets too), without the list marker.
 export function stakesLines(planText) {
-  const sec = visibleLines(sections(planText).stakes ?? []);
+  const sec = sections(planText).stakes ?? [];
   return sec.map((l) => stripListMarker(l).trim()).filter((l) => l && !/^#/.test(l));
 }
 
@@ -3069,7 +3099,7 @@ export function registerImplTools(tools, H) {
       const checks = runtime?.checks ?? {};
       const manual = runtime?.manual_checks ?? {};
       for (const bullet of parsed.skippedVerification ?? []) if (bullet.includes("`")) problems.push(`Verification command is not runnable on path_env: ${bullet}`); // an old run's
-      const runnable = new Set(parsed.verification.map(({ cmd }) => cmd)); // a new run refuses an active bullet whose program does not resolve; a deferred or blocked one waits
+      const runnable = new Set(parsed.verification.map(({ cmd }) => cmd)); // parsePlan lists every active obligation (P-17.2): this refuses only a stored list that lost one; a deferred or blocked one waits
       for (const o of parsed.verificationObligations ?? []) if (o.state === "active" && !runnable.has(o.cmd)) problems.push(`Verification command is not runnable on path_env: ${o.bullet}`);
       const commands = new Map([...(parsed.verificationObligations ?? []), ...parsed.verification].map(({ cmd }) => [Orb.commandClaim(cmd), cmd]));
       for (const claim of requiredClaims(parsed)) {
@@ -7939,19 +7969,6 @@ function environmentProvided(dir, p) {
   const rel = path.posix.normalize(String(p ?? ""));
   if (rel.split("/").includes("node_modules") || rel.startsWith("vendor/bin/")) return true;
   return Boolean(dir) && spawnSync("git", ["-C", dir, "check-ignore", "-q", "--no-index", "--", rel]).status === 0;
-}
-
-// An active Verification command whose program the host cannot resolve is still runnable when executability is decided by
-// the approved environment, not the host (P-17.2, review F-016): its program word contains an expansion (`$`, such as
-// $TOOLS/bin/check), starts with `~`, or is a relative path the environment provides (environmentProvided: git-ignored or
-// under a package manager's install directory). Such a command is active and in the runnable Verification list; a bare
-// program name that does not resolve stays not runnable.
-function environmentDecides(span, dir) {
-  const prog = firstSimpleCommand?.(String(span ?? ""))?.words?.[0];
-  if (!prog || prog.value === "cd") return false;
-  const v = prog.value;
-  if (v.includes("$") || v.startsWith("~")) return true;
-  return prog.literal && v.includes("/") && !v.startsWith("/") && environmentProvided(dir, v);
 }
 
 // A named path is missing when it is absent from the base commit's tree and from the checkout's working tree, and the
