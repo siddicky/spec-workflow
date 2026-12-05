@@ -910,6 +910,32 @@ try {
     await call("close_impl_run", { run_id: two.run.run_id, outcome: "aborted" });
   });
 
+  await test("notes alone never block: a PARTIAL whose every block is filed as a note closes the task done; one with a kept reproduction does not", async () => {
+    const notes = cited("R-1", "none", { behaviour: "error text could name the field" }) + cited("R-2", 'P-1.1 — "it collects every problem and never stops"', { behaviour: "quotes words the pin does not hold", file: "tests/other.test.mjs" });
+    const { run, at, laneId } = await partialQuick("notesonly", notes, { plan: CITE_PLAN, create: { repro_citations: true } });
+    assert.equal(at.rec.stance, "PARTIAL", "the verdict is kept as the attester gave it");
+    assert.deepEqual(at.rec.repros.stored, []);
+    assert.deepEqual(at.rec.accepted_on_notes, ["N-1", "N-2"]);
+    assert.equal(at.rec.lane_status, "done");
+    assert.equal(at.rec.task_status, "done");
+    assert.equal(at.rec.next, "done");
+    const st = stateOf(run);
+    assert.equal(st.tasks[0].status, "done");
+    assert.deepEqual(st.lanes.find((l) => l.id === laneId).attest.accepted_on_notes, ["N-1", "N-2"]);
+    assert.deepEqual(st.tasks[0].repro_notes.map((n) => n.id), ["N-1", "N-2"], "the notes stay filed for the operator");
+    await call("close_impl_run", { run_id: run.run_id, outcome: "aborted" });
+    // a kept reproduction is a cited defect: the lane iterates as before
+    const mixed = await partialQuick("notesmixed", cited("R-1", 'P-1.1 — "a skipped pin and a pin passing twice"') + cited("R-2", "none", { behaviour: "error text could name the field", file: "tests/other.test.mjs" }), { plan: CITE_PLAN, create: { repro_citations: true } });
+    assert.equal(mixed.at.rec.accepted_on_notes, undefined);
+    assert.notEqual(mixed.at.rec.task_status, "done");
+    await call("close_impl_run", { run_id: mixed.run.run_id, outcome: "aborted" });
+    // a PARTIAL with no block at all names a defect without a reproduction: it still blocks
+    const bare = await partialQuick("notesbare", "", { plan: CITE_PLAN, create: { repro_citations: true } });
+    assert.equal(bare.at.rec.accepted_on_notes, undefined);
+    assert.notEqual(bare.at.rec.task_status, "done");
+    await call("close_impl_run", { run_id: bare.run.run_id, outcome: "aborted" });
+  });
+
   await test("citations off, or a run from before them: every valid block is a check and the prompt is the old one", async () => {
     assert.match(await refused("create_impl_run", { plan_path: path.join(root, "cite.plan.md"), repo: path.join(root, "cite"), path_env: process.env.PATH, repro_citations: "yes" }), /repro_citations must be a boolean/);
     const off = await partialQuick("citeoff", block("R-1"), { plan: CITE_PLAN });
