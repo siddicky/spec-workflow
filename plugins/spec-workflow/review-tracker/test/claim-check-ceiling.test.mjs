@@ -39,7 +39,7 @@ test("preflight measures mapped commands and refuses a missing container tool", 
   assert.equal(result.ok, false);
   const [baseline, missing] = result.environment.filter(({ kind }) => kind === "verification");
   assert.equal(baseline.ok, true);
-  assert.match(baseline.detail, /assertion failed on the base/);
+  assert.match(baseline.detail, /baseline-captured/);
   assert.equal(baseline.timeout_sec, 700);
   assert.equal(Number.isInteger(baseline.duration_ms), true);
   assert.equal(missing.exit, 127);
