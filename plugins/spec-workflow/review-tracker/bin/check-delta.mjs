@@ -107,15 +107,19 @@ export function applyDelta(check, row) {
   const { baseline_sigs: baseline, ...rest } = check;
   if (!Array.isArray(baseline)) return { ...rest, ...row };
   const base = { ...rest, ...row, baseline_count: baseline.length };
-  if (row.exit === 0 || row.timed_out || !row.log) return base;
+  if (row.exit === 0 || row.timed_out) return base;
+  // A capped baseline can never prove "nothing new", whatever the candidate log holds (even nothing or no log): name the cap.
+  const baselineCapped = check.baseline_capped === true || baseline.length >= SIGNATURE_CAP;
+  const cappedRow = { ...base, delta_incomplete: true, delta_reason: "signature list capped" };
+  if (!row.log) return baselineCapped ? cappedRow : base;
   const list = failureSignatureList(row.log);
-  if (!list.sigs.length) return base;
+  if (!list.sigs.length) return baselineCapped ? cappedRow : base;
   const evidence = failureEvidence(row.log);
   // A baseline row of an older tracker carries its full fingerprint and no kind; a newer one carries the fingerprint
   // without dependency files and kind "toolchain". Compare like with like.
   const environment = check.baseline_environment ? (check.baseline_environment_kind === "toolchain" ? row.environment?.toolchain_fingerprint : row.environment?.fingerprint) ?? null : null;
   const judged = judgeDelta(
-    { sigs: baseline, capped: check.baseline_capped === true || baseline.length >= SIGNATURE_CAP, truncated: check.baseline_complete === false, environment: check.baseline_environment || null, comparator: COMPARATOR_VERSION },
+    { sigs: baseline, capped: baselineCapped, truncated: check.baseline_complete === false, environment: check.baseline_environment || null, comparator: COMPARATOR_VERSION },
     // `truncated` here is today's whole completeness rule (the evidence marker, an empty failure-line set, a partial
     // dependency traversal), so every refusal but the cap keeps the result it had before judgeDelta existed.
     { exit: row.exit, killed: false, sigs: list.sigs, capped: list.capped, truncated: !evidence.complete || row.environment?.dependencies?.traversal_complete === false, recognized: list.recognized, infrastructure_failure: !!evidence.infrastructure_failure, non_run: null, environment, comparator: COMPARATOR_VERSION },
@@ -194,6 +198,8 @@ export function gateVerdict(strategy, baseline, obs) {
     return { verdict: "failed", reason: `new failures: ${judged.new_sigs.length}`, new_sigs: judged.new_sigs, observation_class };
   }
   const new_sigs = [...(obs.sigs ?? [])];
+  // A capped list holds only the first SIGNATURE_CAP failures: the count is a floor, and the reason says so.
+  if (obs.capped) return { verdict: "failed", reason: `new failures: ${new_sigs.length} (signature list capped)`, new_sigs, capped: true, observation_class };
   return { verdict: "failed", reason: `new failures: ${new_sigs.length}`, new_sigs, observation_class };
 }
 

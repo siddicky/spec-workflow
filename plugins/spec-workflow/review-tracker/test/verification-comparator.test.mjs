@@ -232,3 +232,12 @@ test("toolchain_fingerprint ignores dependency files, and applyDelta compares it
   const unchanged = applyDelta({ baseline_sigs: S0, baseline_environment: before.fingerprint }, { exit: 2, log, environment: before });
   assert.equal(unchanged.delta_ok, true);
 });
+
+test("a nonzero run with no log still reports a capped baseline by name", () => {
+  const baseline = Array.from({ length: 200 }, (_, i) => `error TS2322 in f${i}`);
+  const row = applyDelta({ baseline_sigs: baseline }, { exit: 2 });
+  assert.equal(row.delta_incomplete, true);
+  assert.equal(row.delta_reason, "signature list capped");
+  // an exit-0 run is unchanged: no delta fields
+  assert.equal(applyDelta({ baseline_sigs: baseline }, { exit: 0 }).delta_incomplete, undefined);
+});
