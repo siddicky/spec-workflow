@@ -1279,16 +1279,31 @@ export function reproCmdProblem(cmd, file) {
   return `CMD does not name FILE (${file}), so it may run more than that one file`;
 }
 
+// What the attester is told about the reproductions of its task (verified ones with how they stand at this head, rejected ones
+// with the command that was rejected, so the next reviewer sees what did not run).
+export function reproFactLines(task, lane) {
+  const clip = (t) => (String(t).length > 160 ? `${String(t).slice(0, 160)}…` : String(t));
+  return (task.repros ?? []).flatMap((r) => {
+    if (r.status === "rejected") return [`- Reproduction ${r.id} (${r.behaviour}) was not kept: ${r.reject_reason}${r.cmd ? ` (its command was \`${clip(r.cmd)}\`)` : ""}`];
+    if (r.status !== "verified") return [];
+    const run = r.last_run?.head_sha === lane.last_head_sha ? (r.last_run.passed ? "it passes at this head" : "it FAILS at this head") : "it was not run at this head";
+    return [`- Reproduction ${r.id} (${r.behaviour}): \`${r.file}\`, written by reviewer ${r.by} and verified to fail on ${String(r.verified_on?.sha ?? r.reviewed_sha).slice(0, 10)}; ${run}`];
+  }).concat((task.repro_notes ?? []).map((n) => `- Note ${n.id} (${n.behaviour}) is already filed for the operator from an earlier review (${n.why}): it is not a requirement of this task, so do not raise it again`));
+}
+
 // The section of the attester's prompt that asks for reproductions (only with the run's repro_handoff on).
+const REPRO_CMD_LINE = "CMD: <full command that runs only this file, from the repo root: copy the runner invocation from the step's own check commands and put this file in place of theirs>";
+
 export const REPRO_PROMPT = [
   "## Reproductions (only with a PARTIAL or NOT-FIXED verdict)",
   "You cannot write files, so for each defect you can demonstrate, put a failing test in your output. The harness writes it into a fresh copy of the commit you reviewed and runs it; it keeps the test only when the run fails because a test failed, and the next implementer gets it as a check it must make pass. Write each one before the FLAG lines and the ATTEST line (the ATTEST line stays the last line of your output):",
   "REPRO R-1: <one line: the behaviour that is wrong>",
   "FILE: <new test file path, relative to the repo root>",
-  "CMD: <full command that runs only this file, from the repo root>",
+  REPRO_CMD_LINE,
   "followed by ONE fenced code block holding the complete test file. Rules:",
   "- A new file: never a path that already exists at this commit.",
   "- Use the repo's existing test framework and its test directory and file-name conventions, so its runner finds the file.",
+  "- CMD must start the same way the step's own check commands do, run from the repo root. A command whose program cannot start (exit 126 or 127) is dropped with its test.",
   "- Assert observable behaviour (a return value, a stored result, an output), not how the code is written.",
   "- It must FAIL on this commit because of the defect and for no other reason: import only what exists at this commit and set up its own data.",
   "- Self-contained: no other new file, no network, no state outside the repo and its installed dependencies.",
@@ -1368,7 +1383,7 @@ export function reproCitePrompt(contract) {
   return [
     "## Reproductions and notes",
     ...REPRO_PROMPT.slice(1, 4),
-    "CMD: <full command that runs only this file, from the repo root>",
+    REPRO_CMD_LINE,
     'CITES: <P-n.m, AC-n or STAKES> — "<words copied from that pin, criterion or Stakes line>"   (or `CITES: none`)',
     ...REPRO_PROMPT.slice(5, -2),
     "- CITES decides what happens to the block. One that cites a pin or acceptance criterion of this task, or a Stakes line, and quotes words that stand in it, becomes a check the next implementer must make pass. Any other block is filed as a note for the operator and never becomes a check.",
@@ -4606,13 +4621,7 @@ export function registerImplTools(tools, H) {
       })));
 
   // What the attester is told about the reproductions of its task (verified ones with how they stand at this head, rejected ones).
-  const reproFacts = (task, lane) =>
-    (task.repros ?? []).flatMap((r) => {
-      if (r.status === "rejected") return [`- Reproduction ${r.id} (${r.behaviour}) was not kept: ${r.reject_reason}`];
-      if (r.status !== "verified") return [];
-      const run = r.last_run?.head_sha === lane.last_head_sha ? (r.last_run.passed ? "it passes at this head" : "it FAILS at this head") : "it was not run at this head";
-      return [`- Reproduction ${r.id} (${r.behaviour}): \`${r.file}\`, written by reviewer ${r.by} and verified to fail on ${String(r.verified_on?.sha ?? r.reviewed_sha).slice(0, 10)}; ${run}`];
-    }).concat((task.repro_notes ?? []).map((n) => `- Note ${n.id} (${n.behaviour}) is already filed for the operator from an earlier review (${n.why}): it is not a requirement of this task, so do not raise it again`));
+  const reproFacts = reproFactLines;
 
   // assign_wave_merge: the reproductions that passed on a lane that merges now or merged before are merge checks of this wave
   // (and so regression checks of every later one). A lane that did not merge adds none; a command the plan already lists adds none.
