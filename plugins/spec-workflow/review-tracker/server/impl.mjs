@@ -488,7 +488,7 @@ function parseAcTable(lines) {
   return rows;
 }
 
-const spansOf = (cell) => [...cell.matchAll(/`([^`]+)`/g)].map((m) => m[1].trim()).filter(Boolean);
+// spansOf(cell): the Markdown code spans of a line (CommonMark), defined with the Verification obligations below
 
 function programOf(span) {
   for (const tok of span.replace(/^!\s*/, "").split(/\s+/)) {
@@ -7781,6 +7781,20 @@ export function registerImplTools(tools, H) {
 }
 
 // ---------- Verification obligations (preflight-lifecycle step 2) ----------
+// The code spans of a Markdown line, as CommonMark reads them: a run of n backticks opens a span that only the next run of
+// exactly n backticks closes, so ``MODE=`pwd` ./x.sh`` is one span holding the shell backticks; a run with no closer is text.
+function spansOf(cell) {
+  const s = String(cell), out = [];
+  const runs = [...s.matchAll(/`+/g)].map((m) => ({ at: m.index, n: m[0].length }));
+  for (let i = 0; i < runs.length; i++) {
+    const j = runs.findIndex((r, k) => k > i && r.n === runs[i].n);
+    if (j < 0) continue;
+    const span = s.slice(runs[i].at + runs[i].n, runs[j].at).trim();
+    if (span) out.push(span);
+    i = j;
+  }
+  return out;
+}
 // parsePlan turns every non-manual Verification bullet with a backticked span into one obligation
 // {claim, cmd, bullet, state: "active"|"deferred"|"blocked", waiting_on, named_paths, reason?}. `cmd` is the span pickCheck
 // chose, else the first span, repo-qualified as `verification` stores it; `claim = commandClaim(cmd)` in every state, so
@@ -7796,7 +7810,7 @@ function verificationObligation({ bullet, check, home, where, commit, steps, ste
   let reason = null;
   for (const p of namedPaths) {
     if (!pathMissing(where, commit, p)) continue;
-    const producers = ownSteps.filter((st) => (st.files_line ?? []).includes(p));
+    const producers = ownSteps.filter((st) => (st.files_line ?? []).some((f) => path.posix.normalize(f) === p));
     if (producers.length > 1) problems.push(`Verification \`${span}\`: ${p} is missing and declared by several steps (${producers.map((st) => `T-${st.n}`).join(", ")}); one step must produce it`);
     else if (producers.length === 1) waiting.add(producers[0].n);
     else reason ??= `no declared producer for ${p}`;
@@ -7821,13 +7835,15 @@ function verificationObligation({ bullet, check, home, where, commit, steps, ste
 // substitutions are never words. A command that starts with `cd`, or a line the parser cannot read, names nothing. Only a
 // literal word names a path (no quoted or escaped part, no expansion, no glob character). The program word names a path when
 // it also contains "/" and is not absolute or ~-prefixed; an operand does when it exactly equals a path some step's `Files:`
-// declares (an undeclared operand may be an output). A leading "./" is dropped.
+// declares (an undeclared operand may be an output). Every candidate and every `Files:` entry is compared after
+// path.posix.normalize, so `././scripts/x/check.sh` names scripts/x/check.sh.
 export function namedPathsOf(span, declared) {
   const first = firstSimpleCommand?.(String(span ?? ""));
   if (!first) return [];
   const [prog, ...operands] = first.words;
-  if (!prog || prog.value === "cd") return [];
-  const bare = (t) => t.replace(/^\.\//, "");
+  if (!prog || prog.value === "cd") return []; // value is after quote removal: `"cd" dir` is cd too
+  declared = new Set([...declared].map((d) => path.posix.normalize(d)));
+  const bare = (t) => path.posix.normalize(t);
   const out = [];
   if (prog.literal && prog.value.includes("/") && !prog.value.startsWith("/") && !prog.value.startsWith("~")) out.push(bare(prog.value));
   for (const op of operands) {

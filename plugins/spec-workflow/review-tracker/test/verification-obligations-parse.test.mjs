@@ -243,6 +243,21 @@ test("named paths come only from literal shell words of the first simple command
     ["command substitution", "echo $(./scripts/x/check.sh) check.sh", ["check.sh"]],
     ["substitution in an assignment-only command", "X=$(./scripts/x/check.sh)", []],
     ["unparseable line", "./scripts/x/check.sh (", []],
+    ["backtick substitution in an assignment", "MODE=`pwd` ./scripts/x/check.sh", ["scripts/x/check.sh"]],
+    ["redundant ./ prefix", "././scripts/x/check.sh", ["scripts/x/check.sh"]],
+    ["quoted cd", `"cd" dir && ./run.sh`, []],
   ];
   for (const [name, cmd, expected] of table) assert.deepEqual(namedPathsOf(cmd, declared), expected, name);
+});
+
+// A command span holding shell backticks is written with a longer backtick fence; the whole command reaches the parser.
+test("a double-backtick command span keeps its shell backtick substitution, its claim and its producer", () => {
+  const repo = fresh("backticks");
+  const cmd = "MODE=`pwd` ./scripts/x/check.sh";
+  const [o] = parse(repo, plan({ files: [["scripts/x/check.sh"], []], bullets: ["``" + cmd + "``"] })).verificationObligations;
+  assert.equal(o.cmd, cmd);
+  assert.equal(o.claim, commandClaim(cmd));
+  assert.equal(o.state, "deferred");
+  assert.deepEqual(o.waiting_on, ["T-1"]);
+  assert.deepEqual(o.named_paths, ["scripts/x/check.sh"]);
 });

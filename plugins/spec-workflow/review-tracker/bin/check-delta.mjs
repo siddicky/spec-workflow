@@ -325,7 +325,7 @@ function shellCommands(cmd) {
 // The first simple command of a command line as the shell parser reads it: the first CallExpr of the top-level statement
 // list in parse order, never one inside a substitution (`$(..)`, backticks, `<(..)`, `${..}`, `$((..))`). Its words are its
 // args (assignments, redirections and their targets, comments, `!` and here-document bodies are not args), each as
-// { value, literal }: `literal` when the word is one unquoted, unescaped literal with no glob character (`*?[{`), so its
+// { value, literal } (value after quote removal): `literal` when the word is one unquoted, unescaped literal with no glob character (`*?[{`), so its
 // value is exactly the text the program receives. Returns null when the parser cannot read the line (see shellCommands).
 const SUBSTITUTION_NODES = new Set(["CmdSubst", "ProcSubst", "ParamExp", "ArithmExp"]);
 export function firstSimpleCommand(cmd) {
@@ -340,12 +340,14 @@ export function firstSimpleCommand(cmd) {
     return true;
   });
   if (!first) return { words: [] };
+  const bytes = Buffer.from(src, "utf8"); // the parser's offsets count bytes
+  const raw = (node) => bytes.subarray(node.start, node.end).toString("utf8");
   return {
     words: (first.args ?? []).map((word) => {
       const parts = word.parts ?? [];
-      const value = parts.map((part) => (part.type === "Lit" ? part.value : "")).join("");
-      const literal = parts.length > 0 && parts.every((part) => part.type === "Lit") && !/[\\*?[{]/.test(value);
-      return { value, literal };
+      const lit = parts.map((part) => (part.type === "Lit" ? part.value : "")).join("");
+      const literal = parts.length > 0 && parts.every((part) => part.type === "Lit") && !/[\\*?[{]/.test(lit);
+      return { value: shellWord(word, raw).value, literal }; // value after quote removal; a literal word's value is its text
     }),
   };
 }
