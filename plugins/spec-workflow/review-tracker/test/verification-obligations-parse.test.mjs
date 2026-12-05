@@ -171,11 +171,56 @@ test("P-7.7 the same command in two repos gives two obligations with repo-qualif
   const parsed = parsePlan(text, process.env.PATH, null, { repos: { api, web } }, { api: head(api), web: head(web) });
   const obs = parsed.verificationObligations;
   assert.equal(obs.length, 2);
-  assert.match(obs[0].cmd, /\bapi\b/);
-  assert.match(obs[1].cmd, /\bweb\b/);
-  assert.notEqual(obs[0].cmd, obs[1].cmd);
+  // the repo routing prefix itself is pinned, not just the alias somewhere in the command (review F-017)
+  assert.equal(obs[0].cmd, "SR_REPO=api npm run typecheck");
+  assert.equal(obs[1].cmd, "SR_REPO=web npm run typecheck");
+  assert.equal(obs[0].claim, commandClaim("SR_REPO=api npm run typecheck"));
+  assert.equal(obs[1].claim, commandClaim("SR_REPO=web npm run typecheck"));
   assert.notEqual(obs[0].claim, obs[1].claim);
-  assert.equal(obs[0].claim, commandClaim(obs[0].cmd));
+});
+
+test("a + list example inside a fenced code block or an HTML comment under Verification is not an obligation (review F-015)", () => {
+  const repo = fresh("hidden");
+  const text = plan({ bullets: ["`node --version`"] }) + [
+    "+ `npm --version`",
+    "",
+    "```markdown",
+    "+ `echo backtick-fenced-example`",
+    "```",
+    "",
+    "~~~markdown",
+    "+ `echo tilde-fenced-example`",
+    "~~~",
+    "",
+    "<!--",
+    "+ `echo commented-example`",
+    "-->",
+    "<!-- + `echo one-line-comment-example` -->",
+    "",
+  ].join("\n");
+  const parsed = parse(repo, text);
+  assert.deepEqual(parsed.problems, []);
+  assert.deepEqual(parsed.verificationObligations.map((o) => o.cmd), ["node --version", "npm --version"]);
+  assert.ok(!parsed.verification.some((v) => /example/.test(v.cmd)), JSON.stringify(parsed.verification));
+});
+
+test("P-17.2 a setup-installed program and an expanded program path are active and runnable, and the build is created (review F-016)", async () => {
+  // node_modules is not git-ignored in this fixture repo and absent from its checkout: the recipe's setup installs it
+  const bullets = ["`./node_modules/.bin/eslint src`", "`$TOOLS/bin/check src`", "`$TOOLS/bin/true`"];
+  const cmds = ["./node_modules/.bin/eslint src", "$TOOLS/bin/check src", "$TOOLS/bin/true"];
+  const repo = fresh("p172");
+  const parsed = parse(repo, plan({ bullets }));
+  assert.deepEqual(parsed.problems, []);
+  assert.deepEqual(parsed.verificationObligations.map((o) => [o.cmd, o.state]), cmds.map((c) => [c, "active"]));
+  assert.deepEqual(parsed.verification.map((v) => v.cmd), cmds);
+  const bypass = { preflight_verification: false, preflight_bypass_reason: "the approved environment runs these commands" };
+  const { state } = await build("p172b", plan({ bullets }), 2, { params: bypass });
+  assert.deepEqual(state().verification_obligations.map((o) => [o.cmd, o.state]), cmds.map((c) => [c, "active"]));
+  for (const c of cmds) assert.ok(state().verification.some((v) => v.cmd === c), c);
+  // a bare program name that does not resolve on path_env is still not runnable
+  const bare = parse(repo, plan({ bullets: ["`no-such-program-f016 src`"] }));
+  assert.equal(bare.verificationObligations[0].state, "active");
+  assert.deepEqual(bare.verification, []);
 });
 
 test("a glob, an absolute tool and a gitignored tool path are never named, missing or blocked", () => {

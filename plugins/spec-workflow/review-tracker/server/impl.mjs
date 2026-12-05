@@ -185,6 +185,41 @@ function listItemText(line) {
 function stripListMarker(line) {
   return listItemText(line) ?? String(line ?? "");
 }
+// The lines of a plan section with everything Markdown does not render as list content blanked (each hidden line becomes ""
+// so indexes are kept): a fenced code block (``` or ~~~, at least three, closed by a run of the same character at least as
+// long with nothing after it; an unclosed fence runs to the end of the section) and an HTML comment block (a line starting
+// with <!--, through the line holding -->). An example inside either is never read as a list item (review F-015).
+export function visibleLines(lines) {
+  const out = [];
+  let fence = null, comment = false;
+  for (const raw of lines ?? []) {
+    const line = String(raw ?? "");
+    if (fence) {
+      const close = /^\s*(`{3,}|~{3,})\s*$/.exec(line);
+      if (close && close[1][0] === fence[0] && close[1].length >= fence.length) fence = null;
+      out.push("");
+      continue;
+    }
+    if (comment) {
+      if (line.includes("-->")) comment = false;
+      out.push("");
+      continue;
+    }
+    const open = /^\s*(`{3,}|~{3,})([^\n]*)$/.exec(line);
+    if (open && !(open[1][0] === "`" && open[2].includes("`"))) {
+      fence = open[1];
+      out.push("");
+      continue;
+    }
+    if (/^\s*<!--/.test(line)) {
+      comment = !line.slice(line.indexOf("<!--") + 4).includes("-->");
+      out.push("");
+      continue;
+    }
+    out.push(line);
+  }
+  return out;
+}
 const BUILDS_RE = /^builds\s+on\s*:\s*([^\n]*)$/i;
 // the only value of "Builds on:" that is not a backticked path
 const NOTHING_NEW_RE = /^nothing \(new\)\.?$/i;
@@ -300,7 +335,7 @@ function parseSteps(lines) {
   return steps.map((s) => {
     const bold = s.first.match(/\*\*(.+?)\*\*/);
     const full = s.body.join("\n").trim();
-    const meta = stepMeta(s.body);
+    const meta = stepMeta(visibleLines(s.body));
     const acceptance = Object.fromEntries(s.body.flatMap((line) => {
       const field = bareLine(line).match(/^(Acceptance condition|Falsifying example|Failure invariant|Failure sweep):/i);
       return field ? [[field[1].toLowerCase().replace(/ /g, "_"), labelValue(line)]] : [];
@@ -581,7 +616,7 @@ export function lintCheck(label, span, pathEnv, repo, commandCache) {
 function parseBullets(lines) {
   const out = [];
   let cur = null;
-  for (const line of lines) {
+  for (const line of visibleLines(lines)) {
     const item = listItemText(line);
     if (item !== null) {
       cur = item;
@@ -610,7 +645,7 @@ function parsePins(lines) {
   const warnings = [];
   const marked = []; // ids of pins with the property marker directly after the id, of any kind (an unsupported kind too)
   let last = null;
-  for (const line of lines) {
+  for (const line of visibleLines(lines)) {
     const pm = stripListMarker(line).match(/^\s*[*_`]*\s*(P-[\w.]+)[*_`]*\s*[:—–-]?\s*([^\n]*)$/i);
     if (pm) {
       last = null;
@@ -959,7 +994,7 @@ export function parsePlan(text, pathEnv, repo, ws = null, base = null) {
     const tag = repoTagOf(line, declared.aliases);
     return tag ? `${tag}:${bare}` : bare;
   };
-  for (const line of sectionByPrefix(secs, (k) => k.startsWith("test paths")) ?? []) for (const g of spansOf(line)) testPaths.push(tagGlob(line, g));
+  for (const line of visibleLines(sectionByPrefix(secs, (k) => k.startsWith("test paths")) ?? [])) for (const g of spansOf(line)) testPaths.push(tagGlob(line, g));
   // Pins: each goes to its AC (acs[].pins). No lane writes a pin's tests first: the wave gate is shown every AC's pins
   // as required coverage and its verify lane looks for a test on the merged head for each.
   // A plan without the section builds as it always did.
@@ -1083,12 +1118,13 @@ export function parsePlan(text, pathEnv, repo, ws = null, base = null) {
     if (!usable(home) || !spansOf(b).length) continue; // a prose-only bullet is not an obligation
     const { check: c } = pickCheck(b, pathEnv, pathOf(home), commandCache);
     const o = verificationObligation({ bullet: b, check: c, home: aliases && home, where: pathOf(home), commit: aliases ? (base?.[home] ?? null) : base, steps, stepNums, problems });
-    verificationObligations.push(o); if (o.state === "active" && c) verification.push({ cmd: o.cmd }); // merges run what they ran before
+    // merges run what they ran before, plus an active command the approved environment decides (P-17.2, review F-016)
+    verificationObligations.push(o); if (o.state === "active" && (c || environmentDecides(c ?? spansOf(b)[0], pathOf(home)))) verification.push({ cmd: o.cmd });
   }
   // Protected paths: files no lane may change unless its step names them (golden fixtures, oracles,
   // characterization data). Backticked globs under "## Protected paths".
   const protectedPaths = [];
-  for (const line of sectionByPrefix(secs, (k) => k.startsWith("protected")) ?? []) for (const g of spansOf(line)) protectedPaths.push(tagGlob(line, g));
+  for (const line of visibleLines(sectionByPrefix(secs, (k) => k.startsWith("protected")) ?? [])) for (const g of spansOf(line)) protectedPaths.push(tagGlob(line, g));
   return { tasks, acs, mergeChecks, verification, verificationObligations, skippedVerification: [], manualVerification, problems, warnings, protectedPaths, testPaths, pins, maxStep: Math.max(0, ...stepNums), repos: aliases };
 }
 
@@ -1295,7 +1331,7 @@ export const REPRO_CITE_MIN = 12; // characters of the quote, after normalising
 
 // The bullet lines of the plan's "## Stakes" section, one string each (nested bullets too), without the list marker.
 export function stakesLines(planText) {
-  const sec = sections(planText).stakes ?? [];
+  const sec = visibleLines(sections(planText).stakes ?? []);
   return sec.map((l) => stripListMarker(l).trim()).filter((l) => l && !/^#/.test(l));
 }
 
@@ -1430,7 +1466,7 @@ export function specAcTexts(planPath, planText) {
       continue;
     }
     const out = {};
-    for (const line of text.split("\n")) {
+    for (const line of visibleLines(text.split("\n"))) {
       const m = stripListMarker(line).match(/^\s*\**\s*(AC-?\d+)\s*\**\s*[:.)—–-]?\s*\**\s*(.+)$/i);
       if (m) out[m[1].toUpperCase().replace(/^AC(\d)/, "AC-$1")] ??= m[2].trim().slice(0, 600);
     }
@@ -6993,7 +7029,7 @@ export function registerImplTools(tools, H) {
     const at = lines.findIndex((l) => l === "## Stakes");
     if (at < 0) return null;
     const end = lines.findIndex((l, i) => i > at && /^##\s/.test(l));
-    return lines.slice(at + 1, end < 0 ? undefined : end);
+    return visibleLines(lines.slice(at + 1, end < 0 ? undefined : end));
   };
   const neverAcceptable = (section) => {
     const head = section.findIndex((l) => listItemText(l) !== null && /^Never acceptable\s*:/i.test(listItemText(l)));
@@ -7895,10 +7931,32 @@ export function namedPathsOf(span, declared) {
   return out;
 }
 
-// A named path is missing when it is absent from the base commit's tree and from the checkout's working tree, and git does
-// not ignore it: an ignored path such as node_modules/.bin/eslint is installed by setup, never missing (review F-045).
+// A path the environment provides rather than a step: one git ignores, or one under a package manager's install directory
+// (a node_modules/ segment, vendor/bin/), which the recipe's setup installs even in a repo that does not ignore it.
+function environmentProvided(dir, p) {
+  const rel = path.posix.normalize(String(p ?? ""));
+  if (rel.split("/").includes("node_modules") || rel.startsWith("vendor/bin/")) return true;
+  return Boolean(dir) && spawnSync("git", ["-C", dir, "check-ignore", "-q", "--no-index", "--", rel]).status === 0;
+}
+
+// An active Verification command whose program does not resolve on path_env is still runnable when executability is decided
+// by the approved environment, not the host PATH (P-17.2, review F-016): its program word is not literal (an expansion such
+// as $TOOLS/bin/check, a glob or a quote, the words namedPathsOf never names), or it is a relative path the environment
+// provides (environmentProvided). A bare program name that does not resolve stays not runnable.
+function environmentDecides(span, dir) {
+  const prog = firstSimpleCommand?.(String(span ?? ""))?.words?.[0];
+  if (!prog || prog.value === "cd") return false;
+  if (!prog.literal) return true;
+  const v = prog.value;
+  return v.includes("/") && !v.startsWith("/") && !v.startsWith("~") && environmentProvided(dir, v);
+}
+
+// A named path is missing when it is absent from the base commit's tree and from the checkout's working tree, and the
+// environment does not provide it: an ignored path, or one under node_modules/ or vendor/bin/ such as
+// node_modules/.bin/eslint, is installed by setup, never missing (review F-045, F-016).
 function pathMissing(dir, commit, p) {
   if (!dir) return false;
+  if (environmentProvided(null, p)) return false;
   if (commit) {
     const r = spawnSync("git", ["-C", dir, "ls-tree", "-z", "--full-tree", commit, "--", p], { encoding: "utf8", env: { ...process.env, GIT_LITERAL_PATHSPECS: "1" } });
     if (r.status === 0 && r.stdout.split("\0").some((e) => e.includes("\t") && e.slice(e.indexOf("\t") + 1) === p)) return false;
