@@ -87,6 +87,24 @@ function resetWorktree(wt) {
   if (mergeInProgress(wt)) throw new InfraError(`cannot clear the merge in progress in ${wt}`);
 }
 
+// The ignored files in a worktree (git-ignored, untracked), directories collapsed. Setup output lives here, and resetWorktree
+// keeps it, so a setup would otherwise start on a tree an earlier setup already wrote to (the baseline's in this merge, or
+// an earlier wave's: the merge worktree is reused), and a setup command that is not idempotent (macOS `cp -n` exits 1 on
+// an existing target) fails there.
+function ignoredPaths(wt) {
+  return new Set(git(wt, ["ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z"]).out.split("\0").filter(Boolean));
+}
+// Every setup starts from the ignored files the worktree had before its first setup: that set is recorded once in the
+// worktree's git dir, and whatever a setup added since is removed. Secret files count as added and are placed again.
+function resetSetupOutput(wt) {
+  const rel = git(wt, ["rev-parse", "--git-path", "spec-ralph-pristine-ignored.json"]).out.trim();
+  const file = path.isAbsolute(rel) ? rel : path.join(wt, rel);
+  let pristine;
+  try { pristine = new Set(JSON.parse(fs.readFileSync(file, "utf8"))); }
+  catch { pristine = ignoredPaths(wt); fs.writeFileSync(file, JSON.stringify([...pristine])); }
+  for (const p of ignoredPaths(wt)) if (!pristine.has(p)) fs.rmSync(path.join(wt, p), { recursive: true, force: true });
+}
+
 function mergeLane(wt, wave, lane, outcome, alias = null) {
   const entry = { lane: lane.id, branch: lane.branch, ...(alias ? { repo: alias } : {}) };
   if (!branchExists(wt, lane.branch)) return outcome.errors.push({ ...entry, error: "branch does not exist" });
@@ -134,6 +152,7 @@ async function workspaceMerge(flags, outDir, partial, manifest) {
   const runSetup = async (prefix) => {
     const results = [];
     // the secret files are in every worktree before a setup command runs there (a merge may have dropped one that git stopped ignoring)
+    for (const r of repos) resetSetupOutput(r.worktree);
     for (const r of repos) placeSecretFiles(r.repo, r.worktree, r.secret_files ?? []);
     for (const entry of manifest.setup) {
       const r = await runCheck(entry.cmd, { cwd: cwdOf(entry.cmd), pathEnv, extraEnv, timeoutSec: 900, log: path.join(outDir, `${prefix}-${results.length + 1}.log`) });
@@ -260,6 +279,7 @@ async function waveMerge(flags, outDir, partial) {
   // (untracked files) is back.
   const runSetup = async (prefix) => {
     const results = [];
+    resetSetupOutput(wt);
     placeSecretFiles(repo, wt, manifest.secretFiles);
     for (const entry of manifest.setup) {
       const r = await runCheck(entry.cmd, { cwd: wt, pathEnv, timeoutSec: 900, log: path.join(outDir, `${prefix}-${results.length + 1}.log`) });
