@@ -11,7 +11,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
-import { tmpRoot, makeRepo, installFakeDocker, createNewRulesBuild, planText, execRules, runtimeFor, drivers, read, write, git } from "./helpers/realign.mjs";
+import { tmpRoot, makeRepo, installFakeDocker, createNewRulesBuild, planText, execRules, runtimeFor, read, write, git } from "./helpers/realign.mjs";
 
 const root = tmpRoot("rt-e2e-");
 const stateDir = path.join(root, "state");
@@ -27,8 +27,7 @@ delete process.env.TYPESAFE_API_KEY;
 delete process.env.REVIEW_TRACKER_JEV_FAKE;
 delete process.env.SPEC_RALPH_EXECUTOR_CMD;
 const { tools } = await import("../server/review-tracker.mjs");
-const driver = drivers(tools);
-const call = driver.call;
+const call = (name, args) => tools[name].run(args);
 
 // A reproduction command runs a test runner itself, so lanes and merges run without this runner's NODE_TEST_CONTEXT.
 async function outsideRunner(fn) {
@@ -37,8 +36,8 @@ async function outsideRunner(fn) {
   try { return await fn(); }
   finally { if (saved !== undefined) process.env.NODE_TEST_CONTEXT = saved; }
 }
-const runShell = (command) => {
-  const ran = spawnSync("/bin/sh", ["-c", command], { encoding: "utf8", timeout: 120000, env: process.env });
+const runShell = (command, env = {}) => {
+  const ran = spawnSync("/bin/sh", ["-c", command], { encoding: "utf8", timeout: 120000, env: { ...process.env, ...env } });
   assert.equal(ran.status, 0, `${command}\n${ran.stdout}\n${ran.stderr}`);
 };
 
@@ -86,6 +85,19 @@ const routeArgs = (hint) => {
   return JSON.parse(m[1]);
 };
 
+async function runGateLanes(run, gate) {
+  const dir = path.dirname(run.state_file);
+  for (const lane of gate.gate_lanes ?? []) {
+    const stem = path.join(dir, `gate-${gate.cycle}-${lane.lane}`);
+    write(`${stem}.md`, lane.prompt_skeleton.replace(/\{\{[A-Z_]+\}\}/g, "fixture"));
+    const review = `SPEC_FLOW_REVIEW ${JSON.stringify({ schema_version: 1, reviewed_revision: gate.snapshot, findings: [] })}\n${lane.role === "attack" ? "" : "VERDICT: SHIP\n"}`;
+    write(`${stem}.canned`, review);
+    const a = await call("assign_task", { run_id: gate.gate_run_id, lane: lane.lane, prompt_file: `${stem}.md`, command: `cat ${JSON.stringify(`${stem}.canned`)} > ${JSON.stringify(`${stem}.out`)}`, output_file: `${stem}.out` });
+    runShell(a.command);
+    await call("record_result", { run_id: gate.gate_run_id, lane: lane.lane, exit_code: 0 });
+  }
+}
+
 const t1ReturnedAndWaveGated = (st) => st.tasks.find((t) => t.id === "T-1").status === "returned" && Boolean(st.waves.at(-1)?.gate);
 
 async function scenario() {
@@ -103,6 +115,7 @@ async function scenario() {
 
   const iterations = {};
   const attests = {};
+  const laneRuns = {};
   const hints = [];
   const out = { run, repo, hints, iterations: [], attestations: [], merges: [], gates: [], accept: null, hintAfterAccept: null, close: null };
   for (let step = 0; step < 60 && !out.close; step++) {
@@ -120,15 +133,23 @@ async function scenario() {
     else if (tool === "assign_lane_iteration") {
       const task = idAfter(hint, tool);
       const n = iterations[task] = (iterations[task] ?? 0) + 1;
-      const it = await outsideRunner(() => driver.iterate(run, task, EXEC[task].slice(0, n).join(" && ")));
-      out.iterations.push({ task, n, ...it, wave: st.wave });
+      const lane = await call("assign_lane_iteration", { run_id: run.run_id, task_id: task });
+      await outsideRunner(async () => runShell(lane.command, { SPEC_RALPH_EXECUTOR_CMD: EXEC[task].slice(0, n).join(" && ") }));
+      laneRuns[lane.lane_id] = { task, n, lane, wave: st.wave };
+    } else if (tool === "record_lane_iteration") {
+      const laneId = idAfter(hint, tool);
+      const rec = await outsideRunner(() => call("record_lane_iteration", { run_id: run.run_id, lane_id: laneId }));
+      out.iterations.push({ ...laneRuns[laneId], rec });
     } else if (tool === "assign_lane_attest") {
       const laneId = idAfter(hint, tool);
       const task = st.lanes.find((l) => l.id === laneId).task_id;
       const n = attests[task] = (attests[task] ?? 0) + 1;
       const at = await call("assign_lane_attest", { run_id: run.run_id, lane_id: laneId });
       write(at.output_file, ANSWERS[task][n - 1]);
-      out.attestations.push({ task, n, rec: await call("record_lane_attest", { run_id: run.run_id, lane_id: laneId }) });
+    } else if (tool === "record_lane_attest") {
+      const laneId = idAfter(hint, tool);
+      const task = st.lanes.find((l) => l.id === laneId).task_id;
+      out.attestations.push({ task, n: attests[task], rec: await call("record_lane_attest", { run_id: run.run_id, lane_id: laneId }) });
     } else if (tool === "assign_wave_merge") {
       const a = await call("assign_wave_merge", { run_id: run.run_id });
       out.merges.push({ wave: st.wave, manifest: read(a.manifest_file) });
@@ -136,7 +157,9 @@ async function scenario() {
     } else if (/^run the wave-merge command/.test(hint)) {
       out.merges.at(-1).rec = await call("record_wave_merge", { run_id: run.run_id });
     } else if (tool === "open_wave_gate") {
-      out.gates.push(await driver.gateReview(run));
+      await runGateLanes(run, await call("open_wave_gate", { run_id: run.run_id }));
+    } else if (/\brecord_wave_gate\b/.test(hint)) {
+      out.gates.push(await call("record_wave_gate", { run_id: run.run_id }));
     } else if (tool === "close_impl_run") {
       assert.equal(hint, "close_impl_run outcome=complete");
       out.close = await call("close_impl_run", { run_id: run.run_id, outcome: "complete" });
