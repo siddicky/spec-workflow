@@ -52,12 +52,23 @@ Run only on `/spec-environment --verification` or when spec-flow starts it after
 
 ### Author
 
-1. **Survey, read-only.** Read the feature's code and its tests. Do not open a git-ignored env file or a secret file.
-2. **Draft** the manifest entry, `features/<id>.md` and any tracked helper with its sha256.
+1. **Survey, read-only.** Read the feature's code and its tests. Do not open a git-ignored env file or a secret file. Answer these from the repo and ask the operator only what the code cannot show:
+   - **Surface:** what a user touches (a web page, a CLI, an API, a library). Map the primary one and name the others.
+   - **Drive:** the repo's own harnesses first (Playwright or Cypress specs, PTY helpers, HTTP routes a test already calls), then a plain recipe for the surface: HTTP for a service, a PTY for a CLI, a browser for a web page.
+   - **Observe:** what the deployment can show as evidence: response bodies, files written, rows, logs, exit codes.
+   - **Isolate:** whether two deployments can run side by side. When they cannot, the procedure says so.
+   A repo with no map yet gets entries for its top three to five user-facing features (from routes, commands, menus and docs). Prove one with step 4 before handing over; the rest stay uncredited until each runs.
+2. **Draft** the manifest entry, `features/<id>.md` and any tracked helper with its sha256. The procedure meets these proof standards:
+   - It drives the real user path, never an internal setter or a test-only endpoint.
+   - It records the action and the state that results, and checks each side effect (a file, a row, a message) next to what a user sees.
+   - It uses a mock only where production already isolates that external system. A dry-run or test mode is verified by observing what it skips, not trusted by its name.
+   - A precondition the seed data lacks is a failure, written in the feature's `features/<id>.md`. The procedure is never weakened to pass.
 3. **Show, then write.** Present the manifest entry, the procedure and each helper with its sha256. Ask with `AskUserQuestion`: **Write it** · **Change** · **Stop**. Write `.spec-ralph/verification/` only on **Write it**, and never `git add` it.
 4. **Check, then run and credit.** Run `node ${CLAUDE_SKILL_DIR}/../../review-tracker/bin/verify-map.mjs check <repo>`, then `node ${CLAUDE_SKILL_DIR}/../../review-tracker/bin/verify-map.mjs run <repo> --feature <id> --approve --expect <sha8>`, with the feature hash prefix `check` printed. Credit comes only from a passing run. A failed run credits nothing.
 
 ### Maintain (`--maintain`)
+
+With no `--feature`, `--maintain` covers the whole map: it runs every manifest feature once, in manifest order, and lists the user-facing routes, commands or screens changed since the map's last credit that no feature covers, each with its source path. A listed gap is offered for **Author**; it is never written here.
 
 `--maintain` runs the feature first, with `node ${CLAUDE_SKILL_DIR}/../../review-tracker/bin/verify-map.mjs run <repo> --feature <id>`, and reads its classification:
 
