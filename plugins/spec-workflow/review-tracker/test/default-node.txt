@@ -45,3 +45,5 @@ guard-record-crlf-recheck.test.mjs
 remote-ref-repeat.test.mjs
 remote-ref-scope.test.mjs
 comment-suppression-rules.test.mjs
+attest-parser-boundaries.test.mjs
+classifier-test-titles.test.mjs

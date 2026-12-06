@@ -161,10 +161,29 @@ const NON_RUN = [
   ["runner not found", /executable file not found in \$PATH/],
   ["script file not found", /Cannot find module '[^']+'[\s\S]{0,600}?requireStack: \[\]/], // node <file>: the entry file itself
 ];
+// A line that names or reports one test (a TAP result, a node:test subtest or spec mark, a mocha or jest mark, a
+// PASS:/FAIL: scenario line): its text is the test's title, which may quote any runner phrase. Never read as a runner message.
+const TEST_TITLE_LINE = /^\s*(?:(?:not )?ok \d+ - |# Subtest: |[✔✖✓✕×] |(?:PASS|FAIL): )/;
+export const outsideTestTitles = (text) => String(text ?? "").split("\n").filter((l) => !TEST_TITLE_LINE.test(l)).join("\n");
+// The runner's own count says at least one test ran (node:test, TAP, pytest, mocha, jest, go, the tracker's "N passed, M failed").
+const RAN_COUNT = [
+  /^(?:#|ℹ) (?:tests|pass|fail) [1-9]/m,
+  /^1\.\.[1-9]/m,
+  /\b[1-9]\d* (?:passed|failed|passing|failing)\b/,
+  /^Tests:.*\b[1-9]\d* (?:passed|failed)\b/m,
+  GO_RAN,
+];
+export const ranTests = (text) => RAN_COUNT.some((re) => re.test(String(text ?? "")));
+// The no-test-files and zero-tests cases: a phrase of theirs next to a count of tests that ran is a test's own output
+// (a fixture, a title), not the runner's verdict.
+const NO_TESTS_CASES = new Set(NON_RUN.slice(0, NON_RUN.findIndex(([why]) => why === "missing package script")).map(([why]) => why));
 // The first non-run case the log shows, as a short reason, or null when none does. Pure (text in, reason out).
 export function nonRunReason(logText) {
-  const text = String(logText ?? "").replace(ANSI, "");
+  const full = String(logText ?? "").replace(ANSI, "");
+  const text = outsideTestTitles(full);
+  const ran = ranTests(full);
   for (const [why, re, unless] of NON_RUN) {
+    if (ran && NO_TESTS_CASES.has(why)) continue;
     const m = text.match(re);
     if (m && !(unless && unless.test(text))) return `${why} ("${m[0].trim().split("\n")[0].slice(0, 120)}")`;
   }
@@ -209,6 +228,8 @@ export function failureEvidence(log) {
 }
 
 export function infrastructureFailure(text) {
+  // a test's title quoting an infrastructure message is not one
+  text = outsideTestTitles(String(text ?? "").replace(ANSI, ""));
   return /cannot connect to (?:the )?docker|docker daemon.*(?:not running|unavailable)|ECONNREFUSED|ENOTFOUND|EAI_AGAIN|network is unreachable|no space left on device|missing script:|command not found|ERR_PNPM_NO_SCRIPT|Could not open input file:/i.test(text);
 }
 
