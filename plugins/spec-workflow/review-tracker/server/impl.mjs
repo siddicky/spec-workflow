@@ -2159,8 +2159,15 @@ export function registerImplTools(tools, H) {
     if (!b || b.exit === 0 || c.timed_out || !Array.isArray(c.sigs) || !c.sigs.length) return null;
     if (s.review_contract_version === 0 && !b.failure_evidence && !c.failure_evidence) { const known = baselineSigs(s, b, baseline); return { new_sigs: c.sigs.filter((x) => !known.includes(x)), baseline_count: known.length }; }
     // b is a stored baseline row (interned, or inline if written before environment_ref), c a fresh row from result.json
-    if (envOf(s, b)?.dependencies?.traversal_complete === false || envOf(s, c)?.dependencies?.traversal_complete === false || !b.setup_succeeded || !b.failure_evidence?.complete || !c.failure_evidence?.complete || b.failure_evidence.infrastructure_failure || c.failure_evidence.infrastructure_failure || envOf(s, b)?.fingerprint !== envOf(s, c)?.fingerprint) return null;
+    if (envOf(s, b)?.dependencies?.traversal_complete === false || envOf(s, c)?.dependencies?.traversal_complete === false || !b.setup_succeeded || !b.failure_evidence?.complete || !c.failure_evidence?.complete || b.failure_evidence.infrastructure_failure || c.failure_evidence.infrastructure_failure) return null;
     const known = baselineSigs(s, b, baseline);
+    if (envOf(s, b)?.fingerprint !== envOf(s, c)?.fingerprint) {
+      // The environment changed (a plan that adds a dependency changes it on every later merge). A partial delta is
+      // not trusted then, but a failure whose signature set equals the baseline's exactly is the baseline failure:
+      // judged pre-existing. Any added or missing signature keeps the row an ordinary failure, as before.
+      const same = c.sigs.length === known.length && c.sigs.every((x) => known.includes(x)) && known.every((x) => c.sigs.includes(x));
+      return same ? { new_sigs: [], baseline_count: known.length, environment_changed: true } : null;
+    }
     return { new_sigs: signatureDelta ? signatureDelta(known, c.sigs) : c.sigs, baseline_count: known.length };
   };
   // A check generated from a baselined Verification command carries `delta_of` (that command's index in the plan's
