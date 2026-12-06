@@ -16,6 +16,8 @@ Under the specs directory, in `<slug>.guards/<KI id>/` (for example `.claude/spe
 | `Broken.<R>.cfg` | Only when the model has more than one rule: the broken configuration for rule `<R>`. Every rule needs one that violates it. |
 | `Property.md` | The rule sentence the operator agreed, a `Bounds:` line, an `Assumptions:` line and a `Rules:` line naming the same rules as `Normal.cfg`'s `INVARIANT` lines. |
 | `<Body>.tla` | The body: the actions, mirroring the shipped code. |
+| `Coverage.json` | Only when the guard covers shipped code: the registry of what the body mirrors (below). |
+| `Review.md` | Only when a recording may find a counterexample: the step-by-step review of the trace (below). |
 
 Each broken configuration differs from `Normal.cfg` in exactly one constant (the guard), and the runner enforces it: a config that changes more than one constant, changes something outside `CONSTANTS`, or is the same as `Normal.cfg` is refused as `NOT CHECKED`. Every rule needs its own broken configuration that violates that rule.
 
@@ -30,6 +32,7 @@ Write the rule where the damage is observed, not where the code reports success.
 ## The body
 
 - One action per thing that can happen between two lines of code: send, timeout, retry, late response. Do not copy the code's structure.
+- Every action that models shipped code carries a `\* mirrors: <path>:<line> "<anchor text>"` comment, and the first line of the body is `\* bound: <40-hex>`, naming the commit the citations were read at: `<path>:<line>` is the file and line at that commit, and `<anchor text>` is a quote of that line. When a guard's coverage is resynced to a newer commit, the citations are redone for the new synced commit.
 - Put the guard in a `CONSTANT` (`SameKey`). Then `Broken.cfg` differs from `Normal.cfg` in one value.
 - A run that ends needs a stutter step so TLC does not report the end as a deadlock. Gate the stutter on a terminal state: use a `Done` step. In the example it is `Done == /\ done /\ UNCHANGED vars`, a disjunct of `Next`. An unconditional `UNCHANGED vars` step hides deadlocks: TLC can no longer report a state where nothing useful can happen. A deadlock before the terminal state is `NOT CHECKED`, and it is a real finding about the model.
 - A pass establishes the safety invariants within the bounds. It does not establish liveness, and PROPERTY directives are refused: a `Normal.cfg` with a `PROPERTY` or `PROPERTIES` line is `NOT CHECKED`.
@@ -42,13 +45,55 @@ Write the rule where the damage is observed, not where the code reports success.
 
 Same module, same bounds, only the guard off. Every other difference makes a violation prove nothing. The run needs TLC to report the named rule violated: a deadlock, a parse error, a different invariant or a clean pass is `NOT CHECKED`. If the broken configuration passes, the rule does not depend on the guard and the model is not testing what you think.
 
+## Coverage.json
+
+A guard that models shipped code declares what the body mirrors in `Coverage.json`, in the model directory. The recorder reads it with the model: its drift report decides whether the covered code still matches, and the result records the state it saw.
+
+```
+{ "schema_version": 1,
+  "repos": { "<alias>": { "synced": "<40-hex commit>" } },
+  "items": [ { "repo", "path", "symbol", "definition": "<JS regexp, one line>", "lines": [first, last], "pending"?, "head_lines"? } ],
+  "writers"?: [ { "repo", "pattern": "<JS regexp, one line>", "label"? } ],
+  "excluded_writers"?: [ { "repo", "path", "text", "reason" } ],
+  "replay"?: { "repo"?, "argv": [...], "reproduces_exit"?, "timeout_sec"? } }
+```
+
+- `repos.<alias>.synced` is the commit of repo `<alias>` the registry was written against; a result is bound to it.
+- Each item covers one function: `definition` is a pattern whose first match in `path` starts the range, and the range ends within the file at the revision the item is read at. An ordinary item's `lines` is `[first, last]` at `synced`; an item marked `pending`, one re-added for a resync at its new location, is validated with its own `lines` at HEAD, and a pending item carries no `head_lines`; a changed item's restated range in `head_lines` is validated at HEAD the same way. The covered hash is those lines joined and hashed; a range that moved inside its file without changing is not drift.
+- `writers` are patterns for the lines that write what the rule observes; the scan is of HEAD, and a hit outside every covered range is a finding. A hit that is not a writer of this rule goes in `excluded_writers` with its exact line text and a non-blank `reason`; an exclusion names a line of the HEAD scan, so its `path` must be a regular file at HEAD, and a `path` that is missing there is a validation reason: the attempt is `blocked`, never `stale` (the outcome ladder in Which result means what).
+- `replay` declares the counterexample replay: `argv` runs without a shell in a throwaway checkout of the replay repo's bound head and is killed after `timeout_sec` (default 600); it counts as reproduced when it exits `reproduces_exit` (default 1) and printed `replay: reproduced`, as not reproduced when it exits 0 and printed `replay: not reproduced`, and any other outcome is inconclusive.
+
+The registry is synced to the code by hand, with the operator: `guard-maintain.mjs report <model dir>` prints the drift, and `guard-maintain.mjs resync <model dir>` rewrites `Coverage.json` to the code at HEAD. An item the report cannot find anywhere (`unlocated`) is removed from `items` and re-added as `pending` at its new location; a changed item's range is restated in `head_lines` first. The `pending` marker is itself a finding of the report, so the guard stays `stale` until the next resync clears it. A guard whose registry does not match the code is `stale`, not `guarded`; a registry that cannot be read or validated is a broken input, and the attempt is `blocked`. Validated means at the revision the item names: an ordinary item's `lines` at `synced`, a pending item's `lines` at HEAD, a restated `head_lines` at HEAD. An ordinary item whose range validated at `synced` but whose definition and body are found nowhere at HEAD is reported `unlocated`, a finding of the drift report, and the attempt is `stale`, never `blocked`.
+
+## Counterexample review
+
+When the checker reports a violation, `Review.md` in the model directory says what the trace shows, in the operator's words. The recorder validates it against the trace and prints it in the guards section:
+
+```
+# Counterexample review
+| Step | Action | Code | Verdict | Note |
+|---|---|---|---|---|
+| 1 | <action name> | `<repo-relative path>:<line>` | Real bug | <what breaks> |
+Not modeled: <what the model leaves out>
+Bounds: <the bounds that were checked>
+```
+
+- The table has the columns `Step`, `Action`, `Code`, `Verdict`, `Note`, and a row needs at least the five cells: fewer is invalid, and whatever follows the fourth cell is joined into the `Note` with `|`, so a `Note` may carry pipe characters; a `\|` inside a cell is a literal `|` of that cell.
+- One row per trace step, in order, after the initial state; the `Step` cell is the row's 1-based number and the `Action` cell is the action name the trace names.
+- A `Verdict` is `Real bug` (the trace shows the defect), `Unverified` (its `Note` names what would settle it) or `Model artifact` (the model, not the code, is at fault).
+- A `Code` cell is a repo-relative `path:line`, with no leading slash and no empty or `..` segment. The file is tried with `git cat-file blob` at the repo's bound head (the revision's `build_head`), the preferred repo first, then searched in each of the other repositories of the revision in order; the preferred repo is the replay's `repo` alias, else `repo`, else the run's first repo. A row is invalid when no repo has the file, or when the line is past the end of the file in the first repo that has it.
+- `Not modeled:` and `Bounds:` are required; a review without them is invalid, and the guards section prints `- Review: missing (Review.md invalid: <reason>)` (a failed attempt whose `Review.md` is absent prints `- Review: missing`).
+
 ## Which result means what
 
-Every recording is an attempt with one of three results. The guards section shows the latest; the History lists the earlier ones.
+Every recording is an attempt with one of four results. The guards section shows the latest; the History lists the earlier ones.
+
+The recorder decides the outcome in one place, in this order: a reason from any earlier validation (the model, `Coverage.json`, the property, the revision record, consistency, a missing or unreadable file) makes the attempt `blocked`, exit 2; only when every validation passed and the drift report has a finding is the attempt `stale`, exit 4; an unpinned checker or a runner that printed `NOT CHECKED` makes it `blocked`; otherwise the checker's result decides, `holds` is `pass` and `VIOLATED` is `failed`. Stale is never the outcome of a broken input: a broken input is `blocked`.
 
 - **pass**: the rule holds in the normal bounds, `Witness` is reached there, every rule has a broken configuration that violates it with one constant changed, TLC finished each run with an exit code that agrees with its output, and the checker is the pinned one. The entry is `guarded`. A pass establishes the safety invariants within the bounds and nothing about liveness.
 - **failed**: the rule fails in the normal bounds, with the shipped behaviour modelled. The model is a reproduction of the known issue: the guards file keeps the counterexample trace, and the entry is offered as a fix spec.
-- **blocked**: the attempt proves nothing, and the section says why. The reason is the first that applies: the model content (a missing file, `Property.md` and `Normal.cfg` naming different rules, a rule not defined in `Rules.tla`, a `Property.md` without its sentence, `Bounds:` or `Assumptions:`); the revision (no build head, uncommitted changes outside `.claude/specs/`, a HEAD that does not descend from the build head); consistency (the model changed during the check, a missing raw output or exit code, no negative control for a rule); the checker (not the pinned one, or a custom `TLC_CMD`); or the runner's own `NOT CHECKED` reason (no witness, a broken configuration that does not break, a deadlock, a parse error, an unfinished run, Java missing). A blocked attempt is kept as evidence. If the entry was `guarded`, its Status becomes `guard blocked <date> (last pass <date>)`, so an old pass never looks current. Fix the model with the operator and record again.
+- **blocked**: the attempt proves nothing, and the section says why. The reason is the first that applies: the model content (a missing file, `Property.md` and `Normal.cfg` naming different rules, a rule not defined in `Rules.tla`, a `Property.md` without its sentence, `Bounds:` or `Assumptions:`); the coverage (a `Coverage.json` that cannot be read, is not valid JSON or is not a valid registry, an integer field that is not a plain decimal integer, or one that cannot be evaluated; a coverage head that does not map repo aliases to revisions, a repo alias with no repo path, a `synced` that is not a commit of its repo, a HEAD that is not a revision or not a commit of its repo; a range that cannot be validated at the revision the item names — the item's file not found there, the definition not found in the file, the definition not on the range's first line, or the range ending past the file's last line — whether that is an ordinary item's `lines` at `synced`, a pending item's `lines` at HEAD or a restated `head_lines` at HEAD, so a pending or restated item missing at HEAD is blocked; a rename lookup that cannot diff; a scan that cannot read a file from the object store; an `excluded_writers` entry whose `path` is not a regular file at HEAD); the revision (no build head, uncommitted changes outside `.claude/specs/`, a HEAD that does not descend from the build head); consistency (the model changed during the check, a missing raw output or exit code, no negative control for a rule); the checker (not the pinned one, or a custom `TLC_CMD`); or the runner's own `NOT CHECKED` reason (no witness, a broken configuration that does not break, a deadlock, a parse error, an unfinished run, Java missing). A blocked attempt is kept as evidence. If the entry was `guarded`, its Status becomes `guard blocked <date> (last pass <date>)`, so an old pass never looks current. Fix the model with the operator and record again.
+- **stale**: every validation passed and the drift report of `Coverage.json` has a finding: the covered code changed under the guard. The report's findings are exactly: a range whose content changed at HEAD (`changed`, with the rename named when the item moved too), a definition that moved with its `synced` body intact (`moved`), an item whose path was renamed since `synced` (`renamed`), an ordinary item whose definition and `synced` body are found nowhere at HEAD (`unlocated`: its range validated at `synced`, so this is drift, not a broken input), a `pending` item still in the registry, and a `new writer` hit outside every covered range and not excluded. The checker is not run and the section's Disposition is `verification drift; next: /spec-guard <slug> --maintain`. Update the registry with the operator (`guard-maintain.mjs report`, then `resync`) and record again.
 
 ## Bounds and assumptions
 
