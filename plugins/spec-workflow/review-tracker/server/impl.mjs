@@ -566,6 +566,32 @@ export function lintCheck(label, span, pathEnv, repo, commandCache) {
   return out;
 }
 
+// A test check's executed count is read from the lane's log: a runner's JSON report on stdout is counted there (Jest/Vitest,
+// Playwright, go test -json, pytest), and so is its human summary. A report written to a file, or stdout redirected away,
+// leaves the log with no count, and the check is rejected as "unknown" after the lanes have run. -> where the report goes
+// (a string) when the command's only report leaves the log, else null. A `tee` or `cat` keeps it in the log; so does a
+// reporter that prints (default, spec, tap, dot, ...) beside a file one. Flags are read from the command as written.
+const FILE_ONLY_REPORTERS = new Set(["json", "junit", "html", "blob", "jest-junit"]);
+export function reportLeavesLog(span) {
+  const raw = String(span ?? "");
+  if (/(?:^|[\s|;&(])(?:tee|cat)(?:\s|$)/.test(raw)) return null;
+  const unquote = (v) => v.replace(/^(['"])(.*)\1$/, "$2");
+  const flagValues = (re) => [...raw.matchAll(re)].map((m) => unquote(m[1]));
+  const reporters = flagValues(/(?:^|\s)--(?:reporters?|test-reporter)(?:=|\s+)(\S+)/g);
+  const printing = reporters.filter((r) => !FILE_ONLY_REPORTERS.has(r));
+  // node --test: each --test-reporter has a --test-reporter-destination; stdout and stderr stay in the log
+  const destinations = flagValues(/(?:^|\s)--test-reporter-destination(?:=|\s+)(\S+)/g);
+  const fileDestinations = destinations.filter((d) => !/^(?:stdout|stderr)$/.test(d));
+  if (fileDestinations.length && reporters.length <= fileDestinations.length) return `--test-reporter-destination ${fileDestinations[0]}`;
+  const outputFile = flagValues(/(?:^|\s)--(?:outputFile|output-file|json-report-file)(?:=|\s+)(\S+)/g)[0];
+  if (outputFile && !printing.length) return `an output-file flag (${outputFile})`;
+  // a redirect of stdout (`> f`, `>> f`, `1> f`, `&> f`); quoted text is not a redirect, and 2>&1 or >&2 is not one
+  const bare = raw.replace(/'[^']*'|"[^"]*"/g, " ");
+  const redirect = bare.match(/(?:^|[\s;|(])(?:1?>>?|&>>?)\s*(?!&)([^\s&|;<>()]+)/);
+  if (redirect && !printing.length) return `a redirect (> ${redirect[1]})`;
+  return null;
+}
+
 function parseBullets(lines) {
   const out = [];
   let cur = null;
@@ -912,6 +938,8 @@ export function parsePlan(text, pathEnv, repo, ws = null, base = null) {
     if (alsoResolving.length) warnings.push(`${r.ac}: several runnable commands in "verified by"; using \`${check}\`, ignoring ${alsoResolving.map((x) => `\`${x}\``).join(", ")}`);
     if (spansOf(r.verified).some(isTrivial)) warnings.push(`${r.ac}: a trivial command (true/echo/exit) in "verified by" was skipped`);
     if (check) warnings.push(...lintCheck(r.ac, check, pathEnv, where, commandCache));
+    const leaves = check && /\[(?:behavioral_test|regression_check)\]/.test(r.verified) ? reportLeavesLog(check) : null;
+    if (leaves) warnings.push(`${r.ac}: \`${check}\` sends its test report away from the log (${leaves}); the harness counts executed tests from the log, so the check will be rejected as having no count. Print the report to stdout (a JSON report on stdout is counted), keep a printing reporter beside the file, or tag the check [static_assertion] if it runs no tests`);
     if (check && aliases && /(^|[\s=])\.\.\//.test(check)) warnings.push(`${r.ac}: \`${check}\` reaches outside its repo (../): that works only at the merge, where the repos sit side by side; a lane runs it in its own worktree. Use $SPEC_RALPH_WS (the merged workspace) for a path in another repo`);
     if (!check && where) problems.push(`${r.ac}: no runnable check in "verified by" (first backticked span whose program resolves on the login PATH): ${r.verified.slice(0, 140)}`);
     const missing = refs.filter((n) => !stepNums.has(n));
@@ -1251,16 +1279,31 @@ export function reproCmdProblem(cmd, file) {
   return `CMD does not name FILE (${file}), so it may run more than that one file`;
 }
 
+// What the attester is told about the reproductions of its task (verified ones with how they stand at this head, rejected ones
+// with the command that was rejected, so the next reviewer sees what did not run).
+export function reproFactLines(task, lane) {
+  const clip = (t) => (String(t).length > 160 ? `${String(t).slice(0, 160)}…` : String(t));
+  return (task.repros ?? []).flatMap((r) => {
+    if (r.status === "rejected") return [`- Reproduction ${r.id} (${r.behaviour}) was not kept: ${r.reject_reason}${r.cmd ? ` (its command was \`${clip(r.cmd)}\`)` : ""}`];
+    if (r.status !== "verified") return [];
+    const run = r.last_run?.head_sha === lane.last_head_sha ? (r.last_run.passed ? "it passes at this head" : "it FAILS at this head") : "it was not run at this head";
+    return [`- Reproduction ${r.id} (${r.behaviour}): \`${r.file}\`, written by reviewer ${r.by} and verified to fail on ${String(r.verified_on?.sha ?? r.reviewed_sha).slice(0, 10)}; ${run}`];
+  }).concat((task.repro_notes ?? []).map((n) => `- Note ${n.id} (${n.behaviour}) is already filed for the operator from an earlier review (${n.why}): it is not a requirement of this task, so do not raise it again`));
+}
+
 // The section of the attester's prompt that asks for reproductions (only with the run's repro_handoff on).
+const REPRO_CMD_LINE = "CMD: <full command that runs only this file, from the repo root: copy the runner invocation from the step's own check commands and put this file in place of theirs>";
+
 export const REPRO_PROMPT = [
   "## Reproductions (only with a PARTIAL or NOT-FIXED verdict)",
   "You cannot write files, so for each defect you can demonstrate, put a failing test in your output. The harness writes it into a fresh copy of the commit you reviewed and runs it; it keeps the test only when the run fails because a test failed, and the next implementer gets it as a check it must make pass. Write each one before the FLAG lines and the ATTEST line (the ATTEST line stays the last line of your output):",
   "REPRO R-1: <one line: the behaviour that is wrong>",
   "FILE: <new test file path, relative to the repo root>",
-  "CMD: <full command that runs only this file, from the repo root>",
+  REPRO_CMD_LINE,
   "followed by ONE fenced code block holding the complete test file. Rules:",
   "- A new file: never a path that already exists at this commit.",
   "- Use the repo's existing test framework and its test directory and file-name conventions, so its runner finds the file.",
+  "- CMD must start the same way the step's own check commands do, run from the repo root. A command whose program cannot start (exit 126 or 127) is dropped with its test.",
   "- Assert observable behaviour (a return value, a stored result, an output), not how the code is written.",
   "- It must FAIL on this commit because of the defect and for no other reason: import only what exists at this commit and set up its own data.",
   "- Self-contained: no other new file, no network, no state outside the repo and its installed dependencies.",
@@ -1340,7 +1383,7 @@ export function reproCitePrompt(contract) {
   return [
     "## Reproductions and notes",
     ...REPRO_PROMPT.slice(1, 4),
-    "CMD: <full command that runs only this file, from the repo root>",
+    REPRO_CMD_LINE,
     'CITES: <P-n.m, AC-n or STAKES> — "<words copied from that pin, criterion or Stakes line>"   (or `CITES: none`)',
     ...REPRO_PROMPT.slice(5, -2),
     "- CITES decides what happens to the block. One that cites a pin or acceptance criterion of this task, or a Stakes line, and quotes words that stand in it, becomes a check the next implementer must make pass. Any other block is filed as a note for the operator and never becomes a check.",
@@ -1612,9 +1655,14 @@ export function registerImplTools(tools, H) {
     };
   };
 
+  // A reproduction the operator retired or replaced no longer needs a receipt: its row stays in the iteration's result (the
+  // runner's file and digest are what they were), the claim it carried is not asked for. When retiring leaves a task with
+  // no claim at all, it has none: T-n is the fallback for a task with nothing to prove, not for one whose proof was retired.
+  const reproRetired = (task, row) => row.repro && ["retired", "superseded"].includes((task.repros ?? []).find((x) => x.id === row.repro)?.status);
   const laneRuntimeClaims = (s, task, checks = []) => {
-    const ids = Orb.runtimeClaims(s.acs, [...task.local_checks, ...checks]);
-    return ids.length ? ids : [task.id];
+    const kept = checks.filter((row) => !reproRetired(task, row));
+    const ids = Orb.runtimeClaims(s.acs, [...task.local_checks, ...kept]);
+    return ids.length || kept.length < checks.length ? ids : [task.id];
   };
   const uncheckedPlanSteps = (s) => s.tasks.filter((t) => t.source === "plan" && !s.acs.some((a) => a.steps.includes(Number(t.plan_step))));
 
@@ -2746,7 +2794,7 @@ export function registerImplTools(tools, H) {
     const rules2 = !H.legacyRules?.();
     const all = [
       ...problems,
-      ...runtimeProblems(cfg.runtime, cfg.requireRuntimeCoverage || rules2, parsed, rules2 && isObject(cfg.unprovable) ? cfg.unprovable : null, rules2, cfg.claimCheckCeiling),
+      ...runtimeProblems(cfg.runtime, cfg.requireRuntimeCoverage || rules2, parsed, rules2 && isObject(cfg.unprovable) ? cfg.unprovable : null, rules2, cfg.claimCheckCeiling, rules2),
       ...(rules2 ? newRulesProblems(cfg, parsed, repos) : []),
     ];
     // PD-4: with nothing else wrong, a build starts only after a preflight that passed for this recipe, base commit, path_env
@@ -2838,7 +2886,7 @@ export function registerImplTools(tools, H) {
   // resume (an open run is returned as it is, whatever its rules) or for a legacy-rules build (test code only).
   function newRulesProblems(cfg, parsed, repos) {
     const problems = [];
-    if (!cfg.runtime) problems.push("`runtime` is missing: a new build needs runtime.checks or runtime.manual_checks for every acceptance criterion, pin, Verification command and plan step with no criterion, or an `unprovable` reason for it");
+    if (!cfg.runtime) problems.push("`runtime` is missing: a new build needs runtime.checks or runtime.manual_checks for every acceptance criterion, pin, Verification command and plan step with no check of its own (no criterion maps to it, or only a criterion several steps deliver does), or an `unprovable` reason for it");
     else {
       if (cfg.runtime.recipe !== undefined) problems.push("runtime.recipe is not accepted: the approved environment recipe is the only source of the deployment");
       if (cfg.runtime.compose_file !== undefined) problems.push("runtime.compose_file is not accepted: the approved environment recipe is the only source of the deployment");
@@ -2848,7 +2896,7 @@ export function registerImplTools(tools, H) {
     if (cfg.unprovable !== undefined) {
       if (!isObject(cfg.unprovable)) problems.push("unprovable must map claim ids to reasons");
       else {
-        const required = new Set(requiredClaims(parsed));
+        const required = new Set(requiredClaims(parsed, true));
         for (const [claim, reason] of Object.entries(cfg.unprovable)) {
           if (!required.has(claim)) problems.push(`unprovable[${claim}] is not a claim of this plan (claims: ${[...required].join(", ") || "none"})`);
           if (typeof reason !== "string" || !reason.trim()) problems.push(`unprovable[${claim}] needs a reason`);
@@ -2882,6 +2930,7 @@ export function registerImplTools(tools, H) {
     if (H.legacyRules?.()) return { rules_note: LEGACY_NOTE };
     return {
       rules: 2,
+      task_claims: 1, // see requiredClaims: a run created before the stamp resumes under the rule it was created with
       proof_reasons: isObject(cfg.unprovable) ? { ...cfg.unprovable } : {},
       environment: Object.fromEntries(Object.entries(repos).map(([alias, repo]) => [alias, recipeOf(repo).sha256])),
     };
@@ -2987,13 +3036,19 @@ export function registerImplTools(tools, H) {
     return [...new Set([...(repoOf(s, id).secret_files ?? []), ...current])];
   };
 
-  // every claim a build must prove (PD-6): each acceptance criterion, pin and Verification command, and each plan step with no criterion
-  const requiredClaims = (parsed) => [
+  // every claim a build must prove (PD-6): each acceptance criterion, pin and Verification command, and each plan step with no check of its own
+  // taskClaims (runs stamped task_claims: 1): a lane records a receipt named after its task when the task has no check of its
+  // own, whether or not a criterion names its step, so each open plan task with no local check is a claim. Before the rule only
+  // a step no criterion names was one; a step covered by a multi-step criterion could pass creation and never be recorded.
+  // The merge and `complete` keep asking for the receipts of unchecked steps (uncheckedPlanSteps): the claim is the lane's.
+  const requiredClaims = (parsed, taskClaims = false) => [
     ...Orb.runtimeClaims(parsed.acs, [...parsed.acs, ...parsed.verification]),
-    ...parsed.tasks.filter((t) => t.source === "plan" && !parsed.acs.some((a) => a.steps.includes(Number(t.plan_step)))).map((t) => t.id),
+    ...parsed.tasks.filter((t) => t.source === "plan" && (taskClaims
+      ? OPEN_TASK.has(t.status ?? "pending") && !(t.local_checks ?? []).length
+      : !parsed.acs.some((a) => a.steps.includes(Number(t.plan_step))))).map((t) => t.id),
   ];
 
-  function runtimeProblems(runtime, requireCoverage, parsed, reasons = null, strict = false, ceiling) {
+  function runtimeProblems(runtime, requireCoverage, parsed, reasons = null, strict = false, ceiling, taskClaims = false) {
     const problems = [];
     if (!runtime && parsed.manualVerification.length) problems.push("manual Verification claims require a runtime receipt procedure");
     if (runtime) {
@@ -3029,9 +3084,10 @@ export function registerImplTools(tools, H) {
         if (bullet.includes("`")) problems.push(`Verification command is not runnable on path_env: ${bullet}`);
       }
       const commands = new Map(parsed.verification.map(({ cmd }) => [Orb.commandClaim(cmd), cmd]));
-      for (const claim of requiredClaims(parsed)) {
+      const taskIds = new Set(parsed.tasks.map((t) => t.id));
+      for (const claim of requiredClaims(parsed, taskClaims)) {
         if (!Object.hasOwn(checks, claim) && !Object.hasOwn(manual, claim) && !(reasons && Object.hasOwn(reasons, claim)))
-          problems.push(`runtime check missing for ${claim}${commands.has(claim) ? " (" + commands.get(claim) + ")" : ""}`);
+          problems.push(`runtime check missing for ${claim}${commands.has(claim) ? " (" + commands.get(claim) + ")" : taskClaims && taskIds.has(claim) ? " (a task with no check of its own: its lane records a receipt for it; give runtime.checks, runtime.manual_checks or unprovable for " + claim + ")" : ""}`);
       }
     }
     return problems;
@@ -3157,7 +3213,7 @@ export function registerImplTools(tools, H) {
     const problems = runtimeProblems(s.runtime, cfg.requireRuntimeCoverage, {
       tasks: s.tasks, acs: s.acs, verification: s.verification,
       skippedVerification: s.skipped_verification ?? [], manualVerification: s.manual_verification ?? [],
-    }, isObject(s.proof_reasons) ? s.proof_reasons : null, s.rules === 2, s.claim_check_ceiling_sec);
+    }, isObject(s.proof_reasons) ? s.proof_reasons : null, s.rules === 2, s.claim_check_ceiling_sec, s.task_claims === 1);
     if (problems.length) throw new ToolError(problems.join("\n"));
   }
 
@@ -3310,14 +3366,14 @@ export function registerImplTools(tools, H) {
 
   tools.create_impl_run = {
     description:
-      "Start (or resume) a spec-ralph implementation run from an APPROVED /spec-ralplan plan. Makes no model call (the plan's checks are linted by code only). Refuses — creating nothing — when the plan status is not 'APPROVED by user', tracked files in the repo are dirty, an AC has no runnable check, or a closed run left worktrees behind. Parses top-level Steps into tasks (local checks = ACs delivered by one step; others are merge checks). Optional plan sections: '## Pins' (bullets `P-<AC number>.<n> <one observable behaviour>`, or `AC-n: no test: refactor|absence|docs — reason`): the pins of every AC stay on the AC and are shown to the wave gate as REQUIRED COVERAGE (no lane writes a pin's tests first); lint warnings for an AC whose check runs tests and has neither, a pin naming no AC, a duplicate id; a plan without the section builds as before. '## Test runner' is accepted and ignored, with one warning. '## Test paths', '## Protected paths': backticked globs. The answer carries test_edit_review {typesafe: {available, source, reason, configure}, fallback: 'heuristic'}: whether test edits will be reviewed by TypeSafe or only by the deterministic heuristic (a lint warning says how to enable TypeSafe when it is not configured); another lint warns when a [new] check names a test file that does not exist at base and that no step's Files names. Snapshots remote refs, creates the integration branch spec-ralph/<slug>-<run8>/integration. An open run for the same repo+plan+sha256 returns resumed:true; a different plan hash is refused. State lives in <repo>/.spec-ralph/ (tracker.json, report.md, worktrees/); the run's lane, wave and gate output lives in <repo>/.spec-ralph/<run8>/ (output_dir), so runs on one repo never share it. WORKSPACE RUNS (several repos): pass workspace (the root holding .spec-workspace.json) instead of repo, for a plan with '## Repos' (the aliases of the repos it changes; each step has 'Repo: <alias>', a check or glob that runs elsewhere than its step's repo carries an [alias] tag). Each repo gets its own integration branch spec-ralph/<slug>-<run8>/integration, clean check, leftover-worktree check and remote-ref snapshot; every stored check command starts SR_REPO=<alias> (the repo it runs in). State lives in <workspace>/.spec-ralph/runs/<run8>/ and the run is indexed in <workspace>/.spec-ralph/state.json, which also records the repos it holds: a second open run that declares any of them is refused (disjoint plans run side by side), and so is a repo with an open single-repo run. Refused for a workspace run: light, nested repos, an alias the workspace does not have. NEW BUILDS (rules 2): `runtime` is required, with a check (runtime.checks), a manual procedure (runtime.manual_checks) or an `unprovable` reason (claim id -> reason, accepted only here) for every acceptance criterion, pin, Verification command and plan step with no criterion, whether or not require_runtime_coverage is passed; every repo needs an approved environment recipe (the refusal gives the approval command), its checked-out commit must be the tip of the recipe's base_branch, and runtime.recipe, runtime.compose_file and setup_cmds are refused (the recipe is the only source). A refused dry run lists every problem together. An open run is resumed under the rules it was created with.",
+      "Start (or resume) a spec-ralph implementation run from an APPROVED /spec-ralplan plan. Makes no model call (the plan's checks are linted by code only). Refuses — creating nothing — when the plan status is not 'APPROVED by user', tracked files in the repo are dirty, an AC has no runnable check, or a closed run left worktrees behind. Parses top-level Steps into tasks (local checks = ACs delivered by one step; others are merge checks). Optional plan sections: '## Pins' (bullets `P-<AC number>.<n> <one observable behaviour>`, or `AC-n: no test: refactor|absence|docs — reason`): the pins of every AC stay on the AC and are shown to the wave gate as REQUIRED COVERAGE (no lane writes a pin's tests first); lint warnings for an AC whose check runs tests and has neither, a pin naming no AC, a duplicate id; a plan without the section builds as before. '## Test runner' is accepted and ignored, with one warning. '## Test paths', '## Protected paths': backticked globs. The answer carries test_edit_review {typesafe: {available, source, reason, configure}, fallback: 'heuristic'}: whether test edits will be reviewed by TypeSafe or only by the deterministic heuristic (a lint warning says how to enable TypeSafe when it is not configured); another lint warns when a [new] check names a test file that does not exist at base and that no step's Files names. Snapshots remote refs, creates the integration branch spec-ralph/<slug>-<run8>/integration. An open run for the same repo+plan+sha256 returns resumed:true; a different plan hash is refused. State lives in <repo>/.spec-ralph/ (tracker.json, report.md, worktrees/); the run's lane, wave and gate output lives in <repo>/.spec-ralph/<run8>/ (output_dir), so runs on one repo never share it. WORKSPACE RUNS (several repos): pass workspace (the root holding .spec-workspace.json) instead of repo, for a plan with '## Repos' (the aliases of the repos it changes; each step has 'Repo: <alias>', a check or glob that runs elsewhere than its step's repo carries an [alias] tag). Each repo gets its own integration branch spec-ralph/<slug>-<run8>/integration, clean check, leftover-worktree check and remote-ref snapshot; every stored check command starts SR_REPO=<alias> (the repo it runs in). State lives in <workspace>/.spec-ralph/runs/<run8>/ and the run is indexed in <workspace>/.spec-ralph/state.json, which also records the repos it holds: a second open run that declares any of them is refused (disjoint plans run side by side), and so is a repo with an open single-repo run. Refused for a workspace run: light, nested repos, an alias the workspace does not have. NEW BUILDS (rules 2): `runtime` is required, with a check (runtime.checks), a manual procedure (runtime.manual_checks) or an `unprovable` reason (claim id -> reason, accepted only here) for every acceptance criterion, pin, Verification command and plan step with no check of its own (a step no criterion maps to, or one covered only by a criterion several steps deliver; its claim is the task id, T-n), whether or not require_runtime_coverage is passed; every repo needs an approved environment recipe (the refusal gives the approval command), its checked-out commit must be the tip of the recipe's base_branch, and runtime.recipe, runtime.compose_file and setup_cmds are refused (the recipe is the only source). A refused dry run lists every problem together. An open run is resumed under the rules it was created with.",
     schema: {
       type: "object",
       required: ["plan_path", "path_env"],
       properties: {
         runtime: Orb.runtimeProperty,
         require_runtime_coverage: { type: "boolean", description: "Require a configured automatic check or manual receipt procedure for each runtime claim (a new build always requires it)" },
-        unprovable: { type: "object", description: "claim id -> reason: a claim (acceptance criterion, pin, Verification command or plan step with no criterion) that cannot be proven on the local deployment. It needs no receipt and is listed as not shown locally. Accepted only here, at creation. A claim with a reason has no runtime check" },
+        unprovable: { type: "object", description: "claim id -> reason: a claim (acceptance criterion, pin, Verification command or plan step with no check of its own: its claim is the task id, T-n) that cannot be proven on the local deployment. It needs no receipt and is listed as not shown locally. Accepted only here, at creation. A claim with a reason has no runtime check" },
         review_policy: { type: "string", enum: ["standard", "reduced"], description: "opt-in reduced review; default standard" },
         review_boundary_interval: { type: "integer", minimum: 1, maximum: 50, description: "predefined broad-review boundary every N waves; default 2" },
         review_contract_version: { type: "integer", enum: [0, 1], description: "default 1; 0 imports legacy review runs" },
@@ -4534,7 +4590,8 @@ export function registerImplTools(tools, H) {
     const out = { verified: [], rejected: [], restored: [], passed: [], failed: [], edited: [], deleted: [] };
     for (const x of r.repros) {
       const rep = (task.repros ?? []).find((q) => q.id === x.id);
-      if (!rep || rep.status === "rejected") continue;
+      // a rejected, retired or superseded reproduction keeps that status: the run's result mentions it, the operator's decision stands
+      if (!rep || ["rejected", "retired", "superseded"].includes(rep.status)) continue;
       const tag = `${task.id}/${rep.id}`;
       if (x.outcome === "rejected") {
         rep.status = "rejected";
@@ -4578,20 +4635,14 @@ export function registerImplTools(tools, H) {
 
   // The FLAG rows of the reproductions a lane's task holds: an edit or a deletion no attestation has answered yet.
   const reproEditFlags = (task) =>
-    (task?.repros ?? []).flatMap((rep) =>
+    (task?.repros ?? []).filter((rep) => !["retired", "superseded"].includes(rep.status)).flatMap((rep) =>
       (rep.edits ?? []).filter((e) => !e.answered).map((e) => ({
         kind: e.kind, file: rep.file, why: `reproduction ${rep.id} was ${e.kind === "repro_deleted" ? "deleted" : "edited"} in iteration ${e.iter}`,
         repro: rep.id, iter: e.iter, key: e.key, content_file: rep.content_file,
       })));
 
   // What the attester is told about the reproductions of its task (verified ones with how they stand at this head, rejected ones).
-  const reproFacts = (task, lane) =>
-    (task.repros ?? []).flatMap((r) => {
-      if (r.status === "rejected") return [`- Reproduction ${r.id} (${r.behaviour}) was not kept: ${r.reject_reason}`];
-      if (r.status !== "verified") return [];
-      const run = r.last_run?.head_sha === lane.last_head_sha ? (r.last_run.passed ? "it passes at this head" : "it FAILS at this head") : "it was not run at this head";
-      return [`- Reproduction ${r.id} (${r.behaviour}): \`${r.file}\`, written by reviewer ${r.by} and verified to fail on ${String(r.verified_on?.sha ?? r.reviewed_sha).slice(0, 10)}; ${run}`];
-    }).concat((task.repro_notes ?? []).map((n) => `- Note ${n.id} (${n.behaviour}) is already filed for the operator from an earlier review (${n.why}): it is not a requirement of this task, so do not raise it again`));
+  const reproFacts = reproFactLines;
 
   // assign_wave_merge: the reproductions that passed on a lane that merges now or merged before are merge checks of this wave
   // (and so regression checks of every later one). A lane that did not merge adds none; a command the plan already lists adds none.
@@ -4741,7 +4792,7 @@ export function registerImplTools(tools, H) {
       answers_received: null,
       latency_ms: 0,
       jev_usage: null,
-      policy_version: ROUTER.ROUTING_POLICY.version,
+      policy_version: (ROUTER.policyFor(s.routing?.policy_version) ?? ROUTER.ROUTING_POLICY).version,
       trace: { demand: null, tier: null, guards },
       fixed_choice: fixedChoice,
       routed: { ...fixedChoice },
@@ -5180,7 +5231,9 @@ export function registerImplTools(tools, H) {
       if (lane.status !== preLane.status || lane.current_iter !== preLane.current_iter || lane.attempt_id !== preLane.attempt_id) throw new ToolError(`lane ${lane.id} changed while recording — call record_lane_iteration again`);
       const task = taskOf(s, lane.task_id);
       // a container check that ran and failed is a failed iteration, not a refused record (KI-42); anything else unproven refuses
-      const runtimeVerdict = s.runtime && claims.length ? laneRuntimeVerdict(s, implRuntimeTarget(s, lane.id, r.head_sha), claims) : null;
+      // the claims are read again from the reloaded run: a reproduction retired while the deployment ran or Jev judged is not one
+      const claimsNow = s.runtime && claims.length ? laneRuntimeClaims(s, task, r.checks) : [];
+      const runtimeVerdict = claimsNow.length ? laneRuntimeVerdict(s, implRuntimeTarget(s, lane.id, r.head_sha), claimsNow) : null;
       const runtimeEvidence = runtimeVerdict?.evidence ?? null;
       const recipePath = path.join(repoPath(s, laneRepo(s, lane) ?? undefined), ".spec-ralph", "environment.json");
       const containerFailures = (runtimeVerdict?.failures ?? []).map((failure) => ({ ...failure, recipe_path: recipePath }));
@@ -6439,6 +6492,8 @@ export function registerImplTools(tools, H) {
               routing: s.routing.mode,
               ...(s.routing.menu ? { routing_menu: s.routing.menu } : {}),
               ...(s.routing.ceiling ? { routing_ceiling: s.routing.ceiling } : {}),
+              // the gate run decides under the build's policy, whatever the default for its mode would be
+              routing_policy: (ROUTER.policyFor(s.routing.policy_version) ?? ROUTER.ROUTING_POLICY).version,
               routing_stakes: (s.stakes_lines ?? []).join("\n"),
             } : {}),
             ...(s.runtime ? { runtime: s.runtime } : {}),
@@ -6956,6 +7011,7 @@ export function registerImplTools(tools, H) {
       routing: { type: "string", enum: ROUTER.MODES, description: "dynamic model and effort routing: off (fixed settings), shadow (decide and record, run the fixed settings) or live (run the routed settings). Default: shadow when TypeSafe is available, else off; a light run records off. SPEC_ROUTING=off turns every decision off at the moment it is made" },
       routing_menu: { type: "object", description: "the models and efforts routing may pick: {claude: [{tier, model, effort}], codex: [...], executor_vendor: {quick, standard, high}} with a tier list of exactly quick, standard and high for every vendor that can be reached. Default: the menu in server/routing-menu.json. Cannot change on resume" },
       routing_ceiling: { type: "string", enum: ROUTER.TIERS, description: "the highest tier a routed choice may reach on its own (mandatory minimums such as escalation and floors still win). Default: none. Cannot change on resume" },
+      routing_policy: { type: "string", enum: Object.keys(ROUTER.ROUTING_POLICIES), description: "the routing policy (the constants that turn Jev's answers into a tier) this run decides under, kept for its whole life and its gate run. Default: routing-policy-v2 while routing is shadow (it records routed tiers, the workers run their fixed settings), routing-policy-v1 otherwise: a live run moves to v2 only when this names it. Cannot change on resume" },
     };
   }
   const modelParam = (v, name) => {
@@ -6984,7 +7040,9 @@ export function registerImplTools(tools, H) {
       const av = jevAvailability();
       if (!av.available) reason = av.reason;
     }
-    return { mode: resolved.mode, mode_reason: reason, menu: null, ceiling: c ?? null };
+    const requested = params.routing_policy;
+    if (requested !== undefined && !ROUTER.policyFor(requested)) throw new ToolError(`routing_policy: ${JSON.stringify(requested)} must be one of ${Object.keys(ROUTER.ROUTING_POLICIES).join("|")}`);
+    return { mode: resolved.mode, mode_reason: reason, menu: null, ceiling: c ?? null, policy_version: ROUTER.policyVersionFor({ mode: resolved.mode, requested }) };
   };
   const routingMenu = (given, vendors, executor, ceiling) => {
     const v = ROUTER.validateMenu(given !== undefined ? given : ROUTER.defaultMenu(), {
@@ -7032,7 +7090,7 @@ export function registerImplTools(tools, H) {
   // what a new run stores (PD-3 routing, the attester's model, the Stakes lines of PD-11)
   const routingFields = (cfg) => ({
     attester_model: cfg.attesterModel ?? null,
-    routing: { mode: cfg.routingIn.mode, mode_reason: cfg.routingIn.mode_reason, menu: cfg.routingIn.menu, ceiling: cfg.routingIn.ceiling, policy_version: ROUTER.ROUTING_POLICY.version, decisions: [] },
+    routing: { mode: cfg.routingIn.mode, mode_reason: cfg.routingIn.mode_reason, menu: cfg.routingIn.menu, ceiling: cfg.routingIn.ceiling, policy_version: cfg.routingIn.policy_version ?? ROUTER.ROUTING_POLICY.version, decisions: [] },
     stakes_lines: stakesLines(cfg.planPath, cfg.planText),
   });
   // a resume keeps the saved routing settings: a different menu or ceiling is refused
@@ -7049,6 +7107,8 @@ export function registerImplTools(tools, H) {
     }
     if (params.routing_ceiling !== undefined && cfg.routingIn.ceiling !== (s.routing?.ceiling ?? null))
       throw new ToolError("routing_ceiling cannot change on resume; the run keeps its saved routing settings (start a new run to change the ceiling)");
+    if (params.routing_policy !== undefined && params.routing_policy !== (s.routing?.policy_version ?? ROUTER.ROUTING_POLICY.version))
+      throw new ToolError("routing_policy cannot change on resume; the run keeps the policy it was created under (start a new run to change it)");
   };
   // what status and the create result show: the mode the kill switch leaves in force (PD-12), the saved menu and ceiling
   const routingView = (s) => ({ ...ROUTER.effectiveMode(s.routing), menu: s.routing?.menu ?? null, ceiling: s.routing?.ceiling ?? null });
@@ -7303,7 +7363,24 @@ export function registerImplTools(tools, H) {
     reason: { type: "string" }, decision_ref: { type: "string" },
   };
 
-  function decisionTask(params, already) {
+  // A lane whose iteration has finished (its result for the current iteration, no runner error) but is not recorded yet.
+  const laneFinishedUnrecorded = (lane) => {
+    if (lane.status !== "running") return false;
+    try {
+      const r = JSON.parse(fs.readFileSync(path.join(lane.out_dir, "result.json"), "utf8"));
+      return r.iter === lane.current_iter && Array.isArray(r.checks) && !r.error && typeof r.head_sha === "string" && r.head_sha.length > 0;
+    } catch { return false; }
+  };
+  // Retiring a reproduction is safe while its task's lane is not being worked on: it is between iterations ('checking'), or
+  // its iteration is finished and waiting to be recorded (the record is what a reproduction with no container receipt blocks).
+  // An 'attesting' lane may have a reviewer reading the old prompt, a 'running' one has an executor, so neither qualifies.
+  const reproRetirementOpen = (task, s) => {
+    const lanes = s.lanes.filter((l) => l.task_id === task.id && LANE_ACTIVE.has(l.status));
+    return lanes.length > 0 && lanes.every((l) => l.status === "checking" || laneFinishedUnrecorded(l));
+  };
+
+  // relax(task, s): true when this call may go ahead although the wave is open or a lane of the task is active
+  function decisionTask(params, already, relax = null) {
     H.requireString(params.reason, "reason", { max: 2000 });
     H.requireString(params.decision_ref, "decision_ref", { max: 500 });
     H.requireInt(params.expected_revision, "expected_revision", { min: 0 });
@@ -7314,14 +7391,14 @@ export function registerImplTools(tools, H) {
     if (existing) return { existing };
     if (s.revision !== params.expected_revision) throw new ToolError("tracker revision changed; reload impl_status");
     const wave = curWave(s);
-    if ((wave && !wave.gate) || s.lanes.some((lane) => lane.task_id === task.id && LANE_ACTIVE.has(lane.status))) {
+    if (((wave && !wave.gate) || s.lanes.some((lane) => lane.task_id === task.id && LANE_ACTIVE.has(lane.status))) && !relax?.(task, s)) {
       throw new ToolError("finish the active wave before changing this task's checks or write permissions");
     }
     return { s, task };
   }
 
   tools.disposition_repro = {
-    description: "Retire a stored reproduction or supersede it with one verified on its original reviewed source.",
+    description: "Retire a stored reproduction or supersede it with one verified on its original reviewed source. Allowed while the task has no lane at work: its lane is between iterations ('checking'), or its iteration has finished and is not recorded yet (the record is blocked by a reproduction that has no container receipt; retiring it lets the record go through, with the runner's result, its digest and its failing rows unchanged, and no claim asked for the retired reproduction). Refused while a lane runs its executor or is attesting, and while the wave is open for a task with no such lane.",
     schema: {
       type: "object",
       required: [...Object.keys(decisionFields), "repro_id"],
@@ -7331,7 +7408,7 @@ export function registerImplTools(tools, H) {
       const sameDecision = (task) => task.repros?.find((r) => r.id === params.repro_id &&
         r.retirement?.decision_ref === params.decision_ref && r.retirement?.reason === params.reason &&
         r.retirement?.successor_id === params.successor_id);
-      const { s, task, existing } = decisionTask(params, sameDecision);
+      const { s, task, existing } = decisionTask(params, sameDecision, reproRetirementOpen);
       if (existing) return { repro_id: existing.id, retirement: existing.retirement };
       const repro = task.repros?.find((r) => r.id === params.repro_id);
       if (!repro || !["proposed", "verified"].includes(repro.status)) throw new ToolError("retirement requires an active reproduction");

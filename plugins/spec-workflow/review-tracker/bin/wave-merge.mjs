@@ -21,6 +21,7 @@
 //
 // Exit: 0 ran to completion (the verdict is in result.json), 75 another live instance holds
 // <out-dir>/merge.pid, 1 infrastructure failure (result.json carries "error"), 128+n on signal n.
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import {
@@ -87,22 +88,67 @@ function resetWorktree(wt) {
   if (mergeInProgress(wt)) throw new InfraError(`cannot clear the merge in progress in ${wt}`);
 }
 
-// The ignored files in a worktree (git-ignored, untracked), directories collapsed. Setup output lives here, and resetWorktree
-// keeps it, so a setup would otherwise start on a tree an earlier setup already wrote to (the baseline's in this merge, or
-// an earlier wave's: the merge worktree is reused), and a setup command that is not idempotent (macOS `cp -n` exits 1 on
-// an existing target) fails there.
-function ignoredPaths(wt) {
-  return new Set(git(wt, ["ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z"]).out.split("\0").filter(Boolean));
+// ---- setup-owned output
+// resetWorktree keeps ignored files (git clean has no -x), and the merge worktree is reused: the baseline's setup, the
+// merge's setup and the next wave's setup all run on one tree. A setup command that is not idempotent (mkdir, macOS
+// `cp -n`) fails on the output of the one before. So each setup starts with the files the previous setup wrote removed:
+// exactly those. The ignored files of the tree are listed one by one before and after a setup (about 0.5 s for the 40,000
+// files of a node_modules); what is new afterwards is the setup's, whoever else's ignored files are around, and a new file
+// in a directory that was already there counts as well as a new directory. The list is kept in the worktree's git dir,
+// where a later merge finds it. Before the setup starts, the listing from before it is kept there instead, so a merge
+// killed mid-setup leaves what it wrote to be found the same way.
+const OWNED_FILE = "spec-ralph-setup-owned.json";
+
+// The ignored, untracked files of a worktree, one path each (not the directories git collapses them to).
+function ignoredFiles(wt) {
+  const r = spawnSync("git", ["-C", wt, "ls-files", "--others", "--ignored", "--exclude-standard", "-z"], { encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });
+  if (r.error || r.status !== 0) throw new InfraError(`git ls-files in ${wt}: ${r.error?.message ?? (r.stderr.trim() || `exited ${r.status}`)}`);
+  return new Set(r.stdout.split("\0").filter(Boolean));
 }
-// Every setup starts from the ignored files the worktree had before its first setup: that set is recorded once in the
-// worktree's git dir, and whatever a setup added since is removed. Secret files count as added and are placed again.
-function resetSetupOutput(wt) {
-  const rel = git(wt, ["rev-parse", "--git-path", "spec-ralph-pristine-ignored.json"]).out.trim();
-  const file = path.isAbsolute(rel) ? rel : path.join(wt, rel);
-  let pristine;
-  try { pristine = new Set(JSON.parse(fs.readFileSync(file, "utf8"))); }
-  catch { pristine = ignoredPaths(wt); fs.writeFileSync(file, JSON.stringify([...pristine])); }
-  for (const p of ignoredPaths(wt)) if (!pristine.has(p)) fs.rmSync(path.join(wt, p), { recursive: true, force: true });
+
+function ownedStateFile(wt) {
+  const rel = git(wt, ["rev-parse", "--git-path", OWNED_FILE]).out;
+  return path.isAbsolute(rel) ? rel : path.join(wt, rel);
+}
+
+function readOwnedState(file) {
+  try {
+    const s = JSON.parse(fs.readFileSync(file, "utf8"));
+    return s && typeof s === "object" ? s : {};
+  } catch { return {}; }
+}
+
+// Remove what the previous setup wrote here. Returns the removed paths (for tests and logs).
+function removeSetupOutput(wt) {
+  const file = ownedStateFile(wt);
+  const state = readOwnedState(file);
+  const listed = (v) => (Array.isArray(v) ? v.filter((p) => typeof p === "string" && p && !path.isAbsolute(p) && !p.split("/").includes("..")) : []);
+  // a setup that never finished recording: its output is what the tree has now that it did not have before
+  const owned = state.owned !== undefined ? listed(state.owned) : state.before !== undefined ? (() => { const b = new Set(listed(state.before)); return [...ignoredFiles(wt)].filter((p) => !b.has(p)); })() : [];
+  const dirs = new Set();
+  for (const rel of owned) {
+    fs.rmSync(path.join(wt, rel), { force: true });
+    for (let d = path.dirname(rel); d !== "." && d !== "/"; d = path.dirname(d)) dirs.add(d);
+  }
+  // a directory the setup created is left empty: remove it too (rmdir only takes an empty one; deepest first)
+  for (const d of [...dirs].sort((a, b) => b.length - a.length)) {
+    try { fs.rmdirSync(path.join(wt, d)); } catch {}
+  }
+  fs.rmSync(file, { force: true });
+  return owned;
+}
+
+// Run `body` (a setup) on worktrees: each starts clean of the last setup's output, `prepare` runs once that is done (secret
+// files go in then, so they are not counted as the setup's), and what `body` leaves behind is recorded, whether it passes or not.
+async function trackingSetupOutput(worktrees, prepare, body) {
+  for (const wt of worktrees) removeSetupOutput(wt);
+  prepare();
+  const states = worktrees.map((wt) => ({ wt, file: ownedStateFile(wt), before: ignoredFiles(wt) }));
+  for (const s of states) fs.writeFileSync(s.file, JSON.stringify({ before: [...s.before] }));
+  try { return await body(); }
+  finally {
+    for (const s of states) fs.writeFileSync(s.file, JSON.stringify({ owned: [...ignoredFiles(s.wt)].filter((p) => !s.before.has(p)) }));
+  }
 }
 
 function mergeLane(wt, wave, lane, outcome, alias = null) {
@@ -152,13 +198,13 @@ async function workspaceMerge(flags, outDir, partial, manifest) {
   const runSetup = async (prefix) => {
     const results = [];
     // the secret files are in every worktree before a setup command runs there (a merge may have dropped one that git stopped ignoring)
-    for (const r of repos) resetSetupOutput(r.worktree);
-    for (const r of repos) placeSecretFiles(r.repo, r.worktree, r.secret_files ?? []);
-    for (const entry of manifest.setup) {
-      const r = await runCheck(entry.cmd, { cwd: cwdOf(entry.cmd), pathEnv, extraEnv, timeoutSec: 900, log: path.join(outDir, `${prefix}-${results.length + 1}.log`) });
-      results.push({ ...entry, ...r });
-      if (r.exit !== 0 || r.timed_out) throw new InfraError("environment setup failed; baseline and verification were not run");
-    }
+    await trackingSetupOutput(repos.map((r) => r.worktree), () => { for (const r of repos) placeSecretFiles(r.repo, r.worktree, r.secret_files ?? []); }, async () => {
+      for (const entry of manifest.setup) {
+        const r = await runCheck(entry.cmd, { cwd: cwdOf(entry.cmd), pathEnv, extraEnv, timeoutSec: 900, log: path.join(outDir, `${prefix}-${results.length + 1}.log`) });
+        results.push({ ...entry, ...r });
+        if (r.exit !== 0 || r.timed_out) throw new InfraError("environment setup failed; baseline and verification were not run");
+      }
+    });
     return results;
   };
   let baseline = null;
@@ -279,13 +325,13 @@ async function waveMerge(flags, outDir, partial) {
   // (untracked files) is back.
   const runSetup = async (prefix) => {
     const results = [];
-    resetSetupOutput(wt);
-    placeSecretFiles(repo, wt, manifest.secretFiles);
-    for (const entry of manifest.setup) {
-      const r = await runCheck(entry.cmd, { cwd: wt, pathEnv, timeoutSec: 900, log: path.join(outDir, `${prefix}-${results.length + 1}.log`) });
-      results.push({ ...entry, ...r });
-      if (r.exit !== 0 || r.timed_out) throw new InfraError("environment setup failed; baseline and verification were not run");
-    }
+    await trackingSetupOutput([wt], () => placeSecretFiles(repo, wt, manifest.secretFiles), async () => {
+      for (const entry of manifest.setup) {
+        const r = await runCheck(entry.cmd, { cwd: wt, pathEnv, timeoutSec: 900, log: path.join(outDir, `${prefix}-${results.length + 1}.log`) });
+        results.push({ ...entry, ...r });
+        if (r.exit !== 0 || r.timed_out) throw new InfraError("environment setup failed; baseline and verification were not run");
+      }
+    });
     return results;
   };
   // Verification baseline (first wave only): the repo-wide checks on the code before any lane lands.

@@ -27,7 +27,10 @@ export const LEVELS = Object.freeze(["0", "1", "2", "3", "4"]); // the five leve
 export const STEP_CLIP = 4000;
 export const STAKES_CLIP = 1500;
 
-export const ROUTING_POLICY = Object.freeze({
+// A policy is a version of the constants the router reads, and a run keeps the one it was created under (its saved
+// `routing.policy_version`; a run that saved none, or a decision that names none, is v1). Editing a version's constants would
+// change what a live run decides and what a stored decision replays as, so a change is a new version.
+export const ROUTING_POLICY_V1 = Object.freeze({
   version: "routing-policy-v1",
   w_complexity: 0.55,
   w_capability: 0.45,
@@ -39,6 +42,36 @@ export const ROUTING_POLICY = Object.freeze({
   stakes_floor: 0.3,
   timeout_ms: 3500,
 });
+
+// v2 (see .claude/specs/model-routing.md D6, D8): the cut points, `nudge_at` and the three stakes thresholds. The first two are
+// derived from a pinned snapshot by `derivePolicyV2` (server/routing-derive.mjs, `node bin/routing.mjs derive`); a test holds the
+// constants to that rule. The stakes-only floor of an attester is `standard` from `stakes_floor_attester` and `high` from
+// `stakes_high_attester`; an executor's is `standard` from `stakes_floor_executor`. A protected path alone still floors an
+// attester at `high` and an executor at `standard`, as in v1. Fields v1 does not have are read only when present.
+export const ROUTING_POLICY_V2 = Object.freeze({
+  version: "routing-policy-v2",
+  w_complexity: 0.55,
+  w_capability: 0.45,
+  nudge: 0.1,
+  nudge_at: 0.9,
+  cut_standard: 0.3,
+  cut_high: 0.9,
+  confidence_floor: 0.34,
+  stakes_floor: 0.3,
+  stakes_floor_executor: 0.7,
+  stakes_floor_attester: 0.3,
+  stakes_high_attester: 0.7,
+  timeout_ms: 3500,
+});
+
+export const ROUTING_POLICIES = Object.freeze({ [ROUTING_POLICY_V1.version]: ROUTING_POLICY_V1, [ROUTING_POLICY_V2.version]: ROUTING_POLICY_V2 });
+// What a run or a decision that names no policy runs under, and what every existing run is: v1.
+export const ROUTING_POLICY = ROUTING_POLICY_V1;
+// The policy a version names, or null for a name no version has.
+export const policyFor = (version) => (typeof version === "string" && Object.hasOwn(ROUTING_POLICIES, version) ? ROUTING_POLICIES[version] : null);
+// The version a new run takes: v2 only while it is shadowed (the routed tiers are recorded, the workers run their fixed settings);
+// a live run stays on v1 until the operator names routing_policy. `requested` is that name, validated by the caller.
+export const policyVersionFor = ({ mode, requested = null } = {}) => requested ?? (mode === "shadow" ? ROUTING_POLICY_V2.version : ROUTING_POLICY_V1.version);
 
 // ---------- the validator ----------
 
