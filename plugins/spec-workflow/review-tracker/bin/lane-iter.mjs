@@ -1027,13 +1027,105 @@ function prepareWorktree({ repo, wt, branch, base, conflictBranch }) {
   return fresh;
 }
 
+const NODE_MODULES = Buffer.from("node_modules");
+const SLASH = 0x2f;
+
+/**
+ * The nearest enclosing node_modules directory of a repo-relative path, compared byte for byte on `/` segments: the
+ * prefix up to and including the last directory segment named exactly `node_modules`, with its trailing `/`.
+ * @param {Buffer|string} f raw path bytes as git prints them with -z (a string is taken as UTF-8)
+ * @returns {Buffer|null} null when no directory segment is named node_modules
+ */
+export function nearestNodeModulesDir(f) {
+  const p = Buffer.isBuffer(f) ? f : Buffer.from(f);
+  let end = p.lastIndexOf(SLASH);
+  while (end > 0) {
+    const start = p.lastIndexOf(SLASH, end - 1) + 1;
+    if (p.subarray(start, end).equals(NODE_MODULES)) return p.subarray(0, end + 1);
+    end = start - 1;
+  }
+  return null;
+}
+
+function gitPathList(wt, args) {
+  const r = spawnSync("git", ["-C", wt, ...args], { maxBuffer: 256 * 1024 * 1024 });
+  if (r.error) throw new InfraError(`git ${args.join(" ")}: ${r.error.message}`);
+  if (r.status !== 0) return { status: r.status, err: r.stderr.toString().trim(), paths: [] };
+  const paths = [];
+  for (let at = 0; at < r.stdout.length; ) {
+    const nul = r.stdout.indexOf(0, at);
+    const stop = nul === -1 ? r.stdout.length : nul;
+    if (stop > at) paths.push(r.stdout.subarray(at, stop));
+    at = stop + 1;
+  }
+  return { status: 0, err: "", paths };
+}
+
+function gitWithPathspecFile(wt, args, pathspecs, { env, ok = [0] } = {}) {
+  const r = spawnSync("git", ["-C", wt, ...args, "--pathspec-from-file=-", "--pathspec-file-nul"], {
+    input: Buffer.concat(pathspecs.flatMap((p) => [Buffer.isBuffer(p) ? p : Buffer.from(p), Buffer.alloc(1)])),
+    env: env ? { ...process.env, ...env } : process.env,
+    maxBuffer: 64 * 1024 * 1024,
+  });
+  if (r.error) throw new InfraError(`git ${args.join(" ")}: ${r.error.message}`);
+  const res = { status: r.status, out: r.stdout.toString().trim(), err: r.stderr.toString().trim() };
+  if (!ok.includes(r.status)) throw new InfraError(`git ${args.join(" ")} exited ${r.status ?? r.signal}: ${res.err || res.out}`);
+  return res;
+}
+
+const pathKey = (p) => p.toString("hex");
+
+/**
+ * The node_modules directories the repo vendors: the distinct nearest node_modules directories of the files HEAD
+ * tracks. Read from HEAD, not the index, so a file the executor staged does not make its own directory count.
+ * @returns {Buffer[]} raw repo-relative prefixes ending in `node_modules/`, empty when there is no HEAD commit
+ */
+export function vendoredNodeModulesDirs(wt) {
+  const dirs = new Map();
+  for (const f of gitPathList(wt, ["ls-tree", "-r", "-z", "--name-only", "HEAD"]).paths) {
+    const dir = nearestNodeModulesDir(f);
+    if (dir) dirs.set(pathKey(dir), dir);
+  }
+  return [...dirs.values()].sort(Buffer.compare);
+}
+
+/**
+ * Unstage every index entry under a node_modules directory that is not vendored (see vendoredNodeModulesDirs), whoever
+ * staged it. The worktree is left as it is.
+ * @returns {Buffer[]} the raw paths unstaged
+ */
+export function unstageUnvendoredNodeModules(wt, vendored = vendoredNodeModulesDirs(wt)) {
+  const listed = gitPathList(wt, ["ls-files", "-z", "--cached"]);
+  if (listed.status !== 0) throw new InfraError(`git ls-files -z --cached exited ${listed.status}: ${listed.err}`);
+  const keep = new Set(vendored.map(pathKey));
+  const drop = new Map();
+  for (const f of listed.paths) {
+    const dir = nearestNodeModulesDir(f);
+    if (dir && !keep.has(pathKey(dir))) drop.set(pathKey(f), f);
+  }
+  if (drop.size === 0) return [];
+  gitWithPathspecFile(wt, ["reset", "-q"], [...drop.values()], { env: { GIT_LITERAL_PATHSPECS: "1" } });
+  return [...drop.values()];
+}
+
+const IGNORED_PATHS_NOTICE = "The following paths are ignored by one of your .gitignore files:";
+
 // Step 5. A merge in progress is always concluded, even when its tree equals HEAD.
-function commitWork(wt, branch, iter, secrets = []) {
+export function commitWork(wt, branch, iter, secrets = []) {
   if (git(wt, ["status", "--porcelain"]).out === "" && !mergeInProgress(wt)) return false;
   // a secret file is never staged by the harness, even when a lane's change stopped git ignoring it (one git still ignores
   // is never staged anyway, and naming it in an exclusion makes `git add` refuse)
   const unignored = secrets.filter((f) => !gitOk(wt, ["check-ignore", "-q", "--", f]));
-  git(wt, ["add", "-A", "--", ".", ...ADD_EXCLUDES, ...unignored.map((f) => `:(exclude,literal)${f}`)]);
+  const secretExcludes = unignored.map((f) => `:(exclude,literal)${f}`);
+  git(wt, ["add", "-A", "--", ".", ...ADD_EXCLUDES, ...secretExcludes]);
+  const vendored = vendoredNodeModulesDirs(wt);
+  if (vendored.length > 0) {
+    // git stages the rest of a vendored directory .gitignore also covers, then exits 1 naming the ignored paths
+    const r = gitWithPathspecFile(wt, ["add", "-A"],
+      [...vendored.map((dir) => Buffer.concat([Buffer.from(":(literal)"), dir])), ...secretExcludes], { ok: [0, 1] });
+    if (r.status === 1 && !r.err.startsWith(IGNORED_PATHS_NOTICE)) throw new InfraError(`git add -A exited 1: ${r.err || r.out}`);
+  }
+  unstageUnvendoredNodeModules(wt, vendored);
   if (!mergeInProgress(wt) && gitOk(wt, ["diff", "--cached", "--quiet"])) return false; // only excluded caches changed
   git(wt, [...AS_SPEC_RALPH, "commit", "--no-verify", "-m", `spec-ralph ${branch} iter ${iter}`]);
   return true;
