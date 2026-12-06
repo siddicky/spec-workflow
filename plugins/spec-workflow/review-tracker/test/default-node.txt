@@ -13,6 +13,7 @@ creation-gate-resume-reasons.test.mjs
 proposal-gate.test.mjs
 skill-text.test.mjs
 require-pins-tab-filename.test.mjs
+require-pins-suite.test.mjs
 repro-handover.test.mjs
 repro-disposition.test.mjs
 resume-note.test.mjs
@@ -43,3 +44,6 @@ guard-record-unreadable-lock.test.mjs
 guard-record-crlf-recheck.test.mjs
 remote-ref-repeat.test.mjs
 remote-ref-scope.test.mjs
+comment-suppression-rules.test.mjs
+attest-parser-boundaries.test.mjs
+classifier-test-titles.test.mjs

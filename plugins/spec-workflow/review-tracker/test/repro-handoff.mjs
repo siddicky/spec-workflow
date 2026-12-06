@@ -232,7 +232,7 @@ try {
       "## Reproductions (only with a PARTIAL or NOT-FIXED verdict)",
       "REPRO R-1: <one line: the behaviour that is wrong>",
       "FILE: <new test file path, relative to the repo root>",
-      "CMD: <full command that runs only this file, from the repo root>",
+      "CMD: <full command that runs only this file, from the repo root: copy the runner invocation from the step's own check commands and put this file in place of theirs>",
       "followed by ONE fenced code block holding the complete test file.",
       "- A new file: never a path that already exists at this commit.",
       "- Use the repo's existing test framework and its test directory and file-name conventions, so its runner finds the file.",
@@ -902,12 +902,40 @@ try {
     assert.equal(task.repros, undefined);
     assert.equal(task.repro_notes.length, 1);
     await call("close_impl_run", { run_id: run.run_id, outcome: "aborted" });
-    // a later review of the same task sees the note as a fact
-    const two = await partialQuick("citefacts", cited("R-1", "none", { behaviour: "error text could name the field" }), { plan: CITE_PLAN, create: { repro_citations: true } });
+    // a later review of the same task sees the note as a fact. The PARTIAL also keeps a cited reproduction, so the task
+    // iterates: a PARTIAL whose every block is a note closes the task done (the notes-only close below).
+    const two = await partialQuick("citefacts", cited("R-1", "none", { behaviour: "error text could name the field" }) + cited("R-2", 'P-1.1 — "a skipped pin and a pin passing twice"', { file: "tests/other.test.mjs" }), { plan: CITE_PLAN, create: { repro_citations: true } });
+    assert.equal(two.at.rec.accepted_on_notes, undefined, "a kept reproduction keeps the task open");
     const again = await handIterate(two.run, two.repo);
     const at2 = await call("assign_lane_attest", { run_id: two.run.run_id, lane_id: again.lane.lane_id });
     assert.match(fs.readFileSync(at2.prompt_file, "utf8"), /- Note N-1 \(error text could name the field\) is already filed for the operator from an earlier review \(it cites nothing \(CITES: none\)\): it is not a requirement of this task, so do not raise it again/);
     await call("close_impl_run", { run_id: two.run.run_id, outcome: "aborted" });
+  });
+
+  await test("notes alone never block: a PARTIAL whose every block is filed as a note closes the task done; one with a kept reproduction does not", async () => {
+    const notes = cited("R-1", "none", { behaviour: "error text could name the field" }) + cited("R-2", 'P-1.1 — "it collects every problem and never stops"', { behaviour: "quotes words the pin does not hold", file: "tests/other.test.mjs" });
+    const { run, at, laneId } = await partialQuick("notesonly", notes, { plan: CITE_PLAN, create: { repro_citations: true } });
+    assert.equal(at.rec.stance, "PARTIAL", "the verdict is kept as the attester gave it");
+    assert.deepEqual(at.rec.repros.stored, []);
+    assert.deepEqual(at.rec.accepted_on_notes, ["N-1", "N-2"]);
+    assert.equal(at.rec.lane_status, "done");
+    assert.equal(at.rec.task_status, "done");
+    assert.equal(at.rec.next, "done");
+    const st = stateOf(run);
+    assert.equal(st.tasks[0].status, "done");
+    assert.deepEqual(st.lanes.find((l) => l.id === laneId).attest.accepted_on_notes, ["N-1", "N-2"]);
+    assert.deepEqual(st.tasks[0].repro_notes.map((n) => n.id), ["N-1", "N-2"], "the notes stay filed for the operator");
+    await call("close_impl_run", { run_id: run.run_id, outcome: "aborted" });
+    // a kept reproduction is a cited defect: the lane iterates as before
+    const mixed = await partialQuick("notesmixed", cited("R-1", 'P-1.1 — "a skipped pin and a pin passing twice"') + cited("R-2", "none", { behaviour: "error text could name the field", file: "tests/other.test.mjs" }), { plan: CITE_PLAN, create: { repro_citations: true } });
+    assert.equal(mixed.at.rec.accepted_on_notes, undefined);
+    assert.notEqual(mixed.at.rec.task_status, "done");
+    await call("close_impl_run", { run_id: mixed.run.run_id, outcome: "aborted" });
+    // a PARTIAL with no block at all names a defect without a reproduction: it still blocks
+    const bare = await partialQuick("notesbare", "", { plan: CITE_PLAN, create: { repro_citations: true } });
+    assert.equal(bare.at.rec.accepted_on_notes, undefined);
+    assert.notEqual(bare.at.rec.task_status, "done");
+    await call("close_impl_run", { run_id: bare.run.run_id, outcome: "aborted" });
   });
 
   await test("citations off, or a run from before them: every valid block is a check and the prompt is the old one", async () => {

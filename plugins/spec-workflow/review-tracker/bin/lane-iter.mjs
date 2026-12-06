@@ -326,8 +326,18 @@ export function runGroup(cmd, args, { cwd, env, stdout, stderr = stdout, timeout
 
 export const haltIfStopping = () => (stopping ? new Promise(() => {}) : undefined);
 
+// A workspace check's text leads with `SR_REPO=<alias> ` (impl.mjs SR_REPO_RE). Callers keep that text: they read the alias
+// from it and the check ids hash it. The shell is handed the command without it and gets the alias in its environment, so
+// `SR_REPO=x ! cmd` and `SR_REPO=x ! (a && b)` (not valid sh: the `!` is read as a program name) keep their meaning.
+const LEADING_REPO_RE = /^SR_REPO=([A-Za-z0-9][A-Za-z0-9._-]*)\s+/;
+
 // A check is `sh -c <cmd>` (so a leading `!` inverts natively) with PATH overridden.
 export async function runCheck(cmd, { cwd, pathEnv, extraEnv = {}, timeoutSec, log, pipefail = false }) {
+  const repo = String(cmd).match(LEADING_REPO_RE);
+  if (repo) {
+    cmd = String(cmd).slice(repo[0].length);
+    extraEnv = { ...extraEnv, SR_REPO: repo[1] };
+  }
   const env = { ...process.env, ...extraEnv, PATH: pathEnv };
   // Bash in POSIX mode preserves ordinary sh syntax while retaining the pipeline's failing status.
   const shell = pipefail ? "/bin/bash" : "/bin/sh";

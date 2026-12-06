@@ -22,7 +22,7 @@ import crypto from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { isDeepStrictEqual } from "node:util";
 import { fileURLToPath } from "node:url";
-import { reviewSkeleton, effortError } from "./prompts.mjs";
+import { reviewSkeleton, effortError, COMMENT_RULES, SUPPRESSION_DEFECT } from "./prompts.mjs";
 import * as integrity from "./jev-integrity.mjs";
 import { jevAvailability } from "./jev.mjs"; import * as ROUTER from "./router.mjs";
 import { globToRe, isTestPath } from "./test-paths.mjs";
@@ -566,6 +566,32 @@ export function lintCheck(label, span, pathEnv, repo, commandCache) {
   return out;
 }
 
+// A test check's executed count is read from the lane's log: a runner's JSON report on stdout is counted there (Jest/Vitest,
+// Playwright, go test -json, pytest), and so is its human summary. A report written to a file, or stdout redirected away,
+// leaves the log with no count, and the check is rejected as "unknown" after the lanes have run. -> where the report goes
+// (a string) when the command's only report leaves the log, else null. A `tee` or `cat` keeps it in the log; so does a
+// reporter that prints (default, spec, tap, dot, ...) beside a file one. Flags are read from the command as written.
+const FILE_ONLY_REPORTERS = new Set(["json", "junit", "html", "blob", "jest-junit"]);
+export function reportLeavesLog(span) {
+  const raw = String(span ?? "");
+  if (/(?:^|[\s|;&(])(?:tee|cat)(?:\s|$)/.test(raw)) return null;
+  const unquote = (v) => v.replace(/^(['"])(.*)\1$/, "$2");
+  const flagValues = (re) => [...raw.matchAll(re)].map((m) => unquote(m[1]));
+  const reporters = flagValues(/(?:^|\s)--(?:reporters?|test-reporter)(?:=|\s+)(\S+)/g);
+  const printing = reporters.filter((r) => !FILE_ONLY_REPORTERS.has(r));
+  // node --test: each --test-reporter has a --test-reporter-destination; stdout and stderr stay in the log
+  const destinations = flagValues(/(?:^|\s)--test-reporter-destination(?:=|\s+)(\S+)/g);
+  const fileDestinations = destinations.filter((d) => !/^(?:stdout|stderr)$/.test(d));
+  if (fileDestinations.length && reporters.length <= fileDestinations.length) return `--test-reporter-destination ${fileDestinations[0]}`;
+  const outputFile = flagValues(/(?:^|\s)--(?:outputFile|output-file|json-report-file)(?:=|\s+)(\S+)/g)[0];
+  if (outputFile && !printing.length) return `an output-file flag (${outputFile})`;
+  // a redirect of stdout (`> f`, `>> f`, `1> f`, `&> f`); quoted text is not a redirect, and 2>&1 or >&2 is not one
+  const bare = raw.replace(/'[^']*'|"[^"]*"/g, " ");
+  const redirect = bare.match(/(?:^|[\s;|(])(?:1?>>?|&>>?)\s*(?!&)([^\s&|;<>()]+)/);
+  if (redirect && !printing.length) return `a redirect (> ${redirect[1]})`;
+  return null;
+}
+
 function parseBullets(lines) {
   const out = [];
   let cur = null;
@@ -912,6 +938,8 @@ export function parsePlan(text, pathEnv, repo, ws = null, base = null) {
     if (alsoResolving.length) warnings.push(`${r.ac}: several runnable commands in "verified by"; using \`${check}\`, ignoring ${alsoResolving.map((x) => `\`${x}\``).join(", ")}`);
     if (spansOf(r.verified).some(isTrivial)) warnings.push(`${r.ac}: a trivial command (true/echo/exit) in "verified by" was skipped`);
     if (check) warnings.push(...lintCheck(r.ac, check, pathEnv, where, commandCache));
+    const leaves = check && /\[(?:behavioral_test|regression_check)\]/.test(r.verified) ? reportLeavesLog(check) : null;
+    if (leaves) warnings.push(`${r.ac}: \`${check}\` sends its test report away from the log (${leaves}); the harness counts executed tests from the log, so the check will be rejected as having no count. Print the report to stdout (a JSON report on stdout is counted), keep a printing reporter beside the file, or tag the check [static_assertion] if it runs no tests`);
     if (check && aliases && /(^|[\s=])\.\.\//.test(check)) warnings.push(`${r.ac}: \`${check}\` reaches outside its repo (../): that works only at the merge, where the repos sit side by side; a lane runs it in its own worktree. Use $SPEC_RALPH_WS (the merged workspace) for a path in another repo`);
     if (!check && where) problems.push(`${r.ac}: no runnable check in "verified by" (first backticked span whose program resolves on the login PATH): ${r.verified.slice(0, 140)}`);
     const missing = refs.filter((n) => !stepNums.has(n));
@@ -1146,8 +1174,8 @@ const REPRO_NONE_RE = new RegExp(`${R_LEAD}REPRO${R_COLON}none\\b[\\s*_\\x60]*(?
 const REPRO_FILE_RE = new RegExp(`${R_LEAD}FILE${R_COLON}(.*)$`, "i");
 const REPRO_CMD_RE = new RegExp(`${R_LEAD}CMD${R_COLON}(.*)$`, "i");
 const REPRO_CITES_RE = new RegExp(`${R_LEAD}CITES${R_COLON}(.*)$`, "i");
+const REPRO_REALISM_RE = new RegExp(`${R_LEAD}REALISM${R_COLON}(.*)$`, "i");
 const REPRO_FENCE_RE = /^(\s*)(?:[-*+>]\s+)*(`{3,}|~{3,})[^`]*$/;
-const REPRO_STOP_RE = /^[-*>`\s]*(?:ATTEST\s+T-\d+\s*:|FLAG\s+J-\d+)/i;
 const reproValue = (v) => {
   let t = String(v ?? "").trim().replace(/(?:\*\*|__)$/, "").trim();
   const ticks = (t.match(/`/g) ?? []).length;
@@ -1157,70 +1185,156 @@ const reproValue = (v) => {
   return t.trim();
 };
 
+// A REALISM value (D2): the leading token decides, EDGE or anything else (EXPECTED); `trigger:` and `signal:` are read from the
+// rest of the line, each up to the next `;` or the end, null when missing or empty. Pure.
+export function parseRealism(raw) {
+  const t = String(raw ?? "").trim();
+  // the rating is a whole token: EXPECTED or EDGE, then the end, a space or a dash; EDGE_CASE, EDGEY or EDGE-ish is EXPECTED
+  const word = /^(EXPECTED|EDGE)(?=$|\s|[\u2013\u2014]|-(?![A-Za-z0-9_]))/i.exec(t)?.[1]?.toUpperCase();
+  const part = (key) => {
+    const m = new RegExp(`\\b${key}\\s*:\\s*([^;]*)`, "i").exec(t);
+    const v = m ? m[1].trim() : "";
+    return v ? v.slice(0, 300) : null;
+  };
+  return { rating: word === "EDGE" ? "EDGE" : "EXPECTED", trigger: part("trigger"), signal: part("signal") };
+}
+// How a parsed block is rated: a block with no REALISM line counts as EXPECTED.
+export const reproRealism = (b) => b?.realism ?? { rating: "EXPECTED", trigger: null, signal: null };
+
+
 // Every REPRO block of an attester's output, tolerantly (list markers, backticks or bold around the keys, CRLF, a language tag
-// or a longer fence on the code block), plus a `REPRO: none — reason` note. A block that cannot be used carries `problem`; the
-// caller stores a note for it and never refuses the verdict. Pure.
-export function parseRepros(text) {
+// or a longer fence on the code block), plus a `REPRO: none — reason` note. One line-by-line scan that tracks whether it is
+// inside a fenced code block (a line whose trimmed start is ``` or ~~~, closed only by a bare fence of the same character and
+// at least its length). A line inside an open fence is content, never a boundary, whatever it says. Outside a fence, a line
+// that starts with REPRO (any case, any form), or with FLAG, PRIOR or ATTEST, ends the current segment; a REPRO line opens the
+// next one: `REPRO R-n: <behaviour>` a block, `REPRO: none` a note, any other REPRO line a malformed block. Each segment is
+// parsed from its own lines only: its FILE, CMD, CITES and REALISM lines and exactly one fenced code block that closes inside
+// it. A block that cannot be used carries `problem`; the caller stores a note for it and never refuses the verdict. Pure.
+// REPRO not followed by a letter: `REPRO R-1`, `REPRO:`, `REPRO_BROKEN`, `REPRO2` are boundaries, prose such as "Reproduction" is not.
+const REPRO_BOUNDARY_REPRO_RE = new RegExp(`${R_LEAD}REPRO(?![a-z])`, "i");
+const REPRO_BOUNDARY_STOP_RE = new RegExp(`${R_LEAD}(?:FLAG|PRIOR|ATTEST)\\s`, "i");
+// One line of the fence scan: the fence state after it and what the line was ('open', 'close' or null).
+function reproFenceStep(fence, l) {
+  if (!fence) {
+    const f = REPRO_FENCE_RE.exec(l);
+    return f ? { fence: { ch: f[2][0], n: f[2].length, indent: f[1] }, event: "open" } : { fence: null, event: null };
+  }
+  const t = l.trim();
+  return new RegExp(`^[${fence.ch}]{${fence.n},}$`).test(t) ? { fence: null, event: "close" } : { fence, event: null };
+}
+// Inside a code block, a line that reads as a REPRO block header (`REPRO R-n`, any form) followed only by blank lines and its
+// own FILE, CMD, CITES or REALISM lines up to a fence line: the shape of the next block's start, so the code block was left
+// open and took that block's fence. It stays content (never a boundary); the block it sits in cannot be used. A header-like
+// line followed by ordinary code, or by a fence of the other character, is fixture text and changes nothing.
+const REPRO_HEADLIKE_RE = new RegExp(`${R_LEAD}REPRO\\s+R-?\\d+`, "i");
+function reproNextBlockStart(seg, j, fence) {
+  if (!REPRO_HEADLIKE_RE.test(seg[j])) return false;
+  for (let k = j + 1; k < seg.length; k++) {
+    const l = seg[k];
+    if (!l.trim() || REPRO_FILE_RE.test(l) || REPRO_CMD_RE.test(l) || REPRO_CITES_RE.test(l) || REPRO_REALISM_RE.test(l)) continue;
+    // only a fence of the open block's own character can be the next block's: one of the other character cannot close the
+    // open block, so it is fixture content (CommonMark: a fence closes only with its own character)
+    const f = REPRO_FENCE_RE.exec(l);
+    return Boolean(f) && f[2][0] === fence.ch;
+  }
+  return false;
+}
+// The scan itself, with the lines of the code blocks that close inside REPRO segments (record_lane_attest reads its verdict
+// and FLAG lines outside them). Pure.
+function scanRepros(text) {
   const lines = String(text ?? "").split(/\r\n|\r|\n/);
   const blocks = [];
   const notes = [];
+  // the lines of every code block that closes inside a REPRO segment: test content, never read for a verdict or a flag
+  const fenced = new Set();
+  let seg = null;
+  let fence = null;
+  let open = -1;
+  const end = () => {
+    if (seg) blocks.push(parseReproSegment(seg.head, seg.lines, seg.bad));
+    seg = null;
+  };
   for (let i = 0; i < lines.length; i++) {
-    const none = REPRO_NONE_RE.exec(lines[i]);
-    if (none) {
-      notes.push(`the attester wrote no reproduction${none[1] ? `: ${reproValue(none[1])}` : ""}`);
+    const l = lines[i];
+    if (fence) {
+      fence = reproFenceStep(fence, l).fence;
+      if (!fence && seg) for (let k = open; k <= i; k++) fenced.add(k);
+      seg?.lines.push(l);
       continue;
     }
-    const head = REPRO_HEAD_RE.exec(lines[i]);
-    if (!head) continue;
-    const b = { attester_id: `R-${Number(head[1])}`, behaviour: reproValue(head[2]), file: null, cmd: null, cites: null, content: null, problem: null };
-    let j = i + 1;
-    let stray = 0;
-    let end = i;
-    for (; j < lines.length; j++) {
-      const l = lines[j];
-      if (REPRO_HEAD_RE.test(l) || REPRO_NONE_RE.test(l) || REPRO_STOP_RE.test(l)) {
-        end = j - 1;
-        break;
-      }
-      let m;
-      if (b.file === null && (m = REPRO_FILE_RE.exec(l))) {
-        b.file = reproValue(m[1]);
-        end = j;
+    if (REPRO_BOUNDARY_REPRO_RE.test(l)) {
+      end();
+      const none = REPRO_NONE_RE.exec(l);
+      if (none) {
+        notes.push(`the attester wrote no reproduction${none[1] ? `: ${reproValue(none[1])}` : ""}`);
         continue;
       }
-      if (b.cmd === null && (m = REPRO_CMD_RE.exec(l))) {
-        b.cmd = reproValue(m[1]);
-        end = j;
-        continue;
+      const head = REPRO_HEAD_RE.exec(l);
+      if (head) seg = { head, lines: [] };
+      else {
+        const n = /\bR-?(\d+)/i.exec(l);
+        seg = { head: [l, n ? n[1] : "0", l.replace(new RegExp(`${R_LEAD}REPRO(?![a-z])`, "i"), "")], lines: [], bad: true };
       }
-      if (b.cites === null && (m = REPRO_CITES_RE.exec(l))) {
-        b.cites = reproValue(m[1]);
-        end = j;
-        continue;
-      }
-      const f = REPRO_FENCE_RE.exec(l);
-      if (f) {
-        const close = new RegExp(`^[${f[2][0]}]{${f[2].length},}$`);
-        const body = [];
-        let k = j + 1;
-        for (; k < lines.length && !close.test(lines[k].trim()); k++) body.push(lines[k].startsWith(f[1]) ? lines[k].slice(f[1].length) : lines[k]);
-        if (k >= lines.length) b.problem = "the code block is not closed";
-        else b.content = `${body.join("\n")}\n`;
-        end = Math.min(k, lines.length - 1);
-        break;
-      }
-      if (l.trim() && ++stray > 4) {
-        end = j - 1;
-        break;
-      }
-      end = j;
+      continue;
     }
-    if (j >= lines.length) end = lines.length - 1;
-    if (!b.problem) b.problem = !b.file ? "no FILE line" : !b.cmd ? "no CMD line" : b.content === null ? "no code block" : null;
-    blocks.push(b);
-    i = Math.max(end, i);
+    if (REPRO_BOUNDARY_STOP_RE.test(l)) {
+      end();
+      continue;
+    }
+    fence = reproFenceStep(null, l).fence;
+    if (fence) open = i;
+    seg?.lines.push(l);
   }
+  end();
+  return { blocks, notes, fenced };
+}
+export function parseRepros(text) {
+  const { blocks, notes } = scanRepros(text);
   return { blocks, notes };
+}
+
+// One REPRO segment (the lines after its header, up to the next boundary): its keys before the code block, and exactly one
+// fenced code block that opens and closes inside the segment, read with the same fence scan as parseRepros. Pure.
+function parseReproSegment(head, seg, bad = false) {
+  const b = { attester_id: Number(head[1]) ? `R-${Number(head[1])}` : "REPRO", behaviour: reproValue(head[2]), file: null, cmd: null, cites: null, content: null, problem: null };
+  let fence = null;
+  let start = -1;
+  for (let j = 0; j < seg.length; j++) {
+    const l = seg[j];
+    const st = reproFenceStep(fence, l);
+    if (fence) {
+      if (reproNextBlockStart(seg, j, fence)) {
+        b.problem = "a REPRO header and its keys sit inside its code block (a fence is not closed)";
+        break;
+      }
+      if (st.event === "close") {
+        b.content = `${seg.slice(start + 1, j).map((x) => (x.startsWith(fence.indent) ? x.slice(fence.indent.length) : x)).join("\n")}\n`;
+        fence = null;
+      }
+      continue;
+    }
+    if (st.event === "open") {
+      if (b.content !== null) {
+        b.problem = "more than one code block";
+        break;
+      }
+      fence = st.fence;
+      start = j;
+      continue;
+    }
+    // the keys are read before the code block; text after it is prose
+    if (b.content !== null) continue;
+    let m;
+    if (b.file === null && (m = REPRO_FILE_RE.exec(l))) b.file = reproValue(m[1]);
+    else if (b.cmd === null && (m = REPRO_CMD_RE.exec(l))) b.cmd = reproValue(m[1]);
+    else if (b.cites === null && (m = REPRO_CITES_RE.exec(l))) b.cites = reproValue(m[1]);
+    // set only when the block has the line (a block without one counts as EXPECTED, reproRealism)
+    else if (b.realism === undefined && (m = REPRO_REALISM_RE.exec(l))) b.realism = parseRealism(reproValue(m[1]));
+  }
+  if (bad) b.problem = "its header is not `REPRO R-<n>: <behaviour>`";
+  else if (!b.problem && fence) b.problem = "the code block is not closed";
+  if (!b.problem) b.problem = !b.file ? "no FILE line" : !b.cmd ? "no CMD line" : b.content === null ? "no code block" : null;
+  return b;
 }
 
 // The repo-relative form of a FILE, or why it cannot be one: relative, inside the repo, a plain path.
@@ -1251,16 +1365,31 @@ export function reproCmdProblem(cmd, file) {
   return `CMD does not name FILE (${file}), so it may run more than that one file`;
 }
 
+// What the attester is told about the reproductions of its task (verified ones with how they stand at this head, rejected ones
+// with the command that was rejected, so the next reviewer sees what did not run).
+export function reproFactLines(task, lane) {
+  const clip = (t) => (String(t).length > 160 ? `${String(t).slice(0, 160)}…` : String(t));
+  return (task.repros ?? []).flatMap((r) => {
+    if (r.status === "rejected") return [`- Reproduction ${r.id} (${r.behaviour}) was not kept: ${r.reject_reason}${r.cmd ? ` (its command was \`${clip(r.cmd)}\`)` : ""}`];
+    if (r.status !== "verified") return [];
+    const run = r.last_run?.head_sha === lane.last_head_sha ? (r.last_run.passed ? "it passes at this head" : "it FAILS at this head") : "it was not run at this head";
+    return [`- Reproduction ${r.id} (${r.behaviour}): \`${r.file}\`, written by reviewer ${r.by} and verified to fail on ${String(r.verified_on?.sha ?? r.reviewed_sha).slice(0, 10)}; ${run}`];
+  }).concat((task.repro_notes ?? []).map((n) => `- Note ${n.id} (${n.behaviour}) is already filed for the operator from an earlier review (${n.why}): it is not a requirement of this task, so do not raise it again`));
+}
+
 // The section of the attester's prompt that asks for reproductions (only with the run's repro_handoff on).
+const REPRO_CMD_LINE = "CMD: <full command that runs only this file, from the repo root: copy the runner invocation from the step's own check commands and put this file in place of theirs>";
+
 export const REPRO_PROMPT = [
   "## Reproductions (only with a PARTIAL or NOT-FIXED verdict)",
   "You cannot write files, so for each defect you can demonstrate, put a failing test in your output. The harness writes it into a fresh copy of the commit you reviewed and runs it; it keeps the test only when the run fails because a test failed, and the next implementer gets it as a check it must make pass. Write each one before the FLAG lines and the ATTEST line (the ATTEST line stays the last line of your output):",
   "REPRO R-1: <one line: the behaviour that is wrong>",
   "FILE: <new test file path, relative to the repo root>",
-  "CMD: <full command that runs only this file, from the repo root>",
+  REPRO_CMD_LINE,
   "followed by ONE fenced code block holding the complete test file. Rules:",
   "- A new file: never a path that already exists at this commit.",
   "- Use the repo's existing test framework and its test directory and file-name conventions, so its runner finds the file.",
+  "- CMD must start the same way the step's own check commands do, run from the repo root. A command whose program cannot start (exit 126 or 127) is dropped with its test.",
   "- Assert observable behaviour (a return value, a stored result, an output), not how the code is written.",
   "- It must FAIL on this commit because of the defect and for no other reason: import only what exists at this commit and set up its own data.",
   "- Self-contained: no other new file, no network, no state outside the repo and its installed dependencies.",
@@ -1287,6 +1416,16 @@ export function stakesLines(planText) {
   return sec.map((l) => l.replace(/^\s*(?:[-*+]|\d+[.)])\s+/, "").trim()).filter((l) => l && !/^#/.test(l));
 }
 
+// The plan's Stakes lines as they stand now (D4): read from the plan file when its bytes are still the ones the run was
+// created from, else the lines the run stored at creation (a run whose stored `stakes` is [] still gets them from its plan).
+export function planStakes(s) {
+  try {
+    const text = fs.readFileSync(s.plan_path, "utf8");
+    if (s.plan_sha256 && sha256(text) === s.plan_sha256) return stakesLines(text);
+  } catch { /* unreadable plan: the stored lines */ }
+  return s.stakes ?? [];
+}
+
 // What a reproduction of this task may cite: its ACs (text when the spec gave one), their pins, and the plan's Stakes lines.
 export function reproContract(s, task) {
   const items = [];
@@ -1297,7 +1436,7 @@ export function reproContract(s, task) {
     items.push({ id: a.ac, kind: "ac", texts: [a.text, ...pins.map((p) => p.text)].filter(Boolean) });
     for (const p of pins) items.push({ id: p.id, kind: "pin", texts: [p.text].filter(Boolean) });
   }
-  const stakes = (s.stakes ?? []).filter(Boolean);
+  const stakes = planStakes(s).filter(Boolean);
   if (stakes.length) items.push({ id: "STAKES", kind: "stakes", texts: stakes });
   return items;
 }
@@ -1332,17 +1471,24 @@ export function reproCiteProblem(raw, contract) {
   return null;
 }
 
+// The REALISM line of a REPRO block with citations on (D1, D2), and its rule.
+export const REALISM_LINE = "REALISM: EXPECTED | EDGE — trigger: <what must coincide>; signal: <what would show it in production>";
+export const REALISM_RULE = "- REALISM: put one REALISM line in each REPRO block, after its CITES line. EXPECTED: a defect in the workflow and at the scale the plan's Stakes call routine. EDGE: needs a coincidence the Stakes do not call routine; an EDGE block gives `trigger:` (what must coincide) and `signal:` (what would show it in production). An EDGE block is filed as a note for the operator, not a check, unless it cites STAKES. A block without a REALISM line counts as EXPECTED.";
+const citeClip = (t) => (String(t).length > 600 ? `${String(t).slice(0, 600)}…` : String(t));
+
 // The attester's prompt section with repro_cite on: the format with the CITES line, and what this task may cite.
 export function reproCitePrompt(contract) {
-  const clip = (t) => (String(t).length > 600 ? `${String(t).slice(0, 600)}…` : String(t));
+  const clip = citeClip;
   const list = contract.flatMap((x) =>
     x.kind === "stakes" ? x.texts.map((t) => `- STAKES: ${clip(t)}`) : x.kind === "ac" ? (x.texts[0] ? [`- ${x.id}: ${clip(x.texts[0])}`] : [`- ${x.id}`]) : [`- ${x.id}: ${clip(x.texts[0] ?? "")}`]);
   return [
     "## Reproductions and notes",
     ...REPRO_PROMPT.slice(1, 4),
-    "CMD: <full command that runs only this file, from the repo root>",
+    REPRO_CMD_LINE,
     'CITES: <P-n.m, AC-n or STAKES> — "<words copied from that pin, criterion or Stakes line>"   (or `CITES: none`)',
+    REALISM_LINE,
     ...REPRO_PROMPT.slice(5, -2),
+    REALISM_RULE,
     "- CITES decides what happens to the block. One that cites a pin or acceptance criterion of this task, or a Stakes line, and quotes words that stand in it, becomes a check the next implementer must make pass. Any other block is filed as a note for the operator and never becomes a check.",
     "- Cite what the code at this commit contradicts. The plan step's prose, operator guidance and earlier findings are not citable. A test that first changes the code or text under test to show an existing test would not notice is a note (`CITES: none`), whatever it touches.",
     "- A defect you can only write as a note does not make the task PARTIAL by itself: file it with `CITES: none` and decide the verdict on what the pins, the criteria and the Stakes require. Notes are also read with a FIXED verdict.",
@@ -1351,6 +1497,23 @@ export function reproCitePrompt(contract) {
     "### What a reproduction of this task may cite",
     ...list,
     "",
+  ];
+}
+
+// The attester's prompt section with repro_cite on for a task with no citation contract (no AC of its own, D1): the old
+// format, an optional STAKES citation checked against the plan's Stakes lines, and the REALISM line.
+export function reproStakesPrompt(stakes) {
+  const lines = (stakes ?? []).filter(Boolean);
+  return [
+    REPRO_PROMPT[0],
+    ...REPRO_PROMPT.slice(1, 5),
+    ...(lines.length ? ['CITES: STAKES — "<words copied from a Stakes line below>"   (optional: only for a defect a Stakes line names)'] : []),
+    REALISM_LINE,
+    ...REPRO_PROMPT.slice(5, -2),
+    ...(lines.length ? ["- This task has no acceptance criterion of its own, so a block needs no CITES line. A block that cites STAKES and quotes words that stand in a Stakes line below is a check whatever its REALISM; one whose quote is not in those lines is filed as a note for the operator."] : []),
+    REALISM_RULE,
+    ...REPRO_PROMPT.slice(-2),
+    ...(lines.length ? ["### What a reproduction of this task may cite", ...lines.map((t) => `- STAKES: ${citeClip(t)}`), ""] : []),
   ];
 }
 
@@ -1394,10 +1557,12 @@ export function reproReportLines(s) {
       lines.push(`- ${t.id} ${r.id}${r.repo ? ` [${r.repo}]` : ""}: ${r.behaviour || "(no description)"} — from ${r.from_lane} iteration ${r.from_iter} (${r.by}, reviewed ${String(r.reviewed_sha).slice(0, 10)}), \`${r.file}\`; ${r.status}${r.verified_on ? ` on ${String(r.verified_on.sha).slice(0, 10)}${r.verified_on.same_commit === false ? " (the lane's own base, not the reviewed commit)" : ""}` : ""}; ${reproEnd(r)}${r.moved_from ? `; handed over from ${r.moved_from}` : ""}${t.resolution?.handed?.repros_not_handed?.includes(r.id) ? `; not handed over (${t.id} was resolved ${t.resolution.kind}${t.resolution.kind === "waived" ? ": it no longer runs" : ""})` : ""}`);
   if (notes.length) lines.push("", "Not kept:", ...notes);
   if (filed.length) {
-    lines.push("", "Filed as notes (a reviewer's block that cites no pin, acceptance criterion or Stakes line of its task: not a check, for the operator to weigh as a known issue):");
+    lines.push("", "Filed as notes (a reviewer's block that cites no pin, acceptance criterion or Stakes line of its task, or that its reviewer rated EDGE: not a check, for the operator to weigh as a known issue):");
     for (const t of filed)
-      for (const n of t.repro_notes)
-        lines.push(`- ${t.id} ${n.id}: ${n.behaviour || "(no description)"} — from ${n.from_lane} iteration ${n.from_iter} (${n.by}, reviewed ${String(n.reviewed_sha).slice(0, 10)}); ${n.why}${n.content_file ? `; its test is saved at ${n.content_file}` : ""}`);
+      for (const n of t.repro_notes) {
+        const edge = n.realism?.rating === "EDGE" && !String(n.why ?? "").includes("trigger:") ? `; rated EDGE (trigger: ${n.realism.trigger ?? "not given"}; signal: ${n.realism.signal ?? "not given"})` : "";
+        lines.push(`- ${t.id} ${n.id}: ${n.behaviour || "(no description)"} — from ${n.from_lane} iteration ${n.from_iter} (${n.by}, reviewed ${String(n.reviewed_sha).slice(0, 10)}); ${n.why}${edge}${n.content_file ? `; its test is saved at ${n.content_file}` : ""}`);
+      }
   }
   return lines;
 }
@@ -1612,9 +1777,23 @@ export function registerImplTools(tools, H) {
     };
   };
 
+  // A reproduction the operator retired or replaced no longer needs a receipt: its row stays in the iteration's result (the
+  // runner's file and digest are what they were), the claim it carried is not asked for. When retiring leaves a task with
+  // no claim at all, it has none: T-n is the fallback for a task with nothing to prove, not for one whose proof was retired.
+  const reproRetired = (task, row) => row.repro && ["retired", "superseded"].includes((task.repros ?? []).find((x) => x.id === row.repro)?.status);
   const laneRuntimeClaims = (s, task, checks = []) => {
-    const ids = Orb.runtimeClaims(s.acs, [...task.local_checks, ...checks]);
-    return ids.length ? ids : [task.id];
+    const kept = checks.filter((row) => !reproRetired(task, row));
+    const ids = Orb.runtimeClaims(s.acs, [...task.local_checks, ...kept]);
+    return ids.length || kept.length < checks.length ? ids : [task.id];
+  };
+  // The claims of a lane's latest recorded iteration (D3): those of the row's own result checks, plus the receipts the row
+  // holds. Not the task-level fallback alone: a row whose checks carry claims never needed a receipt for the task id.
+  const recordedRowClaims = (s, lane, task) => {
+    const row = lane.history.findLast((h) => h.head_sha === lane.last_head_sha);
+    let checks = [];
+    try { checks = row?.result_path ? JSON.parse(fs.readFileSync(row.result_path, "utf8")).checks ?? [] : []; } catch { checks = []; }
+    if (!Array.isArray(checks)) checks = [];
+    return [...new Set([...laneRuntimeClaims(s, task, checks), ...Object.keys(row?.runtime_evidence ?? {})])];
   };
   const uncheckedPlanSteps = (s) => s.tasks.filter((t) => t.source === "plan" && !s.acs.some((a) => a.steps.includes(Number(t.plan_step))));
 
@@ -2159,8 +2338,15 @@ export function registerImplTools(tools, H) {
     if (!b || b.exit === 0 || c.timed_out || !Array.isArray(c.sigs) || !c.sigs.length) return null;
     if (s.review_contract_version === 0 && !b.failure_evidence && !c.failure_evidence) { const known = baselineSigs(s, b, baseline); return { new_sigs: c.sigs.filter((x) => !known.includes(x)), baseline_count: known.length }; }
     // b is a stored baseline row (interned, or inline if written before environment_ref), c a fresh row from result.json
-    if (envOf(s, b)?.dependencies?.traversal_complete === false || envOf(s, c)?.dependencies?.traversal_complete === false || !b.setup_succeeded || !b.failure_evidence?.complete || !c.failure_evidence?.complete || b.failure_evidence.infrastructure_failure || c.failure_evidence.infrastructure_failure || envOf(s, b)?.fingerprint !== envOf(s, c)?.fingerprint) return null;
+    if (envOf(s, b)?.dependencies?.traversal_complete === false || envOf(s, c)?.dependencies?.traversal_complete === false || !b.setup_succeeded || !b.failure_evidence?.complete || !c.failure_evidence?.complete || b.failure_evidence.infrastructure_failure || c.failure_evidence.infrastructure_failure) return null;
     const known = baselineSigs(s, b, baseline);
+    if (envOf(s, b)?.fingerprint !== envOf(s, c)?.fingerprint) {
+      // The environment changed (a plan that adds a dependency changes it on every later merge). A partial delta is
+      // not trusted then, but a failure whose signature set equals the baseline's exactly is the baseline failure:
+      // judged pre-existing. Any added or missing signature keeps the row an ordinary failure, as before.
+      const same = c.sigs.length === known.length && c.sigs.every((x) => known.includes(x)) && known.every((x) => c.sigs.includes(x));
+      return same ? { new_sigs: [], baseline_count: known.length, environment_changed: true } : null;
+    }
     return { new_sigs: signatureDelta ? signatureDelta(known, c.sigs) : c.sigs, baseline_count: known.length };
   };
   // A check generated from a baselined Verification command carries `delta_of` (that command's index in the plan's
@@ -2739,7 +2925,7 @@ export function registerImplTools(tools, H) {
     const rules2 = !H.legacyRules?.();
     const all = [
       ...problems,
-      ...runtimeProblems(cfg.runtime, cfg.requireRuntimeCoverage || rules2, parsed, rules2 && isObject(cfg.unprovable) ? cfg.unprovable : null, rules2, cfg.claimCheckCeiling),
+      ...runtimeProblems(cfg.runtime, cfg.requireRuntimeCoverage || rules2, parsed, rules2 && isObject(cfg.unprovable) ? cfg.unprovable : null, rules2, cfg.claimCheckCeiling, rules2),
       ...(rules2 ? newRulesProblems(cfg, parsed, repos) : []),
     ];
     // PD-4: with nothing else wrong, a build starts only after a preflight that passed for this recipe, base commit, path_env
@@ -2831,7 +3017,7 @@ export function registerImplTools(tools, H) {
   // resume (an open run is returned as it is, whatever its rules) or for a legacy-rules build (test code only).
   function newRulesProblems(cfg, parsed, repos) {
     const problems = [];
-    if (!cfg.runtime) problems.push("`runtime` is missing: a new build needs runtime.checks or runtime.manual_checks for every acceptance criterion, pin, Verification command and plan step with no criterion, or an `unprovable` reason for it");
+    if (!cfg.runtime) problems.push("`runtime` is missing: a new build needs runtime.checks or runtime.manual_checks for every acceptance criterion, pin, Verification command and plan step with no check of its own (no criterion maps to it, or only a criterion several steps deliver does), or an `unprovable` reason for it");
     else {
       if (cfg.runtime.recipe !== undefined) problems.push("runtime.recipe is not accepted: the approved environment recipe is the only source of the deployment");
       if (cfg.runtime.compose_file !== undefined) problems.push("runtime.compose_file is not accepted: the approved environment recipe is the only source of the deployment");
@@ -2841,7 +3027,7 @@ export function registerImplTools(tools, H) {
     if (cfg.unprovable !== undefined) {
       if (!isObject(cfg.unprovable)) problems.push("unprovable must map claim ids to reasons");
       else {
-        const required = new Set(requiredClaims(parsed));
+        const required = new Set(requiredClaims(parsed, true));
         for (const [claim, reason] of Object.entries(cfg.unprovable)) {
           if (!required.has(claim)) problems.push(`unprovable[${claim}] is not a claim of this plan (claims: ${[...required].join(", ") || "none"})`);
           if (typeof reason !== "string" || !reason.trim()) problems.push(`unprovable[${claim}] needs a reason`);
@@ -2875,6 +3061,7 @@ export function registerImplTools(tools, H) {
     if (H.legacyRules?.()) return { rules_note: LEGACY_NOTE };
     return {
       rules: 2,
+      task_claims: 1, // see requiredClaims: a run created before the stamp resumes under the rule it was created with
       proof_reasons: isObject(cfg.unprovable) ? { ...cfg.unprovable } : {},
       environment: Object.fromEntries(Object.entries(repos).map(([alias, repo]) => [alias, recipeOf(repo).sha256])),
     };
@@ -2980,13 +3167,19 @@ export function registerImplTools(tools, H) {
     return [...new Set([...(repoOf(s, id).secret_files ?? []), ...current])];
   };
 
-  // every claim a build must prove (PD-6): each acceptance criterion, pin and Verification command, and each plan step with no criterion
-  const requiredClaims = (parsed) => [
+  // every claim a build must prove (PD-6): each acceptance criterion, pin and Verification command, and each plan step with no check of its own
+  // taskClaims (runs stamped task_claims: 1): a lane records a receipt named after its task when the task has no check of its
+  // own, whether or not a criterion names its step, so each open plan task with no local check is a claim. Before the rule only
+  // a step no criterion names was one; a step covered by a multi-step criterion could pass creation and never be recorded.
+  // The merge and `complete` keep asking for the receipts of unchecked steps (uncheckedPlanSteps): the claim is the lane's.
+  const requiredClaims = (parsed, taskClaims = false) => [
     ...Orb.runtimeClaims(parsed.acs, [...parsed.acs, ...parsed.verification]),
-    ...parsed.tasks.filter((t) => t.source === "plan" && !parsed.acs.some((a) => a.steps.includes(Number(t.plan_step)))).map((t) => t.id),
+    ...parsed.tasks.filter((t) => t.source === "plan" && (taskClaims
+      ? OPEN_TASK.has(t.status ?? "pending") && !(t.local_checks ?? []).length
+      : !parsed.acs.some((a) => a.steps.includes(Number(t.plan_step))))).map((t) => t.id),
   ];
 
-  function runtimeProblems(runtime, requireCoverage, parsed, reasons = null, strict = false, ceiling) {
+  function runtimeProblems(runtime, requireCoverage, parsed, reasons = null, strict = false, ceiling, taskClaims = false) {
     const problems = [];
     if (!runtime && parsed.manualVerification.length) problems.push("manual Verification claims require a runtime receipt procedure");
     if (runtime) {
@@ -3022,9 +3215,10 @@ export function registerImplTools(tools, H) {
         if (bullet.includes("`")) problems.push(`Verification command is not runnable on path_env: ${bullet}`);
       }
       const commands = new Map(parsed.verification.map(({ cmd }) => [Orb.commandClaim(cmd), cmd]));
-      for (const claim of requiredClaims(parsed)) {
+      const taskIds = new Set(parsed.tasks.map((t) => t.id));
+      for (const claim of requiredClaims(parsed, taskClaims)) {
         if (!Object.hasOwn(checks, claim) && !Object.hasOwn(manual, claim) && !(reasons && Object.hasOwn(reasons, claim)))
-          problems.push(`runtime check missing for ${claim}${commands.has(claim) ? " (" + commands.get(claim) + ")" : ""}`);
+          problems.push(`runtime check missing for ${claim}${commands.has(claim) ? " (" + commands.get(claim) + ")" : taskClaims && taskIds.has(claim) ? " (a task with no check of its own: its lane records a receipt for it; give runtime.checks, runtime.manual_checks or unprovable for " + claim + ")" : ""}`);
       }
     }
     return problems;
@@ -3150,7 +3344,7 @@ export function registerImplTools(tools, H) {
     const problems = runtimeProblems(s.runtime, cfg.requireRuntimeCoverage, {
       tasks: s.tasks, acs: s.acs, verification: s.verification,
       skippedVerification: s.skipped_verification ?? [], manualVerification: s.manual_verification ?? [],
-    }, isObject(s.proof_reasons) ? s.proof_reasons : null, s.rules === 2, s.claim_check_ceiling_sec);
+    }, isObject(s.proof_reasons) ? s.proof_reasons : null, s.rules === 2, s.claim_check_ceiling_sec, s.task_claims === 1);
     if (problems.length) throw new ToolError(problems.join("\n"));
   }
 
@@ -3303,14 +3497,14 @@ export function registerImplTools(tools, H) {
 
   tools.create_impl_run = {
     description:
-      "Start (or resume) a spec-ralph implementation run from an APPROVED /spec-ralplan plan. Makes no model call (the plan's checks are linted by code only). Refuses — creating nothing — when the plan status is not 'APPROVED by user', tracked files in the repo are dirty, an AC has no runnable check, or a closed run left worktrees behind. Parses top-level Steps into tasks (local checks = ACs delivered by one step; others are merge checks). Optional plan sections: '## Pins' (bullets `P-<AC number>.<n> <one observable behaviour>`, or `AC-n: no test: refactor|absence|docs — reason`): the pins of every AC stay on the AC and are shown to the wave gate as REQUIRED COVERAGE (no lane writes a pin's tests first); lint warnings for an AC whose check runs tests and has neither, a pin naming no AC, a duplicate id; a plan without the section builds as before. '## Test runner' is accepted and ignored, with one warning. '## Test paths', '## Protected paths': backticked globs. The answer carries test_edit_review {typesafe: {available, source, reason, configure}, fallback: 'heuristic'}: whether test edits will be reviewed by TypeSafe or only by the deterministic heuristic (a lint warning says how to enable TypeSafe when it is not configured); another lint warns when a [new] check names a test file that does not exist at base and that no step's Files names. Snapshots remote refs, creates the integration branch spec-ralph/<slug>-<run8>/integration. An open run for the same repo+plan+sha256 returns resumed:true; a different plan hash is refused. State lives in <repo>/.spec-ralph/ (tracker.json, report.md, worktrees/); the run's lane, wave and gate output lives in <repo>/.spec-ralph/<run8>/ (output_dir), so runs on one repo never share it. WORKSPACE RUNS (several repos): pass workspace (the root holding .spec-workspace.json) instead of repo, for a plan with '## Repos' (the aliases of the repos it changes; each step has 'Repo: <alias>', a check or glob that runs elsewhere than its step's repo carries an [alias] tag). Each repo gets its own integration branch spec-ralph/<slug>-<run8>/integration, clean check, leftover-worktree check and remote-ref snapshot; every stored check command starts SR_REPO=<alias> (the repo it runs in). State lives in <workspace>/.spec-ralph/runs/<run8>/ and the run is indexed in <workspace>/.spec-ralph/state.json, which also records the repos it holds: a second open run that declares any of them is refused (disjoint plans run side by side), and so is a repo with an open single-repo run. Refused for a workspace run: light, nested repos, an alias the workspace does not have. NEW BUILDS (rules 2): `runtime` is required, with a check (runtime.checks), a manual procedure (runtime.manual_checks) or an `unprovable` reason (claim id -> reason, accepted only here) for every acceptance criterion, pin, Verification command and plan step with no criterion, whether or not require_runtime_coverage is passed; every repo needs an approved environment recipe (the refusal gives the approval command), its checked-out commit must be the tip of the recipe's base_branch, and runtime.recipe, runtime.compose_file and setup_cmds are refused (the recipe is the only source). A refused dry run lists every problem together. An open run is resumed under the rules it was created with.",
+      "Start (or resume) a spec-ralph implementation run from an APPROVED /spec-ralplan plan. Makes no model call (the plan's checks are linted by code only). Refuses — creating nothing — when the plan status is not 'APPROVED by user', tracked files in the repo are dirty, an AC has no runnable check, or a closed run left worktrees behind. Parses top-level Steps into tasks (local checks = ACs delivered by one step; others are merge checks). Optional plan sections: '## Pins' (bullets `P-<AC number>.<n> <one observable behaviour>`, or `AC-n: no test: refactor|absence|docs — reason`): the pins of every AC stay on the AC and are shown to the wave gate as REQUIRED COVERAGE (no lane writes a pin's tests first); lint warnings for an AC whose check runs tests and has neither, a pin naming no AC, a duplicate id; a plan without the section builds as before. '## Test runner' is accepted and ignored, with one warning. '## Test paths', '## Protected paths': backticked globs. The answer carries test_edit_review {typesafe: {available, source, reason, configure}, fallback: 'heuristic'}: whether test edits will be reviewed by TypeSafe or only by the deterministic heuristic (a lint warning says how to enable TypeSafe when it is not configured); another lint warns when a [new] check names a test file that does not exist at base and that no step's Files names. Snapshots remote refs, creates the integration branch spec-ralph/<slug>-<run8>/integration. An open run for the same repo+plan+sha256 returns resumed:true; a different plan hash is refused. State lives in <repo>/.spec-ralph/ (tracker.json, report.md, worktrees/); the run's lane, wave and gate output lives in <repo>/.spec-ralph/<run8>/ (output_dir), so runs on one repo never share it. WORKSPACE RUNS (several repos): pass workspace (the root holding .spec-workspace.json) instead of repo, for a plan with '## Repos' (the aliases of the repos it changes; each step has 'Repo: <alias>', a check or glob that runs elsewhere than its step's repo carries an [alias] tag). Each repo gets its own integration branch spec-ralph/<slug>-<run8>/integration, clean check, leftover-worktree check and remote-ref snapshot; every stored check command starts SR_REPO=<alias> (the repo it runs in). State lives in <workspace>/.spec-ralph/runs/<run8>/ and the run is indexed in <workspace>/.spec-ralph/state.json, which also records the repos it holds: a second open run that declares any of them is refused (disjoint plans run side by side), and so is a repo with an open single-repo run. Refused for a workspace run: light, nested repos, an alias the workspace does not have. NEW BUILDS (rules 2): `runtime` is required, with a check (runtime.checks), a manual procedure (runtime.manual_checks) or an `unprovable` reason (claim id -> reason, accepted only here) for every acceptance criterion, pin, Verification command and plan step with no check of its own (a step no criterion maps to, or one covered only by a criterion several steps deliver; its claim is the task id, T-n), whether or not require_runtime_coverage is passed; every repo needs an approved environment recipe (the refusal gives the approval command), its checked-out commit must be the tip of the recipe's base_branch, and runtime.recipe, runtime.compose_file and setup_cmds are refused (the recipe is the only source). A refused dry run lists every problem together. An open run is resumed under the rules it was created with.",
     schema: {
       type: "object",
       required: ["plan_path", "path_env"],
       properties: {
         runtime: Orb.runtimeProperty,
         require_runtime_coverage: { type: "boolean", description: "Require a configured automatic check or manual receipt procedure for each runtime claim (a new build always requires it)" },
-        unprovable: { type: "object", description: "claim id -> reason: a claim (acceptance criterion, pin, Verification command or plan step with no criterion) that cannot be proven on the local deployment. It needs no receipt and is listed as not shown locally. Accepted only here, at creation. A claim with a reason has no runtime check" },
+        unprovable: { type: "object", description: "claim id -> reason: a claim (acceptance criterion, pin, Verification command or plan step with no check of its own: its claim is the task id, T-n) that cannot be proven on the local deployment. It needs no receipt and is listed as not shown locally. Accepted only here, at creation. A claim with a reason has no runtime check" },
         review_policy: { type: "string", enum: ["standard", "reduced"], description: "opt-in reduced review; default standard" },
         review_boundary_interval: { type: "integer", minimum: 1, maximum: 50, description: "predefined broad-review boundary every N waves; default 2" },
         review_contract_version: { type: "integer", enum: [0, 1], description: "default 1; 0 imports legacy review runs" },
@@ -4321,6 +4515,8 @@ export function registerImplTools(tools, H) {
     out.push("- Never satisfy a grep-style check with a comment or string; implement the behaviour.");
     out.push("- Docs, config and text-only changes need no test that pins their wording.");
     if (laneProtected(s, lane).length) out.push(`- Protected paths (any change you make here fails the iteration unless this step names the file): ${laneProtected(s, lane).map((g) => `\`${g}\``).join(", ")}`);
+    out.push("");
+    out.push(...COMMENT_RULES);
     if (lane.conflict_branch) {
       out.push("");
       out.push("## Merge conflict to resolve");
@@ -4413,12 +4609,19 @@ export function registerImplTools(tools, H) {
     const { blocks, notes } = parseRepros(text);
     const stored = [];
     const filed = [];
-    if (!blocks.length) return { stored, notes, filed };
+    if (!blocks.length) return { stored, notes, filed, malformed: [] };
     const contract = citeContract(s, task);
-    if (notesOnly && !contract) return { stored, notes: ["the verdict is FIXED: the reproductions were ignored"], filed };
+    if (notesOnly && !contract) return { stored, notes: ["the verdict is FIXED: the reproductions were ignored"], filed, malformed: [] };
+    // With citations on, a task with no contract of its own still holds a STAKES citation against the plan's Stakes lines
+    // (D1), and every block is rated: an EDGE one that would be kept is filed as a note unless it cites STAKES (D3).
+    const citeOn = reproCiteOn(s);
+    const stakesContract = citeOn && !contract ? reproContract(s, task).filter((x) => x.kind === "stakes") : null;
+    const citesStakes = (b) => parseCite(b.cites).id === "STAKES";
+    const edgeWhy = (r) => `rated EDGE by the attester (trigger: ${r.trigger ?? "not given"}; signal: ${r.signal ?? "not given"})`;
+    const isEdge = (b) => citeOn && reproRealism(b).rating === "EDGE" && !citesStakes(b);
     const sha = lane.attest.snapshot;
     // A block that is not a check of this task: kept on the task as a note, with its test when it has one.
-    const file = (b, why) => {
+    const file = (b, why, realism = null) => {
       task.repro_notes ??= [];
       const id = `N-${1 + Math.max(0, ...task.repro_notes.map((n) => Number(String(n.id).slice(2)) || 0))}`;
       let contentFile = null;
@@ -4431,7 +4634,7 @@ export function registerImplTools(tools, H) {
       }
       const entry = {
         id, attester_id: b.attester_id, from_lane: lane.id, from_iter: lane.attest.iteration ?? lane.iterations, reviewed_sha: sha, by: lane.attest.lane,
-        behaviour: b.behaviour.slice(0, 300) || "(not stated)", why, ...(b.cites ? { cites: b.cites.slice(0, 300) } : {}),
+        behaviour: b.behaviour.slice(0, 300) || "(not stated)", why, ...(realism ? { realism } : {}), ...(b.cites ? { cites: b.cites.slice(0, 300) } : {}),
         ...(b.file ? { file: b.file.slice(0, 300) } : {}), ...(contentFile ? { content_file: contentFile } : {}), filed_at: H.nowIso(),
       };
       task.repro_notes.push(entry);
@@ -4446,15 +4649,24 @@ export function registerImplTools(tools, H) {
     const used = new Set((task.repros ?? []).map((r) => r.id));
     const files = new Set((task.repros ?? []).filter((r) => r.status !== "rejected").map((r) => r.file));
     let over = 0;
+    // blocks that did not parse well-formed, even those filed as notes for their citation: any one blocks a notes-only close
+    const malformed = [];
     for (const b of blocks) {
+      if (b.problem && !notesOnly) malformed.push(b.attester_id);
       const drop = (why) => notes.push(`${b.attester_id} not kept: ${why}`);
-      const citeProblem = contract ? reproCiteProblem(b.cites, contract) : null;
+      const citeProblem = contract ? reproCiteProblem(b.cites, contract) : stakesContract && citesStakes(b) ? reproCiteProblem(b.cites, stakesContract) : null;
       if (citeProblem) {
         if (filed.length >= REPRO_MAX) { over++; continue; }
         file(b, citeProblem);
         continue;
       }
-      if (notesOnly) { ignored++; continue; }
+      // an EDGE block rated with a FIXED verdict is still filed for the operator (a malformed one is ignored with the rest)
+      const fileEdge = () => {
+        if (filed.length >= REPRO_MAX) { over++; return; }
+        const r = reproRealism(b);
+        file(b, edgeWhy(r), { rating: "EDGE", trigger: r.trigger, signal: r.signal });
+      };
+      if (notesOnly) { if (isEdge(b) && !b.problem) fileEdge(); else ignored++; continue; }
       if (b.problem) { drop(b.problem); continue; }
       const p = normaliseReproPath(b.file);
       if (p.problem) { drop(p.problem); continue; }
@@ -4464,9 +4676,11 @@ export function registerImplTools(tools, H) {
       if (Buffer.byteLength(b.content) > REPRO_MAX_BYTES) { drop(`its file is over ${REPRO_MAX_BYTES / 1024} KB`); continue; }
       const cmdProblem = reproCmdProblem(b.cmd, p.file);
       if (cmdProblem) { drop(cmdProblem); continue; }
-      if (stored.length >= REPRO_MAX) { over++; continue; }
+      if (stored.length >= REPRO_MAX && !isEdge(b)) { over++; continue; }
       // `git cat-file -e` prints nothing: "" is a hit, null a miss
       if (git(repo, ["cat-file", "-e", `${sha}:${p.file}`], { allowFail: true }) !== null) { drop(`${p.file} already exists at the reviewed commit ${sha.slice(0, 10)}: a reproduction must be a new file`); continue; }
+      // a block that would be kept, rated EDGE and not citing STAKES: a note, not a check (D3)
+      if (isEdge(b)) { fileEdge(); continue; }
       const id = used.has(b.attester_id) ? `R-${1 + Math.max(0, ...[...used].map((x) => Number(x.slice(2)) || 0))}` : b.attester_id;
       const contentFile = od(s, "repros", task.id, `${id}.src`);
       try {
@@ -4498,7 +4712,7 @@ export function registerImplTools(tools, H) {
     }
     if (over) notes.push(`${over} more reproduction(s) ignored: at most ${REPRO_MAX} are kept per attestation`);
     if (ignored) notes.push("the verdict is FIXED: the reproductions that cite a pin, a criterion or the Stakes were ignored");
-    return { stored, notes, filed };
+    return { stored, notes, filed, malformed };
   }
 
   // assign_lane_iteration: the reproductions of the task, as lane-iter reads them (--repros-file). Proposed ones are verified
@@ -4527,7 +4741,8 @@ export function registerImplTools(tools, H) {
     const out = { verified: [], rejected: [], restored: [], passed: [], failed: [], edited: [], deleted: [] };
     for (const x of r.repros) {
       const rep = (task.repros ?? []).find((q) => q.id === x.id);
-      if (!rep || rep.status === "rejected") continue;
+      // a rejected, retired or superseded reproduction keeps that status: the run's result mentions it, the operator's decision stands
+      if (!rep || ["rejected", "retired", "superseded"].includes(rep.status)) continue;
       const tag = `${task.id}/${rep.id}`;
       if (x.outcome === "rejected") {
         rep.status = "rejected";
@@ -4571,20 +4786,14 @@ export function registerImplTools(tools, H) {
 
   // The FLAG rows of the reproductions a lane's task holds: an edit or a deletion no attestation has answered yet.
   const reproEditFlags = (task) =>
-    (task?.repros ?? []).flatMap((rep) =>
+    (task?.repros ?? []).filter((rep) => !["retired", "superseded"].includes(rep.status)).flatMap((rep) =>
       (rep.edits ?? []).filter((e) => !e.answered).map((e) => ({
         kind: e.kind, file: rep.file, why: `reproduction ${rep.id} was ${e.kind === "repro_deleted" ? "deleted" : "edited"} in iteration ${e.iter}`,
         repro: rep.id, iter: e.iter, key: e.key, content_file: rep.content_file,
       })));
 
   // What the attester is told about the reproductions of its task (verified ones with how they stand at this head, rejected ones).
-  const reproFacts = (task, lane) =>
-    (task.repros ?? []).flatMap((r) => {
-      if (r.status === "rejected") return [`- Reproduction ${r.id} (${r.behaviour}) was not kept: ${r.reject_reason}`];
-      if (r.status !== "verified") return [];
-      const run = r.last_run?.head_sha === lane.last_head_sha ? (r.last_run.passed ? "it passes at this head" : "it FAILS at this head") : "it was not run at this head";
-      return [`- Reproduction ${r.id} (${r.behaviour}): \`${r.file}\`, written by reviewer ${r.by} and verified to fail on ${String(r.verified_on?.sha ?? r.reviewed_sha).slice(0, 10)}; ${run}`];
-    }).concat((task.repro_notes ?? []).map((n) => `- Note ${n.id} (${n.behaviour}) is already filed for the operator from an earlier review (${n.why}): it is not a requirement of this task, so do not raise it again`));
+  const reproFacts = reproFactLines;
 
   // assign_wave_merge: the reproductions that passed on a lane that merges now or merged before are merge checks of this wave
   // (and so regression checks of every later one). A lane that did not merge adds none; a command the plan already lists adds none.
@@ -4734,7 +4943,7 @@ export function registerImplTools(tools, H) {
       answers_received: null,
       latency_ms: 0,
       jev_usage: null,
-      policy_version: ROUTER.ROUTING_POLICY.version,
+      policy_version: (ROUTER.policyFor(s.routing?.policy_version) ?? ROUTER.ROUTING_POLICY).version,
       trace: { demand: null, tier: null, guards },
       fixed_choice: fixedChoice,
       routed: { ...fixedChoice },
@@ -5173,7 +5382,9 @@ export function registerImplTools(tools, H) {
       if (lane.status !== preLane.status || lane.current_iter !== preLane.current_iter || lane.attempt_id !== preLane.attempt_id) throw new ToolError(`lane ${lane.id} changed while recording — call record_lane_iteration again`);
       const task = taskOf(s, lane.task_id);
       // a container check that ran and failed is a failed iteration, not a refused record (KI-42); anything else unproven refuses
-      const runtimeVerdict = s.runtime && claims.length ? laneRuntimeVerdict(s, implRuntimeTarget(s, lane.id, r.head_sha), claims) : null;
+      // the claims are read again from the reloaded run: a reproduction retired while the deployment ran or Jev judged is not one
+      const claimsNow = s.runtime && claims.length ? laneRuntimeClaims(s, task, r.checks) : [];
+      const runtimeVerdict = claimsNow.length ? laneRuntimeVerdict(s, implRuntimeTarget(s, lane.id, r.head_sha), claimsNow) : null;
       const runtimeEvidence = runtimeVerdict?.evidence ?? null;
       const recipePath = path.join(repoPath(s, laneRepo(s, lane) ?? undefined), ".spec-ralph", "environment.json");
       const containerFailures = (runtimeVerdict?.failures ?? []).map((failure) => ({ ...failure, recipe_path: recipePath }));
@@ -5474,6 +5685,8 @@ export function registerImplTools(tools, H) {
         "- A weakened assertion (exact value -> 'is not None' / 'toBeDefined' / wider tolerance / wildcard), a deleted assertion, or a skipped/disabled test that the plan step does not ask for: NOT-FIXED.",
         "- Distinguish checks proving new behaviour from regression checks protecting existing behaviour. A regression, static assertion or absence check may legitimately pass on base. New behaviour needs evidence that would fail without it.",
         "- A test whose expected value is copied from the implementation (a mirror test), or that only restates the change (a constant, a string, that a call happened), is not coverage.",
+        `- ${SUPPRESSION_DEFECT} Name the directive, the check and the wrong behaviour it now accepts: NOT-FIXED. A suppression that is itself the assertion (a negative type test), or that silences a faulty or style-only rule, is not a defect.`,
+        "- A comment is not a defect by itself and needs no answer here. A comment that is the only evidence for an acceptance check means the behaviour is missing.",
         ...(task.local_checks.length ? [] : ["- This task has no automated check: if the diff adds no test and gives no reason none is possible, PARTIAL."]),
         "",
         ...priorSec.lines,
@@ -5484,7 +5697,7 @@ export function registerImplTools(tools, H) {
           "Use DISCOVERY: <trigger> | <consequence> | <evidence>.",
         ] : ["Decide whether the task is FIXED (fully implemented, every acceptance check meaningfully covered, nothing out of scope broken), PARTIAL, or NOT-FIXED. Run the checks or read the code yourself; do not trust the summary above."]),
         // the finding-to-test handoff: the REPRO blocks come first, the ATTEST line stays last
-        ...(reproOn(s) ? ["", ...(citeContract(s, task) ? reproCitePrompt(citeContract(s, task)) : REPRO_PROMPT)] : []),
+        ...(reproOn(s) ? ["", ...(citeContract(s, task) ? reproCitePrompt(citeContract(s, task)) : reproCiteOn(s) ? reproStakesPrompt(planStakes(s)) : REPRO_PROMPT)] : []),
         reproOn(s)
           ? `Finish with any REPRO blocks, any PRIOR lines asked for above, ${flags.length ? `the ${flags.length} FLAG line(s), ` : ""}then exactly one ATTEST line, nothing after it:`
           : flags.length ? `Finish with the ${flags.length} FLAG line(s), then exactly one ATTEST line, nothing after it:` : "Finish with exactly one line, nothing after it:",
@@ -5594,8 +5807,8 @@ export function registerImplTools(tools, H) {
       if (attestRex) lane.attest.rex = attestRex;
       const task = taskOf(s, lane.task_id);
       // the verdict, FLAG and PRIOR lines are read outside the test files of REPRO blocks: a test may quote such a line
-      let scan = text;
-      for (const b of parseRepros(text).blocks) if (b.content) scan = scan.split(b.content).join("");
+      const { fenced } = scanRepros(text);
+      const scan = text.split(/\r\n|\r|\n/).filter((_, i) => !fenced.has(i)).join("\n");
       let hit = null;
       for (const raw of scan.split("\n")) {
         const m = raw.trim().match(ATTEST_RE);
@@ -5645,9 +5858,8 @@ export function registerImplTools(tools, H) {
         evidence = `${contradiction}${evidence ? ` | attester: ${evidence}` : ""}`;
       }
       if (s.runtime && stance === "FIXED") {
-        const iteration = lane.history.findLast((row) => row.head_sha === lane.last_head_sha);
-        const claims = new Set([...laneRuntimeClaims(s, task), ...Object.keys(iteration?.runtime_evidence ?? {})]);
-        if (claims.size) requireRuntimeClaims(s, implRuntimeTarget(s, lane.id), [...claims]);
+        const claims = recordedRowClaims(s, lane, task);
+        if (claims.length) requireRuntimeClaims(s, implRuntimeTarget(s, lane.id), claims);
       }
       // what a later prompt or the replan signal needs from this verdict (the history keeps no full text): the iteration it
       // reviewed, the verdict line, the output file, when the file was written, and the PRIOR lines it answered
@@ -5695,20 +5907,34 @@ export function registerImplTools(tools, H) {
       let reproAnswer = null;
       if (reproOn(s)) {
         const ro = storeRepros(s, lane, task, text, { notesOnly: stance === "FIXED" });
-        lane.attest.repros = { stored: ro.stored.map((r) => r.id), notes: ro.notes, ...(ro.filed.length ? { filed: ro.filed.map((n) => n.id) } : {}) };
-        if (ro.stored.length || ro.notes.length || ro.filed.length) lane.history[lane.history.length - 1].repros = lane.attest.repros;
+        lane.attest.repros = { stored: ro.stored.map((r) => r.id), notes: ro.notes, ...(ro.filed.length ? { filed: ro.filed.map((n) => n.id) } : {}), ...(ro.malformed.length ? { malformed: ro.malformed } : {}) };
+        if (ro.stored.length || ro.notes.length || ro.filed.length || ro.malformed.length) lane.history[lane.history.length - 1].repros = lane.attest.repros;
         reproAnswer = {
           stored: ro.stored.map((r) => ({ id: r.id, behaviour: r.behaviour, file: r.file })),
           notes: stance !== "FIXED" && !ro.stored.length && !ro.notes.length && !ro.filed.length ? ["no reproduction came with the verdict"] : ro.notes,
-          ...(ro.filed.length ? { filed: ro.filed.map((n) => ({ id: n.id, behaviour: n.behaviour, why: n.why })), filed_means: "not checks: each cites no pin, acceptance criterion or Stakes line of this task, so no executor receives it; the report lists them for the operator to weigh as known issues" } : {}),
+          ...(ro.filed.length ? { filed: ro.filed.map((n) => ({ id: n.id, behaviour: n.behaviour, why: n.why })), filed_means: "not checks: each cites no pin, acceptance criterion or Stakes line of this task, or was rated EDGE by the attester, so no executor receives it; the report lists them for the operator to weigh as known issues" } : {}),
           ...(ro.stored.length ? { then: "the next iteration of this task verifies each on its starting commit before the executor runs; one that fails there because a test failed becomes a check the executor must make pass" } : {}),
         };
       }
+      // Notes alone never block a task. A PARTIAL / NOT-FIXED verdict whose every reproduction block was filed as a note (it
+      // cites no pin, criterion or Stakes line of the task), that kept no reproduction as a check, dropped no block as
+      // malformed and raised no test-integrity problem, names no requirement the lane fails: the lane passed every check, so
+      // the task is done like a FIXED one. The verdict stays as the attester gave it; the notes stay filed for the operator.
+      const notesOnly = lane.attest.stance !== "FIXED" && !contradiction && !problems.length && !unanswered.length &&
+        (lane.attest.repros?.filed ?? []).length > 0 && !(lane.attest.repros?.stored ?? []).length && !(lane.attest.repros?.notes ?? []).length &&
+        !(lane.attest.repros?.malformed ?? []).length;
+      if (notesOnly && s.runtime) {
+        const claims = recordedRowClaims(s, lane, task);
+        if (claims.length) requireRuntimeClaims(s, implRuntimeTarget(s, lane.id), claims);
+      }
+      if (notesOnly) lane.attest.accepted_on_notes = lane.attest.repros.filed;
       let next;
-      if (lane.attest.stance === "FIXED") {
+      if (lane.attest.stance === "FIXED" || notesOnly) {
         lane.status = "done";
         task.status = "done";
-        note(task, s.wave, `${lane.id} attested FIXED by ${lane.attest.lane}`);
+        note(task, s.wave, notesOnly
+          ? `${lane.id} attested ${lane.attest.stance} by ${lane.attest.lane} with notes only (${lane.attest.repros.filed.join(", ")}): notes do not block, task done`
+          : `${lane.id} attested FIXED by ${lane.attest.lane}`);
         addRegressionChecks(s, task, s.wave);
         next = "done";
       } else if (lane.iterations >= s.lane_iter_cap) {
@@ -5733,6 +5959,7 @@ export function registerImplTools(tools, H) {
         task_id: task.id,
         stance: lane.attest.stance,
         evidence: lane.attest.evidence,
+        ...(notesOnly ? { accepted_on_notes: lane.attest.accepted_on_notes } : {}),
         ...(streak.streak ? { review_streak: streak.streak } : {}),
         ...(replan ? { replan: [replan] } : {}),
         ...(prior.length ? { prior } : {}),
@@ -6417,6 +6644,8 @@ export function registerImplTools(tools, H) {
               routing: s.routing.mode,
               ...(s.routing.menu ? { routing_menu: s.routing.menu } : {}),
               ...(s.routing.ceiling ? { routing_ceiling: s.routing.ceiling } : {}),
+              // the gate run decides under the build's policy, whatever the default for its mode would be
+              routing_policy: (ROUTER.policyFor(s.routing.policy_version) ?? ROUTER.ROUTING_POLICY).version,
               routing_stakes: (s.stakes_lines ?? []).join("\n"),
             } : {}),
             ...(s.runtime ? { runtime: s.runtime } : {}),
@@ -6934,6 +7163,7 @@ export function registerImplTools(tools, H) {
       routing: { type: "string", enum: ROUTER.MODES, description: "dynamic model and effort routing: off (fixed settings), shadow (decide and record, run the fixed settings) or live (run the routed settings). Default: shadow when TypeSafe is available, else off; a light run records off. SPEC_ROUTING=off turns every decision off at the moment it is made" },
       routing_menu: { type: "object", description: "the models and efforts routing may pick: {claude: [{tier, model, effort}], codex: [...], executor_vendor: {quick, standard, high}} with a tier list of exactly quick, standard and high for every vendor that can be reached. Default: the menu in server/routing-menu.json. Cannot change on resume" },
       routing_ceiling: { type: "string", enum: ROUTER.TIERS, description: "the highest tier a routed choice may reach on its own (mandatory minimums such as escalation and floors still win). Default: none. Cannot change on resume" },
+      routing_policy: { type: "string", enum: Object.keys(ROUTER.ROUTING_POLICIES), description: "the routing policy (the constants that turn Jev's answers into a tier) this run decides under, kept for its whole life and its gate run. Default: routing-policy-v2 while routing is shadow (it records routed tiers, the workers run their fixed settings), routing-policy-v1 otherwise: a live run moves to v2 only when this names it. Cannot change on resume" },
     };
   }
   const modelParam = (v, name) => {
@@ -6962,7 +7192,9 @@ export function registerImplTools(tools, H) {
       const av = jevAvailability();
       if (!av.available) reason = av.reason;
     }
-    return { mode: resolved.mode, mode_reason: reason, menu: null, ceiling: c ?? null };
+    const requested = params.routing_policy;
+    if (requested !== undefined && !ROUTER.policyFor(requested)) throw new ToolError(`routing_policy: ${JSON.stringify(requested)} must be one of ${Object.keys(ROUTER.ROUTING_POLICIES).join("|")}`);
+    return { mode: resolved.mode, mode_reason: reason, menu: null, ceiling: c ?? null, policy_version: ROUTER.policyVersionFor({ mode: resolved.mode, requested }) };
   };
   const routingMenu = (given, vendors, executor, ceiling) => {
     const v = ROUTER.validateMenu(given !== undefined ? given : ROUTER.defaultMenu(), {
@@ -6997,7 +7229,7 @@ export function registerImplTools(tools, H) {
     }
     return out;
   };
-  const stakesLines = (planPath, planText) => {
+  const routingStakesLines = (planPath, planText) => {
     const spec = planPath.replace(/\.plan\.md$/i, ".md");
     let section = null;
     if (spec !== planPath) {
@@ -7010,8 +7242,8 @@ export function registerImplTools(tools, H) {
   // what a new run stores (PD-3 routing, the attester's model, the Stakes lines of PD-11)
   const routingFields = (cfg) => ({
     attester_model: cfg.attesterModel ?? null,
-    routing: { mode: cfg.routingIn.mode, mode_reason: cfg.routingIn.mode_reason, menu: cfg.routingIn.menu, ceiling: cfg.routingIn.ceiling, policy_version: ROUTER.ROUTING_POLICY.version, decisions: [] },
-    stakes_lines: stakesLines(cfg.planPath, cfg.planText),
+    routing: { mode: cfg.routingIn.mode, mode_reason: cfg.routingIn.mode_reason, menu: cfg.routingIn.menu, ceiling: cfg.routingIn.ceiling, policy_version: cfg.routingIn.policy_version ?? ROUTER.ROUTING_POLICY.version, decisions: [] },
+    stakes_lines: routingStakesLines(cfg.planPath, cfg.planText),
   });
   // a resume keeps the saved routing settings: a different menu or ceiling is refused
   // the menu is read against the SAVED run's vendors (its executor and attester), never this call's defaults: any menu that is not
@@ -7027,6 +7259,8 @@ export function registerImplTools(tools, H) {
     }
     if (params.routing_ceiling !== undefined && cfg.routingIn.ceiling !== (s.routing?.ceiling ?? null))
       throw new ToolError("routing_ceiling cannot change on resume; the run keeps its saved routing settings (start a new run to change the ceiling)");
+    if (params.routing_policy !== undefined && params.routing_policy !== (s.routing?.policy_version ?? ROUTER.ROUTING_POLICY.version))
+      throw new ToolError("routing_policy cannot change on resume; the run keeps the policy it was created under (start a new run to change it)");
   };
   // what status and the create result show: the mode the kill switch leaves in force (PD-12), the saved menu and ceiling
   const routingView = (s) => ({ ...ROUTER.effectiveMode(s.routing), menu: s.routing?.menu ?? null, ceiling: s.routing?.ceiling ?? null });
@@ -7281,7 +7515,24 @@ export function registerImplTools(tools, H) {
     reason: { type: "string" }, decision_ref: { type: "string" },
   };
 
-  function decisionTask(params, already) {
+  // A lane whose iteration has finished (its result for the current iteration, no runner error) but is not recorded yet.
+  const laneFinishedUnrecorded = (lane) => {
+    if (lane.status !== "running") return false;
+    try {
+      const r = JSON.parse(fs.readFileSync(path.join(lane.out_dir, "result.json"), "utf8"));
+      return r.iter === lane.current_iter && Array.isArray(r.checks) && !r.error && typeof r.head_sha === "string" && r.head_sha.length > 0;
+    } catch { return false; }
+  };
+  // Retiring a reproduction is safe while its task's lane is not being worked on: it is between iterations ('checking'), or
+  // its iteration is finished and waiting to be recorded (the record is what a reproduction with no container receipt blocks).
+  // An 'attesting' lane may have a reviewer reading the old prompt, a 'running' one has an executor, so neither qualifies.
+  const reproRetirementOpen = (task, s) => {
+    const lanes = s.lanes.filter((l) => l.task_id === task.id && LANE_ACTIVE.has(l.status));
+    return lanes.length > 0 && lanes.every((l) => l.status === "checking" || laneFinishedUnrecorded(l));
+  };
+
+  // relax(task, s): true when this call may go ahead although the wave is open or a lane of the task is active
+  function decisionTask(params, already, relax = null) {
     H.requireString(params.reason, "reason", { max: 2000 });
     H.requireString(params.decision_ref, "decision_ref", { max: 500 });
     H.requireInt(params.expected_revision, "expected_revision", { min: 0 });
@@ -7292,14 +7543,14 @@ export function registerImplTools(tools, H) {
     if (existing) return { existing };
     if (s.revision !== params.expected_revision) throw new ToolError("tracker revision changed; reload impl_status");
     const wave = curWave(s);
-    if ((wave && !wave.gate) || s.lanes.some((lane) => lane.task_id === task.id && LANE_ACTIVE.has(lane.status))) {
+    if (((wave && !wave.gate) || s.lanes.some((lane) => lane.task_id === task.id && LANE_ACTIVE.has(lane.status))) && !relax?.(task, s)) {
       throw new ToolError("finish the active wave before changing this task's checks or write permissions");
     }
     return { s, task };
   }
 
   tools.disposition_repro = {
-    description: "Retire a stored reproduction or supersede it with one verified on its original reviewed source.",
+    description: "Retire a stored reproduction or supersede it with one verified on its original reviewed source. Allowed while the task has no lane at work: its lane is between iterations ('checking'), or its iteration has finished and is not recorded yet (the record is blocked by a reproduction that has no container receipt; retiring it lets the record go through, with the runner's result, its digest and its failing rows unchanged, and no claim asked for the retired reproduction). Refused while a lane runs its executor or is attesting, and while the wave is open for a task with no such lane.",
     schema: {
       type: "object",
       required: [...Object.keys(decisionFields), "repro_id"],
@@ -7309,7 +7560,7 @@ export function registerImplTools(tools, H) {
       const sameDecision = (task) => task.repros?.find((r) => r.id === params.repro_id &&
         r.retirement?.decision_ref === params.decision_ref && r.retirement?.reason === params.reason &&
         r.retirement?.successor_id === params.successor_id);
-      const { s, task, existing } = decisionTask(params, sameDecision);
+      const { s, task, existing } = decisionTask(params, sameDecision, reproRetirementOpen);
       if (existing) return { repro_id: existing.id, retirement: existing.retirement };
       const repro = task.repros?.find((r) => r.id === params.repro_id);
       if (!repro || !["proposed", "verified"].includes(repro.status)) throw new ToolError("retirement requires an active reproduction");

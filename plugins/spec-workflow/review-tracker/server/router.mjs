@@ -17,11 +17,11 @@ import { fileURLToPath } from "node:url";
 import { jevAvailability } from "./jev.mjs";
 import { effortError } from "./prompts.mjs";
 import {
-  ALLOW, ANSWERS_SCHEMA, FACTS_SCHEMA, FIXED_SCHEMA, LEVELS, MENU_SCHEMA, MODES, POINTS, REVIEW_POINTS, ROUTING_POLICY, STAKES_CLIP, STATE_SCHEMAS, STEP_CLIP, TIERS, VENDORS,
-  errorPath, show, validate,
+  ALLOW, ANSWERS_SCHEMA, FACTS_SCHEMA, FIXED_SCHEMA, LEVELS, MENU_SCHEMA, MODES, POINTS, REVIEW_POINTS, ROUTING_POLICIES, ROUTING_POLICY, ROUTING_POLICY_V1, ROUTING_POLICY_V2,
+  STAKES_CLIP, STATE_SCHEMAS, STEP_CLIP, TIERS, VENDORS, errorPath, policyFor, policyVersionFor, show, validate,
 } from "./router-schema.mjs";
 
-export { MODES, ROUTING_POLICY, TIERS };
+export { MODES, ROUTING_POLICIES, ROUTING_POLICY, ROUTING_POLICY_V1, ROUTING_POLICY_V2, TIERS, policyFor, policyVersionFor };
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REQUEST_PATH = path.join(HERE, "router-request.mjs");
@@ -298,19 +298,29 @@ export function applyGuards({ tier, point, role, facts = {}, answers = null, pol
   } else {
     const stakes = answers?.touches_stakes?.noul;
     const why = [];
-    if (facts.protected === true) why.push("protected path");
-    if (typeof stakes === "number" && stakes >= p.stakes_floor) why.push(`touches_stakes ${stakes} >= ${p.stakes_floor}`);
-    if (why.length) raise(kind === "attester" ? "high" : "standard", "floor", why.join(" and "));
+    // a protected path alone floors an attester at high and an executor at standard, in every version. A stakes-only floor is
+    // `stakes_floor` for both in v1 (the attester at high); a version that names `stakes_floor_executor` / `stakes_floor_attester`
+    // sets each separately, and `stakes_high_attester` is where an attester's stakes-only floor goes from standard to high
+    const floorAt = (kind === "attester" ? p.stakes_floor_attester : p.stakes_floor_executor) ?? p.stakes_floor;
+    let to = null;
+    const lift = (tier) => { if (to === null || tierIdx(tier) > tierIdx(to)) to = tier; };
+    if (facts.protected === true) { why.push("protected path"); lift(kind === "attester" ? "high" : "standard"); }
+    if (typeof stakes === "number" && stakes >= floorAt) {
+      const split = kind === "attester" && typeof p.stakes_high_attester === "number";
+      why.push(split ? `touches_stakes ${stakes} >= ${floorAt} (high from ${p.stakes_high_attester})` : `touches_stakes ${stakes} >= ${floorAt}`);
+      lift(kind === "attester" && !(split && stakes < p.stakes_high_attester) ? "high" : "standard");
+    }
+    if (to !== null) raise(to, "floor", why.join(" and "));
   }
   return { tier: t, guards };
 }
 
 // The rules-only arm (D15): reads only validated `facts` and the decision's point, role and the run's ceiling, so it is the same
 // whatever Jev answered. quick, standard, high, or "fixed" (the run's fixed settings, never changed by a guard).
-export function rulesOnlyTier(facts, { point, role, ceiling = null } = {}) {
+export function rulesOnlyTier(facts, { point, role, ceiling = null, policy = ROUTING_POLICY } = {}) {
   const base = facts.tests_docs_only === true ? "quick" : Number.isInteger(facts.changed_lines) && facts.changed_lines <= 50 ? "standard" : "fixed";
   if (base === "fixed") return "fixed";
-  return applyGuards({ tier: base, point, role, facts, answers: null, ceiling }).tier;
+  return applyGuards({ tier: base, point, role, facts, answers: null, policy, ceiling }).tier;
 }
 
 // attests <ids>: the one formatter of that fixed reason (IC-8); ids ascending, numbers inside an id compared as numbers.
@@ -343,8 +353,8 @@ function route({ answers, facts, menu, ceiling, policy, point, role, fixedChoice
   return { trace, routed: { vendor: v.vendor, model: e.model, effort: e.effort, tier: g.tier } };
 }
 
-function rulesOnlyPick({ facts, menu, ceiling, point, role, fixedChoice }) {
-  const tier = rulesOnlyTier(facts, { point, role, ceiling });
+function rulesOnlyPick({ facts, menu, ceiling, point, role, fixedChoice, policy }) {
+  const tier = rulesOnlyTier(facts, { point, role, ceiling, policy });
   if (tier === "fixed") return { tier, model: fixedChoice.model, effort: fixedChoice.effort };
   const v = pickVendor({ point, tier, facts, menu, fixed: fixedChoice });
   const e = entryOf(menu, v.vendor, tier);
@@ -449,6 +459,17 @@ function withFallback(d, reason, ctx, extra = {}) {
   return out;
 }
 
+// The policy a run decides under: the `policy_version` its saved routing (the `mode` of a request is that object, or a bare mode
+// string) names. A run that saved none is v1, as is one whose saved name no version has: it never reads a policy it was not
+// created under, and a decision records the version it used, so replay finds the same constants.
+function policyOfMode(mode) {
+  try {
+    return (isObj(mode) ? policyFor(mode.policy_version) : null) ?? ROUTING_POLICY;
+  } catch {
+    return ROUTING_POLICY;
+  }
+}
+
 // Request: {state, facts, menu, ceiling, fixed, mode, point, role} plus identifiers recorded on the decision ({id, lane, task_id,
 // iteration, cycle}). `mode` is the run's saved mode (a string or {mode, mode_reason}); effectiveMode decides what applies now.
 // Returns null when that is `off`, else a decision (PD-4). Never throws. Precedence, from the validated copies alone:
@@ -526,15 +547,17 @@ function decideInner(req, eff, seen) {
     else if (Number.isInteger(v)) extra[k] = v;
   }
   const laneIn = g("lane");
-  const d = skeleton({ id: idOf(g("id")), point, lane: typeof laneIn === "string" ? laneIn.slice(0, 200) : null, extra, mode: eff.mode, state, facts, fixedChoice, policy: ROUTING_POLICY });
+  const policy = policyOfMode(g("mode"));
+  seen.policy = policy;
+  const d = skeleton({ id: idOf(g("id")), point, lane: typeof laneIn === "string" ? laneIn.slice(0, 200) : null, extra, mode: eff.mode, state, facts, fixedChoice, policy });
   const ctx = { menu };
 
   if (typeof facts.fixed_reason === "string" && facts.fixed_reason) return { ...d, fixed: facts.fixed_reason, rules_only: null };
   if (errors.length) return withFallback(d, "invalid input", ctx, { invalid_field: errorPath(errors[0]) });
 
   const ceilingOk = ceiling;
-  d.rules_only = rulesOnlyPick({ facts, menu, ceiling: ceilingOk, point, role, fixedChoice });
-  const res = requestAnswers(state, ROUTING_POLICY);
+  d.rules_only = rulesOnlyPick({ facts, menu, ceiling: ceilingOk, point, role, fixedChoice, policy });
+  const res = requestAnswers(state, policy);
   d.latency_ms = res.latency_ms;
   if (!res.ok) return withFallback(d, res.reason, ctx, res.detail ? { error_detail: res.detail } : {});
   d.jev_model = res.model;
@@ -542,7 +565,7 @@ function decideInner(req, eff, seen) {
   const av = validateAnswers(res.answers);
   if (!av.ok) return withFallback(d, "invalid answer", ctx, { answers_received: res.answers ?? null, error_detail: av.errors[0] });
   d.answers = av.value;
-  const r = route({ answers: av.value, facts, menu, ceiling: ceilingOk, policy: ROUTING_POLICY, point, role, fixedChoice });
+  const r = route({ answers: av.value, facts, menu, ceiling: ceilingOk, policy, point, role, fixedChoice });
   d.trace = r.trace;
   d.routed = r.routed;
   if (r.fallback) return withFallback(d, r.fallback, ctx);
@@ -555,12 +578,12 @@ function lastResort(seen, eff, err) {
   try {
     const fixedChoice = seen.fixedChoice ?? { vendor: null, model: null, effort: null, tier: null };
     const facts = seen.facts ?? { ...SAFE_FACTS };
-    const d = skeleton({ id: idOf(), point: seen.point ?? null, lane: null, extra: {}, mode: eff.mode, state: null, facts, fixedChoice, policy: ROUTING_POLICY });
+    const d = skeleton({ id: idOf(), point: seen.point ?? null, lane: null, extra: {}, mode: eff.mode, state: null, facts, fixedChoice, policy: seen.policy ?? ROUTING_POLICY });
     if (typeof facts.fixed_reason === "string" && facts.fixed_reason) return { ...d, fixed: facts.fixed_reason, rules_only: null };
     return withFallback(d, "error", { menu: seen.menu ?? null }, { error_detail: errText(err) });
   } catch {
     const none = { vendor: null, model: null, effort: null, tier: null };
-    return { id: `d-${crypto.randomUUID()}`, point: null, lane: null, mode: eff?.mode ?? null, state: null, state_sha256: null, facts: { ...SAFE_FACTS }, qset: ROUTING_QSET, jev_model: null, answers: null, answers_received: null, latency_ms: 0, jev_usage: null, policy_version: ROUTING_POLICY.version, trace: emptyTrace(), fixed_choice: none, routed: { ...none }, rules_only: { tier: "fixed", label: "invalid input", model: null, effort: null }, ran: { ...none }, fallback: "error" };
+    return { id: `d-${crypto.randomUUID()}`, point: null, lane: null, mode: eff?.mode ?? null, state: null, state_sha256: null, facts: { ...SAFE_FACTS }, qset: ROUTING_QSET, jev_model: null, answers: null, answers_received: null, latency_ms: 0, jev_usage: null, policy_version: (seen.policy ?? ROUTING_POLICY).version, trace: emptyTrace(), fixed_choice: none, routed: { ...none }, rules_only: { tier: "fixed", label: "invalid input", model: null, effort: null }, ran: { ...none }, fallback: "error" };
   }
 }
 
@@ -574,7 +597,7 @@ function lastResort(seen, eff, err) {
 // environmental, so the stored one is kept when nothing else fits and no latency was recorded. Any other stored reason, a
 // removed one included, is a tampered or corrupt record: UNSUPPORTED, so it differs.
 const UNSUPPORTED = Symbol("unsupported");
-function noAnswerReason(d, stored) {
+function noAnswerReason(d, stored, policy = ROUTING_POLICY) {
   if (typeof rd(d, "invalid_field") === "string" && rd(d, "invalid_field")) return "invalid input";
   const detail = rd(d, "error_detail");
   if (typeof detail === "string" && detail) {
@@ -582,7 +605,7 @@ function noAnswerReason(d, stored) {
     return typeof model === "string" && model ? "invalid answer" : "error";
   }
   const latency = rd(d, "latency_ms");
-  if (typeof latency === "number" && latency > 0 && latency === ROUTING_POLICY.timeout_ms) return "timeout";
+  if (typeof latency === "number" && latency > 0 && latency === policy.timeout_ms) return "timeout";
   if (latency === 0 && REQUESTLESS_REASONS.has(stored)) return stored;
   return UNSUPPORTED;
 }
@@ -592,13 +615,23 @@ function noAnswerReason(d, stored) {
 // `answers: null` is recomputed with routed (and ran) equal to its fixed_choice, except that a `fallback` (never a `fixed`
 // decision) to which the D7 exception applies runs the stored menu entry of facts.min_tier; a decision with fallback `invalid
 // answer` has its answers_received re-validated. A `caught` decision is recomputed by the same rule from its stored facts.
-export function replayDecision(decision, policy = ROUTING_POLICY, ctx = {}) {
+export function replayDecision(decision, policy = null, ctx = {}) {
   const fixed = validate(FIXED_SCHEMA, rd(decision, "fixed_choice"), { point: "gate" }).value ?? { vendor: null, model: null, effort: null };
   const fixedChoice = { vendor: fixed.vendor ?? null, model: fixed.model ?? null, effort: fixed.effort ?? null, tier: null };
   try {
-    return replayInner(decision, policy, ctx, fixedChoice);
+    return replayInner(decision, policy ?? policyOfDecision(decision), ctx, fixedChoice);
   } catch (err) {
     return { trace: emptyTrace(), fallback: "error", routed: copyChoice(fixedChoice), ran: copyChoice(fixedChoice), error_detail: errText(err) };
+  }
+}
+
+// The policy a stored decision was made under: the version it names, v1 for one that names none. A version no policy has is
+// replayed under v1 as well, which differs from what was stored whenever the two disagree, so it shows as a difference.
+function policyOfDecision(d) {
+  try {
+    return policyFor(rd(d, "policy_version")) ?? ROUTING_POLICY;
+  } catch {
+    return ROUTING_POLICY;
   }
 }
 
@@ -624,7 +657,8 @@ function replayInner(d, policy, ctx, fixedChoice) {
     let answers = rd(d, "answers");
     if (!answers) answers = rd(d, "answers_received");
     if (!answers) {
-      const reason = noAnswerReason(d, stored);
+      // whether a request failed is a fact of the decision, judged by the timeout of the policy it was recorded under, never by a counterfactual's
+      const reason = noAnswerReason(d, stored, policyOfDecision(d));
       out = { trace: emptyTrace(), routed: copyChoice(fixedChoice), fallback: reason === UNSUPPORTED ? null : reason, unsupported: reason === UNSUPPORTED };
     } else {
       const av = validateAnswers(answers);

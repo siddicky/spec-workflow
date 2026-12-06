@@ -124,3 +124,25 @@ test("P-9.5 Input says --verification runs only the Verification maps section an
   for (const sub of ["check", "run"]) assert.ok(commands.some(([c]) => c.includes(`verify-map.mjs ${sub} <repo>`)), `the section has a full ${sub} command`);
   assert.ok(section.includes("node ${CLAUDE_SKILL_DIR}/../../review-tracker/bin/verify-map.mjs check <repo>"));
 });
+
+test("authoring asks the repo first and holds every procedure to the proof standards", () => {
+  const section = verificationSection(read("spec-environment"));
+  for (const part of ["**Surface:**", "**Drive:**", "**Observe:**", "**Isolate:**"]) assert.ok(section.includes(part), `Survey covers ${part}`);
+  assert.match(section, /ask the operator only what the code cannot show/);
+  assert.match(section, /top three to five user-facing features/);
+  assert.match(section, /drives the real user path, never an internal setter or a test-only endpoint/);
+  assert.match(section, /checks each side effect/);
+  assert.match(section, /The procedure is never weakened to pass\./);
+  assert.match(maintainText(section), /With no `--feature`, `--maintain` covers the whole map/);
+  assert.match(maintainText(section), /it is never written here\./);
+});
+
+test("spec-flow briefs the maps and spec-ralph's QA pass runs credited features without crediting them", () => {
+  const flow = read("spec-flow");
+  assert.match(flow, /\*\*Verification maps\*\* \(stage 3\): .*verify-map\.mjs status <repo>.*never a blocker/);
+  assert.match(flow, /\*\*Verification maps after a build\.\*\*/);
+  const ralph = read("spec-ralph");
+  assert.match(ralph, /verify-map\.mjs run <repo> --feature <id> --rev <merged head>/);
+  assert.match(ralph, /A build never edits, approves or credits a map \(no `--approve`\), and never writes one\./);
+  assert.match(ralph, /`product_defect` is a bug and goes back to routing/);
+});

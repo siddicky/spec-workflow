@@ -1,0 +1,445 @@
+{
+  "date": "2026-12-05",
+  "qset": "routing-v1",
+  "policy_version": "routing-policy-v2",
+  "model": "jev-1.13.0",
+  "fake": false,
+  "labels": "derived",
+  "labels_note": "Labels are derived by rule (PD-9) from each iteration's own attestation verdict and diffstat. They are not operator labels.",
+  "items": 31,
+  "routed": 31,
+  "unrouted": 0,
+  "unrouted_reasons": {},
+  "tier_agreement": "18/31",
+  "tier_agreement_rate": 0.581,
+  "confusion": {
+    "quick": {
+      "quick": 0,
+      "standard": 1,
+      "high": 2
+    },
+    "standard": {
+      "quick": 0,
+      "standard": 3,
+      "high": 6
+    },
+    "high": {
+      "quick": 0,
+      "standard": 4,
+      "high": 15
+    }
+  },
+  "quick_before_defect": 0,
+  "label_counts": {
+    "high": 19,
+    "standard": 9,
+    "quick": 3
+  },
+  "routed_tier_counts": {
+    "standard": 8,
+    "high": 23
+  },
+  "fixture": {
+    "sources": [
+      {
+        "tracker_sha256": "4a5e1b407a3e99312d626d6c4947ecba213ba7140c8a5f26f59bbf21c28e0716",
+        "run_id": "i-f6a74b88-186e-4261-acd0-73e192ce6db4",
+        "repo_head": "5e79fd3e32f8a00411d2ddc48e2817eb7fee7abd",
+        "iterations": 23,
+        "included": 18,
+        "unattested": 5,
+        "missing_commits": 0
+      },
+      {
+        "tracker_sha256": "4860dd038689e892ca39baa9b07951021f428d8cc831b483815d753fac1f8579",
+        "run_id": "i-9599be8c-32a6-4a75-b648-95511ad96ac6",
+        "repo_head": "8bb8d67a7eb40d0842558f45c149e96faa02fa32",
+        "iterations": 14,
+        "included": 13,
+        "unattested": 1,
+        "missing_commits": 0
+      }
+    ]
+  },
+  "live_calls": 0,
+  "cache_hits": 31,
+  "usage_all_requests": {
+    "input_tokens": 60641,
+    "output_tokens": 2418
+  },
+  "ms": 1,
+  "rows": [
+    {
+      "item": "4a5e1b40/L-1#1 (T-9)",
+      "task_id": "T-9",
+      "lane": "L-1",
+      "iter": 1,
+      "label": "high",
+      "verdict": "PARTIAL",
+      "routed_tier": "standard",
+      "demand": 0.7522500000000001,
+      "fallback": null,
+      "cache_key": "8eb48f769f76e73a9f4652fd137a0113a2e2a86770fc18ca9df4cfea51b0bac2"
+    },
+    {
+      "item": "4a5e1b40/L-1#2 (T-9)",
+      "task_id": "T-9",
+      "lane": "L-1",
+      "iter": 2,
+      "label": "standard",
+      "verdict": "FIXED",
+      "routed_tier": "standard",
+      "demand": 0.7550000000000001,
+      "fallback": null,
+      "cache_key": "3cf002bd7d5edd47dc369def717a01d8d8c36371d1311ada189224a00a347914"
+    },
+    {
+      "item": "4a5e1b40/L-2#1 (T-10)",
+      "task_id": "T-10",
+      "lane": "L-2",
+      "iter": 1,
+      "label": "high",
+      "verdict": "PARTIAL",
+      "routed_tier": "standard",
+      "demand": 0.641875,
+      "fallback": null,
+      "cache_key": "accd33697309ffb6a43b560011b56e448e655617594a88f81fb6e1a402b18361"
+    },
+    {
+      "item": "4a5e1b40/L-2#2 (T-10)",
+      "task_id": "T-10",
+      "lane": "L-2",
+      "iter": 2,
+      "label": "standard",
+      "verdict": "FIXED",
+      "routed_tier": "standard",
+      "demand": 0.651625,
+      "fallback": null,
+      "cache_key": "f71979417a8d8211f79b93535f8e415cbbed09cf8069a77a068830ba08b91370"
+    },
+    {
+      "item": "4a5e1b40/L-3#1 (T-6)",
+      "task_id": "T-6",
+      "lane": "L-3",
+      "iter": 1,
+      "label": "high",
+      "verdict": "NOT-FIXED",
+      "routed_tier": "high",
+      "demand": 0.9812500000000001,
+      "fallback": null,
+      "cache_key": "cfbc64565c0cf27de1b1b744f53cf32c5bfd97e5eb1703605866e741c8e08da2"
+    },
+    {
+      "item": "4a5e1b40/L-3#2 (T-6)",
+      "task_id": "T-6",
+      "lane": "L-3",
+      "iter": 2,
+      "label": "standard",
+      "verdict": "FIXED",
+      "routed_tier": "high",
+      "demand": 0.969875,
+      "fallback": null,
+      "cache_key": "004e8c6f6168f3f048f2ae63a6ba5edf7aeddea084dea7efc49575ea8561d1c5"
+    },
+    {
+      "item": "4a5e1b40/L-4#2 (T-7)",
+      "task_id": "T-7",
+      "lane": "L-4",
+      "iter": 2,
+      "label": "high",
+      "verdict": "NOT-FIXED",
+      "routed_tier": "high",
+      "demand": 0.9329999999999999,
+      "fallback": null,
+      "cache_key": "e410c652be541d3ee157561e96b2063ffbd742d650d819876136a42f14267db8"
+    },
+    {
+      "item": "4a5e1b40/L-4#3 (T-7)",
+      "task_id": "T-7",
+      "lane": "L-4",
+      "iter": 3,
+      "label": "standard",
+      "verdict": "FIXED",
+      "routed_tier": "high",
+      "demand": 0.9415000000000001,
+      "fallback": null,
+      "cache_key": "d813b330c3a73de3782c5809c2efd9fbd427aa18e0c659d182beaf83ef723f9b"
+    },
+    {
+      "item": "4a5e1b40/L-5#1 (T-11)",
+      "task_id": "T-11",
+      "lane": "L-5",
+      "iter": 1,
+      "label": "high",
+      "verdict": "NOT-FIXED",
+      "routed_tier": "standard",
+      "demand": 0.682,
+      "fallback": null,
+      "cache_key": "1a960cc6b7eb90055e9d06fe350409c5b9709dd3d1822e59c7c9b3679232cd41"
+    },
+    {
+      "item": "4a5e1b40/L-5#2 (T-11)",
+      "task_id": "T-11",
+      "lane": "L-5",
+      "iter": 2,
+      "label": "high",
+      "verdict": "NOT-FIXED",
+      "routed_tier": "standard",
+      "demand": 0.661125,
+      "fallback": null,
+      "cache_key": "0e005555366570e4df5e6d2f77a4c191185d7df426850855aecef26fb1ddbf9a"
+    },
+    {
+      "item": "4a5e1b40/L-5#3 (T-11)",
+      "task_id": "T-11",
+      "lane": "L-5",
+      "iter": 3,
+      "label": "standard",
+      "verdict": "FIXED",
+      "routed_tier": "standard",
+      "demand": 0.70725,
+      "fallback": null,
+      "cache_key": "8960174b23be8f52c0cc7e485ce3c2413a9382f2af56a1002aef1cd07339d87e"
+    },
+    {
+      "item": "4a5e1b40/L-6#4 (T-8)",
+      "task_id": "T-8",
+      "lane": "L-6",
+      "iter": 4,
+      "label": "high",
+      "verdict": "NOT-FIXED",
+      "routed_tier": "high",
+      "demand": 1.0015,
+      "fallback": null,
+      "cache_key": "195b5ffef23f5103a8eb534388831427dd2cf78f75760d9c506798315423f8a7"
+    },
+    {
+      "item": "4a5e1b40/L-7#1 (T-8)",
+      "task_id": "T-8",
+      "lane": "L-7",
+      "iter": 1,
+      "label": "high",
+      "verdict": "NOT-FIXED",
+      "routed_tier": "high",
+      "demand": 0.992625,
+      "fallback": null,
+      "cache_key": "3a7908423edc6128ee4cb166484497be073aa84c2d08a2dae6f34eba51dacd70"
+    },
+    {
+      "item": "4a5e1b40/L-7#2 (T-8)",
+      "task_id": "T-8",
+      "lane": "L-7",
+      "iter": 2,
+      "label": "standard",
+      "verdict": "FIXED",
+      "routed_tier": "high",
+      "demand": 1.0012500000000002,
+      "fallback": null,
+      "cache_key": "7c50ab5b44876632f5c053f880d52f0db370f6e12df63a699e2c2603213bc3ca"
+    },
+    {
+      "item": "4a5e1b40/L-8#1 (T-13)",
+      "task_id": "T-13",
+      "lane": "L-8",
+      "iter": 1,
+      "label": "quick",
+      "verdict": "FIXED",
+      "routed_tier": "standard",
+      "demand": 0.6831250000000001,
+      "fallback": null,
+      "cache_key": "c5f061bd7f5dc1f37a526772e299253a15b95fd5da07f4f35ac426c88943fb56"
+    },
+    {
+      "item": "4a5e1b40/L-9#1 (T-14)",
+      "task_id": "T-14",
+      "lane": "L-9",
+      "iter": 1,
+      "label": "high",
+      "verdict": "PARTIAL",
+      "routed_tier": "high",
+      "demand": 0.966875,
+      "fallback": null,
+      "cache_key": "d44261dbe0a87cda7120cd70dec509dcd8885f80c3af274eea2ea0dd5feff8ab"
+    },
+    {
+      "item": "4a5e1b40/L-9#2 (T-14)",
+      "task_id": "T-14",
+      "lane": "L-9",
+      "iter": 2,
+      "label": "standard",
+      "verdict": "FIXED",
+      "routed_tier": "high",
+      "demand": 0.9705,
+      "fallback": null,
+      "cache_key": "bb0a12731ce35200d9bb014002b754964208ae56984e7773038f6a12a11c19ce"
+    },
+    {
+      "item": "4a5e1b40/L-10#1 (T-14)",
+      "task_id": "T-14",
+      "lane": "L-10",
+      "iter": 1,
+      "label": "quick",
+      "verdict": "FIXED",
+      "routed_tier": "high",
+      "demand": 0.9602499999999999,
+      "fallback": null,
+      "cache_key": "6ed132e52b0e97019030a56cf27a66b6029e6ed709480d166960c23a8c0cc9af"
+    },
+    {
+      "item": "4860dd03/L-1#1 (T-6)",
+      "task_id": "T-6",
+      "lane": "L-1",
+      "iter": 1,
+      "label": "high",
+      "verdict": "NOT-FIXED",
+      "routed_tier": "high",
+      "demand": 1.0093750000000001,
+      "fallback": null,
+      "cache_key": "a26b447063c4b45f36edd2ff52da3fbe39ff50af8a748c43209653fed0ab2cf6"
+    },
+    {
+      "item": "4860dd03/L-1#2 (T-6)",
+      "task_id": "T-6",
+      "lane": "L-1",
+      "iter": 2,
+      "label": "high",
+      "verdict": "NOT-FIXED",
+      "routed_tier": "high",
+      "demand": 1.01025,
+      "fallback": null,
+      "cache_key": "975a4ccfe2356adaeda2f2ed98d168d0ba6be6efa35cf82c78d1506b8df7d9a2"
+    },
+    {
+      "item": "4860dd03/L-1#3 (T-6)",
+      "task_id": "T-6",
+      "lane": "L-1",
+      "iter": 3,
+      "label": "high",
+      "verdict": "NOT-FIXED",
+      "routed_tier": "high",
+      "demand": 1.008,
+      "fallback": null,
+      "cache_key": "d7bdb14d9bec1eaf88df6f469f0243f3114d0674fd662aaca6e82cbf8dbffd6a"
+    },
+    {
+      "item": "4860dd03/L-1#4 (T-6)",
+      "task_id": "T-6",
+      "lane": "L-1",
+      "iter": 4,
+      "label": "high",
+      "verdict": "NOT-FIXED",
+      "routed_tier": "high",
+      "demand": 1.0188750000000002,
+      "fallback": null,
+      "cache_key": "bce6dae6c48c2ac14ee6a7afe60e495506c73afda0f49d89da3dc9ed628d5885"
+    },
+    {
+      "item": "4860dd03/L-1#5 (T-6)",
+      "task_id": "T-6",
+      "lane": "L-1",
+      "iter": 5,
+      "label": "high",
+      "verdict": "NOT-FIXED",
+      "routed_tier": "high",
+      "demand": 1.0141250000000002,
+      "fallback": null,
+      "cache_key": "21bc7523e444f7d9718ee1033e9770a80aaafc15115c731cb3df3a36bd1d2939"
+    },
+    {
+      "item": "4860dd03/L-2#1 (T-6)",
+      "task_id": "T-6",
+      "lane": "L-2",
+      "iter": 1,
+      "label": "high",
+      "verdict": "NOT-FIXED",
+      "routed_tier": "high",
+      "demand": 1.0012500000000002,
+      "fallback": null,
+      "cache_key": "5281f09ff522127f990d630ad1d60d0765bb076b1f65cfe8e14e2aff898bc3c8"
+    },
+    {
+      "item": "4860dd03/L-2#2 (T-6)",
+      "task_id": "T-6",
+      "lane": "L-2",
+      "iter": 2,
+      "label": "high",
+      "verdict": "NOT-FIXED",
+      "routed_tier": "high",
+      "demand": 1.0116250000000002,
+      "fallback": null,
+      "cache_key": "68a7ad6fa47c2b9002be51f8a634dd1d6def38a9dd02334e37dda04f32a47cfb"
+    },
+    {
+      "item": "4860dd03/L-2#3 (T-6)",
+      "task_id": "T-6",
+      "lane": "L-2",
+      "iter": 3,
+      "label": "standard",
+      "verdict": "FIXED",
+      "routed_tier": "high",
+      "demand": 1.0116250000000002,
+      "fallback": null,
+      "cache_key": "941e7f917ec00b64fb53cab905dc81e1e0312a24c8241d577631130856437566"
+    },
+    {
+      "item": "4860dd03/L-3#2 (T-8)",
+      "task_id": "T-8",
+      "lane": "L-3",
+      "iter": 2,
+      "label": "quick",
+      "verdict": "FIXED",
+      "routed_tier": "high",
+      "demand": 0.969375,
+      "fallback": null,
+      "cache_key": "ad63f63497d705a0322b44856b26f0b0922d541f2f79588032fc304108f18791"
+    },
+    {
+      "item": "4860dd03/L-4#1 (T-7)",
+      "task_id": "T-7",
+      "lane": "L-4",
+      "iter": 1,
+      "label": "high",
+      "verdict": "NOT-FIXED",
+      "routed_tier": "high",
+      "demand": 1.004625,
+      "fallback": null,
+      "cache_key": "c5cc5cdd2ac7b2f1eb48f6d6851f037268a44b52ceb37527ddeb4da771f32df5"
+    },
+    {
+      "item": "4860dd03/L-4#2 (T-7)",
+      "task_id": "T-7",
+      "lane": "L-4",
+      "iter": 2,
+      "label": "high",
+      "verdict": "NOT-FIXED",
+      "routed_tier": "high",
+      "demand": 0.998375,
+      "fallback": null,
+      "cache_key": "4712add4d7711fb9809081fb3298d099fcc3ffff573476a7ca4ec3a10296fb19"
+    },
+    {
+      "item": "4860dd03/L-4#3 (T-7)",
+      "task_id": "T-7",
+      "lane": "L-4",
+      "iter": 3,
+      "label": "high",
+      "verdict": "NOT-FIXED",
+      "routed_tier": "high",
+      "demand": 0.9931249999999999,
+      "fallback": null,
+      "cache_key": "73cdbd72ca213d426e3c99335903dc6dc27499858948d99192569841a28d69dd"
+    },
+    {
+      "item": "4860dd03/L-4#4 (T-7)",
+      "task_id": "T-7",
+      "lane": "L-4",
+      "iter": 4,
+      "label": "standard",
+      "verdict": "FIXED",
+      "routed_tier": "high",
+      "demand": 0.997875,
+      "fallback": null,
+      "cache_key": "7cc9e971e6e9c924294108877b383600148fca264f92dba6f0aafbf60d1990e7"
+    }
+  ]
+}
