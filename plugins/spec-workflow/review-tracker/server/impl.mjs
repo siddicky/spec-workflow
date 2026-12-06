@@ -1868,14 +1868,15 @@ export function registerImplTools(tools, H) {
   // `blocked` (the check ran and failed: a non-zero exit, the expected line absent, a runner that ran no test, a timeout) is
   // a container failure; no such receipt, a receipt of another recipe, or any other outcome is refused as before. A refusal
   // wins over a failure, so a claim that still needs a manual check never turns into a failed iteration.
-  // -> { evidence } when every claim is proven, or { failures: [{ claim, service, argv, exit_code, reason, image, evidence_id }] }
+  // -> { evidence } when every claim is proven, or { failures: [{ claim, service, argv, exit_code, reason, image, evidence_id }],
+  //    evidence? } where evidence holds the receipts of the claims that were proven beside the failures
   const laneRuntimeVerdict = (s, target, claims) => {
     claims = needsReceipt(s, withoutFinalManual(s, claims));
     if (!s.runtime || !claims.length) return { evidence: {} };
     const current = runtimeReceiptSet(s, target, claims);
     const blocked = current.missing.filter((claim) => current.latest.get(claim)?.outcome === "blocked");
     if (!blocked.length || blocked.length !== current.missing.length) return { evidence: requireRuntimeClaims(s, target, claims) };
-    return { failures: blocked.map((claim) => {
+    return { ...(Object.keys(current.evidence).length ? { evidence: current.evidence } : {}), failures: blocked.map((claim) => {
       const receipt = current.latest.get(claim);
       const image = Object.values(receipt.images ?? {}).find((item) => item?.service === receipt.service)?.image ?? null;
       return { claim, service: receipt.service ?? null, argv: Array.isArray(receipt.argv) ? receipt.argv : [], exit_code: Number.isInteger(receipt.exit_code) ? receipt.exit_code : null, reason: receipt.reason ?? "check failed", image, evidence_id: receipt.evidence_id ?? null };
@@ -3880,7 +3881,9 @@ export function registerImplTools(tools, H) {
     const plain = bs.filter((b) => !b.unmerged);
     const out = bs.filter((b) => b.unmerged).map((b) =>
       `${b.task_id} is done but its branch has not merged: ${
-        !b.repair_task
+        s.tasks.find((t) => t.id === b.task_id)?.resolution?.kind === ACCEPTED && !b.repair_task
+          ? `it was accepted by the operator and lands in the next wave merge (${mergeOnlyCall(s)} opens a merge-only wave for it)`
+          : !b.repair_task
           ? `no repair task (it failed to merge without a conflict: see the wave merge's errors); every wave merge retries it, and ${mergeOnlyCall(s)} opens a merge-only wave for that`
           : `waits on ${b.repair_task} (${b.repair_status === "done" ? "done, its branch has not merged" : b.repair_status})`
       }`,
@@ -4405,8 +4408,11 @@ export function registerImplTools(tools, H) {
             ...(blockerIds.length ? [`Propose the blockers as candidates (route_wave with ${blockerIds.join(", ")}) or settle them, then route again.`] : []),
             ...(merging.length
               ? [
-                  `${merging.join(", ")}: done, but the branch has not merged and no repair task is open (it failed to merge without a conflict: see the last wave merge's errors).`,
-                  ...(retry.length ? [`Fix the cause, then ${mergeOnlyCall(s)} opens a merge-only wave whose merge retries ${laneList(retry)}.`] : []),
+                  ...(retry.some((l) => l.accepted) ? [`${laneList(retry.filter((l) => l.accepted))}: accepted by the operator; ${mergeOnlyCall(s)} opens a merge-only wave whose merge lands it.`] : []),
+                  ...(retry.some((l) => !l.accepted) ? [
+                    `${merging.join(", ")}: done, but the branch has not merged and no repair task is open (it failed to merge without a conflict: see the last wave merge's errors).`,
+                    `Fix the cause, then ${mergeOnlyCall(s)} opens a merge-only wave whose merge retries ${laneList(retry.filter((l) => !l.accepted))}.`,
+                  ] : []),
                 ]
               : []),
           ].join(" "),
@@ -5494,6 +5500,7 @@ export function registerImplTools(tools, H) {
       if (r.all_passed === true && !failing.length && emptyDiff) {
         lane.status = "returned";
         task.status = "returned";
+        task.last_branch = lane.branch;
         const why = `empty diff: the step may already be on base; \`resolve_task ${task.id} on_base\` if so, or re-plan`;
         note(task, s.wave, `lane ${lane.id} iteration ${r.iter}: ${why}`);
         next = `returned to routing (${why})`;
@@ -5503,6 +5510,7 @@ export function registerImplTools(tools, H) {
       } else if (emptyDiff && lastEmpty) {
         lane.status = "returned";
         task.status = "returned";
+        task.last_branch = lane.branch;
         const why = "the executor produced no change twice";
         note(task, s.wave, `lane ${lane.id} iterations ${r.iter - 1} and ${r.iter}: ${why}; failing: ${failing.map((f) => f.ac ?? f.cmd).join(", ")}`);
         next = `returned to routing (${why}; re-plan the step, or resolve_task ${task.id} if the failing check is not this step's)`;
@@ -5993,7 +6001,9 @@ export function registerImplTools(tools, H) {
       const unassigned = wave.task_ids.filter((id) => !s.lanes.some((l) => l.task_id === id && l.wave === wave.n) && taskOf(s, id).status !== "skipped" && taskOf(s, id).status !== "done");
       if (unassigned.length) throw new ToolError(`picked tasks without a lane: ${unassigned.join(", ")} — assign_lane_iteration them first`);
       const held = heldBranches(s);
-      const lanes = mergeOrder(s, mergeable(s)).map((l) => ({ id: l.id, task_id: l.task_id, branch: l.branch, ...(multi(s) ? { repo: laneRepo(s, l) } : {}) }));
+      const moved = mergeable(s).filter((l) => l.accepted).map((l) => ({ l, tip: git(repoPath(s, laneRepo(s, l) ?? undefined), ["rev-parse", "--verify", "-q", `refs/heads/${l.branch}^{commit}`], { allowFail: true }) })).filter(({ l, tip }) => tip !== l.accepted_head);
+      if (moved.length) throw new ToolError(`accepted lane(s) moved since the operator accepted them: ${moved.map(({ l, tip }) => `${l.id} branch ${l.branch} is at ${tip ?? "(missing)"}, accepted_head ${l.accepted_head}`).join("; ")} — reset the branch to its accepted_head, then assign_wave_merge again`);
+      const lanes = mergeOrder(s, mergeable(s)).map((l) => ({ id: l.id, task_id: l.task_id, branch: l.branch, ...(l.accepted ? { sha: l.accepted_head } : {}), ...(multi(s) ? { repo: laneRepo(s, l) } : {}) }));
       const dir = wave.verification_attempts?.length ? od(s, "waves", `w${wave.n}`, `verification-${wave.verification_attempts.length + 1}`) : od(s, "waves", `w${wave.n}`);
       fs.mkdirSync(dir, { recursive: true });
       // An AC's merge check runs only once the steps that deliver it have landed. Before that it is
@@ -7123,11 +7133,18 @@ export function registerImplTools(tools, H) {
       ? `${rc} — route_wave with returned/merge/verification/gate tasks and the pending plan tasks (and any new proposals); repair tasks go first, a task waits until its depends_on have landed (done and merged, or resolved)${late ? `; its merge also verifies the run (${late})` : ""}`
       : null;
     // a branch that failed to merge without a conflict has no task to route: name the call that retries it
-    if (retry.length)
+    if (retry.length) {
+      const accepted = retry.filter((l) => l.accepted);
+      const failed = retry.filter((l) => !l.accepted);
+      const why = [
+        ...(accepted.length ? [`lands ${laneList(accepted)} (accepted by the operator at ${accepted.map((l) => String(l.accepted_head).slice(0, 10)).join(", ")}: it lands in the next merge)`] : []),
+        ...(failed.length ? [`retries ${laneList(failed)} (failed to merge without a conflict: fix the cause from the last wave merge's errors first)`] : []),
+      ].join(" and ");
       return [
-        `${mergeOnlyCall(s)} opens a merge-only wave whose merge retries ${laneList(retry)} (failed to merge without a conflict: fix the cause from the last wave merge's errors first)${ew?.verify ? `; no task is open, so it also verifies the resolved tasks (${ew.verify})` : "; routing ready tasks instead also retries it in their wave merge"}`,
+        `${mergeOnlyCall(s)} opens a merge-only wave whose merge ${why}${ew?.verify ? `; no task is open, so it also verifies the resolved tasks (${ew.verify})` : `; routing ready tasks instead also ${failed.length ? "retries" : "lands"} it in their wave merge`}`,
         ...(routeHint ? [routeHint] : []),
       ];
+    }
     // every task resolved or done, but something changed after the latest merge: only a wave without lanes can verify that
     if (ew?.verify) return [verifyHint(ew)];
     if (routeHint) return [routeHint];
@@ -7720,17 +7737,109 @@ export function registerImplTools(tools, H) {
     },
   };
 
+  const ACCEPTED = "accepted";
+  const acceptedLane = (s, task) => {
+    if (task.status === "returned") {
+      const latest = s.lanes.findLast((l) => l.task_id === task.id) ?? null;
+      return latest && task.last_branch === latest.branch ? latest : null;
+    }
+    if (task.status === "active") return s.lanes.findLast((l) => l.task_id === task.id && l.status === "interrupted") ?? null;
+    return null;
+  };
+  const hostFailure = (c) => (c.non_run ? `ran no tests (${c.non_run})` : c.acceptance_valid === false ? c.acceptance_reason ?? "not accepted" : `exit ${c.exit}`);
+
+  function acceptTask(s, task, reason) {
+    if (task.status === "done" || task.status === "skipped") throw new ToolError(`${task.id} is already ${task.status}${task.resolution ? ` (${task.resolution.kind})` : ""}`);
+    const busy = s.lanes.find((l) => l.task_id === task.id && ["running", "checking", "attesting"].includes(l.status));
+    if (busy) throw new ToolError(`${task.id} has lane ${busy.id} in flight (${busy.status}) — reset_lane ${busy.id} first, then resolve_task accepted`);
+    const lane = acceptedLane(s, task);
+    const row = lane?.history.findLast((h) => h.head_sha) ?? null;
+    if (!lane || !row) throw new ToolError(`${task.id} has no lane iteration to accept (accepted needs a returned task, or an active one whose lane is interrupted, with a recorded iteration)`);
+    if (row.head_sha !== lane.last_head_sha) throw new ToolError(`lane ${lane.id}: the recorded iteration's head ${row.head_sha} is not the lane's last head ${lane.last_head_sha}`);
+    let result;
+    try { result = JSON.parse(fs.readFileSync(row.result_path, "utf8")); }
+    catch (err) { throw new ToolError(`lane ${lane.id}: the recorded result ${row.result_path} cannot be read (${err.message}); re-run the lane`); }
+    if (sha256(JSON.stringify(result)) !== row.result_sha256) throw new ToolError(`lane ${lane.id}: ${row.result_path} does not match the recorded result_sha256 ${row.result_sha256}; re-run the lane`);
+    const tip = git(repoPath(s, laneRepo(s, lane) ?? undefined), ["rev-parse", "--verify", "-q", `refs/heads/${lane.branch}^{commit}`], { allowFail: true });
+    if (tip !== lane.last_head_sha) throw new ToolError(`lane ${lane.id}: branch ${lane.branch} is at ${tip ?? "(missing)"}, not the recorded head ${lane.last_head_sha}; re-run the lane`);
+    const checks = Array.isArray(result.checks) ? result.checks : [];
+    const red = checks.find((c) => !c.repro && !checkOk(c));
+    if (red) throw new ToolError(`lane ${lane.id}: the recorded iteration's check \`${red.cmd}\`${red.ac ? ` (${red.ac})` : ""} failed: ${hostFailure(red)}`);
+    const tamper = (row.failing ?? []).find((f) => f.path);
+    if (tamper) throw new ToolError(`lane ${lane.id}: the recorded iteration changed ${tamper.path} (${tamper.reason ?? "tamper stop"})`);
+    const reproIds = new Set((task.repros ?? []).map((r) => r.id));
+    const containerFailed = new Set((row.container_failures ?? []).map((f) => f.claim));
+    const foreign = [...containerFailed].find((claim) => !reproIds.has(claim));
+    if (foreign) throw new ToolError(`lane ${lane.id}: the recorded iteration failed ${foreign} in the container`);
+    const hostRedRepro = checks.find((c) => c.repro && !checkOk(c));
+    if (s.runtime && hostRedRepro)
+      throw new ToolError(`lane ${lane.id}: reproduction ${hostRedRepro.repro} failed on the host in the recorded iteration (${hostFailure(hostRedRepro)}), so its container checks never ran; re-run the lane`);
+    const receiptOk = (claim) => {
+      const id = row.runtime_evidence?.[claim];
+      const receipt = id ? H.runtimeStore.evidence(s.run_id, id) : null;
+      return receipt?.outcome === "verified" && receipt.claim === claim;
+    };
+    const kept = (rep) => {
+      const host = checks.find((c) => c.repro === rep.id);
+      return rep.status === "verified" && rep.passed?.lane === lane.id && rep.passed?.head_sha === lane.last_head_sha &&
+        !!host && checkOk(host) && (!s.runtime || (receiptOk(rep.id) && !containerFailed.has(rep.id)));
+    };
+    const converting = (task.repros ?? []).filter((r) => ["proposed", "verified"].includes(r.status) && !kept(r));
+    if (s.runtime) {
+      const gone = new Set(converting.map((r) => r.id));
+      const view = { ...task, repros: (task.repros ?? []).map((r) => (gone.has(r.id) ? { ...r, status: "retired" } : r)) };
+      const unproven = needsReceipt(s, withoutFinalManual(s, laneRuntimeClaims(s, view, checks))).filter((claim) => !receiptOk(claim));
+      if (unproven.length) throw new ToolError(`lane ${lane.id}: the recorded iteration holds no verified container receipt for ${unproven.join(", ")}; re-run the lane`);
+    }
+
+    const at = H.nowIso();
+    lane.status = "done";
+    lane.accepted = true;
+    lane.accepted_head = lane.last_head_sha;
+    task.status = "done";
+    const seq = stamp(s, { kind: "task_resolved", task: task.id, what: `${task.id} was accepted by the operator at ${lane.last_head_sha.slice(0, 10)}` });
+    task.resolution = { kind: ACCEPTED, reason, at, seq, head_sha: lane.last_head_sha, lane: lane.id };
+    task.history.push({ ts: at, wave: s.wave, ...task.resolution });
+    addRegressionChecks(s, task, s.wave);
+    const notes = [];
+    for (const rep of converting) {
+      rep.retirement = { prior_status: rep.status, reason: `accepted: ${reason}`, decision_ref: "resolve_task accepted", at };
+      rep.status = "retired";
+      task.repro_notes ??= [];
+      const id = `N-${1 + Math.max(0, ...task.repro_notes.map((n) => Number(String(n.id).slice(2)) || 0))}`;
+      const entry = {
+        id, from_repro: rep.id, from_lane: rep.from_lane, from_iter: rep.from_iter, by: rep.by, reviewed_sha: rep.reviewed_sha,
+        behaviour: rep.behaviour, why: `open when the operator accepted ${task.id}: ${reason}`,
+        ...(rep.file ? { file: rep.file } : {}), ...(rep.content_file ? { content_file: rep.content_file } : {}), filed_at: at,
+      };
+      task.repro_notes.push(entry);
+      notes.push(entry);
+    }
+    note(task, s.wave, `accepted by the operator at ${lane.last_head_sha.slice(0, 10)} (lane ${lane.id}): ${reason}${notes.length ? `; filed as notes: ${notes.map((n) => `${n.from_repro} -> ${n.id}`).join(", ")}` : ""}`);
+    H.pushEvent(s, `task ${task.id} accepted by the operator: lane ${lane.id} lands ${lane.last_head_sha.slice(0, 10)} in the next merge`);
+    H.saveRun(s);
+    return {
+      task_id: task.id,
+      status: task.status,
+      resolution: task.resolution,
+      lane_id: lane.id,
+      kept_repros: (task.repros ?? []).filter((r) => r.status === "verified" && r.passed?.lane === lane.id).map((r) => r.id),
+      filed: notes.map((n) => ({ id: n.id, from_repro: n.from_repro, why: n.why })),
+      note: `${lane.id} (${lane.branch} at ${lane.last_head_sha.slice(0, 10)}) was accepted by the operator and lands in the next wave merge (impl_status next[] names the call)`,
+    };
+  }
+
   tools.resolve_task = {
     description:
-      "Close a task without running (or finishing) a lane, handing everything it holds over in the same call: resolution landed_by (by_task, which must be done, delivered it), superseded_by (by_task, open or done, replaces it), on_base (the step was already on the base, e.g. after an 'empty diff' return) or waived (dropped on purpose). The task becomes 'skipped' and keeps only a record: resolution {kind, by_task, reason, at, seq, handed, held_by}. landed_by / superseded_by: by_task takes over the task's acceptance checks (they are its own from now on: its lane runs them, and every merge once it is done; one command is one check, and when by_task already holds the same command as a baseline-delta check the ordinary exit-zero check replaces it), its gate findings (by_task is their single owner), the ACs whose merge check waited on the task (it stays deferred while by_task is open) and its dependents (they depend on by_task now). by_task must not be closed itself (the refusal names the task that carries its work now). If by_task depended on the task, that dependency is dropped; if it waits on the task through other tasks, the call is refused naming the cycle (close those in favour of by_task first). on_base: the acceptance checks become the run's (every merge runs them and they must pass), each finding is unowned with a claim the next gate must attest, dependents are released. waived: the acceptance checks are dropped (listed in impl_status.waived_checks and the report), each finding is unowned (the gate makes a new task if it is still unresolved), dependents are released. A merge-conflict task also answers for a held-back branch: closing it retires that branch (never merged), and the done task the branch belonged to is closed with it in the same way (closed_with_it), so its checks, findings and dependents go where the repair's went. Every resolution counts as a change no merge has run with yet: `complete` is refused until the next merge (impl_status.unverified). Allowed on pending and returned tasks, and on an active task whose lane is 'interrupted' (that lane is retired as 'returned'). Refuses done/skipped tasks and an active task whose lane is running, between iterations ('checking') or awaiting attestation: reset_lane that lane first (a running lane becomes interrupted; a checking or attesting lane is returned to routing with its task), then resolve_task. Returns handed {to, checks, findings, acs, dependents, dropped_dependencies?, closed_with_it?, retired_branches?} and still_deferred_merge_checks.",
+      "Close a task without running (or finishing) a lane, handing everything it holds over in the same call: resolution landed_by (by_task, which must be done, delivered it), superseded_by (by_task, open or done, replaces it), on_base (the step was already on the base, e.g. after an 'empty diff' return) or waived (dropped on purpose). The task becomes 'skipped' and keeps only a record: resolution {kind, by_task, reason, at, seq, handed, held_by}. landed_by / superseded_by: by_task takes over the task's acceptance checks (they are its own from now on: its lane runs them, and every merge once it is done; one command is one check, and when by_task already holds the same command as a baseline-delta check the ordinary exit-zero check replaces it), its gate findings (by_task is their single owner), the ACs whose merge check waited on the task (it stays deferred while by_task is open) and its dependents (they depend on by_task now). by_task must not be closed itself (the refusal names the task that carries its work now). If by_task depended on the task, that dependency is dropped; if it waits on the task through other tasks, the call is refused naming the cycle (close those in favour of by_task first). on_base: the acceptance checks become the run's (every merge runs them and they must pass), each finding is unowned with a claim the next gate must attest, dependents are released. waived: the acceptance checks are dropped (listed in impl_status.waived_checks and the report), each finding is unowned (the gate makes a new task if it is still unresolved), dependents are released. A merge-conflict task also answers for a held-back branch: closing it retires that branch (never merged), and the done task the branch belonged to is closed with it in the same way (closed_with_it), so its checks, findings and dependents go where the repair's went. Every resolution counts as a change no merge has run with yet: `complete` is refused until the next merge (impl_status.unverified). Allowed on pending and returned tasks, and on an active task whose lane is 'interrupted' (that lane is retired as 'returned'). Refuses done/skipped tasks and an active task whose lane is running, between iterations ('checking') or awaiting attestation: reset_lane that lane first (a running lane becomes interrupted; a checking or attesting lane is returned to routing with its task), then resolve_task. Returns handed {to, checks, findings, acs, dependents, dropped_dependencies?, closed_with_it?, retired_branches?} and still_deferred_merge_checks. accepted (the operator's ruling, no by_task): the task's last recorded lane iteration lands as it is. Eligible: a returned task (its lane is its latest lane, whose branch must be task.last_branch) or an active task whose lane is 'interrupted'; everything is read from that lane's latest iteration row with a head_sha. Refused, with nothing written, when reason is empty or only spaces; the task has no such lane or the lane has no recorded iteration ('no lane iteration'); a lane of the task is running, checking or attesting (reset_lane it first); the row's head is not the lane's last head; the row's result.json does not hash to its result_sha256; the lane branch has moved from that head; a check of the row that is not a reproduction did not pass (an exit 0 that ran no tests, or a property pin VIOLATED, is a failure); the row has a tamper stop or a container failure for a claim that is not a reproduction of the task; or, on a run with runtime, a reproduction failed on the host in the row (its container checks never ran) or a claim of the row (an AC, a pin, a kept reproduction, the task-level claim) has no verified receipt in the row's runtime_evidence. On success the lane is done with accepted: true and accepted_head, the task is done with resolution {kind: accepted, reason, at, seq, head_sha, lane} (also appended to task.history), its regression checks are added; a reproduction that passed on that head on the host (and, with runtime, has a verified receipt and no container failure there) stays verified and becomes a merge check when the lane merges; every other open reproduction is retired (retirement.reason 'accepted: <reason>') and filed as a note {id, from_repro, why: 'open when the operator accepted <task>: <reason>'}. Dependents route once the branch merges. Returns {task_id, status, resolution, lane_id, kept_repros, filed, note}.",
     schema: {
       type: "object",
       required: ["run_id", "task_id", "resolution", "reason"],
       properties: {
         run_id: { type: "string" },
         task_id: { type: "string" },
-        resolution: { type: "string", enum: RESOLUTIONS },
-        by_task: { type: "string", description: "required for landed_by (a done task) and superseded_by (any other task that is open or done)" },
+        resolution: { type: "string", enum: [...RESOLUTIONS, ACCEPTED] },
+        by_task: { type: "string", description: "required for landed_by (a done task) and superseded_by (any other task that is open or done); refused with accepted" },
         reason: { type: "string", description: "why, with the evidence (commit, file, the task that carries the change); shown in impl_status and the report" },
       },
     },
@@ -7739,7 +7848,12 @@ export function registerImplTools(tools, H) {
       H.requireOpen(s);
       const task = taskOf(s, params.task_id);
       const kind = params.resolution;
-      if (!RESOLUTIONS.includes(kind)) throw new ToolError(`resolution must be one of ${RESOLUTIONS.join("|")}`);
+      if (kind === ACCEPTED) {
+        if (typeof params.reason !== "string" || !params.reason.trim()) throw new ToolError("accepted needs a reason: the operator's ruling, in words (reason is empty)");
+        if (params.by_task !== undefined) throw new ToolError("by_task does not apply to accepted");
+        return acceptTask(s, task, H.requireString(params.reason.trim(), "reason", { max: 2000 }));
+      }
+      if (!RESOLUTIONS.includes(kind)) throw new ToolError(`resolution must be one of ${[...RESOLUTIONS, ACCEPTED].join("|")}`);
       const reason = H.requireString(params.reason, "reason", { max: 2000 });
       let by = null;
       if (kind === "landed_by" || kind === "superseded_by") {
@@ -7863,8 +7977,11 @@ export function registerImplTools(tools, H) {
       return end && end.task_id !== t.resolution.by_task ? ` (the chain ends ${end.task_id ? `at ${end.task_id} [${end.status}]` : end.state === "dropped" ? "waived" : "on the base: its checks are the run's"})` : "";
     };
     const resolvedRow = (t) => `- ${t.id} ${t.title}: ${t.resolution.kind}${t.resolution.by_task ? ` ${t.resolution.by_task}` : ""}${t.resolution.reason ? ` — ${t.resolution.reason}` : ""}${chainEnd(t)}`;
-    const byOperator = s.tasks.filter((t) => t.resolution && !t.resolution.auto);
+    const byOperator = s.tasks.filter((t) => t.resolution && !t.resolution.auto && t.resolution.kind !== ACCEPTED);
     if (byOperator.length) md.push("", "## Resolved by operator (resolve_task; no lane ran)", "", ...byOperator.map(resolvedRow));
+    const accepted = s.tasks.filter((t) => t.resolution?.kind === ACCEPTED);
+    if (accepted.length) md.push("", "## Accepted by the operator (resolve_task accepted; the lane's recorded head lands as it is)", "",
+      ...accepted.map((t) => `- ${t.id} ${t.title}: accepted: ${t.resolution.reason} (head ${String(t.resolution.head_sha).slice(0, 10)})`));
     const selected = s.tasks.filter((t) => t.proposal?.operator_decision);
     if (selected.length) md.push("", "## Work selected by the operator", "", ...selected.map((t) =>
       `- ${t.id} ${t.title} (${t.proposal.operator_decision.decision_ref}) — ${t.proposal.operator_decision.reason}`));

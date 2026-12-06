@@ -154,11 +154,12 @@ async function trackingSetupOutput(worktrees, prepare, body) {
 function mergeLane(wt, wave, lane, outcome, alias = null) {
   const entry = { lane: lane.id, branch: lane.branch, ...(alias ? { repo: alias } : {}) };
   if (!branchExists(wt, lane.branch)) return outcome.errors.push({ ...entry, error: "branch does not exist" });
-  const ancestor = git(wt, ["merge-base", "--is-ancestor", lane.branch, "HEAD"], null);
+  const ref = lane.sha ?? lane.branch;
+  const ancestor = git(wt, ["merge-base", "--is-ancestor", ref, "HEAD"], null);
   if (ancestor.status === 0) return outcome.already.push(entry);
   if (ancestor.status !== 1) return outcome.errors.push({ ...entry, error: ancestor.err || `git merge-base exited ${ancestor.status}` });
   const task = lane.task_id === undefined ? "" : ` (${lane.task_id})`;
-  const r = git(wt, [...AS_SPEC_RALPH, "merge", "--no-ff", "--no-verify", "-m", `spec-ralph wave ${wave}: merge ${lane.id}${task}`, lane.branch], null);
+  const r = git(wt, [...AS_SPEC_RALPH, "merge", "--no-ff", "--no-verify", "-m", `spec-ralph wave ${wave}: merge ${lane.id}${task}`, ref], null);
   if (r.status === 0) return outcome.merged.push({ ...entry, sha: headSha(wt) });
   const files = git(wt, ["diff", "--name-only", "--diff-filter=U", "-z"]).out.split("\0").filter(Boolean);
   resetWorktree(wt);
