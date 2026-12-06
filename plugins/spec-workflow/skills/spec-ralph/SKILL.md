@@ -176,6 +176,8 @@ Each lane runs headless in its own worktree with: dependency setup run once (the
 
 ## 4. QA pass for user-visible work
 
+This pass and the plan's `## Receipts` (run once, by hand) are our own testing, done before a PR leaves draft. A QA team only verifies them afterwards. List every receipt the run did not execute in the final message as `not run`, so spec-flow's Self-test list starts from it.
+
 Green checks do not close a change a user can see or click. Before `complete`, start the app from the merge worktree (`<repo>/.spec-ralph/worktrees/_merge`; a workspace build: the repo's directory under `<workspace>/.spec-ralph/runs/<run8>/worktrees/_merge/`) on a free port, exercise the changed flows with computer use (or Playwright if no browser is attached), save screenshots under `<repo>/.spec-ralph/qa/` (a workspace build: `<workspace>/.spec-ralph/runs/<run8>/qa/`) and list them in your final message next to the lane receipts. If the human takes over the browser, stop driving, observe, and record what they verified. Bugs found go back to routing as `new` candidates; do not close over them.
 
 ## 5. Safety
