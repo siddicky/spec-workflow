@@ -902,8 +902,10 @@ try {
     assert.equal(task.repros, undefined);
     assert.equal(task.repro_notes.length, 1);
     await call("close_impl_run", { run_id: run.run_id, outcome: "aborted" });
-    // a later review of the same task sees the note as a fact
-    const two = await partialQuick("citefacts", cited("R-1", "none", { behaviour: "error text could name the field" }), { plan: CITE_PLAN, create: { repro_citations: true } });
+    // a later review of the same task sees the note as a fact. The PARTIAL also keeps a cited reproduction, so the task
+    // iterates: a PARTIAL whose every block is a note closes the task done (the notes-only close below).
+    const two = await partialQuick("citefacts", cited("R-1", "none", { behaviour: "error text could name the field" }) + cited("R-2", 'P-1.1 — "a skipped pin and a pin passing twice"', { file: "tests/other.test.mjs" }), { plan: CITE_PLAN, create: { repro_citations: true } });
+    assert.equal(two.at.rec.accepted_on_notes, undefined, "a kept reproduction keeps the task open");
     const again = await handIterate(two.run, two.repo);
     const at2 = await call("assign_lane_attest", { run_id: two.run.run_id, lane_id: again.lane.lane_id });
     assert.match(fs.readFileSync(at2.prompt_file, "utf8"), /- Note N-1 \(error text could name the field\) is already filed for the operator from an earlier review \(it cites nothing \(CITES: none\)\): it is not a requirement of this task, so do not raise it again/);
