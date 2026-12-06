@@ -1174,8 +1174,8 @@ const REPRO_NONE_RE = new RegExp(`${R_LEAD}REPRO${R_COLON}none\\b[\\s*_\\x60]*(?
 const REPRO_FILE_RE = new RegExp(`${R_LEAD}FILE${R_COLON}(.*)$`, "i");
 const REPRO_CMD_RE = new RegExp(`${R_LEAD}CMD${R_COLON}(.*)$`, "i");
 const REPRO_CITES_RE = new RegExp(`${R_LEAD}CITES${R_COLON}(.*)$`, "i");
+const REPRO_REALISM_RE = new RegExp(`${R_LEAD}REALISM${R_COLON}(.*)$`, "i");
 const REPRO_FENCE_RE = /^(\s*)(?:[-*+>]\s+)*(`{3,}|~{3,})[^`]*$/;
-const REPRO_STOP_RE = /^[-*>`\s]*(?:ATTEST\s+T-\d+\s*:|FLAG\s+J-\d+)/i;
 const reproValue = (v) => {
   let t = String(v ?? "").trim().replace(/(?:\*\*|__)$/, "").trim();
   const ticks = (t.match(/`/g) ?? []).length;
@@ -1185,70 +1185,152 @@ const reproValue = (v) => {
   return t.trim();
 };
 
+// A REALISM value (D2): the leading token decides, EDGE or anything else (EXPECTED); `trigger:` and `signal:` are read from the
+// rest of the line, each up to the next `;` or the end, null when missing or empty. Pure.
+export function parseRealism(raw) {
+  const t = String(raw ?? "").trim();
+  // the rating is a whole token: EXPECTED or EDGE, then the end, a space or a dash; EDGE_CASE, EDGEY or EDGE-ish is EXPECTED
+  const word = /^(EXPECTED|EDGE)(?=$|\s|[\u2013\u2014]|-(?![A-Za-z0-9_]))/i.exec(t)?.[1]?.toUpperCase();
+  const part = (key) => {
+    const m = new RegExp(`\\b${key}\\s*:\\s*([^;]*)`, "i").exec(t);
+    const v = m ? m[1].trim() : "";
+    return v ? v.slice(0, 300) : null;
+  };
+  return { rating: word === "EDGE" ? "EDGE" : "EXPECTED", trigger: part("trigger"), signal: part("signal") };
+}
+// How a parsed block is rated: a block with no REALISM line counts as EXPECTED.
+export const reproRealism = (b) => b?.realism ?? { rating: "EXPECTED", trigger: null, signal: null };
+
+
 // Every REPRO block of an attester's output, tolerantly (list markers, backticks or bold around the keys, CRLF, a language tag
-// or a longer fence on the code block), plus a `REPRO: none — reason` note. A block that cannot be used carries `problem`; the
-// caller stores a note for it and never refuses the verdict. Pure.
-export function parseRepros(text) {
+// or a longer fence on the code block), plus a `REPRO: none — reason` note. One line-by-line scan that tracks whether it is
+// inside a fenced code block (a line whose trimmed start is ``` or ~~~, closed only by a bare fence of the same character and
+// at least its length). A line inside an open fence is content, never a boundary, whatever it says. Outside a fence, a line
+// that starts with REPRO (any case, any form), or with FLAG, PRIOR or ATTEST, ends the current segment; a REPRO line opens the
+// next one: `REPRO R-n: <behaviour>` a block, `REPRO: none` a note, any other REPRO line a malformed block. Each segment is
+// parsed from its own lines only: its FILE, CMD, CITES and REALISM lines and exactly one fenced code block that closes inside
+// it. A block that cannot be used carries `problem`; the caller stores a note for it and never refuses the verdict. Pure.
+const REPRO_BOUNDARY_REPRO_RE = new RegExp(`${R_LEAD}REPRO\\b`, "i");
+const REPRO_BOUNDARY_STOP_RE = new RegExp(`${R_LEAD}(?:FLAG|PRIOR|ATTEST)\\s`, "i");
+// One line of the fence scan: the fence state after it and what the line was ('open', 'close' or null).
+function reproFenceStep(fence, l) {
+  if (!fence) {
+    const f = REPRO_FENCE_RE.exec(l);
+    return f ? { fence: { ch: f[2][0], n: f[2].length, indent: f[1] }, event: "open" } : { fence: null, event: null };
+  }
+  const t = l.trim();
+  return new RegExp(`^[${fence.ch}]{${fence.n},}$`).test(t) ? { fence: null, event: "close" } : { fence, event: null };
+}
+// Inside a code block, a line that reads as a REPRO block header (`REPRO R-n`, any form) followed only by blank lines and its
+// own FILE, CMD, CITES or REALISM lines up to a fence line: the shape of the next block's start, so the code block was left
+// open and took that block's fence. It stays content (never a boundary); the block it sits in cannot be used. A header-like
+// line followed by ordinary code is fixture text and changes nothing.
+const REPRO_HEADLIKE_RE = new RegExp(`${R_LEAD}REPRO\\s+R-?\\d+`, "i");
+function reproNextBlockStart(seg, j) {
+  if (!REPRO_HEADLIKE_RE.test(seg[j])) return false;
+  for (let k = j + 1; k < seg.length; k++) {
+    const l = seg[k];
+    if (!l.trim() || REPRO_FILE_RE.test(l) || REPRO_CMD_RE.test(l) || REPRO_CITES_RE.test(l) || REPRO_REALISM_RE.test(l)) continue;
+    return REPRO_FENCE_RE.test(l);
+  }
+  return false;
+}
+// The scan itself, with the lines of the code blocks that close inside REPRO segments (record_lane_attest reads its verdict
+// and FLAG lines outside them). Pure.
+function scanRepros(text) {
   const lines = String(text ?? "").split(/\r\n|\r|\n/);
   const blocks = [];
   const notes = [];
+  // the lines of every code block that closes inside a REPRO segment: test content, never read for a verdict or a flag
+  const fenced = new Set();
+  let seg = null;
+  let fence = null;
+  let open = -1;
+  const end = () => {
+    if (seg) blocks.push(parseReproSegment(seg.head, seg.lines, seg.bad));
+    seg = null;
+  };
   for (let i = 0; i < lines.length; i++) {
-    const none = REPRO_NONE_RE.exec(lines[i]);
-    if (none) {
-      notes.push(`the attester wrote no reproduction${none[1] ? `: ${reproValue(none[1])}` : ""}`);
+    const l = lines[i];
+    if (fence) {
+      fence = reproFenceStep(fence, l).fence;
+      if (!fence && seg) for (let k = open; k <= i; k++) fenced.add(k);
+      seg?.lines.push(l);
       continue;
     }
-    const head = REPRO_HEAD_RE.exec(lines[i]);
-    if (!head) continue;
-    const b = { attester_id: `R-${Number(head[1])}`, behaviour: reproValue(head[2]), file: null, cmd: null, cites: null, content: null, problem: null };
-    let j = i + 1;
-    let stray = 0;
-    let end = i;
-    for (; j < lines.length; j++) {
-      const l = lines[j];
-      if (REPRO_HEAD_RE.test(l) || REPRO_NONE_RE.test(l) || REPRO_STOP_RE.test(l)) {
-        end = j - 1;
-        break;
-      }
-      let m;
-      if (b.file === null && (m = REPRO_FILE_RE.exec(l))) {
-        b.file = reproValue(m[1]);
-        end = j;
+    if (REPRO_BOUNDARY_REPRO_RE.test(l)) {
+      end();
+      const none = REPRO_NONE_RE.exec(l);
+      if (none) {
+        notes.push(`the attester wrote no reproduction${none[1] ? `: ${reproValue(none[1])}` : ""}`);
         continue;
       }
-      if (b.cmd === null && (m = REPRO_CMD_RE.exec(l))) {
-        b.cmd = reproValue(m[1]);
-        end = j;
-        continue;
+      const head = REPRO_HEAD_RE.exec(l);
+      if (head) seg = { head, lines: [] };
+      else {
+        const n = /\bR-?(\d+)/i.exec(l);
+        seg = { head: [l, n ? n[1] : "0", l.replace(new RegExp(`${R_LEAD}REPRO\\b`, "i"), "")], lines: [], bad: true };
       }
-      if (b.cites === null && (m = REPRO_CITES_RE.exec(l))) {
-        b.cites = reproValue(m[1]);
-        end = j;
-        continue;
-      }
-      const f = REPRO_FENCE_RE.exec(l);
-      if (f) {
-        const close = new RegExp(`^[${f[2][0]}]{${f[2].length},}$`);
-        const body = [];
-        let k = j + 1;
-        for (; k < lines.length && !close.test(lines[k].trim()); k++) body.push(lines[k].startsWith(f[1]) ? lines[k].slice(f[1].length) : lines[k]);
-        if (k >= lines.length) b.problem = "the code block is not closed";
-        else b.content = `${body.join("\n")}\n`;
-        end = Math.min(k, lines.length - 1);
-        break;
-      }
-      if (l.trim() && ++stray > 4) {
-        end = j - 1;
-        break;
-      }
-      end = j;
+      continue;
     }
-    if (j >= lines.length) end = lines.length - 1;
-    if (!b.problem) b.problem = !b.file ? "no FILE line" : !b.cmd ? "no CMD line" : b.content === null ? "no code block" : null;
-    blocks.push(b);
-    i = Math.max(end, i);
+    if (REPRO_BOUNDARY_STOP_RE.test(l)) {
+      end();
+      continue;
+    }
+    fence = reproFenceStep(null, l).fence;
+    if (fence) open = i;
+    seg?.lines.push(l);
   }
+  end();
+  return { blocks, notes, fenced };
+}
+export function parseRepros(text) {
+  const { blocks, notes } = scanRepros(text);
   return { blocks, notes };
+}
+
+// One REPRO segment (the lines after its header, up to the next boundary): its keys before the code block, and exactly one
+// fenced code block that opens and closes inside the segment, read with the same fence scan as parseRepros. Pure.
+function parseReproSegment(head, seg, bad = false) {
+  const b = { attester_id: Number(head[1]) ? `R-${Number(head[1])}` : "REPRO", behaviour: reproValue(head[2]), file: null, cmd: null, cites: null, content: null, problem: null };
+  let fence = null;
+  let start = -1;
+  for (let j = 0; j < seg.length; j++) {
+    const l = seg[j];
+    const st = reproFenceStep(fence, l);
+    if (fence) {
+      if (reproNextBlockStart(seg, j)) {
+        b.problem = "a REPRO header and its keys sit inside its code block (a fence is not closed)";
+        break;
+      }
+      if (st.event === "close") {
+        b.content = `${seg.slice(start + 1, j).map((x) => (x.startsWith(fence.indent) ? x.slice(fence.indent.length) : x)).join("\n")}\n`;
+        fence = null;
+      }
+      continue;
+    }
+    if (st.event === "open") {
+      if (b.content !== null) {
+        b.problem = "more than one code block";
+        break;
+      }
+      fence = st.fence;
+      start = j;
+      continue;
+    }
+    // the keys are read before the code block; text after it is prose
+    if (b.content !== null) continue;
+    let m;
+    if (b.file === null && (m = REPRO_FILE_RE.exec(l))) b.file = reproValue(m[1]);
+    else if (b.cmd === null && (m = REPRO_CMD_RE.exec(l))) b.cmd = reproValue(m[1]);
+    else if (b.cites === null && (m = REPRO_CITES_RE.exec(l))) b.cites = reproValue(m[1]);
+    // set only when the block has the line (a block without one counts as EXPECTED, reproRealism)
+    else if (b.realism === undefined && (m = REPRO_REALISM_RE.exec(l))) b.realism = parseRealism(reproValue(m[1]));
+  }
+  if (bad) b.problem = "its header is not `REPRO R-<n>: <behaviour>`";
+  else if (!b.problem && fence) b.problem = "the code block is not closed";
+  if (!b.problem) b.problem = !b.file ? "no FILE line" : !b.cmd ? "no CMD line" : b.content === null ? "no code block" : null;
+  return b;
 }
 
 // The repo-relative form of a FILE, or why it cannot be one: relative, inside the repo, a plain path.
@@ -1330,6 +1412,16 @@ export function stakesLines(planText) {
   return sec.map((l) => l.replace(/^\s*(?:[-*+]|\d+[.)])\s+/, "").trim()).filter((l) => l && !/^#/.test(l));
 }
 
+// The plan's Stakes lines as they stand now (D4): read from the plan file when its bytes are still the ones the run was
+// created from, else the lines the run stored at creation (a run whose stored `stakes` is [] still gets them from its plan).
+export function planStakes(s) {
+  try {
+    const text = fs.readFileSync(s.plan_path, "utf8");
+    if (s.plan_sha256 && sha256(text) === s.plan_sha256) return stakesLines(text);
+  } catch { /* unreadable plan: the stored lines */ }
+  return s.stakes ?? [];
+}
+
 // What a reproduction of this task may cite: its ACs (text when the spec gave one), their pins, and the plan's Stakes lines.
 export function reproContract(s, task) {
   const items = [];
@@ -1340,7 +1432,7 @@ export function reproContract(s, task) {
     items.push({ id: a.ac, kind: "ac", texts: [a.text, ...pins.map((p) => p.text)].filter(Boolean) });
     for (const p of pins) items.push({ id: p.id, kind: "pin", texts: [p.text].filter(Boolean) });
   }
-  const stakes = (s.stakes ?? []).filter(Boolean);
+  const stakes = planStakes(s).filter(Boolean);
   if (stakes.length) items.push({ id: "STAKES", kind: "stakes", texts: stakes });
   return items;
 }
@@ -1375,9 +1467,14 @@ export function reproCiteProblem(raw, contract) {
   return null;
 }
 
+// The REALISM line of a REPRO block with citations on (D1, D2), and its rule.
+export const REALISM_LINE = "REALISM: EXPECTED | EDGE — trigger: <what must coincide>; signal: <what would show it in production>";
+export const REALISM_RULE = "- REALISM: put one REALISM line in each REPRO block, after its CITES line. EXPECTED: a defect in the workflow and at the scale the plan's Stakes call routine. EDGE: needs a coincidence the Stakes do not call routine; an EDGE block gives `trigger:` (what must coincide) and `signal:` (what would show it in production). An EDGE block is filed as a note for the operator, not a check, unless it cites STAKES. A block without a REALISM line counts as EXPECTED.";
+const citeClip = (t) => (String(t).length > 600 ? `${String(t).slice(0, 600)}…` : String(t));
+
 // The attester's prompt section with repro_cite on: the format with the CITES line, and what this task may cite.
 export function reproCitePrompt(contract) {
-  const clip = (t) => (String(t).length > 600 ? `${String(t).slice(0, 600)}…` : String(t));
+  const clip = citeClip;
   const list = contract.flatMap((x) =>
     x.kind === "stakes" ? x.texts.map((t) => `- STAKES: ${clip(t)}`) : x.kind === "ac" ? (x.texts[0] ? [`- ${x.id}: ${clip(x.texts[0])}`] : [`- ${x.id}`]) : [`- ${x.id}: ${clip(x.texts[0] ?? "")}`]);
   return [
@@ -1385,7 +1482,9 @@ export function reproCitePrompt(contract) {
     ...REPRO_PROMPT.slice(1, 4),
     REPRO_CMD_LINE,
     'CITES: <P-n.m, AC-n or STAKES> — "<words copied from that pin, criterion or Stakes line>"   (or `CITES: none`)',
+    REALISM_LINE,
     ...REPRO_PROMPT.slice(5, -2),
+    REALISM_RULE,
     "- CITES decides what happens to the block. One that cites a pin or acceptance criterion of this task, or a Stakes line, and quotes words that stand in it, becomes a check the next implementer must make pass. Any other block is filed as a note for the operator and never becomes a check.",
     "- Cite what the code at this commit contradicts. The plan step's prose, operator guidance and earlier findings are not citable. A test that first changes the code or text under test to show an existing test would not notice is a note (`CITES: none`), whatever it touches.",
     "- A defect you can only write as a note does not make the task PARTIAL by itself: file it with `CITES: none` and decide the verdict on what the pins, the criteria and the Stakes require. Notes are also read with a FIXED verdict.",
@@ -1394,6 +1493,23 @@ export function reproCitePrompt(contract) {
     "### What a reproduction of this task may cite",
     ...list,
     "",
+  ];
+}
+
+// The attester's prompt section with repro_cite on for a task with no citation contract (no AC of its own, D1): the old
+// format, an optional STAKES citation checked against the plan's Stakes lines, and the REALISM line.
+export function reproStakesPrompt(stakes) {
+  const lines = (stakes ?? []).filter(Boolean);
+  return [
+    REPRO_PROMPT[0],
+    ...REPRO_PROMPT.slice(1, 5),
+    ...(lines.length ? ['CITES: STAKES — "<words copied from a Stakes line below>"   (optional: only for a defect a Stakes line names)'] : []),
+    REALISM_LINE,
+    ...REPRO_PROMPT.slice(5, -2),
+    ...(lines.length ? ["- This task has no acceptance criterion of its own, so a block needs no CITES line. A block that cites STAKES and quotes words that stand in a Stakes line below is a check whatever its REALISM; one whose quote is not in those lines is filed as a note for the operator."] : []),
+    REALISM_RULE,
+    ...REPRO_PROMPT.slice(-2),
+    ...(lines.length ? ["### What a reproduction of this task may cite", ...lines.map((t) => `- STAKES: ${citeClip(t)}`), ""] : []),
   ];
 }
 
@@ -1437,10 +1553,12 @@ export function reproReportLines(s) {
       lines.push(`- ${t.id} ${r.id}${r.repo ? ` [${r.repo}]` : ""}: ${r.behaviour || "(no description)"} — from ${r.from_lane} iteration ${r.from_iter} (${r.by}, reviewed ${String(r.reviewed_sha).slice(0, 10)}), \`${r.file}\`; ${r.status}${r.verified_on ? ` on ${String(r.verified_on.sha).slice(0, 10)}${r.verified_on.same_commit === false ? " (the lane's own base, not the reviewed commit)" : ""}` : ""}; ${reproEnd(r)}${r.moved_from ? `; handed over from ${r.moved_from}` : ""}${t.resolution?.handed?.repros_not_handed?.includes(r.id) ? `; not handed over (${t.id} was resolved ${t.resolution.kind}${t.resolution.kind === "waived" ? ": it no longer runs" : ""})` : ""}`);
   if (notes.length) lines.push("", "Not kept:", ...notes);
   if (filed.length) {
-    lines.push("", "Filed as notes (a reviewer's block that cites no pin, acceptance criterion or Stakes line of its task: not a check, for the operator to weigh as a known issue):");
+    lines.push("", "Filed as notes (a reviewer's block that cites no pin, acceptance criterion or Stakes line of its task, or that its reviewer rated EDGE: not a check, for the operator to weigh as a known issue):");
     for (const t of filed)
-      for (const n of t.repro_notes)
-        lines.push(`- ${t.id} ${n.id}: ${n.behaviour || "(no description)"} — from ${n.from_lane} iteration ${n.from_iter} (${n.by}, reviewed ${String(n.reviewed_sha).slice(0, 10)}); ${n.why}${n.content_file ? `; its test is saved at ${n.content_file}` : ""}`);
+      for (const n of t.repro_notes) {
+        const edge = n.realism?.rating === "EDGE" && !String(n.why ?? "").includes("trigger:") ? `; rated EDGE (trigger: ${n.realism.trigger ?? "not given"}; signal: ${n.realism.signal ?? "not given"})` : "";
+        lines.push(`- ${t.id} ${n.id}: ${n.behaviour || "(no description)"} — from ${n.from_lane} iteration ${n.from_iter} (${n.by}, reviewed ${String(n.reviewed_sha).slice(0, 10)}); ${n.why}${edge}${n.content_file ? `; its test is saved at ${n.content_file}` : ""}`);
+      }
   }
   return lines;
 }
@@ -1663,6 +1781,15 @@ export function registerImplTools(tools, H) {
     const kept = checks.filter((row) => !reproRetired(task, row));
     const ids = Orb.runtimeClaims(s.acs, [...task.local_checks, ...kept]);
     return ids.length || kept.length < checks.length ? ids : [task.id];
+  };
+  // The claims of a lane's latest recorded iteration (D3): those of the row's own result checks, plus the receipts the row
+  // holds. Not the task-level fallback alone: a row whose checks carry claims never needed a receipt for the task id.
+  const recordedRowClaims = (s, lane, task) => {
+    const row = lane.history.findLast((h) => h.head_sha === lane.last_head_sha);
+    let checks = [];
+    try { checks = row?.result_path ? JSON.parse(fs.readFileSync(row.result_path, "utf8")).checks ?? [] : []; } catch { checks = []; }
+    if (!Array.isArray(checks)) checks = [];
+    return [...new Set([...laneRuntimeClaims(s, task, checks), ...Object.keys(row?.runtime_evidence ?? {})])];
   };
   const uncheckedPlanSteps = (s) => s.tasks.filter((t) => t.source === "plan" && !s.acs.some((a) => a.steps.includes(Number(t.plan_step))));
 
@@ -4476,12 +4603,19 @@ export function registerImplTools(tools, H) {
     const { blocks, notes } = parseRepros(text);
     const stored = [];
     const filed = [];
-    if (!blocks.length) return { stored, notes, filed };
+    if (!blocks.length) return { stored, notes, filed, malformed: [] };
     const contract = citeContract(s, task);
-    if (notesOnly && !contract) return { stored, notes: ["the verdict is FIXED: the reproductions were ignored"], filed };
+    if (notesOnly && !contract) return { stored, notes: ["the verdict is FIXED: the reproductions were ignored"], filed, malformed: [] };
+    // With citations on, a task with no contract of its own still holds a STAKES citation against the plan's Stakes lines
+    // (D1), and every block is rated: an EDGE one that would be kept is filed as a note unless it cites STAKES (D3).
+    const citeOn = reproCiteOn(s);
+    const stakesContract = citeOn && !contract ? reproContract(s, task).filter((x) => x.kind === "stakes") : null;
+    const citesStakes = (b) => parseCite(b.cites).id === "STAKES";
+    const edgeWhy = (r) => `rated EDGE by the attester (trigger: ${r.trigger ?? "not given"}; signal: ${r.signal ?? "not given"})`;
+    const isEdge = (b) => citeOn && reproRealism(b).rating === "EDGE" && !citesStakes(b);
     const sha = lane.attest.snapshot;
     // A block that is not a check of this task: kept on the task as a note, with its test when it has one.
-    const file = (b, why) => {
+    const file = (b, why, realism = null) => {
       task.repro_notes ??= [];
       const id = `N-${1 + Math.max(0, ...task.repro_notes.map((n) => Number(String(n.id).slice(2)) || 0))}`;
       let contentFile = null;
@@ -4494,7 +4628,7 @@ export function registerImplTools(tools, H) {
       }
       const entry = {
         id, attester_id: b.attester_id, from_lane: lane.id, from_iter: lane.attest.iteration ?? lane.iterations, reviewed_sha: sha, by: lane.attest.lane,
-        behaviour: b.behaviour.slice(0, 300) || "(not stated)", why, ...(b.cites ? { cites: b.cites.slice(0, 300) } : {}),
+        behaviour: b.behaviour.slice(0, 300) || "(not stated)", why, ...(realism ? { realism } : {}), ...(b.cites ? { cites: b.cites.slice(0, 300) } : {}),
         ...(b.file ? { file: b.file.slice(0, 300) } : {}), ...(contentFile ? { content_file: contentFile } : {}), filed_at: H.nowIso(),
       };
       task.repro_notes.push(entry);
@@ -4509,15 +4643,24 @@ export function registerImplTools(tools, H) {
     const used = new Set((task.repros ?? []).map((r) => r.id));
     const files = new Set((task.repros ?? []).filter((r) => r.status !== "rejected").map((r) => r.file));
     let over = 0;
+    // blocks that did not parse well-formed, even those filed as notes for their citation: any one blocks a notes-only close
+    const malformed = [];
     for (const b of blocks) {
+      if (b.problem && !notesOnly) malformed.push(b.attester_id);
       const drop = (why) => notes.push(`${b.attester_id} not kept: ${why}`);
-      const citeProblem = contract ? reproCiteProblem(b.cites, contract) : null;
+      const citeProblem = contract ? reproCiteProblem(b.cites, contract) : stakesContract && citesStakes(b) ? reproCiteProblem(b.cites, stakesContract) : null;
       if (citeProblem) {
         if (filed.length >= REPRO_MAX) { over++; continue; }
         file(b, citeProblem);
         continue;
       }
-      if (notesOnly) { ignored++; continue; }
+      // an EDGE block rated with a FIXED verdict is still filed for the operator (a malformed one is ignored with the rest)
+      const fileEdge = () => {
+        if (filed.length >= REPRO_MAX) { over++; return; }
+        const r = reproRealism(b);
+        file(b, edgeWhy(r), { rating: "EDGE", trigger: r.trigger, signal: r.signal });
+      };
+      if (notesOnly) { if (isEdge(b) && !b.problem) fileEdge(); else ignored++; continue; }
       if (b.problem) { drop(b.problem); continue; }
       const p = normaliseReproPath(b.file);
       if (p.problem) { drop(p.problem); continue; }
@@ -4527,9 +4670,11 @@ export function registerImplTools(tools, H) {
       if (Buffer.byteLength(b.content) > REPRO_MAX_BYTES) { drop(`its file is over ${REPRO_MAX_BYTES / 1024} KB`); continue; }
       const cmdProblem = reproCmdProblem(b.cmd, p.file);
       if (cmdProblem) { drop(cmdProblem); continue; }
-      if (stored.length >= REPRO_MAX) { over++; continue; }
+      if (stored.length >= REPRO_MAX && !isEdge(b)) { over++; continue; }
       // `git cat-file -e` prints nothing: "" is a hit, null a miss
       if (git(repo, ["cat-file", "-e", `${sha}:${p.file}`], { allowFail: true }) !== null) { drop(`${p.file} already exists at the reviewed commit ${sha.slice(0, 10)}: a reproduction must be a new file`); continue; }
+      // a block that would be kept, rated EDGE and not citing STAKES: a note, not a check (D3)
+      if (isEdge(b)) { fileEdge(); continue; }
       const id = used.has(b.attester_id) ? `R-${1 + Math.max(0, ...[...used].map((x) => Number(x.slice(2)) || 0))}` : b.attester_id;
       const contentFile = od(s, "repros", task.id, `${id}.src`);
       try {
@@ -4561,7 +4706,7 @@ export function registerImplTools(tools, H) {
     }
     if (over) notes.push(`${over} more reproduction(s) ignored: at most ${REPRO_MAX} are kept per attestation`);
     if (ignored) notes.push("the verdict is FIXED: the reproductions that cite a pin, a criterion or the Stakes were ignored");
-    return { stored, notes, filed };
+    return { stored, notes, filed, malformed };
   }
 
   // assign_lane_iteration: the reproductions of the task, as lane-iter reads them (--repros-file). Proposed ones are verified
@@ -5544,7 +5689,7 @@ export function registerImplTools(tools, H) {
           "Use DISCOVERY: <trigger> | <consequence> | <evidence>.",
         ] : ["Decide whether the task is FIXED (fully implemented, every acceptance check meaningfully covered, nothing out of scope broken), PARTIAL, or NOT-FIXED. Run the checks or read the code yourself; do not trust the summary above."]),
         // the finding-to-test handoff: the REPRO blocks come first, the ATTEST line stays last
-        ...(reproOn(s) ? ["", ...(citeContract(s, task) ? reproCitePrompt(citeContract(s, task)) : REPRO_PROMPT)] : []),
+        ...(reproOn(s) ? ["", ...(citeContract(s, task) ? reproCitePrompt(citeContract(s, task)) : reproCiteOn(s) ? reproStakesPrompt(planStakes(s)) : REPRO_PROMPT)] : []),
         reproOn(s)
           ? `Finish with any REPRO blocks, any PRIOR lines asked for above, ${flags.length ? `the ${flags.length} FLAG line(s), ` : ""}then exactly one ATTEST line, nothing after it:`
           : flags.length ? `Finish with the ${flags.length} FLAG line(s), then exactly one ATTEST line, nothing after it:` : "Finish with exactly one line, nothing after it:",
@@ -5654,8 +5799,8 @@ export function registerImplTools(tools, H) {
       if (attestRex) lane.attest.rex = attestRex;
       const task = taskOf(s, lane.task_id);
       // the verdict, FLAG and PRIOR lines are read outside the test files of REPRO blocks: a test may quote such a line
-      let scan = text;
-      for (const b of parseRepros(text).blocks) if (b.content) scan = scan.split(b.content).join("");
+      const { fenced } = scanRepros(text);
+      const scan = text.split(/\r\n|\r|\n/).filter((_, i) => !fenced.has(i)).join("\n");
       let hit = null;
       for (const raw of scan.split("\n")) {
         const m = raw.trim().match(ATTEST_RE);
@@ -5705,9 +5850,8 @@ export function registerImplTools(tools, H) {
         evidence = `${contradiction}${evidence ? ` | attester: ${evidence}` : ""}`;
       }
       if (s.runtime && stance === "FIXED") {
-        const iteration = lane.history.findLast((row) => row.head_sha === lane.last_head_sha);
-        const claims = new Set([...laneRuntimeClaims(s, task), ...Object.keys(iteration?.runtime_evidence ?? {})]);
-        if (claims.size) requireRuntimeClaims(s, implRuntimeTarget(s, lane.id), [...claims]);
+        const claims = recordedRowClaims(s, lane, task);
+        if (claims.length) requireRuntimeClaims(s, implRuntimeTarget(s, lane.id), claims);
       }
       // what a later prompt or the replan signal needs from this verdict (the history keeps no full text): the iteration it
       // reviewed, the verdict line, the output file, when the file was written, and the PRIOR lines it answered
@@ -5755,12 +5899,12 @@ export function registerImplTools(tools, H) {
       let reproAnswer = null;
       if (reproOn(s)) {
         const ro = storeRepros(s, lane, task, text, { notesOnly: stance === "FIXED" });
-        lane.attest.repros = { stored: ro.stored.map((r) => r.id), notes: ro.notes, ...(ro.filed.length ? { filed: ro.filed.map((n) => n.id) } : {}) };
-        if (ro.stored.length || ro.notes.length || ro.filed.length) lane.history[lane.history.length - 1].repros = lane.attest.repros;
+        lane.attest.repros = { stored: ro.stored.map((r) => r.id), notes: ro.notes, ...(ro.filed.length ? { filed: ro.filed.map((n) => n.id) } : {}), ...(ro.malformed.length ? { malformed: ro.malformed } : {}) };
+        if (ro.stored.length || ro.notes.length || ro.filed.length || ro.malformed.length) lane.history[lane.history.length - 1].repros = lane.attest.repros;
         reproAnswer = {
           stored: ro.stored.map((r) => ({ id: r.id, behaviour: r.behaviour, file: r.file })),
           notes: stance !== "FIXED" && !ro.stored.length && !ro.notes.length && !ro.filed.length ? ["no reproduction came with the verdict"] : ro.notes,
-          ...(ro.filed.length ? { filed: ro.filed.map((n) => ({ id: n.id, behaviour: n.behaviour, why: n.why })), filed_means: "not checks: each cites no pin, acceptance criterion or Stakes line of this task, so no executor receives it; the report lists them for the operator to weigh as known issues" } : {}),
+          ...(ro.filed.length ? { filed: ro.filed.map((n) => ({ id: n.id, behaviour: n.behaviour, why: n.why })), filed_means: "not checks: each cites no pin, acceptance criterion or Stakes line of this task, or was rated EDGE by the attester, so no executor receives it; the report lists them for the operator to weigh as known issues" } : {}),
           ...(ro.stored.length ? { then: "the next iteration of this task verifies each on its starting commit before the executor runs; one that fails there because a test failed becomes a check the executor must make pass" } : {}),
         };
       }
@@ -5769,11 +5913,11 @@ export function registerImplTools(tools, H) {
       // malformed and raised no test-integrity problem, names no requirement the lane fails: the lane passed every check, so
       // the task is done like a FIXED one. The verdict stays as the attester gave it; the notes stay filed for the operator.
       const notesOnly = lane.attest.stance !== "FIXED" && !contradiction && !problems.length && !unanswered.length &&
-        (lane.attest.repros?.filed ?? []).length > 0 && !(lane.attest.repros?.stored ?? []).length && !(lane.attest.repros?.notes ?? []).length;
+        (lane.attest.repros?.filed ?? []).length > 0 && !(lane.attest.repros?.stored ?? []).length && !(lane.attest.repros?.notes ?? []).length &&
+        !(lane.attest.repros?.malformed ?? []).length;
       if (notesOnly && s.runtime) {
-        const iteration = lane.history.findLast((row) => row.head_sha === lane.last_head_sha);
-        const claims = new Set([...laneRuntimeClaims(s, task), ...Object.keys(iteration?.runtime_evidence ?? {})]);
-        if (claims.size) requireRuntimeClaims(s, implRuntimeTarget(s, lane.id), [...claims]);
+        const claims = recordedRowClaims(s, lane, task);
+        if (claims.length) requireRuntimeClaims(s, implRuntimeTarget(s, lane.id), claims);
       }
       if (notesOnly) lane.attest.accepted_on_notes = lane.attest.repros.filed;
       let next;
@@ -7077,7 +7221,7 @@ export function registerImplTools(tools, H) {
     }
     return out;
   };
-  const stakesLines = (planPath, planText) => {
+  const routingStakesLines = (planPath, planText) => {
     const spec = planPath.replace(/\.plan\.md$/i, ".md");
     let section = null;
     if (spec !== planPath) {
@@ -7091,7 +7235,7 @@ export function registerImplTools(tools, H) {
   const routingFields = (cfg) => ({
     attester_model: cfg.attesterModel ?? null,
     routing: { mode: cfg.routingIn.mode, mode_reason: cfg.routingIn.mode_reason, menu: cfg.routingIn.menu, ceiling: cfg.routingIn.ceiling, policy_version: cfg.routingIn.policy_version ?? ROUTER.ROUTING_POLICY.version, decisions: [] },
-    stakes_lines: stakesLines(cfg.planPath, cfg.planText),
+    stakes_lines: routingStakesLines(cfg.planPath, cfg.planText),
   });
   // a resume keeps the saved routing settings: a different menu or ceiling is refused
   // the menu is read against the SAVED run's vendors (its executor and attester), never this call's defaults: any menu that is not
