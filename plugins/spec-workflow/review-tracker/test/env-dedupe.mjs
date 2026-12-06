@@ -109,6 +109,29 @@ try {
     assert.match(report, /Pre-existing failures/); assert.ok(report.includes(FAIL)); assert.ok(!report.includes("environment_ref"));
     assert.equal(read(build.state_file).outcome, "complete");
   });
+  await test("after a dependency change, only a failure identical to the baseline's is pre-existing", async () => {
+    // a plan that adds a package changes the environment on every later merge: the baseline failure must still be
+    // recognised when its signature set is unchanged, and an extra failure line must still fail
+    const flag = path.join(root, "dep-change-new-failure");
+    const GROWS = `sh -c 'echo FAIL other issue; test -f ${flag} && echo FAIL brought by the new package; exit 1'`;
+    const { build } = await makeBuild("dep-change", { verification: [FAIL, GROWS, PASS] });
+    const first = await runMerge(build);
+    assert.equal(first.recorded.preexisting.length, 2); assert.deepEqual(first.recorded.failing, []);
+    await gate(build);
+    // the baseline was taken before the plan's dependency change: give its rows a receipt with other dependencies
+    const state = read(build.state_file);
+    const old = state.environments[state.verification_baseline.checks[0].environment_ref];
+    const changed = { ...old, dependencies: { ...old.dependencies, "package.json": "0".repeat(64) }, fingerprint: "f".repeat(64) };
+    state.environments.baselinedeps0000 = changed;
+    for (const c of state.verification_baseline.checks) c.environment_ref = "baselinedeps0000";
+    write(build.state_file, state);
+    write(flag, "x");
+    const retried = await runMerge(build, await call("retry_wave_verification", { run_id: build.run_id }));
+    assert.notEqual(retried.result.verification[0].environment.fingerprint, changed.fingerprint, "the environment differs from the baseline's");
+    assert.deepEqual(retried.recorded.preexisting.map((p) => p.cmd), [FAIL], "the unchanged failure is the baseline's");
+    assert.deepEqual(retried.recorded.failing.map((f) => f.cmd), [GROWS], "a new failure line still fails");
+    fs.rmSync(flag);
+  });
   await test("a baseline row's receipt reaches the runner: baseline_environment in a delta check's manifest row", async () => {
     const { build } = await makeBuild("manifest");
     const first = await runMerge(build);
