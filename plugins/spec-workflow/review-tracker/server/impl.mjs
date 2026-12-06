@@ -3926,6 +3926,7 @@ export function registerImplTools(tools, H) {
   };
   const mergeOnlyCall = (s) => `route_wave {"run_id":"${s.run_id}","candidates":[]}`;
   const laneList = (ls) => ls.map((l) => `${l.id} (${l.task_id})`).join(", ");
+  const acceptedLanding = (ls) => `accepted by the operator at ${ls.map((l) => String(l.accepted_head).slice(0, 10)).join(", ")}: it lands in the next merge`;
   const lastMergeError = (s, l) => {
     for (const w of [...s.waves].reverse()) {
       const e = (w.merge?.errors ?? []).find((x) => x.branch === l.branch);
@@ -6055,7 +6056,10 @@ export function registerImplTools(tools, H) {
       } catch {}
       H.pushEvent(s, `wave ${wave.n} merge assigned: ${lanes.map((l) => l.id).join(", ") || "(no lanes)"}`);
       H.saveRun(s);
-      return { wave: wave.n, lanes: lanes.map((l) => l.id), merge_worktree: mwt, manifest_file: manifestFile, result_path: wave.merge_assigned.result_path, deferred_merge_checks: deferred, command, note: "launch as a background Bash task; on completion call record_wave_merge" };
+      const merging = new Set(lanes.map((l) => l.id));
+      const accepted = s.lanes.filter((l) => l.accepted && merging.has(l.id));
+      const landing = accepted.length ? `; it lands ${laneList(accepted)}, ${acceptedLanding(accepted)}` : "";
+      return { wave: wave.n, lanes: lanes.map((l) => l.id), merge_worktree: mwt, manifest_file: manifestFile, result_path: wave.merge_assigned.result_path, deferred_merge_checks: deferred, command, note: `launch as a background Bash task; on completion call record_wave_merge${landing}` };
     },
   };
 
@@ -7109,7 +7113,11 @@ export function registerImplTools(tools, H) {
     if (out.length) return out;
     if (w.merge?.check_contract_version === 1 && w.gate && completeBlockers(s).some((r) => /receipt is stale|environment changed/.test(r)) && (w.verification_attempts?.length ?? 0) < 2) return [`retry_wave_verification ${JSON.stringify({ run_id: s.run_id })}`];
     if (w.merge?.check_contract_version === 1 && w.gate && completeBlockers(s).some((r) => /receipt is stale|environment changed/.test(r)) && (w.verification_attempts?.length ?? 0) >= 2) return [`close_impl_run ${JSON.stringify({ run_id: s.run_id, outcome: "aborted", reason: "verification retry budget exhausted after receipt invalidation" })}`];
-    if (!w.merge_assigned) return [w.route?.merge_only ? "assign_wave_merge (merge-only wave: no lanes to run)" : "assign_wave_merge"];
+    if (!w.merge_assigned) {
+      const accepted = mergeable(s).filter((l) => l.accepted);
+      const why = [...(w.route?.merge_only ? ["merge-only wave: no lanes to run"] : []), ...(accepted.length ? [`lands ${laneList(accepted)}, ${acceptedLanding(accepted)}`] : [])];
+      return [why.length ? `assign_wave_merge (${why.join("; ")})` : "assign_wave_merge"];
+    }
     if (!w.merge) {
       // a wave-merge run that failed as a whole left a result record_wave_merge refuses: assigning again is the way on
       let failed = null;
@@ -7137,7 +7145,7 @@ export function registerImplTools(tools, H) {
       const accepted = retry.filter((l) => l.accepted);
       const failed = retry.filter((l) => !l.accepted);
       const why = [
-        ...(accepted.length ? [`lands ${laneList(accepted)} (accepted by the operator at ${accepted.map((l) => String(l.accepted_head).slice(0, 10)).join(", ")}: it lands in the next merge)`] : []),
+        ...(accepted.length ? [`lands ${laneList(accepted)} (${acceptedLanding(accepted)})`] : []),
         ...(failed.length ? [`retries ${laneList(failed)} (failed to merge without a conflict: fix the cause from the last wave merge's errors first)`] : []),
       ].join(" and ");
       return [

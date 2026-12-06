@@ -147,9 +147,9 @@ function commitOnBranch(repo, branch, file = "late.txt") {
   return git(wt, "rev-parse", "HEAD");
 }
 
-const assertUnchanged = async (b, promise, re) => {
+const assertUnchanged = async (b, attempt, re) => {
   const before = b.bytes();
-  const message = await refused(promise);
+  const message = await refused(attempt());
   assert.match(message, re);
   assert.equal(b.bytes(), before, "the state file is byte-identical after the refusal");
   return message;
@@ -189,6 +189,10 @@ test("P-4.2 a merge-only wave lands the accepted lane: the manifest lists its br
   const routed = await call("route_wave", { run_id: b.run.run_id, candidates: [] });
   assert.equal(routed.routed, true);
   assert.equal(routed.merge_only, true);
+  const mergeHint = (await call("impl_status", { run_id: b.run.run_id })).next.find((h) => h.startsWith("assign_wave_merge"));
+  assert.match(mergeHint, /merge-only wave/);
+  assert.match(mergeHint, /accepted by the operator/);
+  assert.ok(mergeHint.includes(b.laneId) && mergeHint.includes(head.slice(0, 10)), mergeHint);
   const a = await call("assign_wave_merge", { run_id: b.run.run_id });
   const row = manifestOf(a).lanes.find((l) => l.id === b.laneId);
   assert.equal(row.branch, b.lane(b.laneId).branch);
@@ -219,6 +223,22 @@ test("P-4.3 a reproduction that passed on the head becomes a merge check; the pr
   const filed = report.split("Filed as notes")[1] ?? "";
   assert.ok(filed.includes(`T-1 ${note.id}:`) && filed.includes(note.why), report);
   assert.ok(report.includes(`accepted: ${REASON} (head ${b.lane(b.laneId).accepted_head.slice(0, 10)})`), report);
+});
+
+test("P-4.10 an accepted lane of the current wave: next[] and the merge note say the operator accepted it and it lands in the next merge", async () => {
+  const b = await returnedProposed();
+  await b.accept();
+  const lane = b.lane(b.laneId);
+  const head = String(lane.accepted_head).slice(0, 10);
+  const next = (await call("impl_status", { run_id: b.run.run_id })).next;
+  const hint = next.find((h) => h.startsWith("assign_wave_merge"));
+  assert.ok(hint, JSON.stringify(next));
+  assert.match(hint, /accepted by the operator/);
+  assert.match(hint, /lands in the next merge/);
+  assert.ok(hint.includes(lane.id) && hint.includes(head), hint);
+  const a = await call("assign_wave_merge", { run_id: b.run.run_id });
+  assert.match(a.note, /accepted by the operator/);
+  assert.ok(a.note.includes(lane.id) && a.note.includes(head), a.note);
 });
 
 test("P-4.4 a dependent of the accepted task is not ready before the accept and is picked after the branch merges", async () => {
@@ -275,20 +295,59 @@ test("P-4.6 an interrupted second dispatch: accepted reads iteration 1's row (it
   await call("assign_lane_iteration", { run_id: c.run.run_id, task_id: "T-1" });
   await call("reset_lane", { run_id: c.run.run_id, lane_id: cOne.lane.lane_id });
   c.edit((st) => { delete rowOf(st.lanes.find((l) => l.id === cOne.lane.lane_id)).runtime_evidence["AC-1"]; });
-  await assertUnchanged(c, c.accept(), /AC-1/);
+  await assertUnchanged(c, () => c.accept(), /AC-1/);
 });
 
+async function adoptGateFinding(b, gateId) {
+  const finding = await call("ledger_add", { run_id: gateId, severity: "MAJOR", description: "add drops the sign", scope_kind: "requirement", scope_ref: "AC-1", trigger: "add(-1, 1)", consequence: "wrong sum", evidence: "fixture" });
+  b.docker.setControl({ exec: execRules([...b.claims, finding.id]) });
+  const dep = await tools.start_deployment.run({ run_id: gateId });
+  const baseline = await tools.run_claim_check.run({ run_id: gateId, deployment_id: dep.deployment_id, claim: finding.id, service: "web", argv: ["echo", `${finding.id}: ok`], expected: `${finding.id}: ok`, observation: "baseline" });
+  await tools.stop_deployment.run({ run_id: gateId, deployment_id: dep.deployment_id });
+  await call("adjudicate", { run_id: gateId, finding_id: finding.id, disposition: "ADOPTED", evidence: baseline.evidence_id });
+  return finding;
+}
+
 test("P-4.7 the accept is kept in the task's history, also after a gate reopen deletes the resolution", async () => {
-  const b = await returnedProposed();
-  const out = await b.accept();
-  const entry = b.task().history.find((h) => h.kind === "accepted");
+  const b = await build();
+  await b.route(["T-1"]);
+  const one = await b.iterate("T-1", EXEC["T-1"]);
+  await b.attest(one.lane.lane_id, answer("T-1", [], "FIXED"));
+  await outsideRunner(() => driver.merge(b.run));
+  const gateId = (await call("open_wave_gate", { run_id: b.run.run_id })).gate_run_id;
+  const finding = await adoptGateFinding(b, gateId);
+  const first = await call("record_wave_gate", { run_id: b.run.run_id });
+  assert.equal(first.new_tasks.length, 1, JSON.stringify(first));
+  const owner = first.new_tasks[0];
+
+  b.reproChecks([owner]);
+  await b.route([owner]);
+  const it = await b.iterate(owner, FIX("T-1"));
+  assert.equal(it.rec.lane_status, "attesting", JSON.stringify(it.rec));
+  const at = await b.attest(it.lane.lane_id, answer(owner, [block("R-1")]));
+  assert.equal(at.lane_status, "returned", JSON.stringify(at));
+  const out = await b.accept(owner);
+  assert.equal(out.status, "done");
+  const entry = b.task(owner).history.find((h) => h.kind === "accepted");
   assert.ok(entry, "history has the accepted entry");
   assert.equal(entry.reason, REASON);
   assert.equal(entry.head_sha, out.resolution.head_sha);
-  // what the gate's reopen does to a done task (status returned, resolution deleted), applied through the state file
-  b.edit((st) => { const t = st.tasks.find((x) => x.id === "T-1"); t.status = "returned"; delete t.resolution; });
-  assert.equal(b.task().resolution, undefined);
-  const kept = b.task().history.find((h) => h.kind === "accepted");
+
+  await outsideRunner(() => driver.merge(b.run));
+  const gate = await call("open_wave_gate", { run_id: b.run.run_id });
+  const lane = Object.keys((await call("get_run", { run_id: gateId })).lanes).find((name) => name !== finding.lane);
+  b.docker.setControl({ exec: execRules([...b.claims, owner, finding.id]) });
+  const dep = await tools.start_deployment.run({ run_id: gateId });
+  const still = await tools.run_claim_check.run({ run_id: gateId, deployment_id: dep.deployment_id, claim: finding.id, service: "web", argv: ["echo", `${finding.id}: ok`], expected: `${finding.id}: ok`, observation: `still wrong on ${gate.snapshot}` });
+  await tools.stop_deployment.run({ run_id: gateId, deployment_id: dep.deployment_id });
+  assert.equal(still.outcome, "verified");
+  await call("attest", { run_id: gateId, lane, attestations: [{ finding_id: finding.id, stance: "PARTIAL", evidence: still.evidence_id }] });
+  const second = await call("record_wave_gate", { run_id: b.run.run_id });
+  assert.deepEqual(second.reopened, [owner], JSON.stringify(second));
+  assert.equal(b.task(owner).status, "returned");
+  assert.equal(b.task(owner).resolution, undefined);
+  const kept = b.task(owner).history.find((h) => h.kind === "accepted");
+  assert.ok(kept, "the accepted entry survives the reopen");
   assert.equal(kept.reason, REASON);
   assert.equal(kept.head_sha, out.resolution.head_sha);
 });
@@ -318,8 +377,8 @@ test("P-4.9 an AC with an unprovable reason needs no receipt: accepted succeeds 
 
 test("P-5.1 an empty or blank reason is refused naming reason, with nothing written", async () => {
   const b = await returnedProposed();
-  await assertUnchanged(b, b.accept("T-1", ""), /reason/);
-  await assertUnchanged(b, b.accept("T-1", "   "), /reason/);
+  await assertUnchanged(b, () => b.accept("T-1", ""), /reason/);
+  await assertUnchanged(b, () => b.accept("T-1", "   "), /reason/);
   assert.equal(b.task().status, "returned");
 });
 
@@ -328,7 +387,7 @@ test("P-5.2 a returned task whose latest iteration left an AC check red is refus
   await b.route(["T-1"]);
   const it = await b.iterate("T-1", "echo unrelated > other.txt");
   assert.equal(it.rec.lane_status, "returned", JSON.stringify(it.rec));
-  await assertUnchanged(b, b.accept(), /test -f src\/f1\.txt/);
+  await assertUnchanged(b, () => b.accept(), /test -f src\/f1\.txt/);
 });
 
 test("P-5.3 a failed reproduction row: accepted without runtime (filed as a note), refused with runtime; an AC container failure is refused", async () => {
@@ -345,16 +404,16 @@ test("P-5.3 a failed reproduction row: accepted without runtime (filed as a note
   const it = await ac.iterate("T-1", EXEC["T-1"]);
   assert.equal(it.rec.lane_status, "returned", JSON.stringify(it.rec));
   assert.ok(rowOf(ac.lane(it.lane.lane_id)).container_failures.some((f) => f.claim === "AC-1"));
-  await assertUnchanged(ac, ac.accept(), /AC-1/);
+  await assertUnchanged(ac, () => ac.accept(), /AC-1/);
 
   const host = await returnedAfterRepros({ ids: ["R-1"], fix: false });
-  const msg = await assertUnchanged(host, host.accept(), /R-1/);
+  const msg = await assertUnchanged(host, () => host.accept(), /R-1/);
   assert.match(msg, /host/);
 });
 
 test("P-5.4 a pending task with no lane is refused: no lane iteration", async () => {
   const b = await build();
-  await assertUnchanged(b, b.accept(), /no lane iteration/);
+  await assertUnchanged(b, () => b.accept(), /no lane iteration/);
 });
 
 test("P-5.5 a lane between iterations is refused naming the lane and reset_lane; after reset_lane it is accepted", async () => {
@@ -363,7 +422,7 @@ test("P-5.5 a lane between iterations is refused naming the lane and reset_lane;
   const it = await b.iterate("T-1", EXEC["T-1"]);
   await b.attest(it.lane.lane_id, answer("T-1", [block("R-1")]));
   assert.equal(b.lane(it.lane.lane_id).status, "checking");
-  const msg = await assertUnchanged(b, b.accept(), /reset_lane/);
+  const msg = await assertUnchanged(b, () => b.accept(), /reset_lane/);
   assert.ok(msg.includes(it.lane.lane_id), msg);
   await call("reset_lane", { run_id: b.run.run_id, lane_id: it.lane.lane_id });
   const out = await b.accept();
@@ -377,7 +436,7 @@ test("P-5.6 a running lane with an earlier green iteration is refused naming the
   await b.attest(it.lane.lane_id, answer("T-1", [block("R-1")]));
   await call("assign_lane_iteration", { run_id: b.run.run_id, task_id: "T-1" });
   assert.equal(b.lane(it.lane.lane_id).status, "running");
-  const msg = await assertUnchanged(b, b.accept(), /reset_lane/);
+  const msg = await assertUnchanged(b, () => b.accept(), /reset_lane/);
   assert.ok(msg.includes(it.lane.lane_id), msg);
 });
 
@@ -385,7 +444,7 @@ test("P-5.7 a lane branch that moved after the recorded iteration is refused nam
   const b = await returnedProposed();
   const lane = b.lane(b.laneId);
   const moved = commitOnBranch(b.repo, lane.branch);
-  const msg = await assertUnchanged(b, b.accept(), new RegExp(lane.branch.replace(/[/.]/g, "\\$&")));
+  const msg = await assertUnchanged(b, () => b.accept(), new RegExp(lane.branch.replace(/[/.]/g, "\\$&")));
   assert.ok(msg.includes(lane.last_head_sha) && msg.includes(moved), msg);
 });
 
@@ -430,7 +489,7 @@ test("P-5.9 a recorded result edited after recording is refused naming result_sh
   json.head_sha = `${json.head_sha.slice(0, -1)}${json.head_sha.endsWith("0") ? "1" : "0"}`;
   fs.writeFileSync(row.result_path, JSON.stringify(json, null, 2));
   assert.notEqual(sha256(JSON.stringify(JSON.parse(fs.readFileSync(row.result_path, "utf8")))), row.result_sha256);
-  await assertUnchanged(b, b.accept(), /result_sha256/);
+  await assertUnchanged(b, () => b.accept(), /result_sha256/);
 
   const c = await returnedProposed();
   const cRow = rowOf(c.lane(c.laneId));
@@ -444,7 +503,7 @@ test("P-5.9 a recorded result edited after recording is refused naming result_sh
 test("P-5.10 a recorded row missing the receipt of one of its claims is refused naming the claim", async () => {
   const b = await returnedProposed();
   b.edit((st) => { delete rowOf(st.lanes.find((l) => l.id === b.laneId)).runtime_evidence["AC-1"]; });
-  await assertUnchanged(b, b.accept(), /AC-1/);
+  await assertUnchanged(b, () => b.accept(), /AC-1/);
 });
 
 test("P-5.11 a lane assigned and reset before any iteration was recorded is refused: no lane iteration", async () => {
@@ -453,7 +512,7 @@ test("P-5.11 a lane assigned and reset before any iteration was recorded is refu
   const lane = await call("assign_lane_iteration", { run_id: b.run.run_id, task_id: "T-1" });
   await call("reset_lane", { run_id: b.run.run_id, lane_id: lane.lane_id });
   assert.equal(b.lane(lane.lane_id).status, "interrupted");
-  await assertUnchanged(b, b.accept(), /no lane iteration/);
+  await assertUnchanged(b, () => b.accept(), /no lane iteration/);
 });
 
 test("P-5.12 a recorded row whose pin P-1.1 receipt is missing is refused naming P-1.1", async () => {
@@ -462,14 +521,14 @@ test("P-5.12 a recorded row whose pin P-1.1 receipt is missing is refused naming
   const row = rowOf(b.lane(b.laneId));
   assert.ok(row.runtime_evidence?.["AC-1"] && row.runtime_evidence?.["P-1.1"], JSON.stringify(row.runtime_evidence));
   b.edit((st) => { delete rowOf(st.lanes.find((l) => l.id === b.laneId)).runtime_evidence["P-1.1"]; });
-  await assertUnchanged(b, b.accept(), /P-1\.1/);
+  await assertUnchanged(b, () => b.accept(), /P-1\.1/);
 });
 
 test("P-5.13 a task with no AC whose row passed R-1 and failed R-2 on the host is refused naming R-2; R-1 stays verified", async () => {
   const plan = planText({ steps: 2 }).replace(/^\| AC-2 \| 2 \|.*\n/m, "");
   const b = await returnedAfterRepros({ task: "T-2", steps: 2, plan, claims: ["AC-1", "T-2"], ids: ["R-1", "R-2"], never: ["R-2"] });
   assert.deepEqual(b.task("T-2").ac_refs, []);
-  const msg = await assertUnchanged(b, b.accept("T-2"), /R-2/);
+  const msg = await assertUnchanged(b, () => b.accept("T-2"), /R-2/);
   assert.match(msg, /host/);
   assert.equal(b.task("T-2").repros.find((r) => r.id === "R-1").status, "verified");
 });
@@ -480,7 +539,7 @@ test("P-5.14 without runtime: an AC check that ran no tests, and a property chec
   await zero.route(["T-1"]);
   const it = await zero.iterate("T-1", "mkdir -p src tests && echo 1 > src/f1.txt && printf 'export {};\\n' > tests/one.test.mjs");
   assert.equal(it.rec.lane_status, "returned", JSON.stringify(it.rec));
-  const msg = await assertUnchanged(zero, zero.accept(), /node --test tests\/one\.test\.mjs/);
+  const msg = await assertUnchanged(zero, () => zero.accept(), /node --test tests\/one\.test\.mjs/);
   assert.match(msg, /ran no tests/);
 
   // a new build refuses property pins, so the property row is the one a run from before that rule records: its check exited 0
@@ -493,7 +552,7 @@ test("P-5.14 without runtime: an AC check that ran no tests, and a property chec
     acceptance_reason: "the property check exited 0 but not every pin printed its holds line (P-1.1: VIOLATED)" });
   fs.writeFileSync(row.result_path, JSON.stringify(result, null, 2));
   prop.edit((st) => { rowOf(st.lanes.find((l) => l.id === prop.laneId)).result_sha256 = sha256(JSON.stringify(result)); });
-  const pmsg = await assertUnchanged(prop, prop.accept(), /formal\/p\/check\.sh P-1\.1/);
+  const pmsg = await assertUnchanged(prop, () => prop.accept(), /formal\/p\/check\.sh P-1\.1/);
   assert.match(pmsg, /VIOLATED/);
 });
 
