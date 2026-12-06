@@ -142,6 +142,31 @@ test("static: a linked worktree resolves to the main checkout", async () => {
   assert.match(r.json.repos.repo.note, /linked worktree/);
 });
 
+test("static: a linked worktree is judged by its own HEAD, not the main checkout's", async () => {
+  dock.setControl({});
+  const repo = repoOf("static-linked-head");
+  const linked = path.join(root, "static-linked-head-wt");
+  git(repo, "checkout", "-q", "-b", "side");
+  write(path.join(repo, "side.txt"), "side\n");
+  git(repo, "add", ".");
+  git(repo, "commit", "-qm", "side");
+  git(repo, "worktree", "add", "-q", linked, "main");
+  const onTip = await run([linked]);
+  assert.equal(onTip.code, 0, JSON.stringify(onTip.json));
+  assert.doesNotMatch(onTip.json.repos.repo.problems.join("\n"), /not the tip/);
+  write(path.join(linked, "README.md"), "changed in the worktree\n");
+  assert.match((await run([linked])).json.repos.repo.warnings.join("\n"), /uncommitted changes/);
+  git(linked, "checkout", "-q", "README.md");
+  git(linked, "checkout", "-q", "--detach", "HEAD~0");
+  write(path.join(linked, "y.txt"), "y\n");
+  git(linked, "add", ".");
+  git(linked, "commit", "-qm", "y");
+  git(repo, "checkout", "-q", "main");
+  const offTip = await run([linked]);
+  assert.equal(offTip.code, 1);
+  assert.match(offTip.json.repos.repo.problems.join("\n"), /not the tip of main/);
+});
+
 test("usage: --approve without --trial, --trial without --expect, no repo, several repos without --workspace", async () => {
   for (const argv of [["x", "--approve"], ["x", "--trial"], [], ["a", "b"], ["x", "--nope"]]) {
     const r = await run(argv);

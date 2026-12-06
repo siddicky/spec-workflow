@@ -150,11 +150,13 @@ export async function staticCheck({ repos, workspaceRoot, stateDir, forApproval 
       (forApproval ? entry.problems : entry.warnings).push(msg);
     }
     const branch = loaded.recipe.base_branch;
+    // HEAD and the working tree are the checkout's own (a linked worktree has its own); the branch ref is shared with the
+    // main checkout. The trial snapshots this checkout's HEAD, and a build checks this checkout's HEAD against the tip.
     const tip = git(root, ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}^{commit}`]);
-    const head = git(root, ["rev-parse", "--verify", "HEAD"]);
+    const head = git(repo, ["rev-parse", "--verify", "HEAD"]);
     if (tip.status !== 0) entry.problems.push(`the recipe's base_branch ${branch} is not a branch of the repo`);
     else if (head.status !== 0 || tip.stdout.trim() !== head.stdout.trim()) entry.problems.push(`the checked-out commit is not the tip of ${branch}; check out ${branch} at its tip (the trial and a build run on HEAD)`);
-    if (git(root, ["status", "--porcelain", "--untracked-files=no"]).stdout.trim()) entry.warnings.push("uncommitted changes to tracked files: the trial and a build run on HEAD and will not see them");
+    if (git(repo, ["status", "--porcelain", "--untracked-files=no"]).stdout.trim()) entry.warnings.push("uncommitted changes to tracked files: the trial and a build run on HEAD and will not see them");
     if (hasVar(loaded.recipe.compose)) entry.problems.push("the Compose model still holds a ${...} variable: deployments resolve no host environment (the model is checked with --no-env-resolution, but up is not), so write a literal test value");
   }
   const blocked = aliases.some((a) => !loadedBy[a].exists || report[a].problems.length);
