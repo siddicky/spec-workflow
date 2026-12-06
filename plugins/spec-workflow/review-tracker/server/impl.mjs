@@ -22,7 +22,7 @@ import crypto from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { isDeepStrictEqual } from "node:util";
 import { fileURLToPath } from "node:url";
-import { reviewSkeleton, effortError } from "./prompts.mjs";
+import { reviewSkeleton, effortError, COMMENT_RULES, SUPPRESSION_DEFECT } from "./prompts.mjs";
 import * as integrity from "./jev-integrity.mjs";
 import { jevAvailability } from "./jev.mjs"; import * as ROUTER from "./router.mjs";
 import { globToRe, isTestPath } from "./test-paths.mjs";
@@ -4511,6 +4511,8 @@ export function registerImplTools(tools, H) {
     out.push("- Never satisfy a grep-style check with a comment or string; implement the behaviour.");
     out.push("- Docs, config and text-only changes need no test that pins their wording.");
     if (laneProtected(s, lane).length) out.push(`- Protected paths (any change you make here fails the iteration unless this step names the file): ${laneProtected(s, lane).map((g) => `\`${g}\``).join(", ")}`);
+    out.push("");
+    out.push(...COMMENT_RULES);
     if (lane.conflict_branch) {
       out.push("");
       out.push("## Merge conflict to resolve");
@@ -5679,6 +5681,8 @@ export function registerImplTools(tools, H) {
         "- A weakened assertion (exact value -> 'is not None' / 'toBeDefined' / wider tolerance / wildcard), a deleted assertion, or a skipped/disabled test that the plan step does not ask for: NOT-FIXED.",
         "- Distinguish checks proving new behaviour from regression checks protecting existing behaviour. A regression, static assertion or absence check may legitimately pass on base. New behaviour needs evidence that would fail without it.",
         "- A test whose expected value is copied from the implementation (a mirror test), or that only restates the change (a constant, a string, that a call happened), is not coverage.",
+        `- ${SUPPRESSION_DEFECT} Name the directive, the check and the wrong behaviour it now accepts: NOT-FIXED. A suppression that is itself the assertion (a negative type test), or that silences a faulty or style-only rule, is not a defect.`,
+        "- A comment is not a defect by itself and needs no answer here. A comment that is the only evidence for an acceptance check means the behaviour is missing.",
         ...(task.local_checks.length ? [] : ["- This task has no automated check: if the diff adds no test and gives no reason none is possible, PARTIAL."]),
         "",
         ...priorSec.lines,

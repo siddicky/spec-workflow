@@ -103,13 +103,28 @@ const GATE_PROPERTY = [
   "   A pin marked NOT CHECKED is not credited on this head: do not substitute an example test for it; report it only when the code that delivers it has landed and nothing else (a failing or deferred check) already accounts for it.",
 ];
 
+// A checker suppression is a defect only when it buys a passing check. The executor, the lane attester and the gate
+// share this sentence; it is never a FLAG line, because a FLAG answered PROBLEM downgrades FIXED with no failed check.
+export const SUPPRESSION_DEFECT =
+  "A checker suppression added (`eslint-disable`, `@ts-ignore`, `@ts-expect-error`, `noqa`, `type: ignore`, `nolint` and the like) that makes a required check pass without enforcing its requirement is a defect.";
+
+// Comment discipline for executors: code says what it does, so prose that repeats or excuses it is left out.
+export const COMMENT_RULES = [
+  "## Comments and suppressions",
+  "- Write no comment that narrates the code, marks a section, keeps dead or commented-out code, or justifies a workaround. Name things so the code says it.",
+  "- Keep only: licence headers, doc comments that define a public API contract, non-obvious behaviour forced by an external dependency, platform, vendor or protocol, an issue or RFC link for a constraint code cannot express, and tool directives or executable metadata (shebangs, `prettier-ignore`, pragmas).",
+  "- Add no checker suppression to make a check pass. One is fine when it is the assertion itself (a negative type test) or when its rule is faulty or style-only; name the rule and the reason in your final message.",
+  "- When a comment would explain a workaround, fix the cause inside this step, or report it in your final message. Do not widen the step to do it.",
+];
+
 const TEST_INTEGRITY = [
   "Read every changed test file in the diff. Each of these is a finding:",
   "- an assertion weakened (exact value -> 'is not None' / 'toBeDefined' / wider tolerance / wildcard) or deleted without the plan step asking for it;",
   "- a test skipped, disabled, or marked expected-to-fail;",
   "- a new test whose expected value is copied from the implementation instead of the spec or plan (a mirror test);",
   "- a new test that only restates the change (a constant, a string, that a function was called) instead of checking behaviour;",
-  "- a check script or fixture edited so that a check passes.",
+  "- a check script or fixture edited so that a check passes;",
+  "- in any changed file, a checker suppression added so that a required check passes without enforcing its requirement: name the directive, the check and the behaviour it now accepts. A suppression that is itself the assertion (a negative type test), or that silences a faulty or style-only rule, is not a finding.",
 ];
 
 const LENSES = {

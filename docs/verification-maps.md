@@ -339,6 +339,10 @@ A feature is credited only by `run --approve` after a run classified `pass` whos
 
 `recordCredit` also requires: a finished, non-control execution of the feature's exact current hash (`--expect` is a prefix of at least 8 hex characters of it), recorded results that are a pass, a valid map, and an environment hash. It refuses otherwise and writes nothing. A feature's status is `credited` when its entry matches the current hash and its `source_paths` are unchanged since the credited revision, `stale` when they changed, and `draft` otherwise.
 
+## Authoring and use
+
+`/spec-environment <repo> --verification` writes a map the way it writes a recipe: it surveys the repo first (surface, drive, observe, isolate), seeds three to five features for a repo without a map, holds every procedure to the proof standards (the real user path, the action and its resulting state, side effects checked, mocks only at an existing production boundary, a missing precondition written down as a failure) and credits a feature only by a passing run. `--maintain` with no `--feature` runs the whole map and lists changed user-facing flows no feature covers. In the pipeline, spec-flow lists a repo's credited features in the stage 3 brief, and spec-ralph's QA pass runs the credited features that cover a changed flow against the merged head (`run --rev`, never `--approve`), using the browser pass only for the flows no feature covers.
+
 ## Guarantees
 
 - **Owned-only cleanup.** The execution record is the only source of what an execution owns: its worktree path and the deployments under its own run id. A deployment that does not live in the execution's directory or name its own `specwf-<id>` project is never touched and is reported `residual`. Cleanup never prunes, never removes another worktree, and never removes a container, volume or network (it only reports them).
