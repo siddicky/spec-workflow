@@ -1210,7 +1210,8 @@ export const reproRealism = (b) => b?.realism ?? { rating: "EXPECTED", trigger: 
 // next one: `REPRO R-n: <behaviour>` a block, `REPRO: none` a note, any other REPRO line a malformed block. Each segment is
 // parsed from its own lines only: its FILE, CMD, CITES and REALISM lines and exactly one fenced code block that closes inside
 // it. A block that cannot be used carries `problem`; the caller stores a note for it and never refuses the verdict. Pure.
-const REPRO_BOUNDARY_REPRO_RE = new RegExp(`${R_LEAD}REPRO\\b`, "i");
+// REPRO not followed by a letter: `REPRO R-1`, `REPRO:`, `REPRO_BROKEN`, `REPRO2` are boundaries, prose such as "Reproduction" is not.
+const REPRO_BOUNDARY_REPRO_RE = new RegExp(`${R_LEAD}REPRO(?![a-z])`, "i");
 const REPRO_BOUNDARY_STOP_RE = new RegExp(`${R_LEAD}(?:FLAG|PRIOR|ATTEST)\\s`, "i");
 // One line of the fence scan: the fence state after it and what the line was ('open', 'close' or null).
 function reproFenceStep(fence, l) {
@@ -1224,14 +1225,17 @@ function reproFenceStep(fence, l) {
 // Inside a code block, a line that reads as a REPRO block header (`REPRO R-n`, any form) followed only by blank lines and its
 // own FILE, CMD, CITES or REALISM lines up to a fence line: the shape of the next block's start, so the code block was left
 // open and took that block's fence. It stays content (never a boundary); the block it sits in cannot be used. A header-like
-// line followed by ordinary code is fixture text and changes nothing.
+// line followed by ordinary code, or by a fence of the other character, is fixture text and changes nothing.
 const REPRO_HEADLIKE_RE = new RegExp(`${R_LEAD}REPRO\\s+R-?\\d+`, "i");
-function reproNextBlockStart(seg, j) {
+function reproNextBlockStart(seg, j, fence) {
   if (!REPRO_HEADLIKE_RE.test(seg[j])) return false;
   for (let k = j + 1; k < seg.length; k++) {
     const l = seg[k];
     if (!l.trim() || REPRO_FILE_RE.test(l) || REPRO_CMD_RE.test(l) || REPRO_CITES_RE.test(l) || REPRO_REALISM_RE.test(l)) continue;
-    return REPRO_FENCE_RE.test(l);
+    // only a fence of the open block's own character can be the next block's: one of the other character cannot close the
+    // open block, so it is fixture content (CommonMark: a fence closes only with its own character)
+    const f = REPRO_FENCE_RE.exec(l);
+    return Boolean(f) && f[2][0] === fence.ch;
   }
   return false;
 }
@@ -1269,7 +1273,7 @@ function scanRepros(text) {
       if (head) seg = { head, lines: [] };
       else {
         const n = /\bR-?(\d+)/i.exec(l);
-        seg = { head: [l, n ? n[1] : "0", l.replace(new RegExp(`${R_LEAD}REPRO\\b`, "i"), "")], lines: [], bad: true };
+        seg = { head: [l, n ? n[1] : "0", l.replace(new RegExp(`${R_LEAD}REPRO(?![a-z])`, "i"), "")], lines: [], bad: true };
       }
       continue;
     }
@@ -1299,7 +1303,7 @@ function parseReproSegment(head, seg, bad = false) {
     const l = seg[j];
     const st = reproFenceStep(fence, l);
     if (fence) {
-      if (reproNextBlockStart(seg, j)) {
+      if (reproNextBlockStart(seg, j, fence)) {
         b.problem = "a REPRO header and its keys sit inside its code block (a fence is not closed)";
         break;
       }
