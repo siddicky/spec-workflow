@@ -1108,6 +1108,23 @@ export function unstageUnvendoredNodeModules(wt, vendored = vendoredNodeModulesD
   return [...drop.values()];
 }
 
+/**
+ * The directories that still have an index entry or a worktree path; git rejects a pathspec that matches neither.
+ * @returns {Buffer[]}
+ */
+function presentInIndexOrWorktree(wt, dirs) {
+  if (dirs.length === 0) return [];
+  const listed = gitPathList(wt, ["ls-files", "-z", "--cached"]);
+  if (listed.status !== 0) throw new InfraError(`git ls-files -z --cached exited ${listed.status}: ${listed.err}`);
+  const indexed = new Set();
+  for (const f of listed.paths) {
+    const dir = nearestNodeModulesDir(f);
+    if (dir) indexed.add(pathKey(dir));
+  }
+  const root = Buffer.from(wt + path.sep);
+  return dirs.filter((dir) => indexed.has(pathKey(dir)) || fs.existsSync(Buffer.concat([root, dir])));
+}
+
 const IGNORED_PATHS_NOTICE = "The following paths are ignored by one of your .gitignore files:";
 
 // Step 5. A merge in progress is always concluded, even when its tree equals HEAD.
@@ -1119,10 +1136,11 @@ export function commitWork(wt, branch, iter, secrets = []) {
   const secretExcludes = unignored.map((f) => `:(exclude,literal)${f}`);
   git(wt, ["add", "-A", "--", ".", ...ADD_EXCLUDES, ...secretExcludes]);
   const vendored = vendoredNodeModulesDirs(wt);
-  if (vendored.length > 0) {
+  const stageable = presentInIndexOrWorktree(wt, vendored);
+  if (stageable.length > 0) {
     // git stages the rest of a vendored directory .gitignore also covers, then exits 1 naming the ignored paths
     const r = gitWithPathspecFile(wt, ["add", "-A"],
-      [...vendored.map((dir) => Buffer.concat([Buffer.from(":(literal)"), dir])), ...secretExcludes], { ok: [0, 1] });
+      [...stageable.map((dir) => Buffer.concat([Buffer.from(":(literal)"), dir])), ...secretExcludes], { ok: [0, 1] });
     if (r.status === 1 && !r.err.startsWith(IGNORED_PATHS_NOTICE)) throw new InfraError(`git add -A exited 1: ${r.err || r.out}`);
   }
   unstageUnvendoredNodeModules(wt, vendored);
