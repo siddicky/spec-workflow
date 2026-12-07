@@ -39,15 +39,15 @@ import { runEnvironmentPreflight } from "./env-preflight.mjs";
 const FSYNC = process.env.REVIEW_TRACKER_NO_FSYNC !== "1";
 // The baseline matcher lives with wave-merge; a copy of the server without bin/ (the test harness) keeps the stored
 // signatures instead.
-let failureSignatures = null, failureEvidence = null, signatureDelta = null, environmentReceipt = null, firstSimpleCommand = null;
+let failureSignatures = null, failureEvidence = null, signatureDelta = null, environmentReceipt = null, firstSimpleCommand = null, judgeDelta = null, COMPARATOR_VERSION = null;
 try {
   ({ failureSignatures } = await import("../bin/wave-merge.mjs"));
-  ({ failureEvidence, signatureDelta, environmentReceipt, firstSimpleCommand } = await import("../bin/check-delta.mjs"));
+  ({ failureEvidence, signatureDelta, environmentReceipt, firstSimpleCommand, judgeDelta, COMPARATOR_VERSION } = await import("../bin/check-delta.mjs"));
 } catch {
   // Contract suites and legacy installs may copy server/ independently from bin/.
   try {
     const root = process.env.SPEC_RALPH_SERVER_ROOT;
-    if (root) ({ failureSignatures, failureEvidence, signatureDelta, environmentReceipt, firstSimpleCommand } = await import(path.join(root, "bin/check-delta.mjs")));
+    if (root) ({ failureSignatures, failureEvidence, signatureDelta, environmentReceipt, firstSimpleCommand, judgeDelta, COMPARATOR_VERSION } = await import(path.join(root, "bin/check-delta.mjs")));
   } catch {}
 }
 
@@ -1726,7 +1726,7 @@ export function registerImplTools(tools, H) {
       deployment = await startDeployment(s, target, {});
       const proofBatch = new Map();
       for (const claim of configured) {
-        await H.runtimeStore.check(s.run_id, { ...s.runtime.checks[claim], claim, verdict: "verified", deployment_id: deployment.deployment_id }, s.claim_check_ceiling_sec, proofBatch);
+        await H.runtimeStore.check(s.run_id, { ...s.runtime.checks[claim], claim, verdict: "verified", lifecycle: true, deployment_id: deployment.deployment_id }, s.claim_check_ceiling_sec, proofBatch);
       }
     } catch (err) { throw new ToolError(`OrbStack verification blocked: ${err.message}`); }
     finally { if (deployment) await H.runtimeStore.stop(s.run_id, deployment.deployment_id).catch((err) => { throw new ToolError(err.message); }); }
@@ -2173,6 +2173,14 @@ export function registerImplTools(tools, H) {
     // b is a stored baseline row (interned, or inline if written before environment_ref), c a fresh row from result.json
     if (envOf(s, b)?.dependencies?.traversal_complete === false || envOf(s, c)?.dependencies?.traversal_complete === false || !b.setup_succeeded || !b.failure_evidence?.complete || !c.failure_evidence?.complete || b.failure_evidence.infrastructure_failure || c.failure_evidence.infrastructure_failure || envOf(s, b)?.fingerprint !== envOf(s, c)?.fingerprint) return null;
     const known = baselineSigs(s, b, baseline);
+    // The shared delta rule (check-delta's judgeDelta, the one the container check uses). The guards above already
+    // compared environments and completeness, so both sides carry none here. A refusal gives no delta credit: every
+    // candidate signature counts as new, and the row names the refusal.
+    if (judgeDelta) {
+      const judged = judgeDelta({ sigs: known }, { exit: c.exit, sigs: c.sigs, recognized: true, capped: false, truncated: false, environment: null, comparator: COMPARATOR_VERSION });
+      if (judged.refused) return { new_sigs: c.sigs, baseline_count: known.length, refused: judged.refused };
+      return { new_sigs: judged.new_sigs, baseline_count: known.length };
+    }
     return { new_sigs: signatureDelta ? signatureDelta(known, c.sigs) : c.sigs, baseline_count: known.length };
   };
   // A check generated from a baselined Verification command carries `delta_of` (that command's index in the plan's
@@ -5967,7 +5975,7 @@ export function registerImplTools(tools, H) {
             return [];
           }
           if (d) deltas.set(c.cmd, d);
-          return [{ ...c, ac: null, kind: "verification", ...(d ? { new_sigs: d.new_sigs, baseline_count: d.baseline_count } : {}) }];
+          return [{ ...c, ac: null, kind: "verification", ...(d ? { new_sigs: d.new_sigs, baseline_count: d.baseline_count, ...(d.refused ? { delta_refused: d.refused } : {}) } : {}) }];
         }),
         ...(r.merge_checks ?? []).map((c) => ({ ...c, kind: "merge" })),
         ...(r.local_checks ?? []).map((c) => ({ ...c, kind: "local" })),
@@ -6060,7 +6068,7 @@ export function registerImplTools(tools, H) {
           cmd: c.cmd,
           exit: c.exit,
           ...(preexisting.some((p) => p.cmd === c.cmd) ? { preexisting: true } : {}),
-          ...(deltas.has(c.cmd) ? { new_sigs: deltas.get(c.cmd).new_sigs, baseline_count: deltas.get(c.cmd).baseline_count } : {}),
+          ...(deltas.has(c.cmd) ? { new_sigs: deltas.get(c.cmd).new_sigs, baseline_count: deltas.get(c.cmd).baseline_count, ...(deltas.get(c.cmd).refused ? { delta_refused: deltas.get(c.cmd).refused } : {}) } : {}),
           // a workspace run: the repo the command ran in and, for a new failure, whose change brought it
           ...(multi(s) ? { repo: c.repo ?? checkRepo(c.cmd) } : {}),
           ...(c.attribution ? { attribution: { changed: c.attribution.changed, introduced_by: c.attribution.introduced_by, method: c.attribution.method, ...(c.attribution.reason ? { reason: c.attribution.reason } : {}) } } : {}),
