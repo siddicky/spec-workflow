@@ -63,6 +63,7 @@ function readManifest(file) {
     lanes: m.lanes,
     repos: m.repos ?? null,
     verification: checkList(checks.verification, `manifest ${file} checks.verification`),
+    activated: checkList(checks.activated_verification, `manifest ${file} checks.activated_verification`),
     // {cmd: failure signatures on the run's base}, for the Verification commands that failed there
     attributionBaseline: m.attribution_baseline && typeof m.attribution_baseline === "object" ? m.attribution_baseline : {},
     merge: checkList(checks.merge, `manifest ${file} checks.merge`),
@@ -81,6 +82,28 @@ function environmentFor(manifest, cwd, pathEnv, alias = null) {
 
 function baselineIntegrity(log) {
   return { comparator: COMPARATOR_VERSION, digest: crypto.createHash("sha256").update(fs.readFileSync(log)).digest("hex") };
+}
+
+// The activated obligations on the merged head. One whose producing lane did not land here (it conflicted or failed to
+// merge) is left out: it stays deferred. One whose named path is still missing is not run: its row is blocked naming it.
+async function runActivated(list, { outcome, outDir, cwdOf, run }) {
+  const landed = new Set([...outcome.merged, ...outcome.already].map((m) => m.lane));
+  const rows = [];
+  for (const [k, c] of list.entries()) {
+    if ((c.lanes ?? []).some((id) => !landed.has(id))) continue;
+    const cwd = cwdOf(c.cmd);
+    const missing = (c.named_paths ?? []).find((p) => !fs.existsSync(path.join(cwd, p)));
+    if (missing) {
+      const reason = `${missing} missing after ${(c.waiting_on ?? []).join(", ") || "its producer"} landed`;
+      const log = path.join(outDir, `acheck-${k + 1}.log`);
+      fs.writeFileSync(log, `${reason}\n`);
+      rows.push({ ...c, exit: null, timed_out: false, not_run: true, blocked: reason, acceptance_valid: false, acceptance_reason: reason, log });
+      continue;
+    }
+    const row = await run(c, k);
+    rows.push(row.exit === 0 ? row : { ...row, sigs: failureSignatures(row.log), failure_evidence: failureEvidence(row.log) });
+  }
+  return rows;
 }
 
 // Back to a clean HEAD: a run killed mid-merge (or a lane that just conflicted) leaves MERGE_HEAD and
@@ -182,6 +205,10 @@ async function workspaceMerge(flags, outDir, partial, manifest) {
   const verification = (await runAll(manifest.verification, "vcheck")).map((c) => (c.exit === 0 ? c : { ...c, sigs: failureSignatures(c.log), failure_evidence: failureEvidence(c.log) }));
   const merge_checks = await runAll(manifest.merge, "mcheck");
   const local_checks = await runAll(manifest.local, "lcheck");
+  const activated_verification = await runActivated(manifest.activated, {
+    outcome, outDir, cwdOf,
+    run: async (c, k) => ({ ...c, ...(await runAll([c], `acheck-${k + 1}`))[0] }),
+  });
   if (flags.attribute !== "0") {
     const changed = repos.filter((r) => heads[r.alias] !== bases[r.alias]).map((r) => r.alias);
     const partialMerge = outcome.conflicts.length + outcome.errors.length > 0;
@@ -235,7 +262,8 @@ async function workspaceMerge(flags, outDir, partial, manifest) {
     verification,
     merge_checks,
     local_checks,
-    all_checks_passed: [...verification, ...merge_checks, ...local_checks].every(checkPassed),
+    activated_verification,
+    all_checks_passed: [...verification, ...merge_checks, ...local_checks, ...activated_verification].every(checkPassed),
   };
 }
 
@@ -311,6 +339,10 @@ async function waveMerge(flags, outDir, partial) {
   const verification = (await runAll(manifest.verification, "vcheck")).map((c) => (c.exit === 0 ? c : { ...c, sigs: failureSignatures(c.log), failure_evidence: failureEvidence(c.log) }));
   const merge_checks = await runAll(manifest.merge, "mcheck");
   const local_checks = await runAll(manifest.local, "lcheck");
+  const activated_verification = await runActivated(manifest.activated, {
+    outcome, outDir, cwdOf: () => wt,
+    run: async (c, k) => ({ ...c, ...(await runAll([c], `acheck-${k + 1}`))[0] }),
+  });
   return {
     wave: manifest.wave,
     base_sha,
@@ -323,7 +355,8 @@ async function waveMerge(flags, outDir, partial) {
     verification,
     merge_checks,
     local_checks,
-    all_checks_passed: [...verification, ...merge_checks, ...local_checks].every(checkPassed),
+    activated_verification,
+    all_checks_passed: [...verification, ...merge_checks, ...local_checks, ...activated_verification].every(checkPassed),
   };
 }
 
