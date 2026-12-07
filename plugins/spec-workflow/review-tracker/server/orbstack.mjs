@@ -684,8 +684,8 @@ export function deploymentStore(stateDir) {
   const readBaselines = (run) => {
     try {
       const value = JSON.parse(readText(baselineFile(run)) ?? "{}") ?? {};
-      return { seq: Number.isInteger(value.seq) ? value.seq : 0, captures: value.captures ?? {}, claims: value.claims ?? {} };
-    } catch { return { seq: 0, captures: {}, claims: {} }; }
+      return { seq: Number.isInteger(value.seq) ? value.seq : 0, captures: value.captures ?? {}, claims: value.claims ?? {}, preflight: value.preflight ?? null };
+    } catch { return { seq: 0, captures: {}, claims: {}, preflight: {} }; }
   };
   const saveBaselines = (run, state) => fs.writeFileSync(baselineFile(run), JSON.stringify(state), { mode: 0o600 });
   const commandOf = (service, argv, timeout_sec) => digest(JSON.stringify([service, argv ?? [], timeout_sec ?? null]));
@@ -702,16 +702,28 @@ export function deploymentStore(stateDir) {
   // A capture is valid for a record by what it was captured against, never by the run that made it: the record's
   // environment (part of `captureKey`), its comparator and its base_commit.
   const capturedAgainst = (c, record) => c.comparator === (record.comparator ?? null) && (!c.bases?.length || c.bases.includes(record.base_commit));
-  // -> digests | null. The run's own captures come first. Without any, a capture of another run of this state directory
-  // (a preflight, or a repeated preflight) is used when it is of the same command, has a recorded base and was captured
-  // against the record's facts, and every such capture agrees on its digests: this is how a build finds the raw
-  // signatures behind a baseline its preflight captured.
-  const otherCaptures = (run, key, command, record) => {
+  // -> [{command, digests, bases, comparator}]: the captures other runs of this state directory (a preflight, or a
+  // repeated preflight) filed under `key` with a recorded base, and captured against one of `records`.
+  const otherCaptures = (run, key, records) => {
     let runs = [];
     try { runs = fs.readdirSync(path.join(stateDir, "orbstack")).filter((r) => r !== run && runtimeRunId.test(r)); } catch {}
-    return runs.flatMap((other) => (readBaselines(other).captures[key] ?? [])
-      .filter((c) => c.command === command && c.bases?.length && capturedAgainst(c, record)).map((c) => c.digests));
+    return runs.flatMap((other) => Object.entries(readBaselines(other).captures)
+      .filter(([k]) => key === undefined || k === key)
+      .flatMap(([k, list]) => list.filter((c) => c.bases?.length && records.some((record) => capturedAgainst(c, record)))
+        .map((c) => ({ key: k, command: c.command, digests: c.digests, bases: c.bases, comparator: c.comparator ?? null }))));
   };
+  // A build copies, at creation, the other runs' captures against its baseline records. From then on a check without
+  // captures of its own reads only that copy, never another run's file: of the same command, captured against the
+  // record, every copy agreeing on its digests. This is how a build finds the raw signatures behind a baseline its
+  // preflight captured. A run that holds no such copy (one not made by build creation) looks at the other runs directly.
+  const adoptPreflightCaptures = (run, records) => {
+    const preflight = {};
+    for (const { key, ...c } of otherCaptures(run, undefined, records ?? [])) (preflight[key] ??= []).push(c);
+    fs.mkdirSync(runDir(run), { recursive: true, mode: 0o700 });
+    saveBaselines(run, { ...readBaselines(run), preflight });
+  };
+  const preflightCaptures = (run, state, key, command, record) => (state.preflight ? state.preflight[key] ?? [] : otherCaptures(run, key, [record]))
+    .filter((c) => c.command === command && capturedAgainst(c, record)).map((c) => c.digests);
   const claimBaseline = (run, service, argv, timeout_sec, claim, record) => {
     const state = readBaselines(run);
     const command = commandOf(service, argv, timeout_sec);
@@ -723,7 +735,7 @@ export function deploymentStore(stateDir) {
     const own = captures.find((c) => c.command === command) ?? (captures.length === 1 ? captures[0] : null);
     let chosen = own ? own.digests : null;
     if (!chosen && !captures.length) {
-      const found = otherCaptures(run, key, command, record);
+      const found = preflightCaptures(run, state, key, command, record);
       if (found.length && found.every((f) => JSON.stringify(f) === JSON.stringify(found[0]))) chosen = found[0];
     }
     if (!chosen || !storeKey(false)) return null;
@@ -998,7 +1010,7 @@ export function deploymentStore(stateDir) {
     return fs.readdirSync(dir).filter((file) => /^E-[0-9a-f]{32}\.json$/.test(file)).map((file) => json(path.join(dir, file)))
       .filter((item) => (!target || item.target === target.key) && (!source || JSON.stringify(item.source) === JSON.stringify(source)));
   };
-  return { start, status, stop, check, probe, list, evidence, receipts, cleanup };
+  return { start, status, stop, check, probe, list, evidence, receipts, cleanup, adoptPreflightCaptures };
 }
 
 // A container baseline record is {claim, base_commit, sigs, capped, truncated, environment, comparator, digest}; its digest

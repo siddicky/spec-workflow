@@ -3174,13 +3174,15 @@ export function registerImplTools(tools, H) {
     return [...records.values()];
   };
   // what a new build stores about its rules: the stamp, the stated reasons, and each repo's recipe hash; setup commands come from the recipe
-  const rulesFields = (cfg, repos) => {
+  const rulesFields = (cfg, repos, runId) => {
     if (H.legacyRules?.()) return { rules_note: LEGACY_NOTE };
+    const containerBaselines = cfg.preflightVerification ? preflightBaselines(repos) : null;
+    if (containerBaselines) H.runtimeStore.adoptPreflightCaptures(runId, containerBaselines);
     return {
       rules: 2,
       proof_reasons: isObject(cfg.unprovable) ? { ...cfg.unprovable } : {},
       preflight_verification: cfg.preflightVerification ? { policy: "qualified" } : { policy: "bypassed", reason: cfg.preflightBypassReason },
-      ...(cfg.preflightVerification ? { verification_baseline_container: preflightBaselines(repos) } : {}),
+      ...(containerBaselines ? { verification_baseline_container: containerBaselines } : {}),
       environment: Object.fromEntries(Object.entries(repos).map(([alias, repo]) => [alias, recipeOf(repo).sha256])),
     };
   };
@@ -3617,7 +3619,7 @@ export function registerImplTools(tools, H) {
         workspace_id: WS.readMarker(root).id,
         state_root: stateRoot,
         repos: repoState,
-        ...rulesFields(cfg, repos),
+        ...rulesFields(cfg, repos, runId),
         ...(cfg.proposalGate ? { proposal_gate: 1 } : {}),
         slug,
         run8,
@@ -3971,7 +3973,7 @@ export function registerImplTools(tools, H) {
           verification: parsed.verification,
           verification_obligations: parsed.verificationObligations,
           manual_verification: parsed.manualVerification,
-          ...rulesFields(cfg, repos),
+          ...rulesFields(cfg, repos, runId),
           ...(cfg.proposalGate ? { proposal_gate: 1 } : {}),
           setup_cmds: setupCmds,
           ...(H.legacyRules?.() ? {} : { secret_files: secretFromRecipe(repo) }),
