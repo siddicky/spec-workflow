@@ -141,7 +141,13 @@ export async function runLive({ store, stateDir, run = `i-${crypto.randomUUID()}
       for (const f of failures) print(`LIVE cleanup failed: ${f.deployment_id ?? ""} ${f.error}`);
     }
   }
-  print(`LIVE harness ${git(harnessDir, ["rev-parse", "HEAD"])}`);
+  let harness;
+  try { harness = git(harnessDir, ["rev-parse", "HEAD"]); }
+  catch (err) {
+    print(`LIVE harness unavailable: ${String(err.stderr || err.message).trim().split("\n")[0]}`);
+    return 1;
+  }
+  print(`LIVE harness ${harness}`);
   if (passed !== ORDER.length) return 1;
   print(`LIVE summary: ${passed} of ${ORDER.length} scenarios passed`);
   return 0;

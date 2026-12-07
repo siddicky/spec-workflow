@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
@@ -14,7 +15,12 @@ import { runLive, verifyLiveReceipt } from "./verification-live.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const SCRIPT = path.join(HERE, "verification-live.sh");
-const HARNESS = execFileSync("git", ["-C", HERE, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+const HARNESS_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "rt-verification-live-harness-"));
+process.on("exit", () => fs.rmSync(HARNESS_DIR, { recursive: true, force: true }));
+const harnessGit = (args) => execFileSync("git", ["-C", HARNESS_DIR, "-c", "user.name=harness", "-c", "user.email=harness@localhost", ...args], { encoding: "utf8" }).trim();
+harnessGit(["init", "-q"]);
+harnessGit(["commit", "-q", "--allow-empty", "-m", "harness"]);
+const HARNESS = harnessGit(["rev-parse", "HEAD"]);
 const RED_ON_BASE = "src/a.ts(3,7): error TS2590: Expression produces a union type that is too complex to represent.\nFound 1 error.\n";
 const NOT_A_REPO = "fatal: not a git repository (or any of the parent directories): .git\n";
 // the fixture's two-commit list, hashed here as the container's `sha256sum` of the mounted list would
@@ -29,7 +35,7 @@ function liveRules(evidenceStdout) {
   ] };
 }
 
-async function liveRun(t, control, wrap = (store) => store) {
+async function liveRun(t, control, wrap = (store) => store, harnessDir = HARNESS_DIR) {
   const root = tmpRoot("rt-verification-live-");
   const pathBefore = process.env.PATH;
   t.after(() => {
@@ -42,7 +48,7 @@ async function liveRun(t, control, wrap = (store) => store) {
   fs.mkdirSync(workDir, { recursive: true });
   const real = deploymentStore(stateDir);
   const lines = [];
-  const code = await runLive({ store: wrap(real), stateDir, workDir, print: (l) => lines.push(l) });
+  const code = await runLive({ store: wrap(real), stateDir, workDir, harnessDir, print: (l) => lines.push(l) });
   return { code, lines, text: lines.join("\n") + "\n", store: real, stateDir, dock };
 }
 
@@ -113,6 +119,15 @@ test("P-19.3 a scenario whose receipt is not as expected gets no ok line and no 
   assert.match(blockedCompiler.text, /^LIVE git ok E-[0-9a-f]{32}$/m);
   assert.match(blockedCompiler.text, /^LIVE evidence ok E-[0-9a-f]{32}$/m);
   assert.doesNotMatch(blockedCompiler.text, /^LIVE summary/m);
+
+  const notARepo = tmpRoot("rt-verification-live-noharness-");
+  t.after(() => fs.rmSync(notARepo, { recursive: true, force: true }));
+  const noHarness = await liveRun(t, liveRules(`changed-files ${LIST_HASH}; git dir absent\n`), undefined, notARepo);
+  assert.equal(noHarness.code, 1, noHarness.text);
+  assert.match(noHarness.text, /^LIVE evidence ok E-[0-9a-f]{32}$/m);
+  assert.match(noHarness.text, /^LIVE harness unavailable: /m);
+  assert.doesNotMatch(noHarness.text, /^LIVE harness [0-9a-f]{40}$/m);
+  assert.doesNotMatch(noHarness.text, /^LIVE summary/m);
 });
 
 test("P-19.4 verifyLiveReceipt accepts only a transcript bound to the integration head, its run, fixture and scenario receipts", async (t) => {
