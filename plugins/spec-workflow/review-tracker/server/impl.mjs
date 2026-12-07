@@ -5592,7 +5592,7 @@ export function registerImplTools(tools, H) {
         s.plan_defects ??= [];
         const seen = (kind, c) => s.plan_defects.some((d) => (d.kind ?? "passed_on_base") === kind && (c.ac ? d.ac === c.ac : d.cmd === c.cmd));
         if (lane.start_from === runBase) {
-          for (const c of lane.base_checks.filter((x) => x.ac && x.exit === 0 && !x.ran_no_test && !x.vacuous && (x.behavior === "new" || (s.review_contract_version === 0 && (x.behavior === undefined || x.behavior === "unspecified"))))) {
+          for (const c of lane.base_checks.filter((x) => x.ac && x.exit === 0 && !x.git_absent && !x.ran_no_test && !x.vacuous && (x.behavior === "new" || (s.review_contract_version === 0 && (x.behavior === undefined || x.behavior === "unspecified"))))) {
             if (seen("passed_on_base", c)) continue;
             s.plan_defects.push({ ac: c.ac, cmd: c.cmd, kind: "passed_on_base", lane: lane.id, task_id: lane.task_id, base_sha: runBase, ...where, found_at: H.nowIso() });
             H.pushEvent(s, `plan defect: ${c.ac}'s check \`${c.cmd}\` passed on the run's base before any change — it does not test the AC`);
@@ -5719,7 +5719,7 @@ export function registerImplTools(tools, H) {
     if (!lane.base_checks) return {};
     const vacuous = lane.base_checks.filter((c) => c.vacuous);
     return {
-      passed_on_base: lane.base_checks.filter((c) => c.exit === 0 && !c.vacuous).map((c) => c.ac ?? c.cmd),
+      passed_on_base: lane.base_checks.filter((c) => c.exit === 0 && !c.git_absent && !c.vacuous).map((c) => c.ac ?? c.cmd),
       ...(vacuous.length ? { vacuous_on_base: vacuous.map((c) => ({ ac: c.ac ?? c.cmd, missing_tests: c.missing_tests ?? [] })) } : {}),
     };
   };
@@ -5740,7 +5740,7 @@ export function registerImplTools(tools, H) {
     else
       for (const c of base) {
         if (c.vacuous) out.push(`- ${c.ac ?? "check"} \`${c.cmd}\` exited 0 before the change only because the test file(s) it names did not exist yet (${(c.missing_tests ?? []).join(", ") || "none listed"}): the runner skipped them, so it is not a pass. The harness fails the check until every named file exists`);
-        else if (c.exit === 0) out.push(`- ${c.ac ?? "check"} \`${c.cmd}\` ALREADY PASSED before the change`);
+        else if (c.exit === 0 && !c.git_absent) out.push(`- ${c.ac ?? "check"} \`${c.cmd}\` ALREADY PASSED before the change`);
         else out.push(`- ${c.ac ?? "check"} \`${c.cmd}\` failed before the change (exit ${c.exit}); this does not show that a test fails without the behaviour (the check may only have had nothing to run yet)`);
       }
     const f = lane.facts ?? {};
@@ -8031,7 +8031,7 @@ export function registerImplTools(tools, H) {
       md.push("", "## Waived acceptance checks (dropped with a waived task; they no longer run)", "", ...s.waived_checks.map((c) => `- ${c.ac ?? "check"} \`${c.cmd}\` of ${c.from}${c.by && c.by !== c.from ? `, waived with ${c.by}` : ""}`));
     if ((s.run_checks ?? []).length)
       md.push("", "## Acceptance checks held by the run (their task was resolved on_base; every merge runs them)", "", ...s.run_checks.map((c) => `- ${c.ac ?? "check"} \`${c.cmd}\` of ${c.from}`));
-    const passedOnBase = s.lanes.flatMap((l) => (l.base_checks ?? []).filter((c) => c.exit === 0 && !c.vacuous).map((c) => `- ${l.id} (${l.task_id}): ${c.ac ?? "check"} \`${c.cmd}\` passed before the change`));
+    const passedOnBase = s.lanes.flatMap((l) => (l.base_checks ?? []).filter((c) => c.exit === 0 && !c.git_absent && !c.vacuous).map((c) => `- ${l.id} (${l.task_id}): ${c.ac ?? "check"} \`${c.cmd}\` passed before the change`));
     if (passedOnBase.length) md.push("", "## Checks that passed before the change (they prove nothing by themselves)", "", ...passedOnBase);
     // kind passed_on_base (also an entry from before kinds existed) or vacuous_on_base
     const defectsOf = (kind) => (s.plan_defects ?? []).filter((d) => (d.kind ?? "passed_on_base") === kind);

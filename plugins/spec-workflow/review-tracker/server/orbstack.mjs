@@ -6,6 +6,7 @@ import { execFile, execFileSync } from "node:child_process";
 import { promisify } from "node:util";
 import { approvedRecipe, loadRecipe, mergedCompose } from "./environment.mjs";
 import * as WS from "./workspace.mjs";
+import { gitAbsent, GIT_ABSENT_REASON } from "../bin/check-delta.mjs";
 
 const exec = promisify(execFile);
 const digest = (value) => crypto.createHash("sha256").update(value).digest("hex");
@@ -63,13 +64,7 @@ export function snapshot(repos, destination) {
 
 // Where a container reads the changed-file list of its revision pair; every exec names it in SPEC_RALPH_CHANGED_FILES.
 export const CHANGED_FILES_TARGET = "/spec-ralph/changed-files.txt";
-export const GIT_ABSENT_REASON = "needs repository history: read the tracker-supplied changed-file list";
-// A container run that needed git: the image has no git, or the deployment has no repository.
-export function gitAbsent({ exit, text, argv }) {
-  if (exit === 0) return false;
-  if (/not a git repository|\bgit: (?:command )?not found/.test(text ?? "")) return true;
-  return exit === 127 && /(?:^|[\s/;&|(])git(?:\s|$)/.test([...(argv ?? []), text ?? ""].join(" "));
-}
+export { gitAbsent, GIT_ABSENT_REASON };
 
 // The tracker's own bind mount of each service's changed-file list (never part of the recipe, so the approved hash and
 // recipe_digest are unchanged). lists: {alias: [path]}; owners: {service: alias}. A service no alias owns gets the

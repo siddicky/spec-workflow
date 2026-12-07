@@ -21,7 +21,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 // the one test-path matcher, shared with the server (jev-integrity's isTestPath)
 import { TEST_PATH_RE, testPathMatcher } from "../server/test-paths.mjs";
-import { checkResult, checkPassed, environmentReceipt, failureEvidence, applyDelta, nonRunReason, infrastructureFailure, hasShellPipeline, INSPECT_ONLY, propertyBinding, propertyBindingRow } from "./check-delta.mjs";
+import { checkResult, checkPassed, environmentReceipt, failureEvidence, applyDelta, nonRunReason, infrastructureFailure, gitAbsent, GIT_ABSENT_REASON, hasShellPipeline, INSPECT_ONLY, propertyBinding, propertyBindingRow } from "./check-delta.mjs";
 
 export const EXIT_BUSY = 75;
 const KILL_GRACE_MS = 5000;
@@ -612,7 +612,7 @@ export function diffFacts(wt, diffBase, headSha, checks, testGlobs = []) {
 }
 
 function baselineSection(baseChecks) {
-  const passing = baseChecks.filter((c) => c.exit === 0);
+  const passing = baseChecks.filter((c) => c.exit === 0 && !c.git_absent);
   const vacuous = passing.filter((c) => c.vacuous);
   const real = passing.filter((c) => !c.vacuous);
   const lines = ["", "## Baseline (measured by the harness before you started)"];
@@ -722,6 +722,7 @@ const readContent = (r) => {
 // at all (a silent exit 1 cannot be told from a crash).
 export function reproVerdict(run, log, wt, cmd, testGlobs = []) {
   if (run.timed_out) return { ok: false, reason: "the command timed out, so it demonstrates nothing" };
+  if (gitAbsent({ exit: run.exit, text: logText(log), argv: [String(cmd ?? "")] })) return { ok: false, reason: `the command could not run: ${GIT_ABSENT_REASON}` };
   if (run.exit === 0) return { ok: false, reason: "it passes on this commit, so it does not demonstrate the defect" };
   if (run.exit === 126 || run.exit === 127) return { ok: false, reason: `the command could not run (exit ${run.exit})` };
   if (run.exit > 128) return { ok: false, reason: `the command was killed by a signal (exit ${run.exit})` };
@@ -811,7 +812,7 @@ async function startRepros({ repros, wt, outDir, baseSha, pathEnv, extraEnv, tim
     else {
       const run = await runCheck(r.cmd, { cwd: wt, pathEnv, extraEnv, timeoutSec, log });
       await haltIfStopping();
-      if (run.exit === 0 && !run.timed_out) now = { state: "passes", exit: 0 };
+      if (run.exit === 0 && !run.timed_out && !gitAbsent({ exit: 0, text: logText(log), argv: [String(r.cmd ?? "")] })) now = { state: "passes", exit: 0 };
       else {
         const verdict = reproVerdict(run, log, wt, r.cmd, testGlobs);
         now = verdict.ok ? { state: "fails", exit: run.exit, tail: outputTail(log) } : { state: "could not run", exit: run.exit, reason: verdict.reason };

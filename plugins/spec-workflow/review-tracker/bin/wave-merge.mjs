@@ -28,7 +28,7 @@ import {
   AS_SPEC_RALPH, InfraError, assertWorktree, branchExists, changedPathList, checkList, dependencyChangesOf, git, headSha, mergeInProgress,
   placeSecretFiles, readJson, required, runCheck, runCheckRow, runMain, seconds, writeChangedFiles,
 } from "./lane-iter.mjs";
-import { checkResult, checkPassed, environmentReceipt, failureEvidence, signatureDelta, applyDelta, failureSignatures, COMPARATOR_VERSION } from "./check-delta.mjs";
+import { checkResult, checkPassed, environmentReceipt, failureEvidence, signatureDelta, applyDelta, failureSignatures, gitAbsent, COMPARATOR_VERSION } from "./check-delta.mjs";
 
 const FLAGS = ["repo", "worktree", "branch", "manifest", "out-dir", "path-env", "check-timeout-sec", "workspace-root", "attribute"];
 const SR_REPO_RE = /^SR_REPO=([A-Za-z0-9][A-Za-z0-9._-]*)\s+/;
@@ -235,7 +235,7 @@ async function workspaceMerge(flags, outDir, partial, manifest) {
     const changed = repos.filter((r) => heads[r.alias] !== bases[r.alias]).map((r) => r.alias);
     const partialMerge = outcome.conflicts.length + outcome.errors.length > 0;
     for (const [k, c] of verification.entries()) {
-      if (c.exit === 0 || c.timed_out || !changed.length) continue;
+      if (c.exit === 0 || c.timed_out || c.git_absent || !changed.length) continue;
       const baselineRow = baseline?.find((b) => b.cmd === c.cmd) ?? manifest.attributionBaseline[c.cmd];
       const known = Array.isArray(baselineRow) ? baselineRow : baselineRow?.failure_evidence?.complete && baselineRow.environment?.fingerprint === c.environment?.fingerprint ? baselineRow.sigs : [];
       const fresh = signatureDelta(known ?? [], c.sigs ?? []);
@@ -262,7 +262,9 @@ async function workspaceMerge(flags, outDir, partial, manifest) {
           // gone without this repo's change: it passes, or none of the new failure lines is left
           const remainingFresh = signatureDelta(known ?? [], left);
           const evidence = failureEvidence(log);
-          const gone = !row.timed_out && (row.exit === 0 || (evidence.complete && !evidence.infrastructure_failure && fresh.length > 0 && !fresh.some((x) => remainingFresh.includes(x))));
+          let said = "";
+          try { said = fs.readFileSync(log, "utf8"); } catch {}
+          const gone = !row.timed_out && !gitAbsent({ exit: row.exit, text: said, argv: [String(c.cmd)] }) && (row.exit === 0 || (evidence.complete && !evidence.infrastructure_failure && fresh.length > 0 && !fresh.some((x) => remainingFresh.includes(x))));
           attribution.reruns.push({ without: alias, exit: row.exit, timed_out: row.timed_out, log, gone });
           if (gone) attribution.introduced_by.push(alias);
         }

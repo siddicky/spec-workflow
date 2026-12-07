@@ -270,3 +270,32 @@ test("a legacy build without an approved recipe still mounts its lane's changed-
     setLegacyRules(false);
   }
 });
+
+test("a host check whose output carries Git's absence diagnostic is a named block even when it exits 0 or reports test failures", async () => {
+  const { checkResult, checkPassed } = await import("../bin/check-delta.mjs");
+  const dir = tmpRoot("host-git-absence");
+  const cases = [
+    { exit: 0, cmd: "git diff --name-only HEAD | sort", text: "warning: Not a git repository. Use --no-index to compare two paths outside a working tree\n" },
+    { exit: 1, cmd: "node --test x.test.mjs", text: "not ok 1 - x\n# tests 1\n# pass 0\n# fail 1\nfatal: not a git repository (or any of the parent directories): .git\n" },
+    { exit: 0, cmd: "git rev-parse HEAD || true", text: "fatal: ambiguous argument 'HEAD': unknown revision or path not in the working tree.\n" },
+  ];
+  for (const [i, c] of cases.entries()) {
+    const log = path.join(dir, `${i}.log`);
+    fs.writeFileSync(log, c.text);
+    const row = checkResult({ cmd: c.cmd, check_kind: "static_assertion" }, { exit: c.exit, timed_out: false, log });
+    assert.equal(row.git_absent, true, c.cmd);
+    assert.equal(row.acceptance_valid, false, c.cmd);
+    assert.equal(row.acceptance_reason, "blocked: needs repository history: read the tracker-supplied changed-file list");
+    assert.equal(checkPassed(row), false, c.cmd);
+  }
+});
+
+test("a reproduction whose failure is Git's absence diagnostic demonstrates nothing", async () => {
+  const { reproVerdict } = await import("../bin/lane-iter.mjs");
+  const dir = tmpRoot("repro-git-absence");
+  const log = path.join(dir, "repro.log");
+  fs.writeFileSync(log, "not ok 1 - diff\n# tests 1\n# pass 0\n# fail 1\nfatal: not a git repository (or any of the parent directories): .git\n");
+  const verdict = reproVerdict({ exit: 1, timed_out: false }, log, dir, "node --test x.test.mjs");
+  assert.equal(verdict.ok, false);
+  assert.equal(verdict.reason, "the command could not run: needs repository history: read the tracker-supplied changed-file list");
+});
