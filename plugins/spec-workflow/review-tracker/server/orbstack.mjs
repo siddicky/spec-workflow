@@ -651,17 +651,24 @@ export function deploymentStore(stateDir) {
   // run, and the last-lines fallback of an unrecognized one, are never stored as failures.
   const observeRaw = (delta, { exit, killed, text, stderr, environment }) =>
     delta.observationOf({ exit, killed, output: text, stderr: exit === 0 ? stderr : null, environment });
-  // The run's comparison key: a random HMAC key in the run directory, created by the probe that records a baseline. A
-  // check never creates it; without it no baseline of the run is known, and the check digests with a throwaway key.
-  const keyFile = (run) => path.join(runDir(run), "baseline-key");
+  // The state directory's comparison key: one random HMAC key for every run, created by the probe that records a
+  // baseline, so a capture is comparable across runs and repeated preflights. A check never creates it; without it no
+  // baseline is known, and the check digests with a throwaway key.
+  const keyFile = () => path.join(stateDir, "orbstack", "baseline-key");
   const baselineFile = (run) => path.join(runDir(run), "baselines.json");
   const readText = (file) => { try { return String(fs.readFileSync(file, "utf8")); } catch { return null; } };
-  const runKey = (run, create) => {
-    const stored = readText(keyFile(run))?.trim();
+  const storeKey = (create) => {
+    const stored = readText(keyFile())?.trim();
     if (stored && /^[0-9a-f]{64}$/.test(stored)) return stored;
     if (!create) return null;
     const key = crypto.randomBytes(32).toString("hex");
-    fs.writeFileSync(keyFile(run), key, { mode: 0o600 });
+    try { fs.writeFileSync(keyFile(), key, { mode: 0o600, flag: "wx" }); }
+    catch (err) {
+      if (err?.code !== "EEXIST") throw err;
+      const winner = readText(keyFile())?.trim();
+      if (!winner || !/^[0-9a-f]{64}$/.test(winner)) throw err;
+      return winner;
+    }
     return key;
   };
   const digests = (key, sigs) => (sigs ?? []).map((sig) => crypto.createHmac("sha256", key).update(sig).digest("hex"));
@@ -685,46 +692,42 @@ export function deploymentStore(stateDir) {
   // A capture is filed with the base revision(s) its deployment was snapshotted from: a record names its base_commit,
   // and a capture from another base revision is never used for its delta credit (R-19).
   const basesOf = (info) => Object.values(info.source?.heads ?? {}).filter((sha) => typeof sha === "string").sort();
-  const rememberCapture = (run, key, command, list, bases) => {
+  const rememberCapture = (run, key, command, list, bases, comparator) => {
     const state = readBaselines(run);
-    const same = JSON.stringify([command, list, bases]);
-    state.captures[key] = [...(state.captures[key] ?? []).filter((c) => JSON.stringify([c.command, c.digests, c.bases ?? []]) !== same), { command, digests: list, bases, seq: ++state.seq }];
+    const same = JSON.stringify([command, list, bases, comparator]);
+    state.captures[key] = [...(state.captures[key] ?? []).filter((c) => JSON.stringify([c.command, c.digests, c.bases ?? [], c.comparator ?? null]) !== same),
+      { command, digests: list, bases, comparator, seq: ++state.seq }];
     saveBaselines(run, state);
   };
-  // -> {digests, keyRun} (keyRun: the run whose key made the digests) | null. The run's own captures come first. Without
-  // any, a capture of another run of this state directory is used only when it is of the same command and its
-  // deployment was snapshotted from the record's base_commit, and every such capture of every run agrees on its digests
-  // (each run digests with its own key, so captures of two runs agree only when there is one): this is how a
-  // build finds the raw signatures behind a baseline its preflight run captured. A capture with no recorded base never
-  // crosses runs.
-  const otherCaptures = (run, key, command, base) => {
+  // A capture is valid for a record by what it was captured against, never by the run that made it: the record's
+  // environment (part of `captureKey`), its comparator and its base_commit.
+  const capturedAgainst = (c, record) => c.comparator === (record.comparator ?? null) && (!c.bases?.length || c.bases.includes(record.base_commit));
+  // -> digests | null. The run's own captures come first. Without any, a capture of another run of this state directory
+  // (a preflight, or a repeated preflight) is used when it is of the same command, has a recorded base and was captured
+  // against the record's facts, and every such capture agrees on its digests: this is how a build finds the raw
+  // signatures behind a baseline its preflight captured.
+  const otherCaptures = (run, key, command, record) => {
     let runs = [];
     try { runs = fs.readdirSync(path.join(stateDir, "orbstack")).filter((r) => r !== run && runtimeRunId.test(r)); } catch {}
-    return runs.flatMap((other) => {
-      if (!runKey(other, false)) return [];
-      return (readBaselines(other).captures[key] ?? []).filter((c) => c.command === command && c.bases?.includes(base))
-        .map((c) => ({ digests: c.digests, keyRun: other }));
-    });
+    return runs.flatMap((other) => (readBaselines(other).captures[key] ?? [])
+      .filter((c) => c.command === command && c.bases?.length && capturedAgainst(c, record)).map((c) => c.digests));
   };
   const claimBaseline = (run, service, argv, timeout_sec, claim, record) => {
     const state = readBaselines(run);
     const command = commandOf(service, argv, timeout_sec);
     const binding = `${record.digest}:${command}`;
     const bound = state.claims[claim]?.[binding];
-    if (Array.isArray(bound)) return { digests: bound, keyRun: run };
-    if (Array.isArray(bound?.digests) && typeof bound.key_run === "string") return { digests: bound.digests, keyRun: bound.key_run };
+    if (Array.isArray(bound)) return bound;
     const key = captureKey(service, record);
-    // a capture whose deployment had no recorded source revision cannot be told apart by base and stays eligible
-    const captures = [...(state.captures[key] ?? [])]
-      .filter((c) => !c.bases?.length || c.bases.includes(record.base_commit)).sort((a, b) => b.seq - a.seq);
+    const captures = [...(state.captures[key] ?? [])].filter((c) => capturedAgainst(c, record)).sort((a, b) => b.seq - a.seq);
     const own = captures.find((c) => c.command === command) ?? (captures.length === 1 ? captures[0] : null);
-    let chosen = own && runKey(run, false) ? { digests: own.digests, keyRun: run } : null;
+    let chosen = own ? own.digests : null;
     if (!chosen && !captures.length) {
-      const found = otherCaptures(run, key, command, record.base_commit);
-      if (found.length && found.every((f) => f.keyRun === found[0].keyRun && JSON.stringify(f.digests) === JSON.stringify(found[0].digests))) chosen = found[0];
+      const found = otherCaptures(run, key, command, record);
+      if (found.length && found.every((f) => JSON.stringify(f) === JSON.stringify(found[0]))) chosen = found[0];
     }
-    if (!chosen) return null;
-    state.claims[claim] = { ...(state.claims[claim] ?? {}), [binding]: chosen.keyRun === run ? chosen.digests : { digests: chosen.digests, key_run: chosen.keyRun } };
+    if (!chosen || !storeKey(false)) return null;
+    state.claims[claim] = { ...(state.claims[claim] ?? {}), [binding]: chosen };
     saveBaselines(run, state);
     return chosen;
   };
@@ -766,8 +769,8 @@ export function deploymentStore(stateDir) {
   };
   // -> {ok, disposition, observation_class, sigs, capped, truncated, environment, comparator, exit, duration_ms, detail}. `ok` is false
   // only for a `blocked` disposition: a red-on-base command is a captured baseline, not a failed preflight. `sigs` is the
-  // display form of the failure signatures; a captured baseline's keyed digests of its raw signatures are kept in the run
-  // directory.
+  // display form of the failure signatures; a captured baseline's digests of its raw signatures, keyed with the state
+  // directory's key, are kept in the run directory.
   const probe = async (run, id, definition, ceiling) => {
     const { service, argv, timeout_sec = 120 } = definition;
     const dir = location(run, id);
@@ -784,7 +787,7 @@ export function deploymentStore(stateDir) {
     const disposition = preflightDisposition(obs);
     const failures = failureSigs(obs);
     const sigs = displayFailures(obs);
-    if (disposition === "baseline-captured") rememberCapture(run, captureKey(service, { ...obs, sigs }), commandOf(service, argv, timeout_sec), digests(runKey(run, true), failures), basesOf(info));
+    if (disposition === "baseline-captured") rememberCapture(run, captureKey(service, { ...obs, sigs }), commandOf(service, argv, timeout_sec), digests(storeKey(true), failures), basesOf(info), obs.comparator ?? null);
     const detail = disposition === "ready" ? "ready: command ran" :
       disposition === "baseline-captured" ? `baseline-captured: recognized failure on the base (${failures.length} signature${failures.length === 1 ? "" : "s"})` :
       obs.killed ? "blocked: check timed out or exceeded its output limit" :
@@ -843,7 +846,7 @@ export function deploymentStore(stateDir) {
     // The comparator judges in digest space: `changed` is decided on the record exactly as given (a digest that no
     // longer matches its content, or another claim's baseline); its displayed signatures are then replaced by the keyed
     // digests of the raw signatures this claim's baseline was captured with (`claimBaseline`), and the candidate's raw
-    // signatures by their digests under the same run key. A record the run holds no capture for is judged signature by
+    // signatures by their digests under the same state-directory key. A record the run holds no capture for is judged signature by
     // signature (`givenInDigests`). The receipt
     // names the given record's digest; `fromDigests` turns the comparator's new signatures back into the candidate's
     // own, consuming each pair once so multiplicity is kept.
@@ -869,9 +872,8 @@ export function deploymentStore(stateDir) {
       const changed = baseline.digest !== baselineDigest(baseline) || baseline.claim !== claim;
       const given = Array.isArray(baseline.sigs) ? baseline.sigs : [];
       const bound = changed ? null : claimBaseline(run, service, argv, timeout_sec, claim, baseline);
-      const boundKey = bound ? runKey(bound.keyRun, false) : null;
-      const known = boundKey && bound.digests.length === given.length ? bound.digests : null;
-      const candidateKey = (known ? boundKey : runKey(run, false)) ?? crypto.randomBytes(32).toString("hex");
+      const known = bound && bound.length === given.length ? bound : null;
+      const candidateKey = storeKey(false) ?? crypto.randomBytes(32).toString("hex");
       const pairs = (candidate.sigs ?? []).map((sig, i) => [digests(candidateKey, [sig])[0], sig, i]);
       const sigs = known ?? givenInDigests(given, candidate, pairs, candidateKey);
       const fromDigests = (list) => {
