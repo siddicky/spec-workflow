@@ -8,6 +8,10 @@
 // scenario as a revision-bound receipt with claim `live-<id>`. It prints, in order: `LIVE run <run-id> <state-dir>` (the
 // state dir is kept), `LIVE fixture <head>`, `LIVE <id> ok <E-id>` for each scenario whose receipt has the expected
 // outcome, `LIVE harness <sha>` and, only when all three passed, `LIVE summary: 3 of 3 scenarios passed`. Exit 0 only then.
+// The harness checkout's HEAD is read before anything is deployed and again after cleanup: an unreadable HEAD prints
+// `LIVE harness unavailable: ...`, uncommitted changes to tracked files print `LIVE harness dirty: <path>` (both before
+// deploying), and a HEAD that changed during the run prints `LIVE harness moved: <start> -> <end>` instead of the harness
+// line; each exits 1.
 import crypto from "node:crypto";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
@@ -59,7 +63,9 @@ export function scenarios(changedListHash = listHash(FIXTURE_CHANGED_FILES)) {
 const ORDER = ["compiler", "git", "evidence"];
 
 const git = (dir, args) => execFileSync("git", ["-C", dir, "-c", "user.name=verification-live", "-c", "user.email=live@localhost",
-  "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", ...args], { encoding: "utf8" }).trim();
+  "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+
+const firstLine = (err) => String(err.stderr || err.message).trim().split("\n")[0];
 
 function writeFiles(dir, files) {
   for (const [name, text] of Object.entries(files)) {
@@ -113,6 +119,17 @@ async function runScenario(id, s, { store, run, deployment, fixture }) {
  * -> the exit code: 0 when all three scenarios passed, else 1
  */
 export async function runLive({ store, stateDir, run = `i-${crypto.randomUUID()}`, workDir, harnessDir = HERE, print = console.log }) {
+  let harness;
+  try { harness = git(harnessDir, ["rev-parse", "HEAD"]); }
+  catch (err) {
+    print(`LIVE harness unavailable: ${firstLine(err)}`);
+    return 1;
+  }
+  const dirty = execFileSync("git", ["-C", harnessDir, "status", "--porcelain", "--untracked-files=no"], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).split("\n").filter(Boolean);
+  if (dirty.length) {
+    print(`LIVE harness dirty: ${dirty[0].slice(3)}`);
+    return 1;
+  }
   print(`LIVE run ${run} ${stateDir}`);
   const fixture = makeFixture(workDir);
   print(`LIVE fixture ${fixture.head}`);
@@ -141,10 +158,14 @@ export async function runLive({ store, stateDir, run = `i-${crypto.randomUUID()}
       for (const f of failures) print(`LIVE cleanup failed: ${f.deployment_id ?? ""} ${f.error}`);
     }
   }
-  let harness;
-  try { harness = git(harnessDir, ["rev-parse", "HEAD"]); }
+  let harnessAfter;
+  try { harnessAfter = git(harnessDir, ["rev-parse", "HEAD"]); }
   catch (err) {
-    print(`LIVE harness unavailable: ${String(err.stderr || err.message).trim().split("\n")[0]}`);
+    print(`LIVE harness unavailable: ${firstLine(err)}`);
+    return 1;
+  }
+  if (harnessAfter !== harness) {
+    print(`LIVE harness moved: ${harness} -> ${harnessAfter}`);
     return 1;
   }
   print(`LIVE harness ${harness}`);

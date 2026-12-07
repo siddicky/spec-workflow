@@ -52,7 +52,162 @@ async function liveRun(t, control, wrap = (store) => store, harnessDir = HARNESS
   return { code, lines, text: lines.join("\n") + "\n", store: real, stateDir, dock };
 }
 
-test("P-19.1 with no docker on PATH the script exits 2, says docker is unavailable and prints no ok line", () => {
+function makeHarness(root) {
+  const dir = path.join(root, "harness");
+  fs.mkdirSync(dir, { recursive: true });
+  const run = (args) => execFileSync("git", ["-C", dir, "-c", "user.name=harness", "-c", "user.email=harness@localhost", "-c", "commit.gpgsign=false", ...args], { encoding: "utf8" }).trim();
+  run(["init", "-q"]);
+  fs.writeFileSync(path.join(dir, "tracked.txt"), "one\n");
+  run(["add", "tracked.txt"]);
+  run(["commit", "-qm", "harness"]);
+  const commit = () => {
+    run(["commit", "-q", "--allow-empty", "-m", "moved"]);
+    return run(["rev-parse", "HEAD"]);
+  };
+  return { dir, run, commit, head: () => run(["rev-parse", "HEAD"]) };
+}
+
+const harnessRoot = (t) => {
+  const root = tmpRoot("rt-verification-live-harness-case-");
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  return root;
+};
+const passingRules = () => liveRules(`changed-files ${LIST_HASH}; git dir absent\n`);
+const countingStart = (counter) => (store) => ({ ...store, start: (...args) => { counter.starts += 1; return store.start(...args); } });
+
+async function harnessMovedByStart(t) {
+  const harness = makeHarness(harnessRoot(t));
+  const a = harness.head();
+  let headAtStart = null, b = null;
+  const moved = await liveRun(t, passingRules(), (store) => ({
+    ...store,
+    start: (...args) => {
+      headAtStart = harness.head();
+      b = harness.commit();
+      return store.start(...args);
+    },
+  }), harness.dir);
+  assert.equal(moved.code, 1, moved.text);
+  assert.equal(headAtStart, a);
+  assert.notEqual(b, a);
+  assert.ok(moved.lines.includes(`LIVE harness moved: ${a} -> ${b}`), moved.text);
+  assert.doesNotMatch(moved.text, /^LIVE harness [0-9a-f]{40}$/m);
+  assert.doesNotMatch(moved.text, /^LIVE summary/m);
+
+  const still = makeHarness(harnessRoot(t));
+  const stillHead = still.head();
+  let stillHeadAtStart = null;
+  const unmoved = await liveRun(t, passingRules(), (store) => ({
+    ...store,
+    start: (...args) => {
+      stillHeadAtStart = still.head();
+      return store.start(...args);
+    },
+  }), still.dir);
+  assert.equal(unmoved.code, 0, unmoved.text);
+  assert.equal(stillHeadAtStart, stillHead);
+  assert.ok(unmoved.lines.includes(`LIVE harness ${stillHead}`), unmoved.text);
+  assert.doesNotMatch(unmoved.text, /^LIVE harness moved/m);
+}
+
+async function harnessMovedByCleanup(t) {
+  const harness = makeHarness(harnessRoot(t));
+  const a = harness.head();
+  let b = null;
+  const moved = await liveRun(t, passingRules(), (store) => ({
+    ...store,
+    cleanup: async (...args) => {
+      const failures = await store.cleanup(...args);
+      b = harness.commit();
+      return failures;
+    },
+  }), harness.dir);
+  assert.equal(moved.code, 1, moved.text);
+  for (const id of ["compiler", "git", "evidence"]) assert.match(moved.text, new RegExp(`^LIVE ${id} ok E-[0-9a-f]{32}$`, "m"));
+  assert.match(a, /^[0-9a-f]{40}$/);
+  assert.match(b, /^[0-9a-f]{40}$/);
+  assert.notEqual(b, a);
+  assert.ok(moved.lines.includes(`LIVE harness moved: ${a} -> ${b}`), moved.text);
+  assert.doesNotMatch(moved.text, /^LIVE harness [0-9a-f]{40}$/m);
+  assert.doesNotMatch(moved.text, /^LIVE summary/m);
+}
+
+async function harnessNotARepo(t) {
+  const notARepo = harnessRoot(t);
+  const counter = { starts: 0 };
+  const refused = await liveRun(t, passingRules(), countingStart(counter), notARepo);
+  assert.equal(refused.code, 1, refused.text);
+  assert.match(refused.text, /^LIVE harness unavailable: /m);
+  assert.doesNotMatch(refused.text, /^LIVE harness [0-9a-f]{40}$/m);
+  assert.doesNotMatch(refused.text, /^LIVE summary/m);
+  assert.equal(counter.starts, 0, "store.start was called for an unreadable harness");
+}
+
+async function harnessDirty(t) {
+  const harness = makeHarness(harnessRoot(t));
+  fs.writeFileSync(path.join(harness.dir, "tracked.txt"), "two\n");
+  const counter = { starts: 0 };
+  const refused = await liveRun(t, passingRules(), countingStart(counter), harness.dir);
+  assert.equal(refused.code, 1, refused.text);
+  assert.ok(refused.lines.some((l) => l.startsWith("LIVE harness dirty: ") && l.includes("tracked.txt")), refused.text);
+  assert.doesNotMatch(refused.text, /^LIVE summary/m);
+  assert.equal(counter.starts, 0, "store.start was called for a dirty harness");
+
+  harness.run(["commit", "-qam", "committed"]);
+  const committed = await liveRun(t, passingRules(), countingStart(counter), harness.dir);
+  assert.equal(committed.code, 0, committed.text);
+  assert.equal(counter.starts, 1);
+  assert.ok(committed.lines.includes(`LIVE harness ${harness.head()}`), committed.text);
+  assert.match(committed.text, /^LIVE summary: 3 of 3 scenarios passed$/m);
+}
+
+function copyReceiptInto(live, from, change) {
+  const run = /^LIVE run (\S+) /m.exec(live.text)[1];
+  const receipt = live.store.evidence(run, from);
+  const id = "E-" + crypto.randomBytes(16).toString("hex");
+  fs.writeFileSync(path.join(live.stateDir, "orbstack", run, `${id}.json`), JSON.stringify({ ...receipt, evidence_id: id, ...change(receipt) }));
+  return id;
+}
+const okId = (text, id) => new RegExp(`^LIVE ${id} ok (E-[0-9a-f]{32})$`, "m").exec(text)[1];
+
+function compilerReasonOnly(live) {
+  const valid = okId(live.text, "compiler");
+  const changed = copyReceiptInto(live, valid, () => ({ reason: "new failures" }));
+  assert.equal(live.store.evidence(/^LIVE run (\S+) /m.exec(live.text)[1], changed).outcome, "verified");
+  const verdict = verifyLiveReceipt(live.text.replace(valid, changed), HARNESS, live.store);
+  assert.equal(verdict.ok, false);
+  assert.equal(verdict.reasons.length, 1, JSON.stringify(verdict.reasons));
+  assert.match(verdict.reasons[0], /^compiler: receipt E-\S+ reason is "new failures", not "pre-existing failures only"$/);
+}
+
+function gitReasonOnly(live) {
+  const valid = okId(live.text, "git");
+  const changed = copyReceiptInto(live, valid, () => ({ reason: "other reason" }));
+  assert.equal(live.store.evidence(/^LIVE run (\S+) /m.exec(live.text)[1], changed).outcome, "blocked");
+  const verdict = verifyLiveReceipt(live.text.replace(valid, changed), HARNESS, live.store);
+  assert.equal(verdict.ok, false);
+  assert.equal(verdict.reasons.length, 1, JSON.stringify(verdict.reasons));
+  assert.ok(verdict.reasons[0].startsWith("git: receipt "), verdict.reasons[0]);
+  assert.ok(verdict.reasons[0].includes('reason is "other reason"'), verdict.reasons[0]);
+}
+
+test("P-6.1 the harness HEAD is read before store.start: a start that commits in the harness is reported as moved", (t) => harnessMovedByStart(t));
+test("P-6.2 a harness HEAD moved during cleanup yields `LIVE harness moved`, no harness line, no summary and exit 1", (t) => harnessMovedByCleanup(t));
+test("P-6.3 a harness directory that is not a git repository is refused as unavailable before deploying", (t) => harnessNotARepo(t));
+test("P-6.4 a harness checkout with an uncommitted tracked change is refused as dirty before deploying; committed, it runs", (t) => harnessDirty(t));
+
+test("P-7.1 a compiler receipt that differs only in reason is rejected with exactly that reason", async (t) => {
+  const live = await liveRun(t, passingRules());
+  assert.equal(live.code, 0, live.text);
+  compilerReasonOnly(live);
+});
+test("P-7.2 a git receipt that differs only in reason is rejected with exactly that reason", async (t) => {
+  const live = await liveRun(t, passingRules());
+  assert.equal(live.code, 0, live.text);
+  gitReasonOnly(live);
+});
+
+test("P-19.1 with no docker on PATH the script exits 2, says docker is unavailable and prints no ok line", async (t) => {
   const root = tmpRoot("rt-verification-live-nodocker-");
   try {
     const empty = path.join(root, "empty");
@@ -62,6 +217,10 @@ test("P-19.1 with no docker on PATH the script exits 2, says docker is unavailab
     assert.equal(ran.stdout, "LIVE blocked: docker unavailable\n");
     assert.deepEqual(okLines(ran.stdout + ran.stderr), []);
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
+  await harnessMovedByStart(t);
+  await harnessMovedByCleanup(t);
+  await harnessNotARepo(t);
+  await harnessDirty(t);
 });
 
 test("P-19.2 a docker that answers `docker info` but fails the deployment makes the script exit 1 with no summary", () => {
@@ -76,7 +235,15 @@ test("P-19.2 a docker that answers `docker info` but fails the deployment makes 
     const home = path.join(root, "home");
     fs.mkdirSync(home);
     const env = { PATH: [bin, path.dirname(process.execPath), "/usr/bin", "/bin"].join(path.delimiter), HOME: home, ZDOTDIR: home, TMPDIR: root };
-    const ran = spawnSync("/bin/zsh", ["-f", SCRIPT], { encoding: "utf8", env, timeout: 120000 });
+    const checkout = path.join(root, "checkout");
+    const tree = path.join(checkout, "plugins", "spec-workflow", "review-tracker");
+    fs.cpSync(path.resolve(HERE, ".."), tree, { recursive: true });
+    const checkoutGit = (args) => execFileSync("git", ["-C", checkout, "-c", "user.name=harness", "-c", "user.email=harness@localhost", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", "-c", "gc.auto=0", "-c", "maintenance.auto=false", "-c", "core.fsmonitor=false", ...args], { encoding: "utf8" });
+    checkoutGit(["init", "-q"]);
+    checkoutGit(["add", "-A"]);
+    checkoutGit(["commit", "-qm", "harness"]);
+    assert.equal(checkoutGit(["status", "--porcelain"]), "");
+    const ran = spawnSync("/bin/zsh", ["-f", path.join(tree, "test", "verification-live.sh")], { encoding: "utf8", env, timeout: 120000 });
     assert.equal(ran.status, 1, ran.stdout + ran.stderr);
     const lines = ran.stdout.split("\n");
     assert.match(lines[0], /^LIVE run i-[0-9a-f-]{36} \S+/);
@@ -120,14 +287,7 @@ test("P-19.3 a scenario whose receipt is not as expected gets no ok line and no 
   assert.match(blockedCompiler.text, /^LIVE evidence ok E-[0-9a-f]{32}$/m);
   assert.doesNotMatch(blockedCompiler.text, /^LIVE summary/m);
 
-  const notARepo = tmpRoot("rt-verification-live-noharness-");
-  t.after(() => fs.rmSync(notARepo, { recursive: true, force: true }));
-  const noHarness = await liveRun(t, liveRules(`changed-files ${LIST_HASH}; git dir absent\n`), undefined, notARepo);
-  assert.equal(noHarness.code, 1, noHarness.text);
-  assert.match(noHarness.text, /^LIVE evidence ok E-[0-9a-f]{32}$/m);
-  assert.match(noHarness.text, /^LIVE harness unavailable: /m);
-  assert.doesNotMatch(noHarness.text, /^LIVE harness [0-9a-f]{40}$/m);
-  assert.doesNotMatch(noHarness.text, /^LIVE summary/m);
+  await harnessNotARepo(t);
 });
 
 test("P-19.4 verifyLiveReceipt accepts only a transcript bound to the integration head, its run, fixture and scenario receipts", async (t) => {
@@ -193,4 +353,7 @@ test("P-19.4 verifyLiveReceipt accepts only a transcript bound to the integratio
   rejected(swap(ids.evidence, blocked), /evidence: receipt .* outcome is blocked, not verified/);
   const absent = "E-" + "0".repeat(32);
   rejected(swap(ids.git, absent), new RegExp(`git: receipt ${absent} is absent from run ${run}`));
+
+  compilerReasonOnly(live);
+  gitReasonOnly(live);
 });
