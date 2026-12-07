@@ -244,21 +244,45 @@ const FORMS_FILES = {
 };
 const FORMS_EXECUTABLE = ["tools/missing-check", "tools/x/check", "sub/run.sh", "devtools/tsc.sh"];
 const FORMS_OUTPUTS = ["build/generated", "build/gen.json", "build/out/a.json"];
-// the approved environment's program the bullet `/opt/tools/bin/lint src` names: the host has no /opt/tools (and cannot
-// write /opt), so that one bullet runs in a container with this program mounted there
+// the approved environment's program the bullet `/opt/tools/bin/lint src` names. The test installs it at /opt/tools itself
+// where it can write /opt (the approved container runs as root) and runs the bullet directly; a host that cannot write /opt
+// (macOS) runs that one bullet in a container with the program mounted there.
 const LINT = "#!/bin/sh\ntest -d \"$1\"\n";
+const LINT_PATH = "/opt/tools/bin/lint";
+// The fixture's own `curl`, first on the base proof's PATH (the approved image has no curl): a real HTTP GET of its one URL
+// argument that prints the body and, like curl without -f, exits 0 on any HTTP response and 7 when it cannot connect.
+const CURL = (node) => `#!${node}
+const http = require("node:http");
+const url = process.argv.slice(2).find((a) => !a.startsWith("-"));
+http.get(url, (res) => { res.pipe(process.stdout); res.on("end", () => process.exit(0)); }).on("error", (e) => { process.stderr.write(\`curl: (7) \${e.message}\\n\`); process.exit(7); });
+`;
+// Install the lint program at LINT_PATH when /opt/tools is absent and writable. -> a function removing it, or null.
+function installLint() {
+  if (fs.existsSync("/opt/tools")) return null;
+  try {
+    write(LINT_PATH, LINT);
+    fs.chmodSync(LINT_PATH, 0o755);
+  } catch {
+    fs.rmSync("/opt/tools", { recursive: true, force: true });
+    return null;
+  }
+  return () => fs.rmSync("/opt/tools", { recursive: true, force: true });
+}
 const CONTAINER_IMAGE = "node:26-bookworm-slim";
 // a probe that runs the literal command itself in the service (never an `echo <claim>: ok` stand-in)
 const literalCheck = (cmd) => ({ service: "web", argv: ["sh", "-c", cmd], expected: `${commandClaim(cmd)}: ok`, observation: `${cmd} passes` });
 
 // Every bullet, run literally on the base: a clone of the base commit with the checkout's gitignored files copied in and the
-// recipe's setup run, on the host with TOOLS, SUITE and HOME set, a server answering on localhost:3000 and the absolute
-// /opt/tools program in a container. -> {[cmd]: {status, stdout, stderr}}
+// recipe's setup run, on the host with TOOLS, SUITE and HOME set, the fixture's curl first on PATH, a server answering on
+// localhost:3000 and the absolute /opt/tools program (see LINT). -> {[cmd]: {status, stdout, stderr}}
 async function runOnBase(repo, { home, toolsDir }) {
   const base = path.join(path.dirname(repo), "base-proof");
   execFileGit(["clone", "-q", repo, base]);
   fs.cpSync(path.join(repo, "vendor"), path.join(base, "vendor"), { recursive: true });
-  const env = { ...process.env, PATH: HOST_PATH, HOME: home, TOOLS: toolsDir, SUITE: "ok" };
+  const fixtureBin = path.join(path.dirname(repo), "fixture-bin");
+  write(path.join(fixtureBin, "curl"), CURL(process.execPath));
+  fs.chmodSync(path.join(fixtureBin, "curl"), 0o755);
+  const env = { ...process.env, PATH: `${fixtureBin}${path.delimiter}${HOST_PATH}`, HOME: home, TOOLS: toolsDir, SUITE: "ok" };
   delete env.NODE_TEST_CONTEXT;
   // the setup run here is the approved recipe's
   assert.deepEqual(loadRecipe(repo).recipe.setup_cmds, SETUP_CMDS);
@@ -280,13 +304,16 @@ async function runOnBase(repo, { home, toolsDir }) {
   // something else already listening on 3000 answers instead; curl still has to exit 0 against it
   await new Promise((resolve) => { server.once("error", resolve); server.listen(3000, resolve); });
   const results = {};
+  const removeLint = installLint();
+  const lintInPlace = removeLint !== null;
   try {
     for (const cmd of ORDINARY_FORMS) {
-      results[cmd] = cmd.startsWith("/opt/tools/")
+      results[cmd] = cmd.startsWith("/opt/tools/") && !lintInPlace
         ? await runLiteral(`docker run --rm --pull never --network none -v ${JSON.stringify(`${base}:/w`)} -v ${JSON.stringify(`${lintDir}:/opt/tools:ro`)} -w /w ${CONTAINER_IMAGE} sh -c ${JSON.stringify(cmd)}`, { cwd: base, env })
         : await runLiteral(cmd, { cwd: base, env });
     }
   } finally {
+    if (removeLint) removeLint();
     const ours = server.listening;
     await new Promise((resolve) => (ours ? server.close(resolve) : resolve()));
     if (ours) assert.equal(healthHits, 1, "curl reached the server on localhost:3000");
