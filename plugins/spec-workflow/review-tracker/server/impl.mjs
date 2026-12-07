@@ -34,7 +34,7 @@ import { reservePort, legacyPort } from "./ports.mjs";
 import * as OR from "./orchestration.mjs";
 import * as RT from "./ready-time.mjs";
 import * as REX from "./rex.mjs";
-import { approvedRecipe, loadRecipe, stateDirFor, recipeRoot, readPassRecord, writePassRecord, deletePassRecord, reservePassGeneration, currentPassGeneration } from "./environment.mjs";
+import { approvedRecipe, loadRecipe, stateDirFor, recipeRoot, readPassRecord, writePassRecord, deletePassRecord, reservePassGeneration, currentPassGeneration, writeBaselines, baselinesDigest } from "./environment.mjs";
 import { runEnvironmentPreflight } from "./env-preflight.mjs";
 // Durable writes; the test runner turns fsync off (it dominates run time under parallel load). Production keeps it.
 const FSYNC = process.env.REVIEW_TRACKER_NO_FSYNC !== "1";
@@ -2910,7 +2910,7 @@ export function registerImplTools(tools, H) {
       const head = git(repo, ["rev-parse", "--verify", "HEAD"], { allowFail: true });
       // the record's token must still be the repo's current one: a newer preflight or a creation replaced it otherwise (PD-1)
       const current = currentPassGeneration(stateDir, repo);
-      if (!(pass && current && pass.generation === current && pass.recipe_sha256 === recipeOf(repo).sha256 && pass.base_commit === head && pass.path_env === cfg.pathEnv && isDeepStrictEqual(pass.repos, set) && (!cfg.preflightVerification || pass.verification_digest === verificationDigest(cfg, parsed))))
+      if (!(pass && current && pass.generation === current && pass.recipe_sha256 === recipeOf(repo).sha256 && pass.base_commit === head && pass.path_env === cfg.pathEnv && isDeepStrictEqual(pass.repos, set) && (!cfg.preflightVerification || pass.verification_digest === verificationDigest(cfg, parsed, baselinesDigest(stateDir, repo)))))
         problems.push(`${label}: no preflight pass matches the current recipe, base commit, path_env and set of repos; run preflight_impl_run with the same arguments first`);
     }
     return problems;
@@ -3079,18 +3079,55 @@ export function registerImplTools(tools, H) {
 
   // The preflight's environment checks (PD-4, PD-10), run when a new-rules request has no build problem. A full pass writes
   // the pass record of every repo, for this recipe hash, base commit, path_env and set of repos.
-  const verificationDigest = (cfg, parsed) => sha256(JSON.stringify({
-    plan: cfg.planSha, commands: parsed.verification, checks: cfg.runtime?.checks,
-    hostTimeout: cfg.checkTimeout, claimCeiling: cfg.claimCheckCeiling,
+  // The digest a pass record and a creation compare: the plan, its Verification obligations and what covers each one, and
+  // the baselines file that preflight wrote (its sha256, null when there is none).
+  const verificationDigest = (cfg, parsed, baselines) => sha256(JSON.stringify({
+    plan: cfg.planSha, commands: parsed.verification, obligations: parsed.verificationObligations ?? [], checks: cfg.runtime?.checks,
+    manual: cfg.runtime?.manual_checks ?? null, reasons: isObject(cfg.unprovable) ? cfg.unprovable : null,
+    hostTimeout: cfg.checkTimeout, claimCeiling: cfg.claimCheckCeiling, baselines: baselines ?? null,
   }));
+
+  // The repo alias a Verification command runs in: the `[alias]` of a workspace bullet, else the run's single repo.
+  const commandAlias = (cmd, repos) => /^SR_REPO=(\S+) /.exec(cmd)?.[1] ?? Object.keys(repos)[0];
+
+  // What preflight is sent for each Verification obligation (Preflight policy): its state, waiting_on and reason, the
+  // runtime check that probes it, what else covers it, and the named paths missing at the base.
+  function preflightObligations(cfg, repos, parsed) {
+    const definitions = cfg.runtime?.checks ?? {};
+    const manual = cfg.runtime?.manual_checks ?? {};
+    const reasons = isObject(cfg.unprovable) ? cfg.unprovable : {};
+    const obligations = parsed.verificationObligations ?? parsed.verification.map(({ cmd }) => ({ cmd, claim: Orb.commandClaim(cmd), state: "active", waiting_on: [], named_paths: [] }));
+    return obligations.map((o) => {
+      const dir = repos[commandAlias(o.cmd, repos)];
+      const head = dir ? git(dir, ["rev-parse", "--verify", "HEAD"], { allowFail: true }) : null;
+      const covered = Object.hasOwn(manual, o.claim) ? "manual" : Object.hasOwn(reasons, o.claim) ? "reason" : null;
+      return {
+        cmd: o.cmd, claim: o.claim, state: o.state, waiting_on: o.waiting_on ?? [], ...(o.reason ? { reason: o.reason } : {}),
+        definition: definitions[o.claim], covered,
+        missing_paths: o.state === "deferred" ? (o.named_paths ?? []).filter((p) => pathMissing(dir, head, p)) : [],
+      };
+    });
+  }
+
+  // One baseline record per active claim the preflight probe captured red on the base (Context, Baselines).
+  function baselineRecords(environment, obligations, repos, base) {
+    const active = new Set(obligations.filter((o) => o.state === "active").map((o) => o.claim));
+    const records = [];
+    for (const row of environment) {
+      if (row.kind !== "verification" || row.disposition !== "baseline-captured" || !active.has(row.claim)) continue;
+      const fields = {
+        claim: row.claim, base_commit: base[commandAlias(row.item, repos)] ?? null, sigs: row.sigs ?? [], capped: !!row.capped,
+        truncated: !!row.truncated, environment: row.environment ?? null, comparator: COMPARATOR_VERSION,
+      };
+      records.push({ ...fields, digest: Orb.baselineDigest(fields) });
+    }
+    return records;
+  }
 
   async function environmentChecks(cfg, repos, workspaceRoot, parsed) {
     const stateDir = stateDirFor(process.env);
     // Direct launches keep deployment state with the run index and recipe approvals in the CLI state directory.
-    const definitions = cfg.runtime?.checks ?? {};
-    const verification = cfg.preflightVerification ? parsed.verification.map(({ cmd }) => ({
-      cmd, definition: definitions[Orb.commandClaim(cmd)],
-    })) : [];
+    const verification = cfg.preflightVerification ? preflightObligations(cfg, repos, parsed) : [];
     const result = await runEnvironmentPreflight({
       repos, pathEnv: cfg.pathEnv, stateDir, deploymentStateDir: H.stateDir, workspaceRoot, verification,
       claimCeiling: cfg.claimCheckCeiling,
@@ -3109,7 +3146,8 @@ export function registerImplTools(tools, H) {
           const generation = cfg.generations?.[recipeRoot(repo)];
           let record = null;
           try {
-            record = writePassRecord(stateDir, repo, { recipe_sha256: result.recipes[alias], base_commit: result.base[alias], path_env: cfg.pathEnv, repos: Object.values(repos), ...(cfg.preflightVerification ? { verification_digest: verificationDigest(cfg, parsed) } : {}) }, generation);
+            const baselines = cfg.preflightVerification ? writeBaselines(stateDir, repo, baselineRecords(result.environment, verification, repos, result.base)) : null;
+            record = writePassRecord(stateDir, repo, { recipe_sha256: result.recipes[alias], base_commit: result.base[alias], path_env: cfg.pathEnv, repos: Object.values(repos), ...(cfg.preflightVerification ? { verification_digest: verificationDigest(cfg, parsed, baselines), baselines_digest: baselines } : {}) }, generation);
           } catch { /* a record that cannot be written is no pass */ }
           if (record) written.push({ repo, generation });
           else replaced.push(alias);
@@ -7996,7 +8034,7 @@ function verificationObligation({ bullet, spans, after, check, home, where, comm
   }
   if (after) {
     const unknown = after.filter((n) => !stepNums.has(n));
-    if (unknown.length) problems.push(`Verification \`${span}\`: "after step ${unknown.join(", ")}" names step(s) not found in Steps`);
+    if (unknown.length) problems.push(`Verification bullet names unknown step ${unknown.join(", ")}: \`${span}\` ("after step ${unknown.join(", ")}" is not in Steps)`);
     for (const n of after) if (stepNums.has(n)) waiting.add(n);
   }
   const state = reason ? "blocked" : waiting.size ? "deferred" : "active";
@@ -8038,17 +8076,19 @@ function environmentProvided(dir, p) {
   return Boolean(dir) && spawnSync("git", ["-C", dir, "check-ignore", "-q", "--no-index", "--", rel]).status === 0;
 }
 
-// A named path is missing when it is absent from the base commit's tree and from the checkout's working tree, and the
-// environment does not provide it: an ignored path, or one under node_modules/ or vendor/bin/ such as
-// node_modules/.bin/eslint, is installed by setup, never missing (review F-045, F-016).
+// A named path is missing when it is absent from the base commit's tree and the environment does not provide it: an
+// ignored path, or one under node_modules/ or vendor/bin/ such as node_modules/.bin/eslint, is installed by setup, never
+// missing (review F-045, F-016). A copy only in the checkout's working tree is not at the base, so it counts as missing;
+// the working tree decides only when the base commit cannot be read.
 function pathMissing(dir, commit, p) {
   if (!dir) return false;
   if (environmentProvided(null, p)) return false;
-  if (commit) {
-    const r = spawnSync("git", ["-C", dir, "ls-tree", "-z", "--full-tree", commit, "--", p], { encoding: "utf8", env: { ...process.env, GIT_LITERAL_PATHSPECS: "1" } });
-    if (r.status === 0 && r.stdout.split("\0").some((e) => e.includes("\t") && e.slice(e.indexOf("\t") + 1) === p)) return false;
-  }
-  if (fs.existsSync(path.join(dir, p))) return false;
+  const r = commit
+    ? spawnSync("git", ["-C", dir, "ls-tree", "-z", "--full-tree", commit, "--", p], { encoding: "utf8", env: { ...process.env, GIT_LITERAL_PATHSPECS: "1" } })
+    : null;
+  if (r?.status === 0) {
+    if (r.stdout.split("\0").some((e) => e.includes("\t") && e.slice(e.indexOf("\t") + 1) === p)) return false;
+  } else if (fs.existsSync(path.join(dir, p))) return false;
   return spawnSync("git", ["-C", dir, "check-ignore", "-q", "--no-index", "--", p]).status !== 0;
 }
 
