@@ -229,7 +229,7 @@ async function workspaceMerge(flags, outDir, partial, manifest) {
   const local_checks = await runAll(manifest.local, "lcheck");
   const activated_verification = await runActivated(manifest.activated, {
     outcome, outDir, cwdOf,
-    run: async (c, k) => ({ ...c, ...(await runAll([c], `acheck-${k + 1}`))[0] }),
+    run: async (c, k) => withDependencyChanges({ ...c, ...(await runAll([c], `acheck-${k + 1}`))[0] }, merged(c.cmd).paths),
   });
   if (flags.attribute !== "0") {
     const changed = repos.filter((r) => heads[r.alias] !== bases[r.alias]).map((r) => r.alias);
@@ -252,7 +252,8 @@ async function workspaceMerge(flags, outDir, partial, manifest) {
           let row;
           try {
             git(r.worktree, ["checkout", "-f", "--detach", bases[alias]]);
-            row = await runCheck(c.cmd, { cwd: cwdOf(c.cmd), pathEnv, extraEnv: { ...extraEnv, ...merged(c.cmd).env }, timeoutSec, log });
+            const withoutAlias = evidenceAt({ ...heads, [alias]: bases[alias] }, `attr-${k + 1}-${alias}`);
+            row = await runCheck(c.cmd, { cwd: cwdOf(c.cmd), pathEnv, extraEnv: { ...extraEnv, ...withoutAlias(c.cmd).env }, timeoutSec, log });
           } finally {
             git(r.worktree, ["checkout", "-f", r.branch]);
             if (headSha(r.worktree) !== heads[alias]) throw new InfraError(`attribution left ${r.worktree} off its merged head ${heads[alias]}`);
@@ -366,7 +367,7 @@ async function waveMerge(flags, outDir, partial) {
   const local_checks = await runAll(manifest.local, "lcheck");
   const activated_verification = await runActivated(manifest.activated, {
     outcome, outDir, cwdOf: () => wt,
-    run: async (c, k) => ({ ...c, ...(await runAll([c], `acheck-${k + 1}`))[0] }),
+    run: async (c, k) => withDependencyChanges({ ...c, ...(await runAll([c], `acheck-${k + 1}`))[0] }, merged.paths),
   });
   return {
     wave: manifest.wave,

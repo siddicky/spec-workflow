@@ -76,7 +76,8 @@ export function gitAbsent({ exit, text, argv }) {
 // only alias's list, or an empty one. -> {files: {service: host file}, model}
 function mountChangedFiles(model, dir, lists, owners) {
   const folder = path.join(dir, "changed-files");
-  fs.mkdirSync(folder, { recursive: true, mode: 0o700 });
+  fs.mkdirSync(folder, { recursive: true, mode: 0o755 });
+  fs.chmodSync(folder, 0o755);
   const aliases = Object.keys(lists);
   const files = {};
   const withMounts = structuredClone(model);
@@ -84,7 +85,8 @@ function mountChangedFiles(model, dir, lists, owners) {
     const alias = owners?.[name] ?? (aliases.length === 1 ? aliases[0] : null);
     const paths = [...new Set(lists[alias] ?? [])].sort();
     const file = path.join(folder, `${digest(name).slice(0, 16)}.txt`);
-    fs.writeFileSync(file, paths.map((p) => `${p}\n`).join(""), { mode: 0o600 });
+    fs.writeFileSync(file, paths.map((p) => `${p}\n`).join(""), { mode: 0o644 });
+    fs.chmodSync(file, 0o644);
     files[name] = { file, paths };
     service.volumes = [...(service.volumes ?? []).filter((v) => v?.target !== CHANGED_FILES_TARGET),
       { type: "bind", source: file, target: CHANGED_FILES_TARGET, read_only: true }];
@@ -846,7 +848,8 @@ export function deploymentStore(stateDir) {
       obs.infrastructure_failure ? "blocked: infrastructure failed" :
       obs.non_run ? `blocked: no test ran: ${obs.non_run}` : "blocked: command failed without a recognized failure";
     return { ok: disposition !== "blocked", disposition, observation_class, sigs, capped: obs.capped, truncated: obs.truncated,
-      environment: obs.environment, comparator: obs.comparator, exit: obs.exit, duration_ms, detail: redactForStorage(detail) };
+      environment: obs.environment, comparator: obs.comparator, exit: obs.exit, duration_ms, detail: redactForStorage(detail),
+      ...(noGit ? { git_absent: true } : {}) };
   };
   // The comparator's facts on a lifecycle receipt: display forms of the failure signatures, never raw output.
   const lifecycleFields = async (obs, seen, judged, strategy, baseline, dependencyChanges) => {

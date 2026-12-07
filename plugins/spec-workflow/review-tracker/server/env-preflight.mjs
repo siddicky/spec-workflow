@@ -100,7 +100,7 @@ async function verificationItem(obligation, probe) {
   const { ok, detail, disposition: probed, ...measured } = result;
   const extra = { ...measured, timeout_sec: definition.timeout_sec ?? 120 };
   const cannotRun = measured.observation_class === "execution-error" || measured.observation_class === "not-executed";
-  const disposition = state === "deferred" ? (cannotRun ? "blocked" : "deferred") : probed;
+  const disposition = state === "deferred" ? (cannotRun || measured.git_absent ? "blocked" : "deferred") : probed;
   if (disposition === "blocked") return row(false, `${detail} (${measured.observation_class})`, "blocked", extra);
   if (disposition === "deferred") return row(true, `deferred: the command can run at the base (${measured.observation_class}); ${waits}`, "deferred", extra);
   return row(true, detail, disposition, extra);
