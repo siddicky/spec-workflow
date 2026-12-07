@@ -31,6 +31,25 @@ const D = drivers(tools);
 const dock = installFakeDocker(root, {});
 
 const SCRIPT = "bash scripts/x/check.sh";
+const SCRIPT_PATH = "scripts/x/check.sh";
+
+function installLaunchRecorder() {
+  const dir = path.join(root, "launch-recorder");
+  const log = path.join(dir, "launches.log");
+  const realBash = spawnSync("/bin/sh", ["-c", "command -v bash"], { encoding: "utf8" }).stdout.trim();
+  write(path.join(dir, "bash"), `#!/bin/sh\nprintf '%s\\n' "$*" >> '${log}'\nexec '${realBash}' "$@"\n`);
+  fs.chmodSync(path.join(dir, "bash"), 0o755);
+  process.env.PATH = `${dir}${path.delimiter}${process.env.PATH}`;
+  const launches = () => (fs.existsSync(log) ? fs.readFileSync(log, "utf8").split("\n").filter((l) => l === SCRIPT_PATH).length : 0);
+  const probe = path.join(dir, "probe");
+  write(path.join(probe, SCRIPT_PATH), "#!/bin/sh\nexit 0\n");
+  const seen = launches();
+  const ran = spawnSync("/bin/sh", ["-c", SCRIPT], { cwd: probe, env: process.env, encoding: "utf8" });
+  assert.equal(ran.status, 0, ran.stderr);
+  assert.equal(launches(), seen + 1, "the launch recorder sees a host launch of the script");
+  return launches;
+}
+const hostLaunches = installLaunchRecorder();
 const EXISTING = "bash scripts/existing.sh";
 const TYPECHECK = "npm run typecheck";
 const RED_TSC = "src/a.ts(3,7): error TS2590: Expression produces a union type that is too complex to represent.\nFound 1 error.\n";
@@ -165,12 +184,14 @@ test("P-9.3 a producer that lands without the script blocks the row without runn
   const { run } = await build("p93", { steps: [{ files: ["scripts/x/check.sh"] }], verification: [`\`${SCRIPT}\``], cmds: [SCRIPT] });
   await landLane(run, "T-1", writeFile(1));
   const before = dock.calls().length;
+  const launchesBefore = hostLaunches();
   const rec = await D.merge(run);
   assert.equal(rec.all_checks_passed, false);
   const row = read(run.state_file).waves.at(-1).merge.activated_verification.find((c) => c.claim === claim);
   assert.equal(row.blocked, "scripts/x/check.sh missing after T-1 landed");
   assert.equal(row.exit, null, "the command was not run");
   assert.equal(hostCalls(before).length, 0, "no container check ran");
+  assert.equal(hostLaunches() - launchesBefore, 0, "the host never launched the blocked command");
   const o = await obligation(run, claim);
   assert.equal(o.disposition, "blocked");
   assert.equal(o.reason, "scripts/x/check.sh missing after T-1 landed");
@@ -188,18 +209,22 @@ test("P-9.4 when the producer's lane conflicts, the obligation stays deferred an
   const branch = read(run.state_file).integration_branch;
   const side = path.join(root, "p94-side");
   git(repo, "worktree", "add", "-q", side, branch);
-  write(path.join(side, "scripts/x/check.sh"), "#!/bin/sh\necho other\n");
+  write(path.join(side, "scripts/x/check.sh"), `${scriptText(fx.log, fx.mode)}echo other\n`);
   write(path.join(side, "src/f1.txt"), "other\n");
   git(side, "add", ".");
   git(side, "commit", "-qm", "conflicting change");
   git(repo, "worktree", "remove", "--force", side);
+  const before = dock.calls().length;
+  const launchesBefore = hostLaunches();
   const assigned = await D.assignMerge(run);
   assert.deepEqual(manifestOf(assigned).checks.activated_verification.map((o) => o.claim), [claim], "assigned while T-1 was being merged");
   const result = read(assigned.result_path);
   assert.equal(result.conflicts.length, 1, JSON.stringify(result.conflicts));
   assert.deepEqual(result.activated_verification, [], "not run in the merge where its producer conflicted");
   await D.call("record_wave_merge", { run_id: run.run_id });
-  assert.equal(fx.runs(), 0);
+  assert.equal(fx.runs(), 0, "neither conflicting copy of the script ran");
+  assert.equal(hostLaunches() - launchesBefore, 0, "the host never launched the conflicted command");
+  assert.equal(hostCalls(before).filter((c) => JSON.stringify(c).includes(claim)).length, 0, "no container check ran the conflicted command");
   const o = await obligation(run, claim);
   assert.equal(o.disposition, "deferred", JSON.stringify(o));
 });

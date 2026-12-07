@@ -127,6 +127,7 @@ async function runCase(c) {
   let lane = null;
   let stuck = false;
   let merges = 0;
+  let manualRefusals = 0;
   const advance = async () => {
     if (stuck || next >= stages.length) return;
     const { stage, n } = stages[next];
@@ -136,7 +137,23 @@ async function runCase(c) {
       if (stage === "iterate") lane = (await D.iterate(run, task, executor(n))).lane;
       if (stage === "attest") await D.attest(run, lane.lane_id, task);
       if (stage === "merge") {
-        await D.assignMerge(run);
+        const assigned = await D.assignMerge(run);
+        if (manualClaims.length) {
+          const result = realign.read(assigned.result_path);
+          const green = result.all_checks_passed === true && !result.conflicts?.length && !result.errors?.length;
+          let recorded = false;
+          try { await D.call("record_wave_merge", { run_id: run.run_id }); recorded = true; }
+          catch (err) {
+            for (const m of manualClaims) want(err.message.includes(m), `the merge refused without manual receipt names ${m}: ${err.message}`);
+            if (manualClaims.every((m) => err.message.includes(m))) manualRefusals += 1;
+          }
+          if (recorded) {
+            want(!green, `a green merge without the manual receipt for ${manualClaims.join(", ")} was not refused`);
+            merges += 1;
+            next += 1;
+            return;
+          }
+        }
         for (const m of manualClaims) {
           const started = await D.call("start_deployment", { run_id: run.run_id });
           try { await D.call("run_claim_check", { run_id: run.run_id, deployment_id: started.deployment_id, claim: m, ...realign.checkFor(m) }); }
@@ -200,7 +217,7 @@ async function runCase(c) {
     want(before.completion_blockers[0] === `Verification obligation ${blocked?.claim} (\`${blocked?.cmd}\`) is blocked: ${blocked?.reason}`, `the blocker names it: ${before.completion_blockers[0]}`);
     want(blocked?.reason === `no declared producer for ${blocked?.named_paths?.[0]}`, `its reason: ${blocked?.reason}`);
   }
-  process.stdout.write(`CASE ${closed ? "closed" : "refused"} merges=${merges}\n`);
+  process.stdout.write(`CASE ${closed ? "closed" : "refused"} merges=${merges} manual_refusals=${manualRefusals}\n`);
   return problems;
 }
 
@@ -226,12 +243,13 @@ function spawnCase(c) {
   delete env.NODE_TEST_CONTEXT;
   return spawnSync(process.execPath, [SELF, "--case", JSON.stringify(c)], { env, encoding: "utf8", timeout: 300000 });
 }
-const outcomes = { closed: 0, refused: 0, merged: 0 };
+const outcomes = { closed: 0, refused: 0, merged: 0, manualRefused: 0 };
 const holdsInChild = (c) => {
   const child = spawnCase(c);
   if (child.status !== 0) console.error(child.stderr);
   const m = /CASE (closed|refused) merges=(\d+)/.exec(child.stdout ?? "");
   if (m) { outcomes[m[1]] += 1; if (Number(m[2]) > 0) outcomes.merged += 1; }
+  if (Number(/manual_refusals=(\d+)/.exec(child.stdout ?? "")?.[1] ?? 0) > 0) outcomes.manualRefused += 1;
   return child.status === 0;
 };
 
@@ -247,6 +265,10 @@ test("P-11.1 every non-manual Verification bullet keeps exactly one disposition 
   runProperty("P-11.1 obligation conservation (control)", fc.constant(control), holdsInChild, { expectFailure: true, numRuns: 1 });
   assert.ok(outcomes.closed + outcomes.refused >= 50, JSON.stringify(outcomes));
   assert.ok(outcomes.merged >= 10, `too few generated cases recorded a merge: ${JSON.stringify(outcomes)}`);
+  assert.ok(outcomes.manualRefused >= 3, `too few generated cases saw a merge refused for a missing manual receipt: ${JSON.stringify(outcomes)}`);
+  const manualOnly = spawnCase({ steps: 1, bullets: [{ kind: "manual", step: 1, forget: false }, { kind: "passing", step: 1, forget: false }], ops: Array(5).fill("advance") });
+  assert.equal(manualOnly.status, 0, manualOnly.stderr);
+  assert.match(manualOnly.stdout, /CASE closed merges=1 manual_refusals=1/, "a green merge is refused without the manual receipt, then records and closes once it is issued");
 });
 
 test("P-11.2 complete is accepted only when every obligation is verified or waived, and each refusal lists every other obligation", () => {
