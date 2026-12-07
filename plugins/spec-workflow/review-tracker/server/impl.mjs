@@ -1880,6 +1880,43 @@ export function registerImplTools(tools, H) {
     finally { if (deployment) await H.runtimeStore.stop(s.run_id, deployment.deployment_id).catch((err) => { throw new ToolError(err.message); }); }
   };
 
+  // Each Verification obligation's disposition, derived from the stored obligations, task landed-ness, the current wave's
+  // merge and the receipts on the current integration revision; never stored, so a reload or a repeated call gives the
+  // same answer (D14, D15). blocked: no producer, or a named path still missing after its producer landed. deferred: a
+  // task it waits on has not landed. waived: an operator reason, and its host row passed. verified: its host row passed
+  // (pre-existing failures only counts) and a verified receipt exists for this revision. pending: anything else.
+  // -> the obligations with disposition, and reason / evidence_id where they apply
+  function verificationDispositions(s) {
+    const obligations = s.verification_obligations ?? [];
+    if (!obligations.length) return [];
+    const merge = curWave(s)?.merge;
+    let receipts;
+    const receiptSet = () => (receipts ??= (() => {
+      try { return runtimeReceiptSet(s, implRuntimeTarget(s), obligations.map((o) => o.claim)); }
+      catch (err) { return { error: err.message }; }
+    })());
+    return obligations.map((o) => {
+      const at = (disposition, extra = {}) => ({ ...o, disposition, ...extra });
+      if (o.state === "blocked") return at("blocked", { reason: o.reason ?? "blocked at creation" });
+      if (o.state === "deferred") {
+        const open = o.waiting_on.filter((id) => !taskLanded(s, id));
+        if (open.length) return at("deferred", { reason: `waiting on ${open.join(", ")}` });
+      }
+      const row = !merge ? null : o.state === "active"
+        ? (merge.verification ?? []).find((c) => c.cmd === o.cmd)
+        : (merge.activated_verification ?? []).find((c) => c.claim === o.claim);
+      if (!row) return at("pending", { reason: merge ? "not run by the latest merge" : "no merge recorded in the current wave" });
+      if (row.blocked) return at("blocked", { reason: row.blocked });
+      if (!row.preexisting && !checkOk(row)) return at("pending", { reason: `the host check failed (exit ${row.exit})` });
+      if (Object.hasOwn(s.proof_reasons ?? {}, o.claim)) return at("waived", { reason: s.proof_reasons[o.claim] });
+      if (!s.runtime) return at("verified");
+      const set = receiptSet();
+      const receipt = set.latest?.get(o.claim);
+      if (set.error || receipt?.outcome !== "verified") return at("pending", { reason: set.error ?? "no verified receipt on the current integration revision" });
+      return at("verified", { evidence_id: receipt.evidence_id });
+    });
+  }
+
   // The one path that starts a deployment, for `start_deployment` and the build's own automatic checks: it looks up the
   // approved recipe of the run's repo (a workspace: PD-7's union) and starts from it and from nothing else. A new-rules
   // build with no usable approved recipe cannot start one. A review run uses the approved recipe when its repo has one and
@@ -2342,6 +2379,7 @@ export function registerImplTools(tools, H) {
   // A row the shared comparator (judgeDelta) refuses gets no delta credit and, like the container's refused receipt, no
   // new failure lines: `refused` names why, and the row is judged as an ordinary failing check.
   const verificationDelta = (s, baseline, c) => {
+    if (c.strategy === "absolute") return null;
     const b = baseline?.checks.find((x) => x.cmd === c.cmd);
     if (!b || b.exit === 0 || c.timed_out || !Array.isArray(c.sigs) || !c.sigs.length) return null;
     if (s.review_contract_version === 0 && !b.failure_evidence && !c.failure_evidence) { const known = knownSigs(s, b, baseline); return { new_sigs: c.sigs.filter((x) => !known.includes(x)), baseline_count: known.length }; }
@@ -2852,7 +2890,7 @@ export function registerImplTools(tools, H) {
     tasks: s.tasks.map((t) => ({ id: t.id, title: t.title, plan_step: t.plan_step, status: t.status, depends_on: t.depends_on ?? [], ac_refs: t.ac_refs, local_checks: t.local_checks, attest_only: t.attest_only, ...(t.resolution ? { resolution: t.resolution } : {}) })),
     merge_checks: s.merge_checks,
     verification: s.verification,
-    ...(s.skipped_verification ? { skipped_verification: s.skipped_verification } : {}), verification_obligations: obligationsView(s), // an old run's skipped bullets; a new run's obligations
+    ...(s.skipped_verification ? { skipped_verification: s.skipped_verification } : {}), verification_obligations: verificationDispositions(s), // an old run's skipped bullets; a new run's obligations
     setup_cmds: multi(s) ? null : (s.setup_cmds ?? []),
     qa_mcp_servers: Object.keys(s.qa_mcp_servers ?? {}),
     gate_lanes: gateRoster(s).map((g) => `${g.lane}:${g.role}${g.effort ? `@${g.effort}` : ""}`),
@@ -4096,19 +4134,36 @@ export function registerImplTools(tools, H) {
     });
   }
 
+  // One line per Verification obligation that is neither verified nor waived, naming its claim and disposition. A pending
+  // one that lacks only its receipt carries the receipt refusal itself, so it says what to run.
+  const obligationBlockers = (s) => verificationDispositions(s).filter((o) => o.disposition !== "verified" && o.disposition !== "waived").map((o) => {
+    let reason = o.reason;
+    if (o.disposition === "pending" && /no verified receipt/.test(reason ?? "")) {
+      try { requireRuntimeClaims(s, implRuntimeTarget(s), [o.claim]); } catch (err) { reason = err.message; }
+    }
+    return `Verification obligation ${o.claim} (\`${o.cmd}\`) is ${o.disposition}${reason ? `: ${reason}` : ""}`;
+  });
   const completeBlockers = (s) => {
+    const early = earlyCompleteBlocker(s);
+    if (early) return [early, ...obligationBlockers(s)];
+    return mainCompleteBlockers(s);
+  };
+  const earlyCompleteBlocker = (s) => {
     const w = curWave(s);
-    if (openRemoteHolds(s).length) return ["publication evidence held — resolve_remote_hold"];
-    if (w && (!w.merge || !w.gate)) return ["the latest wave has no recorded merge and gate"];
+    if (openRemoteHolds(s).length) return "publication evidence held — resolve_remote_hold";
+    if (w && (!w.merge || !w.gate)) return "the latest wave has no recorded merge and gate";
     const open = openTasks(s);
     const why = unverifiedWhy(s);
     if (why)
-      return [
-        `${why}, so the run has not been verified in its current state — ${
-          open.length ? `route the open tasks (${routeCall(s) ?? "impl_status next[] names the call"}): their wave's merge runs the checks` : `${mergeOnlyCall(s)} opens a verification wave (its merge runs the checks; then its gate)`
-        }`,
-      ];
-    if (!w) return ["the latest wave has no recorded merge and gate"];
+      return `${why}, so the run has not been verified in its current state — ${
+        open.length ? `route the open tasks (${routeCall(s) ?? "impl_status next[] names the call"}): their wave's merge runs the checks` : `${mergeOnlyCall(s)} opens a verification wave (its merge runs the checks; then its gate)`
+      }`;
+    if (!w) return "the latest wave has no recorded merge and gate";
+    return null;
+  };
+  const mainCompleteBlockers = (s) => {
+    const w = curWave(s);
+    const open = openTasks(s);
     const out = [];
     const currentHeads = Object.fromEntries(repoIds(s).map((id) => [id, git(repoPath(s, id), ["rev-parse", repoOf(s, id).integration_branch], { allowFail: true })]));
     const currentRevision = multi(s) ? headsSnapshot(currentHeads) : Object.values(currentHeads)[0];
@@ -4117,9 +4172,12 @@ export function registerImplTools(tools, H) {
       const env = envOf(s, c);
       if (env && environmentReceipt && env.fingerprint !== environmentReceipt(c.cwd, s.path_env, multi(s) && !checkRepo(c.cmd) ? repoIds(s).flatMap((id) => repoOf(s, id).setup_cmds ?? []) : repoOf(s, checkRepo(c.cmd)).setup_cmds ?? []).fingerprint) out.push("verification environment changed; retry_wave_verification");
     }
+    out.push(...obligationBlockers(s));
     if (s.runtime && w.merge.all_checks_passed && !w.merge.conflicts.length && !w.merge.errors?.length) {
       try {
-        const claims = [...new Set([...Orb.runtimeClaims(liveAcs(s), [...liveAcs(s), ...s.verification]), ...(s.manual_verification ?? []), ...Object.keys(w.merge.runtime_evidence ?? {}), ...finalManualClaims(s), ...uncheckedPlanSteps(s).map((task) => task.id)])];
+        const obligationClaims = new Set((s.verification_obligations ?? []).map((o) => o.claim));
+        const claims = [...new Set([...Orb.runtimeClaims(liveAcs(s), [...liveAcs(s), ...s.verification]), ...(s.manual_verification ?? []), ...Object.keys(w.merge.runtime_evidence ?? {}), ...finalManualClaims(s), ...uncheckedPlanSteps(s).map((task) => task.id)])]
+          .filter((claim) => !obligationClaims.has(claim));
         requireRuntimeClaims(s, implRuntimeTarget(s), claims);
       } catch (err) { out.push(err.message); }
     }
@@ -6076,6 +6134,7 @@ export function registerImplTools(tools, H) {
       // expected to fail, and a failing merge check becomes a "Fix failing check" task an executor
       // could satisfy out of order, the cheapest way. Regression checks from gate findings always run.
       const { run: mergeRun, deferred } = splitMergeChecks(s, held);
+      const obligations = splitVerificationObligations(s, lanes);
       const manifest = {
         setup: repoIds(s).flatMap((id) => (repoOf(s, id).setup_cmds ?? []).map((cmd) => ({ cmd: withRepo(multi(s) ? id : null, cmd) }))),
         wave: wave.n,
@@ -6086,12 +6145,14 @@ export function registerImplTools(tools, H) {
           ? { attribution_baseline: Object.fromEntries(s.verification_baseline.checks.filter((b) => b.exit !== 0).map((b) => [b.cmd, s.review_contract_version === 0 ? knownSigs(s, b) : { ...withEnv(s, b), sigs: knownSigs(s, b) }])) }
           : {}),
         lanes,
+        ...(obligations.deferred.length ? { deferred_verification: obligations.deferred } : {}),
         // a workspace run: every repo of the run (so the merged workspace is complete), each with its own lanes
         ...(multi(s)
           ? { repos: repoIds(s).map((id) => ({ alias: id, repo: repoPath(s, id), worktree: mergeWt(s, id), branch: repoOf(s, id).integration_branch, lanes: lanes.filter((l) => l.repo === id), ...(secretFilesOf(s, id).length ? { secret_files: secretFilesOf(s, id) } : {}) })) }
           : secretFilesOf(s).length ? { secret_files: secretFilesOf(s) } : {}),
         checks: {
           verification: s.verification,
+          ...(obligations.activated.length ? { activated_verification: obligations.activated } : {}),
           // the plan's merge checks, then the reproductions that passed on a lane that merges now or merged before
           merge: (() => { const rows = mergeRun.map((c) => ({ ...withProperty(s, c) })); return [...rows, ...reproMergeRows(s, new Set(lanes.map((l) => l.id)), rows)]; })(),
           // the acceptance checks that must hold on the merged head: those a done task holds (its own and the ones
@@ -6115,13 +6176,13 @@ export function registerImplTools(tools, H) {
       const launch_spec = { bin: "wave-merge.mjs", args, out: path.join(dir, "wave-merge.out"), err: path.join(dir, "wave-merge.err") };
       const command = launchCommand(s, launch_spec);
       // seq: the changes (stamp) this manifest was built with; one made later is not covered by this merge
-      wave.merge_assigned = { attempt_id: crypto.randomUUID(), manifest_file: manifestFile, out_dir: dir, result_path: path.join(dir, "result.json"), lanes: lanes.map((l) => l.id), deferred_merge_checks: deferred, seq: s.seq ?? 0, assigned_at: H.nowIso(), launch_spec };
+      wave.merge_assigned = { attempt_id: crypto.randomUUID(), manifest_file: manifestFile, out_dir: dir, result_path: path.join(dir, "result.json"), lanes: lanes.map((l) => l.id), deferred_merge_checks: deferred, deferred_verification: obligations.deferred, seq: s.seq ?? 0, assigned_at: H.nowIso(), launch_spec };
       try {
         fs.rmSync(wave.merge_assigned.result_path);
       } catch {}
       H.pushEvent(s, `wave ${wave.n} merge assigned: ${lanes.map((l) => l.id).join(", ") || "(no lanes)"}`);
       H.saveRun(s);
-      return { wave: wave.n, lanes: lanes.map((l) => l.id), merge_worktree: mwt, manifest_file: manifestFile, result_path: wave.merge_assigned.result_path, deferred_merge_checks: deferred, command, note: "launch as a background Bash task; on completion call record_wave_merge" };
+      return { wave: wave.n, lanes: lanes.map((l) => l.id), merge_worktree: mwt, manifest_file: manifestFile, result_path: wave.merge_assigned.result_path, deferred_merge_checks: deferred, deferred_verification: obligations.deferred, activated_verification: obligations.activated.map((o) => o.claim), command, note: "launch as a background Bash task; on completion call record_wave_merge" };
     },
   };
 
@@ -6187,7 +6248,7 @@ export function registerImplTools(tools, H) {
         // pre-existing (pass*), so the automatic checks still run. The first merge's baseline is not stored yet.
         const baseline = pre.verification_baseline ?? (Array.isArray(r.baseline) ? { checks: r.baseline.map((b) => ({ ...b, sigs: b.sigs ?? [] })) } : null);
         const preexisting = (c) => { const d = c.exit !== 0 ? verificationDelta(pre, baseline, c) : null; return !!d && !d.refused && d.new_sigs.length === 0; };
-        if ((r.verification ?? []).every((c) => preexisting(c) || checkOk(c)) && [...(r.merge_checks ?? []), ...(r.local_checks ?? [])].every(checkOk))
+        if ((r.verification ?? []).every((c) => preexisting(c) || checkOk(c)) && [...(r.merge_checks ?? []), ...(r.local_checks ?? []), ...(r.activated_verification ?? [])].every(checkOk))
           await autoRuntimeClaims(pre, implRuntimeTarget(pre, null, expected), claims);
       }
       const s = loadImpl(params.run_id);
@@ -6269,6 +6330,7 @@ export function registerImplTools(tools, H) {
         }),
         ...(r.merge_checks ?? []).map((c) => ({ ...c, kind: "merge" })),
         ...(r.local_checks ?? []).map((c) => ({ ...c, kind: "local" })),
+        ...(r.activated_verification ?? []).map((c) => ({ ...c, ac: null, kind: "verification" })),
       ];
       // An AC check that failed because a done task delivering it did not land in this merge (its branch conflicted,
       // failed to merge, or is held back) is deferred like one split off at assign time, not turned into a "Fix
@@ -6368,6 +6430,8 @@ export function registerImplTools(tools, H) {
         preexisting,
         merge_checks: (r.merge_checks ?? []).map((c) => internEnv(s, { ...c, ac: c.ac, cmd: c.cmd, exit: c.exit })),
         local_checks: (r.local_checks ?? []).map((c) => internEnv(s, { ...c, task_id: c.task_id, ac: c.ac, cmd: c.cmd, exit: c.exit, ...(c.delta_ok ? { delta_ok: true } : {}) })),
+        activated_verification: (r.activated_verification ?? []).map((c) => internEnv(s, { ...shownRow(c), claim: c.claim, cmd: c.cmd, exit: c.exit, strategy: "absolute" })),
+        deferred_verification: wave.merge_assigned.deferred_verification ?? [],
         ...(s.proposal_gate ? { failed_approved_checks: failing.flatMap(({ ac, cmd }) => {
           const verificationIndex = s.verification.findIndex((check) => check.cmd === cmd);
           const checks = [];
@@ -7408,7 +7472,7 @@ export function registerImplTools(tools, H) {
         gate_run_id: s.gate_run_id,
         ...rulesView(s),
         // every Verification bullet and its disposition (an old run lists none; its skipped bullets stay in skipped_verification)
-        verification_obligations: obligationsView(s),
+        verification_obligations: verificationDispositions(s),
         ...(s.skipped_verification?.length ? { skipped_verification: s.skipped_verification } : {}),
         ...(s.runtime ? { runtime_claims: needsReceipt(s, [...Orb.runtimeClaims(s.acs, [...s.acs, ...s.verification]), ...(s.manual_verification ?? [])]), runtime_verification: Object.fromEntries(s.verification.map(({ cmd }) => [Orb.commandClaim(cmd), cmd])), runtime_manual_checks: s.runtime.manual_checks ?? {}, runtime_evidence: curWave(s)?.merge?.runtime_evidence ?? {} } : {}),
         test_edit_review: testEditReview(),
@@ -7865,10 +7929,16 @@ export function registerImplTools(tools, H) {
       if (Object.hasOwn(s.proof_reasons ?? {}, ac)) return `| ${ac} | not shown locally: ${cell(s.proof_reasons[ac])} | - |`;
       return evidence[ac] ? `| ${ac} | \`${evidence[ac]}\` | ${cell(revision)} |` : `| ${ac} | no proof recorded | - |`;
     });
+    const dispositions = verificationDispositions(s);
+    const verified = dispositions.some((o) => o.disposition === "waived")
+      ? ["", "Verified obligations:", "", ...dispositions.filter((o) => o.disposition === "verified").map((o) => `- ${o.claim}: \`${cell(o.cmd)}\`${o.evidence_id ? ` (\`${o.evidence_id}\`)` : ""}`)]
+      : [];
+    if (verified.length === 3) verified.push("none");
     return [
       "## Proof", "",
       "Not shown locally:", "",
       ...(reasons.length ? reasons.map(([claim, why]) => `- ${claim}: ${cell(why)}`) : ["none"]),
+      ...verified,
       "", "| Criterion | Proof | Revision |", "|---|---|---|", ...rows, "",
     ];
   }
@@ -8219,8 +8289,38 @@ function pathMissing(dir, commit, p) {
   return spawnSync("git", ["-C", dir, "check-ignore", "-q", "--no-index", "--", p]).status !== 0;
 }
 
-// impl_status's view of the stored obligations: stored state -> disposition (step 7 derives it from landings and receipts)
-const OBLIGATION_DISPOSITION = { active: "pending", deferred: "deferred", blocked: "blocked" };
-function obligationsView(s) {
-  return (s.verification_obligations ?? []).map((o) => ({ ...o, disposition: OBLIGATION_DISPOSITION[o.state] ?? "blocked" }));
+// The task that carries a producer's work now: a task closed in favour of another hands it to that one; one resolved
+// on_base or waived produces nothing, so an obligation waiting on it is never activated by it (null).
+function producerOf(s, id, seen = new Set()) {
+  const t = s.tasks.find((x) => x.id === id);
+  if (!t || seen.has(id)) return null;
+  if (t.status !== "skipped") return t;
+  seen.add(id);
+  return t.resolution?.by_task ? producerOf(s, t.resolution.by_task, seen) : null;
+}
+// The lanes of this merge that land a producer's work: its own lane, or the repair lane of its conflicted branch.
+function landingLanes(s, id, lanes) {
+  const t = producerOf(s, id);
+  if (!t) return [];
+  const branch = lastDoneLane(s, t)?.branch;
+  return lanes.filter((l) => l.task_id === t.id || (branch && s.tasks.some((x) => x.id === l.task_id && x.source === "merge-conflict" && x.conflict_branch === branch))).map((l) => l.id);
+}
+export const taskLanded = (s, id) => {
+  const t = producerOf(s, id);
+  return Boolean(t) && !OPEN_TASK.has(t.status) && !unlanded(s, t);
+};
+// Activation (D15): a deferred Verification obligation joins a merge once every task it waits on has landed or lands in
+// this merge (`lanes`, the manifest's), the rule splitMergeChecks applies to an AC's merge check. An activated one names
+// the lanes it needs to land here; the others wait, naming the tasks that have not landed.
+export function splitVerificationObligations(s, lanes = []) {
+  const activated = [];
+  const deferred = [];
+  for (const o of s.verification_obligations ?? []) {
+    if (o.state !== "deferred") continue;
+    const open = o.waiting_on.filter((id) => !taskLanded(s, id));
+    const landing = open.map((id) => landingLanes(s, id, lanes));
+    if (landing.every((ids) => ids.length)) activated.push({ claim: o.claim, cmd: o.cmd, strategy: "absolute", named_paths: o.named_paths ?? [], waiting_on: o.waiting_on, lanes: uniqArr(landing.flat()) });
+    else deferred.push({ claim: o.claim, cmd: o.cmd, waiting_on: o.waiting_on });
+  }
+  return { activated, deferred };
 }
