@@ -201,6 +201,10 @@ export function runtimeClaims(acs, rows) {
   return [...claims];
 }
 
+// The container check of a red-on-base Verification command in a build whose preflight was bypassed: no baseline exists
+// to judge its failures against, so it is never credited.
+export const NO_BYPASSED_BASELINE = "no container baseline: preflight was bypassed";
+
 // Docker and service output can carry secrets: drop the recipe's secret-looking environment values, then any line
 // that names a credential. Without a Compose model (config failed before one existed) only the line rule applies.
 export function redact(text, model) {
@@ -829,7 +833,7 @@ export function deploymentStore(stateDir) {
   // classify as passed (an execution or infrastructure error) is blocked with gateVerdict's reason. Both judge the
   // raw observation (`observeRaw`) in keyed-digest space; the receipt shows only display forms. Without `lifecycle` the
   // check runs and records exactly as it always has.
-  const check = async (run, { deployment_id: id, claim, service, argv, expected, observation, verdict = "verified", timeout_sec = 120, level, reuse, artifact_path, lifecycle = false, strategy, baseline }, ceiling, batch) => {
+  const check = async (run, { deployment_id: id, claim, service, argv, expected, observation, verdict = "verified", timeout_sec = 120, level, reuse, artifact_path, lifecycle = false, strategy, baseline, preflight_bypassed = false }, ceiling, batch) => {
     const problem = claimCheckProblem({ claim, service, argv, expected, observation, verdict, timeout_sec, level, artifact_path }, ceiling);
     if (problem) throw new Error(problem);
     const dir = location(run, id);
@@ -951,6 +955,8 @@ export function deploymentStore(stateDir) {
       // verdict and reason are stored as gateVerdict defines them; the container builds no reason of its own.
       // A recognized failure is judged by the module's exported judgeDelta (gateVerdict's G3-G5 rows, called through the
       // export so a test double of the comparator reaches the container too) and named exactly as gateVerdict names it.
+      if (lifecycle && strategy === "baseline-delta" && !judging && preflight_bypassed && obs && delta.classifyObservation(obs) === "recognized-failure")
+        reason = NO_BYPASSED_BASELINE;
       if (judging && obs) {
         const { record, observation: candidate, fromDigests } = inDigests(obs);
         if (delta.classifyObservation(obs) === "recognized-failure") {
