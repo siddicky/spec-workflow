@@ -8076,17 +8076,19 @@ function environmentProvided(dir, p) {
   return Boolean(dir) && spawnSync("git", ["-C", dir, "check-ignore", "-q", "--no-index", "--", rel]).status === 0;
 }
 
-// A named path is missing when it is absent from the base commit's tree and from the checkout's working tree, and the
-// environment does not provide it: an ignored path, or one under node_modules/ or vendor/bin/ such as
-// node_modules/.bin/eslint, is installed by setup, never missing (review F-045, F-016).
+// A named path is missing when it is absent from the base commit's tree and the environment does not provide it: an
+// ignored path, or one under node_modules/ or vendor/bin/ such as node_modules/.bin/eslint, is installed by setup, never
+// missing (review F-045, F-016). A copy only in the checkout's working tree is not at the base, so it counts as missing;
+// the working tree decides only when the base commit cannot be read.
 function pathMissing(dir, commit, p) {
   if (!dir) return false;
   if (environmentProvided(null, p)) return false;
-  if (commit) {
-    const r = spawnSync("git", ["-C", dir, "ls-tree", "-z", "--full-tree", commit, "--", p], { encoding: "utf8", env: { ...process.env, GIT_LITERAL_PATHSPECS: "1" } });
-    if (r.status === 0 && r.stdout.split("\0").some((e) => e.includes("\t") && e.slice(e.indexOf("\t") + 1) === p)) return false;
-  }
-  if (fs.existsSync(path.join(dir, p))) return false;
+  const r = commit
+    ? spawnSync("git", ["-C", dir, "ls-tree", "-z", "--full-tree", commit, "--", p], { encoding: "utf8", env: { ...process.env, GIT_LITERAL_PATHSPECS: "1" } })
+    : null;
+  if (r?.status === 0) {
+    if (r.stdout.split("\0").some((e) => e.includes("\t") && e.slice(e.indexOf("\t") + 1) === p)) return false;
+  } else if (fs.existsSync(path.join(dir, p))) return false;
   return spawnSync("git", ["-C", dir, "check-ignore", "-q", "--no-index", "--", p]).status !== 0;
 }
 
