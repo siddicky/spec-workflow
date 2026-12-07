@@ -1849,6 +1849,7 @@ export function registerImplTools(tools, H) {
 
   // How the container judges a Verification claim: an obligation active at creation by delta against the container
   // baseline the run copied at creation (only one captured on the claim's own base commit), a deferred one absolutely.
+  // A bypassed build captured no baseline, so a recognized failure of an active obligation is refused as unbaselined.
   // Any other claim is judged as before.
   const verificationStrategy = (s, claim) => {
     const obligation = (s.verification_obligations ?? []).find((o) => o.claim === claim);
@@ -1856,7 +1857,8 @@ export function registerImplTools(tools, H) {
     if (obligation.state !== "active") return { strategy: "absolute" };
     const base = containerBaseCommit(s, obligation.cmd);
     const baseline = (s.verification_baseline_container ?? []).find((record) => record?.claim === claim && record.base_commit === base);
-    return { strategy: "baseline-delta", ...(baseline ? { baseline } : {}) };
+    if (baseline) return { strategy: "baseline-delta", baseline };
+    return { strategy: "baseline-delta", ...(s.preflight_verification?.policy === "bypassed" ? { preflight_bypassed: true } : {}) };
   };
   const containerBaseCommit = (s, cmd) => {
     const alias = /^SR_REPO=(\S+) /.exec(cmd)?.[1];
@@ -2314,6 +2316,15 @@ export function registerImplTools(tools, H) {
   const logTail = (file) => {
     try {
       return tail(fs.readFileSync(file, "utf8"));
+    } catch {
+      return "(log unavailable)";
+    }
+  };
+  // The tail of a check's log as a task may quote it: the whole log redacted with the run's secret set first, so a value
+  // split across the tail's cut is still masked.
+  const redactedLogTail = (file, secretModel) => {
+    try {
+      return tail(Orb.redact(fs.readFileSync(file, "utf8"), secretModel));
     } catch {
       return "(log unavailable)";
     }
@@ -6226,7 +6237,10 @@ export function registerImplTools(tools, H) {
       const r = readJson(initialWave.merge_assigned.result_path, "wave-merge result");
       if (r.wave !== initialWave.n) throw new ToolError(`stale result.json (wave ${r.wave}, expected ${initialWave.n})`);
       if (r.error) throw new ToolError(`wave-merge failed: ${r.error}`);
-      const secretModel = observationOf && [...(r.verification ?? []), ...(r.activated_verification ?? []), ...(Array.isArray(r.baseline) ? r.baseline : [])].some((c) => c.exit !== 0) ? await Orb.hostSecretModel(repoIds(pre).map((id) => repoPath(pre, id))) : null;
+      const hostRows = [...(r.verification ?? []), ...(r.activated_verification ?? []), ...(Array.isArray(r.baseline) ? r.baseline : [])];
+      const anyFailing = hostRows.some((c) => c.exit !== 0) || [...(r.verification ?? []), ...(r.merge_checks ?? []), ...(r.local_checks ?? [])].some((c) => !checkOk(c));
+      const hostSecrets = anyFailing ? await Orb.hostSecretModel(repoIds(pre).map((id) => repoPath(pre, id))) : null;
+      const secretModel = observationOf && hostRows.some((c) => c.exit !== 0) ? hostSecrets : null;
       const shownDelta = (c, d) => d && secretModel ? { ...d, new_sigs: hostDisplayNew(c, d.new_sigs, secretModel) } : d;
       const shownRow = (c) => !secretModel || c.exit === 0 ? c : {
         ...c,
@@ -6388,7 +6402,7 @@ export function registerImplTools(tools, H) {
         const refusedDelta = judged?.refused;
         const text0 = d
           ? `The check \`${cmd}\` exits ${rows[0].exit}${rows[0].timed_out ? " (timed out)" : ""} on the merged integration branch (wave ${wave.n}). It already failed on the run's base, so only the failures that are new since then are this run's: fix these ${d.new_sigs.length} new failure line(s) and leave the ${d.baseline_count} baseline failure line(s) alone (they are ignored; the full log is ${rows[0].log ?? "not kept"}).\n\nNew failure lines:\n${sigList(d.new_sigs)}`
-          : `The check \`${cmd}\` exits ${rows[0].exit}${rows[0].timed_out ? " (timed out)" : ""} on the merged integration branch (wave ${wave.n}).${rows[0].acceptance_reason ? ` It is not accepted: ${rows[0].acceptance_reason}.` : ""}${refusedDelta ? ` It also failed on the run's base, but its failures cannot be compared with the base's (${refusedDelta}).` : ""} Make it pass without breaking the other checks.\n\nLast output:\n${logTail(rows[0].log)}`;
+          : `The check \`${cmd}\` exits ${rows[0].exit}${rows[0].timed_out ? " (timed out)" : ""} on the merged integration branch (wave ${wave.n}).${rows[0].acceptance_reason ? ` It is not accepted: ${rows[0].acceptance_reason}.` : ""}${refusedDelta ? ` It also failed on the run's base, but its failures cannot be compared with the base's (${refusedDelta}).` : ""} Make it pass without breaking the other checks.\n\nLast output:\n${redactedLogTail(rows[0].log, hostSecrets)}`;
         const attr = rows.find((x) => x.attribution)?.attribution ?? null;
         const text = attr ? `${text0}\n\n${attributionLine(attr)}` : text0;
         const t = addTask(s, {
