@@ -9,12 +9,14 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import { spawnSync } from "node:child_process";
+import http from "node:http";
+import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import {
   tmpRoot, write, read, git, makeRepo, writePlan, claimsOf, runtimeFor, execRules, installFakeDocker, createNewRulesBuild, drivers, refused,
 } from "./helpers/realign.mjs";
 import { commandClaim } from "../server/orbstack.mjs";
+import { loadRecipe } from "../server/environment.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const TRACKER = path.join(HERE, "..");
@@ -31,6 +33,8 @@ Object.assign(process.env, {
   REVIEW_TRACKER_COMPANION_ROOT: path.join(TRACKER, "companions"),
 });
 const { tools } = await import("../server/review-tracker.mjs");
+// the PATH before the fake docker goes first on it: the real `docker` P-3.2's base proof runs one bullet with
+const HOST_PATH = process.env.PATH;
 const dock = installFakeDocker(root, {});
 const call = (name, args) => tools[name].run(args);
 const verificationRows = (preflight) => preflight.environment.filter((e) => e.kind === "verification");
@@ -44,6 +48,39 @@ const QUALIFIED = "- Preflight verification: qualified";
 // executor_finished / attester_finished / merge_finished ready rows that a real clock produces drop out on both sides.
 // The instant must stay in the past: a future one would put every output's mtime before its assignment (a stale output).
 const FROZEN_AT = Date.parse("2026-01-01T00:00:00.000Z");
+
+// The tools with every create_impl_run call recorded: -> {tools, created: [the arguments of each call]}
+function recordingCreates() {
+  const created = [];
+  const wrapped = { ...tools, create_impl_run: { ...tools.create_impl_run, run: (args) => { created.push(args); return tools.create_impl_run.run(args); } } };
+  return { tools: wrapped, created };
+}
+// the arguments createNewRulesBuild passed to create_impl_run at 448df88 for a single-repo build given only repo, plan and
+// plan_opts (its `call` object then: plan_path, repo, path_env, qa_mcp_servers, runtime)
+const BASE_CREATE_KEYS = ["path_env", "plan_path", "qa_mcp_servers", "repo", "runtime"];
+
+// the Files: paths of a plan's steps
+const stepFilesOf = (planFile) => [...fs.readFileSync(planFile, "utf8").matchAll(/Files: ([^\n]*)/g)].flatMap((m) => [...m[1].matchAll(/`([^`]+)`/g)].map((f) => f[1]));
+
+// a new-rules build that probes on the default: rules 2 and the qualified preflight policy in its state
+function assertProbingNewRules(run) {
+  const state = read(run.state_file);
+  assert.equal(state.rules, 2, "a rules-2 build");
+  assert.deepEqual(state.preflight_verification, { policy: "qualified" }, "probing was on (the default)");
+}
+
+// Run one literal command through /bin/sh without blocking the event loop (P-3.2's curl talks to a server in this process).
+function runLiteral(command, { cwd, env }) {
+  return new Promise((resolve) => {
+    const child = spawn("/bin/sh", ["-c", command], { cwd, env, stdio: ["ignore", "pipe", "pipe"] });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", (d) => { stdout += d; });
+    child.stderr.on("data", (d) => { stderr += d; });
+    const timer = setTimeout(() => child.kill("SIGKILL"), 120000);
+    child.on("close", (status) => { clearTimeout(timer); resolve({ status, stdout, stderr }); });
+  });
+}
 
 function runShell(command, env = {}) {
   const ran = spawnSync("/bin/sh", ["-c", command], { encoding: "utf8", timeout: 180000, env: { ...process.env, ...env } });
@@ -130,18 +167,34 @@ async function ordinaryScenario(dir) {
   const plan_opts = { steps: 1, verification: ORDINARY_VERIFICATION };
   const repo = makeRepo(dir, "ordinary", { stateDir });
   const plan = writePlan(dir, "ordinary", plan_opts);
+  // both commands exit 0 on the base: each literal command, run in the base checkout
+  for (const cmd of ORDINARY_VERIFICATION) {
+    const ran = spawnSync("/bin/sh", ["-c", cmd], { cwd: repo, encoding: "utf8" });
+    assert.equal(ran.status, 0, `${cmd} exits 0 on the base\n${ran.stdout}\n${ran.stderr}`);
+  }
   dock.setControl({ exec: execRules(claimsOf(plan_opts)) });
-  const run = await createNewRulesBuild(tools, dir, { repo, plan, plan_opts });
+  const recording = recordingCreates();
+  const run = await createNewRulesBuild(recording.tools, dir, { repo, plan, plan_opts });
   const closed = await driveByNext(run, { "T-1": "mkdir -p src && echo 1 > src/f1.txt" });
-  return { dir, repo, run, closed, report: reportOf(run) };
+  return { dir, repo, run, closed, created: recording.created, report: reportOf(run) };
 }
 
 async function ordinaryPlanUnchanged(t, label) {
   t.mock.timers.enable({ apis: ["Date"], now: FROZEN_AT });
-  const { dir, run, closed, report } = await ordinaryScenario(path.join(root, label));
+  const { dir, run, closed, created, report } = await ordinaryScenario(path.join(root, label));
   for (const row of verificationRows(run.preflight)) assert.equal(row.disposition, "ready", JSON.stringify(row));
   assert.deepEqual(verificationRows(run.preflight).map((r) => r.item).sort(), [...ORDINARY_VERIFICATION].sort());
   assert.equal(run.preflight.ready, true);
+  // created with no parameter beyond those createNewRulesBuild passed at 448df88
+  assert.equal(created.length, 1);
+  assert.deepEqual(Object.keys(created[0]).sort(), BASE_CREATE_KEYS);
+  assertProbingNewRules(run);
+  // built: the merge ran both literal commands on the host and they passed
+  const merged = read(run.state_file).waves.at(-1).merge.verification;
+  for (const cmd of ORDINARY_VERIFICATION) {
+    const host = merged.find((c) => c.cmd === cmd);
+    assert.ok(host && host.exit === 0, `${cmd} passed on the merged head: ${JSON.stringify(host)}`);
+  }
   assert.equal(closed.outcome, "complete", JSON.stringify(closed));
   const produced = normalizeReport(report, { dir, runId: run.run_id }).split("\n");
   const reference = fs.readFileSync(FIXTURE, "utf8").split("\n");
@@ -170,30 +223,133 @@ const ORDINARY_FORMS = [
   "node scripts/gen.mjs --out=build/gen.json",
   "cp src/a.json build/out/a.json",
 ];
+// The recipe's setup installs the gitignored node_modules tools, absent from a clean checkout: eslint, and the tsc `npx`
+// runs (copied from the committed devtools/tsc.sh, which creates its --outDir).
 const ESLINT_SETUP = "mkdir -p node_modules/.bin && printf '#!/bin/sh\\nexit 0\\n' > node_modules/.bin/eslint && chmod +x node_modules/.bin/eslint";
+const TSC_SETUP = "mkdir -p node_modules/.bin && cp devtools/tsc.sh node_modules/.bin/tsc && chmod +x node_modules/.bin/tsc";
+const SETUP_CMDS = [ESLINT_SETUP, TSC_SETUP];
+// The committed files the bullets run or read on the base.
+const FORMS_FILES = {
+  ".gitignore": "vendor/\nnode_modules/\n",
+  "docs/plan-format.md": "# plan format\n",
+  "src/a.json": "{}\n",
+  "lib/a.js": "module.exports = 1;\n",
+  "test/ok.test.mjs": "import { test } from \"node:test\";\ntest(\"ok\", () => {});\n",
+  "tools/missing-check": "#!/bin/sh\ntest -d \"$1\"\n",
+  "tools/x/check": "#!/bin/sh\nexit 0\n",
+  "sub/run.sh": "#!/bin/sh\nexit 0\n",
+  "scripts/gen.mjs": "import fs from \"node:fs\";\nimport path from \"node:path\";\nconst out = process.argv.find((a) => a.startsWith(\"--out=\")).slice(\"--out=\".length);\nfs.mkdirSync(path.dirname(out), { recursive: true });\nfs.writeFileSync(out, \"{}\\n\");\n",
+  "devtools/tsc.sh": "#!/bin/sh\nwhile [ $# -gt 0 ]; do\n  if [ \"$1\" = --outDir ]; then mkdir -p \"$2\" && : > \"$2/.setup-tsc\"; fi\n  shift\ndone\n",
+  "build/out/.keep": "",
+};
+const FORMS_EXECUTABLE = ["tools/missing-check", "tools/x/check", "sub/run.sh", "devtools/tsc.sh"];
+const FORMS_OUTPUTS = ["build/generated", "build/gen.json", "build/out/a.json"];
+// the approved environment's program the bullet `/opt/tools/bin/lint src` names: the host has no /opt/tools (and cannot
+// write /opt), so that one bullet runs in a container with this program mounted there
+const LINT = "#!/bin/sh\ntest -d \"$1\"\n";
+const CONTAINER_IMAGE = "node:26-bookworm-slim";
+// a probe that runs the literal command itself in the service (never an `echo <claim>: ok` stand-in)
+const literalCheck = (cmd) => ({ service: "web", argv: ["sh", "-c", cmd], expected: `${commandClaim(cmd)}: ok`, observation: `${cmd} passes` });
+
+// Every bullet, run literally on the base: a clone of the base commit with the checkout's gitignored files copied in and the
+// recipe's setup run, on the host with TOOLS, SUITE and HOME set, a server answering on localhost:3000 and the absolute
+// /opt/tools program in a container. -> {[cmd]: {status, stdout, stderr}}
+async function runOnBase(repo, { home, toolsDir }) {
+  const base = path.join(path.dirname(repo), "base-proof");
+  execFileGit(["clone", "-q", repo, base]);
+  fs.cpSync(path.join(repo, "vendor"), path.join(base, "vendor"), { recursive: true });
+  const env = { ...process.env, PATH: HOST_PATH, HOME: home, TOOLS: toolsDir, SUITE: "ok" };
+  delete env.NODE_TEST_CONTEXT;
+  // the setup run here is the approved recipe's
+  assert.deepEqual(loadRecipe(repo).recipe.setup_cmds, SETUP_CMDS);
+  for (const cmd of SETUP_CMDS) {
+    const ran = await runLiteral(cmd, { cwd: base, env });
+    assert.equal(ran.status, 0, `setup ${cmd}\n${ran.stderr}`);
+  }
+  assert.ok(fs.existsSync(path.join(base, "node_modules", ".bin", "eslint")), "the recipe's setup installs eslint");
+  for (const p of FORMS_OUTPUTS) assert.ok(!fs.existsSync(path.join(base, p)), `${p} is absent from the base`);
+  const lintDir = path.join(path.dirname(repo), "opt-tools");
+  write(path.join(lintDir, "bin", "lint"), LINT);
+  fs.chmodSync(path.join(lintDir, "bin", "lint"), 0o755);
+  let healthHits = 0;
+  const server = http.createServer((req, res) => {
+    if (req.url === "/health") healthHits++;
+    res.writeHead(req.url === "/health" ? 200 : 404);
+    res.end("ok\n");
+  });
+  // something else already listening on 3000 answers instead; curl still has to exit 0 against it
+  await new Promise((resolve) => { server.once("error", resolve); server.listen(3000, resolve); });
+  const results = {};
+  try {
+    for (const cmd of ORDINARY_FORMS) {
+      results[cmd] = cmd.startsWith("/opt/tools/")
+        ? await runLiteral(`docker run --rm --pull never --network none -v ${JSON.stringify(`${base}:/w`)} -v ${JSON.stringify(`${lintDir}:/opt/tools:ro`)} -w /w ${CONTAINER_IMAGE} sh -c ${JSON.stringify(cmd)}`, { cwd: base, env })
+        : await runLiteral(cmd, { cwd: base, env });
+    }
+  } finally {
+    const ours = server.listening;
+    await new Promise((resolve) => (ours ? server.close(resolve) : resolve()));
+    if (ours) assert.equal(healthHits, 1, "curl reached the server on localhost:3000");
+  }
+  // the output bullets did their work with the base's own tools (the setup-installed tsc, not a registry download)
+  for (const p of FORMS_OUTPUTS) assert.ok(fs.existsSync(path.join(base, p)), `${p} was written on the base`);
+  assert.equal(fs.readFileSync(path.join(base, "build/out/a.json"), "utf8"), "{}\n");
+  assert.ok(fs.existsSync(path.join(base, "build/generated/.setup-tsc")), "npx ran the tsc the recipe's setup installed");
+  return results;
+}
+const execFileGit = (args) => spawnSync("git", args, { encoding: "utf8" });
 
 async function ordinaryFormsActive(label) {
   const dir = path.join(root, label);
   fs.mkdirSync(dir, { recursive: true });
-  const repo = makeRepo(dir, "forms", {
-    stateDir,
-    recipeOverrides: { setup_cmds: [ESLINT_SETUP] },
-    files: { ".gitignore": "vendor/\nnode_modules/\n", "docs/plan-format.md": "# plan format\n", "src/a.json": "{}\n", "lib/a.js": "module.exports = 1;\n" },
-  });
+  const repo = makeRepo(dir, "forms", { stateDir, recipeOverrides: { setup_cmds: SETUP_CMDS }, files: FORMS_FILES });
+  for (const f of FORMS_EXECUTABLE) fs.chmodSync(path.join(repo, f), 0o755);
+  git(repo, "add", "."); // the mode changes
+  if (git(repo, "status", "--porcelain")) git(repo, "commit", "-qm", "executable");
   // gitignored and present in the checkout, never committed
   write(path.join(repo, "vendor", "bin", "pest"), "#!/bin/sh\nexit 0\n");
   fs.chmodSync(path.join(repo, "vendor", "bin", "pest"), 0o755);
+  // the programs outside the repo that `$TOOLS/bin/check` and `~/bin/check` name
+  const toolsDir = path.join(dir, "tools-env");
+  const home = process.env.HOME;
+  for (const p of [path.join(toolsDir, "bin", "check"), path.join(home, "bin", "check")]) {
+    write(p, "#!/bin/sh\ntest -d \"$1\"\n");
+    fs.chmodSync(p, 0o755);
+  }
   assert.equal(git(repo, "status", "--porcelain"), "", "the checkout is clean");
   assert.ok(!fs.existsSync(path.join(repo, "node_modules")), "eslint is absent from the clean checkout");
-  for (const p of ["build/generated", "build/gen.json", "build/out/a.json"]) assert.ok(!fs.existsSync(path.join(repo, p)), `${p} is absent`);
+  for (const p of ["vendor/bin/pest", "node_modules/.bin/eslint"]) assert.equal(spawnSync("git", ["-C", repo, "check-ignore", "-q", p]).status, 0, `${p} is gitignored`);
+  for (const p of FORMS_OUTPUTS) {
+    assert.ok(!fs.existsSync(path.join(repo, p)), `${p} is absent`);
+    assert.equal(spawnSync("git", ["-C", repo, "check-ignore", "-q", p]).status, 1, `${p} is not ignored`);
+    assert.equal(git(repo, "ls-tree", "-r", "--name-only", "HEAD", p), "", `${p} is absent from the base`);
+  }
+
+  // every bullet passes on the base: the literal command exits 0
+  const onBase = await runOnBase(repo, { home, toolsDir });
+  for (const cmd of ORDINARY_FORMS) assert.equal(onBase[cmd].status, 0, `${cmd} exits 0 on the base\n${onBase[cmd].stdout}\n${onBase[cmd].stderr}`);
+  assert.equal(git(repo, "status", "--porcelain"), "", "the base proof left the checkout clean");
+  for (const p of FORMS_OUTPUTS) assert.ok(!fs.existsSync(path.join(repo, p)), `${p} is still absent from the checkout`);
+
   const plan_opts = { steps: 2, verification: ORDINARY_FORMS };
-  const run = await createNewRulesBuild(tools, dir, { repo, plan: writePlan(dir, "forms", plan_opts), plan_opts });
+  const plan = writePlan(dir, "forms", plan_opts);
+  for (const p of FORMS_OUTPUTS) assert.ok(!stepFilesOf(plan).some((f) => f === p || f.startsWith(`${p}/`)), `${p} is in no step's Files:`);
+  // each command's preflight probe runs the literal command, and its answer is that command's real run on the base
+  const claims = claimsOf(plan_opts);
+  const runtime = runtimeFor(claims);
+  for (const cmd of ORDINARY_FORMS) runtime.checks[commandClaim(cmd)] = literalCheck(cmd);
+  const probes = Object.fromEntries(ORDINARY_FORMS.map((cmd) => [commandClaim(cmd), { exit: onBase[cmd].status, output: onBase[cmd].stdout }]));
+  const run = await createNewRulesBuild(tools, dir, { repo, plan, plan_opts, runtime, probes });
   assert.equal(run.preflight.ready, true);
+  const probed = execsOf(run.preflight.dockerCalls).map((c) => c.argv);
+  for (const cmd of ORDINARY_FORMS) assert.equal(probed.filter((argv) => JSON.stringify(argv) === JSON.stringify(["sh", "-c", cmd])).length, 1, `the probe ran ${cmd} itself: ${JSON.stringify(probed)}`);
+  for (const argv of probed) assert.ok(!(argv[0] === "echo" && ORDINARY_FORMS.some((cmd) => argv[1] === `${commandClaim(cmd)}: ok`)), `no command was probed with a stand-in: ${JSON.stringify(argv)}`);
   const rows = verificationRows(run.preflight);
   assert.deepEqual(rows.map((r) => r.item).sort(), [...ORDINARY_FORMS].sort());
   for (const row of rows) {
     assert.equal(row.disposition, "ready", JSON.stringify(row));
     assert.equal(row.ok, true);
+    assert.equal(row.exit, 0, JSON.stringify(row));
   }
   const obligations = (await call("impl_status", { run_id: run.run_id })).verification_obligations;
   assert.deepEqual(obligations.map((o) => o.cmd).sort(), [...ORDINARY_FORMS].sort());
@@ -219,9 +375,10 @@ async function coveredBuild(dir, name, cover, verification) {
   const unprovable = cover === "reason" ? { [claim]: "the operator checks this by hand on a phone" } : undefined;
   dock.setControl({ exec: execRules(cover === "none" ? claims : claims.filter((c) => c !== claim)) });
   const before = dock.calls().length;
-  const run = await createNewRulesBuild(tools, dir, { repo, plan: writePlan(dir, name, plan_opts), plan_opts, runtime, unprovable });
+  const recording = recordingCreates();
+  const run = await createNewRulesBuild(recording.tools, dir, { repo, plan: writePlan(dir, name, plan_opts), plan_opts, runtime, unprovable });
   const execs = [...execsOf(run.preflight.dockerCalls), ...execsOf(dock.calls().slice(before))];
-  return { repo, run, claim, execs };
+  return { repo, run, claim, execs, created: recording.created };
 }
 
 async function landWave(run, { recordMerge = true } = {}) {
@@ -245,6 +402,12 @@ async function coveredItemsReady(label) {
 
   // a manual procedure covers the passing command: ready, no probe, created, and complete still needs the manual receipt
   const manual = await coveredBuild(dir, "manual", "manual", ["test -f README.md"]);
+  // the covered command passes on the base: the literal command, run in the base checkout
+  const onBase = spawnSync("/bin/sh", ["-c", "test -f README.md"], { cwd: manual.repo, encoding: "utf8" });
+  assert.equal(onBase.status, 0, `test -f README.md exits 0 on the base\n${onBase.stderr}`);
+  // probing on by default: the creation named no preflight_verification, and the rules-2 build recorded the probing policy
+  assert.ok(!Object.hasOwn(manual.created[0], "preflight_verification"), JSON.stringify(manual.created[0]));
+  assertProbingNewRules(manual.run);
   const manualRow = verificationRows(manual.run.preflight).find((r) => r.item === "test -f README.md");
   assert.equal(manualRow.disposition, "ready", JSON.stringify(manualRow));
   assert.equal(manualRow.detail, "ready: manual procedure");
@@ -263,6 +426,8 @@ async function coveredItemsReady(label) {
 
   // an operator reason covers the command: ready, no probe, created, and complete still needs the host pass
   const reason = await coveredBuild(dir, "reason", "reason", ["test -f docs/never.md"]);
+  assert.ok(!Object.hasOwn(reason.created[0], "preflight_verification"), JSON.stringify(reason.created[0]));
+  assertProbingNewRules(reason.run);
   const reasonRow = verificationRows(reason.run.preflight).find((r) => r.item === "test -f docs/never.md");
   assert.equal(reasonRow.disposition, "ready", JSON.stringify(reasonRow));
   assert.equal(reasonRow.detail, "ready: operator reason");
@@ -286,8 +451,13 @@ async function coveredItemsReady(label) {
   const missingClaim = commandClaim(missing);
   const plan_opts = { steps: 1, verification: [missing] };
   const repo = makeRepo(dir, "missing", { stateDir });
+  const missingPlan = writePlan(dir, "missing", plan_opts);
+  // the program itself is missing, and no step's Files: names it
+  assert.ok(!fs.existsSync(path.join(repo, "tools", "missing.sh")), "tools/missing.sh is absent");
+  assert.ok(!stepFilesOf(missingPlan).includes("tools/missing.sh"), `no step produces tools/missing.sh: ${stepFilesOf(missingPlan)}`);
+  assert.ok(stepFilesOf(missingPlan).length > 0, "the plan's Files: are read");
   const result = await call("preflight_impl_run", {
-    plan_path: writePlan(dir, "missing", plan_opts), repo, path_env: process.env.PATH, qa_mcp_servers: { playwright: null },
+    plan_path: missingPlan, repo, path_env: process.env.PATH, qa_mcp_servers: { playwright: null },
     runtime: runtimeFor(claimsOf(plan_opts), { manual: [missingClaim] }),
   });
   const row = verificationRows(result).find((r) => r.item === missing);
