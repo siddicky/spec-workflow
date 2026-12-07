@@ -797,6 +797,31 @@ export function deletePassRecord(stateDir, repo, generation) {
   });
 }
 
+// ---- container baselines of a preflight: <stateDir>/baselines/<preflight key>.json beside the pass record
+
+const baselinesFile = (stateDir, repo) => path.join(stateRoot(stateDir), "baselines", `${preflightKeyOf(repo)}.json`);
+
+// records: [{claim, base_commit, sigs, capped, truncated, environment, comparator, digest}], one per baseline-captured claim.
+// -> the sha256 of the file as written, which the pass record and the verification digest carry
+export function writeBaselines(stateDir, repo, records) {
+  writeJson(baselinesFile(stateDir, repo), { records });
+  return baselinesDigest(stateDir, repo);
+}
+
+export function readBaselines(stateDir, repo) {
+  const r = readJson(baselinesFile(stateDir, repo));
+  return isObject(r) && Array.isArray(r.records) ? r.records : null;
+}
+
+// -> the sha256 of the baselines file's bytes, or null when there is none
+export function baselinesDigest(stateDir, repo) {
+  try {
+    return sha256(fs.readFileSync(baselinesFile(stateDir, repo)));
+  } catch {
+    return null;
+  }
+}
+
 // ---- workspace merge (PD-7)
 
 // The recipe is untrusted data: whether a Compose value is a host path is decided by its field and the field's type,
