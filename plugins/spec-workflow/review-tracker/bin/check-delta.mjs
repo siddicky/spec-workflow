@@ -778,6 +778,9 @@ export function checkResult(check, row, { revision = null, cwd = null, environme
       ["cargo", /test result:.*?(\d+) passed; (\d+) failed/g], ["pytest", /(?:^|[=, ])(\d+) passed(?:[, ]|$)/gm],
       ["vitest-jest", /Tests:\s+(?:(\d+) failed,?\s*)?(\d+) passed/g],
       ["vitest", /Tests\s+(?:(\d+) failed\s*\|\s*)?(\d+) passed/g], ["playwright", /(?:^|\n)\s*(\d+) passed\s*\(/g], ["phpunit", /OK \((\d+) tests?/g], ["mocha", /(\d+) passing/g], ["rspec", /(\d+) examples?, (\d+) failures?/g], ["dotnet", /Total tests:\s*(\d+)/g],
+      // a hand-rolled assertion script (PHP, shell) that ends "N assertions, 0 failures": N executed, lowest priority.
+      // A non-zero failure count never matches here; reportedTestFailure catches it.
+      ["assertions", /^\s*(\d+) assertions?, 0 failures\s*$/gm],
     ];
     for (const [name, pattern] of patterns) {
       const matches = [...text.matchAll(pattern)];

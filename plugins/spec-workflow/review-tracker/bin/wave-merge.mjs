@@ -115,6 +115,11 @@ async function runActivated(list, { outcome, outDir, cwdOf, run }) {
   return rows;
 }
 
+// Setup starts from a tree with no git-ignored leftovers, as in a fresh worktree: a setup command that is not
+// idempotent (`cp -n` exits 1 when its target exists) would otherwise fail on its second run in the merge worktree,
+// where `git clean -fd` keeps ignored output of the run before. Secret files are placed after this.
+function clearIgnored(wt) { git(wt, ["clean", "-fdX"]); }
+
 // Back to a clean HEAD: a run killed mid-merge (or a lane that just conflicted) leaves MERGE_HEAD and
 // a half-merged tree behind.
 function resetWorktree(wt) {
@@ -181,6 +186,7 @@ async function workspaceMerge(flags, outDir, partial, manifest) {
   const runSetup = async (prefix) => {
     const results = [];
     // the secret files are in every worktree before a setup command runs there (a merge may have dropped one that git stopped ignoring)
+    for (const r of repos) clearIgnored(r.worktree);
     for (const r of repos) placeSecretFiles(r.repo, r.worktree, r.secret_files ?? []);
     for (const entry of manifest.setup) {
       const r = await runCheck(entry.cmd, { cwd: cwdOf(entry.cmd), pathEnv, extraEnv, timeoutSec: 900, log: path.join(outDir, `${prefix}-${results.length + 1}.log`) });
@@ -318,6 +324,7 @@ async function waveMerge(flags, outDir, partial) {
   // (untracked files) is back.
   const runSetup = async (prefix) => {
     const results = [];
+    clearIgnored(wt);
     placeSecretFiles(repo, wt, manifest.secretFiles);
     for (const entry of manifest.setup) {
       const r = await runCheck(entry.cmd, { cwd: wt, pathEnv, timeoutSec: 900, log: path.join(outDir, `${prefix}-${results.length + 1}.log`) });
