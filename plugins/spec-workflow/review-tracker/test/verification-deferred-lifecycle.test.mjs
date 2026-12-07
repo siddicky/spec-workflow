@@ -381,3 +381,35 @@ test("a lone failing activated host check stores its failure lines with the reci
   assert.ok(row.sigs.some((sig) => sig.includes("[redacted]")), JSON.stringify(row.sigs));
   assert.equal(fs.readFileSync(run.state_file, "utf8").includes(secret), false, "no raw secret in tracker state");
 });
+
+test("P-4.1 a zero-exit activated host check refused for Git absence gets a fix task whose last output has the secret redacted", async () => {
+  const secret = "sentinel-amber-4417";
+  const claim = commandClaim(SCRIPT);
+  const fx = scriptFixture("git-absent-secret");
+  const refusing = path.join(fx.dir, "no-git.sh");
+  write(refusing, `#!/bin/sh\nprintf '%s\\n' 'fatal: not a git repository (or any of the parent directories): .git' 'deploying with ${secret}'\nexit 0\n`);
+  const { run } = await build("git-absent-secret", {
+    steps: [{ files: ["scripts/x/check.sh"] }], verification: [`\`${SCRIPT}\``], cmds: [SCRIPT],
+    files: { ".gitignore": "deploy.secret\n", "deploy.secret": `${secret}\n` }, recipeOverrides: { secret_files: ["deploy.secret"] },
+  });
+  await landLane(run, "T-1", `${writeFile(1)} && mkdir -p scripts/x && cp '${refusing}' scripts/x/check.sh && chmod +x scripts/x/check.sh`);
+  let rec = await D.merge(run);
+  while (read(run.state_file).waves.at(-1).verification_retry) {
+    const retried = await D.call("retry_wave_verification", { run_id: run.run_id });
+    const ran = spawnSync("/bin/sh", ["-c", retried.command], { encoding: "utf8", timeout: 120000, env: process.env });
+    assert.equal(ran.status, 0, ran.stderr);
+    rec = await D.call("record_wave_merge", { run_id: run.run_id });
+  }
+  assert.equal(rec.all_checks_passed, false);
+  const state = read(run.state_file);
+  const merge = state.waves.at(-1).merge;
+  assert.ok(merge.verification.every((c) => c.exit === 0), "every ordinary Verification row passed");
+  const row = merge.activated_verification.find((c) => c.claim === claim);
+  assert.equal(row.exit, 0);
+  assert.equal(row.git_absent, true, JSON.stringify(row));
+  const fix = state.tasks.find((t) => t.source === "verification" && t.step_text.includes(SCRIPT));
+  assert.ok(fix, JSON.stringify(state.tasks.map((t) => [t.source, t.step_text])));
+  assert.match(fix.step_text, /Last output:\n[^]*deploying with \[redacted\]/);
+  assert.equal(fix.step_text.includes(secret), false, "no raw secret in the fix task");
+  assert.equal(fs.readFileSync(run.state_file, "utf8").includes(secret), false, "no raw secret in tracker state");
+});
