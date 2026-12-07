@@ -6336,7 +6336,10 @@ export function registerImplTools(tools, H) {
       const mergeWarnings = [];
       if (Array.isArray(r.baseline) && !s.verification_baseline) {
         // a workspace run's baseline ran on every repo's base at once: the composite, and each repo's own sha
-        s.verification_baseline = { sha: multi(s) ? headsSnapshot(bases) : r.base_sha, ...(multi(s) ? { repos: bases } : {}), checks: r.baseline.map((b) => { const row = typeof b.digest === "string" ? shownRow(b) : b; return internEnv(s, { ...row, sigs: row.sigs ?? [] }); }) };
+        // bound to the revision the baseline ran on (the run's base), which a retried first merge reports apart from
+        // its integration head; a result from before baseline_sha existed ran it on base_sha
+        const baselineBases = multi(s) ? Object.fromEntries(Object.entries(bases).map(([id, sha]) => [id, r.repos[id].baseline_sha ?? sha])) : null;
+        s.verification_baseline = { sha: multi(s) ? headsSnapshot(baselineBases) : (r.baseline_sha ?? r.base_sha), ...(multi(s) ? { repos: baselineBases } : {}), checks: r.baseline.map((b) => { const row = typeof b.digest === "string" ? shownRow(b) : b; return internEnv(s, { ...row, sigs: row.sigs ?? [] }); }) };
         // the Verification commands first run here (create_impl_run runs nothing), so this is where a red base shows
         for (const b of s.verification_baseline.checks.filter((x) => x.exit !== 0)) {
           const w = `Verification \`${b.cmd}\` fails on the run's base (exit ${b.exit}): judged by delta from ${b.sigs.length} baseline failure line(s); only new failure lines make a fix task`;

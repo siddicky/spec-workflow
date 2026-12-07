@@ -38,7 +38,9 @@ const canonical = (value) => Array.isArray(value) ? `[${value.map(canonical).joi
 // creates (deferred on it, absent at base); `suffixed` scripts present at base, run only `after step k`.
 // `late` (P-2.2): the producer command whose first run is in a wave after 2; `lateRed` makes it print a red-on-base
 // command's literal base output and exit 2. `control` (a negative control) takes the integration head after the second
-// merge as the run's base, which is exactly the falsifying example, so the case must fail.
+// merge as the run's base, which is exactly the falsifying example, so the case must fail. `retryFirst` runs wave 1's merge
+// command a second time before it is recorded (a retried attempt whose first try merged lanes but was never recorded):
+// the retry finds the integration branch already past the base, and its baseline must still be the base's.
 const commandOf = {
   red: (i) => `bash scripts/red-${i}.sh`,
   producer: (i) => `bash scripts/made-${i}.sh`,
@@ -116,6 +118,7 @@ async function runCase(c) {
   ] });
 
   const state = () => realign.read(run.state_file);
+  const s0IntegrationBranch = () => state().integration_branch;
   const environment = sha256(fs.readFileSync(path.join(repo, ".spec-ralph", "environment.json")));
   const created = state();
   const containerAtCreate = JSON.stringify(created.verification_baseline_container ?? null);
@@ -174,8 +177,15 @@ async function runCase(c) {
     const lanes = [];
     for (const [k, task] of tasks.entries()) lanes.push((await D.iterate(run, task, executor(wave[k]))).lane);
     for (const [k, task] of tasks.entries()) await D.attest(run, lanes[k].lane_id, task);
-    const hooksBefore = c.reds.map((_, i) => hookLength(i));
+    let hooksBefore = c.reds.map((_, i) => hookLength(i));
     const assigned = await D.assignMerge(run);
+    if (w === 0 && c.retryFirst) {
+      const firstHead = realign.git(repo, "rev-parse", s0IntegrationBranch());
+      want(firstHead !== base, `wave 1's first attempt left the integration branch on the base ${base}: the retry would not be past it`);
+      hooksBefore = c.reds.map((_, i) => hookLength(i));
+      const again = spawnSync("/bin/sh", ["-c", assigned.command], { encoding: "utf8", timeout: 120000, env: process.env });
+      want(again.status === 0, `wave 1's retried merge exited ${again.status}: ${again.stderr}`);
+    }
     const result = realign.read(assigned.result_path);
     if (w === 0) {
       // at capture: the tree the baseline ran in had the base checked out, and its log holds the literal base output
@@ -293,6 +303,7 @@ const cases = fc.integer({ min: 1, max: 3 }).chain((steps) => fc.record({
   reds: fc.array(fc.record({ candidate: fc.integer({ min: 0, max: CANDIDATES.length - 1 }) }), { minLength: 1, maxLength: 2 }),
   producers: fc.array(fc.record({ step: fc.integer({ min: 1, max: steps }) }), { maxLength: 2 }),
   suffixed: fc.array(fc.record({ step: fc.integer({ min: 1, max: steps }) }), { maxLength: 1 }),
+  retryFirst: fc.boolean(),
 })).map(({ order, cuts, ...c }) => {
   const waves = [];
   for (const [k, n] of order.entries()) { if (k === 0 || cuts[k]) waves.push([]); waves[waves.length - 1].push(n); }
@@ -300,6 +311,54 @@ const cases = fc.integer({ min: 1, max: 3 }).chain((steps) => fc.record({
 });
 
 const bindingCase = { steps: 3, waves: [[2], [1, 3]], reds: [{ candidate: 0 }, { candidate: 1 }], producers: [{ step: 1 }], suffixed: [{ step: 3 }] };
+
+// The same retry in a workspace merge: two repos, each with its own run base (changed_from). Wave 1's merge runs twice before
+// it is recorded; both attempts measure every repo's baseline on that repo's base, and the result binds the baseline to it.
+function workspaceRetryHolds() {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(process.env.TMPDIR ?? "/tmp", "rt-baseline-ws-retry-")));
+  try {
+    const gitIn = (repo, ...args) => spawnSync("git", ["-C", repo, "-c", "commit.gpgsign=false", ...args], { encoding: "utf8" }).stdout.trim();
+    const ws = path.join(root, "merge");
+    const repos = ["api", "web"].map((alias, i) => {
+      const repo = path.join(root, alias);
+      fs.mkdirSync(path.join(repo, "scripts"), { recursive: true });
+      gitIn(repo, "init", "-q", "-b", "main");
+      gitIn(repo, "config", "user.email", "fixture@example.invalid");
+      gitIn(repo, "config", "user.name", "fixture");
+      fs.writeFileSync(path.join(repo, "scripts", "red.sh"), `git rev-parse HEAD\nprintf '%s' '${redOutput(i)}'\nexit 2\n`);
+      gitIn(repo, "add", ".");
+      gitIn(repo, "commit", "-qm", "base");
+      const changed_from = gitIn(repo, "rev-parse", "HEAD");
+      gitIn(repo, "branch", "integration");
+      gitIn(repo, "checkout", "-qb", "lane");
+      fs.writeFileSync(path.join(repo, `lane-${alias}.txt`), "lane change\n");
+      gitIn(repo, "add", ".");
+      gitIn(repo, "commit", "-qm", "lane change");
+      return { alias, repo, changed_from, worktree: path.join(ws, alias), branch: "integration", lanes: [{ id: `L-${i + 1}`, task_id: `T-${i + 1}`, branch: "lane" }] };
+    });
+    const manifest = path.join(root, "manifest.json");
+    fs.writeFileSync(manifest, JSON.stringify({ wave: 1, baseline: true, lanes: [], repos, checks: { verification: repos.map((r) => ({ cmd: `SR_REPO=${r.alias} bash scripts/red.sh` })) } }));
+    const attempt = (n) => {
+      const out = path.join(root, `out-${n}`);
+      const ran = spawnSync(process.execPath, [path.join(TRACKER, "bin", "wave-merge.mjs"), "--workspace-root", ws, "--manifest", manifest, "--out-dir", out,
+        "--path-env", process.env.PATH ?? "/usr/bin:/bin"], { encoding: "utf8", timeout: 120000 });
+      return JSON.parse(fs.readFileSync(path.join(out, "result.json"), "utf8") || "null") ?? assert.fail(ran.stderr);
+    };
+    // both attempts run first; the tree each baseline ran on is checked before the binding the result reports
+    const results = [attempt(1), attempt(2)];
+    for (const [k, result] of results.entries()) {
+      const n = k + 1;
+      assert.equal(result.baseline?.length, repos.length, `attempt ${n}: ${JSON.stringify(result)}`);
+      repos.forEach((r, i) => {
+        if (n === 2) assert.notEqual(result.repos[r.alias].base_sha, r.changed_from, `attempt 2 found ${r.alias}'s integration branch on its base: not a retry past it`);
+        assert.equal(fs.readFileSync(result.baseline[i].log, "utf8"), `${r.changed_from}\n${redOutput(i)}`, `attempt ${n}: ${r.alias}'s baseline ran off its run base`);
+      });
+    }
+    for (const r of repos) assert.equal(gitIn(r.worktree, "rev-parse", "--abbrev-ref", "HEAD"), "integration", `${r.alias}'s worktree left its integration branch`);
+    for (const [k, result] of results.entries())
+      for (const r of repos) assert.equal(result.repos[r.alias].baseline_sha, r.changed_from, `attempt ${k + 1}: ${r.alias}'s baseline is bound to ${result.repos[r.alias].baseline_sha}`);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+}
 
 let p21 = null;
 const bodyP21 = () => (p21 ??= (async () => {
@@ -318,6 +377,11 @@ const bodyP21 = () => (p21 ??= (async () => {
   const fixed = spawnCase(bindingCase);
   assert.equal(fixed.status, 0, fixed.stderr);
   assert.match(fixed.stdout, /CASE merges=2 red_receipts=[1-9]/);
+  // wave 1's merge run twice before it is recorded: the retry's baseline is still captured on the base
+  const retried = spawnCase({ ...bindingCase, retryFirst: true });
+  assert.equal(retried.status, 0, retried.stderr);
+  assert.match(retried.stdout, /CASE merges=2 red_receipts=[1-9]/);
+  workspaceRetryHolds();
 })());
 
 // a four-step build landing one step per wave: the late command's producer, step 3, lands in wave 3, and wave 4 follows
