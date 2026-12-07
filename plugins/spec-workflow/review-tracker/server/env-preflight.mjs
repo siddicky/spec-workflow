@@ -100,7 +100,7 @@ async function verificationItem(obligation, probe) {
   const { ok, detail, disposition: probed, ...measured } = result;
   const extra = { ...measured, timeout_sec: definition.timeout_sec ?? 120 };
   const cannotRun = measured.observation_class === "execution-error" || measured.observation_class === "not-executed";
-  const disposition = state === "deferred" ? (cannotRun ? "blocked" : "deferred") : probed;
+  const disposition = state === "deferred" ? (cannotRun || measured.git_absent ? "blocked" : "deferred") : probed;
   if (disposition === "blocked") return row(false, `${detail} (${measured.observation_class})`, "blocked", extra);
   if (disposition === "deferred") return row(true, `deferred: the command can run at the base (${measured.observation_class}); ${waits}`, "deferred", extra);
   return row(true, detail, disposition, extra);
@@ -212,7 +212,8 @@ export async function runEnvironmentPreflight({ repos, pathEnv, stateDir, deploy
         const target = { key: "preflight", repos: trees.map((t) => ({ dir: t.dir, rel: t.rel, exclude: t.secrets.map((f) => path.resolve(t.dir, f)) })) };
         let rows = null;
         try {
-          const started = await store.start(runId, target, { approved: { compose: model, services: listed.map((l) => l.name), environment_sha256: environmentSha256 } });
+          const baseToBase = Object.fromEntries(aliases.map((alias) => [alias, []]));
+          const started = await store.start(runId, target, { changed_files: baseToBase, approved: { compose: model, services: listed.map((l) => l.name), environment_sha256: environmentSha256 } });
           deploymentId = started.deployment_id;
           environment.push(startedItem(trial, aliases, base));
           rows = (await store.status(runId, deploymentId)).services ?? [];

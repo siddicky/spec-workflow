@@ -374,6 +374,24 @@ export function failureEvidence(log) {
   return { complete: !truncated && failing.length > 0, truncated, infrastructure_failure: infrastructureFailure(text), sigs: all.slice(0, 200) };
 }
 
+// Git absence, read from what Git itself printed and never from the exit status alone: a pipeline or `|| true` can hide
+// git's exit, and a run can report test failures beside it. Git words its repository-absence warnings and fatal errors as
+// `warning: Not a git repository` and `fatal: not a git repository`, so the match ignores case. A shell that cannot find
+// the git binary says so in its own words; exit 127 counts only when the command named git.
+//   -> true when the run needed git and git had no repository, history or binary
+const GIT_REPOSITORY_ABSENT = /^\s*(?:warning|fatal|error): not a git repository\b/im;
+const GIT_BINARY_ABSENT = /^(?:\S+:\s+)*(?:line \d+:\s+)?['"]?git['"]?: (?:command )?not found|^(?:\S+:\s+)*['"]git['"]: No such file or directory|exec: "git": executable file not found/im;
+const GIT_FATAL = /^\s*fatal: \S/im;
+const NAMES_GIT = /(?:^|[\s/;&|(`$])git(?:\s|$)/;
+export function gitAbsent({ exit = null, text = "", argv = [] } = {}) {
+  const said = String(text ?? "");
+  if (GIT_REPOSITORY_ABSENT.test(said) || GIT_BINARY_ABSENT.test(said)) return true;
+  const command = (Array.isArray(argv) ? argv : [argv]).join(" ");
+  if (!NAMES_GIT.test(command)) return false;
+  return GIT_FATAL.test(said) || exit === 127;
+}
+export const GIT_ABSENT_REASON = "needs repository history: read the tracker-supplied changed-file list";
+
 export function infrastructureFailure(text) {
   return /cannot connect to (?:the )?docker|docker daemon.*(?:not running|unavailable)|ECONNREFUSED|ENOTFOUND|EAI_AGAIN|network is unreachable|no space left on device|missing script:|command not found|ERR_PNPM_NO_SCRIPT|Could not open input file:/i.test(text);
 }
@@ -777,12 +795,14 @@ export function checkResult(check, row, { revision = null, cwd = null, environme
     : testKind ? executed > 0 ? null : passedWithoutRunning(row, text) ?? (executed === 0 ? "zero executed tests" : null) : null;
   const infra = row.timed_out || [126, 127].includes(row.exit) || (row.exit !== 0 && infrastructureFailure(text));
   const maskedFailure = testKind && row.exit === 0 && reportedTestFailure(text);
+  const noGit = gitAbsent({ exit: row.exit, text, argv: [String(check.cmd ?? "")] });
   const execution = infra ? "infrastructure_failure" : nonRun ? "did_not_run" : executed > 0 || !testKind ? "ran" : "unknown";
-  const result = { ...row, check_contract_version: 1, check_kind: kind, execution_status: execution, selected_count: selected, executed_count: executed, runner_adapter: adapter, expected_ids: check.expected_ids ?? (check.ac ? [check.ac] : []), evidence_revision: revision, cwd, environment, behavior: check.behavior ?? "unspecified", ...(nonRun ? { non_run: nonRun } : {}) };
+  const result = { ...row, ...(noGit ? { git_absent: true } : {}), check_contract_version: 1, check_kind: kind, execution_status: execution, selected_count: selected, executed_count: executed, runner_adapter: adapter, expected_ids: check.expected_ids ?? (check.ac ? [check.ac] : []), evidence_revision: revision, cwd, environment, behavior: check.behavior ?? "unspecified", ...(nonRun ? { non_run: nonRun } : {}) };
   const manualValid = kind !== "manual_evidence" || (check.manual_evidence?.revision === revision && typeof check.manual_evidence?.evidence === "string" && check.manual_evidence.evidence.trim());
-  result.acceptance_valid = Boolean(!parseLimited && kindValid && manualValid && !infra && !nonRun && !maskedFailure && (!testKind || executed > 0));
+  result.acceptance_valid = Boolean(!noGit && !parseLimited && kindValid && manualValid && !infra && !nonRun && !maskedFailure && (!testKind || executed > 0));
   if (!result.acceptance_valid)
-    result.acceptance_reason = parseLimited ? "command exceeds the shell parser input limit"
+    result.acceptance_reason = noGit ? `blocked: ${GIT_ABSENT_REASON}`
+      : parseLimited ? "command exceeds the shell parser input limit"
       : !kindValid ? `unknown check_kind ${kind}`
       : !manualValid && !nonRun ? "manual_evidence missing or recorded for another revision"
       : infra ? (row.timed_out ? "timed out" : [126, 127].includes(row.exit) ? `command not runnable (exit ${row.exit})` : "infrastructure failure in the output")
