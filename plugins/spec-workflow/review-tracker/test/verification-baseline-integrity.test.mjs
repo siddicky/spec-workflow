@@ -116,3 +116,29 @@ test("P-15.2 an edited record in the run's container baselines blocks the check 
   assert.equal(credited.reason, "pre-existing failures only");
   dock.setControl({});
 });
+
+test("R-8 the preflight's comparison captures edited after creation leave the first container check's verdict unchanged", async () => {
+  const fresh = await redBuild("r8");
+  const runs = path.join(stateDir, "orbstack");
+  const preflightFiles = fs.readdirSync(runs).filter((run) => run !== fresh.build.run_id)
+    .map((run) => path.join(runs, run, "baselines.json")).filter((file) => fs.existsSync(file));
+  assert.ok(preflightFiles.length, "the preflight saved its comparison captures");
+  let rewritten = 0;
+  for (const file of preflightFiles) {
+    const saved = JSON.parse(fs.readFileSync(file, "utf8"));
+    for (const list of Object.values(saved.captures ?? {})) for (const capture of list) {
+      capture.digests = capture.digests.map(() => "0".repeat(64));
+      rewritten += capture.digests.length;
+    }
+    fs.writeFileSync(file, JSON.stringify(saved));
+  }
+  assert.ok(rewritten > 0, "the preflight's comparison digests were edited");
+  containerAnswers(fresh.claims);
+  await mergeWithout(fresh.build, "T-1");
+  const recorded = await call("record_wave_merge", { run_id: fresh.build.run_id });
+  assert.equal(recorded.all_checks_passed, true, JSON.stringify(recorded));
+  const credited = receiptOf(fresh.build);
+  assert.equal(credited.outcome, "verified");
+  assert.equal(credited.reason, "pre-existing failures only");
+  dock.setControl({});
+});
