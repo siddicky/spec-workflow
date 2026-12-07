@@ -194,6 +194,27 @@ The lifecycle and container-exec operations were adapted in design from
 The plugin implements these operations in Node using the existing MCP
 launcher and structured Docker arguments.
 
+### Verification receipts and baselines
+
+A Verification claim's container check passes `lifecycle: true` (build Verification claims, the preflight probe and the live smoke harness). Its receipt keeps every existing field and adds:
+
+| Field | Meaning |
+|---|---|
+| `strategy` | `baseline-delta` for a command active at creation, `absolute` for one that was deferred, `null` when the call passed none. |
+| `observation_class` | `passed`, `recognized-failure` (a compiler, test or lint failure), `execution-error` (killed, exit 126 or 127, an infrastructure failure, or any other non-zero exit with no recognized failure) or `not-executed` (no test ran). |
+| `failure_signatures` | The failure signatures of this run, redacted as the logs path redacts them. Raw output is never stored. |
+| `new_signatures` | The signatures not in the baseline (multiset difference); `[]` when not judged by delta. |
+| `signatures_capped` | True when the run had 200 or more signatures; a capped list is never given delta credit. |
+| `comparator_version` | The comparator that judged it (`1`). A baseline recorded under another version gets no delta credit (`comparator changed`). |
+| `dependency_changes` | Dependency files (lockfiles, manifests) the checked revision changed relative to the base. They are source and never refuse delta. |
+| `baseline_digest` | Present only when the receipt was judged by delta: the digest of the baseline it was compared with. |
+
+A check without `lifecycle: true` (verification maps and every other caller) keeps its old receipt keys, outcomes and reasons exactly.
+
+**Baselines.** The preflight probe writes one record per `baseline-captured` claim to `<stateDir>/baselines/<preflight key>.json` beside the pass record: `{claim, base_commit, sigs, capped, truncated, environment, comparator, digest}`, where `digest` is the sha256 of the canonical JSON of the other seven fields and the file's own digest goes into the pass record. `create_impl_run` copies them into run state as `verification_baseline_container`, and the container check reads them only from there, never from the preflight's file. The host baseline (the first wave merge's run of each command) carries the sha256 of its log as `digest` and the `comparator`. Neither is captured again later. Before using a baseline the tracker recomputes its digest; a mismatch, another `base_commit` or `claim`, a capped or truncated record, another comparator or another environment gets no delta credit, with that reason. A build created with a preflight bypass has no container baselines, so a red-on-base command's container check is refused with `no container baseline: preflight was bypassed`.
+
+**Threat model.** Executors run with `--full-access`, and the digests live in the same writable state directory as the records they cover. A digest therefore catches an accidental or partial edit, a stale file and a record reused for another claim or commit; it does not stop a process that can write the state directory and recompute the digest. It is conditional tamper-evidence, not a security boundary.
+
 ## Verification maps
 
 A repo can keep a separately approved verification map (`.spec-ralph/verification/manifest.json`) that drives one feature of the running application and records what it observed. `bin/verify-map.mjs` has `check`, `status`, `describe`, `run` and `cleanup`; a feature is credited only by a passing `run --approve`, and the map never touches the recipe's approval. The manifest, records, classifications and guarantees are in [verification maps](../../../docs/verification-maps.md).
