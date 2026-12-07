@@ -11,6 +11,7 @@ import {
   tmpRoot, read, makeRepo, writePlan, claimsOf, execRules, checkFor, runtimeFor, passingPreflight, createNewRulesBuild,
   installFakeDocker, drivers, refused, receiptsOf, git,
 } from "./helpers/realign.mjs";
+import { readPassRecord } from "../server/environment.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const root = tmpRoot("rt-preflight-policy-");
@@ -80,6 +81,7 @@ test("P-14.2 a bypass without a reason is refused, and a reason without a bypass
 test("P-14.3 a creation whose verification policy differs from the preflight pass is refused, both ways", async () => {
   const probed = request("p143-probed");
   await passingPreflight(tools, root, probed.call);
+  assert.equal(readPassRecord(stateDir, probed.repo)?.verification_policy, "probe", "the probed preflight's pass record names its policy");
   const bypassAfterProbe = await refused(tools.create_impl_run.run({ ...probed.call, ...BYPASS }));
   assert.match(bypassAfterProbe, /verification policy differs from the preflight pass \(preflight: probe, create: bypass\)/);
   assert.equal(fs.existsSync(trackerOf(probed.repo)), false, "no run was created after a probed preflight");
@@ -87,6 +89,7 @@ test("P-14.3 a creation whose verification policy differs from the preflight pas
   const bypassed = request("p143-bypassed", BYPASS);
   const pre = await passingPreflight(tools, root, bypassed.call);
   assert.equal(probeExecs(pre.dockerCalls).length, 0, "a bypassed preflight probes nothing");
+  assert.equal(readPassRecord(stateDir, bypassed.repo)?.verification_policy, "bypass", "the bypassed preflight's pass record names its policy");
   const { preflight_verification: _flag, preflight_bypass_reason: _reason, ...probing } = bypassed.call;
   const probeAfterBypass = await refused(tools.create_impl_run.run(probing));
   assert.match(probeAfterBypass, /verification policy differs from the preflight pass \(preflight: bypass, create: probe\)/);
@@ -122,25 +125,32 @@ test("P-14.5 a bypassed build still needs the container receipt of its Verificat
   const wave = read(build.state_file).waves.at(-1);
   assert.equal(wave.gate.status, "OPEN");
   const head = wave.merge.head_sha;
+  const hostRows = (wave.merge.verification ?? []).filter((c) => c.cmd === VERIFY);
+  assert.equal(hostRows.length, 1, JSON.stringify(wave.merge.verification));
+  assert.deepEqual({ exit: hostRows[0].exit, timed_out: hostRows[0].timed_out, execution_status: hostRows[0].execution_status }, { exit: 0, timed_out: false, execution_status: "ran" }, JSON.stringify(hostRows[0]));
 
   const receipts = receiptsOf(stateDir, build.run_id).filter((r) => r.claim === V);
   assert.ok(receipts.length, "the merge recorded the Verification command's container receipt");
   for (const r of receipts) fs.rmSync(path.join(stateDir, "orbstack", build.run_id, `${r.evidence_id}.json`));
 
+  const { completion_blockers: blockers } = await tools.impl_status.run({ run_id: build.run_id });
+  assert.equal(blockers.length, 1, JSON.stringify(blockers));
+  assert.ok(blockers[0].includes(V), blockers[0]);
   const message = await refused(tools.close_impl_run.run({ run_id: build.run_id, outcome: "complete", reason: "fixture" }));
-  const blocker = message.replace(/^complete refused: /, "");
-  assert.notEqual(blocker, message, message);
-  assert.ok(blocker.includes(V), message);
-  assert.ok(!/\bAC-1\b|failing checks|gate cycle|still open|conflicts/.test(blocker), message);
+  assert.equal(message, `complete refused: ${blockers[0]}`);
 
   const started = await tools.start_deployment.run({ run_id: build.run_id });
   try {
     const receipt = await tools.run_claim_check.run({ run_id: build.run_id, deployment_id: started.deployment_id, claim: V, ...checkFor(V) });
     assert.equal(receipt.outcome, "verified");
+    const [recorded] = receiptsOf(stateDir, build.run_id).filter((r) => r.claim === V && r.evidence_id === receipt.evidence_id);
+    assert.ok(recorded, "the replacement receipt is on disk");
+    assert.deepEqual(Object.values(recorded.source.heads), [head], JSON.stringify(recorded.source));
   } finally {
     await tools.stop_deployment.run({ run_id: build.run_id, deployment_id: started.deployment_id });
   }
   assert.equal(git(repo, "rev-parse", read(build.state_file).integration_branch), head, "the receipt was recorded on the same head");
+  assert.deepEqual((await tools.impl_status.run({ run_id: build.run_id })).completion_blockers, []);
   const closed = await tools.close_impl_run.run({ run_id: build.run_id, outcome: "complete", reason: "fixture" });
   assert.equal(closed.outcome, "complete");
 });
