@@ -210,6 +210,11 @@ function holds(c, { host, container }) {
       if (c.newSigs) want(Array.isArray(host.mergeRow.new_sigs) && sameMultiset(host.mergeRow.new_sigs, c.newSigs), `an older row stored new_sigs ${JSON.stringify(host.mergeRow.new_sigs)} != ${JSON.stringify(c.newSigs)}`);
       else want(host.mergeRow.new_sigs === undefined, `an older row outside delta stored new_sigs ${JSON.stringify(host.mergeRow.new_sigs)}`);
     }
+  } else if (c.kind === "parity") {
+    want(host.verdict === container.verdict, `host ${host.verdict} != container ${container.verdict} (${container.reason})`);
+    want(container.verdict === c.verdict, `container ${container.verdict} != expected ${c.verdict} (${container.reason})`);
+    want(JSON.stringify(host.mergeRow.new_sigs ?? []) === JSON.stringify(container.new_sigs), `new_sigs differ: host ${JSON.stringify(host.mergeRow.new_sigs)} container ${JSON.stringify(container.new_sigs)}`);
+    want(host.mergeRow.delta_refused === undefined || host.mergeRow.delta_refused === container.reason, `host refused ${JSON.stringify(host.mergeRow.delta_refused)}, container ${JSON.stringify(container.reason)}`);
   } else if (c.kind === "sentinel") {
     want(host.recorded.all_checks_passed === false, `recorded all_checks_passed ${host.recorded.all_checks_passed} after a refused delta`);
     want(host.verdict === "not verified", `host ${host.verdict} after a refused delta`);
@@ -273,6 +278,21 @@ test("P-3.1 host verificationDelta and container check give the same verdict and
   // a clean candidate that exits 0 without the expected line: host verified, container blocked
   const silent = runCase(caseOf("silent-clean", "tsc", [0], [], { silent: true }));
   assert.equal(silent.status, 0, silent.stderr);
+  // a candidate that is not a plain recognized failure (a non-run, a cut log, an infrastructure error, unrecognized output,
+  // a capped list): the same verdict, the same new failure lines and the same refusal on both paths
+  const base = render("tsc", [0]);
+  const many = Array.from({ length: 205 }, (_, i) => `src/m${i}.ts(1,1): error TS2304: Cannot find name 'n${i}'.`).join("\n");
+  const candidates = [
+    { text: `${base.text}0 passing\n`, exit: 2 },
+    { text: `${base.text}diagnostics truncated\n`, exit: 2 },
+    { text: `${base.text}connect ECONNREFUSED 127.0.0.1:5432\n`, exit: 2 },
+    { text: "Segmentation fault (core dumped)\n", exit: 139 },
+    { text: `${many}\nFound 205 errors.\n`, exit: 2 },
+  ];
+  for (const candidateLog of candidates) {
+    const child = runCase({ kind: "parity", family: "tsc", baselineLog: base, candidateLog, verdict: "not verified", host: { candidate: "dependencies" } });
+    assert.equal(child.status, 0, `${JSON.stringify(candidateLog.text.slice(-60))}: ${child.stderr}`);
+  }
 });
 
 test("P-3.4 a judgeDelta test double's refusal `sentinel` reaches both the host verificationDelta and the container check", () => {
@@ -445,4 +465,23 @@ test("P-6.4 a fix task's delta check carries the baseline's toolchain fingerprin
   const judgedOlder = applyDelta(older.check, candidateRow(unchanged, unchangedEnvironment));
   assert.equal(judgedOlder.delta_ok, true, JSON.stringify(judgedOlder));
   assert.equal(judgedOlder.delta_incomplete, undefined);
+});
+
+test("a fix check whose candidate ran no test gets no delta credit, as the host merge and the container refuse it", async () => {
+  const fs = await import("node:fs");
+  const os = await import("node:os");
+  const { applyDelta, checkPassed, failureSignatures } = await import(CHECK_DELTA);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "rt-fix-non-run-"));
+  try {
+    const base = render("tsc", [0]);
+    const baselineLog = path.join(dir, "baseline.log");
+    const candidateLog = path.join(dir, "candidate.log");
+    fs.writeFileSync(baselineLog, base.text);
+    fs.writeFileSync(candidateLog, `${base.text}0 passing\n`);
+    const judged = applyDelta({ cmd: CMD, delta_of: 0, baseline_sigs: failureSignatures(baselineLog), baseline_complete: true, baseline_comparator: 1 }, { exit: 2, log: candidateLog });
+    assert.notEqual(judged.delta_ok, true, JSON.stringify(judged));
+    assert.equal(checkPassed(judged), false);
+    const same = applyDelta({ cmd: CMD, delta_of: 0, baseline_sigs: failureSignatures(baselineLog), baseline_complete: true, baseline_comparator: 1 }, { exit: 2, log: baselineLog });
+    assert.equal(same.delta_ok, true, JSON.stringify(same));
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });

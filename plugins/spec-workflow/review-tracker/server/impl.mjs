@@ -40,15 +40,15 @@ import { runEnvironmentPreflight } from "./env-preflight.mjs";
 const FSYNC = process.env.REVIEW_TRACKER_NO_FSYNC !== "1";
 // The baseline matcher lives with wave-merge; a copy of the server without bin/ (the test harness) keeps the stored
 // signatures instead.
-let failureSignatures = null, failureEvidence = null, signatureDelta = null, environmentReceipt = null, firstSimpleCommand = null, judgeDelta = null, COMPARATOR_VERSION = null, failureSignatureList = null;
+let failureSignatures = null, failureEvidence = null, signatureDelta = null, environmentReceipt = null, firstSimpleCommand = null, judgeDelta = null, COMPARATOR_VERSION = null, failureSignatureList = null, logObservation = null, gateVerdict = null, classifyObservation = null;
 try {
   ({ failureSignatures } = await import("../bin/wave-merge.mjs"));
-  ({ failureEvidence, signatureDelta, environmentReceipt, firstSimpleCommand, judgeDelta, COMPARATOR_VERSION, failureSignatureList } = await import("../bin/check-delta.mjs"));
+  ({ failureEvidence, signatureDelta, environmentReceipt, firstSimpleCommand, judgeDelta, COMPARATOR_VERSION, failureSignatureList, logObservation, gateVerdict, classifyObservation } = await import("../bin/check-delta.mjs"));
 } catch {
   // Contract suites and legacy installs may copy server/ independently from bin/.
   try {
     const root = process.env.SPEC_RALPH_SERVER_ROOT;
-    if (root) ({ failureSignatures, failureEvidence, signatureDelta, environmentReceipt, firstSimpleCommand, judgeDelta, COMPARATOR_VERSION, failureSignatureList } = await import(path.join(root, "bin/check-delta.mjs")));
+    if (root) ({ failureSignatures, failureEvidence, signatureDelta, environmentReceipt, firstSimpleCommand, judgeDelta, COMPARATOR_VERSION, failureSignatureList, logObservation, gateVerdict, classifyObservation } = await import(path.join(root, "bin/check-delta.mjs")));
   } catch {}
 }
 
@@ -2312,15 +2312,17 @@ export function registerImplTools(tools, H) {
     const k = baseline.checks.indexOf(b);
     return [b.log, ...s.waves.map((w) => od(s, "waves", `w${w.n}`, `baseline-${k + 1}.log`))].find((f) => f && fs.existsSync(f));
   };
+  // -> {file} (the log to read, or null when none is kept) | {refused: "baseline changed"}
+  const baselineSource = (s, b, baseline = s.verification_baseline) => {
+    if (typeof b.digest !== "string") return { file: baselineLog(s, b, baseline) ?? null };
+    let bytes = null;
+    try { bytes = b.log ? fs.readFileSync(b.log) : null; } catch { bytes = null; }
+    return !bytes || sha256(bytes) !== b.digest ? { refused: "baseline changed" } : { file: b.log };
+  };
   const baselineSigs = (s, b, baseline = s.verification_baseline) => {
-    if (typeof b.digest === "string") {
-      let bytes = null;
-      try { bytes = b.log ? fs.readFileSync(b.log) : null; } catch { bytes = null; }
-      if (!bytes || sha256(bytes) !== b.digest) return { refused: "baseline changed" };
-      return failureSignatures ? failureSignatures(b.log) : b.sigs;
-    }
-    const log = baselineLog(s, b, baseline);
-    return log && failureSignatures ? failureSignatures(log) : b.sigs;
+    const source = baselineSource(s, b, baseline);
+    if (source.refused) return source;
+    return source.file && failureSignatures ? failureSignatures(source.file) : b.sigs;
   };
   const knownSigs = (s, b, baseline) => {
     const known = baselineSigs(s, b, baseline);
@@ -2351,17 +2353,35 @@ export function registerImplTools(tools, H) {
     const refuse = (refused, count = 0) => ({ new_sigs: [], baseline_count: count, refused, ...(versioned ? { dependency_changes: dependencyChanges(s, b, c) } : {}) });
     if (!Array.isArray(known)) return refuse(known.refused);
     if (!judgeDelta) return { new_sigs: signatureDelta ? signatureDelta(known, c.sigs) : c.sigs, baseline_count: known.length };
-    const candidateList = versioned && c.log && failureSignatureList ? (() => { try { return failureSignatureList(c.log); } catch { return null; } })() : null;
-    const incomplete = (row) => !row.failure_evidence?.complete || envOf(s, row)?.dependencies?.traversal_complete === false;
-    const judged = versioned
-      ? judgeDelta(
-        { sigs: known, truncated: incomplete(b), environment: hostEnvironment(s, b, b), comparator: b.comparator },
-        { exit: c.exit, sigs: c.sigs, capped: candidateList?.capped ?? false, truncated: incomplete(c), recognized: candidateList?.recognized ?? true,
-          infrastructure_failure: false, non_run: null, environment: hostEnvironment(s, c, b), comparator: COMPARATOR_VERSION })
+    if (!versioned) {
       // An older row: the guards above already compared environments and completeness, so both sides carry none here.
-      : judgeDelta({ sigs: known }, { exit: c.exit, sigs: c.sigs, recognized: true, capped: false, truncated: false, environment: null, comparator: COMPARATOR_VERSION });
-    if (judged.refused) return refuse(judged.refused, known.length);
-    return { new_sigs: judged.new_sigs, baseline_count: known.length, ...(versioned ? { dependency_changes: dependencyChanges(s, b, c) } : {}) };
+      const judged = judgeDelta({ sigs: known }, { exit: c.exit, sigs: c.sigs, recognized: true, capped: false, truncated: false, environment: null, comparator: COMPARATOR_VERSION });
+      return judged.refused ? refuse(judged.refused, known.length) : { new_sigs: judged.new_sigs, baseline_count: known.length };
+    }
+    const { record, candidate } = hostObservations(s, b, c, baseline, known);
+    const count = record.sigs.length;
+    if (classifyObservation(candidate) !== "recognized-failure") return refuse(gateVerdict("baseline-delta", record, candidate).reason, count);
+    const judged = judgeDelta(record, candidate);
+    if (judged.refused) return refuse(judged.refused, count);
+    return { new_sigs: judged.new_sigs, baseline_count: count, dependency_changes: dependencyChanges(s, b, c) };
+  };
+  // Both sides of a versioned host delta, read from their logs by the comparator's logObservation (the observationOf
+  // the container's observation uses), so the same output gives the same signatures and verdict on host and container.
+  // A side whose log cannot be read keeps its recorded signatures and completeness.
+  const hostObservations = (s, b, c, baseline, known) => {
+    const traversalCut = (row) => envOf(s, row)?.dependencies?.traversal_complete === false;
+    const incomplete = (row) => !row.failure_evidence?.complete || traversalCut(row);
+    const observe = (row, file, environment) =>
+      file ? logObservation(file, { exit: row.exit, timed_out: !!row.timed_out, environment, traversalCut: traversalCut(row) }) : null;
+    const source = baselineSource(s, b, baseline);
+    const bObs = observe(b, source.file, hostEnvironment(s, b, b));
+    const record = bObs && bObs.recognized
+      ? { sigs: bObs.sigs, capped: bObs.capped, truncated: bObs.truncated, environment: bObs.environment, comparator: b.comparator }
+      : { sigs: known, truncated: !bObs ? incomplete(b) : true, environment: hostEnvironment(s, b, b), comparator: b.comparator };
+    const candidateList = c.log && failureSignatureList ? (() => { try { return failureSignatureList(c.log); } catch { return null; } })() : null;
+    const candidate = observe(c, c.log, hostEnvironment(s, c, b)) ?? { exit: c.exit, sigs: c.sigs, capped: candidateList?.capped ?? false, truncated: incomplete(c),
+      recognized: candidateList?.recognized ?? true, infrastructure_failure: false, non_run: null, environment: hostEnvironment(s, c, b), comparator: COMPARATOR_VERSION };
+    return { record, candidate };
   };
   // A check generated from a baselined Verification command carries `delta_of` (that command's index in the plan's
   // Verification list). Handed to a runner (lane-iter for the lane's own checks, wave-merge for the later merges) it
@@ -2377,7 +2397,7 @@ export function registerImplTools(tools, H) {
       const known = b ? baselineSigs(s, b) : null;
       if (!Array.isArray(known)) return withProperty(s, c);
       const toolchain = envOf(s, b)?.toolchain_fingerprint;
-      return withProperty(s, { ...c, baseline_sigs: known, baseline_complete: (b.failure_evidence?.complete ?? false) && envOf(s, b)?.dependencies?.traversal_complete !== false,
+      return withProperty(s, { ...c, baseline_sigs: known, ...(b.comparator !== undefined ? { baseline_comparator: b.comparator } : {}), baseline_complete: (b.failure_evidence?.complete ?? false) && envOf(s, b)?.dependencies?.traversal_complete !== false,
         ...(toolchain ? { baseline_environment: toolchain, baseline_environment_kind: "toolchain" } : { baseline_environment: envOf(s, b)?.fingerprint ?? null }) });
     });
   // The model files a task's worktree starts with: every file listed for the property pins of an AC the task delivers
@@ -3200,7 +3220,7 @@ export function registerImplTools(tools, H) {
       if (row.kind !== "verification" || row.disposition !== "baseline-captured" || !active.has(row.claim)) continue;
       const fields = {
         claim: row.claim, base_commit: base[commandAlias(row.item, repos)] ?? null, sigs: row.sigs ?? [], capped: !!row.capped,
-        truncated: !!row.truncated, environment: row.environment ?? null, comparator: COMPARATOR_VERSION,
+        truncated: !!row.truncated, environment: row.environment ?? null, comparator: row.comparator ?? COMPARATOR_VERSION,
       };
       records.push({ ...fields, digest: Orb.baselineDigest(fields) });
     }
