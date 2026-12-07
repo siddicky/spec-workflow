@@ -3,8 +3,8 @@
 //
 // P-3.1's reference report, fixtures/ordinary-plan-report.main.md, was written by the tracker at commit 448df88 (the parent
 // build's base), run from a detached worktree with the same scenario as `ordinaryScenario` below (same plan, repo and
-// executor; a scratch script imported that commit's server/review-tracker.mjs and test/helpers/realign.mjs), then put through
-// `normalizeReport`. The code under test never writes the fixture.
+// executor, and the same frozen clock FROZEN_AT; a scratch script imported that commit's server/review-tracker.mjs and
+// test/helpers/realign.mjs), then put through `normalizeReport`. The code under test never writes the fixture.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -38,6 +38,12 @@ const execsOf = (calls) => calls.filter((c) => c.sub === "exec");
 const reportOf = (run) => fs.readFileSync(path.join(path.dirname(run.state_file), "report.md"), "utf8");
 const FIXTURE = path.join(HERE, "fixtures", "ordinary-plan-report.main.md");
 const QUALIFIED = "- Preflight verification: qualified";
+// The clock P-3.1 runs under, in both the reference run and this one: `Date` is frozen at a fixed past instant, so every
+// duration in "## Time waiting" is 0.0 and its longest-waits table (sorted by minutes, then ready time) is in event order.
+// File mtimes stay real time, later than the frozen clock, so no output file cuts a worker span short: the
+// executor_finished / attester_finished / merge_finished ready rows that a real clock produces drop out on both sides.
+// The instant must stay in the past: a future one would put every output's mtime before its assignment (a stale output).
+const FROZEN_AT = Date.parse("2026-01-01T00:00:00.000Z");
 
 function runShell(command, env = {}) {
   const ran = spawnSync("/bin/sh", ["-c", command], { encoding: "utf8", timeout: 180000, env: { ...process.env, ...env } });
@@ -51,7 +57,8 @@ function runShell(command, env = {}) {
 const ORDINARY_VERIFICATION = ["test -f README.md", "git --version"];
 
 // The report with everything that changes from run to run replaced by a fixed placeholder: the temp paths (longest first),
-// evidence ids, the run id (and its 8-hex form in branch and directory names), timestamps and commit shas.
+// evidence ids, the run id (and its 8-hex form in branch and directory names), timestamps and commit shas. Nothing else is
+// masked: "## Time waiting" is compared in full, which the frozen clock (FROZEN_AT) makes possible.
 function normalizeReport(text, { dir, runId }) {
   let out = text;
   const paths = [...new Set([dir, fs.realpathSync(dir), path.dirname(dir)])].sort((a, b) => b.length - a.length);
@@ -64,22 +71,7 @@ function normalizeReport(text, { dir, runId }) {
   }
   out = out.replace(/\b\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z\b/g, "<time>");
   out = out.replace(/\b[0-9a-f]{40}\b/g, "<sha>");
-  // "## Time waiting" measures wall-clock durations between those timestamps: its minutes and shares become placeholders,
-  // the line that appears only when unaccounted time passes a threshold is dropped, and each row of its table of the five
-  // longest waits (which waits make the five depends on those durations) becomes one placeholder row
-  const lines = out.split("\n");
-  const start = lines.indexOf("## Time waiting");
-  if (start >= 0) {
-    let end = lines.findIndex((l, i) => i > start && l.startsWith("## "));
-    if (end < 0) end = lines.length;
-    const section = lines.slice(start, end)
-      .filter((l) => !l.startsWith("- other (no event accounts for it): "))
-      .map((l) => (/^\| \d+\.\d \| /.test(l) ? "| <wait> |" : l
-        .replace(/\b\d+\.\d min\b/g, "<n> min")
-        .replace(/\(\d+%\)/g, "(<n>%)")));
-    lines.splice(start, end - start, ...section);
-  }
-  return lines.join("\n");
+  return out;
 }
 
 // The impl_status.next_actions loop of the incident test, for a build whose every merge passes: each call it names is made.
@@ -144,7 +136,8 @@ async function ordinaryScenario(dir) {
   return { dir, repo, run, closed, report: reportOf(run) };
 }
 
-async function ordinaryPlanUnchanged(label) {
+async function ordinaryPlanUnchanged(t, label) {
+  t.mock.timers.enable({ apis: ["Date"], now: FROZEN_AT });
   const { dir, run, closed, report } = await ordinaryScenario(path.join(root, label));
   for (const row of verificationRows(run.preflight)) assert.equal(row.disposition, "ready", JSON.stringify(row));
   assert.deepEqual(verificationRows(run.preflight).map((r) => r.item).sort(), [...ORDINARY_VERIFICATION].sort());
@@ -214,16 +207,21 @@ async function ordinaryFormsActive(label) {
 
 // ---- P-3.3: a manual procedure or an operator reason makes the item ready without a probe, not complete
 
+// A one-step build whose one Verification command is covered by a manual procedure ("manual"), an operator reason
+// ("reason") or nothing ("none", the control: its command keeps its runtime check). Probing is left at its default.
+// `execs` is every exec the build's preflight and creation made: the preflight's own fake docker and the one on PATH.
 async function coveredBuild(dir, name, cover, verification) {
   const claim = commandClaim(verification[0]);
   const plan_opts = { steps: 1, verification };
   const claims = claimsOf(plan_opts);
   const repo = makeRepo(dir, name, { stateDir });
-  const runtime = runtimeFor(claims, cover === "manual" ? { manual: [claim] } : { skip: [claim] });
+  const runtime = runtimeFor(claims, cover === "manual" ? { manual: [claim] } : cover === "reason" ? { skip: [claim] } : {});
   const unprovable = cover === "reason" ? { [claim]: "the operator checks this by hand on a phone" } : undefined;
-  dock.setControl({ exec: execRules(claims.filter((c) => c !== claim)) });
+  dock.setControl({ exec: execRules(cover === "none" ? claims : claims.filter((c) => c !== claim)) });
+  const before = dock.calls().length;
   const run = await createNewRulesBuild(tools, dir, { repo, plan: writePlan(dir, name, plan_opts), plan_opts, runtime, unprovable });
-  return { repo, run, claim };
+  const execs = [...execsOf(run.preflight.dockerCalls), ...execsOf(dock.calls().slice(before))];
+  return { repo, run, claim, execs };
 }
 
 async function landWave(run, { recordMerge = true } = {}) {
@@ -239,13 +237,19 @@ async function coveredItemsReady(label) {
   const dir = path.join(root, label);
   fs.mkdirSync(dir, { recursive: true });
 
+  // the control: the same kind of plan with the command uncovered is probed once at preflight, so zero execs below means the
+  // covered command was not probed, not that probing was off
+  const control = await coveredBuild(dir, "control", "none", ["test -f README.md"]);
+  assert.equal(verificationRows(control.run.preflight).find((r) => r.item === "test -f README.md").disposition, "ready");
+  assert.deepEqual(control.execs.map((c) => c.argv), [["echo", `${control.claim}: ok`]], "the uncovered command is probed once");
+
   // a manual procedure covers the passing command: ready, no probe, created, and complete still needs the manual receipt
   const manual = await coveredBuild(dir, "manual", "manual", ["test -f README.md"]);
   const manualRow = verificationRows(manual.run.preflight).find((r) => r.item === "test -f README.md");
   assert.equal(manualRow.disposition, "ready", JSON.stringify(manualRow));
   assert.equal(manualRow.detail, "ready: manual procedure");
   assert.equal(manual.run.preflight.ready, true);
-  assert.equal(execsOf(manual.run.preflight.dockerCalls).filter((c) => c.argv.join(" ").includes(manual.claim)).length, 0, "the covered command is not probed");
+  assert.deepEqual(manual.execs, [], "nothing is probed: the plan's one command is covered");
   assert.ok(manual.run.run_id, "creation succeeds");
   const d1 = await landWave(manual.run, { recordMerge: false });
   await d1.assignMerge(manual.run);
@@ -263,7 +267,7 @@ async function coveredItemsReady(label) {
   assert.equal(reasonRow.disposition, "ready", JSON.stringify(reasonRow));
   assert.equal(reasonRow.detail, "ready: operator reason");
   assert.equal(reason.run.preflight.ready, true);
-  assert.equal(execsOf(reason.run.preflight.dockerCalls).filter((c) => c.argv.join(" ").includes(reason.claim)).length, 0, "the covered command is not probed");
+  assert.deepEqual(reason.execs, [], "nothing is probed: the plan's one command is covered");
   assert.ok(reason.run.run_id, "creation succeeds");
   const d2 = await landWave(reason.run, { recordMerge: false });
   await d2.assignMerge(reason.run);
@@ -315,8 +319,8 @@ function pinGatePrerequisite(label) {
   assert.equal(onTest.status, 0, `${onTest.stdout}\n${onTest.stderr}`);
 }
 
-test("P-3.1 an ordinary plan with two passing Verification commands preflights ready, creates with no new parameter, closes complete, and its report differs from 448df88's only by the qualified line", () => ordinaryPlanUnchanged("p31"));
-test("P-17.1 an ordinary plan with two passing Verification commands preflights ready, creates with no new parameter, closes complete, and its report differs from 448df88's only by the qualified line", () => ordinaryPlanUnchanged("p171"));
+test("P-3.1 an ordinary plan with two passing Verification commands preflights ready, creates with no new parameter, closes complete, and its report differs from 448df88's only by the qualified line", (t) => ordinaryPlanUnchanged(t, "p31"));
+test("P-17.1 an ordinary plan with two passing Verification commands preflights ready, creates with no new parameter, closes complete, and its report differs from 448df88's only by the qualified line", (t) => ordinaryPlanUnchanged(t, "p171"));
 test("P-3.2 every ordinary Verification form passing on base is active, preflight is ready and the build is created", () => ordinaryFormsActive("p32"));
 test("P-17.2 every ordinary Verification form passing on base is active, preflight is ready and the build is created", () => ordinaryFormsActive("p172"));
 test("P-3.3 a manual procedure or an operator reason makes its item ready with no probe and creation succeeds, completion still needs the receipt or the host pass, and an unproduced missing program stays blocked", () => coveredItemsReady("p33"));

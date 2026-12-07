@@ -66,16 +66,16 @@ No task had 2 reviews in a row that found defects.
 
 ## Time waiting
 
-- wall: <n> min
-- worker (an executor, attester, merge or gate review running): <n> min (<n>%)
-- ready and unclaimed, by what it waited on: orchestrator <n> min (<n>%), operator decision <n> min (<n>%), paused <n> min (<n>%)
+- wall: 0.0 min
+- worker (an executor, attester, merge or gate review running): 0.0 min
+- ready and unclaimed, by what it waited on: orchestrator 0.0 min, operator decision 0.0 min, paused 0.0 min
 
 Longest waits:
 
 | minutes | waiting on | what was ready | what claimed it | lane | wave | ready at |
 |---|---|---|---|---|---|---|
-| <wait> |
-| <wait> |
-| <wait> |
-| <wait> |
-| <wait> |
+| 0.0 | orchestrator | run_created | wave_routed | - | - | <time> |
+| 0.0 | orchestrator | wave_routed | iteration_assigned | L-1 | 1 | <time> |
+| 0.0 | orchestrator | iteration_recorded | attest_assigned | L-1 | 1 | <time> |
+| 0.0 | orchestrator | wave_settled | merge_assigned | - | 1 | <time> |
+| 0.0 | orchestrator | merge_recorded | gate_opened | - | 1 | <time> |
