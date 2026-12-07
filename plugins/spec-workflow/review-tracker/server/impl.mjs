@@ -6253,7 +6253,7 @@ export function registerImplTools(tools, H) {
       if (r.wave !== initialWave.n) throw new ToolError(`stale result.json (wave ${r.wave}, expected ${initialWave.n})`);
       if (r.error) throw new ToolError(`wave-merge failed: ${r.error}`);
       const hostRows = [...(r.verification ?? []), ...(r.activated_verification ?? []), ...(Array.isArray(r.baseline) ? r.baseline : [])];
-      const anyFailing = hostRows.some((c) => c.exit !== 0) || [...(r.verification ?? []), ...(r.merge_checks ?? []), ...(r.local_checks ?? [])].some((c) => !checkOk(c));
+      const anyFailing = hostRows.some((c) => c.exit !== 0) || [...(r.verification ?? []), ...(r.activated_verification ?? []), ...(r.merge_checks ?? []), ...(r.local_checks ?? [])].some((c) => !checkOk(c));
       const hostSecrets = anyFailing ? await Orb.hostSecretModel(repoIds(pre).map((id) => repoPath(pre, id))) : null;
       const secretModel = observationOf && hostRows.some((c) => c.exit !== 0) ? hostSecrets : null;
       const shownDelta = (c, d) => d && secretModel ? { ...d, new_sigs: hostDisplayNew(c, d.new_sigs, secretModel) } : d;

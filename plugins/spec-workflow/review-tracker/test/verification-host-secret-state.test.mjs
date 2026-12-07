@@ -79,7 +79,7 @@ test("the host stores no Compose secret-file value in run state", async () => {
   assert.deepEqual(read(build.state_file).verification_baseline.checks[0].sigs, ["Error: lookup failed for [redacted]"]);
 });
 
-test("a refused host delta's fix task shows its last output with the secret redacted", async () => {
+test("P-5.1 a refused host delta's fix task shows its last output with the secret redacted", async () => {
   const secret = "fixture-amber-77";
   const model = {
     services: { web: { build: { context: "." }, secrets: ["login"] } },
