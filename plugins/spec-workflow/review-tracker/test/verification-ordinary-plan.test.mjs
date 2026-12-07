@@ -228,6 +228,8 @@ const ORDINARY_FORMS = [
 const ESLINT_SETUP = "mkdir -p node_modules/.bin && printf '#!/bin/sh\\nexit 0\\n' > node_modules/.bin/eslint && chmod +x node_modules/.bin/eslint";
 const TSC_SETUP = "mkdir -p node_modules/.bin && cp devtools/tsc.sh node_modules/.bin/tsc && chmod +x node_modules/.bin/tsc";
 const SETUP_CMDS = [ESLINT_SETUP, TSC_SETUP];
+// The recipe's secret files: the gitignored pest in the checkout, which preflight copies into its worktree.
+const SECRET_FILES = ["vendor/bin/pest"];
 // The committed files the bullets run or read on the base.
 const FORMS_FILES = {
   ".gitignore": "vendor/\nnode_modules/\n",
@@ -275,13 +277,10 @@ const literalCheck = (cmd) => ({ service: "web", argv: ["sh", "-c", cmd], expect
 // Every bullet, run literally on the base: a clone of the base commit with the checkout's gitignored files copied in and the
 // recipe's setup run, on the host with TOOLS, SUITE and HOME set, the fixture's curl first on PATH, a server answering on
 // localhost:3000 and the absolute /opt/tools program (see LINT). -> {[cmd]: {status, stdout, stderr}}
-async function runOnBase(repo, { home, toolsDir }) {
+async function runOnBase(repo, { home, toolsDir, fixtureBin, health }) {
   const base = path.join(path.dirname(repo), "base-proof");
   execFileGit(["clone", "-q", repo, base]);
   fs.cpSync(path.join(repo, "vendor"), path.join(base, "vendor"), { recursive: true });
-  const fixtureBin = path.join(path.dirname(repo), "fixture-bin");
-  write(path.join(fixtureBin, "curl"), CURL(process.execPath));
-  fs.chmodSync(path.join(fixtureBin, "curl"), 0o755);
   const env = { ...process.env, PATH: `${fixtureBin}${path.delimiter}${HOST_PATH}`, HOME: home, TOOLS: toolsDir, SUITE: "ok" };
   delete env.NODE_TEST_CONTEXT;
   // the setup run here is the approved recipe's
@@ -295,14 +294,7 @@ async function runOnBase(repo, { home, toolsDir }) {
   const lintDir = path.join(path.dirname(repo), "opt-tools");
   write(path.join(lintDir, "bin", "lint"), LINT);
   fs.chmodSync(path.join(lintDir, "bin", "lint"), 0o755);
-  let healthHits = 0;
-  const server = http.createServer((req, res) => {
-    if (req.url === "/health") healthHits++;
-    res.writeHead(req.url === "/health" ? 200 : 404);
-    res.end("ok\n");
-  });
-  // something else already listening on 3000 answers instead; curl still has to exit 0 against it
-  await new Promise((resolve) => { server.once("error", resolve); server.listen(3000, resolve); });
+  const hitsBefore = health.hits();
   const results = {};
   const removeLint = installLint();
   const lintInPlace = removeLint !== null;
@@ -314,10 +306,8 @@ async function runOnBase(repo, { home, toolsDir }) {
     }
   } finally {
     if (removeLint) removeLint();
-    const ours = server.listening;
-    await new Promise((resolve) => (ours ? server.close(resolve) : resolve()));
-    if (ours) assert.equal(healthHits, 1, "curl reached the server on localhost:3000");
   }
+  if (health.ours) assert.equal(health.hits() - hitsBefore, 1, "curl reached the server on localhost:3000 from the base proof");
   // the output bullets did their work with the base's own tools (the setup-installed tsc, not a registry download)
   for (const p of FORMS_OUTPUTS) assert.ok(fs.existsSync(path.join(base, p)), `${p} was written on the base`);
   assert.equal(fs.readFileSync(path.join(base, "build/out/a.json"), "utf8"), "{}\n");
@@ -326,10 +316,91 @@ async function runOnBase(repo, { home, toolsDir }) {
 }
 const execFileGit = (args) => spawnSync("git", args, { encoding: "utf8" });
 
+// A server answering on localhost:3000 for the curl bullet, counting its /health hits. Something else already listening on
+// 3000 answers instead (ours: false); curl still has to exit 0 against it. -> {ours, hits(), close()}
+async function healthServer() {
+  let hits = 0;
+  const server = http.createServer((req, res) => {
+    if (req.url === "/health") hits++;
+    res.writeHead(req.url === "/health" ? 200 : 404);
+    res.end("ok\n");
+  });
+  await new Promise((resolve) => { server.once("error", resolve); server.listen(3000, resolve); });
+  const ours = server.listening;
+  return { ours, hits: () => hits, close: () => new Promise((resolve) => (ours ? server.close(resolve) : resolve())) };
+}
+
+// The `docker` P-3.2's preflight runs under, first on PATH ahead of the helper's fake: every call is handed on unchanged to
+// the next `docker` on PATH (the helper's own, which records it in its call log and answers), and for an `exec` that answer
+// is thrown away: the exec's argv runs for real, in the detached worktree the preflight made for the base commit (where it
+// copied the recipe's secret_files and ran its setup_cmds), with the fixture's environment, and the docker answers with that
+// run's own stdout, stderr and exit code. Each real run is logged to runs.jsonl beside it as {argv, cwd, status, stdout}.
+// control.json: {repo, base, env, lintInPlace, lintDir, image}. It never falls back to another checkout: with no single
+// such worktree it fails.
+const EXECUTING_DOCKER = (node) => String.raw`#!${node}
+"use strict";
+const fs = require("node:fs");
+const path = require("node:path");
+const { spawnSync } = require("node:child_process");
+const here = path.dirname(fs.realpathSync(process.argv[1]));
+const control = JSON.parse(fs.readFileSync(path.join(here, "control.json"), "utf8"));
+const args = process.argv.slice(2);
+const real = (d) => { try { return fs.realpathSync(d); } catch { return null; } };
+const rest = (process.env.PATH || "").split(path.delimiter).filter((d) => d && real(d) !== here);
+const next = rest.map((d) => path.join(d, "docker")).find((f) => { try { fs.accessSync(f, fs.constants.X_OK); return true; } catch { return false; } });
+const fail = (msg) => { process.stderr.write("executing docker: " + msg + "\n"); process.exit(125); };
+if (!next || !path.basename(path.dirname(next)).startsWith("rt-preflight-docker-")) fail("the next docker on PATH is not the helper's fake: " + next);
+const answered = spawnSync(next, args, { cwd: process.cwd(), env: { ...process.env, PATH: rest.join(path.delimiter) }, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+const at = args.indexOf("exec");
+if (at < 0 || !args.includes("compose")) {
+  process.stdout.write(answered.stdout || "");
+  process.stderr.write(answered.stderr || "");
+  process.exit(answered.status ?? 1);
+}
+let k = at + 1;
+while (args[k] && args[k].startsWith("-")) k += args[k] === "-e" || args[k] === "--env" ? 2 : 1;
+const argv = args.slice(k + 1);
+const listed = spawnSync("git", ["-C", control.repo, "worktree", "list", "--porcelain"], { encoding: "utf8" });
+if (listed.status !== 0) fail("git worktree list failed: " + listed.stderr);
+const trees = listed.stdout.split("\n\n").map((block) => {
+  const line = (key) => block.split("\n").find((l) => l === key || l.startsWith(key + " "));
+  return { dir: line("worktree")?.slice("worktree ".length), head: line("HEAD")?.slice("HEAD ".length), detached: !!line("detached") };
+}).filter((t) => t.dir && t.detached && t.head === control.base && path.basename(path.dirname(t.dir)).startsWith("spec-ralph-preflight-"));
+if (trees.length !== 1) fail("expected one preflight worktree of " + control.repo + " at " + control.base + ", found " + JSON.stringify(trees));
+const cwd = trees[0].dir;
+const cmd = argv[0] === "sh" && argv[1] === "-c" ? argv[2] : null;
+const ran = cmd !== null && cmd.startsWith("/opt/tools/") && !control.lintInPlace
+  ? spawnSync("/bin/sh", ["-c", "docker run --rm --pull never --network none -v " + JSON.stringify(cwd + ":/w") + " -v " + JSON.stringify(control.lintDir + ":/opt/tools:ro") + " -w /w " + control.image + " sh -c " + JSON.stringify(cmd)], { cwd, env: control.env, encoding: "utf8", timeout: 120000 })
+  : spawnSync(argv[0], argv.slice(1), { cwd, env: control.env, encoding: "utf8", timeout: 120000 });
+const status = ran.status ?? 1;
+fs.appendFileSync(path.join(here, "runs.jsonl"), JSON.stringify({ argv, cwd, status, stdout: ran.stdout || "" }) + "\n");
+process.stdout.write(ran.stdout || "");
+process.stderr.write((ran.stderr || "") + (ran.error ? String(ran.error.message) + "\n" : ""));
+process.exit(status);
+`;
+
+// Install the executing docker in its own directory. -> {dir, runs()}
+function installExecutingDocker(dir, control) {
+  write(path.join(dir, "docker"), EXECUTING_DOCKER(process.execPath));
+  fs.chmodSync(path.join(dir, "docker"), 0o755);
+  write(path.join(dir, "control.json"), control);
+  const runs = path.join(dir, "runs.jsonl");
+  return { dir, runs: () => (fs.existsSync(runs) ? fs.readFileSync(runs, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []) };
+}
+
+// The tools with preflight_impl_run run with `dir` first on PATH (ahead of the fake docker the helper puts there).
+function preflightUnder(dir) {
+  return { ...tools, preflight_impl_run: { ...tools.preflight_impl_run, run: async (args) => {
+    const saved = process.env.PATH;
+    process.env.PATH = `${dir}${path.delimiter}${saved}`;
+    try { return await tools.preflight_impl_run.run(args); } finally { process.env.PATH = saved; }
+  } } };
+}
+
 async function ordinaryFormsActive(label) {
   const dir = path.join(root, label);
   fs.mkdirSync(dir, { recursive: true });
-  const repo = makeRepo(dir, "forms", { stateDir, recipeOverrides: { setup_cmds: SETUP_CMDS }, files: FORMS_FILES });
+  const repo = makeRepo(dir, "forms", { stateDir, recipeOverrides: { setup_cmds: SETUP_CMDS, secret_files: SECRET_FILES }, files: FORMS_FILES });
   for (const f of FORMS_EXECUTABLE) fs.chmodSync(path.join(repo, f), 0o755);
   git(repo, "add", "."); // the mode changes
   if (git(repo, "status", "--porcelain")) git(repo, "commit", "-qm", "executable");
@@ -352,32 +423,23 @@ async function ordinaryFormsActive(label) {
     assert.equal(git(repo, "ls-tree", "-r", "--name-only", "HEAD", p), "", `${p} is absent from the base`);
   }
 
-  // every bullet passes on the base: the literal command exits 0
-  const onBase = await runOnBase(repo, { home, toolsDir });
-  for (const cmd of ORDINARY_FORMS) assert.equal(onBase[cmd].status, 0, `${cmd} exits 0 on the base\n${onBase[cmd].stdout}\n${onBase[cmd].stderr}`);
-  assert.equal(git(repo, "status", "--porcelain"), "", "the base proof left the checkout clean");
-  for (const p of FORMS_OUTPUTS) assert.ok(!fs.existsSync(path.join(repo, p)), `${p} is still absent from the checkout`);
-
-  const plan_opts = { steps: 2, verification: ORDINARY_FORMS };
-  const plan = writePlan(dir, "forms", plan_opts);
-  for (const p of FORMS_OUTPUTS) assert.ok(!stepFilesOf(plan).some((f) => f === p || f.startsWith(`${p}/`)), `${p} is in no step's Files:`);
-  // each command's preflight probe runs the literal command, and its answer is that command's real run on the base
-  const claims = claimsOf(plan_opts);
-  const runtime = runtimeFor(claims);
-  for (const cmd of ORDINARY_FORMS) runtime.checks[commandClaim(cmd)] = literalCheck(cmd);
-  const probes = Object.fromEntries(ORDINARY_FORMS.map((cmd) => [commandClaim(cmd), { exit: onBase[cmd].status, output: onBase[cmd].stdout }]));
-  const run = await createNewRulesBuild(tools, dir, { repo, plan, plan_opts, runtime, probes });
-  assert.equal(run.preflight.ready, true);
-  const probed = execsOf(run.preflight.dockerCalls).map((c) => c.argv);
-  for (const cmd of ORDINARY_FORMS) assert.equal(probed.filter((argv) => JSON.stringify(argv) === JSON.stringify(["sh", "-c", cmd])).length, 1, `the probe ran ${cmd} itself: ${JSON.stringify(probed)}`);
-  for (const argv of probed) assert.ok(!(argv[0] === "echo" && ORDINARY_FORMS.some((cmd) => argv[1] === `${commandClaim(cmd)}: ok`)), `no command was probed with a stand-in: ${JSON.stringify(argv)}`);
-  const rows = verificationRows(run.preflight);
-  assert.deepEqual(rows.map((r) => r.item).sort(), [...ORDINARY_FORMS].sort());
-  for (const row of rows) {
-    assert.equal(row.disposition, "ready", JSON.stringify(row));
-    assert.equal(row.ok, true);
-    assert.equal(row.exit, 0, JSON.stringify(row));
+  const fixtureBin = path.join(dir, "fixture-bin");
+  write(path.join(fixtureBin, "curl"), CURL(process.execPath));
+  fs.chmodSync(path.join(fixtureBin, "curl"), 0o755);
+  const health = await healthServer();
+  let run;
+  let realRuns;
+  try {
+    // every bullet passes on the base: the literal command exits 0
+    const onBase = await runOnBase(repo, { home, toolsDir, fixtureBin, health });
+    for (const cmd of ORDINARY_FORMS) assert.equal(onBase[cmd].status, 0, `${cmd} exits 0 on the base\n${onBase[cmd].stdout}\n${onBase[cmd].stderr}`);
+    assert.equal(git(repo, "status", "--porcelain"), "", "the base proof left the checkout clean");
+    for (const p of FORMS_OUTPUTS) assert.ok(!fs.existsSync(path.join(repo, p)), `${p} is still absent from the checkout`);
+    ({ run, realRuns } = await createFormsBuild(dir, repo, { home, toolsDir, fixtureBin, health }));
+  } finally {
+    await health.close();
   }
+  checkFormsBuild(repo, run, realRuns);
   const obligations = (await call("impl_status", { run_id: run.run_id })).verification_obligations;
   assert.deepEqual(obligations.map((o) => o.cmd).sort(), [...ORDINARY_FORMS].sort());
   for (const o of obligations) {
@@ -386,6 +448,63 @@ async function ordinaryFormsActive(label) {
   }
   assert.ok(run.run_id, "the build is created");
   assert.ok(fs.existsSync(run.state_file));
+}
+
+// The forms plan, preflighted with every probe run for real in the preflight's worktree (see EXECUTING_DOCKER) and created.
+// -> {run, realRuns}
+async function createFormsBuild(dir, repo, { home, toolsDir, fixtureBin, health }) {
+
+  const plan_opts = { steps: 2, verification: ORDINARY_FORMS };
+  const plan = writePlan(dir, "forms", plan_opts);
+  for (const p of FORMS_OUTPUTS) assert.ok(!stepFilesOf(plan).some((f) => f === p || f.startsWith(`${p}/`)), `${p} is in no step's Files:`);
+  // each command's preflight probe runs the literal command, and its answer is that command's real run in the preflight's
+  // worktree: no `probes`, so nothing is replayed
+  const claims = claimsOf(plan_opts);
+  const runtime = runtimeFor(claims);
+  for (const cmd of ORDINARY_FORMS) runtime.checks[commandClaim(cmd)] = literalCheck(cmd);
+  const removeLint = installLint();
+  const env = { PATH: `${fixtureBin}${path.delimiter}${HOST_PATH}`, HOME: home, TOOLS: toolsDir, SUITE: "ok" };
+  const executing = installExecutingDocker(path.join(dir, "executing-docker"), {
+    repo, base: git(repo, "rev-parse", "HEAD"), env, lintInPlace: removeLint !== null, lintDir: path.join(dir, "opt-tools"), image: CONTAINER_IMAGE,
+  });
+  const hitsBefore = health.hits();
+  let run;
+  try {
+    run = await createNewRulesBuild(preflightUnder(executing.dir), dir, { repo, plan, plan_opts, runtime });
+  } finally {
+    if (removeLint) removeLint();
+  }
+  if (health.ours) assert.equal(health.hits() - hitsBefore, 1, "the preflight's curl reached the server on localhost:3000");
+  return { run, realRuns: executing.runs() };
+}
+
+function checkFormsBuild(repo, run, realRuns) {
+  assert.equal(run.preflight.ready, true);
+  // the recipe's secret file and setup commands were applied in the preflight's worktree
+  const rowOf = (kind, item) => run.preflight.environment.find((e) => e.kind === kind && e.item === item);
+  for (const file of SECRET_FILES) assert.equal(rowOf("secret_file", file)?.ok, true, JSON.stringify(rowOf("secret_file", file)));
+  for (const cmd of SETUP_CMDS) assert.equal(rowOf("setup_cmd", cmd)?.ok, true, JSON.stringify(rowOf("setup_cmd", cmd)));
+  // every bullet ran for real, once, as the literal command, in the preflight's own worktree, and exited 0 there
+  for (const cmd of ORDINARY_FORMS) {
+    const mine = realRuns.filter((r) => JSON.stringify(r.argv) === JSON.stringify(["sh", "-c", cmd]));
+    assert.equal(mine.length, 1, `${cmd} ran once for real: ${JSON.stringify(realRuns)}`);
+    assert.equal(mine[0].status, 0, `${cmd} exits 0 where preflight runs it: ${JSON.stringify(mine[0])}`);
+    assert.match(path.basename(path.dirname(mine[0].cwd)), /^spec-ralph-preflight-/, JSON.stringify(mine[0]));
+    assert.ok(!mine[0].cwd.startsWith(path.dirname(repo) + path.sep), `not the checkout or the base proof: ${mine[0].cwd}`);
+  }
+  assert.equal(git(repo, "status", "--porcelain"), "", "the preflight left the checkout clean");
+  for (const p of FORMS_OUTPUTS) assert.ok(!fs.existsSync(path.join(repo, p)), `${p} is still absent from the checkout`);
+  const probed = execsOf(run.preflight.dockerCalls).map((c) => c.argv);
+  for (const cmd of ORDINARY_FORMS) assert.equal(probed.filter((argv) => JSON.stringify(argv) === JSON.stringify(["sh", "-c", cmd])).length, 1, `the probe ran ${cmd} itself: ${JSON.stringify(probed)}`);
+  for (const argv of probed) assert.ok(!(argv[0] === "echo" && ORDINARY_FORMS.some((cmd) => argv[1] === `${commandClaim(cmd)}: ok`)), `no command was probed with a stand-in: ${JSON.stringify(argv)}`);
+  const rows = verificationRows(run.preflight);
+  assert.deepEqual(rows.map((r) => r.item).sort(), [...ORDINARY_FORMS].sort());
+  for (const row of rows) {
+    assert.equal(row.disposition, "ready", JSON.stringify(row));
+    assert.equal(row.ok, true);
+    // the row's exit is the real run's
+    assert.equal(row.exit, 0, JSON.stringify(row));
+  }
 }
 
 // ---- P-3.3: a manual procedure or an operator reason makes the item ready without a probe, not complete
