@@ -2337,8 +2337,8 @@ export function registerImplTools(tools, H) {
   };
   // A failing Verification row judged by signature delta against `baseline` (the stored one, or on the first merge the
   // result's own baseline before it is stored): null when the row cannot be judged that way, else its new failure lines.
-  // A row the shared comparator (judgeDelta) refuses gets no delta credit: every candidate signature counts as new, and
-  // `refused` names why.
+  // A row the shared comparator (judgeDelta) refuses gets no delta credit and, like the container's refused receipt, no
+  // new failure lines: `refused` names why, and the row is judged as an ordinary failing check.
   const verificationDelta = (s, baseline, c) => {
     const b = baseline?.checks.find((x) => x.cmd === c.cmd);
     if (!b || b.exit === 0 || c.timed_out || !Array.isArray(c.sigs) || !c.sigs.length) return null;
@@ -2348,7 +2348,7 @@ export function registerImplTools(tools, H) {
     if (!versioned && (envOf(s, b)?.dependencies?.traversal_complete === false || envOf(s, c)?.dependencies?.traversal_complete === false || !b.setup_succeeded || !b.failure_evidence?.complete || !c.failure_evidence?.complete || b.failure_evidence.infrastructure_failure || c.failure_evidence.infrastructure_failure || envOf(s, b)?.fingerprint !== envOf(s, c)?.fingerprint)) return null;
     if (versioned && (!b.setup_succeeded || b.failure_evidence?.infrastructure_failure || c.failure_evidence?.infrastructure_failure)) return null;
     const known = baselineSigs(s, b, baseline);
-    const refuse = (refused, count = 0) => ({ new_sigs: c.sigs, baseline_count: count, refused, ...(versioned ? { dependency_changes: dependencyChanges(s, b, c) } : {}) });
+    const refuse = (refused, count = 0) => ({ new_sigs: [], baseline_count: count, refused, ...(versioned ? { dependency_changes: dependencyChanges(s, b, c) } : {}) });
     if (!Array.isArray(known)) return refuse(known.refused);
     if (!judgeDelta) return { new_sigs: signatureDelta ? signatureDelta(known, c.sigs) : c.sigs, baseline_count: known.length };
     const candidateList = versioned && c.log && failureSignatureList ? (() => { try { return failureSignatureList(c.log); } catch { return null; } })() : null;
@@ -6150,7 +6150,7 @@ export function registerImplTools(tools, H) {
         // The same pass rule the merge records below: a Verification failure with no line beyond the base's is
         // pre-existing (pass*), so the automatic checks still run. The first merge's baseline is not stored yet.
         const baseline = pre.verification_baseline ?? (Array.isArray(r.baseline) ? { checks: r.baseline.map((b) => ({ ...b, sigs: b.sigs ?? [] })) } : null);
-        const preexisting = (c) => c.exit !== 0 && verificationDelta(pre, baseline, c)?.new_sigs.length === 0;
+        const preexisting = (c) => { const d = c.exit !== 0 ? verificationDelta(pre, baseline, c) : null; return !!d && !d.refused && d.new_sigs.length === 0; };
         if ((r.verification ?? []).every((c) => preexisting(c) || checkOk(c)) && [...(r.merge_checks ?? []), ...(r.local_checks ?? [])].every(checkOk))
           await autoRuntimeClaims(pre, implRuntimeTarget(pre, null, expected), claims);
       }
@@ -6224,7 +6224,7 @@ export function registerImplTools(tools, H) {
       const checkRows = [
         ...(r.verification ?? []).flatMap((c) => {
           const d = c.exit !== 0 ? delta(c) : null;
-          if (d && !d.new_sigs.length) {
+          if (d && !d.refused && !d.new_sigs.length) {
             preexisting.push({ cmd: c.cmd, exit: c.exit, baseline_count: d.baseline_count });
             return [];
           }
@@ -6280,10 +6280,12 @@ export function registerImplTools(tools, H) {
         if (wave.verification_retry) continue;
         if (s.tasks.some((t) => t.source === "verification" && OPEN_TASK.has(t.status) && t.local_checks[0]?.cmd === cmd)) continue;
         const acs = [...new Set(rows.map((x) => x.ac).filter(Boolean))];
-        const d = deltas.get(cmd);
+        const judged = deltas.get(cmd);
+        const d = judged?.refused ? null : judged;
+        const refusedDelta = judged?.refused;
         const text0 = d
           ? `The check \`${cmd}\` exits ${rows[0].exit}${rows[0].timed_out ? " (timed out)" : ""} on the merged integration branch (wave ${wave.n}). It already failed on the run's base, so only the failures that are new since then are this run's: fix these ${d.new_sigs.length} new failure line(s) and leave the ${d.baseline_count} baseline failure line(s) alone (they are ignored; the full log is ${rows[0].log ?? "not kept"}).\n\nNew failure lines:\n${sigList(d.new_sigs)}`
-          : `The check \`${cmd}\` exits ${rows[0].exit}${rows[0].timed_out ? " (timed out)" : ""} on the merged integration branch (wave ${wave.n}).${rows[0].acceptance_reason ? ` It is not accepted: ${rows[0].acceptance_reason}.` : ""} Make it pass without breaking the other checks.\n\nLast output:\n${logTail(rows[0].log)}`;
+          : `The check \`${cmd}\` exits ${rows[0].exit}${rows[0].timed_out ? " (timed out)" : ""} on the merged integration branch (wave ${wave.n}).${rows[0].acceptance_reason ? ` It is not accepted: ${rows[0].acceptance_reason}.` : ""}${refusedDelta ? ` It also failed on the run's base, but its failures cannot be compared with the base's (${refusedDelta}).` : ""} Make it pass without breaking the other checks.\n\nLast output:\n${logTail(rows[0].log)}`;
         const attr = rows.find((x) => x.attribution)?.attribution ?? null;
         const text = attr ? `${text0}\n\n${attributionLine(attr)}` : text0;
         const t = addTask(s, {
@@ -6293,7 +6295,7 @@ export function registerImplTools(tools, H) {
           ac_refs: acs,
           // marked, not inferred from the command text: this check follows the delta semantics of its text (the
           // lane's own run and every later merge pass it when no failure line beyond the baseline's remains)
-          local_checks: [{ ac: acs[0] ?? null, cmd, ...(d && s.verification.some((v) => v.cmd === cmd) ? { delta_of: s.verification.findIndex((v) => v.cmd === cmd) } : {}) }],
+          local_checks: [{ ac: acs[0] ?? null, cmd, ...(judged && s.verification.some((v) => v.cmd === cmd) ? { delta_of: s.verification.findIndex((v) => v.cmd === cmd) } : {}) }],
           source: "verification",
           // the fix belongs to the repo the failing command runs in, whichever repo's change brought the failure
           // (attribution, recorded beside it): a break between two repos can be mended on either side

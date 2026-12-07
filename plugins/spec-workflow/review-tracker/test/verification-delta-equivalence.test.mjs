@@ -202,6 +202,7 @@ function holds(c, { host, container }) {
     want(host.preexistingRow === null && host.mergeRow.preexisting === undefined, "a refused delta was recorded as pre-existing");
     want(host.mergeRow.delta_refused === c.reason, `host delta_refused ${JSON.stringify(host.mergeRow.delta_refused)} != ${JSON.stringify(c.reason)}`);
     want(container.outcome === "blocked" && container.reason === c.reason, `container ${container.outcome}: ${container.reason}`);
+    want(JSON.stringify(host.mergeRow.new_sigs ?? []) === JSON.stringify(container.new_sigs), `refused new_sigs differ: host ${JSON.stringify(host.mergeRow.new_sigs)} container ${JSON.stringify(container.new_sigs)}`);
   } else if (c.kind === "older-row") {
     hostRecord(host, want, c.candidateLog.exit, c.verdict);
     if (c.verdict !== "verified") {
@@ -215,7 +216,7 @@ function holds(c, { host, container }) {
     want(host.failingRow !== null && host.failingRow.kind === "verification", `no failing verification row after a refused delta: ${JSON.stringify(host.failingRow)}`);
     want(host.preexistingRow === null && host.mergeRow.preexisting === undefined, "a refused delta was recorded as pre-existing");
     want(host.mergeRow.delta_refused === "sentinel", `stored delta_refused ${JSON.stringify(host.mergeRow.delta_refused)} != "sentinel"`);
-    want(Array.isArray(host.mergeRow.new_sigs) && host.mergeRow.new_sigs.length > 0, "a refused delta gave the host no credit-free failure lines");
+    want(JSON.stringify(host.mergeRow.new_sigs ?? []) === JSON.stringify(container.new_sigs), `refused new_sigs differ: host ${JSON.stringify(host.mergeRow.new_sigs)} container ${JSON.stringify(container.new_sigs)}`);
     want(container.outcome === "blocked" && container.reason === "sentinel", `container ${container.outcome}: ${container.reason}`);
   }
   return problems;
