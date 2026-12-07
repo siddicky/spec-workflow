@@ -128,7 +128,7 @@ test("P-7.4 three command bullets, a manual bullet and a prose bullet give exact
     "[manual:look] Look at the page and confirm it renders.",
     "Read the report by hand; nothing to run.",
   ];
-  const { run, call, state } = await build("p74", plan({ files: [["scripts/x/check.sh"], []], bullets }), 2, { manual: ["manual:look"] });
+  const { run, call, state } = await build("p74", plan({ files: [["scripts/x/check.sh"], []], bullets }), 2, { manual: ["manual:look"], params: { preflight_verification: false, preflight_bypass_reason: "tools/verify.sh has no producer yet" } });
   const first = state().verification_obligations;
   assert.equal(first.length, 3);
   assert.equal(new Set(first.map((o) => o.claim)).size, 3);
