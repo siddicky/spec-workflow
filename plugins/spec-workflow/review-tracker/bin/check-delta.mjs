@@ -120,10 +120,10 @@ function baselineFactsOf(check) {
   const sigs = Array.isArray(check.baseline_sigs) ? check.baseline_sigs : null;
   return { capped: check.baseline_capped === true || (sigs?.length ?? 0) >= SIGNATURE_CAP, truncated: check.baseline_complete === false };
 }
-// The candidate's list, read with the same failureSignatureList the core judges by; a run without a log has none.
+// The candidate's facts, read with the same logObservation the core judges by; a run without a log has none.
 function candidateFactsOf(row) {
-  if (!row.log) return { capped: false, truncated: false };
-  return { capped: failureSignatureList(row.log).capped, truncated: failureEvidence(row.log).truncated };
+  const obs = row.log ? logObservation(row.log, { exit: row.exit }) : null;
+  return { capped: obs?.capped ?? false, truncated: obs?.truncated ?? false };
 }
 // Every return of applyDeltaCore (the table test has a case per return):
 //   A1 no baseline_sigs (ordinary check, or a delta check whose baseline is unavailable)
@@ -136,17 +136,15 @@ function applyDeltaCore(check, row) {
   if (!Array.isArray(baseline)) return { ...rest, ...row };
   const base = { ...rest, ...row, baseline_count: baseline.length };
   if (row.exit === 0 && !row.timed_out) return base;
-  const list = row.log ? failureSignatureList(row.log) : { sigs: [], capped: false, recognized: false };
-  if (row.timed_out || !list.sigs.length) return base;
-  const evidence = failureEvidence(row.log);
+  const traversalCut = row.environment?.dependencies?.traversal_complete === false;
   // A baseline row of an older tracker carries its full fingerprint and no kind; a newer one carries the fingerprint
   // without dependency files and kind "toolchain". Compare like with like.
   const environment = check.baseline_environment ? (check.baseline_environment_kind === "toolchain" ? row.environment?.toolchain_fingerprint : row.environment?.fingerprint) ?? null : null;
+  const obs = row.log ? logObservation(row.log, { exit: row.exit, environment, traversalCut }) : null;
+  if (row.timed_out || !obs?.sigs.length) return base;
   const judged = judgeDelta(
-    { sigs: baseline, ...baselineFactsOf(check), environment: check.baseline_environment || null, comparator: COMPARATOR_VERSION },
-    // `truncated` here is today's whole completeness rule (the evidence marker, an empty failure-line set, a partial
-    // dependency traversal), so every refusal but the cap keeps the result it had before judgeDelta existed.
-    { exit: row.exit, killed: false, sigs: list.sigs, capped: list.capped, truncated: !evidence.complete || row.environment?.dependencies?.traversal_complete === false, recognized: list.recognized, infrastructure_failure: !!evidence.infrastructure_failure, non_run: null, environment, comparator: COMPARATOR_VERSION },
+    { sigs: baseline, ...baselineFactsOf(check), environment: check.baseline_environment || null, comparator: check.baseline_comparator },
+    obs,
   );
   if (judged.refused) return { ...base, delta_incomplete: true };
   return { ...base, delta_ok: judged.ok, new_sigs: judged.new_sigs };
@@ -170,6 +168,18 @@ export function observationOf({ exit, killed = false, timed_out = false, output 
     exit, killed: !!(killed || timed_out), sigs: list.sigs, capped: list.capped, truncated: oversize || DIFF_MARKER.test(text),
     recognized: list.recognized, infrastructure_failure, non_run: nonRunReason(text), environment, comparator: COMPARATOR_VERSION,
   };
+}
+
+// The observation of a host run from its log: the same observationOf the container's run goes through, with a cut
+// dependency traversal (`traversalCut`) counted as incomplete evidence. -> null when the log cannot be read.
+export function logObservation(logFile, { exit, timed_out = false, environment = null, traversalCut = false } = {}) {
+  let text;
+  try {
+    if (fs.statSync(logFile).size > 8 * 1024 * 1024) return { ...observationOf({ exit, timed_out, environment }), sigs: [], recognized: false, truncated: true };
+    text = fs.readFileSync(logFile, "utf8");
+  } catch { return null; }
+  const obs = observationOf({ exit, timed_out, output: text, environment });
+  return traversalCut ? { ...obs, truncated: true } : obs;
 }
 
 // -> "execution-error" | "not-executed" | "passed" | "recognized-failure", checked in this order. Truncation alone never

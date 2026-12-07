@@ -112,7 +112,8 @@ try {
   await test("a baseline row's receipt reaches the runner: baseline_environment in a delta check's manifest row", async () => {
     const { build } = await makeBuild("manifest");
     const first = await runMerge(build);
-    const fingerprint = first.result.baseline[0].environment.fingerprint;
+    const toolchain = first.result.baseline[0].environment.toolchain_fingerprint;
+    assert.ok(toolchain && toolchain !== first.result.baseline[0].environment.fingerprint, "a new row's receipt carries a toolchain fingerprint of its own");
     // a fix task for the failing command holds a delta check (delta_of: its index in the plan's Verification list)
     const state = read(build.state_file), template = state.tasks[0];
     state.tasks.push({ ...template, id: "T-2", status: "done", resolution: undefined, local_checks: [{ ac: null, cmd: FAIL, delta_of: 0 }] }); state.task_seq = 2; write(build.state_file, state);
@@ -120,12 +121,13 @@ try {
     const manifest = read(retry.manifest_file);
     const row = manifest.checks.local.find((c) => c.cmd === FAIL);
     assert.ok(row, "the delta check is in the manifest");
-    assert.equal(row.baseline_environment, fingerprint);
+    assert.equal(row.baseline_environment, toolchain);
+    assert.equal(row.baseline_environment_kind, "toolchain");
     assert.equal(row.baseline_complete, true); assert.ok(row.baseline_sigs.length > 0);
     const second = await runMerge(build, retry);
     assert.equal(second.recorded.all_checks_passed, true);
     const stored = read(build.state_file).waves[0].merge.local_checks.find((c) => c.cmd === FAIL);
-    assert.equal(stored.delta_ok, true); assert.equal(stored.baseline_environment, fingerprint);
+    assert.equal(stored.delta_ok, true); assert.equal(stored.baseline_environment, toolchain); assert.equal(stored.baseline_environment_kind, "toolchain");
   });
   await test("an unreadable dependency tree in the baseline's receipt marks its delta checks incomplete", async () => {
     const { build } = await makeBuild("incomplete");

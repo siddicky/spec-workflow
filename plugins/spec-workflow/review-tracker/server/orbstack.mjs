@@ -4,7 +4,7 @@ import crypto from "node:crypto";
 import os from "node:os";
 import { execFile, execFileSync } from "node:child_process";
 import { promisify } from "node:util";
-import { approvedRecipe, mergedCompose } from "./environment.mjs";
+import { approvedRecipe, loadRecipe, mergedCompose } from "./environment.mjs";
 import * as WS from "./workspace.mjs";
 
 const exec = promisify(execFile);
@@ -258,11 +258,57 @@ function maskValues(text, values, replace) {
   }
   return out + source.slice(cursor);
 }
-// The secret-looking environment values of a Compose model, as they appear at runtime.
+// The secret-looking environment values of a Compose model, as they appear at runtime, and the contents of its secret
+// files when the model was read with `withSecretFiles`.
 function secretValues(model) {
-  return Object.values(model?.services ?? {}).flatMap((service) => Object.entries(service.environment ?? {}))
+  return [...Object.values(model?.services ?? {}).flatMap((service) => Object.entries(service.environment ?? {}))
     .filter(([key, value]) => /token|key|pass|secret|credential|url/i.test(key) && typeof value === "string" && value.length >= 4)
-    .map(([, value]) => value.replaceAll("$$", "$"));
+    .map(([, value]) => value.replaceAll("$$", "$")), ...(model?.[SECRET_FILE_VALUES] ?? [])];
+}
+const SECRET_FILE_VALUES = Symbol("secret file values");
+const SECRET_FILE_LIMIT = 64 * 1024;
+// The model with the contents of every top-level Compose secret declared by `file` (resolved against the project
+// directory), each as written and with its trailing line break removed, since a service reads the value either way.
+function withSecretFiles(model, projectDir) {
+  if (!model) return model;
+  const values = [];
+  for (const secret of Object.values(model.secrets ?? {})) {
+    if (typeof secret?.file !== "string") continue;
+    try {
+      const file = path.resolve(projectDir, secret.file);
+      if (fs.statSync(file).size > SECRET_FILE_LIMIT) continue;
+      const text = fs.readFileSync(file, "utf8");
+      for (const value of new Set([text, text.replace(/\r?\n$/, ""), text.trim()])) if (value) values.push(value);
+    } catch {}
+  }
+  return { ...model, [SECRET_FILE_VALUES]: values };
+}
+
+// The secret set of host runs in `repos` (directories), as one model for `signatureDisplay`: each repo's recipe Compose
+// model as `compose config` resolves it (the model a deployment of that recipe starts from; the recipe's own model when
+// Docker cannot resolve it), with the contents of its Compose secret files and of the recipe's `secret_files`.
+export async function hostSecretModel(repos) {
+  const services = {};
+  const values = [];
+  for (const [i, dir] of repos.entries()) {
+    let recipe = null;
+    try { recipe = loadRecipe(dir).recipe; } catch {}
+    let model = recipe?.compose && typeof recipe.compose === "object" ? recipe.compose : null;
+    if (model) {
+      const temp = fs.mkdtempSync(path.join(os.tmpdir(), "rt-host-compose-"));
+      try {
+        const file = path.join(temp, "compose.json");
+        fs.writeFileSync(file, JSON.stringify(model), { mode: 0o600 });
+        model = (await resolveComposeModel({ root: dir, file, projectDir: dir, project: "specwf-host-" + crypto.randomBytes(6).toString("hex") })).model;
+      } catch {} finally { fs.rmSync(temp, { recursive: true, force: true }); }
+    }
+    const resolved = withSecretFiles(model ?? {}, dir);
+    for (const [name, service] of Object.entries(resolved.services ?? {})) services[`${i}:${name}`] = service;
+    values.push(...resolved[SECRET_FILE_VALUES]);
+    const listed = withSecretFiles({ secrets: Object.fromEntries((Array.isArray(recipe?.secret_files) ? recipe.secret_files : []).map((file, k) => [k, { file }])) }, dir);
+    values.push(...listed[SECRET_FILE_VALUES]);
+  }
+  return { services, [SECRET_FILE_VALUES]: values };
 }
 
 // Redact the whole stderr before cutting it, so a secret is never split past the redaction.
@@ -365,6 +411,100 @@ export function proofBatchKey(info, images, { service, argv, timeout_sec, level 
     service, argv, timeout_sec, level]);
 }
 
+// A token is word characters only (no digit, no hex letter, no vowel), so normalization rules such as "<dur>" and
+// "<hex>" never consume it, and it spells no failure or credential word.
+const TOKEN = /_QZ[GHJKLMNPQRSTVWXYZ]*_?/g;
+const tokenFor = (value) => "_QZ" + [...digest(value).slice(0, 16)].map((c) => "GHJKLMNPQRSTVWXY"[Number.parseInt(c, 16)]).join("") + "_";
+const failureSigs = (obs) => (obs && obs.exit !== 0 && obs.recognized ? obs.sigs : []);
+// The one mapping from a run's raw output to the signatures that are stored or shown, used by the container's `execute`
+// and by the host's record_wave_merge alike, with the same secret set (`secretValues` of the model): judging stays on
+// the raw observation, and every stored signature, reason or detail goes through the result.
+//   -> {redactForStorage, displayOf(rawSigs), displayFailures(rawObservation)}
+export function signatureDisplay(delta, { exit, killed = false, text, stderr = "", environment = null }, model) {
+  // display only: the masked observation spells signatures and decides nothing
+  const tokens = new Map();
+  const tokenize = (value) => maskValues(value, secretValues(model), (span) => {
+    const token = tokenFor(span);
+    tokens.set(token, span);
+    return token;
+  });
+  const masked = delta.observationOf({ exit, killed, output: tokenize(text), stderr: exit === 0 ? tokenize(stderr) : null, environment });
+  const detokenize = (value) => value.replace(TOKEN, (token) => tokens.get(token) ?? token);
+  const redactForStorage = (value) => redact(String(value ?? "").replace(TOKEN, "[redacted]"), model);
+  // raw signature -> the masked signature of the single source line that yields exactly it, or null. Built once, on
+  // the lines that hold a configured value; each line is observed alone, raw and masked.
+  let perLine = null;
+  const lineDisplay = (sig) => {
+    if (!perLine) {
+      perLine = new Map();
+      for (const line of text.split("\n")) {
+        const hidden = tokenize(line);
+        if (hidden === line) continue;
+        const raw = delta.observationOf({ exit: 1, output: line }).sigs;
+        const shown = delta.observationOf({ exit: 1, output: hidden }).sigs;
+        if (raw.length === 1 && shown.length === 1 && !perLine.has(raw[0])) perLine.set(raw[0], shown[0]);
+      }
+    }
+    return perLine.get(sig) ?? null;
+  };
+  // raw signatures -> their display forms, index-aligned and one for one, multiplicity kept. Each raw signature is
+  // paired with the masked signature that detokenizes to exactly it; with `fallback` (the masked observation found the
+  // same failures) a raw signature that normalization made inexact is paired with the remaining masked signature that
+  // shares the most text with it, never by list position, since masking can change the sorted order (R-16).
+  const align = (sigs, fallback) => {
+    const list = sigs ?? [];
+    const used = new Set();
+    const pick = list.map((sig) => {
+      const i = masked.sigs.findIndex((m, j) => !used.has(j) && detokenize(m) === sig);
+      if (i !== -1) used.add(i);
+      return i;
+    });
+    // R-20: a raw signature the whole-text masked observation does not spell (masking changed which lines are
+    // failures, or normalization changed the value's text) is spelled from its own source line alone: that line is
+    // masked and normalized by itself, so masking one line never changes how another signature is shown.
+    const own = list.map((sig, k) => pick[k] === -1 ? lineDisplay(sig) : null);
+    const shared = (a, b) => {
+      let head = 0, tail = 0;
+      while (head < a.length && head < b.length && a[head] === b[head]) head++;
+      while (tail < a.length - head && tail < b.length - head && a[a.length - 1 - tail] === b[b.length - 1 - tail]) tail++;
+      return head + tail;
+    };
+    if (fallback) list.forEach((sig, k) => {
+      if (pick[k] !== -1 || own[k] !== null) return;
+      let best = -1, score = -1, tied = false;
+      masked.sigs.forEach((m, j) => {
+        if (used.has(j)) return;
+        const s = shared(detokenize(m), sig);
+        if (s > score) { best = j; score = s; tied = false; }
+        else if (s === score && m !== masked.sigs[best]) tied = true;
+      });
+      // a tie between different texts would be broken by position: show the signature as unknown instead
+      if (best !== -1 && !tied) { used.add(best); pick[k] = best; }
+    });
+    return pick.map((i, k) => own[k] !== null ? redactForStorage(own[k]) : i === -1 ? "[redacted line]" : redactForStorage(masked.sigs[i]));
+  };
+  const displayOf = (sigs) => align(sigs, false);
+  // A failure list is shown index-aligned with the raw failure signatures; the inexact fallback applies only when the
+  // masked observation found the same failures (same count, same recognition).
+  const displayFailures = (obs) => {
+    const raw = failureSigs(obs);
+    const alike = masked.recognized === obs.recognized && masked.sigs.length === obs.sigs.length && masked.capped === obs.capped;
+    return align(raw, alike && raw.length > 0);
+  };
+  const displayNew = (obs, newSigs) => {
+    const raw = failureSigs(obs);
+    const shown = displayFailures(obs);
+    const used = new Set();
+    return (newSigs ?? []).map((sig) => {
+      const i = raw.findIndex((r, j) => !used.has(j) && r === sig);
+      if (i === -1 || shown.length !== raw.length) return displayOf([sig])[0];
+      used.add(i);
+      return shown[i];
+    });
+  };
+  return { redactForStorage, displayOf, displayFailures, displayNew };
+}
+
 export function deploymentStore(stateDir) {
   const runDir = (run) => {
     if (!runtimeRunId.test(run ?? "")) throw new Error("invalid run id");
@@ -375,7 +515,7 @@ export function deploymentStore(stateDir) {
     return path.join(runDir(run), id);
   };
   const metadata = (dir) => json(path.join(dir, "deployment.json"));
-  const composeModel = (dir) => { try { return json(path.join(dir, "compose.json")); } catch { return null; } };
+  const composeModel = (dir) => { try { return withSecretFiles(json(path.join(dir, "compose.json")), path.join(dir, "source")); } catch { return null; } };
   // The snapshot copy is only needed while containers run; deployment.json, compose.json and receipts stay.
   const dropSource = (dir) => fs.rmSync(path.join(dir, "source"), { recursive: true, force: true });
   const save = (dir, info) => write(path.join(dir, "deployment.json"), info);
@@ -463,7 +603,7 @@ export function deploymentStore(stateDir) {
       save(dir, info);
       phase = "start and wait for services";
       await compose(dir, info, ["up", "--build", "--wait", "--wait-timeout", "120"], deploymentTimeout)
-        .catch((err) => { throw dockerError("Compose up failed or readiness timed out", err, model); });
+        .catch((err) => { throw dockerError("Compose up failed or readiness timed out", err, withSecretFiles(model, projectDir)); });
       if (approved) {
         // every listed service must be running and healthy now, not only at the moment `up` returned
         const rows = await services(dir, info);
@@ -495,7 +635,7 @@ export function deploymentStore(stateDir) {
     if (logService === undefined) return { ...info, ...(rows ? { services: rows } : {}) };
     if (!rows?.some((row) => row.service === logService)) throw new Error("logs require a service in this deployment");
     const { stdout, stderr } = await compose(dir, info, ["logs", "--no-color", "--tail", "25", logService], 15);
-    const logs = redact(stdout + stderr, json(path.join(dir, "compose.json")));
+    const logs = redact(stdout + stderr, composeModel(dir));
     return { ...info, services: rows, logs: logs.slice(-8000) };
   };
   // Every command run (probe and check alike) goes through `execute`, which keeps three boundaries apart:
@@ -509,24 +649,26 @@ export function deploymentStore(stateDir) {
   //   3. `redactForStorage`: the last step on every string that is stored or returned (signatures, reasons, details).
   // Only a non-zero exit with recognized failure lines has failure signatures (`failureSigs`); the output of a passing
   // run, and the last-lines fallback of an unrecognized one, are never stored as failures.
-  // A token is word characters only (no digit, no hex letter, no vowel), so normalization rules such as "<dur>" and
-  // "<hex>" never consume it, and it spells no failure or credential word.
-  const TOKEN = /_QZ[GHJKLMNPQRSTVWXYZ]*_?/g;
-  const tokenFor = (value) => "_QZ" + [...digest(value).slice(0, 16)].map((c) => "GHJKLMNPQRSTVWXY"[Number.parseInt(c, 16)]).join("") + "_";
-  const failureSigs = (obs) => (obs && obs.exit !== 0 && obs.recognized ? obs.sigs : []);
   const observeRaw = (delta, { exit, killed, text, stderr, environment }) =>
     delta.observationOf({ exit, killed, output: text, stderr: exit === 0 ? stderr : null, environment });
-  // The run's comparison key: a random HMAC key in the run directory, created by the probe that records a baseline. A
-  // check never creates it; without it no baseline of the run is known, and the check digests with a throwaway key.
-  const keyFile = (run) => path.join(runDir(run), "baseline-key");
+  // The state directory's comparison key: one random HMAC key for every run, created by the probe that records a
+  // baseline, so a capture is comparable across runs and repeated preflights. A check never creates it; without it no
+  // baseline is known, and the check digests with a throwaway key.
+  const keyFile = () => path.join(stateDir, "orbstack", "baseline-key");
   const baselineFile = (run) => path.join(runDir(run), "baselines.json");
   const readText = (file) => { try { return String(fs.readFileSync(file, "utf8")); } catch { return null; } };
-  const runKey = (run, create) => {
-    const stored = readText(keyFile(run))?.trim();
+  const storeKey = (create) => {
+    const stored = readText(keyFile())?.trim();
     if (stored && /^[0-9a-f]{64}$/.test(stored)) return stored;
     if (!create) return null;
     const key = crypto.randomBytes(32).toString("hex");
-    fs.writeFileSync(keyFile(run), key, { mode: 0o600 });
+    try { fs.writeFileSync(keyFile(), key, { mode: 0o600, flag: "wx" }); }
+    catch (err) {
+      if (err?.code !== "EEXIST") throw err;
+      const winner = readText(keyFile())?.trim();
+      if (!winner || !/^[0-9a-f]{64}$/.test(winner)) throw err;
+      return winner;
+    }
     return key;
   };
   const digests = (key, sigs) => (sigs ?? []).map((sig) => crypto.createHmac("sha256", key).update(sig).digest("hex"));
@@ -550,11 +692,25 @@ export function deploymentStore(stateDir) {
   // A capture is filed with the base revision(s) its deployment was snapshotted from: a record names its base_commit,
   // and a capture from another base revision is never used for its delta credit (R-19).
   const basesOf = (info) => Object.values(info.source?.heads ?? {}).filter((sha) => typeof sha === "string").sort();
-  const rememberCapture = (run, key, command, list, bases) => {
+  const rememberCapture = (run, key, command, list, bases, comparator) => {
     const state = readBaselines(run);
-    const same = JSON.stringify([command, list, bases]);
-    state.captures[key] = [...(state.captures[key] ?? []).filter((c) => JSON.stringify([c.command, c.digests, c.bases ?? []]) !== same), { command, digests: list, bases, seq: ++state.seq }];
+    const same = JSON.stringify([command, list, bases, comparator]);
+    state.captures[key] = [...(state.captures[key] ?? []).filter((c) => JSON.stringify([c.command, c.digests, c.bases ?? [], c.comparator ?? null]) !== same),
+      { command, digests: list, bases, comparator, seq: ++state.seq }];
     saveBaselines(run, state);
+  };
+  // A capture is valid for a record by what it was captured against, never by the run that made it: the record's
+  // environment (part of `captureKey`), its comparator and its base_commit.
+  const capturedAgainst = (c, record) => c.comparator === (record.comparator ?? null) && (!c.bases?.length || c.bases.includes(record.base_commit));
+  // -> digests | null. The run's own captures come first. Without any, a capture of another run of this state directory
+  // (a preflight, or a repeated preflight) is used when it is of the same command, has a recorded base and was captured
+  // against the record's facts, and every such capture agrees on its digests: this is how a build finds the raw
+  // signatures behind a baseline its preflight captured.
+  const otherCaptures = (run, key, command, record) => {
+    let runs = [];
+    try { runs = fs.readdirSync(path.join(stateDir, "orbstack")).filter((r) => r !== run && runtimeRunId.test(r)); } catch {}
+    return runs.flatMap((other) => (readBaselines(other).captures[key] ?? [])
+      .filter((c) => c.command === command && c.bases?.length && capturedAgainst(c, record)).map((c) => c.digests));
   };
   const claimBaseline = (run, service, argv, timeout_sec, claim, record) => {
     const state = readBaselines(run);
@@ -562,14 +718,18 @@ export function deploymentStore(stateDir) {
     const binding = `${record.digest}:${command}`;
     const bound = state.claims[claim]?.[binding];
     if (Array.isArray(bound)) return bound;
-    // a capture whose deployment had no recorded source revision cannot be told apart by base and stays eligible
-    const captures = [...(state.captures[captureKey(service, record)] ?? [])]
-      .filter((c) => !c.bases?.length || c.bases.includes(record.base_commit)).sort((a, b) => b.seq - a.seq);
-    const chosen = captures.find((c) => c.command === command) ?? (captures.length === 1 ? captures[0] : null);
-    if (!chosen) return null;
-    state.claims[claim] = { ...(state.claims[claim] ?? {}), [binding]: chosen.digests };
+    const key = captureKey(service, record);
+    const captures = [...(state.captures[key] ?? [])].filter((c) => capturedAgainst(c, record)).sort((a, b) => b.seq - a.seq);
+    const own = captures.find((c) => c.command === command) ?? (captures.length === 1 ? captures[0] : null);
+    let chosen = own ? own.digests : null;
+    if (!chosen && !captures.length) {
+      const found = otherCaptures(run, key, command, record);
+      if (found.length && found.every((f) => JSON.stringify(f) === JSON.stringify(found[0]))) chosen = found[0];
+    }
+    if (!chosen || !storeKey(false)) return null;
+    state.claims[claim] = { ...(state.claims[claim] ?? {}), [binding]: chosen };
     saveBaselines(run, state);
-    return chosen.digests;
+    return chosen;
   };
   const execute = async (dir, info, service, argv, timeout_sec, retained, { lifecycle = true } = {}) => {
     const delta = await import("../bin/check-delta.mjs");
@@ -604,82 +764,13 @@ export function deploymentStore(stateDir) {
     const stderr = String(output.stderr ?? "");
     const environment = info.environment_sha256 ?? null;
     const observation = observeRaw(delta, { exit, killed, text, stderr, environment });
-    // display only: the masked observation spells signatures and decides nothing
-    const tokens = new Map();
-    const tokenize = (value) => maskValues(value, secretValues(model), (span) => {
-      const token = tokenFor(span);
-      tokens.set(token, span);
-      return token;
-    });
-    const masked = delta.observationOf({ exit, killed, output: tokenize(text), stderr: exit === 0 ? tokenize(stderr) : null, environment });
-    const detokenize = (value) => value.replace(TOKEN, (token) => tokens.get(token) ?? token);
-    const redactForStorage = (value) => redact(String(value ?? "").replace(TOKEN, "[redacted]"), model);
-    // raw signature -> the masked signature of the single source line that yields exactly it, or null. Built once, on
-    // the lines that hold a configured value; each line is observed alone, raw and masked.
-    let perLine = null;
-    const lineDisplay = (sig) => {
-      if (!perLine) {
-        perLine = new Map();
-        for (const line of text.split("\n")) {
-          const hidden = tokenize(line);
-          if (hidden === line) continue;
-          const raw = delta.observationOf({ exit: 1, output: line }).sigs;
-          const shown = delta.observationOf({ exit: 1, output: hidden }).sigs;
-          if (raw.length === 1 && shown.length === 1 && !perLine.has(raw[0])) perLine.set(raw[0], shown[0]);
-        }
-      }
-      return perLine.get(sig) ?? null;
-    };
-    // raw signatures -> their display forms, index-aligned and one for one, multiplicity kept. Each raw signature is
-    // paired with the masked signature that detokenizes to exactly it; with `fallback` (the masked observation found the
-    // same failures) a raw signature that normalization made inexact is paired with the remaining masked signature that
-    // shares the most text with it, never by list position, since masking can change the sorted order (R-16).
-    const align = (sigs, fallback) => {
-      const list = sigs ?? [];
-      const used = new Set();
-      const pick = list.map((sig) => {
-        const i = masked.sigs.findIndex((m, j) => !used.has(j) && detokenize(m) === sig);
-        if (i !== -1) used.add(i);
-        return i;
-      });
-      // R-20: a raw signature the whole-text masked observation does not spell (masking changed which lines are
-      // failures, or normalization changed the value's text) is spelled from its own source line alone: that line is
-      // masked and normalized by itself, so masking one line never changes how another signature is shown.
-      const own = list.map((sig, k) => pick[k] === -1 ? lineDisplay(sig) : null);
-      const shared = (a, b) => {
-        let head = 0, tail = 0;
-        while (head < a.length && head < b.length && a[head] === b[head]) head++;
-        while (tail < a.length - head && tail < b.length - head && a[a.length - 1 - tail] === b[b.length - 1 - tail]) tail++;
-        return head + tail;
-      };
-      if (fallback) list.forEach((sig, k) => {
-        if (pick[k] !== -1 || own[k] !== null) return;
-        let best = -1, score = -1, tied = false;
-        masked.sigs.forEach((m, j) => {
-          if (used.has(j)) return;
-          const s = shared(detokenize(m), sig);
-          if (s > score) { best = j; score = s; tied = false; }
-          else if (s === score && m !== masked.sigs[best]) tied = true;
-        });
-        // a tie between different texts would be broken by position: show the signature as unknown instead
-        if (best !== -1 && !tied) { used.add(best); pick[k] = best; }
-      });
-      return pick.map((i, k) => own[k] !== null ? redactForStorage(own[k]) : i === -1 ? "[redacted line]" : redactForStorage(masked.sigs[i]));
-    };
-    const displayOf = (sigs) => align(sigs, false);
-    // A failure list is shown index-aligned with the raw failure signatures; the inexact fallback applies only when the
-    // masked observation found the same failures (same count, same recognition).
-    const displayFailures = (obs) => {
-      const raw = failureSigs(obs);
-      const alike = masked.recognized === obs.recognized && masked.sigs.length === obs.sigs.length && masked.capped === obs.capped;
-      return align(raw, alike && raw.length > 0);
-    };
-    return { ran, output, exit, error, observation, redactForStorage, displayOf, displayFailures };
+    const { redactForStorage, displayOf, displayFailures, displayNew } = signatureDisplay(delta, { exit, killed, text, stderr, environment }, model);
+    return { ran, output, exit, error, observation, redactForStorage, displayOf, displayFailures, displayNew };
   };
-  // -> {ok, disposition, observation_class, sigs, capped, truncated, environment, exit, duration_ms, detail}. `ok` is false
+  // -> {ok, disposition, observation_class, sigs, capped, truncated, environment, comparator, exit, duration_ms, detail}. `ok` is false
   // only for a `blocked` disposition: a red-on-base command is a captured baseline, not a failed preflight. `sigs` is the
-  // display form of the failure signatures; a captured baseline's keyed digests of its raw signatures are kept in the run
-  // directory.
+  // display form of the failure signatures; a captured baseline's digests of its raw signatures, keyed with the state
+  // directory's key, are kept in the run directory.
   const probe = async (run, id, definition, ceiling) => {
     const { service, argv, timeout_sec = 120 } = definition;
     const dir = location(run, id);
@@ -696,7 +787,7 @@ export function deploymentStore(stateDir) {
     const disposition = preflightDisposition(obs);
     const failures = failureSigs(obs);
     const sigs = displayFailures(obs);
-    if (disposition === "baseline-captured") rememberCapture(run, captureKey(service, { ...obs, sigs }), commandOf(service, argv, timeout_sec), digests(runKey(run, true), failures), basesOf(info));
+    if (disposition === "baseline-captured") rememberCapture(run, captureKey(service, { ...obs, sigs }), commandOf(service, argv, timeout_sec), digests(storeKey(true), failures), basesOf(info), obs.comparator ?? null);
     const detail = disposition === "ready" ? "ready: command ran" :
       disposition === "baseline-captured" ? `baseline-captured: recognized failure on the base (${failures.length} signature${failures.length === 1 ? "" : "s"})` :
       obs.killed ? "blocked: check timed out or exceeded its output limit" :
@@ -704,22 +795,15 @@ export function deploymentStore(stateDir) {
       obs.infrastructure_failure ? "blocked: infrastructure failed" :
       obs.non_run ? `blocked: no test ran: ${obs.non_run}` : "blocked: command failed without a recognized failure";
     return { ok: disposition !== "blocked", disposition, observation_class, sigs, capped: obs.capped, truncated: obs.truncated,
-      environment: obs.environment, exit: obs.exit, duration_ms, detail: redactForStorage(detail) };
+      environment: obs.environment, comparator: obs.comparator, exit: obs.exit, duration_ms, detail: redactForStorage(detail) };
   };
   // The comparator's facts on a lifecycle receipt: display forms of the failure signatures, never raw output.
   const lifecycleFields = async (obs, seen, judged, strategy, baseline) => {
     const { classifyObservation, COMPARATOR_VERSION } = await import("../bin/check-delta.mjs");
     // One display list, index-aligned with the raw failure signatures; each new signature is shown as the entry of the
     // raw failure it is, so both lists carry the same redactForStorage output (R-14).
-    const raw = obs ? failureSigs(obs) : [];
     const shown = obs && seen ? seen.displayFailures(obs) : [];
-    const used = new Set();
-    const newShown = (judged?.new_sigs ?? []).map((sig) => {
-      const i = raw.findIndex((r, j) => !used.has(j) && r === sig);
-      if (i === -1 || shown.length !== raw.length) return seen ? seen.displayOf([sig])[0] : "[redacted line]";
-      used.add(i);
-      return shown[i];
-    });
+    const newShown = seen?.displayNew && obs ? seen.displayNew(obs, judged?.new_sigs) : (judged?.new_sigs ?? []).map(() => "[redacted line]");
     return {
       strategy: strategy ?? null, observation_class: obs ? classifyObservation(obs) : null,
       failure_signatures: shown, new_signatures: newShown,
@@ -762,21 +846,36 @@ export function deploymentStore(stateDir) {
     // The comparator judges in digest space: `changed` is decided on the record exactly as given (a digest that no
     // longer matches its content, or another claim's baseline); its displayed signatures are then replaced by the keyed
     // digests of the raw signatures this claim's baseline was captured with (`claimBaseline`), and the candidate's raw
-    // signatures by their digests under the same run key. For a record the run holds no capture for (a hand-written
-    // one, another run's) each signature is judged
-    // on its own: one without a redaction marker is exactly its comparison form (display only ever adds markers) and is
-    // digested like a candidate's; one with a marker stands for text that is not known and matches nothing. The receipt
+    // signatures by their digests under the same state-directory key. A record the run holds no capture for is judged signature by
+    // signature (`givenInDigests`). The receipt
     // names the given record's digest; `fromDigests` turns the comparator's new signatures back into the candidate's
     // own, consuming each pair once so multiplicity is kept.
+    // A record the run holds no capture for (a preflight run's, a hand-written one): a signature without a marker is its
+    // own comparison form (display only ever adds markers); one whose configured values were masked ("[redacted]") matches
+    // a candidate failure whose own redacted display is that text and that held a configured value, each candidate
+    // failure used once; one with a line marker ("[redacted line]") stands for unknown text and matches nothing.
+    const givenInDigests = (given, candidate, pairs, candidateKey) => {
+      const raw = candidate.sigs ?? [];
+      const shown = seen ? seen.displayFailures(candidate) : [];
+      const display = shown.length === raw.length ? shown : raw.map(() => null);
+      const used = new Set();
+      return given.map((sig) => {
+        if (typeof sig !== "string" || /\[redacted line\]/.test(sig)) return "unmatched:" + crypto.randomUUID();
+        if (!sig.includes("[redacted]")) return digests(candidateKey, [sig])[0];
+        const i = raw.findIndex((r, j) => !used.has(j) && display[j] === sig && r !== sig);
+        if (i === -1) return "unmatched:" + crypto.randomUUID();
+        used.add(i);
+        return pairs[i][0];
+      });
+    };
     const inDigests = (candidate) => {
       const changed = baseline.digest !== baselineDigest(baseline) || baseline.claim !== claim;
-      const key = runKey(run, false);
-      const candidateKey = key ?? crypto.randomBytes(32).toString("hex");
       const given = Array.isArray(baseline.sigs) ? baseline.sigs : [];
-      const known = key && !changed ? claimBaseline(run, service, argv, timeout_sec, claim, baseline) : null;
-      const sigs = Array.isArray(known) && known.length === given.length ? known
-        : given.map((sig) => typeof sig === "string" && !/\[redacted(?: line)?\]/.test(sig) ? digests(candidateKey, [sig])[0] : "unmatched:" + crypto.randomUUID());
+      const bound = changed ? null : claimBaseline(run, service, argv, timeout_sec, claim, baseline);
+      const known = bound && bound.length === given.length ? bound : null;
+      const candidateKey = storeKey(false) ?? crypto.randomBytes(32).toString("hex");
       const pairs = (candidate.sigs ?? []).map((sig, i) => [digests(candidateKey, [sig])[0], sig, i]);
+      const sigs = known ?? givenInDigests(given, candidate, pairs, candidateKey);
       const fromDigests = (list) => {
         const used = new Set();
         return (list ?? []).map((d) => {
