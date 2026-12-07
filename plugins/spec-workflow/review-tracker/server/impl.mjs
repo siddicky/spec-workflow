@@ -2752,6 +2752,7 @@ export function registerImplTools(tools, H) {
     ...(s.rules ? { rules: s.rules } : {}),
     ...(s.rules_note ? { rules_note: s.rules_note } : {}),
     ...(s.proof_reasons && Object.keys(s.proof_reasons).length ? { proof_reasons: s.proof_reasons } : {}),
+    ...(s.preflight_verification ? { preflight_verification: s.preflight_verification } : {}),
   });
 
   const summary = (s, extra) => ({
@@ -2910,6 +2911,11 @@ export function registerImplTools(tools, H) {
       const head = git(repo, ["rev-parse", "--verify", "HEAD"], { allowFail: true });
       // the record's token must still be the repo's current one: a newer preflight or a creation replaced it otherwise (PD-1)
       const current = currentPassGeneration(stateDir, repo);
+      const recorded = pass?.verification_policy ?? (pass?.verification_digest ? "probe" : "bypass");
+      if (pass && current && pass.generation === current && recorded !== passPolicy(cfg)) {
+        problems.push(`${label}: verification policy differs from the preflight pass (preflight: ${recorded}, create: ${passPolicy(cfg)}); run preflight_impl_run with the same preflight_verification first`);
+        continue;
+      }
       if (!(pass && current && pass.generation === current && pass.recipe_sha256 === recipeOf(repo).sha256 && pass.base_commit === head && pass.path_env === cfg.pathEnv && isDeepStrictEqual(pass.repos, set) && (!cfg.preflightVerification || pass.verification_digest === verificationDigest(cfg, parsed, baselinesDigest(stateDir, repo)))))
         problems.push(`${label}: no preflight pass matches the current recipe, base commit, path_env and set of repos; run preflight_impl_run with the same arguments first`);
     }
@@ -2917,6 +2923,19 @@ export function registerImplTools(tools, H) {
   }
 
   const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+
+  // Preflight policy: a new-rules build probes its Verification commands unless the operator states why not; an
+  // older-rules run probes only when asked. -> {preflightVerification, preflightBypassReason}
+  function preflightPolicy(params) {
+    const reason = params.preflight_bypass_reason;
+    if (reason !== undefined && (typeof reason !== "string" || !reason.trim())) throw new ToolError("preflight_bypass_reason must be a non-empty string");
+    if (params.preflight_verification !== undefined && typeof params.preflight_verification !== "boolean") throw new ToolError("preflight_verification must be a boolean");
+    if (reason !== undefined && params.preflight_verification !== false) throw new ToolError("preflight_bypass_reason applies only when preflight_verification is false");
+    if (H.legacyRules?.()) return { preflightVerification: params.preflight_verification === true, preflightBypassReason: null };
+    if (params.preflight_verification === false && reason === undefined) throw new ToolError("preflight_bypass_reason is required to bypass verification probing");
+    return { preflightVerification: params.preflight_verification !== false, preflightBypassReason: reason?.trim() ?? null };
+  }
+  const passPolicy = (cfg) => (cfg.preflightVerification ? "probe" : "bypass");
   const approveCommand = (repo) => `node ${H.shq(path.join(SERVER_ROOT, "bin", "approve-environment.mjs"))} ${H.shq(repo)}`;
   const importCommand = (repo) => `node ${H.shq(path.join(SERVER_ROOT, "bin", "import-environment.mjs"))} ${H.shq(repo)}`;
   // the refusal for a repo with no recipe file: the import (which lists candidates) or a new recipe, never the approval command
@@ -3028,6 +3047,7 @@ export function registerImplTools(tools, H) {
     return {
       rules: 2,
       proof_reasons: isObject(cfg.unprovable) ? { ...cfg.unprovable } : {},
+      preflight_verification: cfg.preflightVerification ? { policy: "qualified" } : { policy: "bypassed", reason: cfg.preflightBypassReason },
       environment: Object.fromEntries(Object.entries(repos).map(([alias, repo]) => [alias, recipeOf(repo).sha256])),
     };
   };
@@ -3147,7 +3167,7 @@ export function registerImplTools(tools, H) {
           let record = null;
           try {
             const baselines = cfg.preflightVerification ? writeBaselines(stateDir, repo, baselineRecords(result.environment, verification, repos, result.base)) : null;
-            record = writePassRecord(stateDir, repo, { recipe_sha256: result.recipes[alias], base_commit: result.base[alias], path_env: cfg.pathEnv, repos: Object.values(repos), ...(cfg.preflightVerification ? { verification_digest: verificationDigest(cfg, parsed, baselines), baselines_digest: baselines } : {}) }, generation);
+            record = writePassRecord(stateDir, repo, { recipe_sha256: result.recipes[alias], base_commit: result.base[alias], path_env: cfg.pathEnv, repos: Object.values(repos), verification_policy: passPolicy(cfg), ...(cfg.preflightVerification ? { verification_digest: verificationDigest(cfg, parsed, baselines), baselines_digest: baselines } : {}) }, generation);
           } catch { /* a record that cannot be written is no pass */ }
           if (record) written.push({ repo, generation });
           else replaced.push(alias);
@@ -3553,7 +3573,8 @@ export function registerImplTools(tools, H) {
           description: "MCP servers every lane gets (lanes run with --strict-mcp-config, so nothing else loads — notably not this tracker). Default: a headless, isolated Playwright per lane. Entries merge over the default; a null value drops a server. ${QA_DIR} and ${PORT} in args/env are filled per lane.",
         },
         discretionary_wave_budget: { type: "integer", minimum: 0, maximum: 50, description: "must be zero for new runs" },
-        preflight_verification: { type: "boolean" },
+        preflight_verification: { type: "boolean", description: "probe each Verification command on the base at preflight. Default: true on a new-rules build (false needs preflight_bypass_reason), false otherwise" },
+        preflight_bypass_reason: { type: "string", description: "the operator's reason for preflight_verification: false on a new-rules build; refused with any other value of preflight_verification" },
         check_timeout_sec: { type: "integer", minimum: 1, maximum: 86400 },
         claim_check_ceiling_sec: { type: "integer", minimum: 120, maximum: 86400 },
         min_server_version: { type: "string", description: "refuse (creating nothing) when this tracker server is older, e.g. \"1.10.0\": a reinstalled plugin is live only in a new session" },
@@ -3667,7 +3688,7 @@ export function registerImplTools(tools, H) {
       cfg.reproHandoff = reproHandoff;
       cfg.reproCite = reproCite;
       cfg.preflight = preflight;
-      cfg.preflightVerification = params.preflight_verification === true;
+      Object.assign(cfg, preflightPolicy(params));
       cfg.generations = generations ?? {};
       cfg.requireRuntimeCoverage = params.require_runtime_coverage === true;
       cfg.unprovable = params.unprovable;
@@ -7750,6 +7771,9 @@ export function registerImplTools(tools, H) {
     ];
   }
 
+  const preflightPolicyLine = (policy) =>
+    `Preflight verification: ${policy.policy === "bypassed" ? `bypassed: ${String(policy.reason).replace(/\s*\n\s*/g, " ")}` : "qualified"}`;
+
   function writeReport(s) {
     const md = [];
     md.push(`# spec-ralph report: ${s.slug}`, "");
@@ -7757,6 +7781,7 @@ export function registerImplTools(tools, H) {
     if (s.rules_note) md.push(s.rules_note, "");
     if (s.rules === 2) md.push(...proofSection(s));
     md.push(`- run: ${s.run_id}`, `- plan: ${s.plan_path}`, `- outcome: **${s.outcome}**${s.close_reason ? ` (${s.close_reason})` : ""}`);
+    if (s.rules === 2 && s.preflight_verification) md.push(`- ${preflightPolicyLine(s.preflight_verification)}`);
     if (multi(s)) {
       md.push(`- workspace: ${s.workspace}`, `- waves: ${s.wave} of cap ${s.wave_cap}`, "", "| repo | path | integration branch | head | base |", "|---|---|---|---|---|");
       for (const id of repoIds(s)) {
