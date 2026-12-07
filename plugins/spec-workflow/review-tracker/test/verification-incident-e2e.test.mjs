@@ -33,9 +33,13 @@ const SCRIPT_CLAIM = commandClaim(SCRIPT);
 const RED_TSC = "src/a.ts(3,7): error TS2590: Expression produces a union type that is too complex to represent.\nFound 1 error.\n";
 const DEPENDENCY_FILES = { "package.json": "{\"name\":\"fixture\",\"version\":\"1.0.0\"}\n", "package-lock.json": "{\"name\":\"fixture\",\"lockfileVersion\":3}\n" };
 
+// Each host launch records the git HEAD it ran at, so a test can tell the typecheck ran on the merged head.
+const NPM_LAUNCHES = path.join(root, "npm-red", "launches.log");
+const npmLaunchHeads = () => (fs.existsSync(NPM_LAUNCHES) ? fs.readFileSync(NPM_LAUNCHES, "utf8").split("\n").filter(Boolean) : []);
+
 function installRedNpm() {
   const dir = path.join(root, "npm-red");
-  write(path.join(dir, "npm"), `#!/bin/sh\nprintf '%s' '${RED_TSC}'\nexit 2\n`);
+  write(path.join(dir, "npm"), `#!/bin/sh\n(git rev-parse HEAD 2>/dev/null || echo no-git) >> '${NPM_LAUNCHES}'\nprintf '%s' '${RED_TSC}'\nexit 2\n`);
   fs.chmodSync(path.join(dir, "npm"), 0o755);
   process.env.PATH = `${dir}${path.delimiter}${process.env.PATH}`;
 }
@@ -170,6 +174,9 @@ function assertWaveOneRanScript(manifest, { wave, scriptRuns }) {
 function assertTypecheckStillRed(wave) {
   const row = wave.merge.verification.find((c) => c.cmd === TYPECHECK);
   assert.equal(row.exit, 2);
+  assert.ok(npmLaunchHeads().includes(wave.merge.head_sha), `no host typecheck launch at the merged head ${wave.merge.head_sha}: ${npmLaunchHeads().join(", ")}`);
+  assert.ok(row.log, `the typecheck row kept no log: ${JSON.stringify(row)}`);
+  assert.equal(fs.readFileSync(row.log, "utf8"), RED_TSC, "the merged head's typecheck log reproduces the base diagnostic byte for byte");
   assert.equal(row.preexisting, true, JSON.stringify(row));
   assert.ok(wave.merge.preexisting.some((p) => p.cmd === TYPECHECK));
 }
