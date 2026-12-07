@@ -25,8 +25,8 @@ import fs from "node:fs";
 import crypto from "node:crypto";
 import path from "node:path";
 import {
-  AS_SPEC_RALPH, InfraError, assertWorktree, branchExists, checkList, git, headSha, mergeInProgress, placeSecretFiles, readJson,
-  required, runCheck, runCheckRow, runMain, seconds,
+  AS_SPEC_RALPH, InfraError, assertWorktree, branchExists, changedPathList, checkList, dependencyChangesOf, git, headSha, mergeInProgress,
+  placeSecretFiles, readJson, required, runCheck, runCheckRow, runMain, seconds, writeChangedFiles,
 } from "./lane-iter.mjs";
 import { checkResult, checkPassed, environmentReceipt, failureEvidence, signatureDelta, applyDelta, failureSignatures, COMPARATOR_VERSION } from "./check-delta.mjs";
 
@@ -72,8 +72,17 @@ function readManifest(file) {
     setup: m.setup ?? [],
     // the recipe's secret files (PD-10), repo-relative: top level for one repo, per entry of repos[] for a workspace
     secretFiles: secretList(m.secret_files, `manifest ${file} secret_files`),
+    // the run's base commit (per entry of repos[] for a workspace): checks see the paths changed from it
+    changedFrom: typeof m.changed_from === "string" && m.changed_from ? m.changed_from : null,
   };
 }
+
+// The changed-file evidence one check sees: {env: {SPEC_RALPH_CHANGED_FILES}, paths}.
+function changedEvidence(file, wt, fromSha, toSha) {
+  const paths = changedPathList(wt, fromSha, toSha);
+  return { env: { SPEC_RALPH_CHANGED_FILES: writeChangedFiles(file, paths) }, paths };
+}
+const withDependencyChanges = (row, paths) => ({ ...row, dependency_changes: dependencyChangesOf(paths) });
 
 function environmentFor(manifest, cwd, pathEnv, alias = null) {
   const setup = manifest.setup.filter((entry) => !alias || entry.cmd.match(SR_REPO_RE)?.[1] === alias).map((entry) => entry.cmd.replace(SR_REPO_RE, ""));
@@ -158,6 +167,16 @@ async function workspaceMerge(flags, outDir, partial, manifest) {
     return a ? byAlias.get(a).worktree : wsRoot;
   };
   const extraEnv = { SPEC_RALPH_WS: wsRoot };
+  const aliasOf = (cmd) => String(cmd).match(SR_REPO_RE)?.[1] ?? null;
+  // each repo's checks see that repo's paths; a check run in the workspace root sees every repo's, under its directory there
+  const evidenceAt = (revisions, name) => {
+    const own = Object.fromEntries(repos.map((r) => [r.alias,
+      changedEvidence(path.join(outDir, "changed-files", name, `${r.alias}.txt`), r.worktree, r.changed_from || bases[r.alias], revisions[r.alias])]));
+    const rel = (r) => path.relative(wsRoot, r.worktree).split(path.sep).join("/");
+    const all = repos.flatMap((r) => own[r.alias].paths.map((p) => (rel(r) ? `${rel(r)}/${p}` : p))).sort();
+    const root = { env: { SPEC_RALPH_CHANGED_FILES: writeChangedFiles(path.join(outDir, "changed-files", name, "workspace.txt"), all) }, paths: all };
+    return (cmd) => own[aliasOf(cmd)] ?? root;
+  };
   // Setup runs before the baseline (on the bases) and again after the merge (see waveMerge).
   const runSetup = async (prefix) => {
     const results = [];
@@ -174,9 +193,10 @@ async function workspaceMerge(flags, outDir, partial, manifest) {
   if (manifest.baseline) {
     const setupResults = (partial.baseline_setup = await runSetup("setup-base"));
     baseline = [];
+    const evidence = evidenceAt(bases, "base");
     for (const [k, c] of manifest.verification.entries()) {
       const log = path.join(outDir, `baseline-${k + 1}.log`);
-      const r = await runCheck(c.cmd, { cwd: cwdOf(c.cmd), pathEnv, extraEnv, timeoutSec, log });
+      const r = await runCheck(c.cmd, { cwd: cwdOf(c.cmd), pathEnv, extraEnv: { ...extraEnv, ...evidence(c.cmd).env }, timeoutSec, log });
       baseline.push({ ...c, ...checkResult(c, r, { revision: bases, cwd: cwdOf(c.cmd), environment: environmentFor(manifest, cwdOf(c.cmd), pathEnv, String(c.cmd).match(SR_REPO_RE)?.[1] ?? null) }), sigs: r.exit === 0 ? [] : failureSignatures(log), failure_evidence: failureEvidence(log), setup_succeeded: true, setup: setupResults, ...baselineIntegrity(log) });
     }
     for (const r of repos) resetWorktree(r.worktree);
@@ -191,18 +211,20 @@ async function workspaceMerge(flags, outDir, partial, manifest) {
     for (const r of repos) { git(r.worktree, ["reset", "--hard", bases[r.alias]]); git(r.worktree, ["clean", "-fd"]); partial.repos[r.alias].head_sha = bases[r.alias]; }
     throw new InfraError(`environment setup failed after the merge (${e.message}); the integration branches were restored to their pre-merge heads and verification was not run`);
   }
+  const merged = evidenceAt(heads, "merged");
   const ran = new Map();
   const runAll = async (list, prefix) => {
     const results = [];
     for (const [k, c] of list.entries()) {
       // a property check (bound model files to compare first) is its own entry: the same command without them is not it
       const key = runKey(c);
-      if (!ran.has(key)) ran.set(key, await runCheckRow(c, { cwd: cwdOf(c.cmd), pathEnv, extraEnv, timeoutSec, log: path.join(outDir, `${prefix}-${k + 1}.log`) }));
+      if (!ran.has(key)) ran.set(key, await runCheckRow(c, { cwd: cwdOf(c.cmd), pathEnv, extraEnv: { ...extraEnv, ...merged(c.cmd).env }, timeoutSec, log: path.join(outDir, `${prefix}-${k + 1}.log`) }));
       results.push({ ...applyDelta(c, checkResult(c, ran.get(key), { revision: heads, cwd: cwdOf(c.cmd), environment: environmentFor(manifest, cwdOf(c.cmd), pathEnv, String(c.cmd).match(SR_REPO_RE)?.[1] ?? null) })), repo: String(c.cmd).match(SR_REPO_RE)?.[1] ?? null });
     }
     return results;
   };
-  const verification = (await runAll(manifest.verification, "vcheck")).map((c) => (c.exit === 0 ? c : { ...c, sigs: failureSignatures(c.log), failure_evidence: failureEvidence(c.log) }));
+  const verification = (await runAll(manifest.verification, "vcheck"))
+    .map((c) => withDependencyChanges(c.exit === 0 ? c : { ...c, sigs: failureSignatures(c.log), failure_evidence: failureEvidence(c.log) }, merged(c.cmd).paths));
   const merge_checks = await runAll(manifest.merge, "mcheck");
   const local_checks = await runAll(manifest.local, "lcheck");
   const activated_verification = await runActivated(manifest.activated, {
@@ -230,7 +252,7 @@ async function workspaceMerge(flags, outDir, partial, manifest) {
           let row;
           try {
             git(r.worktree, ["checkout", "-f", "--detach", bases[alias]]);
-            row = await runCheck(c.cmd, { cwd: cwdOf(c.cmd), pathEnv, extraEnv, timeoutSec, log });
+            row = await runCheck(c.cmd, { cwd: cwdOf(c.cmd), pathEnv, extraEnv: { ...extraEnv, ...merged(c.cmd).env }, timeoutSec, log });
           } finally {
             git(r.worktree, ["checkout", "-f", r.branch]);
             if (headSha(r.worktree) !== heads[alias]) throw new InfraError(`attribution left ${r.worktree} off its merged head ${heads[alias]}`);
@@ -306,9 +328,10 @@ async function waveMerge(flags, outDir, partial) {
   if (manifest.baseline) {
     const setupResults = (partial.baseline_setup = await runSetup("setup-base"));
     baseline = [];
+    const { env: baseEnv } = changedEvidence(path.join(outDir, "changed-files", "base.txt"), wt, manifest.changedFrom || base_sha, base_sha);
     for (const [k, c] of manifest.verification.entries()) {
       const log = path.join(outDir, `baseline-${k + 1}.log`);
-      const r = await runCheck(c.cmd, { cwd: wt, pathEnv, timeoutSec, log });
+      const r = await runCheck(c.cmd, { cwd: wt, pathEnv, extraEnv: baseEnv, timeoutSec, log });
       baseline.push({ ...c, ...checkResult(c, r, { revision: base_sha, cwd: wt, environment: environmentFor(manifest, wt, pathEnv) }), sigs: r.exit === 0 ? [] : failureSignatures(log), failure_evidence: failureEvidence(log), setup_succeeded: true, setup: setupResults, ...baselineIntegrity(log) });
     }
     resetWorktree(wt);
@@ -325,18 +348,20 @@ async function waveMerge(flags, outDir, partial) {
     throw new InfraError(`environment setup failed after the merge (${e.message}); the integration branch was restored to ${base_sha} and verification was not run`);
   }
 
+  const merged = changedEvidence(path.join(outDir, "changed-files", "merged.txt"), wt, manifest.changedFrom || base_sha, head_sha);
   const ran = new Map(); // cmd -> result: a command shared by several entries runs once
   const runAll = async (list, prefix) => {
     const results = [];
     for (const [k, c] of list.entries()) {
       const key = runKey(c);
       if (!ran.has(key))
-        ran.set(key, await runCheckRow(c, { cwd: wt, pathEnv, timeoutSec, log: path.join(outDir, `${prefix}-${k + 1}.log`) }));
+        ran.set(key, await runCheckRow(c, { cwd: wt, pathEnv, extraEnv: merged.env, timeoutSec, log: path.join(outDir, `${prefix}-${k + 1}.log`) }));
       results.push(applyDelta(c, checkResult(c, ran.get(key), { revision: head_sha, cwd: wt, environment: environmentFor(manifest, wt, pathEnv) })));
     }
     return results;
   };
-  const verification = (await runAll(manifest.verification, "vcheck")).map((c) => (c.exit === 0 ? c : { ...c, sigs: failureSignatures(c.log), failure_evidence: failureEvidence(c.log) }));
+  const verification = (await runAll(manifest.verification, "vcheck"))
+    .map((c) => withDependencyChanges(c.exit === 0 ? c : { ...c, sigs: failureSignatures(c.log), failure_evidence: failureEvidence(c.log) }, merged.paths));
   const merge_checks = await runAll(manifest.merge, "mcheck");
   const local_checks = await runAll(manifest.local, "lcheck");
   const activated_verification = await runActivated(manifest.activated, {

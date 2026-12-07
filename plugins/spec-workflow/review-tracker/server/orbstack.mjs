@@ -61,6 +61,37 @@ export function snapshot(repos, destination) {
   return { heads, digest: digest(JSON.stringify(contents)) };
 }
 
+// Where a container reads the changed-file list of its revision pair; every exec names it in SPEC_RALPH_CHANGED_FILES.
+export const CHANGED_FILES_TARGET = "/spec-ralph/changed-files.txt";
+export const GIT_ABSENT_REASON = "needs repository history: read the tracker-supplied changed-file list";
+// A container run that needed git: the image has no git, or the deployment has no repository.
+export function gitAbsent({ exit, text, argv }) {
+  if (exit === 0) return false;
+  if (/not a git repository|\bgit: (?:command )?not found/.test(text ?? "")) return true;
+  return exit === 127 && /(?:^|[\s/;&|(])git(?:\s|$)/.test([...(argv ?? []), text ?? ""].join(" "));
+}
+
+// The tracker's own bind mount of each service's changed-file list (never part of the recipe, so the approved hash and
+// recipe_digest are unchanged). lists: {alias: [path]}; owners: {service: alias}. A service no alias owns gets the
+// only alias's list, or an empty one. -> {files: {service: host file}, model}
+function mountChangedFiles(model, dir, lists, owners) {
+  const folder = path.join(dir, "changed-files");
+  fs.mkdirSync(folder, { recursive: true, mode: 0o700 });
+  const aliases = Object.keys(lists);
+  const files = {};
+  const withMounts = structuredClone(model);
+  for (const [name, service] of Object.entries(withMounts.services ?? {})) {
+    const alias = owners?.[name] ?? (aliases.length === 1 ? aliases[0] : null);
+    const paths = [...new Set(lists[alias] ?? [])].sort();
+    const file = path.join(folder, `${digest(name).slice(0, 16)}.txt`);
+    fs.writeFileSync(file, paths.map((p) => `${p}\n`).join(""), { mode: 0o600 });
+    files[name] = { file, paths };
+    service.volumes = [...(service.volumes ?? []).filter((v) => v?.target !== CHANGED_FILES_TARGET),
+      { type: "bind", source: file, target: CHANGED_FILES_TARGET, read_only: true }];
+  }
+  return { files, model: withMounts };
+}
+
 export const ONLY_SOURCE = "an inline recipe and a compose_file are not accepted here: the approved environment recipe is the only source of the deployment";
 
 // The hash of the environment a deployment was started from: a repo's own recipe hash, or, for a workspace, the SHA-256 of the
@@ -82,11 +113,12 @@ export function approvedEnvironment(stateDir, entries, { workspace = false } = {
   const found = results.map(({ entry, a }) => ({ ...entry, ...a }));
   if (!found.length) return { approved: false, reason: "no-file", detail: "the run has no repo", anyApproved: false };
   const hashes = Object.fromEntries(found.map((e) => [e.alias, e.sha256]));
-  if (!workspace) return { approved: true, environment_sha256: found[0].sha256, compose: found[0].recipe.compose, services: [...found[0].recipe.services], hashes };
+  const service_repos = Object.fromEntries(found.flatMap((e) => Object.keys(e.recipe.compose?.services ?? {}).map((name) => [name, e.alias])));
+  if (!workspace) return { approved: true, environment_sha256: found[0].sha256, compose: found[0].recipe.compose, services: [...found[0].recipe.services], hashes, service_repos };
   const merged = mergedCompose(new Map(found.map((e) => [e.alias, { dir: e.rel, recipe: e.recipe, sha256: e.sha256 }])));
   // the same problems preflight reports; at least one repo is approved, so this is a refusal, never a fallback
   if (merged.problems.length) return { approved: false, reason: "union", detail: `the approved recipes of the workspace repos do not merge: ${merged.problems.join("; ")}`, anyApproved: true };
-  return { approved: true, environment_sha256: merged.sha256, compose: merged.compose, services: merged.services, hashes };
+  return { approved: true, environment_sha256: merged.sha256, compose: merged.compose, services: merged.services, hashes, service_repos };
 }
 
 // The answer for a target where some repo's recipe is not approved. anyApproved says whether any repo of the target has an
@@ -522,6 +554,8 @@ export function deploymentStore(stateDir) {
   const docker = (args, cwd, seconds) => exec("docker", ["--context", "orbstack", ...args], {
     cwd, env: env(), timeout: seconds * 1000, maxBuffer: maxOutput, killSignal: "SIGKILL",
   });
+  const changedFilesEnv = `--env=SPEC_RALPH_CHANGED_FILES=${CHANGED_FILES_TARGET}`;
+  const containerExec = (dir, info, service, argv, seconds) => compose(dir, info, ["exec", "-T", changedFilesEnv, service, ...argv], seconds);
   const compose = (dir, info, args, seconds) => docker([
     "compose", "--project-directory", path.join(dir, "source"), "--env-file", "/dev/null",
     "-p", info.project, "-f", path.join(dir, "compose.json"), ...args,
@@ -563,7 +597,8 @@ export function deploymentStore(stateDir) {
   };
   // approved: {compose, services, environment_sha256}, the approved recipe of the run's repos. It is the only source: a
   // Compose file in the snapshot is not read and the call may not carry its own recipe or file.
-  const start = async (run, target, { compose_file, recipe, approved } = {}) => {
+  // changed_files: {alias: [path]}, each repo's paths changed from the run's base to the target's head (absent: none).
+  const start = async (run, target, { compose_file, recipe, approved, changed_files = {} } = {}) => {
     if (approved) {
       if (compose_file !== undefined || recipe !== undefined) throw new Error(ONLY_SOURCE);
       const model = approved.compose;
@@ -597,8 +632,11 @@ export function deploymentStore(stateDir) {
       }
       const projectDir = recipe !== undefined ? root : path.dirname(file);
       const { model, normalized } = await resolveComposeModel({ root, file, projectDir, project: info.project, listed: approved?.services ?? [] });
-      fs.writeFileSync(path.join(dir, "compose.json"), normalized + "\n", { mode: 0o600 });
+      const mounted = mountChangedFiles(model, dir, changed_files, approved?.service_repos);
+      fs.writeFileSync(path.join(dir, "compose.json"), JSON.stringify(mounted.model) + "\n", { mode: 0o600 });
       info.recipe_digest = digest(normalized);
+      const { dependencyChangesOf } = await import("../bin/lane-iter.mjs");
+      info.dependency_changes = Object.fromEntries(Object.entries(mounted.files).map(([name, { paths }]) => [name, dependencyChangesOf(paths)]));
       info.status = "starting";
       save(dir, info);
       phase = "start and wait for services";
@@ -748,7 +786,7 @@ export function deploymentStore(stateDir) {
     const ran = !retained?.output;
     let output, exit, killed = false, error = null;
     try {
-      output = ran ? await compose(dir, info, ["exec", "-T", service, ...argv], timeout_sec) : retained.output;
+      output = ran ? await containerExec(dir, info, service, argv, timeout_sec) : retained.output;
       exit = 0;
     } catch (err) {
       error = err;
@@ -793,14 +831,15 @@ export function deploymentStore(stateDir) {
     if (rows.filter((row) => row.service === service && healthy(row)).length !== 1) throw new Error("preflight check needs one healthy service");
     const { classifyObservation, preflightDisposition } = await import("../bin/check-delta.mjs");
     const start = performance.now();
-    const { observation: obs, redactForStorage, displayFailures } = await execute(dir, info, service, argv, timeout_sec);
+    const { observation: obs, output, redactForStorage, displayFailures } = await execute(dir, info, service, argv, timeout_sec);
     const duration_ms = Math.round(performance.now() - start);
     const observation_class = classifyObservation(obs);
-    const disposition = preflightDisposition(obs);
+    const noGit = gitAbsent({ exit: obs.exit, text: `${output.stdout ?? ""}\n${output.stderr ?? ""}`, argv });
+    const disposition = noGit ? "blocked" : preflightDisposition(obs);
     const failures = failureSigs(obs);
     const sigs = displayFailures(obs);
     if (disposition === "baseline-captured") rememberCapture(run, captureKey(service, { ...obs, sigs }), commandOf(service, argv, timeout_sec), digests(storeKey(true), failures), basesOf(info), obs.comparator ?? null);
-    const detail = disposition === "ready" ? "ready: command ran" :
+    const detail = noGit ? `blocked: ${GIT_ABSENT_REASON}` : disposition === "ready" ? "ready: command ran" :
       disposition === "baseline-captured" ? `baseline-captured: recognized failure on the base (${failures.length} signature${failures.length === 1 ? "" : "s"})` :
       obs.killed ? "blocked: check timed out or exceeded its output limit" :
       obs.exit === 126 || obs.exit === 127 ? "blocked: tool or script cannot run" :
@@ -810,7 +849,7 @@ export function deploymentStore(stateDir) {
       environment: obs.environment, comparator: obs.comparator, exit: obs.exit, duration_ms, detail: redactForStorage(detail) };
   };
   // The comparator's facts on a lifecycle receipt: display forms of the failure signatures, never raw output.
-  const lifecycleFields = async (obs, seen, judged, strategy, baseline) => {
+  const lifecycleFields = async (obs, seen, judged, strategy, baseline, dependencyChanges) => {
     const { classifyObservation, COMPARATOR_VERSION } = await import("../bin/check-delta.mjs");
     // One display list, index-aligned with the raw failure signatures; each new signature is shown as the entry of the
     // raw failure it is, so both lists carry the same redactForStorage output (R-14).
@@ -820,7 +859,7 @@ export function deploymentStore(stateDir) {
       strategy: strategy ?? null, observation_class: obs ? classifyObservation(obs) : null,
       failure_signatures: shown, new_signatures: newShown,
       signatures_capped: obs?.capped ?? false,
-      comparator_version: COMPARATOR_VERSION, dependency_changes: [], ...(judged ? { baseline_digest: baseline.digest ?? null } : {}),
+      comparator_version: COMPARATOR_VERSION, dependency_changes: dependencyChanges ?? [], ...(judged ? { baseline_digest: baseline.digest ?? null } : {}),
     };
   };
   // `lifecycle: true` (build Verification claims, the preflight probe, the live harness) adds the comparator's observation
@@ -848,7 +887,7 @@ export function deploymentStore(stateDir) {
     const retained = key ? batch.get(key) ?? null : null;
     const evidenceId = "E-" + crypto.randomBytes(16).toString("hex");
     async function hashArtifact() {
-      const { stdout } = await compose(dir, info, ["exec", "-T", service, "sha256sum", "--", artifact_path], timeout_sec);
+      const { stdout } = await containerExec(dir, info, service, ["sha256sum", "--", artifact_path], timeout_sec);
       const match = stdout.match(/^([a-f0-9]{64}) [ *][^\r\n]+\r?\n?$/);
       if (!match) throw new Error("artifact hash was not reported");
       return match[1];
@@ -973,6 +1012,11 @@ export function deploymentStore(stateDir) {
         }
       }
     }
+    if (lifecycle && seen?.output && gitAbsent({ exit: seen.exit, text: `${seen.output.stdout ?? ""}\n${seen.output.stderr ?? ""}`, argv })) {
+      outcome = "blocked";
+      reason = GIT_ABSENT_REASON;
+      artifactDigest = undefined;
+    }
     // 1.23.0: a check that prints its expected line only behind `cond && echo <line>` says nothing once the condition
     // stops holding, so a later FIXED attestation can never replay it to show the fixed state. Warn at the time it is
     // recorded, while the command can still be rewritten to print the observed state in both outcomes.
@@ -985,7 +1029,7 @@ export function deploymentStore(stateDir) {
       target: info.target, source: info.source, recipe_digest: info.recipe_digest, ...(info.environment_sha256 ? { environment_sha256: info.environment_sha256 } : {}), images, claim, service, argv, expected, observation,
       ...(seen?.unavailable ? { observation_log: "unavailable" } : {}),
       outcome, exit_code: exitCode, ...(level ? { level } : {}), ...(reason ? { reason: (seen?.redactForStorage ?? ((value) => redact(value, composeModel(dir))))(reason) } : {}), ...(warnings.length ? { warnings } : {}),
-      ...(lifecycle ? await lifecycleFields(obs, seen, judged, strategy, baseline) : {}), finished_at: new Date().toISOString() };
+      ...(lifecycle ? await lifecycleFields(obs, seen, judged, strategy, baseline, info.dependency_changes?.[service]) : {}), finished_at: new Date().toISOString() };
     write(path.join(runDir(run), receipt.evidence_id + ".json"), receipt);
     // Only an executed exit-zero run that verified may stand in for a later identical check.
     if (key && ran && exitCode === 0 && output && outcome === "verified") batch.set(key, { output, evidenceId });

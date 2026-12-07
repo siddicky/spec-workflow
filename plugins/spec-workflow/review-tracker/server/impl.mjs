@@ -1929,9 +1929,9 @@ export function registerImplTools(tools, H) {
     const given = callSource.compose_file !== undefined || callSource.recipe !== undefined ||
       (s.runtime && (s.runtime.compose_file !== undefined || s.runtime.recipe !== undefined));
     // only the two source fields reach the store: any other field of the run's runtime (`approved` among them) is not a source
-    const legacy = () => {
+    const legacy = (changed_files) => {
       const from = callSource.compose_file === undefined && callSource.recipe === undefined ? (s.runtime ?? {}) : callSource;
-      return H.runtimeStore.start(s.run_id, target, { compose_file: from.compose_file, recipe: from.recipe });
+      return H.runtimeStore.start(s.run_id, target, { compose_file: from.compose_file, recipe: from.recipe, changed_files });
     };
     // a wave-gate review run starts its deployments under its new-rules parent build's rules (its recipe location and pinned hash)
     const parent = s.gate_for ? H.loadRun(s.gate_for, { kind: "implement" }) : null;
@@ -1944,9 +1944,22 @@ export function registerImplTools(tools, H) {
       const environment = build ? buildEnvironmentNow(owner) : Orb.targetEnvironment(stateDirFor(process.env), target);
       decision = Orb.deploymentSource(environment, { given, strict, expectedHash: strict ? Orb.environmentHash(owner.environment, multi(owner)) : null, unapprovedMessage: unapprovedProblem, reapprovedMessage: REAPPROVED });
     } catch (err) { throw new ToolError(err.message); }
-    if (decision.source === "discover") return legacy();
+    const changed_files = build ? await deploymentChangedFiles(owner, target) : {};
+    if (decision.source === "discover") return legacy(changed_files);
     const environment = decision.environment;
-    return H.runtimeStore.start(s.run_id, target, { approved: { compose: environment.compose, services: environment.services, environment_sha256: environment.environment_sha256 } });
+    return H.runtimeStore.start(s.run_id, target, { changed_files, approved: { compose: environment.compose, services: environment.services, environment_sha256: environment.environment_sha256, service_repos: environment.service_repos } });
+  };
+  // Each repo's paths changed from the build's base to the target's head, by the repo's alias in the target.
+  const deploymentChangedFiles = async (s, target) => {
+    const { changedPathList } = await import("../bin/lane-iter.mjs");
+    const byAlias = {};
+    for (const r of target.repos) {
+      const base = multi(s) ? s.repos?.[r.alias]?.base_sha : s.base_sha;
+      if (!base) continue;
+      try { byAlias[r.alias] = changedPathList(r.dir, base, r.head ?? "HEAD"); }
+      catch (err) { throw new ToolError(`the changed-file list of ${r.alias} could not be read: ${err.message}`); }
+    }
+    return byAlias;
   };
 
   const abs = (p, what) => {
@@ -2373,6 +2386,7 @@ export function registerImplTools(tools, H) {
   const hostEnvironment = (s, row, b) => (typeof b.comparator === "number" ? envOf(s, row)?.toolchain_fingerprint : envOf(s, row)?.fingerprint) ?? null;
   const TOOLCHAIN_ENTRIES = new Set(["traversal_complete", ".tool-versions", ".node-version"]);
   const dependencyChanges = (s, b, c) => {
+    if (Array.isArray(c.dependency_changes)) return c.dependency_changes;
     const before = envOf(s, b)?.dependencies ?? {}, after = envOf(s, c)?.dependencies ?? {};
     return [...new Set([...Object.keys(before), ...Object.keys(after)])]
       .filter((f) => !TOOLCHAIN_ENTRIES.has(f) && !f.includes("node_modules/") && before[f] !== after[f]).sort();
@@ -5421,6 +5435,7 @@ export function registerImplTools(tools, H) {
         "--executor-timeout-sec", String(effectiveTimeout),
         "--hooks-dir", path.join(SERVER_ROOT, "hooks", "no-push"),
         ...(multi(s) ? ["--workspace-root", mergeRoot(s)] : []),
+        "--changed-from", repoOf(s, lr).base_sha,
         // the lane's cumulative change is judged against the wave base, as the attester sees it
         "--diff-base", laneBase,
         ...(laneTestPaths(s, lane).length ? ["--test-paths", JSON.stringify(laneTestPaths(s, lane))] : []),
@@ -6153,8 +6168,8 @@ export function registerImplTools(tools, H) {
         ...(obligations.deferred.length ? { deferred_verification: obligations.deferred } : {}),
         // a workspace run: every repo of the run (so the merged workspace is complete), each with its own lanes
         ...(multi(s)
-          ? { repos: repoIds(s).map((id) => ({ alias: id, repo: repoPath(s, id), worktree: mergeWt(s, id), branch: repoOf(s, id).integration_branch, lanes: lanes.filter((l) => l.repo === id), ...(secretFilesOf(s, id).length ? { secret_files: secretFilesOf(s, id) } : {}) })) }
-          : secretFilesOf(s).length ? { secret_files: secretFilesOf(s) } : {}),
+          ? { repos: repoIds(s).map((id) => ({ alias: id, repo: repoPath(s, id), worktree: mergeWt(s, id), branch: repoOf(s, id).integration_branch, changed_from: repoOf(s, id).base_sha, lanes: lanes.filter((l) => l.repo === id), ...(secretFilesOf(s, id).length ? { secret_files: secretFilesOf(s, id) } : {}) })) }
+          : { changed_from: s.base_sha, ...(secretFilesOf(s).length ? { secret_files: secretFilesOf(s) } : {}) }),
         checks: {
           verification: s.verification,
           ...(obligations.activated.length ? { activated_verification: obligations.activated } : {}),

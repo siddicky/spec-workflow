@@ -212,7 +212,8 @@ export async function runEnvironmentPreflight({ repos, pathEnv, stateDir, deploy
         const target = { key: "preflight", repos: trees.map((t) => ({ dir: t.dir, rel: t.rel, exclude: t.secrets.map((f) => path.resolve(t.dir, f)) })) };
         let rows = null;
         try {
-          const started = await store.start(runId, target, { approved: { compose: model, services: listed.map((l) => l.name), environment_sha256: environmentSha256 } });
+          const baseToBase = Object.fromEntries(aliases.map((alias) => [alias, []]));
+          const started = await store.start(runId, target, { changed_files: baseToBase, approved: { compose: model, services: listed.map((l) => l.name), environment_sha256: environmentSha256 } });
           deploymentId = started.deployment_id;
           environment.push(startedItem(trial, aliases, base));
           rows = (await store.status(runId, deploymentId)).services ?? [];
