@@ -64,8 +64,8 @@ function redNpm() {
   process.env.PATH = `${dir}${path.delimiter}${process.env.PATH}`;
 }
 
-async function build(name, { steps, verification, cmds, files = {}, probes = {} }) {
-  const repo = makeRepo(root, name, { stateDir, files });
+async function build(name, { steps, verification, cmds, files = {}, probes = {}, recipeOverrides = {} }) {
+  const repo = makeRepo(root, name, { stateDir, files, recipeOverrides });
   const plan = planFile(name, steps, verification);
   const claims = [...steps.map((_, i) => `AC-${i + 1}`), ...cmds.map(commandClaim)];
   const run = await createNewRulesBuild(tools, root, {
@@ -334,4 +334,25 @@ test("a one-wave build whose only task produces the script closes complete", asy
   assert.equal(status.verification_obligations.find((o) => o.claim === claim).disposition, "verified");
   const closed = await D.call("close_impl_run", { run_id: run.run_id, outcome: "complete", reason: "fixture" });
   assert.equal(closed.outcome, "complete");
+});
+
+test("a lone failing activated host check stores its failure lines with the recipe's secret redacted", async () => {
+  const secret = "sentinel-coral-7731";
+  const claim = commandClaim(SCRIPT);
+  const fx = scriptFixture("secret");
+  const leaking = path.join(fx.dir, "leak.sh");
+  write(leaking, `#!/bin/sh\nprintf '%s\\n' 'src/login.ts(3,7): error TS2322: login rejected for ${secret}' 'Found 1 error.'\nexit 1\n`);
+  const { run } = await build("secret", {
+    steps: [{ files: ["scripts/x/check.sh"] }], verification: [`\`${SCRIPT}\``], cmds: [SCRIPT],
+    files: { ".gitignore": "deploy.secret\n", "deploy.secret": `${secret}\n` }, recipeOverrides: { secret_files: ["deploy.secret"] },
+  });
+  await landLane(run, "T-1", `${writeFile(1)} && mkdir -p scripts/x && cp '${leaking}' scripts/x/check.sh && chmod +x scripts/x/check.sh`);
+  const rec = await D.merge(run);
+  assert.equal(rec.all_checks_passed, false);
+  const merge = read(run.state_file).waves.at(-1).merge;
+  assert.ok(merge.verification.every((c) => c.exit === 0), "every ordinary Verification row passed");
+  const row = merge.activated_verification.find((c) => c.claim === claim);
+  assert.equal(row.exit, 1);
+  assert.ok(row.sigs.some((sig) => sig.includes("[redacted]")), JSON.stringify(row.sigs));
+  assert.equal(fs.readFileSync(run.state_file, "utf8").includes(secret), false, "no raw secret in tracker state");
 });

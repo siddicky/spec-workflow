@@ -1883,7 +1883,7 @@ export function registerImplTools(tools, H) {
   // Each Verification obligation's disposition, derived from the stored obligations, task landed-ness, the current wave's
   // merge and the receipts on the current integration revision; never stored, so a reload or a repeated call gives the
   // same answer (D14, D15). blocked: no producer, or a named path still missing after its producer landed. deferred: a
-  // task it waits on has not landed. waived: an operator reason, and its host row passed. verified: its host row passed
+  // task it waits on has not landed. waived: an operator reason, and its host row exited 0 (a pre-existing failure is no pass here). verified: its host row passed
   // (pre-existing failures only counts) and a verified receipt exists for this revision. pending: anything else.
   // -> the obligations with disposition, and reason / evidence_id where they apply
   function verificationDispositions(s) {
@@ -1908,7 +1908,10 @@ export function registerImplTools(tools, H) {
       if (!row) return at("pending", { reason: merge ? "not run by the latest merge" : "no merge recorded in the current wave" });
       if (row.blocked) return at("blocked", { reason: row.blocked });
       if (!row.preexisting && !checkOk(row)) return at("pending", { reason: `the host check failed (exit ${row.exit})` });
-      if (Object.hasOwn(s.proof_reasons ?? {}, o.claim)) return at("waived", { reason: s.proof_reasons[o.claim] });
+      if (Object.hasOwn(s.proof_reasons ?? {}, o.claim)) {
+        if (!checkOk(row)) return at("pending", { reason: `a waiver covers only the container proof; the host check failed (exit ${row.exit})` });
+        return at("waived", { reason: s.proof_reasons[o.claim] });
+      }
       if (!s.runtime) return at("verified");
       const set = receiptSet();
       const receipt = set.latest?.get(o.claim);
@@ -6221,7 +6224,7 @@ export function registerImplTools(tools, H) {
       const r = readJson(initialWave.merge_assigned.result_path, "wave-merge result");
       if (r.wave !== initialWave.n) throw new ToolError(`stale result.json (wave ${r.wave}, expected ${initialWave.n})`);
       if (r.error) throw new ToolError(`wave-merge failed: ${r.error}`);
-      const secretModel = observationOf && [...(r.verification ?? []), ...(Array.isArray(r.baseline) ? r.baseline : [])].some((c) => c.exit !== 0) ? await Orb.hostSecretModel(repoIds(pre).map((id) => repoPath(pre, id))) : null;
+      const secretModel = observationOf && [...(r.verification ?? []), ...(r.activated_verification ?? []), ...(Array.isArray(r.baseline) ? r.baseline : [])].some((c) => c.exit !== 0) ? await Orb.hostSecretModel(repoIds(pre).map((id) => repoPath(pre, id))) : null;
       const shownDelta = (c, d) => d && secretModel ? { ...d, new_sigs: hostDisplayNew(c, d.new_sigs, secretModel) } : d;
       const shownRow = (c) => !secretModel || c.exit === 0 ? c : {
         ...c,
