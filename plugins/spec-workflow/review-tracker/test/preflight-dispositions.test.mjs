@@ -9,7 +9,6 @@ import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { tmpRoot, write, read, git, makeRepo, checkFor, installFakeDocker } from "./helpers/realign.mjs";
 import { commandClaim } from "../server/orbstack.mjs";
-import { loadRecipe } from "../server/environment.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const TRACKER = path.join(HERE, "..");
@@ -85,7 +84,7 @@ test("P-1.2 the baselines file beside the pass record holds the typecheck's reco
   const { records } = read(baselinesFile);
   assert.equal(records.length, 1);
   const [record] = records;
-  const environment = loadRecipe(repo).sha256;
+  const environment = sha256(fs.readFileSync(path.join(repo, ".spec-ralph", "environment.json")));
   const fields = {
     claim: commandClaim(TYPECHECK), base_commit: git(repo, "rev-parse", "HEAD"), sigs: S0, capped: false, truncated: false,
     environment, comparator: 1,
