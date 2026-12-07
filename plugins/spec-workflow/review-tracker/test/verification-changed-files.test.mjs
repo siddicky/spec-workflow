@@ -136,6 +136,57 @@ test("P-13.3 the host lane check and the host merge check each read the literal 
   assert.equal(read(assigned.manifest_file).changed_from.length, 40);
 });
 
+test("a second wave's host lane, host merge and merge deployment read the cumulative run-base list, not the wave base's", async () => {
+  const captures = captureDir("two-waves");
+  const repo = makeRepo(root, "two-waves", { stateDir, files: { "scripts/capture.sh": CAPTURE } });
+  const ac2Cmd = "sh scripts/capture.sh ac2";
+  const plan = path.join(root, "two-waves.plan.md");
+  write(plan, `# changed-files fixture\n> Status: APPROVED by user on 2026-12-07\n\n## Steps\n\n### Step 1. Add a\nDepends on: none\nFiles: \`src/a.ts\`\n\n### Step 2. Add b\nDepends on: 1\nFiles: \`src/b.ts\`\n\n## AC trace table\n\n| AC | Delivering step | Verified by |\n|---|---|---|\n| AC-1 | 1 | [static_assertion] [existing] \`${AC_CMD}\` |\n| AC-2 | 2 | [static_assertion] [existing] \`${ac2Cmd}\` |\n\n## Verification\n\n- \`${VERIFY}\`\n`);
+  const claims = ["AC-1", "AC-2", commandClaim(VERIFY)];
+  const run = await createNewRulesBuild(tools, root, {
+    repo, plan, runtime: { checks: Object.fromEntries(claims.map((c) => [c, checkFor(c)])) }, params: { preflight_verification: true },
+  });
+  dock.setControl({ exec: claims.map((c) => okRule(c)) });
+  await D.call("route_wave", { run_id: run.run_id, candidates: [{ task_id: "T-1" }] });
+  await landLane(run, "T-1", "mkdir -p src && echo a > src/a.ts");
+  await D.assignMerge(run);
+  assert.equal((await D.call("record_wave_merge", { run_id: run.run_id })).all_checks_passed, true);
+  const wave1Merge = captures().filter((c) => c.label === "verify" && c.cwd.includes("_merge")).at(-1);
+  assert.equal(wave1Merge.content, "src/a.ts\n", "wave 1 merge check");
+  D.gateOpen(run);
+
+  await D.call("route_wave", { run_id: run.run_id, candidates: [{ task_id: "T-2" }] });
+  await landLane(run, "T-2", "mkdir -p src && echo b > src/b.ts");
+  const assigned = await D.assignMerge(run);
+  const before = dock.calls().length;
+  const recorded = await D.call("record_wave_merge", { run_id: run.run_id });
+  assert.equal(recorded.all_checks_passed, true, JSON.stringify(recorded));
+  const cumulative = "src/a.ts\nsrc/b.ts\n";
+  const state = read(run.state_file);
+  assert.equal(state.waves.length, 2, "two waves were routed");
+  assert.equal(read(assigned.manifest_file).changed_from, state.base_sha, "the wave-2 merge diffs from the run base");
+
+  const runs = captures();
+  const laneWorktree = fs.realpathSync(state.lanes.find((l) => l.task_id === "T-2").worktree);
+  const laneRun = runs.filter((c) => c.label === "ac2" && c.cwd === laneWorktree).at(-1);
+  assert.ok(laneRun, JSON.stringify(runs));
+  assert.equal(laneRun.content, cumulative, "wave-2 host lane check");
+  const mergeRun = runs.filter((c) => c.label === "verify" && c.cwd.includes("_merge")).at(-1);
+  assert.notEqual(mergeRun, wave1Merge);
+  assert.equal(mergeRun.content, cumulative, "wave-2 host merge check");
+
+  const mergeCalls = dock.calls().slice(before);
+  const up = mergeCalls.filter((c) => c.sub === "up").at(-1);
+  assert.ok(up, "the wave-2 merge deployment's `up` was recorded");
+  const mounts = up.mounts.web.filter((m) => m.target === LIST_FILE);
+  assert.equal(mounts.length, 1, JSON.stringify(up.mounts));
+  assert.equal(mounts[0].read_only, true);
+  assert.equal(mounts[0].content, cumulative, "wave-2 merge deployment mount");
+  const verifyExec = mergeCalls.filter((c) => c.sub === "exec" && c.argv.join(" ").includes(claims[2])).at(-1);
+  assert.equal(verifyExec.mounted.SPEC_RALPH_CHANGED_FILES, cumulative, "wave-2 merge container check");
+  dock.setControl({});
+});
+
 // A fake `npm` first on PATH that passes and logs every run.
 function greenNpm(name) {
   const dir = path.join(root, `npm-${name}`);
