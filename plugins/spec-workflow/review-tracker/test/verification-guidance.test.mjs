@@ -81,13 +81,23 @@ function dispositionGuidance(markdown) {
   return { problems, credited };
 }
 
+const EXCEPTION_CLAUSE = /\b(?:unless|except(?:ing|ion)?|but|however|although|though|otherwise|save|besides|if|when(?:ever)?|provided|as long as|other than|apart from|in which case|in that case|stock reasons?)\b/i;
+const OPERATOR_WORDS = /only in the operator's (?:own )?words/i;
+
 function bypassGuidance(markdown) {
   const all = sentences(markdown);
   const problems = [];
   const credited = [];
   const reason = all.find((s) => s.includes("`preflight_bypass_reason`") && says(s, "only in the operator's (own )?words") && /never on an unattended run/i.test(instruction(s)));
-  if (reason) credited.push(reason);
-  else problems.push("no sentence passes `preflight_bypass_reason` only in the operator's words and never on an unattended run");
+  if (reason) {
+    credited.push(reason);
+    const rule = reason.slice(OPERATOR_WORDS.exec(reason)?.index ?? 0);
+    const exception = EXCEPTION_CLAUSE.exec(rule);
+    if (exception) problems.push(`the operator-only and unattended bypass rules carry an exception (${exception[0]}): ${rule}`);
+    for (const s of all.filter((other) => other !== reason && /`preflight_bypass_reason`|stock reason|bypass reason/i.test(other) && EXCEPTION_CLAUSE.test(other))) {
+      problems.push(`another sentence qualifies the bypass reason: ${s}`);
+    }
+  } else problems.push("no sentence passes `preflight_bypass_reason` only in the operator's words and never on an unattended run");
   const propose = all.find((s) => /\bnever proposes? a bypass\b/i.test(instruction(s)));
   if (propose) credited.push(propose);
   else problems.push("no sentence says the supervisor never proposes a bypass");
@@ -160,6 +170,23 @@ test("P-18.4 each guidance check fails when its sentences appear only inside an 
       assert.notDeepEqual(check(hidden).problems, [], `${pin} passed with its sentences only inside a ${where}`);
     }
   }
+});
+
+test("the bypass guidance check rejects an exception clause on the operator-only or the unattended bypass rule", () => {
+  const skill = read(SKILL);
+  const rules = [
+    ["unattended rule", "never on an unattended run (nobody can give them)", "never on an unattended run unless a check is blocked, in which case use a stock reason"],
+    ["unattended rule, exception in the parenthetical", "never on an unattended run (nobody can give them)", "never on an unattended run (nobody can give them, except when a check is blocked)"],
+    ["operator-only rule", "only in the operator's words, unchanged,", "only in the operator's words, except when a check is blocked, unchanged,"],
+    ["operator-only rule, conditional", "only in the operator's words, unchanged,", "only in the operator's words if one is given, unchanged,"],
+  ];
+  for (const [rule, original, qualified] of rules) {
+    assert.ok(skill.includes(original), `${rule}: the skill no longer contains the sentence this fixture rewrites`);
+    const problems = bypassGuidance(skill.replace(original, qualified)).problems;
+    assert.ok(problems.some((p) => p.startsWith("the operator-only and unattended bypass rules carry an exception")), `${rule}: ${problems.join("; ")}`);
+  }
+  const followUp = `${skill}\n\nOn an unattended run, pass \`preflight_bypass_reason\` anyway when a check is blocked, with a stock reason.\n`;
+  assert.ok(bypassGuidance(followUp).problems.some((p) => p.startsWith("another sentence qualifies the bypass reason")));
 });
 
 test("the falsifying example: telling the supervisor to fix every item that is not ready fails P-18.1", () => {
